@@ -329,9 +329,80 @@ async def test_reward_popup_uses_observed_blank_area_close_prompt():
         side_effect=[
             TextHit("获得物品", 0.99, 0.5, 0.43, 0.08, 0.03),
             TextHit("点击空白区域关闭", 0.99, 0.5, 0.89, 0.1, 0.03),
+            None,
         ]
     )
     game.tap, game.press = AsyncMock(), AsyncMock()
     assert await game.dismiss_reward()
-    game.tap.assert_awaited_once_with(0.5, 0.89)
+    game.tap.assert_awaited_once_with(0.5, 0.89, settle=1.3)
     game.press.assert_not_awaited()
+
+
+@pytest.mark.parametrize("stuck", [False, True])
+async def test_reward_close_is_bounded_and_never_clicks_after_overlay_disappears(stuck):
+    game = object.__new__(VisualGame)
+    reward = TextHit("获得物品", 0.99, 0.5, 0.43, 0.08, 0.03)
+    close_hint = TextHit("点击空白区域关闭", 0.99, 0.5, 0.89, 0.1, 0.03)
+    game.find = AsyncMock(
+        side_effect=[reward, close_hint, reward, close_hint, reward, close_hint, reward]
+        if stuck
+        else [reward, close_hint, reward, close_hint, None]
+    )
+    game.tap, game.press = AsyncMock(), AsyncMock()
+    if stuck:
+        with pytest.raises(TaskError, match="奖励弹窗仍未关闭"):
+            await game.dismiss_reward()
+        assert game.tap.await_count == 3
+    else:
+        assert await game.dismiss_reward()
+        assert game.tap.await_count == 2
+    game.press.assert_not_awaited()
+
+
+@pytest.mark.parametrize("remaining,clicks", [(80, 1), (100, 2)])
+async def test_coffee_retry_requires_unchanged_page_and_no_balance_debit(
+    monkeypatch, remaining, clicks
+):
+    from cloud_nte.game import daily
+
+    button = TextHit("提取收益", 0.99, 0.185, 0.867, 0.1, 0.03)
+    reward = TextHit("获得物品", 0.99, 0.5, 0.43, 0.08, 0.03)
+    game = SimpleNamespace(
+        tap=AsyncMock(),
+        wait_text=AsyncMock(
+            side_effect=[TaskError("game_page_not_recognized", "未看到奖励"), button, reward]
+        ),
+        find=AsyncMock(return_value=TextHit("商铺管理", 0.99, 0.08, 0.04, 0.1, 0.03)),
+        ctx=SimpleNamespace(log=lambda message: None),
+    )
+    monkeypatch.setattr(daily, "coffee_pending", AsyncMock(return_value=remaining))
+    if remaining < 100:
+        with pytest.raises(TaskError, match="停止重复领取"):
+            await daily.claim_coffee(game, button, 100)
+    else:
+        assert await daily.claim_coffee(game, button, 100) == (reward, 100)
+    assert game.tap.await_count == clicks
+
+
+@pytest.mark.parametrize("feedback_label,verified", [("获得物品", True), ("营收报告", False)])
+async def test_coffee_preserves_only_confirmed_receipts_on_cleanup_failure(
+    monkeypatch, feedback_label, verified
+):
+    from cloud_nte.game import daily
+
+    button = TextHit("提取收益", 0.99, 0.185, 0.867, 0.1, 0.03)
+    feedback = TextHit(feedback_label, 0.99, 0.5, 0.43, 0.08, 0.03)
+    monkeypatch.setattr(daily, "open_city", AsyncMock())
+    monkeypatch.setattr(daily, "coffee_pending", AsyncMock(return_value=100))
+    monkeypatch.setattr(daily, "claim_coffee", AsyncMock(return_value=(feedback, 100)))
+    game = SimpleNamespace(
+        wait_text=AsyncMock(return_value=button),
+        tap=AsyncMock(),
+        capture_evidence=AsyncMock(),
+        click_text=AsyncMock(side_effect=TaskError("game_page_not_recognized", "未看到确定")),
+        dismiss_reward=AsyncMock(side_effect=TaskError("reward_popup_not_closed", "未关闭")),
+    )
+    with pytest.raises(TaskError) as caught:
+        await daily.coffee(game)
+    assert caught.value.details["reward_verified"] == verified
+    assert caught.value.details["observed_pending"] == 100

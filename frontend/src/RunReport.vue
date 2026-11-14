@@ -21,7 +21,7 @@ function artifact(file:string){return `/api/v1/runs/${props.runId}/artifact?name
     <h3>各项执行结果</h3>
     <div v-for="step in result.steps" :key="step.step" class="step-outcome">
       <div><b>{{step.name}}</b><NTag size="small" :type="step.status==='failed'?'error':step.verified?'success':'default'">{{statusLabels[step.status]||step.status}}</NTag></div>
-      <p>{{step.message}}</p><small>{{step.verified?'已核对游戏状态':'尚未确认完成'}}<span v-if="step.code"> · {{step.code}}</span></small>
+      <p>{{step.message}}</p><small>{{step.verified?'已核对游戏状态':step.details?.reward_verified?'奖励已确认，收尾未完成':'尚未确认完成'}}<span v-if="step.code"> · {{step.code}}</span></small>
     </div>
   </section>
   <section v-if="stamina.plan" class="plan-report">

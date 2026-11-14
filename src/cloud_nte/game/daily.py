@@ -15,6 +15,45 @@ async def open_city(game: VisualGame):
     await game.wait_text(["一咖舍", "都市闲趣"], timeout=20, contains=True)
 
 
+async def coffee_pending(game):
+    hits = await game.texts((0.07, 0.69, 0.28, 0.15), fresh=True)
+    amounts = [
+        value
+        for hit in hits
+        if hit.score >= 0.8 and (value := integer_amount(hit.text)) is not None
+    ]
+    if len(amounts) != 1:
+        raise TaskError("coffee_balance_unreadable", "未可靠读取待提取营收，保留当前状态")
+    return amounts[0]
+
+
+async def claim_coffee(game, button, before):
+    for attempt in range(2):
+        await game.tap(button.x, button.y, settle=0.3)
+        try:
+            feedback = await game.wait_text(
+                ["营收报告", "获得物品"], (0.2, 0.12, 0.6, 0.5), timeout=8
+            )
+            return feedback, before
+        except TaskError as exc:
+            if exc.code != "game_page_not_recognized" or attempt:
+                raise
+            # Retry the free-income button once only if the original shop page
+            # is still clear and its pending balance has not decreased.
+            if not await game.find("商铺管理", (0, 0, 0.35, 0.15), fresh=True):
+                raise
+            after = await coffee_pending(game)
+            if after < before:
+                raise TaskError(
+                    "coffee_claim_unconfirmed",
+                    "营收余额已减少但奖励画面未确认，停止重复领取",
+                    details={"before": before, "after": after},
+                ) from exc
+            before = after
+            button = await game.wait_text("提取收益", (0.05, 0.75, 0.3, 0.2))
+            game.ctx.log("收菜点击后页面与余额未改变，重新定位按钮后重试一次")
+
+
 async def coffee(game: VisualGame):
     await open_city(game)
     # The city label floats above its 3D marker. Use the observed marker base,
@@ -23,29 +62,25 @@ async def coffee(game: VisualGame):
     await game.tap(hit.x, min(0.9, hit.y + 0.04), settle=2)
     await game.wait_text("商铺管理", (0, 0, 0.35, 0.15))
     button = await game.wait_text("提取收益", (0.05, 0.75, 0.3, 0.2))
-    hits = await game.texts((0.07, 0.69, 0.28, 0.15))
-    amounts = [
-        value
-        for hit in hits
-        if hit.score >= 0.8 and (value := integer_amount(hit.text)) is not None
-    ]
-    if len(amounts) != 1:
-        raise TaskError("coffee_balance_unreadable", "未可靠读取待提取营收，保留当前状态")
-    if amounts[0] == 0:
+    before = await coffee_pending(game)
+    if before == 0:
         return skip("一咖舍暂无待提取营收", verified=True, pending=0)
-    await game.tap(button.x, button.y, settle=1.5)
-    feedback = await game.wait_text(["营收报告", "获得物品"], (0.2, 0.12, 0.6, 0.5))
-    await game.capture_evidence("coffee_report")
+    feedback, before = await claim_coffee(game, button, before)
+    reward_verified = normalized_text(feedback.text) == "获得物品"
     try:
+        await game.capture_evidence("coffee_report")
         if normalized_text(feedback.text) == "营收报告":
             await game.click_text("确定", (0.3, 0.7, 0.4, 0.23))
+            await game.wait_text("获得物品", (0.2, 0.08, 0.6, 0.5))
+            reward_verified = True
         await game.dismiss_reward()
         await game.wait_text("商铺管理", (0, 0, 0.35, 0.15))
     except TaskError as exc:
-        exc.details.update(reward_verified=True, observed_pending=amounts[0])
-        exc.message = "一咖舍收益已领取，但关闭奖励页尚未确认；" + exc.message
+        exc.details.update(reward_verified=reward_verified, observed_pending=before)
+        if reward_verified:
+            exc.message = "一咖舍收益已领取，但关闭奖励页尚未确认；" + exc.message
         raise
-    return complete("已提取一咖舍营收并确认奖励", observed_pending=amounts[0])
+    return complete("已提取一咖舍营收并确认奖励", observed_pending=before)
 
 
 async def mail(game: VisualGame):

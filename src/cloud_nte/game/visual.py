@@ -217,7 +217,11 @@ class VisualGame:
             if hit:
                 return hit
             await asyncio.sleep(0.6)
-        raise TaskError("game_page_not_recognized", "未识别到预期的游戏页面或按钮，已停止该步骤")
+        raise TaskError(
+            "game_page_not_recognized",
+            "未识别到预期的游戏页面或按钮，已停止该步骤",
+            details={"expected_text": labels, "region": region},
+        )
 
     async def tap(self, x: float, y: float, *, settle=0.8):
         if not 0 <= x <= 1 or not 0 <= y <= 1:
@@ -226,9 +230,11 @@ class VisualGame:
         bounds = await self.browser.page.locator("#gameVideo video").bounding_box()
         if not bounds:
             raise TaskError("no_video", "游戏画面不可见，已停止输入")
-        await self.browser.page.mouse.click(
-            bounds["x"] + x * bounds["width"], bounds["y"] + y * bounds["height"], delay=80
-        )
+        px, py = bounds["x"] + x * bounds["width"], bounds["y"] + y * bounds["height"]
+        await self.browser.page.mouse.move(px, py)
+        # Allow the cloud-side cursor to reach the target before button-down.
+        await asyncio.sleep(0.15)
+        await self.browser.page.mouse.click(px, py, delay=80)
         self.current = None
         await asyncio.sleep(settle)
 
@@ -358,16 +364,19 @@ class VisualGame:
         return filename
 
     async def dismiss_reward(self) -> bool:
-        if await self.find(
-            ["获得物品", "获得奖励", "奖励获得", "获得道具"],
-            (0.2, 0.08, 0.6, 0.5),
-            contains=True,
-            fresh=True,
-        ):
+        labels = ["获得物品", "获得奖励", "奖励获得", "获得道具"]
+        region = (0.2, 0.08, 0.6, 0.5)
+        visible = await self.find(labels, region, contains=True, fresh=True)
+        if not visible:
+            return False
+        for _ in range(3):
             close_hint = await self.find("点击空白区域关闭", (0.2, 0.7, 0.6, 0.25), contains=True)
             if close_hint:
-                await self.tap(close_hint.x, close_hint.y)
+                await self.tap(close_hint.x, close_hint.y, settle=1.3)
             else:
-                await self.press("Escape")
-            return True
-        return False
+                await self.press("Escape", settle=1.3)
+            # The cloud game may ignore input during the reward animation.
+            # Retry only while the same reward overlay remains visible.
+            if not await self.find(labels, region, contains=True, fresh=True):
+                return True
+        raise TaskError("reward_popup_not_closed", "奖励弹窗仍未关闭，已停止该步骤")
