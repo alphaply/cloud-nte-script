@@ -36,10 +36,15 @@ async def coffee(game: VisualGame):
     await game.tap(button.x, button.y, settle=1.5)
     feedback = await game.wait_text(["营收报告", "获得物品"], (0.2, 0.12, 0.6, 0.5))
     await game.capture_evidence("coffee_report")
-    if normalized_text(feedback.text) == "营收报告":
-        await game.click_text("确定", (0.3, 0.7, 0.4, 0.23))
-    await game.dismiss_reward()
-    await game.wait_text("商铺管理", (0, 0, 0.35, 0.15))
+    try:
+        if normalized_text(feedback.text) == "营收报告":
+            await game.click_text("确定", (0.3, 0.7, 0.4, 0.23))
+        await game.dismiss_reward()
+        await game.wait_text("商铺管理", (0, 0, 0.35, 0.15))
+    except TaskError as exc:
+        exc.details.update(reward_verified=True, observed_pending=amounts[0])
+        exc.message = "一咖舍收益已领取，但关闭奖励页尚未确认；" + exc.message
+        raise
     return complete("已提取一咖舍营收并确认奖励", observed_pending=amounts[0])
 
 

@@ -321,3 +321,17 @@ async def test_empty_furniture_does_not_teleport_or_click_claim(monkeypatch):
     result = await house.furniture(game)
     assert result.status == "skipped" and result.verified
     game.click_text.assert_not_awaited()
+
+
+async def test_reward_popup_uses_observed_blank_area_close_prompt():
+    game = object.__new__(VisualGame)
+    game.find = AsyncMock(
+        side_effect=[
+            TextHit("获得物品", 0.99, 0.5, 0.43, 0.08, 0.03),
+            TextHit("点击空白区域关闭", 0.99, 0.5, 0.89, 0.1, 0.03),
+        ]
+    )
+    game.tap, game.press = AsyncMock(), AsyncMock()
+    assert await game.dismiss_reward()
+    game.tap.assert_awaited_once_with(0.5, 0.89)
+    game.press.assert_not_awaited()

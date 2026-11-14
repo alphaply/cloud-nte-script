@@ -318,6 +318,8 @@ class VisualGame:
             self.current = None
             if await self.map_ready():
                 return
+            if await self.dismiss_reward():
+                continue
             await self.press("Escape")
         raise TaskError("map_not_ready", "无法返回地图，已停止该步骤")
 
@@ -362,6 +364,10 @@ class VisualGame:
             contains=True,
             fresh=True,
         ):
-            await self.press("Escape")
+            close_hint = await self.find("点击空白区域关闭", (0.2, 0.7, 0.6, 0.25), contains=True)
+            if close_hint:
+                await self.tap(close_hint.x, close_hint.y)
+            else:
+                await self.press("Escape")
             return True
         return False

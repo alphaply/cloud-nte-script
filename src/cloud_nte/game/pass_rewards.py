@@ -69,7 +69,7 @@ async def free_track(game):
                 await game.wait_text(
                     ["获得物品", "获得道具", "获得奖励"], (0.2, 0.1, 0.6, 0.4), timeout=8
                 )
-                await game.press("Escape")
+                await game.dismiss_reward()
                 if not await game.markers("bp_free_claimed", region, fresh=True):
                     raise TaskError("pass_track_claim_unconfirmed", "免费环期奖励的领取标记未更新")
                 collected.append(level)
