@@ -612,6 +612,11 @@ export interface components {
              * @default 1
              */
             count: number;
+            /**
+             * Template Png
+             * @default
+             */
+            template_png: string;
         };
         /** HTTPValidationError */
         HTTPValidationError: {

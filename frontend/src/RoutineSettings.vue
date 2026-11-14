@@ -3,6 +3,7 @@ import { computed, ref, watch } from 'vue'
 import { NAlert, NButton, NCheckbox, NEmpty, NInput, NInputNumber, NSelect, NSwitch, NTag, useMessage } from 'naive-ui'
 import { api, type Account, type Routine, type PlanResolution, type Task } from './api'
 import TargetList from './TargetList.vue'
+import GiftPicker from './GiftPicker.vue'
 const props=defineProps<{accounts:Account[];tasks:Task[]}>()
 const emit=defineEmits<{(e:'run',accountId:string,taskId:string):void}>()
 type Catalog={steps:Record<string,string>;categories:Record<string,string>;presets:{id:string;name:string;description:string}[]}
@@ -11,9 +12,13 @@ const weekdays=['周一','周二','周三','周四','周五','周六','周日']
 const options=computed(()=>props.accounts.map(a=>({label:a.name,value:a.id})))
 const dirty=computed(()=>!!config.value&&JSON.stringify(config.value)!==saved.value)
 const combatKeys=['attack','e','q','r','Shift','1','2','3','4'].map(value=>({value,label:({attack:'普通攻击',Shift:'闪避'} as Record<string,string>)[value]||value.toUpperCase()}))
+const giftIndex=ref<number|null>(null)
+function openGift(index:number){if(!config.value?.gifts[index]?.character.trim()){message.error('请先填写游戏内角色名称');return}giftIndex.value=index}
+function chooseGift(value:{character:string;gift:string;template_png:string}){const item=giftIndex.value===null?undefined:config.value?.gifts[giftIndex.value];if(item){item.character=value.character;item.template_png=value.template_png;if(!item.gift.trim())item.gift=value.gift}giftIndex.value=null}
 let requestVersion=0
 watch(()=>props.accounts,accounts=>{if(!accountId.value&&accounts.length)accountId.value=accounts[0]!.id},{immediate:true})
 watch(accountId,async id=>{
+  giftIndex.value=null
   if(!id)return
   const version=++requestVersion;busy.value=true;config.value=null
   try{
@@ -51,7 +56,17 @@ function run(task:string){if(accountId.value&&canRun(task))emit('run',accountId.
         <div class="switch-line" style="margin-top:24px"><div><b>按星期分配体力</b><p>未设置的星期沿用默认副本；已启用但目标为空，表示当天休息。</p></div><NSwitch v-model:value="config.use_weekday_plan"/></div>
         <div v-if="config.use_weekday_plan" class="weekday-list"><details v-for="(day,index) in weekdays" :key="day"><summary>{{day}} <span>{{Object.hasOwn(config.weekday_targets,index+1)?config.weekday_targets[index+1]?.length?'已配置目标':'休息日':'沿用默认'}}</span></summary><NCheckbox :checked="Object.hasOwn(config.weekday_targets,index+1)" @update:checked="value=>toggleDay(index+1,value)">为{{day}}单独安排</NCheckbox><TargetList v-if="Object.hasOwn(config.weekday_targets,index+1)" v-model="config.weekday_targets[index+1]!" :categories="catalog.categories"/></details></div>
       </section>
-      <section class="panel"><div class="section-title"><h2>羁遇赠礼</h2><NButton size="small" :disabled="config.gifts.length>=10" @click="config.gifts.push({character:'',gift:'',count:1})">＋ 添加赠礼</NButton></div><p class="helper">只赠送明确配置且当前持有的礼物；不购买礼物。每个角色最多 3 份，总计最多 10 份，执行时还会检查游戏剩余次数。</p><div v-for="(gift,index) in config.gifts" :key="index" class="gift-row"><NInput v-model:value="gift.character" placeholder="角色名称" :maxlength="40"/><NInput v-model:value="gift.gift" placeholder="礼物名称" :maxlength="60"/><NInputNumber v-model:value="gift.count" :min="1" :max="3"/><NButton quaternary type="error" @click="config.gifts.splice(index,1)">移除</NButton></div><p v-if="!config.gifts.length" class="helper">尚未配置赠礼目标，日常会跳过此项。</p></section>
+      <section class="panel">
+        <div class="section-title"><h2>羁遇赠礼</h2><NButton size="small" :disabled="config.gifts.length>=10" @click="config.gifts.push({character:'',gift:'',count:1,template_png:''})">＋ 添加赠礼</NButton></div>
+        <p class="helper">填写角色名后，读取库存并点选普通礼物。每个角色每天最多 3 份，总计最多 10 份；满好感度、次数不足或特殊礼物会跳过。同日再次运行只补足配置数量。</p>
+        <div v-for="(gift,index) in config.gifts" :key="index" class="gift-row">
+          <NInput v-model:value="gift.character" placeholder="游戏内角色名称" :maxlength="40"/>
+          <div class="gift-selection"><img v-if="gift.template_png" :src="`data:image/png;base64,${gift.template_png}`" alt="已选择的礼物"/><div><NInput v-model:value="gift.gift" placeholder="礼物备注（可修改）" :maxlength="60"/><NButton size="small" style="margin-top:6px" @click="openGift(index)">{{gift.template_png?'重新选择':'读取并选择礼物'}}</NButton></div></div>
+          <NInputNumber v-model:value="gift.count" :min="1" :max="3"/><NButton quaternary type="error" @click="config.gifts.splice(index,1)">移除</NButton>
+        </div>
+        <p v-if="!config.gifts.length" class="helper">尚未配置赠礼目标，日常会跳过此项。</p>
+        <GiftPicker v-if="giftIndex!==null&&accountId&&config.gifts[giftIndex]" :key="`${accountId}-${giftIndex}`" :account-id="accountId" :character="config.gifts[giftIndex]!.character" @close="giftIndex=null" @selected="chooseGift"/>
+      </section>
       <section class="panel"><div class="section-title"><h2>异象巡礼周本</h2><NButton secondary :disabled="!canRun('weekly_boss')" @click="run('weekly_boss')">运行周本</NButton></div><NSelect v-model:value="config.weekly.targets" multiple filterable tag :options="config.weekly.targets.map(value=>({value,label:value}))" placeholder="填写游戏内周本名称，回车添加；按顺序轮换"/><div class="field-grid" style="margin-top:16px"><label>每周开始运行日<NSelect v-model:value="config.weekly.start_weekday" :options="weekdays.map((label,index)=>({label,value:index+1}))"/></label><label>本次最多领奖次数<NInputNumber v-model:value="config.weekly.max_rewards" :min="1" :max="3"/></label></div><p class="helper">先读取游戏中的本周剩余次数与体力，再决定挑战数量。未配置目标时跳过。</p></section>
       <section class="panel"><div class="section-title"><h2>店长特供 · 都市活力</h2><NButton secondary :disabled="!canRun('city_vitality')" @click="run('city_vitality')">运行挂机</NButton></div><div class="field-grid"><label>目标关卡名称<NInput v-model:value="config.city.stage_name" placeholder="填写游戏内关卡名称" :maxlength="80"/></label><label>最多轮数<NInputNumber v-model:value="config.city.max_rounds" :min="1" :max="500"/></label><label>最长挂机分钟<NInputNumber v-model:value="config.city.max_minutes" :min="1" :max="240"/></label></div><NCheckbox v-model:checked="config.city.afk_build_ready" style="margin-top:16px">已在游戏内配置店长特供挂机流派</NCheckbox><p class="helper">助手负责识别关卡、等待结算与重新开局。粉爪大劫案正在单独评估浏览器适配。</p></section>
       <section class="panel"><details><summary>战斗动作与超时</summary><p class="helper">仅在已确认的战斗场景执行，按顺序循环；可按队伍配置技能与换人。每次动作前检查结算和战败状态。</p><div class="field-grid"><label>单场战斗超时（秒）<NInputNumber v-model:value="config.combat.timeout_seconds" :min="30" :max="1800"/></label><label>最多战败重试<NInputNumber v-model:value="config.combat.max_retries" :min="0" :max="3"/></label></div><div v-for="(action,index) in config.combat.actions" :key="index" class="combat-row"><NSelect v-model:value="action.key" :options="combatKeys"/><label>按住秒数<NInputNumber v-model:value="action.hold_seconds" :min="0.05" :max="2" :step="0.1"/></label><label>等待秒数<NInputNumber v-model:value="action.wait_seconds" :min="0.1" :max="5" :step="0.1"/></label><NButton quaternary type="error" :disabled="config.combat.actions.length===1" @click="config.combat.actions.splice(index,1)">移除</NButton></div><NButton size="small" :disabled="config.combat.actions.length>=32" @click="config.combat.actions.push({key:'attack',hold_seconds:0.8,wait_seconds:0.3})">＋ 添加动作</NButton></details></section>
@@ -64,3 +79,4 @@ function run(task:string){if(accountId.value&&canRun(task))emit('run',accountId.
 @media(max-width:1000px){.field-grid{grid-template-columns:repeat(2,minmax(0,1fr))}.preset-grid{grid-template-columns:1fr}.gift-row,.combat-row{grid-template-columns:1fr 1fr}}
 @media(max-width:600px){.routine-bar{align-items:stretch;flex-direction:column}.field-grid,.gift-row,.combat-row{grid-template-columns:1fr}.section-title{gap:12px;flex-wrap:wrap}.save-bottom{padding:12px}.save-bottom span{max-width:55%}}
 </style>
+<style scoped>.gift-selection{display:flex;align-items:center;gap:10px;min-width:0}.gift-selection img{width:56px;height:56px;border-radius:6px;flex-shrink:0}.gift-selection>div{min-width:0;flex:1}</style>

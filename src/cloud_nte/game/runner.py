@@ -10,6 +10,7 @@ from cloud_nte.browser import CloudSite, TaskError
 from cloud_nte.game import daily
 from cloud_nte.game.cultivation import read_cultivation
 from cloud_nte.game.farming import stamina, stamina_operation
+from cloud_nte.game.gifts import capture_gifts, gifts
 from cloud_nte.game.house import furniture
 from cloud_nte.game.visual import VisualGame
 from cloud_nte.game.weekly import weekly, weekly_operation
@@ -21,6 +22,11 @@ class RoutineParams(StrictModel):
     timeout_seconds: int = Field(default=7200, ge=120, le=25200)
     queue_timeout_seconds: int = Field(default=3600, ge=10, le=21600)
     allow_paid_time: bool = False
+
+
+class GiftScanParams(RoutineParams):
+    character: str = Field(min_length=1, max_length=40)
+    timeout_seconds: int = Field(default=1200, ge=120, le=3600)
 
 
 FATAL_CODES = {
@@ -59,6 +65,7 @@ async def execute_steps(game, config, steps):
         "mail": daily.mail,
         "coffee": daily.coffee,
         "furniture": furniture,
+        "gifts": lambda game: gifts(game, config),
         "activity_rewards": daily.activity_rewards,
         "battle_pass": daily.battle_pass,
         "stamina": lambda game: stamina(game, config),
@@ -169,3 +176,10 @@ async def stamina_task(ctx, params):
 
 async def weekly_task(ctx, params):
     return await run_game(ctx, params, weekly_operation)
+
+
+async def gift_scan_task(ctx, params):
+    async def operation(game, config):
+        return await capture_gifts(game, params.character)
+
+    return await run_game(ctx, params, operation)

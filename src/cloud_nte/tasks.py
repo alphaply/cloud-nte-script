@@ -8,7 +8,15 @@ from typing import Callable
 from pydantic import Field
 
 from cloud_nte.browser import BrowserSession, CloudSite, TaskError
-from cloud_nte.game.runner import RoutineParams, daily_task, plan_task, stamina_task, weekly_task
+from cloud_nte.game.runner import (
+    GiftScanParams,
+    RoutineParams,
+    daily_task,
+    gift_scan_task,
+    plan_task,
+    stamina_task,
+    weekly_task,
+)
 from cloud_nte.schemas import StrictModel
 from cloud_nte.vision import Vision
 
@@ -284,6 +292,13 @@ async def probe_task(ctx: TaskContext, params: ProbeParams):
 
 
 TASKS = {
+    "gift_inventory": {
+        "name": "读取角色礼物",
+        "description": "读取指定角色首屏库存供 WebUI 点选，不赠送礼物",
+        "params": GiftScanParams,
+        "run": gift_scan_task,
+        "schedulable": False,
+    },
     "weekly_boss": {
         "name": "异象巡礼周本",
         "description": "检查剩余次数，按培养或周本配置执行；确认单次奖励与体力扣减",

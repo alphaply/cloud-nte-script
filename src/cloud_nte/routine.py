@@ -66,6 +66,27 @@ class GiftTarget(StrictModel):
     character: str = Field(min_length=1, max_length=40)
     gift: str = Field(min_length=1, max_length=60)
     count: int = Field(default=1, ge=1, le=3)
+    template_png: str = Field(default="", max_length=40000)
+
+    @field_validator("template_png")
+    @classmethod
+    def valid_template(cls, value):
+        if not value:
+            return value
+        import base64
+        from io import BytesIO
+
+        from PIL import Image
+
+        try:
+            data = base64.b64decode(value, validate=True)
+            with Image.open(BytesIO(data)) as image:
+                if image.format != "PNG" or image.size != (96, 96):
+                    raise ValueError("礼物图片必须为读取任务生成的 96×96 PNG")
+                image.verify()
+        except Exception as exc:
+            raise ValueError("礼物图片无效，请重新读取并选择") from exc
+        return value
 
     @field_validator("character", "gift")
     @classmethod

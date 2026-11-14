@@ -1,10 +1,13 @@
 """Verify routine forms on desktop/touch against a separate local test controller."""
 
 import asyncio
+import base64
 import json
 import uuid
+from io import BytesIO
 from pathlib import Path
 
+from PIL import Image
 from playwright.async_api import async_playwright
 
 from cloud_nte.config import Settings
@@ -52,6 +55,64 @@ async def main():
         await page.set_viewport_size({"width": 390, "height": 844})
         await page.screenshot(path=str(output / "routine-mobile.png"), full_page=True)
         assert await page.evaluate("document.documentElement.scrollWidth <= innerWidth")
+        # Capture is mocked; selection is persisted through the real routine API.
+        # The gift task must never be launched for this synthetic account.
+        image_buffer = BytesIO()
+        Image.new("RGB", (96, 96), color=(80, 140, 100)).save(image_buffer, format="PNG")
+        icon = base64.b64encode(image_buffer.getvalue()).decode()
+        gift_run = {
+            "id": "gift-ui-fixture",
+            "account_id": account["id"],
+            "task_id": "gift_inventory",
+            "status": "succeeded",
+            "result": {
+                "character": "界面测试角色",
+                "affection_level": 9,
+                "gifts": [
+                    {
+                        "slot": index,
+                        "quantity": 8,
+                        "special": index == 0,
+                        "template_png": icon,
+                        "daily_remaining": 5,
+                        "character_remaining": 3,
+                    }
+                    for index in range(10)
+                ],
+            },
+        }
+        await page.route(
+            "**/api/v1/runs",
+            lambda route: route.fulfill(
+                json={**gift_run, "status": "queued", "result": None}
+                if route.request.method == "POST"
+                else []
+            ),
+        )
+        await page.route(
+            "**/api/v1/runs/gift-ui-fixture", lambda route: route.fulfill(json=gift_run)
+        )
+        await page.get_by_role("button", name="添加赠礼", exact=False).click()
+        await page.get_by_placeholder("游戏内角色名称", exact=True).fill("界面测试角色")
+        await page.get_by_role("button", name="读取并选择礼物", exact=True).click()
+        await page.get_by_role("button", name="开始读取", exact=True).click()
+        await page.locator(".gift-options button").last.wait_for()
+        assert await page.locator(".gift-options button").first.is_disabled()
+        await page.screenshot(path=str(output / "gift-picker-mobile.png"))
+        assert await page.evaluate("document.documentElement.scrollWidth <= innerWidth")
+        await page.locator(".gift-options button").last.click()
+        async with page.expect_response(
+            lambda response: (
+                response.request.method == "PUT"
+                and response.url.endswith(f"/accounts/{account['id']}/routine")
+            )
+        ) as saved_response:
+            await page.get_by_role("button", name="保存配置", exact=True).last.click()
+        assert (await saved_response.value).ok
+        stored = await (await page.request.get(f"/api/v1/accounts/{account['id']}/routine")).json()
+        assert stored["gifts"][0]["template_png"] == icon
+        assert stored["gifts"][0]["character"] == "界面测试角色"
+        await page.unroute("**/api/v1/runs")
         # Synthetic API responses exercise the failure report without creating a
         # game run or altering real account data. A confirmed claim must remain
         # visible even when the subsequent exit failed and no plan exists.
@@ -102,6 +163,8 @@ async def main():
                     "schedule_not_enabled": True,
                     "mobile_overflow": False,
                     "partial_reward_visible": True,
+                    "gift_picker_saved": True,
+                    "special_gift_disabled": True,
                     "errors": errors,
                 }
             )

@@ -147,18 +147,22 @@ async def inspect(args):
                                 }:
                                     raise ValueError("Unsupported inspection key")
                                 await browser.page.keyboard.press(key)
-                            elif kind == "click":
+                            elif kind in {"click", "hover"}:
                                 x, y = float(command["x"]), float(command["y"])
                                 if not 0 <= x <= 1 or not 0 <= y <= 1:
                                     raise ValueError("Click outside game surface")
                                 bounds = await browser.page.locator(
                                     "#gameVideo video"
                                 ).bounding_box()
-                                await browser.page.mouse.click(
-                                    bounds["x"] + bounds["width"] * x,
-                                    bounds["y"] + bounds["height"] * y,
-                                    delay=80,
-                                )
+                                px = bounds["x"] + bounds["width"] * x
+                                py = bounds["y"] + bounds["height"] * y
+                                await browser.page.mouse.move(px, py)
+                                await asyncio.sleep(0.15)
+                                if kind == "click":
+                                    button = command.get("button", "left")
+                                    if button not in {"left", "right", "middle"}:
+                                        raise ValueError("Unsupported mouse button")
+                                    await browser.page.mouse.click(px, py, delay=80, button=button)
                             elif kind == "wheel":
                                 await browser.page.mouse.wheel(
                                     0, max(-1500, min(1500, command["dy"]))
@@ -302,19 +306,63 @@ async def inspect(args):
 
                                         reload(city)
                                         result = await city.open_owner_selection(game)
+                                    elif name in {
+                                        "fountain",
+                                        "fountain_open",
+                                        "gift_scan",
+                                        "gifts",
+                                        "city_vitality",
+                                    }:
+                                        from cloud_nte.routine import RoutineConfig
+
+                                        module_name = {
+                                            "fountain": "fountain",
+                                            "fountain_open": "fountain",
+                                            "gift_scan": "gifts",
+                                            "gifts": "gifts",
+                                            "city_vitality": "city",
+                                        }[name]
+                                        module = reload(
+                                            import_module("cloud_nte.game." + module_name)
+                                        )
+                                        result = await getattr(module, name)(
+                                            game,
+                                            RoutineConfig.model_validate(command.get("config", {})),
+                                        )
+                                        if hasattr(result, "__dataclass_fields__"):
+                                            result = asdict(result)
                                     else:
                                         raise ValueError("Unknown inspection action")
                                 except TaskError as exc:
                                     if exc.status == "waiting_login":
                                         raise
-                                    result = {"code": exc.code, "message": exc.message}
+                                    result = {
+                                        "code": exc.code,
+                                        "message": exc.message,
+                                        "details": exc.details,
+                                    }
                                 (output / f"{name}_result.json").write_text(
                                     json.dumps(result, ensure_ascii=False, default=str),
                                     encoding="utf-8",
                                 )
+                                summary = result
+                                if isinstance(result, dict) and isinstance(
+                                    result.get("gifts"), list
+                                ):
+                                    summary = {
+                                        **result,
+                                        "gifts": [
+                                            {
+                                                key: value
+                                                for key, value in item.items()
+                                                if key != "template_png"
+                                            }
+                                            for item in result["gifts"]
+                                        ],
+                                    }
                                 print(
                                     json.dumps(
-                                        {"action": name, "result": result},
+                                        {"action": name, "result": summary},
                                         ensure_ascii=True,
                                         default=str,
                                     ),
