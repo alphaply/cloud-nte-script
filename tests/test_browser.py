@@ -8,7 +8,7 @@ from pathlib import Path
 import pytest
 from PIL import Image
 
-from cloud_nte.browser import GAME_URL, BrowserSession, CloudSite, TaskError
+from cloud_nte.browser import GAME_URL, BrowserSession, CloudSite, TaskError, headed_viewport
 from cloud_nte.config import Settings
 
 pytestmark = pytest.mark.browser
@@ -53,6 +53,26 @@ async def test_headless_frames_clicks_text_and_relative_input(chrome, tmp_path, 
             320,
             180,
         )
+
+
+def test_headed_viewport_fits_scaled_desktop_work_area():
+    assert headed_viewport((0, 0, 1536, 912)) == {"width": 1280, "height": 720}
+    assert headed_viewport((-1920, 0, 0, 1040)) == {"width": 1600, "height": 900}
+    assert headed_viewport((0, 0, 1024, 768)) == {"width": 960, "height": 540}
+
+
+async def test_smaller_viewport_frames_crop_and_input_stay_aligned(chrome, tmp_path):
+    async with BrowserSession(
+        chrome, tmp_path / "profile", viewport={"width": 1280, "height": 720}
+    ) as browser:
+        await browser.page.set_content("""<div id="captcha" style="position:absolute;right:0;bottom:0;width:360px;height:280px;background:blue"></div>
+            <script>document.addEventListener('mousedown',e=>window.point=[e.clientX,e.clientY])</script>""")
+        data = await browser.frames.capture()
+        assert Image.open(io.BytesIO(data)).size == (1280, 720)
+        await browser.frames.capture(focus_login=True)
+        assert browser.frames.last_region == {"x": 908, "y": 428, "width": 372, "height": 292}
+        await browser.input.command({"type": "pointer_down", "x": 0.5, "y": 0.5})
+        assert await browser.page.evaluate("point") == [640, 360]
 
 
 async def test_cancelled_hold_releases_key(chrome, tmp_path, origin):
@@ -193,3 +213,15 @@ async def test_verification_and_offline_states_stop_execution(chrome, tmp_path):
         with pytest.raises(TaskError) as raised:
             await site.enter_game(10, lambda _: None)
         assert raised.value.code == "network_offline"
+
+
+async def test_provider_c92_dialog_ends_queue_even_when_browser_is_online(chrome, tmp_path):
+    async with BrowserSession(chrome, tmp_path / "profile") as browser:
+        await browser.page.set_content("""<div class="login-after-panel"><div class="uid-panel"><span>12345</span></div></div>
+            <button class="start-game-btn">Start</button>
+            <div class="remind-popup"><div class="scroll-panel">网络错误，请稍后重试（C92）</div></div>""")
+        assert await browser.page.evaluate("navigator.onLine")
+        with pytest.raises(TaskError) as raised:
+            await CloudSite(browser).enter_game(100, lambda _: None)
+        assert raised.value.code == "provider_network_error"
+        assert "C92" in raised.value.message

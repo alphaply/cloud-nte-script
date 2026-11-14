@@ -27,6 +27,18 @@ async def main(headed=False):
             headlessPlatform:navigator.platform
         })""")
         result["mode"] = "headed" if headed else "headless"
+        result["viewport"] = browser.page.viewport_size
+        if headed:
+            session = await browser.context.new_cdp_session(browser.page)
+            window = await session.send("Browser.getWindowForTarget")
+            result["window_bounds"] = window["bounds"]
+            result["desktop_work_area"] = browser.work_area
+            bounds = window["bounds"]
+            left, top, right, bottom = browser.work_area
+            assert left <= bounds["left"] and top <= bounds["top"]
+            assert bounds["left"] + bounds["width"] <= right
+            assert bounds["top"] + bounds["height"] <= bottom
+            await session.detach()
         result["authenticated_game_test"] = "not performed"
         await browser.page.screenshot(path=str(output / f"landing-{result['mode']}.png"))
         (output / f"result-{result['mode']}.json").write_text(

@@ -57,8 +57,7 @@ def worker_main(spec: dict, events, commands, cancel):
                                         {
                                             "type": "frame",
                                             "data": base64.b64encode(data).decode(),
-                                            "width": 1920,
-                                            "height": 1080,
+                                            **browser.frames.viewport,
                                             "region": browser.frames.last_region,
                                         }
                                     )

@@ -1,4 +1,6 @@
 import asyncio
+import re
+import sys
 import time
 from pathlib import Path
 
@@ -9,6 +11,27 @@ from cloud_nte.cloud_queue import QueueTracker
 
 GAME_URL = "https://yh.wanmei.com/cloud/"
 VIEWPORT = {"width": 1920, "height": 1080}
+
+
+def desktop_work_area() -> tuple[int, int, int, int]:
+    if sys.platform == "win32":
+        import ctypes
+        from ctypes import wintypes
+
+        rectangle = wintypes.RECT()
+        if ctypes.windll.user32.SystemParametersInfoW(48, 0, ctypes.byref(rectangle), 0):
+            return rectangle.left, rectangle.top, rectangle.right, rectangle.bottom
+    return 0, 0, 1366, 900
+
+
+def headed_viewport(work_area: tuple[int, int, int, int]) -> dict[str, int]:
+    left, top, right, bottom = work_area
+    available_width, available_height = right - left - 32, bottom - top - 120
+    for width, height in ((1600, 900), (1280, 720), (960, 540), (640, 360)):
+        if width <= available_width and height <= available_height:
+            return {"width": width, "height": height}
+    width = max(160, min(available_width // 16, available_height // 9) * 16)
+    return {"width": width, "height": width * 9 // 16}
 
 
 class TaskError(Exception):
@@ -96,7 +119,11 @@ class FrameSource:
     def __init__(self, page):
         self.page = page
         self.last_latency_ms = 0.0
-        self.last_region = {"x": 0, "y": 0, **VIEWPORT}
+        self.last_region = {"x": 0, "y": 0, **self.viewport}
+
+    @property
+    def viewport(self):
+        return self.page.viewport_size or VIEWPORT
 
     async def login_region(self):
         # Inspect geometry only. CAPTCHA contents are handled exclusively by the user.
@@ -120,21 +147,22 @@ class FrameSource:
             bounds = await element.bounding_box()
             if (
                 bounds
-                and 180 <= bounds["width"] < VIEWPORT["width"] * 0.9
+                and 180 <= bounds["width"] < self.viewport["width"] * 0.9
                 and 100 <= bounds["height"]
             ):
                 return self._padded(bounds)
-        return {"x": 0, "y": 0, **VIEWPORT}
+        return {"x": 0, "y": 0, **self.viewport}
 
-    @staticmethod
-    def _padded(bounds):
+    def _padded(self, bounds):
         margin = 12
-        x, y = max(0, bounds["x"] - margin), max(0, bounds["y"] - margin)
+        size = self.viewport
+        x = max(0, min(size["width"] - 1, bounds["x"] - margin))
+        y = max(0, min(size["height"] - 1, bounds["y"] - margin))
         return {
             "x": x,
             "y": y,
-            "width": min(VIEWPORT["width"] - x, bounds["width"] + margin * 2),
-            "height": min(VIEWPORT["height"] - y, bounds["height"] + margin * 2),
+            "width": max(1, min(size["width"], bounds["x"] + bounds["width"] + margin) - x),
+            "height": max(1, min(size["height"], bounds["y"] + bounds["height"] + margin) - y),
         }
 
     async def capture(
@@ -149,7 +177,7 @@ class FrameSource:
         else:
             if not freeze_region:
                 self.last_region = (
-                    await self.login_region() if focus_login else {"x": 0, "y": 0, **VIEWPORT}
+                    await self.login_region() if focus_login else {"x": 0, "y": 0, **self.viewport}
                 )
             data = await self.page.screenshot(
                 type="jpeg", quality=75, timeout=5000, clip=self.last_region
@@ -159,8 +187,14 @@ class FrameSource:
 
 
 class BrowserSession:
-    def __init__(self, chrome: Path, profile: Path, headless: bool = True):
+    def __init__(
+        self, chrome: Path, profile: Path, headless: bool = True, viewport: dict | None = None
+    ):
         self.chrome, self.profile, self.headless = chrome, profile, headless
+        self.work_area = desktop_work_area() if not headless else None
+        self.viewport = viewport or (
+            VIEWPORT.copy() if headless else headed_viewport(self.work_area)
+        )
         self.context = self.page = self.playwright = None
         self.lock = FileLock(str(profile) + ".lock", timeout=0)
 
@@ -171,11 +205,22 @@ class BrowserSession:
         self.lock.acquire()
         try:
             self.playwright = await async_playwright().start()
+            window_args = []
+            if self.work_area:
+                left, top, right, bottom = self.work_area
+                outer_width, outer_height = (
+                    self.viewport["width"] + 16,
+                    self.viewport["height"] + 88,
+                )
+                window_args = [
+                    f"--window-size={outer_width},{outer_height}",
+                    f"--window-position={left + (right - left - outer_width) // 2},{top + (bottom - top - outer_height) // 2}",
+                ]
             self.context = await self.playwright.chromium.launch_persistent_context(
                 str(self.profile),
                 executable_path=str(self.chrome),
                 headless=self.headless,
-                viewport=VIEWPORT,
+                viewport=self.viewport,
                 device_scale_factor=1,
                 locale="zh-CN",
                 timezone_id="Asia/Shanghai",
@@ -186,11 +231,29 @@ class BrowserSession:
                     "--disable-background-timer-throttling",
                     "--disable-renderer-backgrounding",
                     "--disable-breakpad",
+                    *window_args,
                 ],
             )
             self.page = (
                 self.context.pages[0] if self.context.pages else await self.context.new_page()
             )
+            if self.work_area:
+                session = await self.context.new_cdp_session(self.page)
+                window = await session.send("Browser.getWindowForTarget")
+                await session.send(
+                    "Browser.setWindowBounds",
+                    {
+                        "windowId": window["windowId"],
+                        "bounds": {
+                            "windowState": "normal",
+                            "left": left + (right - left - outer_width) // 2,
+                            "top": top + (bottom - top - outer_height) // 2,
+                            "width": outer_width,
+                            "height": outer_height,
+                        },
+                    },
+                )
+                await session.detach()
             self.page.set_default_timeout(8000)
             self.page.on("dialog", lambda dialog: dialog.dismiss())
             self.input = InputController(self.page)
@@ -241,6 +304,7 @@ class CloudSite:
             raise TaskError(
                 "verification_required", "出现登录或验证码界面，请人工接管", "waiting_login"
             )
+        await self.raise_service_error()
         identity = await self.identity()
         if not identity:
             raise TaskError("login_required", "登录已失效，请打开登录接管", "waiting_login")
@@ -249,6 +313,23 @@ class CloudSite:
         if identity != expected:
             raise TaskError("account_mismatch", "当前登录 UID 与绑定账号不一致", "waiting_login")
         return identity
+
+    async def raise_service_error(self):
+        # Only inspect the provider's known notice dialog, never login field contents.
+        notice = self.page.locator(".remind-popup:visible .scroll-panel").first
+        if not await notice.count():
+            return
+        text = await notice.inner_text()
+        if re.search(
+            r"网络(?:错误|异常|故障)|连接(?:失败|断开)|服务(?:器)?繁忙|游戏启动失败", text
+        ):
+            code = re.search(r"[（(]([A-Z]\d{1,5})[）)]", text)
+            suffix = f"（{code[1]}）" if code else ""
+            raise TaskError(
+                "provider_network_error", f"官方云服务提示网络或连接异常{suffix}，已结束本次运行"
+            )
+        if re.search(r"时长(?:不足|已用尽|已耗尽)|剩余时长.*不足", text):
+            raise TaskError("insufficient_time", "官方提示云时长不足，已停止任务")
 
     async def authentication_challenge(self):
         return (
@@ -318,6 +399,7 @@ class CloudSite:
         end = time.monotonic() + timeout
         reported_queue = False
         while time.monotonic() < end:
+            await self.raise_service_error()
             if not await self.page.evaluate("navigator.onLine"):
                 raise TaskError("network_offline", "浏览器检测到网络已断开，已退出当前队列")
             if await self.authentication_challenge():
