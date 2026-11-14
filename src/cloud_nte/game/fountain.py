@@ -61,9 +61,14 @@ def in_box(hit, bounds):
     return x1 <= hit.x * 1920 <= x2 and y1 <= hit.y * 1080 <= y2
 
 
-async def walk_to(game, marker, bounds, key, *, motion_limit=35, missing_limit=12):
+async def walk_to(
+    game, marker, bounds, key, *, motion_limit=35, missing_limit=12, route_label="喷泉路线"
+):
     """Short released movements; no-progress and time limits never hold a key open."""
-    game.ctx.log(f"喷泉路线：开始观察{'书店' if marker == 'minimap_bookshop' else '喷泉'}地标")
+    label = {"minimap_bookshop": "书店", "minimap_fountain": "喷泉", "minimap_tower": "海默塔"}[
+        marker
+    ]
+    game.ctx.log(f"{route_label}：开始观察{label}地标")
     deadline = time.monotonic() + max(150, motion_limit * 8)
     moved = missing = stagnant = 0.0
     previous = None
@@ -77,8 +82,9 @@ async def walk_to(game, marker, bounds, key, *, motion_limit=35, missing_limit=1
             # near the circular minimap edge the icon is visibly clipped.
             reached = math.dist((hit.x * 1920, hit.y * 1080), (156, 139)) <= 76
         if reached:
-            game.ctx.log(f"喷泉路线：已到达路段目标，累计移动 {moved:.1f} 秒")
-            await game.capture_evidence(f"fountain_route_{marker}_{key}_{bounds[0]}")
+            game.ctx.log(f"{route_label}：已到达路段目标，累计移动 {moved:.1f} 秒")
+            prefix = "owner" if marker == "minimap_tower" else "fountain"
+            await game.capture_evidence(f"{prefix}_route_{marker}_{key}_{bounds[0]}")
             return
         if hit:
             position = (hit.x * 1920, hit.y * 1080)
@@ -88,11 +94,13 @@ async def walk_to(game, marker, bounds, key, *, motion_limit=35, missing_limit=1
                 stagnant = 0
             previous, missing = position, 0
             if stagnant >= 3:
-                raise TaskError("route_stalled", "喷泉路线地标停止移动，已停步并保留画面")
+                raise TaskError("route_stalled", f"{route_label}地标停止移动，已停步并保留画面")
         else:
             missing += 0.5
             if missing >= missing_limit:
-                raise TaskError("route_landmark_missing", "喷泉路线地标未出现或丢失，已停止移动")
+                raise TaskError(
+                    "route_landmark_missing", f"{route_label}地标未出现或丢失，已停止移动"
+                )
         # Landmarks use one small frame crop each pulse. Recheck the HUD every
         # four pulses instead of OCR on every 0.5-second movement.
         if checks % 4 == 0 and not await game.map_ready():
@@ -107,7 +115,7 @@ async def walk_to(game, marker, bounds, key, *, motion_limit=35, missing_limit=1
                 if exc.code != "map_not_ready":
                     raise
                 raise TaskError(
-                    "unexpected_game_page", "喷泉路线期间离开大世界，已停止移动"
+                    "unexpected_game_page", f"{route_label}期间离开大世界，已停止移动"
                 ) from exc
             continue
         await game.browser.input.hold(key, 0.5)
@@ -115,7 +123,7 @@ async def walk_to(game, marker, bounds, key, *, motion_limit=35, missing_limit=1
         checks += 1
         game.current = None
         await asyncio.sleep(0.15)
-    raise TaskError("route_timeout", "喷泉路段达到移动上限，已释放按键")
+    raise TaskError("route_timeout", f"{route_label}达到移动上限，已释放按键")
 
 
 async def fountain_open(game, config=None):

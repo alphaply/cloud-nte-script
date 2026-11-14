@@ -306,6 +306,19 @@ async def inspect(args):
 
                                         reload(city)
                                         result = await city.open_owner_selection(game)
+                                    elif name == "owner_zero_round":
+                                        from cloud_nte.game import city
+
+                                        reload(city)
+                                        await city.open_owner_selection(game)
+                                        before = await city.read_vitality(game)
+                                        if before != 0:
+                                            raise TaskError(
+                                                "probe_requires_zero",
+                                                "此诊断只允许在都市活力为 0 时运行",
+                                            )
+                                        await city.select_owner_stage(game)
+                                        result = await city.owner_round(game, before)
                                     elif name in {
                                         "fountain",
                                         "fountain_open",

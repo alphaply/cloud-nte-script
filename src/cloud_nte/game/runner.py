@@ -9,6 +9,7 @@ from pydantic import Field
 
 from cloud_nte.browser import CloudSite, TaskError
 from cloud_nte.game import daily
+from cloud_nte.game.city import city_operation
 from cloud_nte.game.cultivation import read_cultivation
 from cloud_nte.game.farming import stamina, stamina_operation
 from cloud_nte.game.fountain import fountain
@@ -193,6 +194,10 @@ async def stamina_task(ctx, params):
 
 async def weekly_task(ctx, params):
     return await run_game(ctx, params, weekly_operation)
+
+
+async def city_task(ctx, params):
+    return await run_game(ctx, params, city_operation)
 
 
 async def gift_scan_task(ctx, params):

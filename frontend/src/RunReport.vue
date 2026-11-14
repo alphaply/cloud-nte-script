@@ -10,6 +10,7 @@ const claimReports=computed(()=>{
   if(partial)reports.push({name:'本次执行已确认的领奖',...partial})
   return reports
 })
+const cityReport=computed(()=>props.result.details?.city_rounds?props.result.details:props.result.steps?.find((item:any)=>item.details?.city_rounds)?.details)
 const categories:Record<string,string>={character_exp:'角色经验',arc_exp:'弧盘经验',coins:'甲硬币',ability:'异能升级材料',arc:'弧盘突破材料',console:'空幕',weekly:'异象巡礼',hunter:'异象追猎'}
 const evidence=computed(()=>({...props.result.input_evidence,...props.result.evidence}))
 const stages:Record<string,string>={before:'输入前',menu:'菜单展开',restored:'菜单收起',moved:'移动后',camera:'视角输入后',coffee_report:'收菜结果',mail_reward:'邮件奖励',activity_rewards:'活跃度奖励',battle_pass_tasks:'环期任务',battle_pass_free:'免费环期奖励',weekly_allowance:'本周领奖次数',cultivation_plan:'培养计划',game_task_failed:'停止时的游戏画面',furniture_empty:'家具领取次数',furniture_reward:'家具奖励'}
@@ -34,6 +35,10 @@ function artifact(file:string){return `/api/v1/runs/${props.runId}/artifact?name
   <section v-for="(report,index) in claimReports" :key="index" class="plan-report">
     <h3>{{report.name}} · 领奖记录</h3><p><b>已确认消耗 {{report.stamina_spent}} 体力</b></p>
     <div class="report-table"><table><thead><tr><th>已领奖副本</th><th>消耗</th><th>体力余额变化</th></tr></thead><tbody><tr v-for="(claim,itemIndex) in report.claims" :key="itemIndex"><td>{{claim.target_name}}</td><td>{{claim.cost}}</td><td>{{claim.before}} → {{claim.after}}</td></tr></tbody></table></div>
+  </section>
+  <section v-if="cityReport?.city_rounds?.length" class="plan-report">
+    <h3>店长特供 · 结算记录</h3><p><b>已核对消耗 {{cityReport.vitality_spent}} 都市活力</b></p>
+    <div class="report-table"><table><thead><tr><th>关卡</th><th>活力变化</th><th>营业额</th><th>结果确认</th></tr></thead><tbody><tr v-for="(round,index) in cityReport.city_rounds" :key="index"><td>{{round.stage_name}}</td><td>{{round.before}} → {{round.after}}</td><td>{{round.revenue??'达标'}}<span v-if="round.target_revenue"> / {{round.target_revenue}}</span></td><td>{{round.zero_vitality_probe?'零活力流程测试':round.reward_verified?'奖励与扣减已确认':'扣减已确认，奖励待核对'}}</td></tr></tbody></table></div>
   </section>
   <div v-if="Object.keys(evidence).length" class="evidence-grid"><a v-for="(file,stage) in evidence" :key="stage" :href="artifact(file)" target="_blank" rel="noopener"><span>{{evidenceLabel(stage)}}</span><img :src="artifact(file)" alt="游戏任务结果画面" loading="lazy"/></a></div>
   <a v-if="result.artifact" :href="artifact(result.artifact)" target="_blank" rel="noopener">查看失败时的游戏画面 →</a>

@@ -68,5 +68,26 @@
     "capture_date": "2026-11-15",
     "source": "Self-captured official cloud browser game UI; navigation icon only",
     "sha256": "945403f9bb78327b170257547b7e37a696f22ea4b6125b787b17e3e0c4fb7f35"
+  },
+  "map_tower": {
+    "file": "map_tower.png",
+    "reference_width": 1920,
+    "capture_date": "2026-11-15",
+    "source": "Self-captured official cloud browser game UI; navigation icon only",
+    "sha256": "314806f7fe8646812d64bbdb9c98f80f1cebd021d30957837830f4d44064e87d"
+  },
+  "minimap_tower": {
+    "file": "minimap_tower.png",
+    "reference_width": 1920,
+    "capture_date": "2026-11-15",
+    "source": "Self-captured official cloud browser game UI; navigation icon only",
+    "sha256": "3d456493cd4d5ed9b98e8e90c66a73df39f7f04006edfa5f8302f76495119976"
+  },
+  "owner_goal": {
+    "file": "owner_goal.png",
+    "reference_width": 1920,
+    "capture_date": "2026-11-15",
+    "source": "Self-captured official cloud browser game UI; completed business goal star only",
+    "sha256": "bb8d6bd664158500bd57ae5577e886a3dfb5ce3248751703b6242796fa08960c"
   }
 }

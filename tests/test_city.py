@@ -1,0 +1,255 @@
+from types import SimpleNamespace
+from unittest.mock import AsyncMock, Mock
+
+import pytest
+
+from cloud_nte.browser import TaskError
+from cloud_nte.game import city
+from cloud_nte.game.visual import TextHit
+from cloud_nte.routine import RoutineConfig
+
+
+def hit(text, score=0.99):
+    return TextHit(text, score, 0.1, 0.4, 0.05, 0.03)
+
+
+def game_stub():
+    return SimpleNamespace(
+        texts=AsyncMock(return_value=[]),
+        find=AsyncMock(return_value=False),
+        markers=AsyncMock(return_value=[]),
+        tap=AsyncMock(),
+        scroll=AsyncMock(),
+        wait_text=AsyncMock(),
+        click_text=AsyncMock(),
+        capture_evidence=AsyncMock(),
+        dismiss_reward=AsyncMock(),
+        ctx=SimpleNamespace(log=Mock(), emit=Mock()),
+        step_results=[],
+    )
+
+
+def configured(**changes):
+    return RoutineConfig(city={"afk_build_ready": True, **changes})
+
+
+@pytest.mark.parametrize(
+    "text,expected",
+    [
+        ("1-1 新品练习I", True),
+        ("1-1新品练习Ⅰ", True),
+        ("1-1 新品练习", True),
+        ("1-10新品练习I", False),
+        ("1-1 咖啡机关枪", False),
+        ("新品练习I", False),
+    ],
+)
+def test_stage_requires_exact_number_and_name(text, expected):
+    assert city.stage_one(text) is expected
+
+
+@pytest.mark.parametrize(
+    "text,capacity,overflow,expected",
+    [
+        ("0 / 700", 700, False, 0),
+        ("700/700", 700, False, 700),
+        ("701/700", 700, False, None),
+        ("40/360", 700, False, None),
+        ("0/7000", 700, False, None),
+        ("120/100", 100, True, 120),
+        ("120/100", 100, False, None),
+        ("120", 100, True, None),
+    ],
+)
+def test_counters_require_expected_capacity(text, capacity, overflow, expected):
+    assert city.parse_ratio(text, capacity, overflow=overflow) == expected
+
+
+async def test_ambiguous_vitality_never_chooses_a_counter():
+    game = game_stub()
+    game.texts.return_value = [hit("4/700"), hit("40/700")]
+    with pytest.raises(TaskError) as error:
+        await city.read_vitality(game)
+    assert error.value.code == "city_vitality_unreadable"
+    assert game.texts.await_count == 1
+
+
+async def test_fading_counter_retries_only_reading(monkeypatch):
+    monkeypatch.setattr(city, "asyncio", SimpleNamespace(sleep=AsyncMock()))
+    game = game_stub()
+    game.texts.side_effect = [[], [hit("0/700", 0.6)], [hit("0/700")]]
+    assert await city.read_vitality(game, fresh=False) == 0
+    assert [call.kwargs["fresh"] for call in game.texts.call_args_list] == [False, True, True]
+    game.click_text.assert_not_awaited()
+    game.tap.assert_not_awaited()
+
+
+async def test_unconfirmed_build_does_not_navigate(monkeypatch):
+    opening = AsyncMock()
+    monkeypatch.setattr(city, "open_owner_selection", opening)
+    result = await city.city_vitality(game_stub(), RoutineConfig())
+    assert result.status == "skipped" and not result.verified
+    opening.assert_not_awaited()
+
+
+async def test_other_stage_is_rejected_before_navigation(monkeypatch):
+    opening = AsyncMock()
+    monkeypatch.setattr(city, "open_owner_selection", opening)
+    with pytest.raises(TaskError) as error:
+        await city.city_vitality(game_stub(), configured(stage_name="1-10"))
+    assert error.value.code == "owner_stage_unsupported"
+    opening.assert_not_awaited()
+
+
+async def test_empty_vitality_stops_before_stage_selection(monkeypatch):
+    monkeypatch.setattr(city, "open_owner_selection", AsyncMock())
+    monkeypatch.setattr(city, "read_vitality", AsyncMock(return_value=0))
+    select = AsyncMock()
+    monkeypatch.setattr(city, "select_owner_stage", select)
+    game = game_stub()
+    result = await city.city_vitality(game, configured())
+    assert result.status == "skipped" and result.verified
+    select.assert_not_awaited()
+    game.click_text.assert_not_awaited()
+
+
+def receipt(before=8, after=4):
+    return {
+        "before": before,
+        "after": after,
+        "cost": before - after,
+        "settlement_verified": True,
+        "reward_verified": True,
+    }
+
+
+async def test_each_round_reselects_stage_and_stops_at_zero(monkeypatch):
+    monkeypatch.setattr(city, "open_owner_selection", AsyncMock())
+    monkeypatch.setattr(city, "read_vitality", AsyncMock(return_value=8))
+    select = AsyncMock()
+    monkeypatch.setattr(city, "select_owner_stage", select)
+    rounds = AsyncMock(side_effect=[receipt(), receipt(4, 0)])
+    monkeypatch.setattr(city, "owner_round", rounds)
+    result = await city.city_vitality(game_stub(), configured(max_rounds=5))
+    assert result.verified and result.details["vitality_spent"] == 8
+    assert result.details["stop_reason"] == "vitality_empty"
+    assert select.await_count == rounds.await_count == 2
+    assert [call.args[1] for call in rounds.call_args_list] == [8, 4]
+
+
+async def test_later_failure_keeps_previous_settlement(monkeypatch):
+    monkeypatch.setattr(city, "open_owner_selection", AsyncMock())
+    monkeypatch.setattr(city, "read_vitality", AsyncMock(return_value=8))
+    monkeypatch.setattr(city, "select_owner_stage", AsyncMock())
+    rounds = AsyncMock(side_effect=[receipt(), TaskError("owner_goal_failed", "未达标")])
+    monkeypatch.setattr(city, "owner_round", rounds)
+    with pytest.raises(TaskError) as error:
+        await city.city_vitality(game_stub(), configured())
+    assert error.value.details["city_rounds"] == [receipt()]
+    assert error.value.details["vitality_spent"] == 4
+    assert rounds.await_count == 2
+
+
+async def test_time_reserve_prevents_starting_an_unfinishable_round(monkeypatch):
+    monkeypatch.setattr(city, "open_owner_selection", AsyncMock())
+    monkeypatch.setattr(city, "read_vitality", AsyncMock(return_value=8))
+    rounds = AsyncMock()
+    monkeypatch.setattr(city, "owner_round", rounds)
+    result = await city.city_vitality(game_stub(), configured(max_minutes=1))
+    assert result.status == "skipped" and result.details["stop_reason"] == "time_limit"
+    rounds.assert_not_awaited()
+
+
+def setup_round(monkeypatch, *, before=4, after=0, reward=True):
+    monkeypatch.setattr(city, "require_stage", AsyncMock())
+    monkeypatch.setattr(city, "read_vitality", AsyncMock(side_effect=[before, before, after]))
+    monkeypatch.setattr(city, "require_afk_staff", AsyncMock(return_value=["白藏", "海月", "早雾"]))
+    monkeypatch.setattr(city, "wait_owner_goal", AsyncMock(return_value={"revenue": 120}))
+    monkeypatch.setattr(city, "selection_ready", AsyncMock(return_value=True))
+    game = game_stub()
+    game.texts.return_value = [hit(str(before))]
+    game.find.return_value = reward
+    return game
+
+
+async def test_positive_claim_requires_reward_and_exact_deduction(monkeypatch):
+    game = setup_round(monkeypatch)
+    result = await city.owner_round(game, 4)
+    assert result["reward_verified"] and result["cost"] == 4
+    assert game.city_receipts == [result]
+    assert [call.args[0] for call in game.click_text.call_args_list] == ["开始营业", "领取"]
+
+
+async def test_no_reward_popup_records_consumption_and_never_retries(monkeypatch):
+    game = setup_round(monkeypatch, reward=False)
+    with pytest.raises(TaskError) as error:
+        await city.owner_round(game, 4)
+    assert error.value.code == "owner_reward_unconfirmed"
+    assert game.city_receipts[0]["cost"] == 4
+    assert not game.step_results[0]["verified"]
+    assert game.click_text.await_count == 2
+
+
+async def test_changed_cost_does_not_claim(monkeypatch):
+    game = setup_round(monkeypatch)
+    game.texts.return_value = [hit("3")]
+    with pytest.raises(TaskError) as error:
+        await city.owner_round(game, 4)
+    assert error.value.code == "owner_cost_unconfirmed"
+    assert [call.args[0] for call in game.click_text.call_args_list] == ["开始营业"]
+
+
+async def test_wrong_balance_change_does_not_retry(monkeypatch):
+    game = setup_round(monkeypatch, after=2)
+    with pytest.raises(TaskError) as error:
+        await city.owner_round(game, 4)
+    assert error.value.code == "owner_claim_unconfirmed"
+    assert game.click_text.await_count == 2
+
+
+async def test_timeout_after_confirmation_keeps_receipt(monkeypatch):
+    game = setup_round(monkeypatch)
+
+    async def capture(label):
+        if label.startswith("owner_returned"):
+            raise TimeoutError
+
+    game.capture_evidence.side_effect = capture
+    with pytest.raises(TimeoutError):
+        await city.owner_round(game, 4)
+    assert game.step_results[0]["details"]["vitality_spent"] == 4
+    assert game.step_results[0]["verified"]
+
+
+async def test_high_revenue_without_goal_star_is_not_success(monkeypatch):
+    monkeypatch.setattr(city, "time", SimpleNamespace(monotonic=iter([0, 0, 151]).__next__))
+    monkeypatch.setattr(city, "asyncio", SimpleNamespace(sleep=AsyncMock()))
+    monkeypatch.setattr(city, "require_stage", AsyncMock())
+    game = game_stub()
+    game.find.side_effect = lambda label, *a, **kw: label == "营业额"
+    game.texts.return_value = [hit("150/100")]
+    with pytest.raises(TaskError) as error:
+        await city.wait_owner_goal(game)
+    assert error.value.code == "owner_goal_timeout"
+    game.tap.assert_not_awaited()
+
+
+@pytest.mark.parametrize("scale", [1, 2 / 3])
+@pytest.mark.parametrize("gold", [True, False])
+async def test_goal_marker_requires_gold_at_both_viewport_sizes(scale, gold):
+    import cv2
+    import numpy as np
+
+    from cloud_nte.game.visual import GameFrame, VisualGame
+
+    asset = cv2.imread("src/cloud_nte/game/assets/owner_goal.png")
+    asset = cv2.resize(asset, None, fx=scale, fy=scale, interpolation=cv2.INTER_AREA)
+    if not gold:
+        asset = cv2.cvtColor(cv2.cvtColor(asset, cv2.COLOR_BGR2GRAY), cv2.COLOR_GRAY2BGR)
+    width, height = round(1920 * scale), round(1080 * scale)
+    pixels = np.zeros((height, width, 3), np.uint8)
+    h, w = asset.shape[:2]
+    pixels[100 : 100 + h, 100 : 100 + w] = asset
+    game = object.__new__(VisualGame)
+    game.frame = AsyncMock(return_value=GameFrame(pixels, b"", width, height, 0))
+    assert bool(await game.markers("owner_goal", (0, 0, 0.3, 0.3))) is gold

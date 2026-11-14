@@ -11,6 +11,7 @@ from cloud_nte.browser import BrowserSession, CloudSite, TaskError
 from cloud_nte.game.runner import (
     GiftScanParams,
     RoutineParams,
+    city_task,
     daily_task,
     gift_scan_task,
     plan_task,
@@ -295,6 +296,13 @@ async def probe_task(ctx: TaskContext, params: ProbeParams):
 
 
 TASKS = {
+    "city_vitality": {
+        "name": "店长特供 · 都市活力",
+        "description": "进入一咖舍，逐轮核对 1-1、挂机达标与结算；活力耗尽或未确认结果时停止",
+        "params": RoutineParams,
+        "run": city_task,
+        "schedulable": True,
+    },
     "gift_inventory": {
         "name": "读取角色礼物",
         "description": "读取指定角色首屏库存供 WebUI 点选，不赠送礼物",

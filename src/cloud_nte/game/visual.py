@@ -142,9 +142,12 @@ class VisualGame:
             "treasure",
             "house_furniture",
             "map_phone",
+            "map_tower",
             "minimap_bookshop",
             "minimap_fountain",
+            "minimap_tower",
             "dialog_skip",
+            "owner_goal",
         }:
             raise ValueError("Unknown game indicator")
         frame = await self.frame(fresh=fresh)
@@ -162,12 +165,14 @@ class VisualGame:
         h, w = template.shape[:2]
         if h > roi.shape[0] or w > roi.shape[1]:
             return []
-        if name in {"treasure", "map_phone", "dialog_skip"} or name.startswith("minimap_"):
+        if name in {"treasure", "map_phone", "map_tower", "dialog_skip"} or name.startswith(
+            "minimap_"
+        ):
             roi = cv2.cvtColor(roi, cv2.COLOR_BGR2GRAY)
             template = cv2.cvtColor(template, cv2.COLOR_BGR2GRAY)
             # The waypoint grows slightly when it becomes an off-screen arrow.
             hits = []
-            for factor in ((0.95, 1, 1.05, 1.1, 1.15) if name == "treasure" else (1,)):
+            for factor in (0.95, 1, 1.05, 1.1, 1.15) if name == "treasure" else (1,):
                 variant = cv2.resize(template, None, fx=factor, fy=factor)
                 vh, vw = variant.shape[:2]
                 if vh > roi.shape[0] or vw > roi.shape[1]:
