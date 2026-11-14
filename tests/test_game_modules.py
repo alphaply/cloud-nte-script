@@ -83,6 +83,33 @@ async def test_self_captured_indicators_scale_with_viewport():
     assert not await game.markers("bp_claimed", (0.2, 0.1, 0.5, 0.5))
 
 
+@pytest.mark.parametrize("scale", [1, 2 / 3])
+@pytest.mark.parametrize("variant", ["portrait", "duplicate", "white"])
+async def test_fountain_occlusion_requires_unique_gold_glyph(scale, variant):
+    import cv2
+
+    asset = cv2.imread("src/cloud_nte/game/assets/minimap_fountain.png")
+    asset = cv2.resize(asset, None, fx=scale, fy=scale, interpolation=cv2.INTER_AREA)
+    h, w = asset.shape[:2]
+    asset[:, : round(w * 12 / 22)] = (160, 80, 180)
+    if variant == "white":
+        asset = cv2.cvtColor(cv2.cvtColor(asset, cv2.COLOR_BGR2GRAY), cv2.COLOR_GRAY2BGR)
+    width, height = round(1920 * scale), round(1080 * scale)
+    pixels = np.zeros((height, width, 3), np.uint8)
+    pixels[100 : 100 + h, 100 : 100 + w] = asset
+    if variant == "duplicate":
+        pixels[160 : 160 + h, 100 : 100 + w] = asset
+    game = object.__new__(VisualGame)
+    game.frame = AsyncMock(return_value=GameFrame(pixels, b"", width, height, 0))
+    hits = await game.markers("minimap_fountain", (0, 0, 0.3, 0.3))
+    if variant == "portrait":
+        assert len(hits) == 1
+        assert hits[0].x * width == pytest.approx(100 + w / 2)
+        assert hits[0].y * height == pytest.approx(100 + h / 2)
+    else:
+        assert not hits
+
+
 @pytest.mark.parametrize(
     "error,continue_expected",
     [

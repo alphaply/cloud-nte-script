@@ -12,7 +12,10 @@ from cloud_nte.game.visual import normalized_text
 from cloud_nte.routine import FarmTarget
 
 MINIMAP = (0.022, 0.025, 0.112, 0.205)
-INTERACTION = (0.60, 0.48, 0.20, 0.17)
+# Exclude the fountain glyph: OCR can prepend a spurious Chinese character to
+# the name when the icon is included, hiding an otherwise readable 0/1 count.
+INTERACTION = (0.625, 0.48, 0.175, 0.17)
+COUNTER = (0.697, 0.48, 0.065, 0.17)
 
 
 def parse_allowance(text):
@@ -22,12 +25,29 @@ def parse_allowance(text):
 
 
 async def allowance(game):
+    texts = await game.texts(INTERACTION, fresh=True)
     hits = [
         (count, hit)
-        for hit in await game.texts(INTERACTION, fresh=True)
+        for hit in texts
         if hit.score >= 0.85 and (count := parse_allowance(hit.text)) is not None
     ]
-    return hits[0] if len(hits) == 1 else None
+    if hits:
+        return hits[0] if len(hits) == 1 else None
+    # OCR can split the name and counter into two boxes. Read the counter in
+    # its own crop from the same frame, requiring exactly one aligned name.
+    names = [
+        hit for hit in texts if hit.score >= 0.85 and normalized_text(hit.text) == "纳库佩达之池"
+    ]
+    if len(names) != 1:
+        return None
+    counters = [
+        int(match[1])
+        for hit in await game.texts(COUNTER)
+        if hit.score >= 0.85
+        and abs(hit.y - names[0].y) <= 0.012
+        and (match := re.fullmatch(r"\(([01])/1\)", normalized_text(hit.text)))
+    ]
+    return (counters[0], names[0]) if len(counters) == 1 else None
 
 
 async def recenter(game):
@@ -79,7 +99,17 @@ async def walk_to(game, marker, bounds, key, *, motion_limit=35, missing_limit=1
             if await game.dismiss_reward():
                 game.current = None
                 continue
-            raise TaskError("unexpected_game_page", "喷泉路线期间离开大世界，已停止移动")
+            # A streamed motion frame can blur one HUD reading. Keep all keys
+            # released while checking fresh frames before declaring a page exit.
+            try:
+                await game.wait_map(timeout=3)
+            except TaskError as exc:
+                if exc.code != "map_not_ready":
+                    raise
+                raise TaskError(
+                    "unexpected_game_page", "喷泉路线期间离开大世界，已停止移动"
+                ) from exc
+            continue
         await game.browser.input.hold(key, 0.5)
         moved += 0.5
         checks += 1
@@ -207,6 +237,14 @@ async def advance_dialog(game):
         await game.tap(icons[0].x, icons[0].y, settle=0.7)
 
 
+async def signed_result(game):
+    current = await allowance(game)
+    if current and current[0] == 0 and await game.map_ready():
+        await game.capture_evidence("fountain_signed")
+        return complete("喷泉签到已确认，剩余次数由 1/1 变为 0/1", before=1, after=0)
+    return None
+
+
 async def fountain(game, config=None):
     current = await allowance(game)
     if not current:
@@ -227,14 +265,16 @@ async def fountain(game, config=None):
     await game.capture_evidence("fountain_wish_submitted")
     deadline = time.monotonic() + 25
     while time.monotonic() < deadline:
-        current = await allowance(game)
-        if current and current[0] == 0 and await game.map_ready():
-            await game.capture_evidence("fountain_signed")
-            return complete("喷泉签到已确认，剩余次数由 1/1 变为 0/1", before=1, after=0)
+        if result := await signed_result(game):
+            return result
         if await game.dismiss_reward():
             continue
         await advance_dialog(game)
         await asyncio.sleep(1)
+    # The last dialogue-close action may finish at the deadline. Observe its
+    # result once more without submitting another wish or advancing dialogue.
+    if result := await signed_result(game):
+        return result
     raise TaskError(
         "fountain_sign_unconfirmed",
         "已选择许愿，但未确认次数减少，停止重复签到",

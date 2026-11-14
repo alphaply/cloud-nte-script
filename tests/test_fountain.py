@@ -27,6 +27,25 @@ def test_only_named_daily_allowance_is_accepted(value, expected):
     assert fountain.parse_allowance(value) == expected
 
 
+@pytest.mark.parametrize(
+    "aligned,duplicated,expected", [(True, False, 0), (False, False, None), (True, True, None)]
+)
+async def test_split_counter_requires_unique_aligned_fountain_name(aligned, duplicated, expected):
+    name = hit(y=0.55, text="纳库佩达之池")
+    game = SimpleNamespace(
+        texts=AsyncMock(
+            side_effect=[
+                [name, name] if duplicated else [name],
+                [hit(y=0.55 if aligned else 0.59, text="（0/1）")],
+            ]
+        )
+    )
+    result = await fountain.allowance(game)
+    assert (result[0] if result else None) == expected
+    if result:
+        assert result[1] is name
+
+
 async def test_already_signed_does_not_open_dialog_or_navigate(monkeypatch):
     monkeypatch.setattr(fountain, "allowance", AsyncMock(return_value=(0, hit())))
     navigate = AsyncMock()
@@ -50,6 +69,7 @@ def game_stub():
         click_text=AsyncMock(),
         capture_evidence=AsyncMock(),
         map_ready=AsyncMock(return_value=True),
+        wait_map=AsyncMock(),
         dismiss_reward=AsyncMock(return_value=False),
         ctx=SimpleNamespace(log=Mock()),
         current=None,
@@ -58,7 +78,9 @@ def game_stub():
 
 @pytest.mark.parametrize("after,confirmed", [(0, True), (1, False)])
 async def test_sign_requires_counter_change_without_retry(monkeypatch, after, confirmed):
-    monkeypatch.setattr(fountain, "allowance", AsyncMock(side_effect=[(1, hit()), (after, hit())]))
+    monkeypatch.setattr(
+        fountain, "allowance", AsyncMock(side_effect=[(1, hit()), (after, hit()), (after, hit())])
+    )
     monkeypatch.setattr(fountain, "time", SimpleNamespace(monotonic=iter([0, 0, 100]).__next__))
     monkeypatch.setattr(fountain, "asyncio", SimpleNamespace(sleep=AsyncMock()))
     monkeypatch.setattr(fountain, "advance_dialog", AsyncMock())
@@ -73,6 +95,21 @@ async def test_sign_requires_counter_change_without_retry(monkeypatch, after, co
     game.click_text.assert_awaited_once()
     assert game.click_text.call_args.args[0] == "虔诚许愿"
     game.browser.input.key_up.assert_awaited_once_with("Alt")
+
+
+async def test_sign_observes_last_dialogue_result_after_deadline(monkeypatch):
+    monkeypatch.setattr(
+        fountain, "allowance", AsyncMock(side_effect=[(1, hit()), None, (0, hit())])
+    )
+    monkeypatch.setattr(fountain, "time", SimpleNamespace(monotonic=iter([0, 0, 100]).__next__))
+    monkeypatch.setattr(fountain, "asyncio", SimpleNamespace(sleep=AsyncMock()))
+    dialog = AsyncMock()
+    monkeypatch.setattr(fountain, "advance_dialog", dialog)
+    game = game_stub()
+    result = await fountain.fountain(game)
+    assert result.verified and result.details == {"before": 1, "after": 0}
+    dialog.assert_awaited_once()
+    game.click_text.assert_awaited_once()
 
 
 async def test_alt_is_released_when_entry_click_is_cancelled(monkeypatch):
@@ -115,6 +152,22 @@ async def test_refresh_popup_is_handled_before_any_further_movement():
     game.dismiss_reward.return_value = True
     await fountain.walk_to(game, "minimap_bookshop", (100, 100, 110, 110), "w")
     game.dismiss_reward.assert_awaited_once()
+    game.browser.input.hold.assert_not_awaited()
+
+
+@pytest.mark.parametrize("recovers", [True, False])
+async def test_unclear_hud_waits_stationary_for_fresh_confirmation(recovers):
+    game = game_stub()
+    game.markers = AsyncMock(side_effect=[[hit()], [hit(x=105 / 1920, y=105 / 1080)]])
+    game.map_ready.return_value = False
+    if recovers:
+        await fountain.walk_to(game, "minimap_bookshop", (100, 100, 110, 110), "w")
+    else:
+        game.wait_map.side_effect = TaskError("map_not_ready", "not world")
+        with pytest.raises(TaskError) as error:
+            await fountain.walk_to(game, "minimap_bookshop", (100, 100, 110, 110), "w")
+        assert error.value.code == "unexpected_game_page"
+    game.wait_map.assert_awaited_once_with(timeout=3)
     game.browser.input.hold.assert_not_awaited()
 
 

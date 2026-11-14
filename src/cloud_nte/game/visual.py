@@ -158,6 +158,7 @@ class VisualGame:
         roi = frame.pixels[
             top : int((y + height) * frame.height), left : int((x + width) * frame.width)
         ]
+        color_roi = roi
         h, w = template.shape[:2]
         if h > roi.shape[0] or w > roi.shape[1]:
             return []
@@ -183,6 +184,30 @@ class VisualGame:
                             (top + py + vh / 2) / frame.height,
                             vw / frame.width,
                             vh / frame.height,
+                        )
+                    )
+            if not hits and name == "minimap_fountain":
+                # Nearby character portraits can cover the left of this glyph.
+                # Its complete right edge remains distinctive; require a higher
+                # score, a unique location and the observed gold foreground.
+                offset = round(w * 12 / 22)
+                part = template[:, offset:]
+                scores = cv2.matchTemplate(roi, part, cv2.TM_CCOEFF_NORMED)
+                _, maximum, _, (px, py) = cv2.minMaxLoc(scores)
+                scores[max(0, py - h) : py + h + 1, max(0, px - w) : px + w + 1] = -1
+                second = cv2.minMaxLoc(scores)[1]
+                patch = color_roi[py : py + h, px : px + part.shape[1]]
+                hsv = cv2.cvtColor(patch, cv2.COLOR_BGR2HSV)
+                gold = cv2.inRange(hsv, (15, 60, 100), (40, 255, 255))
+                if maximum >= 0.94 and maximum - second >= 0.06 and (gold > 0).mean() >= 0.15:
+                    hits.append(
+                        TextHit(
+                            name,
+                            maximum,
+                            (left + px - offset + w / 2) / frame.width,
+                            (top + py + h / 2) / frame.height,
+                            w / frame.width,
+                            h / frame.height,
                         )
                     )
             return hits
