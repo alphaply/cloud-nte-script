@@ -1,0 +1,308 @@
+import asyncio
+import time
+from pathlib import Path
+
+from filelock import FileLock
+from playwright.async_api import async_playwright
+
+from cloud_nte.cloud_queue import QueueTracker
+
+GAME_URL = "https://yh.wanmei.com/cloud/"
+VIEWPORT = {"width": 1920, "height": 1080}
+
+
+class TaskError(Exception):
+    def __init__(self, code: str, message: str, status: str = "failed"):
+        self.code, self.message, self.status = code, message, status
+        super().__init__(message)
+
+
+class InputController:
+    def __init__(self, page):
+        self.page = page
+        self.held: set[str] = set()
+
+    async def key_down(self, key: str):
+        await self.page.keyboard.down(key)
+        self.held.add(key)
+
+    async def key_up(self, key: str):
+        await self.page.keyboard.up(key)
+        self.held.discard(key)
+
+    async def hold(self, key: str, seconds: float):
+        await self.key_down(key)
+        try:
+            await asyncio.sleep(seconds)
+        finally:
+            await self.key_up(key)
+
+    async def release(self):
+        for key in list(self.held):
+            try:
+                await self.key_up(key)
+            except Exception:
+                pass
+        self.held.clear()
+        for button in ("left", "right", "middle"):
+            try:
+                await self.page.mouse.up(button=button)
+            except Exception:
+                pass
+
+    async def move_relative(self, dx: float, dy: float):
+        # Welink's DOM listener consumes movementX/Y. This is a page input adapter,
+        # not a claim that the server camera moved; real-game validation is separate.
+        await self.page.evaluate(
+            """({dx,dy}) => {
+            const el = document.pointerLockElement ||
+                document.querySelector('#gameVideo video, #gameVideo canvas, #gameVideo');
+            if (!el) throw new Error('No game input surface');
+            const r = el.getBoundingClientRect();
+            el.dispatchEvent(new MouseEvent('mousemove', {bubbles:true, view:window,
+                clientX:r.x+r.width/2, clientY:r.y+r.height/2,
+                movementX:dx, movementY:dy}));
+        }""",
+            {"dx": dx, "dy": dy},
+        )
+
+    async def command(self, command: dict):
+        kind = command["type"]
+        if kind == "click":
+            size = self.page.viewport_size or VIEWPORT
+            await self.page.mouse.click(command["x"] * size["width"], command["y"] * size["height"])
+        elif kind in ("key_down", "key_up"):
+            await getattr(self, kind)(command["key"])
+        elif kind == "text":
+            await self.page.keyboard.insert_text(command["text"])
+        elif kind == "wheel":
+            await self.page.mouse.wheel(command["dx"], command["dy"])
+        elif kind == "move":
+            await self.move_relative(command["dx"], command["dy"])
+        elif kind == "release":
+            await self.release()
+
+
+class FrameSource:
+    def __init__(self, page):
+        self.page = page
+        self.last_latency_ms = 0.0
+
+    async def capture(self, game_only: bool = False) -> bytes:
+        start = time.perf_counter()
+        if game_only:
+            target = self.page.locator("#gameVideo video, #gameVideo canvas").first
+            if not await target.count():
+                raise TaskError("no_video", "尚未检测到游戏画面")
+            data = await target.screenshot(type="png", timeout=5000)
+        else:
+            data = await self.page.screenshot(type="jpeg", quality=65, timeout=5000)
+        self.last_latency_ms = (time.perf_counter() - start) * 1000
+        return data
+
+
+class BrowserSession:
+    def __init__(self, chrome: Path, profile: Path, headless: bool = True):
+        self.chrome, self.profile, self.headless = chrome, profile, headless
+        self.context = self.page = self.playwright = None
+        self.lock = FileLock(str(profile) + ".lock", timeout=0)
+
+    async def __aenter__(self):
+        if not self.chrome.is_file():
+            raise TaskError("runtime_missing", "浏览器运行时未安装，请先执行运行时准备脚本")
+        self.profile.mkdir(parents=True, exist_ok=True)
+        self.lock.acquire()
+        try:
+            self.playwright = await async_playwright().start()
+            self.context = await self.playwright.chromium.launch_persistent_context(
+                str(self.profile),
+                executable_path=str(self.chrome),
+                headless=self.headless,
+                viewport=VIEWPORT,
+                device_scale_factor=1,
+                locale="zh-CN",
+                timezone_id="Asia/Shanghai",
+                accept_downloads=False,
+                chromium_sandbox=True,
+                args=[
+                    "--autoplay-policy=no-user-gesture-required",
+                    "--disable-background-timer-throttling",
+                    "--disable-renderer-backgrounding",
+                    "--disable-breakpad",
+                ],
+            )
+            self.page = (
+                self.context.pages[0] if self.context.pages else await self.context.new_page()
+            )
+            self.page.set_default_timeout(8000)
+            self.page.on("dialog", lambda dialog: dialog.dismiss())
+            self.input = InputController(self.page)
+            self.frames = FrameSource(self.page)
+            return self
+        except BaseException:
+            await self.__aexit__(None, None, None)
+            raise
+
+    async def __aexit__(self, *_):
+        try:
+            if hasattr(self, "input"):
+                await self.input.release()
+            if self.context:
+                await self.context.close()
+        finally:
+            if self.playwright:
+                await self.playwright.stop()
+            self.lock.release()
+
+
+class CloudSite:
+    def __init__(self, browser: BrowserSession):
+        self.browser, self.page = browser, browser.page
+
+    async def open(self):
+        await self.page.goto(GAME_URL, wait_until="domcontentloaded", timeout=45000)
+        await self.page.locator(
+            ".login-before-panel:visible, .login-after-panel:visible"
+        ).first.wait_for()
+        await self.page.evaluate("""() => document.querySelectorAll('.home-layer .bg-panel video')
+            .forEach(video => video.pause())""")
+
+    async def identity(self) -> str | None:
+        panel = self.page.locator(".login-after-panel")
+        if not await panel.count() or await self.page.locator(".login-before-panel").is_visible():
+            return None
+        uid = panel.locator(".uid-panel span")
+        if not await uid.count():
+            return None
+        # The official site hides the whole home layer while the game is running.
+        # A hidden ancestor must not be interpreted as an expired session.
+        text = (await uid.text_content() or "").strip()
+        return text if text.isdigit() else None
+
+    async def require_identity(self, expected: str | None) -> str:
+        identity = await self.identity()
+        if not identity:
+            raise TaskError("login_required", "登录已失效，请打开登录接管", "waiting_login")
+        if not expected:
+            raise TaskError("unbound_account", "请先完成登录并绑定 UID", "waiting_login")
+        if identity != expected:
+            raise TaskError("account_mismatch", "当前登录 UID 与绑定账号不一致", "waiting_login")
+        return identity
+
+    async def balance(self) -> dict:
+        return await self.page.evaluate("""() => {
+            const root=document.querySelector('.login-after-panel');
+            const number=(selector)=>{
+                const text=root?.querySelector(selector)?.textContent.trim();
+                return /^\\d+$/.test(text || '') ? Number(text) : null;
+            };
+            const hours=number('.duration-panel.free [data-name="hour"]');
+            const minutes=number('.duration-panel.free [data-name="minute"]');
+            const vip=root?.querySelector('.vip-panel .days');
+            const vipText=vip?.getClientRects().length ? vip.textContent.trim() : '';
+            const days=vipText.match(/(\\d+)\\s*天/);
+            const award=document.querySelector('.first-login-panel');
+            const awardVisible=!!award?.getClientRects().length;
+            return {free_minutes:hours!==null&&minutes!==null?hours*60+minutes:null,
+                membership_days:days?Number(days[1]):null,
+                award_notice_observed:awardVisible,
+                award_minutes:awardVisible?award.querySelector('.duration')?.textContent.trim():null};
+        }""")
+
+    async def ready_balance(self) -> dict:
+        for _ in range(30):
+            value = await self.balance()
+            if value["free_minutes"] is not None:
+                return value
+            await asyncio.sleep(0.5)
+        raise TaskError("balance_unknown", "无法读取免费时长，已停止启动游戏")
+
+    async def queue_snapshot(self):
+        return await self.page.evaluate("""() => {
+            const root=document.querySelector('.queue-popup');
+            if (!root?.getClientRects().length) return null;
+            const text=selector=>root.querySelector(selector)?.textContent.trim() || '';
+            const number=name=>{const s=text(`[data-name="${name}"]`);
+                return /^\\d+$/.test(s)?Number(s):null;};
+            return {node:text('[data-name="node"] .name').slice(0,80),
+                position:number('rank'),total:number('queuesize'),
+                estimate_minutes:number('estimate')};
+        }""")
+
+    async def enter_game(self, timeout: float, log, emit=None):
+        tracker = QueueTracker(emit)
+        try:
+            await self._wait_for_game(timeout, log, tracker)
+            tracker.finish("entered")
+        except asyncio.CancelledError:
+            tracker.finish("cancelled")
+            raise
+        except TaskError as exc:
+            tracker.finish("timeout" if exc.code == "queue_timeout" else "failed")
+            raise
+        except Exception:
+            tracker.finish("failed")
+            raise
+
+    async def _wait_for_game(self, timeout, log, tracker):
+        await self.page.locator(".start-game-btn").click()
+        end = time.monotonic() + timeout
+        reported_queue = False
+        while time.monotonic() < end:
+            if not await self.identity():
+                raise TaskError("login_required", "进入游戏时登录失效", "waiting_login")
+            nodes = self.page.locator(".nodelist-popup")
+            if await nodes.is_visible():
+                first = nodes.locator(".scroll-panel .item-panel").first
+                await first.wait_for(state="visible", timeout=8000)
+                await first.dispatch_event("click")
+                await nodes.locator(".btn-panel .confirm").dispatch_event("click")
+                log("已选择官方节点列表中的首个推荐节点")
+            # Only dismiss known entry confirmations; purchase UI is never driven.
+            for selector in (
+                ".enter-game-popup .btn.confirm",
+                ".consume-duration-popup [data-btn='confirm']",
+            ):
+                button = self.page.locator(selector)
+                if await button.is_visible():
+                    await button.click()
+            snapshot = await self.queue_snapshot()
+            if snapshot:
+                tracker.update(snapshot)
+                if not reported_queue:
+                    log("正在等待官方云游戏队列；保持当前排队位置，取消或超时后退出")
+                    reported_queue = True
+            state = await self.video_status()
+            if state["width"] > 0 and state["current_time"] > 0:
+                return
+            await asyncio.sleep(1)
+        raise TaskError("queue_timeout", "排队或画面加载超时，已退出本次任务")
+
+    async def video_status(self) -> dict:
+        return await self.page.evaluate("""() => {
+            const v=document.querySelector('#gameVideo video');
+            const q=v?.getVideoPlaybackQuality?.();
+            return {width:v?.videoWidth||0,height:v?.videoHeight||0,
+                current_time:v?.currentTime||0,frames:q?.totalVideoFrames||0,
+                dropped_frames:q?.droppedVideoFrames||0,paused:v?.paused??true,
+                h264:!!document.createElement('video').canPlayType('video/mp4; codecs="avc1.42E01E"')};
+        }""")
+
+    async def exit_game(self):
+        try:
+            quit_queue = self.page.locator(".queue-popup [data-btn='quit']").last
+            if await quit_queue.is_visible():
+                await quit_queue.dispatch_event("click")
+                await self.page.locator(".queue-popup").wait_for(state="hidden", timeout=3000)
+            back = self.page.locator(".setting-container .back-btn")
+            if not await back.is_visible():
+                helper = self.page.locator(".setting-helper-btn")
+                if await helper.is_visible():
+                    await helper.click(timeout=2000)
+            if await back.is_visible():
+                await back.click(timeout=2000)
+            confirm = self.page.locator(".exitsetting-popup [data-btn='home']")
+            if await confirm.is_visible():
+                await confirm.click(timeout=2000)
+        except Exception:
+            pass  # Browser context closure remains mandatory.

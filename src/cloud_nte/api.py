@@ -1,0 +1,422 @@
+import asyncio
+import importlib.metadata
+import json
+import platform
+import time
+import uuid
+from contextlib import asynccontextmanager
+from urllib.parse import urlparse
+
+from fastapi import FastAPI, HTTPException, Request, Response, WebSocket, WebSocketDisconnect
+from fastapi.responses import FileResponse, JSONResponse, StreamingResponse
+from filelock import FileLock
+from pydantic import ValidationError
+from sqlalchemy import select
+from sqlalchemy.exc import IntegrityError
+
+from cloud_nte import __version__
+from cloud_nte.auth import COOKIE, Auth
+from cloud_nte.cloud_queue import queue_statistics
+from cloud_nte.config import Settings
+from cloud_nte.controller import ACTIVE, BusyError, Controller, next_occurrence
+from cloud_nte.db import make_database
+from cloud_nte.models import Account, Run, RunEvent, Schedule
+from cloud_nte.schemas import (
+    AccountInput,
+    AccountView,
+    CloudQueueStats,
+    ControlInput,
+    EventView,
+    LoginInput,
+    RunInput,
+    RunView,
+    ScheduleInput,
+    ScheduleView,
+)
+from cloud_nte.tasks import TASKS, task_catalog, validate_task
+
+
+def create_app(settings: Settings | None = None, worker_target=None) -> FastAPI:
+    settings = settings or Settings()
+
+    @asynccontextmanager
+    async def lifespan(app):
+        settings.prepare()
+        lock = FileLock(str(settings.data_dir / ".controller.lock"), timeout=0)
+        lock.acquire()
+        engine = None
+        try:
+            engine, sessions = make_database(settings.database_url)
+            controller = Controller(
+                settings, sessions, **({"target": worker_target} if worker_target else {})
+            )
+            app.state.sessions, app.state.controller = sessions, controller
+            app.state.auth = Auth(settings.data_dir)
+            if settings.scheduler_enabled:
+                controller.start()
+            else:
+                controller.recover()
+            try:
+                yield
+            finally:
+                await controller.stop()
+        finally:
+            if engine:
+                engine.dispose()
+            lock.release()
+
+    app = FastAPI(
+        title="Cloud NTE",
+        version=__version__,
+        lifespan=lifespan,
+        docs_url=None,
+        redoc_url=None,
+        openapi_url=None,
+    )
+    app.state.settings = settings
+
+    @app.middleware("http")
+    async def guard(request: Request, call_next):
+        if request.url.path.startswith("/api/"):
+            if request.method not in ("GET", "HEAD", "OPTIONS"):
+                origin = request.headers.get("origin")
+                if origin and urlparse(origin).netloc != request.headers.get("host"):
+                    return JSONResponse({"detail": "请求来源不匹配"}, status_code=403)
+            public = {"/api/v1/auth/login", "/api/v1/auth/status", "/api/v1/health"}
+            if request.url.path not in public and not app.state.auth.valid(
+                request.cookies.get(COOKIE)
+            ):
+                return JSONResponse({"detail": "请先登录管理界面"}, status_code=401)
+        response = await call_next(request)
+        response.headers["X-Content-Type-Options"] = "nosniff"
+        response.headers["Referrer-Policy"] = "no-referrer"
+        response.headers["X-Frame-Options"] = "DENY"
+        if request.url.path.startswith("/api/"):
+            response.headers["Cache-Control"] = "no-store"
+        return response
+
+    @app.exception_handler(BusyError)
+    async def busy_error(request, exc):
+        return JSONResponse({"detail": str(exc), "run_id": exc.run_id}, status_code=409)
+
+    @app.exception_handler(ValueError)
+    async def value_error(request, exc):
+        return JSONResponse({"detail": str(exc)}, status_code=422)
+
+    @app.exception_handler(IntegrityError)
+    async def integrity_error(request, exc):
+        return JSONResponse({"detail": "请求与已有活动任务冲突，请刷新队列"}, status_code=409)
+
+    @app.get("/api/v1/health")
+    def health():
+        return {"status": "ok", "version": __version__}
+
+    @app.get("/api/v1/auth/status")
+    def auth_status(request: Request):
+        return {"authenticated": app.state.auth.valid(request.cookies.get(COOKIE))}
+
+    @app.post("/api/v1/auth/login")
+    def login(body: LoginInput, request: Request, response: Response):
+        cookie = app.state.auth.login(
+            body.token, request.client.host if request.client else "local"
+        )
+        if not cookie:
+            raise HTTPException(401, "管理口令不正确或尝试过于频繁")
+        response.set_cookie(
+            COOKIE,
+            cookie,
+            httponly=True,
+            samesite="strict",
+            secure=settings.cookie_secure,
+            max_age=43200,
+        )
+        return {"authenticated": True}
+
+    @app.post("/api/v1/auth/logout")
+    def logout(response: Response):
+        response.delete_cookie(COOKIE)
+        return {"authenticated": False}
+
+    @app.get("/api/v1/openapi.json")
+    def openapi():
+        return app.openapi()
+
+    @app.get("/api/v1/accounts", response_model=list[AccountView])
+    def accounts():
+        with app.state.sessions() as db:
+            return list(db.scalars(select(Account).order_by(Account.created_at)))
+
+    @app.post("/api/v1/accounts", response_model=AccountView, status_code=201)
+    def add_account(body: AccountInput):
+        with app.state.sessions.begin() as db:
+            account = Account(**body.model_dump())
+            db.add(account)
+            db.flush()
+            return AccountView.model_validate(account)
+
+    @app.put("/api/v1/accounts/{account_id}", response_model=AccountView)
+    def update_account(account_id: str, body: AccountInput):
+        with app.state.sessions.begin() as db:
+            account = db.get(Account, account_id)
+            if not account:
+                raise HTTPException(404, "账号不存在")
+            if db.scalar(select(Run).where(Run.account_id == account_id, Run.status.in_(ACTIVE))):
+                raise HTTPException(409, "请先取消该账号的活动任务")
+            if body.expected_uid != account.expected_uid:
+                account.auth_status = "unknown"
+            for key, value in body.model_dump().items():
+                setattr(account, key, value)
+            return AccountView.model_validate(account)
+
+    @app.get("/api/v1/tasks")
+    def tasks():
+        return task_catalog()
+
+    @app.get("/api/v1/queue/stats", response_model=CloudQueueStats)
+    def cloud_queue_stats():
+        with app.state.sessions() as db:
+            return queue_statistics(db, settings.log_retention_days)
+
+    @app.get("/api/v1/runs", response_model=list[RunView])
+    def runs():
+        with app.state.sessions() as db:
+            return list(db.scalars(select(Run).order_by(Run.created_at.desc()).limit(200)))
+
+    @app.post("/api/v1/runs", response_model=RunView, status_code=202)
+    def add_run(body: RunInput):
+        with app.state.sessions.begin() as db:
+            run = app.state.controller.enqueue(db, **body.model_dump())
+            return RunView.model_validate(run)
+
+    @app.get("/api/v1/runs/{run_id}", response_model=RunView)
+    def get_run(run_id: str):
+        with app.state.sessions() as db:
+            run = db.get(Run, run_id)
+            if not run:
+                raise HTTPException(404, "运行记录不存在")
+            return run
+
+    @app.post("/api/v1/runs/{run_id}/cancel")
+    def cancel_run(run_id: str):
+        with app.state.sessions.begin() as db:
+            run = db.get(Run, run_id)
+            if not run:
+                raise HTTPException(404, "运行记录不存在")
+            app.state.controller.cancel(db, run)
+        return {"ok": True}
+
+    @app.post("/api/v1/runs/{run_id}/retry", response_model=RunView, status_code=202)
+    def retry_run(run_id: str):
+        with app.state.sessions.begin() as db:
+            previous = db.get(Run, run_id)
+            if not previous:
+                raise HTTPException(404, "运行记录不存在")
+            if previous.status in ACTIVE:
+                raise HTTPException(409, "任务仍在执行或排队")
+            run = app.state.controller.enqueue(
+                db, previous.account_id, previous.task_id, previous.params, source="retry"
+            )
+            return RunView.model_validate(run)
+
+    @app.get("/api/v1/runs/{run_id}/events", response_model=list[EventView])
+    def events(run_id: str, after: int = 0):
+        with app.state.sessions() as db:
+            return list(
+                db.scalars(
+                    select(RunEvent)
+                    .where(RunEvent.run_id == run_id, RunEvent.id > after)
+                    .order_by(RunEvent.id)
+                    .limit(500)
+                )
+            )
+
+    @app.get("/api/v1/runs/{run_id}/artifact")
+    def artifact(run_id: str):
+        with app.state.sessions() as db:
+            run = db.get(Run, run_id)
+            if not run or (run.result or {}).get("artifact") != run.id + ".png":
+                raise HTTPException(404, "没有留存的游戏截图")
+            path = (settings.data_dir / "artifacts" / (run.id + ".png")).resolve()
+            root = (settings.data_dir / "artifacts").resolve()
+            if not path.is_relative_to(root) or not path.is_file():
+                raise HTTPException(404, "截图已过期或不存在")
+            return FileResponse(path, media_type="image/png")
+
+    @app.get("/api/v1/runs/{run_id}/stream")
+    async def stream(run_id: str, request: Request):
+        try:
+            cursor = int(request.headers.get("last-event-id", "0"))
+        except ValueError:
+            raise HTTPException(400, "无效事件游标")
+
+        async def generate():
+            nonlocal cursor
+            while not await request.is_disconnected():
+                if not app.state.auth.valid(request.cookies.get(COOKIE)):
+                    return
+                batch = events(run_id, cursor)
+                for event in batch:
+                    cursor = event.id
+                    data = EventView.model_validate(event).model_dump_json()
+                    yield f"id: {cursor}\nevent: log\ndata: {data}\n\n"
+                yield ": heartbeat\n\n"
+                await asyncio.sleep(1)
+
+        return StreamingResponse(
+            generate(), media_type="text/event-stream", headers={"X-Accel-Buffering": "no"}
+        )
+
+    @app.get("/api/v1/schedules", response_model=list[ScheduleView])
+    def schedules():
+        with app.state.sessions() as db:
+            return list(db.scalars(select(Schedule).order_by(Schedule.created_at)))
+
+    def save_schedule(body, schedule_id=None):
+        if body.task_id not in TASKS or not TASKS[body.task_id]["schedulable"]:
+            raise HTTPException(422, "该任务不能定时运行")
+        params = validate_task(body.task_id, body.params)
+        with app.state.sessions.begin() as db:
+            if not db.get(Account, body.account_id):
+                raise HTTPException(404, "账号不存在")
+            schedule = db.get(Schedule, schedule_id) if schedule_id else Schedule()
+            if schedule is None:
+                raise HTTPException(404, "计划不存在")
+            for key, value in body.model_dump().items():
+                setattr(schedule, key, value)
+            schedule.params = params
+            schedule.next_run_at = (
+                next_occurrence(body.cron, body.timezone, time.time()) if body.enabled else None
+            )
+            db.add(schedule)
+            db.flush()
+            return ScheduleView.model_validate(schedule)
+
+    @app.post("/api/v1/schedules", response_model=ScheduleView, status_code=201)
+    def add_schedule(body: ScheduleInput):
+        return save_schedule(body)
+
+    @app.put("/api/v1/schedules/{schedule_id}", response_model=ScheduleView)
+    def update_schedule(schedule_id: str, body: ScheduleInput):
+        return save_schedule(body, schedule_id)
+
+    @app.delete("/api/v1/schedules/{schedule_id}")
+    def delete_schedule(schedule_id: str):
+        with app.state.sessions.begin() as db:
+            schedule = db.get(Schedule, schedule_id)
+            if not schedule:
+                raise HTTPException(404, "计划不存在")
+            db.delete(schedule)
+        return {"ok": True}
+
+    @app.get("/api/v1/diagnostics")
+    def diagnostics():
+        versions = {}
+        for package in ("playwright", "rapidocr", "onnxruntime", "opencv-python-headless"):
+            try:
+                versions[package] = importlib.metadata.version(package)
+            except importlib.metadata.PackageNotFoundError:
+                versions[package] = None
+        manifest_file = settings.runtime_dir / "manifest.json"
+        manifest = json.loads(manifest_file.read_text()) if manifest_file.exists() else {}
+        controller = app.state.controller
+        return {
+            "version": __version__,
+            "build_sha": settings.build_sha,
+            "platform": platform.platform(),
+            "python": platform.python_version(),
+            "browser_installed": settings.chrome_path.is_file(),
+            "ocr_installed": (settings.runtime_dir / "ocr-config.yaml").is_file(),
+            "runtime": manifest,
+            "dependencies": versions,
+            "headless": settings.headless,
+            "concurrency": 1,
+            "timezone": settings.timezone,
+            "active_run_id": controller.active["run_id"] if controller.active else None,
+            "metrics": controller.metrics,
+        }
+
+    @app.websocket("/api/v1/runs/{run_id}/control")
+    async def control(websocket: WebSocket, run_id: str):
+        origin = websocket.headers.get("origin")
+        if (
+            not origin
+            or urlparse(origin).netloc != websocket.headers.get("host")
+            or not app.state.auth.valid(websocket.cookies.get(COOKIE))
+        ):
+            await websocket.close(code=1008)
+            return
+        controller = app.state.controller
+        if (
+            not controller.active
+            or controller.active["run_id"] != run_id
+            or controller.control_owner is not None
+        ):
+            await websocket.close(code=1013)
+            return
+        owner = uuid.uuid4().hex
+        controller.control_owner = owner
+        await websocket.accept()
+
+        async def send_frames():
+            sequence = -1
+            while controller.active and controller.active["run_id"] == run_id:
+                if not app.state.auth.valid(websocket.cookies.get(COOKIE)):
+                    break
+                controller.send_control(run_id, {"type": "frame"})
+                if controller.latest_frame and sequence != controller.frame_sequence:
+                    sequence = controller.frame_sequence
+                    await websocket.send_json(controller.latest_frame)
+                await asyncio.sleep(0.5)
+            await websocket.close(code=1000)
+
+        sender = asyncio.create_task(send_frames())
+        last_command = 0.0
+        try:
+            while True:
+                raw = await websocket.receive_text()
+                if len(raw) > 2048:
+                    await websocket.close(code=1009)
+                    break
+                if not app.state.auth.valid(websocket.cookies.get(COOKIE)):
+                    await websocket.close(code=1008)
+                    break
+                try:
+                    command = ControlInput.model_validate_json(raw).model_dump()
+                except ValidationError:
+                    continue
+                now = time.monotonic()
+                if now - last_command < 0.015 and command["type"] not in ("key_up", "release"):
+                    continue
+                last_command = now
+                with app.state.sessions() as db:
+                    current_run = db.get(Run, run_id)
+                    if not current_run or (
+                        current_run.task_id != "login"
+                        and command["type"] not in ("frame", "release")
+                    ):
+                        continue
+                controller.send_control(run_id, command)
+        except (WebSocketDisconnect, RuntimeError):
+            pass
+        finally:
+            sender.cancel()
+            await asyncio.gather(sender, return_exceptions=True)
+            controller.send_control(run_id, {"type": "release"})
+            if controller.control_owner == owner:
+                controller.control_owner = None
+
+    @app.get("/{path:path}")
+    def frontend(path: str):
+        root = settings.frontend_dir.resolve()
+        candidate = (root / path).resolve()
+        if candidate.is_relative_to(root) and candidate.is_file():
+            return FileResponse(candidate)
+        if path.startswith("api/"):
+            raise HTTPException(404, "接口不存在")
+        if (root / "index.html").exists():
+            return FileResponse(root / "index.html")
+        return JSONResponse(
+            {"message": "WebUI 尚未构建，请运行 npm --prefix frontend run build"}, status_code=503
+        )
+
+    return app

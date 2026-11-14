@@ -1,0 +1,69 @@
+# 架构与开发约定
+
+控制进程运行 FastAPI、单个 APScheduler 与 SQLite。所有数据库变更均在控制进程内完成。
+WebUI 是 Vue 静态产物，运行时无需 Node.js。`/api/v1/openapi.json` 经管理员鉴权后提供接口契约。
+开发时用 `scripts/export_openapi.py` 离线导出，再生成前端类型。
+
+Worker 通过 multiprocessing 的 spawn 模式启动，独立持有 Playwright、Chrome 和账号目录锁。
+父子进程通过有界队列交换命令和事件，子进程不访问数据库。控制进程只允许一个 Worker；登录也占用这个槽位。
+控制服务的数据目录锁避免两个实例使用同一数据库。SQLite 局部唯一索引确保同一账号最多一个 queued/running 任务，包含并发 API 提交。
+
+```mermaid
+flowchart LR
+    UI[Vue WebUI] --> API[FastAPI 控制服务]
+    API --> DB[(SQLite WAL)]
+    Scheduler[APScheduler] --> API
+    API -->|spawn / IPC| Worker[单个执行 Worker]
+    Worker --> Browser[完整 Chrome / 独立账号目录]
+    Browser --> Frames[视频帧与截图]
+    Frames --> Vision[OpenCV / CPU OCR]
+    Vision --> Tasks[任务逻辑]
+    Tasks -->|DOM / 键鼠| Browser
+    Worker -->|状态与指标| API
+    API -->|SSE / 受保护 WebSocket| UI
+```
+
+## 任务协议
+
+`tasks.py` 的注册表包含标识、名称、Pydantic 参数模型、能否定时运行和异步执行函数。
+任务接收 `TaskContext`，通过 `browser.frames`、`browser.input`、`log`、`emit` 获取能力。
+视觉模块按需实例化 `Vision(runtime_dir)`，支持帧解码、模板匹配、ROI OCR。OCR 默认 PP-OCRv4 mobile、ONNX CPU、两条计算线程。
+返回结果包括 `status`、`message` 与任务特定数据。使用 `TaskError(code, message, status)` 报告可理解的失败；不得将凭据或原始浏览器异常 URL 写入日志。
+
+`waiting_login` 是结束本次运行并等待人工处理的状态。重新登录后用户点击重试，重新从页面状态检查开始。
+服务重启将 running 标记为 interrupted，保留 queued。调度器将错过的多个触发合并为一次；账号已经活动或停用时跳过本次触发并推进下次时间。
+系统不提供远程游戏操作的“恰好一次”保证；新增任务必须通过游戏界面确认动作结果，不能简单重放未知结果的购买或领奖操作。
+
+## 登录与控制
+
+独立 profile 保留 Cookie、localStorage、IndexedDB 和站点设备标识。Windows 与 Linux 不共享 profile，不复制用户日常 Chrome 的配置。
+第一次登录可自动绑定官方通行证 UID，也可先填写预期 UID；后续发现不匹配即停止。
+登录任务默认十分钟、最大三十分钟。手机验证码由用户手动填写，没有短信平台或验证码识别服务。
+WebSocket 仅一个客户端可占用接管权，关闭连接释放按键。只有登录任务允许人工输入，探针只允许查看画面，避免与任务输入冲突。
+画面按需以约 2 FPS 发送，不持续录制；浏览器调试连接由 Playwright 内部管理，不公开 CDP 端口。
+
+管理端使用数据目录生成的随机口令交换 HttpOnly、SameSite=Strict 的 12 小时签名会话。
+REST、SSE、WebSocket 均鉴权，写请求校验 Origin，WebSocket 必须同源。
+公网部署应通过 HTTPS 反向代理，并设置 `CLOUD_NTE_COOKIE_SECURE=true`；默认仅本机映射端口。
+profile 是敏感数据。Linux 目录权限为 0700；Windows 使用用户数据目录继承的访问权限。它不是应用层加密的保险箱，备份应使用加密存储。
+
+## 画面和控制边界
+
+DOM 用于云游戏外壳，游戏本身采用画面识别与浏览器输入。视角适配器向云页面输入节点发送 `movementX/movementY`；本地事件接收通过不等于服务器端视角已成功转动。
+`browser_probe` 的 `camera_verified` 默认 false，必须结合真实画面单独验收。
+免费时长显示可能取整，进入游戏前预留两分钟并设墙钟上限；未知余额、余量不足时拒绝进入。
+默认关闭付费时长消耗；显式打开该参数只允许消耗已有时长，不操作充值界面。
+正常结束尝试退出云会话并关闭浏览器，取消释放按键。超过关闭宽限期则终止该 Worker 的进程树。
+Windows 使用带 KILL_ON_JOB_CLOSE 的 Job Object 管理 Worker 和浏览器子进程；控制服务退出或 Worker 崩溃后也回收残留进程。
+Linux Worker 使用独立进程组及父进程退出信号。实现依据：[Windows Job Objects](https://learn.microsoft.com/en-us/windows/win32/procthread/job-objects)、[Linux PR_SET_PDEATHSIG](https://man7.org/linux/man-pages/man2/PR_SET_PDEATHSIG.2const.html)。
+
+官方排队状态作为 `RunEvent` 保存，每 5 秒采样，终态额外保存一次；无需引入第二套任务队列表。
+`/api/v1/queue/stats` 聚合每次运行的最新样本。Worker 没有发布终态就崩溃时，统计以持久化 Run 状态修正，避免历史记录一直显示“正在等待”。
+
+## 参考来源
+
+- [March7thAssistant 云游戏控制](https://github.com/moesnow/March7thAssistant/blob/main/module/game/cloud.py)：参考浏览器持久化与云游戏生命周期思路。
+- [OK-NTE](https://github.com/BnanZ0/ok-nte)：参考任务组织和视觉自动化思路。
+- [官方云异环网页](https://yh.wanmei.com/cloud/)：适配当前页面选择器及媒体、输入能力。
+
+本项目核心为独立实现，当前未复制两项目代码或图像素材；未来引入第三方内容需记录具体来源、版本和许可证。

@@ -1,0 +1,14 @@
+.git
+.venv
+.data
+.runtime
+node_modules
+frontend/node_modules
+dist
+build
+**/__pycache__
+**/.pytest_cache
+*.db*
+.env
+profiles
+artifacts

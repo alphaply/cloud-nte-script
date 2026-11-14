@@ -1,0 +1,160 @@
+import asyncio
+import base64
+import queue
+import time
+from pathlib import Path
+
+import psutil
+
+from cloud_nte.browser import BrowserSession, CloudSite, TaskError
+from cloud_nte.schemas import ControlInput
+from cloud_nte.tasks import TASKS, TaskContext
+
+
+def worker_main(spec: dict, events, commands, cancel):
+    """Spawn-safe worker entry point. Only the controller writes SQLite."""
+
+    def emit(event):
+        try:
+            events.put(event, timeout=1)
+        except queue.Full:
+            pass
+
+    artifact = None
+
+    async def execute():
+        nonlocal artifact
+        params = TASKS[spec["task_id"]]["params"].model_validate(spec["params"])
+        async with BrowserSession(
+            Path(spec["chrome"]), Path(spec["profile"]), spec["headless"]
+        ) as browser:
+
+            async def monitor():
+                last_frame, last_metric = 0.0, 0.0
+                process = psutil.Process()
+                process.cpu_percent()
+                sampled_processes = {process.pid: process}
+                while True:
+                    now = time.monotonic()
+                    # Control data is deliberately never emitted as a log/event.
+                    try:
+                        command = commands.get_nowait()
+                    except queue.Empty:
+                        command = None
+                    if command:
+                        command = ControlInput.model_validate(command).model_dump()
+                        try:
+                            if command["type"] == "frame":
+                                if now - last_frame >= 0.45:
+                                    data = await browser.frames.capture()
+                                    emit(
+                                        {
+                                            "type": "frame",
+                                            "data": base64.b64encode(data).decode(),
+                                            "width": 1920,
+                                            "height": 1080,
+                                        }
+                                    )
+                                    last_frame = now
+                            else:
+                                await browser.input.command(command)
+                        except Exception:
+                            emit(
+                                {
+                                    "type": "log",
+                                    "level": "warning",
+                                    "message": "当前页面未能接受画面或输入请求",
+                                }
+                            )
+                    if now - last_metric >= 5:
+                        rss = process.memory_info().rss
+                        cpu = process.cpu_percent()
+                        alive = {process.pid}
+                        for child in process.children(recursive=True):
+                            try:
+                                rss += child.memory_info().rss
+                                sample = sampled_processes.setdefault(child.pid, child)
+                                cpu += sample.cpu_percent()
+                                alive.add(child.pid)
+                            except psutil.Error:
+                                pass
+                        sampled_processes = {
+                            pid: item for pid, item in sampled_processes.items() if pid in alive
+                        }
+                        emit(
+                            {
+                                "type": "metric",
+                                "details": {
+                                    "tree_cpu_percent": round(cpu, 1),
+                                    "tree_rss_mb": round(rss / 1024**2, 1),
+                                    "screenshot_ms": round(browser.frames.last_latency_ms, 1),
+                                },
+                            }
+                        )
+                        last_metric = now
+                    await asyncio.sleep(0.05)
+
+            ctx = TaskContext(
+                browser,
+                spec["expected_uid"],
+                lambda msg: emit({"type": "log", "message": msg}),
+                emit,
+            )
+            monitor_task = asyncio.create_task(monitor())
+            try:
+                return await TASKS[spec["task_id"]]["run"](ctx, params)
+            except Exception:
+                # Only game pixels belonging to the verified account may be saved.
+                # Login pages, input fields and CAPTCHA frames are never retained.
+                if spec["task_id"] != "login" and spec.get("expected_uid"):
+                    try:
+                        site = CloudSite(browser)
+                        if await site.identity() == spec["expected_uid"]:
+                            data = await browser.frames.capture(game_only=True)
+                            target = Path(spec["artifacts"]) / (spec["run_id"] + ".png")
+                            target.write_bytes(data)
+                            artifact = target.name
+                    except Exception:
+                        pass
+                raise
+            finally:
+                monitor_task.cancel()
+                await asyncio.gather(monitor_task, return_exceptions=True)
+
+    async def main():
+        task = asyncio.create_task(execute())
+        timeout = spec["params"].get("timeout_seconds", 600)
+        deadline = time.monotonic() + timeout
+        reason = None
+        while not task.done():
+            if cancel.is_set():
+                reason = "cancelled"
+                break
+            if time.monotonic() >= deadline:
+                reason = "timeout"
+                break
+            await asyncio.sleep(0.1)
+        if reason:
+            task.cancel()
+            await asyncio.gather(task, return_exceptions=True)
+            return {
+                "status": "cancelled" if reason == "cancelled" else "failed",
+                "code": reason,
+                "message": "任务已取消" if reason == "cancelled" else "任务执行超时",
+            }
+        return await task
+
+    try:
+        result = asyncio.run(main())
+    except TaskError as exc:
+        result = {"status": exc.status, "code": exc.code, "message": exc.message}
+    except BaseException as exc:
+        # Never leak browser exception URLs, page contents or authentication data.
+        result = {
+            "status": "failed",
+            "code": type(exc).__name__,
+            "message": "浏览器执行异常；请检查运行时、网络和系统诊断",
+        }
+    if artifact:
+        result["artifact"] = artifact
+    emit({"type": "result", "result": result})

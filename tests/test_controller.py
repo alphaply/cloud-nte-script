@@ -1,0 +1,102 @@
+import asyncio
+import time
+from datetime import datetime
+from zoneinfo import ZoneInfo
+
+import pytest
+from sqlalchemy import select
+
+from cloud_nte.controller import Controller, next_occurrence
+from cloud_nte.db import make_database
+from cloud_nte.models import Account, Run, Schedule
+from tests.fake_worker import fake_worker
+
+
+@pytest.fixture
+def controller(settings):
+    settings.prepare()
+    engine, sessions = make_database(settings.database_url)
+    ctrl = Controller(settings, sessions, target=fake_worker)
+    yield ctrl
+    engine.dispose()
+
+
+async def drain(ctrl, count, timeout=20):
+    end = time.monotonic() + timeout
+    while time.monotonic() < end:
+        await ctrl.tick()
+        with ctrl.sessions() as db:
+            completed = list(
+                db.scalars(select(Run).where(Run.status.not_in(("queued", "running"))))
+            )
+            if len(completed) == count and not ctrl.active:
+                return completed
+        await asyncio.sleep(0.15)
+    await ctrl.stop()
+    raise AssertionError("worker did not finish")
+
+
+@pytest.mark.parametrize(
+    "first_uid,expected", [("101", "succeeded"), ("401", "waiting_login"), ("500", "failed")]
+)
+async def test_serial_workers_advance_after_success_login_expiry_or_crash(
+    controller, first_uid, expected
+):
+    with controller.sessions.begin() as db:
+        a = Account(name="first", expected_uid=first_uid)
+        b = Account(name="second", expected_uid="102")
+        db.add_all([a, b])
+        db.flush()
+        first = controller.enqueue(db, a.id, "cloud_time", {})
+        second = controller.enqueue(db, b.id, "cloud_time", {})
+        first_id, second_id = first.id, second.id
+    completed = {run.id: run for run in await drain(controller, 2)}
+    assert completed[first_id].status == expected
+    assert completed[second_id].status == "succeeded"
+    assert completed[second_id].started_at >= completed[first_id].finished_at
+
+
+async def test_running_cancel_releases_execution_slot(controller):
+    with controller.sessions.begin() as db:
+        account = Account(name="cancel", expected_uid="103")
+        db.add(account)
+        db.flush()
+        run = controller.enqueue(db, account.id, "cloud_time", {})
+        run_id = run.id
+    await controller.tick()
+    with controller.sessions.begin() as db:
+        controller.cancel(db, db.get(Run, run_id))
+    completed = await drain(controller, 1)
+    assert completed[0].status == "cancelled"
+    assert controller.active is None
+
+
+def test_schedule_misfires_coalesce(controller):
+    now = time.time()
+    with controller.sessions.begin() as db:
+        account = Account(name="scheduled")
+        db.add(account)
+        db.flush()
+        db.add(
+            Schedule(
+                account_id=account.id,
+                task_id="cloud_time",
+                params={},
+                cron="* * * * *",
+                enabled=True,
+                next_run_at=now - 86400,
+            )
+        )
+    with controller.sessions.begin() as db:
+        controller.schedules_due(db, now)
+        controller.schedules_due(db, now)
+    with controller.sessions() as db:
+        assert len(list(db.scalars(select(Run)))) == 1
+        assert db.scalar(select(Schedule.next_run_at)) > now
+
+
+def test_schedule_timezone_is_independent_of_host():
+    zone = ZoneInfo("Asia/Shanghai")
+    before = datetime(2026, 11, 14, 8, 59, tzinfo=zone).timestamp()
+    expected = datetime(2026, 11, 14, 9, 0, tzinfo=zone).timestamp()
+    assert next_occurrence("0 9 * * *", "Asia/Shanghai", before) == expected

@@ -1,0 +1,10 @@
+<!doctype html><html><meta charset="utf-8"><style>body{margin:0;background:#f5f7f4;font:24px sans-serif}#gameVideo{height:500px;width:900px;background:#234f3f;color:white;padding:30px}input{font:24px sans-serif}button{font-size:24px}</style><body>
+<div id="gameVideo" tabindex="0">LOCAL INPUT FIXTURE<br><input id="sms" aria-label="test input"><button id="click">CLICK</button><p id="output"></p><canvas width="320" height="180"></canvas></div>
+<script>
+window.events=[];window.clicked=false;window.relative=[0,0];
+document.addEventListener('keydown',e=>events.push(['down',e.key]));
+document.addEventListener('keyup',e=>events.push(['up',e.key]));
+document.getElementById('click').onclick=()=>{clicked=true;document.getElementById('output').textContent='CLICKED'};
+document.getElementById('gameVideo').addEventListener('mousemove',e=>relative=[e.movementX,e.movementY]);
+const c=document.querySelector('canvas'),ctx=c.getContext('2d');ctx.fillStyle='#d3eaaf';ctx.fillRect(0,0,320,180);ctx.fillStyle='#183d38';ctx.font='30px sans-serif';ctx.fillText('CLOUD NTE',35,95);
+</script></body></html>

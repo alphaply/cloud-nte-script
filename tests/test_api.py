@@ -1,0 +1,109 @@
+from concurrent.futures import ThreadPoolExecutor
+
+from fastapi.testclient import TestClient
+from sqlalchemy import select
+
+from cloud_nte.api import create_app
+from cloud_nte.models import Run, RunEvent
+
+
+def test_authentication_and_cross_origin_rejection(app, settings):
+    with TestClient(app) as client:
+        assert client.get("/api/v1/health").status_code == 200
+        assert client.get("/api/v1/accounts").status_code == 401
+        token = (settings.data_dir / "admin-token").read_text()
+        assert (
+            client.post(
+                "/api/v1/auth/login",
+                json={"token": token},
+                headers={"Origin": "http://evil.invalid"},
+            ).status_code
+            == 403
+        )
+        assert client.post("/api/v1/auth/login", json={"token": "wrong"}).status_code == 401
+        response = client.post("/api/v1/auth/login", json={"token": token})
+        assert "HttpOnly" in response.headers["set-cookie"]
+        assert "SameSite=strict" in response.headers["set-cookie"]
+        assert client.get("/api/v1/accounts").status_code == 200
+        assert client.post("/api/v1/auth/logout").status_code == 200
+        assert client.get("/api/v1/accounts").status_code == 401
+
+
+def test_duplicate_queue_and_cancellation(client, account):
+    body = {"account_id": account["id"], "task_id": "cloud_time"}
+    first = client.post("/api/v1/runs", json=body)
+    assert first.status_code == 202
+    assert client.post("/api/v1/runs", json=body).status_code == 409
+    run = first.json()
+    client.post(f"/api/v1/runs/{run['id']}/cancel")
+    assert client.get(f"/api/v1/runs/{run['id']}").json()["status"] == "cancelled"
+    assert client.post(f"/api/v1/runs/{run['id']}/retry").status_code == 202
+
+
+def test_concurrent_enqueues_enforce_account_uniqueness(client, account):
+    body = {"account_id": account["id"], "task_id": "cloud_time"}
+    with ThreadPoolExecutor(max_workers=4) as pool:
+        codes = list(
+            pool.map(lambda _: client.post("/api/v1/runs", json=body).status_code, range(4))
+        )
+    assert sorted(codes) == [202, 409, 409, 409]
+
+
+def test_schema_validation_and_paid_time_defaults(client, account):
+    catalog = client.get("/api/v1/tasks").json()
+    probe = next(task for task in catalog if task["id"] == "browser_probe")
+    assert probe["params_schema"]["properties"]["allow_paid_time"]["default"] is False
+    for body in (
+        {"task_id": "unknown"},
+        {"task_id": "cloud_time", "params": {"url": "http://evil.invalid"}},
+        {"task_id": "browser_probe", "params": {"observe_seconds": -1}},
+    ):
+        assert (
+            client.post("/api/v1/runs", json={"account_id": account["id"], **body}).status_code
+            == 422
+        )
+
+
+def test_schedule_lifecycle_and_validation(client, account):
+    body = {"account_id": account["id"], "task_id": "cloud_time", "cron": "0 9 * * *"}
+    created = client.post("/api/v1/schedules", json=body).json()
+    assert created["enabled"] is False and created["next_run_at"] is None
+    enabled = client.put(
+        f"/api/v1/schedules/{created['id']}", json={**body, "enabled": True}
+    ).json()
+    assert enabled["next_run_at"]
+    for field in ({"cron": "bad"}, {"timezone": "unknown/timezone"}, {"task_id": "login"}):
+        assert client.post("/api/v1/schedules", json={**body, **field}).status_code == 422
+    assert client.delete(f"/api/v1/schedules/{created['id']}").status_code == 200
+
+
+def test_restart_marks_only_running_interrupted(settings):
+    app = create_app(settings)
+    with TestClient(app):
+        with app.state.sessions.begin() as db:
+            from cloud_nte.models import Account
+
+            first, second = Account(name="a"), Account(name="b")
+            db.add_all([first, second])
+            db.flush()
+            db.add_all(
+                [
+                    Run(account_id=first.id, task_id="cloud_time", status="running"),
+                    Run(account_id=second.id, task_id="cloud_time", status="queued"),
+                ]
+            )
+    restarted = create_app(settings)
+    with TestClient(restarted):
+        with restarted.state.sessions() as db:
+            assert sorted(db.scalars(select(Run.status))) == ["interrupted", "queued"]
+            assert "中断" in db.scalar(select(RunEvent.message))
+
+
+def test_openapi_contains_control_types(client):
+    schemas = client.get("/api/v1/openapi.json").json()["components"]["schemas"]
+    assert {"AccountView", "RunView", "ScheduleView", "EventView"} <= schemas.keys()
+
+
+def test_unknown_api_and_static_traversal(client):
+    assert client.get("/api/v1/does-not-exist").status_code == 404
+    assert client.get("/%2e%2e/pyproject.toml").status_code != 200

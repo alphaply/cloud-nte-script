@@ -1,0 +1,19 @@
+services:
+  app:
+    image: cloud-nte:${CLOUD_NTE_IMAGE_TAG:-0.1.0-local}
+    build:
+      context: .
+      args:
+        BUILD_SHA: ${BUILD_SHA:-development}
+    init: true
+    restart: unless-stopped
+    ports:
+      - "127.0.0.1:8765:8765"
+    shm_size: 1gb
+    volumes:
+      - cloud-nte-data:/data
+    environment:
+      CLOUD_NTE_HEADLESS: "true"
+      CLOUD_NTE_TIMEZONE: Asia/Shanghai
+volumes:
+  cloud-nte-data:

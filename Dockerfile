@@ -1,0 +1,39 @@
+FROM node:22.14.0-bookworm-slim AS web
+WORKDIR /web
+COPY frontend/package.json frontend/package-lock.json ./
+RUN npm ci --no-audit --no-fund
+COPY frontend ./
+RUN npm run build
+
+FROM python:3.12-slim-bookworm
+COPY --from=ghcr.io/astral-sh/uv:0.8.14 /uv /usr/local/bin/uv
+ENV PYTHONDONTWRITEBYTECODE=1 PYTHONUNBUFFERED=1 UV_LINK_MODE=copy UV_HTTP_TIMEOUT=180 UV_HTTP_RETRIES=5 \
+    CLOUD_NTE_DATA_DIR=/data CLOUD_NTE_RUNTIME_DIR=/app/.runtime \
+    CLOUD_NTE_FRONTEND_DIR=/app/frontend/dist CLOUD_NTE_HOST=0.0.0.0
+WORKDIR /app
+COPY pyproject.toml uv.lock ./
+RUN apt-get update && apt-get install -y --no-install-recommends libatomic1 ca-certificates
+RUN --mount=type=cache,target=/root/.cache/uv uv sync --frozen --extra vision --no-dev --no-install-project && \
+    .venv/bin/playwright install-deps chromium && \
+    apt-get update && apt-get install -y --no-install-recommends fonts-wqy-zenhei && \
+    rm -rf /var/lib/apt/lists/*
+COPY runtime-manifest.json ./
+COPY scripts/prepare_runtime.py ./scripts/prepare_runtime.py
+RUN .venv/bin/python scripts/prepare_runtime.py && \
+    groupadd -g 10001 cloudnte && useradd -u 10001 -g cloudnte -m cloudnte && \
+    mkdir /data && chown cloudnte:cloudnte /data
+COPY src ./src
+COPY README.md ./
+RUN --mount=type=cache,target=/root/.cache/uv uv sync --frozen --extra vision --no-dev
+COPY --from=web /web/dist ./frontend/dist
+ARG BUILD_SHA=development
+ARG APP_VERSION=0.1.0
+ENV CLOUD_NTE_BUILD_SHA=${BUILD_SHA}
+LABEL org.opencontainers.image.title="Cloud NTE" \
+      org.opencontainers.image.version=${APP_VERSION} \
+      org.opencontainers.image.revision=${BUILD_SHA}
+USER cloudnte
+EXPOSE 8765
+VOLUME ["/data"]
+HEALTHCHECK --interval=30s --timeout=3s --start-period=20s CMD ["/app/.venv/bin/python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8765/api/v1/health', timeout=2)"]
+CMD ["/app/.venv/bin/cloud-nte"]

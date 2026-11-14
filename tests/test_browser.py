@@ -1,0 +1,145 @@
+import asyncio
+import functools
+import http.server
+import io
+import threading
+from pathlib import Path
+
+import pytest
+from PIL import Image
+
+from cloud_nte.browser import GAME_URL, BrowserSession, CloudSite, TaskError
+from cloud_nte.config import Settings
+
+pytestmark = pytest.mark.browser
+
+
+@pytest.fixture(scope="module")
+def origin():
+    class QuietHandler(http.server.SimpleHTTPRequestHandler):
+        def log_message(self, *_):
+            pass
+
+    handler = functools.partial(QuietHandler, directory=str(Path(__file__).parent / "fixtures"))
+    server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), handler)
+    thread = threading.Thread(target=server.serve_forever, daemon=True)
+    thread.start()
+    yield f"http://127.0.0.1:{server.server_port}/browser.html"
+    server.shutdown()
+    server.server_close()
+
+
+@pytest.fixture
+def chrome():
+    path = Settings().chrome_path
+    if not path.exists():
+        pytest.skip("Run scripts/prepare_runtime.py first")
+    return path
+
+
+async def test_headless_frames_clicks_text_and_relative_input(chrome, tmp_path, origin):
+    async with BrowserSession(chrome, tmp_path / "profile") as browser:
+        await browser.page.goto(origin)
+        await browser.page.locator("#click").click()
+        assert await browser.page.evaluate("clicked")
+        await browser.page.locator("#sms").click()
+        await browser.input.command({"type": "text", "text": "123456"})
+        assert await browser.page.locator("#sms").input_value() == "123456"
+        await browser.input.move_relative(20, -7)
+        assert await browser.page.evaluate("relative") == [20, -7]
+        image = Image.open(io.BytesIO(await browser.frames.capture()))
+        assert image.size == (1920, 1080)
+        assert Image.open(io.BytesIO(await browser.frames.capture(game_only=True))).size == (
+            320,
+            180,
+        )
+
+
+async def test_cancelled_hold_releases_key(chrome, tmp_path, origin):
+    async with BrowserSession(chrome, tmp_path / "profile") as browser:
+        await browser.page.goto(origin)
+        held = asyncio.create_task(browser.input.hold("w", 20))
+        await asyncio.sleep(0.2)
+        held.cancel()
+        await asyncio.gather(held, return_exceptions=True)
+        assert not browser.input.held
+        events = await browser.page.evaluate("events")
+        assert ["down", "w"] in events and ["up", "w"] in events
+
+
+async def test_three_profile_restarts_and_account_isolation(chrome, tmp_path, origin):
+    for attempt in range(3):
+        async with BrowserSession(chrome, tmp_path / "account-a") as browser:
+            await browser.page.goto(origin)
+            if attempt == 0:
+                await browser.page.evaluate(
+                    "localStorage.setItem('device','fixture-A');document.cookie='fixture=ok; max-age=3600; path=/'"
+                )
+            assert await browser.page.evaluate("localStorage.getItem('device')") == "fixture-A"
+            assert "fixture=ok" in await browser.page.evaluate("document.cookie")
+    async with BrowserSession(chrome, tmp_path / "account-b") as browser:
+        await browser.page.goto(origin)
+        assert await browser.page.evaluate("localStorage.getItem('device')") is None
+        assert not await browser.page.evaluate("document.cookie")
+
+
+async def test_landing_page_accepts_visible_logged_out_panel(chrome, tmp_path):
+    async with BrowserSession(chrome, tmp_path / "profile") as browser:
+        await browser.page.route(
+            GAME_URL,
+            lambda route: route.fulfill(
+                body="""
+            <div class="login-after-panel" style="display:none"></div>
+            <div class="login-before-panel">Sign in</div>""",
+                content_type="text/html",
+            ),
+        )
+        await CloudSite(browser).open()
+        assert await CloudSite(browser).identity() is None
+
+
+async def test_game_hiding_home_does_not_invalidate_identity(chrome, tmp_path):
+    async with BrowserSession(chrome, tmp_path / "profile") as browser:
+        await browser.page.set_content("""<div style="display:none">
+            <div class="login-after-panel"><div class="uid-panel"><span>12345</span></div></div>
+            <div class="login-before-panel" style="display:none"></div></div>""")
+        assert await CloudSite(browser).require_identity("12345") == "12345"
+
+
+async def test_entry_selects_recommended_node_before_video(chrome, tmp_path):
+    async with BrowserSession(chrome, tmp_path / "profile") as browser:
+        await browser.page.set_content("""<div class="login-after-panel"><div class="uid-panel"><span>12345</span></div></div>
+            <div class="login-before-panel" style="display:none"></div>
+            <button class="start-game-btn" onclick="document.querySelector('.nodelist-popup').style.display='block'">Start</button>
+            <div class="nodelist-popup" style="display:none"><div class="scroll-panel">
+              <div class="item-panel" onclick="window.selected='recommended'">Recommended</div>
+              <div class="item-panel" onclick="window.selected='other'">Other</div></div>
+              <div class="btn-panel"><button class="confirm" onclick="window.ready=true;this.closest('.nodelist-popup').style.display='none'">Confirm</button></div>
+            </div><div id="gameVideo"><video></video></div><script>
+            const video=document.querySelector('video');
+            Object.defineProperty(video,'videoWidth',{get:()=>window.ready?1920:0});
+            Object.defineProperty(video,'currentTime',{get:()=>window.ready?1:0});
+            </script>""")
+        messages = []
+        await CloudSite(browser).enter_game(10, messages.append)
+        assert await browser.page.evaluate("selected") == "recommended"
+        assert messages
+
+
+async def test_official_queue_parsing_timeout_and_exit(chrome, tmp_path):
+    async with BrowserSession(chrome, tmp_path / "profile") as browser:
+        await browser.page.set_content("""<div class="login-after-panel"><div class="uid-panel"><span>12345</span></div></div>
+            <button class="start-game-btn">Start</button><div class="queue-popup">
+            <span data-name="node"><span class="name">Fixture node</span></span>
+            <span data-name="rank">127</span><span data-name="queuesize">246</span>
+            <span data-name="estimate">5</span>
+            <button data-btn="quit" onclick="window.switched=true">Switch</button>
+            <button data-btn="quit" onclick="this.parentElement.style.display='none';window.quit=true">Quit</button>
+            </div>""")
+        site, events = CloudSite(browser), []
+        with pytest.raises(TaskError, match="排队或画面加载超时"):
+            await site.enter_game(1.1, lambda _: None, events.append)
+        assert events[0]["details"]["position"] == 127
+        assert events[-1]["details"]["phase"] == "timeout"
+        await site.exit_game()
+        assert await browser.page.evaluate("window.quit && !window.switched")
