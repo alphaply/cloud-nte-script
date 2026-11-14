@@ -3,7 +3,7 @@ from pydantic import ValidationError
 
 from cloud_nte.browser import TaskError
 from cloud_nte.schemas import ControlInput
-from cloud_nte.tasks import available_budget
+from cloud_nte.tasks import available_budget, map_hud_ready
 
 
 @pytest.mark.parametrize(
@@ -17,6 +17,14 @@ def test_unknown_or_insufficient_balance_stops_before_game_entry(balance):
 def test_free_time_reserve_and_membership():
     assert available_budget({"free_minutes": 5}, 600, False) == 180
     assert available_budget({"free_minutes": 0, "membership_days": 1}, 600, False) == 600
+
+
+def test_hud_detection_accepts_compressed_health_separator_but_rejects_title():
+    top = {"texts": ["F1", "F2", "F3", "F4", "B", "ESC"]}
+    assert map_hud_ready(top, {"texts": ["80", "21734121734", "T"]})
+    assert map_hud_ready(top, {"texts": ["80", "21734/21734"]})
+    assert not map_hud_ready(top, {"texts": ["80"]})
+    assert not map_hud_ready({"texts": ["进入游戏"]}, {"texts": ["123456789"]})
 
 
 def test_control_messages_are_bounded():

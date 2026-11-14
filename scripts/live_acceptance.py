@@ -29,6 +29,16 @@ def main():
         else (args.data_dir / "admin-token").read_text().strip()
     )
     with httpx.Client(base_url=args.base_url + "/api/v1", timeout=15) as client:
+        deadline = time.monotonic() + 30
+        while time.monotonic() < deadline:
+            try:
+                if client.get('/health',timeout=2).is_success:
+                    break
+            except httpx.HTTPError:
+                pass
+            time.sleep(.5)
+        else:
+            raise SystemExit('The control service did not become healthy within 30 seconds')
         client.post("/auth/login", json={"token": token}).raise_for_status()
         accounts = client.get("/accounts").json()
         if len(accounts) != 1:

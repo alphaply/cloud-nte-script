@@ -136,15 +136,28 @@ async def enter_world(ctx: TaskContext):
     raise TaskError("title_not_found", "90 秒内未识别到标题画面的进入游戏按钮；请查看画面")
 
 
+def map_hud_ready(top: dict, bottom: dict) -> bool:
+    hotkeys = {text.strip().upper() for text in top["texts"]}
+    # Cloud compression can turn the health slash into "1"; the ROI excludes UID text.
+    health = any(
+        re.search(r"\d+\s*[/|]\s*\d+", text) or len(re.sub(r"\D", "", text)) >= 6
+        for text in bottom["texts"]
+    )
+    return "ESC" in hotkeys and len(hotkeys & {"F1", "F2", "F3", "F4", "B", "C"}) >= 3 and health
+
+
 async def input_probe(ctx: TaskContext):
     vision = Vision(ctx.browser.chrome.parent.parent)
-    frame = vision.decode(await ctx.browser.frames.capture(game_only=True))
-    h, w = frame.shape[:2]
-    top = await asyncio.to_thread(vision.text, frame, (w * 2 // 3, 0, w // 3, h // 6))
-    bottom = await asyncio.to_thread(vision.text, frame, (w // 3, h * 9 // 10, w // 3, h // 10))
-    if not any(text.upper() == "ESC" for text in top["texts"]) or not any(
-        re.search(r"\d+\s*/\s*\d+", text) for text in bottom["texts"]
-    ):
+    deadline = time.monotonic() + 30
+    while time.monotonic() < deadline:
+        frame = vision.decode(await ctx.browser.frames.capture(game_only=True))
+        h, w = frame.shape[:2]
+        top = await asyncio.to_thread(vision.text, frame, (w * 2 // 3, 0, w // 3, h // 6))
+        bottom = await asyncio.to_thread(vision.text, frame, (w // 3, h * 9 // 10, w // 3, h // 10))
+        if map_hud_ready(top, bottom):
+            break
+        await asyncio.sleep(2)
+    else:
         raise TaskError("game_not_ready", "未识别到地图 HUD 与生命值，已停止输入测试")
     evidence = {}
 
