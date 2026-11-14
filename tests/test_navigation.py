@@ -1,0 +1,109 @@
+from pathlib import Path
+from types import SimpleNamespace
+from unittest.mock import AsyncMock, Mock
+
+import pytest
+
+from cloud_nte import tasks
+from cloud_nte.browser import TaskError
+
+
+@pytest.fixture
+def navigation(monkeypatch):
+    state = SimpleNamespace(now=0.0, clicks=0, ready_after=2, title=True, challenge=False)
+
+    class Clock:
+        @staticmethod
+        def monotonic():
+            return state.now
+
+        @staticmethod
+        def perf_counter():
+            return state.now
+
+    async def sleep(seconds):
+        state.now += seconds
+
+    async def click(*args, **kwargs):
+        state.clicks += 1
+
+    async def identity(*args):
+        if state.challenge:
+            raise TaskError("verification_required", "请人工接管", "waiting_login")
+
+    class FakeVision:
+        def __init__(self, *_):
+            pass
+
+        @staticmethod
+        def decode(_):
+            return SimpleNamespace(shape=(1080, 1920, 3))
+
+        @staticmethod
+        def text(frame, roi):
+            ready = state.clicks >= state.ready_after
+            if roi[1] == 0:
+                texts = ["ESC", "F1", "F2", "F3"] if ready else []
+            elif roi[1] == 972:
+                texts = ["20000/20000"] if ready else []
+            else:
+                texts = ["进入游戏"] if state.title else []
+            return {
+                "texts": texts,
+                "boxes": [[[250, 110], [390, 110], [390, 140], [250, 140]]],
+                "scores": [0.99],
+                "latency_ms": 1,
+            }
+
+    monkeypatch.setattr(tasks, "time", Clock)
+    monkeypatch.setattr(tasks.asyncio, "sleep", sleep)
+    monkeypatch.setattr(tasks, "Vision", FakeVision)
+    monkeypatch.setattr(tasks.CloudSite, "require_identity", identity)
+    page = SimpleNamespace(
+        mouse=SimpleNamespace(click=AsyncMock(side_effect=click)),
+        bring_to_front=AsyncMock(),
+        locator=Mock(
+            return_value=SimpleNamespace(
+                bounding_box=AsyncMock(return_value={"x": 0, "y": 0, "width": 1920, "height": 1080})
+            )
+        ),
+    )
+    browser = SimpleNamespace(
+        chrome=Path("runtime/chrome/chrome.exe"),
+        page=page,
+        frames=SimpleNamespace(capture=AsyncMock(return_value=b"frame")),
+    )
+    return state, tasks.TaskContext(browser, "12345", Mock(), Mock())
+
+
+async def test_title_click_retries_when_first_click_did_not_enter(navigation):
+    state, ctx = navigation
+    await tasks.enter_world(ctx)
+    assert state.clicks == 2
+    assert state.now >= 8
+    assert any("进入游戏完成" in call.args[0] for call in ctx.log.call_args_list)
+
+
+async def test_title_click_is_bounded_and_never_reports_unconfirmed_map(navigation):
+    state, ctx = navigation
+    state.ready_after = 100
+    with pytest.raises(TaskError) as raised:
+        await tasks.enter_world(ctx)
+    assert raised.value.code == "world_load_timeout"
+    assert state.clicks == 3
+
+
+async def test_already_in_map_does_not_click_title_coordinates(navigation):
+    state, ctx = navigation
+    state.ready_after = 0
+    await tasks.enter_world(ctx)
+    assert state.clicks == 0
+
+
+async def test_verification_interrupts_title_navigation(navigation):
+    state, ctx = navigation
+    state.challenge = True
+    with pytest.raises(TaskError) as raised:
+        await tasks.enter_world(ctx)
+    assert raised.value.status == "waiting_login"
+    assert state.clicks == 0

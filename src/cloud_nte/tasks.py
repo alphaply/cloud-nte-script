@@ -102,10 +102,16 @@ def available_budget(balance: dict, requested: int, allow_paid: bool) -> int:
 async def enter_world(ctx: TaskContext):
     """A bounded, optional OCR action on the known title-screen button."""
     vision = Vision(ctx.browser.chrome.parent.parent)
+    site = CloudSite(ctx.browser)
     deadline = time.monotonic() + 90
+    attempts, next_click = 0, 0.0
     ctx.log("等待标题画面的“进入游戏”；仅在 OCR 匹配后点击")
     while time.monotonic() < deadline:
+        await site.require_identity(ctx.expected_uid)
         frame = vision.decode(await ctx.browser.frames.capture(game_only=True))
+        if await recognize_map(vision, frame):
+            ctx.log("已识别到地图 HUD 与生命值，进入游戏完成")
+            return
         height, width = frame.shape[:2]
         roi = (width // 3, height * 3 // 4, width // 3, height // 5)
         started = time.perf_counter()
@@ -120,20 +126,31 @@ async def enter_world(ctx: TaskContext):
             }
         )
         for text, box, score in zip(recognized["texts"], recognized["boxes"], recognized["scores"]):
-            if text.replace(" ", "") == "进入游戏" and score >= 0.85:
+            if (
+                text.replace(" ", "") == "进入游戏"
+                and score >= 0.85
+                and attempts < 3
+                and time.monotonic() >= next_click
+            ):
                 x = (sum(p[0] for p in box) / 4 + roi[0]) / width
                 y = (sum(p[1] for p in box) / 4 + roi[1]) / height
                 bounds = await ctx.browser.page.locator("#gameVideo video").bounding_box()
                 if not bounds:
                     raise TaskError("no_video", "游戏画面不可见，已停止点击")
+                await ctx.browser.page.bring_to_front()
                 await ctx.browser.page.mouse.click(
-                    bounds["x"] + bounds["width"] * x, bounds["y"] + bounds["height"] * y
+                    bounds["x"] + bounds["width"] * x,
+                    bounds["y"] + bounds["height"] * y,
+                    delay=80,
                 )
-                ctx.log("已识别并点击标题画面的“进入游戏”，等待地图加载")
-                await asyncio.sleep(25)
-                return
+                attempts += 1
+                next_click = time.monotonic() + 8
+                ctx.log(f"已点击标题画面的“进入游戏”（第 {attempts} 次），等待地图确认")
+                break
         await asyncio.sleep(2)
-    raise TaskError("title_not_found", "90 秒内未识别到标题画面的进入游戏按钮；请查看画面")
+    if attempts:
+        raise TaskError("world_load_timeout", "点击进入游戏后 90 秒内未确认地图；已停止后续输入")
+    raise TaskError("title_not_found", "90 秒内未识别到地图或标题画面的进入游戏按钮；请查看画面")
 
 
 def map_hud_ready(top: dict, bottom: dict) -> bool:
@@ -146,15 +163,19 @@ def map_hud_ready(top: dict, bottom: dict) -> bool:
     return "ESC" in hotkeys and len(hotkeys & {"F1", "F2", "F3", "F4", "B", "C"}) >= 3 and health
 
 
+async def recognize_map(vision: Vision, frame) -> bool:
+    h, w = frame.shape[:2]
+    top = await asyncio.to_thread(vision.text, frame, (w * 2 // 3, 0, w // 3, h // 6))
+    bottom = await asyncio.to_thread(vision.text, frame, (w // 3, h * 9 // 10, w // 3, h // 10))
+    return map_hud_ready(top, bottom)
+
+
 async def input_probe(ctx: TaskContext):
     vision = Vision(ctx.browser.chrome.parent.parent)
     deadline = time.monotonic() + 30
     while time.monotonic() < deadline:
         frame = vision.decode(await ctx.browser.frames.capture(game_only=True))
-        h, w = frame.shape[:2]
-        top = await asyncio.to_thread(vision.text, frame, (w * 2 // 3, 0, w // 3, h // 6))
-        bottom = await asyncio.to_thread(vision.text, frame, (w // 3, h * 9 // 10, w // 3, h // 10))
-        if map_hud_ready(top, bottom):
+        if await recognize_map(vision, frame):
             break
         await asyncio.sleep(2)
     else:
