@@ -4,6 +4,7 @@ import asyncio
 from dataclasses import asdict
 from datetime import datetime, timezone
 
+from playwright.async_api import TimeoutError as BrowserTimeoutError
 from pydantic import Field
 
 from cloud_nte.browser import CloudSite, TaskError
@@ -124,10 +125,13 @@ async def run_game(ctx, params, operation):
     budget = available_budget(
         await site.ready_balance(), params.timeout_seconds, params.allow_paid_time
     )
+    stage = "enter_stream"
     try:
         async with asyncio.timeout(budget):
             await site.enter_game(min(params.queue_timeout_seconds, budget), ctx.log, ctx.emit)
+            stage = "enter_world"
             await enter_world(ctx)
+            stage = "execute_task"
             game = VisualGame(ctx)
             result = await operation(game, config)
             result["evidence"] = game.evidence
@@ -140,21 +144,32 @@ async def run_game(ctx, params, operation):
                 evidence = game.evidence
             except Exception:
                 pass
+        if not evidence and ctx.artifact_dir and ctx._last_game_frame:
+            filename = f"{ctx.run_id}_last_game_frame.png"
+            try:
+                (ctx.artifact_dir / filename).write_bytes(ctx._last_game_frame)
+                evidence["last_game_frame"] = filename
+            except OSError:
+                pass
         return {
             "status": exc.status if isinstance(exc, TaskError) else "failed",
             "code": exc.code
             if isinstance(exc, TaskError)
+            else "browser_timeout"
+            if isinstance(exc, BrowserTimeoutError)
             else "time_budget"
             if isinstance(exc, TimeoutError)
             else type(exc).__name__,
             "message": exc.message
             if isinstance(exc, TaskError)
+            else "浏览器等待响应超时，已停止任务"
+            if isinstance(exc, BrowserTimeoutError)
             else "达到云时长预算，已退出游戏"
             if isinstance(exc, TimeoutError)
             else "游戏模块执行异常，已停止并保留诊断画面",
             "evidence": evidence,
             "steps": game.step_results if game else [],
-            "details": exc.details if isinstance(exc, TaskError) else {},
+            "details": {"stage": stage, **(exc.details if isinstance(exc, TaskError) else {})},
         }
     finally:
         await ctx.browser.input.release()

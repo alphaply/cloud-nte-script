@@ -50,6 +50,7 @@ class TaskContext:
     run_id: str = ""
     routine_config: dict | None = None
     _vision: Vision | None = field(default=None, repr=False)
+    _last_game_frame: bytes | None = field(default=None, repr=False)
 
     def vision(self) -> Vision:
         if self._vision is None:
@@ -124,7 +125,9 @@ async def enter_world(ctx: TaskContext):
     ctx.log("等待标题画面的“进入游戏”；仅在 OCR 匹配后点击")
     while time.monotonic() < deadline:
         await site.require_identity(ctx.expected_uid)
-        frame = vision.decode(await ctx.browser.frames.capture(game_only=True))
+        data = await ctx.browser.frames.capture(game_only=True)
+        ctx._last_game_frame = data
+        frame = vision.decode(data)
         if await recognize_map(vision, frame):
             ctx.log("已识别到地图 HUD 与生命值，进入游戏完成")
             return
