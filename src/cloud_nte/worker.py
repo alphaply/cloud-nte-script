@@ -124,9 +124,9 @@ def worker_main(spec: dict, events, commands, cancel):
                     try:
                         site = CloudSite(browser)
                         if await site.identity() == spec["expected_uid"]:
-                            data = await browser.frames.capture(game_only=True)
                             target = Path(spec["artifacts"]) / (spec["run_id"] + ".png")
-                            target.write_bytes(data)
+                            if not target.exists():
+                                target.write_bytes(await browser.frames.capture(game_only=True))
                             artifact = target.name
                     except Exception:
                         pass

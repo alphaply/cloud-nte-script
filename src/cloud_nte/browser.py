@@ -53,15 +53,17 @@ class InputController:
     async def move_relative(self, dx: float, dy: float):
         # Welink's DOM listener consumes movementX/Y. This is a page input adapter,
         # not a claim that the server camera moved; real-game validation is separate.
-        await self.page.evaluate(
+        return await self.page.evaluate(
             """({dx,dy}) => {
-            const el = document.pointerLockElement ||
+            const el = document.pointerLockElement || document.getElementById('gamePlayLayer') ||
+                document.getElementById('WelinkGameVideo') ||
                 document.querySelector('#gameVideo video, #gameVideo canvas, #gameVideo');
             if (!el) throw new Error('No game input surface');
             const r = el.getBoundingClientRect();
             el.dispatchEvent(new MouseEvent('mousemove', {bubbles:true, view:window,
                 clientX:r.x+r.width/2, clientY:r.y+r.height/2,
                 movementX:dx, movementY:dy}));
+            return {target:el.id||el.tagName,pointer_locked:document.pointerLockElement===el};
         }""",
             {"dx": dx, "dy": dy},
         )
@@ -235,6 +237,10 @@ class CloudSite:
         return text if text.isdigit() else None
 
     async def require_identity(self, expected: str | None) -> str:
+        if await self.authentication_challenge():
+            raise TaskError(
+                "verification_required", "出现登录或验证码界面，请人工接管", "waiting_login"
+            )
         identity = await self.identity()
         if not identity:
             raise TaskError("login_required", "登录已失效，请打开登录接管", "waiting_login")
@@ -243,6 +249,14 @@ class CloudSite:
         if identity != expected:
             raise TaskError("account_mismatch", "当前登录 UID 与绑定账号不一致", "waiting_login")
         return identity
+
+    async def authentication_challenge(self):
+        return (
+            await self.page.locator(
+                "#pop-login:visible, .sliderImgBox-sec:visible, .pickTextBox-sec:visible"
+            ).count()
+            > 0
+        )
 
     async def balance(self) -> dict:
         return await self.page.evaluate("""() => {
@@ -304,6 +318,12 @@ class CloudSite:
         end = time.monotonic() + timeout
         reported_queue = False
         while time.monotonic() < end:
+            if not await self.page.evaluate("navigator.onLine"):
+                raise TaskError("network_offline", "浏览器检测到网络已断开，已退出当前队列")
+            if await self.authentication_challenge():
+                raise TaskError(
+                    "verification_required", "排队中出现登录验证，请人工接管", "waiting_login"
+                )
             if not await self.identity():
                 raise TaskError("login_required", "进入游戏时登录失效", "waiting_login")
             nodes = self.page.locator(".nodelist-popup")

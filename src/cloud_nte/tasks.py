@@ -166,7 +166,8 @@ async def input_probe(ctx: TaskContext):
     await ctx.browser.input.hold("w", 0.5)
     await asyncio.sleep(1)
     await capture("moved")
-    await ctx.browser.input.move_relative(40, 0)
+    relative = await ctx.browser.input.move_relative(40, 0)
+    ctx.emit({"type": "metric", "details": {"relative_input": relative}})
     await asyncio.sleep(1)
     await capture("camera")
     ctx.log("已执行菜单、短距离移动和相对视角输入；保留各阶段游戏画面供结果核对")
@@ -201,15 +202,18 @@ async def probe_task(ctx: TaskContext, params: ProbeParams):
             evidence = await input_probe(ctx) if params.exercise_input else {}
             start = time.monotonic()
             last_time = first["current_time"]
+            last_frames = first["frames"]
             stalled_since = time.monotonic()
             while time.monotonic() - start < params.observe_seconds:
                 await asyncio.sleep(2)
                 state = await site.video_status()
-                if state["current_time"] > last_time:
+                await site.require_identity(ctx.expected_uid)
+                if state["current_time"] > last_time and state["frames"] > last_frames:
                     stalled_since = time.monotonic()
                 elif time.monotonic() - stalled_since > 15:
                     raise TaskError("video_stalled", "视频流超过 15 秒未前进")
                 last_time = state["current_time"]
+                last_frames = state["frames"]
                 ctx.emit({"type": "metric", "details": {"video": state}})
             return {
                 "status": "succeeded",
@@ -220,8 +224,18 @@ async def probe_task(ctx: TaskContext, params: ProbeParams):
                 "input_evidence": evidence,
                 "video": state,
             }
-    except TimeoutError as exc:
-        raise TaskError("time_budget", "达到时长预算，已停止探针并退出游戏") from exc
+    except Exception as exc:
+        # Capture verified game pixels before exit_game removes the video element.
+        if ctx.artifact_dir:
+            try:
+                if await site.identity() == ctx.expected_uid:
+                    data = await ctx.browser.frames.capture(game_only=True)
+                    (ctx.artifact_dir / (ctx.run_id + ".png")).write_bytes(data)
+            except Exception:
+                pass
+        if isinstance(exc, TimeoutError):
+            raise TaskError("time_budget", "达到时长预算，已停止探针并退出游戏") from exc
+        raise
     finally:
         await ctx.browser.input.release()
         await site.exit_game()

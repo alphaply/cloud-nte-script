@@ -67,6 +67,16 @@ async def test_cancelled_hold_releases_key(chrome, tmp_path, origin):
         assert ["down", "w"] in events and ["up", "w"] in events
 
 
+async def test_relative_input_targets_cloud_overlay_sibling(chrome, tmp_path):
+    async with BrowserSession(chrome, tmp_path / "profile") as browser:
+        await browser.page.set_content("""<div id="gameVideo"><video id="WelinkGameVideo"></video></div>
+            <div id="gamePlayLayer" style="position:absolute;inset:0"></div>
+            <script>document.querySelector('#gamePlayLayer').onmousemove=e=>window.vector=[e.movementX,e.movementY]</script>""")
+        info = await browser.input.move_relative(40, -5)
+        assert info["target"] == "gamePlayLayer"
+        assert await browser.page.evaluate("vector") == [40, -5]
+
+
 async def test_three_profile_restarts_and_account_isolation(chrome, tmp_path, origin):
     for attempt in range(3):
         async with BrowserSession(chrome, tmp_path / "account-a") as browser:
@@ -166,3 +176,20 @@ async def test_focused_login_frame_and_drag_release(chrome, tmp_path):
         await browser.input.command({"type": "pointer_down", "x": 440 / 1920, "y": 520 / 1080})
         await browser.input.release()
         assert (await browser.page.evaluate("trace"))[-1][0] == "up"
+
+
+async def test_verification_and_offline_states_stop_execution(chrome, tmp_path):
+    async with BrowserSession(chrome, tmp_path / "profile") as browser:
+        await browser.page.set_content("""<div class="login-after-panel"><div class="uid-panel"><span>12345</span></div></div>
+            <button class="start-game-btn">Start</button><div id="pop-login">Manual verification</div>""")
+        site = CloudSite(browser)
+        with pytest.raises(TaskError) as raised:
+            await site.require_identity("12345")
+        assert (
+            raised.value.status == "waiting_login" and raised.value.code == "verification_required"
+        )
+        await browser.page.locator("#pop-login").evaluate("e=>e.style.display='none'")
+        await browser.context.set_offline(True)
+        with pytest.raises(TaskError) as raised:
+            await site.enter_game(10, lambda _: None)
+        assert raised.value.code == "network_offline"
