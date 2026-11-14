@@ -231,12 +231,22 @@ def create_app(settings: Settings | None = None, worker_target=None) -> FastAPI:
             )
 
     @app.get("/api/v1/runs/{run_id}/artifact")
-    def artifact(run_id: str):
+    def artifact(run_id: str, name: str | None = None):
         with app.state.sessions() as db:
             run = db.get(Run, run_id)
-            if not run or (run.result or {}).get("artifact") != run.id + ".png":
+            if not run:
                 raise HTTPException(404, "没有留存的游戏截图")
-            path = (settings.data_dir / "artifacts" / (run.id + ".png")).resolve()
+            result = run.result or {}
+            filename = name or run.id + ".png"
+            allowed = [result.get("artifact"), *result.get("input_evidence", {}).values()]
+            if (
+                filename not in allowed
+                or not filename.startswith(run.id)
+                or "/" in filename
+                or "\\" in filename
+            ):
+                raise HTTPException(404, "没有留存的游戏截图")
+            path = (settings.data_dir / "artifacts" / filename).resolve()
             root = (settings.data_dir / "artifacts").resolve()
             if not path.is_relative_to(root) or not path.is_file():
                 raise HTTPException(404, "截图已过期或不存在")
@@ -354,6 +364,7 @@ def create_app(settings: Settings | None = None, worker_target=None) -> FastAPI:
             await websocket.close(code=1013)
             return
         owner = uuid.uuid4().hex
+        focus_login = True
         controller.control_owner = owner
         await websocket.accept()
 
@@ -362,7 +373,7 @@ def create_app(settings: Settings | None = None, worker_target=None) -> FastAPI:
             while controller.active and controller.active["run_id"] == run_id:
                 if not app.state.auth.valid(websocket.cookies.get(COOKIE)):
                     break
-                controller.send_control(run_id, {"type": "frame"})
+                controller.send_control(run_id, {"type": "frame", "focus_login": focus_login})
                 if controller.latest_frame and sequence != controller.frame_sequence:
                     sequence = controller.frame_sequence
                     await websocket.send_json(controller.latest_frame)
@@ -384,8 +395,15 @@ def create_app(settings: Settings | None = None, worker_target=None) -> FastAPI:
                     command = ControlInput.model_validate_json(raw).model_dump()
                 except ValidationError:
                     continue
+                if command["type"] == "frame":
+                    focus_login = command["focus_login"]
+                    continue
                 now = time.monotonic()
-                if now - last_command < 0.015 and command["type"] not in ("key_up", "release"):
+                if now - last_command < 0.015 and command["type"] not in (
+                    "key_up",
+                    "pointer_up",
+                    "release",
+                ):
                     continue
                 last_command = now
                 with app.state.sessions() as db:

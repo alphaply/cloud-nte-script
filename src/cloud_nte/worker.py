@@ -31,6 +31,8 @@ def worker_main(spec: dict, events, commands, cancel):
 
             async def monitor():
                 last_frame, last_metric = 0.0, 0.0
+                focus_login = True
+                dragging = False
                 process = psutil.Process()
                 process.cpu_percent()
                 sampled_processes = {process.pid: process}
@@ -45,18 +47,27 @@ def worker_main(spec: dict, events, commands, cancel):
                         command = ControlInput.model_validate(command).model_dump()
                         try:
                             if command["type"] == "frame":
+                                focus_login = command["focus_login"]
                                 if now - last_frame >= 0.45:
-                                    data = await browser.frames.capture()
+                                    data = await browser.frames.capture(
+                                        focus_login=spec["task_id"] == "login" and focus_login,
+                                        freeze_region=dragging,
+                                    )
                                     emit(
                                         {
                                             "type": "frame",
                                             "data": base64.b64encode(data).decode(),
                                             "width": 1920,
                                             "height": 1080,
+                                            "region": browser.frames.last_region,
                                         }
                                     )
                                     last_frame = now
                             else:
+                                if command["type"] == "pointer_down":
+                                    dragging = True
+                                elif command["type"] in ("pointer_up", "release"):
+                                    dragging = False
                                 await browser.input.command(command)
                         except Exception:
                             emit(
@@ -92,13 +103,16 @@ def worker_main(spec: dict, events, commands, cancel):
                             }
                         )
                         last_metric = now
-                    await asyncio.sleep(0.05)
+                    await asyncio.sleep(0.02)
 
             ctx = TaskContext(
                 browser,
                 spec["expected_uid"],
                 lambda msg: emit({"type": "log", "message": msg}),
                 emit,
+                login_phone=spec.get("login_phone"),
+                artifact_dir=Path(spec["artifacts"]),
+                run_id=spec["run_id"],
             )
             monitor_task = asyncio.create_task(monitor())
             try:

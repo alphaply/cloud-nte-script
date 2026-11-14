@@ -358,6 +358,8 @@ export interface components {
             name: string;
             /** Expected Uid */
             expected_uid?: string | null;
+            /** Login Phone */
+            login_phone?: string | null;
             /**
              * Enabled
              * @default true
@@ -370,6 +372,8 @@ export interface components {
             name: string;
             /** Expected Uid */
             expected_uid?: string | null;
+            /** Login Phone */
+            login_phone?: string | null;
             /**
              * Enabled
              * @default true
@@ -994,7 +998,9 @@ export interface operations {
     };
     artifact_api_v1_runs__run_id__artifact_get: {
         parameters: {
-            query?: never;
+            query?: {
+                name?: string | null;
+            };
             header?: never;
             path: {
                 run_id: string;

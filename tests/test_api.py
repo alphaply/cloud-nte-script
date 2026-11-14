@@ -49,6 +49,19 @@ def test_concurrent_enqueues_enforce_account_uniqueness(client, account):
     assert sorted(codes) == [202, 409, 409, 409]
 
 
+def test_optional_phone_configuration_stays_out_of_events(client, account):
+    body = {"name": "autofill", "login_phone": "13800000000"}
+    response = client.put("/api/v1/accounts/" + account["id"], json=body)
+    assert response.status_code == 200 and response.json()["login_phone"] == body["login_phone"]
+    run = client.post("/api/v1/runs", json={"account_id": account["id"], "task_id": "login"}).json()
+    events = client.get("/api/v1/runs/" + run["id"] + "/events").text
+    assert body["login_phone"] not in events
+    assert (
+        client.post("/api/v1/accounts", json={"name": "bad", "login_phone": "123"}).status_code
+        == 422
+    )
+
+
 def test_schema_validation_and_paid_time_defaults(client, account):
     catalog = client.get("/api/v1/tasks").json()
     probe = next(task for task in catalog if task["id"] == "browser_probe")
@@ -107,3 +120,20 @@ def test_openapi_contains_control_types(client):
 def test_unknown_api_and_static_traversal(client):
     assert client.get("/api/v1/does-not-exist").status_code == 404
     assert client.get("/%2e%2e/pyproject.toml").status_code != 200
+
+
+def test_game_evidence_is_authenticated_and_scoped(client, account, app, settings):
+    with app.state.sessions.begin() as db:
+        run = Run(account_id=account["id"], task_id="browser_probe", status="succeeded")
+        db.add(run)
+        db.flush()
+        run_id = run.id
+        filename = run_id + "_before.png"
+        run.result = {"input_evidence": {"before": filename}}
+    (settings.data_dir / "artifacts" / filename).write_bytes(b"fixture")
+    url = "/api/v1/runs/" + run_id + "/artifact"
+    assert client.get(url, params={"name": filename}).content == b"fixture"
+    assert client.get(url, params={"name": "../admin-token"}).status_code == 404
+    assert client.get(url, params={"name": run_id + "_menu.png"}).status_code == 404
+    client.post("/api/v1/auth/logout")
+    assert client.get(url, params={"name": filename}).status_code == 401

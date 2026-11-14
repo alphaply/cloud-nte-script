@@ -50,5 +50,9 @@ class Vision:
         result = self._ocr(frame)
         return {
             "texts": list(result.txts or []),
+            "boxes": result.boxes.tolist() if result.boxes is not None else [],
+            "scores": [float(score) for score in result.scores]
+            if result.scores is not None
+            else [],
             "latency_ms": (time.perf_counter() - start) * 1000,
         }

@@ -165,7 +165,10 @@ class Controller:
                     self.last_cleanup = now
                     for artifact in (self.settings.data_dir / "artifacts").glob("*.png"):
                         if (
-                            re.fullmatch(r"[0-9a-f]{32}\.png", artifact.name)
+                            re.fullmatch(
+                                r"[0-9a-f]{32}(?:_(before|menu|restored|moved|camera))?\.png",
+                                artifact.name,
+                            )
                             and not artifact.is_symlink()
                             and artifact.stat().st_mtime < cutoff
                         ):
@@ -234,6 +237,7 @@ class Controller:
                     "task_id": run.task_id,
                     "params": run.params,
                     "expected_uid": account.expected_uid,
+                    "login_phone": account.login_phone,
                     "chrome": str(self.settings.chrome_path),
                     "profile": str(self.settings.data_dir / "profiles" / account.id),
                     "headless": not run.params.get("headed", False)
@@ -264,6 +268,7 @@ class Controller:
                     "run_id": run.id,
                     "process": process,
                     "guard": guard,
+                    "gate": gate,  # Keep the named semaphore alive until spawn has loaded it.
                     "events": events,
                     "commands": commands,
                     "cancel": cancel,

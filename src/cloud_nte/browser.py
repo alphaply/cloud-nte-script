@@ -71,6 +71,13 @@ class InputController:
         if kind == "click":
             size = self.page.viewport_size or VIEWPORT
             await self.page.mouse.click(command["x"] * size["width"], command["y"] * size["height"])
+        elif kind in ("pointer_down", "pointer_move", "pointer_up"):
+            size = self.page.viewport_size or VIEWPORT
+            await self.page.mouse.move(command["x"] * size["width"], command["y"] * size["height"])
+            if kind == "pointer_down":
+                await self.page.mouse.down()
+            elif kind == "pointer_up":
+                await self.page.mouse.up()
         elif kind in ("key_down", "key_up"):
             await getattr(self, kind)(command["key"])
         elif kind == "text":
@@ -87,8 +94,50 @@ class FrameSource:
     def __init__(self, page):
         self.page = page
         self.last_latency_ms = 0.0
+        self.last_region = {"x": 0, "y": 0, **VIEWPORT}
 
-    async def capture(self, game_only: bool = False) -> bytes:
+    async def login_region(self):
+        # Inspect geometry only. CAPTCHA contents are handled exclusively by the user.
+        captcha = await self.page.evaluate("""() => {
+            const elements=document.querySelectorAll('.sliderImgBox-sec, .sliderImgBox-sec *, .pickTextBox-sec, .pickTextBox-sec *');
+            const boxes=[...elements].filter(e=>e.getClientRects().length).map(e=>e.getBoundingClientRect())
+                .filter(r=>r.width>=200&&r.width<=900&&r.height>=180&&r.height<=1000);
+            boxes.sort((a,b)=>b.width*b.height-a.width*a.height);
+            const r=boxes[0];return r?{x:r.x,y:r.y,width:r.width,height:r.height}:null;
+        }""")
+        if captcha:
+            return self._padded(captcha)
+        candidates = self.page.locator(
+            "iframe[src*='captcha'], iframe[id*='captcha'], .geetest_panel, "
+            ".geetest_holder, #captcha, .captcha-container, .yidun_popup, "
+            "#pop-login .pop-login-cont"
+        )
+        for element in await candidates.all():
+            if not await element.is_visible():
+                continue
+            bounds = await element.bounding_box()
+            if (
+                bounds
+                and 180 <= bounds["width"] < VIEWPORT["width"] * 0.9
+                and 100 <= bounds["height"]
+            ):
+                return self._padded(bounds)
+        return {"x": 0, "y": 0, **VIEWPORT}
+
+    @staticmethod
+    def _padded(bounds):
+        margin = 12
+        x, y = max(0, bounds["x"] - margin), max(0, bounds["y"] - margin)
+        return {
+            "x": x,
+            "y": y,
+            "width": min(VIEWPORT["width"] - x, bounds["width"] + margin * 2),
+            "height": min(VIEWPORT["height"] - y, bounds["height"] + margin * 2),
+        }
+
+    async def capture(
+        self, game_only: bool = False, focus_login: bool = False, freeze_region: bool = False
+    ) -> bytes:
         start = time.perf_counter()
         if game_only:
             target = self.page.locator("#gameVideo video, #gameVideo canvas").first
@@ -96,7 +145,13 @@ class FrameSource:
                 raise TaskError("no_video", "尚未检测到游戏画面")
             data = await target.screenshot(type="png", timeout=5000)
         else:
-            data = await self.page.screenshot(type="jpeg", quality=65, timeout=5000)
+            if not freeze_region:
+                self.last_region = (
+                    await self.login_region() if focus_login else {"x": 0, "y": 0, **VIEWPORT}
+                )
+            data = await self.page.screenshot(
+                type="jpeg", quality=75, timeout=5000, clip=self.last_region
+            )
         self.last_latency_ms = (time.perf_counter() - start) * 1000
         return data
 

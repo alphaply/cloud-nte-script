@@ -2,6 +2,7 @@
 
 import argparse
 import json
+import subprocess
 import time
 from pathlib import Path
 
@@ -13,13 +14,22 @@ def main():
     parser.add_argument("--base-url", default="http://127.0.0.1:8765")
     parser.add_argument("--data-dir", type=Path, default=Path(".data"))
     parser.add_argument("--probe", action="store_true")
+    parser.add_argument("--docker", action="store_true")
     parser.add_argument("--queue-seconds", type=int, default=3600)
     parser.add_argument("--observe-seconds", type=int, default=30)
+    parser.add_argument("--enter-world", action="store_true")
+    parser.add_argument("--exercise-input", action="store_true")
     args = parser.parse_args()
+    args.data_dir.mkdir(parents=True, exist_ok=True)
+    token = (
+        subprocess.check_output(
+            ["docker", "compose", "exec", "-T", "app", "cat", "/data/admin-token"], text=True
+        ).strip()
+        if args.docker
+        else (args.data_dir / "admin-token").read_text().strip()
+    )
     with httpx.Client(base_url=args.base_url + "/api/v1", timeout=15) as client:
-        client.post(
-            "/auth/login", json={"token": (args.data_dir / "admin-token").read_text().strip()}
-        ).raise_for_status()
+        client.post("/auth/login", json={"token": token}).raise_for_status()
         accounts = client.get("/accounts").json()
         if len(accounts) != 1:
             raise SystemExit(
@@ -38,7 +48,8 @@ def main():
                         "timeout_seconds": args.queue_seconds + args.observe_seconds + 120,
                         "queue_timeout_seconds": args.queue_seconds,
                         "observe_seconds": args.observe_seconds,
-                        "exercise_input": False,
+                        "enter_world": args.enter_world,
+                        "exercise_input": args.exercise_input,
                         "allow_paid_time": False,
                     }
                     if args.probe

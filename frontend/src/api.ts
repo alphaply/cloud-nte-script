@@ -26,3 +26,6 @@ export function defaults(task?: Task): Record<string, unknown> {
 export function normalizedPoint(rect: {left:number;top:number;width:number;height:number}, x:number,y:number) {
   return { x: Math.max(0, Math.min(1, (x - rect.left) / rect.width)), y: Math.max(0, Math.min(1, (y - rect.top) / rect.height)) }
 }
+export function browserPoint(point: {x:number;y:number}, region: {x:number;y:number;width:number;height:number}, viewport: {width:number;height:number}) {
+  return {x:(region.x+point.x*region.width)/viewport.width,y:(region.y+point.y*region.height)/viewport.height}
+}

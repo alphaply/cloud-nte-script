@@ -1,0 +1,16 @@
+<!doctype html><html><body>
+<div class="login-before-panel"><button class="start-btn" onclick="document.querySelector('#pop-login').style.display='block'">Sign in</button></div>
+<div class="login-after-panel"><div class="uid-panel"><span></span></div></div>
+<div id="pop-login" style="display:none;position:fixed;inset:0"><div class="pop-login-cont" style="position:absolute;left:800px;top:200px;width:500px;height:600px;background:#eee">
+<input id="login-phone-input" placeholder="phone"><input id="phone-code-input" placeholder="code"></div>
+<div class="sliderImgBox-sec" style="position:absolute;left:400px;top:300px;width:360px;height:280px;background:#dbecc3">
+<h2>Local drag test</h2><p>Move the blue square to the right.</p>
+<div id="slider" style="position:absolute;left:20px;top:200px;width:40px;height:40px;background:#2474b5"></div></div></div>
+<script>
+let held=false,start=0,distance=0;
+document.querySelector('#slider').addEventListener('mousedown',e=>{held=true;start=e.clientX});
+document.addEventListener('mousemove',e=>{if(held){distance=e.clientX-start;document.querySelector('#slider').style.transform=`translateX(${Math.max(0,distance)}px)`}});
+document.addEventListener('mouseup',e=>{window.reportTrace?.({held,distance,x:e.clientX,y:e.clientY,phone_ok:document.querySelector('#login-phone-input').value==='13800000000'});if(held&&distance>120&&document.querySelector('#login-phone-input').value==='13800000000'){
+document.querySelector('.login-before-panel').style.display='none';document.querySelector('.uid-panel span').textContent='12345';
+document.querySelector('#pop-login').style.display='none';}held=false;});
+</script></body></html>

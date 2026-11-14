@@ -10,10 +10,16 @@ async def main():
         site = CloudSite(browser)
         await site.open()
         print("landing loaded", flush=True)
-        await site.page.locator(".login-before-panel .start-btn").click(timeout=30000)
+        await site.page.locator(".login-before-panel .start-btn").dispatch_event("click")
         print("login button clicked", flush=True)
         await site.page.locator("#pop-login").wait_for()
         print("login panel visible", flush=True)
+        print(
+            await site.page.locator("#pop-login input").evaluate_all(
+                "els=>els.map(e=>({id:e.id,name:e.name,type:e.type,placeholder:e.placeholder}))"
+            ),
+            flush=True,
+        )
         await site.page.screenshot(path="build/login-ui-probe.png")
 
 

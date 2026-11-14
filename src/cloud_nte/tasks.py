@@ -1,12 +1,15 @@
 import asyncio
+import re
 import time
 from dataclasses import dataclass
+from pathlib import Path
 from typing import Callable
 
 from pydantic import Field
 
 from cloud_nte.browser import BrowserSession, CloudSite, TaskError
 from cloud_nte.schemas import StrictModel
+from cloud_nte.vision import Vision
 
 
 class LoginParams(StrictModel):
@@ -22,6 +25,7 @@ class ProbeParams(StrictModel):
     timeout_seconds: int = Field(default=3900, ge=60, le=25200)
     observe_seconds: int = Field(default=30, ge=10, le=3600)
     queue_timeout_seconds: int = Field(default=3600, ge=10, le=21600)
+    enter_world: bool = False
     exercise_input: bool = False
     allow_paid_time: bool = False
 
@@ -32,6 +36,9 @@ class TaskContext:
     expected_uid: str | None
     log: Callable
     emit: Callable
+    login_phone: str | None = None
+    artifact_dir: Path | None = None
+    run_id: str = ""
 
 
 async def login_task(ctx: TaskContext, params: LoginParams):
@@ -44,6 +51,9 @@ async def login_task(ctx: TaskContext, params: LoginParams):
         await button.wait_for(state="visible", timeout=30000)
         await button.dispatch_event("click")
         await site.page.locator("#pop-login").wait_for(state="visible", timeout=30000)
+        if ctx.login_phone:
+            await site.page.locator("#login-phone-input").fill(ctx.login_phone)
+            ctx.log("已填入账号配置的手机号，请手动完成验证码与短信验证")
     ctx.log("请在实时画面或本机浏览器中完成验证码与短信登录；输入不会保存到日志")
     while True:
         identity = await site.identity()
@@ -89,6 +99,80 @@ def available_budget(balance: dict, requested: int, allow_paid: bool) -> int:
     return budget
 
 
+async def enter_world(ctx: TaskContext):
+    """A bounded, optional OCR action on the known title-screen button."""
+    vision = Vision(ctx.browser.chrome.parent.parent)
+    deadline = time.monotonic() + 90
+    ctx.log("等待标题画面的“进入游戏”；仅在 OCR 匹配后点击")
+    while time.monotonic() < deadline:
+        frame = vision.decode(await ctx.browser.frames.capture(game_only=True))
+        height, width = frame.shape[:2]
+        roi = (width // 3, height * 3 // 4, width // 3, height // 5)
+        started = time.perf_counter()
+        recognized = await asyncio.to_thread(vision.text, frame, roi)
+        ctx.emit(
+            {
+                "type": "metric",
+                "details": {
+                    "ocr_ms": round(recognized["latency_ms"], 1),
+                    "ocr_total_ms": round((time.perf_counter() - started) * 1000, 1),
+                },
+            }
+        )
+        for text, box, score in zip(recognized["texts"], recognized["boxes"], recognized["scores"]):
+            if text.replace(" ", "") == "进入游戏" and score >= 0.85:
+                x = (sum(p[0] for p in box) / 4 + roi[0]) / width
+                y = (sum(p[1] for p in box) / 4 + roi[1]) / height
+                bounds = await ctx.browser.page.locator("#gameVideo video").bounding_box()
+                if not bounds:
+                    raise TaskError("no_video", "游戏画面不可见，已停止点击")
+                await ctx.browser.page.mouse.click(
+                    bounds["x"] + bounds["width"] * x, bounds["y"] + bounds["height"] * y
+                )
+                ctx.log("已识别并点击标题画面的“进入游戏”，等待地图加载")
+                await asyncio.sleep(25)
+                return
+        await asyncio.sleep(2)
+    raise TaskError("title_not_found", "90 秒内未识别到标题画面的进入游戏按钮；请查看画面")
+
+
+async def input_probe(ctx: TaskContext):
+    vision = Vision(ctx.browser.chrome.parent.parent)
+    frame = vision.decode(await ctx.browser.frames.capture(game_only=True))
+    h, w = frame.shape[:2]
+    top = await asyncio.to_thread(vision.text, frame, (w * 2 // 3, 0, w // 3, h // 6))
+    bottom = await asyncio.to_thread(vision.text, frame, (w // 3, h * 9 // 10, w // 3, h // 10))
+    if not any(text.upper() == "ESC" for text in top["texts"]) or not any(
+        re.search(r"\d+\s*/\s*\d+", text) for text in bottom["texts"]
+    ):
+        raise TaskError("game_not_ready", "未识别到地图 HUD 与生命值，已停止输入测试")
+    evidence = {}
+
+    async def capture(stage):
+        if ctx.artifact_dir:
+            filename = f"{ctx.run_id}_{stage}.png"
+            (ctx.artifact_dir / filename).write_bytes(
+                await ctx.browser.frames.capture(game_only=True)
+            )
+            evidence[stage] = filename
+
+    await capture("before")
+    await ctx.browser.page.keyboard.press("Escape")
+    await asyncio.sleep(2)
+    await capture("menu")
+    await ctx.browser.page.keyboard.press("Escape")
+    await asyncio.sleep(2)
+    await capture("restored")
+    await ctx.browser.input.hold("w", 0.5)
+    await asyncio.sleep(1)
+    await capture("moved")
+    await ctx.browser.input.move_relative(40, 0)
+    await asyncio.sleep(1)
+    await capture("camera")
+    ctx.log("已执行菜单、短距离移动和相对视角输入；保留各阶段游戏画面供结果核对")
+    return evidence
+
+
 async def probe_task(ctx: TaskContext, params: ProbeParams):
     site = CloudSite(ctx.browser)
     await site.open()
@@ -101,6 +185,8 @@ async def probe_task(ctx: TaskContext, params: ProbeParams):
     try:
         async with asyncio.timeout(budget):
             await site.enter_game(min(params.queue_timeout_seconds, budget), ctx.log, ctx.emit)
+            if params.enter_world:
+                await enter_world(ctx)
             first = await site.video_status()
             await ctx.browser.frames.capture(game_only=True)
             ctx.emit(
@@ -112,14 +198,7 @@ async def probe_task(ctx: TaskContext, params: ProbeParams):
                     },
                 }
             )
-            if params.exercise_input:
-                await ctx.browser.page.locator("#gameVideo").click()
-                await ctx.browser.page.keyboard.press("Escape")
-                await asyncio.sleep(1)
-                await ctx.browser.page.keyboard.press("Escape")
-                await ctx.browser.input.hold("w", 0.5)
-                await ctx.browser.input.move_relative(40, 0)
-                ctx.log("已发送菜单、短距离移动和视角输入；真实游戏效果需在画面中确认")
+            evidence = await input_probe(ctx) if params.exercise_input else {}
             start = time.monotonic()
             last_time = first["current_time"]
             stalled_since = time.monotonic()
@@ -138,6 +217,7 @@ async def probe_task(ctx: TaskContext, params: ProbeParams):
                 "video_verified": True,
                 "input_dispatched": params.exercise_input,
                 "camera_verified": False,
+                "input_evidence": evidence,
                 "video": state,
             }
     except TimeoutError as exc:

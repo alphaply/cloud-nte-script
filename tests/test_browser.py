@@ -143,3 +143,26 @@ async def test_official_queue_parsing_timeout_and_exit(chrome, tmp_path):
         assert events[-1]["details"]["phase"] == "timeout"
         await site.exit_game()
         assert await browser.page.evaluate("window.quit && !window.switched")
+
+
+async def test_focused_login_frame_and_drag_release(chrome, tmp_path):
+    async with BrowserSession(chrome, tmp_path / "profile") as browser:
+        await browser.page.set_content("""<div id="pop-login"><div class="pop-login-cont"
+            style="position:absolute;left:800px;top:200px;width:500px;height:600px">Login</div></div>
+            <div class="sliderImgBox-sec" style="position:absolute;left:400px;top:300px;width:360px;height:280px">
+            <div id="slider" style="position:absolute;left:20px;top:200px;width:40px;height:40px;background:blue"></div></div>
+            <script>window.trace=[];document.addEventListener('mousedown',e=>trace.push(['down',e.clientX,e.clientY]));
+            document.addEventListener('mousemove',e=>{if(e.buttons)trace.push(['drag',e.clientX,e.clientY])});
+            document.addEventListener('mouseup',e=>trace.push(['up',e.clientX,e.clientY]));</script>""")
+        data = await browser.frames.capture(focus_login=True)
+        assert Image.open(io.BytesIO(data)).size == (384, 304)
+        assert browser.frames.last_region["x"] == 388
+        await browser.input.command({"type": "pointer_down", "x": 440 / 1920, "y": 520 / 1080})
+        await browser.input.command({"type": "pointer_move", "x": 600 / 1920, "y": 520 / 1080})
+        await browser.input.command({"type": "pointer_up", "x": 600 / 1920, "y": 520 / 1080})
+        trace = await browser.page.evaluate("trace")
+        assert trace[0] == ["down", 440, 520] and trace[-1] == ["up", 600, 520]
+        assert any(event == ["drag", 600, 520] for event in trace)
+        await browser.input.command({"type": "pointer_down", "x": 440 / 1920, "y": 520 / 1080})
+        await browser.input.release()
+        assert (await browser.page.evaluate("trace"))[-1][0] == "up"

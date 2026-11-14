@@ -13,6 +13,7 @@ class StrictModel(BaseModel):
 class AccountInput(StrictModel):
     name: str = Field(min_length=1, max_length=80)
     expected_uid: str | None = Field(default=None, pattern=r"^\d{1,40}$")
+    login_phone: str | None = Field(default=None, pattern=r"^1\d{10}$")
     enabled: bool = True
 
 
@@ -109,13 +110,26 @@ class CloudQueueStats(BaseModel):
 
 
 class ControlInput(StrictModel):
-    type: Literal["frame", "click", "key_down", "key_up", "text", "wheel", "move", "release"]
+    type: Literal[
+        "frame",
+        "click",
+        "pointer_down",
+        "pointer_move",
+        "pointer_up",
+        "key_down",
+        "key_up",
+        "text",
+        "wheel",
+        "move",
+        "release",
+    ]
     x: float = Field(default=0, ge=0, le=1)
     y: float = Field(default=0, ge=0, le=1)
     key: str = Field(default="", max_length=40)
     text: str = Field(default="", max_length=128)
     dx: float = Field(default=0, ge=-1000, le=1000)
     dy: float = Field(default=0, ge=-1000, le=1000)
+    focus_login: bool = True
 
     @field_validator("x", "y", "dx", "dy")
     @classmethod
