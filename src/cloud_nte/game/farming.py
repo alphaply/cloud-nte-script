@@ -1,0 +1,233 @@
+"""Stamina farming with cultivation precedence and confirmed, single-cost claims."""
+
+from dataclasses import asdict
+from datetime import datetime, timezone
+
+from cloud_nte.browser import TaskError
+from cloud_nte.game.budget import StaminaLedger, run_ledger
+from cloud_nte.game.combat import fight
+from cloud_nte.game.cultivation import read_cultivation
+from cloud_nte.game.navigation import enter_domain, goto_domain, read_stamina
+from cloud_nte.game.parsing import integer_amount
+from cloud_nte.game.results import StepResult, complete, skip
+from cloud_nte.game.targets import approach_treasure
+from cloud_nte.game.weekly import read_allowance, weekly_round
+from cloud_nte.routine import RoutineConfig, resolve_plan
+
+NORMAL_DOMAINS = {"character_exp", "arc_exp", "coins", "ability", "arc", "console"}
+
+
+async def claim_domain(game, info, ledger: StaminaLedger):
+    await approach_treasure(game)
+    await game.press("f", settle=0.4)
+    await game.wait_text("领取奖励", (0.38, 0.3, 0.25, 0.1))
+    await game.wait_text("本性像素", (0.28, 0.44, 0.45, 0.12), contains=True)
+    costs = [
+        value
+        for hit in await game.texts((0.29, 0.61, 0.035, 0.075))
+        if hit.score >= 0.85 and (value := integer_amount(hit.text)) is not None
+    ]
+    if costs != [info["reward_cost"]]:
+        raise TaskError("reward_cost_changed", "领奖对话框的单次体力消耗未与副本信息一致")
+    if not ledger.affordable(info["stamina"], costs[0]):
+        raise TaskError("stamina_budget", "剩余体力或配置预算不足，未点击领取")
+    await game.click_text("领取", (0.33, 0.61, 0.16, 0.075), settle=0.5)
+    # A single click is final until this result is confirmed. Never retry it on a
+    # missing image, reconnect, or timeout: that could double-spend stamina.
+    await game.wait_text("获得道具", (0.36, 0.18, 0.28, 0.12), timeout=20)
+    await game.capture_evidence(f"domain_reward_{ledger.claims + 1}")
+    after, capacity = await read_stamina(game, (0.56, 0.76, 0.14, 0.07))
+    ledger.confirm(info["stamina"], after, costs[0], reward_seen=True)
+    result = {
+        "target_name": info["target_name"],
+        "cost": costs[0],
+        "before": info["stamina"],
+        "after": after,
+        "capacity": capacity,
+        "reward_verified": True,
+    }
+    info["confirmed_claim"] = result
+    ledger.receipts.append(result)
+    game.ctx.emit(
+        {
+            "type": "step_result",
+            "message": "副本奖励与体力扣除已确认",
+            "details": {
+                "step": "stamina_claim",
+                "status": "succeeded",
+                "verified": True,
+                "details": result,
+            },
+        }
+    )
+    await game.click_text("退出", (0.29, 0.82, 0.2, 0.1), contains=True)
+    await game.wait_map()
+    return result
+
+
+async def abandon_domain(game):
+    if await game.map_ready():
+        return
+    await game.press("Escape")
+    if await game.map_ready():
+        return
+    await game.wait_text(
+        ["退出挑战", "退出副本", "放弃挑战"], (0.2, 0.25, 0.6, 0.45), contains=True, timeout=5
+    )
+    await game.click_text(["确定", "确认"], (0.5, 0.58, 0.28, 0.17), timeout=5)
+    await game.wait_map()
+
+
+async def domain_round(game, target, config, ledger):
+    info = await goto_domain(game, target)
+    if not ledger.affordable(info["stamina"], info["reward_cost"]):
+        return None
+    entered = False
+    try:
+        entered = True
+        await enter_domain(game, info)
+        for attempt in range(config.combat.max_retries + 1):
+            try:
+                combat = await fight(game, config.combat)
+                combat["retries"] = attempt
+                break
+            except TaskError as error:
+                if error.code != "combat_defeat" or attempt >= config.combat.max_retries:
+                    raise
+                game.ctx.log(f"已确认战败，准备第 {attempt + 1} 次重新挑战")
+                await game.click_text(["重新挑战", "重试"], (0.3, 0.5, 0.5, 0.35))
+                await game.wait_text("剩余敌人数", (0.02, 0.24, 0.18, 0.13), timeout=90)
+        claim = await claim_domain(game, info, ledger)
+        return {**claim, "combat": combat}
+    except TaskError as exc:
+        if "confirmed_claim" in info:
+            exc.details["confirmed_claim"] = info["confirmed_claim"]
+        if exc.status == "waiting_login" or exc.code in {
+            "account_mismatch",
+            "video_stalled",
+            "provider_network_error",
+            "no_video",
+            "network_offline",
+        }:
+            raise
+        if entered:
+            try:
+                await abandon_domain(game)
+            except TaskError:
+                raise TaskError(
+                    "domain_exit_unconfirmed",
+                    "副本未完成且未确认返回大世界，停止本账号并保留画面",
+                    details=exc.details,
+                ) from exc
+        raise
+
+
+async def stamina(game, config: RoutineConfig):
+    ledger = run_ledger(game, config)
+    initial_spent, initial_claims = ledger.spent, len(ledger.receipts)
+    try:
+        return await _stamina(game, config)
+    except TaskError as exc:
+        # Also preserve rewards when a later cultivation read/navigation fails,
+        # outside the individual challenge's error handler.
+        exc.details.setdefault("claims", ledger.receipts[initial_claims:])
+        exc.details.setdefault("stamina_spent", ledger.spent - initial_spent)
+        exc.details["run_stamina_spent"] = ledger.spent
+        raise
+
+
+async def _stamina(game, config: RoutineConfig):
+    if config.stamina_budget == 0:
+        return skip("体力预算为 0，按配置跳过")
+    ledger = run_ledger(game, config)
+    initial_spent = ledger.spent
+    claims, consumed, unsupported = [], {}, []
+    weekly_remaining, skipped_weekly = None, []
+    plan = None
+    materials = []
+    for _ in range(75):
+        read = await read_cultivation(game) if config.prefer_game_cultivation else None
+        plan = resolve_plan(
+            config,
+            datetime.now(timezone.utc),
+            cultivation_state=read.state if read else "empty",
+            cultivation_targets=read.targets if read else None,
+        )
+        materials = read.materials if read else []
+        unsupported = list(read.blocked) if read else []
+        candidates = []
+        for index, target in enumerate(plan.targets):
+            if target.category == "weekly":
+                if weekly_remaining is None:
+                    weekly_remaining = await read_allowance(game)
+                if weekly_remaining == 0 or ledger.weekly_claims >= config.weekly.max_rewards:
+                    skipped_weekly = [
+                        {
+                            "target_name": target.target_name,
+                            "reason": "本周领奖次数已用完"
+                            if weekly_remaining == 0
+                            else "达到本次周本领奖上限",
+                            "remaining": weekly_remaining,
+                        }
+                    ]
+                    continue
+            if target.category not in NORMAL_DOMAINS | {"weekly"}:
+                unsupported.append(target.target_name or target.category)
+                continue
+            if plan.source == "cultivation" or consumed.get(index, 0) < target.runs:
+                candidates.append((index, target))
+        if not candidates:
+            break
+        index, target = candidates[0]
+        try:
+            result = (
+                await weekly_round(game, target, config, ledger, weekly_remaining)
+                if target.category == "weekly"
+                else await domain_round(game, target, config, ledger)
+            )
+        except TaskError as exc:
+            final_claim = exc.details.get("confirmed_claim")
+            exc.details.update(
+                {
+                    "plan": plan.model_dump(),
+                    "materials": materials,
+                    "claims": claims + ([final_claim] if final_claim else []),
+                    "stamina_spent": ledger.spent - initial_spent,
+                }
+            )
+            raise
+        if result is None:
+            break
+        claims.append(result)
+        if target.category == "weekly":
+            weekly_remaining = result["remaining"]
+        consumed[index] = consumed.get(index, 0) + 1
+        if ledger.spent >= ledger.limit:
+            break
+    details = {
+        "plan": plan.model_dump() if plan else None,
+        "materials": materials,
+        "claims": claims,
+        "stamina_spent": ledger.spent - initial_spent,
+        "run_stamina_spent": ledger.spent,
+        "unsupported_targets": unsupported,
+        "weekly_skipped": skipped_weekly,
+    }
+    if unsupported:
+        return StepResult(
+            "failed", "已处理可执行目标；部分培养来源尚未适配，未改刷其他材料", False, details
+        )
+    if not claims:
+        return skip("没有待执行目标，或剩余体力与预算不足一次领奖", verified=True, **details)
+    return complete(
+        f"已确认 {len(claims)} 次副本领奖，消耗 {ledger.spent - initial_spent} 体力", **details
+    )
+
+
+async def stamina_operation(game, config):
+    result = asdict(await stamina(game, config))
+    return {
+        "status": result["status"],
+        "message": result["message"],
+        "steps": [{**result, "step": "stamina", "name": "体力与培养计划"}],
+    }

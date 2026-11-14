@@ -1,0 +1,323 @@
+from pathlib import Path
+from types import SimpleNamespace
+from unittest.mock import AsyncMock
+
+import numpy as np
+import pytest
+
+from cloud_nte.browser import TaskError
+from cloud_nte.game.budget import StaminaLedger
+from cloud_nte.game.cultivation import parse_fraction, source_target
+from cloud_nte.game.parsing import integer_amount
+from cloud_nte.game.results import complete
+from cloud_nte.game.runner import execute_steps
+from cloud_nte.game.visual import GameFrame, TextHit, VisualGame
+from cloud_nte.routine import CombatConfig, RoutineConfig
+
+
+@pytest.mark.parametrize(
+    "text,expected",
+    [
+        ("1,370", 1370),
+        ("1.370", 1370),
+        ("0", 0),
+        ("1,000,001", 1000001),
+        ("12.5", None),
+        ("+2685.39/小时", None),
+        ("00:28:42", None),
+        ("领取40", None),
+        ("-1", None),
+    ],
+)
+def test_integer_amount_never_parses_rates_or_timer(text, expected):
+    assert integer_amount(text) == expected
+
+
+def test_cultivation_source_excludes_boxes_and_resolves_actual_guide_variant():
+    assert source_target("异象巡礼材料自选箱II", "异能材料") is None
+    boss = source_target("异象巡礼「贵腐巢母」", "异能材料")
+    assert boss.category == "weekly" and boss.target_name == "贵腐巢母" and boss.runs == 1
+    ordinary = source_target("胡迪尼的诡计舞台·小心鸽子", "异能升级材料")
+    assert ordinary.category == "ability" and ordinary.target_name == "小心鸽子"
+    assert source_target("猎人交易所", "异能升级材料") is None
+    assert parse_fraction("０／８") == (0, 8)
+    assert parse_fraction("0/8今日") is None
+
+
+async def test_frame_roi_reuse_and_coordinates_return_to_full_video():
+    calls = []
+
+    def text(frame, roi):
+        calls.append(roi)
+        return {
+            "texts": ["目标"],
+            "scores": [0.99],
+            "latency_ms": 12,
+            "boxes": [[[10, 20], [30, 20], [30, 40], [10, 40]]],
+        }
+
+    game = object.__new__(VisualGame)
+    frame = GameFrame(np.zeros((1080, 1920, 3), np.uint8), b"", 1920, 1080, 0)
+    game.frame = AsyncMock(return_value=frame)
+    game.vision = SimpleNamespace(text=text)
+    game.ctx = SimpleNamespace(emit=lambda event: None)
+    game.browser = SimpleNamespace(frames=SimpleNamespace(last_latency_ms=5))
+    hit = (await game.texts((0.25, 0.5, 0.5, 0.25)))[0]
+    assert hit.x == pytest.approx(500 / 1920) and hit.y == pytest.approx(570 / 1080)
+    await game.texts((0.25, 0.5, 0.5, 0.25))
+    assert len(calls) == 1
+
+
+async def test_self_captured_indicators_scale_with_viewport():
+    import cv2
+
+    asset = cv2.imread(str(Path("src/cloud_nte/game/assets/activity_claimed.png")))
+    small = cv2.resize(asset, None, fx=2 / 3, fy=2 / 3, interpolation=cv2.INTER_AREA)
+    pixels = np.zeros((720, 1280, 3), np.uint8)
+    h, w = small.shape[:2]
+    pixels[150 : 150 + h, 400 : 400 + w] = small
+    game = object.__new__(VisualGame)
+    game.frame = AsyncMock(return_value=GameFrame(pixels, b"", 1280, 720, 0))
+    hits = await game.markers("activity_claimed", (0.2, 0.1, 0.5, 0.5))
+    assert len(hits) == 1 and hits[0].score > 0.98
+    assert not await game.markers("bp_claimed", (0.2, 0.1, 0.5, 0.5))
+
+
+@pytest.mark.parametrize(
+    "error,continue_expected",
+    [
+        (TaskError("mail_claim_unconfirmed", "没有确认奖励"), True),
+        (TaskError("video_stalled", "视频停滞"), False),
+        (TaskError("login_required", "需要登录", "waiting_login"), False),
+    ],
+)
+async def test_step_failure_isolation_does_not_swallow_login_or_stream_errors(
+    monkeypatch, error, continue_expected
+):
+    from cloud_nte.game import daily
+
+    first, second = AsyncMock(side_effect=error), AsyncMock(return_value=complete("已收菜"))
+    monkeypatch.setattr(daily, "mail", first)
+    monkeypatch.setattr(daily, "coffee", second)
+    events = []
+    game = SimpleNamespace(
+        ctx=SimpleNamespace(log=lambda message: None, emit=events.append),
+        capture_evidence=AsyncMock(),
+    )
+    if continue_expected:
+        result = await execute_steps(game, RoutineConfig(), ["mail", "coffee"])
+        assert result["status"] == "failed" and len(result["steps"]) == 2
+        second.assert_awaited_once()
+        assert events[-1]["details"]["verified"]
+    else:
+        with pytest.raises(TaskError):
+            await execute_steps(game, RoutineConfig(), ["mail", "coffee"])
+        second.assert_not_called()
+
+
+def test_stamina_budget_requires_reward_and_debit_and_preserves_reserve():
+    ledger = StaminaLedger(limit=80, reserve=20)
+    assert ledger.affordable(100, 40)
+    assert not ledger.affordable(59, 40)
+    for after, seen in [(100, True), (20, True), (60, False)]:
+        with pytest.raises(TaskError):
+            ledger.confirm(100, after, 40, reward_seen=seen)
+        assert ledger.spent == 0 and ledger.claims == 0
+    ledger.confirm(100, 61, 40, reward_seen=True)
+    ledger.confirm(61, 21, 40, reward_seen=True)
+    assert ledger.spent == 80 and ledger.claims == 2
+    assert not ledger.affordable(200, 40)
+
+
+async def test_combat_counter_requires_label_and_tolerates_effect_suffix():
+    from cloud_nte.game.combat import encounter_progress
+
+    label = TextHit("剩余敌人数", 0.99, 0.1, 0.28, 0.1, 0.03)
+    count = TextHit("3/6-", 0.95, 0.07, 0.31, 0.04, 0.03)
+    game = SimpleNamespace(texts=AsyncMock(return_value=[count]))
+    assert await encounter_progress(game) is None
+    game.texts.return_value = [label, count]
+    assert await encounter_progress(game) == (3, 6)
+
+
+async def test_full_counter_is_not_a_victory_confirmation(monkeypatch):
+    from cloud_nte.game import combat
+
+    monkeypatch.setattr(combat, "encounter_progress", AsyncMock(return_value=(6, 6)))
+    tick = iter(range(0, 1000, 4))
+    monkeypatch.setattr(combat, "time", SimpleNamespace(monotonic=lambda: next(tick)))
+    monkeypatch.setattr(combat, "asyncio", SimpleNamespace(sleep=AsyncMock()))
+    input_control = SimpleNamespace(hold=AsyncMock(), release=AsyncMock())
+    game = SimpleNamespace(
+        browser=SimpleNamespace(input=input_control), find=AsyncMock(return_value=None)
+    )
+    with pytest.raises(TaskError, match="未确认胜利"):
+        await combat.fight(game, CombatConfig())
+    input_control.hold.assert_not_called()
+    input_control.release.assert_awaited_once()
+
+
+async def test_cancelling_combat_releases_all_inputs(monkeypatch):
+    import asyncio
+
+    from cloud_nte.game import combat
+
+    monkeypatch.setattr(combat, "encounter_progress", AsyncMock(return_value=(3, 6)))
+    control = SimpleNamespace(hold=AsyncMock(), release=AsyncMock())
+    game = SimpleNamespace(
+        browser=SimpleNamespace(input=control),
+        find=AsyncMock(side_effect=asyncio.CancelledError),
+    )
+    with pytest.raises(asyncio.CancelledError):
+        await combat.fight(game, CombatConfig())
+    control.release.assert_awaited_once()
+
+
+@pytest.mark.parametrize(
+    "text,value",
+    [
+        ("本周领取奖励次数：０／３", 0),
+        ("本周领取奖励次数：3/3", 3),
+        ("本周领取奖励次数：4/3", None),
+        ("本周领取奖励次数：0/3 1/3", None),
+        ("获得道具 0/3", None),
+        ("本周领取奖励次数：-1/3", None),
+    ],
+)
+def test_weekly_allowance_includes_a_valid_zero(text, value):
+    from cloud_nte.game.weekly import parse_allowance
+
+    assert parse_allowance(text) == value
+
+
+async def test_completed_cultivation_never_falls_back_to_default_farming(monkeypatch):
+    from cloud_nte.game import farming
+    from cloud_nte.game.cultivation import CultivationRead
+
+    monkeypatch.setattr(
+        farming, "read_cultivation", AsyncMock(return_value=CultivationRead("configured"))
+    )
+    run = AsyncMock()
+    monkeypatch.setattr(farming, "domain_round", run)
+    config = RoutineConfig.model_validate({"default_targets": [{"category": "coins", "runs": 5}]})
+    result = await farming.stamina(SimpleNamespace(), config)
+    assert result.status == "skipped" and result.details["plan"]["source"] == "cultivation"
+    run.assert_not_awaited()
+
+
+async def test_claim_requires_matching_cost_before_click_and_confirmed_debit_after(monkeypatch):
+    from cloud_nte.game import farming
+
+    monkeypatch.setattr(farming, "approach_treasure", AsyncMock())
+    monkeypatch.setattr(farming, "read_stamina", AsyncMock(return_value=(77, 360)))
+    game = SimpleNamespace(
+        press=AsyncMock(),
+        wait_text=AsyncMock(),
+        texts=AsyncMock(return_value=[TextHit("80", 0.99, 0.3, 0.65, 0.02, 0.03)]),
+        click_text=AsyncMock(),
+        capture_evidence=AsyncMock(),
+        wait_map=AsyncMock(),
+        ctx=SimpleNamespace(emit=lambda event: None),
+    )
+    ledger = StaminaLedger(80, 20)
+    info = {"stamina": 116, "reward_cost": 40, "target_name": "小心鸽子"}
+    with pytest.raises(TaskError, match="消耗未与副本信息一致"):
+        await farming.claim_domain(game, info, ledger)
+    game.click_text.assert_not_awaited()
+    game.texts.return_value = [TextHit("40", 0.99, 0.3, 0.65, 0.02, 0.03)]
+    result = await farming.claim_domain(game, info, ledger)
+    assert result["reward_verified"] and ledger.spent == 40 and ledger.claims == 1
+    assert game.click_text.await_args_list[0].args[0] == "领取"
+
+
+def test_daily_and_weekly_steps_share_one_run_budget():
+    from cloud_nte.game.budget import run_ledger
+
+    game, config = SimpleNamespace(), RoutineConfig(stamina_budget=80)
+    first = run_ledger(game, config)
+    first.confirm(100, 60, 40, reward_seen=True)
+    second = run_ledger(game, config)
+    assert second is first and not second.affordable(100, 60)
+
+
+async def test_claim_survives_failure_to_exit_the_completed_domain(monkeypatch):
+    from cloud_nte.game import farming
+    from cloud_nte.routine import FarmTarget
+
+    info = {"stamina": 80, "reward_cost": 40, "target_name": "小心鸽子"}
+    monkeypatch.setattr(farming, "goto_domain", AsyncMock(return_value=info))
+    monkeypatch.setattr(farming, "enter_domain", AsyncMock())
+    monkeypatch.setattr(farming, "fight", AsyncMock(return_value={"cleared": True}))
+    monkeypatch.setattr(farming, "approach_treasure", AsyncMock())
+    monkeypatch.setattr(farming, "read_stamina", AsyncMock(return_value=(40, 360)))
+    monkeypatch.setattr(
+        farming, "abandon_domain", AsyncMock(side_effect=TaskError("map_not_ready", "退出未确认"))
+    )
+    game = SimpleNamespace(
+        press=AsyncMock(),
+        wait_text=AsyncMock(),
+        texts=AsyncMock(return_value=[TextHit("40", 0.99, 0.3, 0.65, 0.02, 0.03)]),
+        click_text=AsyncMock(),
+        capture_evidence=AsyncMock(),
+        wait_map=AsyncMock(side_effect=TaskError("map_not_ready", "退出未确认")),
+        ctx=SimpleNamespace(emit=lambda event: None),
+    )
+    ledger = StaminaLedger(80, 0)
+    with pytest.raises(TaskError) as failure:
+        await farming.domain_round(game, FarmTarget(), RoutineConfig(), ledger)
+    assert failure.value.code == "domain_exit_unconfirmed"
+    assert failure.value.details["confirmed_claim"]["after"] == 40
+    assert ledger.spent == 40 and len(ledger.receipts) == 1
+
+
+async def test_weekly_zero_allowance_never_enters_challenge(monkeypatch):
+    from cloud_nte.game import weekly
+
+    monkeypatch.setattr(weekly, "read_allowance", AsyncMock(return_value=0))
+    challenge = AsyncMock()
+    monkeypatch.setattr(weekly, "weekly_round", challenge)
+    config = RoutineConfig.model_validate(
+        {"prefer_game_cultivation": False, "weekly": {"targets": ["贵腐巢母"]}}
+    )
+    result = await weekly.weekly(SimpleNamespace(), config)
+    assert result.status == "skipped" and result.verified and result.details["remaining"] == 0
+    challenge.assert_not_awaited()
+
+
+@pytest.mark.parametrize(
+    "text,value",
+    [
+        ("剩余「绒绒棉花」领取次数：0/7", 0),
+        ("剩余「绒绒棉花」领取次数：7/7", 7),
+        ("剩余「绒绒棉花」领取次数：8/7", None),
+        ("剩余「绒绒棉花」领取次数：0/7 1/7", None),
+        ("已激活7/7", None),
+    ],
+)
+def test_cotton_allowance_only_accepts_named_unambiguous_counter(text, value):
+    from cloud_nte.game.house import cotton_allowance
+
+    assert cotton_allowance(text) == value
+
+
+def test_pass_low_confidence_one_requires_neighbors_and_clipped_digits_are_ignored():
+    from cloud_nte.game.pass_rewards import reward_columns
+
+    one = TextHit("1", 0.596, 0.357, 0.275, 0.01, 0.04)
+    two = TextHit("2", 0.99, 0.462, 0.275, 0.02, 0.04)
+    three = TextHit("3", 0.99, 0.567, 0.275, 0.02, 0.04)
+    clipped = TextHit("3", 0.99, 0.832, 0.275, 0.014, 0.04)
+    assert reward_columns([one, clipped]) == []
+    assert reward_columns([one, two, three, clipped]) == [(1, 0.357), (2, 0.462), (3, 0.567)]
+
+
+async def test_empty_furniture_does_not_teleport_or_click_claim(monkeypatch):
+    from cloud_nte.game import house
+
+    monkeypatch.setattr(
+        house, "cotton_house", AsyncMock(return_value={"house": "维纳公寓", "remaining": 0})
+    )
+    game = SimpleNamespace(capture_evidence=AsyncMock(), click_text=AsyncMock())
+    result = await house.furniture(game)
+    assert result.status == "skipped" and result.verified
+    game.click_text.assert_not_awaited()

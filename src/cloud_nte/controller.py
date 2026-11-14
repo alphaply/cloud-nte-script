@@ -166,7 +166,7 @@ class Controller:
                     for artifact in (self.settings.data_dir / "artifacts").glob("*.png"):
                         if (
                             re.fullmatch(
-                                r"[0-9a-f]{32}(?:_(before|menu|restored|moved|camera))?\.png",
+                                r"[0-9a-f]{32}(?:_[a-z0-9_]{1,60})?\.png",
                                 artifact.name,
                             )
                             and not artifact.is_symlink()
@@ -191,6 +191,14 @@ class Controller:
                         elif event["type"] == "cloud_queue":
                             self.metrics["cloud_queue"] = event["details"]
                             self.event(db, run.id, QUEUE_EVENT, details=event["details"])
+                        elif event["type"] == "step_result":
+                            self.event(
+                                db,
+                                run.id,
+                                event["message"],
+                                event.get("level", "info"),
+                                event["details"],
+                            )
                         elif event["type"] == "result":
                             active["result"] = event["result"]
                         else:
@@ -238,6 +246,7 @@ class Controller:
                     "params": run.params,
                     "expected_uid": account.expected_uid,
                     "login_phone": account.login_phone,
+                    "routine_config": account.routine_config or {},
                     "chrome": str(self.settings.chrome_path),
                     "profile": str(self.settings.data_dir / "profiles" / account.id),
                     "headless": not run.params.get("headed", False)

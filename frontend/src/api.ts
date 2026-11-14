@@ -4,6 +4,10 @@ export type Run = components['schemas']['RunView']
 export type Schedule = components['schemas']['ScheduleView']
 export type RunEvent = components['schemas']['EventView']
 export type QueueStats = components['schemas']['CloudQueueStats']
+type ResolvedDefaults<T> = T extends (infer U)[] ? ResolvedDefaults<U>[] : T extends object ? {[K in keyof T]-?: ResolvedDefaults<NonNullable<T[K]>>} : T
+export type Routine = ResolvedDefaults<components['schemas']['RoutineConfig']>
+export type FarmTarget = ResolvedDefaults<components['schemas']['FarmTarget']>
+export type PlanResolution = components['schemas']['PlanResolution']
 export type Task = { id: string; name: string; description: string; schedulable: boolean; params_schema: { properties: Record<string, { type: string; default?: unknown; minimum?: number; maximum?: number }> } }
 
 export async function api<T>(path: string, method = 'GET', body?: unknown): Promise<T> {

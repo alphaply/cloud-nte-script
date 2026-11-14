@@ -1,0 +1,171 @@
+"""Run browser game modules with one shared frame/OCR context and bounded cloud time."""
+
+import asyncio
+from dataclasses import asdict
+from datetime import datetime, timezone
+
+from pydantic import Field
+
+from cloud_nte.browser import CloudSite, TaskError
+from cloud_nte.game import daily
+from cloud_nte.game.cultivation import read_cultivation
+from cloud_nte.game.farming import stamina, stamina_operation
+from cloud_nte.game.house import furniture
+from cloud_nte.game.visual import VisualGame
+from cloud_nte.game.weekly import weekly, weekly_operation
+from cloud_nte.routine import STEP_LABELS, RoutineConfig, resolve_plan
+from cloud_nte.schemas import StrictModel
+
+
+class RoutineParams(StrictModel):
+    timeout_seconds: int = Field(default=7200, ge=120, le=25200)
+    queue_timeout_seconds: int = Field(default=3600, ge=10, le=21600)
+    allow_paid_time: bool = False
+
+
+FATAL_CODES = {
+    "video_stalled",
+    "no_video",
+    "provider_network_error",
+    "network_offline",
+    "account_mismatch",
+    "insufficient_time",
+    "time_budget",
+    "domain_exit_unconfirmed",
+}
+
+
+async def inspect_plan(game, config):
+    read = await read_cultivation(game) if config.prefer_game_cultivation else None
+    plan = resolve_plan(
+        config,
+        datetime.now(timezone.utc),
+        cultivation_state=read.state if read else "empty",
+        cultivation_targets=read.targets if read else None,
+    )
+    await game.capture_evidence("cultivation_plan")
+    return {
+        "status": "succeeded",
+        "message": plan.explanation,
+        "plan": plan.model_dump(),
+        "materials": read.materials if read else [],
+        "unsupported_materials": read.blocked if read else [],
+        "stamina_spent": 0,
+    }
+
+
+async def execute_steps(game, config, steps):
+    handlers = {
+        "mail": daily.mail,
+        "coffee": daily.coffee,
+        "furniture": furniture,
+        "activity_rewards": daily.activity_rewards,
+        "battle_pass": daily.battle_pass,
+        "stamina": lambda game: stamina(game, config),
+        "weekly": lambda game: weekly(game, config),
+    }
+    outcomes = []
+    game.step_results = outcomes
+    for step in steps:
+        name = STEP_LABELS[step]
+        game.ctx.log(f"开始：{name}")
+        try:
+            if step not in handlers:
+                raise TaskError("module_unavailable", f"{name}的浏览器执行模块尚未就绪")
+            result = asdict(await handlers[step](game))
+        except TaskError as exc:
+            if exc.status == "waiting_login" or exc.code in FATAL_CODES:
+                raise
+            await game.capture_evidence(f"{step}_failed")
+            result = {
+                "status": "failed",
+                "verified": False,
+                "code": exc.code,
+                "message": exc.message,
+                "details": exc.details,
+            }
+        result.update({"step": step, "name": name})
+        outcomes.append(result)
+        game.ctx.emit(
+            {
+                "type": "step_result",
+                "message": f"{name}：{result['message']}",
+                "details": result,
+                "level": "error" if result["status"] == "failed" else "info",
+            }
+        )
+        if result["status"] == "failed" and not config.continue_on_step_failure:
+            break
+    failed = sum(result["status"] == "failed" for result in outcomes)
+    return {
+        "status": "failed" if failed else "succeeded",
+        "steps": outcomes,
+        "message": f"已处理 {len(outcomes)} 项日常，{failed} 项未完成",
+    }
+
+
+async def run_game(ctx, params, operation):
+    from cloud_nte.tasks import available_budget, enter_world
+
+    config = RoutineConfig.model_validate(ctx.routine_config or {})
+    site = CloudSite(ctx.browser)
+    game = None
+    await site.open()
+    await site.require_identity(ctx.expected_uid)
+    budget = available_budget(
+        await site.ready_balance(), params.timeout_seconds, params.allow_paid_time
+    )
+    try:
+        async with asyncio.timeout(budget):
+            await site.enter_game(min(params.queue_timeout_seconds, budget), ctx.log, ctx.emit)
+            await enter_world(ctx)
+            game = VisualGame(ctx)
+            result = await operation(game, config)
+            result["evidence"] = game.evidence
+            return result
+    except Exception as exc:
+        evidence = {}
+        if game:
+            try:
+                await game.capture_evidence("game_task_failed")
+                evidence = game.evidence
+            except Exception:
+                pass
+        return {
+            "status": exc.status if isinstance(exc, TaskError) else "failed",
+            "code": exc.code
+            if isinstance(exc, TaskError)
+            else "time_budget"
+            if isinstance(exc, TimeoutError)
+            else type(exc).__name__,
+            "message": exc.message
+            if isinstance(exc, TaskError)
+            else "达到云时长预算，已退出游戏"
+            if isinstance(exc, TimeoutError)
+            else "游戏模块执行异常，已停止并保留诊断画面",
+            "evidence": evidence,
+            "steps": game.step_results if game else [],
+            "details": exc.details if isinstance(exc, TaskError) else {},
+        }
+    finally:
+        await ctx.browser.input.release()
+        await site.exit_game()
+
+
+async def daily_task(ctx, params):
+    async def operation(game, config):
+        return await execute_steps(game, config, config.steps)
+
+    return await run_game(ctx, params, operation)
+
+
+async def plan_task(ctx, params):
+    return await run_game(ctx, params, inspect_plan)
+
+
+async def stamina_task(ctx, params):
+    return await run_game(ctx, params, stamina_operation)
+
+
+async def weekly_task(ctx, params):
+    return await run_game(ctx, params, weekly_operation)

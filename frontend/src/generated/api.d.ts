@@ -141,6 +141,75 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/routine/catalog": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Routine Catalog */
+        get: operations["routine_catalog_api_v1_routine_catalog_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/accounts/{account_id}/routine": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Account Routine */
+        get: operations["account_routine_api_v1_accounts__account_id__routine_get"];
+        /** Update Routine */
+        put: operations["update_routine_api_v1_accounts__account_id__routine_put"];
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/accounts/{account_id}/routine/presets/{preset_id}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Set Routine Preset */
+        post: operations["set_routine_preset_api_v1_accounts__account_id__routine_presets__preset_id__post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/accounts/{account_id}/routine/preview": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Preview Routine */
+        get: operations["preview_routine_api_v1_accounts__account_id__routine_preview_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/queue/stats": {
         parameters: {
             query?: never;
@@ -386,6 +455,35 @@ export interface components {
             /** Created At */
             created_at: number;
         };
+        /** CityConfig */
+        CityConfig: {
+            /**
+             * Mode
+             * @default owner_selection
+             * @constant
+             */
+            mode: "owner_selection";
+            /**
+             * Stage Name
+             * @default 1-1
+             */
+            stage_name: string;
+            /**
+             * Max Rounds
+             * @default 10
+             */
+            max_rounds: number;
+            /**
+             * Max Minutes
+             * @default 30
+             */
+            max_minutes: number;
+            /**
+             * Afk Build Ready
+             * @default false
+             */
+            afk_build_ready: boolean;
+        };
         /** CloudQueueEntry */
         CloudQueueEntry: {
             /** Run Id */
@@ -429,6 +527,39 @@ export interface components {
             /** History */
             history: components["schemas"]["CloudQueueEntry"][];
         };
+        /** CombatAction */
+        CombatAction: {
+            /**
+             * Key
+             * @enum {string}
+             */
+            key: "attack" | "e" | "q" | "r" | "Shift" | "1" | "2" | "3" | "4";
+            /**
+             * Hold Seconds
+             * @default 0.1
+             */
+            hold_seconds: number;
+            /**
+             * Wait Seconds
+             * @default 0.3
+             */
+            wait_seconds: number;
+        };
+        /** CombatConfig */
+        CombatConfig: {
+            /**
+             * Timeout Seconds
+             * @default 300
+             */
+            timeout_seconds: number;
+            /**
+             * Max Retries
+             * @default 1
+             */
+            max_retries: number;
+            /** Actions */
+            actions?: components["schemas"]["CombatAction"][];
+        };
         /** EventView */
         EventView: {
             /** Id */
@@ -446,6 +577,42 @@ export interface components {
                 [key: string]: unknown;
             };
         };
+        /** FarmTarget */
+        FarmTarget: {
+            /**
+             * Category
+             * @default character_exp
+             * @enum {string}
+             */
+            category: "character_exp" | "arc_exp" | "coins" | "ability" | "arc" | "console" | "weekly" | "hunter";
+            /**
+             * Target Name
+             * @default
+             */
+            target_name: string;
+            /**
+             * Stage
+             * @default 1
+             */
+            stage: number;
+            /**
+             * Runs
+             * @default 1
+             */
+            runs: number;
+        };
+        /** GiftTarget */
+        GiftTarget: {
+            /** Character */
+            character: string;
+            /** Gift */
+            gift: string;
+            /**
+             * Count
+             * @default 1
+             */
+            count: number;
+        };
         /** HTTPValidationError */
         HTTPValidationError: {
             /** Detail */
@@ -455,6 +622,84 @@ export interface components {
         LoginInput: {
             /** Token */
             token: string;
+        };
+        /** PlanResolution */
+        PlanResolution: {
+            /**
+             * Source
+             * @enum {string}
+             */
+            source: "cultivation" | "weekday" | "default";
+            /** Game Date */
+            game_date: string;
+            /** Weekday */
+            weekday: number;
+            /** Targets */
+            targets: components["schemas"]["FarmTarget"][];
+            /** Explanation */
+            explanation: string;
+            /**
+             * Requires Game Read
+             * @default false
+             */
+            requires_game_read: boolean;
+        };
+        /** RoutineConfig */
+        RoutineConfig: {
+            /**
+             * Version
+             * @default 1
+             * @constant
+             */
+            version: 1;
+            /** Steps */
+            steps?: ("mail" | "stamina" | "coffee" | "furniture" | "fountain" | "gifts" | "activity_rewards" | "battle_pass" | "weekly")[];
+            /**
+             * Prefer Game Cultivation
+             * @default true
+             */
+            prefer_game_cultivation: boolean;
+            /**
+             * Use Weekday Plan
+             * @default false
+             */
+            use_weekday_plan: boolean;
+            /** Weekday Targets */
+            weekday_targets?: {
+                [key: string]: components["schemas"]["FarmTarget"][];
+            };
+            /** Default Targets */
+            default_targets?: components["schemas"]["FarmTarget"][];
+            /**
+             * Stamina Budget
+             * @default 200
+             */
+            stamina_budget: number;
+            /**
+             * Stamina Reserve
+             * @default 0
+             */
+            stamina_reserve: number;
+            /**
+             * Refresh Hour
+             * @default 5
+             */
+            refresh_hour: number;
+            /**
+             * Timezone
+             * @default Asia/Shanghai
+             */
+            timezone: string;
+            /** Gifts */
+            gifts?: components["schemas"]["GiftTarget"][];
+            combat?: components["schemas"]["CombatConfig"];
+            weekly?: components["schemas"]["WeeklyConfig"];
+            city?: components["schemas"]["CityConfig"];
+            /**
+             * Continue On Step Failure
+             * @default true
+             */
+            continue_on_step_failure: boolean;
         };
         /** RunInput */
         RunInput: {
@@ -566,6 +811,21 @@ export interface components {
             input?: unknown;
             /** Context */
             ctx?: Record<string, never>;
+        };
+        /** WeeklyConfig */
+        WeeklyConfig: {
+            /** Targets */
+            targets?: string[];
+            /**
+             * Start Weekday
+             * @default 1
+             */
+            start_weekday: number;
+            /**
+             * Max Rewards
+             * @default 3
+             */
+            max_rewards: number;
         };
     };
     responses: never;
@@ -793,6 +1053,155 @@ export interface operations {
                 };
                 content: {
                     "application/json": unknown;
+                };
+            };
+        };
+    };
+    routine_catalog_api_v1_routine_catalog_get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": unknown;
+                };
+            };
+        };
+    };
+    account_routine_api_v1_accounts__account_id__routine_get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                account_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["RoutineConfig"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    update_routine_api_v1_accounts__account_id__routine_put: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                account_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["RoutineConfig"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["RoutineConfig"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    set_routine_preset_api_v1_accounts__account_id__routine_presets__preset_id__post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                account_id: string;
+                preset_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["RoutineConfig"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    preview_routine_api_v1_accounts__account_id__routine_preview_get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                account_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["PlanResolution"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
                 };
             };
         };

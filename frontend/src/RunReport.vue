@@ -1,0 +1,45 @@
+<script setup lang="ts">
+import { computed } from 'vue'
+import { NTag } from 'naive-ui'
+import { statusLabels } from './api'
+const props=defineProps<{runId:string;result:Record<string,any>}>()
+const stamina=computed(()=>props.result.steps?.find((item:any)=>item.step==='stamina')?.details||(props.result.details?.plan?props.result.details:props.result))
+const claimReports=computed(()=>{
+  const reports=(props.result.steps||[]).filter((step:any)=>step.details?.claims?.length).map((step:any)=>({name:step.name,...step.details}))
+  const partial=props.result.details?.claims?.length?props.result.details:props.result.claims?.length?props.result:null
+  if(partial)reports.push({name:'本次执行已确认的领奖',...partial})
+  return reports
+})
+const categories:Record<string,string>={character_exp:'角色经验',arc_exp:'弧盘经验',coins:'甲硬币',ability:'异能升级材料',arc:'弧盘突破材料',console:'空幕',weekly:'异象巡礼',hunter:'异象追猎'}
+const evidence=computed(()=>({...props.result.input_evidence,...props.result.evidence}))
+const stages:Record<string,string>={before:'输入前',menu:'菜单展开',restored:'菜单收起',moved:'移动后',camera:'视角输入后',coffee_report:'收菜结果',mail_reward:'邮件奖励',activity_rewards:'活跃度奖励',battle_pass_tasks:'环期任务',battle_pass_free:'免费环期奖励',weekly_allowance:'本周领奖次数',cultivation_plan:'培养计划',game_task_failed:'停止时的游戏画面',furniture_empty:'家具领取次数',furniture_reward:'家具奖励'}
+function evidenceLabel(stage:string|number){const key=String(stage);return stages[key]||(key.startsWith('domain_reward_')?'副本领奖 '+key.slice(14):key.startsWith('weekly_reward_')?'周本领奖 '+key.slice(14):key)}
+function artifact(file:string){return `/api/v1/runs/${props.runId}/artifact?name=${encodeURIComponent(file)}`}
+</script>
+<template>
+  <section v-if="result.steps?.length" class="step-report">
+    <h3>各项执行结果</h3>
+    <div v-for="step in result.steps" :key="step.step" class="step-outcome">
+      <div><b>{{step.name}}</b><NTag size="small" :type="step.status==='failed'?'error':step.verified?'success':'default'">{{statusLabels[step.status]||step.status}}</NTag></div>
+      <p>{{step.message}}</p><small>{{step.verified?'已核对游戏状态':'尚未确认完成'}}<span v-if="step.code"> · {{step.code}}</span></small>
+    </div>
+  </section>
+  <section v-if="stamina.plan" class="plan-report">
+    <h3>本次体力安排</h3><p>{{stamina.plan.explanation}}</p>
+    <small>来源：{{({cultivation:'游戏内培养计划',weekday:'星期安排',default:'默认副本'} as Record<string,string>)[stamina.plan.source]}} · 游戏日期 {{stamina.plan.game_date}}</small>
+    <div v-if="stamina.plan.targets?.length" class="report-table"><table><thead><tr><th>目标</th><th>类型</th><th>最多领奖</th></tr></thead><tbody><tr v-for="(item,index) in stamina.plan.targets" :key="index"><td>{{item.target_name||`列表第 ${item.stage} 项`}}</td><td>{{categories[item.category]||item.category}}</td><td>{{item.runs}} 次</td></tr></tbody></table></div>
+    <p v-for="item in stamina.weekly_skipped||[]" :key="item.target_name">{{item.target_name}}：{{item.reason}}</p>
+    <div v-if="stamina.materials?.length" class="report-table"><p class="helper">最近一次选择副本时读取的材料数量；后续领取可能已改变库存。</p><table><thead><tr><th>培养材料</th><th>已有 / 需要</th><th>获取目标</th></tr></thead><tbody><tr v-for="item in stamina.materials" :key="item.name"><td>{{item.name}}</td><td>{{item.owned}} / {{item.needed}}</td><td>{{item.source?.target_name||'获取途径待适配'}}</td></tr></tbody></table></div>
+  </section>
+  <section v-for="(report,index) in claimReports" :key="index" class="plan-report">
+    <h3>{{report.name}} · 领奖记录</h3><p><b>已确认消耗 {{report.stamina_spent}} 体力</b></p>
+    <div class="report-table"><table><thead><tr><th>已领奖副本</th><th>消耗</th><th>体力余额变化</th></tr></thead><tbody><tr v-for="(claim,itemIndex) in report.claims" :key="itemIndex"><td>{{claim.target_name}}</td><td>{{claim.cost}}</td><td>{{claim.before}} → {{claim.after}}</td></tr></tbody></table></div>
+  </section>
+  <div v-if="Object.keys(evidence).length" class="evidence-grid"><a v-for="(file,stage) in evidence" :key="stage" :href="artifact(file)" target="_blank" rel="noopener"><span>{{evidenceLabel(stage)}}</span><img :src="artifact(file)" alt="游戏任务结果画面" loading="lazy"/></a></div>
+  <a v-if="result.artifact" :href="artifact(result.artifact)" target="_blank" rel="noopener">查看失败时的游戏画面 →</a>
+  <details class="raw-result"><summary>完整结果数据</summary><pre>{{JSON.stringify(result,null,2)}}</pre></details>
+</template>
+<style scoped>
+.step-report,.plan-report{margin-top:20px}.step-outcome{padding:14px 0;border-bottom:1px solid #e2e9e1}.step-outcome>div{display:flex;justify-content:space-between;gap:14px}.step-outcome p{margin:7px 0}.step-outcome small,.plan-report small{color:#6a7970}.evidence-grid{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:16px;margin:20px 0}.evidence-grid a{color:#486455;text-decoration:none}.evidence-grid img{display:block;width:100%;border-radius:8px;margin-top:7px}.report-table{overflow:auto;margin:12px 0}.report-table table{width:100%;border-collapse:collapse}.report-table th,.report-table td{text-align:left;padding:10px;border-bottom:1px solid #e2e9e1}.raw-result{margin-top:20px}.raw-result summary{cursor:pointer;color:#65746e}.raw-result pre{max-height:400px;overflow:auto;font-size:12px;background:#f5f7f4;padding:14px;border-radius:8px}
+@media(max-width:600px){.evidence-grid{grid-template-columns:1fr}}
+</style>

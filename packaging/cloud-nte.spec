@@ -14,6 +14,7 @@ metadata.write_text(json.dumps({"build_sha": revision}), encoding="utf-8")
 datas = [(str(root / "frontend" / "dist"), "frontend/dist"),
          (str(metadata), "."),
          (str(root / ".runtime"), ".runtime"),
+         (str(root / "src" / "cloud_nte" / "game" / "assets"), "cloud_nte/game/assets"),
          (str(root / "src" / "cloud_nte" / "migrations"), "cloud_nte/migrations")]
 binaries = []
 hiddenimports = ["uvicorn.logging", "uvicorn.loops.asyncio", "uvicorn.protocols.http.h11_impl",

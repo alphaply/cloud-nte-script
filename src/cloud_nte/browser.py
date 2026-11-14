@@ -35,8 +35,11 @@ def headed_viewport(work_area: tuple[int, int, int, int]) -> dict[str, int]:
 
 
 class TaskError(Exception):
-    def __init__(self, code: str, message: str, status: str = "failed"):
+    def __init__(
+        self, code: str, message: str, status: str = "failed", *, details: dict | None = None
+    ):
         self.code, self.message, self.status = code, message, status
+        self.details = details or {}
         super().__init__(message)
 
 
@@ -237,6 +240,19 @@ class BrowserSession:
             self.page = (
                 self.context.pages[0] if self.context.pages else await self.context.new_page()
             )
+            # Cloud SDK pointer lock integrates relative cursor offsets; Playwright
+            # absolute clicks then miss UI controls. Keep the game surface unlocked
+            # and send camera deltas explicitly through InputController.move_relative.
+            # Login fields/CAPTCHA and unrelated origins retain their normal behavior.
+            await self.context.add_init_script("""(() => {
+                const original = Element.prototype.requestPointerLock;
+                Element.prototype.requestPointerLock = function(...args) {
+                    if (location.hostname === 'yh.wanmei.com' &&
+                        (this.id === 'gamePlayLayer' || this.id === 'WelinkGameVideo' ||
+                         this.closest('#gameVideo'))) return Promise.resolve();
+                    return original.apply(this,args);
+                };
+            })()""")
             if self.work_area:
                 session = await self.context.new_cdp_session(self.page)
                 window = await session.send("Browser.getWindowForTarget")

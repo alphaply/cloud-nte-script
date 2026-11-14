@@ -1,0 +1,104 @@
+"""Bounded browser combat; no Windows hooks, background global keys or blind success."""
+
+import asyncio
+import re
+import time
+
+from cloud_nte.browser import TaskError
+from cloud_nte.game.targets import engage_visible_enemy
+from cloud_nte.game.visual import VisualGame, normalized_text
+from cloud_nte.routine import CombatConfig
+
+
+async def encounter_progress(game: VisualGame) -> tuple[int, int] | None:
+    hits = await game.texts((0.02, 0.24, 0.14, 0.11), fresh=True)
+    if not any("剩余敌人数" in normalized_text(hit.text) for hit in hits):
+        return None
+    for hit in hits:
+        match = re.search(r"(?<!\d)(\d{1,3})/(\d{1,3})(?!\d)", normalized_text(hit.text))
+        if match and hit.score >= 0.8 and 0 < int(match[2]) <= 100:
+            return int(match[1]), int(match[2])
+    return None
+
+
+async def fight(
+    game: VisualGame,
+    config: CombatConfig,
+    *,
+    evidence_prefix="combat",
+    progress_reader=None,
+    advance=True,
+) -> dict:
+    read = progress_reader or encounter_progress
+    progress = await read(game)
+    # The arena heading can render before its numeric counter during the fade-in.
+    for _ in range(6):
+        if progress is not None:
+            break
+        await asyncio.sleep(0.5)
+        progress = await read(game)
+    if progress is None:
+        raise TaskError("combat_not_confirmed", "未确认异象界域的敌人计数，未发送战斗输入")
+    start = time.monotonic()
+    cycles = 0
+    missing_since = None
+    last_progress = progress
+    last_change = start
+    try:
+        # Domain spawn points face their arena. Advance in a bounded burst before
+        # starting skills; no unbounded movement while image recognition is slow.
+        if progress[0] == 0 and advance:
+            await engage_visible_enemy(game, initial=True)
+        game.current = None
+        while time.monotonic() - start < config.timeout_seconds:
+            progress = await read(game)
+            if await game.find(
+                ["挑战失败", "全员倒下", "重新挑战", "队伍全灭"],
+                (0.2, 0.15, 0.6, 0.7),
+                contains=True,
+            ):
+                raise TaskError("combat_defeat", "已识别战败状态，已释放战斗按键")
+            if await game.find(["挑战成功", "挑战完成"], (0.2, 0.1, 0.6, 0.55), contains=True):
+                await game.capture_evidence(evidence_prefix + "_cleared")
+                return {
+                    "cleared": True,
+                    "cycles": cycles,
+                    "elapsed_seconds": round(time.monotonic() - start, 1),
+                }
+            if progress is None or progress[0] >= progress[1]:
+                missing_since = missing_since or time.monotonic()
+                if time.monotonic() - missing_since > 10:
+                    raise TaskError(
+                        "combat_result_unconfirmed",
+                        "战斗计数已满或持续不可见，但未确认胜利，停止发送输入",
+                    )
+                await asyncio.sleep(0.5)
+                continue
+            missing_since = None
+            if progress != last_progress:
+                last_progress, last_change = progress, time.monotonic()
+            elif time.monotonic() - last_change > 20:
+                await engage_visible_enemy(game)
+                last_change = time.monotonic()
+            for action in config.actions:
+                observed = await read(game)
+                if observed is None or observed[0] >= observed[1]:
+                    break
+                await game.checkpoint()
+                if action.key == "attack":
+                    await game.browser.page.mouse.down()
+                    try:
+                        await asyncio.sleep(action.hold_seconds)
+                    finally:
+                        await game.browser.page.mouse.up()
+                else:
+                    await game.browser.input.hold(action.key, action.hold_seconds)
+                game.current = None
+                await asyncio.sleep(action.wait_seconds)
+            cycles += 1
+            if cycles % 5 == 0:
+                game.ctx.log(f"战斗进行中：计数 {progress[0]}/{progress[1]}，动作循环 {cycles}")
+        await game.capture_evidence(evidence_prefix + "_timeout")
+        raise TaskError("combat_timeout", "达到单场战斗超时，停止当前挑战")
+    finally:
+        await game.browser.input.release()

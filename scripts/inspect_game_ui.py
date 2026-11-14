@@ -1,0 +1,344 @@
+"""Bounded developer inspection of an authenticated game, with exclusive local ownership.
+
+Stop the native controller first. This helper shares its account profile and never handles
+login challenges. Commands are JSON lines in the ignored data directory, not arbitrary code.
+"""
+
+import argparse
+import asyncio
+import json
+import re
+import sqlite3
+import time
+from dataclasses import asdict
+from importlib import import_module, reload
+from pathlib import Path
+
+from filelock import FileLock
+
+from cloud_nte.browser import BrowserSession, CloudSite, TaskError
+from cloud_nte.config import Settings
+from cloud_nte.tasks import TaskContext, available_budget, enter_world
+from cloud_nte.vision import Vision
+
+
+async def inspect(args):
+    settings = Settings(data_dir=args.data_dir)
+    output = args.data_dir / "game-inspection"
+    output.mkdir(parents=True, exist_ok=True)
+    command_file = output / "commands.jsonl"
+    command_file.write_text("", encoding="utf-8")
+    with FileLock(str(args.data_dir / ".controller.lock"), timeout=0):
+        with sqlite3.connect(
+            f"file:{(args.data_dir / 'cloud-nte.db').as_posix()}?mode=ro", uri=True
+        ) as db:
+            accounts = db.execute(
+                "SELECT id, expected_uid FROM accounts WHERE enabled=1 AND auth_status='ready'"
+            ).fetchall()
+        if len(accounts) != 1:
+            raise RuntimeError("Inspection requires exactly one ready account")
+        account_id, identity = accounts[0]
+        async with BrowserSession(
+            settings.chrome_path, args.data_dir / "profiles" / account_id, headless=not args.headed
+        ) as browser:
+            if args.no_pointer_lock:
+                await browser.context.add_init_script("""(() => {
+                    const original = Element.prototype.requestPointerLock;
+                    Element.prototype.requestPointerLock = function(...args) {
+                        if (location.hostname === 'yh.wanmei.com') return Promise.resolve();
+                        return original.apply(this, args);
+                    };
+                })()""")
+            site = CloudSite(browser)
+            vision = Vision(settings.runtime_dir)
+            await site.open()
+            await site.require_identity(identity)
+            budget = available_budget(await site.ready_balance(), args.seconds, False)
+
+            def emit(message):
+                print(json.dumps({"message": message}, ensure_ascii=True), flush=True)
+
+            ctx = TaskContext(
+                browser,
+                identity,
+                emit,
+                lambda event: None,
+                artifact_dir=output,
+                run_id="inspection",
+                _vision=vision,
+            )
+
+            async def snapshot(label):
+                if not re.fullmatch(r"[a-z0-9_]{1,60}", label):
+                    raise ValueError("Invalid capture label")
+                await site.require_identity(identity)
+                data = await browser.frames.capture(game_only=True)
+                (output / f"{label}.png").write_bytes(data)
+                frame = vision.decode(data)
+                recognized = await asyncio.to_thread(vision.text, frame)
+                (output / f"{label}.json").write_text(
+                    json.dumps(recognized, ensure_ascii=False, indent=2), encoding="utf-8"
+                )
+                print(
+                    json.dumps(
+                        {"capture": label, "width": frame.shape[1], "height": frame.shape[0]}
+                    ),
+                    flush=True,
+                )
+
+            try:
+                async with asyncio.timeout(budget):
+                    await site.enter_game(min(600, budget), emit)
+                    await enter_world(ctx)
+                    await browser.page.evaluate("""() => {
+                        window.__inspectionInput = [];
+                        for (const type of ['mousedown','mouseup','mousemove']) {
+                            document.addEventListener(type,e => {
+                                window.__inspectionInput.push({type,target:e.target.id,
+                                    x:e.clientX,y:e.clientY,ox:e.offsetX,oy:e.offsetY,
+                                    dx:e.movementX,dy:e.movementY,locked:document.pointerLockElement?.id});
+                                window.__inspectionInput = window.__inspectionInput.slice(-12);
+                            },true);
+                        }
+                    }""")
+                    await snapshot("world")
+                    for key, label in (
+                        ()
+                        if args.skip_basics
+                        else (
+                            ("Escape", "phone"),
+                            ("F1", "guide"),
+                            ("c", "characters"),
+                            ("F5", "city"),
+                        )
+                    ):
+                        await browser.page.keyboard.press(key)
+                        await asyncio.sleep(2)
+                        await snapshot(label)
+                        await browser.page.keyboard.press("Escape")
+                        await asyncio.sleep(1)
+                    if not args.interactive:
+                        return
+                    print("Inspection commands ready", flush=True)
+                    consumed = 0
+                    deadline = time.monotonic() + budget
+                    while time.monotonic() < deadline:
+                        lines = command_file.read_text(encoding="utf-8-sig").splitlines()
+                        for line in lines[consumed:]:
+                            command = json.loads(line)
+                            kind = command["type"]
+                            if kind == "quit":
+                                return
+                            await site.require_identity(identity)
+                            if kind == "key":
+                                key = command["key"]
+                                if key not in {
+                                    "Escape",
+                                    "F1",
+                                    "F2",
+                                    "F3",
+                                    "F4",
+                                    "F5",
+                                    "c",
+                                    "m",
+                                    "f",
+                                    "Alt",
+                                    "Tab",
+                                }:
+                                    raise ValueError("Unsupported inspection key")
+                                await browser.page.keyboard.press(key)
+                            elif kind == "click":
+                                x, y = float(command["x"]), float(command["y"])
+                                if not 0 <= x <= 1 or not 0 <= y <= 1:
+                                    raise ValueError("Click outside game surface")
+                                bounds = await browser.page.locator(
+                                    "#gameVideo video"
+                                ).bounding_box()
+                                await browser.page.mouse.click(
+                                    bounds["x"] + bounds["width"] * x,
+                                    bounds["y"] + bounds["height"] * y,
+                                    delay=80,
+                                )
+                            elif kind == "wheel":
+                                await browser.page.mouse.wheel(
+                                    0, max(-1500, min(1500, command["dy"]))
+                                )
+                            elif kind == "alt_click":
+                                from cloud_nte.game.visual import VisualGame
+
+                                await browser.input.key_down("Alt")
+                                try:
+                                    await asyncio.sleep(0.2)
+                                    await VisualGame(ctx).tap(
+                                        float(command["x"]), float(command["y"])
+                                    )
+                                finally:
+                                    await browser.input.key_up("Alt")
+                            elif kind == "relative":
+                                await browser.input.move_relative(command["dx"], command["dy"])
+                            elif kind == "hold":
+                                if command["key"] not in {"w", "a", "s", "d", "Shift"}:
+                                    raise ValueError("Unsupported movement key")
+                                await browser.input.hold(
+                                    command["key"], max(0.05, min(2, command["seconds"]))
+                                )
+                            elif kind == "inspect_input":
+                                print(
+                                    json.dumps(
+                                        await browser.page.evaluate("""() => ({
+                                    locked:document.pointerLockElement?.id,
+                                    focused:document.activeElement?.id,
+                                    video:document.querySelector('#gameVideo video')?.getBoundingClientRect().toJSON(),
+                                    input:document.getElementById('gamePlayLayer')?.getBoundingClientRect().toJSON()
+                                    ,events:window.__inspectionInput
+                                })""")
+                                    ),
+                                    flush=True,
+                                )
+                            elif kind == "action":
+                                from cloud_nte.game import cultivation, daily, visual
+
+                                for module in (visual, cultivation, daily):
+                                    reload(module)
+                                for module_name in (
+                                    "budget",
+                                    "targets",
+                                    "combat",
+                                    "navigation",
+                                    "weekly",
+                                    "pass_rewards",
+                                    "farming",
+                                    "house",
+                                ):
+                                    reload(import_module("cloud_nte.game." + module_name))
+                                game = visual.VisualGame(ctx)
+                                name = command["name"]
+                                try:
+                                    if name == "cultivation":
+                                        result = asdict(await cultivation.read_cultivation(game))
+                                    elif name in {
+                                        "coffee",
+                                        "mail",
+                                        "activity_rewards",
+                                        "battle_pass",
+                                    }:
+                                        result = asdict(await getattr(daily, name)(game))
+                                    elif name == "map":
+                                        await game.ensure_map()
+                                        result = {"map_ready": True}
+                                    elif name == "navigate_domain":
+                                        from cloud_nte.game import navigation
+                                        from cloud_nte.routine import FarmTarget
+
+                                        reload(navigation)
+                                        result = await navigation.goto_domain(
+                                            game, FarmTarget.model_validate(command["target"])
+                                        )
+                                    elif name == "fight":
+                                        from cloud_nte.game import combat
+                                        from cloud_nte.routine import CombatConfig
+
+                                        reload(combat)
+                                        result = await combat.fight(
+                                            game,
+                                            CombatConfig.model_validate(command.get("config", {})),
+                                        )
+                                    elif name == "domain":
+                                        from cloud_nte.game import combat, navigation, targets
+                                        from cloud_nte.routine import CombatConfig, FarmTarget
+
+                                        for module in (targets, navigation, combat):
+                                            reload(module)
+                                        info = await navigation.goto_domain(
+                                            game, FarmTarget.model_validate(command["target"])
+                                        )
+                                        await navigation.enter_domain(game, info)
+                                        result = await combat.fight(
+                                            game,
+                                            CombatConfig.model_validate(command.get("config", {})),
+                                        )
+                                        await targets.approach_treasure(game)
+                                        await game.press("f", settle=0.3)
+                                        result["domain"] = info
+                                        await game.capture_evidence("claim_dialog")
+                                    elif name == "treasure":
+                                        from cloud_nte.game import targets
+
+                                        reload(targets)
+                                        await targets.approach_treasure(game)
+                                        await game.press("f", settle=0.3)
+                                        result = {"interaction": True}
+                                    elif name == "free_track":
+                                        from cloud_nte.game.pass_rewards import free_track
+
+                                        result = await free_track(game)
+                                    elif name == "stamina":
+                                        from cloud_nte.game.farming import stamina_operation
+                                        from cloud_nte.routine import RoutineConfig
+
+                                        result = await stamina_operation(
+                                            game,
+                                            RoutineConfig.model_validate(command.get("config", {})),
+                                        )
+                                    elif name == "weekly_allowance":
+                                        from cloud_nte.game.weekly import read_allowance
+
+                                        result = {"remaining": await read_allowance(game)}
+                                    elif name == "house_panel":
+                                        await daily.open_city(game)
+                                        hit = await game.wait_text("房产", contains=True)
+                                        await game.tap(hit.x, hit.y + 0.045, settle=2)
+                                        result = {
+                                            "visible_text": [
+                                                hit.text for hit in await game.texts(fresh=True)
+                                            ]
+                                        }
+                                    elif name == "furniture":
+                                        from cloud_nte.game.house import furniture
+
+                                        result = asdict(await furniture(game))
+                                    elif name == "owner_open":
+                                        from cloud_nte.game import city
+
+                                        reload(city)
+                                        result = await city.open_owner_selection(game)
+                                    else:
+                                        raise ValueError("Unknown inspection action")
+                                except TaskError as exc:
+                                    if exc.status == "waiting_login":
+                                        raise
+                                    result = {"code": exc.code, "message": exc.message}
+                                (output / f"{name}_result.json").write_text(
+                                    json.dumps(result, ensure_ascii=False, default=str),
+                                    encoding="utf-8",
+                                )
+                                print(
+                                    json.dumps(
+                                        {"action": name, "result": result},
+                                        ensure_ascii=True,
+                                        default=str,
+                                    ),
+                                    flush=True,
+                                )
+                            elif kind != "capture":
+                                raise ValueError("Unsupported inspection command")
+                            await asyncio.sleep(max(0.5, min(10, command.get("wait", 2))))
+                            await snapshot(command["label"])
+                            consumed += 1
+                        await asyncio.sleep(0.5)
+            except TimeoutError:
+                print("Inspection time budget reached", flush=True)
+            finally:
+                await browser.input.release()
+                await site.exit_game()
+
+
+if __name__ == "__main__":
+    parser = argparse.ArgumentParser()
+    parser.add_argument("--data-dir", type=Path, default=Path(".data"))
+    parser.add_argument("--seconds", type=int, default=900)
+    parser.add_argument("--headed", action="store_true")
+    parser.add_argument("--interactive", action="store_true")
+    parser.add_argument("--skip-basics", action="store_true")
+    parser.add_argument("--no-pointer-lock", action="store_true")
+    asyncio.run(inspect(parser.parse_args()))

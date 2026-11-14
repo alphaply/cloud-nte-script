@@ -112,6 +112,7 @@ def worker_main(spec: dict, events, commands, cancel):
                 login_phone=spec.get("login_phone"),
                 artifact_dir=Path(spec["artifacts"]),
                 run_id=spec["run_id"],
+                routine_config=spec.get("routine_config"),
             )
             monitor_task = asyncio.create_task(monitor())
             try:

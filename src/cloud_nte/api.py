@@ -5,6 +5,7 @@ import platform
 import time
 import uuid
 from contextlib import asynccontextmanager
+from datetime import datetime, timezone
 from urllib.parse import urlparse
 
 from fastapi import FastAPI, HTTPException, Request, Response, WebSocket, WebSocketDisconnect
@@ -21,6 +22,15 @@ from cloud_nte.config import Settings
 from cloud_nte.controller import ACTIVE, BusyError, Controller, next_occurrence
 from cloud_nte.db import make_database
 from cloud_nte.models import Account, Run, RunEvent, Schedule
+from cloud_nte.routine import (
+    CATEGORY_LABELS,
+    PRESETS,
+    STEP_LABELS,
+    PlanResolution,
+    RoutineConfig,
+    apply_preset,
+    resolve_plan,
+)
 from cloud_nte.schemas import (
     AccountInput,
     AccountView,
@@ -172,6 +182,47 @@ def create_app(settings: Settings | None = None, worker_target=None) -> FastAPI:
     def tasks():
         return task_catalog()
 
+    @app.get("/api/v1/routine/catalog")
+    def routine_catalog():
+        return {"steps": STEP_LABELS, "categories": CATEGORY_LABELS, "presets": PRESETS}
+
+    @app.get("/api/v1/accounts/{account_id}/routine", response_model=RoutineConfig)
+    def account_routine(account_id: str):
+        with app.state.sessions() as db:
+            account = db.get(Account, account_id)
+            if not account:
+                raise HTTPException(404, "账号不存在")
+            return RoutineConfig.model_validate(account.routine_config or {})
+
+    def save_routine(
+        account_id: str, body: RoutineConfig | None = None, preset_id: str | None = None
+    ):
+        with app.state.sessions.begin() as db:
+            account = db.get(Account, account_id)
+            if not account:
+                raise HTTPException(404, "账号不存在")
+            if db.scalar(select(Run).where(Run.account_id == account_id, Run.status.in_(ACTIVE))):
+                raise HTTPException(409, "账号有活动任务，请结束后再修改日常配置")
+            config = body or RoutineConfig.model_validate(account.routine_config or {})
+            if preset_id:
+                config = apply_preset(config, preset_id)
+            account.routine_config = config.model_dump(mode="json")
+            return config
+
+    @app.put("/api/v1/accounts/{account_id}/routine", response_model=RoutineConfig)
+    def update_routine(account_id: str, body: RoutineConfig):
+        return save_routine(account_id, body=body)
+
+    @app.post(
+        "/api/v1/accounts/{account_id}/routine/presets/{preset_id}", response_model=RoutineConfig
+    )
+    def set_routine_preset(account_id: str, preset_id: str):
+        return save_routine(account_id, preset_id=preset_id)
+
+    @app.get("/api/v1/accounts/{account_id}/routine/preview", response_model=PlanResolution)
+    def preview_routine(account_id: str):
+        return resolve_plan(account_routine(account_id), datetime.now(timezone.utc), preview=True)
+
     @app.get("/api/v1/queue/stats", response_model=CloudQueueStats)
     def cloud_queue_stats():
         with app.state.sessions() as db:
@@ -238,7 +289,11 @@ def create_app(settings: Settings | None = None, worker_target=None) -> FastAPI:
                 raise HTTPException(404, "没有留存的游戏截图")
             result = run.result or {}
             filename = name or run.id + ".png"
-            allowed = [result.get("artifact"), *result.get("input_evidence", {}).values()]
+            allowed = [
+                result.get("artifact"),
+                *result.get("input_evidence", {}).values(),
+                *result.get("evidence", {}).values(),
+            ]
             if (
                 filename not in allowed
                 or not filename.startswith(run.id)

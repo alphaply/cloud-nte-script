@@ -1,13 +1,14 @@
 import asyncio
 import re
 import time
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Callable
 
 from pydantic import Field
 
 from cloud_nte.browser import BrowserSession, CloudSite, TaskError
+from cloud_nte.game.runner import RoutineParams, daily_task, plan_task, stamina_task, weekly_task
 from cloud_nte.schemas import StrictModel
 from cloud_nte.vision import Vision
 
@@ -39,6 +40,13 @@ class TaskContext:
     login_phone: str | None = None
     artifact_dir: Path | None = None
     run_id: str = ""
+    routine_config: dict | None = None
+    _vision: Vision | None = field(default=None, repr=False)
+
+    def vision(self) -> Vision:
+        if self._vision is None:
+            self._vision = Vision(self.browser.chrome.parent.parent)
+        return self._vision
 
 
 async def login_task(ctx: TaskContext, params: LoginParams):
@@ -101,7 +109,7 @@ def available_budget(balance: dict, requested: int, allow_paid: bool) -> int:
 
 async def enter_world(ctx: TaskContext):
     """A bounded, optional OCR action on the known title-screen button."""
-    vision = Vision(ctx.browser.chrome.parent.parent)
+    vision = ctx.vision()
     site = CloudSite(ctx.browser)
     deadline = time.monotonic() + 90
     attempts, next_click = 0, 0.0
@@ -171,7 +179,7 @@ async def recognize_map(vision: Vision, frame) -> bool:
 
 
 async def input_probe(ctx: TaskContext):
-    vision = Vision(ctx.browser.chrome.parent.parent)
+    vision = ctx.vision()
     deadline = time.monotonic() + 30
     while time.monotonic() < deadline:
         frame = vision.decode(await ctx.browser.frames.capture(game_only=True))
@@ -276,6 +284,34 @@ async def probe_task(ctx: TaskContext, params: ProbeParams):
 
 
 TASKS = {
+    "weekly_boss": {
+        "name": "异象巡礼周本",
+        "description": "检查剩余次数，按培养或周本配置执行；确认单次奖励与体力扣减",
+        "params": RoutineParams,
+        "run": weekly_task,
+        "schedulable": True,
+    },
+    "stamina_farm": {
+        "name": "体力与培养计划",
+        "description": "培养计划优先；按预算执行副本，确认奖励与实际体力扣减后记账",
+        "params": RoutineParams,
+        "run": stamina_task,
+        "schedulable": True,
+    },
+    "daily_routine": {
+        "name": "账号日常编排",
+        "description": "按照账号保存的步骤执行，逐项反馈结果与游戏画面",
+        "params": RoutineParams,
+        "run": daily_task,
+        "schedulable": True,
+    },
+    "cultivation_plan": {
+        "name": "读取培养与体力计划",
+        "description": "进入游戏读取材料缺口和获取途径，预览计划来源，不消耗体力",
+        "params": RoutineParams,
+        "run": plan_task,
+        "schedulable": True,
+    },
     "login": {
         "name": "登录与绑定",
         "description": "人工完成验证码，保留独立浏览器登录态",

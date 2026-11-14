@@ -1,0 +1,123 @@
+"""Guide-based navigation using verified target names, reward cost and map transitions."""
+
+import re
+
+from cloud_nte.browser import TaskError
+from cloud_nte.game.visual import VisualGame, normalized_text
+from cloud_nte.routine import CATEGORY_LABELS, FarmTarget
+
+EXP_TARGETS = {"character_exp": "合订本", "arc_exp": "万花筒", "coins": "硬币记"}
+
+
+async def read_stamina(game: VisualGame, region=(0.77, 0.01, 0.14, 0.08)) -> tuple[int, int]:
+    candidates = []
+    for hit in await game.texts(region, fresh=True):
+        match = re.fullmatch(r"(\d{1,4})/(\d{2,4})", normalized_text(hit.text))
+        if match and hit.score >= 0.85 and 0 < int(match[2]) <= 3000:
+            candidates.append((int(match[1]), int(match[2])))
+    if len(candidates) != 1:
+        raise TaskError("stamina_unreadable", "无法可靠读取当前体力，不进入挑战")
+    return candidates[0]
+
+
+async def select_guide_target(game: VisualGame, target: FarmTarget) -> str:
+    tab = "经验及甲硬币" if target.category in EXP_TARGETS else CATEGORY_LABELS[target.category]
+    await game.click_text(tab, (0.1, 0.11, 0.88, 0.09))
+    wanted = target.target_name or EXP_TARGETS.get(target.category)
+    previous, ordered = None, []
+    for _ in range(10):
+        names = await game.texts((0.415, 0.25, 0.19, 0.54), fresh=True)
+        buttons = [
+            hit
+            for hit in await game.texts((0.86, 0.25, 0.13, 0.54))
+            if normalized_text(hit.text) == "前往" and hit.score >= 0.85
+        ]
+        rows = []
+        for name in sorted(names, key=lambda hit: hit.y):
+            if name.score < 0.85:
+                continue
+            tolerance = 0.055 if target.category in {"weekly", "hunter"} else 0.03
+            button = next((hit for hit in buttons if abs(hit.y - name.y) < tolerance), None)
+            if button:
+                rows.append((name, button))
+                if name.text not in ordered:
+                    ordered.append(name.text)
+        for name, button in rows:
+            matches = (
+                normalized_text(name.text) == normalized_text(wanted)
+                if wanted
+                else ordered.index(name.text) + 1 == target.stage
+            )
+            if matches:
+                await game.tap(button.x, button.y, settle=1.5)
+                return name.text
+        signature = tuple(name.text for name, _ in rows)
+        if signature == previous:
+            break
+        previous = signature
+        await game.scroll(600, x=0.88, y=0.64)
+    raise TaskError("domain_target_missing", "指南中未找到指定副本，不改刷其他目标")
+
+
+async def goto_domain(game: VisualGame, target: FarmTarget) -> dict:
+    await game.guide("domains")
+    stamina, capacity = await read_stamina(game)
+    name = await select_guide_target(game, target)
+    await game.wait_text("收取奖励消耗", (0.72, 0.25, 0.27, 0.22))
+    headings = await game.texts((0.8, 0.065, 0.18, 0.05))
+    arena_name = next((hit.text for hit in headings if hit.score >= 0.85), None)
+    if not arena_name:
+        raise TaskError("domain_name_unreadable", "未识别副本地图标题，停止导航")
+    await game.wait_text(name, (0.72, 0.04, 0.27, 0.75), contains=True)
+    costs = []
+    for hit in await game.texts((0.9, 0.3, 0.09, 0.13)):
+        match = re.fullmatch(r"[xX×](\d{1,3})", normalized_text(hit.text))
+        if match and hit.score >= 0.8:
+            costs.append(int(match[1]))
+    if len(costs) != 1 or costs[0] <= 0:
+        raise TaskError("domain_cost_unreadable", "无法确认当前副本奖励的体力消耗")
+    await game.click_text("传送", (0.72, 0.81, 0.27, 0.13))
+    await game.wait_map(timeout=90)
+    return {
+        "target_name": name,
+        "category": target.category,
+        "stamina": stamina,
+        "capacity": capacity,
+        "reward_cost": costs[0],
+        "arena_name": arena_name,
+    }
+
+
+async def approach_interaction(game: VisualGame, label: str, *, timeout_steps=10, by_pointer=False):
+    for index in range(timeout_steps):
+        hit = await game.find(label, (0.58, 0.38, 0.28, 0.3), contains=True, fresh=True)
+        if hit:
+            if by_pointer:
+                await game.browser.input.key_down("Alt")
+                try:
+                    await game.tap(hit.x, hit.y, settle=1.5)
+                finally:
+                    await game.browser.input.key_up("Alt")
+            else:
+                await game.press("f", settle=1.5)
+            return
+        if not await game.map_ready():
+            raise TaskError("unexpected_game_page", "接近交互点时地图状态发生变化")
+        await game.browser.input.hold("w", 0.25)
+        game.current = None
+    raise TaskError("interaction_not_found", "未在有限移动范围内找到目标交互点，已释放按键")
+
+
+async def enter_domain(game: VisualGame, info: dict):
+    await approach_interaction(game, info["arena_name"])
+    await game.wait_text("异象界域", (0, 0, 0.25, 0.12))
+    await game.click_text(info["target_name"], (0, 0.11, 0.17, 0.7))
+    await game.wait_text(info["target_name"], (0.65, 0.1, 0.28, 0.1))
+    await game.wait_text("本性像素消耗", (0.68, 0.82, 0.2, 0.06))
+    costs = [hit.text for hit in await game.texts((0.83, 0.82, 0.07, 0.06))]
+    if not any(
+        re.fullmatch(r"[xX×]" + str(info["reward_cost"]), normalized_text(text)) for text in costs
+    ):
+        raise TaskError("domain_cost_changed", "进入面板的奖励消耗与导航读取不一致")
+    await game.click_text("进入", (0.66, 0.87, 0.28, 0.08))
+    await game.wait_text("剩余敌人数", (0.02, 0.24, 0.18, 0.13), timeout=90)

@@ -1,0 +1,367 @@
+"""Observed game frames and bounded actions, independent of desktop automation APIs."""
+
+import asyncio
+import math
+import re
+import time
+import unicodedata
+from dataclasses import dataclass, field
+from pathlib import Path
+from typing import TYPE_CHECKING
+
+from cloud_nte.browser import CloudSite, TaskError
+
+if TYPE_CHECKING:
+    from cloud_nte.tasks import TaskContext
+
+Region = tuple[float, float, float, float]
+FULL: Region = (0, 0, 1, 0.98)  # Exclude the bottom game UID from normal OCR.
+
+
+def normalized_text(text: str) -> str:
+    return re.sub(r"\s+", "", unicodedata.normalize("NFKC", text))
+
+
+@dataclass(frozen=True)
+class TextHit:
+    text: str
+    score: float
+    x: float
+    y: float
+    width: float
+    height: float
+
+
+@dataclass
+class GameFrame:
+    pixels: object
+    data: bytes
+    width: int
+    height: int
+    captured_at: float
+    regions: dict[Region, list[TextHit]] = field(default_factory=dict)
+
+
+class VisualGame:
+    def __init__(self, ctx: "TaskContext"):
+        self.ctx, self.browser = ctx, ctx.browser
+        self.site = CloudSite(ctx.browser)
+        self.vision = ctx.vision()
+        self.current: GameFrame | None = None
+        self.evidence: dict[str, str] = {}
+        self.step_results: list[dict] = []
+        self.last_progress = time.monotonic()
+        self.last_video: tuple[float, int] | None = None
+
+    async def checkpoint(self):
+        await self.site.require_identity(self.ctx.expected_uid)
+        video = await self.site.video_status()
+        progress = (video["current_time"], video["frames"])
+        if self.last_video is None or (
+            progress[0] > self.last_video[0] and progress[1] > self.last_video[1]
+        ):
+            self.last_progress = time.monotonic()
+        elif time.monotonic() - self.last_progress > 15:
+            raise TaskError("video_stalled", "云游戏画面超过 15 秒未推进，已停止操作")
+        self.last_video = progress
+
+    async def frame(self, fresh=False) -> GameFrame:
+        await self.checkpoint()
+        if fresh or self.current is None:
+            data = await self.browser.frames.capture(game_only=True)
+            pixels = self.vision.decode(data)
+            height, width = pixels.shape[:2]
+            self.current = GameFrame(pixels, data, width, height, time.monotonic())
+        return self.current
+
+    async def texts(self, region: Region = FULL, *, fresh=False) -> list[TextHit]:
+        frame = await self.frame(fresh=fresh)
+        if region not in frame.regions:
+            x, y, width, height = region
+            roi = (
+                int(x * frame.width),
+                int(y * frame.height),
+                int(width * frame.width),
+                int(height * frame.height),
+            )
+            recognized = await asyncio.to_thread(self.vision.text, frame.pixels, roi)
+            frame.regions[region] = [
+                TextHit(
+                    text,
+                    score,
+                    (sum(point[0] for point in box) / len(box) + roi[0]) / frame.width,
+                    (sum(point[1] for point in box) / len(box) + roi[1]) / frame.height,
+                    (max(point[0] for point in box) - min(point[0] for point in box)) / frame.width,
+                    (max(point[1] for point in box) - min(point[1] for point in box))
+                    / frame.height,
+                )
+                for text, score, box in zip(
+                    recognized["texts"], recognized["scores"], recognized["boxes"]
+                )
+            ]
+            self.ctx.emit(
+                {
+                    "type": "metric",
+                    "details": {
+                        "ocr_ms": round(recognized["latency_ms"], 1),
+                        "screenshot_ms": round(self.browser.frames.last_latency_ms, 1),
+                    },
+                }
+            )
+        return frame.regions[region]
+
+    async def find(
+        self,
+        labels: str | list[str],
+        region: Region = FULL,
+        *,
+        contains=False,
+        fresh=False,
+        score=0.75,
+    ) -> TextHit | None:
+        wanted = [
+            normalized_text(value) for value in ([labels] if isinstance(labels, str) else labels)
+        ]
+        for hit in await self.texts(region, fresh=fresh):
+            value = normalized_text(hit.text)
+            if hit.score >= score and any(
+                label in value if contains else label == value for label in wanted
+            ):
+                return hit
+        return None
+
+    async def markers(self, name: str, region: Region, *, fresh=False) -> list[TextHit]:
+        """Match small, self-captured UI indicators at the current frame scale."""
+        import cv2
+
+        if name not in {
+            "bp_claimed",
+            "bp_free_claimed",
+            "bp_level_one",
+            "activity_claimed",
+            "treasure",
+            "house_furniture",
+        }:
+            raise ValueError("Unknown game indicator")
+        frame = await self.frame(fresh=fresh)
+        template = cv2.imread(str(Path(__file__).parent / "assets" / f"{name}.png"))
+        if template is None:
+            raise TaskError("resource_missing", "游戏识别素材缺失")
+        scale = frame.width / 1920
+        template = cv2.resize(template, None, fx=scale, fy=scale, interpolation=cv2.INTER_AREA)
+        x, y, width, height = region
+        left, top = int(x * frame.width), int(y * frame.height)
+        roi = frame.pixels[
+            top : int((y + height) * frame.height), left : int((x + width) * frame.width)
+        ]
+        h, w = template.shape[:2]
+        if h > roi.shape[0] or w > roi.shape[1]:
+            return []
+        if name == "treasure":
+            roi = cv2.cvtColor(roi, cv2.COLOR_BGR2GRAY)
+            template = cv2.cvtColor(template, cv2.COLOR_BGR2GRAY)
+            # The waypoint grows slightly when it becomes an off-screen arrow.
+            hits = []
+            for factor in (0.95, 1, 1.05, 1.1, 1.15):
+                variant = cv2.resize(template, None, fx=factor, fy=factor)
+                vh, vw = variant.shape[:2]
+                if vh > roi.shape[0] or vw > roi.shape[1]:
+                    continue
+                scores = cv2.matchTemplate(roi, variant, cv2.TM_CCOEFF_NORMED)
+                _, maximum, _, point = cv2.minMaxLoc(scores)
+                if maximum >= 0.75:
+                    px, py = point
+                    hits.append(
+                        TextHit(
+                            name,
+                            maximum,
+                            (left + px + vw / 2) / frame.width,
+                            (top + py + vh / 2) / frame.height,
+                            vw / frame.width,
+                            vh / frame.height,
+                        )
+                    )
+            return hits
+        # The free reward's selected card changes the badge background. Match
+        # its colored check shape, retaining a strict threshold and row bounds.
+        scores = (
+            1 - cv2.matchTemplate(roi, template, cv2.TM_CCOEFF_NORMED)
+            if name == "bp_free_claimed"
+            else cv2.matchTemplate(roi, template, cv2.TM_SQDIFF_NORMED)
+        )
+        hits = []
+        for _ in range(30):
+            minimum, _, point, _ = cv2.minMaxLoc(scores)
+            if 1 - minimum < 0.9:
+                break
+            px, py = point
+            hits.append(
+                TextHit(
+                    name,
+                    1 - minimum,
+                    (left + px + w / 2) / frame.width,
+                    (top + py + h / 2) / frame.height,
+                    w / frame.width,
+                    h / frame.height,
+                )
+            )
+            scores[max(0, py - h // 2) : py + h // 2 + 1, max(0, px - w // 2) : px + w // 2 + 1] = 1
+        return hits
+
+    async def wait_text(
+        self, labels: str | list[str], region: Region = FULL, *, timeout=20, contains=False
+    ) -> TextHit:
+        deadline = time.monotonic() + timeout
+        while time.monotonic() < deadline:
+            hit = await self.find(labels, region, fresh=True, contains=contains)
+            if hit:
+                return hit
+            await asyncio.sleep(0.6)
+        raise TaskError("game_page_not_recognized", "未识别到预期的游戏页面或按钮，已停止该步骤")
+
+    async def tap(self, x: float, y: float, *, settle=0.8):
+        if not 0 <= x <= 1 or not 0 <= y <= 1:
+            raise ValueError("Input lies outside game frame")
+        await self.checkpoint()
+        bounds = await self.browser.page.locator("#gameVideo video").bounding_box()
+        if not bounds:
+            raise TaskError("no_video", "游戏画面不可见，已停止输入")
+        await self.browser.page.mouse.click(
+            bounds["x"] + x * bounds["width"], bounds["y"] + y * bounds["height"], delay=80
+        )
+        self.current = None
+        await asyncio.sleep(settle)
+
+    async def click_text(
+        self,
+        labels: str | list[str],
+        region: Region = FULL,
+        *,
+        timeout=20,
+        contains=False,
+        settle=0.8,
+    ):
+        hit = await self.wait_text(labels, region, timeout=timeout, contains=contains)
+        await self.tap(hit.x, hit.y, settle=settle)
+        return hit
+
+    async def drag(self, start, end, *, settle=0.8):
+        await self.checkpoint()
+        if any(not 0 <= value <= 1 for point in (start, end) for value in point):
+            raise ValueError("Drag outside video frame")
+        bounds = await self.browser.page.locator("#gameVideo video").bounding_box()
+        if not bounds:
+            raise TaskError("no_video", "游戏画面不可见")
+        mouse = self.browser.page.mouse
+        await mouse.move(
+            bounds["x"] + bounds["width"] * start[0], bounds["y"] + bounds["height"] * start[1]
+        )
+        await mouse.down()
+        try:
+            for index in range(1, 17):
+                t = index / 16
+                await mouse.move(
+                    bounds["x"] + bounds["width"] * (start[0] + (end[0] - start[0]) * t),
+                    bounds["y"] + bounds["height"] * (start[1] + (end[1] - start[1]) * t),
+                )
+                await asyncio.sleep(0.03)
+            # Stop before releasing so the in-game list does not keep coasting
+            # while OCR coordinates are being read.
+            await asyncio.sleep(0.3)
+        finally:
+            await mouse.up()
+        self.current = None
+        await asyncio.sleep(settle)
+
+    async def press(self, key: str, *, settle=0.8):
+        await self.checkpoint()
+        await self.browser.page.keyboard.press(key, delay=80)
+        self.current = None
+        await asyncio.sleep(settle)
+
+    async def scroll(self, dy: float, x=0.82, y=0.65, *, settle=0.7):
+        await self.checkpoint()
+        bounds = await self.browser.page.locator("#gameVideo video").bounding_box()
+        if not bounds:
+            raise TaskError("no_video", "游戏画面不可见")
+        await self.browser.page.mouse.move(
+            bounds["x"] + x * bounds["width"], bounds["y"] + y * bounds["height"]
+        )
+        # Welink reduces each wheel event to one notch regardless of delta size.
+        # Send bounded discrete notches, allowing each to reach the cloud host.
+        for _ in range(min(12, max(1, math.ceil(abs(dy) / 120)))):
+            await self.browser.page.mouse.wheel(0, 120 if dy > 0 else -120)
+            await asyncio.sleep(0.08)
+        self.current = None
+        await asyncio.sleep(settle)
+
+    async def map_ready(self) -> bool:
+        from cloud_nte.tasks import map_hud_ready
+
+        top = await self.texts((2 / 3, 0, 1 / 3, 1 / 6))
+        bottom = await self.texts((1 / 3, 0.9, 1 / 3, 0.08))
+        return map_hud_ready(
+            {"texts": [hit.text for hit in top]}, {"texts": [hit.text for hit in bottom]}
+        )
+
+    async def wait_map(self, timeout=90):
+        deadline = time.monotonic() + timeout
+        while time.monotonic() < deadline:
+            self.current = None
+            if await self.map_ready():
+                return
+            await asyncio.sleep(1)
+        raise TaskError("map_not_ready", "等待地图超时，已停止后续操作")
+
+    async def ensure_map(self):
+        for _ in range(5):
+            self.current = None
+            if await self.map_ready():
+                return
+            await self.press("Escape")
+        raise TaskError("map_not_ready", "无法返回地图，已停止该步骤")
+
+    async def phone(self):
+        await self.ensure_map()
+        await self.press("Escape")
+        await self.wait_text("环期赏令", (0.7, 0.2, 0.28, 0.5))
+
+    async def guide(self, page: str):
+        # These anchors were collected from this project's official browser frames.
+        # Confirm the guide title before using its icon-only sidebar.
+        anchors = {"progress": 0.18, "activity": 0.305, "cultivation": 0.435, "domains": 0.564}
+        if page not in anchors:
+            raise ValueError("Unknown guide page")
+        await self.ensure_map()
+        await self.press("F1")
+        await self.wait_text("探索指南", (0.04, 0, 0.25, 0.12))
+        await self.tap(0.055, anchors[page])
+        expected = {
+            "progress": "阶段奖励",
+            "activity": "活跃度",
+            "cultivation": ["培养目标", "培养所需材料", "设置培养目标"],
+            "domains": ["经验及甲硬币", "异象巡礼"],
+        }
+        await self.wait_text(expected[page], contains=True)
+
+    async def capture_evidence(self, label: str) -> str | None:
+        if not self.ctx.artifact_dir:
+            return None
+        if not re.fullmatch(r"[a-z0-9_]{1,60}", label):
+            raise ValueError("Invalid evidence label")
+        frame = await self.frame(fresh=True)
+        filename = f"{self.ctx.run_id}_{label}.png"
+        (self.ctx.artifact_dir / filename).write_bytes(frame.data)
+        self.evidence[label] = filename
+        return filename
+
+    async def dismiss_reward(self) -> bool:
+        if await self.find(
+            ["获得物品", "获得奖励", "奖励获得", "获得道具"],
+            (0.2, 0.08, 0.6, 0.5),
+            contains=True,
+            fresh=True,
+        ):
+            await self.press("Escape")
+            return True
+        return False

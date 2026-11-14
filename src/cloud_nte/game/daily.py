@@ -1,0 +1,173 @@
+"""Daily actions on observed game pages; every mutation needs a completion signal."""
+
+import re
+
+from cloud_nte.browser import TaskError
+from cloud_nte.game.parsing import integer_amount
+from cloud_nte.game.results import complete, skip
+from cloud_nte.game.visual import VisualGame, normalized_text
+
+
+async def open_city(game: VisualGame):
+    await game.ensure_map()
+    await game.press("F5", settle=2)
+    await game.wait_text("都市大亨", (0, 0, 0.3, 0.15), timeout=25)
+    await game.wait_text(["一咖舍", "都市闲趣"], timeout=20, contains=True)
+
+
+async def coffee(game: VisualGame):
+    await open_city(game)
+    # The city label floats above its 3D marker. Use the observed marker base,
+    # only while the city and shop name are both present.
+    hit = await game.wait_text("一咖舍", contains=True)
+    await game.tap(hit.x, min(0.9, hit.y + 0.04), settle=2)
+    await game.wait_text("商铺管理", (0, 0, 0.35, 0.15))
+    button = await game.wait_text("提取收益", (0.05, 0.75, 0.3, 0.2))
+    hits = await game.texts((0.07, 0.69, 0.28, 0.15))
+    amounts = [
+        value
+        for hit in hits
+        if hit.score >= 0.8 and (value := integer_amount(hit.text)) is not None
+    ]
+    if len(amounts) != 1:
+        raise TaskError("coffee_balance_unreadable", "未可靠读取待提取营收，保留当前状态")
+    if amounts[0] == 0:
+        return skip("一咖舍暂无待提取营收", verified=True, pending=0)
+    await game.tap(button.x, button.y, settle=1.5)
+    feedback = await game.wait_text(["营收报告", "获得物品"], (0.2, 0.12, 0.6, 0.5))
+    await game.capture_evidence("coffee_report")
+    if normalized_text(feedback.text) == "营收报告":
+        await game.click_text("确定", (0.3, 0.7, 0.4, 0.23))
+    await game.dismiss_reward()
+    await game.wait_text("商铺管理", (0, 0, 0.35, 0.15))
+    return complete("已提取一咖舍营收并确认奖励", observed_pending=amounts[0])
+
+
+async def mail(game: VisualGame):
+    await game.phone()
+    await game.tap(0.868, 0.876)
+    await game.wait_text("邮件", (0, 0, 0.35, 0.15))
+    if await game.find(["暂无邮件", "没有邮件", "暂无可领取附件"], contains=True):
+        return skip("邮件中没有待领取附件", verified=True)
+    button = await game.find(["领取全部", "全部领取", "一键领取"], (0, 0.82, 0.23, 0.16))
+    if not button:
+        raise TaskError("mail_state_unknown", "未识别邮件领取按钮或无附件提示")
+    await game.tap(button.x, button.y, settle=0.3)
+    feedback = await game.wait_text(
+        ["获得物品", "获得奖励", "暂无可以领取附件的邮件", "暂无可领取附件"],
+        (0.2, 0.05, 0.6, 0.65),
+        contains=True,
+        timeout=6,
+    )
+    if any(value in normalized_text(feedback.text) for value in ["获得物品", "获得奖励"]):
+        await game.capture_evidence("mail_reward")
+        await game.dismiss_reward()
+        return complete("邮件附件已领取，已确认奖励画面")
+    if "暂无" in feedback.text:
+        return skip("邮件附件已经领取", verified=True)
+    raise TaskError("mail_claim_unconfirmed", "未看到邮件奖励或已领取提示，停止重复点击")
+
+
+async def read_activity(game: VisualGame) -> int:
+    hits = await game.texts((0.14, 0.175, 0.14, 0.115), fresh=True)
+    values = [
+        int(hit.text)
+        for hit in hits
+        if hit.text.isdecimal()
+        and 0.18 < hit.x < 0.25
+        and hit.score >= 0.85
+        and 0 <= int(hit.text) <= 100
+    ]
+    if len(values) != 1:
+        raise TaskError("activity_unreadable", "未可靠读取当前活跃度")
+    return values[0]
+
+
+async def activity_rewards(game: VisualGame):
+    await game.guide("activity")
+    activity = await read_activity(game)
+    for _ in range(12):
+        if activity >= 100:
+            break
+        claim = await game.find("领取", (0.15, 0.72, 0.74, 0.12))
+        if not claim:
+            break
+        await game.tap(claim.x, claim.y)
+        updated = await read_activity(game)
+        if updated <= activity:
+            raise TaskError("activity_claim_unconfirmed", "活跃度领取后未确认数值增加")
+        activity = updated
+    collected = []
+    for threshold, x in zip((20, 40, 60, 80, 100), (0.356, 0.482, 0.606, 0.731, 0.857)):
+        if threshold > activity:
+            break
+        region = (x - 0.024, 0.19, 0.048, 0.06)
+        if await game.markers("activity_claimed", region, fresh=True):
+            continue
+        await game.tap(x, 0.225)
+        await game.dismiss_reward()
+        if not await game.markers("activity_claimed", region, fresh=True):
+            raise TaskError("activity_reward_unconfirmed", f"未确认 {threshold} 活跃度奖励领取结果")
+        collected.append(threshold)
+    await game.capture_evidence("activity_rewards")
+    if not collected:
+        return skip("当前活跃度对应的奖励已经领取", verified=True, activity=activity)
+    return complete("已确认活跃度奖励领取标记", activity=activity, thresholds=collected)
+
+
+async def battle_pass(game: VisualGame):
+    await game.ensure_map()
+    await game.press("F2")
+    await game.wait_text(["历练奖赏", "环期任务"], (0, 0, 0.25, 0.12))
+    await game.tap(0.055, 0.345)
+    await game.wait_text("环期任务", (0, 0, 0.25, 0.12))
+    claimed = 0
+    for group in ("每日任务", "每周任务", "每期任务"):
+        await game.click_text(group, (0.17, 0.24, 0.17, 0.4))
+        previous = None
+        for _ in range(8):
+            # Completed tasks expose a footer claim-all button. Never touch
+            # purchase-level or paid-track controls on the same page.
+            button = await game.find(
+                ["全部领取", "领取全部", "一键领取"], (0.6, 0.76, 0.35, 0.15), fresh=True
+            )
+            if button:
+                await game.tap(button.x, button.y, settle=0.4)
+                await game.dismiss_reward()
+                if await game.find(
+                    ["全部领取", "领取全部", "一键领取"], (0.6, 0.76, 0.35, 0.15), fresh=True
+                ):
+                    raise TaskError(
+                        "pass_claim_unconfirmed", "环期任务领取按钮未更新，停止重复点击"
+                    )
+                claimed += 1
+            hits = await game.texts((0.35, 0.24, 0.18, 0.51))
+            counters = []
+            for hit in hits:
+                match = re.fullmatch(r"\[(\d[\d,]*)/(\d[\d,]*)\]", normalized_text(hit.text))
+                if match and hit.y >= 0.315:
+                    counters.append(
+                        (hit, int(match[1].replace(",", "")), int(match[2].replace(",", "")))
+                    )
+            if not counters:
+                raise TaskError("pass_state_unknown", "未识别环期任务进度，不能确认奖励状态")
+            markers = await game.markers("bp_claimed", (0.82, 0.24, 0.1, 0.51))
+            for hit, done, total in counters:
+                if done >= total and not any(
+                    abs(mark.y - (hit.y - 0.028)) < 0.025 for mark in markers
+                ):
+                    raise TaskError("pass_state_unknown", "有已完成环期任务，但未确认领取标记")
+            signature = tuple((hit.text, round(hit.y, 2)) for hit, _, _ in counters)
+            if signature == previous or group == "每日任务":
+                break
+            previous = signature
+            await game.scroll(550)
+    await game.capture_evidence("battle_pass_tasks")
+    from cloud_nte.game.pass_rewards import free_track
+
+    track = await free_track(game)
+    return (
+        complete("已领取环期奖励并核对任务与免费奖励标记", claim_batches=claimed, free_track=track)
+        if claimed or track["claimed_levels"]
+        else skip("环期任务与已解锁免费奖励已经领取", verified=True, free_track=track)
+    )

@@ -1,0 +1,44 @@
+{
+  "bp_claimed": {
+    "file": "bp_claimed.png",
+    "reference_width": 1920,
+    "capture_date": "2026-11-15",
+    "source": "Self-captured official cloud browser game UI",
+    "sha256": "b4f105e4d10c036a3e424844c72540b53b87e8e397b2057a89f9e1b74bb6cb6d"
+  },
+  "activity_claimed": {
+    "file": "activity_claimed.png",
+    "reference_width": 1920,
+    "capture_date": "2026-11-15",
+    "source": "Self-captured official cloud browser game UI",
+    "sha256": "e2fe0ea29c44c8f24228b7d7bb29fcedeacb181b28c440ec96abe736d129313f"
+  },
+  "treasure": {
+    "file": "treasure.png",
+    "reference_width": 1920,
+    "capture_date": "2026-11-15",
+    "source": "Self-captured official cloud browser game UI; reward waypoint only",
+    "sha256": "40ffeb5bb453f7b56444a7900fde296fc4589588b5accb23e99fa2ef80c4ba46"
+  },
+  "bp_free_claimed": {
+    "file": "bp_free_claimed.png",
+    "reference_width": 1920,
+    "capture_date": "2026-11-15",
+    "source": "Self-captured official cloud browser game UI",
+    "sha256": "96f227ae6b163d46c8304b44c973c8897a27b5c1d32a45eefd20f5c4b38a858a"
+  },
+  "house_furniture": {
+    "file": "house_furniture.png",
+    "reference_width": 1920,
+    "capture_date": "2026-11-15",
+    "source": "Self-captured official cloud browser game UI",
+    "sha256": "412290123ba1548879ee271ffed3a225e33b05e2875eb8026d77a73d0fd13efd"
+  },
+  "bp_level_one": {
+    "file": "bp_level_one.png",
+    "reference_width": 1920,
+    "capture_date": "2026-11-15",
+    "source": "Self-captured official cloud browser game UI; level one header only",
+    "sha256": "646b41e78d2d3a2ed3678318404795b0a63b96a93336bfd4d1478a75a77f9272"
+  }
+}

@@ -97,6 +97,32 @@ async def test_relative_input_targets_cloud_overlay_sibling(chrome, tmp_path):
         assert await browser.page.evaluate("vector") == [40, -5]
 
 
+async def test_cloud_game_pointer_lock_disabled_but_unrelated_elements_untouched(chrome, tmp_path):
+    async with BrowserSession(chrome, tmp_path / "profile") as browser:
+        await browser.page.route(
+            GAME_URL,
+            lambda route: route.fulfill(
+                body='<div id="gameVideo"><video id="WelinkGameVideo"></video></div>',
+                content_type="text/html",
+            ),
+        )
+        await browser.page.goto(GAME_URL)
+        assert await browser.page.evaluate("""async () => {
+            await document.querySelector('video').requestPointerLock();
+            return document.pointerLockElement === null;
+        }""")
+        # Delta input remains independent of native pointer lock.
+        await browser.page.evaluate(
+            "() => {document.querySelector('video').onmousemove=e=>window.delta=[e.movementX,e.movementY]}"
+        )
+        await browser.input.move_relative(19, -3)
+        assert await browser.page.evaluate("delta") == [19, -3]
+        assert await browser.page.evaluate("""async () => {
+            try { await document.createElement('div').requestPointerLock(); return false; }
+            catch { return true; }
+        }""")  # Native browser still rejects a detached, non-game element.
+
+
 async def test_three_profile_restarts_and_account_isolation(chrome, tmp_path, origin):
     for attempt in range(3):
         async with BrowserSession(chrome, tmp_path / "account-a") as browser:
