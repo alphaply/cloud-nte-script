@@ -5,6 +5,7 @@ import time
 from pathlib import Path
 
 from filelock import FileLock
+from playwright.async_api import TimeoutError as BrowserTimeoutError
 from playwright.async_api import async_playwright
 
 from cloud_nte.cloud_queue import QueueTracker
@@ -411,7 +412,24 @@ class CloudSite:
             raise
 
     async def _wait_for_game(self, timeout, log, tracker):
-        await self.page.locator(".start-game-btn").click()
+        try:
+            award = self.page.locator(".first-login-panel:visible").first
+            if await award.count():
+                await award.locator(".tips-panel").click(timeout=3000)
+                await award.wait_for(state="hidden", timeout=3000)
+                log("已关闭官方每日免费时长发放提示，继续进入游戏")
+            await self.page.locator(".start-game-btn").click(timeout=min(10000, timeout * 1000))
+        except BrowserTimeoutError as exc:
+            await self.raise_service_error()
+            if await self.authentication_challenge():
+                raise TaskError(
+                    "verification_required", "启动游戏时出现登录验证，请人工接管", "waiting_login"
+                ) from exc
+            raise TaskError(
+                "provider_entry_blocked",
+                "官网启动按钮或发放提示未能响应，尚未进入排队",
+                details={"stage": "start_game"},
+            ) from exc
         end = time.monotonic() + timeout
         reported_queue = False
         while time.monotonic() < end:

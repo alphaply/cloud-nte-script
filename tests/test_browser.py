@@ -182,6 +182,36 @@ async def test_entry_selects_recommended_node_before_video(chrome, tmp_path):
         assert messages
 
 
+async def test_daily_cloud_time_notice_is_closed_before_start(chrome, tmp_path):
+    async with BrowserSession(chrome, tmp_path / "profile") as browser:
+        await browser.page.set_content("""
+            <div class="login-after-panel"><div class="uid-panel"><span>12345</span></div></div>
+            <button class="start-game-btn" onclick="window.ready=true">Start</button>
+            <div class="first-login-panel" style="position:fixed;inset:0;background:#eee" onclick="this.style.display='none'">
+              <span class="duration">30</span><p class="tips-panel">点击空白区域关闭</p>
+            </div><div id="gameVideo"><video></video></div><script>
+            const video=document.querySelector('video');
+            Object.defineProperty(video,'videoWidth',{get:()=>window.ready?1920:0});
+            Object.defineProperty(video,'currentTime',{get:()=>window.ready?1:0});
+            </script>""")
+        messages = []
+        await CloudSite(browser).enter_game(5, messages.append)
+        assert await browser.page.evaluate("window.ready")
+        assert any("免费时长" in message for message in messages)
+
+
+async def test_unknown_entry_overlay_is_not_clicked(chrome, tmp_path):
+    async with BrowserSession(chrome, tmp_path / "profile") as browser:
+        await browser.page.set_content("""
+            <button class="start-game-btn" onclick="window.started=true">Start</button>
+            <div style="position:fixed;inset:0;background:#eee" onclick="window.unrelated=true">Unrelated offer</div>
+        """)
+        with pytest.raises(TaskError) as error:
+            await CloudSite(browser).enter_game(0.3, lambda message: None)
+        assert error.value.code == "provider_entry_blocked"
+        assert not await browser.page.evaluate("window.unrelated || window.started")
+
+
 async def test_official_queue_parsing_timeout_and_exit(chrome, tmp_path):
     async with BrowserSession(chrome, tmp_path / "profile") as browser:
         await browser.page.set_content("""<div class="login-after-panel"><div class="uid-panel"><span>12345</span></div></div>
