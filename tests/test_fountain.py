@@ -1,0 +1,158 @@
+from types import SimpleNamespace
+from unittest.mock import AsyncMock, Mock
+
+import pytest
+
+from cloud_nte.browser import TaskError
+from cloud_nte.game import fountain
+from cloud_nte.game.visual import TextHit
+
+
+def hit(x=0.1, y=0.2, text="纳库佩达之池（1/1）"):
+    return TextHit(text, 0.99, x, y, 0.02, 0.03)
+
+
+@pytest.mark.parametrize(
+    "value,expected",
+    [
+        ("纳库佩达之池（1/1）", 1),
+        ("纳库佩达之池 (0/1)", 0),
+        ("纳库佩达之池（2/1）", None),
+        ("其他交互 (1/1)", None),
+        ("1/1", None),
+        ("纳库佩达之池 (0/10)", None),
+    ],
+)
+def test_only_named_daily_allowance_is_accepted(value, expected):
+    assert fountain.parse_allowance(value) == expected
+
+
+async def test_already_signed_does_not_open_dialog_or_navigate(monkeypatch):
+    monkeypatch.setattr(fountain, "allowance", AsyncMock(return_value=(0, hit())))
+    navigate = AsyncMock()
+    monkeypatch.setattr(fountain, "fountain_open", navigate)
+    game = SimpleNamespace()
+    result = await fountain.fountain(game)
+    assert result.status == "skipped" and result.verified
+    navigate.assert_not_awaited()
+
+
+def game_stub():
+    return SimpleNamespace(
+        browser=SimpleNamespace(
+            input=SimpleNamespace(
+                key_down=AsyncMock(),
+                key_up=AsyncMock(),
+                hold=AsyncMock(),
+            )
+        ),
+        tap=AsyncMock(),
+        click_text=AsyncMock(),
+        capture_evidence=AsyncMock(),
+        map_ready=AsyncMock(return_value=True),
+        dismiss_reward=AsyncMock(return_value=False),
+        ctx=SimpleNamespace(log=Mock()),
+        current=None,
+    )
+
+
+@pytest.mark.parametrize("after,confirmed", [(0, True), (1, False)])
+async def test_sign_requires_counter_change_without_retry(monkeypatch, after, confirmed):
+    monkeypatch.setattr(fountain, "allowance", AsyncMock(side_effect=[(1, hit()), (after, hit())]))
+    monkeypatch.setattr(fountain, "time", SimpleNamespace(monotonic=iter([0, 0, 100]).__next__))
+    monkeypatch.setattr(fountain, "asyncio", SimpleNamespace(sleep=AsyncMock()))
+    monkeypatch.setattr(fountain, "advance_dialog", AsyncMock())
+    game = game_stub()
+    if confirmed:
+        result = await fountain.fountain(game)
+        assert result.verified and result.details == {"before": 1, "after": 0}
+    else:
+        with pytest.raises(TaskError, match="停止重复签到") as error:
+            await fountain.fountain(game)
+        assert error.value.details["wish_submitted"]
+    game.click_text.assert_awaited_once()
+    assert game.click_text.call_args.args[0] == "虔诚许愿"
+    game.browser.input.key_up.assert_awaited_once_with("Alt")
+
+
+async def test_alt_is_released_when_entry_click_is_cancelled(monkeypatch):
+    import asyncio
+
+    monkeypatch.setattr(fountain, "allowance", AsyncMock(return_value=(1, hit())))
+    game = game_stub()
+    game.tap.side_effect = asyncio.CancelledError
+    with pytest.raises(asyncio.CancelledError):
+        await fountain.fountain(game)
+    game.browser.input.key_up.assert_awaited_once_with("Alt")
+    game.click_text.assert_not_awaited()
+
+
+@pytest.mark.parametrize(
+    "visible,code", [(True, "route_stalled"), (False, "route_landmark_missing")]
+)
+async def test_missing_or_stationary_landmark_stops_bounded_movement(monkeypatch, visible, code):
+    monkeypatch.setattr(fountain, "asyncio", SimpleNamespace(sleep=AsyncMock()))
+    game = game_stub()
+    game.markers = AsyncMock(return_value=[hit()] if visible else [])
+    with pytest.raises(TaskError) as error:
+        await fountain.walk_to(game, "minimap_bookshop", (100, 100, 110, 110), "w", missing_limit=2)
+    assert error.value.code == code
+    assert 0 < game.browser.input.hold.await_count <= 6
+    assert all(call.args == ("w", 0.5) for call in game.browser.input.hold.call_args_list)
+
+
+async def test_arrival_never_sends_an_extra_movement(monkeypatch):
+    game = game_stub()
+    game.markers = AsyncMock(return_value=[hit(x=105 / 1920, y=105 / 1080)])
+    await fountain.walk_to(game, "minimap_bookshop", (100, 100, 110, 110), "w")
+    game.browser.input.hold.assert_not_awaited()
+
+
+async def test_refresh_popup_is_handled_before_any_further_movement():
+    game = game_stub()
+    game.markers = AsyncMock(side_effect=[[hit()], [hit(x=105 / 1920, y=105 / 1080)]])
+    game.map_ready.return_value = False
+    game.dismiss_reward.return_value = True
+    await fountain.walk_to(game, "minimap_bookshop", (100, 100, 110, 110), "w")
+    game.dismiss_reward.assert_awaited_once()
+    game.browser.input.hold.assert_not_awaited()
+
+
+def test_approach_direction_uses_measured_camera_axes():
+    vectors = {"w": (-1, 0), "s": (1, 0), "a": (0, -1), "d": (0, 1)}
+    assert fountain.direction_for((140, 150), vectors) == "s"
+    assert fountain.direction_for((150, 170), vectors) == "a"
+
+
+async def test_covered_nearby_icon_does_not_allow_unbounded_movement(monkeypatch):
+    monkeypatch.setattr(fountain, "asyncio", SimpleNamespace(sleep=AsyncMock()))
+    monkeypatch.setattr(fountain, "allowance", AsyncMock(return_value=None))
+    lost = TaskError("route_landmark_missing", "lost")
+    monkeypatch.setattr(
+        fountain,
+        "fountain_position",
+        AsyncMock(
+            side_effect=[
+                (160, 164),
+                (157, 159),
+                (157, 159),
+                (152, 162),
+                (152, 158),
+                *[lost] * 7,
+            ]
+        ),
+    )
+    game = game_stub()
+    with pytest.raises(TaskError, match="lost"):
+        await fountain.approach_fountain(game)
+    assert game.browser.input.hold.await_count == 9
+
+
+async def test_blocked_calibration_stops_before_approach(monkeypatch):
+    monkeypatch.setattr(fountain, "asyncio", SimpleNamespace(sleep=AsyncMock()))
+    monkeypatch.setattr(fountain, "allowance", AsyncMock(return_value=None))
+    monkeypatch.setattr(fountain, "fountain_position", AsyncMock(return_value=(90, 190)))
+    game = game_stub()
+    with pytest.raises(TaskError, match="校准未检测到位移"):
+        await fountain.approach_fountain(game)
+    game.browser.input.hold.assert_awaited_once_with("a", 1)

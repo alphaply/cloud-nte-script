@@ -10,6 +10,7 @@ from cloud_nte.browser import CloudSite, TaskError
 from cloud_nte.game import daily
 from cloud_nte.game.cultivation import read_cultivation
 from cloud_nte.game.farming import stamina, stamina_operation
+from cloud_nte.game.fountain import fountain
 from cloud_nte.game.gifts import capture_gifts, gifts
 from cloud_nte.game.house import furniture
 from cloud_nte.game.visual import VisualGame
@@ -65,6 +66,7 @@ async def execute_steps(game, config, steps):
         "mail": daily.mail,
         "coffee": daily.coffee,
         "furniture": furniture,
+        "fountain": lambda game: fountain(game, config),
         "gifts": lambda game: gifts(game, config),
         "activity_rewards": daily.activity_rewards,
         "battle_pass": daily.battle_pass,

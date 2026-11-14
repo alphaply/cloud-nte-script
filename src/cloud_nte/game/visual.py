@@ -141,6 +141,10 @@ class VisualGame:
             "activity_claimed",
             "treasure",
             "house_furniture",
+            "map_phone",
+            "minimap_bookshop",
+            "minimap_fountain",
+            "dialog_skip",
         }:
             raise ValueError("Unknown game indicator")
         frame = await self.frame(fresh=fresh)
@@ -157,19 +161,19 @@ class VisualGame:
         h, w = template.shape[:2]
         if h > roi.shape[0] or w > roi.shape[1]:
             return []
-        if name == "treasure":
+        if name in {"treasure", "map_phone", "dialog_skip"} or name.startswith("minimap_"):
             roi = cv2.cvtColor(roi, cv2.COLOR_BGR2GRAY)
             template = cv2.cvtColor(template, cv2.COLOR_BGR2GRAY)
             # The waypoint grows slightly when it becomes an off-screen arrow.
             hits = []
-            for factor in (0.95, 1, 1.05, 1.1, 1.15):
+            for factor in ((0.95, 1, 1.05, 1.1, 1.15) if name == "treasure" else (1,)):
                 variant = cv2.resize(template, None, fx=factor, fy=factor)
                 vh, vw = variant.shape[:2]
                 if vh > roi.shape[0] or vw > roi.shape[1]:
                     continue
                 scores = cv2.matchTemplate(roi, variant, cv2.TM_CCOEFF_NORMED)
                 _, maximum, _, point = cv2.minMaxLoc(scores)
-                if maximum >= 0.75:
+                if maximum >= (0.75 if name == "treasure" else 0.88):
                     px, py = point
                     hits.append(
                         TextHit(
@@ -223,9 +227,11 @@ class VisualGame:
             details={"expected_text": labels, "region": region},
         )
 
-    async def tap(self, x: float, y: float, *, settle=0.8):
+    async def tap(self, x: float, y: float, *, settle=0.8, button="left"):
         if not 0 <= x <= 1 or not 0 <= y <= 1:
             raise ValueError("Input lies outside game frame")
+        if button not in {"left", "right", "middle"}:
+            raise ValueError("Unsupported mouse button")
         await self.checkpoint()
         bounds = await self.browser.page.locator("#gameVideo video").bounding_box()
         if not bounds:
@@ -234,7 +240,7 @@ class VisualGame:
         await self.browser.page.mouse.move(px, py)
         # Allow the cloud-side cursor to reach the target before button-down.
         await asyncio.sleep(0.15)
-        await self.browser.page.mouse.click(px, py, delay=80)
+        await self.browser.page.mouse.click(px, py, delay=80, button=button)
         self.current = None
         await asyncio.sleep(settle)
 
@@ -368,6 +374,15 @@ class VisualGame:
         region = (0.2, 0.08, 0.6, 0.5)
         visible = await self.find(labels, region, contains=True, fresh=True)
         if not visible:
+            # Daily refresh can interrupt any world route with an already-owned
+            # pass. Both the specific title and claim hint must be present.
+            owned_pass = await self.find("异晶开采凭证", (0.32, 0.07, 0.36, 0.14))
+            if owned_pass:
+                claim = await self.find("点击领取今日奖励", (0.3, 0.85, 0.4, 0.1))
+                if claim:
+                    await self.tap(claim.x, claim.y, settle=1.5)
+                    self.ctx.log("已处理已有月卡的今日奖励弹窗")
+                    return True
             return False
         for _ in range(3):
             close_hint = await self.find("点击空白区域关闭", (0.2, 0.7, 0.6, 0.25), contains=True)

@@ -1,0 +1,237 @@
+"""Fountain route using self-captured landmarks and confirmed daily allowance."""
+
+import asyncio
+import math
+import re
+import time
+
+from cloud_nte.browser import TaskError
+from cloud_nte.game.navigation import goto_domain
+from cloud_nte.game.results import complete, skip
+from cloud_nte.game.visual import normalized_text
+from cloud_nte.routine import FarmTarget
+
+MINIMAP = (0.022, 0.025, 0.112, 0.205)
+INTERACTION = (0.60, 0.48, 0.20, 0.17)
+
+
+def parse_allowance(text):
+    value = normalized_text(text)
+    match = re.fullmatch(r"纳库佩达之池\(([01])/1\)", value)
+    return int(match[1]) if match else None
+
+
+async def allowance(game):
+    hits = [
+        (count, hit)
+        for hit in await game.texts(INTERACTION, fresh=True)
+        if hit.score >= 0.85 and (count := parse_allowance(hit.text)) is not None
+    ]
+    return hits[0] if len(hits) == 1 else None
+
+
+async def recenter(game):
+    for _ in range(3):
+        await game.tap(0.5, 0.5, button="middle", settle=0.3)
+    await asyncio.sleep(0.7)
+
+
+def in_box(hit, bounds):
+    x1, y1, x2, y2 = bounds
+    return x1 <= hit.x * 1920 <= x2 and y1 <= hit.y * 1080 <= y2
+
+
+async def walk_to(game, marker, bounds, key, *, motion_limit=35, missing_limit=12):
+    """Short released movements; no-progress and time limits never hold a key open."""
+    game.ctx.log(f"喷泉路线：开始观察{'书店' if marker == 'minimap_bookshop' else '喷泉'}地标")
+    deadline = time.monotonic() + max(150, motion_limit * 8)
+    moved = missing = stagnant = 0.0
+    previous = None
+    checks = 0
+    while moved < motion_limit and time.monotonic() < deadline:
+        hits = await game.markers(marker, MINIMAP, fresh=True)
+        hit = max(hits, key=lambda item: item.score) if hits else None
+        if hit and in_box(hit, bounds):
+            game.ctx.log(f"喷泉路线：已到达路段目标，累计移动 {moved:.1f} 秒")
+            await game.capture_evidence(f"fountain_route_{marker}_{key}_{bounds[0]}")
+            return
+        if hit:
+            position = (hit.x * 1920, hit.y * 1080)
+            if previous and math.dist(position, previous) < 1.5:
+                stagnant += 0.5
+            else:
+                stagnant = 0
+            previous, missing = position, 0
+            if stagnant >= 3:
+                raise TaskError("route_stalled", "喷泉路线地标停止移动，已停步并保留画面")
+        else:
+            missing += 0.5
+            if missing >= missing_limit:
+                raise TaskError("route_landmark_missing", "喷泉路线地标未出现或丢失，已停止移动")
+        # Landmarks use one small frame crop each pulse. Recheck the HUD every
+        # four pulses instead of OCR on every 0.5-second movement.
+        if checks % 4 == 0 and not await game.map_ready():
+            if await game.dismiss_reward():
+                game.current = None
+                continue
+            raise TaskError("unexpected_game_page", "喷泉路线期间离开大世界，已停止移动")
+        await game.browser.input.hold(key, 0.5)
+        moved += 0.5
+        checks += 1
+        game.current = None
+        await asyncio.sleep(0.15)
+    raise TaskError("route_timeout", "喷泉路段达到移动上限，已释放按键")
+
+
+async def fountain_open(game, config=None):
+    await goto_domain(game, FarmTarget(category="weekly", target_name="墨菲克斯"))
+    await game.browser.input.key_down("Alt")
+    try:
+        await game.tap(0.082, 0.125)
+    finally:
+        await game.browser.input.key_up("Alt")
+    await game.wait_text("桥间地", (0.04, 0.02, 0.17, 0.11))
+    await game.tap(0.05, 0.59)
+    await game.wait_text("绘空町", (0.3, 0.31, 0.22, 0.2))
+    phones = await game.markers("map_phone", (0.348, 0.426, 0.089, 0.148))
+    if len(phones) != 1:
+        raise TaskError("fountain_teleport_missing", "未确认喷泉路线的电话亭，停止导航")
+    await game.tap(phones[0].x, phones[0].y)
+    await game.wait_text("ReroRero电话亭", (0.72, 0.04, 0.27, 0.2))
+    await game.click_text("传送", (0.72, 0.81, 0.27, 0.13))
+    await game.wait_map()
+    await asyncio.sleep(1)
+    await recenter(game)
+    await walk_to(game, "minimap_bookshop", (190, 198, 202, 212), "a", motion_limit=20)
+    await recenter(game)
+    await walk_to(game, "minimap_bookshop", (172, 215, 178, 235), "a", motion_limit=8)
+    await walk_to(game, "minimap_bookshop", (80, 65, 116, 79), "w", motion_limit=38)
+    await game.browser.input.hold("d", 2)
+    await recenter(game)
+    await walk_to(game, "minimap_fountain", (75, 160, 175, 225), "w", motion_limit=30)
+    return await approach_fountain(game)
+
+
+async def fountain_position(game):
+    hits = await game.markers("minimap_fountain", MINIMAP, fresh=True)
+    if len(hits) != 1:
+        raise TaskError("route_landmark_missing", "接近喷泉时地标丢失，已停止移动")
+    return hits[0].x * 1920, hits[0].y * 1080
+
+
+def direction_for(position, vectors):
+    delta = (156 - position[0], 139 - position[1])
+    return max(vectors, key=lambda key: sum(a * b for a, b in zip(delta, vectors[key])))
+
+
+async def approach_fountain(game):
+    """Measure this camera's minimap displacement, then approach by short pulses."""
+    current = await allowance(game)
+    if current:
+        return {"remaining": current[0]}
+    if not await game.map_ready():
+        raise TaskError("unexpected_game_page", "接近喷泉时离开大世界")
+    vectors = {}
+    displacements = {}
+    for key, inverse in (("a", "d"), ("s", "w")):
+        before = await fountain_position(game)
+        await game.browser.input.hold(key, 1)
+        await asyncio.sleep(0.2)
+        after = await fountain_position(game)
+        vector = tuple(b - a for a, b in zip(before, after))
+        length = math.hypot(*vector)
+        if length < 2:
+            raise TaskError("route_stalled", "喷泉方向校准未检测到位移，已停止移动")
+        vectors[key] = tuple(value / length for value in vector)
+        vectors[inverse] = tuple(-value / length for value in vector)
+        displacements[key] = vector
+        displacements[inverse] = tuple(-value for value in vector)
+    if abs(vectors["a"][0] * vectors["w"][1] - vectors["a"][1] * vectors["w"][0]) < 0.5:
+        raise TaskError("route_heading_unconfirmed", "喷泉方向校准不可靠，已停止移动")
+    game.ctx.log("喷泉路线：已测量当前视角的移动方向，开始接近交互点")
+    moved, stationary, occluded = 0, 0, 0
+    last_key = None
+    predicted = None
+    previous = None
+    deadline = time.monotonic() + 180
+    while moved < 25 and time.monotonic() < deadline:
+        current = await allowance(game)
+        if current:
+            await game.capture_evidence("fountain_arrived")
+            return {"remaining": current[0]}
+        if not await game.map_ready():
+            raise TaskError("unexpected_game_page", "接近喷泉时离开大世界")
+        try:
+            position = await fountain_position(game)
+        except TaskError as exc:
+            # At the fountain the player arrow covers its minimap icon before
+            # the interaction appears. Continue only a very short, previously
+            # measured approach; never reacquire an arbitrary distant icon.
+            if exc.code != "route_landmark_missing" or previous is None or last_key is None:
+                raise
+            if math.dist(previous, (156, 139)) >= 35 or occluded >= 3:
+                raise
+            last_key = direction_for(predicted, vectors)
+            await game.browser.input.hold(last_key, 0.5)
+            predicted = tuple(p + d * 0.5 for p, d in zip(predicted, displacements[last_key]))
+            occluded += 0.5
+            moved += 0.5
+            game.current = None
+            continue
+        occluded = 0
+        stationary = stationary + 1 if previous and math.dist(previous, position) < 1.5 else 0
+        if stationary >= 3:
+            raise TaskError("route_stalled", "接近喷泉时位置停止变化，已释放按键")
+        distance = math.dist(position, (156, 139))
+        duration = 0.5 if distance < 30 else 1
+        last_key = direction_for(position, vectors)
+        await game.browser.input.hold(last_key, duration)
+        predicted = tuple(p + d * duration for p, d in zip(position, displacements[last_key]))
+        moved += duration
+        previous = position
+        game.current = None
+    raise TaskError("fountain_interaction_missing", "未在有限距离内识别喷泉交互，已停止移动")
+
+
+async def advance_dialog(game):
+    if await game.find("是否跳过剧情", (0.33, 0.37, 0.34, 0.1), contains=True, fresh=True):
+        await game.click_text("确认", (0.55, 0.57, 0.18, 0.09), settle=1)
+        return
+    icons = await game.markers("dialog_skip", (0.93, 0.02, 0.06, 0.075), fresh=True)
+    if len(icons) == 1:
+        await game.tap(icons[0].x, icons[0].y, settle=0.7)
+
+
+async def fountain(game, config=None):
+    current = await allowance(game)
+    if not current:
+        await fountain_open(game, config)
+        current = await allowance(game)
+    if not current:
+        raise TaskError("fountain_count_unreadable", "无法可靠读取喷泉签到次数")
+    before, hit = current
+    if before == 0:
+        return skip("今日喷泉签到已完成", verified=True, remaining=0)
+    await game.browser.input.key_down("Alt")
+    try:
+        await game.tap(hit.x, hit.y)
+    finally:
+        await game.browser.input.key_up("Alt")
+    # Exact observed option; the coin-fishing option is never selected.
+    await game.click_text("虔诚许愿", (0.68, 0.57, 0.22, 0.08), timeout=30, settle=2)
+    await game.capture_evidence("fountain_wish_submitted")
+    deadline = time.monotonic() + 25
+    while time.monotonic() < deadline:
+        current = await allowance(game)
+        if current and current[0] == 0 and await game.map_ready():
+            await game.capture_evidence("fountain_signed")
+            return complete("喷泉签到已确认，剩余次数由 1/1 变为 0/1", before=1, after=0)
+        if await game.dismiss_reward():
+            continue
+        await advance_dialog(game)
+        await asyncio.sleep(1)
+    raise TaskError(
+        "fountain_sign_unconfirmed",
+        "已选择许愿，但未确认次数减少，停止重复签到",
+        details={"before": before, "wish_submitted": True},
+    )

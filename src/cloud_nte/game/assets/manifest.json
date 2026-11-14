@@ -40,5 +40,33 @@
     "capture_date": "2026-11-15",
     "source": "Self-captured official cloud browser game UI; level one header only",
     "sha256": "646b41e78d2d3a2ed3678318404795b0a63b96a93336bfd4d1478a75a77f9272"
+  },
+  "map_phone": {
+    "file": "map_phone.png",
+    "reference_width": 1920,
+    "capture_date": "2026-11-15",
+    "source": "Self-captured official cloud browser game UI; navigation icon only",
+    "sha256": "dea46199bb3f93a292d3cce45f441c40e3d70bb3932ee2c5a560eb692c7f338f"
+  },
+  "minimap_bookshop": {
+    "file": "minimap_bookshop.png",
+    "reference_width": 1920,
+    "capture_date": "2026-11-15",
+    "source": "Self-captured official cloud browser game UI; navigation icon only",
+    "sha256": "63f69f6fd80de859c7c1aec953b5f0a0b6136b141cb0a6782db8277474ddab5f"
+  },
+  "minimap_fountain": {
+    "file": "minimap_fountain.png",
+    "reference_width": 1920,
+    "capture_date": "2026-11-15",
+    "source": "Self-captured official cloud browser game UI; navigation icon only",
+    "sha256": "cfc57c2edcc8acfae7a0b0c1c811f2923c7a007531e2c1d34227498c9d9fb3c9"
+  },
+  "dialog_skip": {
+    "file": "dialog_skip.png",
+    "reference_width": 1920,
+    "capture_date": "2026-11-15",
+    "source": "Self-captured official cloud browser game UI; navigation icon only",
+    "sha256": "945403f9bb78327b170257547b7e37a696f22ea4b6125b787b17e3e0c4fb7f35"
   }
 }

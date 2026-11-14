@@ -338,6 +338,20 @@ async def test_reward_popup_uses_observed_blank_area_close_prompt():
     game.press.assert_not_awaited()
 
 
+@pytest.mark.parametrize(
+    "owned,claim,expected", [(False, True, False), (True, False, False), (True, True, True)]
+)
+async def test_daily_pass_requires_specific_title_and_claim_hint(owned, claim, expected):
+    game = object.__new__(VisualGame)
+    title = TextHit("异晶开采凭证", 0.99, 0.5, 0.13, 0.1, 0.03)
+    hint = TextHit("点击领取今日奖励", 0.99, 0.5, 0.9, 0.1, 0.03)
+    game.find = AsyncMock(side_effect=[None, title if owned else None, hint if claim else None])
+    game.tap = AsyncMock()
+    game.ctx = SimpleNamespace(log=lambda message: None)
+    assert await game.dismiss_reward() == expected
+    assert game.tap.await_count == int(expected)
+
+
 @pytest.mark.parametrize("stuck", [False, True])
 async def test_reward_close_is_bounded_and_never_clicks_after_overlay_disappears(stuck):
     game = object.__new__(VisualGame)

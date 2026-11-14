@@ -112,10 +112,10 @@ async def inspect(args):
                             ("F5", "city"),
                         )
                     ):
-                        await browser.page.keyboard.press(key)
+                        await browser.page.keyboard.press(key, delay=80)
                         await asyncio.sleep(2)
                         await snapshot(label)
-                        await browser.page.keyboard.press("Escape")
+                        await browser.page.keyboard.press("Escape", delay=80)
                         await asyncio.sleep(1)
                     if not args.interactive:
                         return
@@ -146,7 +146,7 @@ async def inspect(args):
                                     "Tab",
                                 }:
                                     raise ValueError("Unsupported inspection key")
-                                await browser.page.keyboard.press(key)
+                                await browser.page.keyboard.press(key, delay=80)
                             elif kind in {"click", "hover"}:
                                 x, y = float(command["x"]), float(command["y"])
                                 if not 0 <= x <= 1 or not 0 <= y <= 1:
