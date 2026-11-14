@@ -156,3 +156,16 @@ async def test_blocked_calibration_stops_before_approach(monkeypatch):
     with pytest.raises(TaskError, match="校准未检测到位移"):
         await fountain.approach_fountain(game)
     game.browser.input.hold.assert_awaited_once_with("a", 1)
+
+
+async def test_fountain_calibration_waits_until_icon_is_inside_minimap(monkeypatch):
+    monkeypatch.setattr(fountain, "asyncio", SimpleNamespace(sleep=AsyncMock()))
+    game = game_stub()
+    game.markers = AsyncMock(
+        side_effect=[
+            [hit(x=100 / 1920, y=205 / 1080)],
+            [hit(x=130 / 1920, y=195 / 1080)],
+        ]
+    )
+    await fountain.walk_to(game, "minimap_fountain", (100, 155, 175, 205), "w")
+    game.browser.input.hold.assert_awaited_once_with("w", 0.5)

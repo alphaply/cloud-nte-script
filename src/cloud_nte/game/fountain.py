@@ -51,7 +51,12 @@ async def walk_to(game, marker, bounds, key, *, motion_limit=35, missing_limit=1
     while moved < motion_limit and time.monotonic() < deadline:
         hits = await game.markers(marker, MINIMAP, fresh=True)
         hit = max(hits, key=lambda item: item.score) if hits else None
-        if hit and in_box(hit, bounds):
+        reached = hit and in_box(hit, bounds)
+        if reached and marker == "minimap_fountain":
+            # Keep enough room for both calibration pulses and the full glyph;
+            # near the circular minimap edge the icon is visibly clipped.
+            reached = math.dist((hit.x * 1920, hit.y * 1080), (156, 139)) <= 76
+        if reached:
             game.ctx.log(f"喷泉路线：已到达路段目标，累计移动 {moved:.1f} 秒")
             await game.capture_evidence(f"fountain_route_{marker}_{key}_{bounds[0]}")
             return
@@ -108,7 +113,7 @@ async def fountain_open(game, config=None):
     await walk_to(game, "minimap_bookshop", (80, 65, 116, 79), "w", motion_limit=38)
     await game.browser.input.hold("d", 2)
     await recenter(game)
-    await walk_to(game, "minimap_fountain", (75, 160, 175, 225), "w", motion_limit=30)
+    await walk_to(game, "minimap_fountain", (100, 155, 175, 205), "w", motion_limit=30)
     return await approach_fountain(game)
 
 
