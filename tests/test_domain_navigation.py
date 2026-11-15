@@ -17,8 +17,14 @@ async def test_wrapped_map_description_keeps_cost_on_its_verified_row(monkeypatc
     async def wait_text(label, *args, **kwargs):
         return heading if label == heading.text else TextHit(label, 0.99, 0.85, 0.08, 0.1, 0.02)
 
-    async def texts(region):
+    async def texts(region, **kwargs):
         x, y, width, height = region
+        if region == navigation.DOMAIN_PANEL:
+            return [
+                heading,
+                TextHit("合订本", 0.99, 0.8, 0.6, 0.08, 0.02),
+                *[TextHit(f"x{n}", 0.99, 0.96, row_y, 0.03, 0.024) for n in amounts],
+            ]
         if y < 0.1:
             return [TextHit("胡迪尼的魔术舞台", 0.99, 0.86, 0.08, 0.15, 0.03)]
         # Cropping any part of a glyph yields no trustworthy OCR. In the live
@@ -48,3 +54,12 @@ async def test_wrapped_map_description_keeps_cost_on_its_verified_row(monkeypatc
         assert result["reward_cost"] == 40 and result["stamina"] == 200
         game.click_text.assert_awaited_once_with("传送", (0.72, 0.81, 0.27, 0.13))
         game.wait_map.assert_awaited_once_with(timeout=90)
+
+
+def test_panel_cost_cannot_use_other_reward_quantity_or_another_row():
+    heading = TextHit("收取奖励消耗", 0.99, 0.8, 0.4, 0.1, 0.02)
+    reward = TextHit("x60", 0.99, 0.96, 0.6, 0.03, 0.02)
+    assert navigation.map_reward_cost([heading, reward]) is None
+    cost = TextHit("X40", 0.99, 0.96, 0.4, 0.03, 0.02)
+    assert navigation.map_reward_cost([heading, cost, reward]) == 40
+    assert navigation.map_reward_cost([heading, heading, cost]) is None

@@ -74,6 +74,26 @@ async def test_guide_read_returns_to_world_then_parks_without_closing_browser():
     game.browser.input.release.assert_awaited_once()
 
 
+async def test_failed_navigation_returns_from_verified_map_panel_and_overview():
+    game, pause = session([])
+    phone = iter([False, True, True])
+
+    async def find(label, *args, **kwargs):
+        if label == "环期赏令":
+            return next(phone)
+        if game.press.await_count == 0:
+            return label in {"收取奖励消耗", "传送"}
+        if game.press.await_count == 1:
+            return label in {"都市闲趣", "异象委托"}
+        return False
+
+    game.find.side_effect = find
+    game.map_ready.side_effect = [False, False, True]
+    result = await pause.pause()
+    assert result["returned_from_map"] and pause.paused
+    assert [call.args for call in game.press.await_args_list] == [("Escape",)] * 3
+
+
 async def test_partial_guide_heading_does_not_send_escape():
     game, pause = session([], hud=False)
     game.find.side_effect = lambda label, *a, **kw: label == "探索指南"
@@ -215,3 +235,36 @@ async def test_identity_or_video_error_is_not_retried_as_a_safe_retreat(monkeypa
         await pause.standby()
     assert error.value.code == "no_video"
     retreat.assert_not_awaited()
+
+
+@pytest.mark.parametrize("code", ["recovery_tower_missing", "video_stalled"])
+async def test_only_missing_tower_uses_verified_domain_retreat_without_claiming_revival(
+    monkeypatch, code
+):
+    from cloud_nte.game import navigation, recovery
+
+    game, pause = session([])
+    game.capture_evidence = AsyncMock()
+    game.ctx = SimpleNamespace(log=Mock())
+    pause.reward_visible = AsyncMock(return_value=False)
+    pause.pause = AsyncMock(
+        side_effect=[
+            TaskError("inspection_pause_unsafe", "active battle"),
+            {"paused_in_menu": True},
+        ]
+    )
+    monkeypatch.setattr(
+        recovery, "teleport_nearby_tower", AsyncMock(side_effect=TaskError(code, "retreat failed"))
+    )
+    navigate = AsyncMock(return_value={"arena_name": "胡迪尼的魔术舞台"})
+    monkeypatch.setattr(navigation, "goto_domain", navigate)
+    if code == "recovery_tower_missing":
+        result = await pause.standby()
+        assert result["retreated_to_domain"] == "胡迪尼的魔术舞台"
+        assert not result["revival_verified"] and result["waiting_for_command"]
+        assert navigate.await_args.args[1].target_name == "合订本"
+    else:
+        with pytest.raises(TaskError) as error:
+            await pause.standby()
+        assert error.value.code == code
+        navigate.assert_not_awaited()

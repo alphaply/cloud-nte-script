@@ -171,10 +171,21 @@ class VisualGame:
         ):
             roi = cv2.cvtColor(roi, cv2.COLOR_BGR2GRAY)
             template = cv2.cvtColor(template, cv2.COLOR_BGR2GRAY)
+            if name == "map_tower":
+                # 720p cloud video resamples the thin tower outline. Match a
+                # lightly filtered shape at adjacent sizes, retaining 0.88 and
+                # the caller's separate named-panel check before teleporting.
+                roi = cv2.GaussianBlur(roi, (3, 3), 0.5)
             # The waypoint grows slightly when it becomes an off-screen arrow.
             hits = []
-            for factor in (0.95, 1, 1.05, 1.1, 1.15) if name == "treasure" else (1,):
+            factors = {
+                "treasure": (0.95, 1, 1.05, 1.1, 1.15),
+                "map_tower": (0.95, 1, 1.05),
+            }.get(name, (1,))
+            for factor in factors:
                 variant = cv2.resize(template, None, fx=factor, fy=factor)
+                if name == "map_tower":
+                    variant = cv2.GaussianBlur(variant, (3, 3), 0.5)
                 vh, vw = variant.shape[:2]
                 if vh > roi.shape[0] or vw > roi.shape[1]:
                     continue

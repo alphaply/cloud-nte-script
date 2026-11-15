@@ -8,7 +8,14 @@ from pathlib import Path
 import pytest
 from PIL import Image
 
-from cloud_nte.browser import GAME_URL, BrowserSession, CloudSite, TaskError, headed_viewport
+from cloud_nte.browser import (
+    GAME_URL,
+    WINDOW_INSETS,
+    BrowserSession,
+    CloudSite,
+    TaskError,
+    headed_viewport,
+)
 from cloud_nte.config import Settings
 
 pytestmark = pytest.mark.browser
@@ -59,6 +66,55 @@ def test_headed_viewport_fits_scaled_desktop_work_area():
     assert headed_viewport((0, 0, 1536, 912)) == {"width": 1280, "height": 720}
     assert headed_viewport((-1920, 0, 0, 1040)) == {"width": 1600, "height": 900}
     assert headed_viewport((0, 0, 1024, 768)) == {"width": 960, "height": 540}
+    for height in (900, 912, 1020, 1040):
+        viewport = headed_viewport((0, 0, 1920, height))
+        assert viewport["height"] + WINDOW_INSETS["height"] <= height
+
+
+async def test_repeated_game_and_webui_capture_leave_layout_and_inputs_unchanged(chrome, tmp_path):
+    async with BrowserSession(chrome, tmp_path / "profile") as browser:
+        await browser.page.set_content("""<style>body{margin:0}</style>
+          <div id="gameVideo"><canvas width="1920" height="1080"></canvas></div>
+          <input style="position:absolute;top:20px;left:20px;caret-color:red">
+          <script>
+            window.changes=[];window.styles=[];
+            addEventListener('resize',()=>changes.push('resize'));
+            addEventListener('scroll',()=>changes.push('scroll'));
+            new MutationObserver(r=>styles.push(...r.map(x=>x.attributeName)))
+              .observe(document.querySelector('input'),{attributes:true});
+          </script>""")
+        await browser.page.locator("input").focus()
+        for _ in range(4):
+            for game_only in (True, False):
+                data = await browser.frames.capture(game_only=game_only)
+                assert Image.open(io.BytesIO(data)).size == (1920, 1080)
+        result = await browser.page.evaluate("""() => ({changes,styles,
+          width:innerWidth,height:innerHeight,scale:visualViewport.scale,
+          input:document.activeElement.tagName})""")
+        assert result == {
+            "changes": [],
+            "styles": [],
+            "width": 1920,
+            "height": 1080,
+            "scale": 1,
+            "input": "INPUT",
+        }
+
+
+async def test_offscreen_game_capture_never_scrolls_or_resizes_page(chrome, tmp_path):
+    async with BrowserSession(chrome, tmp_path / "profile") as browser:
+        await browser.page.set_content("""<style>body{margin:0}</style>
+          <div style="height:1400px"></div><div id="gameVideo">
+          <canvas width="320" height="180"></canvas></div>""")
+        with pytest.raises(TaskError) as error:
+            await browser.frames.capture(game_only=True)
+        assert error.value.code == "video_layout_unstable"
+        assert await browser.page.evaluate("[scrollX,scrollY,innerWidth,innerHeight]") == [
+            0,
+            0,
+            1920,
+            1080,
+        ]
 
 
 async def test_smaller_viewport_frames_crop_and_input_stay_aligned(chrome, tmp_path):

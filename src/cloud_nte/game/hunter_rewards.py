@@ -70,7 +70,9 @@ async def approach_reward(game, *, timeout=30):
     from cloud_nte.game.hunter_combat import health_fill
     from cloud_nte.game.targets import turn
 
-    deadline, confirmed, previous_frame, direction = time.monotonic() + timeout, 0, None, 1
+    started = time.monotonic()
+    deadline, confirmed, previous_frame, direction = started + timeout, 0, None, 1
+    observations = []
     while time.monotonic() < deadline:
         frame = await game.frame(fresh=True)
         reference = cv2.resize(frame.pixels, (1920, 1080))
@@ -78,6 +80,19 @@ async def approach_reward(game, *, timeout=30):
             raise TaskError("hunter_boss_returned", "Boss 血条重现，未继续靠近或领取掉落")
         marker = reward_waypoint(frame)
         interaction = reward_interaction(await game.texts(INTERACTION))
+        observations.append(
+            {
+                "seconds": round(time.monotonic() - started, 2),
+                "marker": {
+                    "x": round(marker.x, 3),
+                    "y": round(marker.y, 3),
+                    "score": round(float(marker.score), 3),
+                }
+                if marker
+                else None,
+                "interaction": interaction.text if interaction else None,
+            }
+        )
         if marker and interaction and previous_frame != frame.captured_at:
             confirmed += 1
             if confirmed >= 2:
@@ -94,7 +109,12 @@ async def approach_reward(game, *, timeout=30):
         else:
             await game.browser.input.hold("w", 0.3)
             game.current = None
-    raise TaskError("hunter_reward_unreachable", "未在时限内确认 Boss 掉落交互，未点击领取")
+    await game.capture_evidence("hunter_reward_unreachable")
+    raise TaskError(
+        "hunter_reward_unreachable",
+        "未在时限内确认 Boss 掉落交互，未点击领取",
+        details={"observations": observations[-30:]},
+    )
 
 
 async def inspect_reward(game):

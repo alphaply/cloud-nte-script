@@ -9,6 +9,25 @@ from cloud_nte.game.visual import VisualGame, normalized_text
 from cloud_nte.routine import CATEGORY_LABELS, FarmTarget
 
 EXP_TARGETS = {"character_exp": "合订本", "arc_exp": "万花筒", "coins": "硬币记"}
+DOMAIN_PANEL = (0.72, 0.04, 0.27, 0.75)
+
+
+def map_reward_cost(hits):
+    headings = [h for h in hits if h.score >= 0.85 and normalized_text(h.text) == "收取奖励消耗"]
+    if len(headings) != 1:
+        return None
+    heading = headings[0]
+    costs = []
+    for hit in hits:
+        match = re.fullmatch(r"[xX×](\d{1,3})", normalized_text(hit.text))
+        if (
+            match
+            and hit.score >= 0.8
+            and 0.9 < hit.x < 0.99
+            and abs(hit.y - heading.y) <= max(heading.height, hit.height, 0.02)
+        ):
+            costs.append(int(match[1]))
+    return costs[0] if len(costs) == 1 and costs[0] > 0 else None
 
 
 def unavailable_reason(hits):
@@ -186,21 +205,24 @@ async def goto_domain(game: VisualGame, target: FarmTarget) -> dict:
     stamina, capacity = await read_stamina(game)
     name = await select_guide_target(game, target)
     await wait_teleport(game, name)
-    cost_heading = await game.wait_text("收取奖励消耗", (0.72, 0.25, 0.27, 0.22))
+    await game.wait_text("收取奖励消耗", (0.72, 0.25, 0.27, 0.22))
     headings = await game.texts((0.8, 0.065, 0.18, 0.05))
     arena_name = next((hit.text for hit in headings if hit.score >= 0.85), None)
     if not arena_name:
         raise TaskError("domain_name_unreadable", "未识别副本地图标题，停止导航")
-    await game.wait_text(name, (0.72, 0.04, 0.27, 0.75), contains=True)
-    costs = []
-    # The description above can wrap to more lines (observed at 720p), moving
-    # the cost row below the old fixed crop. Anchor the narrow numeric ROI to
-    # its verified heading; never scan other reward quantities on the panel.
-    for hit in await game.texts((0.9, max(0, cost_heading.y - 0.04), 0.09, 0.08)):
-        match = re.fullmatch(r"[xX×](\d{1,3})", normalized_text(hit.text))
-        if match and hit.score >= 0.8:
-            costs.append(int(match[1]))
-    if len(costs) != 1 or costs[0] <= 0:
+    await game.wait_text(name, DOMAIN_PANEL, contains=True)
+    # Reuse the named panel's OCR. A narrow crop sometimes joins the currency
+    # icon to x60 at 720p; the full row preserves context and follows wrapping.
+    cost = None
+    for attempt in range(3):
+        hits = await game.texts(DOMAIN_PANEL, fresh=attempt > 0)
+        if any(h.score >= 0.85 and name in normalized_text(h.text) for h in hits):
+            cost = map_reward_cost(hits)
+        if cost is not None:
+            break
+        if attempt < 2:
+            await asyncio.sleep(0.3)
+    if cost is None:
         raise TaskError("domain_cost_unreadable", "无法确认当前副本奖励的体力消耗")
     await game.click_text("传送", (0.72, 0.81, 0.27, 0.13))
     await game.wait_map(timeout=90)
@@ -209,7 +231,7 @@ async def goto_domain(game: VisualGame, target: FarmTarget) -> dict:
         "category": target.category,
         "stamina": stamina,
         "capacity": capacity,
-        "reward_cost": costs[0],
+        "reward_cost": cost,
         "arena_name": arena_name,
     }
 

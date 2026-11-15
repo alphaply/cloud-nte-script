@@ -105,11 +105,11 @@ uv run pytest
 npm --prefix frontend test
 npm --prefix frontend run build
 uv run python scripts/probe_public.py
-uv run python scripts/probe_public.py --headed
 ```
 
 浏览器测试使用本地合成页面，验证截图、点击、键盘释放、相对输入及三次 profile 重启。
 `probe_public.py` 只打开官方首页、检查 SDK 媒体能力，不登录、不进入游戏。
+正式运行与开发诊断默认均为无头；仅明确需要可见窗口时才手动添加 `--headed`。保留浏览器会话和热加载不需要有头窗口。
 WebUI 验收脚本 `smoke_ui.py` 使用端口 8766 和 `build/ui-smoke-data` 下的独立测试数据。
 运行详情显示结构化日志，系统诊断显示版本、浏览器状态、OCR 状态及最新 CPU/内存指标。
 CPU 百分比按进程树采样，100% 约代表占用一个逻辑核；首个采样可能为零。OCR 冷启动与热运行延迟应分别测量。

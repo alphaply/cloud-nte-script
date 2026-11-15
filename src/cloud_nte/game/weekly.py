@@ -185,6 +185,7 @@ async def combat_probe(game, target, config):
             "video_stalled",
             "provider_network_error",
             "no_video",
+            "video_layout_unstable",
             "network_offline",
         }:
             try:
@@ -295,6 +296,7 @@ async def weekly_round(game, target, config, ledger, before_allowance):
             "video_stalled",
             "provider_network_error",
             "no_video",
+            "video_layout_unstable",
             "network_offline",
         }:
             raise

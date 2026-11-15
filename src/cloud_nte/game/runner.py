@@ -39,6 +39,7 @@ class StatusParams(RoutineParams):
 FATAL_CODES = {
     "video_stalled",
     "no_video",
+    "video_layout_unstable",
     "provider_network_error",
     "network_offline",
     "account_mismatch",

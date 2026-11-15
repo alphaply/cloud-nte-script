@@ -36,6 +36,7 @@ async def remember_unavailable(game, target, error):
     except TaskError as recovery_error:
         if recovery_error.status == "waiting_login" or recovery_error.code in {
             "no_video",
+            "video_layout_unstable",
             "video_stalled",
             "network_offline",
             "provider_network_error",

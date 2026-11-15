@@ -169,6 +169,7 @@ async def test_live_clipped_fountain_retains_sparse_gold_foreground(variant):
     [
         (TaskError("mail_claim_unconfirmed", "没有确认奖励"), True),
         (TaskError("video_stalled", "视频停滞"), False),
+        (TaskError("video_layout_unstable", "视口无法确认"), False),
         (TaskError("login_required", "需要登录", "waiting_login"), False),
     ],
 )

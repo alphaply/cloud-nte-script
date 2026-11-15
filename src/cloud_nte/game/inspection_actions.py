@@ -2,6 +2,7 @@
 
 import hashlib
 import os
+import time
 from pathlib import Path
 
 
@@ -36,7 +37,56 @@ async def session_status(game, command):
     return {"owner_pid": os.getpid(), "browser_reused": True, "video": video}
 
 
-HANDLERS = {"session_status": session_status}
+async def capture_stability(game, command):
+    """Measure every animation frame around captures without changing the page."""
+    count = int(command.get("samples", 8))
+    if not 1 <= count <= 20:
+        raise ValueError("Capture stability samples must be between 1 and 20")
+    page = game.browser.page
+    await page.evaluate("""() => {
+        const v=document.querySelector('#gameVideo video,#gameVideo canvas');
+        if(!v) throw Error('No game surface');
+        const read=()=>{const r=v.getBoundingClientRect();return {
+            width:innerWidth,height:innerHeight,dpr:devicePixelRatio,
+            scale:visualViewport.scale,x:scrollX,y:scrollY,
+            video:{x:r.x,y:r.y,width:r.width,height:r.height}};};
+        const first=read(), s=window.__cloudNteGeometryProbe={
+            first,last:first,changes:[],frames:0,callback:0};
+        const tick=()=>{const next=read();s.frames++;
+            if(JSON.stringify(next)!==JSON.stringify(s.last)){
+                if(s.changes.length<100)s.changes.push(next);s.last=next;}
+            s.callback=requestAnimationFrame(tick);};
+        tick();
+    }""")
+    timings, sizes = [], []
+    try:
+        for _ in range(count):
+            for game_only in (True, False):
+                started = time.perf_counter()
+                data = await game.browser.frames.capture(game_only=game_only)
+                pixels = game.vision.decode(data)
+                sizes.append([pixels.shape[1], pixels.shape[0]])
+                timings.append(round((time.perf_counter() - started) * 1000, 2))
+        observed = await page.evaluate("""() => {
+            const s=window.__cloudNteGeometryProbe;
+            return {before:s.first,after:s.last,changes:s.changes,observed_frames:s.frames};
+        }""")
+        return {
+            "headless": game.browser.headless,
+            "geometry_stable": not observed["changes"],
+            "capture_count": len(timings),
+            "capture_ms": timings,
+            "image_sizes": sizes,
+            **observed,
+        }
+    finally:
+        await page.evaluate("""() => {
+            const s=window.__cloudNteGeometryProbe;
+            if(s)cancelAnimationFrame(s.callback);delete window.__cloudNteGeometryProbe;
+        }""")
+
+
+HANDLERS = {"session_status": session_status, "capture_stability": capture_stability}
 
 
 async def dispatch(game, command):

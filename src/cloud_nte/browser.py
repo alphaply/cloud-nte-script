@@ -1,4 +1,5 @@
 import asyncio
+import math
 import re
 import sys
 import time
@@ -12,6 +13,12 @@ from cloud_nte.cloud_queue import QueueTracker
 
 GAME_URL = "https://yh.wanmei.com/cloud/"
 VIEWPORT = {"width": 1920, "height": 1080}
+# Match the pinned Playwright persistent-context geometry, including its 46 px
+# automation bar, when a user explicitly opts into a visible browser.
+WINDOW_INSETS = {
+    "win32": {"width": 16, "height": 134},
+    "darwin": {"width": 2, "height": 126},
+}.get(sys.platform, {"width": 8, "height": 131})
 
 
 def desktop_work_area() -> tuple[int, int, int, int]:
@@ -27,7 +34,8 @@ def desktop_work_area() -> tuple[int, int, int, int]:
 
 def headed_viewport(work_area: tuple[int, int, int, int]) -> dict[str, int]:
     left, top, right, bottom = work_area
-    available_width, available_height = right - left - 32, bottom - top - 120
+    available_width = right - left - WINDOW_INSETS["width"] - 16
+    available_height = bottom - top - WINDOW_INSETS["height"]
     for width, height in ((1600, 900), (1280, 720), (960, 540), (640, 360)):
         if width <= available_width and height <= available_height:
             return {"width": width, "height": height}
@@ -177,14 +185,54 @@ class FrameSource:
             target = self.page.locator("#gameVideo video, #gameVideo canvas").first
             if not await target.count():
                 raise TaskError("no_video", "尚未检测到游戏画面")
-            data = await target.screenshot(type="png", timeout=5000)
+            bounds = await target.bounding_box(timeout=5000)
+            size = self.viewport
+            if (
+                not bounds
+                or not all(math.isfinite(value) for value in bounds.values())
+                or bounds["width"] <= 0
+                or bounds["height"] <= 0
+                or bounds["x"] < -0.5
+                or bounds["y"] < -0.5
+                or bounds["x"] + bounds["width"] > size["width"] + 0.5
+                or bounds["y"] + bounds["height"] > size["height"] + 0.5
+            ):
+                raise TaskError(
+                    "video_layout_unstable", "游戏画面未完整位于固定视口内，停止截图与输入"
+                )
+            left, top = max(0, math.floor(bounds["x"])), max(0, math.floor(bounds["y"]))
+            clip = {
+                "x": left,
+                "y": top,
+                "width": min(size["width"], math.ceil(bounds["x"] + bounds["width"])) - left,
+                "height": min(size["height"], math.ceil(bounds["y"] + bounds["height"])) - top,
+            }
+            # Element screenshots scroll the element into view. Use a bounded
+            # viewport screenshot instead: no scroll, offscreen capture, caret
+            # style mutation, or animation manipulation on the cloud SDK page.
+            data = await self.page.screenshot(
+                type="png",
+                clip=clip,
+                timeout=5000,
+                full_page=False,
+                caret="initial",
+                animations="allow",
+                scale="css",
+            )
         else:
             if not freeze_region:
                 self.last_region = (
                     await self.login_region() if focus_login else {"x": 0, "y": 0, **self.viewport}
                 )
             data = await self.page.screenshot(
-                type="jpeg", quality=75, timeout=5000, clip=self.last_region
+                type="jpeg",
+                quality=75,
+                timeout=5000,
+                clip=self.last_region,
+                full_page=False,
+                caret="initial",
+                animations="allow",
+                scale="css",
             )
         self.last_latency_ms = (time.perf_counter() - start) * 1000
         return data
@@ -213,8 +261,8 @@ class BrowserSession:
             if self.work_area:
                 left, top, right, bottom = self.work_area
                 outer_width, outer_height = (
-                    self.viewport["width"] + 16,
-                    self.viewport["height"] + 88,
+                    self.viewport["width"] + WINDOW_INSETS["width"],
+                    self.viewport["height"] + WINDOW_INSETS["height"],
                 )
                 window_args = [
                     f"--window-size={outer_width},{outer_height}",

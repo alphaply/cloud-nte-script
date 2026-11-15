@@ -254,6 +254,7 @@ async def inspect(args):
                             readonly_action = kind == "action" and command.get("name") in {
                                 "reload",
                                 "session_status",
+                                "capture_stability",
                                 "combat_hud",
                                 "combat_capture_probe",
                             }
@@ -653,6 +654,14 @@ async def inspect(args):
                                 except TaskError as exc:
                                     if (
                                         exc.status == "waiting_login"
+                                        or exc.code
+                                        in {
+                                            "no_video",
+                                            "video_stalled",
+                                            "video_layout_unstable",
+                                            "provider_network_error",
+                                            "network_offline",
+                                        }
                                         or name in {"pause", "standby", "teleport_safe"}
                                         or exc.code.startswith("inspection_")
                                     ):

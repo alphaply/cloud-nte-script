@@ -62,9 +62,7 @@ class InspectionPause:
         # generic Esc loops could dismiss a reward or an unknown confirmation.
         if not await self.game.find("探索指南", (0.04, 0, 0.25, 0.12), fresh=True, score=0.9):
             return False
-        if not await self.game.find(
-            "环石获取", (0.16, 0, 0.25, 0.1), contains=True, score=0.85
-        ):
+        if not await self.game.find("环石获取", (0.16, 0, 0.25, 0.1), contains=True, score=0.85):
             return False
         await self.game.press("Escape")
         deadline = monotonic() + 6
@@ -75,18 +73,42 @@ class InspectionPause:
             await asyncio.sleep(0.3)
         return False
 
+    async def return_from_map(self):
+        # A failed cost read can leave a known map panel open. Close only its
+        # verified panel or overview, never a generic unknown confirmation.
+        for _ in range(2):
+            selected = bool(
+                await self.game.find("收取奖励消耗", (0.72, 0.25, 0.27, 0.22), fresh=True)
+                and await self.game.find("传送", (0.72, 0.81, 0.27, 0.13), score=0.9)
+            )
+            overview = bool(
+                not selected
+                and await self.game.find("都市闲趣", (0, 0.8, 0.2, 0.18), fresh=True)
+                and await self.game.find("异象委托", (0.85, 0.8, 0.15, 0.18))
+            )
+            if not selected and not overview:
+                return False
+            await self.game.press("Escape")
+            self.game.current = None
+            if await self.game.map_ready():
+                return True
+        return False
+
     async def pause(self):
         self.disarm()
         await self.game.browser.input.release()
         returned_from_guide = False
+        returned_from_map = False
         if not await self.phone_visible():
             if not await self.game.map_ready():
                 returned_from_guide = await self.return_from_guide()
                 if not returned_from_guide:
-                    raise TaskError(
-                        "inspection_pause_unconfirmed",
-                        "无法确认可暂停的游戏界面，结束诊断并退出云游戏",
-                    )
+                    returned_from_map = await self.return_from_map()
+                    if not returned_from_map:
+                        raise TaskError(
+                            "inspection_pause_unconfirmed",
+                            "无法确认可暂停的游戏界面，结束诊断并退出云游戏",
+                        )
             await self.game.press("Escape")
         # A sent Escape or a transient menu frame is not a parked session.
         deadline, confirmed = monotonic() + 5, 0
@@ -98,6 +120,7 @@ class InspectionPause:
                 return {
                     "paused_in_menu": True,
                     **({"returned_from_guide": True} if returned_from_guide else {}),
+                    **({"returned_from_map": True} if returned_from_map else {}),
                 }
             await asyncio.sleep(0.3)
         raise TaskError("inspection_pause_unconfirmed", "未连续确认暂停菜单，结束诊断并退出云游戏")
@@ -125,7 +148,28 @@ class InspectionPause:
 
         self.game.ctx.log("当前菜单仍在战斗中，先传送至海默塔，保留浏览器等待调试命令")
         async with asyncio.timeout(60):
-            await teleport_nearby_tower(self.game)
+            try:
+                await teleport_nearby_tower(self.game)
+            except TaskError as error:
+                if error.code != "recovery_tower_missing":
+                    raise
+                # The 720p map can lack a recognizable tower. A separately
+                # verified F1 portal is a safe retreat, not a revival or entry
+                # into its challenge. Do not retry on network/identity errors.
+                from cloud_nte.game.navigation import goto_domain
+                from cloud_nte.routine import FarmTarget
+
+                self.game.ctx.log("当前地图未找到海默塔，转至已验证的合订本副本入口停留")
+                destination = await goto_domain(
+                    self.game, FarmTarget(category="character_exp", target_name="合订本")
+                )
+                result = await self.pause()
+                return {
+                    **result,
+                    "waiting_for_command": True,
+                    "retreated_to_domain": destination["arena_name"],
+                    "revival_verified": False,
+                }
             result = await self.pause()
         return {**result, "retreated_to_tower": True, "waiting_for_command": True}
 
