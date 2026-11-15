@@ -167,6 +167,36 @@ def direction_for(position, vectors):
     return max(vectors, key=lambda key: sum(a * b for a, b in zip(delta, vectors[key])))
 
 
+async def measure_axis(game, key, inverse):
+    attempts = []
+    for probe, sign in ((key, 1), (inverse, -1)):
+        if not await game.map_ready():
+            raise TaskError("unexpected_game_page", "喷泉方向校准时离开大世界")
+        before = await fountain_position(game)
+        await game.browser.input.hold(probe, 1)
+        # Keep the key released while a delayed stream catches up. A single
+        # early frame is not enough to conclude that this direction is blocked.
+        for sample in range(3):
+            await asyncio.sleep(0.2 if sample == 0 else 0.4)
+            after = await fountain_position(game)
+            vector = tuple((b - a) * sign for a, b in zip(before, after))
+            distance = math.hypot(*vector)
+            if distance >= 2:
+                game.ctx.log(f"喷泉方向校准：{probe} 方向位移 {distance:.1f} 像素已确认")
+                return vector
+        attempts.append({"key": probe, "before": before, "after": after, "distance": distance})
+        if probe == key:
+            # The live route can end next to a curb/bush. Measure the opposite
+            # direction once, then invert its vector; do not push into the same
+            # stationary direction or continue without a measured axis.
+            game.ctx.log("喷泉方向校准：该方向暂未发生位移，反方向短移一次重新测量")
+    raise TaskError(
+        "route_stalled",
+        "喷泉方向校准未检测到位移，已停止移动",
+        details={"axis": key, "calibration_attempts": attempts},
+    )
+
+
 async def approach_fountain(game):
     """Measure this camera's minimap displacement, then approach by short pulses."""
     current = await allowance(game)
@@ -177,14 +207,8 @@ async def approach_fountain(game):
     vectors = {}
     displacements = {}
     for key, inverse in (("a", "d"), ("s", "w")):
-        before = await fountain_position(game)
-        await game.browser.input.hold(key, 1)
-        await asyncio.sleep(0.2)
-        after = await fountain_position(game)
-        vector = tuple(b - a for a, b in zip(before, after))
+        vector = await measure_axis(game, key, inverse)
         length = math.hypot(*vector)
-        if length < 2:
-            raise TaskError("route_stalled", "喷泉方向校准未检测到位移，已停止移动")
         vectors[key] = tuple(value / length for value in vector)
         vectors[inverse] = tuple(-value / length for value in vector)
         displacements[key] = vector

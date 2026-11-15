@@ -206,8 +206,45 @@ async def test_blocked_calibration_stops_before_approach(monkeypatch):
     monkeypatch.setattr(fountain, "allowance", AsyncMock(return_value=None))
     monkeypatch.setattr(fountain, "fountain_position", AsyncMock(return_value=(90, 190)))
     game = game_stub()
-    with pytest.raises(TaskError, match="校准未检测到位移"):
+    with pytest.raises(TaskError, match="校准未检测到位移") as error:
         await fountain.approach_fountain(game)
+    assert [call.args for call in game.browser.input.hold.call_args_list] == [("a", 1), ("d", 1)]
+    assert error.value.details["axis"] == "a"
+    assert len(error.value.details["calibration_attempts"]) == 2
+
+
+async def test_delayed_calibration_frame_waits_without_another_movement(monkeypatch):
+    monkeypatch.setattr(fountain, "asyncio", SimpleNamespace(sleep=AsyncMock()))
+    monkeypatch.setattr(
+        fountain,
+        "fountain_position",
+        AsyncMock(side_effect=[(135, 204.5), (135, 204.5), (140, 204.5)]),
+    )
+    game = game_stub()
+    assert await fountain.measure_axis(game, "a", "d") == (5, 0)
+    game.browser.input.hold.assert_awaited_once_with("a", 1)
+
+
+async def test_opposite_calibration_measures_axis_when_first_direction_is_blocked(monkeypatch):
+    monkeypatch.setattr(fountain, "asyncio", SimpleNamespace(sleep=AsyncMock()))
+    monkeypatch.setattr(
+        fountain,
+        "fountain_position",
+        AsyncMock(side_effect=[(135, 204.5)] * 5 + [(130, 204.5)]),
+    )
+    game = game_stub()
+    assert await fountain.measure_axis(game, "a", "d") == (5, 0)
+    assert [call.args for call in game.browser.input.hold.call_args_list] == [("a", 1), ("d", 1)]
+
+
+async def test_calibration_page_exit_never_sends_the_opposite_probe(monkeypatch):
+    monkeypatch.setattr(fountain, "asyncio", SimpleNamespace(sleep=AsyncMock()))
+    monkeypatch.setattr(fountain, "fountain_position", AsyncMock(return_value=(135, 204.5)))
+    game = game_stub()
+    game.map_ready.side_effect = [True, False]
+    with pytest.raises(TaskError) as error:
+        await fountain.measure_axis(game, "a", "d")
+    assert error.value.code == "unexpected_game_page"
     game.browser.input.hold.assert_awaited_once_with("a", 1)
 
 

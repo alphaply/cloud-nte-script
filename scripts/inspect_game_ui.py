@@ -319,6 +319,11 @@ async def inspect(args):
                                             )
                                         await city.select_owner_stage(game)
                                         result = await city.owner_round(game, before)
+                                    elif name == "fountain_approach":
+                                        from cloud_nte.game import fountain
+
+                                        reload(fountain)
+                                        result = await fountain.approach_fountain(game)
                                     elif name in {
                                         "fountain",
                                         "fountain_open",
