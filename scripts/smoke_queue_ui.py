@@ -3,6 +3,7 @@
 import asyncio
 from pathlib import Path
 
+from management_auth import sign_in_page
 from playwright.async_api import async_playwright
 
 from cloud_nte.config import Settings
@@ -17,10 +18,7 @@ async def main():
         errors = []
         page.on("pageerror", lambda error: errors.append(str(error)))
         await page.goto("http://127.0.0.1:8765")
-        await page.get_by_placeholder("输入 admin-token 文件中的口令").fill(
-            Path(".data/admin-token").read_text().strip()
-        )
-        await page.get_by_role("button", name="进入控制台").click()
+        await sign_in_page(page, Path(".data"))
         await page.get_by_role("button", name="云端排队", exact=False).click()
         await page.get_by_role("heading", name="当前云端队列", exact=True).wait_for()
         await page.get_by_text("主账号 · 华东", exact=True).wait_for()

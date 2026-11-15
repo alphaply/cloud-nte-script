@@ -31,6 +31,7 @@ class Settings(BaseSettings):
     port: int = 8765
     headless: bool = True
     cookie_secure: bool = False
+    auth_enabled: bool = True
     timezone: str = "Asia/Shanghai"
     log_retention_days: int = 7
     build_sha: str = build_revision()

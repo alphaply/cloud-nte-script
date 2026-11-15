@@ -22,13 +22,19 @@ def private_secret(path: Path) -> str:
 
 
 class Auth:
-    def __init__(self, data_dir: Path):
+    def __init__(self, data_dir: Path, *, enabled: bool = True):
+        self.enabled = enabled
+        self.token_hash = self.signer = None
+        self.attempts: dict[str, list[float]] = {}
+        if not enabled:
+            return
         token = private_secret(data_dir / "admin-token")
         self.token_hash = hashlib.sha256(token.encode()).digest()
         self.signer = URLSafeTimedSerializer(private_secret(data_dir / ".session-secret"))
-        self.attempts: dict[str, list[float]] = {}
 
     def login(self, token: str, peer: str) -> str | None:
+        if not self.enabled:
+            return None
         now = time.monotonic()
         recent = [stamp for stamp in self.attempts.get(peer, []) if now - stamp < 60]
         if len(recent) >= 10:
@@ -41,6 +47,8 @@ class Auth:
         return self.signer.dumps({"role": "admin"})
 
     def valid(self, cookie: str | None) -> bool:
+        if not self.enabled:
+            return True
         if not cookie:
             return False
         try:

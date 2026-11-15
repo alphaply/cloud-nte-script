@@ -18,8 +18,10 @@ npm --prefix frontend run build
 uv run cloud-nte --data-dir .data --open
 ```
 
-打开 http://127.0.0.1:8765 。首次运行后，将 `.data/admin-token` 文件中的口令填入管理端。
-不指定 `--data-dir` 时，Windows 默认使用 `%LOCALAPPDATA%\CloudNTE`；Linux 使用当前用户的平台数据目录。
+打开 http://127.0.0.1:8765 直接进入管理界面。本机回环地址启动默认免口令，无需创建或填写 `admin-token`。
+不指定 `--data-dir` 时，Windows 默认使用 `%LOCALAPPDATA%\CloudNTE`；macOS 为 `~/Library/Application Support/CloudNTE`，Linux 使用当前用户的平台数据目录。
+
+需要管理口令时用 `--auth` 启动，口令保存在数据目录的 `admin-token`；`--no-auth` 明确关闭口令。也可设置 `CLOUD_NTE_AUTH_ENABLED=true` / `false`，命令行选项优先。监听非回环地址且没有明确选择时默认启用口令。切换后重启服务生效，已有口令文件、账号、登录态和任务记录保留。Windows、macOS、Linux 共用这一启动规则；目前实际发行与浏览器运行时验收覆盖 Windows x64 和 Linux x86-64，macOS 安装包及浏览器适配尚未验收。
 
 1. 添加账号。名称自定，UID 可留空并在首次登录时自动绑定。
 2. 点击「登录 / 接管」启动任务；在运行详情中连接实时画面，点击验证码和输入短信。Windows 可以开启「有头浏览器」直接操作窗口。
@@ -63,11 +65,17 @@ uv run cloud-nte --data-dir .data --open
 
 ```powershell
 docker compose up -d --build
-docker compose exec app cat /data/admin-token
 ```
 
 Compose 默认只映射 `127.0.0.1:8765`。镜像包括完整 Chrome、中文字体和 CPU OCR 模型，使用非 root 用户。
 可复制 `.env.example` 为 `.env` 后通过 `CLOUD_NTE_PORT` 更换本机端口。本次双平台验收的容器使用 18766，避免与 Windows 服务冲突。
+Docker 默认启用管理口令，可用 `docker compose exec app cat /data/admin-token` 在本机读取。需要免口令时，在 `.env` 设置以下内容，再执行 `docker compose up -d` 重建容器即可：
+
+```dotenv
+CLOUD_NTE_AUTH_ENABLED=false
+```
+
+设回 `true` 并重建容器可恢复口令；原有口令继续有效。免口令时，能访问管理端地址的设备可直接使用管理功能；Compose 的默认本机端口绑定不变。
 数据卷保留数据库、profile、口令和任务记录。升级前停止任务并备份数据卷；`docker compose up -d --build` 重建时保留数据。
 SQLite 数据卷应位于本地文件系统，不使用 NFS/SMB 共享目录。
 远程管理可通过 SSH 隧道或现有 HTTPS 反向代理；HTTPS 下设置 `CLOUD_NTE_COOKIE_SECURE=true`。
@@ -81,7 +89,7 @@ SQLite 数据卷应位于本地文件系统，不使用 NFS/SMB 共享目录。
 powershell -ExecutionPolicy Bypass -File scripts/build_windows.ps1
 ```
 
-构建产物为 `dist/CloudNTE/CloudNTE.exe`。分发整个 `CloudNTE` 目录，EXE 双击后打开本地 WebUI。
+构建产物为 `dist/CloudNTE/CloudNTE.exe`。分发整个 `CloudNTE` 目录，EXE 双击后直接打开本地 WebUI，默认免口令。
 包内包含 Python、浏览器、前端与 OCR 模型；目标机器无需安装 Python 或 Node。
 `_internal` 目录必须与 EXE 一同保留。用户数据在程序目录之外，更新发行包时保留。
 当前为未签名的开发包。
@@ -106,6 +114,7 @@ WebUI 验收脚本 `smoke_ui.py` 使用端口 8766 和 `build/ui-smoke-data` 下
 运行详情显示结构化日志，系统诊断显示版本、浏览器状态、OCR 状态及最新 CPU/内存指标。
 CPU 百分比按进程树采样，100% 约代表占用一个逻辑核；首个采样可能为零。OCR 冷启动与热运行延迟应分别测量。
 `uv run python scripts/run_status.py` 可查看当前任务与排队指标；不会输出管理口令。
+`uv run python scripts/auth_ui_smoke.py` 会用独立数据和临时端口验证本机默认免口令、显式口令登录、退出、刷新、SSE 日志以及手机宽度布局；不会启动游戏任务。
 `uv run python scripts/process_guard_smoke.py` 会启动独立测试浏览器，强制结束测试 Worker 并检查子进程回收。
 `uv run python scripts/remote_input_smoke.py` 用独立数据和本地合成滑块，验证桌面鼠标、移动端触摸、手机号自动填入和裁剪坐标映射，不操作真实验证码。
 

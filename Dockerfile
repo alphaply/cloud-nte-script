@@ -28,7 +28,7 @@ RUN --mount=type=cache,target=/root/.cache/uv uv sync --frozen --extra vision --
 COPY --from=web /web/dist ./frontend/dist
 ARG BUILD_SHA=development
 ARG APP_VERSION=0.1.0
-ENV CLOUD_NTE_BUILD_SHA=${BUILD_SHA}
+ENV CLOUD_NTE_BUILD_SHA=${BUILD_SHA} CLOUD_NTE_AUTH_ENABLED=true
 LABEL org.opencontainers.image.title="Cloud NTE" \
       org.opencontainers.image.version=${APP_VERSION} \
       org.opencontainers.image.revision=${BUILD_SHA}

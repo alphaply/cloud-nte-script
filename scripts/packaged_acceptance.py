@@ -20,8 +20,10 @@ def main():
     else:
         raise RuntimeError("Frozen service did not become healthy")
     with httpx.Client(base_url=base + "/api/v1") as client:
-        token = Path("build/packaged-data/admin-token").read_text().strip()
-        client.post("/auth/login", json={"token": token}).raise_for_status()
+        auth = client.get("/auth/status").json()
+        if auth.get("auth_required", True):
+            token = Path("build/packaged-data/admin-token").read_text().strip()
+            client.post("/auth/login", json={"token": token}).raise_for_status()
         accounts = client.get("/accounts").json()
         account = (
             accounts[0]
@@ -62,10 +64,11 @@ def main():
                 json.dumps(
                     {
                         "frozen_server": True,
+                        "auth_required": auth.get("auth_required", True),
                         "spawn_worker": True,
                         "bundled_chrome": True,
                         "official_login_panel": True,
-                        "authenticated_websocket_frame": True,
+                        "websocket_frame": True,
                     }
                 )
             )

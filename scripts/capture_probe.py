@@ -2,11 +2,11 @@
 
 import argparse
 import base64
-import subprocess
 import time
 from pathlib import Path
 
 import httpx
+from management_auth import authenticate
 from websockets.sync.client import connect
 
 parser = argparse.ArgumentParser()
@@ -17,16 +17,8 @@ parser.add_argument("--data-dir", type=Path, default=Path(".data"))
 parser.add_argument("--docker", action="store_true")
 args = parser.parse_args()
 args.data_dir.mkdir(parents=True, exist_ok=True)
-token = (
-    subprocess.check_output(
-        ["docker", "compose", "exec", "-T", "app", "cat", "/data/admin-token"], text=True
-    ).strip()
-    if args.docker
-    else (args.data_dir / "admin-token").read_text().strip()
-)
-
 with httpx.Client(base_url=args.base_url + "/api/v1") as client:
-    client.post("/auth/login", json={"token": token}).raise_for_status()
+    authenticate(client, args.data_dir, docker=args.docker)
     runs = client.get("/runs").json()
     run = next(
         item for item in runs if item["status"] == "running" and item["task_id"] == "browser_probe"

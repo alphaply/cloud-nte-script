@@ -8,6 +8,7 @@ import uuid
 from io import BytesIO
 from pathlib import Path
 
+from management_auth import sign_in_page
 from PIL import Image
 from playwright.async_api import async_playwright
 
@@ -17,7 +18,6 @@ from cloud_nte.config import Settings
 async def main(data_dir):
     output = Path("build/routine-ui-smoke")
     output.mkdir(parents=True, exist_ok=True)
-    token = (data_dir / "admin-token").read_text().strip()
     async with async_playwright() as p:
         browser = await p.chromium.launch(
             executable_path=str(Settings().chrome_path), headless=True
@@ -28,8 +28,7 @@ async def main(data_dir):
         errors = []
         page.on("pageerror", lambda error: errors.append(str(error)))
         await page.goto("http://127.0.0.1:8768")
-        await page.get_by_placeholder("输入 admin-token 文件中的口令").fill(token)
-        await page.get_by_role("button", name="进入控制台").click()
+        await sign_in_page(page, data_dir)
         await page.get_by_role("heading", name="运行总览", exact=True).wait_for()
         account_name = "日常界面验收 " + uuid.uuid4().hex[:6]
         response = await page.request.post("/api/v1/accounts", data={"name": account_name})

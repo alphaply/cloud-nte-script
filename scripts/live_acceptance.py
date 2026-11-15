@@ -2,11 +2,11 @@
 
 import argparse
 import json
-import subprocess
 import time
 from pathlib import Path
 
 import httpx
+from management_auth import authenticate
 
 
 def main():
@@ -21,13 +21,6 @@ def main():
     parser.add_argument("--exercise-input", action="store_true")
     args = parser.parse_args()
     args.data_dir.mkdir(parents=True, exist_ok=True)
-    token = (
-        subprocess.check_output(
-            ["docker", "compose", "exec", "-T", "app", "cat", "/data/admin-token"], text=True
-        ).strip()
-        if args.docker
-        else (args.data_dir / "admin-token").read_text().strip()
-    )
     with httpx.Client(base_url=args.base_url + "/api/v1", timeout=15) as client:
         deadline = time.monotonic() + 30
         while time.monotonic() < deadline:
@@ -39,7 +32,7 @@ def main():
             time.sleep(.5)
         else:
             raise SystemExit('The control service did not become healthy within 30 seconds')
-        client.post("/auth/login", json={"token": token}).raise_for_status()
+        authenticate(client, args.data_dir, docker=args.docker)
         accounts = client.get("/accounts").json()
         if len(accounts) != 1:
             raise SystemExit(

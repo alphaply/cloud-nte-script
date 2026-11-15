@@ -4,6 +4,7 @@ import asyncio
 import json
 from pathlib import Path
 
+from management_auth import sign_in_page
 from playwright.async_api import async_playwright
 
 from cloud_nte.config import Settings
@@ -12,7 +13,6 @@ from cloud_nte.config import Settings
 async def main():
     output = Path("build/ui-smoke")
     output.mkdir(parents=True, exist_ok=True)
-    token = Path("build/ui-smoke-data/admin-token").read_text().strip()
     async with async_playwright() as playwright:
         browser = await playwright.chromium.launch(
             executable_path=str(Settings().chrome_path), headless=True
@@ -23,8 +23,7 @@ async def main():
         errors = []
         page.on("pageerror", lambda error: errors.append(str(error)))
         await page.goto("http://127.0.0.1:8766")
-        await page.get_by_placeholder("输入 admin-token 文件中的口令").fill(token)
-        await page.get_by_role("button", name="进入控制台").click()
+        await sign_in_page(page, Path("build/ui-smoke-data"))
         await page.get_by_role("heading", name="运行总览", exact=True).wait_for()
         await page.screenshot(path=str(output / "overview-desktop.png"), full_page=True)
         await page.get_by_role("button", name="账号管理").click()

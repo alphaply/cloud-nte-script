@@ -34,6 +34,7 @@ from cloud_nte.routine import (
 from cloud_nte.schemas import (
     AccountInput,
     AccountView,
+    AuthStatus,
     CloudQueueStats,
     ControlInput,
     EventView,
@@ -61,7 +62,7 @@ def create_app(settings: Settings | None = None, worker_target=None) -> FastAPI:
                 settings, sessions, **({"target": worker_target} if worker_target else {})
             )
             app.state.sessions, app.state.controller = sessions, controller
-            app.state.auth = Auth(settings.data_dir)
+            app.state.auth = Auth(settings.data_dir, enabled=settings.auth_enabled)
             if settings.scheduler_enabled:
                 controller.start()
             else:
@@ -121,12 +122,17 @@ def create_app(settings: Settings | None = None, worker_target=None) -> FastAPI:
     def health():
         return {"status": "ok", "version": __version__}
 
-    @app.get("/api/v1/auth/status")
+    @app.get("/api/v1/auth/status", response_model=AuthStatus)
     def auth_status(request: Request):
-        return {"authenticated": app.state.auth.valid(request.cookies.get(COOKIE))}
+        return {
+            "authenticated": app.state.auth.valid(request.cookies.get(COOKIE)),
+            "auth_required": settings.auth_enabled,
+        }
 
-    @app.post("/api/v1/auth/login")
+    @app.post("/api/v1/auth/login", response_model=AuthStatus)
     def login(body: LoginInput, request: Request, response: Response):
+        if not settings.auth_enabled:
+            return {"authenticated": True, "auth_required": False}
         cookie = app.state.auth.login(
             body.token, request.client.host if request.client else "local"
         )
@@ -140,12 +146,12 @@ def create_app(settings: Settings | None = None, worker_target=None) -> FastAPI:
             secure=settings.cookie_secure,
             max_age=43200,
         )
-        return {"authenticated": True}
+        return {"authenticated": True, "auth_required": True}
 
-    @app.post("/api/v1/auth/logout")
+    @app.post("/api/v1/auth/logout", response_model=AuthStatus)
     def logout(response: Response):
         response.delete_cookie(COOKIE)
-        return {"authenticated": False}
+        return {"authenticated": not settings.auth_enabled, "auth_required": settings.auth_enabled}
 
     @app.get("/api/v1/openapi.json")
     def openapi():
@@ -408,6 +414,7 @@ def create_app(settings: Settings | None = None, worker_target=None) -> FastAPI:
             "runtime": manifest,
             "dependencies": versions,
             "headless": settings.headless,
+            "auth_required": settings.auth_enabled,
             "concurrency": 1,
             "timezone": settings.timezone,
             "active_run_id": controller.active["run_id"] if controller.active else None,

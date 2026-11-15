@@ -15,5 +15,6 @@ services:
     environment:
       CLOUD_NTE_HEADLESS: "true"
       CLOUD_NTE_TIMEZONE: Asia/Shanghai
+      CLOUD_NTE_AUTH_ENABLED: ${CLOUD_NTE_AUTH_ENABLED:-true}
 volumes:
   cloud-nte-data:

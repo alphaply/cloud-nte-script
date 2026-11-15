@@ -10,6 +10,11 @@ class StrictModel(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
 
+class AuthStatus(StrictModel):
+    authenticated: bool
+    auth_required: bool
+
+
 class AccountInput(StrictModel):
     name: str = Field(min_length=1, max_length=80)
     expected_uid: str | None = Field(default=None, pattern=r"^\d{1,40}$")

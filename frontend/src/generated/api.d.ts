@@ -472,6 +472,13 @@ export interface components {
             /** Created At */
             created_at: number;
         };
+        /** AuthStatus */
+        AuthStatus: {
+            /** Authenticated */
+            authenticated: boolean;
+            /** Auth Required */
+            auth_required: boolean;
+        };
         /** CharacterProfile */
         CharacterProfile: {
             /**
@@ -1073,7 +1080,7 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": unknown;
+                    "application/json": components["schemas"]["AuthStatus"];
                 };
             };
         };
@@ -1097,7 +1104,7 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": unknown;
+                    "application/json": components["schemas"]["AuthStatus"];
                 };
             };
             /** @description Validation Error */
@@ -1126,7 +1133,7 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": unknown;
+                    "application/json": components["schemas"]["AuthStatus"];
                 };
             };
         };

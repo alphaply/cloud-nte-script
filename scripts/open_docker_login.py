@@ -2,10 +2,11 @@
 
 import argparse
 import asyncio
-import subprocess
 import time
+from pathlib import Path
 
 import httpx
+from management_auth import authenticate_async, sign_in_page
 from playwright.async_api import async_playwright
 
 from cloud_nte.config import Settings
@@ -26,11 +27,8 @@ async def main():
             await asyncio.sleep(0.5)
         else:
             raise RuntimeError("Docker service did not become healthy")
-    token = subprocess.check_output(
-        ["docker", "compose", "exec", "-T", "app", "cat", "/data/admin-token"], text=True
-    ).strip()
     async with httpx.AsyncClient(base_url=base + "/api/v1") as client:
-        (await client.post("/auth/login", json={"token": token})).raise_for_status()
+        await authenticate_async(client, Path(".data"), docker=True)
         accounts = (await client.get("/accounts")).json()
         account = (
             accounts[0]
@@ -55,8 +53,7 @@ async def main():
             )
             page = await browser.new_page(viewport={"width": 1440, "height": 1000})
             await page.goto(base)
-            await page.get_by_placeholder("输入 admin-token 文件中的口令").fill(token)
-            await page.get_by_role("button", name="进入控制台").click()
+            await sign_in_page(page, Path(".data"), docker=True)
             if args.configure_phone:
                 await page.get_by_role("button", name="账号管理").click()
                 await page.get_by_role("button", name="编辑", exact=True).first.click()

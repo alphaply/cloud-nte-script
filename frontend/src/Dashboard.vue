@@ -1,13 +1,14 @@
 <script setup lang="ts">
 import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { NAlert, NButton, NCheckbox, NEmpty, NForm, NFormItem, NInput, NInputNumber, NModal, NSelect, NSwitch, NTag, useMessage, useDialog } from 'naive-ui'
-import { api, defaults, statusLabels, timeLabel, type Account, type Run, type RunEvent, type Schedule, type Task, type QueueStats } from './api'
+import { api, defaults, statusLabels, timeLabel, type Account, type AuthStatus, type Run, type RunEvent, type Schedule, type Task, type QueueStats } from './api'
 import LiveSession from './LiveSession.vue'
 import CloudQueue from './QueueStats.vue'
 import RoutineSettings from './RoutineSettings.vue'
 import RunReport from './RunReport.vue'
 const message = useMessage(), dialog = useDialog()
 const authenticated = ref(false), booting = ref(true), token = ref(''), busy = ref(false)
+const authRequired = ref(true)
 const tab = ref('overview'), accounts = ref<Account[]>([]), runs = ref<Run[]>([]), schedules = ref<Schedule[]>([]), tasks = ref<Task[]>([]), diagnostics = ref<any>(null)
 const accountModal = ref(false), accountEdit = ref<string|null>(null), accountForm = ref({name:'',expected_uid:'',login_phone:'',enabled:true})
 const taskModal = ref(false), scheduleMode = ref(false), selectedAccount = ref<string|null>(null), selectedTask = ref('cloud_time'), params = ref<Record<string,any>>({}), cron = ref('0 9 * * *'), scheduleEnabled = ref(false)
@@ -33,9 +34,9 @@ async function refresh() {
   ;[accounts.value,runs.value,schedules.value,diagnostics.value,queueStats.value]=data
   if (detail.value) detail.value = runs.value.find(r=>r.id===detail.value?.id) || detail.value
 }
-async function signIn() { await perform(async()=>{ await api('/auth/login','POST',{token:token.value});token.value='';authenticated.value=true;tasks.value=await api<Task[]>('/tasks');await refresh() }) }
+async function signIn() { await perform(async()=>{ const status=await api<AuthStatus>('/auth/login','POST',{token:token.value});token.value='';authenticated.value=status.authenticated;authRequired.value=status.auth_required;tasks.value=await api<Task[]>('/tasks');await refresh() }) }
 async function signOut() { await api('/auth/logout','POST'); expire() }
-function expire() { authenticated.value=false; detail.value=null; stream?.close() }
+function expire() { authenticated.value=false;authRequired.value=true; detail.value=null; stream?.close() }
 function editAccount(account?:Account) { accountEdit.value=account?.id||null;accountForm.value={name:account?.name||'',expected_uid:account?.expected_uid||'',login_phone:account?.login_phone||'',enabled:account?.enabled??true};accountModal.value=true }
 async function saveAccount(startLogin=false) { await perform(async()=>{const saved=await api<Account>('/accounts'+(accountEdit.value?'/'+accountEdit.value:''),accountEdit.value?'PUT':'POST',{...accountForm.value,expected_uid:accountForm.value.expected_uid||null,login_phone:accountForm.value.login_phone||null});accountModal.value=false;await refresh();message.success('账号已保存');if(startLogin){const run=await api<Run>('/runs','POST',{account_id:saved.id,task_id:'login',params:{}});await openDetail(run)}}) }
 function openTask(account?:Account, kind='cloud_time', asSchedule=false) { selectedAccount.value=account?.id||accountOptions.value[0]?.value||null;selectedTask.value=kind;scheduleMode.value=asSchedule;params.value=defaults(tasks.value.find(t=>t.id===kind));cron.value='0 9 * * *';scheduleEnabled.value=false;taskModal.value=true }
@@ -54,14 +55,14 @@ async function runAction(run:Run,action:string){await perform(async()=>{await ap
 async function openQueueRun(id:string){await perform(async()=>openDetail(await api<Run>('/runs/'+id)))}
 function openRoutineTask(accountId:string,kind:string){openTask(accounts.value.find(account=>account.id===accountId),kind)}
 watch(detail,v=>{if(!v){stream?.close();stream=null}})
-onMounted(async()=>{window.addEventListener('auth-expired',expire);try{authenticated.value=(await api<{authenticated:boolean}>('/auth/status')).authenticated;if(authenticated.value){tasks.value=await api<Task[]>('/tasks');await refresh()}}catch(e){message.error((e as Error).message)}finally{booting.value=false}poll=setInterval(()=>refresh().catch(()=>{}),2500)})
+onMounted(async()=>{window.addEventListener('auth-expired',expire);try{const status=await api<AuthStatus>('/auth/status');authenticated.value=status.authenticated;authRequired.value=status.auth_required;if(authenticated.value){tasks.value=await api<Task[]>('/tasks');await refresh()}}catch(e){message.error((e as Error).message)}finally{booting.value=false}poll=setInterval(()=>refresh().catch(()=>{}),2500)})
 onBeforeUnmount(()=>{clearInterval(poll);stream?.close();window.removeEventListener('auth-expired',expire)})
 </script>
 <template>
   <div v-if="booting" class="boot">正在连接 Cloud NTE…</div>
-  <div v-else-if="!authenticated" class="login-page"><div class="login-art"><div class="brand"><span class="brand-mark">N</span>CLOUD NTE</div><h1>把日常交给助手。<br><em>时间留给海特洛。</em></h1><p>你的账号、计划与运行记录，集中在一处管理。</p><div class="orbit"><span>◈</span></div><small>LOCAL FIRST · BROWSER AUTOMATION</small></div><div class="login-form"><span class="eyebrow">CONTROL CENTER</span><h2>欢迎回来</h2><p>输入本机生成的管理口令，进入控制台。</p><NForm @submit.prevent="signIn"><NFormItem label="管理口令"><NInput v-model:value="token" type="password" show-password-on="click" placeholder="输入 admin-token 文件中的口令" @keyup.enter="signIn"/></NFormItem><NButton type="primary" block size="large" :loading="busy" @click="signIn">进入控制台 →</NButton></NForm><div class="login-note">口令保存在应用数据目录的 <code>admin-token</code> 文件中。Windows 默认位于 <code>%LOCALAPPDATA%\CloudNTE</code>；Docker 位于持久化数据卷。</div><small>管理口令与游戏登录验证码相互独立。</small></div></div>
+  <div v-else-if="!authenticated" class="login-page"><div class="login-art"><div class="brand"><span class="brand-mark">N</span>CLOUD NTE</div><h1>把日常交给助手。<br><em>时间留给海特洛。</em></h1><p>你的账号、计划与运行记录，集中在一处管理。</p><div class="orbit"><span>◈</span></div><small>LOCAL FIRST · BROWSER AUTOMATION</small></div><div class="login-form"><span class="eyebrow">CONTROL CENTER</span><h2>欢迎回来</h2><p>输入本机生成的管理口令，进入控制台。</p><NForm @submit.prevent="signIn"><NFormItem label="管理口令"><NInput v-model:value="token" type="password" show-password-on="click" placeholder="输入 admin-token 文件中的口令" @keyup.enter="signIn"/></NFormItem><NButton type="primary" block size="large" :loading="busy" @click="signIn">进入控制台 →</NButton></NForm><div class="login-note">口令保存在应用数据目录的 <code>admin-token</code> 文件中。Windows 默认位于 <code>%LOCALAPPDATA%\CloudNTE</code>；macOS 位于用户应用数据目录；Docker 位于持久化数据卷。</div><small>管理口令与游戏登录验证码相互独立。</small></div></div>
   <div v-else class="app-shell">
-    <aside class="sidebar"><div class="brand"><span class="brand-mark">N</span><div>CLOUD NTE<small>云异环助手</small></div></div><div class="nav-label">工作空间</div><nav><button v-for="item in tabs" :key="item.id" :class="{selected:tab===item.id}" @click="tab=item.id"><span>{{ item.icon }}</span>{{ item.label }}<i v-if="item.id==='runs' && waiting.length">{{ waiting.length }}</i></button></nav><div class="sidebar-bottom"><div class="engine-card"><span class="dot online"/>执行引擎在线<small>单账号串行 · {{ diagnostics?.headless?'无头模式':'有头调试' }}</small></div><button class="logout" @click="signOut">退出管理界面 ↗</button><small>Cloud NTE / v{{ diagnostics?.version||'0.1.0' }}</small></div></aside>
+    <aside class="sidebar"><div class="brand"><span class="brand-mark">N</span><div>CLOUD NTE<small>云异环助手</small></div></div><div class="nav-label">工作空间</div><nav><button v-for="item in tabs" :key="item.id" :class="{selected:tab===item.id}" @click="tab=item.id"><span>{{ item.icon }}</span>{{ item.label }}<i v-if="item.id==='runs' && waiting.length">{{ waiting.length }}</i></button></nav><div class="sidebar-bottom"><div class="engine-card"><span class="dot online"/>执行引擎在线<small>单账号串行 · {{ diagnostics?.headless?'无头模式':'有头调试' }}</small></div><button v-if="authRequired" class="logout" @click="signOut">退出管理界面 ↗</button><small v-else>免口令访问</small><small>Cloud NTE / v{{ diagnostics?.version||'0.1.0' }}</small></div></aside>
     <main><header class="topbar"><div class="breadcrumb">工作空间 <span>/</span> {{ title }}</div><span class="local-badge">● 本机工作空间</span></header><div class="page-content">
       <div class="page-heading"><div><span class="eyebrow">{{ tab==='overview'?'YOUR DAILY COMPANION':'CLOUD NTE / CONTROL CENTER' }}</span><h1>{{ title }}</h1><p>{{ tab==='overview'?'从这里安排今天的任务，查看每一次执行。':'管理你的云异环自动化工作空间。' }}</p></div><NButton type="primary" size="large" @click="tab==='accounts'?editAccount():openTask(undefined,'cloud_time',tab==='schedules')">＋ {{ tab==='accounts'?'添加账号':tab==='schedules'?'新建计划':'运行任务' }}</NButton></div>
       <NAlert v-if="diagnostics && !diagnostics.browser_installed" type="warning" style="margin-bottom:20px">浏览器运行时尚未就绪。请按 README 安装运行时后启动账号登录。</NAlert>
