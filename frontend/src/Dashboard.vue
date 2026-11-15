@@ -6,6 +6,7 @@ import LiveSession from './LiveSession.vue'
 import CloudQueue from './QueueStats.vue'
 import RoutineSettings from './RoutineSettings.vue'
 import RunReport from './RunReport.vue'
+import AccountActivityPanel from './AccountActivity.vue'
 const message = useMessage(), dialog = useDialog()
 const authenticated = ref(false), booting = ref(true), token = ref(''), busy = ref(false)
 const authRequired = ref(true)
@@ -15,7 +16,7 @@ const taskModal = ref(false), scheduleMode = ref(false), selectedAccount = ref<s
 const detail = ref<Run|null>(null), logEvents = ref<RunEvent[]>([])
 const queueStats = ref<QueueStats|null>(null)
 let poll: ReturnType<typeof setInterval> | undefined, stream: EventSource | null = null
-const tabs = [{id:'overview',label:'运行总览',icon:'◈'},{id:'accounts',label:'账号管理',icon:'◎'},{id:'routine',label:'日常与体力',icon:'☷'},{id:'schedules',label:'定时计划',icon:'◷'},{id:'queue',label:'云端排队',icon:'⋯'},{id:'runs',label:'任务与日志',icon:'≡'},{id:'system',label:'系统诊断',icon:'⚙'}]
+const tabs = [{id:'overview',label:'运行总览',icon:'◈'},{id:'accounts',label:'账号管理',icon:'◎'},{id:'activity',label:'资源与周记录',icon:'▤'},{id:'routine',label:'日常与体力',icon:'☷'},{id:'schedules',label:'定时计划',icon:'◷'},{id:'queue',label:'云端排队',icon:'⋯'},{id:'runs',label:'任务与日志',icon:'≡'},{id:'system',label:'系统诊断',icon:'⚙'}]
 const title = computed(() => tabs.find(t=>t.id===tab.value)?.label)
 const active = computed(() => runs.value.find(r=>r.status==='running'))
 const waiting = computed(() => runs.value.filter(r=>r.status==='queued'))
@@ -72,6 +73,7 @@ onBeforeUnmount(()=>{clearInterval(poll);stream?.close();window.removeEventListe
         <div class="overview-grid"><section class="panel current-run"><div class="section-title"><h2>当前执行</h2><span class="subtle">LIVE STATUS</span></div><template v-if="active"><div class="run-orbit running">◈</div><h3>{{ taskName(active.task_id) }}</h3><p>{{ name(active.account_id) }} · 开始于 {{ timeLabel(active.started_at) }}</p><NButton type="primary" secondary @click="openDetail(active)">查看执行与实时画面</NButton></template><template v-else><div class="run-orbit">◈</div><h3>一切就绪，等待下一次出发</h3><p>添加账号并完成登录，即可安排你的第一个任务。</p><NButton @click="accounts.length?openTask():editAccount()">{{ accounts.length?'选择任务':'添加第一个账号' }} →</NButton></template></section><section class="panel quick-start"><div class="section-title"><h2>开始使用</h2><span class="subtle">QUICK START</span></div><div class="step"><b>01</b><div><h3>添加并绑定账号</h3><p>为每个账号保留独立登录状态。</p></div></div><div class="step"><b>02</b><div><h3>完成一次登录</h3><p>在接管画面中处理验证码与短信。</p></div></div><div class="step"><b>03</b><div><h3>安排任务与计划</h3><p>按账号安排日常与周活，定时执行。</p></div></div><div class="poc-note">利用赠送的云游戏时长，无需运行本地游戏客户端。先保存任务配置，再启用计划。运行会占用云时长，部分日常、周活与浏览器适配仍在验证，请在运行详情核对结果。</div></section></div>
       </template>
       <CloudQueue v-if="tab==='queue'" :stats="queueStats" @open="openQueueRun"/>
+      <AccountActivityPanel v-if="tab==='activity'" :accounts="accounts" :runs="runs" @run="openRoutineTask" @open="openQueueRun"/>
       <RoutineSettings v-if="tab==='routine'" :accounts="accounts" :tasks="tasks" @run="openRoutineTask"/>
       <section v-if="tab==='accounts'" class="panel"><div class="section-title"><h2>我的账号 <span class="count">{{ accounts.length }}</span></h2><span class="subtle">每个账号独立保存登录态</span></div><NEmpty v-if="!accounts.length" description="还没有账号，先添加一个" style="padding:60px"/><div v-else class="account-grid"><article v-for="account in accounts" :key="account.id" class="account-card"><div class="account-top"><div class="avatar">{{ account.name.slice(0,1) }}</div><NTag :type="statusType(account.auth_status)" round size="small">{{ account.enabled?(statusLabels[account.auth_status]||account.auth_status):'已停用' }}</NTag></div><h3>{{ account.name }}</h3><p>UID {{ account.expected_uid || '首次登录后自动绑定' }}</p><div class="account-actions"><NButton size="small" type="primary" secondary :disabled="!account.enabled" @click="openTask(account,'login')">登录 / 接管</NButton><NButton size="small" :disabled="!account.enabled" @click="openTask(account)">运行任务</NButton><NButton text @click="editAccount(account)">编辑</NButton></div></article></div></section>
       <section v-if="tab==='schedules'" class="panel"><div class="section-title"><h2>定时计划</h2><span class="subtle">新建默认停用 · 错过的触发合并执行</span></div><NEmpty v-if="!schedules.length" description="没有计划，添加后可自动定时运行" style="padding:60px"/><div v-else class="table-wrap"><table><thead><tr><th>账号 / 任务</th><th>时间规则</th><th>下次运行</th><th>状态</th><th>操作</th></tr></thead><tbody><tr v-for="schedule in schedules" :key="schedule.id"><td><b>{{ name(schedule.account_id) }}</b><small>{{ taskName(schedule.task_id) }}</small></td><td><code>{{ schedule.cron }}</code><small>{{ schedule.timezone }}</small></td><td>{{ timeLabel(schedule.next_run_at) }}</td><td><NSwitch :value="schedule.enabled" @update:value="toggleSchedule(schedule)"/></td><td><NButton text type="error" @click="removeSchedule(schedule)">删除</NButton></td></tr></tbody></table></div></section>

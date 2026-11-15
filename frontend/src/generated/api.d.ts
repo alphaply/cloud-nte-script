@@ -193,6 +193,23 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/accounts/{account_id}/activity": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Account Activity */
+        get: operations["account_activity_api_v1_accounts__account_id__activity_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/accounts/{account_id}/routine/presets/{preset_id}": {
         parameters: {
             query?: never;
@@ -438,6 +455,25 @@ export interface paths {
 export type webhooks = Record<string, never>;
 export interface components {
     schemas: {
+        /** AccountActivity */
+        AccountActivity: {
+            /** Account Id */
+            account_id: string;
+            /** Timezone */
+            timezone: string;
+            /** Refresh Hour */
+            refresh_hour: number;
+            /** As Of */
+            as_of: number;
+            /** Game Date */
+            game_date: string;
+            /** Next Week At */
+            next_week_at: number;
+            /** Resources */
+            resources: components["schemas"]["ResourceSnapshot"][];
+            /** Weeks */
+            weeks: components["schemas"]["ActivityWeek"][];
+        };
         /** AccountInput */
         AccountInput: {
             /** Name */
@@ -471,6 +507,50 @@ export interface components {
             auth_status: string;
             /** Created At */
             created_at: number;
+        };
+        /** ActivityDay */
+        ActivityDay: {
+            /** Stamina Spent */
+            stamina_spent: number;
+            /** Stamina Claims */
+            stamina_claims: number;
+            /** Weekly Claims */
+            weekly_claims: number;
+            /** Vitality Spent */
+            vitality_spent: number;
+            /** City Rounds */
+            city_rounds: number;
+            /** Gifts Sent */
+            gifts_sent: number;
+            /** Game Date */
+            game_date: string;
+        };
+        /** ActivityTotals */
+        ActivityTotals: {
+            /** Stamina Spent */
+            stamina_spent: number;
+            /** Stamina Claims */
+            stamina_claims: number;
+            /** Weekly Claims */
+            weekly_claims: number;
+            /** Vitality Spent */
+            vitality_spent: number;
+            /** City Rounds */
+            city_rounds: number;
+            /** Gifts Sent */
+            gifts_sent: number;
+        };
+        /** ActivityWeek */
+        ActivityWeek: {
+            /** Week Start */
+            week_start: string;
+            /** Starts At */
+            starts_at: number;
+            /** Ends At */
+            ends_at: number;
+            totals: components["schemas"]["ActivityTotals"];
+            /** Days */
+            days: components["schemas"]["ActivityDay"][];
         };
         /** AuthStatus */
         AuthStatus: {
@@ -805,6 +885,29 @@ export interface components {
             version: string;
             /** Profiles */
             profiles?: components["schemas"]["CharacterProfile"][];
+        };
+        /** ResourceSnapshot */
+        ResourceSnapshot: {
+            /** Resource */
+            resource: string;
+            /** Label */
+            label: string;
+            /** Value */
+            value: number | null;
+            /** Last Value */
+            last_value: number | null;
+            /** Capacity */
+            capacity: number | null;
+            /** Observed At */
+            observed_at: number | null;
+            /** Source */
+            source: string | null;
+            /** Run Id */
+            run_id: string | null;
+            /** Needs Refresh */
+            needs_refresh: boolean;
+            /** Period Start */
+            period_start: number;
         };
         /** RoutineConfig */
         RoutineConfig: {
@@ -1372,6 +1475,37 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["RoutineConfig"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    account_activity_api_v1_accounts__account_id__activity_get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                account_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AccountActivity"];
                 };
             };
             /** @description Validation Error */

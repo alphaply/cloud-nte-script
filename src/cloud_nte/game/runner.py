@@ -32,6 +32,10 @@ class GiftScanParams(RoutineParams):
     timeout_seconds: int = Field(default=1200, ge=120, le=3600)
 
 
+class StatusParams(RoutineParams):
+    timeout_seconds: int = Field(default=1200, ge=120, le=3600)
+
+
 FATAL_CODES = {
     "video_stalled",
     "no_video",
@@ -204,6 +208,34 @@ async def daily_task(ctx, params):
 
 async def plan_task(ctx, params):
     return await run_game(ctx, params, inspect_plan)
+
+
+async def inspect_account_status(game, config):
+    from cloud_nte.game.city import open_owner_selection, read_vitality
+    from cloud_nte.game.navigation import read_stamina
+
+    remaining = await read_allowance(game)
+    stamina_value, capacity = await read_stamina(game)
+    await game.guide("activity")
+    activity_value = await daily.read_activity(game)
+    await open_owner_selection(game)
+    vitality = await read_vitality(game)
+    await game.capture_evidence("account_resources")
+    return {
+        "status": "succeeded",
+        "message": "已读取账户资源；未开战、领奖或消耗体力",
+        "resources": {
+            "stamina": stamina_value,
+            "stamina_capacity": capacity,
+            "weekly_remaining": remaining,
+            "activity": activity_value,
+            "vitality": vitality,
+        },
+    }
+
+
+async def status_task(ctx, params):
+    return await run_game(ctx, params, inspect_account_status)
 
 
 async def stamina_task(ctx, params):

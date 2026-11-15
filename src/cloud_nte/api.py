@@ -16,6 +16,7 @@ from sqlalchemy import select
 from sqlalchemy.exc import IntegrityError
 
 from cloud_nte import __version__
+from cloud_nte.account_activity import activity_summary
 from cloud_nte.auth import COOKIE, Auth
 from cloud_nte.cloud_queue import queue_statistics
 from cloud_nte.config import Settings
@@ -32,6 +33,7 @@ from cloud_nte.routine import (
     resolve_plan,
 )
 from cloud_nte.schemas import (
+    AccountActivity,
     AccountInput,
     AccountView,
     AuthStatus,
@@ -213,6 +215,14 @@ def create_app(settings: Settings | None = None, worker_target=None) -> FastAPI:
             if not account:
                 raise HTTPException(404, "账号不存在")
             return RoutineConfig.model_validate(account.routine_config or {})
+
+    @app.get("/api/v1/accounts/{account_id}/activity", response_model=AccountActivity)
+    def account_activity(account_id: str):
+        with app.state.sessions() as db:
+            account = db.get(Account, account_id)
+            if not account:
+                raise HTTPException(404, "账号不存在")
+            return activity_summary(db, account)
 
     def save_routine(
         account_id: str, body: RoutineConfig | None = None, preset_id: str | None = None

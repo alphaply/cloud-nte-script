@@ -3,7 +3,7 @@ from typing import Literal
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 from apscheduler.triggers.cron import CronTrigger
-from pydantic import BaseModel, ConfigDict, Field, field_validator
+from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 
 
 class StrictModel(BaseModel):
@@ -83,6 +83,66 @@ class EventView(BaseModel):
     level: str
     message: str
     details: dict
+
+
+class ResourceObservation(StrictModel):
+    resource: Literal["stamina", "weekly_remaining", "vitality", "activity"]
+    value: int = Field(ge=0, le=3000, strict=True)
+    capacity: int = Field(gt=0, le=3000, strict=True)
+    source: str = Field(min_length=1, max_length=80)
+    observed_at: float = Field(gt=0, allow_inf_nan=False)
+
+    @model_validator(mode="after")
+    def valid_capacity(self):
+        expected = {"weekly_remaining": 3, "vitality": 700, "activity": 100}.get(self.resource)
+        if expected is not None and (self.capacity != expected or self.value > expected):
+            raise ValueError("资源读数与容量不符")
+        return self
+
+
+class ResourceSnapshot(BaseModel):
+    resource: str
+    label: str
+    value: int | None
+    last_value: int | None
+    capacity: int | None
+    observed_at: float | None
+    source: str | None
+    run_id: str | None
+    needs_refresh: bool
+    period_start: float
+
+
+class ActivityTotals(BaseModel):
+    stamina_spent: int
+    stamina_claims: int
+    weekly_claims: int
+    vitality_spent: int
+    city_rounds: int
+    gifts_sent: int
+
+
+class ActivityDay(ActivityTotals):
+    game_date: str
+
+
+class ActivityWeek(BaseModel):
+    week_start: str
+    starts_at: float
+    ends_at: float
+    totals: ActivityTotals
+    days: list[ActivityDay]
+
+
+class AccountActivity(BaseModel):
+    account_id: str
+    timezone: str
+    refresh_hour: int
+    as_of: float
+    game_date: str
+    next_week_at: float
+    resources: list[ResourceSnapshot]
+    weeks: list[ActivityWeek]
 
 
 class LoginInput(StrictModel):

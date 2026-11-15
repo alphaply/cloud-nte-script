@@ -43,6 +43,8 @@ async def selection_ready(game, *, fresh=False):
 
 
 async def read_vitality(game, *, fresh=True):
+    from cloud_nte.account_activity import observe_resource
+
     # The success heading becomes readable before the top counter finishes
     # fading in. Retry only this read, without repeating any game input.
     for attempt in range(3):
@@ -52,6 +54,7 @@ async def read_vitality(game, *, fresh=True):
             if hit.score >= 0.85 and (value := parse_ratio(hit.text, 700)) is not None
         ]
         if len(values) == 1:
+            observe_resource(game, "vitality", values[0], 700, "owner_selection")
             return values[0]
         if len(values) > 1:
             break

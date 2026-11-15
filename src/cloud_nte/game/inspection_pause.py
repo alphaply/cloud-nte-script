@@ -57,15 +57,36 @@ class InspectionPause:
             raise TaskError("inspection_pause_unsafe", "菜单下仍有战斗计数，无法确认安全暂停")
         return True
 
+    async def return_from_guide(self):
+        # A read-only step can finish inside F1. Close only this verified panel;
+        # generic Esc loops could dismiss a reward or an unknown confirmation.
+        if not await self.game.find("探索指南", (0.04, 0, 0.25, 0.12), fresh=True, score=0.9):
+            return False
+        if not await self.game.find(
+            "环石获取", (0.16, 0, 0.25, 0.1), contains=True, score=0.85
+        ):
+            return False
+        await self.game.press("Escape")
+        deadline = monotonic() + 6
+        while monotonic() < deadline:
+            self.game.current = None
+            if await self.game.map_ready():
+                return True
+            await asyncio.sleep(0.3)
+        return False
+
     async def pause(self):
         self.disarm()
         await self.game.browser.input.release()
+        returned_from_guide = False
         if not await self.phone_visible():
             if not await self.game.map_ready():
-                raise TaskError(
-                    "inspection_pause_unconfirmed",
-                    "无法确认可暂停的游戏界面，结束诊断并退出云游戏",
-                )
+                returned_from_guide = await self.return_from_guide()
+                if not returned_from_guide:
+                    raise TaskError(
+                        "inspection_pause_unconfirmed",
+                        "无法确认可暂停的游戏界面，结束诊断并退出云游戏",
+                    )
             await self.game.press("Escape")
         # A sent Escape or a transient menu frame is not a parked session.
         deadline, confirmed = monotonic() + 5, 0
@@ -74,7 +95,10 @@ class InspectionPause:
             if confirmed >= 2:
                 self.paused = True
                 self.next_check = monotonic() + 5
-                return {"paused_in_menu": True}
+                return {
+                    "paused_in_menu": True,
+                    **({"returned_from_guide": True} if returned_from_guide else {}),
+                }
             await asyncio.sleep(0.3)
         raise TaskError("inspection_pause_unconfirmed", "未连续确认暂停菜单，结束诊断并退出云游戏")
 

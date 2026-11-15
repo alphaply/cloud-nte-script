@@ -72,6 +72,8 @@ async def wait_teleport(game, name, *, timeout=8):
 
 
 async def read_stamina(game: VisualGame, region=(0.77, 0.01, 0.14, 0.08)) -> tuple[int, int]:
+    from cloud_nte.account_activity import observe_resource
+
     candidates = []
     for hit in await game.texts(region, fresh=True):
         match = re.fullmatch(r"(\d{1,4})/(\d{2,4})", normalized_text(hit.text))
@@ -79,6 +81,7 @@ async def read_stamina(game: VisualGame, region=(0.77, 0.01, 0.14, 0.08)) -> tup
             candidates.append((int(match[1]), int(match[2])))
     if len(candidates) != 1:
         raise TaskError("stamina_unreadable", "无法可靠读取当前体力，不进入挑战")
+    observe_resource(game, "stamina", *candidates[0], "stamina_screen")
     return candidates[0]
 
 

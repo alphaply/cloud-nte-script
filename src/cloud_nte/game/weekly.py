@@ -32,12 +32,15 @@ def parse_allowance(text: str | list[str]) -> int | None:
 
 
 async def read_allowance(game) -> int:
+    from cloud_nte.account_activity import observe_resource
+
     await game.guide("domains")
     await game.click_text("异象巡礼", (0.1, 0.11, 0.88, 0.09))
     hits = await game.texts((0.41, 0.195, 0.3, 0.065), fresh=True)
     count = parse_allowance([hit.text for hit in hits if hit.score >= 0.8])
     if count is None:
         raise TaskError("weekly_allowance_unreadable", "无法可靠读取本周领奖次数，未进入周本")
+    observe_resource(game, "weekly_remaining", count, 3, "weekly_guide")
     await game.capture_evidence("weekly_allowance")
     return count
 

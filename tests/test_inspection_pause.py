@@ -57,6 +57,42 @@ async def test_unknown_or_defeat_screen_never_reports_a_successful_pause():
     game.press.assert_not_awaited()
 
 
+async def test_guide_read_returns_to_world_then_parks_without_closing_browser():
+    game, pause = session([])
+    phone = iter([False, True, True])
+
+    async def find(label, *args, **kwargs):
+        if label == "环期赏令":
+            return next(phone)
+        return label in {"探索指南", "环石获取"}
+
+    game.find.side_effect = find
+    game.map_ready.side_effect = [False, True]
+    assert await pause.pause() == {"paused_in_menu": True, "returned_from_guide": True}
+    assert pause.paused
+    assert [call.args for call in game.press.await_args_list] == [("Escape",), ("Escape",)]
+    game.browser.input.release.assert_awaited_once()
+
+
+async def test_partial_guide_heading_does_not_send_escape():
+    game, pause = session([], hud=False)
+    game.find.side_effect = lambda label, *a, **kw: label == "探索指南"
+    with pytest.raises(TaskError) as error:
+        await pause.pause()
+    assert error.value.code == "inspection_pause_unconfirmed"
+    game.press.assert_not_awaited()
+
+
+async def test_guide_that_does_not_close_has_bounded_wait_and_no_escape_spam(monkeypatch):
+    game, pause = session([], hud=False)
+    game.find.side_effect = lambda label, *a, **kw: label in {"探索指南", "环石获取"}
+    monkeypatch.setattr(inspection_pause, "monotonic", iter([0, 1, 7]).__next__)
+    with pytest.raises(TaskError) as error:
+        await pause.pause()
+    assert error.value.code == "inspection_pause_unconfirmed" and not pause.paused
+    game.press.assert_awaited_once_with("Escape")
+
+
 async def test_sent_escape_without_menu_is_bounded_and_unconfirmed(monkeypatch):
     game, pause = session([False, False])
     monkeypatch.setattr(inspection_pause, "monotonic", iter([0, 1, 6]).__next__)

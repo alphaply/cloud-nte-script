@@ -2,6 +2,7 @@ import asyncio
 import base64
 import queue
 import time
+import uuid
 from pathlib import Path
 
 import psutil
@@ -15,6 +16,13 @@ def worker_main(spec: dict, events, commands, cancel):
     """Spawn-safe worker entry point. Only the controller writes SQLite."""
 
     def emit(event):
+        if event.get("type") in {"step_result", "account_observation"}:
+            event = {
+                **event,
+                "recorded_at": time.time(),
+                "account_uid": spec["expected_uid"],
+                "event_id": uuid.uuid4().hex,
+            }
         try:
             events.put(event, timeout=1)
         except queue.Full:

@@ -5,6 +5,7 @@ export type Run = components['schemas']['RunView']
 export type Schedule = components['schemas']['ScheduleView']
 export type RunEvent = components['schemas']['EventView']
 export type QueueStats = components['schemas']['CloudQueueStats']
+export type AccountActivity = components['schemas']['AccountActivity']
 type ResolvedDefaults<T> = T extends (infer U)[] ? ResolvedDefaults<U>[] : T extends object ? {[K in keyof T]-?: ResolvedDefaults<NonNullable<T[K]>>} : T
 export type Routine = ResolvedDefaults<components['schemas']['RoutineConfig']>
 export type FarmTarget = ResolvedDefaults<components['schemas']['FarmTarget']>

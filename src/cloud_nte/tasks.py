@@ -11,11 +11,13 @@ from cloud_nte.browser import BrowserSession, CloudSite, TaskError
 from cloud_nte.game.runner import (
     GiftScanParams,
     RoutineParams,
+    StatusParams,
     city_task,
     daily_task,
     gift_scan_task,
     plan_task,
     stamina_task,
+    status_task,
     weekly_task,
 )
 from cloud_nte.schemas import StrictModel
@@ -297,6 +299,13 @@ async def probe_task(ctx: TaskContext, params: ProbeParams):
 
 
 TASKS = {
+    "account_status": {
+        "name": "读取账户状态",
+        "description": "进入游戏读取体力、周本次数、活跃度与都市活力；不战斗、不领奖，会占用云时长",
+        "params": StatusParams,
+        "run": status_task,
+        "schedulable": True,
+    },
     "city_vitality": {
         "name": "店长特供 · 都市活力",
         "description": "进入一咖舍，逐轮核对 1-1、挂机达标与结算；活力耗尽或未确认结果时停止",

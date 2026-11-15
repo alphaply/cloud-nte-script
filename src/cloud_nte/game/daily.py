@@ -112,6 +112,8 @@ async def mail(game: VisualGame):
 
 
 async def read_activity(game: VisualGame) -> int:
+    from cloud_nte.account_activity import observe_resource
+
     # An isolated large zero is missed by the detector after the daily reset.
     # Keep the whole header for OCR, then constrain the number to the labelled
     # counter. The 20/40/60/80/100 reward thresholds must never become its value.
@@ -134,6 +136,7 @@ async def read_activity(game: VisualGame) -> int:
             and 0.01 < labels[0].y - hit.y < 0.075
         ]
         if len(values) == 1:
+            observe_resource(game, "activity", values[0], 100, "activity_guide")
             return values[0]
         if len(values) > 1:
             break

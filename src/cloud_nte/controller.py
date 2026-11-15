@@ -10,6 +10,7 @@ from zoneinfo import ZoneInfo
 import psutil
 from apscheduler.schedulers.asyncio import AsyncIOScheduler
 from apscheduler.triggers.cron import CronTrigger
+from pydantic import ValidationError
 from sqlalchemy import delete, select
 
 from cloud_nte.cloud_queue import QUEUE_EVENT
@@ -177,7 +178,39 @@ class Controller:
                 self.event(db, run.id, QUEUE_EVENT, details=event["details"])
             elif event["type"] == "step_result":
                 self.event(
-                    db, run.id, event["message"], event.get("level", "info"), event["details"]
+                    db,
+                    run.id,
+                    event["message"],
+                    event.get("level", "info"),
+                    {
+                        **event["details"],
+                        **{
+                            key: event[key]
+                            for key in ("recorded_at", "account_uid", "event_id")
+                            if key in event
+                        },
+                    },
+                )
+            elif event["type"] == "account_observation":
+                from cloud_nte.schemas import ResourceObservation
+
+                try:
+                    reading = ResourceObservation.model_validate(event["details"])
+                    if reading.observed_at > time.time() + 5 or (
+                        run.started_at and reading.observed_at < run.started_at - 5
+                    ):
+                        raise ValueError("Observation timestamp outside this run")
+                except (ValidationError, ValueError):
+                    self.event(db, run.id, "资源读数未通过校验，未更新账户状态", "warning")
+                    continue
+                self.event(
+                    db,
+                    run.id,
+                    "账户资源读数",
+                    details={
+                        "account_observation": reading.model_dump(),
+                        "account_uid": event.get("account_uid"),
+                    },
                 )
             elif event["type"] in {"combat_summary", "combat_recovery"}:
                 label = (
@@ -211,7 +244,10 @@ class Controller:
                     terminal_runs = select(Run.id).where(Run.status.not_in(ACTIVE))
                     db.execute(
                         delete(RunEvent).where(
-                            RunEvent.created_at < cutoff, RunEvent.run_id.in_(terminal_runs)
+                            RunEvent.created_at < cutoff,
+                            RunEvent.run_id.in_(terminal_runs),
+                            RunEvent.details["step"].as_string().is_(None),
+                            RunEvent.details["account_observation"].as_string().is_(None),
                         )
                     )
                     self.last_cleanup = now
