@@ -54,6 +54,7 @@ class RotationPlanner:
     served: set[str] = field(default_factory=set)
     pending_switch: int | None = None
     switch_sent_at: float = 0
+    switch_retries: int = 0
     last_dodge: float = 0
     dodge_count: int = 0
     enhanced_used: bool = False
@@ -85,8 +86,16 @@ class RotationPlanner:
         if self.pending_switch is not None:
             if current == self.pending_switch:
                 self.pending_switch = None
+                self.switch_retries = 0
             elif now - self.switch_sent_at < 2.5:
                 return Decision("wait", "", "等待换人画面确认")
+            elif self.switch_retries < 2:
+                return Decision(
+                    "switch",
+                    str(self.pending_switch),
+                    "换人尚未生效，等待动作结束后有限重试",
+                    self.pending_switch,
+                )
             else:
                 return Decision("switch_failed", "", "换人后未确认目标角色", self.pending_switch)
         usable = [slot for slot in self.slots if hud.party_usable[slot - 1] is True]
@@ -165,6 +174,9 @@ class RotationPlanner:
 
     def sent(self, decision, now):
         if decision.kind == "switch":
+            self.switch_retries = (
+                self.switch_retries + 1 if self.pending_switch == decision.slot else 0
+            )
             self.pending_switch, self.switch_sent_at = decision.slot, now
         elif decision.kind == "dodge":
             self.last_dodge = now

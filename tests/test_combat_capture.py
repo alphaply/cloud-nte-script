@@ -69,3 +69,11 @@ def test_combat_portrait_motion_is_not_misreported_as_a_fallen_teammate():
     assert reading.active_slot == 1 and all(reading.party_usable)
     assert reading.health_ratio > 0.95
     assert not reading.skill.ready  # Visible cooldown 15.0 on the actual frame.
+
+
+def test_dimmed_benched_portraits_keep_their_visible_health_arcs():
+    pixels = cv2.imread(str(Path(__file__).parent / "fixtures" / "combat_tiles_dimmed.png"))
+    reading = observe_fast(VideoTiles(pixels, 0, 1, 0, 1, "video_tiles"))
+    assert reading.active_slot == 2 and all(reading.party_usable)
+    assert reading.health_ratio > 0.95
+    assert not reading.skill.ready

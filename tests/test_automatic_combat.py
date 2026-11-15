@@ -57,6 +57,20 @@ def test_missing_arcs_detect_depleted_party_but_blank_frame_has_no_active_role()
     assert combat_hud.portrait_state(np.zeros((1080, 1920, 3), np.uint8))[0] is None
 
 
+def test_depletion_needs_distinct_frames_of_the_same_teammate():
+    watch = continuous_combat.DepletionWatch()
+    for i in range(12):
+        usable = (False, True, True, True) if i % 2 == 0 else (True, False, True, True)
+        assert watch.update(i, hud(usable=usable), (1, 2, 3, 4), i * 0.2) == []
+    # Unknown health resets a suspect; repeated reads of one frame add no evidence.
+    assert watch.update(12, hud(usable=(True, None, True, True)), (1, 2, 3, 4), 2.4) == []
+    dead = hud(usable=(True, False, True, True))
+    assert watch.update(13, dead, (1, 2, 3, 4), 3) == []
+    assert watch.update(13, dead, (1, 2, 3, 4), 4) == []
+    assert watch.update(14, dead, (1, 2, 3, 4), 4.1) == []
+    assert watch.update(15, dead, (1, 2, 3, 4), 4.2) == [2]
+
+
 def test_visible_cooldown_overrides_white_icon_and_ambiguous_health_is_rejected():
     frame = fixture_frame("2")
     hits = [TextHit("12.5", 0.99, 1675 / 1920, 0.9, 0.02, 0.02)]
@@ -95,7 +109,25 @@ def test_low_health_switches_before_skills_and_never_to_depleted_slot():
     decision = planner.decide(hud(1, health=0.2, usable=(True, False, True, True)), 100)
     assert decision.kind == "switch" and decision.slot in (3, 4)
     planner.sent(decision, 100)
-    assert planner.decide(hud(), 103).kind == "switch_failed"
+    for now in (103, 106):
+        retry = planner.decide(hud(), now)
+        assert retry.kind == "switch" and retry.slot == decision.slot
+        planner.sent(retry, now)
+        assert planner.decide(hud(), now + 1).kind == "wait"
+    assert planner.decide(hud(), 109).kind == "switch_failed"
+
+
+def test_delayed_switch_confirmation_ends_retries_before_target_skill():
+    planner = RotationPlanner(("黑羽", "明音凛", "伊洛伊", "安魂曲"), CombatConfig())
+    switch = planner.decide(hud(), 100)
+    assert switch.kind == "switch" and switch.slot == 3
+    planner.sent(switch, 100)
+    retry = planner.decide(hud(), 103)
+    assert retry.kind == "switch" and retry.slot == 3
+    planner.sent(retry, 103)
+    after = planner.decide(hud(slot=3), 103.3)
+    assert after.kind == "skill" and after.slot == 3
+    assert planner.pending_switch is None and planner.switch_retries == 0
 
 
 def test_transform_ultimate_is_not_toggled_off_and_skill_is_not_repeated_blindly():
@@ -170,6 +202,31 @@ def fake_observer(**changes):
         ocr_calls=1,
     )
     return SimpleNamespace(**(values | changes))
+
+
+async def test_victory_keeps_last_unconfirmed_skill_in_the_totals(monkeypatch):
+    observer = fake_observer(hud=hud(e=True))
+    monkeypatch.setattr(continuous_combat, "CombatObserver", lambda game: observer)
+
+    async def send(game, decision):
+        assert decision.kind == "skill"
+        observer.outcome = "cleared"
+
+    monkeypatch.setattr(automatic_combat, "execute_input", send)
+    game = SimpleNamespace(
+        ctx=SimpleNamespace(combat_party=("测试",), emit=Mock(), log=Mock()),
+        browser=SimpleNamespace(input=SimpleNamespace(release=AsyncMock())),
+        capture_evidence=AsyncMock(),
+    )
+    result = await continuous_combat.fight(
+        game,
+        CombatConfig(auto_dodge=False),
+        evidence_prefix="test",
+        progress_reader=AsyncMock(return_value=(0, 1)),
+        advance=False,
+    )
+    assert result["cleared"] and result["skill_inputs"] == 1
+    assert result["cooldown_transitions"] == 0 and result["unconfirmed_skill_inputs"] == 1
 
 
 async def test_complete_counter_without_victory_sends_no_auto_inputs(monkeypatch):

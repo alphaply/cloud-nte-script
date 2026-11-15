@@ -24,6 +24,28 @@ async def test_combat_probe_does_not_enter_when_rewards_are_available(monkeypatc
     navigate.assert_not_awaited()
 
 
+@pytest.mark.parametrize(
+    "code,should_exit", [("combat_switch_unconfirmed", True), ("video_stalled", False)]
+)
+async def test_failed_probe_exits_live_arena_without_hiding_original_error(
+    monkeypatch, code, should_exit
+):
+    monkeypatch.setattr(weekly, "read_allowance", AsyncMock(return_value=0))
+    monkeypatch.setattr(navigation, "goto_domain", AsyncMock(return_value={"reward_cost": 60}))
+    original = TaskError(code, "stopped", details={"combat": {"attack_clicks": 97}})
+    monkeypatch.setattr(weekly, "enter_and_fight_weekly", AsyncMock(side_effect=original))
+    leave = AsyncMock()
+    monkeypatch.setattr(farming, "abandon_domain", leave)
+    with pytest.raises(TaskError) as failure:
+        await weekly.combat_probe(
+            SimpleNamespace(),
+            FarmTarget(category="weekly", target_name="贵腐巢母"),
+            RoutineConfig(),
+        )
+    assert failure.value is original
+    assert leave.await_count == int(should_exit)
+
+
 @pytest.mark.parametrize("after", [99, 100, 102])
 async def test_probe_checks_unchanged_allowance_and_no_stamina_debit(monkeypatch, after):
     monkeypatch.setattr(weekly, "read_allowance", AsyncMock(return_value=0))

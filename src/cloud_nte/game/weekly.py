@@ -120,7 +120,23 @@ async def combat_probe(game, target, config):
     info = await goto_domain(game, target)
     if info["reward_cost"] != 60:
         raise TaskError("weekly_cost_unconfirmed", "未确认周本奖励消耗，未进入诊断挑战")
-    combat = await enter_and_fight_weekly(game, info, config, 0, allow_zero=True)
+    try:
+        combat = await enter_and_fight_weekly(game, info, config, 0, allow_zero=True)
+    except TaskError as error:
+        # The development session can remain open after a bounded probe. Do not
+        # leave its party standing in a live arena after a handled combat error.
+        if error.status != "waiting_login" and error.code not in {
+            "account_mismatch",
+            "video_stalled",
+            "provider_network_error",
+            "no_video",
+            "network_offline",
+        }:
+            try:
+                await abandon_domain(game)
+            except TaskError as exit_error:
+                error.details["exit_error"] = exit_error.code
+        raise
     progress = {
         "diagnostic_only": True,
         "target_name": info["target_name"],

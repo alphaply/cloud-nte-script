@@ -2,7 +2,7 @@
 
 import asyncio
 import time
-from dataclasses import asdict
+from dataclasses import asdict, dataclass, field
 
 import numpy as np
 import psutil
@@ -35,6 +35,29 @@ def percentiles(values):
     )
 
 
+@dataclass
+class DepletionWatch:
+    """Require repeated evidence for the same teammate, not alternating dim icons."""
+
+    observations: dict[int, tuple[float, int]] = field(default_factory=dict)
+    last_frame: float | None = None
+
+    def update(self, frame_id, hud, slots, now):
+        if frame_id != self.last_frame:
+            self.last_frame = frame_id
+            for slot in slots:
+                if hud.party_usable[slot - 1] is False:
+                    since, count = self.observations.get(slot, (now, 0))
+                    self.observations[slot] = (since, count + 1)
+                else:
+                    self.observations.pop(slot, None)
+        return [
+            slot
+            for slot, (since, count) in self.observations.items()
+            if count >= 3 and now - since >= 1
+        ]
+
+
 async def fight(game, config, *, evidence_prefix, progress_reader=None, advance=True):
     from cloud_nte.game.automatic_combat import execute_input
     from cloud_nte.game.combat import encounter_progress
@@ -58,12 +81,11 @@ async def fight(game, config, *, evidence_prefix, progress_reader=None, advance=
         "attack_clicks": 0,
     }
     input_ages, attack_intervals, switch_skill_delays = [], [], []
-    last_attack = last_slot = last_frame = None
+    last_attack = last_slot = None
     pending_skill = None
     switch_confirmed_at = None
     missing_since = None
-    depleted_frames = 0
-    depleted_since = None
+    depletion = DepletionWatch()
     next_usage = 0
 
     def report():
@@ -72,6 +94,8 @@ async def fight(game, config, *, evidence_prefix, progress_reader=None, advance=
         observed = (observer.last_at - observer.first_at) if observer.frames > 1 else 0
         return {
             **stats,
+            "unconfirmed_skill_inputs": stats["unconfirmed_skill_inputs"]
+            + int(pending_skill is not None),
             "elapsed_seconds": round(elapsed, 1),
             "progress": observer.progress,
             "performance": {
@@ -130,17 +154,13 @@ async def fight(game, config, *, evidence_prefix, progress_reader=None, advance=
                 await asyncio.sleep(0.02)
                 continue
             missing_since = None
-            if tiles.frame_id != last_frame:
-                last_frame = tiles.frame_id
-                depleted = [i for i in planner.slots if hud.party_usable[i - 1] is False]
-                depleted_frames = depleted_frames + 1 if depleted else 0
-                depleted_since = (depleted_since or now) if depleted else None
-                if (depleted_frames >= 3 and now - depleted_since >= 1) or hud.health_ratio == 0:
-                    raise TaskError(
-                        "combat_party_down",
-                        "连续画面显示队友倒下或血量过低，准备传送恢复",
-                        details={"depleted_slots": depleted},
-                    )
+            depleted = depletion.update(tiles.frame_id, hud, planner.slots, now)
+            if depleted or hud.health_ratio == 0:
+                raise TaskError(
+                    "combat_party_down",
+                    "连续画面显示队友倒下或血量过低，准备传送恢复",
+                    details={"depleted_slots": depleted or [hud.active_slot]},
+                )
             if last_slot != hud.active_slot:
                 if planner.pending_switch == hud.active_slot:
                     stats["switches_confirmed"] += 1
@@ -172,17 +192,18 @@ async def fight(game, config, *, evidence_prefix, progress_reader=None, advance=
                 continue
             if decision.kind not in {"attack"}:
                 game.ctx.log("排轴输入：" + decision.reason)
-            input_ages.append((time.monotonic() - tiles.captured_at) * 1000)
+            input_at = time.monotonic()
+            input_ages.append((input_at - tiles.captured_at) * 1000)
             if decision.kind == "attack":
                 if last_attack is not None:
-                    attack_intervals.append((now - last_attack) * 1000)
-                last_attack = now
+                    attack_intervals.append((input_at - last_attack) * 1000)
+                last_attack = input_at
             if decision.kind == "skill":
                 if pending_skill:
                     stats["unconfirmed_skill_inputs"] += 1
-                pending_skill = (hud.active_slot, decision.key, now)
+                pending_skill = (hud.active_slot, decision.key, input_at)
                 if switch_confirmed_at is not None:
-                    switch_skill_delays.append((now - switch_confirmed_at) * 1000)
+                    switch_skill_delays.append((input_at - switch_confirmed_at) * 1000)
                     switch_confirmed_at = None
             await execute_input(game, decision)
             planner.sent(decision, time.monotonic())

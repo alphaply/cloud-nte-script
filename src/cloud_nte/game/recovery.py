@@ -1,4 +1,4 @@
-"""Recover a defeated party by a verified domain teleport, without consumables."""
+"""Recover a defeated party at a verified teleport tower, without consumables."""
 
 import asyncio
 import time

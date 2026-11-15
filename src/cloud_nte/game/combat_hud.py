@@ -64,7 +64,10 @@ def portrait_tiles(crops):
     for crop in crops:
         hsv = cv2.cvtColor(crop, cv2.COLOR_BGR2HSV)
         pink = (hsv[:, :, 0] >= 145) & (hsv[:, :, 1] > 90) & (hsv[:, :, 2] > 100)
-        white = (hsv[:, :, 1] < 80) & (hsv[:, :, 2] > 195)
+        # Benched portraits are dimmed during another character's animation.
+        # Their HP arc remains visible at lower brightness; treating only pure
+        # white pixels as health falsely reported full-health teammates as dead.
+        white = (hsv[:, :, 1] < 100) & (hsv[:, :, 2] > 150)
         active.append(float(pink[ACTIVE_MASK].mean()))
         # Combat animations shift/enlarge portraits by several pixels. A fixed
         # ring center falsely marked a full-health teammate as down in live play.
