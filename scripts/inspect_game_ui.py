@@ -19,6 +19,7 @@ from filelock import FileLock
 
 from cloud_nte.browser import BrowserSession, CloudSite, TaskError
 from cloud_nte.config import Settings
+from cloud_nte.game.inspection_actions import preflight_reload
 from cloud_nte.game.inspection_pause import InspectionPause
 from cloud_nte.tasks import TaskContext, available_budget, enter_world
 from cloud_nte.vision import Vision
@@ -35,11 +36,12 @@ async def inspect(args):
             f"file:{(args.data_dir / 'cloud-nte.db').as_posix()}?mode=ro", uri=True
         ) as db:
             accounts = db.execute(
-                "SELECT id, expected_uid FROM accounts WHERE enabled=1 AND auth_status='ready'"
+                "SELECT id, expected_uid, routine_config FROM accounts "
+                "WHERE enabled=1 AND auth_status='ready'"
             ).fetchall()
         if len(accounts) != 1:
             raise RuntimeError("Inspection requires exactly one ready account")
-        account_id, identity = accounts[0]
+        account_id, identity, routine_config = accounts[0]
         async with BrowserSession(
             settings.chrome_path, args.data_dir / "profiles" / account_id, headless=not args.headed
         ) as browser:
@@ -144,6 +146,7 @@ async def inspect(args):
                 record_progress,
                 artifact_dir=output,
                 run_id="inspection",
+                routine_config=json.loads(routine_config or "{}"),
                 _vision=vision,
             )
 
@@ -223,8 +226,34 @@ async def inspect(args):
                             kind = command["type"]
                             if kind == "quit":
                                 return
+                            if kind == "action":
+                                try:
+                                    source_checked = preflight_reload()
+                                except (SyntaxError, UnicodeError, OSError) as exc:
+                                    # A half-saved edit must leave the old modules,
+                                    # browser and safety watchdog intact. Repair
+                                    # the source, then issue the command again.
+                                    print(
+                                        json.dumps(
+                                            {
+                                                "action": command.get("name"),
+                                                "result": {
+                                                    "code": "inspection_reload_rejected",
+                                                    "browser_reused": True,
+                                                    "file": Path(
+                                                        getattr(exc, "filename", "") or ""
+                                                    ).name,
+                                                    "line": getattr(exc, "lineno", None),
+                                                },
+                                            }
+                                        ),
+                                        flush=True,
+                                    )
+                                    consumed += 1
+                                    continue
                             readonly_action = kind == "action" and command.get("name") in {
                                 "reload",
+                                "session_status",
                                 "combat_hud",
                                 "combat_capture_probe",
                             }
@@ -382,7 +411,11 @@ async def inspect(args):
                                 name = command["name"]
                                 try:
                                     if name == "reload":
-                                        result = {"modules_reloaded": True, "browser_reused": True}
+                                        result = {
+                                            "modules_reloaded": True,
+                                            "browser_reused": True,
+                                            **source_checked,
+                                        }
                                     elif name == "cultivation":
                                         result = asdict(await cultivation.read_cultivation(game))
                                     elif name in {
@@ -613,9 +646,16 @@ async def inspect(args):
                                         if hasattr(result, "__dataclass_fields__"):
                                             result = asdict(result)
                                     else:
-                                        raise ValueError("Unknown inspection action")
+                                        module = reload(
+                                            import_module("cloud_nte.game.inspection_actions")
+                                        )
+                                        result = await module.dispatch(game, command)
                                 except TaskError as exc:
-                                    if exc.status == "waiting_login" or name == "pause":
+                                    if (
+                                        exc.status == "waiting_login"
+                                        or name in {"pause", "standby", "teleport_safe"}
+                                        or exc.code.startswith("inspection_")
+                                    ):
                                         # Never leave a live character unattended
                                         # after an unconfirmed pause. The outer
                                         # finally releases inputs and exits cloud.

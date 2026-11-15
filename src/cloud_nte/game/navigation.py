@@ -186,14 +186,17 @@ async def goto_domain(game: VisualGame, target: FarmTarget) -> dict:
     stamina, capacity = await read_stamina(game)
     name = await select_guide_target(game, target)
     await wait_teleport(game, name)
-    await game.wait_text("收取奖励消耗", (0.72, 0.25, 0.27, 0.22))
+    cost_heading = await game.wait_text("收取奖励消耗", (0.72, 0.25, 0.27, 0.22))
     headings = await game.texts((0.8, 0.065, 0.18, 0.05))
     arena_name = next((hit.text for hit in headings if hit.score >= 0.85), None)
     if not arena_name:
         raise TaskError("domain_name_unreadable", "未识别副本地图标题，停止导航")
     await game.wait_text(name, (0.72, 0.04, 0.27, 0.75), contains=True)
     costs = []
-    for hit in await game.texts((0.9, 0.3, 0.09, 0.13)):
+    # The description above can wrap to more lines (observed at 720p), moving
+    # the cost row below the old fixed crop. Anchor the narrow numeric ROI to
+    # its verified heading; never scan other reward quantities on the panel.
+    for hit in await game.texts((0.9, max(0, cost_heading.y - 0.04), 0.09, 0.08)):
         match = re.fullmatch(r"[xX×](\d{1,3})", normalized_text(hit.text))
         if match and hit.score >= 0.8:
             costs.append(int(match[1]))
