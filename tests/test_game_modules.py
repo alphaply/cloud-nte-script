@@ -351,6 +351,44 @@ async def test_claim_survives_failure_to_exit_the_completed_domain(monkeypatch):
     assert ledger.spent == 40 and len(ledger.receipts) == 1
 
 
+@pytest.mark.parametrize("kind,cost", [("stamina", 40), ("weekly", 60)])
+async def test_confirmed_claim_is_reported_before_a_failing_screenshot(monkeypatch, kind, cost):
+    from cloud_nte.game import farming, navigation, targets, weekly
+    from cloud_nte.routine import FarmTarget
+
+    emitted = []
+    info = {"stamina": 100, "reward_cost": cost, "target_name": "测试副本", "arena_name": "入口"}
+    game = SimpleNamespace(
+        press=AsyncMock(),
+        wait_text=AsyncMock(),
+        texts=AsyncMock(return_value=[TextHit(str(cost), 0.99, 0.3, 0.65, 0.02, 0.03)]),
+        click_text=AsyncMock(),
+        capture_evidence=AsyncMock(side_effect=OSError("artifact disk unavailable")),
+        wait_map=AsyncMock(),
+        ctx=SimpleNamespace(emit=emitted.append),
+    )
+    ledger = StaminaLedger(200, 0)
+    monkeypatch.setattr(farming, "approach_treasure", AsyncMock())
+    monkeypatch.setattr(farming, "read_stamina", AsyncMock(return_value=(100 - cost, 360)))
+    monkeypatch.setattr(navigation, "goto_domain", AsyncMock(return_value=info))
+    monkeypatch.setattr(navigation, "approach_interaction", AsyncMock())
+    monkeypatch.setattr(navigation, "read_stamina", AsyncMock(return_value=(100 - cost, 360)))
+    monkeypatch.setattr(targets, "approach_treasure", AsyncMock())
+    monkeypatch.setattr(weekly, "asyncio", SimpleNamespace(sleep=AsyncMock()))
+    monkeypatch.setattr(weekly, "boss_encounter", AsyncMock(return_value={"cleared": True}))
+    with pytest.raises(OSError, match="artifact disk unavailable"):
+        if kind == "stamina":
+            await farming.claim_domain(game, info, ledger)
+        else:
+            await weekly.weekly_round(game, FarmTarget(), RoutineConfig(), ledger, 3)
+    assert len(emitted) == 1
+    receipt = emitted[0]["details"]
+    assert receipt["step"] == f"{kind}_claim" and receipt["verified"]
+    assert receipt["details"]["reward_verified"] and receipt["details"]["cost"] == cost
+    assert ledger.spent == cost and len(ledger.receipts) == 1
+    assert [call.args[0] for call in game.click_text.call_args_list].count("领取") == 1
+
+
 async def test_weekly_zero_allowance_never_enters_challenge(monkeypatch):
     from cloud_nte.game import weekly
 

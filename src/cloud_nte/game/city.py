@@ -286,6 +286,19 @@ async def owner_round(game, before, round_number=1):
                     },
                 }
             ]
+            if before > 0 and reward_seen:
+                game.ctx.emit(
+                    {
+                        "type": "step_result",
+                        "message": f"店长特供第 {round_number} 轮结算已确认",
+                        "details": {
+                            "step": "city_round",
+                            "status": "succeeded",
+                            "verified": True,
+                            "details": receipt,
+                        },
+                    }
+                )
             await game.capture_evidence(f"owner_returned_{round_number}")
             if before > 0 and not reward_seen:
                 raise TaskError(
@@ -337,18 +350,6 @@ async def _city_vitality(game, config):
             await select_owner_stage(game)
             receipt = await owner_round(game, before, number)
             rounds.append(receipt)
-            game.ctx.emit(
-                {
-                    "type": "step_result",
-                    "message": f"店长特供第 {number} 轮结算已确认",
-                    "details": {
-                        "step": "city_round",
-                        "status": "succeeded",
-                        "verified": True,
-                        "details": receipt,
-                    },
-                }
-            )
             before = receipt["after"]
             if before == 0:
                 stop_reason = "vitality_empty"

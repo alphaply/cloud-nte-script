@@ -172,12 +172,21 @@ def setup_round(monkeypatch, *, before=4, after=0, reward=True):
     return game
 
 
-async def test_positive_claim_requires_reward_and_exact_deduction(monkeypatch):
+@pytest.mark.parametrize("public", [False, True])
+async def test_positive_claim_requires_reward_and_exact_deduction(monkeypatch, public):
     game = setup_round(monkeypatch)
-    result = await city.owner_round(game, 4)
+    if public:
+        monkeypatch.setattr(city, "open_owner_selection", AsyncMock())
+        monkeypatch.setattr(city, "select_owner_stage", AsyncMock())
+        monkeypatch.setattr(city, "read_vitality", AsyncMock(side_effect=[4, 4, 4, 0]))
+        result = (await city.city_vitality(game, configured())).details["city_rounds"][0]
+    else:
+        result = await city.owner_round(game, 4)
     assert result["reward_verified"] and result["cost"] == 4
     assert game.city_receipts == [result]
     assert [call.args[0] for call in game.click_text.call_args_list] == ["开始营业", "领取"]
+    game.ctx.emit.assert_called_once()
+    assert game.ctx.emit.call_args.args[0]["details"]["details"] == result
 
 
 async def test_no_reward_popup_records_consumption_and_never_retries(monkeypatch):
@@ -188,6 +197,7 @@ async def test_no_reward_popup_records_consumption_and_never_retries(monkeypatch
     assert game.city_receipts[0]["cost"] == 4
     assert not game.step_results[0]["verified"]
     assert game.click_text.await_count == 2
+    game.ctx.emit.assert_not_called()
 
 
 async def test_changed_cost_does_not_claim(monkeypatch):
@@ -219,6 +229,15 @@ async def test_timeout_after_confirmation_keeps_receipt(monkeypatch):
         await city.owner_round(game, 4)
     assert game.step_results[0]["details"]["vitality_spent"] == 4
     assert game.step_results[0]["verified"]
+    game.ctx.emit.assert_called_once()
+    assert game.ctx.emit.call_args.args[0]["details"]["details"]["cost"] == 4
+
+
+async def test_zero_vitality_settlement_is_not_emitted_as_a_reward(monkeypatch):
+    game = setup_round(monkeypatch, before=0, after=0, reward=False)
+    result = await city.owner_round(game, 0)
+    assert result["settlement_verified"] and not result["reward_verified"]
+    game.ctx.emit.assert_not_called()
 
 
 async def test_high_revenue_without_goal_star_is_not_success(monkeypatch):

@@ -35,7 +35,6 @@ async def claim_domain(game, info, ledger: StaminaLedger):
     # A single click is final until this result is confirmed. Never retry it on a
     # missing image, reconnect, or timeout: that could double-spend stamina.
     await game.wait_text("获得道具", (0.36, 0.18, 0.28, 0.12), timeout=20)
-    await game.capture_evidence(f"domain_reward_{ledger.claims + 1}")
     after, capacity = await read_stamina(game, (0.56, 0.76, 0.14, 0.07))
     ledger.confirm(info["stamina"], after, costs[0], reward_seen=True)
     result = {
@@ -60,6 +59,8 @@ async def claim_domain(game, info, ledger: StaminaLedger):
             },
         }
     )
+    # Report the confirmed debit before optional disk/browser work can fail.
+    await game.capture_evidence(f"domain_reward_{ledger.claims}")
     await game.click_text("退出", (0.29, 0.82, 0.2, 0.1), contains=True)
     await game.wait_map()
     return result

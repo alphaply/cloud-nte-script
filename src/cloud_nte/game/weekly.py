@@ -121,7 +121,6 @@ async def weekly_round(game, target, config, ledger, before_allowance):
             "combat": combat,
         }
         ledger.receipts.append(claimed)
-        await game.capture_evidence(f"weekly_reward_{ledger.claims}")
         game.ctx.emit(
             {
                 "type": "step_result",
@@ -134,6 +133,7 @@ async def weekly_round(game, target, config, ledger, before_allowance):
                 },
             }
         )
+        await game.capture_evidence(f"weekly_reward_{ledger.claims}")
         await game.click_text("退出", (0.3, 0.81, 0.25, 0.12), contains=True)
         await game.wait_map()
         remaining = await read_allowance(game)
