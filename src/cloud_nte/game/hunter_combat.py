@@ -113,7 +113,7 @@ class HunterObserver(CombatObserver):
                     "message": "Boss 战斗状态更新",
                     "details": {
                         "kind": "boss_progress",
-                    "health_fraction": round(self.current_health, 3),
+                        "health_fraction": round(self.current_health, 3),
                         "minimum_health_fraction": round(self.minimum_health, 3),
                         **self.encounter.report(),
                     },

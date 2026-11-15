@@ -118,6 +118,10 @@ CPU 百分比按进程树采样，100% 约代表占用一个逻辑核；首个�
 `uv run python scripts/process_guard_smoke.py` 会启动独立测试浏览器，强制结束测试 Worker 并检查子进程回收。
 `uv run python scripts/remote_input_smoke.py` 用独立数据和本地合成滑块，验证桌面鼠标、移动端触摸、手机号自动填入和裁剪坐标映射，不操作真实验证码。
 
+真实账号开发诊断使用 `scripts/inspect_game_ui.py`，必须先停止使用同一数据目录的控制服务。`--interactive --pause-on-ready` 会在进场后释放输入，再用连续两张新画面确认 Esc 手机菜单；交互命令 `{"type":"action","name":"pause"}` 可再次停留，动作附加 `"pause_after":true` 会在动作结束后、全屏诊断 OCR 之前暂停。停留时每 5 秒检查菜单，无法确认、菜单消失或视频中断会结束诊断并退出云游戏。菜单可见不代表联网战斗一定暂停，未验证的场景应先退出挑战或回安全地点。
+
+修改后，动作命令会重新加载其使用的游戏模块；诊断主脚本、浏览器或暂停监视器的改动需要重启诊断进程。恢复用 `{"type":"action","name":"map"}` 重新确认大世界画面，再执行下一步；已经发送的领奖或消耗操作先核对结果。停在菜单仍占用云游戏会话，`--seconds` 总时限继续生效，`{"type":"quit"}` 正常退出并释放浏览器目录。
+
 参数和接口结构见 [架构说明](docs/architecture.md)，实测范围见 [验收记录](docs/acceptance.md)。
 生产使用真正的无头 Chrome；有头测试成功不能替代无头视频与操控验收。
 

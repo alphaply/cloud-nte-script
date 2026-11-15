@@ -19,20 +19,9 @@ from filelock import FileLock
 
 from cloud_nte.browser import BrowserSession, CloudSite, TaskError
 from cloud_nte.config import Settings
+from cloud_nte.game.inspection_pause import InspectionPause
 from cloud_nte.tasks import TaskContext, available_budget, enter_world
 from cloud_nte.vision import Vision
-
-
-async def pause_game(game):
-    await game.browser.input.release()
-    if not await game.find("环期赏令", (0.7, 0.2, 0.28, 0.5), fresh=True):
-        if not await game.map_ready():
-            raise TaskError(
-                "inspection_pause_unconfirmed", "当前不是已确认的游戏 HUD，保留界面供检查"
-            )
-        await game.press("Escape")
-    await game.wait_text("环期赏令", (0.7, 0.2, 0.28, 0.5), timeout=5)
-    return {"paused_in_menu": True}
 
 
 async def inspect(args):
@@ -192,6 +181,9 @@ async def inspect(args):
                         }
                     }""")
                     await snapshot("world")
+                    from cloud_nte.game.visual import VisualGame
+
+                    parking = InspectionPause(VisualGame(ctx))
                     for key, label in (
                         ()
                         if args.skip_basics
@@ -208,9 +200,7 @@ async def inspect(args):
                         await browser.page.keyboard.press("Escape", delay=80)
                         await asyncio.sleep(1)
                     if args.pause_on_ready:
-                        from cloud_nte.game.visual import VisualGame
-
-                        await pause_game(VisualGame(ctx))
+                        await parking.pause()
                         await snapshot("inspection_paused")
                     if not args.interactive:
                         return
@@ -224,6 +214,8 @@ async def inspect(args):
                             kind = command["type"]
                             if kind == "quit":
                                 return
+                            if kind not in {"capture", "inspect_input", "record"}:
+                                parking.disarm()
                             await site.require_identity(identity)
                             if kind == "key":
                                 key = command["key"]
@@ -375,7 +367,8 @@ async def inspect(args):
                                         await game.ensure_map()
                                         result = {"map_ready": True}
                                     elif name == "pause":
-                                        result = await pause_game(game)
+                                        parking.game = game
+                                        result = await parking.pause()
                                     elif name == "leave_domain":
                                         from cloud_nte.game.farming import abandon_domain
 
@@ -579,7 +572,10 @@ async def inspect(args):
                                     else:
                                         raise ValueError("Unknown inspection action")
                                 except TaskError as exc:
-                                    if exc.status == "waiting_login":
+                                    if exc.status == "waiting_login" or name == "pause":
+                                        # Never leave a live character unattended
+                                        # after an unconfirmed pause. The outer
+                                        # finally releases inputs and exits cloud.
                                         raise
                                     result = {
                                         "code": exc.code,
@@ -622,17 +618,17 @@ async def inspect(args):
                                 )
                             elif kind != "capture":
                                 raise ValueError("Unsupported inspection command")
+                            if kind == "action" and command.get("pause_after"):
+                                parking.game = game
+                                await parking.pause()
+                                print(json.dumps({"paused_in_menu": True}), flush=True)
                             await asyncio.sleep(max(0.5, min(10, command.get("wait", 2))))
                             if command.get("snapshot", True):
                                 await snapshot(command.get("label", f"command_{consumed}"))
                             if kind == "action" and command.get("pause_after"):
-                                try:
-                                    await pause_game(game)
-                                    await snapshot("inspection_paused")
-                                    print(json.dumps({"paused_in_menu": True}), flush=True)
-                                except TaskError as exc:
-                                    print(json.dumps({"pause_error": exc.code}), flush=True)
+                                await snapshot("inspection_paused")
                             consumed += 1
+                        await parking.check_idle()
                         await asyncio.sleep(0.5)
             except TimeoutError:
                 print("Inspection time budget reached", flush=True)
