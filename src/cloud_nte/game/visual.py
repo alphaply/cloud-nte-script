@@ -220,7 +220,11 @@ class VisualGame:
                     if (
                         maximum >= required
                         and maximum - second >= gap
-                        and (gold > 0).mean() >= 0.15
+                        # The circular boundary can clip the gold foreground
+                        # as well as the glyph outline (16/120 pixels in a live
+                        # frame). Keep the stricter shape, uniqueness and rim
+                        # constraints when allowing this smaller colored area.
+                        and (gold > 0).mean() >= (0.12 if rim_only else 0.15)
                     ):
                         hits.append(
                             TextHit(

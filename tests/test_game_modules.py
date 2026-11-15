@@ -140,6 +140,30 @@ async def test_fountain_rim_fragment_requires_unique_gold_at_the_rim(scale, vari
         assert hits[0].y * 1080 == pytest.approx(223.5, abs=1)
 
 
+@pytest.mark.parametrize("variant", ["rim", "interior", "white", "duplicate"])
+async def test_live_clipped_fountain_retains_sparse_gold_foreground(variant):
+    import cv2
+
+    # Only the 22x23 glyph crop from a 1920x1080 cloud frame is retained.
+    # Rim clipping leaves 16/120 gold pixels in its top-right fragment.
+    asset = cv2.imread(str(Path(__file__).parent / "fixtures" / "fountain_rim.png"))
+    if variant == "white":
+        asset = cv2.cvtColor(cv2.cvtColor(asset, cv2.COLOR_BGR2GRAY), cv2.COLOR_GRAY2BGR)
+    h, w = asset.shape[:2]
+    pixels = np.zeros((1080, 1920, 3), np.uint8)
+    origins = [(145, 128)] if variant == "interior" else [(79, 208)]
+    if variant == "duplicate":
+        origins.append((209, 208))
+    for x, y in origins:
+        pixels[y : y + h, x : x + w] = asset
+    game = object.__new__(VisualGame)
+    game.frame = AsyncMock(return_value=GameFrame(pixels, b"", 1920, 1080, 0))
+    hits = await game.markers("minimap_fountain", (0.022, 0.025, 0.112, 0.205))
+    assert len(hits) == (1 if variant == "rim" else 0)
+    if hits:
+        assert (hits[0].x * 1920, hits[0].y * 1080) == pytest.approx((90, 219.5))
+
+
 @pytest.mark.parametrize(
     "error,continue_expected",
     [
