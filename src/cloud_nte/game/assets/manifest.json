@@ -89,5 +89,12 @@
     "capture_date": "2026-11-15",
     "source": "Self-captured official cloud browser game UI; completed business goal star only",
     "sha256": "bb8d6bd664158500bd57ae5577e886a3dfb5ce3248751703b6242796fa08960c"
+  },
+  "gift_liked": {
+    "file": "gift_liked.png",
+    "reference_width": 1920,
+    "capture_date": "2026-11-15",
+    "source": "Self-captured official cloud browser game UI; liked gift badge only",
+    "sha256": "146cdedb9eabecb906bee9f6a202378197079aebc04c37c520d6380b3cfd9685"
   }
 }

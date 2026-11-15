@@ -64,8 +64,11 @@ class FarmTarget(StrictModel):
 
 class GiftTarget(StrictModel):
     character: str = Field(min_length=1, max_length=40)
-    gift: str = Field(min_length=1, max_length=60)
+    gift: str = Field(default="喜爱的普通礼物", min_length=1, max_length=60)
+    selection: Literal["manual", "liked_normal"] = "manual"
     count: int = Field(default=1, ge=1, le=3)
+    inventory_reserve: int = Field(default=0, ge=0, le=99999)
+    skip_max_affection: bool = True
     template_png: str = Field(default="", max_length=40000)
 
     @field_validator("template_png")
@@ -147,6 +150,7 @@ class RoutineConfig(StrictModel):
     default_targets: list[FarmTarget] = Field(default_factory=list, max_length=20)
     stamina_budget: int = Field(default=200, ge=0, le=3000)
     stamina_reserve: int = Field(default=0, ge=0, le=3000)
+    coffee_wait_seconds: int = Field(default=30, ge=8, le=180)
     refresh_hour: int = Field(default=5, ge=0, le=23)
     timezone: str = "Asia/Shanghai"
     gifts: list[GiftTarget] = Field(default_factory=list, max_length=10)

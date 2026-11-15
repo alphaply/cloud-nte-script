@@ -605,13 +605,32 @@ export interface components {
         GiftTarget: {
             /** Character */
             character: string;
-            /** Gift */
+            /**
+             * Gift
+             * @default 喜爱的普通礼物
+             */
             gift: string;
+            /**
+             * Selection
+             * @default manual
+             * @enum {string}
+             */
+            selection: "manual" | "liked_normal";
             /**
              * Count
              * @default 1
              */
             count: number;
+            /**
+             * Inventory Reserve
+             * @default 0
+             */
+            inventory_reserve: number;
+            /**
+             * Skip Max Affection
+             * @default true
+             */
+            skip_max_affection: boolean;
             /**
              * Template Png
              * @default
@@ -685,6 +704,11 @@ export interface components {
              * @default 0
              */
             stamina_reserve: number;
+            /**
+             * Coffee Wait Seconds
+             * @default 30
+             */
+            coffee_wait_seconds: number;
             /**
              * Refresh Hour
              * @default 5

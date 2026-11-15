@@ -66,7 +66,7 @@ async def inspect_plan(game, config):
 async def execute_steps(game, config, steps):
     handlers = {
         "mail": daily.mail,
-        "coffee": daily.coffee,
+        "coffee": lambda game: daily.coffee(game, config),
         "furniture": furniture,
         "fountain": lambda game: fountain(game, config),
         "gifts": lambda game: gifts(game, config),

@@ -3,7 +3,7 @@ import { onBeforeUnmount, ref } from 'vue'
 import { NAlert, NButton, NModal, NSpin, NTag } from 'naive-ui'
 import { api, statusLabels, type Run } from './api'
 
-type Gift = {slot:number;quantity:number|null;special:boolean;template_png:string;daily_remaining:number|null;character_remaining:number|null}
+type Gift = {slot:number;quantity:number|null;special:boolean;liked?:boolean;template_png:string;daily_remaining:number|null;character_remaining:number|null}
 const props=defineProps<{accountId:string;character:string}>()
 const emit=defineEmits<{close:[];selected:[gift:{character:string;gift:string;template_png:string}]}>()
 const run=ref<Run|null>(null), items=ref<Gift[]>([]), error=ref(''), starting=ref(false), capturedCharacter=ref(''), level=ref<number|null>(null)
@@ -44,12 +44,12 @@ onBeforeUnmount(()=>{disposed=true;clearTimeout(timer);if(active())void api(`/ru
     <NAlert v-if="error" type="error" style="margin-bottom:16px">{{error}}</NAlert>
     <div v-if="active()||starting" class="scan-status"><NSpin size="small"/>{{run?statusLabels[run.status]:'正在提交'}} · 可在队列查看运行日志</div>
     <NButton v-if="!active()&&!starting" type="primary" @click="start">{{items.length?'重新读取':'开始读取'}}</NButton>
-    <NAlert v-if="level===10" type="info" style="margin-top:16px">该角色当前好感度已满级，自动赠礼会跳过。</NAlert>
+    <NAlert v-if="level===10" type="info" style="margin-top:16px">该角色当前好感度已满级，是否继续赠送由该角色的配置决定。</NAlert>
     <p v-if="items.length" class="gift-help">点击一种普通礼物加入配置。特殊礼物已禁用；保存账号配置后才会用于自动赠礼。</p>
     <div class="gift-options">
       <button v-for="item in items" :key="item.slot" :disabled="item.special" @click="choose(item)">
         <img :src="`data:image/png;base64,${item.template_png}`" alt="游戏内礼物图标"/>
-        <span>{{item.quantity===null?'数量未完整显示':`持有 ${item.quantity}`}}</span><NTag v-if="item.special" size="small">特殊礼物</NTag><span v-else>选择此礼物</span>
+        <span>{{item.quantity===null?'数量未完整显示':`持有 ${item.quantity}`}}</span><NTag v-if="item.liked" size="small" type="success">角色喜爱</NTag><NTag v-if="item.special" size="small">不限次数 · 不赠送</NTag><span v-else>选择此礼物</span>
       </button>
     </div>
     <template #footer><NButton @click="close">{{active()?'停止读取并关闭':'关闭'}}</NButton></template>

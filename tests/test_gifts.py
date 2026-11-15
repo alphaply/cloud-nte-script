@@ -95,3 +95,90 @@ async def test_send_requires_both_counter_debits_and_is_never_retried(
         with pytest.raises(TaskError, match="停止重复赠送"):
             await gifts.give_once(game, target, before)
     assert game.click_text.await_count == 1
+
+
+@pytest.mark.parametrize("remaining,accepted", [(30, True), (7, False), (None, False)])
+async def test_automatic_choice_excludes_special_unliked_and_unreadable_stock(
+    monkeypatch, remaining, accepted
+):
+    target = GiftTarget(character="早雾", selection="liked_normal", inventory_reserve=7)
+    monkeypatch.setattr(
+        gifts, "inventory_quantity", AsyncMock(side_effect=[100, 80, 30, None, 0, remaining])
+    )
+    monkeypatch.setattr(
+        gifts, "liked_gift", AsyncMock(side_effect=lambda game, slot: slot in {0, 2})
+    )
+    counters = {"special": False, "daily": 10, "character": 3}
+    select = AsyncMock(side_effect=[{"special": True}, counters])
+    monkeypatch.setattr(gifts, "select_gift", select)
+    game = SimpleNamespace(frame=AsyncMock(), click_text=AsyncMock())
+    result = await gifts.select_liked_normal(game, target)
+    assert result == ((2, counters, remaining) if accepted else None)
+    assert [call.args[1] for call in select.await_args_list] == [0, 2]
+    game.click_text.assert_not_awaited()
+
+
+@pytest.mark.parametrize("skip_max", [True, False])
+async def test_auto_gifting_obeys_the_configured_max_affection_policy(monkeypatch, skip_max):
+    from unittest.mock import Mock
+
+    monkeypatch.setattr(gifts, "open_gifts", AsyncMock())
+    monkeypatch.setattr(gifts, "select_character", AsyncMock())
+    monkeypatch.setattr(gifts, "affection_level", AsyncMock(return_value=10))
+    monkeypatch.setattr(
+        gifts, "select_liked_normal",
+        AsyncMock(return_value=(2, {"special": False, "daily": 10, "character": 3}, 12)),
+    )
+    send = AsyncMock(return_value={"verified": True, "count": 1})
+    monkeypatch.setattr(gifts, "give_once", send)
+    game = SimpleNamespace(capture_evidence=AsyncMock(), ctx=SimpleNamespace(emit=Mock()))
+    result = await gifts.gifts(
+        game,
+        RoutineConfig(gifts=[GiftTarget(
+            character="早雾", selection="liked_normal", skip_max_affection=skip_max
+        )]),
+    )
+    if skip_max:
+        assert result.status == "skipped" and result.verified
+        send.assert_not_awaited()
+    else:
+        assert result.status == "succeeded" and result.details["gifts_sent"][0]["gift_slot"] == 2
+        send.assert_awaited_once()
+        game.ctx.emit.assert_called_once()
+
+
+async def test_repeated_auto_run_does_not_send_past_the_daily_target(monkeypatch):
+    monkeypatch.setattr(gifts, "open_gifts", AsyncMock())
+    monkeypatch.setattr(gifts, "select_character", AsyncMock())
+    monkeypatch.setattr(gifts, "affection_level", AsyncMock(return_value=4))
+    monkeypatch.setattr(
+        gifts, "select_liked_normal",
+        AsyncMock(return_value=(1, {"special": False, "daily": 9, "character": 2}, 30)),
+    )
+    send = AsyncMock()
+    monkeypatch.setattr(gifts, "give_once", send)
+    result = await gifts.gifts(
+        SimpleNamespace(capture_evidence=AsyncMock()),
+        RoutineConfig(gifts=[GiftTarget(character="早雾", selection="liked_normal", count=1)]),
+    )
+    assert result.status == "skipped" and result.verified
+    send.assert_not_awaited()
+
+
+@pytest.mark.parametrize("scale", [1, 2 / 3])
+async def test_preference_badge_is_local_to_its_gift_card(scale):
+    import cv2
+    import numpy as np
+
+    from cloud_nte.game.visual import GameFrame, VisualGame
+
+    pixels = np.zeros((1080, 1920, 3), np.uint8)
+    icon = cv2.imread("src/cloud_nte/game/assets/gift_liked.png")
+    h, w = icon.shape[:2]
+    pixels[486 : 486 + h, 1100 : 1100 + w] = icon
+    pixels = cv2.resize(pixels, None, fx=scale, fy=scale, interpolation=cv2.INTER_AREA)
+    height, width = pixels.shape[:2]
+    game = object.__new__(VisualGame)
+    game.frame = AsyncMock(return_value=GameFrame(pixels, b"", width, height, 0))
+    assert await gifts.liked_gift(game, 0)
+    assert not await gifts.liked_gift(game, 1)

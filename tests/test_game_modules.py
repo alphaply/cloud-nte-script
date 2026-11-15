@@ -539,3 +539,30 @@ async def test_coffee_preserves_only_confirmed_receipts_on_cleanup_failure(
         await daily.coffee(game)
     assert caught.value.details["reward_verified"] == verified
     assert caught.value.details["observed_pending"] == 100
+
+
+@pytest.mark.parametrize("timeout,delay", [(30, 12), (45, 40)])
+async def test_coffee_waits_for_delayed_response_without_clicking_again(monkeypatch, timeout, delay):
+    from types import MethodType
+
+    from cloud_nte.game import daily, visual
+
+    clock = [0.0]
+
+    async def sleep(seconds):
+        clock[0] += seconds
+
+    reward = TextHit("获得物品", 0.99, 0.5, 0.43, 0.08, 0.03)
+    game = SimpleNamespace(
+        tap=AsyncMock(),
+        find=AsyncMock(side_effect=lambda *a, **kw: reward if clock[0] >= delay else None),
+    )
+    game.wait_text = MethodType(VisualGame.wait_text, game)
+    monkeypatch.setattr(visual, "time", SimpleNamespace(monotonic=lambda: clock[0]))
+    monkeypatch.setattr(visual, "asyncio", SimpleNamespace(sleep=sleep))
+    pending = AsyncMock()
+    monkeypatch.setattr(daily, "coffee_pending", pending)
+    assert await daily.claim_coffee(game, reward, 100, timeout=timeout) == (reward, 100)
+    game.tap.assert_awaited_once()
+    pending.assert_not_awaited()
+    assert delay <= clock[0] < timeout

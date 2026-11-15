@@ -148,6 +148,7 @@ class VisualGame:
             "minimap_tower",
             "dialog_skip",
             "owner_goal",
+            "gift_liked",
         }:
             raise ValueError("Unknown game indicator")
         frame = await self.frame(fresh=fresh)

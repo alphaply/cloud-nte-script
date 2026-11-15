@@ -13,8 +13,9 @@ const options=computed(()=>props.accounts.map(a=>({label:a.name,value:a.id})))
 const dirty=computed(()=>!!config.value&&JSON.stringify(config.value)!==saved.value)
 const combatKeys=['attack','e','q','r','Shift','1','2','3','4'].map(value=>({value,label:({attack:'普通攻击',Shift:'闪避'} as Record<string,string>)[value]||value.toUpperCase()}))
 const giftIndex=ref<number|null>(null)
+const giftModes=[{value:'liked_normal',label:'自动选喜爱普通礼物（库存优先）'},{value:'manual',label:'使用指定礼物'}]
 function openGift(index:number){if(!config.value?.gifts[index]?.character.trim()){message.error('请先填写游戏内角色名称');return}giftIndex.value=index}
-function chooseGift(value:{character:string;gift:string;template_png:string}){const item=giftIndex.value===null?undefined:config.value?.gifts[giftIndex.value];if(item){item.character=value.character;item.template_png=value.template_png;if(!item.gift.trim())item.gift=value.gift}giftIndex.value=null}
+function chooseGift(value:{character:string;gift:string;template_png:string}){const item=giftIndex.value===null?undefined:config.value?.gifts[giftIndex.value];if(item){item.character=value.character;item.template_png=value.template_png;if(!item.gift.trim()||item.gift==='喜爱的普通礼物')item.gift=value.gift}giftIndex.value=null}
 let requestVersion=0
 watch(()=>props.accounts,accounts=>{if(!accountId.value&&accounts.length)accountId.value=accounts[0]!.id},{immediate:true})
 watch(accountId,async id=>{
@@ -46,6 +47,7 @@ function run(task:string){if(accountId.value&&canRun(task))emit('run',accountId.
         <div class="step-choices"><NCheckbox v-for="(label,id) in catalog.steps" :key="id" :checked="config.steps.includes(id as Routine['steps'][number])" @update:checked="value=>toggleStep(id,value)">{{label}}</NCheckbox></div>
         <ol class="routine-order"><li v-for="(step,index) in config.steps" :key="step"><span>{{catalog.steps[step]}}</span><NButton size="tiny" quaternary :disabled="index===0" aria-label="上移步骤" @click="moveStep(index,-1)">↑</NButton><NButton size="tiny" quaternary :disabled="index===config.steps.length-1" aria-label="下移步骤" @click="moveStep(index,1)">↓</NButton></li></ol>
         <NCheckbox v-model:checked="config.continue_on_step_failure">单项失败后继续可独立执行的日常（登录或连接异常仍会停止）</NCheckbox>
+        <div class="field-grid" style="margin-top:16px"><label>收菜单次等待（秒）<NInputNumber v-model:value="config.coffee_wait_seconds" :min="8" :max="180"/></label></div><p class="helper">等待营收报告和奖励弹窗，默认 30 秒。只有页面未变化且待提取余额未减少时才重试一次；发现扣减后不重复领取。</p>
       </section>
       <section class="panel"><div class="section-title"><h2>体力与培养计划</h2><NButton secondary :disabled="!canRun('stamina_farm')" @click="run('stamina_farm')">只运行清体力</NButton></div>
         <div class="switch-line"><div><b>优先游戏内培养计划</b><p>已设置时优先跟随培养目标；确认未设置才使用星期或默认安排。读取失败时停止清体力。</p></div><NSwitch v-model:value="config.prefer_game_cultivation"/></div>
@@ -57,12 +59,13 @@ function run(task:string){if(accountId.value&&canRun(task))emit('run',accountId.
         <div v-if="config.use_weekday_plan" class="weekday-list"><details v-for="(day,index) in weekdays" :key="day"><summary>{{day}} <span>{{Object.hasOwn(config.weekday_targets,index+1)?config.weekday_targets[index+1]?.length?'已配置目标':'休息日':'沿用默认'}}</span></summary><NCheckbox :checked="Object.hasOwn(config.weekday_targets,index+1)" @update:checked="value=>toggleDay(index+1,value)">为{{day}}单独安排</NCheckbox><TargetList v-if="Object.hasOwn(config.weekday_targets,index+1)" v-model="config.weekday_targets[index+1]!" :categories="catalog.categories"/></details></div>
       </section>
       <section class="panel">
-        <div class="section-title"><h2>羁遇赠礼</h2><NButton size="small" :disabled="config.gifts.length>=10" @click="config.gifts.push({character:'',gift:'',count:1,template_png:''})">＋ 添加赠礼</NButton></div>
-        <p class="helper">填写角色名后，读取库存并点选普通礼物。每个角色每天最多 3 份，总计最多 10 份；满好感度、次数不足或特殊礼物会跳过。同日再次运行只补足配置数量。</p>
+        <div class="section-title"><h2>羁遇赠礼</h2><NButton size="small" :disabled="config.gifts.length>=10" @click="config.gifts.push({character:'',gift:'喜爱的普通礼物',selection:'liked_normal',count:1,inventory_reserve:0,skip_max_affection:true,template_png:''})">＋ 添加赠礼</NButton></div>
+        <p class="helper">角色、好感度与次数由本地 OCR 判断，喜爱标记由本地图像识别。自动模式从首屏库存数量可读的喜爱普通礼物中选择，优先使用库存较多的一种；也可指定礼物。始终排除不限每日次数的特殊礼物。每个角色每日最多 3 份，总计最多 10 份，同日再次运行只补足配置数量。</p>
         <div v-for="(gift,index) in config.gifts" :key="index" class="gift-row">
-          <NInput v-model:value="gift.character" placeholder="游戏内角色名称" :maxlength="40"/>
-          <div class="gift-selection"><img v-if="gift.template_png" :src="`data:image/png;base64,${gift.template_png}`" alt="已选择的礼物"/><div><NInput v-model:value="gift.gift" placeholder="礼物备注（可修改）" :maxlength="60"/><NButton size="small" style="margin-top:6px" @click="openGift(index)">{{gift.template_png?'重新选择':'读取并选择礼物'}}</NButton></div></div>
-          <NInputNumber v-model:value="gift.count" :min="1" :max="3"/><NButton quaternary type="error" @click="config.gifts.splice(index,1)">移除</NButton>
+          <label>角色<NInput v-model:value="gift.character" placeholder="游戏内角色名称" :maxlength="40"/></label>
+          <div><label>选礼方式<NSelect v-model:value="gift.selection" :options="giftModes"/></label><div v-if="gift.selection==='manual'" class="gift-selection"><img v-if="gift.template_png" :src="`data:image/png;base64,${gift.template_png}`" alt="已选择的礼物"/><div><NInput v-model:value="gift.gift" placeholder="礼物备注（可修改）" :maxlength="60"/><NButton size="small" style="margin-top:6px" @click="openGift(index)">{{gift.template_png?'重新选择':'读取并选择礼物'}}</NButton></div></div></div>
+          <label>每日份数<NInputNumber v-model:value="gift.count" :min="1" :max="3"/></label><NButton quaternary type="error" @click="config.gifts.splice(index,1)">移除</NButton>
+          <div class="gift-rules"><label>至少保留库存<NInputNumber v-model:value="gift.inventory_reserve" :min="0" :max="99999"/></label><NCheckbox v-model:checked="gift.skip_max_affection">满好感度时跳过</NCheckbox></div>
         </div>
         <p v-if="!config.gifts.length" class="helper">尚未配置赠礼目标，日常会跳过此项。</p>
         <GiftPicker v-if="giftIndex!==null&&accountId&&config.gifts[giftIndex]" :key="`${accountId}-${giftIndex}`" :account-id="accountId" :character="config.gifts[giftIndex]!.character" @close="giftIndex=null" @selected="chooseGift"/>
@@ -79,4 +82,4 @@ function run(task:string){if(accountId.value&&canRun(task))emit('run',accountId.
 @media(max-width:1000px){.field-grid{grid-template-columns:repeat(2,minmax(0,1fr))}.preset-grid{grid-template-columns:1fr}.gift-row,.combat-row{grid-template-columns:1fr 1fr}}
 @media(max-width:600px){.routine-bar{align-items:stretch;flex-direction:column}.field-grid,.gift-row,.combat-row{grid-template-columns:1fr}.section-title{gap:12px;flex-wrap:wrap}.save-bottom{padding:12px}.save-bottom span{max-width:55%}}
 </style>
-<style scoped>.gift-selection{display:flex;align-items:center;gap:10px;min-width:0}.gift-selection img{width:56px;height:56px;border-radius:6px;flex-shrink:0}.gift-selection>div{min-width:0;flex:1}</style>
+<style scoped>.gift-row{padding:16px 0;border-bottom:1px solid #e3e9e2}.gift-row label{display:grid;gap:7px;font-size:12px;color:#63736a;min-width:0}.gift-row>div{min-width:0}.gift-rules{grid-column:1/-1;display:flex;align-items:end;gap:18px;flex-wrap:wrap}.gift-rules label{max-width:180px}.gift-selection{display:flex;align-items:center;gap:10px;min-width:0;margin-top:10px}.gift-selection img{width:56px;height:56px;border-radius:6px;flex-shrink:0}.gift-selection>div{min-width:0;flex:1}</style>

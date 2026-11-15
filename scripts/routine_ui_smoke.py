@@ -48,7 +48,7 @@ async def main():
         await page.screenshot(path=str(output / "routine-desktop.png"), full_page=True)
         # Changing a field marks the config dirty and disables run/preset until saved.
         await page.get_by_text("战斗动作与超时", exact=True).click()
-        await page.get_by_placeholder("填写游戏内关卡名称").fill("界面测试关卡")
+        await page.get_by_placeholder("1-1", exact=True).fill("1-1 新品练习 I")
         assert await page.get_by_role("button", name="运行日常", exact=True).is_disabled()
         await page.get_by_role("button", name="保存配置", exact=True).last.click()
         await page.get_by_text("账号日常配置已保存").wait_for()
@@ -94,6 +94,20 @@ async def main():
         )
         await page.get_by_role("button", name="添加赠礼", exact=False).click()
         await page.get_by_placeholder("游戏内角色名称", exact=True).fill("界面测试角色")
+        await page.locator(".gift-row .n-input-number input").first.fill("2")
+        await page.locator(".gift-row .n-input-number input").last.fill("5")
+        await page.locator("label").filter(has_text="收菜单次等待（秒）").locator("input").fill("45")
+        await page.get_by_role("button", name="保存配置", exact=True).last.click()
+        await page.get_by_text("当前账号配置已保存", exact=False).wait_for()
+        stored = await (await page.request.get(f"/api/v1/accounts/{account['id']}/routine")).json()
+        assert stored["coffee_wait_seconds"] == 45
+        assert stored["gifts"][0]["selection"] == "liked_normal"
+        assert stored["gifts"][0]["count"] == 2
+        assert stored["gifts"][0]["inventory_reserve"] == 5
+        await page.locator(".gift-row").screenshot(path=str(output / "automatic-gift-mobile.png"))
+        assert await page.evaluate("document.documentElement.scrollWidth <= innerWidth")
+        await page.locator(".gift-row .n-base-selection").click()
+        await page.get_by_text("使用指定礼物", exact=True).last.click()
         await page.get_by_role("button", name="读取并选择礼物", exact=True).click()
         await page.get_by_role("button", name="开始读取", exact=True).click()
         await page.locator(".gift-options button").last.wait_for()
@@ -164,6 +178,8 @@ async def main():
                     "mobile_overflow": False,
                     "partial_reward_visible": True,
                     "gift_picker_saved": True,
+                    "automatic_gift_settings_saved": True,
+                    "coffee_wait_saved": True,
                     "special_gift_disabled": True,
                     "errors": errors,
                 }

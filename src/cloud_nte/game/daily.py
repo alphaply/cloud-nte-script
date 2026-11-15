@@ -29,12 +29,12 @@ async def coffee_pending(game):
     return amounts[0]
 
 
-async def claim_coffee(game, button, before):
+async def claim_coffee(game, button, before, *, timeout=30):
     for attempt in range(2):
         await game.tap(button.x, button.y, settle=0.3)
         try:
             feedback = await game.wait_text(
-                ["营收报告", "获得物品"], (0.2, 0.12, 0.6, 0.5), timeout=8
+                ["营收报告", "获得物品"], (0.2, 0.12, 0.6, 0.5), timeout=timeout
             )
             return feedback, before
         except TaskError as exc:
@@ -56,7 +56,8 @@ async def claim_coffee(game, button, before):
             game.ctx.log("收菜点击后页面与余额未改变，重新定位按钮后重试一次")
 
 
-async def coffee(game: VisualGame):
+async def coffee(game: VisualGame, config=None):
+    wait_seconds = config.coffee_wait_seconds if config is not None else 30
     await open_city(game)
     # The city label floats above its 3D marker. Use the observed marker base,
     # only while the city and shop name are both present.
@@ -67,13 +68,13 @@ async def coffee(game: VisualGame):
     before = await coffee_pending(game)
     if before == 0:
         return skip("一咖舍暂无待提取营收", verified=True, pending=0)
-    feedback, before = await claim_coffee(game, button, before)
+    feedback, before = await claim_coffee(game, button, before, timeout=wait_seconds)
     reward_verified = normalized_text(feedback.text) == "获得物品"
     try:
         await game.capture_evidence("coffee_report")
         if normalized_text(feedback.text) == "营收报告":
             await game.click_text("确定", (0.3, 0.7, 0.4, 0.23))
-            await game.wait_text("获得物品", (0.2, 0.08, 0.6, 0.5))
+            await game.wait_text("获得物品", (0.2, 0.08, 0.6, 0.5), timeout=wait_seconds)
             reward_verified = True
         await game.dismiss_reward()
         await game.wait_text("商铺管理", (0, 0, 0.35, 0.15))

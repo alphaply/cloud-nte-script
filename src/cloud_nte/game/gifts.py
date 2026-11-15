@@ -1,4 +1,4 @@
-"""Explicitly selected gifts, with character and daily-counter confirmation."""
+"""Configured gifts, with local preference, inventory and counter confirmation."""
 
 import asyncio
 import base64
@@ -165,6 +165,39 @@ async def inventory_quantity(game, slot):
     return counts[0] if len(counts) == 1 else None
 
 
+async def liked_gift(game, slot):
+    x, y, width, height = gift_region(slot)
+    hits = await game.markers(
+        "gift_liked", (x + width * 0.65, y, width * 0.35, height * 0.3)
+    )
+    return len(hits) == 1
+
+
+async def select_liked_normal(game, target):
+    # The lower row's quantity can be clipped by the selected-item caption.
+    # Automatic selection requires a readable stock count, unlike an explicitly
+    # chosen icon, and never guesses that a partly visible number is sufficient.
+    await game.frame(fresh=True)
+    candidates = []
+    for slot in range(5):
+        quantity = await inventory_quantity(game, slot)
+        if quantity is not None and quantity > target.inventory_reserve:
+            if await liked_gift(game, slot):
+                candidates.append((quantity, slot))
+    for _, slot in sorted(candidates, key=lambda item: (-item[0], item[1])):
+        counters = await select_gift(game, slot, target.character)
+        if counters["special"]:
+            continue
+        quantity = await inventory_quantity(game, slot)
+        if (
+            quantity is not None
+            and quantity > target.inventory_reserve
+            and await liked_gift(game, slot)
+        ):
+            return slot, counters, quantity
+    return None
+
+
 async def selected_counters(game, *, fresh=True):
     hits = await game.texts(SELECTED_INFO, fresh=fresh)
     hits += await game.texts(SEND)
@@ -212,6 +245,7 @@ async def capture_gifts(game, character=""):
                 "slot": slot,
                 "quantity": count,
                 "special": counters["special"],
+                "liked": await liked_gift(game, slot),
                 "template_png": base64.b64encode(encoded.tobytes()).decode(),
                 "daily_remaining": counters["daily"],
                 "character_remaining": counters["character"],
@@ -280,27 +314,40 @@ async def gifts(game, config):
             goals[target.character] = goals.get(target.character, 0) + target.count
             goal = goals[target.character]
             await select_character(game, target.character)
-            if await affection_level(game) == 10:
+            if target.skip_max_affection and await affection_level(game) == 10:
                 skipped.append({"character": target.character, "reason": "好感度已满级"})
                 continue
-            if not target.template_png:
+            if target.selection == "manual" and not target.template_png:
                 raise TaskError(
                     "gift_template_missing",
                     "请先在赠礼设置中读取并选择具体礼物",
                     details={"character": target.character, "gift": target.gift},
                 )
             for _ in range(target.count):
-                slot = match_gift(await game.frame(fresh=True), target.template_png)
-                if slot is None:
-                    skipped.append(
-                        {
-                            "character": target.character,
-                            "gift": target.gift,
-                            "reason": "首屏没有可靠匹配的已配置礼物",
-                        }
-                    )
-                    break
-                before = await select_gift(game, slot, target.character)
+                if target.selection == "liked_normal":
+                    selected = await select_liked_normal(game, target)
+                    if selected is None:
+                        skipped.append(
+                            {
+                                "character": target.character,
+                                "reason": "首屏未找到喜爱、普通且库存高于保留量的礼物",
+                            }
+                        )
+                        break
+                    slot, before, quantity = selected
+                else:
+                    slot = match_gift(await game.frame(fresh=True), target.template_png)
+                    if slot is None:
+                        skipped.append(
+                            {
+                                "character": target.character,
+                                "gift": target.gift,
+                                "reason": "首屏没有可靠匹配的已配置礼物",
+                            }
+                        )
+                        break
+                    before = await select_gift(game, slot, target.character)
+                    quantity = await inventory_quantity(game, slot)
                 if before["special"]:
                     raise TaskError("gift_special_blocked", "所选物品为特殊礼物，未进行赠送")
                 if before["daily"] == 0 or 3 - before["character"] >= goal:
@@ -308,10 +355,17 @@ async def gifts(game, config):
                         {"character": target.character, "reason": "今日次数或配置目标已完成"}
                     )
                     break
-                quantity = await inventory_quantity(game, slot)
                 if quantity == 0 or (quantity is None and slot < 5):
                     raise TaskError("gift_inventory_unreadable", "未确认礼物库存，停止赠送")
+                if target.inventory_reserve and quantity is None:
+                    raise TaskError("gift_inventory_unreadable", "未读取完整库存，无法保证礼物保留量")
+                if quantity is not None and quantity <= target.inventory_reserve:
+                    skipped.append({"character": target.character, "reason": "礼物库存已达保留量"})
+                    break
                 receipt = await give_once(game, target, before)
+                receipt.update(
+                    selection=target.selection, gift_slot=slot, inventory_before=quantity
+                )
                 receipts.append(receipt)
                 game.ctx.emit(
                     {
@@ -332,7 +386,10 @@ async def gifts(game, config):
     if not receipts:
         return skip(
             "未新增赠礼，已记录各目标的跳过原因",
-            verified=all(item["reason"] != "首屏没有可靠匹配的已配置礼物" for item in skipped),
+            verified=all(
+                item["reason"] in {"好感度已满级", "今日次数或配置目标已完成", "礼物库存已达保留量"}
+                for item in skipped
+            ),
             gifts_sent=[],
             skipped_gifts=skipped,
         )
