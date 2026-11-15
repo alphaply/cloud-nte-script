@@ -1,13 +1,22 @@
 """Weekly reward allowance read from the guide before any travel or stamina spend."""
 
+import asyncio
 import re
+import time
 from dataclasses import asdict
 from datetime import datetime, timezone
 
 from cloud_nte.browser import TaskError
+from cloud_nte.game.availability import (
+    can_skip,
+    record_fallback,
+    remember_unavailable,
+    target_key,
+    unavailable_targets,
+)
 from cloud_nte.game.results import complete, skip
 from cloud_nte.game.visual import normalized_text
-from cloud_nte.routine import FarmTarget, resolve_plan
+from cloud_nte.routine import FarmTarget, WeeklyConfig, resolve_plan
 
 
 def parse_allowance(text: str | list[str]) -> int | None:
@@ -52,7 +61,7 @@ async def boss_encounter(game, target_name, config):
     )
 
 
-async def enter_weekly(game, info, remaining, *, allow_zero=False):
+async def open_entry(game, info, remaining, *, allow_zero=False):
     from cloud_nte.game.navigation import approach_interaction
 
     await approach_interaction(game, info["arena_name"], by_pointer=True)
@@ -70,11 +79,52 @@ async def enter_weekly(game, info, remaining, *, allow_zero=False):
     actual = parse_allowance([hit.text for hit in hits if hit.score >= 0.8])
     if actual is None or actual != remaining or (actual == 0 and not allow_zero):
         raise TaskError("weekly_allowance_changed", "周本入口剩余次数未与指南一致，未进入挑战")
+    return actual
+
+
+async def wait_matchmaking(game, timeout):
+    start = time.monotonic()
+    game.ctx.log(f"已开始周本匹配，最多等待 {timeout} 秒")
+    while time.monotonic() - start < timeout:
+        if await game.find("剩余敌人数", (0.02, 0.24, 0.18, 0.13), fresh=True):
+            return round(time.monotonic() - start, 2)
+        await asyncio.sleep(1)
+    cancel = await game.find("取消匹配", (0.2, 0.05, 0.78, 0.92), fresh=True, score=0.85)
+    if cancel:
+        await game.tap(cancel.x, cancel.y)
+    # A match can finish during the cancellation click. Observe the outcome and
+    # never start another mode/target until either entry or cancellation is known.
+    deadline = time.monotonic() + 8
+    while time.monotonic() < deadline:
+        if await game.find("剩余敌人数", (0.02, 0.24, 0.18, 0.13), fresh=True):
+            return round(time.monotonic() - start, 2)
+        title = await game.find("异象界域", (0, 0, 0.25, 0.12))
+        button = await game.find("匹配", (0.65, 0.87, 0.16, 0.08), score=0.85)
+        pending = await game.find("取消匹配", (0.2, 0.05, 0.78, 0.92), score=0.85)
+        if cancel and title and button and not pending:
+            await game.capture_evidence("weekly_match_timeout")
+            raise TaskError(
+                "weekly_match_timeout",
+                "周本匹配超时，已确认取消匹配，本次跳过此目标",
+                details={"safe_to_skip": True, "wait_seconds": round(time.monotonic() - start, 2)},
+            )
+        await asyncio.sleep(0.5)
+    raise TaskError("weekly_match_state_unknown", "匹配结束或取消状态未确认，停止后续操作")
+
+
+async def enter_weekly(game, info, remaining, *, allow_zero=False, settings=None):
+    settings = settings or WeeklyConfig()
+    actual = await open_entry(game, info, remaining, allow_zero=allow_zero)
+    if settings.mode == "matchmaking":
+        await game.click_text("匹配", (0.65, 0.87, 0.16, 0.08))
+        waited = await wait_matchmaking(game, settings.matchmaking_timeout_seconds)
+        return {"mode": settings.mode, "wait_seconds": waited}
     await game.click_text("进入", (0.8, 0.87, 0.14, 0.08))
     if actual == 0:
         await game.wait_text("本周领奖次数已用尽", (0.25, 0.43, 0.5, 0.13), contains=True)
         await game.click_text("确认", (0.51, 0.62, 0.19, 0.09))
     await game.wait_text("剩余敌人数", (0.02, 0.24, 0.18, 0.13), timeout=90)
+    return {"mode": settings.mode}
 
 
 async def enter_and_fight_weekly(game, info, config, remaining, *, allow_zero=False):
@@ -82,12 +132,14 @@ async def enter_and_fight_weekly(game, info, config, remaining, *, allow_zero=Fa
     from cloud_nte.game.recovery import RECOVERABLE, revive_party
 
     await prepare(game, config.combat)
-    recoveries = []
+    recoveries, entries = [], []
     for attempt in range(config.combat.max_retries + 1):
-        await enter_weekly(game, info, remaining, allow_zero=allow_zero)
+        entries.append(
+            await enter_weekly(game, info, remaining, allow_zero=allow_zero, settings=config.weekly)
+        )
         try:
             combat = await boss_encounter(game, info["target_name"], config)
-            return {**combat, "retries": attempt, "recoveries": recoveries}
+            return {**combat, "retries": attempt, "recoveries": recoveries, "entries": entries}
         except TaskError as error:
             if error.code not in RECOVERABLE or not config.combat.revive_by_teleport:
                 raise
@@ -280,33 +332,71 @@ async def weekly(game, config):
     available_rewards = config.weekly.max_rewards - ledger.weekly_claims
     if available_rewards <= 0:
         return skip("本次执行的周本领奖次数已达配置上限", verified=True, remaining=remaining)
-    claims = []
-    for index in range(min(remaining, available_rewards)):
+    claims, fallbacks, relevant = [], [], {}
+    blocked = unavailable_targets(game)
+    index, used_fallback = 0, False
+    while remaining > 0 and len(claims) < available_rewards:
+        for target in targets:
+            if target_key(target) in blocked:
+                relevant[target_key(target)] = blocked[target_key(target)]
+        available = [target for target in targets if target_key(target) not in blocked]
+        if not available:
+            if (
+                targets
+                and plan.source == "cultivation"
+                and not used_fallback
+                and config.unavailable_target_policy == "configured_fallback"
+            ):
+                targets = [
+                    FarmTarget(category="weekly", target_name=name)
+                    for name in config.weekly.targets
+                ]
+                used_fallback = True
+                index = 0
+                record_fallback(game, "cultivation", "weekly", fallbacks)
+                continue
+            break
+        target = available[index % len(available)]
         try:
-            result = await weekly_round(
-                game, targets[index % len(targets)], config, ledger, remaining
-            )
+            result = await weekly_round(game, target, config, ledger, remaining)
         except TaskError as exc:
+            if can_skip(exc):
+                relevant[target_key(target)] = await remember_unavailable(game, target, exc)
+                continue
             last_claim = exc.details.get("confirmed_claim")
             exc.details.update(
                 claims=claims + ([last_claim] if last_claim else []),
                 stamina_spent=ledger.spent - initial_spent,
                 run_stamina_spent=ledger.spent,
                 remaining=remaining,
+                unavailable_targets=list(relevant.values()),
+                fallbacks=fallbacks,
             )
             raise
         if result is None:
             break
         claims.append(result)
         remaining = result["remaining"]
+        index += 1
+    details = {
+        "remaining": remaining,
+        "unavailable_targets": list(relevant.values()),
+        "fallbacks": fallbacks,
+        "mode": config.weekly.mode,
+    }
     if not claims:
-        return skip("体力预算或剩余体力不足一次周本领奖", verified=True, remaining=remaining)
+        message = (
+            "周本目标不可用，已跳过；没有其他可执行的配置目标"
+            if relevant
+            else "体力预算或剩余体力不足一次周本领奖"
+        )
+        return skip(message, verified=True, **details)
     return complete(
         "周本奖励、体力扣除和剩余次数已确认",
         claims=claims,
         stamina_spent=ledger.spent - initial_spent,
         run_stamina_spent=ledger.spent,
-        remaining=remaining,
+        **details,
     )
 
 

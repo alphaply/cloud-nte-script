@@ -158,6 +158,23 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/routine/combat-profiles/validate": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Validate Combat Profiles */
+        post: operations["validate_combat_profiles_api_v1_routine_combat_profiles_validate_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/accounts/{account_id}/routine": {
         parameters: {
             query?: never;
@@ -455,6 +472,74 @@ export interface components {
             /** Created At */
             created_at: number;
         };
+        /** CharacterProfile */
+        CharacterProfile: {
+            /**
+             * Role
+             * @default balanced
+             * @enum {string}
+             */
+            role: "balanced" | "support" | "sub_dps" | "main_dps";
+            /** Skill Order */
+            skill_order?: ("e" | "q")[];
+            /**
+             * Priority
+             * @default 10
+             */
+            priority: number;
+            /**
+             * Field Seconds
+             * @default 4
+             */
+            field_seconds: number;
+            /**
+             * Burst Seconds
+             * @default 0
+             */
+            burst_seconds: number;
+            /**
+             * Ultimate Lock Seconds
+             * @default 3
+             */
+            ultimate_lock_seconds: number;
+            /**
+             * Cooldown Recheck Seconds
+             * @default 4
+             */
+            cooldown_recheck_seconds: number;
+            /**
+             * Enhanced E After Q
+             * @default false
+             */
+            enhanced_e_after_q: boolean;
+            /**
+             * Repeat E During Burst
+             * @default false
+             */
+            repeat_e_during_burst: boolean;
+            /**
+             * E Settle Seconds
+             * @default 0.35
+             */
+            e_settle_seconds: number;
+            /**
+             * Q Settle Seconds
+             * @default 0.7
+             */
+            q_settle_seconds: number;
+            /**
+             * E Hold Seconds
+             * @default 0.06
+             */
+            e_hold_seconds: number;
+            /**
+             * Q Hold Seconds
+             * @default 0.06
+             */
+            q_hold_seconds: number;
+            /** Character */
+            character: string;
+        };
         /** CityConfig */
         CityConfig: {
             /**
@@ -583,6 +668,7 @@ export interface components {
              * @default true
              */
             revive_by_teleport: boolean;
+            character_profiles?: components["schemas"]["ProfilePack"];
             /** Actions */
             actions?: components["schemas"]["CombatAction"][];
         };
@@ -699,6 +785,16 @@ export interface components {
              */
             requires_game_read: boolean;
         };
+        /** ProfilePack */
+        ProfilePack: {
+            /**
+             * Version
+             * @default custom
+             */
+            version: string;
+            /** Profiles */
+            profiles?: components["schemas"]["CharacterProfile"][];
+        };
         /** RoutineConfig */
         RoutineConfig: {
             /**
@@ -725,6 +821,12 @@ export interface components {
             };
             /** Default Targets */
             default_targets?: components["schemas"]["FarmTarget"][];
+            /**
+             * Unavailable Target Policy
+             * @default configured_fallback
+             * @enum {string}
+             */
+            unavailable_target_policy: "skip" | "configured_fallback";
             /**
              * Stamina Budget
              * @default 200
@@ -874,6 +976,17 @@ export interface components {
         };
         /** WeeklyConfig */
         WeeklyConfig: {
+            /**
+             * Mode
+             * @default solo
+             * @enum {string}
+             */
+            mode: "solo" | "matchmaking";
+            /**
+             * Matchmaking Timeout Seconds
+             * @default 120
+             */
+            matchmaking_timeout_seconds: number;
             /** Targets */
             targets?: string[];
             /**
@@ -1133,6 +1246,39 @@ export interface operations {
                 };
                 content: {
                     "application/json": unknown;
+                };
+            };
+        };
+    };
+    validate_combat_profiles_api_v1_routine_combat_profiles_validate_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["ProfilePack"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ProfilePack"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
                 };
             };
         };

@@ -6,6 +6,7 @@ from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 from pydantic import Field, field_validator, model_validator
 
+from cloud_nte.combat_profiles import ProfilePack
 from cloud_nte.schemas import StrictModel
 
 StepId = Literal[
@@ -120,6 +121,7 @@ class CombatConfig(StrictModel):
     dodge_interval_seconds: float = Field(default=2.5, ge=1, le=10)
     switch_health_ratio: float = Field(default=0.35, ge=0.1, le=0.8)
     revive_by_teleport: bool = True
+    character_profiles: ProfilePack = Field(default_factory=ProfilePack)
     actions: list[CombatAction] = Field(
         default_factory=lambda: [
             CombatAction(key="e"),
@@ -140,6 +142,8 @@ class CombatConfig(StrictModel):
 
 
 class WeeklyConfig(StrictModel):
+    mode: Literal["solo", "matchmaking"] = "solo"
+    matchmaking_timeout_seconds: int = Field(default=120, ge=15, le=600)
     targets: list[str] = Field(default_factory=list, max_length=12)
     start_weekday: int = Field(default=1, ge=1, le=7)
     max_rewards: int = Field(default=3, ge=1, le=3)
@@ -167,6 +171,7 @@ class RoutineConfig(StrictModel):
     use_weekday_plan: bool = False
     weekday_targets: dict[int, list[FarmTarget]] = Field(default_factory=dict)
     default_targets: list[FarmTarget] = Field(default_factory=list, max_length=20)
+    unavailable_target_policy: Literal["skip", "configured_fallback"] = "configured_fallback"
     stamina_budget: int = Field(default=200, ge=0, le=3000)
     stamina_reserve: int = Field(default=0, ge=0, le=3000)
     coffee_wait_seconds: int = Field(default=30, ge=8, le=180)
@@ -272,6 +277,21 @@ def resolve_plan(
         explanation=explanation,
         requires_game_read=pending,
     )
+
+
+def fallback_plan(config: RoutineConfig, now: datetime, current: PlanResolution):
+    """Called only when remaining targets are explicitly unavailable, never on OCR failure."""
+    if config.unavailable_target_policy != "configured_fallback" or not current.targets:
+        return None
+    if current.source == "cultivation":
+        # A configured empty weekday remains a rest day and ends this chain.
+        return resolve_plan(config, now, cultivation_state="empty")
+    if current.source == "weekday":
+        return resolve_plan(
+            config.model_copy(update={"prefer_game_cultivation": False, "use_weekday_plan": False}),
+            now,
+        )
+    return None
 
 
 PRESETS = [

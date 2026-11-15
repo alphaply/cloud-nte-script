@@ -4,15 +4,19 @@ import { NAlert, NButton, NCheckbox, NEmpty, NInput, NInputNumber, NSelect, NSwi
 import { api, type Account, type Routine, type PlanResolution, type Task } from './api'
 import TargetList from './TargetList.vue'
 import GiftPicker from './GiftPicker.vue'
+import CombatProfiles from './CombatProfiles.vue'
 const props=defineProps<{accounts:Account[];tasks:Task[]}>()
 const emit=defineEmits<{(e:'run',accountId:string,taskId:string):void}>()
-type Catalog={steps:Record<string,string>;categories:Record<string,string>;presets:{id:string;name:string;description:string}[]}
+type CombatPack=Routine['combat']['character_profiles']
+type Catalog={steps:Record<string,string>;categories:Record<string,string>;presets:{id:string;name:string;description:string}[];combat_profiles:CombatPack;default_combat_profile:Omit<CombatPack['profiles'][number],'character'>}
 const message=useMessage(), accountId=ref<string|null>(null), config=ref<Routine|null>(null), saved=ref(''), preview=ref<PlanResolution|null>(null), catalog=ref<Catalog|null>(null), busy=ref(false)
 const weekdays=['周一','周二','周三','周四','周五','周六','周日']
 const options=computed(()=>props.accounts.map(a=>({label:a.name,value:a.id})))
 const dirty=computed(()=>!!config.value&&JSON.stringify(config.value)!==saved.value)
 const combatKeys=['attack','e','q','r','Shift','1','2','3','4'].map(value=>({value,label:({attack:'普通攻击',Shift:'闪避'} as Record<string,string>)[value]||value.toUpperCase()}))
 const combatModes=[{value:'automatic',label:'自动排轴（识别技能、冷却与血量）'},{value:'sequence',label:'手工动作序列'}]
+const unavailablePolicies=[{value:'configured_fallback',label:'跳过不可用目标，再尝试已配置的备用计划'},{value:'skip',label:'仅跳过，在当前计划内继续'}]
+const weeklyModes=[{value:'solo',label:'单人挑战'},{value:'matchmaking',label:'匹配挑战'}]
 const giftIndex=ref<number|null>(null)
 const giftModes=[{value:'liked_normal',label:'自动选喜爱普通礼物（库存优先）'},{value:'manual',label:'使用指定礼物'}]
 function openGift(index:number){if(!config.value?.gifts[index]?.character.trim()){message.error('请先填写游戏内角色名称');return}giftIndex.value=index}
@@ -51,7 +55,9 @@ function run(task:string){if(accountId.value&&canRun(task))emit('run',accountId.
         <div class="field-grid" style="margin-top:16px"><label>收菜单次等待（秒）<NInputNumber v-model:value="config.coffee_wait_seconds" :min="8" :max="180"/></label></div><p class="helper">等待营收报告和奖励弹窗，默认 30 秒。只有页面未变化且待提取余额未减少时才重试一次；发现扣减后不重复领取。</p>
       </section>
       <section class="panel"><div class="section-title"><h2>体力与培养计划</h2><NButton secondary :disabled="!canRun('stamina_farm')" @click="run('stamina_farm')">只运行清体力</NButton></div>
-        <div class="switch-line"><div><b>优先游戏内培养计划</b><p>已设置时优先跟随培养目标；确认未设置才使用星期或默认安排。读取失败时停止清体力。</p></div><NSwitch v-model:value="config.prefer_game_cultivation"/></div>
+        <div class="switch-line"><div><b>优先游戏内培养计划</b><p>已设置时优先跟随培养目标；完成培养目标后停止清体力。确认未设置时使用星期或默认安排。</p></div><NSwitch v-model:value="config.prefer_game_cultivation"/></div>
+        <label class="field-label" style="margin-top:16px">目标未解锁或不可用时<NSelect v-model:value="config.unavailable_target_policy" :options="unavailablePolicies"/></label>
+        <p class="helper">明确未解锁时本次不再尝试该目标。可按培养 → 星期 → 默认计划回退；周本继续其他配置目标。休息日、培养已完成、读取失败和领奖不明不会触发额外刷本。</p>
         <NAlert v-if="preview" type="info" style="margin:16px 0">已保存方案：{{preview.explanation}}。游戏日期 {{preview.game_date}}（{{weekdays[preview.weekday-1]}}）。</NAlert>
         <div class="field-grid"><label>本次体力消耗上限<NInputNumber v-model:value="config.stamina_budget" :min="0" :max="3000"/></label><label>至少保留体力<NInputNumber v-model:value="config.stamina_reserve" :min="0" :max="3000"/></label><label>游戏刷新小时<NInputNumber v-model:value="config.refresh_hour" :min="0" :max="23"/></label><label>计划时区<NInput v-model:value="config.timezone" placeholder="Asia/Shanghai"/></label></div>
         <p class="helper">刷新小时用于计算星期归属，请按当前游戏规则设置。按确认的领奖次数记账；不自动购买或补充体力。</p>
@@ -72,10 +78,10 @@ function run(task:string){if(accountId.value&&canRun(task))emit('run',accountId.
         <p v-else class="helper">批量界面按目标好感等级自动配礼。助手只提交与所选普通礼物一致、份数和保留库存都符合设置的单种方案；其余情况逐份赠送。每批仍核对全账号及角色次数扣减，不使用不限次数礼物。</p>
         <GiftPicker v-if="giftIndex!==null&&accountId&&config.gifts[giftIndex]" :key="`${accountId}-${giftIndex}`" :account-id="accountId" :character="config.gifts[giftIndex]!.character" @close="giftIndex=null" @selected="chooseGift"/>
       </section>
-      <section class="panel"><div class="section-title"><h2>异象巡礼周本</h2><NButton secondary :disabled="!canRun('weekly_boss')" @click="run('weekly_boss')">运行周本</NButton></div><NSelect v-model:value="config.weekly.targets" multiple filterable tag :options="config.weekly.targets.map(value=>({value,label:value}))" placeholder="填写游戏内周本名称，回车添加；按顺序轮换"/><div class="field-grid" style="margin-top:16px"><label>每周开始运行日<NSelect v-model:value="config.weekly.start_weekday" :options="weekdays.map((label,index)=>({label,value:index+1}))"/></label><label>本次最多领奖次数<NInputNumber v-model:value="config.weekly.max_rewards" :min="1" :max="3"/></label></div><p class="helper">先读取游戏中的本周剩余次数与体力，再决定挑战数量。未配置目标时跳过。</p></section>
+      <section class="panel"><div class="section-title"><h2>异象巡礼周本</h2><NButton secondary :disabled="!canRun('weekly_boss')" @click="run('weekly_boss')">运行周本</NButton></div><NSelect v-model:value="config.weekly.targets" multiple filterable tag :options="config.weekly.targets.map(value=>({value,label:value}))" placeholder="填写游戏内周本名称，回车添加；按顺序轮换"/><div class="field-grid" style="margin-top:16px"><label>挑战方式<NSelect v-model:value="config.weekly.mode" :options="weeklyModes"/></label><label v-if="config.weekly.mode==='matchmaking'">匹配最长等待（秒）<NInputNumber v-model:value="config.weekly.matchmaking_timeout_seconds" :min="15" :max="600"/></label><label>每周开始运行日<NSelect v-model:value="config.weekly.start_weekday" :options="weekdays.map((label,index)=>({label,value:index+1}))"/></label><label>本次最多领奖次数<NInputNumber v-model:value="config.weekly.max_rewards" :min="1" :max="3"/></label></div><p class="helper">先读取剩余领奖次数与体力。匹配进入后仍会自动战斗；超时确认取消后跳过目标。未解锁目标不会反复传送，未配置可用目标时跳过此项。</p></section>
       <section class="panel"><div class="section-title"><h2>店长特供 · 都市活力</h2><NButton secondary :disabled="!canRun('city_vitality')" @click="run('city_vitality')">运行挂机</NButton></div><div class="field-grid"><label>目标关卡名称<NInput v-model:value="config.city.stage_name" placeholder="1-1" :maxlength="80"/></label><label>最多轮数<NInputNumber v-model:value="config.city.max_rounds" :min="1" :max="500"/></label><label>最长运行分钟<NInputNumber v-model:value="config.city.max_minutes" :min="1" :max="240"/></label></div><NCheckbox v-model:checked="config.city.afk_build_ready" style="margin-top:16px">已在游戏内配置店长特供挂机流派</NCheckbox><p class="helper">当前支持 1-1「新品练习 I」，雇员为白藏、海月，搭配早雾或娜娜莉。助手自动前往一咖舍，每轮重新核对关卡、等待达标并结算。活力耗尽或结果未确认时停止；不会自动更换雇员。运行时间包含导航，开局前至少预留 3 分钟。粉爪大劫案仍在评估。</p></section>
       <section class="panel"><details><summary>自动排轴、闪避与复活</summary>
-        <p class="helper">自动模式读取当前编队，按技能亮起、冷却和血量安排出招与换人。黑羽、明音凛、伊洛伊、安魂曲有专用优先顺序，其他角色使用通用技能顺序。请在游戏内提前配好队伍。</p>
+        <p class="helper">自动模式读取当前编队，按实时技能状态、血量与角色档案安排出招和换人。可给任意角色添加账号策略，未配置的角色使用通用顺序。请在游戏内提前配好队伍。</p>
         <div class="field-grid">
           <label>战斗模式<NSelect v-model:value="config.combat.mode" :options="combatModes"/></label>
           <label>单场战斗超时（秒）<NInputNumber v-model:value="config.combat.timeout_seconds" :min="30" :max="1800"/></label>
@@ -89,6 +95,7 @@ function run(task:string){if(accountId.value&&canRun(task))emit('run',accountId.
             <label>低血量换人比例（0–1）<NInputNumber v-model:value="config.combat.switch_health_ratio" :min="0.1" :max="0.8" :step="0.05"/></label>
           </div>
           <p class="helper">闪避依据受击掉血和配置间隔触发，尚不识别精准闪避提示。队友倒下或生命值过低时退出挑战，传送后确认全队可用，再按重试上限重新进入。即使重试次数用完，也会先尝试传送恢复。</p>
+          <CombatProfiles v-model="config.combat.character_profiles" :builtin="catalog.combat_profiles" :defaults="catalog.default_combat_profile"/>
         </template>
         <template v-else>
           <p class="helper">按下列顺序循环。保存过的旧动作序列继续使用此模式，可手动切换为自动排轴。</p>

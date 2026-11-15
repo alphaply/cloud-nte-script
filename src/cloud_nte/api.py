@@ -184,7 +184,21 @@ def create_app(settings: Settings | None = None, worker_target=None) -> FastAPI:
 
     @app.get("/api/v1/routine/catalog")
     def routine_catalog():
-        return {"steps": STEP_LABELS, "categories": CATEGORY_LABELS, "presets": PRESETS}
+        from cloud_nte.combat_profiles import RoleTuning, builtin_profiles
+
+        return {
+            "steps": STEP_LABELS,
+            "categories": CATEGORY_LABELS,
+            "presets": PRESETS,
+            "combat_profiles": builtin_profiles().model_dump(mode="json"),
+            "default_combat_profile": RoleTuning().model_dump(mode="json"),
+        }
+
+    from cloud_nte.combat_profiles import ProfilePack
+
+    @app.post("/api/v1/routine/combat-profiles/validate", response_model=ProfilePack)
+    def validate_combat_profiles(body: ProfilePack):
+        return body
 
     @app.get("/api/v1/accounts/{account_id}/routine", response_model=RoutineConfig)
     def account_routine(account_id: str):

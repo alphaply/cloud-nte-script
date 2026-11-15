@@ -1,4 +1,5 @@
 import asyncio
+import queue
 import time
 from datetime import datetime
 from zoneinfo import ZoneInfo
@@ -8,7 +9,7 @@ from sqlalchemy import select
 
 from cloud_nte.controller import Controller, next_occurrence
 from cloud_nte.db import make_database
-from cloud_nte.models import Account, Run, Schedule
+from cloud_nte.models import Account, Run, RunEvent, Schedule
 from tests.fake_worker import fake_worker
 
 
@@ -84,6 +85,28 @@ async def test_crashed_worker_retains_emitted_reward_without_final_result(contro
     assert recovered[0]["verified"]
     assert recovered[0]["details"]["stamina_spent"] == 40
     assert recovered[0]["details"]["claims"][0]["after"] == 40
+
+
+@pytest.mark.parametrize("kind", ["target_skipped", "plan_fallback"])
+def test_unavailable_target_events_retain_structured_details(controller, kind):
+    events = queue.Queue()
+    details = (
+        {"target_name": "未解锁周本", "reason": "尚未解锁"}
+        if kind == "target_skipped"
+        else {"from": "cultivation", "to": "default"}
+    )
+    events.put({"type": kind, "details": details})
+    with controller.sessions.begin() as db:
+        account = Account(name="unavailable")
+        db.add(account)
+        db.flush()
+        run = controller.enqueue(db, account.id, "cloud_time", {})
+        controller.drain_events(db, run, {"events": events})
+        event = db.scalars(
+            select(RunEvent).where(RunEvent.run_id == run.id).order_by(RunEvent.id.desc())
+        ).first()
+        assert event.details == {kind: details}
+        assert event.message
 
 
 def test_schedule_misfires_coalesce(controller):

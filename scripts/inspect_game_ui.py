@@ -61,7 +61,13 @@ async def inspect(args):
             progress_file = output / f"progress-{time.time_ns()}.jsonl"
 
             def record_progress(event):
-                if event.get("type") not in {"step_result", "combat_summary", "combat_recovery"}:
+                if event.get("type") not in {
+                    "step_result",
+                    "combat_summary",
+                    "combat_recovery",
+                    "target_skipped",
+                    "plan_fallback",
+                }:
                     return
                 with progress_file.open("a", encoding="utf-8") as handle:
                     handle.write(json.dumps(event, ensure_ascii=False) + "\n")
@@ -252,6 +258,11 @@ async def inspect(args):
                                     elif name == "map":
                                         await game.ensure_map()
                                         result = {"map_ready": True}
+                                    elif name == "leave_domain":
+                                        from cloud_nte.game.farming import abandon_domain
+
+                                        await abandon_domain(game)
+                                        result = {"map_ready": True}
                                     elif name == "navigate_domain":
                                         from cloud_nte.game import navigation
                                         from cloud_nte.routine import FarmTarget
@@ -339,6 +350,19 @@ async def inspect(args):
                                             FarmTarget.model_validate(command["target"]),
                                             RoutineConfig.model_validate(command.get("config", {})),
                                         )
+                                    elif name == "weekly_entry":
+                                        from cloud_nte.game.navigation import goto_domain
+                                        from cloud_nte.game.weekly import open_entry, read_allowance
+                                        from cloud_nte.routine import FarmTarget
+
+                                        remaining = await read_allowance(game)
+                                        info = await goto_domain(
+                                            game, FarmTarget.model_validate(command["target"])
+                                        )
+                                        await open_entry(
+                                            game, info, remaining, allow_zero=remaining == 0
+                                        )
+                                        result = {"remaining": remaining, "entry": info}
                                     elif name == "house_panel":
                                         await daily.open_city(game)
                                         hit = await game.wait_text("房产", contains=True)

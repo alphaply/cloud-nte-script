@@ -45,6 +45,7 @@ async def main(data_dir):
         await page.get_by_text("方案已应用，定时计划不会自动启用").wait_for()
         stored = await (await page.request.get(f"/api/v1/accounts/{account['id']}/routine")).json()
         assert stored["prefer_game_cultivation"] and len(stored["weekday_targets"]) == 7
+        assert stored["unavailable_target_policy"] == "configured_fallback"
         assert await (await page.request.get("/api/v1/schedules")).json() == []
         await page.screenshot(path=str(output / "routine-desktop.png"), full_page=True)
         # Changing a field marks the config dirty and disables run/preset until saved.
@@ -57,6 +58,18 @@ async def main(data_dir):
             .fill("0.4")
         )
         await page.get_by_placeholder("1-1", exact=True).fill("1-1 新品练习 I")
+        await (
+            page.locator("label")
+            .filter(has_text="目标未解锁或不可用时")
+            .locator(".n-base-selection")
+            .click()
+        )
+        await page.get_by_text("仅跳过，在当前计划内继续", exact=True).last.click()
+        await page.locator("label").filter(has_text="挑战方式").locator(".n-base-selection").click()
+        await page.get_by_text("匹配挑战", exact=True).last.click()
+        await (
+            page.locator("label").filter(has_text="匹配最长等待（秒）").locator("input").fill("45")
+        )
         assert await page.get_by_role("button", name="运行日常", exact=True).is_disabled()
         await page.get_by_role("button", name="保存配置", exact=True).last.click()
         await page.get_by_text("账号日常配置已保存").wait_for()
@@ -66,12 +79,81 @@ async def main(data_dir):
         assert combat["combat"]["dodge_interval_seconds"] == 4
         assert combat["combat"]["switch_health_ratio"] == 0.4
         assert combat["combat"]["revive_by_teleport"] is True
+        assert combat["unavailable_target_policy"] == "skip"
+        assert combat["weekly"]["mode"] == "matchmaking"
+        assert combat["weekly"]["matchmaking_timeout_seconds"] == 45
+        await (
+            page.locator("section")
+            .filter(has=page.get_by_role("heading", name="异象巡礼周本", exact=True))
+            .screenshot(path=str(output / "weekly-mobile.png"))
+        )
         await (
             page.locator("section")
             .filter(has=page.locator("summary").filter(has_text="自动排轴、闪避与复活"))
             .screenshot(path=str(output / "combat-mobile.png"))
         )
         await page.screenshot(path=str(output / "routine-mobile.png"), full_page=True)
+        assert await page.evaluate("document.documentElement.scrollWidth <= innerWidth")
+        await page.get_by_text("队伍适配与角色档案", exact=True).click()
+        pack = {
+            "version": "ui-future-role",
+            "profiles": [
+                {
+                    "character": "未来角色",
+                    "role": "main_dps",
+                    "skill_order": ["q", "e"],
+                    "burst_seconds": 10,
+                }
+            ],
+        }
+        await page.locator('.profiles input[type="file"]').set_input_files(
+            {
+                "name": "future-role.json",
+                "mimeType": "application/json",
+                "buffer": json.dumps(pack, ensure_ascii=False).encode("utf-8"),
+            }
+        )
+        await page.get_by_text("档案已载入，请检查并保存账号配置", exact=True).wait_for()
+        await (
+            page.locator(".profile-card label")
+            .filter(has_text="普通驻场（秒）")
+            .locator("input")
+            .fill("2.5")
+        )
+        async with page.expect_response(
+            lambda r: (
+                r.request.method == "PUT" and r.url.endswith(f"/accounts/{account['id']}/routine")
+            )
+        ):
+            await page.get_by_role("button", name="保存配置", exact=True).last.click()
+        stored = await (await page.request.get(f"/api/v1/accounts/{account['id']}/routine")).json()
+        profile = stored["combat"]["character_profiles"]["profiles"][0]
+        assert profile["character"] == "未来角色" and profile["skill_order"] == ["q", "e"]
+        assert profile["field_seconds"] == 2.5 and profile["burst_seconds"] == 10
+        async with page.expect_download() as download:
+            await page.get_by_role("button", name="导出 JSON", exact=True).click()
+        downloaded = await download.value
+        assert (
+            json.loads(Path(await downloaded.path()).read_text(encoding="utf-8"))["profiles"][0]
+            == profile
+        )
+        await page.locator(".profile-toolbar .n-base-selection").click()
+        await page.get_by_text("黑羽", exact=True).last.click()
+        await page.get_by_role("button", name="添加账号策略", exact=True).click()
+        assert await page.locator(".profile-card").count() == 2
+        async with page.expect_response(
+            lambda r: (
+                r.request.method == "PUT" and r.url.endswith(f"/accounts/{account['id']}/routine")
+            )
+        ):
+            await page.get_by_role("button", name="保存配置", exact=True).last.click()
+        stored = await (await page.request.get(f"/api/v1/accounts/{account['id']}/routine")).json()
+        assert [p["character"] for p in stored["combat"]["character_profiles"]["profiles"]] == [
+            "未来角色",
+            "黑羽",
+        ]
+        await page.locator(".n-message").first.wait_for(state="hidden")
+        await page.locator(".profiles").screenshot(path=str(output / "combat-profiles-mobile.png"))
         assert await page.evaluate("document.documentElement.scrollWidth <= innerWidth")
         # Capture is mocked; selection is persisted through the real routine API.
         # The gift task must never be launched for this synthetic account.
@@ -167,6 +249,12 @@ async def main(data_dir):
             "result": {
                 "code": "domain_exit_unconfirmed",
                 "details": {
+                    "unavailable_targets": [
+                        {"target_name": "未解锁测试周本", "reason": "传送点尚未解锁"}
+                    ],
+                    "fallbacks": [
+                        {"from": "cultivation", "to": "weekly", "reason": "剩余目标均已确认不可用"}
+                    ],
                     "combat": {
                         "mode": "automatic",
                         "attack_clicks": 95,
@@ -201,6 +289,8 @@ async def main(data_dir):
         await page.get_by_text("已确认消耗 60 体力", exact=True).wait_for()
         await page.get_by_text("本次战斗 · 战斗反馈", exact=True).wait_for()
         await page.get_by_text("9.5 次/秒", exact=True).wait_for()
+        await page.get_by_text("未解锁测试周本", exact=True).wait_for()
+        await page.get_by_text("培养计划 → 周本配置：剩余目标均已确认不可用", exact=True).wait_for()
         await page.get_by_role("cell", name="100 → 40", exact=True).wait_for()
         await page.wait_for_timeout(
             400
@@ -222,6 +312,9 @@ async def main(data_dir):
                     "gift_picker_saved": True,
                     "automatic_gift_settings_saved": True,
                     "coffee_wait_saved": True,
+                    "matching_settings_saved": True,
+                    "fallback_settings_saved": True,
+                    "unavailable_report_visible": True,
                     "special_gift_disabled": True,
                     "errors": errors,
                 }

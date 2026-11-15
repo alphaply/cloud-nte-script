@@ -69,6 +69,9 @@ async def fight(game, config, *, evidence_prefix, progress_reader=None, advance=
     read = progress_reader or encounter_progress
     observer = CombatObserver(game)
     planner = RotationPlanner(names, config)
+    for slot, source in planner.profile_metadata["sources"].items():
+        if source == "generic":
+            game.ctx.log(f"{names[slot - 1]} 未配置角色档案，使用通用策略；特殊连招尚未验证")
     start = time.monotonic()
     cpu_start, rss_peak = process_usage()
     stats = {
@@ -94,6 +97,7 @@ async def fight(game, config, *, evidence_prefix, progress_reader=None, advance=
         observed = (observer.last_at - observer.first_at) if observer.frames > 1 else 0
         return {
             **stats,
+            "profiles": planner.profile_metadata,
             "unconfirmed_skill_inputs": stats["unconfirmed_skill_inputs"]
             + int(pending_skill is not None),
             "elapsed_seconds": round(elapsed, 1),

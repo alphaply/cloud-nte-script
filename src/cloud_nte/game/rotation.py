@@ -2,27 +2,13 @@
 
 from dataclasses import dataclass, field
 
-
-@dataclass(frozen=True)
-class RoleProfile:
-    order: tuple[str, ...] = ("e", "q")
-    setup_priority: int = 10
-    field_seconds: float = 4
-    burst_seconds: float = 0
-    ultimate_lock: float = 3
-
-
-PROFILES = {
-    "伊洛伊": RoleProfile(("e", "q"), 80, 2.5),
-    "黑羽": RoleProfile(("e", "q"), 70, 3, ultimate_lock=15),
-    "明音凛": RoleProfile(("q", "e"), 50, 2.5, burst_seconds=12, ultimate_lock=20),
-    "安魂曲": RoleProfile(("q", "e"), 40, 2.5),
-}
+from cloud_nte.combat_profiles import CharacterProfile, resolve_profiles
 
 
 @dataclass
 class SlotState:
     name: str
+    profile: CharacterProfile
     last_seen: float = -1
     health: float = 1
     next_e: float = 0
@@ -30,10 +16,9 @@ class SlotState:
     last_e: float = -100
     last_q: float = -100
     q_lock: float = 0
-
-    @property
-    def profile(self):
-        return PROFILES.get(self.name, RoleProfile())
+    burst_until: float = 0
+    e_was_unavailable: bool = False
+    e_recovered: bool = False
 
 
 @dataclass(frozen=True)
@@ -42,6 +27,7 @@ class Decision:
     key: str
     reason: str
     slot: int | None = None
+    hold_seconds: float = 0.06
 
 
 @dataclass
@@ -60,9 +46,15 @@ class RotationPlanner:
     enhanced_used: bool = False
     non_dodge_inputs: int = 0
     settle_until: float = 0
+    profile_metadata: dict = field(init=False)
 
     def __post_init__(self):
-        self.slots = {index: SlotState(name) for index, name in enumerate(self.names, 1)}
+        profiles, self.profile_metadata = resolve_profiles(
+            self.names, self.config.character_profiles
+        )
+        self.slots = {
+            index: SlotState(name, profiles[index]) for index, name in enumerate(self.names, 1)
+        }
 
     def decide(self, hud, now):
         if hud.active_slot not in self.slots or hud.health_ratio is None:
@@ -81,8 +73,15 @@ class RotationPlanner:
             self.served.clear()
             self.enhanced_used = False
         state.health, state.last_seen = hud.health_ratio, now
+        if not hud.skill.ready:
+            state.e_was_unavailable = True
+        elif state.e_was_unavailable:
+            state.e_recovered = True
         for reading, attribute in ((hud.skill, "next_e"), (hud.ultimate, "next_q")):
-            setattr(state, attribute, now + (reading.cooldown or (0 if reading.ready else 3)))
+            remaining = reading.cooldown or (
+                0 if reading.ready else state.profile.cooldown_recheck_seconds
+            )
+            setattr(state, attribute, now + remaining)
         if self.pending_switch is not None:
             if current == self.pending_switch:
                 self.pending_switch = None
@@ -123,22 +122,29 @@ class RotationPlanner:
             )
         if now < self.settle_until:
             return Decision("wait", "", "等待技能动作与新画面")
+        in_burst = now < state.burst_until
         unvisited = [s for s in usable if s != current and self.slots[s].last_seen < 0]
-        if unvisited:
-            target = max(unvisited, key=lambda s: self.slots[s].profile.setup_priority)
-            if self.slots[target].profile.setup_priority > state.profile.setup_priority:
+        if unvisited and not in_burst:
+            target = max(unvisited, key=lambda s: self.slots[s].profile.priority)
+            if self.slots[target].profile.priority > state.profile.priority:
                 return Decision("switch", str(target), "先准备队友的辅助与增益技能", target)
-        in_burst = state.profile.burst_seconds and now - state.last_q < state.profile.burst_seconds
-        for key in state.profile.order:
+        for key in state.profile.skill_order:
             reading = hud.skill if key == "e" else hud.ultimate
             if not reading.ready:
                 continue
             if key == "q":
                 eligible = now >= state.q_lock and "q" not in self.served
             else:
-                enhanced = state.name == "黑羽" and "q" in self.served and not self.enhanced_used
+                enhanced = (
+                    state.profile.enhanced_e_after_q
+                    and "q" in self.served
+                    and not self.enhanced_used
+                )
                 eligible = now - state.last_e >= 0.6 and (
-                    "e" not in self.served or in_burst or enhanced
+                    "e" not in self.served
+                    or (in_burst and state.profile.repeat_e_during_burst)
+                    or enhanced
+                    or state.e_recovered
                 )
             if eligible:
                 return Decision(
@@ -146,17 +152,27 @@ class RotationPlanner:
                     key,
                     f"{state.name}：{'技能' if key == 'e' else '终结技'}已点亮且无可见冷却",
                     current,
+                    state.profile.e_hold_seconds if key == "e" else state.profile.q_hold_seconds,
                 )
-        field_limit = state.profile.burst_seconds if in_burst else state.profile.field_seconds
-        if now - self.entered_at >= field_limit:
+        # The burst begins at the Q input, which can happen late in a visit.
+        # Emergency health switches still take priority above this constraint.
+        if not in_burst and now - self.entered_at >= state.profile.field_seconds:
+
+            def expected_ready(slot):
+                candidate = self.slots[slot]
+                return min(candidate.next_e, max(candidate.next_q, candidate.q_lock)) <= now
+
             candidates = [
                 s
                 for s in usable
                 if s != current
                 and (
                     self.slots[s].last_seen < 0
-                    or min(self.slots[s].next_e, max(self.slots[s].next_q, self.slots[s].q_lock))
-                    <= now
+                    or expected_ready(s)
+                    or (
+                        state.profile.role in {"support", "sub_dps"}
+                        and self.slots[s].profile.role == "main_dps"
+                    )
                 )
             ]
             if candidates:
@@ -164,7 +180,8 @@ class RotationPlanner:
                     candidates,
                     key=lambda s: (
                         self.slots[s].last_seen < 0,
-                        self.slots[s].profile.setup_priority
+                        expected_ready(s),
+                        self.slots[s].profile.priority
                         if self.slots[s].last_seen < 0
                         else now - self.slots[s].last_seen,
                     ),
@@ -185,13 +202,19 @@ class RotationPlanner:
             self.settle_until = now + 0.2
         elif decision.kind == "skill":
             self.non_dodge_inputs += 1
-            self.settle_until = now + (0.7 if decision.key == "q" else 0.35)
             state = self.slots[decision.slot]
+            self.settle_until = now + (
+                state.profile.q_settle_seconds
+                if decision.key == "q"
+                else state.profile.e_settle_seconds
+            )
             if decision.key == "q":
-                state.last_q, state.q_lock = now, now + state.profile.ultimate_lock
+                state.last_q, state.q_lock = now, now + state.profile.ultimate_lock_seconds
+                state.burst_until = now + state.profile.burst_seconds
             else:
                 state.last_e = now
-                if state.name == "黑羽" and "q" in self.served:
+                state.e_was_unavailable = state.e_recovered = False
+                if state.profile.enhanced_e_after_q and "q" in self.served:
                     self.enhanced_used = True
             self.served.add(decision.key)
         elif decision.kind == "attack":

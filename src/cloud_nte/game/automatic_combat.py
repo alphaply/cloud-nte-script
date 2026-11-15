@@ -65,7 +65,7 @@ async def execute_input(game, decision):
         finally:
             await control.key_up(decision.key)
     elif decision.kind in {"switch", "skill"}:
-        await control.hold(decision.key, 0.06)
+        await control.hold(decision.key, decision.hold_seconds)
     else:
         await asyncio.sleep(0.15)
     game.current = None

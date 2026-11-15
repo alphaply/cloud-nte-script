@@ -187,6 +187,13 @@ class Controller:
                 )
                 self.metrics[event["type"]] = event["details"]
                 self.event(db, run.id, label, details={event["type"]: event["details"]})
+            elif event["type"] in {"target_skipped", "plan_fallback"}:
+                label = (
+                    "目标不可用，已跳过"
+                    if event["type"] == "target_skipped"
+                    else "已切换配置的备用计划"
+                )
+                self.event(db, run.id, label, details={event["type"]: event["details"]})
             elif event["type"] == "result":
                 active["result"] = event["result"]
             else:

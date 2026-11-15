@@ -139,10 +139,11 @@ def test_transform_ultimate_is_not_toggled_off_and_skill_is_not_repeated_blindly
     q = planner.decide(reading, 100.8)
     assert q.key == "q"
     planner.sent(q, 100.8)
-    enhanced = planner.decide(reading, 101.6)
+    assert planner.decide(reading, 101.6).kind == "wait"
+    enhanced = planner.decide(reading, 104)
     assert enhanced.key == "e"
-    planner.sent(enhanced, 101.6)
-    assert planner.decide(reading, 103).kind == "attack"
+    planner.sent(enhanced, 104)
+    assert planner.decide(reading, 105).kind == "attack"
 
 
 def test_damage_dodge_precedes_skill_but_disabled_mode_does_not_dodge():
@@ -240,7 +241,7 @@ async def test_complete_counter_without_victory_sends_no_auto_inputs(monkeypatch
     monkeypatch.setattr(automatic_combat, "execute_input", send)
     control = SimpleNamespace(release=AsyncMock())
     game = SimpleNamespace(
-        ctx=SimpleNamespace(combat_party=("测试",), emit=Mock()),
+        ctx=SimpleNamespace(combat_party=("测试",), emit=Mock(), log=Mock()),
         browser=SimpleNamespace(input=control),
         find=AsyncMock(return_value=None),
     )
@@ -271,7 +272,7 @@ async def test_stale_frame_or_missing_combat_anchor_pauses_inputs(monkeypatch, o
     send = AsyncMock()
     monkeypatch.setattr(automatic_combat, "execute_input", send)
     game = SimpleNamespace(
-        ctx=SimpleNamespace(combat_party=("测试",)),
+        ctx=SimpleNamespace(combat_party=("测试",), log=Mock()),
         browser=SimpleNamespace(input=SimpleNamespace(release=AsyncMock())),
     )
     with pytest.raises(asyncio.CancelledError):

@@ -4,6 +4,13 @@ from dataclasses import asdict
 from datetime import datetime, timezone
 
 from cloud_nte.browser import TaskError
+from cloud_nte.game.availability import (
+    can_skip,
+    record_fallback,
+    remember_unavailable,
+    target_key,
+    unavailable_targets,
+)
 from cloud_nte.game.budget import StaminaLedger, run_ledger
 from cloud_nte.game.combat import fight
 from cloud_nte.game.cultivation import read_cultivation
@@ -12,7 +19,7 @@ from cloud_nte.game.parsing import integer_amount
 from cloud_nte.game.results import StepResult, complete, skip
 from cloud_nte.game.targets import approach_treasure
 from cloud_nte.game.weekly import read_allowance, weekly_round
-from cloud_nte.routine import RoutineConfig, resolve_plan
+from cloud_nte.routine import RoutineConfig, fallback_plan, resolve_plan
 
 NORMAL_DOMAINS = {"character_exp", "arc_exp", "coins", "ability", "arc", "console"}
 
@@ -160,43 +167,59 @@ async def _stamina(game, config: RoutineConfig):
     ledger = run_ledger(game, config)
     initial_spent = ledger.spent
     claims, consumed, unsupported = [], {}, []
-    weekly_remaining, skipped_weekly = None, []
-    plan = None
+    weekly_remaining, skipped_weekly = None, {}
+    plan, fallback = None, None
     materials = []
+    blocked, relevant, fallbacks = unavailable_targets(game), {}, []
     for _ in range(75):
-        read = await read_cultivation(game) if config.prefer_game_cultivation else None
-        plan = resolve_plan(
-            config,
-            datetime.now(timezone.utc),
-            cultivation_state=read.state if read else "empty",
-            cultivation_targets=read.targets if read else None,
-        )
-        materials = read.materials if read else []
-        unsupported = list(read.blocked) if read else []
-        candidates = []
-        for index, target in enumerate(plan.targets):
+        if fallback is None:
+            read = await read_cultivation(game) if config.prefer_game_cultivation else None
+            plan = resolve_plan(
+                config,
+                datetime.now(timezone.utc),
+                cultivation_state=read.state if read else "empty",
+                cultivation_targets=read.targets if read else None,
+            )
+            materials = read.materials if read else []
+            unsupported = list(read.blocked) if read else []
+        else:
+            plan = fallback
+        candidates, pending = [], []
+        for target in plan.targets:
+            key = target_key(target)
+            if plan.source != "cultivation" and consumed.get((plan.source, key), 0) >= target.runs:
+                continue
+            if key in blocked:
+                relevant[key] = blocked[key]
+                pending.append(target)
+                continue
             if target.category == "weekly":
                 if weekly_remaining is None:
                     weekly_remaining = await read_allowance(game)
                 if weekly_remaining == 0 or ledger.weekly_claims >= config.weekly.max_rewards:
-                    skipped_weekly = [
-                        {
-                            "target_name": target.target_name,
-                            "reason": "本周领奖次数已用完"
-                            if weekly_remaining == 0
-                            else "达到本次周本领奖上限",
-                            "remaining": weekly_remaining,
-                        }
-                    ]
+                    skipped_weekly[key] = {
+                        "target_name": target.target_name,
+                        "reason": "本周领奖次数已用完"
+                        if weekly_remaining == 0
+                        else "达到本次周本领奖上限",
+                        "remaining": weekly_remaining,
+                    }
                     continue
             if target.category not in NORMAL_DOMAINS | {"weekly"}:
-                unsupported.append(target.target_name or target.category)
+                name = target.target_name or target.category
+                if name not in unsupported:
+                    unsupported.append(name)
                 continue
-            if plan.source == "cultivation" or consumed.get(index, 0) < target.runs:
-                candidates.append((index, target))
+            pending.append(target)
+            candidates.append(target)
         if not candidates:
+            if pending and not unsupported and all(target_key(item) in blocked for item in pending):
+                fallback = fallback_plan(config, datetime.now(timezone.utc), plan)
+                if fallback is not None:
+                    record_fallback(game, plan.source, fallback.source, fallbacks)
+                    continue
             break
-        index, target = candidates[0]
+        target = candidates[0]
         try:
             result = (
                 await weekly_round(game, target, config, ledger, weekly_remaining)
@@ -204,6 +227,9 @@ async def _stamina(game, config: RoutineConfig):
                 else await domain_round(game, target, config, ledger)
             )
         except TaskError as exc:
+            if can_skip(exc):
+                relevant[target_key(target)] = await remember_unavailable(game, target, exc)
+                continue
             final_claim = exc.details.get("confirmed_claim")
             exc.details.update(
                 {
@@ -211,6 +237,8 @@ async def _stamina(game, config: RoutineConfig):
                     "materials": materials,
                     "claims": claims + ([final_claim] if final_claim else []),
                     "stamina_spent": ledger.spent - initial_spent,
+                    "unavailable_targets": list(relevant.values()),
+                    "fallbacks": fallbacks,
                 }
             )
             raise
@@ -219,7 +247,8 @@ async def _stamina(game, config: RoutineConfig):
         claims.append(result)
         if target.category == "weekly":
             weekly_remaining = result["remaining"]
-        consumed[index] = consumed.get(index, 0) + 1
+        count_key = (plan.source, target_key(target))
+        consumed[count_key] = consumed.get(count_key, 0) + 1
         if ledger.spent >= ledger.limit:
             break
     details = {
@@ -229,14 +258,21 @@ async def _stamina(game, config: RoutineConfig):
         "stamina_spent": ledger.spent - initial_spent,
         "run_stamina_spent": ledger.spent,
         "unsupported_targets": unsupported,
-        "weekly_skipped": skipped_weekly,
+        "weekly_skipped": list(skipped_weekly.values()),
+        "unavailable_targets": list(relevant.values()),
+        "fallbacks": fallbacks,
     }
     if unsupported:
         return StepResult(
             "failed", "已处理可执行目标；部分培养来源尚未适配，未改刷其他材料", False, details
         )
     if not claims:
-        return skip("没有待执行目标，或剩余体力与预算不足一次领奖", verified=True, **details)
+        message = (
+            "目标不可用，已跳过；没有其他可执行的配置目标"
+            if relevant
+            else "没有待执行目标，或剩余体力与预算不足一次领奖"
+        )
+        return skip(message, verified=True, **details)
     return complete(
         f"已确认 {len(claims)} 次副本领奖，消耗 {ledger.spent - initial_spent} 体力", **details
     )

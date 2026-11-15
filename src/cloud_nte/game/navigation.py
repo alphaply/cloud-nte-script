@@ -2,12 +2,73 @@
 
 import asyncio
 import re
+import time
 
 from cloud_nte.browser import TaskError
 from cloud_nte.game.visual import VisualGame, normalized_text
 from cloud_nte.routine import CATEGORY_LABELS, FarmTarget
 
 EXP_TARGETS = {"character_exp": "合订本", "arc_exp": "万花筒", "coins": "硬币记"}
+
+
+def unavailable_reason(hits):
+    for hit in hits:
+        if hit.score < 0.9:
+            continue
+        value = normalized_text(hit.text)
+        if any(label in value for label in ("未解锁", "未激活", "未开启", "未开放")):
+            return "domain_locked", value
+        if any(label in value for label in ("暂时无法传送", "当前无法传送", "暂不可用")):
+            return "domain_unavailable", value
+    return None
+
+
+async def raise_unavailable(game, name, reason):
+    await game.capture_evidence("domain_unavailable")
+    code, observed = reason
+    raise TaskError(
+        code,
+        f"{name}：{observed}，本次跳过",
+        details={"target_name": name, "observed_text": observed, "safe_to_skip": True},
+    )
+
+
+async def wait_teleport(game, name, *, timeout=8):
+    """Read the named panel, including disabled-button explanations, before travel."""
+    deadline, previous = time.monotonic() + timeout, None
+    while time.monotonic() < deadline:
+        hits = await game.texts((0.72, 0.04, 0.27, 0.91), fresh=True)
+        named = any(
+            normalized_text(name) in normalized_text(hit.text) and hit.score >= 0.85 for hit in hits
+        )
+        reason = unavailable_reason([hit for hit in hits if hit.y >= 0.45]) if named else None
+        if reason:
+            if reason == previous:
+                await raise_unavailable(game, name, reason)
+            previous = reason
+        else:
+            previous = None
+            if named:
+                button = next(
+                    (
+                        hit
+                        for hit in hits
+                        if hit.y >= 0.81
+                        and hit.score >= 0.85
+                        and normalized_text(hit.text) == "传送"
+                    ),
+                    None,
+                )
+                if button:
+                    return button
+        await asyncio.sleep(0.5)
+    # Missing/grey text alone cannot establish that an account hasn't unlocked a
+    # waypoint. Keep this an ordinary recognition failure, without fallback spend.
+    raise TaskError(
+        "domain_navigation_unconfirmed",
+        "未确认目标传送按钮或明确未解锁提示，停止当前步骤",
+        details={"target_name": name},
+    )
 
 
 async def read_stamina(game: VisualGame, region=(0.77, 0.01, 0.14, 0.08)) -> tuple[int, int]:
@@ -26,15 +87,37 @@ async def select_guide_target(game: VisualGame, target: FarmTarget) -> str:
     await game.click_text(tab, (0.1, 0.11, 0.88, 0.09))
     wanted = target.target_name or EXP_TARGETS.get(target.category)
     await game.scroll(-1500, x=0.88, y=0.64, settle=1)
-    previous, ordered, unchanged = None, [], 0
+    previous, ordered, unchanged, pending_lock = None, [], 0, None
     observations = []
     for _ in range(30):
         names = await game.texts((0.415, 0.25, 0.19, 0.54), fresh=True)
+        controls = await game.texts((0.86, 0.25, 0.13, 0.54))
         buttons = [
-            hit
-            for hit in await game.texts((0.86, 0.25, 0.13, 0.54))
-            if normalized_text(hit.text) == "前往" and hit.score >= 0.85
+            hit for hit in controls if normalized_text(hit.text) == "前往" and hit.score >= 0.85
         ]
+        locked_row = None
+        if wanted:
+            named = next(
+                (
+                    hit
+                    for hit in names
+                    if hit.score >= 0.85 and normalized_text(hit.text) == normalized_text(wanted)
+                ),
+                None,
+            )
+            if named:
+                reason = unavailable_reason(
+                    [hit for hit in controls if abs(hit.y - named.y) < 0.055]
+                )
+                if reason:
+                    locked_row = (named.text, reason)
+        if locked_row:
+            if pending_lock == locked_row:
+                await raise_unavailable(game, *locked_row)
+            pending_lock = locked_row
+            await asyncio.sleep(0.5)
+            continue
+        pending_lock = None
         rows = []
         for name in sorted(names, key=lambda hit: hit.y):
             if name.score < 0.85:
@@ -87,6 +170,7 @@ async def goto_domain(game: VisualGame, target: FarmTarget) -> dict:
     await game.guide("domains")
     stamina, capacity = await read_stamina(game)
     name = await select_guide_target(game, target)
+    await wait_teleport(game, name)
     await game.wait_text("收取奖励消耗", (0.72, 0.25, 0.27, 0.22))
     headings = await game.texts((0.8, 0.065, 0.18, 0.05))
     arena_name = next((hit.text for hit in headings if hit.score >= 0.85), None)

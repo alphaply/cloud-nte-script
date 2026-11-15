@@ -11,6 +11,13 @@ const claimReports=computed(()=>{
   return reports
 })
 const cityReport=computed(()=>props.result.details?.city_rounds?props.result.details:props.result.steps?.find((item:any)=>item.details?.city_rounds)?.details)
+const availabilityReports=computed(()=>{
+  const reports=(props.result.steps||[]).filter((step:any)=>step.details?.unavailable_targets?.length||step.details?.fallbacks?.length).map((step:any)=>({name:step.name,...step.details}))
+  const partial=props.result.details?.unavailable_targets?.length?props.result.details:props.result.unavailable_targets?.length?props.result:null
+  if(partial)reports.push({name:'本次目标处理',...partial})
+  return reports
+})
+const planLabels:Record<string,string>={cultivation:'培养计划',weekday:'星期安排',default:'默认副本',weekly:'周本配置'}
 const combatReports=computed(()=>{
   const reports:{name:string;combat:any}[]=[],seen=new Set<any>()
   function add(value:any,name:string){if(value?.performance&&!seen.has(value)){seen.add(value);reports.push({name,combat:value})}}
@@ -44,17 +51,24 @@ function artifact(file:string){return `/api/v1/runs/${props.runId}/artifact?name
     <h3>{{report.name}} · 领奖记录</h3><p><b>已确认消耗 {{report.stamina_spent}} 体力</b></p>
     <div class="report-table"><table><thead><tr><th>已领奖副本</th><th>消耗</th><th>体力余额变化</th></tr></thead><tbody><tr v-for="(claim,itemIndex) in report.claims" :key="itemIndex"><td>{{claim.target_name}}</td><td>{{claim.cost}}</td><td>{{claim.before}} → {{claim.after}}</td></tr></tbody></table></div>
   </section>
+  <section v-for="(report,index) in availabilityReports" :key="'availability-'+index" class="plan-report">
+    <h3>{{report.name}} · 跳过与回退</h3>
+    <p v-for="(item,itemIndex) in report.unavailable_targets||[]" :key="itemIndex"><b>{{item.target_name}}</b>：{{item.reason}} <small>本次不再重复尝试</small></p>
+    <p v-for="(item,itemIndex) in report.fallbacks||[]" :key="'fallback-'+itemIndex">{{planLabels[item.from]||item.from}} → {{planLabels[item.to]||item.to}}：{{item.reason}}</p>
+  </section>
   <section v-if="cityReport?.city_rounds?.length" class="plan-report">
     <h3>店长特供 · 结算记录</h3><p><b>已核对消耗 {{cityReport.vitality_spent}} 都市活力</b></p>
     <div class="report-table"><table><thead><tr><th>关卡</th><th>活力变化</th><th>营业额</th><th>结果确认</th></tr></thead><tbody><tr v-for="(round,index) in cityReport.city_rounds" :key="index"><td>{{round.stage_name}}</td><td>{{round.before}} → {{round.after}}</td><td>{{round.revenue??'达标'}}<span v-if="round.target_revenue"> / {{round.target_revenue}}</span></td><td>{{round.zero_vitality_probe?'零活力流程测试':round.reward_verified?'奖励与扣减已确认':'扣减已确认，奖励待核对'}}</td></tr></tbody></table></div>
   </section>
   <section v-for="(report,index) in combatReports" :key="'combat-'+index" class="plan-report">
     <h3>{{report.name}} · 战斗反馈</h3>
+    <p v-for="(entry,entryIndex) in report.combat.entries||[]" :key="entryIndex">{{entry.mode==='matchmaking'?'匹配挑战':'单人挑战'}}<span v-if="entry.wait_seconds!=null"> · 等待 {{entry.wait_seconds}} 秒</span></p>
     <p>普攻 {{report.combat.attack_clicks??0}} 次 · 技能输入 {{report.combat.skill_inputs??0}} 次 · 技能状态变化 {{report.combat.cooldown_transitions??0}} 次 · 确认换人 {{report.combat.switches_confirmed??0}} 次 · 闪避 {{report.combat.dodges??0}} 次</p>
     <div class="report-table"><table><thead><tr><th>画面更新</th><th>取帧 P95</th><th>画面到输入 P95</th><th>OCR 次数</th><th>进程 CPU 均值</th></tr></thead><tbody><tr>
       <td>{{report.combat.performance.hud_hz}} 次/秒</td><td>{{report.combat.performance.capture_ms?.p95??'—'}} ms</td><td>{{report.combat.performance.hud_to_input_ms?.p95??'—'}} ms</td><td>{{report.combat.performance.ocr_calls}}</td><td>{{report.combat.performance.process_tree_cpu_percent}}%</td>
     </tr></tbody></table></div>
     <small>技能输入与观察到的冷却变化分别记录。延迟指本地画面采样到按键发送；CPU 100% 约为一个逻辑核。</small>
+    <div v-if="report.combat.profiles" class="report-table"><p class="helper">策略资源 {{report.combat.profiles.builtin_version}} · 账号档案 {{report.combat.profiles.account_version}}</p><table><thead><tr><th>位置</th><th>角色</th><th>策略来源</th></tr></thead><tbody><tr v-for="profile in report.combat.profiles.resolved_profiles||[]" :key="profile.slot"><td>{{profile.slot}}</td><td>{{profile.character}}</td><td>{{({account:'账号配置',builtin:'内置档案',generic:'通用策略，特殊机制未适配'} as Record<string,string>)[profile.source]||profile.source}}</td></tr></tbody></table></div>
     <p v-if="report.combat.hud_artifact"><a :href="artifact(report.combat.hud_artifact)" target="_blank" rel="noopener">查看停止时的战斗区域</a></p>
   </section>
   <div v-if="Object.keys(evidence).length" class="evidence-grid"><a v-for="(file,stage) in evidence" :key="stage" :href="artifact(file)" target="_blank" rel="noopener"><span>{{evidenceLabel(stage)}}</span><img :src="artifact(file)" alt="游戏任务结果画面" loading="lazy"/></a></div>
