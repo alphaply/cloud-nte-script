@@ -324,6 +324,19 @@ async def inspect(args):
 
                                         reload(fountain)
                                         result = await fountain.approach_fountain(game)
+                                    elif name == "fountain_finish_route":
+                                        from cloud_nte.game import fountain
+
+                                        reload(fountain)
+                                        await fountain.walk_to(
+                                            game,
+                                            "minimap_fountain",
+                                            (80, 155, 175, 232),
+                                            "w",
+                                            motion_limit=30,
+                                            arrival_radius=108,
+                                        )
+                                        result = await fountain.approach_fountain(game)
                                     elif name in {
                                         "fountain",
                                         "fountain_open",

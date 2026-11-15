@@ -110,6 +110,36 @@ async def test_fountain_occlusion_requires_unique_gold_glyph(scale, variant):
         assert not hits
 
 
+@pytest.mark.parametrize("scale", [1, 2 / 3])
+@pytest.mark.parametrize("variant", ["rim", "interior", "white", "duplicate"])
+async def test_fountain_rim_fragment_requires_unique_gold_at_the_rim(scale, variant):
+    import cv2
+
+    asset = cv2.imread("src/cloud_nte/game/assets/minimap_fountain.png")
+    asset = cv2.resize(asset, None, fx=scale, fy=scale, interpolation=cv2.INTER_AREA)
+    h, w = asset.shape[:2]
+    partial = np.zeros_like(asset)
+    offset, bottom = round(w * 12 / 22), round(h * 12 / 23)
+    partial[:bottom, offset:] = asset[:bottom, offset:]
+    if variant == "white":
+        partial = cv2.cvtColor(cv2.cvtColor(partial, cv2.COLOR_BGR2GRAY), cv2.COLOR_GRAY2BGR)
+    width, height = round(1920 * scale), round(1080 * scale)
+    pixels = np.zeros((height, width, 3), np.uint8)
+    centers = [(156, 139)] if variant == "interior" else [(100, 223.5)]
+    if variant == "duplicate":
+        centers.append((220, 220))
+    for cx, cy in centers:
+        left, top = round(cx * scale - w / 2), round(cy * scale - h / 2)
+        pixels[top : top + h, left : left + w] = partial
+    game = object.__new__(VisualGame)
+    game.frame = AsyncMock(return_value=GameFrame(pixels, b"", width, height, 0))
+    hits = await game.markers("minimap_fountain", (0, 0, 0.3, 0.3))
+    assert len(hits) == (1 if variant == "rim" else 0)
+    if hits:
+        assert hits[0].x * 1920 == pytest.approx(100, abs=1)
+        assert hits[0].y * 1080 == pytest.approx(223.5, abs=1)
+
+
 @pytest.mark.parametrize(
     "error,continue_expected",
     [

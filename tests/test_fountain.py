@@ -259,3 +259,37 @@ async def test_fountain_calibration_waits_until_icon_is_inside_minimap(monkeypat
     )
     await fountain.walk_to(game, "minimap_fountain", (100, 155, 175, 205), "w")
     game.browser.input.hold.assert_awaited_once_with("w", 0.5)
+
+
+async def test_visible_rim_switches_to_measured_approach_before_pushing_into_curbs():
+    game = game_stub()
+    game.markers = AsyncMock(return_value=[hit(x=100 / 1920, y=223.5 / 1080)])
+    await fountain.walk_to(game, "minimap_fountain", (80, 155, 175, 232), "w", arrival_radius=108)
+    game.browser.input.hold.assert_not_awaited()
+
+
+@pytest.mark.parametrize("recovers", [True, False])
+async def test_blocked_approach_allows_only_one_measured_side_step(monkeypatch, recovers):
+    game = game_stub()
+    monkeypatch.setattr(fountain, "measure_axis", AsyncMock(side_effect=[(4, 0), (0, 4)]))
+    monkeypatch.setattr(fountain, "fountain_position", AsyncMock(return_value=(130, 200)))
+
+    async def allowance(_):
+        return (0, hit()) if recovers and game.browser.input.hold.await_count >= 4 else None
+
+    monkeypatch.setattr(fountain, "allowance", allowance)
+    if recovers:
+        assert await fountain.approach_fountain(game) == {"remaining": 0}
+    else:
+        with pytest.raises(TaskError) as error:
+            await fountain.approach_fountain(game)
+        assert error.value.code == "route_stalled"
+    movements = [call.args for call in game.browser.input.hold.call_args_list]
+    assert movements.count(("a", 1)) == 1
+    assert len(movements) <= 7
+
+
+def test_detour_uses_the_other_measured_axis_towards_the_landmark():
+    vectors = {"a": (1, 0), "d": (-1, 0), "s": (0, 1), "w": (0, -1)}
+    assert fountain.direction_for((130, 200), vectors, exclude_axis="w") == "a"
+    assert fountain.direction_for((180, 200), vectors, exclude_axis="s") == "d"

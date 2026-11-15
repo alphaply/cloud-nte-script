@@ -62,7 +62,15 @@ def in_box(hit, bounds):
 
 
 async def walk_to(
-    game, marker, bounds, key, *, motion_limit=35, missing_limit=12, route_label="喷泉路线"
+    game,
+    marker,
+    bounds,
+    key,
+    *,
+    motion_limit=35,
+    missing_limit=12,
+    route_label="喷泉路线",
+    arrival_radius=76,
 ):
     """Short released movements; no-progress and time limits never hold a key open."""
     label = {"minimap_bookshop": "书店", "minimap_fountain": "喷泉", "minimap_tower": "海默塔"}[
@@ -78,9 +86,7 @@ async def walk_to(
         hit = max(hits, key=lambda item: item.score) if hits else None
         reached = hit and in_box(hit, bounds)
         if reached and marker == "minimap_fountain":
-            # Keep enough room for both calibration pulses and the full glyph;
-            # near the circular minimap edge the icon is visibly clipped.
-            reached = math.dist((hit.x * 1920, hit.y * 1080), (156, 139)) <= 76
+            reached = math.dist((hit.x * 1920, hit.y * 1080), (156, 139)) <= arrival_radius
         if reached:
             game.ctx.log(f"{route_label}：已到达路段目标，累计移动 {moved:.1f} 秒")
             prefix = "owner" if marker == "minimap_tower" else "fountain"
@@ -151,7 +157,9 @@ async def fountain_open(game, config=None):
     await walk_to(game, "minimap_bookshop", (80, 65, 116, 79), "w", motion_limit=38)
     await game.browser.input.hold("d", 2)
     await recenter(game)
-    await walk_to(game, "minimap_fountain", (100, 155, 175, 205), "w", motion_limit=30)
+    await walk_to(
+        game, "minimap_fountain", (80, 155, 175, 232), "w", motion_limit=30, arrival_radius=108
+    )
     return await approach_fountain(game)
 
 
@@ -162,9 +170,13 @@ async def fountain_position(game):
     return hits[0].x * 1920, hits[0].y * 1080
 
 
-def direction_for(position, vectors):
+def direction_for(position, vectors, *, exclude_axis=None):
     delta = (156 - position[0], 139 - position[1])
-    return max(vectors, key=lambda key: sum(a * b for a, b in zip(delta, vectors[key])))
+    blocked = {"a", "d"} if exclude_axis in {"a", "d"} else {"w", "s"} if exclude_axis else set()
+    return max(
+        (key for key in vectors if key not in blocked),
+        key=lambda key: sum(a * b for a, b in zip(delta, vectors[key])),
+    )
 
 
 async def measure_axis(game, key, inverse):
@@ -216,7 +228,7 @@ async def approach_fountain(game):
     if abs(vectors["a"][0] * vectors["w"][1] - vectors["a"][1] * vectors["w"][0]) < 0.5:
         raise TaskError("route_heading_unconfirmed", "喷泉方向校准不可靠，已停止移动")
     game.ctx.log("喷泉路线：已测量当前视角的移动方向，开始接近交互点")
-    moved, stationary, occluded = 0, 0, 0
+    moved, stationary, occluded, detours = 0, 0, 0, 0
     last_key = None
     predicted = None
     previous = None
@@ -248,6 +260,15 @@ async def approach_fountain(game):
         occluded = 0
         stationary = stationary + 1 if previous and math.dist(previous, position) < 1.5 else 0
         if stationary >= 3:
+            if detours == 0 and last_key is not None and moved + 1 < 25:
+                side = direction_for(position, vectors, exclude_axis=last_key)
+                game.ctx.log(f"喷泉路线：前进方向受阻，按已测量方向短移 {side} 一次绕开")
+                await game.browser.input.hold(side, 1)
+                moved += 1
+                detours += 1
+                previous, stationary = None, 0
+                game.current = None
+                continue
             raise TaskError("route_stalled", "接近喷泉时位置停止变化，已释放按键")
         distance = math.dist(position, (156, 139))
         duration = 0.5 if distance < 30 else 1

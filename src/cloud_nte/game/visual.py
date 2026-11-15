@@ -196,25 +196,43 @@ class VisualGame:
                 # Its complete right edge remains distinctive; require a higher
                 # score, a unique location and the observed gold foreground.
                 offset = round(w * 12 / 22)
-                part = template[:, offset:]
-                scores = cv2.matchTemplate(roi, part, cv2.TM_CCOEFF_NORMED)
-                _, maximum, _, (px, py) = cv2.minMaxLoc(scores)
-                scores[max(0, py - h) : py + h + 1, max(0, px - w) : px + w + 1] = -1
-                second = cv2.minMaxLoc(scores)[1]
-                patch = color_roi[py : py + h, px : px + part.shape[1]]
-                hsv = cv2.cvtColor(patch, cv2.COLOR_BGR2HSV)
-                gold = cv2.inRange(hsv, (15, 60, 100), (40, 255, 255))
-                if maximum >= 0.94 and maximum - second >= 0.06 and (gold > 0).mean() >= 0.15:
-                    hits.append(
-                        TextHit(
-                            name,
-                            maximum,
-                            (left + px - offset + w / 2) / frame.width,
-                            (top + py + h / 2) / frame.height,
-                            w / frame.width,
-                            h / frame.height,
+                for part_height, required, gap, rim_only in (
+                    (h, 0.94, 0.06, False),
+                    (round(h * 12 / 23), 0.95, 0.1, True),
+                ):
+                    # The minimap rim also clips the bottom of the glyph. Its
+                    # top-right fragment needs stricter matching and must lie
+                    # at that rim; it cannot identify a general interior icon.
+                    part = template[:part_height, offset:]
+                    scores = cv2.matchTemplate(roi, part, cv2.TM_CCOEFF_NORMED)
+                    _, maximum, _, (px, py) = cv2.minMaxLoc(scores)
+                    scores[max(0, py - h) : py + h + 1, max(0, px - w) : px + w + 1] = -1
+                    second = cv2.minMaxLoc(scores)[1]
+                    patch = color_roi[py : py + part_height, px : px + part.shape[1]]
+                    hsv = cv2.cvtColor(patch, cv2.COLOR_BGR2HSV)
+                    gold = cv2.inRange(hsv, (15, 60, 100), (40, 255, 255))
+                    cx, cy = left + px - offset + w / 2, top + py + h / 2
+                    if (
+                        rim_only
+                        and not 88 <= math.dist((cx / scale, cy / scale), (156, 139)) <= 112
+                    ):
+                        continue
+                    if (
+                        maximum >= required
+                        and maximum - second >= gap
+                        and (gold > 0).mean() >= 0.15
+                    ):
+                        hits.append(
+                            TextHit(
+                                name,
+                                maximum,
+                                cx / frame.width,
+                                cy / frame.height,
+                                w / frame.width,
+                                h / frame.height,
+                            )
                         )
-                    )
+                        break
             return hits
         # The free reward's selected card changes the badge background. Match
         # its colored check shape, retaining a strict threshold and row bounds.
