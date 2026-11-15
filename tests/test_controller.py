@@ -71,6 +71,21 @@ async def test_running_cancel_releases_execution_slot(controller):
     assert controller.active is None
 
 
+async def test_crashed_worker_retains_emitted_reward_without_final_result(controller):
+    with controller.sessions.begin() as db:
+        account = Account(name="reward crash", expected_uid="501")
+        db.add(account)
+        db.flush()
+        controller.enqueue(db, account.id, "cloud_time", {})
+    completed = await drain(controller, 1)
+    assert completed[0].status == "failed"
+    assert completed[0].result["code"] == "worker_exit"
+    recovered = completed[0].result["steps"]
+    assert recovered[0]["verified"]
+    assert recovered[0]["details"]["stamina_spent"] == 40
+    assert recovered[0]["details"]["claims"][0]["after"] == 40
+
+
 def test_schedule_misfires_coalesce(controller):
     now = time.time()
     with controller.sessions.begin() as db:

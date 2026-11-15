@@ -1,6 +1,8 @@
 """Daily actions on observed game pages; every mutation needs a completion signal."""
 
+import asyncio
 import re
+import time
 
 from cloud_nte.browser import TaskError
 from cloud_nte.game.parsing import integer_amount
@@ -109,18 +111,45 @@ async def mail(game: VisualGame):
 
 
 async def read_activity(game: VisualGame) -> int:
-    hits = await game.texts((0.14, 0.175, 0.14, 0.115), fresh=True)
-    values = [
-        int(hit.text)
-        for hit in hits
-        if hit.text.isdecimal()
-        and 0.18 < hit.x < 0.25
-        and hit.score >= 0.85
-        and 0 <= int(hit.text) <= 100
-    ]
-    if len(values) != 1:
-        raise TaskError("activity_unreadable", "未可靠读取当前活跃度")
-    return values[0]
+    # An isolated large zero is missed by the detector after the daily reset.
+    # Keep the whole header for OCR, then constrain the number to the labelled
+    # counter. The 20/40/60/80/100 reward thresholds must never become its value.
+    for attempt in range(3):
+        hits = await game.texts((250 / 1920, 180 / 1080, 1520 / 1920, 125 / 1080), fresh=True)
+        labels = [
+            hit
+            for hit in hits
+            if normalized_text(hit.text) == "活跃度" and hit.score >= 0.85 and 0.18 < hit.x < 0.25
+        ]
+        values = [
+            int(normalized_text(hit.text))
+            for hit in hits
+            if normalized_text(hit.text).isdecimal()
+            and 0.18 < hit.x < 0.25
+            and hit.score >= 0.85
+            and 0 <= int(normalized_text(hit.text)) <= 100
+            and len(labels) == 1
+            and abs(hit.x - labels[0].x) < 0.03
+            and 0.01 < labels[0].y - hit.y < 0.075
+        ]
+        if len(values) == 1:
+            return values[0]
+        if len(values) > 1:
+            break
+        if attempt < 2:
+            await asyncio.sleep(0.4)
+    raise TaskError("activity_unreadable", "未可靠读取当前活跃度")
+
+
+async def claim_activity(game, button, before):
+    await game.tap(button.x, button.y)
+    deadline = time.monotonic() + 6
+    while time.monotonic() < deadline:
+        updated = await read_activity(game)
+        if updated > before:
+            return updated
+        await asyncio.sleep(0.4)
+    raise TaskError("activity_claim_unconfirmed", "活跃度领取后未确认数值增加，停止重复点击")
 
 
 async def activity_rewards(game: VisualGame):
@@ -132,11 +161,7 @@ async def activity_rewards(game: VisualGame):
         claim = await game.find("领取", (0.15, 0.72, 0.74, 0.12))
         if not claim:
             break
-        await game.tap(claim.x, claim.y)
-        updated = await read_activity(game)
-        if updated <= activity:
-            raise TaskError("activity_claim_unconfirmed", "活跃度领取后未确认数值增加")
-        activity = updated
+        activity = await claim_activity(game, claim, activity)
     collected = []
     for threshold, x in zip((20, 40, 60, 80, 100), (0.356, 0.482, 0.606, 0.731, 0.857)):
         if threshold > activity:

@@ -15,6 +15,7 @@ from sqlalchemy import delete, select
 from cloud_nte.cloud_queue import QUEUE_EVENT
 from cloud_nte.models import Account, Run, RunEvent, Schedule
 from cloud_nte.process_guard import ProcessGuard, isolated_worker
+from cloud_nte.progress import recover_progress
 from cloud_nte.tasks import validate_task
 from cloud_nte.worker import worker_main
 
@@ -55,10 +56,14 @@ class Controller:
             for run in db.scalars(select(Run).where(Run.status == "running")):
                 run.status = "interrupted"
                 run.finished_at = time.time()
-                run.result = {
-                    "code": "service_restart",
-                    "message": "服务重启；请确认页面状态后重试",
-                }
+                run.result = recover_progress(
+                    db,
+                    run.id,
+                    {
+                        "code": "service_restart",
+                        "message": "服务重启；请确认页面状态后重试",
+                    },
+                )
                 self.event(db, run.id, "恢复检测：上次执行已中断，未自动重放游戏操作", "warning")
 
     def start(self):
@@ -133,7 +138,11 @@ class Controller:
             status = "failed"
         if run.cancel_requested:
             status = "cancelled"
-        run.status, run.result, run.finished_at = status, result, time.time()
+        run.status, run.result, run.finished_at = (
+            status,
+            recover_progress(db, run.id, result),
+            time.time(),
+        )
         account = db.get(Account, run.account_id)
         if status == "waiting_login":
             account.auth_status = "required"
@@ -148,6 +157,32 @@ class Controller:
             "error" if status == "failed" else "info",
             {"status": status},
         )
+
+    def drain_events(self, db, run, active):
+        # This also runs during shutdown: receipts can arrive after the last
+        # scheduler tick while the worker is releasing browser resources.
+        for _ in range(100):
+            try:
+                event = active["events"].get_nowait()
+            except queue.Empty:
+                break
+            if event["type"] == "frame":
+                self.latest_frame = event
+                self.frame_sequence += 1
+            elif event["type"] == "metric":
+                self.metrics.update(event["details"])
+                self.event(db, run.id, "运行指标", details=event["details"])
+            elif event["type"] == "cloud_queue":
+                self.metrics["cloud_queue"] = event["details"]
+                self.event(db, run.id, QUEUE_EVENT, details=event["details"])
+            elif event["type"] == "step_result":
+                self.event(
+                    db, run.id, event["message"], event.get("level", "info"), event["details"]
+                )
+            elif event["type"] == "result":
+                active["result"] = event["result"]
+            else:
+                self.event(db, run.id, event.get("message", ""), event.get("level", "info"))
 
     async def tick(self):
         async with self.tick_lock:
@@ -177,34 +212,7 @@ class Controller:
                     active = self.active
                     run = db.get(Run, active["run_id"])
                     # Queue feeder can lag process exit. Drain once more on next tick.
-                    for _ in range(100):
-                        try:
-                            event = active["events"].get_nowait()
-                        except queue.Empty:
-                            break
-                        if event["type"] == "frame":
-                            self.latest_frame = event
-                            self.frame_sequence += 1
-                        elif event["type"] == "metric":
-                            self.metrics.update(event["details"])
-                            self.event(db, run.id, "运行指标", details=event["details"])
-                        elif event["type"] == "cloud_queue":
-                            self.metrics["cloud_queue"] = event["details"]
-                            self.event(db, run.id, QUEUE_EVENT, details=event["details"])
-                        elif event["type"] == "step_result":
-                            self.event(
-                                db,
-                                run.id,
-                                event["message"],
-                                event.get("level", "info"),
-                                event["details"],
-                            )
-                        elif event["type"] == "result":
-                            active["result"] = event["result"]
-                        else:
-                            self.event(
-                                db, run.id, event.get("message", ""), event.get("level", "info")
-                            )
+                    self.drain_events(db, run, active)
                     if run.cancel_requested or now > active["deadline"]:
                         active["cancel"].set()
                         active["stop_at"] = active["stop_at"] or now
@@ -323,8 +331,15 @@ class Controller:
                 active["guard"].close()
                 with self.sessions.begin() as db:
                     run = db.get(Run, active["run_id"])
+                    self.drain_events(db, run, active)
                     self.finish(
-                        db, run, {"status": "interrupted", "message": "服务正在关闭，任务已中断"}
+                        db,
+                        run,
+                        {
+                            **active.get("result", {}),
+                            "status": "interrupted",
+                            "message": "服务正在关闭，任务已中断",
+                        },
                     )
                 for channel in (active["events"], active["commands"]):
                     channel.close()

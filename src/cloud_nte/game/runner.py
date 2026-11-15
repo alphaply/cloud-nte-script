@@ -107,11 +107,15 @@ async def execute_steps(game, config, steps):
         )
         if result["status"] == "failed" and not config.continue_on_step_failure:
             break
-    failed = sum(result["status"] == "failed" for result in outcomes)
+    counts = {
+        status: sum(result["status"] == status for result in outcomes)
+        for status in ("succeeded", "skipped", "failed")
+    }
     return {
-        "status": "failed" if failed else "succeeded",
+        "status": "failed" if counts["failed"] else "succeeded",
         "steps": outcomes,
-        "message": f"已处理 {len(outcomes)} 项日常，{failed} 项未完成",
+        "message": f"已处理 {len(outcomes)} 项日常：完成 {counts['succeeded']} 项，"
+        f"跳过 {counts['skipped']} 项，失败 {counts['failed']} 项",
     }
 
 
