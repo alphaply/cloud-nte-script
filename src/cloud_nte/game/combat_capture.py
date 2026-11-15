@@ -117,6 +117,7 @@ class VideoTileSource:
                 self.fallback = True
                 self.game.ctx.log("视频局部读取不可用，回退截图；实际采样频率会降低")
             elif result.get("error"):
+                await self.game.site.raise_service_error()
                 raise TaskError("no_video", "战斗画面流不可用，停止输入")
             elif result.get("unchanged"):
                 return None

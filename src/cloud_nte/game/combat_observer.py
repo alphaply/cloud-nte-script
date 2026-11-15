@@ -36,9 +36,12 @@ def text_hits(result, name):
 
 
 class CombatObserver:
-    def __init__(self, game):
+    def __init__(self, game, *, regions=None):
         self.game = game
         self.source = VideoTileSource(game)
+        self.capture_regions = dict(regions or {})
+        if self.capture_regions:
+            self.source.set_extra_regions(self.capture_regions)
         self.latest = self.hud = None
         self.gate = False
         self.anchors = []
@@ -61,7 +64,15 @@ class CombatObserver:
         self.mechanic_adapter = adapter
         self.mechanic_reading = None
         self.mechanic_deadline = deadline
-        self.source.set_extra_regions(adapter.regions if adapter else {})
+        self.source.set_extra_regions(
+            {**self.capture_regions, **(adapter.regions if adapter else {})}
+        )
+
+    def needs_reference(self):
+        return not self.anchors
+
+    def input_allowed(self, tiles, visible):
+        return visible and self.progress is not None and self.progress[0] < self.progress[1]
 
     async def start(self):
         self.tasks = [asyncio.create_task(self._produce()), asyncio.create_task(self._status())]
@@ -109,20 +120,16 @@ class CombatObserver:
                     reading = self.signals.update(tiles, observe_fast(tiles))
                     if self.mechanic_adapter:
                         self.mechanic_reading = self.mechanic_adapter.observe(tiles, reading)
-                    self.recognition_ms.append((time.perf_counter() - recognition_at) * 1000)
                     if reading.health_approximate and self.health_cache:
                         slot, hp, maximum, at = self.health_cache
                         if slot == reading.active_slot and start - at < 1.5:
                             reading = replace(reading, hp=hp, hp_max=maximum)
                     self.hud = reading
                     visible = self.matches(tiles)
-                    if self.gate and not visible or not self.anchors:
+                    if self.gate and not visible or self.needs_reference():
                         self.request.set()
-                    self.gate = (
-                        visible
-                        and self.progress is not None
-                        and self.progress[0] < self.progress[1]
-                    )
+                    self.gate = self.input_allowed(tiles, visible)
+                    self.recognition_ms.append((time.perf_counter() - recognition_at) * 1000)
                     self.frames += 1
                     self.latencies.append(tiles.latency_ms)
                     self.first_at = self.first_at or start

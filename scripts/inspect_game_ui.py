@@ -13,6 +13,7 @@ import time
 from dataclasses import asdict
 from importlib import import_module, reload
 from pathlib import Path
+from urllib.parse import urlparse
 
 from filelock import FileLock
 
@@ -20,6 +21,18 @@ from cloud_nte.browser import BrowserSession, CloudSite, TaskError
 from cloud_nte.config import Settings
 from cloud_nte.tasks import TaskContext, available_budget, enter_world
 from cloud_nte.vision import Vision
+
+
+async def pause_game(game):
+    await game.browser.input.release()
+    if not await game.find("环期赏令", (0.7, 0.2, 0.28, 0.5), fresh=True):
+        if not await game.map_ready():
+            raise TaskError(
+                "inspection_pause_unconfirmed", "当前不是已确认的游戏 HUD，保留界面供检查"
+            )
+        await game.press("Escape")
+    await game.wait_text("环期赏令", (0.7, 0.2, 0.28, 0.5), timeout=5)
+    return {"paused_in_menu": True}
 
 
 async def inspect(args):
@@ -51,15 +64,75 @@ async def inspect(args):
                 })()""")
             site = CloudSite(browser)
             vision = Vision(settings.runtime_dir)
+            stream_file = output / f"stream-{time.time_ns()}.jsonl"
+            stream_start = time.monotonic()
+
+            def stream_event(kind, **details):
+                with stream_file.open("a", encoding="utf-8") as handle:
+                    handle.write(
+                        json.dumps(
+                            {
+                                "seconds": round(time.monotonic() - stream_start, 2),
+                                "kind": kind,
+                                **details,
+                            }
+                        )
+                        + "\n"
+                    )
+
+            def websocket_open(socket):
+                # Transport lifecycle only: never save URL queries, headers,
+                # websocket payloads, login fields or official console dumps.
+                host = urlparse(socket.url).hostname
+                stream_event("websocket_open", host=host)
+                socket.on("close", lambda: stream_event("websocket_close", host=host))
+                socket.on("socketerror", lambda _: stream_event("websocket_error", host=host))
+
+            browser.page.on("websocket", websocket_open)
+            browser.page.on("crash", lambda: stream_event("page_crash"))
+            browser.page.on(
+                "requestfailed",
+                lambda req: stream_event(
+                    "request_failed",
+                    host=urlparse(req.url).hostname,
+                    resource_type=req.resource_type,
+                ),
+            )
+
+            async def monitor_stream():
+                while True:
+                    try:
+                        status = await browser.page.evaluate("""() => {
+                          const v=document.querySelector('#gameVideo video'), q=v?.getVideoPlaybackQuality?.();
+                          const popup=document.querySelector('.remind-popup');
+                          const notice=popup?.getClientRects().length ? popup.querySelector('.scroll-panel')?.textContent || '' : '';
+                          return {online:navigator.onLine,visibility:document.visibilityState,
+                            video:!!v,ready:v?.readyState,media_time:v?.currentTime,
+                            frames:q?.totalVideoFrames,dropped:q?.droppedVideoFrames,
+                            paused:v?.paused,video_error:v?.error?.code,
+                            network_notice:/网络|连接|服务繁忙/.test(notice),
+                            inactive_notice:/未操作|无操作|长时间/.test(notice),
+                            conflict_notice:/其他设备|异地|顶号|重复登录/.test(notice),
+                            duration_notice:/时长不足|时长已|时长耗尽/.test(notice),
+                            notice_codes:notice.match(/[（(]([A-Z]\\d{1,5})[）)]/g)||[]};
+                        }""")
+                        stream_event("sample", **status)
+                    except Exception:
+                        stream_event("sample_unavailable")
+                    await asyncio.sleep(2)
+
             await site.open()
             await site.require_identity(identity)
-            budget = available_budget(await site.ready_balance(), args.seconds, False)
+            balance = await site.ready_balance()
+            budget = available_budget(balance, args.seconds, False)
+            print(json.dumps({"balance": balance, "budget_seconds": budget}), flush=True)
 
             def emit(message):
                 print(json.dumps({"message": message}, ensure_ascii=True), flush=True)
 
             progress_file = output / f"progress-{time.time_ns()}.jsonl"
             recording = None
+            monitoring = asyncio.create_task(monitor_stream())
 
             def record_progress(event):
                 if event.get("type") not in {
@@ -134,6 +207,11 @@ async def inspect(args):
                         await snapshot(label)
                         await browser.page.keyboard.press("Escape", delay=80)
                         await asyncio.sleep(1)
+                    if args.pause_on_ready:
+                        from cloud_nte.game.visual import VisualGame
+
+                        await pause_game(VisualGame(ctx))
+                        await snapshot("inspection_paused")
                     if not args.interactive:
                         return
                     print("Inspection commands ready", flush=True)
@@ -266,6 +344,7 @@ async def inspect(args):
                                     "combat_signals",
                                     "skill_mechanics",
                                     "mechanic_adapters",
+                                    "encounter_state",
                                     "combat_observer",
                                     "rotation",
                                     "continuous_combat",
@@ -295,6 +374,8 @@ async def inspect(args):
                                     elif name == "map":
                                         await game.ensure_map()
                                         result = {"map_ready": True}
+                                    elif name == "pause":
+                                        result = await pause_game(game)
                                     elif name == "leave_domain":
                                         from cloud_nte.game.farming import abandon_domain
 
@@ -315,6 +396,22 @@ async def inspect(args):
                                         reload(combat)
                                         result = await combat.fight(
                                             game,
+                                            CombatConfig.model_validate(command.get("config", {})),
+                                        )
+                                    elif name == "combat_prepare":
+                                        from cloud_nte.game.automatic_combat import prepare
+                                        from cloud_nte.routine import CombatConfig
+
+                                        await prepare(game, CombatConfig(), force=True)
+                                        result = {"party": list(game.ctx.combat_party)}
+                                    elif name == "hunter_combat_probe":
+                                        from cloud_nte.game import hunter_combat
+                                        from cloud_nte.routine import CombatConfig, FarmTarget
+
+                                        reload(hunter_combat)
+                                        result = await hunter_combat.combat_probe(
+                                            game,
+                                            FarmTarget.model_validate(command["target"]),
                                             CombatConfig.model_validate(command.get("config", {})),
                                         )
                                     elif name == "combat_hud":
@@ -528,6 +625,13 @@ async def inspect(args):
                             await asyncio.sleep(max(0.5, min(10, command.get("wait", 2))))
                             if command.get("snapshot", True):
                                 await snapshot(command.get("label", f"command_{consumed}"))
+                            if kind == "action" and command.get("pause_after"):
+                                try:
+                                    await pause_game(game)
+                                    await snapshot("inspection_paused")
+                                    print(json.dumps({"paused_in_menu": True}), flush=True)
+                                except TaskError as exc:
+                                    print(json.dumps({"pause_error": exc.code}), flush=True)
                             consumed += 1
                         await asyncio.sleep(0.5)
             except TimeoutError:
@@ -539,6 +643,9 @@ async def inspect(args):
                     pass
                 raise
             finally:
+                stream_event("inspection_cleanup")
+                monitoring.cancel()
+                await asyncio.gather(monitoring, return_exceptions=True)
                 if recording is not None:
                     recording.cancel()
                     await asyncio.gather(recording, return_exceptions=True)
@@ -550,6 +657,7 @@ if __name__ == "__main__":
     parser = argparse.ArgumentParser()
     parser.add_argument("--data-dir", type=Path, default=Path(".data"))
     parser.add_argument("--seconds", type=int, default=900)
+    parser.add_argument("--pause-on-ready", action="store_true")
     parser.add_argument("--headed", action="store_true")
     parser.add_argument("--interactive", action="store_true")
     parser.add_argument("--skip-basics", action="store_true")

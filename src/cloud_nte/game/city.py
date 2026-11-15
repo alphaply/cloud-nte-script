@@ -104,6 +104,21 @@ async def owner_interaction(game):
     return await game.find("店长特供", INTERACTION, fresh=True, score=0.85)
 
 
+async def confirm_owner_tower(game):
+    """Overlapping NPC and tower markers open a named choice before the panel."""
+    choice_sent = False
+    for _ in range(10):
+        if await game.find("维特海默塔", (0.8, 0.06, 0.18, 0.07), fresh=True, score=0.85):
+            return
+        if not choice_sent:
+            choice = await game.find("维特海默塔", (0.54, 0.25, 0.25, 0.5), score=0.9)
+            if choice:
+                await game.tap(choice.x, choice.y)
+                choice_sent = True
+        await asyncio.sleep(0.3)
+    raise TaskError("owner_teleport_unconfirmed", "未确认海默塔传送面板，停止导航")
+
+
 async def teleport_owner_tower(game):
     """Navigate to the verified, named tower without walking into the cafe."""
     await open_city(game)
@@ -117,7 +132,7 @@ async def teleport_owner_tower(game):
     if len(towers) != 1:
         raise TaskError("owner_teleport_missing", "未确认一咖舍附近的海默塔，停止导航")
     await game.tap(towers[0].x, towers[0].y)
-    await game.wait_text("维特海默塔", (0.8, 0.06, 0.18, 0.07))
+    await confirm_owner_tower(game)
     await game.click_text("传送", (0.72, 0.86, 0.14, 0.07))
     await game.wait_map()
 

@@ -61,7 +61,9 @@ class DepletionWatch:
         ]
 
 
-async def fight(game, config, *, evidence_prefix, progress_reader=None, advance=True):
+async def fight(
+    game, config, *, evidence_prefix, progress_reader=None, advance=True, observer=None
+):
     from cloud_nte.game.automatic_combat import execute_input
     from cloud_nte.game.combat import encounter_progress
     from cloud_nte.game.targets import engage_visible_enemy
@@ -70,7 +72,7 @@ async def fight(game, config, *, evidence_prefix, progress_reader=None, advance=
     if not names:
         raise TaskError("combat_party_unreadable", "进入挑战前尚未读取编队，未启动自动排轴")
     read = progress_reader or encounter_progress
-    observer = CombatObserver(game)
+    observer = observer or CombatObserver(game)
     planner = RotationPlanner(names, config)
     for slot, source in planner.profile_metadata["sources"].items():
         if source == "generic":
@@ -120,6 +122,14 @@ async def fight(game, config, *, evidence_prefix, progress_reader=None, advance=
             "progress": observer.progress,
             "page_resume_attempts": resume.attempts,
             "pages_resumed": resume.confirmed,
+            **(
+                {
+                    "encounter": observer.encounter.report(),
+                    "transition_artifacts": observer.transition_artifacts,
+                }
+                if hasattr(observer, "encounter")
+                else {}
+            ),
             "performance": {
                 "hud_frames": observer.frames,
                 "hud_hz": round((observer.frames - 1) / observed, 2) if observed else 0,
@@ -143,7 +153,7 @@ async def fight(game, config, *, evidence_prefix, progress_reader=None, advance=
             await asyncio.sleep(0.5)
             progress = await read(game)
         if progress is None:
-            raise TaskError("combat_not_confirmed", "未确认副本敌人计数，未发送战斗输入")
+            raise TaskError("combat_not_confirmed", "未确认目标战斗状态，未发送战斗输入")
         if progress[0] == 0 and advance:
             await engage_visible_enemy(game, initial=True)
         await observer.start()

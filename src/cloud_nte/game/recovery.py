@@ -19,7 +19,10 @@ async def revive_party(game, target, info):
 
     await game.browser.input.release()
     game.ctx.log("已停止战斗输入，退出挑战后传送恢复队伍")
-    await abandon_domain(game)
+    if target.category == "hunter":
+        await game.ensure_map()
+    else:
+        await abandon_domain(game)
     await prepare(game, CombatConfig(), force=True)
     names = game.ctx.combat_party
     # Domain entrances also offer teleportation, but the live weekly entrance

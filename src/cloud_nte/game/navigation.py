@@ -86,12 +86,24 @@ async def select_guide_target(game: VisualGame, target: FarmTarget) -> str:
     tab = "经验及甲硬币" if target.category in EXP_TARGETS else CATEGORY_LABELS[target.category]
     await game.click_text(tab, (0.1, 0.11, 0.88, 0.09))
     wanted = target.target_name or EXP_TARGETS.get(target.category)
-    await game.scroll(-1500, x=0.88, y=0.64, settle=1)
+    # Hunter titles are embedded in the left artwork; the middle column only
+    # contains reward previews. Keep title and travel-button crops paired.
+    hunter = target.category == "hunter"
+    name_region = (0.24, 0.22, 0.12, 0.64) if hunter else (0.415, 0.25, 0.19, 0.54)
+    control_region = (0.78, 0.22, 0.17, 0.64) if hunter else (0.86, 0.25, 0.13, 0.54)
+    scroll_x = 0.7 if hunter else 0.88
+    await game.scroll(-1500, x=scroll_x, y=0.64, settle=1)
     previous, ordered, unchanged, pending_lock = None, [], 0, None
     observations = []
     for _ in range(30):
-        names = await game.texts((0.415, 0.25, 0.19, 0.54), fresh=True)
-        controls = await game.texts((0.86, 0.25, 0.13, 0.54))
+        names = await game.texts(name_region, fresh=True)
+        if hunter:
+            names = [
+                hit
+                for hit in names
+                if re.fullmatch(r"[\u4e00-\u9fff]{2,12}", normalized_text(hit.text))
+            ]
+        controls = await game.texts(control_region)
         buttons = [
             hit for hit in controls if normalized_text(hit.text) == "前往" and hit.score >= 0.85
         ]
@@ -158,7 +170,7 @@ async def select_guide_target(game: VisualGame, target: FarmTarget) -> str:
             continue
         unchanged = 0
         previous = signature
-        await game.scroll(600, x=0.88, y=0.64)
+        await game.scroll(600, x=scroll_x, y=0.64)
     raise TaskError(
         "domain_target_missing",
         "指南中未找到指定副本，不改刷其他目标",

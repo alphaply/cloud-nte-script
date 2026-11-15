@@ -64,7 +64,7 @@ def portrait_state(pixels):
 
 def portrait_tiles(crops):
     """The active portrait has a pink crescent inside the separate white HP arc."""
-    active, health = [], []
+    active, health, tinted_health = [], [], []
     for crop in crops:
         hsv = cv2.cvtColor(crop, cv2.COLOR_BGR2HSV)
         pink = (hsv[:, :, 0] >= 145) & (hsv[:, :, 1] > 90) & (hsv[:, :, 2] > 100)
@@ -72,16 +72,23 @@ def portrait_tiles(crops):
         # Their HP arc remains visible at lower brightness; treating only pure
         # white pixels as health falsely reported full-health teammates as dead.
         white = (hsv[:, :, 1] < 100) & (hsv[:, :, 2] > 150)
+        tinted = (hsv[:, :, 1] < 160) & (hsv[:, :, 2] > 115)
         active.append(float(pink[ACTIVE_MASK].mean()))
         # Combat animations shift/enlarge portraits by several pixels. A fixed
         # ring center falsely marked a full-health teammate as down in live play.
         health.append(max(float(white[mask].mean()) for mask in HEALTH_MASKS))
+        tinted_health.append(max(float(tinted[mask].mean()) for mask in HEALTH_MASKS))
     order = sorted(range(4), key=lambda i: active[i], reverse=True)
     best, second = order[:2]
     selected = best + 1 if active[best] >= 0.12 and active[best] - active[second] >= 0.08 else None
     # A missing arc can mean either a fallen or critically injured party member.
     # Callers must confirm it across frames and must not act during HUD fades.
-    usable = tuple(True if value >= 0.18 else False if value < 0.08 else None for value in health)
+    # Some ultimate overlays tint living teammates' entire HP arc. A substantial
+    # colored arc is ambiguous, not confirmation of death or permission to switch.
+    usable = tuple(
+        True if value >= 0.18 else False if value < 0.08 and tinted < 0.34 else None
+        for value, tinted in zip(health, tinted_health)
+    )
     return selected, usable, tuple(round(value, 4) for value in active)
 
 

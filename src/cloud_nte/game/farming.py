@@ -77,6 +77,9 @@ async def abandon_domain(game):
     exit_labels = ["退出挑战", "退出副本", "放弃挑战", "是否退出异象空间"]
     if await game.map_ready():
         return
+    if await game.find("环期赏令", (0.7, 0.2, 0.28, 0.5), fresh=True):
+        await game.ensure_map()
+        return
     if not await game.find(exit_labels, (0.2, 0.25, 0.6, 0.45), contains=True, fresh=True):
         await game.press("Escape")
     if await game.map_ready():

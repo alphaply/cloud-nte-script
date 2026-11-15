@@ -1,0 +1,334 @@
+"""Named world-Boss combat using a local nameplate and health-bar gate."""
+
+import asyncio
+import time
+from dataclasses import dataclass
+
+import cv2
+import numpy as np
+
+from cloud_nte.browser import TaskError
+from cloud_nte.game.combat_observer import CombatObserver, white_mask
+from cloud_nte.game.encounter_state import EncounterState
+from cloud_nte.game.visual import TextHit, normalized_text
+
+HUNTER_REGIONS = {"hunter_header": (580, 20, 760, 85)}
+
+
+def end_signal(hits):
+    labels = {normalized_text(hit.text) for hit in hits if hit.score >= 0.9}
+    if labels & {"挑战失败", "全员倒下", "队伍全灭"}:
+        return "defeat"
+    if labels & {"挑战成功", "挑战完成"}:
+        return "challenge_success"
+    containment = [
+        h
+        for h in hits
+        if h.score >= 0.9
+        and normalized_text(h.text) == "收容"
+        and 0.56 < h.x < 0.91
+        and 0.33 < h.y < 0.73
+    ]
+    if any(
+        h.score >= 0.9
+        and normalized_text(h.text).upper() == "F"
+        and 0 < c.x - h.x < 0.14
+        and abs(c.y - h.y) < 0.04
+        for c in containment
+        for h in hits
+    ):
+        return "containment_interaction"
+    return None
+
+
+def health_fill(header):
+    """The measured world-Boss bar is above the separate grey stagger bar."""
+    if header.shape[:2] != (85, 760):
+        return None
+    hsv = cv2.cvtColor(header[38:53, 50:680], cv2.COLOR_BGR2HSV)
+    red = ((hsv[:, :, 0] < 30) | (hsv[:, :, 0] > 170)) & (hsv[:, :, 1] > 110) & (hsv[:, :, 2] > 120)
+    columns = np.count_nonzero(red, axis=0) >= 3
+    return float(columns.mean())
+
+
+@dataclass
+class BossPlate:
+    bounds: tuple[int, int, int, int]
+    mask: object
+
+    @classmethod
+    def from_reading(cls, header, result, target_name):
+        if (health_fill(header) or 0) < 0.01:
+            return None
+        matches = [
+            box
+            for text, score, box in zip(result["texts"], result["scores"], result["boxes"])
+            if score >= 0.85 and normalized_text(target_name) in normalized_text(text)
+        ]
+        if len(matches) != 1:
+            return None
+        box = np.array(matches[0])
+        left, top = np.floor(box.min(axis=0)).astype(int)
+        right, bottom = np.ceil(box.max(axis=0)).astype(int)
+        if left < 0 or top < 0 or right > 760 or bottom > 40 or right - left < 30:
+            return None
+        mask = white_mask(header)[top:bottom, left:right].copy()
+        if not mask.size or np.std(mask) < 10:
+            return None
+        return cls((left, top, right, bottom), mask)
+
+    def matches(self, header):
+        if not health_fill(header):
+            return False
+        left, top, right, bottom = self.bounds
+        area = white_mask(header)[max(0, top - 2) : bottom + 2, max(0, left - 2) : right + 2]
+        if area.shape[0] < self.mask.shape[0] or area.shape[1] < self.mask.shape[1]:
+            return False
+        return float(cv2.matchTemplate(area, self.mask, cv2.TM_CCOEFF_NORMED).max()) >= 0.82
+
+
+class HunterObserver(CombatObserver):
+    def __init__(self, game, target_name):
+        super().__init__(game, regions=HUNTER_REGIONS)
+        self.target_name = target_name
+        self.plate = None
+        self.minimum_health = 1.0
+        self.current_health = None
+        self.plate_refreshes = 0
+        self.encounter = EncounterState()
+        self.transition_number = 0
+        self.saved_transition = -1
+        self.transition_artifacts = []
+        self.capture_id = time.time_ns()
+        self.next_progress = 0
+
+    def input_allowed(self, tiles, visible):
+        before = self.encounter.state
+        allowed = self.encounter.observe(visible, tiles.frame_id, tiles.captured_at)
+        if visible and self.current_health is not None and tiles.captured_at >= self.next_progress:
+            self.next_progress = tiles.captured_at + 10
+            self.game.ctx.emit(
+                {
+                    "type": "combat_event",
+                    "message": "Boss 战斗状态更新",
+                    "details": {
+                        "kind": "boss_progress",
+                    "health_fraction": round(self.current_health, 3),
+                        "minimum_health_fraction": round(self.minimum_health, 3),
+                        **self.encounter.report(),
+                    },
+                }
+            )
+        if before != self.encounter.state and before != "engaging":
+            if self.encounter.state == "transition":
+                self.transition_number += 1
+            self.game.ctx.emit(
+                {
+                    "type": "combat_event",
+                    "message": "战斗信号恢复，继续当前挑战"
+                    if allowed
+                    else "战斗信号暂失，暂停排轴并等待动画、下一阶段或结束凭据",
+                    "details": {"kind": "encounter_state", **self.encounter.report()},
+                }
+            )
+        return allowed and super().input_allowed(tiles, visible)
+
+    def needs_reference(self):
+        return self.plate is None
+
+    def matches(self, tiles):
+        header = tiles.tile("hunter_header")
+        visible = self.plate is not None and self.plate.matches(header)
+        if visible:
+            self.current_health = health_fill(header)
+            self.minimum_health = min(self.minimum_health, self.current_health)
+        return visible
+
+    async def verify_plate(self, tiles):
+        """Refresh an animated nameplate only after reading the same named Boss."""
+        header = tiles.tile("hunter_header")
+        if (health_fill(header) or 0) < 0.01:
+            return False
+        self.ocr_calls += 1
+        self.ocr_task = asyncio.create_task(asyncio.to_thread(self.game.vision.text, header))
+        result = await asyncio.shield(self.ocr_task)
+        plate = BossPlate.from_reading(header, result, self.target_name)
+        if plate is None:
+            return False
+        if self.plate is not None:
+            self.plate_refreshes += 1
+            self.game.ctx.emit(
+                {
+                    "type": "combat_event",
+                    "message": "低频复核确认同一 Boss，更新名称图像参照",
+                    "details": {
+                        "kind": "boss_plate_refreshed",
+                        "target_name": self.target_name,
+                        "refreshes": self.plate_refreshes,
+                    },
+                }
+            )
+        self.plate = plate
+        return True
+
+    async def read_encounter(self, game):
+        tiles = await self.source.capture()
+        if tiles is None:
+            return None
+        if not self.matches(tiles) and not await self.verify_plate(tiles):
+            return None
+        self.progress = (0, 1)
+        return self.progress
+
+    async def read_end(self):
+        frame = await self.game.frame(fresh=True)
+        if self.saved_transition != self.transition_number and self.game.ctx.artifact_dir:
+            name = f"{self.game.ctx.run_id}_hunter_{self.capture_id}_{self.transition_number}.png"
+            (self.game.ctx.artifact_dir / name).write_bytes(frame.data)
+            self.transition_artifacts.append(name)
+            self.saved_transition = self.transition_number
+        roi = tuple(
+            int(v)
+            for v in (
+                0.2 * frame.width,
+                0.1 * frame.height,
+                0.71 * frame.width,
+                0.65 * frame.height,
+            )
+        )
+        self.ocr_calls += 1
+        self.ocr_task = asyncio.create_task(
+            asyncio.to_thread(self.game.vision.text, frame.pixels, roi)
+        )
+        result = await asyncio.shield(self.ocr_task)
+        hits = [
+            TextHit(
+                text,
+                score,
+                (np.mean(np.array(box)[:, 0]) + roi[0]) / frame.width,
+                (np.mean(np.array(box)[:, 1]) + roi[1]) / frame.height,
+                0,
+                0,
+            )
+            for text, score, box in zip(result["texts"], result["scores"], result["boxes"])
+        ]
+        return frame.captured_at, end_signal(hits)
+
+    async def _status(self):
+        try:
+            while True:
+                try:
+                    await asyncio.wait_for(self.request.wait(), timeout=2)
+                except TimeoutError:
+                    pass
+                self.request.clear()
+                tiles = self.latest
+                if tiles is None:
+                    await asyncio.sleep(0.1)
+                    continue
+                if self.matches(tiles):
+                    self.progress = (0, 1)
+                    continue
+                self.gate = False
+                # Entry/stage animations can change the name's shape. OCR runs
+                # only on a mismatch with a visible health bar, never per frame.
+                if await self.verify_plate(tiles) and self.matches(self.latest):
+                    self.progress = (0, 1)
+                    await asyncio.sleep(0.5)
+                    continue
+                # Losing a bar can be disengagement or an overlay. Require a
+                # separate reward signal before reporting a defeated Boss.
+                frame_id, signal = await self.read_end()
+                if signal == "defeat":
+                    raise TaskError("combat_defeat", "追猎队伍已倒下，停止排轴")
+                # OCR may span a stage transition. A newly returned bar always
+                # invalidates the old result candidate before any clear signal.
+                latest = self.latest
+                if latest is not None and (
+                    self.matches(latest) or (health_fill(latest.tile("hunter_header")) or 0) > 0.01
+                ):
+                    signal = None
+                if self.encounter.confirm_end(signal, frame_id, time.monotonic()):
+                    self.progress, self.outcome = (1, 1), "cleared"
+                    self.game.ctx.emit(
+                        {
+                            "type": "combat_event",
+                            "message": "独立画面凭据确认战斗结束，尚未确认奖励到账",
+                            "details": {"kind": "encounter_cleared", **self.encounter.report()},
+                        }
+                    )
+                    return
+                if self.encounter.timed_out(time.monotonic()):
+                    await self.game.capture_evidence("hunter_result_unconfirmed")
+                    raise TaskError(
+                        "hunter_result_unconfirmed",
+                        "等待阶段转换后仍未确认 Boss 或结束凭据，已停止输入",
+                        details={
+                            "minimum_boss_health": self.minimum_health,
+                            "plate_refreshes": self.plate_refreshes,
+                            "encounter": self.encounter.report(),
+                            "transition_artifacts": self.transition_artifacts,
+                        },
+                    )
+                await asyncio.sleep(0.5)
+        except Exception as error:
+            self.error = error
+
+
+async def fight_hunter(game, target_name, config, *, observer=None):
+    from cloud_nte.game.continuous_combat import fight
+
+    observer = observer or HunterObserver(game, target_name)
+    return await fight(
+        game,
+        config,
+        evidence_prefix="hunter_combat",
+        progress_reader=observer.read_encounter,
+        advance=False,
+        observer=observer,
+    )
+
+
+async def combat_probe(game, target, config):
+    """A bounded, no-claim diagnostic; production farming is enabled separately."""
+    from cloud_nte.game.automatic_combat import prepare
+    from cloud_nte.game.navigation import goto_domain
+    from cloud_nte.game.recovery import RECOVERABLE, revive_party
+
+    if target.category != "hunter" or target.target_name != "音霸魔王":
+        raise ValueError("This measured entry route currently requires 音霸魔王")
+    if config.mode != "automatic":
+        raise ValueError("The hunter diagnostic currently requires automatic combat")
+    await prepare(game, config, force=True)
+    info = await goto_domain(game, target)
+    if info["reward_cost"] != 60:
+        raise TaskError("hunter_cost_unconfirmed", "追猎入口未确认单次 60 体力，未进入战斗")
+    observer = HunterObserver(game, info["target_name"])
+    try:
+        for index in range(28):
+            if await observer.read_encounter(game):
+                game.ctx.log("已确认目标 Boss 名称与血条，开始自动排轴")
+                break
+            if index % 4 == 0 and not await game.map_ready():
+                raise TaskError("hunter_entry_unknown", "接近 Boss 时大世界状态不明，停止移动")
+            await game.checkpoint()
+            await game.browser.input.hold("w", 0.25)
+            game.current = None
+            await asyncio.sleep(0.15)
+        else:
+            raise TaskError("hunter_entry_timeout", "未在有限接近范围内确认目标 Boss")
+        try:
+            result = await fight_hunter(game, info["target_name"], config, observer=observer)
+        except TaskError as error:
+            if error.code in RECOVERABLE and config.revive_by_teleport:
+                try:
+                    error.details["recovery"] = await revive_party(game, target, info)
+                except TaskError as recovery_error:
+                    recovery_error.details["combat"] = error.details.get("combat", {})
+                    recovery_error.details["original_code"] = error.code
+                    raise
+            raise
+        return {"diagnostic_only": True, "reward_verified": False, "combat": result, "entry": info}
+    finally:
+        await game.browser.input.release()
+        await observer.close()

@@ -1,0 +1,197 @@
+from types import SimpleNamespace
+from unittest.mock import AsyncMock, Mock
+
+import cv2
+
+from cloud_nte.game import automatic_combat, city, farming, navigation, recovery
+from cloud_nte.game.combat_hud import CombatHUD, SkillReading, portrait_tiles
+from cloud_nte.game.hunter_combat import BossPlate, HunterObserver, end_signal, health_fill
+from cloud_nte.game.visual import TextHit
+from cloud_nte.routine import FarmTarget
+
+
+async def test_hunter_guide_pairs_artwork_title_with_travel_button_and_ignores_level():
+    names = [
+        TextHit("无首铁驭", 0.995, 0.305, 0.305, 0.065, 0.03),
+        TextHit("Lv.80", 0.96, 0.32, 0.334, 0.04, 0.02),
+        TextHit("塞润尼缇", 0.998, 0.305, 0.453, 0.065, 0.03),
+    ]
+    controls = [
+        TextHit("前往", 0.996, 0.858, 0.276, 0.04, 0.03),
+        TextHit("X60", 0.95, 0.87, 0.325, 0.03, 0.025),
+        TextHit("前往", 0.996, 0.858, 0.421, 0.04, 0.03),
+    ]
+
+    async def texts(region, **kwargs):
+        if region == (0.24, 0.22, 0.12, 0.64):
+            return names
+        if region == (0.78, 0.22, 0.17, 0.64):
+            return controls
+        return []  # Ordinary domain columns have reward icons, no Boss names.
+
+    game = SimpleNamespace(texts=texts, click_text=AsyncMock(), scroll=AsyncMock(), tap=AsyncMock())
+    selected = await navigation.select_guide_target(game, FarmTarget(category="hunter", stage=2))
+    assert selected == "塞润尼缇"
+    game.tap.assert_awaited_once_with(0.858, 0.421, settle=1.5)
+    game.scroll.assert_awaited_once_with(-1500, x=0.7, y=0.64, settle=1)
+
+
+def header(kind):
+    return cv2.imread(f"tests/fixtures/hunter_header_{kind}.png")
+
+
+def named_boss():
+    # OCR from the same real frame; high-frequency checks below use only pixels.
+    return {
+        "texts": ["Lv.78音霸魔王"],
+        "scores": [0.9459],
+        "boxes": [[[285, 7], [445, 7], [445, 35], [285, 35]]],
+    }
+
+
+def test_named_world_boss_is_recognized_without_an_enemy_counter():
+    battle, world = header("battle"), header("world")
+    plate = BossPlate.from_reading(battle, named_boss(), "音霸魔王")
+    assert plate is not None and health_fill(battle) > 0.95
+    assert plate.matches(battle)
+    assert not plate.matches(world)
+    no_bar = battle.copy()
+    no_bar[38:53, 50:680] = 0
+    assert not plate.matches(no_bar)
+    assert BossPlate.from_reading(battle, named_boss(), "黑之书") is None
+    assert BossPlate.from_reading(world, named_boss(), "音霸魔王") is None
+
+
+async def test_changed_nameplate_requires_target_reverification_before_resuming():
+    battle, rhythm = header("battle"), header("rhythm")
+    reading = named_boss()
+    reading["boxes"] = [[[284, 5], [446, 5], [446, 35], [284, 35]]]
+    game = SimpleNamespace(
+        vision=SimpleNamespace(text=Mock(return_value=reading)), ctx=SimpleNamespace(emit=Mock())
+    )
+    observer = HunterObserver(game, "音霸魔王")
+    observer.plate = BossPlate.from_reading(battle, named_boss(), "音霸魔王")
+    tiles = SimpleNamespace(tile=lambda _: rhythm)
+    assert await observer.verify_plate(tiles)
+    assert observer.matches(tiles) and observer.plate_refreshes == 1
+    reference = observer.plate
+    # A matching health bar or a different Boss name cannot authorize a refresh.
+    game.vision.text.return_value = {**reading, "texts": ["Lv.78黑之书"]}
+    assert not await observer.verify_plate(tiles)
+    assert observer.plate is reference and observer.plate_refreshes == 1
+    assert not await observer.verify_plate(SimpleNamespace(tile=lambda _: header("world")))
+    assert observer.ocr_calls == 2
+
+
+async def test_missing_boss_without_containment_is_not_reported_as_victory():
+    game = SimpleNamespace(capture_evidence=AsyncMock())
+    observer = HunterObserver(game, "音霸魔王")
+    observer.plate = BossPlate.from_reading(header("battle"), named_boss(), "音霸魔王")
+    observer.latest = SimpleNamespace(tile=lambda _: header("world"))
+    observer.encounter.missing_since = 1  # Already beyond the bounded confirmation window.
+    observer.read_end = AsyncMock(return_value=(1, None))
+    observer.minimum_health = 0
+    observer.request.set()
+    await observer._status()
+    assert observer.outcome is None
+    assert observer.error.code == "hunter_result_unconfirmed"
+    assert not observer.gate
+    game.capture_evidence.assert_awaited_once_with("hunter_result_unconfirmed")
+
+
+async def test_containment_signal_separately_confirms_defeated_boss():
+    game = SimpleNamespace(capture_evidence=AsyncMock(), ctx=SimpleNamespace(emit=Mock()))
+    observer = HunterObserver(game, "音霸魔王")
+    observer.plate = BossPlate.from_reading(header("battle"), named_boss(), "音霸魔王")
+    observer.latest = SimpleNamespace(tile=lambda _: header("world"))
+    observer.encounter.observe(False, 1, 1)
+    observer.encounter.confirm_end("containment_interaction", 2, 2)
+    observer.read_end = AsyncMock(return_value=(3, "containment_interaction"))
+    observer.request.set()
+    await observer._status()
+    assert observer.outcome == "cleared" and observer.progress == (1, 1)
+    assert not observer.gate
+
+
+def test_only_a_success_banner_or_nearby_containment_interaction_is_an_end_signal():
+    def hit(text, x=0.6, y=0.5, score=0.99):
+        return TextHit(text, score, x, y, 0.05, 0.03)
+
+    assert end_signal([hit("挑战成功")]) == "challenge_success"
+    assert end_signal([hit("阶段完成"), hit("获得道具"), hit("收容")]) is None
+    assert end_signal([hit("F"), hit("收容", x=0.7)]) == "containment_interaction"
+    assert end_signal([hit("F", y=0.3), hit("收容", x=0.7)]) is None
+    assert end_signal([hit("挑战成功", score=0.7)]) is None
+
+
+def test_special_skill_regions_do_not_remove_boss_observation():
+    observer = HunterObserver(SimpleNamespace(), "音霸魔王")
+    observer.set_mechanic(SimpleNamespace(regions={"wheel": (600, 300, 400, 300)}), 10)
+    assert "hunter_header" in observer.source.layout and "wheel" in observer.source.layout
+    observer.set_mechanic()
+    assert "hunter_header" in observer.source.layout and "wheel" not in observer.source.layout
+
+
+def test_ultimate_tinted_teammate_arc_is_unknown_instead_of_dead():
+    tinted = cv2.imread("tests/fixtures/combat_hud_tinted.png")
+    _, usable, _ = portrait_tiles([tinted[:, i * 111 : (i + 1) * 111] for i in range(4)])
+    assert usable == (None, None, None, True)
+    depleted = cv2.imread("tests/fixtures/combat_hud_depleted.png")
+    _, usable, _ = portrait_tiles([depleted[:111, i * 111 : (i + 1) * 111] for i in range(4)])
+    assert usable[0] is False and usable[1] is False and usable[3] is False
+
+
+async def test_world_boss_recovery_uses_world_map_instead_of_domain_exit(monkeypatch):
+    game = SimpleNamespace(
+        browser=SimpleNamespace(input=SimpleNamespace(release=AsyncMock())),
+        ctx=SimpleNamespace(log=Mock(), emit=Mock(), combat_party=("甲", "乙", "丙", "丁")),
+        ensure_map=AsyncMock(),
+        capture_evidence=AsyncMock(),
+    )
+    abandon, teleport = AsyncMock(), AsyncMock()
+    info = {"target_name": "音霸魔王", "reward_cost": 60, "stamina": 80}
+    monkeypatch.setattr(farming, "abandon_domain", abandon)
+    monkeypatch.setattr(automatic_combat, "prepare", AsyncMock())
+    monkeypatch.setattr(city, "teleport_owner_tower", teleport)
+    monkeypatch.setattr(navigation, "goto_domain", AsyncMock(return_value=info.copy()))
+    from cloud_nte.game import combat_hud
+
+    healthy = CombatHUD(
+        0,
+        1,
+        100,
+        100,
+        (True,) * 4,
+        SkillReading(True, None, 1),
+        SkillReading(True, None, 1),
+        (1, 0, 0, 0),
+    )
+    observed = AsyncMock(return_value=healthy)
+    monkeypatch.setattr(combat_hud, "observe", observed)
+    result = await recovery.revive_party(
+        game, FarmTarget(category="hunter", target_name="音霸魔王"), info
+    )
+    assert result["method"] == "teleport" and observed.await_count == 2
+    game.ensure_map.assert_awaited_once()
+    teleport.assert_awaited_once()
+    abandon.assert_not_awaited()
+
+
+async def test_phone_overlay_is_closed_without_guessing_a_domain_exit():
+    game = SimpleNamespace(
+        map_ready=AsyncMock(return_value=False),
+        find=AsyncMock(return_value=object()),
+        ensure_map=AsyncMock(),
+        press=AsyncMock(),
+    )
+    await farming.abandon_domain(game)
+    game.ensure_map.assert_awaited_once()
+    game.press.assert_not_awaited()
+
+
+async def test_overlapping_npc_and_tower_marker_selects_the_named_tower_once():
+    choice = TextHit("维特海默塔", 0.99, 0.633, 0.448, 0.1, 0.03)
+    panel = TextHit("维特海默塔", 0.99, 0.87, 0.09, 0.1, 0.03)
+    game = SimpleNamespace(find=AsyncMock(side_effect=[None, choice, None, panel]), tap=AsyncMock())
+    await city.confirm_owner_tower(game)
+    game.tap.assert_awaited_once_with(0.633, 0.448)
