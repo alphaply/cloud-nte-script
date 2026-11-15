@@ -113,8 +113,13 @@ class CombatAction(StrictModel):
 
 
 class CombatConfig(StrictModel):
+    mode: Literal["automatic", "sequence"] = "automatic"
     timeout_seconds: int = Field(default=300, ge=30, le=1800)
     max_retries: int = Field(default=1, ge=0, le=3)
+    auto_dodge: bool = True
+    dodge_interval_seconds: float = Field(default=2.5, ge=1, le=10)
+    switch_health_ratio: float = Field(default=0.35, ge=0.1, le=0.8)
+    revive_by_teleport: bool = True
     actions: list[CombatAction] = Field(
         default_factory=lambda: [
             CombatAction(key="e"),
@@ -125,6 +130,13 @@ class CombatConfig(StrictModel):
         min_length=1,
         max_length=32,
     )
+
+    @model_validator(mode="before")
+    @classmethod
+    def preserve_existing_sequences(cls, value):
+        if isinstance(value, dict) and "actions" in value and "mode" not in value:
+            return {**value, "mode": "sequence"}
+        return value
 
 
 class WeeklyConfig(StrictModel):

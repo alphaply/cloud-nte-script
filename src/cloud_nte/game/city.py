@@ -104,7 +104,8 @@ async def owner_interaction(game):
     return await game.find("店长特供", INTERACTION, fresh=True, score=0.85)
 
 
-async def navigate_owner_cafe(game):
+async def teleport_owner_tower(game):
+    """Navigate to the verified, named tower without walking into the cafe."""
     await open_city(game)
     await game.tap(0.527, 0.473)
     await game.wait_text("都市闲趣", (0.2, 0.1, 0.25, 0.1))
@@ -119,6 +120,10 @@ async def navigate_owner_cafe(game):
     await game.wait_text("维特海默塔", (0.8, 0.06, 0.18, 0.07))
     await game.click_text("传送", (0.72, 0.86, 0.14, 0.07))
     await game.wait_map()
+
+
+async def navigate_owner_cafe(game):
+    await teleport_owner_tower(game)
     await recenter(game)
     await walk_to(
         game,

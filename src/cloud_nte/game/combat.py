@@ -29,6 +29,16 @@ async def fight(
     progress_reader=None,
     advance=True,
 ) -> dict:
+    if config.mode == "automatic":
+        from cloud_nte.game.automatic_combat import fight as automatic_fight
+
+        return await automatic_fight(
+            game,
+            config,
+            evidence_prefix=evidence_prefix,
+            progress_reader=progress_reader,
+            advance=advance,
+        )
     read = progress_reader or encounter_progress
     progress = await read(game)
     # The arena heading can render before its numeric counter during the fade-in.

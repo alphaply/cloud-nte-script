@@ -179,6 +179,14 @@ class Controller:
                 self.event(
                     db, run.id, event["message"], event.get("level", "info"), event["details"]
                 )
+            elif event["type"] in {"combat_summary", "combat_recovery"}:
+                label = (
+                    "战斗性能与输入统计"
+                    if event["type"] == "combat_summary"
+                    else "传送恢复队伍已确认"
+                )
+                self.metrics[event["type"]] = event["details"]
+                self.event(db, run.id, label, details={event["type"]: event["details"]})
             elif event["type"] == "result":
                 active["result"] = event["result"]
             else:

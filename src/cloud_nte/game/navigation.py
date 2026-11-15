@@ -1,5 +1,6 @@
 """Guide-based navigation using verified target names, reward cost and map transitions."""
 
+import asyncio
 import re
 
 from cloud_nte.browser import TaskError
@@ -24,8 +25,10 @@ async def select_guide_target(game: VisualGame, target: FarmTarget) -> str:
     tab = "经验及甲硬币" if target.category in EXP_TARGETS else CATEGORY_LABELS[target.category]
     await game.click_text(tab, (0.1, 0.11, 0.88, 0.09))
     wanted = target.target_name or EXP_TARGETS.get(target.category)
-    previous, ordered = None, []
-    for _ in range(10):
+    await game.scroll(-1500, x=0.88, y=0.64, settle=1)
+    previous, ordered, unchanged = None, [], 0
+    observations = []
+    for _ in range(30):
         names = await game.texts((0.415, 0.25, 0.19, 0.54), fresh=True)
         buttons = [
             hit
@@ -52,11 +55,32 @@ async def select_guide_target(game: VisualGame, target: FarmTarget) -> str:
                 await game.tap(button.x, button.y, settle=1.5)
                 return name.text
         signature = tuple(name.text for name, _ in rows)
+        observations.append(
+            {
+                "names": [
+                    {"text": hit.text, "score": round(hit.score, 3), "y": round(hit.y, 3)}
+                    for hit in names
+                ],
+                "buttons": [round(hit.y, 3) for hit in buttons],
+            }
+        )
         if signature == previous:
-            break
+            unchanged += 1
+            if unchanged >= 3:
+                break
+            # A wheel event may precede the next decoded cloud frame. Re-read
+            # before concluding the list has ended or sending another scroll.
+            await asyncio.sleep(0.5)
+            game.current = None
+            continue
+        unchanged = 0
         previous = signature
         await game.scroll(600, x=0.88, y=0.64)
-    raise TaskError("domain_target_missing", "指南中未找到指定副本，不改刷其他目标")
+    raise TaskError(
+        "domain_target_missing",
+        "指南中未找到指定副本，不改刷其他目标",
+        details={"observations": observations[-4:]},
+    )
 
 
 async def goto_domain(game: VisualGame, target: FarmTarget) -> dict:

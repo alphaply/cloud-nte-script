@@ -238,6 +238,24 @@ async def test_shutdown_flushes_receipt_arriving_after_last_tick(controller):
     assert controller.active is None
 
 
+def test_combat_summary_and_recovery_remain_structured_events(controller):
+    run_id = add_running(controller, [])
+    events = queue.Queue()
+    performance = {"hud_hz": 9.5, "ocr_calls": 5}
+    recovery = {"method": "teleport", "destination": "维特海默塔"}
+    events.put({"type": "combat_summary", "details": {"performance": performance}})
+    events.put({"type": "combat_recovery", "details": recovery})
+    with controller.sessions.begin() as db:
+        controller.drain_events(db, db.get(Run, run_id), {"events": events})
+    with controller.sessions() as db:
+        records = list(db.scalars(select(RunEvent).where(RunEvent.run_id == run_id)))
+        assert any(
+            e.details.get("combat_summary", {}).get("performance") == performance for e in records
+        )
+        assert any(e.details.get("combat_recovery") == recovery for e in records)
+        assert all(e.message for e in records)
+
+
 def test_duplicate_values_preserve_receipt_multiplicity(controller):
     run_id = add_running(controller, [reward_event(), reward_event()])
     controller.recover()

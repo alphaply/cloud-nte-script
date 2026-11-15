@@ -1,0 +1,110 @@
+from types import SimpleNamespace
+from unittest.mock import AsyncMock
+
+import pytest
+
+from cloud_nte.browser import TaskError
+from cloud_nte.game import farming, navigation, weekly
+from cloud_nte.game.visual import TextHit
+from cloud_nte.routine import FarmTarget, RoutineConfig
+
+
+@pytest.mark.parametrize("remaining", [1, 2, 3])
+async def test_combat_probe_does_not_enter_when_rewards_are_available(monkeypatch, remaining):
+    monkeypatch.setattr(weekly, "read_allowance", AsyncMock(return_value=remaining))
+    navigate = AsyncMock()
+    monkeypatch.setattr(navigation, "goto_domain", navigate)
+    with pytest.raises(TaskError) as failure:
+        await weekly.combat_probe(
+            SimpleNamespace(),
+            FarmTarget(category="weekly", target_name="贵腐巢母"),
+            RoutineConfig(),
+        )
+    assert failure.value.code == "probe_requires_zero"
+    navigate.assert_not_awaited()
+
+
+@pytest.mark.parametrize("after", [99, 100, 102])
+async def test_probe_checks_unchanged_allowance_and_no_stamina_debit(monkeypatch, after):
+    monkeypatch.setattr(weekly, "read_allowance", AsyncMock(return_value=0))
+    monkeypatch.setattr(
+        navigation,
+        "goto_domain",
+        AsyncMock(return_value={"target_name": "贵腐巢母", "stamina": 100, "reward_cost": 60}),
+    )
+    monkeypatch.setattr(weekly, "enter_and_fight_weekly", AsyncMock(return_value={"cleared": True}))
+    monkeypatch.setattr(navigation, "read_stamina", AsyncMock(return_value=(after, 360)))
+    leave = AsyncMock()
+    monkeypatch.setattr(farming, "abandon_domain", leave)
+    events = []
+    game = SimpleNamespace(ctx=SimpleNamespace(emit=events.append), click_text=AsyncMock())
+    call = weekly.combat_probe(
+        game, FarmTarget(category="weekly", target_name="贵腐巢母"), RoutineConfig()
+    )
+    if after < 100:
+        with pytest.raises(TaskError) as failure:
+            await call
+        assert failure.value.code == "weekly_probe_state_changed"
+        assert failure.value.details["combat"]["cleared"]
+    else:
+        result = await call
+        assert result["combat"]["cleared"] and result["remaining"] == 0
+        assert not result["reward_verified"] and result["after"] == after
+    leave.assert_awaited_once()
+    game.click_text.assert_not_awaited()
+    assert events[0]["details"]["step"] == "weekly_probe"
+    assert not events[0]["details"]["details"]["reward_verified"]
+
+
+@pytest.mark.parametrize(
+    "texts,expected",
+    [
+        (["本周领取奖励次数：0", "0/3"], 0),
+        (["本周领取奖励次数：", "3/3"], 3),
+        (["本周领取奖励次数：0/3", "1/3"], None),
+        (["本周领取奖励次数：0/3", "0/3"], None),
+        (["剩余体力", "0/3"], None),
+    ],
+)
+def test_allowance_preserves_ocr_detection_boundaries(texts, expected):
+    assert weekly.parse_allowance(texts) == expected
+
+
+@pytest.mark.parametrize(
+    "remaining,actual,probe", [(3, 0, False), (0, 0, False), (3, 3, False), (0, 0, True)]
+)
+async def test_entry_checks_remaining_allowance_and_handles_only_explicit_zero_probe(
+    monkeypatch, remaining, actual, probe
+):
+    monkeypatch.setattr(navigation, "approach_interaction", AsyncMock())
+    fight = AsyncMock(return_value={"cleared": True})
+    monkeypatch.setattr(weekly, "boss_encounter", fight)
+    game = SimpleNamespace(
+        wait_text=AsyncMock(),
+        texts=AsyncMock(
+            side_effect=[
+                [TextHit("x60", 0.99, 0.86, 0.85, 0.02, 0.02)],
+                [TextHit(f"本周领取奖励次数：{actual}/3", 0.99, 0.72, 0.59, 0.1, 0.02)],
+            ]
+        ),
+        click_text=AsyncMock(),
+    )
+    call = weekly.enter_and_fight_weekly(
+        game,
+        {"arena_name": "贵腐巢母", "target_name": "贵腐巢母"},
+        RoutineConfig(combat={"mode": "sequence"}),
+        remaining,
+        allow_zero=probe,
+    )
+    if remaining != actual or (actual == 0 and not probe):
+        with pytest.raises(TaskError) as failure:
+            await call
+        assert failure.value.code == "weekly_allowance_changed"
+        game.click_text.assert_not_awaited()
+        fight.assert_not_awaited()
+    else:
+        assert (await call)["cleared"]
+        assert [c.args[0] for c in game.click_text.await_args_list] == (
+            ["进入", "确认"] if probe else ["进入"]
+        )
+        fight.assert_awaited_once()

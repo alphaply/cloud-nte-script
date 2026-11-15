@@ -1,8 +1,6 @@
 """Weekly reward allowance read from the guide before any travel or stamina spend."""
 
-import asyncio
 import re
-import time
 from dataclasses import asdict
 from datetime import datetime, timezone
 
@@ -12,11 +10,15 @@ from cloud_nte.game.visual import normalized_text
 from cloud_nte.routine import FarmTarget, resolve_plan
 
 
-def parse_allowance(text: str) -> int | None:
-    text = normalized_text(text)
-    if "本周领取奖励次数" not in text:
+def parse_allowance(text: str | list[str]) -> int | None:
+    texts = [normalized_text(item) for item in ([text] if isinstance(text, str) else text)]
+    if "本周领取奖励次数" not in "".join(texts):
         return None
-    matches = re.findall(r"(?<![\d.+-])([0-3])/3(?![\d.])", text)
+    # OCR can return a label ending in a duplicated 0 next to a complete 0/3.
+    # Keep detections separate instead of concatenating those into an invalid 00/3.
+    matches = [
+        match for item in texts for match in re.findall(r"(?<![\d.+-])([0-3])/3(?![\d.])", item)
+    ]
     return int(matches[0]) if len(matches) == 1 else None
 
 
@@ -24,7 +26,7 @@ async def read_allowance(game) -> int:
     await game.guide("domains")
     await game.click_text("异象巡礼", (0.1, 0.11, 0.88, 0.09))
     hits = await game.texts((0.41, 0.195, 0.3, 0.065), fresh=True)
-    count = parse_allowance("".join(hit.text for hit in hits if hit.score >= 0.8))
+    count = parse_allowance([hit.text for hit in hits if hit.score >= 0.8])
     if count is None:
         raise TaskError("weekly_allowance_unreadable", "无法可靠读取本周领奖次数，未进入周本")
     await game.capture_evidence("weekly_allowance")
@@ -32,39 +34,126 @@ async def read_allowance(game) -> int:
 
 
 async def boss_encounter(game, target_name, config):
-    from cloud_nte.game.combat import fight
+    from cloud_nte.game.combat import encounter_progress, fight
 
     async def observe(game):
-        hit = await game.find(
-            target_name, (0.2, 0.015, 0.65, 0.18), contains=True, fresh=True, score=0.85
-        )
-        return (0, 1) if hit else None
-
-    # Movement is restricted to an arena whose entry and team confirmations have
-    # already been observed. The target's own name must appear before attacking.
-    deadline, moves = time.monotonic() + 90, 0
-    while time.monotonic() < deadline and moves < 12:
-        if await observe(game):
-            return await fight(
-                game,
-                config.combat,
-                evidence_prefix="weekly_combat",
-                progress_reader=observe,
-                advance=False,
+        progress = await encounter_progress(game)
+        if progress is not None and progress[1] != 1:
+            raise TaskError(
+                "weekly_encounter_unconfirmed",
+                f"进入 {target_name} 后未确认单个周本敌人，停止战斗输入",
             )
-        hp = await game.texts((0.4, 0.91, 0.2, 0.05))
-        if not any(re.fullmatch(r"\d{2,7}/\d{2,7}", normalized_text(hit.text)) for hit in hp):
-            await asyncio.sleep(0.7)
-            continue
-        await game.browser.input.hold("w", 0.4)
-        moves += 1
-        game.current = None
-    raise TaskError("weekly_encounter_unconfirmed", "未确认目标周本的战斗名称，已停止移动")
+        return progress
+
+    # The named entrance is checked before loading. Boss display names can differ
+    # from guide names; the observed weekly arena instead exposes a 0/1 counter.
+    return await fight(
+        game, config.combat, evidence_prefix="weekly_combat", progress_reader=observe
+    )
+
+
+async def enter_weekly(game, info, remaining, *, allow_zero=False):
+    from cloud_nte.game.navigation import approach_interaction
+
+    await approach_interaction(game, info["arena_name"], by_pointer=True)
+    await game.wait_text("异象界域", (0, 0, 0.25, 0.12))
+    await game.wait_text(info["target_name"], (0.65, 0.1, 0.28, 0.1))
+    await game.wait_text("本性像素消耗", (0.68, 0.82, 0.2, 0.06))
+    costs = [
+        normalized_text(hit.text)
+        for hit in await game.texts((0.83, 0.82, 0.07, 0.06))
+        if hit.score >= 0.85
+    ]
+    if not any(re.fullmatch(r"[xX×]60", cost) for cost in costs):
+        raise TaskError("weekly_cost_unconfirmed", "周本进入面板未确认单次 60 体力，未进入挑战")
+    hits = await game.texts((0.665, 0.56, 0.28, 0.065), fresh=True)
+    actual = parse_allowance([hit.text for hit in hits if hit.score >= 0.8])
+    if actual is None or actual != remaining or (actual == 0 and not allow_zero):
+        raise TaskError("weekly_allowance_changed", "周本入口剩余次数未与指南一致，未进入挑战")
+    await game.click_text("进入", (0.8, 0.87, 0.14, 0.08))
+    if actual == 0:
+        await game.wait_text("本周领奖次数已用尽", (0.25, 0.43, 0.5, 0.13), contains=True)
+        await game.click_text("确认", (0.51, 0.62, 0.19, 0.09))
+    await game.wait_text("剩余敌人数", (0.02, 0.24, 0.18, 0.13), timeout=90)
+
+
+async def enter_and_fight_weekly(game, info, config, remaining, *, allow_zero=False):
+    from cloud_nte.game.automatic_combat import prepare
+    from cloud_nte.game.recovery import RECOVERABLE, revive_party
+
+    await prepare(game, config.combat)
+    recoveries = []
+    for attempt in range(config.combat.max_retries + 1):
+        await enter_weekly(game, info, remaining, allow_zero=allow_zero)
+        try:
+            combat = await boss_encounter(game, info["target_name"], config)
+            return {**combat, "retries": attempt, "recoveries": recoveries}
+        except TaskError as error:
+            if error.code not in RECOVERABLE or not config.combat.revive_by_teleport:
+                raise
+            target = FarmTarget(category="weekly", target_name=info["target_name"])
+            try:
+                recoveries.append(await revive_party(game, target, info))
+            except TaskError as recovery_error:
+                recovery_error.details["combat"] = error.details.get("combat", {})
+                recovery_error.details["original_code"] = error.code
+                raise
+            error.details["recoveries"] = recoveries
+            if attempt >= config.combat.max_retries:
+                raise
+            if await read_allowance(game) != remaining:
+                raise TaskError(
+                    "weekly_allowance_changed", "恢复后周本次数发生变化，未再次进入挑战"
+                ) from error
+            await game.ensure_map()
+
+
+async def combat_probe(game, target, config):
+    """Developer-only zero-allowance probe; never open or submit a reward claim."""
+    from cloud_nte.game.farming import abandon_domain
+    from cloud_nte.game.navigation import goto_domain, read_stamina
+
+    if target.category != "weekly" or not target.target_name.strip():
+        raise ValueError("Weekly combat inspection requires an explicitly named weekly target")
+    if await read_allowance(game) != 0:
+        raise TaskError("probe_requires_zero", "此诊断只允许在本周剩余领奖次数为 0 时运行")
+    info = await goto_domain(game, target)
+    if info["reward_cost"] != 60:
+        raise TaskError("weekly_cost_unconfirmed", "未确认周本奖励消耗，未进入诊断挑战")
+    combat = await enter_and_fight_weekly(game, info, config, 0, allow_zero=True)
+    progress = {
+        "diagnostic_only": True,
+        "target_name": info["target_name"],
+        "combat": combat,
+        "reward_verified": False,
+    }
+    game.ctx.emit(
+        {
+            "type": "step_result",
+            "message": "周本诊断战斗已结束；未进入领奖流程",
+            "details": {
+                "step": "weekly_probe",
+                "status": "succeeded",
+                "verified": True,
+                "details": progress,
+            },
+        }
+    )
+    await abandon_domain(game)
+    remaining = await read_allowance(game)
+    after, _ = await read_stamina(game)
+    if remaining != 0 or after < info["stamina"]:
+        raise TaskError(
+            "weekly_probe_state_changed",
+            "诊断结束后的次数或体力与预期不符，停止继续操作",
+            details={**progress, "remaining": remaining, "before": info["stamina"], "after": after},
+        )
+    return {**progress, "remaining": remaining, "before": info["stamina"], "after": after}
 
 
 async def weekly_round(game, target, config, ledger, before_allowance):
     from cloud_nte.game.farming import abandon_domain
-    from cloud_nte.game.navigation import approach_interaction, goto_domain, read_stamina
+    from cloud_nte.game.navigation import goto_domain, read_stamina
     from cloud_nte.game.parsing import integer_amount
     from cloud_nte.game.targets import approach_treasure
 
@@ -79,22 +168,7 @@ async def weekly_round(game, target, config, ledger, before_allowance):
         return None
     claimed = None
     try:
-        await approach_interaction(game, info["arena_name"], by_pointer=True)
-        await game.wait_text(target.target_name, (0.55, 0.04, 0.42, 0.35), contains=True)
-        await game.click_text(["挑战", "进入", "开始挑战"], (0.7, 0.82, 0.28, 0.14))
-        await game.wait_text(["队伍配置", "队伍"], (0, 0, 0.5, 0.18), contains=True)
-        await game.click_text(["开始挑战", "出战", "挑战"], (0.27, 0.85, 0.22, 0.12))
-        await asyncio.sleep(2)
-        for attempt in range(config.combat.max_retries + 1):
-            try:
-                combat = await boss_encounter(game, target.target_name, config)
-                combat["retries"] = attempt
-                break
-            except TaskError as error:
-                if error.code != "combat_defeat" or attempt >= config.combat.max_retries:
-                    raise
-                await game.click_text(["重新挑战", "重试"], (0.3, 0.5, 0.5, 0.35))
-                await asyncio.sleep(2)
+        combat = await enter_and_fight_weekly(game, info, config, before_allowance)
         await approach_treasure(game)
         await game.press("f")
         await game.wait_text("领取奖励", (0.3, 0.28, 0.4, 0.14))

@@ -548,6 +548,12 @@ export interface components {
         /** CombatConfig */
         CombatConfig: {
             /**
+             * Mode
+             * @default automatic
+             * @enum {string}
+             */
+            mode: "automatic" | "sequence";
+            /**
              * Timeout Seconds
              * @default 300
              */
@@ -557,6 +563,26 @@ export interface components {
              * @default 1
              */
             max_retries: number;
+            /**
+             * Auto Dodge
+             * @default true
+             */
+            auto_dodge: boolean;
+            /**
+             * Dodge Interval Seconds
+             * @default 2.5
+             */
+            dodge_interval_seconds: number;
+            /**
+             * Switch Health Ratio
+             * @default 0.35
+             */
+            switch_health_ratio: number;
+            /**
+             * Revive By Teleport
+             * @default true
+             */
+            revive_by_teleport: boolean;
             /** Actions */
             actions?: components["schemas"]["CombatAction"][];
         };

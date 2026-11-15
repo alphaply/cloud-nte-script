@@ -233,7 +233,7 @@ async def test_full_counter_is_not_a_victory_confirmation(monkeypatch):
         browser=SimpleNamespace(input=input_control), find=AsyncMock(return_value=None)
     )
     with pytest.raises(TaskError, match="未确认胜利"):
-        await combat.fight(game, CombatConfig())
+        await combat.fight(game, CombatConfig(mode="sequence"))
     input_control.hold.assert_not_called()
     input_control.release.assert_awaited_once()
 
@@ -250,7 +250,7 @@ async def test_cancelling_combat_releases_all_inputs(monkeypatch):
         find=AsyncMock(side_effect=asyncio.CancelledError),
     )
     with pytest.raises(asyncio.CancelledError):
-        await combat.fight(game, CombatConfig())
+        await combat.fight(game, CombatConfig(mode="sequence"))
     control.release.assert_awaited_once()
 
 
@@ -345,7 +345,9 @@ async def test_claim_survives_failure_to_exit_the_completed_domain(monkeypatch):
     )
     ledger = StaminaLedger(80, 0)
     with pytest.raises(TaskError) as failure:
-        await farming.domain_round(game, FarmTarget(), RoutineConfig(), ledger)
+        await farming.domain_round(
+            game, FarmTarget(), RoutineConfig(combat={"mode": "sequence"}), ledger
+        )
     assert failure.value.code == "domain_exit_unconfirmed"
     assert failure.value.details["confirmed_claim"]["after"] == 40
     assert ledger.spent == 40 and len(ledger.receipts) == 1
@@ -374,8 +376,7 @@ async def test_confirmed_claim_is_reported_before_a_failing_screenshot(monkeypat
     monkeypatch.setattr(navigation, "approach_interaction", AsyncMock())
     monkeypatch.setattr(navigation, "read_stamina", AsyncMock(return_value=(100 - cost, 360)))
     monkeypatch.setattr(targets, "approach_treasure", AsyncMock())
-    monkeypatch.setattr(weekly, "asyncio", SimpleNamespace(sleep=AsyncMock()))
-    monkeypatch.setattr(weekly, "boss_encounter", AsyncMock(return_value={"cleared": True}))
+    monkeypatch.setattr(weekly, "enter_and_fight_weekly", AsyncMock(return_value={"cleared": True}))
     with pytest.raises(OSError, match="artifact disk unavailable"):
         if kind == "stamina":
             await farming.claim_domain(game, info, ledger)
@@ -542,7 +543,9 @@ async def test_coffee_preserves_only_confirmed_receipts_on_cleanup_failure(
 
 
 @pytest.mark.parametrize("timeout,delay", [(30, 12), (45, 40)])
-async def test_coffee_waits_for_delayed_response_without_clicking_again(monkeypatch, timeout, delay):
+async def test_coffee_waits_for_delayed_response_without_clicking_again(
+    monkeypatch, timeout, delay
+):
     from types import MethodType
 
     from cloud_nte.game import daily, visual

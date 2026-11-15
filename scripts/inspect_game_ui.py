@@ -61,7 +61,7 @@ async def inspect(args):
             progress_file = output / f"progress-{time.time_ns()}.jsonl"
 
             def record_progress(event):
-                if event.get("type") != "step_result":
+                if event.get("type") not in {"step_result", "combat_summary", "combat_recovery"}:
                     return
                 with progress_file.open("a", encoding="utf-8") as handle:
                     handle.write(json.dumps(event, ensure_ascii=False) + "\n")
@@ -97,7 +97,7 @@ async def inspect(args):
 
             try:
                 async with asyncio.timeout(budget):
-                    await site.enter_game(min(600, budget), emit)
+                    await site.enter_game(max(10, budget - 90), emit)
                     await enter_world(ctx)
                     await browser.page.evaluate("""() => {
                         window.__inspectionInput = [];
@@ -153,6 +153,10 @@ async def inspect(args):
                                     "f",
                                     "Alt",
                                     "Tab",
+                                    "1",
+                                    "2",
+                                    "3",
+                                    "4",
                                 }:
                                     raise ValueError("Unsupported inspection key")
                                 await browser.page.keyboard.press(key, delay=80)
@@ -209,6 +213,7 @@ async def inspect(args):
                                     flush=True,
                                 )
                             elif kind == "action":
+                                reload(import_module("cloud_nte.routine"))
                                 from cloud_nte.game import cultivation, daily, visual
 
                                 for module in (visual, cultivation, daily):
@@ -216,12 +221,20 @@ async def inspect(args):
                                 for module_name in (
                                     "budget",
                                     "targets",
+                                    "combat_hud",
+                                    "combat_capture",
+                                    "combat_observer",
+                                    "rotation",
+                                    "continuous_combat",
+                                    "automatic_combat",
                                     "combat",
                                     "navigation",
+                                    "recovery",
                                     "weekly",
                                     "pass_rewards",
                                     "farming",
                                     "house",
+                                    "city",
                                 ):
                                     reload(import_module("cloud_nte.game." + module_name))
                                 game = visual.VisualGame(ctx)
@@ -256,6 +269,26 @@ async def inspect(args):
                                             game,
                                             CombatConfig.model_validate(command.get("config", {})),
                                         )
+                                    elif name == "combat_hud":
+                                        module = reload(import_module("cloud_nte.game.combat_hud"))
+                                        result = asdict(await module.observe(game))
+                                    elif name == "combat_capture_probe":
+                                        from cloud_nte.game.combat_capture import benchmark
+
+                                        result = await benchmark(
+                                            game,
+                                            seconds=max(3, min(30, command.get("seconds", 10))),
+                                        )
+                                    elif name == "revive_party":
+                                        from cloud_nte.game.farming import abandon_domain
+                                        from cloud_nte.game.navigation import goto_domain
+                                        from cloud_nte.game.recovery import revive_party
+                                        from cloud_nte.routine import FarmTarget
+
+                                        await abandon_domain(game)
+                                        target = FarmTarget.model_validate(command["target"])
+                                        info = await goto_domain(game, target)
+                                        result = await revive_party(game, target, info)
                                     elif name == "domain":
                                         from cloud_nte.game import combat, navigation, targets
                                         from cloud_nte.routine import CombatConfig, FarmTarget
@@ -297,6 +330,15 @@ async def inspect(args):
                                         from cloud_nte.game.weekly import read_allowance
 
                                         result = {"remaining": await read_allowance(game)}
+                                    elif name == "weekly_combat_probe":
+                                        from cloud_nte.game.weekly import combat_probe
+                                        from cloud_nte.routine import FarmTarget, RoutineConfig
+
+                                        result = await combat_probe(
+                                            game,
+                                            FarmTarget.model_validate(command["target"]),
+                                            RoutineConfig.model_validate(command.get("config", {})),
+                                        )
                                     elif name == "house_panel":
                                         await daily.open_city(game)
                                         hit = await game.wait_text("房产", contains=True)

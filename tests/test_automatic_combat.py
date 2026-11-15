@@ -1,0 +1,380 @@
+import asyncio
+import time
+from dataclasses import replace
+from pathlib import Path
+from types import SimpleNamespace
+from unittest.mock import AsyncMock, Mock
+
+import cv2
+import numpy as np
+import pytest
+
+from cloud_nte.browser import TaskError
+from cloud_nte.game import automatic_combat, combat_hud, continuous_combat, recovery, weekly
+from cloud_nte.game.combat_hud import CombatHUD, SkillReading
+from cloud_nte.game.rotation import Decision, RotationPlanner
+from cloud_nte.game.visual import TextHit
+from cloud_nte.routine import CombatConfig, RoutineConfig
+
+
+def hud(slot=1, *, health=0.8, usable=(True, True, True, True), e=True, q=False):
+    return CombatHUD(
+        0,
+        slot,
+        int(health * 10000),
+        10000,
+        usable,
+        SkillReading(e, None, 0.3 if e else 0),
+        SkillReading(q, None, 0.3 if q else 0),
+        (0, 0, 0, 0),
+    )
+
+
+def fixture_frame(label):
+    cropped = cv2.imread(str(Path(__file__).parent / "fixtures" / f"combat_hud_{label}.png"))
+    frame = np.zeros((1080, 1920, 3), np.uint8)
+    for i, y in enumerate(combat_hud.SLOT_Y):
+        frame[y - 55 : y + 56, 1740:1851] = cropped[:111, i * 111 : (i + 1) * 111]
+    for i, x in enumerate((1675, 1813)):
+        frame[935:1001, x - 35 : x + 36] = cropped[111:, i * 71 : (i + 1) * 71]
+    return frame
+
+
+@pytest.mark.parametrize("slot", [1, 2, 3, 4])
+@pytest.mark.parametrize("width", [1920, 1280])
+def test_self_captured_hud_identifies_each_active_slot_at_both_viewports(slot, width):
+    frame = fixture_frame(str(slot))
+    frame = combat_hud.reference_frame(cv2.resize(frame, (width, width * 9 // 16)))
+    selected, usable, _ = combat_hud.portrait_state(frame)
+    assert selected == slot and all(usable)
+    assert combat_hud.skill_reading(frame, [], 1675).ready
+    assert combat_hud.skill_reading(frame, [], 1813).ready == (slot == 2)
+
+
+def test_missing_arcs_detect_depleted_party_but_blank_frame_has_no_active_role():
+    selected, usable, _ = combat_hud.portrait_state(fixture_frame("depleted"))
+    assert selected == 4 and usable[:2] == (False, False) and usable[2] is not True
+    assert combat_hud.portrait_state(np.zeros((1080, 1920, 3), np.uint8))[0] is None
+
+
+def test_visible_cooldown_overrides_white_icon_and_ambiguous_health_is_rejected():
+    frame = fixture_frame("2")
+    hits = [TextHit("12.5", 0.99, 1675 / 1920, 0.9, 0.02, 0.02)]
+    value = combat_hud.skill_reading(frame, hits, 1675)
+    assert not value.ready and value.cooldown == 12.5
+    health = TextHit("8000/10000", 0.99, 0.5, 0.94, 0.1, 0.03)
+    assert combat_hud.parse_health([health]) == (8000, 10000)
+    assert combat_hud.parse_health([health, health]) == (None, None)
+    assert combat_hud.parse_health([replace(health, score=0.7)]) == (None, None)
+
+
+def test_legacy_actions_remain_manual_and_explicit_auto_wins():
+    assert CombatConfig().mode == "automatic"
+    assert CombatConfig.model_validate({"actions": [{"key": "e"}]}).mode == "sequence"
+    assert (
+        CombatConfig.model_validate({"mode": "automatic", "actions": [{"key": "e"}]}).mode
+        == "automatic"
+    )
+
+
+def test_initial_rotation_prepares_support_and_waits_for_confirmed_switch():
+    planner = RotationPlanner(
+        ("黑羽", "明音凛", "伊洛伊", "安魂曲"), CombatConfig(auto_dodge=False)
+    )
+    decision = planner.decide(hud(), 100)
+    assert decision.kind == "switch" and decision.slot == 3
+    planner.sent(decision, 100)
+    assert planner.decide(hud(), 101).kind == "wait"
+    decision = planner.decide(hud(3), 101.5)
+    assert decision.kind == "skill" and decision.key == "e"
+    assert planner.pending_switch is None
+
+
+def test_low_health_switches_before_skills_and_never_to_depleted_slot():
+    planner = RotationPlanner(("黑羽", "明音凛", "伊洛伊", "安魂曲"), CombatConfig())
+    decision = planner.decide(hud(1, health=0.2, usable=(True, False, True, True)), 100)
+    assert decision.kind == "switch" and decision.slot in (3, 4)
+    planner.sent(decision, 100)
+    assert planner.decide(hud(), 103).kind == "switch_failed"
+
+
+def test_transform_ultimate_is_not_toggled_off_and_skill_is_not_repeated_blindly():
+    planner = RotationPlanner(("黑羽",), CombatConfig(auto_dodge=False))
+    reading = hud(q=True)
+    e = planner.decide(reading, 100)
+    assert e.key == "e"
+    planner.sent(e, 100)
+    q = planner.decide(reading, 100.8)
+    assert q.key == "q"
+    planner.sent(q, 100.8)
+    enhanced = planner.decide(reading, 101.6)
+    assert enhanced.key == "e"
+    planner.sent(enhanced, 101.6)
+    assert planner.decide(reading, 103).kind == "attack"
+
+
+def test_damage_dodge_precedes_skill_but_disabled_mode_does_not_dodge():
+    planner = RotationPlanner(("未知角色",), CombatConfig(dodge_interval_seconds=10))
+    planner.decide(hud(), 100)
+    planner.sent(Decision("dodge", "a", "test"), 100)
+    decision = planner.decide(hud(health=0.7), 101.1)
+    assert decision.kind == "dodge" and decision.key == "d"
+    planner.config.auto_dodge = False
+    assert planner.decide(hud(health=0.6), 102.2).kind == "skill"
+
+
+async def test_cancel_during_auto_attack_releases_mouse_and_outer_all_inputs(monkeypatch):
+    mouse = SimpleNamespace(down=AsyncMock(), up=AsyncMock())
+    control = SimpleNamespace(release=AsyncMock())
+    game = SimpleNamespace(
+        browser=SimpleNamespace(input=control, page=SimpleNamespace(mouse=mouse)),
+        ctx=SimpleNamespace(combat_party=("测试",), log=Mock()),
+        checkpoint=AsyncMock(),
+    )
+    observer = fake_observer()
+    monkeypatch.setattr(continuous_combat, "CombatObserver", lambda game: observer)
+    monkeypatch.setattr(
+        automatic_combat,
+        "asyncio",
+        SimpleNamespace(sleep=AsyncMock(side_effect=asyncio.CancelledError)),
+    )
+    with pytest.raises(asyncio.CancelledError):
+        await automatic_combat.fight(
+            game,
+            CombatConfig(auto_dodge=False),
+            evidence_prefix="test",
+            progress_reader=AsyncMock(return_value=(0, 1)),
+            advance=False,
+        )
+    mouse.down.assert_awaited_once()
+    mouse.up.assert_awaited_once()
+    control.release.assert_awaited_once()
+    observer.close.assert_awaited_once()
+
+
+def fake_observer(**changes):
+    now = time.monotonic()
+    values = dict(
+        start=AsyncMock(),
+        close=AsyncMock(),
+        check=Mock(),
+        outcome=None,
+        latest=SimpleNamespace(captured_at=now, frame_id=1, source="video_tiles"),
+        hud=hud(e=False),
+        gate=True,
+        frames=1,
+        first_at=now,
+        last_at=now,
+        progress=(0, 1),
+        latencies=[10],
+        ocr_calls=1,
+    )
+    return SimpleNamespace(**(values | changes))
+
+
+async def test_complete_counter_without_victory_sends_no_auto_inputs(monkeypatch):
+    observer = fake_observer(
+        gate=False,
+        progress=(1, 1),
+        check=Mock(side_effect=TaskError("combat_result_unconfirmed", "未确认胜利")),
+    )
+    monkeypatch.setattr(continuous_combat, "CombatObserver", lambda game: observer)
+    send = AsyncMock()
+    monkeypatch.setattr(automatic_combat, "execute_input", send)
+    control = SimpleNamespace(release=AsyncMock())
+    game = SimpleNamespace(
+        ctx=SimpleNamespace(combat_party=("测试",), emit=Mock()),
+        browser=SimpleNamespace(input=control),
+        find=AsyncMock(return_value=None),
+    )
+    with pytest.raises(TaskError) as failure:
+        await automatic_combat.fight(
+            game,
+            CombatConfig(),
+            evidence_prefix="test",
+            progress_reader=AsyncMock(return_value=(1, 1)),
+            advance=False,
+        )
+    assert failure.value.code == "combat_result_unconfirmed"
+    send.assert_not_awaited()
+    control.release.assert_awaited_once()
+
+
+@pytest.mark.parametrize("old_frame,gate", [(True, True), (False, False)])
+async def test_stale_frame_or_missing_combat_anchor_pauses_inputs(monkeypatch, old_frame, gate):
+    observer = fake_observer(gate=gate)
+    if old_frame:
+        observer.latest.captured_at -= 1
+    monkeypatch.setattr(continuous_combat, "CombatObserver", lambda game: observer)
+    monkeypatch.setattr(
+        continuous_combat,
+        "asyncio",
+        SimpleNamespace(sleep=AsyncMock(side_effect=asyncio.CancelledError)),
+    )
+    send = AsyncMock()
+    monkeypatch.setattr(automatic_combat, "execute_input", send)
+    game = SimpleNamespace(
+        ctx=SimpleNamespace(combat_party=("测试",)),
+        browser=SimpleNamespace(input=SimpleNamespace(release=AsyncMock())),
+    )
+    with pytest.raises(asyncio.CancelledError):
+        await continuous_combat.fight(
+            game,
+            CombatConfig(),
+            evidence_prefix="test",
+            progress_reader=AsyncMock(return_value=(0, 1)),
+            advance=False,
+        )
+    send.assert_not_awaited()
+    observer.close.assert_awaited_once()
+
+
+def test_periodic_dodge_cannot_starve_attacks_when_observation_is_slow():
+    planner = RotationPlanner(("未知角色",), CombatConfig())
+    reading = hud(e=False)
+    kinds = []
+    for now in range(100, 130, 3):
+        decision = planner.decide(reading, now)
+        kinds.append(decision.kind)
+        planner.sent(decision, now)
+    assert kinds.count("attack") >= 7
+    assert kinds.count("dodge") <= 3
+
+
+async def test_weekly_retry_waits_for_teleport_recovery_and_rechecks_allowance(monkeypatch):
+    from cloud_nte.game import automatic_combat as auto
+
+    monkeypatch.setattr(auto, "prepare", AsyncMock())
+    enter = AsyncMock()
+    monkeypatch.setattr(weekly, "enter_weekly", enter)
+    monkeypatch.setattr(
+        weekly,
+        "boss_encounter",
+        AsyncMock(side_effect=[TaskError("combat_party_down", "down"), {"cleared": True}]),
+    )
+    restore = AsyncMock(return_value={"method": "teleport"})
+    monkeypatch.setattr(recovery, "revive_party", restore)
+    allowance = AsyncMock(return_value=2)
+    monkeypatch.setattr(weekly, "read_allowance", allowance)
+    game = SimpleNamespace(ensure_map=AsyncMock())
+    with pytest.raises(TaskError) as failure:
+        await weekly.enter_and_fight_weekly(game, {"target_name": "贵腐巢母"}, RoutineConfig(), 3)
+    assert failure.value.code == "weekly_allowance_changed"
+    enter.assert_awaited_once()
+    restore.assert_awaited_once()
+
+
+async def test_last_defeat_still_recovers_party_without_reentering(monkeypatch):
+    monkeypatch.setattr(automatic_combat, "prepare", AsyncMock())
+    enter = AsyncMock()
+    monkeypatch.setattr(weekly, "enter_weekly", enter)
+    monkeypatch.setattr(
+        weekly, "boss_encounter", AsyncMock(side_effect=TaskError("combat_defeat", "down"))
+    )
+    restore = AsyncMock(return_value={"method": "teleport"})
+    monkeypatch.setattr(recovery, "revive_party", restore)
+    with pytest.raises(TaskError) as failure:
+        await weekly.enter_and_fight_weekly(
+            SimpleNamespace(),
+            {"target_name": "贵腐巢母"},
+            RoutineConfig(combat={"max_retries": 0}),
+            3,
+        )
+    assert failure.value.details["recoveries"] == [{"method": "teleport"}]
+    enter.assert_awaited_once()
+    restore.assert_awaited_once()
+
+
+@pytest.mark.parametrize("restored_ok", [True, False])
+async def test_teleport_must_show_two_usable_party_frames(monkeypatch, restored_ok):
+    from cloud_nte.game import city, farming, navigation
+    from cloud_nte.routine import FarmTarget
+
+    info = {"target_name": "贵腐巢母", "stamina": 100, "reward_cost": 60}
+    monkeypatch.setattr(farming, "abandon_domain", AsyncMock())
+    monkeypatch.setattr(automatic_combat, "prepare", AsyncMock())
+    tower = AsyncMock()
+    monkeypatch.setattr(city, "teleport_owner_tower", tower)
+    teleport = AsyncMock(return_value={**info, "stamina": 101})
+    monkeypatch.setattr(navigation, "goto_domain", teleport)
+    readings = AsyncMock(return_value=hud(usable=(True, True, True, restored_ok)))
+    monkeypatch.setattr(combat_hud, "observe", readings)
+    tick = iter(range(100, 1000))
+    monkeypatch.setattr(recovery, "time", SimpleNamespace(monotonic=lambda: next(tick)))
+    monkeypatch.setattr(recovery, "asyncio", SimpleNamespace(sleep=AsyncMock()))
+    game = SimpleNamespace(
+        browser=SimpleNamespace(input=SimpleNamespace(release=AsyncMock())),
+        ctx=SimpleNamespace(combat_party=("甲", "乙", "丙", "丁"), log=Mock(), emit=Mock()),
+        capture_evidence=AsyncMock(),
+    )
+    call = recovery.revive_party(game, FarmTarget(category="weekly", target_name="贵腐巢母"), info)
+    if restored_ok:
+        assert (await call)["method"] == "teleport"
+        assert readings.await_count == 2 and info["stamina"] == 101
+    else:
+        with pytest.raises(TaskError) as failure:
+            await call
+        assert failure.value.code == "combat_recovery_unconfirmed"
+        game.ctx.emit.assert_not_called()
+    tower.assert_awaited_once()
+    if restored_ok:
+        teleport.assert_awaited_once()
+    else:
+        teleport.assert_not_awaited()
+
+
+async def test_recovery_disabled_does_not_teleport_or_blindly_retry(monkeypatch):
+    monkeypatch.setattr(automatic_combat, "prepare", AsyncMock())
+    enter = AsyncMock()
+    monkeypatch.setattr(weekly, "enter_weekly", enter)
+    monkeypatch.setattr(
+        weekly, "boss_encounter", AsyncMock(side_effect=TaskError("combat_defeat", "down"))
+    )
+    restore = AsyncMock()
+    monkeypatch.setattr(recovery, "revive_party", restore)
+    with pytest.raises(TaskError):
+        await weekly.enter_and_fight_weekly(
+            SimpleNamespace(),
+            {"target_name": "贵腐巢母"},
+            RoutineConfig(combat={"revive_by_teleport": False}),
+            3,
+        )
+    restore.assert_not_awaited()
+    enter.assert_awaited_once()
+
+
+def test_party_names_reject_ambiguous_slot_without_changing_the_team():
+    hits = [
+        TextHit(name, 0.99, x, 0.7, 0.1, 0.02)
+        for name, x in [("黑羽", 0.2), ("明音凛", 0.4), ("伊洛伊", 0.6), ("安魂曲", 0.8)]
+    ]
+    assert automatic_combat.party_names(hits) == ("黑羽", "明音凛", "伊洛伊", "安魂曲")
+    with pytest.raises(TaskError, match="编队"):
+        automatic_combat.party_names(hits + [TextHit("另一角色", 0.99, 0.2, 0.7, 0.1, 0.02)])
+
+
+async def test_guide_waits_for_delayed_frame_after_scroll_without_extra_scrolling(monkeypatch):
+    from cloud_nte.game import navigation
+    from cloud_nte.routine import FarmTarget
+
+    ordinary = TextHit("墨菲克斯", 0.99, 0.45, 0.315, 0.1, 0.03)
+    target = TextHit("贵腐巢母", 0.99, 0.45, 0.746, 0.1, 0.03)
+    first = [TextHit("前往", 0.99, 0.91, 0.283, 0.03, 0.03)]
+    last = first + [TextHit("前往", 0.99, 0.91, 0.714, 0.03, 0.03)]
+    game = SimpleNamespace(
+        click_text=AsyncMock(),
+        scroll=AsyncMock(),
+        tap=AsyncMock(),
+        texts=AsyncMock(
+            side_effect=[[ordinary], first, [ordinary], first, [ordinary, target], last]
+        ),
+    )
+    monkeypatch.setattr(navigation, "asyncio", SimpleNamespace(sleep=AsyncMock()))
+    assert (
+        await navigation.select_guide_target(
+            game, FarmTarget(category="weekly", target_name="贵腐巢母")
+        )
+        == "贵腐巢母"
+    )
+    assert game.scroll.await_count == 2  # Initial reset, then only one forward scroll.
+    game.tap.assert_awaited_once_with(0.91, 0.714, settle=1.5)

@@ -50,6 +50,7 @@ class TaskContext:
     artifact_dir: Path | None = None
     run_id: str = ""
     routine_config: dict | None = None
+    combat_party: tuple[str, ...] | None = None
     _vision: Vision | None = field(default=None, repr=False)
     _last_game_frame: bytes | None = field(default=None, repr=False)
 

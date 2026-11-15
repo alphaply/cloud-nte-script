@@ -48,12 +48,29 @@ async def main(data_dir):
         assert await (await page.request.get("/api/v1/schedules")).json() == []
         await page.screenshot(path=str(output / "routine-desktop.png"), full_page=True)
         # Changing a field marks the config dirty and disables run/preset until saved.
-        await page.get_by_text("战斗动作与超时", exact=True).click()
+        await page.get_by_text("自动排轴、闪避与复活", exact=True).click()
+        await page.locator("label").filter(has_text="节奏闪避间隔（秒）").locator("input").fill("4")
+        await (
+            page.locator("label")
+            .filter(has_text="低血量换人比例（0–1）")
+            .locator("input")
+            .fill("0.4")
+        )
         await page.get_by_placeholder("1-1", exact=True).fill("1-1 新品练习 I")
         assert await page.get_by_role("button", name="运行日常", exact=True).is_disabled()
         await page.get_by_role("button", name="保存配置", exact=True).last.click()
         await page.get_by_text("账号日常配置已保存").wait_for()
         await page.set_viewport_size({"width": 390, "height": 844})
+        combat = await (await page.request.get(f"/api/v1/accounts/{account['id']}/routine")).json()
+        assert combat["combat"]["mode"] == "automatic"
+        assert combat["combat"]["dodge_interval_seconds"] == 4
+        assert combat["combat"]["switch_health_ratio"] == 0.4
+        assert combat["combat"]["revive_by_teleport"] is True
+        await (
+            page.locator("section")
+            .filter(has=page.locator("summary").filter(has_text="自动排轴、闪避与复活"))
+            .screenshot(path=str(output / "combat-mobile.png"))
+        )
         await page.screenshot(path=str(output / "routine-mobile.png"), full_page=True)
         assert await page.evaluate("document.documentElement.scrollWidth <= innerWidth")
         # Capture is mocked; selection is persisted through the real routine API.
@@ -97,7 +114,9 @@ async def main(data_dir):
         await page.get_by_placeholder("游戏内角色名称", exact=True).fill("界面测试角色")
         await page.locator(".gift-row .n-input-number input").first.fill("2")
         await page.locator(".gift-row .n-input-number input").last.fill("5")
-        await page.locator("label").filter(has_text="收菜单次等待（秒）").locator("input").fill("45")
+        await (
+            page.locator("label").filter(has_text="收菜单次等待（秒）").locator("input").fill("45")
+        )
         await page.get_by_role("button", name="保存配置", exact=True).last.click()
         await page.get_by_text("当前账号配置已保存", exact=False).wait_for()
         stored = await (await page.request.get(f"/api/v1/accounts/{account['id']}/routine")).json()
@@ -148,6 +167,21 @@ async def main(data_dir):
             "result": {
                 "code": "domain_exit_unconfirmed",
                 "details": {
+                    "combat": {
+                        "mode": "automatic",
+                        "attack_clicks": 95,
+                        "skill_inputs": 8,
+                        "cooldown_transitions": 7,
+                        "switches_confirmed": 4,
+                        "dodges": 6,
+                        "performance": {
+                            "hud_hz": 9.5,
+                            "capture_ms": {"p95": 32},
+                            "hud_to_input_ms": {"p95": 120},
+                            "ocr_calls": 10,
+                            "process_tree_cpu_percent": 85,
+                        },
+                    },
                     "claims": [
                         {"target_name": "界面测试周本", "cost": 60, "before": 100, "after": 40}
                     ],
@@ -165,6 +199,8 @@ async def main(data_dir):
         await page.reload()
         await page.get_by_role("button", name="详情", exact=True).click()
         await page.get_by_text("已确认消耗 60 体力", exact=True).wait_for()
+        await page.get_by_text("本次战斗 · 战斗反馈", exact=True).wait_for()
+        await page.get_by_text("9.5 次/秒", exact=True).wait_for()
         await page.get_by_role("cell", name="100 → 40", exact=True).wait_for()
         await page.wait_for_timeout(
             400

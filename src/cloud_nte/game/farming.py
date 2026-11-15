@@ -67,37 +67,54 @@ async def claim_domain(game, info, ledger: StaminaLedger):
 
 
 async def abandon_domain(game):
+    exit_labels = ["退出挑战", "退出副本", "放弃挑战", "是否退出异象空间"]
     if await game.map_ready():
         return
-    await game.press("Escape")
+    if not await game.find(exit_labels, (0.2, 0.25, 0.6, 0.45), contains=True, fresh=True):
+        await game.press("Escape")
     if await game.map_ready():
         return
-    await game.wait_text(
-        ["退出挑战", "退出副本", "放弃挑战"], (0.2, 0.25, 0.6, 0.45), contains=True, timeout=5
-    )
+    await game.wait_text(exit_labels, (0.2, 0.25, 0.6, 0.45), contains=True, timeout=5)
     await game.click_text(["确定", "确认"], (0.5, 0.58, 0.28, 0.17), timeout=5)
     await game.wait_map()
 
 
 async def domain_round(game, target, config, ledger):
+    from cloud_nte.game.automatic_combat import prepare
+    from cloud_nte.game.recovery import RECOVERABLE, revive_party
+
     info = await goto_domain(game, target)
     if not ledger.affordable(info["stamina"], info["reward_cost"]):
         return None
     entered = False
     try:
+        await prepare(game, config.combat)
         entered = True
-        await enter_domain(game, info)
+        recoveries = []
         for attempt in range(config.combat.max_retries + 1):
+            await enter_domain(game, info)
             try:
                 combat = await fight(game, config.combat)
                 combat["retries"] = attempt
+                combat["recoveries"] = recoveries
                 break
             except TaskError as error:
-                if error.code != "combat_defeat" or attempt >= config.combat.max_retries:
+                if error.code not in RECOVERABLE or not config.combat.revive_by_teleport:
                     raise
-                game.ctx.log(f"已确认战败，准备第 {attempt + 1} 次重新挑战")
-                await game.click_text(["重新挑战", "重试"], (0.3, 0.5, 0.5, 0.35))
-                await game.wait_text("剩余敌人数", (0.02, 0.24, 0.18, 0.13), timeout=90)
+                try:
+                    recoveries.append(await revive_party(game, target, info))
+                except TaskError as recovery_error:
+                    recovery_error.details["combat"] = error.details.get("combat", {})
+                    recovery_error.details["original_code"] = error.code
+                    raise
+                error.details["recoveries"] = recoveries
+                if attempt >= config.combat.max_retries:
+                    raise
+                if not ledger.affordable(info["stamina"], info["reward_cost"]):
+                    raise TaskError(
+                        "stamina_budget", "恢复后体力预算不足，未再次进入挑战"
+                    ) from error
+                game.ctx.log(f"全队已恢复，准备第 {attempt + 1} 次重新挑战")
         claim = await claim_domain(game, info, ledger)
         return {**claim, "combat": combat}
     except TaskError as exc:

@@ -1,0 +1,179 @@
+"""Copy only HUD tiles from the decoded video; latest frame wins, without an OCR queue."""
+
+import asyncio
+import base64
+import time
+from dataclasses import dataclass
+
+import cv2
+import numpy as np
+
+from cloud_nte.browser import TaskError
+
+# Coordinates in the game's 1920 x 1080 reference frame, packed into a small atlas.
+TILES = {
+    **{
+        f"slot{i + 1}": (1740, y - 55, 111, 111, i * 111, 0)
+        for i, y in enumerate((247, 380, 513, 646))
+    },
+    "e": (1640, 935, 71, 66, 444, 0),
+    "q": (1778, 935, 71, 66, 515, 0),
+    "health": (805, 1003, 315, 27, 444, 70),
+    "counter": (38, 259, 270, 119, 0, 111),
+    "boss": (525, 70, 870, 18, 0, 230),
+}
+ATLAS_SIZE = (870, 248)
+
+CAPTURE = """({tiles,width,height}) => {
+ const video=document.querySelector('#gameVideo video');
+ if (!video || video.readyState<2 || !video.videoWidth) return {error:'no_video'};
+ let state=window.__cloudNteCombatCapture;
+ if (!state || state.video!==video) {
+   if(state?.callback) state.video.cancelVideoFrameCallback?.(state.callback);
+   const canvas=document.createElement('canvas'); canvas.width=width;canvas.height=height;
+   state=window.__cloudNteCombatCapture={video,canvas,ctx:canvas.getContext('2d',{willReadFrequently:true}),
+      frame:0,at:performance.now(),mediaTime:video.currentTime,lastRead:-1,callback:0};
+   if(video.requestVideoFrameCallback){
+     const next=(now,meta)=>{state.frame=meta.presentedFrames;state.at=now;state.mediaTime=meta.mediaTime;
+       if(window.__cloudNteCombatCapture===state)state.callback=video.requestVideoFrameCallback(next);};
+     state.callback=video.requestVideoFrameCallback(next);
+   }
+ }
+ if(!video.requestVideoFrameCallback){
+   const n=video.getVideoPlaybackQuality().totalVideoFrames;
+   if(n!==state.frame){state.frame=n;state.at=performance.now();state.mediaTime=video.currentTime;}
+ }
+ if(state.frame===state.lastRead) return {unchanged:true,ageMs:performance.now()-state.at};
+ const start=performance.now();
+ try{
+   for(const [x,y,w,h,dx,dy] of Object.values(tiles))
+     state.ctx.drawImage(video,x*video.videoWidth/1920,y*video.videoHeight/1080,
+       w*video.videoWidth/1920,h*video.videoHeight/1080,dx,dy,w,h);
+   const data=state.canvas.toDataURL('image/png').split(',')[1];
+   state.lastRead=state.frame;
+   return {data,frame:state.frame,mediaTime:state.mediaTime,ageMs:performance.now()-state.at,
+      canvasMs:performance.now()-start,rvfc:!!video.requestVideoFrameCallback};
+ }catch(error){return {error:'canvas_unavailable',reason:error.name};}
+} """
+
+
+@dataclass(frozen=True)
+class VideoTiles:
+    pixels: object
+    captured_at: float
+    frame_id: float
+    media_time: float
+    latency_ms: float
+    source: str
+    rvfc: bool = False
+
+    def tile(self, name):
+        _, _, w, h, x, y = TILES[name]
+        return self.pixels[y : y + h, x : x + w]
+
+
+class VideoTileSource:
+    def __init__(self, game):
+        self.game = game
+        self.fallback = False
+
+    async def capture(self):
+        start = time.monotonic()
+        if not self.fallback:
+            result = await self.game.browser.page.evaluate(
+                CAPTURE,
+                {
+                    "tiles": TILES,
+                    "width": ATLAS_SIZE[0],
+                    "height": ATLAS_SIZE[1],
+                },
+            )
+            if result.get("error") == "canvas_unavailable":
+                self.fallback = True
+                self.game.ctx.log("视频局部读取不可用，回退截图；实际采样频率会降低")
+            elif result.get("error"):
+                raise TaskError("no_video", "战斗画面流不可用，停止输入")
+            elif result.get("unchanged"):
+                return None
+            else:
+                pixels = cv2.imdecode(
+                    np.frombuffer(base64.b64decode(result["data"]), np.uint8), cv2.IMREAD_COLOR
+                )
+                if pixels is None or pixels.shape[:2] != (ATLAS_SIZE[1], ATLAS_SIZE[0]):
+                    raise TaskError("combat_frame_invalid", "战斗区域数据异常，停止输入")
+                return VideoTiles(
+                    pixels,
+                    start - result["ageMs"] / 1000,
+                    result["frame"],
+                    result["mediaTime"],
+                    (time.monotonic() - start) * 1000,
+                    "video_tiles",
+                    result["rvfc"],
+                )
+        frame = await self.game.frame(fresh=True)
+        full = cv2.resize(frame.pixels, (1920, 1080), interpolation=cv2.INTER_AREA)
+        pixels = np.zeros((ATLAS_SIZE[1], ATLAS_SIZE[0], 3), np.uint8)
+        for x, y, w, h, dx, dy in TILES.values():
+            pixels[dy : dy + h, dx : dx + w] = full[y : y + h, x : x + w]
+        return VideoTiles(
+            pixels,
+            start,
+            frame.captured_at,
+            frame.captured_at,
+            (time.monotonic() - start) * 1000,
+            "screenshot",
+        )
+
+    async def close(self):
+        try:
+            await self.game.browser.page.evaluate("""() => {
+              const state=window.__cloudNteCombatCapture;delete window.__cloudNteCombatCapture;
+              if(state?.callback)state.video.cancelVideoFrameCallback?.(state.callback);
+            }""")
+        except Exception:
+            pass
+
+
+async def benchmark(game, *, seconds=10):
+    from cloud_nte.game.combat_hud import observe_fast
+    from cloud_nte.game.continuous_combat import percentiles, process_usage
+
+    source = VideoTileSource(game)
+    samples, valid, latencies = [], 0, []
+    start = time.monotonic()
+    cpu_start, rss_peak = process_usage()
+    hud = None
+    try:
+        while time.monotonic() - start < seconds:
+            tick = time.monotonic()
+            tiles = await source.capture()
+            if tiles:
+                hud = observe_fast(tiles)
+                valid += int(hud.active_slot is not None and hud.health_ratio is not None)
+                samples.append(tiles.captured_at)
+                latencies.append(tiles.latency_ms)
+            _, rss = process_usage()
+            rss_peak = max(rss_peak, rss)
+            await asyncio.sleep(max(0.005, 0.1 - (time.monotonic() - tick)))
+        cpu, _ = process_usage()
+        elapsed = time.monotonic() - start
+        result = {
+            "seconds": round(elapsed, 2),
+            "frames": len(samples),
+            "hud_valid_frames": valid,
+            "hud_hz": round((len(samples) - 1) / (samples[-1] - samples[0]), 2)
+            if len(samples) > 1
+            else 0,
+            "capture_ms": percentiles(latencies),
+            "cpu_percent": round((cpu - cpu_start) / elapsed * 100, 1),
+            "rss_peak_mb": round(rss_peak / 1024**2, 1),
+            "source": "screenshot" if source.fallback else "video_tiles",
+            "ocr_calls": 0,
+        }
+        if tiles and game.ctx.artifact_dir:
+            ok, png = cv2.imencode(".png", tiles.pixels)
+            if ok:
+                (game.ctx.artifact_dir / "combat_tiles_probe.png").write_bytes(png.tobytes())
+        return result
+    finally:
+        await source.close()

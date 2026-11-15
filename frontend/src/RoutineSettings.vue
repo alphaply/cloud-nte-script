@@ -12,6 +12,7 @@ const weekdays=['周一','周二','周三','周四','周五','周六','周日']
 const options=computed(()=>props.accounts.map(a=>({label:a.name,value:a.id})))
 const dirty=computed(()=>!!config.value&&JSON.stringify(config.value)!==saved.value)
 const combatKeys=['attack','e','q','r','Shift','1','2','3','4'].map(value=>({value,label:({attack:'普通攻击',Shift:'闪避'} as Record<string,string>)[value]||value.toUpperCase()}))
+const combatModes=[{value:'automatic',label:'自动排轴（识别技能、冷却与血量）'},{value:'sequence',label:'手工动作序列'}]
 const giftIndex=ref<number|null>(null)
 const giftModes=[{value:'liked_normal',label:'自动选喜爱普通礼物（库存优先）'},{value:'manual',label:'使用指定礼物'}]
 function openGift(index:number){if(!config.value?.gifts[index]?.character.trim()){message.error('请先填写游戏内角色名称');return}giftIndex.value=index}
@@ -73,7 +74,28 @@ function run(task:string){if(accountId.value&&canRun(task))emit('run',accountId.
       </section>
       <section class="panel"><div class="section-title"><h2>异象巡礼周本</h2><NButton secondary :disabled="!canRun('weekly_boss')" @click="run('weekly_boss')">运行周本</NButton></div><NSelect v-model:value="config.weekly.targets" multiple filterable tag :options="config.weekly.targets.map(value=>({value,label:value}))" placeholder="填写游戏内周本名称，回车添加；按顺序轮换"/><div class="field-grid" style="margin-top:16px"><label>每周开始运行日<NSelect v-model:value="config.weekly.start_weekday" :options="weekdays.map((label,index)=>({label,value:index+1}))"/></label><label>本次最多领奖次数<NInputNumber v-model:value="config.weekly.max_rewards" :min="1" :max="3"/></label></div><p class="helper">先读取游戏中的本周剩余次数与体力，再决定挑战数量。未配置目标时跳过。</p></section>
       <section class="panel"><div class="section-title"><h2>店长特供 · 都市活力</h2><NButton secondary :disabled="!canRun('city_vitality')" @click="run('city_vitality')">运行挂机</NButton></div><div class="field-grid"><label>目标关卡名称<NInput v-model:value="config.city.stage_name" placeholder="1-1" :maxlength="80"/></label><label>最多轮数<NInputNumber v-model:value="config.city.max_rounds" :min="1" :max="500"/></label><label>最长运行分钟<NInputNumber v-model:value="config.city.max_minutes" :min="1" :max="240"/></label></div><NCheckbox v-model:checked="config.city.afk_build_ready" style="margin-top:16px">已在游戏内配置店长特供挂机流派</NCheckbox><p class="helper">当前支持 1-1「新品练习 I」，雇员为白藏、海月，搭配早雾或娜娜莉。助手自动前往一咖舍，每轮重新核对关卡、等待达标并结算。活力耗尽或结果未确认时停止；不会自动更换雇员。运行时间包含导航，开局前至少预留 3 分钟。粉爪大劫案仍在评估。</p></section>
-      <section class="panel"><details><summary>战斗动作与超时</summary><p class="helper">仅在已确认的战斗场景执行，按顺序循环；可按队伍配置技能与换人。每次动作前检查结算和战败状态。</p><div class="field-grid"><label>单场战斗超时（秒）<NInputNumber v-model:value="config.combat.timeout_seconds" :min="30" :max="1800"/></label><label>最多战败重试<NInputNumber v-model:value="config.combat.max_retries" :min="0" :max="3"/></label></div><div v-for="(action,index) in config.combat.actions" :key="index" class="combat-row"><NSelect v-model:value="action.key" :options="combatKeys"/><label>按住秒数<NInputNumber v-model:value="action.hold_seconds" :min="0.05" :max="2" :step="0.1"/></label><label>等待秒数<NInputNumber v-model:value="action.wait_seconds" :min="0.1" :max="5" :step="0.1"/></label><NButton quaternary type="error" :disabled="config.combat.actions.length===1" @click="config.combat.actions.splice(index,1)">移除</NButton></div><NButton size="small" :disabled="config.combat.actions.length>=32" @click="config.combat.actions.push({key:'attack',hold_seconds:0.8,wait_seconds:0.3})">＋ 添加动作</NButton></details></section>
+      <section class="panel"><details><summary>自动排轴、闪避与复活</summary>
+        <p class="helper">自动模式读取当前编队，按技能亮起、冷却和血量安排出招与换人。黑羽、明音凛、伊洛伊、安魂曲有专用优先顺序，其他角色使用通用技能顺序。请在游戏内提前配好队伍。</p>
+        <div class="field-grid">
+          <label>战斗模式<NSelect v-model:value="config.combat.mode" :options="combatModes"/></label>
+          <label>单场战斗超时（秒）<NInputNumber v-model:value="config.combat.timeout_seconds" :min="30" :max="1800"/></label>
+          <label>最多恢复重试<NInputNumber v-model:value="config.combat.max_retries" :min="0" :max="3"/></label>
+          <label>倒下后传送恢复<NSwitch v-model:value="config.combat.revive_by_teleport"/></label>
+        </div>
+        <template v-if="config.combat.mode==='automatic'">
+          <div class="field-grid combat-options">
+            <label>自动闪避<NSwitch v-model:value="config.combat.auto_dodge"/></label>
+            <label>节奏闪避间隔（秒）<NInputNumber v-model:value="config.combat.dodge_interval_seconds" :disabled="!config.combat.auto_dodge" :min="1" :max="10" :step="0.5"/></label>
+            <label>低血量换人比例（0–1）<NInputNumber v-model:value="config.combat.switch_health_ratio" :min="0.1" :max="0.8" :step="0.05"/></label>
+          </div>
+          <p class="helper">闪避依据受击掉血和配置间隔触发，尚不识别精准闪避提示。队友倒下或生命值过低时退出挑战，传送后确认全队可用，再按重试上限重新进入。即使重试次数用完，也会先尝试传送恢复。</p>
+        </template>
+        <template v-else>
+          <p class="helper">按下列顺序循环。保存过的旧动作序列继续使用此模式，可手动切换为自动排轴。</p>
+          <div v-for="(action,index) in config.combat.actions" :key="index" class="combat-row"><NSelect v-model:value="action.key" :options="combatKeys"/><label>按住秒数<NInputNumber v-model:value="action.hold_seconds" :min="0.05" :max="2" :step="0.1"/></label><label>等待秒数<NInputNumber v-model:value="action.wait_seconds" :min="0.1" :max="5" :step="0.1"/></label><NButton quaternary type="error" :disabled="config.combat.actions.length===1" @click="config.combat.actions.splice(index,1)">移除</NButton></div>
+          <NButton size="small" :disabled="config.combat.actions.length>=32" @click="config.combat.actions.push({key:'attack',hold_seconds:0.8,wait_seconds:0.3})">＋ 添加动作</NButton>
+        </template>
+      </details></section>
       <div class="save-bottom"><span>{{dirty?'修改尚未保存':'当前账号配置已保存'}} · 不会自动启用定时计划</span><NButton type="primary" :disabled="!dirty||busy" :loading="busy" @click="save">保存配置</NButton></div>
     </template>
   </div>
