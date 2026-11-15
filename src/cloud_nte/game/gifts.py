@@ -11,6 +11,8 @@ from cloud_nte.game.results import complete, skip
 from cloud_nte.game.visual import normalized_text
 
 NAME = (0.51, 0.13, 0.27, 0.105)
+# Reading the whole phone row keeps OCR from misreading an isolated 羁 as 霸.
+ENTRY = (0.72, 0.73, 0.24, 0.09)
 SELECTED_INFO = (0.526, 0.669, 0.335, 0.04)
 SEND = (0.59, 0.762, 0.13, 0.06)
 AVATARS = (0.177, 0.326, 0.472, 0.624, 0.772)
@@ -99,7 +101,7 @@ async def open_gifts(game):
     if not await game.find("好感度", (0.77, 0.13, 0.08, 0.04), fresh=True):
         await game.phone()
         for attempt in range(3):
-            entry = await game.wait_text("羁遇", (0.76, 0.73, 0.1, 0.08))
+            entry = await game.wait_text("羁遇", ENTRY)
             await game.tap(entry.x, entry.y, settle=1.5)
             try:
                 await game.wait_text("好感度", (0.77, 0.13, 0.08, 0.04), timeout=5)
@@ -107,7 +109,7 @@ async def open_gifts(game):
             except TaskError as exc:
                 if exc.code != "game_page_not_recognized" or attempt == 2:
                     raise
-                if not await game.find("羁遇", (0.76, 0.73, 0.1, 0.08), fresh=True):
+                if not await game.find("羁遇", ENTRY, fresh=True):
                     raise
     await game.click_text("赠礼", (0.74, 0.06, 0.12, 0.09))
     await game.wait_text("角色喜爱", (0.6, 0.27, 0.25, 0.07))
