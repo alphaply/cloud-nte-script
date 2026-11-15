@@ -25,8 +25,12 @@ async def exercise(browser, base, data_dir, required):
         await page.goto(base)
         status = await (await page.request.get(base + "/api/v1/auth/status")).json()
         assert status == {"authenticated": not required, "auth_required": required}
+        if required:
+            await page.get_by_role("heading", name="欢迎回来").wait_for()
+            await page.screenshot(path=str(data_dir.parent / "login-desktop.png"))
         await sign_in_page(page, data_dir)
         await page.get_by_role("heading", name="运行总览", exact=True).wait_for()
+        await page.screenshot(path=str(data_dir.parent / f"overview-{required}-desktop.png"))
         if not required:
             assert not await page.get_by_placeholder("输入 admin-token 文件中的口令").count()
             assert not await page.get_by_role("button", name="退出管理界面 ↗").count()
