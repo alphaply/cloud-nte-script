@@ -9,7 +9,10 @@ import psutil
 
 from cloud_nte.browser import TaskError
 from cloud_nte.game.combat_observer import CombatObserver
+from cloud_nte.game.combat_resume import CombatResume
+from cloud_nte.game.mechanic_adapters import create_adapter
 from cloud_nte.game.rotation import RotationPlanner
+from cloud_nte.game.skill_mechanics import SkillTakeover
 
 
 def process_usage():
@@ -82,6 +85,10 @@ async def fight(game, config, *, evidence_prefix, progress_reader=None, advance=
         "switches_confirmed": 0,
         "dodges": 0,
         "attack_clicks": 0,
+        "reaction_switches": 0,
+        "reactions_confirmed": 0,
+        "special_entries": 0,
+        "special_exits": 0,
     }
     input_ages, attack_intervals, switch_skill_delays = [], [], []
     last_attack = last_slot = None
@@ -90,6 +97,15 @@ async def fight(game, config, *, evidence_prefix, progress_reader=None, advance=
     missing_since = None
     depletion = DepletionWatch()
     next_usage = 0
+    pending_reaction = None
+    degraded_slots = set()
+    takeover = None
+    resume = CombatResume()
+
+    def event(kind, message, **details):
+        game.ctx.emit(
+            {"type": "combat_event", "message": message, "details": {"kind": kind, **details}}
+        )
 
     def report():
         elapsed = time.monotonic() - start
@@ -102,10 +118,13 @@ async def fight(game, config, *, evidence_prefix, progress_reader=None, advance=
             + int(pending_skill is not None),
             "elapsed_seconds": round(elapsed, 1),
             "progress": observer.progress,
+            "page_resume_attempts": resume.attempts,
+            "pages_resumed": resume.confirmed,
             "performance": {
                 "hud_frames": observer.frames,
                 "hud_hz": round((observer.frames - 1) / observed, 2) if observed else 0,
                 "capture_ms": percentiles(observer.latencies),
+                "recognition_ms": percentiles(observer.recognition_ms),
                 "ocr_calls": observer.ocr_calls,
                 "hud_to_input_ms": percentiles(input_ages),
                 "attack_interval_ms": percentiles(attack_intervals),
@@ -141,6 +160,67 @@ async def fight(game, config, *, evidence_prefix, progress_reader=None, advance=
                 await game.capture_evidence(evidence_prefix + "_cleared")
                 return result
             tiles, hud = observer.latest, observer.hud
+            if takeover is not None:
+                reading = observer.mechanic_reading
+                if hud and hud.health_ratio == 0:
+                    raise TaskError("combat_party_down", "特殊技能期间已确认倒下，停止输入后恢复")
+                action = takeover.decide(reading, now, hud.party_usable if hud else ())
+                if (
+                    action.kind != "fail"
+                    and hud
+                    and hud.health_ratio is not None
+                    and 0 < hud.health_ratio <= config.switch_health_ratio
+                ):
+                    action = takeover.emergency(reading, now) or action
+                if action.kind == "release":
+                    await game.browser.input.release()
+                elif action.kind == "key":
+                    await game.browser.input.hold(action.key, 0.08)
+                elif action.kind == "click":
+                    await game.tap(*action.point, settle=0)
+                elif action.kind == "fail":
+                    await game.browser.input.release()
+                    await game.capture_evidence(evidence_prefix + "_special_failed")
+                    event(
+                        "special_failed",
+                        action.reason,
+                        interface=takeover.spec.interface,
+                        phase=takeover.phase,
+                    )
+                    raise TaskError(
+                        "combat_special_unconfirmed",
+                        action.reason,
+                        details={"interface": takeover.spec.interface, "phase": takeover.phase},
+                    )
+                elif action.kind == "finish":
+                    stats["special_exits"] += 1
+                    event(
+                        "special_exited",
+                        action.reason,
+                        interface=takeover.spec.interface,
+                        confirmed_stages=takeover.stages,
+                        followup_inputs=takeover.stage_inputs,
+                    )
+                    observer.set_mechanic()
+                    takeover = None
+                    # Re-enter only on the next fresh normal HUD. Field time is not reset.
+                    planner.settle_until = now + 0.15
+                if action.kind in {"key", "click"}:
+                    event("special_input", action.reason, interface=takeover.spec.interface)
+                await asyncio.sleep(0.02)
+                continue
+            await resume.update(game, tiles, hud, observer.gate, now)
+            # Recovery OCR may have taken hundreds of milliseconds. Reacquire
+            # both the gate and HUD rather than deciding from the pre-await frame.
+            observer.check()
+            now = time.monotonic()
+            tiles, hud = observer.latest, observer.hud
+            if observer.outcome == "cleared":
+                continue
+            # A recovery click must be followed by two fresh, normal frames.
+            if resume.pending_at is not None:
+                await asyncio.sleep(0.02)
+                continue
             # Unknown combat state or old frames suspend input immediately.
             max_age = 0.35 if tiles and tiles.source == "video_tiles" else 0.9
             if (
@@ -159,18 +239,50 @@ async def fight(game, config, *, evidence_prefix, progress_reader=None, advance=
                 continue
             missing_since = None
             depleted = depletion.update(tiles.frame_id, hud, planner.slots, now)
-            if depleted or hud.health_ratio == 0:
+            remaining = [
+                s for s in planner.slots if hud.party_usable[s - 1] is True and s not in depleted
+            ]
+            if (depleted or hud.health_ratio == 0) and (config.revive_by_teleport or not remaining):
                 raise TaskError(
                     "combat_party_down",
                     "连续画面显示队友倒下或血量过低，准备传送恢复",
                     details={"depleted_slots": depleted or [hud.active_slot]},
                 )
+            if depleted and not config.revive_by_teleport and set(depleted) != degraded_slots:
+                degraded_slots = set(depleted)
+                event(
+                    "party_degraded",
+                    "队友已不可用，保留存活角色继续战斗",
+                    unavailable_slots=depleted,
+                )
             if last_slot != hud.active_slot:
                 if planner.pending_switch == hud.active_slot:
                     stats["switches_confirmed"] += 1
                     switch_confirmed_at = now
-                    game.ctx.log(f"已确认切换至 {names[hud.active_slot - 1]}")
+                    event(
+                        "switch_confirmed",
+                        f"已确认切换至 {names[hud.active_slot - 1]}",
+                        slot=hud.active_slot,
+                        cause=planner.pending_switch_cause,
+                    )
+                    if planner.pending_switch_cause == "reaction":
+                        stats["reaction_switches"] += 1
+                        pending_reaction = (hud.active_slot, now)
                 last_slot = hud.active_slot
+            if pending_reaction:
+                slot, at = pending_reaction
+                if hud.reaction_feedback and tiles.captured_at > at:
+                    stats["reactions_confirmed"] += 1
+                    event(
+                        "reaction_confirmed",
+                        "已观察到独立的环合反应反馈",
+                        slot=slot,
+                        feedback=hud.reaction_feedback,
+                    )
+                    pending_reaction = None
+                elif now - at > 3:
+                    event("reaction_unconfirmed", "换人已确认，未观察到独立反应反馈", slot=slot)
+                    pending_reaction = None
             if pending_skill:
                 slot, key, sent_at = pending_skill
                 reading = hud.skill if key == "e" else hud.ultimate
@@ -194,8 +306,12 @@ async def fight(game, config, *, evidence_prefix, progress_reader=None, advance=
             if decision.kind == "wait":
                 await asyncio.sleep(0.02)
                 continue
-            if decision.kind not in {"attack"}:
+            if decision.kind not in {"attack", "switch"}:
                 game.ctx.log("排轴输入：" + decision.reason)
+            if decision.kind == "switch":
+                event("switch_requested", decision.reason, slot=decision.slot, cause=decision.cause)
+            elif decision.cause == "switch_deferred":
+                event("switch_deferred", decision.reason, active_slot=decision.slot)
             input_at = time.monotonic()
             input_ages.append((input_at - tiles.captured_at) * 1000)
             if decision.kind == "attack":
@@ -203,6 +319,19 @@ async def fight(game, config, *, evidence_prefix, progress_reader=None, advance=
                     attack_intervals.append((input_at - last_attack) * 1000)
                 last_attack = input_at
             if decision.kind == "skill":
+                spec = planner.slots[decision.slot].profile.mechanics.get(decision.key)
+                if spec is not None:
+                    adapter = create_adapter(spec, names)
+                    takeover = SkillTakeover(spec, decision.slot, input_at)
+                    observer.set_mechanic(adapter, takeover.deadline)
+                    stats["special_entries"] += 1
+                    event(
+                        "special_entered",
+                        "特殊技能接管普通排轴",
+                        slot=decision.slot,
+                        interface=spec.interface,
+                        trigger=decision.key,
+                    )
                 if pending_skill:
                     stats["unconfirmed_skill_inputs"] += 1
                 pending_skill = (hud.active_slot, decision.key, input_at)

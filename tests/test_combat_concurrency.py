@@ -73,3 +73,59 @@ async def test_slow_ocr_does_not_block_new_hud_frames_or_short_attacks(monkeypat
     assert all(t.done() for t in observer.tasks)
     assert mouse.down.await_count == mouse.up.await_count
     game.browser.input.release.assert_awaited_once()
+
+
+async def test_recovery_read_reacquires_latest_hud_before_deciding(monkeypatch):
+    from dataclasses import replace
+
+    from cloud_nte.game import automatic_combat
+    from tests.test_automatic_combat import hud
+
+    game = SimpleNamespace(
+        browser=SimpleNamespace(input=SimpleNamespace(release=AsyncMock())),
+        ctx=SimpleNamespace(combat_party=("测试",), log=Mock(), emit=Mock()),
+        capture_evidence=AsyncMock(),
+    )
+    now = time.monotonic()
+    tiles = SimpleNamespace(captured_at=now, source="video_tiles", frame_id=now)
+    observer = SimpleNamespace(
+        check=Mock(),
+        start=AsyncMock(),
+        close=AsyncMock(),
+        latest=tiles,
+        hud=replace(hud(e=True), observed_at=now),
+        gate=True,
+        outcome=None,
+        frames=1,
+        first_at=now,
+        last_at=now,
+        latencies=[],
+        recognition_ms=[],
+        ocr_calls=0,
+        progress=(0, 1),
+    )
+    monkeypatch.setattr(continuous_combat, "CombatObserver", lambda game: observer)
+
+    async def delayed_update(self, *_):
+        await asyncio.sleep(0.4)
+        at = time.monotonic()
+        observer.latest = SimpleNamespace(captured_at=at, source="video_tiles", frame_id=at)
+        # E was ready before the blocking read; the new frame says it isn't.
+        observer.hud = replace(hud(e=False, q=False), observed_at=at)
+
+    monkeypatch.setattr(continuous_combat.CombatResume, "update", delayed_update)
+
+    async def execute(game, decision):
+        assert decision.kind == "attack"
+        observer.outcome = "cleared"
+
+    monkeypatch.setattr(automatic_combat, "execute_input", execute)
+    result = await continuous_combat.fight(
+        game,
+        CombatConfig(auto_dodge=False),
+        evidence_prefix="fresh",
+        progress_reader=AsyncMock(return_value=(0, 1)),
+        advance=False,
+    )
+    assert result["attack_clicks"] == 1 and result["skill_inputs"] == 0
+    assert result["performance"]["hud_to_input_ms"]["p95"] < 350

@@ -13,11 +13,12 @@ const claimReports=computed(()=>{
 const cityReport=computed(()=>props.result.details?.city_rounds?props.result.details:props.result.steps?.find((item:any)=>item.details?.city_rounds)?.details)
 const availabilityReports=computed(()=>{
   const reports=(props.result.steps||[]).filter((step:any)=>step.details?.unavailable_targets?.length||step.details?.fallbacks?.length).map((step:any)=>({name:step.name,...step.details}))
-  const partial=props.result.details?.unavailable_targets?.length?props.result.details:props.result.unavailable_targets?.length?props.result:null
+  const hasPlanChange=(value:any)=>value?.unavailable_targets?.length||value?.fallbacks?.length
+  const partial=hasPlanChange(props.result.details)?props.result.details:hasPlanChange(props.result)?props.result:null
   if(partial)reports.push({name:'本次目标处理',...partial})
   return reports
 })
-const planLabels:Record<string,string>={cultivation:'培养计划',weekday:'星期安排',default:'默认副本',weekly:'周本配置'}
+const planLabels:Record<string,string>={cultivation:'培养计划',cultivation_console:'培养推荐空幕',weekday:'星期安排',default:'默认副本',weekly:'周本配置'}
 const combatReports=computed(()=>{
   const reports:{name:string;combat:any}[]=[],seen=new Set<any>()
   function add(value:any,name:string){if(value?.performance&&!seen.has(value)){seen.add(value);reports.push({name,combat:value})}}
@@ -43,8 +44,10 @@ function artifact(file:string){return `/api/v1/runs/${props.runId}/artifact?name
   <section v-if="stamina.plan" class="plan-report">
     <h3>本次体力安排</h3><p>{{stamina.plan.explanation}}</p>
     <small>来源：{{({cultivation:'游戏内培养计划',weekday:'星期安排',default:'默认副本'} as Record<string,string>)[stamina.plan.source]}} · 游戏日期 {{stamina.plan.game_date}}</small>
-    <div v-if="stamina.plan.targets?.length" class="report-table"><table><thead><tr><th>目标</th><th>类型</th><th>最多领奖</th></tr></thead><tbody><tr v-for="(item,index) in stamina.plan.targets" :key="index"><td>{{item.target_name||`列表第 ${item.stage} 项`}}</td><td>{{categories[item.category]||item.category}}</td><td>{{item.runs}} 次</td></tr></tbody></table></div>
+    <div v-if="stamina.plan.targets?.length" class="report-table"><table><thead><tr><th>目标</th><th>类型</th><th>执行范围</th></tr></thead><tbody><tr v-for="(item,index) in stamina.plan.targets" :key="index"><td>{{item.target_name||`列表第 ${item.stage} 项`}}</td><td>{{categories[item.category]||item.category}}</td><td>{{stamina.plan.source==='cultivation'?'随培养需求与体力预算':`最多 ${item.runs} 次`}}</td></tr></tbody></table></div>
     <p v-for="item in stamina.weekly_skipped||[]" :key="item.target_name">{{item.target_name}}：{{item.reason}}</p>
+    <p v-if="stamina.weekly_remaining!=null">本次读取的周本剩余领奖次数：{{stamina.weekly_remaining}} / 3</p>
+    <p v-for="item in stamina.recommended_consoles||[]" :key="item.set_name">推荐空幕：{{item.set_name}} · 副本：{{item.target.target_name}}</p>
     <div v-if="stamina.materials?.length" class="report-table"><p class="helper">最近一次选择副本时读取的材料数量；后续领取可能已改变库存。</p><table><thead><tr><th>培养材料</th><th>已有 / 需要</th><th>获取目标</th></tr></thead><tbody><tr v-for="item in stamina.materials" :key="item.name"><td>{{item.name}}</td><td>{{item.owned}} / {{item.needed}}</td><td>{{item.source?.target_name||'获取途径待适配'}}</td></tr></tbody></table></div>
   </section>
   <section v-for="(report,index) in claimReports" :key="index" class="plan-report">
@@ -64,9 +67,11 @@ function artifact(file:string){return `/api/v1/runs/${props.runId}/artifact?name
     <h3>{{report.name}} · 战斗反馈</h3>
     <p v-for="(entry,entryIndex) in report.combat.entries||[]" :key="entryIndex">{{entry.mode==='matchmaking'?'匹配挑战':'单人挑战'}}<span v-if="entry.wait_seconds!=null"> · 等待 {{entry.wait_seconds}} 秒</span></p>
     <p>普攻 {{report.combat.attack_clicks??0}} 次 · 技能输入 {{report.combat.skill_inputs??0}} 次 · 技能状态变化 {{report.combat.cooldown_transitions??0}} 次 · 确认换人 {{report.combat.switches_confirmed??0}} 次 · 闪避 {{report.combat.dodges??0}} 次</p>
+    <p v-if="report.combat.reaction_switches||report.combat.special_entries">环合换人 {{report.combat.reaction_switches??0}} 次 · 独立反应反馈 {{report.combat.reactions_confirmed??0}} 次 · 特殊技能进入 / 确认退出 {{report.combat.special_entries??0}} / {{report.combat.special_exits??0}}</p>
     <div class="report-table"><table><thead><tr><th>画面更新</th><th>取帧 P95</th><th>画面到输入 P95</th><th>OCR 次数</th><th>进程 CPU 均值</th></tr></thead><tbody><tr>
       <td>{{report.combat.performance.hud_hz}} 次/秒</td><td>{{report.combat.performance.capture_ms?.p95??'—'}} ms</td><td>{{report.combat.performance.hud_to_input_ms?.p95??'—'}} ms</td><td>{{report.combat.performance.ocr_calls}}</td><td>{{report.combat.performance.process_tree_cpu_percent}}%</td>
     </tr></tbody></table></div>
+    <p v-if="report.combat.performance.recognition_ms">局部识别 P95：{{report.combat.performance.recognition_ms.p95}} ms · 普攻间隔 P95：{{report.combat.performance.attack_interval_ms?.p95??'—'}} ms · 换人确认后接技能 P95：{{report.combat.performance.switch_confirmed_to_skill_ms?.p95??'—'}} ms</p>
     <small>技能输入与观察到的冷却变化分别记录。延迟指本地画面采样到按键发送；CPU 100% 约为一个逻辑核。</small>
     <div v-if="report.combat.profiles" class="report-table"><p class="helper">策略资源 {{report.combat.profiles.builtin_version}} · 账号档案 {{report.combat.profiles.account_version}}</p><table><thead><tr><th>位置</th><th>角色</th><th>策略来源</th></tr></thead><tbody><tr v-for="profile in report.combat.profiles.resolved_profiles||[]" :key="profile.slot"><td>{{profile.slot}}</td><td>{{profile.character}}</td><td>{{({account:'账号配置',builtin:'内置档案',generic:'通用策略，特殊机制未适配'} as Record<string,string>)[profile.source]||profile.source}}</td></tr></tbody></table></div>
     <p v-if="report.combat.hud_artifact"><a :href="artifact(report.combat.hud_artifact)" target="_blank" rel="noopener">查看停止时的战斗区域</a></p>
@@ -76,6 +81,6 @@ function artifact(file:string){return `/api/v1/runs/${props.runId}/artifact?name
   <details class="raw-result"><summary>完整结果数据</summary><pre>{{JSON.stringify(result,null,2)}}</pre></details>
 </template>
 <style scoped>
-.step-report,.plan-report{margin-top:20px}.step-outcome{padding:14px 0;border-bottom:1px solid #e2e9e1}.step-outcome>div{display:flex;justify-content:space-between;gap:14px}.step-outcome p{margin:7px 0}.step-outcome small,.plan-report small{color:#6a7970}.evidence-grid{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:16px;margin:20px 0}.evidence-grid a{color:#486455;text-decoration:none}.evidence-grid img{display:block;width:100%;border-radius:8px;margin-top:7px}.report-table{overflow:auto;margin:12px 0}.report-table table{width:100%;border-collapse:collapse}.report-table th,.report-table td{text-align:left;padding:10px;border-bottom:1px solid #e2e9e1}.raw-result{margin-top:20px}.raw-result summary{cursor:pointer;color:#65746e}.raw-result pre{max-height:400px;overflow:auto;font-size:12px;background:#f5f7f4;padding:14px;border-radius:8px}
+.step-report,.plan-report{margin-top:20px}.step-outcome{padding:14px 0;border-bottom:1px solid #e1e4e9}.step-outcome>div{display:flex;justify-content:space-between;gap:14px}.step-outcome p{margin:7px 0}.step-outcome small,.plan-report small{color:#6a7079}.evidence-grid{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:16px;margin:20px 0}.evidence-grid a{color:#485464;text-decoration:none}.evidence-grid img{display:block;width:100%;border-radius:8px;margin-top:7px}.report-table{overflow:auto;margin:12px 0}.report-table table{width:100%;border-collapse:collapse}.report-table th,.report-table td{text-align:left;padding:10px;border-bottom:1px solid #e1e4e9}.raw-result{margin-top:20px}.raw-result summary{cursor:pointer;color:#656b74}.raw-result pre{max-height:400px;overflow:auto;font-size:12px;background:#f4f5f7;padding:14px;border-radius:8px}
 @media(max-width:600px){.evidence-grid{grid-template-columns:1fr}}
 </style>

@@ -133,6 +133,22 @@ def test_schedule_misfires_coalesce(controller):
         assert db.scalar(select(Schedule.next_run_at)) > now
 
 
+def test_combat_switch_and_special_events_keep_reason_and_confirmation(controller):
+    events = queue.Queue()
+    detail = {"kind": "switch_confirmed", "slot": 3, "cause": "reaction"}
+    events.put({"type": "combat_event", "message": "已确认换人", "details": detail})
+    with controller.sessions.begin() as db:
+        account = Account(name="combat event")
+        db.add(account)
+        db.flush()
+        run = controller.enqueue(db, account.id, "cloud_time", {})
+        controller.drain_events(db, run, {"events": events})
+        event = db.scalars(
+            select(RunEvent).where(RunEvent.run_id == run.id).order_by(RunEvent.id.desc())
+        ).first()
+        assert event.message == "已确认换人" and event.details == {"combat_event": detail}
+
+
 def test_schedule_timezone_is_independent_of_host():
     zone = ZoneInfo("Asia/Shanghai")
     before = datetime(2026, 11, 14, 8, 59, tzinfo=zone).timestamp()

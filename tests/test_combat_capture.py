@@ -41,6 +41,15 @@ async def test_decoded_video_tiles_are_fresh_small_and_stop_the_callback(tmp_pat
         assert frames[-1].pixels.shape == (ATLAS_SIZE[1], ATLAS_SIZE[0], 3)
         assert frames[-1].rvfc and frames[-1].source == "video_tiles"
         assert time.monotonic() - frames[-1].captured_at < 1
+        source.set_extra_regions({"wheel": (700, 300, 300, 240)})
+        await asyncio.sleep(0.1)
+        extended = await source.capture()
+        assert extended.tile("wheel").shape == (240, 300, 3)
+        assert extended.pixels.shape[0] == ATLAS_SIZE[1] + 240
+        source.set_extra_regions({})
+        await asyncio.sleep(0.1)
+        compact = await source.capture()
+        assert compact.pixels.shape[:2] == (ATLAS_SIZE[1], ATLAS_SIZE[0])
         await source.close()
         assert await browser.page.evaluate("window.__cloudNteCombatCapture===undefined")
         await browser.page.evaluate("clearInterval(window.paint)")

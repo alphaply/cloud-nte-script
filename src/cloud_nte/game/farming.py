@@ -13,13 +13,13 @@ from cloud_nte.game.availability import (
 )
 from cloud_nte.game.budget import StaminaLedger, run_ledger
 from cloud_nte.game.combat import fight
-from cloud_nte.game.cultivation import read_cultivation
+from cloud_nte.game.cultivation import read_cultivation, read_recommended_console, weekly_only
 from cloud_nte.game.navigation import enter_domain, goto_domain, read_stamina
 from cloud_nte.game.parsing import integer_amount
 from cloud_nte.game.results import StepResult, complete, skip
 from cloud_nte.game.targets import approach_treasure
 from cloud_nte.game.weekly import read_allowance, weekly_round
-from cloud_nte.routine import RoutineConfig, fallback_plan, resolve_plan
+from cloud_nte.routine import FarmTarget, RoutineConfig, fallback_plan, resolve_plan
 
 NORMAL_DOMAINS = {"character_exp", "arc_exp", "coins", "ability", "arc", "console"}
 
@@ -90,12 +90,15 @@ async def domain_round(game, target, config, ledger):
     from cloud_nte.game.automatic_combat import prepare
     from cloud_nte.game.recovery import RECOVERABLE, revive_party
 
+    # Opening the party screen can rotate the world camera on return. Do this
+    # before teleporting, so the entrance approach uses the portal's spawn view.
+    await prepare(game, config.combat)
     info = await goto_domain(game, target)
     if not ledger.affordable(info["stamina"], info["reward_cost"]):
         return None
     entered = False
+    combat = None
     try:
-        await prepare(game, config.combat)
         entered = True
         recoveries = []
         for attempt in range(config.combat.max_retries + 1):
@@ -125,6 +128,8 @@ async def domain_round(game, target, config, ledger):
         claim = await claim_domain(game, info, ledger)
         return {**claim, "combat": combat}
     except TaskError as exc:
+        if combat is not None:
+            exc.details.setdefault("combat", combat)
         if "confirmed_claim" in info:
             exc.details["confirmed_claim"] = info["confirmed_claim"]
         if exc.status == "waiting_login" or exc.code in {
@@ -170,8 +175,11 @@ async def _stamina(game, config: RoutineConfig):
     weekly_remaining, skipped_weekly = None, {}
     plan, fallback = None, None
     materials = []
+    recommendations = []
     blocked, relevant, fallbacks = unavailable_targets(game), {}, []
     for _ in range(75):
+        read = None
+        console_fallback = False
         if fallback is None:
             read = await read_cultivation(game) if config.prefer_game_cultivation else None
             plan = resolve_plan(
@@ -184,6 +192,10 @@ async def _stamina(game, config: RoutineConfig):
             unsupported = list(read.blocked) if read else []
         else:
             plan = fallback
+        # Read the actual account every round. A zero is never persisted across
+        # runs or a Monday reset, including a long job spanning that reset.
+        if any(target.category == "weekly" for target in plan.targets):
+            weekly_remaining = await read_allowance(game)
         candidates, pending = [], []
         for target in plan.targets:
             key = target_key(target)
@@ -194,8 +206,6 @@ async def _stamina(game, config: RoutineConfig):
                 pending.append(target)
                 continue
             if target.category == "weekly":
-                if weekly_remaining is None:
-                    weekly_remaining = await read_allowance(game)
                 if weekly_remaining == 0 or ledger.weekly_claims >= config.weekly.max_rewards:
                     skipped_weekly[key] = {
                         "target_name": target.target_name,
@@ -212,8 +222,41 @@ async def _stamina(game, config: RoutineConfig):
                 continue
             pending.append(target)
             candidates.append(target)
+        if not candidates and weekly_only(read) and weekly_remaining == 0:
+            recommendation = await read_recommended_console(game)
+            target = FarmTarget.model_validate(recommendation["target"])
+            console_fallback = True
+            plan = plan.model_copy(
+                update={
+                    "targets": [target],
+                    "explanation": "培养只剩周本材料且本周次数已用完，刷培养页推荐空幕",
+                }
+            )
+            if recommendation not in recommendations:
+                recommendations.append(recommendation)
+                item = {
+                    "from": "cultivation",
+                    "to": "cultivation_console",
+                    "reason": "只剩周本材料，本周领奖次数为 0",
+                    "remaining": 0,
+                    **recommendation,
+                }
+                fallbacks.append(item)
+                game.ctx.log(
+                    f"周本次数已用完，转刷推荐空幕 {recommendation['set_name']}：{target.target_name}"
+                )
+                game.ctx.emit({"type": "plan_fallback", "details": item})
+            if target_key(target) in blocked:
+                relevant[target_key(target)] = blocked[target_key(target)]
+            else:
+                candidates.append(target)
         if not candidates:
-            if pending and not unsupported and all(target_key(item) in blocked for item in pending):
+            if (
+                not console_fallback
+                and pending
+                and not unsupported
+                and all(target_key(item) in blocked for item in pending)
+            ):
                 fallback = fallback_plan(config, datetime.now(timezone.utc), plan)
                 if fallback is not None:
                     record_fallback(game, plan.source, fallback.source, fallbacks)
@@ -239,6 +282,8 @@ async def _stamina(game, config: RoutineConfig):
                     "stamina_spent": ledger.spent - initial_spent,
                     "unavailable_targets": list(relevant.values()),
                     "fallbacks": fallbacks,
+                    "recommended_consoles": recommendations,
+                    "weekly_remaining": weekly_remaining,
                 }
             )
             raise
@@ -259,8 +304,10 @@ async def _stamina(game, config: RoutineConfig):
         "run_stamina_spent": ledger.spent,
         "unsupported_targets": unsupported,
         "weekly_skipped": list(skipped_weekly.values()),
+        "weekly_remaining": weekly_remaining,
         "unavailable_targets": list(relevant.values()),
         "fallbacks": fallbacks,
+        "recommended_consoles": recommendations,
     }
     if unsupported:
         return StepResult(

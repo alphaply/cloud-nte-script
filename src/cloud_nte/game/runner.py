@@ -10,14 +10,14 @@ from pydantic import Field
 from cloud_nte.browser import CloudSite, TaskError
 from cloud_nte.game import daily
 from cloud_nte.game.city import city_operation
-from cloud_nte.game.cultivation import read_cultivation
+from cloud_nte.game.cultivation import read_cultivation, read_recommended_console, weekly_only
 from cloud_nte.game.farming import stamina, stamina_operation
 from cloud_nte.game.fountain import fountain
 from cloud_nte.game.gifts import capture_gifts, gifts
 from cloud_nte.game.house import furniture
 from cloud_nte.game.visual import VisualGame
-from cloud_nte.game.weekly import weekly, weekly_operation
-from cloud_nte.routine import STEP_LABELS, RoutineConfig, resolve_plan
+from cloud_nte.game.weekly import read_allowance, weekly, weekly_operation
+from cloud_nte.routine import STEP_LABELS, FarmTarget, RoutineConfig, resolve_plan
 from cloud_nte.schemas import StrictModel
 
 
@@ -52,6 +52,18 @@ async def inspect_plan(game, config):
         cultivation_state=read.state if read else "empty",
         cultivation_targets=read.targets if read else None,
     )
+    remaining, recommended = None, []
+    if any(target.category == "weekly" for target in plan.targets):
+        remaining = await read_allowance(game)
+        if remaining == 0 and weekly_only(read):
+            recommendation = await read_recommended_console(game)
+            recommended.append(recommendation)
+            plan = plan.model_copy(
+                update={
+                    "targets": [FarmTarget.model_validate(recommendation["target"])],
+                    "explanation": "培养只剩周本材料且本周次数已用完，刷培养页推荐空幕",
+                }
+            )
     await game.capture_evidence("cultivation_plan")
     return {
         "status": "succeeded",
@@ -59,6 +71,8 @@ async def inspect_plan(game, config):
         "plan": plan.model_dump(),
         "materials": read.materials if read else [],
         "unsupported_materials": read.blocked if read else [],
+        "weekly_remaining": remaining,
+        "recommended_consoles": recommended,
         "stamina_spent": 0,
     }
 

@@ -21,6 +21,15 @@ TILES = {
     "health": (805, 1003, 315, 27, 444, 70),
     "counter": (38, 259, 270, 119, 0, 111),
     "boss": (525, 70, 870, 18, 0, 230),
+    "cycle": (708, 987, 50, 50, 760, 0),
+    **{
+        f"reaction{i + 1}": (1811, y - 36, 48, 48, 270 + i * 48, 111)
+        for i, y in enumerate((247, 380, 513, 646))
+    },
+    **{
+        f"switch{i + 1}": (1860, y - 10, 30, 30, 470 + i * 30, 111)
+        for i, y in enumerate((247, 380, 513, 646))
+    },
 }
 ATLAS_SIZE = (870, 248)
 
@@ -38,6 +47,9 @@ CAPTURE = """({tiles,width,height}) => {
        if(window.__cloudNteCombatCapture===state)state.callback=video.requestVideoFrameCallback(next);};
      state.callback=video.requestVideoFrameCallback(next);
    }
+ }
+ if(state.canvas.width!==width || state.canvas.height!==height){
+   state.canvas.width=width;state.canvas.height=height;
  }
  if(!video.requestVideoFrameCallback){
    const n=video.getVideoPlaybackQuality().totalVideoFrames;
@@ -66,9 +78,10 @@ class VideoTiles:
     latency_ms: float
     source: str
     rvfc: bool = False
+    layout: dict | None = None
 
     def tile(self, name):
-        _, _, w, h, x, y = TILES[name]
+        _, _, w, h, x, y = (self.layout or TILES)[name]
         return self.pixels[y : y + h, x : x + w]
 
 
@@ -76,16 +89,28 @@ class VideoTileSource:
     def __init__(self, game):
         self.game = game
         self.fallback = False
+        self.layout = dict(TILES)
+        self.size = ATLAS_SIZE
+
+    def set_extra_regions(self, regions):
+        layout, width, height = dict(TILES), ATLAS_SIZE[0], ATLAS_SIZE[1]
+        for name, (x, y, w, h) in regions.items():
+            if name in layout or min(x, y) < 0 or min(w, h) <= 0 or x + w > 1920 or y + h > 1080:
+                raise ValueError("Invalid mechanic capture region")
+            layout[name] = (x, y, w, h, 0, height)
+            width, height = max(width, w), height + h
+        self.layout, self.size = layout, (width, height)
 
     async def capture(self):
         start = time.monotonic()
+        layout, size = self.layout, self.size
         if not self.fallback:
             result = await self.game.browser.page.evaluate(
                 CAPTURE,
                 {
-                    "tiles": TILES,
-                    "width": ATLAS_SIZE[0],
-                    "height": ATLAS_SIZE[1],
+                    "tiles": layout,
+                    "width": size[0],
+                    "height": size[1],
                 },
             )
             if result.get("error") == "canvas_unavailable":
@@ -99,7 +124,7 @@ class VideoTileSource:
                 pixels = cv2.imdecode(
                     np.frombuffer(base64.b64decode(result["data"]), np.uint8), cv2.IMREAD_COLOR
                 )
-                if pixels is None or pixels.shape[:2] != (ATLAS_SIZE[1], ATLAS_SIZE[0]):
+                if pixels is None or pixels.shape[:2] != (size[1], size[0]):
                     raise TaskError("combat_frame_invalid", "战斗区域数据异常，停止输入")
                 return VideoTiles(
                     pixels,
@@ -109,11 +134,12 @@ class VideoTileSource:
                     (time.monotonic() - start) * 1000,
                     "video_tiles",
                     result["rvfc"],
+                    layout,
                 )
         frame = await self.game.frame(fresh=True)
         full = cv2.resize(frame.pixels, (1920, 1080), interpolation=cv2.INTER_AREA)
-        pixels = np.zeros((ATLAS_SIZE[1], ATLAS_SIZE[0], 3), np.uint8)
-        for x, y, w, h, dx, dy in TILES.values():
+        pixels = np.zeros((size[1], size[0], 3), np.uint8)
+        for x, y, w, h, dx, dy in layout.values():
             pixels[dy : dy + h, dx : dx + w] = full[y : y + h, x : x + w]
         return VideoTiles(
             pixels,
@@ -122,6 +148,7 @@ class VideoTileSource:
             frame.captured_at,
             (time.monotonic() - start) * 1000,
             "screenshot",
+            layout=layout,
         )
 
     async def close(self):

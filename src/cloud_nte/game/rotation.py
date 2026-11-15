@@ -19,6 +19,7 @@ class SlotState:
     burst_until: float = 0
     e_was_unavailable: bool = False
     e_recovered: bool = False
+    last_left: float = -100
 
 
 @dataclass(frozen=True)
@@ -28,6 +29,18 @@ class Decision:
     reason: str
     slot: int | None = None
     hold_seconds: float = 0.06
+    cause: str = "normal"
+
+
+@dataclass
+class ReactionHandoff:
+    source: int
+    scheduled_at: float
+    scheduled_frame: float
+    deadline: float
+    e_allowed: bool
+    e_sent: bool = False
+    input_finished_at: float = 0
 
 
 @dataclass
@@ -47,6 +60,11 @@ class RotationPlanner:
     non_dodge_inputs: int = 0
     settle_until: float = 0
     profile_metadata: dict = field(init=False)
+    reaction_handoff: ReactionHandoff | None = None
+    reaction_latched: bool = False
+    pending_switch_cause: str = "normal"
+    reaction_window: ReactionHandoff | None = None
+    switch_blocked_until: dict[int, float] = field(default_factory=dict)
 
     def __post_init__(self):
         profiles, self.profile_metadata = resolve_profiles(
@@ -61,6 +79,9 @@ class RotationPlanner:
             return Decision("wait", "", "等待清晰的角色与生命值画面")
         current = hud.active_slot
         state = self.slots[current]
+        if hud.cycle_full is False:
+            self.reaction_latched = False
+            self.reaction_window = None
         damaged = (
             self.active == current
             and not hud.health_approximate
@@ -69,9 +90,15 @@ class RotationPlanner:
         if self.last_dodge == 0:
             self.last_dodge = now
         if self.active != current:
+            if self.pending_switch == current and self.pending_switch_cause == "reaction":
+                self.reaction_latched = True
+            if self.active in self.slots:
+                self.slots[self.active].last_left = now
             self.active, self.entered_at = current, now
             self.served.clear()
             self.enhanced_used = False
+            self.reaction_handoff = None
+            self.reaction_window = None
         state.health, state.last_seen = hud.health_ratio, now
         if not hud.skill.ready:
             state.e_was_unavailable = True
@@ -82,22 +109,65 @@ class RotationPlanner:
                 0 if reading.ready else state.profile.cooldown_recheck_seconds
             )
             setattr(state, attribute, now + remaining)
+        usable = [
+            slot
+            for slot in self.slots
+            if hud.party_usable[slot - 1] is True
+            and (not hud.switch_ready or hud.switch_ready[slot - 1] is True)
+            and now >= self.switch_blocked_until.get(slot, 0)
+        ]
         if self.pending_switch is not None:
             if current == self.pending_switch:
                 self.pending_switch = None
                 self.switch_retries = 0
+            elif hud.party_usable[self.pending_switch - 1] is False:
+                # A teammate can fall or become unavailable during the input's
+                # animation. Do not keep reissuing that same switch.
+                self.pending_switch = None
+                self.switch_retries = 0
             elif now - self.switch_sent_at < 2.5:
-                return Decision("wait", "", "等待换人画面确认")
+                if now - self.switch_sent_at < 0.35 or now < self.settle_until:
+                    return Decision("wait", "", "等待换人画面确认")
+                return Decision(
+                    "attack",
+                    "attack",
+                    "换人尚未确认，当前角色短普攻继续观察",
+                    current,
+                    cause="switch_wait",
+                )
+            elif self.pending_switch not in usable:
+                # A dim switch key during the transition is not a failed switch.
+                # Wait for the avatar first; only defer once the confirmation
+                # window expires, without retrying an unavailable target.
+                self.switch_blocked_until[self.pending_switch] = now + 1
+                self.pending_switch = None
+                self.switch_retries = 0
+                return Decision(
+                    "attack",
+                    "attack",
+                    "换人暂未开放，当前角色继续战斗",
+                    current,
+                    cause="switch_deferred",
+                )
             elif self.switch_retries < 2:
                 return Decision(
                     "switch",
                     str(self.pending_switch),
                     "换人尚未生效，等待动作结束后有限重试",
                     self.pending_switch,
+                    cause=self.pending_switch_cause,
                 )
             else:
-                return Decision("switch_failed", "", "换人后未确认目标角色", self.pending_switch)
-        usable = [slot for slot in self.slots if hud.party_usable[slot - 1] is True]
+                self.switch_blocked_until[self.pending_switch] = now + 5
+                self.pending_switch = None
+                self.switch_retries = 0
+                return Decision(
+                    "attack",
+                    "attack",
+                    "暂时无法切换目标，保留当前角色继续战斗",
+                    current,
+                    cause="switch_deferred",
+                )
         if state.health <= self.config.switch_health_ratio:
             healthier = [
                 s for s in usable if s != current and self.slots[s].health > state.health + 0.15
@@ -107,6 +177,25 @@ class RotationPlanner:
                     healthier, key=lambda s: (self.slots[s].health, -self.slots[s].last_seen)
                 )
                 return Decision("switch", str(target), "当前角色血量偏低，切换可用队友", target)
+        reaction_candidates = (
+            [
+                slot
+                for slot in usable
+                if slot != current
+                and hud.reaction_ready[slot - 1] is True
+                and now - self.slots[slot].last_left >= 1
+            ]
+            if hud.cycle_full is True and not self.reaction_latched
+            else []
+        )
+        if self.reaction_handoff and not reaction_candidates:
+            self.reaction_handoff = None
+        if reaction_candidates and self.reaction_handoff is None:
+            if self.reaction_window is None:
+                self.reaction_window = ReactionHandoff(
+                    current, now, hud.observed_at, now + 0.8, hud.skill.ready
+                )
+            self.reaction_handoff = self.reaction_window
         if self.config.auto_dodge and (
             (damaged and now - self.last_dodge >= 1)
             or (
@@ -123,11 +212,78 @@ class RotationPlanner:
         if now < self.settle_until:
             return Decision("wait", "", "等待技能动作与新画面")
         in_burst = now < state.burst_until
+        if self.reaction_handoff:
+            handoff = self.reaction_handoff
+            at_limit = now - self.entered_at >= state.profile.field_seconds and not in_burst
+            if (
+                not handoff.e_sent
+                and handoff.e_allowed
+                and not at_limit
+                and hud.skill.ready
+                and now - state.last_e >= 0.6
+                and now + state.profile.e_hold_seconds + state.profile.e_settle_seconds
+                <= handoff.deadline
+            ):
+                return Decision(
+                    "skill",
+                    "e",
+                    "环合已满，补一次短 E 后换人",
+                    current,
+                    state.profile.e_hold_seconds,
+                    "reaction_finish",
+                )
+            if hud.observed_at <= max(handoff.scheduled_frame, handoff.input_finished_at):
+                return Decision("wait", "", "环合换人前等待新帧核对")
+            target = max(
+                reaction_candidates,
+                key=lambda slot: (
+                    self.expected_skills(slot, now),
+                    self.slots[slot].profile.priority,
+                    now - self.slots[slot].last_seen,
+                ),
+            )
+            return Decision(
+                "switch", str(target), "环合已满，切入可触发反应的队友", target, cause="reaction"
+            )
         unvisited = [s for s in usable if s != current and self.slots[s].last_seen < 0]
         if unvisited and not in_burst:
             target = max(unvisited, key=lambda s: self.slots[s].profile.priority)
             if self.slots[target].profile.priority > state.profile.priority:
                 return Decision("switch", str(target), "先准备队友的辅助与增益技能", target)
+        # This guard precedes another E. Neither E refreshes nor attacks extend
+        # entered_at. Only an explicitly bounded Q burst can defer this handoff.
+        if not in_burst and now - self.entered_at >= state.profile.field_seconds:
+            candidates = [
+                slot
+                for slot in usable
+                if slot != current
+                and now - self.slots[slot].last_left >= 1
+                and (
+                    self.slots[slot].last_seen < 0
+                    or self.expected_skills(slot, now) > 0
+                    or (
+                        state.profile.role in {"support", "sub_dps"}
+                        and self.slots[slot].profile.role == "main_dps"
+                    )
+                )
+            ]
+            if candidates:
+                target = max(
+                    candidates,
+                    key=lambda slot: (
+                        self.slots[slot].last_seen < 0,
+                        self.expected_skills(slot, now),
+                        self.slots[slot].profile.priority,
+                        now - self.slots[slot].last_seen,
+                    ),
+                )
+                return Decision(
+                    "switch",
+                    str(target),
+                    "达到最长站场，交给可接技能的队友",
+                    target,
+                    cause="field_limit",
+                )
         for key in state.profile.skill_order:
             reading = hud.skill if key == "e" else hud.ultimate
             if not reading.ready:
@@ -154,43 +310,16 @@ class RotationPlanner:
                     current,
                     state.profile.e_hold_seconds if key == "e" else state.profile.q_hold_seconds,
                 )
-        # The burst begins at the Q input, which can happen late in a visit.
-        # Emergency health switches still take priority above this constraint.
-        if not in_burst and now - self.entered_at >= state.profile.field_seconds:
-
-            def expected_ready(slot):
-                candidate = self.slots[slot]
-                return min(candidate.next_e, max(candidate.next_q, candidate.q_lock)) <= now
-
-            candidates = [
-                s
-                for s in usable
-                if s != current
-                and (
-                    self.slots[s].last_seen < 0
-                    or expected_ready(s)
-                    or (
-                        state.profile.role in {"support", "sub_dps"}
-                        and self.slots[s].profile.role == "main_dps"
-                    )
-                )
-            ]
-            if candidates:
-                target = max(
-                    candidates,
-                    key=lambda s: (
-                        self.slots[s].last_seen < 0,
-                        expected_ready(s),
-                        self.slots[s].profile.priority
-                        if self.slots[s].last_seen < 0
-                        else now - self.slots[s].last_seen,
-                    ),
-                )
-                return Decision("switch", str(target), "切换并重新检查队友技能冷却", target)
         return Decision("attack", "attack", "短促普攻，等待技能或换人时机", current)
+
+    def expected_skills(self, slot, now):
+        state = self.slots[slot]
+        return int(state.next_e <= now) + int(max(state.next_q, state.q_lock) <= now)
 
     def sent(self, decision, now):
         if decision.kind == "switch":
+            if self.pending_switch != decision.slot:
+                self.pending_switch_cause = decision.cause
             self.switch_retries = (
                 self.switch_retries + 1 if self.pending_switch == decision.slot else 0
             )
@@ -201,6 +330,9 @@ class RotationPlanner:
             self.non_dodge_inputs = 0
             self.settle_until = now + 0.2
         elif decision.kind == "skill":
+            if decision.cause == "reaction_finish" and self.reaction_handoff:
+                self.reaction_handoff.e_sent = True
+                self.reaction_handoff.input_finished_at = now
             self.non_dodge_inputs += 1
             state = self.slots[decision.slot]
             self.settle_until = now + (
@@ -210,9 +342,11 @@ class RotationPlanner:
             )
             if decision.key == "q":
                 state.last_q, state.q_lock = now, now + state.profile.ultimate_lock_seconds
+                state.next_q = max(state.next_q, state.q_lock)
                 state.burst_until = now + state.profile.burst_seconds
             else:
                 state.last_e = now
+                state.next_e = max(state.next_e, now + state.profile.cooldown_recheck_seconds)
                 state.e_was_unavailable = state.e_recovered = False
                 if state.profile.enhanced_e_after_q and "q" in self.served:
                     self.enhanced_used = True

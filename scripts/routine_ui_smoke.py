@@ -50,6 +50,8 @@ async def main(data_dir):
         await page.screenshot(path=str(output / "routine-desktop.png"), full_page=True)
         # Changing a field marks the config dirty and disables run/preset until saved.
         await page.get_by_text("自动排轴、闪避与复活", exact=True).click()
+        assert not await page.locator(".profiles").is_visible()
+        await page.get_by_text("高级调整（通常无需修改）", exact=True).click()
         await page.locator("label").filter(has_text="节奏闪避间隔（秒）").locator("input").fill("4")
         await (
             page.locator("label")

@@ -11,6 +11,7 @@ import numpy as np
 from cloud_nte.browser import TaskError
 from cloud_nte.game.combat_capture import TILES, VideoTileSource
 from cloud_nte.game.combat_hud import observe_fast, parse_health
+from cloud_nte.game.combat_signals import SignalWatch
 from cloud_nte.game.visual import TextHit, normalized_text
 
 
@@ -50,6 +51,17 @@ class CombatObserver:
         self.missing_since = None
         self.health_cache = None
         self.ocr_task = None
+        self.signals = SignalWatch()
+        self.recognition_ms = []
+        self.mechanic_adapter = None
+        self.mechanic_reading = None
+        self.mechanic_deadline = 0
+
+    def set_mechanic(self, adapter=None, deadline=0):
+        self.mechanic_adapter = adapter
+        self.mechanic_reading = None
+        self.mechanic_deadline = deadline
+        self.source.set_extra_regions(adapter.regions if adapter else {})
 
     async def start(self):
         self.tasks = [asyncio.create_task(self._produce()), asyncio.create_task(self._status())]
@@ -93,7 +105,11 @@ class CombatObserver:
                 tiles = await self.source.capture()
                 if tiles is not None:
                     self.latest = tiles
-                    reading = observe_fast(tiles)
+                    recognition_at = time.perf_counter()
+                    reading = self.signals.update(tiles, observe_fast(tiles))
+                    if self.mechanic_adapter:
+                        self.mechanic_reading = self.mechanic_adapter.observe(tiles, reading)
+                    self.recognition_ms.append((time.perf_counter() - recognition_at) * 1000)
                     if reading.health_approximate and self.health_cache:
                         slot, hp, maximum, at = self.health_cache
                         if slot == reading.active_slot and start - at < 1.5:
@@ -188,7 +204,10 @@ class CombatObserver:
                     ):
                         raise TaskError("combat_defeat", "已识别战败状态，停止排轴")
                     self.missing_since = self.missing_since or time.monotonic()
-                    if time.monotonic() - self.missing_since > 12:
+                    if (
+                        time.monotonic() - self.missing_since > 12
+                        and time.monotonic() >= self.mechanic_deadline
+                    ):
                         raise TaskError(
                             "combat_result_unconfirmed", "战斗计数或结果持续不明，停止输入"
                         )

@@ -9,6 +9,23 @@ from pydantic import Field, field_validator
 from cloud_nte.schemas import StrictModel
 
 
+class SkillMechanic(StrictModel):
+    """Data declares a protocol; only a registered, visually verified adapter can operate it."""
+
+    kind: Literal["selection", "staged", "directional"]
+    interface: str = Field(min_length=1, max_length=60)
+    timeout_seconds: float = Field(default=15, ge=2, le=40)
+    max_stages: int = Field(default=1, ge=1, le=5)
+    preferred_slots: list[int] = Field(default_factory=list, max_length=4)
+
+    @field_validator("preferred_slots")
+    @classmethod
+    def validate_slots(cls, values):
+        if any(slot not in range(1, 5) for slot in values) or len(set(values)) != len(values):
+            raise ValueError("特殊技能队友顺序仅接受不重复的 1–4 号位")
+        return values
+
+
 class RoleTuning(StrictModel):
     role: Literal["balanced", "support", "sub_dps", "main_dps"] = "balanced"
     skill_order: list[Literal["e", "q"]] = Field(
@@ -25,6 +42,7 @@ class RoleTuning(StrictModel):
     q_settle_seconds: float = Field(default=0.7, ge=0.1, le=8)
     e_hold_seconds: float = Field(default=0.06, ge=0.01, le=2)
     q_hold_seconds: float = Field(default=0.06, ge=0.01, le=2)
+    mechanics: dict[Literal["e", "q"], SkillMechanic] = Field(default_factory=dict)
 
     @field_validator("skill_order")
     @classmethod
@@ -70,6 +88,10 @@ def resolve_profiles(names, custom):
     result, sources = {}, {}
     for slot, name in enumerate(names, 1):
         result[slot] = overrides.get(name) or builtins.get(name) or CharacterProfile(character=name)
+        if name in overrides and name in builtins and builtins[name].mechanics:
+            result[slot] = result[slot].model_copy(
+                update={"mechanics": {**result[slot].mechanics, **builtins[name].mechanics}}
+            )
         sources[slot] = (
             "account" if name in overrides else "builtin" if name in builtins else "generic"
         )

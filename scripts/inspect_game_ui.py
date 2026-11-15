@@ -59,11 +59,13 @@ async def inspect(args):
                 print(json.dumps({"message": message}, ensure_ascii=True), flush=True)
 
             progress_file = output / f"progress-{time.time_ns()}.jsonl"
+            recording = None
 
             def record_progress(event):
                 if event.get("type") not in {
                     "step_result",
                     "combat_summary",
+                    "combat_event",
                     "combat_recovery",
                     "target_skipped",
                     "plan_fallback",
@@ -163,9 +165,22 @@ async def inspect(args):
                                     "2",
                                     "3",
                                     "4",
+                                    "e",
+                                    "q",
+                                    "r",
+                                    "ArrowUp",
+                                    "ArrowDown",
+                                    "ArrowLeft",
+                                    "ArrowRight",
+                                    "Enter",
                                 }:
                                     raise ValueError("Unsupported inspection key")
                                 await browser.page.keyboard.press(key, delay=80)
+                            elif kind == "text":
+                                value = command["text"]
+                                if not isinstance(value, str) or not 1 <= len(value) <= 60:
+                                    raise ValueError("Inspection text must contain 1–60 characters")
+                                await browser.page.keyboard.insert_text(value)
                             elif kind in {"click", "hover"}:
                                 x, y = float(command["x"]), float(command["y"])
                                 if not 0 <= x <= 1 or not 0 <= y <= 1:
@@ -185,6 +200,12 @@ async def inspect(args):
                             elif kind == "wheel":
                                 await browser.page.mouse.wheel(
                                     0, max(-1500, min(1500, command["dy"]))
+                                )
+                            elif kind == "drag":
+                                from cloud_nte.game.visual import VisualGame
+
+                                await VisualGame(ctx).drag(
+                                    tuple(command["start"]), tuple(command["end"])
                                 )
                             elif kind == "alt_click":
                                 from cloud_nte.game.visual import VisualGame
@@ -218,6 +239,19 @@ async def inspect(args):
                                     ),
                                     flush=True,
                                 )
+                            elif kind == "record":
+                                from record_game_video import record_video
+
+                                if recording is not None and not recording.done():
+                                    raise ValueError("A bounded recording is already running")
+                                recording = asyncio.create_task(
+                                    record_video(
+                                        browser,
+                                        output,
+                                        command["label"],
+                                        min(60, max(1, command.get("seconds", 15))),
+                                    )
+                                )
                             elif kind == "action":
                                 reload(import_module("cloud_nte.routine"))
                                 from cloud_nte.game import cultivation, daily, visual
@@ -229,6 +263,9 @@ async def inspect(args):
                                     "targets",
                                     "combat_hud",
                                     "combat_capture",
+                                    "combat_signals",
+                                    "skill_mechanics",
+                                    "mechanic_adapters",
                                     "combat_observer",
                                     "rotation",
                                     "continuous_combat",
@@ -302,10 +339,15 @@ async def inspect(args):
                                         result = await revive_party(game, target, info)
                                     elif name == "domain":
                                         from cloud_nte.game import combat, navigation, targets
+                                        from cloud_nte.game.automatic_combat import prepare
                                         from cloud_nte.routine import CombatConfig, FarmTarget
 
                                         for module in (targets, navigation, combat):
                                             reload(module)
+                                        await prepare(
+                                            game,
+                                            CombatConfig.model_validate(command.get("config", {})),
+                                        )
                                         info = await navigation.goto_domain(
                                             game, FarmTarget.model_validate(command["target"])
                                         )
@@ -447,6 +489,13 @@ async def inspect(args):
                                         "message": exc.message,
                                         "details": exc.details,
                                     }
+                                except ValueError as exc:
+                                    # An invalid developer command must not close the
+                                    # persistent inspection browser/account session.
+                                    result = {
+                                        "code": "invalid_inspection_command",
+                                        "message": str(exc),
+                                    }
                                 (output / f"{name}_result.json").write_text(
                                     json.dumps(result, ensure_ascii=False, default=str),
                                     encoding="utf-8",
@@ -477,12 +526,22 @@ async def inspect(args):
                             elif kind != "capture":
                                 raise ValueError("Unsupported inspection command")
                             await asyncio.sleep(max(0.5, min(10, command.get("wait", 2))))
-                            await snapshot(command["label"])
+                            if command.get("snapshot", True):
+                                await snapshot(command.get("label", f"command_{consumed}"))
                             consumed += 1
                         await asyncio.sleep(0.5)
             except TimeoutError:
                 print("Inspection time budget reached", flush=True)
+            except Exception:
+                try:
+                    await browser.page.screenshot(path=str(output / "inspection_browser_error.png"))
+                except Exception:
+                    pass
+                raise
             finally:
+                if recording is not None:
+                    recording.cancel()
+                    await asyncio.gather(recording, return_exceptions=True)
                 await browser.input.release()
                 await site.exit_game()
 

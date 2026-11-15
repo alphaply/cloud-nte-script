@@ -23,7 +23,7 @@ function remove(index:number){emit('update:modelValue',props.modelValue.filter((
   </div>
 </template>
 <style scoped>
-.target-row{display:grid;grid-template-columns:1.3fr 1.8fr 100px 110px auto;align-items:end;gap:10px;margin-bottom:12px}.target-row label{display:grid;gap:5px;font-size:12px;color:var(--muted,#65746e);min-width:0}
+.target-row{display:grid;grid-template-columns:1.3fr 1.8fr 100px 110px auto;align-items:end;gap:10px;margin-bottom:12px}.target-row label{display:grid;gap:5px;font-size:12px;color:var(--muted,#656b74);min-width:0}
 @media(max-width:1000px){.target-row{grid-template-columns:1fr 1fr}.target-row>button{justify-self:start}}
-@media(max-width:500px){.target-row{grid-template-columns:1fr}.target-row{padding-bottom:16px;border-bottom:1px solid #e8ede9}}
+@media(max-width:500px){.target-row{grid-template-columns:1fr}.target-row{padding-bottom:16px;border-bottom:1px solid #e8eaed}}
 </style>

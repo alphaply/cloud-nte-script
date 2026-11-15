@@ -537,6 +537,10 @@ export interface components {
              * @default 0.06
              */
             q_hold_seconds: number;
+            /** Mechanics */
+            mechanics?: {
+                [key: string]: components["schemas"]["SkillMechanic"];
+            };
             /** Character */
             character: string;
         };
@@ -960,6 +964,31 @@ export interface components {
             next_run_at: number | null;
             /** Created At */
             created_at: number;
+        };
+        /**
+         * SkillMechanic
+         * @description Data declares a protocol; only a registered, visually verified adapter can operate it.
+         */
+        SkillMechanic: {
+            /**
+             * Kind
+             * @enum {string}
+             */
+            kind: "selection" | "staged" | "directional";
+            /** Interface */
+            interface: string;
+            /**
+             * Timeout Seconds
+             * @default 15
+             */
+            timeout_seconds: number;
+            /**
+             * Max Stages
+             * @default 1
+             */
+            max_stages: number;
+            /** Preferred Slots */
+            preferred_slots?: number[];
         };
         /** ValidationError */
         ValidationError: {

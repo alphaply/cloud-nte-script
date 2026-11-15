@@ -42,6 +42,10 @@ class CombatHUD:
     active_scores: tuple[float, ...]
     health_fraction: float | None = None
     health_approximate: bool = False
+    cycle_full: bool | None = None
+    reaction_ready: tuple[bool | None, ...] = (None, None, None, None)
+    switch_ready: tuple[bool | None, ...] = ()
+    reaction_feedback: str | None = None
 
     @property
     def health_ratio(self):
@@ -161,6 +165,7 @@ async def observe(game):
     active, usable, scores = portrait_state(pixels)
     hits = await game.texts(BOTTOM)
     hp, maximum = parse_health(hits)
+    health, approximate = bar_health(pixels[1003:1030, 805:1120])
     if active is not None and hp is not None and hp > 0:
         usable = tuple(True if i == active - 1 else value for i, value in enumerate(usable))
     return CombatHUD(
@@ -172,4 +177,6 @@ async def observe(game):
         skill_reading(pixels, hits, 1675),
         skill_reading(pixels, hits, 1813),
         scores,
+        health,
+        approximate,
     )

@@ -187,6 +187,8 @@ class Controller:
                 )
                 self.metrics[event["type"]] = event["details"]
                 self.event(db, run.id, label, details={event["type"]: event["details"]})
+            elif event["type"] == "combat_event":
+                self.event(db, run.id, event["message"], details={"combat_event": event["details"]})
             elif event["type"] in {"target_skipped", "plan_fallback"}:
                 label = (
                     "目标不可用，已跳过"

@@ -1,5 +1,6 @@
 """Read configured game cultivation deficits and their visible acquisition routes."""
 
+import asyncio
 import re
 from dataclasses import dataclass, field
 
@@ -25,6 +26,11 @@ def source_target(source: str, row_title: str) -> FarmTarget | None:
     text = normalized_text(source)
     if "自选" in text or "商店" in text or "合成" in text:
         return None
+    if "空幕" in row_title and "·" in text:
+        # The tooltip names the arena and the guide variant (e.g. 兔子洞·钟表把戏).
+        # Navigation still verifies the exact variant in the 空幕 guide tab.
+        name = text.rsplit("·", 1)[1].strip('「」『』“”" ')
+        return FarmTarget(category="console", target_name=name) if name else None
     # This material tooltip names the arena, while the guide lists its variant.
     # Both the source and “小心鸽子” guide row were verified in browser frames.
     if text.startswith("胡迪尼的诡计舞台·") and "异能" in row_title:
@@ -40,12 +46,67 @@ def source_target(source: str, row_title: str) -> FarmTarget | None:
         if not name:
             return None
         if prefix == "异象界域":
-            if "弧盘" in row_title:
+            if "空幕" in row_title:
+                category = "console"
+            elif "弧盘" in row_title:
                 category = "arc"
             elif "经验" in row_title:
                 category = "character_exp"
         return FarmTarget(category=category, target_name=name, runs=1)
     return None
+
+
+def weekly_only(read: CultivationRead | None) -> bool:
+    return bool(
+        read
+        and read.state == "configured"
+        and read.targets
+        and not read.blocked
+        and all(target.category == "weekly" for target in read.targets)
+    )
+
+
+async def read_recommended_console(game: VisualGame) -> dict:
+    """Read the first recommended set, independent of its inventory count."""
+    await game.guide("cultivation")
+    await game.wait_text("培养所需材料", (0.35, 0.13, 0.61, 0.15))
+    await game.wait_text("空幕推荐", (0.36, 0.63, 0.24, 0.2))
+    # This fixed row is separate from the scrollable material deficits above it.
+    # Its first item is the set's cartridge, followed by modules of the same set.
+    await game.tap(0.735, 0.737)
+    heading = await game.wait_text("获取途径", (0.36, 0.4, 0.28, 0.46), timeout=8)
+    for _ in range(3):
+        hits = await game.texts((0.36, 0.15, 0.28, 0.72), fresh=True)
+        # Cross-check the repeated set title; orange quote marks lower OCR confidence.
+        names = [
+            normalized_text(hit.text).strip('「」『』“”"[] ')
+            for hit in hits
+            if hit.score >= 0.8
+            and ((0.22 < hit.y < 0.29 and hit.x > 0.47) or (0.43 < hit.y < 0.48 and hit.x < 0.47))
+        ]
+        sources = [hit.text for hit in hits if hit.score >= 0.85 and hit.y > heading.y + 0.02]
+        routes = [target for text in sources if (target := source_target(text, "空幕推荐"))]
+        if len(names) == 2 and len(set(names)) == 1 and routes:
+            break
+        # Tooltip animation/compression can lower a single title's confidence.
+        # Re-read without clicking or relaxing the two-title agreement.
+        await asyncio.sleep(0.3)
+    else:
+        await game.capture_evidence("cultivation_console_unreadable")
+        raise TaskError(
+            "cultivation_console_unreadable",
+            "未确认培养页推荐空幕及获取途径，停止清体力",
+            details={"observed_names": names, "observed_sources": sources},
+        )
+    recommendation = {
+        "set_name": names[0],
+        "target": routes[0].model_dump(),
+        "acquisition_text": sources,
+    }
+    await game.capture_evidence("cultivation_console")
+    await game.press("Escape")
+    await game.wait_text("培养所需材料", (0.35, 0.13, 0.61, 0.15))
+    return recommendation
 
 
 async def read_cultivation(game: VisualGame) -> CultivationRead:
@@ -54,8 +115,14 @@ async def read_cultivation(game: VisualGame) -> CultivationRead:
         ["未设置培养目标", "尚未设置", "暂无培养计划", "设置培养目标"], contains=True
     ):
         return CultivationRead("empty")
-    if not await game.find("培养所需材料", (0.35, 0.13, 0.61, 0.15)):
-        raise TaskError("cultivation_unreadable", "无法确认游戏内培养计划状态，已停止清体力")
+    try:
+        await game.wait_text("培养所需材料", (0.35, 0.13, 0.61, 0.15), timeout=8)
+    except TaskError as error:
+        if error.code != "game_page_not_recognized":
+            raise
+        raise TaskError(
+            "cultivation_unreadable", "无法确认游戏内培养计划状态，已停止清体力"
+        ) from error
     result = CultivationRead("configured")
     seen_materials: set[str] = set()
     known_icons = []

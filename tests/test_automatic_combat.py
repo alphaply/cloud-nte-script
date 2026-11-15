@@ -98,7 +98,7 @@ def test_initial_rotation_prepares_support_and_waits_for_confirmed_switch():
     decision = planner.decide(hud(), 100)
     assert decision.kind == "switch" and decision.slot == 3
     planner.sent(decision, 100)
-    assert planner.decide(hud(), 101).kind == "wait"
+    assert planner.decide(hud(), 101).kind == "attack"
     decision = planner.decide(hud(3), 101.5)
     assert decision.kind == "skill" and decision.key == "e"
     assert planner.pending_switch is None
@@ -113,8 +113,8 @@ def test_low_health_switches_before_skills_and_never_to_depleted_slot():
         retry = planner.decide(hud(), now)
         assert retry.kind == "switch" and retry.slot == decision.slot
         planner.sent(retry, now)
-        assert planner.decide(hud(), now + 1).kind == "wait"
-    assert planner.decide(hud(), 109).kind == "switch_failed"
+        assert planner.decide(hud(), now + 1).kind == "attack"
+    assert planner.decide(hud(), 109).cause == "switch_deferred"
 
 
 def test_delayed_switch_confirmation_ends_retries_before_target_skill():
@@ -200,6 +200,7 @@ def fake_observer(**changes):
         last_at=now,
         progress=(0, 1),
         latencies=[10],
+        recognition_ms=[1],
         ocr_calls=1,
     )
     return SimpleNamespace(**(values | changes))

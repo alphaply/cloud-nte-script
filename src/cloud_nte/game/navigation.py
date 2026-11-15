@@ -199,6 +199,11 @@ async def goto_domain(game: VisualGame, target: FarmTarget) -> dict:
 async def approach_interaction(game: VisualGame, label: str, *, timeout_steps=10, by_pointer=False):
     for index in range(timeout_steps):
         hit = await game.find(label, (0.58, 0.38, 0.28, 0.3), contains=True, fresh=True)
+        if not hit:
+            # The compact crop can read 兔子洞 as 免子洞. Re-check the same
+            # frame with more surrounding pixels, retaining an exact target
+            # match instead of treating OCR substitutions as valid entrances.
+            hit = await game.find(label, (0.5, 0.4, 0.45, 0.3), contains=True, score=0.8)
         if hit:
             if by_pointer:
                 await game.browser.input.key_down("Alt")
@@ -213,6 +218,7 @@ async def approach_interaction(game: VisualGame, label: str, *, timeout_steps=10
             raise TaskError("unexpected_game_page", "接近交互点时地图状态发生变化")
         await game.browser.input.hold("w", 0.25)
         game.current = None
+    await game.capture_evidence("interaction_not_found")
     raise TaskError("interaction_not_found", "未在有限移动范围内找到目标交互点，已释放按键")
 
 
