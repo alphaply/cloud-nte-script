@@ -152,6 +152,62 @@ async def claim_activity(game, button, before):
     raise TaskError("activity_claim_unconfirmed", "活跃度领取后未确认数值增加，停止重复点击")
 
 
+ACTIVITY_THRESHOLDS = dict(zip((20, 40, 60, 80, 100), (0.356, 0.482, 0.606, 0.731, 0.857)))
+
+
+async def activity_reward_marks(game, activity):
+    claimed = set()
+    for index, (threshold, x) in enumerate(ACTIVITY_THRESHOLDS.items()):
+        if threshold > activity:
+            break
+        if await game.markers("activity_claimed", (x - 0.024, 0.19, 0.048, 0.06), fresh=index == 0):
+            claimed.add(threshold)
+    return claimed
+
+
+async def collect_activity_rewards(game, activity):
+    known = await activity_reward_marks(game, activity)
+    collected, reward_batches = set(), 0
+    try:
+        for threshold, x in ACTIVITY_THRESHOLDS.items():
+            if threshold > activity:
+                break
+            if threshold in known:
+                continue
+            await game.tap(x, 0.225)
+            # A cloud-side reward animation can appear after the first frame.
+            # Wait for its title before dismissing; never repeat the claim click.
+            await game.wait_text(["获得物品", "获得奖励"], (0.2, 0.08, 0.6, 0.5), timeout=10)
+            reward_batches += 1
+            await game.capture_evidence(f"activity_reward_{threshold}")
+            await game.dismiss_reward()
+            deadline = time.monotonic() + 6
+            while True:
+                marks = await activity_reward_marks(game, activity)
+                if threshold in marks:
+                    # The game may collect several unlocked tiers in one batch.
+                    # Attribute every newly checked tier, including later ones.
+                    collected.update(marks - known)
+                    known.update(marks)
+                    break
+                if time.monotonic() >= deadline:
+                    raise TaskError(
+                        "activity_reward_unconfirmed", f"未确认 {threshold} 活跃度奖励领取标记"
+                    )
+                await asyncio.sleep(0.4)
+    except TaskError as exc:
+        exc.details.update(
+            activity=activity,
+            thresholds=sorted(collected),
+            reward_batches=reward_batches,
+            reward_verified=reward_batches > 0,
+        )
+        if reward_batches:
+            exc.message = "已确认活跃度奖励弹窗，收尾或领取标记核对未完成；" + exc.message
+        raise
+    return sorted(collected), reward_batches
+
+
 async def activity_rewards(game: VisualGame):
     await game.guide("activity")
     activity = await read_activity(game)
@@ -161,23 +217,24 @@ async def activity_rewards(game: VisualGame):
         claim = await game.find("领取", (0.15, 0.72, 0.74, 0.12))
         if not claim:
             break
-        activity = await claim_activity(game, claim, activity)
-    collected = []
-    for threshold, x in zip((20, 40, 60, 80, 100), (0.356, 0.482, 0.606, 0.731, 0.857)):
-        if threshold > activity:
-            break
-        region = (x - 0.024, 0.19, 0.048, 0.06)
-        if await game.markers("activity_claimed", region, fresh=True):
-            continue
-        await game.tap(x, 0.225)
-        await game.dismiss_reward()
-        if not await game.markers("activity_claimed", region, fresh=True):
-            raise TaskError("activity_reward_unconfirmed", f"未确认 {threshold} 活跃度奖励领取结果")
-        collected.append(threshold)
+        before = activity
+        activity = await claim_activity(game, claim, before)
+        game.ctx.log(f"活跃度增加已确认：{before} → {activity}")
+    collected, reward_batches = await collect_activity_rewards(game, activity)
     await game.capture_evidence("activity_rewards")
     if not collected:
-        return skip("当前活跃度对应的奖励已经领取", verified=True, activity=activity)
-    return complete("已确认活跃度奖励领取标记", activity=activity, thresholds=collected)
+        message = (
+            f"当前活跃度 {activity}，尚未达到首档奖励"
+            if activity < 20
+            else f"当前活跃度 {activity}，已解锁的奖励已经领取"
+        )
+        return skip(message, verified=True, activity=activity)
+    return complete(
+        f"活跃度 {activity}，已确认领取 {'、'.join(map(str, collected))} 档奖励",
+        activity=activity,
+        thresholds=collected,
+        reward_batches=reward_batches,
+    )
 
 
 async def battle_pass(game: VisualGame):

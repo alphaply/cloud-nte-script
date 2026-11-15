@@ -63,3 +63,79 @@ async def test_unchanged_counter_never_repeats_claim(monkeypatch):
         await daily.claim_activity(game, hit("领取"), 0)
     assert error.value.code == "activity_claim_unconfirmed"
     game.tap.assert_awaited_once()
+
+
+def reward_game():
+    return SimpleNamespace(
+        tap=AsyncMock(),
+        wait_text=AsyncMock(),
+        dismiss_reward=AsyncMock(),
+        capture_evidence=AsyncMock(),
+    )
+
+
+async def test_batched_rewards_are_all_recorded_without_clicking_claimed_tiers(monkeypatch):
+    game = reward_game()
+    marks = AsyncMock(side_effect=[set(), {20, 40, 60}])
+    monkeypatch.setattr(daily, "activity_reward_marks", marks)
+    assert await daily.collect_activity_rewards(game, 70) == ([20, 40, 60], 1)
+    game.tap.assert_awaited_once()
+
+
+async def test_delayed_reward_title_is_awaited_before_closing(monkeypatch):
+    game = reward_game()
+    title_seen = False
+
+    async def appear(*args, **kwargs):
+        nonlocal title_seen
+        title_seen = True
+
+    async def close():
+        assert title_seen, "The early one-shot dismiss missed the live reward popup"
+
+    game.wait_text.side_effect = appear
+    game.dismiss_reward.side_effect = close
+    monkeypatch.setattr(daily, "activity_reward_marks", AsyncMock(side_effect=[set(), {20}]))
+    assert await daily.collect_activity_rewards(game, 20) == ([20], 1)
+
+
+async def test_delayed_reward_checkmark_does_not_repeat_claim(monkeypatch):
+    game = reward_game()
+    monkeypatch.setattr(daily, "asyncio", SimpleNamespace(sleep=AsyncMock()))
+    monkeypatch.setattr(daily, "activity_reward_marks", AsyncMock(side_effect=[set(), set(), {20}]))
+    assert await daily.collect_activity_rewards(game, 20) == ([20], 1)
+    game.tap.assert_awaited_once()
+
+
+async def test_reward_overlay_cleanup_failure_keeps_positive_receipt(monkeypatch):
+    game = reward_game()
+    game.dismiss_reward.side_effect = TaskError("reward_popup_not_closed", "未关闭")
+    monkeypatch.setattr(daily, "activity_reward_marks", AsyncMock(return_value=set()))
+    with pytest.raises(TaskError) as error:
+        await daily.collect_activity_rewards(game, 70)
+    assert error.value.details == {
+        "activity": 70,
+        "thresholds": [],
+        "reward_batches": 1,
+        "reward_verified": True,
+    }
+    game.tap.assert_awaited_once()
+
+
+async def test_missing_reward_does_not_claim_success_or_click_again(monkeypatch):
+    game = reward_game()
+    game.wait_text.side_effect = TaskError("game_page_not_recognized", "无奖励弹窗")
+    monkeypatch.setattr(daily, "activity_reward_marks", AsyncMock(return_value=set()))
+    with pytest.raises(TaskError) as error:
+        await daily.collect_activity_rewards(game, 70)
+    assert not error.value.details["reward_verified"]
+    assert error.value.details["thresholds"] == []
+    game.tap.assert_awaited_once()
+    game.dismiss_reward.assert_not_awaited()
+
+
+async def test_already_claimed_activity_never_clicks_reward(monkeypatch):
+    game = reward_game()
+    monkeypatch.setattr(daily, "activity_reward_marks", AsyncMock(return_value={20, 40, 60}))
+    assert await daily.collect_activity_rewards(game, 70) == ([], 0)
+    game.tap.assert_not_awaited()
