@@ -164,10 +164,18 @@ async def fountain_open(game, config=None):
 
 
 async def fountain_position(game):
-    hits = await game.markers("minimap_fountain", MINIMAP, fresh=True)
-    if len(hits) != 1:
-        raise TaskError("route_landmark_missing", "接近喷泉时地标丢失，已停止移动")
-    return hits[0].x * 1920, hits[0].y * 1080
+    # The first streamed frame after a pulse can briefly fail the strict rim
+    # match. Observe fresh frames with every key released; never lower confidence
+    # or send another movement to compensate for a missing observation.
+    for attempt in range(3):
+        hits = await game.markers("minimap_fountain", MINIMAP, fresh=True)
+        if len(hits) == 1:
+            return hits[0].x * 1920, hits[0].y * 1080
+        if len(hits) > 1:
+            break
+        if attempt < 2:
+            await asyncio.sleep(0.4)
+    raise TaskError("route_landmark_missing", "接近喷泉时地标丢失，已停止移动")
 
 
 def direction_for(position, vectors, *, exclude_axis=None):

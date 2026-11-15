@@ -293,3 +293,28 @@ def test_detour_uses_the_other_measured_axis_towards_the_landmark():
     vectors = {"a": (1, 0), "d": (-1, 0), "s": (0, 1), "w": (0, -1)}
     assert fountain.direction_for((130, 200), vectors, exclude_axis="w") == "a"
     assert fountain.direction_for((180, 200), vectors, exclude_axis="s") == "d"
+
+
+@pytest.mark.parametrize(
+    "observations,accepted",
+    [
+        ([[], [hit()]], True),
+        ([[], [], [hit()]], True),
+        ([[], [], []], False),
+        ([[hit(), hit()]], False),
+    ],
+)
+async def test_landmark_reread_is_bounded_and_sends_no_movement(
+    monkeypatch, observations, accepted
+):
+    monkeypatch.setattr(fountain, "asyncio", SimpleNamespace(sleep=AsyncMock()))
+    game = game_stub()
+    game.markers = AsyncMock(side_effect=observations)
+    if accepted:
+        assert await fountain.fountain_position(game) == pytest.approx((192, 216))
+    else:
+        with pytest.raises(TaskError) as error:
+            await fountain.fountain_position(game)
+        assert error.value.code == "route_landmark_missing"
+    assert game.markers.await_count == len(observations)
+    game.browser.input.hold.assert_not_awaited()
