@@ -1,5 +1,7 @@
 from concurrent.futures import ThreadPoolExecutor
+from queue import Queue
 
+import pytest
 from fastapi.testclient import TestClient
 from sqlalchemy import select
 
@@ -137,3 +139,31 @@ def test_game_evidence_is_authenticated_and_scoped(client, account, app, setting
     assert client.get(url, params={"name": run_id + "_menu.png"}).status_code == 404
     client.post("/api/v1/auth/logout")
     assert client.get(url, params={"name": filename}).status_code == 401
+
+
+@pytest.mark.parametrize("task_id", ["login", "daily_routine"])
+def test_live_view_release_is_limited_to_manual_login(client, account, app, task_id):
+    with app.state.sessions.begin() as db:
+        run = Run(account_id=account["id"], task_id=task_id, status="running")
+        db.add(run)
+        db.flush()
+        run_id = run.id
+    controller = app.state.controller
+    commands = Queue()
+    controller.active = {"run_id": run_id, "commands": commands}
+    controller.latest_frame = {"type": "frame", "data": "fixture"}
+    try:
+        with client.websocket_connect(
+            f"/api/v1/runs/{run_id}/control", headers={"Origin": "http://testserver"}
+        ) as websocket:
+            assert websocket.receive_json()["type"] == "frame"
+            websocket.send_json({"type": "key_down", "key": "w"})
+            websocket.send_json({"type": "release"})
+        sent = []
+        while not commands.empty():
+            sent.append(commands.get_nowait()["type"])
+        assert "frame" in sent
+        assert ("release" in sent) == (task_id == "login")
+        assert ("key_down" in sent) == (task_id == "login")
+    finally:
+        controller.active = None

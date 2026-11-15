@@ -418,6 +418,12 @@ def create_app(settings: Settings | None = None, worker_target=None) -> FastAPI:
         ):
             await websocket.close(code=1013)
             return
+        with app.state.sessions() as db:
+            current_run = db.get(Run, run_id)
+            if not current_run:
+                await websocket.close(code=1013)
+                return
+            interactive = current_run.task_id == "login"
         owner = uuid.uuid4().hex
         focus_login = True
         controller.control_owner = owner
@@ -453,6 +459,10 @@ def create_app(settings: Settings | None = None, worker_target=None) -> FastAPI:
                 if command["type"] == "frame":
                     focus_login = command["focus_login"]
                     continue
+                # A task's live view is passive. Its blur/close events must not
+                # release keys owned by the automation running in that Worker.
+                if not interactive:
+                    continue
                 now = time.monotonic()
                 if now - last_command < 0.015 and command["type"] not in (
                     "key_up",
@@ -461,20 +471,14 @@ def create_app(settings: Settings | None = None, worker_target=None) -> FastAPI:
                 ):
                     continue
                 last_command = now
-                with app.state.sessions() as db:
-                    current_run = db.get(Run, run_id)
-                    if not current_run or (
-                        current_run.task_id != "login"
-                        and command["type"] not in ("frame", "release")
-                    ):
-                        continue
                 controller.send_control(run_id, command)
         except (WebSocketDisconnect, RuntimeError):
             pass
         finally:
             sender.cancel()
             await asyncio.gather(sender, return_exceptions=True)
-            controller.send_control(run_id, {"type": "release"})
+            if interactive:
+                controller.send_control(run_id, {"type": "release"})
             if controller.control_owner == owner:
                 controller.control_owner = None
 
