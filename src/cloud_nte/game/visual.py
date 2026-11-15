@@ -389,6 +389,10 @@ class VisualGame:
         raise TaskError("map_not_ready", "无法返回地图，已停止该步骤")
 
     async def phone(self):
+        # Developer parking and prior steps may already have opened the phone.
+        # Reuse a verified menu instead of closing it and sending another Esc.
+        if await self.find("环期赏令", (0.7, 0.2, 0.28, 0.5), fresh=True, score=0.9):
+            return
         await self.ensure_map()
         await self.press("Escape")
         await self.wait_text("环期赏令", (0.7, 0.2, 0.28, 0.5))

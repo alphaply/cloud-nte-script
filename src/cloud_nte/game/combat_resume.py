@@ -2,6 +2,7 @@
 
 from dataclasses import dataclass
 
+from cloud_nte.browser import TaskError
 from cloud_nte.game.visual import normalized_text
 
 
@@ -11,6 +12,7 @@ class CombatResume:
     next_check: float = 0
     seen_battle: bool = False
     dialog_seen: bool = False
+    dialog_kind: str | None = None
     attempts: int = 0
     confirmed: int = 0
     pending_at: float | None = None
@@ -22,6 +24,7 @@ class CombatResume:
             self.seen_battle = True
             self.missing_since = None
             self.dialog_seen = False
+            self.dialog_kind = None
             if self.pending_at is not None and tiles.captured_at > self.pending_at:
                 if tiles.frame_id != self.last_frame:
                     self.last_frame = tiles.frame_id
@@ -46,7 +49,7 @@ class CombatResume:
         self.next_check = now + 1
         if tiles is None or now - tiles.captured_at > 0.9:
             return
-        hits = await game.texts((0.2, 0.25, 0.6, 0.5), fresh=True)
+        hits = await game.texts((0.2, 0.18, 0.6, 0.6), fresh=True)
         # This is the already measured domain exit confirmation. Only cancel it;
         # never guess the selection/cancel key of an unfamiliar skill interface.
         heading = any(
@@ -68,19 +71,36 @@ class CombatResume:
                 if hit.score >= 0.9
                 and normalized_text(hit.text) == "取消"
                 and 0.2 < hit.x < 0.5
-                and 0.58 < hit.y < 0.75
+                and 0.58 < hit.y < 0.78
             ),
             None,
         )
-        recognized = heading and cancel is not None
-        if not recognized or not self.dialog_seen:
+        revive = any(
+            hit.score >= 0.9 and normalized_text(hit.text) == "使用复活道具" and 0.18 < hit.y < 0.3
+            for hit in hits
+        )
+        kind = "revive" if revive else "exit" if heading else None
+        recognized = kind is not None and cancel is not None
+        if not recognized or not self.dialog_seen or self.dialog_kind != kind:
             self.dialog_seen = recognized
+            self.dialog_kind = kind if recognized else None
             return
         self.dialog_seen = False
+        self.dialog_kind = None
         await game.browser.input.release()
         self.attempts += 1
         self.pending_at = now
         await game.tap(cancel.x, cancel.y, settle=0)
+        if kind == "revive":
+            game.ctx.emit(
+                {
+                    "type": "combat_event",
+                    "message": "已取消道具复活，交由传送恢复流程处理",
+                    "details": {"kind": "revive_item_declined"},
+                }
+            )
+            await game.wait_map(timeout=5)
+            raise TaskError("combat_party_down", "换人弹窗已确认队友倒下，未使用复活道具")
         game.ctx.emit(
             {
                 "type": "combat_event",

@@ -10,6 +10,7 @@ import numpy as np
 from cloud_nte.browser import TaskError
 from cloud_nte.game.combat_observer import CombatObserver, white_mask
 from cloud_nte.game.encounter_state import EncounterState
+from cloud_nte.game.hunter_rewards import reward_waypoint
 from cloud_nte.game.visual import TextHit, normalized_text
 
 HUNTER_REGIONS = {"hunter_header": (580, 20, 760, 85)}
@@ -101,6 +102,9 @@ class HunterObserver(CombatObserver):
         self.transition_artifacts = []
         self.capture_id = time.time_ns()
         self.next_progress = 0
+        self.end_image_checks = 0
+        self.end_ocr_skipped = 0
+        self.end_image_ms = []
 
     def input_allowed(self, tiles, visible):
         before = self.encounter.state
@@ -187,6 +191,25 @@ class HunterObserver(CombatObserver):
             (self.game.ctx.artifact_dir / name).write_bytes(frame.data)
             self.transition_artifacts.append(name)
             self.saved_transition = self.transition_number
+        hud = self.hud
+        image_start = time.perf_counter()
+        marker = await asyncio.to_thread(reward_waypoint, frame)
+        self.end_image_checks += 1
+        self.end_image_ms.append((time.perf_counter() - image_start) * 1000)
+        if (
+            marker
+            and hud is not None
+            and hud.active_slot is not None
+            and hud.health_ratio is not None
+            and hud.health_ratio > 0
+            and 0 <= frame.captured_at - hud.observed_at < 0.9
+        ):
+            # An unobscured, living party HUD plus a separate drop glyph does
+            # not need text recognition. Missing/stale HUD keeps defeat and
+            # overlay OCR checks. The caller still checks fresh Boss frames and
+            # requires two separated end observations before reporting a clear.
+            self.end_ocr_skipped += 1
+            return frame.captured_at, "boss_reward_waypoint"
         roi = tuple(
             int(v)
             for v in (
@@ -212,6 +235,9 @@ class HunterObserver(CombatObserver):
             )
             for text, score, box in zip(result["texts"], result["scores"], result["boxes"])
         ]
+        # With no reliable living HUD, a background glyph must not override an
+        # unknown selection/defeat overlay. Keep waiting for explicit text or a
+        # fresh unobscured frame rather than declaring success underneath it.
         return frame.captured_at, end_signal(hits)
 
     async def _status(self):
@@ -289,11 +315,11 @@ async def fight_hunter(game, target_name, config, *, observer=None):
     )
 
 
-async def combat_probe(game, target, config):
+async def combat_probe(game, target, config, *, open_reward=False):
     """A bounded, no-claim diagnostic; production farming is enabled separately."""
     from cloud_nte.game.automatic_combat import prepare
     from cloud_nte.game.navigation import goto_domain
-    from cloud_nte.game.recovery import RECOVERABLE, revive_party
+    from cloud_nte.game.recovery import RECOVERABLE, recover_before_combat, revive_party
 
     if target.category != "hunter" or target.target_name != "音霸魔王":
         raise ValueError("This measured entry route currently requires 音霸魔王")
@@ -303,6 +329,7 @@ async def combat_probe(game, target, config):
     info = await goto_domain(game, target)
     if info["reward_cost"] != 60:
         raise TaskError("hunter_cost_unconfirmed", "追猎入口未确认单次 60 体力，未进入战斗")
+    await recover_before_combat(game, target, info, config)
     observer = HunterObserver(game, info["target_name"])
     try:
         for index in range(28):
@@ -328,7 +355,17 @@ async def combat_probe(game, target, config):
                     recovery_error.details["original_code"] = error.code
                     raise
             raise
-        return {"diagnostic_only": True, "reward_verified": False, "combat": result, "entry": info}
+        receipt = {
+            "diagnostic_only": True,
+            "reward_verified": False,
+            "combat": result,
+            "entry": info,
+        }
+        if open_reward:
+            from cloud_nte.game.hunter_rewards import inspect_reward
+
+            receipt["interaction"] = await inspect_reward(game)
+        return receipt
     finally:
         await game.browser.input.release()
         await observer.close()

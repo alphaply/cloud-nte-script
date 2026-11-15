@@ -9,6 +9,60 @@ from cloud_nte.browser import TaskError
 RECOVERABLE = {"combat_defeat", "combat_party_down"}
 
 
+async def teleport_nearby_tower(game):
+    """Leave world combat using a visible, named tower, without opening party UI."""
+    from cloud_nte.game.city import confirm_owner_tower
+    from cloud_nte.game.navigation import wait_teleport
+
+    await game.browser.input.release()
+    await game.ensure_map()
+    await game.press("m", settle=1)
+    towers = []
+    for _ in range(5):
+        towers = await game.markers("map_tower", (0.08, 0.08, 0.62, 0.87), fresh=True)
+        if towers:
+            break
+        await asyncio.sleep(0.4)
+    if not towers:
+        raise TaskError("recovery_tower_missing", "当前地图未识别到海默塔，停止传送")
+    tower = min(towers, key=lambda hit: (hit.x - 0.5) ** 2 + (hit.y - 0.5) ** 2)
+    await game.tap(tower.x, tower.y)
+    await confirm_owner_tower(game)
+    button = await wait_teleport(game, "维特海默塔")
+    await game.tap(button.x, button.y)
+    await game.wait_map()
+
+
+async def recover_before_combat(game, target, info, config):
+    """Do not start a new encounter with teammates already confirmed unavailable."""
+    from cloud_nte.game.combat_hud import observe
+
+    if not config.revive_by_teleport:
+        return None
+    names = game.ctx.combat_party
+    first = await observe(game)
+    if first.active_slot not in range(1, len(names) + 1) or first.health_ratio is None:
+        return None
+    suspect = {i for i, usable in enumerate(first.party_usable[: len(names)], 1) if usable is False}
+    if not suspect:
+        return None
+    await asyncio.sleep(0.3)
+    second = await observe(game)
+    if second.active_slot not in range(1, len(names) + 1) or second.health_ratio is None:
+        return None
+    confirmed = [i for i in suspect if second.party_usable[i - 1] is False]
+    if second.observed_at <= first.observed_at or not confirmed:
+        return None
+    game.ctx.emit(
+        {
+            "type": "combat_event",
+            "message": "战前连续画面确认队友不可用，先传送恢复",
+            "details": {"kind": "preflight_recovery", "depleted_slots": confirmed},
+        }
+    )
+    return await revive_party(game, target, info)
+
+
 async def revive_party(game, target, info):
     from cloud_nte.game.automatic_combat import prepare
     from cloud_nte.game.city import teleport_owner_tower
@@ -23,11 +77,13 @@ async def revive_party(game, target, info):
         await game.ensure_map()
     else:
         await abandon_domain(game)
-    await prepare(game, CombatConfig(), force=True)
-    names = game.ctx.combat_party
     # Domain entrances also offer teleportation, but the live weekly entrance
     # did NOT revive a fallen character. Use an explicitly identified tower.
     await teleport_owner_tower(game)
+    # The phone can open during world combat while its party button is disabled.
+    # Leave combat first; reading the party must never block the recovery route.
+    await prepare(game, CombatConfig(), force=True)
+    names = game.ctx.combat_party
     deadline, confirmed, hud = time.monotonic() + 12, 0, None
     while time.monotonic() < deadline:
         hud = await observe(game)

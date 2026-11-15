@@ -1,17 +1,24 @@
 from types import SimpleNamespace
-from unittest.mock import AsyncMock
+from unittest.mock import AsyncMock, Mock
 
 import pytest
 
 from cloud_nte.browser import TaskError
 from cloud_nte.game import inspection_pause
 from cloud_nte.game.inspection_pause import PHONE_REGION, InspectionPause
+from cloud_nte.game.visual import TextHit
 
 
 def session(menu, hud=True):
+    menu = iter(menu)
+
+    async def find(label, *args, **kwargs):
+        return next(menu) if label == "环期赏令" else False
+
     game = SimpleNamespace(
         browser=SimpleNamespace(input=SimpleNamespace(release=AsyncMock())),
-        find=AsyncMock(side_effect=menu),
+        find=AsyncMock(side_effect=find),
+        texts=AsyncMock(return_value=[]),
         map_ready=AsyncMock(return_value=hud),
         press=AsyncMock(),
     )
@@ -27,9 +34,10 @@ async def test_pause_releases_input_before_escape_and_confirms_two_new_frames():
 
     game.press.side_effect = press
     assert await pause.pause() == {"paused_in_menu": True}
-    assert pause.paused and game.find.await_count == 3
+    assert pause.paused
     for call in game.find.await_args_list:
-        assert call.args == ("环期赏令", PHONE_REGION) and call.kwargs["fresh"]
+        if call.args[0] == "环期赏令":
+            assert call.args == ("环期赏令", PHONE_REGION) and call.kwargs["fresh"]
 
 
 async def test_already_parked_session_does_not_press_escape_and_resume_by_accident():
@@ -76,10 +84,10 @@ async def test_one_missed_menu_read_gets_only_a_readonly_recheck():
     game.press.assert_not_awaited()
     # No OCR on each command-loop tick after a successful watchdog check.
     await pause.check_idle()
-    assert game.find.await_count == 2
+    assert game.find.await_count == 3
     pause.disarm()
     await pause.check_idle()
-    assert game.find.await_count == 2
+    assert game.find.await_count == 3
 
 
 async def test_disconnected_video_propagates_to_session_cleanup():
@@ -90,3 +98,84 @@ async def test_disconnected_video_propagates_to_session_cleanup():
         await pause.check_idle()
     assert error.value.code == "no_video"
     game.press.assert_not_awaited()
+
+
+async def test_real_boss_overlay_is_not_a_safe_pause_even_with_phone_text():
+    game, pause = session([True])
+    game.texts.return_value = [TextHit("Lv.78音霸魔王", 0.96, 0.5, 0.04, 0.1, 0.03)]
+    with pytest.raises(TaskError) as error:
+        await pause.pause()
+    assert error.value.code == "inspection_pause_unsafe"
+    game.press.assert_not_awaited()
+
+
+async def test_safe_menu_with_no_boss_nameplate_does_not_trigger_rejection():
+    game, pause = session([True, True, True])
+    await pause.pause()
+    assert pause.paused
+
+
+async def test_verified_drop_waits_in_place_without_pressing_escape():
+    game, pause = session([])
+    pause.reward_visible = AsyncMock(side_effect=[True, True, True])
+    result = await pause.standby()
+    assert result["scene"] == "boss_drop" and not result["paused_in_menu"]
+    assert pause.paused and pause.world_reward
+    game.press.assert_not_awaited()
+    pause.next_check = 0
+    await pause.check_idle()
+    assert pause.world_reward
+    game.press.assert_not_awaited()
+
+
+async def test_world_drop_disappearing_rechecks_the_scene_without_replaying_combat():
+    _, pause = session([])
+    pause.paused = pause.world_reward = True
+    pause.reward_visible = AsyncMock(return_value=False)
+    pause.standby = AsyncMock()
+    await pause.check_idle()
+    pause.standby.assert_awaited_once_with()
+
+
+async def test_unsafe_menu_retreats_once_and_preserves_the_browser(monkeypatch):
+    from cloud_nte.game import recovery
+
+    game, pause = session([])
+    game.capture_evidence = AsyncMock()
+    game.ctx = SimpleNamespace(log=Mock())
+    pause.reward_visible = AsyncMock(return_value=False)
+    pause.pause = AsyncMock(
+        side_effect=[
+            TaskError("inspection_pause_unsafe", "active battle"),
+            {"paused_in_menu": True},
+        ]
+    )
+    retreat = AsyncMock()
+    monkeypatch.setattr(recovery, "teleport_nearby_tower", retreat)
+    result = await pause.standby()
+    assert result["waiting_for_command"] and result["retreated_to_tower"]
+    retreat.assert_awaited_once_with(game)
+    assert pause.pause.await_count == 2
+
+
+async def test_unsafe_menu_in_idle_watchdog_attempts_safe_standby():
+    game, pause = session([True])
+    game.texts.return_value = [TextHit("Lv.78音霸魔王", 0.96, 0.5, 0.04, 0.1, 0.03)]
+    pause.paused = True
+    pause.standby = AsyncMock()
+    await pause.check_idle()
+    pause.standby.assert_awaited_once_with(keep_reward=False)
+
+
+async def test_identity_or_video_error_is_not_retried_as_a_safe_retreat(monkeypatch):
+    from cloud_nte.game import recovery
+
+    _, pause = session([])
+    pause.reward_visible = AsyncMock(return_value=False)
+    pause.pause = AsyncMock(side_effect=TaskError("no_video", "lost video"))
+    retreat = AsyncMock()
+    monkeypatch.setattr(recovery, "teleport_nearby_tower", retreat)
+    with pytest.raises(TaskError) as error:
+        await pause.standby()
+    assert error.value.code == "no_video"
+    retreat.assert_not_awaited()

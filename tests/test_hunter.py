@@ -2,11 +2,12 @@ from types import SimpleNamespace
 from unittest.mock import AsyncMock, Mock
 
 import cv2
+import pytest
 
 from cloud_nte.game import automatic_combat, city, farming, navigation, recovery
 from cloud_nte.game.combat_hud import CombatHUD, SkillReading, portrait_tiles
 from cloud_nte.game.hunter_combat import BossPlate, HunterObserver, end_signal, health_fill
-from cloud_nte.game.visual import TextHit
+from cloud_nte.game.visual import TextHit, VisualGame
 from cloud_nte.routine import FarmTarget
 
 
@@ -151,7 +152,11 @@ async def test_world_boss_recovery_uses_world_map_instead_of_domain_exit(monkeyp
     abandon, teleport = AsyncMock(), AsyncMock()
     info = {"target_name": "音霸魔王", "reward_cost": 60, "stamina": 80}
     monkeypatch.setattr(farming, "abandon_domain", abandon)
-    monkeypatch.setattr(automatic_combat, "prepare", AsyncMock())
+
+    async def prepare_after_teleport(*args, **kwargs):
+        teleport.assert_awaited_once()
+
+    monkeypatch.setattr(automatic_combat, "prepare", AsyncMock(side_effect=prepare_after_teleport))
     monkeypatch.setattr(city, "teleport_owner_tower", teleport)
     monkeypatch.setattr(navigation, "goto_domain", AsyncMock(return_value=info.copy()))
     from cloud_nte.game import combat_hud
@@ -189,9 +194,82 @@ async def test_phone_overlay_is_closed_without_guessing_a_domain_exit():
     game.press.assert_not_awaited()
 
 
+async def test_existing_phone_menu_is_reused_without_resuming_the_world():
+    game = SimpleNamespace(
+        find=AsyncMock(return_value=object()),
+        ensure_map=AsyncMock(),
+        press=AsyncMock(),
+        wait_text=AsyncMock(),
+    )
+    await VisualGame.phone(game)
+    game.find.assert_awaited_once_with("环期赏令", (0.7, 0.2, 0.28, 0.5), fresh=True, score=0.9)
+    game.ensure_map.assert_not_awaited()
+    game.press.assert_not_awaited()
+
+
 async def test_overlapping_npc_and_tower_marker_selects_the_named_tower_once():
     choice = TextHit("维特海默塔", 0.99, 0.633, 0.448, 0.1, 0.03)
     panel = TextHit("维特海默塔", 0.99, 0.87, 0.09, 0.1, 0.03)
     game = SimpleNamespace(find=AsyncMock(side_effect=[None, choice, None, panel]), tap=AsyncMock())
     await city.confirm_owner_tower(game)
     game.tap.assert_awaited_once_with(0.633, 0.448)
+
+
+@pytest.mark.parametrize(
+    "first,second,at,recovered",
+    [
+        ((False, True), (False, True), 2, True),
+        ((False, True), (True, True), 2, False),
+        ((False, True), (False, True), 1, False),
+        ((None, True), (None, True), 2, False),
+    ],
+)
+async def test_preflight_recovers_only_persistently_unavailable_teammates(
+    monkeypatch, first, second, at, recovered
+):
+    from cloud_nte.game import combat_hud
+    from cloud_nte.routine import CombatConfig
+
+    game = SimpleNamespace(ctx=SimpleNamespace(combat_party=("甲", "乙"), emit=Mock()))
+    readings = [
+        SimpleNamespace(party_usable=first, observed_at=1, active_slot=2, health_ratio=1),
+        SimpleNamespace(party_usable=second, observed_at=at, active_slot=2, health_ratio=1),
+    ]
+    monkeypatch.setattr(combat_hud, "observe", AsyncMock(side_effect=readings))
+    restore = AsyncMock(return_value={"method": "teleport"})
+    monkeypatch.setattr(recovery, "revive_party", restore)
+    result = await recovery.recover_before_combat(game, object(), {}, CombatConfig())
+    assert restore.await_count == int(recovered)
+    assert bool(result) == recovered
+
+
+@pytest.mark.parametrize("panel_matches", [True, False])
+async def test_retreat_requires_a_named_tower_panel_before_teleport(monkeypatch, panel_matches):
+    from cloud_nte.browser import TaskError
+
+    tower = TextHit("map_tower", 0.95, 0.52, 0.91, 0.02, 0.04)
+    button = TextHit("传送", 0.99, 0.79, 0.89, 0.1, 0.04)
+    game = SimpleNamespace(
+        browser=SimpleNamespace(input=SimpleNamespace(release=AsyncMock())),
+        ensure_map=AsyncMock(),
+        press=AsyncMock(),
+        markers=AsyncMock(return_value=[tower]),
+        tap=AsyncMock(),
+        wait_map=AsyncMock(),
+    )
+    named = AsyncMock(side_effect=None if panel_matches else TaskError("wrong_panel", "mismatch"))
+    monkeypatch.setattr(city, "confirm_owner_tower", named)
+    travel = AsyncMock(return_value=button)
+    monkeypatch.setattr(navigation, "wait_teleport", travel)
+    if panel_matches:
+        await recovery.teleport_nearby_tower(game)
+        assert game.tap.await_count == 2
+        game.tap.assert_awaited_with(button.x, button.y)
+        travel.assert_awaited_once_with(game, "维特海默塔")
+        game.wait_map.assert_awaited_once()
+    else:
+        with pytest.raises(TaskError, match="mismatch"):
+            await recovery.teleport_nearby_tower(game)
+        game.tap.assert_awaited_once_with(tower.x, tower.y)
+        travel.assert_not_awaited()
+        game.wait_map.assert_not_awaited()

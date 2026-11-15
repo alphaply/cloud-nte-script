@@ -136,6 +136,15 @@ async def fight(
                 "capture_ms": percentiles(observer.latencies),
                 "recognition_ms": percentiles(observer.recognition_ms),
                 "ocr_calls": observer.ocr_calls,
+                **(
+                    {
+                        "end_image_checks": observer.end_image_checks,
+                        "end_ocr_skipped": observer.end_ocr_skipped,
+                        "end_image_ms": percentiles(observer.end_image_ms),
+                    }
+                    if hasattr(observer, "end_image_checks")
+                    else {}
+                ),
                 "hud_to_input_ms": percentiles(input_ages),
                 "attack_interval_ms": percentiles(attack_intervals),
                 "switch_confirmed_to_skill_ms": percentiles(switch_skill_delays),

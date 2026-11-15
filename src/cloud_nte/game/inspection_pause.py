@@ -1,11 +1,14 @@
 """Bounded menu parking for developer sessions, never a combat pause guarantee."""
 
 import asyncio
+import re
 from time import monotonic
 
 from cloud_nte.browser import TaskError
+from cloud_nte.game.visual import normalized_text
 
 PHONE_REGION = (0.7, 0.2, 0.28, 0.5)
+HEADER_REGION = (580 / 1920, 20 / 1080, 760 / 1920, 85 / 1080)
 
 
 class InspectionPause:
@@ -13,14 +16,46 @@ class InspectionPause:
         self.game = game
         self.paused = False
         self.next_check = 0.0
+        self.world_reward = False
 
     def disarm(self):
         # A new command can intentionally close the menu. Its own operation is
         # responsible for fresh scene checks; the idle watchdog must not race it.
         self.paused = False
+        self.world_reward = False
+
+    async def reward_visible(self):
+        from cloud_nte.game.hunter_rewards import reward_waypoint
+
+        frame = await self.game.frame(fresh=True)
+        if not await asyncio.to_thread(reward_waypoint, frame):
+            return False
+        if await self.boss_visible() or not await self.game.map_ready():
+            return False
+        return True
+
+    async def boss_visible(self):
+        header = await self.game.texts(HEADER_REGION)
+        return any(
+            h.score >= 0.8 and re.search(r"(?:lv[.·]?|等级)\d{1,3}", normalized_text(h.text), re.I)
+            for h in header
+        )
 
     async def phone_visible(self):
-        return bool(await self.game.find("环期赏令", PHONE_REGION, fresh=True, score=0.9))
+        if not await self.game.find("环期赏令", PHONE_REGION, fresh=True, score=0.9):
+            return False
+        # A real Boss encounter exposed the phone on top of an active battlefield.
+        # Menu text alone is not a pause. A red/amber pixel bar alone also matches
+        # hair accessories in the safe menu: read the nameplate at this low rate.
+        # Reuse the menu frame, not a later one. This is not the combat hot loop.
+        if await self.boss_visible():
+            raise TaskError("inspection_pause_unsafe", "菜单下仍有 Boss 血条，无法确认安全暂停")
+        counter = await self.game.find(
+            "剩余敌人数", (38 / 1920, 259 / 1080, 270 / 1920, 119 / 1080), contains=True
+        )
+        if counter:
+            raise TaskError("inspection_pause_unsafe", "菜单下仍有战斗计数，无法确认安全暂停")
+        return True
 
     async def pause(self):
         self.disarm()
@@ -41,21 +76,55 @@ class InspectionPause:
                 self.next_check = monotonic() + 5
                 return {"paused_in_menu": True}
             await asyncio.sleep(0.3)
-        raise TaskError(
-            "inspection_pause_unconfirmed", "未连续确认暂停菜单，结束诊断并退出云游戏"
-        )
+        raise TaskError("inspection_pause_unconfirmed", "未连续确认暂停菜单，结束诊断并退出云游戏")
+
+    async def standby(self, *, keep_reward=True):
+        """Keep the browser alive at a verified drop, menu, or safe teleport point."""
+        self.disarm()
+        await self.game.browser.input.release()
+        if keep_reward and await self.reward_visible():
+            await asyncio.sleep(0.3)
+            if await self.reward_visible():
+                self.paused = self.world_reward = True
+                self.next_check = monotonic() + 5
+                return {"waiting_for_command": True, "scene": "boss_drop", "paused_in_menu": False}
+        try:
+            result = await self.pause()
+            return {**result, "waiting_for_command": True, "scene": "menu"}
+        except TaskError as error:
+            if error.code != "inspection_pause_unsafe":
+                raise
+        # A visible combat menu is not a safe place to edit. Try one verified
+        # map-tower retreat, keeping this same browser and never restarting combat.
+        await self.game.capture_evidence("inspection_unsafe_menu")
+        from cloud_nte.game.recovery import teleport_nearby_tower
+
+        self.game.ctx.log("当前菜单仍在战斗中，先传送至海默塔，保留浏览器等待调试命令")
+        async with asyncio.timeout(60):
+            await teleport_nearby_tower(self.game)
+            result = await self.pause()
+        return {**result, "retreated_to_tower": True, "waiting_for_command": True}
 
     async def check_idle(self):
         if not self.paused or monotonic() < self.next_check:
             return
         self.next_check = monotonic() + 5
-        if await self.phone_visible():
+        if self.world_reward:
+            if await self.reward_visible():
+                return
+            await self.standby()
             return
-        await asyncio.sleep(0.3)
-        if await self.phone_visible():
+        try:
+            if await self.phone_visible():
+                return
+            await asyncio.sleep(0.3)
+            if await self.phone_visible():
+                return
+        except TaskError as error:
+            if error.code != "inspection_pause_unsafe":
+                raise
+            await self.standby(keep_reward=False)
             return
         self.disarm()
         await self.game.browser.input.release()
-        raise TaskError(
-            "inspection_pause_lost", "暂停菜单已消失，结束诊断并退出云游戏"
-        )
+        raise TaskError("inspection_pause_lost", "暂停菜单已消失，结束诊断并退出云游戏")

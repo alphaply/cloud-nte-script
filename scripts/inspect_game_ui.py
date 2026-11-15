@@ -147,20 +147,29 @@ async def inspect(args):
                 _vision=vision,
             )
 
-            async def snapshot(label):
+            async def snapshot(label, *, ocr=False):
                 if not re.fullmatch(r"[a-z0-9_]{1,60}", label):
                     raise ValueError("Invalid capture label")
                 await site.require_identity(identity)
                 data = await browser.frames.capture(game_only=True)
                 (output / f"{label}.png").write_bytes(data)
                 frame = vision.decode(data)
-                recognized = await asyncio.to_thread(vision.text, frame)
-                (output / f"{label}.json").write_text(
-                    json.dumps(recognized, ensure_ascii=False, indent=2), encoding="utf-8"
-                )
+                text_file = output / f"{label}.json"
+                if ocr:
+                    recognized = await asyncio.to_thread(vision.text, frame)
+                    text_file.write_text(
+                        json.dumps(recognized, ensure_ascii=False, indent=2), encoding="utf-8"
+                    )
+                else:
+                    text_file.unlink(missing_ok=True)
                 print(
                     json.dumps(
-                        {"capture": label, "width": frame.shape[1], "height": frame.shape[0]}
+                        {
+                            "capture": label,
+                            "width": frame.shape[1],
+                            "height": frame.shape[0],
+                            "ocr": ocr,
+                        }
                     ),
                     flush=True,
                 )
@@ -200,7 +209,7 @@ async def inspect(args):
                         await browser.page.keyboard.press("Escape", delay=80)
                         await asyncio.sleep(1)
                     if args.pause_on_ready:
-                        await parking.pause()
+                        await parking.standby()
                         await snapshot("inspection_paused")
                     if not args.interactive:
                         return
@@ -214,7 +223,15 @@ async def inspect(args):
                             kind = command["type"]
                             if kind == "quit":
                                 return
-                            if kind not in {"capture", "inspect_input", "record"}:
+                            readonly_action = kind == "action" and command.get("name") in {
+                                "reload",
+                                "combat_hud",
+                                "combat_capture_probe",
+                            }
+                            if (
+                                kind not in {"capture", "inspect_input", "record"}
+                                and not readonly_action
+                            ):
                                 parking.disarm()
                             await site.require_identity(identity)
                             if kind == "key":
@@ -339,6 +356,7 @@ async def inspect(args):
                                     "encounter_state",
                                     "combat_observer",
                                     "rotation",
+                                    "combat_resume",
                                     "continuous_combat",
                                     "automatic_combat",
                                     "combat",
@@ -352,9 +370,20 @@ async def inspect(args):
                                 ):
                                     reload(import_module("cloud_nte.game." + module_name))
                                 game = visual.VisualGame(ctx)
+                                pause_module = reload(
+                                    import_module("cloud_nte.game.inspection_pause")
+                                )
+                                previous_parking = parking
+                                parking = pause_module.InspectionPause(game)
+                                if readonly_action:
+                                    parking.paused = previous_parking.paused
+                                    parking.world_reward = previous_parking.world_reward
+                                    parking.next_check = previous_parking.next_check
                                 name = command["name"]
                                 try:
-                                    if name == "cultivation":
+                                    if name == "reload":
+                                        result = {"modules_reloaded": True, "browser_reused": True}
+                                    elif name == "cultivation":
                                         result = asdict(await cultivation.read_cultivation(game))
                                     elif name in {
                                         "coffee",
@@ -368,7 +397,14 @@ async def inspect(args):
                                         result = {"map_ready": True}
                                     elif name == "pause":
                                         parking.game = game
-                                        result = await parking.pause()
+                                        result = await parking.standby(keep_reward=False)
+                                    elif name == "standby":
+                                        result = await parking.standby()
+                                    elif name == "teleport_safe":
+                                        from cloud_nte.game.recovery import teleport_nearby_tower
+
+                                        await teleport_nearby_tower(game)
+                                        result = await parking.standby(keep_reward=False)
                                     elif name == "leave_domain":
                                         from cloud_nte.game.farming import abandon_domain
 
@@ -398,15 +434,22 @@ async def inspect(args):
                                         await prepare(game, CombatConfig(), force=True)
                                         result = {"party": list(game.ctx.combat_party)}
                                     elif name == "hunter_combat_probe":
-                                        from cloud_nte.game import hunter_combat
+                                        from cloud_nte.game import hunter_combat, hunter_rewards
                                         from cloud_nte.routine import CombatConfig, FarmTarget
 
+                                        reload(hunter_rewards)
                                         reload(hunter_combat)
                                         result = await hunter_combat.combat_probe(
                                             game,
                                             FarmTarget.model_validate(command["target"]),
                                             CombatConfig.model_validate(command.get("config", {})),
+                                            open_reward=command.get("open_reward", False) is True,
                                         )
+                                    elif name == "hunter_reward_inspect":
+                                        from cloud_nte.game import hunter_rewards
+
+                                        reload(hunter_rewards)
+                                        result = await hunter_rewards.inspect_reward(game)
                                     elif name == "combat_hud":
                                         module = reload(import_module("cloud_nte.game.combat_hud"))
                                         result = asdict(await module.observe(game))
@@ -618,14 +661,38 @@ async def inspect(args):
                                 )
                             elif kind != "capture":
                                 raise ValueError("Unsupported inspection command")
-                            if kind == "action" and command.get("pause_after"):
+                            park_after = kind == "action" and (
+                                command.get("pause_after")
+                                or (
+                                    name == "hunter_combat_probe"
+                                    and not command.get("open_reward")
+                                    and isinstance(result, dict)
+                                    and result.get("combat", {}).get("cleared")
+                                )
+                                or (
+                                    isinstance(result, dict)
+                                    and result.get("code")
+                                    and name
+                                    in {
+                                        "fight",
+                                        "domain",
+                                        "hunter_combat_probe",
+                                        "hunter_reward_inspect",
+                                        "weekly_combat_probe",
+                                    }
+                                )
+                            )
+                            if park_after:
                                 parking.game = game
-                                await parking.pause()
-                                print(json.dumps({"paused_in_menu": True}), flush=True)
+                                parked = await parking.standby()
+                                print(json.dumps(parked), flush=True)
                             await asyncio.sleep(max(0.5, min(10, command.get("wait", 2))))
                             if command.get("snapshot", True):
-                                await snapshot(command.get("label", f"command_{consumed}"))
-                            if kind == "action" and command.get("pause_after"):
+                                await snapshot(
+                                    command.get("label", f"command_{consumed}"),
+                                    ocr=command.get("ocr", False) is True,
+                                )
+                            if park_after:
                                 await snapshot("inspection_paused")
                             consumed += 1
                         await parking.check_idle()

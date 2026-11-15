@@ -1,0 +1,155 @@
+from types import SimpleNamespace
+from unittest.mock import AsyncMock, Mock
+
+import cv2
+import numpy as np
+import pytest
+
+from cloud_nte.browser import TaskError
+from cloud_nte.game import hunter_rewards
+from cloud_nte.game.hunter_rewards import approach_reward, inspect_reward, reward_waypoint
+from cloud_nte.game.visual import TextHit
+
+
+def replay(name="hunter_drop_region", width=1920):
+    pixels = np.zeros((1080, 1920, 3), dtype=np.uint8)
+    pixels[250:700, 1120:1670] = cv2.imread(f"tests/fixtures/{name}.png")
+    if width != 1920:
+        pixels = cv2.resize(pixels, (width, round(width * 9 / 16)))
+    return SimpleNamespace(pixels=pixels, width=width, height=pixels.shape[0], captured_at=1)
+
+
+@pytest.mark.parametrize("width", [1920, 1280])
+def test_real_drop_waypoint_is_distinct_from_boss_scene_and_interaction_icon(width):
+    hit = reward_waypoint(replay(width=width))
+    assert hit and abs(hit.x - 1602 / 1920) < 0.01 and abs(hit.y - 334 / 1080) < 0.01
+    assert reward_waypoint(replay("hunter_no_drop_region", width)) is None
+    # The nearby pink interaction icon alone must not act as the world waypoint.
+    frame = replay()
+    frame.pixels[310:360, 1580:1630] = 0
+    assert reward_waypoint(frame) is None
+
+
+@pytest.mark.parametrize("width", [1920, 1280])
+def test_centered_seven_meter_drop_with_character_background(width):
+    pixels = np.zeros((1080, 1920, 3), dtype=np.uint8)
+    pixels[250:500, 720:1100] = cv2.imread("tests/fixtures/hunter_drop_center.png")
+    pixels = cv2.resize(pixels, (width, round(width * 9 / 16)))
+    frame = SimpleNamespace(pixels=pixels, width=width, height=pixels.shape[0])
+    marker = reward_waypoint(frame)
+    assert marker and abs(marker.x - 0.5) < 0.01 and abs(marker.y - 0.347) < 0.01
+
+
+async def test_visible_boss_stops_reward_navigation_before_any_input():
+    frame = replay()
+    frame.pixels[20:105, 580:1340] = cv2.imread("tests/fixtures/hunter_header_battle.png")
+    game = SimpleNamespace(frame=AsyncMock(return_value=frame), texts=AsyncMock())
+    with pytest.raises(TaskError) as error:
+        await approach_reward(game)
+    assert error.value.code == "hunter_boss_returned"
+    game.texts.assert_not_awaited()
+
+
+@pytest.mark.parametrize("width", [1920, 1280])
+def test_five_meter_drop_survives_cloud_video_edge_resampling(width):
+    pixels = np.zeros((1080, 1920, 3), dtype=np.uint8)
+    pixels[290:390, 950:1060] = cv2.imread("tests/fixtures/hunter_drop_five_meters.png")
+    pixels = cv2.resize(pixels, (width, round(width * 9 / 16)))
+    frame = SimpleNamespace(pixels=pixels, width=width, height=pixels.shape[0])
+    marker = reward_waypoint(frame)
+    assert marker and abs(marker.x - 1002 / 1920) < 0.01
+
+
+async def test_opening_drop_requires_two_fresh_frames_and_never_submits_a_claim(monkeypatch):
+    frames = [replay(), replay()]
+    frames[1].captured_at = 2
+    label = TextHit("炭团的谢礼", 0.99, 0.66, 0.55, 0.1, 0.03)
+    game = SimpleNamespace(
+        ensure_map=AsyncMock(),
+        frame=AsyncMock(side_effect=frames),
+        texts=AsyncMock(return_value=[label]),
+        browser=SimpleNamespace(input=SimpleNamespace(release=AsyncMock(), hold=AsyncMock())),
+        press=AsyncMock(),
+        capture_evidence=AsyncMock(),
+    )
+    monkeypatch.setattr(hunter_rewards, "reward_waypoint", Mock(return_value=label))
+    result = await inspect_reward(game)
+    assert game.frame.await_count == 2 and not result["claim_submitted"]
+    assert not result["reward_verified"]
+    game.press.assert_awaited_once_with("f", settle=0.8)
+    game.browser.input.hold.assert_not_awaited()
+
+
+def test_only_known_high_confidence_interaction_is_accepted():
+    def hit(text, x=0.66, score=0.99):
+        return TextHit(text, score, x, 0.55, 0.1, 0.03)
+
+    assert hunter_rewards.reward_interaction([hit("炭团的谢礼")])
+    assert hunter_rewards.reward_interaction([hit("收容")])
+    assert not hunter_rewards.reward_interaction([hit("炭团的谢礼", x=0.2)])
+    assert not hunter_rewards.reward_interaction([hit("炭团的谢礼", score=0.8)])
+    assert not hunter_rewards.reward_interaction([hit("获得道具"), hit("阶段完成")])
+
+
+@pytest.mark.parametrize("hud_state", ["live", "stale", "down", "hidden"])
+async def test_drop_skips_ocr_only_with_fresh_living_hud(hud_state):
+    from cloud_nte.game.hunter_combat import HunterObserver
+
+    frame = replay()
+    game = SimpleNamespace(
+        frame=AsyncMock(return_value=frame),
+        ctx=SimpleNamespace(artifact_dir=None),
+        vision=SimpleNamespace(text=Mock(return_value={"texts": [], "scores": [], "boxes": []})),
+    )
+    observer = HunterObserver(game, "音霸魔王")
+    observer.hud = SimpleNamespace(
+        active_slot=None if hud_state == "hidden" else 1,
+        health_ratio=0 if hud_state == "down" else 1,
+        observed_at=-1 if hud_state == "stale" else 0.9,
+    )
+    _, signal = await observer.read_end()
+    assert signal == ("boss_reward_waypoint" if hud_state == "live" else None)
+    assert observer.end_image_checks == 1
+    assert observer.end_ocr_skipped == int(hud_state == "live")
+    assert game.vision.text.call_count == int(hud_state != "live")
+
+
+async def test_defeat_ocr_overrides_background_drop_when_hud_is_hidden():
+    from cloud_nte.game.hunter_combat import HunterObserver
+
+    game = SimpleNamespace(
+        frame=AsyncMock(return_value=replay()),
+        ctx=SimpleNamespace(artifact_dir=None),
+        vision=SimpleNamespace(
+            text=Mock(
+                return_value={
+                    "texts": ["挑战失败"],
+                    "scores": [0.99],
+                    "boxes": [[[0, 0], [80, 0], [80, 20], [0, 20]]],
+                }
+            )
+        ),
+    )
+    observer = HunterObserver(game, "音霸魔王")
+    assert (await observer.read_end())[1] == "defeat"
+    assert observer.end_ocr_skipped == 0
+
+
+async def test_image_worker_uses_hud_captured_before_its_async_processing(monkeypatch):
+    from cloud_nte.game import hunter_combat
+
+    game = SimpleNamespace(
+        frame=AsyncMock(return_value=replay()),
+        ctx=SimpleNamespace(artifact_dir=None),
+        vision=SimpleNamespace(text=Mock()),
+    )
+    observer = hunter_combat.HunterObserver(game, "音霸魔王")
+    observer.hud = SimpleNamespace(active_slot=1, health_ratio=1, observed_at=0.9)
+
+    def detect(frame):
+        observer.hud = SimpleNamespace(active_slot=1, health_ratio=1, observed_at=1.05)
+        return TextHit("boss_treasure", 0.99, 0.5, 0.3, 0.01, 0.03)
+
+    monkeypatch.setattr(hunter_combat, "reward_waypoint", detect)
+    assert (await observer.read_end())[1] == "boss_reward_waypoint"
+    game.vision.text.assert_not_called()

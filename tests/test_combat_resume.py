@@ -3,6 +3,7 @@ from unittest.mock import AsyncMock, Mock
 
 import pytest
 
+from cloud_nte.browser import TaskError
 from cloud_nte.game.combat_resume import CombatResume
 from cloud_nte.game.visual import TextHit
 
@@ -72,3 +73,32 @@ async def test_stale_video_or_brief_animation_never_causes_recovery_click(game):
     await watch.update(game, frame(2), HUD, False, 2)
     await watch.update(game, frame(2), HUD, False, 4)
     game.texts.assert_not_awaited()
+
+
+async def test_revive_item_dialog_is_cancelled_before_teleport_recovery(game):
+    watch = CombatResume(seen_battle=True, missing_since=0)
+    game.texts.return_value = [
+        TextHit("使用复活道具", 0.99, 0.5, 0.235, 0.2, 0.04),
+        TextHit("取消", 0.99, 0.39, 0.742, 0.08, 0.03),
+        TextHit("使用", 0.99, 0.61, 0.742, 0.08, 0.03),
+    ]
+    game.wait_map = AsyncMock()
+    await watch.update(game, frame(3), HUD, False, 3)
+    game.tap.assert_not_awaited()
+    with pytest.raises(TaskError) as error:
+        await watch.update(game, frame(4), HUD, False, 4)
+    assert error.value.code == "combat_party_down"
+    game.tap.assert_awaited_once_with(0.39, 0.742, settle=0)
+    game.wait_map.assert_awaited_once_with(timeout=5)
+    assert game.ctx.emit.call_args.args[0]["details"]["kind"] == "revive_item_declined"
+
+
+async def test_different_dialogs_do_not_share_one_confirmation(game):
+    watch = CombatResume(seen_battle=True, missing_since=0)
+    await watch.update(game, frame(3), HUD, False, 3)
+    game.texts.return_value = [
+        TextHit("使用复活道具", 0.99, 0.5, 0.235, 0.2, 0.04),
+        TextHit("取消", 0.99, 0.39, 0.742, 0.08, 0.03),
+    ]
+    await watch.update(game, frame(4), HUD, False, 4)
+    game.tap.assert_not_awaited()
