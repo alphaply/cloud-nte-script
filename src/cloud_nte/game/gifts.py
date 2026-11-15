@@ -208,8 +208,9 @@ async def affection_level(game):
 async def reset_inventory(game):
     # The gift list retains its offset when switching characters. Normalize it
     # before using first-page card coordinates or reading cropped quantities.
-    for _ in range(3):
-        await game.scroll(-1500, x=0.7, y=0.55, settle=0.3)
+    for _ in range(6):
+        await game.drag((0.72, 0.49), (0.72, 0.655), settle=0.3)
+    await asyncio.sleep(1)
 
 
 async def inventory_quantity(game, slot):

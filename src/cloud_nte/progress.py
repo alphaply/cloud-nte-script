@@ -39,12 +39,16 @@ def verified_receipt(kind, record):
     if not isinstance(record, dict):
         return False
     if kind == "gifts":
+        count = record.get("count")
         return (
             record.get("verified") is True
-            and record.get("count") == 1
+            and type(count) is int
+            and 1 <= count <= 3
             and all(type(record.get(key)) is int for key in IDENTITY_FIELDS[kind][3:])
-            and record["daily_before"] - record["daily_after"] == 1
-            and record["character_before"] - record["character_after"] == 1
+            and 0 <= record["daily_after"] < record["daily_before"] <= 10
+            and 0 <= record["character_after"] < record["character_before"] <= 3
+            and record["daily_before"] - record["daily_after"] == count
+            and record["character_before"] - record["character_after"] == count
         )
     if (
         record.get("reward_verified") is not True
@@ -131,7 +135,8 @@ def recover_progress(db, run_id, result):
             name, message = "已确认店长结算", f"已确认 {len(records)} 轮奖励，消耗 {spent} 都市活力"
         else:
             names = "、".join(dict.fromkeys(record["character"] for record in records))
-            name, message = "已确认羁遇赠礼", f"已确认向 {names} 赠送 {len(records)} 份礼物"
+            total = sum(record["count"] for record in records)
+            name, message = "已确认羁遇赠礼", f"已确认向 {names} 赠送 {total} 份礼物"
         steps.append(
             {
                 "step": f"recovered_{kind}",

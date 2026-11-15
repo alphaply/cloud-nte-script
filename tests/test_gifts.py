@@ -39,6 +39,18 @@ def test_special_gift_is_blocked_even_with_visible_counter():
     assert gifts.parse_counters(["该礼物为特殊礼物，不进入每日赠礼次数限制", "赠送3/3"])["special"]
 
 
+def test_known_character_shorthand_shares_the_same_daily_limit():
+    assert GiftTarget(character=" 明音 ").character == "明音凛"
+    assert GiftTarget(character="明").character == "明"
+    with pytest.raises(ValidationError):
+        RoutineConfig(
+            gifts=[
+                GiftTarget(character="明音", count=2),
+                GiftTarget(character="明音凛", count=2),
+            ]
+        )
+
+
 def test_template_has_bounded_verified_png_dimensions():
     for size in [(96, 96), (960, 960)]:
         buffer = BytesIO()

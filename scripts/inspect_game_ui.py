@@ -58,11 +58,20 @@ async def inspect(args):
             def emit(message):
                 print(json.dumps({"message": message}, ensure_ascii=True), flush=True)
 
+            progress_file = output / f"progress-{time.time_ns()}.jsonl"
+
+            def record_progress(event):
+                if event.get("type") != "step_result":
+                    return
+                with progress_file.open("a", encoding="utf-8") as handle:
+                    handle.write(json.dumps(event, ensure_ascii=False) + "\n")
+                print(json.dumps({"progress": event}, ensure_ascii=True), flush=True)
+
             ctx = TaskContext(
                 browser,
                 identity,
                 emit,
-                lambda event: None,
+                record_progress,
                 artifact_dir=output,
                 run_id="inspection",
                 _vision=vision,

@@ -158,16 +158,19 @@ def test_receipts_from_other_runs_are_never_recovered(controller):
         assert not all_claims(db.get(Run, empty_id).result)
 
 
-def test_gift_and_city_receipts_survive_without_claiming_zero_vitality_reward(controller):
+@pytest.mark.parametrize("gift_count", [1, 2, 3])
+def test_gift_and_city_receipts_survive_without_claiming_zero_vitality_reward(
+    controller, gift_count
+):
     gift = {
         "character": "测试角色",
         "gift": "普通礼物",
-        "count": 1,
+        "count": gift_count,
         "verified": True,
         "daily_before": 10,
-        "daily_after": 9,
+        "daily_after": 10 - gift_count,
         "character_before": 3,
-        "character_after": 2,
+        "character_after": 3 - gift_count,
     }
     city = {
         "stage_name": "1-1",
@@ -192,6 +195,7 @@ def test_gift_and_city_receipts_survive_without_claiming_zero_vitality_reward(co
     with controller.sessions() as db:
         steps = db.get(Run, run_id).result["steps"]
         assert [g for s in steps for g in s["details"].get("gifts_sent", [])] == [gift]
+        assert any(f"赠送 {gift_count} 份" in s["message"] for s in steps)
         assert [r for s in steps for r in s["details"].get("city_rounds", [])] == [city]
 
 

@@ -99,6 +99,12 @@ class GiftTarget(StrictModel):
             raise ValueError("角色和礼物名称不能为空")
         return value.strip()
 
+    @field_validator("character")
+    @classmethod
+    def canonical_character(cls, value):
+        # Explicit known shorthand only; never fuzzy-match an unknown name.
+        return {"明音": "明音凛"}.get(value, value)
+
 
 class CombatAction(StrictModel):
     key: Literal["attack", "e", "q", "r", "Shift", "1", "2", "3", "4"]
