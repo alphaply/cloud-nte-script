@@ -69,6 +69,7 @@ class GiftTarget(StrictModel):
     count: int = Field(default=1, ge=1, le=3)
     inventory_reserve: int = Field(default=0, ge=0, le=99999)
     skip_max_affection: bool = True
+    prefer_batch: bool = True
     template_png: str = Field(default="", max_length=40000)
 
     @field_validator("template_png")

@@ -1,5 +1,6 @@
 """Verify routine forms on desktop/touch against a separate local test controller."""
 
+import argparse
 import asyncio
 import base64
 import json
@@ -13,10 +14,10 @@ from playwright.async_api import async_playwright
 from cloud_nte.config import Settings
 
 
-async def main():
+async def main(data_dir):
     output = Path("build/routine-ui-smoke")
     output.mkdir(parents=True, exist_ok=True)
-    token = Path("build/routine-ui-data/admin-token").read_text().strip()
+    token = (data_dir / "admin-token").read_text().strip()
     async with async_playwright() as p:
         browser = await p.chromium.launch(
             executable_path=str(Settings().chrome_path), headless=True
@@ -104,6 +105,12 @@ async def main():
         assert stored["gifts"][0]["selection"] == "liked_normal"
         assert stored["gifts"][0]["count"] == 2
         assert stored["gifts"][0]["inventory_reserve"] == 5
+        assert stored["gifts"][0]["prefer_batch"] is True
+        await page.get_by_role("checkbox", name="多份时优先批量赠送").uncheck()
+        await page.get_by_role("button", name="保存配置", exact=True).last.click()
+        await page.get_by_text("当前账号配置已保存", exact=False).wait_for()
+        stored = await (await page.request.get(f"/api/v1/accounts/{account['id']}/routine")).json()
+        assert stored["gifts"][0]["prefer_batch"] is False
         await page.locator(".gift-row").screenshot(path=str(output / "automatic-gift-mobile.png"))
         assert await page.evaluate("document.documentElement.scrollWidth <= innerWidth")
         await page.locator(".gift-row .n-base-selection").click()
@@ -167,7 +174,6 @@ async def main():
         await page.set_viewport_size({"width": 1440, "height": 1000})
         await page.screenshot(path=str(output / "partial-reward-desktop.png"))
         assert not errors, errors
-        await page.request.delete(f"/api/v1/accounts/{account['id']}")
         await browser.close()
         print(
             json.dumps(
@@ -188,4 +194,6 @@ async def main():
 
 
 if __name__ == "__main__":
-    asyncio.run(main())
+    parser = argparse.ArgumentParser()
+    parser.add_argument("--data-dir", type=Path, default=Path("build/routine-ui-data"))
+    asyncio.run(main(parser.parse_args().data_dir))

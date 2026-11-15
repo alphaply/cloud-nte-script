@@ -15,7 +15,40 @@ NAME = (0.51, 0.13, 0.27, 0.105)
 ENTRY = (0.72, 0.73, 0.24, 0.09)
 SELECTED_INFO = (0.526, 0.669, 0.335, 0.04)
 SEND = (0.59, 0.762, 0.13, 0.06)
-AVATARS = (0.177, 0.326, 0.472, 0.624, 0.772)
+
+
+def avatar_centers(frame):
+    import cv2
+
+    # Scrolling can leave half an avatar above the viewport. Fixed row
+    # centers then hit every gap instead of every portrait. Detect only fully
+    # visible portrait circles; the selected name is still checked by OCR.
+    pixels = frame.pixels[
+        round(frame.height * 120 / 1080) : round(frame.height * 930 / 1080),
+        round(frame.width * 1750 / 1920) : round(frame.width * 1900 / 1920),
+    ]
+    strip = cv2.resize(pixels, (150, 810), interpolation=cv2.INTER_AREA)
+    gray = cv2.GaussianBlur(cv2.cvtColor(strip, cv2.COLOR_BGR2GRAY), (5, 5), 1)
+    circles = cv2.HoughCircles(
+        gray,
+        cv2.HOUGH_GRADIENT,
+        1,
+        105,
+        param1=100,
+        param2=28,
+        minRadius=43,
+        maxRadius=58,
+    )
+    if circles is None:
+        return []
+    return sorted(
+        [
+            ((1750 + float(x)) / 1920, (120 + float(y)) / 1080)
+            for x, y, radius in circles[0]
+            if 60 <= x <= 95 and radius <= y <= 810 - radius
+        ],
+        key=lambda point: point[1],
+    )
 
 
 def gift_region(slot):
@@ -116,16 +149,34 @@ async def open_gifts(game):
 
 
 async def select_character(game, wanted):
-    if not wanted or normalized_text(await current_character(game)) == normalized_text(wanted):
-        return await current_character(game)
+    try:
+        current = await current_character(game)
+    except TaskError as exc:
+        if not wanted or exc.code != "gift_character_unreadable":
+            raise
+    else:
+        if not wanted or normalized_text(current) == normalized_text(wanted):
+            return current
     for _ in range(3):
-        await game.scroll(-1500, x=0.947, y=0.5, settle=0.3)
+        await game.drag((0.952, 0.22), (0.952, 0.8), settle=0.5)
     seen, unchanged = set(), 0
-    for page in range(22):
+    for _ in range(22):
         names = []
-        for y in AVATARS if page == 0 else (AVATARS[-1],):
-            await game.tap(0.947, y, settle=0.6)
-            name = await current_character(game)
+        # A drag may stop between rows. Recheck the whole visible column so a
+        # target between old and new bottom slots is kept.
+        portraits = avatar_centers(await game.frame(fresh=True))
+        if not portraits:
+            raise TaskError("gift_character_list_unreadable", "未识别到完整角色头像，停止列表操作")
+        for x, y in portraits:
+            await game.tap(x, y, settle=0.6)
+            try:
+                name = await current_character(game)
+            except TaskError as exc:
+                if exc.code != "gift_character_unreadable":
+                    raise
+                # An unrelated new character with an unfamiliar name must not
+                # prevent scanning. Sending still requires the exact target.
+                continue
             names.append(name)
             if normalized_text(name) == normalized_text(wanted):
                 return name
@@ -134,9 +185,11 @@ async def select_character(game, wanted):
         seen.update(names)
         if unchanged >= 3:
             break
-        await game.scroll(600, x=0.947, y=0.7, settle=0.5)
+        await game.drag((0.952, 0.78), (0.952, 0.25), settle=0.5)
     raise TaskError(
-        "gift_character_missing", "未在羁遇列表找到配置角色", details={"character": wanted}
+        "gift_character_missing",
+        "未在羁遇列表找到配置角色",
+        details={"character": wanted, "observed_characters": sorted(seen)},
     )
 
 
@@ -150,6 +203,13 @@ async def affection_level(game):
     if len(levels) != 1:
         raise TaskError("gift_affection_unreadable", "未可靠读取好感度，停止赠送")
     return levels[0]
+
+
+async def reset_inventory(game):
+    # The gift list retains its offset when switching characters. Normalize it
+    # before using first-page card coordinates or reading cropped quantities.
+    for _ in range(3):
+        await game.scroll(-1500, x=0.7, y=0.55, settle=0.3)
 
 
 async def inventory_quantity(game, slot):
@@ -169,9 +229,7 @@ async def inventory_quantity(game, slot):
 
 async def liked_gift(game, slot):
     x, y, width, height = gift_region(slot)
-    hits = await game.markers(
-        "gift_liked", (x + width * 0.65, y, width * 0.35, height * 0.3)
-    )
+    hits = await game.markers("gift_liked", (x + width * 0.65, y, width * 0.35, height * 0.3))
     return len(hits) == 1
 
 
@@ -233,6 +291,7 @@ async def capture_gifts(game, character=""):
     await open_gifts(game)
     name = await select_character(game, character)
     level = await affection_level(game)
+    await reset_inventory(game)
     items = []
     for slot in range(10):
         frame = await game.frame(fresh=True)
@@ -271,6 +330,10 @@ async def gift_scan(game, config):
 async def give_once(game, target, before):
     # A send is never retried until both counters confirm the previous debit.
     await game.click_text(f"赠送{before['character']}/3", SEND, settle=0.5)
+    return await confirm_gift_debit(game, target, before, 1)
+
+
+async def confirm_gift_debit(game, target, before, count):
     deadline = time.monotonic() + 12
     while time.monotonic() < deadline:
         try:
@@ -281,8 +344,8 @@ async def give_once(game, target, before):
         else:
             if (
                 not after["special"]
-                and after["daily"] == before["daily"] - 1
-                and after["character"] == before["character"] - 1
+                and after["daily"] == before["daily"] - count
+                and after["character"] == before["character"] - count
             ):
                 if normalized_text(await current_character(game)) != normalized_text(
                     target.character
@@ -291,7 +354,7 @@ async def give_once(game, target, before):
                 return {
                     "character": target.character,
                     "gift": target.gift,
-                    "count": 1,
+                    "count": count,
                     "daily_before": before["daily"],
                     "daily_after": after["daily"],
                     "character_before": before["character"],
@@ -302,7 +365,12 @@ async def give_once(game, target, before):
     raise TaskError(
         "gift_debit_unconfirmed",
         "赠送后的次数变化未确认，停止重复赠送",
-        details={"character": target.character, "gift": target.gift, "before": before},
+        details={
+            "character": target.character,
+            "gift": target.gift,
+            "before": before,
+            "expected_count": count,
+        },
     )
 
 
@@ -319,6 +387,7 @@ async def gifts(game, config):
             if target.skip_max_affection and await affection_level(game) == 10:
                 skipped.append({"character": target.character, "reason": "好感度已满级"})
                 continue
+            await reset_inventory(game)
             if target.selection == "manual" and not target.template_png:
                 raise TaskError(
                     "gift_template_missing",
@@ -360,11 +429,20 @@ async def gifts(game, config):
                 if quantity == 0 or (quantity is None and slot < 5):
                     raise TaskError("gift_inventory_unreadable", "未确认礼物库存，停止赠送")
                 if target.inventory_reserve and quantity is None:
-                    raise TaskError("gift_inventory_unreadable", "未读取完整库存，无法保证礼物保留量")
+                    raise TaskError(
+                        "gift_inventory_unreadable", "未读取完整库存，无法保证礼物保留量"
+                    )
                 if quantity is not None and quantity <= target.inventory_reserve:
                     skipped.append({"character": target.character, "reason": "礼物库存已达保留量"})
                     break
-                receipt = await give_once(game, target, before)
+                receipt = None
+                pending = min(before["daily"], goal - (3 - before["character"]))
+                if target.prefer_batch and pending > 1 and quantity is not None:
+                    from cloud_nte.game.gift_batch import try_batch
+
+                    receipt = await try_batch(game, target, before, slot, quantity, pending)
+                if receipt is None:
+                    receipt = await give_once(game, target, before)
                 receipt.update(
                     selection=target.selection, gift_slot=slot, inventory_before=quantity
                 )
@@ -372,7 +450,7 @@ async def gifts(game, config):
                 game.ctx.emit(
                     {
                         "type": "step_result",
-                        "message": f"已确认向 {target.character} 赠送 1 份 {target.gift}",
+                        "message": f"已确认向 {target.character} 赠送 {receipt['count']} 份 {target.gift}",
                         "details": {
                             "step": "gift_claim",
                             "status": "succeeded",
@@ -396,5 +474,7 @@ async def gifts(game, config):
             skipped_gifts=skipped,
         )
     return complete(
-        f"已核对 {len(receipts)} 次赠礼与剩余次数", gifts_sent=receipts, skipped_gifts=skipped
+        f"已核对 {sum(item['count'] for item in receipts)} 份赠礼与剩余次数",
+        gifts_sent=receipts,
+        skipped_gifts=skipped,
     )

@@ -124,9 +124,11 @@ async def test_auto_gifting_obeys_the_configured_max_affection_policy(monkeypatc
 
     monkeypatch.setattr(gifts, "open_gifts", AsyncMock())
     monkeypatch.setattr(gifts, "select_character", AsyncMock())
+    monkeypatch.setattr(gifts, "reset_inventory", AsyncMock())
     monkeypatch.setattr(gifts, "affection_level", AsyncMock(return_value=10))
     monkeypatch.setattr(
-        gifts, "select_liked_normal",
+        gifts,
+        "select_liked_normal",
         AsyncMock(return_value=(2, {"special": False, "daily": 10, "character": 3}, 12)),
     )
     send = AsyncMock(return_value={"verified": True, "count": 1})
@@ -134,9 +136,11 @@ async def test_auto_gifting_obeys_the_configured_max_affection_policy(monkeypatc
     game = SimpleNamespace(capture_evidence=AsyncMock(), ctx=SimpleNamespace(emit=Mock()))
     result = await gifts.gifts(
         game,
-        RoutineConfig(gifts=[GiftTarget(
-            character="早雾", selection="liked_normal", skip_max_affection=skip_max
-        )]),
+        RoutineConfig(
+            gifts=[
+                GiftTarget(character="早雾", selection="liked_normal", skip_max_affection=skip_max)
+            ]
+        ),
     )
     if skip_max:
         assert result.status == "skipped" and result.verified
@@ -150,9 +154,11 @@ async def test_auto_gifting_obeys_the_configured_max_affection_policy(monkeypatc
 async def test_repeated_auto_run_does_not_send_past_the_daily_target(monkeypatch):
     monkeypatch.setattr(gifts, "open_gifts", AsyncMock())
     monkeypatch.setattr(gifts, "select_character", AsyncMock())
+    monkeypatch.setattr(gifts, "reset_inventory", AsyncMock())
     monkeypatch.setattr(gifts, "affection_level", AsyncMock(return_value=4))
     monkeypatch.setattr(
-        gifts, "select_liked_normal",
+        gifts,
+        "select_liked_normal",
         AsyncMock(return_value=(1, {"special": False, "daily": 9, "character": 2}, 30)),
     )
     send = AsyncMock()
@@ -182,3 +188,51 @@ async def test_preference_badge_is_local_to_its_gift_card(scale):
     game.frame = AsyncMock(return_value=GameFrame(pixels, b"", width, height, 0))
     assert await gifts.liked_gift(game, 0)
     assert not await gifts.liked_gift(game, 1)
+
+
+@pytest.mark.parametrize("scale", [1, 2 / 3])
+@pytest.mark.parametrize("offset", [0, 74])
+def test_scrolled_portraits_use_visible_centers_instead_of_fixed_row_gaps(scale, offset):
+    import cv2
+    import numpy as np
+
+    strip = cv2.imread("tests/fixtures/gift_sidebar.png")
+    pixels = np.zeros((1080, 1920, 3), np.uint8)
+    pixels[120 + offset : 930, 1750:1900] = strip[: 810 - offset]
+    pixels = cv2.resize(pixels, None, fx=scale, fy=scale, interpolation=cv2.INTER_AREA)
+    h, w = pixels.shape[:2]
+    found = gifts.avatar_centers(SimpleNamespace(pixels=pixels, width=w, height=h))
+    expected = [190, 350, 512, 670, 828] if not offset else [264, 424, 586, 744]
+    assert len(found) == len(expected)
+    for (x, y), wanted in zip(found, expected):
+        assert abs(x * 1920 - 1826) < 6
+        assert abs(y * 1080 - wanted) < 6
+
+
+async def test_character_search_skips_unrelated_unreadable_names_and_checks_all_new_rows(
+    monkeypatch,
+):
+    unreadable = TaskError("gift_character_unreadable", "unknown name")
+    monkeypatch.setattr(
+        gifts,
+        "current_character",
+        AsyncMock(
+            side_effect=[
+                unreadable,
+                "A",
+                "B",
+                "C",
+                "D",
+                "E",
+                "F",
+                unreadable,
+                "黑羽",
+            ]
+        ),
+    )
+    points = [(0.95, y) for y in [0.2, 0.35, 0.5, 0.65, 0.8]]
+    monkeypatch.setattr(gifts, "avatar_centers", lambda _: points)
+    game = SimpleNamespace(drag=AsyncMock(), tap=AsyncMock(), frame=AsyncMock())
+    assert await gifts.select_character(game, "黑羽") == "黑羽"
+    assert game.tap.await_count == 8
+    assert game.tap.await_args.args == points[2]

@@ -632,6 +632,11 @@ export interface components {
              */
             skip_max_affection: boolean;
             /**
+             * Prefer Batch
+             * @default true
+             */
+            prefer_batch: boolean;
+            /**
              * Template Png
              * @default
              */
