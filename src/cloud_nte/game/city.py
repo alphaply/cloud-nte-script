@@ -16,6 +16,7 @@ INTERACTION = (0.62, 0.47, 0.18, 0.14)
 TITLE = (0, 0, 0.35, 0.15)
 START = (0.83, 0.9, 0.14, 0.06)
 VITALITY = (0.84, 0.02, 0.055, 0.048)
+LEISURE_VITALITY = (0.72, 0.125, 0.07, 0.055)
 BUSINESS_STAGE = (0.787, 0.02, 0.20, 0.32)
 REVENUE = BUSINESS_STAGE
 SETTLEMENT_STAGE = (0.29, 0.15, 0.42, 0.4)
@@ -42,7 +43,7 @@ async def selection_ready(game, *, fresh=False):
     )
 
 
-async def read_vitality(game, *, fresh=True):
+async def read_vitality(game, *, fresh=True, region=VITALITY, source="owner_selection"):
     from cloud_nte.account_activity import observe_resource
 
     # The success heading becomes readable before the top counter finishes
@@ -50,17 +51,26 @@ async def read_vitality(game, *, fresh=True):
     for attempt in range(3):
         values = [
             value
-            for hit in await game.texts(VITALITY, fresh=fresh or attempt > 0)
+            for hit in await game.texts(region, fresh=fresh or attempt > 0)
             if hit.score >= 0.85 and (value := parse_ratio(hit.text, 700)) is not None
         ]
         if len(values) == 1:
-            observe_resource(game, "vitality", values[0], 700, "owner_selection")
+            observe_resource(game, "vitality", values[0], 700, source)
             return values[0]
         if len(values) > 1:
             break
         if attempt < 2:
             await asyncio.sleep(0.4)
     raise TaskError("city_vitality_unreadable", "未可靠读取都市活力，已停止开局与领取")
+
+
+async def read_city_vitality(game):
+    # The city leisure catalogue already exposes the shared 700-point counter.
+    # Reading account status must not depend on cafe navigation or unlocked towers.
+    await open_city(game)
+    await game.tap(0.527, 0.473)
+    await game.wait_text("都市闲趣", (0.2, 0.1, 0.25, 0.1))
+    return await read_vitality(game, region=LEISURE_VITALITY, source="city_leisure")
 
 
 async def require_stage(game, region, *, fresh=True):

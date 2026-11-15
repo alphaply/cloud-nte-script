@@ -261,7 +261,7 @@ async def test_read_status_task_only_opens_resource_pages(monkeypatch):
     monkeypatch.setattr(navigation, "read_stamina", AsyncMock(return_value=(80, 360)))
     monkeypatch.setattr(runner.daily, "read_activity", AsyncMock(return_value=70))
     monkeypatch.setattr(city, "open_owner_selection", AsyncMock())
-    monkeypatch.setattr(city, "read_vitality", AsyncMock(return_value=0))
+    monkeypatch.setattr(city, "read_city_vitality", AsyncMock(return_value=0))
     game = SimpleNamespace(guide=AsyncMock(), capture_evidence=AsyncMock())
     result = await runner.inspect_account_status(game, object())
     assert result["resources"] == {
@@ -272,3 +272,24 @@ async def test_read_status_task_only_opens_resource_pages(monkeypatch):
         "vitality": 0,
     }
     game.guide.assert_awaited_once_with("activity")
+    city.open_owner_selection.assert_not_awaited()
+
+
+async def test_city_status_reads_shared_counter_without_travel_or_starting_game(monkeypatch):
+    from cloud_nte.game import city
+    from cloud_nte.game.visual import TextHit
+
+    monkeypatch.setattr(city, "open_city", AsyncMock())
+    monkeypatch.setattr(city, "navigate_owner_cafe", AsyncMock())
+    game = SimpleNamespace(
+        tap=AsyncMock(),
+        wait_text=AsyncMock(),
+        texts=AsyncMock(return_value=[TextHit("0/700", 0.99, 0.76, 0.15, 0.04, 0.02)]),
+        ctx=SimpleNamespace(emit=Mock()),
+    )
+    assert await city.read_city_vitality(game) == 0
+    city.navigate_owner_cafe.assert_not_awaited()
+    game.tap.assert_awaited_once_with(0.527, 0.473)
+    game.wait_text.assert_awaited_once_with("都市闲趣", (0.2, 0.1, 0.25, 0.1))
+    game.texts.assert_awaited_once_with(city.LEISURE_VITALITY, fresh=True)
+    assert game.ctx.emit.call_args.args[0]["details"]["source"] == "city_leisure"

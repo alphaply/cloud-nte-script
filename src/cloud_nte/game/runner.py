@@ -211,15 +211,14 @@ async def plan_task(ctx, params):
 
 
 async def inspect_account_status(game, config):
-    from cloud_nte.game.city import open_owner_selection, read_vitality
+    from cloud_nte.game.city import read_city_vitality
     from cloud_nte.game.navigation import read_stamina
 
     remaining = await read_allowance(game)
     stamina_value, capacity = await read_stamina(game)
     await game.guide("activity")
     activity_value = await daily.read_activity(game)
-    await open_owner_selection(game)
-    vitality = await read_vitality(game)
+    vitality = await read_city_vitality(game)
     await game.capture_evidence("account_resources")
     return {
         "status": "succeeded",
