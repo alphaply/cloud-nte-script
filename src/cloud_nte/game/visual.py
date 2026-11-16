@@ -149,6 +149,7 @@ class VisualGame:
             "dialog_skip",
             "owner_goal",
             "gift_liked",
+            "pearl_currency",
         }:
             raise ValueError("Unknown game indicator")
         frame = await self.frame(fresh=fresh)
@@ -437,21 +438,12 @@ class VisualGame:
         self.evidence[label] = filename
         return filename
 
-    async def dismiss_reward(self) -> bool:
+    async def dismiss_reward(self, *, fresh=True) -> bool:
         labels = ["获得物品", "获得奖励", "奖励获得", "获得道具"]
         region = (0.2, 0.08, 0.6, 0.5)
-        visible = await self.find(labels, region, contains=True, fresh=True)
+        visible = await self.find(labels, region, contains=True, fresh=fresh)
         if not visible:
-            # Daily refresh can interrupt any world route with an already-owned
-            # pass. Both the specific title and claim hint must be present.
-            owned_pass = await self.find("异晶开采凭证", (0.32, 0.07, 0.36, 0.14))
-            if owned_pass:
-                claim = await self.find("点击领取今日奖励", (0.3, 0.85, 0.4, 0.1))
-                if claim:
-                    await self.tap(claim.x, claim.y, settle=1.5)
-                    self.ctx.log("已处理已有月卡的今日奖励弹窗")
-                    return True
-            return False
+            return await self.dismiss_mining_pass()
         for _ in range(3):
             close_hint = await self.find("点击空白区域关闭", (0.2, 0.7, 0.6, 0.25), contains=True)
             if close_hint:
@@ -463,3 +455,24 @@ class VisualGame:
             if not await self.find(labels, region, contains=True, fresh=True):
                 return True
         raise TaskError("reward_popup_not_closed", "奖励弹窗仍未关闭，已停止该步骤")
+
+    async def dismiss_mining_pass(self) -> bool:
+        """Confirm only the observed mining-permit login overlay, then resume."""
+        title_region, hint_region = (0.32, 0.07, 0.36, 0.14), (0.3, 0.85, 0.4, 0.1)
+        if not await self.find("异晶开采凭证", title_region, score=0.9):
+            return False
+        claim = await self.find("点击领取今日奖励", hint_region, score=0.9)
+        if not claim:
+            return False
+        self.ctx.log("检测到采矿通行证登录弹窗，确认后继续原任务")
+        for _ in range(2):
+            # Repeating input is allowed only while both original anchors remain.
+            if claim:
+                await self.tap(claim.x, claim.y, settle=1.5)
+            for _ in range(4):
+                if not await self.find("异晶开采凭证", title_region, fresh=True, score=0.9):
+                    self.ctx.log("采矿通行证弹窗已关闭，继续原任务")
+                    return True
+                claim = await self.find("点击领取今日奖励", hint_region, score=0.9)
+                await asyncio.sleep(0.3)
+        raise TaskError("mining_pass_not_closed", "采矿通行证弹窗确认后仍未关闭，已停止重复点击")

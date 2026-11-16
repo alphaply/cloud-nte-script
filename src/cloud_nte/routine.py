@@ -14,6 +14,8 @@ StepId = Literal[
     "stamina",
     "coffee",
     "furniture",
+    "courier",
+    "pearls",
     "fountain",
     "gifts",
     "activity_rewards",
@@ -38,6 +40,8 @@ STEP_LABELS = {
     "stamina": "体力与培养计划",
     "coffee": "一咖舍收菜",
     "furniture": "异象家具收菜",
+    "courier": "库巴结算与派遣",
+    "pearls": "即刻落槌收益",
     "fountain": "喷泉签到",
     "gifts": "羁遇赠礼",
     "activity_rewards": "活跃度奖励",
@@ -49,6 +53,8 @@ DEFAULT_STEPS: list[StepId] = [
     "stamina",
     "coffee",
     "furniture",
+    "courier",
+    "pearls",
     "fountain",
     "gifts",
     "activity_rewards",
@@ -166,7 +172,7 @@ class CityConfig(StrictModel):
 
 class RoutineConfig(StrictModel):
     version: Literal[1] = 1
-    steps: list[StepId] = Field(default_factory=lambda: list(DEFAULT_STEPS), max_length=9)
+    steps: list[StepId] = Field(default_factory=lambda: list(DEFAULT_STEPS), max_length=11)
     prefer_game_cultivation: bool = True
     use_weekday_plan: bool = False
     weekday_targets: dict[int, list[FarmTarget]] = Field(default_factory=dict)

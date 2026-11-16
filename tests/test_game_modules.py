@@ -466,11 +466,27 @@ async def test_daily_pass_requires_specific_title_and_claim_hint(owned, claim, e
     game = object.__new__(VisualGame)
     title = TextHit("异晶开采凭证", 0.99, 0.5, 0.13, 0.1, 0.03)
     hint = TextHit("点击领取今日奖励", 0.99, 0.5, 0.9, 0.1, 0.03)
-    game.find = AsyncMock(side_effect=[None, title if owned else None, hint if claim else None])
+    game.find = AsyncMock(
+        side_effect=[None, title if owned else None, hint if claim else None, None]
+    )
     game.tap = AsyncMock()
     game.ctx = SimpleNamespace(log=lambda message: None)
     assert await game.dismiss_reward() == expected
     assert game.tap.await_count == int(expected)
+
+
+async def test_mining_pass_does_not_keep_clicking_when_confirmation_is_stuck(monkeypatch):
+    game = object.__new__(VisualGame)
+    title = TextHit("异晶开采凭证", 0.99, 0.5, 0.13, 0.1, 0.03)
+    hint = TextHit("点击领取今日奖励", 0.99, 0.5, 0.9, 0.1, 0.03)
+    game.find = AsyncMock(side_effect=lambda text, *a, **k: title if text == title.text else hint)
+    game.tap = AsyncMock()
+    game.ctx = SimpleNamespace(log=lambda message: None)
+    monkeypatch.setattr("cloud_nte.game.visual.asyncio.sleep", AsyncMock())
+    with pytest.raises(TaskError) as exc:
+        await game.dismiss_mining_pass()
+    assert exc.value.code == "mining_pass_not_closed"
+    assert game.tap.await_count == 2
 
 
 @pytest.mark.parametrize("stuck", [False, True])

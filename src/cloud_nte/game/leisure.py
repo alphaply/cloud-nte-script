@@ -1,0 +1,22 @@
+"""Navigate the observed F5 leisure catalogue without entering a game route."""
+
+from cloud_nte.browser import TaskError
+from cloud_nte.game.daily import open_city
+
+CATALOGUE = (0.15, 0.27, 0.69, 0.57)
+
+
+async def open_leisure(game, name):
+    await open_city(game)
+    label = await game.wait_text("都市闲趣", contains=True)
+    await game.tap(label.x, min(0.9, label.y + 0.04))
+    await game.wait_text("都市闲趣", (0.2, 0.1, 0.25, 0.1))
+    await game.scroll(-1200, x=0.79, y=0.55)
+    for page in range(6):
+        target = await game.find(name, CATALOGUE, fresh=True, score=0.85)
+        if target:
+            await game.tap(target.x, target.y)
+            return
+        if page < 5:
+            await game.scroll(600, x=0.79, y=0.65)
+    raise TaskError("leisure_entry_missing", f"都市闲趣列表未找到{name}，跳过此入口")

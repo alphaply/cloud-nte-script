@@ -124,7 +124,11 @@ async def enter_world(ctx: TaskContext):
     """A bounded, optional OCR action on the known title-screen button."""
     vision = ctx.vision()
     site = CloudSite(ctx.browser)
-    deadline = time.monotonic() + 90
+    from cloud_nte.game.visual import GameFrame, VisualGame
+
+    game = VisualGame(ctx)
+    entry_started = time.monotonic()
+    deadline = entry_started + 90
     attempts, next_click = 0, 0.0
     ctx.log("等待标题画面的“进入游戏”；仅在 OCR 匹配后点击")
     while time.monotonic() < deadline:
@@ -136,6 +140,14 @@ async def enter_world(ctx: TaskContext):
             ctx.log("已识别到地图 HUD 与生命值，进入游戏完成")
             return
         height, width = frame.shape[:2]
+        # The permit can cover the first HUD immediately after login. Reuse this
+        # capture; waiting for HUD before handling it would deadlock entry.
+        game.current = GameFrame(frame, data, width, height, time.monotonic())
+        if await game.dismiss_reward(fresh=False):
+            # A verified login overlay can be followed by an obtained-items
+            # popup. Both are bounded and the complete entry still has a cap.
+            deadline = min(entry_started + 120, deadline + 15)
+            continue
         roi = (width // 3, height * 3 // 4, width // 3, height // 5)
         started = time.perf_counter()
         recognized = await asyncio.to_thread(vision.text, frame, roi)
@@ -172,7 +184,7 @@ async def enter_world(ctx: TaskContext):
                 break
         await asyncio.sleep(2)
     if attempts:
-        raise TaskError("world_load_timeout", "点击进入游戏后 90 秒内未确认地图；已停止后续输入")
+        raise TaskError("world_load_timeout", "进入游戏等待时限内未确认地图；已停止后续输入")
     raise TaskError("title_not_found", "90 秒内未识别到地图或标题画面的进入游戏按钮；请查看画面")
 
 

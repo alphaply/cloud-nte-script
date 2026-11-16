@@ -10,11 +10,13 @@ from pydantic import Field
 from cloud_nte.browser import CloudSite, TaskError
 from cloud_nte.game import daily
 from cloud_nte.game.city import city_operation
+from cloud_nte.game.courier import courier
 from cloud_nte.game.cultivation import read_cultivation, read_recommended_console, weekly_only
 from cloud_nte.game.farming import stamina, stamina_operation
 from cloud_nte.game.fountain import fountain
 from cloud_nte.game.gifts import capture_gifts, gifts
 from cloud_nte.game.house import furniture
+from cloud_nte.game.pearls import pearls
 from cloud_nte.game.visual import VisualGame
 from cloud_nte.game.weekly import read_allowance, weekly, weekly_operation
 from cloud_nte.routine import STEP_LABELS, FarmTarget, RoutineConfig, resolve_plan
@@ -37,6 +39,7 @@ class StatusParams(RoutineParams):
 
 
 FATAL_CODES = {
+    "mining_pass_not_closed",
     "video_stalled",
     "no_video",
     "video_layout_unstable",
@@ -87,6 +90,8 @@ async def execute_steps(game, config, steps):
         "mail": daily.mail,
         "coffee": lambda game: daily.coffee(game, config),
         "furniture": furniture,
+        "courier": courier,
+        "pearls": pearls,
         "fountain": lambda game: fountain(game, config),
         "gifts": lambda game: gifts(game, config),
         "activity_rewards": daily.activity_rewards,

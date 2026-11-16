@@ -88,10 +88,18 @@ async def test_failed_navigation_returns_from_verified_map_panel_and_overview():
         return False
 
     game.find.side_effect = find
-    game.map_ready.side_effect = [False, False, True]
+    game.map_ready.side_effect = lambda: game.press.await_count >= 2
     result = await pause.pause()
     assert result["returned_from_map"] and pause.paused
     assert [call.args for call in game.press.await_args_list] == [("Escape",)] * 3
+
+
+async def test_courier_exit_waits_for_delayed_hud_without_repeating_escape():
+    game, pause = session([])
+    game.find.side_effect = lambda label, *args, **kwargs: label in {"今日派送", "派遣管理"}
+    game.map_ready.side_effect = [False, False, True]
+    assert await pause.return_from_map()
+    game.press.assert_awaited_once_with("Escape")
 
 
 async def test_partial_guide_heading_does_not_send_escape():

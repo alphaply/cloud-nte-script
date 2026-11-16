@@ -86,7 +86,43 @@ async def capture_stability(game, command):
         }""")
 
 
-HANDLERS = {"session_status": session_status, "capture_stability": capture_stability}
+async def courier(game, command):
+    from dataclasses import asdict
+    from importlib import import_module, reload
+
+    reload(import_module("cloud_nte.game.leisure"))
+    module = reload(import_module("cloud_nte.game.courier"))
+    if command.get("open_only"):
+        await module.open_leisure(game, "同城派送")
+        await module.require_orders(game)
+        return {"courier_panel": True}
+    return asdict(await module.courier(game))
+
+
+async def pearl_entry(game, command):
+    from importlib import import_module, reload
+
+    module = reload(import_module("cloud_nte.game.leisure"))
+    await module.open_leisure(game, "即刻落槌")
+    return {"entry_opened": True}
+
+
+async def pearls(game, command):
+    from dataclasses import asdict
+    from importlib import import_module, reload
+
+    reload(import_module("cloud_nte.game.leisure"))
+    module = reload(import_module("cloud_nte.game.pearls"))
+    return asdict(await module.pearls(game))
+
+
+HANDLERS = {
+    "session_status": session_status,
+    "capture_stability": capture_stability,
+    "courier": courier,
+    "pearl_entry": pearl_entry,
+    "pearls": pearls,
+}
 
 
 async def dispatch(game, command):

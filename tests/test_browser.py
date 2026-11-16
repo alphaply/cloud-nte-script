@@ -84,6 +84,12 @@ async def test_repeated_game_and_webui_capture_leave_layout_and_inputs_unchanged
               .observe(document.querySelector('input'),{attributes:true});
           </script>""")
         await browser.page.locator("input").focus()
+        # Measure capture effects after set_content/focus have finished their
+        # initial rendering events. Under load an initial resize can be queued.
+        await browser.page.evaluate("""() => new Promise(resolve =>
+          requestAnimationFrame(() => requestAnimationFrame(() => {
+            changes.length=0;styles.length=0;resolve();
+          })))""")
         for _ in range(4):
             for game_only in (True, False):
                 data = await browser.frames.capture(game_only=game_only)

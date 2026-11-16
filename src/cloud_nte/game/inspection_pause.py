@@ -76,7 +76,14 @@ class InspectionPause:
     async def return_from_map(self):
         # A failed cost read can leave a known map panel open. Close only its
         # verified panel or overview, never a generic unknown confirmation.
-        for _ in range(2):
+        for _ in range(5):
+            if (
+                await self.game.find("司机列表", (0.09, 0.1, 0.13, 0.055), fresh=True)
+                and await self.game.find("本单预估", (0.4, 0.1, 0.15, 0.055))
+            ):
+                await self.game.press("Escape")
+                self.game.current = None
+                continue
             selected = bool(
                 await self.game.find("收取奖励消耗", (0.72, 0.25, 0.27, 0.22), fresh=True)
                 and await self.game.find("传送", (0.72, 0.81, 0.27, 0.13), score=0.9)
@@ -86,12 +93,35 @@ class InspectionPause:
                 and await self.game.find("都市闲趣", (0, 0.8, 0.2, 0.18), fresh=True)
                 and await self.game.find("异象委托", (0.85, 0.8, 0.15, 0.18))
             )
-            if not selected and not overview:
+            courier = bool(
+                not selected
+                and not overview
+                and await self.game.find("今日派送", (0.02, 0.09, 0.2, 0.06), fresh=True)
+                and await self.game.find("派遣管理", (0.03, 0.86, 0.2, 0.06))
+            )
+            leisure = bool(
+                await self.game.find("都市闲趣", (0.2, 0.1, 0.25, 0.1))
+                and await self.game.find("大亨计划激励金", (0.37, 0.125, 0.17, 0.045))
+            )
+            pearls = bool(
+                await self.game.find("即刻落槌", (0.04, 0.025, 0.12, 0.06))
+                and await self.game.find("展览柜收益", (0.07, 0.235, 0.13, 0.055))
+            )
+            city = bool(
+                await self.game.find("都市大亨", (0, 0, 0.3, 0.15))
+                and await self.game.find("都市闲趣", contains=True)
+            )
+            if not any((selected, overview, courier, leisure, pearls, city)):
                 return False
             await self.game.press("Escape")
-            self.game.current = None
-            if await self.game.map_ready():
-                return True
+            # Closing a cloud panel can precede the first stable HUD frame.
+            # Read only during the transition; do not send a second Escape.
+            deadline = monotonic() + 4
+            while monotonic() < deadline:
+                self.game.current = None
+                if await self.game.map_ready():
+                    return True
+                await asyncio.sleep(0.3)
         return False
 
     async def pause(self):

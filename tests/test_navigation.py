@@ -59,6 +59,9 @@ def navigation(monkeypatch):
     monkeypatch.setattr(tasks.asyncio, "sleep", sleep)
     monkeypatch.setattr(tasks, "Vision", FakeVision)
     monkeypatch.setattr(tasks.CloudSite, "require_identity", identity)
+    from cloud_nte.game.visual import VisualGame
+
+    monkeypatch.setattr(VisualGame, "dismiss_reward", AsyncMock(return_value=False))
     page = SimpleNamespace(
         mouse=SimpleNamespace(click=AsyncMock(side_effect=click)),
         bring_to_front=AsyncMock(),
@@ -107,3 +110,46 @@ async def test_verification_interrupts_title_navigation(navigation):
         await tasks.enter_world(ctx)
     assert raised.value.status == "waiting_login"
     assert state.clicks == 0
+
+
+async def test_login_permit_is_handled_before_waiting_for_first_hud(navigation, monkeypatch):
+    from cloud_nte.game.visual import VisualGame
+
+    state, ctx = navigation
+    state.title = False
+
+    overlays = []
+
+    async def permit(game, *, fresh):
+        assert game.current.data == b"frame"
+        assert fresh is False
+        overlays.append("permit" if not overlays else "obtained_items")
+        if len(overlays) == 2:
+            state.ready_after = 0
+        return True
+
+    monkeypatch.setattr(VisualGame, "dismiss_reward", permit)
+    await tasks.enter_world(ctx)
+    assert state.clicks == 0
+    assert overlays == ["permit", "obtained_items"]
+
+
+async def test_login_overlay_extensions_do_not_reset_the_entry_deadline(navigation, monkeypatch):
+    from cloud_nte.game.visual import VisualGame
+
+    state, ctx = navigation
+    state.ready_after = 100
+    state.title = False
+    count = 0
+
+    async def overlay(game, **kwargs):
+        nonlocal count
+        count += 1
+        state.now += 5
+        # Alternate title OCR and overlays to exercise both clocks.
+        return count % 2 == 0
+
+    monkeypatch.setattr(VisualGame, "dismiss_reward", overlay)
+    with pytest.raises(TaskError):
+        await tasks.enter_world(ctx)
+    assert state.now <= 127

@@ -50,6 +50,7 @@ function run(task:string){if(accountId.value&&canRun(task))emit('run',accountId.
       <p v-if="dirty" class="helper">保存或放弃当前修改后，可以切换账号和应用一键方案。</p>
       <section class="panel"><div class="section-title"><h2>日常步骤与顺序</h2><NButton secondary type="primary" :disabled="!canRun('daily_routine')" @click="run('daily_routine')">运行日常</NButton></div>
         <div class="step-choices"><NCheckbox v-for="(label,id) in catalog.steps" :key="id" :checked="config.steps.includes(id as Routine['steps'][number])" @update:checked="value=>toggleStep(id,value)">{{label}}</NCheckbox></div>
+        <p class="helper">库巴通过派遣管理一键结算，再尝试可派遣订单；列表检查完后最多使用一次免费刷新。即刻落槌领取展览柜收益，两项均无需额外配置。</p>
         <ol class="routine-order"><li v-for="(step,index) in config.steps" :key="step"><span>{{catalog.steps[step]}}</span><NButton size="tiny" quaternary :disabled="index===0" aria-label="上移步骤" @click="moveStep(index,-1)">↑</NButton><NButton size="tiny" quaternary :disabled="index===config.steps.length-1" aria-label="下移步骤" @click="moveStep(index,1)">↓</NButton></li></ol>
         <NCheckbox v-model:checked="config.continue_on_step_failure">单项失败后继续可独立执行的日常（登录或连接异常仍会停止）</NCheckbox>
         <div class="field-grid" style="margin-top:16px"><label>收菜单次等待（秒）<NInputNumber v-model:value="config.coffee_wait_seconds" :min="8" :max="180"/></label></div><p class="helper">等待营收报告和奖励弹窗，默认 30 秒。只有页面未变化且待提取余额未减少时才重试一次；发现扣减后不重复领取。</p>

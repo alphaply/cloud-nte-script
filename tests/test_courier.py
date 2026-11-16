@@ -1,0 +1,173 @@
+from pathlib import Path
+from types import SimpleNamespace
+from unittest.mock import AsyncMock, Mock
+
+import cv2
+import numpy as np
+import pytest
+
+from cloud_nte.browser import TaskError
+from cloud_nte.game import courier
+from cloud_nte.game.visual import TextHit
+
+
+def hit(text):
+    return TextHit(text, 0.99, 0.8, 0.85, 0.1, 0.03)
+
+
+@pytest.mark.parametrize(
+    "text,expected",
+    [
+        ("请先亲自完成一次派送", "requires_personal_delivery"),
+        ("派遣司机数量已达上限", "dispatch_limit"),
+        ("同类订单派遣次数已达上限", "order_limit"),
+        ("派遣中", None),
+        ("派遣奖励", None),
+        ("本周都市活力消耗上限", None),
+    ],
+)
+def test_rejections_distinguish_order_restrictions_from_driver_capacity(text, expected):
+    assert courier.dispatch_reason(text) == expected
+
+
+@pytest.mark.parametrize(
+    "text,expected",
+    [
+        ("刷新: 1/1", 1),
+        ("刷新：0/1", 0),
+        ("刷新1/1", None),
+        ("刷新:2/1", None),
+        ("刷新 100环石", None),
+        ("刷新:1/1 消耗10", None),
+    ],
+)
+def test_only_explicit_available_refresh_counter_is_accepted(text, expected):
+    assert courier.refresh_allowance(text) == expected
+
+
+async def test_all_settlement_confirms_a_batch_once_and_counts_orders(monkeypatch):
+    monkeypatch.setattr(courier, "require_orders", AsyncMock())
+    monkeypatch.setattr(courier, "management_enabled", Mock(side_effect=[True, False]))
+    game = SimpleNamespace(
+        frame=AsyncMock(),
+        wait_text=AsyncMock(),
+        click_text=AsyncMock(),
+        texts=AsyncMock(return_value=[hit("结算"), hit("结算")]),
+        capture_evidence=AsyncMock(),
+        find=AsyncMock(return_value=hit("今日派送")),
+        ctx=SimpleNamespace(log=Mock()),
+    )
+    assert await courier.settle_all(game) == 2
+    clicks = [call.args[0] for call in game.click_text.await_args_list]
+    assert clicks == ["派遣管理", "全部结算", "确认"]
+
+
+async def test_pending_after_batch_confirmation_stops_without_resubmission(monkeypatch):
+    monkeypatch.setattr(courier, "require_orders", AsyncMock())
+    monkeypatch.setattr(courier, "management_enabled", Mock(return_value=True))
+    game = SimpleNamespace(
+        frame=AsyncMock(),
+        wait_text=AsyncMock(),
+        click_text=AsyncMock(),
+        press=AsyncMock(),
+        texts=AsyncMock(return_value=[hit("结算")]),
+        capture_evidence=AsyncMock(),
+        find=AsyncMock(return_value=hit("结算")),
+        ctx=SimpleNamespace(log=Mock()),
+    )
+    with pytest.raises(TaskError) as error:
+        await courier.settle_all(game)
+    assert error.value.code == "courier_settlement_unconfirmed"
+    assert [call.args[0] for call in game.click_text.await_args_list].count("全部结算") == 1
+
+
+@pytest.mark.parametrize("status", ["in_progress", "completed"])
+async def test_existing_order_never_submits_again(status, monkeypatch):
+    monkeypatch.setattr(courier, "require_selected_order", AsyncMock())
+    game = SimpleNamespace(
+        wait_text=AsyncMock(),
+        click_text=AsyncMock(),
+        texts=AsyncMock(return_value=[]),
+        find=AsyncMock(
+            side_effect=[hit("派遣中")] if status == "in_progress" else [None, hit("已完成")]
+        ),
+        tap=AsyncMock(),
+    )
+    assert await courier.selected_order(game, "图书货运") == status
+    game.tap.assert_not_awaited()
+    assert [c.args[0] for c in game.click_text.await_args_list] == ["派遣司机"]
+
+
+def test_order_identity_ignores_only_decorative_stars():
+    assert courier.order_name("*加急*大型货物运送") == courier.order_name("加急*大型货物运送")
+    assert courier.order_name("*加急*大型货物运送") != courier.order_name("大型货物运送")
+    assert courier.order_name("医疗物资派送") != courier.order_name("高价值物品派送")
+
+
+async def test_capacity_limit_never_triggers_refresh(monkeypatch):
+    monkeypatch.setattr(courier, "open_leisure", AsyncMock())
+    monkeypatch.setattr(courier, "require_orders", AsyncMock())
+    monkeypatch.setattr(courier, "settle_all", AsyncMock(return_value=0))
+    monkeypatch.setattr(
+        courier,
+        "dispatch_page",
+        AsyncMock(return_value=[{"order": "图书货运", "status": "dispatch_limit"}]),
+    )
+    game = SimpleNamespace(scroll=AsyncMock(), find=AsyncMock(), tap=AsyncMock())
+    result = await courier.courier(game)
+    assert result.status == "skipped"
+    assert result.details["refreshed"] == 0
+    game.find.assert_not_awaited()
+    game.tap.assert_not_awaited()
+
+
+async def test_rejected_order_closes_driver_picker_before_next_order(monkeypatch):
+    monkeypatch.setattr(courier, "require_orders", AsyncMock())
+    game = SimpleNamespace(
+        find=AsyncMock(side_effect=[None, hit("司机列表"), hit("本单预估"), hit("今日派送")]),
+        press=AsyncMock(),
+    )
+    await courier.close_driver_picker(game)
+    game.press.assert_awaited_once_with("Escape")
+    courier.require_orders.assert_awaited_once_with(game)
+
+
+async def test_driver_close_retries_only_the_same_verified_picker(monkeypatch):
+    monkeypatch.setattr(courier, "require_orders", AsyncMock())
+    game = SimpleNamespace(
+        find=AsyncMock(side_effect=[None, hit("司机列表"), hit("本单预估")] * 2),
+        press=AsyncMock(),
+    )
+    await courier.close_driver_picker(game)
+    assert game.press.await_count == 2
+    courier.require_orders.assert_awaited_once_with(game)
+
+
+@pytest.mark.parametrize("scale", [1, 2 / 3])
+@pytest.mark.parametrize("sample,expected", [("one_star", 1), ("three_stars", 3)])
+def test_same_name_different_stars_from_headless_replay(scale, sample, expected):
+    strip = cv2.imread(str(Path(__file__).parent / "fixtures/courier" / f"{sample}.png"))
+    pixels = np.zeros((1080, 1920, 3), dtype=np.uint8)
+    pixels[231:261, 128:275] = strip
+    pixels = cv2.resize(pixels, None, fx=scale, fy=scale, interpolation=cv2.INTER_AREA)
+    frame = SimpleNamespace(pixels=pixels, height=pixels.shape[0], width=pixels.shape[1])
+    row = TextHit("建材运送", 0.99, 0.11, 203 / 1080, 0.1, 0.03)
+    assert courier.order_stars(frame, row) == expected
+    clipped = TextHit("建材运送", 0.99, 0.11, 0.725, 0.1, 0.03)
+    assert courier.order_stars(frame, clipped) is None
+
+
+async def test_same_title_orders_with_different_stars_are_both_examined(monkeypatch):
+    monkeypatch.setattr(courier, "require_orders", AsyncMock())
+    monkeypatch.setattr(courier, "order_stars", lambda frame, h: 1 if h.y < 0.4 else 3)
+    monkeypatch.setattr(courier, "selected_order", AsyncMock(return_value="in_progress"))
+    rows = [TextHit("建材运送", 0.99, 0.11, y, 0.1, 0.03) for y in (0.2, 0.5)]
+    game = SimpleNamespace(
+        texts=AsyncMock(return_value=rows),
+        frame=AsyncMock(),
+        tap=AsyncMock(),
+        ctx=SimpleNamespace(log=Mock()),
+    )
+    results = await courier.dispatch_page(game, set())
+    assert [row["stars"] for row in results] == [1, 3]
+    assert game.tap.await_count == 2
