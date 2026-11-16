@@ -91,16 +91,17 @@ async def login_task(ctx: TaskContext, params: LoginParams):
 
 async def time_task(ctx: TaskContext, params: TimeParams):
     site = CloudSite(ctx.browser)
+    ctx.log("正在访问云游戏官网完成每日登录赠时签到，不进入游戏")
     await site.open()
     await site.require_identity(ctx.expected_uid)
     balance = await site.ready_balance()
     if balance["award_notice_observed"]:
-        message = "已观察到官方每日时长发放提示，并读取当前余额"
+        message = "每日云时长签到已确认：看到官方赠时提示，已读取余额"
     else:
-        message = "已读取云时长；未观察到本次发放提示，不能据此确认今日是否已领取"
+        message = "已访问官网；未看到本次赠时凭据，可能已经领取，未记为签到成功"
     ctx.log(message)
     return {
-        "status": "succeeded",
+        "status": "succeeded" if balance["award_notice_observed"] else "skipped",
         "message": message,
         "balance": balance,
         "claim_verified": balance["award_notice_observed"],
@@ -129,7 +130,7 @@ async def enter_world(ctx: TaskContext):
     game = VisualGame(ctx)
     entry_started = time.monotonic()
     deadline = entry_started + 90
-    attempts, next_click = 0, 0.0
+    attempts, update_attempts, next_click = 0, 0, 0.0
     ctx.log("等待标题画面的“进入游戏”；仅在 OCR 匹配后点击")
     while time.monotonic() < deadline:
         await site.require_identity(ctx.expected_uid)
@@ -148,7 +149,9 @@ async def enter_world(ctx: TaskContext):
             # popup. Both are bounded and the complete entry still has a cap.
             deadline = min(entry_started + 120, deadline + 15)
             continue
-        roi = (width // 3, height * 3 // 4, width // 3, height // 5)
+        # The observed cloud-client update failure is a central dialog. Include
+        # its message and retry button in the same frame as the title action.
+        roi = (width // 4, height * 3 // 10, width // 2, height * 13 // 20)
         started = time.perf_counter()
         recognized = await asyncio.to_thread(vision.text, frame, roi)
         ctx.emit(
@@ -160,11 +163,18 @@ async def enter_world(ctx: TaskContext):
                 },
             }
         )
+        update_failed = any(
+            "更新失败" in text.replace(" ", "") and score >= 0.9
+            for text, score in zip(recognized["texts"], recognized["scores"])
+        )
+        if update_failed and update_attempts >= 2 and time.monotonic() >= next_click:
+            raise TaskError("cloud_update_failed", "云游戏客户端更新重试两次仍失败，已退出")
+        wanted = "重试" if update_failed else "进入游戏"
         for text, box, score in zip(recognized["texts"], recognized["boxes"], recognized["scores"]):
             if (
-                text.replace(" ", "") == "进入游戏"
+                text.replace(" ", "") == wanted
                 and score >= 0.85
-                and attempts < 3
+                and (update_attempts < 2 if update_failed else attempts < 3)
                 and time.monotonic() >= next_click
             ):
                 x = (sum(p[0] for p in box) / 4 + roi[0]) / width
@@ -178,9 +188,13 @@ async def enter_world(ctx: TaskContext):
                     bounds["y"] + bounds["height"] * y,
                     delay=80,
                 )
-                attempts += 1
                 next_click = time.monotonic() + 8
-                ctx.log(f"已点击标题画面的“进入游戏”（第 {attempts} 次），等待地图确认")
+                if update_failed:
+                    update_attempts += 1
+                    ctx.log(f"识别到云游戏客户端更新失败，已重试（第 {update_attempts} 次）")
+                else:
+                    attempts += 1
+                    ctx.log(f"已点击标题画面的“进入游戏”（第 {attempts} 次），等待地图确认")
                 break
         await asyncio.sleep(2)
     if attempts:
@@ -316,7 +330,7 @@ TASKS = {
         "description": "进入游戏读取体力、周本次数、活跃度与都市活力；不战斗、不领奖，会占用云时长",
         "params": StatusParams,
         "run": status_task,
-        "schedulable": True,
+        "schedulable": False,
     },
     "city_vitality": {
         "name": "店长特供 · 都市活力",
@@ -358,7 +372,7 @@ TASKS = {
         "description": "进入游戏读取材料缺口和获取途径，预览计划来源，不消耗体力",
         "params": RoutineParams,
         "run": plan_task,
-        "schedulable": True,
+        "schedulable": False,
     },
     "login": {
         "name": "登录与绑定",
@@ -368,8 +382,8 @@ TASKS = {
         "schedulable": False,
     },
     "cloud_time": {
-        "name": "每日云时长检查",
-        "description": "读取免费时长与官方发放提示，不进入游戏",
+        "name": "每日云时长签到",
+        "description": "每天访问官网触发登录赠时，核对发放提示与余额；不进入游戏",
         "params": TimeParams,
         "run": time_task,
         "schedulable": True,
@@ -379,7 +393,7 @@ TASKS = {
         "description": "验证视频、截图和可选输入；会消耗云时长",
         "params": ProbeParams,
         "run": probe_task,
-        "schedulable": True,
+        "schedulable": False,
     },
 }
 

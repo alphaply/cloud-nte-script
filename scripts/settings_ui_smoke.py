@@ -40,9 +40,14 @@ async def check(base, output):
         ]
         assert (await page.request.put(routine_url, data=config)).ok
         await page.reload()
+        await page.locator(".overview-stats").wait_for()
+        assert "0次完成" == (await page.locator(".metric-value").first.inner_text()).replace("\n", "")
+        await page.screenshot(path=str(output / "overview-desktop.png"), full_page=True)
 
         async def select(container, name):
             await container.locator(".n-base-selection").click()
+            if name.endswith((" 时", " 分")):
+                await container.locator("input").fill(name.split()[0])
             await page.get_by_text(name, exact=True).last.click()
             await page.locator(".n-base-select-menu:visible").wait_for(state="hidden")
 
@@ -120,29 +125,34 @@ async def check(base, output):
         await close_modal()
         await cancel_runs()
 
-        # Simple weekly rules are saved as explicit weekday names, disabled by default.
+        # Daily plans use visual hour/minute choices; reading tools are manual only.
         await page.get_by_role("button", name="设置自动运行", exact=True).click()
-        await select(page.locator(".schedule-editor .n-form-item").nth(2), "每周指定日期")
-        await page.locator(".days").get_by_text("周日", exact=True).click()
-        await page.get_by_label("运行时间", exact=True).fill("05:10")
+        await page.locator(".schedule-editor .n-form-item").nth(1).locator(".n-base-selection").click()
+        await page.locator(".n-base-select-menu").get_by_text("每日云时长签到", exact=True).wait_for()
+        assert not await page.locator(".n-base-select-menu").get_by_text("读取账户状态", exact=True).is_visible()
+        await page.keyboard.press("Escape")
+        await select(page.locator(".time-selects .n-select").nth(0), "7 时")
+        await select(page.locator(".time-selects .n-select").nth(1), "30 分")
+        assert not await page.get_by_text("Cron", exact=False).is_visible()
         await page.screenshot(path=str(output / "schedule-desktop.png"))
         await page.get_by_role("button", name="保存计划", exact=True).click()
         await page.locator(".n-modal").wait_for(state="hidden")
         schedules = await (await page.request.get(base + "/api/v1/schedules")).json()
         assert len(schedules) == 1
         scheduled = schedules[0]
-        assert scheduled["cron"] == "10 5 * * mon,sun" and not scheduled["enabled"]
+        assert scheduled["cron"] == "30 7 * * *" and not scheduled["enabled"]
         assert scheduled["account_id"] == account["id"]
         await page.locator("nav").get_by_role("button", name="自动运行", exact=False).click()
-        await page.get_by_role("cell", name="周一、周日 05:10", exact=False).wait_for()
+        await page.get_by_role("cell", name="每天 07:30", exact=False).wait_for()
         await page.get_by_role("button", name="编辑", exact=True).click()
-        await page.get_by_label("运行时间", exact=True).fill("08:20")
+        await select(page.locator(".time-selects .n-select").nth(0), "8 时")
+        await select(page.locator(".time-selects .n-select").nth(1), "20 分")
         await page.get_by_text("启用自动运行", exact=True).click()
         await page.get_by_role("button", name="保存计划", exact=True).click()
         await page.locator(".n-modal").wait_for(state="hidden")
         schedules = await (await page.request.get(base + "/api/v1/schedules")).json()
         assert len(schedules) == 1 and schedules[0]["id"] == scheduled["id"]
-        assert schedules[0]["cron"] == "20 8 * * mon,sun" and schedules[0]["enabled"]
+        assert schedules[0]["cron"] == "20 8 * * *" and schedules[0]["enabled"]
 
         # Advanced existing cron, timezone, and run options survive opening/saving.
         body = {key: scheduled[key] for key in ["account_id", "task_id", "params"]}

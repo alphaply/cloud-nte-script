@@ -17,7 +17,7 @@ from cloud_nte.cloud_queue import QUEUE_EVENT
 from cloud_nte.models import Account, Run, RunEvent, Schedule
 from cloud_nte.process_guard import ProcessGuard, isolated_worker
 from cloud_nte.progress import recover_progress
-from cloud_nte.tasks import validate_task
+from cloud_nte.tasks import TASKS, validate_task
 from cloud_nte.worker import worker_main
 
 ACTIVE = ("queued", "running")
@@ -118,6 +118,9 @@ class Controller:
         for schedule in db.scalars(
             select(Schedule).where(Schedule.enabled.is_(True), Schedule.next_run_at <= now)
         ):
+            if not TASKS.get(schedule.task_id, {}).get("schedulable"):
+                schedule.enabled, schedule.next_run_at = False, None
+                continue
             due = schedule.next_run_at
             # Coalesce missed occurrences into at most one run after restart.
             schedule.next_run_at = next_occurrence(schedule.cron, schedule.timezone, now)

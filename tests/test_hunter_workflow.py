@@ -1,0 +1,165 @@
+from types import SimpleNamespace
+from unittest.mock import AsyncMock, Mock
+
+import pytest
+
+from cloud_nte.browser import TaskError
+from cloud_nte.game import hunter, hunter_combat
+from cloud_nte.game.budget import StaminaLedger, run_ledger
+from cloud_nte.routine import CombatConfig, FarmTarget, RoutineConfig
+
+
+@pytest.fixture
+def workflow(monkeypatch):
+    game = SimpleNamespace(
+        ctx=SimpleNamespace(), browser=SimpleNamespace(input=SimpleNamespace(release=AsyncMock()))
+    )
+    target = FarmTarget(category="hunter", target_name="音霸魔王")
+    config, ledger = RoutineConfig(), StaminaLedger(60, 0)
+    info = {"target_name": target.target_name, "reward_cost": 60, "stamina": 251}
+    monkeypatch.setattr(
+        hunter, "combat_probe", AsyncMock(return_value={"entry": info, "combat": {"cleared": True}})
+    )
+    monkeypatch.setattr(hunter, "teleport_nearby_tower", AsyncMock())
+
+    async def claim(_, entry, budget, **kwargs):
+        receipt = {
+            "target_name": target.target_name,
+            "cost": 60,
+            "before": 251,
+            "after": 191,
+            "reward_verified": True,
+        }
+        budget.confirm(251, 191, 60, reward_seen=True)
+        budget.receipts.append(receipt)
+        entry["confirmed_claim"] = receipt
+        return receipt
+
+    monkeypatch.setattr(hunter, "claim_reward", AsyncMock(side_effect=claim))
+    return game, target, config, ledger
+
+
+async def test_verified_route_uses_shared_budget_and_one_claim(workflow):
+    result = await hunter.hunter_round(*workflow)
+    assert result["reward_verified"] and workflow[3].spent == 60
+    hunter.claim_reward.assert_awaited_once()
+    hunter.teleport_nearby_tower.assert_awaited_once()
+
+
+async def test_confirmed_claim_survives_failed_retreat(workflow):
+    hunter.teleport_nearby_tower.side_effect = TaskError("recovery_tower_missing", "missing")
+    with pytest.raises(TaskError) as error:
+        await hunter.hunter_round(*workflow)
+    assert error.value.code == "hunter_exit_unconfirmed"
+    assert error.value.details["confirmed_claim"]["reward_verified"]
+    assert workflow[3].spent == 60
+    hunter.claim_reward.assert_awaited_once()
+
+
+async def test_ambiguous_debit_stops_round_and_other_stamina_steps(workflow):
+    game, _, config, _ = workflow
+    game.ctx.hunter_claim_submission = {"before": 251, "reward_verified": False}
+    with pytest.raises(TaskError, match="结果待核对"):
+        await hunter.hunter_round(*workflow)
+    hunter.combat_probe.assert_not_awaited()
+    with pytest.raises(TaskError, match="停止后续"):
+        run_ledger(game, config)
+
+
+async def test_missing_balance_after_submit_is_fatal_and_never_replayed(workflow):
+    async def unclear(game, *args, **kwargs):
+        game.ctx.hunter_claim_submission = {"claim_submitted": True, "reward_verified": False}
+        raise TaskError("stamina_unreadable", "unknown")
+
+    hunter.claim_reward.side_effect = unclear
+    with pytest.raises(TaskError) as error:
+        await hunter.hunter_round(*workflow)
+    assert error.value.code == "hunter_claim_unconfirmed"
+    assert error.value.details["original_code"] == "stamina_unreadable"
+    hunter.claim_reward.assert_awaited_once()
+    hunter.teleport_nearby_tower.assert_awaited_once()
+
+
+@pytest.mark.parametrize("error_code", ["domain_locked", "provider_network_error"])
+async def test_unavailable_target_or_disconnected_video_does_not_send_retreat_inputs(
+    workflow, error_code
+):
+    hunter.combat_probe.side_effect = TaskError(error_code, "stop", details={"safe_to_skip": True})
+    with pytest.raises(TaskError) as error:
+        await hunter.hunter_round(*workflow)
+    assert error.value.code == error_code
+    hunter.claim_reward.assert_not_awaited()
+    hunter.teleport_nearby_tower.assert_not_awaited()
+
+
+async def test_unverified_target_never_navigates_or_spends(workflow):
+    game, _, config, ledger = workflow
+    with pytest.raises(TaskError) as error:
+        await hunter.hunter_round(
+            game, FarmTarget(category="hunter", target_name="黑之书"), config, ledger
+        )
+    assert error.value.code == "hunter_unverified_target"
+    hunter.combat_probe.assert_not_awaited()
+
+
+async def test_farming_dispatches_verified_hunter_and_keeps_others_unexecuted(monkeypatch):
+    from cloud_nte.game import farming
+
+    game = SimpleNamespace(ctx=SimpleNamespace(log=Mock(), emit=Mock()))
+    config = RoutineConfig(
+        prefer_game_cultivation=False,
+        stamina_budget=60,
+        default_targets=[
+            FarmTarget(category="hunter", target_name="黑之书"),
+            FarmTarget(category="hunter", target_name="音霸魔王"),
+        ],
+    )
+
+    async def claim(game, target, config, ledger):
+        assert target.target_name == "音霸魔王"
+        ledger.confirm(251, 191, 60, reward_seen=True)
+        return {"target_name": target.target_name, "cost": 60, "reward_verified": True}
+
+    monkeypatch.setattr(farming, "hunter_round", AsyncMock(side_effect=claim))
+    monkeypatch.setattr(farming, "domain_round", AsyncMock())
+    result = await farming.stamina(game, config)
+    assert result.details["stamina_spent"] == 60
+    assert result.details["unsupported_targets"] == ["黑之书"]
+    farming.hunter_round.assert_awaited_once()
+    farming.domain_round.assert_not_awaited()
+
+
+async def test_existing_fresh_drop_does_not_start_another_fight(monkeypatch):
+    from cloud_nte.game import automatic_combat, hunter_rewards, navigation, recovery
+
+    monkeypatch.setattr(automatic_combat, "prepare", AsyncMock())
+    monkeypatch.setattr(
+        navigation,
+        "goto_domain",
+        AsyncMock(return_value={"target_name": "音霸魔王", "reward_cost": 60, "stamina": 251}),
+    )
+    monkeypatch.setattr(recovery, "recover_before_combat", AsyncMock())
+    observer = SimpleNamespace(close=AsyncMock(), read_encounter=AsyncMock())
+    monkeypatch.setattr(hunter_combat, "HunterObserver", lambda *args: observer)
+    monkeypatch.setattr(hunter_combat, "reward_waypoint", lambda frame: object())
+    monkeypatch.setattr(
+        hunter_rewards, "inspect_reward", AsyncMock(return_value={"claim_submitted": False})
+    )
+    game = SimpleNamespace(
+        ctx=SimpleNamespace(log=Mock()),
+        frame=AsyncMock(
+            side_effect=[SimpleNamespace(captured_at=1), SimpleNamespace(captured_at=2)]
+        ),
+        browser=SimpleNamespace(input=SimpleNamespace(release=AsyncMock())),
+    )
+    result = await hunter_combat.combat_probe(
+        game,
+        FarmTarget(category="hunter", target_name="音霸魔王"),
+        CombatConfig(),
+        open_reward=True,
+        ledger=StaminaLedger(60, 0),
+    )
+    assert result["combat"] == {"skipped": True, "reason": "existing_drop"}
+    assert not result["reward_verified"]
+    observer.read_encounter.assert_not_awaited()
+    hunter_rewards.inspect_reward.assert_awaited_once()

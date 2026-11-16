@@ -46,6 +46,16 @@ def navigation(monkeypatch):
                 texts = ["ESC", "F1", "F2", "F3"] if ready else []
             elif roi[1] == 972:
                 texts = ["20000/20000"] if ready else []
+            elif getattr(state, "update_failures", 0) > state.clicks:
+                return {
+                    "texts": ["更新失败，请重新尝试", "重试"],
+                    "boxes": [
+                        [[200, 180], [600, 180], [600, 220], [200, 220]],
+                        [[300, 350], [400, 350], [400, 400], [300, 400]],
+                    ],
+                    "scores": [0.99, 0.99],
+                    "latency_ms": 1,
+                }
             else:
                 texts = ["进入游戏"] if state.title else []
             return {
@@ -85,6 +95,23 @@ async def test_title_click_retries_when_first_click_did_not_enter(navigation):
     assert state.clicks == 2
     assert state.now >= 8
     assert any("进入游戏完成" in call.args[0] for call in ctx.log.call_args_list)
+
+
+async def test_known_cloud_update_dialog_retries_then_enters(navigation):
+    state, ctx = navigation
+    state.update_failures = 1
+    await tasks.enter_world(ctx)
+    assert state.clicks == 2
+    assert any("更新失败，已重试" in call.args[0] for call in ctx.log.call_args_list)
+
+
+async def test_cloud_update_retries_are_bounded(navigation):
+    state, ctx = navigation
+    state.update_failures, state.ready_after = 100, 100
+    with pytest.raises(TaskError) as error:
+        await tasks.enter_world(ctx)
+    assert error.value.code == "cloud_update_failed"
+    assert state.clicks == 2
 
 
 async def test_title_click_is_bounded_and_never_reports_unconfirmed_map(navigation):

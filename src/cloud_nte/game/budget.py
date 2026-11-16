@@ -30,6 +30,8 @@ class StaminaLedger:
 
 def run_ledger(game, config) -> StaminaLedger:
     """Daily stamina and weekly steps share the same account run's upper limit."""
+    if getattr(getattr(game, "ctx", None), "hunter_claim_submission", None):
+        raise TaskError("hunter_claim_pending", "收容结果尚未核对，停止后续体力与周本消费")
     ledger = getattr(game, "stamina_ledger", None)
     if ledger is None:
         ledger = StaminaLedger(config.stamina_budget, config.stamina_reserve)

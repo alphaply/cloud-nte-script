@@ -116,7 +116,65 @@ async def pearls(game, command):
     return asdict(await module.pearls(game))
 
 
+async def hunter_claim(game, command):
+    from importlib import import_module, reload
+
+    from cloud_nte.game.budget import StaminaLedger
+
+    if command.get("target") != "音霸魔王":
+        raise ValueError("This measured claim currently requires 音霸魔王")
+    module = reload(import_module("cloud_nte.game.hunter_rewards"))
+    return await module.claim_reward(
+        game,
+        {"target_name": command["target"], "reward_cost": 60},
+        StaminaLedger(60, 0),
+        dialog_open=command.get("dialog_open") is True,
+    )
+
+
+async def hunter_round(game, command):
+    """Run a prepared fight and submit its drop immediately, without a dev pause."""
+    import asyncio
+    from importlib import import_module, reload
+
+    from cloud_nte.browser import TaskError
+    from cloud_nte.game.budget import StaminaLedger
+    from cloud_nte.game.recovery import teleport_nearby_tower
+    from cloud_nte.routine import CombatConfig, FarmTarget
+
+    rewards = reload(import_module("cloud_nte.game.hunter_rewards"))
+    combat = reload(import_module("cloud_nte.game.hunter_combat"))
+    ledger = StaminaLedger(60, 0)
+    result = None
+    try:
+        result = await combat.combat_probe(
+            game,
+            FarmTarget.model_validate(command["target"]),
+            CombatConfig.model_validate(command.get("config", {})),
+            open_reward=True,
+            ledger=ledger,
+        )
+        receipt = await rewards.claim_reward(game, result["entry"], ledger, dialog_open=True)
+        return {**result, **receipt}
+    except TaskError as error:
+        # The diagnostic must not leave a character beside an expired drop.
+        # This is retreat only; it never replays combat or the claim.
+        await game.browser.input.release()
+        try:
+            async with asyncio.timeout(60):
+                await teleport_nearby_tower(game)
+        except (TaskError, TimeoutError) as retreat_error:
+            raise TaskError(
+                "inspection_retreat_unconfirmed",
+                "未确认安全撤离，结束诊断",
+                details={"original_code": error.code, "retreat": str(retreat_error)},
+            ) from error
+        raise
+
+
 HANDLERS = {
+    "hunter_round": hunter_round,
+    "hunter_claim": hunter_claim,
     "session_status": session_status,
     "capture_stability": capture_stability,
     "courier": courier,

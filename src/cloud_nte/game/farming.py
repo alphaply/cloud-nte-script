@@ -14,6 +14,8 @@ from cloud_nte.game.availability import (
 from cloud_nte.game.budget import StaminaLedger, run_ledger
 from cloud_nte.game.combat import fight
 from cloud_nte.game.cultivation import read_cultivation, read_recommended_console, weekly_only
+from cloud_nte.game.hunter import hunter_round
+from cloud_nte.game.hunter import supported as hunter_supported
 from cloud_nte.game.navigation import enter_domain, goto_domain, read_stamina
 from cloud_nte.game.parsing import integer_amount
 from cloud_nte.game.results import StepResult, complete, skip
@@ -219,7 +221,7 @@ async def _stamina(game, config: RoutineConfig):
                         "remaining": weekly_remaining,
                     }
                     continue
-            if target.category not in NORMAL_DOMAINS | {"weekly"}:
+            if target.category not in NORMAL_DOMAINS | {"weekly"} and not hunter_supported(target):
                 name = target.target_name or target.category
                 if name not in unsupported:
                     unsupported.append(name)
@@ -268,11 +270,12 @@ async def _stamina(game, config: RoutineConfig):
             break
         target = candidates[0]
         try:
-            result = (
-                await weekly_round(game, target, config, ledger, weekly_remaining)
-                if target.category == "weekly"
-                else await domain_round(game, target, config, ledger)
-            )
+            if target.category == "weekly":
+                result = await weekly_round(game, target, config, ledger, weekly_remaining)
+            elif target.category == "hunter":
+                result = await hunter_round(game, target, config, ledger)
+            else:
+                result = await domain_round(game, target, config, ledger)
         except TaskError as exc:
             if can_skip(exc):
                 relevant[target_key(target)] = await remember_unavailable(game, target, exc)

@@ -1,6 +1,7 @@
 """World Boss drops: locate the observed waypoint before opening any claim dialog."""
 
 import asyncio
+import re
 import time
 from functools import lru_cache
 from pathlib import Path
@@ -31,24 +32,27 @@ def reward_waypoint(frame):
     area = cv2.GaussianBlur(area, (3, 3), 0.5)
     # Try the common video sizes first. A threshold-confirmed glyph is enough;
     # scanning every remaining scale for a slightly better score adds no state.
-    for factor in (1, 0.95, 1.05, 0.9, 1.1, 0.85, 1.15):
-        scale = frame.width / 1920 * factor
-        template = cv2.resize(marker_template(), None, fx=scale, fy=scale)
-        template = cv2.GaussianBlur(template, (3, 3), 0.5)
-        h, w = template.shape
-        if h > area.shape[0] or w > area.shape[1]:
-            continue
-        scores = cv2.matchTemplate(area, template, cv2.TM_CCOEFF_NORMED)
-        _, score, _, (x, y) = cv2.minMaxLoc(scores)
-        if score >= 0.9:
-            return TextHit(
-                "boss_treasure",
-                score,
-                (left + x + w / 2) / frame.width,
-                (top + y + h / 2) / frame.height,
-                w / frame.width,
-                h / frame.height,
-            )
+    # The full glyph works best at 720p. At some distances the diamond blends
+    # into hair, while its inner face remains stable. Both use the same gate.
+    for source in (marker_template(), marker_template()[3:24, 1:19]):
+        for factor in (1, 0.95, 1.05, 0.9, 1.1, 0.85, 1.15):
+            scale = frame.width / 1920 * factor
+            template = cv2.resize(source, None, fx=scale, fy=scale)
+            template = cv2.GaussianBlur(template, (3, 3), 0.5)
+            h, w = template.shape
+            if h > area.shape[0] or w > area.shape[1]:
+                continue
+            scores = cv2.matchTemplate(area, template, cv2.TM_CCOEFF_NORMED)
+            _, score, _, (x, y) = cv2.minMaxLoc(scores)
+            if score >= 0.9:
+                return TextHit(
+                    "boss_treasure",
+                    score,
+                    (left + x + w / 2) / frame.width,
+                    (top + y + h / 2) / frame.height,
+                    w / frame.width,
+                    h / frame.height,
+                )
     return None
 
 
@@ -72,13 +76,32 @@ async def approach_reward(game, *, timeout=30):
 
     started = time.monotonic()
     deadline, confirmed, previous_frame, direction = started + timeout, 0, None, 1
+    marker_frames, marker_frame, coexistence_logged = 0, None, False
     observations = []
     while time.monotonic() < deadline:
         frame = await game.frame(fresh=True)
         reference = cv2.resize(frame.pixels, (1920, 1080))
-        if (health_fill(reference[20:105, 580:1340]) or 0) > 0.01:
-            raise TaskError("hunter_boss_returned", "Boss 血条重现，未继续靠近或领取掉落")
         marker = reward_waypoint(frame)
+        boss_visible = (health_fill(reference[20:105, 580:1340]) or 0) > 0.01
+        if marker is None:
+            marker_frames = 0
+        elif frame.captured_at != marker_frame:
+            marker_frames += 1
+            marker_frame = frame.captured_at
+        # This routine starts after an independently confirmed clear. A fresh
+        # drop remains actionable even if a bar appears; the bar alone cannot
+        # tell a new encounter, phase transition and expired reward apart.
+        if boss_visible:
+            if not marker:
+                raise TaskError(
+                    "hunter_boss_returned", "Boss 血条可见且未确认现存掉落，停止靠近并保留诊断"
+                )
+            if marker_frames < 2:
+                await asyncio.sleep(0.3)
+                continue
+            if not coexistence_logged:
+                game.ctx.log("血条与掉落标记同时可见，连续新帧确认掉落后继续核对收容交互")
+                coexistence_logged = True
         interaction = reward_interaction(await game.texts(INTERACTION))
         observations.append(
             {
@@ -91,6 +114,7 @@ async def approach_reward(game, *, timeout=30):
                 if marker
                 else None,
                 "interaction": interaction.text if interaction else None,
+                "boss_visible": boss_visible,
             }
         )
         if marker and interaction and previous_frame != frame.captured_at:
@@ -125,3 +149,94 @@ async def inspect_reward(game):
     await game.press("f", settle=0.8)
     await game.capture_evidence("hunter_reward_dialog")
     return {"interaction": interaction.text, "claim_submitted": False, "reward_verified": False}
+
+
+def claim_feedback(hits):
+    """Known post-submit feedback, including the observed expired-drop toast."""
+    values = [normalized_text(h.text) for h in hits if h.score >= 0.85]
+    if any("谢礼已被回收" in text for text in values):
+        return "expired"
+    if any(text in {"获得道具", "获得物品", "获得奖励", "奖励获得"} for text in values):
+        return "reward"
+    return None
+
+
+async def wait_claim_feedback(game, *, timeout=12):
+    deadline = time.monotonic() + timeout
+    while time.monotonic() < deadline:
+        feedback = claim_feedback(await game.texts((0.2, 0.08, 0.6, 0.5), fresh=True))
+        if feedback == "expired":
+            await game.capture_evidence("hunter_drop_expired")
+            raise TaskError("hunter_drop_expired", "游戏提示谢礼已被回收，本轮未领取，不重复提交")
+        if feedback == "reward":
+            return
+        await asyncio.sleep(0.3)
+    await game.capture_evidence("hunter_claim_unconfirmed")
+    raise TaskError("hunter_claim_unconfirmed", "已提交一次收容但未确认奖励，停止重复提交")
+
+
+async def claim_reward(game, info, ledger, *, dialog_open=False):
+    """Submit one observed 60-stamina claim; a pending submission is never replayed."""
+    from cloud_nte.game.navigation import read_stamina
+
+    pending = getattr(game.ctx, "hunter_claim_submission", None)
+    if pending:
+        raise TaskError("hunter_claim_pending", "本会话已提交收容，先核对结果，不重复点击")
+    if not dialog_open:
+        await inspect_reward(game)
+    await game.wait_text("领取奖励", (0.4, 0.29, 0.21, 0.09))
+    body = await game.texts((0.35, 0.45, 0.32, 0.1))
+    costs = []
+    for hit in body:
+        match = re.fullmatch(
+            r"是否消耗(\d+)[「『\"]?本性像素[」』\"]?领取奖励", normalized_text(hit.text)
+        )
+        if hit.score >= 0.9 and match:
+            costs.append(int(match[1]))
+    if costs != [60] or info["reward_cost"] != 60:
+        raise TaskError("hunter_cost_unconfirmed", "收容确认框未核对到单次 60 体力，未提交")
+    before, capacity = await read_stamina(game, (0.81, 0.015, 0.09, 0.06))
+    if not ledger.affordable(before, 60):
+        raise TaskError("stamina_budget", "体力或本轮预算不足，未提交收容")
+    receipt = {
+        "target_name": info["target_name"],
+        "cost": 60,
+        "before": before,
+        "capacity": capacity,
+        "claim_submitted": True,
+        "reward_verified": False,
+    }
+    # Arm before dispatch: a timeout after mouse-down must not permit a second debit.
+    game.ctx.hunter_claim_submission = receipt
+    await game.click_text("确认", (0.52, 0.62, 0.18, 0.08), settle=0.5)
+    await wait_claim_feedback(game)
+    await game.capture_evidence("hunter_claim_reward")
+    receipt["reward_observed"] = True
+    # World drops do not promise the ordinary instance's reward footer. The
+    # world map has the same verified top-right balance as the claim dialog.
+    await game.dismiss_reward()
+    await game.press("m")
+    await game.wait_text("都市闲趣", (0, 0.8, 0.2, 0.18))
+    await game.wait_text("异象委托", (0.85, 0.8, 0.15, 0.18))
+    after, capacity = await read_stamina(game, (0.81, 0.015, 0.09, 0.06))
+    ledger.confirm(before, after, 60, reward_seen=True)
+    receipt.update(after=after, capacity=capacity, reward_verified=True)
+    ledger.receipts.append(receipt)
+    info["confirmed_claim"] = receipt
+    game.ctx.emit(
+        {
+            "type": "step_result",
+            "message": "追猎收容奖励与体力扣减已确认",
+            "details": {
+                "step": "stamina_claim",
+                "status": "succeeded",
+                "verified": True,
+                "details": receipt,
+            },
+        }
+    )
+    game.ctx.hunter_claim_submission = None
+    await game.capture_evidence("hunter_claim_balance")
+    await game.press("Escape")
+    await game.wait_map()
+    return receipt

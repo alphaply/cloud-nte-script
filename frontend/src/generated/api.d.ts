@@ -918,7 +918,7 @@ export interface components {
              */
             version: 1;
             /** Steps */
-            steps?: ("mail" | "stamina" | "coffee" | "furniture" | "courier" | "pearls" | "fountain" | "gifts" | "activity_rewards" | "battle_pass" | "weekly")[];
+            steps?: ("mail" | "stamina" | "coffee" | "furniture" | "courier" | "pearls" | "fountain" | "gifts" | "activity_rewards" | "weekly")[];
             /**
              * Prefer Game Cultivation
              * @default true

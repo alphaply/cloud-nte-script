@@ -3,6 +3,7 @@ import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { NAlert, NButton, NEmpty, NForm, NFormItem, NInput, NModal, NSelect, NSwitch, NTag, useMessage, useDialog } from 'naive-ui'
 import { api, defaults, statusLabels, timeLabel, type Account, type AuthStatus, type Run, type RunEvent, type Schedule, type Task, type QueueStats } from './api'
 import LiveSession from './LiveSession.vue'
+import OverviewStats from './OverviewStats.vue'
 import TaskParameters from './TaskParameters.vue'
 import ScheduleEditor, { type ScheduleBody } from './ScheduleEditor.vue'
 import { commonTasks } from './taskOptions'
@@ -25,7 +26,6 @@ const tabs = [{id:'overview',label:'运行总览',icon:'◈'},{id:'accounts',lab
 const title = computed(() => tabs.find(t=>t.id===tab.value)?.label)
 const active = computed(() => runs.value.find(r=>r.status==='running'))
 const waiting = computed(() => runs.value.filter(r=>r.status==='queued'))
-const todayRuns = computed(() => runs.value.filter(r=>new Date(r.created_at*1000).toDateString()===new Date().toDateString()))
 const accountOptions = computed(() => accounts.value.filter(a=>a.enabled).map(a=>({label:a.name,value:a.id})))
 const taskOptions = computed(() => (developerTask.value?tasks.value.filter(t=>!commonTasks(tasks.value).includes(t)&&t.id!=='login'):commonTasks(tasks.value)).map(t=>({label:t.name,value:t.id})))
 const task = computed(() => tasks.value.find(t=>t.id===selectedTask.value))
@@ -84,7 +84,7 @@ onBeforeUnmount(()=>{clearInterval(poll);stream?.close();window.removeEventListe
       <NAlert v-if="diagnostics && !diagnostics.browser_installed" type="warning" style="margin-bottom:20px">浏览器运行时尚未就绪。请按 README 安装运行时后启动账号登录。</NAlert>
       <template v-if="tab==='overview'">
         <NAlert v-if="queueStats?.current" type="info" style="margin-bottom:20px">{{ queueStats.current.node }} 官方队列：第 {{ queueStats.current.position ?? '—' }} / {{ queueStats.current.total ?? '—' }} 名，已等待 {{ Math.floor(queueStats.current.wait_seconds/60) }} 分钟。<NButton text type="primary" @click="tab='queue'">查看排队统计 →</NButton></NAlert>
-        <div class="stats"><div class="stat"><span>管理账号</span><strong>{{ accounts.length.toString().padStart(2,'0') }}</strong><small>{{ accounts.filter(a=>a.auth_status==='ready').length }} 个已登录</small></div><div class="stat"><span>今日执行</span><strong>{{ todayRuns.length.toString().padStart(2,'0') }}</strong><small>{{ todayRuns.filter(r=>r.status==='succeeded').length }} 个已完成</small></div><div class="stat"><span>等待队列</span><strong>{{ waiting.length.toString().padStart(2,'0') }}</strong><small>按加入顺序依次运行</small></div><div class="stat"><span>已启用计划</span><strong>{{ schedules.filter(s=>s.enabled).length.toString().padStart(2,'0') }}</strong><small>Asia/Shanghai · UTC+8</small></div></div>
+        <OverviewStats :accounts="accounts" :runs="runs" :schedules="schedules" :tasks="tasks" @schedules="tab='schedules'"/>
         <div class="overview-grid"><section class="panel current-run"><div class="section-title"><h2>当前执行</h2><span class="subtle">LIVE STATUS</span></div><template v-if="active"><div class="run-orbit running">◈</div><h3>{{ taskName(active.task_id) }}</h3><p>{{ name(active.account_id) }} · 开始于 {{ timeLabel(active.started_at) }}</p><NButton type="primary" secondary @click="openDetail(active)">查看执行与实时画面</NButton></template><template v-else><div class="run-orbit">◈</div><h3>一切就绪，等待下一次出发</h3><p>添加账号并完成登录，即可安排你的第一个任务。</p><NButton @click="runDaily()" :disabled="busy">{{ accounts.length?'立即运行日常':'添加第一个账号' }} →</NButton></template></section><section class="panel quick-start"><div class="section-title"><h2>开始使用</h2><span class="subtle">QUICK START</span></div><div class="step"><b>01</b><div><h3>添加并绑定账号</h3><p>为每个账号保留独立登录状态。</p></div></div><div class="step"><b>02</b><div><h3>完成一次登录</h3><p>在接管画面中处理验证码与短信。</p></div></div><div class="step"><b>03</b><div><h3>安排任务与计划</h3><p>按账号安排日常与周活，定时执行。</p></div></div><div class="poc-note">利用赠送的云游戏时长，无需运行本地游戏客户端。先保存任务配置，再启用计划。运行会占用云时长，部分日常、周活与浏览器适配仍在验证，请在运行详情核对结果。</div></section></div>
       </template>
       <CloudQueue v-if="tab==='queue'" :stats="queueStats" @open="openQueueRun"/>

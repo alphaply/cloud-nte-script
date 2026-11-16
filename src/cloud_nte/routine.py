@@ -19,7 +19,6 @@ StepId = Literal[
     "fountain",
     "gifts",
     "activity_rewards",
-    "battle_pass",
     "weekly",
 ]
 FarmCategory = Literal[
@@ -45,7 +44,6 @@ STEP_LABELS = {
     "fountain": "喷泉签到",
     "gifts": "羁遇赠礼",
     "activity_rewards": "活跃度奖励",
-    "battle_pass": "环期任务奖励",
     "weekly": "异象巡礼周本",
 }
 DEFAULT_STEPS: list[StepId] = [
@@ -58,7 +56,6 @@ DEFAULT_STEPS: list[StepId] = [
     "fountain",
     "gifts",
     "activity_rewards",
-    "battle_pass",
 ]
 
 
@@ -172,7 +169,7 @@ class CityConfig(StrictModel):
 
 class RoutineConfig(StrictModel):
     version: Literal[1] = 1
-    steps: list[StepId] = Field(default_factory=lambda: list(DEFAULT_STEPS), max_length=11)
+    steps: list[StepId] = Field(default_factory=lambda: list(DEFAULT_STEPS), max_length=10)
     prefer_game_cultivation: bool = True
     use_weekday_plan: bool = False
     weekday_targets: dict[int, list[FarmTarget]] = Field(default_factory=dict)
@@ -188,6 +185,16 @@ class RoutineConfig(StrictModel):
     weekly: WeeklyConfig = Field(default_factory=WeeklyConfig)
     city: CityConfig = Field(default_factory=CityConfig)
     continue_on_step_failure: bool = True
+
+    @field_validator("steps", mode="before")
+    @classmethod
+    def discard_retired_steps(cls, values):
+        # Old backups and queued run snapshots must not restore the removed F2 step.
+        return (
+            [step for step in values if step != "battle_pass"]
+            if isinstance(values, list)
+            else values
+        )
 
     @field_validator("steps")
     @classmethod
@@ -324,7 +331,7 @@ def apply_preset(config: RoutineConfig, preset_id: str) -> RoutineConfig:
     if preset_id == "daily":
         data["steps"] = list(DEFAULT_STEPS)
     elif preset_id == "rewards_only":
-        data["steps"] = ["mail", "coffee", "furniture", "activity_rewards", "battle_pass"]
+        data["steps"] = ["mail", "coffee", "furniture", "courier", "pearls", "activity_rewards"]
     elif preset_id == "balanced_week":
         data["use_weekday_plan"] = True
         categories = [

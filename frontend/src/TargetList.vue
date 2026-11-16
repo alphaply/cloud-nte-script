@@ -18,7 +18,7 @@ function category(index:number,value:FarmTarget['category']){patch(index,{catego
       <label>副本 / Boss 名称<NSelect :value="target.target_name||null" filterable tag :options="names(target)" placeholder="选择名称，也可输入完整名称" @update:value="value=>patch(index,{target_name:value})"/></label>
       <label>领奖次数<NInputNumber :value="target.runs" :min="1" :max="50" @update:value="value=>patch(index,{runs:value??1})"/></label>
       <NButton quaternary type="error" @click="remove(index)">移除</NButton>
-      <p v-if="target.category==='hunter'" class="target-note">追猎收容尚未通过验收，当前体力任务会跳过此类目标。名称可先保存。</p>
+      <p v-if="target.category==='hunter'" class="target-note">音霸魔王已通过无头收容实测，每次领取消耗 60 体力。其余追猎目标可保存，当前执行时跳过。</p>
       <details v-if="!target.target_name" class="legacy-target"><summary>尚未选择名称 · 兼容旧列表位置 {{target.stage}}</summary><p>请优先选择完整名称；未修改的旧配置继续保留原位置，不自动猜测对应 Boss。</p><NInputNumber :value="target.stage" :min="1" :max="30" @update:value="value=>patch(index,{stage:value??1})"/></details>
     </div>
     <p v-if="!modelValue.length" class="helper">暂无目标。</p>

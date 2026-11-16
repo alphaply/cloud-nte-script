@@ -33,7 +33,7 @@ export function timingCron(value: Timing): string {
 
 export function scheduleLabel(cron: string): string {
   const value = parseTiming(cron)
-  if(value.frequency==='custom') return `自定义 · ${cron}`
+  if(value.frequency==='custom') return '沿用原有时间安排'
   const frequency = value.frequency==='daily'?'每天':value.frequency==='workdays'?'周一至周五':days.filter(d=>value.weekdays.includes(d)).map(d=>dayLabels[days.indexOf(d)]).join('、')
   return `${frequency} ${value.time}`
 }

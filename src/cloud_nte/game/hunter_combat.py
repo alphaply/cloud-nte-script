@@ -315,7 +315,7 @@ async def fight_hunter(game, target_name, config, *, observer=None):
     )
 
 
-async def combat_probe(game, target, config, *, open_reward=False):
+async def combat_probe(game, target, config, *, open_reward=False, ledger=None):
     """A bounded, no-claim diagnostic; production farming is enabled separately."""
     from cloud_nte.game.automatic_combat import prepare
     from cloud_nte.game.navigation import goto_domain
@@ -329,9 +329,33 @@ async def combat_probe(game, target, config, *, open_reward=False):
     info = await goto_domain(game, target)
     if info["reward_cost"] != 60:
         raise TaskError("hunter_cost_unconfirmed", "追猎入口未确认单次 60 体力，未进入战斗")
+    if ledger is not None and not ledger.affordable(info["stamina"], 60):
+        raise TaskError("stamina_budget", "体力或预算不足，未开始追猎战斗")
     await recover_before_combat(game, target, info, config)
     observer = HunterObserver(game, info["target_name"])
     try:
+        # A previous interrupted run can leave an unclaimed drop. Inspect it
+        # before engaging; a new kill is not a prerequisite for claiming it.
+        frame = await game.frame(fresh=True)
+        existing_drop = await asyncio.to_thread(reward_waypoint, frame)
+        if existing_drop:
+            await asyncio.sleep(0.3)
+            second = await game.frame(fresh=True)
+            if second.captured_at > frame.captured_at and await asyncio.to_thread(
+                reward_waypoint, second
+            ):
+                game.ctx.log("发现现存掉落，优先核对收容，不重复开战")
+                receipt = {
+                    "diagnostic_only": True,
+                    "reward_verified": False,
+                    "combat": {"skipped": True, "reason": "existing_drop"},
+                    "entry": info,
+                }
+                if open_reward:
+                    from cloud_nte.game.hunter_rewards import inspect_reward
+
+                    receipt["interaction"] = await inspect_reward(game)
+                return receipt
         for index in range(28):
             if await observer.read_encounter(game):
                 game.ctx.log("已确认目标 Boss 名称与血条，开始自动排轴")

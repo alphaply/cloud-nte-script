@@ -49,6 +49,10 @@ FATAL_CODES = {
     "insufficient_time",
     "time_budget",
     "domain_exit_unconfirmed",
+    "hunter_exit_unconfirmed",
+    "hunter_claim_pending",
+    "hunter_claim_unconfirmed",
+    "reward_debit_unconfirmed",
 }
 
 
@@ -95,7 +99,6 @@ async def execute_steps(game, config, steps):
         "fountain": lambda game: fountain(game, config),
         "gifts": lambda game: gifts(game, config),
         "activity_rewards": daily.activity_rewards,
-        "battle_pass": daily.battle_pass,
         "stamina": lambda game: stamina(game, config),
         "weekly": lambda game: weekly(game, config),
     }

@@ -40,13 +40,52 @@ def test_centered_seven_meter_drop_with_character_background(width):
     assert marker and abs(marker.x - 0.5) < 0.01 and abs(marker.y - 0.347) < 0.01
 
 
+@pytest.mark.parametrize("width", [1920, 1280])
+def test_actual_twelve_meter_drop_over_character_hair(width):
+    pixels = np.zeros((1080, 1920, 3), dtype=np.uint8)
+    pixels[350:470, 870:1030] = cv2.imread("tests/fixtures/hunter_drop_over_hair.png")
+    pixels = cv2.resize(pixels, (width, round(width * 9 / 16)))
+    frame = SimpleNamespace(pixels=pixels, width=width, height=pixels.shape[0])
+    marker = reward_waypoint(frame)
+    assert marker and abs(marker.x - 0.5) < 0.01 and abs(marker.y - 0.381) < 0.01
+
+
 async def test_visible_boss_stops_reward_navigation_before_any_input():
-    frame = replay()
+    frame = replay("hunter_no_drop_region")
     frame.pixels[20:105, 580:1340] = cv2.imread("tests/fixtures/hunter_header_battle.png")
     game = SimpleNamespace(frame=AsyncMock(return_value=frame), texts=AsyncMock())
     with pytest.raises(TaskError) as error:
         await approach_reward(game)
     assert error.value.code == "hunter_boss_returned"
+    game.texts.assert_not_awaited()
+
+
+async def test_fresh_drop_and_interaction_are_not_vetoed_by_returned_bar():
+    frames = [replay() for _ in range(3)]
+    for number, frame in enumerate(frames, 1):
+        frame.captured_at = number
+        frame.pixels[20:105, 580:1340] = cv2.imread("tests/fixtures/hunter_header_battle.png")
+    label = TextHit("炭团的谢礼", 0.99, 0.66, 0.55, 0.1, 0.03)
+    game = SimpleNamespace(
+        frame=AsyncMock(side_effect=frames),
+        texts=AsyncMock(return_value=[label]),
+        ctx=SimpleNamespace(log=Mock()),
+        browser=SimpleNamespace(input=SimpleNamespace(hold=AsyncMock())),
+    )
+    assert await approach_reward(game) == label
+    assert game.frame.await_count == 3
+    game.browser.input.hold.assert_not_awaited()
+    game.ctx.log.assert_called_once()
+
+
+async def test_returned_bar_with_vanished_drop_does_not_keep_walking():
+    first, second = replay(), replay("hunter_no_drop_region")
+    for index, frame in enumerate((first, second), 1):
+        frame.captured_at = index
+        frame.pixels[20:105, 580:1340] = cv2.imread("tests/fixtures/hunter_header_battle.png")
+    game = SimpleNamespace(frame=AsyncMock(side_effect=[first, second]), texts=AsyncMock())
+    with pytest.raises(TaskError, match="现存掉落"):
+        await approach_reward(game)
     game.texts.assert_not_awaited()
 
 

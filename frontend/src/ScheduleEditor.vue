@@ -22,6 +22,10 @@ const taskOptions=computed(()=>{
   return choices.map(t=>({label:t.name,value:t.id}))
 })
 const summary=computed(()=>{try{return scheduleLabel(timingCron(timing.value))}catch{return '请选择星期和时间'}})
+const hour=computed({get:()=>Number(timing.value.time.split(':')[0]),set:value=>{timing.value.time=`${String(value).padStart(2,'0')}:${timing.value.time.split(':')[1]}`}})
+const minute=computed({get:()=>Number(timing.value.time.split(':')[1]),set:value=>{timing.value.time=`${timing.value.time.split(':')[0]}:${String(value).padStart(2,'0')}`}})
+const hours=Array.from({length:24},(_,value)=>({value,label:`${value} 时`}))
+const minutes=Array.from({length:60},(_,value)=>({value,label:`${value} 分`}))
 function toggleDay(day:string,on:boolean){timing.value.weekdays=on?[...timing.value.weekdays,day]:timing.value.weekdays.filter(d=>d!==day)}
 function changeTask(id:string){taskId.value=id;params.value=defaults(task.value)}
 function save(){try{if(!account.value)throw new Error('请先选择账号');emit('save',{account_id:account.value,task_id:taskId.value,params:params.value,cron:timingCron(timing.value),timezone:timezone.value,enabled:enabled.value},props.schedule?.id)}catch(e){message.error((e as Error).message)}}
@@ -31,18 +35,18 @@ function save(){try{if(!account.value)throw new Error('请先选择账号');emit
     <NForm class="schedule-editor" :disabled="busy">
       <NFormItem label="账号"><NSelect v-model:value="account" :options="accountOptions" placeholder="选择账号"/></NFormItem>
       <NFormItem label="运行内容"><NSelect :value="taskId" :options="taskOptions" @update:value="changeTask"/></NFormItem>
-      <p class="helper">日常任务按该账号勾选的步骤依次执行，之后修改日常设置也会用于下次自动运行。</p>
-      <NFormItem label="重复"><NSelect v-model:value="timing.frequency" :options="[{value:'daily',label:'每天'},{value:'workdays',label:'周一至周五'},{value:'weekly',label:'每周指定日期'},{value:'custom',label:'自定义时间规则（高级）'}]"/></NFormItem>
-      <div v-if="timing.frequency==='weekly'" class="days"><NCheckbox v-for="(day,i) in days" :key="day" :checked="timing.weekdays.includes(day)" @update:checked="toggleDay(day,$event)">{{dayLabels[i]}}</NCheckbox></div>
-      <NFormItem v-if="timing.frequency!=='custom'" label="运行时间"><input v-model="timing.time" type="time" aria-label="运行时间" class="time-input" :disabled="busy"/></NFormItem>
-      <NFormItem v-else label="Cron（分 时 日 月 周）"><NInput v-model:value="timing.custom" placeholder="0 9 * * *"/></NFormItem>
+      <p class="helper">{{taskId==='cloud_time'?'每天访问云游戏官网，触发登录赠时并核对发放提示。无需进入游戏。':'使用这个账号在日常设置中保存的配置。'}}</p>
+      <NAlert v-if="!task?.schedulable" type="info" style="margin-bottom:16px">此任务已改为手动运行，请改选日常或云时长签到。</NAlert>
+      <div v-if="timing.frequency!=='custom'" class="daily-time"><label>{{timing.frequency==='daily'?'每天几点开始':'运行时间'}}</label><div class="time-selects"><NSelect v-model:value="hour" filterable :options="hours" aria-label="运行小时"/><span>:</span><NSelect v-model:value="minute" filterable :options="minutes" aria-label="运行分钟"/></div><div class="quick-times"><NButton v-for="time in ['07:00','09:00','12:00','20:00']" :key="time" size="small" :type="timing.time===time?'primary':'default'" secondary @click="timing.time=time">{{time}}</NButton></div></div>
+      <div v-else class="legacy-rule"><p>已保留这个计划原来的时间安排。</p><NButton secondary type="primary" style="margin:12px 0" @click="timing.frequency='daily'">改为每天定时</NButton></div>
+      <details class="date-options" :open="timing.frequency==='weekly'||timing.frequency==='workdays'"><summary>调整执行日期（可选）</summary><NSelect v-model:value="timing.frequency" :options="[{value:'daily',label:'每天'},{value:'workdays',label:'周一至周五'},{value:'weekly',label:'每周指定日期'}]"/><div v-if="timing.frequency==='weekly'" class="days"><NCheckbox v-for="(day,i) in days" :key="day" :checked="timing.weekdays.includes(day)" @update:checked="toggleDay(day,$event)">{{dayLabels[i]}}</NCheckbox></div></details>
       <NAlert type="info" :show-icon="false">{{summary}} · {{timezone}}</NAlert>
-      <details class="timezone"><summary>时区设置</summary><NInput v-model:value="timezone" placeholder="Asia/Shanghai" style="margin-top:12px"/></details>
+      <details class="timezone"><summary>高级时间设置</summary><NFormItem label="时区" style="margin-top:12px"><NInput v-model:value="timezone" placeholder="Asia/Shanghai"/></NFormItem><NFormItem v-if="timing.frequency==='custom'" label="原有 Cron 规则"><NInput v-model:value="timing.custom"/></NFormItem></details>
       <TaskParameters v-model="params" :task="task"/>
       <NCheckbox v-model:checked="enabled">启用自动运行</NCheckbox>
       <p class="helper">多个账号依次执行；同一账号仍在运行时，不会重复加入队列。</p>
     </NForm>
-    <NButton type="primary" block :loading="busy" :disabled="!account" @click="save">保存计划</NButton>
+    <NButton type="primary" block :loading="busy" :disabled="!account||!task?.schedulable" @click="save">保存计划</NButton>
   </NModal>
 </template>
-<style scoped>.days{display:flex;gap:12px;flex-wrap:wrap;margin:0 0 22px}.time-input{font:inherit;min-width:150px;padding:8px 12px;border:1px solid #d9dee5;border-radius:6px;color:#334155;background:white}.timezone{margin:16px 0;font-size:13px;color:#667181}.timezone summary{cursor:pointer}</style>
+<style scoped>.days{display:flex;gap:12px;flex-wrap:wrap;margin:16px 0}.daily-time{background:#f6f8fb;border:1px solid #e4eaf2;border-radius:12px;padding:18px;margin:16px 0}.daily-time>label{font-size:13px;font-weight:600;color:#46566e}.time-selects{display:flex;align-items:center;gap:12px;margin:14px 0}.time-selects .n-select{flex:1;min-width:0}.time-selects>span{font-size:22px;color:#7d8fa8}.quick-times{display:flex;flex-wrap:wrap;gap:8px}.timezone,.date-options{margin:16px 0;font-size:13px;color:#667181}summary{cursor:pointer}.date-options>summary{margin-bottom:12px}.legacy-rule{font-size:13px;color:#64748b}</style>
