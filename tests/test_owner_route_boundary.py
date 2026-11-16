@@ -1,0 +1,101 @@
+"""Replay the tower waypoint at the wall; allow only explicit pixel tolerance."""
+
+from pathlib import Path
+from types import SimpleNamespace
+from unittest.mock import AsyncMock, Mock
+
+import pytest
+
+from cloud_nte.browser import TaskError
+from cloud_nte.game import city, fountain
+from cloud_nte.game.visual import TextHit, VisualGame
+
+BOUNDS = (93, 157, 99, 163)
+
+
+@pytest.mark.parametrize(
+    "x,y,allowed",
+    [
+        (92, 156, True),
+        (100, 164, True),
+        (91.9, 162, False),
+        (100.1, 162, False),
+        (95, 155.9, False),
+        (95, 164.1, False),
+    ],
+)
+def test_explicit_tolerance_never_exceeds_one_reference_pixel(x, y, allowed):
+    hit = TextHit("minimap_tower", 0.99, x / 1920, y / 1080, 0.01, 0.02)
+    assert fountain.in_box(hit, BOUNDS, tolerance=1) is allowed
+
+
+@pytest.mark.parametrize("tolerance,reached", [(0, False), (1, True)])
+async def test_actual_wall_capture_stops_without_another_step_only_with_opt_in(
+    monkeypatch,
+    tolerance,
+    reached,
+):
+    import cv2
+    import numpy as np
+
+    crop = cv2.imread(str(Path(__file__).parent / "fixtures/owner_route/wall_minimap.png"))
+    frame = np.zeros((1080, 1920, 3), dtype=np.uint8)
+    frame[25:250, 40:260] = crop
+    sample = SimpleNamespace(pixels=frame, width=1920, height=1080)
+    reader = SimpleNamespace(frame=AsyncMock(return_value=sample))
+    hits = await VisualGame.markers(reader, "minimap_tower", fountain.MINIMAP, fresh=True)
+    assert len(hits) == 1 and hits[0].score > 0.99
+    assert (hits[0].x * 1920, hits[0].y * 1080) == (92.5, 162)
+    reader.frame.assert_awaited_once_with(fresh=True)
+    assert not fountain.in_box(hits[0], BOUNDS)  # The old exact bounds miss it.
+
+    monkeypatch.setattr(fountain, "asyncio", SimpleNamespace(sleep=AsyncMock()))
+    game = SimpleNamespace(
+        markers=AsyncMock(return_value=hits),
+        map_ready=AsyncMock(return_value=True),
+        capture_evidence=AsyncMock(),
+        ctx=SimpleNamespace(log=Mock()),
+        browser=SimpleNamespace(input=SimpleNamespace(hold=AsyncMock())),
+    )
+    if reached:
+        await fountain.walk_to(game, "minimap_tower", BOUNDS, "a", arrival_tolerance=tolerance)
+        game.browser.input.hold.assert_not_awaited()
+        game.capture_evidence.assert_awaited_once()
+    else:
+        with pytest.raises(TaskError) as error:
+            await fountain.walk_to(game, "minimap_tower", BOUNDS, "a")
+        assert error.value.code == "route_stalled"
+        assert game.browser.input.hold.await_count == 6
+
+
+async def test_only_owner_two_legs_opt_in_without_extending_motion_limits(monkeypatch):
+    monkeypatch.setattr(city, "teleport_owner_tower", AsyncMock())
+    monkeypatch.setattr(city, "recenter", AsyncMock())
+    walk = AsyncMock()
+    monkeypatch.setattr(city, "walk_to", walk)
+    game = SimpleNamespace(find=AsyncMock(return_value=True), capture_evidence=AsyncMock())
+    await city.navigate_owner_cafe(game)
+    assert len(walk.await_args_list) == 2
+    assert [call.kwargs["arrival_tolerance"] for call in walk.await_args_list] == [1, 0.5]
+    assert [call.kwargs["motion_limit"] for call in walk.await_args_list] == [15, 6]
+    assert [call.args[3] for call in walk.await_args_list] == ["a", "d"]
+    assert walk.await_args_list[1].args[2] == (87, 142, 89, 143)
+    assert walk.await_args_list[1].kwargs["fine_distance"] == 5
+    assert "fine_distance" not in walk.await_args_list[0].kwargs
+
+
+async def test_door_probe_releases_input_before_any_forward_entry(monkeypatch):
+    monkeypatch.setattr(city, "teleport_owner_tower", AsyncMock())
+    monkeypatch.setattr(city, "recenter", AsyncMock())
+    monkeypatch.setattr(city, "walk_to", AsyncMock())
+    controls = SimpleNamespace(release=AsyncMock(), hold=AsyncMock())
+    game = SimpleNamespace(
+        browser=SimpleNamespace(input=controls),
+        capture_evidence=AsyncMock(),
+        find=AsyncMock(),
+    )
+    await city.navigate_owner_cafe(game, stop_at_door=True)
+    controls.release.assert_awaited_once()
+    controls.hold.assert_not_awaited()
+    game.find.assert_not_awaited()
+    game.capture_evidence.assert_awaited_once_with("owner_door_approach")

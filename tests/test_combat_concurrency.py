@@ -49,7 +49,8 @@ async def test_slow_ocr_does_not_block_new_hud_frames_or_short_attacks(monkeypat
         ocr_started.set()
         await asyncio.Event().wait()
 
-    observer.read_tile = slow_read
+    # Counter and health reads share this boundary after counter parsing was unified.
+    observer.read_pixels = slow_read
     observer.request.set()
     monkeypatch.setattr(continuous_combat, "CombatObserver", lambda game: observer)
     task = asyncio.create_task(

@@ -1,0 +1,18 @@
+{
+  "source": "own official headless cloud game captures 2026-11-16",
+  "crop": [
+    1382,
+    43,
+    518,
+    983
+  ],
+  "screen": [
+    1920,
+    1080
+  ],
+  "scrolls": {
+    "top": 0,
+    "one_notch": 1,
+    "three_notches": 3
+  }
+}

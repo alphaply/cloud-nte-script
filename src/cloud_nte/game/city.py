@@ -134,6 +134,10 @@ async def teleport_owner_tower(game):
     await game.wait_text("一咖舍", (0.8, 0.06, 0.18, 0.07), contains=True)
     await game.wait_text("卷叶榕大道店", (0.73, 0.2, 0.26, 0.08), contains=True)
     towers = await game.markers("map_tower", (0.43, 0.46, 0.065, 0.085), fresh=True)
+    if not towers:
+        # The player arrow may cover the tower's lower half at this named shop.
+        # An ambiguous full glyph must never be replaced by a partial guess.
+        towers = await game.markers("map_tower_cap", (0.43, 0.46, 0.065, 0.085))
     if len(towers) != 1:
         raise TaskError("owner_teleport_missing", "未确认一咖舍附近的海默塔，停止导航")
     await game.tap(towers[0].x, towers[0].y)
@@ -142,7 +146,7 @@ async def teleport_owner_tower(game):
     await game.wait_map()
 
 
-async def navigate_owner_cafe(game):
+async def navigate_owner_cafe(game, *, stop_at_door=False):
     await teleport_owner_tower(game)
     await recenter(game)
     await walk_to(
@@ -153,17 +157,24 @@ async def navigate_owner_cafe(game):
         motion_limit=15,
         missing_limit=4,
         route_label="店长路线",
+        arrival_tolerance=1,
     )
     await recenter(game)
     await walk_to(
         game,
         "minimap_tower",
-        (86, 140, 91, 145),
+        (87, 142, 89, 143),
         "d",
         motion_limit=6,
         missing_limit=2,
         route_label="店长路线",
+        arrival_tolerance=0.5,
+        fine_distance=5,
     )
+    if stop_at_door:
+        await game.browser.input.release()
+        await game.capture_evidence("owner_door_approach")
+        return
     for pulse in range(7):
         if await game.find("库存", (0.26, 0.02, 0.16, 0.07), fresh=True) and await game.find(
             "收入", (0.43, 0.02, 0.1, 0.07)

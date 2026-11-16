@@ -18,7 +18,7 @@ from cloud_nte.game.visual import TextHit, merge_marker_scales, normalized_text
 def templates():
     images = [
         cv2.imread(str(Path(__file__).parent / "assets" / f"{name}.png"), 0)
-        for name in ("treasure", "treasure_far", "treasure_near")
+        for name in ("treasure", "treasure_far", "treasure_near", "treasure_compact_diamond")
     ]
     if any(image is None for image in images):
         raise TaskError("resource_missing", "副本宝箱标记素材缺失")
@@ -56,9 +56,13 @@ def _roi(frame, region):
         frame._treasure_matches = {}
     x, y, width, height = region
     left, top = int(x * frame.width), int(y * frame.height)
-    return left, top, frame._treasure_gray[
-        top : int((y + height) * frame.height), left : int((x + width) * frame.width)
-    ]
+    return (
+        left,
+        top,
+        frame._treasure_gray[
+            top : int((y + height) * frame.height), left : int((x + width) * frame.width)
+        ],
+    )
 
 
 def _mask_hud(scores, frame, left, top, center_x, center_y):
@@ -89,10 +93,12 @@ def waypoints(frame, region, *, minimum=0.9):
         if score >= 0.75:
             hits.append(
                 TextHit(
-                    "treasure", score,
+                    "treasure",
+                    score,
                     (left + px + w / 2) / frame.width,
                     (top + py + h / 2) / frame.height,
-                    w / frame.width, h / frame.height,
+                    w / frame.width,
+                    h / frame.height,
                 )
             )
     hits = merge_marker_scales(hits)
@@ -131,10 +137,12 @@ def core_waypoints(frame, region):
         if shape_score >= 0.75:
             hits.append(
                 TextHit(
-                    "treasure", shape_score,
+                    "treasure",
+                    shape_score,
                     (left + px + w / 2) / frame.width,
                     (top + py + h / 2) / frame.height,
-                    w / frame.width, h / frame.height,
+                    w / frame.width,
+                    h / frame.height,
                 )
             )
     hits = merge_marker_scales(hits)
@@ -250,9 +258,7 @@ async def _distance_labels(game, frame, region):
     scale = 1920 / frame.width
     crop = cv2.resize(crop, None, fx=scale, fy=scale, interpolation=cv2.INTER_CUBIC)
     recognized = await asyncio.to_thread(game.vision.text, crop)
-    game.ctx.emit(
-        {"type": "metric", "details": {"ocr_ms": round(recognized["latency_ms"], 1)}}
-    )
+    game.ctx.emit({"type": "metric", "details": {"ocr_ms": round(recognized["latency_ms"], 1)}})
     return native + [
         TextHit(
             text,
@@ -272,10 +278,14 @@ async def _distance_verified(game, frame, candidates, tracker=None):
     # preserving the core-supported group's priority. Do not OCR it twice.
     grouped = []
     for candidate in candidates:
-        index = next((
-            index for index, hit in enumerate(grouped)
-            if abs(candidate.x - hit.x) < 0.006 and abs(candidate.y - hit.y) < 0.01
-        ), None)
+        index = next(
+            (
+                index
+                for index, hit in enumerate(grouped)
+                if abs(candidate.x - hit.x) < 0.006 and abs(candidate.y - hit.y) < 0.01
+            ),
+            None,
+        )
         if index is None:
             grouped.append(candidate)
         elif candidate.score > grouped[index].score:

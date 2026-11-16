@@ -12,6 +12,7 @@ from cloud_nte.target_catalog import canonical_target_name
 
 EXP_TARGETS = {"character_exp": "合订本", "arc_exp": "万花筒", "coins": "硬币记"}
 DOMAIN_PANEL = (0.72, 0.04, 0.27, 0.75)
+ENTRY_TITLE_REGION = (0.65, 0.09, 0.24, 0.1)
 
 
 @dataclass(frozen=True)
@@ -62,7 +63,7 @@ async def observe_domain_entry(game, target_name):
         confirm = await game.find("确认", (0.51, 0.62, 0.19, 0.09), score=0.85)
         return DomainEntryState("weekly_exhausted", confirm)
     if title and normalized_text(title.text) == "异象界域":
-        named = await game.find(target_name, (0.65, 0.1, 0.28, 0.1), score=0.85)
+        named = await game.find(target_name, ENTRY_TITLE_REGION, score=0.85)
         if named:
             return DomainEntryState("entry", button("进入"))
     return DomainEntryState("unknown")
@@ -185,13 +186,29 @@ async def raise_unavailable(game, name, reason):
     )
 
 
-async def wait_teleport(game, name, *, timeout=8):
+async def wait_teleport(game, name, *, timeout=8, panel_evidence=None):
     """Read the named panel, including disabled-button explanations, before travel."""
-    deadline, previous = time.monotonic() + timeout, None
+    started = time.monotonic()
+    deadline, previous = started + timeout, None
+    bound_title, bound_cost = None, None
+    scrolls = 0
+    if panel_evidence is not None:
+        panel_evidence.clear()
     while time.monotonic() < deadline:
         hits = await game.texts((0.72, 0.04, 0.27, 0.91), fresh=True)
+        headings = [
+            hit
+            for hit in hits
+            if hit.score >= 0.85 and 0.8 <= hit.x < 0.99 and 0.065 <= hit.y <= 0.115
+        ]
+        title = normalized_text(headings[0].text) if len(headings) == 1 else None
+        if bound_title and title and title != bound_title:
+            raise TaskError("domain_panel_changed", "滚动后副本地图标题改变，未继续传送")
+        cost = map_reward_cost(hits)
+        if title and cost is not None:
+            bound_title, bound_cost = title, cost
         named = any(
-            normalized_text(name) in normalized_text(hit.text) and hit.score >= 0.85 for hit in hits
+            normalized_text(name) == normalized_text(hit.text) and hit.score >= 0.85 for hit in hits
         )
         reason = unavailable_reason([hit for hit in hits if hit.y >= 0.45]) if named else None
         if reason:
@@ -212,14 +229,46 @@ async def wait_teleport(game, name, *, timeout=8):
                     None,
                 )
                 if button:
+                    # Scrolling may hide the cost row. Bind its actual reading
+                    # to the exact unchanged title, never another map panel.
+                    if panel_evidence is not None and title and title == bound_title:
+                        panel_evidence.update(
+                            target_name=name,
+                            arena_name=title,
+                            reward_cost=bound_cost,
+                            scrolls=scrolls,
+                        )
                     return button
+            values = {normalized_text(hit.text) for hit in hits if hit.score >= 0.85}
+            known_list = (
+                title is not None
+                and title == bound_title
+                and bound_cost is not None
+                and "异象界域" in values
+                and ("概率获得" in values or scrolls > 0)
+            )
+            if not named and known_list and scrolls < 4:
+                # The observed detail-list interior, never the map canvas.
+                # Real cloud input needed hover settling and separated notches.
+                # Extend this verified list's budget once, never on each retry.
+                deadline = max(deadline, started + 18)
+                await game.scroll(
+                    120,
+                    x=0.9,
+                    y=0.72,
+                    settle=0.35,
+                    hover_settle=1.0,
+                    notch_interval=1.0,
+                )
+                scrolls += 1
+                continue
         await asyncio.sleep(0.5)
     # Missing/grey text alone cannot establish that an account hasn't unlocked a
     # waypoint. Keep this an ordinary recognition failure, without fallback spend.
     raise TaskError(
         "domain_navigation_unconfirmed",
         "未确认目标传送按钮或明确未解锁提示，停止当前步骤",
-        details={"target_name": name},
+        details={"target_name": name, "panel_scrolls": scrolls},
     )
 
 
@@ -339,7 +388,21 @@ async def goto_domain(game: VisualGame, target: FarmTarget) -> dict:
     await game.guide("domains")
     stamina, capacity = await read_stamina(game)
     name = await select_guide_target(game, target)
-    await wait_teleport(game, name)
+    panel_evidence = {}
+    await wait_teleport(game, name, panel_evidence=panel_evidence)
+    if panel_evidence.get("reward_cost") is not None:
+        # Target+button were confirmed on the fresh scrolled frame, with cost
+        # bound to the same map title. Entry will verify the target/cost again.
+        await game.click_text("传送", (0.72, 0.81, 0.27, 0.13))
+        await game.wait_map(timeout=90)
+        return {
+            "target_name": name,
+            "category": target.category,
+            "stamina": stamina,
+            "capacity": capacity,
+            "reward_cost": panel_evidence["reward_cost"],
+            "arena_name": panel_evidence["arena_name"],
+        }
     await game.wait_text("收取奖励消耗", (0.72, 0.25, 0.27, 0.22))
     headings = await game.texts((0.8, 0.065, 0.18, 0.05))
     arena_name = next((hit.text for hit in headings if hit.score >= 0.85), None)
@@ -403,7 +466,8 @@ async def open_domain_entry(game: VisualGame, info: dict):
     await approach_interaction(game, info["arena_name"])
     await game.wait_text("异象界域", (0, 0, 0.25, 0.12))
     await game.click_text(info["target_name"], (0, 0.11, 0.17, 0.7))
-    await game.wait_text(info["target_name"], (0.65, 0.1, 0.28, 0.1))
+    # Preserve title padding and exclude the magnifier, which can split OCR words.
+    await game.wait_text(info["target_name"], ENTRY_TITLE_REGION)
     await game.wait_text("本性像素消耗", (0.68, 0.82, 0.2, 0.06))
     costs = [hit.text for hit in await game.texts((0.83, 0.82, 0.07, 0.06))]
     if not any(

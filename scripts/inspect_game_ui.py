@@ -21,6 +21,7 @@ from cloud_nte.browser import BrowserSession, CloudSite, TaskError
 from cloud_nte.config import Settings
 from cloud_nte.game.inspection_actions import preflight_reload
 from cloud_nte.game.inspection_pause import InspectionPause
+from cloud_nte.game.inspection_stream import MonitorTiming
 from cloud_nte.tasks import TaskContext, available_budget, enter_world
 from cloud_nte.vision import Vision
 
@@ -90,14 +91,18 @@ async def inspect(args):
                 ),
             )
 
+            timing = MonitorTiming(stream_event, origin=stream_start)
+
             async def monitor_stream():
                 while True:
                     try:
-                        status = await browser.page.evaluate("""() => {
+                        status = await timing.evaluate(
+                            lambda: browser.page.evaluate("""() => {
                           const v=document.querySelector('#gameVideo video'), q=v?.getVideoPlaybackQuality?.();
                           const popup=document.querySelector('.remind-popup');
                           const notice=popup?.getClientRects().length ? popup.querySelector('.scroll-panel')?.textContent || '' : '';
-                          return {online:navigator.onLine,visibility:document.visibilityState,
+                          return {observer_wall_ms:Date.now(),observer_monotonic_ms:performance.now(),
+                            online:navigator.onLine,visibility:document.visibilityState,
                             video:!!v,ready:v?.readyState,media_time:v?.currentTime,
                             frames:q?.totalVideoFrames,dropped:q?.droppedVideoFrames,
                             paused:v?.paused,video_error:v?.error?.code,
@@ -107,6 +112,7 @@ async def inspect(args):
                             duration_notice:/时长不足|时长已|时长耗尽/.test(notice),
                             notice_codes:notice.match(/[（(]([A-Z]\\d{1,5})[）)]/g)||[]};
                         }""")
+                        )
                         stream_event("sample", **status)
                     except Exception:
                         stream_event("sample_unavailable")
@@ -123,6 +129,7 @@ async def inspect(args):
 
             progress_file = output / f"progress-{time.time_ns()}.jsonl"
             recording = None
+            timing.start()
             monitoring = asyncio.create_task(monitor_stream())
 
             def record_progress(event):
@@ -286,6 +293,7 @@ async def inspect(args):
                                     "e",
                                     "q",
                                     "r",
+                                    "x",
                                     "ArrowUp",
                                     "ArrowDown",
                                     "ArrowLeft",
@@ -398,6 +406,7 @@ async def inspect(args):
                                     "pass_rewards",
                                     "farming",
                                     "house",
+                                    "fountain",
                                     "city",
                                 ):
                                     reload(import_module("cloud_nte.game." + module_name))
@@ -761,6 +770,7 @@ async def inspect(args):
                 stream_event("inspection_cleanup")
                 monitoring.cancel()
                 await asyncio.gather(monitoring, return_exceptions=True)
+                await timing.close()
                 if recording is not None:
                     recording.cancel()
                     await asyncio.gather(recording, return_exceptions=True)

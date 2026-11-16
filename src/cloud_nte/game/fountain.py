@@ -56,9 +56,11 @@ async def recenter(game):
     await asyncio.sleep(0.7)
 
 
-def in_box(hit, bounds):
+def in_box(hit, bounds, *, tolerance=0):
     x1, y1, x2, y2 = bounds
-    return x1 <= hit.x * 1920 <= x2 and y1 <= hit.y * 1080 <= y2
+    return (x1 - tolerance) / 1920 <= hit.x <= (x2 + tolerance) / 1920 and (
+        y1 - tolerance
+    ) / 1080 <= hit.y <= (y2 + tolerance) / 1080
 
 
 async def walk_to(
@@ -71,6 +73,9 @@ async def walk_to(
     missing_limit=12,
     route_label="喷泉路线",
     arrival_radius=76,
+    arrival_tolerance=0,
+    fine_distance=0,
+    fine_step_seconds=0.2,
 ):
     """Short released movements; no-progress and time limits never hold a key open."""
     label = {"minimap_bookshop": "书店", "minimap_fountain": "喷泉", "minimap_tower": "海默塔"}[
@@ -81,10 +86,12 @@ async def walk_to(
     moved = missing = stagnant = 0.0
     previous = None
     checks = 0
+    fine_started = False
+    last_pulse = 0.0
     while moved < motion_limit and time.monotonic() < deadline:
         hits = await game.markers(marker, MINIMAP, fresh=True)
         hit = max(hits, key=lambda item: item.score) if hits else None
-        reached = hit and in_box(hit, bounds)
+        reached = hit and in_box(hit, bounds, tolerance=arrival_tolerance)
         if reached and marker == "minimap_fountain":
             reached = math.dist((hit.x * 1920, hit.y * 1080), (156, 139)) <= arrival_radius
         if reached:
@@ -95,18 +102,27 @@ async def walk_to(
         if hit:
             position = (hit.x * 1920, hit.y * 1080)
             if previous and math.dist(position, previous) < 1.5:
-                stagnant += 0.5
+                # Keep the progress anchor until several small steps accumulate
+                # enough displacement; per-frame deltas misclassify microsteps.
+                stagnant = round(stagnant + last_pulse, 6)
             else:
                 stagnant = 0
-            previous, missing = position, 0
+                previous = position
+            missing = 0
+            if fine_distance > 0:
+                x1, y1, x2, y2 = bounds
+                dx = max(x1 - position[0], 0, position[0] - x2)
+                dy = max(y1 - position[1], 0, position[1] - y2)
+                fine_started = fine_started or math.hypot(dx, dy) <= fine_distance
             if stagnant >= 3:
                 raise TaskError("route_stalled", f"{route_label}地标停止移动，已停步并保留画面")
         else:
-            missing += 0.5
+            missing = round(missing + last_pulse, 6)
             if missing >= missing_limit:
                 raise TaskError(
                     "route_landmark_missing", f"{route_label}地标未出现或丢失，已停止移动"
                 )
+        last_pulse = 0.0
         # Landmarks use one small frame crop each pulse. Recheck the HUD every
         # four pulses instead of OCR on every 0.5-second movement.
         if checks % 4 == 0 and not await game.map_ready():
@@ -124,8 +140,10 @@ async def walk_to(
                     "unexpected_game_page", f"{route_label}期间离开大世界，已停止移动"
                 ) from exc
             continue
-        await game.browser.input.hold(key, 0.5)
-        moved += 0.5
+        pulse = min(fine_step_seconds if fine_started else 0.5, motion_limit - moved)
+        await game.browser.input.hold(key, pulse)
+        moved = round(moved + pulse, 6)
+        last_pulse = pulse
         checks += 1
         game.current = None
         await asyncio.sleep(0.15)

@@ -1,3 +1,4 @@
+from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import AsyncMock
 
@@ -7,6 +8,7 @@ from cloud_nte.browser import TaskError
 from cloud_nte.game import navigation
 from cloud_nte.game.visual import TextHit
 from cloud_nte.routine import FarmTarget
+from cloud_nte.vision import Vision
 
 
 @pytest.mark.parametrize("row_y", [0.34, 0.432, 0.45])
@@ -101,8 +103,193 @@ async def test_saved_console_alias_selects_actual_row_and_preserves_map_arena(
     assert info["target_name"] == "钟表把戏"
     assert info["arena_name"] == "兔子洞" and info["reward_cost"] == 40
     assert saved.target_name == saved_name
-    teleport.assert_awaited_once_with(game, "钟表把戏")
+    teleport.assert_awaited_once_with(game, "钟表把戏", panel_evidence={})
     game.tap.assert_awaited_once_with(0.93, 0.4, settle=1.5)
+
+
+@pytest.fixture
+def panel_clock(monkeypatch):
+    now = [0.0]
+    monkeypatch.setattr(navigation, "time", SimpleNamespace(monotonic=lambda: now[0]))
+
+    async def sleep(seconds):
+        now[0] += seconds
+
+    monkeypatch.setattr(navigation.asyncio, "sleep", sleep)
+    return now
+
+
+def panel_hits(names, *, title="胡迪尼的魔术舞台", cost=True, locked=False):
+    hits = [
+        TextHit(title, 0.99, 0.88, 0.09, 0.18, 0.03),
+        TextHit("异象界域", 0.99, 0.84, 0.15, 0.1, 0.025),
+        TextHit("概率获得", 0.99, 0.78, 0.51, 0.08, 0.025),
+        TextHit("传送", 0.99, 0.86, 0.89, 0.07, 0.025),
+        *[
+            TextHit(name, 0.99, 0.79, 0.58 + index * 0.13, 0.1, 0.03)
+            for index, name in enumerate(names)
+        ],
+    ]
+    if cost:
+        hits += [
+            TextHit("收取奖励消耗", 0.99, 0.79, 0.435, 0.09, 0.025),
+            TextHit("x40", 0.99, 0.96, 0.435, 0.03, 0.025),
+        ]
+    if locked:
+        hits.append(TextHit("传送点尚未解锁", 0.99, 0.85, 0.83, 0.15, 0.03))
+    return hits
+
+
+async def test_hidden_coin_target_scrolls_only_detail_list_and_keeps_same_panel_cost(
+    monkeypatch, panel_clock
+):
+    index = [0]
+    frames = [panel_hits(["合订本", "万花筒"]), panel_hits(["硬币记"], cost=False)]
+
+    async def scroll(amount, *, x, y, settle, hover_settle, notch_interval):
+        assert amount == 120 and 0.72 < x < 0.99 and 0.5 < y < 0.84
+        index[0] += 1
+        panel_clock[0] += settle + hover_settle + notch_interval
+
+    game = SimpleNamespace(
+        guide=AsyncMock(),
+        texts=AsyncMock(side_effect=lambda *a, **kw: frames[index[0]]),
+        scroll=AsyncMock(side_effect=scroll),
+        click_text=AsyncMock(),
+        wait_map=AsyncMock(),
+        wait_text=AsyncMock(side_effect=AssertionError("must not wait for the scrolled-away cost")),
+    )
+    monkeypatch.setattr(navigation, "read_stamina", AsyncMock(return_value=(68, 360)))
+    monkeypatch.setattr(navigation, "select_guide_target", AsyncMock(return_value="硬币记"))
+    info = await navigation.goto_domain(game, FarmTarget(category="coins", target_name="硬币记"))
+    assert info["target_name"] == "硬币记" and info["reward_cost"] == 40
+    assert info["arena_name"] == "胡迪尼的魔术舞台"
+    game.scroll.assert_awaited_once_with(
+        120,
+        x=0.9,
+        y=0.72,
+        settle=0.35,
+        hover_settle=1.0,
+        notch_interval=1.0,
+    )
+    game.click_text.assert_awaited_once_with("传送", (0.72, 0.81, 0.27, 0.13))
+
+
+async def test_wrong_target_remains_unconfirmed_after_bounded_panel_scroll(panel_clock):
+    game = SimpleNamespace(
+        texts=AsyncMock(return_value=panel_hits(["合订本", "硬币记·特别版"])),
+        scroll=AsyncMock(),
+    )
+    with pytest.raises(TaskError) as failure:
+        await navigation.wait_teleport(game, "硬币记", timeout=2)
+    assert failure.value.code == "domain_navigation_unconfirmed"
+    assert game.scroll.await_count == 4
+    assert panel_clock[0] <= 18
+
+
+async def test_map_without_verified_reward_panel_must_never_scroll(panel_clock):
+    game = SimpleNamespace(
+        texts=AsyncMock(return_value=[TextHit("海特洛", 0.99, 0.85, 0.09, 0.1, 0.03)]),
+        scroll=AsyncMock(),
+    )
+    with pytest.raises(TaskError):
+        await navigation.wait_teleport(game, "硬币记", timeout=1)
+    game.scroll.assert_not_awaited()
+
+
+async def test_panel_change_cannot_reuse_previous_reward_cost(panel_clock):
+    game = SimpleNamespace(
+        texts=AsyncMock(
+            side_effect=[
+                panel_hits(["合订本"]),
+                panel_hits(["硬币记"], title="另一处地图面板", cost=False),
+            ]
+        ),
+        scroll=AsyncMock(),
+    )
+    evidence = {}
+    with pytest.raises(TaskError) as failure:
+        await navigation.wait_teleport(game, "硬币记", panel_evidence=evidence)
+    assert failure.value.code == "domain_panel_changed" and evidence == {}
+
+
+async def test_scrolled_target_still_checks_explicit_lock_before_teleport(panel_clock):
+    frames = [panel_hits(["合订本"]), panel_hits(["硬币记"], cost=False, locked=True)]
+    game = SimpleNamespace(
+        texts=AsyncMock(
+            side_effect=lambda *a, **kw: frames.pop(0) if len(frames) > 1 else frames[0]
+        ),
+        scroll=AsyncMock(),
+        capture_evidence=AsyncMock(),
+    )
+    with pytest.raises(TaskError) as failure:
+        await navigation.wait_teleport(game, "硬币记")
+    assert failure.value.code == "domain_locked"
+    game.scroll.assert_awaited_once()
+
+
+async def test_real_three_notch_panel_replay_confirms_coin_cost_and_unchanged_title(panel_clock):
+    """Run actual OCR on our before/after cloud captures, not synthetic names."""
+    import cv2
+
+    runtime = Path(__file__).parents[1] / ".runtime"
+    if not (runtime / "ocr-config.yaml").exists():
+        pytest.skip("Local OCR runtime is not installed")
+    vision = Vision(runtime)
+    observed = {}
+    for name in ("top", "one_notch", "three_notches"):
+        pixels = cv2.imread(
+            str(Path(__file__).parent / "fixtures" / "domain_panel" / f"coins_{name}.png")
+        )
+        recognized = vision.text(pixels)
+        observed[name] = [
+            TextHit(
+                text,
+                score,
+                (sum(p[0] for p in box) / len(box) + 1382) / 1920,
+                (sum(p[1] for p in box) / len(box) + 43) / 1080,
+                (max(p[0] for p in box) - min(p[0] for p in box)) / 1920,
+                (max(p[1] for p in box) - min(p[1] for p in box)) / 1080,
+            )
+            for text, score, box in zip(
+                recognized["texts"], recognized["scores"], recognized["boxes"]
+            )
+        ]
+    assert not any(h.text == "硬币记" and h.score >= 0.85 for h in observed["top"])
+    assert any(h.text == "硬币记" and h.score >= 0.85 for h in observed["three_notches"])
+    assert navigation.map_reward_cost(observed["top"]) == 40
+    assert navigation.map_reward_cost(observed["three_notches"]) == 40
+    # We have actual 0/1/3-notch frames. Repeat the first moved frame for one
+    # pending cloud response; a wheel count alone must never confirm the target.
+    frames = [
+        observed["top"],
+        observed["one_notch"],
+        observed["one_notch"],
+        observed["three_notches"],
+    ]
+    index = [0]
+
+    async def scroll(amount, **kwargs):
+        assert amount == 120 and kwargs["hover_settle"] == kwargs["notch_interval"] == 1
+        index[0] += 1
+        panel_clock[0] += 2.35
+
+    async def texts(*args, **kwargs):
+        assert kwargs["fresh"]
+        panel_clock[0] += 0.8
+        return frames[index[0]]
+
+    game = SimpleNamespace(texts=texts, scroll=AsyncMock(side_effect=scroll))
+    evidence = {}
+    button = await navigation.wait_teleport(game, "硬币记", panel_evidence=evidence)
+    assert button.text == "传送" and game.scroll.await_count == 3
+    assert evidence == {
+        "target_name": "硬币记",
+        "arena_name": "胡迪尼的魔术舞台",
+        "reward_cost": 40,
+        "scrolls": 3,
+    }
+    assert 8 < panel_clock[0] <= 18
 
 
 async def test_real_middle_dot_target_name_is_not_rewritten():

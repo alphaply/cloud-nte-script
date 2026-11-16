@@ -2,6 +2,7 @@
 
 import asyncio
 import json
+from dataclasses import replace
 from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, Mock
@@ -11,7 +12,12 @@ import numpy as np
 import pytest
 
 from cloud_nte.game.combat_capture import ATLAS_SIZE, TILES, VideoTiles
-from cloud_nte.game.combat_observer import CombatObserver, counter_progress, split_counter_digits
+from cloud_nte.game.combat_observer import (
+    CombatObserver,
+    counter_progress,
+    match_counter_digit,
+    split_counter_digits,
+)
 
 FIXTURES = Path(__file__).parent / "fixtures"
 
@@ -112,16 +118,118 @@ async def test_fallback_status_builds_visual_anchors_but_complete_count_needs_vi
         await asyncio.gather(task, return_exceptions=True)
 
 
-async def test_real_rapidocr_recovers_recorded_zero_of_four_with_geometric_split():
+@pytest.mark.parametrize(
+    "fixture,expected,calls",
+    [
+        ("chessboard", (0, 4), 3),
+        ("apple", (1, 7), 1),
+        ("apple_0", (0, 7), 2),
+        ("apple_2", (2, 7), 1),
+        ("apple_6", (6, 7), 1),
+    ],
+)
+async def test_real_rapidocr_recognizes_recorded_counts(fixture, expected, calls):
+    from cloud_nte.game.combat import encounter_progress
     from cloud_nte.vision import Vision
 
     runtime = Path(__file__).resolve().parents[1] / ".runtime"
     if not (runtime / "ocr-config.yaml").is_file():
         pytest.skip("Local OCR runtime is not installed")
     pytest.importorskip("rapidocr")
-    pixels, _ = captured_counter()
-    observer = CombatObserver(SimpleNamespace(vision=Vision(runtime)))
+    pixels = cv2.imread(str(FIXTURES / f"combat_counter_{fixture}.png"))
+    vision = SimpleNamespace(text=Mock(wraps=Vision(runtime).text))
+    observer = CombatObserver(SimpleNamespace(vision=vision))
     result = await observer.read_counter(as_tiles(pixels))
-    assert counter_progress(result)[0] == (0, 4)
-    assert observer.ocr_calls == 3
-    assert result["texts"][-1] == "0/4" and result["scores"][-1] >= 0.85
+    assert counter_progress(result)[0] == expected
+    assert observer.ocr_calls == calls
+    assert result["texts"][-1] == f"{expected[0]}/{expected[1]}"
+    assert result["scores"][-1] >= 0.85
+    # Initial entry uses the same crop and strict parser, before any observer starts.
+    full = np.zeros((1080, 1920, 3), dtype=np.uint8)
+    x, y, width, height, _, _ = TILES["counter"]
+    full[y : y + height, x : x + width] = pixels
+    vision.text.reset_mock()
+    game = SimpleNamespace(
+        vision=vision, frame=AsyncMock(return_value=SimpleNamespace(pixels=full))
+    )
+    assert await encounter_progress(game) == expected
+    assert vision.text.call_count == calls
+    game.frame.assert_awaited_once_with(fresh=True)
+
+
+@pytest.mark.parametrize("digit", [2, 6])
+async def test_verified_digit_template_precedes_confident_but_wrong_single_digit_ocr(digit):
+    pixels = cv2.imread(str(FIXTURES / f"combat_counter_apple_{digit}.png"))
+    raw = json.loads((FIXTURES / f"combat_counter_apple_{digit}.json").read_text(encoding="utf-8"))
+    observer = CombatObserver(
+        SimpleNamespace(vision=SimpleNamespace(text=Mock(side_effect=[raw, digits("7")]))),
+    )
+    result = await observer.read_counter(as_tiles(pixels))
+    assert counter_progress(result)[0] == (digit, 7)
+    assert observer.ocr_calls == 1  # Both separated numerals use verified glyph templates.
+
+
+def test_digit_templates_reject_other_glyphs_and_ambiguous_candidates(monkeypatch):
+    from cloud_nte.game import combat_observer
+
+    pixels, raw = captured_counter()
+    for crop in split_counter_digits(pixels, raw)[0]:
+        assert match_counter_digit(crop) is None  # Uncovered 0 and 4 still need OCR.
+    pixels = cv2.imread(str(FIXTURES / "combat_counter_apple_2.png"))
+    raw = json.loads((FIXTURES / "combat_counter_apple_2.json").read_text(encoding="utf-8"))
+    left, right = split_counter_digits(pixels, raw)[0]
+    assert match_counter_digit(right)[0] == "7"  # 7 must not become 2.
+    mask, aspect = combat_observer.normalized_digit_mask(left)
+    monkeypatch.setattr(
+        combat_observer,
+        "counter_digit_templates",
+        lambda: [("2", mask, aspect), ("6", mask, aspect)],
+    )
+    assert match_counter_digit(left) is None
+
+
+def test_real_apple_counter_requires_actual_diagonal_slash_before_templates():
+    pixels = cv2.imread(str(FIXTURES / "combat_counter_apple_2.png"))
+    raw = json.loads((FIXTURES / "combat_counter_apple_2.json").read_text(encoding="utf-8"))
+    assert split_counter_digits(pixels, raw) is not None
+    pixels[64:90, 65:79] = 0
+    cv2.line(pixels, (72, 66), (72, 88), (255, 255, 255), 3)
+    assert split_counter_digits(pixels, raw) is None
+
+
+@pytest.mark.parametrize("misread", ["2", "6", "7"])
+async def test_ocr_cannot_override_missing_confirmation_for_sampled_glyphs(monkeypatch, misread):
+    from cloud_nte.game import combat_observer
+
+    pixels, raw = captured_counter()
+    monkeypatch.setattr(combat_observer, "match_counter_digit", lambda crop: None)
+    observer = CombatObserver(
+        SimpleNamespace(vision=SimpleNamespace(text=Mock(side_effect=[raw, digits(misread)])))
+    )
+    result = await observer.read_counter(as_tiles(pixels))
+    assert counter_progress(result)[0] is None
+    assert observer.ocr_calls == 2
+
+
+async def test_unreadable_counter_keeps_only_first_and_last_original_observations(tmp_path):
+    pixels, raw = captured_counter()
+    raw = {**raw, "texts": ["背景文字", "017"]}
+    observer = CombatObserver(
+        SimpleNamespace(
+            vision=SimpleNamespace(text=Mock(return_value=raw)),
+            ctx=SimpleNamespace(artifact_dir=tmp_path, run_id="counter_replay"),
+        )
+    )
+    for frame_id in (1, 2, 3):
+        result = await observer.read_counter(replace(as_tiles(pixels), frame_id=frame_id))
+        assert counter_progress(result)[0] is None
+    assert observer.ocr_calls == 3  # Diagnostics add neither OCR nor a fresh capture.
+    assert len(list(tmp_path.iterdir())) == 4
+    for slot, frame_id in [("first", 1), ("last", 3)]:
+        prefix = tmp_path / f"counter_replay_counter_unreadable_{slot}"
+        snapshot = json.loads(prefix.with_suffix(".json").read_text(encoding="utf-8"))
+        assert snapshot["frame_id"] == snapshot["failure_index"] == frame_id
+        assert snapshot["reason"] == "slash_geometry_unconfirmed"
+        assert snapshot["counter_ocr"] == raw
+        assert snapshot["digit_ocr"] == []
+        np.testing.assert_array_equal(cv2.imread(str(prefix.with_suffix(".png"))), pixels)

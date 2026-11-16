@@ -1,0 +1,47 @@
+{
+  "failure": {
+    "file": "treasure_diamond_failure.png",
+    "reference_size": [
+      1920,
+      1080
+    ],
+    "crop_xyxy": [
+      175,
+      440,
+      430,
+      610
+    ],
+    "source_capture_sha256": "9f1019edc3108f9e3beb889356bd05cd40125b80981711cad91d07880fe2232b",
+    "sha256": "cae90771838aed6210f6d7446e0fa3de448d1ca86ad750aee057f9f23753fe31"
+  },
+  "resumed": {
+    "file": "treasure_diamond_resumed.png",
+    "reference_size": [
+      1920,
+      1080
+    ],
+    "crop_xyxy": [
+      175,
+      440,
+      430,
+      610
+    ],
+    "source_capture_sha256": "5ad5783c02fe7f1befc75d16ee78794778a3412bea2e7109c421213460ac6381",
+    "sha256": "26d25f237d37391de12c14315a0ac8f5f3305abef9d3b58a1f4dcdff8bc71994"
+  },
+  "background": {
+    "file": "treasure_diamond_background.png",
+    "reference_size": [
+      1920,
+      1080
+    ],
+    "crop_xyxy": [
+      500,
+      470,
+      800,
+      650
+    ],
+    "source_capture_sha256": "9f1019edc3108f9e3beb889356bd05cd40125b80981711cad91d07880fe2232b",
+    "sha256": "e7a3e9f7bdec0e1f376113eec351f60eab791e8b127ab7d5acd24b3b01223c77"
+  }
+}

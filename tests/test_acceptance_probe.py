@@ -97,6 +97,57 @@ async def test_all_domain_categories_stop_at_verified_reward_dialog(setup, categ
     if category == "weekly":
         assert acceptance.weekly.enter_weekly.await_args.args[2] == 3
         assert acceptance.weekly.enter_weekly.await_args.kwargs["allow_zero"]
+        assert result["weekly_remaining"] == result["entry_allowance"] == 3
+
+
+@pytest.mark.parametrize("combat_only", [False, True])
+async def test_exhausted_weekly_combat_is_retained_without_searching_nonexistent_reward(
+    setup, combat_only
+):
+    game, _, calls = setup
+    acceptance.weekly.read_allowance.return_value = 0
+    acceptance.weekly.enter_weekly.return_value = {
+        "mode": "solo",
+        "entry_phases": ["weekly_exhausted", "unknown", "battle"],
+    }
+    result = await acceptance.probe(
+        game,
+        FarmTarget(category="weekly", target_name="贵腐巢母"),
+        RoutineConfig(),
+        combat_only=combat_only,
+    )
+    assert result["weekly_remaining"] == result["entry_allowance"] == 0
+    assert result["combat"]["cleared"] and result["combat_seconds"] == 10
+    assert result["status"] == "skipped" and result["reason"] == "weekly_rewards_exhausted"
+    assert result["reward_dialog_available"] is False
+    assert not result["claim_submitted"] and not result["reward_verified"]
+    assert not result["reward_dialog_verified"] and result["reward_dialog_seconds"] == 0
+    assert result["total_seconds"] == 10
+    assert calls == ["acceptance_combat_finished"]
+    acceptance.targets.approach_treasure.assert_not_awaited()
+    acceptance.farming.abandon_domain.assert_not_awaited()
+    acceptance.farming.claim_domain.assert_not_awaited()
+    acceptance.weekly.weekly_round.assert_not_awaited()
+    game.press.assert_not_awaited()
+    game.click_text.assert_not_awaited()
+    game.wait_text.assert_not_awaited()
+    game.browser.input.release.assert_awaited_once()
+
+
+async def test_zero_allowance_does_not_turn_unconfirmed_combat_into_skipped_success(setup):
+    game, _, _ = setup
+    acceptance.weekly.read_allowance.return_value = 0
+    acceptance.weekly.boss_encounter.side_effect = None
+    acceptance.weekly.boss_encounter.return_value = {"cleared": False}
+    with pytest.raises(TaskError) as error:
+        await acceptance.probe(
+            game, FarmTarget(category="weekly", target_name="贵腐巢母"), RoutineConfig()
+        )
+    assert error.value.code == "combat_result_unconfirmed"
+    result = error.value.details["acceptance"]
+    assert result["weekly_remaining"] == result["entry_allowance"] == 0
+    assert result.get("reason") != "weekly_rewards_exhausted"
+    acceptance.targets.approach_treasure.assert_not_awaited()
 
 
 @pytest.mark.parametrize("category", ["weekly", "character_exp"])

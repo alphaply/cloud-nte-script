@@ -1,6 +1,6 @@
 from pathlib import Path
 from types import SimpleNamespace
-from unittest.mock import AsyncMock
+from unittest.mock import AsyncMock, Mock
 
 import numpy as np
 import pytest
@@ -213,15 +213,40 @@ def test_stamina_budget_requires_reward_and_debit_and_preserves_reserve():
     assert not ledger.affordable(200, 40)
 
 
-async def test_combat_counter_requires_label_and_tolerates_effect_suffix():
+async def test_combat_counter_requires_label_and_exact_counter():
     from cloud_nte.game.combat import encounter_progress
 
-    label = TextHit("剩余敌人数", 0.99, 0.1, 0.28, 0.1, 0.03)
-    count = TextHit("3/6-", 0.95, 0.07, 0.31, 0.04, 0.03)
-    game = SimpleNamespace(texts=AsyncMock(return_value=[count]))
+    raw = {"texts": ["3/6"], "scores": [0.95], "boxes": [[[0, 0], [20, 0], [20, 20], [0, 20]]]}
+    game = SimpleNamespace(
+        vision=SimpleNamespace(text=Mock(return_value=raw)),
+        frame=AsyncMock(return_value=SimpleNamespace(pixels=np.zeros((1080, 1920, 3), np.uint8))),
+    )
     assert await encounter_progress(game) is None
-    game.texts.return_value = [label, count]
+    raw["texts"].insert(0, "剩余敌人数")
+    raw["scores"].insert(0, 0.99)
+    raw["boxes"].insert(0, [[0, 0], [140, 0], [140, 30], [0, 30]])
     assert await encounter_progress(game) == (3, 6)
+    raw["texts"][1] = "3/6-"
+    assert await encounter_progress(game) is None
+
+
+async def test_unknown_initial_counter_never_moves_or_attacks(monkeypatch):
+    from cloud_nte.game import combat
+
+    monkeypatch.setattr(combat.asyncio, "sleep", AsyncMock())
+    engage = AsyncMock()
+    monkeypatch.setattr(combat, "engage_visible_enemy", engage)
+    control = SimpleNamespace(hold=AsyncMock(), release=AsyncMock())
+    game = SimpleNamespace(
+        vision=SimpleNamespace(text=Mock(return_value={"texts": [], "scores": [], "boxes": []})),
+        frame=AsyncMock(return_value=SimpleNamespace(pixels=np.zeros((1080, 1920, 3), np.uint8))),
+        browser=SimpleNamespace(input=control),
+    )
+    with pytest.raises(TaskError) as error:
+        await combat.fight(game, CombatConfig(mode="sequence"))
+    assert error.value.code == "combat_not_confirmed"
+    engage.assert_not_awaited()
+    control.hold.assert_not_awaited()
 
 
 async def test_full_counter_is_not_a_victory_confirmation(monkeypatch):

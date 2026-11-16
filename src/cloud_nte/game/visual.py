@@ -179,6 +179,7 @@ class VisualGame:
             "house_furniture",
             "map_phone",
             "map_tower",
+            "map_tower_cap",
             "minimap_bookshop",
             "minimap_fountain",
             "minimap_tower",
@@ -207,6 +208,51 @@ class VisualGame:
         h, w = template.shape[:2]
         if h > roi.shape[0] or w > roi.shape[1]:
             return []
+        if name == "map_tower_cap":
+            # Only the named owner's small map ROI uses this partial glyph.
+            # Its red upper ring and white spire survive player-arrow occlusion.
+            gray = cv2.GaussianBlur(cv2.cvtColor(roi, cv2.COLOR_BGR2GRAY), (3, 3), 0.5)
+            template = cv2.cvtColor(template, cv2.COLOR_BGR2GRAY)
+            candidates = []
+            for factor in (0.95, 1, 1.05):
+                variant = cv2.resize(template, None, fx=factor, fy=factor)
+                variant = cv2.GaussianBlur(variant, (3, 3), 0.5)
+                vh, vw = variant.shape
+                if vh > gray.shape[0] or vw > gray.shape[1]:
+                    continue
+                scores = cv2.matchTemplate(gray, variant, cv2.TM_CCOEFF_NORMED)
+                for _ in range(12):
+                    _, maximum, _, (px, py) = cv2.minMaxLoc(scores)
+                    if maximum < 0.85:
+                        break
+                    patch = color_roi[py : py + vh, px : px + vw]
+                    hsv = cv2.cvtColor(patch, cv2.COLOR_BGR2HSV)
+                    red = (
+                        ((hsv[:, :, 0] < 12) | (hsv[:, :, 0] > 170))
+                        & (hsv[:, :, 1] > 75)
+                        & (hsv[:, :, 2] > 100)
+                    )
+                    if red.mean() >= 0.15:
+                        candidates.append(
+                            TextHit(
+                                name,
+                                maximum,
+                                (left + px + vw / 2) / frame.width,
+                                (top + py + vh / 2) / frame.height,
+                                vw / frame.width,
+                                vh / frame.height,
+                            )
+                        )
+                    scores[
+                        max(0, py - vh // 2) : py + vh // 2 + 1,
+                        max(0, px - vw // 2) : px + vw // 2 + 1,
+                    ] = -1
+            candidates = merge_marker_scales(candidates)
+            if not candidates or candidates[0].score < 0.95:
+                return []
+            if len(candidates) > 1 and candidates[0].score - candidates[1].score < 0.1:
+                return []
+            return candidates[:1]
         if name in {"treasure", "map_phone", "map_tower", "dialog_skip"} or name.startswith(
             "minimap_"
         ):
@@ -402,7 +448,16 @@ class VisualGame:
         self.current = None
         await asyncio.sleep(settle)
 
-    async def scroll(self, dy: float, x=0.82, y=0.65, *, settle=0.7):
+    async def scroll(
+        self,
+        dy: float,
+        x=0.82,
+        y=0.65,
+        *,
+        settle=0.7,
+        hover_settle=0.0,
+        notch_interval=0.08,
+    ):
         await self.checkpoint()
         bounds = await self.browser.page.locator("#gameVideo video").bounding_box()
         if not bounds:
@@ -410,11 +465,13 @@ class VisualGame:
         await self.browser.page.mouse.move(
             bounds["x"] + x * bounds["width"], bounds["y"] + y * bounds["height"]
         )
+        if hover_settle:
+            await asyncio.sleep(hover_settle)
         # Welink reduces each wheel event to one notch regardless of delta size.
         # Send bounded discrete notches, allowing each to reach the cloud host.
         for _ in range(min(12, max(1, math.ceil(abs(dy) / 120)))):
             await self.browser.page.mouse.wheel(0, 120 if dy > 0 else -120)
-            await asyncio.sleep(0.08)
+            await asyncio.sleep(notch_interval)
         self.current = None
         await asyncio.sleep(settle)
 

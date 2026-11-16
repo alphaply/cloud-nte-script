@@ -67,6 +67,8 @@ async def probe(
         else:
             await automatic_combat.prepare(game, config.combat)
             remaining = await weekly.read_allowance(game) if target.category == "weekly" else None
+            if target.category == "weekly":
+                result["weekly_remaining"] = remaining
             info = await navigation.goto_domain(game, target)
             result["entry"] = info
             entered = True
@@ -74,12 +76,17 @@ async def probe(
                 if info["reward_cost"] != 60:
                     raise TaskError("weekly_cost_unconfirmed", "验收入口未确认周本奖励消耗")
                 if entry_only:
-                    await weekly.open_entry(game, info, remaining, allow_zero=True)
+                    result["entry_allowance"] = await weekly.open_entry(
+                        game, info, remaining, allow_zero=True
+                    )
                     await game.click_text("进入", (0.8, 0.87, 0.14, 0.08))
                 else:
                     result["entry_confirmation"] = await weekly.enter_weekly(
                         game, info, remaining, allow_zero=True, settings=config.weekly
                     )
+                    # enter_weekly only returns after open_entry has read the
+                    # actual allowance and required it to equal the guide.
+                    result["entry_allowance"] = remaining
             elif entry_only:
                 await navigation.open_domain_entry(game, info)
             else:
@@ -101,6 +108,23 @@ async def probe(
             if not result["combat"].get("cleared"):
                 raise TaskError("combat_result_unconfirmed", "未确认战斗结束，不继续前往领奖")
             result["combat_evidence"] = await game.capture_evidence("acceptance_combat_finished")
+            if target.category == "weekly" and result["entry_allowance"] == 0:
+                result.update(
+                    status="skipped",
+                    reason="weekly_rewards_exhausted",
+                    reward_dialog_available=False,
+                    total_seconds=round(time.monotonic() - started, 2),
+                )
+                if combat_only:
+                    result["combat_only"] = True
+                navigation.entry_phase(
+                    game,
+                    "acceptance_reward_unavailable",
+                    "周本战斗已确认结束，本周领奖次数为零，跳过奖励验收",
+                    target.target_name,
+                    result["total_seconds"],
+                )
+                return result
             if combat_only:
                 result["combat_only"] = True
                 result["total_seconds"] = round(time.monotonic() - started, 2)

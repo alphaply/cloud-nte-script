@@ -179,6 +179,7 @@ async def acceptance_probe(game, command):
 async def owner_staff(game, command):
     from importlib import import_module, reload
 
+    reload(import_module("cloud_nte.game.fountain"))
     reload(import_module("cloud_nte.game.city_party"))
     reload(import_module("cloud_nte.game.city_staff_ui"))
     module = reload(import_module("cloud_nte.game.city"))
@@ -187,6 +188,15 @@ async def owner_staff(game, command):
     names = await module.require_afk_staff(game)
     await game.capture_evidence("owner_staff_verified")
     return {"staff": names, "business_started": False, "vitality_spent": 0}
+
+
+async def owner_door_probe(game, command):
+    from importlib import import_module, reload
+
+    reload(import_module("cloud_nte.game.fountain"))
+    module = reload(import_module("cloud_nte.game.city"))
+    await module.navigate_owner_cafe(game, stop_at_door=True)
+    return {"door_approach_only": True, "business_started": False, "vitality_spent": 0}
 
 
 async def reward_probe(game, command):
@@ -293,6 +303,7 @@ async def hunter_round(game, command):
 
 
 HANDLERS = {
+    "owner_door_probe": owner_door_probe,
     "reward_probe": reward_probe,
     "owner_staff": owner_staff,
     "domain_catalog": domain_catalog,

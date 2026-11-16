@@ -1,9 +1,12 @@
 """Independent latest-frame vision and low-rate OCR validation for combat."""
 
 import asyncio
+import json
 import re
 import time
 from dataclasses import replace
+from functools import lru_cache
+from pathlib import Path
 
 import cv2
 import numpy as np
@@ -121,6 +124,97 @@ def split_counter_digits(pixels, result):
     return candidates[0] if len(candidates) == 1 else None
 
 
+def normalized_digit_mask(crop):
+    gray = cv2.cvtColor(crop, cv2.COLOR_BGR2GRAY) if crop.ndim == 3 else crop
+    foreground = gray < 128
+    ys, xs = np.where(foreground)
+    if len(xs) < 20:
+        return None
+    glyph = foreground[ys.min() : ys.max() + 1, xs.min() : xs.max() + 1]
+    return cv2.resize(glyph.astype(np.uint8), (32, 48), interpolation=cv2.INTER_NEAREST), (
+        glyph.shape[1] / glyph.shape[0]
+    )
+
+
+@lru_cache(maxsize=1)
+def counter_digit_templates():
+    """Only self-captured 2, 6 and 7 are covered; other glyphs still require OCR."""
+    templates = []
+    for digit in ("2", "6", "7"):
+        path = Path(__file__).parent / "assets" / f"counter_digit_{digit}.png"
+        if path.is_file():
+            crop = cv2.imread(str(path), cv2.IMREAD_GRAYSCALE)
+            if crop is not None and (normalized := normalized_digit_mask(crop)):
+                templates.append((digit, *normalized))
+    return templates
+
+
+def match_counter_digit(crop):
+    normalized = normalized_digit_mask(crop)
+    if normalized is None:
+        return None
+    mask, aspect = normalized
+    matches = []
+    for digit, template, reference_aspect in counter_digit_templates():
+        if not 0.9 <= aspect / reference_aspect <= 1.1:
+            continue
+        intersection = np.count_nonzero(mask & template)
+        union = np.count_nonzero(mask | template)
+        matches.append((intersection / max(1, union), digit))
+    matches.sort(reverse=True)
+    if not matches or matches[0][0] < 0.94:
+        return None
+    if len(matches) > 1 and matches[0][0] - matches[1][0] < 0.12:
+        return None
+    return matches[0][1], matches[0][0]
+
+
+async def read_counter_pixels(pixels, read_pixels, record_failure=None):
+    """One strict counter recognizer for entry checks and continuous observation."""
+    record_failure = record_failure or (lambda *args: None)
+    result = await read_pixels(pixels)
+    if counter_progress(result)[0] is not None:
+        return result
+    split = split_counter_digits(pixels, result)
+    if split is None:
+        record_failure(result, "slash_geometry_unconfirmed")
+        return result
+    crops, box = split
+    numbers, scores, digit_ocr = [], [], []
+    for crop in crops:
+        matched = match_counter_digit(crop)
+        if matched is not None:
+            value, score = matched
+            numbers.append(int(value))
+            scores.append(score)
+            continue
+        recognized = await read_pixels(crop)
+        digit_ocr.append(recognized)
+        values = [
+            (normalized_text(text), score)
+            for text, score in zip(recognized["texts"], recognized["scores"])
+            if score >= 0.85 and re.fullmatch(r"\d{1,3}", normalized_text(text))
+        ]
+        if len(values) != 1:
+            record_failure(result, "digit_ocr_unconfirmed", digit_ocr)
+            return result
+        value, score = values[0]
+        if value in {digit for digit, *_ in counter_digit_templates()}:
+            record_failure(result, "digit_template_unconfirmed", digit_ocr)
+            return result
+        numbers.append(int(value))
+        scores.append(score)
+    if not 0 <= numbers[0] <= numbers[1] <= 100 or numbers[1] == 0:
+        record_failure(result, "invalid_count_range", digit_ocr)
+        return result
+    return {
+        **result,
+        "texts": [*result["texts"], f"{numbers[0]}/{numbers[1]}"],
+        "scores": [*result["scores"], min(scores)],
+        "boxes": [*result["boxes"], box],
+    }
+
+
 class CombatObserver:
     def __init__(self, game, *, regions=None):
         self.game = game
@@ -145,6 +239,7 @@ class CombatObserver:
         self.mechanic_adapter = None
         self.mechanic_reading = None
         self.mechanic_deadline = 0
+        self.counter_failures = 0
 
     def set_mechanic(self, adapter=None, deadline=0):
         self.mechanic_adapter = adapter
@@ -237,34 +332,43 @@ class CombatObserver:
         return result
 
     async def read_counter(self, tiles):
-        result, _ = await self.read_tile(tiles, "counter")
-        if counter_progress(result)[0] is not None:
-            return result
-        split = split_counter_digits(tiles.tile("counter"), result)
-        if split is None:
-            return result
-        crops, box = split
-        numbers, scores = [], []
-        for crop in crops:
-            recognized = await self.read_pixels(crop)
-            values = [
-                (normalized_text(text), score)
-                for text, score in zip(recognized["texts"], recognized["scores"])
-                if score >= 0.85 and re.fullmatch(r"\d{1,3}", normalized_text(text))
-            ]
-            if len(values) != 1:
-                return result
-            value, score = values[0]
-            numbers.append(int(value))
-            scores.append(score)
-        if not 0 <= numbers[0] <= numbers[1] <= 100 or numbers[1] == 0:
-            return result
-        return {
-            **result,
-            "texts": [*result["texts"], f"{numbers[0]}/{numbers[1]}"],
-            "scores": [*result["scores"], min(scores)],
-            "boxes": [*result["boxes"], box],
+        return await read_counter_pixels(
+            tiles.tile("counter"),
+            self.read_pixels,
+            lambda result, reason, digits=None: self.record_counter_failure(
+                tiles, result, reason, digits
+            ),
+        )
+
+    def record_counter_failure(self, tiles, result, reason, digit_ocr=None):
+        """Keep two failed observations, using the exact OCR frame without recapture."""
+        ctx = getattr(self.game, "ctx", None)
+        if not getattr(ctx, "artifact_dir", None) or not getattr(ctx, "run_id", None):
+            return
+        self.counter_failures += 1
+        snapshot = {
+            "frame_id": tiles.frame_id,
+            "captured_at": tiles.captured_at,
+            "source": tiles.source,
+            "failure_index": self.counter_failures,
+            "reason": reason,
+            "counter_ocr": result,
+            "digit_ocr": digit_ocr or [],
         }
+        ok, png = cv2.imencode(".png", tiles.tile("counter"))
+        if not ok:
+            return
+        slots = ("first", "last") if self.counter_failures == 1 else ("last",)
+        try:
+            for slot in slots:
+                prefix = ctx.artifact_dir / f"{ctx.run_id}_counter_unreadable_{slot}"
+                prefix.with_suffix(".png").write_bytes(png.tobytes())
+                prefix.with_suffix(".json").write_text(
+                    json.dumps(snapshot, ensure_ascii=False, indent=2), encoding="utf-8"
+                )
+        except OSError:
+            # Diagnostic storage must not change combat input or outcome decisions.
+            pass
 
     async def _status(self):
         try:

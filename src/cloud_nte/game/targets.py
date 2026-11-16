@@ -77,6 +77,16 @@ async def approach_treasure(game: VisualGame, *, timeout=60):
         game.treasure_navigation_performance = summary
         return summary
 
+    async def read_interaction():
+        started = time.perf_counter()
+        interaction = await game.find(
+            ["领取纪念品", "领取奖励", "收取奖励"],
+            (0.59, 0.38, 0.27, 0.3),
+            contains=True,
+        )
+        interaction_ms.append((time.perf_counter() - started) * 1000)
+        return interaction
+
     while time.monotonic() < deadline:
         started = time.perf_counter()
         await game.frame(fresh=True)
@@ -84,18 +94,15 @@ async def approach_treasure(game: VisualGame, *, timeout=60):
         # A short step can enter (and the next step leave) interaction range.
         # Recheck this new frame before another step; only turning is throttled.
         if check_after_move or time.monotonic() >= next_interaction:
-            started = time.perf_counter()
-            interaction = await game.find(
-                ["领取纪念品", "领取奖励", "收取奖励"],
-                (0.59, 0.38, 0.27, 0.3),
-                contains=True,
-            )
-            interaction_ms.append((time.perf_counter() - started) * 1000)
+            interaction = await read_interaction()
             next_interaction = time.monotonic() + 1.5
             check_after_move = False
             if interaction:
                 performance()
                 return interaction
+        if time.monotonic() >= deadline:
+            decisions.append("deadline_no_more_input")
+            break
         markers = await observed_waypoints(game, (0.09, 0.10, 0.82, 0.75), tracker)
         observations.append(
             [
@@ -103,6 +110,11 @@ async def approach_treasure(game: VisualGame, *, timeout=60):
                 for hit in markers
             ]
         )
+        # Screenshot/OCR can finish after the input budget. Never send another
+        # movement merely because this iteration began before its deadline.
+        if time.monotonic() >= deadline:
+            decisions.append("deadline_no_more_input")
+            break
         if not markers:
             missing += 1
             if missing <= 2:
@@ -136,7 +148,7 @@ async def approach_treasure(game: VisualGame, *, timeout=60):
             dx = direction * min(60, max(12, abs(target.x - 0.5) * 180))
             decisions.append(f"aim:{dx:.1f}")
             await turn(game, dx)
-            if abs(target.x - 0.5) <= 0.18:
+            if abs(target.x - 0.5) <= 0.18 and time.monotonic() < deadline:
                 # A fresh confirmed target with a moderate bearing allows a
                 # short forward step after aiming. Do not spend many OCR cycles
                 # fine-tuning .60 -> .59 -> .58 without closing any distance.
@@ -149,12 +161,24 @@ async def approach_treasure(game: VisualGame, *, timeout=60):
             await game.browser.input.hold("w", 0.45)
             game.current = None
             check_after_move = True
+    if check_after_move:
+        # The final allowed step may itself expose the interaction. Permit one
+        # fresh read-only confirmation, never another search, turn or step.
+        started = time.perf_counter()
+        await game.frame(fresh=True)
+        capture_ms.append((time.perf_counter() - started) * 1000)
+        interaction = await read_interaction()
+        decisions.append("final_step_readback")
+        if interaction:
+            performance()
+            return interaction
     await game.capture_evidence("treasure_unreachable")
     raise TaskError(
         "treasure_unreachable",
         "未在时限内到达已识别的奖励箱，未消耗体力领奖",
         details={
-            "waypoints": observations[-12:], "decisions": decisions[-12:],
+            "waypoints": observations[-12:],
+            "decisions": decisions[-12:],
             "performance": performance(),
         },
     )

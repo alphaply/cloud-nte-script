@@ -1,24 +1,30 @@
 """Bounded browser combat; no Windows hooks, background global keys or blind success."""
 
 import asyncio
-import re
 import time
 
+import cv2
+
 from cloud_nte.browser import TaskError
+from cloud_nte.game.combat_capture import TILES
+from cloud_nte.game.combat_observer import counter_progress, read_counter_pixels
 from cloud_nte.game.targets import engage_visible_enemy
-from cloud_nte.game.visual import VisualGame, normalized_text
+from cloud_nte.game.visual import VisualGame
 from cloud_nte.routine import CombatConfig
 
 
 async def encounter_progress(game: VisualGame) -> tuple[int, int] | None:
-    hits = await game.texts((0.02, 0.24, 0.14, 0.11), fresh=True)
-    if not any("剩余敌人数" in normalized_text(hit.text) for hit in hits):
-        return None
-    for hit in hits:
-        match = re.search(r"(?<!\d)(\d{1,3})/(\d{1,3})(?!\d)", normalized_text(hit.text))
-        if match and hit.score >= 0.8 and 0 < int(match[2]) <= 100:
-            return int(match[1]), int(match[2])
-    return None
+    frame = await game.frame(fresh=True)
+    pixels = frame.pixels
+    if pixels.shape[:2] != (1080, 1920):
+        pixels = cv2.resize(pixels, (1920, 1080), interpolation=cv2.INTER_AREA)
+    x, y, width, height, _, _ = TILES["counter"]
+
+    async def read_pixels(crop):
+        return await asyncio.to_thread(game.vision.text, crop)
+
+    result = await read_counter_pixels(pixels[y : y + height, x : x + width], read_pixels)
+    return counter_progress(result)[0]
 
 
 async def fight(

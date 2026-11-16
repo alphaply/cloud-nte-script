@@ -110,5 +110,79 @@
     "capture_date": "2026-11-16",
     "source": "Self-captured official cloud browser game UI; ordinary domain reward waypoint",
     "sha256": "dcbfa4ba46a3386b9a052c008089eb57d23bd1951a6f8897b28a7e3c7115d1b0"
+  },
+  "counter_digit_2": {
+    "file": "counter_digit_2.png",
+    "kind": "isolated_counter_glyph_mask",
+    "capture_date": "2026-11-16",
+    "source": "Self-captured official cloud browser combat counter tile (270x119); isolated foreground mask with 8px white padding, resized 4x; processed glyph template, not original screenshot",
+    "source_reference_frame": [
+      1920,
+      1080
+    ],
+    "source_tile_size": [
+      270,
+      119
+    ],
+    "sha256": "54640cdf91680df81810113eea920fdfc44628fd9efa987fcf9cb0c3ef8e7f09"
+  },
+  "counter_digit_6": {
+    "file": "counter_digit_6.png",
+    "kind": "isolated_counter_glyph_mask",
+    "capture_date": "2026-11-16",
+    "source": "Self-captured official cloud browser combat counter tile (270x119); isolated foreground mask with 8px white padding, resized 4x; processed glyph template, not original screenshot",
+    "source_reference_frame": [
+      1920,
+      1080
+    ],
+    "source_tile_size": [
+      270,
+      119
+    ],
+    "sha256": "711078a3549dd5f318f3887e217b444fcfa1b498ac675fd0ebdf1db3c08316a9"
+  },
+  "counter_digit_7": {
+    "file": "counter_digit_7.png",
+    "kind": "isolated_counter_glyph_mask",
+    "capture_date": "2026-11-16",
+    "source": "Self-captured official cloud browser combat counter tile (270x119); isolated foreground mask with 8px white padding, resized 4x; processed glyph template, not original screenshot",
+    "source_reference_frame": [
+      1920,
+      1080
+    ],
+    "source_tile_size": [
+      270,
+      119
+    ],
+    "sha256": "63d8337ad9d7eb4f82de3bf6ff4385246d9e87e0a4fff204d71b58315932e3d6"
+  },
+  "treasure_compact_diamond": {
+    "file": "treasure_compact_diamond.png",
+    "reference_width": 1920,
+    "capture_date": "2026-11-16",
+    "source": "Self-captured official cloud browser game UI; compact diamond reward waypoint only",
+    "source_capture_sha256": "9f1019edc3108f9e3beb889356bd05cd40125b80981711cad91d07880fe2232b",
+    "source_crop_xywh": [
+      305,
+      512,
+      34,
+      34
+    ],
+    "sha256": "ae6dd0676549b288c2b0f6da3aa45d007a2399cf95b2cba774dea6993248beca"
+  },
+  "map_tower_cap": {
+    "file": "map_tower_cap.png",
+    "reference_width": 1920,
+    "capture_date": "2026-11-16",
+    "kind": "partial_map_tower_top",
+    "source": "Top 18 rows of self-captured map_tower.png; red upper ring and white spire only. Used only within the named owner cafe map ROI, followed by exact tower-panel confirmation.",
+    "source_asset": "map_tower.png",
+    "source_crop": [
+      0,
+      0,
+      40,
+      18
+    ],
+    "sha256": "473c8edf35090b43df1e4d3205f650c0b143c4923cb737fc0db6810973fa8368"
   }
 }
