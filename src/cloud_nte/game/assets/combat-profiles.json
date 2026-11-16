@@ -1,9 +1,9 @@
 {
-  "version": "2026.11.15.2",
+  "version": "2026.11.16.1",
   "profiles": [
-    {"character": "伊洛伊", "role": "support", "priority": 80, "field_seconds": 0.8, "e_settle_seconds": 0.8, "q_settle_seconds": 2.5, "cooldown_recheck_seconds": 12},
-    {"character": "黑羽", "role": "sub_dps", "priority": 70, "field_seconds": 1.5, "burst_seconds": 3.5, "ultimate_lock_seconds": 15, "enhanced_e_after_q": true, "q_settle_seconds": 2.6, "cooldown_recheck_seconds": 10},
-    {"character": "明音凛", "role": "main_dps", "skill_order": ["q", "e"], "priority": 50, "field_seconds": 1.8, "burst_seconds": 12, "ultimate_lock_seconds": 20, "repeat_e_during_burst": true, "q_settle_seconds": 1.5, "e_hold_seconds": 0.01},
-    {"character": "安魂曲", "role": "main_dps", "skill_order": ["q", "e"], "priority": 40, "field_seconds": 1.5, "q_settle_seconds": 2.5}
+    {"character": "伊洛伊", "role": "support", "priority": 80, "field_seconds": 4, "e_settle_seconds": 0.8, "q_settle_seconds": 2.5, "cooldown_recheck_seconds": 12},
+    {"character": "黑羽", "role": "sub_dps", "priority": 70, "field_seconds": 6, "burst_seconds": 3.5, "ultimate_lock_seconds": 15, "enhanced_e_after_q": true, "q_settle_seconds": 2.6, "cooldown_recheck_seconds": 10},
+    {"character": "明音凛", "role": "main_dps", "skill_order": ["q", "e"], "priority": 50, "field_seconds": 8, "burst_seconds": 12, "ultimate_lock_seconds": 20, "repeat_e_during_burst": true, "q_settle_seconds": 1.5, "e_hold_seconds": 0.01},
+    {"character": "安魂曲", "role": "main_dps", "skill_order": ["q", "e"], "priority": 40, "field_seconds": 8, "q_settle_seconds": 2.5}
   ]
 }

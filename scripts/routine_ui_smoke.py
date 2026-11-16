@@ -2,14 +2,11 @@
 
 import argparse
 import asyncio
-import base64
 import json
 import uuid
-from io import BytesIO
 from pathlib import Path
 
 from management_auth import sign_in_page
-from PIL import Image
 from playwright.async_api import async_playwright, expect
 
 from cloud_nte.config import Settings
@@ -61,7 +58,7 @@ async def main(data_dir):
         )
         await page.locator("summary").filter(has_text="店长特供 · 都市活力").click()
         await page.get_by_placeholder("1-1", exact=True).fill("1-1 新品练习 I")
-        await page.get_by_text("按星期安排与更多设置", exact=True).click()
+        await page.get_by_text("周本挑战方式与异常处理", exact=True).click()
         await (
             page.locator("label")
             .filter(has_text="目标未解锁或不可用时")
@@ -69,7 +66,6 @@ async def main(data_dir):
             .click()
         )
         await page.get_by_text("仅跳过，在当前计划内继续", exact=True).last.click()
-        await page.locator("summary").filter(has_text="异象巡礼周本").click()
         await page.locator("label").filter(has_text="挑战方式").locator(".n-base-selection").click()
         await page.get_by_text("匹配挑战", exact=True).last.click()
         await (
@@ -89,7 +85,7 @@ async def main(data_dir):
         assert combat["weekly"]["matchmaking_timeout_seconds"] == 45
         await (
             page.locator("section")
-            .filter(has=page.get_by_role("heading", name="周本安排", exact=True))
+            .filter(has=page.get_by_role("heading", name="体力与周本安排", exact=True))
             .screenshot(path=str(output / "weekly-mobile.png"))
         )
         await (
@@ -160,88 +156,25 @@ async def main(data_dir):
         await page.locator(".n-message").first.wait_for(state="hidden")
         await page.locator(".profiles").screenshot(path=str(output / "combat-profiles-mobile.png"))
         assert await page.evaluate("document.documentElement.scrollWidth <= innerWidth")
-        # Capture is mocked; selection is persisted through the real routine API.
-        # The gift task must never be launched for this synthetic account.
-        image_buffer = BytesIO()
-        Image.new("RGB", (96, 96), color=(80, 140, 100)).save(image_buffer, format="PNG")
-        icon = base64.b64encode(image_buffer.getvalue()).decode()
-        gift_run = {
-            "id": "gift-ui-fixture",
-            "account_id": account["id"],
-            "task_id": "gift_inventory",
-            "status": "succeeded",
-            "result": {
-                "character": "界面测试角色",
-                "affection_level": 9,
-                "gifts": [
-                    {
-                        "slot": index,
-                        "quantity": 8,
-                        "special": index == 0,
-                        "template_png": icon,
-                        "daily_remaining": 5,
-                        "character_remaining": 3,
-                    }
-                    for index in range(10)
-                ],
-            },
-        }
-        await page.route(
-            "**/api/v1/runs",
-            lambda route: route.fulfill(
-                json={**gift_run, "status": "queued", "result": None}
-                if route.request.method == "POST"
-                else []
-            ),
-        )
-        await page.route(
-            "**/api/v1/runs/gift-ui-fixture", lambda route: route.fulfill(json=gift_run)
-        )
+        # Gift configuration needs only characters and daily counts; no game reads.
         await page.locator("summary").filter(has_text="羁遇赠礼").click()
         await page.get_by_text("等待与异常处理", exact=True).click()
-        await page.get_by_role("button", name="添加赠礼", exact=False).click()
+        await page.get_by_role("button", name="添加角色", exact=False).click()
         await page.get_by_placeholder("游戏内角色名称", exact=True).fill("界面测试角色")
-        await page.locator(".gift-row .n-input-number input").first.fill("2")
-        await page.locator(".gift-row .n-input-number input").last.fill("5")
-        await (
-            page.locator("label").filter(has_text="收菜单次等待（秒）").locator("input").fill("45")
-        )
+        await page.locator(".gift-row .n-input-number input").fill("2")
+        await page.locator("label").filter(has_text="收菜单次等待（秒）").locator("input").fill("45")
         await page.get_by_role("button", name="保存配置", exact=True).last.click()
         await expect(page.get_by_role("button", name="保存配置", exact=True).first).to_be_disabled()
         stored = await (await page.request.get(f"/api/v1/accounts/{account['id']}/routine")).json()
         assert stored["coffee_wait_seconds"] == 45
         assert stored["gifts"][0]["selection"] == "liked_normal"
         assert stored["gifts"][0]["count"] == 2
-        assert stored["gifts"][0]["inventory_reserve"] == 5
         assert stored["gifts"][0]["prefer_batch"] is True
-        await page.get_by_role("checkbox", name="多份时优先批量赠送").uncheck()
-        await page.get_by_role("button", name="保存配置", exact=True).last.click()
-        await expect(page.get_by_role("button", name="保存配置", exact=True).first).to_be_disabled()
-        stored = await (await page.request.get(f"/api/v1/accounts/{account['id']}/routine")).json()
-        assert stored["gifts"][0]["prefer_batch"] is False
+        assert stored["gifts"][0]["template_png"] == ""
+        assert stored["gifts"][0]["character"] == "界面测试角色"
+        assert await page.get_by_role("button", name="读取并选择礼物", exact=True).count() == 0
         await page.locator(".gift-row").screenshot(path=str(output / "automatic-gift-mobile.png"))
         assert await page.evaluate("document.documentElement.scrollWidth <= innerWidth")
-        await page.locator(".gift-row .n-base-selection").click()
-        await page.get_by_text("使用指定礼物", exact=True).last.click()
-        await page.get_by_role("button", name="读取并选择礼物", exact=True).click()
-        await page.get_by_role("button", name="开始读取", exact=True).click()
-        await page.locator(".gift-options button").last.wait_for()
-        assert await page.locator(".gift-options button").first.is_disabled()
-        await page.screenshot(path=str(output / "gift-picker-mobile.png"))
-        assert await page.evaluate("document.documentElement.scrollWidth <= innerWidth")
-        await page.locator(".gift-options button").last.click()
-        async with page.expect_response(
-            lambda response: (
-                response.request.method == "PUT"
-                and response.url.endswith(f"/accounts/{account['id']}/routine")
-            )
-        ) as saved_response:
-            await page.get_by_role("button", name="保存配置", exact=True).last.click()
-        assert (await saved_response.value).ok
-        stored = await (await page.request.get(f"/api/v1/accounts/{account['id']}/routine")).json()
-        assert stored["gifts"][0]["template_png"] == icon
-        assert stored["gifts"][0]["character"] == "界面测试角色"
-        await page.unroute("**/api/v1/runs")
         # Synthetic API responses exercise the failure report without creating a
         # game run or altering real account data. A confirmed claim must remain
         # visible even when the subsequent exit failed and no plan exists.
@@ -316,13 +249,11 @@ async def main(data_dir):
                     "schedule_not_enabled": True,
                     "mobile_overflow": False,
                     "partial_reward_visible": True,
-                    "gift_picker_saved": True,
                     "automatic_gift_settings_saved": True,
                     "coffee_wait_saved": True,
                     "matching_settings_saved": True,
                     "fallback_settings_saved": True,
                     "unavailable_report_visible": True,
-                    "special_gift_disabled": True,
                     "errors": errors,
                 }
             )

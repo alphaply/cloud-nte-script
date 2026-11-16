@@ -815,7 +815,7 @@ export interface components {
             gift: string;
             /**
              * Selection
-             * @default manual
+             * @default liked_normal
              * @enum {string}
              */
             selection: "manual" | "liked_normal";
@@ -861,7 +861,7 @@ export interface components {
              * Source
              * @enum {string}
              */
-            source: "cultivation" | "weekday" | "default";
+            source: "cultivation" | "weekday" | "default" | "weekly";
             /** Game Date */
             game_date: string;
             /** Weekday */
@@ -875,6 +875,11 @@ export interface components {
              * @default false
              */
             requires_game_read: boolean;
+            /**
+             * Automatic Runs
+             * @default false
+             */
+            automatic_runs: boolean;
         };
         /** ProfilePack */
         ProfilePack: {
@@ -1816,7 +1821,9 @@ export interface operations {
     };
     stream_api_v1_runs__run_id__stream_get: {
         parameters: {
-            query?: never;
+            query?: {
+                after?: number;
+            };
             header?: never;
             path: {
                 run_id: string;

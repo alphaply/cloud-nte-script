@@ -100,17 +100,9 @@ async def select_owner_stage(game):
 
 
 async def require_afk_staff(game):
-    names = {
-        normalized_text(hit.text)
-        for hit in await game.texts((1010 / 1920, 815 / 1080, 640 / 1920, 120 / 1080))
-        if hit.score >= 0.85
-    }
-    if names not in ({"白藏", "早雾", "海月"}, {"白藏", "娜娜莉", "海月"}):
-        raise TaskError(
-            "owner_staff_unconfirmed",
-            "当前仅验证白藏、海月搭配早雾或娜娜莉的 1-1 挂机组合，请在游戏内配置后再运行",
-        )
-    return sorted(names)
+    from cloud_nte.game.city_staff_ui import ensure_afk_staff
+
+    return await ensure_afk_staff(game)
 
 
 async def owner_interaction(game):
@@ -248,7 +240,7 @@ async def wait_owner_goal(game):
     raise TaskError("owner_goal_timeout", "店长特供未在限定时间内确认达标，停止重新开局")
 
 
-async def owner_round(game, before, round_number=1):
+async def owner_round(game, before, round_number=1, *, deadline=None):
     """One start and one claim at most; a zero-balance call is a developer probe.
 
     The public task never starts at zero. Keeping the same round path available
@@ -258,6 +250,10 @@ async def owner_round(game, before, round_number=1):
     if await read_vitality(game, fresh=False) != before:
         raise TaskError("city_vitality_changed", "开局前都市活力已变化，请重新检查")
     staff = await require_afk_staff(game)
+    if deadline is not None and time.monotonic() + 180 > deadline:
+        raise TaskError("owner_time_reserve", "选人后剩余时间不足一轮营业与结算，未开局")
+    # Staff selection opens another panel; re-check the stage after returning.
+    await require_stage(game, (0.23, 0.125, 0.3, 0.065))
     await game.click_text("开始营业", START)
     progress = await wait_owner_goal(game)
     await game.wait_text("挑战成功", SETTLEMENT_STAGE, timeout=15)
@@ -362,7 +358,7 @@ async def city_vitality(game, config):
 
 async def _city_vitality(game, config):
     if not config.city.afk_build_ready:
-        return skip("尚未确认游戏内挂机流派，按配置跳过")
+        return skip("尚未启用店长 1-1 挂机，按配置跳过")
     if normalized_text(config.city.stage_name) not in {"1-1", "1-1新品练习I", "新品练习I"}:
         raise TaskError("owner_stage_unsupported", "当前仅支持 1-1 新品练习 I")
     rounds = []
@@ -381,7 +377,16 @@ async def _city_vitality(game, config):
                 stop_reason = "time_limit"
                 break
             await select_owner_stage(game)
-            receipt = await owner_round(game, before, number)
+            try:
+                receipt = await owner_round(
+                    game, before, number, deadline=started + config.city.max_minutes * 60
+                )
+            except TaskError as error:
+                if error.code != "owner_time_reserve":
+                    raise
+                game.ctx.log(error.message)
+                stop_reason = "time_limit"
+                break
             rounds.append(receipt)
             before = receipt["after"]
             if before == 0:

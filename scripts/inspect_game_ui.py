@@ -133,6 +133,7 @@ async def inspect(args):
                     "combat_recovery",
                     "target_skipped",
                     "plan_fallback",
+                    "task_phase",
                 }:
                     return
                 with progress_file.open("a", encoding="utf-8") as handle:
@@ -377,6 +378,7 @@ async def inspect(args):
                                     reload(module)
                                 for module_name in (
                                     "budget",
+                                    "treasure",
                                     "targets",
                                     "combat_hud",
                                     "combat_capture",
@@ -728,6 +730,7 @@ async def inspect(args):
                                         "hunter_combat_probe",
                                         "hunter_reward_inspect",
                                         "weekly_combat_probe",
+                                        "acceptance_probe",
                                     }
                                 )
                             )

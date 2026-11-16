@@ -77,32 +77,20 @@ async def approach_reward(game, *, timeout=30):
     started = time.monotonic()
     deadline, confirmed, previous_frame, direction = started + timeout, 0, None, 1
     marker_frames, marker_frame, coexistence_logged = 0, None, False
+    missing_frames, missing_frame = 0, None
     observations = []
     while time.monotonic() < deadline:
         frame = await game.frame(fresh=True)
         reference = cv2.resize(frame.pixels, (1920, 1080))
         marker = reward_waypoint(frame)
         boss_visible = (health_fill(reference[20:105, 580:1340]) or 0) > 0.01
-        if marker is None:
-            marker_frames = 0
-        elif frame.captured_at != marker_frame:
-            marker_frames += 1
-            marker_frame = frame.captured_at
-        # This routine starts after an independently confirmed clear. A fresh
-        # drop remains actionable even if a bar appears; the bar alone cannot
-        # tell a new encounter, phase transition and expired reward apart.
-        if boss_visible:
-            if not marker:
-                raise TaskError(
-                    "hunter_boss_returned", "Boss 血条可见且未确认现存掉落，停止靠近并保留诊断"
-                )
-            if marker_frames < 2:
-                await asyncio.sleep(0.3)
-                continue
-            if not coexistence_logged:
-                game.ctx.log("血条与掉落标记同时可见，连续新帧确认掉落后继续核对收容交互")
-                coexistence_logged = True
+        # Read the interaction from this same frame. At close range the world
+        # glyph can be hidden by the character, while the explicit label stays.
         interaction = reward_interaction(await game.texts(INTERACTION))
+        if not interaction:
+            confirmed = 0
+        # Keep search-only frames too; early returns below otherwise hide the
+        # evidence that explains why an approach timed out without movement.
         observations.append(
             {
                 "seconds": round(time.monotonic() - started, 2),
@@ -117,11 +105,42 @@ async def approach_reward(game, *, timeout=30):
                 "boss_visible": boss_visible,
             }
         )
-        if marker and interaction and previous_frame != frame.captured_at:
-            confirmed += 1
-            if confirmed >= 2:
-                return interaction
-            previous_frame = frame.captured_at
+        if marker is None:
+            marker_frames = 0
+        elif frame.captured_at != marker_frame:
+            marker_frames += 1
+            marker_frame = frame.captured_at
+        # This routine starts after an independently confirmed clear. A fresh
+        # drop remains actionable even if a bar appears; the bar alone cannot
+        # tell a new encounter, phase transition and expired reward apart.
+        if boss_visible:
+            if not marker and not interaction:
+                if frame.captured_at != missing_frame:
+                    missing_frames += 1
+                    missing_frame = frame.captured_at
+                confirmed = 0
+                if missing_frames >= 3:
+                    # The drop may simply be outside the camera. Search without
+                    # walking or attacking; the overall deadline still bounds it.
+                    await turn(game, direction * 60)
+                    missing_frames = 0
+                await asyncio.sleep(0.3)
+                continue
+            missing_frames = 0
+            if not interaction and marker_frames < 2:
+                await asyncio.sleep(0.3)
+                continue
+            if not coexistence_logged:
+                game.ctx.log("血条与掉落证据同时可见，继续核对收容交互；不以血条判断掉落失效")
+                coexistence_logged = True
+        else:
+            missing_frames = 0
+        if interaction:
+            if previous_frame != frame.captured_at:
+                confirmed += 1
+                if confirmed >= 2:
+                    return interaction
+                previous_frame = frame.captured_at
             await asyncio.sleep(0.3)
             continue
         confirmed = 0

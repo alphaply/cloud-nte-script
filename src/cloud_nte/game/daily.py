@@ -86,29 +86,70 @@ async def coffee(game: VisualGame, config=None):
     return complete("已提取一咖舍营收并确认奖励", observed_pending=before)
 
 
+MAIL_FEEDBACK_REGION = (0.2, 0.05, 0.6, 0.65)
+MAIL_REWARD_LABELS = {"获得物品", "获得奖励"}
+MAIL_EMPTY_LABELS = {"暂无可以领取附件的邮件"}
+
+
+async def mail_feedback(game):
+    # The global empty-mail banner is transient. A full OCR call can outlast it:
+    # preserve a short burst before recognition, including a frame taken during
+    # the banner, instead of waiting for each OCR result before taking the next.
+    # Six frames are a bounded, mail-only buffer, not continuous recording.
+    frames = []
+    deadline = time.monotonic() + 3
+    for _ in range(6):
+        frames.append(await game.frame(fresh=True))
+        if time.monotonic() >= deadline:
+            break
+        await asyncio.sleep(0.2)
+    for index in range(len(frames) + 1):
+        # Persistent reward overlays can arrive after the initial burst.
+        frame = frames[index] if index < len(frames) else await game.frame(fresh=True)
+        roi = tuple(
+            int(value * size)
+            for value, size in zip(
+                MAIL_FEEDBACK_REGION, (frame.width, frame.height, frame.width, frame.height)
+            )
+        )
+        result = await asyncio.to_thread(game.vision.text, frame.pixels, roi)
+        labels = {
+            normalized_text(text)
+            for text, score in zip(result["texts"], result["scores"])
+            if score >= 0.85
+        }
+        confirmed = labels & (MAIL_REWARD_LABELS | MAIL_EMPTY_LABELS)
+        if not confirmed:
+            continue
+        # Keep the actual confirming frame; a later screenshot can already have
+        # lost the empty banner. Do not infer mailbox state from one item's ticks.
+        if getattr(game.ctx, "artifact_dir", None):
+            name = f"{game.ctx.run_id}_mail_feedback.png"
+            await asyncio.to_thread((game.ctx.artifact_dir / name).write_bytes, frame.data)
+            game.evidence["mail_feedback"] = name
+        return "reward" if confirmed & MAIL_REWARD_LABELS else "empty"
+    raise TaskError(
+        "mail_claim_unconfirmed",
+        "领取全部后未看到邮件奖励或全局无附件提示，停止重复点击",
+        details={"sampled_frames": len(frames) + 1, "global_feedback_verified": False},
+    )
+
+
 async def mail(game: VisualGame):
     await game.phone()
     await game.tap(0.868, 0.876)
     await game.wait_text("邮件", (0, 0, 0.35, 0.15))
-    if await game.find(["暂无邮件", "没有邮件", "暂无可领取附件"], contains=True):
+    if await game.find(["暂无邮件", "没有邮件"], score=0.85):
         return skip("邮件中没有待领取附件", verified=True)
     button = await game.find(["领取全部", "全部领取", "一键领取"], (0, 0.82, 0.23, 0.16))
     if not button:
         raise TaskError("mail_state_unknown", "未识别邮件领取按钮或无附件提示")
-    await game.tap(button.x, button.y, settle=0.3)
-    feedback = await game.wait_text(
-        ["获得物品", "获得奖励", "暂无可以领取附件的邮件", "暂无可领取附件"],
-        (0.2, 0.05, 0.6, 0.65),
-        contains=True,
-        timeout=6,
-    )
-    if any(value in normalized_text(feedback.text) for value in ["获得物品", "获得奖励"]):
-        await game.capture_evidence("mail_reward")
+    await game.tap(button.x, button.y, settle=0.1)
+    feedback = await mail_feedback(game)
+    if feedback == "reward":
         await game.dismiss_reward()
         return complete("邮件附件已领取，已确认奖励画面")
-    if "暂无" in feedback.text:
-        return skip("邮件附件已经领取", verified=True)
-    raise TaskError("mail_claim_unconfirmed", "未看到邮件奖励或已领取提示，停止重复点击")
+    return skip("邮件附件已经领取，已确认全局无附件提示", verified=True)
 
 
 async def read_activity(game: VisualGame) -> int:

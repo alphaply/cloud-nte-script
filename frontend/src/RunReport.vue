@@ -1,8 +1,9 @@
 <script setup lang="ts">
 import { computed } from 'vue'
 import { NTag } from 'naive-ui'
-import { statusLabels } from './api'
-const props=defineProps<{runId:string;result:Record<string,any>}>()
+import { statusLabels, type RunEvent } from './api'
+import { collectCombatReports, durationLabel, runtimeMetrics } from './runPresentation'
+const props=withDefaults(defineProps<{runId:string;result:Record<string,any>;events?:RunEvent[]}>(),{events:()=>[]})
 const stamina=computed(()=>props.result.steps?.find((item:any)=>item.step==='stamina')?.details||(props.result.details?.plan?props.result.details:props.result))
 const claimReports=computed(()=>{
   const reports=(props.result.steps||[]).filter((step:any)=>step.details?.claims?.length).map((step:any)=>({name:step.name,...step.details}))
@@ -18,15 +19,10 @@ const availabilityReports=computed(()=>{
   if(partial)reports.push({name:'本次目标处理',...partial})
   return reports
 })
-const planLabels:Record<string,string>={cultivation:'培养计划',cultivation_console:'培养推荐空幕',weekday:'星期安排',default:'默认副本',weekly:'周本配置'}
-const combatReports=computed(()=>{
-  const reports:{name:string;combat:any}[]=[],seen=new Set<any>()
-  function add(value:any,name:string){if(value?.performance&&!seen.has(value)){seen.add(value);reports.push({name,combat:value})}}
-  function scan(value:any,name:string){if(!value)return;add(value.combat,name);for(const claim of value.claims||[])add(claim.combat,claim.target_name||name)}
-  scan(props.result,'本次战斗');scan(props.result.details,'本次战斗')
-  for(const step of props.result.steps||[])scan(step.details,step.name)
-  return reports
-})
+const planLabels:Record<string,string>={cultivation:'游戏内培养计划',cultivation_console:'培养推荐空幕',weekday:'星期安排',default:'默认副本',weekly:'日常周本优先'}
+const combatReports=computed(()=>collectCombatReports(props.result,props.events))
+const metrics=computed(()=>runtimeMetrics(props.result,props.events))
+function metricValue(key:string,kind='mean') {const value=metrics.value?.summary?.[key]?.[kind]??metrics.value?.latest?.[key];return typeof value==='number'?Math.round(value*10)/10:'—'}
 const categories:Record<string,string>={character_exp:'角色经验',arc_exp:'弧盘经验',coins:'甲硬币',ability:'异能升级材料',arc:'弧盘突破材料',console:'空幕',weekly:'异象巡礼',hunter:'异象追猎'}
 const evidence=computed(()=>({...props.result.input_evidence,...props.result.evidence}))
 const stages:Record<string,string>={before:'输入前',menu:'菜单展开',restored:'菜单收起',moved:'移动后',camera:'视角输入后',coffee_report:'收菜结果',mail_reward:'邮件奖励',activity_rewards:'活跃度奖励',battle_pass_tasks:'环期任务',battle_pass_free:'免费环期奖励',weekly_allowance:'本周领奖次数',cultivation_plan:'培养计划',game_task_failed:'停止时的游戏画面',furniture_empty:'家具领取次数',furniture_reward:'家具奖励'}
@@ -43,8 +39,8 @@ function artifact(file:string){return `/api/v1/runs/${props.runId}/artifact?name
   </section>
   <section v-if="stamina.plan" class="plan-report">
     <h3>本次体力安排</h3><p>{{stamina.plan.explanation}}</p>
-    <small>来源：{{({cultivation:'游戏内培养计划',weekday:'星期安排',default:'默认副本'} as Record<string,string>)[stamina.plan.source]}} · 游戏日期 {{stamina.plan.game_date}}</small>
-    <div v-if="stamina.plan.targets?.length" class="report-table"><table><thead><tr><th>目标</th><th>类型</th><th>执行范围</th></tr></thead><tbody><tr v-for="(item,index) in stamina.plan.targets" :key="index"><td>{{item.target_name||`列表第 ${item.stage} 项`}}</td><td>{{categories[item.category]||item.category}}</td><td>{{stamina.plan.source==='cultivation'?'随培养需求与体力预算':`最多 ${item.runs} 次`}}</td></tr></tbody></table></div>
+    <small>来源：{{planLabels[stamina.plan.source]||stamina.plan.source}} · 游戏日期 {{stamina.plan.game_date}}</small>
+    <div v-if="stamina.plan.targets?.length" class="report-table"><table><thead><tr><th>目标</th><th>类型</th><th>执行范围</th></tr></thead><tbody><tr v-for="(item,index) in stamina.plan.targets" :key="index"><td>{{item.target_name||`列表第 ${item.stage} 项`}}</td><td>{{categories[item.category]||item.category}}</td><td>{{stamina.plan.source==='cultivation'?'随培养需求与体力预算':stamina.plan.automatic_runs?(item.category==='weekly'?'按周本剩余次数与体力预算':'按剩余体力与保留量自动循环'):`最多 ${item.runs} 次`}}</td></tr></tbody></table></div>
     <p v-for="item in stamina.weekly_skipped||[]" :key="item.target_name">{{item.target_name}}：{{item.reason}}</p>
     <p v-if="stamina.weekly_remaining!=null">本次读取的周本剩余领奖次数：{{stamina.weekly_remaining}} / 3</p>
     <p v-for="item in stamina.recommended_consoles||[]" :key="item.set_name">推荐空幕：{{item.set_name}} · 副本：{{item.target.target_name}}</p>
@@ -65,20 +61,24 @@ function artifact(file:string){return `/api/v1/runs/${props.runId}/artifact?name
   </section>
   <section v-for="(report,index) in combatReports" :key="'combat-'+index" class="plan-report">
     <h3>{{report.name}} · 战斗反馈</h3>
+    <p><b>战斗用时 {{durationLabel(report.combat.elapsed_seconds)}}</b><span v-if="report.combat.progress?.remaining!=null"> · 剩余敌人 {{report.combat.progress.remaining}}</span></p>
     <p v-for="(entry,entryIndex) in report.combat.entries||[]" :key="entryIndex">{{entry.mode==='matchmaking'?'匹配挑战':'单人挑战'}}<span v-if="entry.wait_seconds!=null"> · 等待 {{entry.wait_seconds}} 秒</span></p>
     <p>普攻 {{report.combat.attack_clicks??0}} 次 · 技能输入 {{report.combat.skill_inputs??0}} 次 · 技能状态变化 {{report.combat.cooldown_transitions??0}} 次 · 确认换人 {{report.combat.switches_confirmed??0}} 次 · 闪避 {{report.combat.dodges??0}} 次</p>
     <p v-if="report.combat.reaction_switches||report.combat.special_entries">环合换人 {{report.combat.reaction_switches??0}} 次 · 独立反应反馈 {{report.combat.reactions_confirmed??0}} 次 · 特殊技能进入 / 确认退出 {{report.combat.special_entries??0}} / {{report.combat.special_exits??0}}</p>
+    <details class="raw-result"><summary>战斗性能与角色策略</summary>
     <div class="report-table"><table><thead><tr><th>画面更新</th><th>取帧 P95</th><th>画面到输入 P95</th><th>OCR 次数</th><th>进程 CPU 均值</th></tr></thead><tbody><tr>
       <td>{{report.combat.performance.hud_hz}} 次/秒</td><td>{{report.combat.performance.capture_ms?.p95??'—'}} ms</td><td>{{report.combat.performance.hud_to_input_ms?.p95??'—'}} ms</td><td>{{report.combat.performance.ocr_calls}}</td><td>{{report.combat.performance.process_tree_cpu_percent}}%</td>
     </tr></tbody></table></div>
     <p v-if="report.combat.performance.recognition_ms">局部识别 P95：{{report.combat.performance.recognition_ms.p95}} ms · 普攻间隔 P95：{{report.combat.performance.attack_interval_ms?.p95??'—'}} ms · 换人确认后接技能 P95：{{report.combat.performance.switch_confirmed_to_skill_ms?.p95??'—'}} ms</p>
     <small>技能输入与观察到的冷却变化分别记录。延迟指本地画面采样到按键发送；CPU 100% 约为一个逻辑核。</small>
     <div v-if="report.combat.profiles" class="report-table"><p class="helper">策略资源 {{report.combat.profiles.builtin_version}} · 账号档案 {{report.combat.profiles.account_version}}</p><table><thead><tr><th>位置</th><th>角色</th><th>策略来源</th></tr></thead><tbody><tr v-for="profile in report.combat.profiles.resolved_profiles||[]" :key="profile.slot"><td>{{profile.slot}}</td><td>{{profile.character}}</td><td>{{({account:'账号配置',builtin:'内置档案',generic:'通用策略，特殊机制未适配'} as Record<string,string>)[profile.source]||profile.source}}</td></tr></tbody></table></div>
+    </details>
     <p v-if="report.combat.hud_artifact"><a :href="artifact(report.combat.hud_artifact)" target="_blank" rel="noopener">查看停止时的战斗区域</a></p>
   </section>
+  <details v-if="metrics" class="raw-result"><summary>运行资源与识别耗时</summary><p class="helper">{{metrics.legacy?'历史记录：显示最近保留的样本。':'本轮累计采样汇总，失败或中断后仍保留。'}}此处仅记录运行性能，不代表奖励已领取。</p><div class="report-table"><table><thead><tr><th>进程 CPU {{metrics.legacy?'最近值':'均值'}}</th><th>内存峰值</th><th>取帧{{metrics.legacy?'最近值':'均值'}}</th><th>OCR {{metrics.legacy?'最近值':'均值'}}</th></tr></thead><tbody><tr><td>{{metricValue('tree_cpu_percent')}}%</td><td>{{metricValue('tree_rss_mb','max')}} MB</td><td>{{metricValue('screenshot_ms')}} ms</td><td>{{metricValue('ocr_ms')}} ms</td></tr></tbody></table></div><small>CPU 100% 约为一个逻辑核；没有采样的项目显示 —。</small></details>
   <div v-if="Object.keys(evidence).length" class="evidence-grid"><a v-for="(file,stage) in evidence" :key="stage" :href="artifact(file)" target="_blank" rel="noopener"><span>{{evidenceLabel(stage)}}</span><img :src="artifact(file)" alt="游戏任务结果画面" loading="lazy"/></a></div>
   <a v-if="result.artifact" :href="artifact(result.artifact)" target="_blank" rel="noopener">查看失败时的游戏画面 →</a>
-  <details class="raw-result"><summary>完整结果数据</summary><pre>{{JSON.stringify(result,null,2)}}</pre></details>
+  <details v-if="Object.keys(result).length" class="raw-result"><summary>完整结果数据</summary><pre>{{JSON.stringify(result,null,2)}}</pre></details>
 </template>
 <style scoped>
 .step-report,.plan-report{margin-top:20px}.step-outcome{padding:14px 0;border-bottom:1px solid #e1e4e9}.step-outcome>div{display:flex;justify-content:space-between;gap:14px}.step-outcome p{margin:7px 0}.step-outcome small,.plan-report small{color:#6a7079}.evidence-grid{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:16px;margin:20px 0}.evidence-grid a{color:#485464;text-decoration:none}.evidence-grid img{display:block;width:100%;border-radius:8px;margin-top:7px}.report-table{overflow:auto;margin:12px 0}.report-table table{width:100%;border-collapse:collapse}.report-table th,.report-table td{text-align:left;padding:10px;border-bottom:1px solid #e1e4e9}.raw-result{margin-top:20px}.raw-result summary{cursor:pointer;color:#656b74}.raw-result pre{max-height:400px;overflow:auto;font-size:12px;background:#f4f5f7;padding:14px;border-radius:8px}

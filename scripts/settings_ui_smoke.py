@@ -48,8 +48,12 @@ async def check(base, output):
             await container.locator(".n-base-selection").click()
             if name.endswith((" 时", " 分")):
                 await container.locator("input").fill(name.split()[0])
-            await page.get_by_text(name, exact=True).last.click()
-            await page.locator(".n-base-select-menu:visible").wait_for(state="hidden")
+            # The coverage panel may repeat a target name in a closed details
+            # section. Only select from the currently open dropdown.
+            await page.locator(".n-base-select-menu:visible").get_by_text(
+                name, exact=True
+            ).click()
+            await expect(page.locator(".n-base-select-menu:visible")).to_have_count(0)
 
         async def close_modal():
             await page.locator(".n-modal .n-base-close").last.click()
@@ -129,6 +133,10 @@ async def check(base, output):
         await page.get_by_role("button", name="设置自动运行", exact=True).click()
         await page.locator(".schedule-editor .n-form-item").nth(1).locator(".n-base-selection").click()
         await page.locator(".n-base-select-menu").get_by_text("每日云时长签到", exact=True).wait_for()
+        for name in ("日常任务", "店长特供 · 都市活力"):
+            await page.locator(".n-base-select-menu").get_by_text(name, exact=True).wait_for()
+        for name in ("异象巡礼周本", "体力与培养计划"):
+            assert not await page.locator(".n-base-select-menu").get_by_text(name, exact=True).is_visible()
         assert not await page.locator(".n-base-select-menu").get_by_text("读取账户状态", exact=True).is_visible()
         await page.keyboard.press("Escape")
         await select(page.locator(".time-selects .n-select").nth(0), "7 时")
@@ -192,6 +200,33 @@ async def check(base, output):
         await page.get_by_role("button", name="日常设置", exact=False).click()
         await page.get_by_role("heading", name="日常任务", exact=True).wait_for()
         await expect(page.get_by_role("button", name="运行日常", exact=True)).to_be_enabled()
+        # Modes and gifts remain usable on mobile without manual read tools.
+        assert await page.get_by_role("button", name="进游戏读取培养计划", exact=True).count() == 0
+        assert await page.get_by_role("button", name="运行周本", exact=True).count() == 0
+        assert await page.get_by_text("领奖次数", exact=True).count() == 0
+        await page.get_by_role("button", name="按星期安排", exact=True).click()
+        monday = page.locator(".weekday-list details").first
+        await monday.locator("summary").click()
+        await monday.get_by_role("checkbox").click()
+        await expect(monday.get_by_role("checkbox")).to_be_checked()
+        assert "休息日" in await monday.locator("summary").inner_text()
+        await monday.get_by_role("button", name="添加目标", exact=False).click()
+        await select(monday.locator(".target-row label").nth(0), "异象巡礼")
+        await select(monday.locator(".target-row label").nth(1), "贵腐巢母")
+        await monday.locator(".n-input-number input").fill("2")
+        await page.locator("summary").filter(has_text="羁遇赠礼").click()
+        await page.get_by_role("button", name="添加角色", exact=False).click()
+        await page.get_by_placeholder("游戏内角色名称", exact=True).fill("早雾")
+        await page.locator(".gift-row .n-input-number input").fill("2")
+        await page.get_by_role("button", name="保存配置", exact=True).last.click()
+        await expect(page.get_by_role("button", name="保存配置", exact=True).first).to_be_disabled()
+        stored = await (await page.request.get(routine_url)).json()
+        assert stored["use_weekday_plan"]
+        assert stored["weekday_targets"]["1"][0]["category"] == "weekly"
+        assert stored["weekday_targets"]["1"][0]["runs"] == 2
+        assert stored["gifts"][0]["character"] == "早雾"
+        assert stored["gifts"][0]["selection"] == "liked_normal"
+        assert stored["gifts"][0]["count"] == 2
         await page.locator(".n-message").last.wait_for(state="hidden")
         await page.screenshot(path=str(output / "daily-mobile.png"), full_page=True)
         assert await page.evaluate("document.documentElement.scrollWidth <= innerWidth")

@@ -28,7 +28,7 @@ def test_named_targets_and_legacy_position_survive_api_roundtrip(client, account
 
 def test_cultivation_has_priority_and_completed_plan_does_not_fall_through():
     config = RoutineConfig(
-        use_weekday_plan=True,
+        use_weekday_plan=False,
         weekday_targets={1: [FarmTarget(category="coins")]},
         default_targets=[FarmTarget(category="arc_exp")],
     )
@@ -39,7 +39,27 @@ def test_cultivation_has_priority_and_completed_plan_does_not_fall_through():
     assert result.source == "cultivation" and result.targets == [target]
     done = resolve_plan(config, MONDAY, cultivation_state="configured", cultivation_targets=[])
     assert done.source == "cultivation" and done.targets == []
-    assert resolve_plan(config, MONDAY, cultivation_state="empty").source == "weekday"
+    fallback = resolve_plan(config, MONDAY, cultivation_state="empty")
+    assert fallback.source == "default" and fallback.automatic_runs
+
+
+def test_advanced_targets_override_cultivation_and_preserve_order_and_counts():
+    targets = [FarmTarget(category="weekly", target_name="贵腐巢母", runs=2), FarmTarget(runs=3)]
+    config = RoutineConfig(use_weekday_plan=True, weekday_targets={1: targets})
+    result = resolve_plan(config, MONDAY)
+    assert result.targets == targets and result.source == "weekday"
+    assert not result.requires_game_read and not result.automatic_runs
+
+
+@pytest.mark.parametrize(
+    "steps,expected",
+    [
+        (["mail", "weekly"], ["mail", "stamina"]),
+        (["weekly", "mail", "stamina"], ["mail", "stamina"]),
+    ],
+)
+def test_old_weekly_step_is_combined_with_stamina_once(steps, expected):
+    assert RoutineConfig(steps=steps).steps == expected
 
 
 def test_unread_cultivation_stops_runtime_but_preview_explains_pending_read():

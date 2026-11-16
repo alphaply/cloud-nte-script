@@ -137,6 +137,7 @@ async def test_locked_target_only_tried_once_and_next_configured_target_runs(gam
     config = RoutineConfig(
         prefer_game_cultivation=False,
         default_targets=[target("锁定副本"), target("可用副本"), target("锁定副本")],
+        use_weekday_plan=True,
     )
     result = await farming.stamina(game, config)
     assert attempts == ["锁定副本", "可用副本"]
@@ -182,7 +183,7 @@ async def test_weekday_rest_day_stops_fallback_to_default(game, monkeypatch):
         default_targets=[target("备用副本")],
     )
     result = await farming.stamina(game, config)
-    assert attempts == ["锁定副本"]
+    assert attempts == []
     assert result.status == "skipped" and result.details["plan"]["source"] == "weekday"
 
 
@@ -294,8 +295,14 @@ async def test_all_locked_stamina_step_does_not_prevent_coffee_even_with_stop_on
 
 
 @pytest.mark.parametrize("race", [False, True])
-async def test_matching_timeout_is_skippable_only_after_cancel_confirmation(game, clock, race):
+async def test_matching_timeout_is_skippable_only_after_cancel_confirmation(
+    game, clock, race, monkeypatch
+):
     state = {"cancelled": False}
+
+    async def wait_entry(*args, **kwargs):
+        clock.now += kwargs["timeout"]
+        raise TaskError("domain_entry_timeout", "timeout")
 
     async def find(label, *args, **kwargs):
         if label == "剩余敌人数":
@@ -308,6 +315,7 @@ async def test_matching_timeout_is_skippable_only_after_cancel_confirmation(game
         state["cancelled"] = True
 
     game.find, game.tap = AsyncMock(side_effect=find), AsyncMock(side_effect=tap)
+    monkeypatch.setattr(navigation, "wait_domain_entry", wait_entry)
     if race:
         assert await weekly.wait_matchmaking(game, 15) == 15
     else:
@@ -317,7 +325,12 @@ async def test_matching_timeout_is_skippable_only_after_cancel_confirmation(game
     game.tap.assert_awaited_once()
 
 
-async def test_matching_unknown_cancellation_cannot_fall_back(game, clock):
+async def test_matching_unknown_cancellation_cannot_fall_back(game, clock, monkeypatch):
+    async def wait_entry(*args, **kwargs):
+        clock.now += kwargs["timeout"]
+        raise TaskError("domain_entry_timeout", "timeout")
+
+    monkeypatch.setattr(navigation, "wait_domain_entry", wait_entry)
     game.find, game.tap = AsyncMock(return_value=None), AsyncMock()
     with pytest.raises(TaskError) as failure:
         await weekly.wait_matchmaking(game, 15)

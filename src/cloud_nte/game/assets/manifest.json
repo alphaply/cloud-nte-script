@@ -96,5 +96,19 @@
     "capture_date": "2026-11-15",
     "source": "Self-captured official cloud browser game UI; liked gift badge only",
     "sha256": "146cdedb9eabecb906bee9f6a202378197079aebc04c37c520d6380b3cfd9685"
+  },
+  "treasure_far": {
+    "file": "treasure_far.png",
+    "reference_width": 1920,
+    "capture_date": "2026-11-16",
+    "source": "Self-captured official cloud browser game UI; ordinary domain reward waypoint",
+    "sha256": "b8f008dd4b77d7d808430753711911d5e709487d6cde9f5e2174e8db05ae504c"
+  },
+  "treasure_near": {
+    "file": "treasure_near.png",
+    "reference_width": 1920,
+    "capture_date": "2026-11-16",
+    "source": "Self-captured official cloud browser game UI; ordinary domain reward waypoint",
+    "sha256": "dcbfa4ba46a3386b9a052c008089eb57d23bd1951a6f8897b28a7e3c7115d1b0"
   }
 }

@@ -60,6 +60,19 @@ def all_claims(result):
     ]
 
 
+def test_restart_recovers_diagnostics_without_inventing_reward_receipts(controller):
+    metrics = {"sample_count": 55, "latest": {"ocr_ms": 40}}
+    combat = {"elapsed_seconds": 30, "performance": {"hud_hz": 10}}
+    run_id = add_running(controller, [{"runtime_metrics": metrics}, {"combat_summary": combat}])
+    controller.recover()
+    with controller.sessions() as db:
+        run = db.get(Run, run_id)
+        assert run.status == "interrupted"
+        assert run.result["runtime_metrics"] == metrics
+        assert run.result["combat_reports"][0]["combat"] == combat
+        assert "steps" not in run.result
+
+
 @pytest.mark.parametrize("ending", ["restart", "worker_exit", "cancelled"])
 def test_terminal_state_retains_previously_committed_rewards(controller, ending):
     run_id = add_running(controller, [reward_event()])

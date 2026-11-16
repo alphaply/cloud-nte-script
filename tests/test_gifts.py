@@ -130,6 +130,18 @@ async def test_automatic_choice_excludes_special_unliked_and_unreadable_stock(
     game.click_text.assert_not_awaited()
 
 
+async def test_displayed_preference_order_wins_over_larger_inventory(monkeypatch):
+    target = GiftTarget(character="早雾", selection="liked_normal")
+    monkeypatch.setattr(gifts, "inventory_quantity", AsyncMock(side_effect=[5, 100, 0, 0, 0, 5]))
+    monkeypatch.setattr(gifts, "liked_gift", AsyncMock(return_value=True))
+    counters = {"special": False, "daily": 10, "character": 3}
+    selected = AsyncMock(return_value=counters)
+    monkeypatch.setattr(gifts, "select_gift", selected)
+    result = await gifts.select_liked_normal(SimpleNamespace(frame=AsyncMock()), target)
+    assert result == (0, counters, 5)
+    assert selected.await_args.args[1] == 0
+
+
 @pytest.mark.parametrize("skip_max", [True, False])
 async def test_auto_gifting_obeys_the_configured_max_affection_policy(monkeypatch, skip_max):
     from unittest.mock import Mock

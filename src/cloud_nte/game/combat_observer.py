@@ -35,6 +35,92 @@ def text_hits(result, name):
     ]
 
 
+def counter_progress(result):
+    labels = [
+        i
+        for i, (text, score) in enumerate(zip(result["texts"], result["scores"]))
+        if score >= 0.8 and "剩余敌人数" in normalized_text(text)
+    ]
+    fractions = []
+    for i, (text, score) in enumerate(zip(result["texts"], result["scores"])):
+        match = re.fullmatch(r"(\d{1,3})/(\d{1,3})", normalized_text(text))
+        if score >= 0.8 and match:
+            done, total = map(int, match.groups())
+            if 0 <= done <= total <= 100 and total > 0:
+                fractions.append((i, (done, total)))
+    if labels and len(fractions) == 1:
+        return fractions[0][1], labels + [fractions[0][0]]
+    return None, labels
+
+
+def split_counter_digits(pixels, result):
+    """Find the actual diagonal slash, then isolate its aligned digit groups.
+
+    On the observed chessboard domain, whole-line OCR reads 0/4 as 014 (or
+    044 after thresholding). Never repair that string by guessing a slash.
+    Instead require the heading, a thin descending white stroke, and digit
+    components on both sides. Ambiguous geometry has no fallback result.
+    """
+    _, labels = counter_progress(result)
+    if len(labels) != 1:
+        return None
+    heading = np.array(result["boxes"][labels[0]])
+    top = int(np.ceil(heading[:, 1].max())) + 1
+    if top >= pixels.shape[0]:
+        return None
+    hsv = cv2.cvtColor(pixels, cv2.COLOR_BGR2HSV)
+    white = (hsv[:, :, 1] < 85) & (hsv[:, :, 2] > 185)
+    pink = (hsv[:, :, 0] > 145) & (hsv[:, :, 0] < 177) & (hsv[:, :, 1] > 100) & (hsv[:, :, 2] > 120)
+    mask = ((white | pink) * 255).astype(np.uint8)
+    mask[:top] = 0
+    _, components, stats, _ = cv2.connectedComponentsWithStats(mask)
+    candidates = []
+    for index, (x, y, width, height, area) in enumerate(stats[1:], 1):
+        if not (12 <= height <= 42 and 3 <= width <= height * 0.65 and area >= 20):
+            continue
+        ys, xs = np.where((components == index) & white)
+        if len(xs) < area * 0.9 or np.ptp(ys) < 10:
+            continue
+        slope, intercept = np.polyfit(ys, xs, 1)
+        residual = np.mean(np.abs(xs - (slope * ys + intercept)))
+        if not (-0.8 <= slope <= -0.18 and residual <= 1.25):
+            continue
+        digits = [
+            (i, box)
+            for i, box in enumerate(stats[1:], 1)
+            if i != index
+            and box[4] >= 25
+            and box[2] >= 4
+            and 0.6 * height <= box[3] <= 1.5 * height
+            and abs(box[1] + box[3] / 2 - y - height / 2) <= height * 0.22
+        ]
+        left = [(i, b) for i, b in digits if b[0] + b[2] <= x]
+        right = [(i, b) for i, b in digits if b[0] >= x + width]
+        if not left or not right or len(left) > 3 or len(right) > 3:
+            continue
+        boxes = [b for _, b in left + [(index, stats[index])] + right]
+        boxes.sort(key=lambda b: b[0])
+        if any(b[0] - a[0] - a[2] > height for a, b in zip(boxes, boxes[1:])):
+            continue
+        crops = []
+        for group in (left, right):
+            ids = [i for i, _ in group]
+            gx, gy = min(b[0] for _, b in group), min(b[1] for _, b in group)
+            gr = max(b[0] + b[2] for _, b in group)
+            gb = max(b[1] + b[3] for _, b in group)
+            foreground = np.isin(components[gy:gb, gx:gr], ids).astype(np.uint8) * 255
+            # Black glyphs on white padding yielded 0=.89021 and 4=.99908 on
+            # the real failing crop; resizing the unseparated line did not.
+            crop = cv2.copyMakeBorder(255 - foreground, 8, 8, 8, 8, cv2.BORDER_CONSTANT, value=255)
+            crops.append(cv2.resize(crop, None, fx=4, fy=4, interpolation=cv2.INTER_CUBIC))
+        left_x, right_x = min(b[0] for b in boxes), max(b[0] + b[2] for b in boxes)
+        top_y, bottom_y = min(b[1] for b in boxes), max(b[1] + b[3] for b in boxes)
+        candidates.append(
+            (crops, [[left_x, top_y], [right_x, top_y], [right_x, bottom_y], [left_x, bottom_y]])
+        )
+    return candidates[0] if len(candidates) == 1 else None
+
+
 class CombatObserver:
     def __init__(self, game, *, regions=None):
         self.game = game
@@ -141,12 +227,44 @@ class CombatObserver:
             self.error = error
 
     async def read_tile(self, tiles, name):
-        self.ocr_calls += 1
-        self.ocr_task = asyncio.create_task(
-            asyncio.to_thread(self.game.vision.text, tiles.tile(name))
-        )
-        result = await asyncio.shield(self.ocr_task)
+        result = await self.read_pixels(tiles.tile(name))
         return result, text_hits(result, name)
+
+    async def read_pixels(self, pixels):
+        self.ocr_calls += 1
+        self.ocr_task = asyncio.create_task(asyncio.to_thread(self.game.vision.text, pixels))
+        result = await asyncio.shield(self.ocr_task)
+        return result
+
+    async def read_counter(self, tiles):
+        result, _ = await self.read_tile(tiles, "counter")
+        if counter_progress(result)[0] is not None:
+            return result
+        split = split_counter_digits(tiles.tile("counter"), result)
+        if split is None:
+            return result
+        crops, box = split
+        numbers, scores = [], []
+        for crop in crops:
+            recognized = await self.read_pixels(crop)
+            values = [
+                (normalized_text(text), score)
+                for text, score in zip(recognized["texts"], recognized["scores"])
+                if score >= 0.85 and re.fullmatch(r"\d{1,3}", normalized_text(text))
+            ]
+            if len(values) != 1:
+                return result
+            value, score = values[0]
+            numbers.append(int(value))
+            scores.append(score)
+        if not 0 <= numbers[0] <= numbers[1] <= 100 or numbers[1] == 0:
+            return result
+        return {
+            **result,
+            "texts": [*result["texts"], f"{numbers[0]}/{numbers[1]}"],
+            "scores": [*result["scores"], min(scores)],
+            "boxes": [*result["boxes"], box],
+        }
 
     async def _status(self):
         try:
@@ -160,28 +278,13 @@ class CombatObserver:
                 if tiles is None:
                     await asyncio.sleep(0.1)
                     continue
-                result, hits = await self.read_tile(tiles, "counter")
-                labels = [
-                    i
-                    for i, hit in enumerate(hits)
-                    if hit.score >= 0.8 and "剩余敌人数" in normalized_text(hit.text)
-                ]
-                fractions = [
-                    (i, re.search(r"(?<!\d)(\d{1,3})/(\d{1,3})(?!\d)", normalized_text(hit.text)))
-                    for i, hit in enumerate(hits)
-                    if hit.score >= 0.8
-                ]
-                fractions = [(i, m) for i, m in fractions if m and 0 < int(m[2]) <= 100]
-                progress = (
-                    tuple(map(int, fractions[0][1].groups()))
-                    if labels and len(fractions) == 1
-                    else None
-                )
+                result = await self.read_counter(tiles)
+                progress, anchors_at = counter_progress(result)
                 self.progress = progress
                 if progress is not None and progress[0] < progress[1]:
                     mask = white_mask(tiles.tile("counter"))
                     anchors = []
-                    for i in set(labels + [fractions[0][0]]):
+                    for i in set(anchors_at):
                         box = np.array(result["boxes"][i])
                         left, top = np.floor(box.min(axis=0)).astype(int)
                         right, bottom = np.ceil(box.max(axis=0)).astype(int)

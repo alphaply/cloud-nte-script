@@ -1,0 +1,98 @@
+import type { RunEvent } from './api'
+
+export function diagnosticEvent(event: RunEvent): boolean {
+  if (['error', 'warning'].includes(event.level)) return false
+  return event.level === 'debug' || event.message === '运行指标' ||
+    !!event.details.runtime_metrics || !!event.details.combat_event ||
+    event.message.startsWith('排轴输入：')
+}
+
+// Keep every milestone and battle summary; cap only verbose samples in memory.
+export function mergeRunEvents(current: RunEvent[], incoming: RunEvent[]): RunEvent[] {
+  const byId = new Map(current.map(event => [event.id, event]))
+  for (const event of incoming) byId.set(event.id, event)
+  const ordered = [...byId.values()].sort((a, b) => a.id - b.id)
+  let diagnostics = 0
+  return ordered.reverse().filter(event => !diagnosticEvent(event) || ++diagnostics <= 200).reverse()
+}
+
+export async function loadRunEvents(
+  read: (after: number) => Promise<RunEvent[]>,
+  current: () => boolean,
+  update: (events: RunEvent[]) => void,
+): Promise<number | null> {
+  let after = 0
+  while (current()) {
+    const batch = await read(after)
+    if (!current()) return null
+    update(batch)
+    if (!batch.length) return after
+    const next = batch[batch.length - 1]!.id
+    if (next <= after) throw new Error('运行日志游标未推进，请重新打开详情')
+    after = next
+    if (batch.length < 500) return after
+  }
+  return null
+}
+
+export function durationLabel(value?: number | null): string {
+  if (value == null || !Number.isFinite(value)) return '—'
+  const seconds = Math.max(0, Math.round(value))
+  if (seconds < 60) return `${seconds} 秒`
+  return `${Math.floor(seconds / 60)} 分 ${seconds % 60} 秒`
+}
+
+type CombatReport = { name: string; combat: Record<string, any> }
+function combatKey(value: Record<string, any>): string {
+  // Worker results may add entry/recovery metadata to the emitted summary.
+  return JSON.stringify([value.elapsed_seconds, value.attack_clicks, value.skill_inputs, value.performance])
+}
+
+export function collectCombatReports(result: Record<string, any>, events: RunEvent[]): CombatReport[] {
+  const reports: CombatReport[] = [], represented = new Map<string, number>()
+  function add(value: any, name: string) {
+    if (!value?.performance) return
+    reports.push({ name, combat: value })
+    const key = combatKey(value)
+    represented.set(key, (represented.get(key) || 0) + 1)
+  }
+  function scan(value: any, name: string) {
+    if (!value) return
+    add(value.combat, name)
+    for (const claim of value.claims || []) add(claim.combat, claim.target_name || name)
+  }
+  // Exception details and top-level output may repeat successful step data.
+  for (const step of result.steps || []) scan(step.details, step.name)
+  for (const source of [result, result.details]) {
+    const candidates: CombatReport[] = []
+    if (source?.combat?.performance) candidates.push({name:'本次战斗', combat:source.combat})
+    for (const claim of source?.claims || []) if (claim.combat?.performance) candidates.push({name:claim.target_name || '本次战斗',combat:claim.combat})
+    const counts = new Map(represented)
+    for (const report of candidates) {
+      const key = combatKey(report.combat), count = counts.get(key) || 0
+      if (count) counts.set(key, count - 1)
+      else add(report.combat, report.name)
+    }
+  }
+  const emitted = new Map<number, any>()
+  for (const report of result.combat_reports || []) emitted.set(report.event_id, report.combat)
+  for (const event of events) if (event.details.combat_summary) emitted.set(event.id, event.details.combat_summary)
+  const emittedCounts = new Map(represented)
+  for (const combat of emitted.values()) {
+    if (!combat?.performance) continue
+    const key = combatKey(combat), count = emittedCounts.get(key) || 0
+    if (count) emittedCounts.set(key, count - 1)
+    else reports.push({ name: '战斗记录', combat })
+  }
+  return reports
+}
+
+export function runtimeMetrics(result: Record<string, any>, events: RunEvent[]): Record<string, any> | null {
+  if (result.runtime_metrics) return result.runtime_metrics
+  for (let index = events.length - 1; index >= 0; index--) {
+    const details = events[index]!.details
+    if (details.runtime_metrics) return details.runtime_metrics as Record<string, any>
+  }
+  const legacy = events.filter(event => event.message === '运行指标')
+  return legacy.length ? {latest: Object.assign({}, ...legacy.map(event => event.details)), legacy: true} : null
+}

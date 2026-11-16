@@ -245,7 +245,9 @@ async def select_liked_normal(game, target):
         if quantity is not None and quantity > target.inventory_reserve:
             if await liked_gift(game, slot):
                 candidates.append((quantity, slot))
-    for _, slot in sorted(candidates, key=lambda item: (-item[0], item[1])):
+    # Preserve the game's displayed preference order. Stock determines whether
+    # a gift is available; a larger stack must not outrank an earlier liked gift.
+    for _, slot in candidates:
         counters = await select_gift(game, slot, target.character)
         if counters["special"]:
             continue
@@ -382,6 +384,11 @@ async def gifts(game, config):
     await open_gifts(game)
     try:
         for target in config.gifts:
+            # Legacy explicit-icon configurations remain loadable, but daily
+            # automation now chooses from the current screen for every run.
+            target = target.model_copy(
+                update={"selection": "liked_normal", "template_png": None, "gift": "喜爱的普通礼物"}
+            )
             goals[target.character] = goals.get(target.character, 0) + target.count
             goal = goals[target.character]
             await select_character(game, target.character)
@@ -389,37 +396,17 @@ async def gifts(game, config):
                 skipped.append({"character": target.character, "reason": "好感度已满级"})
                 continue
             await reset_inventory(game)
-            if target.selection == "manual" and not target.template_png:
-                raise TaskError(
-                    "gift_template_missing",
-                    "请先在赠礼设置中读取并选择具体礼物",
-                    details={"character": target.character, "gift": target.gift},
-                )
             for _ in range(target.count):
-                if target.selection == "liked_normal":
-                    selected = await select_liked_normal(game, target)
-                    if selected is None:
-                        skipped.append(
-                            {
-                                "character": target.character,
-                                "reason": "首屏未找到喜爱、普通且库存高于保留量的礼物",
-                            }
-                        )
-                        break
-                    slot, before, quantity = selected
-                else:
-                    slot = match_gift(await game.frame(fresh=True), target.template_png)
-                    if slot is None:
-                        skipped.append(
-                            {
-                                "character": target.character,
-                                "gift": target.gift,
-                                "reason": "首屏没有可靠匹配的已配置礼物",
-                            }
-                        )
-                        break
-                    before = await select_gift(game, slot, target.character)
-                    quantity = await inventory_quantity(game, slot)
+                selected = await select_liked_normal(game, target)
+                if selected is None:
+                    skipped.append(
+                        {
+                            "character": target.character,
+                            "reason": "首屏未找到喜爱、普通且库存高于保留量的礼物",
+                        }
+                    )
+                    break
+                slot, before, quantity = selected
                 if before["special"]:
                     raise TaskError("gift_special_blocked", "所选物品为特殊礼物，未进行赠送")
                 if before["daily"] == 0 or 3 - before["character"] >= goal:

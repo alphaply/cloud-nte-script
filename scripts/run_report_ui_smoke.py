@@ -1,0 +1,271 @@
+"""Headless run-report acceptance using read-only historical events.
+
+Copies one terminal run into a disposable DB. No profiles are copied, the
+scheduler is disabled, and a worker target refuses execution. Never uses 8765.
+"""
+
+import asyncio
+import json
+import os
+import shutil
+import socket
+import sqlite3
+import subprocess
+import sys
+import tempfile
+import time
+from pathlib import Path
+
+import httpx
+from playwright.async_api import async_playwright, expect
+
+from cloud_nte.api import create_app
+from cloud_nte.config import Settings
+from cloud_nte.db import make_database
+from cloud_nte.models import Account, Run, RunEvent
+
+ROOT = Path(__file__).resolve().parents[1]
+RUN_ID = "05ad4ef08bb44743aaaa8d25c59732a6"
+SUMMARY_ID = "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+
+
+def refuse_worker(*args, **kwargs):
+    raise RuntimeError("UI acceptance must never start a game worker")
+
+
+def create_test_app():
+    return create_app(
+        Settings(scheduler_enabled=False, auth_enabled=False, headless=True),
+        worker_target=refuse_worker,
+    )
+
+
+def prepare_fixture(data):
+    source = ROOT / ".data" / "cloud-nte.db"
+    with sqlite3.connect(source.resolve().as_uri() + "?mode=ro", uri=True) as connection:
+        connection.row_factory = sqlite3.Row
+        run = dict(connection.execute("SELECT * FROM runs WHERE id=?", (RUN_ID,)).fetchone())
+        events = [
+            dict(row)
+            for row in connection.execute(
+                "SELECT * FROM run_events WHERE run_id=? ORDER BY id", (RUN_ID,)
+            )
+        ]
+    assert run["status"] == "failed"
+    assert sum(event["message"] == "运行指标" for event in events) == 598
+    settings = Settings(data_dir=data, scheduler_enabled=False, auth_enabled=False)
+    settings.prepare()
+    engine, sessions = make_database(settings.database_url)
+    for key in ("params", "result"):
+        run[key] = json.loads(run[key]) if run[key] else None
+    with sessions.begin() as db:
+        # Account names/phone/profile data are unnecessary for this acceptance.
+        db.add(Account(id=run["account_id"], name="历史日常日志验收"))
+        db.add(Run(**run))
+        for event in events:
+            event["details"] = json.loads(event["details"])
+            db.add(RunEvent(**event))
+        db.add(
+            Run(
+                id=SUMMARY_ID,
+                account_id=run["account_id"],
+                task_id="cloud_time",
+                status="failed",
+                created_at=run["created_at"] + 1,
+                started_at=run["started_at"],
+                finished_at=run["finished_at"],
+                result={
+                    "code": "worker_exit",
+                    "runtime_metrics": {
+                        "sample_count": 601,
+                        "latest": {"ocr_ms": 599},
+                        "summary": {
+                            "ocr_ms": {"count": 600, "mean": 299.5, "max": 599},
+                            "tree_rss_mb": {"count": 100, "mean": 850, "max": 1000},
+                            "screenshot_ms": {"count": 600, "mean": 40, "max": 70},
+                            "tree_cpu_percent": {"count": 100, "mean": 35, "max": 80},
+                        },
+                    },
+                },
+            )
+        )
+    engine.dispose()
+    for artifact in (ROOT / ".data" / "artifacts").glob(RUN_ID + "*.png"):
+        shutil.copy2(artifact, data / "artifacts" / artifact.name)
+    return events[-1], len(events)
+
+
+async def check(base, output, last_event, event_count):
+    async with async_playwright() as p:
+        browser = await p.chromium.launch(
+            executable_path=str(Settings().chrome_path), headless=True
+        )
+        page = await browser.new_page(viewport={"width": 1440, "height": 1000})
+        errors, requests = [], []
+        page.on("pageerror", lambda error: errors.append(str(error)))
+        page.on("request", lambda request: requests.append(request.url))
+        try:
+            await page.goto(base)
+            await page.get_by_role("heading", name="运行总览", exact=True).wait_for()
+            tasks = await (await page.request.get(base + "/api/v1/tasks")).json()
+            names = {task["id"]: task["name"] for task in tasks}
+
+            async def open_run(task):
+                row = page.locator(".history tbody tr").filter(
+                    has=page.get_by_text(names[task], exact=True)
+                )
+                await row.get_by_role("button", name="详情", exact=True).click()
+                await page.get_by_text("运行详情", exact=True).wait_for()
+
+            await open_run("daily_routine")
+            final = page.locator(".stage-list .stage-line").filter(has_text=last_event["message"])
+            await expect(final).to_have_count(1)
+            await final.scroll_into_view_if_needed()
+            await expect(final).to_be_visible()
+            assert (
+                await page.locator(".stage-list").get_by_text("运行指标", exact=True).count() == 0
+            )
+            assert await page.locator(".diagnostic-log").get_attribute("open") is None
+            assert await page.locator(".diagnostic-log .stage-line").count() == 200
+            # This final event lies after the first 500 results. SSE must resume
+            # after the actual last event rather than replaying the whole run.
+            assert any(
+                f"/events?after={last_event['id']}" not in url
+                and "/events?after=" in url
+                and not url.endswith("after=0")
+                for url in requests
+            )
+            await expect(page.locator(".run-timeline .stage-heading")).to_contain_text("失败")
+            status_box = await page.locator(".detail-heading > .n-tag").bounding_box()
+            assert status_box and status_box["width"] < 100, "status badge stretched by flex rule"
+            await page.screenshot(path=str(output / "history-desktop.png"))
+            metrics = page.locator("details.raw-result").filter(
+                has=page.get_by_text("运行资源与识别耗时", exact=True)
+            )
+            assert await metrics.get_attribute("open") is None
+            await metrics.locator("summary").click()
+            await expect(metrics).to_contain_text("历史记录：显示最近保留的样本")
+            await metrics.screenshot(path=str(output / "legacy-metrics.png"))
+            assert any(url.endswith(f"/stream?after={last_event['id']}") for url in requests)
+
+            await page.set_viewport_size({"width": 390, "height": 844})
+            await final.scroll_into_view_if_needed()
+            await page.screenshot(path=str(output / "history-mobile.png"))
+            assert await page.evaluate("document.documentElement.scrollWidth <= innerWidth"), (
+                "page overflow"
+            )
+            assert await page.locator(".n-modal").evaluate(
+                "element => element.scrollWidth <= element.clientWidth + 1"
+            ), "modal overflow"
+            await page.locator(".diagnostic-log > summary").click()
+            await page.locator(".diagnostic-log .stage-line").first.scroll_into_view_if_needed()
+            await page.screenshot(path=str(output / "diagnostics-mobile.png"))
+            assert await page.evaluate("document.documentElement.scrollWidth <= innerWidth")
+            await page.locator(".n-modal .n-base-close").last.click()
+            await page.locator(".n-modal").wait_for(state="hidden")
+
+            await open_run("cloud_time")
+            summary = page.locator("details.raw-result").filter(
+                has=page.get_by_text("运行资源与识别耗时", exact=True)
+            )
+            assert await summary.get_attribute("open") is None
+            await summary.locator("summary").click()
+            for text in ("299.5 ms", "1000 MB", "40 ms", "35%"):
+                await expect(summary).to_contain_text(text)
+            await summary.screenshot(path=str(output / "aggregated-metrics-mobile.png"))
+            assert await page.evaluate("document.documentElement.scrollWidth <= innerWidth")
+            assert await page.locator(".n-modal").evaluate(
+                "element => element.scrollWidth <= element.clientWidth + 1"
+            )
+            diagnostics = await (await page.request.get(base + "/api/v1/diagnostics")).json()
+            runs = await (await page.request.get(base + "/api/v1/runs")).json()
+            assert diagnostics["active_run_id"] is None and all(
+                run["status"] == "failed" for run in runs
+            )
+            assert not errors, errors
+            result = {
+                "passed": True,
+                "historical_events": event_count,
+                "historical_metric_samples": 598,
+                "displayed_diagnostic_samples": 200,
+                "last_failure_visible": True,
+                "metrics_collapsed_by_default": True,
+                "aggregated_metrics_visible": True,
+                "mobile_overflow": False,
+                "browser_errors": errors,
+                "cloud_game_started": False,
+            }
+            (output / "result.json").write_text(
+                json.dumps(result, ensure_ascii=False, indent=2), encoding="utf-8"
+            )
+            print(json.dumps(result))
+        finally:
+            await browser.close()
+
+
+def main():
+    output = ROOT / "build" / "run-report-ui-smoke"
+    output.mkdir(parents=True, exist_ok=True)
+    data = Path(tempfile.mkdtemp(prefix="run-report-data-", dir=ROOT / "build"))
+    last, event_count = prepare_fixture(data)
+    with socket.socket() as sock:
+        sock.bind(("127.0.0.1", 0))
+        port = sock.getsockname()[1]
+    env = {
+        **os.environ,
+        "CLOUD_NTE_DATA_DIR": str(data),
+        "CLOUD_NTE_SCHEDULER_ENABLED": "false",
+        "CLOUD_NTE_AUTH_ENABLED": "false",
+        "CLOUD_NTE_HEADLESS": "true",
+    }
+    with (output / "server.log").open("w", encoding="utf-8") as log:
+        server = subprocess.Popen(
+            [
+                sys.executable,
+                "-m",
+                "uvicorn",
+                "scripts.run_report_ui_smoke:create_test_app",
+                "--factory",
+                "--host",
+                "127.0.0.1",
+                "--port",
+                str(port),
+            ],
+            cwd=ROOT,
+            env=env,
+            stdout=log,
+            stderr=subprocess.STDOUT,
+            creationflags=subprocess.CREATE_NO_WINDOW if sys.platform == "win32" else 0,
+        )
+        try:
+            base = f"http://127.0.0.1:{port}"
+            for _ in range(100):
+                if server.poll() is not None:
+                    raise RuntimeError("Test server exited; see server.log")
+                try:
+                    if httpx.get(base + "/api/v1/health", timeout=0.3).is_success:
+                        break
+                except httpx.HTTPError:
+                    pass
+                time.sleep(0.1)
+            else:
+                raise TimeoutError("Test server did not start")
+            asyncio.run(check(base, output, last, event_count))
+        finally:
+            server.terminate()
+            server.wait(timeout=15)
+            (output / "server-stopped.json").write_text(
+                json.dumps(
+                    {
+                        "pid": server.pid,
+                        "port": port,
+                        "exit_code": server.returncode,
+                        "data_dir": str(data),
+                    }
+                ),
+                encoding="utf-8",
+            )
+
+
+if __name__ == "__main__":
+    main()

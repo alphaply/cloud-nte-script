@@ -50,14 +50,35 @@ def test_actual_twelve_meter_drop_over_character_hair(width):
     assert marker and abs(marker.x - 0.5) < 0.01 and abs(marker.y - 0.381) < 0.01
 
 
-async def test_visible_boss_stops_reward_navigation_before_any_input():
-    frame = replay("hunter_no_drop_region")
-    frame.pixels[20:105, 580:1340] = cv2.imread("tests/fixtures/hunter_header_battle.png")
-    game = SimpleNamespace(frame=AsyncMock(return_value=frame), texts=AsyncMock())
+async def test_visible_boss_without_drop_searches_camera_until_bounded_timeout(monkeypatch):
+    from cloud_nte.game import targets
+
+    turning = AsyncMock()
+    monkeypatch.setattr(targets, "turn", turning)
+    monkeypatch.setattr(
+        hunter_rewards, "time", SimpleNamespace(monotonic=iter([0, 0, 0, 0, 0, 0, 0, 31]).__next__)
+    )
+    monkeypatch.setattr(hunter_rewards, "asyncio", SimpleNamespace(sleep=AsyncMock()))
+    frames = [replay("hunter_no_drop_region") for _ in range(3)]
+    for index, frame in enumerate(frames, 1):
+        frame.captured_at = index
+        frame.pixels[20:105, 580:1340] = cv2.imread("tests/fixtures/hunter_header_battle.png")
+    game = SimpleNamespace(
+        frame=AsyncMock(side_effect=frames),
+        texts=AsyncMock(return_value=[]),
+        capture_evidence=AsyncMock(),
+    )
     with pytest.raises(TaskError) as error:
         await approach_reward(game)
-    assert error.value.code == "hunter_boss_returned"
-    game.texts.assert_not_awaited()
+    assert error.value.code == "hunter_reward_unreachable"
+    assert len(error.value.details["observations"]) == 3
+    assert all(
+        row["boss_visible"] and row["marker"] is None and row["interaction"] is None
+        for row in error.value.details["observations"]
+    )
+    assert game.texts.await_count == 3
+    turning.assert_awaited_once_with(game, 60)
+    game.capture_evidence.assert_awaited_once_with("hunter_reward_unreachable")
 
 
 async def test_fresh_drop_and_interaction_are_not_vetoed_by_returned_bar():
@@ -73,20 +94,81 @@ async def test_fresh_drop_and_interaction_are_not_vetoed_by_returned_bar():
         browser=SimpleNamespace(input=SimpleNamespace(hold=AsyncMock())),
     )
     assert await approach_reward(game) == label
-    assert game.frame.await_count == 3
+    assert game.frame.await_count == 2
     game.browser.input.hold.assert_not_awaited()
     game.ctx.log.assert_called_once()
 
 
-async def test_returned_bar_with_vanished_drop_does_not_keep_walking():
-    first, second = replay(), replay("hunter_no_drop_region")
-    for index, frame in enumerate((first, second), 1):
+async def test_returned_bar_with_vanished_drop_searches_without_walking_then_recovers(monkeypatch):
+    from cloud_nte.game import targets
+
+    turning = AsyncMock()
+    monkeypatch.setattr(targets, "turn", turning)
+    frames = [replay()] + [replay("hunter_no_drop_region") for _ in range(3)] + [replay(), replay()]
+    for index, frame in enumerate(frames, 1):
         frame.captured_at = index
         frame.pixels[20:105, 580:1340] = cv2.imread("tests/fixtures/hunter_header_battle.png")
-    game = SimpleNamespace(frame=AsyncMock(side_effect=[first, second]), texts=AsyncMock())
-    with pytest.raises(TaskError, match="现存掉落"):
-        await approach_reward(game)
-    game.texts.assert_not_awaited()
+    label = TextHit("收容", 0.99, 0.66, 0.55, 0.1, 0.03)
+    game = SimpleNamespace(
+        frame=AsyncMock(side_effect=frames),
+        texts=AsyncMock(side_effect=[[], [], [], [], [label], [label]]),
+        capture_evidence=AsyncMock(),
+        ctx=SimpleNamespace(log=Mock()),
+        browser=SimpleNamespace(input=SimpleNamespace(hold=AsyncMock())),
+    )
+    assert await approach_reward(game) == label
+    turning.assert_awaited_once_with(game, 60)
+    game.browser.input.hold.assert_not_awaited()
+
+
+async def test_bar_with_occluded_drop_accepts_two_fresh_explicit_interactions():
+    frames = [replay("hunter_no_drop_region") for _ in range(3)]
+    for index, frame in enumerate(frames, 1):
+        frame.captured_at = index
+        frame.pixels[20:105, 580:1340] = cv2.imread("tests/fixtures/hunter_header_battle.png")
+    label = TextHit("收容", 0.99, 0.66, 0.55, 0.1, 0.03)
+    game = SimpleNamespace(
+        frame=AsyncMock(side_effect=frames),
+        texts=AsyncMock(side_effect=[[], [label], [label]]),
+        ctx=SimpleNamespace(log=Mock()),
+        browser=SimpleNamespace(input=SimpleNamespace(hold=AsyncMock())),
+    )
+    assert await approach_reward(game) == label
+    game.browser.input.hold.assert_not_awaited()
+
+
+async def test_missing_interaction_on_first_marker_frame_resets_confirmation(monkeypatch):
+    from cloud_nte.game import targets
+
+    monkeypatch.setattr(targets, "turn", AsyncMock())
+    frames = [replay("hunter_no_drop_region"), replay(), replay(), replay()]
+    for index, frame in enumerate(frames, 1):
+        frame.captured_at = index
+        frame.pixels[20:105, 580:1340] = cv2.imread("tests/fixtures/hunter_header_battle.png")
+    label = TextHit("收容", 0.99, 0.66, 0.55, 0.1, 0.03)
+    game = SimpleNamespace(
+        frame=AsyncMock(side_effect=frames),
+        texts=AsyncMock(side_effect=[[label], [], [label], [label]]),
+        ctx=SimpleNamespace(log=Mock()),
+        browser=SimpleNamespace(input=SimpleNamespace(hold=AsyncMock())),
+    )
+    assert await approach_reward(game) == label
+    assert game.frame.await_count == 4
+    game.browser.input.hold.assert_not_awaited()
+
+
+async def test_repeated_capture_id_cannot_confirm_interaction_twice():
+    frames = [replay(), replay(), replay()]
+    frames[-1].captured_at = 2
+    label = TextHit("收容", 0.99, 0.66, 0.55, 0.1, 0.03)
+    game = SimpleNamespace(
+        frame=AsyncMock(side_effect=frames),
+        texts=AsyncMock(return_value=[label]),
+        browser=SimpleNamespace(input=SimpleNamespace(hold=AsyncMock())),
+    )
+    assert await approach_reward(game) == label
+    assert game.frame.await_count == 3
+    game.browser.input.hold.assert_not_awaited()
 
 
 @pytest.mark.parametrize("width", [1920, 1280])

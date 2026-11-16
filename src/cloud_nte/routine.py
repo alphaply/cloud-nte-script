@@ -36,7 +36,7 @@ CATEGORY_LABELS = {
 }
 STEP_LABELS = {
     "mail": "领取邮件",
-    "stamina": "体力与培养计划",
+    "stamina": "体力与周本安排",
     "coffee": "一咖舍收菜",
     "furniture": "异象家具收菜",
     "courier": "库巴结算与派遣",
@@ -69,7 +69,7 @@ class FarmTarget(StrictModel):
 class GiftTarget(StrictModel):
     character: str = Field(min_length=1, max_length=40)
     gift: str = Field(default="喜爱的普通礼物", min_length=1, max_length=60)
-    selection: Literal["manual", "liked_normal"] = "manual"
+    selection: Literal["manual", "liked_normal"] = "liked_normal"
     count: int = Field(default=1, ge=1, le=3)
     inventory_reserve: int = Field(default=0, ge=0, le=99999)
     skip_max_affection: bool = True
@@ -164,6 +164,7 @@ class CityConfig(StrictModel):
     stage_name: str = Field(default="1-1", max_length=80)
     max_rounds: int = Field(default=10, ge=1, le=500)
     max_minutes: int = Field(default=30, ge=1, le=240)
+    # Kept for stored-config compatibility; now enables verified automatic staff selection.
     afk_build_ready: bool = False
 
 
@@ -190,11 +191,18 @@ class RoutineConfig(StrictModel):
     @classmethod
     def discard_retired_steps(cls, values):
         # Old backups and queued run snapshots must not restore the removed F2 step.
-        return (
-            [step for step in values if step != "battle_pass"]
-            if isinstance(values, list)
-            else values
-        )
+        if not isinstance(values, list):
+            return values
+        values = [step for step in values if step != "battle_pass"]
+        # Weekly planning now belongs to the stamina step. Keep the original
+        # stamina position when both old entries exist; don't execute it twice.
+        if "weekly" in values:
+            values = (
+                [step for step in values if step != "weekly"]
+                if "stamina" in values
+                else ["stamina" if step == "weekly" else step for step in values]
+            )
+        return values
 
     @field_validator("steps")
     @classmethod
@@ -230,12 +238,13 @@ class RoutineConfig(StrictModel):
 
 
 class PlanResolution(StrictModel):
-    source: Literal["cultivation", "weekday", "default"]
+    source: Literal["cultivation", "weekday", "default", "weekly"]
     game_date: str
     weekday: int
     targets: list[FarmTarget]
     explanation: str
     requires_game_read: bool = False
+    automatic_runs: bool = False
 
 
 def resolve_plan(
@@ -253,7 +262,7 @@ def resolve_plan(
     ).date()
     weekday = game_date.isoweekday()
     pending = False
-    if config.prefer_game_cultivation:
+    if config.prefer_game_cultivation and not config.use_weekday_plan:
         if cultivation_state == "configured":
             if cultivation_targets is None:
                 raise ValueError("已配置培养计划但未取得目标，不允许回退消耗体力")
@@ -289,6 +298,26 @@ def resolve_plan(
         targets=targets,
         explanation=explanation,
         requires_game_read=pending,
+        automatic_runs=not config.use_weekday_plan,
+    )
+
+
+def regular_weekly_plan(config: RoutineConfig, now: datetime) -> PlanResolution | None:
+    """Independent weekly priorities run before ordinary cultivation reads."""
+    if config.use_weekday_plan or not config.weekly.targets:
+        return None
+    if now.tzinfo is None:
+        raise ValueError("计划时间必须包含时区")
+    date = (now.astimezone(ZoneInfo(config.timezone)) - timedelta(hours=config.refresh_hour)).date()
+    return PlanResolution(
+        source="weekly",
+        game_date=date.isoformat(),
+        weekday=date.isoweekday(),
+        targets=[
+            FarmTarget(category="weekly", target_name=name, runs=config.weekly.max_rewards)
+            for name in config.weekly.targets
+        ],
+        explanation="常规模式先处理配置的周本，再按实际培养需求或默认副本消耗体力",
     )
 
 
@@ -303,7 +332,7 @@ def fallback_plan(config: RoutineConfig, now: datetime, current: PlanResolution)
         return resolve_plan(
             config.model_copy(update={"prefer_game_cultivation": False, "use_weekday_plan": False}),
             now,
-        )
+        ).model_copy(update={"automatic_runs": False})
     return None
 
 

@@ -3,13 +3,146 @@
 import asyncio
 import re
 import time
+from dataclasses import dataclass
 
 from cloud_nte.browser import TaskError
 from cloud_nte.game.visual import VisualGame, normalized_text
 from cloud_nte.routine import CATEGORY_LABELS, FarmTarget
+from cloud_nte.target_catalog import canonical_target_name
 
 EXP_TARGETS = {"character_exp": "合订本", "arc_exp": "万花筒", "coins": "硬币记"}
 DOMAIN_PANEL = (0.72, 0.04, 0.27, 0.75)
+
+
+@dataclass(frozen=True)
+class DomainEntryState:
+    phase: str
+    button: object | None = None
+
+
+def entry_phase(game, phase, message, target_name, elapsed=0):
+    game.ctx.emit(
+        {
+            "type": "task_phase",
+            "message": message,
+            "details": {
+                "phase": phase,
+                "target_name": target_name,
+                "elapsed_seconds": round(elapsed, 1),
+            },
+        }
+    )
+
+
+async def observe_domain_entry(game, target_name):
+    """Classify entry pages from one frame, before sending any further input.
+
+    Regions are from our official browser captures. In particular, a normal
+    party editor with ``已启用`` is not a challenge confirmation screen.
+    """
+    if await game.find("剩余敌人数", (0.02, 0.24, 0.18, 0.13), fresh=True, score=0.85):
+        return DomainEntryState("battle")
+    title = await game.find(["异象界域", "编队"], (0, 0, 0.25, 0.12), score=0.85)
+    buttons = await game.texts((0.02, 0.85, 0.94, 0.11))
+
+    def button(label):
+        hits = [h for h in buttons if h.score >= 0.85 and normalized_text(h.text) == label]
+        return hits[0] if len(hits) == 1 else None
+
+    if button("场景加载中"):
+        return DomainEntryState("loading")
+    if button("取消匹配"):
+        return DomainEntryState("matching")
+    if title and normalized_text(title.text) == "编队":
+        return DomainEntryState("party", button("开始挑战"))
+    exhausted = await game.find(
+        "本周领奖次数已用尽", (0.25, 0.43, 0.5, 0.13), contains=True, score=0.85
+    )
+    if exhausted:
+        confirm = await game.find("确认", (0.51, 0.62, 0.19, 0.09), score=0.85)
+        return DomainEntryState("weekly_exhausted", confirm)
+    if title and normalized_text(title.text) == "异象界域":
+        named = await game.find(target_name, (0.65, 0.1, 0.28, 0.1), score=0.85)
+        if named:
+            return DomainEntryState("entry", button("进入"))
+    return DomainEntryState("unknown")
+
+
+async def wait_domain_entry(game, target_name, *, timeout=90, allow_zero=False, matchmaking=False):
+    """Confirm every intermediate page; entry clicks alone never mean combat.
+
+    Retry only an observed button on its known page, at most once after the
+    initial click. A loading page and an unknown page never receive guessed
+    keyboard input. Save the original page before callers perform cleanup.
+    """
+    started = time.monotonic()
+    phase_started = started
+    previous = None
+    stable = 0
+    attempts = {"entry": 1, "party": 0, "weekly_exhausted": 0}
+    last_click = {"entry": started, "party": started - 3, "weekly_exhausted": started - 3}
+    history = []
+    messages = {
+        "entry": "正在确认副本进入按钮的响应",
+        "party": "正在确认挑战队伍并进入副本",
+        "weekly_exhausted": "正在核对本周次数用尽提示",
+        "matching": "正在等待周本匹配",
+        "loading": "正在等待副本场景加载",
+        "unknown": "正在识别副本进入过程中的画面",
+        "battle": "已确认进入战斗场景",
+    }
+    code, reason = "domain_entry_timeout", "副本进入超时"
+    while time.monotonic() - started < timeout:
+        state = await observe_domain_entry(game, target_name)
+        now = time.monotonic()
+        if state.phase != previous:
+            phase_started, previous, stable = now, state.phase, 1
+            history.append(state.phase)
+            entry_phase(
+                game, f"domain_{state.phase}", messages[state.phase], target_name, now - started
+            )
+        else:
+            stable += 1
+        if state.phase == "battle":
+            return {"wait_seconds": round(now - started, 2), "entry_phases": history}
+        if state.phase == "weekly_exhausted" and not allow_zero:
+            code, reason = "weekly_allowance_changed", "进入时发现本周领奖次数已用尽"
+            break
+        actionable = state.phase in attempts and not (matchmaking and state.phase == "entry")
+        if actionable:
+            if now - phase_started >= 12:
+                code, reason = (
+                    "domain_entry_unconfirmed",
+                    messages[state.phase] + "，按钮响应未确认",
+                )
+                break
+            # Two fresh observations avoid clicks during a transition. Retry
+            # cadence and limits are independent of flickering OCR labels.
+            if state.button and stable >= 2 and now - last_click[state.phase] >= 3:
+                if attempts[state.phase] < 2:
+                    await game.tap(state.button.x, state.button.y)
+                    attempts[state.phase] += 1
+                    last_click[state.phase] = time.monotonic()
+                    entry_phase(
+                        game,
+                        f"domain_{state.phase}_submitted",
+                        f"已点击「{state.button.text}」，等待页面变化",
+                        target_name,
+                        last_click[state.phase] - started,
+                    )
+        await asyncio.sleep(0.6)
+    details = {
+        "target_name": target_name,
+        "entry_phase": previous,
+        "entry_phases": history,
+        "wait_seconds": round(time.monotonic() - started, 2),
+        "entry_attempts": attempts,
+    }
+    try:
+        details["entry_evidence"] = await game.capture_evidence("domain_entry_failed")
+    except TaskError as error:
+        details["evidence_error"] = error.code
+    raise TaskError(code, reason + "，已停止此挑战", details=details)
 
 
 def map_reward_cost(hits):
@@ -107,7 +240,9 @@ async def read_stamina(game: VisualGame, region=(0.77, 0.01, 0.14, 0.08)) -> tup
 async def select_guide_target(game: VisualGame, target: FarmTarget) -> str:
     tab = "经验及甲硬币" if target.category in EXP_TARGETS else CATEGORY_LABELS[target.category]
     await game.click_text(tab, (0.1, 0.11, 0.88, 0.09))
-    wanted = target.target_name or EXP_TARGETS.get(target.category)
+    wanted = canonical_target_name(target.category, target.target_name) or EXP_TARGETS.get(
+        target.category
+    )
     # Hunter titles are embedded in the left artwork; the middle column only
     # contains reward previews. Keep title and travel-button crops paired.
     hunter = target.category == "hunter"
@@ -262,7 +397,9 @@ async def approach_interaction(game: VisualGame, label: str, *, timeout_steps=10
     raise TaskError("interaction_not_found", "未在有限移动范围内找到目标交互点，已释放按键")
 
 
-async def enter_domain(game: VisualGame, info: dict):
+async def open_domain_entry(game: VisualGame, info: dict):
+    """Verify a named entrance and submit its first entry button once."""
+    entry_phase(game, "domain_entrance", "正在打开并核对副本入口", info["target_name"])
     await approach_interaction(game, info["arena_name"])
     await game.wait_text("异象界域", (0, 0, 0.25, 0.12))
     await game.click_text(info["target_name"], (0, 0.11, 0.17, 0.7))
@@ -274,4 +411,8 @@ async def enter_domain(game: VisualGame, info: dict):
     ):
         raise TaskError("domain_cost_changed", "进入面板的奖励消耗与导航读取不一致")
     await game.click_text("进入", (0.66, 0.87, 0.28, 0.08))
-    await game.wait_text("剩余敌人数", (0.02, 0.24, 0.18, 0.13), timeout=90)
+
+
+async def enter_domain(game: VisualGame, info: dict):
+    await open_domain_entry(game, info)
+    return await wait_domain_entry(game, info["target_name"])

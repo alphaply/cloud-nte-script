@@ -21,7 +21,13 @@ from cloud_nte.game.parsing import integer_amount
 from cloud_nte.game.results import StepResult, complete, skip
 from cloud_nte.game.targets import approach_treasure
 from cloud_nte.game.weekly import read_allowance, weekly_round
-from cloud_nte.routine import FarmTarget, RoutineConfig, fallback_plan, resolve_plan
+from cloud_nte.routine import (
+    FarmTarget,
+    RoutineConfig,
+    fallback_plan,
+    regular_weekly_plan,
+    resolve_plan,
+)
 
 NORMAL_DOMAINS = {"character_exp", "arc_exp", "coins", "ability", "arc", "console"}
 
@@ -182,12 +188,37 @@ async def _stamina(game, config: RoutineConfig):
     plan, fallback = None, None
     materials = []
     recommendations = []
+    weekly_priority_done = False
+    unaffordable = {}
     blocked, relevant, fallbacks = unavailable_targets(game), {}, []
     for _ in range(75):
         read = None
         console_fallback = False
-        if fallback is None:
-            read = await read_cultivation(game) if config.prefer_game_cultivation else None
+        weekly_priority = (
+            None
+            if weekly_priority_done
+            else regular_weekly_plan(config, datetime.now(timezone.utc))
+        )
+        if weekly_priority:
+            plan = weekly_priority
+            weekly_remaining = await read_allowance(game)
+            if weekly_remaining == 0 or ledger.weekly_claims >= config.weekly.max_rewards:
+                weekly_priority_done = True
+                for target in plan.targets:
+                    skipped_weekly[target_key(target)] = {
+                        "target_name": target.target_name,
+                        "reason": "本周领奖次数已用完"
+                        if weekly_remaining == 0
+                        else "达到本次周本领奖上限",
+                        "remaining": weekly_remaining,
+                    }
+                continue
+        elif fallback is None:
+            read = (
+                await read_cultivation(game)
+                if config.prefer_game_cultivation and not config.use_weekday_plan
+                else None
+            )
             plan = resolve_plan(
                 config,
                 datetime.now(timezone.utc),
@@ -200,12 +231,18 @@ async def _stamina(game, config: RoutineConfig):
             plan = fallback
         # Read the actual account every round. A zero is never persisted across
         # runs or a Monday reset, including a long job spanning that reset.
-        if any(target.category == "weekly" for target in plan.targets):
+        if not weekly_priority and any(target.category == "weekly" for target in plan.targets):
             weekly_remaining = await read_allowance(game)
         candidates, pending = [], []
-        for target in plan.targets:
+        for index, target in enumerate(plan.targets):
             key = target_key(target)
-            if plan.source != "cultivation" and consumed.get((plan.source, key), 0) >= target.runs:
+            if key in unaffordable:
+                continue
+            if (
+                plan.source != "cultivation"
+                and not plan.automatic_runs
+                and consumed.get((plan.source, index, key), 0) >= target.runs
+            ):
                 continue
             if key in blocked:
                 relevant[key] = blocked[key]
@@ -227,7 +264,7 @@ async def _stamina(game, config: RoutineConfig):
                     unsupported.append(name)
                 continue
             pending.append(target)
-            candidates.append(target)
+            candidates.append((index, target))
         if not candidates and weekly_only(read) and weekly_remaining == 0:
             recommendation = await read_recommended_console(game)
             target = FarmTarget.model_validate(recommendation["target"])
@@ -254,9 +291,12 @@ async def _stamina(game, config: RoutineConfig):
                 game.ctx.emit({"type": "plan_fallback", "details": item})
             if target_key(target) in blocked:
                 relevant[target_key(target)] = blocked[target_key(target)]
-            else:
-                candidates.append(target)
+            elif target_key(target) not in unaffordable:
+                candidates.append((-1, target))
         if not candidates:
+            if weekly_priority:
+                weekly_priority_done = True
+                continue
             if (
                 not console_fallback
                 and pending
@@ -268,7 +308,7 @@ async def _stamina(game, config: RoutineConfig):
                     record_fallback(game, plan.source, fallback.source, fallbacks)
                     continue
             break
-        target = candidates[0]
+        target_index, target = candidates[0]
         try:
             if target.category == "weekly":
                 result = await weekly_round(game, target, config, ledger, weekly_remaining)
@@ -295,11 +335,16 @@ async def _stamina(game, config: RoutineConfig):
             )
             raise
         if result is None:
-            break
+            unaffordable[target_key(target)] = {
+                "target_name": target.target_name,
+                "category": target.category,
+                "reason": "当前体力或剩余预算不足一次领奖",
+            }
+            continue
         claims.append(result)
         if target.category == "weekly":
             weekly_remaining = result["remaining"]
-        count_key = (plan.source, target_key(target))
+        count_key = (plan.source, target_index, target_key(target))
         consumed[count_key] = consumed.get(count_key, 0) + 1
         if ledger.spent >= ledger.limit:
             break
@@ -311,6 +356,7 @@ async def _stamina(game, config: RoutineConfig):
         "run_stamina_spent": ledger.spent,
         "unsupported_targets": unsupported,
         "weekly_skipped": list(skipped_weekly.values()),
+        "budget_skipped": list(unaffordable.values()),
         "weekly_remaining": weekly_remaining,
         "unavailable_targets": list(relevant.values()),
         "fallbacks": fallbacks,
@@ -337,5 +383,5 @@ async def stamina_operation(game, config):
     return {
         "status": result["status"],
         "message": result["message"],
-        "steps": [{**result, "step": "stamina", "name": "体力与培养计划"}],
+        "steps": [{**result, "step": "stamina", "name": "体力与周本安排"}],
     }

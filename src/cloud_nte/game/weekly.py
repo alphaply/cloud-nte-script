@@ -65,8 +65,9 @@ async def boss_encounter(game, target_name, config):
 
 
 async def open_entry(game, info, remaining, *, allow_zero=False):
-    from cloud_nte.game.navigation import approach_interaction
+    from cloud_nte.game.navigation import approach_interaction, entry_phase
 
+    entry_phase(game, "weekly_entrance", "正在打开并核对周本入口", info["target_name"])
     await approach_interaction(game, info["arena_name"], by_pointer=True)
     await game.wait_text("异象界域", (0, 0, 0.25, 0.12))
     await game.wait_text(info["target_name"], (0.65, 0.1, 0.28, 0.1))
@@ -85,13 +86,17 @@ async def open_entry(game, info, remaining, *, allow_zero=False):
     return actual
 
 
-async def wait_matchmaking(game, timeout):
+async def wait_matchmaking(game, timeout, target_name="周本"):
+    from cloud_nte.game.navigation import wait_domain_entry
+
     start = time.monotonic()
     game.ctx.log(f"已开始周本匹配，最多等待 {timeout} 秒")
-    while time.monotonic() - start < timeout:
-        if await game.find("剩余敌人数", (0.02, 0.24, 0.18, 0.13), fresh=True):
-            return round(time.monotonic() - start, 2)
-        await asyncio.sleep(1)
+    try:
+        result = await wait_domain_entry(game, target_name, timeout=timeout, matchmaking=True)
+        return result["wait_seconds"]
+    except TaskError as error:
+        if error.code != "domain_entry_timeout":
+            raise
     cancel = await game.find("取消匹配", (0.2, 0.05, 0.78, 0.92), fresh=True, score=0.85)
     if cancel:
         await game.tap(cancel.x, cancel.y)
@@ -116,18 +121,19 @@ async def wait_matchmaking(game, timeout):
 
 
 async def enter_weekly(game, info, remaining, *, allow_zero=False, settings=None):
+    from cloud_nte.game.navigation import wait_domain_entry
+
     settings = settings or WeeklyConfig()
     actual = await open_entry(game, info, remaining, allow_zero=allow_zero)
     if settings.mode == "matchmaking":
         await game.click_text("匹配", (0.65, 0.87, 0.16, 0.08))
-        waited = await wait_matchmaking(game, settings.matchmaking_timeout_seconds)
+        waited = await wait_matchmaking(
+            game, settings.matchmaking_timeout_seconds, info["target_name"]
+        )
         return {"mode": settings.mode, "wait_seconds": waited}
     await game.click_text("进入", (0.8, 0.87, 0.14, 0.08))
-    if actual == 0:
-        await game.wait_text("本周领奖次数已用尽", (0.25, 0.43, 0.5, 0.13), contains=True)
-        await game.click_text("确认", (0.51, 0.62, 0.19, 0.09))
-    await game.wait_text("剩余敌人数", (0.02, 0.24, 0.18, 0.13), timeout=90)
-    return {"mode": settings.mode}
+    entry = await wait_domain_entry(game, info["target_name"], allow_zero=actual == 0 and allow_zero)
+    return {"mode": settings.mode, **entry}
 
 
 async def enter_and_fight_weekly(game, info, config, remaining, *, allow_zero=False):

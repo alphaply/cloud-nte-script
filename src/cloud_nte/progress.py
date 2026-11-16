@@ -3,7 +3,7 @@
 from collections import Counter
 from copy import deepcopy
 
-from sqlalchemy import select
+from sqlalchemy import or_, select
 
 from cloud_nte.models import RunEvent
 from cloud_nte.routine import STEP_LABELS
@@ -81,13 +81,37 @@ def recover_progress(db, run_id, result):
     events = list(
         db.scalars(
             select(RunEvent)
-            .where(RunEvent.run_id == run_id, RunEvent.details["step"].as_string().is_not(None))
+            .where(
+                RunEvent.run_id == run_id,
+                or_(
+                    RunEvent.details["step"].as_string().is_not(None),
+                    RunEvent.details["runtime_metrics"].as_string().is_not(None),
+                    RunEvent.details["combat_summary"].as_string().is_not(None),
+                ),
+            )
             .order_by(RunEvent.id)
         )
     )
     if not events:
         return result
     output = deepcopy(result)
+    metrics = [
+        event.details["runtime_metrics"] for event in events if "runtime_metrics" in event.details
+    ]
+    if metrics:
+        output.setdefault("runtime_metrics", deepcopy(metrics[-1]))
+    combat = [
+        {
+            "event_id": event.id,
+            "created_at": event.created_at,
+            "combat": deepcopy(event.details["combat_summary"]),
+        }
+        for event in events
+        if "combat_summary" in event.details
+    ]
+    if combat:
+        # Performance summaries are evidence of execution, never reward receipts.
+        output.setdefault("combat_reports", combat)
     steps = output.get("steps", [])
     existing = {step.get("step") for step in steps}
     latest = {}

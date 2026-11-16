@@ -1,4 +1,5 @@
 import asyncio
+import math
 import multiprocessing as mp
 import os
 import queue
@@ -46,11 +47,48 @@ class Controller:
         self.latest_frame = None
         self.frame_sequence = 0
         self.metrics = {}
+        self.metric_run_id = None
+        self.metric_summary = {}
+        self.metric_log_at = None
         self.control_owner: str | None = None
         self.last_cleanup = 0.0
 
     def event(self, db, run_id, message, level="info", details=None):
         db.add(RunEvent(run_id=run_id, message=message, level=level, details=details or {}))
+
+    def record_metrics(self, db, run_id, details):
+        if self.metric_run_id != run_id:
+            self.metric_run_id = run_id
+            self.metric_summary = {"sample_count": 0, "latest": {}, "summary": {}}
+            self.metric_log_at = None
+        snapshot = self.metric_summary
+        snapshot["sample_count"] += 1
+        snapshot["observed_at"] = time.time()
+        snapshot["latest"].update(details)
+        self.metrics.update(details)
+        for key in ("tree_cpu_percent", "tree_rss_mb", "screenshot_ms", "ocr_ms"):
+            value = details.get(key)
+            if type(value) not in (int, float) or not math.isfinite(value):
+                continue
+            item = snapshot["summary"].setdefault(key, {"count": 0, "mean": 0, "max": value})
+            item["count"] += 1
+            item["mean"] += (value - item["mean"]) / item["count"]
+            item["max"] = max(item["max"], value)
+        self.persist_metrics(db, run_id)
+
+    def persist_metrics(self, db, run_id, *, force=False):
+        if self.metric_run_id != run_id or not self.metric_summary:
+            return
+        now = time.monotonic()
+        if not force and self.metric_log_at is not None and now - self.metric_log_at < 10:
+            return
+        # Store a snapshot, not a reference to the dictionary updated by the next frame.
+        from copy import deepcopy
+
+        self.event(
+            db, run_id, "运行诊断摘要", "debug", {"runtime_metrics": deepcopy(self.metric_summary)}
+        )
+        self.metric_log_at = now
 
     def recover(self):
         with self.sessions.begin() as db:
@@ -142,6 +180,7 @@ class Controller:
             status = "failed"
         if run.cancel_requested:
             status = "cancelled"
+        self.persist_metrics(db, run.id, force=True)
         run.status, run.result, run.finished_at = (
             status,
             recover_progress(db, run.id, result),
@@ -174,8 +213,10 @@ class Controller:
                 self.latest_frame = event
                 self.frame_sequence += 1
             elif event["type"] == "metric":
-                self.metrics.update(event["details"])
-                self.event(db, run.id, "运行指标", details=event["details"])
+                self.record_metrics(db, run.id, event["details"])
+            elif event["type"] == "task_phase":
+                self.metrics["task_phase"] = {"message": event["message"], **event["details"]}
+                self.event(db, run.id, event["message"], details={"task_phase": event["details"]})
             elif event["type"] == "cloud_queue":
                 self.metrics["cloud_queue"] = event["details"]
                 self.event(db, run.id, QUEUE_EVENT, details=event["details"])

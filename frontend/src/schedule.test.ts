@@ -29,7 +29,7 @@ describe('automatic run time rules',()=>{
 it('keeps probes and manual login out of ordinary run and schedule choices',()=>{
   const task=(id:string,schedulable=true):Task=>({id,name:id,description:'',schedulable,params_schema:{properties:{}}})
   const all=[task('browser_probe'),task('login',false),task('weekly_boss'),task('daily_routine'),task('gift_inventory',false)]
-  expect(commonTasks(all).map(t=>t.id)).toEqual(['daily_routine','weekly_boss'])
-  expect(commonTasks(all,true).map(t=>t.id)).toEqual(['daily_routine','weekly_boss'])
-  expect(commonTasks([...all,task('account_status'),task('cultivation_plan')],true).map(t=>t.id)).toEqual(['daily_routine','weekly_boss'])
+  expect(commonTasks(all).map(t=>t.id)).toEqual(['daily_routine'])
+  expect(commonTasks(all,true).map(t=>t.id)).toEqual(['daily_routine'])
+  expect(commonTasks([...all,task('account_status'),task('cultivation_plan'),task('stamina_farm'),task('city_vitality'),task('cloud_time')],true).map(t=>t.id)).toEqual(['daily_routine','city_vitality','cloud_time'])
 })

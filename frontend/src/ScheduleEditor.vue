@@ -35,7 +35,7 @@ function save(){try{if(!account.value)throw new Error('请先选择账号');emit
     <NForm class="schedule-editor" :disabled="busy">
       <NFormItem label="账号"><NSelect v-model:value="account" :options="accountOptions" placeholder="选择账号"/></NFormItem>
       <NFormItem label="运行内容"><NSelect :value="taskId" :options="taskOptions" @update:value="changeTask"/></NFormItem>
-      <p class="helper">{{taskId==='cloud_time'?'每天访问云游戏官网，触发登录赠时并核对发放提示。无需进入游戏。':'使用这个账号在日常设置中保存的配置。'}}</p>
+      <p class="helper">{{taskId==='cloud_time'?'每天访问云游戏官网，触发登录赠时并核对发放提示。无需进入游戏。':taskId==='city_vitality'?'单独运行店长特供清都市活力，使用日常设置中的关卡和运行时限。':'使用这个账号保存的日常设置，自动读取账号状态；周本与体力安排随日常执行。'}}</p>
       <NAlert v-if="!task?.schedulable" type="info" style="margin-bottom:16px">此任务已改为手动运行，请改选日常或云时长签到。</NAlert>
       <div v-if="timing.frequency!=='custom'" class="daily-time"><label>{{timing.frequency==='daily'?'每天几点开始':'运行时间'}}</label><div class="time-selects"><NSelect v-model:value="hour" filterable :options="hours" aria-label="运行小时"/><span>:</span><NSelect v-model:value="minute" filterable :options="minutes" aria-label="运行分钟"/></div><div class="quick-times"><NButton v-for="time in ['07:00','09:00','12:00','20:00']" :key="time" size="small" :type="timing.time===time?'primary':'default'" secondary @click="timing.time=time">{{time}}</NButton></div></div>
       <div v-else class="legacy-rule"><p>已保留这个计划原来的时间安排。</p><NButton secondary type="primary" style="margin:12px 0" @click="timing.frequency='daily'">改为每天定时</NButton></div>

@@ -7,6 +7,7 @@ from cloud_nte.browser import TaskError
 from cloud_nte.game.leisure import open_leisure
 from cloud_nte.game.parsing import integer_amount
 from cloud_nte.game.results import complete, skip
+from cloud_nte.game.screen_recovery import INCOME_PANEL, income_controls
 
 TITLE = (0.04, 0.025, 0.12, 0.06)
 ASSETS = (0.69, 0.03, 0.09, 0.055)
@@ -38,12 +39,22 @@ async def pearls(game):
         return skip("展览柜暂无可领取珍珠贝", verified=True, pearls_before=before)
     await game.click_text("前往领取", (0.08, 0.415, 0.14, 0.06))
     await game.wait_text("展览柜收益", CLAIM_TITLE)
-    await game.wait_text("可领取收益", (0.265, 0.475, 0.095, 0.04))
+    # The current panel reads 可领取收益：, and both currency columns carry
+    # the same label. Resolve the paired action buttons from one fresh frame.
+    controls = None
+    for _ in range(4):
+        controls = income_controls(await game.texts(INCOME_PANEL, fresh=True))
+        if controls:
+            break
+        await asyncio.sleep(0.4)
+    if not controls:
+        raise TaskError("pearl_panel_unconfirmed", "未确认收益弹窗的领取与取消按钮，未提交领取")
     await game.capture_evidence("pearl_before_claim")
     # Single submission. A timeout or changed balance must not replay the claim.
-    await game.click_text("领取", (0.52, 0.69, 0.17, 0.055), settle=0.5)
+    button = controls["claim"]
     reward_seen = False
     try:
+        await game.tap(button.x, button.y, settle=0.5)
         await game.wait_text("获得物品", REWARD_TITLE, timeout=20)
         reward_seen = True
         await game.capture_evidence("pearl_reward")

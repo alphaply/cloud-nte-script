@@ -32,6 +32,42 @@ class TextHit:
     height: float
 
 
+def merge_marker_scales(hits: list[TextHit]) -> list[TextHit]:
+    """Keep the strongest observation of each marker, not one per template scale.
+
+    Require both box overlap and near-identical centers. Adjacent real markers
+    can overlap visually and must still remain separate candidates.
+    """
+    kept = []
+    for hit in sorted(hits, key=lambda item: item.score, reverse=True):
+        duplicate = False
+        for previous in kept:
+            if (
+                hit.text != previous.text
+                or abs(hit.x - previous.x) > 0.15 * min(hit.width, previous.width)
+                or abs(hit.y - previous.y) > 0.15 * min(hit.height, previous.height)
+            ):
+                continue
+            width = max(
+                0,
+                min(hit.x + hit.width / 2, previous.x + previous.width / 2)
+                - max(hit.x - hit.width / 2, previous.x - previous.width / 2),
+            )
+            height = max(
+                0,
+                min(hit.y + hit.height / 2, previous.y + previous.height / 2)
+                - max(hit.y - hit.height / 2, previous.y - previous.height / 2),
+            )
+            intersection = width * height
+            union = hit.width * hit.height + previous.width * previous.height - intersection
+            if union > 0 and intersection / union >= 0.6:
+                duplicate = True
+                break
+        if not duplicate:
+            kept.append(hit)
+    return kept
+
+
 @dataclass
 class GameFrame:
     pixels: object
@@ -153,6 +189,10 @@ class VisualGame:
         }:
             raise ValueError("Unknown game indicator")
         frame = await self.frame(fresh=fresh)
+        if name == "treasure":
+            from cloud_nte.game.treasure import waypoints
+
+            return waypoints(frame, region)
         template = cv2.imread(str(Path(__file__).parent / "assets" / f"{name}.png"))
         if template is None:
             raise TaskError("resource_missing", "游戏识别素材缺失")
@@ -191,8 +231,10 @@ class VisualGame:
                 if vh > roi.shape[0] or vw > roi.shape[1]:
                     continue
                 scores = cv2.matchTemplate(roi, variant, cv2.TM_CCOEFF_NORMED)
-                _, maximum, _, point = cv2.minMaxLoc(scores)
-                if maximum >= (0.75 if name == "treasure" else 0.88):
+                for _ in range(12 if name == "map_tower" else 1):
+                    _, maximum, _, point = cv2.minMaxLoc(scores)
+                    if maximum < (0.75 if name == "treasure" else 0.88):
+                        break
                     px, py = point
                     hits.append(
                         TextHit(
@@ -204,6 +246,10 @@ class VisualGame:
                             vh / frame.height,
                         )
                     )
+                    scores[
+                        max(0, py - vh // 2) : py + vh // 2 + 1,
+                        max(0, px - vw // 2) : px + vw // 2 + 1,
+                    ] = -1
             if not hits and name == "minimap_fountain":
                 # Nearby character portraits can cover the left of this glyph.
                 # Its complete right edge remains distinctive; require a higher
@@ -250,7 +296,7 @@ class VisualGame:
                             )
                         )
                         break
-            return hits
+            return merge_marker_scales(hits)
         # The free reward's selected card changes the badge background. Match
         # its colored check shape, retaining a strict threshold and row bounds.
         scores = (
@@ -391,13 +437,31 @@ class VisualGame:
         raise TaskError("map_not_ready", "等待地图超时，已停止后续操作")
 
     async def ensure_map(self):
-        for _ in range(5):
+        from cloud_nte.game.screen_recovery import close_known_dialog
+
+        last_screen, repetitions = None, 0
+        for _ in range(6):
             self.current = None
+            # Some cloud-game dialogs ignore Escape. Their explicit cancel
+            # action takes priority over the world HUD visible underneath.
+            screen = await close_known_dialog(self)
+            if screen:
+                repetitions = repetitions + 1 if screen == last_screen else 1
+                last_screen = screen
+                if repetitions >= 2:
+                    break
+                continue
             if await self.map_ready():
                 return
             if await self.dismiss_reward():
                 continue
             await self.press("Escape")
+            # Read the transition before another Escape can reopen the phone.
+            for _ in range(3):
+                self.current = None
+                if await self.map_ready():
+                    return
+                await asyncio.sleep(0.25)
         raise TaskError("map_not_ready", "无法返回地图，已停止该步骤")
 
     async def phone(self):

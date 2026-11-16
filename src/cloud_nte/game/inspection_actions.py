@@ -116,6 +116,126 @@ async def pearls(game, command):
     return asdict(await module.pearls(game))
 
 
+async def latest_frame_preview(game):
+    """Copy existing full captures only; this is not a live combat video feed."""
+    import asyncio
+    import json
+
+    last_frame = None
+    while True:
+        frame = game.current
+        output = game.ctx.artifact_dir
+        if frame and output:
+            if frame.captured_at != last_frame:
+                await asyncio.to_thread((output / "acceptance_live.png").write_bytes, frame.data)
+                last_frame = frame.captured_at
+            (output / "acceptance_live.json").write_text(
+                json.dumps(
+                    {
+                        "run_id": game.ctx.run_id,
+                        "last_full_frame_age_seconds": round(
+                            time.monotonic() - frame.captured_at, 2
+                        ),
+                        "continuous_video": False,
+                    }
+                ),
+                encoding="utf-8",
+            )
+        await asyncio.sleep(2)
+
+
+async def acceptance_probe(game, command):
+    import asyncio
+    import json
+    from importlib import import_module, reload
+
+    module = reload(import_module("cloud_nte.game.acceptance_probe"))
+    previous_id = game.ctx.run_id
+    category = command.get("target", {}).get("category", "unknown")
+    run_id = f"acceptance_{category}_{time.time_ns()}"
+    game.ctx.run_id = run_id
+
+    watching = asyncio.create_task(latest_frame_preview(game))
+    result = None
+    try:
+        result = await module.run(game, command)
+        return result
+    except Exception as error:
+        result = {
+            "code": getattr(error, "code", type(error).__name__),
+            "details": getattr(error, "details", {}),
+        }
+        raise
+    finally:
+        watching.cancel()
+        await asyncio.gather(watching, return_exceptions=True)
+        if game.ctx.artifact_dir and result is not None:
+            (game.ctx.artifact_dir / f"{run_id}.json").write_text(
+                json.dumps(result, ensure_ascii=False, default=str), encoding="utf-8"
+            )
+        game.ctx.run_id = previous_id
+
+
+async def owner_staff(game, command):
+    from importlib import import_module, reload
+
+    reload(import_module("cloud_nte.game.city_party"))
+    reload(import_module("cloud_nte.game.city_staff_ui"))
+    module = reload(import_module("cloud_nte.game.city"))
+    await module.open_owner_selection(game)
+    await module.select_owner_stage(game)
+    names = await module.require_afk_staff(game)
+    await game.capture_evidence("owner_staff_verified")
+    return {"staff": names, "business_started": False, "vitality_spent": 0}
+
+
+async def reward_probe(game, command):
+    """Resume only an already-cleared instance; open, but never submit, its reward."""
+    import asyncio
+
+    from cloud_nte.game.targets import approach_treasure
+
+    watching = asyncio.create_task(latest_frame_preview(game))
+    try:
+        await game.browser.input.release()
+        await game.wait_text(
+            ["挑战成功", "挑战完成"], (0.2, 0.1, 0.6, 0.55), contains=True, timeout=5
+        )
+        started = time.monotonic()
+        await approach_treasure(game)
+        await game.press("f", settle=0.4)
+        await game.wait_text("领取奖励", (0.3, 0.28, 0.4, 0.14))
+        await game.wait_text("本性像素", (0.2, 0.4, 0.6, 0.2), contains=True)
+        evidence = await game.capture_evidence("acceptance_reward_resumed")
+        return {
+            "diagnostic_only": True,
+            "claim_submitted": False,
+            "reward_verified": False,
+            "reward_dialog_verified": True,
+            "reward_dialog_seconds": round(time.monotonic() - started, 2),
+            "reward_navigation": getattr(game, "treasure_navigation_performance", None),
+            "reward_evidence": evidence,
+        }
+    finally:
+        watching.cancel()
+        await asyncio.gather(watching, return_exceptions=True)
+
+        await game.browser.input.release()
+
+
+async def domain_catalog(game, command):
+    from cloud_nte.routine import CATEGORY_LABELS
+
+    category = command["category"]
+    if category not in {"arc", "ability", "console"}:
+        raise ValueError("Only material guides are supported")
+    await game.guide("domains")
+    await game.click_text(CATEGORY_LABELS[category], (0.1, 0.11, 0.88, 0.09))
+    await game.scroll(-1500, x=0.88, y=0.64, settle=1)
+    hits = await game.texts((0.415, 0.25, 0.19, 0.54), fresh=True)
+    return {"category": category, "visible_labels": [h.text for h in hits if h.score >= 0.85]}
+
+
 async def hunter_claim(game, command):
     from importlib import import_module, reload
 
@@ -173,6 +293,10 @@ async def hunter_round(game, command):
 
 
 HANDLERS = {
+    "reward_probe": reward_probe,
+    "owner_staff": owner_staff,
+    "domain_catalog": domain_catalog,
+    "acceptance_probe": acceptance_probe,
     "hunter_round": hunter_round,
     "hunter_claim": hunter_claim,
     "session_status": session_status,

@@ -1,3 +1,5 @@
+import json
+from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import AsyncMock
 
@@ -14,6 +16,15 @@ def game():
         click_text=AsyncMock(),
         capture_evidence=AsyncMock(),
         dismiss_reward=AsyncMock(),
+        tap=AsyncMock(),
+        texts=AsyncMock(
+            return_value=[
+                TextHit(**item)
+                for item in json.loads(
+                    Path("tests/fixtures/exhibition_income_ocr.json").read_text(encoding="utf-8")
+                )
+            ]
+        ),
         markers=AsyncMock(return_value=[TextHit("pearl", 1, 0.47, 0.54, 0.04, 0.05)]),
     )
 
@@ -27,7 +38,8 @@ async def test_claim_verifies_observed_reward_instead_of_earlier_pending_income(
     panel = game()
     result = await pearls.pearls(panel)
     assert result.verified and result.details["pearls_claimed"] == 105
-    assert [c.args[0] for c in panel.click_text.await_args_list] == ["前往领取", "领取"]
+    assert [c.args[0] for c in panel.click_text.await_args_list] == ["前往领取"]
+    panel.tap.assert_awaited_once_with(0.6046875, 0.7185185185185186, settle=0.5)
     panel.dismiss_reward.assert_awaited_once()
 
 
@@ -60,4 +72,16 @@ async def test_uncertain_claim_never_resubmits(monkeypatch, failure):
     with pytest.raises(TaskError) as error:
         await pearls.pearls(panel)
     assert error.value.details["claim_submitted"]
-    assert [c.args[0] for c in panel.click_text.await_args_list].count("领取") == 1
+    assert panel.tap.await_count == 1
+
+
+async def test_unknown_income_panel_never_submits(monkeypatch):
+    monkeypatch.setattr(pearls, "open_leisure", AsyncMock())
+    monkeypatch.setattr(pearls, "amount", AsyncMock(side_effect=[1000, 100]))
+    monkeypatch.setattr(pearls.asyncio, "sleep", AsyncMock())
+    panel = game()
+    panel.texts.return_value = [TextHit("领取", 1, 0.6, 0.72, 0.03, 0.03)]
+    with pytest.raises(TaskError) as error:
+        await pearls.pearls(panel)
+    assert error.value.code == "pearl_panel_unconfirmed"
+    panel.tap.assert_not_awaited()

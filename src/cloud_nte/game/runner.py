@@ -1,6 +1,7 @@
 """Run browser game modules with one shared frame/OCR context and bounded cloud time."""
 
 import asyncio
+import time
 from dataclasses import asdict
 from datetime import datetime, timezone
 
@@ -104,9 +105,16 @@ async def execute_steps(game, config, steps):
     }
     outcomes = []
     game.step_results = outcomes
-    for step in steps:
+    for index, step in enumerate(steps):
         name = STEP_LABELS[step]
-        game.ctx.log(f"开始：{name}")
+        started = time.monotonic()
+        game.ctx.emit(
+            {
+                "type": "task_phase",
+                "message": f"正在执行：{name}",
+                "details": {"phase": "step_started", "step": step},
+            }
+        )
         try:
             if step not in handlers:
                 raise TaskError("module_unavailable", f"{name}的浏览器执行模块尚未就绪")
@@ -123,6 +131,7 @@ async def execute_steps(game, config, steps):
                 "details": exc.details,
             }
         result.update({"step": step, "name": name})
+        result["elapsed_seconds"] = round(time.monotonic() - started, 2)
         outcomes.append(result)
         game.ctx.emit(
             {
@@ -134,6 +143,50 @@ async def execute_steps(game, config, steps):
         )
         if result["status"] == "failed" and not config.continue_on_step_failure:
             break
+        if result["status"] == "failed" and index + 1 < len(steps):
+            game.ctx.emit(
+                {
+                    "type": "task_phase",
+                    "message": f"{name}未完成，正在恢复主界面",
+                    "details": {"phase": "recovering", "step": step},
+                }
+            )
+            try:
+                await game.browser.input.release()
+                await game.ensure_map()
+            except TaskError as recovery_error:
+                if recovery_error.status == "waiting_login" or recovery_error.code in FATAL_CODES:
+                    raise
+                result["recovery_error"] = recovery_error.code
+                # Preserve the causal failure instead of calling every remaining
+                # module on the same obstructed screen and reporting false bugs.
+                for pending in steps[index + 1 :]:
+                    skipped = {
+                        "step": pending,
+                        "name": STEP_LABELS[pending],
+                        "status": "skipped",
+                        "verified": False,
+                        "code": "previous_screen_unrecovered",
+                        "message": f"{name}后未能恢复主界面，本项未开始",
+                        "details": {"blocked_by": step, "recovery_error": recovery_error.code},
+                    }
+                    outcomes.append(skipped)
+                    game.ctx.emit(
+                        {
+                            "type": "step_result",
+                            "message": skipped["message"],
+                            "details": skipped,
+                            "level": "warning",
+                        }
+                    )
+                break
+            game.ctx.emit(
+                {
+                    "type": "task_phase",
+                    "message": "已恢复主界面，继续下一项日常",
+                    "details": {"phase": "recovered", "step": step},
+                }
+            )
     counts = {
         status: sum(result["status"] == status for result in outcomes)
         for status in ("succeeded", "skipped", "failed")

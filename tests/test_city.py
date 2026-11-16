@@ -101,6 +101,32 @@ async def test_other_stage_is_rejected_before_navigation(monkeypatch):
     opening.assert_not_awaited()
 
 
+@pytest.mark.parametrize("count", [1, 2])
+async def test_owner_navigation_requires_one_distinct_tower_then_named_confirmation(
+    monkeypatch, count
+):
+    monkeypatch.setattr(city, "open_city", AsyncMock())
+    confirm = AsyncMock()
+    monkeypatch.setattr(city, "confirm_owner_tower", confirm)
+    game = game_stub()
+    game.wait_map = AsyncMock()
+    game.markers.return_value = [
+        TextHit("map_tower", 0.99, 0.467 + i * 0.024, 0.509, 0.02, 0.04) for i in range(count)
+    ]
+    if count == 1:
+        await city.teleport_owner_tower(game)
+        confirm.assert_awaited_once_with(game)
+        game.tap.assert_any_await(0.467, 0.509)
+        assert game.click_text.call_args.args[0] == "传送"
+    else:
+        with pytest.raises(TaskError) as error:
+            await city.teleport_owner_tower(game)
+        assert error.value.code == "owner_teleport_missing"
+        assert game.tap.await_count == 1  # Only the city-leisure entry was opened.
+        confirm.assert_not_awaited()
+        assert all(call.args[0] != "传送" for call in game.click_text.call_args_list)
+
+
 async def test_empty_vitality_stops_before_stage_selection(monkeypatch):
     monkeypatch.setattr(city, "open_owner_selection", AsyncMock())
     monkeypatch.setattr(city, "read_vitality", AsyncMock(return_value=0))
@@ -170,6 +196,28 @@ def setup_round(monkeypatch, *, before=4, after=0, reward=True):
     game.texts.return_value = [hit(str(before))]
     game.find.return_value = reward
     return game
+
+
+async def test_staff_selection_time_is_rechecked_before_start(monkeypatch):
+    game = setup_round(monkeypatch)
+    monkeypatch.setattr(city.time, "monotonic", lambda: 100)
+    with pytest.raises(TaskError) as error:
+        await city.owner_round(game, 4, deadline=250)
+    assert error.value.code == "owner_time_reserve"
+    game.click_text.assert_not_awaited()
+
+
+async def test_time_spent_selecting_staff_stops_cleanly_without_claim(monkeypatch):
+    monkeypatch.setattr(city, "open_owner_selection", AsyncMock())
+    monkeypatch.setattr(city, "read_vitality", AsyncMock(return_value=8))
+    monkeypatch.setattr(city, "select_owner_stage", AsyncMock())
+    monkeypatch.setattr(
+        city, "owner_round", AsyncMock(side_effect=TaskError("owner_time_reserve", "未开局"))
+    )
+    result = await city.city_vitality(game_stub(), configured())
+    assert result.status == "skipped" and result.verified
+    assert result.details["stop_reason"] == "time_limit"
+    assert result.details["city_rounds"] == [] and result.details["vitality_spent"] == 0
 
 
 @pytest.mark.parametrize("public", [False, True])

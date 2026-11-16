@@ -26,6 +26,49 @@ def test_reading_and_probe_tasks_stay_manual(client, account, task):
     assert client.post("/api/v1/runs", json=body).status_code == 202
 
 
+def test_new_schedules_allow_only_daily_city_and_cloud_time(client, account):
+    allowed = {"daily_routine", "city_vitality", "cloud_time"}
+    for task in client.get("/api/v1/tasks").json():
+        body = {"account_id": account["id"], "task_id": task["id"]}
+        response = client.post("/api/v1/schedules", json=body)
+        assert response.status_code == (201 if task["id"] in allowed else 422)
+    schedules = client.get("/api/v1/schedules").json()
+    assert {item["task_id"] for item in schedules} == allowed
+    assert all(item["enabled"] is False for item in schedules)
+
+
+@pytest.mark.parametrize("task", ["weekly_boss", "stamina_farm"])
+def test_existing_legacy_schedule_can_keep_task_but_cannot_change_to_other_legacy_task(
+    client, account, app, task
+):
+    from cloud_nte.models import Schedule
+
+    with app.state.sessions.begin() as db:
+        old = Schedule(
+            account_id=account["id"], task_id=task, cron="0 9 * * *", timezone="Asia/Shanghai"
+        )
+        db.add(old)
+        db.flush()
+        schedule_id = old.id
+    path = f"/api/v1/schedules/{schedule_id}"
+    body = {
+        "account_id": account["id"],
+        "task_id": task,
+        "cron": "30 7 * * mon",
+        "enabled": True,
+    }
+    updated = client.put(path, json=body)
+    assert updated.status_code == 200
+    assert updated.json()["task_id"] == task and updated.json()["next_run_at"] is not None
+    other = "weekly_boss" if task == "stamina_farm" else "stamina_farm"
+    for rejected in (other, "account_status", "browser_probe"):
+        assert client.put(path, json={**body, "task_id": rejected}).status_code == 422
+    assert client.get("/api/v1/schedules").json()[0]["task_id"] == task
+    assert client.put(path, json={**body, "task_id": "daily_routine"}).status_code == 200
+    # Once converted to a current business task, this is no longer an old-task exception.
+    assert client.put(path, json=body).status_code == 422
+
+
 @pytest.mark.parametrize("observed", [True, False])
 async def test_daily_cloud_signin_requires_official_notice(monkeypatch, observed):
     site = SimpleNamespace(

@@ -185,6 +185,8 @@ async def test_step_failure_isolation_does_not_swallow_login_or_stream_errors(
     game = SimpleNamespace(
         ctx=SimpleNamespace(log=lambda message: None, emit=events.append),
         capture_evidence=AsyncMock(),
+        ensure_map=AsyncMock(),
+        browser=SimpleNamespace(input=SimpleNamespace(release=AsyncMock())),
     )
     if continue_expected:
         result = await execute_steps(game, RoutineConfig(), ["mail", "coffee"])

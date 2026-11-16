@@ -99,6 +99,8 @@ async def test_entry_checks_remaining_allowance_and_handles_only_explicit_zero_p
     monkeypatch, remaining, actual, probe
 ):
     monkeypatch.setattr(navigation, "approach_interaction", AsyncMock())
+    confirm_entry = AsyncMock(return_value={"entry_phases": ["party", "battle"]})
+    monkeypatch.setattr(navigation, "wait_domain_entry", confirm_entry)
     fight = AsyncMock(return_value={"cleared": True})
     monkeypatch.setattr(weekly, "boss_encounter", fight)
     game = SimpleNamespace(
@@ -110,6 +112,7 @@ async def test_entry_checks_remaining_allowance_and_handles_only_explicit_zero_p
             ]
         ),
         click_text=AsyncMock(),
+        ctx=SimpleNamespace(emit=lambda event: None),
     )
     call = weekly.enter_and_fight_weekly(
         game,
@@ -126,7 +129,6 @@ async def test_entry_checks_remaining_allowance_and_handles_only_explicit_zero_p
         fight.assert_not_awaited()
     else:
         assert (await call)["cleared"]
-        assert [c.args[0] for c in game.click_text.await_args_list] == (
-            ["进入", "确认"] if probe else ["进入"]
-        )
+        assert [c.args[0] for c in game.click_text.await_args_list] == ["进入"]
+        confirm_entry.assert_awaited_once_with(game, "贵腐巢母", allow_zero=probe)
         fight.assert_awaited_once()

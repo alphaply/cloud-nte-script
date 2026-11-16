@@ -12,7 +12,7 @@ class SlotState:
     last_seen: float = -1
     health: float = 1
     next_e: float = 0
-    next_q: float = 0
+    next_q: float = float("inf")
     last_e: float = -100
     last_q: float = -100
     q_lock: float = 0
@@ -105,8 +105,15 @@ class RotationPlanner:
         elif state.e_was_unavailable:
             state.e_recovered = True
         for reading, attribute in ((hud.skill, "next_e"), (hud.ultimate, "next_q")):
-            remaining = reading.cooldown or (
-                0 if reading.ready else state.profile.cooldown_recheck_seconds
+            # A dark Q with no readable cooldown may be energy-starved. Time
+            # passing while off-field does not establish that it became ready.
+            if attribute == "next_q" and not reading.ready and reading.cooldown is None:
+                state.next_q = float("inf")
+                continue
+            remaining = (
+                reading.cooldown
+                if reading.cooldown is not None
+                else (0 if reading.ready else state.profile.cooldown_recheck_seconds)
             )
             setattr(state, attribute, now + remaining)
         usable = [
@@ -342,7 +349,9 @@ class RotationPlanner:
             )
             if decision.key == "q":
                 state.last_q, state.q_lock = now, now + state.profile.ultimate_lock_seconds
-                state.next_q = max(state.next_q, state.q_lock)
+                # The pre-cast ready observation has been consumed. The input
+                # debounce is not an observed Q cooldown or restored energy.
+                state.next_q = float("inf")
                 state.burst_until = now + state.profile.burst_seconds
             else:
                 state.last_e = now

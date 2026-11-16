@@ -149,6 +149,58 @@ def test_combat_switch_and_special_events_keep_reason_and_confirmation(controlle
         assert event.message == "已确认换人" and event.details == {"combat_event": detail}
 
 
+def test_metric_samples_are_aggregated_and_final_snapshot_is_durable(controller, monkeypatch):
+    stamp = [10.0]
+    monkeypatch.setattr("cloud_nte.controller.time.monotonic", lambda: stamp[0])
+    with controller.sessions.begin() as db:
+        account = Account(name="metrics")
+        db.add(account)
+        db.flush()
+        run = controller.enqueue(db, account.id, "cloud_time", {})
+        for number in range(600):
+            controller.record_metrics(db, run.id, {"ocr_ms": number, "screenshot_ms": 40})
+        snapshots = list(db.scalars(select(RunEvent).where(RunEvent.message == "运行诊断摘要")))
+        assert len(snapshots) == 1
+        assert snapshots[0].details["runtime_metrics"]["sample_count"] == 1
+        stamp[0] = 21.0
+        controller.record_metrics(db, run.id, {"tree_rss_mb": 1000})
+        controller.finish(db, run, {"status": "failed", "code": "worker_exit"})
+        assert run.result["runtime_metrics"]["sample_count"] == 601
+        assert run.result["runtime_metrics"]["latest"]["ocr_ms"] == 599
+        assert run.result["runtime_metrics"]["summary"]["ocr_ms"] == {
+            "count": 600,
+            "mean": 299.5,
+            "max": 599,
+        }
+        assert run.result["code"] == "worker_exit" and "steps" not in run.result
+        assert (
+            len(list(db.scalars(select(RunEvent).where(RunEvent.message == "运行诊断摘要")))) == 3
+        )
+        next_run = controller.enqueue(db, account.id, "cloud_time", {})
+        controller.record_metrics(db, next_run.id, {"ocr_ms": 3})
+        controller.finish(db, next_run, {"status": "succeeded"})
+        assert next_run.result["runtime_metrics"]["sample_count"] == 1
+        assert next_run.result["runtime_metrics"]["latest"] == {"ocr_ms": 3}
+
+
+def test_phase_events_keep_human_progress_separate_from_diagnostics(controller):
+    events = queue.Queue()
+    details = {"phase": "recovering", "step": "stamina", "target_name": "副本"}
+    events.put({"type": "task_phase", "message": "正在恢复到地图", "details": details})
+    with controller.sessions.begin() as db:
+        account = Account(name="phase")
+        db.add(account)
+        db.flush()
+        run = controller.enqueue(db, account.id, "cloud_time", {})
+        controller.drain_events(db, run, {"events": events})
+        event = db.scalars(
+            select(RunEvent).where(RunEvent.run_id == run.id).order_by(RunEvent.id.desc())
+        ).first()
+        assert event.message == "正在恢复到地图"
+        assert event.level == "info" and event.details == {"task_phase": details}
+        assert controller.metrics["task_phase"]["phase"] == "recovering"
+
+
 def test_schedule_timezone_is_independent_of_host():
     zone = ZoneInfo("Asia/Shanghai")
     before = datetime(2026, 11, 14, 8, 59, tzinfo=zone).timestamp()

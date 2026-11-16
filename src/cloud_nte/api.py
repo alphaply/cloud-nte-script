@@ -340,9 +340,9 @@ def create_app(settings: Settings | None = None, worker_target=None) -> FastAPI:
             return FileResponse(path, media_type="image/png")
 
     @app.get("/api/v1/runs/{run_id}/stream")
-    async def stream(run_id: str, request: Request):
+    async def stream(run_id: str, request: Request, after: int = 0):
         try:
-            cursor = int(request.headers.get("last-event-id", "0"))
+            cursor = int(request.headers.get("last-event-id", str(after)))
         except ValueError:
             raise HTTPException(400, "无效事件游标")
 
@@ -378,6 +378,12 @@ def create_app(settings: Settings | None = None, worker_target=None) -> FastAPI:
             schedule = db.get(Schedule, schedule_id) if schedule_id else Schedule()
             if schedule is None:
                 raise HTTPException(404, "计划不存在")
+            if body.task_id not in {"daily_routine", "city_vitality", "cloud_time"} and (
+                schedule_id is None or body.task_id != schedule.task_id
+            ):
+                raise HTTPException(
+                    422, "新建或更换计划只支持日常、都市活力和云时长签到；旧计划可保留原任务"
+                )
             for key, value in body.model_dump().items():
                 setattr(schedule, key, value)
             schedule.params = params
