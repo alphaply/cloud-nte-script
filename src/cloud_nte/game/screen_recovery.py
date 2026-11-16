@@ -2,6 +2,7 @@
 
 import re
 
+from cloud_nte.game.account_guard import stop_if_account_in_use
 from cloud_nte.game.visual import normalized_text
 
 INCOME_PANEL = (0.2, 0.22, 0.6, 0.56)
@@ -25,7 +26,9 @@ def income_controls(hits):
 
 
 async def close_known_dialog(game):
-    controls = income_controls(await game.texts(INCOME_PANEL))
+    hits = await game.texts(INCOME_PANEL)
+    await stop_if_account_in_use(game, hits)
+    controls = income_controls(hits)
     if controls:
         game.ctx.emit(
             {

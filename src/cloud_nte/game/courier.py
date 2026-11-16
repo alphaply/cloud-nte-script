@@ -232,8 +232,9 @@ async def dispatch_page(game, seen):
         try:
             reason = await selected_order(game, name)
         except TaskError as error:
-            await game.capture_evidence("courier_order_error")
             error.details.update(order=name, stars=stars, completed_orders=results)
+            if error.status != "waiting_login":
+                await game.capture_evidence("courier_order_error")
             raise
         results.append({"order": name, "stars": stars, "status": reason})
         game.ctx.log(f"同城派送：{name}（{stars} 星）→ {STATUS_LABELS[reason]}")
@@ -245,8 +246,9 @@ async def dispatch_page(game, seen):
 async def courier(game):
     try:
         return await run_courier(game)
-    except TaskError:
-        await game.capture_evidence("courier_failed")
+    except TaskError as error:
+        if error.status != "waiting_login":
+            await game.capture_evidence("courier_failed")
         raise
 
 

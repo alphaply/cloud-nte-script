@@ -15,6 +15,33 @@ def hit(text):
     return TextHit(text, 0.99, 0.8, 0.85, 0.1, 0.03)
 
 
+@pytest.mark.parametrize("phase", ["entry", "selected_order"])
+async def test_login_conflict_is_not_replaced_by_followup_capture_failure(monkeypatch, phase):
+    original = TaskError("account_in_use", "other device active", "waiting_login")
+    game = SimpleNamespace(
+        capture_evidence=AsyncMock(side_effect=TaskError("no_video", "video gone")),
+        texts=AsyncMock(return_value=[hit("图书货运")]),
+        frame=AsyncMock(), tap=AsyncMock(),
+    )
+    if phase == "entry":
+        monkeypatch.setattr(courier, "run_courier", AsyncMock(side_effect=original))
+    else:
+        monkeypatch.setattr(courier, "require_orders", AsyncMock())
+        monkeypatch.setattr(courier, "order_stars", Mock(return_value=1))
+        monkeypatch.setattr(courier, "selected_order", AsyncMock(side_effect=original))
+
+        async def dispatch(_game):
+            return await courier.dispatch_page(_game, set())
+
+        monkeypatch.setattr(courier, "run_courier", dispatch)
+    with pytest.raises(TaskError) as error:
+        await courier.courier(game)
+    assert error.value is original
+    assert error.value.status == "waiting_login"
+    game.capture_evidence.assert_not_awaited()
+    assert game.tap.await_count == (1 if phase == "selected_order" else 0)
+
+
 @pytest.mark.parametrize(
     "text,expected",
     [

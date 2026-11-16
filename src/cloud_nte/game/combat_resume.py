@@ -3,6 +3,7 @@
 from dataclasses import dataclass
 
 from cloud_nte.browser import TaskError
+from cloud_nte.game.account_guard import stop_if_account_in_use
 from cloud_nte.game.visual import normalized_text
 
 
@@ -50,6 +51,7 @@ class CombatResume:
         if tiles is None or now - tiles.captured_at > 0.9:
             return
         hits = await game.texts((0.2, 0.18, 0.6, 0.6), fresh=True)
+        await stop_if_account_in_use(game, hits)
         # This is the already measured domain exit confirmation. Only cancel it;
         # never guess the selection/cancel key of an unfamiliar skill interface.
         heading = any(

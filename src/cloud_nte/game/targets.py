@@ -55,6 +55,7 @@ async def approach_treasure(game: VisualGame, *, timeout=60):
     searches = 0
     tracker = TreasureTracker()
     next_interaction = 0
+    check_after_move = False
     capture_ms = []
     interaction_ms = []
     navigation_started = time.monotonic()
@@ -80,7 +81,9 @@ async def approach_treasure(game: VisualGame, *, timeout=60):
         started = time.perf_counter()
         await game.frame(fresh=True)
         capture_ms.append((time.perf_counter() - started) * 1000)
-        if time.monotonic() >= next_interaction:
+        # A short step can enter (and the next step leave) interaction range.
+        # Recheck this new frame before another step; only turning is throttled.
+        if check_after_move or time.monotonic() >= next_interaction:
             started = time.perf_counter()
             interaction = await game.find(
                 ["领取纪念品", "领取奖励", "收取奖励"],
@@ -89,6 +92,7 @@ async def approach_treasure(game: VisualGame, *, timeout=60):
             )
             interaction_ms.append((time.perf_counter() - started) * 1000)
             next_interaction = time.monotonic() + 1.5
+            check_after_move = False
             if interaction:
                 performance()
                 return interaction
@@ -139,10 +143,12 @@ async def approach_treasure(game: VisualGame, *, timeout=60):
                 decisions.append("approach:0.25")
                 await game.browser.input.hold("w", 0.25)
                 game.current = None
+                check_after_move = True
         else:
             decisions.append("approach:0.45")
             await game.browser.input.hold("w", 0.45)
             game.current = None
+            check_after_move = True
     await game.capture_evidence("treasure_unreachable")
     raise TaskError(
         "treasure_unreachable",

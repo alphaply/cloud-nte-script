@@ -5,6 +5,7 @@ import re
 from time import monotonic
 
 from cloud_nte.browser import TaskError
+from cloud_nte.game.account_guard import NOTICE_REGION, stop_if_account_in_use
 from cloud_nte.game.visual import normalized_text
 
 PHONE_REGION = (0.7, 0.2, 0.28, 0.5)
@@ -224,5 +225,8 @@ class InspectionPause:
             await self.standby(keep_reward=False)
             return
         self.disarm()
+        # Only the final failed low-frequency menu recheck needs this extra OCR.
+        # Reuse its frame; never add account-notice OCR to combat checkpoints.
+        await stop_if_account_in_use(self.game, await self.game.texts(NOTICE_REGION))
         await self.game.browser.input.release()
         raise TaskError("inspection_pause_lost", "暂停菜单已消失，结束诊断并退出云游戏")

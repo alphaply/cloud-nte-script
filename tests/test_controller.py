@@ -57,6 +57,38 @@ async def test_serial_workers_advance_after_success_login_expiry_or_crash(
     assert completed[second_id].started_at >= completed[first_id].finished_at
 
 
+async def test_account_in_use_isolates_account_but_keeps_other_account_queue_running(controller):
+    with controller.sessions.begin() as db:
+        first = Account(name="occupied", expected_uid="101", auth_status="ready")
+        other = Account(name="available", expected_uid="102", auth_status="ready")
+        db.add_all([first, other])
+        db.flush()
+        failed = controller.enqueue(db, first.id, "cloud_time", {})
+        controller.finish(
+            db,
+            failed,
+            {
+                "status": "waiting_login",
+                "code": "account_in_use",
+                "message": "other device active",
+            },
+        )
+        held = controller.enqueue(db, first.id, "cloud_time", {})
+        following = controller.enqueue(db, other.id, "cloud_time", {})
+        failed_id, held_id, following_id, account_id = failed.id, held.id, following.id, first.id
+    completed = {run.id: run for run in await drain(controller, 3)}
+    assert completed[failed_id].result["code"] == "account_in_use"
+    assert completed[held_id].status == "waiting_login"
+    assert completed[held_id].started_at is None
+    assert completed[following_id].status == "succeeded"
+    with controller.sessions() as db:
+        assert db.get(Account, account_id).auth_status == "required"
+        assert not any(
+            event.message == "fixture worker entered"
+            for event in db.scalars(select(RunEvent).where(RunEvent.run_id == held_id))
+        )
+
+
 async def test_running_cancel_releases_execution_slot(controller):
     with controller.sessions.begin() as db:
         account = Account(name="cancel", expected_uid="103")

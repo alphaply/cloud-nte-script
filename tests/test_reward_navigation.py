@@ -95,6 +95,80 @@ async def test_moderate_bearing_turns_and_approaches_without_repeated_fine_align
     assert "interaction_ocr_ms" in game.treasure_navigation_performance
 
 
+@pytest.mark.parametrize("target_x,step_seconds", [(0.5, 0.45), (0.645, 0.25)])
+async def test_short_step_rechecks_next_fresh_frame_before_walking_past_prompt(monkeypatch, target_x, step_seconds):
+    clock = [0.0]
+    frame_number = [0]
+    interaction_reads = []
+    movement_frames = []
+    interaction = TextHit("领取纪念品", 0.99, 0.7, 0.5, 0.1, 0.02)
+    monkeypatch.setattr(targets, "time", SimpleNamespace(
+        monotonic=lambda: clock[0], perf_counter=time.perf_counter,
+    ))
+
+    async def frame(*, fresh):
+        assert fresh
+        frame_number[0] += 1
+        clock[0] += 0.1
+        # The interaction appears only immediately after the first step.
+        assert frame_number[0] <= 2, "must stop on the first interaction frame"
+        return SimpleNamespace()
+
+    async def find(*args, **kwargs):
+        assert not kwargs.get("fresh"), "reuse this cycle's new frame"
+        interaction_reads.append(frame_number[0])
+        return interaction if frame_number[0] == 2 else None
+
+    async def hold(key, seconds):
+        assert key == "w" and seconds == step_seconds
+        movement_frames.append(frame_number[0])
+        clock[0] += seconds
+
+    game = SimpleNamespace(
+        frame=AsyncMock(side_effect=frame), find=AsyncMock(side_effect=find),
+        browser=SimpleNamespace(input=SimpleNamespace(hold=AsyncMock(side_effect=hold))),
+    )
+    marker = TextHit("treasure", 0.95, target_x, 0.385, 0.02, 0.02)
+    monkeypatch.setattr(targets, "observed_waypoints", AsyncMock(return_value=[marker]))
+    monkeypatch.setattr(targets, "turn", AsyncMock())
+    assert await targets.approach_treasure(game) == interaction
+    assert clock[0] < 1.5
+    assert interaction_reads == [1, 2] and movement_frames == [1]
+    assert game.frame.await_count == 2
+
+
+async def test_pure_turning_still_throttles_interaction_ocr(monkeypatch):
+    clock = [0.0]
+    frame_number = [0]
+    interaction_reads = []
+    interaction = TextHit("领取纪念品", 0.99, 0.7, 0.5, 0.1, 0.02)
+    monkeypatch.setattr(targets, "time", SimpleNamespace(
+        monotonic=lambda: clock[0], perf_counter=time.perf_counter,
+    ))
+
+    async def frame(*, fresh):
+        assert fresh
+        frame_number[0] += 1
+        clock[0] = 2.0 if frame_number[0] == 4 else clock[0] + 0.1
+        return SimpleNamespace()
+
+    async def find(*args, **kwargs):
+        interaction_reads.append(frame_number[0])
+        return interaction if frame_number[0] == 4 else None
+
+    game = SimpleNamespace(
+        frame=AsyncMock(side_effect=frame), find=AsyncMock(side_effect=find),
+        browser=SimpleNamespace(input=SimpleNamespace(hold=AsyncMock())),
+    )
+    marker = TextHit("treasure", 0.95, 0.2, 0.385, 0.02, 0.02)
+    monkeypatch.setattr(targets, "observed_waypoints", AsyncMock(return_value=[marker]))
+    turns = AsyncMock()
+    monkeypatch.setattr(targets, "turn", turns)
+    assert await targets.approach_treasure(game) == interaction
+    assert interaction_reads == [1, 4] and turns.await_count == 3
+    game.browser.input.hold.assert_not_awaited()
+
+
 async def test_entrance_rechecks_same_frame_before_walking_past_prompt():
     interaction = TextHit("兔子洞", 0.85, 0.65, 0.55, 0.1, 0.02)
     game = SimpleNamespace(
