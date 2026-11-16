@@ -193,8 +193,10 @@ def create_app(settings: Settings | None = None, worker_target=None) -> FastAPI:
     @app.get("/api/v1/routine/catalog")
     def routine_catalog():
         from cloud_nte.combat_profiles import RoleTuning, builtin_profiles
+        from cloud_nte.target_catalog import target_catalog
 
         return {
+            **target_catalog(),
             "steps": STEP_LABELS,
             "categories": CATEGORY_LABELS,
             "presets": PRESETS,

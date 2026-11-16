@@ -8,6 +8,24 @@ from cloud_nte.routine import FarmTarget, GiftTarget, RoutineConfig, apply_prese
 MONDAY = datetime.fromisoformat("2026-11-16T09:00:00+08:00")
 
 
+def test_named_targets_and_legacy_position_survive_api_roundtrip(client, account):
+    path = f"/api/v1/accounts/{account['id']}/routine"
+    config = client.get(path).json()
+    catalog = client.get("/api/v1/routine/catalog").json()
+    assert "斑蝶" in catalog["target_names"]["hunter"]
+    assert "贵腐巢母" in catalog["target_names"]["weekly"]
+    config["default_targets"] = [
+        {"category": "hunter", "target_name": "斑蝶", "stage": 1, "runs": 2},
+        {"category": "arc", "target_name": "", "stage": 4, "runs": 1},
+    ]
+    config["weekly"]["targets"] = ["贵腐巢母", "未来新增周本"]
+    saved = client.put(path, json=config)
+    assert saved.status_code == 200
+    assert client.get(path).json() == config
+    preview = client.get(path + "/preview").json()
+    assert preview["targets"] == config["default_targets"]
+
+
 def test_cultivation_has_priority_and_completed_plan_does_not_fall_through():
     config = RoutineConfig(
         use_weekday_plan=True,

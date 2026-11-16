@@ -10,7 +10,7 @@ from pathlib import Path
 
 from management_auth import sign_in_page
 from PIL import Image
-from playwright.async_api import async_playwright
+from playwright.async_api import async_playwright, expect
 
 from cloud_nte.config import Settings
 
@@ -35,11 +35,12 @@ async def main(data_dir):
         assert response.ok
         account = await response.json()
         await page.reload()
-        await page.get_by_role("button", name="日常与体力", exact=False).click()
-        await page.get_by_role("heading", name="日常步骤与顺序").wait_for()
+        await page.get_by_role("button", name="日常设置", exact=False).click()
+        await page.get_by_role("heading", name="日常任务").wait_for()
         await page.locator(".routine-bar .n-base-selection").click()
         await page.get_by_text(account_name, exact=True).last.click()
-        await page.get_by_role("heading", name="日常步骤与顺序").wait_for()
+        await page.get_by_role("heading", name="日常任务").wait_for()
+        await page.get_by_text("快速应用方案", exact=True).click()
         await page.get_by_role("button", name="一周材料轮换", exact=False).click()
         await page.get_by_text("方案已应用，定时计划不会自动启用").wait_for()
         stored = await (await page.request.get(f"/api/v1/accounts/{account['id']}/routine")).json()
@@ -47,7 +48,7 @@ async def main(data_dir):
         assert stored["unavailable_target_policy"] == "configured_fallback"
         assert await (await page.request.get("/api/v1/schedules")).json() == []
         await page.screenshot(path=str(output / "routine-desktop.png"), full_page=True)
-        # Changing a field marks the config dirty and disables run/preset until saved.
+        # Dirty edits can be saved and run together; no cloud task is launched here.
         await page.get_by_text("自动排轴、闪避与复活", exact=True).click()
         assert not await page.locator(".profiles").is_visible()
         await page.get_by_text("高级调整（通常无需修改）", exact=True).click()
@@ -58,7 +59,9 @@ async def main(data_dir):
             .locator("input")
             .fill("0.4")
         )
+        await page.locator("summary").filter(has_text="店长特供 · 都市活力").click()
         await page.get_by_placeholder("1-1", exact=True).fill("1-1 新品练习 I")
+        await page.get_by_text("按星期安排与更多设置", exact=True).click()
         await (
             page.locator("label")
             .filter(has_text="目标未解锁或不可用时")
@@ -66,12 +69,13 @@ async def main(data_dir):
             .click()
         )
         await page.get_by_text("仅跳过，在当前计划内继续", exact=True).last.click()
+        await page.locator("summary").filter(has_text="异象巡礼周本").click()
         await page.locator("label").filter(has_text="挑战方式").locator(".n-base-selection").click()
         await page.get_by_text("匹配挑战", exact=True).last.click()
         await (
             page.locator("label").filter(has_text="匹配最长等待（秒）").locator("input").fill("45")
         )
-        assert await page.get_by_role("button", name="运行日常", exact=True).is_disabled()
+        assert await page.get_by_role("button", name="保存并运行日常", exact=True).is_enabled()
         await page.get_by_role("button", name="保存配置", exact=True).last.click()
         await page.get_by_text("账号日常配置已保存").wait_for()
         await page.set_viewport_size({"width": 390, "height": 844})
@@ -85,7 +89,7 @@ async def main(data_dir):
         assert combat["weekly"]["matchmaking_timeout_seconds"] == 45
         await (
             page.locator("section")
-            .filter(has=page.get_by_role("heading", name="异象巡礼周本", exact=True))
+            .filter(has=page.get_by_role("heading", name="周本安排", exact=True))
             .screenshot(path=str(output / "weekly-mobile.png"))
         )
         await (
@@ -193,6 +197,8 @@ async def main(data_dir):
         await page.route(
             "**/api/v1/runs/gift-ui-fixture", lambda route: route.fulfill(json=gift_run)
         )
+        await page.locator("summary").filter(has_text="羁遇赠礼").click()
+        await page.get_by_text("等待与异常处理", exact=True).click()
         await page.get_by_role("button", name="添加赠礼", exact=False).click()
         await page.get_by_placeholder("游戏内角色名称", exact=True).fill("界面测试角色")
         await page.locator(".gift-row .n-input-number input").first.fill("2")
@@ -201,7 +207,7 @@ async def main(data_dir):
             page.locator("label").filter(has_text="收菜单次等待（秒）").locator("input").fill("45")
         )
         await page.get_by_role("button", name="保存配置", exact=True).last.click()
-        await page.get_by_text("当前账号配置已保存", exact=False).wait_for()
+        await expect(page.get_by_role("button", name="保存配置", exact=True).first).to_be_disabled()
         stored = await (await page.request.get(f"/api/v1/accounts/{account['id']}/routine")).json()
         assert stored["coffee_wait_seconds"] == 45
         assert stored["gifts"][0]["selection"] == "liked_normal"
@@ -210,7 +216,7 @@ async def main(data_dir):
         assert stored["gifts"][0]["prefer_batch"] is True
         await page.get_by_role("checkbox", name="多份时优先批量赠送").uncheck()
         await page.get_by_role("button", name="保存配置", exact=True).last.click()
-        await page.get_by_text("当前账号配置已保存", exact=False).wait_for()
+        await expect(page.get_by_role("button", name="保存配置", exact=True).first).to_be_disabled()
         stored = await (await page.request.get(f"/api/v1/accounts/{account['id']}/routine")).json()
         assert stored["gifts"][0]["prefer_batch"] is False
         await page.locator(".gift-row").screenshot(path=str(output / "automatic-gift-mobile.png"))

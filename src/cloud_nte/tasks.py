@@ -347,7 +347,7 @@ TASKS = {
         "schedulable": True,
     },
     "daily_routine": {
-        "name": "账号日常编排",
+        "name": "日常任务",
         "description": "按照账号保存的步骤执行，逐项反馈结果与游戏画面",
         "params": RoutineParams,
         "run": daily_task,
