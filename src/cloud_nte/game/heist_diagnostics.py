@@ -2,8 +2,8 @@
 
 import asyncio
 import json
-import time
 from datetime import datetime, timezone
+from uuid import uuid4
 
 
 async def record_failure(game, error, *, label, phase):
@@ -14,7 +14,7 @@ async def record_failure(game, error, *, label, phase):
     """
     await game.browser.input.release()
     # Keep separate attempts even when the diagnostic helper reuses run_id.
-    snapshot_label = f"{label[:39]}_{time.time_ns()}"
+    snapshot_label = f"{label[:27]}_{uuid4().hex}"
     report = {"schema": 1, "captured_at": datetime.now(timezone.utc).isoformat(),
               "code": getattr(error, "code", "heist_route_timeout"),
               "message": str(error), "phase": phase,

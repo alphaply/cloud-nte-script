@@ -47,7 +47,11 @@ async def test_snapshot_failure_preserves_primary_error_and_state(tmp_path, fail
     assert (tmp_path / report["state_file"]).exists()
 
 
-async def test_repeated_diagnostics_do_not_overwrite_previous_failures(tmp_path):
+async def test_repeated_diagnostics_do_not_overwrite_previous_failures(tmp_path, monkeypatch):
+    import time
+
+    # Windows hosts can return the same nanosecond timestamp for adjacent calls.
+    monkeypatch.setattr(time, "time_ns", lambda: 123)
     game = game_at_failure(tmp_path, [])
     first = await record_failure(game, TaskError("door", "first"), label="failed", phase="route")
     second = await record_failure(game, TaskError("floor", "second"), label="failed", phase="route")
