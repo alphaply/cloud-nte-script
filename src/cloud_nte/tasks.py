@@ -151,6 +151,18 @@ async def enter_world(ctx: TaskContext):
         # The permit can cover the first HUD immediately after login. Reuse this
         # capture; waiting for HUD before handling it would deadlock entry.
         game.current = GameFrame(frame, data, width, height, time.monotonic())
+        if (ctx.account_state or {}).get("party_recovery"):
+            # A disconnected heist resumes inside its instance, whose HUD has
+            # neither F1 nor F2. Hand this observed scene to the journal recovery
+            # before waiting for the ordinary world HUD.
+            from cloud_nte.game.combat_hud import portrait_state, reference_frame
+            from cloud_nte.game.heist_adapter import HeistVision
+
+            if HeistVision().match(frame, "heist_timer", .78):
+                active, _, _ = portrait_state(reference_frame(frame))
+                if active is not None:
+                    ctx.log("已识别中断后的粉爪副本，先执行原编队恢复")
+                    return
         if await game.dismiss_reward(fresh=False):
             # A verified login overlay can be followed by an obtained-items
             # popup. Both are bounded and the complete entry still has a cap.

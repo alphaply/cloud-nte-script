@@ -56,6 +56,13 @@ def main():
     docker("volume", "create", "--label", "cloud-nte.acceptance=true", VOLUME)
     try:
         start()
+        with httpx.Client(base_url="http://127.0.0.1:18765/api/v1", timeout=10) as client:
+            status = client.get("/auth/status").json()
+            assert status["authenticated"] and not status["auth_required"]
+            assert client.get("/accounts").status_code == 200
+        docker("stop", "--time", "15", NAME)
+        docker("rm", NAME)
+        start(auth_enabled=True)
         token = docker("exec", NAME, "cat", "/data/admin-token")
         with httpx.Client(base_url="http://127.0.0.1:18765/api/v1", timeout=10) as client:
             assert client.get("/auth/status").json() == {
@@ -130,6 +137,7 @@ def main():
             json.dumps(
                 {
                     "api": True,
+                    "default_passwordless": True,
                     "real_worker": True,
                     "logged_out_detection": True,
                     "recreated_container_keeps_data": True,

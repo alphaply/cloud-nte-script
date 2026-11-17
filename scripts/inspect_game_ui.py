@@ -43,6 +43,12 @@ async def inspect(args):
         if len(accounts) != 1:
             raise RuntimeError("Inspection requires exactly one ready account")
         account_id, identity, routine_config = accounts[0]
+        with sqlite3.connect(
+            f"file:{(args.data_dir / 'cloud-nte.db').as_posix()}?mode=ro", uri=True
+        ) as db:
+            pending = db.execute(
+                "SELECT recovery FROM account_automation WHERE account_id=?", (account_id,)
+            ).fetchone()
         async with BrowserSession(
             settings.chrome_path, args.data_dir / "profiles" / account_id, headless=not args.headed
         ) as browser:
@@ -155,6 +161,7 @@ async def inspect(args):
                 artifact_dir=output,
                 run_id="inspection",
                 routine_config=json.loads(routine_config or "{}"),
+                account_state={"party_recovery": json.loads(pending[0]) if pending else {}},
                 _vision=vision,
             )
 
@@ -189,6 +196,11 @@ async def inspect(args):
                 async with asyncio.timeout(budget):
                     await site.enter_game(max(10, budget - 90), emit)
                     await enter_world(ctx)
+                    if ctx.account_state.get("party_recovery"):
+                        from cloud_nte.game.inspection_actions import heist_probe
+                        from cloud_nte.game.visual import VisualGame
+
+                        await heist_probe(VisualGame(ctx), {"restore_only": True})
                     await browser.page.evaluate("""() => {
                         window.__inspectionInput = [];
                         for (const type of ['mousedown','mouseup','mousemove']) {

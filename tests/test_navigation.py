@@ -130,6 +130,20 @@ async def test_already_in_map_does_not_click_title_coordinates(navigation):
     assert state.clicks == 0
 
 
+async def test_journaled_heist_resume_does_not_wait_for_world_only_hotkeys(navigation, monkeypatch):
+    from cloud_nte.game import combat_hud, heist_adapter
+
+    state, ctx = navigation
+    state.title, state.ready_after = False, 100
+    ctx.account_state = {"party_recovery": {"original": {"slot": 5}}}
+    monkeypatch.setattr(heist_adapter.HeistVision, "match", Mock(return_value=True))
+    monkeypatch.setattr(combat_hud, "reference_frame", lambda pixels: pixels)
+    monkeypatch.setattr(combat_hud, "portrait_state", lambda pixels: (3, (), ()))
+    await tasks.enter_world(ctx)
+    assert state.clicks == 0
+    assert any("中断后的粉爪" in call.args[0] for call in ctx.log.call_args_list)
+
+
 async def test_verification_interrupts_title_navigation(navigation):
     state, ctx = navigation
     state.challenge = True

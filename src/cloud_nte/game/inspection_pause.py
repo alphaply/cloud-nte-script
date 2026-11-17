@@ -108,6 +108,10 @@ class InspectionPause:
                 await self.game.find("即刻落槌", (0.04, 0.025, 0.12, 0.06))
                 and await self.game.find("展览柜收益", (0.07, 0.235, 0.13, 0.055))
             )
+            heist = bool(
+                await self.game.find("粉爪大劫案", (.59, .04, .3, .13), fresh=True)
+                and await self.game.find("挑战时间", (.61, .46, .31, .08))
+            )
             city = bool(
                 await self.game.find("都市大亨", (0, 0, 0.3, 0.15))
                 and await self.game.find("都市闲趣", contains=True)
@@ -116,7 +120,7 @@ class InspectionPause:
                 await self.game.find("一咖舍", (0.8, 0.06, 0.18, 0.07), contains=True)
                 and await self.game.find("追踪", (0.72, 0.86, 0.27, 0.08))
             )
-            if not any((selected, overview, courier, leisure, pearls, city, shop)):
+            if not any((selected, overview, courier, leisure, pearls, city, shop, heist)):
                 return False
             await self.game.press("Escape")
             # Closing a cloud panel can precede the first stable HUD frame.

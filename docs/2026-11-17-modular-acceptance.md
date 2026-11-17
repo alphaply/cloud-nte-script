@@ -30,9 +30,9 @@
 
 ## 尚未完成的扩展
 
-核对本地 OK-NTE 上游提交 `e684d80fbbc360fc6bde7a5d7747b209432a362a`。上游许可为 GPL-3.0，后续直接移植源码需保留并遵守许可；本次只做机制与可移植性研究。参考文件为 [AutoHeistTask](https://github.com/BnanZ0/ok-nte/blob/main/src/tasks/AutoHeistTask.py)、`src/heist_path/HeistPathA.py`、`HeistPathB.py`、`HeistPathC.py`。
+核对并移植 OK-NTE 上游提交 `e684d80fbbc360fc6bde7a5d7747b209432a362a`，保留 GPL-3.0 许可及来源。参考文件为 [AutoHeistTask](https://github.com/BnanZ0/ok-nte/blob/e684d80fbbc360fc6bde7a5d7747b209432a362a/src/tasks/AutoHeistTask.py)、`src/heist_path/HeistPathA.py`、`HeistPathB.py`、`HeistPathC.py`。
 
-粉爪可以参考上游的角色职责、撬锁识别与撤离状态机，但路径包含大量定时移动、特定帧率与镜头设置、角色技能及复活道具前提。当前只完成可移植性检查与配置模型，尚未实现浏览器路线或游戏内配队核对；接口拒绝启用。
+粉爪路线已转换为浏览器异步操作，9 种路线分支、8,295 次操作与上游离线对照一致；浏览器输入与异常清理回归通过。已实测第 1 队核对、切换及原第 5 队恢复，以及自动入场。完整搜刮撤离尚未通过，接口继续拒绝启用；详细证据与验证步骤见 [浏览器移植记录](heist-browser-port.md)。
 
 锄大地保留队伍、车辆、材料、轮数与时限配置模型。北部混混区域仍需验证道路接入、召车、自动驾驶终点、步行避障、战斗与掉落识别。当前没有可执行路线或材料掉落统计，接口拒绝启用。
 

@@ -155,19 +155,25 @@ async def finish_restore(game):
     game.ctx.emit({"type": "cleanup", "message": "正在退出粉爪并恢复原编队"})
 
     async def bounded():
-        async with asyncio.timeout(85):
-            for attempt in range(2):
-                try:
-                    await restore_pending(game)
-                    return
-                except TaskError as error:
-                    if attempt or error.details.get("cause") not in {
-                        "game_page_not_recognized", "party_activation_unconfirmed", "map_not_ready"
-                    }:
-                        raise
-                    game.ctx.log("恢复页面暂未稳定，重新读取原预设后核对恢复")
-                    await game.browser.input.release()
-                    await asyncio.sleep(.5)
+        try:
+            async with asyncio.timeout(85):
+                for attempt in range(2):
+                    try:
+                        await restore_pending(game)
+                        return
+                    except TaskError as error:
+                        if attempt or error.details.get("cause") not in {
+                            "game_page_not_recognized", "party_activation_unconfirmed", "map_not_ready"
+                        }:
+                            raise
+                        game.ctx.log("恢复页面暂未稳定，重新读取原预设后核对恢复")
+                        await game.browser.input.release()
+                        await asyncio.sleep(.5)
+        except TimeoutError as error:
+            await game.browser.input.release()
+            await game.capture_evidence("party_restore_timeout")
+            raise TaskError("party_restore_unconfirmed", "恢复原队伍超时，保留恢复记录",
+                            details={"cause": "cleanup_timeout"}) from error
 
     task = asyncio.create_task(bounded())
     try:

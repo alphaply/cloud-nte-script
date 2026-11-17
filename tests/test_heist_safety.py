@@ -5,9 +5,29 @@ import pytest
 
 from cloud_nte.browser import TaskError
 from cloud_nte.game.heist import validate_roles
-from cloud_nte.game.heist_adapter import BrowserRoute
+from cloud_nte.game.heist_adapter import BrowserRoute, HeistVision
 from cloud_nte.game.party import temporary_party
 from cloud_nte.routine import HeistConfig
+
+
+def test_rotating_lock_glyph_and_plain_bright_scene():
+    import cv2
+    import numpy as np
+
+    vision = HeistVision()
+    template = vision.templates["heist_lock_pick"]
+    h, w = template.shape[:2]
+    side = int((h*h+w*w)**.5)+2
+    canvas = np.zeros((side, side, 3), dtype=np.uint8)
+    canvas[(side-h)//2:(side-h)//2+h, (side-w)//2:(side-w)//2+w] = template
+    rotated = cv2.warpAffine(canvas, cv2.getRotationMatrix2D((side/2, side/2), 73, 1), (side, side))
+    pixels = np.zeros((1440, 2560, 3), dtype=np.uint8)
+    cx, cy = 1493+w//2, 719+h//2
+    pixels[cy-side//2:cy-side//2+side, cx-side//2:cx-side//2+side] = rotated
+    assert vision.lock_active(pixels)
+    assert vision.lock_active(cv2.resize(pixels, (1920, 1080)))
+    assert not vision.lock_active(np.zeros_like(pixels))
+    assert not vision.lock_active(np.full_like(pixels, 255))
 
 
 def test_roles_are_derived_from_observed_party():

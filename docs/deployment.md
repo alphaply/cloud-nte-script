@@ -22,7 +22,7 @@ macOS 的 Chrome 应用整体放入 `Contents/Resources/.runtime`，保留原应
 
 产物包括 ZIP 或 DMG、同名 `.sha256` 和 `.json` 构建信息。Windows 保留 EXE 旁的 `_internal`；macOS 从 DMG 拖入 Applications。应用数据独立于发行包，可替换应用后沿用。
 
-目前没有代码签名/Apple 公证凭据，因此原生包为未签名开发发行。应用启动失败时查看数据目录的 `launcher.log`。单纯构建成功不等于目标平台云游戏实机验收，具体结果以验收记录为准。
+Windows 包尚无发行者代码签名；macOS 外层应用使用临时签名封装，没有 Apple Developer 签名及公证，内置 Chrome 保留供应商签名。应用启动失败时查看数据目录的 `launcher.log`。单纯构建成功不等于目标平台云游戏实机验收，具体结果以验收记录为准。
 
 ## 私有 GitHub 流程
 

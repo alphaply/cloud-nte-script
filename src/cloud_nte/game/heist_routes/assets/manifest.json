@@ -1,4 +1,14 @@
 {
+  "confirm_btn_1": {
+    "width": 2560,
+    "x": 1113,
+    "y": 1070
+  },
+  "confirm_btn_2": {
+    "width": 2560,
+    "x": 1638,
+    "y": 1070
+  },
   "heist_exit_panel": {
     "width": 2560,
     "x": 513,

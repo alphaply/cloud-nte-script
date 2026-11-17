@@ -3,6 +3,7 @@
 import ast
 import json
 import subprocess
+import sys
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -56,6 +57,9 @@ def main():
         source = read(f"src/heist_path/{name}.py").decode("utf-8")
         tree = ast.fix_missing_locations(AsyncRoutes().visit(ast.parse(source)))
         (DEST / f"{name}.py").write_text(header + ast.unparse(tree) + "\n", encoding="utf-8")
+    subprocess.run([sys.executable, "-m", "ruff", "check", "--select", "I", "--fix",
+                    *[str(DEST / f"{name}.py") for name in
+                      ("HeistPathA", "HeistPathB", "HeistPathC")]], check=True)
     paths = subprocess.check_output(["git", "-C", str(SOURCE), "ls-tree", "-r", "--name-only",
                                      REVISION, "assets/templates"], text=True).splitlines()
     manifest = {}
@@ -63,7 +67,7 @@ def main():
     folder.mkdir(exist_ok=True)
     for path in paths:
         name = Path(path).stem
-        if not (name.startswith("heist_") or name.startswith("interactable_")):
+        if not name.startswith(("heist_", "interactable_", "confirm_btn_")):
             continue
         label, resolution, x, y = name.rsplit("_", 3)
         (folder / f"{label}.png").write_bytes(read(path))

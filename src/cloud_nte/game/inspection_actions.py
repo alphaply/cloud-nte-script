@@ -1,5 +1,6 @@
 """Explicit developer actions, reloadable without replacing the browser owner."""
 
+import asyncio
 import hashlib
 import os
 import time
@@ -401,6 +402,16 @@ async def heist_probe(game, command):
 
     old_persist = game.ctx.persist_state
     game.ctx.persist_state = persist
+    # Reuse frames already captured by the action for a live developer preview;
+    # do not add screenshots/recognition work to timed route segments.
+    async def preview():
+        while True:
+            frame = game.current
+            if frame is not None and time.monotonic()-frame.captured_at < 3:
+                (game.ctx.artifact_dir / "heist_live.png").write_bytes(frame.data)
+            await asyncio.sleep(3)
+
+    preview_task = asyncio.create_task(preview())
     try:
         reload(import_module("cloud_nte.game.heist_adapter"))
         party = reload(import_module("cloud_nte.game.party"))
@@ -425,6 +436,8 @@ async def heist_probe(game, command):
             return {"entry_opened": True, "round_started": False}
         return asdict(await module.heist(game, config))
     finally:
+        preview_task.cancel()
+        await asyncio.gather(preview_task, return_exceptions=True)
         game.ctx.persist_state = old_persist
         engine.dispose()
 

@@ -1,0 +1,83 @@
+{
+  "upstream_revision": "e684d80fbbc360fc6bde7a5d7747b209432a362a",
+  "source_sha256": {
+    "HeistPathA": "aa6ea488d9c5b9314b9c5665bb9bac4ce56eabcdee23ef77aa20c1307107ee87",
+    "HeistPathB": "3839eabde7cf110522a531f6ba9236d56df94088a3dc6020248bdc83633d7ec0",
+    "HeistPathC": "613e31b7389db2f4a78ab15ce8245885fd8eb8b7925c43decc387a3457fbae56"
+  },
+  "note": "Offline route-operation equivalence only; not game duration or success rate.",
+  "scenarios": [
+    {
+      "route": "HeistPathB",
+      "method": 0,
+      "exit": 1,
+      "sha256": "d1bbc370edba2ed2da4449a3d360b3cea51468f92dbb70718bb09c0f7ab2ff5b",
+      "operations": 980,
+      "recorded_seconds": 378.85
+    },
+    {
+      "route": "HeistPathB",
+      "method": 0,
+      "exit": 2,
+      "sha256": "ee3d285bb2f4e74064ed7590d791d0bfeffd1ad71e6da5632985ba13ebb2f19d",
+      "operations": 974,
+      "recorded_seconds": 377.78
+    },
+    {
+      "route": "HeistPathB",
+      "method": 0,
+      "exit": 3,
+      "sha256": "6ec9c26915937fe8822ea1f4b3af2cfc7c7286d31a9ba12cff8963943095780e",
+      "operations": 960,
+      "recorded_seconds": 370.42
+    },
+    {
+      "route": "HeistPathB",
+      "method": 1,
+      "exit": 1,
+      "sha256": "221a9aabb5b8cd092879b59abcde206266e0e921eea4265921b298bec096ce1a",
+      "operations": 1023,
+      "recorded_seconds": 392.81
+    },
+    {
+      "route": "HeistPathB",
+      "method": 1,
+      "exit": 2,
+      "sha256": "510e1ed1dd12417426bd2b425b5e924b99c71d3a03bbcd28a8b754068a98dd46",
+      "operations": 1017,
+      "recorded_seconds": 391.74
+    },
+    {
+      "route": "HeistPathB",
+      "method": 1,
+      "exit": 3,
+      "sha256": "fb5c822dab04e537bb307b037dc548255b0e64581c2157513b2b9dbc3139ecbc",
+      "operations": 1003,
+      "recorded_seconds": 384.38
+    },
+    {
+      "route": "HeistPathC",
+      "method": 2,
+      "exit": 1,
+      "sha256": "47ad1c0dd102c930bd7fde5089475e5470a33215368231e9cc1e670690d76534",
+      "operations": 788,
+      "recorded_seconds": 370.51
+    },
+    {
+      "route": "HeistPathC",
+      "method": 2,
+      "exit": 2,
+      "sha256": "3dabf6d7eda4a504c9e1c484ed64e98119a7ad65586d78206c1604a43d12c08b",
+      "operations": 782,
+      "recorded_seconds": 369.44
+    },
+    {
+      "route": "HeistPathC",
+      "method": 2,
+      "exit": 3,
+      "sha256": "396a4625b9446f3f913fb6e4bcbf8762b4859a78f78981ac01f49ab86820b2ae",
+      "operations": 768,
+      "recorded_seconds": 362.08
+    }
+  ]
+}
