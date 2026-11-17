@@ -1,6 +1,12 @@
 import multiprocessing
 import sys
 
+# Windows services and redirected terminals may use a non-Chinese ANSI code
+# page. Set the native process streams before spawning workers or printing logs.
+for stream in (sys.stdout, sys.stderr):
+    if hasattr(stream, "reconfigure"):
+        stream.reconfigure(encoding="utf-8", errors="backslashreplace")
+
 if __name__ == "__main__":
     multiprocessing.freeze_support()
     from cloud_nte.cli import main

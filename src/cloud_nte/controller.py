@@ -315,9 +315,11 @@ class Controller:
                 self.event(db, run.id, "正在退出副本并恢复原队伍")
             elif event["type"] == "task_phase":
                 self.metrics["task_phase"] = {"message": event["message"], **event["details"]}
+                active.setdefault("metrics", {})["task_phase"] = self.metrics["task_phase"]
                 self.event(db, run.id, event["message"], details={"task_phase": event["details"]})
             elif event["type"] == "cloud_queue":
                 self.metrics["cloud_queue"] = event["details"]
+                active.setdefault("metrics", {})["cloud_queue"] = event["details"]
                 self.event(db, run.id, QUEUE_EVENT, details=event["details"])
             elif event["type"] == "step_result":
                 self.event(
@@ -362,6 +364,7 @@ class Controller:
                     else "传送恢复队伍已确认"
                 )
                 self.metrics[event["type"]] = event["details"]
+                active.setdefault("metrics", {})[event["type"]] = event["details"]
                 self.event(
                     db,
                     run.id,

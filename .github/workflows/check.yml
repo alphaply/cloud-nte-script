@@ -63,6 +63,18 @@ jobs:
       - run: uv run playwright install-deps chromium
         if: runner.os == 'Linux'
       - run: uv run python scripts/prepare_runtime.py
+      - name: Allow the pinned Chrome to create its Linux sandbox
+        if: runner.os == 'Linux'
+        shell: bash
+        run: |
+          cat <<EOF | sudo tee /etc/apparmor.d/cloud-nte-ci-chrome
+          abi <abi/4.0>,
+          include <tunables/global>
+          profile cloud-nte-ci-chrome "$GITHUB_WORKSPACE/.runtime/chrome-linux64/chrome" flags=(unconfined) {
+            userns,
+          }
+          EOF
+          sudo apparmor_parser -r /etc/apparmor.d/cloud-nte-ci-chrome
       - run: uv run pytest -m browser
       - run: uv run python scripts/build_release.py --skip-web
         if: runner.os != 'Linux'

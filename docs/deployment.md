@@ -18,6 +18,8 @@ Apple Silicon macOS 15+：`bash scripts/build_macos.sh`。需要在目标操作�
 
 两者调用 `scripts/build_release.py`，统一完成依赖锁定、WebUI、固定 Chrome、OCR、PyInstaller 和归档。Chrome 和 OCR 的已保存摘要用于缓存校验；升级解压到临时目录，校验后替换，失败恢复旧目录。macOS 包保留浏览器可执行权限和应用内符号链接。
 
+macOS 的 Chrome 应用整体放入 `Contents/Resources/.runtime`，保留原应用签名，再重新封装外层应用。归档前实际启动安装包，验证独立子进程、内置 Chrome 截图、OCR 识别、免口令 API 和 WebUI；任一失败均不产出发行归档。
+
 产物包括 ZIP 或 DMG、同名 `.sha256` 和 `.json` 构建信息。Windows 保留 EXE 旁的 `_internal`；macOS 从 DMG 拖入 Applications。应用数据独立于发行包，可替换应用后沿用。
 
 目前没有代码签名/Apple 公证凭据，因此原生包为未签名开发发行。应用启动失败时查看数据目录的 `launcher.log`。单纯构建成功不等于目标平台云游戏实机验收，具体结果以验收记录为准。
