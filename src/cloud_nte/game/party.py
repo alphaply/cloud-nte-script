@@ -30,6 +30,17 @@ def selected_slot(frame):
 
 
 async def open_party(game):
+    if not await game.find("编队", (0, 0, .2, .12), fresh=True) and await game.map_ready():
+        # L was verified against the current keybindings and the actual panel.
+        # A remapped/ignored shortcut falls back to the observed phone tile.
+        await game.press("l")
+        try:
+            await game.wait_text("快捷编队", (.05, .87, .2, .1), timeout=5)
+            await asyncio.sleep(.6)
+            return
+        except TaskError as error:
+            if error.code != "game_page_not_recognized":
+                raise
     for attempt in range(3):
         if not await game.find("编队", (0, 0, .2, .12), fresh=True):
             await game.phone()

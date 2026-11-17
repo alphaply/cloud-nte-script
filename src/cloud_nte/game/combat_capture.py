@@ -91,6 +91,7 @@ class VideoTileSource:
         self.fallback = False
         self.layout = dict(TILES)
         self.size = ATLAS_SIZE
+        self.last_data = None
 
     def set_extra_regions(self, regions):
         layout, width, height = dict(TILES), ATLAS_SIZE[0], ATLAS_SIZE[1]
@@ -122,9 +123,8 @@ class VideoTileSource:
             elif result.get("unchanged"):
                 return None
             else:
-                pixels = cv2.imdecode(
-                    np.frombuffer(base64.b64decode(result["data"]), np.uint8), cv2.IMREAD_COLOR
-                )
+                self.last_data = base64.b64decode(result["data"])
+                pixels = cv2.imdecode(np.frombuffer(self.last_data, np.uint8), cv2.IMREAD_COLOR)
                 if pixels is None or pixels.shape[:2] != (size[1], size[0]):
                     raise TaskError("combat_frame_invalid", "战斗区域数据异常，停止输入")
                 return VideoTiles(
@@ -138,6 +138,7 @@ class VideoTileSource:
                     layout,
                 )
         frame = await self.game.frame(fresh=True)
+        self.last_data = frame.data
         full = cv2.resize(frame.pixels, (1920, 1080), interpolation=cv2.INTER_AREA)
         pixels = np.zeros((size[1], size[0], 3), np.uint8)
         for x, y, w, h, dx, dy in layout.values():

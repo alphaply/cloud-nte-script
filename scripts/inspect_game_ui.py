@@ -244,6 +244,13 @@ async def inspect(args):
                         for line in lines[consumed:]:
                             command = json.loads(line)
                             kind = command["type"]
+                            if kind not in {"quit", "action", "key", "text", "click", "hover",
+                                            "wheel", "drag", "alt_click", "relative", "hold",
+                                            "inspect_input", "record", "capture"}:
+                                print(json.dumps({"command_rejected": kind,
+                                                  "reason": "unsupported_type"}), flush=True)
+                                consumed += 1
+                                continue
                             if kind == "quit":
                                 return
                             if kind == "action":
@@ -295,6 +302,7 @@ async def inspect(args):
                                     "F5",
                                     "c",
                                     "m",
+                                    "l",
                                     "f",
                                     "Alt",
                                     "Tab",
@@ -336,9 +344,11 @@ async def inspect(args):
                                         raise ValueError("Unsupported mouse button")
                                     await browser.page.mouse.click(px, py, delay=80, button=button)
                             elif kind == "wheel":
-                                await browser.page.mouse.wheel(
-                                    0, max(-1500, min(1500, command["dy"]))
-                                )
+                                for _ in range(max(1, min(12, int(command.get("count", 1))))):
+                                    await browser.page.mouse.wheel(
+                                        0, max(-1500, min(1500, command["dy"]))
+                                    )
+                                    await asyncio.sleep(.08)
                             elif kind == "drag":
                                 from cloud_nte.game.visual import VisualGame
 

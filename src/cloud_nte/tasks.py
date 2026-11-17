@@ -163,6 +163,12 @@ async def enter_world(ctx: TaskContext):
                 if active is not None:
                     ctx.log("已识别中断后的粉爪副本，先执行原编队恢复")
                     return
+            from cloud_nte.game.heist import EXIT_CONFIRM
+
+            if HeistVision().confirm_center(frame, EXIT_CONFIRM) and await game.find(
+                    "确认退出", (.4, .28, .2, .12), score=.9):
+                ctx.log("已识别中断后的粉爪退出确认，交给恢复流程核对")
+                return
         if await game.dismiss_reward(fresh=False):
             # A verified login overlay can be followed by an obtained-items
             # popup. Both are bounded and the complete entry still has a cap.

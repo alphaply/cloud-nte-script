@@ -10,6 +10,38 @@ from cloud_nte.game.party import temporary_party
 from cloud_nte.routine import HeistConfig
 
 
+@pytest.mark.parametrize("frames, skipped, succeeds", [
+    ([False, True, True, False, False, True, True], False, True),
+    ([False, True, True], True, True),  # The cloud missed the pre-intro HUD.
+    ([True]*12, False, False),  # An initial HUD alone is not proof the intro finished.
+    ([False]*12, False, False),
+])
+async def test_entry_waits_for_the_intro_transition(monkeypatch, frames, skipped, succeeds):
+    from cloud_nte.game import heist
+
+    clock = SimpleNamespace(now=0)
+
+    async def sleep(seconds):
+        clock.now += seconds
+
+    monkeypatch.setattr(heist, "time", SimpleNamespace(monotonic=lambda: clock.now))
+    monkeypatch.setattr(heist.asyncio, "sleep", sleep)
+    monkeypatch.setattr(heist, "reference_frame", lambda pixels: pixels)
+    monkeypatch.setattr(heist, "portrait_state", lambda pixels: (1 if pixels else None, (), ()))
+    monkeypatch.setattr(heist, "HeistVision", lambda: SimpleNamespace(match=lambda pixels, *_: pixels))
+    monkeypatch.setattr(heist, "advance_dialog", AsyncMock(return_value=skipped))
+    game = SimpleNamespace(frame=AsyncMock(side_effect=[SimpleNamespace(pixels=f) for f in frames]),
+                           ctx=SimpleNamespace(log=Mock()), capture_evidence=AsyncMock())
+    if succeeds:
+        await heist.wait_round_ready(game, timeout=1.5)
+        assert game.frame.await_count == len(frames)
+        game.capture_evidence.assert_awaited_once_with("heist_round_start")
+    else:
+        with pytest.raises(TaskError, match="转场完成"):
+            await heist.wait_round_ready(game, timeout=1.5)
+        game.capture_evidence.assert_not_awaited()
+
+
 def test_rotating_lock_glyph_and_plain_bright_scene():
     import cv2
     import numpy as np
@@ -39,6 +71,25 @@ def test_roles_are_derived_from_observed_party():
         validate_roles(["安魂曲", "薄荷", "翳", "早雾"], config)
     with pytest.raises(TaskError, match="早雾"):
         validate_roles(["安魂曲", "薄荷", "翳", "浔"], HeistConfig())
+
+
+def test_npc_icon_matches_an_independent_cloud_background_and_rejects_ambiguity():
+    from pathlib import Path
+
+    import cv2
+    import numpy as np
+
+    from cloud_nte.game.heist import entry_marker
+
+    crop = cv2.imread(str(Path(__file__).parent / "fixtures/heist_npc_icon.png"))
+    h, w = crop.shape[:2]
+    frame = np.zeros((1080, 1920, 3), dtype=np.uint8)
+    frame[310:310+h, 1200:1200+w] = crop
+    hit = entry_marker(frame)
+    assert hit and .63 < hit.x < .65 and hit.score > .98
+    frame[310:310+h, 900:900+w] = crop
+    assert entry_marker(frame) is None
+    assert entry_marker(np.full_like(frame, (20, 30, 220))) is None
 
 
 async def test_combat_fallback_never_sends_an_attack():

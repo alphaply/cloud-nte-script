@@ -320,10 +320,12 @@ async def approach_fountain(game):
 async def advance_dialog(game):
     if await game.find("是否跳过剧情", (0.33, 0.37, 0.34, 0.1), contains=True, fresh=True):
         await game.click_text("确认", (0.55, 0.57, 0.18, 0.09), settle=1)
-        return
+        return True
     icons = await game.markers("dialog_skip", (0.93, 0.02, 0.06, 0.075), fresh=True)
     if len(icons) == 1:
         await game.tap(icons[0].x, icons[0].y, settle=0.7)
+        return True
+    return False
 
 
 async def signed_result(game):

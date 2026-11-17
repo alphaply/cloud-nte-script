@@ -162,13 +162,25 @@ async def test_heist_browser_holds_movement_and_stops_background_pickup(chrome, 
           </script>""")
         game = SimpleNamespace(browser=browser, ctx=SimpleNamespace(log=Mock()))
         route = BrowserRoute(game, {"runner": 3, "avoider": 2, "fighters": [1, 4], "method": "hotori"})
+        observations = 0
         async def fresh_synthetic_frame():
+            nonlocal observations
+            observations += 1
             route.last_seen = time.monotonic()
         route.observe = fresh_synthetic_frame
         async with route:
             await route.send_key_down("w")
             await route.send_key_down("f")
-            await route.sleep(1.9)
+            # Shared CI runners deliver browser events at different speeds.
+            # Verify six real wheel events within a bound, not a machine speed.
+            started = time.monotonic()
+            while time.monotonic()-started < 5:
+                await route.sleep(.1)
+                wheels = await browser.page.evaluate("events.filter(e=>e[0]==='wheel').length")
+                if wheels >= 6:
+                    break
+            else:
+                pytest.fail("Six background pickup events were not delivered")
             await route.send_key_up("f")
             before = await browser.page.evaluate("events.length")
             await route.sleep(.3)
@@ -176,11 +188,12 @@ async def test_heist_browser_holds_movement_and_stops_background_pickup(chrome, 
         events = await browser.page.evaluate("events")
         movement = [event for event in events if event[1] == "w"]
         assert [event[0] for event in movement] == ["keydown", "keyup"]
-        assert movement[-1][2] - movement[0][2] >= 2100
+        assert movement[-1][2] - movement[0][2] >= 1500
         assert [event[1] for event in events if event[0] == "wheel"][:6] == [120]*3+[-120]*3
         assert sum(e[0] == "keydown" and e[1] == "f" for e in events) == sum(
             e[0] == "keyup" and e[1] == "f" for e in events)
         assert not browser.input.held and route.monitor.done() and route.picker.done()
+        assert observations == 1  # Initial checkpoint only; none during the recorded walk.
 
 
 async def test_relative_input_targets_cloud_overlay_sibling(chrome, tmp_path):

@@ -2,15 +2,18 @@
 
 import asyncio
 import time
+from pathlib import Path
 
 from cloud_nte.browser import TaskError
 from cloud_nte.game.combat_hud import portrait_state, reference_frame
 from cloud_nte.game.fountain import advance_dialog, recenter
 from cloud_nte.game.heist_adapter import BrowserRoute, HeistVision
+from cloud_nte.game.heist_diagnostics import record_failure
+from cloud_nte.game.heist_settings import verify_camera
 from cloud_nte.game.leisure import open_leisure
 from cloud_nte.game.party import temporary_party
 from cloud_nte.game.results import StepResult, complete
-from cloud_nte.game.visual import normalized_text
+from cloud_nte.game.visual import TextHit, normalized_text
 
 INTERACTION = (.60, .46, .26, .25)
 NPC_NAMES = ("小吱", "小岐")  # The observed stylized label has a stable OCR substitution.
@@ -18,10 +21,47 @@ EXIT_CONFIRM = (.6465, .6125, .7047, .7049)
 EXTRACT_CONFIRM = (.5359, .8139, .5852, .9062)
 
 
+def entry_marker(pixels):
+    """Locate Chiz's observed overhead bank icon, away from HUD and wall signs."""
+    import cv2
+    import numpy as np
+
+    height, width = pixels.shape[:2]
+    template = cv2.imread(str(Path(__file__).parent / "assets/heist_npc_marker.png"))
+    left, top = round(.2*width), round(.15*height)
+    roi = pixels[top:round(.53*height), left:round(.85*width)]
+    best = None
+    for factor in (.9, 1, 1.1):
+        scale = width/1920*factor
+        variant = cv2.resize(template, None, fx=scale, fy=scale)
+        h, w = variant.shape[:2]
+        if h > roi.shape[0] or w > roi.shape[1]:
+            continue
+        # The icon's background changes between dark walls and bright columns.
+        # Match its white/red foreground, retaining a full-shape check as well.
+        mask = ((variant[:, :, 2] > 160) & ((variant[:, :, 1] < 110) |
+                ((variant[:, :, 0] > 180) & (variant[:, :, 1] > 180)))).astype("uint8")*255
+        shape = cv2.matchTemplate(roi, variant, cv2.TM_CCOEFF_NORMED)
+        color = cv2.matchTemplate(roi, variant, cv2.TM_CCORR_NORMED, mask=mask)
+        scores = np.where(shape >= .8, np.nan_to_num(color, nan=-1, posinf=-1), -1)
+        _, score, _, (x, y) = cv2.minMaxLoc(scores)
+        if score < .98 or best is not None and score <= best.score:
+            continue
+        scores[max(0, y-h):y+h, max(0, x-w):x+w] = -1
+        if cv2.minMaxLoc(scores)[1] >= .97:
+            continue
+        # Use the caption's approximate height for the existing approach speed.
+        best = TextHit("heist_npc", score, (left+x+w/2)/width,
+                       (top+y+h/2)/height+.06, w/width, h/height)
+    return best
+
+
 async def entry_interaction(game):
     frame = await game.frame(fresh=True)
     if not HeistVision().match(frame.pixels, "interactable", .78):
         return False
+    if entry_marker(frame.pixels):
+        return True
     # The interaction's stylized name is often misread. Require both the F
     # prompt and this NPC's independently observed job caption instead.
     hits = await game.texts((.25, .15, .65, .35))
@@ -61,20 +101,22 @@ async def approach_entry(game, *, teleport=True):
         await game.click_text("传送", (.72, .82, .27, .15))
         await game.wait_map()
         await recenter(game)
-    moved, missing, stalled = 0.0, 0, 0
+    moved, missing, stalled, search_shifts = 0.0, 0, 0, 0
     previous, last_key = None, None
     deadline = time.monotonic()+120
     while moved < 20 and time.monotonic() < deadline:
         if await entry_interaction(game):
             return
-        hits = await game.texts((.2, .15, .65, .38))
+        marker = entry_marker((await game.frame()).pixels)
+        hits = [] if marker else await game.texts((.2, .15, .65, .38))
         # At lobby distance the small name is often read as 小咕 with low
         # confidence. Her unique orange job caption remains clear and supplies
         # the same horizontal landmark without trusting a guessed name.
         captions = [h for h in hits if h.score >= .85 and
-                    ("大堂经理" in normalized_text(h.text) or
+                    ("大堂经理" in normalized_text(h.text) or "粉爪银行" in normalized_text(h.text) or
                      "银行" in normalized_text(h.text) and "大堂" in normalized_text(h.text))]
-        names = captions or [h for h in hits if normalized_text(h.text) in NPC_NAMES and h.score >= .8]
+        names = [marker] if marker else captions or [h for h in hits
+                  if normalized_text(h.text) in NPC_NAMES and h.score >= .8]
         if len(names) == 1:
             missing = 0
             hit = names[0]
@@ -86,16 +128,24 @@ async def approach_entry(game, *, teleport=True):
                 # sidestep and re-read the landmark before moving further.
                 key, duration, stalled = "a", .35, 0
             else:
-                key = "d" if hit.x > .55 else "a" if hit.x < .45 else "w"
+                # Keep the caption beside the player model. Centering it at .5
+                # hides it behind tall characters and Mint's wide cosmetic hat.
+                key = "d" if hit.x > .68 else "a" if hit.x < .60 else "w"
                 duration = .16 if key != "w" else .28 if hit.y < .36 else .45
-        elif moved < 5 and teleport:
+        elif previous is None and moved < 5 and teleport:
             key, duration = "w", .5
         else:
             missing += 1
             if missing >= 3:
-                raise TaskError("heist_entrance_missing", "小吱地标丢失，已停止接近")
-            await asyncio.sleep(.3)
-            continue
+                await game.capture_evidence("heist_entrance_missing")
+                raise TaskError("heist_entrance_missing", "小吱地标丢失，已停止接近",
+                                details={"movement_seconds": round(moved, 2), "last_key": last_key})
+            if previous is not None and missing == 2 and search_shifts < 2 and previous.x < .68:
+                key, duration = "a", .35
+                search_shifts += 1
+            else:
+                await asyncio.sleep(.3)
+                continue
         await game.browser.input.hold(key, duration)
         last_key = key
         moved += duration
@@ -128,32 +178,54 @@ async def inside(game):
     return vision.match(frame.pixels, "heist_timer", .78)
 
 
-async def enter_round(game):
+async def enter_round(game, *, roles=None):
+    if roles:
+        await game.ensure_map()
+        async with BrowserRoute(game, roles) as adapter:
+            # The large avoider model can occlude Chiz's small job caption.
+            # Navigate with the verified runner before the instance resets the view.
+            await adapter.switch_to_runner(check_switched=True)
+    game.ctx.log("粉爪：接近小吱并核对挑战入口")
     await open_entry_panel(game)
     start = await game.wait_text("进入",
                                  (.60, .76, .34, .19), timeout=8)
-    await game.tap(start.x, start.y)
-    deadline = time.monotonic()+90
+    await game.tap(start.x, start.y, settle=0)
+    await wait_round_ready(game)
+
+
+async def wait_round_ready(game, *, timeout=90):
+    """Retain OK-NTE's HUD -> intro -> playable HUD entry transition."""
+    vision = HeistVision()
+    deadline = time.monotonic()+timeout
+    seen_hud, seen_intro = False, False
     consecutive = 0
     while time.monotonic() < deadline:
-        if await inside(game):
-            consecutive += 1
+        frame = await game.frame(fresh=True)
+        active, _, _ = portrait_state(reference_frame(frame.pixels))
+        ready = vision.match(frame.pixels, "heist_timer", .78) and active is not None
+        if ready:
+            if not seen_hud:
+                seen_hud = True
+                game.ctx.log("粉爪入场：已看到倒计时与角色 HUD")
+            if seen_intro:
+                consecutive += 1
             if consecutive >= 2:
-                # Entry has a brief HUD before its intro cutscene. Wait for a
-                # stable timer and usable team HUD before starting timed motion.
-                await asyncio.sleep(5)
-                frame = await game.frame(fresh=True)
-                active, _, _ = portrait_state(reference_frame(frame.pixels))
-                if not await inside(game) or active is None:
-                    consecutive = 0
-                    continue
                 await game.capture_evidence("heist_round_start")
+                game.ctx.log("粉爪：倒计时和角色状态已确认，开始副本路线")
                 return
         else:
             consecutive = 0
-            await advance_dialog(game)
-        await asyncio.sleep(.5)
-    raise TaskError("heist_entry_unconfirmed", "未确认粉爪倒计时，停止路线")
+            if seen_hud and not seen_intro:
+                seen_intro = True
+                game.ctx.log("粉爪入场：开场转场已出现，等待角色可操作")
+            # Cloud capture may miss the brief HUD before the intro. A verified
+            # story-skip UI is independent evidence; a generic black/loading
+            # frame is not. Preserve the upstream skip-dialog behavior.
+            if await advance_dialog(game):
+                seen_intro = True
+        await asyncio.sleep(.15)
+    raise TaskError("heist_entry_unconfirmed", "未确认粉爪入场转场完成，停止路线",
+                    details={"seen_hud": seen_hud, "seen_intro": seen_intro})
 
 
 async def retreat_if_inside(game):
@@ -222,15 +294,19 @@ async def extract(game):
 async def heist(game, routine):
     config = routine.heist
     rounds, failures, consecutive = [], [], 0
+    route_stopped = False
     started = time.monotonic()
+    await verify_camera(game)
     async with temporary_party(game, config, validate_roles) as roles:
         async with asyncio.timeout(config.max_minutes*60):
             for number in range(1, config.max_rounds+1):
                 success = False
                 for attempt in range(config.max_retries+1):
                     began = time.monotonic()
+                    phase = "entry"
                     try:
-                        await enter_round(game)
+                        await enter_round(game, roles=roles)
+                        phase = "route"
                         async with BrowserRoute(game, roles) as adapter:
                             if roles["route"] == "C":
                                 from cloud_nte.game.heist_routes.HeistPathC import HeistPathC
@@ -240,6 +316,7 @@ async def heist(game, routine):
                                 route = HeistPathB(adapter)
                             async with asyncio.timeout(12*60):
                                 await route.run_path()
+                        phase = "extraction"
                         rewards = await extract(game)
                         rounds.append({"round": number, "seconds": round(time.monotonic()-began, 2),
                                        "attempt": attempt+1, **rewards})
@@ -250,19 +327,28 @@ async def heist(game, routine):
                         break
                     except (TaskError, TimeoutError) as error:
                         code = getattr(error, "code", "heist_route_timeout")
-                        failures.append({"round": number, "attempt": attempt+1, "code": code})
+                        snapshot = await record_failure(game, error,
+                            label=f"heist_failed_{number}_{attempt}", phase=phase)
+                        failures.append({"round": number, "attempt": attempt+1, "code": code,
+                                         "phase": phase, "seconds": round(time.monotonic()-began, 2),
+                                         "diagnostic": snapshot})
                         game.ctx.log(f"粉爪本轮停止：{code}，正在核对退出并恢复")
-                        await game.capture_evidence(f"heist_failed_{number}_{attempt}")
                         await retreat_if_inside(game)
                         consecutive += 1
-                        if consecutive >= 3:
+                        # Entry can retry transient loading errors. A failed route
+                        # or uncertain extraction requires inspection, not a blind
+                        # replay of the same path with an injured character.
+                        route_stopped = phase != "entry"
+                        if route_stopped or consecutive >= 3:
                             break
-                if not success and consecutive >= 3:
+                if route_stopped or (not success and consecutive >= 3):
                     break
     details = {"rounds": rounds, "failures": failures, "attempted_rounds": len(rounds)+len(failures),
                "elapsed_seconds": round(time.monotonic()-started, 2),
                "original_party_restored": True}
+    details["camera_after"] = await verify_camera(game, phase="after")
     if len(rounds) == config.max_rounds:
         return complete(f"粉爪完成 {len(rounds)} 轮，已恢复原编队", **details)
-    return StepResult("partial" if rounds else "failed", "粉爪达到失败上限，已恢复原编队",
+    message = "粉爪关键步骤未确认，已保存现场并恢复原编队" if route_stopped else "粉爪达到失败上限，已恢复原编队"
+    return StepResult("partial" if rounds else "failed", message,
                       bool(rounds), details)

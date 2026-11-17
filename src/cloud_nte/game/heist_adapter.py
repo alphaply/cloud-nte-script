@@ -9,6 +9,8 @@ import asyncio
 import inspect
 import json
 import time
+import traceback
+from collections import deque
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -16,9 +18,27 @@ import cv2
 import numpy as np
 
 from cloud_nte.browser import TaskError
-from cloud_nte.game.combat_hud import portrait_state, reference_frame
+from cloud_nte.game.combat_capture import VideoTileSource
+from cloud_nte.game.combat_hud import portrait_state
+from cloud_nte.game.visual import GameFrame
 
 ASSETS = Path(__file__).parent / "heist_routes/assets"
+# Only the regions consumed by route checks. Movement itself is unchanged.
+HEIST_TILES = {
+    **{f"slot{i+1}": (1740, y-55, 111, 111, i*111, 0)
+       for i, y in enumerate((247, 380, 513, 646))},
+    "floor": (0, 230, 365, 180, 444, 0),
+    "interaction": (1020, 450, 480, 260, 0, 180),
+    "exit": (270, 170, 350, 300, 480, 180),
+}
+HEIST_ATLAS = (830, 480)
+
+
+def route_pixels(tiles):
+    pixels = np.zeros((1080, 1920, 3), np.uint8)
+    for x, y, w, h, dx, dy in HEIST_TILES.values():
+        pixels[y:y+h, x:x+w] = tiles[dy:dy+h, dx:dx+w]
+    return pixels
 
 
 class Timer:
@@ -97,14 +117,24 @@ class HeistVision:
                      max(0, x-pad_x):min(pixels.shape[1], x+width+pad_x)]
         if roi.shape[0] < height or roi.shape[1] < width:
             return False
-        scores = cv2.matchTemplate(roi, template, cv2.TM_CCOEFF_NORMED)
+        if name == "interactable":
+            # OK-NTE BaseNTETask.find_interac matches the common pink rim,
+            # not its center glyph (chat, force-open, lockpick, loot, etc.).
+            mask = cv2.inRange(template, (119, 71, 197), (133, 78, 221))
+            mask = cv2.dilate(mask, np.ones((5, 5), np.uint8))
+            scores = cv2.matchTemplate(cv2.cvtColor(roi, cv2.COLOR_BGR2GRAY),
+                cv2.cvtColor(template, cv2.COLOR_BGR2GRAY), cv2.TM_CCOEFF_NORMED, mask=mask)
+            scores = np.nan_to_num(scores, nan=-1, posinf=-1, neginf=-1)
+        else:
+            scores = cv2.matchTemplate(roi, template, cv2.TM_CCOEFF_NORMED)
         return cv2.minMaxLoc(scores)[1] >= threshold
 
-    def confirm_center(self, pixels, region, threshold=.85):
+    def confirm_center(self, pixels, region, threshold=.9):
         """Find OK-NTE's rounded confirmation edge inside a known dialog region.
 
-        The upstream black outline mask makes the white and pink button variants
-        independent from their text. Never search the entire screen for a button.
+        Use the upstream edge crops. Grayscale tolerates the cloud renderer's
+        shifted dark colors better than a hard binary black mask. Never search
+        the entire screen for a button.
         """
         height, width = pixels.shape[:2]
         x1, y1, x2, y2 = (round(v * size) for v, size in
@@ -112,12 +142,12 @@ class HeistVision:
         roi = pixels[y1:y2, x1:x2]
         if not roi.size:
             return None
-        scene = cv2.inRange(roi, (0, 0, 0), (50, 50, 50))
+        scene = cv2.cvtColor(roi, cv2.COLOR_BGR2GRAY)
         best = None
         for name in ("confirm_btn_1", "confirm_btn_2"):
             scale = width / self.metadata[name]["width"]
             template = cv2.resize(self.templates[name], None, fx=scale, fy=scale)
-            mask = cv2.inRange(template, (0, 0, 0), (50, 50, 50))
+            mask = cv2.cvtColor(template, cv2.COLOR_BGR2GRAY)
             h, w = mask.shape
             if h > scene.shape[0] or w > scene.shape[1] or not np.std(mask):
                 continue
@@ -132,7 +162,7 @@ class BrowserRoute:
     ROLE_FIGHTER = "fighter"
     CONF_FIGHTER = "fighters"
 
-    def __init__(self, game, roles):
+    def __init__(self, game, roles, *, on_checkpoint=None):
         self.game, self.roles = game, roles
         self.controls = game.browser.input
         self.clock = SimpleNamespace(timer=Timer, now=time.monotonic)
@@ -155,6 +185,7 @@ class BrowserRoute:
         self.active_slot = None
         self.switch_pending = None
         self.depleted_frames = 0
+        self.floor = 0
         self.monitor = None
         self.picker = None
         self.next_pick = 0.0
@@ -162,16 +193,38 @@ class BrowserRoute:
         self.scroll_direction = 1
         self.f_lock = asyncio.Lock()
         self.last_actions = {}
+        self.on_checkpoint = on_checkpoint
+        # Playwright page screenshots serialize input behind screenshot work.
+        # Copy the existing decoded video instead, as the combat observer does.
+        self.frames = VideoTileSource(game)
+        self.frames.layout = HEIST_TILES
+        self.frames.size = HEIST_ATLAS
+        self.identity_checked_at = 0.0
+        self.observation_lock = asyncio.Lock()
+        self.segment = "route_start"
+        self.interaction_index = 0
+        self.interaction = None
+        self.recent_actions = deque(maxlen=16)
+        self.started = time.monotonic()
 
     async def __aenter__(self):
-        await self.observe()
+        try:
+            await self.read_checkpoint()
+        except BaseException:
+            await self.controls.release()
+            await self.frames.close()
+            raise
+        self.checkpoint("route_start")
         self.monitor = asyncio.create_task(self.watch())
         self.picker = asyncio.create_task(self.quick_pick())
         return self
 
-    async def __aexit__(self, *_):
+    async def stop_inputs(self):
         self.pick = False
-        tasks = [task for task in (self.monitor, self.picker) if task]
+        self.interaction_watch = False
+        self.switch_pending = None
+        tasks = [task for task in (self.monitor, self.picker)
+                 if task and task is not asyncio.current_task()]
         for task in tasks:
             task.cancel()
         await asyncio.gather(*tasks, return_exceptions=True)
@@ -179,11 +232,60 @@ class BrowserRoute:
         self.held.clear()
         self.mouse_held.clear()
 
+    async def __aexit__(self, _type, error, _tb):
+        if isinstance(error, TaskError):
+            error.details.setdefault("route", self.failure_context(error))
+        await self.stop_inputs()
+        await self.frames.close()
+        self.game.current = None
+
+    def failure_context(self, error):
+        locations = [{"file": Path(frame.filename).name, "function": frame.name,
+                      "line": frame.lineno}
+                     for frame in traceback.extract_tb(error.__traceback__)
+                     if Path(frame.filename).parent.name == "heist_routes"]
+        return {"segment": self.segment, "checkpoint": self.interaction,
+                "location": locations[-1] if locations else None,
+                "active_slot": self.active_slot, "confirmed_floor": self.floor,
+                "seconds": round(time.monotonic()-self.started, 3),
+                "frame_age": round(time.monotonic()-self.last_seen, 3),
+                "held_at_failure": sorted(self.held),
+                "mouse_held_at_failure": sorted(self.mouse_held),
+                "recent_actions": list(self.recent_actions)}
+
+    async def abort_interaction(self, code, message):
+        error = TaskError(code, message)
+        # Stop pickup and every held direction before any post-interaction sleep.
+        # __aexit__ adds the source location once the exception has a traceback.
+        self.failure = error
+        self.interaction["held_at_failure"] = sorted(self.held)
+        await self.stop_inputs()
+        raise error
+
+    def checkpoint(self, label):
+        self.recent_actions.append({"event": label,
+                                    "seconds": round(time.monotonic()-self.started, 3),
+                                    "held": sorted(self.held)})
+        # Diagnostics may retain an existing observer frame in memory. They
+        # must not capture, recognize or write files during timed movement.
+        if self.on_checkpoint is not None:
+            self.on_checkpoint(label, self)
+
     async def observe(self):
         async with asyncio.timeout(1.5):
-            frame = await self.game.frame(fresh=True)
-        self.pixels, self.last_seen = frame.pixels, time.monotonic()
-        self.active_slot, usable, _ = portrait_state(reference_frame(frame.pixels))
+            if time.monotonic()-self.identity_checked_at > 5:
+                await self.game.checkpoint()
+                self.identity_checked_at = time.monotonic()
+            frame = await self.frames.capture()
+        if frame is None:
+            return
+        if frame.source != "video_tiles":
+            raise TaskError("heist_video_capture_unavailable", "视频帧读取不可用，停止定时路线")
+        self.pixels, self.last_seen = route_pixels(frame.pixels), frame.captured_at
+        # OCR can reuse these complete route regions without a page screenshot.
+        # No full-scene image is claimed; evidence is captured after releasing input.
+        self.game.current = GameFrame(self.pixels, b"", 1920, 1080, frame.captured_at)
+        self.active_slot, usable, _ = portrait_state(self.pixels)
         depleted = self.active_slot and usable[self.active_slot-1] is False
         self.depleted_frames = self.depleted_frames+1 if depleted else 0
         if self.depleted_frames >= 2:
@@ -196,14 +298,36 @@ class BrowserRoute:
             elif time.monotonic() >= pending["deadline"]:
                 raise TaskError("heist_switch_unconfirmed", "未确认粉爪角色切换，停止当前路线")
 
+    async def read_checkpoint(self, *, refresh_lease=True):
+        """Read only when a route operation explicitly needs visual feedback."""
+        self.check(refresh_lease=refresh_lease)
+        async with self.observation_lock:
+            # A predicate called by wait_until may reuse that same fresh read.
+            if self.pixels is not None and time.monotonic()-self.last_seen < .08:
+                return
+            previous = self.last_seen
+            deadline = time.monotonic()+2
+            while time.monotonic() < deadline:
+                await self.observe()
+                if self.last_seen > previous and time.monotonic()-self.last_seen < 2:
+                    return
+                self.check(refresh_lease=refresh_lease)
+                await asyncio.sleep(.05)
+        raise TaskError("heist_frame_stale", "关键步骤未取得新画面，停止当前路线")
+
     async def watch(self):
         try:
             while True:
-                await self.observe()
                 if (self.held or self.mouse_held or self.pick) and time.monotonic() - self.lease > 1.25:
                     raise TaskError("heist_input_lease_expired", "路线停止响应，已释放所有按键")
-                if self.interaction_watch and self.vision.match(self.pixels, "interactable", .78):
-                    self.interaction_found = True
+                # Ordinary recorded movement has no screenshots, OCR or HUD
+                # polling. Only a pending switch and upstream's explicit
+                # interaction-watch windows temporarily enable observation.
+                if self.switch_pending or self.interaction_watch:
+                    await self.read_checkpoint(refresh_lease=False)
+                    if self.interaction_watch and self.vision.match(self.pixels, "interactable", .78):
+                        self.interaction_found = True
+                        self.interaction_watch = False
                 await asyncio.sleep(.12)
         except asyncio.CancelledError:
             raise
@@ -242,8 +366,6 @@ class BrowserRoute:
     def check(self, *, refresh_lease=True):
         if self.failure:
             raise self.failure
-        if time.monotonic() - self.last_seen > 2:
-            raise TaskError("heist_frame_stale", "粉爪画面已过期，停止移动")
         if refresh_lease:
             self.lease = time.monotonic()
 
@@ -285,6 +407,7 @@ class BrowserRoute:
         else:
             await self.controls.key_up(key)
             self.held.discard(key)
+        self.checkpoint(f"key_up:{key}")
         await self.sleep(after_sleep)
 
     async def send_key(self, key, down_time=.06, after_sleep=0, interval=0, **_):
@@ -328,17 +451,19 @@ class BrowserRoute:
         finally:
             await page.mouse.up(button=key)
             self.mouse_held.discard(key)
+        self.checkpoint(f"mouse_up:{key}")
         await self.sleep(after_sleep)
 
     async def next_frame(self):
         await self.sleep(.1)
+        await self.read_checkpoint()
 
     async def find_interac(self):
-        self.check()
+        await self.read_checkpoint()
         return self.vision.match(self.pixels, "interactable", .78)
 
     async def is_lock_pick_active(self):
-        self.check()
+        await self.read_checkpoint()
         return self.vision.lock_active(self.pixels)
 
     async def lock_pick_finished(self):
@@ -349,6 +474,7 @@ class BrowserRoute:
         deadline, stable = time.monotonic() + min(30, time_out), None
         while time.monotonic() < deadline:
             self.check()
+            await self.read_checkpoint()
             result = predicate()
             found = await result if inspect.isawaitable(result) else result
             if found:
@@ -363,38 +489,62 @@ class BrowserRoute:
                     await result
             await self.sleep(.15)
         if raise_if_not_found:
-            raise TaskError("heist_checkpoint_timeout", "粉爪检查点未出现，撤退重试")
+            raise TaskError("heist_checkpoint_timeout", "粉爪检查点未出现，停止当前路线")
         return False
 
     async def wait_and_interact(self, direction=None, interact=True, key_up_sleep=.7,
-                                is_lock=False, time_out=10, raise_timeout=False):
+                                is_lock=False, time_out=10, raise_timeout=True):
+        # Every imported bare call is a required waypoint, except the laser-room
+        # probe that explicitly passes raise_timeout=False. Never ignore a failed
+        # required door and execute the next recorded movement segment.
+        self.interaction_index += 1
+        self.interaction = {"index": self.interaction_index, "segment": self.segment,
+                            "expected": "lock_interaction" if is_lock else "interaction",
+                            "direction": direction, "is_lock": is_lock,
+                            "timeout_seconds": time_out, "required": raise_timeout,
+                            "stage": "waiting_for_prompt"}
         found = await self.wait_until(self.find_interac, time_out=time_out)
+        self.interaction["prompt_seen"] = found
+        self.checkpoint("interaction_seen" if found else "interaction_missing")
+        if not found and raise_timeout:
+            await self.abort_interaction("heist_door_missing", "未到达预期交互点，立即停止本轮")
         if interact and direction is not None:
             await self.send_key_up(direction)
             await self.sleep(key_up_sleep)
         if not found:
-            if raise_timeout:
-                raise TaskError("heist_door_missing", "未到达预期交互点，退出本轮")
+            self.interaction["stage"] = "optional_skipped"
             return False
         if not interact:
+            self.interaction["stage"] = "confirmed"
             return True
         async def consumed():
             return not await self.find_interac()
 
         # One F can be swallowed by an animation. Retry at the upstream cadence
         # until the actual interaction prompt disappears.
+        self.interaction["stage"] = "consuming_prompt"
         await self.wait_until(consumed, pre_action=lambda: self.send_key("f", interval=1),
                               raise_if_not_found=True)
         if is_lock:
+            self.interaction["stage"] = "waiting_for_unlock"
             await self.wait_until(self.is_lock_pick_active, time_out=2, settle_time=.5)
             await self.wait_until(self.lock_pick_finished, time_out=15, settle_time=.5,
                                   raise_if_not_found=True)
-            return not await self.find_interac()
+            self.checkpoint("lock_finished")
+            finished = not await self.find_interac()
+            self.interaction["prompt_remaining"] = not finished
+            if not finished and raise_timeout:
+                await self.abort_interaction("heist_unlock_unconfirmed",
+                                             "开锁后交互仍未完成，立即停止本轮")
+            self.interaction["stage"] = "confirmed" if finished else "optional_unconfirmed"
+            return finished
+        self.interaction["stage"] = "confirmed"
         return True
 
     async def wait_for_safe_loot(self, time_out=10, raise_timeout=False):
         timer = Timer(time_out)
         while not timer.expired():
+            await self.read_checkpoint()
             if self.vision.match(self.pixels, "heist_interac_lock_pick", .78):
                 await self.wait_until(self.is_lock_pick_active, settle_time=.5)
             if await self.is_lock_pick_active():
@@ -414,6 +564,7 @@ class BrowserRoute:
         if direction is not None:
             await self.send_key_down(direction)
         while not timer.expired():
+            await self.read_checkpoint()
             if send_pick and not pick_started and pick_timer.expired():
                 await self.send_key_down("f")
                 pick_started = True
@@ -494,13 +645,21 @@ class BrowserRoute:
         await self.wait_until(lambda: self.active_slot is None, time_out=1)
         await self.wait_until(lambda: self.active_slot is not None, time_out=25,
                               settle_time=.25, raise_if_not_found=True)
+        import re
+
+        self.floor += 1
+        if not await self.wait_ocr(.035, .23, .19, .28,
+                                  re.compile(rf"LG\s*{self.floor}"), time_out=5):
+            raise TaskError("heist_floor_unconfirmed",
+                            f"未确认到达 LG{self.floor}，停止后续路线并退出")
 
     async def wait_ocr(self, x, y, to_x, to_y, match, time_out=3, **_):
         # Preserve any movement deliberately held by the imported route. Renew
         # its lease while waiting for bounded OCR, without blocking the observer.
         deadline = time.monotonic()+time_out
         while time.monotonic() < deadline:
-            reading = asyncio.create_task(self.game.texts((x, y, to_x-x, to_y-y), fresh=True))
+            await self.read_checkpoint()
+            reading = asyncio.create_task(self.game.texts((x, y, to_x-x, to_y-y)))
             try:
                 async with asyncio.timeout(min(3, max(.01, deadline-time.monotonic()))):
                     while not reading.done():
@@ -551,6 +710,7 @@ class BrowserRoute:
             await self.sleep(.01)
 
     def log_round_info(self, message):
+        self.segment = message
         self.game.ctx.log("粉爪："+message)
 
     def log_error(self, message):
