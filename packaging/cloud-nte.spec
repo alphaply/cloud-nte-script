@@ -14,12 +14,13 @@ metadata.parent.mkdir(exist_ok=True)
 metadata.write_text(json.dumps({"build_sha": revision}), encoding="utf-8")
 datas = [(str(root / "frontend" / "dist"), "frontend/dist"),
          (str(metadata), "."),
-         (str(root / ".runtime"), ".runtime"),
          (str(root / "src" / "cloud_nte" / "game" / "assets"), "cloud_nte/game/assets"),
          (str(root / "src" / "cloud_nte" / "game" / "heist_routes" / "assets"), "cloud_nte/game/heist_routes/assets"),
          (str(root / "src" / "cloud_nte" / "game" / "heist_routes" / "LICENSE"), "cloud_nte/game/heist_routes"),
          (str(root / "THIRD_PARTY_NOTICES.md"), "."),
          (str(root / "src" / "cloud_nte" / "migrations"), "cloud_nte/migrations")]
+if sys.platform != "darwin":
+    datas.append((str(root / ".runtime"), ".runtime"))
 binaries = []
 hiddenimports = ["uvicorn.logging", "uvicorn.loops.asyncio", "uvicorn.protocols.http.h11_impl",
                  "uvicorn.protocols.websockets.websockets_impl", "uvicorn.lifespan.on",

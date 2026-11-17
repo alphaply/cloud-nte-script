@@ -30,11 +30,20 @@ def selected_slot(frame):
 
 
 async def open_party(game):
-    if not await game.find("编队", (0, 0, .2, .12), fresh=True):
-        await game.phone()
-        await game.click_text("编队", (.82, .64, .11, .15))
-    await game.wait_text("快捷编队", (.05, .87, .2, .1))
-    await asyncio.sleep(1)
+    for attempt in range(2):
+        if not await game.find("编队", (0, 0, .2, .12), fresh=True):
+            await game.phone()
+            label = await game.wait_text("编队", (.82, .64, .11, .15))
+            # The label sits on the edge of the phone tile. Target its observed
+            # icon center so the menu animation cannot swallow the lower edge.
+            await game.tap(label.x, label.y-.055, settle=1.2)
+        try:
+            await game.wait_text("快捷编队", (.05, .87, .2, .1), timeout=6)
+            await asyncio.sleep(1)
+            return
+        except TaskError:
+            if attempt or not await game.find("环期赏令", (.7, .2, .28, .5), fresh=True):
+                raise
 
 
 async def _read_party(game, *, require_active=False):

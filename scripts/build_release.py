@@ -31,6 +31,14 @@ def main():
         run(npm, "--prefix", "frontend", "run", "build")
     run(sys.executable, "scripts/prepare_runtime.py")
     run(sys.executable, "-m", "PyInstaller", "--noconfirm", "packaging/cloud-nte.spec")
+    if sys.platform == "darwin":
+        bundle = ROOT / "dist/CloudNTE.app"
+        shutil.copytree(ROOT / ".runtime", bundle / "Contents/Resources/.runtime",
+                        symlinks=True)
+        # Re-seal only our outer app; retain the vendor's nested Chrome signatures.
+        run("codesign", "--force", "--sign", "-", str(bundle))
+        run("codesign", "--verify", "--deep", "--strict", str(bundle))
+    run(sys.executable, "scripts/native_bundle_smoke.py")
     if sys.platform == "win32":
         archive = Path(shutil.make_archive(str(ROOT / "dist/CloudNTE-Windows-x64"), "zip",
                                            ROOT / "dist", "CloudNTE"))

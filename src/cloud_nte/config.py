@@ -23,10 +23,18 @@ def build_revision() -> str:
     )
 
 
+def bundle_runtime() -> Path:
+    if getattr(sys, "frozen", False) and sys.platform == "darwin":
+        # Chrome is copied intact after PyInstaller; its nested app/framework
+        # signatures and symlinks must not be rewritten as Python libraries.
+        return Path(sys.executable).parent.parent / "Resources" / ".runtime"
+    return bundle_root() / ".runtime"
+
+
 class Settings(BaseSettings):
     model_config = SettingsConfigDict(env_prefix="CLOUD_NTE_", extra="ignore", env_ignore_empty=True)
     data_dir: Path = user_data_path("CloudNTE", appauthor=False)
-    runtime_dir: Path = bundle_root() / ".runtime"
+    runtime_dir: Path = bundle_runtime()
     frontend_dir: Path = bundle_root() / "frontend" / "dist"
     host: str = "127.0.0.1"
     port: int = 8765

@@ -29,7 +29,13 @@ def main():
         help="Override saved access settings (--no-auth disables the optional management password)",
     )
     parser.add_argument("--open", action="store_true", help="Open the local WebUI")
+    parser.add_argument("--self-test", metavar="REPORT", help="Check bundled browser/OCR offline")
     args = parser.parse_args()
+    if args.self_test:
+        from cloud_nte.runtime_check import self_test
+
+        self_test(args.self_test)
+        return
     options = {
         key: value
         for key, value in vars(args).items()
