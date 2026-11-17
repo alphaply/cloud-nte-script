@@ -1,0 +1,106 @@
+from types import SimpleNamespace
+
+import pytest
+from sqlalchemy import select
+
+from cloud_nte.cloud_management import eligible_gifts, ensure_cloud_schedule, expires_at
+from cloud_nte.models import Account, AccountAutomation, Schedule
+
+
+def test_expiry_boundaries_and_deduplication():
+    now = 1800000000
+    def gift(identity, seconds, status=0):
+        return {"id": identity, "giveStatus": status, "expireTime": (now + seconds) * 1000}
+    rows = [gift("expired", -1), gift("now", 0), gift("soon", 1), gift("edge", 72*3600),
+            gift("late", 72*3600+1), gift("taken", 1, 1), gift("invalid", 1, -1),
+            gift("soon", 1), {"id": "unknown", "giveStatus": 0, "expireTime": "unknown"}]
+    assert [r["id"] for r in eligible_gifts(rows, 3, now)] == ["soon", "edge"]
+    assert expires_at("2026-11-20 09:00:00") == expires_at("2026-11-20T01:00:00Z")
+
+
+def test_default_schedule_created_once_only_after_binding_and_not_recreated(client, account, app):
+    path = f"/api/v1/accounts/{account['id']}/cloud-management"
+    assert client.get(path).json()["waiting_for_binding"]
+    with app.state.sessions.begin() as db:
+        bound = db.get(Account, account["id"])
+        ensure_cloud_schedule(db, bound)
+        assert not list(db.scalars(select(Schedule)))
+        bound.auth_status = "ready"
+        ensure_cloud_schedule(db, bound)
+        ensure_cloud_schedule(db, bound)
+    config = client.get(path).json()
+    assert config["enabled"] and config["cron"] == "0 9 * * *"
+    assert config["expiry_days"] == 3
+    assert len(client.get("/api/v1/schedules").json()) == 1
+    assert client.delete(f"/api/v1/schedules/{config['schedule_id']}").status_code == 200
+    with app.state.sessions.begin() as db:
+        ensure_cloud_schedule(db, db.get(Account, account["id"]))
+    assert not client.get(path).json()["enabled"]
+    assert client.get("/api/v1/schedules").json() == []
+
+
+def test_existing_cloud_schedule_preserves_user_timing_and_disabled_state(client, account, app):
+    existing = client.post("/api/v1/schedules", json={"account_id": account["id"],
+        "task_id": "cloud_time", "cron": "0 14 * * 6", "enabled": False}).json()
+    with app.state.sessions.begin() as db:
+        bound = db.get(Account, account["id"])
+        bound.auth_status = "ready"
+        ensure_cloud_schedule(db, bound)
+    result = client.get(f"/api/v1/accounts/{account['id']}/cloud-management").json()
+    assert result["schedule_id"] == existing["id"]
+    assert result["cron"] == "0 14 * * 6" and not result["enabled"]
+
+
+def test_cloud_configuration_is_snapshotted_and_can_queue_behind_daily(client, account, app):
+    client.put(f"/api/v1/accounts/{account['id']}/cloud-management", json={"expiry_days": 7})
+    first = client.post("/api/v1/runs", json={"account_id": account["id"], "task_id": "daily_routine"})
+    assert first.status_code == 202
+    cloud = client.post("/api/v1/runs", json={"account_id": account["id"], "task_id": "cloud_management"})
+    assert cloud.status_code == 202 and cloud.json()["params"]["expiry_days"] == 7
+    duplicate = client.post("/api/v1/runs", json={"account_id": account["id"], "task_id": "cloud_management"})
+    assert duplicate.json()["id"] == cloud.json()["id"]
+
+
+@pytest.mark.asyncio
+async def test_uncertain_claim_is_reconciled_without_second_click(monkeypatch):
+    from unittest.mock import AsyncMock
+
+    from cloud_nte import cloud_management as cloud
+    now = 1800000000
+    item = {"id": "one", "productName": "临期时长", "giveStatus": 0, "expireTime": (now+1)*1000}
+    monkeypatch.setattr(cloud.time, "time", lambda: now)
+    site = SimpleNamespace(open=AsyncMock(), require_identity=AsyncMock(),
+        ready_balance=AsyncMock(return_value={"award_notice_observed": False}), page=SimpleNamespace())
+    class InterruptedResponse:
+        async def __aenter__(self):
+            return None
+        async def __aexit__(self, *_):
+            raise TimeoutError()
+    button = SimpleNamespace(click=AsyncMock())
+    site.page.locator = lambda *_: button
+    site.page.expect_response = lambda *_args, **_kw: InterruptedResponse()
+    monkeypatch.setattr(cloud, "CloudSite", lambda _: site)
+    monkeypatch.setattr(cloud, "gift_pages", AsyncMock(side_effect=[[item], [{**item, "giveStatus": 1}]]))
+    ctx = SimpleNamespace(browser=None, expected_uid="1", account_state={}, persist_state=AsyncMock(), log=lambda _:None)
+    result = await cloud.cloud_task(ctx, cloud.CloudParams())
+    assert result["status"] == "succeeded" and len(result["cloud_gifts"]) == 1
+    assert button.click.await_count == 1
+    assert [call.args[2]["state"] for call in ctx.persist_state.await_args_list] == ["pending", "confirmed"]
+
+
+def test_recovery_ack_is_sent_only_after_commit(client, app, account):
+    from queue import Queue
+
+    from cloud_nte.models import Run
+    events, commands = Queue(), Queue()
+    events.put({"type": "automation_state", "kind": "party_recovery", "id": "ack",
+                "identity": "party", "details": {"team_slot": 2}})
+    with app.state.sessions.begin() as db:
+        run = Run(account_id=account["id"], task_id="daily_routine", status="running")
+        db.add(run)
+        db.flush()
+        app.state.controller.drain_events(db, run, {"events": events, "commands": commands})
+        assert commands.empty()
+    assert commands.get_nowait() == {"type": "state_ack", "id": "ack"}
+    with app.state.sessions() as db:
+        assert db.get(AccountAutomation, account["id"]).recovery == {"team_slot": 2}

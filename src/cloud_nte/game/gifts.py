@@ -208,9 +208,24 @@ async def affection_level(game):
 async def reset_inventory(game):
     # The gift list retains its offset when switching characters. Normalize it
     # before using first-page card coordinates or reading cropped quantities.
-    for _ in range(6):
-        await game.drag((0.72, 0.49), (0.72, 0.655), settle=0.3)
-    await asyncio.sleep(1)
+    import cv2
+    import numpy as np
+
+    def sample(frame):
+        pixels = frame.pixels[int(frame.height * .445):int(frame.height * .65),
+                              int(frame.width * .53):int(frame.width * .845)]
+        return cv2.resize(pixels, (80, 48)).astype(np.int16)
+
+    previous = sample(await game.frame(fresh=True))
+    stable = 0
+    for _ in range(8):
+        await game.drag((0.72, 0.49), (0.72, 0.655), settle=0.2)
+        current = sample(await game.frame(fresh=True))
+        stable = stable + 1 if np.mean(np.abs(previous - current)) < 2 else 0
+        if stable >= 2:
+            return
+        previous = current
+    raise TaskError("gift_inventory_unstable", "礼物列表尚未稳定，未进行赠送")
 
 
 async def inventory_quantity(game, slot):
@@ -243,11 +258,10 @@ async def select_liked_normal(game, target):
     for slot in range(5):
         quantity = await inventory_quantity(game, slot)
         if quantity is not None and quantity > target.inventory_reserve:
-            if await liked_gift(game, slot):
-                candidates.append((quantity, slot))
+            candidates.append((await liked_gift(game, slot), quantity, slot))
     # Preserve the game's displayed preference order. Stock determines whether
     # a gift is available; a larger stack must not outrank an earlier liked gift.
-    for _, slot in candidates:
+    for liked, _, slot in sorted(candidates, key=lambda item: (not item[0], item[2])):
         counters = await select_gift(game, slot, target.character)
         if counters["special"]:
             continue
@@ -255,7 +269,7 @@ async def select_liked_normal(game, target):
         if (
             quantity is not None
             and quantity > target.inventory_reserve
-            and await liked_gift(game, slot)
+            and (not liked or await liked_gift(game, slot))
         ):
             return slot, counters, quantity
     return None
@@ -269,8 +283,11 @@ async def selected_counters(game, *, fresh=True):
 
 async def select_gift(game, slot, expected_character):
     x, y, width, height = gift_region(slot)
+    if selection_visible(await game.frame(), slot):
+        if normalized_text(await current_character(game)) == normalized_text(expected_character):
+            return await selected_counters(game)
     for _ in range(2):
-        await game.tap(x + width / 2, y + height / 2, settle=0.6)
+        await game.tap(x + width / 2, y + height / 2, settle=0.25)
         bounds = await game.browser.page.locator("#gameVideo video").bounding_box()
         if not bounds:
             raise TaskError("no_video", "游戏画面不可见，停止赠礼")
@@ -278,7 +295,7 @@ async def select_gift(game, slot, expected_character):
             bounds["x"] + bounds["width"] * 0.46,
             bounds["y"] + bounds["height"] * 0.85,
         )
-        await asyncio.sleep(0.3)
+        await asyncio.sleep(0.15)
         if selection_visible(await game.frame(fresh=True), slot):
             if normalized_text(await current_character(game)) != normalized_text(
                 expected_character
@@ -387,26 +404,32 @@ async def gifts(game, config):
             # Legacy explicit-icon configurations remain loadable, but daily
             # automation now chooses from the current screen for every run.
             target = target.model_copy(
-                update={"selection": "liked_normal", "template_png": None, "gift": "喜爱的普通礼物"}
+                update={"selection": "liked_normal", "template_png": None, "gift": "有限次数普通礼物"}
             )
             goals[target.character] = goals.get(target.character, 0) + target.count
             goal = goals[target.character]
+            sent_for_target, goal_initialized = 0, False
             await select_character(game, target.character)
             if target.skip_max_affection and await affection_level(game) == 10:
                 skipped.append({"character": target.character, "reason": "好感度已满级"})
                 continue
             await reset_inventory(game)
             for _ in range(target.count):
+                if sent_for_target >= target.count:
+                    break
                 selected = await select_liked_normal(game, target)
                 if selected is None:
                     skipped.append(
                         {
                             "character": target.character,
-                            "reason": "首屏未找到喜爱、普通且库存高于保留量的礼物",
+                            "reason": "未找到库存充足的有限次数普通礼物",
                         }
                     )
                     break
                 slot, before, quantity = selected
+                if getattr(config, "execution_style", "legacy") == "checklist" and not goal_initialized:
+                    goal = min(3, 3 - before["character"] + target.count)
+                    goal_initialized = True
                 if before["special"]:
                     raise TaskError("gift_special_blocked", "所选物品为特殊礼物，未进行赠送")
                 if before["daily"] == 0 or 3 - before["character"] >= goal:
@@ -435,6 +458,7 @@ async def gifts(game, config):
                     selection=target.selection, gift_slot=slot, inventory_before=quantity
                 )
                 receipts.append(receipt)
+                sent_for_target += receipt["count"]
                 game.ctx.emit(
                     {
                         "type": "step_result",

@@ -1,5 +1,6 @@
 services:
   app:
+    platform: linux/amd64
     image: cloud-nte:${CLOUD_NTE_IMAGE_TAG:-0.1.0-local}
     build:
       context: .
@@ -9,12 +10,15 @@ services:
     restart: unless-stopped
     ports:
       - "127.0.0.1:${CLOUD_NTE_PORT:-8765}:8765"
-    shm_size: 1gb
+    shm_size: ${CLOUD_NTE_SHM_SIZE:-1gb}
+    stop_grace_period: 120s
+    cpus: ${CLOUD_NTE_CPU_LIMIT:-4}
+    mem_limit: ${CLOUD_NTE_MEMORY_LIMIT:-6g}
     volumes:
       - cloud-nte-data:/data
     environment:
       CLOUD_NTE_HEADLESS: "true"
       CLOUD_NTE_TIMEZONE: Asia/Shanghai
-      CLOUD_NTE_AUTH_ENABLED: ${CLOUD_NTE_AUTH_ENABLED:-true}
+      CLOUD_NTE_AUTH_ENABLED: ${CLOUD_NTE_AUTH_ENABLED:-}
 volumes:
   cloud-nte-data:

@@ -39,6 +39,8 @@ def observe_resource(game, resource, value, capacity, source):
     reading = ResourceObservation(
         resource=resource, value=value, capacity=capacity, source=source, observed_at=time.time()
     )
+    if getattr(ctx, "account_state", None) is not None:
+        ctx.account_state[resource] = {**reading.model_dump(), "needs_refresh": False}
     emit({"type": "account_observation", "details": reading.model_dump()})
 
 
@@ -52,6 +54,36 @@ def day_start(day, config):
     return datetime.combine(
         day, day_time(config.refresh_hour), ZoneInfo(config.timezone)
     ).timestamp()
+
+
+def witch_claims(db, account, config, *, now=None):
+    """Keep submission journals across independent checklists and restarts."""
+    now = time.time() if now is None else now
+    date = game_day(now, config)
+    result = {}
+    rows = db.scalars(
+        select(RunEvent)
+        .join(Run, Run.id == RunEvent.run_id)
+        .where(
+            Run.account_id == account.id,
+            RunEvent.created_at >= day_start(date, config),
+            RunEvent.created_at <= now,
+            RunEvent.details["step"].as_string() == "witch_divination",
+        )
+        .order_by(RunEvent.created_at, RunEvent.id)
+    )
+    for event in rows:
+        receipt = event.details
+        if receipt.get("account_uid") != account.expected_uid:
+            continue
+        detail = receipt.get("details", {})
+        if detail.get("game_date") != date.isoformat() or detail.get("claim_state") not in {
+            "pending",
+            "confirmed",
+        }:
+            continue
+        result[f"{date}:{detail.get('choice')}"] = receipt
+    return result
 
 
 def empty_totals():

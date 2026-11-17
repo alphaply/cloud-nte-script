@@ -186,7 +186,8 @@ class HunterObserver(CombatObserver):
 
     async def read_end(self):
         frame = await self.game.frame(fresh=True)
-        if self.saved_transition != self.transition_number and self.game.ctx.artifact_dir:
+        diagnostic = getattr(self.game.ctx, "diagnostics", None)
+        if self.saved_transition != self.transition_number and self.game.ctx.artifact_dir and (diagnostic is None or diagnostic.get("screenshots")):
             name = f"{self.game.ctx.run_id}_hunter_{self.capture_id}_{self.transition_number}.png"
             (self.game.ctx.artifact_dir / name).write_bytes(frame.data)
             self.transition_artifacts.append(name)

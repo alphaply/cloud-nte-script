@@ -1,0 +1,17 @@
+<script setup lang="ts">
+import { computed,ref,watch } from 'vue'
+import { NButton,NCheckbox,NInputNumber,NSelect,NSwitch,NEmpty,NAlert,useMessage } from 'naive-ui'
+import { api,timeLabel,type Account,type Run } from './api'
+import PlanTimingEditor from './PlanTimingEditor.vue'
+const props=defineProps<{accounts:Account[]}>(),emit=defineEmits<{saved:[];open:[run:Run]}>(),message=useMessage()
+const selected=ref<string|null>(null),draft=ref<any>(null),busy=ref(false),timing=ref({id:'cloud',cron:'0 9 * * *',timezone:'Asia/Shanghai',enabled:true})
+const options=computed(()=>props.accounts.map(a=>({label:a.name,value:a.id})))
+let revision=0
+watch(()=>props.accounts,items=>{if(!selected.value&&items.length)selected.value=items[0]!.id},{immediate:true})
+watch(selected,()=>void load(),{immediate:true})
+async function load(){if(!selected.value)return;const current=++revision;try{const value=await api<any>(`/accounts/${selected.value}/cloud-management`);if(current!==revision)return;draft.value=value;timing.value={id:'cloud',cron:value.cron,timezone:value.timezone,enabled:value.enabled}}catch(e){message.error((e as Error).message)}}
+function body(){const {claim_daily,redeem_expiring,expiry_days,timeout_seconds}=draft.value;return {claim_daily,redeem_expiring,expiry_days,timeout_seconds,cron:timing.value.cron,timezone:timing.value.timezone,enabled:timing.value.enabled}}
+async function save(run=false){if(!selected.value||!draft.value)return;busy.value=true;try{draft.value=await api(`/accounts/${selected.value}/cloud-management`,'PUT',body());emit('saved');if(run)emit('open',await api<Run>('/runs','POST',{account_id:selected.value,task_id:'cloud_management',params:{}}));else message.success('云游戏管理配置已保存')}catch(e){message.error((e as Error).message)}finally{busy.value=false}}
+</script>
+<template><NEmpty v-if="!accounts.length" description="添加账号并登录后，默认启用每日云游戏管理"/><template v-else><section class="panel"><div class="section-title"><h2>云游戏管理</h2><NSelect v-model:value="selected" :options="options" :disabled="busy" style="width:220px;max-width:60%" aria-label="云管理账号"/></div><p class="helper">只访问官方云游戏首页，不进入游戏或排队。首次完成账号绑定后，默认每天 09:00 登录领取免费时长并检查临期礼包。</p><template v-if="draft"><NAlert v-if="draft.waiting_for_binding" type="info" style="margin:16px 0">此账号尚未完成有效登录。请先到账号管理中完成登录接管。</NAlert><div class="cloud-option"><div><b>自动运行</b><p>下次执行：{{timeLabel(draft.next_run_at)}}</p></div><NSwitch v-model:value="timing.enabled" aria-label="启用云游戏管理"/></div><div class="cloud-option"><div><NCheckbox v-model:checked="draft.claim_daily">每日登录领取免费时长</NCheckbox><p>以官方发放提示确认结果，每日赠送通常为 15 分钟。</p></div></div><div class="cloud-option"><div><NCheckbox v-model:checked="draft.redeem_expiring">自动领取临期礼包</NCheckbox><p>检查右上角「领取礼包」，排除已领取和已失效项目，领取后再次核对官方状态。</p></div></div><label v-if="draft.redeem_expiring">领取未来几天内到期的礼包<NInputNumber v-model:value="draft.expiry_days" :min="1" :max="30" style="width:180px;margin-top:8px"/></label><div style="margin:24px 0"><PlanTimingEditor v-model="timing"/></div><div class="cloud-actions"><NButton type="primary" :loading="busy" @click="save()">保存配置</NButton><NButton secondary type="primary" :loading="busy" @click="save(true)">保存并立即检查</NButton></div></template></section></template></template>
+<style scoped>.cloud-option{display:flex;align-items:center;justify-content:space-between;padding:18px 0;border-bottom:1px solid #edf0f5}.cloud-option p{font-size:12px;line-height:1.8;color:#8490a0;margin:8px 0 0}.cloud-actions{display:flex;gap:12px;flex-wrap:wrap}label{display:block;font-size:13px;margin-top:18px}</style>

@@ -5,18 +5,19 @@ on:
   workflow_dispatch:
 permissions:
   contents: read
+concurrency:
+  group: check-${{ github.ref }}
+  cancel-in-progress: true
 jobs:
-  check:
-    strategy:
-      matrix:
-        os: [ubuntu-latest, windows-latest]
-    runs-on: ${{ matrix.os }}
+  web:
+    runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v4
       - uses: astral-sh/setup-uv@v6
         with:
           version: "0.8.14"
           python-version: "3.12"
+          enable-cache: true
       - uses: actions/setup-node@v4
         with:
           node-version: "22.14.0"
@@ -24,32 +25,66 @@ jobs:
           cache-dependency-path: frontend/package-lock.json
       - run: uv sync --frozen --extra vision --dev
       - run: uv run ruff check .
-      - run: uv run pytest -m "not browser"
       - run: uv run python scripts/export_openapi.py
       - run: npm --prefix frontend ci --no-audit --no-fund
       - run: npm --prefix frontend run generate:api
       - run: git diff --exit-code frontend/src/generated/api.d.ts
       - run: npm --prefix frontend test
       - run: npm --prefix frontend run build
+      - uses: actions/upload-artifact@v4
+        with:
+          name: webui
+          path: frontend/dist
+          retention-days: 7
+  check:
+    needs: web
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-24.04, windows-2025, macos-15]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: astral-sh/setup-uv@v6
+        with:
+          version: "0.8.14"
+          python-version: "3.12"
+          enable-cache: true
+      - run: uv sync --frozen --extra vision --dev
+      - run: uv run pytest -m "not browser"
+      - uses: actions/download-artifact@v4
+        with:
+          name: webui
+          path: frontend/dist
+      - uses: actions/cache@v4
+        with:
+          path: .runtime
+          key: runtime-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('runtime-manifest.json', 'uv.lock', 'scripts/prepare_runtime.py') }}
       - run: uv run playwright install-deps chromium
         if: runner.os == 'Linux'
       - run: uv run python scripts/prepare_runtime.py
       - run: uv run pytest -m browser
-      - run: uv run pyinstaller --noconfirm packaging/cloud-nte.spec
-        if: runner.os == 'Windows'
+      - run: uv run python scripts/build_release.py --skip-web
+        if: runner.os != 'Linux'
       - uses: actions/upload-artifact@v4
-        if: runner.os == 'Windows'
+        if: runner.os != 'Linux'
         with:
-          name: CloudNTE-Windows-x64
-          path: dist/CloudNTE
+          name: CloudNTE-${{ runner.os }}-${{ runner.arch }}
+          path: |
+            dist/*.zip*
+            dist/*.dmg*
+          retention-days: 14
   docker:
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v4
       - uses: docker/setup-buildx-action@v3
       - uses: docker/build-push-action@v6
         with:
           context: .
+          platforms: linux/amd64
           push: false
           tags: cloud-nte:${{ github.sha }}
           build-args: BUILD_SHA=${{ github.sha }}
+          cache-from: type=gha
+          cache-to: type=gha,mode=max

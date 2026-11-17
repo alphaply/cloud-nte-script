@@ -39,7 +39,7 @@ STEP_LABELS = {
     "stamina": "体力与周本安排",
     "coffee": "一咖舍收菜",
     "furniture": "异象家具收菜",
-    "courier": "库巴结算与派遣",
+    "courier": "物流派遣",
     "pearls": "即刻落槌收益",
     "fountain": "喷泉签到",
     "gifts": "羁遇赠礼",
@@ -166,10 +166,39 @@ class CityConfig(StrictModel):
     max_minutes: int = Field(default=30, ge=1, le=240)
     # Kept for stored-config compatibility; now enables verified automatic staff selection.
     afk_build_ready: bool = False
+    prefer_fast_team: bool = True
+
+
+class WitchConfig(StrictModel):
+    choice: Literal["战斗祝福", "失传轶闻", "寻宝线索"] = "战斗祝福"
+
+
+class HeistConfig(StrictModel):
+    team_slot: int = Field(default=1, ge=1, le=10)
+    runner: str = "薄荷"
+    avoider: str = "翳"
+    fighters: list[str] = Field(default_factory=list, max_length=4)
+    route: Literal["auto", "B", "C"] = "auto"
+    max_retries: int = Field(default=2, ge=0, le=2)
+    max_rounds: int = Field(default=1, ge=1, le=100)
+    max_minutes: int = Field(default=30, ge=1, le=240)
+
+
+class OverworldConfig(StrictModel):
+    team_slot: int = Field(default=1, ge=1, le=10)
+    vehicle: str = Field(default="", max_length=80)
+    materials: list[str] = Field(default_factory=list, max_length=30)
+    max_rounds: int = Field(default=1, ge=1, le=50)
+    max_minutes: int = Field(default=30, ge=1, le=240)
 
 
 class RoutineConfig(StrictModel):
     version: Literal[1] = 1
+    execution_style: Literal["legacy", "checklist"] = "legacy"
+    cultivation_fallback: Literal["console", "keep"] = "console"
+    clear_remaining: bool = False
+    manual_stamina_limit: int | None = Field(default=None, ge=0, le=3000)
+    remaining_target: FarmTarget | None = None
     steps: list[StepId] = Field(default_factory=lambda: list(DEFAULT_STEPS), max_length=10)
     prefer_game_cultivation: bool = True
     use_weekday_plan: bool = False
@@ -185,6 +214,9 @@ class RoutineConfig(StrictModel):
     combat: CombatConfig = Field(default_factory=CombatConfig)
     weekly: WeeklyConfig = Field(default_factory=WeeklyConfig)
     city: CityConfig = Field(default_factory=CityConfig)
+    witch: WitchConfig = Field(default_factory=WitchConfig)
+    heist: HeistConfig = Field(default_factory=HeistConfig)
+    overworld: OverworldConfig = Field(default_factory=OverworldConfig)
     continue_on_step_failure: bool = True
 
     @field_validator("steps", mode="before")

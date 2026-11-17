@@ -1,0 +1,25 @@
+import type { Routine } from './api'
+
+export type ModuleInstance = { id:string; kind:string; enabled:boolean; weekdays?:number[]; params:Record<string,any> }
+export type PlanTiming = { id:string; cron:string; timezone:string; enabled:boolean }
+export type Plan = { id?:string; account_id?:string; revision?:number; expected_revision?:number; is_default?:boolean; version:2; name:string; enabled:boolean; timeout_seconds?:number; defaults:Routine; modules:ModuleInstance[]; timings:PlanTiming[] }
+export type ModuleCatalog = { modules:{kind:string;name:string;fields:string[];available?:boolean;notice?:string;help?:{summary:string;description:string}}[]; defaults:Routine }
+export const cloneData = <T>(value:T):T => JSON.parse(JSON.stringify(value))
+export const instanceId = () => crypto.randomUUID().replaceAll('-','')
+export function hydratePlan(plan:Plan,catalog:ModuleCatalog):Plan {
+  const next=cloneData(plan)
+  next.timeout_seconds??=3900
+  next.modules=next.modules.map(module=>({...module,params:Object.fromEntries((catalog.modules.find(m=>m.kind===module.kind)?.fields||[]).map(key=>[key,cloneData(module.params[key]??(next.defaults as any)[key]??(catalog.defaults as any)[key])]))}))
+  return next
+}
+export function planBody(plan:Plan) {
+  return {version:2,name:plan.name,enabled:plan.enabled,timeout_seconds:plan.timeout_seconds??3900,defaults:plan.defaults,modules:plan.modules,timings:plan.timings,expected_revision:plan.revision??null}
+}
+export function clonePlan(plan:Plan):Plan {
+  const next=cloneData(plan)
+  delete next.id;delete next.account_id;delete next.revision;delete next.expected_revision;delete next.is_default
+  next.name+='（副本）'
+  next.modules.forEach(m=>m.id=instanceId())
+  next.timings.forEach(t=>{t.id=instanceId();t.enabled=false})
+  return next
+}

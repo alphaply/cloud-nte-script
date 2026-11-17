@@ -2,6 +2,7 @@
 import { computed } from 'vue'
 import { statusLabels, type Run, type RunEvent } from './api'
 import { diagnosticEvent, durationLabel } from './runPresentation'
+import EventFields from './EventFields.vue'
 const props = defineProps<{ run: Run; events: RunEvent[] }>()
 const milestones = computed(() => props.events.filter(event => !diagnosticEvent(event)))
 const diagnostics = computed(() => props.events.filter(diagnosticEvent))
@@ -16,8 +17,8 @@ const currentStage = computed(() => {
   <section class="run-timeline">
     <div class="stage-heading" role="status"><div><small>{{run.status==='running'?'当前进度':'执行状态'}}</small><b>{{currentStage}}</b></div><span v-if="elapsed!=null">{{run.status==='running'?'已运行':'总用时'}} {{durationLabel(elapsed)}}</span></div>
     <h3>阶段与结果</h3>
-    <div class="stage-list"><div v-for="event in milestones" :key="event.id" :class="['stage-line',event.level]"><time>{{new Date(event.created_at*1000).toLocaleTimeString('zh-CN',{hour12:false})}}</time><span>{{event.message}}</span><details v-if="Object.keys(event.details).length"><summary>详细记录</summary><pre>{{JSON.stringify(event.details,null,2)}}</pre></details></div><p v-if="!milestones.length" class="helper">等待任务开始…</p></div>
-    <details v-if="diagnostics.length" class="diagnostic-log"><summary>诊断日志 · 最近 {{diagnostics.length}} 条</summary><p class="helper">包括取帧、OCR 与具体输入，仅在排查问题时展开。</p><div v-for="event in diagnostics" :key="event.id" class="stage-line"><time>{{new Date(event.created_at*1000).toLocaleTimeString('zh-CN',{hour12:false})}}</time><span>{{event.message}}</span><pre v-if="Object.keys(event.details).length">{{JSON.stringify(event.details,null,2)}}</pre></div></details>
+    <div class="stage-list"><div v-for="event in milestones" :key="event.id" :class="['stage-line',event.level]"><time>{{new Date(event.created_at*1000).toLocaleTimeString('zh-CN',{hour12:false})}}</time><span>{{event.message}}</span><details v-if="Object.keys(event.details).length"><summary>详细记录</summary><EventFields :value="event.details"/></details></div><p v-if="!milestones.length" class="helper">等待任务开始…</p></div>
+    <details v-if="diagnostics.length" class="diagnostic-log"><summary>诊断日志 · 最近 {{diagnostics.length}} 条</summary><p class="helper">包括取帧、OCR 与具体输入，仅在排查问题时展开。</p><div v-for="event in diagnostics" :key="event.id" class="stage-line"><time>{{new Date(event.created_at*1000).toLocaleTimeString('zh-CN',{hour12:false})}}</time><span>{{event.message}}</span><details v-if="Object.keys(event.details).length"><summary>查看诊断字段</summary><EventFields :value="event.details"/></details></div></details>
   </section>
 </template>
 <style scoped>

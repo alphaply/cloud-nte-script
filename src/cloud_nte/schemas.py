@@ -13,6 +13,7 @@ class StrictModel(BaseModel):
 class AuthStatus(StrictModel):
     authenticated: bool
     auth_required: bool
+    account_id: str | None = None
 
 
 class AccountInput(StrictModel):
@@ -38,6 +39,7 @@ class RunInput(StrictModel):
 class RunView(RunInput):
     model_config = ConfigDict(from_attributes=True)
     id: str
+    plan_name: str | None = None
     status: str
     source: str
     cancel_requested: bool

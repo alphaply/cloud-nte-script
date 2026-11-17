@@ -369,7 +369,8 @@ async def fight(
     except TaskError as error:
         error.details["combat"] = report()
         game.ctx.emit({"type": "combat_summary", "details": error.details["combat"]})
-        if observer.latest is not None and getattr(game.ctx, "artifact_dir", None):
+        diagnostic = getattr(game.ctx, "diagnostics", None)
+        if observer.latest is not None and getattr(game.ctx, "artifact_dir", None) and (diagnostic is None or diagnostic.get("screenshots")):
             import cv2
 
             filename = game.ctx.run_id + "_combat_hud.png"

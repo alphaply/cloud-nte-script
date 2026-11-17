@@ -12,7 +12,11 @@ import re
 import unicodedata
 from dataclasses import asdict, dataclass, field
 
-AFK_TEAMS = (("白藏", "早雾", "海月"), ("白藏", "娜娜莉", "海月"))
+AFK_TEAMS = (
+    ("达芙蒂尔", "安魂曲", "海月"),
+    ("白藏", "娜娜莉", "海月"),
+    ("白藏", "早雾", "海月"),
+)
 CACHE_VERSION = 1
 
 
@@ -22,10 +26,12 @@ def staff_name(value: str) -> str:
     return "明音凛" if name == "明音" else name
 
 
-def choose_staff(available, current=()):
+def choose_staff(available, current=(), *, prefer_fast=False):
     available = {staff_name(name) for name in available}
     current = {staff_name(name) for name in current}
     candidates = [team for team in AFK_TEAMS if set(team) <= available]
+    if prefer_fast and candidates:
+        return candidates[0]
     # Preserve an already verified supported team, otherwise minimize changes.
     return max(candidates, key=lambda team: len(set(team) & current), default=None)
 

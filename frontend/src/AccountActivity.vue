@@ -6,7 +6,8 @@ import { api, type Account, type AccountActivity, type Run } from './api'
 const props = defineProps<{accounts: Account[]; runs: Run[]}>()
 const emit = defineEmits<{run:[accountId:string,taskId:string];open:[runId:string]}>()
 const selectedAccount = ref<string|null>(null), selectedWeek = ref<string|null>(null)
-const report = ref<AccountActivity|null>(null), loading = ref(false), error = ref('')
+type Statistics = Omit<AccountActivity,'resources'|'weeks'> & {weeks:(AccountActivity['weeks'][number]&{combat_count:number;combat_successes:number;average_combat_seconds:number|null})[];cultivation:{observed_at:number;materials:{name:string;owned:number;needed:number}[]}|null}
+const report = ref<Statistics|null>(null), loading = ref(false), error = ref('')
 let request = 0
 const accountOptions = computed(()=>props.accounts.map(account=>({label:account.name,value:account.id})))
 const weekOptions = computed(()=>report.value?.weeks.map((week,index)=>({label:`${index===0?'本周 · ':''}${week.week_start} 起`,value:week.week_start}))||[])
@@ -25,7 +26,7 @@ async function load(){
   if(!id){report.value=null;return}
   loading.value=true
   try{
-    const next=await api<AccountActivity>(`/accounts/${id}/activity`)
+    const next=await api<Statistics>(`/accounts/${id}/statistics`)
     if(version!==request)return
     report.value=next;error.value=''
     if(!next.weeks.some(item=>item.week_start===selectedWeek.value))selectedWeek.value=next.weeks[0]?.week_start||null
@@ -36,8 +37,8 @@ watch(()=>props.accounts.map(account=>account.id).join(','),()=>{
   if(!props.accounts.some(account=>account.id===selectedAccount.value))selectedAccount.value=props.accounts[0]?.id||null
 },{immediate:true})
 watch(selectedAccount,()=>{report.value=null;selectedWeek.value=null;void load()},{immediate:true})
-const poll=setInterval(()=>void load(),15000)
-onBeforeUnmount(()=>{clearInterval(poll);request++})
+watch(()=>props.runs.map(r=>r.id+':'+r.status).join(','),()=>void load())
+onBeforeUnmount(()=>{request++})
 </script>
 
 <template>
@@ -45,25 +46,17 @@ onBeforeUnmount(()=>{clearInterval(poll);request++})
   <template v-else>
     <section class="panel activity-toolbar">
       <label>账号<NSelect v-model:value="selectedAccount" :options="accountOptions"/></label>
-      <div class="toolbar-buttons"><NButton :loading="loading" @click="load">刷新记录</NButton><NButton type="primary" :disabled="!runnable" @click="selectedAccount&&emit('run',selectedAccount,'account_status')">进游戏读取状态</NButton></div>
-      <p class="helper">日常任务也会自动记录读数。进游戏读取会占用云时长，不开战或领奖。</p>
+      <div class="toolbar-buttons"><NButton :loading="loading" @click="load">刷新记录</NButton></div>
+      <p class="helper">统计仅包含脚本已确认的资源消耗与执行结果。资源状态在任务执行时采样。</p>
     </section>
     <NAlert v-if="error" type="error" style="margin-top:16px">{{error}}</NAlert>
     <template v-if="report">
-      <div class="resource-grid">
-        <section v-for="item in report.resources" :key="item.resource" class="panel resource-card">
-          <div class="resource-heading"><span>{{item.label}}</span><NTag v-if="item.needs_refresh" type="warning" size="small">刷新后待读取</NTag></div>
-          <p class="resource-value">{{item.value==null?'待读取':item.value}}<small v-if="item.capacity!=null&&item.value!=null"> / {{item.capacity}}</small></p>
-          <p v-if="item.needs_refresh">上期读数 {{item.last_value}} / {{item.capacity}}</p>
-          <small>{{dateTime(item.observed_at)}}</small>
-          <NButton v-if="item.run_id" text type="primary" size="small" @click="emit('open',item.run_id)">查看读取记录</NButton>
-        </section>
-      </div>
-      <p class="helper resource-note">以上为最近一次实际读取，不推算体力恢复或游戏内手动操作。每日活跃度与周本次数跨过刷新点后需重新读取。</p>
+      <section v-if="report.cultivation" class="panel" style="margin:20px 0"><div class="section-title"><h2>当天培养剩余情况</h2><small>{{dateTime(report.cultivation.observed_at)}}</small></div><div class="table-wrap"><table><thead><tr><th>材料</th><th>剩余需要</th><th>状态</th></tr></thead><tbody><tr v-for="material in report.cultivation.materials" :key="material.name"><td>{{material.name}}</td><td>{{Math.max(0,material.needed-material.owned)}}</td><td>{{material.owned>=material.needed?'已补齐':'仍有缺口'}}</td></tr></tbody></table></div><p class="helper">本次执行的最后一次采样；手动培养后会在下次执行时更新。</p></section>
+      <p v-else class="helper">当天尚无培养采样，执行培养清体力后展示剩余情况。</p>
       <section class="panel weekly-activity">
         <div class="section-title"><h2>每周确认记录</h2><NSelect v-model:value="selectedWeek" :options="weekOptions" class="week-select"/></div>
         <p class="helper">按 {{report.timezone}}、每日 {{String(report.refresh_hour).padStart(2,'0')}}:00 划分游戏日期；每周从周一开始。下次周刷新：{{dateTime(report.next_week_at)}}。</p>
-        <template v-if="week">
+        <template v-if="week"><div class="weekly-totals"><div><span>战斗场次</span><strong>{{week.combat_count}}</strong></div><div><span>成功战斗</span><strong>{{week.combat_successes}}</strong></div><div><span>平均战斗时间</span><strong>{{week.average_combat_seconds??'—'}}<small>秒</small></strong></div></div>
           <div class="weekly-totals"><div v-for="item in totals" :key="item.key"><span>{{item.label}}</span><strong>{{week.totals[item.key]}}<small>{{item.unit}}</small></strong></div></div>
           <div class="table-wrap"><table><thead><tr><th>游戏日期</th><th>体力消耗</th><th>副本领奖</th><th>其中周本</th><th>都市活力消耗</th><th>店长结算</th><th>赠礼份数</th></tr></thead><tbody><tr v-for="day in week.days" :key="day.game_date"><td>{{day.game_date}}</td><td>{{day.stamina_spent}}</td><td>{{day.stamina_claims}}</td><td>{{day.weekly_claims}}</td><td>{{day.vitality_spent}}</td><td>{{day.city_rounds}}</td><td>{{day.gifts_sent}}</td></tr></tbody></table></div>
         </template>

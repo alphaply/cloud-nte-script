@@ -299,9 +299,15 @@ async def set_staff_selected(game, catalog, name, selected):
     raise TaskError("owner_staff_change_unconfirmed", f"未确认雇员 {name} 的选择变化，未重复点击")
 
 
-async def ensure_afk_staff(game):
+async def ensure_afk_staff(game, *, prefer_fast=False):
+    from cloud_nte.game.city_party import AFK_TEAMS
+
     current = await read_staff_row(game)
-    if current and choose_staff(current):
+    desired_cache = getattr(game, "owner_verified_staff", None)
+    if current and (
+        set(current) == set(desired_cache or [])
+        or (choose_staff(current) and (not prefer_fast or set(current) == set(AFK_TEAMS[0])))
+    ):
         return sorted(current)
     try:
         async with asyncio.timeout(120):
@@ -315,8 +321,8 @@ async def ensure_afk_staff(game):
             await game.click_text("替换雇员", REPLACE)
             await game.wait_text("辅助雇员", TITLE)
             catalog = load_catalog(game, await game.frame())
-            available = await scan_staff(game, catalog, require_full=not current)
-            desired = choose_staff(available, current)
+            available = await scan_staff(game, catalog, require_full=prefer_fast or not current)
+            desired = choose_staff(available, current, prefer_fast=prefer_fast)
             if desired is None:
                 raise TaskError(
                     "owner_staff_missing",
@@ -348,6 +354,7 @@ async def ensure_afk_staff(game):
                 )
             save_catalog(game, catalog)
             game.ctx.log("店长挂机雇员已核对：" + "、".join(confirmed))
+            game.owner_verified_staff = confirmed
             return sorted(confirmed)
     except TimeoutError as error:
         await game.capture_evidence("owner_staff_timeout")

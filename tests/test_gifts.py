@@ -110,23 +110,23 @@ async def test_send_requires_both_counter_debits_and_is_never_retried(
 
 
 @pytest.mark.parametrize("remaining,accepted", [(30, True), (7, False), (None, False)])
-async def test_automatic_choice_excludes_special_unliked_and_unreadable_stock(
+async def test_automatic_choice_excludes_special_and_falls_back_to_ordinary(
     monkeypatch, remaining, accepted
 ):
     target = GiftTarget(character="早雾", selection="liked_normal", inventory_reserve=7)
     monkeypatch.setattr(
-        gifts, "inventory_quantity", AsyncMock(side_effect=[100, 80, 30, None, 0, remaining])
+        gifts, "inventory_quantity", AsyncMock(side_effect=[100, 80, 30, None, 0, remaining, 80])
     )
     monkeypatch.setattr(
         gifts, "liked_gift", AsyncMock(side_effect=lambda game, slot: slot in {0, 2})
     )
     counters = {"special": False, "daily": 10, "character": 3}
-    select = AsyncMock(side_effect=[{"special": True}, counters])
+    select = AsyncMock(side_effect=[{"special": True}, counters, counters])
     monkeypatch.setattr(gifts, "select_gift", select)
     game = SimpleNamespace(frame=AsyncMock(), click_text=AsyncMock())
     result = await gifts.select_liked_normal(game, target)
-    assert result == ((2, counters, remaining) if accepted else None)
-    assert [call.args[1] for call in select.await_args_list] == [0, 2]
+    assert result == ((2, counters, remaining) if accepted else (1, counters, 80))
+    assert [call.args[1] for call in select.await_args_list] == ([0, 2] if accepted else [0, 2, 1])
     game.click_text.assert_not_awaited()
 
 

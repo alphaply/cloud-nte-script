@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { NButton, NInput, NAlert } from 'naive-ui'
-import { normalizedPoint, browserPoint } from './api'
+import { normalizedPoint, browserPoint, apiPath } from './api'
 const props = defineProps<{ runId: string; editable: boolean }>()
 const frame = ref(''), connected = ref(false), text = ref(''), error = ref('')
 const focused = ref(true), region = ref({x:0,y:0,width:1920,height:1080}), viewport = ref({width:1920,height:1080})
@@ -13,7 +13,7 @@ function send(data: object) { if (socket?.readyState === WebSocket.OPEN) socket.
 function close() { dragging=false;send({type:'release'}); socket?.close(); socket = null; connected.value = false; frame.value = ''; text.value = '' }
 function connect() {
   close(); error.value = ''
-  socket = new WebSocket(`${location.protocol === 'https:' ? 'wss' : 'ws'}://${location.host}/api/v1/runs/${props.runId}/control`)
+  socket = new WebSocket(`${location.protocol === 'https:' ? 'wss' : 'ws'}://${location.host}${apiPath(`/runs/${props.runId}/control`)}`)
   socket.onopen = () => { connected.value = true;send({type:'frame',focus_login:focused.value}) }
   socket.onmessage = e => { const data = JSON.parse(e.data); if (data.type === 'frame') {frame.value = 'data:image/jpeg;base64,' + data.data;viewport.value={width:data.width,height:data.height};region.value=data.region||{x:0,y:0,...viewport.value}} }
   socket.onclose = e => { connected.value = false; frame.value = ''; if (e.code !== 1000) error.value = '无法连接或会话已结束。任务需正在运行，且仅允许一个接管窗口。' }

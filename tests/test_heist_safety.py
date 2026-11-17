@@ -1,0 +1,69 @@
+from types import SimpleNamespace
+from unittest.mock import AsyncMock, Mock
+
+import pytest
+
+from cloud_nte.browser import TaskError
+from cloud_nte.game.heist import validate_roles
+from cloud_nte.game.heist_adapter import BrowserRoute
+from cloud_nte.game.party import temporary_party
+from cloud_nte.routine import HeistConfig
+
+
+def test_roles_are_derived_from_observed_party():
+    config = HeistConfig(avoider="浔", fighters=["安魂曲"])
+    roles = validate_roles(["安魂曲", "薄荷", "翳", "浔"], config)
+    assert roles == {"runner": 2, "avoider": 4, "fighters": [1], "utility": None,
+                     "method": "hotori", "route": "B"}
+    with pytest.raises(TaskError, match="缺少"):
+        validate_roles(["安魂曲", "薄荷", "翳", "早雾"], config)
+    with pytest.raises(TaskError, match="早雾"):
+        validate_roles(["安魂曲", "薄荷", "翳", "浔"], HeistConfig())
+
+
+async def test_combat_fallback_never_sends_an_attack():
+    game = SimpleNamespace(browser=SimpleNamespace(input=AsyncMock(), page=AsyncMock()))
+    adapter = BrowserRoute(game, {"fighters": []})
+    with pytest.raises(TaskError, match="不进入战斗"):
+        await adapter.clear_current_combat()
+    game.browser.page.mouse.down.assert_not_awaited()
+    game.browser.input.key_down.assert_not_awaited()
+
+
+async def test_journal_commit_precedes_activation_and_failure_restores(monkeypatch):
+    from cloud_nte.game import party
+
+    events = []
+    snapshot = {"slot": 5, "members": ["a", "b", "c", "d"]}
+    target = {"slot": 1, "members": ["翳", "浔", "薄荷", "安魂曲"]}
+    game = SimpleNamespace(ensure_map=AsyncMock(), ctx=SimpleNamespace(account_state={},
+        persist_state=AsyncMock(side_effect=lambda *args: events.append("committed")), emit=Mock()))
+    for name in ("restore_pending", "open_party"):
+        monkeypatch.setattr(party, name, AsyncMock())
+    monkeypatch.setattr(party, "read_party", AsyncMock(return_value=snapshot))
+    monkeypatch.setattr(party, "inspect_preset", AsyncMock(return_value=target))
+    monkeypatch.setattr(party, "activate", AsyncMock(side_effect=lambda *args: events.append("activated")))
+    cleanup = AsyncMock(side_effect=lambda *_: events.append("restored"))
+    monkeypatch.setattr(party, "finish_restore", cleanup)
+    with pytest.raises(RuntimeError):
+        async with temporary_party(game, HeistConfig(avoider="浔"), validate_roles):
+            raise RuntimeError("route failed")
+    assert events == ["committed", "activated", "restored"]
+    assert game.ctx.account_state["party_recovery"]["original"] == snapshot
+
+
+async def test_failed_journal_does_not_activate(monkeypatch):
+    from cloud_nte.game import party
+
+    game = SimpleNamespace(ensure_map=AsyncMock(), ctx=SimpleNamespace(account_state={},
+        persist_state=AsyncMock(side_effect=RuntimeError("disk failed"))))
+    for name in ("restore_pending", "open_party"):
+        monkeypatch.setattr(party, name, AsyncMock())
+    monkeypatch.setattr(party, "read_party", AsyncMock(return_value={"slot": 5}))
+    monkeypatch.setattr(party, "inspect_preset", AsyncMock(return_value={"members": ["薄荷", "浔", "翳", "安魂曲"]}))
+    activate = AsyncMock()
+    monkeypatch.setattr(party, "activate", activate)
+    with pytest.raises(RuntimeError):
+        async with temporary_party(game, HeistConfig(avoider="浔"), validate_roles):
+            pass
+    activate.assert_not_awaited()

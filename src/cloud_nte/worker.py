@@ -16,19 +16,27 @@ def worker_main(spec: dict, events, commands, cancel):
     """Spawn-safe worker entry point. Only the controller writes SQLite."""
 
     def emit(event):
-        if event.get("type") in {"step_result", "account_observation"}:
+        critical = event.get("type") in {"step_result", "account_observation", "cultivation_snapshot", "result", "combat_summary", "automation_state", "cleanup"}
+        if event.get("type") in {"step_result", "account_observation", "cultivation_snapshot", "combat_summary"}:
             event = {
                 **event,
                 "recorded_at": time.time(),
                 "account_uid": spec["expected_uid"],
                 "event_id": uuid.uuid4().hex,
             }
-        try:
-            events.put(event, timeout=1)
-        except queue.Full:
-            pass
+        deadline = time.monotonic() + (10 if critical else 0.1)
+        while True:
+            try:
+                events.put(event, timeout=0.1)
+                return
+            except queue.Full:
+                if time.monotonic() >= deadline:
+                    if critical:
+                        raise RuntimeError("业务事件未能持久化，停止后续操作")
+                    return
 
     artifact = None
+    acknowledgements = {}
 
     async def execute():
         nonlocal artifact
@@ -50,6 +58,11 @@ def worker_main(spec: dict, events, commands, cancel):
                     try:
                         command = commands.get_nowait()
                     except queue.Empty:
+                        command = None
+                    if command and command.get("type") == "state_ack":
+                        signal = acknowledgements.get(command.get("id"))
+                        if signal:
+                            signal.set()
                         command = None
                     if command:
                         command = ControlInput.model_validate(command).model_dump()
@@ -112,6 +125,19 @@ def worker_main(spec: dict, events, commands, cancel):
                         last_metric = now
                     await asyncio.sleep(0.02)
 
+            async def persist_state(kind, identity, details):
+                nonce = uuid.uuid4().hex
+                signal = asyncio.Event()
+                acknowledgements[nonce] = signal
+                try:
+                    emit({"type": "automation_state", "id": nonce, "kind": kind,
+                          "identity": identity, "details": details})
+                    await asyncio.wait_for(signal.wait(), 12)
+                except TimeoutError as exc:
+                    raise TaskError("state_unconfirmed", "状态保存未确认，已停止后续操作") from exc
+                finally:
+                    acknowledgements.pop(nonce, None)
+
             ctx = TaskContext(
                 browser,
                 spec["expected_uid"],
@@ -121,6 +147,11 @@ def worker_main(spec: dict, events, commands, cancel):
                 artifact_dir=Path(spec["artifacts"]),
                 run_id=spec["run_id"],
                 routine_config=spec.get("routine_config"),
+                plan_config=spec.get("plan_config"),
+                diagnostics=spec.get("diagnostics"),
+                account_state=spec.get("account_state"),
+                runtime_dir=Path(spec["runtime"]) if spec.get("runtime") else None,
+                persist_state=persist_state,
             )
             monitor_task = asyncio.create_task(monitor())
             try:
@@ -128,7 +159,7 @@ def worker_main(spec: dict, events, commands, cancel):
             except Exception:
                 # Only game pixels belonging to the verified account may be saved.
                 # Login pages, input fields and CAPTCHA frames are never retained.
-                if spec["task_id"] != "login" and spec.get("expected_uid"):
+                if spec["task_id"] != "login" and spec.get("expected_uid") and spec.get("diagnostics", {}).get("screenshots", True):
                     try:
                         site = CloudSite(browser)
                         if await site.identity() == spec["expected_uid"]:

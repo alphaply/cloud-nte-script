@@ -112,7 +112,11 @@ class InspectionPause:
                 await self.game.find("都市大亨", (0, 0, 0.3, 0.15))
                 and await self.game.find("都市闲趣", contains=True)
             )
-            if not any((selected, overview, courier, leisure, pearls, city)):
+            shop = bool(
+                await self.game.find("一咖舍", (0.8, 0.06, 0.18, 0.07), contains=True)
+                and await self.game.find("追踪", (0.72, 0.86, 0.27, 0.08))
+            )
+            if not any((selected, overview, courier, leisure, pearls, city, shop)):
                 return False
             await self.game.press("Escape")
             # Closing a cloud panel can precede the first stable HUD frame.

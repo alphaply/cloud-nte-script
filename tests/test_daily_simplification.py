@@ -27,7 +27,7 @@ def test_reading_and_probe_tasks_stay_manual(client, account, task):
 
 
 def test_new_schedules_allow_only_daily_city_and_cloud_time(client, account):
-    allowed = {"daily_routine", "city_vitality", "cloud_time"}
+    allowed = {"daily_routine", "city_vitality", "cloud_time", "cloud_management"}
     for task in client.get("/api/v1/tasks").json():
         body = {"account_id": account["id"], "task_id": task["id"]}
         response = client.post("/api/v1/schedules", json=body)

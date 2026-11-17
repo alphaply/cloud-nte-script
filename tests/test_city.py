@@ -150,6 +150,7 @@ def receipt(before=8, after=4):
 
 
 async def test_each_round_reselects_stage_and_stops_at_zero(monkeypatch):
+    monkeypatch.setattr(city, "require_afk_staff", AsyncMock(return_value=["白藏", "娜娜莉", "海月"]))
     monkeypatch.setattr(city, "open_owner_selection", AsyncMock())
     monkeypatch.setattr(city, "read_vitality", AsyncMock(return_value=8))
     select = AsyncMock()
@@ -164,6 +165,7 @@ async def test_each_round_reselects_stage_and_stops_at_zero(monkeypatch):
 
 
 async def test_later_failure_keeps_previous_settlement(monkeypatch):
+    monkeypatch.setattr(city, "require_afk_staff", AsyncMock(return_value=["白藏", "娜娜莉", "海月"]))
     monkeypatch.setattr(city, "open_owner_selection", AsyncMock())
     monkeypatch.setattr(city, "read_vitality", AsyncMock(return_value=8))
     monkeypatch.setattr(city, "select_owner_stage", AsyncMock())
@@ -187,12 +189,16 @@ async def test_time_reserve_prevents_starting_an_unfinishable_round(monkeypatch)
 
 
 def setup_round(monkeypatch, *, before=4, after=0, reward=True):
+    from cloud_nte.game import city_performance
+
+    monkeypatch.setattr(city_performance, "settlement_stars", lambda _: 3)
     monkeypatch.setattr(city, "require_stage", AsyncMock())
     monkeypatch.setattr(city, "read_vitality", AsyncMock(side_effect=[before, before, after]))
     monkeypatch.setattr(city, "require_afk_staff", AsyncMock(return_value=["白藏", "海月", "早雾"]))
     monkeypatch.setattr(city, "wait_owner_goal", AsyncMock(return_value={"revenue": 120}))
     monkeypatch.setattr(city, "selection_ready", AsyncMock(return_value=True))
     game = game_stub()
+    game.frame = AsyncMock()
     game.texts.return_value = [hit(str(before))]
     game.find.return_value = reward
     return game
@@ -208,6 +214,7 @@ async def test_staff_selection_time_is_rechecked_before_start(monkeypatch):
 
 
 async def test_time_spent_selecting_staff_stops_cleanly_without_claim(monkeypatch):
+    monkeypatch.setattr(city, "require_afk_staff", AsyncMock(return_value=["白藏", "娜娜莉", "海月"]))
     monkeypatch.setattr(city, "open_owner_selection", AsyncMock())
     monkeypatch.setattr(city, "read_vitality", AsyncMock(return_value=8))
     monkeypatch.setattr(city, "select_owner_stage", AsyncMock())
@@ -243,7 +250,7 @@ async def test_no_reward_popup_records_consumption_and_never_retries(monkeypatch
         await city.owner_round(game, 4)
     assert error.value.code == "owner_reward_unconfirmed"
     assert game.city_receipts[0]["cost"] == 4
-    assert not game.step_results[0]["verified"]
+    assert not game.pending_step_results[0]["verified"]
     assert game.click_text.await_count == 2
     game.ctx.emit.assert_not_called()
 
@@ -275,8 +282,8 @@ async def test_timeout_after_confirmation_keeps_receipt(monkeypatch):
     game.capture_evidence.side_effect = capture
     with pytest.raises(TimeoutError):
         await city.owner_round(game, 4)
-    assert game.step_results[0]["details"]["vitality_spent"] == 4
-    assert game.step_results[0]["verified"]
+    assert game.pending_step_results[0]["details"]["vitality_spent"] == 4
+    assert game.pending_step_results[0]["verified"]
     game.ctx.emit.assert_called_once()
     assert game.ctx.emit.call_args.args[0]["details"]["details"]["cost"] == 4
 
@@ -289,7 +296,7 @@ async def test_zero_vitality_settlement_is_not_emitted_as_a_reward(monkeypatch):
 
 
 async def test_high_revenue_without_goal_star_is_not_success(monkeypatch):
-    monkeypatch.setattr(city, "time", SimpleNamespace(monotonic=iter([0, 0, 151]).__next__))
+    monkeypatch.setattr(city, "time", SimpleNamespace(monotonic=iter([0, 0, 0, 151]).__next__))
     monkeypatch.setattr(city, "asyncio", SimpleNamespace(sleep=AsyncMock()))
     monkeypatch.setattr(city, "require_stage", AsyncMock())
     game = game_stub()

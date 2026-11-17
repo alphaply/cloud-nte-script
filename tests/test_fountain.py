@@ -132,7 +132,7 @@ async def test_missing_or_stationary_landmark_stops_bounded_movement(monkeypatch
     game = game_stub()
     game.markers = AsyncMock(return_value=[hit()] if visible else [])
     with pytest.raises(TaskError) as error:
-        await fountain.walk_to(game, "minimap_bookshop", (100, 100, 110, 110), "w", missing_limit=2)
+        await fountain.walk_to(game, "minimap_bookshop", (100, 100, 110, 110), "w", missing_limit=2, continuous=False)
     assert error.value.code == code
     assert 0 < game.browser.input.hold.await_count <= 6
     assert all(call.args == ("w", 0.5) for call in game.browser.input.hold.call_args_list)
@@ -258,7 +258,8 @@ async def test_fountain_calibration_waits_until_icon_is_inside_minimap(monkeypat
         ]
     )
     await fountain.walk_to(game, "minimap_fountain", (100, 155, 175, 205), "w")
-    game.browser.input.hold.assert_awaited_once_with("w", 0.5)
+    game.browser.input.key_down.assert_awaited_once_with("w")
+    game.browser.input.key_up.assert_awaited_once_with("w")
 
 
 async def test_visible_rim_switches_to_measured_approach_before_pushing_into_curbs():

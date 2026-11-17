@@ -1,0 +1,27 @@
+{
+  "heist_exit_panel": {
+    "width": 2560,
+    "x": 513,
+    "y": 339
+  },
+  "heist_interac_lock_pick": {
+    "width": 2560,
+    "x": 1554,
+    "y": 768
+  },
+  "heist_lock_pick": {
+    "width": 2560,
+    "x": 1493,
+    "y": 719
+  },
+  "heist_timer": {
+    "width": 2560,
+    "x": 63,
+    "y": 412
+  },
+  "interactable": {
+    "width": 2560,
+    "x": 1536,
+    "y": 753
+  }
+}

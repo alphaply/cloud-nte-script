@@ -6,9 +6,9 @@ from copy import deepcopy
 from sqlalchemy import or_, select
 
 from cloud_nte.models import RunEvent
-from cloud_nte.routine import STEP_LABELS
+from cloud_nte.plans import MODULE_LABELS
 
-STEP_NAMES = {**STEP_LABELS, "city_vitality": "店长特供 · 都市活力"}
+STEP_NAMES = MODULE_LABELS
 KINDS = {
     "stamina_claim": "stamina",
     "weekly_claim": "stamina",
@@ -113,19 +113,20 @@ def recover_progress(db, run_id, result):
         # Performance summaries are evidence of execution, never reward receipts.
         output.setdefault("combat_reports", combat)
     steps = output.get("steps", [])
-    existing = {step.get("step") for step in steps}
+    existing = {step.get("module_id") or step.get("step") for step in steps}
     latest = {}
     for event in events:
         snapshot = event.details
         if snapshot.get("step") in STEP_NAMES and snapshot.get("status") in {
             "succeeded",
+            "partial",
             "skipped",
             "failed",
         }:
-            latest[snapshot["step"]] = event
+            latest[snapshot.get("module_id") or snapshot["step"]] = event
     for event in sorted(latest.values(), key=lambda item: item.id):
         snapshot = deepcopy(event.details)
-        if snapshot["step"] not in existing:
+        if (snapshot.get("module_id") or snapshot["step"]) not in existing:
             snapshot.setdefault("name", STEP_NAMES[snapshot["step"]])
             snapshot.setdefault("message", event.message)
             steps.append(snapshot)

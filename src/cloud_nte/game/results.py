@@ -6,7 +6,7 @@ from typing import Literal
 
 @dataclass
 class StepResult:
-    status: Literal["succeeded", "skipped", "failed"]
+    status: Literal["succeeded", "partial", "skipped", "failed"]
     message: str
     verified: bool = False
     details: dict = field(default_factory=dict)

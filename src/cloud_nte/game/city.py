@@ -102,7 +102,7 @@ async def select_owner_stage(game):
 async def require_afk_staff(game):
     from cloud_nte.game.city_staff_ui import ensure_afk_staff
 
-    return await ensure_afk_staff(game)
+    return await ensure_afk_staff(game, prefer_fast=getattr(game, "owner_prefer_fast_team", False))
 
 
 async def owner_interaction(game):
@@ -160,17 +160,9 @@ async def navigate_owner_cafe(game, *, stop_at_door=False):
         arrival_tolerance=1,
     )
     await recenter(game)
-    await walk_to(
-        game,
-        "minimap_tower",
-        (87, 142, 89, 143),
-        "d",
-        motion_limit=6,
-        missing_limit=2,
-        route_label="店长路线",
-        arrival_tolerance=0.5,
-        fine_distance=5,
-    )
+    from cloud_nte.game.movement import align_landmark
+
+    await align_landmark(game, "minimap_tower", (88, 142.5))
     if stop_at_door:
         await game.browser.input.release()
         await game.capture_evidence("owner_door_approach")
@@ -196,16 +188,28 @@ async def open_owner_selection(game):
     interaction = await owner_interaction(game)
     if not interaction:
         await navigate_owner_cafe(game)
-        await game.browser.input.hold("a", 0.7)
-        for pulse in range(9):
+        # Observed inside route: stop in front of the counter, take its left
+        # aisle, then approach the interaction. Each leg ends on a fresh marker.
+        for key, bounds in (
+            ("w", (80, 147.5, 81, 149)),
+            ("a", (82, 150.5, 83, 152)),
+            ("w", (77, 152.5, 78, 154)),
+        ):
             interaction = await owner_interaction(game)
             if interaction:
                 break
-            if pulse == 8:
-                break
-            await game.wait_map(timeout=3)
-            await game.browser.input.hold("w", 0.35)
-            game.current = None
+            await walk_to(
+                game,
+                "minimap_tower",
+                bounds,
+                key,
+                motion_limit=3,
+                arrival_tolerance=0.5,
+                fine_distance=8,
+                fine_step_seconds=0.15,
+                route_label="柜台过道",
+            )
+        interaction = await owner_interaction(game)
     if not interaction:
         raise TaskError("owner_counter_missing", "未确认店长特供交互，已停止移动")
     await game.browser.input.key_down("Alt")
@@ -219,7 +223,10 @@ async def open_owner_selection(game):
 
 
 async def wait_owner_goal(game):
+    if getattr(game, "owner_hammer_enabled", False):
+        return await hammer_goal(game)
     started = time.monotonic()
+    business_started = None
     # 1-1 has a two-minute business timer. Include loading and settlement
     # animation, but stop without another start if the AFK build does not work.
     deadline = started + 150
@@ -230,6 +237,8 @@ async def wait_owner_goal(game):
             await require_stage(game, SETTLEMENT_STAGE, fresh=False)
             return {"elapsed_seconds": round(time.monotonic() - started, 1)}
         if await game.find("营业额", BUSINESS_STAGE):
+            if business_started is None:
+                business_started = time.monotonic()
             await require_stage(game, BUSINESS_STAGE, fresh=False)
             values = [
                 value
@@ -246,21 +255,69 @@ async def wait_owner_goal(game):
                         "revenue": values[0],
                         "target_revenue": 100,
                         "elapsed_seconds": round(time.monotonic() - started, 1),
+                        "business_seconds": round(time.monotonic() - business_started, 1),
                     }
-        await asyncio.sleep(1)
+            # The Bai Zang/Nanally combination needs the observed hammer input;
+            # waiting for customers to leave alone misses the one-minute star.
+            if getattr(game, "owner_hammer_enabled", False):
+                await game.tap(0.0496, 0.4125, settle=0.05)
+        await asyncio.sleep(0.25)
     raise TaskError("owner_goal_timeout", "店长特供未在限定时间内确认达标，停止重新开局")
 
 
-async def owner_round(game, before, round_number=1, *, deadline=None):
+async def hammer_goal(game):
+    """Verify the stage once, then use local goal pixels during the short round."""
+    from cloud_nte.game.city_performance import business_stars
+
+    started = time.monotonic()
+    await game.wait_text("营业额", BUSINESS_STAGE, timeout=20)
+    await require_stage(game, BUSINESS_STAGE, fresh=False)
+    business_started = time.monotonic()
+    next_click, unknown_since = 0.0, None
+    while time.monotonic() - started < 90:
+        stars = business_stars(await game.frame(fresh=True))
+        now = time.monotonic()
+        if stars is None:
+            unknown_since = now if unknown_since is None else unknown_since
+            if now - unknown_since > 3:
+                raise TaskError("owner_business_unconfirmed", "营业画面标记消失，已停止锤子操作")
+            await asyncio.sleep(0.15)
+            continue
+        unknown_since = None
+        if stars == 3 or (stars >= 1 and now - business_started > 62):
+            await require_stage(game, BUSINESS_STAGE, fresh=False)
+            await game.capture_evidence("owner_target_reached")
+            elapsed = round(time.monotonic() - started, 2)
+            business_seconds = round(time.monotonic() - business_started, 2)
+            await game.tap(0.023, 0.0361)
+            return {
+                "target_revenue": 100,
+                "elapsed_seconds": elapsed,
+                "business_seconds": business_seconds,
+                "observed_goal_stars": stars,
+            }
+        if now >= next_click:
+            await game.tap(0.0496, 0.4125, settle=0.02)
+            next_click = time.monotonic() + 0.5
+        await asyncio.sleep(0.1)
+    raise TaskError("owner_goal_timeout", "未在上限内确认三星营业，已停止锤子操作")
+
+
+async def owner_round(
+    game, before, round_number=1, *, deadline=None, minimum_stars=1, cycle_started=None
+):
     """One start and one claim at most; a zero-balance call is a developer probe.
 
     The public task never starts at zero. Keeping the same round path available
     to the local inspection script allows checking UI flow without currency.
     """
+    if cycle_started is None:
+        cycle_started = time.monotonic()
     await require_stage(game, (0.23, 0.125, 0.3, 0.065))
     if await read_vitality(game, fresh=False) != before:
         raise TaskError("city_vitality_changed", "开局前都市活力已变化，请重新检查")
     staff = await require_afk_staff(game)
+    game.owner_hammer_enabled = {"白藏", "娜娜莉"} <= set(staff)
     if deadline is not None and time.monotonic() + 180 > deadline:
         raise TaskError("owner_time_reserve", "选人后剩余时间不足一轮营业与结算，未开局")
     # Staff selection opens another panel; re-check the stage after returning.
@@ -269,6 +326,16 @@ async def owner_round(game, before, round_number=1, *, deadline=None):
     progress = await wait_owner_goal(game)
     await game.wait_text("挑战成功", SETTLEMENT_STAGE, timeout=15)
     await require_stage(game, SETTLEMENT_STAGE)
+    from cloud_nte.game.city_performance import settlement_stars
+
+    stars = settlement_stars(await game.frame(fresh=True)) if minimum_stars == 3 else None
+    if minimum_stars == 3 and stars != 3:
+        await game.capture_evidence("owner_stars_below_target")
+        raise TaskError(
+            "owner_three_stars_unconfirmed",
+            "本轮未确认三星，停止领取和下一轮营业",
+            details={"stars": stars, "progress": progress},
+        )
     if await read_vitality(game, fresh=False) != before:
         raise TaskError("city_vitality_changed", "结算前都市活力已变化，未点击领取")
     costs = [
@@ -304,6 +371,9 @@ async def owner_round(game, before, round_number=1, *, deadline=None):
                 "settlement_verified": True,
                 "reward_verified": reward_seen,
                 "zero_vitality_probe": before == 0,
+                "stars": stars,
+                "cycle_seconds": round(time.monotonic() - cycle_started, 2),
+                "ten_second_goal": stars == 3 and progress.get("elapsed_seconds", 999) <= 10,
                 **progress,
             }
             # Persist observed consumption before screenshot/cleanup, so a
@@ -311,9 +381,10 @@ async def owner_round(game, before, round_number=1, *, deadline=None):
             records = getattr(game, "city_receipts", [])
             records.append(receipt)
             game.city_receipts = records
-            game.step_results = [
+            game.pending_step_results = [
                 {
                     "step": "city_vitality",
+                    "module_id": getattr(game, "current_module_id", "city_vitality"),
                     "name": "店长特供 · 已核对结算",
                     "status": "succeeded"
                     if all(r["reward_verified"] for r in records)
@@ -368,6 +439,7 @@ async def city_vitality(game, config):
 
 
 async def _city_vitality(game, config):
+    game.owner_prefer_fast_team = config.city.prefer_fast_team
     if not config.city.afk_build_ready:
         return skip("尚未启用店长 1-1 挂机，按配置跳过")
     if normalized_text(config.city.stage_name) not in {"1-1", "1-1新品练习I", "新品练习I"}:
@@ -381,16 +453,26 @@ async def _city_vitality(game, config):
         if before == 0:
             await game.capture_evidence("owner_vitality_empty")
             return skip("都市活力为 0，已停止开局", verified=True, vitality=0, city_rounds=[])
+        setup_seconds = round(time.monotonic() - started, 2)
         for number in range(1, config.city.max_rounds + 1):
             # Reserve one bounded round plus settlement time. Never begin a
             # round that cannot fit within the user-specified time cap.
             if time.monotonic() - started + 180 > config.city.max_minutes * 60:
                 stop_reason = "time_limit"
                 break
+            if number == 1:
+                await require_afk_staff(game)
+                setup_seconds = round(time.monotonic() - started, 2)
+            cycle_started = time.monotonic()
             await select_owner_stage(game)
             try:
                 receipt = await owner_round(
-                    game, before, number, deadline=started + config.city.max_minutes * 60
+                    game,
+                    before,
+                    number,
+                    deadline=started + config.city.max_minutes * 60,
+                    minimum_stars=3,
+                    cycle_started=cycle_started,
                 )
             except TaskError as error:
                 if error.code != "owner_time_reserve":
@@ -408,7 +490,11 @@ async def _city_vitality(game, config):
             "vitality_spent": initial - before,
             "stop_reason": stop_reason,
             "vitality": before,
+            "setup_seconds": setup_seconds,
         }
+        from cloud_nte.game.city_performance import estimate_700
+
+        details["estimate_700"] = estimate_700(rounds)
         if not rounds:
             return skip("剩余挂机时间不足一轮，未开局", verified=True, **details)
         return complete(f"已确认 {len(rounds)} 轮结算，消耗 {initial - before} 都市活力", **details)

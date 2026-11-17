@@ -103,7 +103,7 @@ def test_native_loopback_defaults_to_no_token(monkeypatch):
 
 def test_explicit_cli_and_environment_override_native_default(monkeypatch):
     monkeypatch.delenv("CLOUD_NTE_AUTH_ENABLED", raising=False)
-    assert launch_settings({"host": "0.0.0.0"}).auth_enabled
+    assert not launch_settings({"host": "0.0.0.0"}).auth_enabled
     assert launch_settings({"host": "127.0.0.1", "auth_enabled": True}).auth_enabled
     monkeypatch.setenv("CLOUD_NTE_AUTH_ENABLED", "true")
     assert launch_settings({"host": "127.0.0.1"}).auth_enabled

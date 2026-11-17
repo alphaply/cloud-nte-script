@@ -12,8 +12,19 @@ export type FarmTarget = ResolvedDefaults<components['schemas']['FarmTarget']>
 export type PlanResolution = components['schemas']['PlanResolution']
 export type Task = { id: string; name: string; description: string; schedulable: boolean; params_schema: { properties: Record<string, { type: string; default?: unknown; minimum?: number; maximum?: number }> } }
 
+export const shareId = typeof location !== 'undefined' ? location.pathname.match(/^\/s\/([a-f0-9]{32})\/?$/)?.[1] : undefined
+export const apiPath = (path:string) => `/api/v1${shareId?'/s/'+shareId:''}${path}`
+export async function bootstrapShare() {
+  if(!shareId)return
+  const key=new URLSearchParams(location.hash.slice(1)).get('key')
+  if(!key)return
+  const result=await fetch(`/api/v1/shares/${shareId}/session`,{method:'POST',credentials:'same-origin',headers:{'Content-Type':'application/json'},body:JSON.stringify({token:key})})
+  if(!result.ok)throw new Error('分享链接已失效，请向账号管理者索取新链接')
+  history.replaceState(null,'',location.pathname+'#/overview')
+}
+
 export async function api<T>(path: string, method = 'GET', body?: unknown): Promise<T> {
-  const result = await fetch('/api/v1' + path, { method, credentials: 'same-origin',
+  const result = await fetch(apiPath(path), { method, credentials: 'same-origin',
     headers: body === undefined ? {} : { 'Content-Type': 'application/json' },
     body: body === undefined ? undefined : JSON.stringify(body) })
   if (!result.ok) {
@@ -24,7 +35,7 @@ export async function api<T>(path: string, method = 'GET', body?: unknown): Prom
   return result.json()
 }
 
-export const statusLabels: Record<string, string> = { queued: '排队中', running: '正在运行', waiting_login: '等待登录', succeeded: '已完成', skipped: '已跳过', failed: '失败', cancelled: '已取消', interrupted: '已中断', ready: '已登录', required: '需登录', unknown: '未绑定' }
+export const statusLabels: Record<string, string> = { queued: '排队中', running: '正在运行', waiting_login: '等待登录', succeeded: '已完成', partial: '部分完成', skipped: '已跳过', failed: '失败', cancelled: '已取消', interrupted: '已中断', ready: '已登录', required: '需登录', unknown: '未绑定' }
 export const timeLabel = (value?: number | null) => value ? new Date(value * 1000).toLocaleString('zh-CN', { hour12: false }) : '—'
 export function defaults(task?: Task): Record<string, unknown> {
   return Object.fromEntries(Object.entries(task?.params_schema.properties || {}).map(([key, value]) => [key, value.default]))

@@ -70,7 +70,7 @@ async def test_actual_entrance_positions_require_the_narrow_arrival_band(name, y
             "minimap_tower",
             DOOR_BOUNDS,
             "d",
-            motion_limit=6,
+            continuous=False, motion_limit=6,
             arrival_tolerance=0.5,
             fine_distance=5,
         )
@@ -82,7 +82,7 @@ async def test_actual_entrance_positions_require_the_narrow_arrival_band(name, y
                 "minimap_tower",
                 DOOR_BOUNDS,
                 "d",
-                motion_limit=6,
+                continuous=False, motion_limit=6,
                 arrival_tolerance=0.5,
                 fine_distance=5,
             )
@@ -103,7 +103,7 @@ async def test_subpixel_progress_accumulates_and_does_not_false_stall_after_thre
         "minimap_tower",
         DOOR_BOUNDS,
         "d",
-        motion_limit=6,
+        continuous=False, motion_limit=6,
         fine_distance=20,
     )
     assert game.browser.input.hold.await_count == 20
@@ -123,7 +123,7 @@ async def test_only_near_target_switches_from_default_half_second_to_microsteps(
         "minimap_tower",
         DOOR_BOUNDS,
         "d",
-        motion_limit=6,
+        continuous=False, motion_limit=6,
         fine_distance=5,
     )
     assert [call.args[1] for call in game.browser.input.hold.await_args_list] == [0.5, 0.5] + [
@@ -142,7 +142,7 @@ async def test_actual_motion_time_limits_stationary_input_to_three_seconds(
             "minimap_tower",
             DOOR_BOUNDS,
             "d",
-            motion_limit=6,
+            continuous=False, motion_limit=6,
             fine_distance=fine_distance,
         )
     assert error.value.code == "route_stalled"
@@ -167,7 +167,7 @@ async def test_cumulative_motion_never_exceeds_original_budget(limit, fine_dista
             "minimap_tower",
             DOOR_BOUNDS,
             "d",
-            motion_limit=limit,
+            continuous=False, motion_limit=limit,
             fine_distance=fine_distance,
         )
     assert error.value.code == "route_timeout"

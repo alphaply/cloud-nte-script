@@ -123,7 +123,8 @@ async def mail_feedback(game):
             continue
         # Keep the actual confirming frame; a later screenshot can already have
         # lost the empty banner. Do not infer mailbox state from one item's ticks.
-        if getattr(game.ctx, "artifact_dir", None):
+        diagnostic = getattr(game.ctx, "diagnostics", None)
+        if getattr(game.ctx, "artifact_dir", None) and (diagnostic is None or diagnostic.get("screenshots")):
             name = f"{game.ctx.run_id}_mail_feedback.png"
             await asyncio.to_thread((game.ctx.artifact_dir / name).write_bytes, frame.data)
             game.evidence["mail_feedback"] = name

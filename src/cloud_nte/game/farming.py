@@ -165,6 +165,10 @@ async def domain_round(game, target, config, ledger):
 
 
 async def stamina(game, config: RoutineConfig):
+    if config.execution_style == "checklist":
+        from cloud_nte.game.checklist_farming import checklist_stamina
+
+        return await checklist_stamina(game, config)
     ledger = run_ledger(game, config)
     initial_spent, initial_claims = ledger.spent, len(ledger.receipts)
     try:

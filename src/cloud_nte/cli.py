@@ -10,12 +10,7 @@ from cloud_nte.config import Settings
 
 
 def launch_settings(options):
-    settings = Settings(**options)
-    # Native loopback launches enter directly on Windows, macOS and Linux.
-    # Docker declares AUTH_ENABLED explicitly; CLI flags override that setting.
-    if "auth_enabled" not in settings.model_fields_set:
-        settings.auth_enabled = settings.host not in {"127.0.0.1", "::1", "localhost"}
-    return settings
+    return Settings(**options)
 
 
 def main():
@@ -31,7 +26,7 @@ def main():
         dest="auth_enabled",
         action=argparse.BooleanOptionalAction,
         default=None,
-        help="Require a management token (--no-auth disables it); native loopback defaults off",
+        help="Override saved access settings (--no-auth disables the optional management password)",
     )
     parser.add_argument("--open", action="store_true", help="Open the local WebUI")
     args = parser.parse_args()

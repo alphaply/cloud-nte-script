@@ -167,6 +167,13 @@ async def settle_all(game):
 
 async def selected_order(game, name):
     await require_selected_order(game, name)
+    # The right-hand action list can already prove the order is not actionable.
+    # Read it once before opening a driver picker or switching tabs again.
+    labels = {normalized_text(hit.text) for hit in await game.texts(ACTION) if hit.score >= .9}
+    if "派遣中" in labels:
+        return "in_progress"
+    if "已完成" in labels:
+        return "completed"
     await game.click_text("派遣司机", (0.84, 0.04, 0.11, 0.06), settle=0.3)
     # Switching tabs can display a short rejection notice. Inspect it before
     # longer OCR reads, and never click the personal-delivery tracking button.
@@ -174,7 +181,7 @@ async def selected_order(game, name):
     if reason:
         return reason
     await require_selected_order(game, name)
-    if await game.find("派遣中", ACTION, fresh=True):
+    if await game.find("派遣中", ACTION):
         return "in_progress"
     if await game.find("已完成", ACTION, score=0.9):
         return "completed"

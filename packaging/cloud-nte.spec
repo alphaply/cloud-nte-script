@@ -1,6 +1,7 @@
 from pathlib import Path
 import json
 import subprocess
+import sys
 from PyInstaller.utils.hooks import collect_all, collect_submodules
 
 root = Path(SPECPATH).parent
@@ -15,6 +16,9 @@ datas = [(str(root / "frontend" / "dist"), "frontend/dist"),
          (str(metadata), "."),
          (str(root / ".runtime"), ".runtime"),
          (str(root / "src" / "cloud_nte" / "game" / "assets"), "cloud_nte/game/assets"),
+         (str(root / "src" / "cloud_nte" / "game" / "heist_routes" / "assets"), "cloud_nte/game/heist_routes/assets"),
+         (str(root / "src" / "cloud_nte" / "game" / "heist_routes" / "LICENSE"), "cloud_nte/game/heist_routes"),
+         (str(root / "THIRD_PARTY_NOTICES.md"), "."),
          (str(root / "src" / "cloud_nte" / "migrations"), "cloud_nte/migrations")]
 binaries = []
 hiddenimports = ["uvicorn.logging", "uvicorn.loops.asyncio", "uvicorn.protocols.http.h11_impl",
@@ -30,5 +34,8 @@ a = Analysis([str(root / "scripts" / "windows_entry.py")], pathex=[str(root / "s
              binaries=binaries, datas=datas, hiddenimports=hiddenimports,
              excludes=["torch", "tensorflow", "paddle", "matplotlib", "IPython"])
 pyz = PYZ(a.pure)
-exe = EXE(pyz, a.scripts, [], exclude_binaries=True, name="CloudNTE", console=True)
+exe = EXE(pyz, a.scripts, [], exclude_binaries=True, name="CloudNTE", console=sys.platform != "darwin")
 coll = COLLECT(exe, a.binaries, a.datas, name="CloudNTE")
+if sys.platform == "darwin":
+    app = BUNDLE(coll, name="CloudNTE.app", bundle_identifier="com.cloudnte.controller",
+                 info_plist={"LSMinimumSystemVersion": "15.0", "NSHighResolutionCapable": True})

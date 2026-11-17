@@ -343,6 +343,9 @@ class CombatObserver:
     def record_counter_failure(self, tiles, result, reason, digit_ocr=None):
         """Keep two failed observations, using the exact OCR frame without recapture."""
         ctx = getattr(self.game, "ctx", None)
+        diagnostic = getattr(ctx, "diagnostics", None)
+        if diagnostic is not None and not diagnostic.get("screenshots"):
+            return
         if not getattr(ctx, "artifact_dir", None) or not getattr(ctx, "run_id", None):
             return
         self.counter_failures += 1

@@ -2,6 +2,7 @@ import asyncio
 import importlib.metadata
 import json
 import platform
+import re
 import time
 import uuid
 from contextlib import asynccontextmanager
@@ -46,11 +47,14 @@ from cloud_nte.schemas import (
     ScheduleInput,
     ScheduleView,
 )
+from cloud_nte.sharing import SHARED_TASKS, account_scope, authorized, install_sharing
+from cloud_nte.system_settings import install_system_routes, read_execution
 from cloud_nte.tasks import TASKS, task_catalog, validate_task
 
 
 def create_app(settings: Settings | None = None, worker_target=None) -> FastAPI:
     settings = settings or Settings()
+    auth_override = settings.auth_enabled if "auth_enabled" in settings.model_fields_set else None
 
     @asynccontextmanager
     async def lifespan(app):
@@ -60,11 +64,20 @@ def create_app(settings: Settings | None = None, worker_target=None) -> FastAPI:
         engine = None
         try:
             engine, sessions = make_database(settings.database_url)
+            from cloud_nte.plans import migrate_plans
+
+            with sessions.begin() as db:
+                migrate_plans(db)
+                from cloud_nte.cloud_management import ensure_cloud_schedule
+
+                for account in db.scalars(select(Account)):
+                    ensure_cloud_schedule(db, account)
             controller = Controller(
                 settings, sessions, **({"target": worker_target} if worker_target else {})
             )
             app.state.sessions, app.state.controller = sessions, controller
-            app.state.auth = Auth(settings.data_dir, enabled=settings.auth_enabled)
+            app.state.auth = Auth(settings.data_dir, enabled=auth_override)
+            settings.auth_enabled = app.state.auth.enabled
             if settings.scheduler_enabled:
                 controller.start()
             else:
@@ -87,6 +100,14 @@ def create_app(settings: Settings | None = None, worker_target=None) -> FastAPI:
         openapi_url=None,
     )
     app.state.settings = settings
+    from cloud_nte.plan_api import install_plan_routes
+
+    install_plan_routes(app)
+    install_system_routes(app)
+    install_sharing(app)
+    from cloud_nte.cloud_management import install_cloud_routes
+
+    install_cloud_routes(app)
 
     @app.middleware("http")
     async def guard(request: Request, call_next):
@@ -96,9 +117,8 @@ def create_app(settings: Settings | None = None, worker_target=None) -> FastAPI:
                 if origin and urlparse(origin).netloc != request.headers.get("host"):
                     return JSONResponse({"detail": "请求来源不匹配"}, status_code=403)
             public = {"/api/v1/auth/login", "/api/v1/auth/status", "/api/v1/health"}
-            if request.url.path not in public and not app.state.auth.valid(
-                request.cookies.get(COOKIE)
-            ):
+            public_share = re.fullmatch(r"/api/v1/shares/[a-f0-9]{32}/session", request.url.path)
+            if request.url.path not in public and not public_share and not authorized(app, request):
                 return JSONResponse({"detail": "请先登录管理界面"}, status_code=401)
         response = await call_next(request)
         response.headers["X-Content-Type-Options"] = "nosniff"
@@ -124,14 +144,15 @@ def create_app(settings: Settings | None = None, worker_target=None) -> FastAPI:
     def health():
         return {"status": "ok", "version": __version__}
 
-    @app.get("/api/v1/auth/status", response_model=AuthStatus)
+    @app.get("/api/v1/auth/status", response_model=AuthStatus, response_model_exclude_none=True)
     def auth_status(request: Request):
         return {
-            "authenticated": app.state.auth.valid(request.cookies.get(COOKIE)),
-            "auth_required": settings.auth_enabled,
+            "authenticated": authorized(app, request),
+            "auth_required": settings.auth_enabled and not account_scope.get(),
+            "account_id": account_scope.get(),
         }
 
-    @app.post("/api/v1/auth/login", response_model=AuthStatus)
+    @app.post("/api/v1/auth/login", response_model=AuthStatus, response_model_exclude_none=True)
     def login(body: LoginInput, request: Request, response: Response):
         if not settings.auth_enabled:
             return {"authenticated": True, "auth_required": False}
@@ -150,7 +171,7 @@ def create_app(settings: Settings | None = None, worker_target=None) -> FastAPI:
         )
         return {"authenticated": True, "auth_required": True}
 
-    @app.post("/api/v1/auth/logout", response_model=AuthStatus)
+    @app.post("/api/v1/auth/logout", response_model=AuthStatus, response_model_exclude_none=True)
     def logout(response: Response):
         response.delete_cookie(COOKIE)
         return {"authenticated": not settings.auth_enabled, "auth_required": settings.auth_enabled}
@@ -170,6 +191,9 @@ def create_app(settings: Settings | None = None, worker_target=None) -> FastAPI:
             account = Account(**body.model_dump())
             db.add(account)
             db.flush()
+            from cloud_nte.plans import ensure_default_plan
+
+            ensure_default_plan(db, account)
             return AccountView.model_validate(account)
 
     @app.put("/api/v1/accounts/{account_id}", response_model=AccountView)
@@ -188,7 +212,7 @@ def create_app(settings: Settings | None = None, worker_target=None) -> FastAPI:
 
     @app.get("/api/v1/tasks")
     def tasks():
-        return task_catalog()
+        return [t for t in task_catalog() if not account_scope.get() or t["id"] in SHARED_TASKS]
 
     @app.get("/api/v1/routine/catalog")
     def routine_catalog():
@@ -239,6 +263,12 @@ def create_app(settings: Settings | None = None, worker_target=None) -> FastAPI:
             if preset_id:
                 config = apply_preset(config, preset_id)
             account.routine_config = config.model_dump(mode="json")
+            from cloud_nte.plans import ensure_default_plan, legacy_modules
+
+            plan = ensure_default_plan(db, account)
+            plan.content = {**plan.content, "defaults": account.routine_config,
+                            "modules": [m.model_dump() for m in legacy_modules(config)]}
+            plan.revision += 1
             return config
 
     @app.put("/api/v1/accounts/{account_id}/routine", response_model=RoutineConfig)
@@ -267,6 +297,8 @@ def create_app(settings: Settings | None = None, worker_target=None) -> FastAPI:
 
     @app.post("/api/v1/runs", response_model=RunView, status_code=202)
     def add_run(body: RunInput):
+        if account_scope.get() and body.task_id not in SHARED_TASKS:
+            raise HTTPException(403, "分享链接不能启动诊断任务")
         with app.state.sessions.begin() as db:
             run = app.state.controller.enqueue(db, **body.model_dump())
             return RunView.model_validate(run)
@@ -349,7 +381,7 @@ def create_app(settings: Settings | None = None, worker_target=None) -> FastAPI:
         async def generate():
             nonlocal cursor
             while not await request.is_disconnected():
-                if not app.state.auth.valid(request.cookies.get(COOKIE)):
+                if not authorized(app, request):
                     return
                 batch = events(run_id, cursor)
                 for event in batch:
@@ -378,7 +410,23 @@ def create_app(settings: Settings | None = None, worker_target=None) -> FastAPI:
             schedule = db.get(Schedule, schedule_id) if schedule_id else Schedule()
             if schedule is None:
                 raise HTTPException(404, "计划不存在")
-            if body.task_id not in {"daily_routine", "city_vitality", "cloud_time"} and (
+            if schedule_id and schedule.task_id == "routine_plan":
+                from cloud_nte.models import RoutinePlan
+                from cloud_nte.plans import PlanInput, sync_schedules
+
+                if (body.task_id != schedule.task_id or body.account_id != schedule.account_id
+                        or params != validate_task(schedule.task_id, schedule.params)):
+                    raise HTTPException(422, "清单排程请在任务清单中修改")
+                plan = db.get(RoutinePlan, schedule.params["plan_id"])
+                document = PlanInput.model_validate(plan.content)
+                timing = next(t for t in document.timings if t.id == schedule.params["timing_id"])
+                timing.cron, timing.timezone, timing.enabled = body.cron, body.timezone, body.enabled
+                plan.content = PlanInput.model_validate(document.model_dump()).model_dump(mode="json")
+                plan.revision += 1
+                sync_schedules(db, plan)
+                db.flush()
+                return ScheduleView.model_validate(schedule)
+            if body.task_id not in {"daily_routine", "city_vitality", "cloud_time", "cloud_management"} and (
                 schedule_id is None or body.task_id != schedule.task_id
             ):
                 raise HTTPException(
@@ -408,11 +456,22 @@ def create_app(settings: Settings | None = None, worker_target=None) -> FastAPI:
             schedule = db.get(Schedule, schedule_id)
             if not schedule:
                 raise HTTPException(404, "计划不存在")
+            if schedule.task_id == "routine_plan":
+                from cloud_nte.models import RoutinePlan
+
+                plan = db.get(RoutinePlan, schedule.params["plan_id"])
+                plan.content = {**plan.content, "timings": [t for t in plan.content["timings"]
+                    if t["id"] != schedule.params["timing_id"]]}
+                plan.revision += 1
             db.delete(schedule)
         return {"ok": True}
 
     @app.get("/api/v1/diagnostics")
     def diagnostics():
+        if account_scope.get():
+            return {"version": __version__, "headless": settings.headless,
+                    "browser_installed": settings.chrome_path.is_file(),
+                    "account_id": account_scope.get(), "auth_required": False}
         versions = {}
         for package in ("playwright", "rapidocr", "onnxruntime", "opencv-python-headless"):
             try:
@@ -422,6 +481,8 @@ def create_app(settings: Settings | None = None, worker_target=None) -> FastAPI:
         manifest_file = settings.runtime_dir / "manifest.json"
         manifest = json.loads(manifest_file.read_text()) if manifest_file.exists() else {}
         controller = app.state.controller
+        with app.state.sessions() as db:
+            concurrency = read_execution(db).concurrency
         return {
             "version": __version__,
             "build_sha": settings.build_sha,
@@ -433,9 +494,13 @@ def create_app(settings: Settings | None = None, worker_target=None) -> FastAPI:
             "dependencies": versions,
             "headless": settings.headless,
             "auth_required": settings.auth_enabled,
-            "concurrency": 1,
+            "concurrency": concurrency,
             "timezone": settings.timezone,
             "active_run_id": controller.active["run_id"] if controller.active else None,
+            "active_run_ids": list(controller.workers),
+            "workers": [{"run_id": run_id, "account_id": worker.get("account_id"),
+                         "metrics": worker.get("metrics", {})}
+                        for run_id, worker in controller.workers.items()],
             "metrics": controller.metrics,
         }
 
@@ -445,16 +510,13 @@ def create_app(settings: Settings | None = None, worker_target=None) -> FastAPI:
         if (
             not origin
             or urlparse(origin).netloc != websocket.headers.get("host")
-            or not app.state.auth.valid(websocket.cookies.get(COOKIE))
+            or not authorized(app, websocket)
         ):
             await websocket.close(code=1008)
             return
         controller = app.state.controller
-        if (
-            not controller.active
-            or controller.active["run_id"] != run_id
-            or controller.control_owner is not None
-        ):
+        worker = controller.workers.get(run_id)
+        if worker is None or worker.get("control_owner") is not None:
             await websocket.close(code=1013)
             return
         with app.state.sessions() as db:
@@ -465,18 +527,18 @@ def create_app(settings: Settings | None = None, worker_target=None) -> FastAPI:
             interactive = current_run.task_id == "login"
         owner = uuid.uuid4().hex
         focus_login = True
-        controller.control_owner = owner
+        worker["control_owner"] = owner
         await websocket.accept()
 
         async def send_frames():
             sequence = -1
-            while controller.active and controller.active["run_id"] == run_id:
-                if not app.state.auth.valid(websocket.cookies.get(COOKIE)):
+            while controller.workers.get(run_id) is worker:
+                if not authorized(app, websocket):
                     break
                 controller.send_control(run_id, {"type": "frame", "focus_login": focus_login})
-                if controller.latest_frame and sequence != controller.frame_sequence:
-                    sequence = controller.frame_sequence
-                    await websocket.send_json(controller.latest_frame)
+                if worker.get("latest_frame") and sequence != worker.get("frame_sequence", 0):
+                    sequence = worker.get("frame_sequence", 0)
+                    await websocket.send_json(worker["latest_frame"])
                 await asyncio.sleep(0.5)
             await websocket.close(code=1000)
 
@@ -488,7 +550,7 @@ def create_app(settings: Settings | None = None, worker_target=None) -> FastAPI:
                 if len(raw) > 2048:
                     await websocket.close(code=1009)
                     break
-                if not app.state.auth.valid(websocket.cookies.get(COOKIE)):
+                if not authorized(app, websocket):
                     await websocket.close(code=1008)
                     break
                 try:
@@ -518,8 +580,8 @@ def create_app(settings: Settings | None = None, worker_target=None) -> FastAPI:
             await asyncio.gather(sender, return_exceptions=True)
             if interactive:
                 controller.send_control(run_id, {"type": "release"})
-            if controller.control_owner == owner:
-                controller.control_owner = None
+            if worker.get("control_owner") == owner:
+                worker["control_owner"] = None
 
     @app.get("/{path:path}")
     def frontend(path: str):
@@ -535,4 +597,8 @@ def create_app(settings: Settings | None = None, worker_target=None) -> FastAPI:
             {"message": "WebUI 尚未构建，请运行 npm --prefix frontend run build"}, status_code=503
         )
 
+    # Prefix rewriting and account scope must wrap the owner authentication middleware.
+    from cloud_nte.sharing import AccountScopeMiddleware
+
+    app.user_middleware.sort(key=lambda m: m.cls is not AccountScopeMiddleware)
     return app

@@ -4,6 +4,8 @@ import ctypes
 import os
 import signal
 import sys
+import threading
+import time
 
 
 def isolated_worker(target, parent_pid, gate, *args):
@@ -17,6 +19,13 @@ def isolated_worker(target, parent_pid, gate, *args):
                 raise OSError(ctypes.get_errno(), "Cannot set worker parent-death signal")
             if os.getppid() != parent_pid:
                 os.killpg(os.getpgrp(), signal.SIGKILL)
+        elif sys.platform == "darwin":
+            def watch_parent():
+                while os.getppid() == parent_pid:
+                    time.sleep(0.2)
+                os.killpg(os.getpgrp(), signal.SIGKILL)
+
+            threading.Thread(target=watch_parent, daemon=True).start()
     # No browser is launched before the parent attaches the Windows Job Object.
     if not gate.wait(15):
         return

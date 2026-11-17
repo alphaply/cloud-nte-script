@@ -12,6 +12,7 @@ def settings(tmp_path):
         runtime_dir=tmp_path / "runtime",
         frontend_dir=tmp_path / "web",
         scheduler_enabled=False,
+        auth_enabled=True,
     )
 
 

@@ -1,5 +1,6 @@
 import json
 import os
+import platform
 import sys
 from pathlib import Path
 
@@ -23,7 +24,7 @@ def build_revision() -> str:
 
 
 class Settings(BaseSettings):
-    model_config = SettingsConfigDict(env_prefix="CLOUD_NTE_", extra="ignore")
+    model_config = SettingsConfigDict(env_prefix="CLOUD_NTE_", extra="ignore", env_ignore_empty=True)
     data_dir: Path = user_data_path("CloudNTE", appauthor=False)
     runtime_dir: Path = bundle_root() / ".runtime"
     frontend_dir: Path = bundle_root() / "frontend" / "dist"
@@ -31,7 +32,7 @@ class Settings(BaseSettings):
     port: int = 8765
     headless: bool = True
     cookie_secure: bool = False
-    auth_enabled: bool = True
+    auth_enabled: bool = False
     timezone: str = "Asia/Shanghai"
     log_retention_days: int = 7
     build_sha: str = build_revision()
@@ -43,6 +44,10 @@ class Settings(BaseSettings):
 
     @property
     def chrome_path(self) -> Path:
+        if sys.platform == "darwin":
+            target = "mac-arm64" if platform.machine().lower() in {"arm64", "aarch64"} else "mac-x64"
+            return (self.runtime_dir / f"chrome-{target}" / "Google Chrome for Testing.app"
+                    / "Contents" / "MacOS" / "Google Chrome for Testing")
         platform_dir = "chrome-win64" if sys.platform == "win32" else "chrome-linux64"
         name = "chrome.exe" if sys.platform == "win32" else "chrome"
         return self.runtime_dir / platform_dir / name

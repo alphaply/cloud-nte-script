@@ -1,5 +1,6 @@
 import hashlib
 import hmac
+import json
 import os
 import secrets
 import time
@@ -22,15 +23,49 @@ def private_secret(path: Path) -> str:
 
 
 class Auth:
-    def __init__(self, data_dir: Path, *, enabled: bool = True):
-        self.enabled = enabled
+    def __init__(self, data_dir: Path, *, enabled: bool | None = None):
+        self.data_dir = data_dir
+        self.override = enabled
+        self.path = data_dir / ".access.json"
+        self.config = json.loads(self.path.read_text("utf-8")) if self.path.exists() else {}
+        self.enabled = enabled if enabled is not None else self.config.get("enabled", False)
+        self.generation = self.config.get("generation", "legacy")
         self.token_hash = self.signer = None
         self.attempts: dict[str, list[float]] = {}
-        if not enabled:
+        if not self.enabled:
             return
-        token = private_secret(data_dir / "admin-token")
-        self.token_hash = hashlib.sha256(token.encode()).digest()
-        self.signer = URLSafeTimedSerializer(private_secret(data_dir / ".session-secret"))
+        if "password_hash" not in self.config:
+            token = private_secret(data_dir / "admin-token")
+            self.token_hash = hashlib.sha256(token.encode()).digest()
+        self.serializer()
+
+    def serializer(self):
+        if self.signer is None:
+            self.signer = URLSafeTimedSerializer(private_secret(self.data_dir / ".session-secret"))
+        return self.signer
+
+    def session(self):
+        return self.serializer().dumps({"role": "admin", "generation": self.generation})
+
+    def configure(self, enabled: bool, password: str | None = None):
+        if self.override is not None and enabled != self.override:
+            raise ValueError("访问开关由启动参数或环境变量指定，请移除该覆盖后在界面设置")
+        config = dict(self.config)
+        if password is not None:
+            if not 8 <= len(password) <= 256:
+                raise ValueError("新口令需为 8–256 个字符")
+            salt = secrets.token_bytes(16)
+            config.update(salt=salt.hex(), password_hash=hashlib.scrypt(
+                password.encode(), salt=salt, n=16384, r=8, p=1).hex())
+        if enabled and "password_hash" not in config and self.token_hash is None:
+            raise ValueError("开启访问口令时请设置新口令")
+        config.update(enabled=enabled, generation=secrets.token_hex(16))
+        temporary = self.path.with_suffix(".tmp")
+        fd = os.open(temporary, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+        with os.fdopen(fd, "w", encoding="utf-8") as stream:
+            json.dump(config, stream)
+        os.replace(temporary, self.path)
+        self.config, self.enabled, self.generation = config, enabled, config["generation"]
 
     def login(self, token: str, peer: str) -> str | None:
         if not self.enabled:
@@ -41,10 +76,16 @@ class Auth:
             return None
         recent.append(now)
         self.attempts[peer] = recent
-        if not hmac.compare_digest(hashlib.sha256(token.encode()).digest(), self.token_hash):
+        if "password_hash" in self.config:
+            candidate = hashlib.scrypt(token.encode(), salt=bytes.fromhex(self.config["salt"]),
+                                       n=16384, r=8, p=1)
+            expected = bytes.fromhex(self.config["password_hash"])
+        else:
+            candidate, expected = hashlib.sha256(token.encode()).digest(), self.token_hash
+        if not hmac.compare_digest(candidate, expected):
             return None
         self.attempts.pop(peer, None)
-        return self.signer.dumps({"role": "admin"})
+        return self.session()
 
     def valid(self, cookie: str | None) -> bool:
         if not self.enabled:
@@ -52,6 +93,8 @@ class Auth:
         if not cookie:
             return False
         try:
-            return self.signer.loads(cookie, max_age=12 * 3600) == {"role": "admin"}
+            return self.serializer().loads(cookie, max_age=12 * 3600) == {
+                "role": "admin", "generation": self.generation,
+            }
         except (BadSignature, SignatureExpired):
             return False

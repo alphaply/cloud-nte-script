@@ -76,8 +76,18 @@ async def walk_to(
     arrival_tolerance=0,
     fine_distance=0,
     fine_step_seconds=0.2,
+    continuous=True,
 ):
-    """Short released movements; no-progress and time limits never hold a key open."""
+    """Observe while holding; retain short-step mode for diagnostic comparisons."""
+    if continuous:
+        from cloud_nte.game.movement import walk_landmark
+
+        return await walk_landmark(
+            game, marker, bounds, key, motion_limit=motion_limit, missing_limit=missing_limit,
+            route_label=route_label, arrival_radius=arrival_radius,
+            arrival_tolerance=arrival_tolerance, fine_distance=fine_distance,
+            fine_step_seconds=fine_step_seconds,
+        )
     label = {"minimap_bookshop": "书店", "minimap_fountain": "喷泉", "minimap_tower": "海默塔"}[
         marker
     ]

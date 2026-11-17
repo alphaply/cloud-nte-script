@@ -4,6 +4,252 @@
  */
 
 export interface paths {
+    "/api/v1/modules": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Modules */
+        get: operations["modules_api_v1_modules_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/accounts/{account_id}/plans": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Plans */
+        get: operations["plans_api_v1_accounts__account_id__plans_get"];
+        put?: never;
+        /** Add Plan */
+        post: operations["add_plan_api_v1_accounts__account_id__plans_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/accounts/{account_id}/plans/presets/{name}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Plan Preset */
+        get: operations["plan_preset_api_v1_accounts__account_id__plans_presets__name__get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/accounts/{account_id}/plans/{plan_id}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        /** Update Plan */
+        put: operations["update_plan_api_v1_accounts__account_id__plans__plan_id__put"];
+        post?: never;
+        /** Delete Plan */
+        delete: operations["delete_plan_api_v1_accounts__account_id__plans__plan_id__delete"];
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/accounts/{account_id}/plans/preview": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Preview */
+        post: operations["preview_api_v1_accounts__account_id__plans_preview_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/accounts/{account_id}/statistics": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Statistics */
+        get: operations["statistics_api_v1_accounts__account_id__statistics_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/settings/diagnostics": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Diagnostic Settings */
+        get: operations["diagnostic_settings_api_v1_settings_diagnostics_get"];
+        /** Update Diagnostic Settings */
+        put: operations["update_diagnostic_settings_api_v1_settings_diagnostics_put"];
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/runs/{run_id}/metrics": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Metrics */
+        get: operations["metrics_api_v1_runs__run_id__metrics_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/settings/execution": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Execution */
+        get: operations["execution_api_v1_settings_execution_get"];
+        /** Save Execution */
+        put: operations["save_execution_api_v1_settings_execution_put"];
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/settings/access": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Access */
+        get: operations["access_api_v1_settings_access_get"];
+        /** Save Access */
+        put: operations["save_access_api_v1_settings_access_put"];
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/system/resources": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Capacity */
+        get: operations["capacity_api_v1_system_resources_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/accounts/{account_id}/share": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Get Share */
+        get: operations["get_share_api_v1_accounts__account_id__share_get"];
+        put?: never;
+        /** Create Share */
+        post: operations["create_share_api_v1_accounts__account_id__share_post"];
+        /** Revoke Share */
+        delete: operations["revoke_share_api_v1_accounts__account_id__share_delete"];
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/shares/{share_id}/session": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Share Login */
+        post: operations["share_login_api_v1_shares__share_id__session_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/accounts/{account_id}/cloud-management": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Cloud Config */
+        get: operations["cloud_config_api_v1_accounts__account_id__cloud_management_get"];
+        /** Save Cloud */
+        put: operations["save_cloud_api_v1_accounts__account_id__cloud_management_put"];
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/health": {
         parameters: {
             query?: never;
@@ -455,6 +701,13 @@ export interface paths {
 export type webhooks = Record<string, never>;
 export interface components {
     schemas: {
+        /** AccessSettings */
+        AccessSettings: {
+            /** Enabled */
+            enabled: boolean;
+            /** Password */
+            password?: string | null;
+        };
         /** AccountActivity */
         AccountActivity: {
             /** Account Id */
@@ -558,6 +811,8 @@ export interface components {
             authenticated: boolean;
             /** Auth Required */
             auth_required: boolean;
+            /** Account Id */
+            account_id?: string | null;
         };
         /** CharacterProfile */
         CharacterProfile: {
@@ -659,6 +914,49 @@ export interface components {
              * @default false
              */
             afk_build_ready: boolean;
+            /**
+             * Prefer Fast Team
+             * @default true
+             */
+            prefer_fast_team: boolean;
+        };
+        /** CloudConfig */
+        CloudConfig: {
+            /**
+             * Claim Daily
+             * @default true
+             */
+            claim_daily: boolean;
+            /**
+             * Redeem Expiring
+             * @default true
+             */
+            redeem_expiring: boolean;
+            /**
+             * Expiry Days
+             * @default 3
+             */
+            expiry_days: number;
+            /**
+             * Timeout Seconds
+             * @default 180
+             */
+            timeout_seconds: number;
+            /**
+             * Enabled
+             * @default true
+             */
+            enabled: boolean;
+            /**
+             * Cron
+             * @default 0 9 * * *
+             */
+            cron: string;
+            /**
+             * Timezone
+             * @default Asia/Shanghai
+             */
+            timezone: string;
         };
         /** CloudQueueEntry */
         CloudQueueEntry: {
@@ -763,6 +1061,29 @@ export interface components {
             /** Actions */
             actions?: components["schemas"]["CombatAction"][];
         };
+        /** DiagnosticPreferences */
+        DiagnosticPreferences: {
+            /**
+             * Verbose Logs
+             * @default false
+             */
+            verbose_logs: boolean;
+            /**
+             * Screenshots
+             * @default false
+             */
+            screenshots: boolean;
+            /**
+             * Performance History
+             * @default true
+             */
+            performance_history: boolean;
+            /**
+             * Retention Days
+             * @default 7
+             */
+            retention_days: number;
+        };
         /** EventView */
         EventView: {
             /** Id */
@@ -779,6 +1100,19 @@ export interface components {
             details: {
                 [key: string]: unknown;
             };
+        };
+        /** ExecutionSettings */
+        ExecutionSettings: {
+            /**
+             * Concurrency
+             * @default 1
+             */
+            concurrency: number;
+            /**
+             * Public Base Url
+             * @default
+             */
+            public_base_url: string;
         };
         /** FarmTarget */
         FarmTarget: {
@@ -850,10 +1184,125 @@ export interface components {
             /** Detail */
             detail?: components["schemas"]["ValidationError"][];
         };
+        /** HeistConfig */
+        HeistConfig: {
+            /**
+             * Team Slot
+             * @default 1
+             */
+            team_slot: number;
+            /**
+             * Runner
+             * @default 薄荷
+             */
+            runner: string;
+            /**
+             * Avoider
+             * @default 翳
+             */
+            avoider: string;
+            /** Fighters */
+            fighters?: string[];
+            /**
+             * Route
+             * @default auto
+             * @enum {string}
+             */
+            route: "auto" | "B" | "C";
+            /**
+             * Max Retries
+             * @default 2
+             */
+            max_retries: number;
+            /**
+             * Max Rounds
+             * @default 1
+             */
+            max_rounds: number;
+            /**
+             * Max Minutes
+             * @default 30
+             */
+            max_minutes: number;
+        };
         /** LoginInput */
         LoginInput: {
             /** Token */
             token: string;
+        };
+        /** ModuleInstance */
+        ModuleInstance: {
+            /** Id */
+            id?: string;
+            /**
+             * Kind
+             * @enum {string}
+             */
+            kind: "mail" | "stamina" | "coffee" | "furniture" | "courier" | "pearls" | "fountain" | "gifts" | "activity_rewards" | "city_vitality" | "witch" | "heist" | "overworld";
+            /**
+             * Enabled
+             * @default true
+             */
+            enabled: boolean;
+            /** Weekdays */
+            weekdays?: number[];
+            /** Params */
+            params?: {
+                [key: string]: unknown;
+            };
+        };
+        /** OverworldConfig */
+        OverworldConfig: {
+            /**
+             * Team Slot
+             * @default 1
+             */
+            team_slot: number;
+            /**
+             * Vehicle
+             * @default
+             */
+            vehicle: string;
+            /** Materials */
+            materials?: string[];
+            /**
+             * Max Rounds
+             * @default 1
+             */
+            max_rounds: number;
+            /**
+             * Max Minutes
+             * @default 30
+             */
+            max_minutes: number;
+        };
+        /** PlanInput */
+        PlanInput: {
+            /**
+             * Version
+             * @default 2
+             * @constant
+             */
+            version: 2;
+            /** Name */
+            name: string;
+            /**
+             * Enabled
+             * @default true
+             */
+            enabled: boolean;
+            /**
+             * Timeout Seconds
+             * @default 3900
+             */
+            timeout_seconds: number;
+            defaults?: components["schemas"]["RoutineConfig"];
+            /** Modules */
+            modules?: components["schemas"]["ModuleInstance"][];
+            /** Timings */
+            timings?: components["schemas"]["PlanTiming"][];
+            /** Expected Revision */
+            expected_revision?: number | null;
         };
         /** PlanResolution */
         PlanResolution: {
@@ -880,6 +1329,26 @@ export interface components {
              * @default false
              */
             automatic_runs: boolean;
+        };
+        /** PlanTiming */
+        PlanTiming: {
+            /** Id */
+            id?: string;
+            /**
+             * Cron
+             * @default 0 6 * * *
+             */
+            cron: string;
+            /**
+             * Timezone
+             * @default Asia/Shanghai
+             */
+            timezone: string;
+            /**
+             * Enabled
+             * @default false
+             */
+            enabled: boolean;
         };
         /** ProfilePack */
         ProfilePack: {
@@ -922,6 +1391,26 @@ export interface components {
              * @constant
              */
             version: 1;
+            /**
+             * Execution Style
+             * @default legacy
+             * @enum {string}
+             */
+            execution_style: "legacy" | "checklist";
+            /**
+             * Cultivation Fallback
+             * @default console
+             * @enum {string}
+             */
+            cultivation_fallback: "console" | "keep";
+            /**
+             * Clear Remaining
+             * @default false
+             */
+            clear_remaining: boolean;
+            /** Manual Stamina Limit */
+            manual_stamina_limit?: number | null;
+            remaining_target?: components["schemas"]["FarmTarget"] | null;
             /** Steps */
             steps?: ("mail" | "stamina" | "coffee" | "furniture" | "courier" | "pearls" | "fountain" | "gifts" | "activity_rewards" | "weekly")[];
             /**
@@ -976,6 +1465,9 @@ export interface components {
             combat?: components["schemas"]["CombatConfig"];
             weekly?: components["schemas"]["WeeklyConfig"];
             city?: components["schemas"]["CityConfig"];
+            witch?: components["schemas"]["WitchConfig"];
+            heist?: components["schemas"]["HeistConfig"];
+            overworld?: components["schemas"]["OverworldConfig"];
             /**
              * Continue On Step Failure
              * @default true
@@ -1005,6 +1497,8 @@ export interface components {
             };
             /** Id */
             id: string;
+            /** Plan Name */
+            plan_name?: string | null;
             /** Status */
             status: string;
             /** Source */
@@ -1080,6 +1574,11 @@ export interface components {
             /** Created At */
             created_at: number;
         };
+        /** ShareLogin */
+        ShareLogin: {
+            /** Token */
+            token: string;
+        };
         /**
          * SkillMechanic
          * @description Data declares a protocol; only a registered, visually verified adapter can operate it.
@@ -1144,6 +1643,15 @@ export interface components {
              */
             max_rewards: number;
         };
+        /** WitchConfig */
+        WitchConfig: {
+            /**
+             * Choice
+             * @default 战斗祝福
+             * @enum {string}
+             */
+            choice: "战斗祝福" | "失传轶闻" | "寻宝线索";
+        };
     };
     responses: never;
     parameters: never;
@@ -1153,6 +1661,662 @@ export interface components {
 }
 export type $defs = Record<string, never>;
 export interface operations {
+    modules_api_v1_modules_get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": unknown;
+                };
+            };
+        };
+    };
+    plans_api_v1_accounts__account_id__plans_get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                account_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": unknown;
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    add_plan_api_v1_accounts__account_id__plans_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                account_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["PlanInput"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            201: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": unknown;
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    plan_preset_api_v1_accounts__account_id__plans_presets__name__get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                account_id: string;
+                name: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": unknown;
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    update_plan_api_v1_accounts__account_id__plans__plan_id__put: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                account_id: string;
+                plan_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["PlanInput"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": unknown;
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    delete_plan_api_v1_accounts__account_id__plans__plan_id__delete: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                account_id: string;
+                plan_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": unknown;
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    preview_api_v1_accounts__account_id__plans_preview_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                account_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["PlanInput"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": unknown;
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    statistics_api_v1_accounts__account_id__statistics_get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                account_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": unknown;
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    diagnostic_settings_api_v1_settings_diagnostics_get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["DiagnosticPreferences"];
+                };
+            };
+        };
+    };
+    update_diagnostic_settings_api_v1_settings_diagnostics_put: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["DiagnosticPreferences"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["DiagnosticPreferences"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    metrics_api_v1_runs__run_id__metrics_get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                run_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": unknown;
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    execution_api_v1_settings_execution_get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ExecutionSettings"];
+                };
+            };
+        };
+    };
+    save_execution_api_v1_settings_execution_put: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["ExecutionSettings"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ExecutionSettings"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    access_api_v1_settings_access_get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": unknown;
+                };
+            };
+        };
+    };
+    save_access_api_v1_settings_access_put: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["AccessSettings"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": unknown;
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    capacity_api_v1_system_resources_get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": unknown;
+                };
+            };
+        };
+    };
+    get_share_api_v1_accounts__account_id__share_get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                account_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": unknown;
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    create_share_api_v1_accounts__account_id__share_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                account_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": unknown;
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    revoke_share_api_v1_accounts__account_id__share_delete: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                account_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": unknown;
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    share_login_api_v1_shares__share_id__session_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                share_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["ShareLogin"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": unknown;
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    cloud_config_api_v1_accounts__account_id__cloud_management_get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                account_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": unknown;
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    save_cloud_api_v1_accounts__account_id__cloud_management_put: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                account_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["CloudConfig"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": unknown;
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
     health_api_v1_health_get: {
         parameters: {
             query?: never;

@@ -302,7 +302,139 @@ async def hunter_round(game, command):
         raise
 
 
+async def leisure_entry(game, command):
+    from cloud_nte.game.leisure import open_leisure
+
+    name = command.get("entry")
+    if name not in {"魔女之家", "粉爪大劫案", "店长特供"}:
+        raise ValueError("Unsupported leisure entry")
+    await open_leisure(game, name)
+    return {"entry": name, "opened": True}
+
+
+async def owner_benchmark(game, command):
+    from importlib import import_module, reload
+
+    for name in ("movement", "fountain", "city_party", "city_staff_ui", "city_performance"):
+        reload(import_module("cloud_nte.game." + name))
+    city = reload(import_module("cloud_nte.game.city"))
+    game.owner_prefer_fast_team = not command.get("keep_verified_team", False)
+    await city.open_owner_selection(game)
+    before = await city.read_vitality(game)
+    if before != 0:
+        return {"probe_skipped": True, "reason": "只允许零活力营业测试"}
+    # Configure staff once, as production reuses its verified selection. Include
+    # stage selection and per-round checks in the repeated-cycle measurement.
+    await city.select_owner_stage(game)
+    await city.require_afk_staff(game)
+    cycle_started = time.monotonic()
+    await city.select_owner_stage(game)
+    result = await city.owner_round(game, 0, minimum_stars=3, cycle_started=cycle_started)
+    from cloud_nte.game.city_performance import estimate_700
+
+    return {"round": result, "estimate_700": estimate_700([result])}
+
+
+async def witch(game, command):
+    from dataclasses import asdict
+    from importlib import import_module, reload
+
+    from cloud_nte.routine import RoutineConfig
+
+    module = reload(import_module("cloud_nte.game.witch"))
+    if command.get("open_only"):
+        await module.open_witch(game, force_route=command.get("force_route", False))
+        counts = await module.read_counts(game)
+        await game.press("Escape")
+        await game.wait_map()
+        return {"route_verified": True, "counts": counts, "claim_submitted": False}
+    return asdict(await module.witch(game, RoutineConfig()))
+
+
+async def party_probe(game, command):
+    from importlib import import_module, reload
+
+    module = reload(import_module("cloud_nte.game.party"))
+    await game.ensure_map()
+    await module.open_party(game)
+    try:
+        original = await module.read_party(game, require_active=True)
+        target = await module.inspect_preset(game, int(command.get("slot", 1)))
+    finally:
+        if await game.find("快捷编队", (.05, .87, .2, .1), fresh=True):
+            await game.press("Escape")
+            await game.ensure_map()
+    return {"original": original, "target": target, "activated": False}
+
+
+async def heist_probe(game, command):
+    """Use the same durable journal as workers while this helper owns the data lock."""
+    from dataclasses import asdict
+    from importlib import import_module, reload
+
+    from sqlalchemy import select
+
+    from cloud_nte.db import make_database
+    from cloud_nte.models import Account, AccountAutomation
+    from cloud_nte.routine import RoutineConfig
+
+    data_dir = game.ctx.artifact_dir.parent
+    engine, sessions = make_database(f"sqlite:///{(data_dir / 'cloud-nte.db').as_posix()}")
+    with sessions() as db:
+        account = db.scalar(select(Account).where(Account.expected_uid == game.ctx.expected_uid))
+        if account is None:
+            raise ValueError("Inspection account not found")
+        account_id = account.id
+        row = db.get(AccountAutomation, account_id)
+        game.ctx.account_state = {**(game.ctx.account_state or {}),
+                                  "party_recovery": row.recovery if row else {}}
+
+    async def persist(kind, identity, details):
+        if kind != "party_recovery":
+            raise ValueError("Unsupported inspection state")
+        with sessions.begin() as db:
+            row = db.get(AccountAutomation, account_id)
+            if row is None:
+                row = AccountAutomation(account_id=account_id)
+                db.add(row)
+            row.recovery = details
+
+    old_persist = game.ctx.persist_state
+    game.ctx.persist_state = persist
+    try:
+        reload(import_module("cloud_nte.game.heist_adapter"))
+        party = reload(import_module("cloud_nte.game.party"))
+        module = reload(import_module("cloud_nte.game.heist"))
+        config = RoutineConfig.model_validate({"heist": command.get("config", {
+            "team_slot": 1, "runner": "薄荷", "avoider": "浔", "fighters": ["翳", "安魂曲"]})})
+        if command.get("restore_only"):
+            await party.finish_restore(game)
+            return {"restored": True}
+        if command.get("preflight_only"):
+            async with party.temporary_party(game, config.heist, module.validate_roles) as roles:
+                await game.capture_evidence("heist_party_active")
+            if command.get("save_config"):
+                with sessions.begin() as db:
+                    account = db.get(Account, account_id)
+                    account.routine_config = {**(account.routine_config or {}),
+                                              "heist": config.heist.model_dump()}
+            return {"roles": roles, "original_party_restored": True}
+        if command.get("open_only"):
+            await module.open_entry_panel(game, teleport=not command.get("nearby_only", False))
+            await game.capture_evidence("heist_entry_panel")
+            return {"entry_opened": True, "round_started": False}
+        return asdict(await module.heist(game, config))
+    finally:
+        game.ctx.persist_state = old_persist
+        engine.dispose()
+
+
 HANDLERS = {
+    "heist_probe": heist_probe,
+    "party_probe": party_probe,
+    "witch": witch,
+    "leisure_entry": leisure_entry,
+    "owner_benchmark": owner_benchmark,
     "owner_door_probe": owner_door_probe,
     "reward_probe": reward_probe,
     "owner_staff": owner_staff,

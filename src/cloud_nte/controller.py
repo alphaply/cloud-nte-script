@@ -13,6 +13,7 @@ from apscheduler.schedulers.asyncio import AsyncIOScheduler
 from apscheduler.triggers.cron import CronTrigger
 from pydantic import ValidationError
 from sqlalchemy import delete, select
+from sqlalchemy import event as db_event
 
 from cloud_nte.cloud_queue import QUEUE_EVENT
 from cloud_nte.models import Account, Run, RunEvent, Schedule
@@ -22,7 +23,15 @@ from cloud_nte.tasks import TASKS, validate_task
 from cloud_nte.worker import worker_main
 
 ACTIVE = ("queued", "running")
-TERMINAL = {"succeeded", "skipped", "failed", "cancelled", "interrupted", "waiting_login"}
+TERMINAL = {
+    "succeeded",
+    "partial",
+    "skipped",
+    "failed",
+    "cancelled",
+    "interrupted",
+    "waiting_login",
+}
 
 
 class BusyError(ValueError):
@@ -42,30 +51,45 @@ class Controller:
     def __init__(self, settings, sessions, target=worker_main):
         self.settings, self.sessions, self.target = settings, sessions, target
         self.scheduler = AsyncIOScheduler(timezone=settings.timezone)
-        self.active = None
+        self.workers = {}
         self.tick_lock = asyncio.Lock()
-        self.latest_frame = None
-        self.frame_sequence = 0
         self.metrics = {}
         self.metric_run_id = None
         self.metric_summary = {}
         self.metric_log_at = None
-        self.control_owner: str | None = None
+        self.metric_states = {}
         self.last_cleanup = 0.0
 
     def event(self, db, run_id, message, level="info", details=None):
         db.add(RunEvent(run_id=run_id, message=message, level=level, details=details or {}))
 
+    @property
+    def active(self):
+        return next(iter(self.workers.values()), None)
+
+    @active.setter
+    def active(self, value):
+        self.workers = {value["run_id"]: value} if value else {}
+
+    @property
+    def latest_frame(self):
+        return self.active.get("latest_frame") if self.active else None
+
+    @latest_frame.setter
+    def latest_frame(self, value):
+        if self.active:
+            self.active["latest_frame"] = value
+
     def record_metrics(self, db, run_id, details):
-        if self.metric_run_id != run_id:
-            self.metric_run_id = run_id
-            self.metric_summary = {"sample_count": 0, "latest": {}, "summary": {}}
-            self.metric_log_at = None
-        snapshot = self.metric_summary
+        snapshot = self.metric_states.setdefault(run_id, {
+            "sample_count": 0, "latest": {}, "summary": {}, "logged_at": None,
+        })
         snapshot["sample_count"] += 1
         snapshot["observed_at"] = time.time()
         snapshot["latest"].update(details)
         self.metrics.update(details)
+        if run_id in self.workers:
+            self.workers[run_id].setdefault("metrics", {}).update(details)
         for key in ("tree_cpu_percent", "tree_rss_mb", "screenshot_ms", "ocr_ms"):
             value = details.get(key)
             if type(value) not in (int, float) or not math.isfinite(value):
@@ -77,18 +101,20 @@ class Controller:
         self.persist_metrics(db, run_id)
 
     def persist_metrics(self, db, run_id, *, force=False):
-        if self.metric_run_id != run_id or not self.metric_summary:
-            return
-        now = time.monotonic()
-        if not force and self.metric_log_at is not None and now - self.metric_log_at < 10:
-            return
-        # Store a snapshot, not a reference to the dictionary updated by the next frame.
         from copy import deepcopy
 
-        self.event(
-            db, run_id, "运行诊断摘要", "debug", {"runtime_metrics": deepcopy(self.metric_summary)}
-        )
-        self.metric_log_at = now
+        from cloud_nte.preferences import read_preferences
+
+        snapshot = self.metric_states.get(run_id)
+        if not snapshot or not read_preferences(db).performance_history:
+            return
+        now = time.monotonic()
+        if not force and snapshot["logged_at"] is not None and now - snapshot["logged_at"] < 10:
+            return
+        self.event(db, run_id, "运行诊断摘要", "debug", {
+            "runtime_metrics": deepcopy({k: v for k, v in snapshot.items() if k != "logged_at"})
+        })
+        snapshot["logged_at"] = now
 
     def recover(self):
         with self.sessions.begin() as db:
@@ -123,11 +149,52 @@ class Controller:
             raise ValueError("账号不存在")
         if not account.enabled:
             raise ValueError("账号已停用")
+        explicit_timeout = "timeout_seconds" in params
+        if task_id == "cloud_management":
+            from cloud_nte.cloud_management import CloudParams
+            from cloud_nte.models import AccountAutomation
+
+            automation = db.get(AccountAutomation, account_id)
+            saved = {k: v for k, v in (automation.cloud if automation else {}).items()
+                     if k in CloudParams.model_fields}
+            params = {**saved, **params}
         params = validate_task(task_id, params)
+        from copy import deepcopy
+
+        from cloud_nte.models import RoutinePlan
+        from cloud_nte.plans import PlanInput, ensure_default_plan
+
+        if dedupe_key:
+            duplicate = db.scalar(select(Run).where(Run.dedupe_key == dedupe_key))
+            if duplicate:
+                return duplicate
+        snapshot = {"routine": deepcopy(account.routine_config or {})}
+        if task_id in {"routine_plan", "daily_routine"}:
+            plan = (
+                db.get(RoutinePlan, params["plan_id"])
+                if task_id == "routine_plan"
+                else ensure_default_plan(db, account)
+            )
+            if plan is None or plan.account_id != account_id:
+                raise ValueError("清单不存在或不属于该账号")
+            body = PlanInput.model_validate(plan.content)
+            if not body.enabled:
+                raise ValueError("清单已停用")
+            snapshot.update(
+                plan=body.model_dump(mode="json"), plan_id=plan.id, plan_revision=plan.revision
+            )
+            snapshot["routine"] = body.defaults.model_dump(mode="json")
+            if not explicit_timeout:
+                params["timeout_seconds"] = body.timeout_seconds
         existing = db.scalar(
             select(Run).where(Run.account_id == account_id, Run.status.in_(ACTIVE))
         )
-        if existing:
+        if task_id == "cloud_management":
+            cloud_active = db.scalar(select(Run).where(Run.account_id == account_id,
+                Run.task_id == task_id, Run.status.in_(ACTIVE)))
+            if cloud_active:
+                return cloud_active
+        if existing and task_id not in {"routine_plan", "daily_routine", "cloud_management"}:
             raise BusyError(existing.id)
         if dedupe_key and (existing := db.scalar(select(Run).where(Run.dedupe_key == dedupe_key))):
             return existing
@@ -137,6 +204,7 @@ class Controller:
             params=params,
             source=source,
             dedupe_key=dedupe_key,
+            config_snapshot=snapshot,
         )
         db.add(run)
         db.flush()
@@ -154,7 +222,9 @@ class Controller:
 
     def schedules_due(self, db, now):
         for schedule in db.scalars(
-            select(Schedule).where(Schedule.enabled.is_(True), Schedule.next_run_at <= now)
+            select(Schedule)
+            .where(Schedule.enabled.is_(True), Schedule.next_run_at <= now)
+            .order_by(Schedule.next_run_at, Schedule.created_at)
         ):
             if not TASKS.get(schedule.task_id, {}).get("schedulable"):
                 schedule.enabled, schedule.next_run_at = False, None
@@ -189,10 +259,14 @@ class Controller:
         account = db.get(Account, run.account_id)
         if status == "waiting_login":
             account.auth_status = "required"
-        elif status == "succeeded":
+        elif status in {"succeeded", "partial"}:
             if run.task_id == "login" and result.get("identity"):
                 account.expected_uid = account.expected_uid or result["identity"]
             account.auth_status = "ready"
+            if run.task_id == "login":
+                from cloud_nte.cloud_management import ensure_cloud_schedule
+
+                ensure_cloud_schedule(db, account)
         self.event(
             db,
             run.id,
@@ -209,11 +283,36 @@ class Controller:
                 event = active["events"].get_nowait()
             except queue.Empty:
                 break
-            if event["type"] == "frame":
-                self.latest_frame = event
-                self.frame_sequence += 1
+            if event["type"] == "automation_state":
+                from cloud_nte.models import AccountAutomation, CloudReceipt
+
+                if event["kind"] == "cloud_receipt":
+                    db.merge(CloudReceipt(account_id=run.account_id,
+                        receipt_id=event["identity"], state=event["details"]["state"],
+                        details=event["details"], updated_at=time.time()))
+                elif event["kind"] == "party_recovery":
+                    row = db.get(AccountAutomation, run.account_id)
+                    if row is None:
+                        row = AccountAutomation(account_id=run.account_id)
+                        db.add(row)
+                    row.recovery = event["details"]
+                else:
+                    continue
+                # Acknowledgement is sent only after SQLite COMMIT, never after flush.
+                def acknowledge(_session, channel=active["commands"], nonce=event["id"]):
+                    try:
+                        channel.put_nowait({"type": "state_ack", "id": nonce})
+                    except queue.Full:
+                        pass
+                db_event.listen(db, "after_commit", acknowledge, once=True)
+            elif event["type"] == "frame":
+                active["latest_frame"] = event
+                active["frame_sequence"] = active.get("frame_sequence", 0) + 1
             elif event["type"] == "metric":
                 self.record_metrics(db, run.id, event["details"])
+            elif event["type"] == "cleanup":
+                active["cleanup_grace"] = 90
+                self.event(db, run.id, "正在退出副本并恢复原队伍")
             elif event["type"] == "task_phase":
                 self.metrics["task_phase"] = {"message": event["message"], **event["details"]}
                 self.event(db, run.id, event["message"], details={"task_phase": event["details"]})
@@ -263,9 +362,40 @@ class Controller:
                     else "传送恢复队伍已确认"
                 )
                 self.metrics[event["type"]] = event["details"]
-                self.event(db, run.id, label, details={event["type"]: event["details"]})
+                self.event(
+                    db,
+                    run.id,
+                    label,
+                    details={
+                        event["type"]: event["details"],
+                        **{
+                            key: event[key]
+                            for key in ("account_uid", "event_id", "recorded_at")
+                            if key in event
+                        },
+                    },
+                )
             elif event["type"] == "combat_event":
-                self.event(db, run.id, event["message"], details={"combat_event": event["details"]})
+                from cloud_nte.preferences import read_preferences
+
+                if read_preferences(db).verbose_logs or event["details"].get("kind") in {
+                    "switch_confirmed",
+                    "skill_confirmed",
+                    "mechanic_completed",
+                }:
+                    self.event(
+                        db, run.id, event["message"], details={"combat_event": event["details"]}
+                    )
+            elif event["type"] == "cultivation_snapshot":
+                self.event(
+                    db,
+                    run.id,
+                    "培养进度已更新",
+                    details={
+                        "cultivation_snapshot": event["details"],
+                        "account_uid": event.get("account_uid"),
+                    },
+                )
             elif event["type"] in {"target_skipped", "plan_fallback"}:
                 label = (
                     "目标不可用，已跳过"
@@ -284,7 +414,9 @@ class Controller:
             with self.sessions.begin() as db:
                 self.schedules_due(db, now)
                 if now - self.last_cleanup > 3600:
-                    cutoff = now - self.settings.log_retention_days * 86400
+                    from cloud_nte.preferences import read_preferences
+
+                    cutoff = now - read_preferences(db).retention_days * 86400
                     terminal_runs = select(Run.id).where(Run.status.not_in(ACTIVE))
                     db.execute(
                         delete(RunEvent).where(
@@ -292,6 +424,8 @@ class Controller:
                             RunEvent.run_id.in_(terminal_runs),
                             RunEvent.details["step"].as_string().is_(None),
                             RunEvent.details["account_observation"].as_string().is_(None),
+                            RunEvent.details["cultivation_snapshot"].as_string().is_(None),
+                            RunEvent.details["combat_summary"].as_string().is_(None),
                         )
                     )
                     self.last_cleanup = now
@@ -305,97 +439,135 @@ class Controller:
                             and artifact.stat().st_mtime < cutoff
                         ):
                             artifact.unlink(missing_ok=True)
-                if self.active:
-                    active = self.active
+                for active in list(self.workers.values()):
                     run = db.get(Run, active["run_id"])
-                    # Queue feeder can lag process exit. Drain once more on next tick.
                     self.drain_events(db, run, active)
                     if run.cancel_requested or now > active["deadline"]:
                         active["cancel"].set()
                         active["stop_at"] = active["stop_at"] or now
-                    if active["stop_at"] and now - active["stop_at"] > 10:
+                    grace = active.get("cleanup_grace", 10)
+                    if active["stop_at"] and now - active["stop_at"] > grace:
                         self.kill_tree(active["process"])
                     if not active["process"].is_alive():
                         active["exited_at"] = active.get("exited_at") or now
                         if now - active["exited_at"] >= 0.5:
                             result = active.get("result") or {
                                 "status": "cancelled" if run.cancel_requested else "failed",
-                                "code": "worker_exit",
-                                "message": "执行进程退出，资源已回收",
+                                "code": "worker_exit", "message": "执行进程退出，资源已回收",
                             }
                             self.finish(db, run, result)
-                            active["guard"].close()
-                            active["process"].join(timeout=0)
-                            for channel in (active["events"], active["commands"]):
-                                channel.close()
-                                channel.cancel_join_thread()
-                            self.active = self.latest_frame = None
-                            self.control_owner = None
-                    return
-                run = db.scalar(select(Run).where(Run.status == "queued").order_by(Run.created_at))
-                if not run:
-                    return
-                account = db.get(Account, run.account_id)
-                if not account.enabled:
-                    self.finish(db, run, {"status": "skipped", "message": "账号已停用"})
-                    return
-                if run.task_id != "login" and account.auth_status == "required":
-                    self.finish(db, run, {"status": "waiting_login", "message": "账号需要重新登录"})
-                    return
-                context = mp.get_context("spawn")
-                events, commands, cancel = context.Queue(64), context.Queue(64), context.Event()
-                spec = {
-                    "run_id": run.id,
-                    "artifacts": str(self.settings.data_dir / "artifacts"),
-                    "task_id": run.task_id,
-                    "params": run.params,
-                    "expected_uid": account.expected_uid,
-                    "login_phone": account.login_phone,
-                    "routine_config": account.routine_config or {},
-                    "chrome": str(self.settings.chrome_path),
-                    "profile": str(self.settings.data_dir / "profiles" / account.id),
-                    "headless": not run.params.get("headed", False)
-                    if run.task_id == "login"
-                    else self.settings.headless,
-                }
-                gate = context.Event()
-                process = context.Process(
-                    target=isolated_worker,
-                    args=(self.target, os.getpid(), gate, spec, events, commands, cancel),
-                )
-                try:
-                    process.start()
-                    guard = ProcessGuard(process.pid)
-                    gate.set()
-                except Exception:
-                    self.kill_tree(process)
-                    if process.pid:
-                        process.join(timeout=2)
-                    for channel in (events, commands):
-                        channel.close()
-                        channel.cancel_join_thread()
-                    self.finish(db, run, {"status": "failed", "message": "无法启动执行进程"})
-                    return
-                run.status, run.started_at = "running", now
-                self.metrics = {}
-                self.active = {
-                    "run_id": run.id,
-                    "process": process,
-                    "guard": guard,
-                    "gate": gate,  # Keep the named semaphore alive until spawn has loaded it.
-                    "events": events,
-                    "commands": commands,
-                    "cancel": cancel,
-                    "stop_at": None,
-                    "deadline": now + run.params.get("timeout_seconds", 600) + 15,
-                }
-                self.event(db, run.id, "执行进程已启动")
+                            self._close_worker(active)
+                from cloud_nte.system_settings import read_execution
+
+                limit = read_execution(db).concurrency
+                for run in db.scalars(select(Run).where(Run.status == "queued").order_by(Run.created_at)):
+                    if len(self.workers) >= limit:
+                        break
+                    account = db.get(Account, run.account_id)
+                    if any(w.get("account_id") == account.id or (
+                        account.expected_uid and w.get("expected_uid") == account.expected_uid
+                    ) for w in self.workers.values()):
+                        continue
+                    if not account.enabled:
+                        self.finish(db, run, {"status": "skipped", "message": "账号已停用"})
+                        continue
+                    if run.task_id != "login" and account.auth_status == "required":
+                        self.finish(db, run, {"status": "waiting_login", "message": "账号需要重新登录"})
+                        continue
+                    self._start_worker(db, run, account, now)
+
+    def _close_worker(self, active):
+        active["guard"].close()
+        active["process"].join(timeout=0)
+        for channel in (active["events"], active["commands"]):
+            channel.close()
+            channel.cancel_join_thread()
+        self.workers.pop(active["run_id"], None)
+        self.metric_states.pop(active["run_id"], None)
+
+    def _start_worker(self, db, run, account, now):
+        now = time.time()
+        context = mp.get_context("spawn")
+        events, commands, cancel = context.Queue(64), context.Queue(64), context.Event()
+        spec = {
+            "run_id": run.id,
+            "artifacts": str(self.settings.data_dir / "artifacts"),
+            "task_id": run.task_id,
+            "params": run.params,
+            "expected_uid": account.expected_uid,
+            "login_phone": account.login_phone,
+            "routine_config": (run.config_snapshot or {}).get(
+                "routine", account.routine_config or {}
+            ),
+            "plan_config": (run.config_snapshot or {}).get("plan"),
+            "chrome": str(self.settings.chrome_path),
+            "runtime": str(self.settings.runtime_dir),
+            "profile": str(self.settings.data_dir / "profiles" / account.id),
+            "headless": not run.params.get("headed", False)
+            if run.task_id == "login"
+            else self.settings.headless,
+        }
+        from cloud_nte.account_activity import activity_summary, witch_claims
+        from cloud_nte.preferences import read_preferences
+        from cloud_nte.routine import RoutineConfig
+
+        spec["diagnostics"] = read_preferences(db).model_dump()
+        spec["account_state"] = {
+            r["resource"]: r for r in activity_summary(db, account)["resources"]
+        }
+        spec["account_state"]["witch_claims"] = witch_claims(
+            db, account, RoutineConfig.model_validate(spec["routine_config"])
+        )
+        from cloud_nte.models import AccountAutomation, CloudReceipt
+
+        automation = db.get(AccountAutomation, account.id)
+        spec["account_state"]["party_recovery"] = automation.recovery if automation else {}
+        spec["account_state"]["cloud_receipts"] = {
+            row.receipt_id: {"state": row.state, **row.details}
+            for row in db.scalars(select(CloudReceipt).where(CloudReceipt.account_id == account.id))
+        }
+        gate = context.Event()
+        process = context.Process(
+            target=isolated_worker,
+            args=(self.target, os.getpid(), gate, spec, events, commands, cancel),
+        )
+        try:
+            process.start()
+            guard = ProcessGuard(process.pid)
+            gate.set()
+        except Exception:
+            self.kill_tree(process)
+            if process.pid:
+                process.join(timeout=2)
+            for channel in (events, commands):
+                channel.close()
+                channel.cancel_join_thread()
+            self.finish(db, run, {"status": "failed", "message": "无法启动执行进程"})
+            return
+        run.status, run.started_at = "running", now
+        self.metrics = {}
+        self.workers[run.id] = {
+            "run_id": run.id,
+            "account_id": account.id,
+            "expected_uid": account.expected_uid,
+            "metrics": {},
+            "process": process,
+            "guard": guard,
+            "gate": gate,  # Keep the named semaphore alive until spawn has loaded it.
+            "events": events,
+            "commands": commands,
+            "cancel": cancel,
+            "stop_at": None,
+            "deadline": now + run.params.get("timeout_seconds", 600) + 15,
+        }
+        self.event(db, run.id, "执行进程已启动")
 
     def send_control(self, run_id: str, command: dict) -> bool:
-        if not self.active or self.active["run_id"] != run_id:
+        active = self.workers.get(run_id)
+        if active is None:
             return False
         try:
-            self.active["commands"].put_nowait(command)
+            active["commands"].put_nowait(command)
             return True
         except queue.Full:
             return False
@@ -420,25 +592,25 @@ class Controller:
         if self.scheduler.running:
             self.scheduler.shutdown(wait=False)
         async with self.tick_lock:
-            if self.active:
-                active = self.active
+            workers = list(self.workers.values())
+            for active in workers:
                 active["cancel"].set()
-                await asyncio.to_thread(active["process"].join, 8)
+            async def finish_worker(active):
+                # Drain business receipts while cleanup runs; do not block a full event queue.
+                deadline = time.monotonic() + 8
+                while active["process"].is_alive() and time.monotonic() < deadline:
+                    with self.sessions.begin() as db:
+                        self.drain_events(db, db.get(Run, active["run_id"]), active)
+                    if active.get("cleanup_grace") == 90:
+                        deadline = max(deadline, shutdown_started + 90)
+                    await asyncio.sleep(0.1)
                 self.kill_tree(active["process"])
-                active["guard"].close()
+                await asyncio.to_thread(active["process"].join, 0.5)
                 with self.sessions.begin() as db:
                     run = db.get(Run, active["run_id"])
                     self.drain_events(db, run, active)
-                    self.finish(
-                        db,
-                        run,
-                        {
-                            **active.get("result", {}),
-                            "status": "interrupted",
-                            "message": "服务正在关闭，任务已中断",
-                        },
-                    )
-                for channel in (active["events"], active["commands"]):
-                    channel.close()
-                    channel.cancel_join_thread()
-                self.active = None
+                    self.finish(db, run, {**active.get("result", {}), "status": "interrupted",
+                                         "message": "服务正在关闭，任务已中断"})
+                self._close_worker(active)
+            shutdown_started = time.monotonic()
+            await asyncio.gather(*(finish_worker(w) for w in workers))

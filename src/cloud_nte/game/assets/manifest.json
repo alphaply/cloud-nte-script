@@ -184,5 +184,12 @@
       18
     ],
     "sha256": "473c8edf35090b43df1e4d3205f650c0b143c4923cb737fc0db6810973fa8368"
+  },
+  "party_name_yi": {
+    "file": "party_name_yi.png",
+    "reference_width": 1920,
+    "capture_date": "2026-11-17",
+    "source": "Self-captured official cloud browser game UI; single character name glyph only",
+    "sha256": "6010a76c0de519896cd9c3df8eb07009cf4cac945336c1f8c6586689e73180da"
   }
 }

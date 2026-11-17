@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { computed } from 'vue'
 import { NTag } from 'naive-ui'
-import { statusLabels, type RunEvent } from './api'
+import { apiPath, statusLabels, type RunEvent } from './api'
 import { collectCombatReports, durationLabel, runtimeMetrics } from './runPresentation'
 const props=withDefaults(defineProps<{runId:string;result:Record<string,any>;events?:RunEvent[]}>(),{events:()=>[]})
 const stamina=computed(()=>props.result.steps?.find((item:any)=>item.step==='stamina')?.details||(props.result.details?.plan?props.result.details:props.result))
@@ -27,13 +27,13 @@ const categories:Record<string,string>={character_exp:'角色经验',arc_exp:'�
 const evidence=computed(()=>({...props.result.input_evidence,...props.result.evidence}))
 const stages:Record<string,string>={before:'输入前',menu:'菜单展开',restored:'菜单收起',moved:'移动后',camera:'视角输入后',coffee_report:'收菜结果',mail_reward:'邮件奖励',activity_rewards:'活跃度奖励',battle_pass_tasks:'环期任务',battle_pass_free:'免费环期奖励',weekly_allowance:'本周领奖次数',cultivation_plan:'培养计划',game_task_failed:'停止时的游戏画面',furniture_empty:'家具领取次数',furniture_reward:'家具奖励'}
 function evidenceLabel(stage:string|number){const key=String(stage);return stages[key]||(key.startsWith('domain_reward_')?'副本领奖 '+key.slice(14):key.startsWith('weekly_reward_')?'周本领奖 '+key.slice(14):key)}
-function artifact(file:string){return `/api/v1/runs/${props.runId}/artifact?name=${encodeURIComponent(file)}`}
+function artifact(file:string){return apiPath(`/runs/${props.runId}/artifact?name=${encodeURIComponent(file)}`)}
 </script>
 <template>
   <section v-if="result.steps?.length" class="step-report">
     <h3>各项执行结果</h3>
-    <div v-for="step in result.steps" :key="step.step" class="step-outcome">
-      <div><b>{{step.name}}</b><NTag size="small" :type="step.status==='failed'?'error':step.verified?'success':'default'">{{statusLabels[step.status]||step.status}}</NTag></div>
+    <div v-for="step in result.steps" :key="step.module_id||step.step" class="step-outcome">
+      <div><b>{{step.name}}</b><NTag size="small" :type="step.status==='failed'?'error':step.status==='partial'?'warning':step.verified?'success':'default'">{{statusLabels[step.status]||step.status}}</NTag></div>
       <p>{{step.message}}</p><small>{{step.verified?'已核对游戏状态':step.details?.reward_verified?'奖励已确认，收尾未完成':'尚未确认完成'}}<span v-if="step.code"> · {{step.code}}</span></small>
     </div>
   </section>
@@ -48,7 +48,7 @@ function artifact(file:string){return `/api/v1/runs/${props.runId}/artifact?name
   </section>
   <section v-for="(report,index) in claimReports" :key="index" class="plan-report">
     <h3>{{report.name}} · 领奖记录</h3><p><b>已确认消耗 {{report.stamina_spent}} 体力</b></p>
-    <div class="report-table"><table><thead><tr><th>已领奖副本</th><th>消耗</th><th>体力余额变化</th></tr></thead><tbody><tr v-for="(claim,itemIndex) in report.claims" :key="itemIndex"><td>{{claim.target_name}}</td><td>{{claim.cost}}</td><td>{{claim.before}} → {{claim.after}}</td></tr></tbody></table></div>
+    <div class="report-table"><table><thead><tr><th>已领奖副本</th><th>消耗</th><th>结果</th></tr></thead><tbody><tr v-for="(claim,itemIndex) in report.claims" :key="itemIndex"><td>{{claim.target_name}}</td><td>{{claim.cost}}</td><td>已确认领奖</td></tr></tbody></table></div>
   </section>
   <section v-for="(report,index) in availabilityReports" :key="'availability-'+index" class="plan-report">
     <h3>{{report.name}} · 跳过与回退</h3>
@@ -56,8 +56,9 @@ function artifact(file:string){return `/api/v1/runs/${props.runId}/artifact?name
     <p v-for="(item,itemIndex) in report.fallbacks||[]" :key="'fallback-'+itemIndex">{{planLabels[item.from]||item.from}} → {{planLabels[item.to]||item.to}}：{{item.reason}}</p>
   </section>
   <section v-if="cityReport?.city_rounds?.length" class="plan-report">
+    <p v-if="cityReport.estimate_700">700 都市活力预计 {{cityReport.estimate_700.minutes}} 分钟、{{cityReport.estimate_700.rounds}} 轮。{{cityReport.estimate_700.basis}}</p>
     <h3>店长特供 · 结算记录</h3><p><b>已核对消耗 {{cityReport.vitality_spent}} 都市活力</b></p>
-    <div class="report-table"><table><thead><tr><th>关卡</th><th>活力变化</th><th>营业额</th><th>结果确认</th></tr></thead><tbody><tr v-for="(round,index) in cityReport.city_rounds" :key="index"><td>{{round.stage_name}}</td><td>{{round.before}} → {{round.after}}</td><td>{{round.revenue??'达标'}}<span v-if="round.target_revenue"> / {{round.target_revenue}}</span></td><td>{{round.zero_vitality_probe?'零活力流程测试':round.reward_verified?'奖励与扣减已确认':'扣减已确认，奖励待核对'}}</td></tr></tbody></table></div>
+    <div class="report-table"><table><thead><tr><th>关卡</th><th>活力消耗</th><th>星级</th><th>营业 / 完整循环</th><th>营业额</th><th>结果确认</th></tr></thead><tbody><tr v-for="(round,index) in cityReport.city_rounds" :key="index"><td>{{round.stage_name}}</td><td>{{round.cost}}</td><td>{{round.stars?`${round.stars} 星`:'历史未记录'}}</td><td>{{round.elapsed_seconds??'—'}} / {{round.cycle_seconds??'—'}} 秒</td><td>{{round.revenue??'达标'}}<span v-if="round.target_revenue"> / {{round.target_revenue}}</span></td><td>{{round.zero_vitality_probe?'零活力流程测试':round.reward_verified?'奖励与扣减已确认':'扣减已确认，奖励待核对'}}</td></tr></tbody></table></div>
   </section>
   <section v-for="(report,index) in combatReports" :key="'combat-'+index" class="plan-report">
     <h3>{{report.name}} · 战斗反馈</h3>

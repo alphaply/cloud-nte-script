@@ -8,8 +8,10 @@ from typing import Callable
 from pydantic import Field
 
 from cloud_nte.browser import BrowserSession, CloudSite, TaskError
+from cloud_nte.cloud_management import CloudParams, cloud_task
 from cloud_nte.game.runner import (
     GiftScanParams,
+    PlanRunParams,
     RoutineParams,
     StatusParams,
     city_task,
@@ -52,13 +54,18 @@ class TaskContext:
     artifact_dir: Path | None = None
     run_id: str = ""
     routine_config: dict | None = None
+    plan_config: dict | None = None
+    diagnostics: dict | None = None
+    account_state: dict | None = None
     combat_party: tuple[str, ...] | None = None
+    runtime_dir: Path | None = None
+    persist_state: Callable | None = None
     _vision: Vision | None = field(default=None, repr=False)
     _last_game_frame: bytes | None = field(default=None, repr=False)
 
     def vision(self) -> Vision:
         if self._vision is None:
-            self._vision = Vision(self.browser.chrome.parent.parent)
+            self._vision = Vision(self.runtime_dir or self.browser.chrome.parent.parent)
         return self._vision
 
 
@@ -325,6 +332,14 @@ async def probe_task(ctx: TaskContext, params: ProbeParams):
 
 
 TASKS = {
+    "cloud_management": {
+        "name": "云游戏管理", "description": "每日登录领取免费时长，领取三天内到期的礼包；不进入游戏",
+        "params": CloudParams, "run": cloud_task, "schedulable": True,
+    },
+    "routine_plan": {
+        "name": "任务清单", "description": "按清单中各模块的独立参数依次执行",
+        "params": PlanRunParams, "run": daily_task, "schedulable": True,
+    },
     "account_status": {
         "name": "读取账户状态",
         "description": "进入游戏读取体力、周本次数、活跃度与都市活力；不战斗、不领奖，会占用云时长",

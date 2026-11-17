@@ -549,6 +549,9 @@ class VisualGame:
         await self.wait_text(expected[page], contains=True)
 
     async def capture_evidence(self, label: str) -> str | None:
+        diagnostics = getattr(self.ctx, "diagnostics", None)
+        if diagnostics is not None and not diagnostics.get("screenshots", False):
+            return None
         if not self.ctx.artifact_dir:
             return None
         if not re.fullmatch(r"[a-z0-9_]{1,60}", label):

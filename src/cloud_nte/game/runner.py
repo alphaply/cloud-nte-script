@@ -20,7 +20,7 @@ from cloud_nte.game.house import furniture
 from cloud_nte.game.pearls import pearls
 from cloud_nte.game.visual import VisualGame
 from cloud_nte.game.weekly import read_allowance, weekly, weekly_operation
-from cloud_nte.routine import STEP_LABELS, FarmTarget, RoutineConfig, resolve_plan
+from cloud_nte.routine import FarmTarget, RoutineConfig, resolve_plan
 from cloud_nte.schemas import StrictModel
 
 
@@ -35,11 +35,21 @@ class GiftScanParams(RoutineParams):
     timeout_seconds: int = Field(default=1200, ge=120, le=3600)
 
 
+class PlanRunParams(RoutineParams):
+    plan_id: str = Field(min_length=1, max_length=32)
+    timing_id: str | None = Field(default=None, max_length=64)
+
+
 class StatusParams(RoutineParams):
     timeout_seconds: int = Field(default=1200, ge=120, le=3600)
 
 
 FATAL_CODES = {
+    "state_unconfirmed",
+    "party_restore_unconfirmed",
+    "heist_exit_unconfirmed",
+    "heist_extract_unconfirmed",
+    "witch_claim_unconfirmed",
     "mining_pass_not_closed",
     "video_stalled",
     "no_video",
@@ -90,7 +100,11 @@ async def inspect_plan(game, config):
     }
 
 
-async def execute_steps(game, config, steps):
+async def execute_steps(game, config, steps, *, modules=None):
+    from cloud_nte.game.city import city_vitality
+    from cloud_nte.plans import MODULE_LABELS, module_config
+
+    defaults = config
     handlers = {
         "mail": daily.mail,
         "coffee": lambda game: daily.coffee(game, config),
@@ -102,12 +116,35 @@ async def execute_steps(game, config, steps):
         "activity_rewards": daily.activity_rewards,
         "stamina": lambda game: stamina(game, config),
         "weekly": lambda game: weekly(game, config),
+        "city_vitality": lambda game: city_vitality(game, config),
     }
     outcomes = []
     game.step_results = outcomes
     for index, step in enumerate(steps):
-        name = STEP_LABELS[step]
+        module = modules[index] if modules is not None else None
+        if module:
+            config = module_config(defaults, module)
+        game.current_module_id = module.id if module else step
+        name = MODULE_LABELS.get(step, step)
+        from cloud_nte.account_activity import game_day
+
+        scheduled_today = (
+            not module or game_day(time.time(), config).isoweekday() in module.weekdays
+        )
+        if module and (not module.enabled or not scheduled_today):
+            outcomes.append(
+                {
+                    "step": step,
+                    "module_id": module.id,
+                    "name": name,
+                    "status": "skipped",
+                    "verified": True,
+                    "message": "模块已停用" if not module.enabled else "今天不在此模块的执行星期内",
+                }
+            )
+            continue
         started = time.monotonic()
+        game.pending_step_results = []
         game.ctx.emit(
             {
                 "type": "task_phase",
@@ -116,9 +153,14 @@ async def execute_steps(game, config, steps):
             }
         )
         try:
-            if step not in handlers:
+            if step in {"witch", "heist", "overworld"}:
+                from cloud_nte.game.adventures import run_adventure
+
+                result = asdict(await run_adventure(game, config, step))
+            elif step not in handlers:
                 raise TaskError("module_unavailable", f"{name}的浏览器执行模块尚未就绪")
-            result = asdict(await handlers[step](game))
+            else:
+                result = asdict(await handlers[step](game))
         except TaskError as exc:
             if exc.status == "waiting_login" or exc.code in FATAL_CODES:
                 raise
@@ -131,8 +173,10 @@ async def execute_steps(game, config, steps):
                 "details": exc.details,
             }
         result.update({"step": step, "name": name})
+        result["module_id"] = game.current_module_id
         result["elapsed_seconds"] = round(time.monotonic() - started, 2)
         outcomes.append(result)
+        game.pending_step_results = []
         game.ctx.emit(
             {
                 "type": "step_result",
@@ -160,10 +204,11 @@ async def execute_steps(game, config, steps):
                 result["recovery_error"] = recovery_error.code
                 # Preserve the causal failure instead of calling every remaining
                 # module on the same obstructed screen and reporting false bugs.
-                for pending in steps[index + 1 :]:
+                for pending_index, pending in enumerate(steps[index + 1 :], index + 1):
                     skipped = {
                         "step": pending,
-                        "name": STEP_LABELS[pending],
+                        "name": MODULE_LABELS.get(pending, pending),
+                        "module_id": modules[pending_index].id if modules is not None else pending,
                         "status": "skipped",
                         "verified": False,
                         "code": "previous_screen_unrecovered",
@@ -189,13 +234,13 @@ async def execute_steps(game, config, steps):
             )
     counts = {
         status: sum(result["status"] == status for result in outcomes)
-        for status in ("succeeded", "skipped", "failed")
+        for status in ("succeeded", "partial", "skipped", "failed")
     }
     return {
-        "status": "failed" if counts["failed"] else "succeeded",
+        "status": "failed" if counts["failed"] else "partial" if counts["partial"] else "succeeded",
         "steps": outcomes,
         "message": f"已处理 {len(outcomes)} 项日常：完成 {counts['succeeded']} 项，"
-        f"跳过 {counts['skipped']} 项，失败 {counts['failed']} 项",
+        f"部分完成 {counts['partial']} 项，跳过 {counts['skipped']} 项，失败 {counts['failed']} 项",
     }
 
 
@@ -218,6 +263,36 @@ async def run_game(ctx, params, operation):
             await enter_world(ctx)
             stage = "execute_task"
             game = VisualGame(ctx)
+            if (ctx.account_state or {}).get("party_recovery"):
+                from cloud_nte.game.party import finish_restore
+
+                await finish_restore(game)
+            base_emit = ctx.emit
+
+            def scoped_emit(event):
+                if event.get("type") in {"step_result", "task_phase", "combat_summary"}:
+                    event = {
+                        **event,
+                        "details": {
+                            **event.get("details", {}),
+                            "module_id": event.get("details", {}).get("module_id")
+                            or getattr(game, "current_module_id", None),
+                        },
+                    }
+                base_emit(event)
+
+            ctx.emit = scoped_emit
+            if getattr(ctx, "plan_config", None):
+                from cloud_nte.game.navigation import read_stamina
+
+                await game.guide("domains")
+                try:
+                    await read_stamina(game)
+                except TaskError as exc:
+                    if exc.code != "stamina_unreadable":
+                        raise
+                    ctx.log("本次体力采样未读清，领取奖励前会重新核对")
+                await game.ensure_map()
             result = await operation(game, config)
             result["evidence"] = game.evidence
             return result
@@ -229,7 +304,14 @@ async def run_game(ctx, params, operation):
                 evidence = game.evidence
             except Exception:
                 pass
-        if not evidence and ctx.artifact_dir and ctx._last_game_frame:
+        if (
+            not evidence
+            and ctx.artifact_dir
+            and ctx._last_game_frame
+            and (getattr(ctx, "diagnostics", None) or {}).get(
+                "screenshots", getattr(ctx, "diagnostics", None) is None
+            )
+        ):
             filename = f"{ctx.run_id}_last_game_frame.png"
             try:
                 (ctx.artifact_dir / filename).write_bytes(ctx._last_game_frame)
@@ -253,7 +335,9 @@ async def run_game(ctx, params, operation):
             if isinstance(exc, TimeoutError)
             else "游戏模块执行异常，已停止并保留诊断画面",
             "evidence": evidence,
-            "steps": game.step_results if game else [],
+            "steps": (game.step_results + getattr(game, "pending_step_results", []))
+            if game
+            else [],
             "details": {"stage": stage, **(exc.details if isinstance(exc, TaskError) else {})},
         }
     finally:
@@ -263,6 +347,15 @@ async def run_game(ctx, params, operation):
 
 async def daily_task(ctx, params):
     async def operation(game, config):
+        if getattr(ctx, "plan_config", None):
+            from cloud_nte.plans import PlanInput
+
+            plan = PlanInput.model_validate(ctx.plan_config)
+            result = await execute_steps(
+                game, plan.defaults, [m.kind for m in plan.modules], modules=plan.modules
+            )
+            result["plan_name"] = plan.name
+            return result
         return await execute_steps(game, config, config.steps)
 
     return await run_game(ctx, params, operation)
