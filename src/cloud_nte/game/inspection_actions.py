@@ -384,11 +384,16 @@ async def party_probe(game, command):
 
 async def heist_probe(game, command):
     """Allow a bounded developer action to be cancelled while preserving cleanup."""
+    return await stoppable_action(game, _heist_probe(game, command),
+                                  "heist_inspection_stopped", "已停止粉爪诊断并完成退出恢复")
+
+
+async def stoppable_action(game, action, code, message):
     from cloud_nte.browser import TaskError
 
     stop_file = game.ctx.artifact_dir / "stop-action"
     stop_file.unlink(missing_ok=True)
-    operation = asyncio.create_task(_heist_probe(game, command))
+    operation = asyncio.create_task(action)
     try:
         while not operation.done():
             if stop_file.exists():
@@ -397,7 +402,7 @@ async def heist_probe(game, command):
                 try:
                     await operation
                 except asyncio.CancelledError:
-                    raise TaskError("heist_inspection_stopped", "已停止粉爪诊断并完成退出恢复") from None
+                    raise TaskError(code, message) from None
             await asyncio.sleep(.2)
         return await operation
     finally:
@@ -634,7 +639,264 @@ async def _heist_probe(game, command):
         await asyncio.to_thread(save_trace)
 
 
+async def overworld_checklist(game, command):
+    """Run the checklist handler on team five against the current account's journal."""
+    from importlib import import_module, reload
+
+    from sqlalchemy import select
+
+    from cloud_nte.browser import TaskError
+    from cloud_nte.db import make_database
+    from cloud_nte.game.runner import execute_steps
+    from cloud_nte.models import Account
+
+    # Both come from the same import generation in a retained diagnostic
+    # session; other actions may have hot-reloaded the routine module.
+    from cloud_nte.plans import ModuleInstance, RoutineConfig
+
+    for name in ("combat_capture", "combat_observer", "overworld_navigation", "overworld_field", "overworld_landmarks", "overworld_progress", "overworld_combat",
+                 "overworld_patrol", "overworld", "adventures"):
+        reload(import_module("cloud_nte.game." + name))
+    from cloud_nte.game.overworld_progress import (
+        encounter_rates,
+        periods,
+        read_periods,
+        save_period,
+    )
+
+    path = game.ctx.artifact_dir.parent / "cloud-nte.db"
+    engine, sessions = make_database(f"sqlite:///{path.as_posix()}")
+    old_persist = game.ctx.persist_state
+    old_state = game.ctx.account_state
+    acceptance = command.get("acceptance") is True
+    output = game.ctx.artifact_dir / "overworld_road_acceptance.json"
+    try:
+        with sessions() as db:
+            account = db.scalar(select(Account).where(Account.expected_uid == game.ctx.expected_uid))
+            if account is None:
+                raise ValueError("未找到当前诊断账号")
+            account_id, uid = account.id, account.expected_uid
+            defaults = RoutineConfig.model_validate(account.routine_config or {})
+            settings = defaults.overworld.model_copy(update={"team_slot": 5, "max_rounds": 1,
+                                                             "material_targets": {}, "weekly_safes": False})
+            module = ModuleInstance(kind="overworld", params={"overworld": settings.model_dump()})
+            keys = periods(defaults)
+            state = read_periods(db, account_id, uid, keys)
+            if acceptance:
+                state = {}
+                if output.is_file():
+                    saved = json.loads(output.read_text(encoding="utf-8"))
+                    if saved.get("account") == account_id and saved.get("uid") == uid:
+                        state = {k:v for k,v in saved["progress"].items() if k in keys}
+                game.ctx.log("第五队实机验收，从正常清单入口运行，验收进度单独保存")
+            game.ctx.account_state = {**(game.ctx.account_state or {}), "overworld": state,
+                "overworld_rates": encounter_rates(db, account_id, uid, keys[0])}
+
+        async def persist(kind, identity, details):
+            if kind != "overworld":
+                raise ValueError("未知的锄地进度")
+            if acceptance:
+                state[identity] = details
+                temporary = output.with_suffix(".tmp")
+                temporary.write_text(json.dumps({"account": account_id, "uid": uid, "progress": state},
+                                                ensure_ascii=False, indent=2), encoding="utf-8")
+                temporary.replace(output)
+                return
+            with sessions.begin() as db:
+                save_period(db, account_id, uid, identity, details)
+
+        game.ctx.persist_state = persist
+        try:
+            return await stoppable_action(game, execute_steps(game, defaults, ["overworld"], modules=[module]),
+                                          "overworld_inspection_stopped", "已停止演训场诊断并释放输入")
+        except TaskError as error:
+            if error.code == "overworld_retreat_unconfirmed":
+                raise TaskError("inspection_retreat_unconfirmed", error.message, details=error.details) from error
+            raise
+    finally:
+        game.ctx.persist_state = old_persist
+        if acceptance:
+            game.ctx.account_state = old_state
+        engine.dispose()
+
+
+async def overworld_scout(game, command):
+    """One bounded scouting input in the retained browser, without starting combat."""
+    from cloud_nte.browser import TaskError
+
+    phase = command.get("phase")
+    if phase == "look":
+        from importlib import import_module, reload
+
+        field = reload(import_module("cloud_nte.game.overworld_field"))
+        from cloud_nte.game.overworld_navigation import reference
+
+        await game.ensure_map()
+        async def view():
+            for _ in range(7):
+                pixels = reference(await game.frame(fresh=True))
+                if field.field_hud(pixels):
+                    return field.minimap(pixels)
+                await asyncio.sleep(.22)
+            await game.capture_evidence("overworld_camera_hud")
+            raise TaskError("overworld_camera_unconfirmed", "找敌测试需要大世界角色和血量界面")
+
+        sweep = field.CameraSweep(await view(), 1)
+        turns = []
+        short = command.get("short") is True
+        started = time.monotonic()
+        for _ in range(24):
+            if short and sweep.short_done(time.monotonic()-started):
+                break
+            await sweep.step(game, lambda: not short or not sweep.short_done(time.monotonic()-started), short=short)
+            yaw = sweep.observe(await view())
+            turns.append(round(yaw,1) if yaw is not None else None)
+            if len(turns) % 6 == 0:
+                game.ctx.log(f"转镜采样 {len(turns)} 段，地标累计约 {sweep.degrees:.0f}°")
+            if sweep.complete:
+                break
+        if short:
+            elapsed = round(time.monotonic()-started, 2)
+            game.ctx.log(f"限时找敌实测：转镜约 {sweep.degrees:.0f}°，含画面核对 {elapsed:.1f} 秒")
+            return {"short_scan": True, "degrees": round(sweep.degrees), "elapsed": elapsed}
+        game.ctx.log(f"原地转镜实测：累计约 {sweep.degrees:.0f}°，"
+                     + ("已重新看到起始地标" if sweep.complete else "未确认转完一圈"))
+        return {"full_turn": sweep.complete, "degrees": round(sweep.degrees),
+                "increments": turns, "used_mouse": sweep.trusted}
+    if phase == "sample":
+        from importlib import import_module, reload
+        for name in ("overworld_field", "overworld_landmarks", "overworld_progress", "overworld_patrol", "overworld_combat"):
+            reload(import_module("cloud_nte.game." + name))
+        from cloud_nte.game.overworld_combat import fight_field, watch_walk
+        from cloud_nte.game.overworld_landmarks import (
+            CENTRAL_EAST,
+            CENTRAL_NORTHWEST,
+            CENTRAL_SOUTH,
+            CENTRAL_WEST,
+            NE_BRIDGE,
+            NORTH_TURN,
+            SOUTHWEST_CAMP,
+            SOUTHWEST_FORK,
+            SOUTHWEST_STREET,
+            PatrolStop,
+            atlas,
+        )
+        from cloud_nte.game.overworld_patrol import position, walk_to_stop
+        from cloud_nte.game.overworld_progress import LootFeed
+        from cloud_nte.routine import RoutineConfig
+
+        area = command.get("area")
+        # Survey waypoints are measured separately from the account's daily circuit.
+        if area == "central":
+            goals = [(PatrolStop("中央院区", atlas(320,452)), False),
+                     (PatrolStop("中央南街东端", CENTRAL_SOUTH), False),
+                     (PatrolStop("中央东街北口", CENTRAL_EAST), False),
+                     (PatrolStop("院区西北路口", CENTRAL_NORTHWEST), False),
+                     (PatrolStop("院区西街南口", CENTRAL_WEST), False)]
+        elif area == "crossing":
+            goals = [(PatrolStop("东北桥", NE_BRIDGE), False),
+                     (PatrolStop("东北桥西岸试接点", atlas(510,300)), True),
+                     (PatrolStop("中央东街北口", CENTRAL_EAST), False)]
+        elif area == "fence":
+            goals = [(PatrolStop("西岸弯道东端", atlas(510,300)), False),
+                     (PatrolStop("中央东街北口", CENTRAL_EAST), False)]
+        elif area == "northwest":
+            goals = [(PatrolStop("院区西北路口", CENTRAL_NORTHWEST), False),
+                     (PatrolStop("北环东弯", NORTH_TURN), False),
+                     (PatrolStop("北侧环路", atlas(302,96)), False),
+                     (PatrolStop("西侧营道", atlas(80,433)), False),
+                     (PatrolStop("西南营房", SOUTHWEST_CAMP), False),
+                     (PatrolStop("西南岔口", SOUTHWEST_FORK), False),
+                     (PatrolStop("西南营道", SOUTHWEST_STREET), False)]
+        else:
+            raise ValueError("未知的营区采样路段")
+        from cloud_nte.game.overworld_progress import periods
+        identity = {"area": area, "uid": game.ctx.expected_uid, "game_day": periods(RoutineConfig())[0]}
+        record = {**identity, "checks": [], "encounters": [], "materials": {}, "unread": []}
+        output = game.ctx.artifact_dir / f"overworld_sample_{area}.json"
+        if output.is_file():
+            old = json.loads(output.read_text(encoding="utf-8"))
+            if all(old.get(k) == v for k, v in identity.items()) and command.get("restart") is not True:
+                record = old
+        async def save():
+            output.write_text(json.dumps(record, ensure_ascii=False, indent=2), encoding="utf-8")
+        async def survey():
+            await game.ensure_map()
+            at = await position(game)
+            from cloud_nte.game.automatic_combat import prepare
+            config = RoutineConfig().combat
+            await prepare(game, config, force=True, team_slot=5)
+            feed = LootFeed(record)
+            for stop, direct in goals:
+                if any(check["name"] == stop.name for check in record["checks"]):
+                    continue
+                game.ctx.log("第五队采样，前往" + stop.name)
+                record["active_point"] = stop.name
+                async def encounter():
+                    game.ctx.log(stop.name + "途中确认敌条，开始原地轮转")
+                    contact = {"point": stop.name, "last_position": record.get("position", at),
+                               "observed_at": time.time(), **getattr(game, "overworld_encounter_leg", {})}
+                    record["encounters"].append(contact)
+                    await save()
+                    await fight_field(game, config, feed, save)
+                    contact["cleared_at"] = time.time()
+                    await save()
+                    return True
+                async def checkpoint(p):
+                    record["position"] = p
+                    record.setdefault("fixes", []).append({"toward": stop.name, "position": p,
+                            "expected": getattr(game, "overworld_walk_target", None), "time": time.time()})
+                    await save()
+                options = {"make_leg": lambda a,b: [b], "radius": .029} if direct else {}
+                at = await walk_to_stop(game, stop, at, watch_walk, encounter, checkpoint, **options)
+                record["checks"].append({"name": stop.name, "position": at})
+                game.ctx.log(f"采样到点：{stop.name}（{at[0]:.3f}, {at[1]:.3f}）")
+                await save()
+            return record
+        return await stoppable_action(game, survey(), "overworld_survey_stopped", "已停止场内采样")
+    if phase == "prepare_team":
+        from cloud_nte.game.city import teleport_owner_tower
+        from cloud_nte.game.party import prepare_combat_party
+
+        await game.ensure_map()
+        if command.get("recover"):
+            await teleport_owner_tower(game)
+        party = await prepare_combat_party(game, 5)
+        game.ctx.combat_party_slot = party["slot"]
+        game.ctx.combat_party = tuple(party["members"])
+        return party
+    if phase == "wheel":
+        await game.ensure_map()
+        control = game.browser.input
+        await control.key_down("t")
+        try:
+            await asyncio.sleep(1)
+            frame = await game.frame(fresh=True)
+            (game.ctx.artifact_dir / "overworld_vehicle_wheel.png").write_bytes(frame.data)
+        finally:
+            await control.key_up("t")
+    elif phase == "walk":
+        key = command.get("key", "w")
+        seconds = float(command.get("seconds", 1))
+        if key not in {"w", "a", "s", "d"} or not 0.05 <= seconds <= 16:
+            raise ValueError("踩点移动需要方向键及 0.05–16 秒的时长")
+        await game.checkpoint()
+        await game.browser.input.hold(key, seconds)
+    elif phase in {"summon", "autodrive", "dismount", "bag"}:
+        await game.press({"summon": "t", "autodrive": "t", "dismount": "f", "bag": "b"}[phase])
+    elif phase == "route":
+        from importlib import import_module, reload
+
+        navigation = reload(import_module("cloud_nte.game.overworld_navigation"))
+        return await navigation.scout(game, command)
+    else:
+        raise TaskError("overworld_scout_action", "未知的锄地踩点动作")
+    return {"phase": phase}
+
+
 HANDLERS = {
+    "overworld_checklist": overworld_checklist,
+    "overworld_scout": overworld_scout,
     "heist_probe": heist_probe,
     "party_probe": party_probe,
     "witch": witch,

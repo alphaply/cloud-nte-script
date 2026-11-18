@@ -56,7 +56,9 @@ async def prepare(game, config, *, force=False, team_slot=None):
 
 async def execute_input(game, decision):
     control = game.browser.input
-    if decision.kind == "attack":
+    if decision.kind in {"attack", "jump_attack"}:
+        if decision.kind == "jump_attack":
+            await control.hold("Space", .08)
         await game.browser.page.mouse.down()
         try:
             await asyncio.sleep(0.06)

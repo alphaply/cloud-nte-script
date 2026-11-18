@@ -1,7 +1,7 @@
 """Account routine configuration and deterministic cultivation/weekday precedence."""
 
 from datetime import datetime, timedelta
-from typing import Literal
+from typing import Annotated, Literal
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 from pydantic import Field, field_validator, model_validator
@@ -190,6 +190,11 @@ class OverworldConfig(StrictModel):
     team_slot: int = Field(default=1, ge=1, le=10)
     vehicle: str = Field(default="", max_length=80)
     materials: list[str] = Field(default_factory=list, max_length=30)
+    material_targets: dict[
+        Annotated[str, Field(min_length=1, max_length=60, pattern=r"^\S(?:.*\S)?$")],
+        Annotated[int, Field(strict=True, ge=1)],
+    ] = Field(default_factory=dict, max_length=30)
+    weekly_safes: bool = False
     max_rounds: int = Field(default=1, ge=1, le=50)
     max_minutes: int = Field(default=30, ge=1, le=240)
 

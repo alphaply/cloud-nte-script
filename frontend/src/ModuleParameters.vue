@@ -5,6 +5,21 @@ import CombatTeamSelect from './CombatTeamSelect.vue'
 const model=defineModel<Record<string,any>>({required:true})
 defineProps<{kind:string;catalog:any;help?:{summary:string;description:string}}>()
 const regular=(categories:Record<string,string>)=>Object.fromEntries(Object.entries(categories).filter(([key])=>key!=='weekly'))
+function overworldMaterials(): string[] {
+  const settings = model.value.overworld
+  return [...new Set<string>([...(settings.materials || []), ...Object.keys(settings.material_targets || {})])]
+}
+function setOverworldMaterials(names: string[]) {
+  const settings = model.value.overworld
+  settings.materials = [...new Set(names.map(name=>name.trim()).filter(Boolean))]
+  settings.material_targets = Object.fromEntries(Object.entries(settings.material_targets || {}).filter(([name])=>settings.materials.includes(name)))
+}
+function setMaterialTarget(name: string, value: number | null) {
+  const targets = {...model.value.overworld.material_targets}
+  if (value === null) delete targets[name]
+  else targets[name] = value
+  model.value.overworld.material_targets = targets
+}
 function addGift(){model.value.gifts.push({character:'',gift:'普通礼物',selection:'liked_normal',count:1,inventory_reserve:0,skip_max_affection:true,prefer_batch:true,template_png:''})}
 </script>
 <template>
@@ -40,7 +55,20 @@ function addGift(){model.value.gifts.push({character:'',gift:'普通礼物',sele
       <p class="helper">狗哥 B 路线已完成浏览器实机搜刮和撤离。到达结算页并返回大世界后计入成功轮数，运行详情分别记录方斯收益、爪爪币和藏品价值。</p>
       <p class="helper">按路线指定的角色开门，第一部电梯优先避战，第二部电梯清怪。必经交互失败时保存现场并退出。角色倒地后可使用持有的复活道具，确认恢复后继续。</p>
     </template>
-    <template v-else-if="kind==='overworld'"><div class="field-grid"><label>预设队伍<NInputNumber v-model:value="model.overworld.team_slot" :min="1" :max="10"/></label><label>召唤车辆<NInput v-model:value="model.overworld.vehicle" placeholder="游戏中的车辆名称"/></label><label>最多轮数<NInputNumber v-model:value="model.overworld.max_rounds" :min="1" :max="50"/></label><label>运行上限（分钟）<NInputNumber v-model:value="model.overworld.max_minutes" :min="1" :max="240"/></label></div><label>材料筛选<NSelect v-model:value="model.overworld.materials" multiple filterable tag :options="[]" placeholder="留空收集路线内全部材料"/></label><p class="helper">路线适配中，当前不能启用；召车、自动驾驶与掉落识别尚未接入。</p></template>
+    <template v-else-if="kind==='overworld'">
+      <p class="helper">在背包快捷栏第一格装备支持智能驾驶的摩托车。出发前请激活废弃演训场南侧的电话亭。</p>
+      <div class="field-grid">
+        <label>预设队伍<NInputNumber v-model:value="model.overworld.team_slot" :min="1" :max="10"/></label>
+        <label>每日最多轮数<NInputNumber v-model:value="model.overworld.max_rounds" :min="1" :max="50"/></label>
+        <label>运行上限（分钟）<NInputNumber v-model:value="model.overworld.max_minutes" :min="1" :max="240"/></label>
+      </div>
+      <label>关注的材料<NSelect :value="overworldMaterials()" multiple filterable tag :options="overworldMaterials().map(name=>({label:name,value:name}))" placeholder="输入材料名称，留空显示全部" @update:value="setOverworldMaterials"/></label>
+      <div v-for="name in overworldMaterials()" :key="name" class="field-grid">
+        <label>{{name}} 的本轮数量目标<NInputNumber :value="model.overworld.material_targets?.[name] ?? null" clearable :min="1" :precision="0" placeholder="仅统计" @update:value="value=>setMaterialTarget(name,value)"/></label>
+      </div>
+      <p class="helper">填了数量的材料全部达标后，在当前战斗结束时收工。留空则巡完整条路线。</p>
+      <div class="switch-line"><div><b>每周保险箱</b><p>单独的传送点和路线，实机验收后开放。</p></div><NSwitch :value="false" disabled aria-label="每周保险箱"/></div>
+    </template>
     <p v-else class="helper">按当前游戏状态处理；已经完成或没有可领取内容时正常跳过。</p>
   </div>
 </template>

@@ -14,10 +14,14 @@ async def test_viewer_serves_only_its_preview_and_rejects_control_requests(tmp_p
     viewer = InspectionViewer(SimpleNamespace(), tmp_path)
     viewer.start_server()
     viewer.frame = (b"test-jpeg", time.monotonic())
+    viewer.log("东侧桥头：转镜寻找敌条")
     try:
         async with httpx.AsyncClient() as client:
             page = await client.get(viewer.url)
             assert page.status_code == 200 and "只读观看" in page.text
+            assert "执行日志" in page.text
+            events = (await client.get(viewer.url + "events.json")).json()
+            assert events[0]["message"] == "东侧桥头：转镜寻找敌条" and events[0]["id"] == 1
             frame = await client.get(viewer.url + "frame.jpg")
             assert frame.content == b"test-jpeg"
             assert float(frame.headers["X-Frame-Age"]) >= 0
@@ -53,6 +57,8 @@ async def test_live_viewer_input_cannot_reach_game_or_change_game_geometry(tmp_p
         try:
             page = await context.new_page()
             await page.goto(viewer.url)
+            viewer.log("第五队开始巡点")
+            await page.get_by_text("第五队开始巡点", exact=False).last.wait_for()
             await page.wait_for_function("picture.complete && picture.naturalWidth===320")
             await page.mouse.click(250, 200)
             await page.keyboard.press("Escape")

@@ -156,6 +156,7 @@ class InspectionPause:
             if confirmed >= 2:
                 self.paused = True
                 self.next_check = monotonic() + 5
+                self.game.ctx.log("诊断已暂停，手机菜单已确认，键鼠已释放")
                 return {
                     "paused_in_menu": True,
                     **({"returned_from_guide": True} if returned_from_guide else {}),

@@ -126,6 +126,7 @@ class ActivityTotals(BaseModel):
 
 class ActivityDay(ActivityTotals):
     game_date: str
+    material_drops: dict[str, int] = Field(default_factory=dict)
 
 
 class ActivityWeek(BaseModel):

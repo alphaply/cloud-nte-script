@@ -33,7 +33,7 @@ TILES = {
 }
 ATLAS_SIZE = (870, 248)
 
-CAPTURE = """({tiles,width,height}) => {
+CAPTURE = """({tiles,width,height,jpeg}) => {
  const video=document.querySelector('#gameVideo video');
  if (!video || video.readyState<2 || !video.videoWidth) return {error:'no_video'};
  let state=window.__cloudNteCombatCapture;
@@ -57,13 +57,14 @@ CAPTURE = """({tiles,width,height}) => {
  }
  if(state.frame===state.lastRead) return {unchanged:true,ageMs:performance.now()-state.at};
  const start=performance.now();
+ const frameAge=start-state.at;
  try{
    for(const [x,y,w,h,dx,dy,dw=w,dh=h] of Object.values(tiles))
      state.ctx.drawImage(video,x*video.videoWidth/1920,y*video.videoHeight/1080,
        w*video.videoWidth/1920,h*video.videoHeight/1080,dx,dy,dw,dh);
-   const data=state.canvas.toDataURL('image/png').split(',')[1];
+   const data=state.canvas.toDataURL(jpeg?'image/jpeg':'image/png',.90).split(',')[1];
    state.lastRead=state.frame;
-   return {data,frame:state.frame,mediaTime:state.mediaTime,ageMs:performance.now()-state.at,
+   return {data,frame:state.frame,mediaTime:state.mediaTime,ageMs:frameAge,
       canvasMs:performance.now()-start,rvfc:!!video.requestVideoFrameCallback};
  }catch(error){return {error:'canvas_unavailable',reason:error.name};}
 } """
@@ -90,6 +91,7 @@ class VideoTiles:
 class VideoTileSource:
     def __init__(self, game):
         self.game = game
+        self.jpeg = False
         self.fallback = False
         self.layout = dict(TILES)
         self.size = ATLAS_SIZE
@@ -98,11 +100,15 @@ class VideoTileSource:
 
     def set_extra_regions(self, regions):
         layout, width, height = dict(TILES), ATLAS_SIZE[0], ATLAS_SIZE[1]
-        for name, (x, y, w, h) in regions.items():
+        for name, region in regions.items():
+            x, y, w, h, *destination = region
             if name in layout or min(x, y) < 0 or min(w, h) <= 0 or x + w > 1920 or y + h > 1080:
                 raise ValueError("Invalid mechanic capture region")
-            layout[name] = (x, y, w, h, 0, height)
-            width, height = max(width, w), height + h
+            if destination and (len(destination) != 2 or min(destination) <= 0):
+                raise ValueError("Invalid capture size")
+            dw, dh = destination or (w, h)
+            layout[name] = (x, y, w, h, 0, height, *destination)
+            width, height = max(width, dw), height + dh
         self.layout, self.size = layout, (width, height)
 
     async def capture(self):
@@ -115,6 +121,7 @@ class VideoTileSource:
                     "tiles": layout,
                     "width": size[0],
                     "height": size[1],
+                    "jpeg": self.jpeg,
                 },
             )
             if result.get("error") == "canvas_unavailable":

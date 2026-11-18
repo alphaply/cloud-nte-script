@@ -5,6 +5,10 @@ from cloud_nte.plans import PENDING_MODULES
 
 
 async def run_adventure(game, config, kind):
+    if kind == "overworld":
+        from cloud_nte.game.overworld import overworld
+
+        return await overworld(game, config)
     if kind == "witch":
         from cloud_nte.game.witch import witch
 

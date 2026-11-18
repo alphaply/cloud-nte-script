@@ -12,6 +12,22 @@ const claimReports=computed(()=>{
   return reports
 })
 const cityReport=computed(()=>props.result.details?.city_rounds?props.result.details:props.result.steps?.find((item:any)=>item.details?.city_rounds)?.details)
+const patrolReports=computed(()=>{
+  const steps=(props.result.steps || []).filter((step:any)=>step.step==='overworld' && step.details?.route)
+  const reports = steps.length ? steps : props.result.details?.route==='废弃演训场'
+    ? [{details:props.result.details,message:props.result.message,elapsed_seconds:props.result.details.elapsed_seconds}] : []
+  return reports.map((step:any) => {
+    const d=step.details
+    const selected = [...new Set<string>([...(d.material_filter || []), ...Object.keys(d.material_targets || {})])]
+    const names = selected.length ? selected : Object.keys(d.materials || {})
+    return {...step, displayMaterials:names.map(name=>({name, quantity:d.materials?.[name] ?? 0}))}
+  })
+})
+const patrolReasons:Record<string,string>={route:'巡完全部点位',targets:'达到本轮材料目标',time_limit:'达到时限',already_done:'本游戏日已完成',phone_locked:'电话亭未激活',bike_missing:'第一格缺少可用摩托车'}
+function encounterCount(round:any, point:string, count:number) {
+  const pending = (round.unconfirmed_encounters || []).some((item:any)=>item.point===point) || round.pending_encounter?.point===point
+  return count ? count+' 场'+(pending?'，另有待核对遭遇':'') : pending?'遭遇待核对':'本次未遇敌'
+}
 const availabilityReports=computed(()=>{
   const reports=(props.result.steps||[]).filter((step:any)=>step.details?.unavailable_targets?.length||step.details?.fallbacks?.length).map((step:any)=>({name:step.name,...step.details}))
   const hasPlanChange=(value:any)=>value?.unavailable_targets?.length||value?.fallbacks?.length
@@ -47,6 +63,29 @@ function artifact(file:string){return apiPath(`/runs/${props.runId}/artifact?nam
         </table>
       </section>
     </div>
+  </section>
+  <section v-for="(step,index) in patrolReports" :key="'patrol-'+index" class="plan-report">
+    <h3>废弃演训场 · {{step.details.game_day}}</h3>
+    <p>{{patrolReasons[step.details.stop_reason] || step.message}} · 本次确认 {{step.details.run_battles ?? step.details.battles}} 场战斗<span v-if="step.elapsed_seconds != null"> · 本次用时 {{durationLabel(step.elapsed_seconds)}}</span></p>
+    <p v-if="step.details.run_visited?.length">本次到访　{{step.details.run_visited.join(' → ')}}</p>
+    <div v-for="(round,roundIndex) in step.details.rounds" :key="Number(roundIndex)">
+      <b>第 {{Number(roundIndex)+1}} 圈 · 已巡 {{round.visited.length}} / {{round.total_points ?? step.details.total_points}} 点</b>
+      <p v-if="round.visited.length">{{round.visited.join(' → ')}}</p>
+      <p v-if="round.minimap_fixes || round.world_map_fixes">场内定位　小地图 {{round.minimap_fixes}} 次 · 大地图 {{round.world_map_fixes}} 次</p>
+      <p v-if="round.point_battles"><span v-for="(count,point) in round.point_battles" :key="point">{{point}} {{encounterCount(round,String(point),Number(count))}}　</span></p>
+      <p v-if="round.unread?.length">数量待核对　{{round.unread.join('、')}}</p>
+      <details v-if="round.receipts?.length"><summary>逐条拾取记录（{{round.receipts.length}}）</summary>
+        <p v-for="(pickup,i) in round.receipts" :key="i">{{pickup.point}}　{{pickup.name}} × {{pickup.quantity}}
+          <a v-if="pickup.evidence && pickup.run_id && pickup.run_id!=='inspection'" :href="apiPath('/runs/'+encodeURIComponent(pickup.run_id)+'/artifact?name='+encodeURIComponent(pickup.evidence))" target="_blank" rel="noopener">提示画面</a>
+        </p>
+      </details>
+      <p v-for="(target,name) in step.details.material_targets" :key="name">{{name}} 本轮 {{round.materials[name]??0}} / {{target}}</p>
+    </div>
+    <div v-if="step.displayMaterials.length" class="report-table"><table>
+      <thead><tr><th>材料</th><th>本次实收</th><th>本游戏日累计</th></tr></thead>
+      <tbody><tr v-for="item in step.displayMaterials" :key="item.name"><td>{{item.name}}</td><td>{{step.details.run_materials?.[item.name]??0}}</td><td>{{item.quantity}}</td></tr></tbody>
+    </table></div>
+    <p v-else>尚无已确认数量的材料。</p>
   </section>
   <section v-if="stamina.plan" class="plan-report">
     <h3>本次体力安排</h3><p>{{stamina.plan.explanation}}</p>

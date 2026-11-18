@@ -16,6 +16,7 @@ def session(menu, hud=True):
         return next(menu) if label == "环期赏令" else False
 
     game = SimpleNamespace(
+        ctx=SimpleNamespace(log=Mock()),
         browser=SimpleNamespace(input=SimpleNamespace(release=AsyncMock())),
         find=AsyncMock(side_effect=find),
         texts=AsyncMock(return_value=[]),

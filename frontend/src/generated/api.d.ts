@@ -777,6 +777,10 @@ export interface components {
             gifts_sent: number;
             /** Game Date */
             game_date: string;
+            /** Material Drops */
+            material_drops?: {
+                [key: string]: number;
+            };
         };
         /** ActivityTotals */
         ActivityTotals: {
@@ -1275,6 +1279,15 @@ export interface components {
             vehicle: string;
             /** Materials */
             materials?: string[];
+            /** Material Targets */
+            material_targets?: {
+                [key: string]: number;
+            };
+            /**
+             * Weekly Safes
+             * @default false
+             */
+            weekly_safes: boolean;
             /**
              * Max Rounds
              * @default 1

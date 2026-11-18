@@ -324,13 +324,16 @@ async def test_manual_budget_does_not_limit_cultivation_or_requested_cleanup(far
     assert result.status == "partial"
 
 
-def test_unavailable_routes_are_advertised_and_rejected_before_execution(client, account):
+def test_verified_overworld_is_available_and_safes_remain_gated(client, account):
     catalog = client.get("/api/v1/modules").json()
-    assert not next(m for m in catalog["modules"] if m["kind"] == "overworld")["available"]
+    assert next(m for m in catalog["modules"] if m["kind"] == "overworld")["available"]
     response = client.post(
         f"/api/v1/accounts/{account['id']}/plans",
-        json={"name": "尚未适配路线", "modules": [{"kind": "overworld", "enabled": True}]},
+        json={"name": "废弃演训场", "modules": [{"kind": "overworld", "enabled": True}]},
     )
+    assert response.status_code == 201, response.text
+    response = client.post(f"/api/v1/accounts/{account['id']}/plans",
+        json={"name":"保险箱", "modules":[{"kind":"overworld","params":{"overworld":{"weekly_safes":True}}}]})
     assert response.status_code == 422
 
 

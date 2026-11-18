@@ -57,9 +57,7 @@ MODULE_FIELDS = {
     "overworld": {"overworld"},
 }
 
-PENDING_MODULES = {
-    "overworld": "锄大地的召车、寻路和掉落识别尚未完成，暂不可启用",
-}
+PENDING_MODULES: dict[str, str] = {}
 
 
 class ModuleInstance(StrictModel):
@@ -115,6 +113,9 @@ class PlanInput(StrictModel):
         for module in self.modules:
             if module.enabled and module.kind in PENDING_MODULES:
                 raise ValueError(PENDING_MODULES[module.kind])
+            if (module.enabled and module.kind == "overworld"
+                    and module_config(self.defaults, module).overworld.weekly_safes):
+                raise ValueError("每周保险箱的独立路线尚待实机验收")
         enabled_times = [(t.cron, t.timezone) for t in self.timings if t.enabled]
         if len(set(enabled_times)) != len(enabled_times):
             raise ValueError("同一清单不能配置完全相同的启用时间")

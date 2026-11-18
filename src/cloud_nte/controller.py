@@ -290,6 +290,12 @@ class Controller:
                     db.merge(CloudReceipt(account_id=run.account_id,
                         receipt_id=event["identity"], state=event["details"]["state"],
                         details=event["details"], updated_at=time.time()))
+                elif event["kind"] == "overworld":
+                    from cloud_nte.game.overworld_progress import save_period
+
+                    # Bind the snapshot to the identity with which this worker
+                    # entered the game, even if the account is later rebound.
+                    save_period(db, run.account_id, active["expected_uid"], event["identity"], event["details"])
                 elif event["kind"] in {"party_recovery", "heist_camera"}:
                     row = db.get(AccountAutomation, run.account_id)
                     if row is None:
@@ -529,6 +535,14 @@ class Controller:
         automation = db.get(AccountAutomation, account.id)
         spec["account_state"]["party_recovery"] = automation.recovery if automation else {}
         spec["account_state"]["heist_camera"] = automation.heist_camera if automation else {}
+        from cloud_nte.game.overworld_progress import encounter_rates, periods, read_periods
+
+        route_defaults = (spec.get("plan_config") or {}).get("defaults") or spec["routine_config"]
+        route_periods = periods(RoutineConfig.model_validate(route_defaults))
+        spec["account_state"]["overworld"] = read_periods(
+            db, account.id, account.expected_uid, route_periods)
+        spec["account_state"]["overworld_rates"] = encounter_rates(
+            db, account.id, account.expected_uid, route_periods[0])
         spec["account_state"]["cloud_receipts"] = {
             row.receipt_id: {"state": row.state, **row.details}
             for row in db.scalars(select(CloudReceipt).where(CloudReceipt.account_id == account.id))

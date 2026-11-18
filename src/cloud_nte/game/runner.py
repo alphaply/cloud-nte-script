@@ -45,6 +45,9 @@ class StatusParams(RoutineParams):
 
 
 FATAL_CODES = {
+    "overworld_dismount_unconfirmed",
+    "overworld_drive_unconfirmed",
+    "overworld_retreat_unconfirmed",
     "state_unconfirmed",
     "party_restore_unconfirmed",
     "heist_exit_unconfirmed",

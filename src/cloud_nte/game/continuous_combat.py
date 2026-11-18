@@ -62,7 +62,7 @@ class DepletionWatch:
 
 
 async def fight(
-    game, config, *, evidence_prefix, progress_reader=None, advance=True, observer=None
+    game, config, *, evidence_prefix, progress_reader=None, advance=True, observer=None, planner=None
 ):
     from cloud_nte.game.automatic_combat import execute_input
     from cloud_nte.game.combat import encounter_progress
@@ -73,7 +73,7 @@ async def fight(
         raise TaskError("combat_party_unreadable", "进入挑战前尚未读取编队，未启动自动排轴")
     read = progress_reader or encounter_progress
     observer = observer or CombatObserver(game)
-    planner = RotationPlanner(names, config)
+    planner = planner or RotationPlanner(names, config)
     for slot, source in planner.profile_metadata["sources"].items():
         if source == "generic":
             game.ctx.log(f"{names[slot - 1]} 未配置角色档案，使用通用策略；特殊连招尚未验证")
@@ -120,6 +120,7 @@ async def fight(
             + int(pending_skill is not None),
             "elapsed_seconds": round(elapsed, 1),
             "progress": observer.progress,
+            **({"party_rounds": planner.rounds} if hasattr(planner, "rounds") else {}),
             "page_resume_attempts": resume.attempts,
             "pages_resumed": resume.confirmed,
             **(
@@ -333,7 +334,7 @@ async def fight(
                 event("switch_deferred", decision.reason, active_slot=decision.slot)
             input_at = time.monotonic()
             input_ages.append((input_at - tiles.captured_at) * 1000)
-            if decision.kind == "attack":
+            if decision.kind in {"attack", "jump_attack"}:
                 if last_attack is not None:
                     attack_intervals.append((input_at - last_attack) * 1000)
                 last_attack = input_at
@@ -359,7 +360,8 @@ async def fight(
                     switch_confirmed_at = None
             await execute_input(game, decision)
             planner.sent(decision, time.monotonic())
-            counter = {"skill": "skill_inputs", "dodge": "dodges", "attack": "attack_clicks"}.get(
+            counter = {"skill": "skill_inputs", "dodge": "dodges", "attack": "attack_clicks",
+                       "jump_attack": "attack_clicks"}.get(
                 decision.kind
             )
             if counter:

@@ -10,6 +10,7 @@ from playwright.async_api import TimeoutError as BrowserTimeoutError
 from playwright.async_api import async_playwright
 
 from cloud_nte.cloud_queue import QueueTracker
+from cloud_nte.pointer import relative_mouse
 
 GAME_URL = "https://yh.wanmei.com/cloud/"
 VIEWPORT = {"width": 1920, "height": 1080}
@@ -88,20 +89,7 @@ class InputController:
     async def move_relative(self, dx: float, dy: float):
         # Welink's DOM listener consumes movementX/Y. This is a page input adapter,
         # not a claim that the server camera moved; real-game validation is separate.
-        return await self.page.evaluate(
-            """({dx,dy}) => {
-            const el = document.pointerLockElement || document.getElementById('gamePlayLayer') ||
-                document.getElementById('WelinkGameVideo') ||
-                document.querySelector('#gameVideo video, #gameVideo canvas, #gameVideo');
-            if (!el) throw new Error('No game input surface');
-            const r = el.getBoundingClientRect();
-            el.dispatchEvent(new MouseEvent('mousemove', {bubbles:true, view:window,
-                clientX:r.x+r.width/2, clientY:r.y+r.height/2,
-                movementX:dx, movementY:dy}));
-            return {target:el.id||el.tagName,pointer_locked:document.pointerLockElement===el};
-        }""",
-            {"dx": dx, "dy": dy},
-        )
+        return await relative_mouse(self.page, dx, dy)
 
     async def command(self, command: dict):
         kind = command["type"]

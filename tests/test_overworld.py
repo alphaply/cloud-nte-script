@@ -1,0 +1,533 @@
+import asyncio
+import math
+from datetime import datetime
+from pathlib import Path
+from types import SimpleNamespace
+from unittest.mock import AsyncMock
+
+import cv2
+import numpy as np
+import pytest
+from pydantic import ValidationError
+
+from cloud_nte.browser import TaskError
+from cloud_nte.db import make_database
+from cloud_nte.game import overworld, overworld_navigation, overworld_patrol
+from cloud_nte.game.overworld_combat import (
+    FieldObserver,
+    FieldRotation,
+    enemies,
+    loot_heading,
+    pickup_text,
+)
+from cloud_nte.game.overworld_field import CameraSweep, climbing
+from cloud_nte.game.overworld_landmarks import CENTRAL_SOUTH, GATE, STOPS, atlas
+from cloud_nte.game.overworld_navigation import (
+    north_booth,
+    phone_state,
+    road_arrival,
+    tracked_quest_row,
+)
+from cloud_nte.game.overworld_patrol import arrow, camp_position, on_south_approach, road_route
+from cloud_nte.game.overworld_progress import (
+    LootFeed,
+    PatrolJournal,
+    encounter_rates,
+    loot_rows,
+    periods,
+    read_periods,
+    save_period,
+    target_met,
+    total_drops,
+)
+from cloud_nte.game.visual import TextHit
+from cloud_nte.models import Account
+from cloud_nte.routine import OverworldConfig, RoutineConfig
+
+FRAMES = Path(__file__).parent / "fixtures" / "overworld"
+
+
+def frame(name):
+    image = cv2.imread(str(FRAMES / name))
+    assert image is not None
+    return image
+
+
+def test_map_replay():
+    north = cv2.resize(frame("north.png"), (1920, 1080))
+    field = cv2.resize(frame("patrol.png"), (1920, 1080))
+    assert north_booth(north) == pytest.approx((534, 482), abs=2)
+    assert camp_position(north) is None
+    assert north_booth(field) is None
+    assert camp_position(field) == pytest.approx((.526, .885), abs=.004)
+
+
+def test_adding_moving_and_removing_player_pins_preserves_the_map_fix():
+    field = cv2.resize(frame("patrol.png"), (1920, 1080))
+    before = camp_position(field)
+    mask = np.zeros(field.shape[:2], np.uint8)
+    for center in [(1037, 259), (1249, 171)]:
+        cv2.circle(mask, center, 24, 255, -1)
+    cleaned = cv2.inpaint(field, mask, 5, cv2.INPAINT_TELEA)
+    assert camp_position(cleaned) == pytest.approx(before, abs=.003)
+    pin = field[150:192, 1228:1270]
+    # Cover both visible map anchors, including the bridge, with real pin art.
+    for x, y in [(626, 390), (1192, 415)]:
+        cleaned[y-21:y+21, x-21:x+21] = pin
+    assert camp_position(cleaned) == pytest.approx(before, abs=.003)
+
+
+def test_offscreen_arrow_and_night_approach():
+    assert camp_position(cv2.resize(frame("offscreen.png"), (1920, 1080))) is None
+    outside = camp_position(cv2.resize(frame("south_approach.png"), (1920, 1080)))
+    assert outside == pytest.approx((.524, 1.172), abs=.004)
+    assert on_south_approach(outside)
+    assert arrow(frame("night_pointer.png"), (30,30)) == pytest.approx(0, abs=.06)
+
+
+@pytest.mark.parametrize(("words", "enabled", "expected"), [
+    (["电话亭"], True, "active"), (["电话亭未激活"], False, "locked"),
+    (["尚未解锁"], True, "locked"), (["电话亭"], False, "unknown"),
+])
+def test_phone_states(words, enabled, expected):
+    assert phone_state(words, enabled) == expected
+
+
+@pytest.mark.asyncio
+async def test_locked_booth_skips_before_team_or_vehicle(monkeypatch):
+    config = RoutineConfig()
+    ctx = SimpleNamespace(expected_uid="account", account_state={}, log=lambda message: None)
+    game = SimpleNamespace(ctx=ctx)
+    monkeypatch.setattr(overworld, "phone_gate", AsyncMock(return_value="locked"))
+    actual = await overworld.run_route(game, config, PatrolJournal(game, config))
+    assert actual.status == "skipped" and actual.message == "请先激活废弃演训场南侧的电话亭"
+
+
+@pytest.mark.asyncio
+async def test_failed_navigation_keeps_a_confirmed_quiet_field(monkeypatch):
+    config = RoutineConfig()
+    control = SimpleNamespace(release=AsyncMock())
+    game = SimpleNamespace(ctx=SimpleNamespace(account_state={}), browser=SimpleNamespace(input=control))
+    async def blocked(game, *_):
+        game.overworld_in_field = True
+        raise TaskError("overworld_route_blocked", "障碍未通过")
+    monkeypatch.setattr(overworld, "run_route", blocked)
+    monkeypatch.setattr(overworld, "calm_field", AsyncMock(return_value=True))
+    teleport = AsyncMock()
+    monkeypatch.setattr(overworld, "phone_gate", teleport)
+    with pytest.raises(TaskError, match="障碍未通过"):
+        await overworld.overworld(game, config)
+    control.release.assert_awaited_once()
+    teleport.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_resume_walks_only_remaining_stops(monkeypatch):
+    config = RoutineConfig()
+    ctx = SimpleNamespace(account_state={}, log=lambda message: None, persist_state=AsyncMock())
+    game = SimpleNamespace(ctx=ctx)
+    journal = PatrolJournal(game, config)
+    current = journal.current_round(1)
+    current["visited"] = [s.name for s in STOPS[:2]]
+    choices = []
+    async def walk(game, stop, start, watch, fight, checkpoint):
+        choices.append(stop.name)
+        await checkpoint(stop.point)
+        return stop.point
+    monkeypatch.setattr(overworld, "walk_to_stop", walk)
+    await overworld.patrol(game, config, journal, current, GATE)
+    assert len(choices) == len(set(choices)) == len(STOPS) - 2
+    assert set(choices) == {s.name for s in STOPS[2:]}
+    assert "返回南门" not in choices
+    assert current["finished"] == "route"
+
+
+@pytest.mark.asyncio
+async def test_smart_drive_correction_requires_confirmed_off_state(monkeypatch):
+    async def wait(label, *_args, **_kwargs):
+        if label == "退出智能驾驶":
+            raise TaskError("game_page_not_recognized", "未启动")
+    game = SimpleNamespace(wait_text=wait, press=AsyncMock(), find=AsyncMock(return_value=True))
+    retry = AsyncMock()
+    monkeypatch.setattr(overworld_navigation, "restart_ride", retry)
+    await overworld_navigation.autodrive(game)
+    retry.assert_awaited_once_with(game, None)
+    with pytest.raises(TaskError):
+        await overworld_navigation.autodrive(game, retry=False)
+    assert retry.await_count == 1
+
+
+def test_driving_arrival_and_encounter_replays():
+    assert not road_arrival(frame("road_moving.png"))
+    assert road_arrival(frame("road_arrived.png"))
+    assert not overworld_navigation.stopped_meter(frame("braking.png"))
+    assert overworld_navigation.stopped_meter(frame("stopped.png"))
+    assert not enemies(frame("field_road.jpg"))
+    assert enemies(frame("field_enemy.jpg"))
+    assert enemies(frame("depleted.jpg"))
+    assert enemies(frame("after_skill.jpg"))
+    assert not enemies(frame("hostile.jpg"))  # Full-screen skill animation hides the nameplates.
+    assert enemies(frame("sunlit_low_health.jpg"))
+
+
+def test_real_climbing_buttons_and_real_clockwise_minimap_sweep():
+    assert climbing(frame("climb_controls.png"))
+    assert not climbing(frame("ground_controls.png"))
+    strip = frame("camera_cone_sweep.png")
+    samples = np.vsplit(strip, strip.shape[0]//76)
+    scan = CameraSweep(samples[0], 1)
+    for mini in samples[1:]:
+        scan.observe(mini)
+    assert scan.complete and 356 <= scan.degrees <= 430
+    scan = CameraSweep(samples[0], 1)
+    for mini in [samples[2],samples[0]] * 8:
+        scan.observe(mini)
+    assert not scan.complete
+    pinned = frame("camera_pins_after_skill.png")
+    samples = np.vsplit(pinned, pinned.shape[0]//76)
+    scan = CameraSweep(samples[0], -1)
+    for index, mini in enumerate(samples[1:], 1):
+        scan.observe(mini)
+        if scan.complete:
+            break
+    assert scan.complete and index <= 13
+
+
+def test_rejoin_south_street_from_live_crate_position_without_cutting_the_building():
+    start = (.490, .617)
+    path = overworld_patrol.road_route(start, CENTRAL_SOUTH)
+    assert overworld_patrol.map_pixel(path[0]) == (344,432)
+    assert all(overworld_patrol.clear_of_buildings(a,b) for a,b in zip(path, path[1:]))
+
+
+def test_verified_scrolling_rewards_include_short_lived_rows_and_missing_middle_row():
+    data = {"materials":{}, "unread":[]}
+    feed = LootFeed(data)
+    a,b,c = ("甲硬币",48), ("失焦掠影",2), ("悬想幻妄",1)
+    for panel in [[a,b,a,c], [a,a,c], [a,b,a,c], [a,c]]:
+        feed.observe(panel, verified=True)
+    assert data["materials"] == {"甲硬币":96, "失焦掠影":2, "悬想幻妄":1}
+
+
+def test_west_bank_follows_fence_bends_and_both_banks_connect_over_the_low_bridge():
+    ne = overworld_patrol.NE_BRIDGE
+    street = overworld_patrol.CENTRAL_EAST
+    west = overworld_patrol.WEST_BANK
+    route = road_route(west, street)
+    assert route.index(west) < route.index(atlas(469,322)) < route.index(atlas(439,315))
+    assert set(overworld_patrol.next_leg(west, street)) <= set(route)
+    assert overworld_patrol.next_leg(west, street)[-1] == atlas(469,322)
+    assert west not in road_route(street, ne)
+    route = road_route(ne, street)
+    assert route.index(atlas(548, 479)) < route.index(atlas(470, 479))
+    assert route[-1] == street
+    displaced = (.513, .734)
+    route = road_route(displaced, atlas(548,479))
+    assert math.dist(route[0], displaced) < .08
+    assert route.index(atlas(470, 479)) < route.index(atlas(548, 479))
+
+
+def test_default_open_route_visits_the_northwest_edge_without_retracing_a_road():
+    at = GATE
+    visited, roads = [], set()
+    while stop := overworld_patrol.next_stop(at, set(visited), {}):
+        path = [at, *road_route(at, stop.point)]
+        for a, b in zip(path, path[1:]):
+            if a == b:
+                continue
+            edge = frozenset((a, b))
+            assert edge not in roads
+            roads.add(edge)
+        visited.append(stop.name)
+        at = stop.point
+    assert visited.index("西侧营道") < visited.index("西北林道") < visited.index("北侧环路")
+    assert len(visited) == len(STOPS) == 15
+    assert visited[-1] == "东北桥"
+    assert overworld_patrol.prefer_west_first(GATE, set(), {})
+    assert frozenset((overworld_patrol.NE_BRIDGE,overworld_patrol.WEST_BANK)) not in roads
+
+
+def test_resume_prefers_more_encounters_only_for_similarly_short_routes():
+    east, yard = "中央东街北口", "中央院区"
+    visited = {stop.name for stop in STOPS if stop.name not in {east, yard}}
+    choose = overworld_patrol.next_stop
+    assert choose((.52, .56), visited, {}).name == east
+    assert choose((.52, .56), visited, {yard: 1}).name == yard
+    assert choose((.54, .56), visited, {yard: 1}).name == east
+
+
+def test_speed_calibrates_straight_legs_only():
+    speed = overworld_patrol.FIELD_SPEED
+    adjust = overworld_patrol.measured_walk_speed
+    assert speed < adjust(speed, (0,0), [(0,.1)], (0,.12)) < speed*1.1
+    assert adjust(speed, (0,0), [(0,.1)], (.12,0)) == speed
+    assert adjust(speed, (0,0), [(.1,0),(.1,.1)], (.13,.13)) == speed
+
+
+def test_completed_legacy_round_keeps_its_original_point_count():
+    config = RoutineConfig()
+    jour = PatrolJournal(SimpleNamespace(ctx=SimpleNamespace(account_state={})), config)
+    current = jour.current_round(1)
+    current.update(visited=["南门岗哨","中央院区","东侧桥头","东北桥","北侧环路","西侧营道","返回南门"],
+                   finished="route")
+    saved = overworld.report(jour, config.overworld, "already_done")
+    assert saved["rounds"][0]["total_points"] == saved["total_points"] == 7
+
+
+@pytest.mark.asyncio
+async def test_walk_replans_from_measured_position_after_encounter(monkeypatch):
+    actual = GATE
+    displaced = (.513, .734)
+    positions = []
+    async def walk(game, start, end, bearing):
+        nonlocal actual
+        actual = end
+    async def watch(game, movement):
+        if not positions:
+            return True
+        await movement
+        return False
+    async def fight():
+        nonlocal actual
+        actual = displaced
+        return True
+    async def position(game):
+        return actual
+    async def heading(game):
+        return 0
+    async def checkpoint(point):
+        positions.append(point)
+    monkeypatch.setattr(overworld_patrol, "walk_vector", walk)
+    monkeypatch.setattr(overworld_patrol, "heading", heading)
+    monkeypatch.setattr(overworld_patrol, "position", position)
+    monkeypatch.setattr(overworld_patrol, "walk_fix", lambda game, *_args, **kwargs: position(game))
+    game = SimpleNamespace(ctx=SimpleNamespace(log=lambda message: None))
+    east = next(s for s in STOPS if s.name == "东侧桥头")
+    reached = await asyncio.wait_for(overworld_patrol.walk_to_stop(
+        game, east, GATE, watch, fight, checkpoint), 2)
+    assert positions[0] == displaced and GATE not in positions
+    assert reached == east.point
+
+
+def test_minimap_positions_against_independent_world_map_fixes():
+    from cloud_nte.game.overworld_minimap import minimap_position
+
+    with np.load(FRAMES / "minimap_survey.npz") as samples:
+        accepted = []
+        for mini, known, group in zip(samples["mini"], samples["xy"], samples["group"]):
+            point = minimap_position(mini)
+            if point is not None:
+                assert math.dist(point, known) < .020
+                accepted.append(group)
+        assert len(accepted) >= 53 and set(accepted) == {0,1}
+    assert minimap_position(np.zeros((76,76,3), np.uint8)) is None
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(("observations", "source"), [
+    ([(.495, .495), (.498, .5)], "minimap"),
+    ([(.495, .495), None, (.498, .5)], "map"),
+    ([(.470, .480), (.530, .510), (.474, .480)], "map"),
+    ([(.91, .87)] * 3, "map"),
+])
+async def test_walk_fix_requires_two_consistent_local_readings_before_skipping_map(monkeypatch, observations, source):
+    game = SimpleNamespace(frame=AsyncMock(side_effect=observations))
+    for name in ("reference", "minimap", "minimap_position"):
+        monkeypatch.setattr(overworld_patrol, name, lambda value: value)
+    monkeypatch.setattr(overworld_patrol, "field_hud", lambda _: True)
+    map_fix = AsyncMock(return_value=(.507, .5))
+    monkeypatch.setattr(overworld_patrol, "position", map_fix)
+
+    result = await overworld_patrol.walk_fix(game, (.48, .47), (.50, .50), use_mini=True)
+
+    assert game.overworld_fix_source == source
+    assert all(call.kwargs == {"fresh": True} for call in game.frame.await_args_list)
+    if source == "minimap":
+        map_fix.assert_not_awaited()
+        assert result == observations[-1]
+    else:
+        map_fix.assert_awaited_once_with(game)
+        assert result == map_fix.return_value
+
+
+def test_field_search_is_bounded_by_time_or_a_quarter_turn():
+    observer = FieldObserver.__new__(FieldObserver)
+    observer.scan_started = 10
+    observer.sweep = CameraSweep(np.zeros((76,76,3), np.uint8), 1)
+    observer.sweep.degrees = 28
+    assert not observer.scan_done(12.9)
+    assert observer.scan_done(13)
+    observer.sweep.degrees = 94
+    assert observer.scan_done(10.7)
+    observer.sweep = None
+    assert not observer.scan_done(15)
+
+
+def test_quest_tracking_pin_is_independent_of_map_guidance():
+    assert tracked_quest_row(frame("quest_idle.png")) is None
+    assert tracked_quest_row(frame("quest_tracked.png")) == pytest.approx((50, 194), abs=2)
+
+
+def test_overworld_configuration():
+    default = OverworldConfig()
+    assert not default.weekly_safes
+    assert (default.max_rounds, default.max_minutes) == (1, 30)
+    assert not target_met({"物品": 2}, {})
+    assert target_met({"物品": 2}, {"物品": 2})
+    assert not target_met({"物品": 2}, {"物品": 2, "另一物品": 1})
+    for targets in ({"": 2}, {"　": 1}, {"物品": True}, {"物品": 0}, {"物品": -3}):
+        with pytest.raises(ValidationError):
+            OverworldConfig(material_targets=targets)
+
+
+def test_loot_feed_persists_overlap_and_counts_second_identical_pickup():
+    run = {"materials": {}, "unread": []}
+    a, b = ("高级材料", 3), ("材料碎片", 2)
+    feed = LootFeed(run)
+    for rows in ([a], [a], [a], [a, b], [a, b]):
+        feed.observe(rows)
+    feed = LootFeed(run)  # Worker restarted while the two old rows remained onscreen.
+    for rows in ([a, b], [a, b], [b], [b], [b, b], [b, b], [], [], [a], [a]):
+        feed.observe(rows)
+    assert run["materials"] == {a[0]: 6, b[0]: 4}
+    assert total_drops({"rounds": [run, {"materials": {b[0]: 1}}]}) == {a[0]: 6, b[0]: 5}
+
+
+def test_ocr_separate_quantity_and_unread():
+    def hit(text, x, y):
+        return TextHit(text, .97, x, y, .06, .02)
+    assert loot_rows([hit("×3", .13, .6), hit("混沌材料", .06, .6), hit("待核对材料", .07, .68)]) == [
+        ("混沌材料", 3), ("待核对材料", None)]
+    assert loot_rows([hit("U-00NE×1", .06, .60)]) == [("U-00NE", 1)]
+    for reading in ("U-O0NE×1", "U-0ONE×1", "U-OONE×1"):
+        assert loot_rows([hit(reading, .06, .60)]) == [("U-00NE", 1)]
+    run = {"materials": {}, "unread": []}
+    feed = LootFeed(run)
+    for readings in (["甲硬币×48"], ["申硬币×48","甲硬市×48"],
+                     ["甲硬币×48","甲硬币×48","渴念幻妄×2"], ["喝念幻妄×2"]):
+        feed.observe(loot_rows([hit(word, .06, .55+i*.05) for i,word in enumerate(readings)]),
+                     verified=True)
+    assert run["materials"] == {"甲硬币": 96, "渴念幻妄": 2}
+
+
+def test_growing_and_scrolling_feed_confirms_rows_without_an_identical_viewport():
+    run = {"materials": {}, "unread": []}
+    feed = LootFeed(run)
+    a, b, c = ("甲硬币", 48), ("U-00NE", 1), ("褪色掠影", 2)
+    for rows in ([a], [a, b], [a, b, a], [b, a, c], [a, c], [c]):
+        feed.observe(rows)
+    assert run["materials"] == {"甲硬币": 96, "U-00NE": 1, "褪色掠影": 2}
+
+
+def test_unread_quantity_is_reconciled_once():
+    run = {"materials": {}, "unread": []}
+    feed = LootFeed(run)
+    for amount in [None, None, 3, 3, None, None, 3, 3]:
+        feed.observe([("拾取材料", amount)])
+    assert run["materials"] == {"拾取材料": 3}
+    assert run["unread"] == []
+
+
+def test_pickups_require_a_loot_heading():
+    original = frame("pickup_panel.png")
+    ok, jpeg = cv2.imencode(".jpg", original, [cv2.IMWRITE_JPEG_QUALITY, 90])
+    assert ok and loot_heading(cv2.imdecode(jpeg, cv2.IMREAD_COLOR))
+    assert not loot_heading(frame("field_road.jpg"))
+    boxes = [[[3,20],[75,20],[75,43],[3,43]], [[67,66],[180,66],[180,86],[67,86]]]
+    rendered = {"texts":["获得道具","甲硬币×48"],"scores":[.97,.96],"boxes":boxes}
+    assert pickup_text(rendered) == [("甲硬币", 48)]
+    assert pickup_text({**rendered, "texts":["任务目标","甲硬币×48"]}) is None
+    remaining = {k: v[1:] for k, v in rendered.items()}
+    assert pickup_text(remaining, continuation=True) == [("甲硬币", 48)]
+    assert pickup_text({**remaining, "texts":["返回伊波恩"]}, continuation=True) is None
+
+
+def test_short_enemy_bar_occlusion_requires_a_new_quiet_interval():
+    observer = FieldObserver.__new__(FieldObserver)
+    observer.last_hp = {}
+    observer.hud = SimpleNamespace(active_slot=2, health_ratio=.8)
+    observer.saw_enemy, observer.quiet_since, observer.last_seen = False, None, 0
+    def seen(at, visible):
+        return observer.input_allowed(SimpleNamespace(captured_at=at), visible)
+    assert seen(1, True)
+    assert seen(2, False)
+    assert not seen(2.5, False)
+    assert not observer.ready_to_verify_exit(4.5)
+    assert seen(4.8, True)
+    assert seen(5, False)  # Continue a short basic input across a momentary occlusion.
+    assert not observer.ready_to_verify_exit(7)
+    assert observer.ready_to_verify_exit(8.6)
+
+
+def test_field_party_rotation_chains_e_and_attacks_without_direction_keys():
+    planner = FieldRotation(("黑羽", "明音凛", "伊洛伊", "安魂曲"), RoutineConfig().combat)
+    hud = SimpleNamespace(active_slot=1, health_ratio=.98, skill=SimpleNamespace(ready=True),
+                          ultimate=SimpleNamespace(ready=False), party_usable=(True,)*4,
+                          switch_ready=(True,)*4)
+    now = 50.
+    for slot in range(1, 5):
+        hud.active_slot = slot
+        inputs = []
+        for _ in range(5):
+            decision = planner.decide(hud, now)
+            inputs.append(decision)
+            planner.sent(decision, now)
+            now += .14
+        assert [d.kind for d in inputs] == ["skill", "attack", "attack", "jump_attack", "switch"]
+        assert inputs[-1].slot == slot % 4 + 1
+        assert planner.decide(hud, now).kind == "attack"
+    assert planner.rounds == 1
+
+
+def test_periods_respect_local_reset():
+    config = RoutineConfig()
+    def keys(stamp):
+        return periods(config, datetime.fromisoformat(stamp).timestamp())
+    assert keys("2026-11-16T04:59:59+08:00") == ("day:2026-11-15", "week:2026-11-09")
+    assert keys("2026-11-16T05:00:00+08:00") == ("day:2026-11-16", "week:2026-11-16")
+    assert periods(config.model_copy(update={"refresh_hour": 7}),
+                   datetime.fromisoformat("2026-11-16T06:30:00+08:00").timestamp())[0] == "day:2026-11-15"
+
+
+@pytest.mark.asyncio
+async def test_account_checkpoint_resume_and_isolation(tmp_path):
+    database, sessions = make_database("sqlite:///" + (tmp_path / "game.db").as_posix())
+    config = RoutineConfig()
+    day, week = periods(config)
+    try:
+        with sessions.begin() as db:
+            account, other = Account(name="one"), Account(name="two")
+            db.add_all([account, other])
+            db.flush()
+            account_id, other_id = account.id, other.id
+        async def persist(kind, key, value):
+            assert kind == "overworld"
+            with sessions.begin() as db:
+                save_period(db, account_id, "game1", key, value)
+        game = SimpleNamespace(ctx=SimpleNamespace(account_state={}, persist_state=persist))
+        journal = PatrolJournal(game, config)
+        run = journal.current_round(1)
+        run["visited"] = ["南门岗哨"]
+        run["materials"] = {"材料": 2}
+        await journal.commit()
+        with sessions() as db:
+            state = read_periods(db, account_id, "game1", (day, week))
+            assert not read_periods(db, other_id, "game1", (day, week))
+            assert not read_periods(db, account_id, "game2", (day, week))
+        with sessions.begin() as db:
+            contact = {"last_fix": STOPS[0].point, "cleared_at": 10}
+            past = {"rounds": [{"visited":[STOPS[0].name], "encounters":[contact, contact]}]}
+            save_period(db, account_id, "game1", "day:2025-02-01", past)
+            save_period(db, account_id, "game1", "day:2025-02-02", {"rounds":[{"visited":[STOPS[0].name], "encounters":[]}]})
+            save_period(db, account_id, "game1", "day:2025-02-03", past)
+        with sessions() as db:
+            assert encounter_rates(db, account_id, "game1", "day:2025-02-03") == {STOPS[0].name: .5}
+            assert not encounter_rates(db, account_id, "other", "day:2025-02-03")
+            assert not encounter_rates(db, other_id, "game1", "day:2025-02-03")
+        game.ctx.account_state = {"overworld": state}
+        resumed = PatrolJournal(game, config)
+        assert resumed.current_round(1)["visited"] == ["南门岗哨"]
+        resumed.current_round(1)["finished"] = "route"
+        assert resumed.current_round(1) is None
+    finally:
+        database.dispose()

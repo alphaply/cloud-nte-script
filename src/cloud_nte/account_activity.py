@@ -9,7 +9,7 @@ from zoneinfo import ZoneInfo
 from pydantic import ValidationError
 from sqlalchemy import or_, select
 
-from cloud_nte.models import Run, RunEvent
+from cloud_nte.models import OverworldPeriod, Run, RunEvent
 from cloud_nte.progress import KINDS, verified_receipt
 from cloud_nte.routine import RoutineConfig
 from cloud_nte.schemas import ResourceObservation
@@ -97,6 +97,12 @@ def activity_summary(db, account, *, now=None, weeks=8):
     monday = today - timedelta(days=today.weekday())
     oldest = monday - timedelta(weeks=weeks - 1)
     days = {oldest + timedelta(days=n): empty_totals() for n in range(weeks * 7)}
+    from cloud_nte.game.overworld_progress import total_drops
+
+    drop_rows = db.scalars(select(OverworldPeriod).where(
+        OverworldPeriod.account_id == account.id, OverworldPeriod.game_uid == account.expected_uid,
+        OverworldPeriod.period.between("day:" + oldest.isoformat(), "day:" + today.isoformat())))
+    daily_materials = {row.period[4:]: total_drops(row.progress) for row in drop_rows}
     observations, receipts_seen = {}, set()
     # Ordinary logs can expire. These compact events are retained by the controller.
     rows = db.execute(
@@ -203,6 +209,7 @@ def activity_summary(db, account, *, now=None, weeks=8):
         entries = [
             {
                 "game_date": (first + timedelta(days=i)).isoformat(),
+                "material_drops": daily_materials.get((first + timedelta(days=i)).isoformat(), {}),
                 **days[first + timedelta(days=i)],
             }
             for i in range(7)
