@@ -317,8 +317,41 @@ async def approach_fountain(game):
     raise TaskError("fountain_interaction_missing", "未在有限距离内识别喷泉交互，已停止移动")
 
 
+def skip_today_checked(pixels):
+    """Read the center of the observed circular skip-dialog checkbox."""
+    import cv2
+    import numpy as np
+
+    height, width = pixels.shape[:2]
+    cx, cy, radius = round(.451*width), round(.52*height), max(8, round(18*height/1080))
+    crop = pixels[cy-radius:cy+radius+1, cx-radius:cx+radius+1]
+    hsv = cv2.cvtColor(crop, cv2.COLOR_BGR2HSV)
+    pink = (hsv[..., 0] >= 140) & (hsv[..., 1] > 90) & (hsv[..., 2] > 130)
+    white = (hsv[..., 1] < 70) & (hsv[..., 2] > 200)
+    y, x = np.ogrid[-radius:radius+1, -radius:radius+1]
+    distance = x*x+y*y
+    center = distance <= (radius*.32)**2
+    ring = (distance >= (radius*.55)**2) & (distance <= radius**2)
+    if pink[ring].mean() < .08:
+        return None
+    return bool(pink[center].mean() > .3 or white[center].mean() > .2)
+
+
+async def remember_skip_today(game):
+    if not await game.find("今日不再提示", (.4, .47, .22, .1), contains=True):
+        return
+    if skip_today_checked((await game.frame()).pixels) is True:
+        return
+    await game.tap(.451, .52, settle=.25)
+    if skip_today_checked((await game.frame(fresh=True)).pixels) is not True:
+        raise TaskError("dialog_skip_preference_unconfirmed", "未确认勾选今日不再提示，停止跳过剧情")
+    game.ctx.log("跳过剧情：已勾选今日不再提示")
+    await game.capture_evidence("dialog_skip_remember_today")
+
+
 async def advance_dialog(game):
     if await game.find("是否跳过剧情", (0.33, 0.37, 0.34, 0.1), contains=True, fresh=True):
+        await remember_skip_today(game)
         await game.click_text("确认", (0.55, 0.57, 0.18, 0.09), settle=1)
         return True
     icons = await game.markers("dialog_skip", (0.93, 0.02, 0.06, 0.075), fresh=True)
