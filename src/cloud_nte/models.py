@@ -100,6 +100,7 @@ class AccountAutomation(Base):
     cloud: Mapped[dict] = mapped_column(JSON, default=dict)
     cloud_provisioned: Mapped[bool] = mapped_column(Boolean, default=False)
     recovery: Mapped[dict] = mapped_column(JSON, default=dict)
+    heist_camera: Mapped[dict] = mapped_column(JSON, default=dict)
 
 
 class CloudReceipt(Base):

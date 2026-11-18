@@ -1210,6 +1210,16 @@ export interface components {
              */
             route: "auto" | "B" | "C";
             /**
+             * Check Camera
+             * @default true
+             */
+            check_camera: boolean;
+            /**
+             * Restore Party
+             * @default true
+             */
+            restore_party: boolean;
+            /**
              * Max Retries
              * @default 2
              */

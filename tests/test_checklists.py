@@ -326,12 +326,23 @@ async def test_manual_budget_does_not_limit_cultivation_or_requested_cleanup(far
 
 def test_unavailable_routes_are_advertised_and_rejected_before_execution(client, account):
     catalog = client.get("/api/v1/modules").json()
-    assert not next(m for m in catalog["modules"] if m["kind"] == "heist")["available"]
+    assert not next(m for m in catalog["modules"] if m["kind"] == "overworld")["available"]
     response = client.post(
         f"/api/v1/accounts/{account['id']}/plans",
-        json={"name": "尚未适配路线", "modules": [{"kind": "heist", "enabled": True}]},
+        json={"name": "尚未适配路线", "modules": [{"kind": "overworld", "enabled": True}]},
     )
     assert response.status_code == 422
+
+
+def test_verified_heist_can_be_enabled_in_a_plan(client, account):
+    catalog = client.get("/api/v1/modules").json()
+    assert next(m for m in catalog["modules"] if m["kind"] == "heist")["available"]
+    response = client.post(
+        f"/api/v1/accounts/{account['id']}/plans",
+        json={"name": "粉爪搜刮撤离", "modules": [{"kind": "heist", "enabled": True}]},
+    )
+    assert response.status_code == 201, response.text
+    assert response.json()["modules"][0]["enabled"]
 
 
 def test_plan_runtime_budget_and_explicit_override(client, account):

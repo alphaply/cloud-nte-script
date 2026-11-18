@@ -179,6 +179,8 @@ class HeistConfig(StrictModel):
     avoider: str = "翳"
     fighters: list[str] = Field(default_factory=list, max_length=4)
     route: Literal["auto", "B", "C"] = "auto"
+    check_camera: bool = True
+    restore_party: bool = True
     max_retries: int = Field(default=2, ge=0, le=2)
     max_rounds: int = Field(default=1, ge=1, le=100)
     max_minutes: int = Field(default=30, ge=1, le=240)

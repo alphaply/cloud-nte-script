@@ -411,19 +411,24 @@ async def _heist_probe(game, command):
         if account is None:
             raise ValueError("Inspection account not found")
         account_id = account.id
+        saved_heist = (account.routine_config or {}).get("heist", {})
         row = db.get(AccountAutomation, account_id)
         game.ctx.account_state = {**(game.ctx.account_state or {}),
-                                  "party_recovery": row.recovery if row else {}}
+                                  "party_recovery": row.recovery if row else {},
+                                  "heist_camera": row.heist_camera if row else {}}
 
     async def persist(kind, identity, details):
-        if kind != "party_recovery":
+        if kind not in {"party_recovery", "heist_camera"}:
             raise ValueError("Unsupported inspection state")
         with sessions.begin() as db:
             row = db.get(AccountAutomation, account_id)
             if row is None:
                 row = AccountAutomation(account_id=account_id)
                 db.add(row)
-            row.recovery = details
+            if kind == "party_recovery":
+                row.recovery = details
+            else:
+                row.heist_camera = details
 
     old_persist = game.ctx.persist_state
     game.ctx.persist_state = persist
@@ -431,11 +436,24 @@ async def _heist_probe(game, command):
 
     def checkpoint(label, adapter):
         frame = game.current
-        if frame is not None and len(trace) < 96:
+        if len(trace) < 1024:
+            # Reuse the already captured video ROI. A second full screenshot
+            # here delays the actual key-down past a short laser window.
+            gate_tile = (adapter.frames.last_data if label.startswith(("laser_", "patrol_"))
+                         and "gate" in adapter.frames.layout else None)
+            captured_at = adapter.frames.last_captured_at if gate_tile else (frame.captured_at if frame else None)
             trace.append(({"event": label, "seconds": round(time.monotonic()-trace_started, 3),
-                           "frame_age": round(time.monotonic()-frame.captured_at, 3),
+                           "frame_age": round(time.monotonic()-captured_at, 3) if captured_at is not None else None,
                            "slot": adapter.active_slot, "held": sorted(adapter.held),
-                           "image_kind": "route_hud_tiles"}, adapter.frames.last_data))
+                           "segment": adapter.segment,
+                           "image_kind": "gate" if gate_tile else "metadata_only"}, gate_tile))
+
+    async def scene_checkpoint(label, adapter):
+        async with asyncio.timeout(2):
+            frame = await game.frame(fresh=True)
+        trace.append(({"event": label, "seconds": round(time.monotonic()-trace_started, 3),
+                       "slot": adapter.active_slot, "held": sorted(adapter.held),
+                       "image_kind": "scene"}, frame.data))
 
     def save_trace():
         if not trace:
@@ -444,35 +462,79 @@ async def _heist_probe(game, command):
         folder.mkdir()
         records = []
         for index, (metadata, data) in enumerate(trace):
-            name = f"{index:03}.png"
-            (folder / name).write_bytes(data)
+            name = f"{index:03}.png" if data else None
+            if data:
+                (folder / name).write_bytes(data)
             records.append(json.dumps({**metadata, "image": name}, ensure_ascii=False))
         (folder / "events.jsonl").write_text("\n".join(records)+"\n", encoding="utf-8")
-    # Reuse frames already captured by the action for a live developer preview;
-    # do not add screenshots/recognition work to timed route segments.
-    async def preview():
-        while True:
-            frame = game.current
-            if frame is not None and frame.data and time.monotonic()-frame.captured_at < 3:
-                (game.ctx.artifact_dir / "heist_live.png").write_bytes(frame.data)
-            await asyncio.sleep(3)
-
-    preview_task = asyncio.create_task(preview())
+    # Live viewing uses inspection_viewer. The old heist_live.png could retain
+    # a party-menu frame throughout a route whose HUD reads have no image data.
     try:
         reload(import_module("cloud_nte.game.combat_capture"))
+        reload(import_module("cloud_nte.game.heist_combat"))
+        reload(import_module("cloud_nte.game.heist_survival"))
+        reload(import_module("cloud_nte.game.heist_laser"))
         reload(import_module("cloud_nte.game.heist_adapter"))
         reload(import_module("cloud_nte.game.heist_diagnostics"))
         reload(import_module("cloud_nte.game.fountain"))
         reload(import_module("cloud_nte.game.heist_settings"))
+        reload(import_module("cloud_nte.game.heist_routes.base"))
+        reload(import_module("cloud_nte.game.heist_routes.HeistPathA"))
+        reload(import_module("cloud_nte.game.heist_routes.HeistPathB"))
+        reload(import_module("cloud_nte.game.heist_routes.HeistPathC"))
+        stages = reload(import_module("cloud_nte.game.heist_stages"))
+        session = reload(import_module("cloud_nte.game.heist_session"))
         party = reload(import_module("cloud_nte.game.party"))
         module = reload(import_module("cloud_nte.game.heist"))
-        config = RoutineConfig.model_validate({"heist": command.get("config", {
-            "team_slot": 1, "runner": "薄荷", "avoider": "浔", "fighters": ["翳", "安魂曲"]})})
+        config = RoutineConfig.model_validate({"heist": command.get("config", saved_heist)})
+        if command.get("scene_probe"):
+            return await session.scene_probe(game, command)
+        if command.get("resume_floor"):
+            state = getattr(game.ctx, "heist_diagnostic_pause", None)
+            floor = command["resume_floor"]
+            if not state or state["floor"] != floor or state["anchor"] != f"elevator{floor}":
+                raise ValueError("Continuation requires a retained elevator arrival")
+            roles = state["roles"]
+            adapter = None
+            try:
+                await session.resume(game)
+                async with module.BrowserRoute(game, roles, on_checkpoint=checkpoint,
+                        on_scene=scene_checkpoint if command.get("scene_checkpoints") else None) as adapter:
+                    adapter.floor = floor
+                    async with asyncio.timeout(12*60):
+                        result = await stages.run_staged_route(adapter, roles,
+                            start_floor=floor, stop_after=command.get("stop_after", "extraction"))
+                result["round_completed"] = False
+                if result["extraction_panel"]:
+                    result["rewards"] = await module.extract(game)
+                    result["round_completed"] = True
+                elif command.get("retain_scene"):
+                    result["paused_heist"] = await session.retain(
+                        game, roles, adapter.floor, anchor=result["stopped_after"])
+                return result
+            except Exception as error:
+                await module.record_failure(game, error, label="heist_resumed_failed", phase="route")
+                if (command.get("retain_scene") and adapter is not None
+                        and await session.retain(game, roles, adapter.floor)):
+                    return {"paused_heist": True, "round_completed": False, "code": getattr(error, "code", "route_error")}
+                raise
+            finally:
+                if not getattr(game.ctx, "heist_diagnostic_pause", None):
+                    await module.retreat_if_inside(game)
+                    await party.finish_restore(game)
+        if command.get("entry_route_only") or command.get("entry_route_first"):
+            try:
+                await module.approach_entry(game, force_teleport=True)
+            finally:
+                await game.capture_evidence("heist_fixed_entry_endpoint")
+            if command.get("entry_route_only"):
+                return {"entry_reached": True, "movement": "fixed", "round_started": False}
         if command.get("camera_only"):
             values = await module.verify_camera(game, phase=command.get("phase", "inspection"),
-                                                require=False)
+                                                require=False, force=True)
             return {"camera": values, "modified": False}
         if command.get("restore_only"):
+            game.ctx.heist_diagnostic_pause = None
             await party.finish_restore(game)
             return {"restored": True}
         if command.get("preflight_only"):
@@ -483,14 +545,20 @@ async def _heist_probe(game, command):
                     account = db.get(Account, account_id)
                     account.routine_config = {**(account.routine_config or {}),
                                               "heist": config.heist.model_dump()}
-            return {"roles": roles, "original_party_restored": True}
+            return {"roles": roles, "original_party_restored": config.heist.restore_party,
+                    "party_kept": not config.heist.restore_party}
         if command.get("open_only"):
             await module.open_entry_panel(game, teleport=not command.get("nearby_only", False))
             await game.capture_evidence("heist_entry_panel")
             return {"entry_opened": True, "round_started": False}
-        if command.get("lobby_only"):
-            await module.verify_camera(game)
+        if command.get("lobby_only") or command.get("stop_after"):
+            stop_after = command.get("stop_after", "elevator1")
+            if stop_after not in stages.STAGES:
+                raise ValueError(f"Unknown heist stage: {stop_after}")
+            await module.verify_camera(game, enabled=config.heist.check_camera)
             async with party.temporary_party(game, config.heist, module.validate_roles) as roles:
+                if command.get("use_revive_items") is False:
+                    roles = {**roles, "use_revive_items": False}
                 if command.get("heal_before"):
                     from cloud_nte.game.combat_hud import observe
                     from cloud_nte.game.recovery import teleport_nearby_tower
@@ -514,30 +582,40 @@ async def _heist_probe(game, command):
                     await module.enter_round(game, roles=roles)
                     phase = "route"
                     trace_started = time.monotonic()
-                    async with module.BrowserRoute(game, roles, on_checkpoint=checkpoint) as adapter:
-                        if roles["route"] == "C":
-                            from cloud_nte.game.heist_routes.HeistPathC import HeistPathC
-                            await HeistPathC(adapter).goto_lg1_skip_Cankou()
-                        else:
-                            from cloud_nte.game.heist_routes.HeistPathB import HeistPathB
-                            route = HeistPathB(adapter)
-                            if roles["method"] == "hotori":
-                                await route.goto_lg1_skip_Hotori()
-                            else:
-                                await route.goto_lg1_skip_Sakiri()
-                        await adapter.wait_team_ui_settle()
-                    await game.capture_evidence("heist_lg1_confirmed")
+                    async with module.BrowserRoute(game, roles, on_checkpoint=checkpoint,
+                            on_scene=scene_checkpoint if command.get("scene_checkpoints") else None) as adapter:
+                        async with asyncio.timeout(12*60):
+                            result = await stages.run_staged_route(adapter, roles, stop_after=stop_after)
+                    result["round_completed"] = False
+                    if result["extraction_panel"]:
+                        phase = "extraction"
+                        result["rewards"] = await module.extract(game)
+                        result["round_completed"] = True
+                        result["stages"].append({"stage": "extraction", "verified": True})
+                    await game.capture_evidence(f"heist_stage_{stop_after}")
+                    if command.get("interactive_scene") and not result["round_completed"]:
+                        result = await session.drive_scene(game, roles, adapter.floor,
+                            on_checkpoint=checkpoint, on_scene=scene_checkpoint)
+                    elif command.get("retain_scene") and not result["round_completed"]:
+                        result["paused_heist"] = await session.retain(
+                            game, roles, adapter.floor, anchor=stop_after)
                 except Exception as error:
-                    await module.record_failure(game, error, label="heist_lobby_failed", phase=phase)
-                    raise
+                    await module.record_failure(game, error, label=f"heist_stage_{stop_after}_failed", phase=phase)
+                    if (command.get("retain_scene") and phase == "route"
+                            and await session.retain(game, roles, adapter.floor)):
+                        result = {"paused_heist": True, "code": getattr(error, "code", "route_error"),
+                                  "round_completed": False, "floor": adapter.floor}
+                    else:
+                        raise
                 finally:
-                    await module.retreat_if_inside(game)
-            return {"checkpoint": "LG1", "verified": True, "round_completed": False,
-                    "original_party_restored": True}
-        return asdict(await module.heist(game, config))
+                    if not getattr(game.ctx, "heist_diagnostic_pause", None):
+                        await module.retreat_if_inside(game)
+            return {**result,
+                    "original_party_restored": config.heist.restore_party,
+                    "party_kept": not config.heist.restore_party}
+        return asdict(await module.heist(game, config, on_checkpoint=checkpoint,
+                       on_scene=scene_checkpoint if command.get("scene_checkpoints") else None))
     finally:
-        preview_task.cancel()
-        await asyncio.gather(preview_task, return_exceptions=True)
         game.ctx.persist_state = old_persist
         engine.dispose()
         await asyncio.to_thread(save_trace)

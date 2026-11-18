@@ -58,6 +58,8 @@ class TaskContext:
     diagnostics: dict | None = None
     account_state: dict | None = None
     combat_party: tuple[str, ...] | None = None
+    heist_party: dict | None = None
+    heist_health: dict | None = None
     runtime_dir: Path | None = None
     persist_state: Callable | None = None
     _vision: Vision | None = field(default=None, repr=False)

@@ -1,14 +1,32 @@
 """Observed preset switching with a durable restoration journal."""
 
 import asyncio
+import time
 from contextlib import asynccontextmanager
+from functools import lru_cache
 from pathlib import Path
+from typing import NamedTuple
 
 from cloud_nte.browser import TaskError
 from cloud_nte.game.automatic_combat import party_names
-from cloud_nte.game.visual import TextHit
+from cloud_nte.game.visual import TextHit, normalized_text
 
 SLOT_Y = tuple((277 + 90 * index) / 1080 for index in range(6))
+ACTION_REGION = (.23, .88, .17, .08)
+SELECT_BUTTON = (.315, .925)
+
+
+class PartyPanel(NamedTuple):
+    slot: int | None
+    active: bool
+
+
+@lru_cache
+def button_template(name):
+    import cv2
+
+    return cv2.imread(str(Path(__file__).parent / "assets" / f"party_button_{name}.png"),
+                      cv2.IMREAD_GRAYSCALE)
 
 
 def selected_slot(frame):
@@ -29,50 +47,88 @@ def selected_slot(frame):
     return order[0] + 1
 
 
+def panel_state(frame):
+    """Read the highlighted preset and footer button from one game frame."""
+    import cv2
+
+    height = frame.pixels.shape[0]
+    band = frame.pixels[round(480 * height / 540):round(520 * height / 540)]
+    gray = cv2.cvtColor(cv2.resize(band, (960, 40), interpolation=cv2.INTER_AREA),
+                        cv2.COLOR_BGR2GRAY)
+
+    def matches(name, left, right):
+        scores = cv2.matchTemplate(gray[:, left:right], button_template(name), cv2.TM_CCOEFF_NORMED)
+        return cv2.minMaxLoc(scores)[1] >= .88
+
+    if not matches("quick", 71, 168):
+        return None
+    active = matches("active", 250, 350)
+    if not active and not matches("select", 250, 350):
+        return None
+    try:
+        return PartyPanel(selected_slot(frame), active)
+    except TaskError:
+        return PartyPanel(None, active)
+
+
+async def wait_panel(game, *, slot=None, active=None, timeout=2.5, reuse=False):
+    def expected(state):
+        return state and (slot is None or state.slot == slot) and (active is None or state.active == active)
+
+    deadline = time.monotonic() + timeout
+    while True:
+        frame = getattr(game, "current", None) if reuse else None
+        if frame is None:
+            frame = await game.frame(fresh=True)
+        reuse = False
+        state = panel_state(frame)
+        if expected(state):
+            return state
+        if time.monotonic() >= deadline:
+            break
+        await asyncio.sleep(.1)
+    # Changed footer artwork can still be recognized by its two labels.
+    if state is None and await game.find("快捷编队", (.05, .87, .2, .1)):
+        button = await game.find(["已启用", "选择队伍"], ACTION_REGION)
+        if button:
+            is_active = normalized_text(button.text) == "已启用"
+            try:
+                state = PartyPanel(selected_slot(frame), is_active)
+            except TaskError:
+                state = PartyPanel(None, is_active)
+            if expected(state):
+                return state
+    return None
+
+
 async def open_party(game):
-    if not await game.find("编队", (0, 0, .2, .12), fresh=True) and await game.map_ready():
-        # L was verified against the current keybindings and the actual panel.
-        # A remapped/ignored shortcut falls back to the observed phone tile.
-        await game.press("l")
-        try:
-            await game.wait_text("快捷编队", (.05, .87, .2, .1), timeout=5)
-            await asyncio.sleep(.6)
-            return
-        except TaskError as error:
-            if error.code != "game_page_not_recognized":
-                raise
-    for attempt in range(3):
-        if not await game.find("编队", (0, 0, .2, .12), fresh=True):
-            await game.phone()
-            label = await game.wait_text("编队", (.82, .64, .11, .15))
-            # The label sits on the edge of the phone tile. Target its observed
-            # icon center so the menu animation cannot swallow the lower edge.
-            await asyncio.sleep(.6)
-            label = await game.wait_text("编队", (.82, .64, .11, .15))
-            game.ctx.log(f"打开编队：已确认手机入口 ({label.x:.3f}, {label.y:.3f})")
-            await game.tap(label.x, label.y-.06, settle=1.2)
-        try:
-            await game.wait_text("快捷编队", (.05, .87, .2, .1), timeout=6)
-            await asyncio.sleep(1)
-            return
-        except TaskError:
-            if attempt == 2 or not await game.find("环期赏令", (.7, .2, .28, .5), fresh=True):
-                await game.capture_evidence("party_open_failed")
-                raise
+    game.ctx.heist_party = None
+    game.ctx.heist_health = None
+    game.ctx.combat_party = None
+    await game.press("l", settle=.12)
+    if state := await wait_panel(game):
+        return state
+    for _ in range(2):
+        await game.phone()
+        label = await game.wait_text("编队", (.82, .64, .11, .15))
+        await game.tap(label.x, label.y-.06, settle=.12)
+        if state := await wait_panel(game):
+            return state
+    await game.capture_evidence("party_open_failed")
+    raise TaskError("party_open_failed", "未打开编队页面")
 
 
-async def _read_party(game, *, require_active=False):
-    await game.wait_text("编队", (0, 0, .2, .12))
-    if require_active and not await game.find("已启用", (.23, .88, .17, .08), fresh=True):
-        raise TaskError("party_not_active", "当前显示的是队伍预览，不能作为原编队保存")
-    slot = selected_slot((await game.frame(fresh=True)).pixels)
+async def _read_party(game, *, require_active, require_full, slot, reuse):
+    state = await wait_panel(game, slot=slot, active=True if require_active else None, reuse=reuse)
+    if not state or (require_full and state.slot is None):
+        raise TaskError("party_not_active", "未确认目标编队与启用状态")
     # Crop the labels, not the decorative level/name text elsewhere in the panel.
     hits = await game.texts((.18, .62, .69, .15))
     # The rare single glyph 翳 is missed by the OCR detector. This self-captured
     # label template fills only an otherwise empty name slot, never overwrites OCR.
     import cv2
 
-    frame = await game.frame()
+    frame = game.current
     template = cv2.imread(str(Path(__file__).parent / "assets" / "party_name_yi.png"))
     scale = frame.height / 1080
     template = cv2.resize(template, None, fx=scale, fy=scale)
@@ -84,52 +140,78 @@ async def _read_party(game, *, require_active=False):
         hits = [*hits, TextHit("翳", confidence, (left+x+template.shape[1]/2)/frame.width,
                               (top+y+template.shape[0]/2)/frame.height, 0, 0)]
     names = party_names(hits)
-    if len(names) != 4:
+    if require_full and len(names) != 4:
         raise TaskError("party_members_unreadable", "未读清四个角色，保持原队伍")
-    return {"slot": slot, "members": list(names)}
+    return {"slot": state.slot, "members": list(names)}
 
 
-async def read_party(game, *, require_active=False):
+async def read_party(game, *, require_active=False, require_full=True, slot=None):
     for attempt in range(3):
         try:
-            return await _read_party(game, require_active=require_active)
+            return await _read_party(game, require_active=require_active, require_full=require_full,
+                                     slot=slot, reuse=attempt == 0)
         except TaskError as error:
-            if attempt == 2 or error.code == "party_not_active":
+            if attempt == 2 or error.code not in {"party_members_unreadable", "combat_party_unreadable"}:
                 await game.capture_evidence("party_read_failed")
                 raise
-            await asyncio.sleep(.6)
+            await asyncio.sleep(.2)
+
+
+async def focus_preset(game, slot):
+    if not 1 <= slot <= len(SLOT_Y):
+        raise TaskError("party_preset_unsupported", "当前已适配可见的第 1–6 个预设")
+    current = panel_state(game.current) if game.current is not None else None
+    if current is None:
+        current = await wait_panel(game, timeout=.8, reuse=True)
+        if current is None:
+            raise TaskError("party_preview_changed", "未确认编队页面，无法选择预设")
+    if current.slot == slot:
+        return current
+    for _ in range(2):
+        await game.tap(.063, SLOT_Y[slot - 1], settle=.12)
+        if state := await wait_panel(game, slot=slot):
+            return state
+        if not panel_state(game.current):
+            break
+    raise TaskError("party_preview_changed", f"未选中第 {slot} 队")
 
 
 async def inspect_preset(game, slot):
-    if not 1 <= slot <= len(SLOT_Y):
-        raise TaskError("party_preset_unsupported", "当前已适配可见的第 1–6 个预设")
-    await open_party(game)
-    await game.tap(.063, SLOT_Y[slot - 1])
-    await asyncio.sleep(1)
-    first = await read_party(game)
-    await asyncio.sleep(.3)
-    second = await read_party(game)
-    if first != second or second["slot"] != slot:
-        raise TaskError("party_preview_changed", "编队预览未稳定，未切换队伍")
-    return second
+    await focus_preset(game, slot)
+    return await read_party(game, slot=slot)
 
 
-async def activate(game, expected):
-    observed = await inspect_preset(game, expected["slot"])
-    if observed != expected:
-        raise TaskError("party_members_changed", "预设角色已改变，停止切换以便重新核对")
-    if not await game.find("已启用", (.23, .88, .17, .08), fresh=True):
-        await game.click_text("选择队伍", (.23, .88, .17, .08))
-        await game.wait_text("已启用", (.23, .88, .17, .08))
-    # Closing/reopening verifies the actual active preset, not merely its preview.
-    await game.press("Escape")
-    await game.ensure_map()
-    await open_party(game)
-    if await read_party(game, require_active=True) != expected:
-        raise TaskError("party_activation_unconfirmed", "切队后的编队与目标不一致")
-    await game.press("Escape")
-    await game.ensure_map()
-    game.ctx.combat_party = None
+async def enable_selected(game, state):
+    for _ in range(2):
+        if state.active:
+            return
+        await game.tap(*SELECT_BUTTON, settle=.12)
+        if await wait_panel(game, slot=state.slot, active=True):
+            return
+        # Retry an ignored click only while the same preset still offers selection.
+        if panel_state(game.current) != state:
+            break
+    raise TaskError("party_activation_unconfirmed", f"未确认第 {state.slot} 队已启用")
+
+
+async def close_party(game):
+    await game.press("Escape", settle=.15)
+    try:
+        await game.wait_map(timeout=4)
+    except TaskError as error:
+        if error.code != "map_not_ready":
+            raise
+        await game.ensure_map()
+
+
+async def activate(game, expected, *, previewed=False):
+    if not previewed:
+        await open_party(game)
+        observed = await inspect_preset(game, expected["slot"])
+        if observed != expected:
+            raise TaskError("party_members_changed", "预设角色已改变，停止切换以便重新核对")
+    await enable_selected(game, await focus_preset(game, expected["slot"]))
+    await close_party(game)
 
 
 async def journal(game, snapshot):
@@ -151,10 +233,12 @@ async def restore_pending(game):
         from cloud_nte.game.heist import retreat_if_inside
 
         await retreat_if_inside(game)
-        phase = "activate"
-        await activate(game, snapshot["original"])
+        if snapshot.get("restore", True):
+            phase = "activate"
+            await activate(game, snapshot["original"])
         await journal(game, {})
-        game.ctx.log("已核对并恢复原编队")
+        game.ctx.log("已核对并恢复原编队" if snapshot.get("restore", True)
+                     else "粉爪已退出，保留当前粉爪队伍")
     except Exception as exc:
         await game.capture_evidence("party_restore_unconfirmed")
         raise TaskError("party_restore_unconfirmed", "原编队恢复未确认，保留恢复记录并停止后续任务",
@@ -163,7 +247,13 @@ async def restore_pending(game):
 
 
 async def finish_restore(game):
-    game.ctx.emit({"type": "cleanup", "message": "正在退出粉爪并恢复原编队"})
+    if getattr(game.ctx, "heist_diagnostic_pause", None):
+        # Explicit developer diagnostics only; the durable recovery journal is
+        # retained so process shutdown/restart still exits the unfinished round.
+        return
+    restoring = (game.ctx.account_state or {}).get("party_recovery", {}).get("restore", True)
+    game.ctx.emit({"type": "cleanup", "message": "正在退出粉爪并恢复原编队" if restoring
+                   else "正在退出粉爪，保留当前队伍"})
 
     async def bounded():
         try:
@@ -199,13 +289,37 @@ async def finish_restore(game):
 async def temporary_party(game, config, validate):
     await restore_pending(game)
     await game.ensure_map()
+    cached = getattr(game.ctx, "heist_party", None)
+    identity = getattr(game.ctx, "expected_uid", None)
+    if (not config.restore_party and cached and cached["uid"] == identity
+            and cached["target"]["slot"] == config.team_slot):
+        target = cached["target"]
+        roles = validate(target["members"], config)
+        await journal(game, {"original": target, "target": target, "reason": "heist",
+                            "restore": False})
+        game.ctx.log("粉爪：复用本会话已确认的队伍，直接准备入场")
+        try:
+            yield roles
+        finally:
+            await finish_restore(game)
+        return
     await open_party(game)
     original = await read_party(game, require_active=True)
-    target = await inspect_preset(game, config.team_slot)
+    target = (original if original["slot"] == config.team_slot
+              else await inspect_preset(game, config.team_slot))
     roles = validate(target["members"], config)
-    await journal(game, {"original": original, "target": target, "reason": "heist"})
+    await journal(game, {"original": original, "target": target, "reason": "heist",
+                        "restore": config.restore_party})
     try:
-        await activate(game, target)
+        if original == target:
+            # Already read the active preset. Avoid reopening the same party
+            # repeatedly before every diagnostic round.
+            await close_party(game)
+            game.ctx.combat_party = None
+        else:
+            await activate(game, target, previewed=True)
+        if not config.restore_party:
+            game.ctx.heist_party = {"uid": identity, "target": target}
         yield roles
     finally:
         await finish_restore(game)

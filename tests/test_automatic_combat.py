@@ -412,6 +412,21 @@ def test_party_names_reject_ambiguous_slot_without_changing_the_team():
         automatic_combat.party_names(hits + [TextHit("另一角色", 0.99, 0.2, 0.7, 0.1, 0.02)])
 
 
+@pytest.mark.parametrize("protagonist", ["Ethan", "Ethan01", "主角Ethan"])
+def test_party_names_accept_custom_protagonist_name_without_reading_levels(protagonist):
+    hits = [
+        TextHit(name, 0.99, x, 0.7, 0.1, 0.02)
+        for name, x in [("翳", 0.2), ("薄荷", 0.4), (protagonist, 0.6), ("早雾", 0.8)]
+    ]
+    hits += [
+        TextHit(label, 0.99, x, 0.65, 0.1, 0.02)
+        for label, x in [("Lv.50", 0.2), ("Lv60", 0.4), ("LV·80", 0.6), ("04", 0.8)]
+    ]
+    assert automatic_combat.party_names(hits) == ("翳", "薄荷", protagonist, "早雾")
+    with pytest.raises(TaskError, match="编队"):
+        automatic_combat.party_names(hits + [TextHit("OtherPlayer", 0.99, 0.6, 0.7, 0.1, 0.02)])
+
+
 async def test_guide_waits_for_delayed_frame_after_scroll_without_extra_scrolling(monkeypatch):
     from cloud_nte.game import navigation
     from cloud_nte.routine import FarmTarget

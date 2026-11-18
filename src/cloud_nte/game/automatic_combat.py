@@ -11,7 +11,11 @@ def party_names(hits):
     slots = {}
     for hit in hits:
         name = normalized_text(hit.text)
-        if hit.score < 0.85 or not re.fullmatch(r"[\u4e00-\u9fff·]{1,12}", name):
+        # The protagonist uses the player's name, which may contain Latin
+        # letters/digits. Keep level labels and preset numbers out of the slots.
+        if hit.score < 0.85 or not re.fullmatch(r"[A-Za-z0-9_\-\u4e00-\u9fff·]{1,20}", name):
+            continue
+        if not re.search(r"[A-Za-z\u4e00-\u9fff]", name) or re.fullmatch(r"lv[·.]?\d+", name, re.I):
             continue
         if name in {"添加角色", "选择角色", "编队", "快捷编队", "已启用"}:
             continue

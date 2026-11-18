@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: GPL-3.0-only
 # Adapted from BnanZ0/ok-nte, revision e684d80fbbc360fc6bde7a5d7747b209432a362a.
 # Route A attribution: Bilibili 早柚大魔王丶. See THIRD_PARTY_NOTICES.md.
-# Browser changes: async operations; combat fallback always aborts.
+# Browser changes: async input, lobby elevator check, LG1 stair and corridor gates.
 
 import re
 

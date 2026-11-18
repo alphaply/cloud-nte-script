@@ -290,12 +290,15 @@ class Controller:
                     db.merge(CloudReceipt(account_id=run.account_id,
                         receipt_id=event["identity"], state=event["details"]["state"],
                         details=event["details"], updated_at=time.time()))
-                elif event["kind"] == "party_recovery":
+                elif event["kind"] in {"party_recovery", "heist_camera"}:
                     row = db.get(AccountAutomation, run.account_id)
                     if row is None:
                         row = AccountAutomation(account_id=run.account_id)
                         db.add(row)
-                    row.recovery = event["details"]
+                    if event["kind"] == "party_recovery":
+                        row.recovery = event["details"]
+                    else:
+                        row.heist_camera = event["details"]
                 else:
                     continue
                 # Acknowledgement is sent only after SQLite COMMIT, never after flush.
@@ -525,6 +528,7 @@ class Controller:
 
         automation = db.get(AccountAutomation, account.id)
         spec["account_state"]["party_recovery"] = automation.recovery if automation else {}
+        spec["account_state"]["heist_camera"] = automation.heist_camera if automation else {}
         spec["account_state"]["cloud_receipts"] = {
             row.receipt_id: {"state": row.state, **row.details}
             for row in db.scalars(select(CloudReceipt).where(CloudReceipt.account_id == account.id))

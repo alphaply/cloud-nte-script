@@ -35,6 +35,17 @@ function artifact(file:string){return apiPath(`/runs/${props.runId}/artifact?nam
     <div v-for="step in result.steps" :key="step.module_id||step.step" class="step-outcome">
       <div><b>{{step.name}}</b><NTag size="small" :type="step.status==='failed'?'error':step.status==='partial'?'warning':step.verified?'success':'default'">{{statusLabels[step.status]||step.status}}</NTag></div>
       <p>{{step.message}}</p><small>{{step.verified?'已核对游戏状态':step.details?.reward_verified?'奖励已确认，收尾未完成':'尚未确认完成'}}<span v-if="step.code"> · {{step.code}}</span></small>
+      <section v-if="step.step==='heist' && step.details?.rounds?.length" class="report-table" aria-label="粉爪撤离结算">
+        <table>
+          <thead><tr><th>轮次</th><th>方斯收益</th><th>爪爪币</th><th>藏品价值</th></tr></thead>
+          <tbody><tr v-for="round in step.details.rounds" :key="round.round">
+            <td>{{round.round}}</td>
+            <td>{{round.reward_source==='settlement' ? round.heist_cash?.toLocaleString('zh-CN') ?? '—' : '—'}}</td>
+            <td>{{round.heist_coins?.toLocaleString('zh-CN') ?? '—'}}</td>
+            <td>{{round.heist_loot_value?.toLocaleString('zh-CN') ?? '—'}}</td>
+          </tr></tbody>
+        </table>
+      </section>
     </div>
   </section>
   <section v-if="stamina.plan" class="plan-report">

@@ -95,8 +95,8 @@ async def test_production_route_failure_records_then_retreats_and_does_not_retry
         finally:
             events.append("party_restored")
     @asynccontextmanager
-    async def adapter(*_):
-        yield SimpleNamespace()
+    async def adapter(*_, on_checkpoint=None, on_scene=None):
+        yield SimpleNamespace(floor=0)
     monkeypatch.setattr(heist, "temporary_party", party)
     monkeypatch.setattr(heist, "BrowserRoute", adapter)
     monkeypatch.setattr(heist, "verify_camera", AsyncMock())
@@ -105,6 +105,7 @@ async def test_production_route_failure_records_then_retreats_and_does_not_retry
     monkeypatch.setattr(HeistPathB, "run_path", AsyncMock(
         side_effect=TaskError("heist_door_missing", "交互缺失")))
     monkeypatch.setattr(heist, "retreat_if_inside", AsyncMock(side_effect=lambda *_: events.append("retreat")))
+    game.ctx.account_state = {}
     result = await heist.heist(game, SimpleNamespace(heist=HeistConfig(max_rounds=3, max_retries=2)))
     assert result.status == "failed"
     assert result.details["attempted_rounds"] == 1

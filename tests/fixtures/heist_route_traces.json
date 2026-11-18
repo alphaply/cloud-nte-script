@@ -5,7 +5,11 @@
     "HeistPathB": "3839eabde7cf110522a531f6ba9236d56df94088a3dc6020248bdc83633d7ec0",
     "HeistPathC": "613e31b7389db2f4a78ab15ce8245885fd8eb8b7925c43decc387a3457fbae56"
   },
-  "note": "Offline route-operation equivalence only; not game duration or success rate.",
+  "note": "Original route calls and branches match; adapter behavior and game success require separate checks.",
+  "browser_adjustments": {
+    "lobby": "Board a confirmed LG1 elevator before combat",
+    "laser": "Observe both office patrol crossings and the stair gate. Align at the corridor entrance and wait for each gate before its recorded W segment."
+  },
   "scenarios": [
     {
       "route": "HeistPathB",
@@ -13,7 +17,7 @@
       "exit": 1,
       "sha256": "d1bbc370edba2ed2da4449a3d360b3cea51468f92dbb70718bb09c0f7ab2ff5b",
       "operations": 980,
-      "recorded_seconds": 378.85
+      "recorded_seconds": 378.49
     },
     {
       "route": "HeistPathB",
@@ -21,7 +25,7 @@
       "exit": 2,
       "sha256": "ee3d285bb2f4e74064ed7590d791d0bfeffd1ad71e6da5632985ba13ebb2f19d",
       "operations": 974,
-      "recorded_seconds": 377.78
+      "recorded_seconds": 377.62
     },
     {
       "route": "HeistPathB",
@@ -29,31 +33,31 @@
       "exit": 3,
       "sha256": "6ec9c26915937fe8822ea1f4b3af2cfc7c7286d31a9ba12cff8963943095780e",
       "operations": 960,
-      "recorded_seconds": 370.42
+      "recorded_seconds": 370.26
     },
     {
       "route": "HeistPathB",
       "method": 1,
       "exit": 1,
-      "sha256": "221a9aabb5b8cd092879b59abcde206266e0e921eea4265921b298bec096ce1a",
-      "operations": 1023,
-      "recorded_seconds": 392.81
+      "sha256": "0f4752e126e7d6ac3e87313ac8d9574fc3b0a40ee12e3a666ac7474820161d0e",
+      "operations": 1025,
+      "recorded_seconds": 392.66
     },
     {
       "route": "HeistPathB",
       "method": 1,
       "exit": 2,
-      "sha256": "510e1ed1dd12417426bd2b425b5e924b99c71d3a03bbcd28a8b754068a98dd46",
-      "operations": 1017,
-      "recorded_seconds": 391.74
+      "sha256": "74d4f0956033009d08e89162fa1f9a33801e7bd498e8cee50ed7bce541636583",
+      "operations": 1019,
+      "recorded_seconds": 391.79
     },
     {
       "route": "HeistPathB",
       "method": 1,
       "exit": 3,
-      "sha256": "fb5c822dab04e537bb307b037dc548255b0e64581c2157513b2b9dbc3139ecbc",
-      "operations": 1003,
-      "recorded_seconds": 384.38
+      "sha256": "be04ad405bc407145dbab07e98df4b0bc8660aaed9c07879cbc67f05c83fb939",
+      "operations": 1005,
+      "recorded_seconds": 384.43
     },
     {
       "route": "HeistPathC",
@@ -61,7 +65,7 @@
       "exit": 1,
       "sha256": "47ad1c0dd102c930bd7fde5089475e5470a33215368231e9cc1e670690d76534",
       "operations": 788,
-      "recorded_seconds": 370.51
+      "recorded_seconds": 370.31
     },
     {
       "route": "HeistPathC",

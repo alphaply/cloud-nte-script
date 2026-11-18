@@ -58,9 +58,9 @@ CAPTURE = """({tiles,width,height}) => {
  if(state.frame===state.lastRead) return {unchanged:true,ageMs:performance.now()-state.at};
  const start=performance.now();
  try{
-   for(const [x,y,w,h,dx,dy] of Object.values(tiles))
+   for(const [x,y,w,h,dx,dy,dw=w,dh=h] of Object.values(tiles))
      state.ctx.drawImage(video,x*video.videoWidth/1920,y*video.videoHeight/1080,
-       w*video.videoWidth/1920,h*video.videoHeight/1080,dx,dy,w,h);
+       w*video.videoWidth/1920,h*video.videoHeight/1080,dx,dy,dw,dh);
    const data=state.canvas.toDataURL('image/png').split(',')[1];
    state.lastRead=state.frame;
    return {data,frame:state.frame,mediaTime:state.mediaTime,ageMs:performance.now()-state.at,
@@ -81,7 +81,9 @@ class VideoTiles:
     layout: dict | None = None
 
     def tile(self, name):
-        _, _, w, h, x, y = (self.layout or TILES)[name]
+        _, _, w, h, x, y, *destination = (self.layout or TILES)[name]
+        if destination:
+            w, h = destination
         return self.pixels[y : y + h, x : x + w]
 
 
@@ -92,6 +94,7 @@ class VideoTileSource:
         self.layout = dict(TILES)
         self.size = ATLAS_SIZE
         self.last_data = None
+        self.last_captured_at = None
 
     def set_extra_regions(self, regions):
         layout, width, height = dict(TILES), ATLAS_SIZE[0], ATLAS_SIZE[1]
@@ -127,9 +130,10 @@ class VideoTileSource:
                 pixels = cv2.imdecode(np.frombuffer(self.last_data, np.uint8), cv2.IMREAD_COLOR)
                 if pixels is None or pixels.shape[:2] != (size[1], size[0]):
                     raise TaskError("combat_frame_invalid", "战斗区域数据异常，停止输入")
+                self.last_captured_at = start - result["ageMs"] / 1000
                 return VideoTiles(
                     pixels,
-                    start - result["ageMs"] / 1000,
+                    self.last_captured_at,
                     result["frame"],
                     result["mediaTime"],
                     (time.monotonic() - start) * 1000,
@@ -139,10 +143,15 @@ class VideoTileSource:
                 )
         frame = await self.game.frame(fresh=True)
         self.last_data = frame.data
+        self.last_captured_at = start
         full = cv2.resize(frame.pixels, (1920, 1080), interpolation=cv2.INTER_AREA)
         pixels = np.zeros((size[1], size[0], 3), np.uint8)
-        for x, y, w, h, dx, dy in layout.values():
-            pixels[dy : dy + h, dx : dx + w] = full[y : y + h, x : x + w]
+        for x, y, w, h, dx, dy, *destination in layout.values():
+            tile = full[y : y + h, x : x + w]
+            if destination:
+                w, h = destination
+                tile = cv2.resize(tile, (w, h), interpolation=cv2.INTER_AREA)
+            pixels[dy : dy + h, dx : dx + w] = tile
         return VideoTiles(
             pixels,
             start,

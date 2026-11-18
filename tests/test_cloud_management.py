@@ -104,3 +104,32 @@ def test_recovery_ack_is_sent_only_after_commit(client, app, account):
     assert commands.get_nowait() == {"type": "state_ack", "id": "ack"}
     with app.state.sessions() as db:
         assert db.get(AccountAutomation, account["id"]).recovery == {"team_slot": 2}
+
+
+def test_camera_check_is_durable_account_scoped_and_acknowledged_after_commit(client, app, account):
+    from queue import Queue
+
+    from cloud_nte.db import make_database
+    from cloud_nte.models import Run
+
+    second = client.post("/api/v1/accounts", json={"name": "另一个账号", "expected_uid": "10002"}).json()
+    events, commands = Queue(), Queue()
+    record = {"version": 1, "uid": "10001", "observed": {"移动镜头修正": "禁用"}}
+    events.put({"type": "automation_state", "kind": "heist_camera", "id": "camera_ack",
+                "identity": "camera", "details": record})
+    with app.state.sessions.begin() as db:
+        run = Run(account_id=account["id"], task_id="daily_routine", status="running")
+        db.add(run)
+        db.flush()
+        app.state.controller.drain_events(db, run, {"events": events, "commands": commands})
+        assert commands.empty()
+        database_url = str(db.bind.url)
+    assert commands.get_nowait() == {"type": "state_ack", "id": "camera_ack"}
+    engine, sessions = make_database(database_url)
+    try:
+        with sessions() as db:
+            assert db.get(AccountAutomation, account["id"]).heist_camera == record
+            other = db.get(AccountAutomation, second["id"])
+            assert other is None or other.heist_camera == {}
+    finally:
+        engine.dispose()
