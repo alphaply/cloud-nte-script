@@ -103,7 +103,7 @@ async def domain_round(game, target, config, ledger):
 
     # Opening the party screen can rotate the world camera on return. Do this
     # before teleporting, so the entrance approach uses the portal's spawn view.
-    await prepare(game, config.combat)
+    await prepare(game, config.combat, team_slot=config.combat_team_slot)
     info = await goto_domain(game, target)
     if not ledger.affordable(info["stamina"], info["reward_cost"]):
         return None

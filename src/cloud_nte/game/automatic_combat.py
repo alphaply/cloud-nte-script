@@ -38,19 +38,20 @@ def party_names(hits):
     return tuple(next(iter(slots[index])) for index in sorted(slots))
 
 
-async def prepare(game, config, *, force=False):
-    if config.mode != "automatic" and not force:
+async def prepare(game, config, *, force=False, team_slot=None):
+    from cloud_nte.game.party import prepare_combat_party
+
+    if config.mode != "automatic" and not force and team_slot is None:
         return
-    if getattr(game.ctx, "combat_party", None):
+    if (getattr(game.ctx, "combat_party", None) and
+            (team_slot is None or team_slot == getattr(game.ctx, "combat_party_slot", None))):
         return
-    await game.phone()
-    await game.click_text("编队", (0.82, 0.64, 0.11, 0.15))
-    await game.wait_text("编队", (0, 0, 0.25, 0.12))
-    names = party_names(await game.texts((0.13, 0.55, 0.79, 0.27), fresh=True))
+    party = await prepare_combat_party(game, team_slot)
+    names = tuple(party["members"])
     game.ctx.combat_party = names
-    game.ctx.log("自动排轴角色：" + "、".join(f"{i} {name}" for i, name in enumerate(names, 1)))
-    await game.capture_evidence("combat_party")
-    await game.ensure_map()
+    game.ctx.combat_party_slot = party["slot"]
+    label = f"第 {party['slot']} 队" if party["slot"] is not None else "当前队伍"
+    game.ctx.log(f"战斗使用{label}：" + "、".join(names))
 
 
 async def execute_input(game, decision):

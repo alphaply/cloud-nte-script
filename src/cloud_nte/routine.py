@@ -213,6 +213,7 @@ class RoutineConfig(StrictModel):
     refresh_hour: int = Field(default=5, ge=0, le=23)
     timezone: str = "Asia/Shanghai"
     gifts: list[GiftTarget] = Field(default_factory=list, max_length=10)
+    combat_team_slot: int | None = Field(default=None, ge=1, le=6)
     combat: CombatConfig = Field(default_factory=CombatConfig)
     weekly: WeeklyConfig = Field(default_factory=WeeklyConfig)
     city: CityConfig = Field(default_factory=CityConfig)

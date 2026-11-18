@@ -5,6 +5,14 @@ const catalog = {defaults:{gifts:[],stamina_reserve:0},modules:[{kind:'gifts',na
 const saved = {id:'p',revision:3,is_default:true,version:2,name:'早间',enabled:true,defaults:catalog.defaults,modules:[{id:'a',kind:'gifts',enabled:true,params:{gifts:[{character:'海月',count:1}]}}],timings:[{id:'t',cron:'0 8 * * *',timezone:'Asia/Shanghai',enabled:true}]} as Plan
 
 describe('independent checklist drafts',()=>{
+  it('keeps an explicitly cleared team and reads the default for an older module',()=>{
+    const fields={...catalog,modules:[{kind:'stamina',name:'清体力',fields:['combat_team_slot']}]}
+    const config={...saved,defaults:{...saved.defaults,combat_team_slot:5},modules:[
+      {id:'a',kind:'stamina',enabled:true,params:{combat_team_slot:null}},
+      {id:'b',kind:'stamina',enabled:true,params:{}},
+    ]}
+    expect(hydratePlan(config,fields).modules.map(module=>module.params.combat_team_slot)).toEqual([null,5])
+  })
   it('hydrates detached parameters and submits a revision for conflict checking',()=>{
     const draft=hydratePlan(saved,catalog)
     draft.modules[0]!.params.gifts[0].count=2

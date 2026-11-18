@@ -39,6 +39,7 @@ MODULE_LABELS = {
 }
 MODULE_FIELDS = {
     "stamina": {
+        "combat_team_slot",
         "prefer_game_cultivation",
         "default_targets",
         "weekly",

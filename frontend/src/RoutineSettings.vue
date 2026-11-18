@@ -4,6 +4,7 @@ import { NAlert, NButton, NCheckbox, NEmpty, NInput, NInputNumber, NSelect, NSwi
 import { api, type Account, type Routine, type PlanResolution, type Task } from './api'
 import TargetList from './TargetList.vue'
 import CombatProfiles from './CombatProfiles.vue'
+import CombatTeamSelect from './CombatTeamSelect.vue'
 const props=defineProps<{accounts:Account[];tasks:Task[];running?:boolean}>()
 const emit=defineEmits<{(e:'run',accountId:string,taskId:string):void;(e:'schedule',accountId:string):void}>()
 type CombatPack=Routine['combat']['character_profiles']
@@ -95,6 +96,7 @@ async function run(task:string){if(!accountId.value||!canRun(task))return;if(dir
       <section class="panel"><details><summary>自动排轴、闪避与复活</summary>
         <p class="helper">在游戏内配好队伍即可。自动战斗识别上场角色、技能和血量，使用内置档案安排出招与轮换；普通新角色使用通用策略。</p>
         <div class="field-grid">
+          <CombatTeamSelect v-model="config.combat_team_slot"/>
           <label>战斗模式<NSelect v-model:value="config.combat.mode" :options="combatModes"/></label>
           <label>单场战斗超时（秒）<NInputNumber v-model:value="config.combat.timeout_seconds" :min="30" :max="1800"/></label>
           <label>倒下后传送恢复<NSwitch v-model:value="config.combat.revive_by_teleport"/></label>

@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import { NButton,NCheckbox,NInput,NInputNumber,NSelect,NSwitch } from 'naive-ui'
 import TargetList from './TargetList.vue'
+import CombatTeamSelect from './CombatTeamSelect.vue'
 const model=defineModel<Record<string,any>>({required:true})
 defineProps<{kind:string;catalog:any;help?:{summary:string;description:string}}>()
 const regular=(categories:Record<string,string>)=>Object.fromEntries(Object.entries(categories).filter(([key])=>key!=='weekly'))
@@ -9,6 +10,8 @@ function addGift(){model.value.gifts.push({character:'',gift:'普通礼物',sele
 <template>
   <div class="module-parameters"><aside v-if="help" class="module-help"><b>{{help.summary}}</b><p>{{help.description}}</p></aside>
     <template v-if="kind==='stamina'">
+      <CombatTeamSelect v-model="model.combat_team_slot"/>
+      <p class="helper">普通副本、周本和异象追猎共用这个队号。留空时沿用游戏当前队伍。</p>
       <div class="switch-line"><div><b>优先游戏内培养计划</b><p>周本 → 培养材料 → 配置链路。培养阶段持续清理可用体力。</p></div><NSwitch v-model:value="model.prefer_game_cultivation"/></div>
       <div class="field-grid"><label>保留体力<NInputNumber v-model:value="model.stamina_reserve" :min="0" :max="3000"/></label><label v-if="model.prefer_game_cultivation">没有配置链路时<NSelect v-model:value="model.cultivation_fallback" :options="[{label:'刷培养页推荐空幕',value:'console'},{label:'保留剩余体力',value:'keep'}]"/></label></div>
       <h3>{{model.prefer_game_cultivation?'培养处理完后的配置链路':'本轮副本链路'}}</h3>

@@ -345,6 +345,23 @@ def test_verified_heist_can_be_enabled_in_a_plan(client, account):
     assert response.json()["modules"][0]["enabled"]
 
 
+def test_stamina_team_slot_is_optional_per_module_and_independent_of_heist(client, account):
+    from cloud_nte.plans import ModuleInstance, module_config
+
+    path = f"/api/v1/accounts/{account['id']}/plans"
+    modules = [{"kind": "stamina", "params": {"combat_team_slot": slot}} for slot in (5, None)]
+    response = client.post(path, json={"name": "日常队号", "modules": modules + [{"kind": "heist"}]})
+    assert response.status_code == 201, response.text
+    saved = next(plan for plan in client.get(path).json() if plan["id"] == response.json()["id"])
+    configs = [module_config(saved["defaults"], ModuleInstance.model_validate(row)) for row in saved["modules"]]
+    assert [config.combat_team_slot for config in configs[:2]] == [5, None]
+    assert configs[2].heist.team_slot == 1 and configs[2].combat_team_slot is None
+    for invalid in (0, 7):
+        response = client.post(path, json={"name": "错误队号", "modules": [
+            {"kind": "stamina", "params": {"combat_team_slot": invalid}}]})
+        assert response.status_code == 422
+
+
 def test_plan_runtime_budget_and_explicit_override(client, account):
     plan = client.post(
         f"/api/v1/accounts/{account['id']}/plans",

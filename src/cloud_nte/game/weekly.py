@@ -140,7 +140,7 @@ async def enter_and_fight_weekly(game, info, config, remaining, *, allow_zero=Fa
     from cloud_nte.game.automatic_combat import prepare
     from cloud_nte.game.recovery import RECOVERABLE, revive_party
 
-    await prepare(game, config.combat)
+    await prepare(game, config.combat, team_slot=config.combat_team_slot)
     recoveries, entries = [], []
     for attempt in range(config.combat.max_retries + 1):
         entries.append(

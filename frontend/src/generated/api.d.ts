@@ -1472,6 +1472,8 @@ export interface components {
             timezone: string;
             /** Gifts */
             gifts?: components["schemas"]["GiftTarget"][];
+            /** Combat Team Slot */
+            combat_team_slot?: number | null;
             combat?: components["schemas"]["CombatConfig"];
             weekly?: components["schemas"]["WeeklyConfig"];
             city?: components["schemas"]["CityConfig"];

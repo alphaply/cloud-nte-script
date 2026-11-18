@@ -9,7 +9,13 @@ export const instanceId = () => crypto.randomUUID().replaceAll('-','')
 export function hydratePlan(plan:Plan,catalog:ModuleCatalog):Plan {
   const next=cloneData(plan)
   next.timeout_seconds??=3900
-  next.modules=next.modules.map(module=>({...module,params:Object.fromEntries((catalog.modules.find(m=>m.kind===module.kind)?.fields||[]).map(key=>[key,cloneData(module.params[key]??(next.defaults as any)[key]??(catalog.defaults as any)[key])]))}))
+  next.modules=next.modules.map(module=>{
+    const fields=catalog.modules.find(item=>item.kind===module.kind)?.fields||[]
+    return {...module,params:Object.fromEntries(fields.map(key=>{
+      const value=key in module.params ? module.params[key] : (next.defaults as any)[key]??(catalog.defaults as any)[key]
+      return [key,cloneData(value)]
+    }))}
+  })
   return next
 }
 export function planBody(plan:Plan) {

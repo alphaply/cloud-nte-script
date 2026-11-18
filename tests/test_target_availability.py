@@ -344,8 +344,8 @@ async def test_matching_reads_party_before_queue_and_fight(monkeypatch):
 
     calls = []
 
-    async def prepare(*args):
-        calls.append("party")
+    async def prepare(_game, _config, *, team_slot):
+        calls.append(("party", team_slot))
 
     async def enter(*args, **kwargs):
         calls.append(kwargs["settings"].mode)
@@ -361,8 +361,8 @@ async def test_matching_reads_party_before_queue_and_fight(monkeypatch):
     result = await weekly.enter_and_fight_weekly(
         SimpleNamespace(),
         {"target_name": "贵腐巢母"},
-        RoutineConfig(weekly={"mode": "matchmaking"}),
+        RoutineConfig(weekly={"mode": "matchmaking"}, combat_team_slot=5),
         3,
     )
-    assert calls == ["party", "matchmaking", "fight"]
+    assert calls == [("party", 5), "matchmaking", "fight"]
     assert result["entries"][0]["wait_seconds"] == 2

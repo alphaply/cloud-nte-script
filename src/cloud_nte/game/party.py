@@ -104,7 +104,7 @@ async def wait_panel(game, *, slot=None, active=None, timeout=2.5, reuse=False):
 async def open_party(game):
     game.ctx.heist_party = None
     game.ctx.heist_health = None
-    game.ctx.combat_party = None
+    game.ctx.combat_party = game.ctx.combat_party_slot = None
     await game.press("l", settle=.12)
     if state := await wait_panel(game):
         return state
@@ -212,6 +212,31 @@ async def activate(game, expected, *, previewed=False):
             raise TaskError("party_members_changed", "预设角色已改变，停止切换以便重新核对")
     await enable_selected(game, await focus_preset(game, expected["slot"]))
     await close_party(game)
+
+
+async def prepare_combat_party(game, slot):
+    if slot is not None and not 1 <= slot <= len(SLOT_Y):
+        raise TaskError("party_preset_unsupported", "当前已适配可见的第 1–6 个预设")
+    state = await open_party(game)
+    try:
+        if slot is not None and state.slot != slot and state.active:
+            # The current team's button is disabled. If the rail click is lost,
+            # the following click cannot activate another preview.
+            await game.tap(.063, SLOT_Y[slot - 1], settle=.20)
+            await game.tap(*SELECT_BUTTON, settle=.12)
+            state = await wait_panel(game, slot=slot, active=True, timeout=1.8)
+        if slot is not None and (not state or state.slot != slot or not state.active):
+            state = await focus_preset(game, slot)
+            await enable_selected(game, state)
+        party = await read_party(game, require_active=True, require_full=False, slot=state.slot)
+        await game.capture_evidence("combat_party", fresh=False)
+    except TaskError as error:
+        if error.code.startswith(("party_", "combat_party_")):
+            await close_party(game)
+        raise
+    else:
+        await close_party(game)
+    return party
 
 
 async def journal(game, snapshot):

@@ -355,18 +355,31 @@ async def witch(game, command):
 
 async def party_probe(game, command):
     from importlib import import_module, reload
+    from time import monotonic
 
     module = reload(import_module("cloud_nte.game.party"))
     await game.ensure_map()
+    started = monotonic()
+    if command.get("prepare_daily"):
+        from cloud_nte.game.automatic_combat import prepare
+        from cloud_nte.routine import RoutineConfig
+
+        config = RoutineConfig(combat_team_slot=command.get("slot"))
+        await prepare(game, config.combat, team_slot=config.combat_team_slot)
+        prepared = monotonic()
+        await prepare(game, config.combat, team_slot=config.combat_team_slot)
+        return {"active_slot": game.ctx.combat_party_slot, "members": game.ctx.combat_party,
+                "prepare_seconds": round(prepared-started, 2),
+                "reuse_seconds": round(monotonic()-prepared, 3)}
     await module.open_party(game)
     try:
         original = await module.read_party(game, require_active=True)
         target = await module.inspect_preset(game, int(command.get("slot", 1)))
     finally:
-        if await game.find("快捷编队", (.05, .87, .2, .1), fresh=True):
-            await game.press("Escape")
-            await game.ensure_map()
-    return {"original": original, "target": target, "activated": False}
+        if await module.wait_panel(game, reuse=True, timeout=.3):
+            await module.close_party(game)
+    return {"original": original, "target": target, "activated": False,
+            "preview_seconds": round(monotonic()-started, 2)}
 
 
 async def heist_probe(game, command):

@@ -7,7 +7,9 @@ export type RunEvent = components['schemas']['EventView']
 export type QueueStats = components['schemas']['CloudQueueStats']
 export type AccountActivity = components['schemas']['AccountActivity']
 type ResolvedDefaults<T> = T extends (infer U)[] ? ResolvedDefaults<U>[] : T extends object ? {[K in keyof T]-?: ResolvedDefaults<NonNullable<T[K]>>} : T
-export type Routine = ResolvedDefaults<components['schemas']['RoutineConfig']>
+export type Routine = Omit<ResolvedDefaults<components['schemas']['RoutineConfig']>, 'combat_team_slot'> & {
+  combat_team_slot?: number | null
+}
 export type FarmTarget = ResolvedDefaults<components['schemas']['FarmTarget']>
 export type PlanResolution = components['schemas']['PlanResolution']
 export type Task = { id: string; name: string; description: string; schedulable: boolean; params_schema: { properties: Record<string, { type: string; default?: unknown; minimum?: number; maximum?: number }> } }

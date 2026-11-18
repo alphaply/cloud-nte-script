@@ -316,7 +316,7 @@ async def fight_hunter(game, target_name, config, *, observer=None):
     )
 
 
-async def combat_probe(game, target, config, *, open_reward=False, ledger=None):
+async def combat_probe(game, target, config, *, open_reward=False, ledger=None, team_slot=None):
     """A bounded, no-claim diagnostic; production farming is enabled separately."""
     from cloud_nte.game.automatic_combat import prepare
     from cloud_nte.game.navigation import goto_domain
@@ -326,7 +326,7 @@ async def combat_probe(game, target, config, *, open_reward=False, ledger=None):
         raise ValueError("This measured entry route currently requires 音霸魔王")
     if config.mode != "automatic":
         raise ValueError("The hunter diagnostic currently requires automatic combat")
-    await prepare(game, config, force=True)
+    await prepare(game, config, force=True, team_slot=team_slot)
     info = await goto_domain(game, target)
     if info["reward_cost"] != 60:
         raise TaskError("hunter_cost_unconfirmed", "追猎入口未确认单次 60 体力，未进入战斗")

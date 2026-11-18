@@ -47,7 +47,8 @@ async def hunter_round(game, target, config, ledger):
         raise TaskError("hunter_claim_pending", "已有收容结果待核对，停止新的体力消费")
     result = None
     try:
-        result = await combat_probe(game, target, config.combat, open_reward=True, ledger=ledger)
+        result = await combat_probe(game, target, config.combat, open_reward=True, ledger=ledger,
+                                    team_slot=config.combat_team_slot)
         receipt = await claim_reward(game, result["entry"], ledger, dialog_open=True)
     except TaskError as error:
         if result:
