@@ -22,6 +22,7 @@ from cloud_nte.config import Settings
 from cloud_nte.game.inspection_actions import preflight_reload
 from cloud_nte.game.inspection_pause import InspectionPause
 from cloud_nte.game.inspection_stream import MonitorTiming
+from cloud_nte.game.inspection_viewer import InspectionViewer
 from cloud_nte.tasks import TaskContext, available_budget, enter_world
 from cloud_nte.vision import Vision
 
@@ -51,7 +52,9 @@ async def inspect(args):
             ).fetchone()
         async with BrowserSession(
             settings.chrome_path, args.data_dir / "profiles" / account_id, headless=not args.headed
-        ) as browser:
+        ) as browser, InspectionViewer(
+            browser, output, enabled=getattr(args, "view_only", False)
+        ):
             if args.no_pointer_lock:
                 await browser.context.add_init_script("""(() => {
                     const original = Element.prototype.requestPointerLock;
@@ -805,7 +808,10 @@ if __name__ == "__main__":
     parser.add_argument("--data-dir", type=Path, default=Path(".data"))
     parser.add_argument("--seconds", type=int, default=900)
     parser.add_argument("--pause-on-ready", action="store_true")
-    parser.add_argument("--headed", action="store_true")
+    display = parser.add_mutually_exclusive_group()
+    display.add_argument("--headed", action="store_true")
+    display.add_argument("--view-only", action="store_true",
+                         help="Run the game headless and open a separate read-only video window")
     parser.add_argument("--interactive", action="store_true")
     parser.add_argument("--skip-basics", action="store_true")
     parser.add_argument("--no-pointer-lock", action="store_true")
