@@ -14,6 +14,10 @@ REGIONS = {
     "gallery_side_wall": (1334, 224, 358, 456, 90, 114),
 }
 ENEMY_REGION = (160, 24, 1540, 640, 770, 320)
+# Minimap pixels on the vault plan. The entry walk follows this column from
+# the transverse gallery into the aisle between the two rows of exhibits.
+VAULT_AISLE_X = 76
+VAULT_JUNCTION_Y = 237
 
 
 @lru_cache
@@ -157,6 +161,42 @@ def laser_corridor(pixels):
         return beams, None
     _, center, width = max(candidates)
     return beams, (center, width)
+
+
+def vault_minimap_position(pixels):
+    """Match the visible minimap walls, masking the player, HUD and unmapped cells."""
+    scene = cv2.resize(pixels, (960, 540), interpolation=cv2.INTER_AREA)
+    tile = scene[32:107, 41:116]
+    yy, xx = np.ogrid[-37:38, -37:38]
+    visible = ((xx**2 + yy**2 < 45**2) & ((xx/10)**2 + ((yy-1)/12)**2 > 1)
+               & ((xx-48)**2 + (yy+15)**2 > 17**2) & (tile.max(axis=2) < 85))
+    if visible.sum() < 2400:
+        return None
+    mask = visible.astype(np.float32)
+    radar = cv2.cvtColor(tile, cv2.COLOR_BGR2GRAY).astype(np.float32)
+    plan = pattern("vault_minimap")
+    known = (plan != 255).astype(np.float32)
+    walls = plan.astype(np.float32) * known
+
+    def correlate(area, kernel):
+        return cv2.matchTemplate(area, kernel, cv2.TM_CCORR)
+
+    # Normalized correlation over the intersection of both valid regions.
+    count = np.maximum(1, correlate(known, mask))
+    wall_sum = correlate(walls, mask)
+    radar_sum = correlate(known, radar * mask)
+    wall_variance = np.maximum(0, correlate(walls**2, mask) - wall_sum**2 / count)
+    radar_variance = np.maximum(0, correlate(known, radar**2 * mask) - radar_sum**2 / count)
+    covariance = correlate(walls, radar * mask) - wall_sum * radar_sum / count
+    scores = covariance / np.sqrt(np.maximum(1, wall_variance * radar_variance))
+    scores[(count < .78 * mask.sum()) | (radar_variance / count < 25)] = -1
+    _, peak, _, (x, y) = cv2.minMaxLoc(scores)
+    if peak < .72:
+        return None
+    scores[max(0, y-6):y+7, max(0, x-6):x+7] = -1
+    if peak - scores.max() < .09:
+        return None
+    return x + 37, y + 37
 
 
 def enemy_markers(tile):

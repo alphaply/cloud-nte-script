@@ -76,14 +76,29 @@ class CloudHeistPathB(HeistPathB):
     async def leave_laser_room(self):
         async def corridor():
             frame = await self.task.game.frame(fresh=True)
-            return await asyncio.to_thread(vision_gallery.laser_corridor, frame.pixels)
+            position = await asyncio.to_thread(vision_gallery.vault_minimap_position, frame.pixels)
+            if position is not None:
+                return position, False, None
+            beams, glass = await asyncio.to_thread(vision_gallery.laser_corridor, frame.pixels)
+            return None, beams, glass
 
-        beams, glass = await corridor()
-        if not beams:
+        position, beams, glass = await corridor()
+        if position is None and not beams:
             return await super().leave_laser_room()
-        self.task.game.ctx.log("粉爪 · 镭射房仍有交叉光束，先对正两排展柜间的地毯")
+        self.task.game.ctx.log("粉爪 · 镭射房出口，对正两排展柜间的地毯")
         for attempt in range(6):
-            if glass is not None:
+            if position is not None:
+                x, y = position
+                self.task.event("vault_aisle_position", x=x, y=y)
+                if y >= vision_gallery.VAULT_JUNCTION_Y:
+                    return
+                distance = x - vision_gallery.VAULT_AISLE_X
+                if abs(distance) <= 3:
+                    break
+                if attempt < 5:
+                    await self.send_key("d" if distance > 0 else "a",
+                                        down_time=min(1.15, .10 + abs(distance)/22))
+            elif glass is not None:
                 center, width = glass
                 # The stained glass is right of the corridor centre line.
                 offset = center - .36 * width - .5
@@ -93,7 +108,7 @@ class CloudHeistPathB(HeistPathB):
                 if attempt < 5:
                     await self.send_key("d" if offset > 0 else "a", down_time=min(.72, .12 + abs(offset) * 6))
             await self.sleep(.20)
-            _, glass = await corridor()
+            position, _, glass = await corridor()
         else:
             raise TaskError("heist_laser_aisle", "未对正镭射房出口地毯")
 
@@ -102,14 +117,22 @@ class CloudHeistPathB(HeistPathB):
             await self.sleep(4.40)
             deadline = time.monotonic() + 8
             while True:
-                beams, glass = await corridor()
+                position, beams, glass = await corridor()
                 # At .13 the knight niches still enclose both sides. The window
                 # spans a fifth of the view at the actual transverse gallery.
-                if not beams and glass is not None and glass[1] >= .20:
+                at_junction = (position[1] >= vision_gallery.VAULT_JUNCTION_Y if position is not None
+                               else not beams and glass is not None and glass[1] >= .20)
+                if at_junction:
+                    self.task.event("vault_gallery_junction", position=position)
                     self.task.game.ctx.log("粉爪 · 已穿过镭射房地毯，到达彩窗前方的展厅路口")
                     return
                 if time.monotonic() >= deadline:
                     raise TaskError("heist_laser_corridor", "镭射房前进后未看到彩窗路口")
+                if position is not None:
+                    distance = position[0] - vision_gallery.VAULT_AISLE_X
+                    if abs(distance) > 5:
+                        await self.send_key("d" if distance > 0 else "a",
+                                            down_time=min(.55, .09 + abs(distance)/22))
                 await self.sleep(.22)
         finally:
             await self.send_key_up("w")

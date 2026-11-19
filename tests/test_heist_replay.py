@@ -347,6 +347,31 @@ async def test_return_alcove_waits_for_a_late_sweep_to_leave(monkeypatch):
     route.event.assert_called_with("gallery_crossing", position="回程壁龛", saw_pass=True)
 
 
+def test_vault_minimap_separates_rear_cases_from_the_gallery_in_another_run():
+    tiles = cv2.imread(str(FIXTURES / "heist_lg1/vault_minimaps.webp"))
+    frame = np.zeros((540, 960, 3), np.uint8)
+    for tile, expected in zip(np.vsplit(tiles, 5), [(87, 54), (77, 54), (74, 242), None, (99, 87)]):
+        frame[32:107, 41:116] = tile
+        position = vision_gallery.vault_minimap_position(frame)
+        if expected is None:
+            assert position is None
+        else:
+            assert position == pytest.approx(expected, abs=2)
+
+
+async def test_vault_walk_centers_on_the_aisle_then_reaches_the_transverse_gallery(monkeypatch):
+    route = SimpleNamespace(game=SimpleNamespace(ctx=Mock(), frame=AsyncMock()), event=Mock(),
+                            sleep=AsyncMock(), send_key=AsyncMock(), send_key_down=AsyncMock(),
+                            send_key_up=AsyncMock())
+    positions = [(90, 54), (76, 54), (76, 160), (75, 241)]
+    monkeypatch.setattr(vision_gallery, "vault_minimap_position", Mock(side_effect=positions))
+    await heist.CloudHeistPathB(route).leave_laser_room()
+    assert route.send_key.await_args.args == ("d",)
+    route.send_key_down.assert_awaited_once_with("w")
+    route.send_key_up.assert_awaited_once_with("w")
+    route.event.assert_called_with("vault_gallery_junction", position=(75, 241))
+
+
 def test_central_carpet_locates_the_recorded_waiting_position_across_different_approaches():
     bands = cv2.imread(str(FIXTURES / "heist_lg1/gallery_stair_carpet.webp"))
     frame = np.zeros((540, 960, 3), np.uint8)
