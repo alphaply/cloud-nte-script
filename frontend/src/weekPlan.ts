@@ -46,7 +46,6 @@ export function planForPreview(slot: WeekSlot, zone: string) {
 export function moduleSummary(module: ModuleInstance, definition?: ModuleDefinition): string {
   const p = module.params
   switch (module.kind) {
-    case 'weekly_safes': return (p.combat_team_slot ? '第 '+p.combat_team_slot+' 队' : '当前队伍')+' · 补齐本周十箱'
     case 'cloud_check': {
       const checks = [p.cloud.claim_daily && '领免费时长', p.cloud.redeem_expiring && `临期 ${p.cloud.expiry_days} 天`].filter(Boolean)
       return checks.length ? `每日首次 · ${checks.join(' · ')}` : '两项检查已关闭'

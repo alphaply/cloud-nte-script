@@ -210,7 +210,7 @@ class Controller:
                     params["plan_id"] = detached.id
             from cloud_nte.week_plan import resolve_slot
 
-            body = resolve_slot(account, plan, PlanInput.model_validate(plan.content),
+            body = resolve_slot(account, plan, PlanInput.from_stored(plan.content),
                                 slot_id=params.get("slot_id"), timing_id=params.get("timing_id"), due=due)
             if not body.enabled:
                 raise ValueError("清单已停用")
@@ -321,13 +321,12 @@ class Controller:
                     db.merge(CloudReceipt(account_id=run.account_id,
                         receipt_id=event["identity"], state=event["details"]["state"],
                         details=event["details"], updated_at=time.time()))
-                elif event["kind"] in {"overworld", "weekly_safes"}:
-                    from cloud_nte.game.overworld_progress import save_period, save_safe_progress
+                elif event["kind"] == "overworld":
+                    from cloud_nte.game.overworld_progress import save_period
 
                     # Bind the snapshot to the identity with which this worker
                     # entered the game, even if the account is later rebound.
-                    save = save_safe_progress if event["kind"] == "weekly_safes" else save_period
-                    save(db, run.account_id, active["expected_uid"], event["identity"], event["details"])
+                    save_period(db, run.account_id, active["expected_uid"], event["identity"], event["details"])
                 elif event["kind"] in {"party_recovery", "heist_camera"}:
                     row = db.get(AccountAutomation, run.account_id)
                     if row is None:

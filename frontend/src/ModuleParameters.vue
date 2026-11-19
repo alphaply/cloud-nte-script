@@ -76,10 +76,6 @@ function addGift(){model.value.gifts.push({character:'',gift:'普通礼物',sele
       </div>
       <p class="helper">填了数量的材料全部达标后，在当前战斗结束时收工。留空则巡完整条路线。</p>
     </template>
-    <template v-else-if="kind==='weekly_safes'">
-      <CombatTeamSelect v-model="model.combat_team_slot"/>
-      <p class="helper">按账号补齐本周十箱，留空沿用游戏当前队伍。</p>
-    </template>
     <p v-else class="helper">按当前游戏状态处理；已经完成或没有可领取内容时正常跳过。</p>
   </div>
 </template>

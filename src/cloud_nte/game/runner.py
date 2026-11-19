@@ -171,7 +171,7 @@ async def execute_steps(game, config, steps, *, modules=None, step_offset=0):
             }
         )
         try:
-            if step in {"witch", "heist", "overworld", "weekly_safes"}:
+            if step in {"witch", "heist", "overworld"}:
                 from cloud_nte.game.adventures import run_adventure
 
                 result = asdict(await run_adventure(game, config, step))
@@ -372,7 +372,7 @@ async def daily_task(ctx, params):
     from cloud_nte.cloud_management import cloud_task
     from cloud_nte.plans import MODULE_LABELS, PlanInput, module_config
 
-    plan = PlanInput.model_validate(ctx.plan_config) if getattr(ctx, "plan_config", None) else None
+    plan = PlanInput.from_stored(ctx.plan_config) if getattr(ctx, "plan_config", None) else None
     if not plan:
         return await run_game(ctx, params, lambda game, config: execute_steps(game, config, config.steps))
 

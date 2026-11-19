@@ -386,7 +386,7 @@ def test_quest_tracking_pin_is_independent_of_map_guidance():
 
 def test_overworld_configuration():
     default = OverworldConfig()
-    assert not default.weekly_safes
+    assert "weekly_safes" not in default.model_dump()
     assert (default.max_rounds, default.max_minutes) == (1, 30)
     assert not target_met({"物品": 2}, {})
     assert target_met({"物品": 2}, {"物品": 2})

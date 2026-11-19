@@ -194,9 +194,15 @@ class OverworldConfig(StrictModel):
         Annotated[str, Field(min_length=1, max_length=60, pattern=r"^\S(?:.*\S)?$")],
         Annotated[int, Field(strict=True, ge=1)],
     ] = Field(default_factory=dict, max_length=30)
-    weekly_safes: bool = False
     max_rounds: int = Field(default=1, ge=1, le=50)
     max_minutes: int = Field(default=30, ge=1, le=240)
+
+    @model_validator(mode="before")
+    @classmethod
+    def discard_retired_option(cls, data):
+        if isinstance(data, dict) and "weekly_safes" in data:
+            return {key: value for key, value in data.items() if key != "weekly_safes"}
+        return data
 
 
 class RoutineConfig(StrictModel):

@@ -330,6 +330,12 @@ def create_app(settings: Settings | None = None, worker_target=None) -> FastAPI:
                 raise HTTPException(409, "任务仍在执行或排队")
             params = dict(previous.params)
             params.pop("request_id", None)
+            if previous.task_id == "routine_plan" and "modules" in params:
+                from cloud_nte.plans import current_modules
+
+                params["modules"] = current_modules(params["modules"])
+                if not params["modules"]:
+                    raise HTTPException(422, "此次编排中的模块均已移除")
             run = app.state.controller.enqueue(db, previous.account_id, previous.task_id, params, source="retry")
             return RunView.model_validate(run)
 
@@ -342,7 +348,7 @@ def create_app(settings: Settings | None = None, worker_target=None) -> FastAPI:
             run = db.get(Run, run_id)
             if run is None or not (run.config_snapshot or {}).get("plan"):
                 raise HTTPException(404, "此运行没有模块编排记录")
-            plan = PlanInput.model_validate(run.config_snapshot["plan"])
+            plan = PlanInput.from_stored(run.config_snapshot["plan"])
             return [{"id": m.id, "kind": m.kind, "enabled": True, "params": effective_params(plan.defaults, m)}
                     for m in sorted(plan.modules, key=lambda m: m.kind != "cloud_check") if m.enabled]
 
@@ -438,7 +444,7 @@ def create_app(settings: Settings | None = None, worker_target=None) -> FastAPI:
                 plan = db.get(RoutinePlan, schedule.params["plan_id"])
                 if plan.content.get("weekday"):
                     raise HTTPException(409, "请在每周计划中修改此时段")
-                document = PlanInput.model_validate(plan.content)
+                document = PlanInput.from_stored(plan.content)
                 timing = next(t for t in document.timings if t.id == schedule.params["timing_id"])
                 timing.cron, timing.timezone, timing.enabled = body.cron, body.timezone, body.enabled
                 plan.content = PlanInput.model_validate(document.model_dump()).model_dump(mode="json")

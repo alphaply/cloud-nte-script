@@ -1281,7 +1281,7 @@ export interface components {
              * Kind
              * @enum {string}
              */
-            kind: "cloud_check" | "mail" | "stamina" | "coffee" | "furniture" | "courier" | "pearls" | "fountain" | "gifts" | "activity_rewards" | "city_vitality" | "witch" | "heist" | "overworld" | "weekly_safes";
+            kind: "cloud_check" | "mail" | "stamina" | "coffee" | "furniture" | "courier" | "pearls" | "fountain" | "gifts" | "activity_rewards" | "city_vitality" | "witch" | "heist" | "overworld";
             /**
              * Enabled
              * @default true
@@ -1312,11 +1312,6 @@ export interface components {
             material_targets?: {
                 [key: string]: number;
             };
-            /**
-             * Weekly Safes
-             * @default false
-             */
-            weekly_safes: boolean;
             /**
              * Max Rounds
              * @default 1

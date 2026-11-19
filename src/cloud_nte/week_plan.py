@@ -246,7 +246,7 @@ class AccountWeek:
             if p.get("allow_paid_time") or p.get("queue_timeout_seconds", 3600) != 3600
         }
         for plan in self.plans:
-            body = PlanInput.model_validate(plan.content)
+            body = PlanInput.from_stored(plan.content)
             used = set()
             for slot, timing in project_plan(plan, body, self.zone, advanced):
                 self.slots[slot.id] = slot

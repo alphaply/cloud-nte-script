@@ -333,7 +333,7 @@ def test_verified_overworld_is_available_and_safes_remain_gated(client, account)
     )
     assert response.status_code == 201, response.text
     response = client.post(f"/api/v1/accounts/{account['id']}/plans",
-        json={"name":"保险箱", "modules":[{"kind":"overworld","params":{"overworld":{"weekly_safes":True}}}]})
+        json={"name":"保险箱", "modules":[{"kind":"weekly_safes"}]})
     assert response.status_code == 422
 
 

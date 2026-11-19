@@ -42,6 +42,28 @@ def test_once_run_uses_snapshot_and_preserves_week(client, app, account):
     assert client.get(f"/api/v1/runs/{retry.json()['id']}/modules").json() == saved
 
 
+def test_retired_safe_does_not_block_recomposing_or_retrying_other_modules(client, app, account):
+    modules = [{"id": "one", "kind": "mail"}, {"id": "two", "kind": "overworld"}]
+    run = client.post("/api/v1/runs", json={
+        "account_id": account["id"], "task_id": "routine_plan", "params": {"modules": modules},
+    }).json()
+    with app.state.sessions.begin() as db:
+        row = db.get(Run, run["id"])
+        snapshot = deepcopy(row.config_snapshot)
+        retired = {"kind": "weekly_safes", "id": "old"}
+        snapshot["plan"]["modules"].insert(1, retired)
+        snapshot["plan"]["defaults"]["overworld"]["weekly_safes"] = False
+        row.config_snapshot = snapshot
+        row.params = {**row.params, "modules": [modules[0], retired, modules[1]]}
+        row.status = "cancelled"
+    restored = client.get(f"/api/v1/runs/{run['id']}/modules").json()
+    assert [m["id"] for m in restored] == ["one", "two"]
+    assert "weekly_safes" not in restored[1]["params"]["overworld"]
+    retry = client.post(f"/api/v1/runs/{run['id']}/retry")
+    assert retry.status_code == 202, retry.text
+    assert client.get(f"/api/v1/runs/{retry.json()['id']}/modules").json() == restored
+
+
 def test_once_run_rejects_invalid_sources(client, account):
     base = {"account_id": account["id"], "task_id": "routine_plan"}
     for params in (

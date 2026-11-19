@@ -27,7 +27,6 @@ ModuleKind = Literal[
     "witch",
     "heist",
     "overworld",
-    "weekly_safes",
 ]
 MODULE_LABELS = {
     **STEP_LABELS,
@@ -39,7 +38,6 @@ MODULE_LABELS = {
     "witch": "魔女之家",
     "heist": "粉爪大劫案",
     "overworld": "锄大地",
-    "weekly_safes": "每周保险箱",
 }
 MODULE_FIELDS = {
     "cloud_check": {"cloud"},
@@ -60,10 +58,9 @@ MODULE_FIELDS = {
     "witch": {"witch"},
     "heist": {"heist"},
     "overworld": {"overworld"},
-    "weekly_safes": {"combat_team_slot"},
 }
 
-PENDING_MODULES = {"weekly_safes": "十箱路线正在进行第五队实机验收"}
+PENDING_MODULES: dict[str, str] = {}
 
 
 def account_defaults(account):
@@ -116,6 +113,12 @@ class PlanInput(StrictModel):
     timings: list[PlanTiming] = Field(default_factory=list, max_length=28)
     expected_revision: int | None = Field(default=None, ge=1, exclude=True)
 
+    @classmethod
+    def from_stored(cls, content):
+        # Retired entries can still occur in saved schedules and run snapshots.
+        modules = current_modules(content.get("modules", []))
+        return cls.model_validate({**content, "modules": modules})
+
     @model_validator(mode="after")
     def unique_instances(self):
         if not self.name.strip():
@@ -126,13 +129,14 @@ class PlanInput(StrictModel):
         for module in self.modules:
             if module.enabled and module.kind in PENDING_MODULES:
                 raise ValueError(PENDING_MODULES[module.kind])
-            if (module.enabled and module.kind == "overworld"
-                    and module_config(self.defaults, module).overworld.weekly_safes):
-                raise ValueError("每周保险箱的独立路线尚待实机验收")
         enabled_times = [(t.cron, t.timezone) for t in self.timings if t.enabled]
         if len(set(enabled_times)) != len(enabled_times):
             raise ValueError("同一清单不能配置完全相同的启用时间")
         return self
+
+
+def current_modules(modules):
+    return [m for m in modules if m.get("kind") != "weekly_safes"]
 
 
 def module_config(defaults, module):
@@ -165,14 +169,14 @@ def plan_view(plan):
         "account_id": plan.account_id,
         "revision": plan.revision,
         "is_default": plan.is_default,
-        **plan.content,
+        **PlanInput.from_stored(plan.content).model_dump(mode="json"),
     }
 
 
 def sync_schedules(db, plan):
     from cloud_nte.controller import next_occurrence
 
-    body = PlanInput.model_validate(plan.content)
+    body = PlanInput.from_stored(plan.content)
     existing = {
         s.params.get("timing_id"): s
         for s in db.scalars(

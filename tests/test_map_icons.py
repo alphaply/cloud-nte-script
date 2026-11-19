@@ -1,0 +1,78 @@
+from pathlib import Path
+from types import SimpleNamespace
+from unittest.mock import AsyncMock
+
+import cv2
+import numpy as np
+import pytest
+
+from cloud_nte.browser import TaskError
+from cloud_nte.game import map_icons as city
+from cloud_nte.game.visual import TextHit
+
+FRAMES = Path(__file__).parent / "fixtures" / "map_icons"
+
+
+def hit(text, x=0.08, y=0.55, score=0.99):
+    return TextHit(text, score, x, y, 0.04, 0.02)
+
+
+def test_selects_only_the_exposed_telephone_glyph_beside_the_player():
+    scene = np.zeros((150, 150, 3), np.uint8)
+    patch = cv2.imread(str(FRAMES / "rail_phone_overlap.png"))
+    scene[40:105, 40:105] = patch
+    point = city.landmark_icon(scene, (72, 72), "phone")
+    assert point is not None and 60 < point[0] < 71 and 59 < point[1] < 71
+    # Removing the recognizable telephone roof leaves an avatar and red ring.
+    scene[52:70, 55:83] = 20
+    assert city.landmark_icon(scene, (72, 72), "phone") is None
+
+
+@pytest.mark.asyncio
+async def test_an_existing_pin_dialog_only_receives_its_cancel_action():
+    state = {"open": True}
+
+    async def find(word, region, **_):
+        if word == "创建图钉":
+            return hit(word) if state["open"] else None
+        assert word == "取消"
+        if region[0] < 0.5:
+            return hit(word, x=0.4, y=0.73)
+        return None
+
+    async def tap(x, y, **_):
+        assert (x, y) == (0.4, 0.73)
+        state["open"] = False
+
+    game = SimpleNamespace(find=find, tap=AsyncMock(side_effect=tap))
+    # Even if a previous map fix would now land on Confirm, the pending
+    # dialog receives only Cancel and that fix is discarded.
+    assert not await city.tap_landmark(game, (1120, 792), "phone")
+    assert not await city.cancel_pin_editor(game)
+    game.tap.assert_awaited_once()
+
+
+@pytest.mark.asyncio
+async def test_unreadable_cancel_button_prevents_any_map_click():
+    async def find(word, region, **_):
+        return hit(word) if word == "创建图钉" else None
+
+    game = SimpleNamespace(find=find, tap=AsyncMock())
+    with pytest.raises(TaskError, match="图钉窗口仍在等待取消"):
+        await city.tap_landmark(game, (1120, 792), "phone")
+    game.tap.assert_not_awaited()
+
+
+async def test_map_pan_during_dialog_check_discards_the_previous_click():
+    pixels = np.zeros((1080, 1920, 3), np.uint8)
+    icon = city.landmark_template("phone")
+    h, w = icon.shape[:2]
+    pixels[500:500+h, 800:800+w] = icon
+    point = city.landmark_icon(pixels, (800+w//2, 500+h//2), "phone")
+    game = SimpleNamespace(find=AsyncMock(return_value=None), tap=AsyncMock(), frame=AsyncMock())
+    game.frame.return_value = SimpleNamespace(pixels=np.roll(pixels, 12, axis=1))
+    assert not await city.tap_landmark(game, point, "phone")
+    game.tap.assert_not_awaited()
+    game.frame.return_value = SimpleNamespace(pixels=pixels)
+    assert await city.tap_landmark(game, point, "phone")
+    game.tap.assert_awaited_once_with(point[0] / 1920, point[1] / 1080, settle=0.8)

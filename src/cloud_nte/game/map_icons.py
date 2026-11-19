@@ -15,7 +15,8 @@ def landmark_template(kind):
     filename = {
         "camp": "overworld_mid_gate_mark",
         "occupied_phone": "overworld_occupied_phone",
-    }.get(kind, "weekly_safes_" + kind)
+        "phone": "overworld_phone_icon",
+    }[kind]
     return cv2.imread(str(assets / (filename + ".png")))
 
 
@@ -59,13 +60,6 @@ def landmark_icon(pixels, projected, kind):
                 )
                 _, confidence, _, (dx, dy) = cv2.minMaxLoc(scores)
                 if confidence < 0.92:
-                    continue
-            elif candidate == "spire" and confidence >= 0.76:
-                # A nearby avatar may cover the base, leaving the spire exposed.
-                _, tip, _, corner = cv2.minMaxLoc(
-                    cv2.matchTemplate(patch, icon[:18], cv2.TM_CCOEFF_NORMED)
-                )
-                if tip < 0.96 or math.dist(corner, (dx, dy)) > 2:
                     continue
             else:
                 continue
