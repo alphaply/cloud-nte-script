@@ -952,7 +952,8 @@ class BrowserHeist:
         if lobby_lock:
             # An interrupted second lock is approached again after Sakiri's E.
             self.lobby_locks = min(self.lobby_locks + 1, 2)
-        prompt = self.force_open_prompt if lobby_lock or (office_lift and is_lock) else self.find_interac
+        vault_safe = self.roles["route"] == "B" and is_lock and self.segment == "LG2 WP3镭射房"
+        prompt = self.force_open_prompt if lobby_lock or (office_lift and is_lock) or vault_safe else self.find_interac
         second_gate = lobby_lock and self.lobby_locks == 2
         aligned = second_gate and await self.align_security_gate()
         if office_lift and is_lock:
@@ -982,6 +983,20 @@ class BrowserHeist:
             return not await prompt()
 
         await self.wait_until(gone, pre_action=lambda: self.send_key("f", interval=1))
+        if vault_safe:
+            # This safe is optional in the loot layout. When it exists, the
+            # drop row appears after the dial finishes. A brief loss of its
+            # caption cannot start the movement away from the case.
+            async def drop_ready():
+                frame = await self.tiles()
+                menu = frame.tile("prompt")
+                return (selected_interaction(menu) and not vision.force_open(menu)
+                        and not vision.lock_active(frame.tile("lock")))
+
+            if not await self.wait_until(drop_ready, time_out=13, settle_time=.15):
+                raise AbortException("镭射房入口保险箱未出现撬锁后的掉落物")
+            await self.finish_safe_loot()
+            return True
         if is_lock:
             started = await self.wait_until(self.is_lock_pick_active, settle_time=.5, time_out=2)
             self.event("lock_animation", seen=bool(started))

@@ -370,6 +370,27 @@ def test_archive_crossing_waits_for_the_wall_and_the_floor_to_clear():
     assert states == ["near", "clear", "unknown", "unknown", "near"]
 
 
+async def test_vault_safe_recovery_walks_the_aisle_before_approaching_the_back_case(monkeypatch):
+    task = fake_route()
+    task.segment = "LG2 WP3镭射房"
+    task.game.frame = AsyncMock()
+    task.wait_for_safe_loot = AsyncMock(side_effect=[False, True])
+    task.wait_until = AsyncMock(return_value=False)
+    task.send_key, task.send_key_up, task.send_key_down = AsyncMock(), AsyncMock(), AsyncMock()
+    positions = [(91, 140), (76, 140), (75, 66), (60, 65)]
+    monkeypatch.setattr(vision_gallery, "vault_minimap_position", Mock(side_effect=positions))
+    assert await heist.CloudHeistPathB(task).wait_for_safe_loot(raise_timeout=True)
+    assert [action.args[0] for action in task.send_key.await_args_list] == ["d", "s", "d"]
+    task.send_key_up.assert_awaited_once_with("f")
+    task.send_key_down.assert_awaited_once_with("f")
+    task.wait_for_safe_loot.assert_awaited_with(time_out=10, raise_timeout=True)
+
+
+def test_second_gate_is_to_the_left_of_the_plant_at_the_end_of_the_desk_aisle():
+    pixels = cv2.imread(str(FIXTURES / "heist_lg1/security_gate_plant_close.webp"))
+    assert vision.security_gate_offset(pixels) < -.85
+
+
 def test_knight_scanner_appears_ahead_only_on_the_two_exposed_walks():
     tiles = cv2.imread(str(FIXTURES / "heist_lg1/knight_patrol.webp"))
     assert [vision_gallery.knight_patrol_light(tile) for tile in np.vsplit(tiles, 5)] == [

@@ -412,14 +412,31 @@ def security_grille_templates():
     return variants
 
 
+@lru_cache(maxsize=1)
+def close_grille_templates():
+    corner = cv2.imread(str(ROOT / "security_grille_plant_close.png"), cv2.IMREAD_GRAYSCALE)
+    return [(scale, cv2.resize(corner, None, fx=scale, fy=scale)) for scale in (.8, .95, 1., 1.08)]
+
+
 def security_gate_offset(pixels):
     """Signed second-gate centre on the red carpet, in units of half the view width."""
     scene = cv2.resize(pixels, (640, 360), interpolation=cv2.INTER_AREA)
     blue, green, red = cv2.split(scene[287:346, 74:545].astype(np.int16))
     carpet = (red > 45) & (red * 10 > green * 14) & (red * 10 > blue * 13)
-    if carpet.mean() < .18:
+    coverage = carpet.mean()
+    if coverage < .08:
         return None
-    upper = cv2.cvtColor(scene[:230], cv2.COLOR_BGR2GRAY)
+    gray = cv2.cvtColor(scene, cv2.COLOR_BGR2GRAY)
+    # At the plant beyond the right end of the reception desk only the
+    # bottom-right lattice corner and its jamb remain at the far left.
+    for scale, corner in close_grille_templates():
+        _, score, _, (x, _) = cv2.minMaxLoc(cv2.matchTemplate(gray[110:285, :180], corner,
+                                                              cv2.TM_CCOEFF_NORMED))
+        if score >= .83:
+            return max(-1., (x - 55 * scale - 320) / 320)
+    if coverage < .18:
+        return None
+    upper = gray[:230]
     matches = []
     for corner, offset, from_plant in security_grille_templates():
         _, score, _, (x, _) = cv2.minMaxLoc(cv2.matchTemplate(upper, corner, cv2.TM_CCOEFF_NORMED))

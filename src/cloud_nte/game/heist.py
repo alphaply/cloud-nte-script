@@ -31,6 +31,45 @@ STOPS = ("elevator1", "elevator2", "loot", "extraction")
 
 
 class CloudHeistPathB(HeistPathB):
+    async def wait_for_safe_loot(self, time_out=10, raise_timeout=False):
+        if self.task.segment != "LG2 WP3镭射房" or not raise_timeout:
+            return await self.task.wait_for_safe_loot(time_out, raise_timeout)
+        initial_wait = min(2.2, time_out)
+        if await self.task.wait_for_safe_loot(time_out=initial_wait):
+            return True
+
+        async def location():
+            frame = await self.task.game.frame(fresh=True)
+            return await asyncio.to_thread(vision_gallery.vault_minimap_position, frame.pixels)
+
+        position = await location()
+        if position is None:
+            return await self.task.wait_for_safe_loot(time_out=time_out - initial_wait, raise_timeout=True)
+        # The recorded jumps can end on the boxes at the front of the case.
+        # Follow the clear carpet to the back before approaching the safe.
+        self.task.event("vault_safe_alignment", position=position)
+        self.task.game.ctx.log("粉爪 · 后排保险箱未开始撬锁，按小地图沿展柜间的地毯重新靠近")
+        await self.send_key_up("f")
+        if await self.task.wait_until(self.task.is_lock_pick_active, time_out=.30):
+            await self.send_key_down("f")
+            await self.task.finish_safe_loot()
+            return True
+        for axis, target, tolerance in ((0, vision_gallery.VAULT_AISLE_X, 3), (1, 66, 3), (0, 60, 4)):
+            for attempt in range(4):
+                if position is None:
+                    raise TaskError("heist_vault_safe_position", "重新靠近保险箱时未能辨认小地图")
+                delta = target - position[axis]
+                if abs(delta) <= tolerance:
+                    break
+                if attempt == 3:
+                    raise TaskError("heist_vault_safe_position", "沿镭射房地毯接近保险箱时被展柜挡住")
+                positive, negative = ("a", "d") if axis == 0 else ("w", "s")
+                await self.send_key(positive if delta > 0 else negative,
+                                    down_time=min(3.9, .06 + abs(delta)/23), after_sleep=.20)
+                position = await location()
+        await self.send_key_down("f")
+        return await self.task.wait_for_safe_loot(time_out=time_out, raise_timeout=True)
+
     async def approach_archive_door(self):
         await super().approach_archive_door()
         await self.send_key_up("f")
