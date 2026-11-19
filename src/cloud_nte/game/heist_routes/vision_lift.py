@@ -139,3 +139,18 @@ def open_cabin_center(pixels):
         if ivory.mean() >= .30 and np.percentile(g, 80) - np.percentile(g, 15) >= 45:
             return x / 512
     return None
+
+
+def open_cabin_floor_center(pixels):
+    """Normalized horizontal center of the close-range ivory cabin floor after opening."""
+    scene = cv2.resize(pixels, (512, 288), interpolation=cv2.INTER_AREA)
+    band = scene[115:185, 40:472].astype(np.int16)
+    b, g, r = cv2.split(band)
+    ivory = (r > 165) & (g > 155) & (b > 125) & (np.abs(r - g) < 35) & (r - b < 55) & (g - b >= 0)
+    col_counts = ivory.sum(axis=0)
+    if int(col_counts.sum()) < 220:
+        return None
+    xs = np.where(col_counts >= 5)[0]
+    if not len(xs):
+        return None
+    return float((xs.min() + xs.max()) / 2 + 40) / 512.0

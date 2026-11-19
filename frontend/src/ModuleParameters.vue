@@ -2,37 +2,9 @@
 import { NButton,NCheckbox,NInput,NInputNumber,NSelect,NSwitch } from 'naive-ui'
 import TargetList from './TargetList.vue'
 import CombatTeamSelect from './CombatTeamSelect.vue'
-import { cloneData } from './plans'
+import HeistConfigEditor from './HeistConfigEditor.vue'
 const model=defineModel<Record<string,any>>({required:true})
 defineProps<{kind:string;catalog:any;help?:{summary:string;description:string}}>()
-const partySlots = [1, 2, 3, 4].map(value => ({value, label: value + ' 号位'}))
-const heistMethods = [
-  {value:'shift',label:'长按 Shift · 翳'},
-  {value:'attack',label:'长按攻击 · 浔'},
-  {value:'g',label:'点按 G · 残虹'},
-]
-function slotOptions(exclude?: number) {
-  return partySlots.map(option => ({...option, disabled: option.value === exclude}))
-}
-function setFighter(index: number, value: number | null) {
-  const slots: number[] = [...(model.value.heist.fighter_slots ?? [])]
-  if (value === null) slots.splice(index, 1)
-  else slots[index] = value
-  model.value.heist.fighter_slots = slots
-}
-function applyHeistTeam(preset: Record<string, unknown>) {
-  Object.assign(model.value.heist, cloneData(preset))
-}
-function setHeistRoute(route: 'B' | 'C') {
-  const config = model.value.heist
-  config.route = route
-  if (route === 'C') config.avoid_method = 'g'
-  else if (config.avoid_method === 'g') config.avoid_method = 'shift'
-}
-function setAvoider(slot: number | null) {
-  model.value.heist.avoider_slot = slot
-  model.value.heist.avoider = ''
-}
 const regular=(categories:Record<string,string>)=>Object.fromEntries(Object.entries(categories).filter(([key])=>key!=='weekly'))
 function overworldMaterials(): string[] {
   const settings = model.value.overworld
@@ -80,36 +52,7 @@ function addGift(){model.value.gifts.push({character:'',gift:'普通礼物',sele
     <label v-else-if="kind==='coffee'">领取等待上限（秒）<NInputNumber v-model:value="model.coffee_wait_seconds" :min="8" :max="180"/></label>
     <template v-else-if="kind==='city_vitality'"><NCheckbox v-model:checked="model.city.afk_build_ready">自动配置挂机队并营业</NCheckbox><div class="field-grid"><label>关卡<NInput v-model:value="model.city.stage_name"/></label><label>最多轮数<NInputNumber v-model:value="model.city.max_rounds" :min="1" :max="500"/></label><label>模块累计用时上限（分钟）<NInputNumber v-model:value="model.city.max_minutes" :min="1" :max="240"/></label></div><NCheckbox v-model:checked="model.city.prefer_fast_team">优先尝试快速挂机队</NCheckbox><p class="helper">当前适配 1-1，优先达芙蒂尔、安魂曲、海月，其次白藏、娜娜莉、海月。后者实测营业约 17.5 秒三星；整轮约 39 秒，700 活力估算约 77 分钟。完整清理需同时调高轮数、模块时限和清单时限。</p></template>
     <template v-else-if="kind==='witch'"><label>占卜选择<NSelect v-model:value="model.witch.choice" :options="['战斗祝福','失传轶闻','寻宝线索'].map(v=>({label:v,value:v}))"/></label><p class="helper">每个游戏日每项占卜执行一次，早晚清单共享领取记录。战斗祝福建议放在清体力之前；佚闻和寻宝仅占卜，线索后续任务由玩家处理。</p></template>
-    <template v-else-if="kind==='heist'">
-      <aside v-if="catalog.heist_test_team" class="module-help">
-        <b>第 1 队 B 路线测试配置</b><p>1 号翳长按 Shift 避战，3 号薄荷跑图。2 号浔和 4 号早雾接战，大厅开门时由早雾放 E 控场。</p>
-        <NButton size="small" @click="applyHeistTeam(catalog.heist_test_team)">套用第 1 队测试配置</NButton>
-      </aside>
-      <div class="field-grid">
-        <label>预设队伍<NInputNumber v-model:value="model.heist.team_slot" clearable :min="1" :max="10" placeholder="当前游戏队伍"/></label>
-        <label>路线<NSelect :value="model.heist.route" :options="['B','C'].map(value=>({label:'路线 '+value,value}))" @update:value="setHeistRoute"/></label>
-        <label>避战方式<NSelect v-model:value="model.heist.avoid_method" :options="heistMethods.map(method => ({...method, disabled: (method.value === 'g') !== (model.heist.route === 'C')}))"/></label>
-        <label>避战位<NSelect :value="model.heist.avoider_slot" :clearable="model.heist.route === 'B'" :options="partySlots" :placeholder="model.heist.avoider || (model.heist.route === 'C' ? '选择残虹号位' : '可留空')" @update:value="setAvoider"/></label>
-        <label>跑图位（薄荷）<NSelect v-model:value="model.heist.runner_slot" :options="partySlots" placeholder="按薄荷的名字定位"/></label>
-        <template v-if="(model.heist.fighter_slots?.length ?? 0) <= 2">
-          <label>第一战斗位<NSelect :value="model.heist.fighter_slots?.[0] ?? null" :clearable="model.heist.fighter_slots?.length === 2" :options="slotOptions(model.heist.fighter_slots?.[1])" placeholder="选择号位" @update:value="v=>setFighter(0,v)"/></label>
-          <label>第二战斗位<NSelect :value="model.heist.fighter_slots?.[1] ?? null" clearable :disabled="!model.heist.fighter_slots?.length" :options="slotOptions(model.heist.fighter_slots?.[0])" placeholder="可选" @update:value="v=>setFighter(1,v)"/></label>
-        </template>
-        <label>最多轮数<NInputNumber v-model:value="model.heist.max_rounds" :min="1" :max="100"/></label>
-        <label>所有挑战轮次累计用时上限（分钟）<NInputNumber v-model:value="model.heist.max_minutes" :min="1" :max="240"/></label>
-      </div>
-      <p v-if="model.heist.route==='B' && model.heist.avoid_method==='shift' && model.heist.avoider_slot" class="helper">大厅开门时优先由所选战斗位中的早雾放 E。若未选早雾，由编号最小的战斗位放 E。常规接战按配置顺序轮换，跳过生命过低的角色。</p>
-      <p v-if="model.heist.route==='C'" class="helper">路线 C 使用残虹的 G 避战，请选择残虹所在号位。</p>
-      <p v-if="model.heist.fighter_slots?.length > 2" class="helper">已保存的战斗顺序为 {{model.heist.fighter_slots.join(' → ')}} 号位。
-        <NButton size="small" text @click="model.heist.fighter_slots=model.heist.fighter_slots.slice(0,2)">只保留前两个战斗位</NButton>
-      </p>
-      <p v-if="model.heist.fighter_slots==null && model.heist.fighters?.length" class="helper">当前按角色名选择战斗位（{{model.heist.fighters.join('、')}}）。选定号位后按号位执行。</p>
-      <details class="secondary-options"><summary>镜头设置与队伍恢复</summary>
-      <div class="switch-line"><div><b>运行前检查镜头设置</b><p>核对云游戏摄像机设置中的「移动镜头修正」为禁用，「按下锁定镜头回正」为启用。</p></div><NSwitch :value="model.heist.check_camera ?? true" @update:value="value=>model.heist.check_camera=value" aria-label="运行前检查镜头设置"/></div>
-      <div class="switch-line"><div><b>结束后恢复原队伍</b><p>关闭后保留粉爪队伍，方便连续测试。</p></div><NSwitch :value="model.heist.restore_party ?? true" @update:value="value=>model.heist.restore_party=value" aria-label="结束后恢复原队伍"/></div>
-      <p class="helper">确认结算并返回大世界后，记录方斯、爪爪币和藏品价值。</p>
-      </details>
-    </template>
+    <HeistConfigEditor v-else-if="kind==='heist'" v-model="model.heist" :catalog="catalog" />
     <template v-else-if="kind==='overworld'">
       <p class="helper">在背包快捷栏第一格装备支持智能驾驶的摩托车。出发前请激活废弃演训场南侧的电话亭。</p>
       <div class="field-grid">

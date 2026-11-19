@@ -62,14 +62,21 @@ export function moduleSummary(module: ModuleInstance, definition?: ModuleDefinit
         p.stamina_reserve ? `保留 ${p.stamina_reserve} 体力` : ''].filter(Boolean).join(' · ')
     }
     case 'overworld': return `第 ${p.overworld.team_slot} 队 · 最多 ${p.overworld.max_rounds} 圈`
-    case 'heist': return [
-      p.heist.team_slot ? `第 ${p.heist.team_slot} 队` : '当前队伍',
-      `路线 ${p.heist.route}`,
-      p.heist.avoider_slot && `避战 ${p.heist.avoider_slot} 号`,
-      p.heist.runner_slot && `跑图 ${p.heist.runner_slot} 号`,
-      p.heist.fighter_slots?.length && `战斗 ${p.heist.fighter_slots.join('、')} 号`,
-      `最多 ${p.heist.max_rounds} 轮`,
-    ].filter(Boolean).join(' · ')
+    case 'heist': {
+      const h = p.heist
+      const avoidLabel = h.route === 'C'
+        ? `残虹 G(${h.avoider_slot ?? h.avoider ?? '?'}号)`
+        : h.avoider_slot != null
+          ? `${h.avoid_method === 'attack' ? '浔攻击' : '翳 Shift'}(${h.avoider_slot}号)`
+          : h.avoider ? `${h.avoider}避战` : '无避战'
+      return [
+        h.team_slot ? `第 ${h.team_slot} 队` : '当前队伍',
+        `路线 ${h.route} · ${avoidLabel}`,
+        h.runner_slot && `跑图 ${h.runner_slot} 号`,
+        h.fighter_slots?.length && `战斗 ${h.fighter_slots.join('/')} 号`,
+        `最多 ${h.max_rounds} 轮`,
+      ].filter(Boolean).join(' · ')
+    }
     case 'city_vitality': return `${p.city.stage_name} · 最多 ${p.city.max_rounds} 轮`
     case 'witch': return p.witch.choice
     case 'gifts': return p.gifts.length ? p.gifts.map((g:{character:string;count:number})=>`${g.character} × ${g.count}`).join('、') : '尚未选择角色'

@@ -72,6 +72,72 @@ function action(key:string,module:ModuleInstance) {
     @apply="saveParams" @common="(kind,params)=>emit('common',kind,params)" @close="editing=undefined"/>
 </template>
 <style scoped>
-.slot-module-grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,265px),1fr));gap:8px;padding:14px}.module-row{display:grid;grid-template-columns:minmax(0,1fr) auto;align-content:start;align-items:center;gap:4px;padding:9px 10px;border:1px solid #e4e9ef;border-radius:7px}.module-row.selected{border-color:#a5bfe0;background:#f6f9ff}.module-name,.module-tools{display:flex;align-items:center;gap:5px}.module-name{flex-wrap:wrap}.module-name small,.summary{font-size:12px;color:#556d88}.summary{grid-column:1/-1}.module-tools{justify-content:flex-end}
-@media(max-width:640px){.slot-module-grid{grid-template-columns:minmax(0,1fr)}}
+.slot-module-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 265px), 1fr));
+  gap: 10px;
+  padding: 16px 20px;
+}
+
+.module-row {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  align-content: start;
+  align-items: center;
+  gap: 6px;
+  padding: 11px 13px;
+  border: 1px solid #e2e8f0;
+  border-radius: 9px;
+  background: #ffffff;
+  transition: border-color 0.15s ease, background-color 0.15s ease;
+}
+
+.module-row:hover {
+  border-color: #c5d4e6;
+}
+
+.module-row.selected {
+  border-color: #93b8e8;
+  background: #f5f9ff;
+}
+
+.module-name,
+.module-tools {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.module-name {
+  flex-wrap: wrap;
+}
+
+.module-name small {
+  font-size: 11px;
+  font-weight: 600;
+  background: #e8f1fe;
+  color: #1d53b0;
+  padding: 1px 7px;
+  border-radius: 999px;
+  line-height: 1.5;
+}
+
+.summary {
+  grid-column: 1 / -1;
+  font-size: 12px;
+  color: #556d88;
+  line-height: 1.5;
+  overflow-wrap: anywhere;
+}
+
+.module-tools {
+  justify-content: flex-end;
+}
+
+@media (max-width: 640px) {
+  .slot-module-grid {
+    grid-template-columns: minmax(0, 1fr);
+    padding: 12px;
+  }
+}
 </style>

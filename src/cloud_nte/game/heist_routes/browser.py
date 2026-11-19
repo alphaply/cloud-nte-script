@@ -21,7 +21,7 @@ from cloud_nte.game.visual import normalized_text
 KEY_NAMES = {"lshift": "ShiftLeft", "shift": "ShiftLeft", "space": "Space", "esc": "Escape"}
 FLOOR_REGION = (.012, .220, .235, .08)
 FLOOR_TITLES = {1: "办公层", 2: "藏品层"}
-FIGHTER_RETREAT_RATIO = .40
+FIGHTER_RETREAT_RATIO = .20
 
 
 class StageReached(Exception):
@@ -88,6 +88,7 @@ class BrowserHeist:
         self.tasks = ()
         self.floor = 0
         self.lobby_locks = 0
+        self.door2_just_opened = False
         self.reception_recovery_attempted = False
         self.lobby_lift_reached = False
         self.stages = []
@@ -182,6 +183,8 @@ class BrowserHeist:
             self.event("up", key=key)
 
     async def send_key(self, key, down_time=.02, after_sleep=0, interval=0):
+        if key in ("lshift", "shift") and down_time < .06:
+            down_time = .06
         key_group = KEY_NAMES.get(key, key)
         now = time.monotonic()
         if interval and now - self.last_key_at.get(key_group, -float("inf")) < interval:
@@ -318,6 +321,25 @@ class BrowserHeist:
         finally:
             await self.send_key_up("w")
         if not seen:
+            # Re-read the open doorway center so we nudge toward the cabin
+            # instead of pushing further into a doorframe or side wall.
+            pixels = (await self.game.frame(fresh=True)).pixels
+            center = vision_lift.open_cabin_center(pixels) or vision_lift.open_cabin_floor_center(pixels)
+            await self.send_key("s", down_time=.22)
+            if center is not None and abs(center - .5) > .04:
+                side = "a" if center < .5 else "d"
+                dur = min(.55, max(.12, abs(center - .5) * 1.5))
+                self.game.ctx.log(f"粉爪 · 第一部电梯未进轿厢，朝轿厢方向微调 {side} {dur:.2f}s")
+                await self.send_key(side, down_time=dur)
+            else:
+                self.game.ctx.log("粉爪 · 第一部电梯未进轿厢，向右回中后重试进入")
+                await self.send_key("d", down_time=.45)
+            await self.send_key_down("w")
+            try:
+                seen = await self.wait_until(destination, time_out=3.0)
+            finally:
+                await self.send_key_up("w")
+        if not seen:
             raise AbortException("第一部电梯已开门，但轿厢内未看到前往 LG1")
         self.game.ctx.log("粉爪 · 已确认前往 LG1，乘坐第一部电梯")
         await self.send_key("f", down_time=.10)
@@ -374,6 +396,47 @@ class BrowserHeist:
         await self.send_key_down("w")
         await self.board_lobby_lift(4.5)
 
+    async def open_and_board_lobby_lift(self):
+        """After clearing the lift guards, locate the unlocked elevator, open it, and board LG1."""
+        await self.enter_visible_lobby_car()
+        prompt = await self.locate_lobby_lift()
+        self.event("lift_prompt", seen=prompt)
+        if not prompt:
+            raise AbortException("清怪后第一部电梯未找到开门或前往 LG1")
+        self.lobby_lift_reached = True
+        if prompt == "lock":
+            self.game.ctx.log("粉爪 · 第一部电梯仍显示强制开启，直接撬锁")
+            await self.send_key("f", down_time=.10)
+            if await self.wait_until(self.is_lock_pick_active, time_out=2.5):
+                await self.wait_until(self.lock_pick_finished, settle_time=.25, time_out=9)
+            prompt = await self.wait_until(self.lobby_lift_prompt, time_out=2.0)
+        if prompt == "open":
+            self.game.ctx.log("粉爪 · 第一部电梯已解锁，按 F 开门并进入轿厢")
+
+            async def consume_open():
+                action = await self.lobby_lift_prompt()
+                if action != "open":
+                    return True
+                await self.send_key("f", down_time=.1, interval=.55)
+                return False
+
+            if not await self.wait_until(consume_open, time_out=4, settle_time=.30):
+                raise AbortException("第一部电梯开门选项未消失")
+            await self.sleep(.45)
+            await self.enter_visible_lobby_car()
+            pixels = (await self.game.frame(fresh=True)).pixels
+            center = vision_lift.open_cabin_floor_center(pixels)
+            await self.send_key("s", down_time=.15)
+            if center is not None:
+                offset = center - .5
+                if abs(offset) > .04:
+                    side = "a" if offset < 0 else "d"
+                    await self.send_key(side, down_time=min(.55, max(.12, abs(offset) * 1.5)))
+            else:
+                await self.send_key("a", down_time=.35)
+            await self.send_key_down("w")
+        await self.board_lobby_lift(3.65)
+
     async def approach_lobby_lift_lock(self, time_out, key_up_sleep):
         # W+D are already held. Freeze at the elevator's own menu, including
         # the case where killing the guard unlocks it before we arrive.
@@ -416,18 +479,28 @@ class BrowserHeist:
 
             if not await self.wait_until(consume_open, time_out=4, settle_time=.30):
                 raise AbortException("第一部电梯开门选项未消失")
+            await self.sleep(.45)
             await self.enter_visible_lobby_car()
+            # At close range the white fan sits above the viewport; align directly
+            # with the bright ivory cabin floor before walking in.
+            pixels = (await self.game.frame(fresh=True)).pixels
+            center = vision_lift.open_cabin_floor_center(pixels)
+            await self.send_key("s", down_time=.15)
+            if center is not None:
+                offset = center - .5
+                if abs(offset) > .04:
+                    side = "a" if offset < 0 else "d"
+                    await self.send_key(side, down_time=min(.55, max(.12, abs(offset) * 1.5)))
+            else:
+                await self.send_key("a", down_time=.35)
             await self.send_key_down("w")
-            await self.sleep(.24)
-            await self.send_key("a", down_time=.36)
         await self.board_lobby_lift(3.65)
 
-    async def jump_attack(self):
-        await self.send_key("space", down_time=.06)
-        await self.click(down_time=.10)
-        await self.sleep(.40)
+    async def tap_basic_attack(self):
+        await self.click(down_time=.04, after_sleep=.18)
 
-    async def observe_lobby_guard(self):
+    async def observe_lobby_guard(self, min_seconds=0.0):
+        started = time.monotonic()
         clear_since = None
         previous_clear = None
         last_video = None
@@ -447,7 +520,8 @@ class BrowserHeist:
                     clear_samples = 0
                 previous_clear = now
                 clear_samples += 1
-                if clear_samples >= 3 and now - clear_since >= (2.5 if sightings else 5.0):
+                if (now - started >= min_seconds and clear_samples >= 4
+                        and now - clear_since >= (4.0 if sightings else 5.5)):
                     return sightings
             else:
                 sightings += state == "guard"
@@ -456,27 +530,58 @@ class BrowserHeist:
 
     async def clear_lobby_lift_guard(self):
         slots = [str(slot) for slot in self.roles["fighters"]]
+        sakiri = str(self.roles["sakiri_slot"]) if self.roles.get("sakiri_slot") is not None else None
         deadline = Timer(60)
         attacks = 0
-        while not deadline.expired():
-            if self.fighter_needs_relief() or self.fighter_on_field not in slots:
-                slot = await self._begin_character_switch(self.ROLE_FIGHTER, slots, check_switched=True)
-                self.game.ctx.log(f"粉爪 · 电梯前由 {slot} 号位接替跳攻")
-            observer = asyncio.create_task(self.observe_lobby_guard())
-            try:
-                while not deadline.expired():
-                    if observer.done():
-                        sightings = observer.result()
-                        self.event("lift_guard_clear", attacks=attacks, guard_frames=sightings)
-                        self.game.ctx.log(f"粉爪 · 电梯前已连续确认无守卫血条，共跳攻 {attacks} 次")
+        rotations = 0
+        observer = asyncio.create_task(self.observe_lobby_guard(min_seconds=8.0))
+
+        def guard_cleared():
+            if not observer.done():
+                return False
+            if observer.exception() is not None or rotations >= 2:
+                sightings = observer.result()
+                self.event("lift_guard_clear", attacks=attacks, rotations=rotations, guard_frames=sightings)
+                self.game.ctx.log(f"粉爪 · 电梯前清怪完成（轮换 {rotations} 次，普攻 {attacks} 下），准备找电梯开门")
+                return True
+            return False
+
+        try:
+            while not deadline.expired():
+                if self.fighter_on_field not in slots or self.fighter_needs_relief():
+                    preferred = slots
+                    slot = await self._begin_character_switch(self.ROLE_FIGHTER, preferred, check_switched=True)
+                else:
+                    slot = self.fighter_on_field
+                # Cast E on the active combat slot (Sakiri holds E; others tap E).
+                if sakiri is not None and slot == sakiri:
+                    await self.send_key("e", down_time=2.40, after_sleep=.10)
+                else:
+                    await self.send_key("e", down_time=.10, after_sleep=.35)
+                rotations += 1
+                if guard_cleared():
+                    return
+                # For the non-Sakiri fighter (e.g. Iloyi) or subsequent turns,
+                # follow E with quick tap basic attacks (never hold LMB).
+                taps = 4 if (sakiri is not None and slot == sakiri and rotations == 1) else 8
+                for _ in range(taps):
+                    if deadline.expired():
+                        break
+                    if guard_cleared():
                         return
                     if self.fighter_needs_relief():
                         break
-                    await self.jump_attack()
+                    await self.tap_basic_attack()
                     attacks += 1
-            finally:
-                observer.cancel()
-                await asyncio.gather(observer, return_exceptions=True)
+                # Switch to the next healthy combat slot for the next E + taps cycle.
+                others = [s for s in slots if s != slot]
+                if others:
+                    next_slot = await self._begin_character_switch(self.ROLE_FIGHTER, others + [slot], check_switched=True)
+                    if next_slot != slot:
+                        self.game.ctx.log(f"粉爪 · 电梯前切换至 {next_slot} 号位继续放 E 与点按普攻")
+        finally:
+            observer.cancel()
+            await asyncio.gather(observer, return_exceptions=True)
         raise AbortException("第一部电梯清怪超过 60 秒")
 
     async def locate_lobby_lift(self):
@@ -496,11 +601,11 @@ class BrowserHeist:
                 center = vision_lift.elevator_lamp(pixels, red=True)
             if center is not None:
                 offset = center - .5
-                if abs(offset) > .035:
-                    await self.send_key("a" if offset < 0 else "d", down_time=min(.65, abs(offset)*3))
+                if abs(offset) > .04:
+                    await self.send_key("a" if offset < 0 else "d", down_time=min(.55, abs(offset) * 1.6))
                 await self.send_key_down("w")
                 try:
-                    return await self.wait_until(self.lobby_lift_prompt, time_out=2.8)
+                    return await self.wait_until(self.lobby_lift_prompt, time_out=5.5)
                 finally:
                     await self.send_key_up("w")
         raise AbortException("清怪后未重新定位第一部电梯门灯")
@@ -667,13 +772,28 @@ class BrowserHeist:
             raise AbortException(f"没有可用的 {role} 号位")
         self.pending_switch = None
         key = keys[0]
+        if not check_switched and role == "runner" and self.floor == 2:
+            active = await self.active_slot()
+            if active == int(key):
+                return key
+            if active is not None and active != int(key):
+                await self.send_key(key)
+                await self.sleep(.25)
+                if await self.active_slot() != int(key):
+                    raise AbortException("藏品层跑图角色不可用，提前止损退出本轮")
+                return key
+        if check_switched and await self.active_slot() == int(key):
+            self.event("switch_confirmed", slot=int(key), already_active=True)
+            if role == self.ROLE_FIGHTER:
+                self.fighter_on_field = key
+            return key
         self.event("switch", role=role, slot=int(key), confirm=check_switched)
         await self.send_key(key)
         if not check_switched:
             self.pending_switch = Switch(role, keys, time.monotonic() + 1)
             return key
         deadline = Timer(10)
-        retry_at = time.monotonic() + .5
+        retry_at = time.monotonic() + .3
         first_match = False
         while not deadline.expired():
             if await self.active_slot() == int(key):
@@ -689,7 +809,7 @@ class BrowserHeist:
                     if not await self.team_visible() and await self.revive_dialog():
                         return await self.recover_switch(role, keys)
                     await self.send_key(key)
-                    retry_at = time.monotonic() + .5
+                    retry_at = time.monotonic() + .3
             await self.sleep(.085)
         raise AbortException(f"{role} 的 {key} 号位切换未确认")
 
@@ -723,9 +843,10 @@ class BrowserHeist:
     async def wait_and_interact(self, direction=None, interact=True, key_up_sleep=.7,
                                 is_lock=False, time_out=10, raise_timeout=False):
         skia_lobby = self.segment == "早雾、大厅前往LG1"
-        if skia_lobby and direction == "d" and is_lock:
+        cankou_lobby = self.segment == "残虹、大厅前往LG1"
+        if (skia_lobby or cankou_lobby) and direction == "d" and is_lock:
             return await self.approach_lobby_lift_lock(time_out, key_up_sleep)
-        if skia_lobby and direction == "w" and not is_lock and self.lobby_lift_reached:
+        if (skia_lobby or cankou_lobby) and direction == "w" and not is_lock and self.lobby_lift_reached:
             return await self.board_lobby_lift(time_out)
         lobby_lock = is_lock and skia_lobby
         if lobby_lock:
@@ -738,7 +859,8 @@ class BrowserHeist:
         if second_gate and not found and not aligned and await self.align_security_gate():
             found = await self.wait_until(prompt, time_out=.8)
         if interact and direction is not None:
-            await self.send_key_up(direction, after_sleep=key_up_sleep)
+            stop_sleep = .12 if second_gate else key_up_sleep
+            await self.send_key_up(direction, after_sleep=stop_sleep)
         if not found and lobby_lock and self.lobby_locks == 2:
             found = await self.realign_reception_desk(prompt, key_up_sleep)
         self.event("prompt", found=bool(found), lock=is_lock, direction=direction)
@@ -841,7 +963,8 @@ class BrowserHeist:
                     self.game.ctx.log("粉爪 · 第一道门已打开，已看见门内接待通道")
                     return True
             raise AbortException(f"大厅第 {self.lobby_locks} 道门未确认开始撬锁")
-        if not await self.wait_until(finished_picking, settle_time=.5):
+        settle = .25 if self.lobby_locks == 1 else .5
+        if not await self.wait_until(finished_picking, settle_time=settle):
             raise AbortException(f"大厅第 {self.lobby_locks} 道门撬锁动画未结束")
         finished = not await self.force_open_prompt()
         self.event("lock_finished", door=self.lobby_locks, opened=finished)
@@ -850,45 +973,42 @@ class BrowserHeist:
         return finished
 
     async def unlock_security_gate(self):
-        """A guard can interrupt a pick. Observe the gate through the next attempt."""
-        cast = False
-        submissions = 0
-        last_f = -float("inf")
-        active_since = clear_since = passage_since = None
+        """Control the lobby guards with Sakiri's E, then pick Door 2 using fast tile checks."""
+        sakiri = self.roles.get("sakiri_slot")
+        if sakiri is not None and self.fighter_on_field == str(sakiri):
+            self.game.ctx.log("粉爪 · 第二道门前早雾立即长按 E 控怪")
+            await self.send_key("e", down_time=2.40, after_sleep=.05)
         deadline = Timer(22)
+        attempt = 0
         while not deadline.expired():
-            pixels = (await self.game.frame(fresh=True)).pixels
-            now = time.monotonic()
-            if submissions and vision.security_passage_open(pixels):
-                passage_since = now if passage_since is None else passage_since
-                if now - passage_since >= .18:
-                    self.event("lock_finished", door=2, opened=True, evidence="security_passage")
+            if not await self.force_open_prompt() and not await self.is_lock_pick_active():
+                if attempt > 0:
+                    self.door2_just_opened = True
+                    self.event("lock_finished", door=2, opened=True, evidence="prompt_cleared")
                     return True
-            else:
-                passage_since = None
-            if await self.is_lock_pick_active():
-                if active_since is None:
-                    self.event("lock_animation", door=2, seen=True)
-                    active_since = now
-                clear_since = None
-            elif await self.force_open_prompt():
-                clear_since = active_since = None
-                sakiri = self.roles.get("sakiri_slot")
-                if (not cast and sakiri is not None and self.fighter_on_field == str(sakiri)
-                        and vision_lift.lobby_guard_bar(pixels)):
-                    self.game.ctx.log("粉爪 · 第二道门有警卫，早雾先长按 E 控怪再撬锁")
-                    await self.send_key("e", down_time=2.60, after_sleep=.12)
-                    cast = True
-                elif now - last_f >= .9:
-                    await self.send_key("f", down_time=.08)
-                    last_f = time.monotonic()
-                    submissions += 1
-                    self.event("security_gate_pick", attempt=submissions)
-            elif submissions and active_since is not None and now - last_f >= 3.8:
-                clear_since = now if clear_since is None else clear_since
-                if now - clear_since >= .65:
+                await self.send_key_down("w")
+                try:
+                    await self.wait_until(self.force_open_prompt, time_out=1.5)
+                finally:
+                    await self.send_key_up("w", after_sleep=.10)
+            if self.fighter_needs_relief() and not await self.is_lock_pick_active():
+                slots = [str(slot) for slot in self.roles["fighters"]]
+                slot = await self._begin_character_switch(self.ROLE_FIGHTER, slots, check_switched=True)
+                self.game.ctx.log(f"粉爪 · 第二道门前由 {slot} 号位接替撬锁")
+            if await self.force_open_prompt():
+                attempt += 1
+                await self.send_key("f", down_time=.08)
+                self.event("security_gate_pick", attempt=attempt)
+            started = await self.wait_until(self.is_lock_pick_active, time_out=2.2)
+            if started:
+                self.event("lock_animation", door=2, seen=True)
+                await self.wait_until(self.lock_pick_finished, settle_time=.35, time_out=9)
+                await self.sleep(.20)
+                if not await self.force_open_prompt():
+                    self.door2_just_opened = True
                     self.event("lock_finished", door=2, opened=True, evidence="completed_pick")
                     return True
+                self.game.ctx.log("粉爪 · 第二道门撬锁被打断，继续重试")
             await self.sleep(.08)
         raise AbortException("第二道门重试后仍未确认格栅打开")
 
@@ -963,7 +1083,7 @@ class BrowserHeist:
             if hold:
                 active = await self.is_lock_pick_active()
             else:
-                active = await self.wait_until(self.is_lock_pick_active, time_out=.5)
+                active = await self.wait_until(self.is_lock_pick_active, time_out=.65)
             if active:
                 if walking:
                     await self.send_key_up(direction)
@@ -971,6 +1091,10 @@ class BrowserHeist:
                 await self.finish_safe_loot()
                 if direction and hold:
                     await self.send_key_down(direction)
+            if not hold and self.pick_at is not None:
+                # Prevent quick_pick from starting a new safe lockpick during the
+                # brief sleep before the route's send_key_up("f").
+                self.pick_at = max(self.pick_at, time.monotonic() + .25)
         except BaseException:
             if walking:
                 await self.send_key_up(direction)
@@ -1017,15 +1141,25 @@ class BrowserHeist:
             raise AbortException(f"{self.segment}：未找到撤离点交互")
         if direction:
             await self.send_key_up(direction, after_sleep=.30)
-        left_hud = await self.wait_until(self.team_hidden, time_out=2,
+
+        async def opened():
+            return await self.extract_panel() or await self.team_hidden()
+
+        left_hud = await self.wait_until(opened, time_out=2.2,
                                          pre_action=lambda: self.send_key("f", interval=2))
-        if left_hud and await self.wait_until(self.extract_panel, time_out=2):
+        if not left_hud:
+            await self.sleep(.20)
+            left_hud = await opened()
+        if left_hud and await self.wait_until(self.extract_panel, time_out=2.5):
             await self.sleep(.30)
             await self.send_key("esc")
             if not await self.wait_until(self.team_visible, time_out=5):
                 raise AbortException("关闭撤离预览后未回到藏品层")
             self.event("exit_available")
             return True
+        if not await self.team_visible():
+            await self.send_key("esc")
+            await self.wait_until(self.team_visible, time_out=3)
         self.event("exit_unavailable")
         return False
 
@@ -1041,10 +1175,17 @@ class BrowserHeist:
 
     async def wait_team_ui_settle(self):
         expected = self.floor + 1
-        await self.wait_until(self.team_hidden, time_out=1)
-        await self.wait_until(self.team_visible, time_out=15, settle_time=.25)
-        await self.game.wait_text([f"LG{expected}", FLOOR_TITLES[expected]], FLOOR_REGION,
-                                  timeout=8, contains=True)
+        # Wait for the elevator loading transition to hide and restore the HUD,
+        # matching OK-NTE's exact timing without a ~2s full-screen OCR delay
+        # that would desync LG1/LG2 drone and laser cycles.
+        hid = await self.wait_until(self.team_hidden, time_out=4.5, settle_time=.20)
+        await self.wait_until(self.team_visible, time_out=15, settle_time=.35)
+        if not hid:
+            await self.game.wait_text([f"LG{expected}", FLOOR_TITLES[expected]], FLOOR_REGION,
+                                      timeout=8, contains=True)
+        elif expected == 2:
+            # Lift 2 shows the HUD ~0.6s before Mint finishes materializing and accepts W.
+            await self.sleep(.55)
         self.floor = expected
         self.finish_stage(f"elevator{expected}")
 

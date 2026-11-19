@@ -222,11 +222,38 @@ class HeistConfig(StrictModel):
         return settings
 
 
-# Opt-in for the local B-route test and its repeat runs.
+# Opt-in presets for Route B and Route C quick configuration in WebUI.
 HEIST_TEST_TEAM = HeistConfig(
     team_slot=1, avoid_method="shift", avoider_slot=1, runner_slot=3,
     fighter_slots=[2, 4], restore_party=False, route="B",
 ).model_dump(exclude_unset=True)
+
+HEIST_PRESETS = [
+    {
+        "id": "route_b_shift",
+        "name": "路线 B · 翳（长按 Shift）",
+        "description": "1 号翳潜行避战，3 号薄荷跑图，2/4 号位战斗轮换（如伊洛伊 + 早雾，大厅门前早雾控怪）。",
+        "config": HEIST_TEST_TEAM,
+    },
+    {
+        "id": "route_b_attack",
+        "name": "路线 B · 浔（长按攻击）",
+        "description": "1 号浔长按普攻时停避战，3 号薄荷跑图，2/4 号位战斗清怪。",
+        "config": HeistConfig(
+            team_slot=None, avoid_method="attack", avoider_slot=1, runner_slot=3,
+            fighter_slots=[2, 4], restore_party=True, route="B",
+        ).model_dump(exclude_unset=True),
+    },
+    {
+        "id": "route_c_cankou",
+        "name": "路线 C · 残虹（点按 G）",
+        "description": "1 号残虹点按 G 隐身穿大厅与藏品层，3 号薄荷跑图，2/4 号位战斗备用。",
+        "config": HeistConfig(
+            team_slot=None, avoid_method="g", avoider_slot=1, runner_slot=3,
+            fighter_slots=[2, 4], restore_party=True, route="C",
+        ).model_dump(exclude_unset=True),
+    },
+]
 
 
 class OverworldConfig(StrictModel):

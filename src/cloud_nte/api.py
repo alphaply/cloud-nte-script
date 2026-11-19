@@ -215,7 +215,7 @@ def create_app(settings: Settings | None = None, worker_target=None) -> FastAPI:
     @app.get("/api/v1/routine/catalog")
     def routine_catalog():
         from cloud_nte.combat_profiles import RoleTuning, builtin_profiles
-        from cloud_nte.routine import HEIST_TEST_TEAM
+        from cloud_nte.routine import HEIST_PRESETS, HEIST_TEST_TEAM
         from cloud_nte.target_catalog import target_catalog
 
         return {
@@ -226,6 +226,7 @@ def create_app(settings: Settings | None = None, worker_target=None) -> FastAPI:
             "combat_profiles": builtin_profiles().model_dump(mode="json"),
             "default_combat_profile": RoleTuning().model_dump(mode="json"),
             "heist_test_team": HEIST_TEST_TEAM,
+            "heist_presets": HEIST_PRESETS,
         }
 
     from cloud_nte.combat_profiles import ProfilePack

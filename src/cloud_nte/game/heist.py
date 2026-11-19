@@ -34,11 +34,9 @@ class CloudHeistPathB(HeistPathB):
     async def lobby_lift_guard_action(self):
         if self.task.roles.get("sakiri_slot") is None:
             return await super().lobby_lift_guard_action()
-        if self.task.fighter_on_field == str(self.task.roles["sakiri_slot"]):
-            self.task.game.ctx.log("粉爪 · 第一部电梯，早雾长按 E，随后原地跳攻清除警卫")
-            await self.send_key("e", down_time=2.60)
+        self.task.game.ctx.log("粉爪 · 第一部电梯，战斗位轮换放 E + 点按普攻清除警卫")
         await self.task.clear_lobby_lift_guard()
-        await self.task.enter_visible_lobby_car()
+        await self.task.open_and_board_lobby_lift()
 
     async def switch_to_fighter(self, check_switched=False, mode="all_desc"):
         # The two control casts in the Shift lobby recording belong to Sakiri.
@@ -55,16 +53,23 @@ class CloudHeistPathB(HeistPathB):
             # run_path now verifies the LG1 floor label before leaving the car.
             return
 
+    async def find_interac(self):
+        if getattr(self.task, "door2_just_opened", False):
+            self.task.door2_just_opened = False
+            return False
+        return await super().find_interac()
+
     async def cross_reception_aisle(self):
-        # The cloud recording surfaces alongside the terminals. Stay in the
-        # clear aisle on their right until the far security door.
+        # The cloud recording surfaces alongside the terminals. Dive into shadow
+        # immediately so the doorway guard cannot stagger the initial right shift,
+        # then stay in the clear right aisle until the far security door.
         self.task.game.ctx.log("粉爪 · 狗哥沿柜台右侧潜行至第二道门")
         await self.send_key_down("w")
         try:
-            await self.sleep(.15)
+            await self.sleep(.05)
             await self.send_key_down("lshift")
             try:
-                await self.sleep(.24)
+                await self.sleep(.20)
                 await self.send_key("d", down_time=.55)
                 await self.sleep(3.65)
                 # A collision can end the burrow at the near desk. Read the
@@ -92,7 +97,52 @@ class CloudHeistPathB(HeistPathB):
         await self.sleep(.1)
 
 
-ROUTES = {"B": CloudHeistPathB, "C": HeistPathC}
+class CloudHeistPathC(HeistPathC):
+    """Browser adapter for OK-NTE Route C (残虹 G stealth)."""
+
+    async def goto_lg1_skip_Cankou(self):
+        try:
+            await super().goto_lg1_skip_Cankou()
+        except LobbyLiftBoarded:
+            return
+
+    async def clear_current_combat(self):
+        if self.task.floor == 0:
+            self.task.game.ctx.log("粉爪 C · 大厅接战，使用战斗位轮换放 E + 点按普攻清怪")
+            await self.task.clear_lobby_lift_guard()
+            await self.task.open_and_board_lobby_lift()
+            return
+        await super().clear_current_combat()
+
+    async def lg1_wp5_Cankou(self):
+        self.log_round_info("LG1 WP5 残虹 开始避战路线")
+        await self.switch_to_avoider(check_switched=True)
+        await self.sleep(0.50)
+        await self.perform_avoidance_action()
+        await self.sleep(0.10)
+        await self.send_key_down("w")
+        try:
+            await self.sleep(1.00)
+            await self.send_key_down("shift")
+            await self.sleep(0.30)
+            await self.send_key_up("shift")
+            await self.sleep(0.30)
+            # Release W cleanly when approaching the LG2 lift lock (upstream held W
+            # and passed direction="a" without releasing W).
+            await self.wait_and_interact(direction="w", is_lock=True, time_out=5.2)
+        finally:
+            await self.send_key_up("w")
+        await self.sleep(0.10)
+        await self.send_key_down("w")
+        try:
+            await self.sleep(0.30)
+            await self.wait_and_interact(direction="w")
+        finally:
+            await self.send_key_up("w")
+        await self.task.wait_team_ui_settle()
+
+
+ROUTES = {"B": CloudHeistPathB, "C": CloudHeistPathC}
 
 
 def resolve_roles(config, members=()):
@@ -273,24 +323,10 @@ async def entrance_from_teleport(game, playback):
     await game.wait_text("粉爪总行", (.70, .02, .29, .20))
     await game.click_text("传送", (.70, .79, .29, .19))
     await game.wait_map()
-    if vision.at_bank_front_steps((await game.frame(fresh=True)).pixels):
-        await walk_from_bank_front(game, playback)
-        return
-    # The upstream approach starts at the nearby tower, with the tower spawn camera.
-    await open_map(game)
-    marker = vision.nearest_teleport((await game.frame(fresh=True)).pixels)
-    if not marker:
-        raise TaskError("heist_teleport_missing", "粉爪总行附近地图未识别到 OK-NTE 路线的传送图标")
-    await game.tap(*marker)
-    if await game.find("创建图钉", (.25, .22, .55, .53), fresh=True, contains=True):
-        await game.press("Escape")
-        raise TaskError("heist_teleport_missing", "地图传送图标选择未确认")
-    from cloud_nte.game.city import confirm_owner_tower
-
-    await confirm_owner_tower(game)
-    await game.click_text("传送", (.65, .65, .34, .33), timeout=6)
-    await game.wait_map(timeout=25)
-    await HeistEntrancePath(playback).run_path()
+    # The leisure portal always drops at the bank front steps, in any time of
+    # day or weather. Walk straight in rather than gating on a single-lighting crop.
+    await walk_from_bank_front(game, playback)
+    return
 
 
 async def wait_round_ready(game, playback, *, timeout=90):
@@ -410,16 +446,17 @@ async def entry_slot_health(game, playback, slot):
         return first.ratio
     # The numeric label hides the middle of the bar. A 50% estimate can mask
     # HP on either side of the recovery threshold. Confirm against the digits.
-    await playback.sleep(.20)
-    second = await vision_health.read_health(await playback.tiles(), game.vision, exact=True)
-    if second.active_slot == slot:
-        if second.hp is not None:
-            return second.ratio
-        if (first.active_slot == slot and first.ratio is not None and second.ratio is not None
-                and first.ratio < .40 and second.ratio < .40):
-            return second.ratio
-        if second.ratio is not None and second.ratio >= .70:
-            return second.ratio
+    for _ in range(3):
+        await playback.sleep(.22)
+        second = await vision_health.read_health(await playback.tiles(), game.vision, exact=True)
+        if second.active_slot == slot:
+            if second.hp is not None:
+                return second.ratio
+            if (first.active_slot == slot and first.ratio is not None and second.ratio is not None
+                    and first.ratio < .20 and second.ratio < .20):
+                return second.ratio
+            if second.ratio is not None and second.ratio >= .70:
+                return second.ratio
     raise TaskError("heist_health_unreadable", f"入场前未读清 {slot} 号位生命值")
 
 
@@ -432,16 +469,16 @@ async def prepare_entry_health(game, playback, roles):
     ratios = {slot: await entry_slot_health(game, playback, slot) for slot in slots}
     playback.event("entry_health", ratios=ratios.copy())
     game.ctx.log("粉爪 · 入场生命 · " + "，".join(f"{s}号 {r:.0%}" for s, r in sorted(ratios.items())))
-    low = [slot for slot in slots if ratios[slot] < .40]
+    low = [slot for slot in slots if ratios[slot] < .20]
     if not low:
         return False
-    game.ctx.log("粉爪 · 低于四成生命，传送至维特海默塔恢复")
+    game.ctx.log("粉爪 · 低于两成生命，传送至维特海默塔恢复")
     await teleport_owner_tower(game)
     for slot in low:
         deadline = time.monotonic() + 15
-        while (ratio := await entry_slot_health(game, playback, slot)) < .40:
+        while (ratio := await entry_slot_health(game, playback, slot)) < .20:
             if time.monotonic() >= deadline:
-                raise TaskError("heist_health_not_restored", f"传送后 {slot} 号位生命仍低于四成")
+                raise TaskError("heist_health_not_restored", f"传送后 {slot} 号位生命仍低于两成")
             await playback.sleep(1)
         ratios[slot] = ratio
     playback.event("entry_health_recovered", ratios=ratios, recovered_slots=low)
@@ -456,14 +493,6 @@ async def replay_round(game, roles, *, at_npc=False, stop_after=None, trace=None
             at_npc = True
         await enter_round(game, playback, at_npc=at_npc)
         route = ROUTES[roles["route"]](playback)
-        if isinstance(route, HeistPathC):
-            second_lift = route.lg1_wp5_Cankou
-
-            async def second_lift_checkpoint():
-                await second_lift()
-                await playback.wait_team_ui_settle()
-
-            route.lg1_wp5_Cankou = second_lift_checkpoint
         loot = route.lg2_wp4
 
         async def loot_checkpoint():
