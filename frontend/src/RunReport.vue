@@ -2,7 +2,7 @@
 import { computed } from 'vue'
 import { NTag } from 'naive-ui'
 import { apiPath, statusLabels, type RunEvent } from './api'
-import { collectCombatReports, durationLabel, runtimeMetrics } from './runPresentation'
+import { collectCombatReports, durationLabel, heistTotals } from './runPresentation'
 const props=withDefaults(defineProps<{runId:string;result:Record<string,any>;events?:RunEvent[]}>(),{events:()=>[]})
 const stamina=computed(()=>props.result.steps?.find((item:any)=>item.step==='stamina')?.details||(props.result.details?.plan?props.result.details:props.result))
 const claimReports=computed(()=>{
@@ -37,8 +37,13 @@ const availabilityReports=computed(()=>{
 })
 const planLabels:Record<string,string>={cultivation:'游戏内培养计划',cultivation_console:'培养推荐空幕',weekday:'星期安排',default:'默认副本',weekly:'日常周本优先'}
 const combatReports=computed(()=>collectCombatReports(props.result,props.events))
-const metrics=computed(()=>runtimeMetrics(props.result,props.events))
-function metricValue(key:string,kind='mean') {const value=metrics.value?.summary?.[key]?.[kind]??metrics.value?.latest?.[key];return typeof value==='number'?Math.round(value*10)/10:'—'}
+const displaySteps=computed(()=>(props.result.steps || []).map((step:any)=>({
+  ...step, heistSummary:step.step==='heist' && step.details ? heistTotals(step.details) : null,
+})))
+function heistTotalLabel(amount: {total:number;unread:number;read:number}) {
+  if (amount.unread && !amount.read) return `待核对（${amount.unread} 轮）`
+  return amount.total.toLocaleString('zh-CN')+(amount.unread ? `（${amount.unread} 轮待核对）` : '')
+}
 const categories:Record<string,string>={character_exp:'角色经验',arc_exp:'弧盘经验',coins:'甲硬币',ability:'异能升级材料',arc:'弧盘突破材料',console:'空幕',weekly:'异象巡礼',hunter:'异象追猎'}
 const evidence=computed(()=>({...props.result.input_evidence,...props.result.evidence}))
 const stages:Record<string,string>={before:'输入前',menu:'菜单展开',restored:'菜单收起',moved:'移动后',camera:'视角输入后',coffee_report:'收菜结果',mail_reward:'邮件奖励',activity_rewards:'活跃度奖励',battle_pass_tasks:'环期任务',battle_pass_free:'免费环期奖励',weekly_allowance:'本周领奖次数',cultivation_plan:'培养计划',game_task_failed:'停止时的游戏画面',furniture_empty:'家具领取次数',furniture_reward:'家具奖励'}
@@ -48,17 +53,24 @@ function artifact(file:string, runId=props.runId){return apiPath(`/runs/${encode
 <template>
   <section v-if="result.steps?.length" class="step-report">
     <h3>各项执行结果</h3>
-    <div v-for="step in result.steps" :key="step.module_id||step.step" class="step-outcome">
+    <div v-for="step in displaySteps" :key="step.module_id||step.step" class="step-outcome">
       <div><b>{{step.name}}</b><NTag size="small" :type="step.status==='failed'?'error':step.status==='partial'?'warning':step.verified?'success':'default'">{{statusLabels[step.status]||step.status}}</NTag></div>
       <p>{{step.message}}</p><small><span v-if="step.elapsed_seconds!=null">耗时 {{durationLabel(step.elapsed_seconds)}} · </span>{{step.verified?'已核对游戏状态':step.details?.reward_verified?'奖励已确认，收尾未完成':'尚未确认完成'}}<span v-if="step.code"> · {{step.code}}</span></small>
-      <section v-if="step.step==='heist' && step.details?.rounds?.length" class="report-table" aria-label="粉爪撤离结算">
-        <table>
-          <thead><tr><th>轮次</th><th>方斯收益</th><th>爪爪币</th><th>藏品价值</th></tr></thead>
-          <tbody><tr v-for="round in step.details.rounds" :key="round.round">
-            <td>{{round.round}}</td>
-            <td>{{round.reward_source==='settlement' ? round.heist_cash?.toLocaleString('zh-CN') ?? '—' : '—'}}</td>
-            <td>{{round.heist_coins?.toLocaleString('zh-CN') ?? '—'}}</td>
-            <td>{{round.heist_loot_value?.toLocaleString('zh-CN') ?? '—'}}</td>
+      <section v-if="step.heistSummary" class="report-table" aria-label="粉爪撤离结算">
+        <p><b>已撤离 {{step.heistSummary.cleared}} 轮</b> · 方斯 {{heistTotalLabel(step.heistSummary.cash)}} · 爪爪币 {{heistTotalLabel(step.heistSummary.coins)}}</p>
+        <p v-if="step.heistSummary.firstHour"><b>首小时实收（{{step.heistSummary.firstHour.cleared}} 轮）</b> · 方斯 {{heistTotalLabel(step.heistSummary.firstHour.cash)}} · 爪爪币 {{heistTotalLabel(step.heistSummary.firstHour.coins)}}</p>
+        <p v-if="step.heistSummary.successRate!=null">共尝试 {{step.heistSummary.attempts.length}} 次 · 成功率 {{(100*step.heistSummary.successRate).toFixed(1)}}% · 最长连胜 {{step.heistSummary.longest}} 次</p>
+        <table v-if="step.heistSummary.attempts.length">
+          <thead><tr><th>尝试</th><th>结果与位置</th><th>耗时</th><th>累计成功率</th><th>方斯</th><th>爪爪币</th><th>藏品价值</th><th>结算凭证</th><th>角色状态</th></tr></thead>
+          <tbody><tr v-for="(row,i) in step.heistSummary.attempts" :key="i">
+            <td>{{Number(i)+1}}</td><td>{{row.outcome}}<small v-if="row.failure"> · {{row.failure}}</small></td>
+            <td>{{durationLabel(row.seconds)}}</td><td>{{(100*row.cumulative).toFixed(0)}}%</td>
+            <td>{{row.outcome==='已撤离' ? row.heist_cash?.toLocaleString('zh-CN') ?? '待核对' : '—'}}</td>
+            <td>{{row.heist_coins?.toLocaleString('zh-CN') ?? (row.outcome==='已撤离'?'待核对':'—')}}</td>
+            <td>{{row.heist_loot_value?.toLocaleString('zh-CN') ?? (row.outcome==='已撤离'?'待核对':'—')}}</td>
+            <td><a v-if="row.settlement_evidence" :href="artifact(row.settlement_evidence)" target="_blank" rel="noopener">查看画面</a><span v-else>—</span></td>
+            <td><details v-if="row.health"><summary>查看血量</summary><div v-for="(name,role) in {runner:'跑图',avoider:'避战'}" :key="role">{{name}} {{row.health.before?.[role]?.hp ?? '待核'}} → {{row.health.after?.[role]?.hp ?? '待核'}}</div>
+            <small>回血 {{durationLabel(row.health.heal_seconds)}} · 倒地 {{row.health.downs?.length ?? 0}} 次</small></details><span v-else>—</span></td>
           </tr></tbody>
         </table>
       </section>
@@ -126,8 +138,7 @@ function artifact(file:string, runId=props.runId){return apiPath(`/runs/${encode
     </details>
     <p v-if="report.combat.hud_artifact"><a :href="artifact(report.combat.hud_artifact)" target="_blank" rel="noopener">查看停止时的战斗区域</a></p>
   </section>
-  <details v-if="metrics" class="raw-result"><summary>运行资源与识别耗时</summary><p class="helper">{{metrics.legacy?'历史记录：显示最近保留的样本。':'本轮累计采样汇总，失败或中断后仍保留。'}}此处仅记录运行性能，不代表奖励已领取。</p><div class="report-table"><table><thead><tr><th>进程 CPU {{metrics.legacy?'最近值':'均值'}}</th><th>内存峰值</th><th>取帧{{metrics.legacy?'最近值':'均值'}}</th><th>OCR {{metrics.legacy?'最近值':'均值'}}</th></tr></thead><tbody><tr><td>{{metricValue('tree_cpu_percent')}}%</td><td>{{metricValue('tree_rss_mb','max')}} MB</td><td>{{metricValue('screenshot_ms')}} ms</td><td>{{metricValue('ocr_ms')}} ms</td></tr></tbody></table></div><small>CPU 100% 约为一个逻辑核；没有采样的项目显示 —。</small></details>
-  <div v-if="Object.keys(evidence).length" class="evidence-grid"><a v-for="(file,stage) in evidence" :key="stage" :href="artifact(file)" target="_blank" rel="noopener"><span>{{evidenceLabel(stage)}}</span><img :src="artifact(file)" alt="游戏任务结果画面" loading="lazy"/></a></div>
+    <div v-if="Object.keys(evidence).length" class="evidence-grid"><a v-for="(file,stage) in evidence" :key="stage" :href="artifact(file)" target="_blank" rel="noopener"><span>{{evidenceLabel(stage)}}</span><img :src="artifact(file)" alt="游戏任务结果画面" loading="lazy"/></a></div>
   <a v-if="result.artifact" :href="artifact(result.artifact)" target="_blank" rel="noopener">查看失败时的游戏画面 →</a>
   <details v-if="Object.keys(result).length" class="raw-result"><summary>完整结果数据</summary><pre>{{JSON.stringify(result,null,2)}}</pre></details>
 </template>

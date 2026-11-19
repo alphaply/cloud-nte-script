@@ -159,17 +159,17 @@ async def enter_world(ctx: TaskContext):
             # neither F1 nor F2. Hand this observed scene to the journal recovery
             # before waiting for the ordinary world HUD.
             from cloud_nte.game.combat_hud import portrait_state, reference_frame
-            from cloud_nte.game.heist_adapter import HeistVision
+            from cloud_nte.game.heist_routes.vision import on_screen
 
-            if HeistVision().match(frame, "heist_timer", .78):
+            if on_screen(frame, "heist_timer", .75):
                 active, _, _ = portrait_state(reference_frame(frame))
                 if active is not None:
                     ctx.log("已识别中断后的粉爪副本，先执行原编队恢复")
                     return
-            from cloud_nte.game.heist import EXIT_CONFIRM
+            from cloud_nte.game.heist import EXIT_BUTTON, EXIT_DIALOG
 
-            if HeistVision().confirm_center(frame, EXIT_CONFIRM) and await game.find(
-                    "确认退出", (.4, .28, .2, .12), score=.9):
+            if (await game.find("确认退出", EXIT_DIALOG, score=.9)
+                    and await game.find("确认", EXIT_BUTTON, score=.9)):
                 ctx.log("已识别中断后的粉爪退出确认，交给恢复流程核对")
                 return
         if await game.dismiss_reward(fresh=False):

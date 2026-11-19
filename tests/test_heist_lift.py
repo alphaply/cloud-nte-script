@@ -1,0 +1,286 @@
+import asyncio
+from pathlib import Path
+from types import SimpleNamespace
+from unittest.mock import AsyncMock, Mock, call
+
+import cv2
+import numpy as np
+import pytest
+
+from cloud_nte.game.heist import CloudHeistPathB
+from cloud_nte.game.heist_routes import browser, vision_lift
+from cloud_nte.game.heist_routes.base import AbortException
+from cloud_nte.game.heist_routes.browser import BrowserHeist, LobbyLiftBoarded
+
+
+@pytest.mark.parametrize("index", range(6))
+def test_lobby_guard_health_bars_in_recorded_combat(index):
+    fixtures = Path(__file__).parent / "fixtures/heist_lg1"
+    bars = cv2.imread(str(fixtures / "lift_guard_bars.webp"))
+    frame = np.zeros((540, 960, 3), dtype=np.uint8)
+    # Three different guards, a bright skill overlay, a skull over the empty
+    # track, and the last seven red pixels just before the enemy disappears.
+    frame[170:220, 400:496] = bars[index * 50:(index + 1) * 50]
+    assert vision_lift.lobby_guard_bar(frame)
+    frame[490:] = frame[170:220]
+    frame[170:220] = 0
+    assert not vision_lift.lobby_guard_bar(frame)
+
+
+def test_lobby_guard_gauge_rejects_ultimate_and_carpet_after_clear():
+    scenes = cv2.imread(str(Path(__file__).parent / "fixtures/heist_lg1/lift_guard_skill_and_carpet.webp"))
+    assert not vision_lift.lobby_guard_bar(scenes[:540])
+    assert not vision_lift.lobby_guard_bar(scenes[540:])
+
+
+async def test_sakiri_holds_e_and_finishes_stationary_combat_before_boarding():
+    actions = Mock()
+    route = SimpleNamespace(roles={"sakiri_slot": 4}, fighter_on_field="4",
+                            game=SimpleNamespace(ctx=Mock()))
+    for name in ("send_key", "clear_lobby_lift_guard", "enter_visible_lobby_car"):
+        operation = AsyncMock()
+        actions.attach_mock(operation, name)
+        setattr(route, name, operation)
+    await CloudHeistPathB(route).lobby_lift_guard_action()
+    assert actions.mock_calls == [call.send_key("e", down_time=2.60),
+                                  call.clear_lobby_lift_guard(), call.enter_visible_lobby_car()]
+
+
+async def test_stationary_jump_attack_presses_space_before_click():
+    actions = Mock()
+    route = SimpleNamespace()
+    for name in ("send_key", "click", "sleep"):
+        operation = AsyncMock()
+        actions.attach_mock(operation, name)
+        setattr(route, name, operation)
+    await BrowserHeist.jump_attack(route)
+    assert actions.mock_calls == [call.send_key("space", down_time=.06),
+                                  call.click(down_time=.10), call.sleep(.40)]
+
+
+def guard_route():
+    game = SimpleNamespace(ctx=Mock(), last_video=None, browser=SimpleNamespace(page=Mock(), input=Mock()))
+    route = BrowserHeist(game, {"route": "B", "fighters": [2, 4]})
+    route.fighter_on_field = "4"
+    return route
+
+
+async def test_guard_clear_needs_fresh_consecutive_frames_with_visible_hud(monkeypatch):
+    route = guard_route()
+    states = iter([(1, "guard"), (2, "clear"), (3, None), (4, "clear"), (5, "clear"),
+                   (5, "clear"), (6, "clear"), (7, "clear"), (8, "clear"), (9, "clear")])
+    now = 0
+
+    async def frame(*, fresh):
+        nonlocal now
+        now += 1
+        video, state = next(states)
+        route.game.last_video = (video, video)
+        return SimpleNamespace(pixels=state)
+
+    monkeypatch.setattr(browser, "time", SimpleNamespace(monotonic=lambda: now))
+    monkeypatch.setattr(vision_lift, "lobby_guard_state", lambda pixels: pixels)
+    route.sleep = AsyncMock()
+    route.game.frame = frame
+    assert await route.observe_lobby_guard() == 1
+    assert now == 10
+
+
+async def test_guard_keeps_attacking_while_capture_is_blocked_and_propagates_failure():
+    route = guard_route()
+    capturing, seven_attacks, release_capture = asyncio.Event(), asyncio.Event(), asyncio.Event()
+    attacks = 0
+
+    async def stuck_frame(*, fresh):
+        assert fresh
+        capturing.set()
+        await release_capture.wait()
+        raise RuntimeError("capture failed")
+
+    async def attack():
+        nonlocal attacks
+        await asyncio.sleep(0)
+        if capturing.is_set():
+            attacks += 1
+            if attacks == 7:
+                seven_attacks.set()
+
+    route.game.frame = stuck_frame
+    route.jump_attack = attack
+    combat = asyncio.create_task(route.clear_lobby_lift_guard())
+    try:
+        await asyncio.wait_for(seven_attacks.wait(), timeout=1)
+        assert not combat.done()
+        assert not route.recent
+        release_capture.set()
+        with pytest.raises(RuntimeError, match="capture failed"):
+            await asyncio.wait_for(combat, timeout=1)
+        assert not route.recent
+    finally:
+        combat.cancel()
+        await asyncio.gather(combat, return_exceptions=True)
+
+
+@pytest.mark.parametrize("interrupt", ["space", "left"])
+async def test_cancelling_guard_releases_the_in_flight_attack_and_observer(interrupt):
+    route = guard_route()
+    pressed, observer_stopped = asyncio.Event(), asyncio.Event()
+    route.inputs.key_down = AsyncMock()
+    route.inputs.key_up = AsyncMock()
+    route.page.mouse.down = AsyncMock()
+    route.page.mouse.up = AsyncMock()
+
+    async def hold(seconds):
+        if seconds == (.06 if interrupt == "space" else .10):
+            pressed.set()
+            await asyncio.Future()
+        await asyncio.sleep(0)
+
+    async def observe():
+        try:
+            await asyncio.Future()
+        finally:
+            observer_stopped.set()
+
+    route.sleep = hold
+    route.observe_lobby_guard = observe
+    combat = asyncio.create_task(route.clear_lobby_lift_guard())
+    await asyncio.wait_for(pressed.wait(), timeout=1)
+    combat.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await combat
+    assert observer_stopped.is_set()
+    route.inputs.key_up.assert_awaited_once_with("Space")
+    if interrupt == "left":
+        route.page.mouse.up.assert_awaited_once_with(button="left")
+
+
+async def test_guard_restarts_observation_after_switching_out_injured_fighter():
+    route = guard_route()
+    ended = []
+    attacks = []
+
+    async def observe():
+        slot = route.fighter_on_field
+        try:
+            if slot == "4":
+                await asyncio.Future()
+            return 3
+        finally:
+            ended.append(slot)
+
+    async def attack():
+        attacks.append(route.fighter_on_field)
+        await asyncio.sleep(0)
+        route.resting_fighters.add("4")
+
+    async def switch(*_, **__):
+        assert ended == ["4"]
+        route.fighter_on_field = "2"
+        return "2"
+
+    route.observe_lobby_guard = observe
+    route.jump_attack = attack
+    route._begin_character_switch = switch
+    await route.clear_lobby_lift_guard()
+    assert attacks == ["4", "2"]
+    assert ended == ["4", "2"]
+    assert route.recent[-1]["guard_frames"] == 3
+
+
+def test_elevator_lamp_changes_color_at_the_same_location():
+    samples = cv2.imread(str(Path(__file__).parent / "fixtures/heist_lobby_lift_red_white.jpg"))
+    scene = np.zeros((288, 512, 3), np.uint8)
+    scene[:140, 90:422] = samples[:140]
+    assert vision_lift.elevator_lamp(scene, red=True) is not None
+    assert vision_lift.elevator_lamp(scene, red=False) is None
+    scene[:140, 90:422] = samples[140:]
+    assert vision_lift.elevator_lamp(scene, red=False) == pytest.approx(.4, abs=.01)
+
+
+def test_open_lobby_cabin_requires_the_visible_floor_below_the_white_fan():
+    strip = cv2.imread(str(Path(__file__).parent / "fixtures/heist_lobby_cabin_states.jpg"))
+    red_closed, white_closed, opening, open_from_distance = np.vsplit(strip, 4)
+    assert vision_lift.open_cabin_center(red_closed) is None
+    assert vision_lift.elevator_lamp(white_closed, red=False) is not None
+    assert vision_lift.open_cabin_center(white_closed) is None
+    assert vision_lift.open_cabin_center(opening) == pytest.approx(.28, abs=.015)
+    assert vision_lift.open_cabin_center(open_from_distance) == pytest.approx(.30, abs=.015)
+
+
+async def test_interrupted_elevator_lock_rechecks_the_door_after_combat():
+    route = SimpleNamespace(lobby_lift_prompt=AsyncMock(), game=SimpleNamespace(ctx=Mock()),
+                            send_key=AsyncMock(), send_key_up=AsyncMock(), send_key_down=AsyncMock(),
+                            sleep=AsyncMock(), event=Mock(), clear_lobby_lift_guard=AsyncMock(),
+                            enter_visible_lobby_car=AsyncMock(return_value=False),
+                            locate_lobby_lift=AsyncMock(return_value="open"), board_lobby_lift=AsyncMock(),
+                            is_lock_pick_active=AsyncMock(), lock_pick_finished=AsyncMock(),
+                            fighter_needs_relief=Mock(return_value=False))
+    # Arrived at lock, animation appeared and ended, then "force open" returned.
+    route.wait_until = AsyncMock(side_effect=["lock", True, True, "lock", True])
+    await BrowserHeist.approach_lobby_lift_lock(route, 7.64, .7)
+    assert route.send_key_up.await_args_list == [call("d"), call("w")]
+    route.clear_lobby_lift_guard.assert_awaited_once()
+    route.locate_lobby_lift.assert_awaited_once()
+    route.send_key_down.assert_awaited_once_with("w")
+    route.board_lobby_lift.assert_awaited_once()
+
+
+async def test_open_car_left_of_fighter_is_boarded_before_another_attack(monkeypatch):
+    scene = np.zeros((288, 512, 3), np.uint8)
+    route = SimpleNamespace(
+        game=SimpleNamespace(ctx=Mock(), frame=AsyncMock(return_value=SimpleNamespace(pixels=scene))),
+        event=Mock(), send_key=AsyncMock(), send_key_down=AsyncMock(), sleep=AsyncMock(),
+        lobby_lift_prompt=AsyncMock(return_value=None), board_lobby_lift=AsyncMock(side_effect=LobbyLiftBoarded),
+    )
+    monkeypatch.setattr(vision_lift, "open_cabin_center", Mock(side_effect=[.27, .27, .51]))
+    with pytest.raises(LobbyLiftBoarded):
+        await BrowserHeist.enter_visible_lobby_car(route)
+    assert route.send_key.await_args.args == ("a",)
+    route.send_key_down.assert_awaited_once_with("w")
+    route.board_lobby_lift.assert_awaited_once()
+
+
+async def test_skill_flash_on_closed_door_preserves_open_interaction():
+    scene = cv2.imread(str(Path(__file__).parent / "fixtures/heist_lg1/lift_guard_clear_flash.jpg"))
+    assert vision_lift.open_cabin_center(scene) is not None
+    route = SimpleNamespace(send_key=AsyncMock(), send_key_down=AsyncMock())
+    assert not await BrowserHeist.enter_visible_lobby_car(route, scene)
+    route.send_key.assert_not_awaited()
+    route.send_key_down.assert_not_awaited()
+
+
+async def test_a_single_apparent_open_cabin_never_starts_moving(monkeypatch):
+    scene = np.zeros((288, 512, 3), np.uint8)
+    route = SimpleNamespace(game=SimpleNamespace(frame=AsyncMock(return_value=SimpleNamespace(pixels=scene))),
+                            sleep=AsyncMock(), send_key=AsyncMock(), send_key_down=AsyncMock())
+    monkeypatch.setattr(vision_lift, "open_cabin_center", Mock(side_effect=[.45, None]))
+    assert not await BrowserHeist.enter_visible_lobby_car(route, scene)
+    route.game.frame.assert_awaited_once_with(fresh=True)
+    route.send_key.assert_not_awaited()
+    route.send_key_down.assert_not_awaited()
+
+
+async def test_missing_lg1_destination_stops_without_using_generic_interaction():
+    route = SimpleNamespace(lobby_lift_prompt=AsyncMock(), wait_until=AsyncMock(return_value=False),
+                            send_key=AsyncMock(), send_key_up=AsyncMock())
+    with pytest.raises(AbortException, match="前往 LG1"):
+        await BrowserHeist.board_lobby_lift(route, 3.65)
+    route.send_key_up.assert_awaited_once_with("w")
+    route.send_key.assert_not_awaited()
+
+
+async def test_boarding_retries_only_while_lg1_stays_visible():
+    async def observe_until(predicate, **_):
+        for _ in range(3):
+            if await predicate():
+                return True
+        return False
+
+    route = SimpleNamespace(lobby_lift_prompt=AsyncMock(side_effect=["board", "board", None]),
+                            wait_until=observe_until, send_key=AsyncMock(), send_key_up=AsyncMock(),
+                            game=SimpleNamespace(ctx=Mock()), event=Mock())
+    with pytest.raises(LobbyLiftBoarded):
+        await BrowserHeist.board_lobby_lift(route, 3.65)
+    assert route.send_key.await_args_list == [call("f", down_time=.10),
+                                             call("f", down_time=.10, interval=.8)]

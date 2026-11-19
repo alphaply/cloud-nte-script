@@ -17,8 +17,8 @@ import re
 from pathlib import Path
 from types import SimpleNamespace
 
-from cloud_nte.game.heist_adapter import BrowserRoute
 from cloud_nte.game.heist_routes.base import AbortException, HeistPath
+from cloud_nte.game.heist_routes.browser import BrowserHeist
 
 ROOT = Path(__file__).resolve().parents[1]
 FIXTURE = ROOT / "tests/fixtures/heist_route_traces.json"
@@ -29,16 +29,18 @@ class RouteTrace:
     """Deterministic boundary recorder; does not simulate game success."""
 
     ROLE_FIGHTER = "fighter"
-    CONF_FIGHTER = "fighters"
+    CONF_FIGHTER = "战斗角色"
 
-    def __init__(self, method, exit_number, *, asynchronous=False):
+    def __init__(self, method, exit_number, *, asynchronous=False, combat=False):
         self.method, self.exit_number = method, exit_number
         self.asynchronous = asynchronous
         self.seconds = 0.0
         self.events = []
         self.exit_probes = 0
-        self.config = {"fighters": ["1", "4"]}
+        self.config = {self.CONF_FIGHTER: ["2", "4"]}
         self._dead_fighter_keys = set()
+        self.combat = combat
+        self.ocr_checks = 0
         self.clock = SimpleNamespace(timer=self.timer, now=lambda: self.seconds)
 
     def timer(self, timeout, **_):
@@ -59,32 +61,14 @@ class RouteTrace:
     def invoke(self, name, *args, **kwargs):
         # Binding catches missing/renamed browser APIs and incompatible keyword
         # arguments, even on branches not exercised by the user's current team.
-        inspect.signature(getattr(BrowserRoute, name)).bind(None, *args, **kwargs)
-        if name == "enter_lobby_elevator_if_ready":
-            # The explicit cloud-only shortcut has its own adapter tests. Audit
-            # the original movement/combat branch when it does not apply.
-            return False
-        if name == "wait_for_laser_window":
-            # Only normalize the added observations for the upstream trace.
-            # The three real gate decisions are tested separately.
-            if args[0] == "stairs":
-                return
-            self.invoke("sleep", {"corridor_1": 2.93, "corridor_2": .44}[args[0]])
-            return 0
-        if name == "scene_checkpoint" and args[0] in {"lg1_stair_arrival", "lg2_display_cases",
-                "lg2_scan_alcove", "lg2_after_scan_aisle", "lg2_gallery_return"}:
-            self.invoke("sleep", kwargs["wait"])
-            return
-        if name in {"wait_for_office_patrol", "wait_for_gallery_scanner"} or (
-                name == "scene_checkpoint" and args == ("after_lg1_lasers",)):
-            return
+        inspect.signature(getattr(BrowserHeist, name)).bind(None, *args, **kwargs)
         self.events.append([name, self.serial(args),
                             {k: self.serial(v) for k, v in sorted(kwargs.items())}])
         if len(self.events) > 20000:
             raise AssertionError("Route did not terminate in the offline scenario")
         if name == "sleep":
             self.seconds += args[0]
-        elif name in {"send_key", "click"}:
+        elif name in {"send_key", "click", "click_relative"}:
             self.seconds += kwargs.get("down_time", .02) + kwargs.get("after_sleep", 0)
         elif name in {"send_key_down", "send_key_up"}:
             self.seconds += kwargs.get("after_sleep", 0)
@@ -97,16 +81,17 @@ class RouteTrace:
         elif name == "avoider_strategy_index":
             return self.method
         elif name == "find_interac":
-            return False  # No lingering door/combat prompt in the successful branch.
+            return self.combat
+        elif name == "wait_ocr":
+            self.ocr_checks += 1
+            return not self.combat or self.method != 0 or self.ocr_checks > 1
         elif name == "try_open_exit":
             self.exit_probes += 1
             return self.exit_probes == self.exit_number
-        elif name == "clear_current_combat":
-            raise AbortException("offline scenario reached combat fallback")
         return True
 
     def __getattr__(self, name):
-        if not hasattr(BrowserRoute, name):
+        if not hasattr(BrowserHeist, name):
             raise AttributeError(f"Unported route operation: {name}")
         if self.asynchronous and name not in SYNC:
             async def operation(*args, **kwargs):
@@ -123,8 +108,8 @@ class RouteTrace:
                 "operations": len(self.events), "recorded_seconds": round(self.seconds, 2)}
 
 
-def upstream_classes():
-    from scripts.import_heist_routes import DEST, AsyncRoutes, read
+def upstream_classes(names):
+    from scripts.import_heist_routes import DEST, browser_source, read
 
     class RemoveImports(ast.NodeTransformer):
         def visit_ImportFrom(self, node):
@@ -132,12 +117,11 @@ def upstream_classes():
 
     classes = {"HeistPath": HeistPath, "AbortException": AbortException, "re": re}
     hashes = {}
-    for name in ("HeistPathA", "HeistPathB", "HeistPathC"):
+    for name in names:
         raw = read(f"src/heist_path/{name}.py")
         hashes[name] = hashlib.sha256(raw).hexdigest()
-        expected = ast.fix_missing_locations(AsyncRoutes().visit(ast.parse(raw)))
-        actual = ast.parse((DEST / f"{name}.py").read_text(encoding="utf-8"))
-        if ast.dump(expected) != ast.dump(actual):
+        actual = (DEST / f"{name}.py").read_bytes().replace(b"\r\n", b"\n")
+        if browser_source(raw) != actual:
             raise AssertionError(f"{name} differs from the pinned conversion; regenerate first")
         tree = ast.parse(raw)
         tree.body = [node for node in tree.body if isinstance(node, ast.ClassDef)]
@@ -146,31 +130,36 @@ def upstream_classes():
     return classes, hashes
 
 
-async def browser_digest(route, method, exit_number):
-    trace = RouteTrace(method, exit_number, asynchronous=True)
+async def browser_digest(route, method, exit_number, *, combat=False):
+    trace = RouteTrace(method, exit_number, asynchronous=True, combat=combat)
     cls = getattr(importlib.import_module(f"cloud_nte.game.heist_routes.{route}"), route)
     await cls(trace).run_path()
     return trace.digest()
 
 
-async def audit(output=None):
+async def audit(output=None, *, through="C"):
     from scripts.import_heist_routes import REVISION
 
-    classes, sources = upstream_classes()
+    names = ["HeistEntrancePath", "HeistPathA", "HeistPathB"]
+    routes = [("HeistPathB", -1, False), ("HeistPathB", 0, False),
+              ("HeistPathB", 0, True), ("HeistPathB", 1, False)]
+    if through == "C":
+        names.append("HeistPathC")
+        routes.extend([("HeistPathC", 2, False), ("HeistPathC", 2, True)])
+    classes, sources = upstream_classes(names)
     scenarios = []
-    for route, method in (("HeistPathB", 0), ("HeistPathB", 1), ("HeistPathC", 2)):
-        for exit_number in (1, 2, 3):
-            native = RouteTrace(method, exit_number)
+    routes.append(("HeistEntrancePath", 0, False))
+    for route, method, combat in routes:
+        for exit_number in ((0,) if route == "HeistEntrancePath" else (1, 2, 3)):
+            native = RouteTrace(method, exit_number, combat=combat)
             classes[route](native).run_path()
             expected = native.digest()
-            actual = await browser_digest(route, method, exit_number)
+            actual = await browser_digest(route, method, exit_number, combat=combat)
             if actual != expected:
                 raise AssertionError(f"Trace mismatch: {route}, method={method}, exit={exit_number}")
-            scenarios.append({"route": route, "method": method, "exit": exit_number, **expected})
+            scenarios.append({"route": route, "method": method, "exit": exit_number,
+                              "combat": combat, **expected})
     report = {"upstream_revision": REVISION, "source_sha256": sources,
-              "note": "Original route calls and branches match; adapter behavior and game success require separate checks.",
-              "browser_adjustments": {"lobby": "Board a confirmed LG1 elevator before combat",
-                                      "laser": "Observe both office patrol crossings and the stair gate. Align at the corridor entrance and wait for each gate before its recorded W segment."},
               "scenarios": scenarios}
     if output:
         Path(output).parent.mkdir(parents=True, exist_ok=True)
@@ -183,5 +172,6 @@ async def audit(output=None):
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--write-fixture", action="store_true")
+    parser.add_argument("--through", choices=("B", "C"), default="C")
     args = parser.parse_args()
-    asyncio.run(audit(FIXTURE if args.write_fixture else None))
+    asyncio.run(audit(FIXTURE if args.write_fixture else None, through=args.through))

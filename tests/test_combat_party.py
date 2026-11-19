@@ -62,6 +62,16 @@ class PartyMenu:
                 for x, name in zip((.22, .40), self.game_roster)]
 
 
+async def test_full_roster_waits_for_preset_highlight_after_footer_appears():
+    game = PartyMenu()
+    await game.press("l")
+    entering = await game.frame()
+    entering.pixels[:, :80] = 0
+    assert party.panel_state(entering) == party.PartyPanel(None, True)
+    assert await party.wait_panel(game, active=True, require_slot=True, reuse=True) == party.PartyPanel(1, True)
+    assert game.actions == ["l"]
+
+
 @pytest.mark.parametrize("mode", ["automatic", "sequence"])
 async def test_numbered_team_switches_in_one_visit_and_reuses_the_verified_roster(mode):
     game = PartyMenu()

@@ -123,11 +123,13 @@ async def inspect_plan(game, config):
 
 
 async def execute_steps(game, config, steps, *, modules=None, step_offset=0):
+    from cloud_nte.game.bagel import bagel
     from cloud_nte.game.city import city_vitality
     from cloud_nte.plans import MODULE_LABELS, module_config
 
     defaults = config
     handlers = {
+        "bagel": bagel,
         "mail": daily.mail,
         "coffee": lambda game: daily.coffee(game, config),
         "furniture": furniture,
@@ -404,14 +406,29 @@ async def daily_task(ctx, params):
                 or (step["status"] == "failed" and not plan.defaults.continue_on_step_failure)):
             return {**outcome, "steps": cloud_results, "plan_name": plan.name}
 
-    if not any(m.enabled and (plan.weekday is not None or selected_day in m.weekdays) for m in game_modules):
+    enabled_ids = {m.id for m in game_modules
+                   if m.enabled and (plan.weekday is not None or selected_day in m.weekdays)}
+    bagel_done = None
+    if enabled_ids and all(m.kind == "bagel" for m in game_modules if m.id in enabled_ids):
+        from cloud_nte.game.bagel_progress import BagelJournal
+
+        journal = BagelJournal(ctx)
+        if journal.complete:
+            bagel_done = asdict(journal.result("skipped", "今天的呗果日常已完成"))
+    if not enabled_ids or bagel_done:
         skipped = [{"step": m.kind, "name": MODULE_LABELS[m.kind], "module_id": m.id,
                     "status": "skipped", "verified": True, "message": "本次未启用此模块"}
                    for m in game_modules]
+        if bagel_done:
+            for step in skipped:
+                if step["module_id"] in enabled_ids:
+                    step.update(bagel_done)
+                    ctx.emit({"type": "step_result", "message": step["message"], "details": step})
         statuses = {step["status"] for step in cloud_results}
         status = next((s for s in ("failed", "partial", "succeeded") if s in statuses), "skipped")
         return {"status": status, "plan_name": plan.name, "steps": cloud_results + skipped,
-                "message": " · ".join(s["message"] for s in cloud_results) or "此时段没有待执行模块"}
+                "message": " · ".join(s["message"] for s in cloud_results)
+                or (bagel_done["message"] if bagel_done else "此时段没有待执行模块")}
 
     async def operation(game, config):
         return await execute_steps(game, plan.defaults, [m.kind for m in game_modules],

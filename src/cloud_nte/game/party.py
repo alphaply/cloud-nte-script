@@ -2,7 +2,6 @@
 
 import asyncio
 import time
-from contextlib import asynccontextmanager
 from functools import lru_cache
 from pathlib import Path
 from typing import NamedTuple
@@ -71,9 +70,10 @@ def panel_state(frame):
         return PartyPanel(None, active)
 
 
-async def wait_panel(game, *, slot=None, active=None, timeout=2.5, reuse=False):
+async def wait_panel(game, *, slot=None, active=None, timeout=2.5, reuse=False, require_slot=False):
     def expected(state):
-        return state and (slot is None or state.slot == slot) and (active is None or state.active == active)
+        return (state and (not require_slot or state.slot is not None)
+                and (slot is None or state.slot == slot) and (active is None or state.active == active))
 
     deadline = time.monotonic() + timeout
     while True:
@@ -119,7 +119,8 @@ async def open_party(game):
 
 
 async def _read_party(game, *, require_active, require_full, slot, reuse):
-    state = await wait_panel(game, slot=slot, active=True if require_active else None, reuse=reuse)
+    state = await wait_panel(game, slot=slot, active=True if require_active else None, reuse=reuse,
+                             require_slot=require_full)
     if not state or (require_full and state.slot is None):
         raise TaskError("party_not_active", "未确认目标编队与启用状态")
     # Crop the labels, not the decorative level/name text elsewhere in the panel.
@@ -272,10 +273,6 @@ async def restore_pending(game):
 
 
 async def finish_restore(game):
-    if getattr(game.ctx, "heist_diagnostic_pause", None):
-        # Explicit developer diagnostics only; the durable recovery journal is
-        # retained so process shutdown/restart still exits the unfinished round.
-        return
     restoring = (game.ctx.account_state or {}).get("party_recovery", {}).get("restore", True)
     game.ctx.emit({"type": "cleanup", "message": "正在退出粉爪并恢复原编队" if restoring
                    else "正在退出粉爪，保留当前队伍"})
@@ -308,43 +305,3 @@ async def finish_restore(game):
         # Cancellation stops the route, but the restoration has its own bounded grace.
         await task
         raise
-
-
-@asynccontextmanager
-async def temporary_party(game, config, validate):
-    await restore_pending(game)
-    await game.ensure_map()
-    cached = getattr(game.ctx, "heist_party", None)
-    identity = getattr(game.ctx, "expected_uid", None)
-    if (not config.restore_party and cached and cached["uid"] == identity
-            and cached["target"]["slot"] == config.team_slot):
-        target = cached["target"]
-        roles = validate(target["members"], config)
-        await journal(game, {"original": target, "target": target, "reason": "heist",
-                            "restore": False})
-        game.ctx.log("粉爪：复用本会话已确认的队伍，直接准备入场")
-        try:
-            yield roles
-        finally:
-            await finish_restore(game)
-        return
-    await open_party(game)
-    original = await read_party(game, require_active=True)
-    target = (original if original["slot"] == config.team_slot
-              else await inspect_preset(game, config.team_slot))
-    roles = validate(target["members"], config)
-    await journal(game, {"original": original, "target": target, "reason": "heist",
-                        "restore": config.restore_party})
-    try:
-        if original == target:
-            # Already read the active preset. Avoid reopening the same party
-            # repeatedly before every diagnostic round.
-            await close_party(game)
-            game.ctx.combat_party = None
-        else:
-            await activate(game, target, previewed=True)
-        if not config.restore_party:
-            game.ctx.heist_party = {"uid": identity, "target": target}
-        yield roles
-    finally:
-        await finish_restore(game)

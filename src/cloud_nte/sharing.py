@@ -108,7 +108,7 @@ def allowed_path(path, method):
         return True
     if re.fullmatch(r"/accounts/[a-f0-9]{32}(?:/(?:routine(?:/preview|/presets/[^/]+)?|activity|statistics|plans(?:/[^/]+(?:/[^/]+)?)?|week-plan|cloud-management))?", route):
         return not (method in {"POST", "DELETE"} and route.count("/") == 2)
-    if re.fullmatch(r"/runs(?:/[a-f0-9]{32}(?:/(?:cancel|retry|events|stream|artifact|control|metrics|modules))?)?", route):
+    if re.fullmatch(r"/runs(?:/[a-f0-9]{32}(?:/(?:cancel|retry|events|stream|artifact|control|preview|metrics|modules))?)?", route):
         return method in {"GET", "POST", "WEBSOCKET"}
     if re.fullmatch(r"/schedules(?:/[a-f0-9]{32})?", route):
         return method in {"GET", "POST", "PUT", "DELETE"}

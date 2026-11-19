@@ -1,408 +1,529 @@
-"""Pow-Pow heist: verified preset, avoidance-only routes, bounded restoration."""
+"""Run the OK-NTE heist recordings from the cloud browser's normal task entry."""
 
 import asyncio
 import re
 import time
-from pathlib import Path
+from contextlib import asynccontextmanager
 
 from cloud_nte.browser import TaskError
+from cloud_nte.game import party
 from cloud_nte.game.combat_hud import portrait_state, reference_frame
-from cloud_nte.game.fountain import advance_dialog, recenter
-from cloud_nte.game.heist_adapter import BrowserRoute, HeistVision
-from cloud_nte.game.heist_diagnostics import record_failure
-from cloud_nte.game.heist_settings import verify_camera
-from cloud_nte.game.heist_stages import run_staged_route
+from cloud_nte.game.heist_routes import vision, vision_health
+from cloud_nte.game.heist_routes.browser import BrowserHeist, LobbyLiftBoarded, StageReached
+from cloud_nte.game.heist_routes.HeistEntrancePath import HeistEntrancePath
+from cloud_nte.game.heist_routes.HeistPathB import HeistPathB
+from cloud_nte.game.heist_routes.HeistPathC import HeistPathC
 from cloud_nte.game.leisure import open_leisure
-from cloud_nte.game.party import temporary_party
+from cloud_nte.game.overworld_navigation import open_map
 from cloud_nte.game.results import StepResult, complete
-from cloud_nte.game.visual import TextHit, normalized_text
+from cloud_nte.game.visual import normalized_text
 
-INTERACTION = (.60, .46, .26, .25)
-NPC_NAMES = ("小吱", "小岐")  # The observed stylized label has a stable OCR substitution.
-EXIT_CONFIRM = (.6465, .6125, .7047, .7049)
-EXTRACT_CONFIRM = (.515, .645, .195, .105)
-EXTRACT_CANCEL = (.29, .645, .195, .105)
-SETTLEMENT_AMOUNTS = {
-    "heist_cash": (.365, .397, .282, .096),
-    "heist_coins": (.615, .556, .084, .060),
-    "heist_loot_value": (.546, .316, .079, .059),
-}
-
-
-def entry_marker(pixels):
-    """Locate Chiz's observed overhead bank icon, away from HUD and wall signs."""
-    import cv2
-    import numpy as np
-
-    height, width = pixels.shape[:2]
-    template = cv2.imread(str(Path(__file__).parent / "assets/heist_npc_marker.png"))
-    left, top = round(.2*width), round(.15*height)
-    roi = pixels[top:round(.53*height), left:round(.96*width)]
-    best = None
-    for factor in (.9, 1, 1.1):
-        scale = width/1920*factor
-        variant = cv2.resize(template, None, fx=scale, fy=scale)
-        h, w = variant.shape[:2]
-        if h > roi.shape[0] or w > roi.shape[1]:
-            continue
-        # The icon's background changes between dark walls and bright columns.
-        # Match its white/red foreground, retaining a full-shape check as well.
-        mask = ((variant[:, :, 2] > 160) & ((variant[:, :, 1] < 110) |
-                ((variant[:, :, 0] > 180) & (variant[:, :, 1] > 180)))).astype("uint8")*255
-        shape = cv2.matchTemplate(roi, variant, cv2.TM_CCOEFF_NORMED)
-        color = cv2.matchTemplate(roi, variant, cv2.TM_CCORR_NORMED, mask=mask)
-        scores = np.where(shape >= .8, np.nan_to_num(color, nan=-1, posinf=-1), -1)
-        _, score, _, (x, y) = cv2.minMaxLoc(scores)
-        if score < .98 or best is not None and score <= best.score:
-            continue
-        scores[max(0, y-h):y+h, max(0, x-w):x+w] = -1
-        if cv2.minMaxLoc(scores)[1] >= .97:
-            continue
-        # Use the caption's approximate height for the existing approach speed.
-        best = TextHit("heist_npc", score, (left+x+w/2)/width,
-                       (top+y+h/2)/height+.06, w/width, h/height)
-    return best
+JOIN = (.65, .36, .30, .23)
+ENTRY_TITLE = (.57, .03, .39, .14)
+ENTRY_BUTTON = (.60, .76, .34, .19)
+EXIT_DIALOG = (.40, .28, .20, .13)
+EXIT_BUTTON = (.55, .61, .14, .12)
+EXIT_WORDS = ["确认退出", "退出挑战", "退出副本", "放弃挑战", "离开副本"]
+EXTRACT_BUTTON = (.51, .64, .20, .12)
+RECEIPT_TITLE = (.24, .20, .53, .22)
+CAMERA = {"移动镜头修正": "禁用", "按下锁定镜头回正": "启用"}
+STOPS = ("elevator1", "elevator2", "loot", "extraction")
 
 
-async def entry_interaction(game):
-    frame = await game.frame(fresh=True)
-    vision = HeistVision()
-    if not vision.match(frame.pixels, "interactable", .78):
-        return False
-    if vision.npc_interaction(frame.pixels) or entry_marker(frame.pixels):
-        return True
-    # The interaction's stylized name is often misread. Require both the F
-    # prompt and this NPC's independently observed job caption instead.
-    hits = await game.texts((.25, .15, .65, .35))
-    return any(h.score >= .85 and ("大堂经理" in normalized_text(h.text)
-               or "粉爪银行" in normalized_text(h.text)) for h in hits)
+class CloudHeistPathB(HeistPathB):
+    async def lobby_lift_guard_action(self):
+        if self.task.roles.get("sakiri_slot") is None:
+            return await super().lobby_lift_guard_action()
+        if self.task.fighter_on_field == str(self.task.roles["sakiri_slot"]):
+            self.task.game.ctx.log("粉爪 · 第一部电梯，早雾长按 E，随后原地跳攻清除警卫")
+            await self.send_key("e", down_time=2.60)
+        await self.task.clear_lobby_lift_guard()
+        await self.task.enter_visible_lobby_car()
 
+    async def switch_to_fighter(self, check_switched=False, mode="all_desc"):
+        # The two control casts in the Shift lobby recording belong to Sakiri.
+        # Resolve her within the configured fighters, independent of preset order.
+        slot = self.task.roles.get("sakiri_slot")
+        if mode == 1 and self.task.segment == "早雾、大厅前往LG1" and slot is not None:
+            return await self.task._begin_character_switch("fighter", [str(slot)], check_switched)
+        return await super().switch_to_fighter(check_switched=check_switched, mode=mode)
 
-def validate_roles(members, config):
-    if config.runner != "薄荷" or config.runner not in members:
-        raise TaskError("heist_runner_missing", "移植路线需要薄荷跑图，请检查指定预设")
-    if config.avoider not in members or config.avoider not in {"翳", "浔", "残虹"}:
-        raise TaskError("heist_avoider_missing", "指定预设缺少受支持的避战角色")
-    if any(name not in members for name in config.fighters):
-        raise TaskError("heist_fighter_missing", "配置的战斗角色不在指定队伍中")
-    if config.avoider == "翳" and "早雾" not in members:
-        raise TaskError("heist_utility_missing", "翳路线还需要早雾控场；这套队伍可改用浔避战")
-    route = "C" if config.avoider == "残虹" else "B"
-    if config.route != "auto" and config.route != route:
-        raise TaskError("heist_route_mismatch", "所选路线与避战角色不匹配")
-    return {
-        "runner": members.index(config.runner)+1,
-        "avoider": members.index(config.avoider)+1,
-        "fighters": [members.index(name)+1 for name in config.fighters],
-        "utility": members.index("早雾")+1 if "早雾" in members else None,
-        "method": {"翳": "skia", "浔": "hotori", "残虹": "zankou"}[config.avoider],
-        "route": route,
-    }
-
-
-async def approach_entry(game, *, teleport=True, force_teleport=False):
-    await game.ensure_map()
-    if not force_teleport and await entry_interaction(game):
-        return
-    if teleport:
-        await open_leisure(game, "粉爪大劫案")
-        await game.wait_text("粉爪总行", (.72, .02, .27, .18))
-        await game.click_text("传送", (.72, .82, .27, .15))
-        await game.wait_map()
-        await recenter(game)
-    else:
-        raise TaskError("heist_entry_start_unknown", "当前位置没有小吱交互，需从银行传送点开始固定路线")
-    await walk_to_entry(game)
-
-
-BANK_ENTRY_ROUTE = (("w", 10.2), ("d", 1.2))
-
-
-async def walk_to_entry(game):
-    """Run fixed inputs from the bank teleport; recognize only after releasing."""
-    started = time.monotonic()
-    game.ctx.log("粉爪：执行到小吱的固定路线，移动期间不识别")
-    try:
-        for key, seconds in BANK_ENTRY_ROUTE:
-            await game.browser.input.hold(key, seconds)
-    finally:
-        await game.browser.input.release()
-    await asyncio.sleep(.25)
-    if not await entry_interaction(game):
-        # The hat/body can obscure Chiz's caption even at the correct position.
-        # One interaction and the specific heist dialogue are stronger evidence.
-        await game.press("f", settle=.5)
-        for _ in range(3):
-            if await game.find("我要参加", (.66, .40, .29, .18), fresh=True, contains=True):
-                break
-            await asyncio.sleep(.3)
-        else:
-            raise TaskError("heist_entrance_missing", "固定路线已走完，交互后仍未确认粉爪入口")
-        game.ctx.log("粉爪：头顶标识未识别，但已通过参加对话确认小吱")
-    game.ctx.log(f"粉爪：固定路线结束，已确认小吱交互，用时 {time.monotonic()-started:.1f} 秒")
-
-
-def participation_choice(pixels):
-    """The observed highlighted dialogue choice, independent of OCR."""
-    import cv2
-
-    height, width = pixels.shape[:2]
-    label = cv2.imread(str(Path(__file__).parent / "assets/heist_participate_label.png"),
-                       cv2.IMREAD_GRAYSCALE)
-    label = cv2.resize(label, None, fx=width/1920, fy=width/1920)
-    left, top = round(.66*width), round(.40*height)
-    roi = cv2.cvtColor(pixels[top:round(.58*height), left:round(.95*width)], cv2.COLOR_BGR2GRAY)
-    _, score, _, (x, y) = cv2.minMaxLoc(cv2.matchTemplate(roi, label, cv2.TM_CCOEFF_NORMED))
-    if score >= .9:
-        h, w = label.shape
-        return TextHit("我要参加", score, (left+x+w/2)/width, (top+y+h/2)/height, w/width, h/height)
-    return None
-
-
-async def open_entry_panel(game, *, teleport=True):
-    if await game.find("挑战时间", (.61, .46, .31, .08), fresh=True) and await game.find(
-            "粉爪大劫案", (.59, .04, .3, .13)):
-        return
-    await approach_entry(game, teleport=teleport)
-    if not await game.find("我要参加", (.66, .40, .29, .18), fresh=True, contains=True):
-        await game.press("f")
-    deadline = time.monotonic()+8
-    while time.monotonic() < deadline:
-        frame = await game.frame(fresh=True)
-        choice = participation_choice(frame.pixels)
-        if choice or (choice := await game.find("我要参加", (.66, .40, .29, .18), contains=True)):
-            break
-        await asyncio.sleep(.3)
-    else:
-        raise TaskError("heist_entry_dialog_missing", "未确认小吱的参加选项")
-    await game.tap(choice.x, choice.y)
-    deadline = time.monotonic()+20
-    while time.monotonic() < deadline:
-        if await game.find("挑战时间", (.61, .46, .31, .08), fresh=True):
-            await game.wait_text("粉爪大劫案", (.59, .04, .3, .13))
+    async def goto_lg1_skip_Sakiri(self):
+        try:
+            await super().goto_lg1_skip_Sakiri()
+        except LobbyLiftBoarded:
+            # run_path now verifies the LG1 floor label before leaving the car.
             return
-        await advance_dialog(game)
-        await asyncio.sleep(.3)
-    raise TaskError("heist_entry_panel_missing", "未确认粉爪挑战面板，未点击进入")
+
+    async def cross_reception_aisle(self):
+        # The cloud recording surfaces alongside the terminals. Stay in the
+        # clear aisle on their right until the far security door.
+        self.task.game.ctx.log("粉爪 · 狗哥沿柜台右侧潜行至第二道门")
+        await self.send_key_down("w")
+        try:
+            await self.sleep(.15)
+            await self.send_key_down("lshift")
+            try:
+                await self.sleep(.24)
+                await self.send_key("d", down_time=.55)
+                await self.sleep(3.65)
+                # A collision can end the burrow at the near desk. Read the
+                # end of the straight leg before sending the recorded left turn.
+                at_desk = vision.at_reception_desk((await self.task.game.frame(fresh=True)).pixels)
+            finally:
+                await self.send_key_up("lshift")
+            if not at_desk:
+                await self.sleep(.35)
+                await self.send_key("a", down_time=.30)
+                await self.sleep(.55)
+        finally:
+            await self.send_key_up("w")
+        if at_desk:
+            self.task.game.ctx.log("粉爪 · 潜行终点仍在柜台前，先向右绕过柜台")
+            reached = await self.task.clear_reception_desk(self.task.force_open_prompt, key_up_sleep=.12)
+            if not reached:
+                await self.send_key_down("w")
+                try:
+                    await self.task.align_security_gate()
+                    if not await self.task.wait_until(self.task.force_open_prompt, time_out=2.5):
+                        raise TaskError("heist_reception_desk", "绕过柜台后未确认第二道门的强制开启")
+                finally:
+                    await self.send_key_up("w")
+        await self.sleep(.1)
+
+
+ROUTES = {"B": CloudHeistPathB, "C": HeistPathC}
+
+
+def resolve_roles(config, members=()):
+    def slot(number, name):
+        if number is not None:
+            if members and number > len(members):
+                raise TaskError("heist_party_slot_missing", f"当前编队没有 {number} 号位")
+            return number
+        if name:
+            if name not in members:
+                raise TaskError("heist_party_slot_missing", f"编队中未找到{name}，请设置实际号位")
+            return members.index(name) + 1
+
+    runner = slot(config.runner_slot, config.runner)
+    avoider = slot(config.avoider_slot, config.avoider)
+    fighters = config.fighter_slots
+    if fighters is None:
+        fighters = [slot(None, name) for name in config.fighters]
+    if members:
+        for fighter in fighters:
+            slot(fighter, "")
+    if not runner or not fighters:
+        raise TaskError("heist_roles_required", "按 OK-NTE 配置一个跑图位和至少一个战斗位")
+    if config.route == "C" and (avoider is None or config.avoid_method != "g"):
+        raise TaskError("heist_route_avoidance", "路线 C 需要选择残虹所在号位和点按 G")
+    if config.route == "C" and members and members[avoider - 1] != "残虹":
+        raise TaskError("heist_cankou_required", f"路线 C 的 {avoider} 号避战位需要编入残虹")
+    if config.route == "B" and avoider is not None and config.avoid_method == "g":
+        raise TaskError("heist_route_avoidance", "路线 B 支持长按 Shift 或长按攻击")
+    return {"route": config.route, "runner": runner, "avoider": avoider,
+            "fighters": list(fighters), "method": config.avoid_method}
+
+
+@asynccontextmanager
+async def configured_party(game, config):
+    await party.restore_pending(game)
+    await game.ensure_map()
+    await party.open_party(game)
+    try:
+        original = await party.read_party(game, require_active=True, require_full=False)
+        selected = original
+        if config.team_slot and config.team_slot != original["slot"]:
+            selected = await party.inspect_preset(game, config.team_slot)
+        roles = resolve_roles(config, selected["members"])
+    except BaseException:
+        await party.close_party(game)
+        raise
+    should_restore = config.restore_party and selected != original
+    try:
+        await party.journal(game, {"original": original, "target": selected, "reason": "heist",
+                                   "restore": should_restore})
+        if selected != original:
+            await party.activate(game, selected, previewed=True)
+            game.ctx.combat_party = None
+        else:
+            await party.close_party(game)
+        names = selected["members"]
+        roles["party_size"] = len(names)
+        roles["sakiri_slot"] = next((s for s in roles["fighters"] if names[s - 1] == "早雾"), None)
+        game.ctx.log(f"粉爪 · 队伍 {selected['slot']} · 跑图 {roles['runner']} 号"
+                     f" · 避战 {roles['avoider'] or '未选'} · 战斗 {roles['fighters']}")
+        if roles["route"] == "B" and roles["avoider"] and roles["method"] == "shift":
+            first = roles["sakiri_slot"] or min(roles["fighters"])
+            game.ctx.log(f"粉爪 · {roles['avoider']} 号长按 Shift 避战，大厅门前由战斗位"
+                         f" {first} 号（{names[first - 1]}）释放 E")
+        yield roles
+    finally:
+        if (game.ctx.account_state or {}).get("party_recovery"):
+            await party.finish_restore(game)
+
+
+async def verify_camera(game, enabled):
+    if not enabled:
+        return {}
+    await game.phone()
+    values = {}
+    try:
+        await game.tap(.809, .875)
+        # Tabs are icons. Only the selected category has a text heading at
+        # the upper left; the observed default page is Sound.
+        heading = (0, 0, .20, .12)
+        category = await game.wait_text(["声音", "控制", "按键", "其他"], heading, timeout=5)
+        if normalized_text(category.text) != "控制":
+            await game.tap(.422, .06)
+            await game.wait_text("控制", heading, timeout=5)
+        for page in range(12):
+            hits = await game.texts((.06, .16, .88, .69), fresh=True)
+            readable = [(normalized_text(hit.text), hit.x, hit.y) for hit in hits if hit.score >= .88]
+            for name, x, y in readable:
+                if name in CAMERA and x < .6:
+                    choices = {value for value, column, row in readable
+                               if column > .65 and abs(row - y) < .024 and value in {"启用", "禁用"}}
+                    if len(choices) == 1:
+                        values[name] = choices.pop()
+            if len(values) == len(CAMERA):
+                break
+            if page < 11:
+                await game.scroll(1330, x=.55, y=.68)
+    finally:
+        # This also covers a failure while identifying the initial tab.
+        # Settings can return to either the phone menu or the world.
+        await game.ensure_map()
+    if len(values) != len(CAMERA):
+        raise TaskError("heist_camera_unreadable", "未读清粉爪所需的两个镜头设置",
+                        details={"observed": values, "required": CAMERA})
+    if values != CAMERA:
+        raise TaskError("heist_camera_mismatch", "粉爪路线需要禁用移动镜头修正并启用按下锁定镜头回正",
+                        details={"observed": values, "required": CAMERA})
+    return values
+
+
+async def skip_intro(game, playback):
+    title = (.33, .37, .34, .10)
+    # A confirmation can cover the story with its toolbar still visible.
+    modal = await game.find("是否跳过剧情", title, contains=True)
+    if not modal:
+        # Read the video itself. The cloud client's cursor can cover the
+        # fast-forward glyph in a page screenshot after the first click.
+        tile = (await playback.tiles()).tile("dialog_skip")
+        icon = vision.intro_skip_button(tile)
+        if not icon:
+            return False
+        await game.tap(*icon, settle=.4)
+        game.ctx.log("粉爪 · 已点击剧情右上角跳过按钮")
+        modal = await game.find("是否跳过剧情", title, contains=True, fresh=True)
+    if modal:
+        await game.click_text("确认", (.55, .57, .18, .09), timeout=3, settle=.4)
+        game.ctx.log("粉爪 · 已确认跳过剧情")
+    return True
+
+
+async def enter_panel(game, playback, *, at_npc=False):
+    if await game.find("粉爪大劫案", ENTRY_TITLE, fresh=True) and await game.find(
+            "挑战时间", (.59, .44, .34, .13)):
+        return
+    option = await game.find("我要参加", JOIN, fresh=True, score=.82)
+    if not option:
+        await game.ensure_map()
+        frame = await game.frame(fresh=True)
+        if vision.at_bank_front_steps(frame.pixels):
+            await walk_from_bank_front(game, playback)
+        elif not at_npc and not await game.find(["小吱", "小岐"], (.36, .24, .45, .50)):
+            await entrance_from_teleport(game, playback)
+        if not await playback.wait_until(playback.find_interac, time_out=3):
+            raise TaskError("heist_entrance_missing", "未看到小吱处的交互提示")
+        await playback.send_key("f", down_time=.08)
+        async with asyncio.timeout(18):
+            while not option:
+                option = await game.find("我要参加", JOIN, fresh=True, score=.82)
+                if option:
+                    break
+                if await game.find("粉爪大劫案", ENTRY_TITLE) and await game.find(
+                        "挑战时间", (.59, .44, .34, .13)):
+                    return
+                await skip_intro(game, playback)
+                await asyncio.sleep(.15)
+    await game.tap(option.x, option.y, settle=.25)
+    async with asyncio.timeout(18):
+        while not await game.find("挑战时间", (.59, .44, .34, .13), fresh=True):
+            await skip_intro(game, playback)
+            await asyncio.sleep(.15)
+    await game.wait_text("粉爪大劫案", ENTRY_TITLE, timeout=5)
+
+
+async def walk_from_bank_front(game, playback):
+    from cloud_nte.game.fountain import recenter
+
+    game.ctx.log("粉爪 · 已识别总行正门台阶，回正后从正门前往小吱")
+    await playback.switch_to_runner(check_switched=True)
+    await recenter(game)
+    await playback.send_key("w", down_time=10.2)
+    await playback.send_key("d", down_time=1.2)
+    await playback.sleep(.25)
+
+
+async def entrance_from_teleport(game, playback):
+    await open_leisure(game, "粉爪大劫案")
+    await game.wait_text("粉爪总行", (.70, .02, .29, .20))
+    await game.click_text("传送", (.70, .79, .29, .19))
+    await game.wait_map()
+    if vision.at_bank_front_steps((await game.frame(fresh=True)).pixels):
+        await walk_from_bank_front(game, playback)
+        return
+    # The upstream approach starts at the nearby tower, with the tower spawn camera.
+    await open_map(game)
+    marker = vision.nearest_teleport((await game.frame(fresh=True)).pixels)
+    if not marker:
+        raise TaskError("heist_teleport_missing", "粉爪总行附近地图未识别到 OK-NTE 路线的传送图标")
+    await game.tap(*marker)
+    if await game.find("创建图钉", (.25, .22, .55, .53), fresh=True, contains=True):
+        await game.press("Escape")
+        raise TaskError("heist_teleport_missing", "地图传送图标选择未确认")
+    from cloud_nte.game.city import confirm_owner_tower
+
+    await confirm_owner_tower(game)
+    await game.click_text("传送", (.65, .65, .34, .33), timeout=6)
+    await game.wait_map(timeout=25)
+    await HeistEntrancePath(playback).run_path()
+
+
+async def wait_round_ready(game, playback, *, timeout=90):
+    deadline = time.monotonic() + timeout
+    seen_play, seen_intro = False, False
+    steady_since = None
+    while time.monotonic() < deadline:
+        pixels = (await game.frame(fresh=True)).pixels
+        ready = (vision.on_screen(pixels, "heist_timer", .75)
+                 and portrait_state(reference_frame(pixels))[0] is not None)
+        if ready:
+            if not seen_play:
+                game.ctx.log("粉爪 · 已看到副本计时与队伍 HUD")
+                seen_play = True
+            steady_since = steady_since or time.monotonic()
+            if time.monotonic() - steady_since >= (.2 if seen_intro else 1.0):
+                return
+        else:
+            seen_intro = (await skip_intro(game, playback)) or seen_intro or seen_play
+            steady_since = None
+        await asyncio.sleep(.10)
+    raise TaskError("heist_entry_unconfirmed", "未确认粉爪场景已加载")
+
+
+async def enter_round(game, playback, *, at_npc=False):
+    await enter_panel(game, playback, at_npc=at_npc)
+    await game.click_text("进入", ENTRY_BUTTON, timeout=6, settle=0)
+    await wait_round_ready(game, playback)
+    game.ctx.log("粉爪 · 接待大厅已就绪，开始按键回放")
 
 
 async def inside(game):
-    vision = HeistVision()
-    frame = await game.frame(fresh=True)
-    return vision.match(frame.pixels, "heist_timer", .78)
-
-
-async def enter_round(game, *, roles=None):
-    if roles:
-        await game.ensure_map()
-        async with BrowserRoute(game, roles) as adapter:
-            # The large avoider model can occlude Chiz's small job caption.
-            # Navigate with the verified runner before the instance resets the view.
-            await adapter.switch_to_runner(check_switched=True)
-    game.ctx.log("粉爪：接近小吱并核对挑战入口")
-    await open_entry_panel(game)
-    start = await game.wait_text("进入",
-                                 (.60, .76, .34, .19), timeout=8)
-    await game.tap(start.x, start.y, settle=0)
-    await wait_round_ready(game)
-
-
-async def wait_round_ready(game, *, timeout=90):
-    """Retain OK-NTE's HUD -> intro -> playable HUD entry transition."""
-    vision = HeistVision()
-    deadline = time.monotonic()+timeout
-    recheck_entry_at = time.monotonic() + 4
-    seen_hud, seen_intro = False, False
-    consecutive = 0
-    while time.monotonic() < deadline:
-        frame = await game.frame(fresh=True)
-        active, _, _ = portrait_state(reference_frame(frame.pixels))
-        ready = vision.match(frame.pixels, "heist_timer", .78) and active is not None
-        if ready:
-            if not seen_hud:
-                seen_hud = True
-                game.ctx.log("粉爪入场：已看到倒计时与角色 HUD")
-            if seen_intro:
-                consecutive += 1
-            if consecutive >= 2:
-                await game.capture_evidence("heist_round_start")
-                game.ctx.log("粉爪：倒计时和角色状态已确认，开始副本路线")
-                return
-        else:
-            consecutive = 0
-            if (not seen_hud and not seen_intro and recheck_entry_at is not None
-                    and time.monotonic() >= recheck_entry_at):
-                recheck_entry_at = None
-                # A cloud click can be ignored while the entry panel opens.
-                # Verify its title and button on this same fresh frame.
-                if await game.find("粉爪大劫案", (.58, .025, .30, .16)):
-                    start = await game.find("进入", (.60, .76, .34, .19))
-                    if start:
-                        await game.tap(start.x, start.y, settle=0)
-                        game.ctx.log("粉爪：挑战面板仍显示进入，已再次点击")
-                        continue
-            if seen_hud and not seen_intro:
-                seen_intro = True
-                game.ctx.log("粉爪入场：开场转场已出现，等待角色可操作")
-            # Cloud capture may miss the brief HUD before the intro. A verified
-            # story-skip UI is independent evidence; a generic black/loading
-            # frame is not. Preserve the upstream skip-dialog behavior.
-            if await advance_dialog(game):
-                seen_intro = True
-        await asyncio.sleep(.15)
-    raise TaskError("heist_entry_unconfirmed", "未确认粉爪入场转场完成，停止路线",
-                    details={"seen_hud": seen_hud, "seen_intro": seen_intro})
+    return bool(vision.on_screen((await game.frame(fresh=True)).pixels, "heist_timer", .75))
 
 
 async def retreat_if_inside(game):
+    """Release the old scene before a party restore or a new round."""
     await game.browser.input.release()
-    in_heist = await inside(game)
-    pending_exit = await game.find(["退出挑战", "退出副本", "放弃挑战", "离开副本", "退出关卡",
-                                    "确定退出", "确认退出", "是否退出"],
-                                   (.2, .2, .6, .6), contains=True)
-    if pending_exit:
-        await confirm_heist_dialog(game, EXIT_CONFIRM)
-        await game.wait_map(timeout=35)
+    if await game.find(["本局用时", "本局藏品价值"], RECEIPT_TITLE, fresh=True, contains=True):
+        await game.wait_map(timeout=40)
         return
-    if not in_heist:
-        frame = await game.frame(fresh=True)
-        if HeistVision().match(frame.pixels, "heist_exit_panel", .8):
-            cancel = await game.wait_text("暂不撤离", EXTRACT_CANCEL, timeout=4)
-            await game.tap(cancel.x, cancel.y)
-            await game.wait_text(["LG1", "LG2"], (.015, .22, .22, .08), timeout=6, contains=True)
-            in_heist = True
-        elif await game.find("使用复活道具", (.32, .18, .36, .12)):
-            # The single use attempt may have left its modal open. Dismiss
-            # that exact modal before trying to leave the challenge.
-            cancel = await game.wait_text("取消", (.25, .64, .23, .17), timeout=4)
-            await game.tap(cancel.x, cancel.y)
-            await game.wait_text(["LG1", "LG2"], (.015, .22, .22, .08), timeout=6, contains=True)
-            in_heist = True
-    if not in_heist:
-        # Return from known selection/dialog panels without accepting an unknown prompt.
-        if participation_choice(frame.pixels):
-            await game.tap(.75, .75)  # Observed fifth choice: 打扰了.
-            await game.wait_map(timeout=10)
-            return
-        if await game.find("粉爪大劫案", (0, 0, .95, .35), contains=True):
+    in_round = await inside(game)
+    prompt = await game.find(EXIT_WORDS, EXIT_DIALOG, contains=True)
+    if not prompt:
+        cancel = await game.find("暂不撤离", (.26, .62, .26, .18))
+        if cancel:
+            await game.tap(cancel.x, cancel.y, settle=.3)
+            in_round = True
+        elif await game.find("使用复活道具", (.30, .16, .40, .17), contains=True):
             await game.press("Escape")
-        if await game.map_ready() and await game.find("F5", (0, 0, .2, .15)):
-            return
+            in_round = await inside(game)
+    if not in_round and not prompt:
+        option = await game.find("打扰了", (.62, .63, .35, .22), contains=True)
+        if option:
+            await game.tap(option.x, option.y)
         await game.ensure_map()
         if not await inside(game):
             return
-    await game.press("Escape")
-    await game.capture_evidence("heist_exit_prompt")
-    await game.wait_text(["退出", "放弃"],
-                                 (.2, .2, .6, .6), contains=True, timeout=5)
-    await confirm_heist_dialog(game, EXIT_CONFIRM)
-    await game.wait_map(timeout=40)
+    if not prompt:
+        await game.press("Escape", settle=.4)
+        await game.wait_text(EXIT_WORDS, EXIT_DIALOG, timeout=6, contains=True)
+    await game.click_text(["确认", "确定", "退出"], EXIT_BUTTON, timeout=5)
+    await game.wait_map(timeout=35)
     if await inside(game):
-        raise TaskError("heist_exit_unconfirmed", "粉爪退出未确认，保留恢复记录")
-
-
-async def confirm_heist_dialog(game, region):
-    vision = HeistVision()
-    deadline = time.monotonic()+8
-    while time.monotonic() < deadline:
-        frame = await game.frame(fresh=True)
-        center = vision.confirm_center(frame.pixels, region)
-        if center:
-            await game.tap(*center)
-            return
-        await asyncio.sleep(.2)
-    raise TaskError("heist_confirmation_missing", "未识别粉爪确认按钮，保留当前结果以便核对")
-
-
-async def settlement_rewards(game):
-    rewards = {}
-    for key, region in SETTLEMENT_AMOUNTS.items():
-        amounts = []
-        for hit in await game.texts(region):
-            value = re.fullmatch(r"(?:本局收益\s*)?[×xX]?\s*(\d{1,3}(?:[,，]\d{3})+|\d+)",
-                                 hit.text.strip())
-            if value and hit.score >= .90:
-                amounts.append(int(value[1].replace(",", "").replace("，", "")))
-        if len(amounts) == 1:
-            rewards[key] = amounts[0]
-    return rewards
+        raise TaskError("heist_exit_unconfirmed", "副本退出未确认，已停止后续粉爪操作")
 
 
 async def extract(game):
-    await game.browser.input.release()
-    await game.wait_text("安全撤离", (.15, .1, .7, .7), contains=True, timeout=5)
-    await game.capture_evidence("heist_extraction")
-    # The preview and the receipt both say 安全撤离. Only the preview offers
-    # 确认撤离; the later receipt reports time/value and exits on its countdown.
-    button = await game.wait_text("确认撤离", EXTRACT_CONFIRM, timeout=5)
-    await game.tap(button.x, button.y)
-    await game.wait_text(["本局用时", "本局藏品价值"], (.24, .235, .52, .19),
-                         contains=True, timeout=20)
-    await game.capture_evidence("heist_settlement")
-    # The preview shows collection value. Only the final receipt shows payout.
-    rewards = await settlement_rewards(game)
-    await game.wait_map(timeout=40)
-    if await inside(game):
-        raise TaskError("heist_extract_unconfirmed", "未确认撤离完成，不计入成功轮数")
-    return rewards
+    await game.wait_text("安全撤离", (.16, .12, .66, .34), contains=True, timeout=5)
+    button = await game.wait_text("确认撤离", EXTRACT_BUTTON, timeout=5)
+    try:
+        await game.tap(button.x, button.y, settle=.2)
+        await game.wait_text(["本局用时", "本局藏品价值"], RECEIPT_TITLE, contains=True, timeout=20)
+    except TaskError as error:
+        if error.status == "waiting_login":
+            raise
+        raise TaskError("heist_extract_unconfirmed", "已提交撤离，结算画面未确认",
+                        details={"cause": error.code}) from error
+    evidence = await game.capture_evidence(f"heist_settlement_{time.time_ns()}", fresh=False)
+    rewards = {}
+    for name, region in {"heist_cash": (.365, .397, .282, .096),
+                         "heist_coins": (.615, .556, .084, .060),
+                         "heist_loot_value": (.546, .316, .079, .059)}.items():
+        amounts = [value for hit in await game.texts(region) if hit.score >= .85
+                   and (value := re.fullmatch(r"(?:本局收益)?[xX×]?(\d+(?:[,，]\d{3})*)",
+                                              normalized_text(hit.text)))]
+        if len(amounts) == 1:
+            rewards[name] = int(re.sub(r"[,，]", "", amounts[0][1]))
+    try:
+        await game.wait_map(timeout=40)
+        if await inside(game):
+            raise TaskError("heist_exit_unconfirmed", "结算后仍在副本")
+    except TaskError as error:
+        if error.status == "waiting_login":
+            raise
+        raise TaskError("heist_extract_unconfirmed", "已看到结算，返回大世界未确认",
+                        details={"cause": error.code, "settlement_evidence": evidence}) from error
+    return {"reward_source": "settlement", "settled_at": time.time(),
+            "settlement_evidence": evidence, **rewards}
 
 
-async def heist(game, routine, *, on_checkpoint=None, on_scene=None):
+async def entry_slot_health(game, playback, slot):
+    async def selected():
+        return await playback.active_slot() == slot
+
+    if not await selected():
+        if not await playback.wait_until(selected, time_out=4, settle_time=.20,
+                                         pre_action=lambda: playback.send_key(str(slot), interval=.8)):
+            if await playback.revive_dialog():
+                await game.press("Escape")
+                await game.wait_map(timeout=6)
+                return 0.0
+            raise TaskError("heist_health_unreadable", f"入场前未确认 {slot} 号位切到台前")
+
+    first = await vision_health.read_health(await playback.tiles(), game.vision, exact=False)
+    if first.active_slot == slot and first.ratio is not None and first.ratio >= .70:
+        return first.ratio
+    # The numeric label hides the middle of the bar. A 50% estimate can mask
+    # HP on either side of the recovery threshold. Confirm against the digits.
+    await playback.sleep(.20)
+    second = await vision_health.read_health(await playback.tiles(), game.vision, exact=True)
+    if second.active_slot == slot:
+        if second.hp is not None:
+            return second.ratio
+        if (first.active_slot == slot and first.ratio is not None and second.ratio is not None
+                and first.ratio < .40 and second.ratio < .40):
+            return second.ratio
+        if second.ratio is not None and second.ratio >= .70:
+            return second.ratio
+    raise TaskError("heist_health_unreadable", f"入场前未读清 {slot} 号位生命值")
+
+
+async def prepare_entry_health(game, playback, roles):
+    from cloud_nte.game.city import teleport_owner_tower
+
+    slots = list(range(1, roles.get("party_size", 4) + 1))
+    slots.remove(roles["runner"])
+    slots.append(roles["runner"])
+    ratios = {slot: await entry_slot_health(game, playback, slot) for slot in slots}
+    playback.event("entry_health", ratios=ratios.copy())
+    game.ctx.log("粉爪 · 入场生命 · " + "，".join(f"{s}号 {r:.0%}" for s, r in sorted(ratios.items())))
+    low = [slot for slot in slots if ratios[slot] < .40]
+    if not low:
+        return False
+    game.ctx.log("粉爪 · 低于四成生命，传送至维特海默塔恢复")
+    await teleport_owner_tower(game)
+    for slot in low:
+        deadline = time.monotonic() + 15
+        while (ratio := await entry_slot_health(game, playback, slot)) < .40:
+            if time.monotonic() >= deadline:
+                raise TaskError("heist_health_not_restored", f"传送后 {slot} 号位生命仍低于四成")
+            await playback.sleep(1)
+        ratios[slot] = ratio
+    playback.event("entry_health_recovered", ratios=ratios, recovered_slots=low)
+    game.ctx.log("粉爪 · 已核对海默塔恢复，重新前往总行入口")
+    return True
+
+
+async def replay_round(game, roles, *, at_npc=False, stop_after=None, trace=None):
+    async with BrowserHeist(game, roles, stop_after=stop_after, trace=trace) as playback:
+        if await prepare_entry_health(game, playback, roles):
+            await entrance_from_teleport(game, playback)
+            at_npc = True
+        await enter_round(game, playback, at_npc=at_npc)
+        route = ROUTES[roles["route"]](playback)
+        if isinstance(route, HeistPathC):
+            second_lift = route.lg1_wp5_Cankou
+
+            async def second_lift_checkpoint():
+                await second_lift()
+                await playback.wait_team_ui_settle()
+
+            route.lg1_wp5_Cankou = second_lift_checkpoint
+        loot = route.lg2_wp4
+
+        async def loot_checkpoint():
+            await loot()
+            playback.finish_stage("loot", verified=False)
+
+        route.lg2_wp4 = loot_checkpoint
+        try:
+            await route.run_path()
+        except StageReached:
+            return {"stages": playback.stages, "stopped_after": stop_after,
+                    "round_completed": False}
+    rewards = await extract(game)
+    return {"round_completed": True, "stages": playback.stages + [
+        {"stage": "extraction", "floor": 2, "verified": True}], **rewards}
+
+
+async def record_failure(game, error):
+    diagnostic = dict(getattr(error, "details", {}))
+    try:
+        async with asyncio.timeout(2):
+            diagnostic["evidence"] = await game.capture_evidence(f"heist_failure_{time.time_ns()}")
+    except (TimeoutError, TaskError):
+        pass
+    return diagnostic
+
+
+async def heist(game, routine):
     config = routine.heist
-    rounds, failures, consecutive = [], [], 0
-    route_stopped = False
-    started = time.monotonic()
-    camera = await verify_camera(game, enabled=config.check_camera)
-    async with temporary_party(game, config, validate_roles) as roles:
-        async with asyncio.timeout(config.max_minutes*60):
-            for number in range(1, config.max_rounds+1):
-                success = False
-                for attempt in range(config.max_retries+1):
-                    began = time.monotonic()
-                    phase = "entry"
+    started_at = time.time()
+    rounds, failures = [], []
+    async with asyncio.timeout(config.max_minutes * 60):
+        camera = await verify_camera(game, config.check_camera)
+        async with configured_party(game, config) as roles:
+            for number in range(1, config.max_rounds + 1):
+                for attempt in range(1, config.max_retries + 2):
+                    started = time.monotonic()
                     try:
-                        await enter_round(game, roles=roles)
-                        phase = "route"
-                        async with BrowserRoute(game, roles, on_checkpoint=on_checkpoint,
-                                                on_scene=on_scene) as adapter:
-                            async with asyncio.timeout(12*60):
-                                stage_result = await run_staged_route(adapter, roles)
-                        phase = "extraction"
-                        rewards = await extract(game)
-                        rounds.append({"round": number, "seconds": round(time.monotonic()-began, 2),
-                                       "attempt": attempt+1, "stages": stage_result["stages"],
-                                       "reward_source": "settlement", **rewards})
-                        game.ctx.emit({"type": "step_result", "message": "粉爪已安全撤离",
-                            "details": {"step": "heist", "status": "succeeded", "verified": True,
-                                        "details": {"heist_rounds": 1, **rounds[-1]}}})
-                        success, consecutive = True, 0
-                        break
+                        result = await replay_round(game, roles)
                     except (TaskError, TimeoutError) as error:
-                        code = getattr(error, "code", "heist_route_timeout")
-                        snapshot = await record_failure(game, error,
-                            label=f"heist_failed_{number}_{attempt}", phase=phase)
-                        failures.append({"round": number, "attempt": attempt+1, "code": code,
-                                         "phase": phase, "seconds": round(time.monotonic()-began, 2),
-                                         "diagnostic": snapshot})
-                        game.ctx.log(f"粉爪本轮停止：{code}，正在核对退出")
+                        if isinstance(error, TaskError) and error.status == "waiting_login":
+                            raise
+                        code = getattr(error, "code", "heist_timeout")
+                        game.ctx.log(f"粉爪 · 第 {number} 轮停止 · {code} · {error}")
+                        failures.append({"round": number, "attempt": attempt, "code": code,
+                                         "seconds": time.monotonic() - started,
+                                         "diagnostic": await record_failure(game, error)})
                         await retreat_if_inside(game)
-                        consecutive += 1
-                        # Entry can retry transient loading errors. A failed route
-                        # or uncertain extraction requires inspection, not a blind
-                        # replay of the same path with an injured character.
-                        route_stopped = phase != "entry"
-                        if route_stopped or consecutive >= 3:
+                        if code == "heist_extract_unconfirmed":
                             break
-                if route_stopped or (not success and consecutive >= 3):
+                    else:
+                        rounds.append({"round": number, "attempt": attempt,
+                                       "seconds": time.monotonic() - started, **result})
+                        game.ctx.log(f"粉爪 · 第 {number} 轮已确认安全撤离")
+                        break
+                if len(rounds) != number:
                     break
-    details = {"rounds": rounds, "failures": failures, "attempted_rounds": len(rounds)+len(failures),
-               "elapsed_seconds": round(time.monotonic()-started, 2),
-               "original_party_restored": config.restore_party,
-               "party_kept": not config.restore_party}
-    details["camera"] = camera
-    party_result = "已恢复原编队" if config.restore_party else "已保留粉爪队伍"
+    details = {"rounds": rounds, "failures": failures, "attempted_rounds": len(rounds) + len(failures),
+               "started_at": started_at, "elapsed_seconds": time.time() - started_at,
+               "camera": camera, "route": config.route}
     if len(rounds) == config.max_rounds:
-        return complete(f"粉爪完成 {len(rounds)} 轮，{party_result}", **details)
-    message = ("粉爪关键步骤未确认，已保存现场，" if route_stopped else "粉爪达到失败上限，") + party_result
-    return StepResult("partial" if rounds else "failed", message,
-                      bool(rounds), details)
+        return complete(f"粉爪完成 {len(rounds)} 轮", **details)
+    return StepResult("partial" if rounds else "failed", "粉爪路线已停止", bool(rounds), details)

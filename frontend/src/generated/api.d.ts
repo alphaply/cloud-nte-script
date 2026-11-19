@@ -715,6 +715,23 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/runs/{run_id}/preview": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Preview */
+        get: operations["preview_api_v1_runs__run_id__preview_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/{path}": {
         parameters: {
             query?: never;
@@ -1219,11 +1236,8 @@ export interface components {
         };
         /** HeistConfig */
         HeistConfig: {
-            /**
-             * Team Slot
-             * @default 1
-             */
-            team_slot: number;
+            /** Team Slot */
+            team_slot?: number | null;
             /**
              * Runner
              * @default 薄荷
@@ -1231,17 +1245,35 @@ export interface components {
             runner: string;
             /**
              * Avoider
-             * @default 翳
+             * @default
              */
             avoider: string;
+            /**
+             * Runner Slot
+             * @default 3
+             */
+            runner_slot: number | null;
+            /**
+             * Avoider Slot
+             * @default 1
+             */
+            avoider_slot: number | null;
             /** Fighters */
             fighters?: string[];
+            /** Fighter Slots */
+            fighter_slots?: number[] | null;
             /**
              * Route
-             * @default auto
+             * @default B
              * @enum {string}
              */
-            route: "auto" | "B" | "C";
+            route: "B" | "C";
+            /**
+             * Avoid Method
+             * @default shift
+             * @enum {string}
+             */
+            avoid_method: "shift" | "attack" | "g";
             /**
              * Check Camera
              * @default true
@@ -1281,7 +1313,7 @@ export interface components {
              * Kind
              * @enum {string}
              */
-            kind: "cloud_check" | "mail" | "stamina" | "coffee" | "furniture" | "courier" | "pearls" | "fountain" | "gifts" | "activity_rewards" | "city_vitality" | "witch" | "heist" | "overworld";
+            kind: "cloud_check" | "mail" | "stamina" | "coffee" | "furniture" | "courier" | "pearls" | "fountain" | "gifts" | "activity_rewards" | "city_vitality" | "witch" | "heist" | "overworld" | "bagel";
             /**
              * Enabled
              * @default true
@@ -1319,7 +1351,7 @@ export interface components {
             max_rounds: number;
             /**
              * Max Minutes
-             * @default 30
+             * @default 60
              */
             max_minutes: number;
         };
@@ -3377,6 +3409,35 @@ export interface operations {
                 };
                 content: {
                     "application/json": unknown;
+                };
+            };
+        };
+    };
+    preview_api_v1_runs__run_id__preview_get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                run_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
                 };
             };
         };

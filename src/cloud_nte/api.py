@@ -215,6 +215,7 @@ def create_app(settings: Settings | None = None, worker_target=None) -> FastAPI:
     @app.get("/api/v1/routine/catalog")
     def routine_catalog():
         from cloud_nte.combat_profiles import RoleTuning, builtin_profiles
+        from cloud_nte.routine import HEIST_TEST_TEAM
         from cloud_nte.target_catalog import target_catalog
 
         return {
@@ -224,6 +225,7 @@ def create_app(settings: Settings | None = None, worker_target=None) -> FastAPI:
             "presets": PRESETS,
             "combat_profiles": builtin_profiles().model_dump(mode="json"),
             "default_combat_profile": RoleTuning().model_dump(mode="json"),
+            "heist_test_team": HEIST_TEST_TEAM,
         }
 
     from cloud_nte.combat_profiles import ProfilePack
@@ -531,6 +533,21 @@ def create_app(settings: Settings | None = None, worker_target=None) -> FastAPI:
                         for run_id, worker in controller.workers.items()],
             "metrics": controller.metrics,
         }
+
+    @app.get("/api/v1/runs/{run_id}/preview", response_class=Response)
+    async def preview(run_id: str):
+        from cloud_nte.preview import preview_frame
+
+        worker = app.state.controller.workers.get(run_id)
+        if not worker or (account_scope.get() and worker["account_id"] != account_scope.get()):
+            raise HTTPException(404, "此运行没有实时画面")
+        if not worker.get("preview_channels"):
+            raise HTTPException(409, "登录任务请使用接管画面")
+        data = await preview_frame(worker)
+        headers = {"Cache-Control": "no-store", "X-Content-Type-Options": "nosniff"}
+        if not data:
+            return Response(status_code=204, headers=headers)
+        return Response(data, media_type="image/jpeg", headers=headers)
 
     @app.websocket("/api/v1/runs/{run_id}/control")
     async def control(websocket: WebSocket, run_id: str):

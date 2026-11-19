@@ -6,7 +6,7 @@ import threading
 import time
 from pathlib import Path
 from types import SimpleNamespace
-from unittest.mock import Mock
+from unittest.mock import AsyncMock, Mock
 
 import pytest
 from PIL import Image
@@ -20,7 +20,7 @@ from cloud_nte.browser import (
     headed_viewport,
 )
 from cloud_nte.config import Settings
-from cloud_nte.game.heist_adapter import BrowserRoute
+from cloud_nte.game.heist_routes.browser import BrowserHeist
 
 pytestmark = pytest.mark.browser
 
@@ -160,14 +160,10 @@ async def test_heist_browser_holds_movement_and_stops_background_pickup(chrome, 
           for(const type of ['keydown','keyup','wheel'])
             addEventListener(type,e=>events.push([type,e.key||e.deltaY,performance.now()]));
           </script>""")
-        game = SimpleNamespace(browser=browser, ctx=SimpleNamespace(log=Mock()))
-        route = BrowserRoute(game, {"runner": 3, "avoider": 2, "fighters": [1, 4], "method": "hotori"})
-        observations = 0
-        async def fresh_synthetic_frame():
-            nonlocal observations
-            observations += 1
-            route.last_seen = time.monotonic()
-        route.observe = fresh_synthetic_frame
+        game = SimpleNamespace(browser=browser, ctx=SimpleNamespace(log=Mock()), checkpoint=AsyncMock())
+        route = BrowserHeist(game, {"runner": 3, "avoider": 1, "fighters": [2, 4],
+                                    "method": "shift", "route": "B"})
+        route.source.capture = AsyncMock()
         async with route:
             await route.send_key_down("w")
             await route.send_key_down("f")
@@ -189,11 +185,12 @@ async def test_heist_browser_holds_movement_and_stops_background_pickup(chrome, 
         movement = [event for event in events if event[1] == "w"]
         assert [event[0] for event in movement] == ["keydown", "keyup"]
         assert movement[-1][2] - movement[0][2] >= 1500
-        assert [event[1] for event in events if event[0] == "wheel"][:6] == [120]*3+[-120]*3
+        assert [event[1] for event in events if event[0] == "wheel"][:6] == [-120]*3+[120]*3
         assert sum(e[0] == "keydown" and e[1] == "f" for e in events) == sum(
             e[0] == "keyup" and e[1] == "f" for e in events)
-        assert not browser.input.held and route.monitor.done() and route.picker.done()
-        assert observations == 1  # Initial checkpoint only; none during the recorded walk.
+        assert not browser.input.held and all(task.done() for task in route.tasks)
+        game.checkpoint.assert_awaited_once()
+        route.source.capture.assert_not_awaited()
 
 
 async def test_relative_input_targets_cloud_overlay_sibling(chrome, tmp_path):

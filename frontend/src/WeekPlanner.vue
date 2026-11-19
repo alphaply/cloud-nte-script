@@ -2,10 +2,11 @@
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { NButton, NCheckbox, NCheckboxGroup, NDropdown, NEmpty, NModal, NSelect, useDialog, useMessage } from 'naive-ui'
 import { api, type Account, type Run } from './api'
-import { cloneData, instanceId, type ModuleCatalog, type ModuleInstance } from './plans'
+import { cloneData, type ModuleCatalog } from './plans'
 import { dayLabels } from './schedule'
-import { copyDay, createSlot, moduleSummary, planForPreview, weekdayIn, weekBody, type WeekPlan, type WeekSlot, type WeekTarget } from './weekPlan'
+import { copyDay, createSlot, moduleSummary, planForPreview, slotsForDays, weekdayIn, weekBody, type WeekPlan, type WeekSlot, type WeekTarget } from './weekPlan'
 import WeekModules from './WeekModules.vue'
+import SlotModuleList from './SlotModuleList.vue'
 import WeekSlotEditor from './WeekSlotEditor.vue'
 import PlanEditor from './PlanEditor.vue'
 
@@ -13,8 +14,9 @@ const props=defineProps<{accounts:Account[];target?:WeekTarget|null}>()
 const emit=defineEmits<{open:[run:Run];compose:[accountId:string];saved:[];dirty:[value:boolean]}>()
 const message=useMessage(), dialog=useDialog()
 const accountId=ref(''), day=ref(1), week=ref<WeekPlan>(), catalog=ref<ModuleCatalog>(), targets=ref<any>()
+const saveError=ref('')
 const original=ref(''), busy=ref(false), error=ref(''), focusId=ref('')
-const slotEditor=ref<WeekSlot>(), panel=ref<{mode:'add'|'edit'|'account';slot?:WeekSlot;module?:ModuleInstance;initialKind?:string}>()
+const slotEditor=ref<WeekSlot>(), panel=ref<{mode:'account';initialKind?:string}>()
 const copyTargets=ref<number[]|null>(null), moreOpen=ref(false), legacyId=ref('')
 const runId=ref(''), runOpen=ref(false), preview=ref(''), previewBusy=ref(false)
 const accountName=computed(()=>props.accounts.find(a=>a.id===accountId.value)?.name || '')
@@ -30,7 +32,7 @@ watch(dirty,v=>emit('dirty',v))
 function guard(event:BeforeUnloadEvent){if(dirty.value)event.preventDefault()}
 onMounted(()=>window.addEventListener('beforeunload',guard))
 onBeforeUnmount(()=>{request++;window.removeEventListener('beforeunload',guard);emit('dirty',false)})
-function accept(value:WeekPlan){week.value=value;original.value=JSON.stringify(weekBody(value))}
+function accept(value:WeekPlan){saveError.value='';week.value=value;original.value=JSON.stringify(weekBody(value))}
 async function openRun(slot?:WeekSlot) {
   runId.value=slot?.id || slots.value.find(runnable)?.id || ''
   preview.value='';runOpen.value=true
@@ -80,9 +82,9 @@ function switchAccount(id:string) {
 }
 async function save(){
   if(!week.value)return false
-  busy.value=true
+  busy.value=true;saveError.value=''
   try{accept(await api<WeekPlan>('/accounts/'+accountId.value+'/week-plan','PUT',weekBody(week.value)));emit('saved');message.success('周计划已保存');return true}
-  catch(e){message.error((e as Error).message);return false}
+  catch(e){saveError.value=(e as Error).message;return false}
   finally{busy.value=false}
 }
 function showMore(){
@@ -95,46 +97,15 @@ async function legacySaved(){
   try{accept(await api<WeekPlan>('/accounts/'+accountId.value+'/week-plan'));emit('saved')}
   catch(e){message.error((e as Error).message)}
 }
-function setSlot(slot:WeekSlot){
-  const list=week.value!.slots, i=list.findIndex(s=>s.id===slot.id)
-  if(i>=0)list.splice(i,1,slot)
-  else list.push(slot)
+function setSlot(slot:WeekSlot, days:number[]){
+  const list=week.value!.slots, index=list.findIndex(s=>s.id===slot.id)
+  if(index>=0)list.splice(index,1,slot)
+  else list.push(...slotsForDays(slot,days))
   slotEditor.value=undefined
-}
-function applyModule(kind:string,params:Record<string,any>){
-  const editing=panel.value, slot=editing?.slot
-  if(!slot)return
-  const commit=()=>{
-    if(editing.module)editing.module.params=cloneData(params)
-    else {
-      const m={id:instanceId(),kind,enabled:defs.value[kind].available!==false,params:cloneData(params)}
-      const firstGame=slot.modules.findIndex(item=>item.kind!=='cloud_check')
-      if(kind==='cloud_check' && firstGame>=0)slot.modules.splice(firstGame,0,m)
-      else slot.modules.push(m)
-    }
-    panel.value=undefined
-  }
-  if(!editing.module && slot.modules.length>=50){message.warning('每个时段最多可添加 50 项');return}
-  if(!editing.module && slots.value.some(s=>s.modules.some(m=>m.kind===kind)))
-    dialog.warning({title:'确认添加',content:dayLabels[day.value-1]+'已添加「'+defs.value[kind].name+'」，确认再添加吗？',
-      negativeText:'取消',positiveText:'确认添加',onPositiveClick:commit})
-  else commit()
 }
 function saveCommon(kind:string,params:Record<string,any>){
   week.value!.module_defaults[kind]=cloneData(params)
   message.success('已应用到账号常用配置，保存周计划后生效')
-}
-function moduleMenu(slot:WeekSlot,i:number){
-  const m=slot.modules[i]
-  const canSwap=(other?:ModuleInstance)=>!!other && (m.kind==='cloud_check')===(other.kind==='cloud_check')
-  return [{key:'up',label:'上移',disabled:!canSwap(slot.modules[i-1])},
-    {key:'down',label:'下移',disabled:!canSwap(slot.modules[i+1])},
-    {key:'toggle',label:m.enabled?'停用模块':'启用模块',disabled:defs.value[m.kind]?.available===false},{key:'remove',label:'移除模块'}]
-}
-function changeModule(slot:WeekSlot,i:number,key:string){
-  if(key==='toggle')slot.modules[i].enabled=!slot.modules[i].enabled
-  else if(key==='remove')slot.modules.splice(i,1)
-  else{const [m]=slot.modules.splice(i,1);slot.modules.splice(key==='up'?i-1:i+1,0,m)}
 }
 function slotAction(slot:WeekSlot,key:string){
   if(key==='edit')slotEditor.value=slot
@@ -189,28 +160,22 @@ async function estimate(){
         </button>
       </div>
       <div class="week-day-heading"><h2>{{dayLabels[day-1]}}<small>{{slots.length?'执行安排':'休息日'}}</small></h2><div class="week-actions">
-        <NButton v-if="slots.length" @click="copyTargets=[]">复制到其他天</NButton>
+        <NButton v-if="slots.length" text size="small" @click="copyTargets=[]">复制整天…</NButton>
         <NButton type="primary" @click="slotEditor=createSlot(week,day)">＋ 添加时段</NButton>
       </div></div>
-      <div v-if="!slots.length" class="week-rest"><b>这天还没有安排</b><p>添加一个时段，即可选择要执行的模块。</p></div>
-      <article v-for="s in slots" :id="'slot-'+s.id" :key="s.id" class="week-slot" :class="{focused:focusId===s.id}">
+      <WeekSlotEditor v-if="slotEditor" :key="slotEditor.id" :slot="slotEditor" :week="week" :creating="!week.slots.some(s=>s.id===slotEditor?.id)" :catalog="catalog" :targets="targets" :account-name="accountName" @apply="setSlot" @close="slotEditor=undefined" @common="saveCommon"/>
+      <div v-if="!slots.length && !slotEditor" class="week-rest"><b>这天还没有安排</b><p>添加一个时段，即可选择要执行的模块。</p></div>
+      <article v-for="s in slots.filter(s=>s.id!==slotEditor?.id)" :id="'slot-'+s.id" :key="s.id" class="week-slot" :class="{focused:focusId===s.id}">
         <header><div class="slot-time">{{s.automatic?s.time:'手动'}}<small>{{s.enabled?(s.automatic?'定时执行':'按需执行'):'已停用'}}</small></div>
           <h3>{{s.name}}</h3><div class="week-actions"><NButton size="small" :disabled="!runnable(s)||!activeAccount||busy" @click="openRun(s)">立即执行</NButton>
             <NDropdown trigger="click" :options="[{key:'edit',label:'编辑时段'},...(!s.enabled?[{key:'enable',label:'启用时段'}]:[]),{key:'remove',label:'移除时段'}]" @select="k=>slotAction(s,k)"><NButton quaternary size="small" :aria-label="s.name+'时段操作'">•••</NButton></NDropdown>
           </div></header>
-        <ol class="week-module-list"><li v-for="(m,i) in s.modules" :key="m.id" :class="{off:!m.enabled}">
-          <span class="step-position">{{String(i+1).padStart(2,'0')}}</span>
-          <button class="edit-module" :aria-label="'编辑'+defs[m.kind]?.name" @click="panel={mode:'edit',slot:s,module:m}">
-            <b>{{defs[m.kind]?.name}}</b><span>{{m.enabled?moduleSummary(m,defs[m.kind]):'已停用'}}</span>
-          </button>
-          <NDropdown trigger="click" :options="moduleMenu(s,i)" @select="k=>changeModule(s,i,k)"><NButton quaternary size="small" :aria-label="defs[m.kind]?.name+'操作'">•••</NButton></NDropdown>
-        </li></ol>
-        <button class="week-add-module" @click="panel={mode:'add',slot:s}">＋ 添加模块</button>
+        <SlotModuleList :slot="s" :week="week" :targets="targets" :catalog="catalog" :account-name="accountName" @common="saveCommon"/>
       </article>
       <button v-if="week.more.length" class="week-more" @click="showMore">更多 · 手动清单与高级规则 ›</button>
-      <div v-if="dirty" class="week-save-bar"><span>有未保存的修改</span><NButton :disabled="busy" @click="load(accountId)">放弃修改</NButton><NButton type="primary" :loading="busy" @click="save">保存周计划</NButton></div>
-      <WeekModules v-if="panel" :mode="panel.mode" :module="panel.module" :initial-kind="panel.initialKind" :slot-name="panel.slot?.name" :account-name="accountName" :week="week" :catalog="catalog" :targets="targets" @close="panel=undefined" @apply="applyModule" @common="saveCommon" @timezone="v=>week!.timezone=v"/>
-      <WeekSlotEditor v-if="slotEditor" :slot="slotEditor" :targets="targets" :zone="week.timezone" :title="dayLabels[day-1]+' · 时段设置'" @close="slotEditor=undefined" @apply="setSlot"/>
+      <p v-if="saveError" role="alert">保存失败 · {{saveError}}</p>
+      <div v-if="dirty" class="week-save-bar"><span>有未保存的修改</span><NButton :disabled="busy" @click="load(accountId)">放弃修改</NButton><NButton type="primary" :loading="busy" :disabled="!!slotEditor" @click="save">保存周计划</NButton></div>
+      <WeekModules v-if="panel" :mode="panel.mode" :initial-kind="panel.initialKind" :account-name="accountName" :week="week" :catalog="catalog" :targets="targets" @close="panel=undefined" @common="saveCommon" @timezone="v=>week!.timezone=v"/>
       <NModal :show="copyTargets!==null" preset="card" class="week-modal" title="复制到其他天" @update:show="v=>{if(!v)copyTargets=null}">
         <p>复制{{dayLabels[day-1]}}的时段、模块顺序和参数。</p>
         <NCheckboxGroup v-if="copyTargets" v-model:value="copyTargets" class="week-check-days"><NCheckbox v-for="(label,i) in dayLabels" :key="i" :value="i+1" :disabled="day===i+1">{{label}}</NCheckbox></NCheckboxGroup>

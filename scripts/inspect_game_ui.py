@@ -127,6 +127,7 @@ async def inspect(args):
                         stream_event("sample_unavailable")
                     await asyncio.sleep(2)
 
+            viewer.log("诊断观看页已就绪，正在核对云游戏账号")
             await site.open()
             await site.require_identity(identity)
             balance = await site.ready_balance()

@@ -113,7 +113,7 @@ Apple Silicon Mac 上运行 `bash scripts/build_macos.sh`，生成 `dist/CloudNT
 
 Windows 与 macOS 使用同一个 `scripts/build_release.py`；运行时下载先校验缓存，在临时目录展开成功后再替换，失败保留旧浏览器。GitHub 的 Check and package 检查 Linux、Windows、macOS，并保留 Windows ZIP 与 macOS DMG。Private release 手动工作流只接受通过检查的同一提交标签，核对仓库与 GHCR 可见性后发布私有镜像及草稿 Release。具体步骤见 [部署与打包](docs/deployment.md)。
 
-在 WebUI 的清单编辑器中添加并启用「粉爪大劫案」。已实测的 OK-NTE B 路线使用翳、薄荷、主角和早雾，经过两部电梯、办公层与藏品层机关，搜刮完成后从本局开放的出口撤离。配队、视频时间点及结算样本见 [浏览器移植记录](docs/heist-browser-port.md)，上游许可见 [第三方说明](THIRD_PARTY_NOTICES.md)。
+在 WebUI 的清单编辑器中添加「粉爪大劫案」，选择 B 或 C，并填写避战方式、避战号位、跑图号位和战斗号位。B 支持长按 Shift 和长按攻击，C 需要残虹的 G。配队、录像回放对照和实机调试见 [浏览器移植记录](docs/heist-browser-port.md)。[第三方说明](THIRD_PARTY_NOTICES.md)
 
 本仓库的 `Start-CloudNTE.cmd` 双击启动发行包并沿用项目 `.data` 中的账号和登录态。
 直接双击 EXE 则使用 `%LOCALAPPDATA%\CloudNTE`。两者的数据目录不同；切换前先退出原服务，不要同时打开同一账号目录。
@@ -145,13 +145,13 @@ CPU 百分比按进程树采样，100% 约代表占用一个逻辑核；首个�
 
 修改任务模块后，动作命令会重新加载对应代码；`{"type":"action","name":"reload"}` 可在原浏览器内重新加载公共游戏模块与暂停监视器。`standby` 命令优先保留已确认的掉落现场，`pause` 进入安全菜单，`teleport_safe` 通过当前地图上的具名海默塔脱离。恢复用 `{"type":"action","name":"map"}` 重新确认大世界，再单独运行待测步骤，例如 `hunter_reward_inspect` 只靠近掉落并打开交互，不开战、不提交领奖。已经发送的领奖或消耗操作先核对结果，不重放。诊断主脚本及浏览器启动层修改仍需重启对应进程。
 
-粉爪镜头设置按账号持久保存首次成功检查，后续任务和重启后的会话直接复用，结束时也不重复打开设置。手动改过游戏镜头设置时，可发送 `{"type":"action","name":"heist_probe","camera_only":true,"pause_after":true}` 强制重查；重查失败会清除旧的通过记录。账号身份或检查版本变化时重新检查。
+粉爪的「运行前检查镜头设置」核对移动镜头修正和锁定镜头回正。联调时也可发送 `{"type":"action","name":"heist_probe","camera_only":true,"pause_after":true}` 单独核对。
 
 诊断截图默认只保存图片，避免每条命令额外跑一次整屏 OCR；需要文本时附加 `"ocr":true`，不读取之前同名的旧 OCR 文件。`{"type":"quit"}` 正常退出并释放浏览器目录；`--seconds` 限制整次会话总时长。正式队列中的任务生命周期不受这些开发命令影响。
 
 参数和接口结构见 [架构说明](docs/architecture.md)，实测范围见 [验收记录](docs/acceptance.md)。
 生产使用真正的无头 Chrome；有头测试成功不能替代无头视频与操控验收。
 
-粉爪按最终结算页分别记录方斯收益、爪爪币与藏品价值。Windows 无头浏览器的一轮实测用时 8 分钟，结算 139,500 方斯、415 爪爪币，藏品价值 55,800。[实机结算](docs/images/heist-route-b-settlement.webp)
+粉爪读取最终结算页的方斯收益、爪爪币与藏品价值，确认回到大世界后计入成功轮次。
 
 生产无头视口固定为 1920×1080。有头调试按桌面可用空间选择 16:9 视口并居中窗口；例如 1536×912 的可用桌面使用 1280×720 内容区。画面裁剪与鼠标坐标跟随实际视口，不依赖 Windows 显示缩放比例手动换算。

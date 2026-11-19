@@ -315,12 +315,17 @@ class Controller:
             except queue.Empty:
                 break
             if event["type"] == "automation_state":
-                from cloud_nte.models import AccountAutomation, CloudReceipt
+                from cloud_nte.models import AccountAutomation, BagelDay, CloudReceipt
 
                 if event["kind"] == "cloud_receipt":
                     db.merge(CloudReceipt(account_id=run.account_id,
                         receipt_id=event["identity"], state=event["details"]["state"],
                         details=event["details"], updated_at=time.time()))
+                elif event["kind"] == "bagel":
+                    db.merge(BagelDay(
+                        account_id=run.account_id, game_uid=active["expected_uid"],
+                        game_date=event["identity"], progress=event["details"],
+                    ))
                 elif event["kind"] == "overworld":
                     from cloud_nte.game.overworld_progress import save_period
 
@@ -522,7 +527,7 @@ class Controller:
     def _close_worker(self, active):
         active["guard"].close()
         active["process"].join(timeout=0)
-        for channel in (active["events"], active["commands"]):
+        for channel in (active["events"], active["commands"], *active.get("preview_channels", ())):
             channel.close()
             channel.cancel_join_thread()
         self.workers.pop(active["run_id"], None)
@@ -532,7 +537,9 @@ class Controller:
         now = time.time()
         context = mp.get_context("spawn")
         events, commands, cancel = context.Queue(64), context.Queue(64), context.Event()
+        preview_channels = (context.Queue(1), context.Queue(1)) if run.task_id != "login" else ()
         spec = {
+            "preview_channels": preview_channels,
             "run_id": run.id,
             "artifacts": str(self.settings.data_dir / "artifacts"),
             "task_id": run.task_id,
@@ -550,7 +557,8 @@ class Controller:
             if run.task_id == "login"
             else self.settings.headless,
         }
-        from cloud_nte.account_activity import activity_summary, witch_claims
+        from cloud_nte.account_activity import activity_summary, game_day, witch_claims
+        from cloud_nte.models import AccountAutomation, BagelDay, CloudReceipt
         from cloud_nte.preferences import read_preferences
         from cloud_nte.routine import RoutineConfig
 
@@ -561,7 +569,11 @@ class Controller:
         spec["account_state"]["witch_claims"] = witch_claims(
             db, account, RoutineConfig.model_validate(spec["routine_config"])
         )
-        from cloud_nte.models import AccountAutomation, CloudReceipt
+        account_config = RoutineConfig.model_validate(account.routine_config or {})
+        day = game_day(time.time(), account_config).isoformat()
+        bagel_day = db.get(BagelDay, (account.id, account.expected_uid, day)) if account.expected_uid else None
+        spec["account_state"]["bagel"] = {day: bagel_day.progress} if bagel_day else {}
+        spec["account_state"]["bagel_clock"] = account_config.model_dump(include={"timezone", "refresh_hour"})
 
         automation = db.get(AccountAutomation, account.id)
         spec["account_state"]["party_recovery"] = automation.recovery if automation else {}
@@ -591,7 +603,7 @@ class Controller:
             self.kill_tree(process)
             if process.pid:
                 process.join(timeout=2)
-            for channel in (events, commands):
+            for channel in (events, commands, *preview_channels):
                 channel.close()
                 channel.cancel_join_thread()
             self.finish(db, run, {"status": "failed", "message": "无法启动执行进程"})
@@ -608,6 +620,7 @@ class Controller:
             "gate": gate,  # Keep the named semaphore alive until spawn has loaded it.
             "events": events,
             "commands": commands,
+            "preview_channels": preview_channels,
             "cancel": cancel,
             "stop_at": None,
             "deadline": now + run.params.get("timeout_seconds", 600) + 15,

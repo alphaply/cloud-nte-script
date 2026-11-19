@@ -115,18 +115,21 @@ async def check(base, output, last_event, event_count):
                     has=page.get_by_text(names[task], exact=True)
                 )
                 await row.get_by_role("button", name="详情", exact=True).click()
-                await page.get_by_text("运行详情", exact=True).wait_for()
+                await page.get_by_role("tab", name="执行结果").wait_for()
 
             await open_run("daily_routine")
+            await expect(page.get_by_role("tab", name="执行结果")).to_have_attribute("aria-selected", "true")
+            await page.get_by_role("tab", name="执行日志").click()
             final = page.locator(".stage-list .stage-line").filter(has_text=last_event["message"])
             await expect(final).to_have_count(1)
             await final.scroll_into_view_if_needed()
             await expect(final).to_be_visible()
             assert (
-                await page.locator(".stage-list").get_by_text("运行指标", exact=True).count() == 0
+                await page.locator(".stage-list:visible").get_by_text("运行指标", exact=True).count() == 0
             )
-            assert await page.locator(".diagnostic-log").get_attribute("open") is None
-            assert await page.locator(".diagnostic-log .stage-line").count() == 200
+            await page.get_by_role("tab", name="诊断日志").click()
+            await expect(page.locator(".stage-list:visible .stage-line")).to_have_count(200)
+            await page.get_by_role("tab", name="执行日志").click()
             # This final event lies after the first 500 results. SSE must resume
             # after the actual last event rather than replaying the whole run.
             assert any(
@@ -135,10 +138,12 @@ async def check(base, output, last_event, event_count):
                 and not url.endswith("after=0")
                 for url in requests
             )
-            await expect(page.locator(".run-timeline .stage-heading")).to_contain_text("失败")
+            await expect(page.locator(".detail-heading")).to_contain_text("失败")
             status_box = await page.locator(".detail-heading > .n-tag").bounding_box()
             assert status_box and status_box["width"] < 100, "status badge stretched by flex rule"
             await page.screenshot(path=str(output / "history-desktop.png"))
+            assert not any("/metrics" in url for url in requests if "/runs/" in url)
+            await page.get_by_role("tab", name="性能", exact=True).click()
             metrics = page.locator("details.raw-result").filter(
                 has=page.get_by_text("运行资源与识别耗时", exact=True)
             )
@@ -148,23 +153,20 @@ async def check(base, output, last_event, event_count):
             await metrics.screenshot(path=str(output / "legacy-metrics.png"))
             assert any(url.endswith(f"/stream?after={last_event['id']}") for url in requests)
 
+            await page.get_by_role("tab", name="执行日志").click()
             await page.set_viewport_size({"width": 390, "height": 844})
             await final.scroll_into_view_if_needed()
             await page.screenshot(path=str(output / "history-mobile.png"))
             assert await page.evaluate("document.documentElement.scrollWidth <= innerWidth"), (
                 "page overflow"
             )
-            assert await page.locator(".n-modal").evaluate(
-                "element => element.scrollWidth <= element.clientWidth + 1"
-            ), "modal overflow"
-            await page.locator(".diagnostic-log > summary").click()
-            await page.locator(".diagnostic-log .stage-line").first.scroll_into_view_if_needed()
+            await page.get_by_role("tab", name="诊断日志").click()
             await page.screenshot(path=str(output / "diagnostics-mobile.png"))
             assert await page.evaluate("document.documentElement.scrollWidth <= innerWidth")
-            await page.locator(".n-modal .n-base-close").last.click()
-            await page.locator(".n-modal").wait_for(state="hidden")
+            await page.get_by_text("← 返回任务列表").click()
 
             await open_run("cloud_time")
+            await page.get_by_role("tab", name="性能", exact=True).click()
             summary = page.locator("details.raw-result").filter(
                 has=page.get_by_text("运行资源与识别耗时", exact=True)
             )
@@ -174,9 +176,6 @@ async def check(base, output, last_event, event_count):
                 await expect(summary).to_contain_text(text)
             await summary.screenshot(path=str(output / "aggregated-metrics-mobile.png"))
             assert await page.evaluate("document.documentElement.scrollWidth <= innerWidth")
-            assert await page.locator(".n-modal").evaluate(
-                "element => element.scrollWidth <= element.clientWidth + 1"
-            )
             diagnostics = await (await page.request.get(base + "/api/v1/diagnostics")).json()
             runs = await (await page.request.get(base + "/api/v1/runs")).json()
             assert diagnostics["active_run_id"] is None and all(

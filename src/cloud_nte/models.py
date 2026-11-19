@@ -113,6 +113,14 @@ class CloudReceipt(Base):
     updated_at: Mapped[float] = mapped_column(Float, default=time.time)
 
 
+class BagelDay(Base):
+    __tablename__ = "bagel_days"
+    account_id: Mapped[str] = mapped_column(ForeignKey("accounts.id"), primary_key=True)
+    game_uid: Mapped[str] = mapped_column(String(64), primary_key=True)
+    game_date: Mapped[str] = mapped_column(String(10), primary_key=True)
+    progress: Mapped[dict] = mapped_column(JSON, default=dict)
+
+
 class OverworldPeriod(Base):
     __tablename__ = "overworld_periods"
     account_id: Mapped[str] = mapped_column(ForeignKey("accounts.id"), primary_key=True)

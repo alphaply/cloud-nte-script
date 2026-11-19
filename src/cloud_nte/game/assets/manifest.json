@@ -1,4 +1,18 @@
 {
+  "bagel_picker_background": {
+    "file": "bagel_picker_background.png",
+    "reference_width": 1920,
+    "capture_date": "2026-11-19",
+    "source": "Self-captured empty Bagel photo picker, cropped to the thumbnail grid and downsampled",
+    "sha256": "ae878b83cc44c1fa22cee7eafedc285596af6b7b77b2bc5cadd756eea51c2663"
+  },
+  "bagel_unliked": {
+    "file": "bagel_unliked.png",
+    "reference_width": 1920,
+    "capture_date": "2026-11-19",
+    "source": "Self-captured outline heart in Bagel post details",
+    "sha256": "f58cafa9dfd4602e641921d357dcd59f1b517dd879fe31e334d12d8d77ede057"
+  },
   "bp_claimed": {
     "file": "bp_claimed.png",
     "reference_width": 1920,
@@ -184,6 +198,13 @@
       18
     ],
     "sha256": "473c8edf35090b43df1e4d3205f650c0b143c4923cb737fc0db6810973fa8368"
+  },
+  "heist_minimap_landmarks": {
+    "file": "heist_minimap_landmarks.png",
+    "reference_width": 1920,
+    "capture_date": "2026-11-18",
+    "source": "Five minimap wall-layout crops from the verified B route",
+    "sha256": "35e417442677a1a3c174dae73b982508af588dd07cd292d327d907e903186105"
   },
   "party_name_yi": {
     "file": "party_name_yi.png",

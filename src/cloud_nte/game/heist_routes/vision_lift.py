@@ -1,0 +1,141 @@
+"""Visual landmarks at the lobby security gate and the LG1 elevator."""
+
+from functools import lru_cache
+from pathlib import Path
+
+import cv2
+import numpy as np
+
+from cloud_nte.game.combat_hud import portrait_state, reference_frame
+from cloud_nte.game.heist_routes import vision
+
+ASSETS = Path(__file__).resolve().parents[1] / "assets"
+PROMPT_REGION = (1100, 465, 395, 250)
+
+
+def lobby_guard_bar(pixels):
+    """Look for a guard's red HP fill over its narrower silver gauge, outside the player HUD."""
+    scene = cv2.resize(pixels, (960, 540), interpolation=cv2.INTER_AREA)[:480, 35:900]
+    blue, green, red = cv2.split(scene.astype(np.int16))
+    fill = ((red >= 143) & (green < 100) & (red - green >= 80)
+            & (red - blue >= 59) & (abs(green - blue) < 49)).astype(np.uint8)
+    fill = cv2.morphologyEx(fill, cv2.MORPH_OPEN, np.ones((1, 4), np.uint8))
+    _, _, components, _ = cv2.connectedComponentsWithStats(fill)
+    for x, y, w, h, area in components[1:]:
+        if not (4 <= w <= 69 and 1 <= h <= 6 and w >= 2 * h
+                and area >= .6 * w * h and 3 <= y <= 465):
+            continue
+        inner = slice(x + 1, x + w - 1)
+        core = red[y:y + h, inner].max(axis=0)
+        top = red[y - 3:y, inner].min(axis=0)
+        bottom = red[y + h:y + h + 3, inner].min(axis=0)
+        # Effects can wash over part of a wide outline. Keep the stricter
+        # edge and track requirements when only a few red pixels remain.
+        narrow = w < 12
+        edge_fraction = ((core - top >= 62) & (core - bottom >= 62)).mean()
+        if np.median(core) < 169 or edge_fraction < (.72 if narrow else .55):
+            continue
+        if w < 54:
+            # A near-dead guard keeps the empty portion of the full-length track.
+            tail = scene[y + h // 2, x + w + 2:x + 56]
+            if len(tail) < 3 or (tail.max(axis=1) < 118).mean() < (.66 if narrow else .40):
+                continue
+        # The second gauge starts directly under the red one. Red laser lines,
+        # combat effects and the elevator's red fan lack this narrow silver edge.
+        left = max(0, x - 1)
+        strip = scene[y + 2:y + 13, left:left + 12].astype(np.int16)
+        center = strip[2:-2]
+        brightness = strip.mean(axis=2)
+        contrast = brightness[2:-2] - np.minimum(brightness[:-4], brightness[4:])
+        silver = (center.min(axis=2) > 100) & (np.ptp(center, axis=2) < 66) & (contrast > 28)
+        if silver.sum(axis=1).max() >= 6:
+            return True
+    return False
+
+
+def lobby_guard_state(pixels):
+    if lobby_guard_bar(pixels):
+        return "guard"
+    screen = reference_frame(pixels)
+    x, y, w, h = vision.REGIONS["team"]
+    if vision.match(screen[y:y+h, x:x+w], "health_bar_slash", .72) or portrait_state(screen)[0]:
+        return "clear"
+    return None
+
+
+@lru_cache
+def template(name):
+    return cv2.imread(str(ASSETS / f"heist_{name}.png"), cv2.IMREAD_GRAYSCALE)
+
+
+def elevator_prompt(tile):
+    gray = cv2.cvtColor(tile, cv2.COLOR_BGR2GRAY)
+    for name, action, threshold in (("lobby_lg1_destination", "board", .86),
+                                    ("lobby_open_label", "open", .82),
+                                    ("force_open", "lock", .79)):
+        score = cv2.matchTemplate(gray, template(name), cv2.TM_CCOEFF_NORMED)
+        if cv2.minMaxLoc(score)[1] >= threshold:
+            return action
+    return None
+
+
+def blocked_at_security_jamb(pixels):
+    gray = cv2.cvtColor(cv2.resize(pixels, (960, 540)), cv2.COLOR_BGR2GRAY)
+    region = gray[26:106, 100:565]
+    for size in (.94, 1., 1.06):
+        header = cv2.resize(template("lobby_security_jamb"), None, fx=size, fy=size)
+        _, score, _, (x, _) = cv2.minMaxLoc(cv2.matchTemplate(region, header, cv2.TM_CCOEFF_NORMED))
+        if score >= .84 and x + 100 + header.shape[1] / 2 < 410:
+            return True
+    return False
+
+
+def elevator_lamp(pixels, *, red):
+    # The elevator has a semicircular fan over the door. Its illuminated
+    # lower half is wider than its arch. Screen centre excludes HUD icons.
+    scene = cv2.resize(pixels, (512, 288), interpolation=cv2.INTER_AREA)
+    upper = scene[:140, 90:422].astype(np.int16)
+    b, g, r = cv2.split(upper)
+    mask = ((r > 125) & (r - g > 45) & (r - b > 55) if red else
+            (upper.min(axis=2) > 150) & (np.ptp(upper, axis=2) < 60))
+    mask = cv2.morphologyEx(mask.astype(np.uint8), cv2.MORPH_CLOSE, np.ones((3, 5), np.uint8))
+    centers = []
+    for x, y, w, h, area in cv2.connectedComponentsWithStats(mask)[2][1:]:
+        if 16 <= w <= 68 and 8 <= h <= 35 and 1.5 <= w/h <= 2.6 and area >= .53*w*h:
+            fan = mask[y:y+h, x:x+w]
+            if y == 0 or fan[h//2:].mean() > fan[:h//2].mean():
+                centers.append((90 + x + w/2) / 512)
+    return centers[0] if len(centers) == 1 else None
+
+
+@lru_cache
+def lit_fans():
+    # The arch and the spokes separate the white fan from bright combat effects.
+    fan = template("lobby_lit_fan")
+    return [cv2.resize(fan, None, fx=s, fy=s, interpolation=cv2.INTER_AREA)
+            for s in (.47, .59, .72, .85, 1., 1.18, 1.40, 1.66, 1.95)]
+
+
+def open_cabin_center(pixels):
+    """Normalized lobby lift centre, if its white fan and cabin floor are visible."""
+    scene = cv2.resize(pixels, (512, 288), interpolation=cv2.INTER_AREA)
+    gray = cv2.cvtColor(scene[:165, 24:488], cv2.COLOR_BGR2GRAY)
+    for fan in lit_fans():
+        h, w = fan.shape
+        _, score, _, (left, top) = cv2.minMaxLoc(cv2.matchTemplate(gray, fan, cv2.TM_CCOEFF_NORMED))
+        if score < .76:
+            continue
+        x, y = 24 + left + w // 2, top + h // 2
+        light = scene[y-h//5:y+h//6+1, x-w//4:x+w//4+1].astype(np.int16)
+        if ((light.min(2) > 150) & (np.ptp(light, axis=2) < 60)).mean() < .40:
+            continue
+        # At this perspective the patterned ivory floor is just above the
+        # threshold, between 2.25 and 3.25 fan-template widths below its centre.
+        floor = scene[round(y+2.25*w):round(y+3.25*w), x-w//2:x+w//2+1]
+        if not floor.size:
+            continue
+        b, g, r = cv2.split(floor.astype(np.int16))
+        ivory = (g > 105) & (r > 110) & (b > 75) & (abs(r-g) < 64) & (g-b >= -15) & (r-b < 83)
+        if ivory.mean() >= .30 and np.percentile(g, 80) - np.percentile(g, 15) >= 45:
+            return x / 512
+    return None

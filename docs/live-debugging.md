@@ -8,7 +8,7 @@
 uv run python scripts/inspect_game_ui.py --data-dir .data --interactive --skip-basics --pause-on-ready --seconds 1800
 ```
 
-`.data` 是本项目当前本机验收目录。正式安装通常使用 `%LOCALAPPDATA%\CloudNTE`，应传入实际服务的数据目录。按用户当前要求，Windows 和 Docker 的实机调试也使用真正无头模式，保留浏览器会话不意味着弹出窗口；只有用户再次明确要求可见窗口时才添加 `--headed`。Linux 代码需要通过源码挂载提供给诊断容器。
+`.data` 是本项目当前本机验收目录。正式安装通常使用 `%LOCALAPPDATA%\CloudNTE`，应传入实际服务的数据目录。与用户联调时加 `--view-only`，游戏仍以无头模式运行，另开本地只读页面显示实时画面和执行日志。页面地址由本次会话写入 `game-inspection/viewer.json`。用户明确要求操作游戏窗口时才使用 `--headed`。Linux 代码需要通过源码挂载提供给诊断容器。
 
 ## 命令与安全边界
 
