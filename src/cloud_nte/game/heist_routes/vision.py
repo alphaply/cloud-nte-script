@@ -224,9 +224,19 @@ def security_passage_open(pixels):
     # The blue panels behind the second grille have uninterrupted gold trim
     # only after the lattice has folded aside. An interrupted pick leaves the
     # diagonal bars across them.
-    region = cv2.resize(pixels, (480, 270), interpolation=cv2.INTER_AREA)[:160, 32:448]
-    return any(cv2.minMaxLoc(cv2.matchTemplate(region, panel, cv2.TM_CCOEFF_NORMED))[1] >= .86
-               for panel in security_passage_panels())
+    scene = cv2.resize(pixels, (480, 270), interpolation=cv2.INTER_AREA)
+    region = scene[:160, 32:448]
+    if any(cv2.minMaxLoc(cv2.matchTemplate(region, panel, cv2.TM_CCOEFF_NORMED))[1] >= .86
+           for panel in security_passage_panels()):
+        return True
+    # A stunned umbrella guard can hide the full gold pattern. An open grille
+    # still reveals long blue panels beside it. Closed lattice bars divide
+    # these into short pieces, even where the opening is brightly lit.
+    b, g, r = cv2.split(scene[45:167, 175:320].astype(np.int16))
+    blue = ((b > 60) & (b - r > 18) & (b - g > 12)).astype(np.uint8)
+    vertical = cv2.morphologyEx(blue, cv2.MORPH_OPEN, np.ones((46, 3), np.uint8))
+    return any(h >= 65 and 5 <= w <= .32 * h and area >= .55 * w * h
+               for _, _, w, h, area in cv2.connectedComponentsWithStats(vertical)[2][1:])
 
 
 @lru_cache(maxsize=1)

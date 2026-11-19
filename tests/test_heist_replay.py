@@ -380,6 +380,14 @@ def test_second_gate_distinguishes_an_interrupted_pick_from_the_open_passage():
         False, False, True, True]
 
 
+def test_second_gate_reads_the_blue_panels_beside_the_stunned_umbrella_guard():
+    strip = cv2.imread(str(FIXTURES / "heist_lg1/second_gate_umbrella.webp"))
+    for sample, expected in zip(np.vsplit(strip, 2), (False, True)):
+        scene = np.zeros((270, 480, 3), np.uint8)
+        scene[:167, 135:345] = sample
+        assert vision.security_passage_open(scene) == expected
+
+
 @pytest.mark.parametrize("required_picks", [1, 2])
 async def test_second_gate_controls_guard_and_retries_after_interruption(monkeypatch, required_picks):
     route = fake_route()
@@ -405,7 +413,7 @@ async def test_second_gate_controls_guard_and_retries_after_interruption(monkeyp
     route.wait_until = observe
     assert await route.unlock_security_gate()
     assert [op.args[0] for op in route.send_key.await_args_list] == ["e", *(["f"] * required_picks)]
-    assert grille.call_count == 2
+    assert grille.call_count == 1
     assert route.door2_just_opened
     assert await heist.CloudHeistPathB(route).find_interac() is False
     assert not route.door2_just_opened

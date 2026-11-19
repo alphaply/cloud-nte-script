@@ -1049,8 +1049,10 @@ class BrowserHeist:
         async def passage_open():
             return vision.security_passage_open((await self.game.frame(fresh=True)).pixels)
 
-        async def confirmed_open():
-            if not await self.wait_until(passage_open, time_out=1.0, settle_time=.18):
+        async def confirmed_open(*, picked=False):
+            # A fresh full cloud frame can take more than a second. The
+            # finished pick and visible blue panels corroborate one another.
+            if not await self.wait_until(passage_open, time_out=3.5, settle_time=0 if picked else .18):
                 return False
             self.door2_just_opened = True
             self.event("lock_finished", door=2, opened=True, evidence="open_grille")
@@ -1079,7 +1081,7 @@ class BrowserHeist:
                 self.event("lock_animation", door=2, seen=True)
                 await self.wait_until(self.lock_pick_finished, settle_time=.35, time_out=9)
                 await self.sleep(.20)
-                if not await self.force_open_prompt() and await confirmed_open():
+                if not await self.force_open_prompt() and await confirmed_open(picked=True):
                     return True
                 self.game.ctx.log("粉爪 · 第二道门撬锁被打断，继续重试")
             await self.sleep(.08)
