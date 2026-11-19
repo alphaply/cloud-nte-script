@@ -76,7 +76,14 @@ class CloudHeistPathB(HeistPathB):
         await self.send_key_up("f")
         await self.task.wait_gallery_crossing("中央展厅")
         await self.send_key_down("f")
-        await super().cross_central_gallery()
+        # Keep the long counter on Mint's right, as in the reference run.
+        # The full 3.36 s here places her in the scanner lane on its other side.
+        await self.send_key("d", down_time=2.72)
+
+    async def pass_end_of_gallery_counter(self):
+        await super().pass_end_of_gallery_counter()
+        # Restore the remaining lateral distance after passing the counter.
+        await self.send_key("d", down_time=.64)
 
     async def leave_gallery_side_alcove(self):
         # The next patrol crosses the return lane independently of exit one.

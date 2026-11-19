@@ -682,11 +682,7 @@ class HeistPathA(HeistPath):
         await self.sleep(0.13)
         await self.send_key_up("space")
         await self.sleep(7.46)
-        await self.send_key_down("d")
-        await self.sleep(1.31)
-        await self.send_key_up("d")
-        await self.sleep(0.11)
-        await self.send_key_up("w")
+        await self.pass_end_of_gallery_counter()
         await self.switch_to_runner()
         await self.sleep(0.14)
         await self.send_key_down("s")
@@ -764,6 +760,13 @@ class HeistPathA(HeistPath):
         await self.send_key_down("d")
         await self.sleep(3.36)
         await self.send_key_up("d")
+
+    async def pass_end_of_gallery_counter(self):
+        await self.send_key_down("d")
+        await self.sleep(1.31)
+        await self.send_key_up("d")
+        await self.sleep(0.11)
+        await self.send_key_up("w")
 
     async def leave_gallery_side_alcove(self):
         await self.send_key_down("s")

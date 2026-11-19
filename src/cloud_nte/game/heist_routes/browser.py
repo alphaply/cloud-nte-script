@@ -1241,7 +1241,7 @@ class BrowserHeist:
     async def wait_gallery_crossing(self, position="一号撤离点"):
         tile, read_light, clear_window = {
             "一号撤离点": ("gallery_aisle", vision_gallery.patrol_light, .90),
-            "中央展厅": ("gallery_central_lane", vision_gallery.central_patrol_light, .65),
+            "中央展厅": ("gallery_central_lane", vision_gallery.central_patrol_light, None),
             "回程壁龛": ("gallery_side_wall", vision_gallery.side_patrol_light, None),
         }[position]
         self.game.ctx.log(f"粉爪 · {position}观察右侧走廊巡逻扫描")

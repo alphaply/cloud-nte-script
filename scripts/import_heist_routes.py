@@ -78,6 +78,13 @@ def browser_source(source):
         result = result[:begin] + b'        await self.cross_central_gallery()\n' + result[begin+len(crossing):]
         pos = result.index(b'    async def lg2_wp2_to_exit2(')
         result = result[:pos] + b'    async def cross_central_gallery(self):\n' + crossing + b'\n' + result[pos:]
+        turn = (b'        await self.send_key_down("d")\n        await self.sleep(1.31)\n'
+                b'        await self.send_key_up("d")\n        await self.sleep(0.11)\n'
+                b'        await self.send_key_up("w")\n')
+        begin = result.index(turn, result.index(b'        await self.cross_central_gallery()\n'))
+        result = result[:begin] + b'        await self.pass_end_of_gallery_counter()\n' + result[begin+len(turn):]
+        pos = result.index(b'    async def lg2_wp2_to_exit2(')
+        result = result[:pos] + b'    async def pass_end_of_gallery_counter(self):\n' + turn + b'\n' + result[pos:]
         departure = (b'        await self.send_key_down("s")\n        await self.sleep(0.90)\n'
                      b'        await self.send_key_up("s")\n        await self.sleep(0.11)\n'
                      b'        await self.send_key_down("d")\n        await self.sleep(2.02)\n'
