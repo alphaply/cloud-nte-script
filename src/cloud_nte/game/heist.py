@@ -8,7 +8,7 @@ from contextlib import asynccontextmanager
 from cloud_nte.browser import TaskError
 from cloud_nte.game import party
 from cloud_nte.game.combat_hud import portrait_state, reference_frame
-from cloud_nte.game.heist_routes import vision, vision_health
+from cloud_nte.game.heist_routes import vision, vision_gallery, vision_health
 from cloud_nte.game.heist_routes.browser import BrowserHeist, LobbyLiftBoarded, StageReached
 from cloud_nte.game.heist_routes.HeistEntrancePath import HeistEntrancePath
 from cloud_nte.game.heist_routes.HeistPathB import HeistPathB
@@ -31,10 +31,44 @@ STOPS = ("elevator1", "elevator2", "loot", "extraction")
 
 
 class CloudHeistPathB(HeistPathB):
+    async def cross_gallery_to_alcove(self):
+        # In the cloud video the full sprint ends at the wall to the right of
+        # the niche. Backing away from there puts the display case in the lane.
+        await self.send_key_down("d")
+        try:
+            await self.sleep(.20)
+            await self.send_key("lshift")
+            await self.sleep(1.22)
+        finally:
+            await self.send_key_up("d")
+        for attempt in range(5):
+            await self.sleep(.20)
+            center = vision_gallery.alcove_center((await self.task.game.frame(fresh=True)).pixels)
+            self.task.event("gallery_alcove", center=center)
+            if center is None:
+                continue
+            offset = center - .5
+            if abs(offset) <= .05:
+                self.task.game.ctx.log("粉爪 · 薄荷已对正藏品壁龛，按原路线从展柜旁通过")
+                return
+            if attempt < 4:
+                # There is a short acceleration phase from a standstill. A
+                # 60 ms correction can change her facing without moving her.
+                await self.send_key("d" if offset > 0 else "a", down_time=min(.34, .10 + abs(offset)*1.4))
+        raise TaskError("heist_gallery_alcove", "未对正藏品壁龛，停止进入展柜通道")
+
+    async def lg2_wp1_remains(self):
+        await self.task.wait_gallery_crossing()
+        await super().lg2_wp1_remains()
+
     async def lobby_lift_guard_action(self):
         if self.task.roles.get("sakiri_slot") is None:
             return await super().lobby_lift_guard_action()
-        self.task.game.ctx.log("粉爪 · 第一部电梯，战斗位轮换放 E + 点按普攻清除警卫")
+        if self.task.fighter_on_field == str(self.task.roles["sakiri_slot"]):
+            self.task.game.ctx.log("粉爪 · 第一部电梯，早雾长按 E 后原地空格接普攻")
+            # In the live fight the transformation is visible and E is on
+            # cooldown within 0.6 s. Jump as soon as the long press is accepted.
+            await self.send_key("e", down_time=.85)
         await self.task.clear_lobby_lift_guard()
         await self.task.open_and_board_lobby_lift()
 
@@ -69,9 +103,11 @@ class CloudHeistPathB(HeistPathB):
             await self.sleep(.05)
             await self.send_key_down("lshift")
             try:
-                await self.sleep(.20)
-                await self.send_key("d", down_time=.55)
-                await self.sleep(3.65)
+                # Cross the open first grille before angling right. A diagonal
+                # dash in the doorway catches the right jamb and ends the burrow.
+                await self.sleep(.85)
+                await self.send_key("d", down_time=.50)
+                await self.sleep(3.05)
                 # A collision can end the burrow at the near desk. Read the
                 # end of the straight leg before sending the recorded left turn.
                 at_desk = vision.at_reception_desk((await self.task.game.frame(fresh=True)).pixels)
@@ -108,7 +144,13 @@ class CloudHeistPathC(HeistPathC):
 
     async def clear_current_combat(self):
         if self.task.floor == 0:
-            self.task.game.ctx.log("粉爪 C · 大厅接战，使用战斗位轮换放 E + 点按普攻清怪")
+            self.task.game.ctx.log("粉爪 C · 大厅接战，战斗位释放 E 后原地跳攻")
+            sakiri = self.task.roles.get("sakiri_slot")
+            slots = list(map(str, self.task.roles["fighters"]))
+            if sakiri:
+                slots = [str(sakiri), *slots]
+            selected = await self.task._begin_character_switch("fighter", slots, check_switched=True)
+            await self.send_key("e", down_time=.85 if selected == str(sakiri) else .10)
             await self.task.clear_lobby_lift_guard()
             await self.task.open_and_board_lobby_lift()
             return

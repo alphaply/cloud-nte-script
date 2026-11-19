@@ -64,6 +64,14 @@ def browser_source(source):
               f"# Generated from BnanZ0/ok-nte at {REVISION}.\n"
               "# Route A attribution: Bilibili 早柚大魔王丶. See THIRD_PARTY_NOTICES.md.\n\n")
     result = header.encode() + source
+    if b"class HeistPathA(" in result:
+        crossing = (b'        await self.send_key_down("d")\n        await self.sleep(0.2)\n'
+                    b'        await self.send_key("lshift")\n        await self.sleep(1.43)\n'
+                    b'        await self.send_key_up("d")\n')
+        begin = result.index(crossing, result.index(b'    async def lg2_wp1_remains('))
+        result = result[:begin] + b'        await self.cross_gallery_to_alcove()\n' + result[begin+len(crossing):]
+        pos = result.index(b'    async def lg2_wp2_to_exit2(')
+        result = result[:pos] + b'    async def cross_gallery_to_alcove(self):\n' + crossing + b'\n' + result[pos:]
     if b"class HeistPathB(" in result:
         # Keep the original reception crossing callable for the parity audit.
         # The cloud route overrides this one stretch between confirmed doors.

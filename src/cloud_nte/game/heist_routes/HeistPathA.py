@@ -632,11 +632,7 @@ class HeistPathA(HeistPath):
         await self.sleep(0.81)
         await self.send_key_up("a")
         await self.sleep(0.30)
-        await self.send_key_down("d")
-        await self.sleep(0.2)
-        await self.send_key("lshift")
-        await self.sleep(1.43)
-        await self.send_key_up("d")
+        await self.cross_gallery_to_alcove()
         await self.switch_to_runner()
         await self.sleep(0.11)
         await self.send_key_down("w")
@@ -764,6 +760,13 @@ class HeistPathA(HeistPath):
         await self.sleep(0.11)
         await self.send_key_up("f")  # end pick
         await self.sleep(0.11)
+
+    async def cross_gallery_to_alcove(self):
+        await self.send_key_down("d")
+        await self.sleep(0.2)
+        await self.send_key("lshift")
+        await self.sleep(1.43)
+        await self.send_key_up("d")
 
     async def lg2_wp2_to_exit2(self):
         self.log_round_info("LG2 WP2尝试出口2")

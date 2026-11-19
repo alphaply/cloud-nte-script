@@ -455,7 +455,7 @@ async def _heist_probe(game, command):
     from cloud_nte.models import Account, AccountAutomation
     from cloud_nte.routine import HEIST_TEST_TEAM, HeistConfig
 
-    for name in ("vision", "vision_lift", "vision_health", "vision_interaction", "browser", "HeistEntrancePath", "HeistPathA",
+    for name in ("vision", "vision_lift", "vision_health", "vision_interaction", "vision_gallery", "browser", "HeistEntrancePath", "HeistPathA",
                  "HeistPathB", "HeistPathC"):
         reload(import_module(f"cloud_nte.game.heist_routes.{name}"))
     module = reload(import_module("cloud_nte.game.heist"))
@@ -514,7 +514,7 @@ async def _heist_probe(game, command):
                 code = getattr(error, "code", "heist_timeout")
                 game.ctx.log(f"粉爪 · 回放停止 · {code} · {error}")
                 return {"code": code, "message": str(error), "details": diagnostic,
-                        "round_completed": False}
+                        "stages": diagnostic.get("stages", []), "round_completed": False}
     finally:
         game.ctx.persist_state = old_persist
         engine.dispose()
