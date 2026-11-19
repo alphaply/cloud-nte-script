@@ -8,7 +8,7 @@ from contextlib import asynccontextmanager
 from cloud_nte.browser import TaskError
 from cloud_nte.game import party
 from cloud_nte.game.combat_hud import portrait_state, reference_frame
-from cloud_nte.game.heist_routes import vision, vision_gallery, vision_health
+from cloud_nte.game.heist_routes import vision, vision_gallery, vision_health, vision_lift
 from cloud_nte.game.heist_routes.browser import BrowserHeist, LobbyLiftBoarded, StageReached
 from cloud_nte.game.heist_routes.HeistEntrancePath import HeistEntrancePath
 from cloud_nte.game.heist_routes.HeistPathB import HeistPathB
@@ -118,6 +118,46 @@ class CloudHeistPathB(HeistPathB):
             await self.send_key_up("s")
         await self.send_key("f", down_time=.10, after_sleep=.20)
 
+    async def walk_to_office_stair_safe(self):
+        for attempt in range(3):
+            await super().walk_to_office_stair_safe()
+            pixels = (await self.task.game.frame(fresh=True)).pixels
+            if not vision_lift.still_inside_office_stair_door(pixels):
+                return
+            if attempt == 2:
+                raise TaskError("heist_office_stair_door", "薄荷未能从小办公室侧门进入楼梯大厅")
+            self.task.game.ctx.log("粉爪 · 楼梯保险箱前仍在办公室内，退开门柱再从右侧出门")
+            await self.send_key("s", down_time=.60)
+            await self.send_key("d", down_time=.86)
+
+    async def burrow_through_vault_lasers(self):
+        self.task.game.ctx.log("粉爪 · 狗哥沿地毯长按 Shift 穿过镭射网")
+        await self.send_key_up("f")
+        await self.switch_to_avoider(check_switched=True)
+        await self.send_key_down("w")
+        try:
+            await self.sleep(.10)
+            await self.send_key_down("lshift")
+            try:
+                deadline = time.monotonic() + 5.5
+                while time.monotonic() < deadline:
+                    await self.sleep(.23)
+                    frame = await self.task.game.frame(fresh=True)
+                    position = await asyncio.to_thread(vision_gallery.vault_minimap_position, frame.pixels)
+                    if position is not None and position[1] >= vision_gallery.VAULT_LASER_EXIT_Y:
+                        break
+                else:
+                    raise TaskError("heist_vault_burrow", "潜行后未到镭射网外的走廊")
+            finally:
+                await self.send_key_up("lshift")
+        finally:
+            await self.send_key_up("w")
+        await self.switch_to_runner(check_switched=True)
+        await self.send_key_down("f")
+        self.task.event("vault_lasers_crossed", position=position)
+        self.task.game.ctx.log("粉爪 · 已穿出镭射网，切回薄荷前往彩窗路口")
+        return position
+
     async def leave_laser_room(self):
         async def corridor():
             frame = await self.task.game.frame(fresh=True)
@@ -157,9 +197,17 @@ class CloudHeistPathB(HeistPathB):
         else:
             raise TaskError("heist_laser_aisle", "未对正镭射房出口地毯")
 
+        approach = 4.40
+        if (position is not None and position[1] < vision_gallery.VAULT_LASER_EXIT_Y
+                and self.task.roles.get("method") == "shift" and self.task.roles.get("avoider")):
+            frame = await self.task.game.frame(fresh=True)
+            beams, _ = await asyncio.to_thread(vision_gallery.laser_corridor, frame.pixels)
+            if beams:
+                position = await self.burrow_through_vault_lasers()
+                approach = max(0., min(4.40, (vision_gallery.VAULT_JUNCTION_Y - position[1] - 9) / 26))
         await self.send_key_down("w")
         try:
-            await self.sleep(4.40)
+            await self.sleep(approach)
             deadline = time.monotonic() + 8
             while True:
                 position, beams, glass = await corridor()

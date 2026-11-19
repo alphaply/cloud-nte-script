@@ -260,6 +260,12 @@ def test_lobby_lamp_spokes_distinguish_the_closed_door_from_red_combat_effects()
         assert bool(list(vision_lift.framed_lift_fans(scene, red=True))) == (expected == "red")
 
 
+def test_office_stair_safe_floor_distinguishes_the_atrium_from_the_inner_jamb():
+    samples = cv2.imread(str(Path(__file__).parent / "fixtures/heist_lg1/office_stair_side_door.webp"))
+    assert [vision_lift.still_inside_office_stair_door(frame)
+            for frame in np.vsplit(samples, 2)] == [False, True]
+
+
 def test_open_lobby_cabin_requires_the_visible_floor_below_the_white_fan():
     strip = cv2.imread(str(Path(__file__).parent / "fixtures/heist_lobby_cabin_states.jpg"))
     red_closed, white_closed, opening, open_from_distance = np.vsplit(strip, 4)

@@ -19,6 +19,7 @@ ENEMY_REGION = (160, 24, 1540, 640, 770, 320)
 # Minimap pixels on the vault plan. The entry walk follows this column from
 # the transverse gallery into the aisle between the two rows of exhibits.
 VAULT_AISLE_X = 76
+VAULT_LASER_EXIT_Y = 158
 VAULT_JUNCTION_Y = 237
 
 

@@ -156,6 +156,18 @@ def office_lift_center(pixels):
     return center
 
 
+def still_inside_office_stair_door(pixels):
+    # The safe beside the stairs stands on blue marble. From the inner jamb,
+    # Mint still faces beige wallpaper above the gold and black parquet.
+    scene = cv2.resize(pixels, (480, 270), interpolation=cv2.INTER_AREA)
+    b, g, r = cv2.split(scene.astype(np.int16))
+    beige = (r > 77) & (g > 56) & (r > g + 5) & (g > b + 4) & (r > b + 14)
+    gold = (r > 85) & (g > 59) & (r > g + 10) & (g > b + 10) & (r > b + 24)
+    blue = (b > 55) & (b > r + 16) & (b > g + 5)
+    return (beige[53:140, 35:215].mean() > .35 and gold[210:255, 41:221].mean() > .20
+            and blue[38:212, 35:300].mean() < .11)
+
+
 def office_safe_pair(pixels):
     """Two outlined freestanding safes flank the carpet after the office lasers."""
     scene = cv2.resize(pixels, (960, 540), interpolation=cv2.INTER_AREA)

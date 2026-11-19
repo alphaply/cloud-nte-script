@@ -435,7 +435,7 @@ async def test_knight_walk_excludes_the_stopped_time_from_forward_movement(monke
 
 
 async def test_vault_walk_centers_on_the_aisle_then_reaches_the_transverse_gallery(monkeypatch):
-    route = SimpleNamespace(game=SimpleNamespace(ctx=Mock(), frame=AsyncMock()), event=Mock(),
+    route = SimpleNamespace(game=SimpleNamespace(ctx=Mock(), frame=AsyncMock()), event=Mock(), roles={"method": "attack"},
                             sleep=AsyncMock(), send_key=AsyncMock(), send_key_down=AsyncMock(),
                             send_key_up=AsyncMock())
     positions = [(90, 54), (76, 54), (76, 160), (75, 241)]
@@ -445,6 +445,20 @@ async def test_vault_walk_centers_on_the_aisle_then_reaches_the_transverse_galle
     route.send_key_down.assert_awaited_once_with("w")
     route.send_key_up.assert_awaited_once_with("w")
     route.event.assert_called_with("vault_gallery_junction", position=(75, 241))
+
+
+async def test_vault_burrow_holds_forward_and_shift_until_past_the_beams(monkeypatch):
+    task = fake_route()
+    task.game.frame = AsyncMock()
+    task.sleep, task.send_key_down, task.send_key_up = AsyncMock(), AsyncMock(), AsyncMock()
+    route = heist.CloudHeistPathB(task)
+    route.switch_to_avoider, route.switch_to_runner = AsyncMock(), AsyncMock()
+    monkeypatch.setattr(vision_gallery, "vault_minimap_position", Mock(side_effect=[(77, 97), (76, 165)]))
+    assert await route.burrow_through_vault_lasers() == (76, 165)
+    assert task.send_key_down.await_args_list == [call("w"), call("lshift"), call("f")]
+    assert task.send_key_up.await_args_list == [call("f"), call("lshift"), call("w")]
+    route.switch_to_avoider.assert_awaited_once_with(check_switched=True)
+    route.switch_to_runner.assert_awaited_once_with(check_switched=True)
 
 
 def test_central_carpet_locates_the_recorded_waiting_position_across_different_approaches():
