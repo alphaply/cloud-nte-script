@@ -6,11 +6,20 @@ from pathlib import Path
 import cv2
 import numpy as np
 
+from cloud_nte.game import overworld_field
 from cloud_nte.game.combat_hud import portrait_state, reference_frame
 from cloud_nte.game.heist_routes import vision
 
 ASSETS = Path(__file__).resolve().parents[1] / "assets"
 PROMPT_REGION = (1100, 465, 395, 250)
+
+
+def lobby_camera_view(pixels):
+    # The lobby minimap has a dark floor behind the bright camera cone.
+    mini = overworld_field.minimap(reference_frame(pixels))
+    ring = overworld_field.cone_ring(mini)
+    bearing = overworld_field.cone_bearing(ring, np.full_like(ring, round(np.median(ring))))
+    return mini, bearing
 
 
 def lobby_guard_bar(pixels):

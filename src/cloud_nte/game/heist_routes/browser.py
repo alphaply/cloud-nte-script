@@ -11,6 +11,7 @@ from types import SimpleNamespace
 import cv2
 
 from cloud_nte.browser import TaskError
+from cloud_nte.game.overworld_field import CameraSweep
 from cloud_nte.game.combat_capture import VideoTileSource
 from cloud_nte.game.combat_hud import portrait_tiles
 from cloud_nte.game.heist_routes import vision, vision_gallery, vision_lift
@@ -93,6 +94,7 @@ class BrowserHeist:
         self.reception_recovery_attempted = False
         self.lobby_lift_reached = False
         self.last_unlocked_lift = None
+        self.lobby_fight_heading = None
         self.stages = []
         self.segment = "入场"
         self.started = time.perf_counter()
@@ -499,6 +501,7 @@ class BrowserHeist:
         await self.sleep(.40)
 
     async def observe_lobby_guard(self):
+        """Return guard sightings on unlock, or request a grounded look after combat goes quiet."""
         clear_since = None
         previous_clear = None
         last_video = None
@@ -506,14 +509,22 @@ class BrowserHeist:
         unlocked_samples = 0
         last_unlock = None
         sightings = 0
+        quiet_since = None
         while True:
             frame = await self.game.frame(fresh=True)
             video = self.game.last_video
-            state, center = None, None
-            if video is not None and video != last_video:
-                state, center = await asyncio.to_thread(vision_lift.lobby_guard_and_lift, frame.pixels)
+            if video is None or video == last_video:
+                await self.sleep(.20)
+                continue
+            state, center = await asyncio.to_thread(vision_lift.lobby_guard_and_lift, frame.pixels)
             last_video = video
             now = time.monotonic()
+            if self.lobby_fight_heading is None and state in ("guard", "locked", "unlocked"):
+                _, self.lobby_fight_heading = vision_lift.lobby_camera_view(frame.pixels)
+            if state in ("clear", "locked", "unlocked"):
+                quiet_since = now if quiet_since is None else quiet_since
+            else:
+                quiet_since = None
             if state in ("clear", "unlocked"):
                 if previous_clear is None or now - previous_clear > 2.5:
                     clear_since = now
@@ -536,7 +547,54 @@ class BrowserHeist:
                 sightings += state == "guard"
                 previous_clear = None
                 self.last_unlocked_lift = None
+            if quiet_since is not None and now - quiet_since >= 7:
+                self.event("lift_guard_quiet", guard_frames=sightings)
+                return None
             await self.sleep(.20)
+
+    async def inspect_lobby_lift_at_rest(self):
+        # Sakiri and her umbrella can cover the unlocked fan on every jump.
+        await self.sleep(.55)
+        frame = await self.game.frame(fresh=True)
+        mini, bearing = vision_lift.lobby_camera_view(frame.pixels)
+        target = self.lobby_fight_heading
+        if bearing is not None and target is not None:
+            delta = (target - bearing + 180) % 360 - 180
+            if abs(delta) >= 45:
+                self.game.ctx.log(f"粉爪 · 受击后镜头偏转 {abs(delta):.0f}°，原地转回第一部电梯")
+                sweep = CameraSweep(mini, 1 if delta > 0 else -1)
+                for _ in range(10):
+                    sweep.direction = 1 if delta > 0 else -1
+                    await sweep.step(self.game, short=True)
+                    frame = await self.game.frame(fresh=True)
+                    mini, bearing = vision_lift.lobby_camera_view(frame.pixels)
+                    sweep.observe(mini)
+                    if bearing is None:
+                        return False
+                    delta = (target - bearing + 180) % 360 - 180
+                    if abs(delta) < 14:
+                        break
+                else:
+                    return False
+
+        previous_video = None
+        matches = 0
+        deadline = Timer(2.8)
+        while not deadline.expired():
+            video = self.game.last_video
+            if video is not None and video != previous_video:
+                previous_video = video
+                state, center = await asyncio.to_thread(vision_lift.lobby_guard_and_lift, frame.pixels)
+                if state == "guard":
+                    return False
+                matches = matches + 1 if state == "unlocked" else 0
+                if matches >= 2:
+                    if center is not None:
+                        self.last_unlocked_lift = (time.monotonic(), center)
+                    return True
+            await self.sleep(.12)
+            frame = await self.game.frame(fresh=True)
+        return False
 
     async def clear_lobby_lift_guard(self):
         slots = [str(slot) for slot in self.roles["fighters"]]
@@ -551,6 +609,8 @@ class BrowserHeist:
                 while not deadline.expired():
                     if observer.done():
                         sightings = observer.result()
+                        if sightings is None and not await self.inspect_lobby_lift_at_rest():
+                            break
                         self.event("lift_guard_clear", attacks=attacks, guard_frames=sightings)
                         self.game.ctx.log(f"粉爪 · 守卫血条消失，第一部电梯已解锁，共跳攻 {attacks} 次")
                         return

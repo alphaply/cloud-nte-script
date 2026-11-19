@@ -89,6 +89,32 @@ def guard_route():
     return route
 
 
+def test_lift_camera_cone_tracks_the_turn_after_a_hit():
+    tiles = cv2.imread(str(Path(__file__).parent / "fixtures/heist_lg1/lift_camera_cones.webp"))
+    frame = np.zeros((540, 960, 3), np.uint8)
+    for tile, expected in zip(np.vsplit(tiles, 3), [0, 114, 0]):
+        frame[31:107, 40:116] = tile
+        assert vision_lift.lobby_camera_view(frame)[1] == pytest.approx(expected, abs=4)
+
+
+@pytest.mark.parametrize(("states", "expected"), [(["clear", "unlocked", "unlocked"], True),
+                                                  (["clear", "guard"], False)])
+async def test_grounded_lift_check_still_needs_the_door_to_unlock(monkeypatch, states, expected):
+    route = guard_route()
+    route.lobby_fight_heading = 0.
+    frames = iter(enumerate(states, 1))
+
+    async def frame(*, fresh):
+        route.game.last_video, state = next(frames)
+        return SimpleNamespace(pixels=state)
+
+    route.sleep = AsyncMock()
+    route.game.frame = frame
+    monkeypatch.setattr(vision_lift, "lobby_camera_view", lambda _: (None, 0.))
+    monkeypatch.setattr(vision_lift, "lobby_guard_and_lift", lambda state: (state, .54))
+    assert await route.inspect_lobby_lift_at_rest() is expected
+
+
 async def test_guard_clear_needs_fresh_consecutive_frames_with_visible_hud(monkeypatch):
     route = guard_route()
     states = iter([(1, "guard"), (2, "clear"), (3, "clear"), (4, "clear"), (5, "clear"),
@@ -104,6 +130,7 @@ async def test_guard_clear_needs_fresh_consecutive_frames_with_visible_hud(monke
         return SimpleNamespace(pixels=state)
 
     monkeypatch.setattr(browser, "time", SimpleNamespace(monotonic=lambda: now))
+    monkeypatch.setattr(vision_lift, "lobby_camera_view", lambda _: (None, 0.))
     monkeypatch.setattr(vision_lift, "lobby_guard_and_lift", lambda p: (p, .53 if p == "unlocked" else None))
     route.sleep = AsyncMock()
     route.game.frame = frame
