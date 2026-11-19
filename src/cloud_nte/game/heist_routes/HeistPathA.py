@@ -260,11 +260,11 @@ class HeistPathA(HeistPath):
         await self.send_key_up('w')
         await self.sleep(0.11)
         await self.send_key_up('f')
-        runup = await self.wait_for_laser_window('corridor_1')
+        await self.sleep(2.93)
         await self.send_key_down('w')
-        await self.sleep(2.01 + runup)
+        await self.sleep(2.01)
         await self.send_key_up('w')
-        await self.wait_for_laser_window('corridor_2')
+        await self.sleep(0.44)
         await self.start_interaction_watch()
         await self.send_key_down('w')
         await self.sleep(8.51)
@@ -594,7 +594,8 @@ class HeistPathA(HeistPath):
 
     async def lg2_wp1_remains(self):
         self.log_round_info('LG2 WP1剩余路线')
-        await self.wait_for_gallery_scanner()
+        if not self.exit_state[1]:
+            await self.wait_for_gallery_scanner()
         await self.send_key_down('w')
         await self.sleep(0.2)
         await self.send_key('lshift')

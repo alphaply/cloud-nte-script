@@ -266,6 +266,7 @@ class VisualGame:
             # The waypoint grows slightly when it becomes an off-screen arrow.
             hits = []
             factors = {
+                "dialog_skip": (.9, .95, 1),
                 "treasure": (0.95, 1, 1.05, 1.1, 1.15),
                 "map_tower": (0.95, 1, 1.05),
             }.get(name, (1,))

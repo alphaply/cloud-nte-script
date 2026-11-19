@@ -54,7 +54,7 @@ async def inspect(args):
             settings.chrome_path, args.data_dir / "profiles" / account_id, headless=not args.headed
         ) as browser, InspectionViewer(
             browser, output, enabled=getattr(args, "view_only", False)
-        ):
+        ) as viewer:
             if args.no_pointer_lock:
                 await browser.context.add_init_script("""(() => {
                     const original = Element.prototype.requestPointerLock;
@@ -127,6 +127,7 @@ async def inspect(args):
                         stream_event("sample_unavailable")
                     await asyncio.sleep(2)
 
+            viewer.log("诊断观看页已就绪，正在核对云游戏账号")
             await site.open()
             await site.require_identity(identity)
             balance = await site.ready_balance()
@@ -134,6 +135,7 @@ async def inspect(args):
             print(json.dumps({"balance": balance, "budget_seconds": budget}), flush=True)
 
             def emit(message):
+                viewer.log(message)
                 print(json.dumps({"message": message}, ensure_ascii=True), flush=True)
 
             progress_file = output / f"progress-{time.time_ns()}.jsonl"
@@ -142,6 +144,13 @@ async def inspect(args):
             monitoring = asyncio.create_task(monitor_stream())
 
             def record_progress(event):
+                if event.get("type") in {"task_phase", "combat_event", "step_result"}:
+                    viewer.log(event.get("message") or (event.get("details") or {}).get("message"))
+                elif event.get("type") == "combat_summary":
+                    details = event.get("details") or {}
+                    viewer.log(f"战斗统计　普攻 {details.get('attack_clicks', 0)} 次，"
+                               f"技能 {details.get('skill_inputs', 0)} 次，换人 {details.get('switches_confirmed', 0)} 次"
+                               + (f"，全队轮转 {details['party_rounds']} 轮" if "party_rounds" in details else ""))
                 if event.get("type") not in {
                     "step_result",
                     "combat_summary",
@@ -464,6 +473,7 @@ async def inspect(args):
                                         result = asdict(await getattr(daily, name)(game))
                                     elif name == "map":
                                         await game.ensure_map()
+                                        viewer.log("已恢复大世界操作")
                                         result = {"map_ready": True}
                                     elif name == "pause":
                                         parking.game = game
@@ -697,6 +707,7 @@ async def inspect(args):
                                             "video_layout_unstable",
                                             "provider_network_error",
                                             "network_offline",
+                                            "overworld_retreat_unconfirmed",
                                         }
                                         or name in {"pause", "standby", "teleport_safe"}
                                         or exc.code.startswith("inspection_")

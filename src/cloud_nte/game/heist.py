@@ -172,16 +172,18 @@ async def open_entry_panel(game, *, teleport=True):
         choice = participation_choice(frame.pixels)
         if choice or (choice := await game.find("我要参加", (.66, .40, .29, .18), contains=True)):
             break
+        await advance_dialog(game, fresh=False)
         await asyncio.sleep(.3)
     else:
         raise TaskError("heist_entry_dialog_missing", "未确认小吱的参加选项")
     await game.tap(choice.x, choice.y)
     deadline = time.monotonic()+20
     while time.monotonic() < deadline:
-        if await game.find("挑战时间", (.61, .46, .31, .08), fresh=True):
+        if await advance_dialog(game):
+            continue
+        if await game.find("挑战时间", (.61, .46, .31, .08)):
             await game.wait_text("粉爪大劫案", (.59, .04, .3, .13))
             return
-        await advance_dialog(game)
         await asyncio.sleep(.3)
     raise TaskError("heist_entry_panel_missing", "未确认粉爪挑战面板，未点击进入")
 
@@ -247,7 +249,7 @@ async def wait_round_ready(game, *, timeout=90):
             # Cloud capture may miss the brief HUD before the intro. A verified
             # story-skip UI is independent evidence; a generic black/loading
             # frame is not. Preserve the upstream skip-dialog behavior.
-            if await advance_dialog(game):
+            if await advance_dialog(game, fresh=False):
                 seen_intro = True
         await asyncio.sleep(.15)
     raise TaskError("heist_entry_unconfirmed", "未确认粉爪入场转场完成，停止路线",

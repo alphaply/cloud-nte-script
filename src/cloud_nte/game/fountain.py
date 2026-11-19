@@ -349,14 +349,15 @@ async def remember_skip_today(game):
     await game.capture_evidence("dialog_skip_remember_today")
 
 
-async def advance_dialog(game):
-    if await game.find("是否跳过剧情", (0.33, 0.37, 0.34, 0.1), contains=True, fresh=True):
+async def advance_dialog(game, *, fresh=True):
+    icons = await game.markers("dialog_skip", (0.93, 0.02, 0.06, 0.075), fresh=fresh)
+    if len(icons) == 1:
+        await game.tap(icons[0].x, icons[0].y, settle=.4)
+        game.ctx.log("剧情：已点击右上角跳过")
+        return True
+    if await game.find("是否跳过剧情", (0.33, 0.37, 0.34, 0.1), contains=True):
         await remember_skip_today(game)
         await game.click_text("确认", (0.55, 0.57, 0.18, 0.09), settle=1)
-        return True
-    icons = await game.markers("dialog_skip", (0.93, 0.02, 0.06, 0.075), fresh=True)
-    if len(icons) == 1:
-        await game.tap(icons[0].x, icons[0].y, settle=0.7)
         return True
     return False
 

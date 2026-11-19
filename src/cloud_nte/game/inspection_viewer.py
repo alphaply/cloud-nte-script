@@ -6,6 +6,7 @@ import json
 import secrets
 import threading
 import time
+from collections import deque
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 from cloud_nte.browser import BrowserSession
@@ -32,17 +33,21 @@ CAPTURE = """() => {
 
 PAGE = """<!doctype html><html lang="zh-CN"><meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
-<title>粉爪大劫案 · 只读观看</title>
+<title>云游戏诊断 · 只读观看</title>
 <style>
 *{box-sizing:border-box}body{margin:0;background:#0d1018;color:#e8eaf1;
 font:15px system-ui,"Microsoft YaHei",sans-serif;height:100vh;display:flex;flex-direction:column}
 header{padding:12px 20px;display:flex;align-items:center;justify-content:space-between;gap:16px}
-strong{font-size:16px}span{color:#93dfb3}main{min-height:0;flex:1;display:grid;place-items:center}
-img{width:100%;height:100%;object-fit:contain;user-select:none;pointer-events:none}
+strong{font-size:16px}#status{color:#93dfb3}main{min-height:0;flex:1;display:flex;flex-direction:column}
+img{flex:1;min-height:0;width:100%;object-fit:contain;user-select:none;pointer-events:none}
+aside{margin:4px 16px 0;padding:8px 12px;background:#171d28;border-radius:6px}
+ol{margin:6px 0 0;padding:0;list-style:none;height:clamp(65px,15vh,140px);overflow:auto}
+li{font-size:13px;line-height:1.45}time{color:#a8b7c9;margin-right:10px;font-variant-numeric:tabular-nums}
 footer{padding:10px 20px;color:#a5adbf;font-size:13px;text-align:center}
 </style>
-<header><strong>粉爪大劫案</strong><span id="status">等待游戏画面</span></header>
-<main><img id="picture" draggable="false" alt="游戏实时画面"></main>
+<header><strong>云游戏诊断</strong><span id="status">等待游戏画面</span></header>
+<main><img id="picture" draggable="false" alt="游戏实时画面"><aside><strong>执行日志</strong>
+<ol id="events" aria-label="执行日志"></ol></aside></main>
 <footer>只读观看 · 鼠标、键盘和滚轮不会传给游戏</footer>
 <script>
 let previous=null;
@@ -59,6 +64,24 @@ async function refresh(){
 }
 function statusText(text){document.getElementById('status').textContent=text;}
 refresh();
+let cursor=0;
+async function logs(){
+ try{
+  const response=await fetch('events.json',{cache:'no-store'});
+  if(response.ok){
+   const list=document.getElementById('events'), bottom=list.scrollTop+list.clientHeight>=list.scrollHeight-6;
+   for(const item of await response.json()){
+    if(item.id<=cursor)continue;
+    const line=document.createElement('li'),clock=document.createElement('time');
+    clock.textContent=item.time;line.append(clock,document.createTextNode(item.message));list.append(line);cursor=item.id;
+   }
+   while(list.children.length>100)list.firstChild.remove();
+   if(bottom)list.scrollTop=list.scrollHeight;
+  }
+ }catch{}
+ setTimeout(logs,500);
+}
+logs();
 </script></html>"""
 
 
@@ -72,6 +95,17 @@ class InspectionViewer:
         self.server = self.thread = self.task = self.window = None
         self.prefix = "/" + secrets.token_urlsafe(24) + "/"
         self.url = None
+        self.events = deque(maxlen=100)
+        self.event_lock = threading.Lock()
+        self.event_id = 0
+
+    def log(self, message):
+        if not self.enabled or not isinstance(message, str) or not message:
+            return
+        with self.event_lock:
+            self.event_id += 1
+            self.events.append({"id": self.event_id, "time": time.strftime("%H:%M:%S"),
+                                "message": message[:320]})
 
     def start_server(self):
         owner = self
@@ -80,6 +114,10 @@ class InspectionViewer:
             def do_GET(self):
                 if self.path == owner.prefix:
                     data, content_type = PAGE.encode("utf-8"), "text/html; charset=utf-8"
+                elif self.path == owner.prefix + "events.json":
+                    with owner.event_lock:
+                        data = json.dumps(list(owner.events), ensure_ascii=False).encode("utf-8")
+                    content_type = "application/json; charset=utf-8"
                 elif self.path == owner.prefix + "frame.jpg":
                     owner.last_request = time.monotonic()
                     frame = owner.frame

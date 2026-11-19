@@ -691,13 +691,6 @@ class BrowserRoute:
 
     async def wait_and_interact(self, direction=None, interact=True, key_up_sleep=.7,
                                 is_lock=False, time_out=10, raise_timeout=True):
-        if (is_lock and self.floor == 1 and self.segment.startswith("LG1 WP5")
-                and not self.second_elevator_combat_checked):
-            from cloud_nte.game.heist_combat import clear_door_combat
-
-            self.game.ctx.log("粉爪：第二部电梯先轮放技能和大招清怪，再定位电梯交互")
-            await clear_door_combat(self, rotation=True)
-            self.second_elevator_combat_checked = True
         # Every imported bare call is a required waypoint, except the laser-room
         # probe that explicitly passes raise_timeout=False. Never ignore a failed
         # required door and execute the next recorded movement segment.
