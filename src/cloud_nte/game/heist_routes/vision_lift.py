@@ -129,13 +129,13 @@ def lobby_guard_and_lift(pixels):
     screen = reference_frame(pixels)
     x, y, w, h = PROMPT_REGION
     prompt = elevator_prompt(screen[y:y+h, x:x+w])
-    white = elevator_lamp(pixels, red=False)
     if prompt in ("open", "board"):
-        return "unlocked", white
-    red = elevator_lamp(pixels, red=True)
-    if white is not None and (red is None or abs(white - red) > .10):
-        return "unlocked", white
-    return ("locked" if red is not None else "clear"), None
+        return "unlocked", elevator_lamp(pixels, red=False)
+    scene = cv2.resize(pixels, (512, 288), interpolation=cv2.INTER_AREA)
+    white = next(framed_lift_fans(scene), None)
+    if white is not None:
+        return "unlocked", white[0] / 512
+    return ("locked" if next(framed_lift_fans(scene, red=True), None) else "clear"), None
 
 
 def office_lift_center(pixels):
@@ -195,19 +195,31 @@ def lit_fans():
             for s in (.47, .59, .72, .85, 1., 1.18, 1.40, 1.66, 1.95)]
 
 
-def open_cabin_center(pixels):
-    """Normalized lobby lift centre, if its white fan and cabin floor are visible."""
-    scene = cv2.resize(pixels, (512, 288), interpolation=cv2.INTER_AREA)
-    gray = cv2.cvtColor(scene[:165, 24:488], cv2.COLOR_BGR2GRAY)
+def framed_lift_fans(scene, *, red=False, threshold=.80):
+    # The door arch and radial spokes distinguish the lamp from Sakiri's red
+    # clothing below it. The red channel preserves the lit spokes of a locked door.
+    upper = scene[:165, 24:488]
+    gray = upper[:, :, 2] if red else cv2.cvtColor(upper, cv2.COLOR_BGR2GRAY)
     for fan in lit_fans():
         h, w = fan.shape
         _, score, _, (left, top) = cv2.minMaxLoc(cv2.matchTemplate(gray, fan, cv2.TM_CCOEFF_NORMED))
-        if score < .76:
+        if score < threshold:
             continue
         x, y = 24 + left + w // 2, top + h // 2
         light = scene[y-h//5:y+h//6+1, x-w//4:x+w//4+1].astype(np.int16)
-        if ((light.min(2) > 150) & (np.ptp(light, axis=2) < 60)).mean() < .40:
-            continue
+        if red:
+            b, g, r = cv2.split(light)
+            illuminated = (r > 125) & (r-g > 45) & (r-b > 55)
+        else:
+            illuminated = (light.min(2) > 150) & (np.ptp(light, axis=2) < 60)
+        if illuminated.mean() >= .40:
+            yield x, y, w
+
+
+def open_cabin_center(pixels):
+    """Normalized lobby lift centre, if its white fan and cabin floor are visible."""
+    scene = cv2.resize(pixels, (512, 288), interpolation=cv2.INTER_AREA)
+    for x, y, w in framed_lift_fans(scene, threshold=.76):
         # At this perspective the patterned ivory floor is just above the
         # threshold, between 2.25 and 3.25 fan-template widths below its centre.
         floor = scene[round(y+2.25*w):round(y+3.25*w), x-w//2:x+w//2+1]

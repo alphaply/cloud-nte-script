@@ -251,6 +251,15 @@ def test_elevator_lamp_changes_color_at_the_same_location():
     assert vision_lift.elevator_lamp(scene, red=False) == pytest.approx(.4, abs=.01)
 
 
+def test_lobby_lamp_spokes_distinguish_the_closed_door_from_red_combat_effects():
+    samples = cv2.imread(str(Path(__file__).parent / "fixtures/heist_lg1/lobby_jump_lamps.webp"))
+    scene = np.zeros((288, 512, 3), np.uint8)
+    for tile, expected in zip(np.vsplit(samples, 3), ["red", "white", None]):
+        scene[:165, 24:488] = tile
+        assert bool(list(vision_lift.framed_lift_fans(scene))) == (expected == "white")
+        assert bool(list(vision_lift.framed_lift_fans(scene, red=True))) == (expected == "red")
+
+
 def test_open_lobby_cabin_requires_the_visible_floor_below_the_white_fan():
     strip = cv2.imread(str(Path(__file__).parent / "fixtures/heist_lobby_cabin_states.jpg"))
     red_closed, white_closed, opening, open_from_distance = np.vsplit(strip, 4)

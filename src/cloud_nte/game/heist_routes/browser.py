@@ -547,7 +547,8 @@ class BrowserHeist:
                 sightings += state == "guard"
                 previous_clear = None
                 self.last_unlocked_lift = None
-            if quiet_since is not None and now - quiet_since >= 7:
+            if (quiet_since is not None and now - quiet_since >= 7
+                    and (last_unlock is None or now - last_unlock > 2.5)):
                 self.event("lift_guard_quiet", guard_frames=sightings)
                 return None
             await self.sleep(.20)
@@ -1317,14 +1318,17 @@ class BrowserHeist:
         if found != "preview":
             raise AbortException(f"{self.segment}：撤离点反馈未确认")
 
-        await self.game.click_text("暂不撤离", (.26, .62, .26, .18), contains=True, timeout=4, settle=.18)
+        await self.sleep(.30)
 
         async def back_in_gallery():
-            return not await self.extract_panel() and await self.team_visible()
+            if await self.extract_panel():
+                await self.send_key("esc", down_time=.08, interval=1.5)
+                return False
+            return await self.team_visible()
 
         if not await self.wait_until(back_in_gallery, time_out=5, settle_time=.22):
-            raise AbortException("选择暂不撤离后未回到藏品层")
-        self.event("exit_available", evidence="暂不撤离后恢复角色界面")
+            raise AbortException("按 Esc 关闭撤离预览后未回到藏品层")
+        self.event("exit_available", evidence="关闭撤离预览后恢复角色界面")
         return True
 
     async def wait_gallery_crossing(self, position="一号撤离点"):

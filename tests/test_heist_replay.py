@@ -651,16 +651,18 @@ async def test_office_hud_visible_with_dim_health_text():
 
 async def test_exit_preview_waits_for_panel_after_hud_has_closed():
     route = fake_route()
-    route.game.click_text = AsyncMock()
+    route.sleep = AsyncMock()
     route.wait_until = AsyncMock(side_effect=["prompt", "preview", True])
     route.send_key = AsyncMock()
     assert await route.try_open_exit()
     route.send_key.assert_awaited_once_with("f", down_time=.06)
-    assert route.game.click_text.await_args.args[0] == "暂不撤离"
     restored = route.wait_until.await_args_list[-1].args[0]
-    route.extract_panel = AsyncMock(side_effect=[True, False, False])
+    route.extract_panel = AsyncMock(side_effect=[True, True, False, False])
     route.team_visible = AsyncMock(side_effect=[False, True])
-    assert [await restored(), await restored(), await restored()] == [False, False, True]
+    assert [await restored() for _ in range(4)] == [False, False, False, True]
+    assert route.send_key.await_args_list == [call("f", down_time=.06),
+                                              call("esc", down_time=.08, interval=1.5),
+                                              call("esc", down_time=.08, interval=1.5)]
 
 
 async def test_second_gate_reapproaches_when_displaced_from_prompt(monkeypatch):
