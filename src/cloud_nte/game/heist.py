@@ -73,11 +73,27 @@ class CloudHeistPathB(HeistPathB):
             await self.send_key_up("w")
 
     async def cross_central_gallery(self):
-        # From the striped edge of the carpet the runner can see the patrol
-        # at the far end of the counter before crossing into its path.
         await self.send_key_up("f")
-        await self.task.wait_gallery_crossing("中央展厅")
-        await self.send_key("d", down_time=1.55, after_sleep=.16)
+        # Missing the jump over the low couch can leave Mint another counter
+        # width to the left. The scanner passes directly over that cross aisle.
+        # The reference runner watches it from the carpet's right border.
+        for attempt in range(4):
+            pixels = (await self.task.game.frame(fresh=True)).pixels
+            edge = vision_gallery.central_carpet_right_edge(pixels)
+            self.task.event("gallery_carpet_edge", right=edge)
+            if edge is not None and abs(edge - .455) <= .052:
+                break
+            if attempt == 3:
+                raise TaskError("heist_gallery_carpet", "未到达中央地毯右侧黑白边线")
+            if edge is None:
+                if attempt:
+                    raise TaskError("heist_gallery_carpet", "横移后未看到中央地毯右侧边线")
+                await self.send_key("d", down_time=1.55, after_sleep=.18)
+            else:
+                offset = edge - .455
+                await self.send_key("d" if offset > 0 else "a",
+                                    down_time=min(2.85, .14 + abs(offset) * 2.85), after_sleep=.18)
+        self.task.game.ctx.log("粉爪 · 薄荷已到中央地毯右边线，观察对面巡逻灯")
         await self.task.wait_gallery_crossing("展柜通道")
         await self.send_key_down("f")
         # Keep the long counter on Mint's right, as in the reference run.

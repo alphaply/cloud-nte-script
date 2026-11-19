@@ -10,7 +10,6 @@ from cloud_nte.game.heist_routes.vision import ROOT
 REGIONS = {
     "gallery_exit_message": (774, 498, 370, 84),
     "gallery_aisle": (844, 368, 464, 204, 116, 51),
-    "gallery_central_lane": (1460, 408, 288, 216, 96, 72),
     "gallery_counter_lane": (320, 390, 1600, 210, 400, 53),
     "gallery_side_wall": (1334, 224, 358, 456, 90, 114),
 }
@@ -52,14 +51,25 @@ def side_patrol_light(tile):
     return "unknown"
 
 
-def central_patrol_light(tile):
-    b, g, r = cv2.split(tile.astype(np.int16))
-    glow = np.mean((r > g + 17) & (r > b + 7) & (r > 40))
-    if glow > .22:
-        return "near"
-    if glow < .08 and tile.std() > 7 and 8 < np.median(tile) < 70:
-        return "clear"
-    return "unknown"
+def central_carpet_right_edge(pixels):
+    """Locate the right edge of the patterned stair carpet from the cross aisle."""
+    scene = cv2.resize(pixels, (960, 540), interpolation=cv2.INTER_AREA)
+    b, g, r = cv2.split(scene[344:366].astype(np.int16))
+    red = (r > 43) & (r > g + 16) & (r > b + 4)
+    # The weave produces dark lines across the red carpet. A scanner lighting
+    # the smooth stone alongside it does not have this texture.
+    coverage = red.reshape(22, 60, 16).mean(axis=(0, 2))
+    texture = np.abs(np.diff(r, axis=0)).reshape(21, 60, 16).mean(axis=(0, 2))
+    blocks = ((coverage > .50) & (texture > 6)).astype(np.uint8)[None, :]
+    blocks = cv2.morphologyEx(blocks, cv2.MORPH_CLOSE, np.ones((1, 3), np.uint8))
+    spans = [(w, x) for x, _, w, _, _ in cv2.connectedComponentsWithStats(blocks)[2][1:] if w >= 4]
+    if not spans:
+        return None
+    width, left = max(spans)
+    # From the left display counter only the near edge is on screen. The
+    # carpet is 26–27 blocks wide here; remeasure after the first movement.
+    right = left + (27 if left + width == 60 else width)
+    return float(right / 60)
 
 
 def counter_patrol_light(tile):

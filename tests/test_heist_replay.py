@@ -11,7 +11,7 @@ from cloud_nte.browser import TaskError
 from cloud_nte.game import heist
 from cloud_nte.game.combat_capture import TILES
 from cloud_nte.game.combat_hud import reference_frame
-from cloud_nte.game.heist_routes import vision
+from cloud_nte.game.heist_routes import vision, vision_gallery
 from cloud_nte.game.heist_routes.browser import BrowserHeist
 from cloud_nte.game.heist_routes.HeistPathB import HeistPathB
 from cloud_nte.plans import ModuleInstance, module_config
@@ -326,6 +326,14 @@ def test_entry_jamb_and_reception_desk_need_different_corrections():
     assert vision.at_first_door_right_jamb(jamb)
     assert not vision.at_reception_desk(jamb)
     assert not vision.at_first_door_right_jamb(desk)
+
+
+def test_central_carpet_locates_the_recorded_waiting_position_across_different_approaches():
+    bands = cv2.imread(str(FIXTURES / "heist_lg1/gallery_stair_carpet.webp"))
+    frame = np.zeros((540, 960, 3), np.uint8)
+    for band, expected in zip(np.vsplit(bands, 4), (1.27, 1.02, .63, .47)):
+        frame[344:366] = band
+        assert vision_gallery.central_carpet_right_edge(frame) == pytest.approx(expected, abs=.025)
 
 
 async def test_burrow_ending_at_the_reception_desk_skips_the_left_turn(monkeypatch):

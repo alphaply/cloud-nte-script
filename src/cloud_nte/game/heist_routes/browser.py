@@ -823,6 +823,7 @@ class BrowserHeist:
             return key
         deadline = Timer(10)
         retry_at = time.monotonic() + .3
+        at_open_gate = role == "avoider" and self.segment == "早雾、大厅前往LG1" and self.lobby_locks == 2
         first_match = False
         while not deadline.expired():
             if await self.active_slot() == int(key):
@@ -837,6 +838,13 @@ class BrowserHeist:
                 if time.monotonic() >= retry_at:
                     if not await self.team_visible() and await self.revive_dialog():
                         return await self.recover_switch(role, keys)
+                    if at_open_gate:
+                        # When Sakiri is wedged between the jamb and an umbrella
+                        # guard, the game rejects switching until she steps free.
+                        at_open_gate = False
+                        self.game.ctx.log("粉爪 · 第二道门前换人未生效，先离开门框再切避战位")
+                        await self.send_key("a", down_time=.22)
+                        await self.send_key("w", down_time=.28)
                     await self.send_key(key)
                     retry_at = time.monotonic() + .3
             await self.sleep(.085)
@@ -1261,7 +1269,6 @@ class BrowserHeist:
     async def wait_gallery_crossing(self, position="一号撤离点"):
         tile, read_light, clear_window = {
             "一号撤离点": ("gallery_aisle", vision_gallery.patrol_light, .90),
-            "中央展厅": ("gallery_central_lane", vision_gallery.central_patrol_light, None),
             "展柜通道": ("gallery_counter_lane", vision_gallery.counter_patrol_light, .35),
             "回程壁龛": ("gallery_side_wall", vision_gallery.side_patrol_light, None),
         }[position]
