@@ -173,7 +173,7 @@ def lock_active(pixels):
 def lock_captions():
     assets = ROOT.parent.parent / "assets"
     return [cv2.imread(str(assets / f"heist_unlocking{kind}_label.png"), cv2.IMREAD_GRAYSCALE)
-            for kind in ("", "_glare")]
+            for kind in ("", "_glare", "_strong")]
 
 
 @lru_cache

@@ -1333,6 +1333,7 @@ class BrowserHeist:
             "展柜通道": ("gallery_counter_lane", vision_gallery.counter_patrol_light, .35, 35),
             # The return beam can arrive after 18 s and leave just past 22 s.
             "回程壁龛": ("gallery_side_wall", vision_gallery.side_patrol_light, None, 35),
+            "档案室门口": ("gallery_archive_door", vision_gallery.archive_patrol_light, None, 35),
         }[position]
         self.game.ctx.log(f"粉爪 · {position}观察右侧走廊巡逻扫描")
         last_at = near_at = clear_since = None

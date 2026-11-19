@@ -359,6 +359,17 @@ def test_vault_minimap_separates_rear_cases_from_the_gallery_in_another_run():
             assert position == pytest.approx(expected, abs=2)
 
 
+def test_office_lift_tracks_the_strong_pick_caption_while_the_tool_rotates():
+    tiles = cv2.imread(str(FIXTURES / "heist_lg1/office_lift_strong_pick.webp"))
+    assert [vision.lock_active(tile) for tile in np.vsplit(tiles, 4)] == [False, True, True, False]
+
+
+def test_archive_crossing_waits_for_the_wall_and_the_floor_to_clear():
+    tiles = cv2.imread(str(FIXTURES / "heist_lg1/archive_scanner.webp"))
+    states = [vision_gallery.archive_patrol_light(tile) for tile in np.vsplit(tiles, 5)]
+    assert states == ["near", "clear", "unknown", "unknown", "near"]
+
+
 async def test_vault_walk_centers_on_the_aisle_then_reaches_the_transverse_gallery(monkeypatch):
     route = SimpleNamespace(game=SimpleNamespace(ctx=Mock(), frame=AsyncMock()), event=Mock(),
                             sleep=AsyncMock(), send_key=AsyncMock(), send_key_down=AsyncMock(),

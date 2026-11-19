@@ -554,9 +554,7 @@ class HeistPathB(HeistPathA):
         await self.sleep(0.72)
         await self.send_key_up("a")
         await self.sleep(1.26)
-        await self.send_key_down("w")
-        await self.sleep(2.60)
-        await self.send_key_up("w")
+        await self.approach_archive_door()
         await self.switch_to_runner()
         await self.sleep(0.11)
         await self.send_key_down("d")
@@ -668,6 +666,11 @@ class HeistPathB(HeistPathA):
         await self.sleep(0.10)
         await self.send_key("f", down_time=0.10)
         await self.sleep(0.20)
+
+    async def approach_archive_door(self):
+        await self.send_key_down("w")
+        await self.sleep(2.60)
+        await self.send_key_up("w")
 
     async def lobby_lift_guard_action(self):
         await self.sleep(0.24)

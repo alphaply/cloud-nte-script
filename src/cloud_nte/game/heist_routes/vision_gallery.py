@@ -12,6 +12,7 @@ REGIONS = {
     "gallery_aisle": (844, 368, 464, 204, 116, 51),
     "gallery_counter_lane": (320, 390, 1600, 210, 400, 53),
     "gallery_side_wall": (1334, 224, 358, 456, 90, 114),
+    "gallery_archive_door": (1256, 184, 484, 832, 121, 208),
 }
 ENEMY_REGION = (160, 24, 1540, 640, 770, 320)
 # Minimap pixels on the vault plan. The entry walk follows this column from
@@ -51,6 +52,22 @@ def side_patrol_light(tile):
     if glow > .45:
         return "near"
     if glow < .07 and 6 < np.median(tile) < 65:
+        return "clear"
+    return "unknown"
+
+
+def archive_patrol_light(tile):
+    # From the entrance the drone flies over the right-hand shelving lane.
+    # The disc leaves the foreground before the last red light leaves the wall.
+    b, g, r = cv2.split(tile.astype(np.int16))
+    glow = (r > 44) & (r > g + 17) & (r > b + 9) & (b > g)
+    disc = (r > 70) & (r > g + 39) & (r > b + 29)
+    wall = glow[14:124, :112].mean()
+    far_right = glow[:100, 84:].mean()
+    floor = disc[124:207, 6:119].mean()
+    if wall > .30 or floor > .10:
+        return "near"
+    if wall < .05 and far_right < .085 and floor < .018 and tile.std() > 6:
         return "clear"
     return "unknown"
 

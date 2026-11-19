@@ -117,6 +117,11 @@ def browser_source(source):
         door = result[begin:end]
         result = (result[:begin] + b"        await self.enter_office_side_room()\n"
                   + result[end:] + b"\n    async def enter_office_side_room(self):\n" + door)
+        archive = (b'        await self.send_key_down("w")\n        await self.sleep(2.60)\n'
+                   b'        await self.send_key_up("w")\n')
+        begin = result.index(archive, result.index(b'    async def lg2_wp2_to_exit2_safer('))
+        result = (result[:begin] + b"        await self.approach_archive_door()\n"
+                  + result[begin+len(archive):] + b"\n    async def approach_archive_door(self):\n" + archive)
         begin = result.index(b'        await self.sleep(0.24)\n        await self.send_key("s", down_time=0.10)\n'
                              b'        await self.sleep(1.14)\n        await self.send_key("e", down_time=2.60)')
         end = result.index(b'        await self.send_key_down("w")', begin)

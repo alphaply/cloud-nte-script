@@ -31,6 +31,12 @@ STOPS = ("elevator1", "elevator2", "loot", "extraction")
 
 
 class CloudHeistPathB(HeistPathB):
+    async def approach_archive_door(self):
+        await super().approach_archive_door()
+        await self.send_key_up("f")
+        await self.task.wait_gallery_crossing("档案室门口")
+        await self.send_key_down("f")
+
     async def turn_to_lobby_stairs(self):
         for attempt in range(3):
             frame = await self.task.game.frame(fresh=True)
