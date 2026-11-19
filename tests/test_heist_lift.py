@@ -223,10 +223,12 @@ async def test_interrupted_elevator_lock_rechecks_the_door_after_combat():
                             fighter_needs_relief=Mock(return_value=False))
     # Arrived at lock, animation appeared and ended, then "force open" returned.
     route.wait_until = AsyncMock(side_effect=["lock", True, True, "lock", True])
+    route.open_lobby_cabin = BrowserHeist.open_lobby_cabin.__get__(route)
     await BrowserHeist.approach_lobby_lift_lock(route, 7.64, .7)
     assert route.send_key_up.await_args_list == [call("d"), call("w")]
     route.clear_lobby_lift_guard.assert_awaited_once()
     route.locate_lobby_lift.assert_awaited_once()
+    assert route.send_key.await_args_list[:2] == [call("f", down_time=.10), call("f", down_time=.10)]
     route.send_key_down.assert_awaited_once_with("w")
     route.board_lobby_lift.assert_awaited_once()
 
@@ -277,17 +279,20 @@ async def test_missing_lg1_destination_stops_without_using_generic_interaction()
     assert [op.args[0] for op in route.send_key.await_args_list] == ["s", "d"]
 
 
-async def test_boarding_retries_only_while_lg1_stays_visible():
+@pytest.mark.parametrize("initial_open", [False, True])
+async def test_boarding_uses_open_and_lg1_only_while_each_option_is_visible(initial_open):
     async def observe_until(predicate, **_):
         for _ in range(3):
             if await predicate():
                 return True
         return False
 
-    route = SimpleNamespace(lobby_lift_prompt=AsyncMock(side_effect=["board", "board", None]),
+    states = (["open"] if initial_open else []) + ["board", "board", None]
+    route = SimpleNamespace(lobby_lift_prompt=AsyncMock(side_effect=states),
                             wait_until=observe_until, send_key=AsyncMock(), send_key_up=AsyncMock(),
                             game=SimpleNamespace(ctx=Mock()), event=Mock())
     with pytest.raises(LobbyLiftBoarded):
         await BrowserHeist.board_lobby_lift(route, 3.65)
-    assert route.send_key.await_args_list == [call("f", down_time=.10),
-                                             call("f", down_time=.10, interval=.8)]
+    open_calls = [call("f", down_time=.10, interval=.8)] if initial_open else []
+    assert route.send_key.await_args_list == open_calls + [call("f", down_time=.10),
+                                                            call("f", down_time=.10, interval=.8)]

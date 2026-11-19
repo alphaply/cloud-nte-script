@@ -353,12 +353,14 @@ def test_stamina_team_slot_is_optional_per_module_and_independent_of_heist(clien
 
     path = f"/api/v1/accounts/{account['id']}/plans"
     modules = [{"kind": "stamina", "params": {"combat_team_slot": slot}} for slot in (5, None)]
-    response = client.post(path, json={"name": "日常队号", "modules": modules + [{"kind": "heist"}]})
+    modules.extend([{"kind": "heist"}, {"kind": "heist", "params": {"heist": {"team_slot": 1}}}])
+    response = client.post(path, json={"name": "日常队号", "modules": modules})
     assert response.status_code == 201, response.text
     saved = next(plan for plan in client.get(path).json() if plan["id"] == response.json()["id"])
     configs = [module_config(saved["defaults"], ModuleInstance.model_validate(row)) for row in saved["modules"]]
     assert [config.combat_team_slot for config in configs[:2]] == [5, None]
-    assert configs[2].heist.team_slot == 1 and configs[2].combat_team_slot is None
+    assert [(config.heist.team_slot, config.combat_team_slot) for config in configs[2:]] == [
+        (None, None), (1, None)]
     for invalid in (0, 7):
         response = client.post(path, json={"name": "错误队号", "modules": [
             {"kind": "stamina", "params": {"combat_team_slot": invalid}}]})

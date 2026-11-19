@@ -164,27 +164,32 @@ class CloudHeistPathB(HeistPathB):
         # immediately so the doorway guard cannot stagger the initial right shift,
         # then stay in the clear right aisle until the far security door.
         self.task.game.ctx.log("粉爪 · 狗哥沿柜台右侧潜行至第二道门")
-        await self.send_key_down("w")
-        try:
-            await self.sleep(.05)
-            await self.send_key_down("lshift")
+        for attempt in range(2):
+            await self.send_key_down("w")
             try:
-                # Cross the open first grille before angling right. A diagonal
-                # dash in the doorway catches the right jamb and ends the burrow.
-                await self.sleep(.85)
-                await self.send_key("d", down_time=.50)
-                await self.sleep(3.05)
-                # A collision can end the burrow at the near desk. Read the
-                # end of the straight leg before sending the recorded left turn.
-                at_desk = vision.at_reception_desk((await self.task.game.frame(fresh=True)).pixels)
+                await self.sleep(.05)
+                await self.send_key_down("lshift")
+                try:
+                    await self.sleep(.85)
+                    await self.send_key("d", down_time=.50)
+                    await self.sleep(3.05)
+                    pixels = (await self.task.game.frame(fresh=True)).pixels
+                    at_desk = vision.at_reception_desk(pixels)
+                    at_jamb = not at_desk and vision.at_first_door_right_jamb(pixels)
+                finally:
+                    await self.send_key_up("lshift")
+                if not at_desk and not at_jamb:
+                    await self.sleep(.35)
+                    await self.send_key("a", down_time=.30)
+                    await self.sleep(.55)
             finally:
-                await self.send_key_up("lshift")
-            if not at_desk:
-                await self.sleep(.35)
-                await self.send_key("a", down_time=.30)
-                await self.sleep(.55)
-        finally:
-            await self.send_key_up("w")
+                await self.send_key_up("w")
+            if not at_jamb:
+                break
+            if attempt:
+                raise TaskError("heist_entry_jamb", "重新对正后仍在第一道门外")
+            self.task.game.ctx.log("粉爪 · 守卫将狗哥挤到第一道门右框，左移对正后重新潜行")
+            await self.send_key("a", down_time=.45)
         if at_desk:
             self.task.game.ctx.log("粉爪 · 潜行终点仍在柜台前，先向右绕过柜台")
             reached = await self.task.clear_reception_desk(self.task.force_open_prompt, key_up_sleep=.12)

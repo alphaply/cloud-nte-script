@@ -246,6 +246,28 @@ def reception_patterns():
 
 
 @lru_cache(maxsize=1)
+def reception_entry_corners():
+    corner = cv2.imread(str(ROOT / "reception_entry_corner.png"))
+    return [(cv2.resize(corner, None, fx=scale, fy=scale), 94 * scale)
+            for scale in (.82, .86, .92, 1., 1.07)]
+
+
+def at_first_door_right_jamb(pixels):
+    # A guard can displace the burrow to the right over the foyer's blue
+    # marble. From there the pink lintel and its open grille are on the left.
+    scene = cv2.resize(pixels, (480, 270), interpolation=cv2.INTER_AREA)
+    b, g, r = cv2.split(scene[213:243, 60:242].astype(np.int16))
+    if np.mean((b > r + 5) & (b > g + 3) & (g > 21)) < .40:
+        return False
+    for corner, to_center in reception_entry_corners():
+        _, score, _, (x, _) = cv2.minMaxLoc(cv2.matchTemplate(scene[:90, :210], corner,
+                                                              cv2.TM_CCOEFF_NORMED))
+        if score >= .76 and 90 < x + to_center < 202:
+            return True
+    return False
+
+
+@lru_cache(maxsize=1)
 def reception_computer_patterns():
     assets = ROOT.parent.parent / "assets"
     return [cv2.imread(str(assets / f"heist_lobby_desk_{name}.png"), cv2.IMREAD_GRAYSCALE)
@@ -262,9 +284,14 @@ def at_reception_desk(pixels):
     game = cv2.resize(pixels, (960, 540), interpolation=cv2.INTER_AREA)
     gray = cv2.cvtColor(game, cv2.COLOR_BGR2GRAY)
     areas = (gray[115:255, 390:590], gray[245:415, 315:480])
-    if all(cv2.minMaxLoc(cv2.matchTemplate(area, pattern, cv2.TM_CCOEFF_NORMED))[1] >= threshold
-           for area, pattern, threshold in zip(areas, reception_patterns(), (.84, .80))):
-        return True
+    seal, chair = reception_patterns()
+    if cv2.minMaxLoc(cv2.matchTemplate(areas[0], seal, cv2.TM_CCOEFF_NORMED))[1] >= .84:
+        # When the burrow catches the front edge, its chair back is smaller
+        # while the medallion at the far end is still the same size.
+        for scale, threshold in ((1., .80), (.70, .72)):
+            back = chair if scale == 1. else cv2.resize(chair, None, fx=scale, fy=scale)
+            if cv2.minMaxLoc(cv2.matchTemplate(areas[1], back, cv2.TM_CCOEFF_NORMED))[1] >= threshold:
+                return True
     # Approaching from the keyboard side hides the chair behind the counter.
     small = cv2.resize(cv2.cvtColor(pixels, cv2.COLOR_BGR2GRAY), (640, 360))
     keyboard, arch = reception_computer_patterns()

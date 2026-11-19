@@ -320,6 +320,14 @@ def test_reception_recovery_needs_both_observed_landmarks():
     assert vision.at_reception_desk(cv2.cvtColor(scene, cv2.COLOR_GRAY2BGR))
 
 
+def test_entry_jamb_and_reception_desk_need_different_corrections():
+    strip = cv2.imread(str(FIXTURES / "heist_lg1/reception_jamb_and_desk.webp"))
+    jamb, desk = np.vsplit(strip, 2)
+    assert vision.at_first_door_right_jamb(jamb)
+    assert not vision.at_reception_desk(jamb)
+    assert not vision.at_first_door_right_jamb(desk)
+
+
 async def test_burrow_ending_at_the_reception_desk_skips_the_left_turn(monkeypatch):
     route = fake_route()
     route.game.frame = AsyncMock(return_value=SimpleNamespace(pixels=None))
@@ -413,7 +421,7 @@ async def test_second_gate_controls_guard_and_retries_after_interruption(monkeyp
     route.wait_until = observe
     assert await route.unlock_security_gate()
     assert [op.args[0] for op in route.send_key.await_args_list] == ["e", *(["f"] * required_picks)]
-    assert grille.call_count == 1
+    grille.assert_not_called()
     assert route.door2_just_opened
     assert await heist.CloudHeistPathB(route).find_interac() is False
     assert not route.door2_just_opened

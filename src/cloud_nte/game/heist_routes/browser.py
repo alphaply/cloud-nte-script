@@ -324,7 +324,11 @@ class BrowserHeist:
     async def board_lobby_lift(self, time_out):
         # Movement into the car is already held by the upstream approach.
         async def destination():
-            return await self.lobby_lift_prompt() == "board"
+            action = await self.lobby_lift_prompt()
+            if action == "open":
+                # The open option can return as W brings Sakiri back into range.
+                await self.send_key("f", down_time=.10, interval=.8)
+            return action == "board"
 
         try:
             seen = await self.wait_until(destination, time_out=time_out)
@@ -350,12 +354,12 @@ class BrowserHeist:
             finally:
                 await self.send_key_up("w")
         if not seen:
-            raise AbortException("第一部电梯已开门，但轿厢内未看到前往 LG1")
+            raise AbortException("接近第一部电梯后未看到轿厢内的前往 LG1")
         self.game.ctx.log("粉爪 · 已确认前往 LG1，乘坐第一部电梯")
         await self.send_key("f", down_time=.10)
 
         async def consumed():
-            if not await destination():
+            if await self.lobby_lift_prompt() != "board":
                 return True
             # Nearby drops can occupy the selected row. Retry only while the
             # LG1 destination itself remains visible after the previous F.
@@ -406,6 +410,35 @@ class BrowserHeist:
         await self.send_key_down("w")
         await self.board_lobby_lift(4.5)
 
+    async def open_lobby_cabin(self):
+        self.game.ctx.log("粉爪 · 第一部电梯已解锁，按 F 开门并进入轿厢")
+        # locate_lobby_lift saw the exact open option while approaching. Invoke
+        # it before release/inertia makes the prompt disappear for a few frames.
+        await self.send_key("f", down_time=.10)
+
+        async def consume_open():
+            action = await self.lobby_lift_prompt()
+            if action != "open":
+                return True
+            await self.send_key("f", down_time=.1, interval=.55)
+            return False
+
+        if not await self.wait_until(consume_open, time_out=4, settle_time=.30):
+            raise AbortException("第一部电梯开门选项未消失")
+        await self.sleep(.45)
+        await self.enter_visible_lobby_car()
+        pixels = (await self.game.frame(fresh=True)).pixels
+        center = vision_lift.open_cabin_floor_center(pixels)
+        await self.send_key("s", down_time=.15)
+        if center is not None:
+            offset = center - .5
+            if abs(offset) > .04:
+                side = "a" if offset < 0 else "d"
+                await self.send_key(side, down_time=min(.55, max(.12, abs(offset) * 1.5)))
+        else:
+            await self.send_key("a", down_time=.35)
+        await self.send_key_down("w")
+
     async def open_and_board_lobby_lift(self):
         """After clearing the lift guards, locate the unlocked elevator, open it, and board LG1."""
         await self.enter_visible_lobby_car()
@@ -421,30 +454,7 @@ class BrowserHeist:
                 await self.wait_until(self.lock_pick_finished, settle_time=.25, time_out=9)
             prompt = await self.wait_until(self.lobby_lift_prompt, time_out=2.0)
         if prompt == "open":
-            self.game.ctx.log("粉爪 · 第一部电梯已解锁，按 F 开门并进入轿厢")
-
-            async def consume_open():
-                action = await self.lobby_lift_prompt()
-                if action != "open":
-                    return True
-                await self.send_key("f", down_time=.1, interval=.55)
-                return False
-
-            if not await self.wait_until(consume_open, time_out=4, settle_time=.30):
-                raise AbortException("第一部电梯开门选项未消失")
-            await self.sleep(.45)
-            await self.enter_visible_lobby_car()
-            pixels = (await self.game.frame(fresh=True)).pixels
-            center = vision_lift.open_cabin_floor_center(pixels)
-            await self.send_key("s", down_time=.15)
-            if center is not None:
-                offset = center - .5
-                if abs(offset) > .04:
-                    side = "a" if offset < 0 else "d"
-                    await self.send_key(side, down_time=min(.55, max(.12, abs(offset) * 1.5)))
-            else:
-                await self.send_key("a", down_time=.35)
-            await self.send_key_down("w")
+            await self.open_lobby_cabin()
         await self.board_lobby_lift(3.65)
 
     async def approach_lobby_lift_lock(self, time_out, key_up_sleep):
@@ -480,30 +490,7 @@ class BrowserHeist:
             await self.clear_lobby_lift_guard()
             prompt = await self.locate_lobby_lift()
         if prompt == "open":
-            async def consume_open():
-                action = await self.lobby_lift_prompt()
-                if action != "open":
-                    return True
-                await self.send_key("f", down_time=.1, interval=.55)
-                return False
-
-            if not await self.wait_until(consume_open, time_out=4, settle_time=.30):
-                raise AbortException("第一部电梯开门选项未消失")
-            await self.sleep(.45)
-            await self.enter_visible_lobby_car()
-            # At close range the white fan sits above the viewport; align directly
-            # with the bright ivory cabin floor before walking in.
-            pixels = (await self.game.frame(fresh=True)).pixels
-            center = vision_lift.open_cabin_floor_center(pixels)
-            await self.send_key("s", down_time=.15)
-            if center is not None:
-                offset = center - .5
-                if abs(offset) > .04:
-                    side = "a" if offset < 0 else "d"
-                    await self.send_key(side, down_time=min(.55, max(.12, abs(offset) * 1.5)))
-            else:
-                await self.send_key("a", down_time=.35)
-            await self.send_key_down("w")
+            await self.open_lobby_cabin()
         await self.board_lobby_lift(3.65)
 
     async def jump_attack(self):
@@ -1049,19 +1036,15 @@ class BrowserHeist:
         async def passage_open():
             return vision.security_passage_open((await self.game.frame(fresh=True)).pixels)
 
-        async def confirmed_open(*, picked=False):
-            # A fresh full cloud frame can take more than a second. The
-            # finished pick and visible blue panels corroborate one another.
-            if not await self.wait_until(passage_open, time_out=3.5, settle_time=0 if picked else .18):
-                return False
+        def mark_open(evidence):
             self.door2_just_opened = True
-            self.event("lock_finished", door=2, opened=True, evidence="open_grille")
+            self.event("lock_finished", door=2, opened=True, evidence=evidence)
             return True
 
         while not deadline.expired():
             if not await self.force_open_prompt() and not await self.is_lock_pick_active():
-                if attempt and await confirmed_open():
-                    return True
+                if attempt and await self.wait_until(passage_open, time_out=3.5, settle_time=.18):
+                    return mark_open("open_grille")
                 await self.send_key_down("w")
                 try:
                     if not await self.wait_until(self.force_open_prompt, time_out=1.5):
@@ -1076,13 +1059,16 @@ class BrowserHeist:
                 attempt += 1
                 await self.send_key("f", down_time=.08)
                 self.event("security_gate_pick", attempt=attempt)
-            started = await self.wait_until(self.is_lock_pick_active, time_out=2.2)
+            # A full pick shows the stationary caption for about four seconds.
+            # A guard can knock Sakiri back far enough to hide both the prompt
+            # and the grille. Require sustained picking before trusting its end.
+            started = await self.wait_until(self.is_lock_pick_active, settle_time=2.0, time_out=4.5)
             if started:
                 self.event("lock_animation", door=2, seen=True)
-                await self.wait_until(self.lock_pick_finished, settle_time=.35, time_out=9)
+                finished = await self.wait_until(self.lock_pick_finished, settle_time=.35, time_out=9)
                 await self.sleep(.20)
-                if not await self.force_open_prompt() and await confirmed_open(picked=True):
-                    return True
+                if finished and not await self.force_open_prompt():
+                    return mark_open("completed_pick")
                 self.game.ctx.log("粉爪 · 第二道门撬锁被打断，继续重试")
             await self.sleep(.08)
         raise AbortException("第二道门重试后仍未确认格栅打开")

@@ -185,7 +185,8 @@ async def test_heist_browser_holds_movement_and_stops_background_pickup(chrome, 
         movement = [event for event in events if event[1] == "w"]
         assert [event[0] for event in movement] == ["keydown", "keyup"]
         assert movement[-1][2] - movement[0][2] >= 1500
-        assert [event[1] for event in events if event[0] == "wheel"][:6] == [-120]*3+[120]*3
+        # OK-NTE's first three Windows notches scroll down, a positive DOM deltaY.
+        assert [event[1] for event in events if event[0] == "wheel"][:6] == [100] * 3 + [-100] * 3
         assert sum(e[0] == "keydown" and e[1] == "f" for e in events) == sum(
             e[0] == "keyup" and e[1] == "f" for e in events)
         assert not browser.input.held and all(task.done() for task in route.tasks)
