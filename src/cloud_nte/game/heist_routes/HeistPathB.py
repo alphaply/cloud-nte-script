@@ -112,7 +112,7 @@ class HeistPathB(HeistPathA):
         await self.sleep(0.76)
         await self.send_key_up("w")
         await self.sleep(0.10)
-        await self.send_key("a", down_time=3.80)
+        await self.turn_to_lobby_stairs()
         await self.sleep(0.10)
         await self.send_key("a", down_time=0.10)
         await self.sleep(0.10)
@@ -342,14 +342,7 @@ class HeistPathB(HeistPathA):
         await self.sleep(0.20)
         await self.send_key("w", down_time=9.08)
         await self.sleep(0.10)
-        await self.send_key("d", down_time=1.72)
-        await self.sleep(0.10)
-        await self.send_key("s", down_time=1.00)
-        await self.sleep(0.10)
-        await self.send_key("f", down_time=0.10)  # 这里没必要上检测，门口不安全，停太久可能会被蚊子扫
-        await self.sleep(0.10)
-        await self.send_key("f", down_time=0.10)
-        await self.sleep(0.20)
+        await self.enter_office_side_room()
         await self.send_key_down("f")  # start pick
         await self.sleep(0.11)
         await self.send_key_down("s")
@@ -662,6 +655,19 @@ class HeistPathB(HeistPathA):
         await self.sleep(1.14)
         await self.send_key_up("w")
         await self.sleep(0.10)
+
+    async def turn_to_lobby_stairs(self):
+        await self.send_key("a", down_time=3.80)
+
+    async def enter_office_side_room(self):
+        await self.send_key("d", down_time=1.72)
+        await self.sleep(0.10)
+        await self.send_key("s", down_time=1.00)
+        await self.sleep(0.10)
+        await self.send_key("f", down_time=0.10)  # 这里没必要上检测，门口不安全，停太久可能会被蚊子扫
+        await self.sleep(0.10)
+        await self.send_key("f", down_time=0.10)
+        await self.sleep(0.20)
 
     async def lobby_lift_guard_action(self):
         await self.sleep(0.24)

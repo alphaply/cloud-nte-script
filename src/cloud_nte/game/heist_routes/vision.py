@@ -239,6 +239,47 @@ def security_passage_open(pixels):
                for _, _, w, h, area in cv2.connectedComponentsWithStats(vertical)[2][1:])
 
 
+def framed_security_gate_center(pixels):
+    """Locate the copper lintel above blue glass while still outside the open gate."""
+    scene = cv2.resize(pixels, (480, 270), interpolation=cv2.INTER_AREA)
+    b, g, r = cv2.split(scene[:152, 32:446].astype(np.int16))
+    blue = (b > 76) & (b-r > 30) & (b-g > 22)
+    copper = (r > b-3) & (r > 42) & (g > 20)
+    above = cv2.boxFilter(copper.astype(np.float32), -1, (1, 7))
+    below = cv2.boxFilter(blue.astype(np.float32), -1, (1, 9))
+    edge = ((above[8:117] > .65) & (below[18:127] > .65)).astype(np.uint8)
+    edge = cv2.morphologyEx(edge, cv2.MORPH_CLOSE, np.ones((3, 12), np.uint8))
+    lintels = [(width, float(32+x+width/2)/480)
+               for x, _, width, height, area in cv2.connectedComponentsWithStats(edge)[2][1:]
+               if 23 <= width <= 168 and 2 <= height <= 19 and height < width*.35
+               and area >= width*height*.40]
+    return max(lintels)[1] if lintels else None
+
+
+@lru_cache(maxsize=1)
+def office_desk_phones():
+    phone = cv2.imread(str(ROOT / "office_entry_phone.png"), cv2.IMREAD_GRAYSCALE)
+    return [cv2.resize(phone, None, fx=scale, fy=scale) for scale in (.85, 1., 1.12)]
+
+
+def at_office_entry_chair(pixels):
+    scene = cv2.resize(pixels, (960, 540), interpolation=cv2.INTER_AREA)
+    desk = cv2.cvtColor(scene[295:437, 520:890], cv2.COLOR_BGR2GRAY)
+    return any(cv2.minMaxLoc(cv2.matchTemplate(desk, phone, cv2.TM_CCOEFF_NORMED))[1] >= .84
+               for phone in office_desk_phones())
+
+
+@lru_cache(maxsize=1)
+def office_door_label():
+    return cv2.imread(str(ROOT / "office_side_door_label.png"), cv2.IMREAD_GRAYSCALE)
+
+
+def office_side_door_prompt(tile):
+    gray = cv2.cvtColor(cv2.resize(tile, None, fx=.5, fy=.5, interpolation=cv2.INTER_AREA),
+                        cv2.COLOR_BGR2GRAY)
+    return cv2.minMaxLoc(cv2.matchTemplate(gray, office_door_label(), cv2.TM_CCOEFF_NORMED))[1] >= .83
+
+
 @lru_cache(maxsize=1)
 def reception_patterns():
     return [cv2.imread(str(ROOT / f"reception_{name}.png"), cv2.IMREAD_GRAYSCALE)

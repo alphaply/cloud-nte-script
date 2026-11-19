@@ -31,6 +31,48 @@ STOPS = ("elevator1", "elevator2", "loot", "extraction")
 
 
 class CloudHeistPathB(HeistPathB):
+    async def turn_to_lobby_stairs(self):
+        for attempt in range(3):
+            frame = await self.task.game.frame(fresh=True)
+            center = vision.framed_security_gate_center(frame.pixels)
+            if center is None:
+                return await super().turn_to_lobby_stairs()
+            self.task.event("lobby_gate_still_ahead", center=center)
+            if attempt == 2:
+                raise TaskError("heist_gate_passage", "第二道门已开，潜行后仍停在门外")
+            self.task.game.ctx.log("粉爪 · 第二道门框仍在前方，狗哥对正门口再潜行")
+            offset = center - .5
+            if abs(offset) > .04:
+                await self.send_key("d" if offset > 0 else "a",
+                                    down_time=min(.65, .10 + abs(offset)*1.8))
+            await self.send_key_down("w")
+            try:
+                await self.sleep(.08)
+                await self.send_key("lshift", down_time=1.35)
+                await self.sleep(.50)
+            finally:
+                await self.send_key_up("w")
+
+    async def enter_office_side_room(self):
+        await super().enter_office_side_room()
+        pixels = (await self.task.game.frame(fresh=True)).pixels
+        if not vision.at_office_entry_chair(pixels):
+            return
+        # The patterned rug extends under the desk. Backing into its chair
+        # leaves the desk phone in the foreground and the door just to the left.
+        self.task.game.ctx.log("粉爪 · 薄荷被办公椅挡住，向左绕开椅背后再进侧门")
+        await self.send_key("a", down_time=.42)
+        await self.send_key_down("s")
+        try:
+            async def at_door():
+                return vision.office_side_door_prompt((await self.task.tiles()).tile("lift_prompt"))
+
+            if not await self.task.wait_until(at_door, time_out=2.25):
+                raise TaskError("heist_office_door", "绕过办公椅后未看到侧门开门提示")
+        finally:
+            await self.send_key_up("s")
+        await self.send_key("f", down_time=.10, after_sleep=.20)
+
     async def leave_laser_room(self):
         async def corridor():
             frame = await self.task.game.frame(fresh=True)

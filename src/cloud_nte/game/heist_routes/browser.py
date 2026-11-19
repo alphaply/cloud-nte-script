@@ -823,6 +823,7 @@ class BrowserHeist:
             return key
         deadline = Timer(10)
         retry_at = time.monotonic() + .3
+        step_free_after = time.monotonic() + 1.1
         at_open_gate = role == "avoider" and self.segment == "早雾、大厅前往LG1" and self.lobby_locks == 2
         first_match = False
         while not deadline.expired():
@@ -838,7 +839,7 @@ class BrowserHeist:
                 if time.monotonic() >= retry_at:
                     if not await self.team_visible() and await self.revive_dialog():
                         return await self.recover_switch(role, keys)
-                    if at_open_gate:
+                    if at_open_gate and time.monotonic() >= step_free_after:
                         # When Sakiri is wedged between the jamb and an umbrella
                         # guard, the game rejects switching until she steps free.
                         at_open_gate = False

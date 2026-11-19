@@ -8,9 +8,33 @@ import numpy as np
 import pytest
 
 from cloud_nte.game.heist import CloudHeistPathB
-from cloud_nte.game.heist_routes import browser, vision_lift
+from cloud_nte.game.heist_routes import browser, vision, vision_lift
 from cloud_nte.game.heist_routes.base import AbortException
 from cloud_nte.game.heist_routes.browser import BrowserHeist, LobbyLiftBoarded
+
+
+def test_gate_frame_disappears_after_passing_the_blue_panels():
+    images = cv2.imread(str(Path(__file__).parent / "fixtures/heist_lg1/second_gate_passage.webp"))
+    outside, inside = np.vsplit(images, 2)
+    frame = np.zeros((270, 480, 3), np.uint8)
+    frame[:152] = outside
+    assert vision.framed_security_gate_center(frame) == pytest.approx(.615, abs=.015)
+    frame[:152] = inside
+    assert vision.framed_security_gate_center(frame) is None
+
+
+async def test_lobby_turn_waits_until_the_burrow_has_passed_the_gate(monkeypatch):
+    actions = Mock()
+    route = SimpleNamespace(game=SimpleNamespace(ctx=Mock(), frame=AsyncMock()), event=Mock())
+    for name in ("send_key", "send_key_down", "send_key_up", "sleep"):
+        operation = AsyncMock()
+        actions.attach_mock(operation, name)
+        setattr(route, name, operation)
+    monkeypatch.setattr(vision, "framed_security_gate_center", Mock(side_effect=[.615, None]))
+    await CloudHeistPathB(route).turn_to_lobby_stairs()
+    assert [event.args for event in actions.mock_calls if event.args and isinstance(event.args[0], str)] == [
+        ("d",), ("w",), ("lshift",), ("w",), ("a",)]
+    assert route.send_key.await_args == call("a", down_time=3.8)
 
 
 @pytest.mark.parametrize("index", range(6))
