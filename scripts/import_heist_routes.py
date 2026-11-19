@@ -86,6 +86,12 @@ def browser_source(source):
         result = result[:begin] + b'        await self.leave_gallery_side_alcove()\n' + result[begin+len(departure):]
         pos = result.index(b'    async def lg2_wp2_to_exit2(')
         result = result[:pos] + b'    async def leave_gallery_side_alcove(self):\n' + departure + b'\n' + result[pos:]
+        walk = (b'        await self.send_key_down("w")\n        await self.sleep(4.40)\n'
+                b'        await self.send_key_up("w")\n')
+        begin = result.index(walk, result.index(b'    async def lg2_wp4('))
+        result = result[:begin] + b'        await self.leave_laser_room()\n' + result[begin+len(walk):]
+        pos = result.index(b'    async def lg2_wp4_to_exit1(')
+        result = result[:pos] + b'    async def leave_laser_room(self):\n' + walk + b'\n' + result[pos:]
     if b"class HeistPathB(" in result:
         # Keep the original reception crossing callable for the parity audit.
         # The cloud route overrides this one stretch between confirmed doors.

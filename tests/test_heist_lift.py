@@ -37,13 +37,13 @@ async def test_sakiri_holds_e_and_finishes_stationary_combat_before_boarding():
     actions = Mock()
     route = SimpleNamespace(roles={"sakiri_slot": 4}, fighter_on_field="4",
                             game=SimpleNamespace(ctx=Mock()))
-    for name in ("send_key", "clear_lobby_lift_guard", "enter_visible_lobby_car"):
+    for name in ("send_key", "clear_lobby_lift_guard", "open_and_board_lobby_lift"):
         operation = AsyncMock()
         actions.attach_mock(operation, name)
         setattr(route, name, operation)
     await CloudHeistPathB(route).lobby_lift_guard_action()
-    assert actions.mock_calls == [call.send_key("e", down_time=2.60),
-                                  call.clear_lobby_lift_guard(), call.enter_visible_lobby_car()]
+    assert actions.mock_calls == [call.send_key("e", down_time=.85),
+                                  call.clear_lobby_lift_guard(), call.open_and_board_lobby_lift()]
 
 
 async def test_stationary_jump_attack_presses_space_before_click():
@@ -67,8 +67,9 @@ def guard_route():
 
 async def test_guard_clear_needs_fresh_consecutive_frames_with_visible_hud(monkeypatch):
     route = guard_route()
-    states = iter([(1, "guard"), (2, "clear"), (3, None), (4, "clear"), (5, "clear"),
-                   (5, "clear"), (6, "clear"), (7, "clear"), (8, "clear"), (9, "clear")])
+    states = iter([(1, "guard"), (2, "clear"), (3, "clear"), (4, "clear"), (5, "clear"),
+                   (6, "locked"), (7, "unlocked"), (7, "unlocked"), (8, None), (9, "clear"),
+                   (10, "unlocked"), (11, "clear"), (12, "unlocked")])
     now = 0
 
     async def frame(*, fresh):
@@ -79,11 +80,12 @@ async def test_guard_clear_needs_fresh_consecutive_frames_with_visible_hud(monke
         return SimpleNamespace(pixels=state)
 
     monkeypatch.setattr(browser, "time", SimpleNamespace(monotonic=lambda: now))
-    monkeypatch.setattr(vision_lift, "lobby_guard_state", lambda pixels: pixels)
+    monkeypatch.setattr(vision_lift, "lobby_guard_and_lift", lambda p: (p, .53 if p == "unlocked" else None))
     route.sleep = AsyncMock()
     route.game.frame = frame
     assert await route.observe_lobby_guard() == 1
-    assert now == 10
+    assert now == 13
+    assert route.last_unlocked_lift == (13, .53)
 
 
 async def test_guard_keeps_attacking_while_capture_is_blocked_and_propagates_failure():
@@ -201,6 +203,8 @@ def test_elevator_lamp_changes_color_at_the_same_location():
 def test_open_lobby_cabin_requires_the_visible_floor_below_the_white_fan():
     strip = cv2.imread(str(Path(__file__).parent / "fixtures/heist_lobby_cabin_states.jpg"))
     red_closed, white_closed, opening, open_from_distance = np.vsplit(strip, 4)
+    assert vision_lift.lobby_guard_and_lift(red_closed) == ("locked", None)
+    assert vision_lift.lobby_guard_and_lift(white_closed)[0] == "unlocked"
     assert vision_lift.open_cabin_center(red_closed) is None
     assert vision_lift.elevator_lamp(white_closed, red=False) is not None
     assert vision_lift.open_cabin_center(white_closed) is None

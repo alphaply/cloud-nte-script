@@ -516,29 +516,39 @@ class BrowserHeist:
         previous_clear = None
         last_video = None
         clear_samples = 0
+        unlocked_samples = 0
+        last_unlock = None
         sightings = 0
         while True:
             frame = await self.game.frame(fresh=True)
             video = self.game.last_video
-            state = None
+            state, center = None, None
             if video is not None and video != last_video:
-                state = await asyncio.to_thread(vision_lift.lobby_guard_state, frame.pixels)
+                state, center = await asyncio.to_thread(vision_lift.lobby_guard_and_lift, frame.pixels)
             last_video = video
             now = time.monotonic()
-            if state == "clear":
-                center = vision_lift.elevator_lamp(frame.pixels, red=False)
-                if center is not None:
-                    self.last_unlocked_lift = (now, center)
+            if state in ("clear", "unlocked"):
                 if previous_clear is None or now - previous_clear > 2.5:
                     clear_since = now
                     clear_samples = 0
+                    unlocked_samples = 0
                 previous_clear = now
                 clear_samples += 1
-                if clear_samples >= 3 and now - clear_since >= (2.5 if sightings else 5.0):
-                    return sightings
+                if state == "unlocked":
+                    if last_unlock is None or now - last_unlock > 2.5:
+                        unlocked_samples = 0
+                    if center is not None:
+                        if self.last_unlocked_lift and abs(center - self.last_unlocked_lift[1]) > .12:
+                            unlocked_samples = 0
+                        self.last_unlocked_lift = (now, center)
+                    last_unlock = now
+                    unlocked_samples += 1
+                    if unlocked_samples >= 2 and clear_samples >= 3 and now - clear_since >= (2.5 if sightings else 5.0):
+                        return sightings
             else:
                 sightings += state == "guard"
                 previous_clear = None
+                self.last_unlocked_lift = None
             await self.sleep(.20)
 
     async def clear_lobby_lift_guard(self):
@@ -555,7 +565,7 @@ class BrowserHeist:
                     if observer.done():
                         sightings = observer.result()
                         self.event("lift_guard_clear", attacks=attacks, guard_frames=sightings)
-                        self.game.ctx.log(f"粉爪 · 电梯前已连续确认无守卫血条，共跳攻 {attacks} 次")
+                        self.game.ctx.log(f"粉爪 · 守卫血条消失，第一部电梯已解锁，共跳攻 {attacks} 次")
                         return
                     if self.fighter_needs_relief():
                         break

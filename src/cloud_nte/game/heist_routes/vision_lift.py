@@ -112,6 +112,23 @@ def elevator_lamp(pixels, *, red):
     return centers[0] if len(centers) == 1 else None
 
 
+def lobby_guard_and_lift(pixels):
+    """Read the guard HUD and the elevator's unlock signal on the same frame."""
+    state = lobby_guard_state(pixels)
+    if state != "clear":
+        return state, None
+    screen = reference_frame(pixels)
+    x, y, w, h = PROMPT_REGION
+    prompt = elevator_prompt(screen[y:y+h, x:x+w])
+    if prompt in ("open", "board"):
+        return "unlocked", None
+    white = elevator_lamp(pixels, red=False)
+    red = elevator_lamp(pixels, red=True)
+    if white is not None and (red is None or abs(white - red) > .10):
+        return "unlocked", white
+    return ("locked" if red is not None else "clear"), None
+
+
 def office_lift_center(pixels):
     center = elevator_lamp(pixels, red=True)
     if center is not None:

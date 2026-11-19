@@ -96,6 +96,40 @@ def alcove_center(pixels):
     return center
 
 
+def laser_corridor(pixels):
+    """Locate the intersecting red beams and stained glass above the carpet aisle."""
+    scene = cv2.resize(pixels, (960, 540), interpolation=cv2.INTER_AREA)
+    b, g, r = cv2.split(scene.astype(np.int16))
+    red = ((r > 199) & (r - b > 74) & (r - g > 70)).astype(np.uint8)
+    lines = cv2.HoughLinesP(red[65:450, 70:875], 1, np.pi / 180, 49, minLineLength=110, maxLineGap=16)
+    ascending = descending = 0
+    for (x1, y1, x2, y2), in (() if lines is None else lines):
+        dx, dy = x2 - x1, y2 - y1
+        if abs(dx) > 25 and .11 * abs(dx) < abs(dy) < 4 * abs(dx):
+            if dx * dy > 0:
+                ascending += 1
+            else:
+                descending += 1
+    beams = ascending >= 3 and descending >= 3
+
+    cyan = (b > 105) & (b - r >= 18) & (b - g >= -20) & (g >= 75) & (g - r >= -5)
+    window = cyan[45:260, 160:830].astype(np.uint8)
+    window = cv2.morphologyEx(window, cv2.MORPH_CLOSE, np.ones((5, 5), np.uint8))
+    candidates = []
+    for x, y, w, h, area in cv2.connectedComponentsWithStats(window)[2][1:]:
+        if not (21 <= w <= 230 and .45 * w <= h <= 2.5 * w and area > .27 * w * h):
+            continue
+        x, y = x + 160, y + 45
+        if abs(y - max(45, 276 - 1.4 * w)) > 34:
+            continue
+        if scene[y:y+h, x:x+w].std(axis=(0, 1)).mean() >= 34:
+            candidates.append((int(area), (x + w / 2) / 960, float(w) / 960))
+    if not candidates:
+        return beams, None
+    _, center, width = max(candidates)
+    return beams, (center, width)
+
+
 def enemy_markers(tile):
     """Count distinct pink skull indicators, excluding the minimap and party."""
     icon = pattern("gallery_guard_marker")

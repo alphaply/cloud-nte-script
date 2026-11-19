@@ -31,6 +31,45 @@ STOPS = ("elevator1", "elevator2", "loot", "extraction")
 
 
 class CloudHeistPathB(HeistPathB):
+    async def leave_laser_room(self):
+        async def corridor():
+            frame = await self.task.game.frame(fresh=True)
+            return await asyncio.to_thread(vision_gallery.laser_corridor, frame.pixels)
+
+        beams, glass = await corridor()
+        if not beams:
+            return await super().leave_laser_room()
+        self.task.game.ctx.log("粉爪 · 镭射房仍有交叉光束，先对正两排展柜间的地毯")
+        for attempt in range(6):
+            if glass is not None:
+                center, width = glass
+                # The stained glass is right of the corridor centre line.
+                offset = center - .36 * width - .5
+                self.task.event("laser_aisle", center=center, width=width, offset=offset)
+                if abs(offset) < .022:
+                    break
+                if attempt < 5:
+                    await self.send_key("d" if offset > 0 else "a", down_time=min(.72, .12 + abs(offset) * 6))
+            await self.sleep(.20)
+            _, glass = await corridor()
+        else:
+            raise TaskError("heist_laser_aisle", "未对正镭射房出口地毯")
+
+        await self.send_key_down("w")
+        try:
+            await self.sleep(4.40)
+            deadline = time.monotonic() + 6
+            while True:
+                beams, glass = await corridor()
+                if not beams and glass is not None and glass[1] >= .13:
+                    self.task.game.ctx.log("粉爪 · 已穿过镭射房地毯，到达彩窗前方的展厅路口")
+                    return
+                if time.monotonic() >= deadline:
+                    raise TaskError("heist_laser_corridor", "镭射房前进后未看到彩窗路口")
+                await self.sleep(.22)
+        finally:
+            await self.send_key_up("w")
+
     async def cross_central_gallery(self):
         # From the striped edge of the carpet the runner can see the patrol
         # at the far end of the counter before crossing into its path.

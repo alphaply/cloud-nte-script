@@ -1129,9 +1129,7 @@ class HeistPathA(HeistPath):
 
     async def lg2_wp4(self):
         self.log_round_info("LG2 WP4")
-        await self.send_key_down("w")
-        await self.sleep(4.40)
-        await self.send_key_up("w")
+        await self.leave_laser_room()
         await self.sleep(0.11)
         await self.send_key_down("a")
         await self.sleep(0.20)
@@ -1142,6 +1140,11 @@ class HeistPathA(HeistPath):
         await self.send_key_up("a")
         await self.sleep(0.01)
         await self.send_key_up("f")  # end pick
+
+    async def leave_laser_room(self):
+        await self.send_key_down("w")
+        await self.sleep(4.40)
+        await self.send_key_up("w")
 
     async def lg2_wp4_to_exit1(self):
         self.log_round_info("LG2 WP4前往出口1")
