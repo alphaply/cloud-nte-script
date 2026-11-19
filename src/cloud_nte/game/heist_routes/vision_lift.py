@@ -120,9 +120,9 @@ def lobby_guard_and_lift(pixels):
     screen = reference_frame(pixels)
     x, y, w, h = PROMPT_REGION
     prompt = elevator_prompt(screen[y:y+h, x:x+w])
-    if prompt in ("open", "board"):
-        return "unlocked", None
     white = elevator_lamp(pixels, red=False)
+    if prompt in ("open", "board"):
+        return "unlocked", white
     red = elevator_lamp(pixels, red=True)
     if white is not None and (red is None or abs(white - red) > .10):
         return "unlocked", white

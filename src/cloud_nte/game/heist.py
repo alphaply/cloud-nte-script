@@ -58,10 +58,12 @@ class CloudHeistPathB(HeistPathB):
         await self.send_key_down("w")
         try:
             await self.sleep(4.40)
-            deadline = time.monotonic() + 6
+            deadline = time.monotonic() + 8
             while True:
                 beams, glass = await corridor()
-                if not beams and glass is not None and glass[1] >= .13:
+                # At .13 the knight niches still enclose both sides. The window
+                # spans a fifth of the view at the actual transverse gallery.
+                if not beams and glass is not None and glass[1] >= .20:
                     self.task.game.ctx.log("粉爪 · 已穿过镭射房地毯，到达彩窗前方的展厅路口")
                     return
                 if time.monotonic() >= deadline:

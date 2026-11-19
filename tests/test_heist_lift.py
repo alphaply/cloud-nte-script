@@ -233,6 +233,20 @@ async def test_interrupted_elevator_lock_rechecks_the_door_after_combat():
     route.board_lobby_lift.assert_awaited_once()
 
 
+@pytest.mark.parametrize("fan_center", [.46, None])
+async def test_lobby_approach_reaches_the_right_call_panel_without_turning(monkeypatch, fan_center):
+    route = SimpleNamespace(
+        lobby_lift_prompt=AsyncMock(return_value=None), last_unlocked_lift=None,
+        game=SimpleNamespace(frame=AsyncMock(return_value=SimpleNamespace(pixels=None))),
+        enter_visible_lobby_car=AsyncMock(return_value=False), wait_until=AsyncMock(side_effect=[False, "open"]),
+        send_key_down=AsyncMock(), send_key_up=AsyncMock(), click=AsyncMock(),
+    )
+    monkeypatch.setattr(vision_lift, "elevator_lamp", lambda _, red: fan_center)
+    assert await BrowserHeist.locate_lobby_lift(route) == "open"
+    assert route.send_key_down.await_args_list == route.send_key_up.await_args_list == [call("w"), call("d")]
+    route.click.assert_not_awaited()
+
+
 async def test_open_car_left_of_fighter_is_boarded_before_another_attack(monkeypatch):
     scene = np.zeros((288, 512, 3), np.uint8)
     route = SimpleNamespace(

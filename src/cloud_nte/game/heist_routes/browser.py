@@ -583,14 +583,21 @@ class BrowserHeist:
                     # lands. Its last position is valid until the first turn.
                     center = previous_center
             if center is not None:
-                offset = center - .5
+                # The call pedestal stands just right of the door's centre.
+                offset = center - .46
                 if abs(offset) > .04:
                     await self.send_key("a" if offset < 0 else "d", down_time=min(.55, abs(offset) * 1.6))
-                await self.send_key_down("w")
+            elif key is not None:
+                continue
+            # At landing the white fan can be clipped entirely. The character
+            # was just jumping in front of this lift. Keep that heading for
+            # the recording's W/D approach before attempting any camera turn.
+            for direction, seconds in (("w", 3.2), ("d", 1.10)):
+                await self.send_key_down(direction)
                 try:
-                    action = await self.wait_until(self.lobby_lift_prompt, time_out=3.5)
+                    action = await self.wait_until(self.lobby_lift_prompt, time_out=seconds)
                 finally:
-                    await self.send_key_up("w")
+                    await self.send_key_up(direction)
                 if action:
                     return action
         raise AbortException("清怪后未重新定位第一部电梯门灯")
