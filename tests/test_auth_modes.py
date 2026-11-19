@@ -67,6 +67,7 @@ def test_passwordless_websocket_still_checks_origin_and_input_ownership(settings
             with client.websocket_connect(
                 f"/api/v1/runs/{run_id}/control", headers={"Origin": "http://testserver"}
             ) as socket:
+                controller.active["frame_sequence"] = 1
                 assert socket.receive_json()["type"] == "frame"
                 socket.send_json({"type": "key_down", "key": "w"})
                 socket.send_json({"type": "release"})

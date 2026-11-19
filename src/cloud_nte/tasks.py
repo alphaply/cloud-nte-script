@@ -237,7 +237,10 @@ def map_hud_ready(top: dict, bottom: dict) -> bool:
         re.search(r"\d+\s*[/|]\s*\d+", text) or len(re.sub(r"\D", "", text)) >= 6
         for text in bottom["texts"]
     )
-    return "ESC" in hotkeys and len(hotkeys & {"F1", "F2", "F3", "F4", "B", "C"}) >= 3 and health
+    actions = {"F1", "F2", "F3", "F4", "B", "C"}
+    # Bright street scenery can hide the ESC label while all six neighbouring
+    # controls and the numeric health bar remain legible.
+    return health and (actions <= hotkeys or ("ESC" in hotkeys and len(hotkeys & actions) >= 3))
 
 
 async def recognize_map(vision: Vision, frame) -> bool:
@@ -354,8 +357,8 @@ async def probe_task(ctx: TaskContext, params: ProbeParams):
 
 TASKS = {
     "cloud_management": {
-        "name": "云游戏管理", "description": "每日登录领取免费时长，领取三天内到期的礼包；不进入游戏",
-        "params": CloudParams, "run": cloud_task, "schedulable": True,
+        "name": "云游戏检查", "description": "在官网按此账号的常用配置领取免费时长和临期礼包，每个自然日检查一次。",
+        "params": CloudParams, "run": cloud_task, "schedulable": False,
     },
     "routine_plan": {
         "name": "任务清单", "description": "按清单中各模块的独立参数依次执行",
@@ -422,7 +425,7 @@ TASKS = {
         "description": "每天访问官网触发登录赠时，核对发放提示与余额；不进入游戏",
         "params": TimeParams,
         "run": time_task,
-        "schedulable": True,
+        "schedulable": False,
     },
     "browser_probe": {
         "name": "云游戏链路探针",

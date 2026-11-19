@@ -20,6 +20,7 @@ class Account(Base):
     expected_uid: Mapped[str | None] = mapped_column(String(80), nullable=True)
     login_phone: Mapped[str | None] = mapped_column(String(11), nullable=True)
     routine_config: Mapped[dict] = mapped_column(JSON, default=dict)
+    week_settings: Mapped[dict] = mapped_column(JSON, default=dict)
     enabled: Mapped[bool] = mapped_column(Boolean, default=True)
     auth_status: Mapped[str] = mapped_column(String(32), default="unknown")
     created_at: Mapped[float] = mapped_column(Float, default=time.time)

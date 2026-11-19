@@ -1,27 +1,38 @@
 <script setup lang="ts">
 import { computed,ref,watch } from 'vue'
-import { NButton,NCheckbox,NCheckboxGroup,NEmpty,NInput,NInputNumber,NSelect,NSwitch,NTag,useMessage } from 'naive-ui'
+import { NButton,NCheckbox,NCheckboxGroup,NEmpty,NInput,NInputNumber,NSelect,NSwitch,NTag,useDialog,useMessage } from 'naive-ui'
 import { api,type Account,type Run } from './api'
 import { cloneData,clonePlan,hydratePlan,instanceId,planBody,type Plan,type ModuleCatalog } from './plans'
 import ModuleParameters from './ModuleParameters.vue'
 import PlanTimingEditor from './PlanTimingEditor.vue'
 import CombatProfiles from './CombatProfiles.vue'
-const props=defineProps<{accounts:Account[];target?:{accountId:string;planId:string}|null}>()
+const props=defineProps<{accounts:Account[];target?:{accountId:string;planId:string}|null;allowedIds?:string[];moduleDefaults?:Record<string,Record<string,any>>}>()
 const emit=defineEmits<{open:[run:Run];saved:[]}>()
-const message=useMessage(), account=ref<string|null>(null), plans=ref<Plan[]>([]), draft=ref<Plan|null>(null), catalog=ref<ModuleCatalog|null>(null), targets=ref<any>(null), saved=ref(''), busy=ref(false), addKind=ref<string|null>(null), preview=ref<any>(null)
+const dialog=useDialog(), message=useMessage(), account=ref<string|null>(null), plans=ref<Plan[]>([]), draft=ref<Plan|null>(null), catalog=ref<ModuleCatalog|null>(null), targets=ref<any>(null), saved=ref(''), busy=ref(false), addKind=ref<string|null>(null), preview=ref<any>(null)
 const dirty=computed(()=>!!draft.value&&JSON.stringify(draft.value)!==saved.value)
 const names=computed(()=>Object.fromEntries((catalog.value?.modules||[]).map(m=>[m.kind,m.name])))
 const options=computed(()=>props.accounts.map(a=>({label:a.name,value:a.id})))
+const visiblePlans=(items:Plan[])=>props.allowedIds?items.filter(p=>props.allowedIds!.includes(p.id!)):items
 let version=0
 watch(()=>props.accounts,accounts=>{if(!account.value&&accounts.length)account.value=props.target?.accountId||accounts[0]!.id},{immediate:true})
 watch(account,()=>void load(),{immediate:true})
-async function load(){if(!account.value)return;const request=++version;busy.value=true;try{const [p,c,t]=await Promise.all([api<Plan[]>(`/accounts/${account.value}/plans`),api<ModuleCatalog>('/modules'),api<any>('/routine/catalog')]);if(request!==version)return;plans.value=p;catalog.value=c;targets.value=t;select(p.find(x=>x.id===(props.target?.planId||draft.value?.id))||p[0]||null)}catch(e){message.error((e as Error).message)}finally{if(request===version)busy.value=false}}
+async function load(){if(!account.value)return;const request=++version;busy.value=true;try{const [p,c,t]=await Promise.all([api<Plan[]>(`/accounts/${account.value}/plans`),api<ModuleCatalog>('/modules'),api<any>('/routine/catalog')]);if(request!==version)return;plans.value=visiblePlans(p);catalog.value=c;targets.value=t;select(plans.value.find(x=>x.id===(props.target?.planId||draft.value?.id))||plans.value[0]||null)}catch(e){message.error((e as Error).message)}finally{if(request===version)busy.value=false}}
 function select(plan:Plan|null){draft.value=plan&&catalog.value?hydratePlan(plan,catalog.value):null;saved.value=JSON.stringify(draft.value);preview.value=null}
 async function create(preset='daily'){if(!account.value||!catalog.value)return;try{const p=await api<Plan>(`/accounts/${account.value}/plans/presets/${preset}`);draft.value=hydratePlan(p,catalog.value);saved.value='';preview.value=null}catch(e){message.error((e as Error).message)}}
-function addModule(){if(!draft.value||!catalog.value||!addKind.value)return;const def=catalog.value.modules.find(m=>m.kind===addKind.value)!;draft.value.modules.push({id:instanceId(),kind:def.kind,enabled:def.available!==false,params:Object.fromEntries(def.fields.map(key=>[key,cloneData((draft.value!.defaults as any)[key]??(catalog.value!.defaults as any)[key])]))});addKind.value=null}
+function confirmAdd(){if(draft.value?.modules.some(m=>m.kind===addKind.value)){dialog.warning({title:"确认添加",content:"已添加「"+names.value[addKind.value!]+"」，确认再添加吗？",positiveText:"确认添加",negativeText:"取消",onPositiveClick:addModule})}else addModule()}
+function addModule(){
+  if(!draft.value||!catalog.value||!addKind.value)return
+  const def=catalog.value.modules.find(m=>m.kind===addKind.value)!
+  const params=props.moduleDefaults?.[def.kind] ?? Object.fromEntries(def.fields.map(key=>[key,(draft.value!.defaults as any)[key]??(catalog.value!.defaults as any)[key]]))
+  const row={id:instanceId(),kind:def.kind,enabled:def.available!==false,params:cloneData(params)}
+  if(def.kind==='cloud_check')draft.value.modules.unshift(row)
+  else draft.value.modules.push(row)
+  addKind.value=null
+}
 function move(i:number,offset:number){if(!draft.value)return;const rows=draft.value.modules;[rows[i],rows[i+offset]]=[rows[i+offset]!,rows[i]!]}
 function duplicate(i:number){if(!draft.value)return;const row=cloneData(draft.value.modules[i]!);row.id=instanceId();draft.value.modules.splice(i+1,0,row)}
-async function save(){if(!draft.value||!account.value)return false;busy.value=true;try{const path=`/accounts/${account.value}/plans${draft.value.id?'/'+draft.value.id:''}`;const next=await api<Plan>(path,draft.value.id?'PUT':'POST',planBody(draft.value));select(next);plans.value=await api<Plan[]>(`/accounts/${account.value}/plans`);emit('saved');message.success('清单已保存');return true}catch(e){message.error((e as Error).message);return false}finally{busy.value=false}}
+async function save(){if(!draft.value||!account.value)return false;busy.value=true;try{const path=`/accounts/${account.value}/plans${draft.value.id?'/'+draft.value.id:''}`;const next=await api<Plan>(path,draft.value.id?'PUT':'POST',planBody(draft.value));select(next);plans.value=visiblePlans(await api<Plan[]>(`/accounts/${account.value}/plans`));emit('saved');message.success('清单已保存');return true}catch(e){message.error((e as Error).message);return false}finally{busy.value=false}}
+function confirmRun(){if(!draft.value)return;dialog.info({title:"确认执行",content:draft.value.name+" · "+draft.value.modules.filter(m=>m.enabled).map(m=>names.value[m.kind]).join("、"),positiveText:dirty.value?"保存并执行":"确认执行",negativeText:"取消",onPositiveClick:run})}
 async function run(){if(!draft.value||!account.value)return;if((dirty.value||!draft.value.id)&&!await save())return;busy.value=true;try{emit('open',await api<Run>('/runs','POST',{account_id:account.value,task_id:'routine_plan',params:{plan_id:draft.value.id}}))}catch(e){message.error((e as Error).message)}finally{busy.value=false}}
 async function estimate(){if(!draft.value||!account.value)return;try{preview.value=await api(`/accounts/${account.value}/plans/preview`,'POST',planBody(draft.value))}catch(e){message.error((e as Error).message)}}
 function discard(){if(!saved.value){select(plans.value[0]||null);return}draft.value=JSON.parse(saved.value)}
@@ -30,24 +41,24 @@ async function remove(){if(!draft.value?.id||draft.value.is_default||!account.va
 <template>
   <NEmpty v-if="!accounts.length" description="添加账号后，即可编排任务清单"/>
   <div v-else class="plan-workspace">
-    <div class="plan-toolbar panel"><NSelect v-model:value="account" :options="options" :disabled="dirty||busy" aria-label="配置账号"/><NButton :disabled="dirty||busy" @click="create()">＋ 新建清单</NButton></div>
+    <div v-if="!allowedIds" class="plan-toolbar panel"><NSelect v-model:value="account" :options="options" :disabled="dirty||busy" aria-label="配置账号"/><NButton :disabled="dirty||busy" @click="create()">＋ 新建清单</NButton></div>
     <div class="plan-layout">
       <aside class="plan-library"><button v-for="p in plans" :key="p.id" :class="{selected:p.id===draft?.id}" :disabled="dirty||busy" @click="select(p)"><strong>{{p.name}}</strong><small>{{p.modules.filter(m=>m.enabled).length}} 个模块 · {{p.enabled?'已启用':'已停用'}}</small></button><p>每套清单独立保存参数。早间、晚间和周末可以安排不同内容。</p></aside>
       <div v-if="draft&&catalog&&targets" class="plan-document">
         <section class="panel"><div class="editor-title"><NInput v-model:value="draft.name" placeholder="清单名称" size="large"/><NSwitch v-model:value="draft.enabled" aria-label="启用清单"/></div>
-          <div class="preset-actions"><span>快速配置</span><NButton size="small" :disabled="dirty" @click="create('daily')">基础日常</NButton><NButton size="small" :disabled="dirty" @click="create('evening')">晚间清体力</NButton><NButton size="small" :disabled="dirty" @click="create('saturday')">周六收菜</NButton><NButton size="small" :disabled="dirty" @click="draft=clonePlan(draft);saved=''">复制清单</NButton></div>
+          <div v-if="!allowedIds" class="preset-actions"><span>快速配置</span><NButton size="small" :disabled="dirty" @click="create('daily')">基础日常</NButton><NButton size="small" :disabled="dirty" @click="create('evening')">晚间清体力</NButton><NButton size="small" :disabled="dirty" @click="create('saturday')">周六收菜</NButton><NButton size="small" :disabled="dirty" @click="draft=clonePlan(draft);saved=''">复制清单</NButton></div>
           <details class="timing-section" :open="!draft.id"><summary>运行时间 <span>{{draft.timings.filter(t=>t.enabled).length}} 个已启用</span></summary><div v-for="(timing,i) in draft.timings" :key="timing.id" class="timing-item"><PlanTimingEditor v-model="draft.timings[i]!"/><NButton text type="error" size="small" @click="draft.timings.splice(i,1)">移除此时间</NButton></div><NButton size="small" @click="draft.timings.push({id:instanceId(),cron:'0 20 * * *',timezone:draft.defaults.timezone,enabled:false})">＋ 添加运行时间</NButton><p class="helper">新时间默认停用；同一账号的多套清单按到期顺序执行。</p></details>
           <div class="field-grid"><label>清单运行上限（分钟）<NInputNumber :value="Math.round((draft.timeout_seconds||3900)/60)" @update:value="v=>draft!.timeout_seconds=(v||65)*60" :min="1" :max="420"/></label></div><p class="helper">整个清单共用此上限；各模块的轮数与时限同时生效。</p>
         </section>
         <section class="panel checklist-panel"><div class="section-title"><h2>任务清单</h2><span class="subtle">按顺序执行 · 每项独立参数</span></div>
           <NEmpty v-if="!draft.modules.length" description="从下方选择需要的模块"/>
           <article v-for="(module,i) in draft.modules" :key="module.id" class="module-card" :class="{disabled:!module.enabled}"><details><summary><NCheckbox v-model:checked="module.enabled" :disabled="catalog.modules.find(m=>m.kind===module.kind)?.available===false" @click.stop/><span class="module-index">{{i+1}}</span><b>{{names[module.kind]}}</b><span class="module-summary">{{module.kind==='stamina'?(module.params.prefer_game_cultivation?'培养优先':`${module.params.default_targets?.reduce((s:number,t:any)=>s+t.runs,0)||0} 次`):module.kind==='gifts'?`${module.params.gifts?.length||0} 个角色`:module.enabled?'展开设置':'已停用'}}</span></summary><div class="module-weekdays"><span>执行星期</span><NCheckboxGroup :value="module.weekdays||[1,2,3,4,5,6,7]" @update:value="value=>module.weekdays=value.map(Number)"><NCheckbox v-for="(day,di) in ['一','二','三','四','五','六','日']" :key="day" :value="di+1">周{{day}}</NCheckbox></NCheckboxGroup></div><ModuleParameters v-model="module.params" :kind="module.kind" :catalog="targets" :help="catalog.modules.find(m=>m.kind===module.kind)?.help"/></details><div class="module-actions"><NButton size="tiny" quaternary :disabled="i===0" :aria-label="`上移${names[module.kind]}`" @click="move(i,-1)">↑</NButton><NButton size="tiny" quaternary :disabled="i===draft.modules.length-1" :aria-label="`下移${names[module.kind]}`" @click="move(i,1)">↓</NButton><NButton size="tiny" quaternary @click="duplicate(i)">复制</NButton><NButton size="tiny" quaternary type="error" @click="draft.modules.splice(i,1)">移除</NButton></div></article>
-          <div class="add-module"><NSelect v-model:value="addKind" filterable placeholder="添加一个模块…" :options="catalog.modules.map(m=>({label:m.available===false?m.name+'（仅配置）':m.name,value:m.kind}))"/><NButton :disabled="!addKind||draft.modules.length>=50" @click="addModule">添加</NButton></div>
+          <div class="add-module"><NSelect v-model:value="addKind" filterable placeholder="添加一个模块…" :options="catalog.modules.map(m=>({label:m.available===false?m.name+'（仅配置）':m.name,value:m.kind}))"/><NButton :disabled="!addKind||draft.modules.length>=50" @click="confirmAdd">添加</NButton></div>
           <p class="helper">适配中的模块可以先查看要求并保存参数，验证完成前保持停用。</p>
         </section>
         <section class="panel"><details><summary>战斗与异常处理</summary><div class="shared-options"><NCheckbox v-model:checked="draft.defaults.continue_on_step_failure">单个模块失败后继续其他模块</NCheckbox><div class="field-grid"><label>单场战斗上限（秒）<NInputNumber v-model:value="draft.defaults.combat.timeout_seconds" :min="30" :max="1800"/></label><label>游戏日刷新小时<NInputNumber v-model:value="draft.defaults.refresh_hour" :min="0" :max="23"/></label></div><NCheckbox v-model:checked="draft.defaults.combat.auto_dodge">自动闪避</NCheckbox><details><summary>角色战斗档案</summary><CombatProfiles v-model="draft.defaults.combat.character_profiles" :builtin="targets.combat_profiles" :defaults="targets.default_combat_profile"/></details></div></details></section>
         <section v-if="preview" class="panel forecast"><h3>下次执行预估</h3><p v-for="item in preview.modules" :key="item.module_id">{{item.estimated_count!=null?`预计完成 ${item.estimated_count}/${item.planned_count} 次，消耗 ${item.estimated_cost} 体力`:'需要执行时采样'}} · {{item.message}}</p><small>{{preview.notice}}</small></section>
-        <div class="editor-save"><NTag v-if="dirty" type="warning">未保存</NTag><NButton v-if="dirty" :disabled="busy" @click="discard">放弃修改</NButton><NButton :disabled="busy" @click="estimate">预估下次执行</NButton><NButton v-if="draft.id&&!draft.is_default" text type="error" :disabled="busy" @click="remove">删除清单</NButton><NButton type="primary" :loading="busy" :disabled="!dirty" @click="save">保存清单</NButton><NButton secondary type="primary" :disabled="busy||!draft.enabled" @click="run">{{dirty?'保存并运行':'运行清单'}}</NButton></div>
+        <div class="editor-save"><NTag v-if="dirty" type="warning">未保存</NTag><NButton v-if="dirty" :disabled="busy" @click="discard">放弃修改</NButton><NButton :disabled="busy" @click="estimate">预估下次执行</NButton><NButton v-if="draft.id&&!draft.is_default" text type="error" :disabled="busy" @click="remove">删除清单</NButton><NButton type="primary" :loading="busy" :disabled="!dirty" @click="save">保存清单</NButton><NButton secondary type="primary" :disabled="busy||!draft.enabled" @click="confirmRun">{{dirty?'保存并运行':'运行清单'}}</NButton></div>
       </div>
     </div>
   </div>

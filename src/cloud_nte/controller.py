@@ -143,7 +143,7 @@ class Controller:
         )
         self.scheduler.start()
 
-    def enqueue(self, db, account_id, task_id, params, source="manual", dedupe_key=None):
+    def enqueue(self, db, account_id, task_id, params, source="manual", dedupe_key=None, due=None):
         account = db.get(Account, account_id)
         if not account:
             raise ValueError("账号不存在")
@@ -151,14 +151,24 @@ class Controller:
             raise ValueError("账号已停用")
         explicit_timeout = "timeout_seconds" in params
         if task_id == "cloud_management":
-            from cloud_nte.cloud_management import CloudParams
-            from cloud_nte.models import AccountAutomation
+            from cloud_nte.cloud_management import cloud_defaults
 
-            automation = db.get(AccountAutomation, account_id)
-            saved = {k: v for k, v in (automation.cloud if automation else {}).items()
-                     if k in CloudParams.model_fields}
+            saved = cloud_defaults(account).model_dump()
             params = {**saved, **params}
+        request_signature = None
+        if task_id == "routine_plan" and params.get("modules") is not None and params.get("request_id"):
+            import hashlib
+            import json
+
+            request_signature = hashlib.sha256(
+                json.dumps(params, sort_keys=True, separators=(",", ":")).encode()
+            ).hexdigest()
+            dedupe_key = f"once:{account_id}:{params['request_id']}"
         params = validate_task(task_id, params)
+        if task_id == "routine_plan" and (expected := params.pop("week_revision", None)):
+            from cloud_nte.week_plan import AccountWeek
+
+            AccountWeek(db, account).check_revision(expected)
         from copy import deepcopy
 
         from cloud_nte.models import RoutinePlan
@@ -167,9 +177,25 @@ class Controller:
         if dedupe_key:
             duplicate = db.scalar(select(Run).where(Run.dedupe_key == dedupe_key))
             if duplicate:
+                if request_signature and duplicate.config_snapshot.get("request_signature") != request_signature:
+                    raise ValueError("本次提交标识已用于不同的编排")
                 return duplicate
         snapshot = {"routine": deepcopy(account.routine_config or {})}
-        if task_id in {"routine_plan", "daily_routine"}:
+        if task_id == "cloud_management":
+            from cloud_nte.plans import account_defaults
+
+            snapshot["routine"]["timezone"] = account_defaults(account)[1]
+        if task_id == "routine_plan" and params.get("modules") is not None:
+            from cloud_nte.plans import run_once_plan
+
+            if source == "schedule":
+                raise ValueError("临时编排仅供手动运行")
+            body = run_once_plan(account, params["modules"], params["timeout_seconds"] if explicit_timeout else 3900)
+            params.update(modules=[m.model_dump(mode="json") for m in body.modules],
+                          timeout_seconds=body.timeout_seconds)
+            snapshot.update(plan=body.model_dump(mode="json"), routine=body.defaults.model_dump(mode="json"),
+                            request_signature=request_signature)
+        elif task_id in {"routine_plan", "daily_routine"}:
             plan = (
                 db.get(RoutinePlan, params["plan_id"])
                 if task_id == "routine_plan"
@@ -177,7 +203,15 @@ class Controller:
             )
             if plan is None or plan.account_id != account_id:
                 raise ValueError("清单不存在或不属于该账号")
-            body = PlanInput.model_validate(plan.content)
+            if params.get("slot_id") and params["slot_id"] != plan.id:
+                detached = db.get(RoutinePlan, params["slot_id"])
+                if detached and detached.account_id == account_id and detached.content.get("weekday"):
+                    plan = detached
+                    params["plan_id"] = detached.id
+            from cloud_nte.week_plan import resolve_slot
+
+            body = resolve_slot(account, plan, PlanInput.model_validate(plan.content),
+                                slot_id=params.get("slot_id"), timing_id=params.get("timing_id"), due=due)
             if not body.enabled:
                 raise ValueError("清单已停用")
             snapshot.update(
@@ -240,6 +274,7 @@ class Controller:
                     schedule.params,
                     "schedule",
                     f"{schedule.id}:{int(due)}",
+                    due=due,
                 )
             except ValueError:
                 pass  # Disabled or already busy: next occurrence remains scheduled.
@@ -263,10 +298,6 @@ class Controller:
             if run.task_id == "login" and result.get("identity"):
                 account.expected_uid = account.expected_uid or result["identity"]
             account.auth_status = "ready"
-            if run.task_id == "login":
-                from cloud_nte.cloud_management import ensure_cloud_schedule
-
-                ensure_cloud_schedule(db, account)
         self.event(
             db,
             run.id,
@@ -290,12 +321,13 @@ class Controller:
                     db.merge(CloudReceipt(account_id=run.account_id,
                         receipt_id=event["identity"], state=event["details"]["state"],
                         details=event["details"], updated_at=time.time()))
-                elif event["kind"] == "overworld":
-                    from cloud_nte.game.overworld_progress import save_period
+                elif event["kind"] in {"overworld", "weekly_safes"}:
+                    from cloud_nte.game.overworld_progress import save_period, save_safe_progress
 
                     # Bind the snapshot to the identity with which this worker
                     # entered the game, even if the account is later rebound.
-                    save_period(db, run.account_id, active["expected_uid"], event["identity"], event["details"])
+                    save = save_safe_progress if event["kind"] == "weekly_safes" else save_period
+                    save(db, run.account_id, active["expected_uid"], event["identity"], event["details"])
                 elif event["kind"] in {"party_recovery", "heist_camera"}:
                     row = db.get(AccountAutomation, run.account_id)
                     if row is None:

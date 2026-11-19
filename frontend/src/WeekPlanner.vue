@@ -1,0 +1,239 @@
+<script setup lang="ts">
+import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
+import { NButton, NCheckbox, NCheckboxGroup, NDropdown, NEmpty, NModal, NSelect, useDialog, useMessage } from 'naive-ui'
+import { api, type Account, type Run } from './api'
+import { cloneData, instanceId, type ModuleCatalog, type ModuleInstance } from './plans'
+import { dayLabels } from './schedule'
+import { copyDay, createSlot, moduleSummary, planForPreview, weekdayIn, weekBody, type WeekPlan, type WeekSlot, type WeekTarget } from './weekPlan'
+import WeekModules from './WeekModules.vue'
+import WeekSlotEditor from './WeekSlotEditor.vue'
+import PlanEditor from './PlanEditor.vue'
+
+const props=defineProps<{accounts:Account[];target?:WeekTarget|null}>()
+const emit=defineEmits<{open:[run:Run];compose:[accountId:string];saved:[];dirty:[value:boolean]}>()
+const message=useMessage(), dialog=useDialog()
+const accountId=ref(''), day=ref(1), week=ref<WeekPlan>(), catalog=ref<ModuleCatalog>(), targets=ref<any>()
+const original=ref(''), busy=ref(false), error=ref(''), focusId=ref('')
+const slotEditor=ref<WeekSlot>(), panel=ref<{mode:'add'|'edit'|'account';slot?:WeekSlot;module?:ModuleInstance;initialKind?:string}>()
+const copyTargets=ref<number[]|null>(null), moreOpen=ref(false), legacyId=ref('')
+const runId=ref(''), runOpen=ref(false), preview=ref(''), previewBusy=ref(false)
+const accountName=computed(()=>props.accounts.find(a=>a.id===accountId.value)?.name || '')
+const activeAccount=computed(()=>props.accounts.find(a=>a.id===accountId.value)?.enabled)
+const dirty=computed(()=>!!week.value && JSON.stringify(weekBody(week.value))!==original.value)
+const slots=computed(()=>(week.value?.slots || []).filter(s=>s.weekday===day.value).sort((a,b)=>
+  Number(b.automatic)-Number(a.automatic) || (a.time||'').localeCompare(b.time||'')))
+const runSlot=computed(()=>week.value?.slots.find(s=>s.id===runId.value))
+const defs=computed(()=>Object.fromEntries((catalog.value?.modules||[]).map(m=>[m.kind,m])))
+const runnable=(s:WeekSlot)=>s.enabled && s.modules.some(m=>m.enabled)
+let request=0
+watch(dirty,v=>emit('dirty',v))
+function guard(event:BeforeUnloadEvent){if(dirty.value)event.preventDefault()}
+onMounted(()=>window.addEventListener('beforeunload',guard))
+onBeforeUnmount(()=>{request++;window.removeEventListener('beforeunload',guard);emit('dirty',false)})
+function accept(value:WeekPlan){week.value=value;original.value=JSON.stringify(weekBody(value))}
+async function openRun(slot?:WeekSlot) {
+  runId.value=slot?.id || slots.value.find(runnable)?.id || ''
+  preview.value='';runOpen.value=true
+  const id=accountId.value
+  try {
+    const status=await api<{timezone:string;checked_today:boolean}>('/accounts/'+id+'/cloud-management')
+    if(accountId.value===id && week.value)week.value.cloud_checked_today=status.timezone===week.value.timezone && status.checked_today
+  } catch { if(accountId.value===id && week.value)week.value.cloud_checked_today=false }
+}
+async function navigate(target?:WeekTarget|null) {
+  if(!week.value)return
+  day.value=weekdayIn(week.value.timezone,target?.at?new Date(target.at*1000):undefined)
+  focusId.value=''
+  if(target?.planId){
+    const matches=week.value.slots.filter(s=>{
+      const ref=week.value!.sources[s.id]
+      return ref?.plan_id===target.planId && (!target.timingId || ref.timing_id===target.timingId)
+    })
+    const slot=matches.find(s=>s.weekday===day.value)||matches[0]
+    if(slot){day.value=slot.weekday;focusId.value=slot.id;await nextTick();document.getElementById('slot-'+slot.id)?.scrollIntoView({block:'nearest'})}
+    else {legacyId.value=target.planId;moreOpen.value=true}
+  }
+  if(target?.settings)panel.value={mode:'account',initialKind:'cloud_check'}
+  if(target?.runToday)openRun()
+}
+async function load(id:string,target?:WeekTarget|null){
+  if(!id)return
+  const token=++request
+  accountId.value=id;week.value=undefined;original.value='';error.value='';busy.value=true
+  panel.value=undefined;moreOpen.value=false;legacyId.value='';runOpen.value=false;slotEditor.value=undefined;copyTargets.value=null
+  try{
+    const [data,modules,choices]=await Promise.all([api<WeekPlan>('/accounts/'+id+'/week-plan'),
+      catalog.value||api<ModuleCatalog>('/modules'),targets.value||api('/routine/catalog')])
+    if(token!==request)return
+    accept(data);catalog.value=modules;targets.value=choices;await navigate(target)
+  }catch(e){if(token===request)error.value=(e as Error).message}
+  finally{if(token===request)busy.value=false}
+}
+watch([()=>props.target,()=>props.accounts[0]?.id],([target,first])=>{
+  const id=target?.accountId || accountId.value || first
+  if(id && id!==accountId.value)void load(id,target)
+  else if(week.value)void navigate(target)
+},{immediate:true})
+function switchAccount(id:string) {
+  if(dirty.value)dialog.warning({title:'切换账号',content:'放弃此账号尚未保存的周计划修改？',positiveText:'放弃并切换',negativeText:'取消',onPositiveClick:()=>load(id)})
+  else void load(id)
+}
+async function save(){
+  if(!week.value)return false
+  busy.value=true
+  try{accept(await api<WeekPlan>('/accounts/'+accountId.value+'/week-plan','PUT',weekBody(week.value)));emit('saved');message.success('周计划已保存');return true}
+  catch(e){message.error((e as Error).message);return false}
+  finally{busy.value=false}
+}
+function showMore(){
+  const open=()=>{legacyId.value=week.value!.more[0]?.id||'';moreOpen.value=true}
+  if(dirty.value)dialog.info({title:'打开其他清单',content:'先保存当前周计划，再编辑手动清单与高级规则。',negativeText:'取消',
+    positiveText:'保存并打开',onPositiveClick:async()=>{if(await save())open()}})
+  else open()
+}
+async function legacySaved(){
+  try{accept(await api<WeekPlan>('/accounts/'+accountId.value+'/week-plan'));emit('saved')}
+  catch(e){message.error((e as Error).message)}
+}
+function setSlot(slot:WeekSlot){
+  const list=week.value!.slots, i=list.findIndex(s=>s.id===slot.id)
+  if(i>=0)list.splice(i,1,slot)
+  else list.push(slot)
+  slotEditor.value=undefined
+}
+function applyModule(kind:string,params:Record<string,any>){
+  const editing=panel.value, slot=editing?.slot
+  if(!slot)return
+  const commit=()=>{
+    if(editing.module)editing.module.params=cloneData(params)
+    else {
+      const m={id:instanceId(),kind,enabled:defs.value[kind].available!==false,params:cloneData(params)}
+      const firstGame=slot.modules.findIndex(item=>item.kind!=='cloud_check')
+      if(kind==='cloud_check' && firstGame>=0)slot.modules.splice(firstGame,0,m)
+      else slot.modules.push(m)
+    }
+    panel.value=undefined
+  }
+  if(!editing.module && slot.modules.length>=50){message.warning('每个时段最多可添加 50 项');return}
+  if(!editing.module && slots.value.some(s=>s.modules.some(m=>m.kind===kind)))
+    dialog.warning({title:'确认添加',content:dayLabels[day.value-1]+'已添加「'+defs.value[kind].name+'」，确认再添加吗？',
+      negativeText:'取消',positiveText:'确认添加',onPositiveClick:commit})
+  else commit()
+}
+function saveCommon(kind:string,params:Record<string,any>){
+  week.value!.module_defaults[kind]=cloneData(params)
+  message.success('已应用到账号常用配置，保存周计划后生效')
+}
+function moduleMenu(slot:WeekSlot,i:number){
+  const m=slot.modules[i]
+  const canSwap=(other?:ModuleInstance)=>!!other && (m.kind==='cloud_check')===(other.kind==='cloud_check')
+  return [{key:'up',label:'上移',disabled:!canSwap(slot.modules[i-1])},
+    {key:'down',label:'下移',disabled:!canSwap(slot.modules[i+1])},
+    {key:'toggle',label:m.enabled?'停用模块':'启用模块',disabled:defs.value[m.kind]?.available===false},{key:'remove',label:'移除模块'}]
+}
+function changeModule(slot:WeekSlot,i:number,key:string){
+  if(key==='toggle')slot.modules[i].enabled=!slot.modules[i].enabled
+  else if(key==='remove')slot.modules.splice(i,1)
+  else{const [m]=slot.modules.splice(i,1);slot.modules.splice(key==='up'?i-1:i+1,0,m)}
+}
+function slotAction(slot:WeekSlot,key:string){
+  if(key==='edit')slotEditor.value=slot
+  if(key==='enable')slot.enabled=true
+  if(key==='remove')dialog.warning({title:'移除时段',content:'移除「'+slot.name+'」及其中的模块？',negativeText:'取消',positiveText:'移除',
+    onPositiveClick:()=>{week.value!.slots=week.value!.slots.filter(s=>s.id!==slot.id)}})
+}
+function confirmCopy(){
+  const to=copyTargets.value || []
+  if(!to.length)return
+  const apply=()=>{week.value!.slots=copyDay(week.value!.slots,day.value,to);copyTargets.value=null}
+  const occupied=to.filter(d=>week.value!.slots.some(s=>s.weekday===d))
+  if(occupied.length)dialog.warning({title:'替换已有安排',content:'将替换'+occupied.map(d=>dayLabels[d-1]).join('、')+'的全部时段。',negativeText:'取消',positiveText:'确认替换',onPositiveClick:apply})
+  else apply()
+}
+async function execute(){
+  const id=runId.value
+  if(!id||!runSlot.value||busy.value)return
+  if(dirty.value && !await save())return
+  busy.value=true
+  try{
+    const source=week.value!.sources[id]
+    const run=await api<Run>('/runs','POST',{account_id:accountId.value,task_id:'routine_plan',params:{plan_id:source.plan_id,slot_id:id,week_revision:week.value!.revision}})
+    runOpen.value=false;emit('open',run)
+  }catch(e){message.error((e as Error).message)}finally{busy.value=false}
+}
+async function estimate(){
+  const s=runSlot.value
+  if(!s)return
+  previewBusy.value=true
+  try{const value=await api<{modules:{message:string;estimated_count:number|null;planned_count?:number}[]}>('/accounts/'+accountId.value+'/plans/preview','POST',planForPreview(s,week.value!.timezone))
+    if(runId.value===s.id)preview.value=value.modules.map(m=>(m.estimated_count!=null?'预计 '+m.estimated_count+'/'+m.planned_count+' 次 · ':'')+m.message).join('；')||'此时段没有待预估的体力任务'}
+  catch(e){message.error((e as Error).message)}finally{previewBusy.value=false}
+}
+</script>
+
+<template>
+  <NEmpty v-if="!accounts.length" description="添加账号后即可安排每周计划"/>
+  <div v-else class="week-workspace">
+    <div class="week-account-bar"><div class="week-account"><span class="account-symbol" aria-hidden="true">◎</span>
+      <NSelect v-if="accounts.length>1" :value="accountId" :options="accounts.map(a=>({value:a.id,label:a.name}))" :disabled="busy" aria-label="配置账号" @update:value="switchAccount"/>
+      <strong v-else>{{accountName}}</strong><span v-if="week" class="week-zone">{{week.timezone}}</span></div>
+      <div class="week-actions"><NButton :disabled="!week||busy" @click="panel={mode:'account'}">账号常用配置</NButton>
+        <NButton type="primary" secondary :disabled="!activeAccount" @click="emit('compose',accountId)">编排并运行</NButton></div>
+    </div>
+    <p v-if="error" role="alert">{{error}} <NButton @click="load(accountId)">重新加载</NButton></p>
+    <p v-else-if="!week" role="status">正在读取周计划…</p>
+    <template v-else-if="catalog && targets">
+      <div class="week-strip" role="group" aria-label="选择星期">
+        <button v-for="(label,i) in dayLabels" :key="label" :aria-pressed="day===i+1" :aria-label="label" @click="day=i+1;focusId=''">
+          <b>{{label}}</b><small>{{week.slots.filter(s=>s.weekday===i+1).length || '休息'}}<span v-if="week.slots.some(s=>s.weekday===i+1)"> 个时段</span></small>
+        </button>
+      </div>
+      <div class="week-day-heading"><h2>{{dayLabels[day-1]}}<small>{{slots.length?'执行安排':'休息日'}}</small></h2><div class="week-actions">
+        <NButton v-if="slots.length" @click="copyTargets=[]">复制到其他天</NButton>
+        <NButton type="primary" @click="slotEditor=createSlot(week,day)">＋ 添加时段</NButton>
+      </div></div>
+      <div v-if="!slots.length" class="week-rest"><b>这天还没有安排</b><p>添加一个时段，即可选择要执行的模块。</p></div>
+      <article v-for="s in slots" :id="'slot-'+s.id" :key="s.id" class="week-slot" :class="{focused:focusId===s.id}">
+        <header><div class="slot-time">{{s.automatic?s.time:'手动'}}<small>{{s.enabled?(s.automatic?'定时执行':'按需执行'):'已停用'}}</small></div>
+          <h3>{{s.name}}</h3><div class="week-actions"><NButton size="small" :disabled="!runnable(s)||!activeAccount||busy" @click="openRun(s)">立即执行</NButton>
+            <NDropdown trigger="click" :options="[{key:'edit',label:'编辑时段'},...(!s.enabled?[{key:'enable',label:'启用时段'}]:[]),{key:'remove',label:'移除时段'}]" @select="k=>slotAction(s,k)"><NButton quaternary size="small" :aria-label="s.name+'时段操作'">•••</NButton></NDropdown>
+          </div></header>
+        <ol class="week-module-list"><li v-for="(m,i) in s.modules" :key="m.id" :class="{off:!m.enabled}">
+          <span class="step-position">{{String(i+1).padStart(2,'0')}}</span>
+          <button class="edit-module" :aria-label="'编辑'+defs[m.kind]?.name" @click="panel={mode:'edit',slot:s,module:m}">
+            <b>{{defs[m.kind]?.name}}</b><span>{{m.enabled?moduleSummary(m,defs[m.kind]):'已停用'}}</span>
+          </button>
+          <NDropdown trigger="click" :options="moduleMenu(s,i)" @select="k=>changeModule(s,i,k)"><NButton quaternary size="small" :aria-label="defs[m.kind]?.name+'操作'">•••</NButton></NDropdown>
+        </li></ol>
+        <button class="week-add-module" @click="panel={mode:'add',slot:s}">＋ 添加模块</button>
+      </article>
+      <button v-if="week.more.length" class="week-more" @click="showMore">更多 · 手动清单与高级规则 ›</button>
+      <div v-if="dirty" class="week-save-bar"><span>有未保存的修改</span><NButton :disabled="busy" @click="load(accountId)">放弃修改</NButton><NButton type="primary" :loading="busy" @click="save">保存周计划</NButton></div>
+      <WeekModules v-if="panel" :mode="panel.mode" :module="panel.module" :initial-kind="panel.initialKind" :slot-name="panel.slot?.name" :account-name="accountName" :week="week" :catalog="catalog" :targets="targets" @close="panel=undefined" @apply="applyModule" @common="saveCommon" @timezone="v=>week!.timezone=v"/>
+      <WeekSlotEditor v-if="slotEditor" :slot="slotEditor" :targets="targets" :zone="week.timezone" :title="dayLabels[day-1]+' · 时段设置'" @close="slotEditor=undefined" @apply="setSlot"/>
+      <NModal :show="copyTargets!==null" preset="card" class="week-modal" title="复制到其他天" @update:show="v=>{if(!v)copyTargets=null}">
+        <p>复制{{dayLabels[day-1]}}的时段、模块顺序和参数。</p>
+        <NCheckboxGroup v-if="copyTargets" v-model:value="copyTargets" class="week-check-days"><NCheckbox v-for="(label,i) in dayLabels" :key="i" :value="i+1" :disabled="day===i+1">{{label}}</NCheckbox></NCheckboxGroup>
+        <template #footer><div class="week-modal-actions"><NButton @click="copyTargets=null">取消</NButton><NButton type="primary" :disabled="!copyTargets?.length" @click="confirmCopy">复制安排</NButton></div></template>
+      </NModal>
+      <NModal v-model:show="runOpen" preset="card" class="week-modal" title="确认执行">
+        <div class="run-context">{{accountName}} · {{dayLabels[day-1]}}</div>
+        <NSelect v-if="slots.filter(runnable).length>1" v-model:value="runId" aria-label="选择执行时段" :options="slots.filter(runnable).map(s=>({value:s.id,label:(s.automatic?s.time:'手动')+' · '+s.name}))" @update:value="preview=''"/>
+        <template v-if="runSlot"><h3 class="run-heading">{{runSlot.name}}</h3><ol class="week-run-list">
+          <li v-for="m in runSlot.modules.filter(m=>m.enabled)" :key="m.id">{{defs[m.kind]?.name}}<small>{{m.kind==='cloud_check'&&week.cloud_checked_today?'今日已检查，将跳过':moduleSummary(m,defs[m.kind])}}</small></li></ol>
+          <p class="run-site-note">{{runSlot.modules.some(m=>m.enabled&&m.kind!=='cloud_check')?'本次将进入游戏，使用云时长。':'本次仅访问云游戏官网。'}}</p>
+          <NButton v-if="runSlot.modules.some(m=>m.enabled&&m.kind==='stamina')" text :loading="previewBusy" @click="estimate">预估体力</NButton><p v-if="preview" class="run-site-note">{{preview}}</p>
+        </template><p v-else>当天没有可执行的时段。</p>
+        <template #footer><div class="week-modal-actions"><NButton @click="runOpen=false">{{runSlot?'取消':'返回周计划'}}</NButton>
+          <NButton v-if="runSlot" type="primary" :loading="busy" :disabled="!activeAccount" @click="execute">{{dirty?'保存周计划并执行此时段':'确认执行'}}</NButton></div></template>
+      </NModal>
+      <NModal v-model:show="moreOpen" preset="card" class="legacy-week-modal" title="手动清单与高级规则">
+        <PlanEditor v-if="moreOpen" :accounts="accounts.filter(a=>a.id===accountId)" :target="{accountId,planId:legacyId}" :allowed-ids="week.more.map(p=>p.id)" :module-defaults="week.module_defaults" @open="r=>emit('open',r)" @saved="legacySaved"/>
+      </NModal>
+    </template>
+  </div>
+</template>
+<style>
+.week-workspace{color:#26384e;max-width:1180px}.week-account-bar,.week-account,.week-day-heading,.week-actions,.week-slot>header,.week-save-bar,.week-modal-actions{display:flex;align-items:center;gap:12px}.week-account-bar,.week-day-heading{justify-content:space-between}.week-account-bar{padding-bottom:18px}.week-account{min-width:0}.week-account .n-select{width:180px}.week-zone{color:#67768b;font-size:12px}.account-symbol{color:#416291;font-size:23px}.week-strip{display:grid;grid-template-columns:repeat(7,minmax(0,1fr));gap:5px;background:#e9edf3;border:1px solid #e0e5ed;border-radius:13px;padding:5px}.week-strip button{display:grid;justify-items:start;gap:4px;background:transparent;color:#53647b;border:1px solid transparent;border-radius:8px;padding:11px 13px;text-align:left}.week-strip b{font-weight:600;font-size:15px}.week-strip small{font-size:12px}.week-strip button[aria-pressed=true]{background:#fff;color:#184daa;border-color:#c4d3e7;box-shadow:0 1px 3px #182e4d14}.week-strip button:hover,.week-more:hover{color:#1d50a7}.week-day-heading{margin:28px 0 16px}.week-day-heading h2{display:flex;align-items:baseline;gap:10px;font-size:22px;margin:0}.week-day-heading h2 small{font-weight:400;font-size:13px;color:#607288}.week-slot,.week-rest{border:1px solid #dce3ed;border-radius:13px;background:#fff;margin:0 0 16px;overflow:hidden}.week-slot.focused{border-color:#88a9db}.week-slot>header{padding:16px 20px;background:#fafbfd;border-bottom:1px solid #e7ebf1}.slot-time{display:grid;gap:2px;color:#2b5687;font-size:20px;font-weight:650;font-variant-numeric:tabular-nums;border-right:1px solid #d7dfe9;padding-right:18px;min-width:78px}.slot-time small{font-weight:400;font-size:11px;color:#62758e}.week-slot h3{margin:0;font-size:16px;flex:1;overflow-wrap:anywhere}.week-module-list{list-style:none;padding:0 20px;margin:0}.week-module-list li{display:flex;align-items:center;gap:14px;min-height:51px;border-bottom:1px solid #edf0f4}.step-position{font-variant-numeric:tabular-nums;color:#79899a;font-size:12px}.edit-module{align-self:stretch;flex:1;min-width:0;display:flex;align-items:center;gap:16px;text-align:left;border:0;background:transparent;color:#233950;padding:8px 0;font:inherit}.edit-module b{min-width:92px;font-size:14px;font-weight:600}.edit-module>span,.run-site-note,.week-rest p,.week-run-list small,.run-context{font-size:13px;color:#64758b;line-height:1.6}.edit-module:hover b{color:#245bb9}.week-module-list .off b{color:#738399}.week-add-module,.week-more{padding:12px 20px;border:0;background:transparent;color:#285ab1;font:inherit;font-size:13px}.week-add-module:hover{background:#f2f6fc}.week-more{padding:6px 0;color:#617287}.week-rest{padding:32px 20px;text-align:center}.week-rest p{margin:6px 0 0}.week-save-bar{position:sticky;bottom:10px;z-index:4;margin-top:18px;background:#fff;border:1px solid #dae3ef;border-radius:11px;padding:12px 16px;box-shadow:0 4px 15px #1e36521a}.week-save-bar span:first-child{margin-right:auto;color:#6d5a30;font-size:13px}.week-modal.n-card{width:min(490px,94vw);max-height:92dvh;overflow:auto}.legacy-week-modal.n-card{width:min(1050px,96vw);max-height:92dvh;overflow:auto}.week-modal-actions{justify-content:flex-end;flex-wrap:wrap}.week-form{display:grid;gap:15px}.week-form>label{display:grid;gap:6px}.week-form fieldset{border:0;padding:0;margin:0}.week-form legend{margin-bottom:6px}.mode-options,.week-check-days{display:flex;flex-wrap:wrap;gap:14px}.mode-options label{display:flex;gap:6px;align-items:center}.week-form input[type=time]{padding:8px;border:1px solid #cfd8e4;border-radius:6px;font:inherit}.week-form summary{cursor:pointer;margin:8px 0}.week-check-days{margin-top:15px}.run-context{margin-bottom:10px}.run-heading{font-size:16px;margin:10px 0}.week-run-list{padding-left:22px}.week-run-list li{padding:5px 0}.week-run-list small{display:block}.run-site-note{margin:12px 0}
+@media(max-width:700px){.week-strip{gap:1px;padding:3px}.week-strip button{padding:9px 1px;justify-items:center}.week-strip small span{display:none}.week-strip small{font-size:11px}.week-account .n-select{width:130px}.week-zone{display:none}.week-day-heading{margin-top:20px;flex-wrap:wrap}.week-actions{gap:5px}.week-slot>header{padding:12px;gap:10px}.slot-time{font-size:17px;min-width:58px;padding-right:10px}.week-slot h3{font-size:15px}.week-module-list{padding:0 12px}.week-module-list li{gap:9px}.edit-module{display:grid;align-content:center;gap:1px}.week-save-bar{bottom:0;padding:10px;gap:6px}.week-account-bar{gap:6px}.week-account{gap:6px}.week-run-list small{overflow-wrap:anywhere}}
+</style>

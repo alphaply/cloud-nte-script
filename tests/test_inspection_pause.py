@@ -58,6 +58,14 @@ async def test_unknown_or_defeat_screen_never_reports_a_successful_pause():
     game.press.assert_not_awaited()
 
 
+async def test_world_hud_that_returns_during_panel_checks_can_be_parked():
+    game, pause = session([False, True, True])
+    game.map_ready.side_effect = [False, True, True]
+    assert await pause.pause() == {"paused_in_menu": True}
+    assert game.map_ready.await_count == 3
+    game.press.assert_awaited_once_with("Escape")
+
+
 async def test_guide_read_returns_to_world_then_parks_without_closing_browser():
     game, pause = session([])
     phone = iter([False, True, True])

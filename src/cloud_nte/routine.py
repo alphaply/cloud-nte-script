@@ -7,7 +7,7 @@ from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 from pydantic import Field, field_validator, model_validator
 
 from cloud_nte.combat_profiles import ProfilePack
-from cloud_nte.schemas import StrictModel
+from cloud_nte.schemas import CloudParams, StrictModel
 
 StepId = Literal[
     "mail",
@@ -200,6 +200,7 @@ class OverworldConfig(StrictModel):
 
 
 class RoutineConfig(StrictModel):
+    cloud: CloudParams = Field(default_factory=CloudParams)
     version: Literal[1] = 1
     execution_style: Literal["legacy", "checklist"] = "legacy"
     cultivation_fallback: Literal["console", "keep"] = "console"

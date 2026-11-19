@@ -9,6 +9,7 @@ import cv2
 import numpy as np
 
 from cloud_nte.browser import TaskError
+from cloud_nte.game.map_icons import cancel_pin_editor, landmark_icon, tap_landmark
 from cloud_nte.game.visual import normalized_text
 
 PANEL = (.722, .04, .27, .16)
@@ -116,7 +117,14 @@ async def find_north(game, *, booth):
             if terrain:
                 hit = terrain[0] + 55, terrain[1] + 109
         if hit and 103 < hit[0] < 1820 and 75 < hit[1] < 985:
-            return hit
+            kind = "phone" if booth else "camp"
+            icon = landmark_icon(pixels, hit, kind)
+            if icon:
+                await asyncio.sleep(.15)
+                fresh = reference(await game.frame(fresh=True))
+                confirmed = landmark_icon(fresh, hit, kind)
+                if confirmed and np.linalg.norm(np.subtract(icon, confirmed)) <= 2:
+                    return confirmed
         if attempt < 5:
             await game.drag((.18, .18), (.80, .84), settle=.55)
     raise TaskError("overworld_map_location", "未在北部路网中定位到指定地点")
@@ -133,8 +141,11 @@ def phone_state(words, can_teleport):
 
 
 async def select_map_point(game, x, y, title):
-    await game.tap(x / 1920, y / 1080)
+    if not await tap_landmark(game, (x, y), "phone" if title == "电话亭" else "camp"):
+        raise TaskError("overworld_map_location", f"请重新定位{title}图标")
     if not await game.find(title, PANEL, contains=True, fresh=True):
+        if await cancel_pin_editor(game):
+            raise TaskError("overworld_map_location", f"未确认{title}图标")
         # Stacked points (including a user pin) can open a list at the click.
         choice = await game.find(title, (.09, .10, .62, .76))
         if choice:
@@ -154,7 +165,7 @@ async def phone_gate(game, *, teleport=True, depart_if_here=False):
     except TaskError as error:
         if error.code not in {"overworld_map_location", "game_page_not_recognized"}:
             raise
-        await game.capture_evidence("overworld_phone_unknown")
+        await game.capture_evidence("overworld_phone_unknown", required=True)
         raise TaskError("overworld_phone_unknown", "电话亭状态未确认", details=error.details) from error
     frame = await game.frame(fresh=True)
     button = await game.find("传送", BUTTON, score=.85)
@@ -167,7 +178,7 @@ async def phone_gate(game, *, teleport=True, depart_if_here=False):
     labels = await game.texts((.715, .16, .277, .77))
     state = phone_state([h.text for h in labels if h.score >= .78], bright)
     if state == "unknown":
-        await game.capture_evidence("overworld_phone_unknown")
+        await game.capture_evidence("overworld_phone_unknown", required=True)
         raise TaskError("overworld_phone_unknown", "电话亭状态未确认")
     if state == "active" and (teleport or here):
         await game.tap(button.x, button.y)

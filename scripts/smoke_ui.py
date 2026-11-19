@@ -30,11 +30,14 @@ async def main():
         await page.get_by_role("button", name="添加账号", exact=False).click()
         await page.get_by_placeholder("例如：主账号").fill("界面验收账号")
         await page.get_by_role("button", name="保存账号").click()
-        await page.get_by_role("heading", name="界面验收账号", exact=True).wait_for()
-        await page.get_by_role("button", name="自动运行").click()
-        await page.get_by_role("button", name="添加计划", exact=False).click()
-        await page.get_by_role("button", name="保存计划", exact=True).click()
-        await page.get_by_role("cell", name="每天 09:00", exact=False).wait_for()
+        await page.get_by_role("button", name="应用常用配置", exact=True).click()
+        await page.get_by_role("button", name="完成", exact=True).click()
+        await page.get_by_role("button", name="周一", exact=True).click()
+        await page.get_by_role("button", name="添加时段", exact=False).click()
+        await page.get_by_role("textbox", name="时段名称").fill("手动检查")
+        await page.get_by_role("button", name="应用时段").click()
+        await page.get_by_role("button", name="保存周计划", exact=True).click()
+        await page.get_by_text("周计划已保存", exact=True).wait_for()
         await page.get_by_role("button", name="运行总览").click()
         await page.screenshot(path=str(output / "overview-populated.png"), full_page=True)
         await page.set_viewport_size({"width": 390, "height": 844})
@@ -48,7 +51,7 @@ async def main():
                 {
                     "authenticated": True,
                     "account_created": True,
-                    "disabled_schedule_created": True,
+                    "manual_week_slot_created": True,
                     "mobile_overflow": False,
                     "browser_errors": errors,
                 }

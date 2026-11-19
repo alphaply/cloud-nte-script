@@ -150,7 +150,7 @@ def test_schedule_misfires_coalesce(controller):
         db.add(
             Schedule(
                 account_id=account.id,
-                task_id="cloud_time",
+                task_id="daily_routine",
                 params={},
                 cron="* * * * *",
                 enabled=True,

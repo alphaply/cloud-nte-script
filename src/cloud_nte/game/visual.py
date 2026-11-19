@@ -548,9 +548,9 @@ class VisualGame:
         }
         await self.wait_text(expected[page], contains=True)
 
-    async def capture_evidence(self, label: str, *, fresh=True) -> str | None:
+    async def capture_evidence(self, label: str, *, fresh=True, required=False) -> str | None:
         diagnostics = getattr(self.ctx, "diagnostics", None)
-        if diagnostics is not None and not diagnostics.get("screenshots", False):
+        if not required and diagnostics is not None and not diagnostics.get("screenshots", False):
             return None
         if not self.ctx.artifact_dir:
             return None

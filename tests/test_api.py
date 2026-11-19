@@ -80,7 +80,7 @@ def test_schema_validation_and_paid_time_defaults(client, account):
 
 
 def test_schedule_lifecycle_and_validation(client, account):
-    body = {"account_id": account["id"], "task_id": "cloud_time", "cron": "0 9 * * *"}
+    body = {"account_id": account["id"], "task_id": "daily_routine", "cron": "0 9 * * *"}
     created = client.post("/api/v1/schedules", json=body).json()
     assert created["enabled"] is False and created["next_run_at"] is None
     enabled = client.put(
@@ -151,12 +151,14 @@ def test_live_view_release_is_limited_to_manual_login(client, account, app, task
     controller = app.state.controller
     commands = Queue()
     controller.active = {"run_id": run_id, "commands": commands}
-    controller.latest_frame = {"type": "frame", "data": "fixture"}
+    controller.latest_frame = {"type": "frame", "data": "earlier-room"}
     try:
         with client.websocket_connect(
             f"/api/v1/runs/{run_id}/control", headers={"Origin": "http://testserver"}
         ) as websocket:
-            assert websocket.receive_json()["type"] == "frame"
+            controller.latest_frame = {"type": "frame", "data": "current-room"}
+            controller.active["frame_sequence"] = 1
+            assert websocket.receive_json()["data"] == "current-room"
             websocket.send_json({"type": "key_down", "key": "w"})
             websocket.send_json({"type": "release"})
         sent = []

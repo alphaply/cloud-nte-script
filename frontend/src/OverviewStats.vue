@@ -3,7 +3,7 @@ import { computed } from 'vue'
 import type { Account, Run, Schedule, Task } from './api'
 const props=defineProps<{accounts:Account[];runs:Run[];schedules:Schedule[];tasks:Task[]}>()
 const emit=defineEmits<{(e:'schedules'):void}>()
-const daily=computed(()=>props.runs.filter(r=>r.task_id==='daily_routine'&&new Date(r.created_at*1000).toDateString()===new Date().toDateString()))
+const daily=computed(()=>props.runs.filter(r=>['daily_routine','routine_plan'].includes(r.task_id)&&new Date(r.created_at*1000).toDateString()===new Date().toDateString()))
 const completed=computed(()=>daily.value.filter(r=>r.status==='succeeded').length)
 const active=computed(()=>props.runs.find(r=>r.status==='running'))
 const queued=computed(()=>props.runs.filter(r=>r.status==='queued').length)

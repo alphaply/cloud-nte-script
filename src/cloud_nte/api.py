@@ -68,10 +68,6 @@ def create_app(settings: Settings | None = None, worker_target=None) -> FastAPI:
 
             with sessions.begin() as db:
                 migrate_plans(db)
-                from cloud_nte.cloud_management import ensure_cloud_schedule
-
-                for account in db.scalars(select(Account)):
-                    ensure_cloud_schedule(db, account)
             controller = Controller(
                 settings, sessions, **({"target": worker_target} if worker_target else {})
             )
@@ -101,8 +97,10 @@ def create_app(settings: Settings | None = None, worker_target=None) -> FastAPI:
     )
     app.state.settings = settings
     from cloud_nte.plan_api import install_plan_routes
+    from cloud_nte.week_plan import install_week_routes
 
     install_plan_routes(app)
+    install_week_routes(app)
     install_system_routes(app)
     install_sharing(app)
     from cloud_nte.cloud_management import install_cloud_routes
@@ -300,6 +298,8 @@ def create_app(settings: Settings | None = None, worker_target=None) -> FastAPI:
         if account_scope.get() and body.task_id not in SHARED_TASKS:
             raise HTTPException(403, "分享链接不能启动诊断任务")
         with app.state.sessions.begin() as db:
+            if body.task_id == "routine_plan" and (body.params.get("week_revision") or body.params.get("request_id")):
+                db.connection().exec_driver_sql("BEGIN IMMEDIATE")
             run = app.state.controller.enqueue(db, **body.model_dump())
             return RunView.model_validate(run)
 
@@ -328,10 +328,23 @@ def create_app(settings: Settings | None = None, worker_target=None) -> FastAPI:
                 raise HTTPException(404, "运行记录不存在")
             if previous.status in ACTIVE:
                 raise HTTPException(409, "任务仍在执行或排队")
-            run = app.state.controller.enqueue(
-                db, previous.account_id, previous.task_id, previous.params, source="retry"
-            )
+            params = dict(previous.params)
+            params.pop("request_id", None)
+            run = app.state.controller.enqueue(db, previous.account_id, previous.task_id, params, source="retry")
             return RunView.model_validate(run)
+
+    @app.get("/api/v1/runs/{run_id}/modules")
+    def run_modules(run_id: str):
+        from cloud_nte.plans import PlanInput
+        from cloud_nte.week_plan import effective_params
+
+        with app.state.sessions() as db:
+            run = db.get(Run, run_id)
+            if run is None or not (run.config_snapshot or {}).get("plan"):
+                raise HTTPException(404, "此运行没有模块编排记录")
+            plan = PlanInput.model_validate(run.config_snapshot["plan"])
+            return [{"id": m.id, "kind": m.kind, "enabled": True, "params": effective_params(plan.defaults, m)}
+                    for m in sorted(plan.modules, key=lambda m: m.kind != "cloud_check") if m.enabled]
 
     @app.get("/api/v1/runs/{run_id}/events", response_model=list[EventView])
     def events(run_id: str, after: int = 0):
@@ -397,8 +410,13 @@ def create_app(settings: Settings | None = None, worker_target=None) -> FastAPI:
 
     @app.get("/api/v1/schedules", response_model=list[ScheduleView])
     def schedules():
+        from cloud_nte.models import RoutinePlan
+
         with app.state.sessions() as db:
-            return list(db.scalars(select(Schedule).order_by(Schedule.created_at)))
+            names = {(account, identity): name for account, identity, name in db.execute(
+                select(RoutinePlan.account_id, RoutinePlan.id, RoutinePlan.content["name"].as_string()))}
+            return [ScheduleView.model_validate(s).model_copy(update={"plan_name": names.get((s.account_id, s.params.get("plan_id")))})
+                    for s in db.scalars(select(Schedule).order_by(Schedule.created_at))]
 
     def save_schedule(body, schedule_id=None):
         if body.task_id not in TASKS or not TASKS[body.task_id]["schedulable"]:
@@ -418,6 +436,8 @@ def create_app(settings: Settings | None = None, worker_target=None) -> FastAPI:
                         or params != validate_task(schedule.task_id, schedule.params)):
                     raise HTTPException(422, "清单排程请在任务清单中修改")
                 plan = db.get(RoutinePlan, schedule.params["plan_id"])
+                if plan.content.get("weekday"):
+                    raise HTTPException(409, "请在每周计划中修改此时段")
                 document = PlanInput.model_validate(plan.content)
                 timing = next(t for t in document.timings if t.id == schedule.params["timing_id"])
                 timing.cron, timing.timezone, timing.enabled = body.cron, body.timezone, body.enabled
@@ -426,11 +446,11 @@ def create_app(settings: Settings | None = None, worker_target=None) -> FastAPI:
                 sync_schedules(db, plan)
                 db.flush()
                 return ScheduleView.model_validate(schedule)
-            if body.task_id not in {"daily_routine", "city_vitality", "cloud_time", "cloud_management"} and (
+            if body.task_id not in {"daily_routine", "city_vitality"} and (
                 schedule_id is None or body.task_id != schedule.task_id
             ):
                 raise HTTPException(
-                    422, "新建或更换计划只支持日常、都市活力和云时长签到；旧计划可保留原任务"
+                    422, "请通过每周计划编排任务，已有高级规则可以保留原任务"
                 )
             for key, value in body.model_dump().items():
                 setattr(schedule, key, value)
@@ -460,6 +480,8 @@ def create_app(settings: Settings | None = None, worker_target=None) -> FastAPI:
                 from cloud_nte.models import RoutinePlan
 
                 plan = db.get(RoutinePlan, schedule.params["plan_id"])
+                if plan.content.get("weekday"):
+                    raise HTTPException(409, "请在每周计划中移除此时段")
                 plan.content = {**plan.content, "timings": [t for t in plan.content["timings"]
                     if t["id"] != schedule.params["timing_id"]]}
                 plan.revision += 1
@@ -528,10 +550,13 @@ def create_app(settings: Settings | None = None, worker_target=None) -> FastAPI:
         owner = uuid.uuid4().hex
         focus_login = True
         worker["control_owner"] = owner
+        # With no viewers the worker stops capturing. A cached frame can
+        # belong to a site visited minutes ago; start with the next capture.
+        connected_sequence = worker.get("frame_sequence", 0)
         await websocket.accept()
 
         async def send_frames():
-            sequence = -1
+            sequence = connected_sequence
             while controller.workers.get(run_id) is worker:
                 if not authorized(app, websocket):
                     break

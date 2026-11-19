@@ -392,7 +392,7 @@ async def free_climb(game, point):
         await release_wall(game)
 
 
-async def walk_vector(game, start, end, bearing):
+async def walk_vector(game, start, end, bearing, *, speed=None):
     dx, dy = end[0]-start[0], end[1]-start[1]
     right = dx*math.cos(bearing) + dy*math.sin(bearing)
     forward = dx*math.sin(bearing) - dy*math.cos(bearing)
@@ -400,7 +400,8 @@ async def walk_vector(game, start, end, bearing):
                     (abs(forward), "w" if forward > 0 else "s")), reverse=True)
     (long, primary), (short, secondary) = parts
     control = game.browser.input
-    speed = getattr(game, "overworld_walk_speed", FIELD_SPEED)
+    if speed is None:
+        speed = getattr(game, "overworld_walk_speed", FIELD_SPEED)
     await control.key_down(primary)
     try:
         if short > .0007:

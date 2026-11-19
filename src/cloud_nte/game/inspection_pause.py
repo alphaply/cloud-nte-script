@@ -144,10 +144,16 @@ class InspectionPause:
                 if not returned_from_guide:
                     returned_from_map = await self.return_from_map()
                     if not returned_from_map:
-                        raise TaskError(
-                            "inspection_pause_unconfirmed",
-                            "无法确认可暂停的游戏界面，结束诊断并退出云游戏",
-                        )
+                        # A dismount can finish while the panel checks run. Only
+                        # send Escape once the ordinary HUD is stable again.
+                        for _ in range(2):
+                            await asyncio.sleep(0.25)
+                            self.game.current = None
+                            if not await self.game.map_ready():
+                                raise TaskError(
+                                    "inspection_pause_unconfirmed",
+                                    "无法确认可暂停的游戏界面，结束诊断并退出云游戏",
+                                )
             await self.game.press("Escape")
         # A sent Escape or a transient menu frame is not a parked session.
         deadline, confirmed = monotonic() + 5, 0

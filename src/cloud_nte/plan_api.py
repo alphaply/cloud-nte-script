@@ -36,7 +36,7 @@ def install_plan_routes(app):
 
     @app.get("/api/v1/modules")
     def modules():
-        from cloud_nte.module_help import HELP
+        from cloud_nte.module_help import HELP, REQUIREMENTS
 
         return {
             "modules": [
@@ -46,6 +46,7 @@ def install_plan_routes(app):
                     "fields": sorted(MODULE_FIELDS.get(kind, [])),
                     "available": kind not in PENDING_MODULES,
                     "notice": PENDING_MODULES.get(kind),
+                    "requirement": REQUIREMENTS[kind],
                     "help": {"summary": HELP[kind][0], "description": HELP[kind][1]},
                 }
                 for kind in ModuleInstance.model_fields["kind"].annotation.__args__
@@ -76,6 +77,8 @@ def install_plan_routes(app):
 
     @app.post("/api/v1/accounts/{account_id}/plans", status_code=201)
     def add_plan(account_id: str, body: PlanInput):
+        if body.weekday is not None:
+            raise HTTPException(422, "请在每周计划中创建时段")
         with app.state.sessions.begin() as db:
             account_or_404(db, account_id)
             plan = RoutinePlan(account_id=account_id, content=body.model_dump(mode="json"))
@@ -88,6 +91,8 @@ def install_plan_routes(app):
     def update_plan(account_id: str, plan_id: str, body: PlanInput):
         with app.state.sessions.begin() as db:
             plan = owned_plan(db, account_id, plan_id)
+            if plan.content.get("weekday") or body.weekday is not None:
+                raise HTTPException(409, "请在每周计划中修改此时段")
             if body.expected_revision is not None and body.expected_revision != plan.revision:
                 raise HTTPException(409, "清单已在其他页面修改，请刷新后编辑")
             revision = plan.revision
@@ -110,6 +115,8 @@ def install_plan_routes(app):
     def delete_plan(account_id: str, plan_id: str):
         with app.state.sessions.begin() as db:
             plan = owned_plan(db, account_id, plan_id)
+            if plan.content.get("weekday"):
+                raise HTTPException(409, "请在每周计划中移除此时段")
             if plan.is_default:
                 raise HTTPException(409, "默认清单可以停用或编辑，不能删除")
             plan.content = {**plan.content, "timings": []}

@@ -62,6 +62,22 @@ def test_map_replay():
     assert camp_position(field) == pytest.approx((.526, .885), abs=.004)
 
 
+@pytest.mark.asyncio
+async def test_farm_does_not_select_an_empty_or_obscured_booth():
+    north = cv2.resize(frame("north.png"), (1920, 1080))
+    pixels = SimpleNamespace(pixels=north.copy())
+    game = SimpleNamespace(tap=AsyncMock(), drag=AsyncMock(), frame=AsyncMock(return_value=pixels))
+    assert await overworld_navigation.find_north(game, booth=True) == pytest.approx((534,482), abs=2)
+    pins = cv2.resize(frame("patrol.png"), (1920, 1080))
+    for cover in (np.zeros((42,42,3),np.uint8), pins[150:192,1228:1270]):
+        pixels.pixels[461:503,513:555] = cover
+        game.tap.reset_mock()
+        with pytest.raises(TaskError, match="未在北部路网"):
+            await overworld_navigation.find_north(game, booth=True)
+        # Only the zoom slider received a click, even with an exact road fix.
+        game.tap.assert_awaited_once_with(.05, .670)
+
+
 def test_adding_moving_and_removing_player_pins_preserves_the_map_fix():
     field = cv2.resize(frame("patrol.png"), (1920, 1080))
     before = camp_position(field)

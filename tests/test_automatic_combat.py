@@ -185,14 +185,21 @@ async def test_cancel_during_auto_attack_releases_mouse_and_outer_all_inputs(mon
     observer.close.assert_awaited_once()
 
 
-def fake_observer(**changes):
+def fake_observer(*, fresh=True, **changes):
     now = time.monotonic()
+    tiles = SimpleNamespace(captured_at=now, frame_id=1, source="video_tiles")
+
+    def check():
+        if fresh:
+            tiles.captured_at = time.monotonic()
+            tiles.frame_id += 1
+
     values = dict(
         start=AsyncMock(),
         close=AsyncMock(),
-        check=Mock(),
+        check=Mock(side_effect=check),
         outcome=None,
-        latest=SimpleNamespace(captured_at=now, frame_id=1, source="video_tiles"),
+        latest=tiles,
         hud=hud(e=False),
         gate=True,
         frames=1,
@@ -261,7 +268,7 @@ async def test_complete_counter_without_victory_sends_no_auto_inputs(monkeypatch
 
 @pytest.mark.parametrize("old_frame,gate", [(True, True), (False, False)])
 async def test_stale_frame_or_missing_combat_anchor_pauses_inputs(monkeypatch, old_frame, gate):
-    observer = fake_observer(gate=gate)
+    observer = fake_observer(gate=gate, fresh=not old_frame)
     if old_frame:
         observer.latest.captured_at -= 1
     monkeypatch.setattr(continuous_combat, "CombatObserver", lambda game: observer)

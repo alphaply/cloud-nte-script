@@ -3,9 +3,10 @@ import type { Routine } from './api'
 export type ModuleInstance = { id:string; kind:string; enabled:boolean; weekdays?:number[]; params:Record<string,any> }
 export type PlanTiming = { id:string; cron:string; timezone:string; enabled:boolean }
 export type Plan = { id?:string; account_id?:string; revision?:number; expected_revision?:number; is_default?:boolean; version:2; name:string; enabled:boolean; timeout_seconds?:number; defaults:Routine; modules:ModuleInstance[]; timings:PlanTiming[] }
-export type ModuleCatalog = { modules:{kind:string;name:string;fields:string[];available?:boolean;notice?:string;help?:{summary:string;description:string}}[]; defaults:Routine }
+export type ModuleDefinition = {kind:string;name:string;fields:string[];available?:boolean;notice?:string;requirement?:string;help?:{summary:string;description:string}}
+export type ModuleCatalog = { modules:ModuleDefinition[]; defaults:Routine }
 export const cloneData = <T>(value:T):T => JSON.parse(JSON.stringify(value))
-export const instanceId = () => crypto.randomUUID().replaceAll('-','')
+export const instanceId = () => Array.from(crypto.getRandomValues(new Uint8Array(16)), byte=>byte.toString(16).padStart(2,'0')).join('')
 export function hydratePlan(plan:Plan,catalog:ModuleCatalog):Plan {
   const next=cloneData(plan)
   next.timeout_seconds??=3900

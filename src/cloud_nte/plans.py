@@ -13,6 +13,7 @@ from cloud_nte.routine import STEP_LABELS, RoutineConfig
 from cloud_nte.schemas import ScheduleInput, StrictModel
 
 ModuleKind = Literal[
+    "cloud_check",
     "mail",
     "stamina",
     "coffee",
@@ -26,9 +27,11 @@ ModuleKind = Literal[
     "witch",
     "heist",
     "overworld",
+    "weekly_safes",
 ]
 MODULE_LABELS = {
     **STEP_LABELS,
+    "cloud_check": "云游戏检查",
     "courier": "物流派遣",
     "coffee": "一咖舍领钱",
     "stamina": "清体力",
@@ -36,8 +39,10 @@ MODULE_LABELS = {
     "witch": "魔女之家",
     "heist": "粉爪大劫案",
     "overworld": "锄大地",
+    "weekly_safes": "每周保险箱",
 }
 MODULE_FIELDS = {
+    "cloud_check": {"cloud"},
     "stamina": {
         "combat_team_slot",
         "prefer_game_cultivation",
@@ -55,9 +60,16 @@ MODULE_FIELDS = {
     "witch": {"witch"},
     "heist": {"heist"},
     "overworld": {"overworld"},
+    "weekly_safes": {"combat_team_slot"},
 }
 
-PENDING_MODULES: dict[str, str] = {}
+PENDING_MODULES = {"weekly_safes": "十箱路线正在进行第五队实机验收"}
+
+
+def account_defaults(account):
+    base = RoutineConfig.model_validate(account.routine_config or {})
+    settings = account.week_settings or {}
+    return base, settings.get("timezone", base.timezone), settings.get("module_defaults", {})
 
 
 class ModuleInstance(StrictModel):
@@ -95,6 +107,7 @@ class PlanTiming(StrictModel):
 
 class PlanInput(StrictModel):
     version: Literal[2] = 2
+    weekday: int | None = Field(default=None, ge=1, le=7)
     name: str = Field(min_length=1, max_length=80)
     enabled: bool = True
     timeout_seconds: int = Field(default=3900, ge=60, le=25200)
@@ -127,6 +140,23 @@ def module_config(defaults, module):
     data.update(module.params)
     data.update(execution_style="checklist", use_weekday_plan=False, stamina_budget=3000)
     return RoutineConfig.model_validate(data)
+
+
+def run_once_plan(account, modules, timeout_seconds):
+    defaults, zone, common = account_defaults(account)
+    defaults = defaults.model_copy(update={"timezone": zone})
+    instances = []
+    for data in modules:
+        module = ModuleInstance.model_validate(data)
+        params = {**common.get(module.kind, {}), **module.params}
+        module = module.model_copy(update={"params": params})
+        effective = module_config(defaults, module).model_dump(
+            mode="json", include=MODULE_FIELDS.get(module.kind, set())
+        )
+        instances.append(module.model_copy(update={"params": effective}))
+    instances.sort(key=lambda module: module.kind != "cloud_check")
+    return PlanInput(name="临时编排", defaults=defaults, modules=instances,
+                     timeout_seconds=timeout_seconds)
 
 
 def plan_view(plan):
@@ -229,21 +259,17 @@ def ensure_default_plan(db, account):
 
 
 def migrate_plans(db):
+    kinds = {
+        "daily_routine": None,
+        "stamina_farm": "stamina",
+        "weekly_boss": "stamina",
+        "city_vitality": "city_vitality",
+    }
     for account in db.scalars(select(Account)):
-        existed = db.scalar(select(RoutinePlan.id).where(RoutinePlan.account_id == account.id))
-        if existed:
-            continue
         plan = ensure_default_plan(db, account)
         config = RoutineConfig.model_validate(account.routine_config or {})
-        for schedule in list(db.scalars(select(Schedule).where(Schedule.account_id == account.id))):
-            kinds = {
-                "daily_routine": None,
-                "stamina_farm": "stamina",
-                "weekly_boss": "stamina",
-                "city_vitality": "city_vitality",
-            }
-            if schedule.task_id not in kinds:
-                continue
+        legacy = select(Schedule).where(Schedule.account_id == account.id, Schedule.task_id.in_(kinds))
+        for schedule in list(db.scalars(legacy)):
             target = plan
             if kinds[schedule.task_id]:
                 kind = kinds[schedule.task_id]
@@ -268,6 +294,16 @@ def migrate_plans(db):
                 )
                 db.add(target)
                 db.flush()
+            elif (schedule.params.get("timeout_seconds", plan.content.get("timeout_seconds", 3900))
+                  != plan.content.get("timeout_seconds", 3900) or len(plan.content["timings"]) >= 28 or any(
+                t["enabled"] and schedule.enabled and (t["cron"], t["timezone"]) == (schedule.cron, schedule.timezone)
+                for t in plan.content["timings"]
+            )):
+                target = RoutinePlan(account_id=account.id, content={**plan.content, "timings": []})
+                db.add(target)
+                db.flush()
+            if "timeout_seconds" in schedule.params:
+                target.content = {**target.content, "timeout_seconds": schedule.params["timeout_seconds"]}
             timing = PlanTiming(
                 id=schedule.id,
                 cron=schedule.cron,
@@ -278,6 +314,7 @@ def migrate_plans(db):
                 **target.content,
                 "timings": [*target.content["timings"], timing.model_dump()],
             }
+            target.revision += 1
             schedule.task_id = "routine_plan"
             schedule.params = {**schedule.params, "plan_id": target.id, "timing_id": timing.id}
 

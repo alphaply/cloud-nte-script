@@ -10,6 +10,13 @@ class StrictModel(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
 
+class CloudParams(StrictModel):
+    claim_daily: bool = True
+    redeem_expiring: bool = True
+    expiry_days: int = Field(default=3, ge=1, le=30)
+    timeout_seconds: int = Field(default=180, ge=30, le=600)
+
+
 class AuthStatus(StrictModel):
     authenticated: bool
     auth_required: bool
@@ -73,6 +80,7 @@ class ScheduleInput(RunInput):
 class ScheduleView(ScheduleInput):
     model_config = ConfigDict(from_attributes=True)
     id: str
+    plan_name: str | None = None
     next_run_at: float | None
     created_at: float
 

@@ -5,6 +5,10 @@ from cloud_nte.plans import PENDING_MODULES
 
 
 async def run_adventure(game, config, kind):
+    if kind == "weekly_safes":
+        from cloud_nte.game.weekly_safes import weekly_safes
+
+        return await weekly_safes(game, config)
     if kind == "overworld":
         from cloud_nte.game.overworld import overworld
 

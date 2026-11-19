@@ -143,6 +143,24 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/accounts/{account_id}/week-plan": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Get Week */
+        get: operations["get_week_api_v1_accounts__account_id__week_plan_get"];
+        /** Put Week */
+        put: operations["put_week_api_v1_accounts__account_id__week_plan_put"];
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/settings/execution": {
         parameters: {
             query?: never;
@@ -576,6 +594,23 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/runs/{run_id}/modules": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Run Modules */
+        get: operations["run_modules_api_v1_runs__run_id__modules_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/runs/{run_id}/events": {
         parameters: {
             query?: never;
@@ -924,8 +959,8 @@ export interface components {
              */
             prefer_fast_team: boolean;
         };
-        /** CloudConfig */
-        CloudConfig: {
+        /** CloudParams */
+        CloudParams: {
             /**
              * Claim Daily
              * @default true
@@ -946,21 +981,6 @@ export interface components {
              * @default 180
              */
             timeout_seconds: number;
-            /**
-             * Enabled
-             * @default true
-             */
-            enabled: boolean;
-            /**
-             * Cron
-             * @default 0 9 * * *
-             */
-            cron: string;
-            /**
-             * Timezone
-             * @default Asia/Shanghai
-             */
-            timezone: string;
         };
         /** CloudQueueEntry */
         CloudQueueEntry: {
@@ -1118,6 +1138,15 @@ export interface components {
              */
             public_base_url: string;
         };
+        /** ExtraPlan */
+        ExtraPlan: {
+            /** Id */
+            id: string;
+            /** Name */
+            name: string;
+            /** Manual */
+            manual: boolean;
+        };
         /** FarmTarget */
         FarmTarget: {
             /**
@@ -1252,7 +1281,7 @@ export interface components {
              * Kind
              * @enum {string}
              */
-            kind: "mail" | "stamina" | "coffee" | "furniture" | "courier" | "pearls" | "fountain" | "gifts" | "activity_rewards" | "city_vitality" | "witch" | "heist" | "overworld";
+            kind: "cloud_check" | "mail" | "stamina" | "coffee" | "furniture" | "courier" | "pearls" | "fountain" | "gifts" | "activity_rewards" | "city_vitality" | "witch" | "heist" | "overworld" | "weekly_safes";
             /**
              * Enabled
              * @default true
@@ -1307,6 +1336,8 @@ export interface components {
              * @constant
              */
             version: 2;
+            /** Weekday */
+            weekday?: number | null;
             /** Name */
             name: string;
             /**
@@ -1408,6 +1439,7 @@ export interface components {
         };
         /** RoutineConfig */
         RoutineConfig: {
+            cloud?: components["schemas"]["CloudParams"];
             /**
              * Version
              * @default 1
@@ -1594,6 +1626,8 @@ export interface components {
             enabled: boolean;
             /** Id */
             id: string;
+            /** Plan Name */
+            plan_name?: string | null;
             /** Next Run At */
             next_run_at: number | null;
             /** Created At */
@@ -1629,6 +1663,13 @@ export interface components {
             /** Preferred Slots */
             preferred_slots?: number[];
         };
+        /** SlotSource */
+        SlotSource: {
+            /** Plan Id */
+            plan_id: string;
+            /** Timing Id */
+            timing_id: string | null;
+        };
         /** ValidationError */
         ValidationError: {
             /** Location */
@@ -1641,6 +1682,74 @@ export interface components {
             input?: unknown;
             /** Context */
             ctx?: Record<string, never>;
+        };
+        /** WeekEdit */
+        WeekEdit: {
+            /** Revision */
+            revision: string;
+            /** Timezone */
+            timezone: string;
+            /** Module Defaults */
+            module_defaults: {
+                [key: string]: {
+                    [key: string]: unknown;
+                };
+            };
+            /** Slots */
+            slots: components["schemas"]["WeekSlot"][];
+        };
+        /** WeekSlot */
+        WeekSlot: {
+            /** Id */
+            id: string;
+            /** Weekday */
+            weekday: number;
+            /** Name */
+            name: string;
+            /** Time */
+            time?: string | null;
+            /**
+             * Automatic
+             * @default false
+             */
+            automatic: boolean;
+            /**
+             * Enabled
+             * @default true
+             */
+            enabled: boolean;
+            /**
+             * Timeout Seconds
+             * @default 3900
+             */
+            timeout_seconds: number;
+            defaults: components["schemas"]["RoutineConfig"];
+            /** Modules */
+            modules: components["schemas"]["ModuleInstance"][];
+        };
+        /** WeekView */
+        WeekView: {
+            /** Revision */
+            revision: string;
+            /** Timezone */
+            timezone: string;
+            /** Module Defaults */
+            module_defaults: {
+                [key: string]: {
+                    [key: string]: unknown;
+                };
+            };
+            /** Slots */
+            slots: components["schemas"]["WeekSlot"][];
+            base: components["schemas"]["RoutineConfig"];
+            /** Sources */
+            sources: {
+                [key: string]: components["schemas"]["SlotSource"];
+            };
+            /** More */
+            more: components["schemas"]["ExtraPlan"][];
+            /** Cloud Checked Today */
+            cloud_checked_today: boolean;
         };
         /** WeeklyConfig */
         WeeklyConfig: {
@@ -2022,6 +2131,72 @@ export interface operations {
             };
         };
     };
+    get_week_api_v1_accounts__account_id__week_plan_get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                account_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["WeekView"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    put_week_api_v1_accounts__account_id__week_plan_put: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                account_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["WeekEdit"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["WeekView"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
     execution_api_v1_settings_execution_get: {
         parameters: {
             query?: never;
@@ -2318,7 +2493,7 @@ export interface operations {
         };
         requestBody: {
             content: {
-                "application/json": components["schemas"]["CloudConfig"];
+                "application/json": components["schemas"]["CloudParams"];
             };
         };
         responses: {
@@ -2929,6 +3104,37 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["RunView"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    run_modules_api_v1_runs__run_id__modules_get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                run_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": unknown;
                 };
             };
             /** @description Validation Error */

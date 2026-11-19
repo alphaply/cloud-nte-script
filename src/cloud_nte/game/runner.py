@@ -6,7 +6,7 @@ from dataclasses import asdict
 from datetime import datetime, timezone
 
 from playwright.async_api import TimeoutError as BrowserTimeoutError
-from pydantic import Field
+from pydantic import Field, model_validator
 
 from cloud_nte.browser import CloudSite, TaskError
 from cloud_nte.game import daily
@@ -20,6 +20,7 @@ from cloud_nte.game.house import furniture
 from cloud_nte.game.pearls import pearls
 from cloud_nte.game.visual import VisualGame
 from cloud_nte.game.weekly import read_allowance, weekly, weekly_operation
+from cloud_nte.plans import ModuleInstance
 from cloud_nte.routine import FarmTarget, RoutineConfig, resolve_plan
 from cloud_nte.schemas import StrictModel
 
@@ -36,8 +37,26 @@ class GiftScanParams(RoutineParams):
 
 
 class PlanRunParams(RoutineParams):
-    plan_id: str = Field(min_length=1, max_length=32)
+    timeout_seconds: int = Field(default=7200, ge=60, le=25200)
+    plan_id: str | None = Field(default=None, min_length=1, max_length=32)
+    modules: list[ModuleInstance] | None = Field(default=None, min_length=1, max_length=50)
+    request_id: str | None = Field(default=None, pattern=r"^[a-zA-Z0-9_-]{1,64}$")
     timing_id: str | None = Field(default=None, max_length=64)
+    slot_id: str | None = Field(default=None, pattern=r"^[a-f0-9]{32}$")
+    week_revision: str | None = Field(default=None, pattern=r"^[a-f0-9]{64}$")
+
+    @model_validator(mode="after")
+    def choose_source(self):
+        if (self.plan_id is None) == (self.modules is None):
+            raise ValueError("请选择已存清单或本次要运行的模块")
+        if self.modules is not None:
+            if self.timing_id or self.slot_id or self.week_revision:
+                raise ValueError("临时编排不能带有时段或排期参数")
+            if any(not m.enabled or m.weekdays != list(range(1, 8)) for m in self.modules):
+                raise ValueError("立即执行只接受本次启用的模块")
+        elif self.request_id:
+            raise ValueError("本次提交标识仅用于临时编排")
+        return self
 
 
 class StatusParams(RoutineParams):
@@ -103,7 +122,7 @@ async def inspect_plan(game, config):
     }
 
 
-async def execute_steps(game, config, steps, *, modules=None):
+async def execute_steps(game, config, steps, *, modules=None, step_offset=0):
     from cloud_nte.game.city import city_vitality
     from cloud_nte.plans import MODULE_LABELS, module_config
 
@@ -129,22 +148,18 @@ async def execute_steps(game, config, steps, *, modules=None):
             config = module_config(defaults, module)
         game.current_module_id = module.id if module else step
         name = MODULE_LABELS.get(step, step)
+        position = {"module_id": game.current_module_id, "step": step, "name": name,
+                    "index": step_offset + index + 1, "total": step_offset + len(steps)}
         from cloud_nte.account_activity import game_day
 
         scheduled_today = (
             not module or game_day(time.time(), config).isoweekday() in module.weekdays
         )
         if module and (not module.enabled or not scheduled_today):
-            outcomes.append(
-                {
-                    "step": step,
-                    "module_id": module.id,
-                    "name": name,
-                    "status": "skipped",
-                    "verified": True,
-                    "message": "模块已停用" if not module.enabled else "今天不在此模块的执行星期内",
-                }
-            )
+            skipped = {**position, "status": "skipped", "verified": True, "elapsed_seconds": 0,
+                       "message": "模块已停用" if not module.enabled else "今天不在此模块的执行星期内"}
+            outcomes.append(skipped)
+            game.ctx.emit({"type": "step_result", "message": skipped["message"], "details": skipped})
             continue
         started = time.monotonic()
         game.pending_step_results = []
@@ -152,11 +167,11 @@ async def execute_steps(game, config, steps, *, modules=None):
             {
                 "type": "task_phase",
                 "message": f"正在执行：{name}",
-                "details": {"phase": "step_started", "step": step},
+                "details": {"phase": "step_started", **position},
             }
         )
         try:
-            if step in {"witch", "heist", "overworld"}:
+            if step in {"witch", "heist", "overworld", "weekly_safes"}:
                 from cloud_nte.game.adventures import run_adventure
 
                 result = asdict(await run_adventure(game, config, step))
@@ -166,6 +181,11 @@ async def execute_steps(game, config, steps, *, modules=None):
                 result = asdict(await handlers[step](game))
         except TaskError as exc:
             if exc.status == "waiting_login" or exc.code in FATAL_CODES:
+                failed = {**position, "status": exc.status, "code": exc.code, "message": str(exc),
+                          "details": exc.details, "verified": False,
+                          "elapsed_seconds": round(time.monotonic() - started, 2)}
+                outcomes.append(failed)
+                game.ctx.emit({"type": "step_result", "message": str(exc), "details": failed, "level": "error"})
                 raise
             await game.capture_evidence(f"{step}_failed")
             result = {
@@ -175,7 +195,7 @@ async def execute_steps(game, config, steps, *, modules=None):
                 "message": exc.message,
                 "details": exc.details,
             }
-        result.update({"step": step, "name": name})
+        result.update(position)
         result["module_id"] = game.current_module_id
         result["elapsed_seconds"] = round(time.monotonic() - started, 2)
         outcomes.append(result)
@@ -349,19 +369,61 @@ async def run_game(ctx, params, operation):
 
 
 async def daily_task(ctx, params):
+    from cloud_nte.cloud_management import cloud_task
+    from cloud_nte.plans import MODULE_LABELS, PlanInput, module_config
+
+    plan = PlanInput.model_validate(ctx.plan_config) if getattr(ctx, "plan_config", None) else None
+    if not plan:
+        return await run_game(ctx, params, lambda game, config: execute_steps(game, config, config.steps))
+
+    from cloud_nte.account_activity import game_day
+
+    selected_day = game_day(time.time(), plan.defaults).isoweekday()
+    cloud_results = []
+    game_modules = [m for m in plan.modules if m.kind != "cloud_check"]
+    for index, module in enumerate(m for m in plan.modules if m.kind == "cloud_check"):
+        started = time.monotonic()
+        position = {"step": module.kind, "name": MODULE_LABELS[module.kind], "module_id": module.id,
+                    "index": index + 1, "total": len(plan.modules)}
+        ctx.emit({"type": "task_phase", "message": f"正在执行：{position['name']}",
+                  "details": {"phase": "step_started", **position}})
+        if not module.enabled or (plan.weekday is None and selected_day not in module.weekdays):
+            outcome = {"status": "skipped", "message": "本次未启用云游戏检查"}
+        else:
+            try:
+                outcome = await cloud_task(ctx, module_config(plan.defaults, module).cloud)
+            except (TaskError, TimeoutError, BrowserTimeoutError) as exc:
+                outcome = {"status": getattr(exc, "status", "failed"),
+                           "code": getattr(exc, "code", "cloud_timeout"),
+                           "message": str(exc) or "官网检查超时"}
+        step = {**outcome, **position, "elapsed_seconds": round(time.monotonic() - started, 2),
+                "verified": outcome["status"] in {"succeeded", "skipped"}}
+        cloud_results.append(step)
+        ctx.emit({"type": "step_result", "message": step["message"], "details": step})
+        if (step["status"] == "waiting_login" or step.get("code") in FATAL_CODES
+                or (step["status"] == "failed" and not plan.defaults.continue_on_step_failure)):
+            return {**outcome, "steps": cloud_results, "plan_name": plan.name}
+
+    if not any(m.enabled and (plan.weekday is not None or selected_day in m.weekdays) for m in game_modules):
+        skipped = [{"step": m.kind, "name": MODULE_LABELS[m.kind], "module_id": m.id,
+                    "status": "skipped", "verified": True, "message": "本次未启用此模块"}
+                   for m in game_modules]
+        statuses = {step["status"] for step in cloud_results}
+        status = next((s for s in ("failed", "partial", "succeeded") if s in statuses), "skipped")
+        return {"status": status, "plan_name": plan.name, "steps": cloud_results + skipped,
+                "message": " · ".join(s["message"] for s in cloud_results) or "此时段没有待执行模块"}
+
     async def operation(game, config):
-        if getattr(ctx, "plan_config", None):
-            from cloud_nte.plans import PlanInput
+        return await execute_steps(game, plan.defaults, [m.kind for m in game_modules],
+                                   modules=game_modules, step_offset=len(cloud_results))
 
-            plan = PlanInput.model_validate(ctx.plan_config)
-            result = await execute_steps(
-                game, plan.defaults, [m.kind for m in plan.modules], modules=plan.modules
-            )
-            result["plan_name"] = plan.name
-            return result
-        return await execute_steps(game, config, config.steps)
-
-    return await run_game(ctx, params, operation)
+    result = await run_game(ctx, params, operation)
+    result["steps"] = cloud_results + result.get("steps", [])
+    result["plan_name"] = plan.name
+    if result["status"] == "succeeded" and any(s["status"] in {"failed", "partial"} for s in cloud_results):
+        result["status"] = "partial"
+        result["message"] = "云检查未全部完成。" + result["message"]
+    return result
 
 
 async def plan_task(ctx, params):

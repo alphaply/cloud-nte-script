@@ -24,6 +24,20 @@ const patrolReports=computed(()=>{
   })
 })
 const patrolReasons:Record<string,string>={route:'巡完全部点位',targets:'达到本轮材料目标',time_limit:'达到时限',already_done:'本游戏日已完成',phone_locked:'电话亭未激活',bike_missing:'第一格缺少可用摩托车'}
+const safeReports=computed(()=>{
+  const reports=(props.result.steps||[]).filter((s:any)=>s.step==='weekly_safes' && s.details?.boxes).map((s:any)=>s.details)
+  if (!reports.length && props.result.details?.boxes) reports.push(props.result.details)
+  if (!reports.length) {
+    const checkpoints=new Map<string,any>()
+    for (const event of props.events) {
+      const phase=event.details.task_phase as any
+      if (phase?.phase==='safe_progress' && phase.report?.boxes) checkpoints.set(phase.module_id,phase.report)
+    }
+    reports.push(...checkpoints.values())
+  }
+  return reports
+})
+const boxStates:Record<string,string>={remaining:'待前往',opening:'交互结果待核对',confirmed:'已确认'}
 function encounterCount(round:any, point:string, count:number) {
   const pending = (round.unconfirmed_encounters || []).some((item:any)=>item.point===point) || round.pending_encounter?.point===point
   return count ? count+' 场'+(pending?'，另有待核对遭遇':'') : pending?'遭遇待核对':'本次未遇敌'
@@ -43,14 +57,14 @@ const categories:Record<string,string>={character_exp:'角色经验',arc_exp:'�
 const evidence=computed(()=>({...props.result.input_evidence,...props.result.evidence}))
 const stages:Record<string,string>={before:'输入前',menu:'菜单展开',restored:'菜单收起',moved:'移动后',camera:'视角输入后',coffee_report:'收菜结果',mail_reward:'邮件奖励',activity_rewards:'活跃度奖励',battle_pass_tasks:'环期任务',battle_pass_free:'免费环期奖励',weekly_allowance:'本周领奖次数',cultivation_plan:'培养计划',game_task_failed:'停止时的游戏画面',furniture_empty:'家具领取次数',furniture_reward:'家具奖励'}
 function evidenceLabel(stage:string|number){const key=String(stage);return stages[key]||(key.startsWith('domain_reward_')?'副本领奖 '+key.slice(14):key.startsWith('weekly_reward_')?'周本领奖 '+key.slice(14):key)}
-function artifact(file:string){return apiPath(`/runs/${props.runId}/artifact?name=${encodeURIComponent(file)}`)}
+function artifact(file:string, runId=props.runId){return apiPath(`/runs/${encodeURIComponent(runId)}/artifact?name=${encodeURIComponent(file)}`)}
 </script>
 <template>
   <section v-if="result.steps?.length" class="step-report">
     <h3>各项执行结果</h3>
     <div v-for="step in result.steps" :key="step.module_id||step.step" class="step-outcome">
       <div><b>{{step.name}}</b><NTag size="small" :type="step.status==='failed'?'error':step.status==='partial'?'warning':step.verified?'success':'default'">{{statusLabels[step.status]||step.status}}</NTag></div>
-      <p>{{step.message}}</p><small>{{step.verified?'已核对游戏状态':step.details?.reward_verified?'奖励已确认，收尾未完成':'尚未确认完成'}}<span v-if="step.code"> · {{step.code}}</span></small>
+      <p>{{step.message}}</p><small><span v-if="step.elapsed_seconds!=null">耗时 {{durationLabel(step.elapsed_seconds)}} · </span>{{step.verified?'已核对游戏状态':step.details?.reward_verified?'奖励已确认，收尾未完成':'尚未确认完成'}}<span v-if="step.code"> · {{step.code}}</span></small>
       <section v-if="step.step==='heist' && step.details?.rounds?.length" class="report-table" aria-label="粉爪撤离结算">
         <table>
           <thead><tr><th>轮次</th><th>方斯收益</th><th>爪爪币</th><th>藏品价值</th></tr></thead>
@@ -63,6 +77,22 @@ function artifact(file:string){return apiPath(`/runs/${props.runId}/artifact?nam
         </table>
       </section>
     </div>
+  </section>
+  <section v-for="(report,index) in safeReports" :key="'safes-'+index" class="plan-report">
+    <h3>每周保险箱 · {{report.game_week}} 当周</h3>
+    <p>本周已确认 <b>{{report.confirmed_boxes}} / {{report.total_boxes}}</b> 箱 · 本次新增 <b>{{report.new_boxes}}</b> 箱</p>
+    <p>本次已核实方斯 <b>{{report.run_fons.toLocaleString('zh-CN')}}</b> · 本周已核实方斯 {{report.week_fons.toLocaleString('zh-CN')}}
+      <span v-if="report.unknown_amounts?.length"> · {{report.unknown_amounts.length}} 箱金额待核对</span></p>
+    <div class="report-table"><table>
+      <thead><tr><th>箱点</th><th>本周状态</th><th>方斯</th><th>画面</th></tr></thead>
+      <tbody><tr v-for="box in report.boxes" :key="box.id">
+        <td>{{box.name}}</td><td>{{boxStates[box.status]||box.status}}</td>
+        <td>{{box.amount?.toLocaleString('zh-CN') ?? (box.status==='confirmed'?'待核对':'—')}}</td>
+        <td><span v-if="box.evidence && box.run_id === 'inspection'">本机诊断截图</span><a v-else-if="box.evidence" :href="artifact(box.evidence,box.run_id)" target="_blank" rel="noopener">查看截图</a><span v-else>—</span></td>
+      </tr></tbody>
+    </table></div>
+    <p v-for="entry in report.blocked||[]" :key="entry.id">{{entry.name}} · {{entry.reason}}
+      <a v-if="entry.evidence" :href="artifact(entry.evidence)" target="_blank" rel="noopener">查看现场</a></p>
   </section>
   <section v-for="(step,index) in patrolReports" :key="'patrol-'+index" class="plan-report">
     <h3>废弃演训场 · {{step.details.game_day}}</h3>

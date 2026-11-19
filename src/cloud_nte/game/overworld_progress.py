@@ -1,6 +1,7 @@
 """Account-bound patrol checkpoints and verified material pickups."""
 
 import math
+import json
 import re
 import time
 from collections import Counter
@@ -63,6 +64,26 @@ def save_period(db, account_id, game_uid, key, details):
         raise ValueError("无效的锄地进度周期")
     db.merge(OverworldPeriod(account_id=account_id, game_uid=game_uid, period=key,
                              progress=deepcopy(details)))
+
+
+def save_safe_progress(db, account_id, game_uid, key, details):
+    """Write each box atomically. A stale opening intent cannot undo a receipt."""
+    from sqlalchemy import func
+    from sqlalchemy.dialects.sqlite import insert
+
+    if not game_uid or not re.fullmatch(r"week:\d{4}-\d{2}-\d{2}", key):
+        raise ValueError("保险箱进度需要游戏 UID 和游戏周")
+    for box_id, record in details["boxes"].items():
+        if not re.fullmatch(r"[a-z0-9_]{1,40}", box_id) or record.get("status") not in {"opening", "confirmed"}:
+            raise ValueError("无效的保险箱进度")
+        field = f'$.boxes.{box_id}'
+        row = insert(OverworldPeriod).values(account_id=account_id, game_uid=game_uid, period=key,
+                                              progress={"boxes": {box_id: record}})
+        db.execute(row.on_conflict_do_update(
+            index_elements=["account_id", "game_uid", "period"],
+            set_={"progress": func.json_set(OverworldPeriod.progress, field, func.json(json.dumps(record)))},
+            where=func.coalesce(func.json_extract(OverworldPeriod.progress, field + ".status"), "") != "confirmed",
+        ))
 
 
 class PatrolJournal:
