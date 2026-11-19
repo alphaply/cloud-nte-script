@@ -213,7 +213,8 @@ def test_open_lobby_cabin_requires_the_visible_floor_below_the_white_fan():
 
 
 async def test_interrupted_elevator_lock_rechecks_the_door_after_combat():
-    route = SimpleNamespace(lobby_lift_prompt=AsyncMock(), game=SimpleNamespace(ctx=Mock()),
+    frame = SimpleNamespace(pixels=np.zeros((288, 512, 3), np.uint8))
+    route = SimpleNamespace(lobby_lift_prompt=AsyncMock(), game=SimpleNamespace(ctx=Mock(), frame=AsyncMock(return_value=frame)),
                             send_key=AsyncMock(), send_key_up=AsyncMock(), send_key_down=AsyncMock(),
                             sleep=AsyncMock(), event=Mock(), clear_lobby_lift_guard=AsyncMock(),
                             enter_visible_lobby_car=AsyncMock(return_value=False),
@@ -266,12 +267,14 @@ async def test_a_single_apparent_open_cabin_never_starts_moving(monkeypatch):
 
 
 async def test_missing_lg1_destination_stops_without_using_generic_interaction():
+    frame = SimpleNamespace(pixels=np.zeros((288, 512, 3), np.uint8))
     route = SimpleNamespace(lobby_lift_prompt=AsyncMock(), wait_until=AsyncMock(return_value=False),
-                            send_key=AsyncMock(), send_key_up=AsyncMock())
+                            game=SimpleNamespace(ctx=Mock(), frame=AsyncMock(return_value=frame)),
+                            send_key=AsyncMock(), send_key_up=AsyncMock(), send_key_down=AsyncMock())
     with pytest.raises(AbortException, match="前往 LG1"):
         await BrowserHeist.board_lobby_lift(route, 3.65)
-    route.send_key_up.assert_awaited_once_with("w")
-    route.send_key.assert_not_awaited()
+    assert route.send_key_up.await_args_list == [call("w"), call("w")]
+    assert [op.args[0] for op in route.send_key.await_args_list] == ["s", "d"]
 
 
 async def test_boarding_retries_only_while_lg1_stays_visible():

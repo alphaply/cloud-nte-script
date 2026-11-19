@@ -106,7 +106,7 @@ def observer(ocr):
     return BrowserHeist(game, {"route": "B", "fighters": [2, 4]}, trace=[])
 
 
-async def test_trial_03_rests_injured_hotori_and_keeps_sakiri_during_ultimate(trial03):
+async def test_trial_03_keeps_hotori_above_twenty_percent_and_ignores_sakiris_ultimate(trial03):
     runtime = Path(__file__).parents[1] / ".runtime"
     if not (runtime / "ocr-config.yaml").exists():
         pytest.skip("Local OCR runtime is not installed")
@@ -116,7 +116,7 @@ async def test_trial_03_rests_injured_hotori_and_keeps_sakiri_during_ultimate(tr
         route.fighter_on_field = "2" if number < 252 else "4"
         route.tiles = AsyncMock(return_value=trial03(number))
         await route.observe_fighter_health()
-        assert route.resting_fighters == (set() if number == 226 else {"2"})
+        assert not route.resting_fighters
     assert any(row.get("hp") == 7515 and row.get("maximum") == 21220 for row in route.trace)
     assert ocr.text.call_count == 2
 

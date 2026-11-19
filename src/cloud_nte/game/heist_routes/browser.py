@@ -637,6 +637,23 @@ class BrowserHeist:
     async def stop_interaction_watch(self):
         found = self.watch_result
         self.watch_result = None
+        if self.floor == 1 and self.segment == "LG1 WP2":
+            pixels = (await self.game.frame(fresh=True)).pixels
+            if vision_lift.office_safe_pair(pixels):
+                self.game.ctx.log("粉爪 · 办公层激光使跑图延迟，已看到双保险箱，继续穿过金色门框")
+
+                async def beyond_safes():
+                    return vision_lift.office_safe_exit((await self.game.frame(fresh=True)).pixels)
+
+                await self.send_key_down("w")
+                try:
+                    if not await self.wait_until(beyond_safes, time_out=5):
+                        raise AbortException("办公层通过双保险箱后，未确认金色门框已打开")
+                    await self.sleep(.60)
+                finally:
+                    await self.send_key_up("w")
+                found = True
+                self.event("office_safe_exit", evidence="paired_safes_and_open_door")
         self.event("interaction_watch", found=found)
         if found is False:
             raise AbortException(f"{self.segment}：录制路段内未出现交互提示")
@@ -1028,15 +1045,25 @@ class BrowserHeist:
             await self.send_key("e", down_time=2.40, after_sleep=.05)
         deadline = Timer(22)
         attempt = 0
+
+        async def passage_open():
+            return vision.security_passage_open((await self.game.frame(fresh=True)).pixels)
+
+        async def confirmed_open():
+            if not await self.wait_until(passage_open, time_out=1.0, settle_time=.18):
+                return False
+            self.door2_just_opened = True
+            self.event("lock_finished", door=2, opened=True, evidence="open_grille")
+            return True
+
         while not deadline.expired():
             if not await self.force_open_prompt() and not await self.is_lock_pick_active():
-                if attempt > 0:
-                    self.door2_just_opened = True
-                    self.event("lock_finished", door=2, opened=True, evidence="prompt_cleared")
+                if attempt and await confirmed_open():
                     return True
                 await self.send_key_down("w")
                 try:
-                    await self.wait_until(self.force_open_prompt, time_out=1.5)
+                    if not await self.wait_until(self.force_open_prompt, time_out=1.5):
+                        await self.align_security_gate()
                 finally:
                     await self.send_key_up("w", after_sleep=.10)
             if self.fighter_needs_relief() and not await self.is_lock_pick_active():
@@ -1052,9 +1079,7 @@ class BrowserHeist:
                 self.event("lock_animation", door=2, seen=True)
                 await self.wait_until(self.lock_pick_finished, settle_time=.35, time_out=9)
                 await self.sleep(.20)
-                if not await self.force_open_prompt():
-                    self.door2_just_opened = True
-                    self.event("lock_finished", door=2, opened=True, evidence="completed_pick")
+                if not await self.force_open_prompt() and await confirmed_open():
                     return True
                 self.game.ctx.log("粉爪 · 第二道门撬锁被打断，继续重试")
             await self.sleep(.08)
@@ -1242,12 +1267,13 @@ class BrowserHeist:
         tile, read_light, clear_window = {
             "一号撤离点": ("gallery_aisle", vision_gallery.patrol_light, .90),
             "中央展厅": ("gallery_central_lane", vision_gallery.central_patrol_light, None),
+            "展柜通道": ("gallery_counter_lane", vision_gallery.counter_patrol_light, .35),
             "回程壁龛": ("gallery_side_wall", vision_gallery.side_patrol_light, None),
         }[position]
         self.game.ctx.log(f"粉爪 · {position}观察右侧走廊巡逻扫描")
         last_at = near_at = clear_since = None
         previous = None
-        deadline = Timer(22)
+        deadline = Timer(35 if position == "展柜通道" else 22)
         while not deadline.expired():
             frame = await self.tiles()
             if last_at != frame.captured_at:
@@ -1277,8 +1303,10 @@ class BrowserHeist:
         if direction:
             await self.send_key_down(direction)
         try:
-            return await self.wait_until(self.extract_panel, time_out=time_out,
-                                         pre_action=lambda: self.send_key("f", interval=.25))
+            if not await self.wait_until(self.extract_panel, time_out=time_out,
+                                         pre_action=lambda: self.send_key("f", interval=.25)):
+                raise AbortException(f"{self.segment}：未看到安全撤离面板")
+            return True
         finally:
             if direction:
                 await self.send_key_up(direction)
@@ -1317,8 +1345,11 @@ class BrowserHeist:
 
     def finish_stage(self, name, *, verified=True):
         self.stages.append({"stage": name, "floor": self.floor, "verified": verified})
-        self.event("stage", stage=name)
-        self.game.ctx.log(f"粉爪 · {name} 已完成 · LG{self.floor}")
+        self.event("stage", stage=name, verified=verified)
+        if name == "loot" and not verified:
+            self.game.ctx.log(f"粉爪 · LG{self.floor} 搜刮路段走完，收益待撤离结算核对")
+        else:
+            self.game.ctx.log(f"粉爪 · {name} 已完成 · LG{self.floor}")
         if self.stop_after == name:
             raise StageReached
 

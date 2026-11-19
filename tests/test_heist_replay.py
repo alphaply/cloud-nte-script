@@ -186,7 +186,7 @@ async def test_entry_health_does_not_accept_obscured_midbar_as_healthy(monkeypat
     with pytest.raises(TaskError) as raised:
         await heist.entry_slot_health(playback.game, playback, 2)
     assert raised.value.code == "heist_health_unreadable"
-    assert [call.kwargs["exact"] for call in reader.await_args_list] == [False, True]
+    assert [call.kwargs["exact"] for call in reader.await_args_list] == [False, True, True, True]
 
 
 async def test_entry_health_closes_revive_dialog_without_using_item():
@@ -243,13 +243,13 @@ async def test_low_fighter_yields_to_healthy_partner_but_both_low_stay_on_field(
     route.fighter_on_field = "2"
     route.game.vision = Mock()
     route.tiles = AsyncMock()
-    reading = vision_health.PartyHealth(2, 4774, 21220, 4774/21220, False, (True,) * 4)
+    reading = vision_health.PartyHealth(2, 4074, 21220, 4074/21220, False, (True,) * 4)
     monkeypatch.setattr(vision_health, "read_health", AsyncMock(return_value=reading))
     await route.observe_fighter_health()
     assert route.fighter_needs_relief()
     route.send_key = AsyncMock()
     route.sleep = AsyncMock()
-    route.active_slot = AsyncMock(return_value=4)
+    route.active_slot = AsyncMock(side_effect=[2, 4, 4, 4])
     assert await HeistPathB(route).switch_to_fighter(check_switched=True, mode=1) == "4"
     route.send_key.assert_awaited_once_with("4")
     route.resting_fighters.add("4")
@@ -278,7 +278,7 @@ async def test_confirmed_revive_menus_skip_downed_fighters_and_cancel_without_co
     route.wait_until = AsyncMock(return_value=True)
     route.send_key = AsyncMock()
     route.sleep = AsyncMock()
-    route.active_slot = AsyncMock(return_value=4)
+    route.active_slot = AsyncMock(side_effect=[1, 4, 4])
     assert await route.recover_switch("fighter", ["2"]) == "4"
     assert not route.fighter_needs_relief()
     assert route._dead_fighter_keys == {"2"}
@@ -380,22 +380,35 @@ def test_second_gate_distinguishes_an_interrupted_pick_from_the_open_passage():
         False, False, True, True]
 
 
-async def test_second_gate_controls_guard_and_retries_after_interruption(monkeypatch):
+@pytest.mark.parametrize("required_picks", [1, 2])
+async def test_second_gate_controls_guard_and_retries_after_interruption(monkeypatch, required_picks):
     route = fake_route()
     route.roles["sakiri_slot"] = 4
     route.fighter_on_field = "4"
     route.game.frame = AsyncMock(return_value=SimpleNamespace(pixels=None))
-    route.force_open_prompt = AsyncMock(side_effect=[True, True, True, False])
-    route.is_lock_pick_active = AsyncMock(side_effect=[False, False, True, False, True, False, False])
     route.send_key = AsyncMock()
     route.sleep = AsyncMock()
-    monkeypatch.setattr(vision, "security_passage_open", Mock(side_effect=[False, False, False, True, True]))
-    from cloud_nte.game.heist_routes import browser, vision_lift
-    monkeypatch.setattr(vision_lift, "lobby_guard_bar", lambda _: True)
-    monkeypatch.setattr(browser, "time", SimpleNamespace(monotonic=Mock(side_effect=range(40)),
-                                                        perf_counter=Mock(return_value=0)))
+
+    def picks():
+        return sum(op.args[0] == "f" for op in route.send_key.await_args_list)
+
+    route.force_open_prompt = AsyncMock(side_effect=lambda: picks() < required_picks)
+    route.is_lock_pick_active = AsyncMock(return_value=True)
+    route.lock_pick_finished = AsyncMock(return_value=True)
+    grille = Mock(side_effect=lambda _: picks() >= required_picks)
+    monkeypatch.setattr(vision, "security_passage_open", grille)
+
+    async def observe(predicate, *, settle_time=0, **_):
+        seen = await predicate()
+        return await predicate() if seen and settle_time else seen
+
+    route.wait_until = observe
     assert await route.unlock_security_gate()
-    assert [op.args[0] for op in route.send_key.await_args_list] == ["e", "f", "f"]
+    assert [op.args[0] for op in route.send_key.await_args_list] == ["e", *(["f"] * required_picks)]
+    assert grille.call_count == 2
+    assert route.door2_just_opened
+    assert await heist.CloudHeistPathB(route).find_interac() is False
+    assert not route.door2_just_opened
 
 
 @pytest.mark.parametrize(("offsets", "prompts", "expected"), [
@@ -516,42 +529,16 @@ async def test_office_hud_visible_with_dim_health_text():
 
 async def test_exit_preview_waits_for_panel_after_hud_has_closed():
     route = fake_route()
-    route.wait_until = AsyncMock(return_value=True)
+    route.game.click_text = AsyncMock()
+    route.wait_until = AsyncMock(side_effect=["prompt", "preview", True])
     route.send_key = AsyncMock()
-    route.sleep = AsyncMock()
     assert await route.try_open_exit()
-    waits = route.wait_until.await_args_list
-    assert [call.args[0] for call in waits] == [
-        route.find_interac, route.team_hidden, route.extract_panel, route.team_visible,
-    ]
-    assert waits[2].kwargs == {"time_out": 2}
-    route.send_key.assert_awaited_once_with("esc")
-
-
-async def test_second_gate_casts_sakiri_e_after_interruption_without_guard_bar(monkeypatch):
-    route = fake_route()
-    route.roles["sakiri_slot"] = 4
-    route.fighter_on_field = "4"
-    route.game.frame = AsyncMock(return_value=SimpleNamespace(pixels=None))
-    # Iter 0: prompt True -> press F (submissions=1)
-    # Iter 1: lock_active True (interrupted shortly after)
-    # Iter 2: prompt True -> submissions>=1 -> cast E (cast=True)
-    # Iter 3: prompt True -> press F (submissions=2)
-    # Iter 4,5: security_passage_open True, True -> returns True
-    route.force_open_prompt = AsyncMock(side_effect=[True, True, True, False, False])
-    route.is_lock_pick_active = AsyncMock(side_effect=[False, True, False, False, False, False])
-    route.send_key = AsyncMock()
-    route.sleep = AsyncMock()
-    monkeypatch.setattr(vision, "security_passage_open", Mock(side_effect=[False, False, False, True, True]))
-    from cloud_nte.game.heist_routes import browser, vision_lift
-    monkeypatch.setattr(vision_lift, "lobby_guard_bar", lambda _: False)
-    monkeypatch.setattr(browser, "time", SimpleNamespace(monotonic=Mock(side_effect=range(40)),
-                                                        perf_counter=Mock(return_value=0)))
-    assert await route.unlock_security_gate()
-    assert [op.args[0] for op in route.send_key.await_args_list] == ["f", "e", "f"]
-    assert route.door2_just_opened is True
-    assert await heist.CloudHeistPathB(route).find_interac() is False
-    assert route.door2_just_opened is False
+    route.send_key.assert_awaited_once_with("f", down_time=.06)
+    assert route.game.click_text.await_args.args[0] == "暂不撤离"
+    restored = route.wait_until.await_args_list[-1].args[0]
+    route.extract_panel = AsyncMock(side_effect=[True, False, False])
+    route.team_visible = AsyncMock(side_effect=[False, True])
+    assert [await restored(), await restored(), await restored()] == [False, False, True]
 
 
 async def test_second_gate_reapproaches_when_displaced_from_prompt(monkeypatch):
@@ -559,24 +546,16 @@ async def test_second_gate_reapproaches_when_displaced_from_prompt(monkeypatch):
     route.roles["sakiri_slot"] = 4
     route.fighter_on_field = "4"
     route.game.frame = AsyncMock(return_value=SimpleNamespace(pixels=None))
-    # Iter 0: guard bar True + prompt True -> cast E (cast=True, submissions=0)
-    # Iter 1: prompt False (lost_since=t)
-    # Iter 2: prompt False (now-lost_since>=1 -> reapproach W+align)
-    # Iter 3: prompt True -> press F (submissions=1)
-    # Iter 4,5: security_passage_open True, True -> returns True
-    route.force_open_prompt = AsyncMock(side_effect=[True, False, False, True, False, False])
-    route.is_lock_pick_active = AsyncMock(side_effect=[False, False, False, False, False, False])
-    route.align_security_gate = AsyncMock(return_value=False)
-    route.wait_until = AsyncMock(return_value=True)
     route.send_key = AsyncMock()
     route.send_key_down = AsyncMock()
     route.send_key_up = AsyncMock()
     route.sleep = AsyncMock()
-    monkeypatch.setattr(vision, "security_passage_open", Mock(side_effect=[True, True]))
-    from cloud_nte.game.heist_routes import browser, vision_lift
-    monkeypatch.setattr(vision_lift, "lobby_guard_bar", lambda _: True)
-    monkeypatch.setattr(browser, "time", SimpleNamespace(monotonic=Mock(side_effect=range(40)),
-                                                        perf_counter=Mock(return_value=0)))
+    route.align_security_gate = AsyncMock(return_value=True)
+    route.force_open_prompt = AsyncMock(side_effect=[False, True, False])
+    route.is_lock_pick_active = AsyncMock(return_value=False)
+    route.wait_until = AsyncMock(side_effect=[False, True, True, True])
     assert await route.unlock_security_gate()
     route.align_security_gate.assert_awaited_once()
+    route.send_key_down.assert_awaited_once_with("w")
+    route.send_key_up.assert_awaited_once_with("w", after_sleep=.10)
     assert [op.args[0] for op in route.send_key.await_args_list] == ["e", "f"]

@@ -147,6 +147,37 @@ def office_lift_center(pixels):
     return center
 
 
+def office_safe_pair(pixels):
+    """Two outlined freestanding safes flank the carpet after the office lasers."""
+    scene = cv2.resize(pixels, (960, 540), interpolation=cv2.INTER_AREA)
+    region = scene[155:466, 115:845].astype(np.int16)
+    white = ((region.min(2) > 205) & (np.ptp(region, axis=2) < 65)).astype(np.uint8)
+    outlines = cv2.morphologyEx(white, cv2.MORPH_CLOSE, np.ones((3, 3), np.uint8))
+    boxes = [(x + 115 + w / 2, y, w, h) for x, y, w, h, area in cv2.connectedComponentsWithStats(outlines)[2][1:]
+             if 42 <= h <= 220 and .56 * h < w < .86 * h and .045 * w * h < area < .24 * w * h]
+    return any(lx < 465 and rx > 495 and abs(ly - ry) < lh * .12 and abs(lh - rh) < lh * .13
+               and 2.2 * lw < rx - lx < 3.1 * lw for lx, ly, lw, lh in boxes for rx, ry, _, rh in boxes)
+
+
+def office_safe_exit(pixels):
+    """The warm lintel and blue floor beyond the automatic door at the end of WP2."""
+    scene = cv2.resize(pixels, (960, 540), interpolation=cv2.INTER_AREA)
+    search = cv2.cvtColor(scene[25:227, 240:720], cv2.COLOR_BGR2GRAY)
+    lintel = template("office_safe_exit")
+    for scale in (.78, .87, .94, 1., 1.08, 1.16, 1.27, 1.40, 1.54):
+        part = cv2.resize(lintel, None, fx=scale, fy=scale)
+        _, score, _, (x, y) = cv2.minMaxLoc(cv2.matchTemplate(search, part, cv2.TM_CCOEFF_NORMED))
+        if score < .72:
+            continue
+        x, y, w = x + 240, y + 25, part.shape[1]
+        interior = scene[int(y + 1.04*w):int(y + 1.19*w), int(x + .1*w):int(x + .88*w)]
+        if interior.size:
+            b, g, r = cv2.split(interior.astype(np.int16))
+            if np.mean((b > r + 20) & (b > g + 7) & (b > 75)) > .24:
+                return True
+    return False
+
+
 @lru_cache
 def lit_fans():
     # The arch and the spokes separate the white fan from bright combat effects.

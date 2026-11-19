@@ -11,6 +11,7 @@ REGIONS = {
     "gallery_exit_message": (774, 498, 370, 84),
     "gallery_aisle": (844, 368, 464, 204, 116, 51),
     "gallery_central_lane": (1460, 408, 288, 216, 96, 72),
+    "gallery_counter_lane": (320, 390, 1600, 210, 400, 53),
     "gallery_side_wall": (1334, 224, 358, 456, 90, 114),
 }
 ENEMY_REGION = (160, 24, 1540, 640, 770, 320)
@@ -58,6 +59,24 @@ def central_patrol_light(tile):
         return "near"
     if glow < .08 and tile.std() > 7 and 8 < np.median(tile) < 70:
         return "clear"
+    return "unknown"
+
+
+def counter_patrol_light(tile):
+    def red_cone(region):
+        b, g, r = cv2.split(region.astype(np.int16))
+        return np.mean((r > 43) & (r > g + 17) & (r > b + 7) & (b > g + 1))
+
+    # At the right edge of the striped carpet the reference runner waits
+    # for the beam on the stairs' left. A beam disappearing behind the
+    # rightmost party portraits is still sweeping the counter aisle.
+    left = red_cone(tile[6:52, :78])
+    right = red_cone(tile[:50, 235:356])
+    far_right = red_cone(tile[6:50, 383:])
+    if left >= .19 and right < .075 and far_right < .13:
+        return "clear"
+    if right > .13 or far_right > .25:
+        return "near"
     return "unknown"
 
 
