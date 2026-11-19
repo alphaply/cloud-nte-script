@@ -384,8 +384,41 @@ async def party_probe(game, command):
 
 async def heist_probe(game, command):
     """Allow a bounded developer action to be cancelled while preserving cleanup."""
-    return await stoppable_action(game, _heist_probe(game, command),
-                                  "heist_inspection_stopped", "已停止粉爪诊断并完成退出恢复")
+    from cloud_nte.browser import TaskError
+
+    group = command.get("trial_group")
+    if group and (command.get("stop_after") != "extraction" or command.get("resume_floor")
+                  or command.get("scene_probe") or command.get("preflight_only")):
+        raise ValueError("路线采样需要从大世界开始完整撤离挑战")
+    if group:
+        revision = preflight_reload()["source_revision"]
+        if command.get("expected_revision", revision) != revision:
+            raise ValueError("路线版本已改变，请另开一组测试")
+        started = time.time()
+        record = {"group": group, "attempt": command["trial_number"], "label": command.get("label"),
+                  "route": command["config"]["route"], "revision": revision, "started_at": started,
+                  "test_team_one": command.get("team_one_test", False), "config": command["config"]}
+        ledger = game.ctx.artifact_dir / f"heist-trial-{time.time_ns()}.json"
+        ledger.write_text(json.dumps({**record, "status": "running"}, ensure_ascii=False), encoding="utf-8")
+    try:
+        result = await stoppable_action(game, _heist_probe(game, command),
+                                        "heist_inspection_stopped", "已停止粉爪诊断并完成退出恢复")
+        if group:
+            record.update(status="success" if result.get("round_completed") else "failed", result=result)
+        return result
+    except (TaskError, TimeoutError, asyncio.CancelledError) as exc:
+        if group:
+            record.update(status="failed", code=getattr(exc, "code", type(exc).__name__),
+                          message=str(exc), details=getattr(exc, "details", {}))
+        raise
+    finally:
+        if group:
+            record.setdefault("status", "interrupted")
+            record["finished_at"] = time.time()
+            record["seconds"] = round(record["finished_at"] - started, 2)
+            tmp = ledger.with_suffix(".tmp")
+            tmp.write_text(json.dumps(record, ensure_ascii=False, indent=2), encoding="utf-8")
+            tmp.replace(ledger)
 
 
 async def stoppable_action(game, action, code, message):
@@ -419,8 +452,9 @@ async def _heist_probe(game, command):
     from sqlalchemy import select
 
     from cloud_nte.db import make_database
+    from cloud_nte.browser import TaskError
     from cloud_nte.models import Account, AccountAutomation
-    from cloud_nte.routine import RoutineConfig
+    from cloud_nte.routine import HEIST_TEST_TEAM, RoutineConfig
 
     data_dir = game.ctx.artifact_dir.parent
     engine, sessions = make_database(f"sqlite:///{(data_dir / 'cloud-nte.db').as_posix()}")
@@ -459,19 +493,25 @@ async def _heist_probe(game, command):
             # here delays the actual key-down past a short laser window.
             gate_tile = (adapter.frames.last_data if label.startswith(("laser_", "patrol_"))
                          and "gate" in adapter.frames.layout else None)
+            scene_data = frame.data if frame and label.startswith("scene_frame:") else None
             captured_at = adapter.frames.last_captured_at if gate_tile else (frame.captured_at if frame else None)
             trace.append(({"event": label, "seconds": round(time.monotonic()-trace_started, 3),
                            "frame_age": round(time.monotonic()-captured_at, 3) if captured_at is not None else None,
                            "slot": adapter.active_slot, "held": sorted(adapter.held),
                            "segment": adapter.segment,
-                           "image_kind": "gate" if gate_tile else "metadata_only"}, gate_tile))
+                           "image_kind": "gate" if gate_tile else "scene" if scene_data else "metadata_only"},
+                          gate_tile or scene_data))
 
     async def scene_checkpoint(label, adapter):
         async with asyncio.timeout(2):
             frame = await game.frame(fresh=True)
+        from cloud_nte.game.heist_minimap import locate
+
         trace.append(({"event": label, "seconds": round(time.monotonic()-trace_started, 3),
-                       "slot": adapter.active_slot, "held": sorted(adapter.held),
+                       "minimap": locate(frame.pixels), "slot": adapter.active_slot, "held": sorted(adapter.held),
                        "image_kind": "scene"}, frame.data))
+        if label == "lg1_office_desk_wait" and command.get("office_loop_trial") is True:
+            await session.probe_office_desk_loop(adapter, frame)
 
     def save_trace():
         if not trace:
@@ -489,10 +529,12 @@ async def _heist_probe(game, command):
     # a party-menu frame throughout a route whose HUD reads have no image data.
     try:
         reload(import_module("cloud_nte.game.combat_capture"))
+        reload(import_module("cloud_nte.game.heist_gallery"))
         reload(import_module("cloud_nte.game.heist_combat"))
         reload(import_module("cloud_nte.game.heist_survival"))
         reload(import_module("cloud_nte.game.heist_laser"))
         reload(import_module("cloud_nte.game.heist_adapter"))
+        reload(import_module("cloud_nte.game.heist_playback"))
         reload(import_module("cloud_nte.game.heist_diagnostics"))
         reload(import_module("cloud_nte.game.fountain"))
         reload(import_module("cloud_nte.game.heist_settings"))
@@ -504,7 +546,16 @@ async def _heist_probe(game, command):
         session = reload(import_module("cloud_nte.game.heist_session"))
         party = reload(import_module("cloud_nte.game.party"))
         module = reload(import_module("cloud_nte.game.heist"))
-        config = RoutineConfig.model_validate({"heist": command.get("config", saved_heist)})
+        params = command.get("config", saved_heist)
+        if command.get("team_one_test") is True:
+            # Keep the verified squad, but let an explicit module setting choose
+            # the fighter order (including an empty list or legacy names).
+            fighter_slots = HEIST_TEST_TEAM["fighter_slots"]
+            if "fighter_slots" in params or "fighters" in params:
+                fighter_slots = params.get("fighter_slots")
+            params = {**params, **HEIST_TEST_TEAM, "fighter_slots": fighter_slots,
+                      "route": params.get("route", HEIST_TEST_TEAM["route"])}
+        config = RoutineConfig.model_validate({"heist": params})
         if command.get("scene_probe"):
             return await session.scene_probe(game, command)
         if command.get("resume_floor"):
@@ -516,7 +567,7 @@ async def _heist_probe(game, command):
             adapter = None
             try:
                 await session.resume(game)
-                async with module.BrowserRoute(game, roles, on_checkpoint=checkpoint,
+                async with module.RecordedRoute(game, roles, on_checkpoint=checkpoint,
                         on_scene=scene_checkpoint if command.get("scene_checkpoints") else None) as adapter:
                     adapter.floor = floor
                     async with asyncio.timeout(12*60):
@@ -592,15 +643,19 @@ async def _heist_probe(game, command):
                             break
                         await asyncio.sleep(.5)
                     else:
-                        from cloud_nte.browser import TaskError
                         raise TaskError("heist_healing_unconfirmed", "未确认避战角色恢复生命，停止诊断")
                     await game.capture_evidence("heist_healed")
-                phase = "entry"
+                track_health = command.get("track_health") is True
+                health = game.ctx.heist_health = {"downs": [], "heal_seconds": 0.}
+                phase = "world_health"
                 try:
+                    if track_health:
+                        await module.prepare_health(game, roles, health)
+                    phase = "entry"
                     await module.enter_round(game, roles=roles)
                     phase = "route"
                     trace_started = time.monotonic()
-                    async with module.BrowserRoute(game, roles, on_checkpoint=checkpoint,
+                    async with module.RecordedRoute(game, roles, on_checkpoint=checkpoint,
                             on_scene=scene_checkpoint if command.get("scene_checkpoints") else None) as adapter:
                         async with asyncio.timeout(12*60):
                             result = await stages.run_staged_route(adapter, roles, stop_after=stop_after)
@@ -610,6 +665,11 @@ async def _heist_probe(game, command):
                         result["rewards"] = await module.extract(game)
                         result["round_completed"] = True
                         result["stages"].append({"stage": "extraction", "verified": True})
+                        if track_health:
+                            try:
+                                health["after"] = await module.world_health(game, roles)
+                            except (TaskError, TimeoutError) as error:
+                                health["after_error"] = str(error)
                     await game.capture_evidence(f"heist_stage_{stop_after}")
                     if command.get("interactive_scene") and not result["round_completed"]:
                         result = await session.drive_scene(game, roles, adapter.floor,
@@ -628,7 +688,7 @@ async def _heist_probe(game, command):
                 finally:
                     if not getattr(game.ctx, "heist_diagnostic_pause", None):
                         await module.retreat_if_inside(game)
-            return {**result,
+            return {**result, **({"health": health} if track_health else {}),
                     "original_party_restored": config.heist.restore_party,
                     "party_kept": not config.heist.restore_party}
         return asdict(await module.heist(game, config, on_checkpoint=checkpoint,

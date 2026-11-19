@@ -21,15 +21,20 @@ export function createSlot(week: WeekPlan, day: number): WeekSlot {
     timeout_seconds:3900, defaults:cloneData(week.base), modules:[{id:instanceId(), kind:'cloud_check',
       enabled:true, params:cloneData(week.module_defaults.cloud_check)}]}
 }
+export function slotsForDays(slot: WeekSlot, days: number[]): WeekSlot[] {
+  return [...new Set(days)].map(weekday => {
+    const copy = cloneData(slot)
+    copy.id = instanceId()
+    copy.weekday = weekday
+    copy.modules.forEach(module => { module.id = instanceId() })
+    return copy
+  })
+}
 export function copyDay(slots: WeekSlot[], from: number, to: number[]): WeekSlot[] {
   const source = slots.filter(s=>s.weekday===from)
   const result = slots.filter(s=>!to.includes(s.weekday))
   for (const day of to) for (const original of source) {
-    const copy = cloneData(original)
-    copy.id = instanceId()
-    copy.weekday = day
-    copy.modules.forEach(m=>{m.id=instanceId()})
-    result.push(copy)
+    result.push(...slotsForDays(original, [day]))
   }
   return result
 }
@@ -57,7 +62,14 @@ export function moduleSummary(module: ModuleInstance, definition?: ModuleDefinit
         p.stamina_reserve ? `保留 ${p.stamina_reserve} 体力` : ''].filter(Boolean).join(' · ')
     }
     case 'overworld': return `第 ${p.overworld.team_slot} 队 · 最多 ${p.overworld.max_rounds} 圈`
-    case 'heist': return `第 ${p.heist.team_slot} 队 · 最多 ${p.heist.max_rounds} 轮`
+    case 'heist': return [
+      `第 ${p.heist.team_slot} 队`,
+      p.heist.route && p.heist.route !== 'auto' && `路径 ${p.heist.route}`,
+      p.heist.avoider_slot && `避战 ${p.heist.avoider_slot} 号`,
+      p.heist.runner_slot && `跑图 ${p.heist.runner_slot} 号`,
+      p.heist.fighter_slots?.length && `战斗 ${p.heist.fighter_slots.join('、')} 号`,
+      `最多 ${p.heist.max_rounds} 轮`,
+    ].filter(Boolean).join(' · ')
     case 'city_vitality': return `${p.city.stage_name} · 最多 ${p.city.max_rounds} 轮`
     case 'witch': return p.witch.choice
     case 'gifts': return p.gifts.length ? p.gifts.map((g:{character:string;count:number})=>`${g.character} × ${g.count}`).join('、') : '尚未选择角色'

@@ -21,6 +21,10 @@ class StageTrace(RouteTrace):
     def checkpoint(self, label):
         pass
 
+    async def wait_for_gallery_scanner(self):
+        # The browser samples a stationary aisle. No upstream movement is added.
+        pass
+
     async def scene_checkpoint(self, label, *, wait=0.):
         if wait:
             self.invoke("sleep", wait)
@@ -34,6 +38,13 @@ async def test_stage_boundaries_preserve_both_routes_and_closed_exit_fallback(me
     assert adapter.digest() == await browser_digest("HeistPathB", method, exit_number)
     assert [stage["stage"] for stage in result["stages"]] == ["elevator1", "elevator2", "loot"]
     assert result["extraction_panel"] and not result["stages"][-1]["verified"]
+
+
+async def test_route_a_uses_its_own_lobby_and_shift_branch():
+    adapter = StageTrace(0, 2)
+    result = await run_staged_route(adapter, {"route": "A"})
+    assert adapter.digest() == await browser_digest("HeistPathA", 0, 2)
+    assert result["extraction_panel"]
 
 
 @pytest.mark.parametrize("stage,floor", [("elevator1", 1), ("elevator2", 2)])

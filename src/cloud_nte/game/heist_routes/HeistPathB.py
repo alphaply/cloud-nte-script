@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: GPL-3.0-only
 # Adapted from BnanZ0/ok-nte, revision e684d80fbbc360fc6bde7a5d7747b209432a362a.
 # Route A attribution: Bilibili 早柚大魔王丶. See THIRD_PARTY_NOTICES.md.
-# Browser changes: async input, lobby elevator check, LG1 stair and corridor gates.
+# Browser port: asynchronous I/O; movements and timing come from the pinned route.
 
 import re
 
@@ -161,7 +161,9 @@ class HeistPathB(HeistPathA):
         await self.sleep(0.24)
         await self.send_key('s', down_time=0.1)
         await self.sleep(1.14)
-        await self.send_key('e', down_time=2.6)
+        await self.clear_first_elevator(down_time=2.6)
+        if await self.board_cleared_lobby_lift():
+            return
         await self.sleep(0.1)
         await self.send_key_down('w')
         await self.sleep(0.14)
@@ -169,19 +171,13 @@ class HeistPathB(HeistPathA):
         await self.wait_and_interact(direction='d', is_lock=True, time_out=7.64)
         await self.sleep(0.1)
         await self.send_key_up('w')
-        if await self.enter_lobby_elevator_if_ready():
-            return
         if await self.wait_ocr(x=0.6, y=0.52, to_x=0.7, to_y=0.57, match=re.compile('开门'), time_out=1.14):
             await self.sleep(0.1)
             await self.send_key('f', down_time=0.1)
             await self.sleep(0.1)
         elif await self.find_interac():
             await self.sleep(0.2)
-            if await self.enter_lobby_elevator_if_ready():
-                return
             await self.clear_current_combat()
-            if await self.enter_lobby_elevator_if_ready():
-                return
             await self.sleep(0.1)
             await self.send_key('w', down_time=0.32)
             await self.sleep(0.1)
@@ -354,7 +350,6 @@ class HeistPathB(HeistPathA):
         await self.sleep(0.2)
         await self.send_key('w', down_time=9.08)
         await self.sleep(0.1)
-        await self.wait_for_office_patrol('carpet')
         await self.send_key('d', down_time=1.72)
         await self.sleep(0.1)
         await self.send_key('s', down_time=1.0)
@@ -381,7 +376,6 @@ class HeistPathB(HeistPathA):
         await self.sleep(0.4)
         await self.send_key_up('d')
         await self.sleep(0.11)
-        await self.wait_for_office_patrol('door')
         await self.send_key_down('w')
         await self.sleep(2.01)
         await self.send_key_up('w')
@@ -390,16 +384,14 @@ class HeistPathB(HeistPathA):
         await self.sleep(5.6)
         await self.send_key_up('d')
         await self.sleep(0.06)
-        await self.wait_for_office_patrol('stair_lane')
         await self.send_key_down('w')
         await self.sleep(2.02)
         await self.send_key_up('w')
         await self.sleep(0.11)
-        await self.wait_for_laser_window('stairs')
         await self.send_key_down('d')
         await self.sleep(3.21)
         await self.send_key_up('d')
-        await self.scene_checkpoint('lg1_stair_arrival', wait=0.12)
+        await self.sleep(0.12)
 
     async def lg1_wp4_buster(self):
         self.log_round_info('LG1 WP4 bUSTER')
@@ -516,7 +508,7 @@ class HeistPathB(HeistPathA):
         await self.perform_avoidance_action()
         await self.sleep(0.1)
         await self.send_key_down('w')
-        await self.sleep(6.0)
+        await self.finish_second_lift_approach(6.0)
         await self.send_key_up('w')
         await self.switch_to_runner(check_switched=True)
         await self.sleep(0.32)

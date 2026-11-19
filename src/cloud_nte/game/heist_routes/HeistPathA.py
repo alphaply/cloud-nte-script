@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: GPL-3.0-only
 # Adapted from BnanZ0/ok-nte, revision e684d80fbbc360fc6bde7a5d7747b209432a362a.
 # Route A attribution: Bilibili 早柚大魔王丶. See THIRD_PARTY_NOTICES.md.
-# Browser changes: async input, lobby elevator check, LG1 stair and corridor gates.
+# Browser port: asynchronous I/O; movements and timing come from the pinned route.
 
 from cloud_nte.game.heist_routes.base import HeistPath
 
@@ -191,7 +191,6 @@ class HeistPathA(HeistPath):
         await self.sleep(9.06)
         await self.send_key_up('w')
         await self.sleep(0.51)
-        await self.wait_for_office_patrol('carpet')
         await self.send_key_down('d')
         await self.sleep(1.71)
         await self.send_key_up('d')
@@ -217,7 +216,6 @@ class HeistPathA(HeistPath):
         await self.sleep(0.4)
         await self.send_key_up('d')
         await self.sleep(0.11)
-        await self.wait_for_office_patrol('door')
         await self.send_key_down('w')
         await self.sleep(2.01)
         await self.send_key_up('w')
@@ -226,16 +224,14 @@ class HeistPathA(HeistPath):
         await self.sleep(5.6)
         await self.send_key_up('d')
         await self.sleep(0.06)
-        await self.wait_for_office_patrol('stair_lane')
         await self.send_key_down('w')
         await self.sleep(2.02)
         await self.send_key_up('w')
         await self.sleep(0.11)
-        await self.wait_for_laser_window('stairs')
         await self.send_key_down('d')
         await self.sleep(3.21)
         await self.send_key_up('d')
-        await self.scene_checkpoint('lg1_stair_arrival', wait=0.12)
+        await self.sleep(0.12)
 
     async def lg1_wp2(self):
         self.log_round_info('LG1 WP2')
@@ -260,18 +256,17 @@ class HeistPathA(HeistPath):
         await self.send_key_up('w')
         await self.sleep(0.11)
         await self.send_key_up('f')
-        runup = await self.wait_for_laser_window('corridor_1')
+        await self.sleep(2.93)
         await self.send_key_down('w')
-        await self.sleep(2.01 + runup)
+        await self.sleep(2.01)
         await self.send_key_up('w')
-        await self.wait_for_laser_window('corridor_2')
+        await self.sleep(0.44)
         await self.start_interaction_watch()
         await self.send_key_down('w')
         await self.sleep(8.51)
         await self.send_key_up('w')
         await self.stop_interaction_watch()
         await self.sleep(0.33)
-        await self.scene_checkpoint('after_lg1_lasers')
 
     async def lg1_wp3(self):
         self.log_round_info('LG1 WP3')
@@ -553,7 +548,7 @@ class HeistPathA(HeistPath):
         await self.send_key_down('a')
         await self.sleep(2.0)
         await self.send_key_up('a')
-        await self.scene_checkpoint('lg2_display_cases', wait=2.8)
+        await self.sleep(2.8)
         await self.send_key_down('a')
         await self.sleep(6.07)
         await self.send_key_up('a')
@@ -594,7 +589,6 @@ class HeistPathA(HeistPath):
 
     async def lg2_wp1_remains(self):
         self.log_round_info('LG2 WP1剩余路线')
-        await self.wait_for_gallery_scanner()
         await self.send_key_down('w')
         await self.sleep(0.2)
         await self.send_key('lshift')
@@ -610,7 +604,7 @@ class HeistPathA(HeistPath):
         await self.send_key_down('w')
         await self.sleep(0.8)
         await self.send_key_up('w')
-        await self.scene_checkpoint('lg2_scan_alcove', wait=0.11)
+        await self.sleep(0.11)
         await self.send_key_down('d')
         await self.sleep(0.62)
         await self.send_key_up('d')
@@ -618,7 +612,7 @@ class HeistPathA(HeistPath):
         await self.send_key_down('w')
         await self.sleep(3.06)
         await self.send_key_up('w')
-        await self.scene_checkpoint('lg2_after_scan_aisle', wait=0.11)
+        await self.sleep(0.11)
         await self.switch_to_runner()
         await self.sleep(0.11)
         await self.send_key_down('a')
@@ -754,7 +748,7 @@ class HeistPathA(HeistPath):
         await self.send_key_up('s')
         await self.sleep(0.11)
         await self.send_key_up('f')
-        await self.scene_checkpoint('lg2_gallery_return', wait=0.11)
+        await self.sleep(0.11)
 
     async def lg2_wp2_to_exit2(self):
         self.log_round_info('LG2 WP2尝试出口2')

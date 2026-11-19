@@ -33,59 +33,26 @@ class AsyncRoutes(ast.NodeTransformer):
                              attr="lock_pick_finished", ctx=ast.Load())
 
     def visit_FunctionDef(self, node):
-        if node.name in {"lg1_wp1", "lg1_wp1_safer"}:
-            # Cross the patrol lane from the center carpet into the office.
-            turn = next(i for i, s in enumerate(node.body) if ast.unparse(s) in {
-                "self.send_key_down('d')", "self.send_key('d', down_time=1.72)"})
-            node.body[turn:turn] = ast.parse("self.wait_for_office_patrol('carpet')").body
-            walk_out = next(i for i, s in enumerate(node.body) if ast.unparse(s) == "self.sleep(2.01)") - 1
-            assert ast.unparse(node.body[walk_out]) == "self.send_key_down('w')"
-            node.body[walk_out:walk_out] = ast.parse("self.wait_for_office_patrol('door')").body
-            approach = next(i for i, s in enumerate(node.body) if ast.unparse(s) == "self.sleep(2.02)") - 1
-            assert ast.unparse(node.body[approach]) == "self.send_key_down('w')"
-            node.body[approach:approach] = ast.parse("self.wait_for_office_patrol('stair_lane')").body
-            # The last D in WP1 climbs the stairs past the wall of emitters.
-            # Keep quick pickup across the waypoint, suspending it at the check.
-            assert [ast.unparse(s) for s in node.body[-4:-1]] == [
-                "self.send_key_down('d')", "self.sleep(3.21)", "self.send_key_up('d')"]
-            node.body[-4:-4] = ast.parse("self.wait_for_laser_window('stairs')").body
-            assert ast.unparse(node.body[-1]) == "self.sleep(0.12)"
-            node.body[-1] = ast.parse("self.scene_checkpoint('lg1_stair_arrival', wait=.12)").body[0]
-        if node.name == "lg1_wp2":
-            waits = {"self.sleep(2.93)": "corridor_1", "self.sleep(0.44)": "corridor_2"}
-            for index, child in enumerate(node.body):
-                gate = waits.pop(ast.unparse(child), None)
-                if gate:
-                    prefix = "runup = " if gate == "corridor_1" else ""
-                    node.body[index] = ast.parse(f"{prefix}self.wait_for_laser_window('{gate}')").body[0]
-                    if gate == "corridor_1":
-                        assert ast.unparse(node.body[index + 2]) == "self.sleep(2.01)"
-                        node.body[index + 2] = ast.parse("self.sleep(2.01 + runup)").body[0]
-            assert not waits, "Pinned laser crossings have changed"
-            node.body.extend(ast.parse("self.scene_checkpoint('after_lg1_lasers')").body)
-        if node.name == "lg2_wp1_to_exit1":
-            stop = next(i for i, s in enumerate(node.body) if ast.unparse(s) == "self.sleep(2.8)")
-            assert ast.unparse(node.body[stop - 1]) == "self.send_key_up('a')"
-            node.body[stop] = ast.parse("self.scene_checkpoint('lg2_display_cases', wait=2.8)").body[0]
-        if node.name == "lg2_wp1_remains":
-            node.body[1:1] = ast.parse("self.wait_for_gallery_scanner()").body
-            for hold, label in (("0.8", "lg2_scan_alcove"), ("3.06", "lg2_after_scan_aisle")):
-                stop = next(i for i, s in enumerate(node.body) if ast.unparse(s) == f"self.sleep({hold})") + 2
-                assert ast.unparse(node.body[stop - 1]) == "self.send_key_up('w')"
-                assert ast.unparse(node.body[stop]) == "self.sleep(0.11)"
-                node.body[stop] = ast.parse(f"self.scene_checkpoint('{label}', wait=.11)").body[0]
-            assert ast.unparse(node.body[-1]) == "self.sleep(0.11)"
-            node.body[-1] = ast.parse("self.scene_checkpoint('lg2_gallery_return', wait=.11)").body[0]
+        # The first lift on the cloud client needs Sakiri control followed by
+        # jump attacks. All other locks and the LG1 -> LG2 lift keep their path.
         if node.name == "goto_lg1_skip_Sakiri":
-            # Cloud input may finish opening the door before the recording's
-            # 'open door' OCR. Prefer the actual destination over combat.
-            index = next(i for i, child in enumerate(node.body)
-                         if isinstance(child, ast.If) and "开门" in ast.unparse(child.test))
-            combat = node.body[index].orelse[0].body
-            fought = next(i for i, step in enumerate(combat) if ast.unparse(step) == "self.clear_current_combat()")
-            board = "if self.enter_lobby_elevator_if_ready():\n    return\n"
-            combat[fought:fought + 1] = [ast.parse(board).body[0], combat[fought], ast.parse(board).body[0]]
-            node.body[index:index] = ast.parse(board).body
+            # Only the top-level cast before the lift. The earlier cast in the
+            # interrupted-lock branch stays exactly as recorded.
+            casts = [s.value for s in node.body if isinstance(s, ast.Expr)
+                     and ast.unparse(s.value) == "self.send_key('e', down_time=2.6)"]
+            if len(casts) != 1:
+                raise ValueError("Expected one recorded Sakiri cast at the first elevator")
+            cast, = casts
+            cast.func.attr = "clear_first_elevator"
+            cast.args = []
+            index = next(i for i, s in enumerate(node.body) if getattr(s, "value", None) is cast)
+            node.body.insert(index + 1, ast.parse("if self.board_cleared_lobby_lift(): return").body[0])
+        if node.name == "lg1_wp5_buster":
+            walks = [s.value for s in node.body if isinstance(s, ast.Expr)
+                     and ast.unparse(s.value) == "self.sleep(6.0)"]
+            if len(walks) != 1:
+                raise ValueError("Expected one six-second approach to the second lift")
+            walks[0].func.attr = "finish_second_lift_approach"
         self.generic_visit(node)
         return ast.AsyncFunctionDef(name=node.name, args=node.args, body=node.body,
                                     decorator_list=node.decorator_list, returns=node.returns,
@@ -105,7 +72,7 @@ def main():
     header = ('# SPDX-License-Identifier: GPL-3.0-only\n'
               '# Adapted from BnanZ0/ok-nte, revision ' + REVISION + '.\n'
               '# Route A attribution: Bilibili 早柚大魔王丶. See THIRD_PARTY_NOTICES.md.\n'
-              '# Browser changes: async input, lobby elevator check, LG1 stair and corridor gates.\n\n')
+              '# Browser port: asynchronous I/O; movements and timing come from the pinned route.\n\n')
     for name in ("HeistPathA", "HeistPathB", "HeistPathC"):
         source = read(f"src/heist_path/{name}.py").decode("utf-8")
         tree = ast.fix_missing_locations(AsyncRoutes().visit(ast.parse(source)))

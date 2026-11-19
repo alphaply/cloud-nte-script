@@ -2,6 +2,7 @@
 import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { NAlert, NButton, NEmpty, NForm, NFormItem, NInput, NModal, NSelect, NSwitch, NTag, useMessage, useDialog } from 'naive-ui'
 import { api, apiPath, bootstrapShare, shareId, defaults, statusLabels, timeLabel, type Account, type AuthStatus, type Run, type RunEvent, type Schedule, type Task, type QueueStats } from './api'
+import ReadOnlyPreview from './ReadOnlyPreview.vue'
 import LiveSession from './LiveSession.vue'
 import OverviewStats from './OverviewStats.vue'
 import TaskParameters from './TaskParameters.vue'
@@ -13,9 +14,10 @@ import WeekPlanner from './WeekPlanner.vue'
 import RunComposer from './RunComposer.vue'
 import type { WeekTarget } from './weekPlan'
 import SystemPerformance from './SystemPerformance.vue'
+import RunPerformance from './RunPerformance.vue'
 import RunReport from './RunReport.vue'
 import RunTimeline from './RunTimeline.vue'
-import { loadRunEvents, mergeRunEvents } from './runPresentation'
+import { diagnosticEvent, durationLabel, loadRunEvents, mergeRunEvents } from './runPresentation'
 import AccountActivityPanel from './AccountActivity.vue'
 import AccessSettings from './AccessSettings.vue'
 import AccountShare from './AccountShare.vue'
@@ -32,7 +34,16 @@ const keepWeek=ref(false)
 const detail = ref<Run|null>(null), logEvents = ref<RunEvent[]>([])
 const queueStats = ref<QueueStats|null>(null)
 let poll: ReturnType<typeof setInterval> | undefined, stream: EventSource | null = null
+const recordTabs = ['执行日志','诊断日志','执行结果','性能'] as const
+const recordTab = ref<typeof recordTabs[number]>('执行日志')
+const currentPhase = computed(()=>{
+  const latest=[...logEvents.value].reverse()
+  return latest.find(e=>e.details.task_phase)?.message || latest.find(e=>!diagnosticEvent(e))?.message
+})
+const elapsed = computed(()=>detail.value?.started_at == null ? null :
+  (detail.value.finished_at ?? Date.now()/1000)-detail.value.started_at)
 let detailRequest = 0
+let flushLogs:ReturnType<typeof setTimeout>|undefined
 const tabs = [{id:'overview',label:'运行总览',icon:'◈'},{id:'accounts',label:'账号管理',icon:'◎'},{id:'activity',label:'执行统计',icon:'▤'},{id:'routine',label:'每周计划',icon:'☷'},{id:'schedules',label:'自动运行',icon:'◷'},{id:'queue',label:'云端排队',icon:'⋯'},{id:'runs',label:'任务与日志',icon:'≡'},{id:'system',label:'系统与设置',icon:'⚙'}].filter(t=>!shareId||t.id!=='system')
 const title = computed(() => tab.value==='run_detail'?'执行详情':tabs.find(t=>t.id===tab.value)?.label)
 const visibleSchedules=computed(()=>schedules.value.filter(s=>!['cloud_time','cloud_management'].includes(s.task_id)).sort((a,b)=>(a.next_run_at??Infinity)-(b.next_run_at??Infinity)))
@@ -103,7 +114,8 @@ function openSchedule(schedule?:Schedule,accountId?:string){if(!schedule||schedu
 async function saveSchedule(body:ScheduleBody,id?:string){await perform(async()=>{await api('/schedules'+(id?'/'+id:''),id?'PUT':'POST',body);scheduleModal.value=false;await refresh();message.success('自动运行计划已保存')})}
 async function openDetail(run:Run) {
   tab.value='run_detail';window.location.hash='/runs/'+run.id
-  stream?.close();stream=null;detail.value=run;logEvents.value=[]
+  stream?.close();stream=null;clearTimeout(flushLogs);flushLogs=undefined;detail.value=run;logEvents.value=[]
+  recordTab.value=!['running','queued'].includes(run.status) && run.result?'执行结果':'执行日志'
   const request=++detailRequest
   const current=()=>request===detailRequest&&detail.value?.id===run.id
   try {
@@ -113,8 +125,14 @@ async function openDetail(run:Run) {
     )
     if(after===null||!current())return
     stream=new EventSource(apiPath(`/runs/${run.id}/stream?after=${after}`))
+    const pending:RunEvent[]=[]
     stream.addEventListener('log',e=>{
-      if(current())logEvents.value=mergeRunEvents(logEvents.value,[JSON.parse((e as MessageEvent).data)])
+      if(!current())return
+      pending.push(JSON.parse((e as MessageEvent).data))
+      if(flushLogs===undefined)flushLogs=setTimeout(()=>{
+        flushLogs=undefined
+        if(current())logEvents.value=mergeRunEvents(logEvents.value,pending.splice(0))
+      },150)
     })
   } catch(e) {if(current())message.error((e as Error).message)}
 }
@@ -126,7 +144,7 @@ function routeChanged(){void readRoute().catch(e=>message.error((e as Error).mes
 watch(tab,value=>{if(value!=='run_detail'){detail.value=null;window.location.hash='/'+value}})
 watch(detail,v=>{if(!v){++detailRequest;stream?.close();stream=null}})
 onMounted(async()=>{window.addEventListener('auth-expired',expire);window.addEventListener('hashchange',routeChanged);try{await bootstrapShare();const status=await api<AuthStatus>('/auth/status');authenticated.value=status.authenticated;authRequired.value=status.auth_required;if(authenticated.value){tasks.value=await api<Task[]>('/tasks');await refresh();await readRoute()}}catch(e){bootError.value=(e as Error).message;message.error(bootError.value)}finally{booting.value=false}poll=setInterval(()=>refresh().catch(()=>{}),2500)})
-onBeforeUnmount(()=>{++detailRequest;clearInterval(poll);stream?.close();window.removeEventListener('auth-expired',expire);window.removeEventListener('hashchange',routeChanged)})
+onBeforeUnmount(()=>{clearTimeout(flushLogs);++detailRequest;clearInterval(poll);stream?.close();window.removeEventListener('auth-expired',expire);window.removeEventListener('hashchange',routeChanged)})
 </script>
 <template>
   <div v-if="booting" class="boot">正在连接 Cloud NTE…</div>
@@ -159,7 +177,19 @@ onBeforeUnmount(()=>{++detailRequest;clearInterval(poll);stream?.close();window.
       <section v-if="tab==='overview'||tab==='runs'" class="panel history"><div class="section-title"><h2>{{ tab==='overview'?'最近运行':'任务与日志' }}</h2><NButton v-if="tab==='overview'" text @click="tab='runs'">查看全部 →</NButton><span v-else class="subtle">最近 200 条运行记录</span></div><NEmpty v-if="!runs.length" description="任务开始后，执行记录会显示在这里" style="padding:48px"/><div v-else class="table-wrap"><table><thead><tr><th>任务名称</th><th>账号</th><th>状态</th><th>创建时间</th><th>操作</th></tr></thead><tbody><tr v-for="run in (tab==='overview'?runs.slice(0,6):runs)" :key="run.id"><td><b>{{ run.plan_name||taskName(run.task_id) }}</b><small>{{ run.source==='schedule'?'定时触发':run.source==='retry'?'手动重试':'手动触发' }}</small></td><td>{{ name(run.account_id) }}</td><td><NTag :type="statusType(run.status)" size="small" round>{{ statusLabels[run.status]||run.status }}</NTag></td><td>{{ timeLabel(run.created_at) }}</td><td><NButton text type="primary" @click="openDetail(run)">详情</NButton></td></tr></tbody></table></div></section>
       <template v-if="tab==='system'&&!shareId"><AccessSettings @saved="settingsSaved"/><section class="panel"><div class="section-title"><h2>运行环境</h2><span class="subtle">SYSTEM HEALTH</span></div><div class="diagnostic-grid"><div><span>应用版本</span><b>{{ diagnostics?.version }}</b></div><div><span>构建提交</span><b>{{ diagnostics?.build_sha }}</b></div><div><span>浏览器版本</span><b>{{ diagnostics?.runtime?.chrome_version||'未安装' }}</b></div><div><span>资源版本</span><b>{{ diagnostics?.runtime?.resource_version||'未安装' }}</b></div><div><span>CPU OCR 模型</span><b>{{ diagnostics?.ocr_installed?'已就绪':'未安装' }}</b></div><div><span>执行模式</span><b>{{ diagnostics?.headless?'无头浏览器':'有头调试' }} / 并发 {{diagnostics?.concurrency||1}}</b></div><div><span>Python</span><b>{{ diagnostics?.python }}</b></div><div><span>平台</span><b>{{ diagnostics?.platform }}</b></div></div></section><SystemPerformance :run-id="active?.id" :metrics="metricsFor(active?.id)" settings/></template>
       <section v-if="tab==='system'" class="panel" style="margin-top:20px"><details><summary>开发与诊断工具</summary><p class="helper">链路探针用于验证浏览器、视频和输入。常用日常任务已放在运行日常与日常设置中。</p><div class="heading-actions"><NButton v-for="item in tasks.filter(t=>!commonTasks(tasks).includes(t)&&t.id!=='login'&&t.id!=='routine_plan')" :key="item.id" :disabled="busy" @click="openTask(undefined,item.id,true)">{{item.name}}</NButton></div></details></section>
-      <section v-if="tab==='run_detail'&&detail" class="panel run-detail-page"><NButton text type="primary" style="margin-bottom:20px" @click="tab='runs'">← 返回任务列表</NButton><div class="detail-heading"><div><h3>{{ detail.plan_name||taskName(detail.task_id) }} · {{ name(detail.account_id) }}</h3><p>{{ timeLabel(detail.created_at) }}</p></div><NTag :type="statusType(detail.status)">{{ statusLabels[detail.status] }}</NTag><NButton v-if="['queued','running'].includes(detail.status)" type="error" secondary @click="runAction(detail,'cancel')">停止任务</NButton><NButton v-else @click="runAction(detail,'retry')">重新检查并重试</NButton><NButton v-if="detail.plan_name" :disabled="!accounts.find(a=>a.id===detail?.account_id)?.enabled" @click="compose(detail.account_id,detail)">按这次配置再编排</NButton></div><div :class="{'live-and-log': detail.status==='running'}"><div v-if="detail.status==='running'"><LiveSession :key="detail.id" :run-id="detail.id" :editable="detail.task_id==='login'" :auto-view="!!detail.plan_name"/></div><RunTimeline :run="detail" :events="logEvents"/></div><NAlert v-if="detail.status==='waiting_login'" type="warning" style="margin:12px 0">请在账号管理中启动「登录 / 接管」，完成后重新运行此任务。</NAlert><RunReport :run-id="detail.id" :result="detail.result||{}" :events="logEvents"/><SystemPerformance :run-id="detail.id" :metrics="metricsFor(detail.id)"/></section>
+      <section v-if="tab==='run_detail'&&detail" class="panel run-detail-page"><NButton text type="primary" style="margin-bottom:20px" @click="tab='runs'">← 返回任务列表</NButton><div class="detail-heading"><div><h3>{{ detail.plan_name||taskName(detail.task_id) }} · {{ name(detail.account_id) }}</h3><p>{{ timeLabel(detail.created_at) }}<span v-if="elapsed!=null"> · {{durationLabel(elapsed)}}</span></p><p v-if="detail.status==='running'">{{currentPhase || '正在准备执行'}}</p></div><NTag :type="statusType(detail.status)">{{ statusLabels[detail.status] }}</NTag><NButton v-if="['queued','running'].includes(detail.status)" type="error" secondary @click="runAction(detail,'cancel')">停止任务</NButton><NButton v-else @click="runAction(detail,'retry')">重新检查并重试</NButton><NButton v-if="detail.plan_name" :disabled="!accounts.find(a=>a.id===detail?.account_id)?.enabled" @click="compose(detail.account_id,detail)">按这次配置再编排</NButton></div>
+        <NAlert v-if="detail.status==='waiting_login'" type="warning">请从账号管理打开「登录 / 接管」，完成后重新运行。</NAlert>
+        <div class="record-layout" :class="{live:detail.status==='running'}">
+          <div v-if="detail.status==='running'"><LiveSession v-if="detail.task_id==='login'" :key="detail.id" :run-id="detail.id" editable/>
+            <ReadOnlyPreview v-else :key="detail.id" :run-id="detail.id"/></div>
+          <div :key="detail.id" class="record-pane"><div class="record-tabs" role="tablist">
+            <button v-for="item in recordTabs" :key="item" role="tab" :aria-selected="recordTab===item" @click="recordTab=item">{{item}}</button></div>
+            <RunTimeline v-show="recordTab==='执行日志'" :events="logEvents" :diagnostic="false" :visible="recordTab==='执行日志'"/>
+            <RunTimeline v-show="recordTab==='诊断日志'" :events="logEvents" diagnostic :visible="recordTab==='诊断日志'"/>
+            <template v-if="recordTab==='执行结果'"><RunReport :run-id="detail.id" :result="detail.result||{}" :events="logEvents"/><p v-if="!detail.result" class="helper">任务结束后显示结算和逐项结果。</p></template>
+            <RunPerformance v-if="recordTab==='性能'" :run-id="detail.id" :result="detail.result||{}" :events="logEvents" :current="metricsFor(detail.id)"/>
+          </div>
+        </div></section>
       <footer>Cloud NTE · 私有工作空间<span>自动化底座 PoC / 国服官方浏览器版</span></footer>
     </div></main>
   </div>

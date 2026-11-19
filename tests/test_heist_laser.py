@@ -56,6 +56,14 @@ def test_second_gate_beyond_the_lamps_uses_the_far_hall():
     assert heist_laser.corridor_state(clear, "corridor_2") == "clear"
 
 
+@pytest.mark.parametrize("state", ["clear", "lit"])
+def test_near_second_gate_is_recognized_when_the_two_sockets_are_offset(state):
+    pixels = scene(f"corridor2_near_offset_{state}")
+    assert heist_laser.corridor_lamps(pixels, "corridor_2") is None
+    assert heist_laser.corridor_state(pixels, "corridor_2") == state
+    assert heist_laser.corridor_state(pixels, "corridor_1") == "unknown"
+
+
 def test_first_gate_distinguishes_a_bright_core_from_a_residual_line():
     for name, energized in (("corridor1_bright_core", True), ("corridor1_residual_line", False)):
         pixels = scene(name)
@@ -79,6 +87,21 @@ async def test_gallery_waits_for_the_visible_beam_to_leave_the_exit_aisle(monkey
     route = route_replay(monkeypatch, [dim, lit, dim])
     await heist_laser.wait_for_patrol(route, "gallery_exit", time_out=1)
     route.checkpoint.assert_called_with("patrol_passed:gallery_exit")
+
+
+@pytest.mark.parametrize("exit_available", [True, False])
+async def test_gallery_keeps_moving_when_exit_one_has_been_confirmed(exit_available):
+    from cloud_nte.game.heist_stages import BrowserHeistPathB
+
+    adapter = RouteTrace(0, 1, asynchronous=True)
+    route = BrowserHeistPathB(adapter)
+    route.exit_state[1] = exit_available
+    adapter.wait_for_gallery_scanner = AsyncMock()
+    adapter.send_key_down = AsyncMock(side_effect=TaskError("first_motion", "离开出口"))
+    with pytest.raises(TaskError, match="离开出口"):
+        await route.lg2_wp1_remains()
+    adapter.send_key_down.assert_awaited_once_with("w")
+    assert adapter.wait_for_gallery_scanner.await_count == int(not exit_available)
 
 
 def route_replay(monkeypatch, samples, *, source="video_tiles", age=0):
@@ -115,6 +138,7 @@ def route_replay(monkeypatch, samples, *, source="video_tiles", age=0):
 ])
 async def test_corridor_requires_a_fresh_edge_and_two_clear_frames(monkeypatch, samples, passes):
     monkeypatch.setattr(heist_laser, "corridor_state", lambda pixels, gate: pixels)
+    monkeypatch.setattr(heist_laser, "corridor_lamps", lambda *_: None)
     route = route_replay(monkeypatch, samples)
     if passes:
         await heist_laser.wait_for_laser_window(route, "corridor_2", time_out=.8)
@@ -126,6 +150,48 @@ async def test_corridor_requires_a_fresh_edge_and_two_clear_frames(monkeypatch, 
         route.send_key_down.assert_not_awaited()
     assert route.frames.layout == {"hud": ()} and route.frames.size == (1, 1)
     assert route.pixels is None
+
+
+def test_gallery_laser_identifies_powered_emitters_in_live_frames():
+    assert heist_laser.gallery_lit_gate(scene("gallery_gate_lit")) == ((668, 116), (668, 239))
+    assert heist_laser.gallery_lit_gate(scene("gallery_gate_clear")) is None
+    assert heist_laser.gallery_lit_gate(scene("gallery_gate_near")) == ((534, 77), (534, 232))
+
+
+def test_gallery_laser_identifies_rays_when_the_left_column_hides_the_emitters():
+    gate = heist_laser.gallery_occluded_laser(scene("gallery_gate_hidden"))
+    assert gate is not None and all(375 <= x <= 390 for x, _ in gate)
+    assert heist_laser.gallery_occluded_laser(scene("gallery_gate_reflections")) is None
+
+
+@pytest.mark.parametrize("samples,locked", [
+    (["lit"], True),
+    (["lit", "clear", "clear"], False),
+    (["lit", "shifted"], False),
+    (["lit"] + [None] * 8 + ["lit", "clear"], False),
+])
+async def test_gallery_gate_locks_only_with_continuous_light_at_the_same_gate(monkeypatch, samples, locked):
+    poses = {"lit": ((668, 116), (668, 239)), "shifted": ((702, 116), (702, 239))}
+    monkeypatch.setattr(heist_laser, "gallery_lit_gate", poses.get)
+    monkeypatch.setattr(heist_laser, "LASER_LOCK_SECONDS", .18)
+    route = route_replay(monkeypatch, samples)
+    if locked:
+        with pytest.raises(TaskError) as error:
+            await heist_laser.wait_for_gallery_laser(route, "gallery", time_out=1)
+        assert error.value.code == "heist_laser_locked"
+    else:
+        await heist_laser.wait_for_gallery_laser(route, "gallery", time_out=1)
+    route.send_key.assert_not_awaited()
+
+
+async def test_continuously_powered_corridor_gate_is_a_retryable_alarm(monkeypatch):
+    monkeypatch.setattr(heist_laser, "corridor_state", lambda pixels, gate: pixels)
+    monkeypatch.setattr(heist_laser, "LASER_LOCK_SECONDS", .18)
+    route = route_replay(monkeypatch, ["lit"])
+    with pytest.raises(TaskError) as error:
+        await heist_laser.wait_for_laser_window(route, "corridor_2", time_out=1)
+    assert error.value.code == "heist_laser_locked"
+    route.send_key.assert_not_awaited()
 
 
 @pytest.mark.parametrize("spans,move,passes", [([176], None, True), ([192, 177], "s", True),
@@ -151,6 +217,9 @@ async def test_first_gate_waits_at_a_verified_distance(monkeypatch, spans, move,
     (["clear"] * 12 + ["lit"] * 45 + ["clear"] * 12 + ["lit"] * 30, True),
     (["clear"] * 12 + ["lit"] * 30 + ["glow"] * 21 + ["clear"] * 6 + ["lit"] * 30, True),
     (["clear"] * 10 + ["lit"] * 32 + ["clear"] * 6 + ["glow"] * 19 + ["lit"] * 30, True),
+    (["clear"] * 10 + ["lit"] * 16 + [None] * 11 + ["lit"] * 3
+     + ["clear"] * 19 + [None] * 10 + ["lit"] * 35, True),
+    (["lit"] * 14 + ["clear"] * 20 + ["lit"] * 15, True),
     (["clear"] * 10 + ["lit"] * 32 + ["glow"] * 25 + ["lit"] * 30, False),
     (["clear"] * 12 + ["lit"] * 51 + ["clear"] * 5 + ["lit"] * 35, False),
     (["clear"] * 20 + ["lit"] * 10 + ["clear"] * 26 + ["lit"] * 16, False),
@@ -173,16 +242,73 @@ async def test_first_gate_times_a_continuous_run_from_a_measured_pulse(monkeypat
         route.send_key.assert_not_awaited()
 
 
-@pytest.mark.parametrize("source,age", [("video_tiles", .6), ("screenshot", 0)])
-async def test_stale_or_fallback_frames_stop_with_pickup_released(monkeypatch, source, age):
+async def test_first_gate_skips_a_missed_launch_and_uses_the_next_cycle(monkeypatch):
+    pulse = ["lit"] * 33 + ["clear"] * 24
+    route = route_replay(monkeypatch, ["clear"] * 8 + pulse * 4)
+    monkeypatch.setattr(heist_laser, "align_corridor_entrance", AsyncMock(return_value=167))
+    monkeypatch.setattr(heist_laser, "corridor_lamps", lambda *_: (495, 167))
+    monkeypatch.setattr(heist_laser, "corridor_state", lambda pixels, _: pixels)
+    monkeypatch.setattr(heist_laser, "first_gate_core_lit", lambda *_: True)
+    sleep = route.sleep
+    delayed = False
+
+    async def delay_first_launch(seconds):
+        nonlocal delayed
+        if seconds > .1 and not delayed:
+            delayed = True
+            seconds += .2
+        await sleep(seconds)
+
+    route.sleep = delay_first_launch
+    await heist_laser.wait_for_laser_window(route, "corridor_1", time_out=8)
+    assert delayed
+    events = [call.args[0] for call in route.checkpoint.call_args_list]
+    assert sum(name.startswith("laser_cycle:corridor_1:") for name in events) == 2
+    assert events.count("laser_runup:corridor_1") == 1
+
+
+async def test_second_gate_check_reports_that_the_first_gate_was_not_crossed(monkeypatch):
+    pixels = scene("corridor1_short_after_run")
+    assert heist_laser.corridor_state(pixels, "corridor_1") == "clear"
+    assert heist_laser.corridor_state(pixels, "corridor_2") == "unknown"
+    route = route_replay(monkeypatch, [pixels])
+    with pytest.raises(TaskError) as caught:
+        await heist_laser.wait_for_laser_window(route, "corridor_2", time_out=.5)
+    assert caught.value.code == "heist_corridor_1_short"
+
+
+@pytest.mark.parametrize("source,age,code", [
+    ("video_tiles", .6, "heist_laser_window_unconfirmed"),
+    ("screenshot", 0, "heist_frame_stale"),
+])
+async def test_stale_or_fallback_frames_stop_with_pickup_released(monkeypatch, source, age, code):
     route = route_replay(monkeypatch, ["clear"], source=source, age=age)
     route.pick = True
     with pytest.raises(TaskError) as error:
-        await heist_laser.wait_for_laser_window(route, "stairs")
-    assert error.value.code == "heist_frame_stale"
+        await heist_laser.wait_for_laser_window(route, "stairs", time_out=.5)
+    assert error.value.code == code
     route.send_key_up.assert_awaited_once_with("f")
     route.send_key_down.assert_not_awaited()
     assert route.frames.layout == {"hud": ()}
+
+
+async def test_stairs_skip_a_stale_video_frame_and_use_subsequent_live_frames(monkeypatch):
+    route = route_replay(monkeypatch, [scene("stairs_lit"), scene("stairs_clear")])
+    capture = route.frames.capture
+    calls = 0
+
+    async def with_delay():
+        nonlocal calls
+        frame = await capture()
+        calls += 1
+        if calls == 1:
+            frame.captured_at -= .6
+        return frame
+
+    route.frames.capture = with_delay
+    await heist_laser.wait_for_laser_window(route, "stairs", time_out=1)
+    route.checkpoint.assert_called_with("laser_clear:stairs")
+    assert calls >= 3
 
 
 async def test_stairs_resume_pickup_only_after_identifying_open_emitters(monkeypatch):
@@ -227,17 +353,22 @@ async def test_patrol_moving_toward_the_runner_does_not_release_the_crossing(mon
             assert error.value.code == "heist_patrol_unconfirmed"
 
 
-@pytest.mark.parametrize("gate,forbidden_hold", [("corridor_1", 2.01), ("corridor_2", 8.51)])
-async def test_route_checks_each_gate_before_its_recorded_forward_hold(gate, forbidden_hold):
+async def test_visible_clear_carpet_can_release_without_waiting_for_a_close_pass(monkeypatch):
+    pixels = scene("patrol_open")
+    assert heist_laser.patrol_state(pixels, "carpet") == "open"
+    route = route_replay(monkeypatch, [pixels])
+    await heist_laser.wait_for_patrol(route, "carpet", time_out=1.5)
+    route.checkpoint.assert_called_with("patrol_passed:carpet")
+
+
+async def test_fixed_corridor_keeps_upstream_timing_between_the_two_w_holds():
     adapter = RouteTrace(0, 1, asynchronous=True)
+    adapter.wait_for_laser_window = AsyncMock(side_effect=AssertionError("gate polling interrupts the run"))
+    await HeistPathB(adapter).lg1_wp2()
+    start = adapter.events.index(["send_key_up", ["f"], {}])
+    assert adapter.events[start+1:start+10] == [
+        ["sleep", [2.93], {}], ["send_key_down", ["w"], {}], ["sleep", [2.01], {}],
+        ["send_key_up", ["w"], {}], ["sleep", [.44], {}], ["start_interaction_watch", [], {}],
+        ["send_key_down", ["w"], {}], ["sleep", [8.51], {}], ["send_key_up", ["w"], {}],
+    ]
 
-    async def stop_at(target):
-        if target == gate:
-            raise TaskError("heist_laser_window_unconfirmed", target)
-        return 0
-
-    adapter.wait_for_laser_window = stop_at
-    with pytest.raises(TaskError, match=gate):
-        await HeistPathB(adapter).lg1_wp2()
-    assert ["sleep", [forbidden_hold], {}] not in adapter.events
-    assert adapter.events[-1][0] in {"send_key_up", "sleep"}

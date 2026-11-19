@@ -1,6 +1,7 @@
 """Stage boundaries around the original route, without duplicating its inputs."""
 
 from cloud_nte.browser import TaskError
+from cloud_nte.game.heist_routes.HeistPathB import HeistPathB
 
 STAGES = ("elevator1", "elevator2", "loot", "extraction")
 
@@ -9,17 +10,27 @@ class StageComplete(Exception):
     """An intentional diagnostic stop, followed by the caller's safe retreat."""
 
 
+class BrowserHeistPathB(HeistPathB):
+    async def lg2_wp1_remains(self):
+        if not self.exit_state[1]:
+            await self.wait_for_gallery_scanner()
+        await super().lg2_wp1_remains()
+
+
 async def run_staged_route(adapter, roles, *, stop_after=None, start_floor=0):
     if stop_after is not None and stop_after not in STAGES:
         raise ValueError(f"Unknown heist stage: {stop_after}")
     if start_floor not in (0, 1, 2) or adapter.floor != start_floor:
         raise ValueError("Resume requires the confirmed floor")
-    if roles["route"] == "C":
+    if roles["route"] == "A":
+        from cloud_nte.game.heist_routes.HeistPathA import HeistPathA
+        route = HeistPathA(adapter)
+    elif roles["route"] == "C":
         from cloud_nte.game.heist_routes.HeistPathC import HeistPathC
         route = HeistPathC(adapter)
     else:
-        from cloud_nte.game.heist_routes.HeistPathB import HeistPathB
-        route = HeistPathB(adapter)
+        route = BrowserHeistPathB(adapter)
+    adapter.game.ctx.log(f"粉爪 {roles['route']} 路线开始，从{('接待大厅', 'LG1', 'LG2')[start_floor]}执行")
     completed = []
     boundary = 0
 

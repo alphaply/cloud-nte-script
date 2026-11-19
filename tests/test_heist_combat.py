@@ -32,7 +32,7 @@ def combat_route(monkeypatch):
     monkeypatch.setattr(heist_combat, "time", SimpleNamespace(monotonic=lambda: clock.now))
     route = SimpleNamespace(
         roles={"fighters": [3, 4], "runner": 2}, ROLE_FIGHTER="fighter", active_slot=4,
-        held={"w"}, mouse_held=set(), pick=True, combat_mode=False,
+        held={"w"}, mouse_held=set(), pick=True, combat_mode=False, _dead_fighter_keys=set(),
         frames=SimpleNamespace(layout={"hud": (0, 0, 1, 1, 0, 0)}, size=(1, 1)),
         pixels=None, controls=SimpleNamespace(release=AsyncMock()),
         f_lock=asyncio.Lock(), observation_lock=asyncio.Lock(),
@@ -66,6 +66,49 @@ async def test_absent_enemy_never_attacks_and_restores_route_capture(combat_rout
     combat_route.send_key_down.assert_awaited_once_with("w")
 
 
+@pytest.mark.parametrize("fighters", [[2, 4], [4, 2]])
+async def test_first_elevator_casts_sakiri_then_attacks_even_before_bars_appear(combat_route, monkeypatch, fighters):
+    from cloud_nte.game.heist_adapter import BrowserRoute
+
+    route = combat_route
+    route.roles.update(utility=4, fighters=fighters, runner=3)
+    route.scene_checkpoint = AsyncMock()
+    events = []
+    route.send_key.side_effect = lambda key, **_: events.append(key)
+    route.mouse_down.side_effect = lambda: events.append("attack")
+    monkeypatch.setattr(heist_combat, "enemy_bars", lambda *_: [1] if 1 < events.count("attack") < 5 else [])
+    await BrowserRoute.clear_first_elevator(route, down_time=2.6)
+    assert events[0:2] == ["e", "attack"]
+    assert events.count("attack") >= 8
+    assert [call.args[1] for call in route._begin_character_switch.await_args_list] == [[fighters[0]]]
+    route.switch_to_runner.assert_awaited_once_with(check_switched=True)
+    assert [call.args[0] for call in route.scene_checkpoint.await_args_list] == [
+        "first_elevator_after_combat"]
+
+
+async def test_first_elevator_without_fighters_keeps_the_recorded_cast(combat_route):
+    from cloud_nte.game.heist_adapter import BrowserRoute
+
+    combat_route.roles.update(utility=4, fighters=[])
+    await BrowserRoute.clear_first_elevator(combat_route, down_time=2.6)
+    combat_route.send_key.assert_awaited_once_with("e", down_time=2.6)
+    combat_route._begin_character_switch.assert_not_awaited()
+    combat_route.mouse_down.assert_not_awaited()
+
+
+async def test_lift_rotation_uses_ready_skills_on_configured_slots_only(combat_route, monkeypatch):
+    route = combat_route
+    route.roles.update(fighters=[2, 4], runner=3)
+    casts = []
+    route.send_key.side_effect = lambda key, **_: casts.append((route.active_slot, key))
+    monkeypatch.setattr(heist_combat, "skill_reading", lambda *_: SimpleNamespace(ready=True))
+    monkeypatch.setattr(heist_combat, "enemy_bars", lambda *_: [1] if (4, "q") not in casts else [])
+    assert await heist_combat.clear_door_combat(route, first_elevator=True)
+    assert casts == [(2, "e"), (2, "q"), (4, "e"), (4, "q")]
+    assert [call.args[1] for call in route._begin_character_switch.await_args_list] == [[2], [4]]
+    route.switch_to_runner.assert_awaited_once_with(check_switched=True)
+
+
 async def test_upstream_jump_attack_cadence_returns_to_runner(combat_route, monkeypatch):
     monkeypatch.setattr(heist_combat, "enemy_bars", lambda *_, **__: [1] if
                         combat_route.mouse_down.await_count == 0 else [])
@@ -92,42 +135,34 @@ async def test_upstream_jump_attack_cadence_returns_to_runner(combat_route, monk
     assert combat_route.send_key_down.await_args.args == ("w",)
 
 
-async def test_second_elevator_rotates_bursts_without_jump(combat_route, monkeypatch):
-    monkeypatch.setattr(heist_combat, "skill_reading", lambda *args: SimpleNamespace(ready=True))
-    monkeypatch.setattr(heist_combat, "enemy_bars", lambda *args, **kw:
-                        [1] if combat_route.mouse_down.await_count < 6 else [])
-    assert await heist_combat.clear_door_combat(combat_route, rotation=True)
-    switches = [call.args[1][0] for call in combat_route._begin_character_switch.await_args_list]
-    assert 3 in switches and 4 in switches
-    keys = [call.args[0] for call in combat_route.send_key.await_args_list]
-    assert "q" in keys and "e" in keys
-    assert all(call.args[0] != "space" for call in combat_route.send_key_down.await_args_list)
+async def test_healthy_primary_fighter_stays_on_field(combat_route, monkeypatch):
+    combat_route.roles.update(fighters=[2, 4], runner=3)
+    monkeypatch.setattr(heist_combat, "enemy_bars", lambda *_, **__:
+                        [1] if combat_route.mouse_down.await_count < 2 else [])
+    assert await heist_combat.clear_door_combat(combat_route)
+    assert [c.args[1] for c in combat_route._begin_character_switch.await_args_list] == [[2]]
     combat_route.switch_to_runner.assert_awaited_once_with(check_switched=True)
 
 
-async def test_rotation_does_not_spam_unavailable_skills(combat_route, monkeypatch):
-    monkeypatch.setattr(heist_combat, "skill_reading", lambda *args: SimpleNamespace(ready=False))
-    await heist_combat.rotation_turn(combat_route, 4, {})
-    combat_route.send_key.assert_not_awaited()
-    assert combat_route.mouse_down.await_count == 3
+async def test_confirmed_fallen_fighter_hands_over_to_reserve(combat_route, monkeypatch):
+    from cloud_nte.game import heist_survival
+    from cloud_nte.game.heist_adapter import BrowserRoute
 
-
-@pytest.mark.parametrize("returns_to_fighter", [True, False])
-async def test_ultimate_portrait_transition_never_attacks_with_the_wrong_slot(
-        combat_route, monkeypatch, returns_to_fighter):
-    monkeypatch.setattr(heist_combat, "skill_reading", lambda *args: SimpleNamespace(ready=True))
-    async def ultimate(key, **_):
-        if key == "q":
-            combat_route.active_slot = 1
-    async def settle(predicate, **_):
-        assert not predicate()
-        combat_route.active_slot = 3 if returns_to_fighter else 1
-        return predicate()
-    combat_route.send_key.side_effect = ultimate
-    combat_route.wait_until = AsyncMock(side_effect=settle)
-    await heist_combat.rotation_turn(combat_route, 3, {})
-    combat_route.wait_until.assert_awaited_once()
-    assert combat_route.mouse_down.await_count == (3 if returns_to_fighter else 0)
+    route = combat_route
+    route.roles.update(fighters=[2, 4], runner=3)
+    route.combat_fighter = route.desired_slot = 2
+    route.held.clear()
+    route.recovery_seconds = 0
+    route.controls.hold = AsyncMock()
+    route.game.click_text = AsyncMock()
+    route.game.frame = AsyncMock(return_value=SimpleNamespace(pixels=None))
+    route.read_active_slot = Mock(return_value=4)
+    monkeypatch.setattr(heist_survival, "confirmed_revive_button", AsyncMock(return_value=object()))
+    monkeypatch.setattr(heist_survival, "revive_character", AsyncMock())
+    await BrowserRoute.recover_switch(route, 2)
+    assert route.combat_fighter == route.active_slot == route.desired_slot == 4
+    route.controls.hold.assert_awaited_once_with("4", .06)
+    heist_survival.revive_character.assert_not_awaited()
 
 
 @pytest.mark.parametrize("failure", ["timeout", "cancel", "switch_back"])

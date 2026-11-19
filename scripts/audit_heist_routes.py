@@ -30,6 +30,7 @@ class RouteTrace:
 
     ROLE_FIGHTER = "fighter"
     CONF_FIGHTER = "fighters"
+    corridor_2_stop_buffer = 0.
 
     def __init__(self, method, exit_number, *, asynchronous=False):
         self.method, self.exit_number = method, exit_number
@@ -60,24 +61,14 @@ class RouteTrace:
         # Binding catches missing/renamed browser APIs and incompatible keyword
         # arguments, even on branches not exercised by the user's current team.
         inspect.signature(getattr(BrowserRoute, name)).bind(None, *args, **kwargs)
-        if name == "enter_lobby_elevator_if_ready":
-            # The explicit cloud-only shortcut has its own adapter tests. Audit
-            # the original movement/combat branch when it does not apply.
-            return False
-        if name == "wait_for_laser_window":
-            # Only normalize the added observations for the upstream trace.
-            # The three real gate decisions are tested separately.
-            if args[0] == "stairs":
-                return
-            self.invoke("sleep", {"corridor_1": 2.93, "corridor_2": .44}[args[0]])
-            return 0
-        if name == "scene_checkpoint" and args[0] in {"lg1_stair_arrival", "lg2_display_cases",
-                "lg2_scan_alcove", "lg2_after_scan_aisle", "lg2_gallery_return"}:
-            self.invoke("sleep", kwargs["wait"])
-            return
-        if name in {"wait_for_office_patrol", "wait_for_gallery_scanner"} or (
-                name == "scene_checkpoint" and args == ("after_lg1_lasers",)):
-            return
+        if name == "finish_second_lift_approach":
+            return self.invoke("sleep", *args, **kwargs)
+        # Compare the recorded movement either side of the intentional first-lift
+        # combat replacement. Its actual skill and jump sequence has separate tests.
+        if name == "clear_first_elevator":
+            name, args = "send_key", ("e",)
+        if name == "board_cleared_lobby_lift":
+            return False  # Exercise the original still-locked approach in the reference audit.
         self.events.append([name, self.serial(args),
                             {k: self.serial(v) for k, v in sorted(kwargs.items())}])
         if len(self.events) > 20000:
@@ -101,8 +92,6 @@ class RouteTrace:
         elif name == "try_open_exit":
             self.exit_probes += 1
             return self.exit_probes == self.exit_number
-        elif name == "clear_current_combat":
-            raise AbortException("offline scenario reached combat fallback")
         return True
 
     def __getattr__(self, name):
@@ -158,7 +147,7 @@ async def audit(output=None):
 
     classes, sources = upstream_classes()
     scenarios = []
-    for route, method in (("HeistPathB", 0), ("HeistPathB", 1), ("HeistPathC", 2)):
+    for route, method in (("HeistPathA", 0), ("HeistPathB", 0), ("HeistPathB", 1), ("HeistPathC", 2)):
         for exit_number in (1, 2, 3):
             native = RouteTrace(method, exit_number)
             classes[route](native).run_path()
@@ -168,9 +157,7 @@ async def audit(output=None):
                 raise AssertionError(f"Trace mismatch: {route}, method={method}, exit={exit_number}")
             scenarios.append({"route": route, "method": method, "exit": exit_number, **expected})
     report = {"upstream_revision": REVISION, "source_sha256": sources,
-              "note": "Original route calls and branches match; adapter behavior and game success require separate checks.",
-              "browser_adjustments": {"lobby": "Board a confirmed LG1 elevator before combat",
-                                      "laser": "Observe both office patrol crossings and the stair gate. Align at the corridor entrance and wait for each gate before its recorded W segment."},
+              "note": "Pinned route traces match after projecting first-lift combat onto the replaced upstream call. Combat and game success are verified separately.",
               "scenarios": scenarios}
     if output:
         Path(output).parent.mkdir(parents=True, exist_ok=True)

@@ -71,9 +71,10 @@ def panel_state(frame):
         return PartyPanel(None, active)
 
 
-async def wait_panel(game, *, slot=None, active=None, timeout=2.5, reuse=False):
+async def wait_panel(game, *, slot=None, active=None, timeout=2.5, reuse=False, require_slot=False):
     def expected(state):
-        return state and (slot is None or state.slot == slot) and (active is None or state.active == active)
+        return (state and (not require_slot or state.slot is not None)
+                and (slot is None or state.slot == slot) and (active is None or state.active == active))
 
     deadline = time.monotonic() + timeout
     while True:
@@ -119,7 +120,8 @@ async def open_party(game):
 
 
 async def _read_party(game, *, require_active, require_full, slot, reuse):
-    state = await wait_panel(game, slot=slot, active=True if require_active else None, reuse=reuse)
+    state = await wait_panel(game, slot=slot, active=True if require_active else None, reuse=reuse,
+                             require_slot=require_full)
     if not state or (require_full and state.slot is None):
         raise TaskError("party_not_active", "未确认目标编队与启用状态")
     # Crop the labels, not the decorative level/name text elsewhere in the panel.
@@ -329,10 +331,16 @@ async def temporary_party(game, config, validate):
             await finish_restore(game)
         return
     await open_party(game)
-    original = await read_party(game, require_active=True)
-    target = (original if original["slot"] == config.team_slot
-              else await inspect_preset(game, config.team_slot))
-    roles = validate(target["members"], config)
+    try:
+        original = await read_party(game, require_active=True)
+        target = (original if original["slot"] == config.team_slot
+                  else await inspect_preset(game, config.team_slot))
+        roles = validate(target["members"], config)
+    except TaskError:
+        # No preset has been activated. Leave the inspected party screen so
+        # diagnostics can park in the world and show the role error.
+        await close_party(game)
+        raise
     await journal(game, {"original": original, "target": target, "reason": "heist",
                         "restore": config.restore_party})
     try:

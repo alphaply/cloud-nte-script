@@ -173,17 +173,43 @@ class WitchConfig(StrictModel):
     choice: Literal["战斗祝福", "失传轶闻", "寻宝线索"] = "战斗祝福"
 
 
+HeistPartySlot = Annotated[int, Field(ge=1, le=4, strict=True)]
+
+
 class HeistConfig(StrictModel):
     team_slot: int = Field(default=1, ge=1, le=10)
     runner: str = "薄荷"
     avoider: str = "翳"
+    runner_slot: HeistPartySlot | None = None
+    avoider_slot: HeistPartySlot | None = None
     fighters: list[str] = Field(default_factory=list, max_length=4)
-    route: Literal["auto", "B", "C"] = "auto"
+    fighter_slots: list[HeistPartySlot] | None = Field(default=None, max_length=4)
+    route: Literal["auto", "A", "B", "C"] = "auto"
     check_camera: bool = True
     restore_party: bool = True
     max_retries: int = Field(default=2, ge=0, le=2)
     max_rounds: int = Field(default=1, ge=1, le=100)
     max_minutes: int = Field(default=30, ge=1, le=240)
+
+    @field_validator("fighter_slots")
+    @classmethod
+    def distinct_fighter_slots(cls, slots):
+        if slots is not None and len(slots) != len(set(slots)):
+            raise ValueError("战斗号位不能重复")
+        return slots
+
+    @model_validator(mode="after")
+    def separate_movement_roles(self):
+        if self.runner_slot is not None and self.runner_slot == self.avoider_slot:
+            raise ValueError("跑图位和避战位不能相同")
+        return self
+
+
+# Opt-in for the local B-route test and its repeat runs.
+HEIST_TEST_TEAM = HeistConfig(
+    team_slot=1, avoider="翳", avoider_slot=1, runner="薄荷", runner_slot=3,
+    fighter_slots=[2, 4], restore_party=False, route="B",
+).model_dump(exclude_unset=True)
 
 
 class OverworldConfig(StrictModel):
@@ -195,7 +221,7 @@ class OverworldConfig(StrictModel):
         Annotated[int, Field(strict=True, ge=1)],
     ] = Field(default_factory=dict, max_length=30)
     max_rounds: int = Field(default=1, ge=1, le=50)
-    max_minutes: int = Field(default=30, ge=1, le=240)
+    max_minutes: int = Field(default=60, ge=1, le=240)
 
     @model_validator(mode="before")
     @classmethod

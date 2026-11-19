@@ -153,7 +153,11 @@ def worker_main(spec: dict, events, commands, cancel):
                 runtime_dir=Path(spec["runtime"]) if spec.get("runtime") else None,
                 persist_state=persist_state,
             )
-            monitor_task = asyncio.create_task(monitor())
+            from cloud_nte.preview import serve_frames
+
+            services = [asyncio.create_task(monitor())]
+            if spec.get("preview_channels"):
+                services.append(asyncio.create_task(serve_frames(browser, *spec["preview_channels"])))
             try:
                 return await TASKS[spec["task_id"]]["run"](ctx, params)
             except Exception:
@@ -171,8 +175,9 @@ def worker_main(spec: dict, events, commands, cancel):
                         pass
                 raise
             finally:
-                monitor_task.cancel()
-                await asyncio.gather(monitor_task, return_exceptions=True)
+                for service in services:
+                    service.cancel()
+                await asyncio.gather(*services, return_exceptions=True)
 
     async def main():
         task = asyncio.create_task(execute())

@@ -5,12 +5,32 @@
     "HeistPathB": "3839eabde7cf110522a531f6ba9236d56df94088a3dc6020248bdc83633d7ec0",
     "HeistPathC": "613e31b7389db2f4a78ab15ce8245885fd8eb8b7925c43decc387a3457fbae56"
   },
-  "note": "Original route calls and branches match; adapter behavior and game success require separate checks.",
-  "browser_adjustments": {
-    "lobby": "Board a confirmed LG1 elevator before combat",
-    "laser": "Observe both office patrol crossings and the stair gate. Align at the corridor entrance and wait for each gate before its recorded W segment."
-  },
+  "note": "Pinned route traces match after projecting first-lift combat onto the replaced upstream call. Combat and game success are verified separately.",
   "scenarios": [
+    {
+      "route": "HeistPathA",
+      "method": 0,
+      "exit": 1,
+      "sha256": "b793785d61605a392672aa811b7fcecbe4b387d59c3805b63bf31a74fc56f001",
+      "operations": 1088,
+      "recorded_seconds": 399.57
+    },
+    {
+      "route": "HeistPathA",
+      "method": 0,
+      "exit": 2,
+      "sha256": "232c525c2cba589998ed77abb2245a6cbd071bdfa6ddb5ca365705d95b19bb71",
+      "operations": 1082,
+      "recorded_seconds": 398.7
+    },
+    {
+      "route": "HeistPathA",
+      "method": 0,
+      "exit": 3,
+      "sha256": "5e197a93cfada0b65ec34ca65dfa28464ecd7093a92a089fe521b4e5a18ef99f",
+      "operations": 1068,
+      "recorded_seconds": 391.34
+    },
     {
       "route": "HeistPathB",
       "method": 0,

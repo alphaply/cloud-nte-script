@@ -7,7 +7,9 @@ export type RunEvent = components['schemas']['EventView']
 export type QueueStats = components['schemas']['CloudQueueStats']
 export type AccountActivity = components['schemas']['AccountActivity']
 type ResolvedDefaults<T> = T extends (infer U)[] ? ResolvedDefaults<U>[] : T extends object ? {[K in keyof T]-?: ResolvedDefaults<NonNullable<T[K]>>} : T
-export type Routine = Omit<ResolvedDefaults<components['schemas']['RoutineConfig']>, 'combat_team_slot'> & {
+export type Routine = Omit<ResolvedDefaults<components['schemas']['RoutineConfig']>, 'combat_team_slot' | 'heist'> & {
+  heist: Omit<ResolvedDefaults<components['schemas']['HeistConfig']>, 'runner_slot' | 'avoider_slot' | 'fighter_slots'>
+    & Pick<components['schemas']['HeistConfig'], 'runner_slot' | 'avoider_slot' | 'fighter_slots'>
   combat_team_slot?: number | null
 }
 export type FarmTarget = ResolvedDefaults<components['schemas']['FarmTarget']>

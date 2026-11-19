@@ -82,7 +82,8 @@ async def test_slow_snapshot_is_cancelled_within_bound(tmp_path, monkeypatch):
     assert report["image_status"] == "unavailable"
 
 
-async def test_production_route_failure_records_then_retreats_and_does_not_retry(tmp_path, monkeypatch):
+@pytest.mark.parametrize("code,attempts", [("heist_door_missing", 1), ("heist_laser_locked", 3)])
+async def test_production_route_failure_records_then_retreats_before_any_retry(tmp_path, monkeypatch, code, attempts):
     from cloud_nte.game import heist
     from cloud_nte.game.heist_routes.HeistPathB import HeistPathB
 
@@ -96,19 +97,21 @@ async def test_production_route_failure_records_then_retreats_and_does_not_retry
             events.append("party_restored")
     @asynccontextmanager
     async def adapter(*_, on_checkpoint=None, on_scene=None):
-        yield SimpleNamespace(floor=0)
+        yield SimpleNamespace(floor=0, game=game)
     monkeypatch.setattr(heist, "temporary_party", party)
-    monkeypatch.setattr(heist, "BrowserRoute", adapter)
+    monkeypatch.setattr(heist, "RecordedRoute", adapter)
     monkeypatch.setattr(heist, "verify_camera", AsyncMock())
+    monkeypatch.setattr(heist, "prepare_health", AsyncMock())
+    monkeypatch.setattr(heist, "world_health", AsyncMock(return_value={}))
     enter = AsyncMock(side_effect=lambda *_, **__: events.append("enter"))
     monkeypatch.setattr(heist, "enter_round", enter)
     monkeypatch.setattr(HeistPathB, "run_path", AsyncMock(
-        side_effect=TaskError("heist_door_missing", "交互缺失")))
+        side_effect=TaskError(code, "关键步骤未确认")))
     monkeypatch.setattr(heist, "retreat_if_inside", AsyncMock(side_effect=lambda *_: events.append("retreat")))
     game.ctx.account_state = {}
     result = await heist.heist(game, SimpleNamespace(heist=HeistConfig(max_rounds=3, max_retries=2)))
     assert result.status == "failed"
-    assert result.details["attempted_rounds"] == 1
-    assert events == ["enter", "release", "snapshot", "retreat", "party_restored"]
+    assert result.details["attempted_rounds"] == attempts
+    assert events == ["enter", "release", "snapshot", "retreat"] * attempts + ["party_restored"]
     assert result.details["failures"][0]["diagnostic"]["context"] == {}
-    enter.assert_awaited_once()
+    assert enter.await_count == attempts

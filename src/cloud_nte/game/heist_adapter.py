@@ -31,8 +31,11 @@ HEIST_TILES = {
     "interaction": (1020, 450, 480, 260, 0, 180),
     "exit": (270, 170, 350, 300, 480, 180),
     "health": (805, 1003, 315, 27, 0, 480),
+    "mint_skill": (1634, 932, 86, 65, 350, 442),
 }
 HEIST_ATLAS = (830, 507)
+SECOND_LIFT_SHIFT_SECONDS = 1.5
+GALLERY_LASER_CHECKS = {"lg2_after_gallery_safes", "lg2_laser_room_entry"}
 
 
 def route_pixels(tiles):
@@ -66,9 +69,31 @@ class HeistVision:
                                            cv2.IMREAD_GRAYSCALE)
         self.lobby_destination_label = cv2.imread(
             str(Path(__file__).parent / "assets/heist_lobby_lg1_destination.png"), cv2.IMREAD_GRAYSCALE)
+        self.lobby_open_label = cv2.imread(
+            str(Path(__file__).parent / "assets/heist_lobby_open_label.png"), cv2.IMREAD_GRAYSCALE)
+        self.lobby_security_jamb = cv2.imread(
+            str(Path(__file__).parent / "assets/heist_lobby_security_jamb.png"), cv2.IMREAD_GRAYSCALE)
         self.desk_keyboard, self.desk_arch = (
             cv2.imread(str(Path(__file__).parent / f"assets/heist_lobby_desk_{name}.png"),
                        cv2.IMREAD_GRAYSCALE) for name in ("keyboard", "arch"))
+        self.desk_monitor, self.desk_center_arch = (
+            cv2.imread(str(Path(__file__).parent / f"assets/heist_lobby_desk_{name}.png"),
+                       cv2.IMREAD_GRAYSCALE) for name in ("monitor", "center_arch"))
+        self.desk_overhead, self.desk_chair = (
+            cv2.imread(str(Path(__file__).parent / f"assets/heist_lobby_desk_{name}.png"),
+                       cv2.IMREAD_GRAYSCALE) for name in ("overhead", "chair"))
+        self.desk_wide_chair = cv2.imread(
+            str(Path(__file__).parent / "assets/heist_lobby_desk_wide_chair.png"), cv2.IMREAD_GRAYSCALE)
+        self.desk_round_arch = cv2.imread(
+            str(Path(__file__).parent / "assets/heist_lobby_desk_round_arch.png"), cv2.IMREAD_GRAYSCALE)
+        self.laser_exit_office, self.laser_exit_doorway, self.laser_exit_doorway_near = (
+            cv2.imread(str(Path(__file__).parent / f"assets/heist_lg1_laser_exit_{name}.png"),
+                       cv2.IMREAD_GRAYSCALE) for name in ("office", "doorway", "doorway_near"))
+        self.mint_skill = cv2.imread(str(Path(__file__).parent / "assets/heist_mint_skill.png"),
+                                     cv2.IMREAD_GRAYSCALE)
+        self.wp3_left_jamb, self.wp3_right_jamb = (
+            cv2.imread(str(Path(__file__).parent / f"assets/heist_wp3_{side}_jamb.png"),
+                       cv2.IMREAD_GRAYSCALE) for side in ("left", "right"))
         self.npc_label = cv2.imread(str(Path(__file__).parent / "assets/heist_npc_interaction.png"),
                                    cv2.IMREAD_GRAYSCALE)
         self.unlocking_label = cv2.imread(
@@ -86,15 +111,107 @@ class HeistVision:
     def lobby_destination(self, pixels):
         return self.interaction_label(pixels, self.lobby_destination_label, .90)
 
+    @staticmethod
+    def cleared_lift_center(pixels, *, locked=False):
+        # The semi-circular fan over the lobby lift changes from red to white
+        # when combat unlocks it. Its flat base is wider than the arched top.
+        scene = cv2.resize(pixels, (512, 288), interpolation=cv2.INTER_AREA)
+        upper = scene[:140, 90:422].astype(np.int16)
+        b, g, r = cv2.split(upper)
+        lit = ((r > 125) & (r-g > 45) & (r-b > 55) if locked else
+               (upper.min(axis=2) > 150) & (np.ptp(upper, axis=2) < 60))
+        shape = cv2.morphologyEx(lit.astype(np.uint8), cv2.MORPH_CLOSE, np.ones((3, 5), np.uint8))
+        centers = []
+        for x, y, w, h, area in cv2.connectedComponentsWithStats(shape)[2][1:]:
+            if 16 <= w <= 68 and 8 <= h <= 35 and 1.5 <= w/h <= 2.6 and area >= .53*w*h:
+                fan = shape[y:y+h, x:x+w]
+                if y == 0 or fan[h//2:].mean() > fan[:h//2].mean():
+                    centers.append((90+x+w/2)/512)
+        return centers[0] if len(centers) == 1 else None
+
+    def at_lobby_security_jamb(self, pixels):
+        scene = cv2.resize(cv2.cvtColor(pixels, cv2.COLOR_BGR2GRAY), (960, 540),
+                           interpolation=cv2.INTER_AREA)
+        # From the blocked right jamb, the open doorway is left of the runner.
+        search = scene[26:106, 125:565]
+        for scale in (1., .94, 1.06):
+            header = cv2.resize(self.lobby_security_jamb, None, fx=scale, fy=scale)
+            _, score, _, (x, _) = cv2.minMaxLoc(cv2.matchTemplate(search, header, cv2.TM_CCOEFF_NORMED))
+            if score >= .84 and 125 + x + header.shape[1]/2 < 410:
+                return True
+        return False
+
     def at_lobby_desk(self, pixels):
         scene = cv2.resize(cv2.cvtColor(pixels, cv2.COLOR_BGR2GRAY), (640, 360))
-        for region, template, threshold in (
-                (scene[170:315, 70:635], self.desk_keyboard, .74),
-                (scene[40:130, 230:435], self.desk_arch, .85)):
-            score = cv2.matchTemplate(region, template, cv2.TM_CCOEFF_NORMED)
-            if cv2.minMaxLoc(score)[1] < threshold:
-                return False
-        return True
+
+        def matches(region, template, threshold, scales=(1.,)):
+            for scale in scales:
+                sample = template if scale == 1. else cv2.resize(template, None, fx=scale, fy=scale)
+                score = cv2.matchTemplate(region, sample, cv2.TM_CCOEFF_NORMED)
+                if cv2.minMaxLoc(score)[1] >= threshold:
+                    return True
+            return False
+
+        return ((matches(scene[170:315, 70:635], self.desk_keyboard, .74)
+                 and matches(scene[40:130, 230:435], self.desk_arch, .85))
+                or (matches(scene[178:251, 160:295], self.desk_monitor, .72, (1., .94, 1.06))
+                    and matches(scene[95:151, 260:420], self.desk_center_arch[:18], .86))
+                or (matches(scene[15:107, 235:465], self.desk_overhead, .85)
+                    and matches(scene[177:298, 150:330], self.desk_chair, .85))
+                or (matches(scene[143:280, 190:345], self.desk_wide_chair, .84)
+                    and matches(scene[55:195, 230:440], self.desk_center_arch[:18], .72, (1.20, 1.25)))
+                or (matches(scene[150:302, 170:360], self.desk_chair, .76, (1., .94))
+                    and matches(scene[80:169, 263:400], self.desk_round_arch, .86, (1., .94, 1.06))))
+
+    def at_reception_aisle(self, pixels):
+        # At the second lock, this arch is still in the distance when the
+        # player has stopped short. The NPC can obscure the desk and chair.
+        full = cv2.resize(cv2.cvtColor(pixels, cv2.COLOR_BGR2GRAY), (640, 360))
+        view = full[70:185, 254:413]
+        for scale in (1., 1.12, 1.18, 1.24, 1.30):
+            template = cv2.resize(self.desk_center_arch[:18], None, fx=scale, fy=scale)
+            matches = cv2.matchTemplate(view, template, cv2.TM_CCOEFF_NORMED)
+            if cv2.minMaxLoc(matches)[1] >= .74:
+                return True
+        return False
+
+    def lg1_laser_exit_position(self, pixels):
+        scene = cv2.resize(cv2.cvtColor(pixels, cv2.COLOR_BGR2GRAY), (640, 360))
+        office = cv2.matchTemplate(scene[43:215, 80:305], self.laser_exit_office, cv2.TM_CCOEFF_NORMED)
+        if cv2.minMaxLoc(office)[1] >= .85:
+            return "office"
+        region = scene[46:165, 195:453]
+        for template in (self.laser_exit_doorway, self.laser_exit_doorway_near):
+            for scale in (1., .95, 1.05):
+                header = template if scale == 1. else cv2.resize(template, None, fx=scale, fy=scale)
+                doorway = cv2.matchTemplate(region, header, cv2.TM_CCOEFF_NORMED)
+                _, score, _, (x, _) = cv2.minMaxLoc(doorway)
+                if score >= .85 and abs(195+x+header.shape[1]/2 - 320) < 22:
+                    return "doorway"
+        from cloud_nte.game.heist_minimap import locate, office_floor
+
+        if office_floor(pixels) and locate(pixels)["landmark"] == "after_lg1_lasers":
+            return "office"
+        return None
+
+    def mint_is_active(self, pixels):
+        x, y, w, h, _, _ = HEIST_TILES["mint_skill"]
+        region = cv2.cvtColor(pixels[y:y+h, x:x+w], cv2.COLOR_BGR2GRAY)
+        scores = cv2.matchTemplate(region, self.mint_skill, cv2.TM_CCOEFF_NORMED)
+        return cv2.minMaxLoc(scores)[1] >= .87
+
+    def wp3_jamb_correction(self, pixels):
+        full = cv2.resize(pixels, (1920, 1080), interpolation=cv2.INTER_AREA)
+        gray = cv2.cvtColor(full, cv2.COLOR_BGR2GRAY)
+        for template, region, scales, correction in (
+                (self.wp3_left_jamb, gray[50:700, 800:1250], (.65, .70, .75, .95, 1., 1.05), ("d", .25)),
+                (self.wp3_right_jamb, gray[38:440, 380:1070], (.85, .92, 1., 1.08, 1.15), ("a", .40))):
+            for scale in scales:
+                sample = template if scale == 1. else cv2.resize(template, None, fx=scale, fy=scale)
+                scores = cv2.matchTemplate(region, sample, cv2.TM_CCOEFF_NORMED)
+                if cv2.minMaxLoc(scores)[1] >= .85:
+                    return correction
+        return None
 
     @staticmethod
     def interaction_label(pixels, label, threshold):
@@ -217,6 +334,7 @@ class BrowserRoute:
 
     def __init__(self, game, roles, *, on_checkpoint=None, on_scene=None):
         self.game, self.roles = game, roles
+        self.corridor_2_stop_buffer = .20 if roles.get("route") == "B" else 0.
         self.controls = game.browser.input
         self.clock = SimpleNamespace(timer=Timer, now=time.monotonic)
         self.config = {self.CONF_FIGHTER: [str(i) for i in roles["fighters"]]}
@@ -229,6 +347,8 @@ class BrowserRoute:
         self.held = set()
         self.mouse_held = set()
         self.combat_mode = False
+        self.gallery_patrol = None
+        self.combat_fighter = None
         self.pick = False
         self.interaction_watch = False
         self.interaction_found = False
@@ -243,7 +363,6 @@ class BrowserRoute:
         self.recovery_task = None
         self.recovery_seconds = 0.
         self.floor = 0
-        self.second_elevator_combat_checked = False
         self.wp3_jamb_corrected = False
         self.monitor = None
         self.picker = None
@@ -332,13 +451,35 @@ class BrowserRoute:
             self.on_checkpoint(label, self)
 
     async def scene_checkpoint(self, label, *, wait=0.):
-        # Developer diagnostics only, at stationary doors/camera transitions.
-        # Sample inside a recorded pause without adding its capture latency.
+        # Observations at stationary doors and route boundaries.
         started = time.perf_counter()
-        if self.on_scene is not None and not self.held and not self.mouse_held:
+        if self.floor == 1 and self.roles.get("route") == "B" and label == "after_lg1_lasers":
+            await self.confirm_lg1_laser_exit()
+        if self.floor == 2 and self.roles.get("route") == "B" and label in GALLERY_LASER_CHECKS:
+            from cloud_nte.game.heist_laser import wait_for_gallery_laser
+
+            await wait_for_gallery_laser(self, label)
+        elif self.on_scene is not None and not self.held and not self.mouse_held:
             await self.on_scene(label, self)
         if wait:
             await self.sleep(max(0., wait - (time.perf_counter() - started)))
+
+    async def confirm_lg1_laser_exit(self):
+        position = await self.lg1_laser_exit_view("lg1_laser_exit")
+        if position == "doorway":
+            self.game.ctx.log("粉爪：激光后仍在金色门框前，先补走到办公室再继续")
+            await self.send_key("w", down_time=1.8)
+            await self.sleep(.18)
+            position = await self.lg1_laser_exit_view("lg1_laser_exit_recheck")
+        if position == "doorway":
+            raise TaskError("heist_laser_exit_unconfirmed", "补走后仍正对激光后的门框")
+        if position is None:
+            self.game.ctx.log("粉爪：过门路段已走完，按 WP3 继续，在下一处交互核对位置")
+
+    async def lg1_laser_exit_view(self, label):
+        frame = await self.game.frame(fresh=True)
+        self.checkpoint(f"scene_frame:{label}")
+        return self.vision.lg1_laser_exit_position(frame.pixels)
 
     async def observe(self):
         async with asyncio.timeout(1.5):
@@ -355,7 +496,7 @@ class BrowserRoute:
         # OCR can reuse these complete route regions without a page screenshot.
         # No full-scene image is claimed; evidence is captured after releasing input.
         self.game.current = GameFrame(self.pixels, b"", 1920, 1080, frame.captured_at)
-        self.active_slot, _, _ = portrait_state(self.pixels)
+        self.active_slot = self.read_active_slot(self.pixels)
         # A small/red portrait HP arc is not death. Heist never aborts on HP.
         if self.switch_pending:
             pending = self.switch_pending
@@ -389,8 +530,17 @@ class BrowserRoute:
                 if task.done():
                     self.recovery_task = None
 
+    def read_active_slot(self, pixels):
+        slot, _, _ = portrait_state(pixels)
+        runner = self.roles.get("runner")
+        # Red lighting in the gallery can tint a benched portrait's arc.
+        # Only the on-field character owns the bottom E skill icon.
+        if runner is not None and slot != runner and self.vision.mint_is_active(pixels):
+            return runner
+        return slot
+
     async def recover_switch(self, slot, *, reselect=False):
-        from cloud_nte.game.heist_survival import revive_character
+        from cloud_nte.game.heist_survival import confirmed_revive_button, revive_character
 
         started = time.monotonic()
         held, picking = set(self.held), self.pick
@@ -405,11 +555,31 @@ class BrowserRoute:
                 await self.controls.hold(str(slot), .06)
                 await asyncio.sleep(.5)
                 frame = await self.game.frame(fresh=True)
-                active, _, _ = portrait_state(frame.pixels)
+                active = self.read_active_slot(frame.pixels)
                 if active == slot:
                     self.active_slot = slot
                     finished = True
                     return
+            fighters = self.roles.get("fighters", [])
+            if self.combat_fighter == slot and slot in fighters:
+                index = fighters.index(slot)
+                for reserve in fighters[index+1:] + fighters[:index]:
+                    if str(reserve) in self._dead_fighter_keys:
+                        continue
+                    if not await confirmed_revive_button(self.game, slot):
+                        raise TaskError("heist_switch_unconfirmed", "战斗位切换未确认，未见复活窗口")
+                    self._dead_fighter_keys.add(str(slot))
+                    await self.game.click_text("取消", (.25, .64, .23, .17), timeout=2)
+                    self.game.ctx.log(f"粉爪：{slot} 号位倒地，改用 {reserve} 号战斗位")
+                    slot = self.combat_fighter = self.desired_slot = reserve
+                    await self.controls.hold(str(slot), .06)
+                    for _ in range(5):
+                        await asyncio.sleep(.25)
+                        frame = await self.game.frame(fresh=True)
+                        if self.read_active_slot(frame.pixels) == slot:
+                            self.active_slot = slot
+                            finished = True
+                            return
             if not await revive_character(self.game, slot, use_item=self.roles.get("use_revive_items", True)):
                 raise TaskError("heist_switch_unconfirmed", "换人未生效且没有可用复活窗口，保留现场")
             self.active_slot = slot
@@ -457,6 +627,8 @@ class BrowserRoute:
                     if self.interaction_watch and self.vision.match(self.pixels, "interactable", .78):
                         self.interaction_found = True
                         self.interaction_watch = False
+                if self.gallery_patrol is not None and not self.switch_pending and not self.combat_mode:
+                    await self.gallery_patrol.observe()
                 await asyncio.sleep(.12)
         except asyncio.CancelledError:
             raise
@@ -507,6 +679,23 @@ class BrowserRoute:
         while remaining > 0:
             await self.await_recovery()
             self.check()
+            patrol = self.gallery_patrol
+            if (patrol is not None and patrol.pending and not self.switch_pending and not self.mouse_held
+                    and asyncio.current_task() not in (self.monitor, self.picker, self.recovery_task)):
+                self.gallery_patrol = None
+                began = time.monotonic()
+                fighting = patrol.pending[0] == "fight"
+                try:
+                    await patrol.handle(self)
+                finally:
+                    self.gallery_patrol = patrol
+                elapsed = time.monotonic()-began
+                if fighting:
+                    self.recovery_seconds += elapsed
+                else:
+                    remaining -= elapsed
+                    if remaining <= 0:
+                        return
             started = time.perf_counter()
             if remaining > .0200001:
                 await asyncio.sleep(min(.08, remaining-.02))
@@ -522,7 +711,7 @@ class BrowserRoute:
 
     @staticmethod
     def key(value):
-        return {"lshift": "Shift", "shift": "Shift", "space": "Space",
+        return {"lshift": "Shift", "shift": "Shift", "shiftleft": "ShiftLeft", "space": "Space",
                 "esc": "Escape", "escape": "Escape"}.get(value.lower(), value.lower())
 
     async def send_key_down(self, key, after_sleep=0):
@@ -691,13 +880,7 @@ class BrowserRoute:
 
     async def wait_and_interact(self, direction=None, interact=True, key_up_sleep=.7,
                                 is_lock=False, time_out=10, raise_timeout=True):
-        if (is_lock and self.floor == 1 and self.segment.startswith("LG1 WP5")
-                and not self.second_elevator_combat_checked):
-            from cloud_nte.game.heist_combat import clear_door_combat
-
-            self.game.ctx.log("粉爪：第二部电梯先轮放技能和大招清怪，再定位电梯交互")
-            await clear_door_combat(self, rotation=True)
-            self.second_elevator_combat_checked = True
+        force_lock = is_lock and (self.floor == 0 or self.is_second_elevator())
         # Every imported bare call is a required waypoint, except the laser-room
         # probe that explicitly passes raise_timeout=False. Never ignore a failed
         # required door and execute the next recorded movement segment.
@@ -708,11 +891,14 @@ class BrowserRoute:
                             "timeout_seconds": time_out, "required": raise_timeout,
                             "stage": "waiting_for_prompt"}
         async def expected_prompt():
+            if not is_lock and direction == "w" and self.is_skia_lobby():
+                if self.vision.lobby_destination(self.pixels):
+                    return True
             if not await self.find_interac():
                 return False
-            return not (is_lock and self.floor == 0) or self.vision.force_open(self.pixels)
+            return not force_lock or self.vision.force_open(self.pixels)
 
-        if is_lock and self.floor == 0:
+        if force_lock:
             self.interaction["expected"] = "force_open_door"
         found = await self.wait_until(expected_prompt, time_out=time_out)
         if (not found and is_lock and direction == "w" and self.floor == 0
@@ -720,8 +906,9 @@ class BrowserRoute:
                 and self.segment == "早雾、大厅前往LG1" and self.held == {"w"}):
             await self.send_key_up("w")
             frame = await self.game.frame(fresh=True)
-            if self.vision.at_lobby_desk(frame.pixels):
-                self.game.ctx.log("粉爪：第二道门前确认被接待台挡住，绕右侧一次再核对门锁")
+            at_reception = self.vision.at_lobby_desk(frame.pixels) or self.vision.at_reception_aisle(frame.pixels)
+            if at_reception or await self.game.find("纸钞", (.59, .44, .21, .18), contains=True):
+                self.game.ctx.log("粉爪：第二道门前确认仍在接待台通道，绕右侧一次再核对门锁")
                 self.interaction["desk_detour"] = True
                 await self.send_key("d", down_time=.75)
                 await self.send_key("w", down_time=1.25)
@@ -734,7 +921,8 @@ class BrowserRoute:
             await self.abort_interaction("heist_door_missing", "未到达预期交互点，立即停止本轮")
         if interact and direction is not None:
             await self.send_key_up(direction)
-            await self.sleep(key_up_sleep)
+            if is_lock or direction != "w" or not (self.is_skia_lobby() or self.is_second_elevator()):
+                await self.sleep(key_up_sleep)
         if not found:
             self.interaction["stage"] = "optional_skipped"
             return False
@@ -750,18 +938,15 @@ class BrowserRoute:
     async def consume_interaction(self, *, direction, is_lock, raise_timeout):
         # A generic pink F prompt can also be a door or loot. Before leaving
         # the lobby, confirm the elevator destination while already stopped.
-        if (not is_lock and direction == "w" and self.floor == 0
-                and self.roles.get("method") == "skia"
-                and self.segment == "早雾、大厅前往LG1"):
-            import re
-
-            self.interaction["expected"] = "elevator_to_LG1"
+        if not is_lock and direction == "w" and self.is_skia_lobby():
             self.interaction["stage"] = "verifying_elevator_destination"
-            if not await self.wait_ocr(.59, .45, .82, .63,
-                                      re.compile(r"前往\s*LG\s*1"), time_out=3):
+            self.interaction["expected"] = "elevator_to_LG1"
+            if not await self.enter_lobby_elevator_if_ready():
                 await self.abort_interaction("heist_elevator_unconfirmed",
                                              "未确认前往 LG1 的电梯交互，停止本轮")
-        if not is_lock and self.floor == 1 and self.segment.startswith("LG1 WP5"):
+            return True
+        second_elevator = self.is_second_elevator()
+        if not is_lock and second_elevator:
             import re
 
             self.interaction["expected"] = "elevator_to_LG2"
@@ -769,7 +954,13 @@ class BrowserRoute:
                     .59, .45, .82, .63, re.compile(r"前往\s*LG\s*2"), time_out=3):
                 await self.abort_interaction("heist_elevator_unconfirmed",
                                              "第二部电梯尚未确认 LG2 目的地")
+            self.game.ctx.log("粉爪：第二部电梯已确认前往 LG2，直接乘坐")
+            await self.send_key("f", down_time=.1)
+            await self.sleep(.25)
+
         async def consumed():
+            if is_lock and second_elevator:
+                return not await self.find_force_open()
             return not await self.find_interac()
 
         # One F can be swallowed by an animation. Retry at the upstream cadence
@@ -783,7 +974,7 @@ class BrowserRoute:
             await self.wait_until(self.lock_pick_finished, time_out=10, settle_time=.5,
                                   raise_if_not_found=True)
             self.checkpoint("lock_finished")
-            finished = not await self.find_interac()
+            finished = await consumed()
             self.interaction["prompt_remaining"] = not finished
             if not finished and raise_timeout:
                 # These two upstream branches explicitly inspect the remaining
@@ -822,9 +1013,17 @@ class BrowserRoute:
         self.game.ctx.log("粉爪：未确认这个保险箱，跳过该处搜刮并继续")
         return False
 
-    async def wait_for_laser_window(self, gate):
+    async def wait_for_laser_window(self, gate, *, retry_first_hold=None):
         from cloud_nte.game.heist_laser import wait_for_laser_window
 
+        try:
+            return await wait_for_laser_window(self, gate)
+        except TaskError as error:
+            if retry_first_hold is None or error.code != "heist_corridor_1_short":
+                raise
+        self.game.ctx.log("粉爪：首段仍在第一道门前，回到起跑位重新走一次")
+        runup = await wait_for_laser_window(self, "corridor_1")
+        await self.send_key("w", down_time=retry_first_hold + runup - self.corridor_2_stop_buffer)
         return await wait_for_laser_window(self, gate)
 
     async def wait_for_office_patrol(self, position):
@@ -889,30 +1088,33 @@ class BrowserRoute:
         return True
 
     async def correct_wp3_door_jamb(self):
-        # A real run reached the left jamb of this office, with W still blocked
-        # after the diagonal approach. Permit one correction at that scene only.
+        # Correct at the missed WP3 interaction, while the known doorway still
+        # provides a reference. Fixed WP4/5 motion assumes this room was entered.
         if self.floor != 1 or self.segment != "LG1 WP3" or self.wp3_jamb_corrected:
             return False
         if self.held or self.mouse_held:
             return False
         frame = await self.game.frame(fresh=True)
-        template = cv2.imread(str(Path(__file__).parent / "assets/heist_wp3_left_jamb.png"),
-                              cv2.IMREAD_GRAYSCALE)
-        full = cv2.resize(frame.pixels, (1920, 1080))
-        region = cv2.cvtColor(full[50:700, 800:1250], cv2.COLOR_BGR2GRAY)
-        scores = [cv2.minMaxLoc(cv2.matchTemplate(region,
-            cv2.resize(template, None, fx=scale, fy=scale), cv2.TM_CCOEFF_NORMED))[1]
-            for scale in (.65, .7, .75, .95, 1, 1.05)]
-        if max(scores) < .85:
+        self.checkpoint("scene_frame:wp3_doorway")
+        correction = self.vision.wp3_jamb_correction(frame.pixels)
+        if correction is None:
             return False
         self.wp3_jamb_corrected = True
-        self.game.ctx.log("粉爪：确认卡在 WP3 左门框，右移一次后重走该直线段")
-        await self.send_key("d", down_time=.25)
+        key, seconds = correction
+        side, movement = ("右", "左") if key == "a" else ("左", "右")
+        self.game.ctx.log(f"粉爪：确认贴住 WP3 {side}门框，向{movement}对准门口后再前进")
+        self.checkpoint(f"wp3_jamb_seen:{side}")
+        await self.send_key(key, down_time=seconds)
         await self.start_interaction_watch()
         await self.send_key("w", down_time=5.16)
         found = self.interaction_found
         self.interaction_watch = self.interaction_found = False
-        self.checkpoint("wp3_jamb_corrected" if found else "wp3_jamb_correction_failed")
+        frame = await self.game.frame(fresh=True)
+        self.checkpoint("scene_frame:wp3_doorway_recheck")
+        if self.vision.wp3_jamb_correction(frame.pixels) is not None:
+            self.checkpoint("wp3_jamb_still_blocked")
+            raise TaskError("heist_wp3_doorway_blocked", "WP3 纠偏后仍贴着办公室门框")
+        self.checkpoint("wp3_jamb_corrected")
         return found
 
     async def _begin_character_switch(self, role, keys, check_switched=False):
@@ -953,11 +1155,28 @@ class BrowserRoute:
         if self.roles["method"] == "hotori":
             await self.click(down_time=.6)
         elif self.roles["method"] == "skia":
-            await self.send_key_down("w", after_sleep=.1)
-            await self.send_key("Shift", down_time=1, after_sleep=.1)
-            await self.send_key_up("w")
+            second_lift = self.roles.get("route") == "B" and self.is_second_elevator()
+            shift_key = "ShiftLeft" if second_lift else "Shift"
+            hold = SECOND_LIFT_SHIFT_SECONDS if second_lift else 1.
+            await self.send_key_down("w")
+            try:
+                await self.sleep(.1)
+                await self.send_key_down(shift_key)
+                try:
+                    await self.sleep(hold)
+                finally:
+                    await self.send_key_up(shift_key)
+                await self.sleep(.1)
+            finally:
+                await self.send_key_up("w")
+            if second_lift:
+                self.game.ctx.log(f"粉爪：狗哥 W + 左 Shift 固定长按 {hold:.1f} 秒，继续直行到第二部电梯")
         else:
             await self.send_key("g", down_time=1)
+
+    async def finish_second_lift_approach(self, seconds):
+        # The recorded W approach includes a one-second dash before this leg.
+        await self.sleep(seconds - (SECOND_LIFT_SHIFT_SECONDS - 1.))
 
     async def clear_current_combat(self):
         from cloud_nte.game.heist_combat import clear_door_combat
@@ -970,23 +1189,135 @@ class BrowserRoute:
             await self.scene_checkpoint("lobby_elevator_after_combat")
         return engaged
 
-    async def enter_lobby_elevator_if_ready(self):
+    async def clear_first_elevator(self, *, down_time):
+        from cloud_nte.game.heist_combat import clear_door_combat
+
+        # The Sakiri path already verified her switch before positioning for E.
+        self.game.ctx.log(f"粉爪：第一部电梯，早雾（{self.roles['utility']} 号位）释放 E")
+        await self.send_key("e", down_time=down_time)
+        if not self.roles["fighters"]:
+            self.game.ctx.log("粉爪：第一部电梯未选战斗位，继续开锁")
+            return
+        await clear_door_combat(self, first_elevator=True)
+        await self.scene_checkpoint("first_elevator_after_combat")
+
+    async def board_cleared_lobby_lift(self):
         import re
 
-        if (self.floor != 0 or self.roles.get("method") != "skia"
-                or self.segment != "早雾、大厅前往LG1"):
+        frame = await self.game.frame(fresh=True)
+        center = self.vision.cleared_lift_center(frame.pixels)
+        if center is None and not self.roles["fighters"]:
             return False
-        # The destination appears after the unlock animation. Guard combat
-        # can obscure the cabin while its specific destination remains usable.
-        destination = await self.wait_until(lambda: self.vision.lobby_destination(self.pixels),
-                                            time_out=1.5, settle_time=.12)
+        if center is None:
+            self.game.ctx.log("粉爪：战斗后电梯门离开视野，转身并回正镜头")
+            # Sakiri's ultimate can leave the camera pointing from the lift
+            # towards the staircase. Face back towards it before walking.
+            for direction in ("s", "d", "d", "d"):
+                await self.send_key(direction, down_time=.14)
+                await self.reset_camera()
+                frame = await self.game.frame(fresh=True)
+                center = self.vision.cleared_lift_center(frame.pixels)
+                if center is not None:
+                    break
+            if center is None:
+                raise TaskError("heist_lobby_lift_out_of_view", "清场后转身仍未定位第一部电梯门灯")
+        self.game.ctx.log("粉爪：第一部电梯清场结束，靠近开门选项")
+
+        offset = center - .5
+        if abs(offset) > .035:
+            await self.send_key("a" if offset < 0 else "d", down_time=min(.65, abs(offset)*3))
+        def open_label():
+            return self.vision.interaction_label(self.pixels, self.vision.lobby_open_label, .78)
+
+        # Defeated guards leave paper loot at the runner's feet. Continue to
+        # the elevator until its own open/board option comes into reach.
+        await self.send_key_down("w")
+        try:
+            await self.wait_until(lambda: open_label() or self.vision.lobby_destination(self.pixels), time_out=2.4)
+        finally:
+            await self.send_key_up("w")
+        if await self.enter_lobby_elevator_if_ready(immediate=True):
+            return True
+        if not open_label() and not await self.wait_ocr(.58, .45, .83, .65, re.compile("开门"), time_out=2.5):
+            raise TaskError("heist_lobby_open_missing", "第一部电梯灯已变白，未读到开门选项")
+        await self.send_key("f", down_time=.1)
+        await self.sleep(.4)
+        # F consumes the highlighted row first. Loot and Open can share the
+        # same list, so consume remaining Open before attempting to walk in.
+        async def press_while_open_visible():
+            if open_label():
+                await self.send_key("f", down_time=.1, interval=.55)
+
+        await self.wait_until(lambda: not open_label(), settle_time=.35, time_out=4,
+                              pre_action=press_while_open_visible,
+                              raise_if_not_found=True)
+        self.game.ctx.log("粉爪：开门选项已消失，进入轿厢前往 LG1")
+        await self.send_key_down("w")
+        try:
+            await self.wait_until(lambda: self.vision.lobby_destination(self.pixels), time_out=2)
+        finally:
+            await self.send_key_up("w")
+        if not await self.enter_lobby_elevator_if_ready():
+            raise TaskError("heist_lobby_board_missing", "第一部电梯已开门，轿厢内未确认前往 LG1")
+        return True
+
+    def is_skia_lobby(self):
+        return (self.floor == 0 and self.roles.get("method") == "skia"
+                and self.segment == "早雾、大厅前往LG1")
+
+    def is_second_elevator(self):
+        return self.floor == 1 and self.segment.startswith("LG1 WP5")
+
+    async def cross_lobby_security_door(self):
+        seconds = .32
+        await self.send_key("w", down_time=seconds)
+        # At the end of the recorded step, the doorway is close enough to
+        # identify whether Sakiri crossed or stopped against the right jamb.
+        frame = await self.game.frame(fresh=True)
+        if self.vision.at_lobby_security_jamb(frame.pixels):
+            self.game.ctx.log("粉爪：早雾贴住大厅第二道门的右门框，先向左进门")
+            self.checkpoint("lobby_security_jamb_adjust")
+            await self.send_key("a", down_time=.30)
+            await self.send_key("w", down_time=seconds)
+        return seconds
+
+    async def lobby_destination_ocr(self, *, timeout):
+        import re
+
+        return await self.find_interac() and await self.wait_ocr(
+            .59, .45, .82, .63, re.compile(r"前往\s*LG\s*1"), time_out=timeout)
+
+    async def enter_lobby_elevator_if_ready(self, *, immediate=False):
+        if not self.is_skia_lobby():
+            return False
+        # At earlier doors inspect just one frame. At the lift, give the
+        # destination time to appear after the opening animation.
+        await self.read_checkpoint()
+        destination = self.vision.lobby_destination(self.pixels)
+        if not destination and not immediate:
+            destination = await self.wait_until(
+                lambda: self.vision.lobby_destination(self.pixels), time_out=1.5)
+            if not destination:
+                destination = await self.lobby_destination_ocr(timeout=2.5)
         if not destination:
-            if not await self.find_interac() or not await self.wait_ocr(
-                    .59, .45, .82, .63, re.compile(r"前往\s*LG\s*1"), time_out=2.5):
-                return False
+            return False
+
+        self.interaction["expected"] = "elevator_to_LG1"
+        self.interaction["stage"] = "boarding"
         self.game.ctx.log("粉爪：电梯已开放且目的地为 LG1，直接乘坐")
-        await self.wait_and_interact(is_lock=False)
-        await self.sleep(.3)
+        self.checkpoint("lobby_lg1_boarding")
+        await self.send_key("f", down_time=.1)
+        await self.sleep(.25)
+
+        async def destination_consumed():
+            if self.vision.lobby_destination(self.pixels):
+                return False
+            return not await self.lobby_destination_ocr(timeout=1)
+
+        await self.wait_until(destination_consumed, time_out=4,
+                              pre_action=lambda: self.send_key("f", down_time=.1, interval=1),
+                              raise_if_not_found=True)
+        self.interaction["stage"] = "confirmed"
         return True
 
     async def wait_team_ui_settle(self):

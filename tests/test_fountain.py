@@ -14,7 +14,7 @@ def hit(x=0.1, y=0.2, text="纳库佩达之池（1/1）"):
 
 @pytest.mark.parametrize("already_checked", [False, True])
 async def test_story_skip_checks_today_once_before_confirming(monkeypatch, already_checked):
-    game = SimpleNamespace(find=AsyncMock(return_value=True), frame=AsyncMock(),
+    game = SimpleNamespace(find=AsyncMock(return_value=True), frame=AsyncMock(), markers=AsyncMock(return_value=[]),
                            tap=AsyncMock(), click_text=AsyncMock(), capture_evidence=AsyncMock(),
                            ctx=SimpleNamespace(log=Mock()))
     monkeypatch.setattr(fountain, "skip_today_checked",

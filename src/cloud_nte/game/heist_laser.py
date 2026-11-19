@@ -2,10 +2,12 @@
 
 import asyncio
 import time
+from collections import deque
 from contextlib import asynccontextmanager
 from functools import lru_cache
 from itertools import combinations
 from pathlib import Path
+from statistics import median
 
 import cv2
 import numpy as np
@@ -21,7 +23,13 @@ OFFICE_DOOR_REGION = (748, 362, 428, 364, 0, 0, 214, 182)
 # Floor ahead of the office desks, in 480-wide reference coordinates.
 STAIR_LANE_REGION = (300, 592, 1060, 260, 0, 0, 265, 65)
 GALLERY_CORRIDOR_REGION = (844, 368, 464, 204, 0, 0, 116, 51)
+GALLERY_GATE_REGION = (0, 0, 1920, 1080, 0, 0, 960, 540)
 GATE_NAMES = {"stairs": "楼梯口", "corridor_1": "走廊第一道", "corridor_2": "走廊第二道"}
+# The office gates cycle in about two seconds. Require several full cycles
+# of continuous, spatially confirmed light before treating the gate as locked.
+LASER_LOCK_SECONDS = 9
+MAX_SAMPLE_GAP = .35
+FIRST_GATE_REFERENCE_PERIOD = 2.0
 
 
 def _sockets(scene, max_width=32, max_height=30):
@@ -161,10 +169,126 @@ def corridor_state(scene, gate):
             continue
         for right, high in sockets:
             span = right - left
-            if (right > center + 72 and min_span <= span <= max_span and abs(high - high_y) < 32
-                    and abs((left + right) / 2 - center) < 55 and abs((low - high) - .34 * span) < 14):
+            if (right <= center + 72 or not min_span <= span <= max_span
+                    or abs(high - high_y) >= 32 or abs((low - high) - .34 * span) >= 14):
+                continue
+            offset = center - (left + right) / 2
+            if abs(offset) < 55:
+                return "clear"
+            # Beyond the second pair of lamps the doorway can be off-center
+            # relative to the far wall. Check the wider pair observed there.
+            if (gate == "corridor_2" and not lamps and 420 <= span <= 490
+                    and 354 <= low <= 386 and .17 * span <= offset <= .28 * span):
+                if (has_beam(left + 24, low - 6, 64, 12)
+                        or has_beam(right - 88, high - 6, 64, 12)):
+                    return "lit"
                 return "clear"
     return "transition"
+
+
+@lru_cache(maxsize=1)
+def gallery_emitter_templates():
+    path = Path(__file__).parent / "assets" / "heist_gallery_gate_emitters.png"
+    sheet = cv2.imread(str(path), cv2.IMREAD_GRAYSCALE)
+    return tuple(np.vsplit(pair, 2) for pair in np.hsplit(sheet, sheet.shape[1] // 28))
+
+
+def gallery_lit_gate(scene):
+    """Identify the same pair of powered emitters, away from the moving scan."""
+    gray = cv2.cvtColor(scene[50:345], cv2.COLOR_BGR2GRAY)
+    b, g, r = cv2.split(scene[:430].astype(np.int16))
+    bright = ((r >= 216) & (r-g >= 23) & (r-b >= 27)).astype(np.uint8)
+    for pair in gallery_emitter_templates():
+        centers = []
+        for template in pair:
+            scores = cv2.matchTemplate(gray, template, cv2.TM_CCOEFF_NORMED)
+            _, score, _, (x, y) = cv2.minMaxLoc(scores)
+            if score < .79:
+                break
+            centers.append((x+14, 50+y+14))
+        if len(centers) != 2:
+            continue
+        (x1, y1), (x2, y2) = centers
+        if abs(x1-x2) > 34 or not 75 <= y2-y1 <= 172:
+            continue
+        if all(cv2.HoughLinesP(bright[max(0, y-85):y+86, max(0, x-150):x+151],
+                               1, np.pi/180, 20, minLineLength=48, maxLineGap=5) is not None
+               for x, y in centers):
+            return tuple(centers)
+    return None
+
+
+def gallery_occluded_laser(scene):
+    """The column can hide both sockets after the gallery safe crossing."""
+    b, g, r = cv2.split(scene[65:330, :420].astype(np.int16))
+    bright = ((r >= 216) & (r-g >= 23) & (r-b >= 27)).astype(np.uint8)
+    lines = cv2.HoughLinesP(bright, 1, np.pi/180, 19, minLineLength=50, maxLineGap=5)
+    if lines is None:
+        return None
+    rays = [(x2, y2, (y2-y1)/(x2-x1)) for x1, y1, x2, y2 in lines[:, 0]
+            if x2-x1 >= 45 and 55 <= x2 <= 390 and abs(y2-y1) < .60*(x2-x1)]
+    for (x1, y1, slope1), (x2, y2, slope2) in combinations(sorted(rays, key=lambda ray: ray[1]), 2):
+        if abs(x1-x2) <= 25 and 19 <= y2-y1 <= 95 and slope1-slope2 >= .075:
+            return ((int(x1), int(y1+65)), (int(x2), int(y2+65)))
+    return None
+
+
+def lit_start(since, previous_at, at, lit):
+    if not lit:
+        return None
+    if since is None or not 0 < at-previous_at <= MAX_SAMPLE_GAP:
+        return at
+    return since
+
+
+def check_laser_lock(route, gate, since, at):
+    if since is not None and at-since >= LASER_LOCK_SECONDS:
+        route.checkpoint(f"laser_locked:{gate}")
+        raise TaskError("heist_laser_locked", "同一道激光门持续亮着，未出现熄灭窗口，退出本轮",
+                        details={"gate": gate, "continuous_lit_seconds": round(at-since, 2)})
+
+
+async def wait_for_gallery_laser(route, gate, *, time_out=12):
+    if route.held or route.mouse_held:
+        raise TaskError("heist_laser_not_stationary", "藏品层激光检查时仍有移动输入")
+    picking = route.pick
+    identify = gallery_lit_gate
+    async with gate_view(route, GALLERY_GATE_REGION):
+        for _ in range(3):
+            frame = await fresh_gate_frame(route)
+            if frame is not None:
+                break
+            await route.sleep(.055)
+        if frame is None:
+            return
+        if route.on_checkpoint is not None:
+            route.checkpoint(f"laser_gallery_scene:{gate}")
+        original = identify(frame.pixels)
+        if original is None and gate == "lg2_after_gallery_safes":
+            identify = gallery_occluded_laser
+            original = identify(frame.pixels)
+        if original is None:
+            return
+        if picking:
+            await route.send_key_up("f")
+        route.game.ctx.log("粉爪：核对藏品层激光门是否周期熄灭")
+        since = previous_at = frame.captured_at
+        deadline = time.monotonic()+time_out
+        while time.monotonic() < deadline:
+            await route.sleep(.055)
+            frame = await fresh_gate_frame(route)
+            if frame is None:
+                continue
+            pose = identify(frame.pixels)
+            if pose is None or any(abs(x-u) > 12 or abs(y-v) > 12
+                                   for (x, y), (u, v) in zip(original, pose, strict=True)):
+                break
+            at = frame.captured_at
+            since = lit_start(since, previous_at, at, True)
+            check_laser_lock(route, gate, since, at)
+            previous_at = at
+    if picking:
+        await route.send_key_down("f")
 
 
 def patrol_depth(scene):
@@ -264,10 +388,16 @@ async def fresh_gate_frame(route):
     try:
         async with asyncio.timeout(1.5):
             frame = await route.frames.capture()
-    except TimeoutError as exc:
-        raise TaskError("heist_frame_stale", "办公层机关画面读取超时") from exc
-    if frame is not None and (frame.source != "video_tiles" or time.monotonic() - frame.captured_at > .45):
-        raise TaskError("heist_frame_stale", "办公层机关画面延迟过高")
+    except TimeoutError:
+        return None
+    if frame is None:
+        return None
+    if frame.source != "video_tiles":
+        raise TaskError("heist_frame_stale", "激光机关需要可连续采样的实时视频")
+    # Drop an old frame and wait in the current position. The callers'
+    # deadlines and captured-at gaps still bound every crossing decision.
+    if time.monotonic() - frame.captured_at > .45:
+        return None
     return frame
 
 
@@ -304,7 +434,11 @@ async def first_gate_runup(route, time_out):
     # lamp span. This is the extra W needed to reach the original crossing.
     runup = .09 + 520 * (1 / span - 1 / 232)
     deadline = time.monotonic() + time_out
-    rising = dark_since = last_core = last_sockets = crossing_time = previous_at = None
+    rising = first_dark = last_core = last_dark = previous_at = None
+    clear_seen = False
+    cycles = deque(maxlen=3)
+    missed_starts = 0
+    locked_since = None
     last_state = None
     while time.monotonic() < deadline:
         frame = await fresh_gate_frame(route)
@@ -318,40 +452,61 @@ async def first_gate_runup(route, time_out):
             if state != last_state:
                 route.checkpoint(f"laser_corridor_1:{state}")
                 last_state = state
-            if state == "unknown" or (previous_at is not None and at - previous_at > .32):
-                rising = dark_since = last_core = last_sockets = crossing_time = None
-            previous_at = at
-            if state == "clear":
-                last_sockets = at
-            # Reflections sometimes leave a thin line until the next bright
-            # pulse. Time the actual core edges, while requiring independent
-            # evidence of both unlit sockets in the measured cycle.
             energized = state == "lit" and first_gate_core_lit(frame.pixels, pose)
-            if state != "unknown" and not energized:
-                if dark_since is None:
-                    dark_since = at
+            locked_since = lit_start(locked_since, previous_at, at, energized)
+            check_laser_lock(route, "corridor_1", locked_since, at)
+            previous_at = at
+            if state == "unknown":
+                last_dark = None
             elif energized:
-                if dark_since is not None and at - dark_since >= .08:
-                    crossing_time = None
-                    if (rising is not None and last_core is not None and
-                            last_sockets is not None and last_sockets >= rising):
-                        period = at - rising
-                        target = max(.65 * period, last_core - rising + .12)
-                        if (1.70 <= period <= 2.30 and dark_since - rising >= .72
-                                and target <= period - .25):
-                            crossing_time = target
-                    rising = at
-                dark_since = None
+                if last_dark is not None:
+                    next_rise = (last_dark + at) / 2 if 0 < at - last_dark <= .60 else None
+                    if next_rise is not None and first_dark is not None:
+                        dark_for = next_rise - first_dark
+                        measured = rising is not None
+                        period = next_rise - rising if measured else FIRST_GATE_REFERENCE_PERIOD
+                        lit_for = period - dark_for
+                        if 1.70 <= period <= 2.30 and .72 <= lit_for <= period - .35:
+                            if measured:
+                                cycles.append((period, lit_for))
+                            # Beginning mid-pulse can still give a complete
+                            # dark interval. Combine that with the observed
+                            # two-second reference instead of waiting a cycle.
+                            recent = cycles or [(period, lit_for)]
+                            estimated_period = median(cycle[0] for cycle in recent)
+                            earliest_cross = median(cycle[1] for cycle in recent) + .12
+                            phase = max(.65 * estimated_period, earliest_cross)
+                            launch = next_rise + phase - runup
+                            timing = launch - time.monotonic()
+                            route.checkpoint(
+                                f"laser_cycle:corridor_1:{period:.3f}:{lit_for:.3f}:{timing:.3f}")
+                            # Schedule one precise key-down using the observed
+                            # phase and frame age. A late frame skips this cycle.
+                            if phase <= estimated_period - .25 and timing >= -.10 and launch < deadline:
+                                if timing > 0:
+                                    await route.sleep(timing)
+                                if time.monotonic() <= launch + .10:
+                                    route.checkpoint("laser_runup:corridor_1")
+                                    basis = "实测周期" if cycles else "实测基准周期"
+                                    route.game.ctx.log(f"粉爪：首门{basis} {estimated_period:.2f} 秒，连续助跑穿门")
+                                    return runup
+                            missed_starts += 1
+                    rising = next_rise
+                last_dark = first_dark = None
+                clear_seen = False
                 last_core = at
-                if rising is not None and crossing_time is not None:
-                    elapsed = at - rising
-                    if max(.055, crossing_time - runup) <= elapsed < crossing_time - .15:
-                        route.checkpoint("laser_runup:corridor_1")
-                        route.game.ctx.log(f"粉爪：首门实测周期 {period:.2f} 秒，连续助跑穿门")
-                        return runup
+            else:
+                # A fading core can precede the sockets visibly darkening.
+                # Require the independent dark view before measuring a rise.
+                if first_dark is None and last_core is not None:
+                    first_dark = (last_core + at) / 2 if at - last_core <= .60 else at
+                clear_seen = clear_seen or state == "clear"
+                if clear_seen:
+                    last_dark = at
         await route.sleep(.035)
     raise TaskError("heist_laser_window_unconfirmed", "走廊第一道未测到完整亮灭周期",
-                    details={"gate": "corridor_1", "last_frame_state": last_state})
+                    details={"gate": "corridor_1", "last_frame_state": last_state,
+                             "measured_cycles": len(cycles), "missed_starts": missed_starts})
 
 
 async def wait_for_patrol(route, position, *, time_out=22):
@@ -365,6 +520,8 @@ async def wait_for_patrol(route, position, *, time_out=22):
     if picking:
         await route.send_key_up("f")
     route.game.ctx.log(f"粉爪：在{name}等待巡逻扫描圈扫过")
+    clear_hold = {"stair_lane": .12, "gallery_exit": .20}.get(position, .50)
+    max_gap = .65 if position == "carpet" else .35
     async with gate_view(route, region):
         deadline = time.monotonic() + time_out
         near_at = clear_at = last_at = None
@@ -373,7 +530,7 @@ async def wait_for_patrol(route, position, *, time_out=22):
             frame = await fresh_gate_frame(route)
             if frame is not None:
                 state = patrol_state(frame.pixels, position)
-                if last_at is not None and frame.captured_at - last_at > .35:
+                if last_at is not None and frame.captured_at - last_at > max_gap:
                     near_at = clear_at = None
                 last_at = frame.captured_at
                 if route.on_checkpoint and last_at >= next_trace:
@@ -381,10 +538,15 @@ async def wait_for_patrol(route, position, *, time_out=22):
                     next_trace = last_at + .5
                 if state == "near":
                     near_at = last_at
-                if state == "open" and near_at is not None and last_at - near_at < 3:
+                if state == "open":
                     if clear_at is None:
                         clear_at = last_at
-                    elif last_at - clear_at >= {"stair_lane": .12, "gallery_exit": .20}.get(position, .50):
+                    clear_for = last_at - clear_at
+                    saw_pass = near_at is not None and last_at - near_at < 3
+                    # The central patrol can remain outside the lane for an
+                    # entire cycle. Let a sustained view of the clear floor
+                    # release the crossing even when no close pass was seen.
+                    if (saw_pass and clear_for >= clear_hold) or (position in {"carpet", "stair_lane", "gallery_exit"} and clear_for >= .90):
                         break
                 else:
                     clear_at = None
@@ -392,14 +554,17 @@ async def wait_for_patrol(route, position, *, time_out=22):
         else:
             raise TaskError("heist_patrol_unconfirmed", f"{name}未确认巡逻圈离开，停止横穿")
     route.checkpoint(f"patrol_passed:{position}")
-    route.game.ctx.log(f"粉爪：{name}扫描圈已离开，继续固定路段")
+    message = "通道已确认可通行" if not saw_pass else "扫描圈已离开"
+    route.game.ctx.log(f"粉爪：{name}{message}，继续固定路段")
     if picking:
         await route.send_key_down("f")
 
 
-async def wait_for_laser_window(route, gate, *, time_out=12):
+async def wait_for_laser_window(route, gate, *, time_out=None):
     name = GATE_NAMES[gate]
     stairs = gate == "stairs"
+    if time_out is None:
+        time_out = 20 if gate == "corridor_1" else 12
     if route.held or route.mouse_held or (route.pick and not stairs):
         raise TaskError("heist_laser_not_stationary", f"{name}激光前仍有输入")
     picking = route.pick
@@ -409,6 +574,8 @@ async def wait_for_laser_window(route, gate, *, time_out=12):
     state = "missing"
     last_lit = None
     clear_at = previous_at = None
+    locked_since = None
+    previous_first_pose = None
     route.game.ctx.log(f"粉爪：核对{name}激光")
     async with gate_view(route, region):
         if gate == "corridor_1":
@@ -420,8 +587,31 @@ async def wait_for_laser_window(route, gate, *, time_out=12):
                 # Never bridge a freeze, a camera shift or an occlusion.
                 if previous_at is not None and frame.captured_at - previous_at > .32:
                     last_lit = clear_at = None
-                previous_at = frame.captured_at
                 sample = stair_state(frame.pixels) if stairs else corridor_state(frame.pixels, gate)
+                at = frame.captured_at
+                if gate == "corridor_2" and sample == "unknown":
+                    pose = corridor_lamps(frame.pixels, "corridor_1")
+                    first_confirmed = (pose is not None and 186 < pose[1] <= 277
+                                       and corridor_state(frame.pixels, "corridor_1") in {"lit", "clear"})
+                    if first_confirmed:
+                        if previous_first_pose is not None:
+                            seen_at, span = previous_first_pose
+                            if 0 < at - seen_at <= .60 and abs(pose[1] - span) <= 12:
+                                if at - seen_at >= .07:
+                                    route.checkpoint("laser_corridor_1_short")
+                                    raise TaskError("heist_corridor_1_short", "还在走廊第一道激光前，尚未到达第二道",
+                                                    details={"gate": "corridor_1", "lamp_span": pose[1]})
+                            else:
+                                previous_first_pose = None
+                        if previous_first_pose is None:
+                            previous_first_pose = at, pose[1]
+                    else:
+                        previous_first_pose = None
+                else:
+                    previous_first_pose = None
+                locked_since = lit_start(locked_since, previous_at, at, sample == "lit")
+                check_laser_lock(route, gate, locked_since, at)
+                previous_at = at
                 if stairs and sample == "clear":
                     top = STAIR_REGION[-1]
                     footprint = stair_scan_footprint(frame.pixels[top:top + 65, :265])

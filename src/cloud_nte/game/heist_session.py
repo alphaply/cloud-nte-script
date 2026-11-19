@@ -4,6 +4,7 @@ import asyncio
 import json
 import re
 import time
+from pathlib import Path
 
 from cloud_nte.browser import TaskError
 
@@ -121,6 +122,41 @@ async def scene_probe(game, command):
 
             await retreat_if_inside(game)
             await finish_restore(game)
+
+
+async def probe_office_desk_loop(adapter, frame):
+    import cv2
+
+    template = cv2.imread(str(Path(__file__).parent / "assets/heist_office_wait_cabinet.png"),
+                          cv2.IMREAD_GRAYSCALE)
+
+    def cabinet(pixels):
+        gray = cv2.resize(cv2.cvtColor(pixels, cv2.COLOR_BGR2GRAY), (640, 360))
+        scores = cv2.matchTemplate(gray[128:270, 106:278], template, cv2.TM_CCOEFF_NORMED)
+        _, score, _, point = cv2.minMaxLoc(scores)
+        return point if score >= .83 else None
+
+    start = cabinet(frame.pixels)
+    if start is None:
+        adapter.game.ctx.log("粉爪绕桌试验：未确认办公区蓝柜起点，继续原等待流程")
+        return
+    picking = adapter.pick
+    if picking:
+        await adapter.send_key_up("f")
+    began = time.monotonic()
+    adapter.game.ctx.log("粉爪绕桌试验：从已确认的蓝柜旁出发")
+    for key, seconds in (("s", .9), ("d", 1.2), ("w", .9), ("a", 1.2)):
+        await adapter.send_key(key, down_time=seconds)
+    await adapter.sleep(.2)
+    endpoint = await adapter.game.frame(fresh=True)
+    end = cabinet(endpoint.pixels)
+    await adapter.game.capture_evidence("heist_office_desk_loop_end")
+    if end is None or max(abs(x-y) for x,y in zip(start, end, strict=True)) > 7:
+        raise TaskError("heist_office_loop_unconfirmed", "绕桌后未回到原过门起点，停止试验",
+                        details={"start": start, "end": end})
+    adapter.game.ctx.log(f"粉爪绕桌试验：已回到原起点，用时 {time.monotonic()-began:.1f} 秒")
+    if picking:
+        await adapter.send_key_down("f")
 
 
 async def drive_scene(game, roles, floor, *, on_checkpoint=None, on_scene=None):

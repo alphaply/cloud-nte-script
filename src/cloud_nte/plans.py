@@ -27,6 +27,7 @@ ModuleKind = Literal[
     "witch",
     "heist",
     "overworld",
+    "bagel",
 ]
 MODULE_LABELS = {
     **STEP_LABELS,
@@ -38,6 +39,7 @@ MODULE_LABELS = {
     "witch": "魔女之家",
     "heist": "粉爪大劫案",
     "overworld": "锄大地",
+    "bagel": "呗果日常",
 }
 MODULE_FIELDS = {
     "cloud_check": {"cloud"},

@@ -54,6 +54,22 @@ def virtual_time(route, monkeypatch):
     return clock
 
 
+async def test_b_second_lift_holds_left_shift_and_preserves_approach_duration(route, virtual_time):
+    route.roles.update(route="B", method="skia", avoider=1)
+    route.floor, route.segment, route.active_slot = 1, "LG1 WP5 Buster 开始避战路线", 1
+    events = []
+    route.controls.key_down.side_effect = lambda key: events.append(("down", key, virtual_time.now))
+    route.controls.key_up.side_effect = lambda key: events.append(("up", key, virtual_time.now))
+    await route.perform_avoidance_action()
+    assert [(event, key) for event, key, _ in events] == [
+        ("down", "w"), ("down", "ShiftLeft"), ("up", "ShiftLeft"), ("up", "w")]
+    assert events[2][2] - events[1][2] == pytest.approx(1.5)
+    elapsed = virtual_time.now
+    await route.finish_second_lift_approach(6.)
+    assert virtual_time.now-elapsed == pytest.approx(5.5)
+    route.read_checkpoint.assert_not_awaited()
+
+
 async def test_key_interval_throttles_without_extending_recorded_motion(route, virtual_time):
     assert await route.send_key("space", down_time=.06, interval=.25)
     after_first = virtual_time.now
@@ -152,6 +168,32 @@ def test_door_label_rejects_paper_loot_despite_shared_interaction_rim():
     assert not vision.force_open(scene)
 
 
+def test_cleared_lobby_lift_reads_the_white_fan_only_after_combat():
+    samples = cv2.imread(str(Path(__file__).parent / "fixtures/heist_lobby_lift_red_white.jpg"))
+    scene = np.zeros((288, 512, 3), np.uint8)
+    scene[:140, 90:422] = samples[:140]
+    assert HeistVision.cleared_lift_center(scene) is None
+    scene[:140, 90:422] = samples[140:]
+    assert HeistVision.cleared_lift_center(scene) == pytest.approx(.4, abs=.01)
+
+
+async def test_cleared_lobby_lift_opens_boards_and_releases_forward(route):
+    route.vision.cleared_lift_center = Mock(return_value=.40)
+    route.vision.interaction_label = Mock(return_value=True)
+    route.game.frame = AsyncMock(return_value=SimpleNamespace(pixels=None))
+    route.enter_lobby_elevator_if_ready = AsyncMock(side_effect=[False, True])
+    route.wait_until = AsyncMock(return_value=True)
+    route.wait_ocr = AsyncMock(return_value=True)
+    route.send_key = AsyncMock()
+    route.sleep = AsyncMock()
+    route.send_key_down = AsyncMock()
+    route.send_key_up = AsyncMock()
+    assert await route.board_cleared_lobby_lift()
+    assert [c.args[0] for c in route.send_key.await_args_list] == ["a", "f"]
+    assert [c.args[0] for c in route.send_key_down.await_args_list] == ["w", "w"]
+    assert route.send_key_up.await_args_list == route.send_key_down.await_args_list
+
+
 async def test_lobby_lock_ignores_loot_and_keeps_walking_to_actual_door(route, virtual_time):
     route.held = {"w"}
     route.find_interac = AsyncMock(side_effect=[True, True, False, False])
@@ -171,6 +213,7 @@ async def test_sakiri_interrupted_second_lock_casts_control_once_then_stops_on_f
     route.roles.update(method="skia", utility=4)
     route.active_slot = 4
     route.clear_current_combat = AsyncMock(return_value=False)
+    route.vision.lobby_destination = Mock(return_value=False)
     monkeypatch.setattr(HeistPathB, "switch_to_fighter", AsyncMock(return_value=4))
     for name in ("sleep", "switch_to_runner", "switch_to_avoider",
                  "send_key_down", "send_key_up", "send_key", "click"):
@@ -471,11 +514,13 @@ async def test_party_hud_without_expected_floor_cannot_start_next_route_segment(
 async def test_first_elevator_rejects_a_generic_door_prompt(route, virtual_time):
     route.roles.update(method="skia", utility=4)
     route.segment = "早雾、大厅前往LG1"
-    route.wait_until = AsyncMock(return_value=True)
+    route.vision.lobby_destination = Mock(return_value=False)
+    route.find_interac = AsyncMock(return_value=True)
     route.wait_ocr = AsyncMock(return_value=False)
     with pytest.raises(TaskError, match="电梯交互"):
         await route.wait_and_interact(direction="w")
     route.controls.key_down.assert_not_awaited()
+    route.controls.hold.assert_not_awaited()
     assert route.interaction["expected"] == "elevator_to_LG1"
 
 
@@ -519,85 +564,214 @@ async def test_lobby_allows_the_routes_explicit_combat_fallback(route, monkeypat
     clear.assert_awaited_once_with(route)
 
 
-async def test_second_elevator_uses_requested_rotation_once_before_unlock(route, virtual_time, monkeypatch):
+@pytest.mark.parametrize("at_jamb", [True, False])
+async def test_sakiri_steps_through_the_open_security_door_before_switching(route, at_jamb):
+    pixels = np.zeros((540, 960, 3), np.uint8)
+    if at_jamb:
+        template = route.vision.lobby_security_jamb
+        height, width = template.shape
+        pixels[41:41+height, 224:224+width] = template[:, :, None]
+    route.game.frame = AsyncMock(return_value=SimpleNamespace(pixels=pixels))
+    route.send_key = AsyncMock()
+    assert await route.cross_lobby_security_door() == .32
+    assert [call.args[0] for call in route.send_key.await_args_list] == (["w", "a", "w"] if at_jamb else ["w"])
+
+
+async def test_second_elevator_opens_and_boards_without_combat(route, virtual_time, monkeypatch):
     from cloud_nte.game import heist_combat
 
-    combat = AsyncMock(return_value=True)
+    combat = AsyncMock()
     monkeypatch.setattr(heist_combat, "clear_door_combat", combat)
     route.floor, route.segment = 1, "LG1 WP5 Buster 开始避战路线"
     route.active_slot = route.roles["runner"]
-    route.wait_until = AsyncMock(return_value=True)
-    route.find_interac = AsyncMock(return_value=False)
-    route.clear_current_combat = AsyncMock()
+    route.wait_ocr = AsyncMock(return_value=True)
+    state = "locked"
+
+    def press(key, seconds):
+        nonlocal state
+        assert key == "f"
+        state = {"locked": "open", "open": "boarded"}[state]
+
+    route.controls.hold.side_effect = press
+    route.vision.force_open = Mock(side_effect=lambda _: state == "locked")
+    route.find_interac = AsyncMock(side_effect=lambda: state != "boarded")
+    route.is_lock_pick_active = AsyncMock(return_value=True)
+    route.lock_pick_finished = AsyncMock(return_value=True)
     route._begin_character_switch = AsyncMock()
     assert await route.wait_and_interact(is_lock=True)
-    combat.assert_awaited_once_with(route, rotation=True)
-    assert await route.wait_and_interact(is_lock=True)
-    assert combat.await_count == 1
-    route.clear_current_combat.assert_not_awaited()
+    assert state == "open"  # A new destination appears as the lock prompt disappears.
+    route.held = {"w"}
+    assert await route.wait_and_interact(direction="w")
+    assert state == "boarded" and route.floor == 1
+    assert [call.args for call in route.controls.hold.await_args_list] == [("f", .02), ("f", .1)]
+    route.controls.key_up.assert_awaited_once_with("w")
+    combat.assert_not_awaited()
     route._begin_character_switch.assert_not_awaited()
-    route.game.texts.assert_not_awaited()
-    route.controls.release.assert_not_awaited()
 
 
-async def test_open_lobby_elevator_is_boarded_without_combat(route, virtual_time):
+@pytest.mark.parametrize("visual_match", [True, False])
+async def test_open_lobby_elevator_is_boarded_without_combat(route, virtual_time, visual_match):
     route.floor, route.segment = 0, "早雾、大厅前往LG1"
     route.roles["method"] = "skia"
-    route.find_interac = AsyncMock(return_value=True)
-    route.wait_until = AsyncMock(return_value=False)
+    route.active_slot = 4
+    route.interaction = {"index": 3, "stage": "confirmed"}
+    route.last_actions["f"] = virtual_time.now  # An opening press must not suppress boarding.
+    boarded = False
+
+    def press(key, seconds):
+        nonlocal boarded
+        assert (key, seconds) == ("f", .1)
+        assert route.active_slot == 4
+        boarded = True
+
+    route.controls.hold.side_effect = press
+    route.vision.lobby_destination = Mock(side_effect=lambda _: visual_match and not boarded)
+    route.find_interac = AsyncMock(side_effect=lambda: not boarded)
     route.wait_ocr = AsyncMock(return_value=True)
-    route.wait_and_interact = AsyncMock(return_value=True)
     assert await route.enter_lobby_elevator_if_ready()
-    route.wait_and_interact.assert_awaited_once_with(is_lock=False)
+    route.controls.hold.assert_awaited_once_with("f", .1)
+    assert route.interaction["stage"] == "confirmed" and route.floor == 0
     route.controls.key_down.assert_not_awaited()
-    route.wait_ocr.return_value = False
-    route.wait_and_interact.reset_mock()
-    assert not await route.enter_lobby_elevator_if_ready()
-    route.wait_and_interact.assert_not_awaited()
-    route.wait_until.return_value = True
-    route.wait_ocr.reset_mock()
-    assert await route.enter_lobby_elevator_if_ready()
-    route.wait_ocr.assert_not_awaited()
+    assert route.wait_ocr.await_count == (0 if visual_match else 1)
 
 
-async def test_wp3_correction_is_limited_to_the_observed_jamb_once(route, virtual_time):
+@pytest.mark.parametrize("side,key", [("left","d"), ("right","a")])
+async def test_wp3_correction_is_limited_to_the_observed_jamb_once(route, virtual_time, side, key):
     route.floor, route.segment = 1, "LG1 WP3"
     scene = np.zeros((1080, 1920, 3), dtype=np.uint8)
-    template = cv2.imread(str(Path(heist_adapter.__file__).parent / "assets/heist_wp3_left_jamb.png"))
-    height, width = template.shape[:2]
-    scene[130:130+height, 995:995+width] = template
-    route.game.frame = AsyncMock(return_value=SimpleNamespace(pixels=scene))
+    if side == "left":
+        template = cv2.imread(str(Path(heist_adapter.__file__).parent / "assets/heist_wp3_left_jamb.png"))
+        height, width = template.shape[:2]
+        scene[130:130+height, 995:995+width] = template
+    else:
+        scene = cv2.imread(str(Path(__file__).parent / "fixtures/heist_lg1/wp3_right_jamb.jpg"))
+    after = SimpleNamespace(pixels=np.zeros_like(scene))
+    route.game.frame = AsyncMock(side_effect=[SimpleNamespace(pixels=scene), after, after])
     async def walk(key, **_):
         if key == "w":
             route.interaction_found = True
     route.send_key = AsyncMock(side_effect=walk)
     assert await route.correct_wp3_door_jamb()
-    assert [call.args[0] for call in route.send_key.await_args_list] == ["d", "w"]
+    assert [call.args[0] for call in route.send_key.await_args_list] == [key, "w"]
     assert not await route.correct_wp3_door_jamb()
     assert route.send_key.await_count == 2
     route.wp3_jamb_corrected = False
-    scene[:] = 0
     assert not await route.correct_wp3_door_jamb()
     assert route.send_key.await_count == 2
 
 
-def test_lobby_desk_requires_keyboard_and_distant_arch():
+async def test_wp3_does_not_continue_into_wp4_if_the_jamb_correction_did_not_move_the_runner(route):
+    route.floor, route.segment = 1, "LG1 WP3"
+    scene = cv2.imread(str(Path(__file__).parent / "fixtures/heist_lg1/wp3_right_jamb.jpg"))
+    route.game.frame = AsyncMock(return_value=SimpleNamespace(pixels=scene))
+    route.send_key = AsyncMock()
+    with pytest.raises(TaskError) as caught:
+        await route.correct_wp3_door_jamb()
+    assert caught.value.code == "heist_wp3_doorway_blocked"
+    assert [call.args[0] for call in route.send_key.await_args_list] == ["a", "w"]
+
+
+@pytest.mark.parametrize("positions, corrected, passes", [
+    (["office"], False, True),
+    (["doorway", "office"], True, True),
+    (["doorway", None], True, True),
+    (["doorway", "doorway"], True, False),
+    ([None], False, True),
+])
+async def test_corridor_exit_only_corrects_the_confirmed_doorway(route, positions, corrected, passes):
+    route.vision.lg1_laser_exit_position = Mock(side_effect=positions)
+    route.game.frame = AsyncMock(return_value=SimpleNamespace(pixels=None))
+    route.send_key = AsyncMock()
+    if passes:
+        await route.confirm_lg1_laser_exit()
+    else:
+        with pytest.raises(TaskError) as caught:
+            await route.confirm_lg1_laser_exit()
+        assert caught.value.code == "heist_laser_exit_unconfirmed"
+    if corrected:
+        route.send_key.assert_awaited_once_with("w", down_time=1.8)
+    else:
+        route.send_key.assert_not_awaited()
+    assert route.game.frame.await_count == (2 if corrected else 1)
+
+
+def test_corridor_exit_accepts_the_closer_gold_doorway_after_a_laser_hit():
+    scene = cv2.imread(str(Path(__file__).parent / "fixtures/heist_lg1/corridor2_exit_doorway_near.jpg"))
+    assert HeistVision().lg1_laser_exit_position(scene) == "doorway"
+
+
+def test_gallery_lighting_does_not_switch_away_from_the_active_mint(route):
+    scene = cv2.imread(str(Path(__file__).parent / "fixtures/heist_lg1/gallery_mint_red_portraits.jpg"))
+    route.roles["runner"] = 2
+    assert heist_adapter.portrait_state(scene)[0] == 4
+    assert route.read_active_slot(scene) == 2
+    scene[932:997, 1634:1720] = 0
+    assert route.read_active_slot(scene) == 4
+
+
+def test_lobby_recognizes_the_desk_where_sakiri_can_get_stuck():
+    scene = cv2.imread(str(Path(__file__).parent / "fixtures/heist_lg1/lobby_sakiri_desk.jpg"))
+    vision = HeistVision()
+    assert vision.at_lobby_desk(scene)
+    scene[150:] = 0
+    assert not vision.at_lobby_desk(scene)
+
+
+def test_lobby_reception_aisle_is_identified_with_the_desk_occluded():
+    scene = cv2.imread(str(Path(__file__).parent / "fixtures/heist_lg1/lobby_reception_aisle.jpg"))
+    vision = HeistVision()
+    assert vision.at_reception_aisle(scene)
+    scene[:] = 0
+    assert not vision.at_reception_aisle(scene)
+
+
+@pytest.mark.parametrize("still_short", [False, True])
+async def test_second_laser_retries_the_first_crossing_at_most_once(route, monkeypatch, still_short):
+    from cloud_nte.game import heist_laser
+
+    short = TaskError("heist_corridor_1_short", "仍在首门前")
+    wait = AsyncMock(side_effect=[short, .80, short if still_short else None])
+    monkeypatch.setattr(heist_laser, "wait_for_laser_window", wait)
+    route.corridor_2_stop_buffer = .20
+    route.send_key = AsyncMock()
+    if still_short:
+        with pytest.raises(TaskError, match="仍在首门前"):
+            await route.wait_for_laser_window("corridor_2", retry_first_hold=2.01)
+    else:
+        await route.wait_for_laser_window("corridor_2", retry_first_hold=2.01)
+    assert [call.args[1] for call in wait.await_args_list] == ["corridor_2", "corridor_1", "corridor_2"]
+    route.send_key.assert_awaited_once_with("w", down_time=pytest.approx(2.61))
+
+
+@pytest.mark.parametrize("desk,arch", [
+    (("desk_keyboard", 260, 230), ("desk_arch", 310, 68)),
+    (("desk_monitor", 217, 198), ("desk_center_arch", 290, 111)),
+    (("desk_chair", 216, 217), ("desk_overhead", 283, 32)),
+])
+def test_lobby_desk_requires_both_a_desk_feature_and_the_arch(desk, arch):
     vision = HeistVision()
     scene = np.zeros((360, 640, 3), np.uint8)
-    for template, x, y in ((vision.desk_keyboard, 260, 230), (vision.desk_arch, 310, 68)):
+    for name, x, y in (desk, arch):
         assert not vision.at_lobby_desk(scene)
+        template = getattr(vision, name)
         h, w = template.shape
         scene[y:y+h, x:x+w] = cv2.cvtColor(template, cv2.COLOR_GRAY2BGR)
     assert vision.at_lobby_desk(scene)
 
 
-@pytest.mark.parametrize("at_desk,door_found", [(False, False), (True, False), (True, True)])
-async def test_lobby_desk_detour_still_requires_force_open(route, virtual_time, at_desk, door_found):
+@pytest.mark.parametrize("at_desk,at_aisle,cash_seen,door_found", [
+    (False, False, False, False), (True, False, False, False), (True, False, False, True),
+    (False, True, False, False), (False, True, False, True),
+    (False, False, True, False), (False, False, True, True),
+])
+async def test_lobby_desk_detour_still_requires_force_open(route, virtual_time, at_desk, at_aisle, cash_seen, door_found):
     route.roles["method"] = "skia"
     route.segment = "早雾、大厅前往LG1"
     route.held, route.interaction_index = {"w"}, 1
     route.game.frame = AsyncMock(return_value=SimpleNamespace(pixels=object()))
     route.vision.at_lobby_desk = Mock(return_value=at_desk)
+    route.vision.at_reception_aisle = Mock(return_value=at_aisle)
+    route.game.find = AsyncMock(return_value=cash_seen)
     route.find_force_open = AsyncMock(return_value=door_found)
     async def poll(predicate, **_):
         return await predicate() if predicate == route.find_force_open else False
@@ -610,9 +784,10 @@ async def test_lobby_desk_detour_still_requires_force_open(route, virtual_time, 
         with pytest.raises(TaskError, match="未到达预期交互点"):
             await route.wait_and_interact(direction="w", is_lock=True)
         route.consume_interaction.assert_not_awaited()
-    assert route.find_force_open.await_count == int(at_desk)
+    detour = at_desk or at_aisle or cash_seen
+    assert route.find_force_open.await_count == int(detour)
     assert [c.args[0] for c in route.controls.key_down.await_args_list] == (
-        ["d", "w", "a", "w"] if at_desk else [])
+        ["d", "w", "a", "w"] if detour else [])
 
 
 async def test_missed_optional_prompt_does_not_abort_a_living_route(route, virtual_time):
@@ -656,14 +831,15 @@ async def test_extraction_confirms_once_and_requires_return_to_world(monkeypatch
 
     button = SimpleNamespace(x=.604, y=.701)
     game = SimpleNamespace(browser=SimpleNamespace(input=AsyncMock()), wait_text=AsyncMock(return_value=button),
-                           capture_evidence=AsyncMock(), texts=AsyncMock(return_value=[]),
+                           capture_evidence=AsyncMock(return_value=None), texts=AsyncMock(return_value=[]),
                            tap=AsyncMock(), wait_map=AsyncMock())
     monkeypatch.setattr(heist, "inside", AsyncMock(return_value=False))
-    assert await heist.extract(game) == {}
+    monkeypatch.setattr(heist.time, "time_ns", lambda: 75_000_000_000)
+    assert await heist.extract(game) == {"settled_at": 75.0}
     game.tap.assert_awaited_once_with(button.x, button.y)
     assert [call.args[0] for call in game.wait_text.await_args_list] == [
         "安全撤离", "确认撤离", ["本局用时", "本局藏品价值"]]
-    game.capture_evidence.assert_any_await("heist_settlement")
+    game.capture_evidence.assert_any_await("heist_settlement_75000000000", fresh=False)
     game.wait_map.assert_awaited_once()
     monkeypatch.setattr(heist, "inside", AsyncMock(return_value=True))
     with pytest.raises(TaskError, match="不计入成功"):
@@ -675,16 +851,21 @@ async def test_extraction_reads_payout_from_the_receipt(monkeypatch):
 
     button = SimpleNamespace(x=.604, y=.701)
     game = SimpleNamespace(browser=SimpleNamespace(input=AsyncMock()), wait_text=AsyncMock(return_value=button),
-                           capture_evidence=AsyncMock(), tap=AsyncMock(), wait_map=AsyncMock())
+                           capture_evidence=AsyncMock(return_value="receipt.png"),
+                           tap=AsyncMock(), wait_map=AsyncMock())
+    monkeypatch.setattr(heist.time, "time_ns", lambda: 75_000_000_000)
     rows = [("本局收益×139,500", .978), ("x415", .927), ("x55,800", .972)]
     async def receipt_row(region):
-        game.capture_evidence.assert_awaited_with("heist_settlement")
+        game.capture_evidence.assert_awaited_with("heist_settlement_75000000000", fresh=False)
         index = list(heist.SETTLEMENT_AMOUNTS.values()).index(region)
         value, score = rows[index]
         return [SimpleNamespace(text=value, score=score)]
     game.texts = AsyncMock(side_effect=receipt_row)
     monkeypatch.setattr(heist, "inside", AsyncMock(return_value=False))
-    assert await heist.extract(game) == {"heist_cash": 139500, "heist_coins": 415, "heist_loot_value": 55800}
+    assert await heist.extract(game) == {
+        "heist_cash": 139500, "heist_coins": 415, "heist_loot_value": 55800,
+        "settled_at": 75., "settlement_evidence": "receipt.png",
+    }
     game.tap.assert_awaited_once_with(button.x, button.y)
 
 

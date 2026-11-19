@@ -42,6 +42,75 @@ export function durationLabel(value?: number | null): string {
   return `${Math.floor(seconds / 60)} 分 ${seconds % 60} 秒`
 }
 
+type HeistHealth = {
+  before?: Record<string, {hp:number | null;hp_max:number | null}>
+  after?: Record<string, {hp:number | null;hp_max:number | null}>
+  heal_seconds?: number
+  downs?: number[]
+}
+type HeistAttempt = {
+  round?: number
+  attempt?: number
+  seconds?: number
+  health?: HeistHealth
+}
+type HeistFailure = HeistAttempt & {
+  code?: string
+  phase?: string
+  diagnostic?: {context?: {route?: {segment?: string}};message?: string}
+}
+type HeistRound = HeistAttempt & {
+  heist_loot_value?: number | null
+  settlement_evidence?: string
+  reward_source?: string
+  heist_cash?: number | null
+  heist_coins?: number | null
+  settled_at?: number
+}
+
+function heistPayout(rounds: HeistRound[], key: 'heist_cash' | 'heist_coins') {
+  let total = 0, unread = 0
+  for (const round of rounds) {
+    const amount = round[key]
+    if (typeof amount === 'number' && Number.isFinite(amount)) total += amount
+    else unread++
+  }
+  return { total, unread, read: rounds.length - unread }
+}
+
+export function heistTotals(details: {
+  rounds?: HeistRound[]
+  failures?: HeistFailure[]
+  started_at?: number
+  elapsed_seconds?: number
+}) {
+  const rounds = (details.rounds || []).filter(round => round.reward_source === 'settlement')
+  const summarize = (slice: HeistRound[]) => ({
+    cleared: slice.length, cash: heistPayout(slice, 'heist_cash'), coins: heistPayout(slice, 'heist_coins'),
+  })
+  const started = details.started_at
+  const firstHour = typeof started === 'number' && (details.elapsed_seconds ?? 0) >= 3600 &&
+    rounds.every(round => typeof round.settled_at === 'number' && Number.isFinite(round.settled_at))
+    ? summarize(rounds.filter(round => {
+        const at = round.settled_at ?? 0
+        return at >= started && at < started + 3600
+      }))
+    : null
+  const attempts = [
+    ...(details.rounds || []).map(row => ({...row, outcome:row.reward_source === 'settlement' ? '已撤离' : '历史结算', failure:''})),
+    ...(details.failures || []).map(row => ({...row, outcome:'失败', failure:[row.diagnostic?.context?.route?.segment || row.phase, row.diagnostic?.message || row.code].filter(Boolean).join(' · ')})),
+  ].sort((a,b) => (a.round ?? 0)-(b.round ?? 0) || (a.attempt ?? 1)-(b.attempt ?? 1))
+  let streak = 0, longest = 0, cleared = 0
+  const rows = attempts.map((row, i) => {
+    if (row.outcome === '已撤离') {cleared++; streak++} else {streak=0}
+    longest = Math.max(longest, streak)
+    return {...row, cumulative:cleared/(i+1)}
+  })
+  return { ...summarize(rounds), firstHour, attempts:rows, longest,
+    successRate:rows.length ? cleared/rows.length : null }
+
+}
+
 type CombatReport = { name: string; combat: Record<string, any> }
 function combatKey(value: Record<string, any>): string {
   // Worker results may add entry/recovery metadata to the emitted summary.

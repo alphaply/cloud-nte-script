@@ -9,6 +9,45 @@ from cloud_nte.game.visual import TextHit
 from cloud_nte.routine import HeistConfig
 
 
+@pytest.mark.parametrize("slots, expected", [(None,[3]), ([],[]), ([4,3],[4,3])])
+def test_fighter_slots_override_legacy_names(slots, expected):
+    from cloud_nte.game.heist import validate_roles
+
+    config = HeistConfig(fighters=["主角" if slots is None else "旧名字"], fighter_slots=slots)
+    assert validate_roles(["翳", "薄荷", "主角", "早雾"], config)["fighters"] == expected
+
+
+@pytest.mark.parametrize("slots", [[3,3], [5], [0], [True]])
+def test_invalid_fighter_slots(slots):
+    with pytest.raises(ValueError):
+        HeistConfig(fighter_slots=slots)
+
+
+def test_team_one_profile_resolves_live_party_and_preserves_loop_settings():
+    from cloud_nte.game.heist import validate_roles
+    from cloud_nte.routine import HEIST_TEST_TEAM
+
+    old = HeistConfig(fighters=["旧主角名"], max_rounds=10, max_minutes=180)
+    config = HeistConfig.model_validate({**old.model_dump(), **HEIST_TEST_TEAM})
+    assert validate_roles(["翳", "浔", "薄荷", "早雾"], config) == {
+        "runner": 3, "avoider": 1, "method": "skia", "fighters": [2, 4], "utility": 4, "route": "B",
+    }
+    assert config.team_slot == 1 and not config.restore_party
+    assert (config.max_rounds, config.max_minutes) == (10, 180)
+    assert HeistConfig().restore_party
+    with pytest.raises(TaskError, match="薄荷在 2 号位"):
+        validate_roles(["翳", "薄荷", "浔", "早雾"], config)
+    with pytest.raises(TaskError, match="翳在 2 号位"):
+        validate_roles(["浔", "翳", "薄荷", "早雾"], config)
+
+
+@pytest.mark.parametrize("fields", [{"runner_slot": True}, {"avoider_slot": 0}, {"runner_slot": 5},
+                                    {"runner_slot": 2, "avoider_slot": 2}])
+def test_rejects_invalid_movement_slots(fields):
+    with pytest.raises(ValueError):
+        HeistConfig(**fields)
+
+
 def text(value, x, y, score=.99):
     return TextHit(value, score, x, y, .1, .03)
 

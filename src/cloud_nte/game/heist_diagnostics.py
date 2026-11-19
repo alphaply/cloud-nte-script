@@ -41,6 +41,8 @@ async def record_failure(game, error, *, label, phase):
     if hasattr(error, "details"):
         error.details["failure_snapshot"] = {
             key: report[key] for key in ("state_file", "screenshot", "image_status") if key in report}
-    game.ctx.emit({"type": "task_phase", "message": "粉爪关键步骤失败，已停止路线并记录现场",
+    location = report["context"].get("route", {})
+    step = location.get("segment") or phase
+    game.ctx.emit({"type": "task_phase", "message": f"粉爪 · {step} · {report['message']}（{report['code']}）",
                    "details": {**report, "phase": "heist_failure", "failure_phase": phase}})
     return report
