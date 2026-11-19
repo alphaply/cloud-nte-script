@@ -11,7 +11,7 @@ from cloud_nte.browser import TaskError
 from cloud_nte.game import heist
 from cloud_nte.game.combat_capture import TILES
 from cloud_nte.game.combat_hud import reference_frame
-from cloud_nte.game.heist_routes import vision, vision_gallery
+from cloud_nte.game.heist_routes import browser, vision, vision_gallery
 from cloud_nte.game.heist_routes.browser import BrowserHeist
 from cloud_nte.game.heist_routes.HeistPathB import HeistPathB
 from cloud_nte.plans import ModuleInstance, module_config
@@ -326,6 +326,25 @@ def test_entry_jamb_and_reception_desk_need_different_corrections():
     assert vision.at_first_door_right_jamb(jamb)
     assert not vision.at_reception_desk(jamb)
     assert not vision.at_first_door_right_jamb(desk)
+
+
+async def test_return_alcove_waits_for_a_late_sweep_to_leave(monkeypatch):
+    now = 0.
+
+    async def next_frame():
+        light = "near" if 17.8 <= now < 22.1 else "clear"
+        return SimpleNamespace(captured_at=now, tile=lambda name: light)
+
+    async def sleep(seconds):
+        nonlocal now
+        now += seconds
+
+    monkeypatch.setattr(browser, "Timer", lambda t: SimpleNamespace(expired=lambda: now >= t))
+    monkeypatch.setattr(vision_gallery, "side_patrol_light", lambda light: light)
+    route = SimpleNamespace(tiles=next_frame, sleep=sleep, event=Mock(), game=SimpleNamespace(ctx=Mock()))
+    await BrowserHeist.wait_gallery_crossing(route, "回程壁龛")
+    assert 22.35 <= now < 23
+    route.event.assert_called_with("gallery_crossing", position="回程壁龛", saw_pass=True)
 
 
 def test_central_carpet_locates_the_recorded_waiting_position_across_different_approaches():

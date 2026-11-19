@@ -1268,15 +1268,16 @@ class BrowserHeist:
         return True
 
     async def wait_gallery_crossing(self, position="一号撤离点"):
-        tile, read_light, clear_window = {
-            "一号撤离点": ("gallery_aisle", vision_gallery.patrol_light, .90),
-            "展柜通道": ("gallery_counter_lane", vision_gallery.counter_patrol_light, .35),
-            "回程壁龛": ("gallery_side_wall", vision_gallery.side_patrol_light, None),
+        tile, read_light, clear_window, timeout = {
+            "一号撤离点": ("gallery_aisle", vision_gallery.patrol_light, .90, 22),
+            "展柜通道": ("gallery_counter_lane", vision_gallery.counter_patrol_light, .35, 35),
+            # The return beam can arrive after 18 s and leave just past 22 s.
+            "回程壁龛": ("gallery_side_wall", vision_gallery.side_patrol_light, None, 35),
         }[position]
         self.game.ctx.log(f"粉爪 · {position}观察右侧走廊巡逻扫描")
         last_at = near_at = clear_since = None
         previous = None
-        deadline = Timer(35 if position == "展柜通道" else 22)
+        deadline = Timer(timeout)
         while not deadline.expired():
             frame = await self.tiles()
             if last_at != frame.captured_at:
