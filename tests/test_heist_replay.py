@@ -370,6 +370,49 @@ def test_archive_crossing_waits_for_the_wall_and_the_floor_to_clear():
     assert states == ["near", "clear", "unknown", "unknown", "near"]
 
 
+def test_knight_scanner_appears_ahead_only_on_the_two_exposed_walks():
+    tiles = cv2.imread(str(FIXTURES / "heist_lg1/knight_patrol.webp"))
+    assert [vision_gallery.knight_patrol_light(tile) for tile in np.vsplit(tiles, 5)] == [
+        "clear", "clear", "clear", "near", "near"]
+
+
+async def test_knight_walk_excludes_the_stopped_time_from_forward_movement(monkeypatch):
+    now = 0.
+    walking = True
+    distance = 0.
+
+    async def sleep(seconds):
+        nonlocal now, distance
+        now += seconds
+        if walking:
+            distance += seconds
+
+    async def tiles():
+        return SimpleNamespace(tile=lambda name: "near" if 1.5 <= now < 4 else "clear")
+
+    async def up(key):
+        nonlocal walking
+        if key == "w":
+            walking = False
+
+    async def down(key):
+        nonlocal walking
+        if key == "w":
+            walking = True
+
+    clock = SimpleNamespace(monotonic=lambda: now, perf_counter=lambda: now)
+    monkeypatch.setattr(heist, "time", clock)
+    monkeypatch.setattr(browser, "time", clock)
+    monkeypatch.setattr(vision_gallery, "knight_patrol_light", lambda state: state)
+    route = fake_route()
+    route.tiles, route.sleep = tiles, sleep
+    route.send_key_down, route.send_key_up = AsyncMock(side_effect=down), AsyncMock(side_effect=up)
+    await heist.CloudHeistPathB(route).walk_past_gallery_knight()
+    assert walking and distance == pytest.approx(7.46)
+    assert route.send_key_up.await_args_list == [call("w"), call("f")]
+    assert route.send_key_down.await_args_list == [call("f"), call("w")]
+
+
 async def test_vault_walk_centers_on_the_aisle_then_reaches_the_transverse_gallery(monkeypatch):
     route = SimpleNamespace(game=SimpleNamespace(ctx=Mock(), frame=AsyncMock()), event=Mock(),
                             sleep=AsyncMock(), send_key=AsyncMock(), send_key_down=AsyncMock(),

@@ -171,6 +171,32 @@ class CloudHeistPathB(HeistPathB):
         # The full 3.36 s here places her in the scanner lane on its other side.
         await self.send_key("d", down_time=1.17)
 
+    async def walk_past_gallery_knight(self):
+        # W is already down. On a clear run this is the original continuous
+        # 7.46 s walk. Observe only the floor between the stairs and the case.
+        end = time.monotonic() + 7.46
+        await self.sleep(.90)
+
+        async def light(expected):
+            frame = await self.task.tiles()
+            return vision_gallery.knight_patrol_light(frame.tile("gallery_knight_floor")) == expected
+
+        for attempt in range(3):
+            remaining = end - time.monotonic() - 2.90
+            if remaining <= 0 or not await self.task.wait_until(lambda: light("near"), time_out=remaining):
+                break
+            await self.send_key_up("w")
+            stopped = time.monotonic()
+            await self.send_key_up("f")
+            self.task.event("gallery_knight_patrol", stop=attempt + 1)
+            self.task.game.ctx.log("粉爪 · 骑士像前出现第二个扫描圈，薄荷停步等它移开")
+            if attempt == 2 or not await self.task.wait_until(lambda: light("clear"), time_out=24, settle_time=.55):
+                raise TaskError("heist_knight_patrol", "骑士像前的扫描圈未能安全通过")
+            await self.send_key_down("f")
+            await self.send_key_down("w")
+            end += time.monotonic() - stopped
+        await self.sleep(max(0, end - time.monotonic()))
+
     async def pass_end_of_gallery_counter(self):
         await super().pass_end_of_gallery_counter()
         # Restore the remaining lateral distance after passing the counter.

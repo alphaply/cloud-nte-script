@@ -11,6 +11,7 @@ REGIONS = {
     "gallery_exit_message": (774, 498, 370, 84),
     "gallery_aisle": (844, 368, 464, 204, 116, 51),
     "gallery_counter_lane": (320, 390, 1600, 210, 400, 53),
+    "gallery_knight_floor": (524, 584, 588, 260, 147, 65),
     "gallery_side_wall": (1334, 224, 358, 456, 90, 114),
     "gallery_archive_door": (1256, 184, 484, 832, 121, 208),
 }
@@ -52,6 +53,19 @@ def side_patrol_light(tile):
     if glow > .45:
         return "near"
     if glow < .07 and 6 < np.median(tile) < 65:
+        return "clear"
+    return "unknown"
+
+
+def knight_patrol_light(tile):
+    # After the double jump, a second drone can project a disc across the
+    # aisle in front of the knight. The cube reflection is below this crop.
+    b, g, r = cv2.split(tile.astype(np.int16))
+    red = (r > 54) & (r > g + 30) & (r > b + 11) & (b >= g - 2)
+    rows = red.sum(axis=1)
+    if (rows >= 18).sum() >= 4:
+        return "near"
+    if rows.max() < 12 and tile.std() > 5:
         return "clear"
     return "unknown"
 
