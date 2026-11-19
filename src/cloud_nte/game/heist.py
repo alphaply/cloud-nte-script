@@ -31,12 +31,20 @@ STOPS = ("elevator1", "elevator2", "loot", "extraction")
 
 
 class CloudHeistPathB(HeistPathB):
+    async def cross_central_gallery(self):
+        # From the striped edge of the carpet the runner can see the patrol
+        # at the far end of the counter before crossing into its path.
+        await self.send_key_up("f")
+        await self.task.wait_gallery_crossing("中央展厅")
+        await self.send_key_down("f")
+        await super().cross_central_gallery()
+
     async def leave_gallery_side_alcove(self):
         # The next patrol crosses the return lane independently of exit one.
         # Observe its light from cover. Keep the original total S and D times.
         await self.send_key_up("f")
         await self.send_key("s", down_time=.27)
-        await self.task.wait_gallery_crossing(side_alcove=True)
+        await self.task.wait_gallery_crossing("回程壁龛")
         await self.send_key_down("f")
         await self.send_key("s", down_time=.63, after_sleep=.11)
         await self.send_key("d", down_time=2.02)

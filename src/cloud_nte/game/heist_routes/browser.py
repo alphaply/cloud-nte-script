@@ -92,6 +92,7 @@ class BrowserHeist:
         self.door2_just_opened = False
         self.reception_recovery_attempted = False
         self.lobby_lift_reached = False
+        self.last_unlocked_lift = None
         self.stages = []
         self.segment = "入场"
         self.started = time.perf_counter()
@@ -138,16 +139,19 @@ class BrowserHeist:
 
     async def sleep(self, seconds):
         self.check()
-        if seconds > 0:
+        deadline = time.perf_counter() + seconds
+        while (now := time.perf_counter()) < deadline:
+            # A patrol alert releases held inputs in the observer. Wake the
+            # route promptly too, including during the recorded 7.46 s walk.
+            wake = min(deadline, now + .20) if self.gallery_source is not None else deadline
             if sys.platform == "win32":
                 # The Windows asyncio clock can round a series of recorded
                 # key holds to 15.6 ms ticks. Python's native sleep uses a
                 # high-resolution waitable timer and leaves the page loop free.
-                deadline = time.perf_counter() + seconds
-                await asyncio.to_thread(lambda: time.sleep(max(0, deadline - time.perf_counter())))
+                await asyncio.to_thread(lambda: time.sleep(max(0, wake - time.perf_counter())))
             else:
-                await asyncio.sleep(seconds)
-        self.check()
+                await asyncio.sleep(wake - now)
+            self.check()
 
     async def next_frame(self):
         await self.tiles()
@@ -522,6 +526,9 @@ class BrowserHeist:
             last_video = video
             now = time.monotonic()
             if state == "clear":
+                center = vision_lift.elevator_lamp(frame.pixels, red=False)
+                if center is not None:
+                    self.last_unlocked_lift = (now, center)
                 if previous_clear is None or now - previous_clear > 2.5:
                     clear_since = now
                     clear_samples = 0
@@ -572,17 +579,23 @@ class BrowserHeist:
             pixels = (await self.game.frame(fresh=True)).pixels
             await self.enter_visible_lobby_car(pixels)
             center = vision_lift.elevator_lamp(pixels, red=False)
-            if center is None:
-                center = vision_lift.elevator_lamp(pixels, red=True)
+            if center is None and key is None and self.last_unlocked_lift is not None:
+                seen, previous_center = self.last_unlocked_lift
+                if time.monotonic() - seen < 4:
+                    # The jump camera can clip the white fan just as Sakiri
+                    # lands. Its last position is valid until the first turn.
+                    center = previous_center
             if center is not None:
                 offset = center - .5
                 if abs(offset) > .04:
                     await self.send_key("a" if offset < 0 else "d", down_time=min(.55, abs(offset) * 1.6))
                 await self.send_key_down("w")
                 try:
-                    return await self.wait_until(self.lobby_lift_prompt, time_out=5.5)
+                    action = await self.wait_until(self.lobby_lift_prompt, time_out=3.5)
                 finally:
                     await self.send_key_up("w")
+                if action:
+                    return action
         raise AbortException("清怪后未重新定位第一部电梯门灯")
 
     async def wait_until(self, predicate, *, time_out=10, settle_time=0, pre_action=None):
@@ -1215,10 +1228,12 @@ class BrowserHeist:
         self.event("exit_available", evidence="暂不撤离后恢复角色界面")
         return True
 
-    async def wait_gallery_crossing(self, *, side_alcove=False):
-        position = "回程壁龛" if side_alcove else "一号撤离点"
-        tile = "gallery_side_wall" if side_alcove else "gallery_aisle"
-        read_light = vision_gallery.side_patrol_light if side_alcove else vision_gallery.patrol_light
+    async def wait_gallery_crossing(self, position="一号撤离点"):
+        tile, read_light, clear_window = {
+            "一号撤离点": ("gallery_aisle", vision_gallery.patrol_light, .90),
+            "中央展厅": ("gallery_central_lane", vision_gallery.central_patrol_light, .65),
+            "回程壁龛": ("gallery_side_wall", vision_gallery.side_patrol_light, None),
+        }[position]
         self.game.ctx.log(f"粉爪 · {position}观察右侧走廊巡逻扫描")
         last_at = near_at = clear_since = None
         previous = None
@@ -1238,8 +1253,8 @@ class BrowserHeist:
                 if light == "clear":
                     clear_since = last_at if clear_since is None else clear_since
                     crossed = near_at is not None and last_at - near_at < 3
-                    if ((crossed and last_at - clear_since >= .20)
-                            or (not side_alcove and last_at - clear_since >= .90)):
+                    if ((crossed and last_at - clear_since >= .25)
+                            or (clear_window is not None and last_at - clear_since >= clear_window)):
                         self.event("gallery_crossing", position=position, saw_pass=crossed)
                         self.game.ctx.log(f"粉爪 · {position}右侧走廊已清空，继续跑图")
                         return

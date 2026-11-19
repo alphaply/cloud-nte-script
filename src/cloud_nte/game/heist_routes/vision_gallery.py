@@ -10,6 +10,7 @@ from cloud_nte.game.heist_routes.vision import ROOT
 REGIONS = {
     "gallery_exit_message": (774, 498, 370, 84),
     "gallery_aisle": (844, 368, 464, 204, 116, 51),
+    "gallery_central_lane": (1460, 408, 288, 216, 96, 72),
     "gallery_side_wall": (1334, 224, 358, 456, 90, 114),
 }
 ENEMY_REGION = (160, 24, 1540, 640, 770, 320)
@@ -46,6 +47,16 @@ def side_patrol_light(tile):
     if glow > .45:
         return "near"
     if glow < .07 and 6 < np.median(tile) < 65:
+        return "clear"
+    return "unknown"
+
+
+def central_patrol_light(tile):
+    b, g, r = cv2.split(tile.astype(np.int16))
+    glow = np.mean((r > g + 17) & (r > b + 7) & (r > 40))
+    if glow > .22:
+        return "near"
+    if glow < .08 and tile.std() > 7 and 8 < np.median(tile) < 70:
         return "clear"
     return "unknown"
 
