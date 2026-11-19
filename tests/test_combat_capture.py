@@ -50,12 +50,15 @@ async def test_decoded_video_tiles_are_fresh_small_and_stop_the_callback(tmp_pat
         await asyncio.sleep(0.1)
         compact = await source.capture()
         assert compact.pixels.shape[:2] == (ATLAS_SIZE[1], ATLAS_SIZE[0])
-        source.layout = {"gate": (1040, 0, 660, 600, 0, 0, 330, 300)}
-        source.size = (330, 300)
+        patrol = VideoTileSource(source.game, capture_key="__cloudNteGalleryCapture")
+        patrol.set_extra_regions({"gate": (1040, 0, 660, 600, 330, 300)}, include_combat=False)
         await asyncio.sleep(.1)
-        gate = await source.capture()
+        gate = await patrol.capture()
         assert gate.tile("gate").shape == (300, 330, 3)
         assert int(gate.pixels[150, 165].max()) == 255
+        await patrol.close()
+        assert await browser.page.evaluate("window.__cloudNteGalleryCapture===undefined")
+        assert (await source.capture()).pixels.shape[:2] == compact.pixels.shape[:2]
         await source.close()
         assert await browser.page.evaluate("window.__cloudNteCombatCapture===undefined")
         await browser.page.evaluate("clearInterval(window.paint)")

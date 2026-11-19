@@ -74,6 +74,7 @@ class BrowserHeist:
         self.fighter_health_ocr_at = {}
         self.low_health_frame = None
         self.source = VideoTileSource(game)
+        self.gallery_source = None
         self.source.set_extra_regions({**vision.REGIONS, "lift_prompt": vision_lift.PROMPT_REGION})
         self.video_lock = asyncio.Lock()
         self.latest = None
@@ -110,6 +111,8 @@ class BrowserHeist:
         await asyncio.gather(*self.tasks, return_exceptions=True)
         await self.inputs.release()
         await self.source.close()
+        if self.gallery_source is not None:
+            await self.gallery_source.close()
         if self.pointer:
             await self.pointer.detach()
         self.game.current = None
@@ -268,17 +271,19 @@ class BrowserHeist:
         async with self.video_lock:
             if self.latest and time.monotonic() - self.latest.captured_at <= .065:
                 return self.latest
-            deadline = Timer(timeout)
-            try:
-                async with asyncio.timeout(timeout):
-                    while not deadline.expired():
-                        read = await self.source.capture()
-                        if read and time.monotonic() - read.captured_at < 1:
-                            self.latest = read
-                            return read
-                        await asyncio.sleep(.03)
-            except TimeoutError:
-                pass
+            self.latest = await self.fresh_tiles(self.source, timeout)
+            return self.latest
+
+    async def fresh_tiles(self, source, timeout):
+        try:
+            async with asyncio.timeout(timeout):
+                while True:
+                    frame = await source.capture()
+                    if frame and time.monotonic() - frame.captured_at < 1:
+                        return frame
+                    await asyncio.sleep(.03)
+        except TimeoutError:
+            pass
         raise TaskError("heist_frame_stale", "粉爪检查点未取得新视频帧")
 
     async def find_interac(self):
@@ -620,8 +625,8 @@ class BrowserHeist:
         try:
             while True:
                 await asyncio.sleep(.1)
-                if self.floor == 2 and time.monotonic() >= next_gallery_check:
-                    frame = await self.tiles()
+                if self.gallery_source is not None and time.monotonic() >= next_gallery_check:
+                    frame = await self.fresh_tiles(self.gallery_source, 2)
                     next_gallery_check = time.monotonic() + .25
                     scene = frame.tile("gallery_enemies")
                     markers = vision_gallery.enemy_markers(scene)
@@ -834,6 +839,7 @@ class BrowserHeist:
                                 is_lock=False, time_out=10, raise_timeout=False):
         skia_lobby = self.segment == "早雾、大厅前往LG1"
         cankou_lobby = self.segment == "残虹、大厅前往LG1"
+        office_lift = self.floor == 1 and self.segment == "LG1 WP5 Buster 开始避战路线"
         if (skia_lobby or cankou_lobby) and direction == "d" and is_lock:
             return await self.approach_lobby_lift_lock(time_out, key_up_sleep)
         if (skia_lobby or cankou_lobby) and direction == "w" and not is_lock and self.lobby_lift_reached:
@@ -842,10 +848,13 @@ class BrowserHeist:
         if lobby_lock:
             # An interrupted second lock is approached again after Sakiri's E.
             self.lobby_locks = min(self.lobby_locks + 1, 2)
-        prompt = self.force_open_prompt if lobby_lock else self.find_interac
+        prompt = self.force_open_prompt if lobby_lock or (office_lift and is_lock) else self.find_interac
         second_gate = lobby_lock and self.lobby_locks == 2
         aligned = second_gate and await self.align_security_gate()
-        found = await self.wait_until(prompt, time_out=time_out)
+        if office_lift and is_lock:
+            found = await self.align_office_lift_lock()
+        else:
+            found = await self.wait_until(prompt, time_out=time_out)
         if second_gate and not found and not aligned and await self.align_security_gate():
             found = await self.wait_until(prompt, time_out=.8)
         if interact and direction is not None:
@@ -857,7 +866,7 @@ class BrowserHeist:
         self.game.ctx.log(f"粉爪 · {self.segment} · {'门锁' if is_lock else '交互'}"
                           f"{'出现' if found else '等待超时'}")
         if not found:
-            if raise_timeout or lobby_lock:
+            if raise_timeout or lobby_lock or office_lift:
                 raise AbortException(f"{self.segment}：等待交互提示超时")
             return False
         if not interact:
@@ -872,10 +881,36 @@ class BrowserHeist:
         if is_lock:
             started = await self.wait_until(self.is_lock_pick_active, settle_time=.5, time_out=2)
             self.event("lock_animation", seen=bool(started))
+            if office_lift and not started:
+                raise AbortException("第二部电梯未确认开始撬锁")
             if not await self.wait_until(self.lock_pick_finished, settle_time=.5):
                 raise AbortException(f"{self.segment}：撬锁动画未结束")
             return not await prompt()
         return True
+
+    async def align_office_lift_lock(self):
+        if await self.wait_until(self.force_open_prompt, time_out=.65):
+            return True
+        # The call panel is just right of the closed doors. A small sideways
+        # error after the burrow leaves Mint facing the door with no F option.
+        for _ in range(3):
+            frame = await self.game.frame(fresh=True)
+            center = vision_lift.office_lift_center(frame.pixels)
+            if center is None:
+                break
+            offset = center - .49
+            key = "d" if offset >= 0 else "a"
+            duration = min(.45, .12 + 1.7 * abs(offset))
+            self.event("align_office_lift", lamp=round(center, 3), key=key, seconds_held=round(duration, 3))
+            self.game.ctx.log("粉爪 · 已定位第二部电梯门框，移向门旁的强制开启位置")
+            await self.send_key(key, down_time=duration)
+            await self.send_key_down("w")
+            try:
+                if await self.wait_until(self.force_open_prompt, time_out=.70):
+                    return True
+            finally:
+                await self.send_key_up("w")
+        return False
 
     async def align_security_gate(self):
         # The caller is holding W toward the second lock. At a projecting
@@ -1136,11 +1171,22 @@ class BrowserHeist:
             if vision_gallery.label_visible(frame.tile("lift_prompt"), "extraction_point", .76):
                 return "prompt"
 
+        first_b = self.segment == "LG2 WP1尝试出口1" and self.roles["route"] == "B" and direction == "w"
         try:
-            found = await self.wait_until(state)
+            # At the first door the recording already walked W for 2.81 s.
+            # A long forward search passes the door and ends at the far wall.
+            found = await self.wait_until(state, time_out=.75 if first_b else 10)
         finally:
             if direction:
                 await self.send_key_up(direction)
+        if first_b and not found:
+            self.game.ctx.log("粉爪 · 已到一号撤离门旁，向左靠近后重新查看撤离点提示")
+            for key, duration in (("a", .22), ("a", .22), ("s", .28), ("w", .56)):
+                await self.send_key(key, down_time=duration)
+                found = await self.wait_until(state, time_out=.50)
+                self.event("align_first_exit", key=key, seconds_held=duration, found=found or None)
+                if found:
+                    break
         if not found:
             raise AbortException(f"{self.segment}：未找到撤离点交互")
 
@@ -1232,6 +1278,12 @@ class BrowserHeist:
                 self.source.set_extra_regions({**vision.REGIONS, "lift_prompt": vision_lift.PROMPT_REGION,
                                                **vision_gallery.REGIONS})
                 self.latest = None
+            # Monitoring pursuers during fixed walks needs one crop. Drawing
+            # the entire HUD here delayed key releases by up to 0.30 s on B.
+            self.gallery_source = VideoTileSource(self.game, capture_key="__cloudNteGalleryCapture")
+            self.gallery_source.jpeg = True
+            self.gallery_source.set_extra_regions({"gallery_enemies": vision_gallery.ENEMY_REGION},
+                                                  include_combat=False)
         self.floor = expected
         self.finish_stage(f"elevator{expected}")
 

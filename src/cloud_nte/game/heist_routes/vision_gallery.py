@@ -11,8 +11,8 @@ REGIONS = {
     "gallery_exit_message": (774, 498, 370, 84),
     "gallery_aisle": (844, 368, 464, 204, 116, 51),
     "gallery_side_wall": (1334, 224, 358, 456, 90, 114),
-    "gallery_enemies": (160, 24, 1540, 640, 770, 320),
 }
+ENEMY_REGION = (160, 24, 1540, 640, 770, 320)
 
 
 @lru_cache

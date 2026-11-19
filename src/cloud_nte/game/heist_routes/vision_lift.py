@@ -112,6 +112,24 @@ def elevator_lamp(pixels, *, red):
     return centers[0] if len(centers) == 1 else None
 
 
+def office_lift_center(pixels):
+    center = elevator_lamp(pixels, red=True)
+    if center is not None:
+        return center
+    # Close to the office lift the red fan clips above the video. Both ends
+    # of the steel lintel and the seam of the closed doors are still visible.
+    gray = cv2.cvtColor(cv2.resize(pixels, (960, 540), interpolation=cv2.INTER_AREA), cv2.COLOR_BGR2GRAY)
+    lintel = template("office_lift_lintel")
+    best = .80
+    for scale in (.65, .73, .82, .88, .94, 1., 1.08, 1.17):
+        sample = cv2.resize(lintel, None, fx=scale, fy=scale, interpolation=cv2.INTER_AREA)
+        _, score, _, (x, _) = cv2.minMaxLoc(cv2.matchTemplate(gray[:237, 110:866], sample, cv2.TM_CCOEFF_NORMED))
+        if score > best:
+            best = score
+            center = (110 + x + sample.shape[1] / 2) / 960
+    return center
+
+
 @lru_cache
 def lit_fans():
     # The arch and the spokes separate the white fan from bright combat effects.

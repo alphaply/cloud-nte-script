@@ -33,18 +33,18 @@ TILES = {
 }
 ATLAS_SIZE = (870, 248)
 
-CAPTURE = """({tiles,width,height,jpeg}) => {
+CAPTURE = """({tiles,width,height,jpeg,captureKey}) => {
  const video=document.querySelector('#gameVideo video');
  if (!video || video.readyState<2 || !video.videoWidth) return {error:'no_video'};
- let state=window.__cloudNteCombatCapture;
+ let state=window[captureKey];
  if (!state || state.video!==video) {
    if(state?.callback) state.video.cancelVideoFrameCallback?.(state.callback);
    const canvas=document.createElement('canvas'); canvas.width=width;canvas.height=height;
-   state=window.__cloudNteCombatCapture={video,canvas,ctx:canvas.getContext('2d',{willReadFrequently:true}),
+   state=window[captureKey]={video,canvas,ctx:canvas.getContext('2d',{willReadFrequently:true}),
       frame:0,at:performance.now(),mediaTime:video.currentTime,lastRead:-1,callback:0};
    if(video.requestVideoFrameCallback){
      const next=(now,meta)=>{state.frame=meta.presentedFrames;state.at=now;state.mediaTime=meta.mediaTime;
-       if(window.__cloudNteCombatCapture===state)state.callback=video.requestVideoFrameCallback(next);};
+       if(window[captureKey]===state)state.callback=video.requestVideoFrameCallback(next);};
      state.callback=video.requestVideoFrameCallback(next);
    }
  }
@@ -89,8 +89,9 @@ class VideoTiles:
 
 
 class VideoTileSource:
-    def __init__(self, game):
+    def __init__(self, game, *, capture_key="__cloudNteCombatCapture"):
         self.game = game
+        self.capture_key = capture_key
         self.jpeg = False
         self.fallback = False
         self.layout = dict(TILES)
@@ -98,8 +99,8 @@ class VideoTileSource:
         self.last_data = None
         self.last_captured_at = None
 
-    def set_extra_regions(self, regions):
-        layout, width, height = dict(TILES), ATLAS_SIZE[0], ATLAS_SIZE[1]
+    def set_extra_regions(self, regions, *, include_combat=True):
+        layout, width, height = (dict(TILES), *ATLAS_SIZE) if include_combat else ({}, 0, 0)
         for name, region in regions.items():
             x, y, w, h, *destination = region
             if name in layout or min(x, y) < 0 or min(w, h) <= 0 or x + w > 1920 or y + h > 1080:
@@ -122,6 +123,7 @@ class VideoTileSource:
                     "width": size[0],
                     "height": size[1],
                     "jpeg": self.jpeg,
+                    "captureKey": self.capture_key,
                 },
             )
             if result.get("error") == "canvas_unavailable":
@@ -171,10 +173,10 @@ class VideoTileSource:
 
     async def close(self):
         try:
-            await self.game.browser.page.evaluate("""() => {
-              const state=window.__cloudNteCombatCapture;delete window.__cloudNteCombatCapture;
+            await self.game.browser.page.evaluate("""key => {
+              const state=window[key];delete window[key];
               if(state?.callback)state.video.cancelVideoFrameCallback?.(state.callback);
-            }""")
+            }""", self.capture_key)
         except Exception:
             pass
 
