@@ -623,12 +623,15 @@ class BrowserHeist:
                 if self.floor == 2 and time.monotonic() >= next_gallery_check:
                     frame = await self.tiles()
                     next_gallery_check = time.monotonic() + .25
-                    markers = vision_gallery.enemy_markers(frame.tile("gallery_enemies"))
-                    if len(markers) < 2:
+                    scene = frame.tile("gallery_enemies")
+                    markers = vision_gallery.enemy_markers(scene)
+                    guard = bool(markers) and vision_lift.guard_bar_in(scene)
+                    if guard or (markers and last_alert and frame.frame_id != last_alert.frame_id
+                                 and .12 <= frame.captured_at - last_alert.captured_at < 1.2):
+                        self.event("gallery_exposed", markers=markers, guard_health=guard, frame=frame.frame_id)
+                        raise TaskError("heist_gallery_exposed", "藏品层已确认敌人追击，已停止跑图并退出本轮")
+                    if not markers:
                         last_alert = None
-                    elif last_alert and frame.frame_id != last_alert.frame_id and frame.captured_at - last_alert.captured_at < 1.2:
-                        self.event("gallery_exposed", markers=markers, frame=frame.frame_id)
-                        raise TaskError("heist_gallery_exposed", "藏品层连续两帧出现多个追击标记，已停止跑图并退出本轮")
                     else:
                         last_alert = frame
                 if self.watch_result is False:
@@ -1166,9 +1169,13 @@ class BrowserHeist:
         self.event("exit_available", evidence="暂不撤离后恢复角色界面")
         return True
 
-    async def wait_gallery_crossing(self):
-        self.game.ctx.log("粉爪 · 一号撤离点观察右侧走廊巡逻扫描")
+    async def wait_gallery_crossing(self, *, side_alcove=False):
+        position = "回程壁龛" if side_alcove else "一号撤离点"
+        tile = "gallery_side_wall" if side_alcove else "gallery_aisle"
+        read_light = vision_gallery.side_patrol_light if side_alcove else vision_gallery.patrol_light
+        self.game.ctx.log(f"粉爪 · {position}观察右侧走廊巡逻扫描")
         last_at = near_at = clear_since = None
+        previous = None
         deadline = Timer(22)
         while not deadline.expired():
             frame = await self.tiles()
@@ -1176,20 +1183,24 @@ class BrowserHeist:
                 if last_at is not None and frame.captured_at - last_at > .55:
                     near_at = clear_since = None
                 last_at = frame.captured_at
-                light = vision_gallery.patrol_light(frame.tile("gallery_aisle"))
+                light = read_light(frame.tile(tile))
+                if light != previous:
+                    self.event("gallery_patrol", position=position, light=light)
+                    previous = light
                 if light == "near":
                     near_at = last_at
                 if light == "clear":
                     clear_since = last_at if clear_since is None else clear_since
                     crossed = near_at is not None and last_at - near_at < 3
-                    if last_at - clear_since >= (.20 if crossed else .90):
-                        self.event("gallery_crossing", saw_pass=crossed)
-                        self.game.ctx.log("粉爪 · 一号撤离点右侧走廊已清空，继续跑图")
+                    if ((crossed and last_at - clear_since >= .20)
+                            or (not side_alcove and last_at - clear_since >= .90)):
+                        self.event("gallery_crossing", position=position, saw_pass=crossed)
+                        self.game.ctx.log(f"粉爪 · {position}右侧走廊已清空，继续跑图")
                         return
                 else:
                     clear_since = None
             await self.sleep(.05)
-        raise AbortException("一号撤离点未确认巡逻扫描离开")
+        raise AbortException(f"{position}未确认巡逻扫描离开")
 
     async def walk_until_extract_panel(self, direction=None, time_out=10):
         if direction:
@@ -1207,7 +1218,8 @@ class BrowserHeist:
         # matching OK-NTE's exact timing without a ~2s full-screen OCR delay
         # that would desync LG1/LG2 drone and laser cycles.
         hid = await self.wait_until(self.team_hidden, time_out=4.5, settle_time=.20)
-        await self.wait_until(self.team_visible, time_out=15, settle_time=.35)
+        if not await self.wait_until(self.team_visible, time_out=15, settle_time=.35):
+            raise AbortException(f"乘梯后未确认 LG{expected} 的队伍界面")
         if not hid:
             await self.game.wait_text([f"LG{expected}", FLOOR_TITLES[expected]], FLOOR_REGION,
                                       timeout=8, contains=True)

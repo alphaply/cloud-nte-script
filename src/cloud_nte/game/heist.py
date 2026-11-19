@@ -31,6 +31,16 @@ STOPS = ("elevator1", "elevator2", "loot", "extraction")
 
 
 class CloudHeistPathB(HeistPathB):
+    async def leave_gallery_side_alcove(self):
+        # The next patrol crosses the return lane independently of exit one.
+        # Observe its light from cover. Keep the original total S and D times.
+        await self.send_key_up("f")
+        await self.send_key("s", down_time=.27)
+        await self.task.wait_gallery_crossing(side_alcove=True)
+        await self.send_key_down("f")
+        await self.send_key("s", down_time=.63, after_sleep=.11)
+        await self.send_key("d", down_time=2.02)
+
     async def cross_gallery_to_alcove(self):
         # In the cloud video the full sprint ends at the wall to the right of
         # the niche. Backing away from there puts the display case in the lane.

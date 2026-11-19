@@ -16,6 +16,10 @@ PROMPT_REGION = (1100, 465, 395, 250)
 def lobby_guard_bar(pixels):
     """Look for a guard's red HP fill over its narrower silver gauge, outside the player HUD."""
     scene = cv2.resize(pixels, (960, 540), interpolation=cv2.INTER_AREA)[:480, 35:900]
+    return guard_bar_in(scene)
+
+
+def guard_bar_in(scene):
     blue, green, red = cv2.split(scene.astype(np.int16))
     fill = ((red >= 143) & (green < 100) & (red - green >= 80)
             & (red - blue >= 59) & (abs(green - blue) < 49)).astype(np.uint8)
@@ -23,7 +27,7 @@ def lobby_guard_bar(pixels):
     _, _, components, _ = cv2.connectedComponentsWithStats(fill)
     for x, y, w, h, area in components[1:]:
         if not (4 <= w <= 69 and 1 <= h <= 6 and w >= 2 * h
-                and area >= .6 * w * h and 3 <= y <= 465):
+                and area >= .6 * w * h and 3 <= y <= scene.shape[0] - 15):
             continue
         inner = slice(x + 1, x + w - 1)
         core = red[y:y + h, inner].max(axis=0)

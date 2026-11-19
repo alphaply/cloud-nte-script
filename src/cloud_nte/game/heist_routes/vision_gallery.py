@@ -10,7 +10,8 @@ from cloud_nte.game.heist_routes.vision import ROOT
 REGIONS = {
     "gallery_exit_message": (774, 498, 370, 84),
     "gallery_aisle": (844, 368, 464, 204, 116, 51),
-    "gallery_enemies": (300, 24, 1400, 548, 700, 274),
+    "gallery_side_wall": (1334, 224, 358, 456, 90, 114),
+    "gallery_enemies": (160, 24, 1540, 640, 770, 320),
 }
 
 
@@ -39,12 +40,31 @@ def patrol_light(tile):
     return "unknown"
 
 
+def side_patrol_light(tile):
+    b, g, r = cv2.split(tile.astype(np.int16))
+    glow = np.mean((r > g + 14) & (r > b + 3) & (r > 40))
+    if glow > .45:
+        return "near"
+    if glow < .07 and 6 < np.median(tile) < 65:
+        return "clear"
+    return "unknown"
+
+
 def alcove_center(pixels):
-    """Locate the pedestal or, when Mint covers it, its right wall lamp."""
+    """Locate the recess even when Mint is standing in front of the pedestal."""
     scene = cv2.cvtColor(cv2.resize(pixels, (960, 540), interpolation=cv2.INTER_AREA), cv2.COLOR_BGR2GRAY)
+    lintel = pattern("gallery_alcove_lintel")
+    best, center = .72, None
+    for scale in (.65, .75, .85, .95, 1., 1.1, 1.2, 1.35):
+        needle = cv2.resize(lintel, None, fx=scale, fy=scale)
+        _, score, _, (x, _) = cv2.minMaxLoc(cv2.matchTemplate(scene[:208, 125:837], needle, cv2.TM_CCOEFF_NORMED))
+        if score > best:
+            best = score
+            center = (125 + x + needle.shape[1] / 2) / 960
+    if center is not None:
+        return center
     pedestal = pattern("gallery_alcove_pedestal")
     lamp = pattern("gallery_alcove_lamp")
-    best, center = .72, None
     for scale in (.55, .65, .75, .85, .95, 1.0, 1.08):
         needle = cv2.resize(pedestal, None, fx=scale, fy=scale)
         _, score, _, (x, _) = cv2.minMaxLoc(cv2.matchTemplate(scene[125:440, 80:880], needle, cv2.TM_CCOEFF_NORMED))
@@ -76,7 +96,8 @@ def enemy_markers(tile):
         if score < .73:
             break
         b, g, r = cv2.split(tile[y:y+h, x:x+w].astype(np.int16))
-        if np.count_nonzero((r > 150) & (r - g > 15) & (r - b > 7) & (g > 95)) >= 55:
+        outside_minimap = x + w // 2 > 65 or y + h // 2 > 112
+        if outside_minimap and np.count_nonzero((r > 150) & (r - g > 15) & (r - b > 7) & (g > 95)) >= 55:
             points.append((x + w // 2, y + h // 2))
         scores[max(0, y-h):y+h+1, max(0, x-w):x+w+1] = -1
     return points
