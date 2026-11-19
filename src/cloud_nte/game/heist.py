@@ -709,6 +709,13 @@ async def retreat_if_inside(game):
         raise TaskError("heist_exit_unconfirmed", "副本退出未确认，已停止后续粉爪操作")
 
 
+def settlement_amount(hits, *, require_cash_label=False):
+    label = "本局收益" if require_cash_label else ""
+    matches = [match for hit in hits if hit.score >= .85
+               and (match := re.fullmatch(label + r"[xX×]?(\d+(?:,\d{3})*)", normalized_text(hit.text)))]
+    return int(matches[0][1].replace(",", "")) if len(matches) == 1 else None
+
+
 async def extract(game):
     await game.wait_text("安全撤离", (.16, .12, .66, .34), contains=True, timeout=5)
     button = await game.wait_text("确认撤离", EXTRACT_BUTTON, timeout=5)
@@ -720,16 +727,24 @@ async def extract(game):
             raise
         raise TaskError("heist_extract_unconfirmed", "已提交撤离，结算画面未确认",
                         details={"cause": error.code}) from error
-    evidence = await game.capture_evidence(f"heist_settlement_{time.time_ns()}", fresh=False)
     rewards = {}
-    for name, region in {"heist_cash": (.365, .397, .282, .096),
-                         "heist_coins": (.615, .556, .084, .060),
+    # The large animated counter first reports a fraction of the payout. Its
+    # final smaller label and amount fit in this region together.
+    previous_cash = None
+    for _ in range(4):
+        await asyncio.sleep(.45)
+        cash = settlement_amount(await game.texts((.365, .397, .282, .096), fresh=True),
+                                 require_cash_label=True)
+        if cash is not None and cash == previous_cash:
+            rewards["heist_cash"] = cash
+            break
+        previous_cash = cash
+    evidence = await game.capture_evidence(f"heist_settlement_{time.time_ns()}", fresh=False)
+    for name, region in {"heist_coins": (.615, .556, .084, .060),
                          "heist_loot_value": (.546, .316, .079, .059)}.items():
-        amounts = [value for hit in await game.texts(region) if hit.score >= .85
-                   and (value := re.fullmatch(r"(?:本局收益)?[xX×]?(\d+(?:[,，]\d{3})*)",
-                                              normalized_text(hit.text)))]
-        if len(amounts) == 1:
-            rewards[name] = int(re.sub(r"[,，]", "", amounts[0][1]))
+        amount = settlement_amount(await game.texts(region))
+        if amount is not None:
+            rewards[name] = amount
     try:
         await game.wait_map(timeout=40)
         if await inside(game):

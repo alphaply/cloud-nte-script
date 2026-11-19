@@ -51,9 +51,12 @@ def patrol_light(tile):
 def side_patrol_light(tile):
     b, g, r = cv2.split(tile.astype(np.int16))
     glow = np.mean((r > g + 14) & (r > b + 3) & (r > 40))
-    if glow > .45:
+    # From the deeper side of the niche only the reflected sweep reaches
+    # the wall. Even at its peak, its red channel can stay below 30.
+    reflection = np.mean((r >= 20) & (r >= g + 7) & (r >= b))
+    if glow > .45 or reflection > .57:
         return "near"
-    if glow < .07 and 6 < np.median(tile) < 65:
+    if glow < .07 and reflection < .12 and 6 < np.median(tile) < 65:
         return "clear"
     return "unknown"
 

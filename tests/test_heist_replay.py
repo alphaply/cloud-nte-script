@@ -370,6 +370,12 @@ def test_archive_crossing_waits_for_the_wall_and_the_floor_to_clear():
     assert states == ["near", "clear", "unknown", "unknown", "near"]
 
 
+def test_return_alcove_detects_the_patrol_reflected_on_the_dark_wall():
+    tiles = cv2.imread(str(FIXTURES / "heist_lg1/alcove_patrol_shadow.png"))
+    states = [vision_gallery.side_patrol_light(tile) for tile in np.vsplit(tiles, 7)]
+    assert states == ["clear", "near", "near", "clear", "unknown", "near", "clear"]
+
+
 async def test_vault_safe_recovery_walks_the_aisle_before_approaching_the_back_case(monkeypatch):
     task = fake_route()
     task.segment = "LG2 WP3镭射房"
@@ -659,6 +665,23 @@ async def test_uncertain_extraction_cannot_submit_again():
         await heist.extract(game)
     assert raised.value.code == "heist_extract_unconfirmed"
     game.tap.assert_awaited_once_with(.6, .7, settle=.2)
+
+
+async def test_extraction_saves_the_final_counter_from_the_receipt(monkeypatch):
+    def hits(*texts):
+        return [SimpleNamespace(text=text, score=.98) for text in texts]
+
+    game = SimpleNamespace(wait_text=AsyncMock(return_value=SimpleNamespace(x=.6, y=.7)),
+                           tap=AsyncMock(), texts=AsyncMock(side_effect=[
+                               hits("局收益", "2"), hits("本局收益×81,744"), hits("本局收益×136,275"),
+                               hits("本局收益×136,275"), hits("x439"), hits("×54,510")]),
+                           capture_evidence=AsyncMock(return_value="receipt.png"), wait_map=AsyncMock())
+    monkeypatch.setattr(heist.asyncio, "sleep", AsyncMock())
+    monkeypatch.setattr(heist, "inside", AsyncMock(return_value=False))
+    result = await heist.extract(game)
+    assert (result["heist_cash"], result["heist_coins"], result["heist_loot_value"]) == (136275, 439, 54510)
+    assert result["settlement_evidence"] == "receipt.png"
+    game.tap.assert_awaited_once()
 
 
 def test_exit_preview_fits_capture_tile_at_recorded_position():
