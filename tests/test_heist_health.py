@@ -68,6 +68,19 @@ async def test_exact_read_retries_missing_slash_on_same_frame():
     assert vision.text.call_count == 2
 
 
+async def test_runner_entry_health_when_fill_shows_through_between_the_numbers():
+    runtime = Path(__file__).parents[1] / ".runtime"
+    if not (runtime / "ocr-config.yaml").exists():
+        pytest.skip("Local OCR runtime is not installed")
+    sample = cv2.imread(str(Path(__file__).parent / "fixtures/heist_lg1/runner_entry_health.png"))
+    tiles = corridor_tiles(0)
+    tiles.pixels[:111, :444] = sample[:111]
+    tiles.pixels[70:97, 444:759] = sample[111:, :315]
+    reading = await read_health(tiles, Vision(runtime), exact=True)
+    assert (reading.active_slot, reading.hp, reading.hp_max) == (3, 8055, 13606)
+    assert not reading.is_approximate
+
+
 @pytest.fixture
 def trial03():
     path = Path(__file__).parent / "fixtures/heist_lg1/fighter_health_ultimate_03.webp"

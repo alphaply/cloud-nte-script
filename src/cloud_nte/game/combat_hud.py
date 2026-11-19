@@ -95,7 +95,9 @@ def portrait_tiles(crops):
 def parse_health(hits):
     candidates = []
     for hit in hits:
-        match = re.fullmatch(r"(\d{1,7})/(\d{1,7})", normalized_text(hit.text))
+        # A partially filled white bar can be visible between the slash
+        # and the maximum. Its short horizontal stroke is recognized as '-'.
+        match = re.fullmatch(r"(\d{1,7})/-?(\d{1,7})", normalized_text(hit.text))
         if hit.score >= 0.85 and 0.42 < hit.x < 0.59 and 0.92 < hit.y < 0.96 and match:
             current, maximum = map(int, match.groups())
             if 0 <= current <= maximum and maximum > 0:
