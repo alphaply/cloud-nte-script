@@ -382,27 +382,44 @@ def test_register_recognizes_the_approaching_sweep_before_mint_jumps():
         "clear", "near", "near", "near", "clear", "clear", "clear"]
 
 
-def test_first_exit_map_distinguishes_the_sofa_from_the_far_side_of_the_knight():
-    tiles = cv2.imread(str(FIXTURES / "heist_lg1/first_exit_knight_minimaps.png"))
-    frame = np.zeros((540, 960, 3), np.uint8)
-    for tile, expected in zip(np.vsplit(tiles, 4), [None, (72, 135), (72, 106), (72, 70)]):
-        frame[32:107, 41:116] = tile
-        assert vision_gallery.minimap_position(frame, "first_exit_knights") == expected
+def test_first_exit_railing_is_confirmed_only_after_passing_both_knights():
+    tiles = cv2.imread(str(FIXTURES / "heist_lg1/first_exit_rails.webp"))
+    frame = np.zeros((270, 480, 3), np.uint8)
+    for tile, expected in zip(np.vsplit(tiles, 6), (False, False, False, False, True, True)):
+        frame[130:254, 70:440] = tile
+        assert vision_gallery.first_exit_railing(frame) == expected
 
 
-async def test_first_exit_burrow_restores_the_runner_after_clearing_the_knight(monkeypatch):
+async def test_first_exit_burrow_restores_the_runner_after_clearing_the_knight():
     task = fake_route({"method": "shift", "avoider": 1, "fighters": [2, 4], "runner": 3, "route": "B"})
-    task.game.frame = AsyncMock(side_effect=[SimpleNamespace(pixels=None, captured_at=t) for t in (1., 2.)])
+    task.wait_until = AsyncMock(return_value=True)
     task.sleep, task.send_key_down, task.send_key_up = AsyncMock(), AsyncMock(), AsyncMock()
     route = heist.CloudHeistPathB(task)
     route.switch_to_avoider, route.switch_to_runner = AsyncMock(), AsyncMock()
-    monkeypatch.setattr(vision_gallery, "minimap_position", Mock(side_effect=[(72, 110), (72, 75)]))
     await route.pass_first_exit_knights()
     assert task.send_key_down.await_args_list == [call("s"), call("lshift"), call("f")]
     assert task.send_key_up.await_args_list == [call("f"), call("lshift"), call("s")]
     route.switch_to_avoider.assert_awaited_once_with(check_switched=True)
     route.switch_to_runner.assert_awaited_once_with(check_switched=True)
-    assert task.sleep.await_args.args[0] == pytest.approx(57 / 35)
+    task.wait_until.assert_awaited_once()
+
+
+async def test_office_lift_retries_an_interrupted_pick_before_boarding():
+    task = fake_route()
+    task.send_key = AsyncMock()
+    task.wait_until = AsyncMock(side_effect=[True, True, "locked", True, True, "open"])
+    task.clear_current_combat = AsyncMock()
+    task.align_office_lift_lock = AsyncMock(return_value=True)
+    assert await task.unlock_office_lift()
+    assert task.send_key.await_args_list == [call("f"), call("f")]
+    task.clear_current_combat.assert_awaited_once_with(office_lift=True)
+    task.align_office_lift_lock.assert_awaited_once()
+
+
+def test_office_lift_requires_the_actual_lg2_destination():
+    tiles = cv2.imread(str(FIXTURES / "heist_lg1/office_lg2_prompt.webp"))
+    assert [heist.vision_lift.office_lg2_prompt(t) for t in np.vsplit(tiles, 6)] == [
+        False, False, False, False, True, True]
 
 
 async def test_vault_safe_recovery_walks_the_aisle_before_approaching_the_back_case(monkeypatch):
@@ -419,6 +436,17 @@ async def test_vault_safe_recovery_walks_the_aisle_before_approaching_the_back_c
     task.send_key_up.assert_awaited_once_with("f")
     task.send_key_down.assert_awaited_once_with("f")
     task.wait_for_safe_loot.assert_awaited_with(time_out=10, raise_timeout=True)
+
+
+async def test_short_post_safe_strafe_returns_to_the_recorded_side_door_approach():
+    task = fake_route()
+    task.send_key, task.send_key_up, task.send_key_down, task.sleep = (AsyncMock() for _ in range(4))
+    route = heist.CloudHeistPathB(task)
+    route.vault_position = AsyncMock(side_effect=[(63, 54), (63, 72), (103, 72)])
+    await route.cross_rear_safe_aisle()
+    assert [op.args[0] for op in task.send_key.await_args_list] == ["w", "a"]
+    assert task.send_key_down.await_args_list == [call("a"), call("f")]
+    assert task.send_key_up.await_args_list == [call("a"), call("f")]
 
 
 def test_second_gate_is_to_the_left_of_the_plant_at_the_end_of_the_desk_aisle():

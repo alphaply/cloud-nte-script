@@ -1044,9 +1044,7 @@ class HeistPathA(HeistPath):
         await self.sleep(1.17)
         await self.send_key_up("s")
         await self.sleep(0.10)
-        await self.send_key_down("a")
-        await self.sleep(2.40)
-        await self.send_key_up("a")
+        await self.cross_rear_safe_aisle()
         await self.sleep(0.11)
         await self.send_key_down("s")
         await self.sleep(0.63)
@@ -1259,6 +1257,11 @@ class HeistPathA(HeistPath):
 
     async def wait_at_gallery_register(self):
         await self.sleep(0.11)
+
+    async def cross_rear_safe_aisle(self):
+        await self.send_key_down("a")
+        await self.sleep(2.40)
+        await self.send_key_up("a")
 
     async def pass_first_exit_knights(self):
         await self.send_key_down("s")

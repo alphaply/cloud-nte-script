@@ -211,7 +211,12 @@ def laser_corridor(pixels):
     return beams, (center, width)
 
 
-def minimap_position(pixels, map_name):
+def first_exit_railing(pixels):
+    scene = cv2.resize(pixels, (480, 270), interpolation=cv2.INTER_AREA)
+    return label_visible(scene[130:254, 70:440], "first_exit_railing", .84)
+
+
+def vault_minimap_position(pixels):
     """Match the visible minimap walls, masking the player, HUD and unmapped cells."""
     scene = cv2.resize(pixels, (960, 540), interpolation=cv2.INTER_AREA)
     tile = scene[32:107, 41:116]
@@ -222,7 +227,7 @@ def minimap_position(pixels, map_name):
         return None
     mask = visible.astype(np.float32)
     radar = cv2.cvtColor(tile, cv2.COLOR_BGR2GRAY).astype(np.float32)
-    plan = pattern(map_name)
+    plan = pattern("vault_minimap")
     known = (plan != 255).astype(np.float32)
     walls = plan.astype(np.float32) * known
 
@@ -245,10 +250,6 @@ def minimap_position(pixels, map_name):
     if peak - scores.max() < .09:
         return None
     return x + 37, y + 37
-
-
-def vault_minimap_position(pixels):
-    return minimap_position(pixels, "vault_minimap")
 
 
 def enemy_markers(tile):

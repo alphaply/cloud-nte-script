@@ -92,6 +92,17 @@ def elevator_prompt(tile):
     return None
 
 
+def office_lg2_prompt(tile):
+    gray = cv2.cvtColor(tile, cv2.COLOR_BGR2GRAY)
+    scores = cv2.matchTemplate(gray, template("office_lg2_destination"), cv2.TM_CCOEFF_NORMED)
+    return cv2.minMaxLoc(scores)[1] >= .82
+
+
+def office_lift_unlocked(pixels):
+    scene = cv2.resize(pixels, (512, 288), interpolation=cv2.INTER_AREA)
+    return next(framed_lift_fans(scene), None) is not None
+
+
 def blocked_at_security_jamb(pixels):
     gray = cv2.cvtColor(cv2.resize(pixels, (960, 540)), cv2.COLOR_BGR2GRAY)
     region = gray[26:106, 100:565]

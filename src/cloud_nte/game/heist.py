@@ -31,6 +31,25 @@ STOPS = ("elevator1", "elevator2", "loot", "extraction")
 
 
 class CloudHeistPathB(HeistPathB):
+    async def vault_position(self):
+        frame = await self.task.game.frame(fresh=True)
+        return await asyncio.to_thread(vision_gallery.vault_minimap_position, frame.pixels)
+
+    async def follow_vault_aisle(self, position, steps):
+        for axis, target, tolerance in steps:
+            for attempt in range(4):
+                if position is None:
+                    raise TaskError("heist_vault_safe_position", "镭射房展柜间未能辨认小地图")
+                delta = target - position[axis]
+                if abs(delta) <= tolerance:
+                    break
+                if attempt == 3:
+                    raise TaskError("heist_vault_safe_position", "沿镭射房地毯前进时被展柜挡住")
+                positive, negative = ("a", "d") if axis == 0 else ("w", "s")
+                await self.send_key(positive if delta > 0 else negative,
+                                    down_time=min(3.9, .06 + abs(delta)/23), after_sleep=.20)
+                position = await self.vault_position()
+
     async def wait_for_safe_loot(self, time_out=10, raise_timeout=False):
         if self.task.segment != "LG2 WP3镭射房" or not raise_timeout:
             return await self.task.wait_for_safe_loot(time_out, raise_timeout)
@@ -38,11 +57,7 @@ class CloudHeistPathB(HeistPathB):
         if await self.task.wait_for_safe_loot(time_out=initial_wait):
             return True
 
-        async def location():
-            frame = await self.task.game.frame(fresh=True)
-            return await asyncio.to_thread(vision_gallery.vault_minimap_position, frame.pixels)
-
-        position = await location()
+        position = await self.vault_position()
         if position is None:
             return await self.task.wait_for_safe_loot(time_out=time_out - initial_wait, raise_timeout=True)
         # The recorded jumps can end on the boxes at the front of the case.
@@ -54,21 +69,21 @@ class CloudHeistPathB(HeistPathB):
             await self.send_key_down("f")
             await self.task.finish_safe_loot()
             return True
-        for axis, target, tolerance in ((0, vision_gallery.VAULT_AISLE_X, 3), (1, 66, 3), (0, 60, 4)):
-            for attempt in range(4):
-                if position is None:
-                    raise TaskError("heist_vault_safe_position", "重新靠近保险箱时未能辨认小地图")
-                delta = target - position[axis]
-                if abs(delta) <= tolerance:
-                    break
-                if attempt == 3:
-                    raise TaskError("heist_vault_safe_position", "沿镭射房地毯接近保险箱时被展柜挡住")
-                positive, negative = ("a", "d") if axis == 0 else ("w", "s")
-                await self.send_key(positive if delta > 0 else negative,
-                                    down_time=min(3.9, .06 + abs(delta)/23), after_sleep=.20)
-                position = await location()
+        await self.follow_vault_aisle(position, ((0, vision_gallery.VAULT_AISLE_X, 3), (1, 66, 3), (0, 60, 4)))
         await self.send_key_down("f")
         return await self.task.wait_for_safe_loot(time_out=time_out, raise_timeout=True)
+
+    async def cross_rear_safe_aisle(self):
+        await super().cross_rear_safe_aisle()
+        position = await self.vault_position()
+        # A clean strafe ends at (103, 72), before the two jumps toward the
+        # side door. A knockback can leave Mint behind the preceding case.
+        if position is not None and 38 <= position[0] < 94 and 42 <= position[1] <= 95:
+            await self.send_key_up("f")
+            self.task.event("vault_side_door_alignment", position=position)
+            self.task.game.ctx.log("粉爪 · 后排保险箱旁横移受阻，回到展柜间过道再接侧门跳跃")
+            await self.follow_vault_aisle(position, ((1, 72, 3), (0, 103, 3)))
+            await self.send_key_down("f")
 
     async def approach_archive_door(self):
         await super().approach_archive_door()
@@ -284,27 +299,18 @@ class CloudHeistPathB(HeistPathB):
             await self.sleep(.08)
             await self.send_key_down("lshift")
             try:
-                first = None
-                deadline = time.monotonic() + 7
-                await self.sleep(1.3)
-                while time.monotonic() < deadline:
+                # The stone rail stops the burrow at the foot of Mint's jump.
+                # Release here even when the two levels overlap on the minimap.
+                await self.sleep(3.60)
+
+                async def at_rail():
                     frame = await self.task.game.frame(fresh=True)
-                    position = await asyncio.to_thread(vision_gallery.minimap_position, frame.pixels, "first_exit_knights")
-                    if position is not None:
-                        y = position[1]
-                        if first is None:
-                            first = (y, frame.captured_at)
-                        if y <= 86:
-                            # Keep the recorded S endpoint for Mint's ledge jump.
-                            # Estimate burrow speed only along this straight aisle.
-                            elapsed = frame.captured_at - first[1]
-                            speed = (first[0] - y) / elapsed if elapsed > .40 else 36
-                            await self.sleep(max(0., y - 18) / min(65, max(23, speed)))
-                            self.task.event("first_exit_knights_passed", position=position)
-                            break
-                    await self.sleep(.10)
-                else:
-                    raise TaskError("heist_first_exit_lane", "一号出口潜行后未确认越过骑士像")
+                    return vision_gallery.first_exit_railing(frame.pixels)
+
+                if not await self.task.wait_until(at_rail, time_out=4, settle_time=.18):
+                    raise TaskError("heist_first_exit_lane", "一号出口潜行后未到跳台石栏")
+                self.task.event("first_exit_knights_passed", landmark="stone_rail")
+                self.task.game.ctx.log("粉爪 · 已潜行到一号出口石栏，薄荷接手翻栏")
             finally:
                 await self.send_key_up("lshift")
         finally:

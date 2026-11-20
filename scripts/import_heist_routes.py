@@ -105,6 +105,11 @@ def browser_source(source):
         result = result[:begin] + b'        await self.leave_gallery_side_alcove()\n' + result[begin+len(departure):]
         pos = result.index(b'    async def lg2_wp2_to_exit2(')
         result = result[:pos] + b'    async def leave_gallery_side_alcove(self):\n' + departure + b'\n' + result[pos:]
+        walk = (b'        await self.send_key_down("a")\n        await self.sleep(2.40)\n'
+                b'        await self.send_key_up("a")\n')
+        begin = result.index(walk, result.index(b'    async def lg2_wp3_in_layzer_room('))
+        result = (result[:begin] + b'        await self.cross_rear_safe_aisle()\n' + result[begin+len(walk):]
+                  + b'\n    async def cross_rear_safe_aisle(self):\n' + walk)
         walk = (b'        await self.send_key_down("w")\n        await self.sleep(4.40)\n'
                 b'        await self.send_key_up("w")\n')
         begin = result.index(walk, result.index(b'    async def lg2_wp4('))

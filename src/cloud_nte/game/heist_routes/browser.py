@@ -954,6 +954,8 @@ class BrowserHeist:
             self.lobby_locks = min(self.lobby_locks + 1, 2)
         vault_safe = self.roles["route"] == "B" and is_lock and self.segment == "LG2 WP3镭射房"
         prompt = self.force_open_prompt if lobby_lock or (office_lift and is_lock) or vault_safe else self.find_interac
+        if office_lift and not is_lock:
+            prompt = self.office_lift_destination
         second_gate = lobby_lock and self.lobby_locks == 2
         aligned = second_gate and await self.align_security_gate()
         if office_lift and is_lock:
@@ -963,7 +965,7 @@ class BrowserHeist:
         if second_gate and not found and not aligned and await self.align_security_gate():
             found = await self.wait_until(prompt, time_out=.8)
         if interact and direction is not None:
-            stop_sleep = .12 if second_gate else key_up_sleep
+            stop_sleep = .12 if second_gate or office_lift else key_up_sleep
             await self.send_key_up(direction, after_sleep=stop_sleep)
         if not found and lobby_lock and self.lobby_locks == 2:
             found = await self.realign_reception_desk(prompt, key_up_sleep)
@@ -978,6 +980,8 @@ class BrowserHeist:
             return True
         if lobby_lock:
             return await self.unlock_lobby_door()
+        if office_lift and is_lock:
+            return await self.unlock_office_lift()
 
         async def gone():
             return not await prompt()
@@ -1000,12 +1004,41 @@ class BrowserHeist:
         if is_lock:
             started = await self.wait_until(self.is_lock_pick_active, settle_time=.5, time_out=2)
             self.event("lock_animation", seen=bool(started))
-            if office_lift and not started:
-                raise AbortException("第二部电梯未确认开始撬锁")
             if not await self.wait_until(self.lock_pick_finished, settle_time=.5):
                 raise AbortException(f"{self.segment}：撬锁动画未结束")
             return not await prompt()
         return True
+
+    async def office_lift_destination(self):
+        return vision_lift.office_lg2_prompt((await self.tiles()).tile("lift_prompt"))
+
+    async def unlock_office_lift(self):
+        async def outcome():
+            if await self.force_open_prompt():
+                return "locked"
+            if await self.office_lift_destination():
+                return "open"
+            frame = await self.game.frame(fresh=True)
+            if vision_lift.office_lift_unlocked(frame.pixels):
+                return "open"
+
+        for attempt in range(3):
+            await self.send_key("f")
+            started = await self.wait_until(self.is_lock_pick_active, settle_time=.30, time_out=2.5)
+            self.event("lock_animation", seen=bool(started), attempt=attempt + 1)
+            if started:
+                await self.wait_until(self.lock_pick_finished, settle_time=.50, time_out=13)
+            result = await self.wait_until(outcome, time_out=3.5, settle_time=.12)
+            if result == "open":
+                return True
+            if attempt == 2:
+                break
+            if started and result == "locked":
+                self.game.ctx.log("粉爪 · 第二部电梯撬锁被打断，战斗位清掉门边守卫后重新开锁")
+                await self.clear_current_combat(office_lift=True)
+            if not await self.align_office_lift_lock():
+                break
+        raise AbortException("第二部电梯未确认解锁或开门")
 
     async def align_office_lift_lock(self):
         if await self.wait_until(self.force_open_prompt, time_out=.65):
@@ -1437,14 +1470,21 @@ class BrowserHeist:
         if self.stop_after == name:
             raise StageReached
 
-    async def clear_current_combat(self):
+    async def clear_current_combat(self, *, office_lift=False):
         async def has_bar(min_width):
             frame = await self.game.frame(fresh=True)
-            return vision.enemy_bar(frame.pixels, min_width)
+            return (vision.enemy_bar(frame.pixels, min_width)
+                    or (office_lift and vision_lift.lobby_guard_bar(frame.pixels)))
 
         keys = [key for key in self.config[self.CONF_FIGHTER] if key not in self._dead_fighter_keys]
+        sakiri = str(self.roles.get("sakiri_slot"))
+        if office_lift and sakiri in keys:
+            keys = [sakiri, *(key for key in keys if key != sakiri)]
         key = await self._begin_character_switch(self.ROLE_FIGHTER, keys, check_switched=True)
-        await self.wait_until(lambda: has_bar(100))
+        if office_lift:
+            await self.send_key("e", down_time=.85 if key == sakiri else .10)
+        else:
+            await self.wait_until(lambda: has_bar(100))
         deadline, no_enemy, no_team = Timer(60), None, None
         while not deadline.expired():
             if self.fighter_needs_relief():
@@ -1463,7 +1503,8 @@ class BrowserHeist:
                 if now - no_team > 1 and await self.revive_dialog():
                     key = await self.recover_switch(self.ROLE_FIGHTER, keys[keys.index(key):])
                     no_team = None
-            await self.send_key(key)
+            if not office_lift:
+                await self.send_key(key)
             if await has_bar(10):
                 no_enemy = None
             else:
