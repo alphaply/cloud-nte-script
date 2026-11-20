@@ -118,9 +118,9 @@ async def open_party(game):
     raise TaskError("party_open_failed", "未打开编队页面")
 
 
-async def _read_party(game, *, require_active, require_full, slot, reuse):
+async def _read_party(game, *, require_active, require_full, require_slot, slot, reuse):
     state = await wait_panel(game, slot=slot, active=True if require_active else None, reuse=reuse,
-                             require_slot=require_full)
+                             require_slot=require_slot or require_full)
     if not state or (require_full and state.slot is None):
         raise TaskError("party_not_active", "未确认目标编队与启用状态")
     # Crop the labels, not the decorative level/name text elsewhere in the panel.
@@ -146,10 +146,10 @@ async def _read_party(game, *, require_active, require_full, slot, reuse):
     return {"slot": state.slot, "members": list(names)}
 
 
-async def read_party(game, *, require_active=False, require_full=True, slot=None):
+async def read_party(game, *, require_active=False, require_full=True, require_slot=False, slot=None):
     for attempt in range(3):
         try:
-            return await _read_party(game, require_active=require_active, require_full=require_full,
+            return await _read_party(game, require_active=require_active, require_full=require_full, require_slot=require_slot,
                                      slot=slot, reuse=attempt == 0)
         except TaskError as error:
             if attempt == 2 or error.code not in {"party_members_unreadable", "combat_party_unreadable"}:
@@ -208,7 +208,8 @@ async def close_party(game):
 async def activate(game, expected, *, previewed=False):
     if not previewed:
         await open_party(game)
-        observed = await inspect_preset(game, expected["slot"])
+        await focus_preset(game, expected["slot"])
+        observed = await read_party(game, slot=expected["slot"], require_full=False)
         if observed != expected:
             raise TaskError("party_members_changed", "预设角色已改变，停止切换以便重新核对")
     await enable_selected(game, await focus_preset(game, expected["slot"]))
@@ -256,7 +257,7 @@ async def restore_pending(game):
     phase = "exit"
     try:
         await game.browser.input.release()
-        from cloud_nte.game.heist import retreat_if_inside
+        from cloud_nte.game.modules.heist.task import retreat_if_inside
 
         await retreat_if_inside(game)
         if snapshot.get("restore", True):

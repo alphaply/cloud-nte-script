@@ -7,6 +7,7 @@ from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 from pydantic import Field, field_validator, model_validator
 
 from cloud_nte.combat_profiles import ProfilePack
+from cloud_nte.game.modules.heist.config import HeistConfig
 from cloud_nte.schemas import CloudParams, StrictModel
 
 StepId = Literal[
@@ -171,89 +172,6 @@ class CityConfig(StrictModel):
 
 class WitchConfig(StrictModel):
     choice: Literal["战斗祝福", "失传轶闻", "寻宝线索"] = "战斗祝福"
-
-
-HeistPartySlot = Annotated[int, Field(ge=1, le=4, strict=True)]
-
-
-class HeistConfig(StrictModel):
-    team_slot: int | None = Field(default=None, ge=1, le=10)
-    runner: str = "薄荷"
-    avoider: str = ""
-    runner_slot: HeistPartySlot | None = 3
-    avoider_slot: HeistPartySlot | None = 1
-    fighters: list[str] = Field(default_factory=list, max_length=4)
-    fighter_slots: list[HeistPartySlot] | None = Field(default_factory=lambda: [2, 4], max_length=4)
-    route: Literal["B", "C"] = "B"
-    avoid_method: Literal["shift", "attack", "g"] = "shift"
-    check_camera: bool = True
-    restore_party: bool = True
-    max_retries: int = Field(default=2, ge=0, le=2)
-    max_rounds: int = Field(default=1, ge=1, le=100)
-    max_minutes: int = Field(default=30, ge=1, le=240)
-
-    @field_validator("fighter_slots")
-    @classmethod
-    def distinct_fighter_slots(cls, slots):
-        if slots is not None and len(slots) != len(set(slots)):
-            raise ValueError("战斗号位不能重复")
-        return slots
-
-    @model_validator(mode="before")
-    @classmethod
-    def normalize_saved_heist(cls, value):
-        if not isinstance(value, dict):
-            return value
-        settings = value.copy()
-        if "avoid_method" not in settings:
-            legacy_method = {"翳": "shift", "浔": "attack", "残虹": "g"}
-            settings["avoid_method"] = legacy_method.get(settings.get("avoider"), "shift")
-        # Saved name-based roles still follow their character across party presets.
-        if settings.get("runner"):
-            settings.setdefault("runner_slot", None)
-        if "avoider" in settings:
-            settings.setdefault("avoider_slot", None)
-        if settings.get("fighters"):
-            settings.setdefault("fighter_slots", None)
-        if settings.get("route") == "auto":
-            settings["route"] = "C" if settings["avoid_method"] == "g" else "B"
-        elif settings.get("route") == "A":
-            settings.update(route="B", avoider_slot=None, avoider="")
-        return settings
-
-
-# Opt-in presets for Route B and Route C quick configuration in WebUI.
-HEIST_TEST_TEAM = HeistConfig(
-    team_slot=1, avoid_method="shift", avoider_slot=1, runner_slot=3,
-    fighter_slots=[2, 4], restore_party=False, route="B",
-).model_dump(exclude_unset=True)
-
-HEIST_PRESETS = [
-    {
-        "id": "route_b_shift",
-        "name": "路线 B · 翳（长按 Shift）",
-        "description": "1 号翳长按 Shift，3 号薄荷跑图，2/4 号位战斗。早雾在第一部电梯前长按 E 后原地跳攻。",
-        "config": HEIST_TEST_TEAM,
-    },
-    {
-        "id": "route_b_attack",
-        "name": "路线 B · 浔（长按攻击）",
-        "description": "1 号浔长按普攻时停避战，3 号薄荷跑图，2/4 号位战斗清怪。",
-        "config": HeistConfig(
-            team_slot=None, avoid_method="attack", avoider_slot=1, runner_slot=3,
-            fighter_slots=[2, 4], restore_party=True, route="B",
-        ).model_dump(exclude_unset=True),
-    },
-    {
-        "id": "route_c_cankou",
-        "name": "路线 C · 残虹（点按 G）",
-        "description": "1 号残虹点按 G 隐身穿大厅与藏品层，3 号薄荷跑图，2/4 号位战斗备用。",
-        "config": HeistConfig(
-            team_slot=None, avoid_method="g", avoider_slot=1, runner_slot=3,
-            fighter_slots=[2, 4], restore_party=True, route="C",
-        ).model_dump(exclude_unset=True),
-    },
-]
 
 
 class OverworldConfig(StrictModel):

@@ -35,21 +35,6 @@ function apply(asDefault=false) {
     message.warning('请填写赠礼角色名称')
     return
   }
-  if (selected.value.kind==='heist' && form.value.heist) {
-    const h = form.value.heist
-    if (h.route === 'C' && h.avoider_slot == null && !h.avoider) {
-      message.warning('路线 C 需要选择残虹所在的避战号位')
-      return
-    }
-    if (h.runner_slot == null && !h.runner) {
-      message.warning('请选择跑图位（薄荷）')
-      return
-    }
-    if (!(h.fighter_slots?.length) && !(h.fighters?.length)) {
-      message.warning('请至少选择一个战斗号位')
-      return
-    }
-  }
   if (asDefault || common.value) {
     emit('common',selected.value.kind,cloneData(form.value))
     if (common.value) selected.value=undefined

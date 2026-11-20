@@ -1,0 +1,210 @@
+"""Read the browser equivalents of OK-NTE's heist labels."""
+
+import base64
+import json
+from functools import lru_cache
+from pathlib import Path
+
+import cv2
+import numpy as np
+
+from cloud_nte.game.combat_hud import reference_frame
+
+ROOT = Path(__file__).with_name("assets")
+REGIONS = {
+    "prompt": (1100, 459, 230, 263),
+    # BaseNTETask.interac_box: 1.6 template widths by 6 template heights.
+    "interactable": (1138, 443, 75, 293),
+    # OK-NTE heist_lock_pick box, scaled about its center by 1.5 at 1920x1080.
+    "lock": (1108, 523, 75, 96),
+    "timer": (20, 274, 120, 90),
+    "exit": (346, 220, 290, 180),
+    "team": (916, 980, 98, 56),
+    "close": (1740, 22, 180, 121),
+    "dialog_skip": (1790, 27, 123, 79),
+}
+FEATURES = {
+    "interactable": "interactable",
+    "heist_interac_lock_pick": "prompt",
+    "heist_timer": "timer",
+    "heist_exit_panel": "exit",
+    "health_bar_slash": "team",
+    "close_button": "close",
+    "skip_dialog": "dialog_skip",
+}
+
+
+@lru_cache(maxsize=1)
+def templates():
+    meta = json.loads((ROOT / "manifest.json").read_text(encoding="utf-8"))
+    images = {}
+    for name, position in meta.items():
+        image = cv2.imread(str(ROOT / f"{name}.png"))
+        if image is None:
+            raise ValueError(f"Missing OK-NTE template {name}")
+        scale = 1920 / position["width"]
+        images[name] = cv2.resize(image, None, fx=scale, fy=scale, interpolation=cv2.INTER_AREA)
+    return images
+
+
+@lru_cache(maxsize=1)
+def interaction_mask():
+    rim = cv2.inRange(templates()["interactable"], (119, 71, 197), (133, 78, 221))
+    return cv2.dilate(rim, np.ones((4, 4), np.uint8))
+
+
+def match(pixels, name, threshold=.8):
+    pattern = templates()[name]
+    options = {}
+    if name == "interactable":
+        options["mask"] = interaction_mask()
+        pattern = cv2.cvtColor(pattern, cv2.COLOR_BGR2GRAY)
+        pixels = cv2.cvtColor(pixels, cv2.COLOR_BGR2GRAY)
+    scores = cv2.matchTemplate(pixels, pattern, cv2.TM_CCOEFF_NORMED, **options)
+    np.nan_to_num(scores, copy=False, nan=-1, posinf=-1, neginf=-1)
+    _, score, _, point = cv2.minMaxLoc(scores)
+    if score >= threshold:
+        return point[0] + pattern.shape[1] / 2, point[1] + pattern.shape[0] / 2
+
+
+def on_screen(pixels, name, threshold=.8):
+    x, y, w, h = REGIONS[FEATURES[name]]
+    screen = reference_frame(pixels)
+    hit = match(screen[y:y + h, x:x + w], name, threshold)
+    if hit:
+        return (x + hit[0]) / 1920, (y + hit[1]) / 1080
+
+
+def intro_skip_button(tile):
+    """Locate the final fast-forward button, including its pink hover state."""
+    pattern = templates()["skip_dialog"]
+    hit = match(tile, "skip_dialog", .80)
+    if hit is None:
+        gray = cv2.cvtColor(tile, cv2.COLOR_BGR2GRAY)
+        glyph = cv2.cvtColor(pattern, cv2.COLOR_BGR2GRAY)
+        _, score, _, (left, top) = cv2.minMaxLoc(cv2.matchTemplate(gray, glyph, cv2.TM_CCOEFF_NORMED))
+        if score < .75:
+            return None
+        h, w = glyph.shape
+        button = cv2.cvtColor(tile[top:top + h, left:left + w], cv2.COLOR_BGR2HSV)
+        pink = cv2.inRange(button, (145, 65, 100), (178, 255, 255))
+        if np.count_nonzero(pink) < .45 * w * h:
+            return None
+        hit = left + w / 2, top + h / 2
+    x, y, _, _ = REGIONS["dialog_skip"]
+    center = (x + hit[0]) / 1920, (y + hit[1]) / 1080
+    if .958 <= center[0] <= .975 and .045 <= center[1] <= .072:
+        return center
+
+
+@lru_cache(maxsize=1)
+def lock_orientations():
+    # OK-NTE applies its white mask after resizing the feature to the game resolution.
+    raw = cv2.imread(str(ROOT / "heist_lock_pick.png"))
+    template = cv2.resize(raw, (50, 64), interpolation=cv2.INTER_LINEAR)
+    white = cv2.inRange(template, (244, 244, 244), (255, 255, 255))
+    x, y, w, h = cv2.boundingRect(white)
+    glyph = white[y:y + h, x:x + w]
+    patterns = []
+    for angle in range(-180, 180, 2):
+        matrix = cv2.getRotationMatrix2D((w / 2, h / 2), angle, 1)
+        cosine, sine = abs(matrix[0, 0]), abs(matrix[0, 1])
+        rw, rh = round(h * sine + w * cosine), round(h * cosine + w * sine)
+        matrix[0, 2] += (rw - w) / 2
+        matrix[1, 2] += (rh - h) / 2
+        rotated = cv2.warpAffine(glyph, matrix, (rw, rh), flags=cv2.INTER_NEAREST)
+        x, y, tw, th = cv2.boundingRect(rotated)
+        mask = rotated[y:y + th, x:x + tw]
+        count = cv2.countNonZero(mask)
+        if count >= 20:
+            patterns.append(((mask > 0).astype(np.float32), count))
+    return patterns
+
+
+def lock_active(pixels):
+    # AutoHeistTask.is_lock_pick_active and VisionMixin.find_rotated_template.
+    scene = cv2.inRange(pixels, (244, 244, 244), (255, 255, 255))
+    if cv2.countNonZero(scene) < 20:
+        return False
+    distance = np.minimum(cv2.distanceTransform(255 - scene, cv2.DIST_L2, 3), 6)
+    near = (distance <= 2).astype(np.float32)
+    best_score, best_coverage = -1, 0
+    for mask, count in lock_orientations():
+        if mask.shape[0] > scene.shape[0] or mask.shape[1] > scene.shape[1]:
+            continue
+        coverage = cv2.matchTemplate(near, mask, cv2.TM_CCORR) / count
+        avg_distance = cv2.matchTemplate(distance, mask, cv2.TM_CCORR) / count
+        scores = .7 * coverage + .3 * (1 - avg_distance / 6)
+        _, score, _, (x, y) = cv2.minMaxLoc(scores)
+        if score > best_score:
+            best_score, best_coverage = score, coverage[y, x]
+    return best_score >= .75 and best_coverage >= .65
+
+
+_ENEMY_BAR_FRAME = """() => {
+    const video = document.querySelector('#gameVideo video');
+    if (!video || video.readyState < 2) return null;
+    const width = video.videoWidth, height = video.videoHeight;
+    const left = Math.round(width * .0984);
+    const w = Math.round(width * .8961) - left, h = Math.round(height * .8944);
+    let canvas = video.__heistBarCanvas;
+    if (!canvas) canvas = video.__heistBarCanvas = document.createElement('canvas');
+    if (canvas.width !== w || canvas.height !== h) {
+        canvas.width = w;
+        canvas.height = h;
+    }
+    const ctx = canvas.getContext('2d', {willReadFrequently:true});
+    try {
+        ctx.drawImage(video, left, 0, w, h, 0, 0, w, h);
+        const image = ctx.getImageData(0, 0, w, h);
+        const rgba = image.data;
+        for (let p = 0; p < rgba.length; p += 4) {
+            if (rgba[p] < 210 || rgba[p+1] < 20 || rgba[p+1] > 80 ||
+                rgba[p+2] < 20 || rgba[p+2] > 100) {
+                rgba[p] = rgba[p+1] = rgba[p+2] = 0;
+            }
+        }
+        ctx.putImageData(image, 0, 0);
+        return [width, height, canvas.toDataURL('image/png').split(',')[1]];
+    } catch (error) {
+        if (error.name === 'SecurityError') return null;
+        throw error;
+    }
+}"""
+
+
+async def video_enemy_bar(game, min_width):
+    # Transmit only pixels eligible for the upstream red mask. The PNG is lossless.
+    await game.checkpoint()
+    sample = await game.browser.page.evaluate(_ENEMY_BAR_FRAME)
+    if sample is None:
+        pixels = (await game.frame(fresh=True)).pixels
+        height, width = pixels.shape[:2]
+        area = pixels[:round(height * .8944), round(width * .0984):round(width * .8961)]
+    else:
+        width, height, png = sample
+        area = cv2.imdecode(np.frombuffer(base64.b64decode(png), np.uint8), cv2.IMREAD_COLOR)
+    saturated = cv2.inRange(cv2.cvtColor(area, cv2.COLOR_BGR2HSV), (0, 190, 175), (179, 255, 255))
+    red = cv2.inRange(area, (20, 20, 210), (100, 80, 255)) & saturated
+    count, _, stats, _ = cv2.connectedComponentsWithStats(red)
+    return any(width * min_width / 2560 <= w <= width * 200 / 2560
+               and height * 4 / 1440 <= h <= height * 12 / 1440 and size >= w * h * .65
+               for _, _, w, h, size in stats[1:count])
+
+
+@lru_cache(maxsize=1)
+def bank_steps_pattern():
+    return cv2.imread(str(ROOT / "bank_front_steps.png"), cv2.IMREAD_GRAYSCALE)
+
+
+def at_bank_front_steps(pixels):
+    # From the leisure portal the stairs and fluted column pedestal are on
+    # the left. Both fit in this crop without including the active character.
+    scene = cv2.resize(cv2.cvtColor(pixels, cv2.COLOR_BGR2GRAY), (640, 360),
+                       interpolation=cv2.INTER_AREA)
+    area = scene[65:266, :316]
+    for scale in (1., .94, 1.06):
+        patch = cv2.resize(bank_steps_pattern(), None, fx=scale, fy=scale)
+        if cv2.minMaxLoc(cv2.matchTemplate(area, patch, cv2.TM_CCOEFF_NORMED))[1] >= .84:
+            return True
+    return False

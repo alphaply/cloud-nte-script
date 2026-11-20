@@ -1255,7 +1255,7 @@ export interface components {
             runner_slot: number | null;
             /**
              * Avoider Slot
-             * @default 1
+             * @default 2
              */
             avoider_slot: number | null;
             /** Fighters */
@@ -1264,10 +1264,10 @@ export interface components {
             fighter_slots?: number[] | null;
             /**
              * Route
-             * @default B
+             * @default A
              * @enum {string}
              */
-            route: "B" | "C";
+            route: "A" | "B" | "C";
             /**
              * Avoid Method
              * @default shift
@@ -1285,20 +1285,12 @@ export interface components {
              */
             restore_party: boolean;
             /**
-             * Max Retries
-             * @default 2
-             */
-            max_retries: number;
-            /**
              * Max Rounds
-             * @default 1
+             * @default 0
              */
             max_rounds: number;
-            /**
-             * Max Minutes
-             * @default 30
-             */
-            max_minutes: number;
+            /** Max Minutes */
+            max_minutes?: number | null;
         };
         /** LoginInput */
         LoginInput: {

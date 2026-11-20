@@ -2,7 +2,7 @@
 import { NButton,NCheckbox,NInput,NInputNumber,NSelect,NSwitch } from 'naive-ui'
 import TargetList from './TargetList.vue'
 import CombatTeamSelect from './CombatTeamSelect.vue'
-import HeistConfigEditor from './HeistConfigEditor.vue'
+import HeistConfigEditor from './modules/heist/HeistConfigEditor.vue'
 const model=defineModel<Record<string,any>>({required:true})
 defineProps<{kind:string;catalog:any;help?:{summary:string;description:string}}>()
 const regular=(categories:Record<string,string>)=>Object.fromEntries(Object.entries(categories).filter(([key])=>key!=='weekly'))

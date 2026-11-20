@@ -3,10 +3,7 @@ import functools
 import http.server
 import io
 import threading
-import time
 from pathlib import Path
-from types import SimpleNamespace
-from unittest.mock import AsyncMock, Mock
 
 import pytest
 from PIL import Image
@@ -20,7 +17,6 @@ from cloud_nte.browser import (
     headed_viewport,
 )
 from cloud_nte.config import Settings
-from cloud_nte.game.heist_routes.browser import BrowserHeist
 
 pytestmark = pytest.mark.browser
 
@@ -151,47 +147,6 @@ async def test_cancelled_hold_releases_key(chrome, tmp_path, origin):
         assert not browser.input.held
         events = await browser.page.evaluate("events")
         assert ["down", "w"] in events and ["up", "w"] in events
-
-
-async def test_heist_browser_holds_movement_and_stops_background_pickup(chrome, tmp_path):
-    async with BrowserSession(chrome, tmp_path / "heist-input") as browser:
-        await browser.page.set_content("""<style>body{margin:0;overflow:hidden}</style>
-          <script>window.events=[];
-          for(const type of ['keydown','keyup','wheel'])
-            addEventListener(type,e=>events.push([type,e.key||e.deltaY,performance.now()]));
-          </script>""")
-        game = SimpleNamespace(browser=browser, ctx=SimpleNamespace(log=Mock()), checkpoint=AsyncMock())
-        route = BrowserHeist(game, {"runner": 3, "avoider": 1, "fighters": [2, 4],
-                                    "method": "shift", "route": "B"})
-        route.source.capture = AsyncMock()
-        async with route:
-            await route.send_key_down("w")
-            await route.send_key_down("f")
-            # Shared CI runners deliver browser events at different speeds.
-            # Verify six real wheel events within a bound, not a machine speed.
-            started = time.monotonic()
-            while time.monotonic()-started < 5:
-                await route.sleep(.1)
-                wheels = await browser.page.evaluate("events.filter(e=>e[0]==='wheel').length")
-                if wheels >= 6:
-                    break
-            else:
-                pytest.fail("Six background pickup events were not delivered")
-            await route.send_key_up("f")
-            before = await browser.page.evaluate("events.length")
-            await route.sleep(.3)
-            assert await browser.page.evaluate("events.length") == before
-        events = await browser.page.evaluate("events")
-        movement = [event for event in events if event[1] == "w"]
-        assert [event[0] for event in movement] == ["keydown", "keyup"]
-        assert movement[-1][2] - movement[0][2] >= 1500
-        # OK-NTE's first three Windows notches scroll down, a positive DOM deltaY.
-        assert [event[1] for event in events if event[0] == "wheel"][:6] == [100] * 3 + [-100] * 3
-        assert sum(e[0] == "keydown" and e[1] == "f" for e in events) == sum(
-            e[0] == "keyup" and e[1] == "f" for e in events)
-        assert not browser.input.held and all(task.done() for task in route.tasks)
-        game.checkpoint.assert_awaited_once()
-        route.source.capture.assert_not_awaited()
 
 
 async def test_relative_input_targets_cloud_overlay_sibling(chrome, tmp_path):

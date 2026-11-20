@@ -15,8 +15,9 @@ metadata.write_text(json.dumps({"build_sha": revision}), encoding="utf-8")
 datas = [(str(root / "frontend" / "dist"), "frontend/dist"),
          (str(metadata), "."),
          (str(root / "src" / "cloud_nte" / "game" / "assets"), "cloud_nte/game/assets"),
-         (str(root / "src" / "cloud_nte" / "game" / "heist_routes" / "assets"), "cloud_nte/game/heist_routes/assets"),
-         (str(root / "src" / "cloud_nte" / "game" / "heist_routes" / "LICENSE"), "cloud_nte/game/heist_routes"),
+         (str(root / "src" / "cloud_nte" / "game" / "modules" / "heist" / "assets"), "cloud_nte/game/modules/heist/assets"),
+         (str(root / "src" / "cloud_nte" / "game" / "modules" / "heist" / "routes" / "assets"), "cloud_nte/game/modules/heist/routes/assets"),
+         (str(root / "src" / "cloud_nte" / "game" / "modules" / "heist" / "routes" / "LICENSE"), "cloud_nte/game/modules/heist/routes"),
          (str(root / "THIRD_PARTY_NOTICES.md"), "."),
          (str(root / "src" / "cloud_nte" / "migrations"), "cloud_nte/migrations")]
 if sys.platform != "darwin":

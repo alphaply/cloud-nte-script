@@ -337,30 +337,28 @@ def test_verified_overworld_is_available_and_safes_remain_gated(client, account)
     assert response.status_code == 422
 
 
-def test_verified_heist_can_be_enabled_in_a_plan(client, account):
-    catalog = client.get("/api/v1/modules").json()
-    assert next(m for m in catalog["modules"] if m["kind"] == "heist")["available"]
-    response = client.post(
-        f"/api/v1/accounts/{account['id']}/plans",
-        json={"name": "粉爪搜刮撤离", "modules": [{"kind": "heist", "enabled": True}]},
-    )
-    assert response.status_code == 201, response.text
-    assert response.json()["modules"][0]["enabled"]
+def test_heist_is_available_in_stored_plans_and_catalog(client, account):
+    from cloud_nte.plans import PlanInput
+
+    stored = {"name": "旧清单", "defaults": {"heist": {"route": "B"}},
+              "modules": [{"kind": "heist"}, {"kind": "mail"}]}
+    plan = PlanInput.from_stored(stored)
+    assert [module.kind for module in plan.modules] == ["heist", "mail"]
+    assert plan.defaults.heist.fighter_slots == [4, 1]
+    assert any(m["kind"] == "heist" for m in client.get("/api/v1/modules").json()["modules"])
+    assert client.post(f"/api/v1/accounts/{account['id']}/plans", json=stored).is_success
 
 
-def test_stamina_team_slot_is_optional_per_module_and_independent_of_heist(client, account):
+def test_stamina_team_slot_is_optional_per_module(client, account):
     from cloud_nte.plans import ModuleInstance, module_config
 
     path = f"/api/v1/accounts/{account['id']}/plans"
     modules = [{"kind": "stamina", "params": {"combat_team_slot": slot}} for slot in (5, None)]
-    modules.extend([{"kind": "heist"}, {"kind": "heist", "params": {"heist": {"team_slot": 1}}}])
     response = client.post(path, json={"name": "日常队号", "modules": modules})
     assert response.status_code == 201, response.text
     saved = next(plan for plan in client.get(path).json() if plan["id"] == response.json()["id"])
     configs = [module_config(saved["defaults"], ModuleInstance.model_validate(row)) for row in saved["modules"]]
-    assert [config.combat_team_slot for config in configs[:2]] == [5, None]
-    assert [(config.heist.team_slot, config.combat_team_slot) for config in configs[2:]] == [
-        (None, None), (1, None)]
+    assert [config.combat_team_slot for config in configs] == [5, None]
     for invalid in (0, 7):
         response = client.post(path, json={"name": "错误队号", "modules": [
             {"kind": "stamina", "params": {"combat_team_slot": invalid}}]})

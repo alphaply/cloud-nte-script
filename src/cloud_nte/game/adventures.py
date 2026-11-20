@@ -14,7 +14,7 @@ async def run_adventure(game, config, kind):
 
         return await witch(game, config)
     if kind == "heist":
-        from cloud_nte.game.heist import heist
+        from cloud_nte.game.modules.heist.task import heist
 
         return await heist(game, config)
     raise TaskError("module_unavailable", PENDING_MODULES.get(kind, "此路线尚未就绪"))

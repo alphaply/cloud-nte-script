@@ -199,13 +199,6 @@
     ],
     "sha256": "473c8edf35090b43df1e4d3205f650c0b143c4923cb737fc0db6810973fa8368"
   },
-  "heist_minimap_landmarks": {
-    "file": "heist_minimap_landmarks.png",
-    "reference_width": 1920,
-    "capture_date": "2026-11-18",
-    "source": "Five minimap wall-layout crops from the verified B route",
-    "sha256": "35e417442677a1a3c174dae73b982508af588dd07cd292d327d907e903186105"
-  },
   "party_name_yi": {
     "file": "party_name_yi.png",
     "reference_width": 1920,

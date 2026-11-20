@@ -67,14 +67,14 @@ export function moduleSummary(module: ModuleInstance, definition?: ModuleDefinit
       const avoidLabel = h.route === 'C'
         ? `残虹 G(${h.avoider_slot ?? h.avoider ?? '?'}号)`
         : h.avoider_slot != null
-          ? `${h.avoid_method === 'attack' ? '浔攻击' : '翳 Shift'}(${h.avoider_slot}号)`
+          ? `${h.avoid_method === 'g' ? '残虹 G' : h.avoid_method === 'attack' ? '浔攻击' : '翳 Shift'}(${h.avoider_slot}号)`
           : h.avoider ? `${h.avoider}避战` : '无避战'
       return [
         h.team_slot ? `第 ${h.team_slot} 队` : '当前队伍',
         `路线 ${h.route} · ${avoidLabel}`,
         h.runner_slot && `跑图 ${h.runner_slot} 号`,
         h.fighter_slots?.length && `战斗 ${h.fighter_slots.join('/')} 号`,
-        `最多 ${h.max_rounds} 轮`,
+        h.max_rounds ? `最多 ${h.max_rounds} 轮` : '持续循环',
       ].filter(Boolean).join(' · ')
     }
     case 'city_vitality': return `${p.city.stage_name} · 最多 ${p.city.max_rounds} 轮`
