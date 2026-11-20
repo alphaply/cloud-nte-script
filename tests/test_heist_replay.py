@@ -435,10 +435,13 @@ async def test_vault_safe_recovery_walks_the_aisle_before_approaching_the_back_c
     task.wait_for_safe_loot = AsyncMock(side_effect=[False, True])
     task.wait_until = AsyncMock(return_value=False)
     task.send_key, task.send_key_up, task.send_key_down = AsyncMock(), AsyncMock(), AsyncMock()
-    positions = [(91, 140), (76, 140), (75, 66), (60, 65)]
+    positions = [(91, 140), (91, 155), (76, 155), (76, 123), (66, 123)]
     monkeypatch.setattr(vision_gallery, "vault_minimap_position", Mock(side_effect=positions))
-    assert await heist.CloudHeistPathB(task).wait_for_safe_loot(raise_timeout=True)
-    assert [action.args[0] for action in task.send_key.await_args_list] == ["d", "s", "d"]
+    route = heist.CloudHeistPathB(task)
+    route.jump_to_rear_vault_safe = AsyncMock()
+    assert await route.wait_for_safe_loot(raise_timeout=True)
+    assert [action.args[0] for action in task.send_key.await_args_list] == ["w", "d", "s", "d"]
+    route.jump_to_rear_vault_safe.assert_awaited_once_with()
     task.send_key_up.assert_awaited_once_with("f")
     task.send_key_down.assert_awaited_once_with("f")
     task.wait_for_safe_loot.assert_awaited_with(time_out=10, raise_timeout=True)
@@ -453,6 +456,31 @@ async def test_short_post_safe_strafe_returns_to_the_recorded_side_door_approach
     assert [op.args[0] for op in task.send_key.await_args_list] == ["w", "a"]
     assert task.send_key_down.await_args_list == [call("a"), call("f")]
     assert task.send_key_up.await_args_list == [call("a"), call("f")]
+
+
+@pytest.mark.parametrize(("step", "position", "waypoints"), [
+    ("round_front_vault_case", (83, 159), ((1, 150, 2), (0, 87, 2))),
+    ("round_front_vault_case", (87, 150), None),
+    ("reach_vault_jump_lane", (65, 144), ((0, 76, 3), (1, 123, 2), (0, 66, 3))),
+    ("reach_vault_jump_lane", (67, 123), None),
+])
+async def test_vault_checks_the_front_case_before_starting_the_rear_jumps(step, position, waypoints):
+    task = fake_route()
+    task.send_key_up, task.send_key_down, task.sleep = AsyncMock(), AsyncMock(), AsyncMock()
+    route = heist.CloudHeistPathB(task)
+    route.vault_position, route.follow_vault_aisle = AsyncMock(return_value=position), AsyncMock()
+    await getattr(route, step)()
+    if waypoints:
+        route.follow_vault_aisle.assert_awaited_once_with(position, waypoints)
+        assert task.send_key_down.await_args == call("f")
+    else:
+        route.follow_vault_aisle.assert_not_awaited()
+
+
+def test_knight_forward_lane_clears_while_two_drones_scan_opposite_sides():
+    frames = cv2.imread(str(FIXTURES / "heist_lg1/knight_twin_scanners.png"))
+    assert [vision_gallery.knight_patrol_light(t) for t in np.vsplit(frames, 7)] == [
+        "near", "near", "clear", "clear", "near", "near", "clear"]
 
 
 def test_second_gate_is_to_the_left_of_the_plant_at_the_end_of_the_desk_aisle():

@@ -67,10 +67,12 @@ def knight_patrol_light(tile):
     # aisle in front of the knight. The cube reflection is below this crop.
     b, g, r = cv2.split(tile.astype(np.int16))
     red = (r > 54) & (r > g + 30) & (r > b + 11) & (b >= g - 2)
-    rows = red.sum(axis=1)
-    if (rows >= 18).sum() >= 4:
+    # The left-hand drone can remain over the stairs while the one on the
+    # right has cleared Mint's forward lane between the knight and counter.
+    rows = red[:, 78:136].sum(axis=1)
+    if (rows >= 13).sum() >= 4:
         return "near"
-    if rows.max() < 12 and tile.std() > 5:
+    if rows.max() < 8 and tile.std() > 5:
         return "clear"
     return "unknown"
 

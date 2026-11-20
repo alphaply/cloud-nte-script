@@ -105,6 +105,22 @@ def browser_source(source):
         result = result[:begin] + b'        await self.leave_gallery_side_alcove()\n' + result[begin+len(departure):]
         pos = result.index(b'    async def lg2_wp2_to_exit2(')
         result = result[:pos] + b'    async def leave_gallery_side_alcove(self):\n' + departure + b'\n' + result[pos:]
+        vault = result.index(b'    async def lg2_wp3_in_layzer_room(')
+        start = result.index(b'        await self.send_key_down("a")\n        await self.sleep(0.51)\n', vault)
+        end = result.index(b'        await self.send_key_down("d")\n', start)
+        corner = result[start:end]
+        result = (result[:start] + b'        await self.round_front_vault_case()\n' + result[end:]
+                  + b'\n    async def round_front_vault_case(self):\n' + corner)
+        start = result.index(b'        await self.send_key_down("d")\n        await self.sleep(1.30)\n', vault)
+        end = result.index(b'        await self.send_key_down("a")\n', start)
+        approach = result[start:end]
+        result = (result[:start] + b'        await self.reach_vault_jump_lane()\n' + result[end:]
+                  + b'\n    async def reach_vault_jump_lane(self):\n' + approach)
+        start = result.index(b'        await self.send_key_down("a")\n', result.index(b'        await self.reach_vault_jump_lane()\n', vault))
+        end = result.index(b'        await self.wait_for_safe_loot(raise_timeout=True)\n', start)
+        jumps = result[start:end]
+        result = (result[:start] + b'        await self.jump_to_rear_vault_safe()\n' + result[end:]
+                  + b'\n    async def jump_to_rear_vault_safe(self):\n' + jumps)
         walk = (b'        await self.send_key_down("a")\n        await self.sleep(2.40)\n'
                 b'        await self.send_key_up("a")\n')
         begin = result.index(walk, result.index(b'    async def lg2_wp3_in_layzer_room('))

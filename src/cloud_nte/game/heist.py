@@ -50,6 +50,31 @@ class CloudHeistPathB(HeistPathB):
                                     down_time=min(3.9, .06 + abs(delta)/23), after_sleep=.20)
                 position = await self.vault_position()
 
+    async def round_front_vault_case(self):
+        await super().round_front_vault_case()
+        position = await self.vault_position()
+        # From the first safe the diagonal ends against the near case at
+        # (87, 150). Missing its corner sends Mint out onto the red carpet.
+        if (position is not None and 55 <= position[0] <= 98 and 139 <= position[1] <= 175
+                and (position[1] > 154 or position[0] < 82)):
+            await self.send_key_up("f")
+            self.task.event("vault_front_case_alignment", position=position)
+            self.task.game.ctx.log("粉爪 · 入口保险箱旁斜行偏离柜角，回到柜边再接按键表")
+            await self.follow_vault_aisle(position, ((1, 150, 2), (0, 87, 2)))
+            await self.send_key_down("f")
+
+    async def reach_vault_jump_lane(self):
+        await super().reach_vault_jump_lane()
+        position = await self.vault_position()
+        # The two jumps start from the cross aisle behind the front cases.
+        # Jumping at y=140 instead hits their front and the low laser.
+        if position is not None and 46 <= position[0] <= 85 and 129 <= position[1] <= 166:
+            await self.send_key_up("f")
+            self.task.event("vault_jump_lane_alignment", position=position)
+            self.task.game.ctx.log("粉爪 · 尚在展柜正面，走到柜间横道后再按原表双跳")
+            await self.follow_vault_aisle(position, ((0, 76, 3), (1, 123, 2), (0, 66, 3)))
+            await self.send_key_down("f")
+
     async def wait_for_safe_loot(self, time_out=10, raise_timeout=False):
         if self.task.segment != "LG2 WP3镭射房" or not raise_timeout:
             return await self.task.wait_for_safe_loot(time_out, raise_timeout)
@@ -69,8 +94,15 @@ class CloudHeistPathB(HeistPathB):
             await self.send_key_down("f")
             await self.task.finish_safe_loot()
             return True
-        await self.follow_vault_aisle(position, ((0, vision_gallery.VAULT_AISLE_X, 3), (1, 66, 3), (0, 60, 4)))
-        await self.send_key_down("f")
+        if position[0] >= 85 and 130 <= position[1] <= 156:
+            # At the face of the blue cabinet a direct D cannot reach the
+            # carpet. Step clear of the boxes, then replay the two jumps.
+            await self.follow_vault_aisle(position, ((1, 155, 3), (0, 76, 3), (1, 123, 2), (0, 66, 3)))
+            await self.send_key_down("f")
+            await self.jump_to_rear_vault_safe()
+        else:
+            await self.follow_vault_aisle(position, ((0, vision_gallery.VAULT_AISLE_X, 3), (1, 66, 3), (0, 60, 4)))
+            await self.send_key_down("f")
         return await self.task.wait_for_safe_loot(time_out=time_out, raise_timeout=True)
 
     async def cross_rear_safe_aisle(self):
