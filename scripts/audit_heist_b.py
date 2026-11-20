@@ -78,6 +78,19 @@ def main():
                       if not ast.unparse(stmt).startswith("self.finish_stage(")]
             if body(stages) != body(list(fixed_branch(upstream["run_path"].body))):
                 raise SystemExit("B/Sakiri stage or exit order differs")
+    source = subprocess.check_output(["git", "-C", str(args.checkout), "show",
+                                      f"{PIN}:src/heist_path/HeistPathC.py"]).decode()
+    upstream = functions(source)
+    local = functions((ROUTES / "HeistPathC.py").read_text(encoding="utf-8"))
+    for name in upstream.keys() - {"run_path"}:
+        if body(local[name].body) != body(upstream[name].body):
+            raise SystemExit(f"C recorded actions differ in {name}")
+    stages = [stmt for stage in STAGES for stmt in local[stage].body
+              if isinstance(stmt, (ast.Expr, ast.If)) and not ast.unparse(stmt).startswith(
+                  ("self.finish_stage(", "if verified:"))]
+    if body(stages) != body(upstream["run_path"].body):
+        raise SystemExit("C stage or exit order differs")
+    print("C/Cankou movement and exit order match the pinned recording.")
     print(f"{count} method bodies and the B/Sakiri stage order match {PIN}.")
 
 

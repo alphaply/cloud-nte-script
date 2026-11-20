@@ -1,4 +1,4 @@
-"""Account settings for the B/Sakiri heist route."""
+"""Account settings for the Sakiri and Cankou heist routes."""
 
 from typing import Literal
 
@@ -10,13 +10,13 @@ from cloud_nte.schemas import StrictModel
 class HeistConfig(StrictModel):
     team_slot: int | None = Field(default=None, ge=1, le=10)
     runner: Literal["薄荷"] = "薄荷"
-    avoider: Literal["翳"] = "翳"
+    avoider: Literal["翳", "残虹"] = "翳"
     runner_slot: Literal[3] = 3
     avoider_slot: Literal[1] = 1
-    fighters: list[Literal["早雾"]] = Field(default_factory=lambda: ["早雾"], min_length=1, max_length=1)
-    fighter_slots: list[Literal[4]] = Field(default_factory=lambda: [4], min_length=1, max_length=1)
-    route: Literal["B"] = "B"
-    avoid_method: Literal["shift"] = "shift"
+    fighters: list[Literal["早雾", "残虹"]] = Field(default_factory=lambda: ["早雾"], min_length=1, max_length=2)
+    fighter_slots: list[Literal[1, 4]] = Field(default_factory=lambda: [4], min_length=1, max_length=2)
+    route: Literal["B", "C"] = "B"
+    avoid_method: Literal["shift", "g"] = "shift"
     max_rounds: int | None = Field(default=1, ge=1)
     check_camera: bool = True
     restore_party: bool = True
@@ -32,6 +32,14 @@ class HeistConfig(StrictModel):
         obsolete = {"max_retries", "gallery_exit_digit", "office_delay_seconds", "gallery_delay_seconds",
                     "runner", "avoider", "runner_slot", "avoider_slot", "fighters", "fighter_slots",
                     "route", "avoid_method"}
-        if value.get("max_rounds") == 0:
+        requested = value.get("route", "B")
+        if requested not in {"A", "B", "C", "残虹"}:
+            raise ValueError("可选路线为 B（早雾）和 C（残虹）")
+        legacy = value.get("max_rounds") == 0
+        if legacy:
             value = {**value, "max_rounds": 1}  # Legacy unlimited setting predates route B.
-        return {key: item for key, item in value.items() if key not in obsolete}
+        settings = {key: item for key, item in value.items() if key not in obsolete}
+        if requested in {"C", "残虹"} and not legacy:
+            settings.update(route="C", avoid_method="g", avoider="残虹",
+                            fighters=["残虹", "早雾"], fighter_slots=[1, 4])
+        return settings

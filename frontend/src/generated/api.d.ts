@@ -1247,9 +1247,9 @@ export interface components {
             /**
              * Avoider
              * @default 翳
-             * @constant
+             * @enum {string}
              */
-            avoider: "翳";
+            avoider: "翳" | "残虹";
             /**
              * Runner Slot
              * @default 3
@@ -1263,21 +1263,21 @@ export interface components {
              */
             avoider_slot: 1;
             /** Fighters */
-            fighters?: "早雾"[];
+            fighters?: ("早雾" | "残虹")[];
             /** Fighter Slots */
-            fighter_slots?: 4[];
+            fighter_slots?: (1 | 4)[];
             /**
              * Route
              * @default B
-             * @constant
+             * @enum {string}
              */
-            route: "B";
+            route: "B" | "C";
             /**
              * Avoid Method
              * @default shift
-             * @constant
+             * @enum {string}
              */
-            avoid_method: "shift";
+            avoid_method: "shift" | "g";
             /**
              * Max Rounds
              * @default 1

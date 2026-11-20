@@ -84,7 +84,7 @@ async def _heist_probe(game, command):
     HeistConfig = reload(import_module("cloud_nte.game.modules.heist.config")).HeistConfig
 
     routes = "cloud_nte.game.modules.heist.routes"
-    for name in ("vision", "base", "browser", "HeistPathA", "HeistPathB"):
+    for name in ("vision", "base", "browser", "HeistPathA", "HeistPathB", "HeistPathC"):
         reload(import_module(f"{routes}.{name}"))
     module = reload(import_module("cloud_nte.game.modules.heist.task"))
     data_dir = game.ctx.artifact_dir.parent

@@ -13,6 +13,7 @@ from cloud_nte.game.leisure import open_leisure
 from cloud_nte.game.modules.heist.routes import vision
 from cloud_nte.game.modules.heist.routes.browser import BrowserHeist, StageReached
 from cloud_nte.game.modules.heist.routes.HeistPathB import HeistPathB
+from cloud_nte.game.modules.heist.routes.HeistPathC import HeistPathC
 from cloud_nte.game.results import StepResult, complete
 from cloud_nte.game.visual import normalized_text
 
@@ -29,9 +30,11 @@ STOPS = ("entry", "elevator1", "elevator2", "loot", "extraction")
 
 
 def resolve_roles(config, members):
-    for slot, name in ((1, config.avoider), (3, config.runner), (4, config.fighters[0])):
+    required = dict(zip(config.fighter_slots, config.fighters, strict=True))
+    required.update({config.avoider_slot: config.avoider, config.runner_slot: config.runner})
+    for slot, name in sorted(required.items()):
         if len(members) < slot or members[slot - 1] != name:
-            raise TaskError("heist_party_mismatch", f"路线 B 需要 {slot} 号位{name}，当前编队为 {members}")
+            raise TaskError("heist_party_mismatch", f"路线 {config.route} 需要 {slot} 号位{name}，当前编队为 {members}")
     return {"route": config.route, "runner": config.runner_slot, "avoider": config.avoider_slot,
             "fighters": list(config.fighter_slots), "method": config.avoid_method}
 
@@ -344,7 +347,7 @@ async def replay_round(game, roles, *, at_npc=False, stop_after=None, trace=None
     try:
         async with asyncio.timeout(max_minutes * 60 if max_minutes else None):
             async with playback:
-                route = HeistPathB(playback)
+                route = HeistPathC(playback) if roles["route"] == "C" else HeistPathB(playback)
                 await enter_round(game, playback, at_npc=at_npc)
                 playback.finish_stage("entry")
                 if playback.handoff:
