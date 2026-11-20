@@ -501,6 +501,22 @@ def test_open_doorway_inside_the_first_office_is_distinct_from_the_atrium():
     assert vision_lift.first_office_passage(hall) == ("hall", None)
 
 
+def test_first_lobby_turn_tracks_the_gate_emblem_and_rejects_the_teller_windows():
+    frames = cv2.imread(str(FIXTURES / "heist_lg1/first_gate_turn.webp"))
+    centered, turning, missed, teller, before_turn = np.vsplit(frames, 5)
+    assert vision_lift.first_gate_pose(centered)[0] == pytest.approx(.49, abs=.02)
+    assert vision_lift.first_gate_pose(turning)[0] == pytest.approx(.57, abs=.02)
+    assert vision_lift.first_gate_pose(before_turn)[0] == pytest.approx(.84, abs=.02)
+    assert vision_lift.first_gate_pose(missed) is None
+    assert vision_lift.first_gate_pose(teller) is None
+
+
+def test_gallery_forward_step_enters_the_niche_before_returning_to_the_counter():
+    frames = cv2.imread(str(FIXTURES / "heist_lg1/inside_gallery_niche.webp"))
+    assert [bool(vision_gallery.outside_gallery_alcove(im)) for im in np.vsplit(frames, 4)] == [
+        False, False, True, True]
+
+
 def test_second_gate_is_to_the_left_of_the_plant_at_the_end_of_the_desk_aisle():
     pixels = cv2.imread(str(FIXTURES / "heist_lg1/security_gate_plant_close.webp"))
     assert vision.security_gate_offset(pixels) < -.85

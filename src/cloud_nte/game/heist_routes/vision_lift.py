@@ -14,6 +14,29 @@ ASSETS = Path(__file__).resolve().parents[1] / "assets"
 PROMPT_REGION = (1100, 465, 395, 250)
 
 
+@lru_cache(maxsize=1)
+def first_gate_emblems():
+    crest = cv2.imread(str(vision.ROOT / "first_gate_emblem.png"), cv2.IMREAD_GRAYSCALE)
+    return [cv2.resize(crest, (width, round(width * aspect)))
+            for width in (10, 12, 14, 16, 18, 20, 22, 24, 26, 28, 32, 36, 42, 48, 56)
+            for aspect in (.88, 1.05)]
+
+
+def first_gate_pose(pixels):
+    """Find the bank's red emblem above the right-hand lattice door at the first turn."""
+    scene = cv2.resize(pixels, (480, 270), interpolation=cv2.INTER_AREA)
+    _, g, r = cv2.split(scene.astype(np.int16))
+    plane = np.uint8(np.clip((r - g) * 2, 0, 255))[:163, 117:478]
+    best, pose = .77, None
+    for stamp in first_gate_emblems():
+        scores = cv2.matchTemplate(plane, stamp, cv2.TM_CCOEFF_NORMED)
+        _, score, _, (x, y) = cv2.minMaxLoc(scores)
+        height, width = stamp.shape
+        if score > best and plane[y:y+height, x:x+width].std() > 11:
+            best, pose = score, ((117 + x + width/2) / 480, width)
+    return pose
+
+
 def lobby_camera_view(pixels):
     # The lobby minimap has a dark floor behind the bright camera cone.
     mini = overworld_field.minimap(reference_frame(pixels))

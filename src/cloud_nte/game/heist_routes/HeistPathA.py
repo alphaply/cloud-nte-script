@@ -635,9 +635,7 @@ class HeistPathA(HeistPath):
         await self.cross_gallery_to_alcove()
         await self.switch_to_runner()
         await self.sleep(0.11)
-        await self.send_key_down("w")
-        await self.sleep(1.01)
-        await self.send_key_up("w")
+        await self.enter_gallery_alcove()
         await self.sleep(0.18)
         await self.send_key_down("d")
         await self.sleep(0.70)
@@ -1195,6 +1193,11 @@ class HeistPathA(HeistPath):
         await self.send_key_up("d")
         await self.sleep(0.10)
         await self.walk_until_extract_panel(direction="d")
+
+    async def enter_gallery_alcove(self):
+        await self.send_key_down("w")
+        await self.sleep(1.01)
+        await self.send_key_up("w")
 
     async def wait_at_gallery_register(self):
         await self.sleep(0.11)

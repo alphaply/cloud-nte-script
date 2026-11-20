@@ -72,6 +72,11 @@ def browser_source(source):
         result = result[:begin] + b'        await self.cross_gallery_to_alcove()\n' + result[begin+len(crossing):]
         pos = result.index(b'    async def lg2_wp2_to_exit2(')
         result = result[:pos] + b'    async def cross_gallery_to_alcove(self):\n' + crossing + b'\n' + result[pos:]
+        enter = (b'        await self.send_key_down("w")\n        await self.sleep(1.01)\n'
+                 b'        await self.send_key_up("w")\n')
+        begin = result.index(enter, result.index(b'        await self.cross_gallery_to_alcove()\n'))
+        result = (result[:begin] + b'        await self.enter_gallery_alcove()\n' + result[begin+len(enter):]
+                  + b'\n    async def enter_gallery_alcove(self):\n' + enter)
         # Insert the browser lookout at the last stationary moment before the
         # lateral double jump. Keep the original delay in the base recording.
         delay = b'        await self.sleep(0.11)\n'
@@ -138,6 +143,12 @@ def browser_source(source):
         result = (result[:begin] + b'        await self.pass_first_exit_knights()\n' + result[end:]
                   + b'\n    async def pass_first_exit_knights(self):\n' + approach)
     if b"class HeistPathB(" in result:
+        start = result.index(b'    async def goto_lg1_skip_Sakiri(')
+        begin = result.index(b'        await self.send_key_down("d")\n', start)
+        end = result.index(b'        await self.send_key_down("w")\n', begin)
+        turn = result[begin:end]
+        result = (result[:begin] + b'        await self.turn_to_first_lobby_gate()\n' + result[end:]
+                  + b'\n    async def turn_to_first_lobby_gate(self):\n' + turn)
         # Keep the original reception crossing callable for the parity audit.
         # The cloud route overrides this one stretch between confirmed doors.
         begin = result.index(b'        await self.send_key_down("w")\n        await self.sleep(0.15)\n')

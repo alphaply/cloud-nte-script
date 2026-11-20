@@ -185,6 +185,15 @@ def at_central_gallery_stairs(pixels):
     return sum(marble[y:y + 5, 165:320].sum() >= 17 for y in (203, 216, 228, 240)) >= 3
 
 
+def outside_gallery_alcove(pixels):
+    # After the forward step the wide runner carpet disappears beneath the
+    # camera. If it still spans both sides, Mint stopped against the outer wall.
+    scene = cv2.resize(pixels, (480, 270), interpolation=cv2.INTER_AREA)
+    b, g, r = cv2.split(scene[230:250].astype(np.int16))
+    red = (r > 22) & (r > g + 9) & (r > b + 3)
+    return red[:, 55:175].mean() > .18 and red[:, 289:413].mean() > .28
+
+
 def laser_corridor(pixels):
     """Locate the intersecting red beams and stained glass above the carpet aisle."""
     scene = cv2.resize(pixels, (960, 540), interpolation=cv2.INTER_AREA)

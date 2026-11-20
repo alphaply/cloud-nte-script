@@ -123,6 +123,37 @@ class CloudHeistPathB(HeistPathB):
         await self.task.wait_gallery_crossing("档案室门口")
         await self.send_key_down("f")
 
+    async def turn_to_first_lobby_gate(self):
+        await super().turn_to_first_lobby_gate()
+
+        async def gate():
+            pixels = (await self.task.game.frame(fresh=True)).pixels
+            return await asyncio.to_thread(vision_lift.first_gate_pose, pixels)
+
+        pose = await self.task.wait_until(gate, time_out=.60)
+        if not pose:
+            if await self.task.force_open_prompt():
+                return
+            self.task.game.ctx.log("粉爪 · 大厅右转后未见第一道栅门圆徽，后退至门前横道")
+            await self.send_key_down("s")
+            try:
+                pose = await self.task.wait_until(gate, time_out=3.80)
+            finally:
+                await self.send_key_up("s")
+        for attempt in range(4):
+            if not pose:
+                break
+            center, width = pose
+            self.task.event("first_gate_alignment", center=center, width=width, attempt=attempt)
+            offset = center - .5
+            if abs(offset) < .085:
+                return
+            if attempt < 3:
+                await self.send_key("d" if offset > 0 else "a",
+                                    down_time=min(1.35, .12 + abs(offset)*2.1*24/width), after_sleep=.24)
+                pose = await self.task.wait_until(gate, time_out=.8)
+        raise TaskError("heist_first_gate_approach", "未能对正大厅右侧第一道带圆徽的栅门")
+
     async def turn_to_lobby_stairs(self):
         for attempt in range(3):
             frame = await self.task.game.frame(fresh=True)
@@ -419,22 +450,51 @@ class CloudHeistPathB(HeistPathB):
 
     async def cross_gallery_to_alcove(self):
         await super().cross_gallery_to_alcove()
+        await self.align_gallery_alcove()
+
+    async def align_gallery_alcove(self):
+        # A fresh cloud frame can still show the tail of Mint's dash after D
+        # is up. A single centered frame can precede another meter of travel.
+        async def settled_center():
+            previous, stable_since = None, None
+            deadline = time.monotonic() + 2.4
+            while time.monotonic() < deadline:
+                pixels = (await self.task.game.frame(fresh=True)).pixels
+                center = await asyncio.to_thread(vision_gallery.alcove_center, pixels)
+                now = time.monotonic()
+                if center is None or previous is None or abs(center - previous) > .017:
+                    stable_since, previous = now, center
+                elif stable_since is not None and now - stable_since >= .34:
+                    return center
+                await self.sleep(.09)
+            return None
+
         for attempt in range(5):
-            await self.sleep(.20)
-            pixels = (await self.task.game.frame(fresh=True)).pixels
-            center = await asyncio.to_thread(vision_gallery.alcove_center, pixels)
+            await self.sleep(.24)
+            center = await settled_center()
             self.task.event("gallery_alcove", center=center)
             if center is None:
                 continue
             offset = center - .5
-            if abs(offset) <= .05:
-                self.task.game.ctx.log("粉爪 · 薄荷已对正藏品壁龛，按原路线从展柜旁通过")
+            if abs(offset) <= .035:
                 return
             if attempt < 4:
-                # There is a short acceleration phase from a standstill. A
-                # 60 ms correction can change her facing without moving her.
-                await self.send_key("d" if offset > 0 else "a", down_time=min(.34, .10 + abs(offset)*1.4))
+                await self.send_key("d" if offset > 0 else "a", down_time=min(.52, .10 + abs(offset)*1.4))
         raise TaskError("heist_gallery_alcove", "未对正藏品壁龛，停止进入展柜通道")
+
+    async def enter_gallery_alcove(self):
+        for attempt in range(2):
+            await super().enter_gallery_alcove()
+            await self.sleep(.22)
+            pixels = (await self.task.game.frame(fresh=True)).pixels
+            if not vision_gallery.outside_gallery_alcove(pixels):
+                self.task.game.ctx.log("粉爪 · 薄荷已进入壁龛，沿展台边返回收银台")
+                return
+            if not attempt:
+                self.task.game.ctx.log("粉爪 · 前进一步后仍在壁龛外的红毯上，退开门柱重新进入")
+                await self.send_key("s", down_time=.50)
+                await self.align_gallery_alcove()
+        raise TaskError("heist_gallery_alcove", "薄荷仍在壁龛外，停止执行返回收银台的按键")
 
     async def lg2_wp1_remains(self):
         await self.task.wait_gallery_crossing()

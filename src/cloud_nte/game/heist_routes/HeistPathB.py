@@ -70,12 +70,7 @@ class HeistPathB(HeistPathA):
         await self.sleep(0.42)
         await self.send_key_up("w")
         await self.sleep(0.20)
-        await self.send_key_down("d")
-        await self.sleep(0.57)
-        await self.send_key("lshift", down_time=0.32)
-        await self.sleep(0.57)
-        await self.send_key_up("d")
-        await self.sleep(0.20)
+        await self.turn_to_first_lobby_gate()
         await self.send_key_down("w")
         await self.sleep(0.40)
         await self.send_key("lshift", down_time=0.25)
@@ -633,6 +628,14 @@ class HeistPathB(HeistPathA):
         dead_keys = set(self._dead_fighter_keys)
         keys = [item for item in keys if item not in dead_keys]
         return await self._begin_character_switch(self.ROLE_FIGHTER, keys, check_switched)
+
+    async def turn_to_first_lobby_gate(self):
+        await self.send_key_down("d")
+        await self.sleep(0.57)
+        await self.send_key("lshift", down_time=0.32)
+        await self.sleep(0.57)
+        await self.send_key_up("d")
+        await self.sleep(0.20)
 
     async def cross_reception_aisle(self):
         await self.send_key_down("w")
