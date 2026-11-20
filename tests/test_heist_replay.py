@@ -404,16 +404,22 @@ async def test_first_exit_burrow_restores_the_runner_after_clearing_the_knight()
     task.wait_until.assert_awaited_once()
 
 
-async def test_office_lift_retries_an_interrupted_pick_before_boarding():
+@pytest.mark.parametrize("interrupted", [False, True])
+async def test_office_lift_presses_f_while_w_is_still_held(interrupted):
     task = fake_route()
-    task.send_key = AsyncMock()
-    task.wait_until = AsyncMock(side_effect=[True, True, "locked", True, True, "open"])
-    task.clear_current_combat = AsyncMock()
+    actions = Mock()
+    for name in ("send_key", "send_key_up", "send_key_down", "clear_current_combat", "unlock_office_lift"):
+        operation = AsyncMock()
+        setattr(task, name, operation)
+        actions.attach_mock(operation, name)
+    task.wait_until = AsyncMock(side_effect=["locked", "board"] if interrupted else ["board"])
     task.align_office_lift_lock = AsyncMock(return_value=True)
-    assert await task.unlock_office_lift()
-    assert task.send_key.await_args_list == [call("f"), call("f")]
-    task.clear_current_combat.assert_awaited_once_with(office_lift=True)
-    task.align_office_lift_lock.assert_awaited_once()
+    task.office_lift_destination = AsyncMock(return_value=False)
+    task.sleep = AsyncMock()
+    assert await task.board_office_lift()
+    expected = [call.send_key_up("w"), call.clear_current_combat(office_lift=True),
+                call.unlock_office_lift(), call.send_key_down("w")] if interrupted else []
+    assert actions.mock_calls == [*expected, call.send_key("f", down_time=.06), call.send_key_up("w")]
 
 
 def test_office_lift_requires_the_actual_lg2_destination():

@@ -944,6 +944,8 @@ class BrowserHeist:
         skia_lobby = self.segment == "早雾、大厅前往LG1"
         cankou_lobby = self.segment == "残虹、大厅前往LG1"
         office_lift = self.floor == 1 and self.segment == "LG1 WP5 Buster 开始避战路线"
+        if office_lift and direction == "w" and not is_lock:
+            return await self.board_office_lift()
         if (skia_lobby or cankou_lobby) and direction == "d" and is_lock:
             return await self.approach_lobby_lift_lock(time_out, key_up_sleep)
         if (skia_lobby or cankou_lobby) and direction == "w" and not is_lock and self.lobby_lift_reached:
@@ -954,8 +956,6 @@ class BrowserHeist:
             self.lobby_locks = min(self.lobby_locks + 1, 2)
         vault_safe = self.roles["route"] == "B" and is_lock and self.segment == "LG2 WP3镭射房"
         prompt = self.force_open_prompt if lobby_lock or (office_lift and is_lock) or vault_safe else self.find_interac
-        if office_lift and not is_lock:
-            prompt = self.office_lift_destination
         second_gate = lobby_lock and self.lobby_locks == 2
         aligned = second_gate and await self.align_security_gate()
         if office_lift and is_lock:
@@ -1013,32 +1013,60 @@ class BrowserHeist:
         return vision_lift.office_lg2_prompt((await self.tiles()).tile("lift_prompt"))
 
     async def unlock_office_lift(self):
-        async def outcome():
-            if await self.force_open_prompt():
-                return "locked"
-            if await self.office_lift_destination():
-                return "open"
-            frame = await self.game.frame(fresh=True)
-            if vision_lift.office_lift_unlocked(frame.pixels):
-                return "open"
-
-        for attempt in range(3):
+        for attempt in range(2):
             await self.send_key("f")
             started = await self.wait_until(self.is_lock_pick_active, settle_time=.30, time_out=2.5)
             self.event("lock_animation", seen=bool(started), attempt=attempt + 1)
             if started:
-                await self.wait_until(self.lock_pick_finished, settle_time=.50, time_out=13)
-            result = await self.wait_until(outcome, time_out=3.5, settle_time=.12)
-            if result == "open":
+                if await self.wait_until(self.lock_pick_finished, settle_time=.24, time_out=13):
+                    return True  # The next recorded input immediately holds W into the cabin.
+                raise AbortException("第二部电梯撬锁动画仍未结束")
+            if await self.office_lift_destination():
                 return True
-            if attempt == 2:
+            if not await self.force_open_prompt():
                 break
-            if started and result == "locked":
-                self.game.ctx.log("粉爪 · 第二部电梯撬锁被打断，战斗位清掉门边守卫后重新开锁")
-                await self.clear_current_combat(office_lift=True)
+        raise AbortException("第二部电梯未确认开始撬锁")
+
+    async def board_office_lift(self):
+        async def prompt():
+            nonlocal locked_since
+            frame = await self.tiles()
+            if vision_lift.office_lg2_prompt(frame.tile("lift_prompt")):
+                return "board"
+            if vision.force_open(frame.tile("prompt")):
+                if locked_since is None:
+                    locked_since = frame.captured_at
+                elif frame.captured_at - locked_since >= .20:
+                    return "locked"
+            else:
+                locked_since = None
+
+        for attempt in range(3):
+            locked_since = None
+            # W is already down. Cross the threshold while the doors open and
+            # press F as soon as the actual LG2 destination appears.
+            try:
+                cue = await self.wait_until(prompt, time_out=5)
+                if cue == "board":
+                    await self.send_key("f", down_time=.06)
+                    self.event("office_lift_board", destination="LG2")
+            finally:
+                await self.send_key_up("w")
+            if cue == "board":
+                self.game.ctx.log("粉爪 · 已进入第二部电梯，按 F 前往 LG2 藏品层")
+                await self.sleep(.35)
+                if await self.office_lift_destination():
+                    await self.send_key("f", down_time=.06)
+                return True
+            if cue != "locked" or attempt == 2:
+                break
+            self.game.ctx.log("粉爪 · 第二部电梯再次显示强制开启，战斗位清掉门边守卫后重新开锁")
+            await self.clear_current_combat(office_lift=True)
             if not await self.align_office_lift_lock():
                 break
-        raise AbortException("第二部电梯未确认解锁或开门")
+            await self.unlock_office_lift()
+            await self.send_key_down("w")
+        raise AbortException("第二部电梯进门后未看到前往 LG2 藏品层")
 
     async def align_office_lift_lock(self):
         if await self.wait_until(self.force_open_prompt, time_out=.65):
