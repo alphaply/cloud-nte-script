@@ -12,6 +12,7 @@ REGIONS = {
     "gallery_aisle": (844, 368, 464, 204, 116, 51),
     "gallery_counter_lane": (320, 390, 1600, 210, 400, 53),
     "gallery_knight_floor": (524, 584, 588, 260, 147, 65),
+    "gallery_register_floor": (1220, 640, 520, 250, 130, 62),
     "gallery_side_wall": (1334, 224, 358, 456, 90, 114),
     "gallery_archive_door": (1256, 184, 484, 832, 121, 208),
 }
@@ -70,6 +71,18 @@ def knight_patrol_light(tile):
     if (rows >= 18).sum() >= 4:
         return "near"
     if rows.max() < 12 and tile.std() > 5:
+        return "clear"
+    return "unknown"
+
+
+def register_patrol_light(tile):
+    # The second scanner sweeps the floor beyond the till, from the right.
+    b, g, r = cv2.split(tile.astype(np.int16))
+    pink = (r > 55) & (r > g + 23) & (r > b + 8) & (b >= g - 5)
+    floor = pink[17:, 20:120].mean()
+    if floor > .23:
+        return "near"
+    if floor < .07 and tile.std() > 5:
         return "clear"
     return "unknown"
 
@@ -198,7 +211,7 @@ def laser_corridor(pixels):
     return beams, (center, width)
 
 
-def vault_minimap_position(pixels):
+def minimap_position(pixels, map_name):
     """Match the visible minimap walls, masking the player, HUD and unmapped cells."""
     scene = cv2.resize(pixels, (960, 540), interpolation=cv2.INTER_AREA)
     tile = scene[32:107, 41:116]
@@ -209,7 +222,7 @@ def vault_minimap_position(pixels):
         return None
     mask = visible.astype(np.float32)
     radar = cv2.cvtColor(tile, cv2.COLOR_BGR2GRAY).astype(np.float32)
-    plan = pattern("vault_minimap")
+    plan = pattern(map_name)
     known = (plan != 255).astype(np.float32)
     walls = plan.astype(np.float32) * known
 
@@ -232,6 +245,10 @@ def vault_minimap_position(pixels):
     if peak - scores.max() < .09:
         return None
     return x + 37, y + 37
+
+
+def vault_minimap_position(pixels):
+    return minimap_position(pixels, "vault_minimap")
 
 
 def enemy_markers(tile):

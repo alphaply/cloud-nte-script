@@ -258,6 +258,60 @@ class CloudHeistPathB(HeistPathB):
         # The full 3.36 s here places her in the scanner lane on its other side.
         await self.send_key("d", down_time=1.17)
 
+    async def wait_at_gallery_register(self):
+        await super().wait_at_gallery_register()
+
+        async def light(expected):
+            tile = (await self.task.tiles()).tile("gallery_register_floor")
+            return vision_gallery.register_patrol_light(tile) == expected
+
+        if await self.task.wait_until(lambda: light("near"), time_out=.35):
+            await self.send_key_up("f")
+            self.task.event("gallery_register_patrol")
+            self.task.game.ctx.log("粉爪 · 收银台右边出现扫描圈，薄荷在柜内等它移开再横跳")
+            if not await self.task.wait_until(lambda: light("clear"), time_out=24, settle_time=.65):
+                raise TaskError("heist_register_patrol", "收银台右侧的巡逻扫描未离开")
+            await self.send_key_down("f")
+
+    async def pass_first_exit_knights(self):
+        if self.task.roles.get("method") != "shift" or not self.task.roles.get("avoider"):
+            return await super().pass_first_exit_knights()
+        await self.send_key_up("f")
+        await self.switch_to_avoider(check_switched=True)
+        self.task.game.ctx.log("粉爪 · 一号出口，从沙发旁沿直廊长按 Shift 潜行通过骑士")
+        await self.send_key_down("s")
+        try:
+            await self.sleep(.08)
+            await self.send_key_down("lshift")
+            try:
+                first = None
+                deadline = time.monotonic() + 7
+                await self.sleep(1.3)
+                while time.monotonic() < deadline:
+                    frame = await self.task.game.frame(fresh=True)
+                    position = await asyncio.to_thread(vision_gallery.minimap_position, frame.pixels, "first_exit_knights")
+                    if position is not None:
+                        y = position[1]
+                        if first is None:
+                            first = (y, frame.captured_at)
+                        if y <= 86:
+                            # Keep the recorded S endpoint for Mint's ledge jump.
+                            # Estimate burrow speed only along this straight aisle.
+                            elapsed = frame.captured_at - first[1]
+                            speed = (first[0] - y) / elapsed if elapsed > .40 else 36
+                            await self.sleep(max(0., y - 18) / min(65, max(23, speed)))
+                            self.task.event("first_exit_knights_passed", position=position)
+                            break
+                    await self.sleep(.10)
+                else:
+                    raise TaskError("heist_first_exit_lane", "一号出口潜行后未确认越过骑士像")
+            finally:
+                await self.send_key_up("lshift")
+        finally:
+            await self.send_key_up("s")
+        await self.switch_to_runner(check_switched=True)
+        await self.send_key_down("f")
+
     async def walk_past_gallery_knight(self):
         # W is already down. On a clear run this is the original continuous
         # 7.46 s walk. Observe only the floor between the stairs and the case.

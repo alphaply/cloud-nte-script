@@ -72,6 +72,13 @@ def browser_source(source):
         result = result[:begin] + b'        await self.cross_gallery_to_alcove()\n' + result[begin+len(crossing):]
         pos = result.index(b'    async def lg2_wp2_to_exit2(')
         result = result[:pos] + b'    async def cross_gallery_to_alcove(self):\n' + crossing + b'\n' + result[pos:]
+        # Insert the browser lookout at the last stationary moment before the
+        # lateral double jump. Keep the original delay in the base recording.
+        delay = b'        await self.sleep(0.11)\n'
+        counter = result.index(b'        await self.sleep(5.56)\n', result.index(b'    async def lg2_wp1_remains('))
+        pos = result.index(delay, result.index(b'        await self.switch_to_runner()', counter))
+        result = result[:pos] + b'        await self.wait_at_gallery_register()\n' + result[pos+len(delay):]
+        result += b'\n    async def wait_at_gallery_register(self):\n' + delay
         crossing = (b'        await self.send_key_down("d")\n        await self.sleep(3.36)\n'
                     b'        await self.send_key_up("d")\n')
         begin = result.index(crossing, result.index(b'    async def lg2_wp1_remains('))
@@ -104,6 +111,11 @@ def browser_source(source):
         result = result[:begin] + b'        await self.leave_laser_room()\n' + result[begin+len(walk):]
         pos = result.index(b'    async def lg2_wp4_to_exit1(')
         result = result[:pos] + b'    async def leave_laser_room(self):\n' + walk + b'\n' + result[pos:]
+        begin = result.index(b'        await self.send_key_down("s")\n', result.index(b'    async def lg2_wp4_to_exit1('))
+        end = result.index(b'        await self.send_key_up("s")\n', begin) + len(b'        await self.send_key_up("s")\n')
+        approach = result[begin:end]
+        result = (result[:begin] + b'        await self.pass_first_exit_knights()\n' + result[end:]
+                  + b'\n    async def pass_first_exit_knights(self):\n' + approach)
     if b"class HeistPathB(" in result:
         # Keep the original reception crossing callable for the parity audit.
         # The cloud route overrides this one stretch between confirmed doors.

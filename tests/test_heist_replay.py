@@ -376,6 +376,35 @@ def test_return_alcove_detects_the_patrol_reflected_on_the_dark_wall():
     assert states == ["clear", "near", "near", "clear", "unknown", "near", "clear"]
 
 
+def test_register_recognizes_the_approaching_sweep_before_mint_jumps():
+    tiles = cv2.imread(str(FIXTURES / "heist_lg1/register_scanner.png"))
+    assert [vision_gallery.register_patrol_light(tile) for tile in np.vsplit(tiles, 7)] == [
+        "clear", "near", "near", "near", "clear", "clear", "clear"]
+
+
+def test_first_exit_map_distinguishes_the_sofa_from_the_far_side_of_the_knight():
+    tiles = cv2.imread(str(FIXTURES / "heist_lg1/first_exit_knight_minimaps.png"))
+    frame = np.zeros((540, 960, 3), np.uint8)
+    for tile, expected in zip(np.vsplit(tiles, 4), [None, (72, 135), (72, 106), (72, 70)]):
+        frame[32:107, 41:116] = tile
+        assert vision_gallery.minimap_position(frame, "first_exit_knights") == expected
+
+
+async def test_first_exit_burrow_restores_the_runner_after_clearing_the_knight(monkeypatch):
+    task = fake_route({"method": "shift", "avoider": 1, "fighters": [2, 4], "runner": 3, "route": "B"})
+    task.game.frame = AsyncMock(side_effect=[SimpleNamespace(pixels=None, captured_at=t) for t in (1., 2.)])
+    task.sleep, task.send_key_down, task.send_key_up = AsyncMock(), AsyncMock(), AsyncMock()
+    route = heist.CloudHeistPathB(task)
+    route.switch_to_avoider, route.switch_to_runner = AsyncMock(), AsyncMock()
+    monkeypatch.setattr(vision_gallery, "minimap_position", Mock(side_effect=[(72, 110), (72, 75)]))
+    await route.pass_first_exit_knights()
+    assert task.send_key_down.await_args_list == [call("s"), call("lshift"), call("f")]
+    assert task.send_key_up.await_args_list == [call("f"), call("lshift"), call("s")]
+    route.switch_to_avoider.assert_awaited_once_with(check_switched=True)
+    route.switch_to_runner.assert_awaited_once_with(check_switched=True)
+    assert task.sleep.await_args.args[0] == pytest.approx(57 / 35)
+
+
 async def test_vault_safe_recovery_walks_the_aisle_before_approaching_the_back_case(monkeypatch):
     task = fake_route()
     task.segment = "LG2 WP3镭射房"
