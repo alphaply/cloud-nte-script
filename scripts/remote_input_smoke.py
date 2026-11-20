@@ -67,13 +67,13 @@ async def check():
                     is_mobile=mobile,
                     has_touch=mobile,
                 )
-                await page.goto(BASE)
-                await page.get_by_placeholder("输入管理口令").fill(token)
-                await page.get_by_role("button", name="进入控制台").click()
+                login = await page.request.post(BASE + "/api/v1/auth/login", data={"token": token})
+                assert login.ok
                 await page.goto(BASE + "/#/runs/" + run["id"])
                 image = page.get_by_label("云游戏实时画面，点击后可输入", exact=True)
                 await image.wait_for(timeout=15000)
                 await page.wait_for_timeout(800)
+                await image.evaluate("el => el.scrollIntoView({block:'center',behavior:'instant'})")
                 box = await image.bounding_box()
                 # The independently known fixture crop is (388,288,384,304).
                 x = box["x"] + box["width"] * (440 - 388) / 384

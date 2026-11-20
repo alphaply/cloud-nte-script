@@ -73,7 +73,7 @@ function connect(){
 function pointer(event:PointerEvent, phase:'down'|'move'|'up'){
   if(!canInput.value || event.button>0 && phase!=='move')return
   const target=screen.value!
-  if(phase==='down'){target.focus();target.setPointerCapture(event.pointerId);dragging=true;dragRegion=shownRegion;dragView=shownView}
+  if(phase==='down'){target.focus({preventScroll:true});target.setPointerCapture(event.pointerId);dragging=true;dragRegion=shownRegion;dragView=shownView}
   if(phase==='move'){
     if(!dragging && !props.gameMode)return
     const locked=document.pointerLockElement===target
