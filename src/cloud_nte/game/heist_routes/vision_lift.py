@@ -162,6 +162,26 @@ def office_lift_center(pixels):
     return center
 
 
+def first_office_passage(pixels):
+    """Find the open doorway from the carpeted office or the marble lobby beyond it."""
+    scene = cv2.resize(pixels, (480, 270), interpolation=cv2.INTER_AREA)
+    b, g, r = cv2.split(scene.astype(np.int16))
+    marble = (b > 82) & (b > g + 15) & (g > r + 7)
+    if marble[210:236, 32:182].mean() > .42 and marble[210:236, 270:403].mean() > .42:
+        return "hall", None
+    if (scene[228:247, 35:386].max(axis=2) < 48).mean() < .76:
+        return "unknown", None
+    # A narrow strip of blue floor is visible through the open door when
+    # Mint has run into its jamb. Dark carpet still fills the foreground.
+    blue = (b > 95) & (b > g + 20) & (g > r + 15)
+    columns = (blue[157:206].mean(axis=0) > .53).astype(np.uint8)[None, :]
+    columns = cv2.morphologyEx(columns, cv2.MORPH_CLOSE, np.ones((1, 5), np.uint8))
+    for x, _, w, _, _ in cv2.connectedComponentsWithStats(columns)[2][1:]:
+        if 25 <= w <= 124 and 25 < x < x + w < 430 and blue[200:220, x:x+w].any():
+            return "door", (x + w/2) / 480
+    return "unknown", None
+
+
 def still_inside_office_stair_door(pixels):
     # The safe beside the stairs stands on blue marble. From the inner jamb,
     # Mint still faces beige wallpaper above the gold and black parquet.

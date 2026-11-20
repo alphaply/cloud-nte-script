@@ -145,38 +145,44 @@ def counter_patrol_light(tile):
 
 
 def alcove_center(pixels):
-    """Locate the recess even when Mint is standing in front of the pedestal."""
+    """Locate the recess itself, from its lintel, pedestal or lower sill."""
     scene = cv2.cvtColor(cv2.resize(pixels, (960, 540), interpolation=cv2.INTER_AREA), cv2.COLOR_BGR2GRAY)
-    lintel = pattern("gallery_alcove_lintel")
-    best, center = .72, None
-    for scale in (.65, .75, .85, .95, 1., 1.1, 1.2, 1.35):
-        needle = cv2.resize(lintel, None, fx=scale, fy=scale)
-        _, score, _, (x, _) = cv2.minMaxLoc(cv2.matchTemplate(scene[:208, 125:837], needle, cv2.TM_CCOEFF_NORMED))
-        if score > best:
-            best = score
-            center = (125 + x + needle.shape[1] / 2) / 960
-    if center is not None:
-        return center
-    pedestal = pattern("gallery_alcove_pedestal")
-    lamp = pattern("gallery_alcove_lamp")
-    for scale in (.55, .65, .75, .85, .95, 1.0, 1.08):
-        needle = cv2.resize(pedestal, None, fx=scale, fy=scale)
-        _, score, _, (x, _) = cv2.minMaxLoc(cv2.matchTemplate(scene[125:440, 80:880], needle, cv2.TM_CCOEFF_NORMED))
-        if score > best:
-            best = score
-            center = (80 + x + needle.shape[1] / 2) / 960
-    if center is not None:
-        return center
-    for scale in (.55, .65, .75, .85, .92, 1.0, 1.08):
-        needle = cv2.resize(lamp, None, fx=scale, fy=scale)
-        scores = cv2.matchTemplate(scene[:260, 470:950], needle, cv2.TM_CCOEFF_NORMED)
-        _, score, _, (x, _) = cv2.minMaxLoc(scores)
-        projected = (470 + x + needle.shape[1] / 2 - 300 * scale) / 960
-        # The two lamps look alike. Only use the right lamp to center a nearly
-        # aligned niche when Mint obscures the pedestal.
-        if score > max(best, .75) and .37 < projected < .64:
-            best, center = score, projected
-    return center
+    # Both wall lamps are identical. From the wrong side of the niche a
+    # single lamp projects a plausible center onto a panel of solid wall.
+    for name, top, bottom, scales, offset, mirror in (
+        ("gallery_alcove_lintel", 0, 208, (.65, .75, .85, .95, 1., 1.1, 1.2, 1.35), .5, False),
+        ("gallery_alcove_pedestal", 125, 440, (.55, .65, .75, .85, .95, 1., 1.08), .5, False),
+        ("gallery_alcove_side_pedestal", 120, 430, (.75, .87, 1., 1.14, 1.32, 1.48), .5, True),
+        # The sill remains visible beside Mint even when the lintel is above
+        # the screen. Its center is 139 pixels from the left edge of this crop.
+        ("gallery_alcove_sill", 215, 444, (.54, .65, .76, .87, 1., 1.14, 1.25), 139/116, True),
+    ):
+        template = pattern(name)
+        views = [(template, offset)]
+        if mirror:
+            views.append((cv2.flip(template, 1), 1 - offset))
+        best, center = .73, None
+        for view, fraction in views:
+            for scale in scales:
+                needle = cv2.resize(view, None, fx=scale, fy=scale)
+                scores = cv2.matchTemplate(scene[top:bottom, 12:948], needle, cv2.TM_CCOEFF_NORMED)
+                _, score, _, (x, _) = cv2.minMaxLoc(scores)
+                if score > best:
+                    best, center = score, (12 + x + needle.shape[1] * fraction) / 960
+        if center is not None:
+            return center
+    return None
+
+
+def at_central_gallery_stairs(pixels):
+    """The diamond marble border runs under Mint and faces the red exhibit on the stairs."""
+    scene = cv2.resize(pixels, (480, 270), interpolation=cv2.INTER_AREA).astype(np.int16)
+    b, g, r = cv2.split(scene)
+    crystal = (r > 88) & (r > g + 28) & (r > b + 17)
+    if crystal[44:105, 155:307].mean() < .065:
+        return False
+    marble = (b > 105) & (g > 95) & (r > 75) & (b >= r + 4) & (g > r - 5) & (np.ptp(scene, axis=2) < 69)
+    return sum(marble[y:y + 5, 165:320].sum() >= 17 for y in (203, 216, 228, 240)) >= 3
 
 
 def laser_corridor(pixels):

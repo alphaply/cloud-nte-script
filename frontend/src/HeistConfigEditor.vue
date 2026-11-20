@@ -19,7 +19,7 @@ const fallbackPresets: HeistPreset[] = [
   {
     id: 'route_b_shift',
     name: 'B 线 · 翳 (Shift)',
-    description: '1 号翳潜行避战，3 号薄荷跑图，2/4 号位战斗轮换（如伊洛伊 + 早雾）。',
+    description: '1 号翳长按 Shift，3 号薄荷跑图，2/4 号位战斗。早雾在第一部电梯前长按 E 后原地跳攻。',
     config: { team_slot: 1, route: 'B', avoid_method: 'shift', avoider_slot: 1, runner_slot: 3, fighter_slots: [2, 4], restore_party: false },
   },
   {
@@ -213,7 +213,7 @@ function matchesPreset(preset: HeistPreset) {
             <strong>路线 B</strong>
             <NTag size="small" :type="config.route === 'B' ? 'info' : 'default'" round>主力路线</NTag>
           </div>
-          <p>翳潜行 / 浔时停 / 无避战；大厅门前早雾控怪，电梯前战斗位轮换清怪开门。</p>
+          <p>可选翳潜行、浔时停或无避战。翳潜行时，早雾在第一部电梯前长按 E，原地跳攻至清场。</p>
         </button>
         <button
           type="button"
@@ -307,7 +307,7 @@ function matchesPreset(preset: HeistPreset) {
         <div class="role-line">
           <div class="role-meta">
             <b>战斗位（可多选）</b>
-            <small>电梯前轮换放 E + 点按普攻；B 线 Shift 模式门前自动优先早雾放 E</small>
+            <small>B 线长按 Shift 避战时，早雾优先在第一部电梯前长按 E，再重复空格接普攻。低血量时由健康战斗位接替。</small>
           </div>
           <div class="slot-pills">
             <button

@@ -232,7 +232,7 @@ HEIST_PRESETS = [
     {
         "id": "route_b_shift",
         "name": "路线 B · 翳（长按 Shift）",
-        "description": "1 号翳潜行避战，3 号薄荷跑图，2/4 号位战斗轮换（如伊洛伊 + 早雾，大厅门前早雾控怪）。",
+        "description": "1 号翳长按 Shift，3 号薄荷跑图，2/4 号位战斗。早雾在第一部电梯前长按 E 后原地跳攻。",
         "config": HEIST_TEST_TEAM,
     },
     {

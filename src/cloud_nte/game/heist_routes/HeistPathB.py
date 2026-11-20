@@ -361,9 +361,7 @@ class HeistPathB(HeistPathA):
         await self.sleep(0.40)
         await self.send_key_up("d")
         await self.sleep(0.11)
-        await self.send_key_down("w")
-        await self.sleep(2.01)
-        await self.send_key_up("w")
+        await self.leave_first_office_room()
         await self.sleep(0.11)
         await self.send_key_down("d")
         await self.sleep(5.60)
@@ -664,6 +662,11 @@ class HeistPathB(HeistPathA):
         await self.sleep(0.10)
         await self.send_key("f", down_time=0.10)
         await self.sleep(0.20)
+
+    async def leave_first_office_room(self):
+        await self.send_key_down("w")
+        await self.sleep(2.01)
+        await self.send_key_up("w")
 
     async def walk_to_office_stair_safe(self):
         await self.send_key_down("w")

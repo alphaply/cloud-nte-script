@@ -11,7 +11,7 @@ from cloud_nte.browser import TaskError
 from cloud_nte.game import heist
 from cloud_nte.game.combat_capture import TILES
 from cloud_nte.game.combat_hud import reference_frame
-from cloud_nte.game.heist_routes import browser, vision, vision_gallery
+from cloud_nte.game.heist_routes import browser, vision, vision_gallery, vision_lift
 from cloud_nte.game.heist_routes.browser import BrowserHeist
 from cloud_nte.game.heist_routes.HeistPathB import HeistPathB
 from cloud_nte.plans import ModuleInstance, module_config
@@ -481,6 +481,24 @@ def test_knight_forward_lane_clears_while_two_drones_scan_opposite_sides():
     frames = cv2.imread(str(FIXTURES / "heist_lg1/knight_twin_scanners.png"))
     assert [vision_gallery.knight_patrol_light(t) for t in np.vsplit(frames, 7)] == [
         "near", "near", "clear", "clear", "near", "near", "clear"]
+
+
+def test_gallery_alignment_requires_the_niche_and_the_staircase_in_the_recorded_lane():
+    frames = cv2.imread(str(FIXTURES / "heist_lg1/gallery_run_alignment.webp"))
+    far, close, to_the_right, first_stairs, second_stairs, side_corridor = np.vsplit(frames, 6)
+    for frame, center in ((far, .51), (close, .42), (to_the_right, .79)):
+        assert vision_gallery.alcove_center(frame) == pytest.approx(center, abs=.035)
+    assert [bool(vision_gallery.at_central_gallery_stairs(frame))
+            for frame in (first_stairs, second_stairs, side_corridor)] == [True, True, False]
+
+
+def test_open_doorway_inside_the_first_office_is_distinct_from_the_atrium():
+    frames = cv2.imread(str(FIXTURES / "heist_lg1/first_office_passage.webp"))
+    jamb, farther_right, doorway, hall = np.vsplit(frames, 4)
+    assert vision_lift.first_office_passage(jamb) == ("door", pytest.approx(.31, abs=.045))
+    assert vision_lift.first_office_passage(farther_right) == ("door", pytest.approx(.21, abs=.045))
+    assert vision_lift.first_office_passage(doorway) == ("unknown", None)
+    assert vision_lift.first_office_passage(hall) == ("hall", None)
 
 
 def test_second_gate_is_to_the_left_of_the_plant_at_the_end_of_the_desk_aisle():

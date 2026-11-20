@@ -177,6 +177,30 @@ class CloudHeistPathB(HeistPathB):
             await self.send_key("s", down_time=.60)
             await self.send_key("d", down_time=.86)
 
+    async def leave_first_office_room(self):
+        await super().leave_first_office_room()
+
+        async def passage():
+            return vision_lift.first_office_passage((await self.task.game.frame(fresh=True)).pixels)
+
+        state, center = await passage()
+        if state != "door" or abs(center - .5) <= .08:
+            return
+        self.task.event("office_exit_jamb", center=center)
+        self.task.game.ctx.log("粉爪 · 薄荷仍在小办公室门扇旁，退开对正门洞后穿至蓝色大厅")
+        await self.send_key("s", down_time=.70)
+        await self.send_key("a" if center < .5 else "d", down_time=min(.82, .14 + abs(center-.5)*1.35))
+        await self.send_key_down("w")
+        try:
+            async def in_hall():
+                return (await passage())[0] == "hall"
+
+            if not await self.task.wait_until(in_hall, time_out=3.5):
+                raise TaskError("heist_office_door", "小办公室门口修正后仍未走到大厅蓝色地面")
+            await self.sleep(.18)
+        finally:
+            await self.send_key_up("w")
+
     async def burrow_through_vault_lasers(self):
         self.task.game.ctx.log("粉爪 · 狗哥沿地毯长按 Shift 穿过镭射网")
         await self.send_key_up("f")
@@ -287,7 +311,9 @@ class CloudHeistPathB(HeistPathB):
             edge = vision_gallery.central_carpet_right_edge(pixels)
             self.task.event("gallery_carpet_edge", right=edge)
             if edge is not None and abs(edge - .455) <= .052:
-                break
+                if vision_gallery.at_central_gallery_stairs(pixels):
+                    break
+                raise TaskError("heist_gallery_carpet", "红毯纹理相似，但脚下没有通向中央楼梯的菱形边线")
             if attempt == 3:
                 raise TaskError("heist_gallery_carpet", "未到达中央地毯右侧黑白边线")
             if edge is None:
@@ -392,18 +418,11 @@ class CloudHeistPathB(HeistPathB):
         await self.send_key("d", down_time=2.02)
 
     async def cross_gallery_to_alcove(self):
-        # In the cloud video the full sprint ends at the wall to the right of
-        # the niche. Backing away from there puts the display case in the lane.
-        await self.send_key_down("d")
-        try:
-            await self.sleep(.20)
-            await self.send_key("lshift")
-            await self.sleep(1.22)
-        finally:
-            await self.send_key_up("d")
+        await super().cross_gallery_to_alcove()
         for attempt in range(5):
             await self.sleep(.20)
-            center = vision_gallery.alcove_center((await self.task.game.frame(fresh=True)).pixels)
+            pixels = (await self.task.game.frame(fresh=True)).pixels
+            center = await asyncio.to_thread(vision_gallery.alcove_center, pixels)
             self.task.event("gallery_alcove", center=center)
             if center is None:
                 continue
