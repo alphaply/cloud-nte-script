@@ -2,7 +2,7 @@
 
 ## OK-NTE 粉爪路线
 
-`src/cloud_nte/game/modules/heist/routes/HeistEntrancePath.py`、`HeistPathA.py`、`HeistPathB.py`、`HeistPathC.py`，
+`src/cloud_nte/game/modules/heist/routes/HeistEntrancePath.py`、`HeistPathA.py`、`HeistPathB.py`，
 该目录 `assets/manifest.json` 列出的模板，以及 `browser.py` 中的交互与拾取流程，
 改编自 [BnanZ0/ok-nte](https://github.com/BnanZ0/ok-nte)，
 当前路线固定提交 `d64b1bccaee217f010adf6d58635b2816127b344`。

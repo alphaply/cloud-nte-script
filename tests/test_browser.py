@@ -343,3 +343,40 @@ async def test_provider_c92_dialog_ends_queue_even_when_browser_is_online(chrome
             await CloudSite(browser).enter_game(100, lambda _: None)
         assert raised.value.code == "provider_network_error"
         assert "C92" in raised.value.message
+
+
+async def test_heist_shift_overlap_and_interrupted_cleanup(chrome, tmp_path):
+    from types import SimpleNamespace
+
+    from cloud_nte.game.modules.heist.config import HeistConfig
+    from cloud_nte.game.modules.heist.routes.browser import BrowserHeist
+    from cloud_nte.game.modules.heist.task import resolve_roles
+
+    async with BrowserSession(chrome, tmp_path / "profile") as browser:
+        await browser.page.set_content("""<script>
+            window.keys = [];
+            for (const event of ['keydown', 'keyup']) {
+                addEventListener(event, e => keys.push([e.type, e.code, e.timeStamp]));
+            }
+        </script>""")
+        game = SimpleNamespace(browser=browser, checkpoint=lambda: asyncio.sleep(0))
+        roles = resolve_roles(HeistConfig(), ["翳", "任意", "薄荷", "早雾"])
+        with pytest.raises(TaskError, match="interrupt"):
+            async with BrowserHeist(game, roles) as playback:
+                await playback.perform_avoidance_action()
+                await playback.send_key_down("w")
+                await playback.send_key_down("lshift")
+                await playback.send_key("d", down_time=.30)
+                raise TaskError("test_interrupt", "interrupt")
+        events = await browser.page.evaluate("keys")
+        assert [e[:2] for e in events[:4]] == [
+            ["keydown", "KeyW"], ["keydown", "ShiftLeft"],
+            ["keyup", "ShiftLeft"], ["keyup", "KeyW"],
+        ]
+        assert events[2][2] - events[1][2] >= 990
+        assert [e[:2] for e in events[4:8]] == [
+            ["keydown", "KeyW"], ["keydown", "ShiftLeft"], ["keydown", "KeyD"], ["keyup", "KeyD"],
+        ]
+        assert events[7][2] - events[6][2] >= 290
+        assert sorted(e[:2] for e in events[8:]) == [["keyup", "KeyW"], ["keyup", "ShiftLeft"]]
+        assert not browser.input.held

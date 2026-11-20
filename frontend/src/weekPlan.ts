@@ -64,18 +64,8 @@ export function moduleSummary(module: ModuleInstance, definition?: ModuleDefinit
     case 'overworld': return `第 ${p.overworld.team_slot} 队 · 最多 ${p.overworld.max_rounds} 圈`
     case 'heist': {
       const h = p.heist
-      const avoidLabel = h.route === 'C'
-        ? `残虹 G(${h.avoider_slot ?? h.avoider ?? '?'}号)`
-        : h.avoider_slot != null
-          ? `${h.avoid_method === 'g' ? '残虹 G' : h.avoid_method === 'attack' ? '浔攻击' : '翳 Shift'}(${h.avoider_slot}号)`
-          : h.avoider ? `${h.avoider}避战` : '无避战'
-      return [
-        h.team_slot ? `第 ${h.team_slot} 队` : '当前队伍',
-        `路线 ${h.route} · ${avoidLabel}`,
-        h.runner_slot && `跑图 ${h.runner_slot} 号`,
-        h.fighter_slots?.length && `战斗 ${h.fighter_slots.join('/')} 号`,
-        h.max_rounds ? `最多 ${h.max_rounds} 轮` : '持续循环',
-      ].filter(Boolean).join(' · ')
+      return [h.team_slot ? `第 ${h.team_slot} 队` : '当前队伍',
+        '路线 B · 1 号翳避战 · 3 号薄荷跑图 · 4 号早雾战斗 · 1 轮'].join(' · ')
     }
     case 'city_vitality': return `${p.city.stage_name} · 最多 ${p.city.max_rounds} 轮`
     case 'witch': return p.witch.choice

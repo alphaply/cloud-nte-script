@@ -6,29 +6,50 @@ import time
 
 from cloud_nte.game.inspection_actions import preflight_reload, stoppable_action
 
+# Reach each test's start by the unchanged recording, keeping the camera and party in place.
+SEGMENTS = {
+    "lobby_lg1": ("entry", "elevator1"),
+    "lg1_lg2": ("elevator1", "elevator2"),
+    "lg2_exit": ("elevator2", "extraction"),
+}
+
 
 async def heist_probe(game, command):
     """Allow a bounded developer action to be cancelled while preserving cleanup."""
     from cloud_nte.browser import TaskError
 
     group = command.get("trial_group")
+    segment = command.get("segment")
+    if segment is not None and segment not in SEGMENTS:
+        raise ValueError(f"未知粉爪路段 {segment}")
+    if command.get("resume_floor") or command.get("scene_probe"):
+        raise ValueError("分段测试使用 segment，从实测进本起点建立起始位置")
+    if segment:
+        start, end = SEGMENTS[segment]
+        if command.get("stop_after", end) != end:
+            raise ValueError("路段与停止点不一致")
+        command = {**command, "stop_after": end}
     target = command.get("stop_after")
-    if group and (target not in {"extraction", "elevator2"} or command.get("resume_floor")
-                  or command.get("scene_probe") or command.get("preflight_only")):
-        raise ValueError("路线采样需要从大世界开始，核对抵达藏品层或完整撤离")
+    if group and (target not in {"entry", "elevator1", "elevator2", "extraction"}
+                  or command.get("preflight_only")):
+        raise ValueError("路线采样需要从大世界开始，选择入场、楼层或撤离检查点")
     if group:
         revision = preflight_reload()["source_revision"]
         if command.get("expected_revision", revision) != revision:
             raise ValueError("路线版本已改变，请另开一组测试")
         started = time.time()
         record = {"group": group, "target": target, "attempt": command["trial_number"], "label": command.get("label"),
-                  "route": command["config"]["route"], "revision": revision, "started_at": started,
-                  "test_team_one": command.get("team_one_test", False), "config": command["config"]}
+                  "route": "B", "revision": revision, "started_at": started,
+                  "test_team_one": command.get("team_one_test", False), "config_overrides": command.get("config", {})}
         ledger = game.ctx.artifact_dir / f"heist-trial-{time.time_ns()}.json"
         ledger.write_text(json.dumps({**record, "status": "running"}, ensure_ascii=False), encoding="utf-8")
     try:
         result = await stoppable_action(game, _heist_probe(game, command),
                                         "heist_inspection_stopped", "已停止粉爪诊断并完成退出恢复")
+        if segment:
+            verified = {s["stage"] for s in result.get("stages", []) if s["verified"]}
+            result["segment_test"] = {"name": segment, "start_confirmed": start in verified,
+                                      "end_confirmed": end in verified}
         if group:
             reached = result.get("round_completed") if target == "extraction" else (
                 result.get("stopped_after") == target and
@@ -63,7 +84,7 @@ async def _heist_probe(game, command):
     HeistConfig = reload(import_module("cloud_nte.game.modules.heist.config")).HeistConfig
 
     routes = "cloud_nte.game.modules.heist.routes"
-    for name in ("vision", "camera", "base", "browser", "HeistEntrancePath", "HeistPathA", "HeistPathB", "HeistPathC"):
+    for name in ("vision", "base", "browser", "HeistPathA", "HeistPathB"):
         reload(import_module(f"{routes}.{name}"))
     module = reload(import_module("cloud_nte.game.modules.heist.task"))
     data_dir = game.ctx.artifact_dir.parent
@@ -109,9 +130,10 @@ async def _heist_probe(game, command):
             if command.get("preflight_only"):
                 return {"camera": camera, "roles": roles}
             try:
-                async with asyncio.timeout(config.max_minutes * 60 if config.max_minutes else None):
-                    return await module.replay_round(game, roles, stop_after=stop, trace=trace,
-                                                     at_npc=command.get("at_npc") is True)
+                segment = command.get("segment")
+                return await module.replay_round(game, roles, stop_after=stop, trace=trace,
+                                                 verify_start=SEGMENTS[segment][0] if segment else None,
+                                                 max_minutes=config.max_minutes, at_npc=command.get("at_npc") is True)
             except (TaskError, TimeoutError) as error:
                 if isinstance(error, TaskError) and error.status == "waiting_login":
                     raise

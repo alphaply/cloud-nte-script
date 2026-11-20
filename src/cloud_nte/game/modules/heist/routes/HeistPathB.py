@@ -8,39 +8,28 @@ from cloud_nte.game.modules.heist.routes.HeistPathA import HeistPathA
 
 
 class HeistPathB(HeistPathA):
-    # 全新大厅到LG1办公层线路，办公层避战部分优化
-    async def run_path(self):
-        idx = self.avoider_strategy_index()
-        if idx == -1:
-            self.log_round_info("没有配置避战角色，全程使用原始线路（路线A）")
-            await self.goto_lg1()
-        elif idx == 0:
-            self.log_round_info("配置避战角色狗哥，使用早雾避战（路线B）")
-            await self.goto_lg1_skip_Sakiri()
-        elif idx == 1:
-            self.log_round_info("配置避战角色浔，使用浔避战（路线B）")
-            await self.goto_lg1_skip_Hotori()
-        await self.wait_team_ui_settle()
+
+    async def lobby_to_lg1(self):
+        await self.goto_lg1_skip_Sakiri()
+        await self.wait_team_ui_settle(1)
+
+    async def lg1_to_lg2(self):
         await self.switch_to_runner(check_switched=True)
         await self.lg1_wp1_safer()
         await self.lg1_wp2()
         await self.lg1_wp3()
-        if idx == -1:
-            await self.lg1_wp4()
-            await self.lg1_wp5_avoid_combat_00()
-        elif idx == 0:
-            await self.lg1_wp4_buster()
-            await self.lg1_wp5_buster()
-        elif idx == 1:
-            await self.lg1_wp4()
-            await self.lg1_wp5_avoid_combat_02()
-        await self.wait_team_ui_settle()
+        await self.lg1_wp4_buster()
+        await self.lg1_wp5_buster()
+        await self.wait_team_ui_settle(2)
+
+    async def lg2_to_extraction(self):
         await self.lg2_wp1_to_exit1()
         await self.lg2_wp1_remains()
         await self.lg2_wp2_to_exit2_safer()
         await self.lg2_wp3_to_layzer_room()
         await self.lg2_wp3_in_layzer_room()
         await self.lg2_wp4()
+        self.finish_stage("loot", verified=False)
         if self.exit_state[1]:
             await self.lg2_wp4_to_exit1()
         elif self.exit_state[2]:
@@ -48,7 +37,6 @@ class HeistPathB(HeistPathA):
         else:
             await self.lg2_wp4_to_exit3()
 
-    # 全新大厅到LG1办公层线路，早雾控怪避战，理论正常剩余11分00秒到办公层（实际耗时60s）
     async def goto_lg1_skip_Sakiri(self):
         self.log_round_info("早雾、大厅前往LG1")
         await self.sleep(0.30)
@@ -99,7 +87,7 @@ class HeistPathB(HeistPathA):
         await self.send_key("a", down_time=0.20)
         await self.sleep(0.10)
         await self.send_key_down("w")
-        await self.wait_and_interact(direction="w", is_lock=True, time_out=6.4)
+        await self.wait_and_interact(direction="w", is_lock=True, time_out=6.4, allow_blocked=True)
         if await self.find_interac():
             await self.send_key("s", down_time=0.10)
             await self.sleep(0.25)
@@ -166,7 +154,7 @@ class HeistPathB(HeistPathA):
         await self.send_key_down("w")
         await self.sleep(0.14)
         await self.send_key_down("d")
-        await self.wait_and_interact(direction="d", is_lock=True, time_out=7.64)
+        await self.wait_and_interact(direction="d", is_lock=True, time_out=7.64, allow_blocked=True)
         await self.sleep(0.10)
         await self.send_key_up("w")
         if await self.wait_ocr(
@@ -183,7 +171,7 @@ class HeistPathB(HeistPathA):
             await self.sleep(0.10)
             await self.send_key_down("d")
             await self.sleep(0.05)
-            await self.wait_and_interact(direction="d", is_lock=False, time_out=3.65)
+            await self.wait_and_interact(direction="d", is_lock=False, time_out=3.65, allow_blocked=True)
             if await self.find_interac():
                 is_open_door = await self.lobby_open_door_check()
                 if not is_open_door:
@@ -197,139 +185,6 @@ class HeistPathB(HeistPathA):
         await self.send_key_down("w")
         await self.sleep(0.24)
         await self.send_key("a", down_time=0.36)
-        await self.wait_and_interact(direction="w", is_lock=False, time_out=3.65)
-        await self.sleep(0.30)
-
-    # 全新大厅到LG1办公层线路，浔时停避战，理论正常剩余11分15秒到办公层（实际耗时60s）
-    async def goto_lg1_skip_Hotori(self):
-        self.log_round_info("浔、大厅前往LG1")
-        await self.sleep(0.30)
-        await self.switch_to_avoider(check_switched=True)
-        await self.sleep(0.10)
-        await self.send_key_down("w")
-        await self.sleep(0.64)
-        await self.send_key("lshift", down_time=0.24)
-        await self.sleep(0.64)
-        await self.send_key("lshift", down_time=0.24)
-        await self.sleep(0.64)
-        await self.send_key("lshift", down_time=0.24)
-        await self.sleep(0.64)
-        await self.send_key_up("w")
-        await self.sleep(0.10)
-        await self.send_key_down("d")
-        await self.sleep(0.64)
-        await self.send_key("lshift", down_time=0.24)
-        await self.sleep(0.64)
-        await self.send_key_up("d")
-        await self.sleep(0.10)
-        await self.send_key_down("w")
-        await self.sleep(0.24)
-        await self.send_key("lshift", down_time=0.24)
-        await self.sleep(0.60)
-        await self.wait_and_interact(direction="w", is_lock=True, time_out=5.2)
-        await self.sleep(0.10)
-        await self.click(down_time=0.64)
-        await self.sleep(0.10)
-        await self.send_key_down("d")
-        await self.sleep(0.32)
-        await self.send_key_down("w")
-        await self.sleep(0.24)
-        await self.send_key_up("d")
-        await self.sleep(0.24)
-        await self.send_key("space", down_time=0.24)
-        await self.sleep(0.64)
-        await self.send_key("space", down_time=0.24)
-        await self.sleep(0.64)
-        await self.send_key("space", down_time=0.24)
-        await self.sleep(0.64)
-        await self.send_key("space", down_time=0.24)
-        await self.sleep(0.64)
-        await self.send_key("space", down_time=0.24)
-        await self.sleep(0.64)
-        await self.send_key("space", down_time=0.24)
-        await self.sleep(0.64)
-        await self.send_key("space", down_time=0.24)
-        await self.sleep(0.64)
-        await self.send_key("space", down_time=0.24)
-        await self.sleep(0.64)
-        await self.send_key("space", down_time=0.24)
-        await self.sleep(0.84)
-        await self.send_key("lshift", down_time=0.24)
-        await self.sleep(0.84)
-        await self.send_key_up("w")
-        await self.sleep(0.10)
-        await self.click(down_time=0.64)
-        await self.send_key_down("w")
-        await self.wait_and_interact(direction="w", is_lock=True, time_out=6.4)
-        await self.sleep(0.10)
-        await self.send_key_down("w")
-        await self.sleep(0.32)
-        await self.send_key("a", down_time=0.32)
-        await self.sleep(0.32)
-        await self.send_key("a", down_time=0.42)
-        await self.sleep(0.76)
-        await self.send_key_up("w")
-        await self.sleep(0.10)
-        await self.send_key_down("a")
-        await self.sleep(0.20)
-        await self.send_key("lshift", down_time=0.20)
-        await self.sleep(0.20)
-        await self.send_key("lshift", down_time=0.20)
-        await self.sleep(0.20)
-        await self.send_key("lshift", down_time=0.20)
-        await self.sleep(1.20)
-        await self.send_key_up("a")
-        await self.sleep(0.10)
-        await self.send_key("a", down_time=0.10)
-        await self.sleep(0.10)
-        await self.send_key("w", down_time=0.20)
-        await self.sleep(0.10)
-        await self.send_key("w", down_time=0.10)
-        await self.sleep(0.10)
-        await self.send_key("d", down_time=0.15)
-        await self.sleep(0.10)
-        await self.send_key("d", down_time=0.15)
-        await self.sleep(0.10)
-        await self.send_key("s", down_time=0.10)
-        await self.sleep(0.10)
-        await self.send_key("s", down_time=1.16)
-        await self.sleep(0.10)
-        await self.send_key("d", down_time=0.10)
-        await self.sleep(0.10)
-        await self.send_key("d", down_time=1.82)
-        await self.sleep(0.10)
-        await self.send_key("s", down_time=0.10)
-        await self.sleep(0.10)
-        await self.send_key("s", down_time=0.10)
-        await self.sleep(0.20)
-        await self.click(0.50, 0.50, key="middle", down_time=0.15)
-        await self.sleep(0.10)
-        await self.click(down_time=0.64)
-        await self.sleep(0.10)
-        await self.send_key_down("w")
-        await self.sleep(1.14)
-        await self.send_key("lshift", down_time=0.24)
-        await self.sleep(0.42)
-        await self.send_key("lshift", down_time=0.24)
-        await self.sleep(0.42)
-        await self.send_key("lshift", down_time=0.24)
-        await self.sleep(0.42)
-        await self.send_key_down("d")
-        await self.sleep(0.42)
-        await self.send_key_up("d")
-        await self.sleep(0.42)
-        await self.send_key("lshift", down_time=0.24)
-        await self.sleep(0.76)
-        await self.send_key_up("w")
-        await self.sleep(0.10)
-        await self.click(down_time=0.64)
-        await self.sleep(0.10)
-        await self.send_key_down("w")
-        await self.wait_and_interact(direction="w", is_lock=True, time_out=7.64)
-        await self.sleep(0.10)
-        await self.send_key_down("w")
-        await self.sleep(0.24)
-        await self.send_key("a", down_time=0.42)
         await self.wait_and_interact(direction="w", is_lock=False, time_out=3.65)
         await self.sleep(0.30)
 
@@ -348,7 +203,6 @@ class HeistPathB(HeistPathA):
                 open_loop += 1
         return open_door
 
-    # LG1部分优化
     async def lg1_wp1_safer(self):
         self.log_round_info("LG1 WP1 Safer")
         await self.switch_to_runner(check_switched=True)  # 确认切到薄荷跑图
@@ -523,7 +377,6 @@ class HeistPathB(HeistPathA):
         await self.sleep(0.10)
         await self.wait_and_interact(direction="w")
 
-    # LG2部分优化
     async def lg2_wp2_to_exit2_safer(self):
         self.log_round_info("LG2 WP2 Safer 尝试出口2")
         await self.send_key_down("f")  # start pick
@@ -608,48 +461,3 @@ class HeistPathB(HeistPathA):
         await self.sleep(1.57)
         self.exit_state[2] = await self.try_open_exit(direction="w")
         await self.sleep(0.40)
-
-    # 尝试兼容更低分辨率
-    async def check_current_floor_str(self, floor_str):
-        ret = await self.wait_ocr(0.04, 0.23, 0.17, 0.28, match=re.compile(floor_str), time_out=5)
-        if ret:
-            return True
-
-    # 定制化战斗切人方法
-    async def switch_to_fighter(self, check_switched=False, mode="all_desc"):
-        """切换到可用战斗角色。
-        `mode` 调度策略（配置重新从小到大排序后）：
-        - "all_desc": [默认]按键位从大到小完整尝试（如 ["4", "1"]）
-        - "all_asc" : 按键位从小到大完整尝试（如 ["1", "4"]）
-        -     1     : 只切当前最小的那个键位
-        -    -1     : 只切当前最大的那个键位
-        -     n     : 只切重新排序后的【第 n 个】角色
-        """
-        config_keys = list(self.config.get(self.CONF_FIGHTER, []))
-        if not config_keys:
-            dead_keys = set(self._dead_fighter_keys)
-            config_keys = [item for item in config_keys if item not in dead_keys]
-            return await self._begin_character_switch(self.ROLE_FIGHTER, config_keys, check_switched)
-        sorted_keys = sorted(config_keys, key=int)
-        if mode == "all_asc":
-            keys = sorted_keys
-        elif mode == "all_desc":
-            keys = sorted_keys[::-1]
-        elif isinstance(mode, int):
-            if mode == -1:
-                keys = [sorted_keys[-1]]
-            else:
-                idx = mode - 1
-                if 0 <= idx < len(sorted_keys):
-                    keys = [sorted_keys[idx]]
-                else:
-                    self.log_error(
-                        f"切人位置越界！配置排序后只有 {len(sorted_keys)} 个人，"
-                        f"你请求切第 {mode} 个，自动切最后一个。"
-                    )
-                    keys = [sorted_keys[-1]]
-        else:
-            keys = sorted_keys[::-1]
-        dead_keys = set(self._dead_fighter_keys)
-        keys = [item for item in keys if item not in dead_keys]
-        return await self._begin_character_switch(self.ROLE_FIGHTER, keys, check_switched)

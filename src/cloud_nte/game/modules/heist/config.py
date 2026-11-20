@@ -1,57 +1,35 @@
-"""Stored and WebUI settings for the Pink Paws Heist."""
+"""Account settings for a single B/Sakiri heist attempt."""
 
-from typing import Annotated, Literal
+from typing import Literal
 
-from pydantic import Field, field_validator, model_validator
+from pydantic import Field, model_validator
 
 from cloud_nte.schemas import StrictModel
-
-HeistPartySlot = Annotated[int, Field(ge=1, le=4, strict=True)]
 
 
 class HeistConfig(StrictModel):
     team_slot: int | None = Field(default=None, ge=1, le=10)
-    runner: str = "薄荷"
-    avoider: str = ""
-    runner_slot: HeistPartySlot | None = 3
-    avoider_slot: HeistPartySlot | None = 2
-    fighters: list[str] = Field(default_factory=list, max_length=4)
-    fighter_slots: list[HeistPartySlot] | None = Field(default_factory=lambda: [4, 1], min_length=1, max_length=2)
-    route: Literal["A", "B", "C"] = "A"
-    avoid_method: Literal["shift", "attack", "g"] = "shift"
+    runner: Literal["薄荷"] = "薄荷"
+    avoider: Literal["翳"] = "翳"
+    runner_slot: Literal[3] = 3
+    avoider_slot: Literal[1] = 1
+    fighters: list[Literal["早雾"]] = Field(default_factory=lambda: ["早雾"], min_length=1, max_length=1)
+    fighter_slots: list[Literal[4]] = Field(default_factory=lambda: [4], min_length=1, max_length=1)
+    route: Literal["B"] = "B"
+    avoid_method: Literal["shift"] = "shift"
+    max_rounds: Literal[1] = 1
     check_camera: bool = True
     restore_party: bool = True
-    max_rounds: int = Field(default=0, ge=0)
     max_minutes: int | None = Field(default=None, ge=1, le=240)
-
-    @field_validator("fighter_slots")
-    @classmethod
-    def distinct_fighter_slots(cls, slots):
-        if slots is not None and len(slots) != len(set(slots)):
-            raise ValueError("战斗号位不能重复")
-        return slots
 
     @model_validator(mode="before")
     @classmethod
     def normalize_saved_heist(cls, value):
         if not isinstance(value, dict):
             return value
-        settings = value.copy()
-        # Older account settings included retries, optional presets and named roles.
-        settings.pop("max_retries", None)
-        settings.pop("gallery_exit_digit", None)
-        settings.pop("office_delay_seconds", None)
-        settings.pop("gallery_delay_seconds", None)
-        if "avoid_method" not in settings:
-            legacy_method = {"翳": "shift", "浔": "attack", "残虹": "g"}
-            settings["avoid_method"] = legacy_method.get(settings.get("avoider"), "shift")
-        # Saved name-based roles still follow their character across party presets.
-        if settings.get("runner"):
-            settings.setdefault("runner_slot", None)
-        if "avoider" in settings:
-            settings.setdefault("avoider_slot", None)
-        if settings.get("fighters"):
-            settings.setdefault("fighter_slots", None)
-        if settings.get("route") == "auto":
-            settings["route"] = "C" if settings["avoid_method"] == "g" else "B"
-        return settings
+        # Existing plans can contain A/C, name-based roles, and unlimited rounds.
+        # Keep the account's preset, camera, restoration and deadline preferences.
+        obsolete = {"max_retries", "gallery_exit_digit", "office_delay_seconds", "gallery_delay_seconds",
+                    "runner", "avoider", "runner_slot", "avoider_slot", "fighters", "fighter_slots",
+                    "route", "avoid_method", "max_rounds"}
+        return {key: item for key, item in value.items() if key not in obsolete}

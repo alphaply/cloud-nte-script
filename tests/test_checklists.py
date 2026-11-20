@@ -340,11 +340,14 @@ def test_verified_overworld_is_available_and_safes_remain_gated(client, account)
 def test_heist_is_available_in_stored_plans_and_catalog(client, account):
     from cloud_nte.plans import PlanInput
 
-    stored = {"name": "旧清单", "defaults": {"heist": {"route": "B"}},
+    legacy = {"route": "C", "fighter_slots": [4, 1], "avoid_method": "g", "max_rounds": 0}
+    stored = {"name": "旧清单", "defaults": {"heist": legacy},
               "modules": [{"kind": "heist"}, {"kind": "mail"}]}
     plan = PlanInput.from_stored(stored)
     assert [module.kind for module in plan.modules] == ["heist", "mail"]
-    assert plan.defaults.heist.fighter_slots == [4, 1]
+    h = plan.defaults.heist
+    assert (h.route, h.avoid_method, h.max_rounds) == ("B", "shift", 1)
+    assert (h.avoider_slot, h.runner_slot, h.fighter_slots) == (1, 3, [4])
     assert any(m["kind"] == "heist" for m in client.get("/api/v1/modules").json()["modules"])
     assert client.post(f"/api/v1/accounts/{account['id']}/plans", json=stored).is_success
 

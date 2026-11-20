@@ -1241,39 +1241,49 @@ export interface components {
             /**
              * Runner
              * @default 薄荷
+             * @constant
              */
-            runner: string;
+            runner: "薄荷";
             /**
              * Avoider
-             * @default
+             * @default 翳
+             * @constant
              */
-            avoider: string;
+            avoider: "翳";
             /**
              * Runner Slot
              * @default 3
+             * @constant
              */
-            runner_slot: number | null;
+            runner_slot: 3;
             /**
              * Avoider Slot
-             * @default 2
+             * @default 1
+             * @constant
              */
-            avoider_slot: number | null;
+            avoider_slot: 1;
             /** Fighters */
-            fighters?: string[];
+            fighters?: "早雾"[];
             /** Fighter Slots */
-            fighter_slots?: number[] | null;
+            fighter_slots?: 4[];
             /**
              * Route
-             * @default A
-             * @enum {string}
+             * @default B
+             * @constant
              */
-            route: "A" | "B" | "C";
+            route: "B";
             /**
              * Avoid Method
              * @default shift
-             * @enum {string}
+             * @constant
              */
-            avoid_method: "shift" | "attack" | "g";
+            avoid_method: "shift";
+            /**
+             * Max Rounds
+             * @default 1
+             * @constant
+             */
+            max_rounds: 1;
             /**
              * Check Camera
              * @default true
@@ -1284,11 +1294,6 @@ export interface components {
              * @default true
              */
             restore_party: boolean;
-            /**
-             * Max Rounds
-             * @default 0
-             */
-            max_rounds: number;
             /** Max Minutes */
             max_minutes?: number | null;
         };

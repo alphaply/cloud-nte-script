@@ -4,7 +4,6 @@ import asyncio
 import re
 import time
 from contextlib import asynccontextmanager
-from itertools import count
 
 from cloud_nte.browser import TaskError
 from cloud_nte.game import party
@@ -13,9 +12,7 @@ from cloud_nte.game.fountain import remember_skip_today
 from cloud_nte.game.leisure import open_leisure
 from cloud_nte.game.modules.heist.routes import vision
 from cloud_nte.game.modules.heist.routes.browser import BrowserHeist, StageReached
-from cloud_nte.game.modules.heist.routes.HeistPathA import HeistPathA
 from cloud_nte.game.modules.heist.routes.HeistPathB import HeistPathB
-from cloud_nte.game.modules.heist.routes.HeistPathC import HeistPathC
 from cloud_nte.game.results import StepResult, complete
 from cloud_nte.game.visual import normalized_text
 
@@ -28,41 +25,15 @@ EXIT_WORDS = ["确认退出", "退出挑战", "退出副本", "放弃挑战", "�
 EXTRACT_BUTTON = (.51, .64, .20, .12)
 RECEIPT_TITLE = (.24, .20, .53, .22)
 CAMERA = {"移动镜头修正": "禁用", "按下锁定镜头回正": "启用"}
-STOPS = ("elevator1", "elevator2", "loot", "extraction")
+STOPS = ("entry", "elevator1", "elevator2", "loot", "extraction")
 
 
-ROUTES = {"A": HeistPathA, "B": HeistPathB, "C": HeistPathC}
-
-
-def resolve_roles(config, members=()):
-    def slot(number, name):
-        if number is not None:
-            if members and number > len(members):
-                raise TaskError("heist_party_slot_missing", f"当前编队没有 {number} 号位")
-            return number
-        if name:
-            if name not in members:
-                raise TaskError("heist_party_slot_missing", f"编队中未找到{name}，请设置实际号位")
-            return members.index(name) + 1
-
-    runner = slot(config.runner_slot, config.runner)
-    avoider = slot(config.avoider_slot, config.avoider)
-    fighters = config.fighter_slots
-    if fighters is None:
-        fighters = [slot(None, name) for name in config.fighters]
-    if members:
-        for fighter in fighters:
-            slot(fighter, "")
-    if not runner or not 1 <= len(fighters) <= 2:
-        raise TaskError("heist_roles_required", "请选择一个跑图位和一至两个战斗位")
-    if config.route == "C" and (avoider is None or config.avoid_method != "g"):
-        raise TaskError("heist_route_avoidance", "路线 C 需要选择残虹所在号位和点按 G")
-    # if config.route == "C" and members and members[avoider - 1] != "残虹":
-    # raise TaskError("heist_cankou_required", f"路线 C 的 {avoider} 号避战位需要编入残虹")
-    # if config.route == "B" and avoider is not None and config.avoid_method == "g":
-    # raise TaskError("heist_route_avoidance", "路线 B 支持长按 Shift 或长按攻击")
-    return {"route": config.route, "runner": runner, "avoider": avoider,
-            "fighters": list(fighters), "method": config.avoid_method}
+def resolve_roles(config, members):
+    for slot, name in ((1, config.avoider), (3, config.runner), (4, config.fighters[0])):
+        if len(members) < slot or members[slot - 1] != name:
+            raise TaskError("heist_party_mismatch", f"路线 B 需要 {slot} 号位{name}，当前编队为 {members}")
+    return {"route": config.route, "runner": config.runner_slot, "avoider": config.avoider_slot,
+            "fighters": list(config.fighter_slots), "method": config.avoid_method}
 
 
 @asynccontextmanager
@@ -291,17 +262,41 @@ def settlement_amount(hits, *, require_cash_label=False):
     return int(matches[0][1].replace(",", "")) if len(matches) == 1 else None
 
 
+async def wait_settlement(game):
+    deadline = time.monotonic() + 20
+    first_seen = None
+    confirmed = False
+    while time.monotonic() < deadline:
+        frame = await game.frame(fresh=True)
+        if await game.find(["本局用时", "本局藏品价值"], RECEIPT_TITLE, contains=True):
+            return
+        button = vision.extraction_confirm(frame.pixels) if not confirmed else None
+        if button:
+            first_seen = first_seen or time.monotonic()
+            if time.monotonic() - first_seen >= .25:
+                await asyncio.sleep(.1)
+                await game.tap(*button, settle=0)
+                confirmed = True
+                game.ctx.log("粉爪 · 已点击撤离二次确认")
+        else:
+            first_seen = None
+        await asyncio.sleep(.1)
+    raise TaskError("heist_receipt_missing", "撤离确认后未读到结算标题",
+                    details={"second_confirm_clicked": confirmed})
+
+
 async def extract(game):
     await game.wait_text("安全撤离", (.16, .12, .66, .34), contains=True, timeout=5)
+    await asyncio.sleep(1)  # AutoHeistTask.exit_heist lets the preview settle.
     button = await game.wait_text("确认撤离", EXTRACT_BUTTON, timeout=5)
     try:
         await game.tap(button.x, button.y, settle=.2)
-        await game.wait_text(["本局用时", "本局藏品价值"], RECEIPT_TITLE, contains=True, timeout=20)
+        await wait_settlement(game)
     except TaskError as error:
         if error.status == "waiting_login":
             raise
         raise TaskError("heist_extract_unconfirmed", "已提交撤离，结算画面未确认",
-                        details={"cause": error.code}) from error
+                        details={"cause": error.code, **error.details}) from error
     rewards = {}
     # The large animated counter first reports a fraction of the payout. Its
     # final smaller label and amount fit in this region together.
@@ -321,7 +316,8 @@ async def extract(game):
         if amount is not None:
             rewards[name] = amount
     try:
-        await game.wait_map(timeout=40)
+        await asyncio.sleep(1)
+        await game.wait_map(timeout=600)
         if await inside(game):
             raise TaskError("heist_exit_unconfirmed", "结算后仍在副本")
     except TaskError as error:
@@ -333,36 +329,56 @@ async def extract(game):
             "settlement_evidence": evidence, **rewards}
 
 
-async def replay_round(game, roles, *, at_npc=False, stop_after=None, trace=None):
-    async with BrowserHeist(game, roles, stop_after=stop_after, trace=trace) as playback:
-        await enter_round(game, playback, at_npc=at_npc)
-        route = ROUTES[roles["route"]](playback)
-        loot = route.lg2_wp4
-
-        async def loot_checkpoint():
-            await loot()
-            playback.finish_stage("loot", verified=False)
-
-        route.lg2_wp4 = loot_checkpoint
-        try:
-            await route.run_path()
-            if playback.watch_result is not None:
-                await playback.stop_interaction_watch()
-        except StageReached:
-            return {"stages": playback.stages, "stopped_after": stop_after,
-                    "round_completed": False}
-    rewards = await extract(game)
+async def replay_round(game, roles, *, at_npc=False, stop_after=None, trace=None,
+                       max_minutes=None, verify_start=None):
+    playback = BrowserHeist(game, roles, stop_after=stop_after, trace=trace, verify_start=verify_start)
+    try:
+        async with asyncio.timeout(max_minutes * 60 if max_minutes else None):
+            async with playback:
+                route = HeistPathB(playback)
+                await enter_round(game, playback, at_npc=at_npc)
+                playback.finish_stage("entry")
+                await route.lobby_to_lg1()
+                await route.lg1_to_lg2()
+                await route.lg2_to_extraction()
+                if playback.watch_result is not None:
+                    await playback.stop_interaction_watch()
+            playback.log_round_info("确认撤离与结算")
+            rewards = await extract(game)
+    except StageReached:
+        return {"stages": playback.stages, "stopped_after": stop_after, "round_completed": False}
+    except Exception as error:
+        context = {"segment": playback.segment, "stages": list(playback.stages), "floor": playback.floor,
+                   "interaction": playback.interaction_number, "recent_inputs": list(playback.recent)}
+        if isinstance(error, TaskError):
+            error.details.update(context)
+            raise
+        if isinstance(error, TimeoutError):
+            raise TaskError("heist_timeout", f"{playback.segment} 等待超时", details=context) from error
+        raise TaskError("heist_replay_error", f"{playback.segment} · {error}", details=context) from error
     return {"round_completed": True, "stages": playback.stages + [
         {"stage": "extraction", "floor": 2, "verified": True}], **rewards}
 
 
 async def record_failure(game, error):
     diagnostic = dict(getattr(error, "details", {}))
+    label = f"heist_failure_{time.time_ns()}"
     try:
         async with asyncio.timeout(2):
-            diagnostic["evidence"] = await game.capture_evidence(f"heist_failure_{time.time_ns()}")
-    except (TimeoutError, TaskError):
-        pass
+            diagnostic["evidence"] = await game.capture_evidence(label, required=True)
+    except Exception as capture_error:
+        # frame() can reject a stalled stream. Keep the visible game surface in
+        # that case; it documents the failure, never confirms a route boundary.
+        diagnostic["evidence_error"] = str(capture_error) or type(capture_error).__name__
+        if game.ctx.artifact_dir:
+            try:
+                async with asyncio.timeout(2):
+                    image = await game.browser.frames.capture(game_only=True)
+                filename = f"{game.ctx.run_id}_{label}.png"
+                (game.ctx.artifact_dir / filename).write_bytes(image)
+                diagnostic.update(evidence=filename, evidence_source="last_visible_surface")
+            except Exception as error:
+                diagnostic["surface_error"] = str(error) or type(error).__name__
     return diagnostic
 
 
@@ -370,32 +386,25 @@ async def heist(game, routine):
     config = routine.heist
     started_at = time.time()
     rounds, failures = [], []
-    async with asyncio.timeout(config.max_minutes * 60 if config.max_minutes else None):
-        async with configured_party(game, config) as roles:
-            camera = await verify_camera(game, config.check_camera)
-            for number in count(1):
-                if config.max_rounds and number > config.max_rounds:
-                    break
-                await game.checkpoint()
-                started = time.monotonic()
-                try:
-                    result = await replay_round(game, roles)
-                except (TaskError, TimeoutError) as error:
-                    if isinstance(error, TaskError) and error.status == "waiting_login":
-                        raise
-                    code = getattr(error, "code", "heist_timeout")
-                    game.ctx.log(f"粉爪 · 第 {number} 轮停止 · {code} · {error}")
-                    failures.append({"round": number, "code": code, "seconds": time.monotonic() - started,
-                                     "diagnostic": await record_failure(game, error)})
-                    if not isinstance(error, TaskError) or error.code != "heist_route_interrupted":
-                        break
-                    await retreat_if_inside(game)
-                    continue
-                rounds.append({"round": number, "seconds": time.monotonic() - started, **result})
-                game.ctx.log(f"粉爪 · 第 {number} 轮已确认安全撤离")
-    details = {"rounds": rounds, "failures": failures, "attempted_rounds": len(rounds) + len(failures),
+    async with configured_party(game, config) as roles:
+        camera = await verify_camera(game, config.check_camera)
+        started = time.monotonic()
+        await game.checkpoint()
+        try:
+            result = await replay_round(game, roles, max_minutes=config.max_minutes)
+        except (TaskError, TimeoutError) as error:
+            if isinstance(error, TaskError) and error.status == "waiting_login":
+                raise
+            code = getattr(error, "code", "heist_timeout")
+            game.ctx.log(f"粉爪 · 停止 · {code} · {error}")
+            failures.append({"round": 1, "code": code, "reason": str(error), "seconds": time.monotonic() - started,
+                             "diagnostic": await record_failure(game, error)})
+        else:
+            rounds.append({"round": 1, "seconds": time.monotonic() - started, **result})
+            game.ctx.log("粉爪 · 已确认安全撤离")
+    details = {"rounds": rounds, "failures": failures, "attempted_rounds": 1,
                "started_at": started_at, "elapsed_seconds": time.time() - started_at,
                "camera": camera, "route": config.route}
-    if not failures and len(rounds) == config.max_rounds:
-        return complete(f"粉爪完成 {len(rounds)} 轮", **details)
-    return StepResult("partial" if rounds else "failed", "粉爪路线已停止", bool(rounds), details)
+    if rounds:
+        return complete("粉爪完成 1 轮", **details)
+    return StepResult("failed", "粉爪路线已停止", False, details)

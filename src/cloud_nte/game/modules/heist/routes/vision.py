@@ -18,6 +18,7 @@ REGIONS = {
     # OK-NTE heist_lock_pick box, scaled about its center by 1.5 at 1920x1080.
     "lock": (1108, 523, 75, 96),
     "timer": (20, 274, 120, 90),
+    "exit_message": (774, 498, 370, 84),
     "exit": (346, 220, 290, 180),
     "team": (916, 980, 98, 56),
     "close": (1740, 22, 180, 121),
@@ -48,6 +49,16 @@ def templates():
 
 
 @lru_cache(maxsize=1)
+def closed_exit_pattern():
+    return cv2.imread(str(ROOT / "extraction_closed.png"), cv2.IMREAD_GRAYSCALE)
+
+
+def exit_closed(tile):
+    gray = cv2.cvtColor(tile, cv2.COLOR_BGR2GRAY)
+    return cv2.minMaxLoc(cv2.matchTemplate(gray, closed_exit_pattern(), cv2.TM_CCOEFF_NORMED))[1] >= .81
+
+
+@lru_cache(maxsize=1)
 def interaction_mask():
     rim = cv2.inRange(templates()["interactable"], (119, 71, 197), (133, 78, 221))
     return cv2.dilate(rim, np.ones((4, 4), np.uint8))
@@ -65,6 +76,17 @@ def match(pixels, name, threshold=.8):
     _, score, _, point = cv2.minMaxLoc(scores)
     if score >= threshold:
         return point[0] + pattern.shape[1] / 2, point[1] + pattern.shape[0] / 2
+
+
+def extraction_confirm(pixels):
+    # AutoHeistTask.exit_heist restricts find_confirm to this second-dialog box.
+    x, y, right, bottom = (round(v * size) for v, size in
+                           zip((.5359, .8139, .5852, .9062), (1920, 1080, 1920, 1080)))
+    region = reference_frame(pixels)[y:bottom, x:right]
+    for name in ("confirm_btn_1", "confirm_btn_2"):
+        hit = match(region, name, .9)
+        if hit:
+            return (x + hit[0]) / 1920, (y + hit[1]) / 1080
 
 
 def on_screen(pixels, name, threshold=.8):

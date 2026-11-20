@@ -1,0 +1,85 @@
+"""Compare the active recorded movements with a local checkout of the pinned OK-NTE source."""
+
+import argparse
+import ast
+import subprocess
+from pathlib import Path
+
+PIN = "d64b1bccaee217f010adf6d58635b2816127b344"
+ROUTES = Path(__file__).resolve().parents[1] / "src/cloud_nte/game/modules/heist/routes"
+STAGES = ("lobby_to_lg1", "lg1_to_lg2", "lg2_to_extraction")
+
+
+def functions(source):
+    cls = next(node for node in ast.parse(source).body if isinstance(node, ast.ClassDef))
+    return {node.name: node for node in cls.body if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef))}
+
+
+class Recording(ast.NodeTransformer):
+    """Strip async transport and diagnostic-only arguments before comparing syntax trees."""
+
+    def visit_Await(self, node):
+        return self.visit(node.value)
+
+    def visit_ImportFrom(self, node):
+        if node.module == "cloud_nte.game.modules.heist.routes.base":
+            node.module = "src.tasks.AutoHeistTask"
+        return node
+
+    def visit_Call(self, node):
+        self.generic_visit(node)
+        if isinstance(node.func, ast.Attribute):
+            if node.func.attr == "wait_and_interact":
+                node.keywords = [kw for kw in node.keywords if kw.arg != "allow_blocked"]
+            if node.func.attr == "wait_team_ui_settle":
+                node.args = []
+        return node
+
+
+def body(nodes):
+    return ast.dump(Recording().visit(ast.Module(body=nodes, type_ignores=[])))
+
+
+def fixed_branch(statements):
+    # Specialize only the strategy selector. Preserve both exit probes and all three exits.
+    for stmt in statements:
+        if isinstance(stmt, ast.Assign) and ast.unparse(stmt.targets[0]) == "idx":
+            continue
+        if isinstance(stmt, ast.If) and ast.unparse(stmt.test).startswith("idx == "):
+            side = stmt.body if ast.literal_eval(stmt.test.comparators[0]) == 0 else stmt.orelse
+            yield from fixed_branch(side)
+        elif isinstance(stmt, ast.Expr) and ast.unparse(stmt.value).startswith("self.log_round_info("):
+            continue
+        else:
+            yield stmt
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("checkout", type=Path)
+    args = parser.parse_args()
+    count = 0
+    for letter in ("A", "B"):
+        filename = f"HeistPath{letter}.py"
+        # git show reads the exact blob, even if the external checkout has local edits.
+        source = subprocess.check_output(["git", "-C", str(args.checkout), "show",
+                                          f"{PIN}:src/heist_path/{filename}"]).decode()
+        upstream = functions(source)
+        local = functions((ROUTES / filename).read_text(encoding="utf-8"))
+        for name, method in local.items():
+            if name in STAGES:
+                continue
+            if body(method.body) != body(upstream[name].body):
+                raise SystemExit(f"{filename}: recorded actions differ in {name}")
+            print(f"{filename}: {name} OK")
+            count += 1
+        if letter == "B":
+            stages = [stmt for name in STAGES for stmt in local[name].body
+                      if not ast.unparse(stmt).startswith("self.finish_stage(")]
+            if body(stages) != body(list(fixed_branch(upstream["run_path"].body))):
+                raise SystemExit("B/Sakiri stage or exit order differs")
+    print(f"{count} method bodies and the B/Sakiri stage order match {PIN}.")
+
+
+if __name__ == "__main__":
+    main()

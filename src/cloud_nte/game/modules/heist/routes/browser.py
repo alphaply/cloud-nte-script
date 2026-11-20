@@ -13,8 +13,6 @@ from cloud_nte.game.combat_capture import TILES, VideoTileSource
 from cloud_nte.game.combat_hud import portrait_tiles
 from cloud_nte.game.modules.heist.routes import vision
 from cloud_nte.game.modules.heist.routes.base import AbortException, Timer
-from cloud_nte.game.modules.heist.routes.camera import lobby_camera_view
-from cloud_nte.game.targets import turn
 from cloud_nte.game.visual import normalized_text
 
 KEY_NAMES = {"lshift": "ShiftLeft", "shift": "ShiftLeft", "space": "Space", "esc": "Escape"}
@@ -35,16 +33,16 @@ class BrowserHeist:
     CONF_FIGHTER = "战斗角色"
     ROLE_FIGHTER = "fighter"
 
-    def __init__(self, game, roles, *, stop_after=None, trace=None):
+    def __init__(self, game, roles, *, stop_after=None, trace=None, verify_start=None):
         self.game = game
         self.roles = roles
         self.stop_after = stop_after
+        self.verify_start = verify_start
         self.trace = trace
         self.inputs = game.browser.input
         self.page = game.browser.page
         self.pointer = None
         self.held_buttons = set()
-        self.lift_heading = None
         self.clock = SimpleNamespace(timer=Timer)
         self.config = {self.CONF_FIGHTER: [str(slot) for slot in roles["fighters"]]}
         self._dead_fighter_keys = set()
@@ -58,13 +56,14 @@ class BrowserHeist:
         self.pick_at = None
         self.scroll_sign = -1
         self.scroll_steps = 0
-        self.last_key_at = {}
+        self.last_interval_at = {}
         self.watch_result = None
         self.pending_switch = None
         self.failure = None
         self.tasks = ()
         self.floor = 0
         self.stages = []
+        self.interaction_number = 0
         self.segment = "入场"
         self.started = time.perf_counter()
         self.recent = deque(maxlen=30)
@@ -75,19 +74,18 @@ class BrowserHeist:
         return self
 
     async def __aexit__(self, _type, error, _traceback):
-        if isinstance(error, TaskError):
-            error.details.update(segment=self.segment, floor=self.floor, stages=list(self.stages),
-                                 recent_inputs=list(self.recent))
-        for task in self.tasks:
-            task.cancel()
-        await asyncio.gather(*self.tasks, return_exceptions=True)
-        for button in list(self.held_buttons):
-            try:
-                await self._dispatch_mouse("mouseReleased", button)
-            except Exception:
-                pass
-        self.held_buttons.clear()
-        await self.inputs.release()
+        try:
+            for task in self.tasks:
+                task.cancel()
+            await asyncio.gather(*self.tasks, return_exceptions=True)
+            for button in self.held_buttons.copy():
+                try:
+                    await self._dispatch_mouse("mouseReleased", button)
+                except Exception:
+                    pass
+        finally:
+            self.held_buttons.clear()
+            await self.inputs.release()
         await self.source.close()
         if self.pointer:
             try:
@@ -105,11 +103,13 @@ class BrowserHeist:
 
     def log_round_info(self, message):
         self.segment = message
+        self.interaction_number = 0
         self.event("segment")
         self.game.ctx.log(f"粉爪 {self.roles['route']} · {message}")
 
-    def log_error(self, message):
-        self.game.ctx.log(f"粉爪 {self.roles['route']} · {message}")
+    def result_log(self, action, message, **values):
+        self.event(action, **values)
+        self.game.ctx.log(f"粉爪 · {self.segment} · {message}")
 
     def check(self):
         if self.failure:
@@ -140,7 +140,13 @@ class BrowserHeist:
             self.scroll_sign = -1
             self.event("pick_start")
             return
-        await self.inputs.key_down(KEY_NAMES.get(key, key))
+        key_name = KEY_NAMES.get(key, key)
+        try:
+            await self.inputs.key_down(key_name)
+        except BaseException:
+            # Cancellation may arrive after Chrome received the down event.
+            await self.inputs.key_up(key_name)
+            raise
         self.event("down", key=key)
         await self.sleep(after_sleep)
 
@@ -157,20 +163,22 @@ class BrowserHeist:
     async def tap_key(self, key, duration):
         self.check()
         key_name = KEY_NAMES.get(key, key)
-        await self.inputs.key_down(key_name)
-        self.event("down", key=key)
         try:
+            await self.inputs.key_down(key_name)
+            self.event("down", key=key)
             await self.sleep(duration)
         finally:
             await self.inputs.key_up(key_name)
             self.event("up", key=key)
 
-    async def send_key(self, key, down_time=.02, after_sleep=0, interval=0):
-        key_group = KEY_NAMES.get(key, key)
-        now = time.monotonic()
-        if interval and now - self.last_key_at.get(key_group, -float("inf")) < interval:
-            return
-        self.last_key_at[key_group] = now
+    async def send_key(self, key, down_time=.02, after_sleep=0, interval=0, action_name="input"):
+        # ok-script check_interval shares one clock for interval-limited inputs.
+        # BaseNTETask gives explicitly named actions their own clock.
+        if interval > 0:
+            now = time.monotonic()
+            if now - self.last_interval_at.get(action_name, -float("inf")) < interval:
+                return
+            self.last_interval_at[action_name] = now
         if key == "f":
             async with self.pick_lock:
                 await self.tap_key(key, down_time)
@@ -357,7 +365,6 @@ class BrowserHeist:
     async def start_interaction_watch(self):
         self.watch_result = False
 
-
     async def stop_interaction_watch(self):
         found, self.watch_result = self.watch_result, None
         if found is False:
@@ -394,7 +401,6 @@ class BrowserHeist:
             raise AbortException(f"{role} 的 {keys[0]} 号位不可用")
         return await self._begin_character_switch(role, keys[1:], check_switched=True)
 
-
     async def _begin_character_switch(self, role, keys, check_switched=False):
         if not keys:
             raise AbortException(f"没有可用的 {role} 号位")
@@ -408,17 +414,28 @@ class BrowserHeist:
             return key
         self.pending_switch = None
         timer = Timer(10)
+        entering = not self.stages
+        if entering:
+            # Keep the established bank approach's single first press and HUD polling.
+            self.last_interval_at["switch_char"] = time.monotonic()
         while not timer.expired():
-            if await self.active_slot() == int(key):
+            if not entering:
+                await self.send_key(key, interval=.5, action_name="switch_char")
+            tile = await self.tiles(fresh=not entering)
+            if await self.active_slot(tile) == int(key):
+                self.result_log("switch", f"画面确认 {key} 号位", slot=int(key), frame=tile.frame_id)
                 return key
             if not await self.team_visible() and await self.revive_dialog():
                 return await self.recover_switch(role, keys)
-            await self.send_key(key, interval=.5)
-            await self.sleep(.10)
+            if entering:
+                await self.send_key(key, interval=.5, action_name="switch_char")
+                await self.sleep(.10)
         raise AbortException(f"{role} 的 {key} 号位切换未确认")
 
-    async def switch_to_fighter(self, check_switched=False):
+    async def switch_to_fighter(self, check_switched=False, mode=None):
         keys = [key for key in self.config[self.CONF_FIGHTER] if key not in self._dead_fighter_keys]
+        if mode == 1:
+            keys = sorted(keys, key=int)[:1]
         return await self._begin_character_switch(self.ROLE_FIGHTER, keys, check_switched)
 
     async def switch_to_avoider(self, check_switched=False):
@@ -428,28 +445,17 @@ class BrowserHeist:
     async def switch_to_runner(self, check_switched=False):
         return await self._begin_character_switch("runner", [str(self.roles["runner"])], check_switched)
 
-    def avoider_strategy_index(self):
-        return ("shift", "attack", "g").index(self.roles["method"]) if self.roles["avoider"] else -1
-
     async def perform_avoidance_action(self):
-        index = self.avoider_strategy_index()
-        if index == 0:
-            await self.send_key_down("w", after_sleep=.1)
-            await self.send_key("lshift", down_time=1, after_sleep=.1)
-            await self.send_key_up("w")
-        elif index == 1:
-            await self.click(down_time=.6)
-        elif index == 2:
-            await self.send_key("g", down_time=1)
-
+        await self.send_key_down("w", after_sleep=.1)
+        await self.send_key_down("lshift", after_sleep=1)
+        await self.send_key_up("lshift", after_sleep=.1)
+        await self.send_key_up("w")
 
     async def clear_current_combat(self):
-        pre_bearing = None
-        if self.roles["route"] == "B" and self.floor == 0:
-            pre_bearing = await self.try_lift_bearing()
         key = await self.switch_to_fighter(check_switched=True)
 
-        await self.wait_until(lambda: vision.video_enemy_bar(self.game, 100))
+        if not await self.wait_until(lambda: vision.video_enemy_bar(self.game, 100)):
+            raise AbortException("清场未看到敌方血条")
         deadline = Timer(60)
         clear_since = missing_since = None
         while not deadline.expired():
@@ -477,10 +483,6 @@ class BrowserHeist:
                 clear_since = clear_since or time.monotonic()
                 if time.monotonic() - clear_since > 2:
                     await self.switch_to_runner(check_switched=True)
-                    if pre_bearing is not None:
-                        current = await self.try_lift_bearing()
-                        if current is not None and abs((pre_bearing - current + 180) % 360 - 180) > 12:
-                            await self.face_first_lift(pre_bearing)
                     return
         raise AbortException("清场超过 60 秒")
 
@@ -488,22 +490,35 @@ class BrowserHeist:
         return not await self.find_interac()
 
     async def wait_and_interact(self, direction=None, interact=True, key_up_sleep=.7,
-                                is_lock=False, time_out=10, raise_timeout=False):
+                                is_lock=False, time_out=10, raise_timeout=True, allow_blocked=False):
+        self.interaction_number += 1
+        label = f"交互 {self.interaction_number}"
         found = await self.wait_until(self.find_interac, time_out=time_out)
         if interact and direction is not None:
             await self.send_key_up(direction, after_sleep=key_up_sleep)
-        self.event("prompt", found=bool(found), lock=is_lock, direction=direction)
         if not found:
             if raise_timeout:
-                raise AbortException(f"{self.segment}：等待交互提示超时")
+                raise AbortException(f"{self.segment} · {label} 等待提示超时（{time_out:g} 秒）")
+            self.result_log("prompt", f"{label} 可选提示未出现", found=False)
             return False
         if not interact:
             return True
-        await self.wait_until(self.interaction_gone, pre_action=lambda: self.send_key("f", interval=1))
+        gone = await self.wait_until(self.interaction_gone, pre_action=lambda: self.send_key("f", interval=1))
+        lock_started = lock_finished = None
         if is_lock:
-            await self.wait_until(self.is_lock_pick_active, settle_time=.5, time_out=2)
-            await self.wait_until(self.lock_pick_finished, settle_time=.5)
-            return await self.interaction_gone()
+            lock_started = await self.wait_until(self.is_lock_pick_active, settle_time=.5, time_out=2)
+            lock_finished = await self.wait_until(self.lock_pick_finished, settle_time=.5)
+        if not gone or (is_lock and not (lock_started and lock_finished)):
+            # Two Sakiri doors have an upstream guard/combat branch while F remains visible.
+            reason = "提示未消失" if not gone else "未确认撬锁开始或结束"
+            if allow_blocked and await self.find_interac():
+                self.result_log("prompt", f"{label} {reason}，仍有交互提示", blocked=True)
+                return False
+            if raise_timeout:
+                raise AbortException(f"{self.segment} · {label} {reason}")
+            self.result_log("prompt", f"{label} 可选锁未确认", opened=False)
+            return False
+        self.result_log("prompt", f"{label} 已确认" + ("开锁" if is_lock else "互动"), lock=is_lock)
         return True
 
     async def loot_safes_while_walking(self, direction=None, min_walk_time=0, time_out=10,
@@ -525,8 +540,10 @@ class BrowserHeist:
                 started = time.monotonic()
                 if direction:
                     await self.send_key_up(direction)
-                await self.wait_until(self.is_lock_pick_active, settle_time=.5)
-                await self.wait_until(self.lock_pick_finished, settle_time=.5)
+                if not await self.wait_until(self.is_lock_pick_active, settle_time=.5):
+                    raise AbortException(f"{self.segment} · 沿途保险箱撬锁未开始")
+                if not await self.wait_until(self.lock_pick_finished, settle_time=.5):
+                    raise AbortException(f"{self.segment} · 沿途保险箱撬锁未结束")
                 await self.sleep(.5)
                 timer.extend(time.monotonic() - started)
                 if direction:
@@ -541,7 +558,8 @@ class BrowserHeist:
             if await self.safe_prompt():
                 await self.wait_until(self.is_lock_pick_active, settle_time=.5)
             if await self.is_lock_pick_active():
-                await self.wait_until(self.lock_pick_finished, settle_time=.5)
+                if not await self.wait_until(self.lock_pick_finished, settle_time=.5):
+                    raise AbortException(f"{self.segment} · 保险箱撬锁未结束")
                 await self.sleep(.5)
                 return
             await self.next_frame()
@@ -552,7 +570,9 @@ class BrowserHeist:
         return not await self.team_visible()
 
     async def ensure_team(self):
-        if not await self.wait_until(self.team_visible, pre_action=lambda: self.send_key("esc", interval=2)):
+        if not await self.wait_until(
+            self.team_visible, pre_action=lambda: self.send_key("esc", interval=2, action_name="ensure_in_team")
+        ):
             raise AbortException("未回到角色界面")
 
     async def try_open_exit(self, direction=None):
@@ -560,84 +580,67 @@ class BrowserHeist:
             raise AbortException("未找到出口交互")
         if direction:
             await self.send_key_up(direction, after_sleep=.3)
-        if await self.wait_until(self.team_hidden, pre_action=lambda: self.send_key("f", interval=2), time_out=2):
-            if await self.wait_until(self.extract_panel, time_out=2):
-                await self.sleep(.3)
-                await self.ensure_team()
-                return True
-        return False
+
+        async def exit_state():
+            tile = await self.tiles()
+            if vision.exit_closed(tile.tile("exit_message")):
+                return "closed"
+            if await self.extract_panel():
+                return "preview"
+
+        async def opening():
+            return await exit_state() or ("opening" if await self.team_hidden() else None)
+
+        state = await self.wait_until(opening, pre_action=lambda: self.send_key("f", interval=2), time_out=2)
+        if state == "opening":
+            state = await self.wait_until(exit_state, time_out=2)
+        if state == "closed":
+            self.result_log("exit", "画面确认撤离点已关闭", available=False)
+            return False
+        if state == "preview":
+            await self.sleep(.3)
+            await self.ensure_team()
+            self.result_log("exit", "撤离预览已确认并关闭", available=True)
+            return True
+        raise AbortException(f"{self.segment} · 未看到安全撤离面板或撤离点已关闭提示")
 
     async def walk_until_extract_panel(self, direction=None, time_out=10):
         if direction:
             await self.send_key_down(direction)
         try:
-            await self.wait_until(self.extract_panel, pre_action=lambda: self.send_key("f", interval=.25),
-                                  time_out=time_out)
+            if not await self.wait_until(self.extract_panel, pre_action=lambda: self.send_key("f", interval=.25),
+                                         time_out=time_out):
+                raise AbortException(f"{self.segment} · 未确认安全撤离面板")
         finally:
             if direction:
                 await self.send_key_up(direction)
 
-    async def sleep_send_key(self, time_out, key, interval=.2):
-        timer = Timer(time_out)
-        while not timer.expired():
-            await self.send_key(key, interval=interval)
-            await self.sleep(.01)
+    async def confirm_floor(self, expected):
+        try:
+            await self.game.wait_text([f"LG{expected}", FLOOR_TITLES[expected]], FLOOR_REGION,
+                                      contains=True, timeout=5)
+        except TaskError as error:
+            if error.code != "game_page_not_recognized":
+                raise
+            raise AbortException(f"未在楼层栏确认 LG{expected} {FLOOR_TITLES[expected]}") from error
 
-    async def wait_team_ui_settle(self):
-        await self.wait_until(self.team_hidden, time_out=1)
+    async def wait_team_ui_settle(self, expected):
+        hidden = await self.wait_until(self.team_hidden, time_out=1)
         if not await self.wait_until(self.team_visible, time_out=30, settle_time=.25):
-            raise AbortException("电梯转场后队伍尚未恢复")
-        expected = self.floor + 1
-        await self.sleep(.1)  # OK-NTE wait_in_team settles after a successful match.
-        # await self.game.wait_text([f"LG{expected}", FLOOR_TITLES[expected]], FLOOR_REGION, timeout=15, contains=True)
+            raise AbortException(f"前往 LG{expected} 的电梯转场后未看到稳定队伍 HUD")
+        await self.sleep(.1)
+        stage = f"elevator{expected}"
+        # Keep OCR off the recorded movement. Read the floor only for a diagnostic
+        # endpoint or when we missed the HUD disappearing during the transition.
+        verify_floor = stage in (self.stop_after, self.verify_start) or not hidden
+        if verify_floor:
+            await self.confirm_floor(expected)
         self.floor = expected
-        self.finish_stage(f"elevator{expected}", verified=False)
+        self.finish_stage(stage, verified=verify_floor)
 
     def finish_stage(self, name, *, verified=True):
         self.stages.append({"stage": name, "floor": self.floor, "verified": verified})
-        self.event("stage", stage=name, verified=verified)
+        self.result_log("stage", f"到达 {name}" if verified else f"完成 {name} 动作",
+                        stage=name, verified=verified)
         if self.stop_after == name:
             raise StageReached
-
-    async def try_lift_bearing(self, timeout=1.5):
-        # Require agreement on two different video frames after skill/camera animation.
-        timer = Timer(timeout)
-        last_video = previous = None
-        while not timer.expired():
-            frame = await self.game.frame(fresh=True)
-            video = self.game.last_video
-            if video is not None and video[1] != last_video:
-                last_video = video[1]
-                _, bearing = lobby_camera_view(frame.pixels)
-                if bearing is not None and previous is not None and abs((bearing-previous+180)%360-180) <= 5:
-                    return bearing
-                previous = bearing
-            await self.sleep(.08)
-        return None
-
-    async def lift_bearing(self):
-        bearing = await self.try_lift_bearing(timeout=3)
-        if bearing is None:
-            raise AbortException("第一部电梯前未读到稳定的小地图视锥，已停止前进")
-        return bearing
-
-    async def remember_lift_bearing(self):
-        self.lift_heading = await self.lift_bearing()
-        self.event("lift_heading", target=self.lift_heading)
-
-    async def face_first_lift(self, target=None):
-        target = self.lift_heading if target is None else target
-        if target is None:
-            return
-        for attempt in range(16):
-            bearing = await self.lift_bearing()
-            delta = (target - bearing + 180) % 360 - 180
-            self.event("lift_alignment", target=target, bearing=bearing, attempt=attempt)
-            if abs(delta) <= 12:
-                return
-            if attempt < 15:
-                bursts = max(1, min(4, int(abs(delta) // 18) + 1))
-                dx = max(-120, min(120, delta * 4))
-                await turn(self.game, dx, bursts=bursts)
-                await self.sleep(.16)
-        raise AbortException("清场后未能转回第一部电梯，已停止前进")
