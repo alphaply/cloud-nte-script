@@ -61,6 +61,7 @@ class BrowserHeist:
         self.pending_switch = None
         self.failure = None
         self.tasks = ()
+        self.handoff = getattr(getattr(game, "ctx", None), "heist_handoff", None)
         self.floor = 0
         self.stages = []
         self.interaction_number = 0
@@ -70,10 +71,15 @@ class BrowserHeist:
 
     async def __aenter__(self):
         await self.game.checkpoint()
-        self.tasks = (asyncio.create_task(self.quick_pick()), asyncio.create_task(self.watch()))
+        self.start_watchers()
         return self
 
+    def start_watchers(self):
+        self.tasks = (asyncio.create_task(self.quick_pick()), asyncio.create_task(self.watch()))
+
     async def __aexit__(self, _type, error, _traceback):
+        if self.handoff and self.handoff.route is self:
+            self.handoff.detach()
         try:
             for task in self.tasks:
                 task.cancel()
@@ -103,6 +109,8 @@ class BrowserHeist:
 
     def log_round_info(self, message):
         self.segment = message
+        if self.handoff and self.handoff.route is self:
+            self.handoff.publish()
         self.interaction_number = 0
         self.event("segment")
         self.game.ctx.log(f"粉爪 {self.roles['route']} · {message}")
@@ -313,7 +321,7 @@ class BrowserHeist:
         return bool(vision.match((await self.tiles()).tile("interactable"), "interactable", .7))
 
     async def safe_prompt(self):
-        return bool(vision.match((await self.tiles()).tile("prompt"), "heist_interac_lock_pick", .8))
+        return bool(vision.match((await self.tiles()).tile("prompt"), "heist_interac_lock_pick", .7))
 
     async def is_lock_pick_active(self):
         return vision.lock_active((await self.tiles()).tile("lock"))
@@ -540,14 +548,18 @@ class BrowserHeist:
                 started = time.monotonic()
                 if direction:
                     await self.send_key_up(direction)
-                if not await self.wait_until(self.is_lock_pick_active, settle_time=.5):
-                    raise AbortException(f"{self.segment} · 沿途保险箱撬锁未开始")
-                if not await self.wait_until(self.lock_pick_finished, settle_time=.5):
-                    raise AbortException(f"{self.segment} · 沿途保险箱撬锁未结束")
+                # AutoHeistTask uses two non-raising waits for optional safes.
+                lock_started = await self.wait_until(self.is_lock_pick_active, settle_time=.5)
+                lock_finished = await self.wait_until(self.lock_pick_finished, settle_time=.5)
                 await self.sleep(.5)
-                timer.extend(time.monotonic() - started)
+                paused = time.monotonic() - started
+                timer.extend(paused)
                 if direction:
                     await self.send_key_down(direction)
+                self.result_log("safe_pause",
+                                f"保险箱 · 开始{'已确认' if lock_started else '未确认'}、"
+                                f"结束{'已确认' if lock_finished else '未确认'}，补回 {paused:.2f} 秒",
+                                paused_seconds=round(paused, 3), started=lock_started, finished=lock_finished)
             await self.next_frame()
         if direction and not hold:
             await self.send_key_up(direction)

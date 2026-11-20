@@ -10,6 +10,20 @@ uv run python scripts/inspect_game_ui.py --data-dir .data --interactive --skip-b
 
 `.data` 是本项目当前本机验收目录。正式安装通常使用 `%LOCALAPPDATA%\CloudNTE`，应传入实际服务的数据目录。与用户联调时加 `--view-only`，游戏仍以无头模式运行，另开本地只读页面显示实时画面和执行日志。页面地址由本次会话写入 `game-inspection/viewer.json`。用户明确要求操作游戏窗口时才使用 `--headed`。Linux 代码需要通过源码挂载提供给诊断容器。
 
+## 观看与手动接管
+
+只读观看页和手动诊断窗口都按最新帧刷新，预览目标为 24 帧/秒。右上角显示页面实际解码的预览帧率。原始云视频与本地预览的帧率可以不同。
+
+需要在诊断画面里亲手操作时，启动：
+
+```powershell
+uv run --extra vision python scripts/inspect_game_ui.py --data-dir .data --control --skip-basics --pause-on-ready --seconds 1800
+```
+
+在自动打开的「云游戏诊断 · 手动调试」窗口等「接管键鼠」可用。点击后可使用 WASD、长按 Shift、切人、鼠标点击、拖动和滚轮；「鼠标转向」可捕获相对位移，Esc 退出转向。F8、交还按钮或切出窗口都会释放键鼠，并触发原有的安全停留检查。手动操作期间收到的脚本命令会被拒绝，quit 仍可结束会话。已开始的自动动作执行到边界后才能接管。
+
+「结束诊断」或关闭该调试窗口可在空闲边界正常退出。打开同一个 viewer.json 链接的其他标签页仍是只读；接管能力只在诊断进程打开的那一个窗口生效。
+
 ## 命令与安全边界
 
 看到 `Inspection commands ready` 后，将 JSON 命令追加到该数据目录的 `game-inspection/commands.jsonl`。每行一条，按顺序执行。例如：

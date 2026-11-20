@@ -65,7 +65,7 @@ export function moduleSummary(module: ModuleInstance, definition?: ModuleDefinit
     case 'heist': {
       const h = p.heist
       return [h.team_slot ? `第 ${h.team_slot} 队` : '当前队伍',
-        '路线 B · 1 号翳避战 · 3 号薄荷跑图 · 4 号早雾战斗 · 1 轮'].join(' · ')
+        '路线 B · 1 号翳避战 · 3 号薄荷跑图 · 4 号早雾战斗', h.max_rounds===null?'持续连跑':`${h.max_rounds??1} 轮`].join(' · ')
     }
     case 'city_vitality': return `${p.city.stage_name} · 最多 ${p.city.max_rounds} 轮`
     case 'witch': return p.witch.choice

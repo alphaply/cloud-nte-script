@@ -68,11 +68,10 @@ async def check():
                     has_touch=mobile,
                 )
                 await page.goto(BASE)
-                await page.get_by_placeholder("输入 admin-token 文件中的口令").fill(token)
+                await page.get_by_placeholder("输入管理口令").fill(token)
                 await page.get_by_role("button", name="进入控制台").click()
-                await page.get_by_role("button", name="任务与日志").click()
-                await page.get_by_role("button", name="详情", exact=True).first.click()
-                image = page.get_by_alt_text("当前云异环浏览器画面")
+                await page.goto(BASE + "/#/runs/" + run["id"])
+                image = page.get_by_label("云游戏实时画面，点击后可输入", exact=True)
                 await image.wait_for(timeout=15000)
                 await page.wait_for_timeout(800)
                 box = await image.bounding_box()
@@ -141,7 +140,7 @@ def main():
         from cloud_nte.api import create_app
 
         uvicorn.run(
-            create_app(Settings(data_dir=DATA), worker_target=fixture_worker),
+            create_app(Settings(data_dir=DATA, auth_enabled=True), worker_target=fixture_worker),
             host="127.0.0.1",
             port=8768,
             access_log=False,

@@ -1,4 +1,4 @@
-"""Account settings for a single B/Sakiri heist attempt."""
+"""Account settings for the B/Sakiri heist route."""
 
 from typing import Literal
 
@@ -17,7 +17,7 @@ class HeistConfig(StrictModel):
     fighter_slots: list[Literal[4]] = Field(default_factory=lambda: [4], min_length=1, max_length=1)
     route: Literal["B"] = "B"
     avoid_method: Literal["shift"] = "shift"
-    max_rounds: Literal[1] = 1
+    max_rounds: int | None = Field(default=1, ge=1)
     check_camera: bool = True
     restore_party: bool = True
     max_minutes: int | None = Field(default=None, ge=1, le=240)
@@ -31,5 +31,7 @@ class HeistConfig(StrictModel):
         # Keep the account's preset, camera, restoration and deadline preferences.
         obsolete = {"max_retries", "gallery_exit_digit", "office_delay_seconds", "gallery_delay_seconds",
                     "runner", "avoider", "runner_slot", "avoider_slot", "fighters", "fighter_slots",
-                    "route", "avoid_method", "max_rounds"}
+                    "route", "avoid_method"}
+        if value.get("max_rounds") == 0:
+            value = {**value, "max_rounds": 1}  # Legacy unlimited setting predates route B.
         return {key: item for key, item in value.items() if key not in obsolete}

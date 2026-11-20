@@ -350,6 +350,12 @@ class Controller:
                     except queue.Full:
                         pass
                 db_event.listen(db, "after_commit", acknowledge, once=True)
+            elif event["type"] == "heist_round":
+                self.event(db, run.id, event["message"], details={"heist_round": event["details"]})
+            elif event["type"] == "view_geometry":
+                active["view_geometry"] = event
+            elif event["type"] == "handoff_state":
+                active["handoff_state"] = event
             elif event["type"] == "frame":
                 active["latest_frame"] = event
                 active["frame_sequence"] = active.get("frame_sequence", 0) + 1
@@ -537,7 +543,7 @@ class Controller:
         now = time.time()
         context = mp.get_context("spawn")
         events, commands, cancel = context.Queue(64), context.Queue(64), context.Event()
-        preview_channels = (context.Queue(1), context.Queue(1)) if run.task_id != "login" else ()
+        preview_channels = (context.Queue(1), context.Queue(1))
         spec = {
             "preview_channels": preview_channels,
             "run_id": run.id,
@@ -613,6 +619,7 @@ class Controller:
         self.workers[run.id] = {
             "run_id": run.id,
             "account_id": account.id,
+            "task_id": run.task_id,
             "expected_uid": account.expected_uid,
             "metrics": {},
             "process": process,

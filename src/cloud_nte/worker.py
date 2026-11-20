@@ -16,7 +16,7 @@ def worker_main(spec: dict, events, commands, cancel):
     """Spawn-safe worker entry point. Only the controller writes SQLite."""
 
     def emit(event):
-        critical = event.get("type") in {"step_result", "account_observation", "cultivation_snapshot", "result", "combat_summary", "automation_state", "cleanup"}
+        critical = event.get("type") in {"step_result", "account_observation", "cultivation_snapshot", "result", "combat_summary", "automation_state", "cleanup", "heist_round"}
         if event.get("type") in {"step_result", "account_observation", "cultivation_snapshot", "combat_summary"}:
             event = {
                 **event,
@@ -45,6 +45,11 @@ def worker_main(spec: dict, events, commands, cancel):
             Path(spec["chrome"]), Path(spec["profile"]), spec["headless"]
         ) as browser:
 
+            from cloud_nte.game.heist_handoff import HeistHandoff
+
+            handoff = HeistHandoff(emit)
+            manual = {"ready": False, "seen": 0.}
+
             async def monitor():
                 last_frame, last_metric = 0.0, 0.0
                 focus_login = True
@@ -58,6 +63,27 @@ def worker_main(spec: dict, events, commands, cancel):
                     try:
                         command = commands.get_nowait()
                     except queue.Empty:
+                        command = None
+                    await handoff.expire()
+                    if command and command.get("type") == "view_geometry":
+                        if spec["task_id"] == "manual_play":
+                            manual["seen"] = now
+                        size = browser.frames.viewport
+                        region = {"x": 0, "y": 0, **size}
+                        if spec["task_id"] == "login" and command.get("focus_login") and not dragging:
+                            try:
+                                region = await browser.frames.login_region()
+                            except Exception:
+                                pass  # Keep the full viewport during login page transitions.
+                        if not dragging:
+                            emit({"type": "view_geometry", **size, "region": region,
+                                  "ready": spec["task_id"] == "login" or manual["ready"]})
+                        command = None
+                    if command and command.get("type") == "heist_handoff":
+                        try:
+                            await handoff.dispatch(command["owner"], command["action"], command.get("data"))
+                        except Exception:
+                            await handoff.dispatch(command["owner"], "drop")
                         command = None
                     if command and command.get("type") == "state_ack":
                         signal = acknowledgements.get(command.get("id"))
@@ -88,7 +114,8 @@ def worker_main(spec: dict, events, commands, cancel):
                                     dragging = True
                                 elif command["type"] in ("pointer_up", "release"):
                                     dragging = False
-                                await browser.input.command(command)
+                                if spec["task_id"] != "manual_play" or manual["ready"] or command["type"] == "release":
+                                    await browser.input.command(command)
                         except Exception:
                             emit(
                                 {
@@ -123,7 +150,7 @@ def worker_main(spec: dict, events, commands, cancel):
                             }
                         )
                         last_metric = now
-                    await asyncio.sleep(0.02)
+                    await asyncio.sleep(0 if command else .008)
 
             async def persist_state(kind, identity, details):
                 nonce = uuid.uuid4().hex
@@ -152,6 +179,8 @@ def worker_main(spec: dict, events, commands, cancel):
                 account_state=spec.get("account_state"),
                 runtime_dir=Path(spec["runtime"]) if spec.get("runtime") else None,
                 persist_state=persist_state,
+                heist_handoff=handoff,
+                manual_session=manual,
             )
             from cloud_nte.preview import serve_frames
 
@@ -163,7 +192,7 @@ def worker_main(spec: dict, events, commands, cancel):
             except Exception:
                 # Only game pixels belonging to the verified account may be saved.
                 # Login pages, input fields and CAPTCHA frames are never retained.
-                if spec["task_id"] != "login" and spec.get("expected_uid") and spec.get("diagnostics", {}).get("screenshots", True):
+                if spec["task_id"] not in {"login", "manual_play"} and spec.get("expected_uid") and spec.get("diagnostics", {}).get("screenshots", True):
                     try:
                         site = CloudSite(browser)
                         if await site.identity() == spec["expected_uid"]:

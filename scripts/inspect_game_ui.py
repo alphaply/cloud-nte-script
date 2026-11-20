@@ -28,6 +28,7 @@ from cloud_nte.vision import Vision
 
 
 async def inspect(args):
+    control_window = getattr(args, "control", False)
     settings = Settings(data_dir=args.data_dir)
     output = args.data_dir / "game-inspection"
     output.mkdir(parents=True, exist_ok=True)
@@ -53,7 +54,7 @@ async def inspect(args):
         async with BrowserSession(
             settings.chrome_path, args.data_dir / "profiles" / account_id, headless=not args.headed
         ) as browser, InspectionViewer(
-            browser, output, enabled=getattr(args, "view_only", False)
+            browser, output, enabled=getattr(args, "view_only", False) or control_window, control=control_window
         ) as viewer:
             if args.no_pointer_lock:
                 await browser.context.add_init_script("""(() => {
@@ -246,13 +247,30 @@ async def inspect(args):
                     if args.pause_on_ready:
                         await parking.standby()
                         await snapshot("inspection_paused")
-                    if not args.interactive:
+                    if not (args.interactive or control_window):
                         return
                     print("Inspection commands ready", flush=True)
                     consumed = 0
                     deadline = time.monotonic() + budget
                     while time.monotonic() < deadline:
                         lines = command_file.read_text(encoding="utf-8-sig").splitlines()
+                        control = viewer.control
+                        if control and (control.quit_requested or viewer.window.page.is_closed()):
+                            return
+                        if control and control.active:
+                            parking.disarm()
+                            for line in lines[consumed:]:
+                                if json.loads(line)["type"] == "quit":
+                                    return
+                                print(json.dumps({"command_rejected": "manual_control"}), flush=True)
+                                consumed += 1
+                            await control.expire()
+                            await asyncio.sleep(.05)
+                            continue
+                        if control and control.returned:
+                            # Reconfirm the scene before resuming automatic input.
+                            control.returned = False
+                            await parking.standby()
                         for line in lines[consumed:]:
                             command = json.loads(line)
                             kind = command["type"]
@@ -793,7 +811,13 @@ async def inspect(args):
                                 await snapshot("inspection_paused")
                             consumed += 1
                         await parking.check_idle()
-                        await asyncio.sleep(0.5)
+                        if control:
+                            control.ready = True
+                        try:
+                            await asyncio.sleep(0.5)
+                        finally:
+                            if control:
+                                control.ready = False
             except TimeoutError:
                 print("Inspection time budget reached", flush=True)
             except Exception:
@@ -803,6 +827,8 @@ async def inspect(args):
                     pass
                 raise
             finally:
+                if viewer.control:
+                    await viewer.control.stop()
                 stream_event("inspection_cleanup")
                 monitoring.cancel()
                 await asyncio.gather(monitoring, return_exceptions=True)
@@ -823,6 +849,8 @@ if __name__ == "__main__":
     display.add_argument("--headed", action="store_true")
     display.add_argument("--view-only", action="store_true",
                          help="Run the game headless and open a separate read-only video window")
+    display.add_argument("--control", action="store_true",
+                         help="Open the diagnostic window with exclusive manual keyboard/mouse takeover")
     parser.add_argument("--interactive", action="store_true")
     parser.add_argument("--skip-basics", action="store_true")
     parser.add_argument("--no-pointer-lock", action="store_true")

@@ -1281,9 +1281,8 @@ export interface components {
             /**
              * Max Rounds
              * @default 1
-             * @constant
              */
-            max_rounds: 1;
+            max_rounds: number | null;
             /**
              * Check Camera
              * @default true

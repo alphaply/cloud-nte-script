@@ -64,7 +64,7 @@ async def configured_party(game, config):
         yield roles
     finally:
         if (game.ctx.account_state or {}).get("party_recovery"):
-            await party.finish_restore(game)
+            await party.finish_restore(game, attempts=1)
 
 
 async def verify_camera(game, enabled):
@@ -135,11 +135,20 @@ async def enter_panel(game, playback, *, at_npc=False):
     option = await game.find("我要参加", JOIN, fresh=True, score=.82)
     if not option:
         await game.ensure_map()
-        frame = await game.frame(fresh=True)
-        if vision.at_bank_front_steps(frame.pixels):
-            await walk_from_bank_front(game, playback)
-        elif not at_npc and not await game.find(["小吱", "小岐"], (.36, .24, .45, .50)):
-            await entrance_from_teleport(game, playback)
+        if at_npc:
+            try:
+                await game.wait_text(["小吱", "小岐"], (.36, .24, .45, .50), contains=True, timeout=5)
+            except TaskError as error:
+                if error.code != "game_page_not_recognized":
+                    raise
+                raise TaskError("heist_npc_unconfirmed", "已回到大世界，未确认小吱在旁，停止开下一轮") from error
+            game.ctx.log("粉爪 · 已确认小吱在旁，原地互动")
+        else:
+            frame = await game.frame(fresh=True)
+            if vision.at_bank_front_steps(frame.pixels):
+                await walk_from_bank_front(game, playback)
+            elif not await game.find(["小吱", "小岐"], (.36, .24, .45, .50)):
+                await entrance_from_teleport(game, playback)
         if not await playback.wait_until(playback.find_interac, time_out=3):
             raise TaskError("heist_entrance_missing", "未看到小吱处的交互提示")
         await playback.send_key("f", down_time=.08)
@@ -338,6 +347,8 @@ async def replay_round(game, roles, *, at_npc=False, stop_after=None, trace=None
                 route = HeistPathB(playback)
                 await enter_round(game, playback, at_npc=at_npc)
                 playback.finish_stage("entry")
+                if playback.handoff:
+                    playback.handoff.attach(playback)
                 await route.lobby_to_lg1()
                 await route.lg1_to_lg2()
                 await route.lg2_to_extraction()
@@ -385,26 +396,49 @@ async def record_failure(game, error):
 async def heist(game, routine):
     config = routine.heist
     started_at = time.time()
+    deadline = time.monotonic() + config.max_minutes * 60 if config.max_minutes else None
     rounds, failures = [], []
-    async with configured_party(game, config) as roles:
-        camera = await verify_camera(game, config.check_camera)
-        started = time.monotonic()
-        await game.checkpoint()
-        try:
-            result = await replay_round(game, roles, max_minutes=config.max_minutes)
-        except (TaskError, TimeoutError) as error:
-            if isinstance(error, TaskError) and error.status == "waiting_login":
-                raise
-            code = getattr(error, "code", "heist_timeout")
-            game.ctx.log(f"粉爪 · 停止 · {code} · {error}")
-            failures.append({"round": 1, "code": code, "reason": str(error), "seconds": time.monotonic() - started,
-                             "diagnostic": await record_failure(game, error)})
-        else:
-            rounds.append({"round": 1, "seconds": time.monotonic() - started, **result})
-            game.ctx.log("粉爪 · 已确认安全撤离")
-    details = {"rounds": rounds, "failures": failures, "attempted_rounds": 1,
+    restore_warning = None
+    try:
+        async with configured_party(game, config) as roles:
+            camera = await verify_camera(game, config.check_camera)
+            while config.max_rounds is None or len(rounds) < config.max_rounds:
+                number = len(rounds) + 1
+                started = time.monotonic()
+                remaining = (deadline - started) / 60 if deadline else None
+                if remaining is not None and remaining <= 0:
+                    break
+                await game.checkpoint()
+                try:
+                    result = await replay_round(game, roles, at_npc=number > 1, max_minutes=remaining)
+                except (TaskError, TimeoutError) as error:
+                    if isinstance(error, TaskError) and error.status == "waiting_login":
+                        raise
+                    code = getattr(error, "code", "heist_timeout")
+                    game.ctx.log(f"粉爪 · 第 {number} 轮停止 · {code} · {error}")
+                    failures.append({"round": number, "code": code, "reason": str(error),
+                                     "seconds": time.monotonic() - started,
+                                     "diagnostic": await record_failure(game, error)})
+                    break
+                settled = {"round": number, "seconds": time.monotonic() - started, **result}
+                rounds.append(settled)
+                game.ctx.emit({"type": "heist_round", "message": f"粉爪 · 第 {number} 轮已确认安全撤离",
+                               "details": settled})
+    except TaskError as error:
+        if error.code != "party_restore_unconfirmed" or not rounds:
+            raise
+        restore_warning = {"code": error.code, "message": str(error), **error.details}
+        game.ctx.emit({"type": "log", "level": "warning",
+                       "message": f"粉爪 · 已撤离 {len(rounds)} 轮；收尾警告：{error}"})
+    details = {"rounds": rounds, "failures": failures, "attempted_rounds": len(rounds) + len(failures),
                "started_at": started_at, "elapsed_seconds": time.time() - started_at,
                "camera": camera, "route": config.route}
-    if rounds:
-        return complete("粉爪完成 1 轮", **details)
-    return StepResult("failed", "粉爪路线已停止", False, details)
+    if restore_warning:
+        details["restore_warning"] = restore_warning
+    if failures:
+        return StepResult("partial" if rounds else "failed",
+                          f"已撤离 {len(rounds)} 轮，第 {failures[-1]['round']} 轮停止", False, details)
+    if config.max_rounds is not None and len(rounds) < config.max_rounds:
+        return StepResult("partial", f"已撤离 {len(rounds)} 轮，达到模块时限", False, details)
+    message = f"粉爪完成 {len(rounds)} 轮" + ("，原队伍恢复待确认" if restore_warning else "")
+    return complete(message, **details)

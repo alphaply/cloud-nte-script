@@ -72,3 +72,43 @@ async def test_live_viewer_input_cannot_reach_game_or_change_game_geometry(tmp_p
         finally:
             await context.close()
             await viewer.__aexit__(None, None, None)
+
+
+@pytest.mark.browser
+async def test_manual_window_holds_keys_and_releases_on_blur(tmp_path):
+    chrome = Settings().chrome_path
+    if not chrome.exists():
+        pytest.skip("Run scripts/prepare_runtime.py first")
+    async with BrowserSession(chrome, tmp_path / "game") as game:
+        await game.page.set_content('<div id="gameVideo"><video width="320" height="180"></video></div>')
+        await game.page.evaluate("""() => {
+          const canvas=document.createElement('canvas');canvas.width=320;canvas.height=180;
+          canvas.getContext('2d').fillRect(0,0,320,180);
+          const v=document.querySelector('video');v.srcObject=canvas.captureStream(30);v.muted=true;v.play();
+          window.received=[];
+          for (const type of ['keydown','keyup','mousedown','mouseup'])
+            document.addEventListener(type,e=>received.push([type,e.code||e.button,e.shiftKey,e.clientX,e.clientY]));
+        }""")
+        async with InspectionViewer(game, tmp_path, control=True) as viewer:
+            page = viewer.window.page
+            take = page.get_by_role("button", name="接管键鼠")
+            await take.wait_for()
+            assert await take.is_disabled()
+            viewer.control.ready = True
+            await take.click()
+            await page.get_by_role("button", name="交还控制 (F8)").wait_for()
+            await page.wait_for_function("picture.naturalWidth === 320")
+            await page.mouse.click(*(await page.locator("#picture").evaluate(
+                "img=>{const r=img.getBoundingClientRect();return [r.x+r.width/2,r.y+r.height/2]}")))
+            await page.keyboard.down("Shift")
+            await page.keyboard.down("w")
+            await game.page.wait_for_function("received.some(e=>e[0]==='keydown' && e[1]==='KeyW' && e[2])")
+            await page.evaluate("window.dispatchEvent(new Event('blur'))")
+            await game.page.wait_for_function("received.some(e=>e[0]==='keyup' && e[1]==='KeyW')")
+            await game.page.wait_for_function("received.some(e=>e[0]==='keyup' && e[1]==='ShiftLeft')")
+            assert not game.input.held and viewer.control.returned
+            assert await game.page.evaluate("received.some(e=>e[0]==='mousedown' && Math.abs(e[3]-168)<=1 && Math.abs(e[4]-98)<=1)")
+            other = await viewer.window.context.new_page()
+            await other.goto(viewer.url)
+            assert await other.evaluate("typeof window.inspectionControl") == "undefined"
+            assert not await other.get_by_role("button").count()

@@ -35,6 +35,11 @@ class TimeParams(StrictModel):
     timeout_seconds: int = Field(default=120, ge=30, le=300)
 
 
+class ManualPlayParams(StrictModel):
+    timeout_seconds: int = Field(default=1800, ge=60, le=7200)
+    queue_timeout_seconds: int = Field(default=120, ge=10, le=1800)
+
+
 class ProbeParams(StrictModel):
     timeout_seconds: int = Field(default=3900, ge=60, le=25200)
     observe_seconds: int = Field(default=30, ge=10, le=3600)
@@ -63,6 +68,8 @@ class TaskContext:
     heist_health: dict | None = None
     runtime_dir: Path | None = None
     persist_state: Callable | None = None
+    heist_handoff: object | None = None
+    manual_session: dict | None = None
     _vision: Vision | None = field(default=None, repr=False)
     _last_game_frame: bytes | None = field(default=None, repr=False)
 
@@ -288,6 +295,45 @@ async def input_probe(ctx: TaskContext):
     return evidence
 
 
+async def manual_play_task(ctx: TaskContext, params: ManualPlayParams):
+    """Keep the bound account's game open only while someone is watching."""
+    site = CloudSite(ctx.browser)
+    lease = ctx.manual_session
+    if lease is None:
+        raise TaskError("manual_unavailable", "人工会话未连接")
+    await site.open()
+    await site.require_identity(ctx.expected_uid)
+    budget = available_budget(await site.ready_balance(), params.timeout_seconds - 10, False)
+    async def play():
+        while not lease["seen"]:
+            await asyncio.sleep(.1)
+        await site.enter_game(min(budget, params.queue_timeout_seconds), ctx.log, ctx.emit)
+        await site.require_identity(ctx.expected_uid)
+        lease["ready"] = True
+        ctx.log("云游戏已就绪，可以使用键鼠")
+        while True:
+            await asyncio.sleep(3)
+            await site.require_identity(ctx.expected_uid)
+
+    game = asyncio.create_task(play())
+    started = time.monotonic()
+    try:
+        while not game.done():
+            now = time.monotonic()
+            if now - started >= budget:
+                return {"status": "succeeded", "message": "本次人工游玩的时长已到"}
+            if now - (lease["seen"] or started) > (15 if lease["seen"] else 45):
+                return {"status": "succeeded", "message": "人工会话已断开，已结束游玩"}
+            await asyncio.sleep(.2)
+        return await game
+    finally:
+        lease["ready"] = False
+        game.cancel()
+        await asyncio.gather(game, return_exceptions=True)
+        await ctx.browser.input.release()
+        await site.exit_game()
+
+
 async def probe_task(ctx: TaskContext, params: ProbeParams):
     site = CloudSite(ctx.browser)
     await site.open()
@@ -412,6 +458,10 @@ TASKS = {
         "params": RoutineParams,
         "run": plan_task,
         "schedulable": False,
+    },
+    "manual_play": {
+        "name": "手动游玩", "description": "打开此账号的云游戏，直接使用键鼠操作",
+        "params": ManualPlayParams, "run": manual_play_task, "schedulable": False,
     },
     "login": {
         "name": "登录与绑定",

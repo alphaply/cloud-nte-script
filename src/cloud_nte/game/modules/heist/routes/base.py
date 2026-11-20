@@ -16,7 +16,17 @@ class HeistPath:
         self.exit_state = dict.fromkeys(range(1, 5), False)
 
     def __getattr__(self, name):
-        return getattr(self.task, name)
+        action = getattr(self.task, name)
+        handoff = getattr(self.task, "handoff", None)
+        if handoff and handoff.mode == "pending" and name in {
+            "sleep", "send_key", "send_key_down", "click", "mouse_down",
+            "switch_to_runner", "switch_to_avoider", "switch_to_fighter",
+        }:
+            async def continue_action(*args, **kwargs):
+                await handoff.boundary()
+                return await action(*args, **kwargs)
+            return continue_action
+        return action
 
 
 class Timer:

@@ -12,7 +12,8 @@ from cloud_nte.game.combat_hud import reference_frame
 
 ROOT = Path(__file__).with_name("assets")
 REGIONS = {
-    "prompt": (1100, 459, 230, 263),
+    # OK-NTE lock-pick prompt at 1080p, expanded by 0.002 screen widths and 0.05 heights.
+    "prompt": (1162, 522, 35, 136),
     # BaseNTETask.interac_box: 1.6 template widths by 6 template heights.
     "interactable": (1138, 443, 75, 293),
     # OK-NTE heist_lock_pick box, scaled about its center by 1.5 at 1920x1080.
@@ -44,7 +45,8 @@ def templates():
         if image is None:
             raise ValueError(f"Missing OK-NTE template {name}")
         scale = 1920 / position["width"]
-        images[name] = cv2.resize(image, None, fx=scale, fy=scale, interpolation=cv2.INTER_AREA)
+        interpolation = cv2.INTER_LINEAR if name == "heist_interac_lock_pick" else cv2.INTER_AREA
+        images[name] = cv2.resize(image, None, fx=scale, fy=scale, interpolation=interpolation)
     return images
 
 

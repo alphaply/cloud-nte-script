@@ -1,4 +1,4 @@
-"""Pull one bounded JPEG from the worker without involving its event or input queues."""
+"""Share the most recent compositor frame between viewers of one worker."""
 
 import asyncio
 import base64
@@ -9,36 +9,75 @@ import uuid
 
 async def serve_frames(browser, requests, replies):
     session = None
-    next_frame = 0.
+    fresh = asyncio.Event()
+    latest = None
     replies.cancel_join_thread()
+
+    async def open_stream():
+        nonlocal session
+        channel = session = await browser.context.new_cdp_session(browser.page)
+
+        async def on_frame(event):
+            nonlocal latest
+            try:
+                await channel.send("Page.screencastFrameAck", {"sessionId": event["sessionId"]})
+            except Exception:
+                return
+            if channel is session:
+                latest = event["data"]
+                fresh.set()
+
+        channel.on("Page.screencastFrame", on_frame)
+        try:
+            await channel.send("Page.startScreencast", {"format": "jpeg", "quality": 70,
+                               "maxWidth": 1280, "maxHeight": 720, "everyNthFrame": 2})
+        except BaseException:
+            session = None
+            await channel.detach()
+            raise
+        return channel
+
     try:
         while True:
             try:
-                token = await asyncio.to_thread(requests.get, True, .5)
+                token = await asyncio.to_thread(requests.get, True, 1.)
             except queue.Empty:
+                if session:
+                    closing, session = session, None
+                    await closing.detach()
+                    latest = None
+                    fresh.clear()
                 continue
-            await asyncio.sleep(max(0., next_frame - time.monotonic()))
-            next_frame = time.monotonic() + .2
             data = None
             try:
-                async with asyncio.timeout(2):
+                async with asyncio.timeout(1.5):
                     if session is None:
-                        session = await browser.context.new_cdp_session(browser.page)
-                    viewport = browser.frames.viewport
-                    result = await session.send("Page.captureScreenshot", {
-                        "format": "jpeg", "quality": 65, "captureBeyondViewport": False,
-                        "clip": {"x": 0, "y": 0, **viewport, "scale": min(1., 1280 / viewport["width"])},
-                    })
-                    data = base64.b64decode(result["data"])
+                        session = await open_stream()
+                    if not latest:
+                        try:
+                            await asyncio.wait_for(fresh.wait(), .5)
+                        except TimeoutError:
+                            # Chrome can stop emitting compositor events in a static menu.
+                            viewport = browser.frames.viewport
+                            frame = await session.send("Page.captureScreenshot", {
+                                "format": "jpeg", "quality": 70, "captureBeyondViewport": False,
+                                "clip": {"x": 0, "y": 0, **viewport,
+                                         "scale": min(1., 1280 / viewport["width"])},
+                            })
+                            latest = latest or frame["data"]
+                    data = base64.b64decode(latest)
             except Exception:
-                # A task can navigate or close its page during a read.
-                pass
+                if session:
+                    closing, session = session, None
+                    await closing.detach()
+                latest = None
+                fresh.clear()
             try:
                 replies.put_nowait((token, data))
             except queue.Full:
                 pass
     finally:
-        if session is not None:
+        if session:
             await session.detach()
 
 

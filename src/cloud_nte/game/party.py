@@ -273,7 +273,7 @@ async def restore_pending(game):
                                  **getattr(exc, "details", {})}) from exc
 
 
-async def finish_restore(game):
+async def finish_restore(game, *, attempts=2):
     restoring = (game.ctx.account_state or {}).get("party_recovery", {}).get("restore", True)
     game.ctx.emit({"type": "cleanup", "message": "正在退出粉爪并恢复原编队" if restoring
                    else "正在退出粉爪，保留当前队伍"})
@@ -281,12 +281,12 @@ async def finish_restore(game):
     async def bounded():
         try:
             async with asyncio.timeout(85):
-                for attempt in range(2):
+                for attempt in range(1, attempts + 1):
                     try:
                         await restore_pending(game)
                         return
                     except TaskError as error:
-                        if attempt or error.details.get("cause") not in {
+                        if attempt == attempts or error.details.get("cause") not in {
                             "game_page_not_recognized", "party_activation_unconfirmed", "map_not_ready"
                         }:
                             raise

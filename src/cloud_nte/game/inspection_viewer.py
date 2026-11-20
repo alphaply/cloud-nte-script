@@ -1,4 +1,4 @@
-"""Local, receive-only game preview. There is no route for forwarding user input."""
+"""Local latest-frame preview with optional control in the inspection window."""
 
 import asyncio
 import base64
@@ -8,8 +8,10 @@ import threading
 import time
 from collections import deque
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from pathlib import Path
 
 from cloud_nte.browser import BrowserSession
+from cloud_nte.game.inspection_control import InspectionControl
 
 CAPTURE = """() => {
  const video=document.querySelector('#gameVideo video');
@@ -50,17 +52,26 @@ footer{padding:10px 20px;color:#a5adbf;font-size:13px;text-align:center}
 <ol id="events" aria-label="执行日志"></ol></aside></main>
 <footer>只读观看 · 鼠标、键盘和滚轮不会传给游戏</footer>
 <script>
-let previous=null;
+let previous=null, sequence=0, lastFrame=0, displayed=0, measuredAt=performance.now(), fps=0;
 async function refresh(){
+ let delay=0;
  try{
-  const response=await fetch('frame.jpg',{cache:'no-store'});
-  if(response.ok){
+  const response=await fetch('frame.jpg?after='+sequence,{cache:'no-store'});
+  if(response.status===200){
    const next=URL.createObjectURL(await response.blob());
-   picture.src=next;if(previous)URL.revokeObjectURL(previous);previous=next;
-   statusText(Number(response.headers.get('X-Frame-Age'))<3?'只读观看 · 实时':'画面暂未更新');
-  }else statusText('等待游戏画面');
- }catch{statusText('观看连接已断开');}
- setTimeout(refresh,125);
+   picture.src=next;await picture.decode();
+   if(previous)URL.revokeObjectURL(previous);previous=next;
+   sequence=Number(response.headers.get('X-Frame-Id'));
+   lastFrame=performance.now();displayed++;
+   if(lastFrame-measuredAt>=1000){
+    fps=Math.round(displayed*1000/(lastFrame-measuredAt));displayed=0;measuredAt=lastFrame;
+   }
+   statusText('实时 · '+fps+' 帧/秒');
+  }else if(response.status===204){
+   if(!sequence || performance.now()-lastFrame>1500)statusText(sequence?'画面暂未更新':'等待游戏画面');
+  }else throw Error();
+ }catch{statusText('观看连接已断开');delay=500;}
+ setTimeout(refresh,delay);
 }
 function statusText(text){document.getElementById('status').textContent=text;}
 refresh();
@@ -86,8 +97,11 @@ logs();
 
 
 class InspectionViewer:
-    def __init__(self, browser, output, *, enabled=True):
+    def __init__(self, browser, output, *, enabled=True, control=False):
         self.browser, self.output, self.enabled = browser, output, enabled
+        self.control = InspectionControl(browser) if control else None
+        self.frames_changed = threading.Condition()
+        self.closed = False
         self.frame = None
         self.last_request = 0.0
         self.capture_count = 0
@@ -111,6 +125,9 @@ class InspectionViewer:
         owner = self
 
         class Handler(BaseHTTPRequestHandler):
+            protocol_version = "HTTP/1.1"
+            disable_nagle_algorithm = True
+
             def do_GET(self):
                 if self.path == owner.prefix:
                     data, content_type = PAGE.encode("utf-8"), "text/html; charset=utf-8"
@@ -118,9 +135,26 @@ class InspectionViewer:
                     with owner.event_lock:
                         data = json.dumps(list(owner.events), ensure_ascii=False).encode("utf-8")
                     content_type = "application/json; charset=utf-8"
-                elif self.path == owner.prefix + "frame.jpg":
+                elif self.path.partition("?")[0] == owner.prefix + "frame.jpg":
+                    query = self.path.partition("?")[2]
+                    if query and not (query.startswith("after=") and query[6:].isascii()
+                                      and query[6:].isdigit() and len(query) < 25):
+                        self.send_error(400)
+                        return
                     owner.last_request = time.monotonic()
-                    frame = owner.frame
+                    with owner.frames_changed:
+                        if query:
+                            after = int(query[6:])
+                            owner.frames_changed.wait_for(
+                                lambda: owner.closed or (owner.frame and owner.capture_count != after),
+                                timeout=1,
+                            )
+                            if owner.closed or not owner.frame or owner.capture_count == after:
+                                self.send_response(204)
+                                self.send_header("Cache-Control", "no-store")
+                                self.end_headers()
+                                return
+                        frame, sequence = owner.frame, owner.capture_count
                     if frame is None:
                         self.send_error(503, "Waiting for game video")
                         return
@@ -135,6 +169,7 @@ class InspectionViewer:
                 self.send_header("Cache-Control", "no-store")
                 self.send_header("X-Content-Type-Options", "nosniff")
                 if content_type == "image/jpeg":
+                    self.send_header("X-Frame-Id", str(sequence))
                     self.send_header("X-Frame-Age", str(time.monotonic()-captured_at))
                 self.end_headers()
                 try:
@@ -155,15 +190,23 @@ class InspectionViewer:
             return self
         try:
             self.start_server()
-            # A separate profile has no game login and cannot forward inputs.
+            # External viewers never receive the private Playwright binding.
             self.window = BrowserSession(self.browser.chrome, self.output / "viewer-profile",
                                          headless=False, viewport={"width": 1280, "height": 720})
             await self.window.__aenter__()
+            if self.control:
+                page = self.window.page
+                async def handle(source, event):
+                    if source["frame"] != page.main_frame or page.url != self.url:
+                        return None
+                    return await self.control.dispatch(event)
+                await page.expose_binding("inspectionControl", handle)
+                await page.add_init_script(path=Path(__file__).with_name("inspection_control.js"))
             await self.window.page.goto(self.url, wait_until="domcontentloaded")
             self.task = asyncio.create_task(self.capture(), name="inspection-view-only")
             (self.output / "viewer.json").write_text(
-                json.dumps({"url": self.url, "read_only": True}), encoding="utf-8")
-            print(json.dumps({"viewer": self.url, "read_only": True}), flush=True)
+                json.dumps({"url": self.url, "read_only": True, "control_window": bool(self.control)}), encoding="utf-8")
+            print(json.dumps({"viewer": self.url, "read_only": True, "control_window": bool(self.control)}), flush=True)
             return self
         except BaseException:
             await self.__aexit__(None, None, None)
@@ -177,16 +220,24 @@ class InspectionViewer:
                     async with asyncio.timeout(2):
                         data = await self.browser.page.evaluate(CAPTURE)
                     if data:
-                        self.frame = (base64.b64decode(data), time.monotonic())
-                        self.capture_count += 1
+                        frame = (base64.b64decode(data), time.monotonic())
+                        with self.frames_changed:
+                            self.frame = frame
+                            self.capture_count += 1
+                            self.frames_changed.notify_all()
                         self.capture_ms += (time.monotonic()-started)*1000
                 except Exception:
                     # A preview failure never takes over or interrupts game input.
                     pass
             # Only the latest frame is kept; slow viewers never build a queue.
-            await asyncio.sleep(max(.025, .125-(time.monotonic()-started)))
+            await asyncio.sleep(max(.002, (1/24 if started-self.last_request < 5 else .125)-(time.monotonic()-started)))
 
     async def __aexit__(self, *_):
+        with self.frames_changed:
+            self.closed = True
+            self.frames_changed.notify_all()
+        if self.control:
+            await self.control.stop()
         if self.task:
             self.task.cancel()
             await asyncio.gather(self.task, return_exceptions=True)

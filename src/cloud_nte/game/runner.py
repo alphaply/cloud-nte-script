@@ -210,6 +210,9 @@ async def execute_steps(game, config, steps, *, modules=None, step_offset=0):
                 "level": "error" if result["status"] == "failed" else "info",
             }
         )
+        if step == "heist" and result["details"].get("restore_warning") and index + 1 < len(steps):
+            # The heist receipt remains valid. Later modules need the original party.
+            return {"status": "partial", "steps": outcomes, "message": "粉爪已结束，原队伍恢复待确认，后续模块未开始"}
         if result["status"] == "failed" and not config.continue_on_step_failure:
             break
         if result["status"] == "failed" and index + 1 < len(steps):

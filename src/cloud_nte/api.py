@@ -1,4 +1,5 @@
 import asyncio
+import hashlib
 import importlib.metadata
 import json
 import platform
@@ -525,6 +526,7 @@ def create_app(settings: Settings | None = None, worker_target=None) -> FastAPI:
             "concurrency": concurrency,
             "timezone": settings.timezone,
             "active_run_id": controller.active["run_id"] if controller.active else None,
+            "control_protocol": 2,
             "active_run_ids": list(controller.workers),
             "workers": [{"run_id": run_id, "account_id": worker.get("account_id"),
                          "metrics": worker.get("metrics", {})}
@@ -533,19 +535,90 @@ def create_app(settings: Settings | None = None, worker_target=None) -> FastAPI:
         }
 
     @app.get("/api/v1/runs/{run_id}/preview", response_class=Response)
-    async def preview(run_id: str):
+    async def preview(run_id: str, request: Request):
         from cloud_nte.preview import preview_frame
 
         worker = app.state.controller.workers.get(run_id)
         if not worker or (account_scope.get() and worker["account_id"] != account_scope.get()):
             raise HTTPException(404, "此运行没有实时画面")
-        if not worker.get("preview_channels"):
+        if worker.get("task_id") == "login" or not worker.get("preview_channels"):
             raise HTTPException(409, "登录任务请使用接管画面")
         data = await preview_frame(worker)
         headers = {"Cache-Control": "no-store", "X-Content-Type-Options": "nosniff"}
         if not data:
             return Response(status_code=204, headers=headers)
+        headers["ETag"] = '"' + hashlib.blake2s(data, digest_size=12).hexdigest() + '"'
+        if request.headers.get("if-none-match") == headers["ETag"]:
+            return Response(status_code=304, headers=headers)
         return Response(data, media_type="image/jpeg", headers=headers)
+
+    @app.websocket("/api/v1/runs/{run_id}/handoff")
+    async def handoff(websocket: WebSocket, run_id: str):
+        origin = websocket.headers.get("origin")
+        if (not origin or urlparse(origin).netloc != websocket.headers.get("host")
+                or account_scope.get() or not authorized(app, websocket)):
+            await websocket.close(code=1008)
+            return
+        controller = app.state.controller
+        worker = controller.workers.get(run_id)
+        if not worker:
+            await websocket.close(code=1000)
+            return
+        owner = uuid.uuid4().hex
+        await websocket.accept()
+
+        def enqueue(action, data=None):
+            return controller.send_control(run_id, {"type": "heist_handoff", "action": action,
+                                                   "owner": owner, "data": data})
+
+        async def publish():
+            previous = None
+            while controller.workers.get(run_id) is worker and authorized(app, websocket):
+                state = worker.get("handoff_state", {})
+                view = {"state": state.get("state", "unavailable"), "segment": state.get("segment", ""),
+                        "reason": state.get("reason", ""), "mine": state.get("owner") == owner,
+                        "occupied": bool(state.get("owner"))}
+                if view != previous:
+                    await websocket.send_json(view)
+                    previous = view
+                await asyncio.sleep(.12)
+            await websocket.close()
+
+        sender = asyncio.create_task(publish())
+        try:
+            while controller.workers.get(run_id) is worker and authorized(app, websocket):
+                raw = await websocket.receive_text()
+                if not authorized(app, websocket) or len(raw) > 1024:
+                    break
+                try:
+                    item = json.loads(raw)
+                    if not isinstance(item, dict):
+                        continue
+                    action = item.get("action")
+                    if action in ("take", "resume", "drop", "ping"):
+                        if not enqueue(action):
+                            break
+                    elif action == "input":
+                        if worker.get("handoff_state", {}).get("owner") != owner:
+                            continue
+                        data = ControlInput.model_validate(item.get("data")).model_dump()
+                        if data["type"] not in {"key_down", "key_up", "pointer_down", "pointer_up",
+                                                "pointer_move", "move", "wheel", "release"}:
+                            continue
+                        if not enqueue(action, data):
+                            break
+                except (ValueError, TypeError):
+                    continue
+        except (WebSocketDisconnect, RuntimeError):
+            pass
+        finally:
+            enqueue("drop")
+            sender.cancel()
+            await asyncio.gather(sender, return_exceptions=True)
+            try:
+                await websocket.close()
+            except RuntimeError:
+                pass
 
     @app.websocket("/api/v1/runs/{run_id}/control")
     async def control(websocket: WebSocket, run_id: str):
@@ -567,7 +640,8 @@ def create_app(settings: Settings | None = None, worker_target=None) -> FastAPI:
             if not current_run:
                 await websocket.close(code=1013)
                 return
-            interactive = current_run.task_id == "login"
+            kind = current_run.task_id
+            interactive = kind in {"login", "manual_play"}
         owner = uuid.uuid4().hex
         focus_login = True
         worker["control_owner"] = owner
@@ -577,6 +651,27 @@ def create_app(settings: Settings | None = None, worker_target=None) -> FastAPI:
         await websocket.accept()
 
         async def send_frames():
+            if interactive and worker.get("preview_channels"):
+                from cloud_nte.preview import preview_frame
+
+                last_geometry, next_probe, last_image = None, 0., None
+                while controller.workers.get(run_id) is worker and authorized(app, websocket):
+                    started = time.monotonic()
+                    if started >= next_probe:
+                        controller.send_control(run_id, {"type": "view_geometry", "focus_login": focus_login})
+                        next_probe = started + .5
+                    geometry = worker.get("view_geometry")
+                    if geometry and geometry != last_geometry:
+                        await websocket.send_json(geometry)
+                        last_geometry = geometry
+                        last_image = None
+                    data = await preview_frame(worker)
+                    if data and data != last_image and last_geometry:
+                        await websocket.send_bytes(data)
+                        last_image = data
+                    await asyncio.sleep(max(.001, 1 / 30 - (time.monotonic() - started)))
+                await websocket.close(code=1000)
+                return
             sequence = connected_sequence
             while controller.workers.get(run_id) is worker:
                 if not authorized(app, websocket):
@@ -611,14 +706,13 @@ def create_app(settings: Settings | None = None, worker_target=None) -> FastAPI:
                 if not interactive:
                     continue
                 now = time.monotonic()
-                if now - last_command < 0.015 and command["type"] not in (
-                    "key_up",
-                    "pointer_up",
-                    "release",
-                ):
-                    continue
-                last_command = now
-                controller.send_control(run_id, command)
+                if command["type"] == "pointer_move":
+                    if now - last_command < .008:
+                        continue
+                    last_command = now
+                if not controller.send_control(run_id, command):
+                    await websocket.close(code=1013)
+                    break
         except (WebSocketDisconnect, RuntimeError):
             pass
         finally:
