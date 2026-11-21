@@ -11,11 +11,11 @@ import {
 describe('UI theme presets and button contrast', () => {
   it('provides five distinct light, warm, and dark palettes', () => {
     expect(THEME_PRESETS.map(p => p.id)).toEqual([
+      'ocean',
       'emerald',
       'amber',
       'obsidian',
       'everness',
-      'ocean',
     ])
     expect(new Set(THEME_PRESETS.map(p => p.swatch)).size).toBe(5)
     expect(THEME_PRESETS.filter(p => p.dark)).toHaveLength(2)

@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
-import { NButton, NCheckbox, NCheckboxGroup, NDropdown, NEmpty, NInput, NModal, NSelect, NTag, useDialog, useMessage } from 'naive-ui'
+import { NAlert, NButton, NCheckbox, NCheckboxGroup, NDropdown, NEmpty, NInput, NModal, NSelect, NTag, useDialog, useMessage } from 'naive-ui'
 import { api, type Account, type Run } from './api'
 import { cloneData, instanceId, type ModuleCatalog } from './plans'
 import { dayLabels } from './schedule'
@@ -264,31 +264,46 @@ async function estimate(){
       <WeekSlotEditor v-if="slotEditor" :key="slotEditor.id" :slot="slotEditor" :week="week" :creating="!week.slots.some(s=>s.id===slotEditor?.id)" :catalog="catalog" :targets="targets" :account-name="accountName" @apply="setSlot" @close="slotEditor=undefined" @common="saveCommon"/>
       <div v-if="!slots.length && !slotEditor" class="week-rest"><b>这天还没有安排</b><p>可点右上角「＋ 添加时段」（默认勾选每天），或点「一键生成全周通用日常」铺满 7 天后再微调。</p></div>
       <article v-for="s in slots.filter(s=>s.id!==slotEditor?.id)" :id="'slot-'+s.id" :key="s.id" class="week-slot" :class="{focused:focusId===s.id}">
-        <header><div class="slot-time">{{s.automatic?s.time:'手动'}}<small>{{s.enabled?(s.automatic?'定时执行':'按需执行'):'已停用'}}</small></div>
-          <h3>{{s.name}}</h3><div class="week-actions"><NButton size="small" :disabled="!runnable(s)||!activeAccount||busy" @click="openRun(s)">立即执行</NButton>
-            <NDropdown trigger="click" :options="[{key:'edit',label:'编辑时段'},{key:'sync_all',label:'同步此时段到其余每天'},...(!s.enabled?[{key:'enable',label:'启用时段'}]:[]),{key:'remove',label:'移除时段'}]" @select="k=>slotAction(s,k)"><NButton quaternary size="small" :aria-label="s.name+'时段操作'">•••</NButton></NDropdown>
-          </div></header>
+        <header>
+          <div class="slot-time">{{s.automatic?s.time:'手动'}}<small>{{s.enabled?(s.automatic?'定时执行':'按需执行'):'已停用'}}</small></div>
+          <div class="slot-title-group">
+            <h3>{{s.name}}</h3>
+            <span class="slot-module-count">已配 {{s.modules.filter(m=>m.enabled).length}} 个模块</span>
+          </div>
+          <div class="week-actions">
+            <NButton size="small" quaternary @click="slotAction(s,'edit')">编辑时段信息</NButton>
+            <NButton size="small" secondary :disabled="!runnable(s)||!activeAccount||busy" @click="openRun(s)">立即执行此时段</NButton>
+            <NDropdown trigger="click" :options="[{key:'sync_all',label:'同步此时段到其余每天'},...(!s.enabled?[{key:'enable',label:'启用时段'}]:[]),{key:'remove',label:'移除时段'}]" @select="k=>slotAction(s,k)"><NButton quaternary size="small" :aria-label="s.name+'时段操作'">•••</NButton></NDropdown>
+          </div>
+        </header>
         <SlotModuleList :slot="s" :week="week" :targets="targets" :catalog="catalog" :account-name="accountName" @common="saveCommon"/>
       </article>
       <button v-if="week.more.length" class="week-more" @click="showMore">更多 · 手动清单与高级规则 ›</button>
       <p v-if="saveError" role="alert">保存失败 · {{saveError}}</p>
-      <div v-if="dirty" class="week-save-bar"><span>有未保存的修改</span><NButton :disabled="busy" @click="load(accountId)">放弃修改</NButton><NButton type="primary" :loading="busy" :disabled="!!slotEditor" @click="save">保存周计划</NButton></div>
+      <div v-if="dirty" class="week-save-bar">
+        <span class="week-save-notice">有未保存的修改（保存后定时规则与执行记录才会更新）</span>
+        <NButton :disabled="busy" @click="load(accountId)">放弃修改</NButton>
+        <NButton type="primary" :loading="busy" :disabled="!!slotEditor" @click="save">保存周计划</NButton>
+      </div>
       <WeekModules v-if="panel" :mode="panel.mode" :initial-kind="panel.initialKind" :account-name="accountName" :week="week" :catalog="catalog" :targets="targets" @close="panel=undefined" @common="saveCommon" @timezone="v=>week!.timezone=v"/>
       <NModal :show="copyTargets!==null" preset="card" class="week-modal" title="复制到其他天" @update:show="v=>{if(!v)copyTargets=null}">
         <p>复制{{dayLabels[day-1]}}的时段、模块顺序和参数。</p>
         <NCheckboxGroup v-if="copyTargets" v-model:value="copyTargets" class="week-check-days"><NCheckbox v-for="(label,i) in dayLabels" :key="i" :value="i+1" :disabled="day===i+1">{{label}}</NCheckbox></NCheckboxGroup>
         <template #footer><div class="week-modal-actions"><NButton @click="copyTargets=null">取消</NButton><NButton type="primary" :disabled="!copyTargets?.length" @click="confirmCopy">复制安排</NButton></div></template>
       </NModal>
-      <NModal v-model:show="runOpen" preset="card" class="week-modal" title="确认执行">
+      <NModal v-model:show="runOpen" preset="card" class="week-modal" title="确认执行时段">
         <div class="run-context">{{accountName}} · {{dayLabels[day-1]}}</div>
+        <NAlert :type="dirty ? 'warning' : 'info'" :show-icon="false" style="margin-bottom: 12px">
+          {{ dirty ? '当前存在未保存的周计划草稿。点击下方「保存最新草稿并执行」将先保存当前全部修改，再按最新顺序与参数执行；若暂不提交草稿，请先点「取消」。' : '本次将使用当前已保存的最新周计划配置立即执行。' }}
+        </NAlert>
         <NSelect v-if="slots.filter(runnable).length>1" v-model:value="runId" aria-label="选择执行时段" :options="slots.filter(runnable).map(s=>({value:s.id,label:(s.automatic?s.time:'手动')+' · '+s.name}))" @update:value="preview=''"/>
-        <template v-if="runSlot"><h3 class="run-heading">{{runSlot.name}}</h3><ol class="week-run-list">
+        <template v-if="runSlot"><h3 class="run-heading">{{runSlot.name}}（按以下顺序执行）</h3><ol class="week-run-list">
           <li v-for="m in runSlot.modules.filter(m=>m.enabled)" :key="m.id">{{defs[m.kind]?.name}}<small>{{m.kind==='cloud_check'&&week.cloud_checked_today?'今日已检查，将跳过':moduleSummary(m,defs[m.kind])}}</small></li></ol>
           <p class="run-site-note">{{runSlot.modules.some(m=>m.enabled&&m.kind!=='cloud_check')?'本次将进入游戏，使用云时长。':'本次仅访问云游戏官网。'}}</p>
           <NButton v-if="runSlot.modules.some(m=>m.enabled&&m.kind==='stamina')" text :loading="previewBusy" @click="estimate">预估体力</NButton><p v-if="preview" class="run-site-note">{{preview}}</p>
         </template><p v-else>当天没有可执行的时段。</p>
         <template #footer><div class="week-modal-actions"><NButton @click="runOpen=false">{{runSlot?'取消':'返回周计划'}}</NButton>
-          <NButton v-if="runSlot" type="primary" :loading="busy" :disabled="!activeAccount" @click="execute">{{dirty?'保存周计划并执行此时段':'确认执行'}}</NButton></div></template>
+          <NButton v-if="runSlot" type="primary" :loading="busy" :disabled="!activeAccount" @click="execute">{{dirty?'保存最新草稿并执行':'确认立即执行'}}</NButton></div></template>
       </NModal>
       <NModal v-model:show="moreOpen" preset="card" class="legacy-week-modal" title="手动清单与高级规则">
         <PlanEditor v-if="moreOpen" :accounts="accounts.filter(a=>a.id===accountId)" :target="{accountId,planId:legacyId}" :allowed-ids="week.more.map(p=>p.id)" :module-defaults="week.module_defaults" @open="r=>emit('open',r)" @saved="legacySaved"/>
@@ -477,12 +492,29 @@ async function estimate(){
   color: var(--muted);
 }
 
+.slot-title-group {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  flex-wrap: wrap;
+}
+
 .week-slot h3 {
   margin: 0;
   font-size: 16px;
-  flex: 1;
   color: var(--text);
   overflow-wrap: anywhere;
+}
+
+.slot-module-count {
+  font-size: 11.5px;
+  padding: 2px 8px;
+  border-radius: 999px;
+  background: var(--surface);
+  border: 1px solid var(--border);
+  color: var(--muted);
 }
 
 .week-module-list {
@@ -580,17 +612,26 @@ async function estimate(){
   margin-top: 18px;
   background: var(--savebar-bg);
   backdrop-filter: blur(10px);
-  border: 1px solid var(--accent-border);
+  border: 1px solid var(--border-strong);
   border-radius: 12px;
   padding: 12px 16px;
   box-shadow: var(--shadow-soft);
 }
 
-.week-save-bar span:first-child {
+.week-save-bar > .week-save-notice {
   margin-right: auto;
   color: var(--warning-text);
   font-size: 13px;
   font-weight: 500;
+}
+
+.week-save-bar .n-button--default-type .n-button__content {
+  color: var(--text-secondary);
+}
+
+.week-save-bar .n-button--primary-type,
+.week-save-bar .n-button--primary-type .n-button__content {
+  color: #ffffff;
 }
 
 .week-modal.n-card {

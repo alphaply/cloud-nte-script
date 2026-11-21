@@ -1,144 +1,585 @@
 <script setup lang="ts">
 import { computed, ref } from 'vue'
-import { NButton, NCheckbox, NDropdown, useMessage } from 'naive-ui'
+import { NButton, NInput, NTag, useMessage } from 'naive-ui'
 import { cloneData, instanceId, type ModuleCatalog, type ModuleDefinition, type ModuleInstance } from './plans'
 import { moduleSummary, type WeekPlan, type WeekSlot } from './weekPlan'
 import WeekModules from './WeekModules.vue'
 
-const props = defineProps<{slot:WeekSlot;week:WeekPlan;catalog:ModuleCatalog;targets:any;accountName:string}>()
-const emit = defineEmits<{common:[kind:string,params:Record<string,any>]}>()
+const props = defineProps<{
+  slot: WeekSlot
+  week: WeekPlan
+  catalog: ModuleCatalog
+  targets: any
+  accountName: string
+}>()
+const emit = defineEmits<{ common: [kind: string, params: Record<string, any>] }>()
 const message = useMessage()
-const editing = ref<ModuleInstance>()
-const rows = computed(() => props.catalog.modules.flatMap<{def:ModuleDefinition;module:ModuleInstance|undefined}>(def => {
-  const instances = props.slot.modules.filter(m => m.kind === def.kind)
-  return instances.length ? instances.map(module => ({def,module})) : [{def,module:undefined}]
-}))
-const enabled = computed(() => props.slot.modules.filter(m => m.enabled))
-function make(def:ModuleDefinition):ModuleInstance {
-  return {id:instanceId(),kind:def.kind,enabled:false,params:cloneData(props.week.module_defaults[def.kind] ?? {})}
+
+const modal = ref<{ mode: 'add' | 'edit'; def?: ModuleDefinition; module?: ModuleInstance } | null>(null)
+const candidateSearch = ref('')
+const dragId = ref<string | null>(null)
+const dragOverId = ref<string | null>(null)
+
+const defs = computed(() =>
+  Object.fromEntries(props.catalog.modules.map(item => [item.kind, item])),
+)
+const configured = computed(() => props.slot.modules.filter(m => m.enabled))
+const configuredKinds = computed(() => new Set(configured.value.map(m => m.kind)))
+
+const allCandidates = computed(() =>
+  props.catalog.modules.filter(def => !configuredKinds.value.has(def.kind)),
+)
+const filteredCandidates = computed(() => {
+  const q = candidateSearch.value.trim().toLowerCase()
+  if (!q) return allCandidates.value
+  return allCandidates.value.filter(def => {
+    const text = `${def.name} ${def.help?.summary || ''} ${def.notice || ''} ${def.requirement || ''}`.toLowerCase()
+    return text.includes(q)
+  })
+})
+
+function syncConfiguredOrder(nextConfigured: ModuleInstance[]) {
+  // Keep cloud_check ahead of in-game modules as required by the backend planner schema.
+  const cloud = nextConfigured.filter(m => m.kind === 'cloud_check')
+  const game = nextConfigured.filter(m => m.kind !== 'cloud_check')
+  const disabledResidue = props.slot.modules.filter(m => !m.enabled)
+  props.slot.modules = [...cloud, ...game, ...disabledResidue]
 }
-function insert(module:ModuleInstance) {
-  const modules = props.slot.modules
-  if (modules.length >= 50) {message.warning('每个时段最多 50 项');return false}
-  const firstGame = modules.findIndex(m => m.kind !== 'cloud_check')
-  if (module.kind === 'cloud_check' && firstGame >= 0) modules.splice(firstGame,0,module)
-  else modules.push(module)
+
+function defaultParamsFor(def: ModuleDefinition): Record<string, any> {
+  const existing = props.slot.modules.find(m => m.kind === def.kind)
+  return cloneData(existing?.params ?? props.week.module_defaults[def.kind] ?? {})
+}
+
+function addConfiguredModule(def: ModuleDefinition, params: Record<string, any>) {
+  if (configured.value.length >= 50) {
+    message.warning('每个时段最多配置 50 项模块')
+    return false
+  }
+  const cleanSlots = props.slot.modules.filter(m => m.kind !== def.kind || m.enabled)
+  const item: ModuleInstance = {
+    id: instanceId(),
+    kind: def.kind,
+    enabled: true,
+    params: cloneData(params),
+  }
+  const activeOnly = cleanSlots.filter(m => m.enabled)
+  const nextActive = def.kind === 'cloud_check' ? [item, ...activeOnly] : [...activeOnly, item]
+  const rest = cleanSlots.filter(m => !m.enabled)
+  const cloud = nextActive.filter(m => m.kind === 'cloud_check')
+  const game = nextActive.filter(m => m.kind !== 'cloud_check')
+  props.slot.modules = [...cloud, ...game, ...rest]
   return true
 }
-function toggle(def:ModuleDefinition, module:ModuleInstance|undefined, checked:boolean) {
-  if (module) module.enabled = checked
-  else insert({...make(def),enabled:checked})
+
+function startAdd(def: ModuleDefinition) {
+  if (def.available === false) return
+  if (def.fields.length === 0) {
+    addConfiguredModule(def, defaultParamsFor(def))
+    return
+  }
+  modal.value = { mode: 'add', def }
 }
-function saveParams(_kind:string, params:Record<string,any>) {
-  const module = editing.value
-  if (!module) return
-  const saved = props.slot.modules.find(m => m.id === module.id)
-  if (saved) saved.params = cloneData(params)
-  else if (!insert({...module,params:cloneData(params)})) return
-  editing.value = undefined
+
+function startEdit(module: ModuleInstance) {
+  const def = defs.value[module.kind]
+  modal.value = { mode: 'edit', def, module }
 }
-function adjacent(module:ModuleInstance, offset:number) {
-  const peers = enabled.value.filter(m => (m.kind === 'cloud_check') === (module.kind === 'cloud_check'))
-  return module.enabled ? peers[peers.indexOf(module)+offset] : undefined
+
+function removeConfigured(module: ModuleInstance) {
+  props.slot.modules = props.slot.modules.filter(item => item.id !== module.id)
 }
-function menu(module:ModuleInstance) {
-  return [{key:'up',label:'提前执行',disabled:!adjacent(module,-1)},
-    {key:'down',label:'延后执行',disabled:!adjacent(module,1)},
-    {key:'duplicate',label:'添加相同模块实例',disabled:props.slot.modules.length>=50},
-    {key:'remove',label:'移除此实例'}]
+
+function canMove(module: ModuleInstance, offset: number): boolean {
+  const list = configured.value
+  const idx = list.indexOf(module)
+  const nextIdx = idx + offset
+  if (idx < 0 || nextIdx < 0 || nextIdx >= list.length) return false
+  const neighbor = list[nextIdx]!
+  if (module.kind === 'cloud_check' || neighbor.kind === 'cloud_check') return false
+  return true
 }
-function action(key:string,module:ModuleInstance) {
-  const modules = props.slot.modules
-  const index = modules.indexOf(module)
-  if (key==='duplicate') insert({...cloneData(module),id:instanceId()})
-  else if (key==='remove') modules.splice(index,1)
-  else {
-    const neighbor = adjacent(module,key==='up'?-1:1)
-    if (neighbor) { const target=modules.indexOf(neighbor);modules[index]=neighbor;modules[target]=module }
+
+function moveConfigured(module: ModuleInstance, offset: number) {
+  if (!canMove(module, offset)) return
+  const list = [...configured.value]
+  const idx = list.indexOf(module)
+  const nextIdx = idx + offset
+  ;[list[idx], list[nextIdx]] = [list[nextIdx]!, list[idx]!]
+  syncConfiguredOrder(list)
+}
+
+function onDragStart(module: ModuleInstance, event: DragEvent) {
+  const target = event.target as HTMLElement | null
+  if (target?.closest('button')) {
+    event.preventDefault()
+    return
+  }
+  dragId.value = module.id
+  if (event.dataTransfer) {
+    event.dataTransfer.effectAllowed = 'move'
+    event.dataTransfer.setData('text/plain', module.id)
   }
 }
+
+function onDragOver(module: ModuleInstance, event: DragEvent) {
+  if (!dragId.value || dragId.value === module.id) return
+  event.preventDefault()
+  dragOverId.value = module.id
+}
+
+function onDrop(target: ModuleInstance, event: DragEvent) {
+  event.preventDefault()
+  const sourceId = dragId.value
+  dragId.value = null
+  dragOverId.value = null
+  if (!sourceId || sourceId === target.id) return
+  const list = [...configured.value]
+  const fromIdx = list.findIndex(m => m.id === sourceId)
+  const toIdx = list.findIndex(m => m.id === target.id)
+  if (fromIdx < 0 || toIdx < 0) return
+  const [moved] = list.splice(fromIdx, 1)
+  list.splice(toIdx, 0, moved!)
+  syncConfiguredOrder(list)
+}
+
+function onDragEnd() {
+  dragId.value = null
+  dragOverId.value = null
+}
+
+function handleModalApply(kind: string, params: Record<string, any>) {
+  const current = modal.value
+  if (!current) return
+  if (current.mode === 'add' && current.def) {
+    addConfiguredModule(current.def, params)
+  } else if (current.mode === 'edit' && current.module) {
+    const saved = props.slot.modules.find(m => m.id === current.module!.id)
+    if (saved) saved.params = cloneData(params)
+  }
+  modal.value = null
+}
 </script>
+
 <template>
-  <div class="slot-module-grid">
-    <div v-for="{def,module} in rows" :key="module?.id ?? def.kind" class="module-row" :class="{selected:module?.enabled}">
-      <div class="module-name"><NCheckbox :checked="!!module?.enabled" :disabled="def.available===false && !module?.enabled" @update:checked="v=>toggle(def,module,v)">{{def.name}}</NCheckbox>
-        <small v-if="module?.enabled">第 {{enabled.indexOf(module)+1}} 项</small></div>
-      <div class="module-tools"><NButton v-if="def.fields.length" size="tiny" secondary @click="editing=module ?? make(def)">设置</NButton>
-        <NDropdown v-if="module" trigger="click" :options="menu(module)" @select="key=>action(key,module!)"><NButton size="tiny" quaternary :aria-label="def.name+'实例操作'">•••</NButton></NDropdown></div>
-      <small v-if="module?.enabled" class="summary">{{moduleSummary(module,def)}}</small>
-    </div>
+  <div class="slot-orchestrator">
+    <section class="orchestrator-col configured-column" aria-label="已配置模块执行顺序">
+      <header class="col-header">
+        <div class="col-title">
+          <h4>已配置模块</h4>
+          <NTag size="small" :bordered="false">{{ configured.length }} 项</NTag>
+        </div>
+        <span class="col-subtitle">从上到下按此顺序执行</span>
+      </header>
+
+      <div v-if="!configured.length" class="col-empty">
+        <strong>当前时段还没有模块</strong>
+        <p>请从右侧「待选模块」点击「＋ 添加」来安排执行步骤。</p>
+      </div>
+
+      <ol v-else class="configured-list">
+        <li
+          v-for="(module, index) in configured"
+          :key="module.id"
+          class="configured-row"
+          :class="{
+            dragging: dragId === module.id,
+            'drag-over': dragOverId === module.id && dragId !== module.id,
+          }"
+          draggable="true"
+          @dragstart="onDragStart(module, $event)"
+          @dragover="onDragOver(module, $event)"
+          @drop="onDrop(module, $event)"
+          @dragend="onDragEnd"
+        >
+          <span class="drag-handle" title="拖拽调整顺序" aria-hidden="true">⋮⋮</span>
+          <span class="order-num" :aria-label="`第 ${index + 1} 项`">{{ index + 1 }}</span>
+
+          <div class="configured-main">
+            <div class="configured-title">
+              <b>{{ defs[module.kind]?.name || module.kind }}</b>
+              <span v-if="module.kind === 'cloud_check'" class="pin-hint">优先于游戏内模块</span>
+            </div>
+            <p class="configured-summary">{{ moduleSummary(module, defs[module.kind]) }}</p>
+          </div>
+
+          <div class="configured-actions">
+            <NButton
+              size="tiny"
+              quaternary
+              :disabled="!canMove(module, -1)"
+              :aria-label="`上移 ${defs[module.kind]?.name || module.kind}`"
+              :title="module.kind === 'cloud_check' ? '云游戏检查需固定在最前' : '上移一位'"
+              @click="moveConfigured(module, -1)"
+            >
+              ↑
+            </NButton>
+            <NButton
+              size="tiny"
+              quaternary
+              :disabled="!canMove(module, 1)"
+              :aria-label="`下移 ${defs[module.kind]?.name || module.kind}`"
+              :title="module.kind === 'cloud_check' ? '云游戏检查需固定在最前' : '下移一位'"
+              @click="moveConfigured(module, 1)"
+            >
+              ↓
+            </NButton>
+            <NButton
+              v-if="defs[module.kind]?.fields.length"
+              size="tiny"
+              secondary
+              @click="startEdit(module)"
+            >
+              设置
+            </NButton>
+            <NButton
+              size="tiny"
+              quaternary
+              type="error"
+              :aria-label="`移除 ${defs[module.kind]?.name || module.kind}`"
+              @click="removeConfigured(module)"
+            >
+              移除
+            </NButton>
+          </div>
+        </li>
+      </ol>
+    </section>
+
+    <aside class="orchestrator-col candidate-column" aria-label="待选模块">
+      <header class="col-header candidate-header">
+        <div class="col-title">
+          <h4>待选模块</h4>
+          <NTag size="small" :bordered="false">{{ allCandidates.length }} 项</NTag>
+        </div>
+        <NInput
+          v-model:value="candidateSearch"
+          size="small"
+          clearable
+          placeholder="搜索模块名称或说明…"
+          aria-label="搜索待选模块"
+        />
+      </header>
+
+      <div v-if="!allCandidates.length" class="col-empty quiet">
+        <strong>全部模块均已配置</strong>
+        <p>所有可用模块都已在左侧编排，如需移除某项请点击对应行的「移除」。</p>
+      </div>
+
+      <div v-else-if="!filteredCandidates.length" class="col-empty quiet">
+        <strong>无匹配结果</strong>
+        <p>没有找到包含「{{ candidateSearch.trim() }}」的待选模块。</p>
+      </div>
+
+      <ul v-else class="candidate-list">
+        <li
+          v-for="def in filteredCandidates"
+          :key="def.kind"
+          class="candidate-row"
+          :class="{ unavailable: def.available === false }"
+        >
+          <div class="candidate-info">
+            <div class="candidate-title">
+              <strong>{{ def.name }}</strong>
+              <span v-if="def.fields.length" class="config-tag">需配置</span>
+              <span v-else class="direct-tag">直加</span>
+            </div>
+            <small>{{ def.help?.summary || def.notice || def.requirement }}</small>
+          </div>
+          <NButton
+            size="small"
+            secondary
+            type="primary"
+            :disabled="def.available === false"
+            :aria-label="`添加 ${def.name}`"
+            @click="startAdd(def)"
+          >
+            ＋ 添加
+          </NButton>
+        </li>
+      </ul>
+    </aside>
   </div>
-  <WeekModules v-if="editing" mode="edit" :module="editing" :slot-name="slot.name" :account-name="accountName" :week="week" :catalog="catalog" :targets="targets"
-    @apply="saveParams" @common="(kind,params)=>emit('common',kind,params)" @close="editing=undefined"/>
+
+  <WeekModules
+    v-if="modal"
+    :mode="modal.mode"
+    :module="modal.module"
+    :initial-kind="modal.def?.kind"
+    :slot-name="slot.name"
+    :account-name="accountName"
+    :week="week"
+    :catalog="catalog"
+    :targets="targets"
+    @apply="handleModalApply"
+    @common="(kind, params) => emit('common', kind, params)"
+    @close="modal = null"
+  />
 </template>
+
 <style scoped>
-.slot-module-grid {
+.slot-orchestrator {
   display: grid;
-  grid-template-columns: repeat(auto-fit, minmax(min(100%, 265px), 1fr));
-  gap: 10px;
-  padding: 16px 20px;
+  grid-template-columns: minmax(0, 1.5fr) minmax(270px, 1fr);
+  gap: 16px;
+  padding: 16px 20px 20px;
+  align-items: start;
 }
 
-.module-row {
-  display: grid;
-  grid-template-columns: minmax(0, 1fr) auto;
-  align-content: start;
-  align-items: center;
-  gap: 6px;
-  padding: 11px 13px;
+.orchestrator-col {
+  min-width: 0;
   border: 1px solid var(--border);
-  border-radius: 9px;
-  background: var(--surface);
-  transition: border-color 0.15s ease, background-color 0.15s ease;
+  border-radius: 10px;
+  background: var(--surface-muted);
+  display: grid;
+  gap: 10px;
+  padding: 14px;
 }
 
-.module-row:hover {
-  border-color: var(--border-strong);
+.candidate-column {
+  background: var(--surface-muted);
 }
 
-.module-row.selected {
-  border-color: var(--accent-border);
-  background: var(--accent-soft);
-}
-
-.module-name,
-.module-tools {
+.col-header {
   display: flex;
   align-items: center;
-  gap: 6px;
-}
-
-.module-name {
+  justify-content: space-between;
+  gap: 10px;
   flex-wrap: wrap;
 }
 
-.module-name small {
-  font-size: 11px;
+.candidate-header {
+  display: grid;
+  gap: 10px;
+}
+
+.col-title {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.col-title h4 {
+  margin: 0;
+  font-size: 13px;
   font-weight: 600;
+  color: var(--text);
+}
+
+.col-subtitle {
+  font-size: 11.5px;
+  color: var(--muted);
+}
+
+.col-empty {
+  padding: 28px 16px;
+  border: 1px dashed var(--border-strong);
+  border-radius: 8px;
   background: var(--surface);
-  border: 1px solid var(--accent-border);
-  color: var(--accent);
-  padding: 1px 7px;
-  border-radius: 999px;
+  text-align: center;
+  display: grid;
+  gap: 4px;
+}
+
+.col-empty strong {
+  font-size: 13px;
+  color: var(--text);
+}
+
+.col-empty p {
+  margin: 0;
+  font-size: 12px;
+  color: var(--muted);
   line-height: 1.5;
 }
 
-.summary {
-  grid-column: 1 / -1;
+.configured-list,
+.candidate-list {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: grid;
+  gap: 8px;
+}
+
+.configured-row {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 10px 12px;
+  border: 1px solid var(--border);
+  border-left: 3px solid var(--accent-border);
+  border-radius: 8px;
+  background: var(--surface);
+  transition: border-color 0.14s ease, opacity 0.14s ease, transform 0.14s ease;
+}
+
+.configured-row:hover {
+  border-color: var(--border-strong);
+  border-left-color: var(--accent);
+}
+
+.configured-row.dragging {
+  opacity: 0.45;
+}
+
+.configured-row.drag-over {
+  border-color: var(--accent);
+  box-shadow: 0 0 0 2px var(--accent-focus-ring);
+}
+
+.drag-handle {
+  color: var(--muted);
+  font-size: 13px;
+  letter-spacing: -1px;
+  cursor: grab;
+  user-select: none;
+  padding: 2px 3px;
+  flex-shrink: 0;
+}
+
+.drag-handle:active {
+  cursor: grabbing;
+}
+
+.order-num {
+  width: 22px;
+  height: 22px;
+  border-radius: 6px;
+  background: var(--accent-soft);
+  color: var(--accent);
+  border: 1px solid var(--accent-border);
+  font-size: 12px;
+  font-weight: 700;
+  font-variant-numeric: tabular-nums;
+  display: grid;
+  place-items: center;
+  flex-shrink: 0;
+}
+
+.configured-main {
+  flex: 1;
+  min-width: 0;
+  display: grid;
+  gap: 2px;
+}
+
+.configured-title {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.configured-title b {
+  font-size: 13.5px;
+  font-weight: 600;
+  color: var(--text);
+}
+
+.pin-hint {
+  font-size: 11px;
+  color: var(--muted);
+}
+
+.configured-summary {
+  margin: 0;
   font-size: 12px;
   color: var(--text-secondary);
-  line-height: 1.5;
+  line-height: 1.45;
   overflow-wrap: anywhere;
 }
 
-.module-tools {
-  justify-content: flex-end;
+.configured-actions {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  flex-shrink: 0;
 }
 
-@media (max-width: 640px) {
-  .slot-module-grid {
-    grid-template-columns: minmax(0, 1fr);
+.candidate-list {
+  max-height: 460px;
+  overflow-y: auto;
+  padding-right: 2px;
+}
+
+.candidate-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 10px 12px;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  background: var(--surface);
+}
+
+.candidate-row:hover:not(.unavailable) {
+  border-color: var(--border-strong);
+}
+
+.candidate-row.unavailable {
+  opacity: 0.6;
+}
+
+.candidate-info {
+  flex: 1;
+  min-width: 0;
+  display: grid;
+  gap: 3px;
+}
+
+.candidate-title {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+
+.candidate-title strong {
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--text);
+}
+
+.config-tag,
+.direct-tag {
+  font-size: 10.5px;
+  padding: 1px 6px;
+  border-radius: 4px;
+  color: var(--muted);
+  background: var(--surface-muted);
+  border: 1px solid var(--border);
+}
+
+.candidate-info small {
+  font-size: 11.5px;
+  color: var(--muted);
+  line-height: 1.45;
+  overflow-wrap: anywhere;
+}
+
+@media (max-width: 900px) {
+  .slot-orchestrator {
+    grid-template-columns: 1fr;
     padding: 12px;
+  }
+
+  .candidate-list {
+    max-height: none;
+  }
+}
+
+@media (max-width: 600px) {
+  .configured-row {
+    flex-wrap: wrap;
+  }
+
+  .configured-actions {
+    width: 100%;
+    justify-content: flex-end;
+    padding-top: 6px;
+    border-top: 1px dashed var(--border);
   }
 }
 </style>
