@@ -515,6 +515,7 @@ async function estimate(){
   background: var(--surface);
   border: 1px solid var(--border);
   color: var(--muted);
+  white-space: nowrap;
 }
 
 .week-module-list {
@@ -758,6 +759,14 @@ async function estimate(){
   .week-slot > header {
     padding: 12px;
     gap: 10px;
+    flex-wrap: wrap;
+  }
+
+  .week-slot > header .week-actions {
+    width: 100%;
+    justify-content: flex-end;
+    padding-top: 8px;
+    border-top: 1px dashed var(--border);
   }
 
   .slot-time {

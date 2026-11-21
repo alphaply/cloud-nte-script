@@ -257,7 +257,7 @@ function handleModalApply(kind: string, params: Record<string, any>) {
           size="small"
           clearable
           placeholder="搜索模块名称或说明…"
-          aria-label="搜索待选模块"
+          :input-props="{ 'aria-label': '搜索待选模块' }"
         />
       </header>
 
