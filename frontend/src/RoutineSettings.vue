@@ -8,7 +8,7 @@ import CombatTeamSelect from './CombatTeamSelect.vue'
 const props=defineProps<{accounts:Account[];tasks:Task[];running?:boolean}>()
 const emit=defineEmits<{(e:'run',accountId:string,taskId:string):void;(e:'schedule',accountId:string):void}>()
 type CombatPack=Routine['combat']['character_profiles']
-type Catalog={target_names:Record<string,string[]>;target_coverage:{name:string;status:string;detail:string}[];steps:Record<string,string>;categories:Record<string,string>;presets:{id:string;name:string;description:string}[];combat_profiles:CombatPack;default_combat_profile:Omit<CombatPack['profiles'][number],'character'>}
+type Catalog={target_names:Record<string,string[]>;target_coverage:{name:string;status:string;detail:string}[];target_info?:Record<string,any>;steps:Record<string,string>;categories:Record<string,string>;presets:{id:string;name:string;description:string}[];combat_profiles:CombatPack;default_combat_profile:Omit<CombatPack['profiles'][number],'character'>}
 const message=useMessage(), accountId=ref<string|null>(null), config=ref<Routine|null>(null), saved=ref(''), preview=ref<PlanResolution|null>(null), catalog=ref<Catalog|null>(null), busy=ref(false)
 const weekdays=['周一','周二','周三','周四','周五','周六','周日']
 const options=computed(()=>props.accounts.map(a=>({label:a.name,value:a.id})))
@@ -66,13 +66,13 @@ async function run(task:string){if(!accountId.value||!canRun(task))return;if(dir
           <div class="switch-line"><div><b>优先游戏内培养计划</b><p>有培养缺口时优先补足，培养完成后停止刷材料；未设置培养计划才刷默认副本。只剩周本材料且本周次数用完时，刷培养页推荐空幕。</p></div><NSwitch v-model:value="config.prefer_game_cultivation"/></div>
           <h3>周本优先</h3><NSelect v-model:value="config.weekly.targets" multiple filterable tag :options="weeklyOptions" placeholder="选择周本 Boss；未配置则跳过"/>
           <p class="helper">独立于培养计划，按目标顺序优先领奖。每次读取本周剩余次数，用完或目标不可用时继续培养与默认副本。</p>
-          <h3>{{config.prefer_game_cultivation?'未设置培养计划时的默认副本':'默认副本'}}</h3><TargetList v-model="config.default_targets" :categories="regularCategories" :names="catalog.target_names" automatic/>
+          <h3>{{config.prefer_game_cultivation?'未设置培养计划时的默认副本':'默认副本'}}</h3><TargetList v-model="config.default_targets" :categories="regularCategories" :names="catalog.target_names" :target-info="catalog.target_info" automatic/>
           <p class="helper">优先刷列表中的第一个可用副本，直到剩余体力或预算不足。无需填写次数；要分配不同材料的次数，请切换「按星期安排」。</p>
         </template>
         <template v-else>
-          <div class="weekday-list"><details v-for="(day,index) in weekdays" :key="day"><summary>{{day}} <span>{{Object.hasOwn(config.weekday_targets,index+1)?config.weekday_targets[index+1]?.length?'已配置目标':'休息日':'沿用默认'}}</span></summary><NCheckbox :checked="Object.hasOwn(config.weekday_targets,index+1)" @update:checked="value=>toggleDay(index+1,value)">为{{day}}单独安排</NCheckbox><TargetList v-if="Object.hasOwn(config.weekday_targets,index+1)" v-model="config.weekday_targets[index+1]!" :categories="catalog.categories" :names="catalog.target_names"/></details></div>
+          <div class="weekday-list"><details v-for="(day,index) in weekdays" :key="day"><summary>{{day}} <span>{{Object.hasOwn(config.weekday_targets,index+1)?config.weekday_targets[index+1]?.length?'已配置目标':'休息日':'沿用默认'}}</span></summary><NCheckbox :checked="Object.hasOwn(config.weekday_targets,index+1)" @update:checked="value=>toggleDay(index+1,value)">为{{day}}单独安排</NCheckbox><TargetList v-if="Object.hasOwn(config.weekday_targets,index+1)" v-model="config.weekday_targets[index+1]!" :categories="catalog.categories" :names="catalog.target_names" :target-info="catalog.target_info"/></details></div>
           <p class="helper">启用某天后不添加目标，即为休息日；未单独安排的星期沿用下方默认列表。此模式按你编排的次数执行，不被培养计划或常规周本安排覆盖。</p>
-          <h3>未单独安排日期的默认列表</h3><TargetList v-model="config.default_targets" :categories="catalog.categories" :names="catalog.target_names"/>
+          <h3>未单独安排日期的默认列表</h3><TargetList v-model="config.default_targets" :categories="catalog.categories" :names="catalog.target_names" :target-info="catalog.target_info"/>
         </template>
         <details class="secondary-options"><summary>周本挑战方式与异常处理</summary><div class="field-grid"><label>周本挑战方式<NSelect v-model:value="config.weekly.mode" :options="weeklyModes"/></label><label v-if="config.weekly.mode==='matchmaking'">匹配最长等待（秒）<NInputNumber v-model:value="config.weekly.matchmaking_timeout_seconds" :min="15" :max="600"/></label><label>本轮周本最多领奖次数<NInputNumber v-model:value="config.weekly.max_rewards" :min="1" :max="3"/></label></div>
           <p class="helper">周本次数以游戏内读取为准，跨周重新核对。匹配超时确认取消后继续其他目标。设置不能代替尚未完成的副本实测。</p>

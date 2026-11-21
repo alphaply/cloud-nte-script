@@ -65,6 +65,7 @@ class RotationPlanner:
     pending_switch_cause: str = "normal"
     reaction_window: ReactionHandoff | None = None
     switch_blocked_until: dict[int, float] = field(default_factory=dict)
+    last_skill: tuple[int, str, float] | None = None
 
     def __post_init__(self):
         profiles, self.profile_metadata = resolve_profiles(
@@ -99,6 +100,7 @@ class RotationPlanner:
             self.enhanced_used = False
             self.reaction_handoff = None
             self.reaction_window = None
+            self.last_skill = None
         state.health, state.last_seen = hud.health_ratio, now
         if not hud.skill.ready:
             state.e_was_unavailable = True
@@ -216,6 +218,17 @@ class RotationPlanner:
                 "a" if self.dodge_count % 2 == 0 else "d",
                 "受击闪避" if damaged else "节奏闪避",
             )
+        if now < self.settle_until and self.last_skill is not None:
+            skill_slot, skill_key, skill_at = self.last_skill
+            if skill_slot == current:
+                reading = hud.skill if skill_key == "e" else hud.ultimate
+                min_guard = 0.35 if skill_key == "e" else 0.90
+                if (
+                    hud.observed_at > skill_at + 0.1
+                    and not reading.ready
+                    and now >= skill_at + min_guard
+                ):
+                    self.settle_until = min(self.settle_until, now)
         if now < self.settle_until:
             return Decision("wait", "", "等待技能动作与新画面")
         in_burst = now < state.burst_until
@@ -342,6 +355,7 @@ class RotationPlanner:
                 self.reaction_handoff.input_finished_at = now
             self.non_dodge_inputs += 1
             state = self.slots[decision.slot]
+            self.last_skill = (decision.slot, decision.key, now)
             self.settle_until = now + (
                 state.profile.q_settle_seconds
                 if decision.key == "q"

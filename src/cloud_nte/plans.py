@@ -46,6 +46,7 @@ MODULE_FIELDS = {
     "stamina": {
         "combat_team_slot",
         "prefer_game_cultivation",
+        "prefer_double_claim",
         "default_targets",
         "weekly",
         "stamina_reserve",

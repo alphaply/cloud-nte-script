@@ -5,6 +5,7 @@ import re
 from dataclasses import asdict
 
 from cloud_nte.browser import TaskError
+from cloud_nte.game.bagel_corpus import BAGEL_CORPUS, generate_bagel_caption
 from cloud_nte.game.bagel_progress import LIMIT, BagelJournal
 from cloud_nte.game.visual import normalized_text
 
@@ -20,14 +21,10 @@ AUTHOR = (0.751, 0.14, 0.127, 0.064)
 FOLLOW = (0.879, 0.14, 0.10, 0.064)
 REPLY = (0.704, 0.871, 0.28, 0.071)
 POST_NO = (0.025, 0.821, 0.21, 0.062)
-CAPTIONS = (
-    ("街头随拍", "分享今天的风景，欢迎互赞互评互关。"),
-    ("镜头里的日常", "今日随拍一张，欢迎来互赞互评。"),
-    ("留一张纪念", "记录路上的风景，一起互赞互关吧。"),
-    ("海特洛随手拍", "分享此刻的画面，欢迎互评互关。"),
-    ("今天的明信片", "留个影，想互赞互评的朋友来坐坐。"),
-)
+CAPTIONS = BAGEL_CORPUS
+CAMERA_OFFSETS = ((55, -10), (-45, 14), (60, 10), (-50, -12))
 REPLIES = ("来串门啦！", "来留个脚印！", "谢谢分享！", "互助打卡！", "来看看你的动态！")
+_CORE_TEXT_RE = re.compile(r"[^\u4e00-\u9fffA-Za-z0-9]")
 
 
 def stop(message):
@@ -84,13 +81,23 @@ async def input_text(game, point, value, region):
     await game.browser.input.command({"type": "text", "text": value})
     await game.click_text("确认", (0.81, 0, 0.11, 0.065))
     expected = normalized_text(value)
+    core_expected = _CORE_TEXT_RE.sub("", expected)
+    actual = ""
     for _ in range(4):
         # The composer wraps body text. OCR returns one hit per displayed line.
         actual = "".join(await read_lines(game, region))
-        if expected in actual:
+        core_actual = _CORE_TEXT_RE.sub("", actual)
+        if expected in actual or (core_expected and core_expected in core_actual):
             return
         await asyncio.sleep(0.25)
-    raise stop("未能核对输入到呗果的文字")
+    capture = getattr(game, "capture_evidence", None)
+    if capture is not None:
+        await capture("bagel_text_unconfirmed", required=True)
+    raise TaskError(
+        "bagel_unconfirmed",
+        "未能核对输入到呗果的文字",
+        details={"expected_text": value, "actual_text": actual},
+    )
 
 
 def crop(pixels, region):
@@ -135,7 +142,19 @@ async def capture_batch(game, journal):
     if count > 0:
         await feed_to_phone(game)
         await start_camera(game)
-    for _ in range(count):
+    controls = getattr(getattr(game, "browser", None), "input", None)
+    shot_images = getattr(game, "_bagel_shot_images", None)
+    if not isinstance(shot_images, dict):
+        shot_images = {}
+        try:
+            game._bagel_shot_images = shot_images
+        except AttributeError:
+            pass
+    for shot_index in range(count):
+        if shot_index > 0 and controls is not None and hasattr(controls, "move_relative"):
+            dx, dy = CAMERA_OFFSETS[(shot_index - 1) % len(CAMERA_OFFSETS)]
+            await controls.move_relative(dx, dy)
+            await asyncio.sleep(0.2)
         frame = await game.frame(fresh=True)
         await journal.begin(
             "photo",
@@ -148,7 +167,10 @@ async def capture_batch(game, journal):
         # The actor can change pose between the camera HUD and the shutter.
         # Store the actual exposure before leaving its preview.
         preview = await game.frame()
-        stamp = signature(crop(preview.pixels, (0.2066, 0.2014, 0.5978, 0.5273)))
+        exposure = crop(preview.pixels, (0.2066, 0.2014, 0.5978, 0.5273))
+        stamp = signature(exposure)
+        slot_index = len(journal.data["photos"])
+        shot_images[slot_index] = exposure
         await journal.confirm(photo={"index": len(stamps), "stamp": stamp, "preview": True})
         stamps.append(stamp)
         await game.press("Escape")
@@ -210,8 +232,14 @@ async def publish_photo(game, journal, slot):
     await game.wait_text("发布帖子", COMPOSE)
     if await game.find("请选择发布内容", PHOTO_PROMPT, fresh=True):
         raise stop("照片尚未附到帖子")
-    title, body = CAPTIONS[slot]
-    title += journal.day.replace("-", "")[2:]
+    shot_images = getattr(game, "_bagel_shot_images", None) or {}
+    used_titles = set(journal.data.setdefault("used_titles", []))
+    title, body = await generate_bagel_caption(
+        game, shot_images.get(slot), exclude_titles=used_titles
+    )
+    if title not in used_titles:
+        used_titles.add(title)
+        journal.data["used_titles"] = sorted(used_titles)
     await input_text(game, (0.803, 0.229), title, (0.71, 0.19, 0.26, 0.082))
     await input_text(game, (0.79, 0.417), body, (0.71, 0.369, 0.26, 0.34))
     button = await game.wait_text("发布", PUBLISH)
@@ -233,6 +261,9 @@ async def photo_posts(game, journal):
     slots = {photo["index"]: i for i, photo in enumerate(journal.data["photos"])}
     if len(slots) < len(journal.data["photos"]) and not reason:
         reason = "云相册已更换，部分旧照片已不在当前相册中"
+    ready_count = len(set(slots.values()) | set(journal.data["published"]))
+    if ready_count < LIMIT:
+        return reason or f"当前已确认保存 {ready_count}/{LIMIT} 张照片，不足 {LIMIT} 张暂不提前发帖"
     for slot in sorted(slots.values()):
         if slot in journal.data["published"]:
             continue

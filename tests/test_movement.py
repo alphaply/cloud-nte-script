@@ -94,3 +94,80 @@ async def test_door_alignment_uses_measured_axes_for_different_speeds(monkeypatc
     await movement.align_landmark(game, "minimap_tower", (88, 142.5))
     assert movement.math.dist(position, (88, 142.5)) <= 1.5
     assert sum(c.args[1] for c in controls.hold.call_args_list) <= 10
+
+
+
+@pytest.mark.asyncio
+async def test_hold_forward_until_releases_key_on_match_stall_and_cancel(monkeypatch):
+    import asyncio
+
+    import numpy as np
+
+    from cloud_nte.game import movement
+
+    clock = [0.0]
+    real_sleep = asyncio.sleep
+
+    async def fast_sleep(seconds):
+        clock[0] += seconds
+        await real_sleep(0)
+
+    monkeypatch.setattr(movement.asyncio, "sleep", fast_sleep)
+    monkeypatch.setattr(movement, "time", SimpleNamespace(monotonic=lambda: clock[0]))
+
+    events = []
+    controls = SimpleNamespace(
+        key_down=AsyncMock(side_effect=lambda k: events.append(("down", k))),
+        key_up=AsyncMock(side_effect=lambda k: events.append(("up", k))),
+    )
+    frames = [
+        SimpleNamespace(pixels=np.full((64, 64, 3), 20, dtype=np.uint8)),
+        SimpleNamespace(pixels=np.full((64, 64, 3), 80, dtype=np.uint8)),
+        SimpleNamespace(pixels=np.full((64, 64, 3), 140, dtype=np.uint8)),
+    ]
+    game = SimpleNamespace(
+        browser=SimpleNamespace(input=controls),
+        frame=AsyncMock(side_effect=frames),
+    )
+    calls = [0]
+
+    async def probe(frame):
+        calls[0] += 1
+        return "hit" if calls[0] >= 3 else None
+
+    result = await movement.hold_forward_until(game, probe, max_seconds=3.0, poll_seconds=0.1)
+    assert result.status == "matched"
+    assert result.value == "hit"
+    assert ("down", "w") in events and ("up", "w") in events
+
+    events.clear()
+    same_frame = SimpleNamespace(pixels=np.full((64, 64, 3), 50, dtype=np.uint8))
+    game_stalled = SimpleNamespace(
+        browser=SimpleNamespace(input=controls),
+        frame=AsyncMock(return_value=same_frame),
+    )
+    stalled = await movement.hold_forward_until(
+        game_stalled, AsyncMock(return_value=None), max_seconds=5.0, poll_seconds=0.1, stall_limit=2
+    )
+    assert stalled.status == "stalled"
+    assert ("up", "w") in events
+
+    events.clear()
+    moving_idx = [0]
+
+    async def moving_frame(fresh=True):
+        moving_idx[0] += 1
+        return SimpleNamespace(pixels=np.full((64, 64, 3), (moving_idx[0] * 30) % 255, dtype=np.uint8))
+
+    async def cancelling_probe(_frame):
+        if moving_idx[0] >= 2:
+            raise asyncio.CancelledError()
+        return None
+
+    game_cancel = SimpleNamespace(
+        browser=SimpleNamespace(input=controls),
+        frame=moving_frame,
+    )
+    with pytest.raises(asyncio.CancelledError):
+        await movement.hold_forward_until(game_cancel, cancelling_probe, max_seconds=5.0, poll_seconds=0.1)
+    assert events[-1] == ("up", "w")

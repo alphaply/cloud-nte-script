@@ -613,3 +613,89 @@ async def test_coffee_waits_for_delayed_response_without_clicking_again(
     game.tap.assert_awaited_once()
     pending.assert_not_awaited()
     assert delay <= clock[0] < timeout
+
+
+
+@pytest.mark.asyncio
+async def test_claim_domain_prefers_double_claim_and_falls_back_to_single(monkeypatch):
+    from cloud_nte.game import farming
+    from cloud_nte.game.budget import StaminaLedger
+
+    monkeypatch.setattr(farming, "approach_treasure", AsyncMock())
+    monkeypatch.setattr(
+        farming,
+        "read_stamina",
+        AsyncMock(side_effect=[(80, 240), (40, 240)]),
+    )
+
+    async def texts_stub(region, fresh=True):
+        if region == (0.29, 0.61, 0.035, 0.075):
+            return [TextHit("40", 0.99, 0.30, 0.65, 0.03, 0.03)]
+        return [
+            TextHit("双倍领取", 0.95, 0.62, 0.65, 0.10, 0.04),
+            TextHit("80", 0.95, 0.62, 0.69, 0.03, 0.03),
+        ]
+
+    game = SimpleNamespace(
+        press=AsyncMock(),
+        wait_text=AsyncMock(),
+        tap=AsyncMock(),
+        click_text=AsyncMock(),
+        capture_evidence=AsyncMock(),
+        wait_map=AsyncMock(),
+        texts=AsyncMock(side_effect=texts_stub),
+        ctx=SimpleNamespace(emit=lambda *_a, **_kw: None),
+    )
+    ledger = StaminaLedger(3000, 0)
+    ledger.prefer_double_claim = True
+    ledger.desired_portions = 2
+    info = {"target_name": "硬币记", "reward_cost": 40, "stamina": 160}
+    await farming.claim_domain(game, info, ledger)
+    assert info["confirmed_claim"]["cost"] == 80
+    assert info["confirmed_claim"]["portions"] == 2
+    assert info["confirmed_claim"]["double_claimed"] is True
+    assert ledger.spent == 80
+    game.tap.assert_awaited_once_with(0.62, 0.65, settle=0.5)
+
+    ledger2 = StaminaLedger(3000, 0)
+    ledger2.prefer_double_claim = True
+    ledger2.desired_portions = 1
+    info2 = {"target_name": "硬币记", "reward_cost": 40, "stamina": 80}
+    await farming.claim_domain(game, info2, ledger2)
+    assert info2["confirmed_claim"]["cost"] == 40
+    assert info2["confirmed_claim"]["portions"] == 1
+    assert info2["confirmed_claim"]["double_claimed"] is False
+    assert any(
+        c.args[:2] == ("领取", (0.33, 0.61, 0.16, 0.075)) for c in game.click_text.await_args_list
+    )
+
+
+@pytest.mark.asyncio
+async def test_checklist_stamina_three_runs_completes_in_two_rounds_via_double_claim(monkeypatch):
+    from cloud_nte.game import checklist_farming, cultivation, farming
+    from cloud_nte.routine import FarmTarget, RoutineConfig
+
+    monkeypatch.setattr(cultivation, "unavailable_targets", lambda _game: set(), raising=False)
+
+    observed_desired = []
+
+    async def fake_domain_round(_game, _target, _config, ledger):
+        observed_desired.append(ledger.desired_portions)
+        if ledger.desired_portions >= 2:
+            ledger.confirm(160, 80, 80, reward_seen=True)
+            return {"target_name": "硬币记", "cost": 80, "portions": 2, "reward_verified": True}
+        ledger.confirm(80, 40, 40, reward_seen=True)
+        return {"target_name": "硬币记", "cost": 40, "portions": 1, "reward_verified": True}
+
+    monkeypatch.setattr(farming, "domain_round", fake_domain_round)
+    config = RoutineConfig(
+        prefer_game_cultivation=False,
+        prefer_double_claim=True,
+        clear_remaining=False,
+        default_targets=[FarmTarget(category="coins", target_name="硬币记", runs=3)],
+    )
+    game = SimpleNamespace(ctx=SimpleNamespace(account_state={}))
+    result = await checklist_farming.checklist_stamina(game, config)
+    assert observed_desired == [2, 1]
+    assert result.details["stamina_spent"] == 120
+    assert len(result.details["claims"]) == 2

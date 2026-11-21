@@ -240,6 +240,9 @@ class CombatObserver:
         self.mechanic_reading = None
         self.mechanic_deadline = 0
         self.counter_failures = 0
+        self.anchor_visible_at = 0.0
+        self.counter_misses = 0
+        self.last_detected_at = None
 
     def set_mechanic(self, adapter=None, deadline=0):
         self.mechanic_adapter = adapter
@@ -307,9 +310,13 @@ class CombatObserver:
                             reading = replace(reading, hp=hp, hp_max=maximum)
                     self.hud = reading
                     visible = self.matches(tiles)
+                    if visible:
+                        self.anchor_visible_at = start
                     if self.gate and not visible or self.needs_reference():
                         self.request.set()
-                    self.gate = self.input_allowed(tiles, visible)
+                    grace = self.gate and not visible and (start - self.anchor_visible_at) < 0.35
+                    self.gate = self.input_allowed(tiles, visible or grace)
+                    self.last_detected_at = time.monotonic()
                     self.recognition_ms.append((time.perf_counter() - recognition_at) * 1000)
                     self.frames += 1
                     self.latencies.append(tiles.latency_ms)
@@ -387,6 +394,11 @@ class CombatObserver:
                     continue
                 result = await self.read_counter(tiles)
                 progress, anchors_at = counter_progress(result)
+                if progress is None and self.anchors and self.progress and self.progress[0] < self.progress[1] and (time.monotonic() - self.anchor_visible_at) < 0.75 and self.counter_misses < 1:
+                    self.counter_misses += 1
+                    await asyncio.sleep(0.12)
+                    continue
+                self.counter_misses = 0
                 self.progress = progress
                 if progress is not None and progress[0] < progress[1]:
                     mask = white_mask(tiles.tile("counter"))

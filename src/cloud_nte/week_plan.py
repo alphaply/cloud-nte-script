@@ -2,6 +2,8 @@
 
 import hashlib
 import json
+import time
+import uuid
 from copy import deepcopy
 from datetime import datetime
 from uuid import NAMESPACE_URL, uuid5
@@ -103,11 +105,50 @@ class ExtraPlan(StrictModel):
     manual: bool
 
 
+class WeekArchive(StrictModel):
+    id: str = Field(pattern=r"^[a-f0-9]{32}$")
+    name: str = Field(min_length=1, max_length=80)
+    updated_at: float
+    timezone: str
+    module_defaults: dict[ModuleKind, dict]
+    slots: list[WeekSlot]
+
+
+class WeekArchiveInput(StrictModel):
+    archive_id: str | None = Field(default=None, pattern=r"^[a-f0-9]{32}$")
+    name: str = Field(min_length=1, max_length=80)
+    timezone: str
+    module_defaults: dict[ModuleKind, dict]
+    slots: list[WeekSlot]
+
+    @field_validator("name")
+    @classmethod
+    def check_name(cls, value):
+        value = value.strip()
+        if not value:
+            raise ValueError("周存档名称不能为空")
+        return value
+
+    @field_validator("timezone")
+    @classmethod
+    def check_zone(cls, value):
+        return ScheduleInput.valid_timezone(value)
+
+    @model_validator(mode="after")
+    def validate_contents(self):
+        if len({slot.id for slot in self.slots}) != len(self.slots):
+            raise ValueError("时段标识重复")
+        for kind, params in self.module_defaults.items():
+            ModuleInstance(kind=kind, params=params)
+        return self
+
+
 class WeekView(WeekEdit):
     base: RoutineConfig
     sources: dict[str, SlotSource]
     more: list[ExtraPlan]
     cloud_checked_today: bool
+    archives: list[WeekArchive] = Field(default_factory=list)
 
 
 def effective_params(defaults, module):
@@ -260,9 +301,14 @@ class AccountWeek:
                 self.timing_ids[plan.id] = used
                 if not body.timings or any(t.id not in used for t in body.timings):
                     self.more.append({"id": plan.id, "name": body.name, "manual": not body.timings})
+        raw_archives = (account.week_settings or {}).get("archives", [])
+        self.archives = [WeekArchive.model_validate(item) for item in raw_archives]
+        week_settings_for_revision = {
+            k: v for k, v in (account.week_settings or {}).items() if k != "archives"
+        }
         revision_data = [
             account.routine_config,
-            account.week_settings,
+            week_settings_for_revision,
             [(p.id, p.revision) for p in self.plans],
         ]
         self.revision = hashlib.sha256(
@@ -279,6 +325,7 @@ class AccountWeek:
             "sources": self.sources,
             "more": self.more,
             "cloud_checked_today": self.cloud_checked,
+            "archives": self.archives,
         }
 
     def check_revision(self, expected):
@@ -347,10 +394,22 @@ class AccountWeek:
                 plan.revision += 1
             sync_schedules(db, plan)
         self.account.week_settings = {
+            **(self.account.week_settings or {}),
             "timezone": edit.timezone,
             "module_defaults": deepcopy(edit.module_defaults),
+            "archives": [a.model_dump(mode="json") for a in self.archives],
         }
         db.flush()
+
+
+def _fresh_slots_for_apply(slots: list[WeekSlot]) -> list[WeekSlot]:
+    regenerated = []
+    for slot in slots:
+        new_modules = [
+            m.model_copy(update={"id": uuid.uuid4().hex}) for m in slot.modules
+        ]
+        regenerated.append(slot.model_copy(update={"id": uuid.uuid4().hex, "modules": new_modules}))
+    return regenerated
 
 
 def install_week_routes(app):
@@ -372,3 +431,66 @@ def install_week_routes(app):
             item = account(db, account_id)
             AccountWeek(db, item).save(db, body)
             return AccountWeek(db, item).view()
+
+    @app.post("/api/v1/accounts/{account_id}/week-plan/archives", response_model=list[WeekArchive])
+    def save_week_archive(account_id: str, body: WeekArchiveInput):
+        with app.state.sessions.begin() as db:
+            db.connection().exec_driver_sql("BEGIN IMMEDIATE")
+            item = account(db, account_id)
+            settings = deepcopy(item.week_settings or {})
+            archives = [WeekArchive.model_validate(a) for a in settings.get("archives", [])]
+            target_id = body.archive_id or uuid.uuid4().hex
+            entry = WeekArchive(
+                id=target_id,
+                name=body.name,
+                updated_at=time.time(),
+                timezone=body.timezone,
+                module_defaults=deepcopy(body.module_defaults),
+                slots=deepcopy(body.slots),
+            )
+            index = next((i for i, a in enumerate(archives) if a.id == target_id), None)
+            if index is not None:
+                archives[index] = entry
+            else:
+                if len(archives) >= 15:
+                    raise HTTPException(422, "每个账号最多保存 15 个整周配置存档")
+                archives.insert(0, entry)
+            item.week_settings = {
+                **settings,
+                "archives": [a.model_dump(mode="json") for a in archives],
+            }
+            return archives
+
+    @app.post("/api/v1/accounts/{account_id}/week-plan/archives/{archive_id}/apply", response_model=WeekView)
+    def apply_week_archive(account_id: str, archive_id: str):
+        with app.state.sessions.begin() as db:
+            db.connection().exec_driver_sql("BEGIN IMMEDIATE")
+            item = account(db, account_id)
+            week = AccountWeek(db, item)
+            archive = next((a for a in week.archives if a.id == archive_id), None)
+            if archive is None:
+                raise HTTPException(404, "整周存档不存在")
+            edit = WeekEdit(
+                revision=week.revision,
+                timezone=archive.timezone,
+                module_defaults=deepcopy(archive.module_defaults),
+                slots=_fresh_slots_for_apply(archive.slots),
+            )
+            week.save(db, edit)
+            return AccountWeek(db, item).view()
+
+    @app.delete("/api/v1/accounts/{account_id}/week-plan/archives/{archive_id}", response_model=list[WeekArchive])
+    def delete_week_archive(account_id: str, archive_id: str):
+        with app.state.sessions.begin() as db:
+            db.connection().exec_driver_sql("BEGIN IMMEDIATE")
+            item = account(db, account_id)
+            settings = deepcopy(item.week_settings or {})
+            archives = [WeekArchive.model_validate(a) for a in settings.get("archives", [])]
+            kept = [a for a in archives if a.id != archive_id]
+            if len(kept) == len(archives):
+                raise HTTPException(404, "整周存档不存在")
+            item.week_settings = {
+                **settings,
+                "archives": [a.model_dump(mode="json") for a in kept],
+            }
+            return kept

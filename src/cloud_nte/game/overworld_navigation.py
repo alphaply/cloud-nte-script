@@ -226,19 +226,23 @@ async def clear_quest(game):
 
 async def track_ground(game):
     await open_map(game)
-    x, y = await find_north(game, booth=False)
-    await select_map_point(game, x, y, "废弃演训场")
-    if not await game.find("取消追踪", BUTTON, fresh=True):
-        await game.click_text("追踪", BUTTON, timeout=5)
-    await game.wait_text("取消追踪", BUTTON, timeout=5)
-    pixels = reference(await game.frame(fresh=True))
-    sx, sy = int(x), int(y)
-    path = pixels[sy+22:min(1060, sy+196), max(0,sx-13):min(1920,sx+14)]
-    if not path.size or cv2.countNonZero(route_color(path)) < 45:
-        raise TaskError("overworld_guidance_missing", "演训场已选中，青蓝色导航线未确认")
-    await game.tap(.971, .052)
-    await game.tap(.955, .056)
-    await game.wait_map()
+    try:
+        x, y = await find_north(game, booth=False)
+        await select_map_point(game, x, y, "废弃演训场")
+        if not await game.find("取消追踪", BUTTON, fresh=True):
+            await game.click_text("追踪", BUTTON, timeout=5)
+        await game.wait_text("取消追踪", BUTTON, timeout=5)
+        pixels = reference(await game.frame(fresh=True))
+        sx, sy = int(x), int(y)
+        path = pixels[sy+22:min(1060, sy+196), max(0,sx-13):min(1920,sx+14)]
+        if not path.size or cv2.countNonZero(route_color(path)) < 45:
+            raise TaskError("overworld_guidance_missing", "演训场已选中，青蓝色导航线未确认")
+        await game.tap(.971, .052)
+        await game.tap(.955, .056)
+        await game.wait_map()
+    except TaskError:
+        await game.capture_evidence("overworld_track_failed", required=True)
+        raise
 
 
 async def select_first(game):
@@ -311,8 +315,17 @@ async def mount(game):
     except TaskError as error:
         if error.code != "game_page_not_recognized":
             raise
-        await game.capture_evidence("overworld_mount_missing")
-        raise TaskError("overworld_bike_missing", "未看到驾驶提示，请在快捷栏第一格装备支持智能驾驶的摩托车") from error
+        await game.capture_evidence("overworld_mount_missing", required=True)
+        trigger_state = {
+            "map_ready": await game.map_ready(),
+            "interact_texts": [h.text for h in await game.texts(INTERACT, fresh=False)],
+            "drive_help_texts": [h.text for h in await game.texts(DRIVE_HELP, fresh=False)],
+        }
+        raise TaskError(
+            "overworld_bike_missing",
+            "未看到驾驶提示，请确认已配置支持智能驾驶的当前载具",
+            details={"trigger_state": trigger_state},
+        ) from error
     await game.press("f", settle=1.5)
     await game.wait_text("下车", DRIVE_HELP, contains=True, timeout=10)
 
@@ -462,7 +475,6 @@ async def scout(game, command):
         await clear_quest(game)
         await track_ground(game)
     elif stage == "bike":
-        await select_first(game)
         await mount(game)
         await autodrive(game)
     else:

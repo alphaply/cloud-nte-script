@@ -7,10 +7,19 @@ export type RunEvent = components['schemas']['EventView']
 export type QueueStats = components['schemas']['CloudQueueStats']
 export type AccountActivity = components['schemas']['AccountActivity']
 type ResolvedDefaults<T> = T extends (infer U)[] ? ResolvedDefaults<U>[] : T extends object ? {[K in keyof T]-?: ResolvedDefaults<NonNullable<T[K]>>} : T
-export type Routine = Omit<ResolvedDefaults<components['schemas']['RoutineConfig']>, 'combat_team_slot' | 'heist'> & {
+export type Routine = Omit<ResolvedDefaults<components['schemas']['RoutineConfig']>, 'combat_team_slot' | 'heist' | 'overworld'> & {
   heist: Omit<ResolvedDefaults<components['schemas']['HeistConfig']>, 'team_slot' | 'runner_slot' | 'avoider_slot' | 'fighter_slots'>
     & Pick<components['schemas']['HeistConfig'], 'team_slot' | 'runner_slot' | 'avoider_slot' | 'fighter_slots'>
+  overworld: Omit<ResolvedDefaults<components['schemas']['OverworldConfig']>, 'team_slot'> & { team_slot?: number | null }
   combat_team_slot?: number | null
+  prefer_double_claim?: boolean
+}
+export type VisionLLMConfig = {
+  enabled: boolean
+  base_url: string
+  model: string
+  timeout_seconds: number
+  api_key_configured: boolean
 }
 export type FarmTarget = ResolvedDefaults<components['schemas']['FarmTarget']>
 export type PlanResolution = components['schemas']['PlanResolution']

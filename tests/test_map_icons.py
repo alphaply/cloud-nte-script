@@ -76,3 +76,42 @@ async def test_map_pan_during_dialog_check_discards_the_previous_click():
     game.frame.return_value = SimpleNamespace(pixels=pixels)
     assert await city.tap_landmark(game, point, "phone")
     game.tap.assert_awaited_once_with(point[0] / 1920, point[1] / 1080, settle=0.8)
+
+
+
+def test_visible_phone_beside_player_handles_all_rotations_and_rejects_bare_patch(monkeypatch):
+    import math
+
+    import cv2
+    import numpy as np
+
+    from cloud_nte.game.map_icons import visible_phone_beside_player
+
+    monkeypatch.setattr("cloud_nte.game.overworld_patrol.arrow", lambda _patch, _center: 0.0)
+    icon = city.landmark_template("occupied_phone")
+    patch = np.full((65, 65, 3), 120, dtype=np.uint8)
+    ih, iw = icon.shape[:2]
+    top, left = 32 - ih // 2, 32 - iw // 2
+    patch[top : top + ih, left : left + iw] = icon
+
+    def draw_arrow(canvas, deg):
+        rad = math.radians(deg)
+        tip = (int(round(32 + 12 * math.cos(rad))), int(round(32 + 12 * math.sin(rad))))
+        left_wing = (int(round(32 + 9 * math.cos(rad + 2.25))), int(round(32 + 9 * math.sin(rad + 2.25))))
+        right_wing = (int(round(32 + 9 * math.cos(rad - 2.25))), int(round(32 + 9 * math.sin(rad - 2.25))))
+        cv2.fillConvexPoly(canvas, np.array([tip, left_wing, (32, 32), right_wing], dtype=np.int32), (105, 225, 245))
+        tail = (int(round(32 - 15 * math.cos(rad))), int(round(32 - 15 * math.sin(rad))))
+        cv2.circle(canvas, tail, 4, (105, 225, 245), -1)
+
+    for deg in range(0, 360, 45):
+        overlaid = patch.copy()
+        draw_arrow(overlaid, deg)
+        assert visible_phone_beside_player(overlaid) is not None
+
+    bare = np.full((65, 65, 3), 120, dtype=np.uint8)
+    draw_arrow(bare, 0)
+    assert visible_phone_beside_player(bare) is None
+
+    rail_patch = np.full((65, 65, 3), 120, dtype=np.uint8)
+    cv2.line(rail_patch, (5, 32), (60, 32), (40, 40, 230), 3)
+    assert visible_phone_beside_player(rail_patch) is None

@@ -6,6 +6,7 @@ import time
 from dataclasses import dataclass
 
 from cloud_nte.browser import TaskError
+from cloud_nte.game.movement import DirectionHold, _motion_sample
 from cloud_nte.game.visual import VisualGame, normalized_text
 from cloud_nte.routine import CATEGORY_LABELS, FarmTarget
 from cloud_nte.target_catalog import canonical_target_name
@@ -434,28 +435,84 @@ async def goto_domain(game: VisualGame, target: FarmTarget) -> dict:
     }
 
 
+async def _trigger_interaction(game: VisualGame, hit, *, by_pointer: bool) -> None:
+    if by_pointer:
+        await game.browser.input.key_down("Alt")
+        try:
+            await game.tap(hit.x, hit.y, settle=1.5)
+        finally:
+            await game.browser.input.key_up("Alt")
+    else:
+        await game.press("f", settle=1.5)
+
+
+async def _find_interaction(game: VisualGame, label: str, *, fresh: bool = True):
+    hit = await game.find(label, (0.58, 0.38, 0.28, 0.3), contains=True, fresh=fresh)
+    if not hit:
+        # The compact crop can read 兔子洞 as 免子洞. Re-check the same
+        # frame with more surrounding pixels, retaining an exact target
+        # match instead of treating OCR substitutions as valid entrances.
+        hit = await game.find(label, (0.5, 0.4, 0.45, 0.3), contains=True, score=0.8)
+    return hit
+
+
 async def approach_interaction(game: VisualGame, label: str, *, timeout_steps=10, by_pointer=False):
-    for index in range(timeout_steps):
-        hit = await game.find(label, (0.58, 0.38, 0.28, 0.3), contains=True, fresh=True)
-        if not hit:
-            # The compact crop can read 兔子洞 as 免子洞. Re-check the same
-            # frame with more surrounding pixels, retaining an exact target
-            # match instead of treating OCR substitutions as valid entrances.
-            hit = await game.find(label, (0.5, 0.4, 0.45, 0.3), contains=True, score=0.8)
-        if hit:
-            if by_pointer:
-                await game.browser.input.key_down("Alt")
-                try:
-                    await game.tap(hit.x, hit.y, settle=1.5)
-                finally:
-                    await game.browser.input.key_up("Alt")
-            else:
-                await game.press("f", settle=1.5)
-            return
-        if not await game.map_ready():
-            raise TaskError("unexpected_game_page", "接近交互点时地图状态发生变化")
-        await game.browser.input.hold("w", 0.25)
-        game.current = None
+    hit = await _find_interaction(game, label, fresh=True)
+    if hit:
+        await _trigger_interaction(game, hit, by_pointer=by_pointer)
+        return
+
+    controls = game.browser.input
+    if hasattr(controls, "key_down") and hasattr(controls, "key_up"):
+        checkpoint = getattr(game, "checkpoint", None)
+        max_walk = max(1.0, timeout_steps * 0.28)
+        next_map_check = time.monotonic() + 1.0
+        prev_sample = _motion_sample(getattr(game, "current", None))
+        stalled = 0
+        async with DirectionHold(controls, "w") as hold:
+            while hold.moved < max_walk:
+                if checkpoint is not None:
+                    await checkpoint()
+                lease = min(0.65, max(0.08, max_walk - hold.moved))
+                await hold.renew(lease)
+                await asyncio.sleep(min(0.14, lease))
+                hit = await _find_interaction(game, label, fresh=True)
+                if hit:
+                    await hold.stop()
+                    game.current = None
+                    await _trigger_interaction(game, hit, by_pointer=by_pointer)
+                    return
+                frame = getattr(game, "current", None)
+                sample = _motion_sample(frame)
+                if sample is not None and prev_sample is not None:
+                    import cv2
+                    import numpy as np
+
+                    if float(np.mean(cv2.absdiff(sample, prev_sample))) < 2.2:
+                        stalled += 1
+                        if stalled >= 4:
+                            await hold.stop()
+                            break
+                    else:
+                        stalled = 0
+                if sample is not None:
+                    prev_sample = sample
+                if time.monotonic() >= next_map_check:
+                    if not await game.map_ready():
+                        await hold.stop()
+                        raise TaskError("unexpected_game_page", "接近交互点时地图状态发生变化")
+                    next_map_check = time.monotonic() + 1.0
+    else:
+        for _ in range(timeout_steps):
+            if not await game.map_ready():
+                raise TaskError("unexpected_game_page", "接近交互点时地图状态发生变化")
+            await controls.hold("w", 0.25)
+            game.current = None
+            hit = await _find_interaction(game, label, fresh=True)
+            if hit:
+                await _trigger_interaction(game, hit, by_pointer=by_pointer)
+                return
+
     await game.capture_evidence("interaction_not_found")
     raise TaskError("interaction_not_found", "未在有限移动范围内找到目标交互点，已释放按键")
 

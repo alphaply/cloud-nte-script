@@ -547,3 +547,55 @@ async def test_account_checkpoint_resume_and_isolation(tmp_path):
         assert resumed.current_round(1) is None
     finally:
         database.dispose()
+
+
+
+def test_overworld_config_defaults_to_preserving_user_team_slot():
+    from cloud_nte.routine import OverworldConfig
+
+    assert OverworldConfig().team_slot is None
+
+
+@pytest.mark.asyncio
+async def test_overworld_enter_and_scout_never_select_first_or_press_slot_one(monkeypatch):
+    from cloud_nte.game import overworld as ow_mod
+    from cloud_nte.game import overworld_navigation as ow_nav
+
+    forbid = AsyncMock(side_effect=AssertionError("select_first should not be called"))
+    monkeypatch.setattr(ow_nav, "select_first", forbid, raising=False)
+    monkeypatch.setattr(ow_mod, "clear_quest", AsyncMock())
+    monkeypatch.setattr(ow_mod, "track_ground", AsyncMock())
+    monkeypatch.setattr(ow_mod, "mount", AsyncMock())
+    monkeypatch.setattr(ow_mod, "autodrive", AsyncMock())
+    monkeypatch.setattr(ow_mod, "finish_approach", AsyncMock(return_value=(0.5, 0.5)))
+
+    game = SimpleNamespace(
+        ctx=SimpleNamespace(log=lambda *_args, **_kw: None),
+        press=AsyncMock(),
+    )
+    at = await ow_mod.enter(game, None)
+    assert at == (0.5, 0.5)
+    forbid.assert_not_awaited()
+    assert not any(call.args and call.args[0] == "1" for call in game.press.await_args_list)
+
+
+@pytest.mark.asyncio
+async def test_overworld_mount_failure_captures_required_evidence_and_trigger_state(monkeypatch):
+    from cloud_nte.browser import TaskError
+    from cloud_nte.game import overworld_navigation as ow_nav
+
+    monkeypatch.setattr(ow_nav, "select_first", AsyncMock(side_effect=AssertionError("forbidden")), raising=False)
+    game = SimpleNamespace(
+        tap=AsyncMock(),
+        press=AsyncMock(),
+        browser=SimpleNamespace(input=SimpleNamespace(hold=AsyncMock())),
+        wait_text=AsyncMock(side_effect=TaskError("game_page_not_recognized", "未看到驾驶")),
+        capture_evidence=AsyncMock(),
+        map_ready=AsyncMock(return_value=True),
+        texts=AsyncMock(return_value=[SimpleNamespace(text="当前无提示")]),
+    )
+    with pytest.raises(TaskError) as exc_info:
+        await ow_nav.mount(game)
+    assert exc_info.value.code == "overworld_bike_missing"
+    assert exc_info.value.details["trigger_state"]["map_ready"] is True
+    game.capture_evidence.assert_awaited_once_with("overworld_mount_missing", required=True)

@@ -1,5 +1,15 @@
 import { describe, expect, it } from 'vitest'
-import { copyDay, createSlot, slotsForDays, planForPreview, weekdayIn, type WeekPlan } from './weekPlan'
+import {
+  applyDayToAllWeek,
+  copyDay,
+  createSlot,
+  createUniformWeekSlots,
+  moduleSummary,
+  planForPreview,
+  slotsForDays,
+  weekdayIn,
+  type WeekPlan,
+} from './weekPlan'
 
 const week = {
   base: { timezone:'Asia/Shanghai' },
@@ -43,5 +53,34 @@ describe('每周计划', ()=>{
     const earlyMonday=new Date('2026-11-15T18:00:00Z')
     expect(weekdayIn('Asia/Shanghai',earlyMonday)).toBe(1)
     expect(weekdayIn('UTC',earlyMonday)).toBe(7)
+  })
+  it('applies one day across the full week and generates uniform daily routines', ()=>{
+    const mon=createSlot(week,1)
+    mon.name='主线日常'
+    mon.time='08:30'
+    mon.automatic=true
+    mon.modules[0].params.cloud.expiry_days=5
+    const tue=createSlot(week,2)
+    const expanded=applyDayToAllWeek([mon,tue],1)
+    expect(expanded).toHaveLength(7)
+    expect(expanded.map(s=>s.weekday)).toEqual([1,2,3,4,5,6,7])
+    expect(new Set(expanded.map(s=>s.id)).size).toBe(7)
+    expect(new Set(expanded.map(s=>s.modules[0].id)).size).toBe(7)
+    expect(expanded.every(s=>s.name==='主线日常' && s.time==='08:30' && s.automatic)).toBe(true)
+    expanded[1].modules[0].params.cloud.expiry_days=9
+    expect(expanded[0].modules[0].params.cloud.expiry_days).toBe(5)
+
+    const uniform=createUniformWeekSlots(week,'全周固定')
+    expect(uniform).toHaveLength(7)
+    expect(uniform.map(s=>s.weekday)).toEqual([1,2,3,4,5,6,7])
+    expect(uniform.every(s=>s.name==='全周固定')).toBe(true)
+    expect(new Set(uniform.map(s=>s.id)).size).toBe(7)
+  })
+  it('summarizes double claim preference in stamina module summary', ()=>{
+    const slot=createSlot(week,1)
+    const mod={...slot.modules[0], kind:'stamina', params:{prefer_double_claim:true, stamina_reserve:20, default_targets:[]}}
+    const off={...mod, params:{prefer_double_claim:false, stamina_reserve:20, default_targets:[]}}
+    expect(moduleSummary(mod as never)).toContain('优先双倍')
+    expect(moduleSummary(off as never)).toContain('单倍领奖')
   })
 })

@@ -23,6 +23,8 @@ async def checklist_stamina(game, config):
     from cloud_nte.game.weekly import read_allowance, weekly_round
 
     ledger = StaminaLedger(3000, config.stamina_reserve)
+    ledger.prefer_double_claim = config.prefer_double_claim
+    ledger.desired_portions = 2
     game.stamina_ledger = ledger
     claims, material_rows, skipped, targets_used = [], [], [], []
     remaining = None
@@ -93,10 +95,15 @@ async def checklist_stamina(game, config):
             return False
 
     async def configured_weekly():
-        for name in config.weekly.targets:
-            for _ in range(config.weekly.max_rewards):
-                if not await once(FarmTarget(category="weekly", target_name=name)):
-                    break
+        previous_desired = getattr(ledger, "desired_portions", 2)
+        ledger.desired_portions = 1
+        try:
+            for name in config.weekly.targets:
+                for _ in range(config.weekly.max_rewards):
+                    if not await once(FarmTarget(category="weekly", target_name=name)):
+                        break
+        finally:
+            ledger.desired_portions = previous_desired
 
     def outcome():
         partial = bool(requested and completed_chain < requested)
@@ -195,14 +202,19 @@ async def checklist_stamina(game, config):
             ledger.limit = ledger.spent + config.manual_stamina_limit
         requested = sum(t.runs for t in config.default_targets)
         for target in config.default_targets:
-            for _ in range(target.runs):
+            target_done = 0
+            while target_done < target.runs:
+                ledger.desired_portions = 2 if target.runs - target_done >= 2 else 1
                 if not await once(target):
                     break
-                completed_chain += 1
+                portions = int((claims[-1].get("portions") if claims else 1) or 1)
+                target_done += portions
+                completed_chain += min(portions, target.runs - (target_done - portions))
 
         # The optional cleanup is a separate choice after the quota; cultivation
         # and cleanup continue to honor the reserved balance, not this quota.
         ledger.limit = 3000
+        ledger.desired_portions = 2
         if config.manual_stamina_limit is not None:
             unaffordable.clear()
 

@@ -35,6 +35,55 @@ class AccessSettings(StrictModel):
     password: str | None = Field(default=None, min_length=8, max_length=256)
 
 
+class VisionLLMSettings(StrictModel):
+    enabled: bool = False
+    base_url: str = Field(default="", max_length=512)
+    model: str = Field(default="gpt-4o-mini", min_length=1, max_length=128)
+    api_key: str | None = Field(default=None, max_length=512)
+    clear_api_key: bool = False
+    timeout_seconds: float = Field(default=6.0, ge=2.0, le=20.0)
+
+    @field_validator("base_url")
+    @classmethod
+    def valid_base_url(cls, value):
+        value = value.strip().rstrip("/")
+        if value:
+            url = urlparse(value)
+            if url.scheme not in {"http", "https"} or not url.netloc or url.query or url.fragment:
+                raise ValueError("接口地址应为有效的 http(s):// 地址")
+        return value
+
+
+class VisionLLMView(StrictModel):
+    enabled: bool
+    base_url: str
+    model: str
+    timeout_seconds: float
+    api_key_configured: bool
+
+
+def read_vision_llm(db) -> dict:
+    row = db.get(AppPreference, "vision_llm")
+    raw = dict(row.value) if row and isinstance(row.value, dict) else {}
+    return {
+        "enabled": bool(raw.get("enabled", False)),
+        "base_url": str(raw.get("base_url", "")),
+        "model": str(raw.get("model") or "gpt-4o-mini"),
+        "api_key": raw.get("api_key") or None,
+        "timeout_seconds": float(raw.get("timeout_seconds", 6.0)),
+    }
+
+
+def vision_llm_view(raw: dict) -> dict:
+    return {
+        "enabled": raw["enabled"],
+        "base_url": raw["base_url"],
+        "model": raw["model"],
+        "timeout_seconds": raw["timeout_seconds"],
+        "api_key_configured": bool(raw.get("api_key")),
+    }
+
+
 def read_execution(db):
     row = db.get(AppPreference, "execution")
     return ExecutionSettings.model_validate(row.value if row else {})
@@ -110,3 +159,29 @@ def install_system_routes(app):
     def capacity(request: Request):
         return resources(sum(w.get("metrics", {}).get("tree_rss_mb", 0)
                              for w in request.app.state.controller.workers.values()))
+
+    @app.get("/api/v1/settings/vision-llm", response_model=VisionLLMView)
+    def vision_llm():
+        with app.state.sessions() as db:
+            return vision_llm_view(read_vision_llm(db))
+
+    @app.put("/api/v1/settings/vision-llm", response_model=VisionLLMView)
+    def save_vision_llm(body: VisionLLMSettings):
+        with app.state.sessions.begin() as db:
+            previous = read_vision_llm(db)
+            api_key = (
+                None
+                if body.clear_api_key
+                else (body.api_key.strip() if body.api_key and body.api_key.strip() else previous.get("api_key"))
+            )
+            if body.enabled and not body.base_url:
+                raise ValueError("启用视觉大模型时请填写接口地址")
+            stored = {
+                "enabled": body.enabled,
+                "base_url": body.base_url,
+                "model": body.model.strip() or "gpt-4o-mini",
+                "api_key": api_key,
+                "timeout_seconds": body.timeout_seconds,
+            }
+            db.merge(AppPreference(key="vision_llm", value=stored))
+            return vision_llm_view(stored)

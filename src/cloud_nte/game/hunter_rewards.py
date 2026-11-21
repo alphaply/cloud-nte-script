@@ -9,6 +9,7 @@ from pathlib import Path
 import cv2
 
 from cloud_nte.browser import TaskError
+from cloud_nte.game.movement import DirectionHold
 from cloud_nte.game.visual import TextHit, normalized_text
 
 INTERACTION = (0.58, 0.38, 0.28, 0.3)
@@ -149,6 +150,19 @@ async def approach_reward(game, *, timeout=30):
         elif abs(marker.x - 0.5) > 0.08:
             direction = 1 if marker.x > 0.5 else -1
             await turn(game, direction * min(100, max(30, abs(marker.x - 0.5) * 250)))
+        elif hasattr(game.browser.input, "key_down") and hasattr(game.browser.input, "key_up"):
+            controls = game.browser.input
+            async with DirectionHold(controls, "w") as hold:
+                while hold.moved < 1.2 and time.monotonic() < deadline:
+                    await game.checkpoint()
+                    lease = min(0.55, max(0.08, 1.2 - hold.moved))
+                    await hold.renew(lease)
+                    await asyncio.sleep(min(0.14, lease))
+                    peek = await game.find("收容", INTERACTION, contains=True, fresh=True)
+                    if peek:
+                        await hold.stop()
+                        break
+            game.current = None
         else:
             await game.browser.input.hold("w", 0.3)
             game.current = None

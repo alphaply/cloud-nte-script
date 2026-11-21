@@ -9,7 +9,7 @@ import type { WeekSlot, WeekPlan } from './weekPlan'
 const props=defineProps<{slot:WeekSlot;week:WeekPlan;creating:boolean;catalog:ModuleCatalog;accountName:string;targets:any}>()
 const emit=defineEmits<{close:[];apply:[slot:WeekSlot,days:number[]];common:[kind:string,params:Record<string,any>]}>()
 const form=ref(cloneData(props.slot))
-const selected=ref<number[]>([form.value.weekday])
+const selected=ref<number[]>(props.creating ? [1,2,3,4,5,6,7] : [form.value.weekday])
 const conflicts=computed(()=>form.value.automatic && form.value.time ? selected.value.filter(d=>props.week.slots.some(s=>s.id!==form.value.id && s.weekday===d && s.automatic && s.time===form.value.time)) : [])
 </script>
 <template>

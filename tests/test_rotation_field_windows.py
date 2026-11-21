@@ -135,3 +135,44 @@ def test_revised_builtin_pack_reports_its_version_and_hard_limits():
     planner = team()
     assert planner.profile_metadata["builtin_version"] == "2026.11.16.1"
     assert [state.profile.field_seconds for state in planner.slots.values()] == [6, 8, 4, 8]
+
+
+
+def test_stage_latency_tracker_computes_five_stage_ms_stats():
+    from cloud_nte.game.latency import StageLatencyTracker
+
+    tracker = StageLatencyTracker()
+    tracker.record_cycle(
+        t_frame=1.000,
+        t_detect=1.010,
+        t_decide=1.015,
+        t_input_sent=1.020,
+        frame_ms=12.0,
+        expect_effect=True,
+    )
+    tracker.confirm_effect(1.060)
+    tracker.record_cycle(
+        t_frame=2.000,
+        t_detect=2.020,
+        t_decide=2.025,
+        t_input_sent=2.035,
+        frame_ms=18.0,
+        expect_effect=False,
+    )
+    summary = tracker.summary()
+    assert summary["frame_ms"]["p50"] == 15.0
+    assert summary["detect_ms"]["p50"] == 15.0
+    assert summary["decide_ms"]["p50"] == 5.0
+    assert summary["input_ms"]["p50"] == 7.5
+    assert summary["effect_ms"]["p50"] == 40.0
+    assert summary["frame_ms"]["count"] == 2
+
+
+def test_rotation_planner_releases_settle_early_when_post_cast_hud_confirms_cooldown():
+    planner = RotationPlanner(("角色甲", "角色乙"), CombatConfig(auto_dodge=False))
+    choice = planner.decide(replace(hud(1, e=True), observed_at=100.0), 100.0)
+    assert choice.kind == "skill" and choice.key == "e"
+    planner.sent(choice, 100.0)
+    assert planner.decide(replace(hud(1, e=False), observed_at=100.20), 100.20).kind == "wait"
+    resumed = planner.decide(replace(hud(1, e=False), observed_at=100.40), 100.40)
+    assert resumed.kind == "attack"

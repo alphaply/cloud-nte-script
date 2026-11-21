@@ -567,8 +567,10 @@ class Controller:
         from cloud_nte.models import AccountAutomation, BagelDay, CloudReceipt
         from cloud_nte.preferences import read_preferences
         from cloud_nte.routine import RoutineConfig
+        from cloud_nte.system_settings import read_vision_llm
 
         spec["diagnostics"] = read_preferences(db).model_dump()
+        spec["vision_llm"] = read_vision_llm(db)
         spec["account_state"] = {
             r["resource"]: r for r in activity_summary(db, account)["resources"]
         }

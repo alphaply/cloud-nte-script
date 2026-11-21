@@ -261,3 +261,65 @@ async def test_cloud_only_runs_before_game_and_reuses_durable_natural_day(
     at += 86400
     await daily_task(ctx, None)
     assert official.await_count == 2
+
+
+
+def test_week_plan_archives_save_apply_and_delete(client, account):
+    import uuid
+
+    prefix = f"/api/v1/accounts/{account['id']}/week-plan"
+    week = client.get(prefix).json()
+    monday = {
+        "id": uuid.uuid4().hex,
+        "weekday": 1,
+        "name": "周一预设",
+        "time": None,
+        "automatic": False,
+        "defaults": week["base"],
+        "modules": [],
+    }
+    saved_res = client.put(
+        prefix,
+        json={
+            "revision": week["revision"],
+            "timezone": week["timezone"],
+            "module_defaults": week["module_defaults"],
+            "slots": [monday],
+        },
+    )
+    assert saved_res.status_code == 200, saved_res.text
+    saved_week = saved_res.json()
+
+    archives = client.post(
+        prefix + "/archives",
+        json={
+            "name": "测试周存档",
+            "timezone": saved_week["timezone"],
+            "module_defaults": saved_week["module_defaults"],
+            "slots": saved_week["slots"],
+        },
+    ).json()
+    assert len(archives) == 1
+    archive_id = archives[0]["id"]
+
+    # Mutate live slots, verify saving preserves archives, then restore via apply.
+    mutated = client.get(prefix).json()
+    mutated["slots"][0]["name"] = "临时修改"
+    after_edit = client.put(
+        prefix,
+        json={
+            "revision": mutated["revision"],
+            "timezone": mutated["timezone"],
+            "module_defaults": mutated["module_defaults"],
+            "slots": mutated["slots"],
+        },
+    ).json()
+    assert len(after_edit["archives"]) == 1
+    assert after_edit["slots"][0]["name"] == "临时修改"
+
+    restored = client.post(f"{prefix}/archives/{archive_id}/apply").json()
+    assert restored["slots"][0]["name"] == "周一预设"
+    assert restored["slots"][0]["id"] != saved_week["slots"][0]["id"]
+
+    remaining = client.delete(f"{prefix}/archives/{archive_id}").json()
+    assert remaining == []

@@ -26,3 +26,17 @@ def test_catalog_options_and_evidence_use_the_actual_guide_destination():
     assert catalog["target_names"]["console"] == ["钟表把戏"]
     assert any(item["name"] == "钟表把戏" for item in catalog["target_coverage"])
     assert not any(item["name"] == "兔子洞·钟表把戏" for item in catalog["target_coverage"])
+
+
+
+def test_target_info_exposes_support_tiers_and_double_claim_metadata():
+    catalog = target_catalog()
+    info = catalog["target_info"]
+    coin = info["coins"]["硬币记"]
+    assert coin["support_state"] == "verified"
+    assert coin["stamina_cost"] == 40
+    assert coin["supports_double"] is True
+    assert info["hunter"]["音霸魔王"]["support_state"] == "verified"
+    assert info["hunter"]["音霸魔王"]["supports_double"] is False
+    assert info["hunter"]["无首铁驭"]["support_state"] == "unsupported"
+    assert info["character_exp"]["合订本"]["support_state"] == "unverified"

@@ -176,6 +176,7 @@ def worker_main(spec: dict, events, commands, cancel):
                 routine_config=spec.get("routine_config"),
                 plan_config=spec.get("plan_config"),
                 diagnostics=spec.get("diagnostics"),
+                vision_llm=spec.get("vision_llm"),
                 account_state=spec.get("account_state"),
                 runtime_dir=Path(spec["runtime"]) if spec.get("runtime") else None,
                 persist_state=persist_state,

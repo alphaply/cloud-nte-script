@@ -11,6 +11,7 @@ from cloud_nte.browser import TaskError
 from cloud_nte.game.combat_observer import CombatObserver, white_mask
 from cloud_nte.game.encounter_state import EncounterState
 from cloud_nte.game.hunter_rewards import reward_waypoint
+from cloud_nte.game.movement import DirectionHold
 from cloud_nte.game.visual import TextHit, normalized_text
 
 HUNTER_REGIONS = {"hunter_header": (580, 20, 760, 85)}
@@ -357,18 +358,42 @@ async def combat_probe(game, target, config, *, open_reward=False, ledger=None, 
 
                     receipt["interaction"] = await inspect_reward(game)
                 return receipt
-        for index in range(28):
+        controls = game.browser.input
+        if hasattr(controls, "key_down") and hasattr(controls, "key_up"):
             if await observer.read_encounter(game):
                 game.ctx.log("已确认目标 Boss 名称与血条，开始自动排轴")
-                break
-            if index % 4 == 0 and not await game.map_ready():
-                raise TaskError("hunter_entry_unknown", "接近 Boss 时大世界状态不明，停止移动")
-            await game.checkpoint()
-            await game.browser.input.hold("w", 0.25)
-            game.current = None
-            await asyncio.sleep(0.15)
+            else:
+                next_map_check = time.monotonic() + 1.0
+                async with DirectionHold(controls, "w") as hold:
+                    while hold.moved < 8.5:
+                        await game.checkpoint()
+                        lease = min(0.65, max(0.08, 8.5 - hold.moved))
+                        await hold.renew(lease)
+                        await asyncio.sleep(min(0.18, lease))
+                        if await observer.read_encounter(game):
+                            await hold.stop()
+                            game.ctx.log("已确认目标 Boss 名称与血条，开始自动排轴")
+                            break
+                        if time.monotonic() >= next_map_check:
+                            if not await game.map_ready():
+                                await hold.stop()
+                                raise TaskError("hunter_entry_unknown", "接近 Boss 时大世界状态不明，停止移动")
+                            next_map_check = time.monotonic() + 1.0
+                    else:
+                        raise TaskError("hunter_entry_timeout", "未在有限接近范围内确认目标 Boss")
         else:
-            raise TaskError("hunter_entry_timeout", "未在有限接近范围内确认目标 Boss")
+            for index in range(28):
+                if await observer.read_encounter(game):
+                    game.ctx.log("已确认目标 Boss 名称与血条，开始自动排轴")
+                    break
+                if index % 4 == 0 and not await game.map_ready():
+                    raise TaskError("hunter_entry_unknown", "接近 Boss 时大世界状态不明，停止移动")
+                await game.checkpoint()
+                await controls.hold("w", 0.25)
+                game.current = None
+                await asyncio.sleep(0.15)
+            else:
+                raise TaskError("hunter_entry_timeout", "未在有限接近范围内确认目标 Boss")
         try:
             result = await fight_hunter(game, info["target_name"], config, observer=observer)
         except TaskError as error:

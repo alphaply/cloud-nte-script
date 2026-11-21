@@ -64,7 +64,7 @@ async def execute_input(game, decision):
             await asyncio.sleep(0.06)
         finally:
             await game.browser.page.mouse.up()
-        await asyncio.sleep(0.08)
+        await asyncio.sleep(0.02)
     elif decision.kind == "dodge":
         await control.key_down(decision.key)
         try:

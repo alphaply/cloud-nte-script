@@ -32,6 +32,35 @@ from cloud_nte.routine import (
 NORMAL_DOMAINS = {"character_exp", "arc_exp", "coins", "ability", "arc", "console"}
 
 
+async def inspect_claim_button(game, base_cost: int, ledger: StaminaLedger):
+    """Return `(button_hit_or_None, expected_cost)` for single or double reward claim."""
+    double_cost = base_cost * 2
+    prefer_double = getattr(ledger, "prefer_double_claim", True)
+    desired_portions = getattr(ledger, "desired_portions", 2)
+    if (
+        prefer_double
+        and (desired_portions is None or desired_portions >= 2)
+        and ledger.affordable(game._claim_stamina_before, double_cost)
+    ):
+        right_hits = await game.texts((0.50, 0.58, 0.25, 0.14), fresh=False)
+        from cloud_nte.game.visual import normalized_text
+
+        button = next(
+            (
+                hit
+                for hit in right_hits
+                if hit.score >= 0.8 and "双倍" in normalized_text(hit.text)
+            ),
+            None,
+        )
+        has_double_cost = any(
+            hit.score >= 0.85 and integer_amount(hit.text) == double_cost for hit in right_hits
+        )
+        if button is not None and has_double_cost:
+            return button, double_cost
+    return None, base_cost
+
+
 async def claim_domain(game, info, ledger: StaminaLedger):
     await approach_treasure(game)
     await game.press("f", settle=0.4)
@@ -42,19 +71,41 @@ async def claim_domain(game, info, ledger: StaminaLedger):
         for hit in await game.texts((0.29, 0.61, 0.035, 0.075))
         if hit.score >= 0.85 and (value := integer_amount(hit.text)) is not None
     ]
-    if costs != [info["reward_cost"]]:
+    base_cost = info["reward_cost"]
+    if costs != [base_cost]:
         raise TaskError("reward_cost_changed", "领奖对话框的单次体力消耗未与副本信息一致")
-    if not ledger.affordable(info["stamina"], costs[0]):
+    if not ledger.affordable(info["stamina"], base_cost):
         raise TaskError("stamina_budget", "剩余体力或配置预算不足，未点击领取")
-    await game.click_text("领取", (0.33, 0.61, 0.16, 0.075), settle=0.5)
+    game._claim_stamina_before = info["stamina"]
+    try:
+        double_button, expected_cost = await inspect_claim_button(game, base_cost, ledger)
+    finally:
+        if hasattr(game, "_claim_stamina_before"):
+            delattr(game, "_claim_stamina_before")
+    if double_button is not None:
+        await game.tap(double_button.x, double_button.y, settle=0.5)
+    else:
+        await game.click_text("领取", (0.33, 0.61, 0.16, 0.075), settle=0.5)
     # A single click is final until this result is confirmed. Never retry it on a
     # missing image, reconnect, or timeout: that could double-spend stamina.
     await game.wait_text("获得道具", (0.36, 0.18, 0.28, 0.12), timeout=20)
     after, capacity = await read_stamina(game, (0.56, 0.76, 0.14, 0.07))
-    ledger.confirm(info["stamina"], after, costs[0], reward_seen=True)
+    double_cost = base_cost * 2
+    delta = info["stamina"] - after
+    actual_cost = (
+        double_cost
+        if expected_cost == base_cost
+        and double_cost - 2 <= delta <= double_cost
+        and ledger.affordable(info["stamina"], double_cost)
+        else expected_cost
+    )
+    portions = 2 if actual_cost == double_cost else 1
+    ledger.confirm(info["stamina"], after, actual_cost, reward_seen=True)
     result = {
         "target_name": info["target_name"],
-        "cost": costs[0],
+        "cost": actual_cost,
+        "portions": portions,
+        "double_claimed": portions == 2,
         "before": info["stamina"],
         "after": after,
         "capacity": capacity,
@@ -65,7 +116,7 @@ async def claim_domain(game, info, ledger: StaminaLedger):
     game.ctx.emit(
         {
             "type": "step_result",
-            "message": "副本奖励与体力扣除已确认",
+            "message": "双倍副本奖励与体力扣除已确认" if portions == 2 else "副本奖励与体力扣除已确认",
             "details": {
                 "step": "stamina_claim",
                 "status": "succeeded",
@@ -186,6 +237,7 @@ async def _stamina(game, config: RoutineConfig):
     if config.stamina_budget == 0:
         return skip("体力预算为 0，按配置跳过")
     ledger = run_ledger(game, config)
+    ledger.prefer_double_claim = config.prefer_double_claim
     initial_spent = ledger.spent
     claims, consumed, unsupported = [], {}, []
     weekly_remaining, skipped_weekly = None, {}
@@ -313,6 +365,12 @@ async def _stamina(game, config: RoutineConfig):
                     continue
             break
         target_index, target = candidates[0]
+        count_key = (plan.source, target_index, target_key(target))
+        if plan.source != "cultivation" and not plan.automatic_runs:
+            remaining_runs = max(1, target.runs - consumed.get(count_key, 0))
+            ledger.desired_portions = 2 if remaining_runs >= 2 else 1
+        else:
+            ledger.desired_portions = 2
         try:
             if target.category == "weekly":
                 result = await weekly_round(game, target, config, ledger, weekly_remaining)
@@ -348,8 +406,7 @@ async def _stamina(game, config: RoutineConfig):
         claims.append(result)
         if target.category == "weekly":
             weekly_remaining = result["remaining"]
-        count_key = (plan.source, target_index, target_key(target))
-        consumed[count_key] = consumed.get(count_key, 0) + 1
+        consumed[count_key] = consumed.get(count_key, 0) + int(result.get("portions", 1))
         if ledger.spent >= ledger.limit:
             break
     details = {

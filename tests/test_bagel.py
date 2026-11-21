@@ -262,6 +262,9 @@ async def test_album_reset_does_not_publish_reused_thumbnail_twice(monkeypatch):
     publish = AsyncMock(return_value="")
     monkeypatch.setattr(module, "publish_photo", publish)
     assert "旧照片" in await module.photo_posts(None, journal)
+    publish.assert_not_awaited()
+    journal.data["published"] = [0, 1]
+    assert "旧照片" in await module.photo_posts(None, journal)
     assert [call.args[2] for call in publish.await_args_list] == [2, 3, 4]
 
 
@@ -302,3 +305,113 @@ async def test_completed_bagel_only_plan_skips_stream(monkeypatch):
     result = await runner.daily_task(ctx, SimpleNamespace())
     assert result["status"] == result["steps"][0]["status"] == "skipped"
     enter.assert_not_awaited()
+
+
+
+def test_bagel_corpus_pairs_are_short_and_exclude_used_titles():
+    from cloud_nte.game.bagel_corpus import BAGEL_CORPUS, pick_corpus_caption
+
+    assert len(BAGEL_CORPUS) >= 20
+    for title, body in BAGEL_CORPUS:
+        assert 2 <= len(title) <= 12
+        assert 6 <= len(body) <= 28
+    all_titles = {title for title, _ in BAGEL_CORPUS}
+    first = BAGEL_CORPUS[0][0]
+    picked_title, _ = pick_corpus_caption(exclude_titles=all_titles - {first})
+    assert picked_title == first
+
+
+@pytest.mark.asyncio
+async def test_generate_bagel_caption_uses_vision_llm_and_falls_back(monkeypatch):
+    import io
+    import json
+
+    import numpy as np
+
+    from cloud_nte.game import bagel_corpus as corpus_mod
+
+    payload = json.dumps(
+        {"choices": [{"message": {"content": '{"title":"街角微光","body":"傍晚散步拍到的小角落"}'}}]}
+    ).encode("utf-8")
+
+    class FakeResp:
+        def __enter__(self):
+            return io.BytesIO(payload)
+
+        def __exit__(self, *args):
+            return False
+
+    monkeypatch.setattr(corpus_mod.urllib.request, "urlopen", lambda req, timeout=8: FakeResp())
+    game = SimpleNamespace(
+        ctx=SimpleNamespace(
+            vision_llm={
+                "enabled": True,
+                "base_url": "https://api.example.com/v1",
+                "model": "gpt-4o-mini",
+                "api_key": "k",
+                "timeout_seconds": 3.0,
+            }
+        )
+    )
+    frame = np.full((120, 160, 3), 180, dtype=np.uint8)
+    title, body = await corpus_mod.generate_bagel_caption(game, frame)
+    assert title == "街角微光"
+    assert body == "傍晚散步拍到的小角落"
+
+    monkeypatch.setattr(
+        corpus_mod.urllib.request,
+        "urlopen",
+        lambda req, timeout=8: (_ for _ in ()).throw(TimeoutError("llm timeout")),
+    )
+    fallback_title, fallback_body = await corpus_mod.generate_bagel_caption(game, frame)
+    assert (fallback_title, fallback_body) in corpus_mod.BAGEL_CORPUS
+
+
+@pytest.mark.asyncio
+async def test_capture_batch_rotates_camera_across_five_shots(monkeypatch):
+    import numpy as np
+
+    from cloud_nte.game import bagel_album
+
+    monkeypatch.setattr(module, "open_compose", AsyncMock(return_value=0))
+    monkeypatch.setattr(module, "open_picker", AsyncMock())
+    monkeypatch.setattr(bagel_album, "album", AsyncMock(return_value=[]))
+    monkeypatch.setattr(module, "close_picker", AsyncMock())
+    monkeypatch.setattr(module, "feed_to_phone", AsyncMock())
+    monkeypatch.setattr(module, "enter_feed", AsyncMock())
+    monkeypatch.setattr(module, "start_camera", AsyncMock())
+    monkeypatch.setattr(module.asyncio, "sleep", AsyncMock())
+
+    move_relative = AsyncMock()
+    pixels = np.full((1080, 1920, 3), 64, dtype=np.uint8)
+    journal = BagelJournal(SimpleNamespace(account_state={}, persist_state=AsyncMock()))
+    game = SimpleNamespace(
+        frame=AsyncMock(return_value=SimpleNamespace(pixels=pixels)),
+        press=AsyncMock(),
+        phone=AsyncMock(),
+        wait_text=AsyncMock(),
+        browser=SimpleNamespace(input=SimpleNamespace(move_relative=move_relative)),
+    )
+    await module.capture_batch(game, journal)
+    assert len(journal.data["photos"]) == 5
+    assert [call.args for call in move_relative.await_args_list] == list(module.CAMERA_OFFSETS)
+
+
+@pytest.mark.asyncio
+async def test_input_text_tolerates_punctuation_and_captures_required_evidence_on_mismatch(monkeypatch):
+    monkeypatch.setattr(module.asyncio, "sleep", AsyncMock())
+    monkeypatch.setattr(module, "read_lines", AsyncMock(return_value=["晚霞落在街角"]))
+    game = SimpleNamespace(
+        tap=AsyncMock(),
+        wait_text=AsyncMock(),
+        click_text=AsyncMock(),
+        capture_evidence=AsyncMock(),
+        browser=SimpleNamespace(input=SimpleNamespace(command=AsyncMock())),
+    )
+    await module.input_text(game, (0.8, 0.2), "晚霞落在街角！", (0.7, 0.19, 0.2, 0.08))
+    game.capture_evidence.assert_not_awaited()
+
+    monkeypatch.setattr(module, "read_lines", AsyncMock(return_value=["完全不匹配"]))
+    with pytest.raises(module.TaskError, match="未能核对输入"):
+        await module.input_text(game, (0.8, 0.2), "晚霞落在街角！", (0.7, 0.19, 0.2, 0.08))
+    game.capture_evidence.assert_awaited_once_with("bagel_text_unconfirmed", required=True)

@@ -175,7 +175,7 @@ class WitchConfig(StrictModel):
 
 
 class OverworldConfig(StrictModel):
-    team_slot: int = Field(default=1, ge=1, le=10)
+    team_slot: int | None = Field(default=None, ge=1, le=10)
     vehicle: str = Field(default="", max_length=80)
     materials: list[str] = Field(default_factory=list, max_length=30)
     material_targets: dict[
@@ -203,6 +203,7 @@ class RoutineConfig(StrictModel):
     remaining_target: FarmTarget | None = None
     steps: list[StepId] = Field(default_factory=lambda: list(DEFAULT_STEPS), max_length=10)
     prefer_game_cultivation: bool = True
+    prefer_double_claim: bool = True
     use_weekday_plan: bool = False
     weekday_targets: dict[int, list[FarmTarget]] = Field(default_factory=dict)
     default_targets: list[FarmTarget] = Field(default_factory=list, max_length=20)

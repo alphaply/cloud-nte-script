@@ -4,8 +4,90 @@ import asyncio
 import math
 import time
 from contextlib import suppress
+from dataclasses import dataclass
+
+import cv2
+import numpy as np
 
 from cloud_nte.browser import TaskError
+
+
+@dataclass(frozen=True)
+class HoldResult:
+    status: str  # "matched" | "stalled" | "timeout"
+    value: object = None
+    moved: float = 0.0
+    frame: object = None
+
+
+def _motion_sample(frame):
+    pixels = getattr(frame, "pixels", None)
+    if pixels is None or not hasattr(pixels, "shape") or len(pixels.shape) < 2:
+        return None
+    h, w = pixels.shape[:2]
+    if h < 16 or w < 16:
+        return None
+    crop = pixels[round(h * 0.25) : round(h * 0.75), round(w * 0.25) : round(w * 0.75)]
+    if crop.size == 0:
+        return None
+    gray = cv2.cvtColor(crop, cv2.COLOR_BGR2GRAY) if crop.ndim == 3 else crop
+    return cv2.resize(gray, (56, 32), interpolation=cv2.INTER_AREA)
+
+
+async def hold_forward_until(
+    game,
+    probe,
+    *,
+    key: str = "w",
+    max_seconds: float = 6.0,
+    lease_seconds: float = 0.65,
+    poll_seconds: float = 0.12,
+    stall_limit: int = 4,
+    guard=None,
+    check_initial: bool = True,
+) -> HoldResult:
+    """Hold a movement key continuously until `probe` matches, motion stalls, or bounded timeout."""
+    controls = game.browser.input
+    checkpoint = getattr(game, "checkpoint", None)
+    last_frame = None
+    if check_initial:
+        if checkpoint is not None:
+            await checkpoint()
+        last_frame = await game.frame(fresh=True)
+        match = await probe(last_frame)
+        if match is not None:
+            return HoldResult("matched", value=match, moved=0.0, frame=last_frame)
+
+    deadline = time.monotonic() + max(1.0, max_seconds * 5)
+    prev_sample = _motion_sample(last_frame)
+    stalled = 0
+    async with DirectionHold(controls, key) as hold:
+        while hold.moved < max_seconds and time.monotonic() < deadline:
+            if checkpoint is not None:
+                await checkpoint()
+            lease = min(lease_seconds, max(0.06, max_seconds - hold.moved))
+            await hold.renew(lease)
+            await asyncio.sleep(min(poll_seconds, lease))
+            if guard is not None:
+                await guard(hold)
+            last_frame = await game.frame(fresh=True)
+            game.current = last_frame
+            match = await probe(last_frame)
+            if match is not None:
+                await hold.stop()
+                return HoldResult("matched", value=match, moved=hold.moved, frame=last_frame)
+            sample = _motion_sample(last_frame)
+            if sample is not None and prev_sample is not None:
+                if float(np.mean(cv2.absdiff(sample, prev_sample))) < 2.2:
+                    stalled += 1
+                    if stalled >= stall_limit:
+                        await hold.stop()
+                        return HoldResult("stalled", moved=hold.moved, frame=last_frame)
+                else:
+                    stalled = 0
+            if sample is not None:
+                prev_sample = sample
+    return HoldResult("timeout", moved=max_seconds, frame=last_frame)
 
 
 class DirectionHold:

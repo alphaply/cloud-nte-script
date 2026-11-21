@@ -6,10 +6,15 @@ export type WeekSlot = {
   id: string; weekday: number; name: string; time: string | null; automatic: boolean
   enabled: boolean; timeout_seconds: number; defaults: Routine; modules: ModuleInstance[]
 }
+export type WeekArchive = {
+  id: string; name: string; updated_at: number; timezone: string
+  module_defaults: Record<string, Record<string, any>>; slots: WeekSlot[]
+}
 export type WeekPlan = {
   revision: string; timezone: string; module_defaults: Record<string, Record<string, any>>
   slots: WeekSlot[]; base: Routine; sources: Record<string, { plan_id: string; timing_id: string | null }>
   more: {id:string;name:string;manual:boolean}[]; cloud_checked_today: boolean
+  archives?: WeekArchive[]
 }
 export type WeekTarget = {accountId?:string;planId?:string;timingId?:string;at?:number;runToday?:boolean;settings?:boolean}
 export function weekdayIn(zone: string, at = new Date()): number {
@@ -38,6 +43,32 @@ export function copyDay(slots: WeekSlot[], from: number, to: number[]): WeekSlot
   }
   return result
 }
+export function applyDayToAllWeek(slots: WeekSlot[], fromDay: number): WeekSlot[] {
+  const others = [1, 2, 3, 4, 5, 6, 7].filter(d => d !== fromDay)
+  return copyDay(slots, fromDay, others)
+}
+export function createUniformWeekSlots(week: WeekPlan, name = '每日日常'): WeekSlot[] {
+  const defaults = week.module_defaults
+  const baseModules: ModuleInstance[] = (['cloud_check', 'mail', 'coffee', 'courier', 'stamina', 'activity_rewards'] as const)
+    .map(kind => ({
+      id: instanceId(),
+      kind,
+      enabled: true,
+      params: cloneData(defaults[kind] || {}),
+    }))
+  const template: WeekSlot = {
+    id: instanceId(),
+    weekday: 1,
+    name,
+    time: null,
+    automatic: false,
+    enabled: true,
+    timeout_seconds: 3900,
+    defaults: cloneData(week.base),
+    modules: baseModules,
+  }
+  return slotsForDays(template, [1, 2, 3, 4, 5, 6, 7])
+}
 export function weekBody(week: WeekPlan) {
   const {revision, timezone, module_defaults, slots} = week
   return {revision, timezone, module_defaults, slots}
@@ -56,12 +87,13 @@ export function moduleSummary(module: ModuleInstance, definition?: ModuleDefinit
       return checks.length ? `每日首次 · ${checks.join(' · ')}` : '两项检查已关闭'
     }
     case 'stamina': {
-      const targets = (p.default_targets || []).map((t:{target_name?:string;runs:number})=>`${t.target_name || '指定副本'} ${t.runs} 次`)
+      const targets = (p.default_targets || []).map((t:{target_name?:string;runs:number})=>`${t.target_name || '指定副本'} ${t.runs} 份`)
       return [p.combat_team_slot ? `第 ${p.combat_team_slot} 队` : '当前队伍',
         p.prefer_game_cultivation ? '培养优先' : targets.join('、') || '按周本配置',
+        p.prefer_double_claim !== false ? '优先双倍' : '单倍领奖',
         p.stamina_reserve ? `保留 ${p.stamina_reserve} 体力` : ''].filter(Boolean).join(' · ')
     }
-    case 'overworld': return `第 ${p.overworld.team_slot} 队 · 最多 ${p.overworld.max_rounds} 圈`
+    case 'overworld': return `${p.overworld?.team_slot ? `第 ${p.overworld.team_slot} 队` : '当前队伍'} · 最多 ${p.overworld.max_rounds} 圈`
     case 'heist': {
       const h = p.heist
       return [h.team_slot ? `第 ${h.team_slot} 队` : '当前队伍',

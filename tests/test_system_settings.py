@@ -42,3 +42,43 @@ def test_capacity_respects_cgroup_limits(monkeypatch):
     # CPU affinity is an independent, stricter limit on shared CI/container hosts.
     monkeypatch.setattr(system.os, "sched_getaffinity", lambda _: {0, 1})
     assert system.resources()["recommended"] == 1
+
+
+
+def test_vision_llm_settings_roundtrip_and_clear_key(client):
+    initial = client.get("/api/v1/settings/vision-llm")
+    assert initial.status_code == 200
+    assert initial.json()["enabled"] is False
+    assert initial.json()["api_key_configured"] is False
+
+    updated = client.put(
+        "/api/v1/settings/vision-llm",
+        json={
+            "enabled": True,
+            "base_url": "https://api.example.com/v1",
+            "model": "gpt-4o-mini",
+            "api_key": "secret-key-123",
+            "timeout_seconds": 6.5,
+        },
+    )
+    assert updated.status_code == 200
+    body = updated.json()
+    assert body["enabled"] is True
+    assert body["base_url"] == "https://api.example.com/v1"
+    assert body["model"] == "gpt-4o-mini"
+    assert body["timeout_seconds"] == 6.5
+    assert body["api_key_configured"] is True
+
+    cleared = client.put(
+        "/api/v1/settings/vision-llm",
+        json={
+            "enabled": False,
+            "base_url": "https://api.example.com/v1",
+            "model": "gpt-4o-mini",
+            "clear_api_key": True,
+            "timeout_seconds": 8.0,
+        },
+    )
+    assert cleared.status_code == 200
+    assert cleared.json()["enabled"] is False
+    assert cleared.json()["api_key_configured"] is False

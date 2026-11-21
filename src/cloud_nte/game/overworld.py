@@ -14,7 +14,6 @@ from cloud_nte.game.overworld_navigation import (
     mount,
     phone_gate,
     resume_parking,
-    select_first,
     track_ground,
     walk_to_gate,
 )
@@ -61,10 +60,9 @@ def report(journal, settings, reason):
 
 
 async def enter(game, on_arrival):
-    game.ctx.log("已确认南侧电话亭，设置演训场导航和第一格载具")
+    game.ctx.log("已确认南侧电话亭，设置演训场导航并召唤当前已装备载具")
     await clear_quest(game)
     await track_ground(game)
-    await select_first(game)
     await mount(game)
     game.ctx.log("已上车，开始核对智能驾驶与公路停车点")
     await autodrive(game, on_arrival=on_arrival)

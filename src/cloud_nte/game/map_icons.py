@@ -5,6 +5,7 @@ from functools import lru_cache
 from pathlib import Path
 
 import cv2
+import numpy as np
 
 from cloud_nte.browser import TaskError
 
@@ -20,6 +21,11 @@ def landmark_template(kind):
     return cv2.imread(str(assets / (filename + ".png")))
 
 
+def _red_ring_mask(image) -> np.ndarray:
+    b, g, r = image[..., 0].astype(np.int16), image[..., 1].astype(np.int16), image[..., 2].astype(np.int16)
+    return ((r >= 150) & (r - g >= 55) & (r - b >= 55)).astype(np.float32)
+
+
 def visible_phone_beside_player(patch):
     from cloud_nte.game.overworld_patrol import arrow
 
@@ -32,11 +38,32 @@ def visible_phone_beside_player(patch):
     _, side, _, side_at = cv2.minMaxLoc(
         cv2.matchTemplate(patch, phone[:24, :15], cv2.TM_CCOEFF_NORMED)
     )
-    if roof < 0.95 or side < 0.91 or math.dist(roof_at, side_at) > 1:
+    if roof >= 0.95 and side >= 0.91 and math.dist(roof_at, side_at) <= 1:
+        # The arrow covers the centre of the booth. Its visible roof still
+        # belongs to the official POI and is outside the player's hit area.
+        return roof_at[0] + 9, roof_at[1] + 8
+
+    # Rotation-invariant fallback when the player arrow or quest guidance line
+    # covers the top-left glyph corner but leaves the outer booth ring clear.
+    occ = landmark_template("occupied_phone")
+    scores = cv2.matchTemplate(_red_ring_mask(patch), _red_ring_mask(occ), cv2.TM_CCORR_NORMED)
+    _, score, _, (lx, ly) = cv2.minMaxLoc(scores)
+    h, w = occ.shape[:2]
+    if score < 0.72 or ly + h > patch.shape[0] or lx + w > patch.shape[1]:
         return None
-    # The arrow covers the centre of the booth. Its visible roof still
-    # belongs to the official POI and is outside the player's hit area.
-    return roof_at[0] + 9, roof_at[1] + 8
+    sub = patch[ly : ly + h, lx : lx + w]
+    cy, cx = h // 2, w // 2
+    yy, xx = np.mgrid[:h, :w]
+    ang = (np.degrees(np.arctan2(yy - cy, xx - cx)) + 360) % 360
+    sred = _red_ring_mask(sub) > 0.5
+    octs = [int((sred & (ang >= i * 45) & (ang < (i + 1) * 45)).sum()) for i in range(8)]
+    if sum(count >= 10 for count in octs) < 6:
+        return None
+    hsv = cv2.cvtColor(sub, cv2.COLOR_BGR2HSV)
+    bright_inner = int(((hsv[..., 1] < 60) & (hsv[..., 2] > 180) & (np.hypot(xx - cx, yy - cy) <= 13)).sum())
+    if bright_inner < 15:
+        return None
+    return lx + cx, ly + cy
 
 
 def landmark_icon(pixels, projected, kind):

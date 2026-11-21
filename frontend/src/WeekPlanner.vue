@@ -1,10 +1,10 @@
 <script setup lang="ts">
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
-import { NButton, NCheckbox, NCheckboxGroup, NDropdown, NEmpty, NModal, NSelect, useDialog, useMessage } from 'naive-ui'
+import { NButton, NCheckbox, NCheckboxGroup, NDropdown, NEmpty, NInput, NModal, NSelect, NTag, useDialog, useMessage } from 'naive-ui'
 import { api, type Account, type Run } from './api'
-import { cloneData, type ModuleCatalog } from './plans'
+import { cloneData, instanceId, type ModuleCatalog } from './plans'
 import { dayLabels } from './schedule'
-import { copyDay, createSlot, moduleSummary, planForPreview, slotsForDays, weekdayIn, weekBody, type WeekPlan, type WeekSlot, type WeekTarget } from './weekPlan'
+import { applyDayToAllWeek, copyDay, createSlot, createUniformWeekSlots, moduleSummary, planForPreview, slotsForDays, weekdayIn, weekBody, type WeekArchive, type WeekPlan, type WeekSlot, type WeekTarget } from './weekPlan'
 import WeekModules from './WeekModules.vue'
 import SlotModuleList from './SlotModuleList.vue'
 import WeekSlotEditor from './WeekSlotEditor.vue'
@@ -19,6 +19,8 @@ const original=ref(''), busy=ref(false), error=ref(''), focusId=ref('')
 const slotEditor=ref<WeekSlot>(), panel=ref<{mode:'account';initialKind?:string}>()
 const copyTargets=ref<number[]|null>(null), moreOpen=ref(false), legacyId=ref('')
 const runId=ref(''), runOpen=ref(false), preview=ref(''), previewBusy=ref(false)
+const archiveId=ref<string|null>(null), archiveModal=ref(false), archiveName=ref(''), archiveBusy=ref(false)
+const archives=computed<WeekArchive[]>(()=>week.value?.archives || [])
 const accountName=computed(()=>props.accounts.find(a=>a.id===accountId.value)?.name || '')
 const activeAccount=computed(()=>props.accounts.find(a=>a.id===accountId.value)?.enabled)
 const dirty=computed(()=>!!week.value && JSON.stringify(weekBody(week.value))!==original.value)
@@ -32,7 +34,13 @@ watch(dirty,v=>emit('dirty',v))
 function guard(event:BeforeUnloadEvent){if(dirty.value)event.preventDefault()}
 onMounted(()=>window.addEventListener('beforeunload',guard))
 onBeforeUnmount(()=>{request++;window.removeEventListener('beforeunload',guard);emit('dirty',false)})
-function accept(value:WeekPlan){saveError.value='';week.value=value;original.value=JSON.stringify(weekBody(value))}
+function accept(value:WeekPlan){
+  saveError.value=''
+  week.value=value
+  original.value=JSON.stringify(weekBody(value))
+  if(archiveId.value && !(value.archives||[]).some(a=>a.id===archiveId.value)) archiveId.value=null
+  if(!archiveId.value && value.archives?.length) archiveId.value=value.archives[0]!.id
+}
 async function openRun(slot?:WeekSlot) {
   runId.value=slot?.id || slots.value.find(runnable)?.id || ''
   preview.value='';runOpen.value=true
@@ -110,8 +118,82 @@ function saveCommon(kind:string,params:Record<string,any>){
 function slotAction(slot:WeekSlot,key:string){
   if(key==='edit')slotEditor.value=slot
   if(key==='enable')slot.enabled=true
+  if(key==='sync_all'){
+    const others=[1,2,3,4,5,6,7].filter(d=>d!==slot.weekday)
+    const cloned=slotsForDays(slot,others).map(s=>({...s,id:instanceId()}))
+    week.value!.slots.push(...cloned)
+    message.success(`已将「${slot.name}」复制到其余 6 天，可逐天单独微调后保存`)
+  }
   if(key==='remove')dialog.warning({title:'移除时段',content:'移除「'+slot.name+'」及其中的模块？',negativeText:'取消',positiveText:'移除',
     onPositiveClick:()=>{week.value!.slots=week.value!.slots.filter(s=>s.id!==slot.id)}})
+}
+function applyTodayToWholeWeek(){
+  if(!week.value||!slots.value.length)return
+  const occupied=[1,2,3,4,5,6,7].filter(d=>d!==day.value && week.value!.slots.some(s=>s.weekday===d))
+  const run=()=>{week.value!.slots=applyDayToAllWeek(week.value!.slots,day.value);message.success('已一键铺满周一至周日，可切换到任意一天微调后保存')}
+  if(occupied.length) dialog.warning({title:'一键应用到全周',content:`将用${dayLabels[day.value-1]}的安排覆盖${occupied.map(d=>dayLabels[d-1]).join('、')}已有时段，是否继续？`,negativeText:'取消',positiveText:'确认铺满全周',onPositiveClick:run})
+  else run()
+}
+function fillUniformWeek(){
+  if(!week.value)return
+  const apply=()=>{week.value!.slots=createUniformWeekSlots(week.value!);message.success('已生成每天相同的基础日常配置，可逐天按需微调后保存')}
+  if(week.value.slots.length) dialog.warning({title:'生成全周通用日常',content:'将用统一日常时段覆盖当前 7 天配置（可再逐天调整），是否继续？',negativeText:'取消',positiveText:'确认生成',onPositiveClick:apply})
+  else apply()
+}
+function openArchiveSave(){
+  archiveName.value=''
+  archiveModal.value=true
+}
+async function submitArchive(overwriteId?:string){
+  if(!week.value||archiveBusy.value)return
+  const currentArchive=overwriteId ? archives.value.find(a=>a.id===overwriteId) : undefined
+  const label=(currentArchive?.name || archiveName.value).trim()
+  if(!label){message.warning('请输入存档名称');return}
+  archiveBusy.value=true
+  try{
+    const list=await api<WeekArchive[]>(`/accounts/${accountId.value}/week-plan/archives`,'POST',{
+      ...(overwriteId?{archive_id:overwriteId}:{}),
+      name:label,
+      timezone:week.value.timezone,
+      module_defaults:week.value.module_defaults,
+      slots:week.value.slots,
+    })
+    week.value.archives=list
+    if(!overwriteId && list[0]) archiveId.value=list[0].id
+    archiveModal.value=false
+    message.success(overwriteId?`已更新存档「${label}」`:`已保存整周存档「${label}」`)
+  }catch(e){message.error((e as Error).message)}
+  finally{archiveBusy.value=false}
+}
+async function applySelectedArchive(){
+  if(!archiveId.value||archiveBusy.value)return
+  const target=archives.value.find(a=>a.id===archiveId.value)
+  if(!target)return
+  const run=async()=>{
+    archiveBusy.value=true
+    try{
+      const updated=await api<WeekPlan>(`/accounts/${accountId.value}/week-plan/archives/${target.id}/apply`,'POST')
+      accept(updated);emit('saved');message.success(`已切换并应用整周存档「${target.name}」`)
+    }catch(e){message.error((e as Error).message)}
+    finally{archiveBusy.value=false}
+  }
+  if(dirty.value || week.value?.slots.length) dialog.warning({title:'切换整周存档',content:`应用存档「${target.name}」将替换当前 7 天周计划并更新定时规则，是否继续？`,negativeText:'取消',positiveText:'确认应用',onPositiveClick:run})
+  else await run()
+}
+async function deleteSelectedArchive(){
+  if(!archiveId.value||archiveBusy.value)return
+  const target=archives.value.find(a=>a.id===archiveId.value)
+  if(!target)return
+  dialog.warning({title:'删除整周存档',content:`删除存档「${target.name}」？不影响当前正在使用的周计划。`,negativeText:'取消',positiveText:'删除',onPositiveClick:async()=>{
+    archiveBusy.value=true
+    try{
+      const list=await api<WeekArchive[]>(`/accounts/${accountId.value}/week-plan/archives/${target.id}`,'DELETE')
+      if(week.value) week.value.archives=list
+      archiveId.value=list[0]?.id ?? null
+      message.success('已删除存档')
+    }catch(e){message.error((e as Error).message)}
+    finally{archiveBusy.value=false}
+  }})
 }
 function confirmCopy(){
   const to=copyTargets.value || []
@@ -154,21 +236,37 @@ async function estimate(){
     <p v-if="error" role="alert">{{error}} <NButton @click="load(accountId)">重新加载</NButton></p>
     <p v-else-if="!week" role="status">正在读取周计划…</p>
     <template v-else-if="catalog && targets">
+      <div class="archive-bar">
+        <div class="archive-select">
+          <NTag size="small" :bordered="false" type="info">整周存档</NTag>
+          <NSelect v-model:value="archiveId" clearable filterable size="small" :disabled="archiveBusy"
+            :options="archives.map(a=>({value:a.id,label:`${a.name}（${a.slots.length} 个时段）`}))"
+            placeholder="暂无整周存档，可先保存当前周配置"/>
+        </div>
+        <div class="week-actions">
+          <NButton size="small" type="primary" secondary :disabled="!archiveId||archiveBusy||busy" @click="applySelectedArchive">应用此存档</NButton>
+          <NButton size="small" :disabled="archiveBusy||busy" @click="openArchiveSave">另存为新存档</NButton>
+          <NButton v-if="archiveId" size="small" :disabled="archiveBusy||busy" @click="submitArchive(archiveId)">覆盖更新</NButton>
+          <NButton v-if="archiveId" size="small" quaternary type="error" :disabled="archiveBusy||busy" @click="deleteSelectedArchive">删除</NButton>
+        </div>
+      </div>
       <div class="week-strip" role="group" aria-label="选择星期">
         <button v-for="(label,i) in dayLabels" :key="label" :aria-pressed="day===i+1" :aria-label="label" @click="day=i+1;focusId=''">
           <b>{{label}}</b><small>{{week.slots.filter(s=>s.weekday===i+1).length || '休息'}}<span v-if="week.slots.some(s=>s.weekday===i+1)"> 个时段</span></small>
         </button>
       </div>
-      <div class="week-day-heading"><h2>{{dayLabels[day-1]}}<small>{{slots.length?'执行安排':'休息日'}}</small></h2><div class="week-actions">
-        <NButton v-if="slots.length" text size="small" @click="copyTargets=[]">复制整天…</NButton>
+      <div class="week-day-heading"><h2>{{dayLabels[day-1]}}<small>{{slots.length?'执行安排 · 改完一天可一键铺满全周':'休息日'}}</small></h2><div class="week-actions">
+        <NButton v-if="slots.length" size="small" secondary type="primary" @click="applyTodayToWholeWeek">一键应用当天到全周</NButton>
+        <NButton v-if="slots.length" text size="small" @click="copyTargets=[]">复制到指定天…</NButton>
+        <NButton v-if="!week.slots.length" size="small" secondary @click="fillUniformWeek">一键生成全周通用日常</NButton>
         <NButton type="primary" @click="slotEditor=createSlot(week,day)">＋ 添加时段</NButton>
       </div></div>
       <WeekSlotEditor v-if="slotEditor" :key="slotEditor.id" :slot="slotEditor" :week="week" :creating="!week.slots.some(s=>s.id===slotEditor?.id)" :catalog="catalog" :targets="targets" :account-name="accountName" @apply="setSlot" @close="slotEditor=undefined" @common="saveCommon"/>
-      <div v-if="!slots.length && !slotEditor" class="week-rest"><b>这天还没有安排</b><p>添加一个时段，即可选择要执行的模块。</p></div>
+      <div v-if="!slots.length && !slotEditor" class="week-rest"><b>这天还没有安排</b><p>可点右上角「＋ 添加时段」（默认勾选每天），或点「一键生成全周通用日常」铺满 7 天后再微调。</p></div>
       <article v-for="s in slots.filter(s=>s.id!==slotEditor?.id)" :id="'slot-'+s.id" :key="s.id" class="week-slot" :class="{focused:focusId===s.id}">
         <header><div class="slot-time">{{s.automatic?s.time:'手动'}}<small>{{s.enabled?(s.automatic?'定时执行':'按需执行'):'已停用'}}</small></div>
           <h3>{{s.name}}</h3><div class="week-actions"><NButton size="small" :disabled="!runnable(s)||!activeAccount||busy" @click="openRun(s)">立即执行</NButton>
-            <NDropdown trigger="click" :options="[{key:'edit',label:'编辑时段'},...(!s.enabled?[{key:'enable',label:'启用时段'}]:[]),{key:'remove',label:'移除时段'}]" @select="k=>slotAction(s,k)"><NButton quaternary size="small" :aria-label="s.name+'时段操作'">•••</NButton></NDropdown>
+            <NDropdown trigger="click" :options="[{key:'edit',label:'编辑时段'},{key:'sync_all',label:'同步此时段到其余每天'},...(!s.enabled?[{key:'enable',label:'启用时段'}]:[]),{key:'remove',label:'移除时段'}]" @select="k=>slotAction(s,k)"><NButton quaternary size="small" :aria-label="s.name+'时段操作'">•••</NButton></NDropdown>
           </div></header>
         <SlotModuleList :slot="s" :week="week" :targets="targets" :catalog="catalog" :account-name="accountName" @common="saveCommon"/>
       </article>
@@ -194,6 +292,11 @@ async function estimate(){
       </NModal>
       <NModal v-model:show="moreOpen" preset="card" class="legacy-week-modal" title="手动清单与高级规则">
         <PlanEditor v-if="moreOpen" :accounts="accounts.filter(a=>a.id===accountId)" :target="{accountId,planId:legacyId}" :allowed-ids="week.more.map(p=>p.id)" :module-defaults="week.module_defaults" @open="r=>emit('open',r)" @saved="legacySaved"/>
+      </NModal>
+      <NModal v-model:show="archiveModal" preset="card" class="week-modal" title="保存当前整周配置为存档">
+        <p class="run-site-note">将当前 7 天全部时段与账号常用模块配置另存为一份整周存档，后续可随时一键切换回这份周计划。</p>
+        <NInput v-model:value="archiveName" placeholder="例如：工作日省流 / 周末双倍清体 / 长假挂机" maxlength="80" @keyup.enter="submitArchive()"/>
+        <template #footer><div class="week-modal-actions"><NButton @click="archiveModal=false">取消</NButton><NButton type="primary" :loading="archiveBusy" :disabled="!archiveName.trim()" @click="submitArchive()">保存存档</NButton></div></template>
       </NModal>
     </template>
   </div>
@@ -241,6 +344,31 @@ async function estimate(){
 .account-symbol {
   color: #416291;
   font-size: 23px;
+}
+
+.archive-bar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 12px 16px;
+  margin-bottom: 14px;
+  background: #ffffff;
+  border: 1px solid #e2e8f0;
+  border-radius: 10px;
+}
+
+.archive-select {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  flex: 1 1 280px;
+  min-width: 0;
+}
+
+.archive-select .n-select {
+  max-width: 340px;
 }
 
 .week-strip {

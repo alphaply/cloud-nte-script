@@ -10,6 +10,7 @@ import psutil
 from cloud_nte.browser import TaskError
 from cloud_nte.game.combat_observer import CombatObserver
 from cloud_nte.game.combat_resume import CombatResume
+from cloud_nte.game.latency import StageLatencyTracker
 from cloud_nte.game.mechanic_adapters import create_adapter
 from cloud_nte.game.rotation import RotationPlanner
 from cloud_nte.game.skill_mechanics import SkillTakeover
@@ -93,6 +94,7 @@ async def fight(
         "special_exits": 0,
     }
     input_ages, attack_intervals, switch_skill_delays = [], [], []
+    latency = StageLatencyTracker()
     last_attack = last_slot = None
     pending_skill = None
     switch_confirmed_at = None
@@ -149,6 +151,7 @@ async def fight(
                 "hud_to_input_ms": percentiles(input_ages),
                 "attack_interval_ms": percentiles(attack_intervals),
                 "switch_confirmed_to_skill_ms": percentiles(switch_skill_delays),
+                "stage_latency_ms": latency.summary(),
                 "process_tree_cpu_percent": round((cpu - cpu_start) / max(0.01, elapsed) * 100, 1),
                 "process_tree_rss_peak_mb": round(rss_peak / 1024**2, 1),
                 "capture_source": observer.latest.source if observer.latest else None,
@@ -279,6 +282,7 @@ async def fight(
                 if planner.pending_switch == hud.active_slot:
                     stats["switches_confirmed"] += 1
                     switch_confirmed_at = now
+                    latency.confirm_effect(tiles.captured_at)
                     event(
                         "switch_confirmed",
                         f"已确认切换至 {names[hud.active_slot - 1]}",
@@ -312,11 +316,18 @@ async def fight(
                     and not reading.ready
                 ):
                     stats["cooldown_transitions"] += 1
+                    latency.confirm_effect(tiles.captured_at)
                     pending_skill = None
                 elif now - sent_at > 2 or hud.active_slot != slot:
                     stats["unconfirmed_skill_inputs"] += 1
+                    latency.clear_pending()
                     pending_skill = None
+            t_frame = float(getattr(tiles, "captured_at", now))
+            t_detect = float(getattr(observer, "last_detected_at", None) or time.monotonic())
+            if t_detect < t_frame:
+                t_detect = time.monotonic()
             decision = planner.decide(hud, now)
+            t_decide = time.monotonic()
             if decision.kind == "switch_failed":
                 raise TaskError(
                     "combat_switch_unconfirmed",
@@ -359,7 +370,16 @@ async def fight(
                     switch_skill_delays.append((input_at - switch_confirmed_at) * 1000)
                     switch_confirmed_at = None
             await execute_input(game, decision)
-            planner.sent(decision, time.monotonic())
+            t_input_sent = time.monotonic()
+            latency.record_cycle(
+                t_frame=t_frame,
+                t_detect=t_detect,
+                t_decide=t_decide,
+                t_input_sent=t_input_sent,
+                frame_ms=getattr(tiles, "latency_ms", None),
+                expect_effect=decision.kind in {"skill", "switch"},
+            )
+            planner.sent(decision, t_input_sent)
             counter = {"skill": "skill_inputs", "dodge": "dodges", "attack": "attack_clicks",
                        "jump_attack": "attack_clicks"}.get(
                 decision.kind
