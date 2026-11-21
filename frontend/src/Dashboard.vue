@@ -21,7 +21,7 @@ import { diagnosticEvent, durationLabel, loadRunEvents, mergeRunEvents } from '.
 import AccountActivityPanel from './AccountActivity.vue'
 import AccessSettings from './AccessSettings.vue'
 import AccountShare from './AccountShare.vue'
-import { THEME_PRESETS, currentThemeId, setTheme } from './theme'
+import ThemePicker from './ThemePicker.vue'
 
 const message = useMessage(), dialog = useDialog()
 const authenticated = ref(false), booting = ref(true), token = ref(''), busy = ref(false)
@@ -316,20 +316,7 @@ onBeforeUnmount(() => {
     </div>
     <div class="login-form">
       <div class="login-theme-row">
-        <div class="theme-switcher" role="group" aria-label="界面主题配色">
-          <button
-            v-for="preset in THEME_PRESETS"
-            :key="preset.id"
-            type="button"
-            class="theme-pill"
-            :aria-pressed="currentThemeId === preset.id"
-            :title="preset.name + ' · ' + preset.tagline"
-            @click="setTheme(preset.id)"
-          >
-            <span class="theme-swatch" :style="{ background: preset.swatch }" aria-hidden="true"></span>
-            <span class="theme-pill-label">{{ preset.name }}</span>
-          </button>
-        </div>
+        <ThemePicker />
       </div>
       <span class="eyebrow">CONSOLE ACCESS</span>
       <h2>进入控制台</h2>
@@ -364,21 +351,8 @@ onBeforeUnmount(() => {
       <header class="topbar">
         <div class="breadcrumb">工作空间 <span>/</span> {{ title }}</div>
         <div class="topbar-right">
-          <div class="theme-switcher" role="group" aria-label="界面主题配色">
-            <button
-              v-for="preset in THEME_PRESETS"
-              :key="preset.id"
-              type="button"
-              class="theme-pill"
-              :aria-pressed="currentThemeId === preset.id"
-              :title="preset.name + ' · ' + preset.tagline"
-              @click="setTheme(preset.id)"
-            >
-              <span class="theme-swatch" :style="{ background: preset.swatch }" aria-hidden="true"></span>
-              <span class="theme-pill-label">{{ preset.name }}</span>
-            </button>
-          </div>
           <span class="local-badge">● {{ shareId ? '账号专属视图' : '主控台' }}</span>
+          <ThemePicker />
         </div>
       </header>
       <div class="page-content">
