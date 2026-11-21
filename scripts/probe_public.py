@@ -5,8 +5,8 @@ import asyncio
 import json
 from pathlib import Path
 
-from cloud_nte.browser import BrowserSession, CloudSite
-from cloud_nte.config import Settings
+from cloud_nte.core.config import Settings
+from cloud_nte.runtime.browser import BrowserSession, CloudSite
 
 
 async def main(headed=False):

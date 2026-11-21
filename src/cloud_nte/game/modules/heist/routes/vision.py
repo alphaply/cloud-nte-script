@@ -8,9 +8,10 @@ from pathlib import Path
 import cv2
 import numpy as np
 
-from cloud_nte.game.combat_hud import reference_frame
+from cloud_nte.game.combat.combat_hud import reference_frame
 
 ROOT = Path(__file__).with_name("assets")
+EXIT1_PROMPT_REGION = (1184, 463, 200, 248)
 REGIONS = {
     # OK-NTE lock-pick prompt at 1080p, expanded by 0.002 screen widths and 0.05 heights.
     "prompt": (1162, 522, 35, 136),
@@ -61,6 +62,17 @@ def exit_closed(tile):
 
 
 @lru_cache(maxsize=1)
+def exit1_prompt_pattern():
+    return cv2.imread(str(ROOT / "exit1_prompt.png"), cv2.IMREAD_GRAYSCALE)
+
+
+def exit1_prompt_visible(tile):
+    gray = cv2.cvtColor(tile, cv2.COLOR_BGR2GRAY)
+    scores = cv2.matchTemplate(gray, exit1_prompt_pattern(), cv2.TM_CCOEFF_NORMED)
+    return cv2.minMaxLoc(scores)[1] >= .75
+
+
+@lru_cache(maxsize=1)
 def interaction_mask():
     rim = cv2.inRange(templates()["interactable"], (119, 71, 197), (133, 78, 221))
     return cv2.dilate(rim, np.ones((4, 4), np.uint8))
@@ -80,6 +92,25 @@ def match(pixels, name, threshold=.8):
         return point[0] + pattern.shape[1] / 2, point[1] + pattern.shape[0] / 2
 
 
+@lru_cache(maxsize=1)
+def health_slash_mask():
+    h, w = templates()["health_bar_slash"].shape[:2]
+    mask = np.full((h, w), 255, np.uint8)
+    # OK-NTE image_utils.mask_corners defaults to top-left and bottom-right.
+    corners = [np.int32([(0, 0), (int(w * .5555), 0), (0, int(h * .8571))]),
+               np.int32([(w, h), (int(w * (1 - .5555)), h), (w, int(h * (1 - .8571)))])]
+    return cv2.fillPoly(mask, corners, 0)
+
+
+def cankou_elevator_hud(team):
+    pattern = templates()["health_bar_slash"]
+    # is_in_team search bounds at 1080p, relative to the existing team tile.
+    x, y, _, _ = REGIONS["team"]
+    region = team[996 - y:1026 - y, 936 - x:987 - x]
+    scores = cv2.matchTemplate(region, pattern, cv2.TM_CCOEFF_NORMED, mask=health_slash_mask())
+    return bool(np.nan_to_num(scores, nan=-1, posinf=-1, neginf=-1).max() >= .7)
+
+
 def extraction_confirm(pixels):
     # AutoHeistTask.exit_heist restricts find_confirm to this second-dialog box.
     x, y, right, bottom = (round(v * size) for v, size in
@@ -97,6 +128,22 @@ def on_screen(pixels, name, threshold=.8):
     hit = match(screen[y:y + h, x:x + w], name, threshold)
     if hit:
         return (x + hit[0]) / 1920, (y + hit[1]) / 1080
+
+
+@lru_cache(maxsize=1)
+def xiaozhi_name_template():
+    return cv2.imread(str(ROOT / "xiaozhi_name.png"), cv2.IMREAD_GRAYSCALE)
+
+
+def xiaozhi_interaction(pixels):
+    prompt = on_screen(pixels, "interactable", .7)
+    if not prompt:
+        return False
+    x, y = round(prompt[0] * 1920), round(prompt[1] * 1080)
+    screen = reference_frame(pixels)
+    name = cv2.cvtColor(screen[y-22:y+22, x+14:x+92], cv2.COLOR_BGR2GRAY)
+    scores = cv2.matchTemplate(name, xiaozhi_name_template(), cv2.TM_CCOEFF_NORMED)
+    return cv2.minMaxLoc(scores)[1] >= .80
 
 
 def intro_skip_button(tile):
@@ -162,7 +209,7 @@ def lock_active(pixels):
         _, score, _, (x, y) = cv2.minMaxLoc(scores)
         if score > best_score:
             best_score, best_coverage = score, coverage[y, x]
-    return best_score >= .75 and best_coverage >= .65
+    return bool(best_score >= .75 and best_coverage >= .65)
 
 
 _ENEMY_BAR_FRAME = """() => {

@@ -3,11 +3,12 @@ from unittest.mock import AsyncMock, Mock
 
 import pytest
 
-from cloud_nte.browser import TaskError
-from cloud_nte.game import cultivation, farming, runner
-from cloud_nte.game.cultivation import CultivationRead, source_target
-from cloud_nte.game.visual import TextHit
-from cloud_nte.routine import FarmTarget, RoutineConfig
+from cloud_nte.game import runner
+from cloud_nte.game.common.visual import TextHit
+from cloud_nte.game.modules.stamina import cultivation, farming
+from cloud_nte.game.modules.stamina.cultivation import CultivationRead, source_target
+from cloud_nte.planning.routine import FarmTarget, RoutineConfig
+from cloud_nte.runtime.browser import TaskError
 
 WEEKLY = FarmTarget(category="weekly", target_name="贵腐巢母")
 NORMAL = FarmTarget(category="ability", target_name="小心鸽子")
@@ -41,7 +42,7 @@ def setup(monkeypatch):
 
     monkeypatch.setattr(farming, "read_cultivation", read)
     monkeypatch.setattr(farming, "read_allowance", allowance)
-    monkeypatch.setattr(farming, "read_recommended_console", recommendation)
+    monkeypatch.setattr(cultivation, "read_recommended_console", recommendation)
     monkeypatch.setattr(farming, "domain_round", run)
     monkeypatch.setattr(farming, "weekly_round", run)
     return SimpleNamespace(
@@ -49,21 +50,20 @@ def setup(monkeypatch):
     )
 
 
-async def test_weekly_zero_farms_live_recommendation_with_shared_budget(setup):
+async def test_weekly_zero_leaves_other_materials_untouched(setup):
     result = await farming.stamina(setup.game, RoutineConfig(stamina_budget=80))
-    assert setup.attempts == ["console", "console"]
-    assert result.status == "succeeded" and result.details["stamina_spent"] == 80
-    assert result.details["recommended_consoles"] == [RECOMMENDED]
-    assert len(result.details["fallbacks"]) == 1
-    assert setup.allowance.await_count == 2
+    assert not setup.attempts and result.details["stamina_spent"] == 0
+    assert not result.details["fallbacks"]
+    setup.recommendation.assert_not_awaited()
 
 
-async def test_weekly_refresh_during_run_restores_material_priority(setup):
+async def test_new_run_checks_refreshed_allowance(setup):
     setup.allowance.side_effect = [0, 3]
-    result = await farming.stamina(setup.game, RoutineConfig(stamina_budget=100))
-    assert setup.attempts == ["console", "weekly"]
-    assert result.details["stamina_spent"] == 100
-    assert result.details["plan"]["targets"][0]["category"] == "weekly"
+    config = RoutineConfig(stamina_budget=60)
+    await farming.stamina(setup.game, config)
+    result = await farming.stamina(setup.game, config)
+    assert setup.attempts == ["weekly"]
+    assert result.details["stamina_spent"] == 60
 
 
 @pytest.mark.parametrize(

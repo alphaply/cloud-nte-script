@@ -1,0 +1,16 @@
+{
+  "source": "项目原创分类占位图",
+  "license": "项目自有，无第三方素材",
+  "version": "通用图形，无游戏版本依赖",
+  "icons": {
+    "coins": "coins.png",
+    "character_exp": "character_exp.png",
+    "arc_exp": "arc_exp.png",
+    "ability": "ability.png",
+    "arc": "arc.png",
+    "console": "console.png",
+    "hunter": "hunter.png",
+    "weekly": "weekly.png",
+    "material": "material.png"
+  }
+}

@@ -3,10 +3,10 @@ from unittest.mock import AsyncMock, Mock
 
 import pytest
 
-from cloud_nte.browser import TaskError
-from cloud_nte.game import city
-from cloud_nte.game.visual import TextHit
-from cloud_nte.routine import RoutineConfig
+from cloud_nte.game.common.visual import TextHit
+from cloud_nte.game.modules.city import city
+from cloud_nte.planning.routine import RoutineConfig
+from cloud_nte.runtime.browser import TaskError
 
 
 def hit(text, score=0.99):
@@ -189,7 +189,7 @@ async def test_time_reserve_prevents_starting_an_unfinishable_round(monkeypatch)
 
 
 def setup_round(monkeypatch, *, before=4, after=0, reward=True):
-    from cloud_nte.game import city_performance
+    from cloud_nte.game.modules.city import city_performance
 
     monkeypatch.setattr(city_performance, "settlement_stars", lambda _: 3)
     monkeypatch.setattr(city, "require_stage", AsyncMock())
@@ -314,7 +314,7 @@ async def test_goal_marker_requires_gold_at_both_viewport_sizes(scale, gold):
     import cv2
     import numpy as np
 
-    from cloud_nte.game.visual import GameFrame, VisualGame
+    from cloud_nte.game.common.visual import GameFrame, VisualGame
 
     asset = cv2.imread("src/cloud_nte/game/assets/owner_goal.png")
     asset = cv2.resize(asset, None, fx=scale, fy=scale, interpolation=cv2.INTER_AREA)

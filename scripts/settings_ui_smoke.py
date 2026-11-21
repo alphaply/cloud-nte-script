@@ -16,7 +16,7 @@ from pathlib import Path
 import httpx
 from playwright.async_api import async_playwright, expect
 
-from cloud_nte.config import Settings
+from cloud_nte.core.config import Settings
 
 ROOT = Path(__file__).resolve().parents[1]
 
@@ -250,7 +250,7 @@ def main():
            "CLOUD_NTE_AUTH_ENABLED": "false", "CLOUD_NTE_HEADLESS": "true"}
     with (output / "server.log").open("w", encoding="utf-8") as log:
         server = subprocess.Popen(
-            [sys.executable, "-m", "uvicorn", "cloud_nte.api:create_app", "--factory",
+            [sys.executable, "-m", "uvicorn", "cloud_nte.web.api:create_app", "--factory",
              "--host", "127.0.0.1", "--port", str(port)],
             cwd=ROOT, env=env, stdout=log, stderr=subprocess.STDOUT,
             creationflags=subprocess.CREATE_NO_WINDOW if sys.platform == "win32" else 0,

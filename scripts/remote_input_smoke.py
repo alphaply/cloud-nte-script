@@ -10,9 +10,9 @@ from pathlib import Path
 import httpx
 from playwright.async_api import async_playwright
 
-from cloud_nte.browser import CloudSite
-from cloud_nte.config import Settings
-from cloud_nte.worker import worker_main
+from cloud_nte.core.config import Settings
+from cloud_nte.orchestration.worker import worker_main
+from cloud_nte.runtime.browser import CloudSite
 
 ROOT = Path(__file__).resolve().parents[1]
 BASE = "http://127.0.0.1:8768"
@@ -137,7 +137,7 @@ def main():
     if args.serve:
         import uvicorn
 
-        from cloud_nte.api import create_app
+        from cloud_nte.web.api import create_app
 
         uvicorn.run(
             create_app(Settings(data_dir=DATA, auth_enabled=True), worker_target=fixture_worker),

@@ -7,9 +7,9 @@ import pytest
 from PIL import Image
 from pydantic import ValidationError
 
-from cloud_nte.browser import TaskError
-from cloud_nte.game import gifts
-from cloud_nte.routine import GiftTarget, RoutineConfig
+from cloud_nte.game.modules.gifts import gifts
+from cloud_nte.planning.routine import GiftTarget, RoutineConfig
+from cloud_nte.runtime.browser import TaskError
 
 
 @pytest.mark.parametrize("daily,character", [(0, 3), (10, 3), (4, 1)])
@@ -200,7 +200,7 @@ async def test_preference_badge_is_local_to_its_gift_card(scale):
     import cv2
     import numpy as np
 
-    from cloud_nte.game.visual import GameFrame, VisualGame
+    from cloud_nte.game.common.visual import GameFrame, VisualGame
 
     pixels = np.zeros((1080, 1920, 3), np.uint8)
     icon = cv2.imread("src/cloud_nte/game/assets/gift_liked.png")

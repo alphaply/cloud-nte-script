@@ -8,12 +8,12 @@ from collections import deque
 from dataclasses import dataclass
 from types import SimpleNamespace
 
-from cloud_nte.browser import TaskError
-from cloud_nte.game.combat_capture import TILES, VideoTileSource
-from cloud_nte.game.combat_hud import portrait_tiles
+from cloud_nte.game.combat.combat_capture import TILES, VideoTileSource
+from cloud_nte.game.combat.combat_hud import portrait_tiles
+from cloud_nte.game.common.visual import normalized_text
 from cloud_nte.game.modules.heist.routes import vision
 from cloud_nte.game.modules.heist.routes.base import AbortException, Timer
-from cloud_nte.game.visual import normalized_text
+from cloud_nte.runtime.browser import TaskError
 
 KEY_NAMES = {"lshift": "ShiftLeft", "shift": "ShiftLeft", "space": "Space", "esc": "Escape"}
 FLOOR_REGION = (.012, .220, .235, .08)
@@ -50,10 +50,12 @@ class BrowserHeist:
         self.source = VideoTileSource(game)
         portraits = {f"slot{i}": TILES[f"slot{i}"][:4] for i in range(1, 5)}
         self.source.set_extra_regions({**portraits, **vision.REGIONS}, include_combat=False)
+        self.exit1_source = None
         self.video_lock = asyncio.Lock()
         self.latest = None
         self.pick_lock = asyncio.Lock()
         self.pick_at = None
+        self.guard_exit1_pick = False
         self.scroll_sign = -1
         self.scroll_steps = 0
         self.last_interval_at = {}
@@ -93,6 +95,8 @@ class BrowserHeist:
             self.held_buttons.clear()
             await self.inputs.release()
         await self.source.close()
+        if self.exit1_source is not None:
+            await self.exit1_source.close()
         if self.pointer:
             try:
                 await self.pointer.detach()
@@ -264,9 +268,43 @@ class BrowserHeist:
             self.event("mouse_up", key=key, x=x, y=y)
 
     async def quick_pick(self):
+        exit1_clear_after = 0.0
+        clear_since = None
         try:
             while True:
                 await asyncio.sleep(.01)
+                if self.pick_at is None or time.monotonic() < self.pick_at:
+                    continue
+                if self.guard_exit1_pick:
+                    # Sample on the picker task, outside the input lock so movement and F-up
+                    # never wait for a video frame. Recheck the schedule before sending input.
+                    scheduled = self.pick_at
+                    if self.exit1_source is None:
+                        self.exit1_source = VideoTileSource(self.game, capture_key="__heistExit1Capture")
+                        self.exit1_source.set_extra_regions(
+                            {"exit": vision.REGIONS["exit"], "exit1_prompt": vision.EXIT1_PROMPT_REGION},
+                            include_combat=False,
+                        )
+                    frame = await self.fresh_tiles(self.exit1_source, timeout=2)
+                    if self.pick_at != scheduled or not self.guard_exit1_pick:
+                        continue
+                    if vision.match(frame.tile("exit"), "heist_exit_panel"):
+                        raise AbortException("1 号撤离预览再次打开，已停止藏品段回放")
+                    now = time.monotonic()
+                    if vision.exit1_prompt_visible(frame.tile("exit1_prompt")):
+                        # On the recorded transition the label faded one pick tick before
+                        # the preview appeared. Keep sampling through that gap.
+                        exit1_clear_after = now + .5
+                        clear_since = None
+                    elif clear_since is None:
+                        clear_since = now
+                    elif now - clear_since >= 2.0:
+                        # The exit is behind us. Resume OK-NTE's normal background F cadence.
+                        self.guard_exit1_pick = False
+                        self.event("exit1_pick_guard_finished")
+                    if now < exit1_clear_after:
+                        self.pick_at = now + .2
+                        continue
                 async with self.pick_lock:
                     began = time.monotonic()
                     if self.pick_at is None or began < self.pick_at:
@@ -498,9 +536,12 @@ class BrowserHeist:
         return not await self.find_interac()
 
     async def wait_and_interact(self, direction=None, interact=True, key_up_sleep=.7,
-                                is_lock=False, time_out=10, raise_timeout=True, allow_blocked=False):
+                                is_lock=False, time_out=10, raise_timeout=None, allow_blocked=False):
         self.interaction_number += 1
         label = f"交互 {self.interaction_number}"
+        cankou = self.roles["route"] == "C"
+        if raise_timeout is None:
+            raise_timeout = not cankou
         found = await self.wait_until(self.find_interac, time_out=time_out)
         if interact and direction is not None:
             await self.send_key_up(direction, after_sleep=key_up_sleep)
@@ -516,6 +557,12 @@ class BrowserHeist:
         if is_lock:
             lock_started = await self.wait_until(self.is_lock_pick_active, settle_time=.5, time_out=2)
             lock_finished = await self.wait_until(self.lock_pick_finished, settle_time=.5)
+        if cankou:
+            # AutoHeistTask.wait_and_interact returns the final F state for locks.
+            result = not await self.find_interac() if is_lock else True
+            message = "已确认开锁" if is_lock and lock_started and lock_finished else "已尝试互动"
+            self.result_log("prompt", f"{label} {message}", prompt_gone=gone)
+            return result
         if not gone or (is_lock and not (lock_started and lock_finished)):
             # Two Sakiri doors have an upstream guard/combat branch while F remains visible.
             reason = "提示未消失" if not gone else "未确认撬锁开始或结束"
@@ -629,22 +676,35 @@ class BrowserHeist:
 
     async def confirm_floor(self, expected):
         try:
-            await self.game.wait_text([f"LG{expected}", FLOOR_TITLES[expected]], FLOOR_REGION,
-                                      contains=True, timeout=5)
+            if expected == 1:
+                await self.game.wait_text("办公层", FLOOR_REGION, contains=True, timeout=12)
+            else:
+                await self.game.wait_text([f"LG{expected}", FLOOR_TITLES[expected]], FLOOR_REGION,
+                                          contains=True, timeout=5)
         except TaskError as error:
             if error.code != "game_page_not_recognized":
                 raise
             raise AbortException(f"未在楼层栏确认 LG{expected} {FLOOR_TITLES[expected]}") from error
 
+    async def team_hud_matches(self, visible):
+        if self.roles["route"] == "C":
+            present = vision.cankou_elevator_hud((await self.tiles()).tile("team"))
+        else:
+            present = await self.team_visible()
+        return present == visible
+
     async def wait_team_ui_settle(self, expected):
-        hidden = await self.wait_until(self.team_hidden, time_out=1)
-        if not await self.wait_until(self.team_visible, time_out=30, settle_time=.25):
+        if expected == 1 and self.roles["route"] == "C":
+            await self.confirm_floor(1)
+            self.floor = 1
+            self.finish_stage("elevator1")
+            return
+        await self.wait_until(lambda: self.team_hud_matches(False), time_out=1)
+        if not await self.wait_until(lambda: self.team_hud_matches(True), time_out=30, settle_time=.25):
             raise AbortException(f"前往 LG{expected} 的电梯转场后未看到稳定队伍 HUD")
-        await self.sleep(.1)
+        await self.sleep(.1)  # BaseNTETask.wait_in_team after a stable HUD.
         stage = f"elevator{expected}"
-        # Keep OCR off the recorded movement. Read the floor only for a diagnostic
-        # endpoint or when we missed the HUD disappearing during the transition.
-        verify_floor = stage in (self.stop_after, self.verify_start) or not hidden
+        verify_floor = stage in (self.stop_after, self.verify_start)
         if verify_floor:
             await self.confirm_floor(expected)
         self.floor = expected

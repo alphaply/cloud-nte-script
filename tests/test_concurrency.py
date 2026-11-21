@@ -3,9 +3,9 @@ import time
 
 from sqlalchemy import select
 
-from cloud_nte.controller import Controller
-from cloud_nte.db import make_database
-from cloud_nte.models import Account, AppPreference, Run
+from cloud_nte.core.db import make_database
+from cloud_nte.core.models import Account, AppPreference, Run
+from cloud_nte.orchestration.controller import Controller
 from tests.fake_worker import fake_worker
 
 

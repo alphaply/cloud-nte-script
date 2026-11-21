@@ -3,7 +3,7 @@ from unittest.mock import AsyncMock
 
 import pytest
 
-from cloud_nte.game.inspection_actions import dispatch, preflight_reload
+from cloud_nte.game.inspection.actions import dispatch, preflight_reload
 
 
 def test_reload_preflight_detects_incomplete_edit_without_executing_source(tmp_path):

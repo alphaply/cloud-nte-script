@@ -5,7 +5,7 @@ from unittest.mock import AsyncMock
 
 import pytest
 
-from cloud_nte.game.inspection_stream import MonitorTiming
+from cloud_nte.game.inspection.stream import MonitorTiming
 
 
 async def test_heartbeat_keeps_running_during_evaluate_wait_with_bounded_buffer():

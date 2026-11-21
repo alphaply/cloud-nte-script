@@ -6,12 +6,12 @@ from unittest.mock import AsyncMock, Mock
 import pytest
 from sqlalchemy import select
 
-from cloud_nte.game.checklist_farming import checklist_stamina
-from cloud_nte.game.cultivation import CultivationRead
-from cloud_nte.models import Account, RoutinePlan, Run, RunEvent, Schedule
-from cloud_nte.plans import PlanInput, legacy_modules, migrate_plans, module_config
-from cloud_nte.progress import recover_progress
-from cloud_nte.routine import FarmTarget, RoutineConfig
+from cloud_nte.core.models import Account, RoutinePlan, Run, RunEvent, Schedule
+from cloud_nte.game.modules.stamina.cultivation import CultivationRead
+from cloud_nte.game.modules.stamina.task import checklist_stamina
+from cloud_nte.orchestration.progress import recover_progress
+from cloud_nte.planning.plans import PlanInput, legacy_modules, migrate_plans, module_config
+from cloud_nte.planning.routine import FarmTarget, RoutineConfig
 
 
 def test_independent_queue_snapshots_and_stale_edits(client, app, account):
@@ -95,7 +95,7 @@ def test_plan_ownership_validation_and_schedule_sync(client, account):
 def test_weekday_migration_preserves_rest_days_and_weekly_only(app, client, account):
     config = RoutineConfig(
         use_weekday_plan=True,
-        weekday_targets={1: [], 2: [FarmTarget(runs=5)]},
+        weekday_targets={1: [], 2: [FarmTarget(category="coins", target_name="硬币记", runs=5)]},
         default_targets=[FarmTarget(category="coins", runs=2)],
         weekly={"targets": ["周本"]},
     )
@@ -131,14 +131,14 @@ def test_weekday_migration_preserves_rest_days_and_weekly_only(app, client, acco
 
 @pytest.fixture
 def farming_sim(monkeypatch):
-    from cloud_nte.game import cultivation, farming, weekly
+    from cloud_nte.game.modules.stamina import cultivation, farming, weekly
 
     state = SimpleNamespace(stamina=120, remaining=3, cultivation=0, order=[])
     game = SimpleNamespace(ctx=SimpleNamespace(emit=Mock(), log=Mock(), account_state={}))
 
     async def read(_):
         if state.cultivation:
-            return CultivationRead("configured", [FarmTarget(target_name="培养")])
+            return CultivationRead("configured", [FarmTarget(category="ability", target_name="小心鸽子")])
         return CultivationRead("configured")
 
     async def round_(_, target, config, ledger, remaining=None):
@@ -161,7 +161,7 @@ def farming_sim(monkeypatch):
             ledger.weekly_claims += 1
             record["remaining"] = state.remaining
         state.order.append(target.target_name)
-        if target.target_name == "培养":
+        if target.target_name == "小心鸽子":
             state.cultivation -= 1
         return record
 
@@ -180,11 +180,11 @@ def farming_sim(monkeypatch):
 
 async def test_fixed_quota_is_partial_and_next_invocation_uses_own_quota(farming_sim):
     game, state, _ = farming_sim
-    morning = RoutineConfig(prefer_game_cultivation=False, default_targets=[FarmTarget(runs=5)])
+    morning = RoutineConfig(prefer_game_cultivation=False, default_targets=[FarmTarget(category="coins", target_name="硬币记", runs=5)])
     result = await checklist_stamina(game, morning)
     assert result.status == "partial" and result.details["completed_count"] == 3
     state.stamina = 200
-    evening = morning.model_copy(update={"default_targets": [FarmTarget(runs=2)]})
+    evening = morning.model_copy(update={"default_targets": [FarmTarget(category="coins", target_name="硬币记", runs=2)]})
     result = await checklist_stamina(game, evening)
     assert result.status == "succeeded" and len(result.details["claims"]) == 2
     assert state.stamina == 120
@@ -194,14 +194,14 @@ async def test_cultivation_does_not_inherit_manual_quota_and_then_runs_chain(far
     game, state, _ = farming_sim
     state.stamina, state.cultivation = 280, 6
     result = await checklist_stamina(
-        game, RoutineConfig(default_targets=[FarmTarget(target_name="手动", runs=1)])
+        game, RoutineConfig(stamina_budget=280, after_cultivation="list", default_targets=[FarmTarget(category="coins", target_name="硬币记", runs=1)])
     )
-    assert state.order == ["培养"] * 6 + ["手动"]
+    assert state.order == ["小心鸽子"] * 6 + ["硬币记"]
     assert result.details["stamina_spent"] == 280
 
 
 async def test_cultivation_weekly_exhaustion_and_zero_cache(farming_sim, monkeypatch):
-    from cloud_nte.game import cultivation
+    from cloud_nte.game.modules.stamina import cultivation
 
     game, state, allowance = farming_sim
     state.remaining = 0
@@ -218,22 +218,22 @@ async def test_cultivation_weekly_exhaustion_and_zero_cache(farming_sim, monkeyp
         ),
     )
     result = await checklist_stamina(game, RoutineConfig())
-    assert state.order == ["推荐"] * 3 and result.status == "succeeded"
+    assert state.order == [] and result.details["stop_reason"] == "cultivation_blocked"
     allowance.assert_not_awaited()
     game.ctx.account_state["weekly_remaining"]["observed_at"] -= 8 * 86400
     await checklist_stamina(game, RoutineConfig(cultivation_fallback="keep"))
-    allowance.assert_awaited_once()
+    allowance.assert_not_awaited()  # Unadapted weekly routes never open the game guide.
 
 
-async def test_configured_weekly_only_when_cultivation_has_no_weekly(farming_sim):
+async def test_cultivation_only_executes_missing_materials(farming_sim):
     game, state, allowance = farming_sim
     state.stamina, state.cultivation = 140, 1
     config = RoutineConfig(
         weekly={"targets": ["周本"], "max_rewards": 1}, cultivation_fallback="keep"
     )
     result = await checklist_stamina(game, config)
-    assert state.order == ["周本", "培养"] and result.details["stamina_spent"] == 100
-    allowance.assert_awaited_once()
+    assert state.order == ["小心鸽子"] and result.details["stamina_spent"] == 40
+    allowance.assert_not_awaited()
 
 
 def test_progress_keeps_repeated_partial_modules(app, client, account):
@@ -291,7 +291,7 @@ def test_statistics_keep_consumption_and_cultivation_without_balance_cards(app, 
 
 
 async def test_disabled_diagnostic_screenshot_does_not_capture_or_write(tmp_path):
-    from cloud_nte.game.visual import VisualGame
+    from cloud_nte.game.common.visual import VisualGame
 
     game = SimpleNamespace(
         ctx=SimpleNamespace(diagnostics={"screenshots": False}, artifact_dir=tmp_path),
@@ -309,18 +309,19 @@ def test_diagnostic_preferences_survive_api_round_trip(client):
     assert client.get(path).json() == value
 
 
-async def test_manual_budget_does_not_limit_cultivation_or_requested_cleanup(farming_sim):
+async def test_chain_and_cleanup_share_the_manual_limit(farming_sim):
     game, state, _ = farming_sim
     state.stamina, state.cultivation = 280, 2
     config = RoutineConfig(
-        default_targets=[FarmTarget(target_name="手动", runs=5)],
+        after_cultivation="list",
+        default_targets=[FarmTarget(category="coins", target_name="硬币记", runs=5)],
         manual_stamina_limit=40,
         clear_remaining=True,
     )
     result = await checklist_stamina(game, config)
-    assert state.order == ["培养"] * 2 + ["手动"] * 5
+    assert state.order == ["小心鸽子"] * 2 + ["硬币记"]
     assert result.details["completed_count"] == 1
-    assert result.details["stamina_spent"] == 280
+    assert result.details["stamina_spent"] == 120
     assert result.status == "partial"
 
 
@@ -338,7 +339,7 @@ def test_verified_overworld_is_available_and_safes_remain_gated(client, account)
 
 
 def test_heist_is_available_in_stored_plans_and_catalog(client, account):
-    from cloud_nte.plans import PlanInput
+    from cloud_nte.planning.plans import PlanInput
 
     legacy = {"route": "C", "fighter_slots": [4, 1], "avoid_method": "g", "max_rounds": 0}
     stored = {"name": "旧清单", "defaults": {"heist": legacy},
@@ -353,7 +354,7 @@ def test_heist_is_available_in_stored_plans_and_catalog(client, account):
 
 
 def test_stamina_team_slot_is_optional_per_module(client, account):
-    from cloud_nte.plans import ModuleInstance, module_config
+    from cloud_nte.planning.plans import ModuleInstance, module_config
 
     path = f"/api/v1/accounts/{account['id']}/plans"
     modules = [{"kind": "stamina", "params": {"combat_team_slot": slot}} for slot in (5, None)]

@@ -5,7 +5,7 @@ import cv2
 import numpy as np
 import pytest
 
-from cloud_nte.game.visual import TextHit, VisualGame, merge_marker_scales
+from cloud_nte.game.common.visual import TextHit, VisualGame, merge_marker_scales
 
 
 @pytest.mark.parametrize("kind", ["tower", "phone"])

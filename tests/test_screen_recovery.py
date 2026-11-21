@@ -5,10 +5,11 @@ from unittest.mock import AsyncMock, Mock
 
 import pytest
 
-from cloud_nte.browser import TaskError
-from cloud_nte.game import runner, screen_recovery
-from cloud_nte.game.visual import TextHit, VisualGame
-from cloud_nte.routine import RoutineConfig
+from cloud_nte.game import runner
+from cloud_nte.game.common import screen_recovery
+from cloud_nte.game.common.visual import TextHit, VisualGame
+from cloud_nte.planning.routine import RoutineConfig
+from cloud_nte.runtime.browser import TaskError
 
 
 def income_hits():

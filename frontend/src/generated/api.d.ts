@@ -91,6 +91,23 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/accounts/{account_id}/stamina-preview": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Stamina Preview */
+        post: operations["stamina_preview_api_v1_accounts__account_id__stamina_preview_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/accounts/{account_id}/statistics": {
         parameters: {
             query?: never;
@@ -161,6 +178,57 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/accounts/{account_id}/week-plan/archives": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Save Week Archive */
+        post: operations["save_week_archive_api_v1_accounts__account_id__week_plan_archives_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/accounts/{account_id}/week-plan/archives/{archive_id}/apply": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Apply Week Archive */
+        post: operations["apply_week_archive_api_v1_accounts__account_id__week_plan_archives__archive_id__apply_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/accounts/{account_id}/week-plan/archives/{archive_id}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post?: never;
+        /** Delete Week Archive */
+        delete: operations["delete_week_archive_api_v1_accounts__account_id__week_plan_archives__archive_id__delete"];
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/settings/execution": {
         parameters: {
             query?: never;
@@ -207,6 +275,24 @@ export interface paths {
         /** Capacity */
         get: operations["capacity_api_v1_system_resources_get"];
         put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/settings/vision-llm": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Vision Llm */
+        get: operations["vision_llm_api_v1_settings_vision_llm_get"];
+        /** Save Vision Llm */
+        put: operations["save_vision_llm_api_v1_settings_vision_llm_put"];
         post?: never;
         delete?: never;
         options?: never;
@@ -783,6 +869,11 @@ export interface components {
         AccountInput: {
             /** Name */
             name: string;
+            /**
+             * Note
+             * @default
+             */
+            note: string;
             /** Expected Uid */
             expected_uid?: string | null;
             /** Login Phone */
@@ -797,6 +888,11 @@ export interface components {
         AccountView: {
             /** Name */
             name: string;
+            /**
+             * Note
+             * @default
+             */
+            note: string;
             /** Expected Uid */
             expected_uid?: string | null;
             /** Login Phone */
@@ -1284,6 +1380,11 @@ export interface components {
              */
             max_rounds: number | null;
             /**
+             * Continue On Failure
+             * @default false
+             */
+            continue_on_failure: boolean;
+            /**
              * Check Camera
              * @default true
              */
@@ -1324,11 +1425,8 @@ export interface components {
         };
         /** OverworldConfig */
         OverworldConfig: {
-            /**
-             * Team Slot
-             * @default 1
-             */
-            team_slot: number;
+            /** Team Slot */
+            team_slot?: number | null;
             /**
              * Vehicle
              * @default
@@ -1462,19 +1560,12 @@ export interface components {
         };
         /** RoutineConfig */
         RoutineConfig: {
-            cloud?: components["schemas"]["CloudParams"];
             /**
-             * Version
-             * @default 1
-             * @constant
-             */
-            version: 1;
-            /**
-             * Execution Style
-             * @default legacy
+             * After Cultivation
+             * @default stop
              * @enum {string}
              */
-            execution_style: "legacy" | "checklist";
+            after_cultivation: "stop" | "list";
             /**
              * Cultivation Fallback
              * @default console
@@ -1489,13 +1580,16 @@ export interface components {
             /** Manual Stamina Limit */
             manual_stamina_limit?: number | null;
             remaining_target?: components["schemas"]["FarmTarget"] | null;
-            /** Steps */
-            steps?: ("mail" | "stamina" | "coffee" | "furniture" | "courier" | "pearls" | "fountain" | "gifts" | "activity_rewards" | "weekly")[];
             /**
              * Prefer Game Cultivation
              * @default true
              */
             prefer_game_cultivation: boolean;
+            /**
+             * Prefer Double Claim
+             * @default true
+             */
+            prefer_double_claim: boolean;
             /**
              * Use Weekday Plan
              * @default false
@@ -1523,6 +1617,22 @@ export interface components {
              * @default 0
              */
             stamina_reserve: number;
+            weekly?: components["schemas"]["WeeklyConfig"];
+            cloud?: components["schemas"]["CloudParams"];
+            /**
+             * Version
+             * @default 1
+             * @constant
+             */
+            version: 1;
+            /**
+             * Execution Style
+             * @default legacy
+             * @enum {string}
+             */
+            execution_style: "legacy" | "checklist";
+            /** Steps */
+            steps?: ("mail" | "stamina" | "coffee" | "furniture" | "courier" | "pearls" | "fountain" | "gifts" | "activity_rewards" | "weekly")[];
             /**
              * Coffee Wait Seconds
              * @default 30
@@ -1543,7 +1653,6 @@ export interface components {
             /** Combat Team Slot */
             combat_team_slot?: number | null;
             combat?: components["schemas"]["CombatConfig"];
-            weekly?: components["schemas"]["WeeklyConfig"];
             city?: components["schemas"]["CityConfig"];
             witch?: components["schemas"]["WitchConfig"];
             heist?: components["schemas"]["HeistConfig"];
@@ -1706,6 +1815,85 @@ export interface components {
             /** Context */
             ctx?: Record<string, never>;
         };
+        /** VisionLLMSettings */
+        VisionLLMSettings: {
+            /**
+             * Enabled
+             * @default false
+             */
+            enabled: boolean;
+            /**
+             * Base Url
+             * @default
+             */
+            base_url: string;
+            /**
+             * Model
+             * @default gpt-4o-mini
+             */
+            model: string;
+            /** Api Key */
+            api_key?: string | null;
+            /**
+             * Clear Api Key
+             * @default false
+             */
+            clear_api_key: boolean;
+            /**
+             * Timeout Seconds
+             * @default 6
+             */
+            timeout_seconds: number;
+        };
+        /** VisionLLMView */
+        VisionLLMView: {
+            /** Enabled */
+            enabled: boolean;
+            /** Base Url */
+            base_url: string;
+            /** Model */
+            model: string;
+            /** Timeout Seconds */
+            timeout_seconds: number;
+            /** Api Key Configured */
+            api_key_configured: boolean;
+        };
+        /** WeekArchive */
+        WeekArchive: {
+            /** Id */
+            id: string;
+            /** Name */
+            name: string;
+            /** Updated At */
+            updated_at: number;
+            /** Timezone */
+            timezone: string;
+            /** Module Defaults */
+            module_defaults: {
+                [key: string]: {
+                    [key: string]: unknown;
+                };
+            };
+            /** Slots */
+            slots: components["schemas"]["WeekSlot"][];
+        };
+        /** WeekArchiveInput */
+        WeekArchiveInput: {
+            /** Archive Id */
+            archive_id?: string | null;
+            /** Name */
+            name: string;
+            /** Timezone */
+            timezone: string;
+            /** Module Defaults */
+            module_defaults: {
+                [key: string]: {
+                    [key: string]: unknown;
+                };
+            };
+            /** Slots */
+            slots: components["schemas"]["WeekSlot"][];
+        };
         /** WeekEdit */
         WeekEdit: {
             /** Revision */
@@ -1773,6 +1961,8 @@ export interface components {
             more: components["schemas"]["ExtraPlan"][];
             /** Cloud Checked Today */
             cloud_checked_today: boolean;
+            /** Archives */
+            archives?: components["schemas"]["WeekArchive"][];
         };
         /** WeeklyConfig */
         WeeklyConfig: {
@@ -1789,6 +1979,13 @@ export interface components {
             matchmaking_timeout_seconds: number;
             /** Targets */
             targets?: string[];
+            /** Weekdays */
+            weekdays?: number[];
+            /**
+             * Weekly Limit
+             * @default 3
+             */
+            weekly_limit: number;
             /**
              * Start Weekday
              * @default 1
@@ -2039,6 +2236,41 @@ export interface operations {
             };
         };
     };
+    stamina_preview_api_v1_accounts__account_id__stamina_preview_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                account_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["RoutineConfig"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": unknown;
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
     statistics_api_v1_accounts__account_id__statistics_get: {
         parameters: {
             query?: never;
@@ -2220,6 +2452,105 @@ export interface operations {
             };
         };
     };
+    save_week_archive_api_v1_accounts__account_id__week_plan_archives_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                account_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["WeekArchiveInput"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["WeekArchive"][];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    apply_week_archive_api_v1_accounts__account_id__week_plan_archives__archive_id__apply_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                account_id: string;
+                archive_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["WeekView"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    delete_week_archive_api_v1_accounts__account_id__week_plan_archives__archive_id__delete: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                account_id: string;
+                archive_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["WeekArchive"][];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
     execution_api_v1_settings_execution_get: {
         parameters: {
             query?: never;
@@ -2342,6 +2673,59 @@ export interface operations {
                 };
                 content: {
                     "application/json": unknown;
+                };
+            };
+        };
+    };
+    vision_llm_api_v1_settings_vision_llm_get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["VisionLLMView"];
+                };
+            };
+        };
+    };
+    save_vision_llm_api_v1_settings_vision_llm_put: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["VisionLLMSettings"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["VisionLLMView"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
                 };
             };
         };

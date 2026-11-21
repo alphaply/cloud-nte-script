@@ -1,7 +1,7 @@
 from fastapi.testclient import TestClient
 
-from cloud_nte.api import create_app
-from cloud_nte.config import Settings
+from cloud_nte.core.config import Settings
+from cloud_nte.web.api import create_app
 
 
 def test_password_change_persists_and_invalidates_old_sessions(tmp_path):
@@ -27,7 +27,7 @@ def test_password_change_persists_and_invalidates_old_sessions(tmp_path):
 def test_capacity_respects_cgroup_limits(monkeypatch):
     from types import SimpleNamespace
 
-    from cloud_nte import system_settings as system
+    from cloud_nte.web import system_settings as system
 
     monkeypatch.setattr(system.psutil, "cpu_count", lambda: 32)
     monkeypatch.setattr(system.os, "sched_getaffinity", lambda _: set(range(32)), raising=False)

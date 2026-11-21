@@ -22,3 +22,9 @@
 `src/cloud_nte/game/assets/manifest.json` 逐项记录自行采集的游戏界面小图、用途和摘要。
 编队识别新增的 `party_name_yi.png` 仅包含“翳”的名字字形，不包含账号标识。
 `src/cloud_nte/game/modules/old_heist/routes/assets/reception_seal.png` 和 `reception_chair.png` 取自浏览器实测画面的门拱和椅背局部，用来确认接待桌走位偏差。
+
+## OK-NTE weekly reward detector
+
+The bundled OpenVINO model under `src/cloud_nte/game/modules/stamina/assets/weekly_reward` comes from `BnanZ0/ok-nte` commit `5bb4fbad0c7543a2ba9bf207db1bd9753f1eadd8`, directory `assets/openvino`. The accompanying original metadata identifies Ultralytics YOLO26s, class `boss_claim`, and AGPL-3.0. Model source and licensing information are available at https://github.com/BnanZ0/ok-nte/tree/5bb4fbad0c7543a2ba9bf207db1bd9753f1eadd8/assets/openvino and https://www.gnu.org/licenses/agpl-3.0.html.
+
+The combat audio diagnostic uses the dodge cue from the same local OK-NTE revision, original path `assets/sounds/dodge.wav`. The upstream project license is GPL-3.0.

@@ -11,14 +11,14 @@ import cv2
 import numpy as np
 import pytest
 
-from cloud_nte.game.treasure import (
+from cloud_nte.game.common.visual import TextHit, VisualGame
+from cloud_nte.game.modules.stamina.treasure import (
     TreasureTracker,
     core_waypoints,
     observed_waypoints,
     waypoints,
 )
-from cloud_nte.game.visual import TextHit, VisualGame
-from cloud_nte.vision import Vision
+from cloud_nte.runtime.vision import Vision
 
 FIXTURES = Path(__file__).parent / "fixtures"
 REGION = (0.09, 0.10, 0.82, 0.75)
@@ -108,7 +108,7 @@ def test_template_and_independent_fixture_provenance_hashes():
             hashlib.sha256((FIXTURES / metadata["file"]).read_bytes()).hexdigest()
             == metadata["sha256"]
         )
-    assets = Path(__file__).parents[1] / "src/cloud_nte/game/assets"
+    assets = Path(__file__).parents[1] / "src/cloud_nte/game/modules/stamina/assets"
     entry = json.loads((assets / "manifest.json").read_text())["treasure_compact_diamond"]
     assert entry["source_capture_sha256"] == records["failure"]["source_capture_sha256"]
     assert hashlib.sha256((assets / entry["file"]).read_bytes()).hexdigest() == entry["sha256"]

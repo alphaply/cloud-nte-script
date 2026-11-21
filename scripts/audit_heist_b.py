@@ -83,6 +83,18 @@ def main():
     upstream = functions(source)
     local = functions((ROUTES / "HeistPathC.py").read_text(encoding="utf-8"))
     for name in upstream.keys() - {"run_path"}:
+        if name == "goto_lg1_skip_Cankou":
+            left_only = [s for s in upstream[name].body if ast.unparse(s) == "self.send_key_up('w', after_sleep=0.48)"]
+            assert len(left_only) == 1
+            left_only[0].value.keywords[0].value = ast.Constant(.38)
+            # The cloud route reads the actual office label as soon as the lift interaction ends.
+            assert ast.unparse(upstream[name].body[-1]) == "self.sleep(2.0)"
+            upstream[name].body.pop()
+        if name == "lg2_wp1_to_exit1_Cankou":
+            # The sole local movement adjustment caps the final W at exit 1.
+            probe = upstream[name].body[-2]
+            assert ast.unparse(probe) == "self.exit_state[1] = self.try_open_exit(direction='w')"
+            probe.value = ast.parse("self.probe_exit1_after_approach()", mode="eval").body
         if body(local[name].body) != body(upstream[name].body):
             raise SystemExit(f"C recorded actions differ in {name}")
     stages = [stmt for stage in STAGES for stmt in local[stage].body
@@ -90,7 +102,7 @@ def main():
                   ("self.finish_stage(", "if verified:"))]
     if body(stages) != body(upstream["run_path"].body):
         raise SystemExit("C stage or exit order differs")
-    print("C/Cankou movement and exit order match the pinned recording.")
+    print("C/Cankou matches apart from pre-recenter A, the office-label wait and the exit-1 W cap.")
     print(f"{count} method bodies and the B/Sakiri stage order match {PIN}.")
 
 

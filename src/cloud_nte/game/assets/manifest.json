@@ -27,13 +27,6 @@
     "source": "Self-captured official cloud browser game UI",
     "sha256": "e2fe0ea29c44c8f24228b7d7bb29fcedeacb181b28c440ec96abe736d129313f"
   },
-  "treasure": {
-    "file": "treasure.png",
-    "reference_width": 1920,
-    "capture_date": "2026-11-15",
-    "source": "Self-captured official cloud browser game UI; reward waypoint only",
-    "sha256": "40ffeb5bb453f7b56444a7900fde296fc4589588b5accb23e99fa2ef80c4ba46"
-  },
   "bp_free_claimed": {
     "file": "bp_free_claimed.png",
     "reference_width": 1920,
@@ -111,19 +104,21 @@
     "source": "Self-captured official cloud browser game UI; liked gift badge only",
     "sha256": "146cdedb9eabecb906bee9f6a202378197079aebc04c37c520d6380b3cfd9685"
   },
-  "treasure_far": {
-    "file": "treasure_far.png",
-    "reference_width": 1920,
-    "capture_date": "2026-11-16",
-    "source": "Self-captured official cloud browser game UI; ordinary domain reward waypoint",
-    "sha256": "b8f008dd4b77d7d808430753711911d5e709487d6cde9f5e2174e8db05ae504c"
+  "counter_digit_0": {
+    "file": "counter_digit_0.png",
+    "kind": "isolated_counter_glyph_mask",
+    "capture_date": "2026-11-21",
+    "source": "Self-captured cloud browser combat counter in 泡影罐头·液态梦; isolated zero from a visible 0/7 count",
+    "source_capture_sha256": "9131635b911a214f1f4e51cd5421f1ff0665cc3007e136a910a3b020b51018ae",
+    "sha256": "0743470a82a2fb458fd906fb82e02757c212c858518a1b915e0bdeb09fe36b15"
   },
-  "treasure_near": {
-    "file": "treasure_near.png",
-    "reference_width": 1920,
-    "capture_date": "2026-11-16",
-    "source": "Self-captured official cloud browser game UI; ordinary domain reward waypoint",
-    "sha256": "dcbfa4ba46a3386b9a052c008089eb57d23bd1951a6f8897b28a7e3c7115d1b0"
+  "counter_digit_4": {
+    "file": "counter_digit_4.png",
+    "kind": "isolated_counter_glyph_mask",
+    "capture_date": "2026-11-21",
+    "source": "Self-captured cloud browser combat counter in 泡影罐头·液态梦; isolated four from a visible 4/7 count",
+    "source_capture_sha256": "c954b2e1b3b82f661866d64822b0ab17361c6aa4cb499b9d9b1302dcea6659c4",
+    "sha256": "f32c6a0724afbdd2ec2319ced689d2f7e77b79cb44925dca36dbd1b5543897cc"
   },
   "counter_digit_2": {
     "file": "counter_digit_2.png",
@@ -169,20 +164,6 @@
       119
     ],
     "sha256": "63d8337ad9d7eb4f82de3bf6ff4385246d9e87e0a4fff204d71b58315932e3d6"
-  },
-  "treasure_compact_diamond": {
-    "file": "treasure_compact_diamond.png",
-    "reference_width": 1920,
-    "capture_date": "2026-11-16",
-    "source": "Self-captured official cloud browser game UI; compact diamond reward waypoint only",
-    "source_capture_sha256": "9f1019edc3108f9e3beb889356bd05cd40125b80981711cad91d07880fe2232b",
-    "source_crop_xywh": [
-      305,
-      512,
-      34,
-      34
-    ],
-    "sha256": "ae6dd0676549b288c2b0f6da3aa45d007a2399cf95b2cba774dea6993248beca"
   },
   "map_tower_cap": {
     "file": "map_tower_cap.png",

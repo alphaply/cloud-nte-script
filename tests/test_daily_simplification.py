@@ -6,9 +6,9 @@ from alembic import command
 from alembic.config import Config
 from sqlalchemy import create_engine, text
 
-from cloud_nte import tasks
-from cloud_nte.db import make_database
-from cloud_nte.routine import STEP_LABELS, RoutineConfig, apply_preset
+from cloud_nte.core.db import make_database
+from cloud_nte.orchestration import tasks
+from cloud_nte.planning.routine import STEP_LABELS, RoutineConfig, apply_preset
 
 
 def test_retired_rewards_are_removed_from_old_backups_and_presets():
@@ -41,7 +41,7 @@ def test_new_schedules_allow_only_daily_city_and_cloud_time(client, account):
 def test_existing_legacy_schedule_can_keep_task_but_cannot_change_to_other_legacy_task(
     client, account, app, task
 ):
-    from cloud_nte.models import Schedule
+    from cloud_nte.core.models import Schedule
 
     with app.state.sessions.begin() as db:
         old = Schedule(
@@ -94,7 +94,7 @@ def test_upgrade_retires_step_and_disables_reads_without_rewriting_other_data(tm
     url = "sqlite:///" + (tmp_path / "legacy.db").as_posix()
     engine = create_engine(url)
     cfg = Config()
-    cfg.set_main_option("script_location", str(Path(tasks.__file__).parent / "migrations"))
+    cfg.set_main_option("script_location", str(Path(tasks.__file__).resolve().parents[1] / "migrations"))
     routine = {"steps": ["mail", "battle_pass", "activity_rewards"], "stamina_reserve": 120}
     with engine.begin() as connection:
         cfg.attributes["connection"] = connection

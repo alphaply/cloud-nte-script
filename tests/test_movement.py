@@ -4,8 +4,8 @@ from unittest.mock import AsyncMock, Mock
 
 import pytest
 
-from cloud_nte.browser import TaskError
-from cloud_nte.game.movement import DirectionHold, SpeedEstimate, walk_landmark
+from cloud_nte.game.common.movement import DirectionHold, SpeedEstimate, walk_landmark
+from cloud_nte.runtime.browser import TaskError
 
 
 async def test_direction_lease_holds_once_and_releases_on_timeout_and_cancel():
@@ -71,7 +71,7 @@ async def test_continuous_route_releases_on_loss_without_another_input():
 
 @pytest.mark.parametrize("speed", [3, 10])
 async def test_door_alignment_uses_measured_axes_for_different_speeds(monkeypatch, speed):
-    from cloud_nte.game import movement
+    from cloud_nte.game.common import movement
 
     position = [80.0, 150.0]
     vectors = {"w": (-speed, 0), "s": (speed, 0), "d": (0, speed), "a": (0, -speed)}
@@ -103,7 +103,7 @@ async def test_hold_forward_until_releases_key_on_match_stall_and_cancel(monkeyp
 
     import numpy as np
 
-    from cloud_nte.game import movement
+    from cloud_nte.game.common import movement
 
     clock = [0.0]
     real_sleep = asyncio.sleep

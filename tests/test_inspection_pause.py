@@ -3,10 +3,10 @@ from unittest.mock import AsyncMock, Mock
 
 import pytest
 
-from cloud_nte.browser import TaskError
-from cloud_nte.game import inspection_pause
-from cloud_nte.game.inspection_pause import PHONE_REGION, InspectionPause
-from cloud_nte.game.visual import TextHit
+from cloud_nte.game.common.visual import TextHit
+from cloud_nte.game.inspection import pause as inspection_pause
+from cloud_nte.game.inspection.pause import PHONE_REGION, InspectionPause
+from cloud_nte.runtime.browser import TaskError
 
 
 def session(menu, hud=True):
@@ -211,7 +211,7 @@ async def test_world_drop_disappearing_rechecks_the_scene_without_replaying_comb
 
 
 async def test_unsafe_menu_retreats_once_and_preserves_the_browser(monkeypatch):
-    from cloud_nte.game import recovery
+    from cloud_nte.game.common import recovery
 
     game, pause = session([])
     game.capture_evidence = AsyncMock()
@@ -241,7 +241,7 @@ async def test_unsafe_menu_in_idle_watchdog_attempts_safe_standby():
 
 
 async def test_identity_or_video_error_is_not_retried_as_a_safe_retreat(monkeypatch):
-    from cloud_nte.game import recovery
+    from cloud_nte.game.common import recovery
 
     _, pause = session([])
     pause.reward_visible = AsyncMock(return_value=False)
@@ -258,7 +258,7 @@ async def test_identity_or_video_error_is_not_retried_as_a_safe_retreat(monkeypa
 async def test_only_missing_tower_uses_verified_domain_retreat_without_claiming_revival(
     monkeypatch, code
 ):
-    from cloud_nte.game import navigation, recovery
+    from cloud_nte.game.common import navigation, recovery
 
     game, pause = session([])
     game.capture_evidence = AsyncMock()

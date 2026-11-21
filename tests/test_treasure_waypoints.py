@@ -7,10 +7,15 @@ import cv2
 import numpy as np
 import pytest
 
-from cloud_nte.game import targets
-from cloud_nte.game.treasure import TreasureTracker, core_waypoints, observed_waypoints, waypoints
-from cloud_nte.game.visual import TextHit, VisualGame
-from cloud_nte.vision import Vision
+from cloud_nte.game.common.visual import TextHit, VisualGame
+from cloud_nte.game.modules.stamina import reward_navigation as targets
+from cloud_nte.game.modules.stamina.treasure import (
+    TreasureTracker,
+    core_waypoints,
+    observed_waypoints,
+    waypoints,
+)
+from cloud_nte.runtime.vision import Vision
 
 REGION = (0.09, 0.10, 0.82, 0.75)
 CROPS = {
@@ -23,6 +28,8 @@ CROPS = {
     "resumed": (675, 490, 785, 585),
     "cleared": (715, 530, 825, 625),
     "close": (675, 640, 790, 740),
+    "compact": (1250, 860, 1350, 940),
+    "low_liquid": (986, 902, 1086, 982),
 }
 
 
@@ -68,17 +75,17 @@ def test_real_background_and_minimap_are_not_reward_waypoints(width, kind):
 @pytest.mark.parametrize("position", [(240, 120), (1500, 110)])
 def test_top_hud_regions_cannot_supply_a_waypoint_even_for_a_perfect_shape(position):
     frame = replay("background")
-    marker = cv2.imread("src/cloud_nte/game/assets/treasure_far.png")
+    marker = cv2.imread("src/cloud_nte/game/modules/stamina/assets/treasure_far.png")
     x, y = position
     frame.pixels[y : y + marker.shape[0], x : x + marker.shape[1]] = marker
     assert waypoints(frame, REGION) == []
 
 
-async def test_high_reward_marker_causes_short_approach_and_still_requires_interaction(monkeypatch):
+async def test_high_reward_marker_starts_continuous_approach_and_requires_interaction(monkeypatch):
     frame = replay("far")
     interaction = TextHit("领取纪念品", 0.99, 0.7, 0.5, 0.1, 0.02)
 
-    async def markers(game, region, tracker):
+    async def markers(game, region, tracker, **kwargs):
         return waypoints(frame, region)
 
     clock = [0.0]
@@ -88,18 +95,21 @@ async def test_high_reward_marker_causes_short_approach_and_still_requires_inter
 
     async def capture(*, fresh):
         clock[0] += 2
+        frame.captured_at = clock[0]
         return frame
 
     game = SimpleNamespace(
         frame=AsyncMock(side_effect=capture),
         find=AsyncMock(side_effect=[None, interaction]),
-        browser=SimpleNamespace(input=SimpleNamespace(hold=AsyncMock())),
+        browser=SimpleNamespace(input=SimpleNamespace(key_down=AsyncMock(), key_up=AsyncMock())),
     )
+    monkeypatch.setattr(targets, "waypoint_distance", AsyncMock(return_value=14))
     monkeypatch.setattr(targets, "observed_waypoints", markers)
     turn = AsyncMock()
     monkeypatch.setattr(targets, "turn", turn)
     assert await targets.approach_treasure(game) == interaction
-    game.browser.input.hold.assert_awaited_once_with("w", 0.45)
+    game.browser.input.key_down.assert_awaited_once_with("w")
+    game.browser.input.key_up.assert_awaited_once_with("w")
     turn.assert_not_awaited()
 
 
@@ -169,12 +179,29 @@ async def test_strong_shape_does_not_run_distance_ocr():
 
 
 @pytest.mark.parametrize("width", [1920, 1280])
+async def test_offscreen_spiral_waypoint_can_be_seen_without_distance(width):
+    frame = replay("compact", width)
+    region = (0.09, 0.10, 0.82, 0.81)
+    game = SimpleNamespace(frame=AsyncMock(return_value=frame), texts=AsyncMock(return_value=[]))
+    assert waypoints(frame, region) == []
+    tracker = TreasureTracker()
+    hits = await observed_waypoints(game, region, tracker)
+    assert len(hits) == 1
+    assert abs(hits[0].x - 0.677) < 0.005
+    assert abs(hits[0].y - 0.837) < 0.005
+    tracker.verified_at -= 9
+    assert await observed_waypoints(game, region, tracker, frame=replay("compact", width))
+    assert tracker.local_searches == 1 and tracker.global_searches == 1
+    game.texts.assert_not_awaited()
+
+
+@pytest.mark.parametrize("width", [1920, 1280])
 async def test_close_core_alone_is_insufficient_without_distance(width, monkeypatch):
     frame = replay("close", width)
     assert not waypoints(frame, REGION, minimum=0.84)
     assert core_waypoints(frame, REGION)
     game = SimpleNamespace(frame=AsyncMock(return_value=frame), texts=AsyncMock(return_value=[]))
-    monkeypatch.setattr("cloud_nte.game.treasure._distance_labels", AsyncMock(return_value=[]))
+    monkeypatch.setattr("cloud_nte.game.modules.stamina.treasure._distance_labels", AsyncMock(return_value=[]))
     assert await observed_waypoints(game, REGION) == []
 
 
@@ -186,7 +213,7 @@ def test_core_fallback_does_not_accept_background_or_hud(width, kind):
 
 async def test_isolated_core_with_blank_surroundings_is_only_a_candidate():
     frame = replay("background")
-    glyph = cv2.imread("src/cloud_nte/game/assets/treasure.png")
+    glyph = cv2.imread("src/cloud_nte/game/modules/stamina/assets/treasure.png")
     h, w = glyph.shape[:2]
     core = glyph[round(h * 0.25) : round(h * 0.75), round(w * 0.17) : round(w * 0.83)]
     frame.pixels[500 : 500 + core.shape[0], 800 : 800 + core.shape[1]] = core
@@ -201,7 +228,7 @@ async def test_fresh_local_tracking_reuses_distance_but_periodically_revalidates
     frames = [replay("resumed") for _ in range(3)]
     distance = TextHit("14m", 0.99, 729 / 1920, 524 / 1080, 0.02, 0.01)
     read_distance = AsyncMock(return_value=[distance])
-    monkeypatch.setattr("cloud_nte.game.treasure._distance_labels", read_distance)
+    monkeypatch.setattr("cloud_nte.game.modules.stamina.treasure._distance_labels", read_distance)
     game = SimpleNamespace(frame=AsyncMock(side_effect=frames))
     tracker = TreasureTracker()
     assert await observed_waypoints(game, REGION, tracker)
@@ -217,7 +244,7 @@ async def test_fresh_local_tracking_reuses_distance_but_periodically_revalidates
 async def test_tracking_never_reuses_an_old_frame_or_moves_toward_absent_shape(monkeypatch):
     frame = replay("resumed")
     distance = TextHit("14m", 0.99, 729 / 1920, 524 / 1080, 0.02, 0.01)
-    monkeypatch.setattr("cloud_nte.game.treasure._distance_labels", AsyncMock(return_value=[distance]))
+    monkeypatch.setattr("cloud_nte.game.modules.stamina.treasure._distance_labels", AsyncMock(return_value=[distance]))
     game = SimpleNamespace(frame=AsyncMock(side_effect=[frame, frame, replay("background")]))
     tracker = TreasureTracker()
     assert await observed_waypoints(game, REGION, tracker)
@@ -234,3 +261,12 @@ def test_whole_shape_scores_are_reused_within_a_frame(monkeypatch):
     count = match.call_count
     assert waypoints(frame, REGION, minimum=0.84)
     assert match.call_count == count
+
+
+async def test_low_liquid_direction_glyph_needs_no_distance_ocr():
+    frame = replay("low_liquid")
+    game = SimpleNamespace(frame=AsyncMock(return_value=frame), texts=AsyncMock(return_value=[]))
+    hits = await observed_waypoints(game, (0.09, 0.10, 0.82, 0.81), TreasureTracker())
+    assert len(hits) == 1
+    assert abs(hits[0].x - .539) < .005 and abs(hits[0].y - .874) < .005
+    game.texts.assert_not_awaited()

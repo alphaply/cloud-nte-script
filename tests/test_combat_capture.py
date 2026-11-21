@@ -8,10 +8,10 @@ import cv2
 import numpy as np
 import pytest
 
-from cloud_nte.browser import BrowserSession
-from cloud_nte.config import Settings
-from cloud_nte.game.combat_capture import ATLAS_SIZE, VideoTiles, VideoTileSource
-from cloud_nte.game.combat_hud import bar_health, observe_fast
+from cloud_nte.core.config import Settings
+from cloud_nte.game.combat.combat_capture import ATLAS_SIZE, VideoTiles, VideoTileSource
+from cloud_nte.game.combat.combat_hud import bar_health, observe_fast
+from cloud_nte.runtime.browser import BrowserSession
 
 
 @pytest.mark.browser

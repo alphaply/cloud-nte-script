@@ -37,7 +37,7 @@ async def sign_in_page(page, data_dir: Path, *, docker=False):
     if not status.ok:
         raise RuntimeError(f"Cannot read management auth mode: HTTP {status.status}")
     if (await status.json()).get("auth_required", True):
-        await page.locator('input[type="password"]').fill(
+        await page.get_by_placeholder("输入管理口令", exact=True).fill(
             load_token(data_dir, docker=docker)
         )
         await page.get_by_role("button", name="进入控制台").click()

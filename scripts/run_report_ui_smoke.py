@@ -19,10 +19,10 @@ from pathlib import Path
 import httpx
 from playwright.async_api import async_playwright, expect
 
-from cloud_nte.api import create_app
-from cloud_nte.config import Settings
-from cloud_nte.db import make_database
-from cloud_nte.models import Account, Run, RunEvent
+from cloud_nte.core.config import Settings
+from cloud_nte.core.db import make_database
+from cloud_nte.core.models import Account, Run, RunEvent
+from cloud_nte.web.api import create_app
 
 ROOT = Path(__file__).resolve().parents[1]
 RUN_ID = "05ad4ef08bb44743aaaa8d25c59732a6"

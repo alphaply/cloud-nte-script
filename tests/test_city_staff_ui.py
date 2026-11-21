@@ -8,10 +8,10 @@ import cv2
 import numpy as np
 import pytest
 
-from cloud_nte.browser import TaskError
-from cloud_nte.game import city_staff_ui as ui
-from cloud_nte.game.city_party import PortraitScope, StaffPortraitCatalog
-from cloud_nte.game.visual import TextHit
+from cloud_nte.game.common.visual import TextHit
+from cloud_nte.game.modules.city import city_staff_ui as ui
+from cloud_nte.game.modules.city.city_party import PortraitScope, StaffPortraitCatalog
+from cloud_nte.runtime.browser import TaskError
 
 
 def replay(name):

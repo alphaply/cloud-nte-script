@@ -14,7 +14,12 @@ dependencies = [
 ]
 
 [project.optional-dependencies]
-vision = ["opencv-python-headless>=4.11,<5", "rapidocr>=3.4,<4", "onnxruntime>=1.20,<2"]
+vision = [
+    "opencv-python-headless>=4.11,<5",
+    "rapidocr>=3.4,<4",
+    "onnxruntime>=1.20,<2",
+    "openvino>=2025.2,<2027",
+]
 
 [dependency-groups]
 dev = ["pytest>=8.3,<10", "pytest-asyncio>=0.25,<2", "httpx>=0.28,<1", "ruff>=0.11,<1", "pyinstaller>=6.12,<7"]

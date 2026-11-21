@@ -6,9 +6,9 @@ from uuid import uuid4
 
 import pytest
 
+from cloud_nte.core.models import CloudReceipt, Run
 from cloud_nte.game.runner import daily_task
-from cloud_nte.models import CloudReceipt, Run
-from cloud_nte.plans import ModuleInstance, PlanInput
+from cloud_nte.planning.plans import ModuleInstance, PlanInput
 
 
 def edit(week):
@@ -123,7 +123,7 @@ def test_week_slots_have_own_times_defaults_and_queued_snapshots(client, account
 def test_existing_account_standalone_game_schedule_appears_in_week_after_upgrade(
     client, account, app
 ):
-    from cloud_nte.plans import migrate_plans
+    from cloud_nte.planning.plans import migrate_plans
 
     res = client.post(
         "/api/v1/schedules",
@@ -203,9 +203,9 @@ def test_legacy_week_is_projected_then_detached_atomically(client, account, app)
 async def test_cloud_only_runs_before_game_and_reuses_durable_natural_day(
     client, account, app, monkeypatch
 ):
-    from cloud_nte import cloud_management as cloud
-    from cloud_nte.db import make_database
+    from cloud_nte.core.db import make_database
     from cloud_nte.game import runner
+    from cloud_nte.web import cloud_management as cloud
 
     at = datetime.fromisoformat("2026-11-16T02:00:00+08:00").timestamp()
     monkeypatch.setattr(cloud, "time", SimpleNamespace(time=lambda: at))

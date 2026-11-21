@@ -4,11 +4,71 @@ from unittest.mock import AsyncMock, Mock
 import cv2
 import pytest
 
-from cloud_nte.game import automatic_combat, city, farming, navigation, recovery
-from cloud_nte.game.combat_hud import CombatHUD, SkillReading, portrait_tiles
-from cloud_nte.game.hunter_combat import BossPlate, HunterObserver, end_signal, health_fill
-from cloud_nte.game.visual import TextHit, VisualGame
-from cloud_nte.routine import FarmTarget
+from cloud_nte.game.combat import automatic_combat
+from cloud_nte.game.combat.combat_hud import CombatHUD, SkillReading, portrait_tiles
+from cloud_nte.game.common import navigation, recovery
+from cloud_nte.game.common.visual import TextHit, VisualGame
+from cloud_nte.game.modules.city import city
+from cloud_nte.game.modules.stamina import farming, hunter_combat, treasure
+from cloud_nte.game.modules.stamina.hunter_combat import (
+    BossPlate,
+    HunterObserver,
+    end_signal,
+    health_fill,
+)
+from cloud_nte.planning.routine import FarmTarget
+
+
+@pytest.mark.parametrize(
+    "target,prompt_frame,expected",
+    [
+        ("斑蝶", 1, ["open"]),
+        ("斑蝶", 2, ["middle", "open"]),
+        ("斑蝶", 3, ["middle", "down:s", "up:s", "open"]),
+        ("海囚", 3, ["middle", "down:w", "up:w", "open"]),
+        ("无首铁驭", None, ["middle", "down:w", "down:d", "up:d", "up:w", "open"]),
+    ],
+)
+async def test_hunter_approach_releases_before_opening_the_named_portal(
+    monkeypatch, target, prompt_frame, expected
+):
+    events = []
+
+    async def middle(*args, button, **kwargs):
+        events.append(button)
+
+    async def key_down(key):
+        events.append(f"down:{key}")
+
+    async def key_up(key):
+        events.append(f"up:{key}")
+
+    async def open_portal(game, observer, info, *, diagnostic):
+        assert info["target_name"] == target and diagnostic
+        events.append("open")
+
+    frames = iter(range(1, 30))
+
+    async def frame(*, fresh):
+        assert fresh
+        return next(frames)
+
+    def prompt_visible(frame):
+        return "down:d" in events if prompt_frame is None else frame == prompt_frame
+
+    monkeypatch.setattr(treasure, "interaction_key_visible", prompt_visible)
+    monkeypatch.setattr(hunter_combat, "enter_hunter_portal", open_portal)
+    game = SimpleNamespace(
+        browser=SimpleNamespace(input=SimpleNamespace(key_down=key_down, key_up=key_up)),
+        ctx=SimpleNamespace(log=Mock()),
+        tap=middle,
+        map_ready=AsyncMock(return_value=True),
+        frame=frame,
+        checkpoint=AsyncMock(),
+    )
+    observer = SimpleNamespace(read_encounter=AsyncMock(return_value=None))
+    await hunter_combat.approach_hunter(game, observer, {"target_name": target}, diagnostic=True)
+    assert events == expected
 
 
 async def test_hunter_guide_pairs_artwork_title_with_travel_button_and_ignores_level():
@@ -61,6 +121,13 @@ def test_named_world_boss_is_recognized_without_an_enemy_counter():
     assert not plate.matches(no_bar)
     assert BossPlate.from_reading(battle, named_boss(), "黑之书") is None
     assert BossPlate.from_reading(world, named_boss(), "音霸魔王") is None
+
+
+def test_boss_plate_accepts_observed_nest_bird_ocr_variant_only_for_that_boss():
+    reading = {**named_boss(), "texts": ["LV.80圈巢鸟"]}
+    battle = header("battle")
+    assert BossPlate.from_reading(battle, reading, "囿巢鸟") is not None
+    assert BossPlate.from_reading(battle, reading, "海囚") is None
 
 
 async def test_changed_nameplate_requires_target_reverification_before_resuming():
@@ -159,7 +226,7 @@ async def test_world_boss_recovery_uses_world_map_instead_of_domain_exit(monkeyp
     monkeypatch.setattr(automatic_combat, "prepare", AsyncMock(side_effect=prepare_after_teleport))
     monkeypatch.setattr(city, "teleport_owner_tower", teleport)
     monkeypatch.setattr(navigation, "goto_domain", AsyncMock(return_value=info.copy()))
-    from cloud_nte.game import combat_hud
+    from cloud_nte.game.combat import combat_hud
 
     healthy = CombatHUD(
         0,
@@ -227,8 +294,8 @@ async def test_overlapping_npc_and_tower_marker_selects_the_named_tower_once():
 async def test_preflight_recovers_only_persistently_unavailable_teammates(
     monkeypatch, first, second, at, recovered
 ):
-    from cloud_nte.game import combat_hud
-    from cloud_nte.routine import CombatConfig
+    from cloud_nte.game.combat import combat_hud
+    from cloud_nte.planning.routine import CombatConfig
 
     game = SimpleNamespace(ctx=SimpleNamespace(combat_party=("甲", "乙"), emit=Mock()))
     readings = [
@@ -245,7 +312,7 @@ async def test_preflight_recovers_only_persistently_unavailable_teammates(
 
 @pytest.mark.parametrize("panel_matches", [True, False])
 async def test_retreat_requires_a_named_tower_panel_before_teleport(monkeypatch, panel_matches):
-    from cloud_nte.browser import TaskError
+    from cloud_nte.runtime.browser import TaskError
 
     tower = TextHit("map_tower", 0.95, 0.52, 0.91, 0.02, 0.04)
     button = TextHit("传送", 0.99, 0.79, 0.89, 0.1, 0.04)
@@ -253,6 +320,7 @@ async def test_retreat_requires_a_named_tower_panel_before_teleport(monkeypatch,
         browser=SimpleNamespace(input=SimpleNamespace(release=AsyncMock())),
         ensure_map=AsyncMock(),
         press=AsyncMock(),
+        find=AsyncMock(return_value=None),
         markers=AsyncMock(return_value=[tower]),
         tap=AsyncMock(),
         wait_map=AsyncMock(),
@@ -273,3 +341,25 @@ async def test_retreat_requires_a_named_tower_panel_before_teleport(monkeypatch,
         game.tap.assert_awaited_once_with(tower.x, tower.y)
         travel.assert_not_awaited()
         game.wait_map.assert_not_awaited()
+
+
+async def test_retreat_discards_tower_location_after_pin_editor_opens(monkeypatch):
+    from cloud_nte.game.common import map_icons
+
+    first = TextHit("map_tower", .95, .51, .9, .02, .04)
+    second = TextHit("map_tower", .95, .48, .84, .02, .04)
+    button = TextHit("传送", .99, .79, .89, .1, .04)
+    game = SimpleNamespace(
+        browser=SimpleNamespace(input=SimpleNamespace(release=AsyncMock())),
+        ensure_map=AsyncMock(), press=AsyncMock(), tap=AsyncMock(), wait_map=AsyncMock(),
+        markers=AsyncMock(side_effect=[[first], [second]]),
+    )
+    cancel = AsyncMock(side_effect=[False, True, False, False])
+    monkeypatch.setattr(map_icons, "cancel_pin_editor", cancel)
+    monkeypatch.setattr(city, "confirm_owner_tower", AsyncMock())
+    monkeypatch.setattr(navigation, "wait_teleport", AsyncMock(return_value=button))
+    await recovery.teleport_nearby_tower(game)
+    assert [entry.args for entry in game.tap.await_args_list] == [
+        (first.x, first.y), (second.x, second.y), (button.x, button.y),
+    ]
+    assert game.markers.await_count == 2

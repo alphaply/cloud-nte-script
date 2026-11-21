@@ -1,0 +1,537 @@
+import asyncio
+import math
+import re
+import sys
+import time
+from pathlib import Path
+
+from filelock import FileLock
+from playwright.async_api import TimeoutError as BrowserTimeoutError
+from playwright.async_api import async_playwright
+
+from cloud_nte.runtime.pointer import relative_mouse
+from cloud_nte.web.cloud_queue import QueueTracker
+
+GAME_URL = "https://yh.wanmei.com/cloud/"
+VIEWPORT = {"width": 1920, "height": 1080}
+# Match the pinned Playwright persistent-context geometry, including its 46 px
+# automation bar, when a user explicitly opts into a visible browser.
+WINDOW_INSETS = {
+    "win32": {"width": 16, "height": 134},
+    "darwin": {"width": 2, "height": 126},
+}.get(sys.platform, {"width": 8, "height": 131})
+
+
+def desktop_work_area() -> tuple[int, int, int, int]:
+    if sys.platform == "win32":
+        import ctypes
+        from ctypes import wintypes
+
+        rectangle = wintypes.RECT()
+        if ctypes.windll.user32.SystemParametersInfoW(48, 0, ctypes.byref(rectangle), 0):
+            return rectangle.left, rectangle.top, rectangle.right, rectangle.bottom
+    return 0, 0, 1366, 900
+
+
+def headed_viewport(work_area: tuple[int, int, int, int]) -> dict[str, int]:
+    left, top, right, bottom = work_area
+    available_width = right - left - WINDOW_INSETS["width"] - 16
+    available_height = bottom - top - WINDOW_INSETS["height"]
+    for width, height in ((1600, 900), (1280, 720), (960, 540), (640, 360)):
+        if width <= available_width and height <= available_height:
+            return {"width": width, "height": height}
+    width = max(160, min(available_width // 16, available_height // 9) * 16)
+    return {"width": width, "height": width * 9 // 16}
+
+
+class TaskError(Exception):
+    def __init__(
+        self, code: str, message: str, status: str = "failed", *, details: dict | None = None
+    ):
+        self.code, self.message, self.status = code, message, status
+        self.details = details or {}
+        super().__init__(message)
+
+
+class InputController:
+    def __init__(self, page):
+        self.page = page
+        self.held: set[str] = set()
+
+    async def key_down(self, key: str):
+        self.held.add(key)
+        await self.page.keyboard.down(key)
+
+    async def key_up(self, key: str):
+        await self.page.keyboard.up(key)
+        self.held.discard(key)
+
+    async def hold(self, key: str, seconds: float):
+        await self.key_down(key)
+        try:
+            await asyncio.sleep(seconds)
+        finally:
+            await self.key_up(key)
+
+    async def release(self):
+        for key in list(self.held):
+            try:
+                await self.key_up(key)
+            except Exception:
+                pass
+        self.held.clear()
+        for button in ("left", "right", "middle"):
+            try:
+                await self.page.mouse.up(button=button)
+            except Exception:
+                pass
+
+    async def move_relative(self, dx: float, dy: float):
+        # Welink's DOM listener consumes movementX/Y. This is a page input adapter,
+        # not a claim that the server camera moved; real-game validation is separate.
+        return await relative_mouse(self.page, dx, dy)
+
+    async def command(self, command: dict):
+        kind = command["type"]
+        if kind == "click":
+            size = self.page.viewport_size or VIEWPORT
+            await self.page.mouse.click(command["x"] * size["width"], command["y"] * size["height"])
+        elif kind in ("pointer_down", "pointer_move", "pointer_up"):
+            size = self.page.viewport_size or VIEWPORT
+            await self.page.mouse.move(command["x"] * size["width"], command["y"] * size["height"])
+            if kind == "pointer_down":
+                await self.page.mouse.down()
+            elif kind == "pointer_up":
+                await self.page.mouse.up()
+        elif kind in ("key_down", "key_up"):
+            await getattr(self, kind)(command["key"])
+        elif kind == "text":
+            await self.page.keyboard.insert_text(command["text"])
+        elif kind == "wheel":
+            await self.page.mouse.wheel(command["dx"], command["dy"])
+        elif kind == "move":
+            await self.move_relative(command["dx"], command["dy"])
+        elif kind == "release":
+            await self.release()
+
+
+class FrameSource:
+    def __init__(self, page):
+        self.page = page
+        self.last_latency_ms = 0.0
+        self.last_region = {"x": 0, "y": 0, **self.viewport}
+
+    @property
+    def viewport(self):
+        return self.page.viewport_size or VIEWPORT
+
+    async def login_region(self):
+        # Inspect geometry only. CAPTCHA contents are handled exclusively by the user.
+        captcha = await self.page.evaluate("""() => {
+            const elements=document.querySelectorAll('.sliderImgBox-sec, .sliderImgBox-sec *, .pickTextBox-sec, .pickTextBox-sec *');
+            const boxes=[...elements].filter(e=>e.getClientRects().length).map(e=>e.getBoundingClientRect())
+                .filter(r=>r.width>=200&&r.width<=900&&r.height>=180&&r.height<=1000);
+            boxes.sort((a,b)=>b.width*b.height-a.width*a.height);
+            const r=boxes[0];return r?{x:r.x,y:r.y,width:r.width,height:r.height}:null;
+        }""")
+        if captcha:
+            return self._padded(captcha)
+        candidates = self.page.locator(
+            "iframe[src*='captcha'], iframe[id*='captcha'], .geetest_panel, "
+            ".geetest_holder, #captcha, .captcha-container, .yidun_popup, "
+            "#pop-login .pop-login-cont"
+        )
+        for element in await candidates.all():
+            if not await element.is_visible():
+                continue
+            bounds = await element.bounding_box()
+            if (
+                bounds
+                and 180 <= bounds["width"] < self.viewport["width"] * 0.9
+                and 100 <= bounds["height"]
+            ):
+                return self._padded(bounds)
+        return {"x": 0, "y": 0, **self.viewport}
+
+    def _padded(self, bounds):
+        margin = 12
+        size = self.viewport
+        x = max(0, min(size["width"] - 1, bounds["x"] - margin))
+        y = max(0, min(size["height"] - 1, bounds["y"] - margin))
+        return {
+            "x": x,
+            "y": y,
+            "width": max(1, min(size["width"], bounds["x"] + bounds["width"] + margin) - x),
+            "height": max(1, min(size["height"], bounds["y"] + bounds["height"] + margin) - y),
+        }
+
+    async def capture(
+        self, game_only: bool = False, focus_login: bool = False, freeze_region: bool = False
+    ) -> bytes:
+        start = time.perf_counter()
+        if game_only:
+            target = self.page.locator("#gameVideo video, #gameVideo canvas").first
+            if not await target.count():
+                raise TaskError("no_video", "尚未检测到游戏画面")
+            bounds = await target.bounding_box(timeout=5000)
+            size = self.viewport
+            if (
+                not bounds
+                or not all(math.isfinite(value) for value in bounds.values())
+                or bounds["width"] <= 0
+                or bounds["height"] <= 0
+                or bounds["x"] < -0.5
+                or bounds["y"] < -0.5
+                or bounds["x"] + bounds["width"] > size["width"] + 0.5
+                or bounds["y"] + bounds["height"] > size["height"] + 0.5
+            ):
+                raise TaskError(
+                    "video_layout_unstable", "游戏画面未完整位于固定视口内，停止截图与输入"
+                )
+            left, top = max(0, math.floor(bounds["x"])), max(0, math.floor(bounds["y"]))
+            clip = {
+                "x": left,
+                "y": top,
+                "width": min(size["width"], math.ceil(bounds["x"] + bounds["width"])) - left,
+                "height": min(size["height"], math.ceil(bounds["y"] + bounds["height"])) - top,
+            }
+            # Element screenshots scroll the element into view. Use a bounded
+            # viewport screenshot instead: no scroll, offscreen capture, caret
+            # style mutation, or animation manipulation on the cloud SDK page.
+            data = await self.page.screenshot(
+                type="png",
+                clip=clip,
+                timeout=5000,
+                full_page=False,
+                caret="initial",
+                animations="allow",
+                scale="css",
+            )
+        else:
+            if not freeze_region:
+                self.last_region = (
+                    await self.login_region() if focus_login else {"x": 0, "y": 0, **self.viewport}
+                )
+            data = await self.page.screenshot(
+                type="jpeg",
+                quality=75,
+                timeout=5000,
+                clip=self.last_region,
+                full_page=False,
+                caret="initial",
+                animations="allow",
+                scale="css",
+            )
+        self.last_latency_ms = (time.perf_counter() - start) * 1000
+        return data
+
+
+class BrowserSession:
+    def __init__(
+        self, chrome: Path, profile: Path, headless: bool = True, viewport: dict | None = None
+    ):
+        self.chrome, self.profile, self.headless = chrome, profile, headless
+        self.work_area = desktop_work_area() if not headless else None
+        self.viewport = viewport or (
+            VIEWPORT.copy() if headless else headed_viewport(self.work_area)
+        )
+        self.context = self.page = self.playwright = None
+        self.lock = FileLock(str(profile) + ".lock", timeout=0)
+
+    async def __aenter__(self):
+        if not self.chrome.is_file():
+            raise TaskError("runtime_missing", "浏览器运行时未安装，请先执行运行时准备脚本")
+        self.profile.mkdir(parents=True, exist_ok=True)
+        self.lock.acquire()
+        try:
+            self.playwright = await async_playwright().start()
+            window_args = []
+            if self.work_area:
+                left, top, right, bottom = self.work_area
+                outer_width, outer_height = (
+                    self.viewport["width"] + WINDOW_INSETS["width"],
+                    self.viewport["height"] + WINDOW_INSETS["height"],
+                )
+                window_args = [
+                    f"--window-size={outer_width},{outer_height}",
+                    f"--window-position={left + (right - left - outer_width) // 2},{top + (bottom - top - outer_height) // 2}",
+                ]
+            self.context = await self.playwright.chromium.launch_persistent_context(
+                str(self.profile),
+                executable_path=str(self.chrome),
+                headless=self.headless,
+                viewport=self.viewport,
+                device_scale_factor=1,
+                locale="zh-CN",
+                timezone_id="Asia/Shanghai",
+                accept_downloads=False,
+                chromium_sandbox=True,
+                args=[
+                    "--autoplay-policy=no-user-gesture-required",
+                    "--disable-background-timer-throttling",
+                    "--disable-renderer-backgrounding",
+                    "--disable-breakpad",
+                    *window_args,
+                ],
+            )
+            self.page = (
+                self.context.pages[0] if self.context.pages else await self.context.new_page()
+            )
+            from cloud_nte.game.combat.audio_dodge import RTC_INIT
+            await self.context.add_init_script(RTC_INIT)
+            # Cloud SDK pointer lock integrates relative cursor offsets; Playwright
+            # absolute clicks then miss UI controls. Keep the game surface unlocked
+            # and send camera deltas explicitly through InputController.move_relative.
+            # Login fields/CAPTCHA and unrelated origins retain their normal behavior.
+            await self.context.add_init_script("""(() => {
+                const original = Element.prototype.requestPointerLock;
+                Element.prototype.requestPointerLock = function(...args) {
+                    if (location.hostname === 'yh.wanmei.com' &&
+                        (this.id === 'gamePlayLayer' || this.id === 'WelinkGameVideo' ||
+                         this.closest('#gameVideo'))) return Promise.resolve();
+                    return original.apply(this,args);
+                };
+            })()""")
+            if self.work_area:
+                session = await self.context.new_cdp_session(self.page)
+                window = await session.send("Browser.getWindowForTarget")
+                await session.send(
+                    "Browser.setWindowBounds",
+                    {
+                        "windowId": window["windowId"],
+                        "bounds": {
+                            "windowState": "normal",
+                            "left": left + (right - left - outer_width) // 2,
+                            "top": top + (bottom - top - outer_height) // 2,
+                            "width": outer_width,
+                            "height": outer_height,
+                        },
+                    },
+                )
+                await session.detach()
+            self.page.set_default_timeout(8000)
+            self.page.on("dialog", lambda dialog: dialog.dismiss())
+            self.input = InputController(self.page)
+            self.frames = FrameSource(self.page)
+            return self
+        except BaseException:
+            await self.__aexit__(None, None, None)
+            raise
+
+    async def __aexit__(self, *_):
+        try:
+            if hasattr(self, "input"):
+                await self.input.release()
+            if self.context:
+                await self.context.close()
+        finally:
+            if self.playwright:
+                await self.playwright.stop()
+            self.lock.release()
+
+
+class CloudSite:
+    def __init__(self, browser: BrowserSession):
+        self.browser, self.page = browser, browser.page
+
+    async def open(self):
+        await self.page.goto(GAME_URL, wait_until="domcontentloaded", timeout=45000)
+        await self.page.locator(
+            ".login-before-panel:visible, .login-after-panel:visible"
+        ).first.wait_for()
+        await self.page.evaluate("""() => document.querySelectorAll('.home-layer .bg-panel video')
+            .forEach(video => video.pause())""")
+
+    async def identity(self) -> str | None:
+        panel = self.page.locator(".login-after-panel")
+        if not await panel.count() or await self.page.locator(".login-before-panel").is_visible():
+            return None
+        uid = panel.locator(".uid-panel span")
+        if not await uid.count():
+            return None
+        # The official site hides the whole home layer while the game is running.
+        # A hidden ancestor must not be interpreted as an expired session.
+        text = (await uid.text_content() or "").strip()
+        return text if text.isdigit() else None
+
+    async def require_identity(self, expected: str | None) -> str:
+        if await self.authentication_challenge():
+            raise TaskError(
+                "verification_required", "出现登录或验证码界面，请人工接管", "waiting_login"
+            )
+        await self.raise_service_error()
+        identity = await self.identity()
+        if not identity:
+            raise TaskError("login_required", "登录已失效，请打开登录接管", "waiting_login")
+        if not expected:
+            raise TaskError("unbound_account", "请先完成登录并绑定 UID", "waiting_login")
+        if identity != expected:
+            raise TaskError("account_mismatch", "当前登录 UID 与绑定账号不一致", "waiting_login")
+        return identity
+
+    async def raise_service_error(self):
+        # Only inspect the provider's known notice dialog, never login field contents.
+        notice = self.page.locator(".remind-popup:visible .scroll-panel").first
+        if not await notice.count():
+            return
+        text = await notice.inner_text()
+        if re.search(
+            r"网络(?:错误|异常|故障)|连接(?:失败|断开)|服务(?:器)?繁忙|游戏启动失败", text
+        ):
+            code = re.search(r"[（(]([A-Z]\d{1,5})[）)]", text)
+            suffix = f"（{code[1]}）" if code else ""
+            raise TaskError(
+                "provider_network_error", f"官方云服务提示网络或连接异常{suffix}，已结束本次运行"
+            )
+        if re.search(r"时长(?:不足|已用尽|已耗尽)|剩余时长.*不足", text):
+            raise TaskError("insufficient_time", "官方提示云时长不足，已停止任务")
+
+    async def authentication_challenge(self):
+        return (
+            await self.page.locator(
+                "#pop-login:visible, .sliderImgBox-sec:visible, .pickTextBox-sec:visible"
+            ).count()
+            > 0
+        )
+
+    async def balance(self) -> dict:
+        return await self.page.evaluate("""() => {
+            const root=document.querySelector('.login-after-panel');
+            const number=(selector)=>{
+                const text=root?.querySelector(selector)?.textContent.trim();
+                return /^\\d+$/.test(text || '') ? Number(text) : null;
+            };
+            const hours=number('.duration-panel.free [data-name="hour"]');
+            const minutes=number('.duration-panel.free [data-name="minute"]');
+            const vip=root?.querySelector('.vip-panel .days');
+            const vipText=vip?.getClientRects().length ? vip.textContent.trim() : '';
+            const days=vipText.match(/(\\d+)\\s*天/);
+            const award=document.querySelector('.first-login-panel');
+            const awardVisible=!!award?.getClientRects().length;
+            return {free_minutes:hours!==null&&minutes!==null?hours*60+minutes:null,
+                membership_days:days?Number(days[1]):null,
+                award_notice_observed:awardVisible,
+                award_minutes:awardVisible?award.querySelector('.duration')?.textContent.trim():null};
+        }""")
+
+    async def ready_balance(self) -> dict:
+        for _ in range(30):
+            value = await self.balance()
+            if value["free_minutes"] is not None:
+                return value
+            await asyncio.sleep(0.5)
+        raise TaskError("balance_unknown", "无法读取免费时长，已停止启动游戏")
+
+    async def queue_snapshot(self):
+        return await self.page.evaluate("""() => {
+            const root=document.querySelector('.queue-popup');
+            if (!root?.getClientRects().length) return null;
+            const text=selector=>root.querySelector(selector)?.textContent.trim() || '';
+            const number=name=>{const s=text(`[data-name="${name}"]`);
+                return /^\\d+$/.test(s)?Number(s):null;};
+            return {node:text('[data-name="node"] .name').slice(0,80),
+                position:number('rank'),total:number('queuesize'),
+                estimate_minutes:number('estimate')};
+        }""")
+
+    async def enter_game(self, timeout: float, log, emit=None):
+        tracker = QueueTracker(emit)
+        try:
+            await self._wait_for_game(timeout, log, tracker)
+            tracker.finish("entered")
+        except asyncio.CancelledError:
+            tracker.finish("cancelled")
+            raise
+        except TaskError as exc:
+            tracker.finish("timeout" if exc.code == "queue_timeout" else "failed")
+            raise
+        except Exception:
+            tracker.finish("failed")
+            raise
+
+    async def _wait_for_game(self, timeout, log, tracker):
+        try:
+            award = self.page.locator(".first-login-panel:visible").first
+            if await award.count():
+                await award.locator(".tips-panel").click(timeout=3000)
+                await award.wait_for(state="hidden", timeout=3000)
+                log("已关闭官方每日免费时长发放提示，继续进入游戏")
+            await self.page.locator(".start-game-btn").click(timeout=min(10000, timeout * 1000))
+        except BrowserTimeoutError as exc:
+            await self.raise_service_error()
+            if await self.authentication_challenge():
+                raise TaskError(
+                    "verification_required", "启动游戏时出现登录验证，请人工接管", "waiting_login"
+                ) from exc
+            raise TaskError(
+                "provider_entry_blocked",
+                "官网启动按钮或发放提示未能响应，尚未进入排队",
+                details={"stage": "start_game"},
+            ) from exc
+        end = time.monotonic() + timeout
+        reported_queue = False
+        while time.monotonic() < end:
+            await self.raise_service_error()
+            if not await self.page.evaluate("navigator.onLine"):
+                raise TaskError("network_offline", "浏览器检测到网络已断开，已退出当前队列")
+            if await self.authentication_challenge():
+                raise TaskError(
+                    "verification_required", "排队中出现登录验证，请人工接管", "waiting_login"
+                )
+            if not await self.identity():
+                raise TaskError("login_required", "进入游戏时登录失效", "waiting_login")
+            nodes = self.page.locator(".nodelist-popup")
+            if await nodes.is_visible():
+                first = nodes.locator(".scroll-panel .item-panel").first
+                await first.wait_for(state="visible", timeout=8000)
+                await first.dispatch_event("click")
+                await nodes.locator(".btn-panel .confirm").dispatch_event("click")
+                log("已选择官方节点列表中的首个推荐节点")
+            # Only dismiss known entry confirmations; purchase UI is never driven.
+            for selector in (
+                ".enter-game-popup .btn.confirm",
+                ".consume-duration-popup [data-btn='confirm']",
+            ):
+                button = self.page.locator(selector)
+                if await button.is_visible():
+                    await button.click()
+            snapshot = await self.queue_snapshot()
+            if snapshot:
+                tracker.update(snapshot)
+                if not reported_queue:
+                    log("正在等待官方云游戏队列；保持当前排队位置，取消或超时后退出")
+                    reported_queue = True
+            state = await self.video_status()
+            if state["width"] > 0 and state["current_time"] > 0:
+                return
+            await asyncio.sleep(1)
+        raise TaskError("queue_timeout", "排队或画面加载超时，已退出本次任务")
+
+    async def video_status(self) -> dict:
+        return await self.page.evaluate("""() => {
+            const v=document.querySelector('#gameVideo video');
+            const q=v?.getVideoPlaybackQuality?.();
+            return {width:v?.videoWidth||0,height:v?.videoHeight||0,
+                current_time:v?.currentTime||0,frames:q?.totalVideoFrames||0,
+                dropped_frames:q?.droppedVideoFrames||0,paused:v?.paused??true,
+                h264:!!document.createElement('video').canPlayType('video/mp4; codecs="avc1.42E01E"')};
+        }""")
+
+    async def exit_game(self):
+        try:
+            quit_queue = self.page.locator(".queue-popup [data-btn='quit']").last
+            if await quit_queue.is_visible():
+                await quit_queue.dispatch_event("click")
+                await self.page.locator(".queue-popup").wait_for(state="hidden", timeout=3000)
+            back = self.page.locator(".setting-container .back-btn")
+            if not await back.is_visible():
+                helper = self.page.locator(".setting-helper-btn")
+                if await helper.is_visible():
+                    await helper.click(timeout=2000)
+            if await back.is_visible():
+                await back.click(timeout=2000)
+            confirm = self.page.locator(".exitsetting-popup [data-btn='home']")
+            if await confirm.is_visible():
+                await confirm.click(timeout=2000)
+        except Exception:
+            pass  # Browser context closure remains mandatory.

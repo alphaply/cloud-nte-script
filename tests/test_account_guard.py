@@ -8,14 +8,18 @@ import cv2
 import numpy as np
 import pytest
 
-from cloud_nte.browser import TaskError
 from cloud_nte.game import runner
-from cloud_nte.game.account_guard import NOTICE_REGION, account_in_use, stop_if_account_in_use
-from cloud_nte.game.combat_resume import CombatResume
-from cloud_nte.game.inspection_pause import InspectionPause
-from cloud_nte.game.visual import TextHit, VisualGame
-from cloud_nte.routine import RoutineConfig
-from cloud_nte.vision import Vision
+from cloud_nte.game.combat.combat_resume import CombatResume
+from cloud_nte.game.common.account_guard import (
+    NOTICE_REGION,
+    account_in_use,
+    stop_if_account_in_use,
+)
+from cloud_nte.game.common.visual import TextHit, VisualGame
+from cloud_nte.game.inspection.pause import InspectionPause
+from cloud_nte.planning.routine import RoutineConfig
+from cloud_nte.runtime.browser import TaskError
+from cloud_nte.runtime.vision import Vision
 
 FIXTURES = Path(__file__).parent / "fixtures" / "account_in_use"
 

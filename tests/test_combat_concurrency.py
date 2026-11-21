@@ -6,17 +6,17 @@ from unittest.mock import AsyncMock, Mock
 import numpy as np
 import pytest
 
-from cloud_nte.game import combat_observer, continuous_combat
-from cloud_nte.game.combat_capture import VideoTiles
-from cloud_nte.game.combat_hud import CombatHUD, SkillReading
-from cloud_nte.routine import CombatConfig
+from cloud_nte.game.combat import combat_observer, continuous_combat
+from cloud_nte.game.combat.combat_capture import VideoTiles
+from cloud_nte.game.combat.combat_hud import CombatHUD, SkillReading
+from cloud_nte.planning.routine import CombatConfig
 
 
 async def test_slow_ocr_does_not_block_new_hud_frames_or_short_attacks(monkeypatch):
     mouse = SimpleNamespace(down=AsyncMock(), up=AsyncMock())
     game = SimpleNamespace(
         browser=SimpleNamespace(
-            input=SimpleNamespace(release=AsyncMock()), page=SimpleNamespace(mouse=mouse)
+            input=SimpleNamespace(release=AsyncMock()), page=SimpleNamespace(mouse=mouse, evaluate=AsyncMock(return_value=dict(locked=True, target='gamePlayLayer')))
         ),
         site=SimpleNamespace(require_identity=AsyncMock()),
         ctx=SimpleNamespace(
@@ -79,7 +79,7 @@ async def test_slow_ocr_does_not_block_new_hud_frames_or_short_attacks(monkeypat
 async def test_recovery_read_reacquires_latest_hud_before_deciding(monkeypatch):
     from dataclasses import replace
 
-    from cloud_nte.game import automatic_combat
+    from cloud_nte.game.combat import automatic_combat
     from tests.test_automatic_combat import hud
 
     game = SimpleNamespace(
@@ -133,13 +133,13 @@ async def test_recovery_read_reacquires_latest_hud_before_deciding(monkeypatch):
 
 
 async def test_boss_transition_pauses_inputs_keeps_frames_and_resumes_on_new_stage(monkeypatch):
-    from cloud_nte.game.hunter_combat import HunterObserver
+    from cloud_nte.game.modules.stamina.hunter_combat import HunterObserver
     from tests.test_automatic_combat import hud
 
     mouse = SimpleNamespace(down=AsyncMock(), up=AsyncMock())
     game = SimpleNamespace(
         browser=SimpleNamespace(
-            input=SimpleNamespace(release=AsyncMock()), page=SimpleNamespace(mouse=mouse)
+            input=SimpleNamespace(release=AsyncMock()), page=SimpleNamespace(mouse=mouse, evaluate=AsyncMock(return_value=dict(locked=True, target='gamePlayLayer')))
         ),
         site=SimpleNamespace(require_identity=AsyncMock()),
         ctx=SimpleNamespace(

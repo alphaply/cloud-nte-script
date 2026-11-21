@@ -11,8 +11,8 @@ import cv2
 import numpy as np
 import pytest
 
-from cloud_nte.game.combat_capture import ATLAS_SIZE, TILES, VideoTiles
-from cloud_nte.game.combat_observer import (
+from cloud_nte.game.combat.combat_capture import ATLAS_SIZE, TILES, VideoTiles
+from cloud_nte.game.combat.combat_observer import (
     CombatObserver,
     counter_progress,
     match_counter_digit,
@@ -89,7 +89,11 @@ async def test_fallback_checks_independent_digits_without_lowering_confidence():
 
 
 @pytest.mark.parametrize("done,total", [(0, 4), (4, 4)])
-async def test_fallback_status_builds_visual_anchors_but_complete_count_needs_victory(done, total):
+async def test_fallback_status_builds_visual_anchors_but_complete_count_needs_victory(done, total, monkeypatch):
+    from cloud_nte.game.combat import combat_observer
+
+    # This fixture's pixels remain 0/4 while the OCR mocks model both states.
+    monkeypatch.setattr(combat_observer, "match_counter_digit", lambda crop: None)
     pixels, raw = captured_counter()
     game = SimpleNamespace(
         vision=SimpleNamespace(text=Mock(side_effect=[raw, digits(str(done)), digits(str(total))])),
@@ -121,16 +125,19 @@ async def test_fallback_status_builds_visual_anchors_but_complete_count_needs_vi
 @pytest.mark.parametrize(
     "fixture,expected,calls",
     [
-        ("chessboard", (0, 4), 3),
+        ("chessboard", (0, 4), 2),
+        ("kaleidoscope", (0, 5), 2),
+        ("liquid_dream_start", (0, 7), 1),
+        ("liquid_dream_four", (4, 7), 1),
         ("apple", (1, 7), 1),
-        ("apple_0", (0, 7), 2),
+        ("apple_0", (0, 7), 1),
         ("apple_2", (2, 7), 1),
         ("apple_6", (6, 7), 1),
     ],
 )
 async def test_real_rapidocr_recognizes_recorded_counts(fixture, expected, calls):
-    from cloud_nte.game.combat import encounter_progress
-    from cloud_nte.vision import Vision
+    from cloud_nte.game.combat.combat import encounter_progress
+    from cloud_nte.runtime.vision import Vision
 
     runtime = Path(__file__).resolve().parents[1] / ".runtime"
     if not (runtime / "ocr-config.yaml").is_file():
@@ -170,11 +177,12 @@ async def test_verified_digit_template_precedes_confident_but_wrong_single_digit
 
 
 def test_digit_templates_reject_other_glyphs_and_ambiguous_candidates(monkeypatch):
-    from cloud_nte.game import combat_observer
+    from cloud_nte.game.combat import combat_observer
 
     pixels, raw = captured_counter()
-    for crop in split_counter_digits(pixels, raw)[0]:
-        assert match_counter_digit(crop) is None  # Uncovered 0 and 4 still need OCR.
+    left, _ = split_counter_digits(pixels, raw)[0]
+    assert match_counter_digit(left)[0] == "0"
+    assert match_counter_digit(np.full_like(left, 255)) is None
     pixels = cv2.imread(str(FIXTURES / "combat_counter_apple_2.png"))
     raw = json.loads((FIXTURES / "combat_counter_apple_2.json").read_text(encoding="utf-8"))
     left, right = split_counter_digits(pixels, raw)[0]
@@ -199,7 +207,7 @@ def test_real_apple_counter_requires_actual_diagonal_slash_before_templates():
 
 @pytest.mark.parametrize("misread", ["2", "6", "7"])
 async def test_ocr_cannot_override_missing_confirmation_for_sampled_glyphs(monkeypatch, misread):
-    from cloud_nte.game import combat_observer
+    from cloud_nte.game.combat import combat_observer
 
     pixels, raw = captured_counter()
     monkeypatch.setattr(combat_observer, "match_counter_digit", lambda crop: None)

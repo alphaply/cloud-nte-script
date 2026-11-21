@@ -5,10 +5,10 @@ import cv2
 import numpy as np
 import pytest
 
-from cloud_nte.browser import TaskError
-from cloud_nte.game import party
-from cloud_nte.game.automatic_combat import prepare
-from cloud_nte.routine import CombatConfig
+from cloud_nte.game.combat.automatic_combat import prepare
+from cloud_nte.game.common import party
+from cloud_nte.planning.routine import CombatConfig
+from cloud_nte.runtime.browser import TaskError
 
 
 class PartyMenu:

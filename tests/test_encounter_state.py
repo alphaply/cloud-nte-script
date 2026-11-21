@@ -1,4 +1,4 @@
-from cloud_nte.game.encounter_state import EncounterState
+from cloud_nte.game.combat.encounter_state import EncounterState
 
 
 def active():

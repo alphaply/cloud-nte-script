@@ -5,17 +5,17 @@ import re
 import time
 from contextlib import asynccontextmanager
 
-from cloud_nte.browser import TaskError
-from cloud_nte.game import party
-from cloud_nte.game.combat_hud import portrait_state, reference_frame
-from cloud_nte.game.fountain import remember_skip_today
-from cloud_nte.game.leisure import open_leisure
+from cloud_nte.game.combat.combat_hud import portrait_state, reference_frame
+from cloud_nte.game.common import party
+from cloud_nte.game.common.results import StepResult, complete
+from cloud_nte.game.common.visual import normalized_text
+from cloud_nte.game.modules.daily.fountain import remember_skip_today
+from cloud_nte.game.modules.daily.leisure import open_leisure
 from cloud_nte.game.modules.heist.routes import vision
 from cloud_nte.game.modules.heist.routes.browser import BrowserHeist, StageReached
 from cloud_nte.game.modules.heist.routes.HeistPathB import HeistPathB
 from cloud_nte.game.modules.heist.routes.HeistPathC import HeistPathC
-from cloud_nte.game.results import StepResult, complete
-from cloud_nte.game.visual import normalized_text
+from cloud_nte.runtime.browser import TaskError
 
 JOIN = (.65, .36, .30, .23)
 ENTRY_TITLE = (.57, .03, .39, .14)
@@ -110,24 +110,41 @@ async def verify_camera(game, enabled):
     return values
 
 
-async def skip_intro(game, playback):
-    title = (.33, .37, .34, .10)
-    # A confirmation can cover the story with its toolbar still visible.
-    modal = await game.find("是否跳过剧情", title, contains=True)
-    if not modal:
-        # Read the video itself. The cloud client's cursor can cover the
-        # fast-forward glyph in a page screenshot after the first click.
-        tile = (await playback.tiles()).tile("dialog_skip")
-        icon = vision.intro_skip_button(tile)
-        if not icon:
-            return False
+async def skip_intro(game, playback, pixels=None):
+    if pixels is None:
+        pixels = (await game.frame(fresh=True)).pixels
+    screen = reference_frame(pixels)
+    # SkipDialogTask checks the confirmation before clicking the toolbar again.
+    if playback.intro_skip_attempts:
+        box = screen[604:724, 1265:1408]
+        if any(vision.match(box, name, .8) for name in ("confirm_btn_1", "confirm_btn_2")):
+            if await game.find("是否跳过剧情", (.30, .32, .42, .22), fresh=True, contains=True):
+                await remember_skip_today(game)
+                await game.click_text("确认", (.52, .55, .22, .14), timeout=3, settle=.4)
+                return True
+    x, y, w, h = vision.REGIONS["dialog_skip"]
+    icon = vision.intro_skip_button(screen[y:y+h, x:x+w])
+    if not icon:
+        return False
+    playback.intro_skip_attempts += 1
+    playback.event("intro_skip_click", x=icon[0], y=icon[1], attempt=playback.intro_skip_attempts)
+    if playback.intro_skip_attempts == 1:
         await game.tap(*icon, settle=.4)
-        game.ctx.log("粉爪 · 已点击剧情右上角跳过按钮")
-        modal = await game.find("是否跳过剧情", title, contains=True, fresh=True)
-    if modal:
-        await remember_skip_today(game)
-        await game.click_text("确认", (.55, .57, .18, .09), timeout=3, settle=.4)
-        game.ctx.log("粉爪 · 已确认跳过剧情")
+    else:
+        # The cloud cutscene shows a circular progress ring on the skip control.
+        # Keep the cursor on it until the hold finishes, including during cancellation.
+        bounds = await game.browser.page.locator("#gameVideo video").bounding_box()
+        if not bounds:
+            raise TaskError("no_video", "剧情跳过时游戏画面不可见")
+        mouse = game.browser.page.mouse
+        await mouse.move(bounds["x"] + icon[0] * bounds["width"], bounds["y"] + icon[1] * bounds["height"])
+        try:
+            await mouse.down()
+            await asyncio.sleep(1.2)
+        finally:
+            await mouse.up()
+        game.current = None
+        await asyncio.sleep(.4)
     return True
 
 
@@ -138,7 +155,18 @@ async def enter_panel(game, playback, *, at_npc=False):
     option = await game.find("我要参加", JOIN, fresh=True, score=.82)
     if not option:
         await game.ensure_map()
-        if at_npc:
+        # The pink option can reappear a few frames after closing the party menu.
+        # Read this named interaction before choosing any walking/teleport action.
+        deadline = time.monotonic() + 2
+        while True:
+            frame = await game.frame(fresh=True)
+            nearby = vision.xiaozhi_interaction(frame.pixels)
+            if nearby or time.monotonic() >= deadline:
+                break
+            await asyncio.sleep(.12)
+        if nearby:
+            game.ctx.log("粉爪 · 已看到小吱和交互提示，原地互动")
+        elif at_npc:
             try:
                 await game.wait_text(["小吱", "小岐"], (.36, .24, .45, .50), contains=True, timeout=5)
             except TaskError as error:
@@ -147,10 +175,10 @@ async def enter_panel(game, playback, *, at_npc=False):
                 raise TaskError("heist_npc_unconfirmed", "已回到大世界，未确认小吱在旁，停止开下一轮") from error
             game.ctx.log("粉爪 · 已确认小吱在旁，原地互动")
         else:
-            frame = await game.frame(fresh=True)
-            if vision.at_bank_front_steps(frame.pixels):
+            npc = await game.find(["小吱", "小岐"], (.36, .24, .45, .50), contains=True)
+            if vision.at_bank_front_steps(frame.pixels) and not npc:
                 await walk_from_bank_front(game, playback)
-            elif not await game.find(["小吱", "小岐"], (.36, .24, .45, .50)):
+            elif not npc:
                 await entrance_from_teleport(game, playback)
         if not await playback.wait_until(playback.find_interac, time_out=3):
             raise TaskError("heist_entrance_missing", "未看到小吱处的交互提示")
@@ -174,7 +202,7 @@ async def enter_panel(game, playback, *, at_npc=False):
 
 
 async def walk_from_bank_front(game, playback):
-    from cloud_nte.game.fountain import recenter
+    from cloud_nte.game.modules.daily.fountain import recenter
 
     game.ctx.log("粉爪 · 已识别总行正门台阶，回正后从正门前往小吱")
     await playback.switch_to_runner(check_switched=True)
@@ -211,15 +239,17 @@ async def wait_round_ready(game, playback, *, timeout=90):
             if time.monotonic() - steady_since >= (.2 if seen_intro else 1.0):
                 return
         else:
-            seen_intro = (await skip_intro(game, playback)) or seen_intro or seen_play
+            seen_intro = (await skip_intro(game, playback, pixels)) or seen_intro or seen_play
             steady_since = None
         await asyncio.sleep(.10)
     raise TaskError("heist_entry_unconfirmed", "未确认粉爪场景已加载")
 
 
 async def enter_round(game, playback, *, at_npc=False):
+    playback.intro_skip_attempts = 0
     await enter_panel(game, playback, at_npc=at_npc)
     await game.click_text("进入", ENTRY_BUTTON, timeout=6, settle=0)
+    playback.intro_skip_attempts = 0
     await wait_round_ready(game, playback)
     game.ctx.log("粉爪 · 接待大厅已就绪，开始按键回放")
 
@@ -304,6 +334,7 @@ async def extract(game):
     try:
         await game.tap(button.x, button.y, settle=.2)
         await wait_settlement(game)
+        evidence = await game.capture_evidence(f"heist_settlement_{time.time_ns()}", fresh=False)
     except TaskError as error:
         if error.status == "waiting_login":
             raise
@@ -321,7 +352,6 @@ async def extract(game):
             rewards["heist_cash"] = cash
             break
         previous_cash = cash
-    evidence = await game.capture_evidence(f"heist_settlement_{time.time_ns()}", fresh=False)
     for name, region in {"heist_coins": (.615, .556, .084, .060),
                          "heist_loot_value": (.546, .316, .079, .059)}.items():
         amount = settlement_amount(await game.texts(region))
@@ -405,13 +435,14 @@ async def heist(game, routine):
     try:
         async with configured_party(game, config) as roles:
             camera = await verify_camera(game, config.check_camera)
-            while config.max_rounds is None or len(rounds) < config.max_rounds:
-                number = len(rounds) + 1
+            while config.max_rounds is None or len(rounds) + len(failures) < config.max_rounds:
+                number = len(rounds) + len(failures) + 1
                 started = time.monotonic()
                 remaining = (deadline - started) / 60 if deadline else None
                 if remaining is not None and remaining <= 0:
                     break
                 await game.checkpoint()
+                game.ctx.log(f"粉爪 · 开始第 {number} 轮")
                 try:
                     result = await replay_round(game, roles, at_npc=number > 1, max_minutes=remaining)
                 except (TaskError, TimeoutError) as error:
@@ -422,13 +453,26 @@ async def heist(game, routine):
                     failures.append({"round": number, "code": code, "reason": str(error),
                                      "seconds": time.monotonic() - started,
                                      "diagnostic": await record_failure(game, error)})
+                    another = config.max_rounds is None or number < config.max_rounds
+                    if config.continue_on_failure and another and code in {
+                        "heist_route_interrupted", "heist_timeout", "heist_entry_unconfirmed"
+                    }:
+                        try:
+                            await retreat_if_inside(game)
+                        except (TaskError, TimeoutError) as recovery:
+                            if isinstance(recovery, TaskError) and recovery.status == "waiting_login":
+                                raise
+                            failures[-1]["return_error"] = str(recovery)
+                            game.ctx.log(f"粉爪 · 第 {number} 轮返回大世界未确认 · {recovery}")
+                            break
+                        continue
                     break
                 settled = {"round": number, "seconds": time.monotonic() - started, **result}
                 rounds.append(settled)
                 game.ctx.emit({"type": "heist_round", "message": f"粉爪 · 第 {number} 轮已确认安全撤离",
                                "details": settled})
     except TaskError as error:
-        if error.code != "party_restore_unconfirmed" or not rounds:
+        if error.code != "party_restore_unconfirmed" or not (rounds or failures):
             raise
         restore_warning = {"code": error.code, "message": str(error), **error.details}
         game.ctx.emit({"type": "log", "level": "warning",
@@ -440,7 +484,7 @@ async def heist(game, routine):
         details["restore_warning"] = restore_warning
     if failures:
         return StepResult("partial" if rounds else "failed",
-                          f"已撤离 {len(rounds)} 轮，第 {failures[-1]['round']} 轮停止", False, details)
+                          f"尝试 {len(rounds) + len(failures)} 轮，已撤离 {len(rounds)} 轮，失败 {len(failures)} 轮", False, details)
     if config.max_rounds is not None and len(rounds) < config.max_rounds:
         return StepResult("partial", f"已撤离 {len(rounds)} 轮，达到模块时限", False, details)
     message = f"粉爪完成 {len(rounds)} 轮" + ("，原队伍恢复待确认" if restore_warning else "")

@@ -3,13 +3,15 @@ from unittest.mock import AsyncMock, Mock
 
 import pytest
 
-from cloud_nte.browser import TaskError
-from cloud_nte.game import cultivation, farming, navigation, runner, weekly
-from cloud_nte.game.availability import can_skip
-from cloud_nte.game.cultivation import CultivationRead
-from cloud_nte.game.results import complete
-from cloud_nte.game.visual import TextHit
-from cloud_nte.routine import FarmTarget, RoutineConfig
+from cloud_nte.game import runner
+from cloud_nte.game.common import navigation
+from cloud_nte.game.common.results import complete
+from cloud_nte.game.common.visual import TextHit
+from cloud_nte.game.modules.stamina import cultivation, farming, weekly
+from cloud_nte.game.modules.stamina.availability import can_skip
+from cloud_nte.game.modules.stamina.cultivation import CultivationRead
+from cloud_nte.planning.routine import FarmTarget, RoutineConfig
+from cloud_nte.runtime.browser import TaskError
 
 
 def hit(text, y=0.88, score=0.99):
@@ -148,7 +150,7 @@ async def test_locked_target_only_tried_once_and_next_configured_target_runs(gam
 
 @pytest.mark.parametrize(
     "policy,expected",
-    [("configured_fallback", ["锁定副本", "备用副本", "备用副本"]), ("skip", ["锁定副本"])],
+    [("configured_fallback", ["锁定副本"]), ("skip", ["锁定副本"])],
 )
 async def test_cultivation_unavailable_fallback_respects_policy_and_shared_budget(
     game, monkeypatch, policy, expected
@@ -166,8 +168,8 @@ async def test_cultivation_unavailable_fallback_respects_policy_and_shared_budge
     )
     result = await farming.stamina(game, config)
     assert attempts == expected
-    assert result.details["stamina_spent"] == (80 if policy == "configured_fallback" else 0)
-    assert bool(result.details["fallbacks"]) == (policy == "configured_fallback")
+    assert result.details["stamina_spent"] == 0
+    assert not result.details["fallbacks"]
 
 
 async def test_weekday_rest_day_stops_fallback_to_default(game, monkeypatch):
@@ -340,7 +342,7 @@ async def test_matching_unknown_cancellation_cannot_fall_back(game, clock, monke
 
 
 async def test_matching_reads_party_before_queue_and_fight(monkeypatch):
-    from cloud_nte.game import automatic_combat
+    from cloud_nte.game.combat import automatic_combat
 
     calls = []
 

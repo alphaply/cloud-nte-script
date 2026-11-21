@@ -5,10 +5,10 @@ import cv2
 import numpy as np
 import pytest
 
-from cloud_nte.browser import TaskError
-from cloud_nte.game import gift_batch, gifts
-from cloud_nte.game.visual import GameFrame, TextHit
-from cloud_nte.routine import GiftTarget
+from cloud_nte.game.common.visual import GameFrame, TextHit
+from cloud_nte.game.modules.gifts import gift_batch, gifts
+from cloud_nte.planning.routine import GiftTarget
+from cloud_nte.runtime.browser import TaskError
 
 
 def proposal_frame(*, checked=True, extra=False, different=False, scale=1):

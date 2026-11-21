@@ -6,9 +6,9 @@ from unittest.mock import AsyncMock, Mock
 
 import pytest
 
-from cloud_nte.game import combat_observer, continuous_combat
-from cloud_nte.game.skill_mechanics import Choice, MechanicReading
-from cloud_nte.routine import CombatConfig
+from cloud_nte.game.combat import combat_observer, continuous_combat
+from cloud_nte.game.combat.skill_mechanics import Choice, MechanicReading
+from cloud_nte.planning.routine import CombatConfig
 from tests.test_automatic_combat import hud
 from tests.test_combat_signals import frame
 

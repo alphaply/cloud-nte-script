@@ -6,9 +6,9 @@ import cv2
 import numpy as np
 import pytest
 
-from cloud_nte.browser import TaskError
-from cloud_nte.game import courier
-from cloud_nte.game.visual import TextHit
+from cloud_nte.game.common.visual import TextHit
+from cloud_nte.game.modules.daily import courier
+from cloud_nte.runtime.browser import TaskError
 
 
 def hit(text):

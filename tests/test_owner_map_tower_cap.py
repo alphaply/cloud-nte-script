@@ -8,9 +8,9 @@ import cv2
 import numpy as np
 import pytest
 
-from cloud_nte.browser import TaskError
-from cloud_nte.game import city
-from cloud_nte.game.visual import TextHit, VisualGame
+from cloud_nte.game.common.visual import TextHit, VisualGame
+from cloud_nte.game.modules.city import city
+from cloud_nte.runtime.browser import TaskError
 
 REGION = (0.43, 0.46, 0.065, 0.085)
 FIXTURES = Path(__file__).parent / "fixtures/owner_route"
@@ -53,7 +53,7 @@ async def test_same_shape_without_red_ring_is_rejected():
 
 
 async def test_two_distinct_tower_caps_are_ambiguous():
-    cap = cv2.imread(str(Path(city.__file__).parent / "assets/map_tower_cap.png"))
+    cap = cv2.imread(str(Path(city.__file__).resolve().parents[2] / "assets/map_tower_cap.png"))
     crop = np.zeros((120, 160, 3), np.uint8)
     crop[25:43, 25:65] = cap
     crop[65:83, 90:130] = cap

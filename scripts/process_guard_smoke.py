@@ -9,9 +9,9 @@ from pathlib import Path
 
 import psutil
 
-from cloud_nte.browser import BrowserSession
-from cloud_nte.config import Settings
-from cloud_nte.process_guard import ProcessGuard, isolated_worker
+from cloud_nte.core.config import Settings
+from cloud_nte.core.process_guard import ProcessGuard, isolated_worker
+from cloud_nte.runtime.browser import BrowserSession
 
 
 def browser_worker(profile, ready):

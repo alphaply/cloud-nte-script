@@ -9,12 +9,14 @@ import cv2
 import numpy as np
 import pytest
 
-from cloud_nte.browser import TaskError
-from cloud_nte.game import automatic_combat, combat_hud, continuous_combat, recovery, weekly
-from cloud_nte.game.combat_hud import CombatHUD, SkillReading
-from cloud_nte.game.rotation import Decision, RotationPlanner
-from cloud_nte.game.visual import TextHit
-from cloud_nte.routine import CombatConfig, RoutineConfig
+from cloud_nte.game.combat import automatic_combat, combat_hud, continuous_combat
+from cloud_nte.game.combat.combat_hud import CombatHUD, SkillReading
+from cloud_nte.game.combat.rotation import Decision, RotationPlanner
+from cloud_nte.game.common import recovery
+from cloud_nte.game.common.visual import TextHit
+from cloud_nte.game.modules.stamina import weekly
+from cloud_nte.planning.routine import CombatConfig, RoutineConfig
+from cloud_nte.runtime.browser import TaskError
 
 
 def hud(slot=1, *, health=0.8, usable=(True, True, True, True), e=True, q=False):
@@ -160,7 +162,7 @@ async def test_cancel_during_auto_attack_releases_mouse_and_outer_all_inputs(mon
     mouse = SimpleNamespace(down=AsyncMock(), up=AsyncMock())
     control = SimpleNamespace(release=AsyncMock())
     game = SimpleNamespace(
-        browser=SimpleNamespace(input=control, page=SimpleNamespace(mouse=mouse)),
+        browser=SimpleNamespace(input=control, page=SimpleNamespace(mouse=mouse, evaluate=AsyncMock(return_value=dict(locked=True, target='gamePlayLayer')))),
         ctx=SimpleNamespace(combat_party=("测试",), log=Mock()),
         checkpoint=AsyncMock(),
     )
@@ -308,7 +310,7 @@ def test_periodic_dodge_cannot_starve_attacks_when_observation_is_slow():
 
 
 async def test_weekly_retry_waits_for_teleport_recovery_and_rechecks_allowance(monkeypatch):
-    from cloud_nte.game import automatic_combat as auto
+    from cloud_nte.game.combat import automatic_combat as auto
 
     monkeypatch.setattr(auto, "prepare", AsyncMock())
     enter = AsyncMock()
@@ -353,8 +355,10 @@ async def test_last_defeat_still_recovers_party_without_reentering(monkeypatch):
 
 @pytest.mark.parametrize("restored_ok", [True, False])
 async def test_teleport_must_show_two_usable_party_frames(monkeypatch, restored_ok):
-    from cloud_nte.game import city, farming, navigation
-    from cloud_nte.routine import FarmTarget
+    from cloud_nte.game.common import navigation
+    from cloud_nte.game.modules.city import city
+    from cloud_nte.game.modules.stamina import farming
+    from cloud_nte.planning.routine import FarmTarget
 
     info = {"target_name": "贵腐巢母", "stamina": 100, "reward_cost": 60}
     monkeypatch.setattr(farming, "abandon_domain", AsyncMock())
@@ -435,8 +439,8 @@ def test_party_names_accept_custom_protagonist_name_without_reading_levels(prota
 
 
 async def test_guide_waits_for_delayed_frame_after_scroll_without_extra_scrolling(monkeypatch):
-    from cloud_nte.game import navigation
-    from cloud_nte.routine import FarmTarget
+    from cloud_nte.game.common import navigation
+    from cloud_nte.planning.routine import FarmTarget
 
     ordinary = TextHit("墨菲克斯", 0.99, 0.45, 0.315, 0.1, 0.03)
     target = TextHit("贵腐巢母", 0.99, 0.45, 0.746, 0.1, 0.03)

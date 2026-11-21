@@ -7,12 +7,18 @@ import cv2
 import numpy as np
 import pytest
 
-from cloud_nte.browser import TaskError
-from cloud_nte.game import bagel as module
-from cloud_nte.game.bagel import bagel
-from cloud_nte.game.bagel_album import backdrop, matches, overlap, signature, visible_photos
-from cloud_nte.game.bagel_progress import BagelJournal
-from cloud_nte.game.bagel_social import heart_state, heart_template, invites_help
+from cloud_nte.game.modules.bagel import bagel as module
+from cloud_nte.game.modules.bagel.bagel import bagel
+from cloud_nte.game.modules.bagel.bagel_album import (
+    backdrop,
+    matches,
+    overlap,
+    signature,
+    visible_photos,
+)
+from cloud_nte.game.modules.bagel.bagel_progress import BagelJournal
+from cloud_nte.game.modules.bagel.bagel_social import heart_state, heart_template, invites_help
+from cloud_nte.runtime.browser import TaskError
 
 
 def test_module_is_available_without_parameters(client, account):
@@ -143,7 +149,7 @@ async def test_publication_reconciles_without_repeating_submit(monkeypatch):
 
 @pytest.mark.asyncio
 async def test_submit_requires_attached_photo_and_verified_text(monkeypatch):
-    from cloud_nte.game import bagel_album
+    from cloud_nte.game.modules.bagel import bagel_album
 
     ctx = SimpleNamespace(account_state={}, persist_state=AsyncMock())
     journal = BagelJournal(ctx)
@@ -169,7 +175,7 @@ async def test_submit_requires_attached_photo_and_verified_text(monkeypatch):
 
 @pytest.mark.asyncio
 async def test_unavailable_session_photos_preserve_daily_shutter_limit(monkeypatch):
-    from cloud_nte.game import bagel_album, bagel_social
+    from cloud_nte.game.modules.bagel import bagel_album, bagel_social
 
     ctx = SimpleNamespace(account_state={}, persist_state=AsyncMock())
     journal = BagelJournal(ctx)
@@ -196,7 +202,7 @@ async def test_unavailable_session_photos_preserve_daily_shutter_limit(monkeypat
 
 @pytest.mark.asyncio
 async def test_five_shots_in_one_camera_visit_before_first_post(monkeypatch):
-    from cloud_nte.game import bagel_album
+    from cloud_nte.game.modules.bagel import bagel_album
 
     journal = BagelJournal(SimpleNamespace(account_state={}, persist_state=AsyncMock()))
     sequence = []
@@ -233,7 +239,7 @@ async def test_five_shots_in_one_camera_visit_before_first_post(monkeypatch):
 
 @pytest.mark.asyncio
 async def test_recovers_fifth_shutter_from_album_and_publishes_only_outstanding(monkeypatch):
-    from cloud_nte.game import bagel_album
+    from cloud_nte.game.modules.bagel import bagel_album
 
     journal = BagelJournal(SimpleNamespace(account_state={}, persist_state=AsyncMock()))
     pixels = np.full((720, 1280, 3), 90, np.uint8)
@@ -270,7 +276,7 @@ async def test_album_reset_does_not_publish_reused_thumbnail_twice(monkeypatch):
 
 @pytest.mark.asyncio
 async def test_full_album_checks_capacity_before_sending_shutter(monkeypatch):
-    from cloud_nte.game import bagel_album
+    from cloud_nte.game.modules.bagel import bagel_album
 
     journal = BagelJournal(SimpleNamespace(account_state={}, persist_state=AsyncMock()))
     for name in ("open_picker", "close_picker", "start_camera"):
@@ -287,7 +293,7 @@ async def test_completed_bagel_only_plan_skips_stream(monkeypatch):
     from unittest.mock import Mock
 
     from cloud_nte.game import runner
-    from cloud_nte.plans import PlanInput
+    from cloud_nte.planning.plans import PlanInput
 
     plan = PlanInput.model_validate({"name": "呗果", "modules": [{"kind": "bagel"}]})
     ctx = SimpleNamespace(
@@ -309,7 +315,7 @@ async def test_completed_bagel_only_plan_skips_stream(monkeypatch):
 
 
 def test_bagel_corpus_pairs_are_short_and_exclude_used_titles():
-    from cloud_nte.game.bagel_corpus import BAGEL_CORPUS, pick_corpus_caption
+    from cloud_nte.game.modules.bagel.bagel_corpus import BAGEL_CORPUS, pick_corpus_caption
 
     assert len(BAGEL_CORPUS) >= 20
     for title, body in BAGEL_CORPUS:
@@ -328,7 +334,7 @@ async def test_generate_bagel_caption_uses_vision_llm_and_falls_back(monkeypatch
 
     import numpy as np
 
-    from cloud_nte.game import bagel_corpus as corpus_mod
+    from cloud_nte.game.modules.bagel import bagel_corpus as corpus_mod
 
     payload = json.dumps(
         {"choices": [{"message": {"content": '{"title":"街角微光","body":"傍晚散步拍到的小角落"}'}}]}
@@ -371,7 +377,7 @@ async def test_generate_bagel_caption_uses_vision_llm_and_falls_back(monkeypatch
 async def test_capture_batch_rotates_camera_across_five_shots(monkeypatch):
     import numpy as np
 
-    from cloud_nte.game import bagel_album
+    from cloud_nte.game.modules.bagel import bagel_album
 
     monkeypatch.setattr(module, "open_compose", AsyncMock(return_value=0))
     monkeypatch.setattr(module, "open_picker", AsyncMock())

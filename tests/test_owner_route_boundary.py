@@ -6,9 +6,11 @@ from unittest.mock import AsyncMock, Mock
 
 import pytest
 
-from cloud_nte.browser import TaskError
-from cloud_nte.game import city, fountain, movement
-from cloud_nte.game.visual import TextHit, VisualGame
+from cloud_nte.game.common import movement
+from cloud_nte.game.common.visual import TextHit, VisualGame
+from cloud_nte.game.modules.city import city
+from cloud_nte.game.modules.daily import fountain
+from cloud_nte.runtime.browser import TaskError
 
 BOUNDS = (93, 157, 99, 163)
 

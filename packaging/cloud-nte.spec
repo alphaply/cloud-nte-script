@@ -15,6 +15,8 @@ metadata.write_text(json.dumps({"build_sha": revision}), encoding="utf-8")
 datas = [(str(root / "frontend" / "dist"), "frontend/dist"),
          (str(metadata), "."),
          (str(root / "src" / "cloud_nte" / "game" / "assets"), "cloud_nte/game/assets"),
+         (str(root / "src" / "cloud_nte" / "game" / "modules" / "stamina" / "assets"), "cloud_nte/game/modules/stamina/assets"),
+         (str(root / "src" / "cloud_nte" / "game" / "inspection" / "control.js"), "cloud_nte/game/inspection"),
          (str(root / "src" / "cloud_nte" / "game" / "modules" / "heist" / "assets"), "cloud_nte/game/modules/heist/assets"),
          (str(root / "src" / "cloud_nte" / "game" / "modules" / "heist" / "routes" / "assets"), "cloud_nte/game/modules/heist/routes/assets"),
          (str(root / "src" / "cloud_nte" / "game" / "modules" / "heist" / "routes" / "LICENSE"), "cloud_nte/game/modules/heist/routes"),
@@ -26,7 +28,7 @@ binaries = []
 hiddenimports = ["uvicorn.logging", "uvicorn.loops.asyncio", "uvicorn.protocols.http.h11_impl",
                  "uvicorn.protocols.websockets.websockets_impl", "uvicorn.lifespan.on",
                  "sqlalchemy.dialects.sqlite"]
-for package in ("playwright", "rapidocr", "onnxruntime"):
+for package in ("playwright", "rapidocr", "onnxruntime", "openvino"):
     package_datas, package_binaries, package_imports = collect_all(package)
     datas += package_datas
     binaries += package_binaries

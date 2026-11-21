@@ -6,7 +6,7 @@ from pathlib import Path
 from management_auth import sign_in_page
 from playwright.async_api import async_playwright
 
-from cloud_nte.config import Settings
+from cloud_nte.core.config import Settings
 
 
 async def main():

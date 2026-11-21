@@ -3,8 +3,9 @@
 import asyncio
 import json
 import time
+from contextlib import nullcontext
 
-from cloud_nte.game.inspection_actions import preflight_reload, stoppable_action
+from cloud_nte.game.inspection.actions import preflight_reload, stoppable_action
 
 # Reach each test's start by the unchanged recording, keeping the camera and party in place.
 SEGMENTS = {
@@ -16,7 +17,7 @@ SEGMENTS = {
 
 async def heist_probe(game, command):
     """Allow a bounded developer action to be cancelled while preserving cleanup."""
-    from cloud_nte.browser import TaskError
+    from cloud_nte.runtime.browser import TaskError
 
     group = command.get("trial_group")
     segment = command.get("segment")
@@ -78,9 +79,9 @@ async def _heist_probe(game, command):
 
     from sqlalchemy import select
 
-    from cloud_nte.browser import TaskError
-    from cloud_nte.db import make_database
-    from cloud_nte.models import Account, AccountAutomation
+    from cloud_nte.core.db import make_database
+    from cloud_nte.core.models import Account, AccountAutomation
+    from cloud_nte.runtime.browser import TaskError
     HeistConfig = reload(import_module("cloud_nte.game.modules.heist.config")).HeistConfig
 
     routes = "cloud_nte.game.modules.heist.routes"
@@ -119,21 +120,33 @@ async def _heist_probe(game, command):
         params = command.get("config", saved)
         config = HeistConfig.model_validate(params)
         stop = command.get("stop_after")
-        if stop is not None and stop not in module.STOPS:
+        if stop is not None and stop not in module.STOPS and not (config.route == "C" and stop == "exit1"):
             raise ValueError(f"Unknown heist checkpoint: {stop}")
         game.ctx.log(f"粉爪录制回放 · {config.route} · {config.avoid_method} · "
                      f"避战 {config.avoider_slot} · 战斗 {config.fighter_slots} · 跑图 {config.runner_slot}")
         if command.get("camera_only"):
             return {"camera": await module.verify_camera(game, True)}
+        if command.get("run_task"):
+            from dataclasses import asdict
+            from types import SimpleNamespace
+
+            if stop or command.get("preflight_only"):
+                raise ValueError("多轮任务需要从入场运行到结算")
+            return asdict(await module.heist(game, SimpleNamespace(heist=config)))
         async with module.configured_party(game, config) as roles:
             camera = await module.verify_camera(game, config.check_camera)
             if command.get("preflight_only"):
                 return {"camera": camera, "roles": roles}
             try:
                 segment = command.get("segment")
-                return await module.replay_round(game, roles, stop_after=stop, trace=trace,
-                                                 verify_start=SEGMENTS[segment][0] if segment else None,
-                                                 max_minutes=config.max_minutes, at_npc=command.get("at_npc") is True)
+                recording = nullcontext()
+                if command.get("record_gallery"):
+                    recorder = reload(import_module("record_game_video"))
+                    recording = recorder.record_heist_gallery(game, trace)
+                async with recording:
+                    return await module.replay_round(game, roles, stop_after=stop, trace=trace,
+                                                     verify_start=SEGMENTS[segment][0] if segment else None,
+                                                     max_minutes=config.max_minutes, at_npc=command.get("at_npc") is True)
             except (TaskError, TimeoutError) as error:
                 if isinstance(error, TaskError) and error.status == "waiting_login":
                     raise
@@ -147,5 +160,8 @@ async def _heist_probe(game, command):
         engine.dispose()
         if trace:
             file = game.ctx.artifact_dir / f"heist-replay-{time.time_ns()}.jsonl"
-            file.write_text("".join(json.dumps(row, ensure_ascii=False) + "\n" for row in trace),
-                            encoding="utf-8")
+            try:
+                file.write_text("".join(json.dumps(row, ensure_ascii=False) + "\n" for row in trace),
+                                encoding="utf-8")
+            except (TypeError, ValueError, OSError) as exc:
+                game.ctx.log(f"粉爪 · 按键记录保存失败 · {exc}")

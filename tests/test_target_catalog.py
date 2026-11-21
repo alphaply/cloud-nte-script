@@ -1,6 +1,6 @@
 import pytest
 
-from cloud_nte.target_catalog import canonical_target_name, target_catalog
+from cloud_nte.game.modules.stamina.catalog import canonical_target_name, target_catalog
 
 
 @pytest.mark.parametrize(
@@ -15,6 +15,7 @@ from cloud_nte.target_catalog import canonical_target_name, target_catalog
         ("console", "新目标·二阶段", "新目标·二阶段"),
         ("arc", "兔子洞·钟表把戏", "兔子洞·钟表把戏"),
         ("ability", "胡迪尼的诡计舞台·小心鸽子", "胡迪尼的诡计舞台·小心鸽子"),
+        ("hunter", "围巢鸟", "囿巢鸟"),
     ],
 )
 def test_canonical_name_only_maps_the_known_category_and_alias(category, name, expected):
@@ -23,7 +24,7 @@ def test_canonical_name_only_maps_the_known_category_and_alias(category, name, e
 
 def test_catalog_options_and_evidence_use_the_actual_guide_destination():
     catalog = target_catalog()
-    assert catalog["target_names"]["console"] == ["钟表把戏"]
+    assert catalog["target_names"]["console"] == ["钟表把戏", "雕塑展馆", "纬线织机", "守卫萝卜", "精神图谱", "轨道之夜"]
     assert any(item["name"] == "钟表把戏" for item in catalog["target_coverage"])
     assert not any(item["name"] == "兔子洞·钟表把戏" for item in catalog["target_coverage"])
 

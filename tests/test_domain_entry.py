@@ -7,9 +7,9 @@ from unittest.mock import AsyncMock
 
 import pytest
 
-from cloud_nte.browser import TaskError
-from cloud_nte.game import navigation
-from cloud_nte.game.visual import TextHit, normalized_text
+from cloud_nte.game.common import navigation
+from cloud_nte.game.common.visual import TextHit, normalized_text
+from cloud_nte.runtime.browser import TaskError
 
 
 @pytest.fixture
@@ -183,7 +183,7 @@ async def test_party_page_does_not_repurpose_unrelated_buttons(label):
 
 async def test_party_crops_are_recognized_by_real_local_ocr():
     """Run when the packaged local models are available; never download in tests."""
-    from cloud_nte.vision import Vision
+    from cloud_nte.runtime.vision import Vision
 
     runtime = Path(__file__).resolve().parents[1] / ".runtime"
     if not (runtime / "ocr-config.yaml").is_file():

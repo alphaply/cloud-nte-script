@@ -7,9 +7,9 @@ from zoneinfo import ZoneInfo
 import pytest
 from sqlalchemy import select
 
-from cloud_nte.controller import Controller, next_occurrence
-from cloud_nte.db import make_database
-from cloud_nte.models import Account, Run, RunEvent, Schedule
+from cloud_nte.core.db import make_database
+from cloud_nte.core.models import Account, Run, RunEvent, Schedule
+from cloud_nte.orchestration.controller import Controller, next_occurrence
 from tests.fake_worker import fake_worker
 
 
@@ -183,7 +183,7 @@ def test_combat_switch_and_special_events_keep_reason_and_confirmation(controlle
 
 def test_metric_samples_are_aggregated_and_final_snapshot_is_durable(controller, monkeypatch):
     stamp = [10.0]
-    monkeypatch.setattr("cloud_nte.controller.time.monotonic", lambda: stamp[0])
+    monkeypatch.setattr("cloud_nte.orchestration.controller.time.monotonic", lambda: stamp[0])
     with controller.sessions.begin() as db:
         account = Account(name="metrics")
         db.add(account)

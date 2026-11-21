@@ -5,9 +5,9 @@ from unittest.mock import AsyncMock
 
 import pytest
 
-from cloud_nte.browser import TaskError
-from cloud_nte.game import pearls
-from cloud_nte.game.visual import TextHit
+from cloud_nte.game.common.visual import TextHit
+from cloud_nte.game.modules.daily import pearls
+from cloud_nte.runtime.browser import TaskError
 
 
 def game():

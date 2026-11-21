@@ -3,7 +3,13 @@ from datetime import datetime
 import pytest
 from pydantic import ValidationError
 
-from cloud_nte.routine import FarmTarget, GiftTarget, RoutineConfig, apply_preset, resolve_plan
+from cloud_nte.planning.routine import (
+    FarmTarget,
+    GiftTarget,
+    RoutineConfig,
+    apply_preset,
+    resolve_plan,
+)
 
 MONDAY = datetime.fromisoformat("2026-11-16T09:00:00+08:00")
 

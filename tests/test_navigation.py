@@ -4,8 +4,8 @@ from unittest.mock import AsyncMock, Mock
 
 import pytest
 
-from cloud_nte import tasks
-from cloud_nte.browser import TaskError
+from cloud_nte.orchestration import tasks
+from cloud_nte.runtime.browser import TaskError
 
 
 @pytest.fixture
@@ -69,7 +69,7 @@ def navigation(monkeypatch):
     monkeypatch.setattr(tasks.asyncio, "sleep", sleep)
     monkeypatch.setattr(tasks, "Vision", FakeVision)
     monkeypatch.setattr(tasks.CloudSite, "require_identity", identity)
-    from cloud_nte.game.visual import VisualGame
+    from cloud_nte.game.common.visual import VisualGame
 
     monkeypatch.setattr(VisualGame, "dismiss_reward", AsyncMock(return_value=False))
     page = SimpleNamespace(
@@ -140,7 +140,7 @@ async def test_verification_interrupts_title_navigation(navigation):
 
 
 async def test_login_permit_is_handled_before_waiting_for_first_hud(navigation, monkeypatch):
-    from cloud_nte.game.visual import VisualGame
+    from cloud_nte.game.common.visual import VisualGame
 
     state, ctx = navigation
     state.title = False
@@ -162,7 +162,7 @@ async def test_login_permit_is_handled_before_waiting_for_first_hud(navigation, 
 
 
 async def test_login_overlay_extensions_do_not_reset_the_entry_deadline(navigation, monkeypatch):
-    from cloud_nte.game.visual import VisualGame
+    from cloud_nte.game.common.visual import VisualGame
 
     state, ctx = navigation
     state.ready_after = 100

@@ -2,8 +2,10 @@
 # BnanZ0/ok-nte @ d64b1bccaee217f010adf6d58635b2816127b344.
 # Browser port of the upstream route. See THIRD_PARTY_NOTICES.md.
 
+import asyncio
 import re
 
+from cloud_nte.game.modules.heist.routes.base import AbortException
 from cloud_nte.game.modules.heist.routes.HeistPathB import HeistPathB
 
 
@@ -29,7 +31,9 @@ class HeistPathC(HeistPathB):
 
     async def lg2_to_extraction(self):
         await self.lg2_wp1_to_exit1_Cankou()
+        self.task.guard_exit1_pick = True
         await self.lg2_wp1_remains_Cankou()
+        self.task.guard_exit1_pick = False
         await self.lg2_wp2_to_exit2_Cankou()
         await self.lg2_wp3_to_layzer_room()
         await self.lg2_wp3_in_layzer_room()
@@ -88,7 +92,7 @@ class HeistPathC(HeistPathB):
         await self.send_key_up("d")
         await self.send_key_down("w", after_sleep=0.71)
         await self.send_key_down("a", after_sleep=0.13)
-        await self.send_key_up("w", after_sleep=0.48)
+        await self.send_key_up("w", after_sleep=0.38)  # Shorten the A-only approach before camera recenter.
         await self.send_key_up("a", after_sleep=0.37)
         await self.send_key("d", down_time=0.13, after_sleep=0.41)
         await self.send_key("s", down_time=0.06, after_sleep=0.83)
@@ -100,7 +104,7 @@ class HeistPathC(HeistPathB):
         await self.send_key_up("w")
         await self.sleep(0.1)
         await self.send_key_down("d")
-        await self.wait_and_interact(direction="d", is_lock=True, time_out=3.2, allow_blocked=True)
+        await self.wait_and_interact(direction="d", is_lock=True, time_out=3.2)
         if await self.find_interac():
             await self.clear_current_combat()
             await self.sleep(0.20)
@@ -131,7 +135,7 @@ class HeistPathC(HeistPathB):
         await self.sleep(0.2)
         await self.send_key_up("a")
         await self.wait_and_interact(direction="w", is_lock=True, time_out=5.2)
-        await self.sleep(2.00)
+        # lobby_to_lg1 immediately waits for the office label on a fresh frame.
 
     async def lg1_wp5_Cankou(self):
         self.log_round_info("LG1 WP5 残虹 开始避战路线")
@@ -200,8 +204,46 @@ class HeistPathC(HeistPathB):
         await self.send_key_up("f")  # end pick
         await self.send_key_down("w")
         await self.sleep(0.5)
-        self.exit_state[1] = await self.try_open_exit(direction="w")
+        self.exit_state[1] = await self.probe_exit1_after_approach()
         await self.sleep(0.5)
+
+    async def probe_exit1_after_approach(self):
+        # W has already been held for 0.50 s on the approach.
+        available = await self.try_open_exit(direction="w", walk_limit=1.60)
+        if self.stop_after == "exit1":
+            self.finish_stage("exit1")
+        return available
+
+    async def try_open_exit(self, direction=None, *, walk_limit=None):
+        found = False
+        try:
+            if walk_limit is None:
+                found = await self.wait_until(self.find_interac)
+            else:
+                try:
+                    async with asyncio.timeout(walk_limit):
+                        found = await self.wait_until(self.find_interac)
+                except TimeoutError:
+                    pass
+        finally:
+            if direction:
+                await self.send_key_up(direction, after_sleep=.30)
+        if not found and walk_limit is not None:
+            found = await self.wait_until(self.find_interac)
+        if not found:
+            raise AbortException("未找到出口交互")
+
+        hidden = await self.wait_until(lambda: self.team_hud_matches(False), time_out=2,
+                                       pre_action=lambda: self.send_key("f", interval=2))
+        if not hidden or not await self.wait_until(self.extract_panel, time_out=2):
+            self.result_log("exit", "未确认可用撤离预览，继续搜集", available=False)
+            return False
+        await self.sleep(.30)
+        returned = await self.wait_until(lambda: self.team_hud_matches(True),
+                                         pre_action=lambda: self.send_key("esc", action_name="ensure_in_team", interval=2))
+        self.result_log("exit", "撤离预览已关闭，队伍 HUD 已恢复" if returned else
+                        "撤离预览已确认，等待队伍 HUD 恢复超时", available=True)
+        return True
 
     async def lg2_wp1_remains_Cankou(self):
         self.log_round_info("残虹、lg2_wp1_remains_Cankou")

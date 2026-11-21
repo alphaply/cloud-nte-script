@@ -1,0 +1,130 @@
+import time
+import uuid
+
+from sqlalchemy import JSON, Boolean, Float, ForeignKey, Integer, String, Text
+from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column
+
+
+def uid() -> str:
+    return uuid.uuid4().hex
+
+
+class Base(DeclarativeBase):
+    pass
+
+
+class Account(Base):
+    __tablename__ = "accounts"
+    id: Mapped[str] = mapped_column(String(32), primary_key=True, default=uid)
+    name: Mapped[str] = mapped_column(String(80))
+    note: Mapped[str] = mapped_column(String(200), default="", server_default="")
+    expected_uid: Mapped[str | None] = mapped_column(String(80), nullable=True)
+    login_phone: Mapped[str | None] = mapped_column(String(11), nullable=True)
+    routine_config: Mapped[dict] = mapped_column(JSON, default=dict)
+    week_settings: Mapped[dict] = mapped_column(JSON, default=dict)
+    enabled: Mapped[bool] = mapped_column(Boolean, default=True)
+    auth_status: Mapped[str] = mapped_column(String(32), default="unknown")
+    created_at: Mapped[float] = mapped_column(Float, default=time.time)
+
+
+class Schedule(Base):
+    __tablename__ = "schedules"
+    id: Mapped[str] = mapped_column(String(32), primary_key=True, default=uid)
+    account_id: Mapped[str] = mapped_column(ForeignKey("accounts.id"))
+    task_id: Mapped[str] = mapped_column(String(80))
+    params: Mapped[dict] = mapped_column(JSON, default=dict)
+    cron: Mapped[str] = mapped_column(String(80))
+    timezone: Mapped[str] = mapped_column(String(80), default="Asia/Shanghai")
+    enabled: Mapped[bool] = mapped_column(Boolean, default=False)
+    next_run_at: Mapped[float | None] = mapped_column(Float, nullable=True)
+    created_at: Mapped[float] = mapped_column(Float, default=time.time)
+
+
+class Run(Base):
+    __tablename__ = "runs"
+    id: Mapped[str] = mapped_column(String(32), primary_key=True, default=uid)
+    account_id: Mapped[str] = mapped_column(ForeignKey("accounts.id"), index=True)
+    task_id: Mapped[str] = mapped_column(String(80))
+    params: Mapped[dict] = mapped_column(JSON, default=dict)
+    config_snapshot: Mapped[dict] = mapped_column(JSON, default=dict)
+    status: Mapped[str] = mapped_column(String(32), default="queued", index=True)
+    source: Mapped[str] = mapped_column(String(80), default="manual")
+    dedupe_key: Mapped[str | None] = mapped_column(String(160), nullable=True, unique=True)
+    cancel_requested: Mapped[bool] = mapped_column(Boolean, default=False)
+    result: Mapped[dict | None] = mapped_column(JSON, nullable=True)
+    created_at: Mapped[float] = mapped_column(Float, default=time.time)
+    started_at: Mapped[float | None] = mapped_column(Float, nullable=True)
+    finished_at: Mapped[float | None] = mapped_column(Float, nullable=True)
+
+    @property
+    def plan_name(self):
+        return (self.config_snapshot or {}).get("plan", {}).get("name")
+
+
+class RunEvent(Base):
+    __tablename__ = "run_events"
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    run_id: Mapped[str] = mapped_column(ForeignKey("runs.id"), index=True)
+    created_at: Mapped[float] = mapped_column(Float, default=time.time)
+    level: Mapped[str] = mapped_column(String(16), default="info")
+    message: Mapped[str] = mapped_column(Text)
+    details: Mapped[dict] = mapped_column(JSON, default=dict)
+
+
+class RoutinePlan(Base):
+    __tablename__ = "routine_plans"
+    id: Mapped[str] = mapped_column(String(32), primary_key=True, default=uid)
+    account_id: Mapped[str] = mapped_column(ForeignKey("accounts.id"), index=True)
+    revision: Mapped[int] = mapped_column(Integer, default=1)
+    is_default: Mapped[bool] = mapped_column(Boolean, default=False)
+    content: Mapped[dict] = mapped_column(JSON, default=dict)
+    created_at: Mapped[float] = mapped_column(Float, default=time.time)
+
+
+class AppPreference(Base):
+    __tablename__ = "app_preferences"
+    key: Mapped[str] = mapped_column(String(80), primary_key=True)
+    value: Mapped[dict] = mapped_column(JSON, default=dict)
+
+
+class AccountShare(Base):
+    __tablename__ = "account_shares"
+    id: Mapped[str] = mapped_column(String(32), primary_key=True, default=uid)
+    account_id: Mapped[str] = mapped_column(ForeignKey("accounts.id"), unique=True)
+    generation: Mapped[str] = mapped_column(String(32), default=uid)
+    enabled: Mapped[bool] = mapped_column(Boolean, default=True)
+    created_at: Mapped[float] = mapped_column(Float, default=time.time)
+
+
+class AccountAutomation(Base):
+    __tablename__ = "account_automation"
+    account_id: Mapped[str] = mapped_column(ForeignKey("accounts.id"), primary_key=True)
+    cloud: Mapped[dict] = mapped_column(JSON, default=dict)
+    cloud_provisioned: Mapped[bool] = mapped_column(Boolean, default=False)
+    recovery: Mapped[dict] = mapped_column(JSON, default=dict)
+    heist_camera: Mapped[dict] = mapped_column(JSON, default=dict)
+
+
+class CloudReceipt(Base):
+    __tablename__ = "cloud_receipts"
+    account_id: Mapped[str] = mapped_column(ForeignKey("accounts.id"), primary_key=True)
+    receipt_id: Mapped[str] = mapped_column(String(160), primary_key=True)
+    state: Mapped[str] = mapped_column(String(20))
+    details: Mapped[dict] = mapped_column(JSON, default=dict)
+    updated_at: Mapped[float] = mapped_column(Float, default=time.time)
+
+
+class BagelDay(Base):
+    __tablename__ = "bagel_days"
+    account_id: Mapped[str] = mapped_column(ForeignKey("accounts.id"), primary_key=True)
+    game_uid: Mapped[str] = mapped_column(String(64), primary_key=True)
+    game_date: Mapped[str] = mapped_column(String(10), primary_key=True)
+    progress: Mapped[dict] = mapped_column(JSON, default=dict)
+
+
+class OverworldPeriod(Base):
+    __tablename__ = "overworld_periods"
+    account_id: Mapped[str] = mapped_column(ForeignKey("accounts.id"), primary_key=True)
+    game_uid: Mapped[str] = mapped_column(String(64), primary_key=True)
+    period: Mapped[str] = mapped_column(String(20), primary_key=True)
+    progress: Mapped[dict] = mapped_column(JSON, default=dict)

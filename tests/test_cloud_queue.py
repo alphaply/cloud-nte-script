@@ -1,7 +1,7 @@
 import time
 
-from cloud_nte.cloud_queue import QUEUE_EVENT, QueueTracker
-from cloud_nte.models import Run, RunEvent
+from cloud_nte.core.models import Run, RunEvent
+from cloud_nte.web.cloud_queue import QUEUE_EVENT, QueueTracker
 
 
 def test_queue_telemetry_rate_and_final_wait():

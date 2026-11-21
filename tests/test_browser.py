@@ -8,7 +8,8 @@ from pathlib import Path
 import pytest
 from PIL import Image
 
-from cloud_nte.browser import (
+from cloud_nte.core.config import Settings
+from cloud_nte.runtime.browser import (
     GAME_URL,
     WINDOW_INSETS,
     BrowserSession,
@@ -16,7 +17,6 @@ from cloud_nte.browser import (
     TaskError,
     headed_viewport,
 )
-from cloud_nte.config import Settings
 
 pytestmark = pytest.mark.browser
 

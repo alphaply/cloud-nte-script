@@ -4,11 +4,11 @@ from unittest.mock import AsyncMock
 
 import pytest
 
-from cloud_nte.browser import TaskError
-from cloud_nte.game import navigation
-from cloud_nte.game.visual import TextHit
-from cloud_nte.routine import FarmTarget
-from cloud_nte.vision import Vision
+from cloud_nte.game.common import navigation
+from cloud_nte.game.common.visual import TextHit
+from cloud_nte.planning.routine import FarmTarget
+from cloud_nte.runtime.browser import TaskError
+from cloud_nte.runtime.vision import Vision
 
 
 @pytest.mark.parametrize("row_y", [0.34, 0.432, 0.45])
@@ -21,6 +21,8 @@ async def test_wrapped_map_description_keeps_cost_on_its_verified_row(monkeypatc
 
     async def texts(region, **kwargs):
         x, y, width, height = region
+        if region == (0.85, 0.225, 0.14, 0.58):
+            return [TextHit("前往", .99, .93, .4, .04, .03)]
         if region == navigation.DOMAIN_PANEL:
             return [
                 heading,
@@ -41,20 +43,20 @@ async def test_wrapped_map_description_keeps_cost_on_its_verified_row(monkeypatc
         texts=AsyncMock(side_effect=texts),
         click_text=AsyncMock(),
         wait_map=AsyncMock(),
+        tap=AsyncMock(),
+        scroll=AsyncMock(),
     )
     monkeypatch.setattr(navigation, "read_stamina", AsyncMock(return_value=(200, 360)))
-    monkeypatch.setattr(navigation, "select_guide_target", AsyncMock(return_value="合订本"))
-    monkeypatch.setattr(navigation, "wait_teleport", AsyncMock())
     target = FarmTarget(category="character_exp", target_name="合订本")
     if len(amounts) != 1:
         with pytest.raises(TaskError) as error:
             await navigation.goto_domain(game, target)
         assert error.value.code == "domain_cost_unreadable"
-        game.click_text.assert_not_awaited()
+        game.click_text.assert_awaited_once_with("经验及甲硬币", (0.1, 0.11, 0.88, 0.09))
     else:
         result = await navigation.goto_domain(game, target)
         assert result["reward_cost"] == 40 and result["stamina"] == 200
-        game.click_text.assert_awaited_once_with("传送", (0.72, 0.81, 0.27, 0.13))
+        game.click_text.assert_awaited_with("传送", (0.72, 0.81, 0.27, 0.13))
         game.wait_map.assert_awaited_once_with(timeout=90)
 
 
@@ -68,14 +70,14 @@ def test_panel_cost_cannot_use_other_reward_quantity_or_another_row():
 
 
 @pytest.mark.parametrize("saved_name", ["兔子洞·钟表把戏", "钟表把戏"])
-async def test_saved_console_alias_selects_actual_row_and_preserves_map_arena(
+async def test_saved_console_alias_keeps_target_for_selection_after_entering_shared_portal(
     monkeypatch, saved_name
 ):
     async def texts(region, **kwargs):
         if region == (0.415, 0.25, 0.19, 0.54):
             return [TextHit("钟表把戏", 0.99, 0.5, 0.4, 0.09, 0.03)]
-        if region == (0.86, 0.25, 0.13, 0.54):
-            return [TextHit("前往", 0.99, 0.93, 0.4, 0.04, 0.03)]
+        if region == (0.85, 0.225, 0.14, 0.58):
+            return [TextHit("前往", .99, .93, .6, .04, .03), TextHit("前往", .99, .93, .4, .04, .03)]
         if region == (0.8, 0.065, 0.18, 0.05):
             return [TextHit("兔子洞", 0.99, 0.86, 0.08, 0.1, 0.03)]
         if region == navigation.DOMAIN_PANEL:
@@ -103,8 +105,9 @@ async def test_saved_console_alias_selects_actual_row_and_preserves_map_arena(
     assert info["target_name"] == "钟表把戏"
     assert info["arena_name"] == "兔子洞" and info["reward_cost"] == 40
     assert saved.target_name == saved_name
-    teleport.assert_awaited_once_with(game, "钟表把戏", panel_evidence={})
-    game.tap.assert_awaited_once_with(0.93, 0.4, settle=1.5)
+    teleport.assert_not_awaited()
+    game.wait_text.assert_awaited_once_with("兔子洞", (0.79, 0.065, 0.2, 0.06))
+    game.tap.assert_awaited_once_with(0.93, 0.4, settle=1)
 
 
 @pytest.fixture
@@ -159,9 +162,9 @@ async def test_hidden_coin_target_scrolls_only_detail_list_and_keeps_same_panel_
         wait_map=AsyncMock(),
         wait_text=AsyncMock(side_effect=AssertionError("must not wait for the scrolled-away cost")),
     )
-    monkeypatch.setattr(navigation, "read_stamina", AsyncMock(return_value=(68, 360)))
-    monkeypatch.setattr(navigation, "select_guide_target", AsyncMock(return_value="硬币记"))
-    info = await navigation.goto_domain(game, FarmTarget(category="coins", target_name="硬币记"))
+    info = {}
+    hit = await navigation.wait_teleport(game, "硬币记", panel_evidence=info)
+    assert hit.text == "传送"
     assert info["target_name"] == "硬币记" and info["reward_cost"] == 40
     assert info["arena_name"] == "胡迪尼的魔术舞台"
     game.scroll.assert_awaited_once_with(
@@ -172,7 +175,6 @@ async def test_hidden_coin_target_scrolls_only_detail_list_and_keeps_same_panel_
         hover_settle=1.0,
         notch_interval=1.0,
     )
-    game.click_text.assert_awaited_once_with("传送", (0.72, 0.81, 0.27, 0.13))
 
 
 async def test_wrong_target_remains_unconfirmed_after_bounded_panel_scroll(panel_clock):

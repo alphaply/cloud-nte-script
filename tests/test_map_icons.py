@@ -6,9 +6,9 @@ import cv2
 import numpy as np
 import pytest
 
-from cloud_nte.browser import TaskError
-from cloud_nte.game import map_icons as city
-from cloud_nte.game.visual import TextHit
+from cloud_nte.game.common import map_icons as city
+from cloud_nte.game.common.visual import TextHit
+from cloud_nte.runtime.browser import TaskError
 
 FRAMES = Path(__file__).parent / "fixtures" / "map_icons"
 
@@ -85,9 +85,9 @@ def test_visible_phone_beside_player_handles_all_rotations_and_rejects_bare_patc
     import cv2
     import numpy as np
 
-    from cloud_nte.game.map_icons import visible_phone_beside_player
+    from cloud_nte.game.common.map_icons import visible_phone_beside_player
 
-    monkeypatch.setattr("cloud_nte.game.overworld_patrol.arrow", lambda _patch, _center: 0.0)
+    monkeypatch.setattr("cloud_nte.game.modules.overworld.overworld_patrol.arrow", lambda _patch, _center: 0.0)
     icon = city.landmark_template("occupied_phone")
     patch = np.full((65, 65, 3), 120, dtype=np.uint8)
     ih, iw = icon.shape[:2]

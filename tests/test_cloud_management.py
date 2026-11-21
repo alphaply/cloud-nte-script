@@ -2,8 +2,8 @@ from types import SimpleNamespace
 
 import pytest
 
-from cloud_nte.cloud_management import eligible_gifts, expires_at
-from cloud_nte.models import Account
+from cloud_nte.core.models import Account
+from cloud_nte.web.cloud_management import eligible_gifts, expires_at
 
 
 def test_expiry_boundaries_and_deduplication():
@@ -49,7 +49,7 @@ def test_cloud_configuration_is_snapshotted_and_can_queue_behind_daily(client, a
 async def test_uncertain_claim_is_reconciled_without_second_click(monkeypatch):
     from unittest.mock import AsyncMock
 
-    from cloud_nte import cloud_management as cloud
+    from cloud_nte.web import cloud_management as cloud
     now = 1800000000
     item = {"id": "one", "productName": "临期时长", "giveStatus": 0, "expireTime": (now+1)*1000}
     monkeypatch.setattr(cloud.time, "time", lambda: now)
@@ -80,7 +80,7 @@ async def test_uncertain_claim_is_reconciled_without_second_click(monkeypatch):
 async def test_restart_reconciles_pending_gift_before_marking_day_complete(monkeypatch):
     from unittest.mock import AsyncMock
 
-    from cloud_nte import cloud_management as cloud
+    from cloud_nte.web import cloud_management as cloud
 
     now = 1800000000
     monkeypatch.setattr(cloud, "time", SimpleNamespace(time=lambda: now))

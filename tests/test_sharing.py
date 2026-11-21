@@ -3,7 +3,7 @@ from urllib.parse import urlparse
 from fastapi.testclient import TestClient
 from sqlalchemy import select
 
-from cloud_nte.models import Account, Run, RunEvent
+from cloud_nte.core.models import Account, Run, RunEvent
 
 
 def share(client, account_id):

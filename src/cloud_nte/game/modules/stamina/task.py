@@ -1,0 +1,239 @@
+"""Cultivation drains first; explicit chains keep independent per-invocation quotas."""
+
+import time
+from datetime import datetime, timezone
+
+from cloud_nte.game.common.results import StepResult
+from cloud_nte.game.modules.stamina.budget import StaminaLedger
+from cloud_nte.game.modules.stamina.catalog import target_info
+from cloud_nte.game.modules.stamina.planning import (
+    configured_chain,
+    cultivation_decision,
+    cultivation_order,
+    remaining_target,
+    weekly_stop,
+)
+from cloud_nte.runtime.browser import TaskError
+from cloud_nte.web.account_activity import game_day
+
+
+async def checklist_stamina(game, config):
+    from cloud_nte.game.modules.stamina.availability import (
+        can_skip,
+        remember_unavailable,
+        target_key,
+        unavailable_targets,
+    )
+    from cloud_nte.game.modules.stamina.cultivation import read_cultivation
+    from cloud_nte.game.modules.stamina.farming import NORMAL_DOMAINS, domain_round
+    from cloud_nte.game.modules.stamina.hunter import hunter_round, supported
+    from cloud_nte.game.modules.stamina.weekly import read_allowance, receipt_week, weekly_round
+
+    ledger = StaminaLedger(config.stamina_budget, config.stamina_reserve)
+    ledger.prefer_double_claim = config.prefer_double_claim
+    ledger.desired_portions = 2
+    game.stamina_ledger = ledger
+    claims, material_rows, skipped, targets_used = [], [], [], []
+    remaining = None
+    allowance_week = None
+    stop_reason = "completed"
+    cultivation_snapshot = None
+    requested = 0
+    completed_chain = 0
+    phase = "cultivation" if config.prefer_game_cultivation else "configured"
+    unaffordable = set()
+
+    async def allowance():
+        nonlocal remaining, allowance_week
+        current_week = game_day(time.time(), config).isocalendar()[:2]
+        if allowance_week != current_week:
+            # A positive historical balance is only a hint: check before fighting.
+            cached = (getattr(game.ctx, "account_state", None) or {}).get("weekly_remaining", {})
+            observed = cached.get("observed_at")
+            same_week = (
+                observed is not None
+                and game_day(observed, config).isocalendar()[:2] == current_week
+            )
+            try:
+                remaining = 0 if cached.get("value") == 0 and same_week else await read_allowance(game)
+            except TaskError as error:
+                if error.code != "weekly_allowance_unreadable":
+                    raise
+                remaining = None
+            allowance_week = current_week
+        return remaining
+
+    async def execute_target(target):
+        nonlocal remaining, stop_reason
+        metadata = target_info(target)
+        if not metadata or not metadata["runnable"]:
+            skipped.append({"target_name": target.target_name, "reason":
+                            metadata["status_note"] if metadata else "历史配置目标待核对"})
+            return False
+        if ledger.spent >= ledger.limit:
+            stop_reason = "stamina_or_budget_limit"
+            return False
+        if target.category == "weekly":
+            weekday = game_day(time.time(), config).isoweekday()
+            confirmed = (getattr(game.ctx, "account_state", None) or {}).get(
+                "weekly_receipts", {}).get(receipt_week(config), 0)
+            reason = weekly_stop(config, weekday, None, confirmed, ledger.weekly_claims)
+            if reason == "巡礼次数待读取":
+                reason = weekly_stop(config, weekday, await allowance(), confirmed, ledger.weekly_claims)
+            if reason:
+                skipped.append({"target_name": target.target_name, "reason": reason})
+                return False
+            result = await weekly_round(game, target, config, ledger, remaining)
+            if result:
+                remaining = result["remaining"]
+        elif target.category == "hunter" and supported(target):
+            result = await hunter_round(game, target, config, ledger)
+        elif target.category in NORMAL_DOMAINS:
+            result = await domain_round(game, target, config, ledger)
+        else:
+            raise TaskError(
+                "cultivation_source_unsupported",
+                f"{target.target_name or target.category} 尚未适配，停止该清体力模块",
+            )
+        if result is None:
+            unaffordable.add(target_key(target))
+            stop_reason = (
+                "stamina_or_budget_limit" if ledger.limit != 3000 else "insufficient_stamina"
+            )
+            skipped.append(
+                {"target_name": target.target_name, "reason": "可用体力或预算不足一次领奖"}
+            )
+            return False
+        rounds = result.get("rounds") or [result]
+        claims.extend(rounds)
+        targets_used.extend(target.model_dump() for _ in rounds)
+        return True
+
+    async def once(target):
+        if target_key(target) in unaffordable or target_key(target) in unavailable_targets(game):
+            return False
+        try:
+            return await execute_target(target)
+        except TaskError as error:
+            if not can_skip(error):
+                raise
+            skipped.append(await remember_unavailable(game, target, error))
+            return False
+
+    def outcome():
+        partial = bool(requested and completed_chain < requested)
+        status = "partial" if partial else "succeeded" if claims else "skipped"
+        message = f"配置链路完成 {completed_chain}/{requested} 次；" if requested else ""
+        message += f"本轮确认 {len(claims)} 次领奖，消耗 {ledger.spent} 体力"
+        if stop_reason == "insufficient_stamina":
+            message += "，体力不足已正常结束"
+        elif stop_reason == "stamina_or_budget_limit":
+            message += "，达到可用体力或预算限制，已正常结束"
+        return StepResult(
+            status,
+            message,
+            True,
+            {
+                "claims": claims,
+                "stamina_spent": ledger.spent,
+                "materials": material_rows,
+                "planned_count": requested or None,
+                "completed_count": completed_chain if requested else len(claims),
+                "stop_reason": stop_reason,
+                "weekly_skipped": skipped,
+                "cultivation_snapshot": cultivation_snapshot,
+                "phase": phase,
+                "plan": {
+                    "source": "cultivation" if config.prefer_game_cultivation else "default",
+                    "explanation": "培养优先，再按配置处理剩余体力"
+                    if config.prefer_game_cultivation
+                    else "按本轮配置次数执行",
+                    "targets": targets_used,
+                    "automatic_runs": config.prefer_game_cultivation,
+                    "game_date": game_day(time.time(), config).isoformat(),
+                },
+            },
+        )
+
+    try:
+        if config.prefer_game_cultivation:
+            for _ in range(150):
+                if ledger.spent >= ledger.limit:
+                    stop_reason = "stamina_or_budget_limit"
+                    return outcome()
+                try:
+                    read = await read_cultivation(game)
+                except TaskError as error:
+                    if error.code not in {"cultivation_unreadable", "cultivation_material_unreadable", "cultivation_scan_incomplete"}:
+                        raise
+                    from cloud_nte.game.modules.stamina.cultivation import CultivationRead
+
+                    read = CultivationRead("unreadable")
+                material_rows = read.materials
+                cultivation_snapshot = {
+                    "state": read.state,
+                    "character": getattr(read, "character", None),
+                    "materials": read.materials,
+                    "observed_at": datetime.now(timezone.utc).timestamp(),
+                }
+                game.ctx.emit({"type": "cultivation_snapshot", "details": cultivation_snapshot})
+                decision, reason = cultivation_decision(config, read)
+                if decision != "cultivate":
+                    stop_reason = reason
+                    if decision == "stop":
+                        return outcome()
+                    break
+                candidates = []
+                for target in cultivation_order(read.targets):
+                    if target_key(target) in unaffordable or target_key(
+                        target
+                    ) in unavailable_targets(game):
+                        continue
+                    candidates.append(target)
+                for target in candidates:
+                    if await once(target):
+                        break
+                else:
+                    stop_reason = "cultivation_blocked"
+                    return outcome()
+            else:
+                stop_reason = "round_limit"
+                return outcome()
+
+        phase = "configured"
+        if not config.default_targets and not config.weekly.targets and not config.clear_remaining:
+            return outcome()
+        if config.manual_stamina_limit is not None:
+            ledger.limit = min(ledger.limit, ledger.spent + config.manual_stamina_limit)
+        chain = configured_chain(config)
+        requested = sum(t.runs for t in chain)
+        for target in chain:
+            target_done = 0
+            while target_done < target.runs:
+                ledger.desired_portions = 2 if target.category in NORMAL_DOMAINS and target.runs - target_done >= 2 else 1
+                ledger.planned_portions = target.runs - target_done
+                before = len(claims)
+                if not await once(target):
+                    break
+                portions = sum(int(item.get("portions") or 1) for item in claims[before:])
+                target_done += portions
+                completed_chain += min(portions, target.runs - (target_done - portions))
+
+        ledger.planned_portions = 0
+        ledger.desired_portions = 2
+        extra = remaining_target(config)
+        if extra:
+            for _ in range(150):
+                if not await once(extra):
+                    break
+            else:
+                stop_reason = "round_limit"
+        return outcome()
+    except TaskError as error:
+        error.details.update(
+            claims=ledger.receipts,
+            stamina_spent=ledger.spent,
+            materials=material_rows,
+            cultivation_snapshot=cultivation_snapshot,
+        )
+        raise

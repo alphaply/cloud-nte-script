@@ -1,172 +1,145 @@
-import time
 from types import SimpleNamespace
-from unittest.mock import AsyncMock
+from unittest.mock import AsyncMock, call
 
 import pytest
 
-from cloud_nte.browser import TaskError
-from cloud_nte.game import targets
-from cloud_nte.game.navigation import approach_interaction
-from cloud_nte.game.visual import TextHit
+from cloud_nte.game.common.navigation import approach_interaction
+from cloud_nte.game.common.visual import TextHit
+from cloud_nte.game.modules.stamina import reward_navigation as nav
+from cloud_nte.runtime.browser import TaskError
+
+PROMPT = TextHit("领取纪念品", .99, .7, .55, .1, .03)
 
 
-@pytest.fixture
-def navigation_frame(monkeypatch):
-    clock = [0.0]
-    monkeypatch.setattr(targets, "time", SimpleNamespace(
-        monotonic=lambda: clock[0], perf_counter=time.perf_counter,
-    ))
-
-    async def frame(*, fresh):
-        assert fresh
-        clock[0] += 2
-        return SimpleNamespace()
-
-    return frame
-
-
-async def test_missing_waypoint_keeps_last_observed_direction_then_walks_when_centered(monkeypatch, navigation_frame):
-    marker = TextHit("treasure", 0.9, 0.13, 0.6, 0.02, 0.02)
-    middle = TextHit("treasure", 0.9, 0.5, 0.6, 0.02, 0.02)
-    interaction = TextHit("领取纪念品", 0.99, 0.7, 0.5, 0.1, 0.02)
+def frame_sequence(monkeypatch, points, *, frozen_at=None):
+    controls = SimpleNamespace(key_down=AsyncMock(), key_up=AsyncMock(),
+                               move_relative=AsyncMock(), release=AsyncMock())
     game = SimpleNamespace(
-        frame=AsyncMock(side_effect=navigation_frame),
-        find=AsyncMock(side_effect=[None, None, None, interaction]),
-        browser=SimpleNamespace(input=SimpleNamespace(hold=AsyncMock())),
+        browser=SimpleNamespace(input=controls), last_video=None, press=AsyncMock(),
+        find=AsyncMock(),
     )
-    monkeypatch.setattr(targets, "observed_waypoints", AsyncMock(side_effect=[[marker], [], [middle]]))
-    turns = AsyncMock()
-    monkeypatch.setattr(targets, "turn", turns)
-    assert await targets.approach_treasure(game) == interaction
-    assert all(call.args[1] < 0 for call in turns.await_args_list)
-    assert turns.await_count == 1
-    game.browser.input.hold.assert_awaited_once_with("w", 0.45)
+    indexes = iter(range(len(points)))
+
+    async def frame(fresh=True):
+        index = next(indexes)
+        stamp = min(index, frozen_at) if frozen_at is not None else index
+        game.last_video = (stamp, stamp)
+        game.current = SimpleNamespace(index=index, prompt=points[index] == "prompt")
+        return game.current
+
+    async def locate(frame):
+        point = points[frame.index]
+        if isinstance(point, tuple):
+            return TextHit("treasure", .99, *point, .02, .02)
+        return TextHit("treasure", .99, point, .4, .02, .02) if isinstance(point, float) else None
+
+    game.frame = AsyncMock(side_effect=frame)
+    game.find.side_effect = lambda *args, **kwargs: PROMPT if game.current.prompt else None
+    monkeypatch.setattr(nav, "prompt_visible", lambda frame: frame.prompt)
+    return game, controls, locate
 
 
-async def test_missing_centered_waypoint_reobserves_without_blind_forward_or_turn(monkeypatch, navigation_frame):
-    middle = TextHit("treasure", 0.9, 0.5, 0.6, 0.02, 0.02)
-    interaction = TextHit("领取纪念品", 0.99, 0.7, 0.5, 0.1, 0.02)
-    game = SimpleNamespace(
-        frame=AsyncMock(side_effect=navigation_frame),
-        find=AsyncMock(side_effect=[None, None, None, interaction]),
-        browser=SimpleNamespace(input=SimpleNamespace(hold=AsyncMock())),
+async def test_w_stays_down_when_strafing_and_stops_on_prompt(monkeypatch):
+    game, controls, locate = frame_sequence(monkeypatch, [.66, .63, .52, "prompt"])
+    result = await nav.approach_marker(game, locate, nav.instance_prompt, timeout=2,
+                                       error_code="treasure_unreachable")
+    assert result == PROMPT
+    assert controls.key_down.await_args_list == [call("w"), call("d")]
+    assert controls.key_up.await_args_list == [call("d"), call("w")]
+    controls.move_relative.assert_not_awaited()
+    assert game.find.await_count == 2
+
+
+async def test_stale_video_releases_all_keys(monkeypatch):
+    game, controls, locate = frame_sequence(monkeypatch, [.66, .62], frozen_at=0)
+    with pytest.raises(TaskError) as error:
+        await nav.approach_marker(game, locate, nav.instance_prompt, timeout=2,
+                                   error_code="treasure_unreachable")
+    assert error.value.code == "video_stalled"
+    assert {entry.args[0] for entry in controls.key_up.await_args_list} == {"w", "d"}
+    controls.move_relative.assert_not_awaited()
+
+
+async def test_near_reward_releases_forward_then_observes_after_each_short_step(monkeypatch):
+    game, controls, locate = frame_sequence(
+        monkeypatch, [.52, (.61, .64), (.62, .66), "prompt"],
     )
-    monkeypatch.setattr(targets, "observed_waypoints", AsyncMock(side_effect=[[middle], [], []]))
-    turns = AsyncMock()
-    monkeypatch.setattr(targets, "turn", turns)
-    assert await targets.approach_treasure(game) == interaction
-    turns.assert_not_awaited()
-    game.browser.input.hold.assert_awaited_once_with("w", 0.45)
+    capture = game.frame.side_effect
+
+    async def check_keys(*, fresh):
+        frame = await capture(fresh=fresh)
+        if frame.index == 2:
+            controls.key_up.assert_awaited_once_with("w")
+        if frame.index == 3:
+            assert controls.key_up.await_args_list == [call("w"), call("d")]
+        return frame
+
+    game.frame.side_effect = check_keys
+    result = await nav.approach_marker(game, locate, nav.instance_prompt, timeout=2,
+                                       error_code="treasure_unreachable")
+    assert result == PROMPT
+    assert controls.key_down.await_args_list == [call("w"), call("d")]
+    step = game.treasure_navigation_performance["waypoints"][-1]
+    assert step["near"] and step["lease"] <= .22
+    controls.move_relative.assert_not_awaited()
 
 
-async def test_persistently_lost_waypoint_uses_bounded_neighbourhood_then_stops(monkeypatch, navigation_frame):
-    left = TextHit("treasure", 0.9, 0.25, 0.6, 0.02, 0.02)
-    game = SimpleNamespace(
-        frame=AsyncMock(side_effect=navigation_frame),
-        find=AsyncMock(return_value=None),
-        capture_evidence=AsyncMock(),
-        browser=SimpleNamespace(input=SimpleNamespace(hold=AsyncMock())),
+async def test_low_reward_waypoint_uses_reverse_instead_of_more_forward_or_strafe(monkeypatch):
+    game, controls, locate = frame_sequence(
+        monkeypatch, [(.635, .854), (.635, .854), "prompt"],
     )
-    monkeypatch.setattr(targets, "observed_waypoints", AsyncMock(side_effect=[[left]] + [[]] * 7))
-    turns = AsyncMock()
-    monkeypatch.setattr(targets, "turn", turns)
-    with pytest.raises(TaskError) as failure:
-        await targets.approach_treasure(game)
-    assert failure.value.code == "treasure_unreachable"
-    assert [call.args[1] for call in turns.await_args_list][1:] == [-20, 40, -60, 80]
-    game.browser.input.hold.assert_not_awaited()
-    game.capture_evidence.assert_awaited_once()
+    assert await nav.approach_marker(
+        game, locate, nav.instance_prompt, timeout=2, error_code="treasure_unreachable",
+    ) == PROMPT
+    controls.key_down.assert_awaited_once_with("s")
+    controls.key_up.assert_awaited_once_with("s")
+    controls.move_relative.assert_not_awaited()
 
 
-async def test_moderate_bearing_turns_and_approaches_without_repeated_fine_alignment(monkeypatch, navigation_frame):
-    marker = TextHit("treasure", 0.9, 0.645, 0.385, 0.02, 0.02)
-    interaction = TextHit("领取纪念品", 0.99, 0.7, 0.5, 0.1, 0.02)
-    game = SimpleNamespace(
-        frame=AsyncMock(side_effect=navigation_frame),
-        find=AsyncMock(side_effect=[None, interaction]),
-        browser=SimpleNamespace(input=SimpleNamespace(hold=AsyncMock())),
+async def test_lost_close_waypoint_reverses_last_step_before_camera_search(monkeypatch):
+    game, controls, locate = frame_sequence(
+        monkeypatch, [(.51, .64), (.51, .64), None, None, "prompt"],
     )
-    monkeypatch.setattr(targets, "observed_waypoints", AsyncMock(return_value=[marker]))
-    turns = AsyncMock()
-    monkeypatch.setattr(targets, "turn", turns)
-    assert await targets.approach_treasure(game) == interaction
-    assert 0 < turns.await_args.args[1] <= 60
-    game.browser.input.hold.assert_awaited_once_with("w", 0.25)
-    assert "interaction_ocr_ms" in game.treasure_navigation_performance
+    assert await nav.approach_marker(
+        game, locate, nav.instance_prompt, timeout=2, error_code="treasure_unreachable",
+    ) == PROMPT
+    assert controls.key_down.await_args_list == [call("w"), call("s")]
+    assert controls.key_up.await_args_list == [call("w"), call("s")]
+    controls.move_relative.assert_not_awaited()
 
 
-@pytest.mark.parametrize("target_x,step_seconds", [(0.5, 0.45), (0.645, 0.25)])
-async def test_short_step_rechecks_next_fresh_frame_before_walking_past_prompt(monkeypatch, target_x, step_seconds):
-    clock = [0.0]
-    frame_number = [0]
-    interaction_reads = []
-    movement_frames = []
-    interaction = TextHit("领取纪念品", 0.99, 0.7, 0.5, 0.1, 0.02)
-    monkeypatch.setattr(targets, "time", SimpleNamespace(
-        monotonic=lambda: clock[0], perf_counter=time.perf_counter,
-    ))
-
-    async def frame(*, fresh):
-        assert fresh
-        frame_number[0] += 1
-        clock[0] += 0.1
-        # The interaction appears only immediately after the first step.
-        assert frame_number[0] <= 2, "must stop on the first interaction frame"
-        return SimpleNamespace()
-
-    async def find(*args, **kwargs):
-        assert not kwargs.get("fresh"), "reuse this cycle's new frame"
-        interaction_reads.append(frame_number[0])
-        return interaction if frame_number[0] == 2 else None
-
-    async def hold(key, seconds):
-        assert key == "w" and seconds == step_seconds
-        movement_frames.append(frame_number[0])
-        clock[0] += seconds
-
-    game = SimpleNamespace(
-        frame=AsyncMock(side_effect=frame), find=AsyncMock(side_effect=find),
-        browser=SimpleNamespace(input=SimpleNamespace(hold=AsyncMock(side_effect=hold))),
+async def test_repeated_low_left_waypoint_corrects_side_while_backing(monkeypatch):
+    game, controls, locate = frame_sequence(
+        monkeypatch, [(.404, .865), (.404, .865), (.404, .865), "prompt"],
     )
-    marker = TextHit("treasure", 0.95, target_x, 0.385, 0.02, 0.02)
-    monkeypatch.setattr(targets, "observed_waypoints", AsyncMock(return_value=[marker]))
-    monkeypatch.setattr(targets, "turn", AsyncMock())
-    assert await targets.approach_treasure(game) == interaction
-    assert clock[0] < 1.5
-    assert interaction_reads == [1, 2] and movement_frames == [1]
-    assert game.frame.await_count == 2
+    assert await nav.approach_marker(
+        game, locate, nav.instance_prompt, timeout=2, error_code="treasure_unreachable",
+    ) == PROMPT
+    assert controls.key_down.await_args_list == [call("s"), call("s"), call("a")]
+    assert controls.key_up.await_args_list == [call("s"), call("s"), call("a")]
 
 
-async def test_pure_turning_still_throttles_interaction_ocr(monkeypatch):
-    clock = [0.0]
-    frame_number = [0]
-    interaction_reads = []
-    interaction = TextHit("领取纪念品", 0.99, 0.7, 0.5, 0.1, 0.02)
-    monkeypatch.setattr(targets, "time", SimpleNamespace(
-        monotonic=lambda: clock[0], perf_counter=time.perf_counter,
-    ))
+async def test_prompt_must_still_be_visible_after_release(monkeypatch):
+    game, controls, _ = frame_sequence(monkeypatch, [None])
+    with pytest.raises(TaskError, match="未发送 F"):
+        await nav.open_reward_panel(game, PROMPT)
+    controls.release.assert_awaited_once()
+    game.press.assert_not_awaited()
 
-    async def frame(*, fresh):
-        assert fresh
-        frame_number[0] += 1
-        clock[0] = 2.0 if frame_number[0] == 4 else clock[0] + 0.1
-        return SimpleNamespace()
 
-    async def find(*args, **kwargs):
-        interaction_reads.append(frame_number[0])
-        return interaction if frame_number[0] == 4 else None
+async def test_verified_prompt_opens_panel_once(monkeypatch):
+    game, controls, _ = frame_sequence(monkeypatch, ["prompt"])
+    await nav.open_reward_panel(game, PROMPT)
+    controls.release.assert_awaited_once()
+    game.press.assert_awaited_once_with("f", settle=.4)
 
-    game = SimpleNamespace(
-        frame=AsyncMock(side_effect=frame), find=AsyncMock(side_effect=find),
-        browser=SimpleNamespace(input=SimpleNamespace(hold=AsyncMock())),
-    )
-    marker = TextHit("treasure", 0.95, 0.2, 0.385, 0.02, 0.02)
-    monkeypatch.setattr(targets, "observed_waypoints", AsyncMock(return_value=[marker]))
-    turns = AsyncMock()
-    monkeypatch.setattr(targets, "turn", turns)
-    assert await targets.approach_treasure(game) == interaction
-    assert interaction_reads == [1, 4] and turns.await_count == 3
-    game.browser.input.hold.assert_not_awaited()
+
+def test_distances_give_faster_near_target_stop():
+    marker = SimpleNamespace(y=.65)
+    assert nav.movement_lease(14, SimpleNamespace(y=.40)) == 1.2
+    assert nav.movement_lease(14, marker) == .4
+    assert nav.movement_lease(4, marker) == pytest.approx(.367, abs=.001)
+    assert nav.movement_lease(2, marker) < nav.movement_lease(None, marker)
 
 
 async def test_entrance_rechecks_same_frame_before_walking_past_prompt():
@@ -179,3 +152,50 @@ async def test_entrance_rechecks_same_frame_before_walking_past_prompt():
     await approach_interaction(game, "兔子洞")
     game.press.assert_awaited_once_with("f", settle=1.5)
     game.browser.input.hold.assert_not_awaited()
+
+
+@pytest.mark.parametrize("label_delayed", [False, True])
+async def test_entrance_keycap_releases_movement_before_name_ocr(monkeypatch, label_delayed):
+    from cloud_nte.game.modules.stamina import treasure
+
+    label = TextHit("贵腐巢母", .99, .65, .55, .1, .02)
+    controls = SimpleNamespace(key_down=AsyncMock(), key_up=AsyncMock())
+    reads = iter([None, None, label, *([None, None] if label_delayed else []), label])
+
+    async def read(*args, **kwargs):
+        value = next(reads)
+        if value:
+            controls.key_up.assert_awaited_once_with("w")
+        return value
+
+    game = SimpleNamespace(
+        find=AsyncMock(side_effect=read), frame=AsyncMock(return_value=SimpleNamespace()),
+        browser=SimpleNamespace(input=controls), press=AsyncMock(),
+    )
+    monkeypatch.setattr(treasure, "interaction_key_visible", lambda _: True)
+    await approach_interaction(game, ["巢母入口", "贵腐巢母"])
+    controls.key_down.assert_awaited_once_with("w")
+    game.press.assert_awaited_once_with("f", settle=1.5)
+
+
+async def test_pinned_rear_arrow_changes_view_once_after_three_backsteps(monkeypatch):
+    game, controls, locate = frame_sequence(monkeypatch, [(.51, .876)] * 5 + [(.53, .54), "prompt"])
+    game.checkpoint = AsyncMock()
+    assert await nav.approach_marker(game, locate, nav.instance_prompt, timeout=5,
+                                     error_code="treasure_unreachable") == PROMPT
+    controls.move_relative.assert_awaited_once_with(120, 0)
+    assert controls.key_up.await_count == controls.key_down.await_count
+    game.press.assert_not_awaited()
+
+
+@pytest.mark.parametrize("after_turn", [[None, None], [(.51, .876), (.51, .876)]])
+async def test_unresolved_rear_bearing_stops_after_one_view_change(monkeypatch, after_turn):
+    game, controls, locate = frame_sequence(monkeypatch, [(.51, .876)] * 5 + after_turn + [None])
+    game.checkpoint = AsyncMock()
+    game.capture_evidence = AsyncMock()
+    with pytest.raises(TaskError, match="领奖交互"):
+        await nav.approach_marker(game, locate, nav.instance_prompt, timeout=5,
+                                  error_code="treasure_unreachable")
+    assert "rear_bearing_unresolved" in game.treasure_navigation_performance["decisions"]
+    controls.move_relative.assert_awaited_once()
+    assert controls.key_down.await_count == controls.key_up.await_count

@@ -5,8 +5,8 @@ import pytest
 from fastapi.testclient import TestClient
 from sqlalchemy import select
 
-from cloud_nte.api import create_app
-from cloud_nte.models import Run, RunEvent
+from cloud_nte.core.models import Run, RunEvent
+from cloud_nte.web.api import create_app
 
 
 def test_authentication_and_cross_origin_rejection(app, settings):
@@ -96,7 +96,7 @@ def test_restart_marks_only_running_interrupted(settings):
     app = create_app(settings)
     with TestClient(app):
         with app.state.sessions.begin() as db:
-            from cloud_nte.models import Account
+            from cloud_nte.core.models import Account
 
             first, second = Account(name="a"), Account(name="b")
             db.add_all([first, second])

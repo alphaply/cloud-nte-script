@@ -3,7 +3,7 @@ from copy import deepcopy
 
 from sqlalchemy import select
 
-from cloud_nte.models import Run
+from cloud_nte.core.models import Run
 
 
 def test_once_run_uses_snapshot_and_preserves_week(client, app, account):

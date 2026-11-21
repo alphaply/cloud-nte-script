@@ -3,10 +3,11 @@ from unittest.mock import AsyncMock, Mock
 
 import pytest
 
-from cloud_nte.browser import TaskError
-from cloud_nte.game import hunter_rewards, navigation, recovery
-from cloud_nte.game.budget import StaminaLedger
-from cloud_nte.game.visual import TextHit
+from cloud_nte.game.common import navigation, recovery
+from cloud_nte.game.common.visual import TextHit
+from cloud_nte.game.modules.stamina import hunter_rewards
+from cloud_nte.game.modules.stamina.budget import StaminaLedger
+from cloud_nte.runtime.browser import TaskError
 
 
 def hit(text):
@@ -18,6 +19,9 @@ def claim(monkeypatch):
     game = SimpleNamespace(
         ctx=SimpleNamespace(emit=Mock()),
         wait_text=AsyncMock(),
+        frame=AsyncMock(return_value=SimpleNamespace(captured_at=1)),
+        find=AsyncMock(return_value=hit("确认")),
+        tap=AsyncMock(),
         texts=AsyncMock(return_value=[hit("是否消耗60「本性像素」领取奖励")]),
         click_text=AsyncMock(),
         capture_evidence=AsyncMock(),
@@ -38,7 +42,7 @@ async def test_claim_requires_both_reward_feedback_and_fresh_debit(claim, monkey
     assert receipt["reward_verified"] and receipt["before"] == 243 and receipt["after"] == 183
     assert ledger.spent == 60 and ledger.claims == 1 and ledger.receipts == [receipt]
     assert info["confirmed_claim"] == receipt
-    game.click_text.assert_awaited_once()
+    game.tap.assert_awaited_once()
     game.guide.assert_not_awaited()
     game.press.assert_any_await("m")
     assert game.ctx.hunter_claim_submission is None
@@ -57,7 +61,7 @@ async def test_failed_or_ambiguous_submit_is_not_replayed(claim, monkeypatch, fe
         await hunter_rewards.claim_reward(*claim, dialog_open=True)
     assert exc.value.code == "hunter_claim_pending"
     assert ledger.spent == 0 and not ledger.receipts
-    game.click_text.assert_awaited_once()
+    game.tap.assert_awaited_once()
 
 
 @pytest.mark.parametrize("cost,budget", [(80, 60), (60, 40)])
@@ -67,7 +71,7 @@ async def test_cost_or_budget_mismatch_never_submits(claim, cost, budget):
     ledger.limit = budget
     with pytest.raises(TaskError):
         await hunter_rewards.claim_reward(*claim, dialog_open=True)
-    game.click_text.assert_not_awaited()
+    game.tap.assert_not_awaited()
     assert getattr(game.ctx, "hunter_claim_submission", None) is None
 
 

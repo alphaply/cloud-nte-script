@@ -3,7 +3,7 @@ from unittest.mock import AsyncMock, Mock
 
 import pytest
 
-from cloud_nte.game import visual
+from cloud_nte.game.common import visual
 
 
 @pytest.mark.parametrize("slow", [False, True])

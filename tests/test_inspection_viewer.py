@@ -5,9 +5,9 @@ from types import SimpleNamespace
 import httpx
 import pytest
 
-from cloud_nte.browser import BrowserSession
-from cloud_nte.config import Settings
-from cloud_nte.game.inspection_viewer import InspectionViewer
+from cloud_nte.core.config import Settings
+from cloud_nte.game.inspection.viewer import InspectionViewer
+from cloud_nte.runtime.browser import BrowserSession
 
 
 async def test_viewer_serves_only_its_preview_and_rejects_control_requests(tmp_path):
@@ -95,8 +95,14 @@ async def test_manual_window_holds_keys_and_releases_on_blur(tmp_path):
             await take.wait_for()
             assert await take.is_disabled()
             viewer.control.ready = True
+            await page.locator("summary").filter(has_text="步骤编排").click()
+            await page.get_by_role("button", name="重载并执行").click()
+            assert [step["name"] for step in viewer.control.steps] == ["reload", "session_status"]
+            running = viewer.control.start_step(asyncio.sleep(30), "reload")
             await take.click()
             await page.get_by_role("button", name="交还控制 (F8)").wait_for()
+            assert running.cancelled() and not viewer.control.running
+            viewer.control.complete(running)
             await page.wait_for_function("picture.naturalWidth === 320")
             await page.mouse.click(*(await page.locator("#picture").evaluate(
                 "img=>{const r=img.getBoundingClientRect();return [r.x+r.width/2,r.y+r.height/2]}")))

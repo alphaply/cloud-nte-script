@@ -4,7 +4,7 @@ import cv2
 import numpy as np
 import pytest
 
-from cloud_nte.game.city_performance import estimate_700, settlement_stars
+from cloud_nte.game.modules.city.city_performance import estimate_700, settlement_stars
 
 
 @pytest.mark.parametrize("count", [0, 1, 2, 3])

@@ -3,7 +3,7 @@ from queue import Queue
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, Mock
 
-from cloud_nte.game.heist_handoff import HeistHandoff
+from cloud_nte.game.modules.heist.handoff import HeistHandoff
 from cloud_nte.game.modules.heist.routes.base import HeistPath
 
 

@@ -1,9 +1,9 @@
 from types import SimpleNamespace
 from unittest.mock import AsyncMock
 
-from cloud_nte import tasks
-from cloud_nte.browser import TaskError
 from cloud_nte.game import runner
+from cloud_nte.orchestration import tasks
+from cloud_nte.runtime.browser import TaskError
 
 
 async def test_lost_video_keeps_last_verified_game_frame_and_failure_stage(monkeypatch, tmp_path):

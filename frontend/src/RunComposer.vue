@@ -26,7 +26,7 @@ async function load(id:string) {
       targets.value || api('/routine/catalog'),props.previous?.account_id===id ? api<ModuleInstance[]>('/runs/'+props.previous.id+'/modules') : [],
     ])
     if(current!==version)return
-    week.value=accountWeek;catalog.value=available;targets.value=choices
+    week.value=accountWeek;catalog.value=available;targets.value={...choices as object,accountId:id}
     modules.value=prior.map(m=>({...m,id:instanceId()}))
   } catch(e){if(current===version)error.value=(e as Error).message}
   finally{if(current===version)loading.value=false}

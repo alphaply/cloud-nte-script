@@ -5,8 +5,8 @@ import webbrowser
 
 import uvicorn
 
-from cloud_nte.api import create_app
-from cloud_nte.config import Settings
+from cloud_nte.core.config import Settings
+from cloud_nte.web.api import create_app
 
 
 def launch_settings(options):
@@ -32,7 +32,7 @@ def main():
     parser.add_argument("--self-test", metavar="REPORT", help="Check bundled browser/OCR offline")
     args = parser.parse_args()
     if args.self_test:
-        from cloud_nte.runtime_check import self_test
+        from cloud_nte.core.runtime_check import self_test
 
         self_test(args.self_test)
         return

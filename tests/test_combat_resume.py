@@ -3,9 +3,9 @@ from unittest.mock import AsyncMock, Mock
 
 import pytest
 
-from cloud_nte.browser import TaskError
-from cloud_nte.game.combat_resume import CombatResume
-from cloud_nte.game.visual import TextHit
+from cloud_nte.game.combat.combat_resume import CombatResume
+from cloud_nte.game.common.visual import TextHit
+from cloud_nte.runtime.browser import TaskError
 
 
 def frame(at):

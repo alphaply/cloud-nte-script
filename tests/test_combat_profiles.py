@@ -1,10 +1,10 @@
 import pytest
 from pydantic import ValidationError
 
-from cloud_nte.combat_profiles import ProfilePack, resolve_profiles
-from cloud_nte.game.combat_hud import CombatHUD, SkillReading
-from cloud_nte.game.rotation import RotationPlanner
-from cloud_nte.routine import CombatConfig
+from cloud_nte.game.combat.combat_hud import CombatHUD, SkillReading
+from cloud_nte.game.combat.rotation import RotationPlanner
+from cloud_nte.planning.combat_profiles import ProfilePack, resolve_profiles
+from cloud_nte.planning.routine import CombatConfig
 
 
 def reading(slot=1, e=False, q=False, health=1):

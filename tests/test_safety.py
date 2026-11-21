@@ -1,9 +1,9 @@
 import pytest
 from pydantic import ValidationError
 
-from cloud_nte.browser import TaskError
-from cloud_nte.schemas import ControlInput
-from cloud_nte.tasks import available_budget, map_hud_ready
+from cloud_nte.core.schemas import ControlInput
+from cloud_nte.orchestration.tasks import available_budget, map_hud_ready
+from cloud_nte.runtime.browser import TaskError
 
 
 @pytest.mark.parametrize(

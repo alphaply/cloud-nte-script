@@ -8,9 +8,9 @@ from dataclasses import replace
 
 import pytest
 
-from cloud_nte.game.combat_hud import SkillReading
-from cloud_nte.game.rotation import RotationPlanner
-from cloud_nte.routine import CombatConfig
+from cloud_nte.game.combat.combat_hud import SkillReading
+from cloud_nte.game.combat.rotation import RotationPlanner
+from cloud_nte.planning.routine import CombatConfig
 from tests.test_automatic_combat import hud
 
 
@@ -139,7 +139,7 @@ def test_revised_builtin_pack_reports_its_version_and_hard_limits():
 
 
 def test_stage_latency_tracker_computes_five_stage_ms_stats():
-    from cloud_nte.game.latency import StageLatencyTracker
+    from cloud_nte.game.common.latency import StageLatencyTracker
 
     tracker = StageLatencyTracker()
     tracker.record_cycle(

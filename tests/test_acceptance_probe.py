@@ -3,9 +3,10 @@ from unittest.mock import AsyncMock
 
 import pytest
 
-from cloud_nte.browser import TaskError
-from cloud_nte.game import acceptance_probe as acceptance
-from cloud_nte.routine import FarmTarget, RoutineConfig
+from cloud_nte.game.common.visual import TextHit
+from cloud_nte.game.modules.stamina import diagnostics as acceptance
+from cloud_nte.planning.routine import FarmTarget, RoutineConfig
+from cloud_nte.runtime.browser import TaskError
 
 
 @pytest.fixture
@@ -37,7 +38,7 @@ def setup(monkeypatch):
         calls.append("cleanup")
 
     game = SimpleNamespace(
-        ctx=SimpleNamespace(emit=events.append),
+        ctx=SimpleNamespace(emit=events.append, run_id="test"),
         browser=SimpleNamespace(input=SimpleNamespace(release=AsyncMock())),
         press=AsyncMock(),
         click_text=AsyncMock(),
@@ -73,6 +74,10 @@ def setup(monkeypatch):
     ]
     for module, name, replacement in patches:
         monkeypatch.setattr(module, name, replacement)
+    monkeypatch.setattr("cloud_nte.game.modules.stamina.weekly_reward.approach_weekly_reward",
+                        acceptance.targets.approach_treasure)
+    monkeypatch.setattr("cloud_nte.game.modules.stamina.reward_panel.panel_visible",
+                        AsyncMock(return_value=False))
     return game, clock, calls
 
 
@@ -220,6 +225,21 @@ async def test_unconfirmed_combat_cannot_approach_reward(setup):
     acceptance.targets.approach_treasure.assert_not_awaited()
 
 
+async def test_rehearsal_preserves_combat_scene_when_counter_is_unreadable(setup):
+    game, _, calls = setup
+    acceptance.combat.fight.side_effect = TaskError(
+        "combat_result_unconfirmed", "计数不明", details={"combat": {"attack_clicks": 0}},
+    )
+    result = await acceptance.probe(
+        game, FarmTarget(category="arc_exp", target_name="万花筒"), RoutineConfig(), rehearse=True,
+    )
+    assert result["combat_instance_retained"] and not result["reward_dialog_verified"]
+    assert result["failure_code"] == "combat_result_unconfirmed"
+    assert calls == ["acceptance_failed"]
+    acceptance.farming.abandon_domain.assert_not_awaited()
+    acceptance.targets.approach_treasure.assert_not_awaited()
+
+
 async def test_combat_only_keeps_cleared_instance_without_approach_or_claim(setup):
     game, _, calls = setup
     result = await acceptance.probe(
@@ -234,7 +254,7 @@ async def test_combat_only_keeps_cleared_instance_without_approach_or_claim(setu
 
 
 async def test_reward_resume_requires_fresh_victory_before_moving(setup):
-    from cloud_nte.game.inspection_actions import reward_probe
+    from cloud_nte.game.inspection.actions import reward_probe
 
     game, _, _ = setup
     game.wait_text.side_effect = TaskError("game_page_not_recognized", "not cleared")
@@ -260,19 +280,123 @@ async def test_explicit_retention_reports_reward_failure_and_never_restarts_clea
     assert acceptance.combat.fight.await_count == 1
 
 
-async def test_reward_resume_opens_dialog_without_submit_or_exit(setup):
-    from cloud_nte.game.inspection_actions import reward_probe
+@pytest.mark.parametrize("recovered", [True, False])
+async def test_rehearsal_retries_lost_prompt_without_leaving_cleared_instance(
+    setup, monkeypatch, recovered
+):
+    from cloud_nte.game.modules.stamina import reward_panel
 
     game, _, _ = setup
-    result = await reward_probe(game, {})
+    prompt = TextHit("领取纪念品", .99, .7, .55, .1, .03)
+    approach = AsyncMock(return_value=prompt)
+    monkeypatch.setattr(acceptance, "record_approach", approach)
+    confirm = AsyncMock(side_effect=[None, prompt] if recovered else [None] * 3)
+    monkeypatch.setattr(acceptance.targets, "confirm_prompt", confirm)
+    monkeypatch.setattr(reward_panel, "inspect_panel", AsyncMock(return_value=reward_panel.RewardPanel(
+        "硬币记", 1, (reward_panel.Offer("领取", 40, 1, .4, .65),), None,
+    )))
+    browser_events = [None, [], None, [{"type": "keydown", "key": "f"}]]
+    game.browser.page = SimpleNamespace(evaluate=AsyncMock(
+        side_effect=browser_events if recovered else [None, []] * 3,
+    ))
+
+    result = await acceptance.probe(
+        game, FarmTarget(category="coins", target_name="硬币记"), RoutineConfig(), rehearse=True,
+    )
+    assert result["reward_dialog_verified"] is recovered
+    assert not result["claim_submitted"]
+    assert approach.await_count == (2 if recovered else 3)
+    if recovered:
+        assert result["browser_boundary_events"] == [{"type": "keydown", "key": "f"}]
+        game.press.assert_awaited_once_with("f", settle=.4)
+    else:
+        assert result["cleared_instance_retained"]
+        assert result["failure_code"] == "reward_prompt_lost"
+        game.press.assert_not_awaited()
+    game.click_text.assert_not_awaited()
+    acceptance.farming.abandon_domain.assert_not_awaited()
+    acceptance.combat.fight.assert_awaited_once()
+
+
+@pytest.mark.parametrize("arena_clear", [True, False])
+async def test_unanswered_f_only_reapproaches_in_verified_cleared_arena(
+    setup, monkeypatch, arena_clear,
+):
+    from cloud_nte.game.modules.stamina import reward_panel
+
+    game, _, _ = setup
+    prompt = TextHit("领取纪念品", .99, .7, .55, .1, .03)
+    approach = AsyncMock(return_value=prompt)
+    monkeypatch.setattr(acceptance, "record_approach", approach)
+    monkeypatch.setattr(acceptance.targets, "confirm_prompt", AsyncMock(side_effect=[prompt, prompt]))
+    panel = reward_panel.RewardPanel("合订本", 1, (reward_panel.Offer("领取", 40, 1, .4, .65),), None)
+    monkeypatch.setattr(reward_panel, "inspect_panel", AsyncMock(side_effect=[
+        TaskError("game_page_not_recognized", "未看到弹窗"), panel,
+    ]))
+    game.frame = AsyncMock()
+    game.find = AsyncMock(side_effect=[None, None, prompt, prompt] if arena_clear else [prompt])
+    game.checkpoint = AsyncMock()
+    game.treasure_navigation_performance = {"waypoints": [{"keys": ["w"]}]}
+    game.browser.input.hold = AsyncMock()
+    game.browser.page = SimpleNamespace(evaluate=AsyncMock(side_effect=[
+        None, [{"type": "keydown", "key": "f"}], None, [{"type": "keydown", "key": "f"}],
+    ]))
+
+    result = await acceptance.probe(game, FarmTarget(target_name="合订本"), RoutineConfig(), rehearse=True)
+    assert result["reward_dialog_verified"] is arena_clear
+    assert game.press.await_count == (2 if arena_clear else 1)
+    assert approach.await_count == (2 if arena_clear else 1)
+    if arena_clear:
+        game.browser.input.hold.assert_awaited_once_with("s", .16)
+    else:
+        game.browser.input.hold.assert_not_awaited()
+        assert result["cleared_instance_retained"]
+    game.click_text.assert_not_awaited()
+    acceptance.farming.abandon_domain.assert_not_awaited()
+
+
+async def test_reward_resume_opens_dialog_without_submit_or_exit(setup, monkeypatch):
+    from cloud_nte.game.inspection.actions import reward_probe
+
+    game, _, _ = setup
+    prompt = TextHit("领取纪念品", .99, .7, .55, .1, .03)
+    monkeypatch.setattr(acceptance, "record_approach", AsyncMock(return_value=prompt))
+    monkeypatch.setattr(acceptance.targets, "confirm_prompt", AsyncMock(return_value=prompt))
+    game.browser.page = SimpleNamespace(evaluate=AsyncMock(side_effect=[None, [{"type": "keydown", "key": "f"}]]))
+    result = await reward_probe(game, {"target": {"category": "character_exp", "target_name": "合订本"}})
     assert result["reward_dialog_verified"] and not result["claim_submitted"]
     game.press.assert_awaited_once_with("f", settle=0.4)
     game.click_text.assert_not_awaited()
     acceptance.farming.abandon_domain.assert_not_awaited()
 
 
+async def test_rehearsal_with_positive_weekly_count_stops_before_entry_input(setup):
+    game, _, _ = setup
+    result = await acceptance.run(game, {
+        "target": {"category": "weekly", "target_name": "贵腐巢母"},
+    })
+    assert result["last_safe_phase"] == "weekly_entry" and result["weekly_remaining"] == 3
+    acceptance.weekly.open_entry.assert_awaited_once()
+    acceptance.weekly.enter_weekly.assert_not_awaited()
+    game.click_text.assert_not_awaited()
+    game.press.assert_not_awaited()
+
+
+async def test_rehearsal_with_zero_weekly_count_stops_after_verified_clear(setup):
+    game, _, _ = setup
+    acceptance.weekly.read_allowance.return_value = 0
+    result = await acceptance.run(game, {
+        "target": {"category": "weekly", "target_name": "贵腐巢母"},
+    })
+    assert result["last_safe_phase"] == "combat_complete"
+    assert result["weekly_remaining"] == 0 and not result["claim_submitted"]
+    acceptance.weekly.boss_encounter.assert_awaited_once()
+    acceptance.targets.approach_treasure.assert_not_awaited()
+    game.press.assert_not_awaited()
+
+
 async def test_hunter_preserves_combat_when_dialog_approach_fails(setup, monkeypatch):
-    from cloud_nte.game import hunter_combat, hunter_rewards
+    from cloud_nte.game.modules.stamina import hunter_combat, hunter_rewards
 
     game, _, _ = setup
     hunter_probe = AsyncMock(return_value={"combat": {"cleared": True, "elapsed_seconds": 7}})
@@ -282,9 +406,9 @@ async def test_hunter_preserves_combat_when_dialog_approach_fails(setup, monkeyp
         "inspect_reward",
         AsyncMock(side_effect=TaskError("hunter_reward_unreachable", "cannot approach")),
     )
-    from cloud_nte.game import recovery
+    from cloud_nte.game.modules.stamina import hunter
 
-    monkeypatch.setattr(recovery, "teleport_nearby_tower", AsyncMock())
+    monkeypatch.setattr(hunter, "retreat", AsyncMock())
     with pytest.raises(TaskError) as error:
         await acceptance.probe(
             game, FarmTarget(category="hunter", target_name="音霸魔王"), RoutineConfig()

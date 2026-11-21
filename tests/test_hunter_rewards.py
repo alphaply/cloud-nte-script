@@ -5,10 +5,14 @@ import cv2
 import numpy as np
 import pytest
 
-from cloud_nte.browser import TaskError
-from cloud_nte.game import hunter_rewards
-from cloud_nte.game.hunter_rewards import approach_reward, inspect_reward, reward_waypoint
-from cloud_nte.game.visual import TextHit
+from cloud_nte.game.common.visual import TextHit
+from cloud_nte.game.modules.stamina import hunter_rewards
+from cloud_nte.game.modules.stamina.hunter_rewards import (
+    approach_reward,
+    inspect_reward,
+    reward_waypoint,
+)
+from cloud_nte.runtime.browser import TaskError
 
 
 def replay(name="hunter_drop_region", width=1920):
@@ -51,7 +55,7 @@ def test_actual_twelve_meter_drop_over_character_hair(width):
 
 
 async def test_visible_boss_without_drop_searches_camera_until_bounded_timeout(monkeypatch):
-    from cloud_nte.game import targets
+    from cloud_nte.game.common import targets
 
     turning = AsyncMock()
     monkeypatch.setattr(targets, "turn", turning)
@@ -100,7 +104,7 @@ async def test_fresh_drop_and_interaction_are_not_vetoed_by_returned_bar():
 
 
 async def test_returned_bar_with_vanished_drop_searches_without_walking_then_recovers(monkeypatch):
-    from cloud_nte.game import targets
+    from cloud_nte.game.common import targets
 
     turning = AsyncMock()
     monkeypatch.setattr(targets, "turn", turning)
@@ -138,7 +142,7 @@ async def test_bar_with_occluded_drop_accepts_two_fresh_explicit_interactions():
 
 
 async def test_missing_interaction_on_first_marker_frame_resets_confirmation(monkeypatch):
-    from cloud_nte.game import targets
+    from cloud_nte.game.common import targets
 
     monkeypatch.setattr(targets, "turn", AsyncMock())
     frames = [replay("hunter_no_drop_region"), replay(), replay(), replay()]
@@ -182,6 +186,7 @@ def test_five_meter_drop_survives_cloud_video_edge_resampling(width):
 
 
 async def test_opening_drop_requires_two_fresh_frames_and_never_submits_a_claim(monkeypatch):
+    monkeypatch.setattr("cloud_nte.game.modules.stamina.reward_panel.panel_visible", AsyncMock(return_value=False))
     frames = [replay(), replay()]
     frames[1].captured_at = 2
     label = TextHit("炭团的谢礼", 0.99, 0.66, 0.55, 0.1, 0.03)
@@ -214,7 +219,7 @@ def test_only_known_high_confidence_interaction_is_accepted():
 
 @pytest.mark.parametrize("hud_state", ["live", "stale", "down", "hidden"])
 async def test_drop_skips_ocr_only_with_fresh_living_hud(hud_state):
-    from cloud_nte.game.hunter_combat import HunterObserver
+    from cloud_nte.game.modules.stamina.hunter_combat import HunterObserver
 
     frame = replay()
     game = SimpleNamespace(
@@ -236,7 +241,7 @@ async def test_drop_skips_ocr_only_with_fresh_living_hud(hud_state):
 
 
 async def test_defeat_ocr_overrides_background_drop_when_hud_is_hidden():
-    from cloud_nte.game.hunter_combat import HunterObserver
+    from cloud_nte.game.modules.stamina.hunter_combat import HunterObserver
 
     game = SimpleNamespace(
         frame=AsyncMock(return_value=replay()),
@@ -257,7 +262,7 @@ async def test_defeat_ocr_overrides_background_drop_when_hud_is_hidden():
 
 
 async def test_image_worker_uses_hud_captured_before_its_async_processing(monkeypatch):
-    from cloud_nte.game import hunter_combat
+    from cloud_nte.game.modules.stamina import hunter_combat
 
     game = SimpleNamespace(
         frame=AsyncMock(return_value=replay()),

@@ -1,0 +1,492 @@
+"""Configured gifts, with local preference, inventory and counter confirmation."""
+
+import asyncio
+import base64
+import re
+import time
+
+from cloud_nte.game.common.parsing import integer_amount
+from cloud_nte.game.common.results import complete, skip
+from cloud_nte.game.common.visual import normalized_text
+from cloud_nte.runtime.browser import TaskError
+
+NAME = (0.51, 0.13, 0.27, 0.105)
+# Reading the whole phone row keeps OCR from misreading an isolated 羁 as 霸.
+ENTRY = (0.72, 0.73, 0.24, 0.09)
+SELECTED_INFO = (0.526, 0.669, 0.335, 0.04)
+SEND = (0.59, 0.762, 0.13, 0.06)
+
+
+def avatar_centers(frame):
+    import cv2
+
+    # Scrolling can leave half an avatar above the viewport. Fixed row
+    # centers then hit every gap instead of every portrait. Detect only fully
+    # visible portrait circles; the selected name is still checked by OCR.
+    pixels = frame.pixels[
+        round(frame.height * 120 / 1080) : round(frame.height * 930 / 1080),
+        round(frame.width * 1750 / 1920) : round(frame.width * 1900 / 1920),
+    ]
+    strip = cv2.resize(pixels, (150, 810), interpolation=cv2.INTER_AREA)
+    gray = cv2.GaussianBlur(cv2.cvtColor(strip, cv2.COLOR_BGR2GRAY), (5, 5), 1)
+    circles = cv2.HoughCircles(
+        gray,
+        cv2.HOUGH_GRADIENT,
+        1,
+        105,
+        param1=100,
+        param2=28,
+        minRadius=43,
+        maxRadius=58,
+    )
+    if circles is None:
+        return []
+    return sorted(
+        [
+            ((1750 + float(x)) / 1920, (120 + float(y)) / 1080)
+            for x, y, radius in circles[0]
+            if 60 <= x <= 95 and radius <= y <= 810 - radius
+        ],
+        key=lambda point: point[1],
+    )
+
+
+def gift_region(slot):
+    if slot not in range(10):
+        raise ValueError("Gift slot outside the first page")
+    row, column = divmod(slot, 5)
+    return 0.5297 + column * 0.0651, 0.4444 + row * 0.1351, 0.0583, 0.1037
+
+
+def icon_image(frame, slot):
+    import cv2
+
+    x, y, width, height = gift_region(slot)
+    pixels = frame.pixels
+    cropped = pixels[
+        round(y * frame.height) : round((y + height) * frame.height),
+        round(x * frame.width) : round((x + width) * frame.width),
+    ]
+    return cv2.resize(cropped, (96, 96), interpolation=cv2.INTER_AREA)
+
+
+def selection_visible(frame, slot):
+    # The selected card has a light pink top border, above its item artwork.
+    card = icon_image(frame, slot)
+    band = card[1:6, 20:76].astype("int16")
+    blue, green, red = (band[:, :, index] for index in range(3))
+    return (
+        float(
+            (
+                (red > 200) & (green > 60) & (blue > 110) & (red - green > 25) & (blue - green > 15)
+            ).mean()
+        )
+        > 0.12
+    )
+
+
+def match_gift(frame, encoded):
+    import cv2
+    import numpy as np
+
+    template = cv2.imdecode(np.frombuffer(base64.b64decode(encoded), np.uint8), cv2.IMREAD_COLOR)
+    # Exclude quantity, preference badges, rarity border and selection glow.
+    template = cv2.cvtColor(template[28:70, 10:86], cv2.COLOR_BGR2GRAY)
+    if template.std() < 12:
+        raise TaskError("gift_template_unreadable", "所选礼物图标缺少清晰特征，请重新读取")
+    scores = []
+    for slot in range(10):
+        current = cv2.cvtColor(icon_image(frame, slot)[26:72, 8:88], cv2.COLOR_BGR2GRAY)
+        confidence = float(cv2.matchTemplate(current, template, cv2.TM_CCOEFF_NORMED).max())
+        scores.append((confidence, slot))
+    scores.sort(reverse=True)
+    if scores[0][0] < 0.88 or scores[0][0] - scores[1][0] < 0.05:
+        return None
+    return scores[0][1]
+
+
+def parse_counters(texts):
+    normalized = [normalized_text(text) for text in texts]
+    daily = {
+        int(match[1])
+        for text in normalized
+        if (match := re.fullmatch(r"今日还能赠送(\d{1,2})次礼物", text))
+    }
+    character = {
+        int(match[1]) for text in normalized if (match := re.fullmatch(r"赠送([0-3])/3", text))
+    }
+    special = any("不进入每日赠礼次数限制" in text for text in normalized)
+    if special:
+        return {"special": True, "daily": None, "character": None}
+    if len(daily) != 1 or len(character) != 1 or next(iter(daily)) > 10:
+        raise TaskError("gift_count_unreadable", "未可靠读取今日和角色剩余赠礼次数，停止赠送")
+    return {"special": False, "daily": next(iter(daily)), "character": next(iter(character))}
+
+
+async def current_character(game):
+    names = [hit.text for hit in await game.texts(NAME, fresh=True) if hit.score >= 0.85]
+    if len(names) != 1:
+        raise TaskError("gift_character_unreadable", "未可靠识别当前羁遇角色")
+    return names[0]
+
+
+async def open_gifts(game):
+    if not await game.find("好感度", (0.77, 0.13, 0.08, 0.04), fresh=True):
+        await game.phone()
+        for attempt in range(3):
+            entry = await game.wait_text("羁遇", ENTRY)
+            await game.tap(entry.x, entry.y, settle=1.5)
+            try:
+                await game.wait_text("好感度", (0.77, 0.13, 0.08, 0.04), timeout=5)
+                break
+            except TaskError as exc:
+                if exc.code != "game_page_not_recognized" or attempt == 2:
+                    raise
+                if not await game.find("羁遇", ENTRY, fresh=True):
+                    raise
+    await game.click_text("赠礼", (0.74, 0.06, 0.12, 0.09))
+    await game.wait_text("角色喜爱", (0.6, 0.27, 0.25, 0.07))
+
+
+async def select_character(game, wanted):
+    try:
+        current = await current_character(game)
+    except TaskError as exc:
+        if not wanted or exc.code != "gift_character_unreadable":
+            raise
+    else:
+        if not wanted or normalized_text(current) == normalized_text(wanted):
+            return current
+    for _ in range(3):
+        await game.drag((0.952, 0.22), (0.952, 0.8), settle=0.5)
+    seen, unchanged = set(), 0
+    for _ in range(22):
+        names = []
+        # A drag may stop between rows. Recheck the whole visible column so a
+        # target between old and new bottom slots is kept.
+        portraits = avatar_centers(await game.frame(fresh=True))
+        if not portraits:
+            raise TaskError("gift_character_list_unreadable", "未识别到完整角色头像，停止列表操作")
+        for x, y in portraits:
+            await game.tap(x, y, settle=0.6)
+            try:
+                name = await current_character(game)
+            except TaskError as exc:
+                if exc.code != "gift_character_unreadable":
+                    raise
+                # An unrelated new character with an unfamiliar name must not
+                # prevent scanning. Sending still requires the exact target.
+                continue
+            names.append(name)
+            if normalized_text(name) == normalized_text(wanted):
+                return name
+        new = set(names) - seen
+        unchanged = 0 if new else unchanged + 1
+        seen.update(names)
+        if unchanged >= 3:
+            break
+        await game.drag((0.952, 0.78), (0.952, 0.25), settle=0.5)
+    raise TaskError(
+        "gift_character_missing",
+        "未在羁遇列表找到配置角色",
+        details={"character": wanted, "observed_characters": sorted(seen)},
+    )
+
+
+async def affection_level(game):
+    hits = await game.texts((0.776, 0.16, 0.069, 0.093), fresh=True)
+    levels = [
+        int(hit.text)
+        for hit in hits
+        if hit.score >= 0.85 and re.fullmatch(r"(?:[1-9]|10)", hit.text)
+    ]
+    if len(levels) != 1:
+        raise TaskError("gift_affection_unreadable", "未可靠读取好感度，停止赠送")
+    return levels[0]
+
+
+async def reset_inventory(game):
+    # The gift list retains its offset when switching characters. Normalize it
+    # before using first-page card coordinates or reading cropped quantities.
+    import cv2
+    import numpy as np
+
+    def sample(frame):
+        pixels = frame.pixels[int(frame.height * .445):int(frame.height * .65),
+                              int(frame.width * .53):int(frame.width * .845)]
+        return cv2.resize(pixels, (80, 48)).astype(np.int16)
+
+    previous = sample(await game.frame(fresh=True))
+    stable = 0
+    for _ in range(8):
+        await game.drag((0.72, 0.49), (0.72, 0.655), settle=0.2)
+        current = sample(await game.frame(fresh=True))
+        stable = stable + 1 if np.mean(np.abs(previous - current)) < 2 else 0
+        if stable >= 2:
+            return
+        previous = current
+    raise TaskError("gift_inventory_unstable", "礼物列表尚未稳定，未进行赠送")
+
+
+async def inventory_quantity(game, slot):
+    # The bottom row's quantity is partly covered by the selected-gift caption.
+    # Do not turn a clipped '20' into a confidently recognized '2'.
+    if slot >= 5:
+        return None
+    x, y, width, height = gift_region(slot)
+    hits = await game.texts((x + width * 0.48, y + height * 0.72, width * 0.49, height * 0.28))
+    counts = [
+        value
+        for hit in hits
+        if hit.score >= 0.8 and (value := integer_amount(hit.text)) is not None
+    ]
+    return counts[0] if len(counts) == 1 else None
+
+
+async def liked_gift(game, slot):
+    x, y, width, height = gift_region(slot)
+    hits = await game.markers("gift_liked", (x + width * 0.65, y, width * 0.35, height * 0.3))
+    return len(hits) == 1
+
+
+async def select_liked_normal(game, target):
+    # The lower row's quantity can be clipped by the selected-item caption.
+    # Automatic selection requires a readable stock count, unlike an explicitly
+    # chosen icon, and never guesses that a partly visible number is sufficient.
+    await game.frame(fresh=True)
+    candidates = []
+    for slot in range(5):
+        quantity = await inventory_quantity(game, slot)
+        if quantity is not None and quantity > target.inventory_reserve:
+            candidates.append((await liked_gift(game, slot), quantity, slot))
+    # Preserve the game's displayed preference order. Stock determines whether
+    # a gift is available; a larger stack must not outrank an earlier liked gift.
+    for liked, _, slot in sorted(candidates, key=lambda item: (not item[0], item[2])):
+        counters = await select_gift(game, slot, target.character)
+        if counters["special"]:
+            continue
+        quantity = await inventory_quantity(game, slot)
+        if (
+            quantity is not None
+            and quantity > target.inventory_reserve
+            and (not liked or await liked_gift(game, slot))
+        ):
+            return slot, counters, quantity
+    return None
+
+
+async def selected_counters(game, *, fresh=True):
+    hits = await game.texts(SELECTED_INFO, fresh=fresh)
+    hits += await game.texts(SEND)
+    return parse_counters([hit.text for hit in hits if hit.score >= 0.85])
+
+
+async def select_gift(game, slot, expected_character):
+    x, y, width, height = gift_region(slot)
+    if selection_visible(await game.frame(), slot):
+        if normalized_text(await current_character(game)) == normalized_text(expected_character):
+            return await selected_counters(game)
+    for _ in range(2):
+        await game.tap(x + width / 2, y + height / 2, settle=0.25)
+        bounds = await game.browser.page.locator("#gameVideo video").bounding_box()
+        if not bounds:
+            raise TaskError("no_video", "游戏画面不可见，停止赠礼")
+        await game.browser.page.mouse.move(
+            bounds["x"] + bounds["width"] * 0.46,
+            bounds["y"] + bounds["height"] * 0.85,
+        )
+        await asyncio.sleep(0.15)
+        if selection_visible(await game.frame(fresh=True), slot):
+            if normalized_text(await current_character(game)) != normalized_text(
+                expected_character
+            ):
+                raise TaskError("gift_character_changed", "赠礼角色发生变化，停止赠送")
+            return await selected_counters(game)
+    raise TaskError("gift_selection_unconfirmed", "所选礼物未出现选中标记，停止赠送")
+
+
+async def capture_gifts(game, character=""):
+    import cv2
+
+    await open_gifts(game)
+    name = await select_character(game, character)
+    level = await affection_level(game)
+    await reset_inventory(game)
+    items = []
+    for slot in range(10):
+        frame = await game.frame(fresh=True)
+        count = await inventory_quantity(game, slot)
+        picture = icon_image(frame, slot)
+        if count == 0 or (count is None and slot < 5) or picture[28:70, 10:86].std() < 12:
+            continue
+        counters = await select_gift(game, slot, name)
+        _, encoded = cv2.imencode(".png", picture)
+        items.append(
+            {
+                "slot": slot,
+                "quantity": count,
+                "special": counters["special"],
+                "liked": await liked_gift(game, slot),
+                "template_png": base64.b64encode(encoded.tobytes()).decode(),
+                "daily_remaining": counters["daily"],
+                "character_remaining": counters["character"],
+            }
+        )
+    if not items:
+        raise TaskError("gift_inventory_unreadable", "未读取到可确认的礼物库存")
+    return {
+        "status": "succeeded",
+        "message": f"已读取 {name} 的首屏礼物，未进行赠送",
+        "character": name,
+        "affection_level": level,
+        "gifts": items,
+    }
+
+
+async def gift_scan(game, config):
+    return await capture_gifts(game, config.gifts[0].character if config.gifts else "")
+
+
+async def give_once(game, target, before):
+    # A send is never retried until both counters confirm the previous debit.
+    await game.click_text(f"赠送{before['character']}/3", SEND, settle=0.5)
+    return await confirm_gift_debit(game, target, before, 1)
+
+
+async def confirm_gift_debit(game, target, before, count):
+    deadline = time.monotonic() + 12
+    while time.monotonic() < deadline:
+        try:
+            after = await selected_counters(game)
+        except TaskError as exc:
+            if exc.code != "gift_count_unreadable":
+                raise
+        else:
+            if (
+                not after["special"]
+                and after["daily"] == before["daily"] - count
+                and after["character"] == before["character"] - count
+            ):
+                if normalized_text(await current_character(game)) != normalized_text(
+                    target.character
+                ):
+                    break
+                return {
+                    "character": target.character,
+                    "gift": target.gift,
+                    "count": count,
+                    "daily_before": before["daily"],
+                    "daily_after": after["daily"],
+                    "character_before": before["character"],
+                    "character_after": after["character"],
+                    "verified": True,
+                }
+        await asyncio.sleep(0.5)
+    raise TaskError(
+        "gift_debit_unconfirmed",
+        "赠送后的次数变化未确认，停止重复赠送",
+        details={
+            "character": target.character,
+            "gift": target.gift,
+            "before": before,
+            "expected_count": count,
+        },
+    )
+
+
+async def gifts(game, config):
+    if not config.gifts:
+        return skip("未配置赠礼目标，按配置跳过")
+    receipts, skipped, goals = [], [], {}
+    await open_gifts(game)
+    try:
+        for target in config.gifts:
+            # Legacy explicit-icon configurations remain loadable, but daily
+            # automation now chooses from the current screen for every run.
+            target = target.model_copy(
+                update={"selection": "liked_normal", "template_png": None, "gift": "有限次数普通礼物"}
+            )
+            goals[target.character] = goals.get(target.character, 0) + target.count
+            goal = goals[target.character]
+            sent_for_target, goal_initialized = 0, False
+            await select_character(game, target.character)
+            if target.skip_max_affection and await affection_level(game) == 10:
+                skipped.append({"character": target.character, "reason": "好感度已满级"})
+                continue
+            await reset_inventory(game)
+            for _ in range(target.count):
+                if sent_for_target >= target.count:
+                    break
+                selected = await select_liked_normal(game, target)
+                if selected is None:
+                    skipped.append(
+                        {
+                            "character": target.character,
+                            "reason": "未找到库存充足的有限次数普通礼物",
+                        }
+                    )
+                    break
+                slot, before, quantity = selected
+                if getattr(config, "execution_style", "legacy") == "checklist" and not goal_initialized:
+                    goal = min(3, 3 - before["character"] + target.count)
+                    goal_initialized = True
+                if before["special"]:
+                    raise TaskError("gift_special_blocked", "所选物品为特殊礼物，未进行赠送")
+                if before["daily"] == 0 or 3 - before["character"] >= goal:
+                    skipped.append(
+                        {"character": target.character, "reason": "今日次数或配置目标已完成"}
+                    )
+                    break
+                if quantity == 0 or (quantity is None and slot < 5):
+                    raise TaskError("gift_inventory_unreadable", "未确认礼物库存，停止赠送")
+                if target.inventory_reserve and quantity is None:
+                    raise TaskError(
+                        "gift_inventory_unreadable", "未读取完整库存，无法保证礼物保留量"
+                    )
+                if quantity is not None and quantity <= target.inventory_reserve:
+                    skipped.append({"character": target.character, "reason": "礼物库存已达保留量"})
+                    break
+                receipt = None
+                pending = min(before["daily"], goal - (3 - before["character"]))
+                if target.prefer_batch and pending > 1 and quantity is not None:
+                    from cloud_nte.game.modules.gifts.gift_batch import try_batch
+
+                    receipt = await try_batch(game, target, before, slot, quantity, pending)
+                if receipt is None:
+                    receipt = await give_once(game, target, before)
+                receipt.update(
+                    selection=target.selection, gift_slot=slot, inventory_before=quantity
+                )
+                receipts.append(receipt)
+                sent_for_target += receipt["count"]
+                game.ctx.emit(
+                    {
+                        "type": "step_result",
+                        "message": f"已确认向 {target.character} 赠送 {receipt['count']} 份 {target.gift}",
+                        "details": {
+                            "step": "gift_claim",
+                            "status": "succeeded",
+                            "verified": True,
+                            "details": receipt,
+                        },
+                    }
+                )
+        await game.capture_evidence("gifts_result")
+    except TaskError as exc:
+        exc.details.update(gifts_sent=receipts, skipped_gifts=skipped)
+        raise
+    if not receipts:
+        return skip(
+            "未新增赠礼，已记录各目标的跳过原因",
+            verified=all(
+                item["reason"] in {"好感度已满级", "今日次数或配置目标已完成", "礼物库存已达保留量"}
+                for item in skipped
+            ),
+            gifts_sent=[],
+            skipped_gifts=skipped,
+        )
+    return complete(
+        f"已核对 {sum(item['count'] for item in receipts)} 份赠礼与剩余次数",
+        gifts_sent=receipts,
+        skipped_gifts=skipped,
+    )

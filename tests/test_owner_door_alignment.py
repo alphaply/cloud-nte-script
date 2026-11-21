@@ -8,9 +8,9 @@ import cv2
 import numpy as np
 import pytest
 
-from cloud_nte.browser import TaskError
-from cloud_nte.game import fountain
-from cloud_nte.game.visual import TextHit, VisualGame
+from cloud_nte.game.common.visual import TextHit, VisualGame
+from cloud_nte.game.modules.daily import fountain
+from cloud_nte.runtime.browser import TaskError
 
 DOOR_BOUNDS = (87, 142, 89, 143)
 

@@ -8,21 +8,25 @@ from datetime import datetime, timezone
 from playwright.async_api import TimeoutError as BrowserTimeoutError
 from pydantic import Field, model_validator
 
-from cloud_nte.browser import CloudSite, TaskError
-from cloud_nte.game import daily
-from cloud_nte.game.city import city_operation
-from cloud_nte.game.courier import courier
-from cloud_nte.game.cultivation import read_cultivation, read_recommended_console, weekly_only
-from cloud_nte.game.farming import stamina, stamina_operation
-from cloud_nte.game.fountain import fountain
-from cloud_nte.game.gifts import capture_gifts, gifts
-from cloud_nte.game.house import furniture
-from cloud_nte.game.pearls import pearls
-from cloud_nte.game.visual import VisualGame
-from cloud_nte.game.weekly import read_allowance, weekly, weekly_operation
-from cloud_nte.plans import ModuleInstance
-from cloud_nte.routine import FarmTarget, RoutineConfig, resolve_plan
-from cloud_nte.schemas import StrictModel
+from cloud_nte.core.schemas import StrictModel
+from cloud_nte.game.common.visual import VisualGame
+from cloud_nte.game.modules.city.city import city_operation
+from cloud_nte.game.modules.daily import daily
+from cloud_nte.game.modules.daily.courier import courier
+from cloud_nte.game.modules.daily.fountain import fountain
+from cloud_nte.game.modules.daily.house import furniture
+from cloud_nte.game.modules.daily.pearls import pearls
+from cloud_nte.game.modules.gifts.gifts import capture_gifts, gifts
+from cloud_nte.game.modules.stamina.cultivation import (
+    read_cultivation,
+    read_recommended_console,
+    weekly_only,
+)
+from cloud_nte.game.modules.stamina.farming import stamina, stamina_operation
+from cloud_nte.game.modules.stamina.weekly import read_allowance, weekly, weekly_operation
+from cloud_nte.planning.plans import ModuleInstance
+from cloud_nte.planning.routine import FarmTarget, RoutineConfig, resolve_plan
+from cloud_nte.runtime.browser import CloudSite, TaskError
 
 
 class RoutineParams(StrictModel):
@@ -84,6 +88,7 @@ FATAL_CODES = {
     "domain_exit_unconfirmed",
     "hunter_exit_unconfirmed",
     "hunter_claim_pending",
+    "reward_pending",
     "hunter_claim_unconfirmed",
     "reward_debit_unconfirmed",
 }
@@ -123,9 +128,9 @@ async def inspect_plan(game, config):
 
 
 async def execute_steps(game, config, steps, *, modules=None, step_offset=0):
-    from cloud_nte.game.bagel import bagel
-    from cloud_nte.game.city import city_vitality
-    from cloud_nte.plans import MODULE_LABELS, module_config
+    from cloud_nte.game.modules.bagel.bagel import bagel
+    from cloud_nte.game.modules.city.city import city_vitality
+    from cloud_nte.planning.plans import MODULE_LABELS, module_config
 
     defaults = config
     handlers = {
@@ -152,7 +157,7 @@ async def execute_steps(game, config, steps, *, modules=None, step_offset=0):
         name = MODULE_LABELS.get(step, step)
         position = {"module_id": game.current_module_id, "step": step, "name": name,
                     "index": step_offset + index + 1, "total": step_offset + len(steps)}
-        from cloud_nte.account_activity import game_day
+        from cloud_nte.web.account_activity import game_day
 
         scheduled_today = (
             not module or game_day(time.time(), config).isoweekday() in module.weekdays
@@ -173,8 +178,10 @@ async def execute_steps(game, config, steps, *, modules=None, step_offset=0):
             }
         )
         try:
+            if step in {"stamina", "weekly"} and (getattr(game.ctx, "account_state", None) or {}).get("pending_reward"):
+                raise TaskError("reward_pending", "上次领奖结果待核对，停止后续消费")
             if step in {"witch", "heist", "overworld"}:
-                from cloud_nte.game.adventures import run_adventure
+                from cloud_nte.game.modules.daily.adventures import run_adventure
 
                 result = asdict(await run_adventure(game, config, step))
             elif step not in handlers:
@@ -182,7 +189,7 @@ async def execute_steps(game, config, steps, *, modules=None, step_offset=0):
             else:
                 result = asdict(await handlers[step](game))
         except TaskError as exc:
-            if exc.status == "waiting_login" or exc.code in FATAL_CODES:
+            if exc.status == "waiting_login" or exc.code in FATAL_CODES or getattr(game.ctx, "pending_reward", None):
                 failed = {**position, "status": exc.status, "code": exc.code, "message": str(exc),
                           "details": exc.details, "verified": False,
                           "elapsed_seconds": round(time.monotonic() - started, 2)}
@@ -273,7 +280,7 @@ async def execute_steps(game, config, steps, *, modules=None, step_offset=0):
 
 
 async def run_game(ctx, params, operation):
-    from cloud_nte.tasks import available_budget, enter_world
+    from cloud_nte.orchestration.tasks import available_budget, enter_world
 
     config = RoutineConfig.model_validate(ctx.routine_config or {})
     site = CloudSite(ctx.browser)
@@ -292,7 +299,7 @@ async def run_game(ctx, params, operation):
             stage = "execute_task"
             game = VisualGame(ctx)
             if (ctx.account_state or {}).get("party_recovery"):
-                from cloud_nte.game.party import finish_restore
+                from cloud_nte.game.common.party import finish_restore
 
                 await finish_restore(game)
             base_emit = ctx.emit
@@ -311,7 +318,7 @@ async def run_game(ctx, params, operation):
 
             ctx.emit = scoped_emit
             if getattr(ctx, "plan_config", None):
-                from cloud_nte.game.navigation import read_stamina
+                from cloud_nte.game.common.navigation import read_stamina
 
                 await game.guide("domains")
                 try:
@@ -374,14 +381,14 @@ async def run_game(ctx, params, operation):
 
 
 async def daily_task(ctx, params):
-    from cloud_nte.cloud_management import cloud_task
-    from cloud_nte.plans import MODULE_LABELS, PlanInput, module_config
+    from cloud_nte.planning.plans import MODULE_LABELS, PlanInput, module_config
+    from cloud_nte.web.cloud_management import cloud_task
 
     plan = PlanInput.from_stored(ctx.plan_config) if getattr(ctx, "plan_config", None) else None
     if not plan:
         return await run_game(ctx, params, lambda game, config: execute_steps(game, config, config.steps))
 
-    from cloud_nte.account_activity import game_day
+    from cloud_nte.web.account_activity import game_day
 
     selected_day = game_day(time.time(), plan.defaults).isoweekday()
     cloud_results = []
@@ -413,7 +420,7 @@ async def daily_task(ctx, params):
                    if m.enabled and (plan.weekday is not None or selected_day in m.weekdays)}
     bagel_done = None
     if enabled_ids and all(m.kind == "bagel" for m in game_modules if m.id in enabled_ids):
-        from cloud_nte.game.bagel_progress import BagelJournal
+        from cloud_nte.game.modules.bagel.bagel_progress import BagelJournal
 
         journal = BagelJournal(ctx)
         if journal.complete:
@@ -451,8 +458,8 @@ async def plan_task(ctx, params):
 
 
 async def inspect_account_status(game, config):
-    from cloud_nte.game.city import read_city_vitality
-    from cloud_nte.game.navigation import read_stamina
+    from cloud_nte.game.common.navigation import read_stamina
+    from cloud_nte.game.modules.city.city import read_city_vitality
 
     remaining = await read_allowance(game)
     stamina_value, capacity = await read_stamina(game)

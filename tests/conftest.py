@@ -1,8 +1,8 @@
 import pytest
 from fastapi.testclient import TestClient
 
-from cloud_nte.api import create_app
-from cloud_nte.config import Settings
+from cloud_nte.core.config import Settings
+from cloud_nte.web.api import create_app
 
 
 @pytest.fixture

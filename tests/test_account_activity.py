@@ -5,9 +5,9 @@ from unittest.mock import AsyncMock, Mock
 
 from sqlalchemy import select
 
-from cloud_nte.account_activity import activity_summary, observe_resource
-from cloud_nte.models import Account, Run, RunEvent
-from cloud_nte.schemas import ResourceObservation
+from cloud_nte.core.models import Account, Run, RunEvent
+from cloud_nte.core.schemas import ResourceObservation
+from cloud_nte.web.account_activity import activity_summary, observe_resource
 
 
 def ts(value):
@@ -255,7 +255,9 @@ def test_controller_persists_valid_observations_and_rejects_invalid_ones(client,
 
 
 async def test_read_status_task_only_opens_resource_pages(monkeypatch):
-    from cloud_nte.game import city, navigation, runner
+    from cloud_nte.game import runner
+    from cloud_nte.game.common import navigation
+    from cloud_nte.game.modules.city import city
 
     monkeypatch.setattr(runner, "read_allowance", AsyncMock(return_value=0))
     monkeypatch.setattr(navigation, "read_stamina", AsyncMock(return_value=(80, 360)))
@@ -276,8 +278,8 @@ async def test_read_status_task_only_opens_resource_pages(monkeypatch):
 
 
 async def test_city_status_reads_shared_counter_without_travel_or_starting_game(monkeypatch):
-    from cloud_nte.game import city
-    from cloud_nte.game.visual import TextHit
+    from cloud_nte.game.common.visual import TextHit
+    from cloud_nte.game.modules.city import city
 
     monkeypatch.setattr(city, "open_city", AsyncMock())
     monkeypatch.setattr(city, "navigate_owner_cafe", AsyncMock())

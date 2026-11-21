@@ -3,9 +3,9 @@ from unittest.mock import AsyncMock
 
 import pytest
 
-from cloud_nte.browser import TaskError
-from cloud_nte.game import daily
-from cloud_nte.game.visual import TextHit
+from cloud_nte.game.common.visual import TextHit
+from cloud_nte.game.modules.daily import daily
+from cloud_nte.runtime.browser import TaskError
 
 
 def hit(text, x=0.217, y=0.223, score=0.99):

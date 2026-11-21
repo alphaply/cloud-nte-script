@@ -6,9 +6,9 @@ from unittest.mock import Mock
 import pytest
 from sqlalchemy import select
 
-from cloud_nte.controller import Controller
-from cloud_nte.db import make_database
-from cloud_nte.models import Account, Run, RunEvent
+from cloud_nte.core.db import make_database
+from cloud_nte.core.models import Account, Run, RunEvent
+from cloud_nte.orchestration.controller import Controller
 
 
 @pytest.fixture

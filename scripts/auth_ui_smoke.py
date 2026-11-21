@@ -13,7 +13,7 @@ import httpx
 from management_auth import sign_in_page
 from playwright.async_api import async_playwright
 
-from cloud_nte.config import Settings
+from cloud_nte.core.config import Settings
 
 
 async def exercise(browser, base, data_dir, required):
@@ -32,7 +32,7 @@ async def exercise(browser, base, data_dir, required):
         await page.get_by_role("heading", name="运行总览", exact=True).wait_for()
         await page.screenshot(path=str(data_dir.parent / f"overview-{required}-desktop.png"))
         if not required:
-            assert not await page.get_by_placeholder("输入 admin-token 文件中的口令").count()
+            assert not await page.get_by_placeholder("输入管理口令", exact=True).count()
             assert not await page.get_by_role("button", name="退出管理界面 ↗").count()
             assert not await context.cookies()
         await page.get_by_role("button", name="账号管理").click()
@@ -61,6 +61,9 @@ async def exercise(browser, base, data_dir, required):
         assert event["run_id"] == run["id"]
         assert (await page.request.post(base + f"/api/v1/runs/{run['id']}/cancel")).ok
         await page.reload()
+        # Refresh restores the current hash route, including the account list.
+        await page.get_by_role("heading", name="访问模式验收", exact=True).wait_for()
+        await page.get_by_role("button", name="运行总览").click()
         await page.get_by_role("heading", name="运行总览", exact=True).wait_for()
         await page.set_viewport_size({"width": 390, "height": 844})
         assert await page.evaluate("document.documentElement.scrollWidth <= window.innerWidth")

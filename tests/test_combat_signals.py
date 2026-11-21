@@ -4,9 +4,9 @@ import cv2
 import numpy as np
 import pytest
 
-from cloud_nte.game.combat_capture import VideoTiles
-from cloud_nte.game.combat_hud import observe_fast
-from cloud_nte.game.combat_signals import SignalWatch, cycle_state, reaction_badge
+from cloud_nte.game.combat.combat_capture import VideoTiles
+from cloud_nte.game.combat.combat_hud import observe_fast
+from cloud_nte.game.combat.combat_signals import SignalWatch, cycle_state, reaction_badge
 
 
 def frame(name, at=1):

@@ -7,11 +7,11 @@ import cv2
 import numpy as np
 import pytest
 
-from cloud_nte.account_activity import game_day, witch_claims
-from cloud_nte.browser import TaskError
-from cloud_nte.game import witch as module
-from cloud_nte.models import Account, Run, RunEvent
-from cloud_nte.routine import RoutineConfig
+from cloud_nte.core.models import Account, Run, RunEvent
+from cloud_nte.game.modules.daily import witch as module
+from cloud_nte.planning.routine import RoutineConfig
+from cloud_nte.runtime.browser import TaskError
+from cloud_nte.web.account_activity import game_day, witch_claims
 
 
 @pytest.fixture

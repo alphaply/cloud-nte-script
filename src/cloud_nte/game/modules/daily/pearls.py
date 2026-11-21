@@ -1,0 +1,84 @@
+"""Claim the observed exhibition income once and verify the pearl balance."""
+
+import asyncio
+import time
+
+from cloud_nte.game.common.parsing import integer_amount
+from cloud_nte.game.common.results import complete, skip
+from cloud_nte.game.common.screen_recovery import INCOME_PANEL, income_controls
+from cloud_nte.game.modules.daily.leisure import open_leisure
+from cloud_nte.runtime.browser import TaskError
+
+TITLE = (0.04, 0.025, 0.12, 0.06)
+ASSETS = (0.69, 0.03, 0.09, 0.055)
+INCOME_TITLE = (0.07, 0.235, 0.13, 0.055)
+PENDING = (0.12, 0.29, 0.105, 0.055)
+CLAIM_TITLE = (0.43, 0.25, 0.14, 0.065)
+REWARD_TITLE = (0.43, 0.41, 0.14, 0.06)
+
+
+async def amount(game, region, *, fresh=True):
+    values = [
+        value
+        for hit in await game.texts(region, fresh=fresh)
+        if hit.score >= 0.85 and (value := integer_amount(hit.text)) is not None
+    ]
+    if len(values) != 1:
+        raise TaskError("pearl_amount_unreadable", "珍珠贝数值未可靠识别，停止重复领取")
+    return values[0]
+
+
+async def pearls(game):
+    await open_leisure(game, "即刻落槌")
+    await game.wait_text("即刻落槌", TITLE)
+    await game.wait_text("我的资产", (0.55, 0.03, 0.075, 0.055))
+    await game.wait_text("展览柜收益", INCOME_TITLE)
+    before = await amount(game, ASSETS)
+    pending = await amount(game, PENDING, fresh=False)
+    if pending == 0:
+        return skip("展览柜暂无可领取珍珠贝", verified=True, pearls_before=before)
+    await game.click_text("前往领取", (0.08, 0.415, 0.14, 0.06))
+    await game.wait_text("展览柜收益", CLAIM_TITLE)
+    # The current panel reads 可领取收益：, and both currency columns carry
+    # the same label. Resolve the paired action buttons from one fresh frame.
+    controls = None
+    for _ in range(4):
+        controls = income_controls(await game.texts(INCOME_PANEL, fresh=True))
+        if controls:
+            break
+        await asyncio.sleep(0.4)
+    if not controls:
+        raise TaskError("pearl_panel_unconfirmed", "未确认收益弹窗的领取与取消按钮，未提交领取")
+    await game.capture_evidence("pearl_before_claim")
+    # Single submission. A timeout or changed balance must not replay the claim.
+    button = controls["claim"]
+    reward_seen = False
+    try:
+        await game.tap(button.x, button.y, settle=0.5)
+        await game.wait_text("获得物品", REWARD_TITLE, timeout=20)
+        reward_seen = True
+        await game.capture_evidence("pearl_reward")
+        icons = await game.markers("pearl_currency", (0.3, 0.49, 0.4, 0.08), fresh=True)
+        if len(icons) != 1:
+            raise TaskError("pearl_reward_unconfirmed", "未确认唯一珍珠贝图标，停止重复领取")
+        icon = icons[0]
+        awarded = await amount(game, (icon.x - 0.036, icon.y + 0.029, 0.072, 0.035), fresh=False)
+        if awarded <= 0:
+            raise TaskError("pearl_reward_unconfirmed", "奖励数量未确认，停止重复领取")
+        await game.dismiss_reward()
+        await game.wait_text("即刻落槌", TITLE)
+        deadline = time.monotonic() + 8
+        while time.monotonic() < deadline:
+            after = await amount(game, ASSETS)
+            if after == before + awarded:
+                return complete(
+                    "已领取展览柜收益并核对珍珠贝到账",
+                    pearls_before=before,
+                    pearls_after=after,
+                    pearls_claimed=awarded,
+                )
+            await asyncio.sleep(0.4)
+        raise TaskError("pearl_balance_unconfirmed", "已出现奖励，但资产变化未一致，停止重复领取")
+    except TaskError as error:
+        error.details.update(claim_submitted=True, reward_seen=reward_seen, pearls_before=before)
+        raise

@@ -1,7 +1,7 @@
 from dataclasses import replace
 
-from cloud_nte.game.rotation import RotationPlanner
-from cloud_nte.routine import CombatConfig
+from cloud_nte.game.combat.rotation import RotationPlanner
+from cloud_nte.planning.routine import CombatConfig
 from tests.test_automatic_combat import hud
 
 

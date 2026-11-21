@@ -27,7 +27,7 @@ const message = useMessage(), dialog = useDialog()
 const authenticated = ref(false), booting = ref(true), token = ref(''), busy = ref(false)
 const authRequired = ref(true), shareTarget = ref<Account | null>(null), bootError = ref('')
 const tab = ref('accounts'), accounts = ref<Account[]>([]), runs = ref<Run[]>([]), schedules = ref<Schedule[]>([]), tasks = ref<Task[]>([]), diagnostics = ref<any>(null)
-const accountModal = ref(false), accountEdit = ref<string | null>(null), accountForm = ref({ name: '', expected_uid: '', login_phone: '', enabled: true })
+const accountModal = ref(false), accountEdit = ref<string | null>(null), accountForm = ref({ name: '', note: '', login_phone: '', enabled: true })
 const taskModal = ref(false), developerTask = ref(false), quickDaily = ref(false), selectedAccount = ref<string | null>(null), selectedTask = ref('daily_routine'), params = ref<Record<string, any>>({})
 const scheduleModal = ref(false), scheduleEdit = ref<Schedule | null>(null), scheduleAccount = ref<string | null>(null)
 const planTarget = ref<WeekTarget | null>(null), weekDirty = ref(false)
@@ -118,11 +118,11 @@ async function signIn() {
 }
 async function signOut() { await api('/auth/logout', 'POST'); expire() }
 function expire() { authenticated.value = false; authRequired.value = true; detail.value = null; stream?.close() }
-function editAccount(account?: Account) { accountEdit.value = account?.id || null; accountForm.value = { name: account?.name || '', expected_uid: account?.expected_uid || '', login_phone: account?.login_phone || '', enabled: account?.enabled ?? true }; accountModal.value = true }
+function editAccount(account?: Account) { accountEdit.value = account?.id || null; accountForm.value = { name: account?.name || '', note: account?.note || '', login_phone: account?.login_phone || '', enabled: account?.enabled ?? true }; accountModal.value = true }
 async function saveAccount(startLogin = false) {
   await perform(async () => {
     const saved = await api<Account>('/accounts' + (accountEdit.value ? '/' + accountEdit.value : ''), accountEdit.value ? 'PUT' : 'POST', {
-      ...accountForm.value, expected_uid: accountForm.value.expected_uid || null, login_phone: accountForm.value.login_phone || null
+      ...accountForm.value, login_phone: accountForm.value.login_phone || null
     })
     accountModal.value = false; await refresh(); message.success('账号已保存')
     if (startLogin) { const run = await api<Run>('/runs', 'POST', { account_id: saved.id, task_id: 'login', params: {} }); await openDetail(run) }
@@ -391,7 +391,7 @@ onBeforeUnmount(() => {
                   <div class="avatar">{{ account.name.slice(0, 1) }}</div>
                   <div>
                     <h3>{{ account.name }}</h3>
-                    <div class="account-uid">UID {{ account.expected_uid || '待绑定' }}</div>
+                    <div v-if="account.note" class="account-uid">{{ account.note }}</div>
                   </div>
                 </div>
                 <NTag :type="statusType(account.enabled ? account.auth_status : 'unknown')" size="small" :bordered="false">
@@ -612,7 +612,7 @@ onBeforeUnmount(() => {
   <NModal v-model:show="accountModal" preset="card" :title="accountEdit ? '编辑账号' : '添加账号'" style="width:460px;max-width:94vw">
     <NForm>
       <NFormItem label="账号名称"><NInput v-model:value="accountForm.name" placeholder="例如：主账号" maxlength="80"/></NFormItem>
-      <NFormItem label="绑定 UID（可选，首次登录后自动绑定）"><NInput v-model:value="accountForm.expected_uid" placeholder="官方通行证 UID，不是手机号"/></NFormItem>
+      <NFormItem label="备注（可选）"><NInput v-model:value="accountForm.note" :maxlength="200" placeholder="例如常用角色或账号用途"/></NFormItem>
       <NFormItem label="登录手机号（可选，自动填入官方登录框）"><NInput v-model:value="accountForm.login_phone" placeholder="11 位手机号" :maxlength="11" :input-props="{ inputmode: 'tel', autocomplete: 'tel' }"/></NFormItem>
       <NFormItem label="启用账号"><NSwitch v-model:value="accountForm.enabled"/></NFormItem>
     </NForm>

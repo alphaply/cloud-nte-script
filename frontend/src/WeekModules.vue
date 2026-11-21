@@ -240,7 +240,7 @@ function requestClose() {
           {{ fieldError }}
         </NAlert>
 
-        <div class="module-instructions">
+        <div v-if="selected.kind !== 'stamina'" class="module-instructions">
           <strong>{{ selected.help?.summary }}</strong>
           <p>{{ selected.requirement }}</p>
           <details v-if="selected.help?.description">

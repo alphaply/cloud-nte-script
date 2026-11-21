@@ -3,10 +3,11 @@ from unittest.mock import AsyncMock
 
 import pytest
 
-from cloud_nte.browser import TaskError
-from cloud_nte.game import farming, navigation, weekly
-from cloud_nte.game.visual import TextHit
-from cloud_nte.routine import FarmTarget, RoutineConfig
+from cloud_nte.game.common import navigation
+from cloud_nte.game.common.visual import TextHit
+from cloud_nte.game.modules.stamina import farming, weekly
+from cloud_nte.planning.routine import FarmTarget, RoutineConfig
+from cloud_nte.runtime.browser import TaskError
 
 
 @pytest.mark.parametrize("remaining", [1, 2, 3])

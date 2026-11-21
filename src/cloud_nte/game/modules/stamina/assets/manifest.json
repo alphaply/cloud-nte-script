@@ -1,0 +1,60 @@
+{
+  "treasure": {
+    "file": "treasure.png",
+    "reference_width": 1920,
+    "capture_date": "2026-11-15",
+    "source": "Self-captured official cloud browser game UI; reward waypoint only",
+    "sha256": "40ffeb5bb453f7b56444a7900fde296fc4589588b5accb23e99fa2ef80c4ba46"
+  },
+  "treasure_far": {
+    "file": "treasure_far.png",
+    "reference_width": 1920,
+    "capture_date": "2026-11-16",
+    "source": "Self-captured official cloud browser game UI; ordinary domain reward waypoint",
+    "sha256": "b8f008dd4b77d7d808430753711911d5e709487d6cde9f5e2174e8db05ae504c"
+  },
+  "treasure_near": {
+    "file": "treasure_near.png",
+    "reference_width": 1920,
+    "capture_date": "2026-11-16",
+    "source": "Self-captured official cloud browser game UI; ordinary domain reward waypoint",
+    "sha256": "dcbfa4ba46a3386b9a052c008089eb57d23bd1951a6f8897b28a7e3c7115d1b0"
+  },
+  "treasure_compact_diamond": {
+    "file": "treasure_compact_diamond.png",
+    "reference_width": 1920,
+    "capture_date": "2026-11-16",
+    "source": "Self-captured official cloud browser game UI; compact diamond reward waypoint only",
+    "source_capture_sha256": "9f1019edc3108f9e3beb889356bd05cd40125b80981711cad91d07880fe2232b",
+    "source_crop_xywh": [
+      305,
+      512,
+      34,
+      34
+    ],
+    "sha256": "ae6dd0676549b288c2b0f6da3aa45d007a2399cf95b2cba774dea6993248beca"
+  },
+  "interaction_bubble": {
+    "file": "interaction_bubble.png",
+    "reference_width": 1920,
+    "source": "Self-captured arc_last_step_interaction.png, x30:64 y163:196",
+    "sha256": "f99fb8a8aa4aebd2468f105bee0ede8eee6e0f81edc34b9ac61a2f7bba817648"
+  },
+  "interaction_key": {
+    "file": "interaction_key.png",
+    "reference_width": 1920,
+    "capture_date": "2026-11-21",
+    "source": "Self-captured cloud browser frame, ordinary F keycap only",
+    "source_crop_xywh": [1108, 576, 27, 26],
+    "sha256": "6853fc4aa044be0183335081f2c5c0d92131ba3e16792b29c87aac67fbf29586"
+  },
+  "hunter_arena_exit": {
+    "file": "hunter_arena_exit.png",
+    "reference_width": 1920,
+    "capture_date": "2026-11-21",
+    "source": "Self-captured cloud browser frame inside 斑蝶, arena exit glyph only",
+    "source_capture_sha256": "e6d0f14ef8f06c6161013569bcac73c900cc1f2d503b6ceac85b3c3d0d4425d9",
+    "source_crop_xywh": [49, 22, 50, 55],
+    "sha256": "e129a002f2e8b73e2760b2b8e669fb9474bf086f216b9ccc5d1baf11ceff35eb"
+  }
+}

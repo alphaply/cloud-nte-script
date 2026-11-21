@@ -5,14 +5,14 @@ from unittest.mock import AsyncMock, Mock
 import numpy as np
 import pytest
 
-from cloud_nte.browser import TaskError
-from cloud_nte.game.budget import StaminaLedger
-from cloud_nte.game.cultivation import parse_fraction, source_target
-from cloud_nte.game.parsing import integer_amount
-from cloud_nte.game.results import complete
+from cloud_nte.game.common.parsing import integer_amount
+from cloud_nte.game.common.results import complete
+from cloud_nte.game.common.visual import GameFrame, TextHit, VisualGame
+from cloud_nte.game.modules.stamina.budget import StaminaLedger
+from cloud_nte.game.modules.stamina.cultivation import parse_fraction, source_target
 from cloud_nte.game.runner import execute_steps
-from cloud_nte.game.visual import GameFrame, TextHit, VisualGame
-from cloud_nte.routine import CombatConfig, RoutineConfig
+from cloud_nte.planning.routine import CombatConfig, RoutineConfig
+from cloud_nte.runtime.browser import TaskError
 
 
 @pytest.mark.parametrize(
@@ -176,7 +176,7 @@ async def test_live_clipped_fountain_retains_sparse_gold_foreground(variant):
 async def test_step_failure_isolation_does_not_swallow_login_or_stream_errors(
     monkeypatch, error, continue_expected
 ):
-    from cloud_nte.game import daily
+    from cloud_nte.game.modules.daily import daily
 
     first, second = AsyncMock(side_effect=error), AsyncMock(return_value=complete("已收菜"))
     monkeypatch.setattr(daily, "mail", first)
@@ -214,7 +214,7 @@ def test_stamina_budget_requires_reward_and_debit_and_preserves_reserve():
 
 
 async def test_combat_counter_requires_label_and_exact_counter():
-    from cloud_nte.game.combat import encounter_progress
+    from cloud_nte.game.combat.combat import encounter_progress
 
     raw = {"texts": ["3/6"], "scores": [0.95], "boxes": [[[0, 0], [20, 0], [20, 20], [0, 20]]]}
     game = SimpleNamespace(
@@ -231,7 +231,7 @@ async def test_combat_counter_requires_label_and_exact_counter():
 
 
 async def test_unknown_initial_counter_never_moves_or_attacks(monkeypatch):
-    from cloud_nte.game import combat
+    from cloud_nte.game.combat import combat
 
     monkeypatch.setattr(combat.asyncio, "sleep", AsyncMock())
     engage = AsyncMock()
@@ -250,7 +250,7 @@ async def test_unknown_initial_counter_never_moves_or_attacks(monkeypatch):
 
 
 async def test_full_counter_is_not_a_victory_confirmation(monkeypatch):
-    from cloud_nte.game import combat
+    from cloud_nte.game.combat import combat
 
     monkeypatch.setattr(combat, "encounter_progress", AsyncMock(return_value=(6, 6)))
     tick = iter(range(0, 1000, 4))
@@ -269,7 +269,7 @@ async def test_full_counter_is_not_a_victory_confirmation(monkeypatch):
 async def test_cancelling_combat_releases_all_inputs(monkeypatch):
     import asyncio
 
-    from cloud_nte.game import combat
+    from cloud_nte.game.combat import combat
 
     monkeypatch.setattr(combat, "encounter_progress", AsyncMock(return_value=(3, 6)))
     control = SimpleNamespace(hold=AsyncMock(), release=AsyncMock())
@@ -294,14 +294,14 @@ async def test_cancelling_combat_releases_all_inputs(monkeypatch):
     ],
 )
 def test_weekly_allowance_includes_a_valid_zero(text, value):
-    from cloud_nte.game.weekly import parse_allowance
+    from cloud_nte.game.modules.stamina.weekly import parse_allowance
 
     assert parse_allowance(text) == value
 
 
 async def test_completed_cultivation_never_falls_back_to_default_farming(monkeypatch):
-    from cloud_nte.game import farming
-    from cloud_nte.game.cultivation import CultivationRead
+    from cloud_nte.game.modules.stamina import farming
+    from cloud_nte.game.modules.stamina.cultivation import CultivationRead
 
     monkeypatch.setattr(
         farming, "read_cultivation", AsyncMock(return_value=CultivationRead("configured"))
@@ -315,13 +315,17 @@ async def test_completed_cultivation_never_falls_back_to_default_farming(monkeyp
 
 
 async def test_claim_requires_matching_cost_before_click_and_confirmed_debit_after(monkeypatch):
-    from cloud_nte.game import farming
+    from cloud_nte.game.modules.stamina import farming
 
     monkeypatch.setattr(farming, "approach_treasure", AsyncMock())
+    monkeypatch.setattr(farming, "open_reward_panel", AsyncMock())
     monkeypatch.setattr(farming, "read_stamina", AsyncMock(return_value=(77, 360)))
     game = SimpleNamespace(
         press=AsyncMock(),
         wait_text=AsyncMock(),
+        tap=AsyncMock(),
+        frame=AsyncMock(return_value=SimpleNamespace(captured_at=1)),
+        find=AsyncMock(return_value=TextHit("领取", .99, .4, .65, .1, .04)),
         texts=AsyncMock(return_value=[TextHit("80", 0.99, 0.3, 0.65, 0.02, 0.03)]),
         click_text=AsyncMock(),
         capture_evidence=AsyncMock(),
@@ -332,15 +336,15 @@ async def test_claim_requires_matching_cost_before_click_and_confirmed_debit_aft
     info = {"stamina": 116, "reward_cost": 40, "target_name": "小心鸽子"}
     with pytest.raises(TaskError, match="消耗未与副本信息一致"):
         await farming.claim_domain(game, info, ledger)
-    game.click_text.assert_not_awaited()
+    game.tap.assert_not_awaited()
     game.texts.return_value = [TextHit("40", 0.99, 0.3, 0.65, 0.02, 0.03)]
     result = await farming.claim_domain(game, info, ledger)
     assert result["reward_verified"] and ledger.spent == 40 and ledger.claims == 1
-    assert game.click_text.await_args_list[0].args[0] == "领取"
+    game.tap.assert_awaited_once_with(.4, .65, settle=.5)
 
 
 def test_daily_and_weekly_steps_share_one_run_budget():
-    from cloud_nte.game.budget import run_ledger
+    from cloud_nte.game.modules.stamina.budget import run_ledger
 
     game, config = SimpleNamespace(), RoutineConfig(stamina_budget=80)
     first = run_ledger(game, config)
@@ -350,14 +354,15 @@ def test_daily_and_weekly_steps_share_one_run_budget():
 
 
 async def test_claim_survives_failure_to_exit_the_completed_domain(monkeypatch):
-    from cloud_nte.game import farming
-    from cloud_nte.routine import FarmTarget
+    from cloud_nte.game.modules.stamina import farming
+    from cloud_nte.planning.routine import FarmTarget
 
     info = {"stamina": 80, "reward_cost": 40, "target_name": "小心鸽子"}
     monkeypatch.setattr(farming, "goto_domain", AsyncMock(return_value=info))
     monkeypatch.setattr(farming, "enter_domain", AsyncMock())
     monkeypatch.setattr(farming, "fight", AsyncMock(return_value={"cleared": True}))
     monkeypatch.setattr(farming, "approach_treasure", AsyncMock())
+    monkeypatch.setattr(farming, "open_reward_panel", AsyncMock())
     monkeypatch.setattr(farming, "read_stamina", AsyncMock(return_value=(40, 360)))
     monkeypatch.setattr(
         farming, "abandon_domain", AsyncMock(side_effect=TaskError("map_not_ready", "退出未确认"))
@@ -365,6 +370,9 @@ async def test_claim_survives_failure_to_exit_the_completed_domain(monkeypatch):
     game = SimpleNamespace(
         press=AsyncMock(),
         wait_text=AsyncMock(),
+        tap=AsyncMock(),
+        frame=AsyncMock(return_value=SimpleNamespace(captured_at=1)),
+        find=AsyncMock(return_value=TextHit("领取", .99, .4, .65, .1, .04)),
         texts=AsyncMock(return_value=[TextHit("40", 0.99, 0.3, 0.65, 0.02, 0.03)]),
         click_text=AsyncMock(),
         capture_evidence=AsyncMock(),
@@ -374,7 +382,7 @@ async def test_claim_survives_failure_to_exit_the_completed_domain(monkeypatch):
     ledger = StaminaLedger(80, 0)
     with pytest.raises(TaskError) as failure:
         await farming.domain_round(
-            game, FarmTarget(), RoutineConfig(combat={"mode": "sequence"}), ledger
+            game, FarmTarget(category="coins", target_name="硬币记"), RoutineConfig(combat={"mode": "sequence"}), ledger
         )
     assert failure.value.code == "domain_exit_unconfirmed"
     assert failure.value.details["confirmed_claim"]["after"] == 40
@@ -383,14 +391,19 @@ async def test_claim_survives_failure_to_exit_the_completed_domain(monkeypatch):
 
 @pytest.mark.parametrize("kind,cost", [("stamina", 40), ("weekly", 60)])
 async def test_confirmed_claim_is_reported_before_a_failing_screenshot(monkeypatch, kind, cost):
-    from cloud_nte.game import farming, navigation, targets, weekly
-    from cloud_nte.routine import FarmTarget
+    from cloud_nte.game.common import navigation
+    from cloud_nte.game.modules.stamina import farming, weekly
+    from cloud_nte.game.modules.stamina import reward_navigation as targets
+    from cloud_nte.planning.routine import FarmTarget
 
     emitted = []
     info = {"stamina": 100, "reward_cost": cost, "target_name": "测试副本", "arena_name": "入口"}
     game = SimpleNamespace(
         press=AsyncMock(),
         wait_text=AsyncMock(),
+        tap=AsyncMock(),
+        frame=AsyncMock(return_value=SimpleNamespace(captured_at=1)),
+        find=AsyncMock(return_value=TextHit("领取", .99, .4, .65, .1, .04)),
         texts=AsyncMock(return_value=[TextHit(str(cost), 0.99, 0.3, 0.65, 0.02, 0.03)]),
         click_text=AsyncMock(),
         capture_evidence=AsyncMock(side_effect=OSError("artifact disk unavailable")),
@@ -399,27 +412,33 @@ async def test_confirmed_claim_is_reported_before_a_failing_screenshot(monkeypat
     )
     ledger = StaminaLedger(200, 0)
     monkeypatch.setattr(farming, "approach_treasure", AsyncMock())
+    monkeypatch.setattr(farming, "open_reward_panel", AsyncMock())
     monkeypatch.setattr(farming, "read_stamina", AsyncMock(return_value=(100 - cost, 360)))
     monkeypatch.setattr(navigation, "goto_domain", AsyncMock(return_value=info))
     monkeypatch.setattr(navigation, "approach_interaction", AsyncMock())
     monkeypatch.setattr(navigation, "read_stamina", AsyncMock(return_value=(100 - cost, 360)))
     monkeypatch.setattr(targets, "approach_treasure", AsyncMock())
+    monkeypatch.setattr(targets, "open_reward_panel", AsyncMock())
+    monkeypatch.setattr("cloud_nte.game.modules.stamina.weekly_reward.approach_weekly_reward", AsyncMock())
     monkeypatch.setattr(weekly, "enter_and_fight_weekly", AsyncMock(return_value={"cleared": True}))
+    monkeypatch.setattr(weekly, "read_allowance", AsyncMock(return_value=2))
     with pytest.raises(OSError, match="artifact disk unavailable"):
         if kind == "stamina":
             await farming.claim_domain(game, info, ledger)
         else:
-            await weekly.weekly_round(game, FarmTarget(), RoutineConfig(), ledger, 3)
-    assert len(emitted) == 1
-    receipt = emitted[0]["details"]
+            monkeypatch.setattr("cloud_nte.game.modules.stamina.catalog.production_target", lambda _: True)
+            await weekly.weekly_round(game, FarmTarget(category="weekly", target_name="贵腐巢母"), RoutineConfig(), ledger, 3)
+    business = [event for event in emitted if event["type"] == "step_result"]
+    assert len(business) == 1
+    receipt = business[0]["details"]
     assert receipt["step"] == f"{kind}_claim" and receipt["verified"]
     assert receipt["details"]["reward_verified"] and receipt["details"]["cost"] == cost
     assert ledger.spent == cost and len(ledger.receipts) == 1
-    assert [call.args[0] for call in game.click_text.call_args_list].count("领取") == 1
+    game.tap.assert_awaited_once_with(.4, .65, settle=.5)
 
 
 async def test_weekly_zero_allowance_never_enters_challenge(monkeypatch):
-    from cloud_nte.game import weekly
+    from cloud_nte.game.modules.stamina import weekly
 
     monkeypatch.setattr(weekly, "read_allowance", AsyncMock(return_value=0))
     challenge = AsyncMock()
@@ -443,13 +462,13 @@ async def test_weekly_zero_allowance_never_enters_challenge(monkeypatch):
     ],
 )
 def test_cotton_allowance_only_accepts_named_unambiguous_counter(text, value):
-    from cloud_nte.game.house import cotton_allowance
+    from cloud_nte.game.modules.daily.house import cotton_allowance
 
     assert cotton_allowance(text) == value
 
 
 def test_pass_low_confidence_one_requires_neighbors_and_clipped_digits_are_ignored():
-    from cloud_nte.game.pass_rewards import reward_columns
+    from cloud_nte.game.modules.daily.pass_rewards import reward_columns
 
     one = TextHit("1", 0.596, 0.357, 0.275, 0.01, 0.04)
     two = TextHit("2", 0.99, 0.462, 0.275, 0.02, 0.04)
@@ -460,7 +479,7 @@ def test_pass_low_confidence_one_requires_neighbors_and_clipped_digits_are_ignor
 
 
 async def test_empty_furniture_does_not_teleport_or_click_claim(monkeypatch):
-    from cloud_nte.game import house
+    from cloud_nte.game.modules.daily import house
 
     monkeypatch.setattr(
         house, "cotton_house", AsyncMock(return_value={"house": "维纳公寓", "remaining": 0})
@@ -509,7 +528,7 @@ async def test_mining_pass_does_not_keep_clicking_when_confirmation_is_stuck(mon
     game.find = AsyncMock(side_effect=lambda text, *a, **k: title if text == title.text else hint)
     game.tap = AsyncMock()
     game.ctx = SimpleNamespace(log=lambda message: None)
-    monkeypatch.setattr("cloud_nte.game.visual.asyncio.sleep", AsyncMock())
+    monkeypatch.setattr("cloud_nte.game.common.visual.asyncio.sleep", AsyncMock())
     with pytest.raises(TaskError) as exc:
         await game.dismiss_mining_pass()
     assert exc.value.code == "mining_pass_not_closed"
@@ -541,7 +560,7 @@ async def test_reward_close_is_bounded_and_never_clicks_after_overlay_disappears
 async def test_coffee_retry_requires_unchanged_page_and_no_balance_debit(
     monkeypatch, remaining, clicks
 ):
-    from cloud_nte.game import daily
+    from cloud_nte.game.modules.daily import daily
 
     button = TextHit("提取收益", 0.99, 0.185, 0.867, 0.1, 0.03)
     reward = TextHit("获得物品", 0.99, 0.5, 0.43, 0.08, 0.03)
@@ -566,7 +585,7 @@ async def test_coffee_retry_requires_unchanged_page_and_no_balance_debit(
 async def test_coffee_preserves_only_confirmed_receipts_on_cleanup_failure(
     monkeypatch, feedback_label, verified
 ):
-    from cloud_nte.game import daily
+    from cloud_nte.game.modules.daily import daily
 
     button = TextHit("提取收益", 0.99, 0.185, 0.867, 0.1, 0.03)
     feedback = TextHit(feedback_label, 0.99, 0.5, 0.43, 0.08, 0.03)
@@ -592,7 +611,8 @@ async def test_coffee_waits_for_delayed_response_without_clicking_again(
 ):
     from types import MethodType
 
-    from cloud_nte.game import daily, visual
+    from cloud_nte.game.common import visual
+    from cloud_nte.game.modules.daily import daily
 
     clock = [0.0]
 
@@ -618,10 +638,11 @@ async def test_coffee_waits_for_delayed_response_without_clicking_again(
 
 @pytest.mark.asyncio
 async def test_claim_domain_prefers_double_claim_and_falls_back_to_single(monkeypatch):
-    from cloud_nte.game import farming
-    from cloud_nte.game.budget import StaminaLedger
+    from cloud_nte.game.modules.stamina import farming
+    from cloud_nte.game.modules.stamina.budget import StaminaLedger
 
     monkeypatch.setattr(farming, "approach_treasure", AsyncMock())
+    monkeypatch.setattr(farming, "open_reward_panel", AsyncMock())
     monkeypatch.setattr(
         farming,
         "read_stamina",
@@ -639,6 +660,8 @@ async def test_claim_domain_prefers_double_claim_and_falls_back_to_single(monkey
     game = SimpleNamespace(
         press=AsyncMock(),
         wait_text=AsyncMock(),
+        frame=AsyncMock(return_value=SimpleNamespace(captured_at=1)),
+        find=AsyncMock(return_value=TextHit("领取", .99, .4, .65, .1, .04)),
         tap=AsyncMock(),
         click_text=AsyncMock(),
         capture_evidence=AsyncMock(),
@@ -646,10 +669,10 @@ async def test_claim_domain_prefers_double_claim_and_falls_back_to_single(monkey
         texts=AsyncMock(side_effect=texts_stub),
         ctx=SimpleNamespace(emit=lambda *_a, **_kw: None),
     )
-    ledger = StaminaLedger(3000, 0)
+    ledger = StaminaLedger(120, 0)
     ledger.prefer_double_claim = True
     ledger.desired_portions = 2
-    info = {"target_name": "硬币记", "reward_cost": 40, "stamina": 160}
+    info = {"target_name": "硬币记", "reward_cost": 40, "stamina": 160, "planned_portions": 3}
     await farming.claim_domain(game, info, ledger)
     assert info["confirmed_claim"]["cost"] == 80
     assert info["confirmed_claim"]["portions"] == 2
@@ -657,23 +680,24 @@ async def test_claim_domain_prefers_double_claim_and_falls_back_to_single(monkey
     assert ledger.spent == 80
     game.tap.assert_awaited_once_with(0.62, 0.65, settle=0.5)
 
-    ledger2 = StaminaLedger(3000, 0)
-    ledger2.prefer_double_claim = True
-    ledger2.desired_portions = 1
+    assert info["repeat_started"] and info["planned_portions"] == 1
+    assert "再次挑战" in game.click_text.await_args.args[0]
+    ledger.desired_portions = 1
     info2 = {"target_name": "硬币记", "reward_cost": 40, "stamina": 80}
-    await farming.claim_domain(game, info2, ledger2)
+    await farming.claim_domain(game, info2, ledger)
+    assert ledger.spent == 120 and ledger.claims == 2
+    assert game.click_text.await_args.args[0] == "退出"
     assert info2["confirmed_claim"]["cost"] == 40
     assert info2["confirmed_claim"]["portions"] == 1
     assert info2["confirmed_claim"]["double_claimed"] is False
-    assert any(
-        c.args[:2] == ("领取", (0.33, 0.61, 0.16, 0.075)) for c in game.click_text.await_args_list
-    )
+    assert game.tap.await_args.args == (.4, .65)
 
 
 @pytest.mark.asyncio
 async def test_checklist_stamina_three_runs_completes_in_two_rounds_via_double_claim(monkeypatch):
-    from cloud_nte.game import checklist_farming, cultivation, farming
-    from cloud_nte.routine import FarmTarget, RoutineConfig
+    from cloud_nte.game.modules.stamina import cultivation, farming
+    from cloud_nte.game.modules.stamina import task as checklist_farming
+    from cloud_nte.planning.routine import FarmTarget, RoutineConfig
 
     monkeypatch.setattr(cultivation, "unavailable_targets", lambda _game: set(), raising=False)
 

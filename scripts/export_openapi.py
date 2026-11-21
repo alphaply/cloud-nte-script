@@ -1,7 +1,7 @@
 import json
 from pathlib import Path
 
-from cloud_nte.api import create_app
+from cloud_nte.web.api import create_app
 
 target = Path(__file__).resolve().parents[1] / "build" / "openapi.json"
 target.parent.mkdir(exist_ok=True)

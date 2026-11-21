@@ -4,7 +4,7 @@ from typing import Literal
 
 from pydantic import Field, model_validator
 
-from cloud_nte.schemas import StrictModel
+from cloud_nte.core.schemas import StrictModel
 
 
 class HeistConfig(StrictModel):
@@ -18,6 +18,7 @@ class HeistConfig(StrictModel):
     route: Literal["B", "C"] = "B"
     avoid_method: Literal["shift", "g"] = "shift"
     max_rounds: int | None = Field(default=1, ge=1)
+    continue_on_failure: bool = False
     check_camera: bool = True
     restore_party: bool = True
     max_minutes: int | None = Field(default=None, ge=1, le=240)

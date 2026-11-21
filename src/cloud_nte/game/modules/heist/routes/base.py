@@ -2,7 +2,7 @@
 
 import time
 
-from cloud_nte.browser import TaskError
+from cloud_nte.runtime.browser import TaskError
 
 
 class AbortException(TaskError):

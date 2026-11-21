@@ -3,9 +3,9 @@ from unittest.mock import AsyncMock, Mock
 
 import pytest
 
-from cloud_nte.game import farming
-from cloud_nte.game.cultivation import CultivationRead
-from cloud_nte.routine import FarmTarget, RoutineConfig
+from cloud_nte.game.modules.stamina import farming
+from cloud_nte.game.modules.stamina.cultivation import CultivationRead
+from cloud_nte.planning.routine import FarmTarget, RoutineConfig
 
 
 @pytest.fixture
@@ -47,6 +47,7 @@ def simulation(monkeypatch):
 
 async def test_regular_weeklies_precede_cultivation_and_share_budget(simulation):
     config = RoutineConfig(
+        after_cultivation="list",
         weekly={"targets": ["周本"], "max_rewards": 2},
         default_targets=[FarmTarget(target_name="默认")],
         stamina_budget=160,

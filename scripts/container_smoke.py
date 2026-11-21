@@ -5,9 +5,9 @@ import json
 import tempfile
 from pathlib import Path
 
-from cloud_nte.browser import BrowserSession
-from cloud_nte.config import Settings
-from cloud_nte.vision import Vision
+from cloud_nte.core.config import Settings
+from cloud_nte.runtime.browser import BrowserSession
+from cloud_nte.runtime.vision import Vision
 
 
 async def main():

@@ -1,0 +1,102 @@
+"""Cotton furniture collection using house, allowance and reward confirmations."""
+
+import asyncio
+import re
+
+from cloud_nte.game.common.results import complete, skip
+from cloud_nte.game.common.visual import normalized_text
+from cloud_nte.game.modules.daily.daily import open_city
+from cloud_nte.runtime.browser import TaskError
+
+
+def cotton_allowance(text):
+    value = normalized_text(text)
+    if "绒绒棉花" not in value or "领取次数" not in value:
+        return None
+    matches = re.findall(r"(?<![\d+-])([0-7])/7(?!\d)", value)
+    return int(matches[0]) if len(matches) == 1 else None
+
+
+async def house_panel(game):
+    await open_city(game)
+    hit = await game.wait_text("房产", contains=True)
+    await game.tap(hit.x, hit.y + 0.045, settle=2)
+    await game.wait_text("房产", (0, 0, 0.2, 0.1))
+
+
+async def cotton_house(game):
+    await house_panel(game)
+    seen = set()
+    for _ in range(12):
+        names = [
+            hit
+            for hit in await game.texts((0.01, 0.16, 0.15, 0.74), fresh=True)
+            if hit.score >= 0.85 and re.fullmatch(r"[\u4e00-\u9fff]{2,16}", hit.text)
+        ]
+        fresh = [hit for hit in names if hit.text not in seen]
+        if not fresh:
+            break
+        for hit in fresh:
+            seen.add(hit.text)
+            await game.tap(hit.x, hit.y)
+            # Locked property cards have no 'visit' action; purchase controls
+            # are never used to decide whether an owned house can be entered.
+            visit = await game.find("回去看看", (0.78, 0.9, 0.2, 0.08), fresh=True)
+            if not visit:
+                continue
+            await game.tap(visit.x, visit.y, settle=2)
+            await game.wait_text("房产", (0.73, 0.12, 0.25, 0.07))
+            text = "".join(h.text for h in await game.texts((0.73, 0.45, 0.26, 0.15)))
+            count = cotton_allowance(text)
+            if count is not None:
+                return {"house": hit.text, "remaining": count}
+            if "绒绒棉花" in text:
+                raise TaskError("furniture_count_unreadable", "家具领取次数未可靠识别，未点击领取")
+            await house_panel(game)
+        await game.scroll(600, x=0.09, y=0.7)
+    raise TaskError("furniture_house_not_found", "未找到可确认棉花领取次数的已购房产")
+
+
+async def pending_cotton(game):
+    hits = await game.texts((0.89, 0.29, 0.09, 0.05), fresh=True)
+    values = []
+    for hit in hits:
+        match = re.fullmatch(r"可领数量[:：]([0-7])", normalized_text(hit.text))
+        if match and hit.score >= 0.85:
+            values.append(int(match[1]))
+    if len(values) != 1:
+        raise TaskError("furniture_count_unreadable", "未可靠读取棉棉的可领数量")
+    return values[0]
+
+
+async def furniture(game):
+    location = await cotton_house(game)
+    if location["remaining"] == 0:
+        await game.capture_evidence("furniture_empty")
+        return skip("绒绒棉花当前没有可领取数量", verified=True, **location)
+    await game.click_text("传送", (0.73, 0.85, 0.25, 0.08))
+    await game.wait_map()
+    icons = await game.markers("house_furniture", (0.43, 0.015, 0.07, 0.09), fresh=True)
+    if len(icons) != 1:
+        raise TaskError("furniture_entry_unconfirmed", "未确认房屋内的异象家具入口")
+    await game.browser.input.key_down("Alt")
+    try:
+        await asyncio.sleep(0.2)
+        await game.tap(icons[0].x, icons[0].y)
+    finally:
+        await game.browser.input.key_up("Alt")
+    await game.wait_text("异象家具", (0, 0, 0.22, 0.1))
+    await game.click_text("赋能总览", (0.86, 0.14, 0.12, 0.06))
+    await game.click_text("棉棉", (0.01, 0.2, 0.28, 0.6))
+    await game.wait_text("棉棉", (0.79, 0.26, 0.07, 0.05))
+    before = await pending_cotton(game)
+    if before == 0:
+        return skip("棉棉当前没有可领取数量", verified=True, **location)
+    await game.click_text("领取", (0.9, 0.265, 0.07, 0.04), settle=0.5)
+    await game.wait_text(["获得物品", "获得道具", "获得奖励"], (0.2, 0.08, 0.6, 0.45))
+    await game.capture_evidence("furniture_reward")
+    await game.dismiss_reward()
+    after = await pending_cotton(game)
+    if after >= before:
+        raise TaskError("furniture_claim_unconfirmed", "奖励画面已出现，但家具可领数量未减少")
+    return complete("已确认绒绒棉花奖励及可领数量减少", **location, before=before, after=after)

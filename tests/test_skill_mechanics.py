@@ -1,7 +1,7 @@
 from dataclasses import replace
 
-from cloud_nte.combat_profiles import SkillMechanic
-from cloud_nte.game.skill_mechanics import Choice, MechanicReading, SkillTakeover
+from cloud_nte.game.combat.skill_mechanics import Choice, MechanicReading, SkillTakeover
+from cloud_nte.planning.combat_profiles import SkillMechanic
 
 
 def selection(**kwargs):

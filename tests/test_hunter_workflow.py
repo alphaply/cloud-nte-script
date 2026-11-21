@@ -3,10 +3,10 @@ from unittest.mock import AsyncMock, Mock
 
 import pytest
 
-from cloud_nte.browser import TaskError
-from cloud_nte.game import hunter, hunter_combat
-from cloud_nte.game.budget import StaminaLedger, run_ledger
-from cloud_nte.routine import CombatConfig, FarmTarget, RoutineConfig
+from cloud_nte.game.modules.stamina import hunter, hunter_combat
+from cloud_nte.game.modules.stamina.budget import StaminaLedger, run_ledger
+from cloud_nte.planning.routine import CombatConfig, FarmTarget, RoutineConfig
+from cloud_nte.runtime.browser import TaskError
 
 
 @pytest.fixture
@@ -46,8 +46,10 @@ async def test_verified_route_uses_shared_budget_and_one_claim(workflow):
     hunter.teleport_nearby_tower.assert_awaited_once()
 
 
-async def test_confirmed_claim_survives_failed_retreat(workflow):
+async def test_confirmed_claim_survives_failed_retreat(workflow, monkeypatch):
     hunter.teleport_nearby_tower.side_effect = TaskError("recovery_tower_missing", "missing")
+    monkeypatch.setattr(hunter, "teleport_owner_tower",
+                        AsyncMock(side_effect=TaskError("owner_teleport_missing", "missing")))
     with pytest.raises(TaskError) as error:
         await hunter.hunter_round(*workflow)
     assert error.value.code == "hunter_exit_unconfirmed"
@@ -77,7 +79,7 @@ async def test_missing_balance_after_submit_is_fatal_and_never_replayed(workflow
     assert error.value.code == "hunter_claim_unconfirmed"
     assert error.value.details["original_code"] == "stamina_unreadable"
     hunter.claim_reward.assert_awaited_once()
-    hunter.teleport_nearby_tower.assert_awaited_once()
+    hunter.teleport_nearby_tower.assert_not_awaited()
 
 
 @pytest.mark.parametrize("error_code", ["domain_locked", "provider_network_error"])
@@ -103,7 +105,7 @@ async def test_unverified_target_never_navigates_or_spends(workflow):
 
 
 async def test_farming_dispatches_verified_hunter_and_keeps_others_unexecuted(monkeypatch):
-    from cloud_nte.game import farming
+    from cloud_nte.game.modules.stamina import farming
 
     game = SimpleNamespace(ctx=SimpleNamespace(log=Mock(), emit=Mock()))
     config = RoutineConfig(
@@ -130,7 +132,9 @@ async def test_farming_dispatches_verified_hunter_and_keeps_others_unexecuted(mo
 
 
 async def test_existing_fresh_drop_does_not_start_another_fight(monkeypatch):
-    from cloud_nte.game import automatic_combat, hunter_rewards, navigation, recovery
+    from cloud_nte.game.combat import automatic_combat
+    from cloud_nte.game.common import navigation, recovery
+    from cloud_nte.game.modules.stamina import hunter_rewards
 
     monkeypatch.setattr(automatic_combat, "prepare", AsyncMock())
     monkeypatch.setattr(
@@ -163,3 +167,34 @@ async def test_existing_fresh_drop_does_not_start_another_fight(monkeypatch):
     assert not result["reward_verified"]
     observer.read_encounter.assert_not_awaited()
     hunter_rewards.inspect_reward.assert_awaited_once()
+
+
+async def test_existing_drop_by_named_prompt_when_marker_hidden(monkeypatch):
+    monkeypatch.setattr(hunter_combat, "reward_waypoint", lambda frame: None)
+    monkeypatch.setattr(hunter_combat, "interaction_key_visible", lambda frame: True)
+    prompt = AsyncMock(return_value=SimpleNamespace(text="收容"))
+    monkeypatch.setattr(hunter_combat, "read_reward_prompt", prompt)
+    game = SimpleNamespace(ctx=SimpleNamespace(log=Mock()), frame=AsyncMock(side_effect=[
+        SimpleNamespace(captured_at=t) for t in (1, 1, 2)
+    ]))
+    receipt = await hunter_combat.existing_drop(game, {"target_name": "音霸魔王"}, open_reward=False)
+    assert receipt["combat"]["reason"] == "existing_drop"
+    assert prompt.await_count == 2
+
+
+@pytest.mark.parametrize("found", [True, False])
+async def test_hunter_spawn_scan_stops_on_drop_or_restores_bearing(monkeypatch, found):
+    from cloud_nte.game.common import targets
+
+    receipt = {"combat": {"reason": "existing_drop"}}
+    reads = AsyncMock(side_effect=[None, receipt] if found else [None] * 4)
+    turn = AsyncMock()
+    monkeypatch.setattr(hunter_combat, "existing_drop", reads)
+    monkeypatch.setattr(hunter_combat, "hunter_arena_visible", lambda frame: False)
+    monkeypatch.setattr(targets, "turn", turn)
+    game = SimpleNamespace(browser=SimpleNamespace(input=SimpleNamespace(move_relative=AsyncMock())),
+                           frame=AsyncMock(return_value=SimpleNamespace()), map_ready=AsyncMock(return_value=True))
+    result = await hunter_combat.search_existing_drop(game, {}, open_reward=False)
+    assert bool(result) == found
+    offsets = [call.args[1] * call.kwargs["bursts"] for call in turn.await_args_list]
+    assert offsets == ([-360] if found else [-360, 720, -360])

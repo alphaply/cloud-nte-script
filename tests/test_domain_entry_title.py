@@ -6,10 +6,10 @@ from unittest.mock import AsyncMock, Mock
 
 import pytest
 
-from cloud_nte.browser import TaskError
-from cloud_nte.game import navigation, visual
-from cloud_nte.game.visual import TextHit, VisualGame
-from cloud_nte.vision import Vision
+from cloud_nte.game.common import navigation, visual
+from cloud_nte.game.common.visual import TextHit, VisualGame
+from cloud_nte.runtime.browser import TaskError
+from cloud_nte.runtime.vision import Vision
 
 TITLE = "泡影罐头·苹果核"
 TITLE_REGION = navigation.ENTRY_TITLE_REGION
@@ -102,3 +102,28 @@ async def test_only_exact_selected_title_permits_entry(monkeypatch, seen, allowe
             await navigation.open_domain_entry(game, info)
         assert error.value.code == "game_page_not_recognized"
         assert [call.args[0] for call in game.click_text.await_args_list] == [TITLE]
+
+
+@pytest.mark.parametrize("title_matches", [True, False])
+async def test_rabbit_hole_selects_known_slot_then_requires_exact_title(monkeypatch, title_matches):
+    monkeypatch.setattr(navigation, "approach_interaction", AsyncMock())
+
+    async def texts(region, **kwargs):
+        if region == TITLE_REGION:
+            return [
+                TextHit("守卫萝", .99, .707, .147, .079, .05),
+                TextHit("卜", .99, .761, .147 if title_matches else .195, .02, .05),
+            ]
+        return [TextHit("x40", .99, .86, .85, .03, .02)]
+
+    game = SimpleNamespace(ctx=SimpleNamespace(emit=Mock()), tap=AsyncMock(),
+                           click_text=AsyncMock(), wait_text=AsyncMock(), texts=texts)
+    info = {"category": "console", "target_name": "守卫萝卜", "arena_name": "兔子洞", "reward_cost": 40}
+    if title_matches:
+        await navigation.open_domain_entry(game, info)
+        assert game.click_text.await_args.args[0] == "进入"
+    else:
+        with pytest.raises(TaskError, match="未确认选中的守卫萝卜关名"):
+            await navigation.open_domain_entry(game, info)
+        game.click_text.assert_not_awaited()
+    game.tap.assert_awaited_once_with(.085, .17 + 3 * .111, settle=.35)

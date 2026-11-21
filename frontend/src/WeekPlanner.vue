@@ -75,7 +75,7 @@ async function load(id:string,target?:WeekTarget|null){
     const [data,modules,choices]=await Promise.all([api<WeekPlan>('/accounts/'+id+'/week-plan'),
       catalog.value||api<ModuleCatalog>('/modules'),targets.value||api('/routine/catalog')])
     if(token!==request)return
-    accept(data);catalog.value=modules;targets.value=choices;await navigate(target)
+    accept(data);catalog.value=modules;targets.value={...choices as object,accountId:id};await navigate(target)
   }catch(e){if(token===request)error.value=(e as Error).message}
   finally{if(token===request)busy.value=false}
 }

@@ -10,26 +10,32 @@ import numpy as np
 import pytest
 from pydantic import ValidationError
 
-from cloud_nte.browser import TaskError
-from cloud_nte.db import make_database
-from cloud_nte.game import overworld, overworld_navigation, overworld_patrol
-from cloud_nte.game.overworld_combat import (
+from cloud_nte.core.db import make_database
+from cloud_nte.core.models import Account
+from cloud_nte.game.common.visual import TextHit
+from cloud_nte.game.modules.overworld import overworld, overworld_navigation, overworld_patrol
+from cloud_nte.game.modules.overworld.overworld_combat import (
     FieldObserver,
     FieldRotation,
     enemies,
     loot_heading,
     pickup_text,
 )
-from cloud_nte.game.overworld_field import CameraSweep, climbing
-from cloud_nte.game.overworld_landmarks import CENTRAL_SOUTH, GATE, STOPS, atlas
-from cloud_nte.game.overworld_navigation import (
+from cloud_nte.game.modules.overworld.overworld_field import CameraSweep, climbing
+from cloud_nte.game.modules.overworld.overworld_landmarks import CENTRAL_SOUTH, GATE, STOPS, atlas
+from cloud_nte.game.modules.overworld.overworld_navigation import (
     north_booth,
     phone_state,
     road_arrival,
     tracked_quest_row,
 )
-from cloud_nte.game.overworld_patrol import arrow, camp_position, on_south_approach, road_route
-from cloud_nte.game.overworld_progress import (
+from cloud_nte.game.modules.overworld.overworld_patrol import (
+    arrow,
+    camp_position,
+    on_south_approach,
+    road_route,
+)
+from cloud_nte.game.modules.overworld.overworld_progress import (
     LootFeed,
     PatrolJournal,
     encounter_rates,
@@ -40,9 +46,8 @@ from cloud_nte.game.overworld_progress import (
     target_met,
     total_drops,
 )
-from cloud_nte.game.visual import TextHit
-from cloud_nte.models import Account
-from cloud_nte.routine import OverworldConfig, RoutineConfig
+from cloud_nte.planning.routine import OverworldConfig, RoutineConfig
+from cloud_nte.runtime.browser import TaskError
 
 FRAMES = Path(__file__).parent / "fixtures" / "overworld"
 
@@ -326,7 +331,7 @@ async def test_walk_replans_from_measured_position_after_encounter(monkeypatch):
 
 
 def test_minimap_positions_against_independent_world_map_fixes():
-    from cloud_nte.game.overworld_minimap import minimap_position
+    from cloud_nte.game.modules.overworld.overworld_minimap import minimap_position
 
     with np.load(FRAMES / "minimap_survey.npz") as samples:
         accepted = []
@@ -551,15 +556,15 @@ async def test_account_checkpoint_resume_and_isolation(tmp_path):
 
 
 def test_overworld_config_defaults_to_preserving_user_team_slot():
-    from cloud_nte.routine import OverworldConfig
+    from cloud_nte.planning.routine import OverworldConfig
 
     assert OverworldConfig().team_slot is None
 
 
 @pytest.mark.asyncio
 async def test_overworld_enter_and_scout_never_select_first_or_press_slot_one(monkeypatch):
-    from cloud_nte.game import overworld as ow_mod
-    from cloud_nte.game import overworld_navigation as ow_nav
+    from cloud_nte.game.modules.overworld import overworld as ow_mod
+    from cloud_nte.game.modules.overworld import overworld_navigation as ow_nav
 
     forbid = AsyncMock(side_effect=AssertionError("select_first should not be called"))
     monkeypatch.setattr(ow_nav, "select_first", forbid, raising=False)
@@ -581,8 +586,8 @@ async def test_overworld_enter_and_scout_never_select_first_or_press_slot_one(mo
 
 @pytest.mark.asyncio
 async def test_overworld_mount_failure_captures_required_evidence_and_trigger_state(monkeypatch):
-    from cloud_nte.browser import TaskError
-    from cloud_nte.game import overworld_navigation as ow_nav
+    from cloud_nte.game.modules.overworld import overworld_navigation as ow_nav
+    from cloud_nte.runtime.browser import TaskError
 
     monkeypatch.setattr(ow_nav, "select_first", AsyncMock(side_effect=AssertionError("forbidden")), raising=False)
     game = SimpleNamespace(

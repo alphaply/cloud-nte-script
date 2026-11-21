@@ -1,6 +1,6 @@
 import numpy as np
 
-from cloud_nte.game.city_party import (
+from cloud_nte.game.modules.city.city_party import (
     PortraitScope,
     StaffPortraitCatalog,
     StaffScanBudget,

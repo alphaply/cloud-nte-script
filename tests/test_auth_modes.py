@@ -4,9 +4,9 @@ import pytest
 from fastapi.testclient import TestClient
 from starlette.websockets import WebSocketDisconnect
 
-from cloud_nte.api import create_app
 from cloud_nte.cli import launch_settings
-from cloud_nte.models import Run
+from cloud_nte.core.models import Run
+from cloud_nte.web.api import create_app
 
 
 def test_passwordless_api_does_not_need_or_create_credentials(settings):
