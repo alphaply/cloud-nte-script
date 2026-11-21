@@ -56,6 +56,6 @@ onBeforeUnmount(()=>{disposed=true;clearTimeout(timer);if(active())void api(`/ru
   </NModal>
 </template>
 <style scoped>
-.scan-status{display:flex;align-items:center;gap:12px;margin:16px 0}.gift-help{color:#636a73;font-size:13px;line-height:1.6}.gift-options{display:grid;grid-template-columns:repeat(5,minmax(0,1fr));gap:10px;margin-top:16px}.gift-options button{display:flex;align-items:center;flex-direction:column;gap:6px;border:1px solid #dce1e7;border-radius:10px;padding:8px;background:#f3f5f8;cursor:pointer;color:#273343}.gift-options button:disabled{opacity:.5;cursor:default}.gift-options img{width:100%;max-width:96px;border-radius:6px}.gift-options span{font-size:12px}@media(max-width:600px){.gift-options{grid-template-columns:repeat(3,minmax(0,1fr))}}
+.scan-status{display:flex;align-items:center;gap:12px;margin:16px 0}.gift-help{color:var(--muted);font-size:13px;line-height:1.6}.gift-options{display:grid;grid-template-columns:repeat(5,minmax(0,1fr));gap:10px;margin-top:16px}.gift-options button{display:flex;align-items:center;flex-direction:column;gap:6px;border:1px solid var(--border);border-radius:10px;padding:8px;background:var(--surface-muted);cursor:pointer;color:var(--text)}.gift-options button:disabled{opacity:.5;cursor:default}.gift-options img{width:100%;max-width:96px;border-radius:6px}.gift-options span{font-size:12px}@media(max-width:600px){.gift-options{grid-template-columns:repeat(3,minmax(0,1fr))}}
 </style>
 <style scoped>.gift-options{max-height:50vh;overflow-y:auto}</style>

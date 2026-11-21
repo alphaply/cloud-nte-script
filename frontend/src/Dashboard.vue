@@ -21,6 +21,7 @@ import { diagnosticEvent, durationLabel, loadRunEvents, mergeRunEvents } from '.
 import AccountActivityPanel from './AccountActivity.vue'
 import AccessSettings from './AccessSettings.vue'
 import AccountShare from './AccountShare.vue'
+import { THEME_PRESETS, currentThemeId, setTheme } from './theme'
 
 const message = useMessage(), dialog = useDialog()
 const authenticated = ref(false), booting = ref(true), token = ref(''), busy = ref(false)
@@ -314,6 +315,22 @@ onBeforeUnmount(() => {
       <small>CLOUD GAME CONSOLE · BROWSER AUTOMATION</small>
     </div>
     <div class="login-form">
+      <div class="login-theme-row">
+        <div class="theme-switcher" role="group" aria-label="界面主题配色">
+          <button
+            v-for="preset in THEME_PRESETS"
+            :key="preset.id"
+            type="button"
+            class="theme-pill"
+            :aria-pressed="currentThemeId === preset.id"
+            :title="preset.name + ' · ' + preset.tagline"
+            @click="setTheme(preset.id)"
+          >
+            <span class="theme-swatch" :style="{ background: preset.swatch }" aria-hidden="true"></span>
+            <span class="theme-pill-label">{{ preset.name }}</span>
+          </button>
+        </div>
+      </div>
       <span class="eyebrow">CONSOLE ACCESS</span>
       <h2>进入控制台</h2>
       <p>输入系统设置中保存的管理口令。</p>
@@ -346,7 +363,23 @@ onBeforeUnmount(() => {
     <main>
       <header class="topbar">
         <div class="breadcrumb">工作空间 <span>/</span> {{ title }}</div>
-        <span class="local-badge">● {{ shareId ? '账号专属视图' : '主控台' }}</span>
+        <div class="topbar-right">
+          <div class="theme-switcher" role="group" aria-label="界面主题配色">
+            <button
+              v-for="preset in THEME_PRESETS"
+              :key="preset.id"
+              type="button"
+              class="theme-pill"
+              :aria-pressed="currentThemeId === preset.id"
+              :title="preset.name + ' · ' + preset.tagline"
+              @click="setTheme(preset.id)"
+            >
+              <span class="theme-swatch" :style="{ background: preset.swatch }" aria-hidden="true"></span>
+              <span class="theme-pill-label">{{ preset.name }}</span>
+            </button>
+          </div>
+          <span class="local-badge">● {{ shareId ? '账号专属视图' : '主控台' }}</span>
+        </div>
       </header>
       <div class="page-content">
         <div v-if="tab !== 'run_detail'" class="page-heading">
@@ -667,10 +700,10 @@ onBeforeUnmount(() => {
 </template>
 
 <style scoped>
-.parallel-runs{margin-bottom:20px}.parallel-run{display:flex;align-items:center;gap:18px;padding:14px 0;border-bottom:1px solid #edf0f5}.parallel-run>div{flex:1}.parallel-run p{font-size:12px;color:#64748b;margin-top:4px}.parallel-run>span{font-size:12px;color:#475569}.heading-actions{display:flex;align-items:center;gap:10px;flex-wrap:wrap}
-.quick-launcher-section{padding:14px;border:1px solid #e2e8f0;border-radius:10px;background:#f8fafc;margin-bottom:14px}.quick-launcher-head{display:flex;align-items:center;justify-content:space-between;gap:12px;flex-wrap:wrap}
-.quick-mode-row{display:flex;flex-wrap:wrap;gap:8px;margin-bottom:12px}.quick-stamina-box{display:grid;gap:12px;padding:12px;background:#ffffff;border:1px solid #e2e8f0;border-radius:8px}
-.quick-stamina-box label{display:grid;gap:6px;font-size:12px;color:#475569}
+.parallel-runs{margin-bottom:20px}.parallel-run{display:flex;align-items:center;gap:18px;padding:14px 0;border-bottom:1px solid var(--border)}.parallel-run>div{flex:1}.parallel-run p{font-size:12px;color:var(--muted);margin-top:4px}.parallel-run>span{font-size:12px;color:var(--text-secondary)}.heading-actions{display:flex;align-items:center;gap:10px;flex-wrap:wrap}
+.quick-launcher-section{padding:14px;border:1px solid var(--border);border-radius:10px;background:var(--surface-muted);margin-bottom:14px}.quick-launcher-head{display:flex;align-items:center;justify-content:space-between;gap:12px;flex-wrap:wrap}
+.quick-mode-row{display:flex;flex-wrap:wrap;gap:8px;margin-bottom:12px}.quick-stamina-box{display:grid;gap:12px;padding:12px;background:var(--surface);border:1px solid var(--border);border-radius:8px}
+.quick-stamina-box label{display:grid;gap:6px;font-size:12px;color:var(--text-secondary)}
 .quick-inline-grid{display:grid;grid-template-columns:120px 1fr 1fr;gap:12px;align-items:end}
 .quick-switch{display:grid;gap:6px;justify-items:start}
 @media(max-width:600px){.quick-inline-grid{grid-template-columns:1fr}}

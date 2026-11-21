@@ -95,10 +95,10 @@ function category(index: number, value: FarmTarget['category']) {
   </div>
 </template>
 <style scoped>
-.target-list{container-type:inline-size}.target-row{display:grid;grid-template-columns:1.15fr 2.1fr 100px auto;align-items:end;gap:10px;margin-bottom:14px;padding:12px;border:1px solid #e6ebf2;border-radius:10px;background:#fafbfd}.target-row.automatic{grid-template-columns:1.15fr 2.1fr auto}.target-actions{display:flex;gap:3px}.target-row label{display:grid;gap:5px;font-size:12px;color:var(--muted,#656b74);min-width:0}
-.target-meta{grid-column:1/-1;display:flex;flex-wrap:wrap;align-items:center;gap:8px;font-size:12px;color:#475569;padding-top:4px;border-top:1px dashed #e2e8f0}
-.target-meta small{flex-basis:100%;font-size:11px;color:#64748b;line-height:1.5}
-.target-note,.legacy-target{grid-column:1/-1;margin:0;font-size:12px;color:#8a662d;line-height:1.7}.legacy-target summary{cursor:pointer}.legacy-target .n-input-number{max-width:140px}
+.target-list{container-type:inline-size}.target-row{display:grid;grid-template-columns:1.15fr 2.1fr 100px auto;align-items:end;gap:10px;margin-bottom:14px;padding:12px;border:1px solid var(--border);border-radius:10px;background:var(--surface-muted)}.target-row.automatic{grid-template-columns:1.15fr 2.1fr auto}.target-actions{display:flex;gap:3px}.target-row label{display:grid;gap:5px;font-size:12px;color:var(--muted);min-width:0}
+.target-meta{grid-column:1/-1;display:flex;flex-wrap:wrap;align-items:center;gap:8px;font-size:12px;color:var(--text-secondary);padding-top:6px;border-top:1px dashed var(--border)}
+.target-meta small{flex-basis:100%;font-size:11px;color:var(--muted);line-height:1.5}
+.target-note,.legacy-target{grid-column:1/-1;margin:0;font-size:12px;color:var(--warning-text);line-height:1.7}.legacy-target summary{cursor:pointer}.legacy-target .n-input-number{max-width:140px}
 @container(max-width:700px){.target-row,.target-row.automatic{grid-template-columns:1fr 1fr}.target-actions{justify-self:start}}
 @container(max-width:475px){.target-row,.target-row.automatic{grid-template-columns:1fr}}
 </style>

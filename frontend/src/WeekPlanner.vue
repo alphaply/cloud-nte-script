@@ -303,7 +303,7 @@ async function estimate(){
 </template>
 <style>
 .week-workspace {
-  color: #26384e;
+  color: var(--text);
   max-width: 1180px;
 }
 
@@ -337,12 +337,12 @@ async function estimate(){
 }
 
 .week-zone {
-  color: #67768b;
+  color: var(--muted);
   font-size: 12px;
 }
 
 .account-symbol {
-  color: #416291;
+  color: var(--accent);
   font-size: 23px;
 }
 
@@ -354,8 +354,8 @@ async function estimate(){
   gap: 12px;
   padding: 12px 16px;
   margin-bottom: 14px;
-  background: #ffffff;
-  border: 1px solid #e2e8f0;
+  background: var(--surface);
+  border: 1px solid var(--border);
   border-radius: 10px;
 }
 
@@ -375,8 +375,8 @@ async function estimate(){
   display: grid;
   grid-template-columns: repeat(7, minmax(0, 1fr));
   gap: 6px;
-  background: #eaeff5;
-  border: 1px solid #dde4ee;
+  background: var(--surface-muted);
+  border: 1px solid var(--border);
   border-radius: 13px;
   padding: 5px;
 }
@@ -386,7 +386,7 @@ async function estimate(){
   justify-items: start;
   gap: 4px;
   background: transparent;
-  color: #53647b;
+  color: var(--text-secondary);
   border: 1px solid transparent;
   border-radius: 9px;
   padding: 11px 13px;
@@ -404,19 +404,19 @@ async function estimate(){
 }
 
 .week-strip button[aria-pressed='true'] {
-  background: #ffffff;
-  color: #184daa;
-  border-color: #c2d4eb;
-  box-shadow: 0 2px 6px rgba(24, 46, 77, 0.08);
+  background: var(--surface);
+  color: var(--accent);
+  border-color: var(--accent-border);
+  box-shadow: var(--shadow-card);
 }
 
 .week-strip button:hover:not([aria-pressed='true']) {
-  background: rgba(255, 255, 255, 0.55);
-  color: #1d50a7;
+  background: var(--surface-hover);
+  color: var(--accent);
 }
 
 .week-more:hover {
-  color: #1d50a7;
+  color: var(--accent);
 }
 
 .week-day-heading {
@@ -429,43 +429,44 @@ async function estimate(){
   gap: 10px;
   font-size: 22px;
   margin: 0;
+  color: var(--text);
 }
 
 .week-day-heading h2 small {
   font-weight: 400;
   font-size: 13px;
-  color: #607288;
+  color: var(--muted);
 }
 
 .week-slot,
 .week-rest {
-  border: 1px solid #dce3ed;
+  border: 1px solid var(--border);
   border-radius: 13px;
-  background: #ffffff;
+  background: var(--surface);
   margin: 0 0 16px;
   overflow: hidden;
-  box-shadow: 0 1px 3px rgba(15, 23, 42, 0.04);
+  box-shadow: var(--shadow-card);
 }
 
 .week-slot.focused {
-  border-color: #7da2dc;
-  box-shadow: 0 2px 10px rgba(37, 99, 235, 0.12);
+  border-color: var(--accent-border);
+  box-shadow: 0 2px 10px var(--accent-focus-ring);
 }
 
 .week-slot > header {
   padding: 16px 20px;
-  background: #f9fbfe;
-  border-bottom: 1px solid #e7ebf1;
+  background: var(--surface-muted);
+  border-bottom: 1px solid var(--border);
 }
 
 .slot-time {
   display: grid;
   gap: 2px;
-  color: #265187;
+  color: var(--accent);
   font-size: 20px;
   font-weight: 650;
   font-variant-numeric: tabular-nums;
-  border-right: 1px solid #d7dfe9;
+  border-right: 1px solid var(--border-strong);
   padding-right: 18px;
   min-width: 78px;
 }
@@ -473,13 +474,14 @@ async function estimate(){
 .slot-time small {
   font-weight: 400;
   font-size: 11px;
-  color: #62758e;
+  color: var(--muted);
 }
 
 .week-slot h3 {
   margin: 0;
   font-size: 16px;
   flex: 1;
+  color: var(--text);
   overflow-wrap: anywhere;
 }
 
@@ -494,12 +496,12 @@ async function estimate(){
   align-items: center;
   gap: 14px;
   min-height: 51px;
-  border-bottom: 1px solid #edf0f4;
+  border-bottom: 1px solid var(--border);
 }
 
 .step-position {
   font-variant-numeric: tabular-nums;
-  color: #79899a;
+  color: var(--muted);
   font-size: 12px;
 }
 
@@ -513,7 +515,7 @@ async function estimate(){
   text-align: left;
   border: 0;
   background: transparent;
-  color: #233950;
+  color: var(--text);
   padding: 8px 0;
   font: inherit;
 }
@@ -530,16 +532,16 @@ async function estimate(){
 .week-run-list small,
 .run-context {
   font-size: 13px;
-  color: #64758b;
+  color: var(--muted);
   line-height: 1.6;
 }
 
 .edit-module:hover b {
-  color: #245bb9;
+  color: var(--accent);
 }
 
 .week-module-list .off b {
-  color: #738399;
+  color: var(--muted);
 }
 
 .week-add-module,
@@ -547,23 +549,24 @@ async function estimate(){
   padding: 12px 20px;
   border: 0;
   background: transparent;
-  color: #285ab1;
+  color: var(--accent);
   font: inherit;
   font-size: 13px;
 }
 
 .week-add-module:hover {
-  background: #f2f6fc;
+  background: var(--surface-hover);
 }
 
 .week-more {
   padding: 6px 0;
-  color: #617287;
+  color: var(--muted);
 }
 
 .week-rest {
   padding: 32px 20px;
   text-align: center;
+  color: var(--text);
 }
 
 .week-rest p {
@@ -575,18 +578,19 @@ async function estimate(){
   bottom: 10px;
   z-index: 4;
   margin-top: 18px;
-  background: rgba(255, 255, 255, 0.94);
-  backdrop-filter: blur(8px);
-  border: 1px solid #d4e0ef;
+  background: var(--savebar-bg);
+  backdrop-filter: blur(10px);
+  border: 1px solid var(--accent-border);
   border-radius: 12px;
   padding: 12px 16px;
-  box-shadow: 0 6px 20px rgba(30, 54, 82, 0.12);
+  box-shadow: var(--shadow-soft);
 }
 
 .week-save-bar span:first-child {
   margin-right: auto;
-  color: #6d5a30;
+  color: var(--warning-text);
   font-size: 13px;
+  font-weight: 500;
 }
 
 .week-modal.n-card {
@@ -639,13 +643,6 @@ async function estimate(){
   align-items: center;
 }
 
-.week-form input[type='time'] {
-  padding: 8px;
-  border: 1px solid #cfd8e4;
-  border-radius: 6px;
-  font: inherit;
-}
-
 .week-form summary {
   cursor: pointer;
   margin: 8px 0;
@@ -662,6 +659,7 @@ async function estimate(){
 .run-heading {
   font-size: 16px;
   margin: 10px 0;
+  color: var(--text);
 }
 
 .week-run-list {

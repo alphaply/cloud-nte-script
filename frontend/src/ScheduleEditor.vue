@@ -3,6 +3,7 @@ import { computed, ref } from 'vue'
 import { NAlert, NButton, NCheckbox, NForm, NFormItem, NInput, NModal, NSelect, useMessage } from 'naive-ui'
 import { defaults, type Account, type Schedule, type Task } from './api'
 import { days, dayLabels, parseTiming, timingCron, scheduleLabel } from './schedule'
+import { TIMEZONE_OPTIONS } from './theme'
 import { commonTasks } from './taskOptions'
 import TaskParameters from './TaskParameters.vue'
 const props=defineProps<{accounts:Account[];tasks:Task[];schedule?:Schedule|null;accountId?:string|null;busy:boolean}>()
@@ -41,7 +42,7 @@ function save(){try{if(!account.value)throw new Error('请先选择账号');emit
       <div v-else class="legacy-rule"><p>已保留这个计划原来的时间安排。</p><NButton secondary type="primary" style="margin:12px 0" @click="timing.frequency='daily'">改为每天定时</NButton></div>
       <details class="date-options" :open="timing.frequency==='weekly'||timing.frequency==='workdays'"><summary>调整执行日期（可选）</summary><NSelect v-model:value="timing.frequency" :options="[{value:'daily',label:'每天'},{value:'workdays',label:'周一至周五'},{value:'weekly',label:'每周指定日期'}]"/><div v-if="timing.frequency==='weekly'" class="days"><NCheckbox v-for="(day,i) in days" :key="day" :checked="timing.weekdays.includes(day)" @update:checked="toggleDay(day,$event)">{{dayLabels[i]}}</NCheckbox></div></details>
       <NAlert type="info" :show-icon="false">{{summary}} · {{timezone}}</NAlert>
-      <details class="timezone"><summary>高级时间设置</summary><NFormItem label="时区" style="margin-top:12px"><NInput v-model:value="timezone" placeholder="Asia/Shanghai"/></NFormItem><NFormItem v-if="timing.frequency==='custom'" label="原有 Cron 规则"><NInput v-model:value="timing.custom"/></NFormItem></details>
+      <details class="timezone"><summary>高级时间设置</summary><NFormItem label="时区" style="margin-top:12px"><NSelect v-model:value="timezone" filterable tag :options="TIMEZONE_OPTIONS"/></NFormItem><NFormItem v-if="timing.frequency==='custom'" label="原有 Cron 规则"><NInput v-model:value="timing.custom"/></NFormItem></details>
       <TaskParameters v-model="params" :task="task"/>
       <NCheckbox v-model:checked="enabled">启用自动运行</NCheckbox>
       <p class="helper">多个账号依次执行；同一账号仍在运行时，不会重复加入队列。</p>
@@ -49,4 +50,4 @@ function save(){try{if(!account.value)throw new Error('请先选择账号');emit
     <NButton type="primary" block :loading="busy" :disabled="!account||!task?.schedulable" @click="save">保存计划</NButton>
   </NModal>
 </template>
-<style scoped>.days{display:flex;gap:12px;flex-wrap:wrap;margin:16px 0}.daily-time{background:#f6f8fb;border:1px solid #e4eaf2;border-radius:12px;padding:18px;margin:16px 0}.daily-time>label{font-size:13px;font-weight:600;color:#46566e}.time-selects{display:flex;align-items:center;gap:12px;margin:14px 0}.time-selects .n-select{flex:1;min-width:0}.time-selects>span{font-size:22px;color:#7d8fa8}.quick-times{display:flex;flex-wrap:wrap;gap:8px}.timezone,.date-options{margin:16px 0;font-size:13px;color:#667181}summary{cursor:pointer}.date-options>summary{margin-bottom:12px}.legacy-rule{font-size:13px;color:#64748b}</style>
+<style scoped>.days{display:flex;gap:12px;flex-wrap:wrap;margin:16px 0}.daily-time{background:var(--surface-muted);border:1px solid var(--border);border-radius:12px;padding:18px;margin:16px 0}.daily-time>label{font-size:13px;font-weight:600;color:var(--text-secondary)}.time-selects{display:flex;align-items:center;gap:12px;margin:14px 0}.time-selects .n-select{flex:1;min-width:0}.time-selects>span{font-size:22px;color:var(--muted)}.quick-times{display:flex;flex-wrap:wrap;gap:8px}.timezone,.date-options{margin:16px 0;font-size:13px;color:var(--text-secondary)}summary{cursor:pointer}.date-options>summary{margin-bottom:12px}.legacy-rule{font-size:13px;color:var(--muted)}</style>

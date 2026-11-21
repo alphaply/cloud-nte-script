@@ -1,7 +1,8 @@
 <script setup lang="ts">
 import { computed, ref } from 'vue'
-import { NButton, NDrawer, NDrawerContent, NInput, useMessage } from 'naive-ui'
+import { NButton, NDrawer, NDrawerContent, NInput, NSelect, useMessage } from 'naive-ui'
 import { cloneData, type ModuleCatalog, type ModuleDefinition, type ModuleInstance } from './plans'
+import { TIMEZONE_OPTIONS } from './theme'
 import type { WeekPlan } from './weekPlan'
 import ModuleParameters from './ModuleParameters.vue'
 
@@ -53,8 +54,7 @@ function applyZone() {
       <div class="module-context">{{accountName}}<span v-if="slotName"> / {{slotName}}</span></div>
       <template v-if="!selected">
         <template v-if="common">
-          <div class="zone-field"><label for="week-zone">账号时区</label><div><input id="week-zone" v-model="zone" list="week-zones"/><NButton :disabled="zone===week.timezone" @click="applyZone">应用</NButton></div></div>
-          <datalist id="week-zones"><option>Asia/Shanghai</option><option>Asia/Singapore</option><option>Asia/Tokyo</option><option>UTC</option></datalist>
+          <div class="zone-field"><label>账号时区</label><div><NSelect v-model:value="zone" filterable tag :options="TIMEZONE_OPTIONS" aria-label="账号时区"/><NButton :disabled="zone===week.timezone" @click="applyZone">应用</NButton></div></div>
           <p class="common-note">添加模块时会复制这里的参数。已安排的时段保留各自的配置。</p>
         </template>
         <NInput v-model:value="search" clearable placeholder="查找模块" aria-label="查找模块"/>
@@ -87,7 +87,7 @@ function applyZone() {
 .module-context,
 .common-note,
 .module-catalog small {
-  color: #65758b;
+  color: var(--muted);
   font-size: 13px;
   line-height: 1.65;
 }
@@ -110,10 +110,10 @@ function applyZone() {
   display: grid;
   gap: 5px;
   text-align: left;
-  border: 1px solid #e2e8f0;
+  border: 1px solid var(--border);
   border-radius: 10px;
-  background: #ffffff;
-  color: #43546a;
+  background: var(--surface);
+  color: var(--text-secondary);
   padding: 13px 15px;
   font: inherit;
   transition: border-color 0.15s ease, background-color 0.15s ease, box-shadow 0.15s ease;
@@ -121,9 +121,9 @@ function applyZone() {
 
 .module-catalog button:hover:not(:disabled),
 .module-catalog button:focus-visible:not(:disabled) {
-  border-color: #93b4e4;
-  background: #f5f9ff;
-  box-shadow: 0 2px 8px rgba(37, 99, 235, 0.08);
+  border-color: var(--accent-border);
+  background: var(--accent-soft);
+  box-shadow: 0 2px 8px var(--accent-focus-ring);
   outline: none;
 }
 
@@ -142,13 +142,13 @@ function applyZone() {
 
 .choice-top strong,
 .module-instructions strong {
-  color: #1e293b;
+  color: var(--text);
 }
 
 .choice-top > span {
   font-size: 12px;
   font-weight: 600;
-  color: #2563eb;
+  color: var(--accent);
 }
 
 .module-catalog small {
@@ -158,9 +158,9 @@ function applyZone() {
 .module-instructions {
   margin: 16px 0 0;
   padding: 14px 16px;
-  border-left: 3px solid #6b97d6;
+  border-left: 3px solid var(--accent);
   border-radius: 0 8px 8px 0;
-  background: #f1f5fb;
+  background: var(--accent-soft);
 }
 
 .module-instructions p,
@@ -168,6 +168,7 @@ function applyZone() {
   font-size: 13px;
   line-height: 1.7;
   margin: 6px 0;
+  color: var(--text-secondary);
 }
 
 .module-instructions summary {
@@ -180,17 +181,15 @@ function applyZone() {
 
 .zone-field label {
   display: block;
+  font-size: 12px;
   font-weight: 600;
+  color: var(--text-secondary);
   margin-bottom: 7px;
 }
 
-.zone-field input {
+.zone-field .n-select {
   min-width: 0;
   flex: 1;
-  border: 1px solid #cfd8e4;
-  border-radius: 6px;
-  padding: 8px;
-  font: inherit;
 }
 
 .module-instructions + :deep(.module-parameters) > .n-checkbox {

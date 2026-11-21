@@ -86,19 +86,19 @@ function action(key:string,module:ModuleInstance) {
   align-items: center;
   gap: 6px;
   padding: 11px 13px;
-  border: 1px solid #e2e8f0;
+  border: 1px solid var(--border);
   border-radius: 9px;
-  background: #ffffff;
+  background: var(--surface);
   transition: border-color 0.15s ease, background-color 0.15s ease;
 }
 
 .module-row:hover {
-  border-color: #c5d4e6;
+  border-color: var(--border-strong);
 }
 
 .module-row.selected {
-  border-color: #93b8e8;
-  background: #f5f9ff;
+  border-color: var(--accent-border);
+  background: var(--accent-soft);
 }
 
 .module-name,
@@ -115,8 +115,9 @@ function action(key:string,module:ModuleInstance) {
 .module-name small {
   font-size: 11px;
   font-weight: 600;
-  background: #e8f1fe;
-  color: #1d53b0;
+  background: var(--surface);
+  border: 1px solid var(--accent-border);
+  color: var(--accent);
   padding: 1px 7px;
   border-radius: 999px;
   line-height: 1.5;
@@ -125,7 +126,7 @@ function action(key:string,module:ModuleInstance) {
 .summary {
   grid-column: 1 / -1;
   font-size: 12px;
-  color: #556d88;
+  color: var(--text-secondary);
   line-height: 1.5;
   overflow-wrap: anywhere;
 }
