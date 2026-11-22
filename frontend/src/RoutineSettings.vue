@@ -100,12 +100,11 @@ async function run(task:string){if(!accountId.value||!canRun(task))return;if(dir
           <label>战斗模式<NSelect v-model:value="config.combat.mode" :options="combatModes"/></label>
           <label>单场战斗超时（秒）<NInputNumber v-model:value="config.combat.timeout_seconds" :min="30" :max="1800"/></label>
           <label>倒下后传送恢复<NSwitch v-model:value="config.combat.revive_by_teleport"/></label>
-          <label v-if="config.combat.mode==='automatic'">自动闪避<NSwitch v-model:value="config.combat.auto_dodge"/></label>
+          <label v-if="config.combat.mode==='automatic'">声音闪避与反击<NSwitch v-model:value="config.combat.auto_dodge"/></label>
         </div>
         <template v-if="config.combat.mode==='automatic'">
           <details class="combat-options"><summary>高级调整（通常无需修改）</summary><div class="field-grid">
             <label>最多恢复重试<NInputNumber v-model:value="config.combat.max_retries" :min="0" :max="3"/></label>
-            <label>节奏闪避间隔（秒）<NInputNumber v-model:value="config.combat.dodge_interval_seconds" :disabled="!config.combat.auto_dodge" :min="1" :max="10" :step="0.5"/></label>
             <label>低血量换人比例（0–1）<NInputNumber v-model:value="config.combat.switch_health_ratio" :min="0.1" :max="0.8" :step="0.05"/></label>
           </div>
           <p class="helper">闪避依据受击掉血和配置间隔触发，尚不识别精准闪避提示。队友倒下或生命值过低时退出挑战，传送后确认全队可用，再按重试上限重新进入。即使重试次数用完，也会先尝试传送恢复。</p>

@@ -325,6 +325,7 @@ class CombatObserver:
                 start = time.monotonic()
                 if start >= next_guard:
                     await self.game.site.require_identity(self.game.ctx.expected_uid)
+                    self.game.combat_identity_at = time.monotonic()
                     next_guard = start + 1
                 tiles = await self.source.capture()
                 if tiles is not None:

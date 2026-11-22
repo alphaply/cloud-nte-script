@@ -54,6 +54,23 @@ def test_actual_twelve_meter_drop_over_character_hair(width):
     assert marker and abs(marker.x - 0.5) < 0.01 and abs(marker.y - 0.381) < 0.01
 
 
+def test_distant_rider_drop_on_original_failure_frame():
+    pixels = np.zeros((1080, 1920, 3), dtype=np.uint8)
+    pixels[448:510, 416:483] = cv2.imread("tests/fixtures/hunter_drop_49m.png")
+    marker = reward_waypoint(SimpleNamespace(width=1920, height=1080, pixels=pixels))
+    assert marker and abs(marker.x * 1920 - 449) < 2 and abs(marker.y * 1080 - 490) < 2
+
+
+def test_sea_prisoner_weak_drop_can_be_rechecked_in_local_crop():
+    pixels = np.zeros((1080, 1920, 3), dtype=np.uint8)
+    pixels[363:450, 1609:1710] = cv2.imread("tests/fixtures/hunter_sea_low_contrast.png")
+    frame = SimpleNamespace(width=1920, height=1080, pixels=pixels)
+    roi = (.82, .32, .89, .43)
+    assert reward_waypoint(frame, region=roi) is None
+    marker = reward_waypoint(frame, region=roi, threshold=.85)
+    assert marker and .85 <= marker.score < .90 and abs(marker.x*1920 - 1662) < 2
+
+
 async def test_visible_boss_without_drop_searches_camera_until_bounded_timeout(monkeypatch):
     from cloud_nte.game.common import targets
 

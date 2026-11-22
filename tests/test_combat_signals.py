@@ -33,10 +33,23 @@ def test_real_reaction_diamonds_are_separate_from_active_highlight_and_portrait(
     assert watch.update(tiles, observe_fast(tiles)).cycle_full is None
     new = frame("full", 2)
     hud = watch.update(new, observe_fast(new))
+    assert hud.elements == ("蓝", "黄", "绿", "紫")
     assert hud.cycle_full and hud.active_slot == 2
     assert hud.reaction_ready == (True, False, False, True)
     assert hud.switch_ready == (True, False, True, True)
     assert not watch.update(frame("partial", 3), observe_fast(frame("partial", 3))).cycle_full
+
+
+def test_known_roster_skips_portrait_badge_matching(monkeypatch):
+    watch = SignalWatch()
+    for at in (1, 2):
+        tiles = frame("full", at)
+        watch.update(tiles, observe_fast(tiles))
+    def unexpected(_):
+        pytest.fail("known roster requested portrait badge detection")
+    monkeypatch.setattr("cloud_nte.game.combat.combat_signals.reaction_badge", unexpected)
+    tiles = frame("full", 3)
+    assert watch.update(tiles, observe_fast(tiles)).cycle_full
 
 
 def test_blank_menu_or_same_frame_cannot_create_confirmed_full_signal():
@@ -44,7 +57,8 @@ def test_blank_menu_or_same_frame_cannot_create_confirmed_full_signal():
     watch = SignalWatch()
     tiles = frame("full")
     for _ in range(3):
-        assert watch.update(tiles, observe_fast(tiles)).cycle_full is None
+        reading = watch.update(tiles, observe_fast(tiles))
+        assert reading.cycle_full is None and not any(reading.elements)
 
 
 def test_real_full_bar_fallback_survives_empty_health_ocr():

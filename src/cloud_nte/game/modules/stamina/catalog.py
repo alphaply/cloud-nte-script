@@ -110,6 +110,7 @@ SAFE_REWARD_PROMPTS = {
         for name, _ in DESTINATIONS[category].values()
     },
     "音霸魔王": ("炭团的谢礼",),
+    "讨债人": ("炭团的谢礼",),
 }
 ROUTE_NOTES = {
     "合订本": "已到领奖提示，松键后的交互距离待复核",

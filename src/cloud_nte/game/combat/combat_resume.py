@@ -19,6 +19,7 @@ class CombatResume:
     pending_at: float | None = None
     last_frame: float | None = None
     normal_frames: int = 0
+    continue_combat: bool = False
 
     async def update(self, game, tiles, hud, gate, now):
         if gate and tiles and hud and hud.active_slot and hud.health_ratio is not None:
@@ -97,10 +98,12 @@ class CombatResume:
             game.ctx.emit(
                 {
                     "type": "combat_event",
-                    "message": "已取消道具复活，交由传送恢复流程处理",
+                    "message": "已取消道具复活，等待存活队员的战斗画面" if self.continue_combat else "已取消道具复活，交由传送恢复流程处理",
                     "details": {"kind": "revive_item_declined"},
                 }
             )
+            if self.continue_combat:
+                return "revive_declined"
             await game.wait_map(timeout=5)
             raise TaskError("combat_party_down", "换人弹窗已确认队友倒下，未使用复活道具")
         game.ctx.emit(

@@ -76,7 +76,7 @@ def test_generic_skill_requires_a_new_ready_transition_before_repeating():
     assert planner.decide(reading(e=True), 108).key == "e"
 
 
-def test_support_hands_back_to_main_damage_when_no_other_skills_are_due():
+def test_role_label_alone_does_not_force_an_off_cooldown_handoff():
     planner = RotationPlanner(
         ("辅助甲", "输出乙"),
         CombatConfig(
@@ -93,7 +93,7 @@ def test_support_hands_back_to_main_damage_when_no_other_skills_are_due():
     planner.slots[2].next_e = planner.slots[2].next_q = 120
     planner.decide(reading(), 100)
     decision = planner.decide(reading(), 101)
-    assert decision.kind == "switch" and decision.slot == 2
+    assert decision.kind == "attack" and decision.slot == 1
 
 
 @pytest.mark.parametrize(

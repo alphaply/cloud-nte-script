@@ -267,6 +267,7 @@ class BrowserSession:
                 accept_downloads=False,
                 chromium_sandbox=True,
                 args=[
+                    *(["--mute-audio"] if self.headless else []),
                     "--autoplay-policy=no-user-gesture-required",
                     "--disable-background-timer-throttling",
                     "--disable-renderer-backgrounding",
@@ -277,8 +278,9 @@ class BrowserSession:
             self.page = (
                 self.context.pages[0] if self.context.pages else await self.context.new_page()
             )
-            from cloud_nte.game.combat.audio_dodge import RTC_INIT
+            from cloud_nte.game.combat.audio_dodge import OUTPUT_INIT, RTC_INIT
             await self.context.add_init_script(RTC_INIT)
+            await self.context.add_init_script(OUTPUT_INIT)
             # Cloud SDK pointer lock integrates relative cursor offsets; Playwright
             # absolute clicks then miss UI controls. Keep the game surface unlocked
             # and send camera deltas explicitly through InputController.move_relative.

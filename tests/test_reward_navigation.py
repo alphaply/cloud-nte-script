@@ -1,6 +1,9 @@
+from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, call
 
+import cv2
+import numpy as np
 import pytest
 
 from cloud_nte.game.common.navigation import approach_interaction
@@ -58,6 +61,45 @@ async def test_stale_video_releases_all_keys(monkeypatch):
     assert error.value.code == "video_stalled"
     assert {entry.args[0] for entry in controls.key_up.await_args_list} == {"w", "d"}
     controls.move_relative.assert_not_awaited()
+
+
+async def test_hunter_turns_before_walking_and_stops_at_prompt(monkeypatch):
+    game, controls, locate = frame_sequence(monkeypatch, [.13, .30, .52, "prompt"])
+    game.checkpoint = AsyncMock()
+    async def turn_without_walking(*args):
+        controls.key_down.assert_not_awaited()
+    controls.move_relative.side_effect = turn_without_walking
+    assert await nav.approach_marker(game, locate, nav.instance_prompt, timeout=3,
+                                     error_code="hunter_reward_unreachable", align_camera=True) == PROMPT
+    assert controls.move_relative.await_count == 2
+    controls.key_down.assert_awaited_once_with("w")
+    controls.key_up.assert_awaited_once_with("w")
+
+
+async def test_centered_rear_pointer_still_turns_before_w(monkeypatch):
+    game, controls, locate = frame_sequence(monkeypatch, [.50, .492, "prompt"])
+    capture = game.frame.side_effect
+
+    async def recorded_frame(*, fresh):
+        frame = await capture(fresh=fresh)
+        frame.width, frame.height = 1920, 1080
+        frame.captured_at = nav.time.monotonic()
+        frame.pixels = np.zeros((1080, 1920, 3), np.uint8)
+        if not frame.prompt:
+            name = ("rear", "front")[frame.index]
+            crop = cv2.imread(str(Path(__file__).parent / "fixtures" / f"hunter_direction_{name}.png"))
+            x = round((.50, .492)[frame.index] * 1920)
+            frame.pixels[392:473, x-40:x+41] = crop
+        return frame
+
+    game.frame.side_effect = recorded_frame
+    game.checkpoint = AsyncMock()
+    monkeypatch.setattr(nav, "waypoint_distance", AsyncMock(return_value=12))
+    assert await nav.approach_marker(game, locate, nav.instance_prompt, timeout=3,
+                                     error_code="hunter_reward_unreachable", align_camera=True) == PROMPT
+    controls.move_relative.assert_awaited_once_with(-120, 0)
+    controls.key_down.assert_awaited_once_with("w")
+    controls.key_up.assert_awaited_once_with("w")
 
 
 async def test_near_reward_releases_forward_then_observes_after_each_short_step(monkeypatch):
@@ -199,3 +241,61 @@ async def test_unresolved_rear_bearing_stops_after_one_view_change(monkeypatch, 
     assert "rear_bearing_unresolved" in game.treasure_navigation_performance["decisions"]
     controls.move_relative.assert_awaited_once()
     assert controls.key_down.await_count == controls.key_up.await_count
+
+async def test_weekly_weak_drop_must_stay_in_place_before_approach(monkeypatch):
+    from cloud_nte.game.modules.stamina import weekly_reward
+
+    searched = []
+    positions = iter([.45, .59, .60])
+
+    def candidate(frame, *, full_view=False):
+        searched.append(full_view)
+        if full_view:
+            return TextHit("boss_claim", .38, next(positions), .39, .06, .14)
+        return None
+
+    async def observe(game, locate, read_prompt, **options):
+        assert options["confirm_twice"] and options["sweep_when_lost"]
+        for _ in range(3):
+            assert await locate(object()) is None
+        assert locate.pending
+        hit = await locate(object())
+        assert hit.x == .60 and not locate.pending
+        return PROMPT
+
+    monkeypatch.setattr(weekly_reward, "_candidate", candidate)
+    monkeypatch.setattr(weekly_reward, "approach_marker", observe)
+    assert await weekly_reward.approach_weekly_reward(None) == PROMPT
+    assert searched == [False, True, True, True]
+
+async def test_weekly_leaving_arena_stops_before_search_or_interaction(monkeypatch):
+    from cloud_nte.game.modules.stamina import weekly_reward
+
+    async def observe(game, locate, read_prompt, **options):
+        check = options["check_scene"]
+        assert not check(False)
+        assert check(True)
+        assert not check(False)
+        assert not check(False)
+        with pytest.raises(TaskError) as error:
+            check(False)
+        assert error.value.code == "weekly_arena_lost"
+
+    monkeypatch.setattr(weekly_reward, "approach_marker", observe)
+    monkeypatch.setattr(weekly_reward, "in_weekly_arena", bool)
+    await weekly_reward.approach_weekly_reward(None)
+
+async def test_debt_weekly_reward_prompt_is_safe_to_open(monkeypatch):
+    from cloud_nte.game.modules.stamina.catalog import SAFE_REWARD_PROMPTS
+    from cloud_nte.game.modules.stamina.weekly_reward import weekly_prompt
+
+    hit = TextHit("炭团的谢礼", .99, .64, .54, .07, .03)
+    async def find(labels, region, *, score):
+        assert hit.text in labels and hit.score >= score
+        x, y, width, height = region
+        assert x <= hit.x <= x + width and y <= hit.y <= y + height
+        return hit
+
+    assert await weekly_prompt(SimpleNamespace(find=find)) == hit
+    assert hit.text in SAFE_REWARD_PROMPTS["讨债人"]
+    assert hit.text not in nav.REWARD_PROMPTS

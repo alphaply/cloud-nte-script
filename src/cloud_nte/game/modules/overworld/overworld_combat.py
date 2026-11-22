@@ -12,7 +12,13 @@ from cloud_nte.game.combat.combat_capture import VideoTileSource
 from cloud_nte.game.combat.combat_hud import observe_fast
 from cloud_nte.game.combat.combat_observer import CombatObserver
 from cloud_nte.game.combat.continuous_combat import fight
-from cloud_nte.game.combat.rotation import Decision, RotationPlanner
+from cloud_nte.game.combat.rotation import (
+    E_REPEAT_SECONDS,
+    E_SETTLE_SECONDS,
+    Decision,
+    RotationPlanner,
+    reaction_neighbors,
+)
 from cloud_nte.game.common.targets import turn
 from cloud_nte.game.common.visual import TextHit
 from cloud_nte.game.modules.overworld.overworld_field import (
@@ -43,7 +49,12 @@ class FieldRotation(RotationPlanner):
         slot = hud.active_slot
         if slot not in self.slots or not (hud.health_ratio or 0):
             return Decision("wait", "", "等待队伍界面")
+        if getattr(hud, "cycle_full", None) is False:
+            self.reaction_latched = False
         if self.active != slot:
+            self.confirm_handoff(slot)
+            if self.active is not None:
+                self.slots[self.active].last_left = now
             self.active, self.entered_at = slot, now
             self.basics = 0
             self.served.clear()
@@ -58,20 +69,44 @@ class FieldRotation(RotationPlanner):
                 return attack
             self.switch_blocked_until[self.pending_switch] = now + 1.5
             self.pending_switch = None
+        state = self.slots[slot]
+        state.last_seen = now
+        if now - state.last_e < max(E_SETTLE_SECONDS, state.profile.e_settle_seconds):
+            return Decision("wait", "", "等待 E 动作结束")
+        for key, reading in (("e", hud.skill), ("q", hud.ultimate)):
+            cooldown = getattr(reading, "cooldown", None)
+            expected = now
+            if not reading.ready:
+                expected = now + cooldown if cooldown is not None else float("inf")
+            if key == "e":
+                state.next_e = expected
+            else:
+                state.next_q = expected
+        usable = [s for s in self.slots if hud.party_usable[s-1] is True
+                  and (not hud.switch_ready or hud.switch_ready[s-1] is True)
+                  and now >= self.switch_blocked_until.get(s, 0)]
+        partners = self.reaction_partners(hud)
+        candidates = self.available_partners(partners, usable, now)
+        if candidates:
+            target = self.rank_reaction(hud, candidates, now)
+            return Decision("switch", str(target), "环合已满，切入可触发反应的队友", target, cause="reaction")
         profile = self.slots[slot].profile
-        if "e" not in self.served and hud.skill.ready:
+        if "e" not in self.served and hud.skill.ready and now - state.last_e >= E_REPEAT_SECONDS:
             return Decision("skill", "e", f"{self.names[slot-1]} E，接普攻", slot, profile.e_hold_seconds)
+        if self.basics >= 1 and "q" not in self.served and hud.ultimate.ready and "q" not in profile.mechanics and now >= state.q_lock:
+            return Decision("skill", "q", f"{self.names[slot-1]} Q，接普攻", slot, profile.q_hold_seconds)
         if self.basics == 2:
             return Decision("jump_attack", "Space", "原地跳起接普攻", slot)
         if self.basics >= 3:
-            if "q" not in self.served and hud.ultimate.ready and "q" not in profile.mechanics:
-                return Decision("skill", "q", f"{self.names[slot-1]} Q，接普攻", slot, profile.q_hold_seconds)
-            for offset in range(1, len(self.slots)):
-                target = (slot - 1 + offset) % len(self.slots) + 1
-                if (hud.party_usable[target-1] and
-                        (not hud.switch_ready or hud.switch_ready[target-1]) and
-                        now >= self.switch_blocked_until.get(target, 0)):
-                    return Decision("switch", str(target), f"轮换至{self.names[target-1]}", target)
+            neighbors = reaction_neighbors(getattr(hud, "elements", ()), slot)
+            if any(hud.party_usable[s-1] is True for s in partners):
+                return attack
+            candidates = [s for s in usable if s != slot]
+            if candidates:
+                target = min(candidates, key=lambda s: (
+                    s in self.visited_slots, s not in neighbors, (s - slot) % len(self.slots),
+                ))
+                return Decision("switch", str(target), f"轮换至{self.names[target-1]}", target)
         return attack
 
     def sent(self, decision, now):
@@ -79,8 +114,15 @@ class FieldRotation(RotationPlanner):
             self.basics += 1
         elif decision.kind == "skill":
             self.served.add(decision.key)
+            state = self.slots[decision.slot]
+            if decision.key == "q":
+                state.q_lock = now + state.profile.ultimate_lock_seconds
+                state.next_q = float("inf")
+            else:
+                state.last_e = now
+                state.next_e = now + state.profile.cooldown_recheck_seconds
         elif decision.kind == "switch":
-            self.pending_switch, self.switch_sent_at = decision.slot, now
+            super().sent(decision, now)
 
 
 def enemy_anchor(scene):

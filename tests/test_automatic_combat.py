@@ -93,16 +93,12 @@ def test_legacy_actions_remain_manual_and_explicit_auto_wins():
     )
 
 
-def test_initial_rotation_prepares_support_and_waits_for_confirmed_switch():
+def test_opening_uses_active_character_without_a_profile_priority_switch():
     planner = RotationPlanner(
         ("黑羽", "明音凛", "伊洛伊", "安魂曲"), CombatConfig(auto_dodge=False)
     )
     decision = planner.decide(hud(), 100)
-    assert decision.kind == "switch" and decision.slot == 3
-    planner.sent(decision, 100)
-    assert planner.decide(hud(), 101).kind == "attack"
-    decision = planner.decide(hud(3), 101.5)
-    assert decision.kind == "skill" and decision.key == "e"
+    assert decision.kind == "skill" and decision.slot == 1
     assert planner.pending_switch is None
 
 
@@ -121,7 +117,7 @@ def test_low_health_switches_before_skills_and_never_to_depleted_slot():
 
 def test_delayed_switch_confirmation_ends_retries_before_target_skill():
     planner = RotationPlanner(("黑羽", "明音凛", "伊洛伊", "安魂曲"), CombatConfig())
-    switch = planner.decide(hud(), 100)
+    switch = planner.decide(hud(health=.2, usable=(True, False, True, False)), 100)
     assert switch.kind == "switch" and switch.slot == 3
     planner.sent(switch, 100)
     retry = planner.decide(hud(), 103)
@@ -148,12 +144,12 @@ def test_transform_ultimate_is_not_toggled_off_and_skill_is_not_repeated_blindly
     assert planner.decide(reading, 105).kind == "attack"
 
 
-def test_damage_dodge_precedes_skill_but_disabled_mode_does_not_dodge():
+def test_damage_alone_does_not_trigger_audio_dodge():
     planner = RotationPlanner(("未知角色",), CombatConfig(dodge_interval_seconds=10))
     planner.decide(hud(), 100)
     planner.sent(Decision("dodge", "a", "test"), 100)
     decision = planner.decide(hud(health=0.7), 101.1)
-    assert decision.kind == "dodge" and decision.key == "d"
+    assert decision.kind != "dodge"
     planner.config.auto_dodge = False
     assert planner.decide(hud(health=0.6), 102.2).kind == "skill"
 
@@ -288,7 +284,7 @@ async def test_stale_frame_or_missing_combat_anchor_pauses_inputs(monkeypatch, o
     with pytest.raises(asyncio.CancelledError):
         await continuous_combat.fight(
             game,
-            CombatConfig(),
+            CombatConfig(auto_dodge=False),
             evidence_prefix="test",
             progress_reader=AsyncMock(return_value=(0, 1)),
             advance=False,

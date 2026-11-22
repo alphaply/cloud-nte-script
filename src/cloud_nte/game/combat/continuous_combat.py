@@ -13,7 +13,7 @@ from cloud_nte.game.combat.audio_dodge import AudioDodge, close_reader
 from cloud_nte.game.combat.combat_observer import CombatObserver
 from cloud_nte.game.combat.combat_resume import CombatResume
 from cloud_nte.game.combat.mechanic_adapters import create_adapter
-from cloud_nte.game.combat.rotation import RotationPlanner
+from cloud_nte.game.combat.rotation import Decision, RotationPlanner, reaction_neighbors
 from cloud_nte.game.combat.skill_mechanics import SkillTakeover
 from cloud_nte.game.common.latency import StageLatencyTracker
 from cloud_nte.runtime.browser import TaskError
@@ -68,7 +68,7 @@ class DepletionWatch:
 async def fight(
     game, config, *, evidence_prefix, progress_reader=None, advance=True, observer=None, planner=None
 ):
-    from cloud_nte.game.combat.automatic_combat import execute_input
+    from cloud_nte.game.combat.automatic_combat import DODGE_KEYS, dodge_key_receipt, execute_input
     from cloud_nte.game.combat.combat import encounter_progress
     from cloud_nte.game.common.targets import engage_visible_enemy
 
@@ -90,6 +90,8 @@ async def fight(
         "unconfirmed_skill_inputs": 0,
         "switches_confirmed": 0,
         "dodges": 0,
+        "expired_audio_cues": 0,
+        "audio_counters": 0,
         "attack_clicks": 0,
         "reaction_switches": 0,
         "reactions_confirmed": 0,
@@ -104,10 +106,12 @@ async def fight(
     missing_since = None
     depletion = DepletionWatch()
     next_usage = 0
+    usage_task = None
+    seen_elements = ()
     pending_reaction = None
     degraded_slots = set()
     takeover = None
-    resume = CombatResume()
+    resume = CombatResume(continue_combat=True)
 
     def event(kind, message, **details):
         game.ctx.emit(
@@ -157,14 +161,41 @@ async def fight(
                 "stage_latency_ms": latency.summary(),
                 "process_tree_cpu_percent": round((cpu - cpu_start) / max(0.01, elapsed) * 100, 1),
                 "process_tree_rss_peak_mb": round(rss_peak / 1024**2, 1),
-                "audio": {"windows": sound.windows, "non_silent": sound.non_silent, "hits": sound.hits, "status": sound.status},
+                "audio": {"windows": sound.windows, "non_silent": sound.non_silent, "hits": sound.hits, "cue_hits": dict(sound.cue_hits),
+                          "source": sound.audio_path, "status": sound.status},
                 "capture_source": observer.latest.source if observer.latest else None,
             },
         }
 
     sound = AudioDodge()
-    audio_enabled = config.auto_dodge and os.getenv("CLOUD_NTE_AUDIO_DODGE") == "1"
+    audio_enabled = config.auto_dodge
     listener = None
+    key_observer = None
+    dodging = False
+
+    async def sound_dodge(detected_at):
+        # The audio consumer owns directional dodge input. A combat OCR or
+        # switch confirmation awaiting in the rotation cannot delay this path.
+        nonlocal dodging
+        tiles, hud = observer.latest, observer.hud
+        now = time.monotonic()
+        if (observer.error or observer.outcome or not tiles or not hud or not hud.active_slot
+                or not (hud.health_ratio or 0) > 0 or now-tiles.captured_at > .9
+                or takeover is not None or resume.pending_at is not None):
+            event("audio_dodge_suppressed", "闪避音命中，当前画面或角色不可操作")
+            return
+        dodging = True
+        try:
+            await execute_input(game, Decision("dodge", "d", "声音闪避", hud.active_slot))
+            sent = time.monotonic()
+            receipt = await dodge_key_receipt(key_observer) if key_observer else {}
+            stats["dodges"] += 1
+            event("audio_dodge_sent", "声音闪避已发键，游戏判定待核对",
+                  hit_to_dispatch_ms=round(1000*(now-detected_at), 1),
+                  dispatch_to_return_ms=round(1000*(sent-now), 1),
+                  boss_gate=observer.gate, game_feedback_confirmed=False, **receipt)
+        finally:
+            dodging = False
     try:
         progress = await read(game)
         for _ in range(6):
@@ -177,15 +208,41 @@ async def fight(
         if progress[0] == 0 and advance:
             await engage_visible_enemy(game, initial=True)
         if audio_enabled or os.getenv("CLOUD_NTE_AUDIO_OBSERVE") == "1":
+            if audio_enabled and getattr(game.browser, "page", None) is not None:
+                key_observer = game.browser.page
+                await key_observer.evaluate(DODGE_KEYS)
             game.audio_interrupt = sound.interrupt if audio_enabled else None
-            listener = asyncio.create_task(sound.listen(game))
+            listener = asyncio.create_task(sound.listen(game, sound_dodge if audio_enabled else None))
         await observer.start()
         while time.monotonic() - start < config.timeout_seconds:
             observer.check()
+            if listener and listener.done():
+                listener.result()
+            if dodging:
+                await asyncio.sleep(.01)
+                continue
             now = time.monotonic()
-            if now >= next_usage:
-                _, rss = process_usage()
+            if sound.until and now >= sound.until:
+                tiles = observer.latest
+                if not observer.gate:
+                    reason = "战斗信号暂不可用"
+                elif takeover or resume.pending_at is not None:
+                    reason = "特殊动作或画面恢复中"
+                elif tiles is None or now - tiles.captured_at > (.35 if tiles.source == "video_tiles" else .9):
+                    reason = "战斗帧已过期"
+                else:
+                    reason = "排轴未及时取得输入窗口"
+                stats["expired_audio_cues"] += 1
+                event("audio_cue_expired", f"反击提示音已过期，未发左键（{reason}）",
+                      cue=sound.kind, age_ms=round(1000 * (now - sound.detected_at)), reason=reason)
+                sound.until = 0.
+                sound.interrupt.clear()
+            if usage_task is not None and usage_task.done():
+                _, rss = usage_task.result()
                 rss_peak = max(rss_peak, rss)
+                usage_task = None
+            if now >= next_usage and usage_task is None and hasattr(asyncio, "to_thread"):
+                usage_task = asyncio.create_task(asyncio.to_thread(process_usage))
                 next_usage = now + 1
             if observer.outcome == "cleared":
                 result = {**report(), "cleared": True}
@@ -242,7 +299,10 @@ async def fight(
                     event("special_input", action.reason, interface=takeover.spec.interface)
                 await asyncio.sleep(0.02)
                 continue
-            await resume.update(game, tiles, hud, observer.gate, now)
+            resumed = await resume.update(game, tiles, hud, observer.gate, now)
+            if resumed == "revive_declined" and planner.pending_switch is not None:
+                planner.switch_blocked_until[planner.pending_switch] = float("inf")
+                planner.pending_switch = None
             # Recovery OCR may have taken hundreds of milliseconds. Reacquire
             # both the gate and HUD rather than deciding from the pre-await frame.
             observer.check()
@@ -253,6 +313,8 @@ async def fight(
             # A recovery click must be followed by two fresh, normal frames.
             if resume.pending_at is not None:
                 await asyncio.sleep(0.02)
+                continue
+            if dodging:
                 continue
             # Unknown combat state or old frames suspend input immediately.
             max_age = 0.35 if tiles and tiles.source == "video_tiles" else 0.9
@@ -333,11 +395,20 @@ async def fight(
             t_detect = float(getattr(observer, "last_detected_at", None) or time.monotonic())
             if t_detect < t_frame:
                 t_detect = time.monotonic()
-            planner.audio_active = audio_enabled and listener is not None and not listener.done() and sound.status == "active"
-            planner.audio_hit = planner.audio_active and sound.until > time.monotonic()
-            decision = planner.decide(hud, now)
-            if planner.audio_hit and decision.kind == "dodge":
+            if hud.elements != seen_elements and any(hud.elements):
+                seen_elements = hud.elements
+                roster = "，".join(f"{i}号{name}（{element or '待识别'}）"
+                                  for i, (name, element) in enumerate(zip(names, hud.elements), 1))
+                partners = {i: reaction_neighbors(hud.elements, i) for i in planner.slots}
+                pairs = "、".join(f"{i}↔{j}" for i, targets in partners.items() for j in targets if i < j)
+                event("reaction_roster", f"环合队伍　{roster}；预计可配对　{pairs or '暂未识别'}",
+                      elements=list(hud.elements), partners=partners)
+            if audio_enabled and sound.until > time.monotonic() and sound.kind == "counter":
+                decision = Decision("counter", "attack", "声音反击", hud.active_slot)
+                cue_detected_at = sound.detected_at
                 sound.until = 0.
+            else:
+                decision = planner.decide(hud, now)
             sound.interrupt.clear()
             t_decide = time.monotonic()
             if decision.kind == "switch_failed":
@@ -381,11 +452,15 @@ async def fight(
                 if switch_confirmed_at is not None:
                     switch_skill_delays.append((input_at - switch_confirmed_at) * 1000)
                     switch_confirmed_at = None
-            await execute_input(game, decision)
+            if decision.kind == "skill" and decision.key == "q":
+                observer.ultimate_sent_at = time.monotonic()
+            if await execute_input(game, decision) is False:
+                continue
             t_input_sent = time.monotonic()
-            if decision.kind == "dodge" and planner.audio_hit:
-                event("audio_dodge_sent", "已发出音频闪避按键，游戏判定待核对",
-                      input_time=t_input_sent, game_feedback_confirmed=False)
+            if decision.kind == "counter":
+                event("audio_counter_sent", "声音反击已发出左键，游戏判定待核对",
+                      input_time=t_input_sent, hit_to_dispatch_ms=round((input_at-cue_detected_at)*1000, 1),
+                      dispatch_to_return_ms=round((t_input_sent-input_at)*1000, 1), game_feedback_confirmed=False)
             latency.record_cycle(
                 t_frame=t_frame,
                 t_detect=t_detect,
@@ -396,7 +471,7 @@ async def fight(
             )
             planner.sent(decision, t_input_sent)
             counter = {"skill": "skill_inputs", "dodge": "dodges", "attack": "attack_clicks",
-                       "jump_attack": "attack_clicks"}.get(
+                       "counter": "audio_counters", "jump_attack": "attack_clicks"}.get(
                 decision.kind
             )
             if counter:
@@ -430,4 +505,10 @@ async def fight(
             with suppress(Exception):
                 await close_reader(sound.source or game.browser.page)
         await game.browser.input.release()
+        if key_observer:
+            with suppress(Exception):
+                await key_observer.evaluate("() => window.__nteDodgeKeys?.abort()")
+        if usage_task is not None:
+            with suppress(Exception):
+                await usage_task
         await observer.close()

@@ -46,6 +46,7 @@ class CombatHUD:
     reaction_ready: tuple[bool | None, ...] = (None, None, None, None)
     switch_ready: tuple[bool | None, ...] = ()
     reaction_feedback: str | None = None
+    elements: tuple[str | None, ...] = ()
 
     @property
     def health_ratio(self):

@@ -8,7 +8,7 @@ from pathlib import Path
 import cv2
 
 from cloud_nte.game.common.visual import TextHit, normalized_text
-from cloud_nte.game.modules.stamina.reward_navigation import approach_marker
+from cloud_nte.game.modules.stamina.reward_navigation import approach_marker, drop_pointer
 from cloud_nte.runtime.browser import TaskError
 
 INTERACTION = (0.58, 0.38, 0.28, 0.3)
@@ -25,7 +25,17 @@ def marker_template():
 @lru_cache(maxsize=8)
 def marker_variants(width):
     source = marker_template()
-    variants = []
+    face = cv2.imread(str(Path(__file__).parent / "assets" / "hunter_drop_face.png"), 0)
+    scale = width / 1920
+    variants = [
+        cv2.GaussianBlur(cv2.resize(face, None, fx=scale * factor, fy=scale * factor), (3, 3), 0.5)
+        for factor in (1, .85, .92, 1.08)
+    ]
+    # The distant Sea Prisoner marker has a 22x17 inner face at 1080p.
+    variants.append(cv2.GaussianBlur(cv2.resize(face, (max(1, round(22 * scale)),
+                                                       max(1, round(17 * scale)))), (3, 3), .5))
+    near = cv2.imread(str(Path(__file__).parent / "assets" / "hunter_drop_near_face.png"), 0)
+    variants.append(cv2.GaussianBlur(cv2.resize(near, None, fx=scale, fy=scale), (3, 3), .5))
     for glyph in (source, source[3:24, 1:19]):
         for factor in (1, 0.95, 1.05, 0.9, 1.1, 0.85, 1.15):
             scale = width / 1920 * factor
@@ -34,10 +44,10 @@ def marker_variants(width):
     return variants
 
 
-def reward_waypoint(frame):
+def reward_waypoint(frame, *, threshold=.90, region=(.09, .15, .89, .82)):
     """Match this project's captured drop glyph, excluding portraits and menus."""
-    left, top = round(frame.width * 0.09), round(frame.height * 0.15)
-    area = frame.pixels[top : round(frame.height * 0.82), left : round(frame.width * 0.89)]
+    left, top = round(frame.width * region[0]), round(frame.height * region[1])
+    area = frame.pixels[top : round(frame.height * region[3]), left : round(frame.width * region[2])]
     area = cv2.cvtColor(area, cv2.COLOR_BGR2GRAY)
     # Cloud video resampling shifts glyph edges even at a 1080p viewport.
     # Apply the same light prefilter at every size, keeping the match threshold.
@@ -52,7 +62,7 @@ def reward_waypoint(frame):
             continue
         scores = cv2.matchTemplate(area, template, cv2.TM_CCOEFF_NORMED)
         _, score, _, (x, y) = cv2.minMaxLoc(scores)
-        if score >= 0.9:
+        if score >= threshold:
             return TextHit(
                 "boss_treasure",
                 score,
@@ -81,17 +91,40 @@ def reward_interaction(hits):
     )
 
 
-async def approach_reward(game, *, timeout=30):
+async def approach_reward(game, *, timeout=None):
     from cloud_nte.game.common.targets import turn
     from cloud_nte.game.modules.stamina.hunter_combat import health_fill
 
     controls = getattr(getattr(game, "browser", None), "input", None)
-    if hasattr(controls, "key_down") and hasattr(controls, "key_up"):
+    live_input = hasattr(controls, "key_down") and hasattr(controls, "key_up")
+    if timeout is None:
+        timeout = 55 if live_input else 30
+    if live_input:
+        misses = 0
+        previous = None
+
         async def locate(frame):
-            return await asyncio.to_thread(reward_waypoint, frame)
+            nonlocal misses, previous
+            # Only the post-clear approach may relax the threshold. First try
+            # a crop around the last observation, then the whole search area.
+            candidate = None
+            if previous:
+                roi = (max(.09, previous.x-.10), max(.15, previous.y-.08),
+                       min(.89, previous.x+.10), min(.82, previous.y+.08))
+                candidate = await asyncio.to_thread(reward_waypoint, frame, threshold=.85, region=roi)
+            if candidate is None:
+                candidate = await asyncio.to_thread(reward_waypoint, frame, threshold=.85 if misses else .90)
+            if candidate and (candidate.score >= .90 or
+                              previous and abs(candidate.x-previous.x)<.035 and abs(candidate.y-previous.y)<.03):
+                previous, misses = candidate, 0
+                locate.pending = False
+                return candidate
+            locate.pending = candidate is not None
+            previous, misses = candidate, misses+1
+            return None
 
         return await approach_marker(game, locate, read_reward_prompt, timeout=timeout,
-                                     error_code="hunter_reward_unreachable", confirm_twice=True)
+                                     error_code="hunter_reward_unreachable", confirm_twice=True, align_camera=True)
 
     started = time.monotonic()
     deadline, confirmed, previous_frame, direction = started + timeout, 0, None, 1
@@ -165,7 +198,13 @@ async def approach_reward(game, *, timeout=30):
         confirmed = 0
         if marker is None:
             await turn(game, direction * 60)
-        elif abs(marker.x - 0.5) > 0.18:
+        elif (pointer := drop_pointer(frame, marker)) is not None:
+            if abs(marker.x - .5) > .045:
+                direction = 1 if marker.x > .5 else -1
+            elif abs(pointer) > 4:
+                direction = 1 if pointer > 0 else -1
+            await turn(game, direction * 120)
+        elif abs(marker.x - 0.5) > .045:
             direction = 1 if marker.x > 0.5 else -1
             await turn(game, direction * min(100, max(30, abs(marker.x - 0.5) * 250)))
         else:

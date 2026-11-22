@@ -166,7 +166,7 @@ function setTime(value: string | null) {
           <span>单场战斗上限（秒）</span>
           <NInputNumber v-model:value="form.defaults.combat.timeout_seconds" :min="30" :max="1800" />
         </label>
-        <NCheckbox v-model:checked="form.defaults.combat.auto_dodge">自动闪避</NCheckbox>
+        <NCheckbox v-model:checked="form.defaults.combat.auto_dodge">声音闪避与反击</NCheckbox>
         <details>
           <summary>角色战斗档案</summary>
           <CombatProfiles

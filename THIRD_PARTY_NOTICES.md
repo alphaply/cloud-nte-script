@@ -27,4 +27,4 @@
 
 The bundled OpenVINO model under `src/cloud_nte/game/modules/stamina/assets/weekly_reward` comes from `BnanZ0/ok-nte` commit `5bb4fbad0c7543a2ba9bf207db1bd9753f1eadd8`, directory `assets/openvino`. The accompanying original metadata identifies Ultralytics YOLO26s, class `boss_claim`, and AGPL-3.0. Model source and licensing information are available at https://github.com/BnanZ0/ok-nte/tree/5bb4fbad0c7543a2ba9bf207db1bd9753f1eadd8/assets/openvino and https://www.gnu.org/licenses/agpl-3.0.html.
 
-The combat audio diagnostic uses the dodge cue from the same local OK-NTE revision, original path `assets/sounds/dodge.wav`. The upstream project license is GPL-3.0.
+The combat audio diagnostic uses the dodge and counter cues from the same local OK-NTE revision, original paths `assets/sounds/dodge.wav` and `assets/sounds/counter.wav`. The upstream project license is GPL-3.0.

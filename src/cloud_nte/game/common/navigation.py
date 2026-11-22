@@ -56,6 +56,15 @@ async def observe_domain_entry(game, target_name):
     """
     if await game.find("剩余敌人数", (0.02, 0.24, 0.18, 0.13), fresh=True, score=0.85):
         return DomainEntryState("battle")
+    from cloud_nte.game.modules.stamina.catalog import TARGET_INFO
+
+    if target_name in TARGET_INFO["weekly"] and getattr(getattr(game, "current", None), "pixels", None) is not None:
+        from cloud_nte.game.modules.stamina.hunter_combat import identify_boss_plate
+
+        plate = await identify_boss_plate(game, game.current, target_name)
+        if plate is not None:
+            game.weekly_boss_plate = (target_name, plate)
+            return DomainEntryState("battle")
     title = await game.find(["异象界域", "编队"], (0, 0, 0.25, 0.12), score=0.85)
     buttons = await game.texts((0.02, 0.85, 0.94, 0.11))
 
@@ -92,6 +101,7 @@ async def wait_domain_entry(game, target_name, *, timeout=90, allow_zero=False, 
     keyboard input. Save the original page before callers perform cleanup.
     """
     started = time.monotonic()
+    game.weekly_boss_plate = None
     phase_started = started
     previous = None
     stable = 0
@@ -311,6 +321,9 @@ async def select_guide_target(game: VisualGame, target: FarmTarget) -> str:
     )
 
     def matches_wanted(text):
+        if (target.category == "weekly" and wanted == "永不谢幕的阿拉克涅"
+                and normalized_text(text) == "永不谢幕的阿拉克湿"):
+            return True
         return normalized_text(canonical_target_name(target.category, text)) == normalized_text(wanted)
 
     # Hunter titles are embedded in the left artwork; the middle column only
@@ -375,7 +388,7 @@ async def select_guide_target(game: VisualGame, target: FarmTarget) -> str:
             )
             if matches:
                 await game.tap(button.x, button.y, settle=1.5)
-                return name.text
+                return wanted or name.text
         signature = tuple(name.text for name, _ in rows)
         observations.append(
             {
@@ -515,7 +528,7 @@ async def _find_interaction(game: VisualGame, label: str, *, fresh: bool = True)
 
 
 async def approach_interaction(game: VisualGame, label: str | list[str], *, timeout_steps=10,
-                               by_pointer=False):
+                               by_pointer=False, walk_seconds=None):
     from cloud_nte.game.modules.overworld.overworld_field import release_wall
     from cloud_nte.game.modules.stamina.treasure import interaction_key_visible
 
@@ -527,7 +540,7 @@ async def approach_interaction(game: VisualGame, label: str | list[str], *, time
     controls = game.browser.input
     if hasattr(controls, "key_down") and hasattr(controls, "key_up"):
         checkpoint = getattr(game, "checkpoint", None)
-        max_walk = max(1.0, timeout_steps * 0.28)
+        max_walk = walk_seconds if walk_seconds is not None else max(1.0, timeout_steps * 0.28)
         next_map_check = time.monotonic() + 1.0
         next_prompt_ocr = 0.0
         prev_sample = _motion_sample(getattr(game, "current", None))

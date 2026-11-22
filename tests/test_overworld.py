@@ -493,6 +493,9 @@ def test_field_party_rotation_chains_e_and_attacks_without_direction_keys():
             decision = planner.decide(hud, now)
             inputs.append(decision)
             planner.sent(decision, now)
+            if decision.kind == "skill":
+                assert planner.decide(hud, now + .30).kind == "wait"
+                now += max(.55, planner.slots[slot].profile.e_settle_seconds)
             now += .14
         assert [d.kind for d in inputs] == ["skill", "attack", "attack", "jump_attack", "switch"]
         assert inputs[-1].slot == slot % 4 + 1

@@ -34,6 +34,29 @@ def movement_lease(metres, marker):
     return min(limit, max(.24, (metres - 1.8) / 6.0))
 
 
+def drop_pointer(frame, marker):
+    """Horizontal bearing of the small white triangle beside an off-screen drop."""
+    if not hasattr(frame, "pixels"):
+        return None
+    scale = frame.width / 1920
+    x, y = round(marker.x * frame.width), round(marker.y * frame.height)
+    radius = round(35 * scale)
+    left, top = max(0, x-radius), max(0, y-radius)
+    crop = frame.pixels[top:y+radius+1, left:x+radius+1]
+    white = cv2.inRange(crop, (175, 175, 175), (255, 255, 255))
+    for contour in cv2.findContours(white, cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_SIMPLE)[0]:
+        if not 22 * scale**2 <= cv2.contourArea(contour) <= 85 * scale**2:
+            continue
+        polygon = cv2.approxPolyDP(contour, .08 * cv2.arcLength(contour, True), True)
+        if len(polygon) != 3:
+            continue
+        cx, cy = polygon[:, 0].mean(axis=0)
+        dx, dy = cx + left - x, cy + top - y
+        if 15 * scale <= np.hypot(dx, dy) <= 31 * scale:
+            return float(dx / scale)
+    return None
+
+
 def near_direction(marker, side, previous):
     # OK-NTE uses vertical hysteresis after horizontal alignment. Very low
     # cloud markers can drift laterally when they point behind the avatar.
@@ -71,7 +94,7 @@ async def open_reward_panel(game, interaction, *, read_prompt=instance_prompt, s
 
 
 async def approach_marker(game, locate, read_prompt, *, timeout, error_code, tracker=None,
-                          confirm_twice=False):
+                          confirm_twice=False, align_camera=False, sweep_when_lost=False, check_scene=None):
     started = time.monotonic()
     deadline = started + timeout
     latency = StageLatencyTracker()
@@ -101,6 +124,7 @@ async def approach_marker(game, locate, read_prompt, *, timeout, error_code, tra
     rear_steps = 0
     rear_turn_used = False
     rear_recheck = 0
+    camera_search = None
 
     async def read():
         nonlocal interaction_checks, interaction_ms
@@ -133,6 +157,10 @@ async def approach_marker(game, locate, read_prompt, *, timeout, error_code, tra
                         raise TaskError("video_stalled", "接近奖励时没有新解码帧，已松开方向键")
                     continue
                 last_video = video
+                if check_scene and not check_scene(frame):
+                    for hold in holds.values():
+                        await hold.stop()
+                    continue
                 has_bubble = interaction_key_visible(frame) or prompt_visible(frame)
                 if has_bubble or (not moving and arrived >= prompt_due) or misses == 1:
                     if has_bubble:
@@ -169,6 +197,12 @@ async def approach_marker(game, locate, read_prompt, *, timeout, error_code, tra
                 if detected >= deadline:
                     break
                 if not marker:
+                    if align_camera or sweep_when_lost:
+                        for hold in holds.values():
+                            await hold.stop()
+                        if getattr(locate, "pending", False):
+                            decisions.append("verify_drop_candidate")
+                            continue
                     if rear_recheck:
                         rear_recheck -= 1
                         if not rear_recheck:
@@ -184,7 +218,7 @@ async def approach_marker(game, locate, read_prompt, *, timeout, error_code, tra
                         await hold.stop()
                     active_side = None
                     metres = None
-                    if near and last_step and reverse_steps < 2 and misses == 2:
+                    if not align_camera and near and last_step and reverse_steps < 2 and misses == 2:
                         key = REVERSE_DIRECTION[last_step]
                         last_step = None
                         reverse_steps += 1
@@ -196,6 +230,23 @@ async def approach_marker(game, locate, read_prompt, *, timeout, error_code, tra
                         continue
                     if misses < 3:
                         continue
+                    if (align_camera or sweep_when_lost) and hasattr(frame, "pixels"):
+                        from cloud_nte.game.modules.overworld.overworld_field import (
+                            CameraSweep,
+                            minimap,
+                        )
+
+                        mini = minimap(cv2.resize(frame.pixels, (1920, 1080)))
+                        if camera_search is None:
+                            camera_search = CameraSweep(mini, search_direction)
+                        else:
+                            camera_search.observe(mini)
+                        if camera_search.complete or camera_search.attempts >= 18:
+                            decisions.append("full_drop_search_exhausted")
+                            break
+                        await camera_search.step(game)
+                        decisions.append(f"search_drop_turn:{camera_search.attempts}:{camera_search.degrees:.0f}deg")
+                        continue
                     if searches == len(search_steps):
                         decisions.append("search_limit_stop")
                         break
@@ -205,8 +256,25 @@ async def approach_marker(game, locate, read_prompt, *, timeout, error_code, tra
                     await turn(game, dx)
                     continue
 
+                if align_camera and misses:
+                    searches = 0
                 misses = 0
+                camera_search = None
                 offset = marker.x - 0.5
+                pointer = drop_pointer(frame, marker) if align_camera else None
+                if align_camera and (pointer is not None or abs(offset) > .045):
+                    for hold in holds.values():
+                        await hold.stop()
+                    if abs(offset) > .045:
+                        search_direction = 1 if offset > 0 else -1
+                    elif pointer is not None and abs(pointer) > 4:
+                        search_direction = 1 if pointer > 0 else -1
+                    dx = search_direction * (120 if pointer is not None else
+                                             int(np.clip(abs(offset) * 450, 16, 120)))
+                    await turn(game, dx)
+                    decisions.append(f"align_drop:{dx}")
+                    active_side = None
+                    continue
                 if abs(offset) >= 0.08:
                     search_direction = 1 if offset > 0 else -1
                 if distance_task and distance_task.done():
@@ -219,7 +287,7 @@ async def approach_marker(game, locate, read_prompt, *, timeout, error_code, tra
                 if tracker is not None and tracker.distance_frame is frame:
                     metres, distance_at = tracker.metres, frame.captured_at
                     distance_due = arrived + 1.5
-                if tracker is not None and distance_task is None and arrived >= distance_due and marker.y < .74 and hasattr(frame, "pixels"):
+                if (tracker is not None or align_camera) and distance_task is None and arrived >= distance_due and marker.y < .74 and hasattr(frame, "pixels"):
                     distance_due = arrived + (1.0 if marker.y >= 0.62 else 1.5)
                     distance_task = asyncio.create_task(read_distance(frame, marker))
                 if rear_recheck:
@@ -245,6 +313,8 @@ async def approach_marker(game, locate, read_prompt, *, timeout, error_code, tra
                 keys = [near_direction(marker, side, last_step)] if near else ["w"]
                 if not near and side:
                     keys.append(side)
+                if align_camera:
+                    keys = ["w"]
                 if near and keys == ["s"] and last_step == "s" and marker.y >= .78 and side:
                     # A pinned rear marker can keep nearly the same screen x
                     # while walking straight back. Correct toward its side too.

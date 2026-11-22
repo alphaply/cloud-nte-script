@@ -4,21 +4,16 @@ Python + Vue 的云游戏自动化助手。Windows、macOS 和 Linux Docker 共�
 提供账号隔离、免注册的账号分享链接、人工登录接管、可调并发队列、独立任务清单与定时计划、界面内日志、资源消耗统计，以及云游戏赠时签到和临期兑换管理。
 已加入账号日常配置、游戏内培养计划读取、星期安排、普通副本战斗与领奖，以及邮件、咖啡店、活跃度、家具、喷泉、赠礼和店长特供模块。Windows 无头环境已跑通“小心鸽子”的自动导航、战斗、单次领奖和退出；普通单份赠礼已核对次数扣减；店长特供 1-1 已完成零活力下的自动开局、达标与结算测试。完整日常仍在适配，音霸魔王已在 Windows 无头完成自动战斗与收容、核对 60 体力扣减；周本正次数领奖、其他 Boss 收容、店长正活力奖励等仍待验收。平台链路见 [验收记录](docs/acceptance.md)，模块边界见 [适配记录](docs/browser-game-modules.md)，新增日常目标见 [后续里程碑](docs/next-milestones.md)。
 
-## 本地开发与使用
+## 运行方式
 
-要求 Python 3.12、uv、Node.js 22（仅构建 WebUI）。所有命令在项目根目录执行。
+个人电脑推荐从源码运行。Windows x64 和 Apple Silicon Mac 使用同一套 Python 服务和 WebUI。准备 Git、uv、Python 3.12（可由 uv 安装）和 Node.js 22，首次启动时下载项目固定版本的 Chrome 和 OCR 模型。需要常驻服务时可选 Docker Compose。
 
-```powershell
-uv sync --frozen --extra vision --dev
-uv run python scripts/prepare_runtime.py
-uv run python scripts/export_openapi.py
-npm --prefix frontend ci
-npm --prefix frontend run generate:api
-npm --prefix frontend run build
-uv run cloud-nte --data-dir .data --open
-```
+- [Windows 源码安装与启动](docs/deployment.md#windows-源码运行)
+- [macOS 源码安装与启动](docs/deployment.md#macos-源码运行)
+- [Docker 部署、更新与版本核对](docs/deployment.md#docker-compose)
 
-打开 http://127.0.0.1:8765 直接进入管理界面。所有部署方式默认免口令，无需创建或填写 `admin-token`。
+服务默认监听本机，打开 [本地管理界面](http://127.0.0.1:8765)。首次默认免口令。
+
 不指定 `--data-dir` 时，Windows 默认使用 `%LOCALAPPDATA%\CloudNTE`；macOS 为 `~/Library/Application Support/CloudNTE`，Linux 使用当前用户的平台数据目录。
 
 在「系统设置 → 访问设置」可启用或修改管理口令，立即生效，口令只保存加盐摘要。CLI 的 `--auth` / `--no-auth` 或环境变量 `CLOUD_NTE_AUTH_ENABLED=true` / `false` 可固定访问模式；命令行优先，明确固定后界面会说明不能覆盖。旧的 `--auth` 和 `admin-token` 部署继续兼容。
@@ -73,48 +68,6 @@ F2 环期赏令领取已移除，F1 指南活跃度奖励保留。独立读取�
 官方“预计等待大于 N 分钟”不是倒计时。助手保持当前节点，不会因排名暂时不动而重新排队。
 探针默认最多排队 60 分钟，总超时 65 分钟；排队上限可调至 6 小时，总超时应大于排队时间加视频观察时间。
 取消或超时会尝试点击官方“退出排队”，随后关闭浏览器。统计保留近 7 天、最多 200 次尝试，平均等待只计算收到视频流的记录。
-
-## Docker
-
-```powershell
-docker compose up -d --build
-```
-
-Compose 默认只映射 `127.0.0.1:8765`。镜像包括完整 Chrome、中文字体和 CPU OCR 模型，使用非 root 用户。
-可复制 `.env.example` 为 `.env` 后通过 `CLOUD_NTE_PORT` 更换本机端口。本次双平台验收的容器使用 18766，避免与 Windows 服务冲突。
-Docker 默认免口令，可直接在界面启用密码。需要由部署参数固定开启时，在 `.env` 设置以下内容再重建容器：
-
-```dotenv
-CLOUD_NTE_AUTH_ENABLED=true
-```
-
-首次通过环境变量开启且未设置过界面密码时，可用 `docker compose exec app cat /data/admin-token` 在本机读取兼容口令；登录后可在界面改为自己的密码。留空环境变量时使用界面保存的模式。免口令时，能访问总管理端地址的设备可使用全部管理功能。
-数据卷保留数据库、profile、口令和任务记录。升级前停止任务并备份数据卷；`docker compose up -d --build` 重建时保留数据。
-SQLite 数据卷应位于本地文件系统，不使用 NFS/SMB 共享目录。
-远程管理可通过 SSH 隧道或现有 HTTPS 反向代理；HTTPS 下设置 `CLOUD_NTE_COOKIE_SECURE=true`。
-
-镜像默认标记为 `cloud-nte:0.1.0-local`。可通过 `CLOUD_NTE_IMAGE_TAG` 指定版本标签，`BUILD_SHA` 指定构建提交。
-镜像标签和应用更新不应覆盖运行中的浏览器目录；升级后先执行云游戏管理检查。Compose 默认给容器 4 核、6 GiB 内存及 1 GiB 共享内存，可在 `.env` 调整。系统设置按容器实际限制给出并发建议；并发默认 1，同账号或同 UID 始终互斥。降低并发时让已开始的任务完成。
-
-## Windows 发行包
-
-```powershell
-powershell -ExecutionPolicy Bypass -File scripts/build_windows.ps1
-```
-
-构建产物为 `dist/CloudNTE/CloudNTE.exe` 及 `dist/CloudNTE-Windows-x64.zip`，同时生成 SHA-256 与构建信息。分发 ZIP 中的整个 `CloudNTE` 目录，EXE 双击后直接打开本地 WebUI，默认免口令。
-包内包含 Python、浏览器、前端与 OCR 模型；目标机器无需安装 Python 或 Node。
-`_internal` 目录必须与 EXE 一同保留。用户数据在程序目录之外，更新发行包时保留。
-当前为未签名的开发包。
-
-## macOS 与私有发行
-
-Apple Silicon Mac 上运行 `bash scripts/build_macos.sh`，生成 `dist/CloudNTE-macOS-arm64.dmg`，将应用拖到 Applications。包内带原生 Chrome 与 CPU OCR；数据在 `~/Library/Application Support/CloudNTE`。当前包没有 Apple Developer 签名及公证，首次打开按系统提供的「仍要打开」流程处理。
-
-Windows 与 macOS 使用同一个 `scripts/build_release.py`；运行时下载先校验缓存，在临时目录展开成功后再替换，失败保留旧浏览器。GitHub 的 Check and package 检查 Linux、Windows、macOS，并保留 Windows ZIP 与 macOS DMG。Private release 手动工作流只接受通过检查的同一提交标签，核对仓库与 GHCR 可见性后发布私有镜像及草稿 Release。具体步骤见 [部署与打包](docs/deployment.md)。
-
-本仓库的 `Start-CloudNTE.cmd` 双击启动发行包并沿用项目 `.data` 中的账号和登录态。
-直接双击 EXE 则使用 `%LOCALAPPDATA%\CloudNTE`。两者的数据目录不同；切换前先退出原服务，不要同时打开同一账号目录。
 
 ## 检查与诊断
 

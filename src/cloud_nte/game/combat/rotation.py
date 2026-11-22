@@ -1,8 +1,23 @@
 """Local, observation-driven skill scheduling; no guessed successful casts."""
 
 from dataclasses import dataclass, field
+from functools import lru_cache
 
 from cloud_nte.planning.combat_profiles import CharacterProfile, resolve_profiles
+
+E_SETTLE_SECONDS = .55
+E_REPEAT_SECONDS = .95
+
+ELEMENT_RING = ("白", "绿", "红", "紫", "蓝", "黄")
+
+
+@lru_cache(maxsize=128)
+def reaction_neighbors(elements, source):
+    if source > len(elements) or elements[source - 1] not in ELEMENT_RING:
+        return ()
+    index = ELEMENT_RING.index(elements[source - 1])
+    neighbors = (ELEMENT_RING[index - 1], ELEMENT_RING[(index + 1) % len(ELEMENT_RING)])
+    return tuple(i for i, element in enumerate(elements, 1) if element in neighbors)
 
 
 @dataclass
@@ -54,12 +69,7 @@ class RotationPlanner:
     pending_switch: int | None = None
     switch_sent_at: float = 0
     switch_retries: int = 0
-    audio_active: bool = False
-    audio_hit: bool = False
-    last_dodge: float = 0
-    dodge_count: int = 0
     enhanced_used: bool = False
-    non_dodge_inputs: int = 0
     settle_until: float = 0
     profile_metadata: dict = field(init=False)
     reaction_handoff: ReactionHandoff | None = None
@@ -67,6 +77,7 @@ class RotationPlanner:
     pending_switch_cause: str = "normal"
     reaction_window: ReactionHandoff | None = None
     switch_blocked_until: dict[int, float] = field(default_factory=dict)
+    handoffs: dict[tuple[int, int], int] = field(default_factory=dict)
     last_skill: tuple[int, str, float] | None = None
 
     def __post_init__(self):
@@ -85,16 +96,8 @@ class RotationPlanner:
         if hud.cycle_full is False:
             self.reaction_latched = False
             self.reaction_window = None
-        damaged = (
-            self.active == current
-            and not hud.health_approximate
-            and state.health - hud.health_ratio >= 0.04
-        )
-        if self.last_dodge == 0:
-            self.last_dodge = now
         if self.active != current:
-            if self.pending_switch == current and self.pending_switch_cause == "reaction":
-                self.reaction_latched = True
+            self.confirm_handoff(current)
             if self.active in self.slots:
                 self.slots[self.active].last_left = now
             self.active, self.entered_at = current, now
@@ -184,21 +187,15 @@ class RotationPlanner:
                 s for s in usable if s != current and self.slots[s].health > state.health + 0.15
             ]
             if healthier:
+                if hud.cycle_full is True:
+                    partners = self.reaction_partners(hud)
+                    healthier = [s for s in healthier if s in partners] or healthier
                 target = max(
                     healthier, key=lambda s: (self.slots[s].health, -self.slots[s].last_seen)
                 )
                 return Decision("switch", str(target), "当前角色血量偏低，切换可用队友", target)
-        reaction_candidates = (
-            [
-                slot
-                for slot in usable
-                if slot != current
-                and hud.reaction_ready[slot - 1] is True
-                and now - self.slots[slot].last_left >= 1
-            ]
-            if hud.cycle_full is True and not self.reaction_latched
-            else []
-        )
+        partners = self.reaction_partners(hud)
+        reaction_candidates = self.available_partners(partners, usable, now)
         if self.reaction_handoff and not reaction_candidates:
             self.reaction_handoff = None
         if reaction_candidates and self.reaction_handoff is None:
@@ -207,25 +204,11 @@ class RotationPlanner:
                     current, now, hud.observed_at, now + 0.8, hud.skill.ready
                 )
             self.reaction_handoff = self.reaction_window
-        if self.config.auto_dodge and (
-            (self.audio_hit and now - self.last_dodge >= .55)
-            or (damaged and now - self.last_dodge >= 1)
-            or (
-                not self.audio_active and now - self.last_dodge >= self.config.dodge_interval_seconds
-                and self.non_dodge_inputs >= 3
-                and now >= self.settle_until
-            )
-        ):
-            return Decision(
-                "dodge",
-                "a" if self.dodge_count % 2 == 0 else "d",
-                "音频提示闪避" if self.audio_hit else "受击闪避" if damaged else "节奏闪避",
-            )
         if now < self.settle_until and self.last_skill is not None:
             skill_slot, skill_key, skill_at = self.last_skill
             if skill_slot == current:
                 reading = hud.skill if skill_key == "e" else hud.ultimate
-                min_guard = 0.35 if skill_key == "e" else 0.90
+                min_guard = E_SETTLE_SECONDS if skill_key == "e" else 0.90
                 if (
                     hud.observed_at > skill_at + 0.1
                     and not reading.ready
@@ -243,8 +226,8 @@ class RotationPlanner:
                 and handoff.e_allowed
                 and not at_limit
                 and hud.skill.ready
-                and now - state.last_e >= 0.6
-                and now + state.profile.e_hold_seconds + state.profile.e_settle_seconds
+                and now - state.last_e >= E_REPEAT_SECONDS
+                and now + state.profile.e_hold_seconds + max(E_SETTLE_SECONDS, state.profile.e_settle_seconds)
                 <= handoff.deadline
             ):
                 return Decision(
@@ -257,22 +240,12 @@ class RotationPlanner:
                 )
             if hud.observed_at <= max(handoff.scheduled_frame, handoff.input_finished_at):
                 return Decision("wait", "", "环合换人前等待新帧核对")
-            target = max(
-                reaction_candidates,
-                key=lambda slot: (
-                    self.expected_skills(slot, now),
-                    self.slots[slot].profile.priority,
-                    now - self.slots[slot].last_seen,
-                ),
-            )
+            target = self.rank_reaction(hud, reaction_candidates, now)
             return Decision(
                 "switch", str(target), "环合已满，切入可触发反应的队友", target, cause="reaction"
             )
-        unvisited = [s for s in usable if s != current and self.slots[s].last_seen < 0]
-        if unvisited and not in_burst:
-            target = max(unvisited, key=lambda s: self.slots[s].profile.priority)
-            if self.slots[target].profile.priority > state.profile.priority:
-                return Decision("switch", str(target), "先准备队友的辅助与增益技能", target)
+        if partners and not reaction_candidates and any(hud.party_usable[s - 1] is True for s in partners):
+            return Decision("attack", "attack", "环合已满，等待可配对队友恢复切换", current)
         # This guard precedes another E. Neither E refreshes nor attacks extend
         # entered_at. Only an explicitly bounded Q burst can defer this handoff.
         if not in_burst and now - self.entered_at >= state.profile.field_seconds:
@@ -284,10 +257,6 @@ class RotationPlanner:
                 and (
                     self.slots[slot].last_seen < 0
                     or self.expected_skills(slot, now) > 0
-                    or (
-                        state.profile.role in {"support", "sub_dps"}
-                        and self.slots[slot].profile.role == "main_dps"
-                    )
                 )
             ]
             if candidates:
@@ -296,7 +265,7 @@ class RotationPlanner:
                     key=lambda slot: (
                         self.slots[slot].last_seen < 0,
                         self.expected_skills(slot, now),
-                        self.slots[slot].profile.priority,
+                        slot in reaction_neighbors(hud.elements, current),
                         now - self.slots[slot].last_seen,
                     ),
                 )
@@ -319,7 +288,7 @@ class RotationPlanner:
                     and "q" in self.served
                     and not self.enhanced_used
                 )
-                eligible = now - state.last_e >= 0.6 and (
+                eligible = now - state.last_e >= E_REPEAT_SECONDS and (
                     "e" not in self.served
                     or (in_burst and state.profile.repeat_e_during_burst)
                     or enhanced
@@ -335,6 +304,41 @@ class RotationPlanner:
                 )
         return Decision("attack", "attack", "短促普攻，等待技能或换人时机", current)
 
+    def confirm_handoff(self, current):
+        if self.pending_switch != current:
+            self.pending_switch = None
+            self.switch_retries = 0
+        elif self.active is not None and self.pending_switch_cause == "reaction":
+            pair = (self.active, current)
+            self.handoffs[pair] = self.handoffs.get(pair, 0) + 1
+            self.reaction_latched = True
+
+    def reaction_partners(self, hud):
+        if getattr(hud, "cycle_full", None) is not True or self.reaction_latched:
+            return ()
+        elements = dict(enumerate(hud.elements, 1))
+        source = hud.active_slot
+        known = reaction_neighbors(hud.elements, source)
+        return tuple(
+            slot for slot in self.slots if slot != source and (
+                slot in known or (
+                    (not elements.get(source) or not elements.get(slot))
+                    and hud.reaction_ready[slot - 1] is True
+                )
+            )
+        )
+
+    def available_partners(self, partners, usable, now):
+        return [s for s in partners if s in usable and now - self.slots[s].last_left >= 1]
+
+    def rank_reaction(self, hud, candidates, now):
+        source = hud.active_slot
+        neighbors = reaction_neighbors(hud.elements, source)
+        return max(candidates, key=lambda s: (
+            s in neighbors, -self.handoffs.get((source, s), 0),
+            self.expected_skills(s, now), -self.slots[s].last_seen, -s,
+        ))
+
     def expected_skills(self, slot, now):
         state = self.slots[slot]
         return int(state.next_e <= now) + int(max(state.next_q, state.q_lock) <= now)
@@ -348,21 +352,17 @@ class RotationPlanner:
             )
             self.pending_switch, self.switch_sent_at = decision.slot, now
         elif decision.kind == "dodge":
-            self.last_dodge = now
-            self.dodge_count += 1
-            self.non_dodge_inputs = 0
             self.settle_until = now + 0.2
         elif decision.kind == "skill":
             if decision.cause == "reaction_finish" and self.reaction_handoff:
                 self.reaction_handoff.e_sent = True
                 self.reaction_handoff.input_finished_at = now
-            self.non_dodge_inputs += 1
             state = self.slots[decision.slot]
             self.last_skill = (decision.slot, decision.key, now)
             self.settle_until = now + (
                 state.profile.q_settle_seconds
                 if decision.key == "q"
-                else state.profile.e_settle_seconds
+                else max(E_SETTLE_SECONDS, state.profile.e_settle_seconds)
             )
             if decision.key == "q":
                 state.last_q, state.q_lock = now, now + state.profile.ultimate_lock_seconds
@@ -377,5 +377,3 @@ class RotationPlanner:
                 if state.profile.enhanced_e_after_q and "q" in self.served:
                     self.enhanced_used = True
             self.served.add(decision.key)
-        elif decision.kind == "attack":
-            self.non_dodge_inputs += 1

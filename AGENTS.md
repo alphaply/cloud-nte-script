@@ -25,5 +25,6 @@
 ## Git 发版与 Docker 镜像
 
 - 每次 Git 发版都从同一提交构建 `linux/amd64` Docker 镜像并推送到私有仓库 `ghcr.io/alphaply/cloud-nte-script`。镜像标签与 Git 发版标签一致，`BUILD_SHA` 填写完整提交 SHA。[私有发版流程](docs/deployment.md#私有-github-流程)
-- 本地也从该提交重新构建 Compose 镜像和本机启动器使用的原生包。更新本地容器时保留已有数据卷、端口和登录配置，确认容器健康后核对管理页面的构建提交。
+- 本地从同一提交重新构建 Compose 镜像。Windows 和 macOS 优先源码运行。更新本地容器时保留已有数据卷、端口和登录配置，确认容器健康后核对管理页面的构建提交。
 - 交付时列出 Git 标签及提交、远端镜像标签及摘要、本地重建结果。远端推送与本地运行状态都核对后再报告发版完成。
+之后commit的message使用中文，然后用一些基础的说明feat，fix，等等，符合git的协作规范。

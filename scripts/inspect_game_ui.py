@@ -431,6 +431,7 @@ async def inspect(args):
                                 "modules.stamina.treasure",
                                 "common.targets",
                                 "modules.stamina.reward_navigation",
+                                "modules.stamina.weekly_reward",
                                 "modules.stamina.reward_panel",
                                 "combat.combat_hud",
                                 "combat.combat_capture",
@@ -441,6 +442,8 @@ async def inspect(args):
                                 "combat.combat_observer",
                                 "combat.rotation",
                                 "combat.combat_resume",
+                                "combat.audio_dodge",
+                                "combat.basic_attack",
                                 "combat.continuous_combat",
                                 "combat.automatic_combat",
                                 "combat.combat",
@@ -802,6 +805,7 @@ async def inspect(args):
                             or (
                                 isinstance(result, dict)
                                 and result.get("code")
+                                and not command.get("resume_hunter_reward")
                                 and name
                                 in {
                                     "fight",

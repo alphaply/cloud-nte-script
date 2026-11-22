@@ -33,7 +33,13 @@ async def audio_probe(game, command):
 
     from cloud_nte.game.combat import audio_dodge
 
-    return await reload(audio_dodge).audio_probe(game, command)
+    result = await reload(audio_dodge).audio_probe(game, command)
+    kinds = [t["kind"] for doc in result["documents"] for el in doc.get("media", [])
+             if el["tag"] == "VIDEO" for t in el.get("streamTracks", [])]
+    game.ctx.log(f"视频元素关联轨道：{', '.join(kinds) or '未枚举到'}；"
+                 f"非静音 PCM：{'已读到' if result['non_silent'] else '未读到'}；"
+                 f"浏览器报告 {len(result['audio_contexts'])} 个 Web Audio 上下文")
+    return result
 
 
 async def session_status(game, command):
@@ -222,6 +228,19 @@ async def stamina_rehearsals(game, command):
     targets = [entries[name] for name in selected]
     output = game.ctx.artifact_dir / f"stamina-rehearsals-{time.time_ns()}.jsonl"
     rows = []
+    if command.get("leave_verified_hunter"):
+        from cloud_nte.game.modules.stamina.hunter_combat import (
+            hunter_arena_visible,
+            leave_hunter_arena,
+        )
+
+        receipt = json.loads((game.ctx.artifact_dir / "stamina_rehearsals_result.json").read_text(encoding="utf8"))
+        last = receipt["results"][-1]
+        if (last["target"] != {"category": "hunter", "target_name": command["leave_verified_hunter"]}
+                or not last["reward_dialog_verified"] or last["claim_submitted"]):
+            raise TaskError("hunter_exit_unconfirmed", "未找到上一关收容面板演练回执")
+        if hunter_arena_visible(await game.frame(fresh=True)):
+            await leave_hunter_arena(game)
     await cancel_pin_editor(game)
     if await diagnostics.close_unclaimed_panel(game, hunter=True) and not await game.map_ready():
         await farming.abandon_domain(game)
@@ -234,6 +253,7 @@ async def stamina_rehearsals(game, command):
         try:
             result = await acceptance_probe(game, {
                 "target": target, "config": command.get("config", {}), "exit_after": True,
+                "full_hunter_entry": command.get("full_hunter_entry") is True,
                 "show_panel_seconds": command.get("show_panel_seconds", 0),
             })
         except TaskError as error:
@@ -247,6 +267,9 @@ async def stamina_rehearsals(game, command):
                 or result.get("reward_dialog_verified") and not result.get("returned_to_map")
             )
         result["target"] = target
+        if result.get("failure_code"):
+            game.ctx.log(f"{entry['name']} · {result.get('failed_phase') or '退场'}失败："
+                         f"{result.get('failure_message') or result['failure_code']}")
         with output.open("a", encoding="utf-8") as log:
             log.write(json.dumps(result, ensure_ascii=False, default=str) + "\n")
         rows.append({"target": target, "last_safe_phase": result.get("last_safe_phase"),
@@ -257,8 +280,9 @@ async def stamina_rehearsals(game, command):
             game.ctx.log(f"{entry['name']} 战斗画面尚未确认，保留副本现场并暂停批次")
             break
         if result.get("cleared_instance_retained") or (
-            entry["category"] in farming.NORMAL_DOMAINS
-            and (result.get("combat") or {}).get("cleared")
+            entry["category"] != "weekly"
+            and ((result.get("combat") or {}).get("cleared")
+                 or (result.get("combat") or {}).get("reason") == "existing_drop")
             and not result.get("reward_dialog_verified")
         ):
             game.ctx.log(f"{entry['name']} 已清场，领奖弹窗尚未确认，保留现场并暂停批次")
@@ -367,6 +391,86 @@ async def hunter_claim(game, command):
         StaminaLedger(60, 0),
         dialog_open=command.get("dialog_open") is True,
     )
+
+
+async def weekly_recover_panel(game, command):
+    """Resume only the post-clear inspection of a retained zero-allowance rehearsal."""
+    from importlib import import_module, reload
+
+    from cloud_nte.game.modules.stamina.diagnostics import record_approach, reward_input_audit
+    from cloud_nte.game.modules.stamina.reward_navigation import open_reward_panel
+    from cloud_nte.game.modules.stamina.reward_panel import inspect_panel, panel_visible
+
+    weekly = reload(import_module("cloud_nte.game.modules.stamina.weekly_reward"))
+    name = command["target_name"]
+    receipt = json.loads((game.ctx.artifact_dir / "acceptance_probe_result.json").read_text(encoding="utf8"))
+    if (receipt.get("target", {}).get("target_name") != name or receipt.get("entry_allowance") != 0
+            or receipt.get("failure_code") != "weekly_reward_unreachable"
+            or receipt.get("claim_submitted") is not False
+            or receipt.get("combat", {}).get("encounter", {}).get("end_evidence") != "challenge_success"):
+        raise TaskError("weekly_recovery_mismatch", "没有对应的已清场零次数演练记录")
+    info = {"target_name": name, "reward_cost": 60}
+    result = {"target_name": name, "claim_submitted": False}
+    if not await panel_visible(game):
+        if not await game.find("挑战成功", (.17,.07,.67,.32), contains=True):
+            raise TaskError("weekly_recovery_mismatch", "当前画面未确认挑战成功")
+        interaction = await record_approach(game, weekly_approach=weekly.approach_weekly_reward)
+        async with reward_input_audit(game, result, allow_f=True):
+            result["interaction"] = interaction.text
+            await open_reward_panel(game, interaction, read_prompt=weekly.weekly_prompt, allowed=weekly.WEEKLY_REWARD_PROMPTS)
+            result["after_f_evidence"] = await game.capture_evidence("weekly_after_f")
+    async with reward_input_audit(game, result, allow_f=False):
+        await inspect_panel(game, "weekly", info)
+        result.update(reward_dialog_verified=True, reward_evidence=await game.capture_evidence("weekly_resumed_panel"))
+    return result
+
+
+async def hunter_recover_panel(game, command):
+    """Recheck a retained arena using fresh drop and panel evidence without entering again."""
+    from cloud_nte.game.modules.stamina.catalog import TARGET_INFO
+    from cloud_nte.game.modules.stamina.diagnostics import exit_rehearsal, reward_input_audit
+    from cloud_nte.game.modules.stamina.hunter_combat import (
+        HunterObserver,
+        fight_hunter,
+        scan_arena_drop,
+    )
+    from cloud_nte.game.modules.stamina.hunter_rewards import approach_reward, read_reward_prompt
+    from cloud_nte.game.modules.stamina.reward_navigation import open_reward_panel
+    from cloud_nte.game.modules.stamina.reward_panel import inspect_panel
+    from cloud_nte.planning.routine import CombatConfig, FarmTarget
+
+    name = command["target_name"]
+    receipt = json.loads((game.ctx.artifact_dir / "stamina_rehearsals_result.json").read_text(encoding="utf8"))
+    last = (receipt.get("results") or [{}])[-1]
+    if (last.get("target", {}).get("target_name") != name or last.get("claim_submitted") is not False
+            or last.get("failure_code") not in {"hunter_result_unconfirmed", "hunter_reward_unreachable"}):
+        raise TaskError("hunter_recovery_mismatch", "没有对应目标的现场回执")
+    target = FarmTarget(category="hunter", target_name=name)
+    info = TARGET_INFO["hunter"][name]
+    await game.browser.input.release()
+    combat = None
+    if not await scan_arena_drop(game):
+        observer = HunterObserver(game, name)
+        try:
+            if not command.get("fight_respawn") or not await observer.read_encounter(game):
+                raise TaskError("hunter_drop_not_found", "环视后仍未确认掉落或具名 Boss，保留现场")
+            game.ctx.log(f"现场重新确认{name}名称与血条，开始新一场演练")
+            combat = await fight_hunter(game, name, CombatConfig(), observer=observer)
+        finally:
+            await observer.close()
+    interaction = await approach_reward(game)
+    label = interaction.text.strip()
+    if label not in {"收容", "领取奖励"} and not label.endswith("的谢礼"):
+        raise TaskError("hunter_interaction_unverified", "收容提示未确认")
+    result = {"target": target.model_dump(), "interaction": interaction.text, "combat": combat, "claim_submitted": False}
+    async with reward_input_audit(game, result, allow_f=True):
+        await open_reward_panel(game, interaction, read_prompt=read_reward_prompt, settle=.8)
+        await inspect_panel(game, "hunter", {"target_name": name, "reward_cost": info["stamina_cost"]})
+        result.update(reward_dialog_verified=True, last_safe_phase="reward_panel",
+                      reward_evidence=await game.capture_evidence(f"hunter_resumed_{time.time_ns()}"))
+    await exit_rehearsal(game, target, result)
+    result["returned_to_map"] = True
+    return result
 
 
 async def hunter_drop_probe(game, command):
@@ -824,6 +928,8 @@ HANDLERS = {
     "stamina_rehearsals": stamina_rehearsals,
     "hunter_round": hunter_round,
     "hunter_drop_probe": hunter_drop_probe,
+    "hunter_recover_panel": hunter_recover_panel,
+    "weekly_recover_panel": weekly_recover_panel,
     "hunter_claim": hunter_claim,
     "session_status": session_status,
     "capture_stability": capture_stability,

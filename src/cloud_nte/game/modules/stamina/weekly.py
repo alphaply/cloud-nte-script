@@ -51,6 +51,16 @@ async def read_allowance(game) -> int:
 async def boss_encounter(game, target_name, config):
     from cloud_nte.game.combat.combat import encounter_progress, fight
 
+    plate = getattr(game, "weekly_boss_plate", None)
+    if plate and plate[0] == target_name and config.combat.mode == "automatic":
+        from cloud_nte.game.combat.continuous_combat import fight as fight_automatic
+        from cloud_nte.game.modules.stamina.hunter_combat import HunterObserver
+
+        observer = HunterObserver(game, target_name, weekly=True)
+        observer.plate = plate[1]
+        return await fight_automatic(game, config.combat, evidence_prefix="weekly_combat",
+                                     progress_reader=observer.read_encounter, observer=observer, advance=False)
+
     async def observe(game):
         progress = await encounter_progress(game)
         if progress is not None and progress[1] != 1:
@@ -71,9 +81,15 @@ async def open_entry(game, info, remaining, *, allow_zero=False):
     from cloud_nte.game.common.navigation import approach_interaction, entry_phase
 
     entry_phase(game, "weekly_entrance", "正在打开并核对周本入口", info["target_name"])
-    await approach_interaction(game, [info["arena_name"], info["target_name"]], by_pointer=True)
+    labels = [info["arena_name"], info["target_name"]]
+    if info["target_name"] == "墨菲克斯":
+        labels.append("月光当铺")
+    if info["target_name"] == "永不谢幕的阿拉克涅":
+        labels.append("永不谢幕的阿拉克湿")
+    await approach_interaction(game, labels, by_pointer=True, walk_seconds=10)
     await game.wait_text("异象界域", (0, 0, 0.25, 0.12))
-    await game.wait_text(info["target_name"], (0.65, 0.1, 0.28, 0.1))
+    title = labels[-2:] if info["target_name"] == "永不谢幕的阿拉克涅" else info["target_name"]
+    await game.wait_text(title, (0.65, 0.1, 0.28, 0.1), contains=True)
     await game.wait_text("本性像素消耗", (0.68, 0.82, 0.2, 0.06))
     costs = [
         normalized_text(hit.text)
@@ -123,10 +139,14 @@ async def wait_matchmaking(game, timeout, target_name="周本"):
     raise TaskError("weekly_match_state_unknown", "匹配结束或取消状态未确认，停止后续操作")
 
 
-async def enter_weekly(game, info, remaining, *, allow_zero=False, settings=None):
+async def enter_weekly(game, info, remaining, *, allow_zero=False, settings=None, combat_config=None):
     from cloud_nte.game.common.navigation import wait_domain_entry
+    from cloud_nte.game.common.recovery import recover_before_combat
 
     settings = settings or WeeklyConfig()
+    if combat_config and getattr(game.ctx, "combat_party", None):
+        target = FarmTarget(category="weekly", target_name=info["target_name"])
+        await recover_before_combat(game, target, info, combat_config)
     actual = await open_entry(game, info, remaining, allow_zero=allow_zero)
     if settings.mode == "matchmaking":
         await game.click_text("匹配", (0.65, 0.87, 0.16, 0.08))
@@ -147,7 +167,8 @@ async def enter_and_fight_weekly(game, info, config, remaining, *, allow_zero=Fa
     recoveries, entries = [], []
     for attempt in range(config.combat.max_retries + 1):
         entries.append(
-            await enter_weekly(game, info, remaining, allow_zero=allow_zero, settings=config.weekly)
+            await enter_weekly(game, info, remaining, allow_zero=allow_zero, settings=config.weekly,
+                               combat_config=config.combat)
         )
         try:
             combat = await boss_encounter(game, info["target_name"], config)
@@ -257,7 +278,7 @@ async def weekly_round(game, target, config, ledger, before_allowance):
     from cloud_nte.game.modules.stamina.farming import abandon_domain
     from cloud_nte.game.modules.stamina.reward_navigation import open_reward_panel
     from cloud_nte.game.modules.stamina.reward_panel import finish_submission, panel_visible, submit
-    from cloud_nte.game.modules.stamina.weekly_reward import approach_weekly_reward
+    from cloud_nte.game.modules.stamina.weekly_reward import approach_weekly_reward, weekly_prompt
 
     if not production_target(target):
         raise TaskError("domain_unavailable", "该巡礼尚未开放生产执行", details={"safe_to_skip": True})
@@ -278,7 +299,7 @@ async def weekly_round(game, target, config, ledger, before_allowance):
         if not await panel_visible(game):
             interaction = await approach_weekly_reward(game)
             await open_reward_panel(
-                game, interaction, allowed=SAFE_REWARD_PROMPTS.get(info["target_name"], ())
+                game, interaction, read_prompt=weekly_prompt, allowed=SAFE_REWARD_PROMPTS.get(info["target_name"], ())
             )
         await submit(game, "weekly", info, ledger, info["stamina"])
         await game.wait_text("获得道具", (0.3, 0.15, 0.4, 0.18))

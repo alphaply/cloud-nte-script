@@ -1,6 +1,9 @@
 from dataclasses import replace
 
-from cloud_nte.game.combat.rotation import RotationPlanner
+import pytest
+
+from cloud_nte.game.combat.rotation import RotationPlanner, reaction_neighbors
+from cloud_nte.game.modules.overworld.overworld_combat import FieldRotation
 from cloud_nte.planning.routine import CombatConfig
 from tests.test_automatic_combat import hud
 
@@ -33,7 +36,8 @@ def test_full_cycle_allows_only_one_finishing_e_and_never_renews_deadline():
     p.sent(first, 10)
     deadline = p.reaction_handoff.deadline
     assert p.decide(scene(10, e=True), 10.4).kind == "wait"  # old frame
-    second = p.decide(scene(10.5, e=True), 10.5)
+    assert p.decide(scene(10.5, e=True), 10.5).kind == "wait"
+    second = p.decide(scene(10.56, e=True), 10.56)
     assert second.kind == "switch" and second.cause == "reaction"
     assert p.reaction_handoff.deadline == deadline and p.reaction_handoff.e_sent
 
@@ -167,3 +171,41 @@ def test_temporary_switch_lock_keeps_current_attacking_without_new_teammate_skil
     assert p.decide(scene(25, e=True, full=False), 25).kind == "skill"
     assert p.decide(scene(26, full=False), 26).kind != "switch"
     assert p.decide(scene(30, full=False), 30).kind == "switch"
+
+@pytest.mark.parametrize("planner_type", [RotationPlanner, FieldRotation])
+def test_known_partners_share_confirmed_handoffs_without_badges_or_profiles(planner_type):
+    p = planner_type(("新甲", "新乙", "新丙", "新丁"), CombatConfig(auto_dodge=False))
+    def observe(t, slot, full=True):
+        reading = scene(t, slot=slot, candidates=(False, False, False, False), full=full)
+        return p.decide(replace(reading, elements=("蓝", "黄", "红", "白")), t)
+
+    observe(10, 2)
+    first = observe(10.1, 2)
+    assert first.slot == 1 and first.cause == "reaction"
+    p.sent(first, 10.1)
+    observe(10.2, 2)
+    assert p.handoffs == {}
+    observe(10.4, 1)
+    assert p.handoffs == {(2, 1): 1}
+    observe(12, 2, False)
+    observe(14, 2)
+    second = observe(14.1, 2)
+    assert second.slot == 4 and second.cause == "reaction"
+    p.sent(second, 14.1)
+    observe(14.3, 3)
+    assert p.handoffs == {(2, 1): 1}
+
+
+def test_element_plan_tracks_slot_order_unknowns_and_ring_wrap():
+    assert reaction_neighbors(("黄", "绿", "白", None), 3) == (1, 2)
+    assert reaction_neighbors(("绿", None, "白", "白"), 1) == (3, 4)
+    assert reaction_neighbors(("白", "红", None), 3) == ()
+
+@pytest.mark.parametrize("planner_type", [RotationPlanner, FieldRotation])
+def test_unknown_pair_uses_badge_but_known_incompatible_badge_is_ignored(planner_type):
+    p = planner_type(("甲", "乙", "丙", "丁"), CombatConfig(auto_dodge=False))
+    reading = replace(scene(10, slot=2, candidates=(True, False, True, True)),
+                      elements=("红", "黄", None, "蓝"), switch_ready=(True, True, True, False))
+    p.decide(reading, 10)
+    choice = p.decide(replace(reading, observed_at=10.1), 10.1)
+    assert choice.cause == "reaction" and choice.slot == 3

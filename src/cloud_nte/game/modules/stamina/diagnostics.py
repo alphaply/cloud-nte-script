@@ -150,6 +150,9 @@ async def probe(
     entry_only=False,
     combat_only=False,
     keep_cleared_on_failure=False,
+    full_hunter_entry=False,
+    retained_receipt=None,
+    inspect_weekly_reward=False,
     rehearse=False,
     show_panel_seconds=0,
 ):
@@ -190,8 +193,12 @@ async def probe(
             phase, phase_started, entered = "combat", time.monotonic(), True
             # Keep the completed combat receipt before approach/dialog can fail.
             try:
-                receipt = await combat_probe(game, target, config.combat, open_reward=False,
-                                            team_slot=config.combat_team_slot)
+                if retained_receipt:
+                    receipt = {k: retained_receipt[k] for k in ("entry", "combat")}
+                    await game.ensure_map()
+                else:
+                    receipt = await combat_probe(game, target, config.combat, open_reward=False,
+                                                team_slot=config.combat_team_slot, full_entry=full_hunter_entry)
             except TaskError as error:
                 if not rehearse or error.code != "hunter_entry_choice_verified":
                     raise
@@ -215,8 +222,6 @@ async def probe(
                     async with reward_input_audit(game, result, allow_f=False):
                         panel = await inspect_panel(game, "hunter", info)
                 else:
-                    if not info.get("hunter_arena_entered"):
-                        await game.ensure_map()
                     interaction = await approach_reward(game)
                     read_prompt = read_reward_prompt
             else:
@@ -244,6 +249,10 @@ async def probe(
                     )
                     await game.click_text("进入", (0.8, 0.87, 0.14, 0.08))
                 else:
+                    if getattr(game.ctx, "combat_party", None):
+                        from cloud_nte.game.common.recovery import recover_before_combat
+
+                        await recover_before_combat(game, target, info, config.combat)
                     result["entry_confirmation"] = await weekly.enter_weekly(
                         game, info, remaining, allow_zero=True, settings=config.weekly
                     )
@@ -271,7 +280,7 @@ async def probe(
             if not result["combat"].get("cleared"):
                 raise TaskError("combat_result_unconfirmed", "未确认战斗结束，不继续前往领奖")
             result["combat_evidence"] = await game.capture_evidence("acceptance_combat_finished")
-            if target.category == "weekly" and result["entry_allowance"] == 0:
+            if target.category == "weekly" and result["entry_allowance"] == 0 and not inspect_weekly_reward:
                 result.update(
                     status="skipped",
                     reason="weekly_rewards_exhausted",
@@ -301,14 +310,18 @@ async def probe(
                 panel = await instance_rehearsal_panel(game, info, result, metadata["safe_reward_prompts"])
             elif target.category == "weekly":
                 from cloud_nte.game.modules.stamina.reward_panel import inspect_panel, panel_visible
-                from cloud_nte.game.modules.stamina.weekly_reward import approach_weekly_reward
+                from cloud_nte.game.modules.stamina.weekly_reward import (
+                    approach_weekly_reward,
+                    weekly_prompt,
+                )
 
                 if await panel_visible(game):
                     async with reward_input_audit(game, result, allow_f=False):
                         panel = await inspect_panel(game, "weekly", info)
                 else:
-                    interaction = await approach_weekly_reward(game)
-                read_prompt = targets.instance_prompt
+                    interaction = (await record_approach(game, weekly_approach=approach_weekly_reward)
+                                   if inspect_weekly_reward else await approach_weekly_reward(game))
+                read_prompt = weekly_prompt
             elif rehearse:
                 interaction = await record_approach(game)
                 read_prompt = targets.instance_prompt
@@ -325,6 +338,16 @@ async def probe(
                 result["interaction"] = normalized_text(interaction.text)
                 result["last_safe_phase"] = "reward_interaction"
                 allow_f = result["interaction"] in metadata["safe_reward_prompts"]
+                if inspect_weekly_reward and target.category == "weekly" and result["entry_allowance"] == 0:
+                    allow_f |= result["interaction"] in {"领取奖励", "领取纪念品", "收取奖励"}
+                if full_hunter_entry and target.category == "hunter" and info["reward_cost"] == 60:
+                    # OK-NTE's do_combat_and_claim opens a separate confirmation
+                    # only after tracking the boss drop. Keep that same boundary.
+                    observed_drop = (result["combat"].get("encounter", {}).get("end_evidence")
+                                     in {"boss_reward_waypoint", "containment_interaction"}
+                                     or result["combat"].get("reason") == "existing_drop")
+                    label = result["interaction"]
+                    allow_f |= observed_drop and (label in {"收容", "领取奖励"} or label.endswith("的谢礼"))
                 async with reward_input_audit(game, result, allow_f=allow_f):
                     if not allow_f:
                         result.update(status="skipped", reason="interaction_not_confirmed_safe",
@@ -333,6 +356,8 @@ async def probe(
                     await targets.open_reward_panel(game, interaction, read_prompt=read_prompt,
                                                     settle=.8 if target.category == "hunter" else .4)
                     phase = "panel_read_only"
+                    if inspect_weekly_reward and target.category == "weekly":
+                        result["after_f_evidence"] = await game.capture_evidence("weekly_after_f")
                     panel = await inspect_panel(game, target.category, info)
             if result.get("browser_audit_error"):
                 raise TaskError("rehearsal_input_detected", "未能核对领奖弹窗前的浏览器输入")
@@ -381,6 +406,10 @@ async def probe(
         except TaskError as capture_error:
             result["capture_error"] = capture_error.code
         error.details["acceptance"] = result
+        if rehearse and target.category == "hunter" and error.code == "hunter_result_unconfirmed":
+            result.update(status="failed", failure_code=error.code, failure_message=error.message,
+                          combat_instance_retained=True)
+            return result
         if rehearse and target.category in farming.NORMAL_DOMAINS and phase == "combat" and error.code in {
             "combat_not_confirmed", "combat_result_unconfirmed", "combat_hud_unreadable",
         }:
@@ -388,11 +417,10 @@ async def probe(
                           combat_instance_retained=True)
             return result
         if (
-            (keep_cleared_on_failure or rehearse and target.category in farming.NORMAL_DOMAINS)
-            and target.category != "hunter"
+            (keep_cleared_on_failure or rehearse)
             and phase in {"reward_dialog", "panel_read_only"}
             and result["combat"]
-            and result["combat"].get("cleared")
+            and (result["combat"].get("cleared") or result["combat"].get("reason") == "existing_drop")
             and error.status != "waiting_login"
             and error.code not in TRANSPORT_ERRORS
         ):
@@ -401,7 +429,7 @@ async def probe(
                 status="failed",
                 failure_code=error.code,
                 failure_message=error.message,
-                cleared_instance_retained=True,
+                cleared_instance_retained=error.code != "weekly_arena_lost",
                 navigation_failure={k: v for k, v in error.details.items() if k != "acceptance"},
             )
             return result
@@ -429,11 +457,13 @@ async def probe(
         await game.browser.input.release()
 
 
-async def record_approach(game, *, timeout=60, attempt=1):
+async def record_approach(game, *, timeout=60, attempt=1, weekly_approach=None):
     """Keep the timestamped source frames and browser-side input for offline A/B."""
     import json
 
     suffix = "_approach" if attempt == 1 else f"_approach_{attempt}"
+    if weekly_approach:
+        suffix = f"_weekly_approach_{time.time_ns()}"
     output = game.ctx.artifact_dir / (game.ctx.run_id + suffix)
     output.mkdir(exist_ok=True)
     capture = game.frame
@@ -454,12 +484,15 @@ async def record_approach(game, *, timeout=60, attempt=1):
     async def traced_frame(fresh=False):
         frame = await capture(fresh=fresh)
         if not frames or frame.captured_at != frames[-1]["at"]:
-            filename = f"{len(frames):04d}.jpg"
+            extension = "png" if frame.data.startswith(b"\x89PNG") else "jpg"
+            filename = f"{len(frames):04d}.{extension}"
             (output / filename).write_bytes(frame.data)
             frames.append({"file": filename, "at": frame.captured_at})
         return frame
     game.frame = traced_frame
     try:
+        if weekly_approach:
+            return await weekly_approach(game)
         return await targets.approach_treasure(game, timeout=timeout)
     finally:
         game.frame = capture
@@ -470,16 +503,40 @@ async def record_approach(game, *, timeout=60, attempt=1):
 
 
 async def run(game, command):
-    return await probe(
+    # Each rehearsal is a separate fight in a long-lived diagnostic browser.
+    # Reload the cue matcher only between fights, after the prior reader closed.
+    from importlib import reload
+
+    from cloud_nte.game.combat import audio_dodge, combat_resume, continuous_combat
+
+    reload(audio_dodge)
+    reload(combat_resume)
+    reload(continuous_combat)
+    retained = getattr(game.ctx, "retained_hunter_rehearsal", None)
+    if command.get("resume_hunter_reward") is True:
+        if (not retained or FarmTarget.model_validate(retained["target"])
+                != FarmTarget.model_validate(command["target"])):
+            raise ValueError("本次诊断会话没有该追猎已清场并保留掉落的回执")
+    else:
+        retained = None
+    game.ctx.retained_hunter_rehearsal = None
+    result = await probe(
         game,
         FarmTarget.model_validate(command["target"]),
         RoutineConfig.model_validate(command.get("config", {})),
         rehearse=True,
+        retained_receipt=retained,
+        inspect_weekly_reward=command.get("inspect_weekly_reward") is True,
         entry_only=command.get("entry_only") is True,
+        full_hunter_entry=command.get("full_hunter_entry") is True,
         combat_only=command.get("combat_only") is True,
         keep_cleared_on_failure=command.get("keep_cleared_on_failure") is True,
         show_panel_seconds=min(15, max(0, float(command.get("show_panel_seconds", 0)))),
     )
+    if (result.get("cleared_instance_retained") and result["target"]["category"] == "hunter"
+            and result["combat"].get("cleared") and not result["claim_submitted"]):
+        game.ctx.retained_hunter_rehearsal = result
+    return result
 
 
 async def exit_rehearsal(game, target, result):
@@ -491,13 +548,20 @@ async def exit_rehearsal(game, target, result):
         await game.ensure_map()
         return
     if target.category == "hunter":
-        if result.get("entry", {}).get("hunter_arena_entered"):
-            from cloud_nte.game.modules.stamina.hunter_combat import leave_hunter_arena
+        from cloud_nte.game.modules.stamina.hunter_combat import (
+            hunter_arena_visible,
+            leave_hunter_arena,
+        )
 
-            await leave_hunter_arena(game)
-            return
-        if not await game.map_ready():
-            raise TaskError("rehearsal_world_unconfirmed", "未确认追猎结束后的大世界，停止后续演练")
+        for _ in range(8):
+            if hunter_arena_visible(await game.frame(fresh=True)):
+                await leave_hunter_arena(game)
+                return
+            if await game.map_ready():
+                break
+            await asyncio.sleep(.25)
+        else:
+            raise TaskError("rehearsal_world_unconfirmed", "关窗后未确认追猎场地或大世界，停止后续演练")
         from cloud_nte.game.modules.stamina.hunter import retreat
 
         await retreat(game, {"reward_dialog_verified": result.get("reward_dialog_verified", False)})

@@ -7,6 +7,26 @@ from cloud_nte.game.combat.basic_attack import basic_attack
 from cloud_nte.game.common.visual import normalized_text
 from cloud_nte.runtime.browser import TaskError
 
+DODGE_KEYS = """() => {
+  window.__nteDodgeKeys?.abort();
+  const abort = window.__nteDodgeKeys = new AbortController(), events = [];
+  abort.events = events;
+  for (const type of ['keydown','keyup']) window.addEventListener(type, e => {
+    if (!e.isTrusted || !['KeyD','ShiftLeft'].includes(e.code)) return;
+    events.push({type, code:e.code, at:e.timeStamp, target:e.target?.id || e.target?.tagName,
+                 location:e.location, repeat:e.repeat});
+    if (events.length > 6) events.shift();
+  }, {capture:true, signal:abort.signal});
+}"""
+
+
+async def dodge_key_receipt(page):
+    events = await page.evaluate("() => window.__nteDodgeKeys?.events.splice(0) || []")
+    expected = [("keydown", "KeyD"), ("keydown", "ShiftLeft"), ("keyup", "ShiftLeft"),
+                ("keyup", "KeyD"), ("keydown", "ShiftLeft"), ("keyup", "ShiftLeft")]
+    delivered = [(e["type"], e["code"]) for e in events if not e["repeat"]] == expected
+    return {"browser_sequence_verified": delivered, "browser_events": events}
+
 
 def party_names(hits):
     slots = {}
@@ -57,17 +77,26 @@ async def prepare(game, config, *, force=False, team_slot=None):
 
 async def execute_input(game, decision):
     control = game.browser.input
-    if decision.kind in {"attack", "jump_attack"}:
+    if decision.kind in {"attack", "jump_attack", "counter"}:
         if decision.kind == "jump_attack":
             await control.hold("Space", .08)
-        await basic_attack(game, .06, asyncio.sleep)
+        if await basic_attack(game, .06, asyncio.sleep) is False:
+            return False
         await asyncio.sleep(0.02)
     elif decision.kind == "dodge":
-        await control.key_down(decision.key)
+        keyboard = game.browser.page.keyboard
         try:
-            await control.hold("Shift", 0.08)
-        finally:
-            await control.key_up(decision.key)
+            # Dispatch the chord within the browser driver. Awaiting separate
+            # Python RPCs put 120 ms between D and the first Shift in a real fight.
+            await keyboard.press(f"{decision.key}+ShiftLeft", delay=40)
+            await asyncio.sleep(.02)
+            await keyboard.press("ShiftLeft", delay=40)
+        except BaseException:
+            try:
+                await keyboard.up("ShiftLeft")
+            finally:
+                await keyboard.up(decision.key)
+            raise
     elif decision.kind in {"switch", "skill"}:
         await control.hold(decision.key, decision.hold_seconds)
     else:

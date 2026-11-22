@@ -2,6 +2,7 @@ from types import SimpleNamespace
 from unittest.mock import AsyncMock, Mock
 
 import cv2
+import numpy as np
 import pytest
 
 from cloud_nte.game.combat import automatic_combat
@@ -26,6 +27,7 @@ from cloud_nte.planning.routine import FarmTarget
         ("斑蝶", 2, ["middle", "open"]),
         ("斑蝶", 3, ["middle", "down:s", "up:s", "open"]),
         ("海囚", 3, ["middle", "down:w", "up:w", "open"]),
+        ("塞润尼缇", 2, ["down:w", "up:w", "open"]),
         ("无首铁驭", None, ["middle", "down:w", "down:d", "up:d", "up:w", "open"]),
     ],
 )
@@ -121,6 +123,21 @@ def test_named_world_boss_is_recognized_without_an_enemy_counter():
     assert not plate.matches(no_bar)
     assert BossPlate.from_reading(battle, named_boss(), "黑之书") is None
     assert BossPlate.from_reading(world, named_boss(), "音霸魔王") is None
+
+
+async def test_weekly_entry_hands_off_named_morpheus_plate_without_enemy_counter():
+    pixels = np.zeros((1080, 1920, 3), dtype=np.uint8)
+    header = cv2.imread("tests/fixtures/weekly_morpheus_header.png")
+    pixels[20:105, 580:1340] = header
+    reading = {"texts": ["LV.85墨菲克斯"], "scores": [.99144],
+               "boxes": [[[285, 7], [446, 7], [446, 35], [285, 35]]]}
+    game = SimpleNamespace(current=SimpleNamespace(pixels=pixels), find=AsyncMock(return_value=None),
+                           vision=SimpleNamespace(text=Mock(return_value=reading)))
+    assert (await navigation.observe_domain_entry(game, "墨菲克斯")).phase == "battle"
+    name, plate = game.weekly_boss_plate
+    assert name == "墨菲克斯" and plate.matches(header)
+    game.texts = AsyncMock(return_value=[])
+    assert (await navigation.observe_domain_entry(game, "讨债人")).phase == "unknown"
 
 
 def test_boss_plate_accepts_observed_nest_bird_ocr_variant_only_for_that_boss():

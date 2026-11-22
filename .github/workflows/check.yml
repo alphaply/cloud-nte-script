@@ -1,4 +1,4 @@
-name: Check and package
+name: Check source and Docker
 on:
   push:
   pull_request:
@@ -76,16 +76,6 @@ jobs:
           EOF
           sudo apparmor_parser -r /etc/apparmor.d/cloud-nte-ci-chrome
       - run: uv run pytest -m browser
-      - run: uv run python scripts/build_release.py --skip-web
-        if: runner.os != 'Linux'
-      - uses: actions/upload-artifact@v4
-        if: runner.os != 'Linux'
-        with:
-          name: CloudNTE-${{ runner.os }}-${{ runner.arch }}
-          path: |
-            dist/*.zip*
-            dist/*.dmg*
-          retention-days: 14
   docker:
     runs-on: ubuntu-24.04
     steps:

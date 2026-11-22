@@ -48,7 +48,8 @@ def test_main_damage_can_finish_q_then_e_and_attack_until_eight_seconds():
     assert act(planner, 4, 100, e=True, q=True).key == "q"
     assert planner.decide(hud(4), 102.4).kind == "wait"
     assert act(planner, 4, 102.51, e=True).key == "e"
-    assert act(planner, 4, 102.9).kind == "attack"
+    assert act(planner, 4, 102.9).kind == "wait"
+    assert act(planner, 4, 103.08).kind == "attack"
     assert act(planner, 4, 107.9).kind == "attack"
     switch = act(planner, 4, 108, e=True, q=True)
     assert switch.kind == "switch" and switch.cause == "field_limit"
@@ -168,11 +169,12 @@ def test_stage_latency_tracker_computes_five_stage_ms_stats():
     assert summary["frame_ms"]["count"] == 2
 
 
-def test_rotation_planner_releases_settle_early_when_post_cast_hud_confirms_cooldown():
+def test_rotation_planner_respects_e_settle_even_after_cooldown_appears():
     planner = RotationPlanner(("角色甲", "角色乙"), CombatConfig(auto_dodge=False))
     choice = planner.decide(replace(hud(1, e=True), observed_at=100.0), 100.0)
     assert choice.kind == "skill" and choice.key == "e"
     planner.sent(choice, 100.0)
     assert planner.decide(replace(hud(1, e=False), observed_at=100.20), 100.20).kind == "wait"
-    resumed = planner.decide(replace(hud(1, e=False), observed_at=100.40), 100.40)
+    assert planner.decide(replace(hud(1, e=False), observed_at=100.40), 100.40).kind == "wait"
+    resumed = planner.decide(replace(hud(1, e=False), observed_at=100.56), 100.56)
     assert resumed.kind == "attack"

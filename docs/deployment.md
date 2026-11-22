@@ -1,36 +1,67 @@
-# 部署与打包
+# 部署与运行
 
-## 本地与 Docker
+首次使用需要能访问 Git 仓库、Python 和 npm 软件源，以及项目固定的 Chrome for Testing 和 OCR 模型下载地址。下列命令在同一个终端执行。已有工作副本时，直接进入项目根目录即可。
 
-源码开发使用 Python 3.12、Node.js 22 和 uv。运行 `uv sync --frozen --extra vision --dev`、运行时准备、API 类型生成和前端构建后启动 `uv run cloud-nte --open`。
+## Windows 源码运行
 
-Docker：`docker compose up -d --build`。目标平台固定 `linux/amd64`，Apple Silicon 也可通过仿真运行此镜像，原生 macOS 应用优先使用 ARM64 浏览器。
+使用 Windows x64 和 PowerShell。安装 Git、uv、Node.js 22（含 npm），重新打开 PowerShell，用 `git --version`、`uv --version`、`node --version` 和 `npm.cmd --version` 检查 PATH。uv 可以管理项目所需的 Python 3.12。
 
-Compose 只向本机绑定端口，默认免口令。`CLOUD_NTE_AUTH_ENABLED` 留空时允许界面控制访问模式，显式 `true` / `false` 固定模式。HTTPS 反代设置 `CLOUD_NTE_COOKIE_SECURE=true`；对外分享时在系统设置填写公开地址。CPU、内存和共享内存可用 `.env` 覆盖。停止宽限 120 秒，为取消和编队恢复留出时间。
+```powershell
+git clone https://github.com/alphaply/cloud-nte-script.git
+cd cloud-nte-script
+uv python install 3.12
+uv sync --frozen --extra vision --no-dev
+uv run --no-sync python scripts/prepare_runtime.py
+npm.cmd --prefix frontend ci
+npm.cmd --prefix frontend run build
+$env:CLOUD_NTE_BUILD_SHA = (git rev-parse HEAD).Trim()
+uv run --no-sync cloud-nte --data-dir .data --open
+```
 
-升级前停任务并备份数据卷，更新程序不删除账号数据。SQLite 放在本地磁盘；同一数据目录由一个控制器持有文件锁。云端账号在其他设备上线可能导致本机游戏退出，不能用增加并发绕过同 UID 互斥。
+## macOS 源码运行
 
-## 原生构建
+项目运行时清单列出了 Apple Silicon（`uname -m` 应为 `arm64`）。在原生终端安装 Git、uv 和 Node.js 22（含 npm），用 `git --version`、`uv --version`、`node --version` 和 `npm --version` 核对。Intel Mac 可选下文的 linux/amd64 容器部署。
 
-Windows x64：`powershell -ExecutionPolicy Bypass -File scripts/build_windows.ps1`。
+```bash
+git clone https://github.com/alphaply/cloud-nte-script.git
+cd cloud-nte-script
+uv python install 3.12
+uv sync --frozen --extra vision --no-dev
+uv run --no-sync python scripts/prepare_runtime.py
+npm --prefix frontend ci
+npm --prefix frontend run build
+CLOUD_NTE_BUILD_SHA="$(git rev-parse HEAD)" uv run --no-sync cloud-nte --data-dir .data --open
+```
 
-Apple Silicon macOS 15+：`bash scripts/build_macos.sh`。需要在目标操作系统上构建；Windows 不能直接交叉打包 macOS 应用。
+两套源码命令均使用仓库的 `.venv`、`.runtime` 和 `frontend/dist`。首次准备完成后，日常启动只需在项目目录执行对应的最后一行；Windows 新开终端时也执行设置构建提交的上一行。管理地址为 [本机 8765 端口](http://127.0.0.1:8765)。按 Ctrl+C 停止。升级前等任务结束，停止服务并备份 `.data`，执行 `git pull --ff-only`，从 `uv sync` 起重跑对应平台的命令。沿用同一目录即可保留账号、计划和浏览器登录态。
 
-两者调用 `scripts/build_release.py`，统一完成依赖锁定、WebUI、固定 Chrome、OCR、PyInstaller 和归档。Chrome 和 OCR 的已保存摘要用于缓存校验；升级解压到临时目录，校验后替换，失败恢复旧目录。macOS 包保留浏览器可执行权限和应用内符号链接。
+## Docker Compose
 
-macOS 的 Chrome 应用整体放入 `Contents/Resources/.runtime`，保留原应用签名，再重新封装外层应用。归档前实际启动安装包，验证独立子进程、内置 Chrome 截图、OCR 识别、免口令 API 和 WebUI；任一失败均不产出发行归档。
+Windows 和 Mac 使用支持 Linux 容器的 Docker Desktop；Linux 主机需要 Docker Engine 和 Compose v2。用 `docker compose version` 检查。Compose 会构建前端、Python 环境、浏览器和 OCR 模型。镜像平台固定为 `linux/amd64`，Apple Silicon 通过仿真运行。
 
-产物包括 ZIP 或 DMG、同名 `.sha256` 和 `.json` 构建信息。Windows 保留 EXE 旁的 `_internal`；macOS 从 DMG 拖入 Applications。应用数据独立于发行包，可替换应用后沿用。
+1. 克隆仓库并进入项目目录。首次需要自定义端口或资源时，复制 `.env.example` 为 `.env`。Windows 使用 `Copy-Item .env.example .env`，macOS/Linux 使用 `cp .env.example .env`。升级时沿用已有的 `.env`。
+2. 在干净的工作副本中构建并启动。PowerShell 使用下列命令。
 
-Windows 包尚无发行者代码签名；macOS 外层应用使用临时签名封装，没有 Apple Developer 签名及公证，内置 Chrome 保留供应商签名。应用启动失败时查看数据目录的 `launcher.log`。单纯构建成功不等于目标平台云游戏实机验收，具体结果以验收记录为准。
+   ```powershell
+   $env:BUILD_SHA = (git rev-parse HEAD).Trim()
+   docker compose build app
+   docker compose up -d --no-build --wait app
+   ```
+
+   macOS/Linux 使用下列命令。
+
+   ```bash
+   export BUILD_SHA="$(git rev-parse HEAD)"
+   docker compose build app
+   docker compose up -d --no-build --wait app
+   ```
+
+3. 运行 `docker compose ps` 查看健康状态，打开 [管理界面](http://127.0.0.1:8765)。在「系统与设置」核对构建提交与 `git rev-parse HEAD`。启动失败时查看 `docker compose logs --tail=100 app`。默认镜像标签 `cloud-nte:0.1.0-local` 可以重复使用，确认具体版本看构建 SHA。
+
+默认端口仅绑定 `127.0.0.1:8765`，可在 `.env` 修改 `CLOUD_NTE_PORT`。默认 4 核、6 GiB 内存、1 GiB 共享内存，对应变量见 `.env.example`。访问模式初始免口令；启用外部访问前，可在界面设置总管理口令。通过 HTTPS 反代时，为 app 服务配置环境变量 `CLOUD_NTE_COOKIE_SECURE=true`。
+
+升级时先等当前任务结束，备份挂载到 `/data` 的命名卷，执行 `git pull --ff-only`，然后重复构建、启动、核对步骤。重建时沿用相同 Compose 项目名、数据卷和端口。需要暂时停止服务时执行 `docker compose stop app`。账号、登录态和计划保存在命名卷里，删除卷会删除这些数据。源码运行的 `.data` 和默认 Compose 卷各自独立。
 
 ## 私有 GitHub 流程
 
-仓库为 `alphaply/cloud-nte-script`，保持 private。
-
-1. 推送代码触发 Check and package：类型生成差异检查、Ruff、前端测试与构建、三平台后端测试、浏览器合成测试，以及 Docker 构建。
-2. 检查成功后，下载该次工作流的 Windows / macOS artifact。artifact 中包含摘要与提交信息。
-3. 为已检查的提交创建版本标签，手动运行 Private release，填写标签和成功的检查 run ID。
-4. 工作流核对标签提交、检查工作流路径及结果、仓库可见性、GHCR 包可见性，再构建私有镜像和草稿 Release；发现已有公开包时拒绝推送。
-
-发布使用仓库的 `GITHUB_TOKEN`，不把 PAT、profiles、数据库、截图或分享链接放进源码或构建产物。GPL 路线许可和来源说明随原生应用保留；组合程序分发遵循对应许可要求。
+普通 push 和 pull request 运行前端、跨平台源码及浏览器测试，并检查 linux/amd64 镜像构建。正式发版使用版本标签，手动运行 Private release，填写同一提交成功的检查 run ID。工作流核对标签和私有仓库可见性，推送带标签的 GHCR 镜像并创建草稿 Release。

@@ -34,7 +34,7 @@ async def basic_attack(game, duration, sleep=asyncio.sleep):
     probe = os.getenv("CLOUD_NTE_ATTACK_PROBE") == "1" and not getattr(game, "attack_probe_saved", False)
     if probe:
         await game.capture_evidence("basic_attack_before")
-    if hasattr(game, "checkpoint"):
+    if hasattr(game, "checkpoint") and time.monotonic() - getattr(game, "combat_identity_at", -1e9) > 1:
         await game.checkpoint()
     surface = await page.evaluate(SURFACE)
     if not surface:
@@ -44,6 +44,9 @@ async def basic_attack(game, duration, sleep=asyncio.sleep):
         verified = await page.evaluate(SURFACE)
         if not verified or verified["target"] != surface["target"] or not verified["centered"]:
             raise TaskError("combat_surface_changed", "普攻前游戏输入层发生变化")
+    interrupt = getattr(game, "audio_interrupt", None)
+    if interrupt is not None and interrupt.is_set():
+        return False
     down = time.monotonic()
     try:
         await page.mouse.down()

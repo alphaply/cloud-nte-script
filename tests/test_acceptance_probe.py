@@ -417,3 +417,23 @@ async def test_hunter_preserves_combat_when_dialog_approach_fails(setup, monkeyp
     assert result["combat"]["cleared"] and result["combat_seconds"] == 7
     assert not result["claim_submitted"] and result["failed_phase"] == "reward_dialog"
     assert hunter_probe.await_args.kwargs["open_reward"] is False
+
+
+async def test_hunter_rehearsal_keeps_arena_on_reward_timeout(setup, monkeypatch):
+    from cloud_nte.game.modules.stamina import hunter, hunter_combat, hunter_rewards
+
+    game, _, _ = setup
+    monkeypatch.setattr(hunter_combat, "combat_probe", AsyncMock(return_value={
+        "combat": {"cleared": True}, "entry": {"hunter_arena_entered": True},
+    }))
+    monkeypatch.setattr(hunter_rewards, "approach_reward",
+                        AsyncMock(side_effect=TaskError("hunter_reward_unreachable", "未到收容点")))
+    leave, retreat = AsyncMock(), AsyncMock()
+    monkeypatch.setattr(hunter_combat, "leave_hunter_arena", leave)
+    monkeypatch.setattr(hunter, "retreat", retreat)
+    result = await acceptance.probe(game, FarmTarget(category="hunter", target_name="无首铁驭"),
+                                    RoutineConfig(), rehearse=True)
+    assert result["cleared_instance_retained"] and not result["claim_submitted"]
+    leave.assert_not_awaited()
+    retreat.assert_not_awaited()
+    game.press.assert_not_awaited()
