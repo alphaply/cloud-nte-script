@@ -6,6 +6,8 @@ services:
       context: .
       args:
         BUILD_SHA: ${BUILD_SHA:-development}
+    security_opt:
+      - seccomp=./packaging/docker/playwright-seccomp.json
     init: true
     restart: unless-stopped
     ports:

@@ -28,3 +28,7 @@
 The bundled OpenVINO model under `src/cloud_nte/game/modules/stamina/assets/weekly_reward` comes from `BnanZ0/ok-nte` commit `5bb4fbad0c7543a2ba9bf207db1bd9753f1eadd8`, directory `assets/openvino`. The accompanying original metadata identifies Ultralytics YOLO26s, class `boss_claim`, and AGPL-3.0. Model source and licensing information are available at https://github.com/BnanZ0/ok-nte/tree/5bb4fbad0c7543a2ba9bf207db1bd9753f1eadd8/assets/openvino and https://www.gnu.org/licenses/agpl-3.0.html.
 
 The combat audio diagnostic uses the dodge and counter cues from the same local OK-NTE revision, original paths `assets/sounds/dodge.wav` and `assets/sounds/counter.wav`. The upstream project license is GPL-3.0.
+
+## Playwright Docker 浏览器沙箱配置
+
+Compose 使用 Playwright v1.55.0 的 seccomp 配置，允许非 root Chromium 建立浏览器沙箱。[上游配置](https://github.com/microsoft/playwright/blob/v1.55.0/utils/docker/seccomp_profile.json) · [Apache-2.0 许可](packaging/docker/LICENSE-playwright)

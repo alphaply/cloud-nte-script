@@ -58,6 +58,8 @@ Windows 和 Mac 使用支持 Linux 容器的 Docker Desktop；Linux 主机需要
 
 3. 运行 `docker compose ps` 查看健康状态，打开 [管理界面](http://127.0.0.1:8765)。在「系统与设置」核对构建提交与 `git rev-parse HEAD`。启动失败时查看 `docker compose logs --tail=100 app`。默认镜像标签 `cloud-nte:0.1.0-local` 可以重复使用，确认具体版本看构建 SHA。
 
+容器内 Chrome 以非 root 用户启用沙箱。Compose 引用仓库内的 Playwright seccomp 配置；部署时请保留 `packaging/docker/` 目录。管理页面健康检查只检查 Web 服务，可在「系统与设置」核对运行时。
+
 默认端口仅绑定 `127.0.0.1:8765`，可在 `.env` 修改 `CLOUD_NTE_PORT`。默认 4 核、6 GiB 内存、1 GiB 共享内存，对应变量见 `.env.example`。访问模式初始免口令；启用外部访问前，可在界面设置总管理口令。通过 HTTPS 反代时，为 app 服务配置环境变量 `CLOUD_NTE_COOKIE_SECURE=true`。
 
 升级时先等当前任务结束，备份挂载到 `/data` 的命名卷，执行 `git pull --ff-only`，然后重复构建、启动、核对步骤。重建时沿用相同 Compose 项目名、数据卷和端口。需要暂时停止服务时执行 `docker compose stop app`。账号、登录态和计划保存在命名卷里，删除卷会删除这些数据。源码运行的 `.data` 和默认 Compose 卷各自独立。
