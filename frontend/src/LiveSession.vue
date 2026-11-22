@@ -353,7 +353,7 @@ onBeforeUnmount(() => {
 <style scoped>
 .console-video{width:100%}.live-toolbar{display:flex;align-items:center;justify-content:space-between;flex-wrap:wrap;gap:10px;margin-bottom:10px}.status-cluster,.toolbar-actions{display:flex;align-items:center;gap:8px;flex-wrap:wrap}.fps-chip{font-size:12px;color:#64748b;font-variant-numeric:tabular-nums}
 .session-frame{background:#0f172a;color:#cbd5e1;display:grid;place-items:center;min-height:220px;border-radius:10px;border:1px solid #1e293b;overflow:hidden}
-canvas{display:block;width:100%;max-width:100%;height:auto;max-height:76vh;object-fit:contain;touch-action:none;outline:none}
+canvas{display:block;width:min(100%,calc(76vh * var(--ratio,1.77778)));max-width:100%;height:auto;touch-action:none;outline:none}
 .expanded-session{position:fixed;inset:0;z-index:9999;display:flex;flex-direction:column;background:#0b1120;color:#e2e8f0;padding:14px}
 .expanded-session .live-toolbar{background:#111827;padding:8px 12px;border-radius:8px;border:1px solid #1f2937}
 .expanded-session .session-frame{flex:1;min-height:0;container-type:size}

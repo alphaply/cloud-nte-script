@@ -46,12 +46,12 @@ async def check():
             browser = await playwright.chromium.launch(
                 executable_path=str(Settings().chrome_path), headless=True
             )
-            for mobile in (False, True):
+            for width, height, mobile in [(1440, 1000, False), (390, 844, True), (1920, 600, False)]:
                 account = (
                     await client.post(
                         "/accounts",
                         json={
-                            "name": "Touch fixture" if mobile else "Mouse fixture",
+                            "name": f"Drag fixture {width}x{height}",
                             "login_phone": "13800000000",
                             "expected_uid": "12345",
                         },
@@ -63,7 +63,7 @@ async def check():
                     )
                 ).json()
                 page = await browser.new_page(
-                    viewport={"width": 390 if mobile else 1440, "height": 844 if mobile else 1000},
+                    viewport={"width": width, "height": height},
                     is_mobile=mobile,
                     has_touch=mobile,
                 )
@@ -76,9 +76,11 @@ async def check():
                 await image.evaluate("el => el.scrollIntoView({block:'center',behavior:'instant'})")
                 box = await image.bounding_box()
                 # The independently known fixture crop is (388,288,384,304).
-                x = box["x"] + box["width"] * (440 - 388) / 384
-                y = box["y"] + box["height"] * (520 - 288) / 304
-                delta = box["width"] * 160 / 384
+                # Click the visible image, including CSS object-fit letterboxing.
+                scale = min(box["width"] / 384, box["height"] / 304)
+                x = box["x"] + (box["width"] - 384 * scale) / 2 + (440 - 388) * scale
+                y = box["y"] + (box["height"] - 304 * scale) / 2 + (520 - 288) * scale
+                delta = 160 * scale
                 if mobile:
                     cdp = await page.context.new_cdp_session(page)
                     await cdp.send(
