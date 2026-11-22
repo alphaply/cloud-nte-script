@@ -198,3 +198,49 @@ async def test_same_title_orders_with_different_stars_are_both_examined(monkeypa
     results = await courier.dispatch_page(game, set())
     assert [row["stars"] for row in results] == [1, 3]
     assert game.tap.await_count == 2
+
+
+async def test_left_list_completed_badge_skips_clicking_right_panel(monkeypatch):
+    monkeypatch.setattr(courier, "require_orders", AsyncMock())
+    monkeypatch.setattr(courier, "order_stars", lambda frame, h: 2)
+    monkeypatch.setattr(courier, "selected_order", AsyncMock(return_value="dispatched"))
+    pixels = np.zeros((1080, 1920, 3), dtype=np.uint8)
+    # Row 2 (y=0.40) has the green/teal "已完成" badge on the right side of the left card (BGR for teal HSV~85)
+    y0, y1 = int((0.40 + 0.040) * 1080), int((0.40 + 0.066) * 1080)
+    x0, x1 = int(0.197 * 1920), int(0.234 * 1920)
+    pixels[y0:y1, x0:x1] = (180, 220, 60)
+    frame = SimpleNamespace(pixels=pixels, height=1080, width=1920)
+    rows = [
+        TextHit("建材运送", 0.99, 0.11, 0.20, 0.1, 0.03),
+        TextHit("食品饮料快送", 0.99, 0.11, 0.40, 0.1, 0.03),
+    ]
+    game = SimpleNamespace(
+        texts=AsyncMock(return_value=rows),
+        frame=AsyncMock(return_value=frame),
+        tap=AsyncMock(),
+        ctx=SimpleNamespace(log=Mock()),
+    )
+    results = await courier.dispatch_page(game, set())
+    assert results == [
+        {"order": "食品饮料快送", "stars": 2, "status": "completed"},
+        {"order": "建材运送", "stars": 2, "status": "dispatched"},
+    ]
+    assert game.tap.await_count == 1
+    assert game.tap.await_args_list[0].args == (0.11, 0.20)
+
+
+async def test_dispatch_limit_still_completes_if_escape_exits_orders_panel(monkeypatch):
+    monkeypatch.setattr(courier, "require_selected_order", AsyncMock())
+    monkeypatch.setattr(
+        courier,
+        "close_driver_picker",
+        AsyncMock(side_effect=TaskError("game_page_not_recognized", "left panel")),
+    )
+    game = SimpleNamespace(
+        wait_text=AsyncMock(),
+        click_text=AsyncMock(),
+        texts=AsyncMock(side_effect=[[], [hit("派遣司机数量已达上限")]]),
+        find=AsyncMock(side_effect=[None, None, hit("派遣")]),
+        tap=AsyncMock(),
+    )
+    assert await courier.selected_order(game, "救护车服务") == "dispatch_limit"

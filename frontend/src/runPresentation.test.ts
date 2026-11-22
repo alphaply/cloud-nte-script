@@ -28,6 +28,10 @@ describe('run presentation',()=>{
     expect(diagnosticEvent(warning)).toBe(false)
     expect(mergeRunEvents([warning,phase],[phase])).toEqual([warning,phase])
   })
+  it('filters out blank combat input logs from timeline history',()=>{
+    const blank=event(1,'',{},'info'), valid=event(2,'锄地实收：甲硬币 × 48',{},'info')
+    expect(mergeRunEvents([blank,valid],[])).toEqual([valid])
+  })
   it('displays a battle event before terminal worker results, and keeps it after failure',()=>{
     const summary=event(5,'战斗统计',{combat_summary:combat})
     expect(collectCombatReports({},[summary])).toEqual([{name:'战斗记录',combat}])

@@ -76,10 +76,10 @@ async def open_witch(game, *, force_route=False):
     await recenter(game)
     deadline = time.monotonic() + 60
     async with DirectionHold(game.browser.input, "w") as hold:
-        while hold.moved < 8 and time.monotonic() < deadline:
-            # Near an NPC, streamed movement frames can miss a brief prompt.
-            # Settle each short approach after the continuous entrance leg.
-            if hold.moved >= 2:
+        while hold.moved < 9 and time.monotonic() < deadline:
+            # Hold continuously for the entrance corridor; only settle briefly
+            # in the final approach if the NPC prompt hasn't appeared yet.
+            if hold.moved >= 5:
                 await hold.stop()
                 await asyncio.sleep(0.25)
             hits = [
@@ -93,8 +93,8 @@ async def open_witch(game, *, force_route=False):
                 break
             if len(hits) > 1:
                 raise TaskError("witch_interaction_ambiguous", "黑羽交互不唯一，已停步")
-            await hold.renew(min(0.3 if hold.moved >= 2 else 0.45, 8 - hold.moved))
-            await asyncio.sleep(0.3 if hold.moved >= 2 else 0.25)
+            await hold.renew(min(0.35 if hold.moved >= 5 else 0.65, 9 - hold.moved))
+            await asyncio.sleep(0.3 if hold.moved >= 5 else 0.25)
         else:
             raise TaskError("witch_route_timeout", "未在有限距离内找到黑羽，已释放方向键")
     await open_divination(game)

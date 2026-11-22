@@ -5,7 +5,11 @@ import re
 from dataclasses import asdict
 
 from cloud_nte.game.common.visual import normalized_text
-from cloud_nte.game.modules.bagel.bagel_corpus import BAGEL_CORPUS, generate_bagel_caption
+from cloud_nte.game.modules.bagel.bagel_corpus import (
+    BAGEL_CORPUS,
+    OKNTE_PRESET_REPLIES,
+    generate_bagel_caption,
+)
 from cloud_nte.game.modules.bagel.bagel_progress import LIMIT, BagelJournal
 from cloud_nte.runtime.browser import TaskError
 
@@ -23,19 +27,21 @@ REPLY = (0.704, 0.871, 0.28, 0.071)
 POST_NO = (0.025, 0.821, 0.21, 0.062)
 CAPTIONS = BAGEL_CORPUS
 CAMERA_OFFSETS = ((55, -10), (-45, 14), (60, 10), (-50, -12))
-REPLIES = ("来串门啦！", "来留个脚印！", "谢谢分享！", "互助打卡！", "来看看你的动态！")
+REPLIES = OKNTE_PRESET_REPLIES
 _CORE_TEXT_RE = re.compile(r"[^\u4e00-\u9fffA-Za-z0-9]")
+_STAR_CORE_TEXT_RE = re.compile(r"[^\u4e00-\u9fffA-Za-z0-9*]")
+_EMPTY_PLACEHOLDERS = ("请输入标题", "请输入正文", "说点什么", "搜索帖子")
 
 
 def stop(message):
     return TaskError("bagel_unconfirmed", message)
 
 
-async def read_lines(game, region, *, fresh=True):
+async def read_lines(game, region, *, fresh=True, min_score=0.75):
     return [
         normalized_text(h.text)
         for h in await game.texts(region, fresh=fresh)
-        if h.score >= 0.75 and h.text.strip()
+        if h.score >= min_score and h.text.strip()
     ]
 
 
@@ -74,20 +80,44 @@ async def start_camera(game):
     await game.wait_text("拍照", CAMERA, contains=True)
 
 
+def _text_matches(expected: str, actual: str) -> bool:
+    norm_expected = normalized_text(expected)
+    norm_actual = normalized_text(actual)
+    if not norm_actual:
+        return False
+    if any(placeholder in norm_actual and placeholder not in norm_expected for placeholder in _EMPTY_PLACEHOLDERS):
+        return False
+    core_expected = _CORE_TEXT_RE.sub("", norm_expected)
+    core_actual = _CORE_TEXT_RE.sub("", norm_actual)
+    if norm_expected in norm_actual or (core_expected and core_expected in core_actual):
+        return True
+    if "*" in norm_actual and core_expected and len(core_actual) >= 1:
+        star_actual = _STAR_CORE_TEXT_RE.sub("", norm_actual)
+        norm_pattern = re.sub(r"(\\\*)+", ".+", re.escape(norm_actual))
+        core_pattern = re.sub(r"(\\\*)+", ".+", re.escape(star_actual))
+        if (norm_pattern and re.search(norm_pattern, norm_expected)) or (
+            core_pattern and re.search(core_pattern, core_expected)
+        ):
+            return True
+    if len(core_expected) >= 4 and len(core_actual) >= 2:
+        expected_chars = set(core_expected)
+        matched_chars = sum(1 for ch in expected_chars if ch in core_actual)
+        if matched_chars / len(expected_chars) >= 0.5:
+            return True
+    return False
+
+
 async def input_text(game, point, value, region):
     # The cloud client opens a text editor across the top of the video.
     await game.tap(*point)
     await game.wait_text("确认", (0.81, 0, 0.11, 0.065), timeout=5)
     await game.browser.input.command({"type": "text", "text": value})
     await game.click_text("确认", (0.81, 0, 0.11, 0.065))
-    expected = normalized_text(value)
-    core_expected = _CORE_TEXT_RE.sub("", expected)
     actual = ""
     for _ in range(4):
         # The composer wraps body text. OCR returns one hit per displayed line.
-        actual = "".join(await read_lines(game, region))
-        core_actual = _CORE_TEXT_RE.sub("", actual)
-        if expected in actual or (core_expected and core_expected in core_actual):
+        actual = "".join(await read_lines(game, region, min_score=0.6))
+        if _text_matches(value, actual):
             return
         await asyncio.sleep(0.25)
     capture = getattr(game, "capture_evidence", None)
@@ -187,7 +217,7 @@ async def my_profile(game):
     await game.click_text("我的", SIDEBAR)
     await game.wait_text("帖子", (0.16, 0.265, 0.105, 0.08))
     names = await read_lines(game, (0.241, 0.133, 0.36, 0.076))
-    if len(names) != 1:
+    if not names:
         raise stop("未确认呗果当前作者名称")
     return names[0]
 
@@ -199,6 +229,11 @@ async def verify_publication(game, journal, *, just_submitted=False):
         if await game.find(pending["title"], (0.162, 0.35, 0.82, 0.64), fresh=True):
             await journal.confirm()
             return
+        if hasattr(game, "texts"):
+            lines = await read_lines(game, (0.162, 0.35, 0.82, 0.64), fresh=False, min_score=0.6)
+            if any(_text_matches(pending["title"], line) for line in lines):
+                await journal.confirm()
+                return
         await asyncio.sleep(0.35)
     if not just_submitted:
         raise stop("个人帖子列表尚未确认上次提交的标题")
@@ -300,23 +335,35 @@ async def bagel(game):
         return journal.result("skipped", "今天的呗果日常已完成")
     remember(journal)
     reason = ""
+    recoverable = {
+        "bagel_unconfirmed",
+        "bagel_pending",
+        "bagel_day_changed",
+        "game_page_not_recognized",
+    }
     try:
         await enter_feed(game)
         pending = (journal.data["pending"] or {}).get("kind")
         if pending in (None, "photo", "publish"):
-            reason = await photo_posts(game, journal)
+            try:
+                reason = await photo_posts(game, journal)
+            except TaskError as exc:
+                if exc.code not in recoverable:
+                    raise
+                reason = "。".join(filter(None, (reason, exc.message)))
+                if exc.details.get("expected_text"):
+                    reason += f"（{exc.details['expected_text']}）"
+                await game.capture_evidence("bagel_unconfirmed")
+                if not journal.social_complete and not journal.data["pending"]:
+                    await game.ensure_map()
+                    await enter_feed(game)
         if not journal.social_complete:
             own_name = await my_profile(game)
             await browse(game, journal, own_name)
         if not journal.complete and not reason:
             reason = "本日发布额度、相册空间或符合条件的帖子不足"
     except TaskError as exc:
-        if exc.code not in {
-            "bagel_unconfirmed",
-            "bagel_pending",
-            "bagel_day_changed",
-            "game_page_not_recognized",
-        }:
+        if exc.code not in recoverable:
             raise
         reason = "。".join(filter(None, (reason, exc.message)))
         if exc.details.get("expected_text"):

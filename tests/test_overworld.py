@@ -264,6 +264,8 @@ def test_default_open_route_visits_the_northwest_edge_without_retracing_a_road()
     assert visited.index("西侧营道") < visited.index("西北林道") < visited.index("北侧环路")
     assert len(visited) == len(STOPS) == 15
     assert visited[-1] == "东北桥"
+    assert overworld_patrol.NE_BRIDGE == atlas(533, 147)
+    assert atlas(565, 225) in road_route(atlas(548, 479), overworld_patrol.NE_BRIDGE)
     assert overworld_patrol.prefer_west_first(GATE, set(), {})
     assert frozenset((overworld_patrol.NE_BRIDGE,overworld_patrol.WEST_BANK)) not in roads
 

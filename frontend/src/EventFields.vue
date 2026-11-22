@@ -1,10 +1,191 @@
 <script setup lang="ts">
 import { computed } from 'vue'
-const props=withDefaults(defineProps<{value:Record<string,any>;depth?:number}>(),{depth:0})
-const labels:Record<string,string>={step:'模块',phase:'阶段',status:'状态',verified:'已核对',code:'原因',message:'说明',target_name:'目标',character:'角色',count:'数量',cost:'消耗',stamina_spent:'体力消耗',elapsed_seconds:'耗时（秒）',planned_count:'计划次数',completed_count:'完成次数',stop_reason:'结束原因',remaining:'剩余次数',gifts_sent:'已赠送',claims:'领奖记录',details:'详细结果',task_phase:'任务阶段',runtime_metrics:'性能指标',combat_summary:'战斗摘要',materials:'培养材料',name:'名称',owned:'已有',needed:'需要',reward_verified:'奖励已确认',reason:'原因',before:'操作前',after:'操作后',choice:'占卜选择',game_date:'游戏日期',claim_state:'领取状态',result_text:'结果内容',stars:'星级',business_seconds:'营业用时（秒）',cycle_seconds:'整轮用时（秒）',setup_seconds:'进店与配队用时（秒）',staff:'雇员',estimate_700:'700 活力估算',rounds:'轮数',minutes:'分钟',cost_measured:'实际测量消耗',zero_vitality_probe:'零活力测试'}
-const values:Record<string,string>={succeeded:'已完成',partial:'部分完成',skipped:'已跳过',failed:'失败',insufficient_stamina:'体力不足',completed:'计划完成',cultivation:'培养优先',configured:'配置链路',cultivation_console:'推荐空幕',step_started:'模块开始',round_limit:'达到轮数上限',pending:'待核对',confirmed:'已确认',witch_divination:'魔女之家占卜',stamina_or_budget_limit:'体力或配置预算不足'}
-const entries=computed(()=>Object.entries(props.value||{}).filter(([key,val])=>!['event_id','account_uid','module_id','recorded_at','template_png'].includes(key)&&val!=null))
-function format(value:any){return typeof value==='boolean'?(value?'是':'否'):typeof value==='number'?String(Math.round(value*100)/100):values[String(value)]||String(value)}
+const props = withDefaults(defineProps<{ value: Record<string, any>; depth?: number }>(), { depth: 0 })
+const labels: Record<string, string> = {
+  step: '模块',
+  phase: '阶段',
+  status: '状态',
+  verified: '已核对',
+  code: '原因',
+  message: '说明',
+  target_name: '目标',
+  character: '角色',
+  count: '数量',
+  cost: '消耗',
+  stamina_spent: '体力消耗',
+  elapsed_seconds: '耗时（秒）',
+  planned_count: '计划次数',
+  completed_count: '完成次数',
+  stop_reason: '结束原因',
+  remaining: '剩余次数',
+  gifts_sent: '已赠送',
+  claims: '领奖记录',
+  details: '详细结果',
+  task_phase: '任务阶段',
+  runtime_metrics: '性能指标',
+  combat_summary: '战斗摘要',
+  materials: '培养材料',
+  name: '名称',
+  owned: '已有',
+  needed: '需要',
+  reward_verified: '奖励已确认',
+  reason: '原因',
+  before: '操作前',
+  after: '操作后',
+  choice: '占卜选择',
+  game_date: '游戏日期',
+  claim_state: '领取状态',
+  result_text: '结果内容',
+  stars: '星级',
+  business_seconds: '营业用时（秒）',
+  cycle_seconds: '整轮用时（秒）',
+  setup_seconds: '进店与配队用时（秒）',
+  staff: '雇员',
+  estimate_700: '700 活力估算',
+  rounds: '轮数',
+  minutes: '分钟',
+  cost_measured: '实际测量消耗',
+  zero_vitality_probe: '零活力测试',
+  expected_text: '预期文字',
+  actual_text: '识别文字',
+  order: '订单',
+  completed_orders: '已派订单',
+  settled_visible: '结算笔数',
+  settlement_batches: '结算批次',
+  orders: '订单明细',
+  refreshed: '免费刷新',
+  dispatched: '成功派遣',
+  observed_pending: '待提取营收',
+  pearls_before: '领取前珍珠贝',
+  pearls_after: '领取后珍珠贝',
+  pearls_claimed: '本次领取',
+  photos: '拍照数',
+  published: '发帖数',
+  interacted: '互动数',
+  like: '点赞',
+  follow: '关注',
+  comment: '评论',
+  this_run: '本轮新增',
+  pending: '待核对项',
+  activity: '活跃度',
+  thresholds: '领取档位',
+  reward_batches: '奖励批次',
+  weekly_skipped: '巡礼跳过',
+  cultivation_snapshot: '培养快照',
+  account_observation: '资源读数',
+  resource: '资源类型',
+  value: '当前值',
+  capacity: '上限',
+  source: '来源',
+  route: '路线',
+  game_day: '游戏日',
+  total_points: '总点位',
+  run_battles: '本轮战斗',
+  battles: '累计战斗',
+  index: '步骤序号',
+  total: '总步骤数',
+  acquisition_text: '获取说明',
+  source_reason: '来源依据',
+  house: '房产',
+  observed_at: '采样时间',
+  automatic_runs: '自动循环',
+  explanation: '说明',
+  plan: '执行计划',
+  state: '状态',
+  run_materials: '本轮实收',
+  run_visited: '本轮到访',
+  point_battles: '各点战斗',
+  unread_receipts: '待核对掉落',
+  battle_pass: '通行证领取',
+  mission_claims: '环期任务领取',
+  reward_claimed: '历练奖赏领取',
+}
+const values: Record<string, string> = {
+  succeeded: '已完成',
+  partial: '部分完成',
+  skipped: '已跳过',
+  failed: '失败',
+  insufficient_stamina: '体力不足',
+  completed: '计划完成',
+  cultivation: '培养优先',
+  configured: '已配置',
+  empty: '未设置',
+  cultivation_console: '推荐空幕',
+  step_started: '模块开始',
+  round_limit: '达到轮数上限',
+  pending: '待核对',
+  confirmed: '已确认',
+  witch_divination: '魔女之家占卜',
+  stamina_or_budget_limit: '体力或配置预算不足',
+  dispatched: '已派遣',
+  in_progress: '派遣中',
+  order_limit: '同类上限',
+  dispatch_limit: '名额已满',
+  cultivation_blocked: '培养目标受阻',
+  stamina: '体力',
+  weekly_remaining: '周本剩余次数',
+  vitality: '都市活力',
+}
+const HIDDEN_KEYS = new Set([
+  'event_id',
+  'account_uid',
+  'module_id',
+  'recorded_at',
+  'template_png',
+  'message',
+  'region',
+  'task_phase',
+])
+const entries = computed(() =>
+  Object.entries(props.value || {}).filter(([key, val]) => {
+    if (HIDDEN_KEYS.has(key) || val == null) return false
+    if (typeof val === 'object' && !Array.isArray(val) && Object.keys(val).length === 0) return false
+    if (Array.isArray(val) && val.length === 0) return false
+    return true
+  })
+)
+function format(value: any) {
+  return typeof value === 'boolean'
+    ? value
+      ? '是'
+      : '否'
+    : typeof value === 'number'
+      ? String(Math.round(value * 100) / 100)
+      : values[String(value)] || String(value)
+}
 </script>
-<template><div class="event-fields"><template v-for="[key,val] in entries" :key="key"><div v-if="typeof val!=='object'" class="event-field"><span>{{labels[key]||key}}</span><b>{{format(val)}}</b></div><details v-else-if="depth<3&&Object.keys(val).length" class="event-group"><summary>{{labels[key]||key}} <small v-if="Array.isArray(val)">{{val.length}} 项</small></summary><template v-if="Array.isArray(val)"><div v-for="(item,i) in val" :key="i" class="event-item"><EventFields v-if="item&&typeof item==='object'" :value="item" :depth="depth+1"/><span v-else>{{format(item)}}</span></div></template><EventFields v-else :value="val" :depth="depth+1"/></details></template></div></template>
-<style scoped>.event-fields{display:grid;grid-template-columns:repeat(auto-fit,minmax(170px,1fr));gap:8px 18px}.event-field{display:flex;gap:12px;justify-content:space-between;padding:6px 0;border-bottom:1px solid var(--border);font-size:12px;min-width:0}.event-field>span{color:var(--muted);flex-shrink:0}.event-field>b{font-weight:500;color:var(--text);overflow-wrap:anywhere;text-align:right}.event-group{grid-column:1/-1;margin-top:6px}.event-group>summary{font-size:12px;color:var(--text-secondary);cursor:pointer;margin-bottom:8px}.event-group small{color:var(--muted);margin-left:8px}.event-item{border-left:2px solid var(--accent-border);padding:8px 12px;margin:5px 0;background:var(--surface-muted)}</style>
+<template>
+  <div class="event-fields">
+    <template v-for="[key, val] in entries" :key="key">
+      <div v-if="typeof val !== 'object'" class="event-field">
+        <span>{{ labels[key] || key }}</span>
+        <b>{{ format(val) }}</b>
+      </div>
+      <div v-else-if="depth < 3 && Object.keys(val).length" class="event-group">
+        <div class="event-group-title">
+          {{ labels[key] || key }}
+          <small v-if="Array.isArray(val)">{{ val.length }} 项</small>
+        </div>
+        <template v-if="Array.isArray(val)">
+          <div v-for="(item, i) in val" :key="i" class="event-item">
+            <EventFields v-if="item && typeof item === 'object'" :value="item" :depth="depth + 1" />
+            <span v-else>{{ format(item) }}</span>
+          </div>
+        </template>
+        <div v-else class="event-nested">
+          <EventFields :value="val" :depth="depth + 1" />
+        </div>
+      </div>
+    </template>
+  </div>
+</template>
+<style scoped>
+.event-fields{display:grid;grid-template-columns:repeat(auto-fit,minmax(190px,1fr));gap:6px 18px}
+.event-field{display:flex;gap:12px;justify-content:space-between;align-items:baseline;padding:5px 0;border-bottom:1px dashed var(--border);font-size:13.5px;min-width:0}
+.event-field>span{color:var(--muted);flex-shrink:0}
+.event-field>b{font-weight:500;color:var(--text);overflow-wrap:anywhere;text-align:right}
+.event-group{grid-column:1/-1;margin-top:6px;padding-top:4px}
+.event-group-title{font-size:13px;font-weight:600;color:var(--text-secondary);margin-bottom:6px}
+.event-group-title small{color:var(--muted);font-weight:400;margin-left:8px}
+.event-item,.event-nested{border-left:2px solid var(--accent-border);padding:6px 12px;margin:4px 0;background:var(--surface);border-radius:0 6px 6px 0}
+</style>

@@ -234,14 +234,15 @@ async def walk_landmark(
                 if fine_distance and distance <= fine_distance:
                     lease = min(lease, fine_step_seconds)
             else:
-                await hold.stop()
                 if had_marker or len(hits) > 1:
+                    await hold.stop()
                     raise TaskError("route_landmark_missing", "途中地标丢失或不唯一，已停止移动")
                 missing += delta
-                if missing >= min(missing_limit, 3):
+                if missing >= missing_limit:
+                    await hold.stop()
                     raise TaskError("route_landmark_missing", "未在有限前进距离内确认地标")
-                lease = 0.3
-            if time.monotonic() >= next_hud:
+                lease = 0.65
+            if time.monotonic() >= next_hud and (moved == 0 or (not hit and missing >= 4.0)):
                 # HUD OCR may be slower than landmark matching; remain stationary.
                 await hold.stop()
                 if not await game.map_ready():
@@ -252,7 +253,7 @@ async def walk_landmark(
                     except TaskError as exc:
                         raise TaskError("unexpected_game_page", "移动时离开大世界，已停止") from exc
                     continue
-                next_hud = time.monotonic() + 2.5
+                next_hud = time.monotonic() + 8.0
             await hold.renew(min(lease, motion_limit - hold.moved))
             await asyncio.sleep(min(0.15, lease))
             game.current = None

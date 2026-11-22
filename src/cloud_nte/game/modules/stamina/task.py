@@ -129,6 +129,14 @@ async def checklist_stamina(game, config):
             message += "，体力不足已正常结束"
         elif stop_reason == "stamina_or_budget_limit":
             message += "，达到可用体力或预算限制，已正常结束"
+        elif not claims and stop_reason == "cultivation_blocked" and skipped:
+            reasons = "；".join(
+                f"{item['target_name']}（{item['reason']}）"
+                for item in skipped
+                if item.get("target_name") and item.get("reason")
+            )
+            if reasons:
+                message += f"；培养缺口目标暂不可刷：{reasons}"
         return StepResult(
             status,
             message,
@@ -195,6 +203,10 @@ async def checklist_stamina(game, config):
                         break
                 else:
                     stop_reason = "cultivation_blocked"
+                    if config.after_cultivation == "list" and (
+                        config.default_targets or config.weekly.targets or config.clear_remaining
+                    ):
+                        break
                     return outcome()
             else:
                 stop_reason = "round_limit"

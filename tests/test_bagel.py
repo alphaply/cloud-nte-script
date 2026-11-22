@@ -321,6 +321,7 @@ def test_bagel_corpus_pairs_are_short_and_exclude_used_titles():
     for title, body in BAGEL_CORPUS:
         assert 2 <= len(title) <= 12
         assert 6 <= len(body) <= 28
+        assert "日" not in title and "日" not in body
     all_titles = {title for title, _ in BAGEL_CORPUS}
     first = BAGEL_CORPUS[0][0]
     picked_title, _ = pick_corpus_caption(exclude_titles=all_titles - {first})
@@ -328,49 +329,38 @@ def test_bagel_corpus_pairs_are_short_and_exclude_used_titles():
 
 
 @pytest.mark.asyncio
-async def test_generate_bagel_caption_uses_vision_llm_and_falls_back(monkeypatch):
-    import io
-    import json
-
-    import numpy as np
-
+async def test_generate_bagel_caption_uses_local_corpus_without_llm():
     from cloud_nte.game.modules.bagel import bagel_corpus as corpus_mod
 
-    payload = json.dumps(
-        {"choices": [{"message": {"content": '{"title":"街角微光","body":"傍晚散步拍到的小角落"}'}}]}
-    ).encode("utf-8")
+    title, body = await corpus_mod.generate_bagel_caption()
+    assert (title, body) in corpus_mod.BAGEL_CORPUS
 
-    class FakeResp:
-        def __enter__(self):
-            return io.BytesIO(payload)
 
-        def __exit__(self, *args):
-            return False
+@pytest.mark.asyncio
+async def test_post_text_failure_still_continues_to_social_interactions(monkeypatch):
+    from cloud_nte.game.modules.bagel import bagel_social
 
-    monkeypatch.setattr(corpus_mod.urllib.request, "urlopen", lambda req, timeout=8: FakeResp())
-    game = SimpleNamespace(
-        ctx=SimpleNamespace(
-            vision_llm={
-                "enabled": True,
-                "base_url": "https://api.example.com/v1",
-                "model": "gpt-4o-mini",
-                "api_key": "k",
-                "timeout_seconds": 3.0,
-            }
-        )
-    )
-    frame = np.full((120, 160, 3), 180, dtype=np.uint8)
-    title, body = await corpus_mod.generate_bagel_caption(game, frame)
-    assert title == "街角微光"
-    assert body == "傍晚散步拍到的小角落"
-
+    ctx = SimpleNamespace(account_state={}, persist_state=AsyncMock())
+    monkeypatch.setattr(module, "enter_feed", AsyncMock())
+    monkeypatch.setattr(module, "my_profile", AsyncMock(return_value="自己"))
     monkeypatch.setattr(
-        corpus_mod.urllib.request,
-        "urlopen",
-        lambda req, timeout=8: (_ for _ in ()).throw(TimeoutError("llm timeout")),
+        module,
+        "photo_posts",
+        AsyncMock(side_effect=TaskError("bagel_unconfirmed", "未能核对输入到呗果的文字", details={"expected_text": "示例"})),
     )
-    fallback_title, fallback_body = await corpus_mod.generate_bagel_caption(game, frame)
-    assert (fallback_title, fallback_body) in corpus_mod.BAGEL_CORPUS
+    browse = AsyncMock()
+    monkeypatch.setattr(bagel_social, "browse", browse)
+    game = SimpleNamespace(
+        ctx=ctx,
+        ensure_map=AsyncMock(),
+        capture_evidence=AsyncMock(),
+        browser=SimpleNamespace(input=SimpleNamespace(release=AsyncMock())),
+    )
+    result = await bagel(game)
+    assert result.status == "partial"
+    assert "未能核对输入到呗果的文字（示例）" in result.details["reason"]
+    browse.assert_awaited_once()
+    game.ensure_map.assert_awaited()
 
 
 @pytest.mark.asyncio
@@ -421,3 +411,91 @@ async def test_input_text_tolerates_punctuation_and_captures_required_evidence_o
     with pytest.raises(module.TaskError, match="未能核对输入"):
         await module.input_text(game, (0.8, 0.2), "晚霞落在街角！", (0.7, 0.19, 0.2, 0.08))
     game.capture_evidence.assert_awaited_once_with("bagel_text_unconfirmed", required=True)
+
+
+def test_oknte_bagel_corpus_and_reply_author_substitution():
+    from cloud_nte.game.modules.bagel.bagel_corpus import (
+        BAGEL_CORPUS,
+        OKNTE_PRESET_POSTS,
+        OKNTE_PRESET_REPLIES,
+        pick_reply_content,
+    )
+
+    assert len(OKNTE_PRESET_POSTS) == 13
+    assert len(OKNTE_PRESET_REPLIES) == 30
+    corpus_titles = {title for title, _ in BAGEL_CORPUS}
+    assert set(OKNTE_PRESET_POSTS).issubset(corpus_titles)
+    for phrase in OKNTE_PRESET_POSTS + OKNTE_PRESET_REPLIES:
+        assert "日" not in phrase
+    for reply in OKNTE_PRESET_REPLIES:
+        assert len(reply) <= 25
+
+    idx = OKNTE_PRESET_REPLIES.index("呗主主页还有其他好看的吗？")
+    assert pick_reply_content("小林", index=idx, replace_author=True) == "小林主页还有其他好看的吗？"
+    assert pick_reply_content("呗主", index=idx, replace_author=True) == "呗主主页还有其他好看的吗？"
+
+
+def test_text_matches_handles_censorship_masks_placeholders_and_partial_ocr():
+    assert module._text_matches("今日打卡", "今*打卡")
+    assert module._text_matches("今日份的美图", "**份的美图")
+    assert module._text_matches("直觉告诉我这篇在呗果要爆", "直觉告诉我这篇在")
+    assert not module._text_matches("街头随拍", "请输入标题")
+    assert not module._text_matches("随手一拍", "***")
+
+
+def test_filter_author_names_smart_and_is_clean_post():
+    from cloud_nte.game.modules.bagel.bagel_social import filter_author_names_smart, is_clean_post
+
+    hits = [
+        SimpleNamespace(text="今天份的美图", x=0.26, y=0.35, width=0.12, height=0.03, score=0.95),
+        SimpleNamespace(text="路人甲", x=0.27, y=0.385, width=0.06, height=0.02, score=0.92),
+        SimpleNamespace(text="这角色这衣服这场景绝配", x=0.47, y=0.36, width=0.15, height=0.03, score=0.96),
+    ]
+    kept = filter_author_names_smart(hits)
+    assert [h.text for h in kept] == ["今天份的美图", "这角色这衣服这场景绝配"]
+
+    assert is_clean_post("随手一拍")
+    assert is_clean_post("yyds")
+    assert is_clean_post("欢迎互赞互评")
+    assert not is_clean_post("123456")
+    assert not is_clean_post("abcdefg")
+    assert not is_clean_post("...")
+    assert not is_clean_post("嗯")
+
+
+@pytest.mark.asyncio
+async def test_browse_uses_latest_feed_directly_without_search_input(monkeypatch):
+    from cloud_nte.game.modules.bagel import bagel_social
+
+    journal = BagelJournal(SimpleNamespace(account_state={}, persist_state=AsyncMock()))
+    hits = [
+        SimpleNamespace(text="随手一拍看风景", x=0.26, y=0.40, width=0.12, height=0.03, score=0.9),
+        SimpleNamespace(text="摄影师A", x=0.26, y=0.435, width=0.06, height=0.02, score=0.9),
+    ]
+    game = SimpleNamespace(
+        click_text=AsyncMock(),
+        wait_text=AsyncMock(),
+        find=AsyncMock(side_effect=[True, True]),
+        texts=AsyncMock(return_value=hits),
+        tap=AsyncMock(),
+        press=AsyncMock(),
+        scroll=AsyncMock(),
+    )
+    input_spy = AsyncMock()
+    interact_spy = AsyncMock()
+    monkeypatch.setattr(bagel_social, "input_text", input_spy)
+    monkeypatch.setattr(bagel_social, "resume_liked_post", AsyncMock())
+    monkeypatch.setattr(bagel_social, "detail", AsyncMock(return_value=("10001", "摄影师A", "随手一拍看风景")))
+    monkeypatch.setattr(bagel_social, "follow_state", AsyncMock(return_value="available"))
+
+    async def fake_interact(g, j, number, own_name, author_name=""):
+        await interact_spy(number, own_name, author_name)
+        j.data["posts"] = {
+            str(i): {"like": "confirmed", "follow": "confirmed", "comment": "confirmed"}
+            for i in range(5)
+        }
+
+    monkeypatch.setattr(bagel_social, "interact", fake_interact)
+    await bagel_social.browse(game, journal, "我自己")
+    input_spy.assert_not_awaited()
+    interact_spy.assert_awaited_once_with("10001", "我自己", "摄影师A")

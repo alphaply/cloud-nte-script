@@ -15,7 +15,7 @@ def atlas(x, y):
 
 
 GATE = atlas(362, 647)
-NE_BRIDGE = atlas(565, 225)
+NE_BRIDGE = atlas(533, 147)
 CENTRAL_SOUTH = atlas(398, 432)
 CENTRAL_EAST = atlas(421, 315)
 CENTRAL_NORTHWEST = atlas(300, 277)

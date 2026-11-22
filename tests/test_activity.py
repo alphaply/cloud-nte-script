@@ -139,3 +139,36 @@ async def test_already_claimed_activity_never_clicks_reward(monkeypatch):
     monkeypatch.setattr(daily, "activity_reward_marks", AsyncMock(return_value={20, 40, 60}))
     assert await daily.collect_activity_rewards(game, 70) == ([], 0)
     game.tap.assert_not_awaited()
+
+
+async def test_activity_rewards_also_claims_f2_battle_pass_missions_and_level_rewards(monkeypatch):
+    async def fake_find(labels, region=None, **kwargs):
+        if labels in ("每日任务", "每周任务", "每期任务"):
+            return TextHit(labels, 0.99, 0.22, 0.3, 0.08, 0.03)
+        if region == (0.60, 0.76, 0.36, 0.16) and labels == ["全部领取", "领取全部", "一键领取"]:
+            # Claim only on the first call (每日任务)
+            fake_find.mission_calls += 1
+            return TextHit("全部领取", 0.99, 0.855, 0.826, 0.12, 0.04) if fake_find.mission_calls == 1 else None
+        if region == (0.58, 0.75, 0.29, 0.14):
+            return TextHit("领取奖励", 0.99, 0.72, 0.82, 0.12, 0.04)
+        return None
+
+    fake_find.mission_calls = 0
+    game = SimpleNamespace(
+        guide=AsyncMock(),
+        ensure_map=AsyncMock(),
+        press=AsyncMock(),
+        tap=AsyncMock(),
+        wait_text=AsyncMock(),
+        dismiss_reward=AsyncMock(),
+        capture_evidence=AsyncMock(),
+        find=AsyncMock(side_effect=fake_find),
+        ctx=SimpleNamespace(log=lambda *_args, **_kw: None),
+    )
+    monkeypatch.setattr(daily, "read_activity", AsyncMock(return_value=100))
+    monkeypatch.setattr(daily, "collect_activity_rewards", AsyncMock(return_value=([], 0)))
+    result = await daily.activity_rewards(game)
+    assert result.status == "succeeded" and result.verified
+    assert result.details["battle_pass"] == {"mission_claims": 1, "reward_claimed": True}
+    game.press.assert_awaited_once_with("F2")
+    assert game.dismiss_reward.await_count == 2

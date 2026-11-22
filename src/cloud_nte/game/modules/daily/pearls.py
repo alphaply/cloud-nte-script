@@ -18,14 +18,49 @@ REWARD_TITLE = (0.43, 0.41, 0.14, 0.06)
 
 
 async def amount(game, region, *, fresh=True):
-    values = [
-        value
-        for hit in await game.texts(region, fresh=fresh)
-        if hit.score >= 0.85 and (value := integer_amount(hit.text)) is not None
-    ]
-    if len(values) != 1:
-        raise TaskError("pearl_amount_unreadable", "珍珠贝数值未可靠识别，停止重复领取")
-    return values[0]
+    rx, ry, rw, rh = region
+    wide = (
+        max(0.0, rx - 0.045),
+        max(0.0, ry - 0.01),
+        min(1.0 - max(0.0, rx - 0.045), rw + 0.065),
+        min(1.0 - max(0.0, ry - 0.01), rh + 0.02),
+    )
+    last_hits = []
+    for attempt in range(4):
+        hits = await game.texts(region, fresh=fresh if attempt == 0 else True)
+        last_hits = hits
+        values = [
+            value
+            for hit in hits
+            if hit.score >= 0.65 and (value := integer_amount(hit.text)) is not None
+        ]
+        if len(values) == 1:
+            return values[0]
+        if not hits and attempt >= 1:
+            wide_hits = await game.texts(wide, fresh=False)
+            last_hits = wide_hits
+            wide_values = [
+                value
+                for hit in wide_hits
+                if hit.score >= 0.65
+                and rx - 0.01 <= hit.x <= rx + rw + 0.03
+                and ry - 0.01 <= hit.y <= ry + rh + 0.01
+                and (value := integer_amount(hit.text)) is not None
+            ]
+            if len(wide_values) == 1:
+                return wide_values[0]
+        if attempt < 3:
+            await asyncio.sleep(0.3)
+    if hasattr(game, "capture_evidence"):
+        await game.capture_evidence("pearl_amount_unreadable", required=True)
+    raise TaskError(
+        "pearl_amount_unreadable",
+        "珍珠贝数值未可靠识别，停止重复领取",
+        details={
+            "region": list(region),
+            "observed_texts": [h.text for h in last_hits],
+        },
+    )
 
 
 async def pearls(game):

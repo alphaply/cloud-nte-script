@@ -69,6 +69,42 @@ async def test_continuous_route_releases_on_loss_without_another_input():
     controls.key_up.assert_awaited_once_with("w")
 
 
+async def test_continuous_route_keeps_holding_until_landmark_appears(monkeypatch):
+    from cloud_nte.game.common import movement
+
+    clock = [0.0]
+    real_sleep = asyncio.sleep
+
+    async def fast_sleep(seconds):
+        clock[0] += seconds
+        await real_sleep(0)
+
+    monkeypatch.setattr(movement.asyncio, "sleep", fast_sleep)
+    monkeypatch.setattr(movement.time, "monotonic", lambda: clock[0])
+
+    controls = SimpleNamespace(key_down=AsyncMock(), key_up=AsyncMock())
+    # Landmark only appears after > 4.5s of continuous holding (more than old 3s cap).
+    calls = [0]
+
+    async def markers(*args, **kwargs):
+        calls[0] += 1
+        if clock[0] >= 4.5:
+            return [SimpleNamespace(x=105 / 1920, y=105 / 1080, score=0.99)]
+        return []
+
+    game = SimpleNamespace(
+        browser=SimpleNamespace(input=controls),
+        ctx=SimpleNamespace(log=Mock()),
+        map_ready=AsyncMock(return_value=True),
+        capture_evidence=AsyncMock(),
+        markers=markers,
+        current=None,
+    )
+    await walk_landmark(game, "minimap_bookshop", (100, 100, 110, 110), "a", missing_limit=12)
+    controls.key_down.assert_awaited_once_with("a")
+    controls.key_up.assert_awaited_once_with("a")
+
+
 @pytest.mark.parametrize("speed", [3, 10])
 async def test_door_alignment_uses_measured_axes_for_different_speeds(monkeypatch, speed):
     from cloud_nte.game.common import movement

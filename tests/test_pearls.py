@@ -85,3 +85,27 @@ async def test_unknown_income_panel_never_submits(monkeypatch):
         await pearls.pearls(panel)
     assert error.value.code == "pearl_panel_unconfirmed"
     panel.tap.assert_not_awaited()
+
+
+async def test_amount_retries_and_uses_wide_fallback_for_isolated_zero(monkeypatch):
+    monkeypatch.setattr(pearls.asyncio, "sleep", AsyncMock())
+    panel = game()
+    panel.texts = AsyncMock(
+        side_effect=[
+            [],
+            [],
+            [TextHit("展览柜收益", 0.99, 0.13, 0.25, 0.1, 0.03), TextHit("0", 0.72, 0.17, 0.31, 0.015, 0.03)],
+        ]
+    )
+    assert await pearls.amount(panel, pearls.PENDING, fresh=False) == 0
+
+
+async def test_amount_unreadable_captures_required_evidence(monkeypatch):
+    monkeypatch.setattr(pearls.asyncio, "sleep", AsyncMock())
+    panel = game()
+    panel.texts = AsyncMock(return_value=[TextHit("abc", 0.95, 0.72, 0.05, 0.04, 0.03)])
+    with pytest.raises(TaskError) as error:
+        await pearls.amount(panel, pearls.ASSETS)
+    assert error.value.code == "pearl_amount_unreadable"
+    assert error.value.details["observed_texts"] == ["abc"]
+    panel.capture_evidence.assert_awaited_once_with("pearl_amount_unreadable", required=True)

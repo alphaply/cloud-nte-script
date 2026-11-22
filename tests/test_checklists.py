@@ -219,10 +219,20 @@ async def test_cultivation_weekly_exhaustion_and_zero_cache(farming_sim, monkeyp
     )
     result = await checklist_stamina(game, RoutineConfig())
     assert state.order == [] and result.details["stop_reason"] == "cultivation_blocked"
+    assert "培养缺口目标暂不可刷" in result.message
     allowance.assert_not_awaited()
     game.ctx.account_state["weekly_remaining"]["observed_at"] -= 8 * 86400
     await checklist_stamina(game, RoutineConfig(cultivation_fallback="keep"))
     allowance.assert_not_awaited()  # Unadapted weekly routes never open the game guide.
+    fallback_result = await checklist_stamina(
+        game,
+        RoutineConfig(
+            after_cultivation="list",
+            default_targets=[FarmTarget(category="coins", target_name="硬币记", runs=1)],
+        ),
+    )
+    assert state.order == ["硬币记"]
+    assert fallback_result.details["stamina_spent"] == 40
 
 
 async def test_cultivation_only_executes_missing_materials(farming_sim):

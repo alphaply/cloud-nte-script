@@ -12,7 +12,7 @@ from cloud_nte.game.common.visual import normalized_text
 from cloud_nte.game.modules.daily.leisure import open_leisure
 from cloud_nte.runtime.browser import TaskError
 
-ORDERS = (0.065, 0.16, 0.17, 0.58)
+ORDERS = (0.065, 0.16, 0.19, 0.58)
 ORDER_TITLE = (0.77, 0.11, 0.15, 0.05)
 ACTION = (0.7, 0.835, 0.27, 0.07)
 MANAGEMENT = (0.03, 0.86, 0.2, 0.06)
@@ -120,6 +120,7 @@ async def close_driver_picker(game):
         if not await game.find("本单预估", (0.4, 0.1, 0.15, 0.055)):
             raise TaskError("courier_driver_unknown", "司机面板未确认，停止关闭未知界面")
         await game.press("Escape")
+        await asyncio.sleep(0.4)
     await require_orders(game)
 
 
@@ -199,7 +200,15 @@ async def selected_order(game, name):
     while time.monotonic() < deadline:
         reason = dispatch_reason("".join(h.text for h in await game.texts(NOTICE, fresh=True)))
         if reason:
-            await close_driver_picker(game)
+            try:
+                await close_driver_picker(game)
+            except TaskError as exc:
+                if reason == "dispatch_limit" and exc.code in {
+                    "game_page_not_recognized",
+                    "courier_driver_unknown",
+                }:
+                    return reason
+                raise
             return reason
         if await game.find("派遣中", ACTION, score=0.9):
             if any(
@@ -212,24 +221,58 @@ async def selected_order(game, name):
     return "unrecognized"
 
 
+def row_list_status(frame, hit, all_hits):
+    """Detect already completed or active rows directly from the left order list."""
+    for other in all_hits:
+        if other.x >= 0.18 and 0.015 <= other.y - hit.y <= 0.075:
+            text = normalized_text(other.text)
+            if any(word in text for word in ("派遣中", "分钟", "秒")):
+                return "in_progress"
+            if any(word in text for word in ("已完成", "已完")):
+                return "completed"
+    pixels = getattr(frame, "pixels", None)
+    if isinstance(pixels, np.ndarray) and pixels.ndim == 3:
+        top = int((hit.y + 0.038) * frame.height)
+        bottom = int((hit.y + 0.068) * frame.height)
+        left = int(0.195 * frame.width)
+        right = int(0.236 * frame.width)
+        if 0 <= top < bottom <= frame.height and 0 <= left < right <= frame.width:
+            badge = pixels[top:bottom, left:right]
+            hsv = cv2.cvtColor(badge, cv2.COLOR_BGR2HSV)
+            teal = cv2.inRange(hsv, (65, 70, 100), (105, 255, 255))
+            if float(np.mean(teal > 0)) >= 0.045:
+                return "completed"
+    return None
+
+
 async def dispatch_page(game, seen):
     results = []
     for _ in range(40):
         await require_orders(game)
+        raw_hits = await game.texts(ORDERS, fresh=True)
         hits = [
             h
-            for h in await game.texts(ORDERS, fresh=True)
+            for h in raw_hits
             if h.score >= 0.85
             and re.search(r"[\u4e00-\u9fff]{2}", h.text)
-            and not any(v in h.text for v in ("分钟", "派遣中", "秒", "刷新", "已完成"))
+            and not any(v in h.text for v in ("分钟", "派遣中", "秒", "刷新", "已完成", "已完"))
         ]
         frame = await game.frame()
-        candidates = [
-            (h, stars)
-            for h in hits
-            if (stars := order_stars(frame, h)) is not None
-            and (order_name(h.text), stars) not in seen
-        ]
+        candidates = []
+        for h in hits:
+            stars = order_stars(frame, h)
+            if stars is None:
+                continue
+            key = (order_name(h.text), stars)
+            if key in seen:
+                continue
+            list_status = row_list_status(frame, h, raw_hits)
+            if list_status is not None:
+                seen.add(key)
+                results.append({"order": key[0], "stars": stars, "status": list_status})
+                game.ctx.log(f"同城派送：{key[0]}（{stars} 星）→ 左侧列表{STATUS_LABELS[list_status]}")
+                continue
+            candidates.append((h, stars))
         if not candidates:
             return results
         hit, stars = candidates[0]

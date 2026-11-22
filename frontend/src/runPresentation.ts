@@ -1,5 +1,9 @@
 import type { RunEvent } from './api'
 
+export function isBlankEvent(event: RunEvent): boolean {
+  return !(event.message || '').trim() && !Object.keys(event.details || {}).length
+}
+
 export function diagnosticEvent(event: RunEvent): boolean {
   if (['error', 'warning'].includes(event.level)) return false
   return event.level === 'debug' || event.message === '运行指标' ||
@@ -9,8 +13,10 @@ export function diagnosticEvent(event: RunEvent): boolean {
 
 // Keep every milestone and battle summary; cap only verbose samples in memory.
 export function mergeRunEvents(current: RunEvent[], incoming: RunEvent[]): RunEvent[] {
-  const byId = new Map(current.map(event => [event.id, event]))
-  for (const event of incoming) byId.set(event.id, event)
+  const byId = new Map(current.filter(e => !isBlankEvent(e)).map(event => [event.id, event]))
+  for (const event of incoming) {
+    if (!isBlankEvent(event)) byId.set(event.id, event)
+  }
   const ordered = [...byId.values()].sort((a, b) => a.id - b.id)
   let diagnostics = 0
   return ordered.reverse().filter(event => !diagnosticEvent(event) || ++diagnostics <= 200).reverse()

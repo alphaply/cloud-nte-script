@@ -1,43 +1,88 @@
-"""Short maintainable Bagel post corpus with optional Vision LLM fallback."""
+"""Short maintainable Bagel post & reply corpus (inspired by ok-nte BagelAITools)."""
 
-import asyncio
-import base64
-import json
 import random
 import re
-import urllib.error
-import urllib.request
 
-import cv2
-import numpy as np
+# Ported from ok-nte assets/presets/bagel.json (preset_posts["zh_CN"]),
+# replacing "今日" -> "今天" to avoid the in-game profanity filter ("*" masking "日").
+OKNTE_PRESET_POSTS: tuple[str, ...] = (
+    "随手一拍",
+    "太美丽啦",
+    "这角色这衣服这场景绝配",
+    "今天打卡",
+    "每张都好看到可以当壁纸",
+    "这光影绝了",
+    "被治愈到了",
+    "继续加油高产中",
+    "主页还有其他好看的",
+    "今天份的美图",
+    "吃得太好了吧",
+    "直觉告诉我这篇在呗果要爆",
+    "太真实了",
+)
 
-# Kept intentionally short, natural and free of rare glyphs or intricate
-# punctuation so the cloud client virtual input bar and OCR verify cleanly.
+# Ported from ok-nte assets/presets/bagel.json (preset_replies["zh_CN"]),
+# replacing "今日" -> "今天" and keeping each reply within 25 characters.
+OKNTE_PRESET_REPLIES: tuple[str, ...] = (
+    "非常好的帖子，使我疯狂点赞！",
+    "前排围观，给大佬递茶~",
+    "火钳刘明，这贴必火！",
+    "拍的太好了，强烈支持一波！",
+    "好耶、捕获一只宝藏！",
+    "太强了，果断收藏点赞三连走起。",
+    "这一贴尊嘟太美丽啦！",
+    "谁懂，一打开呗果就被美图暴击！",
+    "呜呜捕捉到宝藏帖子，果断点赞！",
+    "纯路人，但在呗果刷到这个，直接留下回复！",
+    "大家快来看，这贴拍的很好！",
+    "这拍照技巧我实名羡慕。",
+    "天哪这个构图！请狠狠把教程砸向我！",
+    "这角色这衣服和场景绝配，种草了！",
+    "又是被别人家画质惊艳到的一天。",
+    "这个地方在哪呀？好美，我也得去打个卡！",
+    "每一张都好看得可以直出当壁纸的程度，爱了爱了。",
+    "这光影绝了！是不是偷偷开了什么高级滤镜？",
+    "被治愈到了！",
+    "多发点爱看！",
+    "今天的呗果冲浪体验，因这篇帖子而变得极好~",
+    "继续加油高产！",
+    "呗主主页还有其他好看的吗？",
+    "今天份的美图已被我成功吸收！",
+    "忍不住点进来看了好久，支持！",
+    "前排围观，大佬吃得太好了吧！",
+    "我一直在刷帖，直到我看到了这篇（手动滑稽）",
+    "火钳刘明！直觉告诉我这篇在呗果要爆！",
+    "满分一百的话，呗主我给101分！",
+    "太真实了。",
+)
+
+# Kept intentionally short, natural, free of rare glyphs, intricate punctuation,
+# or substrings prone to the in-game profanity filter (such as "日" -> "*").
 BAGEL_CORPUS: tuple[tuple[str, str], ...] = (
-    ("街头随拍", "分享今天的风景，欢迎互赞互评。"),
-    ("镜头日常", "今日随手拍一张，路过的朋友来点个赞。"),
-    ("留一张纪念", "记录这一刻的光影，欢迎互赞互关。"),
+    ("随手一拍", "分享眼前的风景，欢迎互赞互评。"),
+    ("太美丽啦", "每一张都好看到可以当壁纸，来串门。"),
+    ("这角色这衣服这场景绝配", "光影和构图都刚好，欢迎互赞互关。"),
+    ("今天打卡", "留下今天份的随拍，欢迎路过留赞。"),
+    ("每张都好看到可以当壁纸", "精选刚拍的画面，欢迎点个喜欢。"),
+    ("这光影绝了", "色调和光线都很舒服，欢迎互评聊天。"),
+    ("被治愈到了", "把好看的瞬间存进相册，期待回访。"),
+    ("继续加油高产中", "相册照片更新啦，顺路来互助互关吧。"),
+    ("主页还有其他好看的", "不同角度各留一张，欢迎来主页看看。"),
+    ("今天份的美图", "随手定格这一刻，欢迎一起打卡交流。"),
+    ("吃得太好了吧", "抓拍到很满意的一帧，欢迎留赞支持。"),
+    ("直觉告诉我这篇在呗果要爆", "刚拍出的得意角度，欢迎来围观点赞。"),
+    ("太真实了", "出门闲逛顺手留影，欢迎评论互动。"),
+    ("街头随拍", "分享眼前的风景，欢迎大家来互评。"),
+    ("镜头瞬间", "随手拍下一张照片，路过的朋友来点赞。"),
     ("城市漫步", "闲逛时拍到的画面，来串门留脚印吧。"),
-    ("今日明信片", "存一张日常照片，欢迎大家来互评。"),
+    ("街区明信片", "存一张城市照片，欢迎互赞互关。"),
     ("午后光影", "光线刚好拍一张，期待你的点赞反馈。"),
     ("路边一瞬", "出门顺手留个影，欢迎路过互助。"),
-    ("日常碎片", "把今天的见闻存进相册，来坐坐。"),
+    ("生活碎片", "把眼前的见闻存进相册，来坐坐。"),
     ("转角风景", "换个视角看街区，欢迎一起打卡交流。"),
     ("随手定格", "此刻风景不错，分享给同好们。"),
     ("散步记录", "放慢脚步拍几张，欢迎互赞支持。"),
-    ("窗外小景", "随便拍拍日常心情，留赞回访。"),
-    ("街角光斑", "天气还行出来逛逛，欢迎评论聊天。"),
-    ("今日打卡", "日常照片更新啦，顺路来互助吧。"),
-    ("微风时刻", "氛围很舒服，顺手记下这一幕。"),
-    ("光影日记", "不同角度各留一张，欢迎点个喜欢。"),
-    ("闲暇一拍", "简单记录一下今天，有空来互赞。"),
-    ("暮色将近", "颜色柔和的时候抓拍一张分享给你。"),
-    ("晴日漫游", "阳光很好的午后，留下清晰一帧。"),
-    ("街景存照", "随便走走拍的画面，感谢顺手点赞。"),
-    ("小憩片刻", "停下来看两眼风景，欢迎评论互动。"),
-    ("城市微光", "留住眼前干净的画面，一起打卡。"),
-    ("周末逛街", "分享一张生活碎片，欢迎路过留评。"),
-    ("旅途剪影", "每换一个角度都有新发现，来互关吧。"),
+    ("晴空漫游", "阳光很好的午后，留下清晰一帧。"),
 )
 
 _CLEAN_RE = re.compile(r"[^\u4e00-\u9fffA-Za-z0-9，。！？、\s]")
@@ -60,103 +105,32 @@ def pick_corpus_caption(
     return chooser.choice(pool)
 
 
-def _encode_preview_jpeg(frame_pixels: object) -> bytes | None:
-    if frame_pixels is None or not isinstance(frame_pixels, np.ndarray) or frame_pixels.size == 0:
-        return None
-    h, w = frame_pixels.shape[:2]
-    scale = min(1.0, 960.0 / max(1, w))
-    resized = (
-        cv2.resize(frame_pixels, (max(1, round(w * scale)), max(1, round(h * scale))))
-        if scale < 1.0
-        else frame_pixels
-    )
-    ok, buf = cv2.imencode(".jpg", resized, [cv2.IMWRITE_JPEG_QUALITY, 82])
-    return bytes(buf) if ok else None
-
-
-def _chat_endpoint(base_url: str) -> str:
-    url = base_url.strip().rstrip("/")
-    if url.endswith("/chat/completions"):
-        return url
-    if url.endswith("/v1") or re.search(r"/v\d+$", url):
-        return f"{url}/chat/completions"
-    return f"{url}/v1/chat/completions"
-
-
-def _parse_llm_payload(raw_text: str) -> tuple[str, str] | None:
-    text = str(raw_text or "").strip()
-    match = re.search(r"\{[\s\S]*\}", text)
-    if match:
-        text = match.group(0)
-    try:
-        data = json.loads(text)
-    except ValueError:
-        return None
-    if not isinstance(data, dict):
-        return None
-    title = _sanitize_text(data.get("title", ""), max_len=10)
-    body = _sanitize_text(data.get("body", ""), max_len=24)
-    if len(title) < 2 or len(body) < 4:
-        return None
-    return title, body
-
-
-def _call_vision_llm_sync(cfg: dict, jpeg_bytes: bytes) -> tuple[str, str] | None:
-    endpoint = _chat_endpoint(str(cfg.get("base_url") or ""))
-    model = str(cfg.get("model") or "gpt-4o-mini").strip()
-    timeout = max(2.0, min(20.0, float(cfg.get("timeout_seconds") or 6.0)))
-    image_b64 = base64.b64encode(jpeg_bytes).decode("ascii")
-    payload = {
-        "model": model,
-        "temperature": 0.7,
-        "max_tokens": 120,
-        "response_format": {"type": "json_object"},
-        "messages": [
-            {
-                "role": "system",
-                "content": (
-                    "你是游戏内社交相册助手。根据图片生成极其简短自然的中文帖子，"
-                    "不要使用生僻字、表情或复杂符号，只输出 JSON："
-                    '{"title":"4到8字短标题","body":"10到20字短正文"}。'
-                ),
-            },
-            {
-                "role": "user",
-                "content": [
-                    {"type": "text", "text": "为这张游戏截图配一个简短自然的标题和正文，字数尽量精简。"},
-                    {"type": "image_url", "image_url": {"url": f"data:image/jpeg;base64,{image_b64}"}},
-                ],
-            },
-        ],
-    }
-    headers = {"Content-Type": "application/json"}
-    if cfg.get("api_key"):
-        headers["Authorization"] = f"Bearer {cfg['api_key']}"
-    req = urllib.request.Request(
-        endpoint, data=json.dumps(payload).encode("utf-8"), headers=headers, method="POST"
-    )
-    try:
-        with urllib.request.urlopen(req, timeout=timeout) as resp:
-            response_data = json.loads(resp.read().decode("utf-8"))
-        content = response_data["choices"][0]["message"]["content"]
-        return _parse_llm_payload(content)
-    except (urllib.error.URLError, TimeoutError, ValueError, KeyError, IndexError, TypeError, OSError):
-        return None
+def pick_reply_content(
+    author_name: str = "",
+    *,
+    index: int | None = None,
+    replace_author: bool | None = None,
+    rng: random.Random | None = None,
+) -> str:
+    """Pick a reply from `OKNTE_PRESET_REPLIES` and optionally substitute the author's name."""
+    chooser = rng or random
+    if index is not None:
+        base_reply = OKNTE_PRESET_REPLIES[index % len(OKNTE_PRESET_REPLIES)]
+    else:
+        base_reply = chooser.choice(OKNTE_PRESET_REPLIES)
+    clean_author = str(author_name or "").strip()
+    if clean_author and clean_author != "呗主":
+        should_replace = chooser.random() < 0.4 if replace_author is None else replace_author
+        if should_replace:
+            base_reply = base_reply.replace("呗主", clean_author).replace("博主", clean_author)
+    return base_reply
 
 
 async def generate_bagel_caption(
-    game,
+    game=None,
     frame_pixels: object = None,
     *,
     exclude_titles: set[str] | None = None,
 ) -> tuple[str, str]:
-    """Use Vision LLM when enabled and responsive; otherwise fall back cleanly to the short corpus."""
-    ctx = getattr(game, "ctx", None) if game is not None else None
-    cfg = getattr(ctx, "vision_llm", None) if ctx is not None else None
-    if isinstance(cfg, dict) and cfg.get("enabled") and cfg.get("base_url") and cfg.get("model"):
-        jpeg_bytes = _encode_preview_jpeg(frame_pixels)
-        if jpeg_bytes:
-            generated = await asyncio.to_thread(_call_vision_llm_sync, cfg, jpeg_bytes)
-            if generated and (not exclude_titles or generated[0] not in exclude_titles):
-                return generated
+    """Select a clean, short `(title, body)` pair from the local corpus."""
     return pick_corpus_caption(exclude_titles)

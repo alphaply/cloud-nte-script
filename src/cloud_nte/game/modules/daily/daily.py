@@ -254,6 +254,42 @@ async def collect_activity_rewards(game, activity):
     return sorted(collected), reward_batches
 
 
+async def claim_battle_pass_f2(game: VisualGame) -> dict:
+    """Open F2 battle pass, claim completed mission groups and level rewards."""
+    await game.ensure_map()
+    await game.press("F2")
+    await game.wait_text(["历练奖赏", "环期任务"], (0, 0, 0.25, 0.12))
+    await game.tap(0.055, 0.345)
+    await game.wait_text("环期任务", (0, 0, 0.25, 0.12))
+    mission_claims = 0
+    for group in ("每日任务", "每周任务", "每期任务"):
+        tab = await game.find(group, (0.14, 0.22, 0.20, 0.45), fresh=True)
+        if tab:
+            await game.tap(tab.x, tab.y, settle=0.4)
+        button = await game.find(
+            ["全部领取", "领取全部", "一键领取"], (0.60, 0.76, 0.36, 0.16), fresh=True
+        ) or await game.find("领取", (0.76, 0.24, 0.20, 0.52), fresh=True)
+        if button:
+            await game.tap(button.x, button.y, settle=0.8)
+            await game.dismiss_reward()
+            mission_claims += 1
+    await game.tap(0.057, 0.233)
+    await game.wait_text("历练奖赏", (0, 0, 0.25, 0.12))
+    reward_claimed = False
+    # Claim button appears strictly to the left of 解锁精锐猎人补给; never tap unlock or buy-level.
+    claim_btn = await game.find(
+        ["全部领取", "领取全部", "一键领取", "领取奖励", "领取"],
+        (0.58, 0.75, 0.29, 0.14),
+        fresh=True,
+    )
+    if claim_btn:
+        await game.tap(claim_btn.x, claim_btn.y, settle=0.8)
+        await game.dismiss_reward()
+        reward_claimed = True
+    await game.capture_evidence("battle_pass_rewards")
+    return {"mission_claims": mission_claims, "reward_claimed": reward_claimed}
+
+
 async def activity_rewards(game: VisualGame):
     await game.guide("activity")
     activity = await read_activity(game)
@@ -268,18 +304,32 @@ async def activity_rewards(game: VisualGame):
         game.ctx.log(f"活跃度增加已确认：{before} → {activity}")
     collected, reward_batches = await collect_activity_rewards(game, activity)
     await game.capture_evidence("activity_rewards")
-    if not collected:
+    bp = (
+        await claim_battle_pass_f2(game)
+        if hasattr(game, "ensure_map") and hasattr(game, "press")
+        else {"mission_claims": 0, "reward_claimed": False}
+    )
+    bp_claimed = bool(bp["mission_claims"] or bp["reward_claimed"])
+    if not collected and not bp_claimed:
         message = (
-            f"当前活跃度 {activity}，尚未达到首档奖励"
+            f"当前活跃度 {activity}，尚未达到首档奖励且环期通行证暂无待领奖励"
             if activity < 20
-            else f"当前活跃度 {activity}，已解锁的奖励已经领取"
+            else f"当前活跃度 {activity}，已解锁的活跃度与环期通行证奖励已经领取"
         )
-        return skip(message, verified=True, activity=activity)
+        return skip(message, verified=True, activity=activity, battle_pass=bp)
+    parts = []
+    if collected:
+        parts.append(f"活跃度 {activity} 已领取 {'、'.join(map(str, collected))} 档奖励")
+    else:
+        parts.append(f"活跃度 {activity}（活跃度档位已领）")
+    if bp_claimed:
+        parts.append("已领取 F2 环期通行证任务及等级奖励")
     return complete(
-        f"活跃度 {activity}，已确认领取 {'、'.join(map(str, collected))} 档奖励",
+        "，".join(parts),
         activity=activity,
         thresholds=collected,
         reward_batches=reward_batches,
+        battle_pass=bp,
     )
 
 

@@ -2,13 +2,48 @@
 import { computed, nextTick, ref, watch } from 'vue'
 import { NButton } from 'naive-ui'
 import { type RunEvent } from './api'
-import { diagnosticEvent } from './runPresentation'
+import { diagnosticEvent, isBlankEvent } from './runPresentation'
 import EventFields from './EventFields.vue'
 
 const props = defineProps<{ events: RunEvent[]; diagnostic: boolean; visible: boolean }>()
-const entries = computed(() => props.events.filter(e => diagnosticEvent(e) === props.diagnostic))
+const entries = computed(() =>
+  props.events.filter(e => !isBlankEvent(e) && diagnosticEvent(e) === props.diagnostic)
+)
 const list = ref<HTMLElement>()
 const following = ref(true)
+
+const HIDDEN_DETAIL_KEYS = new Set([
+  'event_id',
+  'account_uid',
+  'module_id',
+  'recorded_at',
+  'template_png',
+  'message',
+  'region',
+  'task_phase',
+])
+
+function phaseBadge(event: RunEvent): string | null {
+  const tp = event.details?.task_phase as Record<string, any> | undefined
+  if (!tp || typeof tp !== 'object') return null
+  if (tp.index != null && tp.total != null) return `步骤 ${tp.index}/${tp.total}`
+  if (tp.phase === 'recovering') return '恢复主界面'
+  if (tp.phase === 'recovered') return '已恢复'
+  return null
+}
+
+function visibleDetails(event: RunEvent): Record<string, any> | null {
+  const details = event.details
+  if (!details || typeof details !== 'object') return null
+  const out: Record<string, any> = {}
+  for (const [k, v] of Object.entries(details)) {
+    if (HIDDEN_DETAIL_KEYS.has(k) || v == null) continue
+    if (typeof v === 'object' && !Array.isArray(v) && Object.keys(v).length === 0) continue
+    if (Array.isArray(v) && v.length === 0) continue
+    out[k] = v
+  }
+  return Object.keys(out).length ? out : null
+}
 
 function scrolled() {
   const el = list.value
@@ -46,11 +81,15 @@ watch(
     <div ref="list" class="stage-list" @scroll="scrolled">
       <div v-for="event in entries" :key="event.id" :class="['stage-line', event.level]">
         <time>{{ new Date(event.created_at * 1000).toLocaleTimeString('zh-CN', { hour12: false }) }}</time>
-        <span>{{ event.message }}</span>
-        <details v-if="Object.keys(event.details).length">
-          <summary>详细记录</summary>
-          <EventFields :value="event.details"/>
-        </details>
+        <div class="stage-body">
+          <div class="stage-head">
+            <span class="stage-msg">{{ event.message }}</span>
+            <span v-if="phaseBadge(event)" class="phase-badge">{{ phaseBadge(event) }}</span>
+          </div>
+          <div v-if="visibleDetails(event)" class="stage-details">
+            <EventFields :value="visibleDetails(event)!"/>
+          </div>
+        </div>
       </div>
       <p v-if="!entries.length" class="helper">{{ diagnostic ? '暂无诊断条目' : '暂无执行日志' }}</p>
     </div>
@@ -58,11 +97,15 @@ watch(
 </template>
 <style scoped>
 .timeline-wrap{position:relative}
-.follow-banner{display:flex;align-items:center;justify-content:space-between;gap:12px;padding:7px 12px;margin:8px 0;background:var(--accent-soft);border:1px solid var(--accent-border);border-radius:8px;font-size:12px;color:var(--accent)}
-.stage-list{max-height:420px;overflow:auto;padding-right:4px}
-.stage-line{display:grid;grid-template-columns:75px minmax(0,1fr);gap:5px 10px;padding:9px 0;border-bottom:1px solid var(--border);font-size:13px;color:var(--text)}
-.stage-line time{color:var(--muted);font-variant-numeric:tabular-nums}
-.stage-line.warning>span{color:var(--warning-text)}.stage-line.error>span{color:#ef4444}
-.stage-line details,.stage-line pre{grid-column:2}.stage-line summary{color:var(--muted);font-size:12px;cursor:pointer}
-.stage-line pre{overflow:auto;max-height:250px;margin:8px 0;background:var(--code-bg);color:var(--text-secondary);border:1px solid var(--border);border-radius:6px;padding:12px;font-size:12px}
+.follow-banner{display:flex;align-items:center;justify-content:space-between;gap:12px;padding:8px 14px;margin:8px 0;background:var(--accent-soft);border:1px solid var(--accent-border);border-radius:8px;font-size:13.5px;color:var(--accent)}
+.stage-list{max-height:600px;overflow:auto;padding-right:6px}
+.stage-line{display:grid;grid-template-columns:82px minmax(0,1fr);gap:6px 14px;padding:12px 4px;border-bottom:1px solid var(--border);font-size:14.5px;line-height:1.6;color:var(--text)}
+.stage-line time{color:var(--muted);font-variant-numeric:tabular-nums;font-size:13.5px;padding-top:1px}
+.stage-body{min-width:0;display:flex;flex-direction:column;gap:8px}
+.stage-head{display:flex;align-items:center;flex-wrap:wrap;gap:8px 10px}
+.stage-msg{word-break:break-word;font-weight:500}
+.stage-line.warning .stage-msg{color:var(--warning-text)}
+.stage-line.error .stage-msg{color:#ef4444;font-weight:600}
+.phase-badge{font-size:12px;line-height:1.2;padding:2px 8px;border-radius:999px;background:var(--accent-soft);border:1px solid var(--accent-border);color:var(--accent);font-weight:600;white-space:nowrap}
+.stage-details{padding:10px 12px;border-radius:8px;background:var(--surface-muted);border:1px solid var(--border)}
 </style>

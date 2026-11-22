@@ -465,10 +465,15 @@ class Controller:
                     else "已切换配置的备用计划"
                 )
                 self.event(db, run.id, label, details={event["type"]: event["details"]})
+            elif event["type"] == "combat_input":
+                continue
             elif event["type"] == "result":
                 active["result"] = event["result"]
             else:
-                self.event(db, run.id, event.get("message", ""), event.get("level", "info"))
+                message = (event.get("message") or "").strip()
+                details = event.get("details") or {}
+                if message or details:
+                    self.event(db, run.id, message, event.get("level", "info"), details)
 
     async def tick(self):
         async with self.tick_lock:

@@ -160,6 +160,35 @@ async def walk_to(
     raise TaskError("route_timeout", f"{route_label}达到移动上限，已释放按键")
 
 
+async def direct_fountain_approach(game):
+    """Follow OK-NTE's direct fountain alignment (a -> w) before axis calibration."""
+    from cloud_nte.game.common.movement import DirectionHold
+
+    if current := await allowance(game):
+        return {"remaining": current[0]}
+    hits = await game.markers("minimap_fountain", MINIMAP, fresh=True)
+    if len(hits) == 1 and hits[0].x * 1920 > 130:
+        await walk_to(
+            game,
+            "minimap_fountain",
+            (92, 140, 128, 195),
+            "a",
+            motion_limit=8,
+            missing_limit=6,
+            arrival_radius=95,
+        )
+    deadline = time.monotonic() + 25
+    async with DirectionHold(game.browser.input, "w") as hold:
+        while hold.moved < 8 and time.monotonic() < deadline:
+            if current := await allowance(game):
+                await hold.stop()
+                await game.capture_evidence("fountain_arrived")
+                return {"remaining": current[0]}
+            await hold.renew(min(0.55, 8 - hold.moved))
+            await asyncio.sleep(0.25)
+    return None
+
+
 async def fountain_open(game, config=None):
     await goto_domain(game, FarmTarget(category="weekly", target_name="墨菲克斯"))
     await game.browser.input.key_down("Alt")
@@ -179,15 +208,17 @@ async def fountain_open(game, config=None):
     await game.wait_map()
     await asyncio.sleep(1)
     await recenter(game)
-    await walk_to(game, "minimap_bookshop", (190, 198, 202, 212), "a", motion_limit=20)
+    await walk_to(game, "minimap_bookshop", (178, 185, 205, 215), "a", motion_limit=20, missing_limit=15)
     await recenter(game)
-    await walk_to(game, "minimap_bookshop", (172, 215, 178, 235), "a", motion_limit=8)
-    await walk_to(game, "minimap_bookshop", (80, 65, 116, 79), "w", motion_limit=38)
-    await game.browser.input.hold("d", 2)
+    await walk_to(game, "minimap_bookshop", (153, 194, 185, 235), "a", motion_limit=10, missing_limit=10)
+    await walk_to(game, "minimap_bookshop", (80, 55, 121, 86), "w", motion_limit=40, missing_limit=15)
+    await game.browser.input.hold("d", 1.2)
     await recenter(game)
     await walk_to(
-        game, "minimap_fountain", (80, 155, 175, 232), "w", motion_limit=30, arrival_radius=108
+        game, "minimap_fountain", (80, 155, 175, 232), "w", motion_limit=35, missing_limit=20, arrival_radius=108
     )
+    if direct := await direct_fountain_approach(game):
+        return direct
     return await approach_fountain(game)
 
 
