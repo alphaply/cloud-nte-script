@@ -42,6 +42,20 @@ def test_cue_type_selects_distinct_input(kind):
     assert matched_cue(np.zeros_like(pcm)) is None
 
 
+def test_matched_cue_details_applies_dodge_weight_priority(monkeypatch):
+    from cloud_nte.game.combat import audio_dodge
+
+    # Dodge ratio (0.14/0.13 * 1.25 = 1.346) beats close counter ratio (0.125/0.12 * 1.0 = 1.042).
+    monkeypatch.setattr(audio_dodge, "cue_scores", lambda _pcm: {"dodge": 0.14, "counter": 0.125})
+    kind, score_val, _ = audio_dodge.matched_cue_details(np.zeros(3200))
+    assert kind == "dodge" and score_val == 0.14
+
+    # Strongly dominant counter (0.30/0.12 * 1.0 = 2.50 > 1.26) wins over borderline dodge.
+    monkeypatch.setattr(audio_dodge, "cue_scores", lambda _pcm: {"dodge": 0.131, "counter": 0.30})
+    kind, score_val, _ = audio_dodge.matched_cue_details(np.zeros(3200))
+    assert kind == "counter" and score_val == 0.30
+
+
 async def test_audio_repeated_window_and_reconnect(monkeypatch):
     from cloud_nte.game.combat import audio_dodge
 

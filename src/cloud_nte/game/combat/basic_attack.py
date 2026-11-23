@@ -29,7 +29,7 @@ SURFACE = """() => {
 }"""
 
 
-async def basic_attack(game, duration, sleep=asyncio.sleep):
+async def basic_attack(game, duration, sleep=asyncio.sleep, *, ignore_interrupt=False):
     page = game.browser.page
     probe = os.getenv("CLOUD_NTE_ATTACK_PROBE") == "1" and not getattr(game, "attack_probe_saved", False)
     if probe:
@@ -44,13 +44,12 @@ async def basic_attack(game, duration, sleep=asyncio.sleep):
         verified = await page.evaluate(SURFACE)
         if not verified or verified["target"] != surface["target"] or not verified["centered"]:
             raise TaskError("combat_surface_changed", "普攻前游戏输入层发生变化")
-    interrupt = getattr(game, "audio_interrupt", None)
+    interrupt = None if ignore_interrupt else getattr(game, "audio_interrupt", None)
     if interrupt is not None and interrupt.is_set():
         return False
     down = time.monotonic()
     try:
         await page.mouse.down()
-        interrupt = getattr(game, 'audio_interrupt', None)
         if interrupt is None:
             await sleep(duration)
         else:

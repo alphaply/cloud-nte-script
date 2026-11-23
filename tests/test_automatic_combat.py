@@ -459,3 +459,113 @@ async def test_guide_waits_for_delayed_frame_after_scroll_without_extra_scrollin
     )
     assert game.scroll.await_count == 2  # Initial reset, then only one forward scroll.
     game.tap.assert_awaited_once_with(0.91, 0.714, settle=1.5)
+
+
+async def test_audio_counter_prioritizes_e_skill_then_dodge_then_attack(monkeypatch):
+    dispatched = []
+    observer = fake_observer(hud=hud(e=False))
+    observer.check = Mock()
+    monkeypatch.setattr(continuous_combat, "CombatObserver", lambda game: observer)
+
+    async def fake_execute(game, decision):
+        dispatched.append((decision.kind, decision.key, decision.cause))
+
+    monkeypatch.setattr(automatic_combat, "execute_input", fake_execute)
+
+    class ScriptedAudio:
+        def __init__(self):
+            self.interrupt = asyncio.Event()
+            self.until = 0.0
+            self.windows = self.non_silent = self.hits = 0
+            self.audio_path = "web_audio_output"
+            self.status = "active"
+            self.cue_hits = {"dodge": 0, "counter": 0}
+            self.detected_at = 0.0
+            self.kind = None
+
+        async def listen(self, game, on_dodge=None, *, on_cue=None):
+            # 1) Counter with E ready -> casts E skill
+            observer.hud = hud(e=True)
+            await on_cue("counter", time.monotonic(), 0.25, {"dodge": 0.0, "counter": 0.25})
+            # 2) Counter with E not ready -> falls back to dodge
+            observer.hud = hud(e=False)
+            await on_cue("counter", time.monotonic(), 0.24, {"dodge": 0.0, "counter": 0.24})
+            # 3) Immediate counter while both E and dodge cooldown active -> falls back to attack
+            await on_cue("counter", time.monotonic(), 0.23, {"dodge": 0.0, "counter": 0.23})
+            observer.outcome = "cleared"
+            await asyncio.Event().wait()
+
+    monkeypatch.setattr(continuous_combat, "AudioDodge", ScriptedAudio)
+    monkeypatch.setattr(continuous_combat, "close_reader", AsyncMock())
+    game = SimpleNamespace(
+        ctx=SimpleNamespace(combat_party=("测试",), emit=Mock(), log=Mock()),
+        browser=SimpleNamespace(input=SimpleNamespace(release=AsyncMock())),
+        capture_evidence=AsyncMock(),
+    )
+    result = await continuous_combat.fight(
+        game,
+        CombatConfig(auto_dodge=True),
+        evidence_prefix="counter_prio",
+        progress_reader=AsyncMock(return_value=(0, 1)),
+        advance=False,
+    )
+    assert [row for row in dispatched if row[2].startswith("audio_")] == [
+        ("skill", "e", "audio_counter"),
+        ("dodge", "d", "audio_counter_dodge"),
+        ("counter", "attack", "audio_counter_attack"),
+    ]
+    assert result["audio_counters"] == 3
+    assert result["skill_inputs"] == 1
+    assert result["dodges"] == 1
+
+
+async def test_audio_dodge_allows_moderate_frame_age_and_sets_planner_settle(monkeypatch):
+    dispatched = []
+    emitted = []
+    now = time.monotonic()
+    tiles = SimpleNamespace(captured_at=now - 1.3, frame_id=1, source="video_tiles")
+    observer = fake_observer(fresh=False, latest=tiles, hud=hud(e=False))
+    observer.check = Mock()
+    monkeypatch.setattr(continuous_combat, "CombatObserver", lambda game: observer)
+    monkeypatch.setattr(automatic_combat, "execute_input", AsyncMock(side_effect=lambda _g, d: dispatched.append(d)))
+
+    planner = RotationPlanner(("测试",), CombatConfig(auto_dodge=True))
+
+    class ScriptedAudio:
+        def __init__(self):
+            self.interrupt = asyncio.Event()
+            self.until = 0.0
+            self.windows = self.non_silent = self.hits = 0
+            self.audio_path = "media_stream"
+            self.status = "active"
+            self.cue_hits = {"dodge": 0, "counter": 0}
+            self.detected_at = 0.0
+            self.kind = None
+
+        async def listen(self, game, on_dodge=None, *, on_cue=None):
+            # 1.3s frame age must NOT suppress life-saving dodge; >2.5s DOES suppress.
+            await on_cue("dodge", time.monotonic(), 0.22, {"dodge": 0.22, "counter": 0.0})
+            tiles.captured_at = time.monotonic() - 3.0
+            await on_cue("dodge", time.monotonic(), 0.22, {"dodge": 0.22, "counter": 0.0})
+            observer.outcome = "cleared"
+            await asyncio.Event().wait()
+
+    monkeypatch.setattr(continuous_combat, "AudioDodge", ScriptedAudio)
+    monkeypatch.setattr(continuous_combat, "close_reader", AsyncMock())
+    game = SimpleNamespace(
+        ctx=SimpleNamespace(combat_party=("测试",), emit=emitted.append, log=Mock()),
+        browser=SimpleNamespace(input=SimpleNamespace(release=AsyncMock())),
+        capture_evidence=AsyncMock(),
+    )
+    await continuous_combat.fight(
+        game,
+        CombatConfig(auto_dodge=True),
+        evidence_prefix="dodge_settle",
+        progress_reader=AsyncMock(return_value=(0, 1)),
+        advance=False,
+        planner=planner,
+    )
+    assert len(dispatched) == 1 and dispatched[0].kind == "dodge"
+    assert planner.settle_until > time.monotonic() - 1.0
+    suppressed = [e for e in emitted if e.get("details", {}).get("kind") == "audio_dodge_suppressed"]
+    assert len(suppressed) == 1 and "已过期" in suppressed[0]["message"]

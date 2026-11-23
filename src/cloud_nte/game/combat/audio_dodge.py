@@ -229,12 +229,43 @@ def cue_scores(pcm):
     return scores
 
 
-def matched_cue(pcm):
+def matched_cue_details(
+    pcm,
+    *,
+    dodge_threshold: float = 0.13,
+    counter_threshold: float = 0.12,
+    dodge_weight: float = 1.25,
+    counter_weight: float = 1.0,
+) -> tuple[str | None, float, dict[str, float]]:
     scores = cue_scores(pcm)
-    for kind, threshold in (("dodge", .13), ("counter", .12)):
-        if scores[kind] > threshold:
-            return kind
-    return None
+    candidates = []
+    if scores["dodge"] > dodge_threshold:
+        candidates.append(("dodge", scores["dodge"], (scores["dodge"] / dodge_threshold) * dodge_weight))
+    if scores["counter"] > counter_threshold:
+        candidates.append(
+            ("counter", scores["counter"], (scores["counter"] / counter_threshold) * counter_weight)
+        )
+    if not candidates:
+        return None, 0.0, scores
+    kind, raw_score, _ = max(candidates, key=lambda item: (item[2], item[1]))
+    return kind, raw_score, scores
+
+
+def matched_cue(
+    pcm,
+    *,
+    dodge_threshold: float = 0.13,
+    counter_threshold: float = 0.12,
+    dodge_weight: float = 1.25,
+    counter_weight: float = 1.0,
+):
+    return matched_cue_details(
+        pcm,
+        dodge_threshold=dodge_threshold,
+        counter_threshold=counter_threshold,
+        dodge_weight=dodge_weight,
+        counter_weight=counter_weight,
+    )[0]
 
 
 async def close_reader(page):
@@ -298,7 +329,7 @@ class AudioDodge:
         self.audio_path = None
         self.cue_hits = {"dodge": 0, "counter": 0}
 
-    async def listen(self, game, on_dodge=None):
+    async def listen(self, game, on_dodge=None, *, on_cue=None):
         last_hit = {"dodge": -1., "counter": -1.}
         page = game.browser.page
         self.source = page
@@ -329,18 +360,26 @@ class AudioDodge:
                 self.non_silent += int(status == "active")
                 now = time.monotonic()
                 self.audio_path = row.get("source")
-                kind = matched_cue(pcm)
-                if (kind and now >= self.until and now-max(last_hit.values()) >= .25
-                        and now-last_hit[kind] >= (.3 if kind == "dodge" else 1.)):
+                kind, cue_score, all_scores = matched_cue_details(pcm)
+                if (kind and now >= self.until and now - max(last_hit.values()) >= .25
+                        and now - last_hit[kind] >= (.3 if kind == "dodge" else .6)):
                     self.kind = kind
                     self.hits += 1
                     self.cue_hits[kind] += 1
                     self.detected_at = now
-                    self.until = now+.25
+                    self.until = now + .25
                     self.interrupt.set()
                     last_hit[kind] = now
-                    game.ctx.log("检测到闪避提示音" if kind == "dodge" else "检测到反击提示音")
-                    if kind == "dodge" and on_dodge:
+                    game.ctx.log(
+                        f"检测到{'闪避' if kind == 'dodge' else '反击'}提示音（匹配度 {cue_score:.3f}）"
+                    )
+                    if on_cue is not None:
+                        self.until = 0.
+                        try:
+                            await on_cue(kind, now, cue_score, all_scores)
+                        finally:
+                            self.interrupt.clear()
+                    elif kind == "dodge" and on_dodge:
                         self.until = 0.
                         try:
                             await on_dodge(now)

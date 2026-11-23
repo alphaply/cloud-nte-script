@@ -3,6 +3,7 @@
 import asyncio
 import os
 import time
+from asyncio import Lock
 from contextlib import suppress
 from dataclasses import asdict, dataclass, field
 
@@ -172,30 +173,146 @@ async def fight(
     listener = None
     key_observer = None
     dodging = False
+    audio_priority = False
+    last_dodge_sent = -10.0
+    input_lock = Lock()
+    want_receipt = bool((getattr(game.ctx, "diagnostics", None) or {}).get("dodge_receipt"))
 
-    async def sound_dodge(detected_at):
-        # The audio consumer owns directional dodge input. A combat OCR or
-        # switch confirmation awaiting in the rotation cannot delay this path.
-        nonlocal dodging
+    async def on_audio_cue(kind, detected_at, cue_score, _all_scores):
+        # Audio actions preempt normal rotation and own the input lock so
+        # pending basic attacks or switch checks cannot delay dodge/counter.
+        nonlocal dodging, audio_priority, last_dodge_sent, pending_skill
         tiles, hud = observer.latest, observer.hud
         now = time.monotonic()
-        if (observer.error or observer.outcome or not tiles or not hud or not hud.active_slot
-                or not (hud.health_ratio or 0) > 0 or now-tiles.captured_at > .9
-                or takeover is not None or resume.pending_at is not None):
-            event("audio_dodge_suppressed", "闪避音命中，当前画面或角色不可操作")
+        reason = None
+        if getattr(observer, "error", None) or observer.outcome:
+            reason = "战斗已结束或观察异常"
+        elif takeover is not None:
+            reason = "特殊技能接管中"
+        elif resume.pending_at is not None:
+            reason = "战斗画面恢复中"
+        elif hud is not None and hud.health_ratio == 0:
+            reason = "当前角色已倒下"
+        elif tiles is None or now - tiles.captured_at > 2.5:
+            reason = "战斗帧已过期"
+        elif hud is None and not observer.gate:
+            reason = "非战斗有效画面"
+        if reason is not None:
+            game.ctx.log(
+                f"声音{'闪避' if kind == 'dodge' else '反击'}已抑制：{reason}（匹配度 {cue_score:.3f}）"
+            )
+            event(
+                "audio_dodge_suppressed",
+                f"声音{'闪避' if kind == 'dodge' else '反击'}已抑制：{reason}",
+                cue=kind,
+                reason=reason,
+                score=round(cue_score, 4),
+            )
             return
-        dodging = True
+        audio_priority = True
         try:
-            await execute_input(game, Decision("dodge", "d", "声音闪避", hud.active_slot))
-            sent = time.monotonic()
-            receipt = await dodge_key_receipt(key_observer) if key_observer else {}
-            stats["dodges"] += 1
-            event("audio_dodge_sent", "声音闪避已发键，游戏判定待核对",
-                  hit_to_dispatch_ms=round(1000*(now-detected_at), 1),
-                  dispatch_to_return_ms=round(1000*(sent-now), 1),
-                  boss_gate=observer.gate, game_feedback_confirmed=False, **receipt)
+            async with input_lock:
+                dodging = True
+                try:
+                    if (
+                        getattr(observer, "error", None)
+                        or observer.outcome
+                        or takeover is not None
+                        or resume.pending_at is not None
+                    ):
+                        return
+                    hud = observer.hud
+                    now = time.monotonic()
+                    if hud is not None and hud.health_ratio == 0:
+                        return
+                    active_slot = (
+                        hud.active_slot
+                        if hud and hud.active_slot in planner.slots
+                        else last_slot or next(iter(planner.slots))
+                    )
+                    slot_state = planner.slots.get(active_slot)
+                    if kind == "dodge":
+                        action = Decision("dodge", "d", "声音闪避", active_slot, cause="audio_dodge")
+                    else:
+                        # Counter priority: E skill > dodge > basic attack.
+                        has_e_mechanic = bool(slot_state and slot_state.profile.mechanics.get("e"))
+                        e_ready = bool(
+                            hud
+                            and hud.skill.ready
+                            and slot_state
+                            and not has_e_mechanic
+                            and now - slot_state.last_e >= 0.95
+                        )
+                        if e_ready:
+                            action = Decision(
+                                "skill",
+                                "e",
+                                "声音反击(E技能)",
+                                active_slot,
+                                hold_seconds=slot_state.profile.e_hold_seconds,
+                                cause="audio_counter",
+                            )
+                        elif now - last_dodge_sent >= 0.30:
+                            action = Decision(
+                                "dodge",
+                                "d",
+                                "声音反击(闪避)",
+                                active_slot,
+                                cause="audio_counter_dodge",
+                            )
+                        else:
+                            action = Decision(
+                                "counter",
+                                "attack",
+                                "声音反击(普攻)",
+                                active_slot,
+                                cause="audio_counter_attack",
+                            )
+                    dispatch_at = time.monotonic()
+                    if await execute_input(game, action) is False:
+                        return
+                    sent = time.monotonic()
+                    if kind == "counter":
+                        stats["audio_counters"] += 1
+                    if action.kind == "dodge":
+                        last_dodge_sent = sent
+                        prev_settle = planner.settle_until
+                        planner.sent(action, sent)
+                        planner.settle_until = max(prev_settle, sent + 0.18)
+                        stats["dodges"] += 1
+                    elif action.kind == "skill":
+                        if pending_skill:
+                            stats["unconfirmed_skill_inputs"] += 1
+                        pending_skill = (active_slot, action.key, dispatch_at)
+                        planner.sent(action, sent)
+                        stats["skill_inputs"] += 1
+                    receipt = (
+                        await dodge_key_receipt(key_observer)
+                        if (action.kind == "dodge" and key_observer and want_receipt)
+                        else {}
+                    )
+                    hit_ms = round(1000 * (dispatch_at - detected_at), 1)
+                    game.ctx.log(
+                        f"排轴输入：{action.reason}（匹配度 {cue_score:.3f}，响应 {hit_ms:.0f}ms）"
+                    )
+                    event(
+                        "audio_dodge_sent" if action.kind == "dodge" else "audio_counter_sent",
+                        f"{action.reason}已发键，游戏判定待核对",
+                        cue=kind,
+                        action=action.kind,
+                        key=action.key,
+                        score=round(cue_score, 4),
+                        hit_to_dispatch_ms=hit_ms,
+                        dispatch_to_return_ms=round(1000 * (sent - dispatch_at), 1),
+                        boss_gate=observer.gate,
+                        game_feedback_confirmed=False,
+                        **receipt,
+                    )
+                finally:
+                    dodging = False
         finally:
-            dodging = False
+            audio_priority = False
+
     try:
         progress = await read(game)
         for _ in range(6):
@@ -208,17 +325,19 @@ async def fight(
         if progress[0] == 0 and advance:
             await engage_visible_enemy(game, initial=True)
         if audio_enabled or os.getenv("CLOUD_NTE_AUDIO_OBSERVE") == "1":
-            if audio_enabled and getattr(game.browser, "page", None) is not None:
+            if audio_enabled and want_receipt and getattr(game.browser, "page", None) is not None:
                 key_observer = game.browser.page
                 await key_observer.evaluate(DODGE_KEYS)
             game.audio_interrupt = sound.interrupt if audio_enabled else None
-            listener = asyncio.create_task(sound.listen(game, sound_dodge if audio_enabled else None))
+            listener = asyncio.create_task(
+                sound.listen(game, on_cue=on_audio_cue if audio_enabled else None)
+            )
         await observer.start()
         while time.monotonic() - start < config.timeout_seconds:
             observer.check()
             if listener and listener.done():
                 listener.result()
-            if dodging:
+            if dodging or audio_priority or sound.interrupt.is_set():
                 await asyncio.sleep(.01)
                 continue
             now = time.monotonic()
@@ -314,7 +433,8 @@ async def fight(
             if resume.pending_at is not None:
                 await asyncio.sleep(0.02)
                 continue
-            if dodging:
+            if dodging or audio_priority or sound.interrupt.is_set():
+                await asyncio.sleep(0.01)
                 continue
             # Unknown combat state or old frames suspend input immediately.
             max_age = 0.35 if tiles and tiles.source == "video_tiles" else 0.9
@@ -403,13 +523,7 @@ async def fight(
                 pairs = "、".join(f"{i}↔{j}" for i, targets in partners.items() for j in targets if i < j)
                 event("reaction_roster", f"环合队伍　{roster}；预计可配对　{pairs or '暂未识别'}",
                       elements=list(hud.elements), partners=partners)
-            if audio_enabled and sound.until > time.monotonic() and sound.kind == "counter":
-                decision = Decision("counter", "attack", "声音反击", hud.active_slot)
-                cue_detected_at = sound.detected_at
-                sound.until = 0.
-            else:
-                decision = planner.decide(hud, now)
-            sound.interrupt.clear()
+            decision = planner.decide(hud, now)
             t_decide = time.monotonic()
             if decision.kind == "switch_failed":
                 raise TaskError(
@@ -420,62 +534,65 @@ async def fight(
             if decision.kind == "wait":
                 await asyncio.sleep(0.02)
                 continue
-            if decision.kind not in {"attack", "switch"}:
-                game.ctx.log("排轴输入：" + decision.reason)
-            if decision.kind == "switch":
-                event("switch_requested", decision.reason, slot=decision.slot, cause=decision.cause)
-            elif decision.cause == "switch_deferred":
-                event("switch_deferred", decision.reason, active_slot=decision.slot)
-            input_at = time.monotonic()
-            input_ages.append((input_at - tiles.captured_at) * 1000)
-            if decision.kind in {"attack", "jump_attack"}:
-                if last_attack is not None:
-                    attack_intervals.append((input_at - last_attack) * 1000)
-                last_attack = input_at
-            if decision.kind == "skill":
-                spec = planner.slots[decision.slot].profile.mechanics.get(decision.key)
-                if spec is not None:
-                    adapter = create_adapter(spec, names)
-                    takeover = SkillTakeover(spec, decision.slot, input_at)
-                    observer.set_mechanic(adapter, takeover.deadline)
-                    stats["special_entries"] += 1
-                    event(
-                        "special_entered",
-                        "特殊技能接管普通排轴",
-                        slot=decision.slot,
-                        interface=spec.interface,
-                        trigger=decision.key,
-                    )
-                if pending_skill:
-                    stats["unconfirmed_skill_inputs"] += 1
-                pending_skill = (hud.active_slot, decision.key, input_at)
-                if switch_confirmed_at is not None:
-                    switch_skill_delays.append((input_at - switch_confirmed_at) * 1000)
-                    switch_confirmed_at = None
-            if decision.kind == "skill" and decision.key == "q":
-                observer.ultimate_sent_at = time.monotonic()
-            if await execute_input(game, decision) is False:
-                continue
-            t_input_sent = time.monotonic()
-            if decision.kind == "counter":
-                event("audio_counter_sent", "声音反击已发出左键，游戏判定待核对",
-                      input_time=t_input_sent, hit_to_dispatch_ms=round((input_at-cue_detected_at)*1000, 1),
-                      dispatch_to_return_ms=round((t_input_sent-input_at)*1000, 1), game_feedback_confirmed=False)
-            latency.record_cycle(
-                t_frame=t_frame,
-                t_detect=t_detect,
-                t_decide=t_decide,
-                t_input_sent=t_input_sent,
-                frame_ms=getattr(tiles, "latency_ms", None),
-                expect_effect=decision.kind in {"skill", "switch"},
-            )
-            planner.sent(decision, t_input_sent)
-            counter = {"skill": "skill_inputs", "dodge": "dodges", "attack": "attack_clicks",
-                       "counter": "audio_counters", "jump_attack": "attack_clicks"}.get(
-                decision.kind
-            )
-            if counter:
-                stats[counter] += 1
+            async with input_lock:
+                if dodging or audio_priority or sound.interrupt.is_set():
+                    await asyncio.sleep(0.01)
+                    continue
+                if decision.kind not in {"attack", "switch"}:
+                    game.ctx.log("排轴输入：" + decision.reason)
+                if decision.kind == "switch":
+                    event("switch_requested", decision.reason, slot=decision.slot, cause=decision.cause)
+                elif decision.cause == "switch_deferred":
+                    event("switch_deferred", decision.reason, active_slot=decision.slot)
+                input_at = time.monotonic()
+                input_ages.append((input_at - tiles.captured_at) * 1000)
+                if decision.kind in {"attack", "jump_attack"}:
+                    if last_attack is not None:
+                        attack_intervals.append((input_at - last_attack) * 1000)
+                    last_attack = input_at
+                if decision.kind == "skill":
+                    spec = planner.slots[decision.slot].profile.mechanics.get(decision.key)
+                    if spec is not None:
+                        adapter = create_adapter(spec, names)
+                        takeover = SkillTakeover(spec, decision.slot, input_at)
+                        observer.set_mechanic(adapter, takeover.deadline)
+                        stats["special_entries"] += 1
+                        event(
+                            "special_entered",
+                            "特殊技能接管普通排轴",
+                            slot=decision.slot,
+                            interface=spec.interface,
+                            trigger=decision.key,
+                        )
+                    if pending_skill:
+                        stats["unconfirmed_skill_inputs"] += 1
+                    pending_skill = (hud.active_slot, decision.key, input_at)
+                    if switch_confirmed_at is not None:
+                        switch_skill_delays.append((input_at - switch_confirmed_at) * 1000)
+                        switch_confirmed_at = None
+                if decision.kind == "skill" and decision.key == "q":
+                    observer.ultimate_sent_at = time.monotonic()
+                if await execute_input(game, decision) is False:
+                    continue
+                t_input_sent = time.monotonic()
+                latency.record_cycle(
+                    t_frame=t_frame,
+                    t_detect=t_detect,
+                    t_decide=t_decide,
+                    t_input_sent=t_input_sent,
+                    frame_ms=getattr(tiles, "latency_ms", None),
+                    expect_effect=decision.kind in {"skill", "switch"},
+                )
+                planner.sent(decision, t_input_sent)
+                counter = {
+                    "skill": "skill_inputs",
+                    "dodge": "dodges",
+                    "attack": "attack_clicks",
+                    "counter": "audio_counters",
+                    "jump_attack": "attack_clicks",
+                }.get(decision.kind)
+                if counter:
+                    stats[counter] += 1
         await game.capture_evidence(evidence_prefix + "_timeout")
         raise TaskError("combat_timeout", "自动排轴达到单场时限，停止当前挑战")
     except TaskError as error:

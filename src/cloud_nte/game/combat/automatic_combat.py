@@ -77,10 +77,14 @@ async def prepare(game, config, *, force=False, team_slot=None):
 
 async def execute_input(game, decision):
     control = game.browser.input
+    interrupt = getattr(game, "audio_interrupt", None)
     if decision.kind in {"attack", "jump_attack", "counter"}:
+        ignore_interrupt = decision.kind == "counter"
         if decision.kind == "jump_attack":
+            if interrupt is not None and interrupt.is_set():
+                return False
             await control.hold("Space", .08)
-        if await basic_attack(game, .06, asyncio.sleep) is False:
+        if await basic_attack(game, .06, asyncio.sleep, ignore_interrupt=ignore_interrupt) is False:
             return False
         await asyncio.sleep(0.02)
     elif decision.kind == "dodge":
@@ -98,6 +102,8 @@ async def execute_input(game, decision):
                 await keyboard.up(decision.key)
             raise
     elif decision.kind in {"switch", "skill"}:
+        if decision.cause != "audio_counter" and interrupt is not None and interrupt.is_set():
+            return False
         await control.hold(decision.key, decision.hold_seconds)
     else:
         await asyncio.sleep(0.15)
