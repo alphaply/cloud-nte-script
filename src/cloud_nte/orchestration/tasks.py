@@ -224,7 +224,7 @@ async def enter_world(ctx: TaskContext):
                     bounds["y"] + bounds["height"] * y,
                     delay=80,
                 )
-                next_click = time.monotonic() + 8
+                next_click = time.monotonic() + 3
                 if update_failed:
                     update_attempts += 1
                     ctx.log(f"识别到云游戏客户端更新失败，已重试（第 {update_attempts} 次）")
@@ -232,23 +232,27 @@ async def enter_world(ctx: TaskContext):
                     attempts += 1
                     ctx.log(f"已点击标题画面的“进入游戏”（第 {attempts} 次），等待地图确认")
                 break
-        await asyncio.sleep(2)
+        await asyncio.sleep(1)
     if attempts:
         raise TaskError("world_load_timeout", "进入游戏等待时限内未确认地图；已停止后续输入")
     raise TaskError("title_not_found", "90 秒内未识别到地图或标题画面的进入游戏按钮；请查看画面")
 
 
 def map_hud_ready(top: dict, bottom: dict) -> bool:
-    hotkeys = {text.strip().upper() for text in top["texts"]}
+    hotkeys = {
+        token
+        for text in top["texts"]
+        for token in re.findall(r"(?<![A-Z])(?:ESC|F[1-4]|[BC])(?![A-Z0-9])", text.upper())
+    }
     # Cloud compression can turn the health slash into "1"; the ROI excludes UID text.
     health = any(
         re.search(r"\d+\s*[/|]\s*\d+", text) or len(re.sub(r"\D", "", text)) >= 6
         for text in bottom["texts"]
     )
     actions = {"F1", "F2", "F3", "F4", "B", "C"}
-    # Bright street scenery can hide the ESC label while all six neighbouring
+    # Bright street scenery can hide ESC or a single key label while neighbouring
     # controls and the numeric health bar remain legible.
-    return health and (actions <= hotkeys or ("ESC" in hotkeys and len(hotkeys & actions) >= 3))
+    return health and (len(hotkeys & actions) >= 5 or ("ESC" in hotkeys and len(hotkeys & actions) >= 3))
 
 
 async def recognize_map(vision: Vision, frame) -> bool:

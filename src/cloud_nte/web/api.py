@@ -373,11 +373,30 @@ def create_app(settings: Settings | None = None, worker_target=None) -> FastAPI:
                 raise HTTPException(404, "没有留存的游戏截图")
             result = run.result or {}
             filename = name or run.id + ".png"
-            allowed = [
+            allowed = {
                 result.get("artifact"),
                 *result.get("input_evidence", {}).values(),
                 *result.get("evidence", {}).values(),
-            ]
+            }
+            for step in result.get("steps") or ():
+                if isinstance(step, dict) and isinstance(step.get("details"), dict):
+                    step_details = step["details"]
+                    for key in ("screenshot", "recovery_screenshot", "entry_evidence"):
+                        val = step_details.get(key)
+                        if isinstance(val, str):
+                            allowed.add(val)
+            if filename not in allowed:
+                for details in db.scalars(
+                    select(RunEvent.details).where(RunEvent.run_id == run_id)
+                ):
+                    if not isinstance(details, dict):
+                        continue
+                    for container in (details, details.get("details"), details.get("task_phase")):
+                        if isinstance(container, dict):
+                            for key in ("screenshot", "recovery_screenshot", "entry_evidence"):
+                                val = container.get(key)
+                                if isinstance(val, str):
+                                    allowed.add(val)
             if (
                 filename not in allowed
                 or not filename.startswith(run.id)

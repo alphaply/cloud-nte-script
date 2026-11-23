@@ -1,8 +1,12 @@
 from types import SimpleNamespace
 from unittest.mock import AsyncMock
 
+import pytest
+
 from cloud_nte.game import runner
+from cloud_nte.game.common.visual import VisualGame
 from cloud_nte.orchestration import tasks
+from cloud_nte.planning.routine import RoutineConfig
 from cloud_nte.runtime.browser import TaskError
 
 
@@ -37,3 +41,127 @@ async def test_lost_video_keeps_last_verified_game_frame_and_failure_stage(monke
     operation.assert_not_awaited()
     browser.input.release.assert_awaited_once()
     site.exit_game.assert_awaited_once()
+
+
+async def test_step_failure_captures_required_screenshot_even_when_diagnostics_disabled(
+    monkeypatch, tmp_path
+):
+    emitted = []
+    game = object.__new__(VisualGame)
+    game.ctx = SimpleNamespace(
+        run_id="run1",
+        artifact_dir=tmp_path,
+        diagnostics={"screenshots": False},
+        emit=emitted.append,
+        _last_game_frame=None,
+    )
+    game.evidence = {}
+    game.current = None
+    game.frame = AsyncMock(return_value=SimpleNamespace(data=b"live-error-png"))
+    game.browser = SimpleNamespace(input=SimpleNamespace(release=AsyncMock()))
+    game.ensure_map = AsyncMock()
+
+    monkeypatch.setattr(
+        runner, "courier", AsyncMock(side_effect=TaskError("panel_unknown", "未识别到订单页"))
+    )
+    result = await runner.execute_steps(game, RoutineConfig(), ["courier"])
+    shot = result["steps"][0]["details"]["screenshot"]
+    assert shot == "run1_courier_failed.png"
+    assert (tmp_path / shot).read_bytes() == b"live-error-png"
+    assert game.evidence["courier_failed"] == shot
+    step_events = [e for e in emitted if e.get("type") == "step_result"]
+    assert step_events[-1]["details"]["details"]["screenshot"] == shot
+
+
+async def test_step_failure_falls_back_to_cached_frame_when_live_capture_fails(
+    monkeypatch, tmp_path
+):
+    game = object.__new__(VisualGame)
+    game.ctx = SimpleNamespace(
+        run_id="run2",
+        artifact_dir=tmp_path,
+        diagnostics={"screenshots": False},
+        emit=lambda event: None,
+        _last_game_frame=b"cached-frame-png",
+    )
+    game.evidence = {}
+    game.current = None
+    game.frame = AsyncMock(side_effect=TaskError("no_video", "画面中断"))
+    game.browser = SimpleNamespace(input=SimpleNamespace(release=AsyncMock()))
+    game.ensure_map = AsyncMock()
+
+    monkeypatch.setattr(
+        runner, "courier", AsyncMock(side_effect=TaskError("panel_unknown", "未识别到订单页"))
+    )
+    result = await runner.execute_steps(game, RoutineConfig(), ["courier"])
+    shot = result["steps"][0]["details"]["screenshot"]
+    assert shot == "run2_courier_failed.png"
+    assert (tmp_path / shot).read_bytes() == b"cached-frame-png"
+    assert game.evidence["courier_failed"] == shot
+
+
+async def test_waiting_login_step_error_does_not_capture_screenshot(monkeypatch, tmp_path):
+    game = SimpleNamespace(
+        ctx=SimpleNamespace(
+            run_id="run3",
+            artifact_dir=tmp_path,
+            diagnostics={"screenshots": True},
+            emit=lambda event: None,
+            _last_game_frame=b"should-not-write",
+        ),
+        evidence={},
+        capture_evidence=AsyncMock(),
+    )
+    monkeypatch.setattr(
+        runner,
+        "courier",
+        AsyncMock(side_effect=TaskError("login_expired", "登录已过期", "waiting_login")),
+    )
+    with pytest.raises(TaskError) as exc:
+        await runner.execute_steps(game, RoutineConfig(), ["courier"])
+    assert exc.value.status == "waiting_login"
+    game.capture_evidence.assert_not_awaited()
+    assert list(tmp_path.glob("*.png")) == []
+
+
+def test_weekly_reward_and_controller_json_safe_handle_numpy_float32(monkeypatch):
+    import json
+
+    import numpy as np
+
+    from cloud_nte.game.modules.stamina import weekly_reward
+    from cloud_nte.orchestration.controller import _json_safe
+
+    preds = np.zeros((5, 1), dtype=np.float32)
+    preds[0, 0] = np.float32(320.0)
+    preds[1, 0] = np.float32(240.0)
+    preds[2, 0] = np.float32(40.0)
+    preds[3, 0] = np.float32(60.0)
+    preds[4, 0] = np.float32(0.85)
+
+    class FakeModel:
+        def __init__(self, out):
+            self._out = out
+
+        def input(self):
+            return SimpleNamespace(shape=(1, 3, 640, 640))
+
+        def output(self):
+            return "out"
+
+        def __call__(self, blob):
+            return {"out": [self._out]}
+
+    monkeypatch.setattr(weekly_reward, "detector", lambda: FakeModel(preds))
+    frame = SimpleNamespace(
+        width=1920,
+        height=1080,
+        pixels=np.zeros((1080, 1920, 3), dtype=np.uint8),
+    )
+    hit = weekly_reward._candidate(frame, full_view=True)
+    assert hit is not None
+    assert all(type(getattr(hit, attr)) is float for attr in ("score", "x", "y", "width", "height"))
+
+    payload = _json_safe({"waypoints": [{"x": np.float32(0.512), "y": np.float32(0.384)}]})
+    assert type(payload["waypoints"][0]["x"]) is float
+    json.dumps(payload)

@@ -47,6 +47,25 @@ def next_occurrence(cron: str, timezone: str, now: float) -> float:
     return stamp.timestamp()
 
 
+def _json_safe(value):
+    if value is None or isinstance(value, (bool, int, str)):
+        return value
+    if isinstance(value, float):
+        return value if math.isfinite(value) else None
+    if isinstance(value, os.PathLike):
+        return os.fspath(value)
+    if hasattr(value, "item") and callable(value.item):
+        try:
+            return _json_safe(value.item())
+        except Exception:
+            pass
+    if isinstance(value, dict):
+        return {str(k): _json_safe(v) for k, v in value.items()}
+    if isinstance(value, (list, tuple)):
+        return [_json_safe(item) for item in value]
+    return value
+
+
 class Controller:
     def __init__(self, settings, sessions, target=worker_main):
         self.settings, self.sessions, self.target = settings, sessions, target
@@ -61,7 +80,7 @@ class Controller:
         self.last_cleanup = 0.0
 
     def event(self, db, run_id, message, level="info", details=None):
-        db.add(RunEvent(run_id=run_id, message=message, level=level, details=details or {}))
+        db.add(RunEvent(run_id=run_id, message=message, level=level, details=_json_safe(details or {})))
 
     @property
     def active(self):
@@ -288,7 +307,7 @@ class Controller:
         self.persist_metrics(db, run.id, force=True)
         run.status, run.result, run.finished_at = (
             status,
-            recover_progress(db, run.id, result),
+            _json_safe(recover_progress(db, run.id, result)),
             time.time(),
         )
         account = db.get(Account, run.account_id)
@@ -298,12 +317,29 @@ class Controller:
             if run.task_id == "login" and result.get("identity"):
                 account.expected_uid = account.expected_uid or result["identity"]
             account.auth_status = "ready"
+        event_details = {"status": status}
+        if status == "failed":
+            evidence = result.get("evidence") if isinstance(result.get("evidence"), dict) else {}
+            terminal_shot = next(
+                (
+                    candidate
+                    for candidate in (
+                        result.get("artifact"),
+                        evidence.get("game_task_failed"),
+                        evidence.get("last_game_frame"),
+                    )
+                    if isinstance(candidate, str) and candidate
+                ),
+                None,
+            )
+            if terminal_shot:
+                event_details["screenshot"] = terminal_shot
         self.event(
             db,
             run.id,
             result.get("message", "任务结束"),
             "error" if status == "failed" else "info",
-            {"status": status},
+            event_details,
         )
 
     def drain_events(self, db, run, active):
@@ -373,7 +409,13 @@ class Controller:
             elif event["type"] == "task_phase":
                 self.metrics["task_phase"] = {"message": event["message"], **event["details"]}
                 active.setdefault("metrics", {})["task_phase"] = self.metrics["task_phase"]
-                self.event(db, run.id, event["message"], details={"task_phase": event["details"]})
+                self.event(
+                    db,
+                    run.id,
+                    event["message"],
+                    event.get("level", "info"),
+                    details={"task_phase": event["details"]},
+                )
             elif event["type"] == "cloud_queue":
                 self.metrics["cloud_queue"] = event["details"]
                 active.setdefault("metrics", {})["cloud_queue"] = event["details"]

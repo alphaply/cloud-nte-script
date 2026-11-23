@@ -593,8 +593,8 @@ onBeforeUnmount(() => {
               <div class="record-tabs" role="tablist">
                 <button v-for="item in recordTabs" :key="item" role="tab" :aria-selected="recordTab === item" @click="recordTab = item">{{ item }}</button>
               </div>
-              <RunTimeline v-show="recordTab === '执行日志'" :events="logEvents" :diagnostic="false" :visible="recordTab === '执行日志'"/>
-              <RunTimeline v-show="recordTab === '诊断日志'" :events="logEvents" diagnostic :visible="recordTab === '诊断日志'"/>
+              <RunTimeline v-show="recordTab === '执行日志'" :events="logEvents" :diagnostic="false" :visible="recordTab === '执行日志'" :run-id="detail.id"/>
+              <RunTimeline v-show="recordTab === '诊断日志'" :events="logEvents" diagnostic :visible="recordTab === '诊断日志'" :run-id="detail.id"/>
               <template v-if="recordTab === '执行结果'">
                 <RunReport :run-id="detail.id" :result="detail.result || {}" :events="logEvents"/>
                 <p v-if="!detail.result" class="helper">任务结束后显示结算和逐项结果。</p>

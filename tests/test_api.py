@@ -141,6 +141,49 @@ def test_game_evidence_is_authenticated_and_scoped(client, account, app, setting
     assert client.get(url, params={"name": filename}).status_code == 401
 
 
+def test_running_event_failure_screenshots_are_accessible_before_run_finishes(
+    client, account, app, settings
+):
+    with app.state.sessions.begin() as db:
+        run = Run(account_id=account["id"], task_id="daily_routine", status="running", result=None)
+        db.add(run)
+        db.flush()
+        run_id = run.id
+        step_shot = f"{run_id}_courier_failed.png"
+        recovery_shot = f"{run_id}_courier_recovery_failed.png"
+        unreferenced = f"{run_id}_other.png"
+        db.add(
+            RunEvent(
+                run_id=run_id,
+                level="error",
+                message="物流派遣：页面异常",
+                details={"step": "courier", "details": {"screenshot": step_shot}},
+            )
+        )
+        db.add(
+            RunEvent(
+                run_id=run_id,
+                level="warning",
+                message="物流派遣后未能恢复主界面",
+                details={
+                    "task_phase": {
+                        "phase": "recovery_failed",
+                        "recovery_screenshot": recovery_shot,
+                    }
+                },
+            )
+        )
+    (settings.data_dir / "artifacts" / step_shot).write_bytes(b"step-fail-png")
+    (settings.data_dir / "artifacts" / recovery_shot).write_bytes(b"recovery-fail-png")
+    (settings.data_dir / "artifacts" / unreferenced).write_bytes(b"secret-png")
+    url = f"/api/v1/runs/{run_id}/artifact"
+    assert client.get(url, params={"name": step_shot}).content == b"step-fail-png"
+    assert client.get(url, params={"name": recovery_shot}).content == b"recovery-fail-png"
+    assert client.get(url, params={"name": unreferenced}).status_code == 404
+    client.post("/api/v1/auth/logout")
+    assert client.get(url, params={"name": step_shot}).status_code == 401
+
+
 @pytest.mark.parametrize("task_id", ["login", "daily_routine"])
 def test_live_view_release_is_limited_to_manual_login(client, account, app, task_id):
     with app.state.sessions.begin() as db:

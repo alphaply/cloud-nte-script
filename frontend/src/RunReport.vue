@@ -39,8 +39,19 @@ const planLabels:Record<string,string>={cultivation:'游戏内培养计划',cult
 const combatReports=computed(()=>collectCombatReports(props.result,props.events))
 const categories:Record<string,string>={character_exp:'角色经验',arc_exp:'弧盘经验',coins:'甲硬币',ability:'异能升级材料',arc:'弧盘突破材料',console:'空幕',weekly:'异象巡礼',hunter:'异象追猎'}
 const evidence=computed(()=>({...props.result.input_evidence,...props.result.evidence}))
-const stages:Record<string,string>={before:'输入前',menu:'菜单展开',restored:'菜单收起',moved:'移动后',camera:'视角输入后',coffee_report:'收菜结果',mail_reward:'邮件奖励',activity_rewards:'活跃度奖励',battle_pass_tasks:'环期任务',battle_pass_free:'免费环期奖励',weekly_allowance:'本周领奖次数',cultivation_plan:'培养计划',game_task_failed:'停止时的游戏画面',furniture_empty:'家具领取次数',furniture_reward:'家具奖励'}
-function evidenceLabel(stage:string|number){const key=String(stage);return stages[key]||(key.startsWith('domain_reward_')?'副本领奖 '+key.slice(14):key.startsWith('weekly_reward_')?'周本领奖 '+key.slice(14):key)}
+const stages:Record<string,string>={before:'输入前',menu:'菜单展开',restored:'菜单收起',moved:'移动后',camera:'视角输入后',coffee_report:'收菜结果',mail_reward:'邮件奖励',activity_rewards:'活跃度奖励',battle_pass_tasks:'环期任务',battle_pass_free:'免费环期奖励',weekly_allowance:'本周领奖次数',cultivation_plan:'培养计划',game_task_failed:'停止时的游戏画面',last_game_frame:'停止时的最后画面',furniture_empty:'家具领取次数',furniture_reward:'家具奖励'}
+const stepNames:Record<string,string>={mail:'邮件',coffee:'咖啡与收菜',furniture:'家具收益',courier:'物流派遣',pearls:'珍珠贝',fountain:'许愿池',gifts:'好感赠礼',activity_rewards:'活跃度奖励',bagel:'呗果日常',stamina:'清体力',weekly:'异象巡礼',witch:'魔女之家',heist:'粉爪大劫案',overworld:'废弃演训场',city_vitality:'店长特供'}
+function evidenceLabel(stage:string|number){
+  const key=String(stage)
+  if(stages[key])return stages[key]
+  if(key.startsWith('domain_reward_'))return '副本领奖 '+key.slice(14)
+  if(key.startsWith('weekly_reward_'))return '周本领奖 '+key.slice(14)
+  const recoveryMatch=key.match(/^([a-z0-9_]+)_recovery_failed(?:_(\d+))?$/)
+  if(recoveryMatch)return `${stepNames[recoveryMatch[1]!]||recoveryMatch[1]} 恢复主界面失败${recoveryMatch[2]?' #'+recoveryMatch[2]:''}`
+  const failMatch=key.match(/^([a-z0-9_]+)_failed(?:_(\d+))?$/)
+  if(failMatch)return `${stepNames[failMatch[1]!]||failMatch[1]} 失败现场${failMatch[2]?' #'+failMatch[2]:''}`
+  return key
+}
 function artifact(file:string, runId=props.runId){return apiPath(`/runs/${encodeURIComponent(runId)}/artifact?name=${encodeURIComponent(file)}`)}
 </script>
 <template>
@@ -49,6 +60,16 @@ function artifact(file:string, runId=props.runId){return apiPath(`/runs/${encode
     <div v-for="step in result.steps" :key="step.module_id||step.step" class="step-outcome">
       <div><b>{{step.name}}</b><NTag size="small" :type="step.status==='failed'?'error':step.status==='partial'?'warning':step.verified?'success':'default'">{{statusLabels[step.status]||step.status}}</NTag></div>
       <p>{{step.message}}</p><small><span v-if="step.elapsed_seconds!=null">耗时 {{durationLabel(step.elapsed_seconds)}} · </span>{{step.verified?'已核对游戏状态':step.details?.reward_verified?'奖励已确认，收尾未完成':'尚未确认完成'}}<span v-if="step.code"> · {{step.code}}</span></small>
+      <div v-if="step.details?.screenshot || step.details?.recovery_screenshot" class="step-shot-links">
+        <template v-if="step.details?.screenshot">
+          <a :href="artifact(step.details.screenshot)" target="_blank" rel="noopener">查看报错截图</a>
+          <a :href="artifact(step.details.screenshot)" :download="step.details.screenshot">下载截图</a>
+        </template>
+        <template v-if="step.details?.recovery_screenshot">
+          <a :href="artifact(step.details.recovery_screenshot)" target="_blank" rel="noopener">查看恢复失败截图</a>
+          <a :href="artifact(step.details.recovery_screenshot)" :download="step.details.recovery_screenshot">下载恢复截图</a>
+        </template>
+      </div>
     </div>
   </section>
   <section v-for="(step,index) in patrolReports" :key="'patrol-'+index" class="plan-report">
@@ -118,6 +139,6 @@ function artifact(file:string, runId=props.runId){return apiPath(`/runs/${encode
   <details v-if="Object.keys(result).length" class="raw-result"><summary>完整结果数据</summary><pre>{{JSON.stringify(result,null,2)}}</pre></details>
 </template>
 <style scoped>
-.step-report,.plan-report{margin-top:20px}.step-outcome{padding:14px 0;border-bottom:1px solid var(--border)}.step-outcome>div{display:flex;justify-content:space-between;gap:14px}.step-outcome p{margin:7px 0}.step-outcome small,.plan-report small{color:var(--muted)}.evidence-grid{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:16px;margin:20px 0}.evidence-grid a{color:var(--text-secondary);text-decoration:none}.evidence-grid img{display:block;width:100%;border-radius:8px;margin-top:7px}.report-table{overflow:auto;margin:12px 0}.report-table table{width:100%;border-collapse:collapse}.report-table th,.report-table td{text-align:left;padding:10px;border-bottom:1px solid var(--border)}.raw-result{margin-top:20px}.raw-result summary{cursor:pointer;color:var(--muted)}.raw-result pre{max-height:400px;overflow:auto;font-size:12px;background:var(--code-bg);color:var(--text-secondary);border:1px solid var(--border);padding:14px;border-radius:8px}
+.step-report,.plan-report{margin-top:20px}.step-outcome{padding:14px 0;border-bottom:1px solid var(--border)}.step-outcome>div{display:flex;justify-content:space-between;gap:14px}.step-outcome p{margin:7px 0}.step-outcome small,.plan-report small{color:var(--muted)}.step-shot-links{display:flex;flex-wrap:wrap;gap:12px;margin-top:6px;font-size:12.5px}.step-shot-links a{color:var(--accent);text-decoration:none}.step-shot-links a:hover{text-decoration:underline}.evidence-grid{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:16px;margin:20px 0}.evidence-grid a{color:var(--text-secondary);text-decoration:none}.evidence-grid img{display:block;width:100%;border-radius:8px;margin-top:7px}.report-table{overflow:auto;margin:12px 0}.report-table table{width:100%;border-collapse:collapse}.report-table th,.report-table td{text-align:left;padding:10px;border-bottom:1px solid var(--border)}.raw-result{margin-top:20px}.raw-result summary{cursor:pointer;color:var(--muted)}.raw-result pre{max-height:400px;overflow:auto;font-size:12px;background:var(--code-bg);color:var(--text-secondary);border:1px solid var(--border);padding:14px;border-radius:8px}
 @media(max-width:600px){.evidence-grid{grid-template-columns:1fr}}
 </style>

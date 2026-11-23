@@ -193,7 +193,7 @@ def worker_main(spec: dict, events, commands, cancel):
             except Exception:
                 # Only game pixels belonging to the verified account may be saved.
                 # Login pages, input fields and CAPTCHA frames are never retained.
-                if spec["task_id"] not in {"login", "manual_play"} and spec.get("expected_uid") and spec.get("diagnostics", {}).get("screenshots", True):
+                if spec["task_id"] not in {"login", "manual_play"} and spec.get("expected_uid"):
                     try:
                         site = CloudSite(browser)
                         if await site.identity() == spec["expected_uid"]:

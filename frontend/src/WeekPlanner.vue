@@ -319,7 +319,7 @@ async function estimate(){
 <style>
 .week-workspace {
   color: var(--text);
-  max-width: 1180px;
+  width: 100%;
 }
 
 .week-account-bar,

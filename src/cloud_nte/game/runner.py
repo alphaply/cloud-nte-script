@@ -1,9 +1,12 @@
 """Run browser game modules with one shared frame/OCR context and bounded cloud time."""
 
 import asyncio
+import re
 import time
 from dataclasses import asdict
 from datetime import datetime, timezone
+from pathlib import Path
+from typing import Any
 
 from playwright.async_api import TimeoutError as BrowserTimeoutError
 from pydantic import Field, model_validator
@@ -127,6 +130,60 @@ async def inspect_plan(game, config):
     }
 
 
+async def _capture_failure_evidence(game: Any, base_label: str) -> str | None:
+    """Capture a required failure screenshot, falling back to cached frame bytes."""
+    evidence = getattr(game, "evidence", None)
+    evidence_dict = evidence if isinstance(evidence, dict) else None
+    label = re.sub(r"[^a-z0-9_]", "_", base_label.lower()).strip("_")[:55] or "failure"
+    if evidence_dict and label in evidence_dict:
+        for idx in range(2, 100):
+            candidate = f"{label}_{idx}"
+            if candidate not in evidence_dict:
+                label = candidate
+                break
+        else:
+            label = f"{label}_{int(time.monotonic())}"[:60]
+
+    capture = getattr(game, "capture_evidence", None)
+    if callable(capture):
+        try:
+            filename = await capture(label, fresh=True, required=True)
+        except TypeError:
+            try:
+                filename = await capture(label)
+            except Exception:
+                filename = None
+        except Exception:
+            filename = None
+        if isinstance(filename, str) and filename:
+            return filename
+
+    ctx = getattr(game, "ctx", None)
+    artifact_dir = getattr(ctx, "artifact_dir", None)
+    run_id = getattr(ctx, "run_id", None)
+    frame_data = getattr(getattr(game, "current", None), "data", None) or getattr(
+        ctx, "_last_game_frame", None
+    )
+    if (
+        artifact_dir
+        and isinstance(run_id, str)
+        and run_id
+        and isinstance(frame_data, (bytes, bytearray))
+        and frame_data
+    ):
+        filename = f"{run_id}_{label}.png"
+        try:
+            target_dir = Path(artifact_dir)
+            target_dir.mkdir(parents=True, exist_ok=True)
+            (target_dir / filename).write_bytes(bytes(frame_data))
+        except OSError:
+            return None
+        if evidence_dict is not None:
+            evidence_dict[label] = filename
+        return filename
+    return None
+
+
 async def execute_steps(game, config, steps, *, modules=None, step_offset=0):
     from cloud_nte.game.modules.bagel.bagel import bagel
     from cloud_nte.game.modules.city.city import city_vitality
@@ -189,20 +246,24 @@ async def execute_steps(game, config, steps, *, modules=None, step_offset=0):
             else:
                 result = asdict(await handlers[step](game))
         except TaskError as exc:
+            details = dict(exc.details or {})
+            if exc.status != "waiting_login":
+                shot = await _capture_failure_evidence(game, f"{step}_failed")
+                if shot:
+                    details["screenshot"] = shot
             if exc.status == "waiting_login" or exc.code in FATAL_CODES or getattr(game.ctx, "pending_reward", None):
                 failed = {**position, "status": exc.status, "code": exc.code, "message": str(exc),
-                          "details": exc.details, "verified": False,
+                          "details": details, "verified": False,
                           "elapsed_seconds": round(time.monotonic() - started, 2)}
                 outcomes.append(failed)
                 game.ctx.emit({"type": "step_result", "message": str(exc), "details": failed, "level": "error"})
                 raise
-            await game.capture_evidence(f"{step}_failed")
             result = {
                 "status": "failed",
                 "verified": False,
                 "code": exc.code,
                 "message": exc.message,
-                "details": exc.details,
+                "details": details,
             }
         result.update(position)
         result["module_id"] = game.current_module_id
@@ -234,9 +295,40 @@ async def execute_steps(game, config, steps, *, modules=None, step_offset=0):
                 await game.browser.input.release()
                 await game.ensure_map()
             except TaskError as recovery_error:
-                if recovery_error.status == "waiting_login" or recovery_error.code in FATAL_CODES:
+                if recovery_error.status == "waiting_login":
+                    raise
+                recovery_shot = await _capture_failure_evidence(game, f"{step}_recovery_failed")
+                if recovery_shot:
+                    result["details"]["recovery_screenshot"] = recovery_shot
+                if recovery_error.code in FATAL_CODES:
+                    game.ctx.emit(
+                        {
+                            "type": "task_phase",
+                            "level": "error",
+                            "message": f"{name}后恢复主界面失败：{recovery_error}",
+                            "details": {
+                                "phase": "recovery_failed",
+                                "step": step,
+                                "code": recovery_error.code,
+                                **({"recovery_screenshot": recovery_shot} if recovery_shot else {}),
+                            },
+                        }
+                    )
                     raise
                 result["recovery_error"] = recovery_error.code
+                game.ctx.emit(
+                    {
+                        "type": "task_phase",
+                        "level": "warning",
+                        "message": f"{name}后未能恢复主界面（{recovery_error}）",
+                        "details": {
+                            "phase": "recovery_failed",
+                            "step": step,
+                            "code": recovery_error.code,
+                            **({"recovery_screenshot": recovery_shot} if recovery_shot else {}),
+                        },
+                    }
+                )
                 # Preserve the causal failure instead of calling every remaining
                 # module on the same obstructed screen and reporting false bugs.
                 for pending_index, pending in enumerate(steps[index + 1 :], index + 1):
@@ -333,19 +425,16 @@ async def run_game(ctx, params, operation):
             return result
     except Exception as exc:
         evidence = {}
-        if game:
-            try:
-                await game.capture_evidence("game_task_failed")
+        waiting_login = isinstance(exc, TaskError) and exc.status == "waiting_login"
+        if game and not waiting_login:
+            await _capture_failure_evidence(game, "game_task_failed")
+            if isinstance(getattr(game, "evidence", None), dict):
                 evidence = game.evidence
-            except Exception:
-                pass
         if (
-            not evidence
+            not waiting_login
+            and not evidence
             and ctx.artifact_dir
             and ctx._last_game_frame
-            and (getattr(ctx, "diagnostics", None) or {}).get(
-                "screenshots", getattr(ctx, "diagnostics", None) is None
-            )
         ):
             filename = f"{ctx.run_id}_last_game_frame.png"
             try:

@@ -1,11 +1,11 @@
 <script setup lang="ts">
 import { computed, nextTick, ref, watch } from 'vue'
 import { NButton } from 'naive-ui'
-import { type RunEvent } from './api'
+import { apiPath, type RunEvent } from './api'
 import { diagnosticEvent, isBlankEvent } from './runPresentation'
 import EventFields from './EventFields.vue'
 
-const props = defineProps<{ events: RunEvent[]; diagnostic: boolean; visible: boolean }>()
+const props = defineProps<{ events: RunEvent[]; diagnostic: boolean; visible: boolean; runId?: string }>()
 const entries = computed(() =>
   props.events.filter(e => !isBlankEvent(e) && diagnosticEvent(e) === props.diagnostic)
 )
@@ -21,7 +21,16 @@ const HIDDEN_DETAIL_KEYS = new Set([
   'message',
   'region',
   'task_phase',
+  'screenshot',
+  'recovery_screenshot',
+  'entry_evidence',
 ])
+
+const SCREENSHOT_FIELDS: ReadonlyArray<[string, string]> = [
+  ['screenshot', '报错现场截图'],
+  ['recovery_screenshot', '恢复主界面失败截图'],
+  ['entry_evidence', '入场现场截图'],
+]
 
 function phaseBadge(event: RunEvent): string | null {
   const tp = event.details?.task_phase as Record<string, any> | undefined
@@ -38,11 +47,44 @@ function visibleDetails(event: RunEvent): Record<string, any> | null {
   const out: Record<string, any> = {}
   for (const [k, v] of Object.entries(details)) {
     if (HIDDEN_DETAIL_KEYS.has(k) || v == null) continue
+    if (k === 'details' && typeof v === 'object' && !Array.isArray(v)) {
+      const nested: Record<string, any> = {}
+      for (const [nk, nv] of Object.entries(v)) {
+        if (HIDDEN_DETAIL_KEYS.has(nk) || nv == null) continue
+        if (typeof nv === 'object' && !Array.isArray(nv) && Object.keys(nv).length === 0) continue
+        if (Array.isArray(nv) && nv.length === 0) continue
+        nested[nk] = nv
+      }
+      if (Object.keys(nested).length) out[k] = nested
+      continue
+    }
     if (typeof v === 'object' && !Array.isArray(v) && Object.keys(v).length === 0) continue
     if (Array.isArray(v) && v.length === 0) continue
     out[k] = v
   }
   return Object.keys(out).length ? out : null
+}
+
+function eventScreenshots(event: RunEvent): Array<{ filename: string; label: string; url: string }> {
+  if (!props.runId || !event.details || typeof event.details !== 'object') return []
+  const sources = [event.details, event.details.details, event.details.task_phase]
+  const seen = new Set<string>()
+  const shots: Array<{ filename: string; label: string; url: string }> = []
+  for (const src of sources) {
+    if (!src || typeof src !== 'object') continue
+    for (const [key, label] of SCREENSHOT_FIELDS) {
+      const value = (src as Record<string, any>)[key]
+      if (typeof value === 'string' && value.endsWith('.png') && !seen.has(value)) {
+        seen.add(value)
+        shots.push({
+          filename: value,
+          label,
+          url: apiPath(`/runs/${encodeURIComponent(props.runId)}/artifact?name=${encodeURIComponent(value)}`),
+        })
+      }
+    }
+  }
+  return shots
 }
 
 function scrolled() {
@@ -89,6 +131,20 @@ watch(
           <div v-if="visibleDetails(event)" class="stage-details">
             <EventFields :value="visibleDetails(event)!"/>
           </div>
+          <div v-if="eventScreenshots(event).length" class="stage-shots">
+            <figure v-for="shot in eventScreenshots(event)" :key="shot.filename" class="stage-shot">
+              <a :href="shot.url" target="_blank" rel="noopener">
+                <img :src="shot.url" :alt="shot.label" loading="lazy"/>
+              </a>
+              <figcaption>
+                <span>{{ shot.label }}</span>
+                <span class="shot-actions">
+                  <a :href="shot.url" target="_blank" rel="noopener">查看原图</a>
+                  <a :href="shot.url" :download="shot.filename">下载截图</a>
+                </span>
+              </figcaption>
+            </figure>
+          </div>
         </div>
       </div>
       <p v-if="!entries.length" class="helper">{{ diagnostic ? '暂无诊断条目' : '暂无执行日志' }}</p>
@@ -108,4 +164,11 @@ watch(
 .stage-line.error .stage-msg{color:#ef4444;font-weight:600}
 .phase-badge{font-size:12px;line-height:1.2;padding:2px 8px;border-radius:999px;background:var(--accent-soft);border:1px solid var(--accent-border);color:var(--accent);font-weight:600;white-space:nowrap}
 .stage-details{padding:10px 12px;border-radius:8px;background:var(--surface-muted);border:1px solid var(--border)}
+.stage-shots{display:flex;flex-wrap:wrap;gap:12px}
+.stage-shot{margin:0;max-width:360px;border:1px solid var(--border);border-radius:8px;overflow:hidden;background:var(--surface-muted)}
+.stage-shot img{display:block;width:100%;max-height:220px;object-fit:contain;background:#0b1018}
+.stage-shot figcaption{display:flex;align-items:center;justify-content:space-between;gap:10px;padding:6px 10px;font-size:12.5px;color:var(--muted)}
+.shot-actions{display:flex;gap:10px;white-space:nowrap}
+.shot-actions a{color:var(--accent);text-decoration:none}
+.shot-actions a:hover{text-decoration:underline}
 </style>
