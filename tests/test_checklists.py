@@ -425,3 +425,28 @@ def test_plan_save_updates_legacy_schedule_budget(client, app, account):
         if s["params"].get("plan_id") == plan["id"]
     )
     assert schedule["params"]["timeout_seconds"] == 5400
+
+
+@pytest.mark.parametrize(
+    "config",
+    [
+        RoutineConfig(stamina_budget=80, after_cultivation="console"),
+        RoutineConfig(stamina_budget=80, after_cultivation="list", default_targets=[]),
+    ],
+)
+async def test_stamina_falls_back_to_recommended_console_when_configured_or_list_empty(
+    farming_sim, monkeypatch, config
+):
+    from cloud_nte.game.modules.stamina import cultivation
+
+    game, state, _ = farming_sim
+    state.stamina = 80
+    state.cultivation = 0
+    rec = AsyncMock(return_value={"set_name": "失落光芒", "target": {"category": "console", "target_name": "钟表把戏"}})
+    monkeypatch.setattr(cultivation, "read_recommended_console", rec)
+    result = await checklist_stamina(game, config)
+    rec.assert_awaited_once()
+    assert state.order == ["钟表把戏", "钟表把戏"]
+    assert result.details["stamina_spent"] == 80
+    assert result.details["phase"] == "console_fallback"
+    assert result.details["cultivation_snapshot"]["recommended_console"]["set_name"] == "失落光芒"

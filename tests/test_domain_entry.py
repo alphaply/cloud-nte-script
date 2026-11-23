@@ -210,3 +210,48 @@ async def test_party_crops_are_recognized_by_real_local_ocr():
     state = await navigation.observe_domain_entry(replay_game(hits), "贵腐巢母")
     assert state.phase == "party" and state.button.text == "开始挑战"
     assert 0.28 < state.button.x < 0.35 and 0.9 < state.button.y < 0.96
+
+
+async def test_observe_domain_entry_detects_matchmaking_ready_and_rematch():
+    ready_game = replay_game([TextHit("准备", 0.99, 0.12, 0.89, 0.08, 0.04)])
+    ready_state = await navigation.observe_domain_entry(ready_game, "贵腐巢母", matchmaking=True)
+    assert ready_state.phase == "ready" and ready_state.button.text == "准备"
+
+    readied_game = replay_game([TextHit("取消准备", 0.99, 0.12, 0.89, 0.10, 0.04)])
+    readied_state = await navigation.observe_domain_entry(readied_game, "贵腐巢母", matchmaking=True)
+    assert readied_state.phase == "matching"
+
+    rematch_game = replay_game(
+        [
+            TextHit("异象界域", 0.99, 0.08, 0.06, 0.08, 0.03),
+            TextHit("贵腐巢母", 0.99, 0.75, 0.14, 0.10, 0.03),
+            TextHit("匹配", 0.99, 0.72, 0.91, 0.08, 0.04),
+            TextHit("进入", 0.99, 0.88, 0.91, 0.08, 0.04),
+        ]
+    )
+    rematch_state = await navigation.observe_domain_entry(rematch_game, "贵腐巢母", matchmaking=True)
+    assert rematch_state.phase == "rematch" and rematch_state.button.text == "匹配"
+
+
+async def test_matchmaking_clicks_ready_and_rematches_instead_of_solo_entry(
+    game, clock, monkeypatch
+):
+    ready = observed("ready", "准备")
+    rematch = observed("rematch", "匹配")
+    sequence(
+        monkeypatch,
+        observed("matching", "取消匹配"),
+        ready,
+        observed("matching", "取消准备"),
+        rematch,
+        rematch,
+        observed("matching", "取消匹配"),
+        observed("loading"),
+        observed("battle"),
+    )
+    result = await navigation.wait_domain_entry(game, "贵腐巢母", timeout=30, matchmaking=True)
+    assert [call.args for call in game.tap.await_args_list] == [
+        (ready.button.x, ready.button.y),
+        (rematch.button.x, rematch.button.y),
+    ]
+    assert result["entry_phases"] == ["matching", "ready", "matching", "rematch", "matching", "loading", "battle"]

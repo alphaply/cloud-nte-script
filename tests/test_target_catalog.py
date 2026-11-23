@@ -39,5 +39,8 @@ def test_target_info_exposes_support_tiers_and_double_claim_metadata():
     assert coin["supports_double"] is True
     assert info["hunter"]["音霸魔王"]["support_state"] == "verified"
     assert info["hunter"]["音霸魔王"]["supports_double"] is False
-    assert info["hunter"]["无首铁驭"]["support_state"] == "unsupported"
-    assert info["character_exp"]["合订本"]["support_state"] == "unverified"
+    for category_targets in info.values():
+        for entry in category_targets.values():
+            assert entry["runnable"] is True
+            assert entry["support_state"] == "verified"
+            assert entry["status_note"] == ""

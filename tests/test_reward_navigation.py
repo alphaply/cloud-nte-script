@@ -299,3 +299,448 @@ async def test_debt_weekly_reward_prompt_is_safe_to_open(monkeypatch):
     assert await weekly_prompt(SimpleNamespace(find=find)) == hit
     assert hit.text in SAFE_REWARD_PROMPTS["讨债人"]
     assert hit.text not in nav.REWARD_PROMPTS
+
+
+async def test_grounded_weekly_marker_runs_continuously_before_higher_near_y(monkeypatch):
+    game, controls, locate = frame_sequence(monkeypatch, [(.70, .60), (.60, .60), "prompt"])
+    result = await nav.approach_marker(
+        game,
+        locate,
+        nav.instance_prompt,
+        timeout=5,
+        error_code="weekly_reward_unreachable",
+        near_y=0.72,
+        default_lease=1.6,
+    )
+    assert result == PROMPT
+    assert controls.key_down.await_args_list == [call("w"), call("d")]
+    assert controls.key_up.await_args_list == [call("w"), call("d")]
+    waypoints = game.treasure_navigation_performance["waypoints"]
+    assert all(not wp["near"] for wp in waypoints)
+    assert waypoints[0]["lease"] == 1.6
+
+
+async def test_medium_distance_eight_metres_keeps_continuous_forward_run(monkeypatch):
+    game, controls, locate = frame_sequence(monkeypatch, [(.52, .45), (.51, .50), "prompt"])
+    tracker = SimpleNamespace(
+        distance_frame=None,
+        metres=8.0,
+        local_searches=0,
+        global_searches=0,
+        tracked_frames=0,
+        distance_checks=0,
+        distance_ms=0.0,
+        shape_ms=0.0,
+    )
+    capture = game.frame.side_effect
+
+    async def frame_with_distance(*, fresh=True):
+        frame = await capture(fresh=fresh)
+        frame.captured_at = nav.time.monotonic()
+        tracker.distance_frame = frame
+        return frame
+
+    game.frame = AsyncMock(side_effect=frame_with_distance)
+    result = await nav.approach_marker(
+        game,
+        locate,
+        nav.instance_prompt,
+        timeout=5,
+        error_code="treasure_unreachable",
+        tracker=tracker,
+    )
+    assert result == PROMPT
+    assert controls.key_down.await_args_list == [call("w")]
+    assert controls.key_up.await_args_list == [call("w")]
+    waypoints = game.treasure_navigation_performance["waypoints"]
+    assert all(not wp["near"] for wp in waypoints)
+
+
+async def test_weekly_rejects_bottom_right_hud_false_positive_marker(monkeypatch):
+    from cloud_nte.game.modules.stamina import weekly_reward
+
+    assert not weekly_reward._valid_drop(TextHit("boss_claim", 0.9, 0.873, 0.884, 0.05, 0.08))
+    assert not weekly_reward._valid_drop(TextHit("boss_claim", 0.9, 0.78, 0.78, 0.05, 0.08))
+    assert weekly_reward._valid_drop(TextHit("boss_claim", 0.9, 0.76, 0.585, 0.05, 0.08))
+
+
+async def test_far_marker_resets_near_mode_and_short_sweep_keeps_clockwise_trusted(monkeypatch):
+    from cloud_nte.game.modules.overworld import overworld_field
+
+    steps = []
+
+    class FakeSweep:
+        def __init__(self, mini, direction):
+            self.direction = direction
+            self.trusted = False
+            self.attempts = 0
+            self.degrees = 0.0
+            self.complete = False
+
+        def observe(self, mini):
+            return 0.0
+
+        async def step(self, game, *, short=False):
+            self.attempts += 1
+            steps.append((self.direction, short, self.trusted))
+            self.trusted = True
+
+    monkeypatch.setattr(overworld_field, "CameraSweep", FakeSweep)
+    monkeypatch.setattr(overworld_field, "minimap", lambda img: img[:76, :76])
+
+    game, controls, _ = frame_sequence(
+        monkeypatch, [(.70, .68), None, None, (.30, .58), None, None, "prompt"]
+    )
+    base_frame = game.frame.side_effect
+
+    async def frame_with_pixels(*, fresh=True):
+        frame = await base_frame(fresh=fresh)
+        frame.pixels = np.zeros((1080, 1920, 3), dtype=np.uint8)
+        return frame
+
+    game.frame = AsyncMock(side_effect=frame_with_pixels)
+    points = [(.70, .68), None, None, (.30, .58), None, None, "prompt"]
+
+    async def locate(frame):
+        p = points[frame.index]
+        return TextHit("boss_claim", 0.9, *p, 0.04, 0.06) if isinstance(p, tuple) else None
+
+    result = await nav.approach_marker(
+        game,
+        locate,
+        nav.instance_prompt,
+        timeout=5,
+        error_code="weekly_reward_unreachable",
+        sweep_when_lost=True,
+        short_sweep=True,
+        near_y=0.66,
+        default_lease=1.6,
+    )
+    assert result == PROMPT
+    assert steps == [(1, True, True), (1, True, True)]
+    waypoints = game.treasure_navigation_performance["waypoints"]
+    assert len(waypoints) == 1
+    assert waypoints[0]["keys"] == ["w", "a"]
+    assert waypoints[0]["near"] is False
+    assert "near_reset_far_marker" in game.treasure_navigation_performance["decisions"]
+
+
+async def test_camera_sweep_short_mode_adapts_fraction_when_delta_is_small():
+    from cloud_nte.game.modules.overworld.overworld_field import CameraSweep
+
+    sweep = CameraSweep(np.zeros((76, 76, 3), dtype=np.uint8), 1)
+    sweep.trusted = True
+    sweep._last_delta = 3.0
+    moves = []
+
+    class FakeLocator:
+        async def bounding_box(self):
+            return {"x": 0.0, "y": 0.0, "width": 1000.0, "height": 500.0}
+
+    class FakeMouse:
+        async def move(self, x, y, *, steps=1):
+            moves.append((x, steps))
+
+    game = SimpleNamespace(
+        checkpoint=AsyncMock(),
+        browser=SimpleNamespace(
+            input=SimpleNamespace(key_down=AsyncMock(), key_up=AsyncMock()),
+            page=SimpleNamespace(
+                locator=lambda _sel: FakeLocator(),
+                mouse=FakeMouse(),
+            ),
+        ),
+    )
+    await sweep.step(game, short=True)
+    assert sweep.short_fraction == pytest.approx(0.084)
+    assert moves[-1] == pytest.approx((584.0, 2))
+
+
+async def test_full_sweep_reposition_walks_forward_before_retrying_scan(monkeypatch):
+    from cloud_nte.game.modules.overworld import overworld_field
+
+    class DoneSweep:
+        def __init__(self, mini, direction):
+            self.direction = direction
+            self.trusted = True
+            self.attempts = 0
+            self.degrees = 360.0
+            self.complete = True
+
+        def observe(self, mini):
+            return 0.0
+
+        async def step(self, game, *, short=False):
+            self.attempts += 1
+
+    monkeypatch.setattr(overworld_field, "CameraSweep", DoneSweep)
+    monkeypatch.setattr(overworld_field, "minimap", lambda img: img[:76, :76])
+
+    walk_points = [None, None, None, None, None, None, (.52, .50), "prompt"]
+    game, controls, _ = frame_sequence(monkeypatch, walk_points)
+    calls = 0
+
+    async def fast_frame(*, fresh=True):
+        nonlocal calls
+        idx = min(calls, len(walk_points) - 1)
+        calls += 1
+        frame = SimpleNamespace(index=idx, prompt=walk_points[idx] == "prompt", pixels=np.zeros((1080, 1920, 3), dtype=np.uint8))
+        game.last_video = (calls, calls)
+        game.current = frame
+        return frame
+
+    game.frame = AsyncMock(side_effect=fast_frame)
+
+    async def locate(frame):
+        p = walk_points[frame.index]
+        return TextHit("boss_claim", 0.9, *p, 0.04, 0.06) if isinstance(p, tuple) else None
+
+    result = await nav.approach_marker(
+        game,
+        locate,
+        nav.instance_prompt,
+        timeout=6,
+        error_code="weekly_reward_unreachable",
+        sweep_when_lost=True,
+        short_sweep=True,
+        near_y=0.68,
+        default_lease=2.2,
+    )
+    assert result == PROMPT
+    assert "search_reposition_walk:1" in game.treasure_navigation_performance["decisions"]
+    assert call("w") in controls.key_down.await_args_list
+
+
+async def test_search_timeout_extends_deadline_once_marker_found(monkeypatch):
+    clock = SimpleNamespace(now=0.0)
+    monkeypatch.setattr(nav, "time", SimpleNamespace(monotonic=lambda: clock.now))
+
+    points = [(.52, .50), "prompt"]
+    game, controls, _ = frame_sequence(monkeypatch, points)
+    frame_times = iter([118.0, 125.0, 126.0])
+    step_idx = iter([0, 1, 1])
+
+    async def timed_frame(*, fresh=True):
+        clock.now = next(frame_times)
+        idx = next(step_idx)
+        game.last_video = (clock.now, clock.now)
+        game.current = SimpleNamespace(index=idx, prompt=points[idx] == "prompt")
+        return game.current
+
+    async def locate(frame):
+        p = points[frame.index]
+        return TextHit("boss_claim", 0.9, *p, 0.04, 0.06) if isinstance(p, tuple) else None
+
+    game.frame = AsyncMock(side_effect=timed_frame)
+    result = await nav.approach_marker(
+        game,
+        locate,
+        nav.instance_prompt,
+        timeout=30,
+        search_timeout=120,
+        error_code="weekly_reward_unreachable",
+        near_y=0.68,
+        default_lease=2.2,
+    )
+    assert result == PROMPT
+    assert controls.key_down.await_args_list == [call("w")]
+
+
+async def test_weekly_locate_stays_in_full_view_after_miss(monkeypatch):
+    from cloud_nte.game.modules.stamina import weekly_reward
+
+    searched = []
+
+    def candidate(frame, *, full_view=False):
+        searched.append(full_view)
+        return None
+
+    async def observe(game, locate, read_prompt, **options):
+        assert options["search_timeout"] == 120
+        assert options["align_offcenter"] is True
+        await locate(object())
+        await locate(object())
+        await locate(object())
+        return PROMPT
+
+    monkeypatch.setattr(weekly_reward, "_candidate", candidate)
+    monkeypatch.setattr(weekly_reward, "approach_marker", observe)
+    assert await weekly_reward.approach_weekly_reward(None) == PROMPT
+    assert searched == [False, True, True]
+
+
+async def test_prefer_keyboard_rotate_uses_key_middle_click_then_falls_back_to_mouse(monkeypatch):
+    from cloud_nte.game.modules.overworld import overworld_field
+
+    steps = []
+
+    class StalledSweep:
+        def __init__(self, mini, direction):
+            self.direction = direction
+            self.trusted = False
+            self.attempts = 0
+            self.degrees = 0.0
+            self.complete = False
+            self.stalled = 0
+
+        def observe(self, mini):
+            self.stalled += 1
+            return 0.0
+
+        async def step(self, game, *, short=False):
+            self.attempts += 1
+            steps.append((self.direction, short))
+
+    monkeypatch.setattr(overworld_field, "CameraSweep", StalledSweep)
+    monkeypatch.setattr(overworld_field, "minimap", lambda img: img[:76, :76])
+
+    points = [None, None, None, None, "prompt"]
+    controls = SimpleNamespace(
+        key_down=AsyncMock(),
+        key_up=AsyncMock(),
+        hold=AsyncMock(),
+        move_relative=AsyncMock(),
+        release=AsyncMock(),
+    )
+    taps = []
+
+    async def fake_tap(x, y, *, button="left", settle=0.8):
+        taps.append((x, y, button))
+
+    indexes = iter(range(len(points)))
+
+    async def frame(*, fresh=True):
+        idx = next(indexes)
+        game.last_video = (idx, idx)
+        game.current = SimpleNamespace(
+            index=idx,
+            prompt=points[idx] == "prompt",
+            pixels=np.zeros((1080, 1920, 3), dtype=np.uint8),
+        )
+        return game.current
+
+    async def locate_none(_frame):
+        return None
+
+    game = SimpleNamespace(
+        browser=SimpleNamespace(input=controls),
+        last_video=None,
+        press=AsyncMock(),
+        tap=AsyncMock(side_effect=fake_tap),
+        find=AsyncMock(side_effect=lambda *a, **kw: PROMPT if game.current.prompt else None),
+        frame=AsyncMock(side_effect=frame),
+    )
+    monkeypatch.setattr(nav, "prompt_visible", lambda f: f.prompt)
+
+    result = await nav.approach_marker(
+        game,
+        locate_none,
+        nav.instance_prompt,
+        timeout=5,
+        error_code="weekly_reward_unreachable",
+        sweep_when_lost=True,
+        short_sweep=True,
+        prefer_keyboard_rotate=True,
+    )
+    assert result == PROMPT
+    assert controls.hold.await_count == 2
+    assert controls.hold.await_args_list[0].args[0] == "a"
+    assert taps == [(0.5, 0.5, "middle"), (0.5, 0.5, "middle")]
+    assert "keyboard_rotate_fallback_mouse" in game.treasure_navigation_performance["decisions"]
+    assert steps == [(1, True)]
+
+
+async def test_short_sweep_tolerates_single_miss_while_walking(monkeypatch):
+    game, controls, locate = frame_sequence(
+        monkeypatch, [(.52, .50), (.51, .52), None, (.51, .55), "prompt"]
+    )
+    result = await nav.approach_marker(
+        game,
+        locate,
+        nav.instance_prompt,
+        timeout=5,
+        error_code="weekly_reward_unreachable",
+        sweep_when_lost=True,
+        short_sweep=True,
+        near_y=0.76,
+    )
+    assert result == PROMPT
+    assert "transient_miss_hold" in game.treasure_navigation_performance["decisions"]
+    assert controls.key_down.await_args_list == [call("w")]
+    assert controls.key_up.await_args_list == [call("w")]
+
+
+async def test_stationary_short_sweep_reduces_fallback_ocr_frequency(monkeypatch):
+    clock = SimpleNamespace(now=0.0)
+    monkeypatch.setattr(nav, "time", SimpleNamespace(monotonic=lambda: clock.now))
+    monkeypatch.setattr(nav, "interaction_key_visible", lambda _: False)
+
+    points = [None, None, None, "prompt"]
+    times = iter([0.0, 0.5, 1.0, 4.0])
+    game, _, locate = frame_sequence(monkeypatch, points)
+    game.checkpoint = AsyncMock()
+    base_frame = game.frame.side_effect
+
+    async def timed_frame(*, fresh=True):
+        f = await base_frame(fresh=fresh)
+        clock.now = next(times)
+        return f
+
+    game.frame = AsyncMock(side_effect=timed_frame)
+    result = await nav.approach_marker(
+        game,
+        locate,
+        nav.instance_prompt,
+        timeout=10,
+        error_code="weekly_reward_unreachable",
+        short_sweep=True,
+    )
+    assert result == PROMPT
+    # Frame 0 (t=0.0, initial read) and Frame 3 (t=4.0 >= 3.5s cooldown) only;
+    # intermediate t=0.5 / t=1.0 frames do not fire redundant OCR.
+    assert game.treasure_navigation_performance["interaction_checks"] == 2
+
+
+async def test_near_bottom_y_keeps_tall_weekly_drop_continuous_until_close(monkeypatch):
+    controls = SimpleNamespace(
+        key_down=AsyncMock(),
+        key_up=AsyncMock(),
+        move_relative=AsyncMock(),
+        release=AsyncMock(),
+    )
+    points = [(.51, .70, .06, .14), (.51, .75, .08, .20), "prompt"]
+    indexes = iter(range(len(points)))
+
+    async def frame(*, fresh=True):
+        idx = next(indexes)
+        game.last_video = (idx, idx)
+        game.current = SimpleNamespace(index=idx, prompt=points[idx] == "prompt")
+        return game.current
+
+    async def locate(f):
+        p = points[f.index]
+        return TextHit("boss_claim", .95, *p) if isinstance(p, tuple) else None
+
+    game = SimpleNamespace(
+        browser=SimpleNamespace(input=controls),
+        last_video=None,
+        press=AsyncMock(),
+        find=AsyncMock(side_effect=lambda *a, **kw: PROMPT if game.current.prompt else None),
+        frame=AsyncMock(side_effect=frame),
+    )
+    monkeypatch.setattr(nav, "prompt_visible", lambda f: f.prompt)
+    result = await nav.approach_marker(
+        game,
+        locate,
+        nav.instance_prompt,
+        timeout=5,
+        error_code="weekly_reward_unreachable",
+        near_y=0.76,
+        near_bottom_y=0.83,
+        near_lease=0.32,
+        default_lease=2.4,
+    )
+    assert result == PROMPT
+    waypoints = game.treasure_navigation_performance["waypoints"]
+    assert waypoints[0]["near"] is False and waypoints[0]["lease"] == 2.4
+    assert len(waypoints) == 1

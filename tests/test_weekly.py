@@ -1,5 +1,5 @@
 from types import SimpleNamespace
-from unittest.mock import AsyncMock
+from unittest.mock import AsyncMock, Mock
 
 import pytest
 
@@ -133,3 +133,65 @@ async def test_entry_checks_remaining_allowance_and_handles_only_explicit_zero_p
         assert [c.args[0] for c in game.click_text.await_args_list] == ["进入"]
         confirm_entry.assert_awaited_once_with(game, "贵腐巢母", allow_zero=probe)
         fight.assert_awaited_once()
+
+
+async def test_weekly_round_retries_approach_on_reward_prompt_lost_without_abandoning(
+    monkeypatch,
+):
+    from cloud_nte.game.modules.stamina import (
+        catalog,
+        farming,
+        reward_panel,
+        weekly_reward,
+    )
+    from cloud_nte.game.modules.stamina.budget import StaminaLedger
+    from cloud_nte.planning.routine import FarmTarget
+
+    info = {"target_name": "贵腐巢母", "reward_cost": 60, "stamina": 240}
+    monkeypatch.setattr(catalog, "production_target", lambda _: True)
+    monkeypatch.setattr(
+        "cloud_nte.game.common.navigation.goto_domain",
+        AsyncMock(return_value=dict(info)),
+    )
+    monkeypatch.setattr(
+        "cloud_nte.game.common.navigation.read_stamina",
+        AsyncMock(return_value=(180, 360)),
+    )
+    monkeypatch.setattr(weekly, "enter_and_fight_weekly", AsyncMock(return_value={"cleared": True}))
+    monkeypatch.setattr(weekly, "read_allowance", AsyncMock(return_value=2))
+    monkeypatch.setattr(reward_panel, "panel_visible", AsyncMock(return_value=False))
+    monkeypatch.setattr(
+        reward_panel,
+        "submit",
+        AsyncMock(return_value=(SimpleNamespace(cost=60, portions=1), None)),
+    )
+    monkeypatch.setattr(reward_panel, "finish_submission", AsyncMock())
+    abandon = AsyncMock()
+    monkeypatch.setattr(farming, "abandon_domain", abandon)
+
+    prompt = TextHit("炭团的谢礼", 0.99, 0.64, 0.54, 0.08, 0.03)
+    approach = AsyncMock(return_value=prompt)
+    monkeypatch.setattr(weekly_reward, "approach_weekly_reward", approach)
+    monkeypatch.setattr(weekly_reward, "weekly_prompt", AsyncMock())
+    open_panel = AsyncMock(
+        side_effect=[TaskError("reward_prompt_lost", "松键后奖励交互已消失，未发送 F"), None]
+    )
+    monkeypatch.setattr("cloud_nte.game.modules.stamina.reward_navigation.open_reward_panel", open_panel)
+
+    logs = []
+    game = SimpleNamespace(
+        ctx=SimpleNamespace(emit=Mock(), log=logs.append, account_state={}),
+        wait_text=AsyncMock(),
+        click_text=AsyncMock(),
+        wait_map=AsyncMock(),
+        capture_evidence=AsyncMock(),
+    )
+    ledger = StaminaLedger(240, 0)
+    result = await weekly.weekly_round(
+        game, FarmTarget(category="weekly", target_name="贵腐巢母"), RoutineConfig(), ledger, 3
+    )
+    assert result["after"] == 180 and result["remaining"] == 2
+    assert approach.await_count == 2
+    assert open_panel.await_count == 2
+    abandon.assert_not_awaited()
+    assert any("重新靠近领奖" in msg for msg in logs)

@@ -26,11 +26,11 @@ WAYPOINT_REGION = (0.09, 0.10, 0.82, 0.81)
 REVERSE_DIRECTION = {"w": "s", "s": "w", "a": "d", "d": "a"}
 
 
-def movement_lease(metres, marker):
+def movement_lease(metres, marker, *, near_y=.60, default_lease=.9):
     """The lease bounds unobserved movement; renewing it does not resend keyDown."""
-    limit = .4 if marker.y >= .62 else 1.2
+    limit = .4 if marker.y >= near_y + .02 else max(1.2, default_lease)
     if metres is None:
-        return min(limit, .9)
+        return min(limit, default_lease)
     return min(limit, max(.24, (metres - 1.8) / 6.0))
 
 
@@ -93,10 +93,82 @@ async def open_reward_panel(game, interaction, *, read_prompt=instance_prompt, s
     await game.press("f", settle=settle)
 
 
+async def _rotate_step_center(
+    game,
+    controls,
+    *,
+    key: str = "a",
+    hold_seconds: float = 0.08,
+    pre_center_sleep: float = 0.22,
+    settle: float = 0.25,
+) -> bool:
+    """Turn character briefly via WASD, then center camera behind them with middle click.
+
+    Avoids cloud relative-mouse deadzones in cleared reward arenas (no enemies alive).
+    """
+    if not hasattr(game, "tap"):
+        return False
+    if hasattr(controls, "hold"):
+        await controls.hold(key, hold_seconds)
+    elif hasattr(controls, "key_down") and hasattr(controls, "key_up"):
+        await controls.key_down(key)
+        try:
+            await asyncio.sleep(hold_seconds)
+        finally:
+            await controls.key_up(key)
+    else:
+        return False
+    if pre_center_sleep > 0:
+        await asyncio.sleep(pre_center_sleep)
+    await game.tap(0.5, 0.5, button="middle", settle=settle)
+    return True
+
+
+def _is_marker_near(marker, metres, *, near_y: float, near_bottom_y: float | None = None) -> bool:
+    if metres is not None and metres <= 5:
+        return True
+    if marker.y >= near_y:
+        return True
+    if near_bottom_y is not None:
+        return (marker.y + getattr(marker, "height", 0.0) * 0.5) >= near_bottom_y
+    return False
+
+
+async def _align_camera_trusted(game, offset: float) -> bool:
+    page = getattr(getattr(game, "browser", None), "page", None)
+    ctl = getattr(getattr(game, "browser", None), "input", None)
+    if page is None or ctl is None or not hasattr(page, "locator"):
+        return False
+    bounds = await page.locator("#gameVideo video").bounding_box()
+    if not bounds:
+        return False
+    x = bounds["x"] + bounds["width"] * 0.5
+    y = bounds["y"] + bounds["height"] * 0.48
+    await ctl.key_down("Alt")
+    try:
+        await asyncio.sleep(0.08)
+        await page.mouse.move(x, y)
+    finally:
+        await ctl.key_up("Alt")
+    await asyncio.sleep(0.08)
+    direction = 1 if offset > 0 else -1
+    fraction = float(np.clip(abs(offset) * 0.22, 0.045, 0.11))
+    await page.mouse.move(x + direction * bounds["width"] * fraction, y, steps=2)
+    await asyncio.sleep(0.15)
+    return True
+
+
 async def approach_marker(game, locate, read_prompt, *, timeout, error_code, tracker=None,
-                          confirm_twice=False, align_camera=False, sweep_when_lost=False, check_scene=None):
+                          confirm_twice=False, align_camera=False, sweep_when_lost=False,
+                          short_sweep=False, align_offcenter=False, prefer_keyboard_rotate=False,
+                          near_y=.60, near_bottom_y=None, near_lease=.22,
+                          default_lease=.9, search_timeout=None, check_scene=None):
     started = time.monotonic()
-    deadline = started + timeout
+    search_deadline = started + (search_timeout if search_timeout is not None else timeout)
+    hard_deadline = started + (
+        search_timeout + timeout if search_timeout is not None else timeout
+    )
+    deadline = search_deadline
     latency = StageLatencyTracker()
     controls = game.browser.input
     observations, decisions = [], []
@@ -125,6 +197,11 @@ async def approach_marker(game, locate, read_prompt, *, timeout, error_code, tra
     rear_turn_used = False
     rear_recheck = 0
     camera_search = None
+    sweep_trusted = short_sweep
+    reposition_walks = 0
+    offcenter_aligns = 0
+    use_keyboard_rotate = prefer_keyboard_rotate
+    keyboard_rotate_attempts = 0
 
     async def read():
         nonlocal interaction_checks, interaction_ms
@@ -162,13 +239,17 @@ async def approach_marker(game, locate, read_prompt, *, timeout, error_code, tra
                         await hold.stop()
                     continue
                 has_bubble = interaction_key_visible(frame) or prompt_visible(frame)
-                if has_bubble or (not moving and arrived >= prompt_due) or misses == 1:
+                if (
+                    has_bubble
+                    or (not moving and arrived >= prompt_due)
+                    or (misses == 1 and not short_sweep and not sweep_when_lost)
+                ):
                     if has_bubble:
                         for hold in holds.values():
                             await hold.stop()
                         decisions.append("prompt_stop")
                     hit = await read()
-                    prompt_due = time.monotonic() + 0.85
+                    prompt_due = time.monotonic() + (3.5 if (short_sweep or sweep_when_lost) else 1.5)
                     if hit:
                         for hold in holds.values():
                             await hold.stop()
@@ -197,6 +278,18 @@ async def approach_marker(game, locate, read_prompt, *, timeout, error_code, tra
                 if detected >= deadline:
                     break
                 if not marker:
+                    if (
+                        short_sweep
+                        and moving
+                        and not near
+                        and misses == 0
+                        and not getattr(locate, "pending", False)
+                    ):
+                        # Tolerate a single occluded/flickered detection while walking
+                        # instead of slamming the brakes mid-stride.
+                        misses += 1
+                        decisions.append("transient_miss_hold")
+                        continue
                     if align_camera or sweep_when_lost:
                         for hold in holds.values():
                             await hold.stop()
@@ -228,7 +321,7 @@ async def approach_marker(game, locate, read_prompt, *, timeout, error_code, tra
                         await holds[key].stop()
                         await asyncio.sleep(min(.20, max(0, deadline - time.monotonic())))
                         continue
-                    if misses < 3:
+                    if not short_sweep and misses < 3:
                         continue
                     if (align_camera or sweep_when_lost) and hasattr(frame, "pixels"):
                         from cloud_nte.game.modules.overworld.overworld_field import (
@@ -238,13 +331,67 @@ async def approach_marker(game, locate, read_prompt, *, timeout, error_code, tra
 
                         mini = minimap(cv2.resize(frame.pixels, (1920, 1080)))
                         if camera_search is None:
-                            camera_search = CameraSweep(mini, search_direction)
+                            camera_search = CameraSweep(
+                                mini, 1 if short_sweep else search_direction
+                            )
+                            camera_search.trusted = sweep_trusted
                         else:
                             camera_search.observe(mini)
-                        if camera_search.complete or camera_search.attempts >= 18:
+                        max_attempts = 12 if use_keyboard_rotate else (36 if short_sweep else 18)
+                        if camera_search.complete or camera_search.attempts >= max_attempts:
+                            if short_sweep and reposition_walks < 2:
+                                reposition_walks += 1
+                                decisions.append(f"search_reposition_walk:{reposition_walks}")
+                                camera_search = None
+                                keyboard_rotate_attempts = 0
+                                use_keyboard_rotate = prefer_keyboard_rotate
+                                misses = 0
+                                walk_end = min(deadline, time.monotonic() + 2.0)
+                                await holds["w"].renew(max(0.1, walk_end - time.monotonic()))
+                                travelled = True
+                                while time.monotonic() < walk_end:
+                                    await asyncio.sleep(
+                                        min(0.45, max(0.0, walk_end - time.monotonic()))
+                                    )
+                                    f = await game.frame(fresh=True)
+                                    if interaction_key_visible(f) or prompt_visible(f):
+                                        await holds["w"].stop()
+                                        hit = await read()
+                                        if hit:
+                                            if not confirm_twice:
+                                                return hit
+                                            confirmed = await confirm_prompt(game, lambda _: read())
+                                            if confirmed and confirmed.text == hit.text:
+                                                return confirmed
+                                        break
+                                await holds["w"].stop()
+                                await asyncio.sleep(min(0.12, max(0.0, deadline - time.monotonic())))
+                                continue
                             decisions.append("full_drop_search_exhausted")
                             break
-                        await camera_search.step(game)
+                        if use_keyboard_rotate:
+                            if keyboard_rotate_attempts >= 2 and getattr(camera_search, "stalled", 0) >= 2:
+                                use_keyboard_rotate = False
+                                decisions.append("keyboard_rotate_fallback_mouse")
+                            else:
+                                rotated = await _rotate_step_center(
+                                    game,
+                                    controls,
+                                    key="a",
+                                    hold_seconds=0.08,
+                                    pre_center_sleep=0.22,
+                                    settle=0.25,
+                                )
+                                if rotated:
+                                    camera_search.attempts += 1
+                                    keyboard_rotate_attempts += 1
+                                    decisions.append(
+                                        f"search_drop_key_turn:{camera_search.attempts}:{camera_search.degrees:.0f}deg"
+                                    )
+                                    continue
+                                use_keyboard_rotate = False
+                        await camera_search.step(game, short=short_sweep)
+                        sweep_trusted = camera_search.trusted
                         decisions.append(f"search_drop_turn:{camera_search.attempts}:{camera_search.degrees:.0f}deg")
                         continue
                     if searches == len(search_steps):
@@ -260,12 +407,17 @@ async def approach_marker(game, locate, read_prompt, *, timeout, error_code, tra
                     searches = 0
                 misses = 0
                 camera_search = None
+                keyboard_rotate_attempts = 0
+                use_keyboard_rotate = prefer_keyboard_rotate
+                if search_timeout is not None:
+                    deadline = max(deadline, min(hard_deadline, detected + max(timeout, 45)))
                 offset = marker.x - 0.5
                 pointer = drop_pointer(frame, marker) if align_camera else None
-                if align_camera and (pointer is not None or abs(offset) > .045):
+                align_tolerance = .08 if any(hold.held for hold in holds.values()) else .045
+                if align_camera and (pointer is not None or abs(offset) > align_tolerance):
                     for hold in holds.values():
                         await hold.stop()
-                    if abs(offset) > .045:
+                    if abs(offset) > align_tolerance:
                         search_direction = 1 if offset > 0 else -1
                     elif pointer is not None and abs(pointer) > 4:
                         search_direction = 1 if pointer > 0 else -1
@@ -275,7 +427,7 @@ async def approach_marker(game, locate, read_prompt, *, timeout, error_code, tra
                     decisions.append(f"align_drop:{dx}")
                     active_side = None
                     continue
-                if abs(offset) >= 0.08:
+                if not short_sweep and abs(offset) >= 0.08:
                     search_direction = 1 if offset > 0 else -1
                 if distance_task and distance_task.done():
                     distance_frame, distance = distance_task.result()
@@ -293,25 +445,63 @@ async def approach_marker(game, locate, read_prompt, *, timeout, error_code, tra
                 if rear_recheck:
                     if marker.y < .78 or metres is not None:
                         rear_recheck = 0
-                        near = marker.y >= .60 or (metres is not None and metres <= 10)
+                        near = marker.y >= near_y or (metres is not None and metres <= 5)
                     else:
                         rear_recheck -= 1
                         if rear_recheck == 0:
                             decisions.append("rear_bearing_unresolved")
                             break
                         continue
-                if not near and (marker.y >= .60 or metres is not None and metres <= 10):
+                if near and marker.y < near_y - .05 and (metres is None or metres > 7):
+                    if near_bottom_y is None or (marker.y + getattr(marker, "height", 0.0) * 0.5) < near_bottom_y - .05:
+                        near = False
+                        decisions.append("near_reset_far_marker")
+                if not near and _is_marker_near(
+                    marker, metres, near_y=near_y, near_bottom_y=near_bottom_y
+                ):
                     for hold in holds.values():
                         await hold.stop()
                     near = True
                     active_side = None
                     decisions.append("near_stop_for_fresh_frame")
-                    await asyncio.sleep(min(.20, max(0, deadline - time.monotonic())))
+                    await asyncio.sleep(min(.08, max(0, deadline - time.monotonic())))
                     continue
+                if (
+                    align_offcenter
+                    and not near
+                    and abs(offset) > 0.14
+                    and offcenter_aligns < 2
+                ):
+                    for hold in holds.values():
+                        await hold.stop()
+                    aligned = False
+                    if prefer_keyboard_rotate:
+                        turn_key = "d" if offset > 0 else "a"
+                        turn_secs = float(np.clip(abs(offset) * 0.35, 0.07, 0.16))
+                        aligned = await _rotate_step_center(
+                            game,
+                            controls,
+                            key=turn_key,
+                            hold_seconds=turn_secs,
+                            pre_center_sleep=0.18,
+                            settle=0.22,
+                        )
+                        if aligned:
+                            offcenter_aligns += 1
+                            active_side = None
+                            decisions.append(f"align_offcenter_key:{turn_key}:{offset:+.3f}")
+                            continue
+                    if not aligned and await _align_camera_trusted(game, offset):
+                        offcenter_aligns += 1
+                        active_side = None
+                        decisions.append(f"align_offcenter:{offset:+.3f}")
+                        continue
+                if abs(offset) <= 0.14:
+                    offcenter_aligns = 0
                 threshold = 0.05 if active_side else 0.085
                 side = ("d" if offset > 0 else "a") if abs(offset) > threshold else None
                 keys = [near_direction(marker, side, last_step)] if near else ["w"]
-                if not near and side:
+                if not near and side and (not align_offcenter or abs(offset) > 0.08):
                     keys.append(side)
                 if align_camera:
                     keys = ["w"]
@@ -348,13 +538,16 @@ async def approach_marker(game, locate, read_prompt, *, timeout, error_code, tra
                 decided = time.monotonic()
                 if decided >= deadline:
                     break
-                lease = min(movement_lease(metres, marker), deadline - decided)
+                lease = min(
+                    movement_lease(metres, marker, near_y=near_y, default_lease=default_lease),
+                    deadline - decided,
+                )
                 if near:
                     # At interaction range one step gets one observation. A
                     # delayed capture or OCR cannot renew an in-flight step.
-                    lease = min(lease, .16 if metres is not None and metres <= 4 else .22)
+                    lease = min(lease, .16 if metres is not None and metres <= 4 else near_lease)
                 elif decided - capture_started >= .85:
-                    lease = min(lease, .45)
+                    lease = min(lease, max(.45, default_lease * .85))
                 starts_moving = any(not holds[key].held for key in keys)
                 for key, hold in holds.items():
                     if key not in keys:
@@ -371,7 +564,7 @@ async def approach_marker(game, locate, read_prompt, *, timeout, error_code, tra
                                      t_input_sent=sent, frame_ms=(arrived-capture_started)*1000,
                                      expect_effect=starts_moving)
                 observations.append({
-                    "x": round(marker.x, 3), "y": round(marker.y, 3),
+                    "x": round(float(marker.x), 3), "y": round(float(marker.y), 3),
                     "metres": metres, "keys": keys, "lease": round(lease, 3), "near": near,
                     "frame": round(arrived-started, 3), "detected": round(detected-started, 3),
                     "input": round(sent-started, 3),
@@ -382,7 +575,7 @@ async def approach_marker(game, locate, read_prompt, *, timeout, error_code, tra
                         await holds[key].stop()
                     last_step = keys[0]
                     near_step_pending = True
-                    await asyncio.sleep(min(.20, max(0, deadline - time.monotonic())))
+                    await asyncio.sleep(min(.08, max(0, deadline - time.monotonic())))
             if travelled:
                 for hold in holds.values():
                     await hold.stop()

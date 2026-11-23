@@ -515,12 +515,13 @@ class VisualGame:
                 continue
             await self.press("Escape")
             # Read the transition before another Escape can reopen the phone.
-            for _ in range(3):
+            for _ in range(2):
                 self.current = None
                 if await self.map_ready():
                     return
-                await asyncio.sleep(0.25)
-        raise TaskError("map_not_ready", "无法返回地图，已停止该步骤")
+                await asyncio.sleep(0.3)
+        await self.capture_evidence("map_not_ready", required=True)
+        raise TaskError("map_not_ready", "无法返回大世界主界面，已停止该步骤")
 
     async def phone(self):
         # Developer parking and prior steps may already have opened the phone.
@@ -537,9 +538,10 @@ class VisualGame:
         anchors = {"progress": 0.18, "activity": 0.305, "cultivation": 0.435, "domains": 0.564}
         if page not in anchors:
             raise ValueError("Unknown guide page")
-        await self.ensure_map()
-        await self.press("F1", settle=.35 if page == "domains" else .8)
-        await self.wait_text("探索指南", (0.04, 0, 0.25, 0.12))
+        if not await self.find("探索指南", (0.04, 0, 0.25, 0.12), fresh=True):
+            await self.ensure_map()
+            await self.press("F1", settle=.35 if page == "domains" else .8)
+            await self.wait_text("探索指南", (0.04, 0, 0.25, 0.12))
         await self.tap(0.055, anchors[page], settle=.35 if page == "domains" else .8)
         expected = {
             "progress": "阶段奖励",

@@ -296,3 +296,38 @@ async def test_image_worker_uses_hud_captured_before_its_async_processing(monkey
     monkeypatch.setattr(hunter_combat, "reward_waypoint", detect)
     assert (await observer.read_end())[1] == "boss_reward_waypoint"
     game.vision.text.assert_not_called()
+
+
+async def test_live_input_retains_local_roi_across_single_miss(monkeypatch):
+    regions = []
+    hits = [
+        TextHit("boss_treasure", 0.95, 0.50, 0.40, 0.02, 0.02),
+        None,  # local ROI miss
+        None,  # full scan miss
+        TextHit("boss_treasure", 0.94, 0.51, 0.41, 0.02, 0.02),  # expanded anchor ROI hit
+    ]
+
+    def fake_waypoint(frame, *, threshold=0.90, region=(0.09, 0.15, 0.89, 0.82)):
+        regions.append((threshold, region))
+        return hits.pop(0)
+
+    captured_locate = None
+
+    async def fake_approach(game, locate, read_prompt, **kwargs):
+        nonlocal captured_locate
+        captured_locate = locate
+        assert await locate(object()) is not None
+        assert await locate(object()) is None
+        assert await locate(object()) is not None
+        return TextHit("收容", 0.99, 0.66, 0.55, 0.1, 0.03)
+
+    monkeypatch.setattr(hunter_rewards, "reward_waypoint", fake_waypoint)
+    monkeypatch.setattr(hunter_rewards, "approach_marker", fake_approach)
+    game = SimpleNamespace(browser=SimpleNamespace(input=SimpleNamespace(key_down=AsyncMock(), key_up=AsyncMock())))
+    await hunter_rewards.approach_reward(game)
+    assert captured_locate is not None
+    # Second miss frame still starts with expanded local ROI around retained anchor
+    # before avoiding full-frame scan when the anchor recovers.
+    assert len(regions) == 4
+    assert regions[3][1] != (0.09, 0.15, 0.89, 0.82)
+    assert regions[3][1][2] - regions[3][1][0] == pytest.approx(0.36, abs=0.01)

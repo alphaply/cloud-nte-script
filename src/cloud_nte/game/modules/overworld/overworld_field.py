@@ -150,6 +150,8 @@ class CameraSweep:
         self.stalled = self.attempts = 0
         self.complete = self.trusted = False
         self.next_read = 0.
+        self.short_fraction = 0.06
+        self._last_delta = None
 
     def short_done(self, elapsed):
         return self.degrees >= 80 or elapsed >= 3.
@@ -171,6 +173,7 @@ class CameraSweep:
                     if j-i <= 5]
         self.degrees = sum(d for d in segments if abs(d) <= 110)
         self.complete = bool(segments and self.degrees >= 356)
+        self._last_delta = segments[-1] if segments else 0.0
         return segments[-1] if segments else None
 
     async def step(self, game, still_searching=None, *, short=False):
@@ -194,12 +197,22 @@ class CameraSweep:
                 await ctl.key_up("Alt")
             await asyncio.sleep(.10)
             if still_searching is None or still_searching():
-                fraction = .09 if short else .21
-                await mouse.move(x + self.direction*bounds["width"]*fraction, y, steps=5)
+                if short:
+                    if self._last_delta is not None and self._last_delta < 12:
+                        self.short_fraction = min(0.15, round(self.short_fraction * 1.4, 3))
+                    elif self._last_delta is not None and self._last_delta > 55:
+                        self.short_fraction = max(0.045, round(self.short_fraction * 0.78, 3))
+                    await mouse.move(
+                        x + self.direction * bounds["width"] * self.short_fraction, y, steps=2
+                    )
+                else:
+                    await mouse.move(x + self.direction * bounds["width"] * 0.21, y, steps=5)
         else:
             if still_searching is None or still_searching():
-                pulses = 2 if 305 < self.degrees < 360 else 5
                 if short:
-                    pulses = 1 if self.degrees >= 50 else 2
-                await relative_mouse(game.browser.page, self.direction*115, 0, pulses=pulses)
+                    pulses = 1 if self.degrees >= 320 else 2
+                    await relative_mouse(game.browser.page, self.direction * 75, 0, pulses=pulses)
+                else:
+                    pulses = 2 if 305 < self.degrees < 360 else 5
+                    await relative_mouse(game.browser.page, self.direction * 115, 0, pulses=pulses)
         await asyncio.sleep(.19)

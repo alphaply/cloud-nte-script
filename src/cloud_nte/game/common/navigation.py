@@ -48,7 +48,7 @@ def entry_phase(game, phase, message, target_name, elapsed=0):
     )
 
 
-async def observe_domain_entry(game, target_name):
+async def observe_domain_entry(game, target_name, *, matchmaking=False):
     """Classify entry pages from one frame, before sending any further input.
 
     Regions are from our official browser captures. In particular, a normal
@@ -68,8 +68,8 @@ async def observe_domain_entry(game, target_name):
     title = await game.find(["异象界域", "编队"], (0, 0, 0.25, 0.12), score=0.85)
     buttons = await game.texts((0.02, 0.85, 0.94, 0.11))
 
-    def button(label):
-        hits = [h for h in buttons if h.score >= 0.85 and normalized_text(h.text) == label]
+    def button(label, pool=buttons):
+        hits = [h for h in pool if h.score >= 0.85 and normalized_text(h.text) == label]
         return hits[0] if len(hits) == 1 else None
 
     if button("场景加载中"):
@@ -78,6 +78,16 @@ async def observe_domain_entry(game, target_name):
         return DomainEntryState("matching")
     if title and normalized_text(title.text) == "编队":
         return DomainEntryState("party", button("开始挑战"))
+    if button("取消准备") or button("已准备"):
+        return DomainEntryState("matching")
+    if button("准备"):
+        return DomainEntryState("ready", button("准备"))
+    if matchmaking:
+        ready_hits = await game.texts((0.02, 0.78, 0.45, 0.18))
+        if button("取消准备", ready_hits) or button("已准备", ready_hits):
+            return DomainEntryState("matching")
+        if ready_btn := button("准备", ready_hits):
+            return DomainEntryState("ready", ready_btn)
     exhausted = await game.find(
         "本周领奖次数已用尽", (0.25, 0.43, 0.5, 0.13), contains=True, score=0.85
     )
@@ -89,6 +99,8 @@ async def observe_domain_entry(game, target_name):
         if not named and target_name == "守卫萝卜":
             named = split_carrot_title(await game.texts(ENTRY_TITLE_REGION))
         if named:
+            if matchmaking and button("匹配"):
+                return DomainEntryState("rematch", button("匹配"))
             return DomainEntryState("entry", button("进入"))
     return DomainEntryState("unknown")
 
@@ -97,16 +109,23 @@ async def wait_domain_entry(game, target_name, *, timeout=90, allow_zero=False, 
     """Confirm every intermediate page; entry clicks alone never mean combat.
 
     Retry only an observed button on its known page, at most once after the
-    initial click. A loading page and an unknown page never receive guessed
-    keyboard input. Save the original page before callers perform cleanup.
+    initial click (or up to 3 attempts for matchmaking ready/rematch). A loading
+    page and an unknown page never receive guessed keyboard input.
     """
     started = time.monotonic()
     game.weekly_boss_plate = None
     phase_started = started
     previous = None
     stable = 0
-    attempts = {"entry": 1, "party": 0, "weekly_exhausted": 0}
-    last_click = {"entry": started, "party": started - 3, "weekly_exhausted": started - 3}
+    attempts = {"entry": 1, "party": 0, "weekly_exhausted": 0, "ready": 0, "rematch": 0}
+    max_clicks = {"entry": 2, "party": 2, "weekly_exhausted": 2, "ready": 3, "rematch": 3}
+    last_click = {
+        "entry": started,
+        "party": started - 3,
+        "weekly_exhausted": started - 3,
+        "ready": started - 3,
+        "rematch": started - 3,
+    }
     history = []
     messages = {
         "entry": "正在确认副本进入按钮的响应",
@@ -114,12 +133,17 @@ async def wait_domain_entry(game, target_name, *, timeout=90, allow_zero=False, 
         "weekly_exhausted": "正在核对本周次数用尽提示",
         "matching": "正在等待周本匹配",
         "loading": "正在等待副本场景加载",
+        "ready": "正在确认周本匹配准备",
+        "rematch": "其他玩家离开或匹配中断，准备重新匹配",
         "unknown": "正在识别副本进入过程中的画面",
         "battle": "已确认进入战斗场景",
     }
     code, reason = "domain_entry_timeout", "副本进入超时"
     while time.monotonic() - started < timeout:
-        state = await observe_domain_entry(game, target_name)
+        try:
+            state = await observe_domain_entry(game, target_name, matchmaking=matchmaking)
+        except TypeError:
+            state = await observe_domain_entry(game, target_name)
         now = time.monotonic()
         if state.phase != previous:
             phase_started, previous, stable = now, state.phase, 1
@@ -134,28 +158,34 @@ async def wait_domain_entry(game, target_name, *, timeout=90, allow_zero=False, 
         if state.phase == "weekly_exhausted" and not allow_zero:
             code, reason = "weekly_allowance_changed", "进入时发现本周领奖次数已用尽"
             break
-        actionable = state.phase in attempts and not (matchmaking and state.phase == "entry")
+        actionable = state.phase in attempts and not (
+            (matchmaking and state.phase == "entry")
+            or (not matchmaking and state.phase == "rematch")
+        )
         if actionable:
-            if now - phase_started >= 12:
+            if not (matchmaking and state.phase in {"ready", "rematch"}) and now - phase_started >= 12:
                 code, reason = (
                     "domain_entry_unconfirmed",
                     messages[state.phase] + "，按钮响应未确认",
                 )
                 break
-            # Two fresh observations avoid clicks during a transition. Retry
-            # cadence and limits are independent of flickering OCR labels.
-            if state.button and stable >= 2 and now - last_click[state.phase] >= 3:
-                if attempts[state.phase] < 2:
-                    await game.tap(state.button.x, state.button.y)
-                    attempts[state.phase] += 1
-                    last_click[state.phase] = time.monotonic()
-                    entry_phase(
-                        game,
-                        f"domain_{state.phase}_submitted",
-                        f"已点击「{state.button.text}」，等待页面变化",
-                        target_name,
-                        last_click[state.phase] - started,
-                    )
+            required_stable = 1 if state.phase == "ready" else 2
+            if (
+                state.button
+                and stable >= required_stable
+                and now - last_click[state.phase] >= 3
+                and attempts[state.phase] < max_clicks[state.phase]
+            ):
+                await game.tap(state.button.x, state.button.y)
+                attempts[state.phase] += 1
+                last_click[state.phase] = time.monotonic()
+                entry_phase(
+                    game,
+                    f"domain_{state.phase}_submitted",
+                    f"已点击「{state.button.text}」，等待页面变化",
+                    target_name,
+                    last_click[state.phase] - started,
+                )
         await asyncio.sleep(0.6)
     details = {
         "target_name": target_name,

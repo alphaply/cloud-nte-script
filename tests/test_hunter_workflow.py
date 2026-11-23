@@ -96,9 +96,10 @@ async def test_unavailable_target_or_disconnected_video_does_not_send_retreat_in
 
 async def test_unverified_target_never_navigates_or_spends(workflow):
     game, _, config, ledger = workflow
+    assert hunter.supported(FarmTarget(category="hunter", target_name="黑之书"))
     with pytest.raises(TaskError) as error:
         await hunter.hunter_round(
-            game, FarmTarget(category="hunter", target_name="黑之书"), config, ledger
+            game, FarmTarget(category="hunter", target_name="未知追猎目标"), config, ledger
         )
     assert error.value.code == "hunter_unverified_target"
     hunter.combat_probe.assert_not_awaited()
@@ -112,7 +113,7 @@ async def test_farming_dispatches_verified_hunter_and_keeps_others_unexecuted(mo
         prefer_game_cultivation=False,
         stamina_budget=60,
         default_targets=[
-            FarmTarget(category="hunter", target_name="黑之书"),
+            FarmTarget(category="hunter", target_name="未知追猎目标"),
             FarmTarget(category="hunter", target_name="音霸魔王"),
         ],
     )
@@ -126,7 +127,7 @@ async def test_farming_dispatches_verified_hunter_and_keeps_others_unexecuted(mo
     monkeypatch.setattr(farming, "domain_round", AsyncMock())
     result = await farming.stamina(game, config)
     assert result.details["stamina_spent"] == 60
-    assert result.details["unsupported_targets"] == ["黑之书"]
+    assert result.details["unsupported_targets"] == ["未知追猎目标"]
     farming.hunter_round.assert_awaited_once()
     farming.domain_round.assert_not_awaited()
 

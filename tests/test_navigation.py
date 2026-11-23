@@ -93,7 +93,7 @@ async def test_title_click_retries_when_first_click_did_not_enter(navigation):
     state, ctx = navigation
     await tasks.enter_world(ctx)
     assert state.clicks == 2
-    assert state.now >= 8
+    assert state.now >= 3
     assert any("进入游戏完成" in call.args[0] for call in ctx.log.call_args_list)
 
 

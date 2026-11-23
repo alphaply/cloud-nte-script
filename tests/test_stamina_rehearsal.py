@@ -32,7 +32,7 @@ def test_simulation_budget_and_bonus(budget, requested, price):
 
 
 @pytest.mark.parametrize("state", ["unreadable", "empty", "configured"])
-@pytest.mark.parametrize("fallback", ["stop", "list"])
+@pytest.mark.parametrize("fallback", ["stop", "list", "console"])
 def test_fallback_requires_explicit_policy(state, fallback):
     read = SimpleNamespace(state=state, blocked=[], targets=[], materials=[])
     decision, reason = cultivation_decision(RoutineConfig(after_cultivation=fallback), read)
@@ -86,10 +86,39 @@ async def test_submission_persists_before_browser_can_send_a_click(monkeypatch):
 
 def test_draft_preview_retains_unsupported_rows_and_uses_remaining_budget():
     config = RoutineConfig(prefer_game_cultivation=False, stamina_budget=120, default_targets=[
-        {"category": "hunter", "target_name": "围巢鸟", "runs": 1},
+        {"category": "hunter", "target_name": "未知历史目标", "runs": 1},
         {"category": "coins", "target_name": "硬币记", "runs": 4},
     ])
     plan = preview(config, None)
     disabled, coins = plan["items"]
-    assert disabled["name"] == "囿巢鸟" and disabled["planned_portions"] == 0 and disabled["status"]
+    assert disabled["name"] == "未知历史目标" and disabled["planned_portions"] == 0 and disabled["status"]
     assert coins["planned_portions"] == 3 and coins["cost"] == 120
+
+
+def test_preview_unlocks_weekly_cultivation_and_recommended_console_fallback():
+    weekly_snapshot = {
+        "state": "configured",
+        "materials": [
+            {
+                "name": "空心花籽",
+                "owned": 6,
+                "needed": 8,
+                "source": {"category": "weekly", "target_name": "贵腐巢母", "runs": 1},
+            }
+        ],
+    }
+    weekly_plan = preview(RoutineConfig(), weekly_snapshot)
+    assert weekly_plan["decision"] == "cultivate"
+    assert "贵腐巢母" in weekly_plan["current"]
+    assert "暂不可用" not in weekly_plan["current"]
+
+    console_plan = preview(RoutineConfig(after_cultivation="console"), {"state": "configured", "materials": []})
+    assert console_plan["decision"] == "console"
+    assert "培养推荐空幕" in console_plan["current"]
+
+    empty_list_plan = preview(
+        RoutineConfig(after_cultivation="list", default_targets=[]),
+        {"state": "configured", "materials": []},
+    )
+    assert empty_list_plan["decision"] == "console"
+    assert "培养计划推荐空幕" in empty_list_plan["next"]

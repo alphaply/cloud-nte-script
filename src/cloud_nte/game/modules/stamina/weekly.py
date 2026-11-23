@@ -296,11 +296,27 @@ async def weekly_round(game, target, config, ledger, before_allowance):
     claimed = None
     try:
         combat = await enter_and_fight_weekly(game, info, config, before_allowance)
-        if not await panel_visible(game):
-            interaction = await approach_weekly_reward(game)
-            await open_reward_panel(
-                game, interaction, read_prompt=weekly_prompt, allowed=SAFE_REWARD_PROMPTS.get(info["target_name"], ())
+        for attempt in range(2):
+            if await panel_visible(game):
+                break
+            interaction = (
+                await approach_weekly_reward(game, timeout=45, search_timeout=45)
+                if attempt
+                else await approach_weekly_reward(game)
             )
+            try:
+                await open_reward_panel(
+                    game,
+                    interaction,
+                    read_prompt=weekly_prompt,
+                    allowed=SAFE_REWARD_PROMPTS.get(info["target_name"], ()),
+                )
+                break
+            except TaskError as exc:
+                if exc.code != "reward_prompt_lost" or attempt == 1:
+                    raise
+                if hasattr(getattr(game, "ctx", None), "log"):
+                    game.ctx.log("松键后奖励交互暂时消失，重新靠近领奖")
         await submit(game, "weekly", info, ledger, info["stamina"])
         await game.wait_text("获得道具", (0.3, 0.15, 0.4, 0.18))
         after, capacity = await read_stamina(game, (0.4, 0.7, 0.4, 0.15))

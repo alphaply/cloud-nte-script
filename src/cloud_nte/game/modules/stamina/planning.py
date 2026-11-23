@@ -88,9 +88,18 @@ def preview(config, snapshot, *, resources=None, confirmed_weekly=0, now=None):
     reasons = {"cultivation_satisfied": "培养缺口已满足", "cultivation_unset": "未设置培养目标",
                "cultivation_unreadable": "培养缺口待读取", "cultivation_deficit": "仍有材料缺口",
                "cultivation_blocked": "培养缺口的获取途径暂不可用"}
+    has_fallback_list = bool(configured_chain(config) or remaining_target(config))
+    use_console_fallback = config.prefer_game_cultivation and (
+        config.after_cultivation == "console"
+        or (config.after_cultivation == "list" and not has_fallback_list)
+    )
     current = reasons.get(reason, "按清单顺序执行")
     if not snapshot and config.prefer_game_cultivation:
         current = "执行时先读取游戏内培养目标"
+    elif decision == "console" or (decision == "list" and use_console_fallback):
+        rec_name = ((snapshot or {}).get("recommended_console") or {}).get("target", {}).get("target_name")
+        current = f"{reasons.get(reason, '培养完成')} · {rec_name or '培养推荐空幕'}"
+        decision = "console"
     elif decision == "list":
         first = next((item["name"] for item in items if item["planned_portions"]), None)
         current += " · " + (first or "当前无预计可执行目标")
@@ -100,12 +109,29 @@ def preview(config, snapshot, *, resources=None, confirmed_weekly=0, now=None):
         )
         first = next((target_info(target) for target in targets if production_target(target)), None)
         if first is None:
-            current = reasons["cultivation_blocked"]
-            decision = "stop"
+            if use_console_fallback:
+                current = "培养缺口暂不可刷 · 改刷培养推荐空幕"
+                decision = "console"
+            elif config.after_cultivation == "list" and has_fallback_list:
+                first_item = next((item["name"] for item in items if item["planned_portions"]), None)
+                current = f"培养缺口暂不可刷 · {first_item or '执行后备清单'}"
+                decision = "list"
+            else:
+                current = reasons["cultivation_blocked"]
+                decision = "stop"
         else:
             current += " · " + first["name"]
-    next_step = ("按顺序执行后备清单" if config.after_cultivation == "list" else "培养满足或读不到缺口时停止"
-                 ) if config.prefer_game_cultivation else "按优先级完成各项目标份数"
+    if config.prefer_game_cultivation:
+        if config.after_cultivation == "console":
+            next_step = "培养满足或无缺口时，自动刷取培养计划推荐空幕"
+        elif config.after_cultivation == "list" and not has_fallback_list:
+            next_step = "后备清单未设置，培养满足或无缺口时将自动刷取培养计划推荐空幕"
+        elif config.after_cultivation == "list":
+            next_step = "按顺序执行后备清单"
+        else:
+            next_step = "培养满足或读不到缺口时停止"
+    else:
+        next_step = "按优先级完成各项目标份数"
     if extra := remaining_target(config):
         if not config.prefer_game_cultivation or config.after_cultivation == "list":
             next_step += "，随后按剩余额度执行" + (extra.target_name or "已配置目标")
@@ -127,4 +153,5 @@ def cultivation_decision(config, read):
         reason = "cultivation_satisfied"
     else:
         reason = "cultivation_unreadable"
-    return ("list" if config.after_cultivation == "list" else "stop"), reason
+    fallback = {"console": "console", "list": "list"}.get(config.after_cultivation, "stop")
+    return fallback, reason

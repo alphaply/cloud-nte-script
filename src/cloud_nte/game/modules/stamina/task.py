@@ -6,6 +6,7 @@ from datetime import datetime, timezone
 from cloud_nte.game.common.results import StepResult
 from cloud_nte.game.modules.stamina.budget import StaminaLedger
 from cloud_nte.game.modules.stamina.catalog import target_info
+from cloud_nte.game.modules.stamina.config import FarmTarget
 from cloud_nte.game.modules.stamina.planning import (
     configured_chain,
     cultivation_decision,
@@ -24,7 +25,10 @@ async def checklist_stamina(game, config):
         target_key,
         unavailable_targets,
     )
-    from cloud_nte.game.modules.stamina.cultivation import read_cultivation
+    from cloud_nte.game.modules.stamina.cultivation import (
+        read_cultivation,
+        read_recommended_console,
+    )
     from cloud_nte.game.modules.stamina.farming import NORMAL_DOMAINS, domain_round
     from cloud_nte.game.modules.stamina.hunter import hunter_round, supported
     from cloud_nte.game.modules.stamina.weekly import read_allowance, receipt_week, weekly_round
@@ -137,6 +141,8 @@ async def checklist_stamina(game, config):
             )
             if reasons:
                 message += f"；培养缺口目标暂不可刷：{reasons}"
+        elif stop_reason == "cultivation_console_unreadable":
+            message += "；未读到培养计划推荐空幕"
         return StepResult(
             status,
             message,
@@ -162,6 +168,65 @@ async def checklist_stamina(game, config):
                 },
             },
         )
+
+    async def run_recommended_console():
+        nonlocal stop_reason
+        try:
+            rec = await read_recommended_console(game)
+        except TaskError as error:
+            if error.code not in {"cultivation_console_unreadable", "game_page_not_recognized"}:
+                raise
+            shot = error.details.get("screenshot") if isinstance(error.details, dict) else None
+            if not shot:
+                capture = getattr(game, "capture_evidence", None)
+                if callable(capture):
+                    try:
+                        captured = await capture("cultivation_console_unreadable", required=True)
+                    except TypeError:
+                        captured = await capture("cultivation_console_unreadable")
+                    except Exception:
+                        captured = None
+                    if isinstance(captured, str) and captured:
+                        shot = captured
+            emit = getattr(getattr(game, "ctx", None), "emit", None)
+            if callable(emit):
+                emit_details = {
+                    "code": error.code,
+                    **{
+                        k: error.details[k]
+                        for k in ("observed_names", "observed_sources")
+                        if isinstance(error.details, dict) and k in error.details
+                    },
+                    **({"screenshot": shot} if isinstance(shot, str) and shot else {}),
+                }
+                emit(
+                    {
+                        "type": "log",
+                        "level": "warning",
+                        "message": f"未读到培养计划推荐空幕，停止继续刷取（{error}）",
+                        "details": emit_details,
+                    }
+                )
+            stop_reason = "cultivation_console_unreadable"
+            return
+        if cultivation_snapshot is not None:
+            cultivation_snapshot["recommended_console"] = rec
+            game.ctx.emit({"type": "cultivation_snapshot", "details": cultivation_snapshot})
+        console_target = FarmTarget.model_validate(rec["target"])
+        ledger.planned_portions = 0
+        ledger.desired_portions = 2
+        for _ in range(150):
+            if not await once(console_target):
+                break
+        else:
+            stop_reason = "round_limit"
+
+    has_fallback_list = bool(
+        config.default_targets or config.weekly.targets or config.clear_remaining
+    )
+    want_console_fallback = config.after_cultivation == "console" or (
+        config.after_cultivation == "list" and not has_fallback_list
+    )
 
     try:
         if config.prefer_game_cultivation:
@@ -190,6 +255,10 @@ async def checklist_stamina(game, config):
                     stop_reason = reason
                     if decision == "stop":
                         return outcome()
+                    if decision == "console" or (decision == "list" and not has_fallback_list):
+                        phase = "console_fallback"
+                        await run_recommended_console()
+                        return outcome()
                     break
                 candidates = []
                 for target in cultivation_order(read.targets):
@@ -203,9 +272,11 @@ async def checklist_stamina(game, config):
                         break
                 else:
                     stop_reason = "cultivation_blocked"
-                    if config.after_cultivation == "list" and (
-                        config.default_targets or config.weekly.targets or config.clear_remaining
-                    ):
+                    if want_console_fallback:
+                        phase = "console_fallback"
+                        await run_recommended_console()
+                        return outcome()
+                    if config.after_cultivation == "list" and has_fallback_list:
                         break
                     return outcome()
             else:

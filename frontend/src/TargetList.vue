@@ -50,13 +50,10 @@ function names(target: FarmTarget) {
   const list = [...new Set([...known, ...(target.target_name ? [target.target_name] : [])])]
   return list.map(value => {
     const meta = metaFor(target.category, value)
-    const disabled = !!meta && meta.support_state !== 'verified'
     const suffix = meta
-      ? meta.support_state === 'verified'
-        ? ` · ${meta.stamina_cost}体力${meta.supports_double ? '/可双倍' : ''}`
-        : ` · ${stateLabel(meta.support_state)}`
+      ? ` · ${meta.stamina_cost}体力${meta.supports_double ? '/可双倍' : ''}`
       : ''
-    return { value, label: `${value}${suffix}`, disabled }
+    return { value, label: `${value}${suffix}` }
   })
 }
 function category(index: number, value: FarmTarget['category']) {
@@ -85,12 +82,11 @@ function category(index: number, value: FarmTarget['category']) {
         </NTag>
         <span>消耗 {{ metaFor(target.category, target.target_name)?.stamina_cost }} 体力{{ metaFor(target.category, target.target_name)?.supports_double ? '（支持双倍 80）' : '（单倍）' }}</span>
         <span>· 产出：{{ metaFor(target.category, target.target_name)?.drops }}</span>
-        <small>{{ metaFor(target.category, target.target_name)?.status_note }}</small>
       </div>
-      <p v-else-if="target.target_name" class="target-note">已保留历史目标「{{target.target_name}}」以兼容既有配置；建议优先选择标注为“已验证”的目标。</p>
+      <p v-else-if="target.target_name" class="target-note">已保留历史目标「{{target.target_name}}」以兼容既有配置。</p>
       <details v-if="!target.target_name" class="legacy-target"><summary>尚未选择名称 · 兼容旧列表位置 {{target.stage}}</summary><p>请优先选择完整名称；未修改的旧配置继续保留原位置，不自动猜测对应 Boss。</p><NInputNumber :value="target.stage" :min="1" :max="30" @update:value="value=>patch(index,{stage:value??1})"/></details>
     </div>
-    <p v-if="!modelValue.length" class="helper">暂无目标。当前已实测可用：硬币记、小心鸽子、钟表把戏、音霸魔王。</p>
+    <p v-if="!modelValue.length" class="helper">暂无目标，点击下方按钮添加副本或 Boss。</p>
     <NButton size="small" dashed :disabled="modelValue.length>=20" @click="add">＋ 添加副本目标</NButton>
   </div>
 </template>

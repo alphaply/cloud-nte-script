@@ -27,6 +27,8 @@ def test_hud_detection_accepts_compressed_health_separator_but_rejects_title():
     assert not map_hud_ready({"texts": ["进入游戏"]}, {"texts": ["123456789"]})
     sunny_street = {"texts": ["v", "F1", "F2", "F3", "F4", "B", "C"]}
     assert map_hud_ready(sunny_street, {"texts": ["80", "21734/21734", "T"]})
+    assert map_hud_ready({"texts": ["F1", "F2", "F3", "F4", "B"]}, {"texts": ["21734/21734"]})
+    assert map_hud_ready({"texts": ["Esc.", "F1 F2", "F3"]}, {"texts": ["21734/21734"]})
     assert not map_hud_ready({"texts": ["F1", "F2", "F3", "B"]}, {"texts": ["21734/21734"]})
 
 

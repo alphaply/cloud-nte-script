@@ -132,17 +132,126 @@ async def test_recommended_set_is_read_even_when_inventory_already_has_many(tran
     assert all(call.kwargs["fresh"] for call in game.texts.await_args_list)
 
 
+async def test_single_confirmed_title_with_explicit_console_route_is_accepted():
+    game = SimpleNamespace(
+        guide=AsyncMock(),
+        wait_text=AsyncMock(return_value=hit("获取途径", 0.4, 0.7)),
+        tap=AsyncMock(),
+        press=AsyncMock(),
+        capture_evidence=AsyncMock(),
+        texts=AsyncMock(
+            return_value=[
+                hit("「失落光芒」", 0.42, 0.463),
+                hit("兔子洞·钟表把戏", 0.46, 0.8),
+            ]
+        ),
+    )
+    assert await cultivation.read_recommended_console(game) == {
+        "set_name": "失落光芒",
+        "target": CONSOLE.model_dump(),
+        "acquisition_text": ["兔子洞·钟表把戏"],
+    }
+
+
+async def test_conflicting_titles_still_reject_and_capture_required_screenshot():
+    game = SimpleNamespace(
+        guide=AsyncMock(),
+        wait_text=AsyncMock(return_value=hit("获取途径", 0.4, 0.7)),
+        tap=AsyncMock(),
+        capture_evidence=AsyncMock(return_value="run_console_fail.png"),
+        texts=AsyncMock(
+            return_value=[
+                hit("「失落光芒」", 0.52, 0.255),
+                hit("「另一套装」", 0.42, 0.463),
+                hit("兔子洞·钟表把戏", 0.46, 0.8),
+            ]
+        ),
+    )
+    with pytest.raises(TaskError) as failure:
+        await cultivation.read_recommended_console(game)
+    assert failure.value.code == "cultivation_console_unreadable"
+    assert failure.value.details["screenshot"] == "run_console_fail.png"
+    game.capture_evidence.assert_awaited_once_with("cultivation_console_unreadable", required=True)
+
+
 async def test_unreadable_recommendation_stops_without_guessing_a_set():
     game = SimpleNamespace(
         guide=AsyncMock(),
         wait_text=AsyncMock(return_value=hit("获取途径", 0.4, 0.7)),
         tap=AsyncMock(),
-        capture_evidence=AsyncMock(),
+        capture_evidence=AsyncMock(return_value="run_empty.png"),
         texts=AsyncMock(return_value=[]),
     )
     with pytest.raises(TaskError) as failure:
         await cultivation.read_recommended_console(game)
     assert failure.value.code == "cultivation_console_unreadable"
+    game.capture_evidence.assert_awaited_once_with("cultivation_console_unreadable", required=True)
+
+
+async def test_checklist_reports_warning_and_summary_when_console_unreadable_after_weekly(monkeypatch):
+    from cloud_nte.game.modules.stamina import weekly
+    from cloud_nte.game.modules.stamina.task import checklist_stamina
+
+    events = []
+    game = SimpleNamespace(
+        ctx=SimpleNamespace(emit=events.append, log=Mock(), account_state={}),
+        capture_evidence=AsyncMock(return_value="run_console_fail.png"),
+    )
+    reads = iter([CultivationRead("configured", [WEEKLY]), CultivationRead("configured")])
+    monkeypatch.setattr(cultivation, "read_cultivation", AsyncMock(side_effect=lambda _: next(reads)))
+    monkeypatch.setattr(weekly, "read_allowance", AsyncMock(return_value=3))
+
+    async def fake_weekly(_game, target, config, ledger, remaining):
+        ledger.confirm(240, 180, 60, reward_seen=True)
+        ledger.weekly_claims += 1
+        return {"target_name": target.target_name, "cost": 60, "remaining": remaining - 1}
+
+    monkeypatch.setattr(weekly, "weekly_round", fake_weekly)
+    monkeypatch.setattr(
+        cultivation,
+        "read_recommended_console",
+        AsyncMock(
+            side_effect=TaskError(
+                "cultivation_console_unreadable",
+                "未确认培养页推荐空幕及获取途径，停止清体力",
+                details={"screenshot": "run_console_fail.png"},
+            )
+        ),
+    )
+    result = await checklist_stamina(
+        game, RoutineConfig(stamina_budget=240, after_cultivation="console")
+    )
+    assert result.details["stop_reason"] == "cultivation_console_unreadable"
+    assert "未读到培养计划推荐空幕" in result.message
+    warnings = [e for e in events if e.get("level") == "warning"]
+    assert warnings and warnings[0]["details"]["screenshot"] == "run_console_fail.png"
+
+
+async def test_collapsed_materials_console_row_uses_observed_heading_y():
+    game = SimpleNamespace(
+        guide=AsyncMock(),
+        wait_text=AsyncMock(
+            side_effect=[
+                hit("培养所需材料", 0.422, 0.227),
+                hit("空幕推荐", 0.430, 0.525),
+                hit("获取途径", 0.40, 0.56),
+                hit("培养所需材料", 0.422, 0.227),
+            ]
+        ),
+        tap=AsyncMock(),
+        press=AsyncMock(),
+        capture_evidence=AsyncMock(),
+        texts=AsyncMock(
+            return_value=[
+                hit("「失落光芒」", 0.52, 0.255),
+                hit("「失落光芒」", 0.42, 0.463),
+                hit("开启材料自选箱", 0.46, 0.745),
+                hit("兔子洞·钟表把戏", 0.46, 0.8),
+            ]
+        ),
+    )
+    assert await cultivation.read_recommended_console(game) == RECOMMENDED
+    game.tap.assert_awaited_once_with(0.735, 0.525)
 
 
 async def test_read_only_plan_inspection_shows_account_weekly_zero_and_recommendation(monkeypatch):

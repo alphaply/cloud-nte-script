@@ -35,9 +35,26 @@ async def claim_domain(game, info, ledger: StaminaLedger):
     from cloud_nte.game.modules.stamina.catalog import SAFE_REWARD_PROMPTS
     from cloud_nte.game.modules.stamina.reward_panel import finish_submission, panel_visible, submit
 
-    if not await panel_visible(game):
-        interaction = await approach_treasure(game)
-        await open_reward_panel(game, interaction, allowed=SAFE_REWARD_PROMPTS.get(info["target_name"], ()))
+    for attempt in range(2):
+        if await panel_visible(game):
+            break
+        interaction = (
+            await approach_treasure(game, timeout=25)
+            if attempt
+            else await approach_treasure(game)
+        )
+        try:
+            await open_reward_panel(
+                game,
+                interaction,
+                allowed=SAFE_REWARD_PROMPTS.get(info["target_name"], ()),
+            )
+            break
+        except TaskError as exc:
+            if exc.code != "reward_prompt_lost" or attempt == 1:
+                raise
+            if hasattr(getattr(game, "ctx", None), "log"):
+                game.ctx.log("松键后奖励交互暂时消失，重新靠近领奖")
     offer, bonus = await submit(game, "domain", info, ledger, info["stamina"])
     await game.wait_text("获得道具", (0.36, 0.18, 0.28, 0.12), timeout=20)
     after, capacity = await read_stamina(game, (0.56, 0.76, 0.14, 0.07))

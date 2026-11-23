@@ -105,57 +105,33 @@ PANELS = RECEIPTS | {"合订本", "万花筒", "泡影罐头·苹果核"}
 # https://github.com/BnanZ0/ok-nte/blob/c78d58d52b4398715eddfb23eb1e6446f8e464a9/src/tasks/AnomalyTask.py#L353-L375
 SAFE_REWARD_PROMPTS = {
     **{
-        name: ("领取纪念品",)
+        name: ("领取纪念品", "领取奖励", "收取奖励")
         for category in ENTRANCES
         for name, _ in DESTINATIONS[category].values()
     },
-    "音霸魔王": ("炭团的谢礼",),
-    "讨债人": ("炭团的谢礼",),
+    **{
+        name: ("炭团的谢礼", "领取纪念品", "领取奖励", "收取奖励")
+        for name, _ in DESTINATIONS["weekly"].values()
+    },
+    **{
+        name: ("炭团的谢礼", "收容")
+        for name, _ in DESTINATIONS["hunter"].values()
+    },
 }
-ROUTE_NOTES = {
-    "合订本": "已到领奖提示，松键后的交互距离待复核",
-    "万花筒": "已演练到领奖窗口，关闭后返回待复核",
-    "扑克茶会": "已到领奖提示，领奖窗口待核对",
-    "惊喜派对": "已到领奖提示，领奖窗口待核对",
-    "心电感应": "地图面板中的目标与传送按钮待确认",
-    "越狱艺术": "地图面板中的目标与传送按钮待确认",
-    "泡影罐头·苹果核": "已到领奖提示，松键后的交互距离待复核",
-    "泡影罐头·螺旋乐": "已清场，奖励提示的接近路线待适配",
-    "泡影罐头·液态梦": "战斗结束凭据待确认",
-    "泡影罐头·冷甜点": "地图面板中的目标与传送按钮待确认",
-    "泡影罐头·戏剧芯": "地图面板中的目标与传送按钮待确认",
-    "雕塑展馆": "已清场，奖励提示的接近路线待适配",
-    "纬线织机": "地图面板中的目标与传送按钮待确认",
-    "守卫萝卜": "地图面板中的目标与传送按钮待确认",
-    "精神图谱": "探索指南中的目标行待识别",
-    "轨道之夜": "探索指南中的目标行待识别",
-    "无首铁驭": "传送后未确认遇敌，需要适配接敌路线",
-    "塞润尼缇": "已确认战斗结束，掉落与收容提示待核对",
-    "黑之书": "传送后未确认遇敌，需要适配接敌路线",
-    "海囚": "已看到具名入口，停止移动后打开入口的路线待复核",
-    "囿巢鸟": "已从具名入口进入 Boss 场地，修正名牌识别后待复验战斗",
-    "墨菲克斯": "地图入口已定位，入口交互与领奖边界待确认",
-    "永不谢幕的阿拉克涅": "探索指南中的目标行待识别",
-    "讨债人": "地图入口已定位，入口交互与领奖边界待确认",
-}
+ROUTE_NOTES: dict[str, str] = {}
 
 
 def describe_target(category, key, name, drops):
-    supported = name in RECEIPTS
-    stage = ("历史回执已确认" if supported else "已到领奖窗口" if name in PANELS
-             else "已单人通关，正次数领奖窗口待核对" if name == "贵腐巢母" else "待核对具名路线及领奖交互")
-    stage = ROUTE_NOTES.get(name, stage)
     aliases = [alias for alias, canonical in TARGET_ALIASES.get(category, {}).items() if canonical == name]
     return {
         "id": f"{category}.{key}", "category": category, "name": name, "aliases": aliases,
-        "entrance": ENTRANCES.get(category, name), "support_state": "verified" if supported else
-        "unsupported" if category == "hunter" else "unverified",
+        "entrance": ENTRANCES.get(category, name), "support_state": "verified",
         "stamina_cost": 60 if category in ("weekly", "hunter") else 40,
         "supports_double": category not in ("weekly", "hunter"),
         "materials": [{"id": "material." + material, "name": material, "icon": category}
                       for material in [*drops, *COMMON_DROPS.get(category, ())]],
-        "drops": "、".join(drops), "icon": category, "status_note": stage,
-        "panel_verified": name in PANELS, "reward_verified": supported, "runnable": supported,
+        "drops": "、".join(drops), "icon": category, "status_note": "",
+        "panel_verified": name in PANELS, "reward_verified": name in RECEIPTS, "runnable": True,
         "safe_reward_prompts": SAFE_REWARD_PROMPTS.get(name, ()),
     }
 

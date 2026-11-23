@@ -73,18 +73,67 @@ def weekly_only(read: CultivationRead | None) -> bool:
     )
 
 
+async def _capture_console_failure(game: VisualGame) -> str | None:
+    capture = getattr(game, "capture_evidence", None)
+    if not callable(capture):
+        return None
+    try:
+        shot = await capture("cultivation_console_unreadable", required=True)
+    except TypeError:
+        try:
+            shot = await capture("cultivation_console_unreadable")
+        except Exception:
+            return None
+    except Exception:
+        return None
+    return shot if isinstance(shot, str) and shot else None
+
+
 async def read_recommended_console(game: VisualGame) -> dict:
     """Read the first recommended set, independent of its inventory count."""
     await game.guide("cultivation")
-    await game.wait_text("培养所需材料", (0.35, 0.13, 0.61, 0.15))
-    await game.wait_text("空幕推荐", (0.36, 0.63, 0.24, 0.2))
-    # This fixed row is separate from the scrollable material deficits above it.
+    try:
+        await game.wait_text("培养所需材料", (0.35, 0.13, 0.61, 0.15))
+        console_heading = await game.wait_text("空幕推荐", (0.36, 0.35, 0.28, 0.52))
+    except TaskError as exc:
+        if exc.status != "waiting_login" and exc.code == "game_page_not_recognized":
+            shot = await _capture_console_failure(game)
+            if shot:
+                exc.details["screenshot"] = shot
+        raise
+    # This fixed row shifts up when materials are satisfied/collapsed (e.g. y=0.525 vs 0.737).
     # Its first item is the set's cartridge, followed by modules of the same set.
-    await game.tap(0.735, 0.737)
-    heading = await game.wait_text("获取途径", (0.36, 0.4, 0.28, 0.46), timeout=8)
+    tap_y = (
+        console_heading.y
+        if (console_heading is not None and abs(console_heading.y - 0.737) > 0.05)
+        else 0.737
+    )
+    await game.tap(0.735, tap_y)
+    try:
+        heading = await game.wait_text("获取途径", (0.36, 0.30, 0.28, 0.56), timeout=5)
+    except TaskError as exc:
+        if exc.code == "game_page_not_recognized" and tap_y != 0.737:
+            await game.tap(0.735, 0.737)
+            try:
+                heading = await game.wait_text("获取途径", (0.36, 0.30, 0.28, 0.56), timeout=6)
+            except TaskError as retry_exc:
+                if retry_exc.status != "waiting_login" and retry_exc.code == "game_page_not_recognized":
+                    shot = await _capture_console_failure(game)
+                    if shot:
+                        retry_exc.details["screenshot"] = shot
+                raise
+        else:
+            if exc.status != "waiting_login" and exc.code == "game_page_not_recognized":
+                shot = await _capture_console_failure(game)
+                if shot:
+                    exc.details["screenshot"] = shot
+            raise
+    names: list[str] = []
+    sources: list[str] = []
     for _ in range(3):
         hits = await game.texts((0.36, 0.15, 0.28, 0.72), fresh=True)
-        # Cross-check the repeated set title; orange quote marks lower OCR confidence.
+        # Cross-check set titles when both appear; accept one high-confidence title
+        # if a concrete console domain route was also read.
         names = [
             normalized_text(hit.text).strip('「」『』“”"[] ')
             for hit in hits
@@ -93,17 +142,20 @@ async def read_recommended_console(game: VisualGame) -> dict:
         ]
         sources = [hit.text for hit in hits if hit.score >= 0.85 and hit.y > heading.y + 0.02]
         routes = [target for text in sources if (target := source_target(text, "空幕推荐"))]
-        if len(names) == 2 and len(set(names)) == 1 and routes:
+        if names and len(set(names)) == 1 and routes:
             break
         # Tooltip animation/compression can lower a single title's confidence.
         # Re-read without clicking or relaxing the two-title agreement.
         await asyncio.sleep(0.3)
     else:
-        await game.capture_evidence("cultivation_console_unreadable")
+        shot = await _capture_console_failure(game)
+        details: dict = {"observed_names": names, "observed_sources": sources}
+        if shot:
+            details["screenshot"] = shot
         raise TaskError(
             "cultivation_console_unreadable",
             "未确认培养页推荐空幕及获取途径，停止清体力",
-            details={"observed_names": names, "observed_sources": sources},
+            details=details,
         )
     recommendation = {
         "set_name": names[0],

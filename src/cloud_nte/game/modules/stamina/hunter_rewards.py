@@ -102,25 +102,33 @@ async def approach_reward(game, *, timeout=None):
     if live_input:
         misses = 0
         previous = None
+        anchor = None
 
         async def locate(frame):
-            nonlocal misses, previous
+            nonlocal misses, previous, anchor
             # Only the post-clear approach may relax the threshold. First try
-            # a crop around the last observation, then the whole search area.
+            # a crop around the last observation (retaining an anchor across brief
+            # misses), then the whole search area.
             candidate = None
-            if previous:
-                roi = (max(.09, previous.x-.10), max(.15, previous.y-.08),
-                       min(.89, previous.x+.10), min(.82, previous.y+.08))
+            ref = previous or (anchor if misses <= 2 else None)
+            if ref:
+                pad_x = 0.12 if previous else 0.18
+                pad_y = 0.10 if previous else 0.16
+                roi = (max(.09, ref.x - pad_x), max(.15, ref.y - pad_y),
+                       min(.89, ref.x + pad_x), min(.82, ref.y + pad_y))
                 candidate = await asyncio.to_thread(reward_waypoint, frame, threshold=.85, region=roi)
             if candidate is None:
                 candidate = await asyncio.to_thread(reward_waypoint, frame, threshold=.85 if misses else .90)
             if candidate and (candidate.score >= .90 or
-                              previous and abs(candidate.x-previous.x)<.035 and abs(candidate.y-previous.y)<.03):
-                previous, misses = candidate, 0
+                              ref and abs(candidate.x-ref.x)<.035 and abs(candidate.y-ref.y)<.03):
+                previous = anchor = candidate
+                misses = 0
                 locate.pending = False
                 return candidate
             locate.pending = candidate is not None
-            previous, misses = candidate, misses+1
+            previous, misses = candidate, misses + 1
+            if candidate is not None:
+                anchor = candidate
             return None
 
         return await approach_marker(game, locate, read_reward_prompt, timeout=timeout,
