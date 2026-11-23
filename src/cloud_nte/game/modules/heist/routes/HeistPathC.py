@@ -46,9 +46,6 @@ class HeistPathC(HeistPathB):
         else:
             await self.lg2_wp4_to_exit3()
 
-    async def perform_avoidance_action(self):
-        await self.send_key("g", down_time=.10)
-
     async def goto_lg1_skip_Cankou(self):
         self.log_round_info("残虹、大厅前往LG1")
         await self.sleep(0.30)

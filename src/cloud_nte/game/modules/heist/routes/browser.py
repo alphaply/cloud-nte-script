@@ -492,6 +492,15 @@ class BrowserHeist:
         return await self._begin_character_switch("runner", [str(self.roles["runner"])], check_switched)
 
     async def perform_avoidance_action(self):
+        method = self.roles.get("method", "shift")
+        if method == "g":
+            await self.send_key("g", down_time=.10)
+            return
+        if method == "attack":
+            await self.mouse_down()
+            await self.sleep(.6)
+            await self.mouse_up()
+            return
         await self.send_key_down("w", after_sleep=.1)
         await self.send_key_down("lshift", after_sleep=1)
         await self.send_key_up("lshift", after_sleep=.1)

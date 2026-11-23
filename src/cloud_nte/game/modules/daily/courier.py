@@ -105,9 +105,19 @@ def management_enabled(frame):
     return True if brightness >= 185 else False if brightness <= 150 else None
 
 
-async def require_orders(game):
-    await game.wait_text("今日派送", (0.02, 0.09, 0.2, 0.06))
-    await game.wait_text("派遣管理", MANAGEMENT)
+async def require_orders(game, *, recover=True):
+    try:
+        await game.wait_text("今日派送", (0.02, 0.09, 0.2, 0.06), timeout=4)
+        await game.wait_text("派遣管理", MANAGEMENT, timeout=4)
+    except TaskError as exc:
+        if not recover or exc.code != "game_page_not_recognized":
+            raise
+        if hasattr(getattr(game, "ctx", None), "log"):
+            game.ctx.log("同城派送界面已关闭，尝试自动重新打开")
+        await game.ensure_map()
+        await open_leisure(game, "同城派送")
+        await game.wait_text("今日派送", (0.02, 0.09, 0.2, 0.06))
+        await game.wait_text("派遣管理", MANAGEMENT)
 
 
 async def close_driver_picker(game):
@@ -200,21 +210,17 @@ async def selected_order(game, name):
     while time.monotonic() < deadline:
         reason = dispatch_reason("".join(h.text for h in await game.texts(NOTICE, fresh=True)))
         if reason:
-            try:
-                await close_driver_picker(game)
-            except TaskError as exc:
-                if reason == "dispatch_limit" and exc.code in {
-                    "game_page_not_recognized",
-                    "courier_driver_unknown",
-                }:
-                    return reason
-                raise
+            if reason == "dispatch_limit":
+                return reason
+            await close_driver_picker(game)
             return reason
         if await game.find("派遣中", ACTION, score=0.9):
             if any(
                 h.score >= 0.85 and order_name(h.text) == order_name(name)
                 for h in await game.texts(ORDER_TITLE)
             ):
+                if await game.find("司机列表", (0.09, 0.1, 0.13, 0.055), fresh=True):
+                    await game.press("Escape", settle=0.5)
                 return "dispatched"
         await asyncio.sleep(0.2)
     await game.capture_evidence("courier_dispatch_unconfirmed")
@@ -268,9 +274,11 @@ async def dispatch_page(game, seen):
                 continue
             list_status = row_list_status(frame, h, raw_hits)
             if list_status is not None:
-                seen.add(key)
-                results.append({"order": key[0], "stars": stars, "status": list_status})
-                game.ctx.log(f"同城派送：{key[0]}（{stars} 星）→ 左侧列表{STATUS_LABELS[list_status]}")
+                left_key = ("left", key[0], stars, list_status)
+                if left_key not in seen:
+                    seen.add(left_key)
+                    results.append({"order": key[0], "stars": stars, "status": list_status})
+                    game.ctx.log(f"同城派送：{key[0]}（{stars} 星）→ 左侧列表{STATUS_LABELS[list_status]}")
                 continue
             candidates.append((h, stars))
         if not candidates:
@@ -278,7 +286,7 @@ async def dispatch_page(game, seen):
         hit, stars = candidates[0]
         name = order_name(hit.text)
         seen.add((name, stars))
-        await game.tap(hit.x, hit.y)
+        await game.tap(hit.x, hit.y, settle=0.6)
         try:
             reason = await selected_order(game, name)
         except TaskError as error:

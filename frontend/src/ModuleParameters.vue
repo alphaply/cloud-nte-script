@@ -5,23 +5,6 @@ import HeistConfigEditor from './modules/heist/HeistConfigEditor.vue'
 
 const model = defineModel<Record<string, any>>({ required: true })
 const props = defineProps<{ kind: string; catalog: any; help?: { summary: string; description: string } }>()
-function overworldMaterials(): string[] {
-  const settings = model.value.overworld
-  return [...new Set<string>([...(settings.materials || []), ...Object.keys(settings.material_targets || {})])]
-}
-function setOverworldMaterials(names: string[]) {
-  const settings = model.value.overworld
-  settings.materials = [...new Set(names.map(name => name.trim()).filter(Boolean))]
-  settings.material_targets = Object.fromEntries(
-    Object.entries(settings.material_targets || {}).filter(([name]) => settings.materials.includes(name))
-  )
-}
-function setMaterialTarget(name: string, value: number | null) {
-  const targets = { ...model.value.overworld.material_targets }
-  if (value === null) delete targets[name]
-  else targets[name] = value
-  model.value.overworld.material_targets = targets
-}
 function addGift() {
   model.value.gifts.push({
     character: '',
@@ -72,18 +55,13 @@ function addGift() {
     <template v-else-if="kind==='overworld'">
       <p class="helper">请先激活废弃演训场南侧电话亭，并在游戏内配置好支持智能驾驶的当前摩托车载具（召唤时不改动 1 号位与轮盘）。</p>
       <div class="field-grid">
-        <label>指定编队（留空沿用当前队伍）<NInputNumber v-model:value="model.overworld.team_slot" clearable placeholder="当前队伍" :min="1" :max="10"/></label>
+        <label>指定编队（留空沿用当前队伍）<NInputNumber v-model:value="model.overworld.team_slot" clearable placeholder="当前队伍" :min="1" :max="6"/></label>
         <label>每游戏日最多巡逻圈数<NInputNumber v-model:value="model.overworld.max_rounds" :min="1" :max="50"/></label>
       </div>
       <details class="secondary-options">
         <summary>高级设置</summary>
         <label>模块累计用时上限（分钟）<NInputNumber v-model:value="model.overworld.max_minutes" :min="1" :max="240"/></label>
       </details>
-      <label>关注的材料<NSelect :value="overworldMaterials()" multiple filterable tag :options="overworldMaterials().map(name=>({label:name,value:name}))" placeholder="输入材料名称，留空显示全部" @update:value="setOverworldMaterials"/></label>
-      <div v-for="name in overworldMaterials()" :key="name" class="field-grid">
-        <label>{{ name }} 的本轮数量目标<NInputNumber :value="model.overworld.material_targets?.[name] ?? null" clearable :min="1" :precision="0" placeholder="仅统计" @update:value="value=>setMaterialTarget(name,value)"/></label>
-      </div>
-      <p class="helper">填了数量的材料全部达标后，在当前战斗结束时收工。留空则巡完整条路线。</p>
     </template>
     <p v-else class="helper">按当前游戏状态处理；已经完成或没有可领取内容时正常跳过。</p>
     <p v-if="['city_vitality','heist','overworld'].includes(kind)" class="helper">同次执行的多轮共用模块时限，也受整个时段或清单的最长用时约束。</p>

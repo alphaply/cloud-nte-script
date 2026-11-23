@@ -30,13 +30,22 @@ STOPS = ("entry", "elevator1", "elevator2", "loot", "extraction")
 
 
 def resolve_roles(config, members):
-    required = dict(zip(config.fighter_slots, config.fighters, strict=True))
-    required.update({config.avoider_slot: config.avoider, config.runner_slot: config.runner})
-    for slot, name in sorted(required.items()):
-        if len(members) < slot or members[slot - 1] != name:
-            raise TaskError("heist_party_mismatch", f"路线 {config.route} 需要 {slot} 号位{name}，当前编队为 {members}")
-    return {"route": config.route, "runner": config.runner_slot, "avoider": config.avoider_slot,
-            "fighters": list(config.fighter_slots), "method": config.avoid_method}
+    slots = [config.runner_slot, *config.fighter_slots]
+    if config.avoider_slot is not None:
+        slots.append(config.avoider_slot)
+    for slot in sorted(set(slots)):
+        if slot < 1 or len(members) < slot:
+            raise TaskError(
+                "heist_party_mismatch",
+                f"路线 {config.route} 需要第 {slot} 号位角色，当前编队仅 {len(members)} 人（{members}）",
+            )
+    return {
+        "route": config.route,
+        "runner": config.runner_slot,
+        "avoider": config.avoider_slot,
+        "fighters": list(config.fighter_slots),
+        "method": config.avoid_method,
+    }
 
 
 @asynccontextmanager

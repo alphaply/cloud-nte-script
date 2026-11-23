@@ -74,10 +74,23 @@ def overlap(previous, page):
     return sizes[0]
 
 
+async def _tap_and_confirm_photo(game, x, y):
+    await game.tap(x, y)
+    # The game's active thumbnail has a pink frame at the left edge.
+    pixels = (await game.frame(fresh=True)).pixels
+    band = crop(pixels, (x - 0.12, y - 0.08, 0.028, 0.16))
+    hsv = cv2.cvtColor(band, cv2.COLOR_BGR2HSV)
+    pink = cv2.inRange(hsv, (150, 65, 140), (179, 255, 255)) > 0
+    if pink.mean(axis=0).max() < 0.72:
+        raise stop("未确认选中本次拍摄的照片")
+
+
 async def album(game, select=None):
     # Each opening of the selector starts at its first row.
     all_stamps = []
     last_page = None
+    last_nonempty_page = []
+    last_page_start = 0
     for _ in range(12):
         page = visible_photos((await game.frame(fresh=True)).pixels)
         if not page and last_page is None:
@@ -96,20 +109,16 @@ async def album(game, select=None):
         common = overlap(all_stamps, stamps) if last_page is not None else 0
         start = len(all_stamps) - common
         all_stamps.extend(stamps[common:])
-        if select and start <= select["index"] < len(all_stamps):
+        if page:
+            last_nonempty_page = page
+            last_page_start = start
+        if select and "from_end" not in select and start <= select["index"] < len(all_stamps):
             stamp, x, y = page[select["index"] - start]
             # Camera preview crops and picker thumbnails use different scales.
-            tolerance = 16 if select.get("preview") else 6
+            tolerance = 36 if select.get("preview") else 6
             if not matches(stamp, select["stamp"], tolerance=tolerance):
                 raise TaskError("bagel_photo_missing", "相册中的照片已改变，未选择旧照片")
-            await game.tap(x, y)
-            # The game's active thumbnail has a pink frame at the left edge.
-            pixels = (await game.frame(fresh=True)).pixels
-            band = crop(pixels, (x - 0.12, y - 0.08, 0.028, 0.16))
-            hsv = cv2.cvtColor(band, cv2.COLOR_BGR2HSV)
-            pink = cv2.inRange(hsv, (150, 65, 140), (179, 255, 255)) > 0
-            if pink.mean(axis=0).max() < 0.72:
-                raise stop("未确认选中本次拍摄的照片")
+            await _tap_and_confirm_photo(game, x, y)
             return all_stamps
         if len(stamps) < 12 and last_page is None:
             break
@@ -117,6 +126,28 @@ async def album(game, select=None):
             break
         last_page = stamps
         await game.scroll(360, x=0.5, y=0.64)
+    if select and "from_end" in select:
+        tolerance = 36 if select.get("preview") else 6
+        target_idx = len(all_stamps) - int(select["from_end"])
+        local_idx = target_idx - last_page_start
+        chosen = None
+        if 0 <= local_idx < len(last_nonempty_page):
+            stamp, x, y = last_nonempty_page[local_idx]
+            if matches(stamp, select["stamp"], tolerance=tolerance):
+                chosen = (x, y)
+        if chosen is None:
+            for stamp, x, y in reversed(last_nonempty_page[-8:]):
+                if matches(stamp, select["stamp"], tolerance=tolerance):
+                    chosen = (x, y)
+                    break
+        if chosen is None:
+            raise TaskError(
+                "bagel_photo_missing",
+                "相册中的照片已改变，未选择旧照片",
+                details={"empty": not all_stamps},
+            )
+        await _tap_and_confirm_photo(game, *chosen)
+        return all_stamps
     if select:
         raise TaskError(
             "bagel_photo_missing",

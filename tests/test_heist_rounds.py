@@ -159,3 +159,56 @@ async def test_missing_npc_sends_no_interaction_or_travel(monkeypatch):
         await task.enter_panel(game, playback, at_npc=True)
     assert err.value.code == "heist_npc_unconfirmed"
     playback.send_key.assert_not_awaited()
+
+
+def test_heist_config_caps_teams_at_six_and_preserves_custom_roles():
+    from pydantic import ValidationError
+
+    with pytest.raises(ValidationError):
+        HeistConfig(team_slot=7)
+
+    cfg = HeistConfig(
+        team_slot=6,
+        route="C",
+        avoider_slot=2,
+        runner_slot=1,
+        fighter_slots=[3, 4],
+        avoid_method="attack",
+        check_camera=False,
+        restore_party=False,
+    )
+    assert (cfg.team_slot, cfg.route, cfg.avoid_method) == (6, "C", "attack")
+    assert (cfg.avoider_slot, cfg.runner_slot, cfg.fighter_slots) == (2, 1, [3, 4])
+    assert (cfg.check_camera, cfg.restore_party) == (False, False)
+
+
+def test_resolve_roles_accepts_custom_slots_and_rejects_short_party():
+    cfg = HeistConfig(avoider_slot=None, runner_slot=2, fighter_slots=[3, 1], avoid_method="attack")
+    roles = task.resolve_roles(cfg, ["角色A", "角色B", "角色C"])
+    assert roles == {"route": "B", "runner": 2, "avoider": None, "fighters": [3, 1], "method": "attack"}
+
+    with pytest.raises(TaskError, match="第 4 号位"):
+        task.resolve_roles(HeistConfig(runner_slot=4), ["角色A", "角色B", "角色C"])
+
+
+@pytest.mark.parametrize(
+    ("method", "expected"),
+    [
+        ("shift", [("down", "w"), ("down", "lshift"), ("up", "lshift"), ("up", "w")]),
+        ("attack", [("mouse_down",), ("sleep", 0.6), ("mouse_up",)]),
+        ("g", [("key", "g")]),
+    ],
+)
+async def test_perform_avoidance_action_dispatches_all_methods(method, expected):
+    actions = []
+    playback = SimpleNamespace(
+        roles={"method": method},
+        send_key=AsyncMock(side_effect=lambda k, **kw: actions.append(("key", k))),
+        send_key_down=AsyncMock(side_effect=lambda k, **kw: actions.append(("down", k))),
+        send_key_up=AsyncMock(side_effect=lambda k, **kw: actions.append(("up", k))),
+        mouse_down=AsyncMock(side_effect=lambda **kw: actions.append(("mouse_down",))),
+        mouse_up=AsyncMock(side_effect=lambda **kw: actions.append(("mouse_up",))),
+        sleep=AsyncMock(side_effect=lambda s: actions.append(("sleep", s))),
+    )
+    await BrowserHeist.perform_avoidance_action(playback)
+    assert actions == expected

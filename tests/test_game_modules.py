@@ -478,16 +478,39 @@ def test_pass_low_confidence_one_requires_neighbors_and_clipped_digits_are_ignor
     assert reward_columns([one, two, three, clipped]) == [(1, 0.357), (2, 0.462), (3, 0.567)]
 
 
-async def test_empty_furniture_does_not_teleport_or_click_claim(monkeypatch):
+@pytest.mark.parametrize("claim_all_visible", [True, False])
+async def test_empty_cotton_still_enters_house_and_tries_claim_all(monkeypatch, claim_all_visible):
     from cloud_nte.game.modules.daily import house
 
     monkeypatch.setattr(
         house, "cotton_house", AsyncMock(return_value={"house": "维纳公寓", "remaining": 0})
     )
-    game = SimpleNamespace(capture_evidence=AsyncMock(), click_text=AsyncMock())
+    game = SimpleNamespace(
+        click_text=AsyncMock(),
+        wait_map=AsyncMock(),
+        markers=AsyncMock(return_value=[TextHit("house_furniture", 0.99, 0.46, 0.05, 0.02, 0.02)]),
+        browser=SimpleNamespace(input=SimpleNamespace(key_down=AsyncMock(), key_up=AsyncMock())),
+        tap=AsyncMock(),
+        wait_text=AsyncMock(),
+        find=AsyncMock(
+            return_value=TextHit("一键领取", 0.99, 0.85, 0.88, 0.08, 0.04)
+            if claim_all_visible
+            else None
+        ),
+        capture_evidence=AsyncMock(),
+        dismiss_reward=AsyncMock(),
+    )
     result = await house.furniture(game)
-    assert result.status == "skipped" and result.verified
-    game.click_text.assert_not_awaited()
+    clicked = [c.args[0] for c in game.click_text.await_args_list]
+    assert clicked == ["传送", "赋能总览"]
+    if claim_all_visible:
+        assert result.status == "succeeded" and result.details["claimed_all"] is True
+        game.dismiss_reward.assert_awaited_once()
+        game.capture_evidence.assert_awaited_once_with("furniture_reward")
+    else:
+        assert result.status == "skipped" and result.verified
+        game.dismiss_reward.assert_not_awaited()
+        game.capture_evidence.assert_awaited_once_with("furniture_empty")
 
 
 async def test_reward_popup_uses_observed_blank_area_close_prompt():

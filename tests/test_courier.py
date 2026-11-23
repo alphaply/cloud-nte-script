@@ -244,3 +244,62 @@ async def test_dispatch_limit_still_completes_if_escape_exits_orders_panel(monke
         tap=AsyncMock(),
     )
     assert await courier.selected_order(game, "救护车服务") == "dispatch_limit"
+
+
+async def test_require_orders_reopens_courier_panel_if_accidentally_closed(monkeypatch):
+    reopened = AsyncMock()
+    monkeypatch.setattr(courier, "open_leisure", reopened)
+    game = SimpleNamespace(
+        ctx=SimpleNamespace(log=Mock()),
+        ensure_map=AsyncMock(),
+        wait_text=AsyncMock(
+            side_effect=[
+                TaskError("game_page_not_recognized", "今日派送"),
+                None,
+                None,
+            ]
+        ),
+    )
+    await courier.require_orders(game)
+    game.ensure_map.assert_awaited_once()
+    reopened.assert_awaited_once_with(game, "同城派送")
+    assert game.wait_text.await_count == 3
+
+
+async def test_left_list_in_progress_duplicate_does_not_skip_same_name_candidate(monkeypatch):
+    monkeypatch.setattr(courier, "require_orders", AsyncMock())
+    monkeypatch.setattr(courier, "order_stars", lambda frame, h: 3)
+    selected = AsyncMock(return_value="dispatched")
+    monkeypatch.setattr(courier, "selected_order", selected)
+    rows = [
+        TextHit("神秘货物运送", 0.99, 0.11, 0.20, 0.1, 0.03),
+        TextHit("神秘货物运送", 0.99, 0.11, 0.50, 0.1, 0.03),
+        TextHit("派遣中", 0.99, 0.20, 0.54, 0.05, 0.02),
+    ]
+    game = SimpleNamespace(
+        texts=AsyncMock(return_value=rows),
+        frame=AsyncMock(return_value=SimpleNamespace()),
+        tap=AsyncMock(),
+        ctx=SimpleNamespace(log=Mock()),
+    )
+    results = await courier.dispatch_page(game, set())
+    assert {"order": "神秘货物运送", "stars": 3, "status": "in_progress"} in results
+    assert {"order": "神秘货物运送", "stars": 3, "status": "dispatched"} in results
+    assert game.tap.await_count == 1
+    assert game.tap.await_args_list[0].args == (0.11, 0.20)
+    assert game.tap.await_args_list[0].kwargs == {"settle": 0.6}
+
+
+async def test_dispatch_limit_returns_immediately_without_closing_picker(monkeypatch):
+    close_picker = AsyncMock()
+    monkeypatch.setattr(courier, "require_selected_order", AsyncMock())
+    monkeypatch.setattr(courier, "close_driver_picker", close_picker)
+    game = SimpleNamespace(
+        wait_text=AsyncMock(),
+        click_text=AsyncMock(),
+        texts=AsyncMock(side_effect=[[], [hit("同时派遣数量已达上限")]]),
+        find=AsyncMock(side_effect=[None, None, hit("派遣")]),
+        tap=AsyncMock(),
+    )
+    assert await courier.selected_order(game, "帮派补给品派送") == "dispatch_limit"
+    close_picker.assert_not_awaited()

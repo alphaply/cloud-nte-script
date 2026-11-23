@@ -26,7 +26,8 @@ FOLLOW = (0.879, 0.14, 0.10, 0.064)
 REPLY = (0.704, 0.871, 0.28, 0.071)
 POST_NO = (0.025, 0.821, 0.21, 0.062)
 CAPTIONS = BAGEL_CORPUS
-CAMERA_OFFSETS = ((55, -10), (-45, 14), (60, 10), (-50, -12))
+CAMERA_OFFSETS = ((180, -24), (-220, 32), (240, 20), (-160, -28))
+CAMERA_STEPS = ("d", "a", "w", "s")
 REPLIES = OKNTE_PRESET_REPLIES
 _CORE_TEXT_RE = re.compile(r"[^\u4e00-\u9fffA-Za-z0-9]")
 _STAR_CORE_TEXT_RE = re.compile(r"[^\u4e00-\u9fffA-Za-z0-9*]")
@@ -148,29 +149,38 @@ async def close_picker(game):
 async def capture_batch(game, journal):
     from cloud_nte.game.modules.bagel.bagel_album import album, matches, signature
 
-    quota = await open_compose(game)
     pending = journal.data["pending"]
-    if quota >= LIMIT and not pending:
-        await game.press("Escape")
-        await game.wait_text("创作中心", SIDEBAR)
-        return "游戏内今日发布次数已用完"
-    await open_picker(game)
-    stamps = await album(game)
-    await close_picker(game)
-    if pending:
-        before = pending["before"]
-        if (
-            len(stamps) != before + 1
-            or not matches(stamps[-1], pending["stamp"], tolerance=16)
-            or (before and not matches(stamps[before - 1], pending["previous"], tolerance=16))
-        ):
-            raise stop("相册中的新增照片与拍摄记录未对应，保留待核对进度")
-        await journal.confirm(photo={"index": before, "stamp": stamps[-1]})
-
-    remaining = LIMIT - len(journal.data["photos"])
-    count = min(remaining, LIMIT - quota, 36 - len(stamps))
+    existing_photos = len(journal.data["photos"])
+    fresh_start = not pending and existing_photos == 0
+    if fresh_start:
+        stamps = []
+        quota = 0
+        count = LIMIT
+    else:
+        quota = await open_compose(game)
+        if quota >= LIMIT and not pending:
+            await game.press("Escape")
+            await game.wait_text("创作中心", SIDEBAR)
+            return "游戏内今日发布次数已用完"
+        await open_picker(game)
+        stamps = await album(game)
+        await close_picker(game)
+        if pending:
+            before = pending["before"]
+            if (
+                len(stamps) != before + 1
+                or not matches(stamps[-1], pending["stamp"], tolerance=36)
+                or (before and not matches(stamps[before - 1], pending["previous"], tolerance=16))
+            ):
+                raise stop("相册中的新增照片与拍摄记录未对应，保留待核对进度")
+            await journal.confirm(photo={"index": before, "stamp": stamps[-1]})
+        remaining = LIMIT - len(journal.data["photos"])
+        count = min(remaining, LIMIT - quota, 36 - len(stamps))
+        if count > 0:
+            await feed_to_phone(game)
+    if fresh_start:
+        remaining = LIMIT
     if count > 0:
-        await feed_to_phone(game)
         await start_camera(game)
     controls = getattr(getattr(game, "browser", None), "input", None)
     shot_images = getattr(game, "_bagel_shot_images", None)
@@ -181,10 +191,13 @@ async def capture_batch(game, journal):
         except AttributeError:
             pass
     for shot_index in range(count):
-        if shot_index > 0 and controls is not None and hasattr(controls, "move_relative"):
-            dx, dy = CAMERA_OFFSETS[(shot_index - 1) % len(CAMERA_OFFSETS)]
-            await controls.move_relative(dx, dy)
-            await asyncio.sleep(0.2)
+        if shot_index > 0 and controls is not None:
+            if hasattr(controls, "hold"):
+                await controls.hold(CAMERA_STEPS[(shot_index - 1) % len(CAMERA_STEPS)], 0.28)
+            if hasattr(controls, "move_relative"):
+                dx, dy = CAMERA_OFFSETS[(shot_index - 1) % len(CAMERA_OFFSETS)]
+                await controls.move_relative(dx, dy)
+            await asyncio.sleep(0.25)
         frame = await game.frame(fresh=True)
         await journal.begin(
             "photo",
@@ -201,14 +214,18 @@ async def capture_batch(game, journal):
         stamp = signature(exposure)
         slot_index = len(journal.data["photos"])
         shot_images[slot_index] = exposure
-        await journal.confirm(photo={"index": len(stamps), "stamp": stamp, "preview": True})
+        photo_record = {"index": len(stamps), "stamp": stamp, "preview": True}
+        if fresh_start:
+            photo_record["index"] = shot_index
+            photo_record["from_end"] = count - shot_index
+        await journal.confirm(photo=photo_record)
         stamps.append(stamp)
         await game.press("Escape")
         await game.wait_text("拍照", CAMERA, contains=True)
     if count > 0:
         await game.press("Escape")
         await enter_feed(game)
-    if count < remaining:
+    if not fresh_start and count < remaining:
         return "相册已满，已保留原有照片" if len(stamps) >= 36 else "游戏内今日发布额度不足"
     return ""
 
@@ -342,8 +359,9 @@ async def bagel(game):
         "game_page_not_recognized",
     }
     try:
-        await enter_feed(game)
         pending = (journal.data["pending"] or {}).get("kind")
+        if pending is not None or len(journal.data["photos"]) >= LIMIT:
+            await enter_feed(game)
         if pending in (None, "photo", "publish"):
             try:
                 reason = await photo_posts(game, journal)

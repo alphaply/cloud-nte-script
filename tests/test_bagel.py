@@ -230,9 +230,10 @@ async def test_five_shots_in_one_camera_visit_before_first_post(monkeypatch):
     assert await module.photo_posts(game, journal) == ""
     assert sequence == [(action, i) for action in ("shutter", "publish") for i in range(5)]
     assert journal.data["photos"] == [
-        {"index": i, "stamp": stamp, "preview": True} for i in range(5)
+        {"index": i, "from_end": 5 - i, "stamp": stamp, "preview": True} for i in range(5)
     ]
     assert journal.data["pending"] is None
+    module.open_compose.assert_not_awaited()
     module.start_camera.assert_awaited_once_with(game)
     module.enter_feed.assert_awaited_once_with(game)
 
@@ -279,13 +280,14 @@ async def test_full_album_checks_capacity_before_sending_shutter(monkeypatch):
     from cloud_nte.game.modules.bagel import bagel_album
 
     journal = BagelJournal(SimpleNamespace(account_state={}, persist_state=AsyncMock()))
+    journal.data["photos"] = [{"index": 0, "stamp": "00"}]
     for name in ("open_picker", "close_picker", "start_camera"):
         monkeypatch.setattr(module, name, AsyncMock())
     monkeypatch.setattr(module, "open_compose", AsyncMock(return_value=0))
     monkeypatch.setattr(bagel_album, "album", AsyncMock(return_value=["00"] * 36))
     assert "相册已满" in await module.photo_posts(None, journal)
     module.start_camera.assert_not_awaited()
-    assert journal.counts["photos"] == 0 and journal.data["pending"] is None
+    assert journal.counts["photos"] == 1 and journal.data["pending"] is None
 
 
 @pytest.mark.asyncio
@@ -499,3 +501,62 @@ async def test_browse_uses_latest_feed_directly_without_search_input(monkeypatch
     await bagel_social.browse(game, journal, "我自己")
     input_spy.assert_not_awaited()
     interact_spy.assert_awaited_once_with("10001", "我自己", "摄影师A")
+
+
+@pytest.mark.asyncio
+async def test_fresh_bagel_opens_camera_before_entering_feed(monkeypatch):
+    from cloud_nte.game.modules.bagel import bagel_social
+
+    order = []
+    pixels = np.full((720, 1280, 3), 90, np.uint8)
+    ctx = SimpleNamespace(account_state={}, persist_state=AsyncMock())
+    game = SimpleNamespace(
+        ctx=ctx,
+        wait_text=AsyncMock(),
+        frame=AsyncMock(return_value=SimpleNamespace(pixels=pixels)),
+        press=AsyncMock(side_effect=lambda k, **kw: order.append(f"key:{k}")),
+        ensure_map=AsyncMock(),
+        capture_evidence=AsyncMock(),
+        browser=SimpleNamespace(
+            input=SimpleNamespace(
+                release=AsyncMock(),
+                hold=AsyncMock(side_effect=lambda k, d: order.append(f"hold:{k}")),
+                move_relative=AsyncMock(),
+            )
+        ),
+    )
+    monkeypatch.setattr(module, "start_camera", AsyncMock(side_effect=lambda g: order.append("start_camera")))
+    monkeypatch.setattr(module, "enter_feed", AsyncMock(side_effect=lambda g: order.append("enter_feed")))
+    monkeypatch.setattr(module, "publish_photo", AsyncMock(side_effect=lambda g, j, s: j.data["published"].append(s)))
+    monkeypatch.setattr(module, "my_profile", AsyncMock(return_value="我"))
+
+    async def finish_browse(g, j, own):
+        j.data["posts"] = {
+            str(i): {"like": "confirmed", "follow": "confirmed", "comment": "confirmed"}
+            for i in range(5)
+        }
+
+    monkeypatch.setattr(bagel_social, "browse", finish_browse)
+    result = await bagel(game)
+    assert result.status == "succeeded"
+    assert order.index("start_camera") < order.index("enter_feed")
+    assert any(item.startswith("hold:") for item in order)
+
+
+@pytest.mark.asyncio
+async def test_album_selects_from_end_and_allows_preview_compression(monkeypatch):
+    from cloud_nte.game.modules.bagel import bagel_album
+
+    old_stamp = signature(np.full((20, 20, 3), 30, np.uint8))
+    target_stamp = signature(np.full((20, 20, 3), 200, np.uint8))
+    noisy_target = signature(np.full((20, 20, 3), 224, np.uint8))
+    page_cards = [(old_stamp, 0.15, 0.25), (old_stamp, 0.382, 0.25), (target_stamp, 0.614, 0.25)]
+    monkeypatch.setattr(bagel_album, "visible_photos", lambda px: page_cards)
+    monkeypatch.setattr(bagel_album, "_tap_and_confirm_photo", AsyncMock())
+    game = SimpleNamespace(
+        frame=AsyncMock(return_value=SimpleNamespace(pixels=np.zeros((10, 10, 3), np.uint8))),
+        scroll=AsyncMock(),
+    )
+    stamps = await bagel_album.album(game, select={"index": 0, "from_end": 1, "stamp": noisy_target, "preview": True})
+    assert len(stamps) == 3
+    bagel_album._tap_and_confirm_photo.assert_awaited_once_with(game, 0.614, 0.25)

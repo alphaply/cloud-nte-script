@@ -1337,31 +1337,27 @@ export interface components {
             /**
              * Runner
              * @default 薄荷
-             * @constant
              */
-            runner: "薄荷";
+            runner: string;
             /**
              * Avoider
              * @default 翳
-             * @enum {string}
              */
-            avoider: "翳" | "残虹";
+            avoider: string;
             /**
              * Runner Slot
              * @default 3
-             * @constant
              */
-            runner_slot: 3;
+            runner_slot: number;
             /**
              * Avoider Slot
              * @default 1
-             * @constant
              */
-            avoider_slot: 1;
+            avoider_slot: number | null;
             /** Fighters */
-            fighters?: ("早雾" | "残虹")[];
+            fighters?: string[];
             /** Fighter Slots */
-            fighter_slots?: (1 | 4)[];
+            fighter_slots?: number[];
             /**
              * Route
              * @default B
@@ -1373,7 +1369,7 @@ export interface components {
              * @default shift
              * @enum {string}
              */
-            avoid_method: "shift" | "g";
+            avoid_method: "shift" | "attack" | "g";
             /**
              * Max Rounds
              * @default 1
@@ -1565,7 +1561,7 @@ export interface components {
              * @default stop
              * @enum {string}
              */
-            after_cultivation: "stop" | "list";
+            after_cultivation: "stop" | "list" | "console";
             /**
              * Cultivation Fallback
              * @default console
