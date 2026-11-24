@@ -157,6 +157,7 @@ function compose(accountId = accountOptions.value[0]?.value || '', previous?: Ru
 async function composed(run: Run) {
   composer.value = undefined
   if (tab.value === 'routine' && weekDirty.value) keepWeek.value = true
+  message.success('任务已加入队列')
   await refresh()
   await openDetail(run)
 }
@@ -256,7 +257,29 @@ async function openDetail(run: Run) {
     })
   } catch (e) { if (current()) message.error((e as Error).message) }
 }
-async function runAction(run: Run, action: string) { await perform(async () => { await api('/runs/' + run.id + '/' + action, 'POST'); await refresh() }) }
+async function runAction(run: Run, action: string) {
+  await perform(async () => {
+    const next = await api<Run | { ok?: boolean }>('/runs/' + run.id + '/' + action, 'POST')
+    await refresh()
+    if (action === 'retry' && next && 'id' in next) {
+      message.success(next.status === 'queued' ? '已重新加入队列，正在打开新任务' : '已重新启动任务')
+      await openDetail(next)
+    } else if (action === 'cancel') {
+      message.success(run.status === 'queued' ? '已取消排队任务' : '已发送停止任务请求')
+    }
+  })
+}
+async function deleteQueuedRun(run: Run) {
+  await perform(async () => {
+    await api('/runs/' + run.id, 'DELETE')
+    if (detail.value?.id === run.id) {
+      detail.value = null
+      tab.value = 'runs'
+    }
+    await refresh()
+    message.success('已删除排队任务')
+  })
+}
 async function openQueueRun(id: string) { await perform(async () => openDetail(await api<Run>('/runs/' + id))) }
 function openRoutineTask(accountId: string, kind: string) {
   if (kind === 'daily_routine') { openWeek({ accountId, runToday: true }); return }
@@ -411,7 +434,8 @@ onBeforeUnmount(() => {
                 </p>
                 <div class="account-actions" style="margin-top:4px">
                   <NButton size="small" type="primary" @click="openDetail(activeRunFor(account)!)">查看运行</NButton>
-                  <NButton size="small" type="error" secondary @click="runAction(activeRunFor(account)!, 'cancel')">停止任务</NButton>
+                  <NButton v-if="activeRunFor(account)!.status === 'queued'" size="small" type="error" secondary :disabled="busy" @click="deleteQueuedRun(activeRunFor(account)!)">删除排队</NButton>
+                  <NButton v-else size="small" type="error" secondary :disabled="busy" @click="runAction(activeRunFor(account)!, 'cancel')">停止任务</NButton>
                 </div>
               </div>
 
@@ -524,7 +548,12 @@ onBeforeUnmount(() => {
                   <td>{{ name(run.account_id) }}</td>
                   <td><NTag :type="statusType(run.status)" size="small" :bordered="false">{{ statusLabels[run.status] || run.status }}</NTag></td>
                   <td>{{ timeLabel(run.created_at) }}</td>
-                  <td><NButton text type="primary" @click="openDetail(run)">详情</NButton></td>
+                  <td>
+                    <div style="display:flex;gap:10px;align-items:center">
+                      <NButton text type="primary" @click="openDetail(run)">详情</NButton>
+                      <NButton v-if="run.status === 'queued'" text type="error" :disabled="busy" @click="deleteQueuedRun(run)">删除</NButton>
+                    </div>
+                  </td>
                 </tr>
               </tbody>
             </table>
@@ -572,8 +601,9 @@ onBeforeUnmount(() => {
               </div>
               <div class="detail-actions">
                 <NTag :type="statusType(detail.status)" :bordered="false">{{ statusLabels[detail.status] }}</NTag>
-                <NButton v-if="['queued', 'running'].includes(detail.status)" type="error" secondary @click="runAction(detail, 'cancel')">停止任务</NButton>
-                <NButton v-else @click="runAction(detail, 'retry')">重新检查并重试</NButton>
+                <NButton v-if="detail.status === 'queued'" type="error" secondary :disabled="busy" :loading="busy" @click="deleteQueuedRun(detail)">删除排队</NButton>
+                <NButton v-else-if="detail.status === 'running'" type="error" secondary :disabled="busy" :loading="busy" @click="runAction(detail, 'cancel')">停止任务</NButton>
+                <NButton v-else :disabled="busy" :loading="busy" @click="runAction(detail, 'retry')">重新检查并重试</NButton>
                 <NButton v-if="detail.plan_name" :disabled="!accounts.find(a => a.id === detail?.account_id)?.enabled" @click="compose(detail.account_id, detail)">按此次配置再编排</NButton>
               </div>
             </div>

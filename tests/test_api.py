@@ -212,3 +212,28 @@ def test_live_view_release_is_limited_to_manual_login(client, account, app, task
         assert ("key_down" in sent) == (task_id == "login")
     finally:
         controller.active = None
+
+
+def test_delete_queued_run_and_reject_non_queued(client, account, app):
+    queued = client.post("/api/v1/runs", json={"account_id": account["id"], "task_id": "cloud_time"})
+    assert queued.status_code == 202
+    queued_id = queued.json()["id"]
+    deleted = client.delete(f"/api/v1/runs/{queued_id}")
+    assert deleted.status_code == 200 and deleted.json() == {"ok": True}
+    assert client.get(f"/api/v1/runs/{queued_id}").status_code == 404
+    with app.state.sessions() as db:
+        assert not list(db.scalars(select(RunEvent).where(RunEvent.run_id == queued_id)))
+
+    cancelled = client.post(
+        "/api/v1/runs", json={"account_id": account["id"], "task_id": "cloud_time"}
+    ).json()
+    assert client.post(f"/api/v1/runs/{cancelled['id']}/cancel").status_code == 200
+    assert client.delete(f"/api/v1/runs/{cancelled['id']}").status_code == 409
+
+    with app.state.sessions.begin() as db:
+        running = Run(account_id=account["id"], task_id="cloud_time", status="running")
+        db.add(running)
+        db.flush()
+        running_id = running.id
+    assert client.delete(f"/api/v1/runs/{running_id}").status_code == 409
+    assert client.delete("/api/v1/runs/" + "0" * 32).status_code == 404

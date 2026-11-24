@@ -273,6 +273,13 @@ class Controller:
             run.finished_at = time.time()
         self.event(db, run.id, "已请求取消任务")
 
+    def delete_queued(self, db, run: Run):
+        """Remove a still-queued run and its events from the database."""
+        if run.status != "queued":
+            raise ValueError("仅支持删除排队中的任务")
+        db.execute(delete(RunEvent).where(RunEvent.run_id == run.id))
+        db.delete(run)
+
     def schedules_due(self, db, now):
         for schedule in db.scalars(
             select(Schedule)

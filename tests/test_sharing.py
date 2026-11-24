@@ -73,3 +73,15 @@ def test_share_can_edit_only_owned_plan(client, account):
     assert client.put(prefix + f"/accounts/{other['id']}/plans/{plan_id}", json={"name": "wrong"}).status_code == 404
     assert client.put(prefix + f"/accounts/{account['id']}/plans/{plan_id}", json={"name": "saved", "modules": []}).status_code == 200
     assert client.delete(prefix + f"/accounts/{account['id']}/plans/{plan_id}").status_code == 200
+
+
+def test_share_can_delete_only_owned_queued_run(client, account, app):
+    other = client.post("/api/v1/accounts", json={"name": "other"}).json()
+    own_run = client.post("/api/v1/runs", json={"account_id": account["id"], "task_id": "cloud_time"}).json()
+    other_run = client.post("/api/v1/runs", json={"account_id": other["id"], "task_id": "cloud_time"}).json()
+    _, prefix = share(client, account["id"])
+    assert client.delete(prefix + f"/runs/{other_run['id']}").status_code == 404
+    assert client.delete(prefix + f"/runs/{own_run['id']}").status_code == 200
+    with app.state.sessions() as db:
+        assert db.get(Run, own_run["id"]) is None
+        assert db.get(Run, other_run["id"]) is not None

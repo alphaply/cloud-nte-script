@@ -321,6 +321,18 @@ def create_app(settings: Settings | None = None, worker_target=None) -> FastAPI:
             app.state.controller.cancel(db, run)
         return {"ok": True}
 
+    @app.delete("/api/v1/runs/{run_id}")
+    def delete_run(run_id: str):
+        with app.state.sessions.begin() as db:
+            db.connection().exec_driver_sql("BEGIN IMMEDIATE")
+            run = db.get(Run, run_id)
+            if not run:
+                raise HTTPException(404, "运行记录不存在")
+            if run.status != "queued":
+                raise HTTPException(409, "仅支持删除排队中的任务")
+            app.state.controller.delete_queued(db, run)
+        return {"ok": True}
+
     @app.post("/api/v1/runs/{run_id}/retry", response_model=RunView, status_code=202)
     def retry_run(run_id: str):
         with app.state.sessions.begin() as db:
