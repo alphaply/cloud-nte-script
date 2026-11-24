@@ -90,6 +90,22 @@ def main():
             # The cloud route reads the actual office label as soon as the lift interaction ends.
             assert ast.unparse(upstream[name].body[-1]) == "self.sleep(2.0)"
             upstream[name].body.pop()
+            # Keep the combat clear branch from falling through to the normal lift walk.
+            combat_if = next(s for s in upstream[name].body if isinstance(s, ast.If))
+            ocr_if = next(s for s in combat_if.body if isinstance(s, ast.If))
+            assert ast.unparse(ocr_if.body[-1]) == "self.wait_and_interact(direction='w', is_lock=False, time_out=5.0)"
+            ocr_if.body.append(ast.Return(value=None))
+            # The elevator button is not a lock; retry once with a bounded left nudge if blocked on the frame.
+            lift_interact = upstream[name].body[-1]
+            assert ast.unparse(lift_interact) == "self.wait_and_interact(direction='w', is_lock=True, time_out=5.2)"
+            upstream[name].body[-1:] = ast.parse(
+                "if not self.wait_and_interact(direction='w', is_lock=False, time_out=3.2, raise_timeout=False):\n"
+                "    self.result_log('elevator_retry', '电梯门已开但未触发乘梯提示，回退微调左移重试一次')\n"
+                "    self.send_key('s', down_time=0.35, after_sleep=0.10)\n"
+                "    self.send_key('a', down_time=0.45, after_sleep=0.10)\n"
+                "    self.send_key_down('w')\n"
+                "    self.wait_and_interact(direction='w', is_lock=False, time_out=3.2, raise_timeout=True)\n"
+            ).body
         if name == "lg2_wp1_to_exit1_Cankou":
             # The sole local movement adjustment caps the final W at exit 1.
             probe = upstream[name].body[-2]
@@ -100,9 +116,12 @@ def main():
     stages = [stmt for stage in STAGES for stmt in local[stage].body
               if isinstance(stmt, (ast.Expr, ast.If)) and not ast.unparse(stmt).startswith(
                   ("self.finish_stage(", "if verified:"))]
-    if body(stages) != body(upstream["run_path"].body):
+    cankou_run = list(upstream["run_path"].body)
+    wp5_index = next(i for i, stmt in enumerate(cankou_run) if ast.unparse(stmt) == "self.lg1_wp5_Cankou()")
+    cankou_run.insert(wp5_index + 1, ast.parse("self.wait_team_ui_settle()").body[0])
+    if body(stages) != body(cankou_run):
         raise SystemExit("C stage or exit order differs")
-    print("C/Cankou matches apart from pre-recenter A, the office-label wait and the exit-1 W cap.")
+    print("C/Cankou matches apart from pre-recenter A, the office-label wait, LG2 settle, lift button retry, and the exit-1 W cap.")
     print(f"{count} method bodies and the B/Sakiri stage order match {PIN}.")
 
 

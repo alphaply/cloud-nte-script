@@ -22,12 +22,7 @@ class HeistPathC(HeistPathB):
         await self.lg1_wp3()
         await self.lg1_wp4_buster()
         await self.lg1_wp5_Cankou()
-        # C begins LG2 movement immediately after the lift interaction.
-        verified = "elevator2" in (self.stop_after, self.verify_start)
-        if verified:
-            await self.confirm_floor(2)
-        self.task.floor = 2
-        self.finish_stage("elevator2", verified=verified)
+        await self.wait_team_ui_settle(2)
 
     async def lg2_to_extraction(self):
         await self.lg2_wp1_to_exit1_Cankou()
@@ -101,7 +96,7 @@ class HeistPathC(HeistPathB):
         await self.send_key_up("w")
         await self.sleep(0.1)
         await self.send_key_down("d")
-        await self.wait_and_interact(direction="d", is_lock=True, time_out=3.2)
+        await self.wait_and_interact(direction="d", is_lock=True, time_out=3.2, allow_blocked=True)
         if await self.find_interac():
             await self.clear_current_combat()
             await self.sleep(0.20)
@@ -121,6 +116,7 @@ class HeistPathC(HeistPathB):
                 await self.send_key_up("a")
                 await self.send_key_down("w")
                 await self.wait_and_interact(direction="w", is_lock=False, time_out=5.0)
+                return
             else:
                 from cloud_nte.game.modules.heist.routes.base import AbortException
 
@@ -131,7 +127,16 @@ class HeistPathC(HeistPathB):
         await self.send_key_down("w")
         await self.sleep(0.2)
         await self.send_key_up("a")
-        await self.wait_and_interact(direction="w", is_lock=True, time_out=5.2)
+        if not await self.wait_and_interact(
+            direction="w", is_lock=False, time_out=3.2, raise_timeout=False
+        ):
+            self.result_log("elevator_retry", "电梯门已开但未触发乘梯提示，回退微调左移重试一次")
+            await self.send_key("s", down_time=0.35, after_sleep=0.10)
+            await self.send_key("a", down_time=0.45, after_sleep=0.10)
+            await self.send_key_down("w")
+            await self.wait_and_interact(
+                direction="w", is_lock=False, time_out=3.2, raise_timeout=True
+            )
         # lobby_to_lg1 immediately waits for the office label on a fresh frame.
 
     async def lg1_wp5_Cankou(self):
@@ -206,7 +211,7 @@ class HeistPathC(HeistPathB):
 
     async def probe_exit1_after_approach(self):
         # W has already been held for 0.50 s on the approach.
-        available = await self.try_open_exit(direction="w", walk_limit=1.60)
+        available = await self.try_open_exit(direction="w", walk_limit=3.50)
         if self.stop_after == "exit1":
             self.finish_stage("exit1")
         return available
@@ -226,7 +231,7 @@ class HeistPathC(HeistPathB):
             if direction:
                 await self.send_key_up(direction, after_sleep=.30)
         if not found and walk_limit is not None:
-            found = await self.wait_until(self.find_interac)
+            found = await self.wait_until(self.find_interac, time_out=1.5)
         if not found:
             raise AbortException("未找到出口交互")
 

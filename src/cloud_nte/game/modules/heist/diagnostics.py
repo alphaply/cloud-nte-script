@@ -133,6 +133,8 @@ async def _heist_probe(game, command):
             if stop or command.get("preflight_only"):
                 raise ValueError("多轮任务需要从入场运行到结算")
             return asdict(await module.heist(game, SimpleNamespace(heist=config)))
+        at_npc = command.get("at_npc") is True
+        teleported = False if at_npc else await module.ensure_bank_map(game)
         async with module.configured_party(game, config) as roles:
             camera = await module.verify_camera(game, config.check_camera)
             if command.get("preflight_only"):
@@ -144,9 +146,12 @@ async def _heist_probe(game, command):
                     recorder = reload(import_module("record_game_video"))
                     recording = recorder.record_heist_gallery(game, trace)
                 async with recording:
-                    return await module.replay_round(game, roles, stop_after=stop, trace=trace,
-                                                     verify_start=SEGMENTS[segment][0] if segment else None,
-                                                     max_minutes=config.max_minutes, at_npc=command.get("at_npc") is True)
+                    return await module.replay_round(
+                        game, roles, stop_after=stop, trace=trace,
+                        verify_start=SEGMENTS[segment][0] if segment else None,
+                        max_minutes=config.max_minutes, at_npc=at_npc,
+                        at_bank_front=teleported,
+                    )
             except (TaskError, TimeoutError) as error:
                 if isinstance(error, TaskError) and error.status == "waiting_login":
                     raise

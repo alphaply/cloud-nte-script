@@ -157,7 +157,29 @@ async def skip_intro(game, playback, pixels=None):
     return True
 
 
-async def enter_panel(game, playback, *, at_npc=False):
+async def teleport_to_bank(game):
+    await open_leisure(game, "粉爪大劫案")
+    await game.wait_text("粉爪总行", (.70, .02, .29, .20))
+    await game.click_text("传送", (.70, .79, .29, .19))
+    await game.wait_map()
+
+
+async def ensure_bank_map(game) -> bool:
+    """Teleport to the bank entrance before party switching when away from the bank."""
+    await game.ensure_map()
+    frame = await game.frame(fresh=True)
+    if (
+        vision.xiaozhi_interaction(frame.pixels)
+        or await game.find(["小吱", "小岐"], (.36, .24, .45, .50), contains=True)
+        or vision.at_bank_front_steps(frame.pixels)
+    ):
+        return False
+    await teleport_to_bank(game)
+    game.ctx.log("粉爪 · 已先传送到粉爪总行，再核对并切换编队")
+    return True
+
+
+async def enter_panel(game, playback, *, at_npc=False, at_bank_front=False):
     if await game.find("粉爪大劫案", ENTRY_TITLE, fresh=True) and await game.find(
             "挑战时间", (.59, .44, .34, .13)):
         return
@@ -185,10 +207,11 @@ async def enter_panel(game, playback, *, at_npc=False):
             game.ctx.log("粉爪 · 已确认小吱在旁，原地互动")
         else:
             npc = await game.find(["小吱", "小岐"], (.36, .24, .45, .50), contains=True)
-            if vision.at_bank_front_steps(frame.pixels) and not npc:
-                await walk_from_bank_front(game, playback)
-            elif not npc:
-                await entrance_from_teleport(game, playback)
+            if not npc:
+                if at_bank_front or vision.at_bank_front_steps(frame.pixels):
+                    await walk_from_bank_front(game, playback)
+                else:
+                    await entrance_from_teleport(game, playback)
         if not await playback.wait_until(playback.find_interac, time_out=3):
             raise TaskError("heist_entrance_missing", "未看到小吱处的交互提示")
         await playback.send_key("f", down_time=.08)
@@ -222,10 +245,7 @@ async def walk_from_bank_front(game, playback):
 
 
 async def entrance_from_teleport(game, playback):
-    await open_leisure(game, "粉爪大劫案")
-    await game.wait_text("粉爪总行", (.70, .02, .29, .20))
-    await game.click_text("传送", (.70, .79, .29, .19))
-    await game.wait_map()
+    await teleport_to_bank(game)
     # The leisure portal always drops at the bank front steps, in any time of
     # day or weather. Walk straight in rather than gating on a single-lighting crop.
     await walk_from_bank_front(game, playback)
@@ -254,9 +274,9 @@ async def wait_round_ready(game, playback, *, timeout=90):
     raise TaskError("heist_entry_unconfirmed", "未确认粉爪场景已加载")
 
 
-async def enter_round(game, playback, *, at_npc=False):
+async def enter_round(game, playback, *, at_npc=False, at_bank_front=False):
     playback.intro_skip_attempts = 0
-    await enter_panel(game, playback, at_npc=at_npc)
+    await enter_panel(game, playback, at_npc=at_npc, at_bank_front=at_bank_front)
     await game.click_text("进入", ENTRY_BUTTON, timeout=6, settle=0)
     playback.intro_skip_attempts = 0
     await wait_round_ready(game, playback)
@@ -380,14 +400,14 @@ async def extract(game):
             "settlement_evidence": evidence, **rewards}
 
 
-async def replay_round(game, roles, *, at_npc=False, stop_after=None, trace=None,
+async def replay_round(game, roles, *, at_npc=False, at_bank_front=False, stop_after=None, trace=None,
                        max_minutes=None, verify_start=None):
     playback = BrowserHeist(game, roles, stop_after=stop_after, trace=trace, verify_start=verify_start)
     try:
         async with asyncio.timeout(max_minutes * 60 if max_minutes else None):
             async with playback:
                 route = HeistPathC(playback) if roles["route"] == "C" else HeistPathB(playback)
-                await enter_round(game, playback, at_npc=at_npc)
+                await enter_round(game, playback, at_npc=at_npc, at_bank_front=at_bank_front)
                 playback.finish_stage("entry")
                 if playback.handoff:
                     playback.handoff.attach(playback)
@@ -442,6 +462,7 @@ async def heist(game, routine):
     rounds, failures = [], []
     restore_warning = None
     try:
+        teleported = await ensure_bank_map(game)
         async with configured_party(game, config) as roles:
             camera = await verify_camera(game, config.check_camera)
             while config.max_rounds is None or len(rounds) + len(failures) < config.max_rounds:
@@ -453,7 +474,13 @@ async def heist(game, routine):
                 await game.checkpoint()
                 game.ctx.log(f"粉爪 · 开始第 {number} 轮")
                 try:
-                    result = await replay_round(game, roles, at_npc=number > 1, max_minutes=remaining)
+                    result = await replay_round(
+                        game,
+                        roles,
+                        at_npc=number > 1,
+                        at_bank_front=teleported and number == 1,
+                        max_minutes=remaining,
+                    )
                 except (TaskError, TimeoutError) as error:
                     if isinstance(error, TaskError) and error.status == "waiting_login":
                         raise

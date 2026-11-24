@@ -494,7 +494,7 @@ class BrowserHeist:
     async def perform_avoidance_action(self):
         method = self.roles.get("method", "shift")
         if method == "g":
-            await self.send_key("g", down_time=.10)
+            await self.send_key("g", down_time=.10, after_sleep=.90)
             return
         if method == "attack":
             await self.mouse_down()
@@ -545,12 +545,10 @@ class BrowserHeist:
         return not await self.find_interac()
 
     async def wait_and_interact(self, direction=None, interact=True, key_up_sleep=.7,
-                                is_lock=False, time_out=10, raise_timeout=None, allow_blocked=False):
+                                is_lock=False, time_out=10, raise_timeout=True, allow_blocked=False):
         self.interaction_number += 1
         label = f"交互 {self.interaction_number}"
         cankou = self.roles["route"] == "C"
-        if raise_timeout is None:
-            raise_timeout = not cankou
         found = await self.wait_until(self.find_interac, time_out=time_out)
         if interact and direction is not None:
             await self.send_key_up(direction, after_sleep=key_up_sleep)
@@ -568,10 +566,19 @@ class BrowserHeist:
             lock_finished = await self.wait_until(self.lock_pick_finished, settle_time=.5)
         if cankou:
             # AutoHeistTask.wait_and_interact returns the final F state for locks.
-            result = not await self.find_interac() if is_lock else True
-            message = "已确认开锁" if is_lock and lock_started and lock_finished else "已尝试互动"
-            self.result_log("prompt", f"{label} {message}", prompt_gone=gone)
-            return result
+            still_prompt = await self.find_interac() if is_lock else False
+            if not gone or still_prompt:
+                reason = "提示未消失" if not gone else "开锁后仍有交互提示"
+                if allow_blocked and (still_prompt or await self.find_interac()):
+                    self.result_log("prompt", f"{label} {reason}，仍有交互提示", blocked=True)
+                    return False
+                if raise_timeout:
+                    raise AbortException(f"{self.segment} · {label} {reason}")
+                self.result_log("prompt", f"{label} 可选锁未确认", opened=False)
+                return False
+            message = "已确认开锁" if is_lock and lock_started and lock_finished else "已确认互动"
+            self.result_log("prompt", f"{label} {message}", prompt_gone=gone, lock=is_lock)
+            return True
         if not gone or (is_lock and not (lock_started and lock_finished)):
             # Two Sakiri doors have an upstream guard/combat branch while F remains visible.
             reason = "提示未消失" if not gone else "未确认撬锁开始或结束"
@@ -708,12 +715,12 @@ class BrowserHeist:
             self.floor = 1
             self.finish_stage("elevator1")
             return
-        await self.wait_until(lambda: self.team_hud_matches(False), time_out=1)
+        hidden = await self.wait_until(lambda: self.team_hud_matches(False), time_out=3)
         if not await self.wait_until(lambda: self.team_hud_matches(True), time_out=30, settle_time=.25):
             raise AbortException(f"前往 LG{expected} 的电梯转场后未看到稳定队伍 HUD")
         await self.sleep(.1)  # BaseNTETask.wait_in_team after a stable HUD.
         stage = f"elevator{expected}"
-        verify_floor = stage in (self.stop_after, self.verify_start)
+        verify_floor = stage in (self.stop_after, self.verify_start) or not hidden
         if verify_floor:
             await self.confirm_floor(expected)
         self.floor = expected

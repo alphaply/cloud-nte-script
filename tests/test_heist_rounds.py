@@ -6,12 +6,13 @@ import pytest
 
 from cloud_nte.game.modules.heist import task
 from cloud_nte.game.modules.heist.config import HeistConfig
+from cloud_nte.game.modules.heist.routes.base import AbortException
 from cloud_nte.game.modules.heist.routes.browser import BrowserHeist
 from cloud_nte.game.modules.heist.routes.HeistPathC import HeistPathC
 from cloud_nte.runtime.browser import TaskError
 
 
-@pytest.mark.parametrize("route,floor", [("B", 1), ("B", 2)])
+@pytest.mark.parametrize("route,floor", [("B", 1), ("B", 2), ("C", 2)])
 @pytest.mark.parametrize("diagnose", [False, True])
 async def test_elevator_floor_ocr_only_for_diagnostics(route, floor, diagnose):
     stage = f"elevator{floor}"
@@ -20,7 +21,7 @@ async def test_elevator_floor_ocr_only_for_diagnostics(route, floor, diagnose):
 
     playback = SimpleNamespace(
         roles={"route": route}, stop_after=stage if diagnose else None, verify_start=None,
-        team_hud_matches=AsyncMock(side_effect=[False, True]), wait_until=wait_for,
+        team_hud_matches=AsyncMock(side_effect=[True, True]), wait_until=wait_for,
         confirm_floor=AsyncMock(), finish_stage=Mock(), sleep=AsyncMock(),
     )
     await BrowserHeist.wait_team_ui_settle(playback, floor)
@@ -31,6 +32,21 @@ async def test_elevator_floor_ocr_only_for_diagnostics(route, floor, diagnose):
     else:
         playback.confirm_floor.assert_not_awaited()
     playback.finish_stage.assert_called_once_with(stage, verified=diagnose)
+
+
+@pytest.mark.parametrize("route,floor", [("B", 2), ("C", 2)])
+async def test_elevator_settle_verifies_floor_when_hud_disappearance_missed(route, floor):
+    async def wait_for(predicate, **_):
+        return await predicate()
+
+    playback = SimpleNamespace(
+        roles={"route": route}, stop_after=None, verify_start=None,
+        team_hud_matches=AsyncMock(side_effect=[False, True]), wait_until=wait_for,
+        confirm_floor=AsyncMock(), finish_stage=Mock(), sleep=AsyncMock(),
+    )
+    await BrowserHeist.wait_team_ui_settle(playback, floor)
+    playback.confirm_floor.assert_awaited_once_with(floor)
+    playback.finish_stage.assert_called_once_with(f"elevator{floor}", verified=True)
 
 
 @pytest.mark.parametrize("office_visible", [True, False])
@@ -76,25 +92,53 @@ async def test_cankou_exit_probe_order(hidden, preview):
     assert events.mock_calls == expected
 
 
-@pytest.mark.parametrize("prompt_visible", [True, False])
-async def test_cankou_lock_returns_final_prompt_state_when_animation_missed(prompt_visible):
+@pytest.mark.parametrize("prompt_visible,allow_blocked", [(False, False), (True, True), (True, False)])
+async def test_cankou_lock_checks_final_prompt_and_blocking(prompt_visible, allow_blocked):
     playback = SimpleNamespace(
-        roles={"route": "C"}, interaction_number=0, find_interac=AsyncMock(return_value=prompt_visible),
+        roles={"route": "C"}, segment="大厅前往LG1", interaction_number=0,
+        find_interac=AsyncMock(return_value=prompt_visible),
         wait_until=AsyncMock(side_effect=[True, True, False, True]), send_key_up=AsyncMock(),
         interaction_gone=AsyncMock(), is_lock_pick_active=AsyncMock(), lock_pick_finished=AsyncMock(),
         result_log=Mock(),
     )
-    result = await BrowserHeist.wait_and_interact(playback, direction="w", is_lock=True)
-    assert result == (not prompt_visible)
+    if prompt_visible and not allow_blocked:
+        with pytest.raises(AbortException, match="交互提示"):
+            await BrowserHeist.wait_and_interact(playback, direction="w", is_lock=True, allow_blocked=False)
+    else:
+        result = await BrowserHeist.wait_and_interact(
+            playback, direction="w", is_lock=True, allow_blocked=allow_blocked
+        )
+        assert result == (not prompt_visible)
     playback.send_key_up.assert_awaited_once_with("w", after_sleep=.7)
+
+
+@pytest.mark.parametrize("raise_timeout", [True, False])
+async def test_cankou_wait_and_interact_timeout_aborts_by_default(raise_timeout):
+    playback = SimpleNamespace(
+        roles={"route": "C"}, segment="大厅前往LG1", interaction_number=0,
+        find_interac=AsyncMock(return_value=False),
+        wait_until=AsyncMock(return_value=False), send_key_up=AsyncMock(),
+        result_log=Mock(),
+    )
+    if raise_timeout:
+        with pytest.raises(AbortException, match="等待提示超时"):
+            await BrowserHeist.wait_and_interact(playback, direction="w", time_out=3.2)
+    else:
+        assert await BrowserHeist.wait_and_interact(
+            playback, direction="w", time_out=3.2, raise_timeout=False
+        ) is False
 
 
 @pytest.mark.parametrize("missing,restore_timeout", [(False, False), (False, True), (True, False)])
 async def test_two_rounds_one_party_and_verified_receipts(monkeypatch, missing, restore_timeout):
     events = []
     order = []
+    bank_front_flags = []
     game = SimpleNamespace(checkpoint=AsyncMock(), ctx=SimpleNamespace(emit=events.append, log=Mock()))
     config = HeistConfig(max_rounds=2)
+    async def ensure_bank(_game):
+        order.append("teleport")
+        return True
     @asynccontextmanager
     async def party(game, config):
         order.append("team")
@@ -102,17 +146,20 @@ async def test_two_rounds_one_party_and_verified_receipts(monkeypatch, missing, 
         order.append("restore")
         if restore_timeout:
             raise TaskError("party_restore_unconfirmed", "恢复超时")
-    async def play(game, roles, *, at_npc, max_minutes):
+    async def play(game, roles, *, at_npc, at_bank_front, max_minutes):
         order.append("npc" if at_npc else "initial")
+        bank_front_flags.append(at_bank_front)
         if at_npc and missing:
             raise TaskError("heist_npc_unconfirmed", "未确认小吱")
         return {"round_completed": True, "reward_source": "settlement"}
+    monkeypatch.setattr(task, "ensure_bank_map", ensure_bank)
     monkeypatch.setattr(task, "configured_party", party)
     monkeypatch.setattr(task, "verify_camera", AsyncMock(return_value={}))
     monkeypatch.setattr(task, "replay_round", play)
     monkeypatch.setattr(task, "record_failure", AsyncMock(return_value={}))
     result = await task.heist(game, SimpleNamespace(heist=config))
-    assert order == ["team", "initial", "npc", "restore"]
+    assert order == ["teleport", "team", "initial", "npc", "restore"]
+    assert bank_front_flags == [True, False]
     assert result.status == ("partial" if missing else "succeeded")
     assert bool(result.details.get("restore_warning")) == restore_timeout
     assert len([e for e in events if e["type"] == "heist_round"]) == (1 if missing else 2)
@@ -126,14 +173,16 @@ async def test_five_attempts_include_route_failures(monkeypatch, successful):
     @asynccontextmanager
     async def party(game, config):
         yield {}
-    async def play(game, roles, *, at_npc, max_minutes):
+    async def play(game, roles, *, at_npc, at_bank_front, max_minutes):
         nonlocal count
         count += 1
         assert at_npc == (count > 1)
+        assert at_bank_front is False
         if count not in successful:
             raise TaskError("heist_route_interrupted", "未看到撤离面板")
         return {"round_completed": True}
     retreat = AsyncMock()
+    monkeypatch.setattr(task, "ensure_bank_map", AsyncMock(return_value=False))
     monkeypatch.setattr(task, "configured_party", party)
     monkeypatch.setattr(task, "verify_camera", AsyncMock())
     monkeypatch.setattr(task, "replay_round", play)
@@ -194,21 +243,153 @@ def test_resolve_roles_accepts_custom_slots_and_rejects_short_party():
 @pytest.mark.parametrize(
     ("method", "expected"),
     [
-        ("shift", [("down", "w"), ("down", "lshift"), ("up", "lshift"), ("up", "w")]),
-        ("attack", [("mouse_down",), ("sleep", 0.6), ("mouse_up",)]),
-        ("g", [("key", "g")]),
+        (
+            "shift",
+            [
+                ("down", "w", {"after_sleep": 0.1}),
+                ("down", "lshift", {"after_sleep": 1}),
+                ("up", "lshift", {"after_sleep": 0.1}),
+                ("up", "w", {}),
+            ],
+        ),
+        ("attack", [("mouse_down", None, {}), ("sleep", 0.6, {}), ("mouse_up", None, {})]),
+        ("g", [("key", "g", {"down_time": 0.1, "after_sleep": 0.9})]),
     ],
 )
 async def test_perform_avoidance_action_dispatches_all_methods(method, expected):
     actions = []
     playback = SimpleNamespace(
         roles={"method": method},
-        send_key=AsyncMock(side_effect=lambda k, **kw: actions.append(("key", k))),
-        send_key_down=AsyncMock(side_effect=lambda k, **kw: actions.append(("down", k))),
-        send_key_up=AsyncMock(side_effect=lambda k, **kw: actions.append(("up", k))),
-        mouse_down=AsyncMock(side_effect=lambda **kw: actions.append(("mouse_down",))),
-        mouse_up=AsyncMock(side_effect=lambda **kw: actions.append(("mouse_up",))),
-        sleep=AsyncMock(side_effect=lambda s: actions.append(("sleep", s))),
+        send_key=AsyncMock(side_effect=lambda k, **kw: actions.append(("key", k, kw))),
+        send_key_down=AsyncMock(side_effect=lambda k, **kw: actions.append(("down", k, kw))),
+        send_key_up=AsyncMock(side_effect=lambda k, **kw: actions.append(("up", k, kw))),
+        mouse_down=AsyncMock(side_effect=lambda **kw: actions.append(("mouse_down", None, kw))),
+        mouse_up=AsyncMock(side_effect=lambda **kw: actions.append(("mouse_up", None, kw))),
+        sleep=AsyncMock(side_effect=lambda s: actions.append(("sleep", s, {}))),
     )
     await BrowserHeist.perform_avoidance_action(playback)
     assert actions == expected
+
+
+@pytest.mark.parametrize("already_at_bank", [True, False])
+async def test_ensure_bank_map_skips_when_at_bank_and_teleports_otherwise(monkeypatch, already_at_bank):
+    monkeypatch.setattr(task.vision, "xiaozhi_interaction", lambda _pixels: False)
+    monkeypatch.setattr(task.vision, "at_bank_front_steps", lambda _pixels: already_at_bank)
+    teleport = AsyncMock()
+    monkeypatch.setattr(task, "teleport_to_bank", teleport)
+    game = SimpleNamespace(
+        ensure_map=AsyncMock(),
+        frame=AsyncMock(return_value=SimpleNamespace(pixels=None)),
+        find=AsyncMock(return_value=None),
+        ctx=SimpleNamespace(log=Mock()),
+    )
+    result = await task.ensure_bank_map(game)
+    assert result is (not already_at_bank)
+    assert teleport.await_count == (0 if already_at_bank else 1)
+
+
+async def test_enter_panel_walks_from_bank_front_without_reteleport(monkeypatch):
+    monkeypatch.setattr(task.vision, "xiaozhi_interaction", lambda _pixels: False)
+    monkeypatch.setattr(task.vision, "at_bank_front_steps", lambda _pixels: (_ for _ in ()).throw(AssertionError()))
+    walk = AsyncMock()
+    teleport = AsyncMock()
+    monkeypatch.setattr(task, "walk_from_bank_front", walk)
+    monkeypatch.setattr(task, "entrance_from_teleport", teleport)
+    monkeypatch.setattr(task, "time", SimpleNamespace(monotonic=Mock(side_effect=[0., 3.])))
+    game = SimpleNamespace(
+        find=AsyncMock(side_effect=[None, None, None, SimpleNamespace(x=.7, y=.4), True]),
+        ensure_map=AsyncMock(),
+        frame=AsyncMock(return_value=SimpleNamespace(pixels=None)),
+        tap=AsyncMock(),
+        wait_text=AsyncMock(),
+    )
+    playback = SimpleNamespace(
+        wait_until=AsyncMock(return_value=True),
+        find_interac=AsyncMock(return_value=True),
+        send_key=AsyncMock(),
+    )
+    await task.enter_panel(game, playback, at_bank_front=True)
+    walk.assert_awaited_once_with(game, playback)
+    teleport.assert_not_awaited()
+
+
+@pytest.mark.parametrize("first_lift_ok", [True, False])
+async def test_cankou_lg1_elevator_uses_non_lock_and_retries_once_on_miss(first_lift_ok):
+    calls = []
+
+    async def wait_interact(**kwargs):
+        calls.append(("interact", kwargs))
+        if len(calls) == 4 and not first_lift_ok:
+            return False
+        return True
+
+    playback = SimpleNamespace(
+        handoff=None,
+        log_round_info=Mock(),
+        result_log=Mock(),
+        sleep=AsyncMock(),
+        switch_to_avoider=AsyncMock(),
+        send_key_down=AsyncMock(),
+        send_key_up=AsyncMock(),
+        send_key=AsyncMock(),
+        click=AsyncMock(),
+        start_interaction_watch=AsyncMock(),
+        stop_interaction_watch=AsyncMock(),
+        find_interac=AsyncMock(return_value=False),
+        wait_and_interact=AsyncMock(side_effect=wait_interact),
+    )
+    await HeistPathC(playback).goto_lg1_skip_Cankou()
+    interact_kwargs = [kw for _, kw in calls]
+    assert interact_kwargs[2]["allow_blocked"] is True
+    assert interact_kwargs[3] == {"direction": "w", "is_lock": False, "time_out": 3.2, "raise_timeout": False}
+    if first_lift_ok:
+        assert len(interact_kwargs) == 4
+    else:
+        assert len(interact_kwargs) == 5
+        assert interact_kwargs[4] == {"direction": "w", "is_lock": False, "time_out": 3.2, "raise_timeout": True}
+        playback.result_log.assert_called_once()
+
+
+async def test_cankou_lg1_to_lg2_waits_for_elevator_settle():
+    route = HeistPathC(SimpleNamespace(handoff=None))
+    route.switch_to_runner = AsyncMock()
+    route.lg1_wp1_safer = AsyncMock()
+    route.lg1_wp2 = AsyncMock()
+    route.lg1_wp3 = AsyncMock()
+    route.lg1_wp4_buster = AsyncMock()
+    route.lg1_wp5_Cankou = AsyncMock()
+    route.wait_team_ui_settle = AsyncMock()
+    await route.lg1_to_lg2()
+    route.wait_team_ui_settle.assert_awaited_once_with(2)
+
+
+async def test_cankou_exit1_approach_caps_walk_and_rechecks_briefly(monkeypatch):
+    timeouts = []
+    walk_limits = []
+
+    class FakeTimeout:
+        def __init__(self, delay):
+            walk_limits.append(delay)
+
+        async def __aenter__(self):
+            return self
+
+        async def __aexit__(self, *_):
+            return False
+
+    monkeypatch.setattr("cloud_nte.game.modules.heist.routes.HeistPathC.asyncio.timeout", FakeTimeout)
+
+    async def fake_wait_until(_pred, **kwargs):
+        timeouts.append(kwargs.get("time_out"))
+        return False
+
+    playback = SimpleNamespace(
+        wait_until=fake_wait_until, find_interac=AsyncMock(return_value=False),
+        handoff=None, stop_after=None, send_key_up=AsyncMock(),
+    )
+    route = HeistPathC(playback)
+    with pytest.raises(AbortException, match="未找到出口交互"):
+        await route.probe_exit1_after_approach()
+    playback.send_key_up.assert_awaited_once_with("w", after_sleep=.30)
+    assert walk_limits == [3.50]
+    assert timeouts == [None, 1.5]
