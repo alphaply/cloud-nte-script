@@ -65,6 +65,7 @@ class RotationPlanner:
     slots: dict[int, SlotState] = field(init=False)
     active: int | None = None
     entered_at: float = 0
+    field_attacks: int = 0
     served: set[str] = field(default_factory=set)
     pending_switch: int | None = None
     switch_sent_at: float = 0
@@ -101,6 +102,7 @@ class RotationPlanner:
             if self.active in self.slots:
                 self.slots[self.active].last_left = now
             self.active, self.entered_at = current, now
+            self.field_attacks = 0
             self.served.clear()
             self.enhanced_used = False
             self.reaction_handoff = None
@@ -260,6 +262,10 @@ class RotationPlanner:
                 )
             ]
             if candidates:
+                # A long skill animation or a temporarily obscured HUD can use
+                # the whole generic field window before a single attack is sent.
+                if self.profile_metadata["sources"][current] == "generic" and self.field_attacks < 2:
+                    return Decision("attack", "attack", "通用角色站场结束前衔接普攻", current)
                 target = max(
                     candidates,
                     key=lambda slot: (
@@ -344,6 +350,8 @@ class RotationPlanner:
         return int(state.next_e <= now) + int(max(state.next_q, state.q_lock) <= now)
 
     def sent(self, decision, now):
+        if decision.kind in {"attack", "jump_attack"} and decision.slot == self.active:
+            self.field_attacks += 1
         if decision.kind == "switch":
             if self.pending_switch != decision.slot:
                 self.pending_switch_cause = decision.cause

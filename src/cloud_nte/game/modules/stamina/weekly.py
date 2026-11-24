@@ -64,10 +64,13 @@ async def boss_encounter(game, target_name, config):
     async def observe(game):
         progress = await encounter_progress(game)
         if progress is not None and progress[1] != 1:
-            raise TaskError(
-                "weekly_encounter_unconfirmed",
-                f"进入 {target_name} 后未确认单个周本敌人，停止战斗输入",
-            )
+            await asyncio.sleep(.25)
+            progress = await encounter_progress(game)
+            if progress is not None and progress[1] != 1:
+                raise TaskError(
+                    "weekly_encounter_unconfirmed",
+                    f"进入 {target_name} 后未确认单个周本敌人，停止战斗输入",
+                )
         return progress
 
     # The named entrance is checked before loading. Boss display names can differ
@@ -87,31 +90,61 @@ async def open_entry(game, info, remaining, *, allow_zero=False):
     if info["target_name"] == "永不谢幕的阿拉克涅":
         labels.append("永不谢幕的阿拉克湿")
     await approach_interaction(game, labels, by_pointer=True, walk_seconds=10)
-    await game.wait_text("异象界域", (0, 0, 0.25, 0.12))
+    try:
+        await game.wait_text("异象界域", (0, 0, 0.25, 0.12))
+    except TaskError as error:
+        if error.code != "game_page_not_recognized":
+            raise
+        # At the hotel the named arena and hotel door share the interaction list.
+        # F is safe only while the named arena row is visibly selected.
+        row = await game.find(labels, (.60, .40, .26, .24), fresh=True)
+        if not row or not _selected_entrance(game.current, row.y):
+            raise
+        await game.press("f", settle=.5)
+        await game.wait_text("异象界域", (0, 0, 0.25, 0.12))
     title = labels[-2:] if info["target_name"] == "永不谢幕的阿拉克涅" else info["target_name"]
     await game.wait_text(title, (0.65, 0.1, 0.28, 0.1), contains=True)
     await game.wait_text("本性像素消耗", (0.68, 0.82, 0.2, 0.06))
-    costs = [
-        normalized_text(hit.text)
-        for hit in await game.texts((0.83, 0.82, 0.07, 0.06))
-        if hit.score >= 0.85
-    ]
-    if not any(re.fullmatch(r"[xX×]60", cost) for cost in costs):
+    for attempt in range(3):
+        if attempt:
+            await asyncio.sleep(.25)
+        hits = await game.texts((0.83, 0.82, 0.07, 0.06), fresh=True)
+        costs = [int(m[1]) for hit in hits if hit.score >= .85
+                 and (m := re.fullmatch(r"[xX×](\d{1,3})", normalized_text(hit.text)))]
+        if costs and costs != [60]:
+            break
+        if not costs:
+            continue
+        hits = await game.texts((0.665, 0.56, 0.28, 0.065))
+        actual = parse_allowance([hit.text for hit in hits if hit.score >= .8])
+        if actual is None:
+            continue
+        if actual != remaining or (actual == 0 and not allow_zero):
+            raise TaskError("weekly_allowance_changed", "周本入口剩余次数未与指南一致，未进入挑战")
+        return actual
+    if costs != [60]:
         raise TaskError("weekly_cost_unconfirmed", "周本进入面板未确认单次 60 体力，未进入挑战")
-    hits = await game.texts((0.665, 0.56, 0.28, 0.065), fresh=True)
-    actual = parse_allowance([hit.text for hit in hits if hit.score >= 0.8])
-    if actual is None or actual != remaining or (actual == 0 and not allow_zero):
-        raise TaskError("weekly_allowance_changed", "周本入口剩余次数未与指南一致，未进入挑战")
-    return actual
+    raise TaskError("weekly_allowance_changed", "未能读清周本入口剩余次数，未进入挑战")
 
 
-async def wait_matchmaking(game, timeout, target_name="周本"):
+def _selected_entrance(frame, row_y):
+    import cv2
+
+    w, h = frame.width, frame.height
+    row = frame.pixels[round((row_y-.014)*h):round((row_y+.014)*h), round(.625*w):round(.645*w)]
+    if not row.size:
+        return False
+    hsv = cv2.cvtColor(row, cv2.COLOR_BGR2HSV)
+    return cv2.inRange(hsv, (155, 85, 100), (179, 255, 255)).mean() / 255 >= .20
+
+
+async def wait_matchmaking(game, timeout, target_name="周本", *, allow_zero=False):
     from cloud_nte.game.common.navigation import wait_domain_entry
 
     start = time.monotonic()
     game.ctx.log(f"已开始周本匹配，最多等待 {timeout} 秒")
     try:
-        result = await wait_domain_entry(game, target_name, timeout=timeout, matchmaking=True)
+        result = await wait_domain_entry(game, target_name, timeout=timeout, matchmaking=True, allow_zero=allow_zero)
         return result["wait_seconds"]
     except TaskError as error:
         if error.code != "domain_entry_timeout":
@@ -151,7 +184,7 @@ async def enter_weekly(game, info, remaining, *, allow_zero=False, settings=None
     if settings.mode == "matchmaking":
         await game.click_text("匹配", (0.65, 0.87, 0.16, 0.08))
         waited = await wait_matchmaking(
-            game, settings.matchmaking_timeout_seconds, info["target_name"]
+            game, settings.matchmaking_timeout_seconds, info["target_name"], allow_zero=allow_zero and actual == 0
         )
         return {"mode": settings.mode, "wait_seconds": waited}
     await game.click_text("进入", (0.8, 0.87, 0.14, 0.08))
@@ -276,9 +309,9 @@ async def weekly_round(game, target, config, ledger, before_allowance):
     from cloud_nte.game.common.navigation import goto_domain, read_stamina
     from cloud_nte.game.modules.stamina.catalog import SAFE_REWARD_PROMPTS, production_target
     from cloud_nte.game.modules.stamina.farming import abandon_domain
-    from cloud_nte.game.modules.stamina.reward_navigation import open_reward_panel
+    from cloud_nte.game.modules.stamina.reward_navigation import open_reward_panel, retry_reward_position
     from cloud_nte.game.modules.stamina.reward_panel import finish_submission, panel_visible, submit
-    from cloud_nte.game.modules.stamina.weekly_reward import approach_weekly_reward, weekly_prompt
+    from cloud_nte.game.modules.stamina.weekly_reward import approach_weekly_reward, reward_drop_visible, weekly_prompt
 
     if not production_target(target):
         raise TaskError("domain_unavailable", "该巡礼尚未开放生产执行", details={"safe_to_skip": True})
@@ -309,12 +342,14 @@ async def weekly_round(game, target, config, ledger, before_allowance):
                     game,
                     interaction,
                     read_prompt=weekly_prompt,
+                    retry_drop_visible=reward_drop_visible,
                     allowed=SAFE_REWARD_PROMPTS.get(info["target_name"], ()),
                 )
                 break
             except TaskError as exc:
                 if exc.code != "reward_prompt_lost" or attempt == 1:
                     raise
+                await retry_reward_position(game)
                 if hasattr(getattr(game, "ctx", None), "log"):
                     game.ctx.log("松键后奖励交互暂时消失，重新靠近领奖")
         await submit(game, "weekly", info, ledger, info["stamina"])

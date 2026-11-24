@@ -12,7 +12,8 @@ from cloud_nte.game.combat.combat_hud import CombatHUD, SkillReading
 from cloud_nte.planning.routine import CombatConfig
 
 
-async def test_slow_ocr_does_not_block_new_hud_frames_or_short_attacks(monkeypatch):
+@pytest.mark.parametrize("camera_busy", [False, True])
+async def test_slow_ocr_does_not_block_new_hud_frames_or_short_attacks(monkeypatch, camera_busy):
     mouse = SimpleNamespace(down=AsyncMock(), up=AsyncMock())
     game = SimpleNamespace(
         browser=SimpleNamespace(
@@ -24,6 +25,9 @@ async def test_slow_ocr_does_not_block_new_hud_frames_or_short_attacks(monkeypat
         ),
     )
     observer = combat_observer.CombatObserver(game)
+    if camera_busy:
+        observer.input_lock = asyncio.Lock()
+        await observer.input_lock.acquire()
 
     async def capture():
         now = time.monotonic()
@@ -64,6 +68,11 @@ async def test_slow_ocr_does_not_block_new_hud_frames_or_short_attacks(monkeypat
     )
     try:
         await asyncio.wait_for(ocr_started.wait(), 1)
+        if camera_busy:
+            await asyncio.sleep(.3)
+            assert observer.frames >= 2
+            mouse.down.assert_not_awaited()
+            observer.input_lock.release()
         await asyncio.sleep(0.55)
         assert observer.frames >= 4
         assert mouse.down.await_count >= 3

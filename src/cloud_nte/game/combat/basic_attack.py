@@ -42,8 +42,15 @@ async def basic_attack(game, duration, sleep=asyncio.sleep, *, ignore_interrupt=
     if not surface["locked"] and not surface.get("centered"):
         await page.mouse.move(surface["x"], surface["y"])
         verified = await page.evaluate(SURFACE)
-        if not verified or verified["target"] != surface["target"] or not verified["centered"]:
-            raise TaskError("combat_surface_changed", "普攻前游戏输入层发生变化")
+        if verified and verified["target"] == surface["target"] and not (verified["locked"] or verified["centered"]):
+            # Browser pointermove delivery can lag the completed mouse.move.
+            # Read again before sending any button event.
+            await sleep(.05)
+            verified = await page.evaluate(SURFACE)
+        if not verified or verified["target"] != surface["target"] or not (verified["locked"] or verified["centered"]):
+            raise TaskError("combat_surface_changed", "普攻前未能确认游戏输入层和鼠标落点",
+                            details={"before": surface, "after_move": verified})
+        surface = verified
     interrupt = None if ignore_interrupt else getattr(game, "audio_interrupt", None)
     if interrupt is not None and interrupt.is_set():
         return False

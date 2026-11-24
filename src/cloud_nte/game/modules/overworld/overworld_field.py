@@ -143,6 +143,14 @@ def cone_bearing(ring, background):
 class CameraSweep:
     """A full scan requires a measured, directed revolution of the minimap view cone."""
 
+    REWARD_STEP_DEGREES = 30
+    REWARD_STEP_LIMIT = 360 // REWARD_STEP_DEGREES
+
+    async def reward_step(self, game, still_searching=None):
+        # At the diagnostic viewport, .016 widths turned stationary scenery by 2.41°.
+        self.trusted = True
+        await self.step(game, still_searching, mouse_fraction=.016 * self.REWARD_STEP_DEGREES / 2.41)
+
     def __init__(self, mini, direction):
         self.rings = [cone_ring(mini)]
         self.direction = direction
@@ -176,7 +184,7 @@ class CameraSweep:
         self._last_delta = segments[-1] if segments else 0.0
         return segments[-1] if segments else None
 
-    async def step(self, game, still_searching=None, *, short=False):
+    async def step(self, game, still_searching=None, *, short=False, mouse_fraction=None):
         if self.stalled >= 2:
             self.trusted = True
         self.attempts += 1
@@ -197,7 +205,9 @@ class CameraSweep:
                 await ctl.key_up("Alt")
             await asyncio.sleep(.10)
             if still_searching is None or still_searching():
-                if short:
+                if mouse_fraction is not None:
+                    await mouse.move(x + self.direction * bounds["width"] * mouse_fraction, y, steps=3)
+                elif short:
                     if self._last_delta is not None and self._last_delta < 12:
                         self.short_fraction = min(0.15, round(self.short_fraction * 1.4, 3))
                     elif self._last_delta is not None and self._last_delta > 55:

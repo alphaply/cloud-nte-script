@@ -157,7 +157,8 @@ def test_blinking_candidate_does_not_reset_finishing_window_or_allow_second_e():
 
 def test_temporary_switch_lock_keeps_current_attacking_without_new_teammate_skills():
     p = planner()
-    p.decide(scene(10, full=False), 10)
+    for at in (10, 11):
+        p.sent(p.decide(scene(at, full=False), at), at)
     switch = p.decide(scene(15, full=False), 15)
     assert switch.kind == "switch"
     p.sent(switch, 15)

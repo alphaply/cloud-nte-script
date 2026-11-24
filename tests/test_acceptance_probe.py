@@ -9,6 +9,9 @@ from cloud_nte.planning.routine import FarmTarget, RoutineConfig
 from cloud_nte.runtime.browser import TaskError
 
 
+F_PRESS = [{"type": "keydown", "key": "f"}, {"type": "keyup", "key": "f"}]
+
+
 @pytest.fixture
 def setup(monkeypatch):
     clock = SimpleNamespace(now=0.0)
@@ -103,6 +106,21 @@ async def test_all_domain_categories_stop_at_verified_reward_dialog(setup, categ
         assert acceptance.weekly.enter_weekly.await_args.args[2] == 3
         assert acceptance.weekly.enter_weekly.await_args.kwargs["allow_zero"]
         assert result["weekly_remaining"] == result["entry_allowance"] == 3
+
+
+@pytest.mark.parametrize("remaining", [0, 3])
+async def test_explicit_weekly_match_rehearsal_enters_with_observed_allowance(setup, remaining):
+    game, _, _ = setup
+    acceptance.weekly.read_allowance.return_value = remaining
+    result = await acceptance.probe(
+        game, FarmTarget(category="weekly", target_name="墨菲克斯"),
+        RoutineConfig(weekly={"mode": "matchmaking"}),
+        rehearse=True, inspect_weekly_reward=True, combat_only=True,
+    )
+    entry = acceptance.weekly.enter_weekly.await_args
+    assert entry.args[2] == remaining and entry.kwargs["settings"].mode == "matchmaking"
+    assert result["combat"]["cleared"] and result["claim_submitted"] is False
+    game.press.assert_not_awaited()
 
 
 @pytest.mark.parametrize("combat_only", [False, True])
@@ -295,7 +313,7 @@ async def test_rehearsal_retries_lost_prompt_without_leaving_cleared_instance(
     monkeypatch.setattr(reward_panel, "inspect_panel", AsyncMock(return_value=reward_panel.RewardPanel(
         "硬币记", 1, (reward_panel.Offer("领取", 40, 1, .4, .65),), None,
     )))
-    browser_events = [None, [], None, [{"type": "keydown", "key": "f"}]]
+    browser_events = [None, [], None, F_PRESS]
     game.browser.page = SimpleNamespace(evaluate=AsyncMock(
         side_effect=browser_events if recovered else [None, []] * 3,
     ))
@@ -307,7 +325,7 @@ async def test_rehearsal_retries_lost_prompt_without_leaving_cleared_instance(
     assert not result["claim_submitted"]
     assert approach.await_count == (2 if recovered else 3)
     if recovered:
-        assert result["browser_boundary_events"] == [{"type": "keydown", "key": "f"}]
+        assert result["browser_boundary_events"] == F_PRESS
         game.press.assert_awaited_once_with("f", settle=.4)
     else:
         assert result["cleared_instance_retained"]
@@ -339,7 +357,7 @@ async def test_unanswered_f_only_reapproaches_in_verified_cleared_arena(
     game.treasure_navigation_performance = {"waypoints": [{"keys": ["w"]}]}
     game.browser.input.hold = AsyncMock()
     game.browser.page = SimpleNamespace(evaluate=AsyncMock(side_effect=[
-        None, [{"type": "keydown", "key": "f"}], None, [{"type": "keydown", "key": "f"}],
+        None, F_PRESS, None, F_PRESS,
     ]))
 
     result = await acceptance.probe(game, FarmTarget(target_name="合订本"), RoutineConfig(), rehearse=True)
@@ -362,7 +380,7 @@ async def test_reward_resume_opens_dialog_without_submit_or_exit(setup, monkeypa
     prompt = TextHit("领取纪念品", .99, .7, .55, .1, .03)
     monkeypatch.setattr(acceptance, "record_approach", AsyncMock(return_value=prompt))
     monkeypatch.setattr(acceptance.targets, "confirm_prompt", AsyncMock(return_value=prompt))
-    game.browser.page = SimpleNamespace(evaluate=AsyncMock(side_effect=[None, [{"type": "keydown", "key": "f"}]]))
+    game.browser.page = SimpleNamespace(evaluate=AsyncMock(side_effect=[None, F_PRESS]))
     result = await reward_probe(game, {"target": {"category": "character_exp", "target_name": "合订本"}})
     assert result["reward_dialog_verified"] and not result["claim_submitted"]
     game.press.assert_awaited_once_with("f", settle=0.4)

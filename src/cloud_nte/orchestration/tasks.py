@@ -139,7 +139,7 @@ def available_budget(balance: dict, requested: int, allow_paid: bool) -> int:
     return budget
 
 
-async def enter_world(ctx: TaskContext):
+async def enter_world(ctx: TaskContext, *, allow_cleared_weekly=False):
     """A bounded, optional OCR action on the known title-screen button."""
     vision = ctx.vision()
     site = CloudSite(ctx.browser)
@@ -162,6 +162,12 @@ async def enter_world(ctx: TaskContext):
         # The permit can cover the first HUD immediately after login. Reuse this
         # capture; waiting for HUD before handling it would deadlock entry.
         game.current = GameFrame(frame, data, width, height, time.monotonic())
+        if allow_cleared_weekly:
+            from cloud_nte.game.modules.stamina.weekly_reward import in_weekly_arena
+
+            if in_weekly_arena(game.current) and await game.find("挑战成功", (.17, .07, .67, .32), score=.9):
+                ctx.log("已重连到显示挑战成功的巡礼场地，保留现场")
+                return "cleared_weekly"
         if (ctx.account_state or {}).get("party_recovery"):
             # A disconnected heist resumes inside its instance, whose HUD has
             # neither F1 nor F2. Hand this observed scene to the journal recovery

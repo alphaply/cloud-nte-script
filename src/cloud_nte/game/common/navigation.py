@@ -58,6 +58,13 @@ async def observe_domain_entry(game, target_name, *, matchmaking=False):
         return DomainEntryState("battle")
     from cloud_nte.game.modules.stamina.catalog import TARGET_INFO
 
+    frame = getattr(game, "current", None)
+    if target_name not in TARGET_INFO["weekly"] and getattr(frame, "pixels", None) is not None:
+        from cloud_nte.game.combat.combat import domain_counter_tile
+        from cloud_nte.game.combat.combat_observer import domain_heading_visible
+
+        if domain_heading_visible(domain_counter_tile(frame)):
+            return DomainEntryState("battle")
     if target_name in TARGET_INFO["weekly"] and getattr(getattr(game, "current", None), "pixels", None) is not None:
         from cloud_nte.game.modules.stamina.hunter_combat import identify_boss_plate
 
@@ -332,12 +339,17 @@ async def wait_teleport(game, name, *, timeout=8, panel_evidence=None):
 async def read_stamina(game: VisualGame, region=(0.77, 0.01, 0.14, 0.08)) -> tuple[int, int]:
     from cloud_nte.web.account_activity import observe_resource
 
-    candidates = []
-    for hit in await game.texts(region, fresh=True):
-        match = re.fullmatch(r"(\d{1,4})/(\d{2,4})", normalized_text(hit.text))
-        if match and hit.score >= 0.85 and 0 < int(match[2]) <= 3000:
-            candidates.append((int(match[1]), int(match[2])))
-    if len(candidates) != 1:
+    for attempt in range(3):
+        if attempt:
+            await asyncio.sleep(.3)
+        candidates = []
+        for hit in await game.texts(region, fresh=True):
+            match = re.fullmatch(r"(\d{1,4})/(\d{2,4})", normalized_text(hit.text))
+            if match and hit.score >= 0.85 and 0 < int(match[2]) <= 3000:
+                candidates.append((int(match[1]), int(match[2])))
+        if len(candidates) == 1:
+            break
+    else:
         raise TaskError("stamina_unreadable", "无法可靠读取当前体力，不进入挑战")
     observe_resource(game, "stamina", *candidates[0], "stamina_screen")
     return candidates[0]
@@ -466,12 +478,17 @@ async def goto_domain(game: VisualGame, target: FarmTarget) -> dict:
         tab = "经验及甲硬币" if target.category in EXP_TARGETS else CATEGORY_LABELS[target.category]
         await game.click_text(tab, (0.1, 0.11, 0.88, 0.09))
         await game.scroll(-1200, x=0.57, y=0.61, settle=.6)
-        buttons = await game.texts((0.85, 0.225, 0.14, 0.58), fresh=True)
-        first = min(
-            (hit for hit in buttons if hit.score >= .85 and normalized_text(hit.text) == "前往"),
-            key=lambda hit: hit.y, default=None,
-        )
-        if first is None:
+        for attempt in range(3):
+            if attempt:
+                await asyncio.sleep(.3)
+            buttons = await game.texts((0.85, 0.225, 0.14, 0.58), fresh=True)
+            first = min(
+                (hit for hit in buttons if hit.score >= .85 and normalized_text(hit.text) == "前往"),
+                key=lambda hit: hit.y, default=None,
+            )
+            if first:
+                break
+        else:
             raise TaskError("domain_target_missing", "未识别当前分类的第一个可用入口")
         await game.tap(first.x, first.y, settle=1)
         arena_name = ENTRANCES[target.category]
@@ -628,7 +645,14 @@ async def approach_interaction(game: VisualGame, label: str | list[str], *, time
                 if time.monotonic() >= next_map_check:
                     if not await game.map_ready():
                         await hold.stop()
-                        raise TaskError("unexpected_game_page", "接近交互点时地图状态发生变化")
+                        await asyncio.sleep(.3)
+                        await game.frame(fresh=True)
+                        if not await game.map_ready():
+                            raise TaskError("unexpected_game_page", "接近交互点时地图状态发生变化")
+                        hit = await _find_interaction(game, label, fresh=False)
+                        if hit:
+                            await _trigger_interaction(game, hit, by_pointer=by_pointer)
+                            return
                     next_map_check = time.monotonic() + 1.0
     else:
         for _ in range(timeout_steps):
@@ -679,12 +703,21 @@ async def open_domain_entry(game: VisualGame, info: dict):
     else:
         await game.wait_text(info["target_name"], ENTRY_TITLE_REGION)
     await game.wait_text("本性像素消耗", (0.68, 0.82, 0.2, 0.06))
-    costs = [hit.text for hit in await game.texts((0.83, 0.82, 0.07, 0.06))]
-    if not any(
-        re.fullmatch(r"[xX×]" + str(info["reward_cost"]), normalized_text(text)) for text in costs
-    ):
+    if await read_entry_costs(game) != [info["reward_cost"]]:
         raise TaskError("domain_cost_changed", "进入面板的奖励消耗与导航读取不一致")
     await game.click_text("进入", (0.66, 0.87, 0.28, 0.08))
+
+
+async def read_entry_costs(game, *, score=.8):
+    for attempt in range(3):
+        if attempt:
+            await asyncio.sleep(.3)
+        hits = await game.texts((0.83, 0.82, 0.07, 0.06), fresh=bool(attempt))
+        costs = [int(m[1]) for hit in hits if hit.score >= score and
+                 (m := re.fullmatch(r"[xX×](\d{1,3})", normalized_text(hit.text)))]
+        if costs:
+            break
+    return costs
 
 
 async def enter_domain(game: VisualGame, info: dict):

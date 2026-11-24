@@ -34,8 +34,13 @@ def marker_variants(width):
     # The distant Sea Prisoner marker has a 22x17 inner face at 1080p.
     variants.append(cv2.GaussianBlur(cv2.resize(face, (max(1, round(22 * scale)),
                                                        max(1, round(17 * scale)))), (3, 3), .5))
+    distant = cv2.imread(str(Path(__file__).parent / "assets" / "hunter_drop_distant_face.png"), 0)
+    variants.append(cv2.GaussianBlur(cv2.resize(distant, None, fx=scale, fy=scale), (3, 3), .5))
     near = cv2.imread(str(Path(__file__).parent / "assets" / "hunter_drop_near_face.png"), 0)
     variants.append(cv2.GaussianBlur(cv2.resize(near, None, fx=scale, fy=scale), (3, 3), .5))
+    side = cv2.imread(str(Path(__file__).parent / "assets" / "hunter_drop_side_face.png"), 0)
+    side = cv2.GaussianBlur(cv2.resize(side, None, fx=scale, fy=scale), (3, 3), .5)
+    variants.extend((side, cv2.resize(side, None, fx=.8, fy=.8)))
     for glyph in (source, source[3:24, 1:19]):
         for factor in (1, 0.95, 1.05, 0.9, 1.1, 0.85, 1.15):
             scale = width / 1920 * factor
@@ -52,6 +57,7 @@ def reward_waypoint(frame, *, threshold=.90, region=(.09, .15, .89, .82)):
     # Cloud video resampling shifts glyph edges even at a 1080p viewport.
     # Apply the same light prefilter at every size, keeping the match threshold.
     area = cv2.GaussianBlur(area, (3, 3), 0.5)
+    best = None
     # Try the common video sizes first. A threshold-confirmed glyph is enough;
     # scanning every remaining scale for a slightly better score adds no state.
     # The full glyph works best at 720p. At some distances the diamond blends
@@ -62,8 +68,8 @@ def reward_waypoint(frame, *, threshold=.90, region=(.09, .15, .89, .82)):
             continue
         scores = cv2.matchTemplate(area, template, cv2.TM_CCOEFF_NORMED)
         _, score, _, (x, y) = cv2.minMaxLoc(scores)
-        if score >= threshold:
-            return TextHit(
+        if score >= threshold and (best is None or score > best.score):
+            best = TextHit(
                 "boss_treasure",
                 score,
                 (left + x + w / 2) / frame.width,
@@ -71,7 +77,9 @@ def reward_waypoint(frame, *, threshold=.90, region=(.09, .15, .89, .82)):
                 w / frame.width,
                 h / frame.height,
             )
-    return None
+            if threshold >= .85 or score >= .90:
+                return best
+    return best
 
 
 def reward_interaction(hits):
@@ -91,6 +99,38 @@ def reward_interaction(hits):
     )
 
 
+def drop_face_visible(frame, hit):
+    """The drop has two bright, level eyes inside a single dark, ringed face."""
+    scale = frame.width / 1920
+    radius = round(24 * scale)
+    x, y = round(hit.x * frame.width), round(hit.y * frame.height)
+    crop = frame.pixels[y-radius:y+radius+1, x-radius:x+radius+1]
+    if not crop.size:
+        return False
+    gray = cv2.resize(cv2.cvtColor(crop, cv2.COLOR_BGR2GRAY), (49, 49))
+    contours, tree = cv2.findContours(cv2.threshold(gray, 150, 255, cv2.THRESH_BINARY)[1],
+                                      cv2.RETR_TREE, cv2.CHAIN_APPROX_SIMPLE)
+    if tree is None:
+        return False
+    eyes = {}
+    for i, contour in enumerate(contours):
+        parent = tree[0, i, 3]
+        if parent < 0 or tree[0, parent, 3] < 0:
+            continue
+        left, top, w, h = cv2.boundingRect(contour)
+        cx, cy = left + w/2, top + h/2
+        if not (2 <= w <= 6 and 2 <= h <= 7 and abs(cx-24) <= 10 and abs(cy-24) <= 7):
+            continue
+        _, _, fw, fh = cv2.boundingRect(contours[parent])
+        if not (10 <= fw <= 26 and 8 <= fh <= 23):
+            continue
+        siblings = eyes.setdefault(parent, [])
+        if any(3.5 <= abs(cx-ex) <= 10 and abs(cy-ey) <= 1.5 for ex, ey in siblings):
+            return True
+        siblings.append((cx, cy))
+    return False
+
+
 async def approach_reward(game, *, timeout=None):
     from cloud_nte.game.common.targets import turn
     from cloud_nte.game.modules.stamina.hunter_combat import health_fill
@@ -98,18 +138,25 @@ async def approach_reward(game, *, timeout=None):
     controls = getattr(getattr(game, "browser", None), "input", None)
     live_input = hasattr(controls, "key_down") and hasattr(controls, "key_up")
     if timeout is None:
-        timeout = 55 if live_input else 30
+        timeout = 80 if live_input else 30
     if live_input:
+        from cloud_nte.game.modules.stamina.treasure import waypoint_distance
+
         misses = 0
         previous = None
         anchor = None
+        last_confirmed = time.monotonic()
+        weak_candidate = None
+        weak_frame = None
+        fallback = {"searches": 0, "face_confirmed": 0, "distance_confirmed": 0}
 
         async def locate(frame):
-            nonlocal misses, previous, anchor
+            nonlocal misses, previous, anchor, last_confirmed, weak_candidate, weak_frame
             # Only the post-clear approach may relax the threshold. First try
             # a crop around the last observation (retaining an anchor across brief
             # misses), then the whole search area.
             candidate = None
+            weak_hit = None
             ref = previous or (anchor if misses <= 2 else None)
             if ref:
                 pad_x = 0.12 if previous else 0.18
@@ -118,21 +165,63 @@ async def approach_reward(game, *, timeout=None):
                        min(.89, ref.x + pad_x), min(.82, ref.y + pad_y))
                 candidate = await asyncio.to_thread(reward_waypoint, frame, threshold=.85, region=roi)
             if candidate is None:
-                candidate = await asyncio.to_thread(reward_waypoint, frame, threshold=.85 if misses else .90)
+                if time.monotonic() - last_confirmed >= 8:
+                    fallback["searches"] += 1
+                    candidate = await asyncio.to_thread(reward_waypoint, frame, threshold=.70)
+                    if candidate and candidate.score < .85:
+                        weak_hit, candidate = candidate, None
+                else:
+                    candidate = await asyncio.to_thread(reward_waypoint, frame, threshold=.85 if misses else .90)
             if candidate and (candidate.score >= .90 or
                               ref and abs(candidate.x-ref.x)<.035 and abs(candidate.y-ref.y)<.03):
                 previous = anchor = candidate
                 misses = 0
+                last_confirmed = time.monotonic()
+                weak_candidate = weak_frame = None
                 locate.pending = False
                 return candidate
             locate.pending = candidate is not None
             previous, misses = candidate, misses + 1
             if candidate is not None:
                 anchor = candidate
+                weak_candidate = weak_frame = None
+                return None
+            if weak_hit is not None:
+                hit = weak_hit
+                stamp = frame.captured_at
+                if weak_candidate and abs(hit.x-weak_candidate.x) < .015 and abs(hit.y-weak_candidate.y) < .015:
+                    if stamp == weak_frame:
+                        locate.pending = True
+                        return None
+                    evidence = None
+                    if drop_face_visible(frame, hit):
+                        evidence = "face_confirmed"
+                    elif await waypoint_distance(game, frame, hit) is not None:
+                        evidence = "distance_confirmed"
+                    if evidence:
+                        fallback[evidence] += 1
+                        previous = anchor = hit
+                        misses = 0
+                        weak_candidate, weak_frame = hit, stamp
+                        return hit
+                    weak_candidate = weak_frame = None
+                else:
+                    # Allow one stationary observation, then let the camera search
+                    # resume if the candidate keeps changing.
+                    locate.pending = weak_candidate is None
+                    weak_candidate, weak_frame = (hit, stamp) if locate.pending else (None, None)
+            else:
+                weak_candidate = weak_frame = None
             return None
 
-        return await approach_marker(game, locate, read_reward_prompt, timeout=timeout,
-                                     error_code="hunter_reward_unreachable", confirm_twice=True, align_camera=True)
+        try:
+            return await approach_marker(game, locate, read_reward_prompt, timeout=timeout,
+                                         error_code="hunter_reward_unreachable", confirm_twice=True, align_camera=True,
+                                         reward_sweep=True)
+        finally:
+            report = getattr(game, "treasure_navigation_performance", None)
+            if isinstance(report, dict):
+                report["low_confidence_drop"] = fallback
 
     started = time.monotonic()
     deadline, confirmed, previous_frame, direction = started + timeout, 0, None, 1
@@ -232,6 +321,7 @@ async def read_reward_prompt(game):
 
 async def inspect_reward(game):
     """Open one observed interaction for diagnostics; never submit a resource claim."""
+    from cloud_nte.game.modules.stamina.reward_navigation import open_reward_panel
     from cloud_nte.game.modules.stamina.reward_panel import panel_visible
 
     if await panel_visible(game):
@@ -240,8 +330,8 @@ async def inspect_reward(game):
     interaction = await approach_reward(game)
     if normalized_text(interaction.text) != "炭团的谢礼":
         raise TaskError("hunter_interaction_unverified", "未确认收容交互只打开面板，未发送 F")
-    await game.browser.input.release()
-    await game.press("f", settle=0.8)
+    await open_reward_panel(game, interaction, read_prompt=read_reward_prompt, settle=.8,
+                            allowed=("炭团的谢礼",), retry_drop_visible=reward_waypoint)
     await game.capture_evidence("hunter_reward_dialog")
     return {"interaction": interaction.text, "claim_submitted": False, "reward_verified": False}
 

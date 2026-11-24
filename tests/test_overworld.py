@@ -125,18 +125,19 @@ async def test_locked_booth_skips_before_team_or_vehicle(monkeypatch):
 
 
 @pytest.mark.asyncio
-async def test_failed_navigation_keeps_a_confirmed_quiet_field(monkeypatch):
+@pytest.mark.parametrize("code", ["overworld_route_blocked", "combat_surface_changed", "combat_surface_unavailable"])
+async def test_recoverable_stop_keeps_a_confirmed_quiet_field(monkeypatch, code):
     config = RoutineConfig()
     control = SimpleNamespace(release=AsyncMock())
     game = SimpleNamespace(ctx=SimpleNamespace(account_state={}), browser=SimpleNamespace(input=control))
     async def blocked(game, *_):
         game.overworld_in_field = True
-        raise TaskError("overworld_route_blocked", "障碍未通过")
+        raise TaskError(code, "现场未确认")
     monkeypatch.setattr(overworld, "run_route", blocked)
     monkeypatch.setattr(overworld, "calm_field", AsyncMock(return_value=True))
     teleport = AsyncMock()
     monkeypatch.setattr(overworld, "phone_gate", teleport)
-    with pytest.raises(TaskError, match="障碍未通过"):
+    with pytest.raises(TaskError, match="现场未确认"):
         await overworld.overworld(game, config)
     control.release.assert_awaited_once()
     teleport.assert_not_awaited()

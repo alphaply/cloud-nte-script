@@ -1,8 +1,10 @@
 """Read public posts and operate only the controls on a verified mutual-help post."""
 
 import re
+from dataclasses import dataclass
 from functools import lru_cache
 from pathlib import Path
+from statistics import median
 
 import cv2
 
@@ -97,36 +99,58 @@ _WHITELIST_SPECIAL_MEMES = {
 }
 
 
-def filter_author_names_smart(hits, x_threshold=0.03, y_threshold=0.04):
-    """Filter out author name hits positioned directly below post titles (ported from ok-nte)."""
-    if not hits:
-        return []
-    items = []
-    for hit in hits:
-        height = float(getattr(hit, "height", 0.0) or 0.0)
-        items.append(
-            {
-                "cx": float(hit.x),
-                "ymin": float(hit.y) - height / 2,
-                "ymax": float(hit.y) + height / 2,
-                "hit": hit,
-            }
-        )
-    items.sort(key=lambda item: item["ymin"])
-    keep = [True] * len(items)
-    for i, upper in enumerate(items):
-        if not keep[i]:
+@dataclass(frozen=True)
+class FeedCard:
+    title: str
+    author: str
+    x: float
+    y: float
+
+    def same_post(self, other):
+        # A clipped card at a viewport edge may temporarily lose its byline.
+        if self.title == other.title:
+            return not self.author or not other.author or self.author == other.author
+        return (not self.author and self.title == other.author or
+                not other.author and other.title == self.author)
+
+
+def feed_cards(hits):
+    columns = [[] for _ in range(4)]
+    for hit in sorted(hits, key=lambda h: h.y):
+        label = normalized_text(hit.text)
+        if hit.score < .65 or not label or re.fullmatch(r"[♥♡]?\d+[万wW]?", label):
             continue
-        for j in range(i + 1, len(items)):
-            if not keep[j]:
-                continue
-            lower = items[j]
-            x_aligned = abs(upper["cx"] - lower["cx"]) < x_threshold
-            y_adjacent = 0 <= (lower["ymin"] - upper["ymax"]) < y_threshold
-            if x_aligned and y_adjacent:
-                keep[j] = False
-                break
-    return [items[idx]["hit"] for idx in range(len(items)) if keep[idx]]
+        column = int((hit.x - .165) / .207)
+        if 0 <= column < 4:
+            columns[column].append(hit)
+    cards = []
+    for column in columns:
+        rows = []
+        for hit in column:
+            if rows:
+                last = rows[-1][-1]
+                gap = hit.y - hit.height / 2 - (last.y + last.height / 2)
+                if gap < .035:
+                    rows[-1].append(hit)
+                    continue
+            rows.append([hit])
+        for row in rows:
+            first = row[0]
+            author = normalized_text(row[-1].text) if len(row) > 1 else ""
+            cards.append(FeedCard(normalized_text(first.text), author, first.x, first.y))
+    return sorted(cards, key=lambda c: (not invites_help(c.title), not is_clean_post(c.title), c.y, c.x))
+
+
+def advanced(before, after):
+    # Use card identity and screen displacement, ignoring OCR box jitter.
+    shifts = []
+    for old in before:
+        matches = [new for new in after if old.same_post(new) and abs(old.x - new.x) < .12]
+        if len(matches) == 1:
+            shifts.append(old.y - matches[0].y)
+    if shifts:
+        return median(shifts) > .025
+    return bool(after)
 
 
 def is_clean_post(text: str) -> bool:
@@ -191,7 +215,8 @@ def content_bottom(pixels):
 
 
 async def detail(game):
-    hit = await game.find("No.", POST_NO, contains=True, fresh=True)
+    # Read the same verified detail frame as the reply field.
+    hit = await game.find("No.", POST_NO, contains=True)
     if not hit:
         return None
     number = re.search(r"No[.。]?\s*(\d+)", normalized_text(hit.text), re.I)
@@ -287,6 +312,45 @@ async def interact(game, journal, number, own_name, author_name=""):
             raise stop("互动已提交，尚未确认结果")
 
 
+async def walk_posts(game, tab, tab_region, body_region, *, pages, visit, completed=(), cards_per_page=8):
+    async def read_list():
+        await game.wait_text(tab, tab_region, timeout=5)
+        return feed_cards(await game.texts(body_region))
+
+    attempted = list(completed)
+    cards = await read_list()
+    for page in range(pages):
+        for _ in range(cards_per_page):
+            card = next((c for c in cards if not any(c.same_post(old) for old in attempted)), None)
+            if card is None:
+                break
+            attempted.append(card)
+            await game.tap(card.x, card.y, settle=.7)
+            if await game.find("说点什么", REPLY, contains=True, fresh=True):
+                item = await detail(game)
+                done = item and await visit(item, card)
+                await game.press("Escape")
+                if done:
+                    return ""
+            # Escape can restore an earlier scroll position or reorder the cards.
+            # A missed tap also invalidates the coordinates from the previous frame.
+            cards = await read_list()
+        if page + 1 == pages:
+            break
+        await game.scroll(600, x=.72, y=.71, hover_settle=.15)
+        next_cards = await read_list()
+        if not advanced(cards, next_cards):
+            # The video can receive a wheel event without the in-game list moving.
+            # Drag upward between columns once, then verify again.
+            await game.drag((.578, .84), (.578, .37), settle=.65)
+            next_cards = await read_list()
+            if not advanced(cards, next_cards):
+                return f"「{tab}」列表已到底或滚动后未见新帖子"
+        game.ctx.log(f"呗果「{tab}」列表已向下翻动，本次已尝试打开 {len(attempted) - len(completed)} 张卡片")
+        cards = next_cards
+    return f"已浏览「{tab}」列表的 {pages} 屏帖子"
+
+
 async def resume_liked_post(game, journal, own_name):
     pending = journal.data["pending"] or {}
     wanted = (
@@ -300,87 +364,62 @@ async def resume_liked_post(game, journal, own_name):
     )
     if not wanted:
         return
-    await game.click_text("点赞", (0.35, 0.26, 0.16, 0.10))
-    for page in range(3):
-        for x in (0.26, 0.47, 0.675, 0.88):
-            await game.wait_text("点赞", (0.35, 0.26, 0.16, 0.10))
-            await game.tap(x, 0.53)
-            if not await game.find("说点什么", REPLY, fresh=True, contains=True):
-                if await game.find("我的", SIDEBAR):
-                    continue
-                raise stop("从个人点赞列表打开帖子后，尚未确认详情页")
-            item = await detail(game)
-            if (
-                item
-                and item[0] in wanted
-                and item[1] != own_name
-                and (invites_help(item[2]) or is_clean_post(item[2]))
-                and await follow_state(game) is not None
-            ):
-                await interact(game, journal, item[0], own_name, author_name=item[1])
-                wanted.discard(item[0])
-            await game.press("Escape")
-            if not wanted:
-                return
-        if page < 2:
-            await game.scroll(600, x=0.72, y=0.71)
+
+    async def resume(item, card):
+        number, author, content = item
+        if (number in wanted and author != own_name and (invites_help(content) or is_clean_post(content))
+                and await follow_state(game) is not None):
+            await interact(game, journal, number, own_name, author_name=author)
+            wanted.discard(number)
+        return not wanted
+
+    liked_tab = (.35, .26, .16, .10)
+    await game.click_text("点赞", liked_tab)
+    await walk_posts(game, "点赞", liked_tab, (.165, .36, .827, .61), pages=3, visit=resume)
+
+
+async def open_latest(game):
+    await game.click_text("推荐", SIDEBAR)
+    await game.wait_text("搜索帖子", (0.60, 0.10, 0.35, 0.09))
+    if not await game.find("最新", SORT):
+        await game.tap(0.296, 0.157)
+        await game.click_text("最新", (0.179, 0.18, 0.14, 0.37))
 
 
 async def browse(game, journal, own_name):
     await resume_liked_post(game, journal, own_name)
     if journal.social_complete:
         return
-    await game.click_text("推荐", SIDEBAR)
-    await game.wait_text("搜索帖子", (0.60, 0.10, 0.35, 0.09))
-    if not await game.find("最新", SORT):
-        await game.tap(0.296, 0.157)
-        await game.click_text("最新", (0.179, 0.18, 0.14, 0.37))
-        await game.wait_text("最新", SORT)
-    seen, page_signatures = set(), set()
-    for _ in range(12):
-        # Four columns of a masonry feed. Filter author names below card titles
-        # (ported from ok-nte) and iterate the latest feed directly without search.
-        hits = [
-            h
-            for h in await game.texts((0.165, 0.28, 0.827, 0.69), fresh=True)
-            if h.score >= 0.65
-        ]
-        filtered = filter_author_names_smart(hits)
-        mutual_hits = [h for h in filtered if invites_help(h.text)]
-        clean_hits = [
-            h for h in filtered if not invites_help(h.text) and is_clean_post(h.text)
-        ]
-        prioritized = mutual_hits + clean_hits
-        page = tuple((h.text, round(h.y, 2)) for h in prioritized)
-        if page and page in page_signatures:
-            break
-        page_signatures.add(page)
-        targets = [(h.x, h.y) for h in prioritized] + [
-            (x, 0.53) for x in (0.265, 0.472, 0.679, 0.886)
-        ]
-        for x, y in targets:
-            await game.wait_text("最新", SORT, timeout=5)
-            await game.tap(x, y, settle=0.7)
-            if not await game.find("说点什么", REPLY, contains=True, fresh=True):
-                if await game.find("最新", SORT):
-                    continue
-                raise stop("打开帖子后未识别详情页")
-            item = await detail(game)
-            if item:
-                number, author, content = item
-                pending = journal.data["pending"]
-                prior = journal.data["posts"].get(number, {})
-                if (
-                    number not in seen
-                    and author != own_name
-                    and (invites_help(content) or is_clean_post(content))
-                    and (not pending or pending.get("post") == number)
-                    and (journal.counts["interacted"] < 5 or "confirmed" in prior.values())
-                    and await follow_state(game) is not None
-                ):
-                    await interact(game, journal, number, own_name, author_name=author)
-                seen.add(number)
-            await game.press("Escape")
-            if journal.social_complete:
-                return
-        await game.scroll(600, x=0.72, y=0.71)
+    await open_latest(game)
+
+    seen = set()
+
+    # Store only cards tied to a verified detail number. Existing daily
+    # journals without list labels still reconcile by number after opening.
+    labels = journal.data.setdefault("feed_labels", {})
+    completed = [FeedCard(label["title"], label["author"], 0, 0)
+                 for number, label in labels.items() if len(journal.data["posts"].get(number, {})) == 3]
+
+    async def visit(item, card):
+        number, author, content = item
+        if number in seen:
+            return False
+        seen.add(number)
+        pending = journal.data["pending"]
+        prior = journal.data["posts"].get(number, {})
+        if (
+            len(prior) < 3
+            and author != own_name
+            and (invites_help(content) or is_clean_post(content))
+            and (not pending or pending.get("post") == number)
+            and (journal.counts["interacted"] < 5 or "confirmed" in prior.values())
+            and await follow_state(game) is not None
+        ):
+            labels[number] = {"title": card.title, "author": card.author}
+            await interact(game, journal, number, own_name, author_name=author)
+        return journal.social_complete
+
+    reason = await walk_posts(game, "最新", SORT, (.165, .28, .827, .69), pages=12,
+                              visit=visit, completed=completed)
+    if reason:
+        raise stop(reason)

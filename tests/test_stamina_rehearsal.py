@@ -10,12 +10,14 @@ from cloud_nte.game.modules.stamina.reward_panel import (
     Offer,
     RewardPanel,
     choose,
+    hunter_costs,
     inspect_panel,
     simulate,
     submit,
 )
 from cloud_nte.game.modules.stamina.weekly import receipt_week, weekly_available
 from cloud_nte.planning.routine import RoutineConfig
+from cloud_nte.runtime.browser import TaskError
 
 
 @pytest.mark.parametrize("budget,requested,price", [(119, 2, 0), (120, 2, 120), (239, 2, 120),
@@ -68,6 +70,100 @@ async def test_read_120_240_panel_and_keep_activity_multiplier_separate():
     assert selection.cost == 120 and selection.portions == 1
     assert simulate(panel, selection)["activity_bonus"] == "活动奖励×2"
     game.tap.assert_not_awaited()
+
+
+async def test_weekly_uses_its_single_claim_even_if_double_text_is_visible():
+    def hit(text):
+        return TextHit(text, .99, .50, .66, .04, .03)
+
+    regions = {(.25, .58, .5, .13): [hit("60")],
+               (.50, .58, .25, .14): [hit("120"), hit("双倍领取")]}
+    game = SimpleNamespace(
+        frame=AsyncMock(return_value=SimpleNamespace(captured_at=1)), wait_text=AsyncMock(),
+        find=AsyncMock(side_effect=lambda name, *args, **kw: hit(name)),
+        texts=AsyncMock(side_effect=regions.__getitem__), ctx=SimpleNamespace(emit=Mock()),
+    )
+    panel = await inspect_panel(game, "weekly", {"target_name": "贵腐巢母", "reward_cost": 60})
+    assert [(o.label, o.cost, o.portions) for o in panel.offers] == [("领取", 60, 1)]
+    game.find.assert_any_await("领取", (.4, .59, .22, .13), score=.85)
+
+
+@pytest.mark.parametrize("first_cost", [None, "60"])
+async def test_domain_panel_rereads_missing_price_but_stops_on_changed_price(first_cost):
+    def hit(text):
+        return TextHit(text, .98, .4, .65, .03, .03)
+
+    game = SimpleNamespace(
+        frame=AsyncMock(side_effect=[SimpleNamespace(captured_at=1), SimpleNamespace(captured_at=2)]),
+        wait_text=AsyncMock(), find=AsyncMock(side_effect=lambda name, *args, **kw: hit(name)),
+        texts=AsyncMock(side_effect=[[hit(first_cost)] if first_cost else [], [hit("40")], []]),
+        tap=AsyncMock(), ctx=SimpleNamespace(emit=Mock()),
+    )
+    reading = inspect_panel(game, "domain", {"target_name": "合订本", "reward_cost": 40})
+    if first_cost:
+        with pytest.raises(TaskError, match="单次体力消耗") as error:
+            await reading
+        assert error.value.code == "reward_cost_changed" and game.frame.await_count == 1
+    else:
+        panel = await reading
+        assert panel.frame_at == 2 and panel.offers[0].cost == 40
+    game.tap.assert_not_awaited()
+
+
+@pytest.mark.parametrize("wide,narrow,error", [
+    (["是否消耗60「本性像素」领取奖励"], [], None),
+    (["是否消耗60「本性像素」领", "领取奖励"], ["是否消耗60「本性像素」领取奖励"], None),
+    (["是否消耗80「本性像素」领取奖励"], ["是否消耗60「本性像素」领取奖励"], "reward_cost_changed"),
+    (["是否消耗60「本性像素」领", "领取奖励"], ["66/360"], "reward_cost_unreadable"),
+])
+async def test_hunter_checks_complete_cost_sentence_from_one_frame(wide, narrow, error):
+    def hits(lines):
+        return [TextHit(line, .98, .5, .5, .25, .04) for line in lines]
+
+    regions = {(.2, .4, .6, .2): hits(wide), (.35, .45, .32, .1): hits(narrow),
+               (.50, .58, .25, .14): []}
+    game = SimpleNamespace(
+        frame=AsyncMock(return_value=SimpleNamespace(captured_at=123)), wait_text=AsyncMock(),
+        find=AsyncMock(side_effect=lambda name, *args, **kwargs: hits([name])[0]),
+        texts=AsyncMock(side_effect=regions.__getitem__), tap=AsyncMock(), ctx=SimpleNamespace(emit=Mock()),
+    )
+    inspection = inspect_panel(game, "hunter", {"target_name": "音霸魔王", "reward_cost": 60})
+    if error:
+        with pytest.raises(TaskError) as exc:
+            await inspection
+        assert exc.value.code == error
+    else:
+        panel = await inspection
+        assert [(offer.label, offer.cost) for offer in panel.offers] == [("确认", 60)]
+    game.tap.assert_not_awaited()
+
+
+async def test_hunter_reads_settled_frame_before_one_submission():
+    def hit(text):
+        return TextHit(text, .98, .61, .66, .03, .03)
+
+    game = SimpleNamespace(
+        frame=AsyncMock(side_effect=[SimpleNamespace(captured_at=1), SimpleNamespace(captured_at=2)]),
+        wait_text=AsyncMock(), find=AsyncMock(side_effect=lambda name, *args, **kw: hit(name)),
+        texts=AsyncMock(side_effect=[
+            [hit("是否消耗")], [], [hit("是否消耗60「本性像素」领取奖励")], [],
+        ]),
+        tap=AsyncMock(), ctx=SimpleNamespace(emit=Mock()),
+    )
+    offer, _ = await submit(game, "hunter", {"target_name": "黑之书", "reward_cost": 60},
+                            StaminaLedger(60, 0), 170)
+    assert offer.cost == 60 and game.frame.await_count == 2
+    game.tap.assert_awaited_once_with(.61, .66, settle=.5)
+
+
+@pytest.mark.parametrize("suffix_x,suffix_y,expected", [
+    (.55, .50, [60]), (.55, .56, []), (.65, .50, []),
+])
+def test_split_hunter_price_must_be_one_contiguous_sentence(suffix_x, suffix_y, expected):
+    hits = [TextHit("「本性像素」领取奖励", .98, suffix_x, suffix_y, .12, .03),
+            TextHit("是否消耗", .98, .44, .50, .06, .03),
+            TextHit("60", .98, .48, .50, .02, .03)]
+    assert hunter_costs(hits) == expected
 
 
 async def test_submission_persists_before_browser_can_send_a_click(monkeypatch):

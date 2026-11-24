@@ -1,5 +1,6 @@
 """Read a single reward frame and select an affordable offer before any input."""
 
+import asyncio
 import re
 from dataclasses import asdict, dataclass
 from uuid import uuid4
@@ -40,6 +41,22 @@ def numbers(hits):
             (value := integer_amount(hit.text)) is not None]
 
 
+def hunter_costs(hits):
+    sentence = r'是否消耗(\d+)[「『"]?本性像素[」』"]?领取奖励'
+    complete = [int(match[1]) for hit in hits if hit.score >= .9 and
+                (match := re.fullmatch(sentence, normalized_text(hit.text)))]
+    if complete or len(hits) < 2 or any(hit.score < .9 for hit in hits):
+        return complete
+    # OCR can separate the orange price from the grey text on either side.
+    line = sorted(hits, key=lambda hit: hit.x)
+    for left, right in zip(line, line[1:]):
+        gap = (right.x - right.width / 2) - (left.x + left.width / 2)
+        if abs(left.y - right.y) > min(left.height, right.height) / 3 or not -.004 <= gap <= .015:
+            return []
+    match = re.fullmatch(sentence, "".join(normalized_text(hit.text) for hit in line))
+    return [int(match[1])] if match else []
+
+
 async def panel_visible(game):
     await game.frame(fresh=True)
     title = await game.find("领取奖励", (.30, .28, .40, .14))
@@ -50,18 +67,37 @@ async def panel_visible(game):
 
 
 async def inspect_panel(game, kind, info):
-    # Wait for the animation, then use one frozen frame for all OCR regions.
     await game.wait_text("领取奖励", (0.3, 0.28, 0.4, 0.14))
+    try:
+        return await inspect_panel_frame(game, kind, info)
+    except TaskError as error:
+        if error.code not in {"reward_cost_unreadable", "reward_panel_unknown"}:
+            raise
+    # The title can appear before the body and buttons have settled.
+    # Read the entire dialog again before submitting any input.
+    await asyncio.sleep(0.35)
+    return await inspect_panel_frame(game, kind, info)
+
+
+async def inspect_panel_frame(game, kind, info):
     frame = await game.frame(fresh=True)
     title = await game.find("领取奖励", (0.3, 0.28, 0.4, 0.14))
-    currency = await game.find("本性像素", (0.2, 0.4, 0.6, 0.2), contains=True)
-    if not (title and currency):
-        raise TaskError("reward_panel_unknown", "当前帧未同时确认领奖标题与本性像素")
+    if not title:
+        raise TaskError("reward_panel_unknown", "当前帧未确认领奖标题")
+    if kind != "hunter" and not await game.find("本性像素", (0.2, 0.4, 0.6, 0.2), contains=True):
+        raise TaskError("reward_panel_unknown", "当前领奖面板未确认本性像素")
     base = info["reward_cost"]
     if kind == "hunter":
-        body = await game.texts((0.35, 0.45, 0.32, 0.1))
-        costs = [int(m[1]) for hit in body if hit.score >= 0.9 and
-                 (m := re.fullmatch(r'是否消耗(\d+)[「『"]?本性像素[」』"]?领取奖励', normalized_text(hit.text)))]
+        # The full sentence identifies both the currency and the price.
+        body = await game.texts((0.2, 0.4, 0.6, 0.2))
+        costs = hunter_costs(body)
+        if not costs:
+            narrow = await game.texts((0.35, 0.45, 0.32, 0.1))
+            costs = hunter_costs(narrow)
+            body = [*body, *narrow]
+        if len(costs) != 1:
+            raise TaskError("reward_cost_unreadable", f"追猎领奖正文未能读出唯一的体力消耗，副本信息为 {base}",
+                            details={"body_ocr": [{"text": h.text, "score": round(h.score, 3)} for h in body]})
         region, label = (0.52, 0.62, 0.18, 0.08), "确认"
     elif kind == "weekly":
         costs = numbers(await game.texts((0.25, 0.58, 0.5, 0.13)))
@@ -69,8 +105,10 @@ async def inspect_panel(game, kind, info):
     else:
         costs = numbers(await game.texts((0.29, 0.61, 0.035, 0.075)))
         region, label = (0.33, 0.61, 0.16, 0.075), "领取"
+    if not costs:
+        raise TaskError("reward_cost_unreadable", "当前帧未读到单次领奖费用")
     if costs != [base] or base <= 0 or (kind in {"hunter", "weekly"} and base != 60):
-        raise TaskError("reward_cost_changed", "领奖对话框的单次体力消耗未与副本信息一致")
+        raise TaskError("reward_cost_changed", f"领奖对话框的单次体力消耗未与副本信息一致，弹窗读数 {costs}，副本信息 {base}")
     button = await game.find(label, region, score=0.85)
     if not button:
         raise TaskError("reward_panel_unknown", "没有识别到当前面板的单倍按钮")

@@ -247,6 +247,7 @@ async def overworld(game, config):
                                      "video_layout_unstable", "time_budget"}
         can_stay = stop_code in {None, "overworld_route_blocked", "overworld_off_route", "overworld_position_unknown",
                                  "map_not_ready", "overworld_camera_unconfirmed", "overworld_climb_unconfirmed",
+                                 "combat_surface_changed", "combat_surface_unavailable",
                                  "overworld_interrupted", "time_limit"}
         field_is_quiet = (can_stay and game.overworld_in_field and not lost_session
                           and await calm_field(game))
@@ -254,6 +255,7 @@ async def overworld(game, config):
             # The menu will not pause overworld enemies. Leave the field before
             # passing control to the next checklist item or the developer viewer.
             try:
+                game.ctx.log(f"场内未确认安全停留，正在撤回南侧电话亭（{stop_code or '巡线结束'}）")
                 async with asyncio.timeout(60):
                     if await phone_gate(game) != "active":
                         raise TaskError("overworld_phone_unknown", "撤回电话亭时未确认传送")

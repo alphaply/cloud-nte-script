@@ -11,6 +11,14 @@ from cloud_nte.runtime.browser import TaskError
 from cloud_nte.runtime.vision import Vision
 
 
+async def test_stamina_read_waits_for_the_resource_bar(panel_clock):
+    balance = TextHit("70/360", .99, .81, .05, .08, .03)
+    game = SimpleNamespace(texts=AsyncMock(side_effect=[[], [balance]]))
+    assert await navigation.read_stamina(game) == (70, 360)
+    assert game.texts.await_count == 2
+    assert all(call.kwargs["fresh"] for call in game.texts.await_args_list)
+
+
 @pytest.mark.parametrize("row_y", [0.34, 0.432, 0.45])
 @pytest.mark.parametrize("amounts", [[40], [], [40, 60]])
 async def test_wrapped_map_description_keeps_cost_on_its_verified_row(monkeypatch, row_y, amounts):

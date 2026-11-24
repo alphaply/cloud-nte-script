@@ -18,7 +18,11 @@ from cloud_nte.game.modules.stamina.cultivation import CultivationRead, read_cul
 from cloud_nte.game.modules.stamina.hunter import hunter_round
 from cloud_nte.game.modules.stamina.hunter import supported as hunter_supported
 from cloud_nte.game.modules.stamina.planning import cultivation_decision
-from cloud_nte.game.modules.stamina.reward_navigation import approach_treasure, open_reward_panel
+from cloud_nte.game.modules.stamina.reward_navigation import (
+    approach_treasure,
+    open_reward_panel,
+    retry_reward_position,
+)
 from cloud_nte.game.modules.stamina.weekly import read_allowance, weekly_round
 from cloud_nte.planning.routine import (
     RoutineConfig,
@@ -48,11 +52,13 @@ async def claim_domain(game, info, ledger: StaminaLedger):
                 game,
                 interaction,
                 allowed=SAFE_REWARD_PROMPTS.get(info["target_name"], ()),
+                retry_domain_prompt=True,
             )
             break
         except TaskError as exc:
             if exc.code != "reward_prompt_lost" or attempt == 1:
                 raise
+            await retry_reward_position(game)
             if hasattr(getattr(game, "ctx", None), "log"):
                 game.ctx.log("松键后奖励交互暂时消失，重新靠近领奖")
     offer, bonus = await submit(game, "domain", info, ledger, info["stamina"])

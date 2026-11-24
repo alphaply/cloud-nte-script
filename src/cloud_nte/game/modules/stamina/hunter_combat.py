@@ -38,9 +38,27 @@ def hunter_arena_visible(frame):
     if icon is None or area.shape[0] < icon.shape[0] or area.shape[1] < icon.shape[1]:
         return False
     gray = cv2.cvtColor(area, cv2.COLOR_BGR2GRAY)
-    return any(float(cv2.matchTemplate(gray, candidate, cv2.TM_CCOEFF_NORMED).max()) >= .86
-               for candidate in (icon, arena_exit_template(w, "hunter_arena_exit_black_book"))
-               if candidate is not None)
+    edges = None
+    for candidate in (icon, arena_exit_template(w, "hunter_arena_exit_black_book"),
+                      arena_exit_template(w, "hunter_arena_exit_sea")):
+        if candidate is None:
+            continue
+        _, score, _, (x, y) = cv2.minMaxLoc(cv2.matchTemplate(gray, candidate, cv2.TM_CCOEFF_NORMED))
+        if score >= .86:
+            return True
+        if score < .75:
+            continue
+        # The HUD button is translucent. Check the outline at the same position
+        # when the scenery behind the exit arrow reduces its grayscale score.
+        kernel = np.ones((3, 3), np.uint8)
+        if edges is None:
+            edges = cv2.dilate(cv2.Canny(gray, 75, 150), kernel)
+        template_edges = cv2.dilate(cv2.Canny(candidate, 75, 150), kernel)
+        th, tw = candidate.shape
+        patch = edges[max(0, y-1):y+th+1, max(0, x-1):x+tw+1]
+        if cv2.matchTemplate(patch, template_edges, cv2.TM_CCOEFF_NORMED).max() >= .82:
+            return True
+    return False
 
 
 async def scan_arena_drop(game, still_missing=None):
@@ -48,7 +66,7 @@ async def scan_arena_drop(game, still_missing=None):
     from cloud_nte.game.modules.overworld.overworld_field import CameraSweep, minimap
 
     sweep = None
-    for _ in range(12):
+    while True:
         frame = await game.frame(fresh=True)
         if still_missing and not still_missing():
             return False
@@ -66,9 +84,9 @@ async def scan_arena_drop(game, still_missing=None):
             sweep = CameraSweep(mini, 1)
         else:
             sweep.observe(mini)
-        if sweep.complete:
+        if sweep.complete or sweep.attempts >= CameraSweep.REWARD_STEP_LIMIT:
             break
-        await sweep.step(game, still_missing)
+        await sweep.reward_step(game, still_missing)
     return False
 
 
@@ -103,10 +121,22 @@ def health_fill(header):
     """The measured world-Boss bar is above the separate grey stagger bar."""
     if header.shape[:2] != (85, 760):
         return None
-    hsv = cv2.cvtColor(header[38:53, 50:680], cv2.COLOR_BGR2HSV)
+    hsv = cv2.cvtColor(header[37:53, 50:680], cv2.COLOR_BGR2HSV)
     red = ((hsv[:, :, 0] < 30) | (hsv[:, :, 0] > 170)) & (hsv[:, :, 1] > 110) & (hsv[:, :, 2] > 120)
-    columns = np.count_nonzero(red, axis=0) >= 3
-    return float(columns.mean())
+    # The HUD fills from a fixed left cap between two dark track edges.
+    # Red scenery in this band must not veto a confirmed containment drop.
+    value = hsv[:, :, 2].astype(np.int16)
+    edge = np.maximum(value[:3].mean(axis=0), value[-3:].mean(axis=0))
+    columns = (red[5:11].sum(axis=0) >= 3) & (value[5:11].mean(axis=0) > edge + 35)
+    columns = cv2.morphologyEx(columns.astype(np.uint8)[None, :], cv2.MORPH_CLOSE,
+                               np.ones((1, 3), np.uint8))[0].astype(bool)
+    anchored = np.flatnonzero(columns[:11])
+    if not anchored.size:
+        return 0.0
+    start = anchored[0]
+    gaps = np.flatnonzero(~columns[start:])
+    length = int(gaps[0]) if gaps.size else len(columns) - start
+    return length / len(columns)
 
 
 @dataclass
@@ -380,6 +410,7 @@ class HunterObserver(CombatObserver):
                         and time.monotonic() - getattr(self, "ultimate_sent_at", 0) > 4
                         and self.hud and self.hud.active_slot and (self.hud.health_ratio or 0) > 0):
                     self.scanned_transition = missing
+                    self.game.ctx.log("角色界面已恢复，Boss 血条仍未出现，正在查找收容掉落")
                     await scan_arena_drop(self.game, lambda: self.encounter.missing_since == missing
                                           and not self.gate)
                 if self.encounter.timed_out(time.monotonic()):
@@ -420,9 +451,14 @@ async def enter_hunter_portal(game, observer, info, *, diagnostic):
     target_name = info["target_name"]
     labels = [target_name, *NAMEPLATE_VARIANTS.get(target_name, ())]
     lookup = labels if len(labels) > 1 else target_name
-    interaction = await _find_interaction(game, lookup)
-    if not interaction and target_name == "囿巢鸟" and interaction_key_visible(await game.frame(fresh=True)):
-        interaction = await game.find(lookup, (.5625, .407, .318, .272), score=.77)
+    for attempt in range(3):
+        if attempt:
+            await asyncio.sleep(.2)
+        interaction = await _find_interaction(game, lookup)
+        if not interaction and target_name == "囿巢鸟" and interaction_key_visible(await game.frame(fresh=True)):
+            interaction = await game.find(lookup, (.5625, .407, .318, .272), score=.77)
+        if interaction:
+            break
     if not interaction or normalized_text(interaction.text) not in labels:
         raise TaskError("hunter_entry_prompt_unconfirmed", "已松键，追猎入口名称待重新确认")
     game.ctx.log(f"已停在{info['target_name']}交互处，打开追猎入口")
@@ -441,9 +477,8 @@ async def enter_hunter_portal(game, observer, info, *, diagnostic):
             if diagnostic:
                 raise TaskError("hunter_entry_choice_verified", "已核对具名追猎选关，停在进入前")
             await game.wait_text("本性像素消耗", (.68, .82, .20, .06), timeout=5)
-            hits = await game.texts((.83, .82, .07, .06))
-            if not any(hit.score >= .85 and normalized_text(hit.text) in {"x60", "×60"}
-                       for hit in hits):
+            from cloud_nte.game.common.navigation import read_entry_costs
+            if await read_entry_costs(game, score=.85) != [60]:
                 raise TaskError("hunter_cost_unconfirmed", "追猎选关的单次费用未确认")
             await game.click_text("进入", (.66, .87, .28, .08), timeout=5)
             break
@@ -590,16 +625,29 @@ async def search_existing_drop(game, info, *, open_reward):
 
 
 async def approach_arena_boss(game, observer):
+    arena_missing = object()
+
     async def probe(frame):
         now = time.monotonic()
         if now - getattr(game, "last_progress", now) > 1.5:
             raise TaskError("video_stalled", "追猎场地没有新解码帧，已松开方向键")
         if not hunter_arena_visible(frame):
-            raise TaskError("hunter_arena_unconfirmed", "追猎场地画面发生变化，已停止接敌")
+            return arena_missing
         return await observer.read_encounter(game)
 
     game.ctx.log("已进入追猎场地，持续向前到具名 Boss 血条出现")
     result = await hold_forward_until(game, probe, max_seconds=4.5, lease_seconds=.85)
+    if result.value is arena_missing:
+        # The movement lease has ended. Recheck a transition frame at rest.
+        await asyncio.sleep(.25)
+        if not hunter_arena_visible(await game.frame(fresh=True)):
+            raise TaskError("hunter_arena_unconfirmed", "追猎场地画面发生变化，已停止接敌")
+        remaining = 4.5 - result.moved
+        if remaining <= 0:
+            raise TaskError("hunter_arena_boss_unconfirmed", "已到达接敌距离上限，未确认目标 Boss 血条")
+        result = await hold_forward_until(game, probe, max_seconds=remaining, lease_seconds=.85)
+        if result.value is arena_missing:
+            raise TaskError("hunter_arena_unconfirmed", "追猎场地画面再次变化，已停止接敌")
     if result.status != "matched":
         raise TaskError("hunter_arena_boss_unconfirmed", "已进入场地，未确认目标 Boss 血条")
 

@@ -34,7 +34,7 @@ async def audit_boundary(game):
               const events = [];
               window.__rewardAudit?.abort.abort();
               window.__rewardAudit = {events, abort: new AbortController()};
-              for (const type of ['pointerdown','click','keydown']) {
+              for (const type of ['pointerdown','click','keydown','keyup']) {
                 document.addEventListener(type, e => events.push({
                   type, key:e.key, x:e.clientX, y:e.clientY, at:performance.now()
                 }), {capture:true, signal:window.__rewardAudit.abort.signal});
@@ -47,7 +47,7 @@ def clear_reward_preview(game):
 
 
 @asynccontextmanager
-async def reward_input_audit(game, result, *, allow_f):
+async def reward_input_audit(game, result, *, allow_f, max_presses=1):
     await audit_boundary(game)
     try:
         yield
@@ -62,10 +62,12 @@ async def reward_input_audit(game, result, *, allow_f):
             result.setdefault("browser_boundary_events", []).extend(events)
             invalid = [
                 event for event in events
-                if not (event["type"] == "keydown" and (event.get("key") or "").lower() == "f")
+                if not (event["type"] in {"keydown", "keyup"} and (event.get("key") or "").lower() == "f")
             ]
             result.setdefault("browser_input_after_panel", []).extend(invalid)
-            if invalid or len(events) > int(allow_f):
+            types = [event["type"] for event in events]
+            if (invalid or len(events) > 2 * max_presses * int(allow_f)
+                    or types != ["keydown", "keyup"] * (len(events) // 2)):
                 raise TaskError("rehearsal_input_detected", "演练安全边界检测到非预期输入",
                                 details={"acceptance": result.copy()})
 
@@ -90,8 +92,8 @@ async def instance_rehearsal_panel(game, info, result, allowed):
             result.update(interaction=text, last_safe_phase="reward_interaction")
             if text not in allowed:
                 raise TaskError("reward_interaction_unverified", "当前提示未确认只打开普通界域领奖弹窗")
-            async with reward_input_audit(game, result, allow_f=True):
-                await targets.open_reward_panel(game, interaction, allowed=allowed)
+            async with reward_input_audit(game, result, allow_f=True, max_presses=2):
+                await targets.open_reward_panel(game, interaction, allowed=allowed, retry_domain_prompt=True)
                 sent_f = True
                 panel = await inspect_panel(game, "domain", info)
             attempt["status"] = "panel_verified"
@@ -119,15 +121,7 @@ async def instance_rehearsal_panel(game, info, result, allowed):
             if step_back:
                 # Recover from overrunning the interaction range by undoing a
                 # short part of the last observed movement, then re-detect.
-                waypoints = (motion or {}).get("waypoints", [])
-                keys = waypoints[-1]["keys"] if waypoints else []
-                reverse = "s" if sent_f else None
-                if len(keys) == 1:
-                    reverse = targets.REVERSE_DIRECTION[keys[0]]
-                if reverse:
-                    await game.checkpoint()
-                    await game.browser.input.hold(reverse, .16)
-                    await asyncio.sleep(.20)
+                await targets.retry_reward_position(game, missed_f=sent_f)
 
 
 async def cleared_arena_visible(game):
@@ -195,7 +189,10 @@ async def probe(
             try:
                 if retained_receipt:
                     receipt = {k: retained_receipt[k] for k in ("entry", "combat")}
-                    await game.ensure_map()
+                    from cloud_nte.game.modules.stamina.hunter_combat import hunter_arena_visible
+
+                    if not hunter_arena_visible(await game.frame(fresh=True)):
+                        await game.ensure_map()
                 else:
                     receipt = await combat_probe(game, target, config.combat, open_reward=False,
                                                 team_slot=config.combat_team_slot, full_entry=full_hunter_entry)
@@ -223,6 +220,7 @@ async def probe(
                         panel = await inspect_panel(game, "hunter", info)
                 else:
                     interaction = await approach_reward(game)
+                    result["reward_navigation"] = getattr(game, "treasure_navigation_performance", None)
                     read_prompt = read_reward_prompt
             else:
                 result["interaction"] = await inspect_reward(game)
@@ -237,7 +235,8 @@ async def probe(
             if target.category == "weekly":
                 if info["reward_cost"] != 60:
                     raise TaskError("weekly_cost_unconfirmed", "验收入口未确认周本奖励消耗")
-                if rehearse and (remaining != 0 or config.weekly.mode != "solo" or entry_only):
+                inspect_match = inspect_weekly_reward and config.weekly.mode == "matchmaking"
+                if rehearse and (entry_only or (not inspect_match and (remaining != 0 or config.weekly.mode != "solo"))):
                     await weekly.open_entry(game, info, remaining, allow_zero=True)
                     result.update(status="skipped", last_safe_phase="weekly_entry",
                                   reason="weekly_entry_action_not_confirmed_safe",
@@ -348,12 +347,19 @@ async def probe(
                                      or result["combat"].get("reason") == "existing_drop")
                     label = result["interaction"]
                     allow_f |= observed_drop and (label in {"收容", "领取奖励"} or label.endswith("的谢礼"))
-                async with reward_input_audit(game, result, allow_f=allow_f):
+                if target.category == "hunter":
+                    from cloud_nte.game.modules.stamina.hunter_rewards import reward_waypoint as retry_drop
+                elif target.category == "weekly":
+                    from cloud_nte.game.modules.stamina.weekly_reward import reward_drop_visible as retry_drop
+                else:
+                    retry_drop = None
+                async with reward_input_audit(game, result, allow_f=allow_f, max_presses=2 if retry_drop else 1):
                     if not allow_f:
                         result.update(status="skipped", reason="interaction_not_confirmed_safe",
                                       reward_evidence=await game.capture_evidence("acceptance_before_interaction"))
                         return result
                     await targets.open_reward_panel(game, interaction, read_prompt=read_prompt,
+                                                    retry_drop_visible=retry_drop,
                                                     settle=.8 if target.category == "hunter" else .4)
                     phase = "panel_read_only"
                     if inspect_weekly_reward and target.category == "weekly":
@@ -508,9 +514,9 @@ async def run(game, command):
     from importlib import reload
 
     from cloud_nte.game.combat import audio_dodge, combat_resume, continuous_combat
-
     reload(audio_dodge)
     reload(combat_resume)
+    reload(combat)
     reload(continuous_combat)
     retained = getattr(game.ctx, "retained_hunter_rehearsal", None)
     if command.get("resume_hunter_reward") is True:

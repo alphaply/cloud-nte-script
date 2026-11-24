@@ -24,6 +24,47 @@ def detector():
     )
 
 
+@lru_cache(maxsize=1)
+def _coal_faces():
+    directory = Path(__file__).parent / "assets" / "weekly_reward"
+    faces = [cv2.imread(str(directory / name), 0) for name in ("coal_face.png", "coal_lower_face.png")]
+    return [tuple(cv2.resize(face, None, fx=s, fy=s, interpolation=cv2.INTER_AREA) for face in faces)
+            for s in (.24, .29, .35, .42, .5, .60, .72, .86, 1.03)]
+
+
+def _coal_candidate(frame):
+    # The white eye rings on two stacked coal sprites remain visible when
+    # the detector misses the dark silhouette. Require both faces, at scale.
+    gray = cv2.resize(cv2.cvtColor(frame.pixels, cv2.COLOR_BGR2GRAY), (960, 540))
+    area = gray[140:455, 82:834]
+    for face, lower_face in _coal_faces():
+        h, w = face.shape
+        scores = cv2.matchTemplate(area, face, cv2.TM_CCOEFF_NORMED)
+        _, score, _, (x, y) = cv2.minMaxLoc(scores)
+        if score < .76:
+            continue
+        lower = area[y+h:y+5*h, max(0, x-w):x+2*w]
+        if lower.shape[0] < lower_face.shape[0] or lower.shape[1] < lower_face.shape[1]:
+            continue
+        if cv2.matchTemplate(lower, lower_face, cv2.TM_CCOEFF_NORMED).max() >= .65:
+            return TextHit("coal_stack", score, (82+x+w/2)/960, (140+y+1.6*h)/540, 2*w/960, 4*h/540)
+    # At a distance the two faces are only a few pixels across.
+    for stack in _distant_coal():
+        _, score, _, (x, y) = cv2.minMaxLoc(cv2.matchTemplate(area, stack, cv2.TM_CCOEFF_NORMED))
+        if score >= .78:
+            h, w = stack.shape
+            return TextHit("coal_stack", score, (82+x+w/2)/960, (140+y+h/2)/540, w/960, h/540)
+    return None
+
+
+@lru_cache(maxsize=1)
+def _distant_coal():
+    directory = Path(__file__).parent / "assets" / "weekly_reward"
+    images = [cv2.imread(str(directory / name), 0) for name in ("coal_stack.png", "coal_side.png")]
+    return [cv2.resize(image, None, fx=s, fy=s, interpolation=cv2.INTER_AREA)
+            for s in (.35, .42, .50, .60, .72, .86, 1.03, 1.16, 1.35, 1.6) for image in images]
+
+
 def _candidate(frame, *, full_view=False):
     model = detector()
     _, _, height, width = map(int, model.input().shape)
@@ -58,7 +99,7 @@ def _candidate(frame, *, full_view=False):
     scores = predictions[4]
     idx = int(np.argmax(scores))
     if scores[idx] < (0.35 if full_view else 0.5):
-        return None
+        return _coal_candidate(frame) if full_view else None
     x, y, bw, bh = predictions[:4, idx]
     if not (left <= x < left + w and top <= y < top + h and bw > 0 and bh > 0):
         return None
@@ -103,9 +144,39 @@ def _valid_drop(hit):
     )
 
 
+def reward_drop_visible(frame):
+    return in_weekly_arena(frame) and _valid_drop(locate_reward(frame))
+
+
+def _drop_patch(gray, hit):
+    x, y = round(hit.x*960), round(hit.y*540)
+    w, h = max(6, round(hit.width*960*.42)), max(6, round(hit.height*540*.42))
+    return gray[max(0,y-h):y+h, max(0,x-w):x+w].copy()
+
+
+def _track_drop(gray, patch, hit):
+    x, y = round(hit.x*960), round(hit.y*540)
+    h, w = patch.shape
+    left, top = max(65, x-w//2-75), max(65, y-h//2-43)
+    area = gray[top:min(450,y+h//2+43), left:min(844,x+w//2+75)]
+    best = None
+    for scale in (1., 1.10, 1.22, .90):
+        template = cv2.resize(patch, None, fx=scale, fy=scale)
+        th, tw = template.shape
+        if th > area.shape[0] or tw > area.shape[1]:
+            continue
+        _, score, _, (dx, dy) = cv2.minMaxLoc(cv2.matchTemplate(area, template, cv2.TM_CCOEFF_NORMED))
+        if score >= .69 and (best is None or score > best.score):
+            best = TextHit("tracked_coal", score, (left+dx+tw/2)/960, (top+dy+th/2)/540,
+                           tw/(.84*960), th/(.84*540))
+    return best
+
+
 async def approach_weekly_reward(game, *, timeout=60, search_timeout=120):
     previous = None
     full_view = False
+    patch = anchor = None
+    tracked_frames = 0
 
     missing_hud = 0
 
@@ -117,24 +188,38 @@ async def approach_weekly_reward(game, *, timeout=60, search_timeout=120):
         return missing_hud == 0
 
     async def locate(frame):
-        nonlocal previous, full_view
+        nonlocal previous, full_view, patch, anchor, tracked_frames
         if not full_view:
             hit = await asyncio.to_thread(locate_reward, frame)
             if not _valid_drop(hit):
                 hit = None
             full_view = hit is None
             locate.pending = full_view
-            return hit
+            if not hit and patch is None:
+                return None
+        else:
+            hit = await asyncio.to_thread(_candidate, frame, full_view=True)
         # Keep scanning in full_view once active; weekly best.xml expects the full 16:9 frame.
         # Resetting back to full_view=False on misses doubled per-cycle detection latency.
-        hit = await asyncio.to_thread(_candidate, frame, full_view=True)
+        gray = (cv2.resize(cv2.cvtColor(frame.pixels, cv2.COLOR_BGR2GRAY), (960, 540))
+                if hasattr(frame, "pixels") else None)
         if not _valid_drop(hit):
             previous = None
             locate.pending = False
+            if patch is not None and tracked_frames < 8:
+                tracked_frames += 1
+                tracked = _track_drop(gray, patch, anchor)
+                if tracked:
+                    anchor = tracked
+                    return tracked
             return None
         stable = previous and abs(previous.x-hit.x) < .025 and abs(previous.y-hit.y) < .035
+        if anchor is not None and tracked_frames < 8:
+            stable = stable or (abs(anchor.x-hit.x) < .04 and abs(anchor.y-hit.y) < .04)
         previous = hit
-        locate.pending = hit.score < .5 and not stable
+        locate.pending = (hit.text == "coal_stack" or hit.score < .5) and not stable
+        if not locate.pending and gray is not None:
+            patch, anchor, tracked_frames = _drop_patch(gray, hit), hit, 0
         return None if locate.pending else hit
 
     return await approach_marker(
@@ -148,7 +233,9 @@ async def approach_weekly_reward(game, *, timeout=60, search_timeout=120):
         sweep_when_lost=True,
         short_sweep=True,
         align_offcenter=True,
-        prefer_keyboard_rotate=True,
+        fine_turn_fraction=.016,
+        shoulder_offset=.16,
+        reward_sweep=True,
         near_y=0.76,
         near_bottom_y=0.83,
         near_lease=0.32,

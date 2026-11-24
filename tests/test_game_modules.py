@@ -68,6 +68,37 @@ async def test_frame_roi_reuse_and_coordinates_return_to_full_video():
     assert len(calls) == 1
 
 
+@pytest.mark.parametrize("name", ["map_phone", "minimap_bookshop"])
+async def test_fountain_route_can_reject_two_matching_landmarks(name):
+    import cv2
+
+    template = cv2.imread(str(Path("src/cloud_nte/game/assets") / f"{name}.png"))
+    h, w = template.shape[:2]
+    pixels = np.zeros((1080, 1920, 3), np.uint8)
+    for x in (100, 180):
+        pixels[120:120+h, x:x+w] = template
+    game = object.__new__(VisualGame)
+    game.frame = AsyncMock(return_value=GameFrame(pixels, b"", 1920, 1080, 0))
+    assert len(await game.markers(name, (.02, .02, .12, .20))) == 2
+
+
+@pytest.mark.parametrize("side,positions,expected", [
+    ("top", [142], 1), ("bottom", [142], 1), ("top", [70], 0), ("bottom", [142, 190], 0),
+])
+async def test_bookshop_half_only_matches_a_unique_icon_at_player_arrow(side, positions, expected):
+    import cv2
+
+    template = cv2.imread(str(Path("src/cloud_nte/game/assets/minimap_bookshop.png")))
+    h, w = template.shape[:2]
+    top, bottom = (0, h // 2) if side == "top" else (h // 2, h)
+    pixels = np.zeros((1080, 1920, 3), np.uint8)
+    for x in positions:
+        pixels[130 + top:130 + bottom, x:x + w] = template[top:bottom]
+    game = object.__new__(VisualGame)
+    game.frame = AsyncMock(return_value=GameFrame(pixels, b"", 1920, 1080, 0))
+    assert len(await game.markers("minimap_bookshop", (.02, .02, .12, .20))) == expected
+
+
 async def test_self_captured_indicators_scale_with_viewport():
     import cv2
 

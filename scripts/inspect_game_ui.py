@@ -215,7 +215,7 @@ async def inspect(args):
             try:
                 async with asyncio.timeout(budget):
                     await site.enter_game(max(10, budget - 90), emit)
-                    await enter_world(ctx)
+                    entry_scene = await enter_world(ctx, allow_cleared_weekly=args.interactive and args.skip_basics)
                     if ctx.account_state.get("party_recovery"):
                         from cloud_nte.game.common.visual import VisualGame
                         from cloud_nte.game.inspection.actions import heist_probe
@@ -251,7 +251,7 @@ async def inspect(args):
                         await snapshot(label)
                         await browser.page.keyboard.press("Escape", delay=80)
                         await asyncio.sleep(1)
-                    if args.pause_on_ready:
+                    if args.pause_on_ready and entry_scene != "cleared_weekly":
                         await parking.standby()
                         await snapshot("inspection_paused")
                     if not (args.interactive or control_window):
@@ -429,6 +429,8 @@ async def inspect(args):
                             for module_name in (
                                 "modules.stamina.budget",
                                 "modules.stamina.treasure",
+                                "common.movement",
+                                "modules.overworld.overworld_field",
                                 "common.targets",
                                 "modules.stamina.reward_navigation",
                                 "modules.stamina.weekly_reward",

@@ -160,66 +160,203 @@ async def walk_to(
     raise TaskError("route_timeout", f"{route_label}达到移动上限，已释放按键")
 
 
-async def direct_fountain_approach(game):
-    """Follow OK-NTE's direct fountain alignment (a -> w) before axis calibration."""
-    from cloud_nte.game.common.movement import DirectionHold
+# A 1920x1080 reference frame. The original search windows enclose the
+# whole icon. Account for the native glyph dimensions and subpixel rounding
+# when testing centers from our independently captured cloud templates.
+BOOKSHOP_FIRST = (188, 196, 196, 204)
+STREET_START = (163, 205, 175, 216)
+STREET_END = (101, 65, 113, 76)
+PARK_FRONT = (124, 191, 133, 205)
+PARK_AFTER_BENCH = (123, 177, 134, 203)
+# At the pool a final W changes the minimap icon by about (+9, -4.5)
+# reference pixels per second. The lane may start at different distances
+# along that line after passing the park furniture.
+PARK_LEFT = (99, 156, 122, 181)
 
-    if current := await allowance(game):
-        return {"remaining": current[0]}
-    hits = await game.markers("minimap_fountain", MINIMAP, fresh=True)
-    if len(hits) == 1 and hits[0].x * 1920 > 130:
-        await walk_to(
-            game,
-            "minimap_fountain",
-            (92, 140, 128, 195),
-            "a",
-            motion_limit=8,
-            missing_limit=6,
-            arrival_radius=95,
-        )
-    deadline = time.monotonic() + 25
-    async with DirectionHold(game.browser.input, "w") as hold:
-        while hold.moved < 8 and time.monotonic() < deadline:
-            if current := await allowance(game):
-                await hold.stop()
-                await game.capture_evidence("fountain_arrived")
-                return {"remaining": current[0]}
-            await hold.renew(min(0.55, 8 - hold.moved))
-            await asyncio.sleep(0.25)
-    return None
+
+def on_pool_lane(position):
+    x, y = position
+    return 3 <= (y - 139) + .5 * (x - 156) <= 9
+
+
+async def route_checkpoint(game, marker, bounds, key, *, sprint=False, limit, label):
+    controls = game.browser.input
+    started = time.monotonic()
+    last = anchor = None
+    progress_at = started
+    park_entry = marker == "minimap_fountain" and key == "w"
+    pool_lane = marker == "minimap_fountain" and key == "a"
+    passed_bench = False
+    try:
+        await controls.key_down(key)
+        if sprint:
+            await asyncio.sleep(.4)
+            await controls.hold("Shift", .08)
+        while time.monotonic() - started < limit:
+            async with asyncio.timeout(1.5):
+                hits = await game.markers(marker, MINIMAP, fresh=True)
+            if len(hits) > 1:
+                raise TaskError("route_landmark_missing", f"{label}出现多个地标，已停步")
+            if hits:
+                last = (round(hits[0].x * 1920, 1), round(hits[0].y * 1080, 1))
+                target = PARK_AFTER_BENCH if passed_bench else bounds
+                if in_box(hits[0], target) and (not pool_lane or on_pool_lane(last)):
+                    game.ctx.log(f"{label}：地标已对齐 {last}，耗时 {time.monotonic()-started:.1f} 秒")
+                    return
+                if pool_lane and last[1] < bounds[1] - 2:
+                    break
+                if park_entry and last[0] > target[2] + 2 and last[1] <= target[3]:
+                    break
+                if anchor is None or math.dist(last, anchor) >= 2:
+                    anchor, progress_at = last, time.monotonic()
+                elif park_entry and time.monotonic() - progress_at >= 2:
+                    await controls.key_up(key)
+                    bench = await game.find("坐下", INTERACTION, fresh=True)
+                    if bench and not passed_bench:
+                        game.ctx.log("公园入口：喷泉地标停滞且读到「坐下」，从长椅左侧绕行一次")
+                        await controls.hold("a", 1)
+                        await controls.key_down(key)
+                        anchor, passed_bench = None, True
+                    elif math.dist(last, (156, 139)) < 94 or passed_bench:
+                        raise TaskError("route_stalled", "公园入口移动受阻，已停步",
+                                        details={"last_seen": last, "bench_prompt": bool(bench)})
+                    else:
+                        # A clipped icon can stay pinned to the minimap rim.
+                        await controls.key_down(key)
+                        progress_at = time.monotonic()
+            await asyncio.sleep(.1)
+    except TimeoutError as exc:
+        raise TaskError("route_frame_timeout", f"{label}读取画面超时，已停步") from exc
+    finally:
+        await controls.key_up(key)
+    raise TaskError("route_checkpoint_missed", f"{label}未到达指定位置，已停步",
+                    details={"leg": label, "target": bounds, "last_seen": last})
+
+
+async def run_bookshop_street(game):
+    """Cross the player arrow on the straight street from the second bookshop alignment."""
+    hits = await game.markers("minimap_bookshop", MINIMAP, fresh=True)
+    if len(hits) != 1 or not in_box(hits[0], STREET_START, tolerance=1):
+        raise TaskError("fountain_street_start", "书店直路起点未确认，已停止移动")
+    controls = game.browser.input
+    started = time.monotonic()
+    last = (hits[0].x * 1920, hits[0].y * 1080)
+    progress_y = last[1]
+    progress_at = last_seen_at = started
+    code, reason = "route_timeout", "在时限内未到达书店转弯点"
+    game.ctx.log("喷泉路线：书店直路起点已确认，向前冲刺")
+    try:
+        await controls.key_down("w")
+        await asyncio.sleep(.4)
+        await controls.hold("Shift", .08)
+        # The center of the minimap is covered by the player arrow on this leg.
+        # The bookshop is required at the turn, not underneath that arrow.
+        await asyncio.sleep(5)
+        while time.monotonic() - started < 26:
+            async with asyncio.timeout(1.5):
+                hits = await game.markers("minimap_bookshop", MINIMAP, fresh=True)
+            if len(hits) > 1:
+                code, reason = "route_landmark_missing", "发现多个书店地标"
+                break
+            now = time.monotonic()
+            if hits:
+                hit = hits[0]
+                last = (round(hit.x * 1920, 1), round(hit.y * 1080, 1))
+                if in_box(hit, STREET_END):
+                    game.ctx.log(f"喷泉路线：书店转弯点已确认 {last}，直路耗时 {time.monotonic()-started:.1f} 秒")
+                    return
+                if last[1] < STREET_END[1] or last[1] > STREET_START[3] + 5:
+                    code, reason = "fountain_street_deviation", "书店地标偏离直路范围"
+                    break
+                if last[1] < progress_y - 2:
+                    progress_y, progress_at = last[1], now
+                elif now - progress_at > 3:
+                    code, reason = "route_stalled", "书店地标连续三秒没有向转弯点移动"
+                    break
+                last_seen_at = now
+            # On the cloud client the bookshop passes behind the arrow and
+            # nearby overlapping icons for several seconds at walking speed.
+            elif now - last_seen_at > 7 or not (130 <= last[0] <= 182 and 115 <= last[1] <= 172):
+                code, reason = "route_landmark_missing", "书店地标丢失，未能确认处于箭头短暂遮挡范围"
+                break
+            await asyncio.sleep(.25)
+    except TimeoutError as exc:
+        raise TaskError("route_frame_timeout", "书店直路画面超时，已停止移动") from exc
+    finally:
+        await controls.key_up("w")
+    raise TaskError(code, f"书店直路：{reason}，已停止移动",
+                    details={"leg": "bookshop_street", "last_seen": last, "matches": len(hits),
+                             "seconds": round(time.monotonic()-started, 1)})
+
+
+async def district_phone(game):
+    await game.press("m")
+    await game.wait_text("都市闲趣", (0, .8, .2, .18), timeout=6)
+    await game.tap(.05, .59, settle=1)
+    names = [h for h in await game.texts((.09, .10, .82, .76), fresh=True)
+             if h.score >= .85 and normalized_text(h.text) == "绘空町"]
+    if len(names) != 1:
+        return None
+    # Offset from the district label at this zoom, independent of map center.
+    x, y = names[0].x - .047, names[0].y + .092
+    phones = await game.markers("map_phone", (x - .024, y - .039, .048, .078))
+    return phones[0] if len(phones) == 1 else None
 
 
 async def fountain_open(game, config=None):
-    await goto_domain(game, FarmTarget(category="weekly", target_name="墨菲克斯"))
-    await game.browser.input.key_down("Alt")
-    try:
-        await game.tap(0.082, 0.125)
-    finally:
-        await game.browser.input.key_up("Alt")
-    await game.wait_text("桥间地", (0.04, 0.02, 0.17, 0.11))
-    await game.tap(0.05, 0.59)
-    await game.wait_text("绘空町", (0.3, 0.31, 0.22, 0.2))
-    phones = await game.markers("map_phone", (0.348, 0.426, 0.089, 0.148))
-    if len(phones) != 1:
-        raise TaskError("fountain_teleport_missing", "未确认喷泉路线的电话亭，停止导航")
-    await game.tap(phones[0].x, phones[0].y)
+    started = time.monotonic()
+    await game.ensure_map()
+    phone = await district_phone(game)
+    if phone is None:
+        game.ctx.log("喷泉路线：当前地图未定位到绘空町电话亭，先传送至墨菲克斯定位")
+        await game.press("Escape")
+        await game.wait_map()
+        await goto_domain(game, FarmTarget(category="weekly", target_name="墨菲克斯"))
+        phone = await district_phone(game)
+    if phone is None:
+        raise TaskError("fountain_teleport_missing", "未确认绘空町和对应的电话亭，停止导航")
+    await game.tap(phone.x, phone.y)
     await game.wait_text("ReroRero电话亭", (0.72, 0.04, 0.27, 0.2))
     await game.click_text("传送", (0.72, 0.81, 0.27, 0.13))
     await game.wait_map()
     await asyncio.sleep(1)
     await recenter(game)
-    await walk_to(game, "minimap_bookshop", (178, 185, 205, 215), "a", motion_limit=20, missing_limit=15)
+    game.ctx.log(f"喷泉路线：电话亭已到达，定位耗时 {time.monotonic()-started:.1f} 秒")
+    await route_checkpoint(game, "minimap_bookshop", BOOKSHOP_FIRST, "a",
+                           sprint=True, limit=15, label="电话亭至路口")
     await recenter(game)
-    await walk_to(game, "minimap_bookshop", (153, 194, 185, 235), "a", motion_limit=10, missing_limit=10)
-    await walk_to(game, "minimap_bookshop", (80, 55, 121, 86), "w", motion_limit=40, missing_limit=15)
-    await game.browser.input.hold("d", 1.2)
+    await route_checkpoint(game, "minimap_bookshop", STREET_START, "a",
+                           limit=15, label="路口横移")
+    await run_bookshop_street(game)
+    await game.browser.input.hold("d", .4)
     await recenter(game)
-    await walk_to(
-        game, "minimap_fountain", (80, 155, 175, 232), "w", motion_limit=35, missing_limit=20, arrival_radius=108
-    )
-    if direct := await direct_fountain_approach(game):
-        return direct
-    return await approach_fountain(game)
+    await route_checkpoint(game, "minimap_fountain", PARK_FRONT, "w",
+                           sprint=True, limit=35, label="公园入口")
+    await route_checkpoint(game, "minimap_fountain", PARK_LEFT, "a",
+                           sprint=True, limit=10, label="池边横移")
+    result = await reach_pool(game)
+    game.ctx.log(f"喷泉路线：池边次数已确认，导航共 {time.monotonic()-started:.1f} 秒")
+    return result
+
+
+async def reach_pool(game):
+    # The last two alignments establish the heading and the lane past the rim.
+    # Keep W held between observations until the named pool prompt appears.
+    controls = game.browser.input
+    try:
+        await controls.key_down("w")
+        async with asyncio.timeout(12):
+            while True:
+                current = await allowance(game)
+                if current:
+                    break
+                await asyncio.sleep(.25)
+    except TimeoutError as exc:
+        raise TaskError("fountain_interaction_missing", "池边直行未出现具名交互，已停步") from exc
+    finally:
+        await controls.key_up("w")
+    await game.capture_evidence("fountain_arrived")
+    return {"remaining": current[0]}
 
 
 async def fountain_position(game):

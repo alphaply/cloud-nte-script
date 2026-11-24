@@ -125,6 +125,17 @@ def test_named_world_boss_is_recognized_without_an_enemy_counter():
     assert BossPlate.from_reading(world, named_boss(), "音霸魔王") is None
 
 
+@pytest.mark.parametrize("scene", ["music_after_clear", "rider_after_clear"])
+def test_red_scenery_does_not_veto_post_ultimate_drop(scene):
+    assert health_fill(header(scene)) == 0
+
+
+def test_short_remaining_boss_health_still_blocks_settlement():
+    battle = header("battle")
+    battle[38:53, 70:680] = 0
+    assert .01 < health_fill(battle) < .04
+
+
 async def test_weekly_entry_hands_off_named_morpheus_plate_without_enemy_counter():
     pixels = np.zeros((1080, 1920, 3), dtype=np.uint8)
     header = cv2.imread("tests/fixtures/weekly_morpheus_header.png")

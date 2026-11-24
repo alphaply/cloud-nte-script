@@ -61,14 +61,61 @@ def test_distant_rider_drop_on_original_failure_frame():
     assert marker and abs(marker.x * 1920 - 449) < 2 and abs(marker.y * 1080 - 490) < 2
 
 
-def test_sea_prisoner_weak_drop_can_be_rechecked_in_local_crop():
+def test_sea_prisoner_low_contrast_waypoint_meets_combat_clear_threshold():
     pixels = np.zeros((1080, 1920, 3), dtype=np.uint8)
     pixels[363:450, 1609:1710] = cv2.imread("tests/fixtures/hunter_sea_low_contrast.png")
     frame = SimpleNamespace(width=1920, height=1080, pixels=pixels)
     roi = (.82, .32, .89, .43)
-    assert reward_waypoint(frame, region=roi) is None
-    marker = reward_waypoint(frame, region=roi, threshold=.85)
-    assert marker and .85 <= marker.score < .90 and abs(marker.x*1920 - 1662) < 2
+    marker = reward_waypoint(frame, region=roi)
+    assert marker and marker.score >= .90 and abs(marker.x*1920 - 1662) < 2
+
+
+def test_sea_prisoner_distant_drop_after_ultimate():
+    pixels = np.zeros((1080, 1920, 3), dtype=np.uint8)
+    pixels[310:430, 630:765] = cv2.imread("tests/fixtures/hunter_sea_distant.png")
+    marker = reward_waypoint(SimpleNamespace(width=1920, height=1080, pixels=pixels))
+    assert marker and abs(marker.x * 1920 - 694) < 2 and abs(marker.y * 1080 - 349) < 2
+
+
+def test_sea_prisoner_29m_drop_against_light_sky():
+    pixels = np.zeros((1080, 1920, 3), dtype=np.uint8)
+    pixels[598:694, 597:710] = cv2.imread("tests/fixtures/hunter_sea_29m.png")
+    marker = reward_waypoint(SimpleNamespace(width=1920, height=1080, pixels=pixels))
+    assert marker and abs(marker.x * 1920 - 653) < 2 and abs(marker.y * 1080 - 649) < 2
+    frame = SimpleNamespace(width=1920, height=1080, pixels=pixels)
+    assert hunter_rewards.drop_face_visible(frame, marker)
+    assert not hunter_rewards.drop_face_visible(replay("hunter_no_drop_region"), marker)
+
+
+@pytest.mark.parametrize("face,distance,accepted", [(True, None, True), (False, 29, True), (False, None, False)])
+async def test_post_clear_weak_marker_needs_time_fresh_frames_and_evidence(monkeypatch, face, distance, accepted):
+    tick = [0]
+    monkeypatch.setattr(hunter_rewards, "time", SimpleNamespace(monotonic=lambda: tick[0]))
+    weak = TextHit("boss_treasure", .796, .34, .60, .01, .02)
+    monkeypatch.setattr(hunter_rewards, "reward_waypoint",
+                        lambda frame, *, threshold, **kw: weak if threshold <= weak.score else None)
+    monkeypatch.setattr(hunter_rewards, "drop_face_visible", lambda frame, hit: face)
+    read_distance = AsyncMock(return_value=distance)
+    monkeypatch.setattr("cloud_nte.game.modules.stamina.treasure.waypoint_distance", read_distance)
+    game = SimpleNamespace(browser=SimpleNamespace(input=SimpleNamespace(key_down=AsyncMock(), key_up=AsyncMock())),
+                           treasure_navigation_performance={})
+
+    async def approach(game, locate, *args, **kwargs):
+        frame = SimpleNamespace(captured_at=1)
+        tick[0] = 7
+        assert await locate(frame) is None and not locate.pending
+        tick[0] = 9
+        assert await locate(frame) is None and locate.pending
+        assert await locate(frame) is None and locate.pending
+        read_distance.assert_not_awaited()
+        frame.captured_at = 2
+        assert await locate(frame) == (weak if accepted else None)
+        assert not locate.pending
+
+    monkeypatch.setattr(hunter_rewards, "approach_marker", approach)
+    await hunter_rewards.approach_reward(game)
+    counters = game.treasure_navigation_performance["low_confidence_drop"]
+    assert counters["face_confirmed"] + counters["distance_confirmed"] == int(accepted)
 
 
 async def test_visible_boss_without_drop_searches_camera_until_bounded_timeout(monkeypatch):
@@ -204,8 +251,9 @@ def test_five_meter_drop_survives_cloud_video_edge_resampling(width):
 
 async def test_opening_drop_requires_two_fresh_frames_and_never_submits_a_claim(monkeypatch):
     monkeypatch.setattr("cloud_nte.game.modules.stamina.reward_panel.panel_visible", AsyncMock(return_value=False))
-    frames = [replay(), replay()]
+    frames = [replay(), replay(), replay()]
     frames[1].captured_at = 2
+    frames[2].captured_at = 3
     label = TextHit("炭团的谢礼", 0.99, 0.66, 0.55, 0.1, 0.03)
     game = SimpleNamespace(
         ensure_map=AsyncMock(),
@@ -213,11 +261,12 @@ async def test_opening_drop_requires_two_fresh_frames_and_never_submits_a_claim(
         texts=AsyncMock(return_value=[label]),
         browser=SimpleNamespace(input=SimpleNamespace(release=AsyncMock(), hold=AsyncMock())),
         press=AsyncMock(),
+        wait_text=AsyncMock(),
         capture_evidence=AsyncMock(),
     )
     monkeypatch.setattr(hunter_rewards, "reward_waypoint", Mock(return_value=label))
     result = await inspect_reward(game)
-    assert game.frame.await_count == 2 and not result["claim_submitted"]
+    assert game.frame.await_count == 3 and not result["claim_submitted"]
     assert not result["reward_verified"]
     game.press.assert_awaited_once_with("f", settle=0.8)
     game.browser.input.hold.assert_not_awaited()

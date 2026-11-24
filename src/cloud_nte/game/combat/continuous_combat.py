@@ -70,7 +70,7 @@ async def fight(
     game, config, *, evidence_prefix, progress_reader=None, advance=True, observer=None, planner=None
 ):
     from cloud_nte.game.combat.automatic_combat import DODGE_KEYS, dodge_key_receipt, execute_input
-    from cloud_nte.game.combat.combat import encounter_progress
+    from cloud_nte.game.combat.combat import battle_active, encounter_progress
     from cloud_nte.game.common.targets import engage_visible_enemy
 
     names = game.ctx.combat_party
@@ -94,6 +94,7 @@ async def fight(
         "expired_audio_cues": 0,
         "audio_counters": 0,
         "attack_clicks": 0,
+        "attack_clicks_by_slot": {slot: 0 for slot in planner.slots},
         "reaction_switches": 0,
         "reactions_confirmed": 0,
         "special_entries": 0,
@@ -175,7 +176,7 @@ async def fight(
     dodging = False
     audio_priority = False
     last_dodge_sent = -10.0
-    input_lock = Lock()
+    input_lock = getattr(observer, "input_lock", None) or Lock()
     want_receipt = bool((getattr(game.ctx, "diagnostics", None) or {}).get("dodge_receipt"))
 
     async def on_audio_cue(kind, detected_at, cue_score, _all_scores):
@@ -316,13 +317,13 @@ async def fight(
     try:
         progress = await read(game)
         for _ in range(6):
-            if progress is not None:
+            if progress is not None or battle_active(game, progress, progress_reader):
                 break
             await asyncio.sleep(0.5)
             progress = await read(game)
-        if progress is None:
+        if progress is None and not battle_active(game, progress, progress_reader):
             raise TaskError("combat_not_confirmed", "未确认目标战斗状态，未发送战斗输入")
-        if progress[0] == 0 and advance:
+        if advance and (progress is None or progress[0] == 0):
             await engage_visible_enemy(game, initial=True)
         if audio_enabled or os.getenv("CLOUD_NTE_AUDIO_OBSERVE") == "1":
             if audio_enabled and want_receipt and getattr(game.browser, "page", None) is not None:
@@ -534,6 +535,11 @@ async def fight(
             if decision.kind == "wait":
                 await asyncio.sleep(0.02)
                 continue
+            if input_lock.locked():
+                # A field camera sweep or audio action owns the input. Replan
+                # on the next observation instead of queueing a stale attack.
+                await asyncio.sleep(.02)
+                continue
             async with input_lock:
                 if dodging or audio_priority or sound.interrupt.is_set():
                     await asyncio.sleep(0.01)
@@ -593,6 +599,8 @@ async def fight(
                 }.get(decision.kind)
                 if counter:
                     stats[counter] += 1
+                    if counter == "attack_clicks":
+                        stats["attack_clicks_by_slot"][hud.active_slot] += 1
         await game.capture_evidence(evidence_prefix + "_timeout")
         raise TaskError("combat_timeout", "自动排轴达到单场时限，停止当前挑战")
     except TaskError as error:

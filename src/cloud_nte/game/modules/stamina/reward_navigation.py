@@ -82,15 +82,70 @@ async def confirm_prompt(game, read_prompt=instance_prompt):
     return None
 
 
+async def reverse_reward_step(game, keys, duration):
+    """Reverse the last camera-relative leg, releasing both axes before returning."""
+    reverse = [REVERSE_DIRECTION[key] for key in keys]
+    if not reverse:
+        return
+    if len(reverse) == 1 and hasattr(game.browser.input, "hold"):
+        await game.browser.input.hold(reverse[0], duration)
+    else:
+        async with AsyncExitStack() as stack:
+            for key in reverse:
+                hold = await stack.enter_async_context(DirectionHold(game.browser.input, key))
+                await hold.renew(duration)
+            await asyncio.sleep(duration)
+    await asyncio.sleep(.20)
+
+
+async def retry_reward_position(game, *, missed_f=False):
+    motion = getattr(game, "treasure_navigation_performance", None) or {}
+    keys = motion.get("last_movement_keys", ())
+    if keys or missed_f:
+        await game.checkpoint()
+        await reverse_reward_step(game, keys or ("w",), .16)
+
+
 async def open_reward_panel(game, interaction, *, read_prompt=instance_prompt, settle=0.4,
-                            allowed=None):
+                              allowed=None, retry_domain_prompt=False, retry_drop_visible=None):
     await game.browser.input.release()
+    if retry_domain_prompt or retry_drop_visible:
+        await asyncio.sleep(.2)
     confirmed = await confirm_prompt(game, read_prompt)
+    if confirmed is None and read_prompt is not instance_prompt:
+        # The boss drop label may disappear for one frame as movement stops.
+        # Remain stationary and reread it before deciding whether to send F.
+        await asyncio.sleep(.2)
+        confirmed = await confirm_prompt(game, read_prompt)
     if not confirmed or normalized_text(confirmed.text) != normalized_text(interaction.text):
         raise TaskError("reward_prompt_lost", "松键后奖励交互已消失，未发送 F")
     if allowed is not None and normalized_text(confirmed.text) not in allowed:
         raise TaskError("reward_interaction_unverified", "此奖励交互的费用边界待确认，未发送 F")
     await game.press("f", settle=settle)
+    if not (retry_domain_prompt or retry_drop_visible):
+        return
+    title_region = (.30, .28, .40, .14)
+    try:
+        await game.wait_text("领取奖励", title_region, timeout=2)
+        return
+    except TaskError as error:
+        if error.code != "game_page_not_recognized":
+            raise
+    # Retry only the identified F-to-open prompt, on a still-cleared arena.
+    # Check all evidence on the same fresh frame immediately before the input.
+    frame = await game.frame(fresh=True)
+    if await game.find("领取奖励", title_region) or await game.find(
+        "本性像素", (.2, .4, .6, .2), contains=True
+    ):
+        return
+    if retry_drop_visible:
+        if not await asyncio.to_thread(retry_drop_visible, frame):
+            return
+    elif not await game.find(["挑战成功", "挑战完成"], (.33, .15, .34, .14), score=.9):
+        return
+    prompt = await read_prompt(game)
+    if prompt and normalized_text(prompt.text) == normalized_text(confirmed.text):
+        await game.press("f", settle=settle)
 
 
 async def _rotate_step_center(
@@ -134,7 +189,7 @@ def _is_marker_near(marker, metres, *, near_y: float, near_bottom_y: float | Non
     return False
 
 
-async def _align_camera_trusted(game, offset: float) -> bool:
+async def _align_camera_trusted(game, offset: float, *, max_fraction=None) -> bool:
     page = getattr(getattr(game, "browser", None), "page", None)
     ctl = getattr(getattr(game, "browser", None), "input", None)
     if page is None or ctl is None or not hasattr(page, "locator"):
@@ -153,16 +208,50 @@ async def _align_camera_trusted(game, offset: float) -> bool:
     await asyncio.sleep(0.08)
     direction = 1 if offset > 0 else -1
     fraction = float(np.clip(abs(offset) * 0.22, 0.045, 0.11))
+    if max_fraction is not None:
+        fraction = min(fraction, max_fraction)
     await page.mouse.move(x + direction * bounds["width"] * fraction, y, steps=2)
     await asyncio.sleep(0.15)
     return True
+
+
+def _arena_features(pixels):
+    # Match scenery across camera turns. Exclude the party, minimap,
+    # challenge banner and the character moving in place.
+    small = cv2.resize(pixels, (480, 270), interpolation=cv2.INTER_AREA)
+    band = cv2.cvtColor(small[50:153, 65:420], cv2.COLOR_BGR2GRAY)
+    mask = np.full(band.shape, 255, dtype=np.uint8)
+    mask[:24, 95:255] = 0
+    mask[40:, 131:217] = 0
+    return cv2.ORB_create(nfeatures=500, fastThreshold=10).detectAndCompute(band, mask)
+
+
+def _arena_shift(before, after):
+    points, descriptors = before
+    following, candidates = after
+    if descriptors is None or candidates is None or len(candidates) < 2:
+        return None
+    offsets = []
+    for best, second in cv2.BFMatcher(cv2.NORM_HAMMING).knnMatch(descriptors, candidates, k=2):
+        x, y = points[best.queryIdx].pt
+        nx, ny = following[best.trainIdx].pt
+        if best.distance < .78 * second.distance and abs(ny-y) < 12:
+            offsets.append(nx-x)
+    if len(offsets) < 7:
+        return None
+    median = np.median(offsets)
+    agreeing = [dx for dx in offsets if abs(dx-median) < 10]
+    if len(agreeing) >= max(7, .58 * len(offsets)):
+        return float(np.median(agreeing))
+    return None
 
 
 async def approach_marker(game, locate, read_prompt, *, timeout, error_code, tracker=None,
                           confirm_twice=False, align_camera=False, sweep_when_lost=False,
                           short_sweep=False, align_offcenter=False, prefer_keyboard_rotate=False,
                           near_y=.60, near_bottom_y=None, near_lease=.22,
-                          default_lease=.9, search_timeout=None, check_scene=None):
+                          default_lease=.9, search_timeout=None, check_scene=None, fine_turn_fraction=None,
+                          shoulder_offset=0.0, reward_sweep=False):
     started = time.monotonic()
     search_deadline = started + (search_timeout if search_timeout is not None else timeout)
     hard_deadline = started + (
@@ -191,17 +280,24 @@ async def approach_marker(game, locate, read_prompt, *, timeout, error_code, tra
     near = False
     near_step_pending = False
     last_step = None
+    approach_keys = ()
+    lost_label = None
     reverse_steps = 0
     rear_anchor = None
     rear_steps = 0
     rear_turn_used = False
     rear_recheck = 0
     camera_search = None
+    previous_view = None
+    unconfirmed_turns = 0
     sweep_trusted = short_sweep
     reposition_walks = 0
     offcenter_aligns = 0
     use_keyboard_rotate = prefer_keyboard_rotate
     keyboard_rotate_attempts = 0
+    shoulder = None
+    last_offset = None
+    sweep_limit = 36 if short_sweep or tracker is not None else 18
 
     async def read():
         nonlocal interaction_checks, interaction_ms
@@ -214,6 +310,24 @@ async def approach_marker(game, locate, read_prompt, *, timeout, error_code, tra
 
     async def read_distance(frame, marker):
         return frame.captured_at, await waypoint_distance(game, frame, marker, tracker)
+
+    async def backtrack(holds):
+        nonlocal reverse_steps, prompt_due
+        if not approach_keys or reverse_steps >= 2:
+            return False
+        for hold in holds.values():
+            await hold.stop()
+        duration = min((.16, .22)[reverse_steps], deadline - time.monotonic())
+        if duration < .05:
+            return False
+        keys = [REVERSE_DIRECTION[key] for key in approach_keys]
+        reverse_steps += 1
+        decisions.append("lost_near_reverse:" + "+".join(keys))
+        if hasattr(getattr(game, "ctx", None), "log"):
+            game.ctx.log(f"领奖位置已错过，沿来路短退 {duration:.2f} 秒，再核对交互")
+        await reverse_reward_step(game, approach_keys, duration)
+        prompt_due = 0.0
+        return True
 
     try:
         async with AsyncExitStack() as stack:
@@ -237,10 +351,19 @@ async def approach_marker(game, locate, read_prompt, *, timeout, error_code, tra
                 if check_scene and not check_scene(frame):
                     for hold in holds.values():
                         await hold.stop()
+                    approach_keys, lost_label = (), None
                     continue
+                if moving:
+                    approach_keys = tuple(k for k in approach_keys if holds[k].held)
+                elif len(approach_keys) > 1:
+                    # Both keys may have been released during capture. A short
+                    # strafe that ended before W is no longer part of the last leg.
+                    end = max(holds[k].released_at for k in approach_keys)
+                    approach_keys = tuple(k for k in approach_keys if end - holds[k].released_at < .06)
                 has_bubble = interaction_key_visible(frame) or prompt_visible(frame)
                 if (
                     has_bubble
+                    or lost_label is not None
                     or (not moving and arrived >= prompt_due)
                     or (misses == 1 and not short_sweep and not sweep_when_lost)
                 ):
@@ -250,15 +373,25 @@ async def approach_marker(game, locate, read_prompt, *, timeout, error_code, tra
                         decisions.append("prompt_stop")
                     hit = await read()
                     prompt_due = time.monotonic() + (3.5 if (short_sweep or sweep_when_lost) else 1.5)
-                    if hit:
+                    if hit and (lost_label is None or hit.text == lost_label):
                         for hold in holds.values():
                             await hold.stop()
                         if not confirm_twice:
                             return hit
+                        if approach_keys:
+                            # Let the stream catch up with key-up before handing off to F.
+                            await asyncio.sleep(min(.15, max(0, deadline - time.monotonic())))
                         confirmed = await confirm_prompt(game, lambda _: read())
                         if confirmed and confirmed.text == hit.text:
                             return confirmed
+                        lost_label = hit.text
+                        # The confirmation advances the video. Recheck the scene on
+                        # the next fresh frame before issuing any corrective movement.
                         continue
+                    if lost_label is not None:
+                        if await backtrack(holds):
+                            continue
+                        lost_label = None
 
                 if time.monotonic() >= deadline:
                     break
@@ -281,7 +414,7 @@ async def approach_marker(game, locate, read_prompt, *, timeout, error_code, tra
                     if (
                         short_sweep
                         and moving
-                        and not near
+                        and not near and not shoulder_offset
                         and misses == 0
                         and not getattr(locate, "pending", False)
                     ):
@@ -305,24 +438,27 @@ async def approach_marker(game, locate, read_prompt, *, timeout, error_code, tra
                     rear_anchor = None
                     rear_steps = 0
                     misses += 1
+                    if near and misses >= 2 and await backtrack(holds):
+                        continue
+                    if shoulder_offset and last_offset is not None and misses <= 3:
+                        # Stop and recheck an occlusion locally before searching around the arena.
+                        if misses == 2 and shoulder:
+                            correction = last_offset - shoulder * shoulder_offset
+                            if abs(correction) > .035:
+                                if await _align_camera_trusted(game, correction, max_fraction=fine_turn_fraction):
+                                    approach_keys = ()
+                        decisions.append("recheck_last_drop")
+                        continue
                     if misses < 2:
                         continue
                     for hold in holds.values():
                         await hold.stop()
                     active_side = None
                     metres = None
-                    if not align_camera and near and last_step and reverse_steps < 2 and misses == 2:
-                        key = REVERSE_DIRECTION[last_step]
-                        last_step = None
-                        reverse_steps += 1
-                        decisions.append(f"lost_near_reverse:{key}")
-                        await holds[key].renew(min(.16, deadline - time.monotonic()))
-                        await asyncio.sleep(min(.16, max(0, deadline - time.monotonic())))
-                        await holds[key].stop()
-                        await asyncio.sleep(min(.20, max(0, deadline - time.monotonic())))
-                        continue
                     if not short_sweep and misses < 3:
                         continue
+                    # WASD is camera-relative. Never undo an old vector after a turn.
+                    approach_keys = ()
                     if (align_camera or sweep_when_lost) and hasattr(frame, "pixels"):
                         from cloud_nte.game.modules.overworld.overworld_field import (
                             CameraSweep,
@@ -331,15 +467,36 @@ async def approach_marker(game, locate, read_prompt, *, timeout, error_code, tra
 
                         mini = minimap(cv2.resize(frame.pixels, (1920, 1080)))
                         if camera_search is None:
+                            direction = 1 if short_sweep else search_direction
+                            if shoulder_offset and last_offset is not None:
+                                direction = 1 if last_offset > 0 else -1
                             camera_search = CameraSweep(
-                                mini, 1 if short_sweep else search_direction
+                                mini, direction
                             )
                             camera_search.trusted = sweep_trusted
+                            if tracker is not None:
+                                previous_view = _arena_features(frame.pixels)
+                                unconfirmed_turns = 0
                         else:
-                            camera_search.observe(mini)
-                        max_attempts = 12 if use_keyboard_rotate else (36 if short_sweep else 18)
+                            delta = camera_search.observe(mini)
+                            if tracker is not None:
+                                view = _arena_features(frame.pixels)
+                                shift = _arena_shift(previous_view, view)
+                                previous_view = view
+                                if shift is None:
+                                    confirmed = delta is not None and delta >= 4
+                                else:
+                                    confirmed = -shift * camera_search.direction >= 8
+                                unconfirmed_turns = 0 if confirmed else unconfirmed_turns + 1
+                                decisions.append("treasure_scene_shift:" + ("unknown" if shift is None else f"{shift:.0f}px"))
+                                if unconfirmed_turns >= 2 and not camera_search.trusted:
+                                    camera_search.trusted = True
+                                    decisions.append("treasure_turn_unconfirmed_use_mouse")
+                        max_attempts = 12 if use_keyboard_rotate else sweep_limit
+                        if reward_sweep:
+                            max_attempts = CameraSweep.REWARD_STEP_LIMIT
                         if camera_search.complete or camera_search.attempts >= max_attempts:
-                            if short_sweep and reposition_walks < 2:
+                            if short_sweep and not reward_sweep and reposition_walks < 2:
                                 reposition_walks += 1
                                 decisions.append(f"search_reposition_walk:{reposition_walks}")
                                 camera_search = None
@@ -367,7 +524,8 @@ async def approach_marker(game, locate, read_prompt, *, timeout, error_code, tra
                                 await holds["w"].stop()
                                 await asyncio.sleep(min(0.12, max(0.0, deadline - time.monotonic())))
                                 continue
-                            decisions.append("full_drop_search_exhausted")
+                            decisions.append("full_drop_search_exhausted" if camera_search.complete
+                                             else "camera_turn_limit_reached")
                             break
                         if use_keyboard_rotate:
                             if keyboard_rotate_attempts >= 2 and getattr(camera_search, "stalled", 0) >= 2:
@@ -390,7 +548,15 @@ async def approach_marker(game, locate, read_prompt, *, timeout, error_code, tra
                                     )
                                     continue
                                 use_keyboard_rotate = False
-                        await camera_search.step(game, short=short_sweep)
+                        # Search once per new heading. Alignment uses the smaller
+                        # corrections above and below this branch.
+                        if reward_sweep:
+                            await camera_search.reward_step(game)
+                            game.ctx.log(f"寻找奖励：第 {camera_search.attempts}/{max_attempts} 次转镜，目标 {CameraSweep.REWARD_STEP_DEGREES}°")
+                        elif fine_turn_fraction:
+                            await camera_search.step(game, short=True, mouse_fraction=fine_turn_fraction)
+                        else:
+                            await camera_search.step(game, short=short_sweep or tracker is not None)
                         sweep_trusted = camera_search.trusted
                         decisions.append(f"search_drop_turn:{camera_search.attempts}:{camera_search.degrees:.0f}deg")
                         continue
@@ -412,6 +578,10 @@ async def approach_marker(game, locate, read_prompt, *, timeout, error_code, tra
                 if search_timeout is not None:
                     deadline = max(deadline, min(hard_deadline, detected + max(timeout, 45)))
                 offset = marker.x - 0.5
+                last_offset = offset
+                if shoulder_offset and (shoulder is None or offset * shoulder < -.10):
+                    shoulder = 1 if offset >= 0 else -1
+                camera_error = offset - (shoulder or 0) * shoulder_offset
                 pointer = drop_pointer(frame, marker) if align_camera else None
                 align_tolerance = .08 if any(hold.held for hold in holds.values()) else .045
                 if align_camera and (pointer is not None or abs(offset) > align_tolerance):
@@ -425,6 +595,7 @@ async def approach_marker(game, locate, read_prompt, *, timeout, error_code, tra
                                              int(np.clip(abs(offset) * 450, 16, 120)))
                     await turn(game, dx)
                     decisions.append(f"align_drop:{dx}")
+                    approach_keys = ()
                     active_side = None
                     continue
                 if not short_sweep and abs(offset) >= 0.08:
@@ -469,7 +640,7 @@ async def approach_marker(game, locate, read_prompt, *, timeout, error_code, tra
                 if (
                     align_offcenter
                     and not near
-                    and abs(offset) > 0.14
+                    and abs(camera_error) > (.045 if shoulder_offset else .14)
                     and offcenter_aligns < 2
                 ):
                     for hold in holds.values():
@@ -487,16 +658,18 @@ async def approach_marker(game, locate, read_prompt, *, timeout, error_code, tra
                             settle=0.22,
                         )
                         if aligned:
+                            approach_keys = ()
                             offcenter_aligns += 1
                             active_side = None
                             decisions.append(f"align_offcenter_key:{turn_key}:{offset:+.3f}")
                             continue
-                    if not aligned and await _align_camera_trusted(game, offset):
+                    if not aligned and await _align_camera_trusted(game, camera_error, max_fraction=fine_turn_fraction):
+                        approach_keys = ()
                         offcenter_aligns += 1
                         active_side = None
                         decisions.append(f"align_offcenter:{offset:+.3f}")
                         continue
-                if abs(offset) <= 0.14:
+                if abs(camera_error) <= (.045 if shoulder_offset else .14):
                     offcenter_aligns = 0
                 threshold = 0.05 if active_side else 0.085
                 side = ("d" if offset > 0 else "a") if abs(offset) > threshold else None
@@ -520,6 +693,7 @@ async def approach_marker(game, locate, read_prompt, *, timeout, error_code, tra
                         for hold in holds.values():
                             await hold.stop()
                         await turn(game, 120 if marker.x >= .5 else -120)
+                        approach_keys = ()
                         decisions.append("rear_marker_change_view")
                         rear_turn_used = True
                         rear_recheck = 2
@@ -556,7 +730,10 @@ async def approach_marker(game, locate, read_prompt, *, timeout, error_code, tra
                     # Keep forward motion continuous, but stop the lateral correction
                     # sooner so camera and stream delay cannot overshoot the target.
                     correction = max(.22, min(.7, abs(offset) * (metres or 8) / 3.5))
+                    if shoulder_offset and not near and abs(offset) <= shoulder_offset + .06:
+                        correction = min(correction, .12)
                     await holds[key].renew(min(lease, correction) if key != "w" else lease)
+                approach_keys = tuple(keys)
                 active_side = side
                 travelled = True
                 sent = time.monotonic()
@@ -598,6 +775,7 @@ async def approach_marker(game, locate, read_prompt, *, timeout, error_code, tra
             "stage_latency_ms": latency.summary(),
             "decisions": decisions,
             "waypoints": observations,
+            "last_movement_keys": list(approach_keys) if not reverse_steps else [],
             **({key: getattr(tracker, key) for key in (
                 "local_searches", "global_searches", "tracked_frames",
                 "distance_checks", "distance_ms", "shape_ms",
@@ -617,4 +795,5 @@ async def approach_treasure(game, *, timeout=60):
         return max(markers, key=lambda marker: marker.score, default=None)
 
     return await approach_marker(game, locate, instance_prompt, timeout=timeout,
-                                 error_code="treasure_unreachable", tracker=tracker)
+                                 error_code="treasure_unreachable", tracker=tracker,
+                                 sweep_when_lost=True, reward_sweep=True, confirm_twice=True)

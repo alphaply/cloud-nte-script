@@ -268,6 +268,7 @@ class FieldObserver(CombatObserver):
     def __init__(self, game, feed, save):
         super().__init__(game, regions={"field": SCENE, "pickups": PICKUPS, "mini": MINIMAP})
         self.source.jpeg = True
+        self.input_lock = asyncio.Lock()
         self.feed, self.save = feed, save
         self.last_seen = time.monotonic()
         # The walking observer handed off two consecutive, fresh hostile frames.
@@ -391,10 +392,12 @@ class FieldObserver(CombatObserver):
                         self.next_defeat_check = now + 2.5
                         if await self.game.find("复活", (.39,.71,.22,.12), fresh=True):
                             raise TaskError("combat_party_down", "已看到复活界面，本场保留待核对")
-                    if normal and self.saw_enemy and now >= self.next_turn and not self.mechanic_adapter:
+                    if (normal and self.saw_enemy and now >= self.next_turn
+                            and not self.mechanic_adapter and not self.input_lock.locked()):
                         if self.anchor is not None and abs(self.anchor-.5) > .28:
                             self.aim_direction = 1 if self.anchor > .5 else -1
-                            await turn(self.game, self.aim_direction * 95)
+                            async with self.input_lock:
+                                await turn(self.game, self.aim_direction * 95)
                             self.next_turn = now + .5
                         elif self.anchor is None and self.quiet_since and now - self.last_seen > 1.35:
                             frame = self.latest
@@ -405,7 +408,8 @@ class FieldObserver(CombatObserver):
                             sweep = self.sweep
                             if not self.scan_done(time.monotonic()) and self.turn_frame != frame.frame_id:
                                 self.turn_frame = frame.frame_id
-                                await sweep.step(self.game, lambda: self.sweep is sweep and not self.scan_done(time.monotonic()), short=True)
+                                async with self.input_lock:
+                                    await sweep.step(self.game, lambda: self.sweep is sweep and not self.scan_done(time.monotonic()), short=True)
                                 self.next_turn = time.monotonic() + .12
                     if self.ready_to_verify_exit(time.monotonic()):
                         if (self.scan_done(time.monotonic()) and self.latest and

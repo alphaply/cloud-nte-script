@@ -100,7 +100,7 @@ async def test_high_reward_marker_starts_continuous_approach_and_requires_intera
 
     game = SimpleNamespace(
         frame=AsyncMock(side_effect=capture),
-        find=AsyncMock(side_effect=[None, interaction]),
+        find=AsyncMock(side_effect=[None, interaction, interaction]),
         browser=SimpleNamespace(input=SimpleNamespace(key_down=AsyncMock(), key_up=AsyncMock())),
     )
     monkeypatch.setattr(targets, "waypoint_distance", AsyncMock(return_value=14))

@@ -1,7 +1,7 @@
 from copy import deepcopy
 from pathlib import Path
 from types import SimpleNamespace
-from unittest.mock import AsyncMock
+from unittest.mock import AsyncMock, Mock
 
 import cv2
 import numpy as np
@@ -445,16 +445,16 @@ def test_text_matches_handles_censorship_masks_placeholders_and_partial_ocr():
     assert not module._text_matches("随手一拍", "***")
 
 
-def test_filter_author_names_smart_and_is_clean_post():
-    from cloud_nte.game.modules.bagel.bagel_social import filter_author_names_smart, is_clean_post
+def test_feed_cards_and_is_clean_post():
+    from cloud_nte.game.modules.bagel.bagel_social import feed_cards, is_clean_post
 
     hits = [
         SimpleNamespace(text="今天份的美图", x=0.26, y=0.35, width=0.12, height=0.03, score=0.95),
         SimpleNamespace(text="路人甲", x=0.27, y=0.385, width=0.06, height=0.02, score=0.92),
         SimpleNamespace(text="这角色这衣服这场景绝配", x=0.47, y=0.36, width=0.15, height=0.03, score=0.96),
     ]
-    kept = filter_author_names_smart(hits)
-    assert [h.text for h in kept] == ["今天份的美图", "这角色这衣服这场景绝配"]
+    kept = feed_cards(hits)
+    assert [(c.title, c.author) for c in kept] == [("今天份的美图", "路人甲"), ("这角色这衣服这场景绝配", "")]
 
     assert is_clean_post("随手一拍")
     assert is_clean_post("yyds")
@@ -501,6 +501,81 @@ async def test_browse_uses_latest_feed_directly_without_search_input(monkeypatch
     await bagel_social.browse(game, journal, "我自己")
     input_spy.assert_not_awaited()
     interact_spy.assert_awaited_once_with("10001", "我自己", "摄影师A")
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("tab", ["最新", "点赞"])
+async def test_feed_rereads_after_return_and_retries_missed_scroll(monkeypatch, tab):
+    from cloud_nte.game.modules.bagel import bagel_social as social
+
+    def row(title, x, y):
+        return SimpleNamespace(text=title, x=x, y=y, width=.1, height=.03, score=.95)
+
+    first = row("第一张照片", .26, .44)
+    stale = row("第二张照片", .48, .61)
+    shifted = row(stale.text, .48, .48)
+    overlap = row(stale.text, .48, .32)
+    last = row("第三张照片", .68, .69)
+    frames = [[first, stale], [first, shifted], [first, shifted],
+              [first, shifted], [overlap, last]]
+    game = SimpleNamespace(ctx=SimpleNamespace(log=Mock()), wait_text=AsyncMock(), texts=AsyncMock(side_effect=frames),
+                           tap=AsyncMock(), find=AsyncMock(return_value=True), press=AsyncMock(),
+                           scroll=AsyncMock(), drag=AsyncMock())
+    monkeypatch.setattr(social, "detail", AsyncMock(side_effect=[
+        ("1", "甲", first.text), ("2", "乙", stale.text), ("3", "丙", last.text),
+    ]))
+    visit = AsyncMock(side_effect=[False, False, True])
+    reason = await social.walk_posts(game, tab, (.1, .1, .3, .1), (.165, .28, .827, .69),
+                                     pages=3, visit=visit)
+    assert not reason
+    assert [c.args for c in game.tap.await_args_list] == [(.26, .44), (.48, .48), (.68, .69)]
+    game.scroll.assert_awaited_once()
+    game.drag.assert_awaited_once_with((.578, .84), (.578, .37), settle=.65)
+    assert game.press.await_count == visit.await_count == 3
+
+
+@pytest.mark.asyncio
+async def test_stalled_feed_does_not_reopen_a_card_on_ocr_jitter(monkeypatch):
+    from cloud_nte.game.modules.bagel import bagel_social as social
+
+    rows = [[SimpleNamespace(text="今天的风景", x=.26, y=y, width=.1, height=.03, score=.95)]
+            for y in (.48, .49, .481, .485)]
+    game = SimpleNamespace(wait_text=AsyncMock(), texts=AsyncMock(side_effect=rows),
+                           tap=AsyncMock(), find=AsyncMock(return_value=True), press=AsyncMock(),
+                           scroll=AsyncMock(), drag=AsyncMock())
+    monkeypatch.setattr(social, "detail", AsyncMock(return_value=("25", "甲", "今天的风景")))
+    reason = await social.walk_posts(game, "最新", social.SORT, (.165, .28, .827, .69),
+                                     pages=12, visit=AsyncMock(return_value=False))
+    assert "滚动后未见新帖子" in reason
+    game.tap.assert_awaited_once()
+    game.scroll.assert_awaited_once()
+    game.drag.assert_awaited_once()
+
+
+@pytest.mark.asyncio
+async def test_latest_feed_skips_completed_card_on_restart_but_visits_another_author(monkeypatch):
+    from cloud_nte.game.modules.bagel import bagel_social as social
+
+    journal = BagelJournal(SimpleNamespace(account_state={}, persist_state=AsyncMock()))
+    journal.data["posts"] = {str(i): dict.fromkeys(("like", "follow", "comment"), "confirmed")
+                             for i in range(4)}
+    journal.data["feed_labels"] = {"1": {"title": "每日打卡", "author": "作者甲"}}
+    rows = [SimpleNamespace(text=text, x=x, y=y, width=.08, height=.025, score=.98)
+            for x, author in ((.26, "作者甲"), (.47, "作者乙"))
+            for text, y in (("每日打卡", .55), (author, .59))]
+    game = SimpleNamespace(wait_text=AsyncMock(), texts=AsyncMock(return_value=rows), find=AsyncMock(return_value=True),
+                           click_text=AsyncMock(), tap=AsyncMock(), press=AsyncMock(), scroll=AsyncMock())
+    monkeypatch.setattr(social, "detail", AsyncMock(return_value=("5", "作者乙", "今日互赞")))
+    monkeypatch.setattr(social, "follow_state", AsyncMock(return_value="available"))
+
+    async def interact(game, journal, number, own_name, author_name):
+        journal.data["posts"][number] = dict.fromkeys(("like", "follow", "comment"), "confirmed")
+
+    monkeypatch.setattr(social, "interact", interact)
+    await social.browse(game, journal, "自己")
+    game.tap.assert_awaited_once_with(.47, .55, settle=.7)
+    assert journal.data["feed_labels"]["5"] == {"title": "每日打卡", "author": "作者乙"}
+    game.scroll.assert_not_awaited()
 
 
 @pytest.mark.asyncio

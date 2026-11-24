@@ -278,7 +278,8 @@ class VisualGame:
                 if vh > roi.shape[0] or vw > roi.shape[1]:
                     continue
                 scores = cv2.matchTemplate(roi, variant, cv2.TM_CCOEFF_NORMED)
-                for _ in range(12 if name == "map_tower" else 1):
+                limit = {"map_tower": 12, "map_phone": 2, "minimap_bookshop": 2}.get(name, 1)
+                for _ in range(limit):
                     _, maximum, _, point = cv2.minMaxLoc(scores)
                     if maximum < (0.75 if name == "treasure" else 0.88):
                         break
@@ -297,6 +298,19 @@ class VisualGame:
                         max(0, py - vh // 2) : py + vh // 2 + 1,
                         max(0, px - vw // 2) : px + vw // 2 + 1,
                     ] = -1
+            if not hits and name == "minimap_bookshop" and min(roi.shape) >= max(w, h):
+                # The player arrow covers opposite ends of the bookshop on
+                # entry and exit. These fragments only identify the overlap.
+                for offset, end in ((0, h // 2), (h // 2, h)):
+                    scores = cv2.matchTemplate(roi, template[offset:end], cv2.TM_CCOEFF_NORMED)
+                    _, peak, _, (px, py) = cv2.minMaxLoc(scores)
+                    cx, cy = left + px + w / 2, top + py - offset + h / 2
+                    if peak < .95 or math.dist((cx / scale, cy / scale), (156, 139)) > 27:
+                        continue
+                    scores[max(0, py - h//2):py + h//2 + 1, max(0, px - w//2):px + w//2 + 1] = -1
+                    if peak - cv2.minMaxLoc(scores)[1] >= .12:
+                        hits.append(TextHit(name, peak, cx / frame.width, cy / frame.height,
+                                            w / frame.width, h / frame.height))
             if not hits and name == "minimap_fountain":
                 # Nearby character portraits can cover the left of this glyph.
                 # Its complete right edge remains distinctive; require a higher

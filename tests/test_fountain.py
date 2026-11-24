@@ -12,6 +12,133 @@ def hit(x=0.1, y=0.2, text="纳库佩达之池（1/1）"):
     return TextHit(text, 0.99, x, y, 0.02, 0.03)
 
 
+@pytest.mark.parametrize("route,success", [
+    ([(173, 210), (154, 161), None, (137, 117), (108, 71)], True),
+    ([(173, 210), (170, 185), None], False),
+    ([(115, 160)], False),
+])
+async def test_bookshop_street_only_crosses_occlusion_from_verified_route(monkeypatch, route, success):
+    controls = SimpleNamespace(key_down=AsyncMock(), key_up=AsyncMock(), hold=AsyncMock())
+    game = SimpleNamespace(browser=SimpleNamespace(input=controls), ctx=SimpleNamespace(log=Mock()),
+                           markers=AsyncMock(side_effect=[
+                               [hit(xy[0]/1920, xy[1]/1080)] if xy else [] for xy in route]))
+    monkeypatch.setattr(fountain.asyncio, "sleep", AsyncMock())
+    if success:
+        await fountain.run_bookshop_street(game)
+    else:
+        with pytest.raises(TaskError):
+            await fountain.run_bookshop_street(game)
+    if len(route) > 1:
+        controls.key_down.assert_awaited_once_with("w")
+        controls.key_up.assert_awaited_once_with("w")
+    else:
+        controls.key_down.assert_not_awaited()
+
+
+async def test_bookshop_occlusion_expires_and_releases_forward(monkeypatch):
+    now = 0.0
+
+    async def sleep(seconds):
+        nonlocal now
+        now += seconds
+
+    game = game_stub()
+    observations = iter([[hit(173 / 1920, 210 / 1080)], [hit(157 / 1920, 166 / 1080)]])
+    game.markers = AsyncMock(side_effect=lambda *args, **kwargs: next(observations, []))
+    monkeypatch.setattr(fountain, "time", SimpleNamespace(monotonic=lambda: now))
+    monkeypatch.setattr(fountain.asyncio, "sleep", sleep)
+    with pytest.raises(TaskError) as caught:
+        await fountain.run_bookshop_street(game)
+    assert caught.value.code == "route_landmark_missing"
+    assert 12 < now < 13
+    game.browser.input.key_up.assert_awaited_once_with("w")
+
+
+async def test_crossing_keeps_moving_past_the_lamp_post(monkeypatch):
+    game = game_stub()
+    game.markers = AsyncMock(side_effect=[
+        [hit(184 / 1920, 220.5 / 1080)], [hit(177 / 1920, 205.5 / 1080)],
+        [hit(170 / 1920, 212 / 1080)],
+    ])
+    monkeypatch.setattr(fountain.asyncio, "sleep", AsyncMock())
+    await fountain.route_checkpoint(game, "minimap_bookshop", fountain.STREET_START, "a",
+                                    limit=15, label="路口横移")
+    assert game.markers.await_count == 3
+    game.browser.input.key_down.assert_awaited_once_with("a")
+    game.browser.input.key_up.assert_awaited_once_with("a")
+
+
+@pytest.mark.parametrize("last,arrives", [((115, 168), True), ((104, 146.5), False)])
+async def test_pool_lane_uses_cloud_margin_and_stops_after_passing(monkeypatch, last, arrives):
+    game = game_stub()
+    game.markers = AsyncMock(side_effect=[
+        [hit(125 / 1920, 199.5 / 1080)], [hit(last[0] / 1920, last[1] / 1080)],
+    ])
+    monkeypatch.setattr(fountain.asyncio, "sleep", AsyncMock())
+    move = fountain.route_checkpoint(game, "minimap_fountain", fountain.PARK_LEFT, "a",
+                                     sprint=True, limit=10, label="池边横移")
+    if arrives:
+        await move
+    else:
+        with pytest.raises(TaskError, match="池边横移"):
+            await move
+    game.browser.input.hold.assert_awaited_once_with("Shift", .08)
+    game.browser.input.key_up.assert_awaited_once_with("a")
+
+
+@pytest.mark.parametrize("bench,clears", [(True, True), (True, False), (False, False)])
+async def test_park_obstruction_only_detours_once_on_sit_prompt(monkeypatch, bench, clears):
+    game = game_stub()
+    game.find = AsyncMock(return_value=hit() if bench else None)
+    obstructed = hit(111 / 1920, 209 / 1080)
+    target = hit(125 / 1920, 187.5 / 1080)
+    game.markers = AsyncMock(side_effect=[[obstructed]] * 2 + [[target if clears else obstructed]] * 3)
+    now = 0.0
+
+    async def sleep(seconds):
+        nonlocal now
+        now += 2.1
+
+    monkeypatch.setattr(fountain, "time", SimpleNamespace(monotonic=lambda: now))
+    monkeypatch.setattr(fountain.asyncio, "sleep", sleep)
+    move = fountain.route_checkpoint(game, "minimap_fountain", fountain.PARK_FRONT,
+                                     "w", limit=35, label="公园入口")
+    if clears:
+        await move
+    else:
+        with pytest.raises(TaskError, match="移动受阻"):
+            await move
+    assert [c.args for c in game.browser.input.hold.await_args_list] == ([("a", 1)] if bench else [])
+    game.click_text.assert_not_awaited()
+    assert game.browser.input.key_up.await_args.args == ("w",)
+
+
+async def test_pool_approach_requires_named_allowance_and_releases_forward(monkeypatch):
+    game = game_stub()
+    monkeypatch.setattr(fountain, "allowance", AsyncMock(side_effect=[None, (0, hit())]))
+    monkeypatch.setattr(fountain.asyncio, "sleep", AsyncMock())
+    assert await fountain.reach_pool(game) == {"remaining": 0}
+    game.browser.input.key_down.assert_awaited_once_with("w")
+    game.browser.input.key_up.assert_awaited_once_with("w")
+
+
+@pytest.mark.parametrize("labels,phone_count", [([], 1), ([.4, .5], 1), ([.55], 2), ([.55], 1)])
+async def test_district_phone_requires_one_label_and_one_map_icon(labels, phone_count):
+    phone = hit()
+    game = SimpleNamespace(press=AsyncMock(), wait_text=AsyncMock(), tap=AsyncMock(),
+                           texts=AsyncMock(return_value=[hit(x, .4, "绘空町") for x in labels]),
+                           markers=AsyncMock(return_value=[phone] * phone_count))
+    result = await fountain.district_phone(game)
+    if len(labels) == 1:
+        marker, region = game.markers.await_args.args
+        assert marker == "map_phone" and region == pytest.approx((.479, .453, .048, .078))
+        assert result is (phone if phone_count == 1 else None)
+    else:
+        assert result is None
+        game.markers.assert_not_awaited()
+    game.tap.assert_awaited_once_with(.05, .59, settle=1)
+
+
 @pytest.mark.parametrize("already_checked", [False, True])
 async def test_story_skip_checks_today_once_before_confirming(monkeypatch, already_checked):
     game = SimpleNamespace(find=AsyncMock(return_value=True), frame=AsyncMock(), markers=AsyncMock(return_value=[]),

@@ -100,6 +100,7 @@ class DirectionHold:
         self.held = False
         self.deadline = 0.0
         self.started = 0.0
+        self.released_at = 0.0
         self.seconds = 0.0
         self.lock = asyncio.Lock()
 
@@ -124,7 +125,8 @@ class DirectionHold:
         async with self.lock:
             if self.held:
                 await self.controls.key_up(self.key)
-                self.seconds += time.monotonic() - self.started
+                self.released_at = time.monotonic()
+                self.seconds += self.released_at - self.started
                 self.held = False
 
     async def watch(self):

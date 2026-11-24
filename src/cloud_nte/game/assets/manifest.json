@@ -135,6 +135,15 @@
     ],
     "sha256": "54640cdf91680df81810113eea920fdfc44628fd9efa987fcf9cb0c3ef8e7f09"
   },
+  "counter_digit_2_dessert": {
+    "file": "counter_digit_2_dessert.png",
+    "kind": "isolated_counter_glyph_mask",
+    "capture_date": "2026-11-24",
+    "source": "Pink numerator from a 2/7 counter in the Cold Dessert domain. Isolated foreground with 8px white padding, resized 4x.",
+    "source_reference_frame": [1920, 1080],
+    "source_tile_size": [270, 119],
+    "sha256": "6e921362f44e62553ff61c2d505612ceba61e0461c01ddae5ca339025fc984ab"
+  },
   "counter_digit_6": {
     "file": "counter_digit_6.png",
     "kind": "isolated_counter_glyph_mask",
@@ -149,6 +158,23 @@
       119
     ],
     "sha256": "711078a3549dd5f318f3887e217b444fcfa1b498ac675fd0ebdf1db3c08316a9"
+  },
+  "counter_digit_6_white": {
+    "file": "counter_digit_6_white.png",
+    "kind": "isolated_counter_glyph_mask",
+    "capture_date": "2026-11-24",
+    "source": "White denominator from the 0/6 counter in the Surprise Party domain, frame 39798. Isolated foreground with 8px white padding, resized 4x.",
+    "source_reference_frame": [1920, 1080],
+    "source_tile_size": [270, 119],
+    "sha256": "cb9c30af620938e1120cc281f4aef8acc6e00d3e522c09397dc8a484bca0c024"
+  },
+  "domain_counter_heading": {
+    "file": "domain_counter_heading.png",
+    "kind": "domain_hud_heading",
+    "capture_date": "2026-11-24",
+    "source": "Fixed objective icon and heading, cropped above the changing enemy count in Surprise Party.",
+    "source_reference_frame": [1920, 1080],
+    "sha256": "938fdcbd08fe3dafddfad425fb743b346a9f6eb3b9d86a59cf8c76d3d7f43aca"
   },
   "counter_digit_7": {
     "file": "counter_digit_7.png",

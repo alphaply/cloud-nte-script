@@ -15,6 +15,7 @@ from cloud_nte.game.combat.combat_capture import ATLAS_SIZE, TILES, VideoTiles
 from cloud_nte.game.combat.combat_observer import (
     CombatObserver,
     counter_progress,
+    domain_heading_visible,
     match_counter_digit,
     split_counter_digits,
 )
@@ -57,6 +58,54 @@ def test_heading_and_visible_diagonal_slash_are_both_required():
     without_slash = pixels.copy()
     without_slash[65:89, 69:80] = 0
     assert split_counter_digits(without_slash, raw) is None
+
+
+def test_normal_domain_combat_survives_missing_digits_only_with_current_battle_hud():
+    pixels, _ = captured_counter()
+    pixels[60:] = 0
+    observer = CombatObserver(SimpleNamespace())
+    observer.hud = SimpleNamespace(active_slot=3, health_ratio=.7)
+    tiles = as_tiles(pixels)
+    assert observer.matches(tiles)
+    assert observer.input_allowed(tiles, True) and observer.progress is None
+    observer.progress = (4, 4)
+    assert not observer.input_allowed(tiles, True)
+    observer.progress = None
+    observer.hud.health_ratio = None
+    assert not observer.input_allowed(tiles, observer.matches(tiles))
+    for section in (slice(0, 40), slice(40, 185)):
+        occluded = pixels.copy()
+        occluded[:, section] = 0
+        assert not domain_heading_visible(occluded)
+
+
+async def test_unreadable_count_after_timeout_keeps_fighting_until_success_is_observed():
+    pixels, raw = captured_counter()
+    pixels[60:] = 0
+    expired = -100.0
+    game = SimpleNamespace(current=None, find=AsyncMock(side_effect=[None, None, True]))
+    observer = CombatObserver(game)
+    observer.latest = as_tiles(pixels)
+    observer.hud = SimpleNamespace(active_slot=3, health_ratio=.7, health_approximate=False)
+    observer.matches(observer.latest)
+    observer.read_pixels = AsyncMock(return_value={**raw, "texts": ["剩余敌人数", "076"]})
+    observer.missing_since = expired
+    observer.request.set()
+    task = asyncio.create_task(observer._status())
+    try:
+        for _ in range(80):
+            await asyncio.sleep(.01)
+            if observer.missing_since is None or observer.error:
+                break
+        observer.check()
+        assert observer.missing_since is None and observer.outcome is None
+        assert observer.input_allowed(observer.latest, observer.matches(observer.latest))
+        observer.request.set()
+        await asyncio.wait_for(task, 2)
+        assert observer.outcome == "cleared"
+    finally:
+        task.cancel()
+        await asyncio.gather(task, return_exceptions=True)
 
 
 @pytest.mark.parametrize("text", ["4/0", "5/4", "0/101", "014", "044", "编号0/4"])
@@ -126,6 +175,8 @@ async def test_fallback_status_builds_visual_anchors_but_complete_count_needs_vi
     "fixture,expected,calls",
     [
         ("chessboard", (0, 4), 2),
+        ("surprise_party", (0, 6), 2),
+        ("cold_dessert", (2, 7), 1),
         ("kaleidoscope", (0, 5), 2),
         ("liquid_dream_start", (0, 7), 1),
         ("liquid_dream_four", (4, 7), 1),

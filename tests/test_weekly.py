@@ -93,6 +93,48 @@ def test_allowance_preserves_ocr_detection_boundaries(texts, expected):
     assert weekly.parse_allowance(texts) == expected
 
 
+@pytest.mark.parametrize("second", [(0, 1), (0, 7), None])
+async def test_weekly_counter_rechecks_an_unexpected_enemy_total(monkeypatch, second):
+    from cloud_nte.game.combat import combat
+
+    read = AsyncMock(side_effect=[(0, 7), second])
+    monkeypatch.setattr(combat, "encounter_progress", read)
+
+    async def probe(game, config, *, evidence_prefix, progress_reader):
+        return await progress_reader(game)
+
+    monkeypatch.setattr(combat, "fight", probe)
+    reading = weekly.boss_encounter(SimpleNamespace(), "讨债人", RoutineConfig())
+    if second == (0, 7):
+        with pytest.raises(TaskError) as error:
+            await reading
+        assert error.value.code == "weekly_encounter_unconfirmed"
+    else:
+        assert await reading == second
+    assert read.await_count == 2
+
+
+@pytest.mark.parametrize("wrong_cost", [False, True])
+async def test_weekly_entry_rereads_missing_fee_and_allowance_without_replaying_input(monkeypatch, wrong_cost):
+    def hits(*labels):
+        return [TextHit(text, .99, .8, .85, .04, .02) for text in labels]
+
+    monkeypatch.setattr(navigation, "approach_interaction", AsyncMock())
+    monkeypatch.setattr(navigation, "entry_phase", Mock())
+    frames = [hits("x40")] if wrong_cost else [[], hits("x60"), [], hits("x60"), hits("本周领取奖励次数", "2/3")]
+    game = SimpleNamespace(wait_text=AsyncMock(), texts=AsyncMock(side_effect=frames), click_text=AsyncMock())
+    entering = weekly.open_entry(game, {"target_name": "讨债人", "arena_name": "入口"}, 2)
+    if wrong_cost:
+        with pytest.raises(TaskError) as error:
+            await entering
+        assert error.value.code == "weekly_cost_unconfirmed"
+    else:
+        assert await entering == 2
+    assert game.texts.await_count == len(frames)
+    navigation.approach_interaction.assert_awaited_once()
+    game.click_text.assert_not_awaited()
+
+
 @pytest.mark.parametrize(
     "remaining,actual,probe", [(3, 0, False), (0, 0, False), (3, 3, False), (0, 0, True)]
 )

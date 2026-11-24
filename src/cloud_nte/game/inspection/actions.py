@@ -167,6 +167,12 @@ async def acceptance_probe(game, command):
     import json
     from importlib import import_module, reload
 
+    # A batch reuses its browser. Refresh camera code and its importers
+    # together between targets, before any movement or frame reader starts.
+    for name in ("common.movement", "modules.overworld.overworld_field", "modules.stamina.reward_navigation",
+                 "modules.stamina.hunter_rewards", "modules.stamina.weekly_reward",
+                 "modules.stamina.hunter_combat", "modules.stamina.weekly"):
+        reload(import_module("cloud_nte.game." + name))
     module = reload(import_module("cloud_nte.game.modules.stamina.diagnostics"))
     previous_id = game.ctx.run_id
     category = command.get("target", {}).get("category", "unknown")
@@ -254,6 +260,7 @@ async def stamina_rehearsals(game, command):
             result = await acceptance_probe(game, {
                 "target": target, "config": command.get("config", {}), "exit_after": True,
                 "full_hunter_entry": command.get("full_hunter_entry") is True,
+                "inspect_weekly_reward": command.get("inspect_weekly_reward") is True,
                 "show_panel_seconds": command.get("show_panel_seconds", 0),
             })
         except TaskError as error:
@@ -403,11 +410,16 @@ async def weekly_recover_panel(game, command):
 
     weekly = reload(import_module("cloud_nte.game.modules.stamina.weekly_reward"))
     name = command["target_name"]
-    receipt = json.loads((game.ctx.artifact_dir / "acceptance_probe_result.json").read_text(encoding="utf8"))
+    run = command.get("run_id")
+    if run is not None and not (isinstance(run, str) and run.isascii() and run.isdigit()):
+        raise ValueError("巡礼演练编号须为数字")
+    filename = f"acceptance_weekly_{run}.json" if run is not None else "acceptance_probe_result.json"
+    receipt = json.loads((game.ctx.artifact_dir / filename).read_text(encoding="utf8"))
     if (receipt.get("target", {}).get("target_name") != name or receipt.get("entry_allowance") != 0
             or receipt.get("failure_code") != "weekly_reward_unreachable"
             or receipt.get("claim_submitted") is not False
-            or receipt.get("combat", {}).get("encounter", {}).get("end_evidence") != "challenge_success"):
+            or not receipt.get("combat", {}).get("cleared")
+            or not receipt.get("cleared_instance_retained")):
         raise TaskError("weekly_recovery_mismatch", "没有对应的已清场零次数演练记录")
     info = {"target_name": name, "reward_cost": 60}
     result = {"target_name": name, "claim_submitted": False}
@@ -421,7 +433,13 @@ async def weekly_recover_panel(game, command):
             result["after_f_evidence"] = await game.capture_evidence("weekly_after_f")
     async with reward_input_audit(game, result, allow_f=False):
         await inspect_panel(game, "weekly", info)
-        result.update(reward_dialog_verified=True, reward_evidence=await game.capture_evidence("weekly_resumed_panel"))
+        result.update(reward_dialog_verified=True, reward_evidence=await game.capture_evidence(f"weekly_resumed_panel_{time.time_ns()}"))
+    if command.get("exit_after") is True:
+        from cloud_nte.game.modules.stamina.diagnostics import exit_rehearsal
+        from cloud_nte.planning.routine import FarmTarget
+
+        await exit_rehearsal(game, FarmTarget.model_validate(receipt["target"]), result)
+        result["returned_to_map"] = True
     return result
 
 
@@ -436,18 +454,31 @@ async def hunter_recover_panel(game, command):
     )
     from cloud_nte.game.modules.stamina.hunter_rewards import approach_reward, read_reward_prompt
     from cloud_nte.game.modules.stamina.reward_navigation import open_reward_panel
-    from cloud_nte.game.modules.stamina.reward_panel import inspect_panel
+    from cloud_nte.game.modules.stamina.reward_panel import inspect_panel, panel_visible
     from cloud_nte.planning.routine import CombatConfig, FarmTarget
 
     name = command["target_name"]
     receipt = json.loads((game.ctx.artifact_dir / "stamina_rehearsals_result.json").read_text(encoding="utf8"))
     last = (receipt.get("results") or [{}])[-1]
-    if (last.get("target", {}).get("target_name") != name or last.get("claim_submitted") is not False
-            or last.get("failure_code") not in {"hunter_result_unconfirmed", "hunter_reward_unreachable"}):
+    panel_retry = (last.get("last_safe_phase") == "reward_interaction" and
+                   last.get("failure_code") in {"reward_cost_changed", "reward_cost_unreadable", "reward_panel_unknown"})
+    if (last.get("target") != {"category": "hunter", "target_name": name} or last.get("claim_submitted") is not False
+            or not (panel_retry or last.get("failure_code") in {"hunter_result_unconfirmed", "hunter_reward_unreachable"})):
         raise TaskError("hunter_recovery_mismatch", "没有对应目标的现场回执")
     target = FarmTarget(category="hunter", target_name=name)
     info = TARGET_INFO["hunter"][name]
     await game.browser.input.release()
+    if panel_retry:
+        result = {"target": target.model_dump(), "claim_submitted": False}
+        async with reward_input_audit(game, result, allow_f=False):
+            if not await panel_visible(game):
+                raise TaskError("hunter_recovery_mismatch", "现场未确认上次保留的追猎领奖弹窗")
+            panel = await inspect_panel(game, "hunter", {"target_name": name, "reward_cost": info["stamina_cost"]})
+            result.update(reward_dialog_verified=True, last_safe_phase="reward_panel", cost=panel.offers[0].cost,
+                          reward_evidence=await game.capture_evidence(f"hunter_resumed_{time.time_ns()}"))
+        await exit_rehearsal(game, target, result)
+        result["returned_to_map"] = True
+        return result
     combat = None
     if not await scan_arena_drop(game):
         observer = HunterObserver(game, name)
@@ -911,7 +942,33 @@ async def overworld_scout(game, command):
 
 
 
+async def bagel_feed_probe(game, command):
+    from importlib import reload
+
+    from cloud_nte.game.modules.bagel import bagel_social
+    from cloud_nte.game.modules.bagel.bagel import SORT, enter_feed
+
+    social = reload(bagel_social)
+    await enter_feed(game)
+    await social.open_latest(game)
+    posts = []
+
+    async def inspect(item, card):
+        number, _, _ = item
+        posts.append({"number": number, "title": card.title,
+                      "like": social.heart_state((await game.frame()).pixels),
+                      "follow": await social.follow_state(game)})
+        await game.capture_evidence(f"bagel_feed_detail_{len(posts)}", fresh=False, required=True)
+        return len(posts) == 2
+
+    reason = await social.walk_posts(game, "最新", SORT, (.165, .28, .827, .69),
+                                     pages=3, cards_per_page=1, visit=inspect)
+    different = len({post["number"] for post in posts}) == 2
+    return {"verified": different, "posts": posts, "reason": reason, "submitted": False}
+
+
 HANDLERS = {
+    "bagel_feed_probe": bagel_feed_probe,
     "audio_probe": audio_probe,
     "overworld_checklist": overworld_checklist,
     "overworld_scout": overworld_scout,

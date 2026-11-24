@@ -9,6 +9,65 @@ from cloud_nte.planning.routine import CombatConfig, FarmTarget, RoutineConfig
 from cloud_nte.runtime.browser import TaskError
 
 
+@pytest.mark.parametrize("image,expected", [("hunter_rider_backlit_exit", True), ("hunter_rider_world_hud", False)])
+def test_rider_arena_exit_over_bright_scenery(image, expected):
+    import cv2
+    import numpy as np
+
+    pixels = np.zeros((1080, 1920, 3), dtype=np.uint8)
+    pixels[:96, :134] = cv2.imread(f"tests/fixtures/{image}.png")
+    assert hunter_combat.hunter_arena_visible(SimpleNamespace(pixels=pixels)) is expected
+
+
+@pytest.mark.parametrize("next_arena,expected_calls", [(True, 2), (False, 1)])
+async def test_arena_approach_rechecks_missing_hud_while_stopped(monkeypatch, next_arena, expected_calls):
+    from cloud_nte.game.common.movement import HoldResult
+
+    game = SimpleNamespace(ctx=SimpleNamespace(log=Mock()), frame=AsyncMock(return_value=next_arena))
+    observer = SimpleNamespace(read_encounter=AsyncMock(return_value=(0, 1)))
+    limits = []
+
+    async def approach(game, probe, *, max_seconds, lease_seconds):
+        limits.append(max_seconds)
+        return HoldResult("matched", value=await probe(len(limits) == 2), moved=.5)
+
+    monkeypatch.setattr(hunter_combat, "hunter_arena_visible", bool)
+    monkeypatch.setattr(hunter_combat, "hold_forward_until", approach)
+    if next_arena:
+        await hunter_combat.approach_arena_boss(game, observer)
+        assert limits == [4.5, 4.0]
+        observer.read_encounter.assert_awaited_once()
+    else:
+        with pytest.raises(TaskError) as error:
+            await hunter_combat.approach_arena_boss(game, observer)
+        assert error.value.code == "hunter_arena_unconfirmed"
+        observer.read_encounter.assert_not_awaited()
+    assert len(limits) == expected_calls
+
+
+@pytest.mark.parametrize("drop_at", [0, 4, 12, None])
+async def test_scan_arena_drop_observes_every_turn_including_the_last(monkeypatch, drop_at):
+    import numpy as np
+    from cloud_nte.game.modules.overworld.overworld_field import CameraSweep
+
+    frame = SimpleNamespace(pixels=np.zeros((1080, 1920, 3), np.uint8))
+    game = SimpleNamespace(frame=AsyncMock(return_value=frame))
+    count = 0
+
+    async def rotate(sweep, game, still_searching):
+        nonlocal count
+        count += 1
+        sweep.attempts += 1
+
+    monkeypatch.setattr(CameraSweep, "reward_step", rotate)
+    monkeypatch.setattr(hunter_combat, "hunter_arena_visible", lambda _: True)
+    monkeypatch.setattr(hunter_combat, "interaction_key_visible", lambda _: False)
+    monkeypatch.setattr(hunter_combat, "reward_waypoint", lambda _: count == drop_at)
+    assert await hunter_combat.scan_arena_drop(game) is (drop_at is not None)
+    assert count == (12 if drop_at is None else drop_at)
+    assert game.frame.await_count == count + 1
+
+
 @pytest.fixture
 def workflow(monkeypatch):
     game = SimpleNamespace(
@@ -66,6 +125,26 @@ async def test_ambiguous_debit_stops_round_and_other_stamina_steps(workflow):
     hunter.combat_probe.assert_not_awaited()
     with pytest.raises(TaskError, match="停止后续"):
         run_ledger(game, config)
+
+
+@pytest.mark.parametrize("still_open", [False, True])
+async def test_unsubmitted_reward_is_cancelled_before_retreat(workflow, monkeypatch, still_open):
+    game, *_ = workflow
+    game.capture_evidence = AsyncMock(return_value="reward.png")
+    game.find = AsyncMock(side_effect=[SimpleNamespace(x=.39, y=.66), SimpleNamespace(x=.61, y=.66)])
+    game.tap = AsyncMock()
+    monkeypatch.setattr(hunter, "panel_visible", AsyncMock(side_effect=[True, still_open]))
+    hunter.claim_reward.side_effect = TaskError("reward_cost_changed", "领奖费用不符")
+    with pytest.raises(TaskError, match="领奖费用不符") as exc:
+        await hunter.hunter_round(*workflow)
+    game.tap.assert_awaited_once_with(.39, .66)
+    assert exc.value.details["reward_screenshot"] == "reward.png"
+    if still_open:
+        assert exc.value.details["retreat_error"] == "hunter_dialog_still_open"
+        hunter.teleport_nearby_tower.assert_not_awaited()
+    else:
+        assert exc.value.code == "reward_cost_changed"
+        hunter.teleport_nearby_tower.assert_awaited_once()
 
 
 async def test_missing_balance_after_submit_is_fatal_and_never_replayed(workflow):

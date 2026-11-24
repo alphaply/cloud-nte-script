@@ -1,7 +1,7 @@
 import asyncio
 from pathlib import Path
 from types import SimpleNamespace
-from unittest.mock import Mock
+from unittest.mock import AsyncMock, Mock
 
 import numpy as np
 import pytest
@@ -19,6 +19,24 @@ from cloud_nte.game.combat.automatic_combat import DODGE_KEYS, dodge_key_receipt
 from cloud_nte.game.combat.basic_attack import basic_attack
 from cloud_nte.game.combat.rotation import Decision
 from cloud_nte.runtime.browser import InputController, TaskError
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("after", ["centered", "locked", "covered", "uncentered"])
+async def test_confirm_mouse_landing_before_attack(after):
+    surface = dict(x=100, y=60, target="gamePlayLayer", locked=False, centered=False)
+    final = None if after == "covered" else {**surface, "locked": after == "locked", "centered": after == "centered"}
+    page = SimpleNamespace(mouse=AsyncMock(), evaluate=AsyncMock(side_effect=[surface, surface, final, {}]))
+    game = SimpleNamespace(browser=SimpleNamespace(page=page), ctx=SimpleNamespace(emit=Mock()))
+    if after in {"covered", "uncentered"}:
+        with pytest.raises(TaskError) as error:
+            await basic_attack(game, .01, sleep=AsyncMock())
+        assert error.value.code == "combat_surface_changed"
+        page.mouse.down.assert_not_awaited()
+    else:
+        await basic_attack(game, .01, sleep=AsyncMock())
+        page.mouse.down.assert_awaited_once()
+        page.mouse.up.assert_awaited_once()
 
 
 def test_audio_match_ignores_silence_and_unrelated_noise():

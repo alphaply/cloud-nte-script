@@ -7,25 +7,36 @@ import cv2
 
 from cloud_nte.game.combat.basic_attack import basic_attack
 from cloud_nte.game.combat.combat_capture import TILES
-from cloud_nte.game.combat.combat_observer import counter_progress, read_counter_pixels
+from cloud_nte.game.combat.combat_observer import counter_progress, domain_heading_visible, read_counter_pixels
 from cloud_nte.game.common.targets import engage_visible_enemy
 from cloud_nte.game.common.visual import VisualGame
 from cloud_nte.planning.routine import CombatConfig
 from cloud_nte.runtime.browser import TaskError
 
 
-async def encounter_progress(game: VisualGame) -> tuple[int, int] | None:
-    frame = await game.frame(fresh=True)
+def domain_counter_tile(frame):
     pixels = frame.pixels
     if pixels.shape[:2] != (1080, 1920):
         pixels = cv2.resize(pixels, (1920, 1080), interpolation=cv2.INTER_AREA)
     x, y, width, height, _, _ = TILES["counter"]
+    return pixels[y : y + height, x : x + width]
+
+
+async def encounter_progress(game: VisualGame) -> tuple[int, int] | None:
+    counter = domain_counter_tile(await game.frame(fresh=True))
 
     async def read_pixels(crop):
         return await asyncio.to_thread(game.vision.text, crop)
 
-    result = await read_counter_pixels(pixels[y : y + height, x : x + width], read_pixels)
+    game.domain_combat_heading = domain_heading_visible(counter)
+    result = await read_counter_pixels(counter, read_pixels)
     return counter_progress(result)[0]
+
+
+def battle_active(game, progress, progress_reader):
+    if progress is not None:
+        return progress[0] < progress[1]
+    return progress_reader is None and getattr(game, "domain_combat_heading", False)
 
 
 async def fight(
@@ -50,11 +61,11 @@ async def fight(
     progress = await read(game)
     # The arena heading can render before its numeric counter during the fade-in.
     for _ in range(6):
-        if progress is not None:
+        if progress is not None or battle_active(game, progress, progress_reader):
             break
         await asyncio.sleep(0.5)
         progress = await read(game)
-    if progress is None:
+    if progress is None and not battle_active(game, progress, progress_reader):
         raise TaskError("combat_not_confirmed", "未确认异象界域的敌人计数，未发送战斗输入")
     start = time.monotonic()
     cycles = 0
@@ -64,7 +75,7 @@ async def fight(
     try:
         # Domain spawn points face their arena. Advance in a bounded burst before
         # starting skills; no unbounded movement while image recognition is slow.
-        if progress[0] == 0 and advance:
+        if advance and (progress is None or progress[0] == 0):
             await engage_visible_enemy(game, initial=True)
         game.current = None
         while time.monotonic() - start < config.timeout_seconds:
@@ -82,7 +93,7 @@ async def fight(
                     "cycles": cycles,
                     "elapsed_seconds": round(time.monotonic() - start, 1),
                 }
-            if progress is None or progress[0] >= progress[1]:
+            if not battle_active(game, progress, progress_reader):
                 missing_since = missing_since or time.monotonic()
                 if time.monotonic() - missing_since > 10:
                     raise TaskError(
@@ -99,7 +110,7 @@ async def fight(
                 last_change = time.monotonic()
             for action in config.actions:
                 observed = await read(game)
-                if observed is None or observed[0] >= observed[1]:
+                if not battle_active(game, observed, progress_reader):
                     break
                 await game.checkpoint()
                 if action.key == "attack":
@@ -110,7 +121,8 @@ async def fight(
                 await asyncio.sleep(action.wait_seconds)
             cycles += 1
             if cycles % 5 == 0:
-                game.ctx.log(f"战斗进行中：计数 {progress[0]}/{progress[1]}，动作循环 {cycles}")
+                count = f"{progress[0]}/{progress[1]}" if progress else "数字暂不可读"
+                game.ctx.log(f"战斗进行中：计数 {count}，动作循环 {cycles}")
         await game.capture_evidence(evidence_prefix + "_timeout")
         raise TaskError("combat_timeout", "达到单场战斗超时，停止当前挑战")
     finally:

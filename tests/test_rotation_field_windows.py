@@ -82,9 +82,18 @@ def test_unknown_character_keeps_four_second_limit_and_first_visit_scan():
     planner = RotationPlanner(("新角色甲", "新角色乙"), CombatConfig(auto_dodge=False))
     assert planner.slots[1].profile.field_seconds == 4
     act(planner, 1, 100)
-    assert planner.decide(hud(1, e=False), 103.9).kind == "attack"
+    assert act(planner, 1, 103.9).kind == "attack"
     switch = planner.decide(hud(1, e=True), 104)
     assert switch.kind == "switch" and switch.slot == 2
+
+
+def test_generic_character_gets_two_delivered_attacks_after_long_skill_animation():
+    planner = RotationPlanner(("曳尔沐", "明音凛"), CombatConfig(auto_dodge=False))
+    assert act(planner, 1, 100, e=True).kind == "skill"
+    # No actionable frame until after the field limit.
+    assert act(planner, 1, 109).kind == "attack"
+    assert act(planner, 1, 109.2).kind == "attack"
+    assert act(planner, 1, 109.4).cause == "field_limit"
 
 
 @pytest.mark.parametrize("cooldown", [None, 0.0, 6.0])

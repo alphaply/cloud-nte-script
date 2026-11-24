@@ -23,6 +23,31 @@ def white_mask(pixels):
     return (((hsv[:, :, 1] < 80) & (hsv[:, :, 2] > 185)) * 255).astype(np.uint8)
 
 
+def heading_masks(pixels):
+    h, s, v = cv2.split(cv2.cvtColor(pixels, cv2.COLOR_BGR2HSV))
+    icon = (h > 80) & (h < 105) & (s > 140) & (v > 100)
+    title = (s < 75) & (v > 180)
+    return icon.astype(np.uint8), title.astype(np.uint8)
+
+
+@lru_cache(maxsize=1)
+def domain_heading_template():
+    path = Path(__file__).resolve().parents[1] / "assets" / "domain_counter_heading.png"
+    icon, title = heading_masks(cv2.imread(str(path)))
+    return icon[:, :39], title[:, 39:]
+
+
+def domain_heading_visible(counter):
+    """Match the cyan domain icon and the fixed heading at the same offset."""
+    if counter.shape[:2] != (119, 270):
+        return False
+    icon, title = heading_masks(counter[14:61, :190])
+    icon_ref, title_ref = domain_heading_template()
+    icon_scores = cv2.matchTemplate(icon[:, :47], icon_ref, cv2.TM_CCOEFF_NORMED)
+    title_scores = cv2.matchTemplate(title[:, 39:], title_ref, cv2.TM_CCOEFF_NORMED)
+    return bool(np.any((icon_scores >= .87) & (title_scores >= .88)))
+
+
 def text_hits(result, name):
     x, y, _, _, _, _ = TILES[name]
     return [
@@ -162,12 +187,12 @@ def normalized_digit_mask(crop):
 def counter_digit_templates():
     """Use same-renderer digit samples from the captured counter tiles."""
     templates = []
-    for digit in ("0", "2", "4", "6", "7"):
-        path = Path(__file__).resolve().parents[1] / "assets" / f"counter_digit_{digit}.png"
+    for sample in ("0", "2", "2_dessert", "4", "6", "6_white", "7"):
+        path = Path(__file__).resolve().parents[1] / "assets" / f"counter_digit_{sample}.png"
         if path.is_file():
             crop = cv2.imread(str(path), cv2.IMREAD_GRAYSCALE)
             if crop is not None and (normalized := normalized_digit_mask(crop)):
-                templates.append((digit, *normalized))
+                templates.append((sample.split("_")[0], *normalized))
     return templates
 
 
@@ -176,14 +201,14 @@ def match_counter_digit(crop):
     if normalized is None:
         return None
     mask, aspect = normalized
-    matches = []
+    best_by_digit = {}
     for digit, template, reference_aspect in counter_digit_templates():
         if not 0.9 <= aspect / reference_aspect <= 1.1:
             continue
         intersection = np.count_nonzero(mask & template)
         union = np.count_nonzero(mask | template)
-        matches.append((intersection / max(1, union), digit))
-    matches.sort(reverse=True)
+        best_by_digit[digit] = max(best_by_digit.get(digit, 0), intersection / max(1, union))
+    matches = sorted(((score, digit) for digit, score in best_by_digit.items()), reverse=True)
     if not matches or matches[0][0] < 0.94:
         return None
     if len(matches) > 1 and matches[0][0] - matches[1][0] < 0.12:
@@ -254,6 +279,7 @@ class CombatObserver:
         self.latest = self.hud = None
         self.gate = False
         self.anchors = []
+        self.heading_visible = False
         self.error = self.outcome = self.progress = None
         self.request = asyncio.Event()
         self.tasks = []
@@ -282,9 +308,11 @@ class CombatObserver:
         )
 
     def needs_reference(self):
-        return not self.anchors
+        return not self.anchors and not self.heading_visible
 
     def input_allowed(self, tiles, visible):
+        if self.heading_visible and self.hud and self.hud.active_slot and self.hud.health_ratio:
+            return self.progress is None or self.progress[0] < self.progress[1]
         return visible and self.progress is not None and self.progress[0] < self.progress[1]
 
     async def start(self):
@@ -306,6 +334,9 @@ class CombatObserver:
                 raise task.exception()
 
     def matches(self, tiles):
+        self.heading_visible = domain_heading_visible(tiles.tile("counter"))
+        if self.heading_visible and self.hud and self.hud.active_slot and self.hud.health_ratio:
+            return True
         if not self.anchors:
             return False
         mask = white_mask(tiles.tile("counter"))
@@ -422,13 +453,23 @@ class CombatObserver:
                 if tiles is None:
                     await asyncio.sleep(0.1)
                     continue
-                result = await self.read_counter(tiles)
+                # The number is optional telemetry on an independently identified
+                # domain HUD. Avoid the expensive digit-by-digit fallback there.
+                if self.heading_visible and self.hud and self.hud.active_slot and self.hud.health_ratio:
+                    result = await self.read_pixels(tiles.tile("counter"))
+                else:
+                    result = await self.read_counter(tiles)
                 progress, anchors_at = counter_progress(result)
-                if progress is None and self.anchors and self.progress and self.progress[0] < self.progress[1] and (time.monotonic() - self.anchor_visible_at) < 0.75 and self.counter_misses < 1:
+                heading_only = (progress is None and domain_heading_visible(tiles.tile("counter"))
+                        and self.hud and self.hud.active_slot and self.hud.health_ratio
+                        and (self.progress is None or self.progress[0] < self.progress[1]))
+                if not heading_only and progress is None and self.anchors and self.progress and self.progress[0] < self.progress[1] and (time.monotonic() - self.anchor_visible_at) < 0.75 and self.counter_misses < 1:
                     self.counter_misses += 1
                     await asyncio.sleep(0.12)
                     continue
                 self.counter_misses = 0
+                if progress is None and self.progress and self.progress[0] == self.progress[1]:
+                    progress = self.progress
                 self.progress = progress
                 if progress is not None and progress[0] < progress[1]:
                     mask = white_mask(tiles.tile("counter"))
@@ -462,6 +503,12 @@ class CombatObserver:
                         ["挑战失败", "全员倒下", "队伍全灭"], (0.2, 0.15, 0.6, 0.7), contains=True
                     ):
                         raise TaskError("combat_defeat", "已识别战败状态，停止排轴")
+                    if heading_only:
+                        # Unknown digits are never an outcome. The producer checks the
+                        # objective heading, active character and HP on every new frame.
+                        self.missing_since = None
+                        await asyncio.sleep(.3)
+                        continue
                     self.missing_since = self.missing_since or time.monotonic()
                     if (
                         time.monotonic() - self.missing_since > 12
