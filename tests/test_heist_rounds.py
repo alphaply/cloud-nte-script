@@ -1,7 +1,10 @@
 from contextlib import asynccontextmanager
+from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, Mock, call
 
+import cv2
+import numpy as np
 import pytest
 
 from cloud_nte.game.modules.heist import task
@@ -179,7 +182,7 @@ async def test_five_attempts_include_route_failures(monkeypatch, successful):
         assert at_npc == (count > 1)
         assert at_bank_front is False
         if count not in successful:
-            raise TaskError("heist_route_interrupted", "未看到撤离面板")
+            raise TaskError("heist_route_interrupted", "未看到撤离面板", details={"stages": [{"stage": "entry"}]})
         return {"round_completed": True}
     retreat = AsyncMock()
     monkeypatch.setattr(task, "ensure_bank_map", AsyncMock(return_value=False))
@@ -194,6 +197,24 @@ async def test_five_attempts_include_route_failures(monkeypatch, successful):
     assert {r["round"] for r in result.details["failures"]} == set(range(1, 6)) - successful
     assert retreat.await_count == len(set(range(1, 5)) - successful)
     assert result.status == ("partial" if successful else "failed")
+
+
+async def test_entry_failure_retries_from_world(monkeypatch):
+    @asynccontextmanager
+    async def party(game, config):
+        yield {}
+
+    game = SimpleNamespace(checkpoint=AsyncMock(), ctx=SimpleNamespace(emit=Mock(), log=Mock()))
+    replay = AsyncMock(side_effect=[AbortException("切换未确认"), {"round_completed": True}])
+    monkeypatch.setattr(task, "ensure_bank_map", AsyncMock(return_value=True))
+    monkeypatch.setattr(task, "configured_party", party)
+    monkeypatch.setattr(task, "verify_camera", AsyncMock())
+    monkeypatch.setattr(task, "replay_round", replay)
+    monkeypatch.setattr(task, "retreat_if_inside", AsyncMock())
+    monkeypatch.setattr(task, "record_failure", AsyncMock(return_value={}))
+    await task.heist(game, SimpleNamespace(heist=HeistConfig(max_rounds=2, continue_on_failure=True)))
+    assert [call.kwargs["at_npc"] for call in replay.await_args_list] == [False, False]
+    assert [call.kwargs["at_bank_front"] for call in replay.await_args_list] == [True, False]
 
 
 async def test_missing_npc_sends_no_interaction_or_travel(monkeypatch):
@@ -393,3 +414,33 @@ async def test_cankou_exit1_approach_caps_walk_and_rechecks_briefly(monkeypatch)
     playback.send_key_up.assert_awaited_once_with("w", after_sleep=.30)
     assert walk_limits == [3.50]
     assert timeouts == [None, 1.5]
+
+
+def test_bank_party_confirms_active_shortcut_with_two_pink_portraits():
+    image = cv2.imread(str(Path(__file__).parent / "fixtures" / "heist_bank_party.png"))
+    rows = np.vsplit(image, 4)
+    portraits = [row[:, :111] for row in rows]
+    shortcuts = [row[45:75, 120:150] for row in rows]
+    assert task.vision.active_party_slot(portraits, shortcuts) == 3
+    shortcuts[0] = np.zeros_like(shortcuts[0])
+    assert task.vision.active_party_slot(portraits, shortcuts) is None
+
+
+@pytest.mark.parametrize("offsets,walk", [([None, 42, 0], True), ([None] * 25, False)])
+async def test_bank_walk_requires_visible_aligned_door(monkeypatch, offsets, walk):
+    from cloud_nte.game.modules.daily import fountain
+
+    monkeypatch.setattr(fountain, "recenter", AsyncMock())
+    monkeypatch.setattr(task.vision, "bank_entrance_offset", Mock(side_effect=offsets))
+    mouse = AsyncMock()
+    game = SimpleNamespace(ctx=SimpleNamespace(log=Mock()), browser=SimpleNamespace(input=mouse),
+                           frame=AsyncMock(return_value=SimpleNamespace(pixels=None)))
+    playback = AsyncMock()
+    if walk:
+        await task.walk_from_bank_front(game, playback)
+        assert mouse.move_relative.await_args_list == [call(120, 0), call(42, 0)]
+        assert playback.send_key.await_args_list == [call("w", down_time=10.2), call("d", down_time=1.2)]
+    else:
+        with pytest.raises(TaskError, match="未能对准"):
+            await task.walk_from_bank_front(game, playback)
+        playback.send_key.assert_not_awaited()

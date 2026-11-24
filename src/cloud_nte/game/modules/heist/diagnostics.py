@@ -134,9 +134,18 @@ async def _heist_probe(game, command):
                 raise ValueError("多轮任务需要从入场运行到结算")
             return asdict(await module.heist(game, SimpleNamespace(heist=config)))
         at_npc = command.get("at_npc") is True
-        teleported = False if at_npc else await module.ensure_bank_map(game)
+        if command.get("entrance_panel_only") and not at_npc:
+            await game.ensure_map()
+            await module.teleport_to_bank(game)
+            teleported = True
+        else:
+            teleported = False if at_npc else await module.ensure_bank_map(game)
         async with module.configured_party(game, config) as roles:
             camera = await module.verify_camera(game, config.check_camera)
+            if command.get("entrance_panel_only"):
+                async with module.BrowserHeist(game, roles) as playback:
+                    await module.enter_panel(game, playback, at_npc=at_npc, at_bank_front=teleported)
+                return {"entrance_panel_verified": True}
             if command.get("preflight_only"):
                 return {"camera": camera, "roles": roles}
             try:

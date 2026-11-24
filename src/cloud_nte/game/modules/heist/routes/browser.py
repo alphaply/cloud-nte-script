@@ -9,7 +9,6 @@ from dataclasses import dataclass
 from types import SimpleNamespace
 
 from cloud_nte.game.combat.combat_capture import TILES, VideoTileSource
-from cloud_nte.game.combat.combat_hud import portrait_tiles
 from cloud_nte.game.common.visual import normalized_text
 from cloud_nte.game.modules.heist.routes import vision
 from cloud_nte.game.modules.heist.routes.base import AbortException, Timer
@@ -48,8 +47,9 @@ class BrowserHeist:
         self._dead_fighter_keys = set()
         self.current_fighter = None
         self.source = VideoTileSource(game)
-        portraits = {f"slot{i}": TILES[f"slot{i}"][:4] for i in range(1, 5)}
-        self.source.set_extra_regions({**portraits, **vision.REGIONS}, include_combat=False)
+        party_regions = {key: region[:4] for key, region in TILES.items()
+                        if key.startswith(("slot", "switch"))}
+        self.source.set_extra_regions({**party_regions, **vision.REGIONS}, include_combat=False)
         self.exit1_source = None
         self.video_lock = asyncio.Lock()
         self.latest = None
@@ -67,6 +67,7 @@ class BrowserHeist:
         self.floor = 0
         self.stages = []
         self.interaction_number = 0
+        self.intro_skip_attempts = 0
         self.segment = "入场"
         self.started = time.perf_counter()
         self.recent = deque(maxlen=30)
@@ -375,7 +376,8 @@ class BrowserHeist:
     async def active_slot(self, tile=None):
         if tile is None:
             tile = await self.tiles()
-        return portrait_tiles([tile.tile(f"slot{i}") for i in range(1, 5)])[0]
+        return vision.active_party_slot([tile.tile(f"slot{i}") for i in range(1, 5)],
+                                      [tile.tile(f"switch{i}") for i in range(1, 5)])
 
     async def extract_panel(self):
         return bool(vision.match((await self.tiles()).tile("exit"), "heist_exit_panel"))

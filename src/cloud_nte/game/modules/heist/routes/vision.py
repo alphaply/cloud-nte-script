@@ -8,7 +8,8 @@ from pathlib import Path
 import cv2
 import numpy as np
 
-from cloud_nte.game.combat.combat_hud import reference_frame
+from cloud_nte.game.combat.combat_hud import portrait_tiles, reference_frame
+from cloud_nte.game.combat.combat_signals import switch_available
 
 ROOT = Path(__file__).with_name("assets")
 EXIT1_PROMPT_REGION = (1184, 463, 200, 248)
@@ -35,6 +36,20 @@ FEATURES = {
     "close_button": "close",
     "skip_dialog": "dialog_skip",
 }
+
+
+def active_party_slot(portraits, shortcuts):
+    selected, _, scores = portrait_tiles(portraits)
+    if selected is not None:
+        return selected
+    # Two portraits can retain a pink crescent. The active shortcut alone
+    # is dimmed while all three benched characters are available.
+    available = [switch_available(crop) for crop in shortcuts]
+    if available.count(True) == 3 and available.count(False) == 1:
+        index = available.index(False)
+        if scores[index] >= .12 and max(scores) - scores[index] < .08:
+            return index + 1
+    return None
 
 
 @lru_cache(maxsize=1)
@@ -279,3 +294,23 @@ def at_bank_front_steps(pixels):
         if cv2.minMaxLoc(cv2.matchTemplate(area, patch, cv2.TM_CCOEFF_NORMED))[1] >= .84:
             return True
     return False
+
+
+@lru_cache(maxsize=1)
+def bank_statue_pattern():
+    return cv2.imread(str(ROOT / "bank_entrance_statue.png"), cv2.IMREAD_GRAYSCALE)
+
+
+def bank_entrance_offset(pixels):
+    """Horizontal error in the 640px view of the statue through the bank doors."""
+    scene = cv2.resize(cv2.cvtColor(pixels, cv2.COLOR_BGR2GRAY), (640, 360),
+                       interpolation=cv2.INTER_AREA)
+    area = scene[:180]
+    pattern = bank_statue_pattern()
+    best_score, offset = .76, None
+    for scale in (1., .9, 1.1, .8, 1.2):
+        patch = cv2.resize(pattern, None, fx=scale, fy=scale)
+        _, score, _, (x, _) = cv2.minMaxLoc(cv2.matchTemplate(area, patch, cv2.TM_CCOEFF_NORMED))
+        if score > best_score:
+            best_score, offset = score, x + patch.shape[1] / 2 - 320
+    return offset

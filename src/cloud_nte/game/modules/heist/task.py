@@ -5,7 +5,7 @@ import re
 import time
 from contextlib import asynccontextmanager
 
-from cloud_nte.game.combat.combat_hud import portrait_state, reference_frame
+from cloud_nte.game.combat.combat_hud import SLOT_Y, reference_frame
 from cloud_nte.game.common import party
 from cloud_nte.game.common.results import StepResult, complete
 from cloud_nte.game.common.visual import normalized_text
@@ -236,9 +236,19 @@ async def enter_panel(game, playback, *, at_npc=False, at_bank_front=False):
 async def walk_from_bank_front(game, playback):
     from cloud_nte.game.modules.daily.fountain import recenter
 
-    game.ctx.log("粉爪 · 已识别总行正门台阶，回正后从正门前往小吱")
+    game.ctx.log("粉爪 · 总行入口，核对跑图位和正门朝向")
     await playback.switch_to_runner(check_switched=True)
     await recenter(game)
+    for attempt in range(25):
+        offset = vision.bank_entrance_offset((await game.frame(fresh=True)).pixels)
+        if offset is not None and abs(offset) <= 10:
+            break
+        if attempt == 24:
+            raise TaskError("heist_bank_heading_unconfirmed", "未能对准总行正门雕像，已停止移动")
+        dx = 120 if offset is None else max(-100, min(100, round(offset)))
+        await game.browser.input.move_relative(dx, 0)
+        await playback.sleep(.25)
+    game.ctx.log("粉爪 · 已对准总行正门雕像，前往小吱")
     await playback.send_key("w", down_time=10.2)
     await playback.send_key("d", down_time=1.2)
     await playback.sleep(.25)
@@ -258,8 +268,10 @@ async def wait_round_ready(game, playback, *, timeout=90):
     steady_since = None
     while time.monotonic() < deadline:
         pixels = (await game.frame(fresh=True)).pixels
+        screen = reference_frame(pixels)
         ready = (vision.on_screen(pixels, "heist_timer", .75)
-                 and portrait_state(reference_frame(pixels))[0] is not None)
+                 and vision.active_party_slot([screen[y-55:y+56, 1740:1851] for y in SLOT_Y],
+                                              [screen[y-10:y+20, 1860:1890] for y in SLOT_Y]) is not None)
         if ready:
             if not seen_play:
                 game.ctx.log("粉爪 · 已看到副本计时与队伍 HUD")
@@ -465,6 +477,7 @@ async def heist(game, routine):
         teleported = await ensure_bank_map(game)
         async with configured_party(game, config) as roles:
             camera = await verify_camera(game, config.check_camera)
+            at_npc = False
             while config.max_rounds is None or len(rounds) + len(failures) < config.max_rounds:
                 number = len(rounds) + len(failures) + 1
                 started = time.monotonic()
@@ -477,7 +490,7 @@ async def heist(game, routine):
                     result = await replay_round(
                         game,
                         roles,
-                        at_npc=number > 1,
+                        at_npc=at_npc,
                         at_bank_front=teleported and number == 1,
                         max_minutes=remaining,
                     )
@@ -495,6 +508,7 @@ async def heist(game, routine):
                     }:
                         try:
                             await retreat_if_inside(game)
+                            at_npc = bool(getattr(error, "details", {}).get("stages"))
                         except (TaskError, TimeoutError) as recovery:
                             if isinstance(recovery, TaskError) and recovery.status == "waiting_login":
                                 raise
@@ -504,6 +518,7 @@ async def heist(game, routine):
                         continue
                     break
                 settled = {"round": number, "seconds": time.monotonic() - started, **result}
+                at_npc = True
                 rounds.append(settled)
                 game.ctx.emit({"type": "heist_round", "message": f"粉爪 · 第 {number} 轮已确认安全撤离",
                                "details": settled})
