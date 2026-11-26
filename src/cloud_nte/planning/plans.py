@@ -28,6 +28,7 @@ ModuleKind = Literal[
     "heist",
     "overworld",
     "bagel",
+    "volleyball",
 ]
 MODULE_LABELS = {
     **STEP_LABELS,
@@ -40,6 +41,7 @@ MODULE_LABELS = {
     "heist": "粉爪大劫案",
     "overworld": "锄大地",
     "bagel": "呗果日常",
+    "volleyball": "排球联赛",
 }
 MODULE_FIELDS = {
     "cloud_check": {"cloud"},
@@ -61,6 +63,7 @@ MODULE_FIELDS = {
     "gifts": {"gifts"},
     "city_vitality": {"city"},
     "witch": {"witch"},
+    "volleyball": {"volleyball"},
     "heist": {"heist"},
     "overworld": {"overworld"},
 }

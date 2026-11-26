@@ -55,6 +55,15 @@ def install_plan_routes(app):
             "defaults": RoutineConfig().model_dump(mode="json"),
         }
 
+    @app.get("/api/v1/accounts/{account_id}/volleyball-players")
+    def volleyball_players(account_id: str):
+        from cloud_nte.game.modules.volleyball.roster import read_roster, roster_path
+
+        with app.state.sessions() as db:
+            account = account_or_404(db, account_id)
+            profile = app.state.settings.data_dir / "profiles" / account.id
+            return read_roster(roster_path(profile, account.expected_uid))
+
     @app.get("/api/v1/accounts/{account_id}/plans")
     def plans(account_id: str):
         with app.state.sessions() as db:

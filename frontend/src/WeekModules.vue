@@ -87,6 +87,7 @@ const initial = props.catalog.modules.find(
 if (initial) choose(initial)
 
 function validateForm(def: ModuleDefinition, value: Record<string, any>): string {
+  if (def.kind === 'volleyball' && [value.volleyball?.players, value.volleyball?.override_players].some(pair => pair?.length === 1)) return '请选择两名不同的球员，或清空阵容。'
   if (def.kind === 'gifts') {
     const gifts = Array.isArray(value.gifts) ? value.gifts : []
     if (gifts.some((g: { character?: string }) => !String(g.character || '').trim())) {
@@ -117,7 +118,12 @@ function apply(asDefault = false) {
   }
   fieldError.value = ''
   if (asDefault || common.value) {
-    emit('common', selected.value.kind, cloneData(form.value))
+    const params = cloneData(form.value)
+    if (!common.value && selected.value.kind === 'volleyball') {
+      params.volleyball.players = cloneData(props.week.module_defaults.volleyball?.volleyball?.players ?? [])
+    }
+    if (selected.value.kind === 'volleyball') params.volleyball.override_players = []
+    emit('common', selected.value.kind, params)
     initialSnapshot.value = JSON.stringify(form.value)
     if (common.value) selected.value = undefined
   } else {
@@ -249,7 +255,7 @@ function requestClose() {
           </details>
         </div>
 
-        <ModuleParameters v-if="selected.fields.length" v-model="form" :kind="selected.kind" :catalog="targets" />
+        <ModuleParameters v-if="selected.fields.length" v-model="form" :kind="selected.kind" :catalog="targets" :account-defaults="common" />
       </template>
     </div>
 

@@ -1,10 +1,11 @@
 <script setup lang="ts">
 import { NButton, NCheckbox, NInput, NInputNumber, NSelect, NSwitch } from 'naive-ui'
+import VolleyballRoster from './VolleyballRoster.vue'
 import StaminaConfigEditor from './modules/stamina/StaminaConfigEditor.vue'
 import HeistConfigEditor from './modules/heist/HeistConfigEditor.vue'
 
 const model = defineModel<Record<string, any>>({ required: true })
-const props = defineProps<{ kind: string; catalog: any; help?: { summary: string; description: string } }>()
+const props = defineProps<{ kind: string; catalog: any; accountDefaults?: boolean; help?: { summary: string; description: string } }>()
 function addGift() {
   model.value.gifts.push({
     character: '',
@@ -46,6 +47,22 @@ function addGift() {
       </div>
       <NCheckbox v-model:checked="model.city.prefer_fast_team">优先尝试快速挂机队</NCheckbox>
       <p class="helper">当前适配 1-1，优先达芙蒂尔、安魂曲、海月，其次白藏、娜娜莉、海月。</p>
+    </template>
+    <template v-else-if="kind==='volleyball'">
+      <label>排球玩法<NSelect v-model:value="model.volleyball.mode" :options="[{label:'自动闯关',value:'challenge'},{label:'刷经验',value:'experience'},{label:'周常联赛',value:'weekly'}]"/></label>
+      <template v-if="model.volleyball.mode==='challenge'">
+        <label>结束条件<NSelect v-model:value="model.volleyball.limit" :options="[{label:'按结算局数',value:'matches'},{label:'按运行时长',value:'minutes'}]"/></label>
+        <label v-if="model.volleyball.limit==='matches'">比赛局数<NInputNumber v-model:value="model.volleyball.matches" :min="1" :max="500"/></label>
+        <label v-else>运行分钟数<NInputNumber v-model:value="model.volleyball.minutes" :min="1" :max="240"/></label>
+      </template>
+      <label v-if="model.volleyball.mode==='weekly'">周赛最多场数（留空打完赛程）<NInputNumber v-model:value="model.volleyball.weekly_matches" clearable :min="1" :max="100" placeholder="打完赛程"/></label>
+      <NCheckbox v-if="model.volleyball.mode==='weekly'" v-model:checked="model.volleyball.repeat_receive_pass">周赛连续接球和传球</NCheckbox>
+      <NCheckbox v-if="model.volleyball.mode==='weekly'" v-model:checked="model.volleyball.upgrade_talent">周赛前自动提升参赛球员才能（消耗才能面包）</NCheckbox>
+      <VolleyballRoster v-if="accountDefaults" v-model="model.volleyball.players" :account-id="catalog.accountId"/>
+      <details v-else class="secondary-options">
+        <summary>本次参赛球员（默认沿用账号阵容）</summary>
+        <VolleyballRoster v-model="model.volleyball.override_players" :account-id="catalog.accountId" label="本次阵容，留空沿用账号设置"/>
+      </details>
     </template>
     <template v-else-if="kind==='witch'">
       <label>占卜选择<NSelect v-model:value="model.witch.choice" :options="['战斗祝福','失传轶闻','寻宝线索'].map(v=>({label:v,value:v}))"/></label>

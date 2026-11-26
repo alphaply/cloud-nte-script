@@ -636,6 +636,8 @@ class Controller:
         spec["vision_llm"] = read_vision_llm(db)
         activity = activity_summary(db, account)
         spec["account_state"] = {r["resource"]: r for r in activity["resources"]}
+        defaults = (account.week_settings or {}).get("module_defaults", {})
+        spec["account_state"]["volleyball_players"] = defaults.get("volleyball", {}).get("volleyball", {}).get("players", [])
         week = activity["weeks"][0]
         spec["account_state"]["weekly_receipts"] = {
             week["week_start"]: week["totals"]["weekly_claims"]

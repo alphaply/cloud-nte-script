@@ -139,6 +139,29 @@ class CityConfig(StrictModel):
     prefer_fast_team: bool = True
 
 
+class VolleyballConfig(StrictModel):
+    mode: Literal["challenge", "experience", "weekly"] = "challenge"
+    limit: Literal["matches", "minutes"] = "matches"
+    matches: int = Field(default=3, ge=1, le=500)
+    minutes: int = Field(default=15, ge=1, le=240)
+    repeat_receive_pass: bool = False
+    upgrade_talent: bool = False
+    weekly_matches: int | None = Field(default=None, ge=1, le=100)
+    override_players: list[Annotated[str, Field(pattern=r"^[a-f0-9]{20}$")]] = Field(
+        default_factory=list, max_length=2
+    )
+    players: list[Annotated[str, Field(pattern=r"^[a-f0-9]{20}$")]] = Field(
+        default_factory=list, max_length=2
+    )
+
+    @field_validator("players", "override_players")
+    @classmethod
+    def validate_pair(cls, players):
+        if players and len(set(players)) != 2:
+            raise ValueError("请选择两名不同的排球球员")
+        return players
+
+
 class WitchConfig(StrictModel):
     choice: Literal["战斗祝福", "失传轶闻", "寻宝线索"] = "战斗祝福"
 
@@ -173,6 +196,7 @@ class RoutineConfig(StaminaConfig):
     gifts: list[GiftTarget] = Field(default_factory=list, max_length=10)
     combat_team_slot: int | None = Field(default=None, ge=1, le=6)
     combat: CombatConfig = Field(default_factory=CombatConfig)
+    volleyball: VolleyballConfig = Field(default_factory=VolleyballConfig)
     city: CityConfig = Field(default_factory=CityConfig)
     witch: WitchConfig = Field(default_factory=WitchConfig)
     heist: HeistConfig = Field(default_factory=HeistConfig)

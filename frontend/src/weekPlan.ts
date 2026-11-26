@@ -100,6 +100,16 @@ export function moduleSummary(module: ModuleInstance, definition?: ModuleDefinit
         h.route==='C'?'路线 C · 1 号残虹点按 G · 3 号薄荷跑图 · 1、4 号战斗':'路线 B · 1 号翳避战 · 3 号薄荷跑图 · 4 号早雾战斗', h.max_rounds===null?'持续连跑':`${h.max_rounds??1} 轮`].join(' · ')
     }
     case 'city_vitality': return `${p.city.stage_name} · 最多 ${p.city.max_rounds} 轮`
+    case 'volleyball': {
+      const v = p.volleyball
+      if (v?.mode === 'weekly') {
+        const parts = [v.weekly_matches ? `周常联赛 · 最多 ${v.weekly_matches} 场` : '周常联赛']
+        if (v.upgrade_talent) parts.push('自动提才能')
+        return parts.join(' · ')
+      }
+      if (v?.mode === 'experience') return '刷经验'
+      return v?.limit === 'minutes' ? `自动闯关 · ${v.minutes} 分钟` : `自动闯关 · ${v?.matches ?? 3} 局`
+    }
     case 'witch': return p.witch.choice
     case 'gifts': return p.gifts.length ? p.gifts.map((g:{character:string;count:number})=>`${g.character} × ${g.count}`).join('、') : '尚未选择角色'
     case 'coffee': return `最多等待 ${p.coffee_wait_seconds} 秒`

@@ -241,6 +241,10 @@ async def execute_steps(game, config, steps, *, modules=None, step_offset=0):
                 from cloud_nte.game.modules.daily.adventures import run_adventure
 
                 result = asdict(await run_adventure(game, config, step))
+            elif step == "volleyball":
+                from cloud_nte.game.modules.volleyball.task import volleyball
+
+                result = asdict(await volleyball(game, config))
             elif step not in handlers:
                 raise TaskError("module_unavailable", f"{name}的浏览器执行模块尚未就绪")
             else:
@@ -278,6 +282,18 @@ async def execute_steps(game, config, steps, *, modules=None, step_offset=0):
                 "level": "error" if result["status"] == "failed" else "info",
             }
         )
+        if step == "volleyball" and result["status"] == "succeeded" and index + 1 < len(steps):
+            from cloud_nte.game.modules.volleyball.task import return_from_match
+
+            try:
+                await return_from_match(game, result["details"].get("stop_reason"))
+            except TaskError as exc:
+                if exc.status == "waiting_login" or exc.code in FATAL_CODES:
+                    raise
+                shot = await _capture_failure_evidence(game, "volleyball_return_failed")
+                return {"status": "partial", "steps": outcomes, "code": exc.code,
+                        "message": "排球已结束，未确认返回大世界，后续模块未开始",
+                        "details": {"screenshot": shot}}
         if step == "heist" and result["details"].get("restore_warning") and index + 1 < len(steps):
             # The heist receipt remains valid. Later modules need the original party.
             return {"status": "partial", "steps": outcomes, "message": "粉爪已结束，原队伍恢复待确认，后续模块未开始"}

@@ -38,13 +38,14 @@ async def inspect(args):
             f"file:{(args.data_dir / 'cloud-nte.db').as_posix()}?mode=ro", uri=True
         ) as db:
             accounts = db.execute(
-                "SELECT id, expected_uid, routine_config FROM accounts "
+                "SELECT id, expected_uid, routine_config, week_settings FROM accounts "
                 "WHERE enabled=1 AND auth_status='ready' AND (? IS NULL OR id=?)",
                 (args.account_id, args.account_id),
             ).fetchall()
         if len(accounts) != 1:
             raise RuntimeError("Select one enabled, ready account using --account-id")
-        account_id, identity, routine_config = accounts[0]
+        account_id, identity, routine_config, week_settings = accounts[0]
+        common = json.loads(week_settings or "{}").get("module_defaults", {})
         command_file.write_text("", encoding="utf-8")
         with sqlite3.connect(
             f"file:{(args.data_dir / 'cloud-nte.db').as_posix()}?mode=ro", uri=True
@@ -181,7 +182,10 @@ async def inspect(args):
                 artifact_dir=output,
                 run_id="inspection",
                 routine_config=json.loads(routine_config or "{}"),
-                account_state={"party_recovery": json.loads(pending[0]) if pending else {}},
+                account_state={
+                    "party_recovery": json.loads(pending[0]) if pending else {},
+                    "volleyball_players": common.get("volleyball", {}).get("volleyball", {}).get("players", []),
+                },
                 _vision=vision,
             )
 
@@ -712,6 +716,8 @@ async def inspect(args):
                                     "gift_scan",
                                     "gifts",
                                     "city_vitality",
+                                    "volleyball",
+                                    "volleyball_open",
                                 }:
                                     from cloud_nte.planning.routine import RoutineConfig
 
@@ -721,6 +727,8 @@ async def inspect(args):
                                         "gift_scan": "modules.gifts.gifts",
                                         "gifts": "modules.gifts.gifts",
                                         "city_vitality": "modules.city.city",
+                                        "volleyball": "modules.volleyball.task",
+                                        "volleyball_open": "modules.volleyball.task",
                                     }[name]
                                     module = reload(
                                         import_module("cloud_nte.game." + module_name)

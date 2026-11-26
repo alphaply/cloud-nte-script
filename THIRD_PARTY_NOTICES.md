@@ -32,3 +32,7 @@ The combat audio diagnostic uses the dodge and counter cues from the same local 
 ## Playwright Docker 浏览器沙箱配置
 
 Compose 使用 Playwright v1.55.0 的 seccomp 配置，允许非 root Chromium 建立浏览器沙箱。[上游配置](https://github.com/microsoft/playwright/blob/v1.55.0/utils/docker/seccomp_profile.json) · [Apache-2.0 许可](packaging/docker/LICENSE-playwright)
+
+## OK-NTE 排球
+
+排球比赛与结算逻辑、排球识别小图及退出图标来自 BnanZ0/ok-nte 的 `b93c7049cdc7d5ea8b0dd5c4f28983be0a5d8ed6`，按上文 GPL-3.0 许可提供。

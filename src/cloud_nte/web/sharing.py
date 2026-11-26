@@ -106,7 +106,7 @@ def allowed_path(path, method):
         "/routine/catalog", "/diagnostics", "/queue/stats", "/health",
     }:
         return True
-    if re.fullmatch(r"/accounts/[a-f0-9]{32}(?:/(?:routine(?:/preview|/presets/[^/]+)?|activity|statistics|stamina-preview|plans(?:/[^/]+(?:/[^/]+)?)?|week-plan|cloud-management))?", route):
+    if re.fullmatch(r"/accounts/[a-f0-9]{32}(?:/(?:routine(?:/preview|/presets/[^/]+)?|activity|statistics|stamina-preview|plans(?:/[^/]+(?:/[^/]+)?)?|week-plan|volleyball-players|cloud-management))?", route):
         return not (method in {"POST", "DELETE"} and route.count("/") == 2)
     if re.fullmatch(r"/runs/[a-f0-9]{32}", route) and method == "DELETE":
         return True

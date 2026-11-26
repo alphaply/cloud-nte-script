@@ -967,7 +967,223 @@ async def bagel_feed_probe(game, command):
     return {"verified": different, "posts": posts, "reason": reason, "submitted": False}
 
 
+async def volleyball_experience_probe(game, command):
+    from dataclasses import asdict
+    from importlib import reload
+
+    from cloud_nte.game.modules.volleyball import task
+    from cloud_nte.planning.routine import RoutineConfig
+
+    reload(task)
+    config = RoutineConfig(volleyball={"mode": "experience"})
+    return asdict(await task.volleyball(game, config, experience_probe_rounds=2))
+
+
+async def volleyball_weekly_lineup(game, command):
+    """Verify the weekly route and lineup without starting a league match."""
+    from importlib import reload
+
+    from cloud_nte.game.modules.volleyball import roster, talent, task
+
+    reload(roster)
+    reload(talent)
+    reload(task)
+    upgrades = None
+    try:
+        frame = (await game.frame(fresh=True)).pixels
+        if command.get("upgrade_talent") or not (task.markers(frame, "wc_start") and await game.find(["小组赛排名","冠军赛"], (.20,.02,.60,.12))):
+            await task.volleyball_open(game)
+            if command.get("upgrade_talent"):
+                upgrades = await talent.upgrade_weekly_talents(game, command.get("players", []),
+                                                              expected_names=command.get("names", []))
+                game.ctx.log(f"周常赛前档案检查完成：{upgrades}")
+            await task.enter_court(game, True)
+            await task.open_week_schedule(game)
+        if await game.find(task.WEEK_FINISHED, contains=True, fresh=True):
+            return {"finished": True, "talents": upgrades, "match_started": False}
+        await task.prepare_weekly(game, command.get("players", []), command.get("names", []))
+    finally:
+        try:
+            await task.park_pointer(game)
+        finally:
+            await game.browser.input.release()
+    await asyncio.sleep(.7)
+    _, names = await task.verify_weekly_lineup(game)
+    return {"lineup_confirmed": True, "players": names, "match_started": False, "talents": upgrades}
+
+
+async def volleyball_weekly_one(game, command):
+    """Run one league settlement with a positive nameplate check before submitting."""
+    from dataclasses import asdict
+    from importlib import reload
+
+    from cloud_nte.game.modules.volleyball import roster, task
+    from cloud_nte.planning.routine import RoutineConfig
+
+    names = command.get("names", [])
+    players = command.get("players", [])
+    if len(set(names)) != 2 or len(names) != 2 or len(players) != 2:
+        raise ValueError("周赛单场验证需要两名球员的头像和姓名")
+    reload(roster)
+    reload(task)
+    config = RoutineConfig(volleyball={"mode": "weekly", "weekly_matches": 1,
+                           "override_players": players, "repeat_receive_pass": True})
+    return asdict(await task.volleyball(game, config, expected_weekly_names=names))
+
+
+async def volleyball_weekly_group(game, command):
+    """Diagnose a weekly league, following Continue through the final settlement."""
+    from dataclasses import asdict
+    from importlib import reload
+
+    from cloud_nte.game.modules.volleyball import roster, talent, task, vision
+    from cloud_nte.planning.routine import RoutineConfig
+
+    names = command.get("names", [])
+    config = RoutineConfig(volleyball={
+        "mode": "weekly", "override_players": command.get("players", []),
+        "repeat_receive_pass": True, "upgrade_talent": command.get("upgrade_talent", False),
+    })
+    settings = config.volleyball
+    if len(settings.override_players) != 2 or len(names) != 2 or len(set(names)) != 2:
+        raise ValueError("小组赛验收需要两名球员的头像和姓名")
+    for module in (vision, roster, talent, task):
+        reload(module)
+    diagnostics = {"results": []}
+    result = await stoppable_action(
+        game,
+        task.volleyball(game, config, expected_weekly_names=names, weekly_diagnostics=diagnostics),
+        "volleyball_weekly_stopped", "已停止周常比赛诊断",
+    )
+    return {**asdict(result), **diagnostics}
+
+
+async def volleyball_direction_sample(game):
+    """Measure actual on-court travel without any receive, serve or spike inputs."""
+    from cloud_nte.game.modules.volleyball import task
+
+    frame = (await game.frame(fresh=True)).pixels
+    await task.ensure_ball_camera(game, frame)
+    sampler = task.VolleyballSampler(game)
+    deadline = time.monotonic() + 22
+    while time.monotonic() < deadline:
+        state = await sampler.sample()
+        if state and state.in_rally and state.rally_active and not state.pre_spike:
+            break
+        await asyncio.sleep(0.08)
+    else:
+        raise TaskError("volleyball_receive_missing", "未等到可测试方向键的接传阶段")
+    for label, key, duration in (("short_a", "a", .1), ("long_a", "a", .8), ("long_s", "s", .8)):
+        await game.capture_evidence("volleyball_before_" + label, fresh=True, required=True)
+        game.ctx.log(f"排球走位验证：仅按 {key.upper()} {duration} 秒")
+        await task.hit_key(game, key, duration)
+        await asyncio.sleep(.15)
+        await game.capture_evidence("volleyball_after_" + label, fresh=True, required=True)
+
+
+async def volleyball_match_probe(game, command):
+    """Run one or more rookie/challenge matches (retrying the same stage) to measure win rate."""
+    from importlib import reload
+
+    from cloud_nte.game.modules.volleyball import roster, task, vision
+
+    reload(vision)
+    reload(roster)
+    reload(task)
+    matches = max(1, int(command.get("matches", 1)))
+    movement = command.get("movement_schedule", [True] * matches)
+    if not isinstance(movement, list) or len(movement) != matches or any(type(v) is not bool for v in movement):
+        raise ValueError("移动对照表需要为每局指定一个布尔值")
+    players = command.get("players", [])
+    reselect = bool(command.get("reselect") or command.get("professional_first"))
+    results = []
+    try:
+        for index in range(matches):
+            if "movement_schedule" in command:
+                game.ctx.log(f"走位对照 {index + 1}/{matches}：{'移动' if movement[index] else '原地'}")
+            frame = (await game.frame(fresh=True)).pixels
+            if index == 0 and reselect:
+                if task.markers(frame, "restart") or task.markers(frame, "wc_next"):
+                    await task.leave_settlement(game)
+                if command.get("professional_first") or not await game.find("选择参赛球员", task.PICKER, fresh=True):
+                    await task.volleyball_open(game)
+                    await task.enter_court(game, False)
+                    stage = await task.rookie_stage(game, professional_first=bool(command.get("professional_first")))
+                    game.ctx.log(f"排球诊断选关：{stage}")
+                    await game.wait_text("选择参赛球员", task.PICKER, timeout=15)
+                await task.pick_team(game, players)
+                await game.capture_evidence("volleyball_picker_selected", fresh=True)
+                picker_texts = [
+                    h.text.strip()
+                    for h in await game.texts((0.05, 0.07, 0.90, 0.80))
+                    if h.score >= 0.65 and h.text.strip()
+                ]
+                game.ctx.log(f"选人界面识别文本：{picker_texts}")
+                await game.click_text("开始比赛", (0, 0.83, 0.99, 0.14))
+                await task.wait_for_play(game, weekly=False)
+                if command.get("stop_at_start"):
+                    return {"lineup": players, "playing": True}
+            elif restart_hits := task.markers(frame, "restart"):
+                rx, ry = restart_hits[0]
+                await task.park_pointer(game)
+                await game.tap(rx, ry)
+                await task.wait_for_play(
+                    game, weekly=False, after_result=True, allow_picker=True, override=players
+                )
+            elif index:
+                raise TaskError("volleyball_restart_missing", "上一局已结算，未找到同关重打按钮，保留现场")
+            elif not (task.markers(frame, "exit_1") or task.markers(frame, "exit_2")):
+                if not await game.find("选择参赛球员", task.PICKER, fresh=True):
+                    await task.volleyball_open(game)
+                    await task.enter_court(game, False)
+                    await task.rookie_stage(game)
+                    await task.wait_for_play(game, weekly=False, allow_picker=True, override=players)
+                else:
+                    await task.pick_team(game, players)
+                    await game.click_text("开始比赛", (0.75, 0.85, 0.24, 0.13))
+                    await task.wait_for_play(game, weekly=False)
+            if index == 0 and command.get("movement_sample"):
+                await volleyball_direction_sample(game)
+            frame, _, spikes = await task.match_result(game, False, True, move_during_receive=movement[index])
+            receipt = f"volleyball_receipt_{time.time_ns()}"
+            await game.capture_evidence(receipt, fresh=False, required=True)
+            stars, score, won = await task.settlement_outcome(game, frame)
+            results.append(
+                {
+                    "round": index + 1,
+                    "score": score,
+                    "won": won,
+                    "stars": stars,
+                    "spikes": spikes,
+                    "move_during_receive": movement[index],
+                    "receipt": receipt,
+                }
+            )
+            outcome = {True: "胜", False: "负", None: "未知"}[won]
+            game.ctx.log(
+                f"同关样本 {index + 1}/{matches}：{outcome} {score} {stars}星，扣球输入{spikes}次"
+            )
+        wins = sum(1 for item in results if item["won"] is True)
+        losses = sum(1 for item in results if item["won"] is False)
+        three_stars = sum(1 for item in results if item["stars"] == 3)
+        return {
+            "matches": len(results),
+            "wins": wins,
+            "losses": losses,
+            "win_rate": round(wins / len(results), 3) if results else 0.0,
+            "three_stars": three_stars,
+            "results": results,
+        }
+    finally:
+        await game.browser.input.release()
+
+
 HANDLERS = {
+    "volleyball_weekly_one": volleyball_weekly_one,
+    "volleyball_weekly_group": volleyball_weekly_group,
+    "volleyball_match_probe": volleyball_match_probe,
+    "volleyball_weekly_lineup": volleyball_weekly_lineup,
+    "volleyball_experience_probe": volleyball_experience_probe,
     "bagel_feed_probe": bagel_feed_probe,
     "audio_probe": audio_probe,
     "overworld_checklist": overworld_checklist,

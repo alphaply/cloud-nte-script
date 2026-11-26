@@ -21,6 +21,23 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/accounts/{account_id}/volleyball-players": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Volleyball Players */
+        get: operations["volleyball_players_api_v1_accounts__account_id__volleyball_players_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/accounts/{account_id}/plans": {
         parameters: {
             query?: never;
@@ -1407,7 +1424,7 @@ export interface components {
              * Kind
              * @enum {string}
              */
-            kind: "cloud_check" | "mail" | "stamina" | "coffee" | "furniture" | "courier" | "pearls" | "fountain" | "gifts" | "activity_rewards" | "city_vitality" | "witch" | "heist" | "overworld" | "bagel";
+            kind: "cloud_check" | "mail" | "stamina" | "coffee" | "furniture" | "courier" | "pearls" | "fountain" | "gifts" | "activity_rewards" | "city_vitality" | "witch" | "heist" | "overworld" | "bagel" | "volleyball";
             /**
              * Enabled
              * @default true
@@ -1650,6 +1667,7 @@ export interface components {
             /** Combat Team Slot */
             combat_team_slot?: number | null;
             combat?: components["schemas"]["CombatConfig"];
+            volleyball?: components["schemas"]["VolleyballConfig"];
             city?: components["schemas"]["CityConfig"];
             witch?: components["schemas"]["WitchConfig"];
             heist?: components["schemas"]["HeistConfig"];
@@ -1855,6 +1873,47 @@ export interface components {
             /** Api Key Configured */
             api_key_configured: boolean;
         };
+        /** VolleyballConfig */
+        VolleyballConfig: {
+            /**
+             * Mode
+             * @default challenge
+             * @enum {string}
+             */
+            mode: "challenge" | "experience" | "weekly";
+            /**
+             * Limit
+             * @default matches
+             * @enum {string}
+             */
+            limit: "matches" | "minutes";
+            /**
+             * Matches
+             * @default 3
+             */
+            matches: number;
+            /**
+             * Minutes
+             * @default 15
+             */
+            minutes: number;
+            /**
+             * Repeat Receive Pass
+             * @default false
+             */
+            repeat_receive_pass: boolean;
+            /**
+             * Upgrade Talent
+             * @default false
+             */
+            upgrade_talent?: boolean;
+            /** Weekly Matches */
+            weekly_matches?: number | null;
+            /** Override Players */
+            override_players?: string[];
+            /** Players */
+            players?: string[];
+        };
         /** WeekArchive */
         WeekArchive: {
             /** Id */
@@ -2028,6 +2087,37 @@ export interface operations {
                 };
                 content: {
                     "application/json": unknown;
+                };
+            };
+        };
+    };
+    volleyball_players_api_v1_accounts__account_id__volleyball_players_get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                account_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": unknown;
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
                 };
             };
         };
