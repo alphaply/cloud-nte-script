@@ -118,3 +118,38 @@ async def test_manual_window_holds_keys_and_releases_on_blur(tmp_path):
             await other.goto(viewer.url)
             assert await other.evaluate("typeof window.inspectionControl") == "undefined"
             assert not await other.get_by_role("button").count()
+
+
+async def test_control_url_serves_interactive_console_and_schedules_primitive_macros(tmp_path):
+    viewer = InspectionViewer(SimpleNamespace(), tmp_path, control=True, open_window=False)
+    viewer.loop = asyncio.get_running_loop()
+    viewer.start_server()
+    viewer.control.ready = True
+    try:
+        assert viewer.control_url is not None
+        assert viewer.control_url != viewer.url
+        async with httpx.AsyncClient() as client:
+            # Read-only URL still rejects control POSTs and has no control.js.
+            assert (await client.post(viewer.url + "api", json={"type": "status"})).status_code == 501
+            assert (await client.get(viewer.url + "control.js")).status_code == 404
+
+            # Control URL serves interactive console + JS + HTTP API.
+            cpage = await client.get(viewer.control_url)
+            assert cpage.status_code == 200 and 'src="control.js"' in cpage.text
+            cjs = await client.get(viewer.control_url + "control.js")
+            assert cjs.status_code == 200 and "拾取画面坐标" in cjs.text
+
+            status = (await client.post(viewer.control_url + "api", json={"type": "status"})).json()
+            assert status["ok"] is True and status["result"]["ready"] is True
+
+            steps = [
+                {"type": "click", "x": 0.5, "y": 0.5, "button": "middle"},
+                {"type": "sequence", "steps": [{"type": "hold", "key": "w", "seconds": 0.5}, {"type": "key", "key": "Space"}]},
+                {"name": "session_status"},
+            ]
+            sched = (await client.post(viewer.control_url + "api", json={"type": "schedule", "steps": steps, "index": 0})).json()
+            assert sched["ok"] is True and sched["result"] is True
+            assert [s["type"] for s in viewer.control.steps] == ["click", "sequence", "action"]
+    finally:
+        await viewer.__aexit__(None, None, None)
+

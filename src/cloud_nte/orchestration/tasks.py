@@ -139,7 +139,7 @@ def available_budget(balance: dict, requested: int, allow_paid: bool) -> int:
     return budget
 
 
-async def enter_world(ctx: TaskContext, *, allow_cleared_weekly=False):
+async def enter_world(ctx: TaskContext, *, allow_cleared_weekly=False, allow_detention=False):
     """A bounded, optional OCR action on the known title-screen button."""
     vision = ctx.vision()
     site = CloudSite(ctx.browser)
@@ -162,6 +162,12 @@ async def enter_world(ctx: TaskContext, *, allow_cleared_weekly=False):
         # The permit can cover the first HUD immediately after login. Reuse this
         # capture; waiting for HUD before handling it would deadlock entry.
         game.current = GameFrame(frame, data, width, height, time.monotonic())
+        if allow_detention:
+            from cloud_nte.game.modules.overworld_v2.detention import detention_entry
+
+            if await detention_entry(game):
+                ctx.log("已识别拘留所和管教交互")
+                return "detention"
         if allow_cleared_weekly:
             from cloud_nte.game.modules.stamina.weekly_reward import in_weekly_arena
 

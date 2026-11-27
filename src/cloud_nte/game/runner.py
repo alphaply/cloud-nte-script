@@ -237,7 +237,7 @@ async def execute_steps(game, config, steps, *, modules=None, step_offset=0):
         try:
             if step in {"stamina", "weekly"} and (getattr(game.ctx, "account_state", None) or {}).get("pending_reward"):
                 raise TaskError("reward_pending", "上次领奖结果待核对，停止后续消费")
-            if step in {"witch", "heist", "overworld"}:
+            if step in {"witch", "heist", "overworld", "overworld_v2"}:
                 from cloud_nte.game.modules.daily.adventures import run_adventure
 
                 result = asdict(await run_adventure(game, config, step))
@@ -387,7 +387,7 @@ async def execute_steps(game, config, steps, *, modules=None, step_offset=0):
     }
 
 
-async def run_game(ctx, params, operation):
+async def run_game(ctx, params, operation, *, recover_detention=False):
     from cloud_nte.orchestration.tasks import available_budget, enter_world
 
     config = RoutineConfig.model_validate(ctx.routine_config or {})
@@ -403,9 +403,20 @@ async def run_game(ctx, params, operation):
         async with asyncio.timeout(budget):
             await site.enter_game(min(params.queue_timeout_seconds, budget), ctx.log, ctx.emit)
             stage = "enter_world"
-            await enter_world(ctx)
+            if recover_detention:
+                entry_scene = await enter_world(ctx, allow_detention=True)
+            else:
+                entry_scene = await enter_world(ctx)
             stage = "execute_task"
             game = VisualGame(ctx)
+            if entry_scene == "detention":
+                from cloud_nte.game.modules.overworld_v2.detention import leave_detention
+
+                release = await leave_detention(game, teleport=True)
+                if release["fine"] is None:
+                    ctx.log("已通过缴费后的管教对白确认离开拘留所")
+                else:
+                    ctx.log(f"已缴纳 {release['fine']} 方斯并确认离开拘留所")
             if (ctx.account_state or {}).get("party_recovery"):
                 from cloud_nte.game.common.party import finish_restore
 
@@ -491,6 +502,12 @@ async def daily_task(ctx, params):
 
     plan = PlanInput.from_stored(ctx.plan_config) if getattr(ctx, "plan_config", None) else None
     if not plan:
+        config = RoutineConfig.model_validate(ctx.routine_config or {})
+        if "overworld_v2" in config.steps:
+            return await run_game(
+                ctx, params, lambda game, config: execute_steps(game, config, config.steps),
+                recover_detention=True,
+            )
         return await run_game(ctx, params, lambda game, config: execute_steps(game, config, config.steps))
 
     from cloud_nte.web.account_activity import game_day
@@ -549,7 +566,10 @@ async def daily_task(ctx, params):
         return await execute_steps(game, plan.defaults, [m.kind for m in game_modules],
                                    modules=game_modules, step_offset=len(cloud_results))
 
-    result = await run_game(ctx, params, operation)
+    if any(m.kind == "overworld_v2" and m.id in enabled_ids for m in game_modules):
+        result = await run_game(ctx, params, operation, recover_detention=True)
+    else:
+        result = await run_game(ctx, params, operation)
     result["steps"] = cloud_results + result.get("steps", [])
     result["plan_name"] = plan.name
     if result["status"] == "succeeded" and any(s["status"] in {"failed", "partial"} for s in cloud_results):

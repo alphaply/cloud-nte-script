@@ -153,11 +153,14 @@ async def select_map_point(game, x, y, title):
     await game.wait_text(title, PANEL, contains=True, timeout=6)
 
 
-async def phone_gate(game, *, teleport=True, depart_if_here=False):
+async def phone_gate(game, *, teleport=True, depart_if_here=False, map_open=False, after_teleport=None):
     from cloud_nte.game.modules.overworld.overworld_patrol import arrow
 
     game.overworld_phone_spawn = False
-    await open_map(game)
+    if map_open:
+        await game.wait_text("都市闲趣", MAP_LABEL, contains=True, timeout=6)
+    else:
+        await open_map(game)
     try:
         x, y = await find_north(game, booth=True)
         here = depart_if_here and arrow(reference(await game.frame(fresh=True)), (round(x), round(y))) is not None
@@ -182,6 +185,8 @@ async def phone_gate(game, *, teleport=True, depart_if_here=False):
         raise TaskError("overworld_phone_unknown", "电话亭状态未确认")
     if state == "active" and (teleport or here):
         await game.tap(button.x, button.y)
+        if after_teleport is not None:
+            await after_teleport()
         await game.wait_map()
         game.overworld_phone_spawn = True
     else:
@@ -224,11 +229,36 @@ async def clear_quest(game):
     await game.wait_map()
 
 
-async def track_ground(game):
+async def track_ground(game, *, reuse_guidance=False):
     await open_map(game)
     try:
         x, y = await find_north(game, booth=False)
-        await select_map_point(game, x, y, "废弃演训场")
+        async def at_tracked_camp():
+            pixels = reference(await game.frame(fresh=True))
+            # The tracked landmark can recenter after a click and dismiss its panel.
+            terrain = locate(pixels, "mid_terrain", (65, 52, 1860, 1012), minimum=.87)
+            projected = (terrain[0]+55, terrain[1]+109) if terrain else (x, y)
+            center = landmark_icon(pixels, projected, "camp")
+            if center is None and terrain is None:
+                return False
+            sx, sy = map(round, center or projected)
+            path = route_color(pixels[sy+20:sy+104, sx-8:sx+9])
+            spans = np.diff(np.r_[False, np.count_nonzero(path, axis=1) >= 3, False].astype(int))
+            lengths = np.flatnonzero(spans == -1) - np.flatnonzero(spans == 1)
+            return sum(7 <= n <= 38 for n in lengths) >= 2
+
+        if reuse_guidance and await at_tracked_camp():
+            await game.press("Escape", settle=.45)
+            await game.wait_map()
+            return
+        try:
+            await select_map_point(game, x, y, "废弃演训场")
+        except TaskError as error:
+            if not reuse_guidance or error.code != "game_page_not_recognized" or not await at_tracked_camp():
+                raise
+            await game.press("Escape", settle=.45)
+            await game.wait_map()
+            return
         if not await game.find("取消追踪", BUTTON, fresh=True):
             await game.click_text("追踪", BUTTON, timeout=5)
         await game.wait_text("取消追踪", BUTTON, timeout=5)

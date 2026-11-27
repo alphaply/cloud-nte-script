@@ -94,6 +94,11 @@ export function moduleSummary(module: ModuleInstance, definition?: ModuleDefinit
         p.stamina_reserve ? `保留 ${p.stamina_reserve} 体力` : ''].filter(Boolean).join(' · ')
     }
     case 'overworld': return `${p.overworld?.team_slot ? `第 ${p.overworld.team_slot} 队` : '当前队伍'} · 最多 ${p.overworld.max_rounds} 圈`
+    case 'overworld_v2': {
+      const v2 = p.overworld_v2
+      const method = v2?.wanted_method === 'npc_attack' ? '攻击 NPC 通缉' : '上绿车通缉'
+      return [method, v2?.include_northwest ? '含西北补线' : '主线 14 段', `营地 ${v2?.target_camp_hour ?? 10}:00`].join(' · ')
+    }
     case 'heist': {
       const h = p.heist
       return [h.team_slot ? `第 ${h.team_slot} 队` : '当前队伍',

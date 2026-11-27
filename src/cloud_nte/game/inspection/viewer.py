@@ -119,8 +119,11 @@ class InspectionViewer:
         self.capture_count = 0
         self.capture_ms = 0.0
         self.server = self.thread = self.task = self.window = None
+        self.loop = None
         self.prefix = "/" + secrets.token_urlsafe(24) + "/"
+        self.control_prefix = ("/control-" + secrets.token_urlsafe(24) + "/") if control else None
         self.url = None
+        self.control_url = None
         self.events = deque(maxlen=100)
         self.event_lock = threading.Lock()
         self.event_id = 0
@@ -146,27 +149,81 @@ class InspectionViewer:
             protocol_version = "HTTP/1.1"
             disable_nagle_algorithm = True
 
+            def _send(self, status, data, content_type, extra_headers=None):
+                self.send_response(status)
+                self.send_header("Content-Type", content_type)
+                self.send_header("Content-Length", str(len(data)))
+                self.send_header("Cache-Control", "no-store")
+                self.send_header("X-Content-Type-Options", "nosniff")
+                for k, v in (extra_headers or {}).items():
+                    self.send_header(k, v)
+                self.end_headers()
+                try:
+                    self.wfile.write(data)
+                except (BrokenPipeError, ConnectionResetError):
+                    pass
+
             def do_POST(self):
-                # Drain small request bodies before closing the connection on Windows.
                 length = self.headers.get("Content-Length", "")
-                if length.isdecimal() and 0 < int(length) <= 4096:
+                body = b""
+                if length.isdecimal() and 0 < int(length) <= 65536:
                     self.connection.settimeout(2)
-                    self.rfile.read(int(length))
+                    body = self.rfile.read(int(length))
+                if (
+                    owner.control
+                    and owner.control_prefix
+                    and owner.loop is not None
+                    and self.path == owner.control_prefix + "api"
+                ):
+                    try:
+                        event = json.loads(body.decode("utf-8"))
+                        fut = asyncio.run_coroutine_threadsafe(owner.control.dispatch(event), owner.loop)
+                        result = fut.result(timeout=15)
+                        payload = json.dumps({"ok": True, "result": result}, ensure_ascii=False).encode("utf-8")
+                        self._send(200, payload, "application/json; charset=utf-8")
+                    except Exception as exc:
+                        payload = json.dumps({"ok": False, "error": str(exc)}, ensure_ascii=False).encode("utf-8")
+                        self._send(400, payload, "application/json; charset=utf-8")
+                    return
                 self.send_error(501)
 
             def do_GET(self):
-                if self.path == owner.prefix:
-                    data, content_type = PAGE.encode("utf-8"), "text/html; charset=utf-8"
-                elif self.path == owner.prefix + "offer.json":
+                is_control = bool(owner.control and owner.control_prefix and self.path.startswith(owner.control_prefix))
+                base = owner.control_prefix if is_control else owner.prefix
+                if not self.path.startswith(base):
+                    self.send_error(404)
+                    return
+                rel = self.path[len(base):]
+                rel_path, _, query = rel.partition("?")
+                if rel_path == "":
+                    if is_control:
+                        bridge = (
+                            "<script>"
+                            "window.inspectionControl=async(ev)=>{"
+                            "const r=await fetch('api',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(ev)});"
+                            "const d=await r.json();"
+                            "if(!r.ok||!d.ok)throw new Error(d.error||'控制请求失败');"
+                            "return d.result;"
+                            "};"
+                            "</script>"
+                            '<script src="control.js"></script>'
+                        )
+                        html = PAGE.replace("</html>", bridge + "</html>")
+                        data, content_type = html.encode("utf-8"), "text/html; charset=utf-8"
+                    else:
+                        data, content_type = PAGE.encode("utf-8"), "text/html; charset=utf-8"
+                elif is_control and rel_path == "control.js":
+                    data = Path(__file__).with_name("control.js").read_bytes()
+                    content_type = "application/javascript; charset=utf-8"
+                elif rel_path == "offer.json":
                     with owner.event_lock:
                         data = json.dumps(owner.offer, ensure_ascii=False).encode("utf-8")
                     content_type = "application/json; charset=utf-8"
-                elif self.path == owner.prefix + "events.json":
+                elif rel_path == "events.json":
                     with owner.event_lock:
                         data = json.dumps(list(owner.events), ensure_ascii=False).encode("utf-8")
                     content_type = "application/json; charset=utf-8"
-                elif self.path.partition("?")[0] == owner.prefix + "frame.jpg":
-                    query = self.path.partition("?")[2]
+                elif rel_path == "frame.jpg":
                     if query and not (query.startswith("after=") and query[6:].isascii()
                                       and query[6:].isdigit() and len(query) < 25):
                         self.send_error(400)
@@ -190,22 +247,17 @@ class InspectionViewer:
                         return
                     data, captured_at = frame
                     content_type = "image/jpeg"
+                    self._send(
+                        200,
+                        data,
+                        content_type,
+                        {"X-Frame-Id": str(sequence), "X-Frame-Age": str(time.monotonic() - captured_at)},
+                    )
+                    return
                 else:
                     self.send_error(404)
                     return
-                self.send_response(200)
-                self.send_header("Content-Type", content_type)
-                self.send_header("Content-Length", str(len(data)))
-                self.send_header("Cache-Control", "no-store")
-                self.send_header("X-Content-Type-Options", "nosniff")
-                if content_type == "image/jpeg":
-                    self.send_header("X-Frame-Id", str(sequence))
-                    self.send_header("X-Frame-Age", str(time.monotonic()-captured_at))
-                self.end_headers()
-                try:
-                    self.wfile.write(data)
-                except (BrokenPipeError, ConnectionResetError):
-                    pass
+                self._send(200, data, content_type)
 
             def log_message(self, *_):
                 pass
@@ -216,11 +268,14 @@ class InspectionViewer:
         self.thread = threading.Thread(target=self.server.serve_forever, daemon=True)
         self.thread.start()
         self.url = f"http://127.0.0.1:{self.server.server_port}{self.prefix}"
+        if self.control and self.control_prefix:
+            self.control_url = f"http://127.0.0.1:{self.server.server_port}{self.control_prefix}"
 
     async def __aenter__(self):
         if not self.enabled:
             return self
         try:
+            self.loop = asyncio.get_running_loop()
             self.start_server()
             # External viewers never receive the private Playwright binding.
             if self.open_window:
@@ -238,9 +293,14 @@ class InspectionViewer:
             if self.window:
                 await self.window.page.goto(self.url, wait_until="domcontentloaded")
             self.task = asyncio.create_task(self.capture(), name="inspection-view-only")
-            (self.output / "viewer.json").write_text(
-                json.dumps({"url": self.url, "read_only": True, "control_window": bool(self.control)}), encoding="utf-8")
-            print(json.dumps({"viewer": self.url, "read_only": True, "control_window": bool(self.control)}), flush=True)
+            meta = {"url": self.url, "read_only": True, "control_window": bool(self.control)}
+            if self.control_url:
+                meta["control_url"] = self.control_url
+            (self.output / "viewer.json").write_text(json.dumps(meta, ensure_ascii=False), encoding="utf-8")
+            out = {"viewer": self.url, "read_only": True, "control_window": bool(self.control)}
+            if self.control_url:
+                out["control_url"] = self.control_url
+            print(json.dumps(out), flush=True)
             return self
         except BaseException:
             await self.__aexit__(None, None, None)

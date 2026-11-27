@@ -1,7 +1,9 @@
-// Installed only in the diagnostic window opened by --control.
-window.addEventListener("DOMContentLoaded", () => {
-  if (!window.inspectionControl || !document.querySelector("#picture")) return;
+// Installed in the diagnostic window opened by --control and the authenticated control_url page.
+function initInspectionControl() {
+  if (window.__inspectionControlInit || !window.inspectionControl || !document.querySelector("#picture")) return;
+  window.__inspectionControlInit = true;
   const picture = document.querySelector("#picture");
+  const header = document.querySelector("header");
   const footer = document.querySelector("footer");
   const take = document.createElement("button");
   const camera = document.createElement("button");
@@ -9,6 +11,10 @@ window.addEventListener("DOMContentLoaded", () => {
   quit.textContent = "结束诊断";
   quit.onclick = () => window.inspectionControl({type:"quit"});
   const note = document.createElement("span");
+  const coordHud = document.createElement("span");
+  coordHud.style.cssText = "color:#8ec5ff;font-size:13px;font-variant-numeric:tabular-nums";
+  coordHud.textContent = "坐标: -";
+  header.insertBefore(coordHud, header.lastElementChild);
   footer.replaceChildren(take, camera, note, quit);
   footer.style.cssText += ";display:flex;align-items:center;justify-content:center;gap:12px";
   for (const button of [take, camera, quit]) {
@@ -17,18 +23,59 @@ window.addEventListener("DOMContentLoaded", () => {
   document.title = "云游戏诊断台";
   document.querySelector("header strong").textContent = document.title;
   const editor = document.createElement("details");
-  editor.innerHTML = `<summary>步骤编排</summary>
-    <label>诊断动作（JSON 数组）<textarea rows="3" spellcheck="false"></textarea></label>
-    <label>从第 <input type="number" min="1" value="1"> 步开始</label>
-    <button type="button">重载并执行</button><output aria-live="polite"></output>`;
+  editor.innerHTML = `<summary>步骤编排（支持动作与自定义点击/按键脚本）</summary>
+    <div class="presets" style="display:flex;flex-wrap:wrap;gap:6px;margin:6px 0"></div>
+    <label>诊断指令（JSON 数组：支持 action / click / key / hold / wait / drag / sequence）<textarea rows="4" spellcheck="false"></textarea></label>
+    <div style="display:flex;align-items:center;gap:10px;margin-top:4px;flex-wrap:wrap">
+      <label>从第 <input type="number" min="1" value="1"> 步开始</label>
+      <button type="button" data-role="run">重载并执行</button>
+      <button type="button" data-role="pick">拾取画面坐标</button>
+      <output aria-live="polite"></output>
+    </div>`;
   editor.style.cssText = "margin:4px 16px;color:#d9e4f2";
   const area = editor.querySelector("textarea"), start = editor.querySelector("input");
-  area.style.cssText = "display:block;width:100%;resize:vertical;max-height:24vh";
+  area.style.cssText = "display:block;width:100%;resize:vertical;max-height:24vh;background:#101520;color:#e8eaf1;border:1px solid #3c485c;border-radius:4px;padding:6px;font:13px/1.4 monospace";
   start.style.width = "4em";
-  const run = editor.querySelector("button"), feedback = editor.querySelector("output");
+  const run = editor.querySelector('[data-role="run"]'), pick = editor.querySelector('[data-role="pick"]'), feedback = editor.querySelector("output");
+  for (const btn of [run, pick]) {
+    btn.style.cssText = "padding:4px 10px;border:1px solid #566276;border-radius:4px;background:#202937;color:#fff;cursor:pointer";
+  }
+  const presets = [
+    ["重载+状态", [{name:"reload"},{name:"session_status"}]],
+    ["点击/按键宏示例", [{type:"sequence",steps:[{type:"click",x:0.5,y:0.5,button:"middle"},{type:"hold",key:"w",seconds:0.5},{type:"key",key:"Space"},{type:"wait",seconds:0.3}]}]],
+    ["出拘留所", [{name:"overworld_v2_survey",stage:"detention",execute:true,teleport:true}]],
+    ["警车: F1消星", [{name:"overworld_v2_survey",stage:"tutorial",execute:true}]],
+    ["残虹连续刷星（停车点起步）", [{name:"overworld_v2_survey",stage:"wanted",execute:true}]],
+    ["零星公路：验证镜头和步行", [{name:"overworld_v2_survey",stage:"camera_motion_probe",execute:true}]],
+    ["飞鸟身旁：连跳 A → 隐身上警车", [{name:"overworld_v2_survey",stage:"stealth_probe",execute:true}]],
+    ["停车点：刷星并取车", [{name:"overworld_v2_survey",stage:"acquire",execute:true,pause_after:true}]],
+    ["警车驾驶位：进南门，巡场后消星", [{name:"overworld_v2_survey",stage:"driving",execute:true,clear_after_patrol:true}]],
+    ["电话亭：上警车并巡营", [{name:"overworld_v2_survey",stage:"accept_boarding",execute:true,target_camp_hour:14,weather:"晴",patrol:true,pause_after:true}]],
+    ["电话亭三轮取车计时，上车即试用消星", [{name:"overworld_v2_survey",stage:"accept_boarding",rounds:3,execute:true,target_camp_hour:14,weather:"晴"}]],
+  ];
+  const presetBar = editor.querySelector(".presets");
+  for (const [label, data] of presets) {
+    const b = document.createElement("button");
+    b.type = "button";
+    b.textContent = label;
+    b.style.cssText = "padding:3px 8px;font-size:12px;border:1px solid #445166;border-radius:4px;background:#192230;color:#d9e4f2;cursor:pointer";
+    b.onclick = () => {
+      area.value = JSON.stringify(data, null, 2);
+      start.value = "1";
+      feedback.textContent = "已填入模板：" + label;
+    };
+    presetBar.append(b);
+  }
   area.value = JSON.stringify([{name:"reload"},{name:"session_status"}],null,2);
   footer.before(editor);
-  let planStep = -1;
+  let planStep = -1, picking = false;
+  pick.onclick = () => {
+    picking = !picking;
+    pick.textContent = picking ? "点画面拾取中…(再点取消)" : "拾取画面坐标";
+    pick.style.background = picking ? "#2d5b3f" : "#202937";
+    picture.style.pointerEvents = (id || picking) ? "auto" : "none";
+    picture.style.cursor = picking ? "crosshair" : "";
+  };
   run.onclick = async () => {
     run.disabled = true;
     try {
@@ -36,7 +83,7 @@ window.addEventListener("DOMContentLoaded", () => {
       await window.inspectionControl({type:"schedule",steps,index:start.valueAsNumber-1});
       feedback.textContent = "";
       planStep = -1;
-    } catch (e) { feedback.textContent = e.message; }
+    } catch (e) { feedback.textContent = e.message; run.disabled = false; }
   };
   let id = null, acquiring = false, sending = false, queue = [];
   const held = new Set();
@@ -47,9 +94,9 @@ window.addEventListener("DOMContentLoaded", () => {
     quit.disabled = !id && !ready;
     camera.hidden = !id;
     camera.textContent = "鼠标转向";
-    picture.style.pointerEvents = id ? "auto" : "none";
+    picture.style.pointerEvents = (id || picking) ? "auto" : "none";
     note.textContent = id ? "点击画面操作 · Esc 退出鼠标转向 · 切出窗口交还控制"
-                          : (ready ? "等待接管" : "诊断正在执行，请稍候");
+                          : (ready ? "等待接管（可点「接管键鼠」或展开「步骤编排」发指令）" : "诊断正在执行，请稍候");
   }
   function reset() {
     id = null;
@@ -127,6 +174,27 @@ window.addEventListener("DOMContentLoaded", () => {
   }
   picture.onpointerdown = event => {
     const point = position(event);
+    if (picking && !id && point) {
+      event.preventDefault();
+      const x = Number(point.x.toFixed(4)), y = Number(point.y.toFixed(4));
+      try {
+        const list = JSON.parse(area.value);
+        if (Array.isArray(list)) {
+          list.push({type:"click", x, y});
+          area.value = JSON.stringify(list, null, 2);
+          feedback.textContent = `已追加点击坐标 (${x}, ${y})`;
+        }
+      } catch {
+        area.value = JSON.stringify([{type:"click", x, y}], null, 2);
+        feedback.textContent = `已写入点击坐标 (${x}, ${y})`;
+      }
+      picking = false;
+      pick.textContent = "拾取画面坐标";
+      pick.style.background = "#202937";
+      picture.style.cursor = "";
+      picture.style.pointerEvents = id ? "auto" : "none";
+      return;
+    }
     if (!id || !point || !buttons[event.button]) return;
     event.preventDefault();
     picture.setPointerCapture(event.pointerId);
@@ -135,6 +203,12 @@ window.addEventListener("DOMContentLoaded", () => {
   picture.onpointerup = event => {
     if (buttons[event.button]) send({type:"up", button:buttons[event.button], ...position(event)});
   };
+  window.addEventListener("pointermove", event => {
+    const pt = position(event);
+    if (pt && typeof pt.x === "number") {
+      coordHud.textContent = `坐标: (${pt.x.toFixed(3)}, ${pt.y.toFixed(3)})`;
+    }
+  });
   picture.onpointermove = event => {
     if (document.pointerLockElement === picture) {
       send({type:"move", dx:event.movementX, dy:event.movementY});
@@ -172,4 +246,9 @@ window.addEventListener("DOMContentLoaded", () => {
   picture.addEventListener("pointercancel", relinquish);
   render(false);
   poll();
-});
+}
+if (document.readyState === "loading") {
+  window.addEventListener("DOMContentLoaded", initInspectionControl);
+} else {
+  initInspectionControl();
+}

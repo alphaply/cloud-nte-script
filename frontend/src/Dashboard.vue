@@ -33,7 +33,7 @@ const scheduleModal = ref(false), scheduleEdit = ref<Schedule | null>(null), sch
 const planTarget = ref<WeekTarget | null>(null), weekDirty = ref(false)
 const composer = ref<{ accountId: string; previous?: Run }>()
 const quickLauncher = ref<Account | null>(null)
-const quickMode = ref<'stamina' | 'bagel' | 'overworld' | 'mail'>('stamina')
+const quickMode = ref<'stamina' | 'bagel' | 'overworld' | 'overworld_v2' | 'mail'>('stamina')
 const quickTarget = ref({ category: 'coins', target_name: '硬币记', runs: 2 })
 const quickDoubleClaim = ref(true)
 const quickCultivation = ref(false)
@@ -671,6 +671,7 @@ onBeforeUnmount(() => {
           <NButton size="small" :type="quickMode === 'stamina' ? 'primary' : 'default'" @click="quickMode = 'stamina'">清体力</NButton>
           <NButton size="small" :type="quickMode === 'bagel' ? 'primary' : 'default'" @click="quickMode = 'bagel'">呗果日常</NButton>
           <NButton size="small" :type="quickMode === 'overworld' ? 'primary' : 'default'" @click="quickMode = 'overworld'">锄大地</NButton>
+          <NButton size="small" :type="quickMode === 'overworld_v2' ? 'primary' : 'default'" @click="quickMode = 'overworld_v2'">锄大地 v2（警车版）</NButton>
           <NButton size="small" :type="quickMode === 'mail' ? 'primary' : 'default'" @click="quickMode = 'mail'">仅领邮件</NButton>
           <NButton size="small" secondary @click="compose(quickLauncher.id)">多模块自由组合…</NButton>
         </div>
@@ -684,7 +685,7 @@ onBeforeUnmount(() => {
             <label class="quick-switch"><span>先看培养计划</span><NSwitch v-model:value="quickCultivation"/></label>
           </div>
         </div>
-        <p v-else class="helper" style="margin:8px 0 0">使用账号常用默认参数单独执行一次「{{ quickMode === 'bagel' ? '呗果日常' : quickMode === 'overworld' ? '锄大地' : '领取邮件' }}」。</p>
+        <p v-else class="helper" style="margin:8px 0 0">使用账号常用默认参数单独执行一次「{{ quickMode === 'bagel' ? '呗果日常' : quickMode === 'overworld' ? '锄大地' : quickMode === 'overworld_v2' ? '锄大地 v2（警车版）' : '领取邮件' }}」。</p>
         <NButton type="primary" block style="margin-top:14px" :loading="busy" @click="runQuickOnce">立即执行本次任务</NButton>
       </div>
     </template>

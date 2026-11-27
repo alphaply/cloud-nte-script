@@ -9,6 +9,10 @@ async def run_adventure(game, config, kind):
         from cloud_nte.game.modules.overworld.overworld import overworld
 
         return await overworld(game, config)
+    if kind == "overworld_v2":
+        from cloud_nte.game.modules.overworld_v2 import run
+
+        return await run(game, config)
     if kind == "witch":
         from cloud_nte.game.modules.daily.witch import witch
 

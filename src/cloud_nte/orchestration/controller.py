@@ -5,6 +5,7 @@ import os
 import queue
 import re
 import time
+from copy import deepcopy
 from datetime import datetime
 from zoneinfo import ZoneInfo
 
@@ -375,6 +376,20 @@ class Controller:
                     # Bind the snapshot to the identity with which this worker
                     # entered the game, even if the account is later rebound.
                     save_period(db, run.account_id, active["expected_uid"], event["identity"], event["details"])
+                elif event["kind"] == "overworld_v2":
+                    from cloud_nte.core.models import OverworldPeriod
+
+                    game_uid = active["expected_uid"]
+                    if not game_uid:
+                        raise ValueError("保存锄地 v2 进度需要已确认的游戏账号")
+                    db.merge(
+                        OverworldPeriod(
+                            account_id=run.account_id,
+                            game_uid=game_uid,
+                            period=event["identity"],
+                            progress=deepcopy(event["details"]),
+                        )
+                    )
                 elif event["kind"] == "stamina_reward":
                     details = event["details"]
                     self.event(
@@ -671,6 +686,12 @@ class Controller:
         route_periods = periods(RoutineConfig.model_validate(route_defaults))
         spec["account_state"]["overworld"] = read_periods(
             db, account.id, account.expected_uid, route_periods)
+        v2_periods = (
+            f"v2:{route_periods[0].removeprefix('day:')}",
+            f"v2:{route_periods[1].removeprefix('week:')}",
+        )
+        spec["account_state"]["overworld_v2"] = read_periods(
+            db, account.id, account.expected_uid, v2_periods)
         spec["account_state"]["overworld_rates"] = encounter_rates(
             db, account.id, account.expected_uid, route_periods[0])
         spec["account_state"]["cloud_receipts"] = {

@@ -767,11 +767,42 @@ async def overworld_checklist(game, command):
         engine.dispose()
 
 
+async def _survey_overworld_v2(game, command):
+    import sys
+    from importlib import import_module, reload
+
+    module = import_module("cloud_nte.game.modules.overworld_v2")
+    if getattr(module, "__file__", None) and getattr(module, "__path__", None):
+        reload(import_module("cloud_nte.game.modules.overworld.overworld_navigation"))
+        for name in ("routes", "vision", "motion", "driving", "detention", "workflow"):
+            mod_name = f"cloud_nte.game.modules.overworld_v2.{name}"
+            existing = sys.modules.get(mod_name)
+            if existing is not None and getattr(existing, "__file__", None):
+                reload(existing)
+        module = reload(module)
+    return await module.survey(game, command)
+
+
+async def overworld_v2_survey(game, command):
+    return await _survey_overworld_v2(game, command)
+
+
 async def overworld_scout(game, command):
     """One bounded scouting input in the retained browser, without starting combat."""
     from cloud_nte.runtime.browser import TaskError
 
     phase = command.get("phase")
+    if phase == "overworld_v2":
+        return await _survey_overworld_v2(game, command)
+    if phase == "police":
+        if command.get("v2") is True:
+            return await _survey_overworld_v2(game, command)
+        from importlib import import_module, reload
+
+        police = import_module("cloud_nte.game.modules.overworld.police_patrol")
+        if getattr(police, "__file__", None):
+            police = reload(police)
+        return await police.survey(game, command)
     if phase == "look":
         from importlib import import_module, reload
 
@@ -1188,6 +1219,7 @@ HANDLERS = {
     "audio_probe": audio_probe,
     "overworld_checklist": overworld_checklist,
     "overworld_scout": overworld_scout,
+    "overworld_v2_survey": overworld_v2_survey,
     "heist_probe": heist_probe,
     "party_probe": party_probe,
     "witch": witch,

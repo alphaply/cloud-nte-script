@@ -27,6 +27,7 @@ ModuleKind = Literal[
     "witch",
     "heist",
     "overworld",
+    "overworld_v2",
     "bagel",
     "volleyball",
 ]
@@ -40,6 +41,7 @@ MODULE_LABELS = {
     "witch": "魔女之家",
     "heist": "粉爪大劫案",
     "overworld": "锄大地",
+    "overworld_v2": "锄大地 v2（警车版）",
     "bagel": "呗果日常",
     "volleyball": "排球联赛",
 }
@@ -66,6 +68,7 @@ MODULE_FIELDS = {
     "volleyball": {"volleyball"},
     "heist": {"heist"},
     "overworld": {"overworld"},
+    "overworld_v2": {"overworld_v2"},
 }
 
 PENDING_MODULES: dict[str, str] = {}

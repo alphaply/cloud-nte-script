@@ -40,7 +40,7 @@ const combatReports=computed(()=>collectCombatReports(props.result,props.events)
 const categories:Record<string,string>={character_exp:'角色经验',arc_exp:'弧盘经验',coins:'甲硬币',ability:'异能升级材料',arc:'弧盘突破材料',console:'空幕',weekly:'异象巡礼',hunter:'异象追猎'}
 const evidence=computed(()=>({...props.result.input_evidence,...props.result.evidence}))
 const stages:Record<string,string>={before:'输入前',menu:'菜单展开',restored:'菜单收起',moved:'移动后',camera:'视角输入后',coffee_report:'收菜结果',mail_reward:'邮件奖励',activity_rewards:'活跃度奖励',battle_pass_tasks:'环期任务',battle_pass_free:'免费环期奖励',weekly_allowance:'本周领奖次数',cultivation_plan:'培养计划',game_task_failed:'停止时的游戏画面',last_game_frame:'停止时的最后画面',furniture_empty:'家具领取次数',furniture_reward:'家具奖励'}
-const stepNames:Record<string,string>={mail:'邮件',coffee:'咖啡与收菜',furniture:'家具收益',courier:'物流派遣',pearls:'珍珠贝',fountain:'许愿池',gifts:'好感赠礼',activity_rewards:'活跃度奖励',bagel:'呗果日常',stamina:'清体力',weekly:'异象巡礼',witch:'魔女之家',heist:'粉爪大劫案',overworld:'废弃演训场',city_vitality:'店长特供'}
+const stepNames:Record<string,string>={mail:'邮件',coffee:'咖啡与收菜',furniture:'家具收益',courier:'物流派遣',pearls:'珍珠贝',fountain:'许愿池',gifts:'好感赠礼',activity_rewards:'活跃度奖励',bagel:'呗果日常',stamina:'清体力',weekly:'异象巡礼',witch:'魔女之家',heist:'粉爪大劫案',overworld:'废弃演训场',overworld_v2:'锄大地 v2（警车版）',city_vitality:'店长特供'}
 function evidenceLabel(stage:string|number){
   const key=String(stage)
   if(stages[key])return stages[key]

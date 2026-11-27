@@ -1424,7 +1424,7 @@ export interface components {
              * Kind
              * @enum {string}
              */
-            kind: "cloud_check" | "mail" | "stamina" | "coffee" | "furniture" | "courier" | "pearls" | "fountain" | "gifts" | "activity_rewards" | "city_vitality" | "witch" | "heist" | "overworld" | "bagel" | "volleyball";
+            kind: "cloud_check" | "mail" | "stamina" | "coffee" | "furniture" | "courier" | "pearls" | "fountain" | "gifts" | "activity_rewards" | "city_vitality" | "witch" | "heist" | "overworld" | "overworld_v2" | "bagel" | "volleyball";
             /**
              * Enabled
              * @default true
@@ -1462,6 +1462,40 @@ export interface components {
              * @default 60
              */
             max_minutes: number;
+        };
+        /** OverworldV2Settings */
+        OverworldV2Settings: {
+            /**
+             * Wanted Method
+             * @default npc_attack
+             * @enum {string}
+             */
+            wanted_method: "npc_attack";
+            /**
+             * Include Northwest
+             * @default false
+             */
+            include_northwest: boolean;
+            /**
+             * Cruise Throttle Sec
+             * @default 0.28
+             */
+            cruise_throttle_sec: number;
+            /**
+             * Cruise Coast Sec
+             * @default 0.22
+             */
+            cruise_coast_sec: number;
+            /**
+             * Max Stuck Retries
+             * @default 3
+             */
+            max_stuck_retries: number;
+            /**
+             * Target Camp Hour
+             * @default 10
+             */
+            target_camp_hour: number;
         };
         /** PlanInput */
         PlanInput: {
@@ -1672,6 +1706,7 @@ export interface components {
             witch?: components["schemas"]["WitchConfig"];
             heist?: components["schemas"]["HeistConfig"];
             overworld?: components["schemas"]["OverworldConfig"];
+            overworld_v2?: components["schemas"]["OverworldV2Settings"];
             /**
              * Continue On Step Failure
              * @default true

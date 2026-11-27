@@ -1,8 +1,23 @@
 import time
 import uuid
+from typing import Literal
 
+from pydantic import Field
 from sqlalchemy import JSON, Boolean, Float, ForeignKey, Integer, String, Text
 from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column
+
+from cloud_nte.core.schemas import StrictModel
+
+
+class OverworldV2Settings(StrictModel):
+    """Configuration for police-car overworld patrol (overworld_v2)."""
+
+    wanted_method: Literal["npc_attack"] = "npc_attack"
+    include_northwest: bool = False
+    cruise_throttle_sec: float = Field(default=0.28, ge=0.05, le=2.0)
+    cruise_coast_sec: float = Field(default=0.22, ge=0.05, le=2.0)
+    max_stuck_retries: int = Field(default=3, ge=1, le=10)
+    target_camp_hour: int = Field(default=10, ge=0, le=23)
 
 
 def uid() -> str:

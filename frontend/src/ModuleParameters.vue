@@ -80,6 +80,21 @@ function addGift() {
         <label>模块累计用时上限（分钟）<NInputNumber v-model:value="model.overworld.max_minutes" :min="1" :max="240"/></label>
       </details>
     </template>
+    <template v-else-if="kind==='overworld_v2'">
+      <p class="helper">请先激活废弃演训场南侧电话亭，把残虹放在第 1 队 1 号位。自动驾驶至演训场后，下车接近飞鸟并跳攻至一星，等警车到场后用 G 隐身。</p>
+      <div class="field-grid">
+        <label>营地调时目标（小时）<NInputNumber v-model:value="model.overworld_v2.target_camp_hour" :min="0" :max="23"/></label>
+      </div>
+      <NCheckbox v-model:checked="model.overworld_v2.include_northwest">包含西北补线（额外 2 段）</NCheckbox>
+      <details class="secondary-options">
+        <summary>高级设置</summary>
+        <div class="field-grid">
+          <label>低速油门脉宽（秒）<NInputNumber v-model:value="model.overworld_v2.cruise_throttle_sec" :min="0.05" :max="2.0" :step="0.02"/></label>
+          <label>滑行间隔（秒）<NInputNumber v-model:value="model.overworld_v2.cruise_coast_sec" :min="0.05" :max="2.0" :step="0.02"/></label>
+          <label>卡石倒车重试上限<NInputNumber v-model:value="model.overworld_v2.max_stuck_retries" :min="1" :max="10"/></label>
+        </div>
+      </details>
+    </template>
     <p v-else class="helper">按当前游戏状态处理；已经完成或没有可领取内容时正常跳过。</p>
     <p v-if="['city_vitality','heist','overworld'].includes(kind)" class="helper">同次执行的多轮共用模块时限，也受整个时段或清单的最长用时约束。</p>
   </div>

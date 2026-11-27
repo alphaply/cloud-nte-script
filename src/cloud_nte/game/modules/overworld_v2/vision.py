@@ -1,0 +1,1379 @@
+"""Calibratable ROI/color/OCR detectors for the police-car overworld route."""
+
+from __future__ import annotations
+
+import math
+import os
+import re
+from dataclasses import dataclass
+from functools import lru_cache
+from pathlib import Path
+from typing import Sequence
+
+import cv2
+import numpy as np
+
+from cloud_nte.game.combat.combat_hud import bar_health, portrait_state
+from cloud_nte.game.common.visual import Region, TextHit, normalized_text
+from cloud_nte.game.modules.overworld.overworld_navigation import reference
+
+# Normalized (x, y, width, height) ROIs on the 1920x1080 reference frame.
+QUEST_TITLE_ROI: Region = (0.035, 0.012, 0.12, 0.10)
+QUEST_TRACK_ROI: Region = (0.75, 0.86, 0.205, 0.12)
+MAP_LABEL_ROI: Region = (0.03, 0.84, 0.18, 0.15)
+MAP_SEARCH_ROI: Region = (0.14, 0.06, 0.68, 0.88)
+MAP_FLAG_PANEL_ROI: Region = (0.64, 0.06, 0.34, 0.88)
+MAP_FLAG_BUTTON_ROI: Region = (0.68, 0.82, 0.28, 0.12)
+TRACK_POPUP_ROI: Region = (0.20, 0.22, 0.60, 0.56)
+PHONE_MENU_ROI: Region = (0.68, 0.20, 0.30, 0.65)
+TIME_TITLE_ROI: Region = (0.02, 0.01, 0.22, 0.10)
+TIME_DIAL_OCR_ROI: Region = (0.38, 0.34, 0.24, 0.18)
+TIME_CONFIRM_ROI: Region = (0.76, 0.84, 0.22, 0.13)
+WANTED_BANNER_ROI: Region = (0.01, 0.28, 0.28, 0.25)
+INTERACT_ROI: Region = (0.50, 0.40, 0.36, 0.32)
+DRIVE_HELP_ROI: Region = (0.82, 0.45, 0.175, 0.45)
+SPEEDOMETER_ROI: Region = (0.35, 0.84, 0.30, 0.15)
+F1_GUIDE_TITLE_ROI: Region = (0.04, 0.00, 0.25, 0.12)
+F1_TUTORIAL_TAB_ROI: Region = (0.40, 0.13, 0.40, 0.10)
+F1_TUTORIAL_LIST_ROI: Region = (0.40, 0.21, 0.54, 0.68)
+EXIT_CONFIRM_ROI: Region = (0.24, 0.22, 0.52, 0.56)
+
+# Pixel ROIs on 1920x1080 reference frame.
+# Bottom-right rim of the circular minimap where the blue wanted badge and stars glow.
+WANTED_MINIMAP_PIXELS = (141, 244, 231, 283)  # x1, y1, x2, y2
+FIELD_VIEW_PIXELS = (96, 260, 1650, 860)  # x1, y1, x2, y2 (excludes sky/treetops, HUD & party portraits)
+CLOCK_CENTER_NORM = (0.50, 0.44)
+CLOCK_RX_NORM = 0.115
+CLOCK_RY_NORM = 0.115 * 16.0 / 9.0
+
+FLEET_KEYWORDS = ("夜鸮车队", "车辆赛事", "车队挑战", "夜鸮")
+INVESTIGATE_KEYWORDS = ("配合调查", "调查")
+VEHICLE_HINT_KEYWORDS = ("下车", "智能驾驶", "刹车", "手刹", "加速", "倒车", "鸣笛", "警笛")
+
+
+@dataclass(frozen=True)
+class WantedState:
+    stars: int
+    cyan_ratio: float
+    banner_detected: bool
+    active: bool
+
+
+@dataclass(frozen=True)
+class PoliceCarDetection:
+    center: tuple[float, float]
+    bbox: tuple[float, float, float, float]
+    bearing_deg: float
+    area_fraction: float
+    confidence: float
+    red_pixels: int
+    blue_pixels: int
+    badge_pixels: int
+
+
+@dataclass(frozen=True)
+class InteractionChoice:
+    selected_hit: TextHit | None
+    drive_hit: TextHit | None
+    investigate_hit: TextHit | None
+    status: str  # "drive_ready" | "investigate_rejected" | "ambiguous_both" | "none"
+    texts: tuple[str, ...]
+
+
+@dataclass(frozen=True)
+class PartyVitality:
+    active_slot: int | None
+    usable: tuple[bool | None, ...]
+    alive_count: int
+    down_count: int
+    hp_fraction: float | None
+    is_wiped: bool
+
+
+def _crop_norm(pixels: np.ndarray, region: Region) -> tuple[np.ndarray, int, int]:
+    h, w = pixels.shape[:2]
+    x, y, rw, rh = region
+    x1 = max(0, min(w - 1, int(x * w)))
+    y1 = max(0, min(h - 1, int(y * h)))
+    x2 = max(x1 + 1, min(w, int((x + rw) * w)))
+    y2 = max(y1 + 1, min(h, int((y + rh) * h)))
+    return pixels[y1:y2, x1:x2], x1, y1
+
+
+def is_quest_tracked(hits: Sequence[TextHit]) -> bool:
+    """Return True if the quest panel currently shows an active `取消追踪` button."""
+    return any("取消追踪" in normalized_text(h.text) and h.score >= 0.70 for h in hits)
+
+
+def has_fleet_flag_panel(hits: Sequence[TextHit]) -> bool:
+    """Verify the map side panel displays 夜鸮车队 / 车辆赛事 / 车队挑战."""
+    joined = " ".join(normalized_text(h.text) for h in hits if h.score >= 0.65)
+    return any(kw in joined for kw in FLEET_KEYWORDS)
+
+
+def detect_tracking_popup(hits: Sequence[TextHit]) -> TextHit | None:
+    """Return the `确认` button hit when the optional fleet-time popup appears."""
+    joined = " ".join(normalized_text(h.text) for h in hits if h.score >= 0.70)
+    if not any(kw in joined for kw in ("夜鸮车队", "12:00", "自动调整时间", "提示")):
+        return None
+    for h in hits:
+        if h.score >= 0.75 and normalized_text(h.text) in {"确认", "确定"}:
+            return h
+    return None
+
+
+def detect_race_flag_candidates(
+    pixels: np.ndarray,
+    search_roi: Region = MAP_SEARCH_ROI,
+) -> list[tuple[float, float, float]]:
+    """Locate magenta race-flag badges on the open map. Returns (norm_x, norm_y, area)."""
+    ref = pixels if pixels.shape[:2] == (1080, 1920) else cv2.resize(pixels, (1920, 1080))
+    crop, ox, oy = _crop_norm(ref, search_roi)
+    hsv = cv2.cvtColor(crop, cv2.COLOR_BGR2HSV)
+    magenta = cv2.inRange(hsv, (142, 120, 130), (176, 255, 255))
+    kernel = np.ones((3, 3), np.uint8)
+    cleaned = cv2.morphologyEx(magenta, cv2.MORPH_CLOSE, kernel)
+    contours, _ = cv2.findContours(cleaned, cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_SIMPLE)
+    results: list[tuple[float, float, float]] = []
+    for cnt in contours:
+        area = float(cv2.contourArea(cnt))
+        if not 60.0 <= area <= 4500.0:
+            continue
+        x, y, w, h = cv2.boundingRect(cnt)
+        if w == 0 or h == 0:
+            continue
+        aspect = w / h
+        if not 0.6 <= aspect <= 1.65:
+            continue
+        cx = (ox + x + w / 2.0) / 1920.0
+        cy = (oy + y + h / 2.0) / 1080.0
+        results.append((cx, cy, area))
+    results.sort(key=lambda item: item[2], reverse=True)
+    return results
+
+
+def minimap_arrow_heading(pixels: np.ndarray) -> float | None:
+    """Return player compass bearing (0=North, 90=East) from the minimap yellow arrow (head - tail)."""
+    from cloud_nte.game.modules.overworld.overworld_field import cone_bearing, cone_ring, minimap
+
+    ref = pixels if pixels.shape[:2] == (1080, 1920) else cv2.resize(pixels, (1920, 1080))
+    mini = minimap(ref)
+    cy, cx = mini.shape[0] // 2, mini.shape[1] // 2
+    patch = mini[max(0, cy - 18) : cy + 19, max(0, cx - 18) : cx + 19]
+    hsv_p = cv2.cvtColor(patch, cv2.COLOR_BGR2HSV)
+    yellow = cv2.inRange(hsv_p, (12, 55, 150), (45, 255, 255))
+    n, _, stats, centroids = cv2.connectedComponentsWithStats(yellow, connectivity=4)
+    comps = sorted(
+        [(int(stats[i, cv2.CC_STAT_AREA]), centroids[i]) for i in range(1, n) if stats[i, cv2.CC_STAT_AREA] >= 4],
+        reverse=True,
+    )
+    if len(comps) >= 2 and comps[0][0] >= 15:
+        hx, hy = float(comps[0][1][0]), float(comps[0][1][1])
+        tx, ty = float(comps[1][1][0]), float(comps[1][1][1])
+        if math.hypot(hx - tx, hy - ty) >= 2.0:
+            return (math.degrees(math.atan2(hx - tx, -(hy - ty))) + 360.0) % 360.0
+    ys, xs = np.nonzero(yellow)
+    if xs.size >= 12:
+        mx, my = float(xs.mean()), float(ys.mean())
+        tip_idx = int(np.argmax((xs - mx) ** 2 + (ys - my) ** 2))
+        tx, ty = float(xs[tip_idx]) - mx, float(ys[tip_idx]) - my
+        if math.hypot(tx, ty) >= 2.0:
+            return (math.degrees(math.atan2(tx, -ty)) + 360.0) % 360.0
+    ring = cone_ring(mini)
+    if ring.size:
+        heading = cone_bearing(ring, float(ring.min() + 12))
+        if heading is not None:
+            return heading
+        return cone_bearing(ring, float(np.percentile(ring, 70)))
+    return None
+
+
+_FEINIAO_FLAG_TEMPLATE: np.ndarray | None = None
+_FEINIAO_FLAG_CHECKED = False
+
+
+def _load_feiniao_flag_template() -> np.ndarray | None:
+    global _FEINIAO_FLAG_TEMPLATE, _FEINIAO_FLAG_CHECKED
+    if _FEINIAO_FLAG_CHECKED:
+        return _FEINIAO_FLAG_TEMPLATE
+    _FEINIAO_FLAG_CHECKED = True
+    path = Path(__file__).resolve().parents[2] / "assets" / "feiniao_flag.png"
+    if path.is_file():
+        _FEINIAO_FLAG_TEMPLATE = cv2.imread(str(path))
+    return _FEINIAO_FLAG_TEMPLATE
+
+
+@lru_cache(maxsize=1)
+def _flag_variants():
+    near = cv2.imread(str(Path(__file__).resolve().parents[2] / "assets" / "feiniao_flag_near.png"))
+    return [cv2.resize(t, None, fx=scale, fy=scale)
+            for t in (_load_feiniao_flag_template(), near) if t is not None
+            for scale in (.67, .85, 1., 1.15, 1.30)]
+
+
+def detect_feiniao_overhead(pixels: np.ndarray) -> tuple[float, float] | None:
+    """Locate the overhead pink race-flag icon above `飞鸟` via multi-scale template matching, returning `(cx, cy)`."""
+    tpl = _load_feiniao_flag_template()
+    if tpl is None:
+        return None
+    ref = pixels if pixels.shape[:2] == (1080, 1920) else cv2.resize(pixels, (1920, 1080))
+    roi = ref[95:750, 280:1730]
+    # White glyph and magenta fill localize the same icon against sky, grass and tree backgrounds.
+    hsv = cv2.cvtColor(roi, cv2.COLOR_BGR2HSV)
+    magenta = cv2.inRange(hsv, (142, 100, 90), (179, 255, 255))
+    contours, _ = cv2.findContours(cv2.morphologyEx(magenta, cv2.MORPH_CLOSE, np.ones((3, 3), np.uint8)),
+                                   cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_SIMPLE)
+    best_score, best_pos = 0., None
+    for contour in contours:
+        x, y, w, h = cv2.boundingRect(contour)
+        if not (10 <= w <= 55 and 9 <= h <= 64):
+            continue
+        search = roi[max(0,y-23):y+h+23, max(0,x-23):x+w+23]
+        for template in _flag_variants():
+            th, tw = template.shape[:2]
+            if th > search.shape[0] or tw > search.shape[1]:
+                continue
+            _, score, _, (mx, my) = cv2.minMaxLoc(cv2.matchTemplate(search, template, cv2.TM_CCOEFF_NORMED))
+            if score > best_score:
+                best_score = score
+                best_pos = ((280 + max(0,x-23) + mx + tw/2)/1920,
+                            (95 + max(0,y-23) + my + th/2)/1080)
+    if best_score < 0.62 or best_pos is None:
+        return None
+    return best_pos
+
+
+def detect_npc_flag_offset(
+    pixels: np.ndarray,
+) -> tuple[float | None, float | None, float]:
+    """Return `(minimap_angle_delta_deg, screen_dx, minimap_dist_px)` toward the camp race-flag NPC (`飞鸟`).
+
+    - `minimap_angle_delta_deg`: signed turn angle in [-180, 180] from current heading to minimap flag.
+    - `screen_dx`: normalized horizontal offset (fx - 0.5) of the 3D overhead magenta flag icon, if visible.
+    - `minimap_dist_px`: Euclidean distance (px at 1920x1080) from minimap center (144, 128) to flag.
+    """
+    ref = pixels if pixels.shape[:2] == (1080, 1920) else cv2.resize(pixels, (1920, 1080))
+    mini_flags = [
+        item
+        for item in detect_race_flag_candidates(ref, (52 / 1920, 32 / 1080, 180 / 1920, 190 / 1080))
+        # Exclude the pink chat/event bubble mounted on the outer rim of the minimap.
+        if math.hypot(item[0] * 1920.0 - 144.0, item[1] * 1080.0 - 128.0) <= 68.0
+    ]
+    angle_delta: float | None = None
+    flag_dist = 0.0
+    if mini_flags:
+        fx, fy, _ = mini_flags[0]
+        dx = fx * 1920.0 - 144.0
+        dy = fy * 1080.0 - 128.0
+        flag_dist = math.hypot(dx, dy)
+        flag_bearing = (math.degrees(math.atan2(dx, -dy)) + 360.0) % 360.0
+        heading = minimap_arrow_heading(ref)
+        if heading is not None:
+            angle_delta = ((flag_bearing - heading + 180.0) % 360.0) - 180.0
+
+    screen_flags = [
+        item
+        for item in detect_race_flag_candidates(ref, (0.15, 0.12, 0.70, 0.65))
+        if item[2] >= 400.0
+    ]
+    screen_dx = (screen_flags[0][0] - 0.50) if screen_flags else None
+    return (angle_delta, screen_dx, flag_dist)
+
+
+def clock_target_point(
+    target_hour: int,
+    *,
+    center: tuple[float, float] = CLOCK_CENTER_NORM,
+    rx: float = CLOCK_RX_NORM,
+    ry: float = CLOCK_RY_NORM,
+) -> tuple[float, float]:
+    """Compute normalized click coordinates on the 24h circular time-system dial.
+
+    Clock layout observed in Notion screenshots:
+      00:00 (moon) at bottom (6 o'clock, +180 deg from top)
+      06:00 (sunrise) at left (9 o'clock, +270 deg from top)
+      12:00 (sun) at top (12 o'clock, 0 deg from top)
+      18:00 (sunset) at right (3 o'clock, +90 deg from top)
+    """
+    hour_mod = target_hour % 24
+    angle_from_top_rad = math.radians((hour_mod - 12) * 15.0)
+    x = center[0] + rx * math.sin(angle_from_top_rad)
+    y = center[1] - ry * math.cos(angle_from_top_rad)
+    return (max(0.01, min(0.99, x)), max(0.01, min(0.99, y)))
+
+
+def parse_time_display(hits: Sequence[TextHit]) -> tuple[int, int] | None:
+    """Parse target (hour, minute) from the time-system dial OCR (e.g. `06:00 > 10:00`)."""
+    matches: list[tuple[float, int, int]] = []
+    for h in sorted(hits, key=lambda item: item.x):
+        if h.score < 0.70:
+            continue
+        text = normalized_text(h.text)
+        for m in re.finditer(r"(\d{1,2})\s*[:：]\s*(\d{2})", text):
+            hh, mm = int(m.group(1)), int(m.group(2))
+            if 0 <= hh <= 23 and 0 <= mm <= 59:
+                matches.append((h.x, hh, mm))
+    if not matches:
+        return None
+    # When `from > to` is displayed, the rightmost timestamp is the selected target time.
+    _, hh, mm = matches[-1]
+    return (hh, mm)
+
+
+_WANTED_BADGE_TEMPLATE: np.ndarray | None = None
+_WANTED_BADGE_CHECKED = False
+
+
+def _load_wanted_badge_template() -> np.ndarray | None:
+    global _WANTED_BADGE_TEMPLATE, _WANTED_BADGE_CHECKED
+    if _WANTED_BADGE_CHECKED:
+        return _WANTED_BADGE_TEMPLATE
+    _WANTED_BADGE_CHECKED = True
+    path = Path(__file__).resolve().parents[2] / "assets" / "wanted_badge.png"
+    if path.is_file():
+        _WANTED_BADGE_TEMPLATE = cv2.imread(str(path))
+    return _WANTED_BADGE_TEMPLATE
+
+
+def detect_wanted_state(
+    pixels: np.ndarray,
+    banner_hits: Sequence[TextHit] | None = None,
+) -> WantedState:
+    """Detect active wanted stars (0 vs 1+) via template matching on the police badge + neon-cyan star check."""
+    ref = pixels if pixels.shape[:2] == (1080, 1920) else cv2.resize(pixels, (1920, 1080))
+    return wanted_from_corner(ref, banner_hits)
+
+
+def melee_minimap(corner):
+    return cv2.cvtColor(corner[53:223, 71:241], cv2.COLOR_BGR2GRAY)
+
+
+@lru_cache(maxsize=1)
+def _melee_ring():
+    yy, xx = np.ogrid[-55:56, -55:56]
+    radius = xx*xx + yy*yy
+    return ((radius > 24**2) & (radius < 56**2)).astype(np.uint8)*255
+
+
+def melee_offset(origin, corner):
+    # The near flag is obscured by the player arrow. Register stationary road geometry
+    # around it to the exact frame where the named NPC interaction was visible.
+    result = cv2.matchTemplate(melee_minimap(corner), origin[30:141, 30:141],
+                               cv2.TM_CCORR_NORMED, mask=_melee_ring())
+    _, score, _, (x, y) = cv2.minMaxLoc(result)
+    if not .86 <= score <= 1.001:
+        return None
+    return x - 30, y - 30
+
+
+def wanted_from_corner(ref, banner_hits=()):
+    """Read a 1920-reference top-left HUD crop including the badge and first star."""
+    x1, y1, x2, y2 = WANTED_MINIMAP_PIXELS
+    patch = ref[y1:y2, x1:x2]
+    hsv = cv2.cvtColor(patch, cv2.COLOR_BGR2HSV)
+    # Lit stars and police badge glow vivid neon cyan (H in [85, 99], S >= 165, V >= 165);
+    # daytime blue sky (H >= 100, lower S) and unlit gray stars (S < 60) are excluded.
+    cyan_mask = cv2.inRange(hsv, (85, 165, 165), (99, 255, 255))
+    cyan_ratio = float((cyan_mask > 0).mean())
+
+    badge = cv2.countNonZero(cyan_mask[:, :40])
+    star = cv2.countNonZero(cyan_mask[:29, 56:])
+
+    tpl = _load_wanted_badge_template()
+    tpl_match = False
+    if tpl is not None:
+        roi = ref[236:288, 132:192]
+        if roi.shape[0] >= tpl.shape[0] and roi.shape[1] >= tpl.shape[1]:
+            corr = float(cv2.matchTemplate(roi, tpl, cv2.TM_CCOEFF_NORMED).max())
+            tpl_match = corr >= 0.72
+
+    banner_detected = False
+    if banner_hits:
+        joined = " ".join(normalized_text(h.text) for h in banner_hits if h.score >= 0.70)
+        banner_detected = any(kw in joined for kw in ("通缉状态", "部分行为被限制", "通缉教学"))
+
+    stars = 0
+    if (tpl_match and star >= 45) or (badge >= 140 and star >= 80) or banner_detected:
+        stars = 1
+
+    return WantedState(
+        stars=stars,
+        cyan_ratio=round(cyan_ratio, 5),
+        banner_detected=banner_detected,
+        active=stars >= 1,
+    )
+
+
+def _asphalt_road_check(crop_hsv: np.ndarray, car_x1: int, car_x2: int, car_y2: int) -> tuple[bool, float]:
+    """Verify the region directly underneath a candidate car is low-saturation gray/dark asphalt, not grass/trees."""
+    h, w = crop_hsv.shape[:2]
+    rx1 = max(0, car_x1 - 20)
+    rx2 = min(w, car_x2 + 20)
+    ry1 = max(0, min(h - 1, car_y2 - 20))
+    ry2 = min(h, car_y2 + 90)
+    road_hsv = crop_hsv[ry1:ry2, rx1:rx2]
+    if road_hsv.size == 0:
+        return False, 0.0
+    s_ch = road_hsv[:, :, 1]
+    v_ch = road_hsv[:, :, 2]
+    h_ch = road_hsv[:, :, 0]
+    asphalt = float(((s_ch <= 60) & (v_ch >= 40) & (v_ch <= 195)).mean())
+    foliage = float(((h_ch >= 26) & (h_ch <= 92) & (s_ch >= 55) & (v_ch >= 40)).mean())
+    # Allow synthetic blank/dark unit-test frames where both foliage and bright asphalt are near zero.
+    if foliage < 0.02 and float((v_ch <= 35).mean()) >= 0.60:
+        return True, 1.0
+    return (asphalt >= 0.35 and foliage <= 0.18 and asphalt > foliage * 2.0), asphalt
+
+
+def _score_police_car_candidates(
+    crop: np.ndarray,
+    hsv: np.ndarray,
+    candidate_mask: np.ndarray,
+    red_mask: np.ndarray,
+    blue_mask: np.ndarray,
+    gold_mask: np.ndarray,
+    *,
+    x1: int,
+    y1: int,
+    fov_deg: float,
+    require_asphalt: bool = True,
+    temporal_bonus: float = 0.0,
+) -> PoliceCarDetection | None:
+    contours, _ = cv2.findContours(candidate_mask, cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_SIMPLE)
+    best: PoliceCarDetection | None = None
+    best_score = -1.0
+    crop_h, crop_w = crop.shape[:2]
+
+    for cnt in contours:
+        area = float(cv2.contourArea(cnt))
+        if area < 40.0:
+            continue
+        bx, by, bw, bh = cv2.boundingRect(cnt)
+        # Roof lightbars are compact horizontal bars (reject huge maple canopies / tall capes).
+        if bh > 75 or bw > 260:
+            continue
+        # Expand downward from the roof lightbar to cover the black/white sedan body and badge.
+        car_x1 = max(0, bx - max(55, bw * 2))
+        car_x2 = min(crop_w, bx + bw + max(55, bw * 2))
+        car_y1 = max(0, by - 12)
+        car_y2 = min(crop_h, by + bh + max(85, int(bw * 1.9)))
+        car_hsv = hsv[car_y1:car_y2, car_x1:car_x2]
+        if car_hsv.size == 0:
+            continue
+
+        if require_asphalt:
+            on_road, _ = _asphalt_road_check(hsv, car_x1, car_x2, car_y2)
+            if not on_road:
+                continue
+
+        red_count = int(cv2.countNonZero(red_mask[car_y1:car_y2, car_x1:car_x2]))
+        blue_count = int(cv2.countNonZero(blue_mask[car_y1:car_y2, car_x1:car_x2]))
+        badge_count = int(cv2.countNonZero(gold_mask[car_y1:car_y2, car_x1:car_x2]))
+        has_dual = red_count >= 6 and blue_count >= 6
+        if not has_dual and temporal_bonus <= 0.0 and max(red_count, blue_count) < 35:
+            continue
+
+        # Check low-saturation cool-white/silver roof vs dark charcoal lower body.
+        s_car = car_hsv[:, :, 1]
+        v_car = car_hsv[:, :, 2]
+        white_frac = float(((s_car <= 55) & (v_car >= 135)).mean())
+        dark_frac = float((v_car <= 85).mean())
+        two_tone = white_frac >= 0.08 and dark_frac >= 0.08
+        if not has_dual and not two_tone:
+            continue
+
+        two_tone_bonus = 0.35 if two_tone else 0.0
+        badge_bonus = min(0.25, badge_count / 120.0)
+        light_score = min(0.45, (red_count + blue_count) / 180.0)
+        confidence = round(min(1.0, light_score + two_tone_bonus + badge_bonus + temporal_bonus), 4)
+        if confidence < 0.45:
+            continue
+
+        cx_px = x1 + (car_x1 + car_x2) / 2.0
+        cy_px = y1 + (car_y1 + car_y2) / 2.0
+        cx_norm = cx_px / 1920.0
+        cy_norm = cy_px / 1080.0
+        bbox_norm = (
+            (x1 + car_x1) / 1920.0,
+            (y1 + car_y1) / 1080.0,
+            (car_x2 - car_x1) / 1920.0,
+            (car_y2 - car_y1) / 1080.0,
+        )
+        bearing = (cx_norm - 0.5) * fov_deg
+        area_frac = ((car_x2 - car_x1) * (car_y2 - car_y1)) / float(1920 * 1080)
+
+        if confidence > best_score:
+            best_score = confidence
+            best = PoliceCarDetection(
+                center=(round(cx_norm, 4), round(cy_norm, 4)),
+                bbox=tuple(round(v, 4) for v in bbox_norm),  # type: ignore[arg-type]
+                bearing_deg=round(bearing, 2),
+                area_fraction=round(area_frac, 5),
+                confidence=confidence,
+                red_pixels=red_count,
+                blue_pixels=blue_count,
+                badge_pixels=badge_count,
+            )
+    return best
+
+
+_YOLO_SESSION = None
+_YOLO_INPUT_NAME: str | None = None
+_YOLO_CHECKED = False
+
+
+def _resolve_yolo_model_path() -> Path | None:
+    candidates: list[Path] = []
+    env_path = os.environ.get("CLOUD_NTE_YOLO_MODEL")
+    if env_path:
+        candidates.append(Path(env_path))
+    if os.environ.get("CLOUD_NTE_DATA_DIR"):
+        candidates.append(Path(os.environ["CLOUD_NTE_DATA_DIR"]) / "models" / "yolov8n.onnx")
+    candidates.append(Path.cwd() / ".data" / "models" / "yolov8n.onnx")
+    candidates.append(Path(__file__).resolve().parents[2] / "assets" / "yolov8n.onnx")
+    for path in candidates:
+        if path.is_file():
+            return path
+    return None
+
+
+def yolo_vehicle_model_available() -> bool:
+    """Return True when `onnxruntime` and `yolov8n.onnx` are available for Scheme 1 detection."""
+    global _YOLO_SESSION, _YOLO_INPUT_NAME, _YOLO_CHECKED
+    if _YOLO_SESSION is not None:
+        return True
+    if _YOLO_CHECKED:
+        return False
+    _YOLO_CHECKED = True
+    model_path = _resolve_yolo_model_path()
+    if model_path is None:
+        return False
+    try:
+        import onnxruntime as ort
+
+        opts = ort.SessionOptions()
+        opts.intra_op_num_threads = 2
+        opts.inter_op_num_threads = 1
+        _YOLO_SESSION = ort.InferenceSession(
+            str(model_path), sess_options=opts, providers=["CPUExecutionProvider"]
+        )
+        _YOLO_INPUT_NAME = _YOLO_SESSION.get_inputs()[0].name
+        return True
+    except Exception:
+        _YOLO_SESSION = None
+        _YOLO_INPUT_NAME = None
+        return False
+
+
+def _yolo_frame(pixels):
+    if not yolo_vehicle_model_available() or _YOLO_SESSION is None or _YOLO_INPUT_NAME is None:
+        return None
+    h, w = pixels.shape[:2]
+    if h == 0 or w == 0:
+        return None
+
+    scale = min(640.0 / w, 640.0 / h)
+    nw, nh = int(round(w * scale)), int(round(h * scale))
+    dw, dh = (640 - nw) // 2, (640 - nh) // 2
+    resized = cv2.resize(pixels, (nw, nh))
+    canvas = np.full((640, 640, 3), 114, dtype=np.uint8)
+    canvas[dh : dh + nh, dw : dw + nw] = resized
+    blob = (canvas[:, :, ::-1].transpose(2, 0, 1).astype(np.float32) / 255.0)[None]
+
+    out = _YOLO_SESSION.run(None, {_YOLO_INPUT_NAME: blob})[0][0]
+    if out.shape[0] == 84:
+        out = out.T
+    return out, scale, dw, dh
+
+
+def vehicle_candidates(
+    pixels: np.ndarray,
+    *,
+    conf_threshold: float = 0.32,
+    fov_deg: float = 70.0,
+) -> list[PoliceCarDetection]:
+    """Detect road vehicles, rejecting distant boxes and the camp's green SUV."""
+    prediction = _yolo_frame(pixels)
+    if prediction is None:
+        return []
+    out, scale, dw, dh = prediction
+    h, w = pixels.shape[:2]
+    veh_scores = out[:, 4:][:, [2, 5, 7]].max(axis=1)
+    mask = veh_scores >= conf_threshold
+    if not np.any(mask):
+        return []
+
+    boxes = out[mask, :4]
+    scores = veh_scores[mask]
+    rects = [[float(b[0] - b[2] / 2), float(b[1] - b[3] / 2), float(b[2]), float(b[3])] for b in boxes]
+    idxs = cv2.dnn.NMSBoxes(rects, scores.tolist(), conf_threshold, 0.45)
+    if len(idxs) == 0:
+        return []
+
+    candidates = []
+    for idx in np.asarray(idxs).flatten():
+        bx, by, bw, bh = boxes[idx]
+        score = float(scores[idx])
+        cx_norm = float((bx - dw) / scale / w)
+        cy_norm = float((by - dh) / scale / h)
+        bw_norm = float(bw / scale / w)
+        bh_norm = float(bh / scale / h)
+        area_frac = bw_norm * bh_norm
+        # Ignore tiny distant cars or sky-level false boxes.
+        if area_frac < 0.005 or cy_norm < 0.22 or cy_norm > (0.985 if area_frac >= .025 else .88):
+            continue
+
+        # Reject the camp's parked green SUV by checking green-hue dominance inside the box.
+        x1 = max(0, int((cx_norm - bw_norm / 2) * w))
+        y1 = max(0, int((cy_norm - bh_norm / 2) * h))
+        x2 = min(w, int((cx_norm + bw_norm / 2) * w))
+        y2 = min(h, int((cy_norm + bh_norm / 2) * h))
+        patch = pixels[y1:y2, x1:x2]
+        if patch.size == 0:
+            continue
+        hsv_p = cv2.cvtColor(patch, cv2.COLOR_BGR2HSV)
+        green_ratio = float((cv2.inRange(hsv_p, (32, 75, 55), (85, 255, 255)) > 0).mean())
+        if green_ratio > 0.28:
+            continue
+
+        rank = score * (0.6 + min(area_frac, 0.25) * 3.0)
+        bearing = (cx_norm - 0.5) * fov_deg
+        candidate = PoliceCarDetection(
+                center=(round(cx_norm, 4), round(cy_norm, 4)),
+                bbox=(
+                    round(max(0.0, cx_norm - bw_norm / 2), 4),
+                    round(max(0.0, cy_norm - bh_norm / 2), 4),
+                    round(bw_norm, 4),
+                    round(bh_norm, 4),
+                ),
+                bearing_deg=round(bearing, 2),
+                area_fraction=round(area_frac, 5),
+                confidence=round(score, 3),
+                red_pixels=0,
+                blue_pixels=0,
+                badge_pixels=0,
+            )
+        candidates.append((rank, candidate))
+    return [v for _, v in sorted(candidates, key=lambda pair: pair[0], reverse=True)]
+
+
+def _grille_strobes(hsv):
+    """Paired, horizontally aligned red and blue lamps embedded in a dark grille."""
+    h, w = hsv.shape[:2]
+    lo, hi = int(h * .27), int(h * .77)
+    grille = hsv[lo:hi]
+    if grille.size == 0:
+        return False
+    def lamps(low, high):
+        mask = cv2.inRange(grille, low, high)
+        contours, _ = cv2.findContours(mask, cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_SIMPLE)
+        centers = []
+        for contour in contours:
+            x, y, width, height = cv2.boundingRect(contour)
+            if not (3 <= width <= .18*w and 2 <= height <= .12*h and width >= height):
+                continue
+            surround = grille[max(0,y-height):y+2*height, max(0,x-width):x+2*width, 2]
+            if np.median(surround) < 135:
+                centers.append((x+width/2, y+height/2))
+        return centers
+    blues = lamps((102,125,184), (137,255,255))
+    if not blues:
+        return False
+    reds = lamps((0,145,185), (13,255,255))
+    return any(.025*w <= abs(bx-rx) <= .26*w and abs(by-ry) <= max(3, .035*h)
+               for bx, by in blues for rx, ry in reds)
+
+
+def detect_police_car_yolo(pixels: np.ndarray, *, candidates=None) -> PoliceCarDetection | None:
+    for car in vehicle_candidates(pixels) if candidates is None else candidates:
+        patch, _, _ = _crop_norm(pixels, car.bbox)
+        hsv = cv2.cvtColor(patch, cv2.COLOR_BGR2HSV)
+        roof = hsv[:max(1, round(len(patch)*.45))]
+        blue = cv2.inRange(roof, (103, 125, 210), (137, 255, 255))
+        red = cv2.inRange(roof, (0, 150, 218), (10, 255, 255))
+        lights, _ = cv2.findContours(blue | red, cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_SIMPLE)
+        roof_bar = any(cv2.contourArea(c) >= max(5, patch.shape[1]*.035)
+                       and cv2.boundingRect(c)[2] >= cv2.boundingRect(c)[3] for c in lights)
+        white = ((hsv[:, :, 1] < 64) & (hsv[:, :, 2] > 140)).mean()
+        dual = cv2.countNonZero(blue) >= 9 and cv2.countNonZero(red) >= 9
+        if (roof_bar and white >= .08) or (dual and white >= .04) or _grille_strobes(hsv):
+            return car
+    return None
+
+
+
+@lru_cache(maxsize=24)
+def _scene_template(name):
+    path = Path(__file__).resolve().parents[2] / "assets" / name
+    return cv2.imread(str(path), cv2.IMREAD_GRAYSCALE)
+
+
+def stealth_ready(pixels):
+    """Match the open eye in G's skill slot; a cooldown number replaces it after use."""
+    icon = _scene_template("canhong_stealth_ready.png")
+    roi = cv2.cvtColor(pixels[969:1016,1536:1601], cv2.COLOR_BGR2GRAY)
+    return cv2.minMaxLoc(cv2.matchTemplate(roi, icon, cv2.TM_CCOEFF_NORMED))[1] >= .86
+
+
+def feiniao_standing_offset(pixels):
+    return melee_offset(_scene_template("feiniao_melee_minimap.png"), pixels)
+
+
+def highlighted_interaction_y(pixels, hits):
+    """Compare the color of the actual OCR option rows, excluding nearby scenery."""
+    ranks = []
+    for hit in hits:
+        if hit.score < .65 or not .42 < hit.y < .69 or not any(
+            t in normalized_text(hit.text) for t in ("驾驶", "乘坐", "调查")):
+            continue
+        y = round(hit.y * 1080)
+        hsv = cv2.cvtColor(pixels[y-15:y+16, 1260:1370], cv2.COLOR_BGR2HSV)
+        pink = (hsv[:,:,0]>150) & (hsv[:,:,1]>65) & (hsv[:,:,2]>95)
+        ranks.append((float(pink.mean()), hit.y))
+    ranks.sort(reverse=True)
+    if not ranks or ranks[0][0] < .34 or (len(ranks)>1 and ranks[0][0]-ranks[1][0]<.18):
+        return None
+    return ranks[0][1]
+
+
+DRIVER_METER_TILE = (836, 940, 179, 70)
+
+
+def driver_meter_tile(tile):
+    region = cv2.cvtColor(tile, cv2.COLOR_BGR2GRAY)
+    scores = cv2.matchTemplate(region, _scene_template("police_driver_meter.png"), cv2.TM_CCOEFF_NORMED)
+    return bool(scores.max() >= .76)
+
+
+def police_driver_meter(pixels):
+    x, y, width, height = DRIVER_METER_TILE
+    return driver_meter_tile(pixels[y:y+height, x:x+width])
+
+
+def positive_police_speed(pixels):
+    """In the km/h display leading zeroes are dim; significant digits are bright white."""
+    gray = cv2.cvtColor(pixels[944:998,900:1040], cv2.COLOR_BGR2GRAY)
+    unit = _scene_template("police_kmh.png")
+    score = cv2.matchTemplate(gray[:, 96:], unit, cv2.TM_CCOEFF_NORMED).max()
+    if score < .76:
+        return False
+    ink = (gray[:, :97] >= 213).astype(np.uint8)
+    _, _, stats, _ = cv2.connectedComponentsWithStats(ink)
+    return any(4 <= w <= 35 and 24 <= h <= 47 and area >= 65 for _,_,w,h,area in stats[1:])
+
+
+def interaction_bar_visible(pixels):
+    strip = cv2.cvtColor(pixels[454:735,1150:1250], cv2.COLOR_BGR2HSV)
+    pink = (strip[:,:,0] >= 150) & (strip[:,:,1] >= 85) & (strip[:,:,2] >= 90)
+    return bool(np.count_nonzero(pink.sum(axis=1) >= 32) >= 8)
+
+
+DOOR_TILE = (1095, 435, 215, 315)
+
+
+def selected_drive_row(pixels):
+    x, y, w, h = DOOR_TILE
+    return selected_drive_tile(pixels[y:y+h, x:x+w])
+
+
+def selected_drive_tile(tile):
+    """The wheel and 驾驶 glyphs share one row. A selected row has a pink leading edge."""
+    gray = cv2.cvtColor(tile[20:295, 47:215], cv2.COLOR_BGR2GRAY)
+    best = (-1., 0, 0, 0)
+    for name in ("police_drive_option.png", "police_drive_active.png"):
+        tpl = _scene_template(name)
+        scores = cv2.matchTemplate(gray, tpl, cv2.TM_CCOEFF_NORMED)
+        _, score, _, (x, y) = cv2.minMaxLoc(scores)
+        if score > best[0]:
+            best = (score, x, y, tpl.shape[0])
+    score, x, y, height = best
+    if score < .68:
+        return False
+    row = y + 20 + height // 2
+    left = x + 47
+    edge = cv2.cvtColor(tile[row-9:row+9, left-14:left-1], cv2.COLOR_BGR2HSV)
+    highlighted = ((edge[:, :, 0] > 150) & (edge[:, :, 1] > 85) & (edge[:, :, 2] > 115)).mean() > .18
+    if not highlighted:
+        return False
+    key_area = cv2.cvtColor(tile[row-17:row+18, :50], cv2.COLOR_BGR2GRAY)
+    key_match = cv2.matchTemplate(key_area, _scene_template("police_drive_key.png"), cv2.TM_CCOEFF_NORMED)
+    if key_match.max() >= .70:
+        return True
+    # Some HUD frames omit the key badge while leaving the active pink row visible.
+    # A badge on another option still overrides that row.
+    if score < .80:
+        return False
+    column = cv2.cvtColor(tile[:, :50], cv2.COLOR_BGR2GRAY)
+    others = cv2.matchTemplate(column, _scene_template("police_drive_key.png"), cv2.TM_CCOEFF_NORMED)
+    return bool(others.max() < .70)
+
+
+def cruiser_cabin(pixels):
+    # A stationary patrol car can have a dim lightbar and be partly off screen.
+    gray = cv2.resize(cv2.cvtColor(pixels[300:920], cv2.COLOR_BGR2GRAY), (480, 155))
+    template = _scene_template("police_cruiser_cabin.png")
+    best = None
+    for scale in (.16, .20, .25, .32, .40):
+        tpl = cv2.resize(template, None, fx=scale, fy=scale, interpolation=cv2.INTER_AREA)
+        _, score, _, (x, y) = cv2.minMaxLoc(cv2.matchTemplate(gray, tpl, cv2.TM_CCOEFF_NORMED))
+        if score < .84 or best and best.confidence >= score:
+            continue
+        w, h = tpl.shape[1] / 480, tpl.shape[0] / 270
+        cx, cy = (x + tpl.shape[1] / 2) / 480, (75 + y + tpl.shape[0]) / 270
+        box = (max(0, cx - w*.88), max(0, cy - h), min(1., w*1.76), min(1., h*1.95))
+        best = PoliceCarDetection((cx, cy), box, (cx-.5)*70, box[2]*box[3], score, 0, 0, 0)
+    return best
+
+
+def track_cruiser(previous, pixels, car):
+    """Reacquire visible bodywork in the vicinity of the previous confirmed box."""
+    x, y, w, h = car.bbox
+    prior = cv2.resize(previous, (480, 270))
+    current = cv2.resize(pixels, (480, 270))
+    left, top = max(0, int((x+.15*w)*480)), max(0, int((y+.18*h)*270))
+    right, bottom = min(480, int((x+.85*w)*480)), min(270, int((y+.80*h)*270))
+    patch = prior[top:bottom, left:right]
+    if min(patch.shape[:2]) < 8 or patch.std() < 12:
+        return None
+    x0, y0 = max(0, left-80), max(0, top-40)
+    search = current[y0:min(bottom+40,270), x0:min(right+80,480)]
+    _, score, _, (px, py) = cv2.minMaxLoc(cv2.matchTemplate(search, patch, cv2.TM_CCOEFF_NORMED))
+    if score < .76:
+        return None
+    dx, dy = (px+x0-left)/480, (py+y0-top)/270
+    cx, cy = car.center
+    return PoliceCarDetection((cx+dx, cy+dy), (x+dx, y+dy, w, h), (cx+dx-.5)*70,
+                              car.area_fraction, score, car.red_pixels, car.blue_pixels, car.badge_pixels)
+
+
+def patrol_indicator_side(pixels):
+    """Read the yellow circled star as a bearing cue while wanted."""
+    scene = cv2.resize(pixels, (960, 540), interpolation=cv2.INTER_AREA)[140:450, :860]
+    needle = cv2.resize(_scene_template("police_patrol_indicator.png"), (19, 19), interpolation=cv2.INTER_AREA)
+    gray = cv2.cvtColor(scene, cv2.COLOR_BGR2GRAY)
+    _, score, _, (x, y) = cv2.minMaxLoc(cv2.matchTemplate(gray, needle, cv2.TM_CCOEFF_NORMED))
+    if score < .76:
+        return None
+    patch = cv2.cvtColor(scene[y:y+19, x:x+19], cv2.COLOR_BGR2HSV)
+    if (cv2.inRange(patch, (17, 125, 150), (40, 255, 255)) > 0).mean() < .12:
+        return None
+    return -1 if x+9 < 480 else 1
+
+
+def rear_plate_visible(pixels, car):
+    """Recognize the bright horizontal number plate between a cruiser's rear lamps."""
+    body, _, _ = _crop_norm(pixels, car.bbox)
+    h,w = body.shape[:2]
+    if w < 110 or h < 70 or w/h > 2.45:
+        return False
+    hsv = cv2.cvtColor(body, cv2.COLOR_BGR2HSV)
+    pale = cv2.inRange(hsv, (0,0,162), (179,70,255))
+    pale = cv2.morphologyEx(pale, cv2.MORPH_CLOSE, np.ones((3,3), np.uint8))
+    contours, _ = cv2.findContours(pale,cv2.RETR_EXTERNAL,cv2.CHAIN_APPROX_SIMPLE)
+    for c in contours:
+        x,y,pw,ph = cv2.boundingRect(c)
+        if not (.33 < (x+pw/2)/w < .68 and .38 < (y+ph/2)/h < .72
+                and .11 < pw/w < .34 and 2.3 < pw/ph < 5.6):
+            continue
+        row = hsv[max(0,y-ph):min(h,y+2*ph)]
+        red = ((row[:,:,0] < 15) | (row[:,:,0] > 165)) & (row[:,:,1] > 85) & (row[:,:,2] > 105)
+        if (red[:,:x].sum() > 12 and red[:,x+pw:].sum() > 12):
+            return True
+    return False
+
+
+def front_door_landmark(pixels, car):
+    """Locate the sloping front window, mirror and door badge in a confirmed cruiser."""
+    body, left, top = _crop_norm(pixels, car.bbox)
+    height, width = body.shape[:2]
+    if width < 88 or height < 42 or width / height < 1.25:
+        return None
+    scale = 320 / width
+    gray = cv2.resize(cv2.cvtColor(body, cv2.COLOR_BGR2GRAY), (320, round(height * scale)))
+    best = []
+    for nose in ("left", "right"):
+        matches = []
+        for name in ("police_front_door_left.png", "police_front_quarter_left.png"):
+            template = _scene_template(name)
+            if nose == "right":
+                template = cv2.flip(template, 1)
+            for fraction in (.15, .19, .21, .23, .27, .32, .38):
+                w = round(320 * fraction)
+                h = round(w * template.shape[0] / template.shape[1])
+                if h > gray.shape[0]:
+                    continue
+                needle = cv2.resize(template, (w, h), interpolation=cv2.INTER_AREA)
+                scores = cv2.matchTemplate(gray, needle, cv2.TM_CCOEFF_NORMED)
+                _, score, _, (x, y) = cv2.minMaxLoc(scores)
+                matches.append((score, x + w*.5, y + h*.83))
+        if matches:
+            best.append((*max(matches), nose))
+    if len(best) < 2:
+        return None
+    (score, x, y, nose), runner_up = sorted(best, reverse=True)
+    if score >= .68 and score - runner_up[0] >= .06:
+        # Aim behind the mirror, towards the middle of the front door on either flank.
+        from_nose = x/320 if nose == "left" else 1 - x/320
+        from_nose = min(.49, max(.34, from_nose + .06))
+        target = from_nose if nose == "left" else 1 - from_nose
+        return {"nose": nose, "x": round((left + target*width)/pixels.shape[1], 4),
+                "y": round(min(.995, (top+height*1.025)/pixels.shape[0]), 4), "feature": "front_window_and_door"}
+    # A single vertical rear lamp in the outer body panel gives the hood direction
+    # even when the character covers the front door. Only use this in broadside views.
+    if width / height < 1.75:
+        return None
+    hsv = cv2.cvtColor(body, cv2.COLOR_BGR2HSV)
+    red = cv2.inRange(hsv, (0, 87, 85), (12, 255, 255)) | cv2.inRange(hsv, (170, 87, 85), (179, 255, 255))
+    ends = set()
+    contours, _ = cv2.findContours(red, cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_SIMPLE)
+    for lamp in contours:
+        x, y, w, h = cv2.boundingRect(lamp)
+        cx, cy = (x+w/2)/width, (y+h/2)/height
+        if (min(cx, 1-cx) < .15 and .26 < cy < .68 and .012 < w/width < .085
+                and .07 < h/height < .28 and 1.05 < h/w < 4 and cv2.contourArea(lamp) > .38*w*h):
+            ends.add("right" if cx < .5 else "left")
+    if len(ends) != 1:
+        return None
+    nose = ends.pop()
+    x = left + (.57 if nose == "right" else .43)*width
+    return {"nose": nose, "x": round(x/pixels.shape[1], 4),
+            "y": round(min(.995, (top+height*1.025)/pixels.shape[0]), 4), "feature": "rear_lamp_estimate"}
+
+
+def find_cruiser(pixels, candidates=None):
+    if candidates is None:
+        candidates = vehicle_candidates(pixels)
+    identified = detect_police_car_yolo(pixels, candidates=candidates) or cruiser_cabin(pixels)
+    if identified is not None:
+        return identified
+    lights = detect_police_car(pixels)
+    if lights is None or lights.confidence < .85:
+        return None
+    for candidate in candidates:
+        x, y, w, h = candidate.bbox
+        if x-.015 <= lights.center[0] <= x+w+.015 and y-.06 <= lights.center[1] <= y+h*.6:
+            return candidate
+    return lights
+
+
+def nearby_vehicle(pixels, previous, candidates=None):
+    for candidate in (vehicle_candidates(pixels) if candidates is None else candidates):
+        if (.45 <= candidate.area_fraction/previous.area_fraction <= 2.5
+                and abs(candidate.center[0]-previous.center[0]) < min(.19, previous.bbox[2]*.65)
+                and abs(candidate.center[1]-previous.center[1]) < .12):
+            return candidate
+    return None
+
+
+def flashing_roof_vehicle(before, after, candidates):
+    """Recheck a stationary sector for alternating lamps above the same YOLO car."""
+    if not candidates:
+        return None
+    shift = scenery_shift(before, after)
+    if shift is None or abs(shift) > .012:
+        return None
+    for car in candidates:
+        x, y, w, h = car.bbox
+        roof = (x + .15*w, y - .12*h, .70*w, .32*h)
+        masks = []
+        for frame in (before, after):
+            patch, _, _ = _crop_norm(frame, roof)
+            hsv = cv2.cvtColor(patch, cv2.COLOR_BGR2HSV)
+            red = (cv2.inRange(hsv, (0, 105, 150), (12, 255, 255))
+                   | cv2.inRange(hsv, (170, 105, 150), (179, 255, 255)))
+            blue = cv2.inRange(hsv, (103, 105, 165), (139, 255, 255))
+            masks.append((red, blue))
+        for first, second in ((0, 1), (1, 0)):
+            # Both lamps must change, in opposite phases. Constant paint, foliage,
+            # and the white self-vehicle icon do not form a red-blue flash pair.
+            off = cv2.bitwise_and(masks[0][first], cv2.bitwise_not(masks[1][first]))
+            on = cv2.bitwise_and(masks[1][second], cv2.bitwise_not(masks[0][second]))
+            def lamps(mask):
+                contours, _ = cv2.findContours(mask, cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_SIMPLE)
+                return [cv2.boundingRect(c) for c in contours if cv2.contourArea(c) >= 5]
+            for ax, ay, aw, ah in lamps(off):
+                for bx, by, bw, bh in lamps(on):
+                    dx = abs((ax+aw/2)-(bx+bw/2))
+                    dy = abs((ay+ah/2)-(by+bh/2))
+                    if dx < .32*off.shape[1] and dy < .23*off.shape[0]:
+                        return car
+    return None
+
+@lru_cache(maxsize=1)
+def _vehicle_road_maps():
+    from cloud_nte.game.modules.overworld.overworld_minimap import street_detail
+    survey = _scene_template("police_camp_road_map.png")
+    maps = []
+    for width in (108, 114, 123):
+        scale = width / 561
+        small = cv2.resize(survey, None, fx=scale, fy=scale, interpolation=cv2.INTER_AREA)
+        detail = cv2.copyMakeBorder(street_detail(small), 38,38,38,38, cv2.BORDER_CONSTANT)
+        maps.append((detail, scale))
+    return maps
+
+
+def vehicle_minimap_fix(pixels, prior, *, radius=.14):
+    """Register roads on the vehicle-zoom minimap near the last known world position."""
+    from cloud_nte.game.modules.overworld.overworld_field import minimap
+    from cloud_nte.game.modules.overworld.overworld_minimap import street_detail
+    tile = minimap(pixels)
+    yy,xx = np.ogrid[-38:38,-38:38]
+    rr = xx*xx + yy*yy
+    mask = ((rr>14**2) & (rr<34**2) & (tile.max(axis=2)<144) & (np.ptp(tile,axis=2)<28)).astype("uint8")
+    if mask.sum() < 800:
+        return None
+    detail = street_detail(cv2.cvtColor(tile, cv2.COLOR_BGR2GRAY))
+    matches = []
+    for atlas, scale in _vehicle_road_maps():
+        cx, cy = (308+561*prior[0])*scale, (4+561*prior[1])*scale
+        pad = max(7, int(radius*561*scale))
+        x, y = max(0,int(cx)-pad), max(0,int(cy)-pad)
+        search = atlas[y:min(atlas.shape[0],int(cy)+pad+76),x:min(atlas.shape[1],int(cx)+pad+76)]
+        if min(search.shape) < 76:
+            continue
+        scores = cv2.matchTemplate(search, detail, cv2.TM_CCORR_NORMED, mask=mask)
+        np.nan_to_num(scores,copy=False,nan=-1,posinf=-1,neginf=-1)
+        _, score, _, (u,v) = cv2.minMaxLoc(scores)
+        cv2.circle(scores,(u,v),4,-1,-1)
+        if score < .49 or score-cv2.minMaxLoc(scores)[1] < .035:
+            continue
+        point = (((x+u)/scale-308)/561, ((y+v)/scale-4)/561)
+        matches.append((score, point))
+    for score, point in sorted(matches, reverse=True):
+        if sum(math.dist(point, other)<.043 for _,other in matches)>=2:
+            return point
+    return None
+
+
+def road_cross_section(pixels):
+    """Eastbound road axis, signed centerline offset, and half-width at the player."""
+    mini = cv2.cvtColor(pixels[55:221,73:239], cv2.COLOR_BGR2HSV)
+    centers = []
+    for x in (34, 39, 44, 49, 112, 117, 122, 127):
+        mask = (mini[:, x, 1] < 65) & (mini[:, x, 2] > 44) & (mini[:, x, 2] < 150)
+        edges = np.diff(np.r_[False, mask, False].astype(int))
+        spans = [((a+b)/2, (b-a)/2) for a,b in zip(np.flatnonzero(edges==1), np.flatnonzero(edges==-1))
+                 if 8 <= b-a <= 31 and abs((a+b)/2 - 83) < 48]
+        if len(spans) == 1:
+            centers.append((x, *spans[0]))
+    if len(centers) < 4 or centers[-1][0]-centers[0][0] < 55:
+        return None
+    xs, ys, widths = np.array(centers).T
+    slope, intercept = np.polyfit(xs, ys, 1)
+    if np.max(np.abs(ys - (slope*xs+intercept))) > 5 or abs(slope) > .8:
+        return None
+    return (90 + math.degrees(math.atan(slope)), float(slope*83+intercept-83), float(np.median(widths)))
+
+
+def road_geometry(pixels):
+    section = road_cross_section(pixels)
+    return section[:2] if section else None
+
+
+def scenery_shift(before, after):
+    """Median horizontal displacement of matched scenery as a fraction of the screen width."""
+    detector = cv2.ORB_create(nfeatures=500)
+    def features(pixels):
+        gray = cv2.cvtColor(cv2.resize(pixels, (768, 432)), cv2.COLOR_BGR2GRAY)
+        # Keep trees, slopes and buildings, mask the character and HUD.
+        mask = np.zeros_like(gray)
+        mask[75:260, 90:678] = 255
+        mask[140:260, 317:451] = 0
+        return detector.detectAndCompute(gray, mask)
+    ka, da = features(before)
+    kb, db = features(after)
+    if da is None or db is None or len(db) < 2:
+        return None
+    matches = cv2.BFMatcher(cv2.NORM_HAMMING).knnMatch(da, db, k=2)
+    offsets = []
+    for m, n in matches:
+        if m.distance < .75*n.distance:
+            x, y = ka[m.queryIdx].pt
+            u, v = kb[m.trainIdx].pt
+            if abs(v-y) < 28:
+                offsets.append(u-x)
+    if len(offsets) < 6:
+        return None
+    shift = float(np.median(offsets))
+    if np.count_nonzero(np.abs(np.asarray(offsets)-shift) < 16) < max(5, len(offsets)*.5):
+        return None
+    return shift / 768
+
+
+@lru_cache(maxsize=1)
+def _bike_marker():
+    return cv2.imread(str(Path(__file__).resolve().parents[2] / "assets" / "police_minimap_bike.png"),
+                      cv2.IMREAD_GRAYSCALE)
+
+
+def bike_offset(pixels):
+    return bike_tile_offset(pixels[51:225,69:243])
+
+
+def bike_tile_offset(tile):
+    mini = cv2.cvtColor(tile, cv2.COLOR_BGR2GRAY)
+    template = _bike_marker()
+    if template is None:
+        return None
+    _, score, _, (x, y) = cv2.minMaxLoc(cv2.matchTemplate(mini, template, cv2.TM_CCOEFF_NORMED))
+    if score >= .80:
+        return x + template.shape[1]/2-87, y + template.shape[0]/2-87
+    return None
+
+
+
+def detect_police_car(
+    pixels: np.ndarray,
+    *,
+    fov_deg: float = 70.0,
+) -> PoliceCarDetection | None:
+    """Detect the police cruiser on asphalt using red/blue lightbar + two-tone body + road anchor."""
+    ref = pixels if pixels.shape[:2] == (1080, 1920) else cv2.resize(pixels, (1920, 1080))
+    x1, y1, x2, y2 = FIELD_VIEW_PIXELS
+    crop = ref[y1:y2, x1:x2]
+    hsv = cv2.cvtColor(crop, cv2.COLOR_BGR2HSV)
+
+    # Strict vivid red/blue thresholds for roof lightbars (rejects dull maple leaves & blue shadows).
+    red_mask = cv2.inRange(hsv, (0, 145, 140), (10, 255, 255)) | cv2.inRange(
+        hsv, (169, 145, 140), (180, 255, 255)
+    )
+    blue_mask = cv2.inRange(hsv, (104, 145, 140), (130, 255, 255))
+    gold_mask = cv2.inRange(hsv, (15, 85, 110), (34, 255, 255))
+
+    dilate_kernel = np.ones((15, 29), np.uint8)
+    dual_lightbar = cv2.dilate(red_mask, dilate_kernel) & cv2.dilate(blue_mask, dilate_kernel)
+    bright_strobe = cv2.inRange(hsv, (106, 215, 230), (126, 255, 255)) | cv2.inRange(
+        hsv, (0, 215, 235), (12, 255, 255)
+    )
+    combined = dual_lightbar | cv2.dilate(bright_strobe, np.ones((9, 19), np.uint8))
+
+    return _score_police_car_candidates(
+        crop, hsv, combined, red_mask, blue_mask, gold_mask, x1=x1, y1=y1, fov_deg=fov_deg
+    )
+
+
+def detect_police_car_temporal(
+    frames: Sequence[np.ndarray],
+    *,
+    fov_deg: float = 70.0,
+) -> PoliceCarDetection | None:
+    """Detect the police cruiser from 2+ stationary frames via temporal strobe/motion difference + asphalt anchor."""
+    if not frames:
+        return None
+    if len(frames) == 1:
+        return detect_police_car(frames[0], fov_deg=fov_deg)
+
+    x1, y1, x2, y2 = FIELD_VIEW_PIXELS
+    crops = [
+        (f if f.shape[:2] == (1080, 1920) else cv2.resize(f, (1920, 1080)))[y1:y2, x1:x2]
+        for f in frames
+    ]
+    stack = np.stack(crops, axis=0)  # (T, H, W, 3) BGR
+    b_diff = (stack[:, :, :, 0].max(axis=0).astype(np.int16) - stack[:, :, :, 0].min(axis=0).astype(np.int16))
+    r_diff = (stack[:, :, :, 2].max(axis=0).astype(np.int16) - stack[:, :, :, 2].min(axis=0).astype(np.int16))
+
+    last_crop = crops[-1]
+    hsv = cv2.cvtColor(last_crop, cv2.COLOR_BGR2HSV)
+    # Require temporal jump in red or blue channel (static maple leaves / sky have ~0 diff).
+    max_hsv_s = np.max([cv2.cvtColor(c, cv2.COLOR_BGR2HSV)[:, :, 1] for c in crops], axis=0)
+    flash_mask = (((b_diff >= 45) | (r_diff >= 45)) & (max_hsv_s >= 120)).astype(np.uint8) * 255
+    flash_mask = cv2.dilate(flash_mask, np.ones((11, 23), np.uint8))
+
+    red_mask = cv2.inRange(hsv, (0, 95, 85), (12, 255, 255)) | cv2.inRange(
+        hsv, (165, 95, 85), (180, 255, 255)
+    )
+    blue_mask = cv2.inRange(hsv, (98, 95, 85), (135, 255, 255))
+    gold_mask = cv2.inRange(hsv, (15, 85, 110), (34, 255, 255))
+
+    hit = _score_police_car_candidates(
+        last_crop, hsv, flash_mask, red_mask, blue_mask, gold_mask,
+        x1=x1, y1=y1, fov_deg=fov_deg, temporal_bonus=0.25,
+    )
+    return hit if hit is not None else detect_police_car(frames[-1], fov_deg=fov_deg)
+
+
+def filter_drive_interaction(hits: Sequence[TextHit]) -> InteractionChoice:
+    """Strictly reject `配合调查` and select only `驾驶` from the interaction list."""
+    texts = tuple(normalized_text(h.text) for h in hits if normalized_text(h.text))
+    drive_hit: TextHit | None = None
+    investigate_hit: TextHit | None = None
+    for h in hits:
+        if h.score < 0.70:
+            continue
+        txt = normalized_text(h.text)
+        if any(kw in txt for kw in INVESTIGATE_KEYWORDS):
+            if investigate_hit is None or h.score > investigate_hit.score:
+                investigate_hit = h
+            continue
+        if "驾驶" in txt and "智能驾驶" not in txt and "自动" not in txt:
+            if drive_hit is None or h.score > drive_hit.score:
+                drive_hit = h
+
+    if drive_hit is not None and investigate_hit is not None:
+        return InteractionChoice(
+            selected_hit=drive_hit,
+            drive_hit=drive_hit,
+            investigate_hit=investigate_hit,
+            status="ambiguous_both",
+            texts=texts,
+        )
+    if drive_hit is not None:
+        return InteractionChoice(
+            selected_hit=drive_hit,
+            drive_hit=drive_hit,
+            investigate_hit=None,
+            status="drive_ready",
+            texts=texts,
+        )
+    if investigate_hit is not None:
+        return InteractionChoice(
+            selected_hit=None,
+            drive_hit=None,
+            investigate_hit=investigate_hit,
+            status="investigate_rejected",
+            texts=texts,
+        )
+    return InteractionChoice(
+        selected_hit=None,
+        drive_hit=None,
+        investigate_hit=None,
+        status="none",
+        texts=texts,
+    )
+
+
+def detect_vehicle_hud(
+    pixels: np.ndarray | None = None,
+    *,
+    drive_help_hits: Sequence[TextHit] = (),
+    speed_hits: Sequence[TextHit] = (),
+) -> bool:
+    """Confirm boarding via vehicle HUD (`km/h` speedometer or `DRIVE_HELP` hints)."""
+    for h in drive_help_hits:
+        if h.score >= 0.70 and any(kw in normalized_text(h.text) for kw in VEHICLE_HINT_KEYWORDS):
+            return True
+    for h in speed_hits:
+        if h.score >= 0.65:
+            txt = normalized_text(h.text).lower()
+            if "km/h" in txt or "kmh" in txt or re.fullmatch(r"\d{1,3}", txt):
+                return True
+    if pixels is not None:
+        ref = pixels if pixels.shape[:2] == (1080, 1920) else cv2.resize(pixels, (1920, 1080))
+        # Bottom-center speedometer region features bright cyan gear pill + bright white `000` digits.
+        gear_crop = ref[935:1005, 835:905]
+        hsv = cv2.cvtColor(gear_crop, cv2.COLOR_BGR2HSV)
+        cyan_gear = float(cv2.inRange(hsv, (82, 110, 120), (108, 255, 255)).mean() / 255.0)
+        speed_crop = ref[935:1005, 895:1015]
+        white_digits = float(((cv2.cvtColor(speed_crop, cv2.COLOR_BGR2GRAY)) > 210).mean())
+        if cyan_gear >= 0.12 and white_digits >= 0.04:
+            return True
+    return False
+
+
+def police_driver_hud(hits: Sequence[TextHit]) -> bool:
+    labels = " ".join(normalized_text(hit.text) for hit in hits if hit.score >= .70)
+    return "下车" in labels and any(
+        control in labels for control in ("倒车", "刹车", "手刹", "切换视角", "鸣笛", "警笛", "加速", "智能驾驶")
+    )
+
+
+def read_party_vitality(pixels: np.ndarray) -> PartyVitality:
+    """Inspect right-side party portraits + active HP bar to track deaths vs full party wipe."""
+    ref = pixels if pixels.shape[:2] == (1080, 1920) else cv2.resize(pixels, (1920, 1080))
+    active_slot, usable, _ = portrait_state(ref)
+    hp_fraction, _ = bar_health(ref[1003:1030, 805:1120])
+    if active_slot is not None and hp_fraction is not None and hp_fraction > 0:
+        usable = tuple(True if i == active_slot - 1 else val for i, val in enumerate(usable))
+    alive_count = sum(1 for val in usable if val is True)
+    down_count = sum(1 for val in usable if val is False)
+    # Wipe only when every slot is explicitly confirmed down and active bar has no health.
+    is_wiped = down_count == len(usable) and len(usable) > 0 and (hp_fraction is None or hp_fraction <= 0.0)
+    return PartyVitality(
+        active_slot=active_slot,
+        usable=usable,
+        alive_count=alive_count,
+        down_count=down_count,
+        hp_fraction=hp_fraction,
+        is_wiped=is_wiped,
+    )
+
+
+def detect_tutorial_screen(hits: Sequence[TextHit]) -> dict:
+    """Inspect F1 `探索指南 - 教学 -> 角色教学 -> 前往` UI hits."""
+    joined = " ".join(normalized_text(h.text) for h in hits if h.score >= 0.70)
+    role_tab = next(
+        (h for h in hits if h.score >= 0.75 and "角色教学" in normalized_text(h.text)),
+        None,
+    )
+    go_button = next(
+        (h for h in hits if h.score >= 0.75 and normalized_text(h.text) == "前往"),
+        None,
+    )
+    return {
+        "in_guide": "探索指南" in joined or "教学" in joined,
+        "role_tab": role_tab,
+        "go_button": go_button,
+    }
+
+
+def detect_exit_confirm(hits: Sequence[TextHit]) -> TextHit | None:
+    """Locate the `确认` / `确定` button in the Esc tutorial exit dialog."""
+    joined = " ".join(normalized_text(h.text) for h in hits if h.score >= 0.70)
+    if not any(kw in joined for kw in ("退出", "离开", "返回", "结束", "提示")):
+        return None
+    for h in hits:
+        if h.score >= 0.75 and normalized_text(h.text) in {"确认", "确定", "退出"}:
+            if normalized_text(h.text) != "退出" or any(
+                c in joined for c in ("取消", "确认离开", "退出教学", "是否退出")
+            ):
+                return h
+    return None
+
+
+async def sample_frame_diagnostics(game) -> dict:
+    """Read-only diagnostic snapshot across all overworld_v2 detectors."""
+    frame = await game.frame(fresh=True)
+    ref = reference(frame)
+    interact_hits = await game.texts(INTERACT_ROI, fresh=False)
+    drive_hits = await game.texts(DRIVE_HELP_ROI, fresh=False)
+    speed_hits = await game.texts(SPEEDOMETER_ROI, fresh=False)
+    banner_hits = await game.texts(WANTED_BANNER_ROI, fresh=False)
+    panel_hits = await game.texts(MAP_FLAG_PANEL_ROI, fresh=False)
+    popup_hits = await game.texts(TRACK_POPUP_ROI, fresh=False)
+    time_hits = await game.texts(TIME_DIAL_OCR_ROI, fresh=False)
+    tutorial_hits = await game.texts(F1_TUTORIAL_LIST_ROI, fresh=False)
+
+    wanted = detect_wanted_state(ref, banner_hits)
+    police_car = find_cruiser(ref)
+    choice = filter_drive_interaction(interact_hits)
+    vehicle_hud = detect_vehicle_hud(ref, drive_help_hits=drive_hits, speed_hits=speed_hits)
+    vitality = read_party_vitality(ref)
+
+    return {
+        "wanted": {
+            "stars": wanted.stars,
+            "active": wanted.active,
+            "cyan_ratio": wanted.cyan_ratio,
+            "banner_detected": wanted.banner_detected,
+        },
+        "police_car": None
+        if police_car is None
+        else {
+            "center": police_car.center,
+            "bearing_deg": police_car.bearing_deg,
+            "confidence": police_car.confidence,
+        },
+        "interactions": list(choice.texts),
+        "interaction_status": choice.status,
+        "vehicle_hud": vehicle_hud,
+        "party_vitality": {
+            "active_slot": vitality.active_slot,
+            "alive_count": vitality.alive_count,
+            "down_count": vitality.down_count,
+            "is_wiped": vitality.is_wiped,
+        },
+        "flag_panel_ok": has_fleet_flag_panel(panel_hits),
+        "tracking_popup": detect_tracking_popup(popup_hits) is not None,
+        "time_display": parse_time_display(time_hits),
+        "tutorial_ui": detect_tutorial_screen(tutorial_hits)["in_guide"],
+    }

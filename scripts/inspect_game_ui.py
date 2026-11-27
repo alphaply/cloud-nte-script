@@ -46,6 +46,8 @@ async def inspect(args):
             raise RuntimeError("Select one enabled, ready account using --account-id")
         account_id, identity, routine_config, week_settings = accounts[0]
         common = json.loads(week_settings or "{}").get("module_defaults", {})
+        routine = json.loads(routine_config or "{}")
+        routine["overworld_v2"] = {**common.get("overworld_v2", {}), **routine.get("overworld_v2", {})}
         command_file.write_text("", encoding="utf-8")
         with sqlite3.connect(
             f"file:{(args.data_dir / 'cloud-nte.db').as_posix()}?mode=ro", uri=True
@@ -181,7 +183,7 @@ async def inspect(args):
                 record_progress,
                 artifact_dir=output,
                 run_id="inspection",
-                routine_config=json.loads(routine_config or "{}"),
+                routine_config=routine,
                 account_state={
                     "party_recovery": json.loads(pending[0]) if pending else {},
                     "volleyball_players": common.get("volleyball", {}).get("volleyball", {}).get("players", []),
@@ -219,7 +221,11 @@ async def inspect(args):
             try:
                 async with asyncio.timeout(budget):
                     await site.enter_game(max(10, budget - 90), emit)
-                    entry_scene = await enter_world(ctx, allow_cleared_weekly=args.interactive and args.skip_basics)
+                    entry_scene = await enter_world(
+                        ctx,
+                        allow_cleared_weekly=args.interactive and args.skip_basics,
+                        allow_detention=args.interactive and args.skip_basics,
+                    )
                     if ctx.account_state.get("party_recovery"):
                         from cloud_nte.game.common.visual import VisualGame
                         from cloud_nte.game.inspection.actions import heist_probe
@@ -255,7 +261,7 @@ async def inspect(args):
                         await snapshot(label)
                         await browser.page.keyboard.press("Escape", delay=80)
                         await asyncio.sleep(1)
-                    if args.pause_on_ready and entry_scene != "cleared_weekly":
+                    if args.pause_on_ready and entry_scene not in {"cleared_weekly", "detention"}:
                         await parking.standby()
                         await snapshot("inspection_paused")
                     if not (args.interactive or control_window):
@@ -311,89 +317,125 @@ async def inspect(args):
                         ):
                             parking.disarm()
                         await site.require_identity(identity)
-                        if kind == "key":
-                            key = command["key"]
-                            if key not in {
-                                "Escape",
-                                "F1",
-                                "F2",
-                                "F3",
-                                "F4",
-                                "F5",
-                                "c",
-                                "m",
-                                "l",
-                                "f",
-                                "Alt",
-                                "Tab",
-                                "1",
-                                "2",
-                                "3",
-                                "4",
-                                "e",
-                                "q",
-                                "r",
-                                "x",
-                                "ArrowUp",
-                                "ArrowDown",
-                                "ArrowLeft",
-                                "ArrowRight",
-                                "Enter",
-                            }:
-                                raise ValueError("Unsupported inspection key")
-                            await browser.page.keyboard.press(key, delay=80)
-                        elif kind == "text":
-                            value = command["text"]
-                            if not isinstance(value, str) or not 1 <= len(value) <= 60:
-                                raise ValueError("Inspection text must contain 1–60 characters")
-                            await browser.page.keyboard.insert_text(value)
-                        elif kind in {"click", "hover"}:
-                            x, y = float(command["x"]), float(command["y"])
-                            if not 0 <= x <= 1 or not 0 <= y <= 1:
-                                raise ValueError("Click outside game surface")
-                            bounds = await browser.page.locator(
-                                "#gameVideo video"
-                            ).bounding_box()
-                            px = bounds["x"] + bounds["width"] * x
-                            py = bounds["y"] + bounds["height"] * y
-                            await browser.page.mouse.move(px, py)
-                            await asyncio.sleep(0.15)
-                            if kind == "click":
-                                button = command.get("button", "left")
-                                if button not in {"left", "right", "middle"}:
-                                    raise ValueError("Unsupported mouse button")
-                                await browser.page.mouse.click(px, py, delay=80, button=button)
-                        elif kind == "wheel":
-                            for _ in range(max(1, min(12, int(command.get("count", 1))))):
-                                await browser.page.mouse.wheel(
-                                    0, max(-1500, min(1500, command["dy"]))
+                        async def run_primitive(step_cmd: dict):
+                            skind = step_cmd["type"]
+                            if skind == "key":
+                                key = step_cmd["key"]
+                                if key not in {
+                                    "Escape",
+                                    "F1",
+                                    "F2",
+                                    "F3",
+                                    "F4",
+                                    "F5",
+                                    "Space",
+                                    "w",
+                                    "a",
+                                    "s",
+                                    "d",
+                                    "b",
+                                    "c",
+                                    "e",
+                                    "f",
+                                    "g",
+                                    "j",
+                                    "k",
+                                    "l",
+                                    "m",
+                                    "q",
+                                    "r",
+                                    "t",
+                                    "v",
+                                    "x",
+                                    "z",
+                                    "Alt",
+                                    "Tab",
+                                    "1",
+                                    "2",
+                                    "3",
+                                    "4",
+                                    "ArrowUp",
+                                    "ArrowDown",
+                                    "ArrowLeft",
+                                    "ArrowRight",
+                                    "Enter",
+                                }:
+                                    raise ValueError(f"Unsupported inspection key: {key}")
+                                await browser.page.keyboard.press(key, delay=80)
+                            elif skind == "text":
+                                value = step_cmd["text"]
+                                if not isinstance(value, str) or not 1 <= len(value) <= 60:
+                                    raise ValueError("Inspection text must contain 1–60 characters")
+                                await browser.page.keyboard.insert_text(value)
+                            elif skind in {"click", "hover"}:
+                                x, y = float(step_cmd["x"]), float(step_cmd["y"])
+                                if not 0 <= x <= 1 or not 0 <= y <= 1:
+                                    raise ValueError("Click outside game surface")
+                                bounds = await browser.page.locator(
+                                    "#gameVideo video"
+                                ).bounding_box()
+                                px = bounds["x"] + bounds["width"] * x
+                                py = bounds["y"] + bounds["height"] * y
+                                await browser.page.mouse.move(px, py)
+                                await asyncio.sleep(0.10)
+                                if skind == "click":
+                                    button = step_cmd.get("button", "left")
+                                    if button not in {"left", "right", "middle"}:
+                                        raise ValueError("Unsupported mouse button")
+                                    await browser.page.mouse.click(px, py, delay=80, button=button)
+                            elif skind == "wheel":
+                                for _ in range(max(1, min(12, int(step_cmd.get("count", 1))))):
+                                    await browser.page.mouse.wheel(
+                                        0, max(-1500, min(1500, step_cmd["dy"]))
+                                    )
+                                    await asyncio.sleep(.08)
+                            elif skind == "drag":
+                                from cloud_nte.game.common.visual import VisualGame
+
+                                await VisualGame(ctx).drag(
+                                    tuple(step_cmd["start"]), tuple(step_cmd["end"])
                                 )
-                                await asyncio.sleep(.08)
-                        elif kind == "drag":
-                            from cloud_nte.game.common.visual import VisualGame
+                            elif skind == "alt_click":
+                                from cloud_nte.game.common.visual import VisualGame
 
-                            await VisualGame(ctx).drag(
-                                tuple(command["start"]), tuple(command["end"])
-                            )
-                        elif kind == "alt_click":
-                            from cloud_nte.game.common.visual import VisualGame
+                                await browser.input.key_down("Alt")
+                                try:
+                                    await asyncio.sleep(0.15)
+                                    await VisualGame(ctx).tap(
+                                        float(step_cmd["x"]), float(step_cmd["y"])
+                                    )
+                                finally:
+                                    await browser.input.key_up("Alt")
+                            elif skind == "relative":
+                                await browser.input.move_relative(step_cmd["dx"], step_cmd["dy"])
+                            elif skind == "hold":
+                                if step_cmd["key"] not in {"w", "a", "s", "d", "Shift", "Space", "e", "f"}:
+                                    raise ValueError(f"Unsupported movement key: {step_cmd['key']}")
+                                await browser.input.hold(
+                                    step_cmd["key"], max(0.05, min(5.0, float(step_cmd["seconds"])))
+                                )
+                            elif skind == "wait":
+                                await asyncio.sleep(max(0.05, min(30.0, float(step_cmd.get("seconds", 0.5)))))
+                            else:
+                                raise ValueError(f"Unsupported primitive command: {skind}")
 
-                            await browser.input.key_down("Alt")
+                        primitive_kinds = {
+                            "key", "text", "click", "hover", "wheel", "drag",
+                            "alt_click", "relative", "hold", "wait",
+                        }
+                        if kind in primitive_kinds:
+                            await run_primitive(command)
+                        elif kind == "sequence":
+                            sub_steps = command.get("steps")
+                            if not isinstance(sub_steps, list) or not 1 <= len(sub_steps) <= 64:
+                                raise ValueError("sequence 需要 1–64 个子步骤")
                             try:
-                                await asyncio.sleep(0.2)
-                                await VisualGame(ctx).tap(
-                                    float(command["x"]), float(command["y"])
-                                )
+                                for sub in sub_steps:
+                                    if sub.get("type") not in primitive_kinds:
+                                        raise ValueError(f"sequence 不支持的子步骤类型: {sub.get('type')}")
+                                    await run_primitive(sub)
                             finally:
-                                await browser.input.key_up("Alt")
-                        elif kind == "relative":
-                            await browser.input.move_relative(command["dx"], command["dy"])
-                        elif kind == "hold":
-                            if command["key"] not in {"w", "a", "s", "d", "Shift"}:
-                                raise ValueError("Unsupported movement key")
-                            await browser.input.hold(
-                                command["key"], max(0.05, min(2, command["seconds"]))
-                            )
+                                await browser.input.release()
                         elif kind == "inspect_input":
                             print(
                                 json.dumps(
@@ -831,8 +873,10 @@ async def inspect(args):
                             parking.game = game
                             parked = await parking.standby()
                             print(json.dumps(parked), flush=True)
-                        await asyncio.sleep(max(0.5, min(10, command.get("wait", 2))))
-                        if command.get("snapshot", True):
+                        default_wait = 0.15 if kind in (primitive_kinds | {"sequence"}) else 2
+                        default_snap = kind not in (primitive_kinds | {"sequence"})
+                        await asyncio.sleep(max(0.05, min(10, command.get("wait", default_wait))))
+                        if command.get("snapshot", default_snap):
                             await snapshot(
                                 command.get("label", f"command_{consumed}"),
                                 ocr=command.get("ocr", False) is True,

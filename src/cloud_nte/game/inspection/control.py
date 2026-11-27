@@ -45,19 +45,49 @@ class InspectionControl:
             self.task = None
             self.label = ""
 
+    ALLOWED_STEP_TYPES = {
+        "action",
+        "click",
+        "alt_click",
+        "hover",
+        "key",
+        "hold",
+        "drag",
+        "wheel",
+        "relative",
+        "text",
+        "wait",
+        "capture",
+        "sequence",
+    }
+
+    def _validate_step(self, step, *, depth=0):
+        if not isinstance(step, dict):
+            raise ValueError("每个步骤必须是 JSON 对象")
+        kind = step.get("type", "action")
+        if kind not in self.ALLOWED_STEP_TYPES:
+            raise ValueError(f"不支持的步骤类型: {kind}")
+        if kind == "action":
+            if not isinstance(step.get("name"), str) or not step["name"].isidentifier():
+                raise ValueError("action 步骤需要有效的动作名称")
+        elif kind == "sequence":
+            if depth >= 2:
+                raise ValueError("sequence 嵌套层数过深")
+            sub_steps = step.get("steps")
+            if not isinstance(sub_steps, list) or not 1 <= len(sub_steps) <= 64:
+                raise ValueError("sequence 需要 1 至 64 个子步骤")
+            return {**step, "type": "sequence", "steps": [self._validate_step(s, depth=depth + 1) for s in sub_steps]}
+        return dict(step, type=kind)
+
     def schedule(self, event):
         steps = event.get("steps")
         index = event.get("index", 0)
         if not isinstance(steps, list) or not 1 <= len(steps) <= 64:
             raise ValueError("编排需要 1 至 64 个步骤")
-        for step in steps:
-            if not isinstance(step, dict) or step.get("type", "action") != "action":
-                raise ValueError("请使用诊断 action 步骤")
-            if not isinstance(step.get("name"), str) or not step["name"].isidentifier():
-                raise ValueError("步骤需要有效的动作名称")
-        if type(index) is not int or not 0 <= index < len(steps):
+        validated = [self._validate_step(step) for step in steps]
+        if type(index) is not int or not 0 <= index < len(validated):
             raise ValueError("请选择有效的起始步骤")
-        self.steps = [dict(step, type="action") for step in steps]
+        self.steps = validated
         self.index = index
         self.running = True
         self.message = "编排已就绪"

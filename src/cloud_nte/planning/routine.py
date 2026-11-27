@@ -6,6 +6,7 @@ from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 from pydantic import Field, field_validator, model_validator
 
+from cloud_nte.core.models import OverworldV2Settings
 from cloud_nte.core.schemas import CloudParams, StrictModel
 from cloud_nte.game.modules.heist.config import HeistConfig
 from cloud_nte.game.modules.stamina.config import CATEGORY_LABELS as CATEGORY_LABELS
@@ -201,6 +202,7 @@ class RoutineConfig(StaminaConfig):
     witch: WitchConfig = Field(default_factory=WitchConfig)
     heist: HeistConfig = Field(default_factory=HeistConfig)
     overworld: OverworldConfig = Field(default_factory=OverworldConfig)
+    overworld_v2: OverworldV2Settings = Field(default_factory=OverworldV2Settings)
     continue_on_step_failure: bool = True
 
     @field_validator("steps", mode="before")
