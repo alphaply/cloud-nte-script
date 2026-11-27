@@ -275,6 +275,36 @@ async def track_ground(game, *, reuse_guidance=False):
         raise
 
 
+async def untrack_ground(game):
+    from cloud_nte.game.common.map_icons import landmark_template
+
+    async def select_camp():
+        pixels = reference(await game.frame(fresh=True))
+        # The animated tracking ring covers the border of the camp icon.
+        glyph = landmark_template("camp")[8:-8, 8:-8]
+        search = pixels[72:1005, 85:1860]
+        scores = cv2.matchTemplate(search, glyph, cv2.TM_CCOEFF_NORMED)
+        _, score, _, (x, y) = cv2.minMaxLoc(scores)
+        if score >= .95:
+            await game.tap((85+x+glyph.shape[1]//2)/1920, (72+y+glyph.shape[0]//2)/1080)
+            if await game.find("废弃演训场", PANEL, contains=True, fresh=True):
+                return
+            await cancel_pin_editor(game)
+        x, y = await find_north(game, booth=False)
+        await select_map_point(game, x, y, "废弃演训场")
+
+    await open_map(game)
+    await select_camp()
+    button = await game.wait_text(["取消追踪", "追踪"], BUTTON, timeout=5)
+    if normalized_text(button.text) == "取消追踪":
+        await game.tap(button.x, button.y)
+        if not await game.find("追踪", BUTTON, fresh=True):
+            if not await game.find("废弃演训场", PANEL, contains=True):
+                await select_camp()
+            await game.wait_text("追踪", BUTTON, timeout=5)
+    await game.ensure_map()
+
+
 async def select_first(game):
     # The wheel remains open after releasing T. Detect slot geometry, independent
     # of the bike artwork and the previously selected item.

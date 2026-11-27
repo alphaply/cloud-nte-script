@@ -719,6 +719,23 @@ def feiniao_standing_offset(pixels):
     return melee_offset(_scene_template("feiniao_melee_minimap.png"), pixels)
 
 
+def melee_flag_offset(pixels):
+    """Screen-space vector from the yellow arrow to the near race flag on the minimap."""
+    hsv = cv2.cvtColor(pixels[88:189,106:207], cv2.COLOR_BGR2HSV)
+    yy, xx = np.ogrid[-50:51,-50:51]
+    arrow = cv2.inRange(hsv, (13,60,160), (45,255,255))
+    ay, ax = np.nonzero((arrow > 0) & (xx*xx + yy*yy <= 17**2))
+    pink = cv2.inRange(hsv, (140,80,70), (178,255,255))
+    fy, fx = np.nonzero((pink > 0) & (xx*xx + yy*yy <= 45**2))
+    if ax.size < 20 or fx.size < 8:
+        # When the arrow hides the flag, use the registered melee standing spot.
+        return feiniao_standing_offset(pixels)
+    dx, dy = float(fx.mean()-ax.mean()), float(fy.mean()-ay.mean())
+    if fx.size < 115 and math.hypot(dx, dy) <= 10:
+        return (0., 0.)
+    return dx, dy
+
+
 def highlighted_interaction_y(pixels, hits):
     """Compare the color of the actual OCR option rows, excluding nearby scenery."""
     ranks = []
@@ -750,6 +767,13 @@ def police_driver_meter(pixels):
     return driver_meter_tile(pixels[y:y+height, x:x+width])
 
 
+def stopped_police_meter(pixels):
+    region = cv2.cvtColor(pixels[944:998,900:1040], cv2.COLOR_BGR2GRAY)
+    zero = _scene_template("police_zero_speed.png")
+    return (cv2.matchTemplate(region, zero, cv2.TM_CCOEFF_NORMED).max() >= .83
+            and not positive_police_speed(pixels))
+
+
 def positive_police_speed(pixels):
     """In the km/h display leading zeroes are dim; significant digits are bright white."""
     gray = cv2.cvtColor(pixels[944:998,900:1040], cv2.COLOR_BGR2GRAY)
@@ -760,6 +784,21 @@ def positive_police_speed(pixels):
     ink = (gray[:, :97] >= 213).astype(np.uint8)
     _, _, stats, _ = cv2.connectedComponentsWithStats(ink)
     return any(4 <= w <= 35 and 24 <= h <= 47 and area >= 65 for _,_,w,h,area in stats[1:])
+
+
+def cruiser_speed_band(pixels):
+    """Read illuminated digit columns of the three-place km/h dashboard."""
+    if stopped_police_meter(pixels):
+        return "zero"
+    if not positive_police_speed(pixels):
+        return "unknown"
+    gray = cv2.cvtColor(pixels[944:998,900:997], cv2.COLOR_BGR2GRAY)
+    stats = cv2.connectedComponentsWithStats((gray >= 213).astype(np.uint8))[2][1:]
+    digits = [(x,w) for x,_,w,h,area in stats if 4 <= w <= 35 and 24 <= h <= 47 and area >= 65]
+    if any(x < 30 for x,w in digits):
+        return "20+"
+    tens = next((w for x,w in digits if 30 <= x < 64), None)
+    return "1-9" if tens is None else ("10-19" if tens <= 20 else "20+")
 
 
 def interaction_bar_visible(pixels):
@@ -1010,6 +1049,116 @@ def _vehicle_road_maps():
         detail = cv2.copyMakeBorder(street_detail(small), 38,38,38,38, cv2.BORDER_CONSTANT)
         maps.append((detail, scale))
     return maps
+
+
+def _road_features(gray):
+    small = cv2.resize(gray, None, fx=.5, fy=.5, interpolation=cv2.INTER_AREA)
+    contrast = np.clip((small.astype(np.int16)-10)*6, 0, 255).astype(np.uint8)
+    return cv2.SIFT_create(contrastThreshold=.012).detectAndCompute(contrast, None)
+
+
+@lru_cache(maxsize=1)
+def _atlas_features():
+    return _road_features(_scene_template("police_camp_road_map.png"))
+
+
+def centered_road_map_fix(pixels):
+    """Register road geometry even when the gate is beyond the visible map."""
+    from cloud_nte.game.modules.overworld.overworld_patrol import arrow
+    center = (960, 540)
+    heading = arrow(pixels, center)
+    if heading is None:
+        return None
+    # At maximum zoom the field spans 1033 map pixels. The race flag is at the junction.
+    if pixels[410,95].min() > 200 and pixels[430,95].max() < 80:
+        hsv = cv2.cvtColor(pixels[75:1030,135:1770], cv2.COLOR_BGR2HSV)
+        pink = cv2.inRange(hsv, (145,130,110), (175,255,255))
+        contours = cv2.findContours(pink, cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_SIMPLE)[0]
+        flags = [cv2.boundingRect(c) for c in contours if 420 < cv2.contourArea(c) < 1250]
+        flags = [(x+w/2+135,y+h/2+75) for x,y,w,h in flags if 28 <= w <= 43 and 29 <= h <= 44]
+        if len(flags) == 1:
+            x,y = flags[0]
+            return ((.273+(960-x)/1033, 1.54+(540-y)/1033),heading)
+    keys, descriptors = _atlas_features()
+    live, observed = _road_features(cv2.cvtColor(pixels, cv2.COLOR_BGR2GRAY))
+    if observed is None or len(observed) < 2:
+        return None
+    pairs = cv2.BFMatcher().knnMatch(descriptors, observed, k=2)
+    matches = [m for m,n in pairs if m.distance < .77*n.distance]
+    if len(matches) < 8:
+        return None
+    src = np.float32([keys[m.queryIdx].pt for m in matches])
+    dst = np.float32([live[m.trainIdx].pt for m in matches])
+    matrix, inliers = cv2.estimateAffinePartial2D(src, dst, ransacReprojThreshold=2)
+    if matrix is None or inliers.sum() < 8 or abs(matrix[0,1]) > .04 or not .4 < matrix[0,0] < 3:
+        return None
+    ax, ay = cv2.invertAffineTransform(matrix) @ np.array([480.,270.,1.]) * 2
+    return ((float(ax-308)/561, float(ay-4)/561), heading)
+
+
+def south_gate_map_fix(pixels):
+    """Register the square training field by its southern border and both corners."""
+    from cloud_nte.game.modules.overworld.overworld_patrol import arrow
+    gray = cv2.cvtColor(pixels, cv2.COLOR_BGR2GRAY)
+    border = cv2.inRange(gray, 29, 39)
+    horizontal = cv2.morphologyEx(border, cv2.MORPH_OPEN, np.ones((1, 65), np.uint8))
+    horizontal = cv2.morphologyEx(horizontal, cv2.MORPH_CLOSE, np.ones((1, 100), np.uint8))
+    contours, _ = cv2.findContours(horizontal, cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_SIMPLE)
+    for edge in contours:
+        x, y, w, h = cv2.boundingRect(edge)
+        if not (400 < w < 1450 and h <= 8 and 100 < y < 980 and x > 5 and x+w < 1915):
+            continue
+        if any(border[y-70:y-5, tip-4:tip+5].max(axis=1).mean() < 170 for tip in (x, x+w-1)):
+            continue
+        top = max(70, int(y-.19*w))
+        bottom = min(1045, int(y+.75*w))
+        left, right = int(x+.08*w), int(x+.80*w)
+        roi = pixels[top:bottom, left:right]
+        mask = cv2.inRange(cv2.cvtColor(roi, cv2.COLOR_BGR2HSV), (14,36,217),(37,180,255))
+        pieces, _ = cv2.findContours(mask, cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_SIMPLE)
+        fixes = []
+        for piece in pieces:
+            if 100 <= cv2.contourArea(piece) <= 450:
+                (cx, cy), _ = cv2.minEnclosingCircle(piece)
+                ax, ay = round(cx)+left, round(cy)+top
+                heading = arrow(pixels,(ax,ay))
+                if heading is not None:
+                    fixes.append((((ax-x)/w, 1+(ay-y)/w), heading))
+        if len(fixes) == 1:
+            return fixes[0]
+    return None
+
+
+def vehicle_minimap_step(before, after):
+    """Measure translation of fixed map details across two north-up driving frames."""
+    mask = np.zeros(before.shape, np.uint8)
+    cv2.circle(mask, (88,88), 71, 255, -1)
+    cv2.circle(mask, (88,88), 21, 0, -1)
+    corners = cv2.goodFeaturesToTrack(before, 64, .012, 4, mask=mask)
+    if corners is None or len(corners) < 5:
+        return None
+    tracked, status, _ = cv2.calcOpticalFlowPyrLK(before, after, corners, None)
+    shifts = (tracked-corners).reshape(-1,2)[status.ravel()==1]
+    if len(shifts) < 5:
+        return None
+    median = np.median(shifts, axis=0)
+    if np.linalg.norm(median) > 17 or np.mean(np.linalg.norm(shifts-median, axis=1)<1.4) < .70:
+        return None
+    return -median/230
+
+
+def vehicle_landmark_fix(pixels):
+    # Only interior icons retain their true world offsets. Tracked icons on the rim are clamped.
+    mini = cv2.cvtColor(pixels[50:226,68:244], cv2.COLOR_BGR2GRAY)
+    anchors = (("south_gate_icon.png", (.5194, .9854)), ("road_race_flag.png", (.273,1.54)))
+    for name, world in anchors:
+        icon = _scene_template(name)
+        scores = cv2.matchTemplate(mini, icon, cv2.TM_CCOEFF_NORMED)
+        _, score, _, (x,y) = cv2.minMaxLoc(scores)
+        dx, dy = x+icon.shape[1]/2-88, y+icon.shape[0]/2-88
+        if score >= .79 and math.hypot(dx,dy) < 71:
+            return world[0]-dx/230, world[1]-dy/230
+    return None
 
 
 def vehicle_minimap_fix(pixels, prior, *, radius=.14):

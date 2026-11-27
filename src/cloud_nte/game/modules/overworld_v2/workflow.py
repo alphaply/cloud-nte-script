@@ -21,6 +21,7 @@ from cloud_nte.game.modules.overworld.overworld_minimap import minimap_position
 from cloud_nte.game.modules.overworld.overworld_navigation import (
     DRIVE_HELP,
     track_ground,
+    untrack_ground,
     autodrive,
     clear_quest,
     mount,
@@ -33,6 +34,7 @@ from cloud_nte.game.modules.overworld_v2.driving import (
     cruise_route,
     drive_to_camp_gate,
     start_toward_camp,
+    reverse_and_stop,
     safe_abort,
 )
 from cloud_nte.game.modules.overworld_v2.routes import GATE, RouteLeg, build_route
@@ -48,6 +50,7 @@ from cloud_nte.game.modules.overworld_v2.vision import (
     TIME_TITLE_ROI,
     WANTED_BANNER_ROI,
     clock_target_point,
+    melee_flag_offset,
     detect_exit_confirm,
     find_cruiser,
     flashing_roof_vehicle,
@@ -77,7 +80,6 @@ from cloud_nte.game.modules.overworld_v2.vision import (
     scenery_shift,
     melee_minimap,
     melee_offset,
-    feiniao_standing_offset,
     wanted_from_corner,
     sample_frame_diagnostics,
 )
@@ -277,6 +279,14 @@ async def stage_flag_and_camp(game) -> dict:
         await safe_abort(game, "overworld_v2_parking_unknown", "停车后未确认角色已下车")
     parking = await game.capture_evidence(f"police_parking_{time.time_ns()}", fresh=False, required=True)
     await _log(game, f"已在演训场停车点下车，保存现场 {parking}")
+    await _log(game, "打开大地图，选择废弃演训场并取消目的地追踪")
+    try:
+        await untrack_ground(game)
+    except TaskError as exc:
+        await _log(game, f"取消演训场追踪未完成：{exc.message}")
+        await game.ensure_map()
+        raise
+    await _log(game, "已核对废弃演训场目的地追踪关闭，开始步行准备")
     return {"parking": "废弃演训场公路停车点", "evidence": parking}
 
 
@@ -428,8 +438,8 @@ async def _turn_camera_deg(game, delta_deg: float) -> None:
         await asyncio.sleep(0.10)
 
 
-STAR_TO_STEALTH_SECONDS = 10.0
-CAMP_WALK = (("w", 19.4), ("d", .43), ("w", .51))
+STAR_TO_STEALTH_SECONDS = 12.0
+CAMP_WALK = (("w", 16.4), ("d", .43), ("w", .51))
 
 
 def jump_direction(offset, previous):
@@ -442,83 +452,122 @@ def jump_direction(offset, previous):
     return "a" if dy > 0 else "d"
 
 
+async def _wanted_banner(game, pixels):
+    hits = await game.texts(WANTED_BANNER_ROI, fresh=True)
+    return wanted_from_corner(pixels, banner_hits=hits)
+
+
 async def stage_trigger_wanted(game, *, method="npc_attack", from_parking=True, align_endpoint=False):
     if method != "npc_attack":
         raise ValueError("警车版仅支持 npc_attack")
     await game.ensure_map()
+    if align_endpoint:
+        wanted, stars, pixels = await _read_wanted_frame(game)
+        if not wanted:
+            wanted = (await _wanted_banner(game, pixels)).active
+        if wanted:
+            game.police_star_at = time.monotonic()
+            await _log(game, "终点恢复：当前已经通缉，直接按 A 回公路")
+            return await _return_from_feiniao(game, time.time_ns(), method, None, 0, stars or 1)
     await select_canhong(game)
     ctl = game.browser.input
     try:
         if from_parking:
-            await _log(game, "从演训场公路停车点直走到飞鸟，执行固定步行操作表")
-            for key, seconds in CAMP_WALK:
+            key, seconds = CAMP_WALK[0]
+            await _log(game, f"从停车点去飞鸟，W 直行 {seconds:.1f} 秒，途中跳三次，再向右微调、短步上前")
+            await ctl.key_down(key)
+            try:
+                start = time.monotonic()
+                for jump_at in (5., 11., 16.):
+                    await asyncio.sleep(max(0., start + jump_at - time.monotonic()))
+                    await ctl.hold("Space", .08)
+                await asyncio.sleep(max(0., start + seconds - time.monotonic()))
+            finally:
+                await ctl.key_up(key)
+            for key, seconds in CAMP_WALK[1:]:
                 await ctl.hold(key, seconds)
-        corrections = []
-        for retry in range(4):
-            hits = await game.texts(INTERACT_ROI, fresh=True)
-            if _has_npc_interact(hits):
-                break
-            pixels = reference(await game.frame())
-            offset = feiniao_standing_offset(pixels)
-            if retry < 3 and (from_parking or align_endpoint) and offset is None and not hits:
-                # Streaming can still show the last walking frame immediately after key-up.
-                await asyncio.sleep(.16)
-                continue
-            if retry < 3 and (from_parking or align_endpoint) and offset is not None and max(map(abs, offset)) < 1.5:
-                # The avatar can hide the flag when standing directly over its minimap icon.
-                key, seconds = (("s", .26), ("d", .24), ("w", .28))[retry]
-                corrections.append((key, seconds))
-                await ctl.hold(key, seconds)
-                await asyncio.sleep(.15)
-                continue
-            if retry == 3 or not (from_parking or align_endpoint) or offset is None or not 1.5 <= max(map(abs, offset)) <= 15:
-                await safe_abort(game, "overworld_v2_npc_interact_missing", "路线终点未确认飞鸟交互，停止跳攻",
-                                 state={"from_parking": from_parking, "walk": CAMP_WALK,
-                                        "offset": offset, "corrections": corrections})
-            key = jump_direction(offset, "s")
-            seconds = min(.75, max(.18, max(map(abs, offset)) * .14))
-            corrections.append((key, seconds))
-            await ctl.hold(key, seconds)
-            await asyncio.sleep(.15)
+        if not from_parking and not align_endpoint:
+            if not _has_npc_interact(await game.texts(INTERACT_ROI, fresh=True)):
+                await safe_abort(game, "overworld_v2_npc_interact_missing", "未确认自由起点的飞鸟交互")
         token = time.time_ns()
-        npc = await game.capture_evidence(f"police_{token}_feiniao", fresh=False, required=True)
+        npc = await game.capture_evidence(f"police_{token}_feiniao", fresh=True, required=True)
         active, stars, pixels = await _read_wanted_frame(game)
         if active:
             await safe_abort(game, "overworld_v2_already_wanted", "开始跳攻前已有通缉星")
+        corrections = []
+        resume_at_bird = align_endpoint and _has_npc_interact(await game.texts(INTERACT_ROI, fresh=True))
+        if from_parking or (align_endpoint and not resume_at_bird):
+            for _ in range(15):
+                offset = melee_flag_offset(pixels)
+                if offset is not None and max(map(abs, offset)) <= 2:
+                    await _log(game, "小地图角色箭头已覆盖飞鸟旗标，开始跳攻")
+                    break
+                if offset is not None:
+                    key = jump_direction(offset, "s")
+                    seconds = min(.75, max(.16, max(map(abs, offset)) * .065))
+                    await ctl.hold(key, seconds)
+                    corrections.append((key, round(seconds, 2)))
+                    await _log(game, f"小地图对旗，偏移 ({offset[0]:+.1f}, {offset[1]:+.1f})，已按 {key.upper()} {seconds:.2f} 秒")
+                await asyncio.sleep(.12)
+                pixels = reference(await game.frame(fresh=True))
+            else:
+                if (last := melee_flag_offset(pixels)) is None or max(map(abs, last)) > 2:
+                    await safe_abort(game, "overworld_v2_flag_alignment", "小地图末段补步后未覆盖旗标",
+                                     state={"offset": last, "corrections": corrections})
+            npc = await game.capture_evidence(f"police_{token}_flag_overlap", fresh=True, required=True)
         from cloud_nte.game.combat.basic_attack import basic_attack
         from cloud_nte.game.combat.combat_capture import VideoTileSource
 
         source = VideoTileSource(game, capture_key="__ntePoliceJump")
         source.set_extra_regions({"corner": (0, 0, 275, 290)}, include_combat=False)
         origin = melee_minimap(pixels)
-        offset = (0, 0)
+        start_offset = melee_flag_offset(pixels) or (0, 0)
+        offset = start_offset
         async def watch_star():
             nonlocal offset
-            lost = 0
+            next_banner = time.monotonic()+2
             while True:
                 sample = await source.capture()
                 if sample is not None:
                     corner = sample.tile("corner")
                     state = wanted_from_corner(corner)
+                    if not state.active and time.monotonic() >= next_banner:
+                        state = await _wanted_banner(game, corner)
+                        next_banner = time.monotonic()+2
                     if state.active:
                         game.police_star_at = time.monotonic()
                         return state.stars
-                    offset = melee_offset(origin, corner)
-                    # The yellow arrow can briefly cover the entire flag in melee range.
-                    distant = offset is None or max(map(abs, offset)) > 12
-                    lost = lost + 1 if distant else 0
-                    if lost >= 5:
-                        raise TaskError("overworld_v2_target_lost", "残虹已偏离飞鸟，停止跳攻",
-                                        details={"flag_offset": offset, "npc": npc})
+                    offset = melee_flag_offset(corner)
+                    if offset is None:
+                        drift = melee_offset(origin, corner)
+                        offset = tuple(a+b for a,b in zip(start_offset, drift)) if drift is not None else None
                 await asyncio.sleep(.06)
 
+        await _log(game, "已到攻击位置，残虹开始连续跳 A")
         monitor = asyncio.create_task(watch_star())
         direction = "s"
         count = 0
         try:
-            for _ in range(48):
-                if monitor.done():
-                    break
+            next_progress = time.monotonic() + 5
+            last_was_correction = False
+            while not monitor.done():
+                if time.monotonic() >= next_progress:
+                    await _log(game, f"残虹已跳攻 {count} 次，尚未确认一星，继续攻击")
+                    next_progress = time.monotonic() + 5
+                if not last_was_correction and offset is not None and max(map(abs, offset)) > 8:
+                    key = jump_direction(offset, direction)
+                    seconds = min(.75, max(map(abs, offset)) * .065)
+                    await _log(game, f"跳攻后偏离旗标，按 {key.upper()} {seconds:.2f} 秒回旗")
+                    await ctl.key_down(key)
+                    try:
+                        await asyncio.wait({monitor}, timeout=seconds)
+                    finally:
+                        await ctl.key_up(key)
+                    await asyncio.wait({monitor}, timeout=.12)
+                    corrections.append((key, round(seconds, 2)))
+                    last_was_correction = True
+                    continue
+                last_was_correction = False
                 direction = jump_direction(offset, direction)
                 await ctl.key_down(direction)
                 try:
@@ -531,6 +580,13 @@ async def stage_trigger_wanted(game, *, method="npc_attack", from_parking=True, 
                 finally:
                     await ctl.key_up(direction)
                 await asyncio.wait({monitor}, timeout=.28)
+                if not monitor.done() and offset is not None and max(map(abs, offset)) >= 1.5:
+                    correction = jump_direction(offset, direction)
+                    await ctl.key_down(correction)
+                    try:
+                        await asyncio.wait({monitor}, timeout=.10)
+                    finally:
+                        await ctl.key_up(correction)
             if not monitor.done():
                 await asyncio.wait({monitor}, timeout=.45)
             active = monitor.done()
@@ -540,34 +596,50 @@ async def stage_trigger_wanted(game, *, method="npc_attack", from_parking=True, 
             await asyncio.gather(monitor, return_exceptions=True)
             await source.close()
         if not active:
+            active, stars, pixels = await _read_wanted_frame(game)
+            if not active:
+                fallback = await _wanted_banner(game, pixels)
+                active, stars = fallback.active, fallback.stars
+            if active:
+                game.police_star_at = time.monotonic()
+        if not active:
             await safe_abort(game, "overworld_v2_wanted_unconfirmed", "跳攻后未确认一星", state={"npc": npc})
-        star = await game.capture_evidence(f"police_{token}_one_star", fresh=True, required=True)
-        await _log(game, f"残虹第 {count} 次跳攻拿到一星，返回路边等警车")
-        await ctl.hold("a", 2.95)
-        road_at = time.monotonic()
-        await asyncio.sleep(.18)
-        road = road_geometry(reference(await game.frame(fresh=True)))
-        if road is not None and 9 < road[1] < 26:
-            # Residual knockback can leave the character on the grass side of the low guardrail.
-            await ctl.key_down("a")
-            try:
-                await ctl.hold("Space", .08)
-                await asyncio.sleep(1.1)
-            finally:
-                await ctl.key_up("a")
-            road_at = time.monotonic()
-            await asyncio.sleep(.15)
-            road = road_geometry(reference(await game.frame(fresh=True)))
-        if road is None or abs(road[1]) > 17:
-            await safe_abort(game, "overworld_v2_return_road_missing", "返回公路后未确认路肩",
-                             state={"road": road, "npc": npc, "star": star})
-        game.police_shoulder_offset = road[1]
-        game.police_road_at = road_at
-        return {"method": method, "endpoint_corrections": corrections, "npc": npc, "star": star, "jump_attacks": count, "stars": stars,
-                "at_road": True, "road_axis": road[0], "road_offset": road[1]}
+        result = await _return_from_feiniao(game, token, method, npc, count, stars)
+        result["endpoint_corrections"] = corrections
+        return result
     finally:
         await ctl.release()
 
+
+
+async def _return_from_feiniao(game, token, method, npc, count, stars):
+    ctl = game.browser.input
+    star_frame = await game.frame(fresh=True)
+    reason = f"残虹第 {count} 次跳攻拿到一星" if count else "恢复现场已通缉"
+    await _log(game, f"{reason}，按 A 2.95 秒返回路肩")
+    await ctl.hold("a", 2.95)
+    await _log(game, "回路肩 A 已松开，核对公路位置")
+    road_at = time.monotonic()
+    star = await game.capture_evidence(f"police_{token}_one_star", frame=star_frame, required=True)
+    await asyncio.sleep(.18)
+    road = road_geometry(reference(await game.frame(fresh=True)))
+    if road is not None and 9 < road[1] < 26:
+        # Residual knockback can leave the character on the grass side of the low guardrail.
+        await ctl.key_down("a")
+        try:
+            await ctl.hold("Space", .08)
+            await asyncio.sleep(1.1)
+        finally:
+            await ctl.key_up("a")
+        road_at = time.monotonic()
+        await asyncio.sleep(.15)
+        road = road_geometry(reference(await game.frame(fresh=True)))
+    if road is None or abs(road[1]) > 17:
+        await safe_abort(game, "overworld_v2_return_road_missing", "返回公路后未确认路肩",
+                         state={"road": road, "npc": npc, "star": star})
+    game.police_road_at = road_at
+    return {"method": method, "endpoint_corrections": [], "npc": npc, "star": star, "jump_attacks": count, "stars": stars,
+            "at_road": True, "road_axis": road[0], "road_offset": road[1]}
 
 
 def _drive_choice_ready(hits, choice, *, car):
@@ -619,7 +691,7 @@ async def stage_observe_stealth(game):
     game.police_search_side = None
     frame = await game.frame(fresh=True)
     pixels = reference(frame)
-    if not detect_wanted_state(pixels).active or read_party_vitality(pixels).active_slot != 1:
+    if not (detect_wanted_state(pixels).active or (await _wanted_banner(game, pixels)).active) or read_party_vitality(pixels).active_slot != 1:
         await safe_abort(game, "overworld_v2_stealth_precondition", "路肩未确认残虹和通缉星")
     seen = None
 
@@ -669,29 +741,41 @@ async def _launch_locked_cruiser(game, token, pressed_at, *, to_camp=False):
             break
         await asyncio.sleep(.055)
     confirmed = time.monotonic()
-    await ctl.key_down("w")
-    launched = time.monotonic()
-    latency = round(launched - pressed_at, 3)
+    departure = None
+    if to_camp:
+        await _log(game, "驾驶位已确认，开始连续倒车 10 秒")
+        after_reverse, reverse = await reverse_and_stop(game, pixels)
+        game.police_first_gas_at = None
+        departure = await start_toward_camp(game, after_reverse)
+        gas_at = game.police_first_gas_at
+    else:
+        gas_at = time.monotonic()
+        await ctl.key_down("w")
+
     async def release_throttle():
-        try:
-            await asyncio.sleep(.9)
-        finally:
-            await ctl.key_up("w")
+        if not to_camp:
+            try:
+                await asyncio.sleep(.9)
+            finally:
+                await ctl.key_up("w")
+
     released = asyncio.create_task(release_throttle())
     try:
-        await _log(game, f"驾驶 HUD 已出现，已按 W 起步，F 到给油 {latency:.3f} 秒")
-        seat_frame = frame
         rolling = None
-        while time.monotonic() - launched < 1.6:
-            frame = await game.frame(fresh=True)
-            pixels = reference(frame)
-            if positive_police_speed(pixels):
-                rolling = (time.monotonic(), frame)
-                break
-            await asyncio.sleep(.05)
-        await released
-        departure = await start_toward_camp(game, pixels) if to_camp else None
-        evidence = await game.capture_evidence(f"police_{token}_boarded", frame=seat_frame, required=True)
+        if gas_at is not None:
+            latency = round(gas_at - pressed_at, 3)
+            await _log(game, f"驾驶 HUD 已确认，F 到首次给油 {latency:.3f} 秒")
+            until = time.monotonic() + (.40 if to_camp else 1.6)
+            while time.monotonic() < until:
+                moving = await game.frame(fresh=True)
+                if positive_police_speed(reference(moving)):
+                    rolling = (time.monotonic(), moving)
+                    break
+                await asyncio.sleep(.05)
+        else:
+            latency = None
+            await _log(game, "倒车后已收油，进营段将继续定位和转向")
+        evidence = await game.capture_evidence(f"police_{token}_boarded", frame=frame, required=True)
         speed_evidence = None
         if rolling:
             speed_evidence = await game.capture_evidence(f"police_{token}_moving", frame=rolling[1], required=True)
@@ -699,6 +783,7 @@ async def _launch_locked_cruiser(game, token, pressed_at, *, to_camp=False):
                 "positive_speed_evidence": speed_evidence,
                 "f_to_moving_seconds": round(rolling[0]-pressed_at, 3) if rolling else None,
                 "f_to_driver_seconds": round(confirmed-pressed_at, 3),
+                "reverse_seconds": 10.0 if to_camp else 0, "reverse": reverse if to_camp else None,
                 "camp_departure": departure}
     finally:
         await released
@@ -847,7 +932,7 @@ async def _approach_police_car(game, *, attempts=None, to_camp=False):
                 result["g_to_driver_seconds"] = round(pressed_at-g_at + result["f_to_driver_seconds"], 3)
             return {**result, "police_lock": lock_evidence or decision["evidence"], "attempts": attempt,
                     "knockbacks": knockbacks, "lost_count": lost, "minimum_hp": minimum_hp, "g_recasts": g_recasts,
-                    "door_seconds": round(pressed_at-started + result["f_to_throttle"], 2),
+                    "door_seconds": round(pressed_at-started + (result["f_to_throttle"] or result.get("f_to_driver_seconds", 0)), 2),
                     "decisions": decisions}
         await _log(game, "已发 F，仍未确认驾驶 HUD，继续沿同一辆警车找门")
         return None
@@ -964,13 +1049,11 @@ async def _approach_police_car(game, *, attempts=None, to_camp=False):
                     lost += 1
                 misses += 1
                 near_steps = 0
-                if misses > 1:
-                    last_car = previous = None
-                if misses == 1 and last_car is not None and elapsed-near_since < 3 and not at_bike:
+                if misses <= 2 and last_car is not None and elapsed-near_since < 4 and not at_bike:
                     offset = last_car.center[0] - .5
-                    if abs(offset) > .08 or (flank_key and identity):
+                    if last_car.area_fraction >= .025:
                         last_target = previous_door["x"]-.5 if previous_door else offset
-                        move = ("a" if last_target < 0 else "d", .20) if abs(last_target) > .10 else ("w", .22)
+                        move = ("a" if last_target < 0 else "d", .20) if misses == 1 and abs(last_target) > .18 else ("w", .36)
                         since_lock_walk += move[1]
                         sector_samples.clear()
                         decision["moves"] = [move]
@@ -983,6 +1066,8 @@ async def _approach_police_car(game, *, attempts=None, to_camp=False):
                         else:
                             await _log(game, f"车框暂失，沿最近车身移动 {move[0].upper()} {move[1]:.2f} 秒")
                         continue
+                if misses > 1:
+                    last_car = previous = None
                 if road_step is not None:
                     key, baseline = road_step
                     road_step = None
@@ -1001,8 +1086,9 @@ async def _approach_police_car(game, *, attempts=None, to_camp=False):
                 if last_box is None:
                     last_side = patrol_indicator_side(pixels) or last_side
                 if scan_count >= 10:
-                    stop_reason = f"已扫描 {scan_count} 个 30° 路段，未重新定位警车"
-                    break
+                    last_side *= -1
+                    scan_count = 0
+                    await _log(game, "当前方向未见警车，换方向沿路查找")
                 decision.update(turn=last_side * 30, lost=misses)
                 # A camera-only turn clears the visual tracker but preserves proximity.
                 last_car = previous = None
@@ -1065,9 +1151,6 @@ async def _approach_police_car(game, *, attempts=None, to_camp=False):
                         decision["turn"] = last_side * min(30, abs(offset)*76)
                         next_frame = await _scan_road_sector(game, pixels, last_side, abs(decision["turn"]))
                         continue
-                if stalled >= 3:
-                    stop_reason = "靠车已移动三次，车框位置和大小仍无可辨变化"
-                    break
             if abs(offset) > .05:
                 last_side = 1 if offset > 0 else -1
             if rear_move is None and passed_car and abs(offset) > .26:
@@ -1091,22 +1174,21 @@ async def _approach_police_car(game, *, attempts=None, to_camp=False):
             if side_visible and car.area_fraction >= .09 and y+height >= .82 and abs(offset) <= .15 and g_at is not None:
                 milestones.setdefault("g_to_beside_seconds", round(started+elapsed-g_at, 3))
                 milestones.setdefault("beside_source", "车侧画面估计")
-            road = road_cross_section(pixels)
-            if road:
-                decision["road_offset"] = round(road[1], 2)
-                initial_offset = getattr(game, "police_shoulder_offset", None)
-                if initial_offset is not None and initial_offset*road[1] < 0 and abs(road[1]) > 3:
-                    stop_reason = "已靠近对向车道，结束本次靠车"
-                    break
             if rear_move is None and abs(offset) > (.29 if side_visible and car.area_fraction >= .055 else .16):
                 decision["turn"] = last_side * min(30, abs(offset)*76)
                 next_frame = await _scan_road_sector(game, pixels, last_side, abs(decision["turn"]))
                 continue
-            if stalled == 2:
-                moves = [("s", .20)]
+            if stalled >= 2:
+                # Back clear of the body before changing the approach angle.
+                stalled = 0
+                side = "d" if offset > 0 else "a"
+                moves = [("s", .32), (side, .20), ("w", .24)]
+                await _log(game, f"车框连续变化小，退开后向{'右' if side == 'd' else '左'}绕一步，再靠近车门")
             elif rear_move:
                 moves = [rear_move]
                 decision["rear_corner"] = True
+            elif not side_visible and abs(offset) <= .14 and y+height < .80:
+                moves = [("w", .45)]
             elif not side_visible and (abs(x-.5) < .06 or abs(x+width-.5) < .06):
                 # Already level with one edge of the bumper. Move past it along the flank.
                 moves = [("w", .45)]
@@ -1415,7 +1497,8 @@ async def acceptance_round(game, cmd):
         g_at = getattr(game, "police_g_at", None)
         game.police_boarding_times = {}
         save("boarding")
-        boarding = await stage_board_police_car(game, to_camp=cmd.get("patrol") is True)
+        gate_only = cmd.get("gate_only") is True
+        boarding = await stage_board_police_car(game, to_camp=gate_only or cmd.get("patrol") is True)
         if boarding.get("boarded") is not True or not boarding.get("evidence"):
             await safe_abort(game, "overworld_v2_unconfirmed_seat", "未取得警车驾驶位确认截图，本轮在取车阶段停止")
         result.update(boarding)
@@ -1423,7 +1506,11 @@ async def acceptance_round(game, cmd):
             result["phone_to_driver_seconds"] = round(g_at-phone_at + result["g_to_driver_seconds"], 3)
         result["consecutive"] = 1 + int(preceding.get("consecutive", 0))
         save("boarded")
-        if cmd.get("patrol") is True:
+        if gate_only:
+            save("gate")
+            result["gate"] = await drive_to_camp_gate(game, just_boarded=True)
+            save("gate_stopped")
+        elif cmd.get("patrol") is True:
             save("patrol")
             v2 = (getattr(game.ctx, "routine_config", None) or {}).get("overworld_v2", {})
             from cloud_nte.core.models import OverworldV2Settings
@@ -1450,6 +1537,18 @@ async def acceptance_round(game, cmd):
         if not result["failure"].get("scene"):
             result["failure"]["scene"] = await game.capture_evidence(f"police_failure_{time.time_ns()}", required=True)
         save(result["stage"])
+        if result["stage"] == "gate":
+            await game.browser.input.release()
+            await _log(game, f"进营失败，{exc.message}，立即进入试用消星")
+            try:
+                result["recovery"] = await stage_clear_wanted_via_tutorial(game, from_driver=True)
+            except TaskError as recovery_error:
+                from .detention import detention_entry, leave_detention
+                result["recovery_error"] = recovery_error.message
+                if await detention_entry(game):
+                    result["detention"] = await leave_detention(game, teleport=True)
+            finally:
+                save("gate_failed")
         exc.details["report"] = path.name
         raise
     finally:
@@ -1574,7 +1673,8 @@ async def survey(game, command: dict | None) -> dict:
                         for r in results),
                     "cleared_after_boarding_count": sum(bool(r.get("tutorial", {}).get("wanted_cleared"))
                                                         for r in results), "timings": timings}
-        if stage in {"acquire", "stealth_probe", "wanted", "npc_jump"}:
+        resume_endpoint = stage == "acquire" and cmd.get("start") == "endpoint"
+        if stage in {"acquire", "stealth_probe", "wanted", "npc_jump"} and not resume_endpoint:
             await verify_canhong_party(game)
         if stage in {"wanted", "acquire"} and cmd.get("start") not in {"npc", "endpoint"}:
             road = road_geometry(reference(await game.frame(fresh=True)))
@@ -1584,9 +1684,12 @@ async def survey(game, command: dict | None) -> dict:
         if stage == "acquire":
             wanted = await stage_trigger_wanted(game, from_parking=cmd.get("start") not in {"npc", "endpoint"},
                                                 align_endpoint=cmd.get("start") == "endpoint")
-            boarded = await stealth_and_board(game, to_camp=cmd.get("patrol") is True)
+            boarded = await stealth_and_board(game, to_camp=cmd.get("patrol") is True or cmd.get("gate_only") is True)
             result = {"stage": stage, **wanted, **boarded}
-            if cmd.get("patrol") is True:
+            if cmd.get("gate_only") is True:
+                result["gate"] = await drive_to_camp_gate(game, just_boarded=True)
+                result["tutorial"] = await stage_clear_wanted_via_tutorial(game, from_driver=True)
+            elif cmd.get("patrol") is True:
                 result["patrol_route"] = await stage_drive_to_gate_and_patrol(game, settings, just_boarded=True)
                 result["tutorial"] = await stage_clear_wanted_via_tutorial(game, from_driver=True)
             return result
