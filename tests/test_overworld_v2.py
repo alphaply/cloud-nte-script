@@ -2082,7 +2082,8 @@ async def test_gate_eases_off_before_the_door_and_powers_the_slope_if_speed_drop
     x, y = routes.GATE
     start = (x, y + .090)
     samples = iter((((x, y + .060), "10-19", True), ((x, y + .025), "1-9", False),
-                    (routes.INNER_FORK, "10-19", True)))
+                    (routes.INNER_FORK, "10-19", False)))
+    gas = AsyncMock()
 
     async def sample(game, previous):
         point, speed, powered = next(samples)
@@ -2094,9 +2095,11 @@ async def test_gate_eases_off_before_the_door_and_powers_the_slope_if_speed_drop
     monkeypatch.setattr(south_gate, "police_driver_meter", lambda _: True)
     monkeypatch.setattr(south_gate, "cruiser_speed_band", lambda _: "10-19")
     monkeypatch.setattr(south_gate, "_gate_road_pose", sample)
+    monkeypatch.setattr(south_gate, "pulse_throttle", gas)
     monkeypatch.setattr(south_gate, "_park_at_fork", AsyncMock(return_value=(routes.INNER_FORK, 0., "fork.png")))
 
     assert (await south_gate.drive_to_camp_gate(game, just_boarded=True))["stopped"]
+    gas.assert_awaited_once_with(game, .24, 0, steer_key=None, steer_seconds=0.)
     assert all(key != "Space" for key, _ in ctl.held_log)
 
 

@@ -191,6 +191,7 @@ async def drive_to_camp_gate(game, *, just_boarded=False, on_crossing: Callable[
     best_fork_distance = math.inf
     game.gate_pose_estimated = False
     powered = False
+    easing_into_gate = False
     entry_brake_used = False
     try:
         while True:
@@ -212,6 +213,7 @@ async def drive_to_camp_gate(game, *, just_boarded=False, on_crossing: Callable[
             if not estimated and ahead > .014:
                 passed_gate = False
                 if ahead > .085:
+                    easing_into_gate = False
                     entry_brake_used = False
             intercept = None if passed_gate else _gate_intercept(point, heading)
             aimed_inside = intercept is not None and abs(intercept) < GATE_HALF_WIDTH
@@ -338,12 +340,18 @@ async def drive_to_camp_gate(game, *, just_boarded=False, on_crossing: Callable[
                     elif side:
                         await ctl.hold(side, min(.18, steer_time))
             else:
-                # Speed and steering are independent. Keep W down through frame
-                # acquisition below the target band, including during sharp turns.
+                # Keep traction uphill until the car is lined up for the opening.
                 want_power = speed != "20+" if speed != "unknown" else powered
-                easing_into_gate = not estimated and aimed_inside and 0 < ahead <= .075
-                if easing_into_gate and speed == "10-19":
+                if not estimated and aimed_inside and 0 < ahead <= .075:
+                    easing_into_gate = True
+                throttle = 0.
+                if easing_into_gate:
+                    # Gate landmark fixes can lag behind the moving car. Limit
+                    # each push so an old position cannot keep W down into the fork.
                     want_power = False
+                    throttle = {"zero": .45, "1-9": .24}.get(speed, 0.)
+                    if throttle:
+                        entry_brake_used = False
                 if want_power != powered:
                     if want_power:
                         await ctl.key_down("w")
@@ -355,9 +363,10 @@ async def drive_to_camp_gate(game, *, just_boarded=False, on_crossing: Callable[
                     # speed while rolling uphill; low-speed frames still get W.
                     await ctl.hold("Space", .12)
                     entry_brake_used = True
-                if side:
+                if throttle:
+                    await pulse_throttle(game, throttle, 0, steer_key=side, steer_seconds=steer_time)
+                elif side:
                     await ctl.hold(side, steer_time)
-                throttle = 0.
             previous = point
             point, heading, seated = await _gate_road_pose(game, previous)
             relocated = getattr(game, "gate_pose_relocated", False)
