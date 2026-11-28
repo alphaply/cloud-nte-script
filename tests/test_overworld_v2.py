@@ -1709,6 +1709,33 @@ def test_gate_line_crossed_between_round_57_fixes():
     assert south_gate._crossed_south_gate((x, y), (x, y - .01))
 
 
+@pytest.mark.asyncio
+@pytest.mark.parametrize(("wall_side", "reverse_steer"), [(-1, "a"), (1, "d")])
+async def test_wall_retreat_leaves_the_nose_pointing_towards_opening(monkeypatch, wall_side, reverse_steer):
+    game = _make_fake_game()
+    x, y = routes.GATE
+    start = (x + wall_side * .03, y + .033)
+    clearance = (x + wall_side * .025, y + .058)
+    heading = (-wall_side * 18.) % 360
+    poses = AsyncMock(side_effect=[(clearance, heading, True), (clearance, heading, True),
+                                   (routes.INNER_FORK, 0., True)])
+    monkeypatch.setattr(south_gate, "_roadside_pose", lambda _: (start, 0.))
+    monkeypatch.setattr(south_gate, "police_driver_meter", lambda _: True)
+    monkeypatch.setattr(south_gate, "cruiser_speed_band", lambda _: "zero")
+    monkeypatch.setattr(south_gate, "stopped_police_meter", lambda _: True)
+    monkeypatch.setattr(south_gate, "vehicle_minimap_fix", lambda *_: routes.INNER_FORK)
+    monkeypatch.setattr(south_gate, "_gate_road_pose", poses)
+    brake = AsyncMock()
+    monkeypatch.setattr(south_gate, "_brake_to_rest", brake)
+
+    result = await south_gate.drive_to_camp_gate(game, just_boarded=True)
+
+    assert result["stopped"] and result["crossing"]["from"] == clearance
+    assert game.browser.input.key_downs[0] == reverse_steer
+    assert [key for key, _ in game.browser.input.held_log].count("s") == 1
+    brake.assert_awaited_once_with(game, "ShiftLeft")
+
+
 def test_round66_zoomed_out_map_can_launch_toward_gate():
     from pathlib import Path
     import cv2

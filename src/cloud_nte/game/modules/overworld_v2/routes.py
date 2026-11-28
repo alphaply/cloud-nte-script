@@ -27,8 +27,8 @@ CAMP_ENTRY_ROAD: Point = atlas(362, 710)
 
 # South access road digitized from the north-up survey, in the same camp coordinate system.
 SOUTH_APPROACH = ((.273,1.54), (.300,1.45), (.352,1.38), (.449,1.34),
-                  (.521,1.27), (.546,1.18), (.530,1.10), (.513,1.045),
-                  (.506,1.018), GATE)
+                  (.521,1.27), (.546,1.18), (.532,1.10), (.518,1.045),
+                  (.517,1.018), GATE)
 
 
 @dataclass(frozen=True)

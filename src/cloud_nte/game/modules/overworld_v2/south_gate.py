@@ -119,7 +119,7 @@ async def drive_to_camp_gate(game, *, just_boarded=False, on_crossing: Callable[
     stationary_throttle = 0.
     stationary_origin = None
     stationary_samples = 0
-    backing_from_wall = False
+    wall_side = 0
     unmoved_backing = 0
     alignment_start = getattr(game, "gate_alignment_started", None) or time.monotonic()
     game.gate_alignment_started = None
@@ -190,18 +190,17 @@ async def drive_to_camp_gate(game, *, just_boarded=False, on_crossing: Callable[
                     entry_brake_used = False
             intercept = None if passed_gate else _gate_intercept(point, heading)
             aimed_inside = intercept is not None and abs(intercept) < GATE_HALF_WIDTH
-            if (not estimated and not passed_gate and -.014 <= ahead < .055
+            if (wall_side == 0 and not estimated and not passed_gate and -.014 <= ahead < .045
                     and abs(lateral) > GATE_HALF_WIDTH and not aimed_inside):
-                backing_from_wall = True
-            if backing_from_wall:
+                wall_side = 1 if lateral > 0 else -1
+            if wall_side:
                 if powered:
                     await ctl.key_up("w")
                     powered = False
-                if ahead < .085 or estimated:
-                    # Point north while reversing so the tail moves out from the wall.
-                    # Bias the tail toward the middle from either side of the opening.
+                if ahead < .055 or estimated:
+                    # Move the tail away from the opening so the nose turns toward it.
                     moving_back = math.cos(math.radians(heading)) >= 0
-                    outward_heading = (22. if lateral > 0 else -22.) + (0 if moving_back else 180)
+                    outward_heading = -22. * wall_side + (0 if moving_back else 180)
                     turn = angle_diff_deg(outward_heading, heading)
                     side = ("a" if (turn > 0) == moving_back else "d") if abs(turn) > 8 else None
                     if side:
@@ -225,8 +224,9 @@ async def drive_to_camp_gate(game, *, just_boarded=False, on_crossing: Callable[
                     continue
                 await _brake_to_rest(game, "ShiftLeft")
                 point, heading, _ = await _gate_road_pose(game, point)
-                backing_from_wall = False
+                wall_side = 0
                 unmoved_backing = 0
+                entry_brake_used = False
                 stationary_samples = 0
                 stationary_throttle = 0.
                 stationary_origin = None
