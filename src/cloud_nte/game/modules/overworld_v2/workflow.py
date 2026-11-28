@@ -352,7 +352,11 @@ async def stage_set_camp_time(game, *, target_hour: int = 10, weather: str | Non
     for _ in range(4):
         if await game.map_ready():
             break
-        await game.press("Escape", settle=0.7)
+        if await game.find("时间系统", TIME_TITLE_ROI, contains=True, fresh=True):
+            # The clock page can stay open even after Escape. Use its close button.
+            await game.tap(.955, .058, settle=.7)
+        else:
+            await game.press("Escape", settle=.7)
     await game.wait_map()
     return {"target_hour": target_hour, "weather": weather, "observed_time": list(observed_time), "confirmed": confirmed}
 
