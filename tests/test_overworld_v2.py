@@ -388,6 +388,39 @@ async def test_patrol_keeps_forward_progress_after_a_downhill_pose_gap(monkeypat
 
 
 @pytest.mark.asyncio
+async def test_patrol_does_not_turn_back_after_three_short_bends(monkeypatch):
+    monkeypatch.setattr(driving.asyncio, "sleep", AsyncMock())
+    game = _make_fake_game()
+    leg = routes.build_route()[4]
+    after_gap = ((.136, .456), 201., True)
+    points = leg.points[24:29]
+    section = routes.RouteLeg(leg.index, leg.from_name, leg.to_name, leg.terrain, points, leg.speed_profile)
+    poses = AsyncMock(side_effect=[after_gap, after_gap, after_gap, (points[-1], 201., True)])
+
+    result = await driving.cruise_leg(game, section, pose_reader=poses)
+
+    assert result.completed and result.pulses == 0
+
+
+@pytest.mark.asyncio
+async def test_patrol_stops_after_repeated_pose_loss_at_same_map_fix(monkeypatch):
+    game = _make_fake_game()
+    leg = routes.build_route()[2]
+    game.patrol_last_map_recovery = leg.start
+    read_pose = AsyncMock(return_value=(None, None, True))
+    brake = AsyncMock()
+    monkeypatch.setattr(driving, "read_vehicle_pose", read_pose)
+    monkeypatch.setattr(driving, "_brake_to_rest", brake)
+
+    with pytest.raises(TaskError) as error:
+        await driving.cruise_leg(game, leg, start_position=leg.start)
+
+    assert error.value.code == "overworld_v2_position_unknown"
+    assert all(not sample.kwargs["map_fallback"] for sample in read_pose.await_args_list)
+    brake.assert_awaited_once_with(game, "Space")
+
+
+@pytest.mark.asyncio
 async def test_creeping_along_the_road_retains_its_progress_budget(monkeypatch):
     monkeypatch.setattr(driving.asyncio, "sleep", AsyncMock())
     road = routes.build_route()[0]

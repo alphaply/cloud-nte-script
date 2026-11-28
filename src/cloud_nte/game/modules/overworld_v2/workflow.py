@@ -1638,7 +1638,14 @@ async def acceptance_round(game, cmd):
             v2 = (getattr(game.ctx, "routine_config", None) or {}).get("overworld_v2", {})
             from cloud_nte.core.models import OverworldV2Settings
             settings = OverworldV2Settings.model_validate(v2)
-            result["patrol_route"] = await stage_drive_to_gate_and_patrol(game, settings, parked_gate=result["gate"])
+            result["visited_legs"] = []
+            patrol_test_started = time.monotonic()
+            try:
+                result["patrol_route"] = await stage_drive_to_gate_and_patrol(
+                    game, settings, current_round=result, parked_gate=result["gate"],
+                )
+            finally:
+                result["patrol_attempt_seconds"] = round(time.monotonic() - patrol_test_started, 1)
         save("tutorial")
         result["tutorial"] = await stage_clear_wanted_via_tutorial(game, from_driver=True)
         result["zero_star_evidence"] = await game.capture_evidence(f"police_zero_star_{time.time_ns()}", fresh=False, required=True)

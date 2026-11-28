@@ -119,6 +119,7 @@ async def cruise_leg(
     stuck_recoveries = 0
     bridge_events = []
     speed_samples: dict[str, int] = {}
+    previous_speed = None
 
     try:
         for wp_idx in range(first_waypoint, len(leg.points)):
@@ -130,7 +131,6 @@ async def cruise_leg(
             if target == INNER_FORK or entry_turn or parking:
                 bend_radius = min(bend_radius, .010)
             next_point = leg.points[wp_idx + 1] if wp_idx + 1 < len(leg.points) else outgoing_point
-            following_point = leg.points[wp_idx + 2] if wp_idx + 2 < len(leg.points) else None
             bend = (abs(angle_diff_deg(bearing_deg(target, next_point), bearing_deg(seg_start, target)))
                     if next_point is not None else 0.)
             if bend >= 35 or leg.terrain == "road":
@@ -142,9 +142,11 @@ async def cruise_leg(
             stalled_after_gas = False
             reverse_attempts = 0
             waypoint_recoveries = 0
+            recovered_heading = None
             bridge = (leg.index == 7 and 2 <= wp_idx <= 5) or (leg.index == 9 and wp_idx <= 4)
-            # Surveyed downhill turn from northern checkpoint 15 to 16.
-            downhill = leg.index == 5 and seg_start[0] > target[0] >= atlas(297, 154)[0] and target[1] < .21
+            north_descent = seg_start[0] > target[0] >= atlas(297, 154)[0] and target[1] < .21
+            west_descent = atlas(164, 172)[1] <= seg_start[1] < target[1] <= atlas(126, 287)[1]
+            downhill = leg.index == 5 and (north_descent or west_descent)
             consecutive_misses = 0
             # The recorded 5 -> 6 turn starts with rolling power and several D taps.
             barracks_launch = leg.index == 1 and seg_start == atlas(171, 570)
@@ -216,18 +218,32 @@ async def cruise_leg(
                             exit_width = max(exit_width, .019)
                         if _on_outgoing_road(current_pos, target, next_point, exit_width):
                             break
-                    if (leg.terrain == "road" and not bridge and not entry_turn and following_point is not None
-                            and bend < 25 and current_heading is not None):
-                        # Consecutive points on a straight downhill can pass during a pose gap.
-                        following_heading = bearing_deg(next_point, following_point)
-                        if (abs(angle_diff_deg(following_heading, bearing_deg(target, next_point))) < 25
-                                and abs(angle_diff_deg(following_heading, current_heading)) < 45
-                                and _on_outgoing_road(current_pos, next_point, following_point, .016)):
+                    if (leg.terrain == "road" and not bridge and not entry_turn and not parking
+                            and next_point is not None and bend < 65 and current_heading is not None):
+                        # A fresh fix can land several short vertices ahead after coasting downhill.
+                        connected = False
+                        previous_bearing = bearing_deg(target, next_point)
+                        for a, b in zip(leg.points[wp_idx + 1:wp_idx + 3], leg.points[wp_idx + 2:wp_idx + 4]):
+                            bearing = bearing_deg(a, b)
+                            if distance(target, b) > .10 or abs(angle_diff_deg(bearing, previous_bearing)) >= 35:
+                                break
+                            if abs(angle_diff_deg(bearing, current_heading)) < 45 and _on_outgoing_road(current_pos, a, b, .016):
+                                connected = True
+                                break
+                            previous_bearing = bearing
+                        if connected:
                             break
 
                     recent_positions.append(current_pos)
                     if len(recent_positions) > STUCK_WINDOW:
                         recent_positions.pop(0)
+                    if recovered_heading is not None and current_heading is not None:
+                        previous_error = abs(angle_diff_deg(bearing_deg(current_pos, target), recovered_heading))
+                        current_error = abs(angle_diff_deg(bearing_deg(current_pos, target), current_heading))
+                        if previous_error - current_error >= 30:
+                            waypoint_recoveries = min(waypoint_recoveries, max_stuck_retries - 1)
+                            recent_positions.clear()
+                            recovered_heading = None
                     tolerance = .004 if getattr(game, "gate_speed_band", None) == "zero" else .0025
                     if len(recent_positions) == STUCK_WINDOW and is_stalled(recent_positions, min_displacement=tolerance):
                         if waypoint_recoveries >= max_stuck_retries:
@@ -264,6 +280,8 @@ async def cruise_leg(
                                     reverse_sec=1.8 if longer_reverse else .45,
                                     steer_while_reversing=longer_reverse,
                                 )
+                                if longer_reverse:
+                                    recovered_heading = current_heading
                                 reverse_attempts += 1
                                 stalled_after_gas = False
                             else:
@@ -309,17 +327,19 @@ async def cruise_leg(
                 steer_key = ("d" if delta > 0 else "a") if abs(delta) > deadband else None
                 speed = getattr(game, "gate_speed_band", "unknown")
                 speed_samples[speed] = speed_samples.get(speed, 0) + 1
+                sustained_speed = speed == previous_speed
+                previous_speed = speed
                 step = distance(recent_positions[-1], recent_positions[-2]) if len(recent_positions) >= 2 else 0.
                 near_bend = distance(anchor, target) <= arrival_radius + 2 * step and bend >= 35
                 turn_time = min(.50, abs(delta)*steer_gain/100)
                 if abs(delta) > 60 and not bridge and leg.terrain != "water_crossing" and speed in ("zero", "1-9"):
                     turn_time = min(1.15, abs(delta)/95)
                 if speed in ("10-19", "20+"):
-                    if speed == "20+" and leg.terrain == "road" and (near_bend or abs(delta) >= 55):
-                        brake_seconds = .32
-                    else:
+                    if speed == "20+" or sustained_speed or near_bend or bridge or downhill or parking or leg.terrain == "courtyard":
                         brake_seconds = .18 if speed == "20+" or near_bend or bridge or downhill else .09
-                    await game.browser.input.hold("Space", brake_seconds)
+                        if speed == "20+" and leg.terrain == "road" and (near_bend or abs(delta) >= 55):
+                            brake_seconds = .32
+                        await game.browser.input.hold("Space", brake_seconds)
                     if steer_key:
                         await game.browser.input.hold(steer_key, turn_time)
                     await asyncio.sleep(coast_sec)
@@ -364,6 +384,10 @@ async def cruise_leg(
                     else:
                         await pulse_throttle(game, gas, coast_sec, steer_key=steer_key,
                                              steer_seconds=turn_time)
+                        if (speed == "1-9" and steer_key is None and leg.terrain == "road" and not bridge
+                                and not near_bend and distance(anchor, target) > .055):
+                            # Long straight sections can use the same light tap twice per pose sample.
+                            await pulse_throttle(game, gas, coast_sec)
                 total_pulses += 1
                 if total_pulses % 6 == 1:
                     game.ctx.log(f"巡场 {leg.index} 段折点 {wp_idx}，车位 {anchor[0]:.3f},{anchor[1]:.3f}，"
