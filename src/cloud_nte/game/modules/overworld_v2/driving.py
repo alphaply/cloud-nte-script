@@ -268,13 +268,16 @@ async def cruise_leg(
                                        outgoing=None if parking else next_point)
                         error = angle_diff_deg(bearing_deg(current_pos, aim), current_heading) if current_heading is not None else 0.
                         steering = ("d" if error > 0 else "a") if abs(error) > 8 else None
-                        if getattr(game, "gate_speed_band", None) == "zero":
+                        stalled_speed = getattr(game, "gate_speed_band", None)
+                        if stalled_speed in ("zero", "1-9"):
                             at_entry = leg.index == 1 and wp_idx == 1
                             can_reverse = leg.terrain != "water_crossing" and not bridge
                             on_southwest_bend = leg.index == 1 and 9 <= wp_idx <= 12
                             retry_reverse = reverse_attempts == 1 and not (at_entry or on_southwest_bend)
                             if can_reverse and ((stalled_after_gas and reverse_attempts == 0) or retry_reverse):
                                 longer_reverse = retry_reverse or (on_southwest_bend and abs(error) >= 40)
+                                if stalled_speed == "1-9":
+                                    await _brake_to_rest(game, "Space")
                                 await recover_from_stuck(
                                     game, stuck_recoveries, at_entry=at_entry, turn_error=error,
                                     reverse_sec=1.8 if longer_reverse else .45,

@@ -17,6 +17,18 @@ def _blank_frame(width: int = 1920, height: int = 1080) -> np.ndarray:
     return np.zeros((height, width, 3), dtype=np.uint8)
 
 
+def test_sunlit_north_slope_dashboard_still_reports_zero():
+    from pathlib import Path
+
+    import cv2
+
+    fixture = Path(__file__).parent / "fixtures" / "overworld_v2" / "north_slope_zero_meter.png"
+    frame = _blank_frame()
+    frame[944:998, 900:1040] = cv2.imread(str(fixture))
+
+    assert vision.cruiser_speed_band(frame) == "zero"
+
+
 def _draw_party_portraits(frame: np.ndarray, *, alive_slots: tuple[bool, bool, bool, bool], active_slot: int | None = 1):
     """Paint synthetic portrait arcs matching `combat_hud.portrait_state` geometry."""
     slot_y = (247, 380, 513, 646)
@@ -507,11 +519,12 @@ async def test_patrol_stall_resumes_forward_without_reverse(monkeypatch):
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("leg_index,reverse_sec", [(1, .15), (2, .45)])
-async def test_rock_stuck_exceeding_retries_aborts_safely_with_evidence(monkeypatch, leg_index, reverse_sec):
+@pytest.mark.parametrize("speed", ["zero", "1-9"])
+async def test_rock_stuck_exceeding_retries_aborts_safely_with_evidence(monkeypatch, leg_index, reverse_sec, speed):
     monkeypatch.setattr(driving, "_brake_to_rest", AsyncMock())
     monkeypatch.setattr(driving.asyncio, "sleep", AsyncMock())
     game = _make_fake_game()
-    game.gate_speed_band = "zero"
+    game.gate_speed_band = speed
     leg = routes.build_route()[0]
     sub_leg = routes.RouteLeg(
         index=leg_index,

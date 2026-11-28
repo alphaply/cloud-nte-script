@@ -774,13 +774,15 @@ def stopped_police_meter(pixels):
     if score < .83:
         # Bright ground shows through the dashboard. Match all three glyphs at
         # the same offset without the translucent km/h and distance labels.
-        if score < .70:
+        if score < .60:
             return False
+        digit_scores = []
         for left in (5, 33, 61):
             glyph = zero[6:40, left:left + 25]
             screen = region[y + 6:y + 40, x + left:x + left + 25]
-            if cv2.matchTemplate(screen, glyph, cv2.TM_CCOEFF_NORMED)[0, 0] < .84:
-                return False
+            digit_scores.append(float(cv2.matchTemplate(screen, glyph, cv2.TM_CCOEFF_NORMED)[0, 0]))
+        if min(digit_scores) < .84 or (score < .70 and sum(digit_scores) < 3 * .92):
+            return False
     return not positive_police_speed(pixels)
 
 
