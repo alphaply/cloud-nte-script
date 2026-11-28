@@ -312,8 +312,12 @@ async def cruise_leg(
                                     reverse_attempts += 1
                                     game.ctx.log("桥面驶离护栏，沿当前车轴短退后重新对线")
                                 elif bridge:
-                                    await pulse_throttle(game, .55, coast_sec, steer_key=steering, steer_seconds=.28)
-                                    game.ctx.log("桥面车位停滞，补油 0.55 秒回正")
+                                    # The east approach needs a single push over the deck lip.
+                                    ramp = (leg.index, wp_idx) == (9, 1)
+                                    gas = .85 if ramp else .55
+                                    await pulse_throttle(game, gas, coast_sec, steer_key=steering,
+                                                         steer_seconds=.58 if ramp else .28)
+                                    game.ctx.log(f"桥面车位停滞，补油 {gas:.2f} 秒回正")
                                 elif southeast_approach and abs(error) > 30:
                                     await pulse_throttle(game, .42, coast_sec, steer_key=steering, steer_seconds=.42)
                                 elif leg.terrain == "road" and not (downhill or entry_turn or near_parking):
