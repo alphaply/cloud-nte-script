@@ -348,16 +348,17 @@ async def stage_set_camp_time(game, *, target_hour: int = 10, weather: str | Non
     if await game.find("确认", TIME_CONFIRM_ROI, contains=True, fresh=True):
         await game.click_text("确认", TIME_CONFIRM_ROI, contains=True, timeout=6, settle=1.0)
         confirmed = True
-    # Time change animation may finish back on the time screen or phone menu; exit to overworld.
-    for _ in range(4):
+    # The clock can ignore close inputs throughout its time-change animation.
+    close_deadline = time.monotonic() + (30 if confirmed else 8)
+    while time.monotonic() < close_deadline:
         if await game.map_ready():
             break
         if await game.find("时间系统", TIME_TITLE_ROI, contains=True, fresh=True):
-            # The clock page can stay open even after Escape. Use its close button.
-            await game.tap(.955, .058, settle=.7)
+            await game.tap(.955, .058, settle=1.5)
         else:
             await game.press("Escape", settle=.7)
-    await game.wait_map()
+    else:
+        await game.wait_map(timeout=8)
     return {"target_hour": target_hour, "weather": weather, "observed_time": list(observed_time), "confirmed": confirmed}
 
 
