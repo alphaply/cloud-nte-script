@@ -4,18 +4,21 @@ from __future__ import annotations
 
 import asyncio
 import time
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from typing import Awaitable, Callable
 
 from .routes import (INNER_FORK, PATROL_GAS_TAP, PATROL_TURN_GAS_TAP, Point, RouteLeg, angle_diff_deg, atlas,
                      bearing_deg, distance, is_stalled, segment_progress)
-from .vehicle_control import _brake_to_rest, _on_outgoing_road, patrol_start_taps, pulse_throttle, read_vehicle_pose, safe_abort, vehicle_map_fix
+from .vehicle_control import (_brake_to_rest, _on_outgoing_road, patrol_start_taps, pulse_throttle,
+                              read_vehicle_pose, relocalize_patrol, safe_abort, vehicle_map_fix)
 from .departure import boarding_departure, reverse_and_stop, start_toward_camp
 from .south_gate import drive_to_camp_gate
 
 ARRIVAL_RADIUS = .030
 WATER_ARRIVAL_RADIUS = .036
 STUCK_WINDOW = 4
+NARROW_MINIMAP_TRAVEL_LIMIT = .22
+OPEN_ROAD_MINIMAP_TRAVEL_LIMIT = .32
 
 # The manual 40 -> 41 recording backs up before turning down the west side.
 # At 43 the car pauses by the inner court before the last northbound turn.
@@ -159,6 +162,8 @@ async def cruise_leg(
             bridge_exit = (leg.index, wp_idx) in ((7, 5), (9, 4))
             southeast_approach = leg.index == 8 and wp_idx >= 2
             narrow_approach = southeast_approach or (leg.index == 9 and wp_idx >= 11)
+            travel_limit = (NARROW_MINIMAP_TRAVEL_LIMIT if bridge or narrow_approach or leg.terrain != "road"
+                            else OPEN_ROAD_MINIMAP_TRAVEL_LIMIT)
             if bridge or narrow_approach:
                 bend_radius = min(bend_radius, .009)
             north_descent = seg_start[0] > target[0] >= atlas(297, 154)[0] and target[1] < .21
@@ -177,13 +182,14 @@ async def cruise_leg(
                                       or distance(last_map_recovery, current_pos) >= .015)
                     pos, heading, in_vehicle = await read_vehicle_pose(game, last_position=current_pos,
                                                                        map_fallback=consecutive_misses >= 5 and can_relocalize,
-                                                                       patrol=True)
+                                                                       patrol=True, minimap_travel_limit=travel_limit)
                     if not in_vehicle:
                         # Map transitions and intermittent missing dashboard
                         # digits also occur while following an interior lane.
                         for _ in range(6):
                             await asyncio.sleep(.2)
-                            pos, heading, in_vehicle = await read_vehicle_pose(game, last_position=current_pos, patrol=True)
+                            pos, heading, in_vehicle = await read_vehicle_pose(
+                                game, last_position=current_pos, patrol=True, minimap_travel_limit=travel_limit)
                             if in_vehicle:
                                 break
                     if heading is None and pos is not None and current_heading is None:
@@ -540,6 +546,10 @@ async def cruise_route(
         results.append(result)
         if sharp_handoff and pose_reader is None and leg.end not in COURTYARD_REACTION_STOPS:
             await _brake_to_rest(game, "Space")
+            if getattr(game, "patrol_odometry_distance", 0.) >= NARROW_MINIMAP_TRAVEL_LIMIT:
+                position, heading = await relocalize_patrol(game, parked=True)
+                result = replace(result, position=position, heading=heading)
+                results[-1] = result
         if on_leg_done is not None:
             await on_leg_done(result)
     return results

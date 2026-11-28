@@ -76,6 +76,22 @@ def _at_fork(point):
             (point[1] < GATE[1] - .02 and _on_outgoing_road(point, INNER_FORK, west_branch, .022)))
 
 
+def _recovery_course(point, heading, target, obstacle, previous_recovery):
+    turn = angle_diff_deg(bearing_deg(point, target), heading)
+    side = ("a" if turn < 0 else "d") if abs(turn) > 3 else ("a" if point[0] >= target[0] else "d")
+    if previous_recovery and obstacle[1] - GATE[1] > .16:
+        previous_obstacle, previous_side = previous_recovery
+        if distance(previous_obstacle, obstacle) < .035:
+            # Clear the stall on the other side before tracking the access road again.
+            side = "a" if previous_side == "d" else "d"
+            yaw = math.radians(heading)
+            offset = -.048 if side == "a" else .048
+            detour = (obstacle[0] + .047 * math.sin(yaw) + offset * math.cos(yaw),
+                      obstacle[1] - .047 * math.cos(yaw) + offset * math.sin(yaw))
+            return side, detour
+    return side, None
+
+
 async def _park_at_fork(game, point, heading):
     previous = None
     for _ in range(8):
@@ -124,6 +140,8 @@ async def drive_to_camp_gate(game, *, just_boarded=False, on_crossing: Callable[
     stationary_throttle = 0.
     stationary_origin = None
     stationary_samples = 0
+    previous_recovery = None
+    detour_target = None
     wall_side = 0
     best_wall_clearance = 0.
     unmoved_backing = 0
@@ -256,6 +274,11 @@ async def drive_to_camp_gate(game, *, just_boarded=False, on_crossing: Callable[
             approach_road = not passed_gate and ahead > 0 and point[1] <= SOUTH_APPROACH[4][1]
             if approach_road:
                 target = _approach_target(point, game.gate_speed_band == "20+")
+            if detour_target is not None:
+                if passed_gate or ahead <= .12 or point[1] < detour_target[1] + .012 or distance(point, detour_target) < .020:
+                    detour_target = None
+                else:
+                    target = detour_target
             if not passed_gate and abs(ahead) < .014 and abs(lateral) < GATE_HALF_WIDTH:
                 target = INNER_FORK
             delta = angle_diff_deg(bearing_deg(point, target), heading)
@@ -413,10 +436,15 @@ async def drive_to_camp_gate(game, *, just_boarded=False, on_crossing: Callable[
                     stationary_origin = None
                     game.ctx.log("脱困定位确认车已在门内，继续到第一岔口")
                     continue
-                turn = angle_diff_deg(bearing_deg(point, target), heading)
-                side = ("a" if turn < 0 else "d") if abs(turn) > 3 else ("a" if point[0] >= target[0] else "d")
-                game.ctx.log(f"目标偏角 {turn:+.0f}°，W+{side.upper()} 绕开")
-                await pulse_throttle(game, .90, 0, steer_key=side, steer_seconds=.35)
+                target = INNER_FORK if passed_gate else _approach_target(point, False)
+                side, detour_target = _recovery_course(point, heading, target, obstacle, previous_recovery)
+                previous_recovery = (obstacle, side)
+                if detour_target is None:
+                    game.ctx.log(f"倒车后 W+{side.upper()} 绕开，重新接入口土路")
+                    await pulse_throttle(game, .90, 0, steer_key=side, steer_seconds=.35)
+                else:
+                    game.ctx.log(f"同一位置再次受阻，换侧 W+{side.upper()}，绕过后再并回入口土路")
+                    await pulse_throttle(game, 1.10, 0, steer_key=side, steer_seconds=.58)
                 point, heading, seated = await _gate_road_pose(game, point)
                 if not seated or point is None or heading is None:
                     await safe_abort(game, "overworld_v2_gate_pose_lost", "脱困后未确认车辆位置")

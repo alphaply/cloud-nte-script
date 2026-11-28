@@ -417,6 +417,26 @@ async def test_patrol_relocalization_updates_the_offset_at_the_new_landmark(monk
 
 
 @pytest.mark.asyncio
+async def test_open_patrol_road_keeps_using_good_minimap_motion_past_narrow_limit(monkeypatch):
+    game = _make_fake_game()
+    game.patrol_odometry_distance = .24
+    monkeypatch.setattr(vehicle_control, "cruiser_speed_band", lambda _: "1-9")
+    monkeypatch.setattr(vehicle_control, "vehicle_landmark_fix", lambda _: None)
+    monkeypatch.setattr(vehicle_control, "vehicle_minimap_fix", lambda *_: None)
+    monkeypatch.setattr(vehicle_control, "vehicle_minimap_step", lambda *_args, **_opts: (.010, -.005))
+    monkeypatch.setattr(vehicle_control, "vehicle_map_fix", AsyncMock())
+    game.gate_previous_mini = object()
+
+    point, _, seated = await vehicle_control.read_vehicle_pose(game, last_position=(.24, .76), patrol=True)
+    assert point is None and seated
+    point, _, seated = await vehicle_control.read_vehicle_pose(
+        game, last_position=(.24, .76), patrol=True, minimap_travel_limit=driving.OPEN_ROAD_MINIMAP_TRAVEL_LIMIT,
+    )
+    assert point == pytest.approx((.25, .755)) and seated
+    vehicle_control.vehicle_map_fix.assert_not_awaited()
+
+
+@pytest.mark.asyncio
 async def test_patrol_coasts_on_straight_and_brakes_near_parking(monkeypatch):
     monkeypatch.setattr(driving.asyncio, "sleep", AsyncMock())
     game = _make_fake_game()
@@ -476,6 +496,28 @@ async def test_patrol_keeps_rolling_through_ordinary_photo_handoffs(monkeypatch)
     assert photos.await_count == len(itinerary)
 
 
+@pytest.mark.asyncio
+async def test_patrol_reuses_a_planned_stop_to_reanchor_the_next_leg(monkeypatch):
+    game = _make_fake_game()
+    game.patrol_odometry_distance = .26
+    itinerary = routes.build_route()[8:10]
+    cruise = AsyncMock(side_effect=[
+        driving.CruiseResult(leg.index, leg.from_name, leg.to_name, leg.terrain, leg.end, 0, 0, True)
+        for leg in itinerary
+    ])
+    position = (itinerary[0].end[0] + .005, itinerary[0].end[1])
+    relocalize = AsyncMock(return_value=(position, 135.))
+    monkeypatch.setattr(driving, "cruise_leg", cruise)
+    monkeypatch.setattr(driving, "_brake_to_rest", AsyncMock())
+    monkeypatch.setattr(driving, "relocalize_patrol", relocalize)
+
+    await driving.cruise_route(game, itinerary)
+
+    relocalize.assert_awaited_once_with(game, parked=True)
+    assert cruise.await_args_list[1].kwargs["start_position"] == position
+    assert cruise.await_args_list[1].kwargs["initial_heading"] == 135.
+
+
 def test_signpost_pose_rejoins_current_lane_before_its_next_bend():
     start, end = routes.build_route()[0].points[2:4]
     for offset in (-.014, .014):
@@ -485,6 +527,22 @@ def test_signpost_pose_rejoins_current_lane_before_its_next_bend():
         correction = routes.segment_progress(aim, start, end)
         assert correction["deviation"] < 1e-8
         assert projected["t_raw"] < correction["t_raw"] < 1.
+
+
+def test_repeated_stall_on_gate_approach_passes_on_the_other_side():
+    obstacle = (.4846, 1.2441)
+    after_reverse = (.482, 1.282)
+    target = south_gate._approach_target(after_reverse, False)
+    side, detour = south_gate._recovery_course(after_reverse, 19., target, obstacle, None)
+    assert side == "d" and detour is None
+
+    side, detour = south_gate._recovery_course(after_reverse, 20., target, obstacle, ((.481, 1.245), side))
+    assert side == "a"
+    assert detour[0] < obstacle[0] and detour[1] < obstacle[1]
+
+    wall = (.565, 1.012)
+    _, detour = south_gate._recovery_course((.565, 1.059), 20., routes.GATE, wall, (wall, "d"))
+    assert detour is None
 
 
 def test_northeast_bridge_approach_steers_back_into_forward_lane():
@@ -2246,8 +2304,9 @@ async def test_gate_stall_reverses_then_steers_from_fresh_pose(monkeypatch, erro
     assert result["stopped"]
     assert reverse.await_count == 2
     assert [call.kwargs["steer_key"] for call in pulse.await_args_list] == [
-        first_side, first_side
+        first_side, "a" if first_side == "d" else "d"
     ]
+    assert [call.kwargs["steer_seconds"] for call in pulse.await_args_list] == [.35, .58]
 
 @pytest.mark.asyncio
 async def test_gate_entry_at_rest_powers_forward_before_any_reverse(monkeypatch):

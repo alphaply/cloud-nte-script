@@ -125,7 +125,21 @@ async def set_patrol_reference(game, position, heading):
         await asyncio.sleep(.12)
 
 
-async def read_vehicle_pose(game, *, last_position=None, map_fallback=False, patrol=False):
+async def relocalize_patrol(game, *, parked=False):
+    if not parked:
+        await _brake_to_rest(game, "Space")
+    point, heading = await vehicle_map_fix(game)
+    await set_patrol_reference(game, point, heading)
+    game.patrol_odometry_distance = 0.
+    game.patrol_last_map_recovery = point
+    game.patrol_map_relocalizations = getattr(game, "patrol_map_relocalizations", 0) + 1
+    reason = "停车点校准" if parked else "小地图失去定位"
+    game.ctx.log(f"巡场定位恢复 #{game.patrol_map_relocalizations}，{reason}，车位 {point[0]:.3f},{point[1]:.3f}")
+    game.gate_speed_band = "zero"
+    return point, heading
+
+
+async def read_vehicle_pose(game, *, last_position=None, map_fallback=False, patrol=False, minimap_travel_limit=.22):
     from cloud_nte.game.modules.overworld.overworld_patrol import arrow
     frame = await game.frame(fresh=True)
     pixels = reference(frame)
@@ -158,7 +172,7 @@ async def read_vehicle_pose(game, *, last_position=None, map_fallback=False, pat
         if patrol_travel is not None:
             game.patrol_odometry_distance = 0.
     elif previous_mini is not None and last_position is not None and (
-        patrol_travel < .22 if patrol_travel is not None else
+        patrol_travel < minimap_travel_limit if patrol_travel is not None else
         time.monotonic() - getattr(game, "gate_last_fix_at", 0) < (3 if map_fallback else 12)
     ):
         movement = vehicle_minimap_step(previous_mini, mini, patrol=patrol)
@@ -172,18 +186,10 @@ async def read_vehicle_pose(game, *, last_position=None, map_fallback=False, pat
         heading = bearing_deg(last_position, point)
     if map_fallback and (point is None or heading is None):
         if patrol:
-            await _brake_to_rest(game, "Space")
+            point, heading = await relocalize_patrol(game)
         else:
             await game.browser.input.hold("Space", .35)
-        point, heading = await vehicle_map_fix(game)
-        if patrol_travel is not None:
-            await set_patrol_reference(game, point, heading)
-            game.patrol_odometry_distance = 0.
-            game.patrol_last_map_recovery = point
-            game.patrol_map_relocalizations = getattr(game, "patrol_map_relocalizations", 0) + 1
-            game.ctx.log(f"巡场定位恢复 #{game.patrol_map_relocalizations}，车位 {point[0]:.3f},{point[1]:.3f}")
-            game.gate_speed_band = "zero"
-        else:
+            point, heading = await vehicle_map_fix(game)
             game.gate_heading_bias = 0.
             game.gate_previous_mini = None
         game.gate_last_fix_at = time.monotonic()
