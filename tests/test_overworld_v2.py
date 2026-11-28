@@ -1814,6 +1814,23 @@ async def test_patrol_exit_checks_parked_position_on_world_map(monkeypatch, outs
 
 
 @pytest.mark.asyncio
+async def test_northeast_bridge_exit_keeps_going_after_leaving_deck():
+    from dataclasses import replace
+
+    game = _make_fake_game()
+    road = routes.build_route()[6]
+    bridge = replace(road, points=road.points[:6])
+    pose = AsyncMock(return_value=((.927, .450), 164., True))
+
+    result = await driving.cruise_leg(
+        game, bridge, first_waypoint=5, stop_at_end=True, outgoing_point=road.points[6], pose_reader=pose,
+    )
+
+    assert result.completed and result.pulses == 0
+    assert [event["name"] for event in result.bridge_events] == ["东北斜桥驶出"]
+
+
+@pytest.mark.asyncio
 @pytest.mark.parametrize("index,expected", [(7, ["东北斜桥入口", "东北斜桥驶出"]),
                                             (9, ["东南桥东端入口", "东南桥西端驶出"])])
 async def test_bridge_coasts_and_logs_travel_direction(monkeypatch, index, expected):

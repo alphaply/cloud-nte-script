@@ -153,6 +153,9 @@ async def cruise_leg(
             waypoint_recoveries = 0
             recovered_heading = None
             bridge = (leg.index == 7 and 2 <= wp_idx <= 5) or (leg.index == 9 and wp_idx <= 4)
+            bridge_exit = (leg.index, wp_idx) in ((7, 5), (9, 4))
+            if bridge:
+                bend_radius = min(bend_radius, .009)
             north_descent = seg_start[0] > target[0] >= atlas(297, 154)[0] and target[1] < .21
             west_descent = atlas(164, 172)[1] <= seg_start[1] < target[1] <= atlas(126, 287)[1]
             downhill = leg.index == 5 and (north_descent or west_descent)
@@ -219,9 +222,9 @@ async def cruise_leg(
                         remaining_attempts = max_pulses_per_waypoint
                         waypoint_recoveries = 0
                         stalled_after_gas = False
-                    if not parking and next_point is not None:
+                    if (not parking or bridge_exit) and next_point is not None:
                         outgoing_heading = bearing_deg(target, next_point)
-                        if (leg.terrain == "road" and not bridge and not entry_turn and bend < 35
+                        if (leg.terrain == "road" and (not bridge or bridge_exit) and not entry_turn and bend < 35
                                 and current_heading is not None
                                 and abs(angle_diff_deg(outgoing_heading, current_heading)) < 50):
                             exit_width = max(exit_width, .019)
@@ -299,7 +302,16 @@ async def cruise_leg(
                                 stalled_after_gas = False
                             else:
                                 near_parking = parking and distance(current_pos, target) < bend_radius * 1.5
-                                if leg.terrain == "road" and not (downhill or bridge or entry_turn or near_parking):
+                                if bridge and stalled_after_gas and reverse_attempts == 0 and abs(error) >= 15:
+                                    await _brake_to_rest(game, "Space")
+                                    await game.browser.input.hold("s", 1.45)
+                                    await _brake_to_rest(game, "Space")
+                                    reverse_attempts += 1
+                                    game.ctx.log("桥面驶离护栏，沿当前车轴短退后重新对线")
+                                elif bridge:
+                                    await pulse_throttle(game, .55, coast_sec, steer_key=steering, steer_seconds=.28)
+                                    game.ctx.log("桥面车位停滞，补油 0.55 秒回正")
+                                elif leg.terrain == "road" and not (downhill or entry_turn or near_parking):
                                     # Four separate starts lose momentum on the camp inclines.
                                     await pulse_throttle(game, .68, coast_sec, steer_key=steering,
                                                          steer_seconds=.54 if abs(error) >= 45 else .20)
@@ -337,7 +349,7 @@ async def cruise_leg(
                 if current_heading is None:
                     await safe_abort(game, "overworld_v2_vehicle_heading_unknown", "未确认警车车头朝向", leg=leg)
                 delta = angle_diff_deg(target_bearing, current_heading)
-                deadband = 18 if leg.terrain == "water_crossing" else 8
+                deadband = 4 if bridge else (18 if leg.terrain == "water_crossing" else 8)
                 steer_key = ("d" if delta > 0 else "a") if abs(delta) > deadband else None
                 speed = getattr(game, "gate_speed_band", "unknown")
                 speed_samples[speed] = speed_samples.get(speed, 0) + 1
