@@ -1,34 +1,45 @@
-"""Slow pulse-throttle driving, heading steering, water crossing, and rock-stuck recovery."""
+"""Follow the ordered in-camp circuit using rolling speed and short steering inputs."""
 
 from __future__ import annotations
 
 import asyncio
-
-import cv2
-import math
 import time
 from dataclasses import dataclass
 from typing import Awaitable, Callable
 
-from cloud_nte.game.modules.overworld.overworld_navigation import reference
-from cloud_nte.game.modules.overworld_v2.routes import (
-    Point,
-    RouteLeg,
-    GATE,
-    SOUTH_APPROACH,
-    angle_diff_deg,
-    bearing_deg,
-    distance,
-    is_stalled,
-    segment_progress,
-)
-from cloud_nte.game.modules.overworld_v2.vision import detect_vehicle_hud, find_cruiser, police_driver_meter, stopped_police_meter, cruiser_speed_band, centered_road_map_fix, south_gate_map_fix, vehicle_minimap_step, vehicle_landmark_fix, vehicle_minimap_fix
-from cloud_nte.runtime.browser import TaskError
+from .routes import (INNER_FORK, PATROL_GAS_TAP, PATROL_TURN_GAS_TAP, Point, RouteLeg, angle_diff_deg, atlas,
+                     bearing_deg, distance, is_stalled, segment_progress)
+from .vehicle_control import _brake_to_rest, _on_outgoing_road, patrol_start_taps, pulse_throttle, read_vehicle_pose, safe_abort, vehicle_map_fix
+from .departure import boarding_departure, reverse_and_stop, start_toward_camp
+from .south_gate import drive_to_camp_gate
 
-# Pixels of relative mouse movement per degree of camera/vehicle heading correction.
-ARRIVAL_RADIUS = 0.030
-WATER_ARRIVAL_RADIUS = 0.036
+ARRIVAL_RADIUS = .030
+WATER_ARRIVAL_RADIUS = .036
 STUCK_WINDOW = 4
+
+# The manual 40 -> 41 recording backs up before turning down the west side.
+# At 43 the car pauses by the inner court before the last northbound turn.
+COURTYARD_REACTION_STOPS = {atlas(305, 279): .90, atlas(334, 396): 0.}
+
+
+def lane_aim(position, start, end, *, entry_turn=False, outgoing=None):
+    """Aim ahead of the projection on the ordered lane, clamped at its next bend."""
+    progress = segment_progress(position, start, end)
+    length = distance(start, end)
+    if outgoing is not None and length and progress["deviation"] <= .015:
+        # Carry a short lookahead around the corner instead of turning back
+        # to a bend that has already passed beside the car.
+        to_bend = (1 - progress["t_clamped"]) * length
+        outgoing_length = distance(end, outgoing)
+        if to_bend < .025 and outgoing_length:
+            t = min(1., (.025 - to_bend) / outgoing_length)
+            return tuple(a + t * (b - a) for a, b in zip(end, outgoing))
+    if not length or progress["deviation"] <= (.006 if entry_turn else .012):
+        return end
+    ahead = .015 if entry_turn else .025
+    projection = progress["t_clamped"]
+    t = projection + min(ahead / length, (1. - projection) / 2)
+    return tuple(a + t * (b - a) for a, b in zip(start, end))
 
 
 @dataclass(frozen=True)
@@ -41,370 +52,9 @@ class CruiseResult:
     pulses: int
     stuck_recoveries: int
     completed: bool
-
-
-async def _capture_failure_evidence(game, label: str) -> str | None:
-    capture = getattr(game, "capture_evidence", None)
-    if not callable(capture):
-        return None
-    try:
-        return await capture(label, fresh=True, required=True)
-    except TypeError:
-        try:
-            return await capture(label)
-        except Exception:
-            return None
-    except Exception:
-        return None
-
-
-async def safe_abort(
-    game,
-    code: str,
-    message: str,
-    *,
-    evidence_label: str = "overworld_v2_blocked",
-    leg: RouteLeg | None = None,
-    waypoint_index: int | None = None,
-    position: Point | None = None,
-    state: dict | None = None,
-) -> None:
-    """Immediately release all inputs, capture diagnostic evidence, and raise TaskError."""
-    input_ctl = getattr(getattr(game, "browser", None), "input", None)
-    if input_ctl is not None:
-        await input_ctl.release()
-    evidence = await _capture_failure_evidence(game, evidence_label)
-    details = {
-        "leg_index": leg.index if leg else None,
-        "leg_name": f"{leg.from_name}->{leg.to_name}" if leg else None,
-        "terrain": leg.terrain if leg else None,
-        "waypoint_index": waypoint_index,
-        "position": list(position) if position is not None else None,
-        "evidence": evidence,
-        "state": state or {},
-    }
-    raise TaskError(code, message, details=details)
-
-
-async def vehicle_map_fix(game):
-    """Read the north-up map with the vehicle stationary. Close only the verified map."""
-    from cloud_nte.game.modules.overworld.overworld_patrol import camp_fix, direction_marker
-
-    await game.press("m", settle=.5)
-    first = reference(await game.frame(fresh=True))
-    registered = centered_road_map_fix(first)
-    if registered is not None:
-        await game.press("Escape", settle=.20)
-        return registered[0], math.degrees(registered[1]) % 360
-    await game.wait_text("都市闲趣", (.03,.84,.18,.15), contains=True, timeout=3)
-    try:
-        for attempt in range(5):
-            pixels = reference(await game.frame(fresh=True))
-            fix = (centered_road_map_fix(pixels) if attempt == 0 else None) or south_gate_map_fix(pixels) or camp_fix(pixels)
-            if fix is not None:
-                return fix[0], math.degrees(fix[1]) % 360
-            if attempt == 0:
-                await game.tap(.05, .369, settle=.4)
-            elif attempt == 1 or direction_marker(pixels, (960, 150)):
-                # Move the map down to expose the registered camp north of the roadside.
-                await game.drag((.47, .24), (.47, .61), settle=.40)
-            else:
-                break
-        await safe_abort(game, "overworld_v2_vehicle_map_unknown", "未确认警车在营区地图上的位置",
-                         evidence_label="overworld_v2_vehicle_map_unknown")
-    finally:
-        await game.press("Escape", settle=.40)
-
-
-async def read_vehicle_pose(game, *, last_position=None, map_fallback=False):
-    from cloud_nte.game.modules.overworld.overworld_patrol import arrow
-    frame = await game.frame(fresh=True)
-    pixels = reference(frame)
-    speed = cruiser_speed_band(pixels)
-    in_vehicle = speed != "unknown" or police_driver_meter(pixels) or detect_vehicle_hud(pixels) or detect_vehicle_hud(
-        pixels, drive_help_hits=await game.texts((.82,.45,.175,.45)))
-    if not in_vehicle:
-        return None, None, False
-    if not map_fallback:
-        game.gate_speed_band = speed
-    point = vehicle_landmark_fix(pixels) or (vehicle_minimap_fix(pixels, last_position) if last_position is not None else None)
-    bearing = arrow(pixels, (156,138))
-    heading = math.degrees(bearing) % 360 if bearing is not None else None
-    if point is not None and last_position is not None and distance(point, last_position) > .17:
-        point = None
-    mini = cv2.cvtColor(pixels[50:226,68:244], cv2.COLOR_BGR2GRAY)
-    previous_mini = getattr(game, "gate_previous_mini", None)
-    if point is not None:
-        game.gate_last_fix_at = time.monotonic()
-    elif previous_mini is not None and last_position is not None and time.monotonic()-getattr(game,"gate_last_fix_at",0) < 3:
-        movement = vehicle_minimap_step(previous_mini, mini)
-        if movement is not None:
-            point = tuple(float(a+b) for a,b in zip(last_position,movement))
-    game.gate_previous_mini = mini
-    if map_fallback and heading is None and point is not None and last_position is not None and distance(last_position, point) > .004:
-        heading = bearing_deg(last_position, point)
-    if map_fallback and (point is None or heading is None):
-        await game.browser.input.hold("Space", .35)
-        point, heading = await vehicle_map_fix(game)
-        game.gate_previous_mini = None
-        game.gate_last_fix_at = time.monotonic()
-    return point, heading, True
-
-
-def _roadside_pose(pixels):
-    from cloud_nte.game.modules.overworld.overworld_patrol import arrow
-    point = vehicle_landmark_fix(pixels) or vehicle_minimap_fix(pixels, (.28, 1.56), radius=.19)
-    chassis = arrow(pixels, (156, 138))
-    if point is not None and chassis is not None:
-        return point, math.degrees(chassis) % 360
-    return None
-
-
-async def _gate_road_pose(game, previous):
-    for _ in range(4):
-        point, heading, seated = await read_vehicle_pose(game, last_position=previous)
-        if point is not None and heading is not None and seated:
-            return point, heading, seated
-        await asyncio.sleep(.10)
-    if not seated:
-        await safe_abort(game, "overworld_v2_driver_hud_lost", "仪表及驾驶操作提示均未确认", position=previous)
-    await game.browser.input.key_up("w")
-    missing = "车位" if point is None else "黄色箭头朝向"
-    game.ctx.log(f"驾驶状态仍在，小地图缺少{missing}，重新标定车位和朝向")
-    await game.browser.input.hold("Space", .38)
-    point, heading = await vehicle_map_fix(game)
-    game.gate_last_fix_at = time.monotonic()
-    game.gate_previous_mini = None
-    game.gate_pose_relocated = True
-    return point, heading, True
-
-
-GATE_APPROACH = SOUTH_APPROACH[-2]
-GATE_ALIGN_DEGREES = 7.
-
-
-async def reverse_and_stop(game, pixels):
-    from cloud_nte.game.modules.overworld.overworld_patrol import arrow
-    ctl = game.browser.input
-    pose = _roadside_pose(pixels)
-    if pose:
-        point, heading = pose
-    else:
-        bearing = arrow(pixels, (156, 138))
-        heading = math.degrees(bearing) % 360 if bearing is not None else None
-        point = SOUTH_APPROACH[0]
-    delta = angle_diff_deg(bearing_deg(point, GATE_APPROACH), heading) if heading is not None else None
-    # In reverse, steering left rotates the nose clockwise.
-    side = ("a" if delta > 0 else "d") if delta is not None and abs(delta) > 12 else None
-    turn_time = min(1.3, abs(delta) / 65) if side else 0.
-    game.ctx.log(f"倒车起步，车头 {heading}°，后段修正 {side.upper() if side else '直退'} {turn_time:.2f} 秒")
-    await ctl.key_down("s")
-    try:
-        await asyncio.sleep(10. - turn_time)
-        if side:
-            await ctl.hold(side, turn_time)
-    finally:
-        await ctl.key_up("s")
-    await ctl.key_down("Space")
-    try:
-        await asyncio.sleep(.4)
-        for _ in range(12):
-            stopped = reference(await game.frame(fresh=True))
-            if stopped_police_meter(stopped):
-                game.ctx.log("倒车结束，仪表已归零，进入 10 秒对线窗口")
-                return stopped, {"initial_heading": heading, "reverse_steer": side, "steer_seconds": turn_time}
-            await asyncio.sleep(.12)
-    finally:
-        await ctl.key_up("Space")
-    await safe_abort(game, "overworld_v2_reverse_stop", "倒车制动后未读到零速仪表")
-
-
-async def _slow_gate_step(game, delta, speed):
-    """Turn with a little rolling speed, then release steering before reading the next pose."""
-    ctl = game.browser.input
-    side = ("d" if delta > 0 else "a") if abs(delta) > 3 else None
-    steering_time = min(.55, max(.09, abs(delta) / 105))
-    if side:
-        await ctl.key_down(side)
-    try:
-        if speed in ("zero", "1-9", "unknown"):
-            if getattr(game, "police_first_gas_at", None) is None:
-                game.police_first_gas_at = time.monotonic()
-            gas = min(.23, steering_time) if side else .23
-            await ctl.hold("w", gas)
-            if side:
-                await asyncio.sleep(steering_time - gas)
-            return gas
-        if side:
-            await asyncio.sleep(steering_time)
-        return 0.
-    finally:
-        if side:
-            await ctl.key_up(side)
-
-
-async def start_toward_camp(game, pixels):
-    """Begin low-speed alignment immediately after reversing."""
-    game.gate_alignment_started = time.monotonic()
-    pose = _roadside_pose(pixels)
-    if pose is None:
-        return None
-    point, heading = pose
-    if not (-.35 <= point[0] <= 1.2 and .65 <= point[1] <= 2.1) or distance(point, GATE) <= .037:
-        return None
-    target = GATE if point[1] <= GATE_APPROACH[1] else GATE_APPROACH
-    delta = angle_diff_deg(bearing_deg(point, target), heading)
-    await _slow_gate_step(game, delta, cruiser_speed_band(pixels))
-    return {"point": point, "heading": heading, "target": target, "turn": delta}
-
-
-async def drive_to_camp_gate(game, *, just_boarded=False):
-    """Drive directly toward the south gate and verify the parked position."""
-    ctl = game.browser.input
-    fixes = []
-    stationary_throttle = 0.
-    stationary_origin = None
-    stationary_samples = 0
-    previous_obstacle = None
-    previous_side = None
-    alignment_start = getattr(game, "gate_alignment_started", None) or time.monotonic()
-    game.gate_alignment_started = None
-    alignment_seconds = None
-    alignment_window_reported = False
-    initial = reference(await game.frame(fresh=True))
-    if not (police_driver_meter(initial) or detect_vehicle_hud(initial)
-            or detect_vehicle_hud(initial, drive_help_hits=await game.texts((.82,.45,.175,.45)))):
-        await safe_abort(game, "overworld_v2_not_in_vehicle", "未确认警车驾驶 HUD")
-    if not just_boarded:
-        for _ in range(3):
-            cruiser = find_cruiser(initial)
-            if cruiser is not None and .24 < cruiser.center[0] < .76 and cruiser.area_fraction > .025:
-                break
-            await asyncio.sleep(.18)
-            initial = reference(await game.frame(fresh=True))
-        else:
-            await safe_abort(game, "overworld_v2_gate_vehicle_unknown", "未复核到当前所驾警车")
-    point, heading = _roadside_pose(initial) or await vehicle_map_fix(game)
-    if not (-.35 <= point[0] <= 1.2 and .65 <= point[1] <= 2.1):
-        await safe_abort(game, "overworld_v2_gate_start", "当前车辆位于公路进营路线之外", position=point)
-    game.gate_speed_band = cruiser_speed_band(initial)
-    game.gate_previous_mini = None
-    game.gate_last_fix_at = time.monotonic()
-    final_approach = point[1] <= GATE_APPROACH[1]
-    powered = False
-    try:
-        while True:
-            if distance(point, GATE) < .037:
-                if powered:
-                    await ctl.key_up("w")
-                    powered = False
-                previous = None
-                for _ in range(8):
-                    await ctl.hold("Space", .38)
-                    frame = await game.frame(fresh=True)
-                    pixels = reference(frame)
-                    zero = stopped_police_meter(pixels)
-                    fix = vehicle_minimap_fix(pixels, point)
-                    if zero and fix is None:
-                        fix, heading = await vehicle_map_fix(game)
-                    if fix is not None and distance(fix, GATE) >= .037:
-                        point = fix
-                        break
-                    if fix is not None and zero:
-                        if previous is not None and distance(fix, previous) <= .005:
-                            evidence = await game.capture_evidence(f"police_gate_{time.time_ns()}", frame=frame, required=True)
-                            game.ctx.log("已确认南门停稳，驾驶仪表归零")
-                            return {"gate": fix, "fixes": fixes, "evidence": evidence, "stopped": True, "alignment_seconds": alignment_seconds}
-                        previous = fix
-                    else:
-                        previous = None
-                else:
-                    await safe_abort(game, "overworld_v2_gate_stop", "南门停车位置或零速仪表未确认", position=point)
-                continue
-            final_approach |= distance(point, GATE_APPROACH) < .045 or point[1] <= GATE_APPROACH[1]
-            target = GATE if final_approach else GATE_APPROACH
-            delta = angle_diff_deg(bearing_deg(point, target), heading)
-            aligned = abs(delta) <= GATE_ALIGN_DEGREES
-            if aligned and alignment_seconds is None:
-                alignment_seconds = round(time.monotonic() - alignment_start, 2)
-                game.ctx.log(f"车头已对线，耗时 {alignment_seconds:.2f} 秒，偏角 {delta:+.0f}°")
-            elif alignment_seconds is None and not alignment_window_reported and time.monotonic() - alignment_start >= 10:
-                game.ctx.log(f"对线已用 10 秒，偏角 {delta:+.0f}°，继续低速修正")
-                alignment_window_reported = True
-            cruise = not final_approach and (aligned or (powered and abs(delta) <= 12))
-            started = time.monotonic()
-            if cruise:
-                if not powered:
-                    await ctl.key_down("w")
-                    powered = True
-                if abs(delta) > 3:
-                    await ctl.hold("d" if delta > 0 else "a", min(.14, abs(delta)/100))
-            else:
-                if powered:
-                    await ctl.key_up("w")
-                    powered = False
-                throttle = await _slow_gate_step(game, delta, game.gate_speed_band)
-            previous = point
-            point, heading, seated = await _gate_road_pose(game, previous)
-            if getattr(game, "gate_pose_relocated", False):
-                powered = False
-                game.gate_pose_relocated = False
-                throttle = 0.
-                cruise = False
-            if not seated or point is None or heading is None:
-                await safe_abort(game, "overworld_v2_gate_pose_lost", "进营途中丢失警车位置或驾驶状态", position=previous)
-            fixes.append({"point": point, "heading": heading, "turn": round(delta,1), "target": target})
-            phase = "南门低速进场" if final_approach else ("已对线直驶" if cruise else "低速对线")
-            game.ctx.log(f"{phase}，距门 {distance(point,GATE):.3f} 地图单位，坐标 {point}，车头 {heading:.0f}°，上次转向 {delta:+.0f}°")
-            if cruise:
-                throttle = time.monotonic() - started
-            if throttle and distance(previous, point) <= .012 and stopped_police_meter(reference(await game.frame(fresh=True))):
-                if stationary_origin is None:
-                    stationary_origin = previous
-                if distance(stationary_origin, point) <= .012:
-                    stationary_throttle += throttle
-                    stationary_samples += 1
-                else:
-                    stationary_origin = point
-                    stationary_throttle = 0.
-                    stationary_samples = 0
-            else:
-                stationary_origin = None
-                stationary_throttle = 0.
-                stationary_samples = 0
-            if stationary_samples >= 2 and stationary_throttle >= .65:
-                game.ctx.log(f"累计给油 {stationary_throttle:.2f} 秒，仪表仍为零且车位未动，开始倒车脱困")
-                if powered:
-                    await ctl.key_up("w")
-                    powered = False
-                obstacle = point
-                await ctl.hold("s", 3.)
-                point, heading, seated = await _gate_road_pose(game, obstacle)
-                if not seated or point is None or heading is None:
-                    await safe_abort(game, "overworld_v2_gate_pose_lost", "倒车后未确认车辆位置")
-                turn = angle_diff_deg(bearing_deg(point, target), heading)
-                side = "a" if turn < -3 else "d"
-                if previous_obstacle is not None and distance(obstacle, previous_obstacle) <= .025:
-                    side = "a" if previous_side == "d" else "d"
-                previous_obstacle, previous_side = obstacle, side
-                game.ctx.log(f"倒车 3 秒后目标偏角 {turn:+.0f}°，向{'右' if side == 'd' else '左'}绕开")
-                await pulse_throttle(game, .90, 0, steer_key=side, steer_seconds=.55)
-                point, heading, seated = await _gate_road_pose(game, point)
-                if not seated or point is None or heading is None:
-                    await safe_abort(game, "overworld_v2_gate_pose_lost", "脱困后未确认车辆位置")
-                if final_approach:
-                    back = angle_diff_deg(bearing_deg(point, GATE), heading)
-                    if abs(back) > 3 and (back < 0) == (side == "d"):
-                        await ctl.hold("a" if side == "d" else "d", min(.15, abs(back)/100))
-                        point, heading, seated = await _gate_road_pose(game, point)
-                        if not seated or point is None or heading is None:
-                            await safe_abort(game, "overworld_v2_gate_pose_lost", "回正后未确认车辆位置")
-                stationary_samples = 0
-                stationary_throttle = 0.
-                stationary_origin = None
-    finally:
-        if powered:
-            await ctl.key_up("w")
+    bridge_events: tuple = ()
+    heading: float | None = None
+    speed_samples: tuple[tuple[str, int], ...] = ()
 
 
 async def steer_toward_bearing(game, target_bearing_deg, current_bearing_deg, *, steer_gain=1.0):
@@ -421,47 +71,27 @@ async def recover_from_stuck(
     game,
     attempt: int,
     *,
-    reverse_sec: float = 0.55,
+    at_entry: bool = False,
+    turn_error: float = 0.,
+    reverse_sec: float = .45,
+    steer_while_reversing: bool = False,
 ) -> None:
     """Release throttle, short reverse (`S`), and offset steering to clear rock obstacles."""
     ctl = game.browser.input
     await ctl.release()
-    steer_sign = -1.0 if attempt % 2 == 1 else 1.0
-    steer_key = "a" if steer_sign < 0 else "d"
+    if at_entry:
+        reverse_sec = .15
+    steer_key = ("a" if turn_error > 0 else "d") if abs(turn_error) > 10 else ("a" if attempt % 2 else "d")
+    # On the southwest incline the measured reverse turn starts steering immediately.
+    steer_seconds = reverse_sec if steer_while_reversing else reverse_sec * .4
     await ctl.key_down("s")
     try:
-        await asyncio.sleep(reverse_sec * 0.6)
-        await ctl.hold(steer_key, reverse_sec * 0.4)
+        await asyncio.sleep(reverse_sec - steer_seconds)
+        await ctl.hold(steer_key, steer_seconds)
     finally:
         await ctl.key_up("s")
-    await asyncio.sleep(0.15)
-
-
-async def pulse_throttle(
-    game,
-    throttle_sec: float,
-    coast_sec: float,
-    *,
-    steer_key: str | None = None,
-    steer_seconds: float = .14,
-) -> None:
-    """Execute one slow `慢慢挪` pulse (`W` hold + coast) so nearby mobs flee peacefully."""
-    ctl = game.browser.input
-    if getattr(game, "police_first_gas_at", None) is None:
-        game.police_first_gas_at = time.monotonic()
-    await ctl.key_down("w")
-    try:
-        if steer_key in {"a", "d"}:
-            await ctl.hold(steer_key, min(throttle_sec, steer_seconds))
-            remaining = max(0.0, throttle_sec - min(throttle_sec, steer_seconds))
-            if remaining > 0:
-                await asyncio.sleep(remaining)
-        else:
-            await asyncio.sleep(throttle_sec)
-    finally:
-        await ctl.key_up("w")
-    if coast_sec > 0:
-        await asyncio.sleep(coast_sec)
+    await _brake_to_rest(game, "Space")
+    game.ctx.log(f"营内脱困，倒车 {reverse_sec:.2f} 秒，按 {steer_key.upper()} {steer_seconds:.2f} 秒，已执行制动")
 
 
 async def cruise_leg(
@@ -471,6 +101,11 @@ async def cruise_leg(
     max_stuck_retries: int = 3,
     max_pulses_per_waypoint: int = 28,
     pose_reader: Callable[..., Awaitable[tuple[Point | None, float | None, bool]]] | None = None,
+    initial_heading: float | None = None,
+    outgoing_point: Point | None = None,
+    first_waypoint: int = 1,
+    start_position: Point | None = None,
+    stop_at_end: bool = False,
 ) -> CruiseResult:
     """Drive one `RouteLeg` using slow pulse-throttle cruising, steering, and stuck recovery."""
     throttle_sec = leg.speed_profile.cruise_throttle_sec
@@ -478,21 +113,62 @@ async def cruise_leg(
     steer_gain = leg.speed_profile.steer_gain
     arrival_radius = WATER_ARRIVAL_RADIUS if leg.terrain == "water_crossing" else ARRIVAL_RADIUS
 
-    current_pos: Point | None = leg.start
-    current_heading: float | None = None
+    current_pos: Point | None = start_position or leg.start
+    current_heading = initial_heading
     total_pulses = 0
     stuck_recoveries = 0
+    bridge_events = []
+    speed_samples: dict[str, int] = {}
 
     try:
-        for wp_idx in range(1, len(leg.points)):
+        for wp_idx in range(first_waypoint, len(leg.points)):
             seg_start = leg.points[wp_idx - 1]
             target = leg.points[wp_idx]
+            parking = stop_at_end and wp_idx == len(leg.points) - 1
+            entry_turn = leg.index == 1 and distance(seg_start, INNER_FORK) <= .035
+            bend_radius = min(arrival_radius, distance(seg_start, target) * .4)
+            if target == INNER_FORK or entry_turn or parking:
+                bend_radius = min(bend_radius, .010)
+            next_point = leg.points[wp_idx + 1] if wp_idx + 1 < len(leg.points) else outgoing_point
+            following_point = leg.points[wp_idx + 2] if wp_idx + 2 < len(leg.points) else None
+            bend = (abs(angle_diff_deg(bearing_deg(target, next_point), bearing_deg(seg_start, target)))
+                    if next_point is not None else 0.)
+            if bend >= 35 or leg.terrain == "road":
+                bend_radius = min(bend_radius, .013)
+            if parking and target != INNER_FORK:
+                # Brake on approach; the survey checks the settled world-map pose.
+                bend_radius = min(.025, distance(seg_start, target) * .6)
             recent_positions: list[Point] = []
+            stalled_after_gas = False
+            reverse_attempts = 0
+            waypoint_recoveries = 0
+            bridge = (leg.index == 7 and 2 <= wp_idx <= 5) or (leg.index == 9 and wp_idx <= 4)
+            # Surveyed downhill turn from northern checkpoint 15 to 16.
+            downhill = leg.index == 5 and seg_start[0] > target[0] >= atlas(297, 154)[0] and target[1] < .21
             consecutive_misses = 0
+            # The recorded 5 -> 6 turn starts with rolling power and several D taps.
+            barracks_launch = leg.index == 1 and seg_start == atlas(171, 570)
 
-            for _ in range(max_pulses_per_waypoint):
+            best_remaining = distance(current_pos or seg_start, target)
+            remaining_attempts = max_pulses_per_waypoint
+            while remaining_attempts > 0:
                 if pose_reader is None:
-                    pos, heading, in_vehicle = await read_vehicle_pose(game, last_position=current_pos, map_fallback=True)
+                    last_map_recovery = getattr(game, "patrol_last_map_recovery", None)
+                    can_relocalize = (last_map_recovery is None or current_pos is None
+                                      or distance(last_map_recovery, current_pos) >= .025)
+                    pos, heading, in_vehicle = await read_vehicle_pose(game, last_position=current_pos,
+                                                                       map_fallback=consecutive_misses >= 5 and can_relocalize,
+                                                                       patrol=True)
+                    if not in_vehicle:
+                        # Map transitions and intermittent missing dashboard
+                        # digits also occur while following an interior lane.
+                        for _ in range(6):
+                            await asyncio.sleep(.2)
+                            pos, heading, in_vehicle = await read_vehicle_pose(game, last_position=current_pos, patrol=True)
+                            if in_vehicle:
+                                break
+                    if heading is None and pos is not None and current_heading is None:
+                        pos = None
                 else:
                     pos, heading, in_vehicle = await pose_reader(game, last_position=current_pos)
                 if not in_vehicle:
@@ -508,6 +184,7 @@ async def cruise_leg(
                     )
 
                 if pos is not None:
+                    remaining_attempts -= 1
                     consecutive_misses = 0
                     prev_pos = current_pos
                     current_pos = pos
@@ -516,17 +193,44 @@ async def cruise_leg(
                     elif prev_pos is not None and distance(prev_pos, pos) >= 0.004:
                         current_heading = bearing_deg(prev_pos, pos)
 
-                    if distance(current_pos, target) <= arrival_radius:
+                    exit_width = min(bend_radius, arrival_radius * .70)
+                    if distance(current_pos, target) <= bend_radius:
                         break
+                    # A rolling car can pass a waypoint between two minimap frames.
+                    # Advance only when the measured travel segment crossed its radius.
+                    if prev_pos is not None and .003 < distance(prev_pos, pos) < .075:
+                        crossed = segment_progress(target, prev_pos, pos)
+                        if 0 < crossed["t_raw"] < 1 and crossed["deviation"] <= bend_radius:
+                            break
                     proj = segment_progress(current_pos, seg_start, target)
-                    if proj["t_raw"] >= 1.0 and proj["remaining"] <= arrival_radius * 1.35:
-                        break
+                    if proj["remaining"] < best_remaining - .005:
+                        best_remaining = proj["remaining"]
+                        remaining_attempts = max_pulses_per_waypoint
+                        waypoint_recoveries = 0
+                        stalled_after_gas = False
+                    if not parking and next_point is not None:
+                        outgoing_heading = bearing_deg(target, next_point)
+                        if (leg.terrain == "road" and not bridge and not entry_turn and bend < 35
+                                and current_heading is not None
+                                and abs(angle_diff_deg(outgoing_heading, current_heading)) < 50):
+                            exit_width = max(exit_width, .019)
+                        if _on_outgoing_road(current_pos, target, next_point, exit_width):
+                            break
+                    if (leg.terrain == "road" and not bridge and not entry_turn and following_point is not None
+                            and bend < 25 and current_heading is not None):
+                        # Consecutive points on a straight downhill can pass during a pose gap.
+                        following_heading = bearing_deg(next_point, following_point)
+                        if (abs(angle_diff_deg(following_heading, bearing_deg(target, next_point))) < 25
+                                and abs(angle_diff_deg(following_heading, current_heading)) < 45
+                                and _on_outgoing_road(current_pos, next_point, following_point, .016)):
+                            break
 
                     recent_positions.append(current_pos)
                     if len(recent_positions) > STUCK_WINDOW:
                         recent_positions.pop(0)
-                    if len(recent_positions) == STUCK_WINDOW and is_stalled(recent_positions):
-                        if stuck_recoveries >= max_stuck_retries:
+                    tolerance = .004 if getattr(game, "gate_speed_band", None) == "zero" else .0025
+                    if len(recent_positions) == STUCK_WINDOW and is_stalled(recent_positions, min_displacement=tolerance):
+                        if waypoint_recoveries >= max_stuck_retries:
                             await safe_abort(
                                 game,
                                 "overworld_v2_route_blocked",
@@ -542,12 +246,46 @@ async def cruise_leg(
                                 },
                             )
                         stuck_recoveries += 1
+                        waypoint_recoveries += 1
                         recent_positions.clear()
-                        await recover_from_stuck(game, stuck_recoveries)
+                        aim = lane_aim(current_pos, seg_start, target, entry_turn=entry_turn,
+                                       outgoing=None if parking else next_point)
+                        error = angle_diff_deg(bearing_deg(current_pos, aim), current_heading) if current_heading is not None else 0.
+                        steering = ("d" if error > 0 else "a") if abs(error) > 8 else None
+                        if getattr(game, "gate_speed_band", None) == "zero":
+                            at_entry = leg.index == 1 and wp_idx == 1
+                            can_reverse = leg.terrain != "water_crossing" and not bridge
+                            on_southwest_bend = leg.index == 1 and 9 <= wp_idx <= 12
+                            retry_reverse = reverse_attempts == 1 and not (at_entry or on_southwest_bend)
+                            if can_reverse and ((stalled_after_gas and reverse_attempts == 0) or retry_reverse):
+                                longer_reverse = retry_reverse or (on_southwest_bend and abs(error) >= 40)
+                                await recover_from_stuck(
+                                    game, stuck_recoveries, at_entry=at_entry, turn_error=error,
+                                    reverse_sec=1.8 if longer_reverse else .45,
+                                    steer_while_reversing=longer_reverse,
+                                )
+                                reverse_attempts += 1
+                                stalled_after_gas = False
+                            else:
+                                near_parking = parking and distance(current_pos, target) < bend_radius * 1.5
+                                if leg.terrain == "road" and not (downhill or bridge or entry_turn or near_parking):
+                                    # Four separate starts lose momentum on the camp inclines.
+                                    await pulse_throttle(game, .68, coast_sec, steer_key=steering,
+                                                         steer_seconds=.54 if abs(error) >= 45 else .20)
+                                    game.ctx.log("巡场零速且车位未动，连续补油 0.68 秒后复测")
+                                else:
+                                    await patrol_start_taps(game.browser.input, steering, count=4, seconds=.20)
+                                    game.ctx.log("巡场零速且车位未动，短点油补坡")
+                                stalled_after_gas = True
+                        else:
+                            await pulse_throttle(game, PATROL_TURN_GAS_TAP if steering else PATROL_GAS_TAP,
+                                                 coast_sec, steer_key=steering, steer_seconds=.24)
                         continue
                 else:
                     consecutive_misses += 1
                     if consecutive_misses >= 6:
+                        if pose_reader is None:
+                            await _brake_to_rest(game, "Space")
                         await safe_abort(
                             game,
                             "overworld_v2_position_unknown",
@@ -558,28 +296,111 @@ async def cruise_leg(
                             position=current_pos,
                             state={"consecutive_misses": consecutive_misses},
                         )
+                    continue
 
                 anchor = current_pos or seg_start
-                target_bearing = bearing_deg(anchor, target)
+                aim = lane_aim(anchor, seg_start, target, entry_turn=entry_turn,
+                               outgoing=None if parking else next_point)
+                target_bearing = bearing_deg(anchor, aim)
                 if current_heading is None:
                     await safe_abort(game, "overworld_v2_vehicle_heading_unknown", "未确认警车车头朝向", leg=leg)
                 delta = angle_diff_deg(target_bearing, current_heading)
-                steer_key = ("d" if delta > 0 else "a") if abs(delta) > 8 and leg.terrain != "water_crossing" else None
-                await pulse_throttle(game, throttle_sec, coast_sec, steer_key=steer_key,
-                                     steer_seconds=min(throttle_sec, abs(delta)*steer_gain/90))
+                deadband = 18 if leg.terrain == "water_crossing" else 8
+                steer_key = ("d" if delta > 0 else "a") if abs(delta) > deadband else None
+                speed = getattr(game, "gate_speed_band", "unknown")
+                speed_samples[speed] = speed_samples.get(speed, 0) + 1
+                step = distance(recent_positions[-1], recent_positions[-2]) if len(recent_positions) >= 2 else 0.
+                near_bend = distance(anchor, target) <= arrival_radius + 2 * step and bend >= 35
+                turn_time = min(.50, abs(delta)*steer_gain/100)
+                if abs(delta) > 60 and not bridge and leg.terrain != "water_crossing" and speed in ("zero", "1-9"):
+                    turn_time = min(1.15, abs(delta)/95)
+                if speed in ("10-19", "20+"):
+                    if speed == "20+" and leg.terrain == "road" and (near_bend or abs(delta) >= 55):
+                        brake_seconds = .32
+                    else:
+                        brake_seconds = .18 if speed == "20+" or near_bend or bridge or downhill else .09
+                    await game.browser.input.hold("Space", brake_seconds)
+                    if steer_key:
+                        await game.browser.input.hold(steer_key, turn_time)
+                    await asyncio.sleep(coast_sec)
+                elif speed == "zero":
+                    if barracks_launch and steer_key == "d" and distance(anchor, seg_start) < .035:
+                        barracks_launch = False
+                        ctl = game.browser.input
+                        await ctl.key_down("w")
+                        try:
+                            await ctl.hold("d", .70)
+                            await asyncio.sleep(.25)
+                            await ctl.hold("d", .20)
+                            await asyncio.sleep(.30)
+                            await ctl.hold("d", .22)
+                        finally:
+                            await ctl.key_up("w")
+                        game.ctx.log("按手开记录驶出 5 号点，右转起步完成")
+                        total_pulses += 1
+                        continue
+                    until_target = distance(anchor, target)
+                    near_stop = (target == INNER_FORK and until_target < .06) or (
+                        parking and until_target < bend_radius + step
+                    )
+                    taps = 2 if near_stop or leg.terrain == "courtyard" else 4
+                    await patrol_start_taps(game.browser.input, steer_key, count=taps)
+                    await asyncio.sleep(coast_sec)
+                elif downhill and speed == "1-9":
+                    if steer_key:
+                        await game.browser.input.hold(steer_key, turn_time)
+                    await asyncio.sleep(coast_sec)
+                else:
+                    gas = min(throttle_sec, PATROL_TURN_GAS_TAP if steer_key else PATROL_GAS_TAP)
+                    if steer_key and turn_time > gas:
+                        ctl = game.browser.input
+                        await ctl.key_down(steer_key)
+                        try:
+                            await pulse_throttle(game, gas, 0)
+                            await asyncio.sleep(turn_time - gas)
+                        finally:
+                            await ctl.key_up(steer_key)
+                        await asyncio.sleep(coast_sec)
+                    else:
+                        await pulse_throttle(game, gas, coast_sec, steer_key=steer_key,
+                                             steer_seconds=turn_time)
                 total_pulses += 1
+                if total_pulses % 6 == 1:
+                    game.ctx.log(f"巡场 {leg.index} 段折点 {wp_idx}，车位 {anchor[0]:.3f},{anchor[1]:.3f}，"
+                                 f"车头 {current_heading:.0f}°，目标 {target_bearing:.0f}°，"
+                                 f"方向 {(steer_key or '—').upper()}，仪表 {speed}")
             else:
-                if current_pos is None or distance(current_pos, target) > arrival_radius * 2.2:
+                if current_pos is None or distance(current_pos, target) > bend_radius:
                     await safe_abort(
                         game,
                         "overworld_v2_waypoint_timeout",
-                        f"路段 {leg.from_name}->{leg.to_name} 未在步数上限内到达折点 {wp_idx}",
+                        f"路段 {leg.from_name}->{leg.to_name} 持续未能靠近折点 {wp_idx}",
                         evidence_label="overworld_v2_timeout",
                         leg=leg,
                         waypoint_index=wp_idx,
                         position=current_pos,
                         state={"target": list(target), "pulses": total_pulses},
                     )
+            if leg.index == 1 and target == INNER_FORK and pose_reader is None:
+                await _brake_to_rest(game, "Space")
+                game.ctx.log("门内第一岔口停稳，从左支重新起步")
+            if leg.terrain == "courtyard" and leg.index in (12, 14) and target in COURTYARD_REACTION_STOPS:
+                await _brake_to_rest(game, "Space")
+                reverse = COURTYARD_REACTION_STOPS[target]
+                if reverse:
+                    await game.browser.input.key_down("d")
+                    try:
+                        await game.browser.input.hold("s", reverse)
+                    finally:
+                        await game.browser.input.key_up("d")
+                    await _brake_to_rest(game, "Space")
+                await asyncio.sleep(2.5)
+                game.ctx.log("中央营房弯道已停留 2.5 秒，继续巡场")
+            marker = {(7, 2): "东北斜桥入口", (7, 5): "东北斜桥驶出",
+                      (9, 1): "东南桥东端入口", (9, 4): "东南桥西端驶出"}.get((leg.index, wp_idx))
+            if marker:
+                bridge_events.append({"name": marker, "point": current_pos, "time": time.time()})
+                game.ctx.log(marker)
     finally:
         input_ctl = getattr(getattr(game, "browser", None), "input", None)
         if input_ctl is not None:
@@ -594,6 +415,9 @@ async def cruise_leg(
         pulses=total_pulses,
         stuck_recoveries=stuck_recoveries,
         completed=True,
+        bridge_events=tuple(bridge_events),
+        heading=current_heading,
+        speed_samples=tuple(speed_samples.items()),
     )
 
 
@@ -604,17 +428,31 @@ async def cruise_route(
     max_stuck_retries: int = 3,
     on_leg_done: Callable[[CruiseResult], Awaitable[None]] | None = None,
     pose_reader: Callable[..., Awaitable[tuple[Point | None, float | None, bool]]] | None = None,
+    initial_heading: float | None = None,
+    first_waypoint: int = 1,
+    start_position: Point | None = None,
 ) -> list[CruiseResult]:
     """Execute all patrol legs sequentially with per-leg checkpoint callbacks."""
     results: list[CruiseResult] = []
-    for leg in legs:
+    for idx, leg in enumerate(legs):
+        outgoing = legs[idx + 1].points[1] if idx + 1 < len(legs) else None
+        sharp_handoff = outgoing is not None and abs(angle_diff_deg(
+            bearing_deg(leg.end, outgoing), bearing_deg(leg.points[-2], leg.end)
+        )) >= 55
         result = await cruise_leg(
             game,
             leg,
             max_stuck_retries=max_stuck_retries,
             pose_reader=pose_reader,
+            initial_heading=initial_heading if not results else results[-1].heading,
+            first_waypoint=first_waypoint if idx == 0 else 1,
+            start_position=start_position if idx == 0 else results[-1].position,
+            stop_at_end=outgoing is None or sharp_handoff,
+            outgoing_point=outgoing,
         )
         results.append(result)
+        if sharp_handoff and pose_reader is None and leg.end not in COURTYARD_REACTION_STOPS:
+            await _brake_to_rest(game, "Space")
         if on_leg_done is not None:
             await on_leg_done(result)
     return results

@@ -96,13 +96,33 @@ async def alt_click(game, x, y):
         await game.browser.input.key_up("Alt")
 
 
+def map_zoom_controls(pixels):
+    # The map has a dark plus and minus on two white circles on its left edge.
+    gray = cv2.cvtColor(pixels[345:790, 76:116], cv2.COLOR_BGR2GRAY)
+    for cy, plus in ((364, True), (772, False)):
+        y, x = cy - 345, 20
+        corners = [int(gray[y+dy, x+dx]) for dy in (-6, 6) for dx in (-6, 6)]
+        background = min(corners)
+        if background < 140 or background - int(gray[y-1:y+2, x-6:x+7].mean()) < 55:
+            return False
+        if plus != (background - int(gray[y-6:y-3, x-1:x+2].mean()) > 55):
+            return False
+    return True
+
+
 async def open_map(game):
     await game.ensure_map()
     await game.press("m", settle=.65)
+    for _ in range(3):
+        if map_zoom_controls(reference(await game.frame(fresh=True))):
+            return
+        await asyncio.sleep(.2)
     if await game.find("都市闲趣", MAP_LABEL, contains=True, fresh=True):
         return
     if await game.map_ready():
-        await alt_click(game, .07, .12)
+        await game.press("m", settle=.65)
+        if map_zoom_controls(reference(await game.frame(fresh=True))):
+            return
     await game.wait_text("都市闲趣", MAP_LABEL, contains=True, timeout=7)
 
 
@@ -140,14 +160,14 @@ def phone_state(words, can_teleport):
     return "unknown"
 
 
-async def select_map_point(game, x, y, title):
+async def select_map_point(game, x, y, title, *, allow_map_label=True):
     if not await tap_landmark(game, (x, y), "phone" if title == "电话亭" else "camp"):
         raise TaskError("overworld_map_location", f"请重新定位{title}图标")
     if not await game.find(title, PANEL, contains=True, fresh=True):
         if await cancel_pin_editor(game):
             raise TaskError("overworld_map_location", f"未确认{title}图标")
         # Stacked points (including a user pin) can open a list at the click.
-        choice = await game.find(title, (.09, .10, .62, .76))
+        choice = await game.find(title, (.09, .10, .62, .76)) if allow_map_label else None
         if choice:
             await game.tap(choice.x, choice.y)
     await game.wait_text(title, PANEL, contains=True, timeout=6)
@@ -229,36 +249,43 @@ async def clear_quest(game):
     await game.wait_map()
 
 
+def camp_guidance_visible(pixels):
+    center = locate(pixels, "mid_gate_mark", (85, 72, 1860, 1005), minimum=.80)
+    if center is None:
+        return False
+    x, y = map(round, center)
+    path = route_color(pixels[y+20:y+126, x-10:x+11])
+    rows = np.count_nonzero(path, axis=1) >= 3
+    edges = np.diff(np.r_[False, rows, False].astype(int))
+    runs = np.flatnonzero(edges == -1) - np.flatnonzero(edges == 1)
+    return sum(7 <= length <= 38 for length in runs) >= 2
+
+
 async def track_ground(game, *, reuse_guidance=False):
     await open_map(game)
     try:
-        x, y = await find_north(game, booth=False)
-        async def at_tracked_camp():
-            pixels = reference(await game.frame(fresh=True))
-            # The tracked landmark can recenter after a click and dismiss its panel.
-            terrain = locate(pixels, "mid_terrain", (65, 52, 1860, 1012), minimum=.87)
-            projected = (terrain[0]+55, terrain[1]+109) if terrain else (x, y)
-            center = landmark_icon(pixels, projected, "camp")
-            if center is None and terrain is None:
+        async def resume_guidance():
+            if not reuse_guidance or not camp_guidance_visible(reference(await game.frame(fresh=True))):
                 return False
-            sx, sy = map(round, center or projected)
-            path = route_color(pixels[sy+20:sy+104, sx-8:sx+9])
-            spans = np.diff(np.r_[False, np.count_nonzero(path, axis=1) >= 3, False].astype(int))
-            lengths = np.flatnonzero(spans == -1) - np.flatnonzero(spans == 1)
-            return sum(7 <= n <= 38 for n in lengths) >= 2
+            await game.press("Escape", settle=.45)
+            await game.wait_map()
+            return True
 
-        if reuse_guidance and await at_tracked_camp():
-            await game.press("Escape", settle=.45)
-            await game.wait_map()
+        if await resume_guidance():
             return
-        try:
-            await select_map_point(game, x, y, "废弃演训场")
-        except TaskError as error:
-            if not reuse_guidance or error.code != "game_page_not_recognized" or not await at_tracked_camp():
+        x, y = await find_north(game, booth=False)
+        if await resume_guidance():
+            return
+        if reuse_guidance:
+            try:
+                await select_map_point(game, x, y, "废弃演训场", allow_map_label=False)
+            except TaskError as error:
+                await cancel_pin_editor(game)
+                if error.code in {"overworld_map_location", "game_page_not_recognized"} and await resume_guidance():
+                    return
                 raise
-            await game.press("Escape", settle=.45)
-            await game.wait_map()
-            return
+        else:
+            await select_map_point(game, x, y, "废弃演训场")
         if not await game.find("取消追踪", BUTTON, fresh=True):
             await game.click_text("追踪", BUTTON, timeout=5)
         await game.wait_text("取消追踪", BUTTON, timeout=5)
@@ -290,8 +317,20 @@ async def untrack_ground(game):
             if await game.find("废弃演训场", PANEL, contains=True, fresh=True):
                 return
             await cancel_pin_editor(game)
-        x, y = await find_north(game, booth=False)
-        await select_map_point(game, x, y, "废弃演训场")
+        for attempt in range(2):
+            point = await find_north(game, booth=False)
+            # Resolve the tracked icon again in the current frame. The map
+            # can keep scrolling after find_north releases a drag.
+            pixels = reference(await game.frame(fresh=True))
+            live = landmark_icon(pixels, point, "camp")
+            if live:
+                await game.tap(live[0]/1920, live[1]/1080)
+                if await game.find("废弃演训场", PANEL, contains=True, fresh=True):
+                    return
+                await cancel_pin_editor(game)
+            if attempt == 0:
+                game.ctx.log("演训场面板尚未打开，按新画面重新查找营地图标")
+        raise TaskError("overworld_map_location", "重新选择演训场后仍未打开地点面板")
 
     await open_map(game)
     await select_camp()

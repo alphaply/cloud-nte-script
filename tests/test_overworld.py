@@ -68,6 +68,18 @@ def test_map_replay():
 
 
 @pytest.mark.asyncio
+async def test_parking_map_opens_even_when_the_footer_text_is_unreadable():
+    parking = SimpleNamespace(pixels=frame("road_arrived.png"))
+    opened = SimpleNamespace(pixels=frame("north.png"))
+    assert not overworld_navigation.map_zoom_controls(overworld_navigation.reference(parking))
+    game = SimpleNamespace(ensure_map=AsyncMock(), press=AsyncMock(),
+                           frame=AsyncMock(return_value=opened), find=AsyncMock())
+    await overworld_navigation.open_map(game)
+    game.press.assert_awaited_once_with("m", settle=.65)
+    game.find.assert_not_awaited()
+
+
+@pytest.mark.asyncio
 async def test_farm_does_not_select_an_empty_or_obscured_booth():
     north = cv2.resize(frame("north.png"), (1920, 1080))
     pixels = SimpleNamespace(pixels=north.copy())

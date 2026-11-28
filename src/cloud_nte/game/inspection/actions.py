@@ -774,7 +774,8 @@ async def _survey_overworld_v2(game, command):
     module = import_module("cloud_nte.game.modules.overworld_v2")
     if getattr(module, "__file__", None) and getattr(module, "__path__", None):
         reload(import_module("cloud_nte.game.modules.overworld.overworld_navigation"))
-        for name in ("routes", "vision", "motion", "driving", "detention", "workflow"):
+        for name in ("routes", "vision", "motion", "vehicle_control", "departure",
+                     "south_gate", "driving", "detention", "road_survey", "workflow"):
             mod_name = f"cloud_nte.game.modules.overworld_v2.{name}"
             existing = sys.modules.get(mod_name)
             if existing is not None and getattr(existing, "__file__", None):

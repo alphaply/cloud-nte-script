@@ -770,8 +770,18 @@ def police_driver_meter(pixels):
 def stopped_police_meter(pixels):
     region = cv2.cvtColor(pixels[944:998,900:1040], cv2.COLOR_BGR2GRAY)
     zero = _scene_template("police_zero_speed.png")
-    return (cv2.matchTemplate(region, zero, cv2.TM_CCOEFF_NORMED).max() >= .83
-            and not positive_police_speed(pixels))
+    _, score, _, (x, y) = cv2.minMaxLoc(cv2.matchTemplate(region, zero, cv2.TM_CCOEFF_NORMED))
+    if score < .83:
+        # Bright ground shows through the dashboard. Match all three glyphs at
+        # the same offset without the translucent km/h and distance labels.
+        if score < .70:
+            return False
+        for left in (5, 33, 61):
+            glyph = zero[6:40, left:left + 25]
+            screen = region[y + 6:y + 40, x + left:x + left + 25]
+            if cv2.matchTemplate(screen, glyph, cv2.TM_CCOEFF_NORMED)[0, 0] < .84:
+                return False
+    return not positive_police_speed(pixels)
 
 
 def positive_police_speed(pixels):
@@ -1062,23 +1072,69 @@ def _atlas_features():
     return _road_features(_scene_template("police_camp_road_map.png"))
 
 
+def _gate_and_flag_fix(pixels, heading, center=(960, 540)):
+    """Register a centered north-up map from the south gate and the race flag."""
+    from .routes import GATE
+    hsv = cv2.cvtColor(pixels[72:895, 168:1770], cv2.COLOR_BGR2HSV)
+
+    def icons(low, high):
+        mask = cv2.inRange(hsv, low, high)
+        mask = cv2.morphologyEx(mask, cv2.MORPH_CLOSE, np.ones((5, 5), np.uint8))
+        found = []
+        for c in cv2.findContours(mask, cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_SIMPLE)[0]:
+            x, y, w, h = cv2.boundingRect(c)
+            if 20 <= w <= 46 and 20 <= h <= 46 and cv2.contourArea(c) >= 220:
+                found.append(np.array([168+x+w/2, 72+y+h/2]))
+        return found
+
+    flag_world = np.array([.273, 1.54])
+    baseline = np.array(GATE) - flag_world
+    solutions = []
+    gates = icons((125, 32, 110), (150, 175, 255))
+    for flag in icons((145, 110, 95), (178, 255, 255)):
+        for gate in gates:
+            offset = gate - flag
+            scale = np.dot(offset, baseline) / np.dot(baseline, baseline)
+            if 140 <= scale <= 1200 and np.linalg.norm(offset-scale*baseline) <= 7:
+                point = flag_world + (np.array(center)-flag)/scale
+                solutions.append((tuple(map(float, point)), heading))
+    return solutions[0] if len(solutions) == 1 else None
+
+
 def centered_road_map_fix(pixels):
     """Register road geometry even when the gate is beyond the visible map."""
     from cloud_nte.game.modules.overworld.overworld_patrol import arrow
     center = (960, 540)
     heading = arrow(pixels, center)
     if heading is None:
-        return None
+        # Zooming and dragging move the vehicle marker along with the map.
+        area = pixels[72:1010, 160:1750]
+        mask = cv2.inRange(cv2.cvtColor(area, cv2.COLOR_BGR2HSV), (14,36,217), (37,180,255))
+        candidates = []
+        for contour in cv2.findContours(mask, cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_SIMPLE)[0]:
+            if 100 <= cv2.contourArea(contour) <= 450:
+                x, y = cv2.minEnclosingCircle(contour)[0]
+                pos = (round(160+x), round(72+y))
+                yaw = arrow(pixels, pos)
+                if yaw is not None:
+                    candidates.append((pos, yaw))
+        if len(candidates) != 1:
+            return None
+        center, heading = candidates[0]
+    paired = _gate_and_flag_fix(pixels, heading, center)
+    if paired is not None:
+        return paired
     # At maximum zoom the field spans 1033 map pixels. The race flag is at the junction.
     if pixels[410,95].min() > 200 and pixels[430,95].max() < 80:
         hsv = cv2.cvtColor(pixels[75:1030,135:1770], cv2.COLOR_BGR2HSV)
-        pink = cv2.inRange(hsv, (145,130,110), (175,255,255))
+        pink = cv2.inRange(hsv, (145,110,95), (178,255,255))
+        pink = cv2.morphologyEx(pink, cv2.MORPH_CLOSE, np.ones((5, 5), np.uint8))
         contours = cv2.findContours(pink, cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_SIMPLE)[0]
         flags = [cv2.boundingRect(c) for c in contours if 420 < cv2.contourArea(c) < 1250]
         flags = [(x+w/2+135,y+h/2+75) for x,y,w,h in flags if 28 <= w <= 43 and 29 <= h <= 44]
         if len(flags) == 1:
             x,y = flags[0]
-            return ((.273+(960-x)/1033, 1.54+(540-y)/1033),heading)
+            return ((.273+(center[0]-x)/1033, 1.54+(center[1]-y)/1033),heading)
     keys, descriptors = _atlas_features()
     live, observed = _road_features(cv2.cvtColor(pixels, cv2.COLOR_BGR2GRAY))
     if observed is None or len(observed) < 2:
@@ -1092,7 +1148,7 @@ def centered_road_map_fix(pixels):
     matrix, inliers = cv2.estimateAffinePartial2D(src, dst, ransacReprojThreshold=2)
     if matrix is None or inliers.sum() < 8 or abs(matrix[0,1]) > .04 or not .4 < matrix[0,0] < 3:
         return None
-    ax, ay = cv2.invertAffineTransform(matrix) @ np.array([480.,270.,1.]) * 2
+    ax, ay = cv2.invertAffineTransform(matrix) @ np.array([center[0]/2,center[1]/2,1.]) * 2
     return ((float(ax-308)/561, float(ay-4)/561), heading)
 
 
@@ -1147,7 +1203,7 @@ def vehicle_minimap_step(before, after):
     return -median/230
 
 
-def vehicle_landmark_fix(pixels):
+def vehicle_landmark_fix(pixels, *, with_name=False):
     # Only interior icons retain their true world offsets. Tracked icons on the rim are clamped.
     mini = cv2.cvtColor(pixels[50:226,68:244], cv2.COLOR_BGR2GRAY)
     anchors = (("south_gate_icon.png", (.5194, .9854)), ("road_race_flag.png", (.273,1.54)))
@@ -1157,7 +1213,8 @@ def vehicle_landmark_fix(pixels):
         _, score, _, (x,y) = cv2.minMaxLoc(scores)
         dx, dy = x+icon.shape[1]/2-88, y+icon.shape[0]/2-88
         if score >= .79 and math.hypot(dx,dy) < 71:
-            return world[0]-dx/230, world[1]-dy/230
+            point = world[0]-dx/230, world[1]-dy/230
+            return (name, point) if with_name else point
     return None
 
 

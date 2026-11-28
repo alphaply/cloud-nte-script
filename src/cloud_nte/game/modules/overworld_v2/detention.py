@@ -10,7 +10,7 @@ import cv2
 from cloud_nte.game.combat.combat_hud import portrait_state
 from cloud_nte.game.common.visual import normalized_text
 from cloud_nte.game.modules.overworld.overworld_navigation import phone_gate, reference
-from cloud_nte.game.modules.overworld_v2.driving import safe_abort
+from cloud_nte.game.modules.overworld_v2.vehicle_control import safe_abort
 from cloud_nte.runtime.browser import TaskError
 
 DIALOGUE_SPEAKER = (.42, .70, .16, .10)

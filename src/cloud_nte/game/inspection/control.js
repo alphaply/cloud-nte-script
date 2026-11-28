@@ -51,6 +51,7 @@ function initInspectionControl() {
     ["停车点：刷星并取车", [{name:"overworld_v2_survey",stage:"acquire",execute:true,pause_after:true}]],
     ["警车驾驶位：进南门，巡场后消星", [{name:"overworld_v2_survey",stage:"driving",execute:true,clear_after_patrol:true}]],
     ["电话亭：上警车并巡营", [{name:"overworld_v2_survey",stage:"accept_boarding",execute:true,target_camp_hour:14,weather:"晴",patrol:true,pause_after:true}]],
+    ["电话亭三轮巡营并消星", [{name:"overworld_v2_survey",stage:"accept_boarding",rounds:3,execute:true,target_camp_hour:14,weather:"晴",patrol:true,continue_on_failure:true}]],
     ["电话亭三轮取车计时，上车即试用消星", [{name:"overworld_v2_survey",stage:"accept_boarding",rounds:3,execute:true,target_camp_hour:14,weather:"晴"}]],
   ];
   const presetBar = editor.querySelector(".presets");
