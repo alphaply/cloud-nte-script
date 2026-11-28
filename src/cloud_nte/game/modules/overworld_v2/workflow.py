@@ -1318,7 +1318,7 @@ async def stage_drive_to_gate_and_patrol(
     gate = parked_gate or await drive_to_camp_gate(game, just_boarded=just_boarded)
     await _log(game, "已确认警车抵达南门，切换营内低速巡线")
     patrol_started = time.monotonic()
-    game.patrol_last_map_recovery = tuple(gate["gate"])
+    game.patrol_last_map_recovery = None
     game.patrol_odometry_distance = 0.
     game.patrol_map_relocalizations = 0
 

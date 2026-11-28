@@ -142,12 +142,13 @@ async def read_vehicle_pose(game, *, last_position=None, map_fallback=False, pat
         patrol_travel < .22 if patrol_travel is not None else
         time.monotonic() - getattr(game, "gate_last_fix_at", 0) < (3 if map_fallback else 12)
     ):
-        movement = vehicle_minimap_step(previous_mini, mini)
+        movement = vehicle_minimap_step(previous_mini, mini, patrol=patrol)
         if movement is not None and math.hypot(*movement) <= max_pose_change:
             point = tuple(float(a+b) for a,b in zip(last_position,movement))
             if patrol_travel is not None:
                 game.patrol_odometry_distance = patrol_travel + math.hypot(*movement)
-    game.gate_previous_mini = mini
+    if not patrol or point is not None:
+        game.gate_previous_mini = mini
     if map_fallback and heading is None and point is not None and last_position is not None and distance(last_position, point) > .004:
         heading = bearing_deg(last_position, point)
     if map_fallback and (point is None or heading is None):
@@ -157,8 +158,14 @@ async def read_vehicle_pose(game, *, last_position=None, map_fallback=False, pat
             await game.browser.input.hold("Space", .35)
         point, heading = await vehicle_map_fix(game)
         if patrol_travel is not None:
-            pixels = reference(await game.frame(fresh=True))
-            _, game.gate_previous_mini, game.gate_heading_bias = launch_reference(pixels, (point, heading))
+            game.gate_previous_mini = None
+            game.gate_heading_bias = 0.
+            for _ in range(4):
+                pixels = reference(await game.frame(fresh=True))
+                if stopped_police_meter(pixels) and arrow(pixels, (156, 138)) is not None:
+                    _, game.gate_previous_mini, game.gate_heading_bias = launch_reference(pixels, (point, heading))
+                    break
+                await asyncio.sleep(.12)
             game.patrol_odometry_distance = 0.
             game.patrol_last_map_recovery = point
             game.patrol_map_relocalizations = getattr(game, "patrol_map_relocalizations", 0) + 1

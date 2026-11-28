@@ -1185,20 +1185,22 @@ def south_gate_map_fix(pixels):
     return None
 
 
-def vehicle_minimap_step(before, after):
+def vehicle_minimap_step(before, after, *, patrol=False):
     """Measure translation of fixed map details across two north-up driving frames."""
     mask = np.zeros(before.shape, np.uint8)
     cv2.circle(mask, (88,88), 71, 255, -1)
     cv2.circle(mask, (88,88), 21, 0, -1)
-    corners = cv2.goodFeaturesToTrack(before, 64, .012, 4, mask=mask)
-    if corners is None or len(corners) < 5:
+    corners = cv2.goodFeaturesToTrack(before, 64, .004 if patrol else .012, 4, mask=mask)
+    minimum_tracks = 4 if patrol else 5
+    if corners is None or len(corners) < minimum_tracks:
         return None
     tracked, status, _ = cv2.calcOpticalFlowPyrLK(before, after, corners, None)
     shifts = (tracked-corners).reshape(-1,2)[status.ravel()==1]
-    if len(shifts) < 5:
+    if len(shifts) < minimum_tracks:
         return None
     median = np.median(shifts, axis=0)
-    if np.linalg.norm(median) > 17 or np.mean(np.linalg.norm(shifts-median, axis=1)<1.4) < .70:
+    agreement = np.mean(np.linalg.norm(shifts - median, axis=1) < 1.4)
+    if np.linalg.norm(median) > 17 or agreement < (1. if len(shifts) == 4 else .70):
         return None
     return -median/230
 

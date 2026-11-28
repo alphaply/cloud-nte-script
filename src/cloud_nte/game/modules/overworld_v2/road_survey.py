@@ -149,7 +149,7 @@ async def survey_lane(game, leg, first, last):
     if not 1 <= first <= last < len(leg.points):
         raise ValueError("踩点起止折点超出当前路段")
     pos, heading = await vehicle_map_fix(game)
-    game.patrol_last_map_recovery = pos
+    game.patrol_last_map_recovery = None
     game.patrol_map_relocalizations = 0
     # Share the task's rolling controller. Intermediate bends only guide steering.
     from .vision import stopped_police_meter, vehicle_landmark_fix
