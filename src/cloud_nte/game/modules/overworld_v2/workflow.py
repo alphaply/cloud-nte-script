@@ -352,8 +352,6 @@ async def stage_set_camp_time(game, *, target_hour: int = 10, weather: str | Non
     for _ in range(4):
         if await game.map_ready():
             break
-        if await game.find("时间系统", TIME_TITLE_ROI, contains=True, fresh=True):
-            await game.wait_text("移动滑块选择时间", (0.76, 0.84, 0.23, 0.14), contains=True, timeout=20)
         await game.press("Escape", settle=0.7)
     await game.wait_map()
     return {"target_hour": target_hour, "weather": weather, "observed_time": list(observed_time), "confirmed": confirmed}

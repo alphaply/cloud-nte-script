@@ -1207,14 +1207,18 @@ def test_police_car_temporal_rejects_static_background_and_detects_flashing_stro
 @pytest.mark.asyncio
 async def test_camp_time_closes_phone_when_the_small_app_label_is_unreadable():
     game = _make_fake_game()
-    game.map_ready = AsyncMock(side_effect=[False, True])
-    game.find.side_effect = [TextHit("时间系统", .99, .2, .2, .05, .05), None, None]
+    game.map_ready = AsyncMock(side_effect=[False, False, True])
+    title = TextHit("时间系统", .99, .2, .2, .05, .05)
+    confirm = TextHit("确认", .99, .88, .92, .05, .05)
+    game.find.side_effect = [title, confirm, title]
     game.texts.return_value = [TextHit("14:00", .99, .5, .47, .1, .1)]
 
     result = await workflow.stage_set_camp_time(game, target_hour=14)
 
     assert result["observed_time"] == [14, 0]
-    game.press.assert_awaited_once_with("Escape", settle=.7)
+    assert result["confirmed"] is True
+    assert game.press.await_count == 2
+    game.wait_text.assert_not_awaited()
     game.wait_map.assert_awaited_once()
 
 
