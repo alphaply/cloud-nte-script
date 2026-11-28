@@ -120,7 +120,7 @@ async def set_patrol_reference(game, position, heading):
             if landmark and distance(position, landmark[1]) <= .04:
                 offset = tuple(a - b for a, b in zip(position, landmark[1]))
                 game.patrol_landmark_offset = landmark[0], offset
-                game.ctx.log(f"起点标定，小地图车位修正 {offset[0]:+.3f},{offset[1]:+.3f}，车头修正 {game.gate_heading_bias:+.0f}°")
+                game.ctx.log(f"停车标定，小地图车位修正 {offset[0]:+.3f},{offset[1]:+.3f}，车头修正 {game.gate_heading_bias:+.0f}°")
             return
         await asyncio.sleep(.12)
 
@@ -177,14 +177,7 @@ async def read_vehicle_pose(game, *, last_position=None, map_fallback=False, pat
             await game.browser.input.hold("Space", .35)
         point, heading = await vehicle_map_fix(game)
         if patrol_travel is not None:
-            game.gate_previous_mini = None
-            game.gate_heading_bias = 0.
-            for _ in range(4):
-                pixels = reference(await game.frame(fresh=True))
-                if stopped_police_meter(pixels) and arrow(pixels, (156, 138)) is not None:
-                    _, game.gate_previous_mini, game.gate_heading_bias = launch_reference(pixels, (point, heading))
-                    break
-                await asyncio.sleep(.12)
+            await set_patrol_reference(game, point, heading)
             game.patrol_odometry_distance = 0.
             game.patrol_last_map_recovery = point
             game.patrol_map_relocalizations = getattr(game, "patrol_map_relocalizations", 0) + 1

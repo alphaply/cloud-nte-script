@@ -394,6 +394,29 @@ async def test_patrol_start_calibrates_the_minimap_against_stopped_map_pose(monk
 
 
 @pytest.mark.asyncio
+async def test_patrol_relocalization_updates_the_offset_at_the_new_landmark(monkeypatch):
+    game = _make_fake_game()
+    game.patrol_landmark_offset = ("gate", (.002, .013))
+    expected = (.259, .780)
+    raw = ("southwest", (.259, .765))
+    readings = iter((None, raw, raw))
+    monkeypatch.setattr(vehicle_control, "stopped_police_meter", lambda _: True)
+    monkeypatch.setattr(vehicle_control, "cruiser_speed_band", lambda _: "zero")
+    monkeypatch.setattr(vehicle_control, "vehicle_landmark_fix", lambda _, **_opts: next(readings))
+    monkeypatch.setattr(vehicle_control, "vehicle_minimap_fix", lambda *_: None)
+    monkeypatch.setattr(vehicle_control, "_brake_to_rest", AsyncMock())
+    world_map = AsyncMock(return_value=(expected, 162.))
+    monkeypatch.setattr(vehicle_control, "vehicle_map_fix", world_map)
+
+    await vehicle_control.read_vehicle_pose(game, last_position=(.245, .772), map_fallback=True, patrol=True)
+    position, _, seated = await vehicle_control.read_vehicle_pose(game, last_position=expected, patrol=True)
+
+    assert seated and position == pytest.approx(expected)
+    assert game.patrol_landmark_offset[0] == "southwest"
+    world_map.assert_awaited_once_with(game)
+
+
+@pytest.mark.asyncio
 async def test_patrol_coasts_on_straight_and_brakes_near_parking(monkeypatch):
     monkeypatch.setattr(driving.asyncio, "sleep", AsyncMock())
     game = _make_fake_game()
