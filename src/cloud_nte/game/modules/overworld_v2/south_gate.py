@@ -323,7 +323,7 @@ async def drive_to_camp_gate(game, *, just_boarded=False, on_crossing: Callable[
                         if reverse_side:
                             await ctl.key_down(reverse_side)
                         try:
-                            await ctl.hold("s", max(.32, min(.52, reverse_turn)))
+                            await ctl.hold("s", max(.58 if speed == "zero" else .32, min(.60, reverse_turn)))
                             reversing_to_fork = True
                         finally:
                             if reverse_side:
@@ -341,13 +341,16 @@ async def drive_to_camp_gate(game, *, just_boarded=False, on_crossing: Callable[
                 # Speed and steering are independent. Keep W down through frame
                 # acquisition below the target band, including during sharp turns.
                 want_power = speed != "20+" if speed != "unknown" else powered
+                easing_into_gate = not estimated and aimed_inside and 0 < ahead <= .075
+                if easing_into_gate and speed == "10-19":
+                    want_power = False
                 if want_power != powered:
                     if want_power:
                         await ctl.key_down("w")
                     else:
                         await ctl.key_up("w")
                     powered = want_power
-                if not estimated and not entry_brake_used and aimed_inside and 0 < ahead <= .045 and speed == "20+":
+                if easing_into_gate and not entry_brake_used and speed == "20+":
                     # The fork is only .049 map units past the gate. Bleed some
                     # speed while rolling uphill; low-speed frames still get W.
                     await ctl.hold("Space", .12)
