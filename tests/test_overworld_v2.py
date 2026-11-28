@@ -114,7 +114,6 @@ def _make_fake_game(pixels: np.ndarray | None = None):
         scroll=AsyncMock(),
         drag=AsyncMock(),
         phone=AsyncMock(),
-        map_ready=AsyncMock(return_value=True),
         wait_map=AsyncMock(),
         ensure_map=AsyncMock(),
         capture_evidence=AsyncMock(return_value="evidence.png"),
@@ -650,8 +649,9 @@ async def test_brief_loss_of_position_keeps_throttle_without_opening_map(monkeyp
     assert not game.browser.input.key_ups
 
 @pytest.mark.asyncio
-async def test_time_10am_sync():
+async def test_time_10am_sync(monkeypatch):
     game = _make_fake_game()
+    monkeypatch.setattr(workflow, "field_hud", lambda _: True)
     game.texts = AsyncMock(return_value=[TextHit("06:00 > 10:00", 0.95, 0.50, 0.44, 0.12, 0.03)])
 
     async def fake_find(label, region=None, **kwargs):
@@ -1153,8 +1153,9 @@ async def test_stage_prepare_recovers_from_detention_and_skips_redundant_telepor
 
 
 @pytest.mark.asyncio
-async def test_time_10am_sync_drags_slider_clockwise_when_current_hour_differs():
+async def test_time_10am_sync_drags_slider_clockwise_when_current_hour_differs(monkeypatch):
     game = _make_fake_game()
+    monkeypatch.setattr(workflow, "field_hud", lambda _: True)
     game.texts = AsyncMock(
         side_effect=[
             [TextHit("13:00", 0.95, 0.50, 0.44, 0.08, 0.03)],
@@ -1205,9 +1206,10 @@ def test_police_car_temporal_rejects_static_background_and_detects_flashing_stro
 
 
 @pytest.mark.asyncio
-async def test_camp_time_closes_phone_when_the_small_app_label_is_unreadable():
+async def test_camp_time_closes_phone_when_the_small_app_label_is_unreadable(monkeypatch):
     game = _make_fake_game()
-    game.map_ready = AsyncMock(side_effect=[False, False, False, True])
+    world = iter((False, False, False, True))
+    monkeypatch.setattr(workflow, "field_hud", lambda _: next(world))
     title = TextHit("时间系统", .99, .2, .2, .05, .05)
     confirm = TextHit("确认", .99, .88, .92, .05, .05)
     game.find.side_effect = [title, confirm, title, title, None]

@@ -351,14 +351,15 @@ async def stage_set_camp_time(game, *, target_hour: int = 10, weather: str | Non
     # The clock can ignore close inputs throughout its time-change animation.
     close_deadline = time.monotonic() + (30 if confirmed else 8)
     while time.monotonic() < close_deadline:
-        if await game.map_ready():
+        if field_hud(reference(await game.frame(fresh=True))):
             break
         if await game.find("时间系统", TIME_TITLE_ROI, contains=True, fresh=True):
             await game.tap(.955, .058, settle=1.5)
         else:
             await game.press("Escape", settle=.7)
     else:
-        await game.wait_map(timeout=8)
+        await safe_abort(game, "map_not_ready", "调时后未确认已返回大世界",
+                         evidence_label="overworld_v2_time_exit_failed")
     return {"target_hour": target_hour, "weather": weather, "observed_time": list(observed_time), "confirmed": confirmed}
 
 
