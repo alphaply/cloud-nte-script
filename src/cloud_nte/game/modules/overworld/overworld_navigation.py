@@ -303,20 +303,19 @@ async def track_ground(game, *, reuse_guidance=False):
 
 
 async def untrack_ground(game):
-    from cloud_nte.game.common.map_icons import landmark_template
-
     async def select_camp():
         pixels = reference(await game.frame(fresh=True))
-        # The animated tracking ring covers the border of the camp icon.
-        glyph = landmark_template("camp")[8:-8, 8:-8]
-        search = pixels[72:1005, 85:1860]
-        scores = cv2.matchTemplate(search, glyph, cv2.TM_CCOEFF_NORMED)
-        _, score, _, (x, y) = cv2.minMaxLoc(scores)
-        if score >= .95:
-            await game.tap((85+x+glyph.shape[1]//2)/1920, (72+y+glyph.shape[0]//2)/1080)
-            if await game.find("废弃演训场", PANEL, contains=True, fresh=True):
-                return
-            await cancel_pin_editor(game)
+        bounds = (85, 72, 1860, 1005)
+        point = locate(pixels, "mid_gate_mark", bounds, minimum=.80)
+        if point:
+            await asyncio.sleep(.15)
+            fresh = reference(await game.frame(fresh=True))
+            live = locate(fresh, "mid_gate_mark", bounds, minimum=.80)
+            if live and np.linalg.norm(np.subtract(point, live)) <= 3:
+                await game.tap(live[0]/1920, live[1]/1080)
+                if await game.find("废弃演训场", PANEL, contains=True, fresh=True):
+                    return
+                await cancel_pin_editor(game)
         for attempt in range(2):
             point = await find_north(game, booth=False)
             # Resolve the tracked icon again in the current frame. The map

@@ -80,6 +80,26 @@ async def test_parking_map_opens_even_when_the_footer_text_is_unreadable():
 
 
 @pytest.mark.asyncio
+async def test_untrack_opens_the_visible_camp_before_changing_zoom(monkeypatch):
+    game = SimpleNamespace(
+        frame=AsyncMock(return_value=SimpleNamespace(pixels=frame("north.png"))),
+        tap=AsyncMock(), ensure_map=AsyncMock(), find=AsyncMock(return_value=True),
+        wait_text=AsyncMock(return_value=TextHit("取消追踪", .99, .86, .891, .1, .03)),
+    )
+    monkeypatch.setattr(overworld_navigation, "open_map", AsyncMock())
+    monkeypatch.setattr(overworld_navigation, "locate", lambda *args, **kwargs: (958.5, 375.5))
+    zoom_and_search = AsyncMock(side_effect=AssertionError("不应重新拖动地图"))
+    monkeypatch.setattr(overworld_navigation, "find_north", zoom_and_search)
+
+    await overworld_navigation.untrack_ground(game)
+
+    assert [call.args for call in game.tap.await_args_list] == [(958.5 / 1920, 375.5 / 1080), (.86, .891)]
+    assert game.frame.await_count == 2
+    zoom_and_search.assert_not_awaited()
+    game.ensure_map.assert_awaited_once()
+
+
+@pytest.mark.asyncio
 async def test_farm_does_not_select_an_empty_or_obscured_booth():
     north = cv2.resize(frame("north.png"), (1920, 1080))
     pixels = SimpleNamespace(pixels=north.copy())
