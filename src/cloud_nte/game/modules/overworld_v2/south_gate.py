@@ -165,6 +165,7 @@ async def drive_to_camp_gate(game, *, just_boarded=False):
     best_fork_distance = math.inf
     game.gate_pose_estimated = False
     powered = False
+    entry_brake_used = False
     try:
         while True:
             estimated = game.gate_pose_estimated
@@ -183,6 +184,8 @@ async def drive_to_camp_gate(game, *, just_boarded=False):
             ahead = point[1] - GATE[1]
             if not estimated and ahead > .014:
                 passed_gate = False
+                if ahead > .085:
+                    entry_brake_used = False
             intercept = None if passed_gate else _gate_intercept(point, heading)
             aimed_inside = intercept is not None and abs(intercept) < GATE_HALF_WIDTH
             if (not estimated and not passed_gate and -.014 <= ahead < .055
@@ -299,6 +302,11 @@ async def drive_to_camp_gate(game, *, just_boarded=False):
                     else:
                         await ctl.key_up("w")
                     powered = want_power
+                if not estimated and not entry_brake_used and aimed_inside and 0 < ahead <= .045 and speed == "20+":
+                    # The fork is only .049 map units past the gate. Bleed some
+                    # speed while rolling uphill; low-speed frames still get W.
+                    await ctl.hold("Space", .12)
+                    entry_brake_used = True
                 if side:
                     await ctl.hold(side, steer_time)
                 throttle = 0.
@@ -328,7 +336,7 @@ async def drive_to_camp_gate(game, *, just_boarded=False):
                     await ctl.key_up("w")
                     powered = False
                 if game.gate_speed_band == "20+":
-                    await ctl.hold("Space", .24)
+                    await ctl.hold("Space", .38)
                 if crossing is None:
                     seat_at = getattr(game, "police_seated_at", None)
                     crossing = {"from": previous, "to": point, "at": crossed_at,

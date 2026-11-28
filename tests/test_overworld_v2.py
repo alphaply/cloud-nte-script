@@ -1783,7 +1783,7 @@ async def test_round69_coasts_early_then_powers_up_after_gate_turn(monkeypatch):
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("approach", ["parallel", "round76"])
-async def test_fast_gate_entry_coasts_outside_then_brakes_inside(monkeypatch, approach):
+async def test_fast_gate_entry_taps_brake_outside_then_brakes_inside(monkeypatch, approach):
     game = _make_fake_game()
     ctl = game.browser.input
     x, y = routes.GATE
@@ -1797,7 +1797,7 @@ async def test_fast_gate_entry_coasts_outside_then_brakes_inside(monkeypatch, ap
     monkeypatch.setattr(south_gate, "vehicle_minimap_fix", lambda *_: routes.INNER_FORK)
 
     async def sample(game, previous):
-        assert all(key in ("a", "d") for key, _ in ctl.held_log)
+        assert all(duration == .12 for key, duration in ctl.held_log if key == "Space")
         if previous == start:
             assert "w" not in ctl.key_downs
             return door, 0., True
@@ -1807,7 +1807,7 @@ async def test_fast_gate_entry_coasts_outside_then_brakes_inside(monkeypatch, ap
     monkeypatch.setattr(south_gate, "_gate_road_pose", sample)
     arrival = await south_gate.drive_to_camp_gate(game, just_boarded=True)
     assert arrival["crossing"]["from"] == door and arrival["stopped"]
-    assert [action for action in ctl.held_log if action[0] == "Space"] == [("Space", .24), ("Space", .38), ("Space", .38)]
+    assert [action for action in ctl.held_log if action[0] == "Space"] == [("Space", .12), ("Space", .38)] + [("Space", .38)] * 2
 
 
 def test_fork_accepts_west_branch_without_turning_back_to_pin():
