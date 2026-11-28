@@ -114,6 +114,7 @@ def _make_fake_game(pixels: np.ndarray | None = None):
         scroll=AsyncMock(),
         drag=AsyncMock(),
         phone=AsyncMock(),
+        map_ready=AsyncMock(return_value=True),
         wait_map=AsyncMock(),
         ensure_map=AsyncMock(),
         capture_evidence=AsyncMock(return_value="evidence.png"),
@@ -1165,6 +1166,20 @@ def test_police_car_temporal_rejects_static_background_and_detects_flashing_stro
     assert det is not None
     assert det.bearing_deg > 0.0
     assert det.confidence >= 0.55
+
+
+@pytest.mark.asyncio
+async def test_camp_time_closes_phone_when_the_small_app_label_is_unreadable():
+    game = _make_fake_game()
+    game.map_ready = AsyncMock(side_effect=[False, True])
+    game.find.side_effect = [TextHit("时间系统", .99, .2, .2, .05, .05), None, None]
+    game.texts.return_value = [TextHit("14:00", .99, .5, .47, .1, .1)]
+
+    result = await workflow.stage_set_camp_time(game, target_hour=14)
+
+    assert result["observed_time"] == [14, 0]
+    game.press.assert_awaited_once_with("Escape", settle=.7)
+    game.wait_map.assert_awaited_once()
 
 
 @pytest.mark.asyncio

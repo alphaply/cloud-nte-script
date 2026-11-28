@@ -292,7 +292,8 @@ async def stage_set_camp_time(game, *, target_hour: int = 10, weather: str | Non
     """Stage 3: open phone `时间系统`, drag clock clockwise to `target_hour`:00, optional weather, confirm."""
     await _log(game, f"v2 时间同步：打开手机时间系统，调整至 {target_hour:02d}:00" + (f"（{weather}）" if weather else ""))
     if not await game.find("时间系统", TIME_TITLE_ROI, contains=True, fresh=True):
-        await game.phone()
+        if not await game.find("时间系统", PHONE_MENU_ROI, contains=True, fresh=True):
+            await game.phone()
         await game.click_text("时间系统", PHONE_MENU_ROI, contains=True, timeout=8, settle=0.9)
         await game.wait_text("时间系统", TIME_TITLE_ROI, contains=True, timeout=8)
 
@@ -349,13 +350,11 @@ async def stage_set_camp_time(game, *, target_hour: int = 10, weather: str | Non
         confirmed = True
     # Time change animation may finish back on the time screen or phone menu; exit to overworld.
     for _ in range(4):
+        if await game.map_ready():
+            break
         if await game.find("时间系统", TIME_TITLE_ROI, contains=True, fresh=True):
             await game.wait_text("移动滑块选择时间", (0.76, 0.84, 0.23, 0.14), contains=True, timeout=20)
-            await game.press("Escape", settle=0.7)
-        elif await game.find("时间系统", PHONE_MENU_ROI, contains=True, fresh=False):
-            await game.press("Escape", settle=0.7)
-        else:
-            break
+        await game.press("Escape", settle=0.7)
     await game.wait_map()
     return {"target_hour": target_hour, "weather": weather, "observed_time": list(observed_time), "confirmed": confirmed}
 
