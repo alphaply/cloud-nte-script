@@ -352,7 +352,10 @@ async def stage_set_camp_time(game, *, target_hour: int = 10, weather: str | Non
     close_deadline = time.monotonic() + (30 if confirmed else 8)
     while time.monotonic() < close_deadline:
         if field_hud(reference(await game.frame(fresh=True))):
-            break
+            await asyncio.sleep(.30)
+            if field_hud(reference(await game.frame(fresh=True))):
+                break
+            continue
         # Escape closes both the clock and the phone. The clock's visible ×
         # has ignored mouse clicks in the cloud client even after the animation.
         await game.press("Escape", settle=.7)
@@ -460,7 +463,8 @@ async def _wanted_banner(game, pixels):
 async def stage_trigger_wanted(game, *, method="npc_attack", from_parking=True, align_endpoint=False):
     if method != "npc_attack":
         raise ValueError("警车版仅支持 npc_attack")
-    await game.ensure_map()
+    if not field_hud(reference(await game.frame(fresh=True))):
+        await game.ensure_map()
     if align_endpoint:
         wanted, stars, pixels = await _read_wanted_frame(game)
         if not wanted:

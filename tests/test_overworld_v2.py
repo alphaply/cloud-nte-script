@@ -1309,7 +1309,7 @@ def test_police_car_temporal_rejects_static_background_and_detects_flashing_stro
 @pytest.mark.asyncio
 async def test_camp_time_retries_escape_until_the_overworld_is_visible(monkeypatch):
     game = _make_fake_game()
-    world = iter((False, False, False, True))
+    world = iter((False, True, False, False, False, True, True))
     monkeypatch.setattr(workflow, "field_hud", lambda _: next(world))
     title = TextHit("时间系统", .99, .2, .2, .05, .05)
     confirm = TextHit("确认", .99, .88, .92, .05, .05)
@@ -1431,6 +1431,7 @@ def test_real_two_row_driver_prompt_requires_selected_drive_and_aligned_f():
 async def test_fixed_walk_reaches_wanted_check_without_interaction_ocr(monkeypatch):
     game = _make_fake_game()
     monkeypatch.setattr(workflow.asyncio, "sleep", AsyncMock())
+    monkeypatch.setattr(workflow, "field_hud", lambda _: True)
     monkeypatch.setattr(workflow, "select_canhong", AsyncMock())
     named = TextHit("飞鸟", .98, .62, .55, .06, .03)
     game.texts.side_effect = [[], [named]]
@@ -1441,6 +1442,7 @@ async def test_fixed_walk_reaches_wanted_check_without_interaction_ocr(monkeypat
     assert game.browser.input.key_downs == game.browser.input.key_ups == ["w"]
     assert game.browser.input.held_log == [("Space", .08)] * 3 + list(workflow.CAMP_WALK[1:])
     game.texts.assert_not_awaited()
+    game.ensure_map.assert_not_awaited()
 
 @pytest.mark.asyncio
 async def test_low_hp_at_door_and_clipped_car_still_presses_f(monkeypatch):
