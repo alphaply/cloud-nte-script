@@ -160,6 +160,9 @@ async def drive_to_camp_gate(game, *, just_boarded=False):
     game.gate_last_fix_at = time.monotonic()
     passed_gate = point[1] < GATE[1] and abs(point[0] - GATE[0]) < GATE_HALF_WIDTH
     crossing = None
+    correcting_fork_overshoot = False
+    reverse_fork_misses = 0
+    best_fork_distance = math.inf
     game.gate_pose_estimated = False
     powered = False
     try:
@@ -241,11 +244,43 @@ async def drive_to_camp_gate(game, *, just_boarded=False):
             speed = game.gate_speed_band
             side, steer_time = forward_steering(delta) if not estimated else (None, 0.)
             started = time.monotonic()
+            reversing_to_fork = False
             if passed_gate:
                 if powered:
                     await ctl.key_up("w")
                     powered = False
-                if speed == "20+":
+                overshot_fork = point[1] < INNER_FORK[1] - .01 and abs(delta) > 90
+                if overshot_fork:
+                    throttle = 0.
+                    if not correcting_fork_overshoot:
+                        await _brake_to_rest(game, "Space")
+                        point, heading = await vehicle_map_fix(game)
+                        game.gate_previous_mini = None
+                        game.gate_heading_bias = 0.
+                        game.gate_last_fix_at = time.monotonic()
+                        game.gate_speed_band = "zero"
+                        if point[1] >= GATE[1]:
+                            passed_gate = False
+                        elif distance(point, INNER_FORK) > .15:
+                            await safe_abort(game, "overworld_v2_fork_overshot", "已开过岔口较远，已停车留图", position=point)
+                        correcting_fork_overshoot = True
+                        best_fork_distance = distance(point, INNER_FORK)
+                        game.ctx.log("已越过岔口，停车定位后沿来路退回")
+                        continue
+                    if estimated or speed in ("10-19", "20+"):
+                        await ctl.hold("Space", .28)
+                    else:
+                        reverse_error = angle_diff_deg(bearing_deg(point, INNER_FORK) + 180., heading)
+                        reverse_side, reverse_turn = forward_steering(-reverse_error)
+                        if reverse_side:
+                            await ctl.key_down(reverse_side)
+                        try:
+                            await ctl.hold("s", max(.32, min(.52, reverse_turn)))
+                            reversing_to_fork = True
+                        finally:
+                            if reverse_side:
+                                await ctl.key_up(reverse_side)
+                elif speed == "20+":
                     await ctl.hold("Space", .24)
                     throttle = 0.
                 else:
@@ -277,6 +312,15 @@ async def drive_to_camp_gate(game, *, just_boarded=False):
 
             if not seated or point is None or heading is None:
                 await safe_abort(game, "overworld_v2_gate_pose_lost", "进营途中丢失警车位置或驾驶状态", position=previous)
+            if reversing_to_fork:
+                remaining = distance(point, INNER_FORK)
+                if not game.gate_pose_estimated and remaining <= best_fork_distance - .004:
+                    best_fork_distance, reverse_fork_misses = remaining, 0
+                else:
+                    reverse_fork_misses += 1
+                if reverse_fork_misses >= 6:
+                    await _brake_to_rest(game, "Space")
+                    await safe_abort(game, "overworld_v2_fork_reverse_stalled", "倒车未能接近岔口，已停车留图", position=point)
             if not game.gate_pose_estimated and not relocated and _crossed_south_gate(previous, point):
                 passed_gate = True
                 crossed_at = time.monotonic()
@@ -295,7 +339,8 @@ async def drive_to_camp_gate(game, *, just_boarded=False):
             fixes.append({"point": point, "heading": heading, "turn": round(delta,1), "target": target,
                           "projected_gate_offset": intercept, "steer": side, "yaw_change": round(yaw_change,1)})
             phase = "门内到岔口" if passed_gate else ("入口土路" if approach_road else "起步直行")
-            game.ctx.log(f"{phase}，仪表 {speed}，{'给油' if powered or throttle else '收油'}，"
+            drive_action = "倒车" if reversing_to_fork else ("给油" if powered or throttle else "收油")
+            game.ctx.log(f"{phase}，仪表 {speed}，{drive_action}，"
                          f"目标偏角 {delta:+.0f}°，转向 {(side or '—').upper()}，"
                          f"车头 {old_heading:.0f}°→{heading:.0f}°，距门 {distance(point,GATE):.3f}")
             if powered:

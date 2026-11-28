@@ -1767,6 +1767,31 @@ def test_fork_accepts_west_branch_without_turning_back_to_pin():
 
 
 @pytest.mark.asyncio
+async def test_gate_overshoot_brakes_and_reverses_to_first_fork(monkeypatch):
+    game = _make_fake_game()
+    ctl = game.browser.input
+    gate_x, gate_y = routes.GATE
+    _, fork_y = routes.INNER_FORK
+    beyond = (gate_x, fork_y - .065)
+    monkeypatch.setattr(south_gate, "police_driver_meter", lambda _: True)
+    monkeypatch.setattr(south_gate, "cruiser_speed_band", lambda _: "zero")
+    monkeypatch.setattr(south_gate, "_roadside_pose", lambda _: ((gate_x, gate_y + .01), 0.))
+    monkeypatch.setattr(south_gate, "vehicle_map_fix", AsyncMock(return_value=(beyond, 0.)))
+    monkeypatch.setattr(south_gate, "_brake_to_rest", AsyncMock())
+    monkeypatch.setattr(south_gate, "_gate_road_pose", AsyncMock(side_effect=[
+        (beyond, 0., True), (routes.INNER_FORK, 0., True),
+    ]))
+    monkeypatch.setattr(south_gate, "_park_at_fork", AsyncMock(return_value=(routes.INNER_FORK, 0., "fork.png")))
+
+    arrival = await south_gate.drive_to_camp_gate(game, just_boarded=True)
+
+    assert arrival["stopped"] and arrival["crossing"] and arrival["gate"] == routes.INNER_FORK
+    assert ctl.key_downs.count("w") == 1
+    assert any(key == "s" for key, _ in ctl.held_log)
+    south_gate._brake_to_rest.assert_awaited_once_with(game, "Space")
+
+
+@pytest.mark.asyncio
 async def test_fork_handoff_starts_on_left_branch(monkeypatch):
     game = _make_fake_game()
     pos = (.4647, .9390)
