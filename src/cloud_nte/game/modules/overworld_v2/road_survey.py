@@ -150,6 +150,7 @@ async def survey_lane(game, leg, first, last):
         raise ValueError("踩点起止折点超出当前路段")
     pos, heading = await vehicle_map_fix(game)
     game.patrol_last_map_recovery = pos
+    game.patrol_map_relocalizations = 0
     # Share the task's rolling controller. Intermediate bends only guide steering.
     from .vision import stopped_police_meter, vehicle_landmark_fix
     for _ in range(12):
@@ -181,4 +182,5 @@ async def survey_lane(game, leg, first, last):
                         details={"position": pos, "minimap_position": result.position, "evidence": evidence})
     game.ctx.log(f"路段 {leg.index} 巡点 {last} 已停车核对，车位 {pos[0]:.3f},{pos[1]:.3f}")
     return {"stops": [dict(index=last, position=pos, heading=heading, evidence=evidence)],
-            "pulses": result.pulses, "speed_band_samples": dict(result.speed_samples)}
+            "pulses": result.pulses, "speed_band_samples": dict(result.speed_samples),
+            "map_relocalizations": game.patrol_map_relocalizations}

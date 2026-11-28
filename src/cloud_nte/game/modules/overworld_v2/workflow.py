@@ -1320,6 +1320,7 @@ async def stage_drive_to_gate_and_patrol(
     patrol_started = time.monotonic()
     game.patrol_last_map_recovery = tuple(gate["gate"])
     game.patrol_odometry_distance = 0.
+    game.patrol_map_relocalizations = 0
 
     legs: list[RouteLeg] = build_route(
         include_northwest=settings.include_northwest,
@@ -1409,6 +1410,7 @@ async def stage_drive_to_gate_and_patrol(
         "exited": exited,
         "patrol_seconds": round(elapsed, 1),
         "within_twenty_minutes": elapsed <= 1200,
+        "map_relocalizations": game.patrol_map_relocalizations,
         "speed_band_samples": speed_samples,
         "total_pulses": sum(r.pulses for r in results),
         "stuck_recoveries": sum(r.stuck_recoveries for r in results),

@@ -161,6 +161,7 @@ async def read_vehicle_pose(game, *, last_position=None, map_fallback=False, pat
             _, game.gate_previous_mini, game.gate_heading_bias = launch_reference(pixels, (point, heading))
             game.patrol_odometry_distance = 0.
             game.patrol_last_map_recovery = point
+            game.patrol_map_relocalizations = getattr(game, "patrol_map_relocalizations", 0) + 1
             game.gate_speed_band = "zero"
         else:
             game.gate_heading_bias = 0.
