@@ -35,15 +35,18 @@ def record(url, directory, fps=12, *, stages=False, seconds=None):
                     if cursor is None or event["id"] <= cursor:
                         continue
                     message = event["message"]
-                    if "驾驶位已确认，起步选择" in message:
+                    if "v2 准备阶段" in message:
+                        phase = "取车"
+                    elif "驾驶位已确认，起步选择" in message:
                         phase = "入座到岔口"
                     elif "切换营内低速巡线" in message:
                         phase = "营内巡场"
                     if "巡场 " in message or phase != (segment_phase if writer else phase):
                         with (directory / "阶段时间.jsonl").open("a", encoding="utf-8") as out:
                             print(json.dumps(event, ensure_ascii=False), file=out)
-                    if any(mark in message for mark in ("保留驾驶现场", "进营失败", "进营起步失败", "取车未完成",
-                                                      "巡场结束，已停车", "最后一个巡点已停车")):
+                    if deadline is None and any(mark in message for mark in (
+                        "保留驾驶现场", "进营失败", "进营起步失败", "取车未完成", "巡场结束，已停车", "最后一个巡点已停车",
+                    )):
                         return
                 if entries:
                     cursor = max(event["id"] for event in entries)
