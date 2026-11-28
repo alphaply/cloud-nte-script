@@ -136,6 +136,8 @@ async def cruise_leg(
             parking = stop_at_end and wp_idx == len(leg.points) - 1
             reaction_stop = leg.terrain == "courtyard" and target in COURTYARD_REACTION_STOPS
             entry_turn = leg.index == 1 and distance(seg_start, INNER_FORK) <= .035
+            entry_edge = atlas(310, 554)
+            entry_lane = leg.index == 1 and target[0] >= entry_edge[0] and target[1] >= entry_edge[1]
             bend_radius = min(arrival_radius, distance(seg_start, target) * .4)
             if target == INNER_FORK or entry_turn or parking:
                 bend_radius = min(bend_radius, .010)
@@ -322,7 +324,7 @@ async def cruise_leg(
                                     game.ctx.log(f"桥面车位停滞，补油 {gas:.2f} 秒回正")
                                 elif narrow_approach and abs(error) > 30:
                                     await pulse_throttle(game, .42, coast_sec, steer_key=steering, steer_seconds=.42)
-                                elif (leg.terrain == "road" and not (downhill or entry_turn or near_parking)
+                                elif (leg.terrain == "road" and not (downhill or entry_lane or entry_turn or near_parking)
                                       or leg.terrain == "courtyard" and not near_parking and abs(error) <= 30):
                                     # Four separate starts lose momentum on the camp inclines.
                                     await pulse_throttle(game, .68, coast_sec, steer_key=steering,
@@ -376,8 +378,10 @@ async def cruise_leg(
                 if abs(delta) > 60 and not bridge and leg.terrain != "water_crossing" and speed in ("zero", "1-9"):
                     turn_time = min(1.15, abs(delta)/95)
                 if speed in ("10-19", "20+"):
-                    if speed == "20+" or near_bend or bridge or downhill or near_stop or abs(delta) >= 35:
+                    if speed == "20+" or near_bend or bridge or downhill or entry_lane or near_stop or abs(delta) >= 35:
                         brake_seconds = .18 if speed == "20+" or near_bend or bridge or downhill else .09
+                        if entry_lane and speed == "10-19":
+                            brake_seconds = .12
                         if speed == "20+" and leg.terrain == "road" and (near_bend or abs(delta) >= 55):
                             brake_seconds = .32
                         await game.browser.input.hold("Space", brake_seconds)
@@ -400,10 +404,10 @@ async def cruise_leg(
                         game.ctx.log("按手开记录驶出 5 号点，右转起步完成")
                         total_pulses += 1
                         continue
-                    taps = 2 if near_stop or leg.terrain == "courtyard" else 4
+                    taps = 2 if near_stop or entry_lane or leg.terrain == "courtyard" else 4
                     await patrol_start_taps(game.browser.input, steer_key, count=taps)
                     await asyncio.sleep(coast_sec)
-                elif downhill and speed == "1-9":
+                elif (downhill or entry_lane) and speed == "1-9":
                     if steer_key:
                         await game.browser.input.hold(steer_key, turn_time)
                     await asyncio.sleep(coast_sec)

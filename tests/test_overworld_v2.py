@@ -410,6 +410,27 @@ async def test_patrol_coasts_on_straight_and_brakes_near_parking(monkeypatch):
 
 
 @pytest.mark.asyncio
+async def test_patrol_takes_the_first_camp_bend_at_rolling_crawl_speed(monkeypatch):
+    from dataclasses import replace
+
+    game = _make_fake_game()
+    monkeypatch.setattr(driving.asyncio, "sleep", AsyncMock())
+    leg = routes.build_route()[0]
+    leg = replace(leg, points=leg.points[:4])
+    readings = iter([((.459, .909), 307., "10-19"), ((.452, .901), 318., "1-9"), (leg.end, 325., "1-9")])
+
+    async def pose(game, *, last_position):
+        position, heading, game.gate_speed_band = next(readings)
+        return position, heading, True
+
+    result = await driving.cruise_leg(game, leg, first_waypoint=3, pose_reader=pose)
+
+    assert result.completed
+    assert ("Space", .12) in game.browser.input.held_log
+    assert "w" not in game.browser.input.key_downs
+
+
+@pytest.mark.asyncio
 async def test_patrol_keeps_rolling_through_ordinary_photo_handoffs(monkeypatch):
     game = _make_fake_game()
     itinerary = routes.build_route()
