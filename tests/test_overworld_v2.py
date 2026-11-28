@@ -802,6 +802,21 @@ def test_scenery_shift_distinguishes_yaw_from_a_static_frame():
     assert vision.scenery_shift(pixels, np.roll(pixels, -85, axis=1)) == pytest.approx(-85/768, abs=.01)
 
 
+@pytest.mark.asyncio
+async def test_scan_continues_when_the_locked_cruiser_moves_in_the_correct_direction(monkeypatch):
+    game = _make_fake_game()
+    prior = SimpleNamespace(center=(.072, .61))
+    after = SimpleNamespace(center=(.132, .61))
+    monkeypatch.setattr(workflow, "_turn_camera_deg", AsyncMock())
+    monkeypatch.setattr(workflow, "scenery_shift", lambda *_: -.048)
+    monkeypatch.setattr(workflow, "track_cruiser", lambda *args: after)
+
+    frame = await workflow._scan_road_sector(game, _blank_frame(), -1, cruiser=prior)
+
+    assert frame is game.frame.return_value
+    game.frame.assert_awaited_once_with(fresh=True)
+
+
 def test_historic_edge_of_road_and_off_camera_driver_row():
     import cv2
     from pathlib import Path
@@ -1269,9 +1284,21 @@ async def test_acceptance_preserves_boarding_proof_and_resets_streak_on_failure(
     park.reset_mock()
     workflow.stage_clear_wanted_via_tutorial.reset_mock()
     parked = await workflow.acceptance_round(game, {"gate_only": True, "hold_at_gate": True})
-    park.assert_awaited_once_with(game, just_boarded=True)
+    assert park.await_count == 1 and park.await_args.kwargs["just_boarded"] is True
     workflow.stage_clear_wanted_via_tutorial.assert_not_awaited()
     assert parked["stage"] == "gate_stopped" and parked["gate"]["evidence"] == "fork.png"
+
+    async def overshoot(game, *, just_boarded, on_crossing):
+        on_crossing({"at": workflow.time.monotonic(), "evidence": "crossing.png"})
+        raise TaskError("overworld_v2_fork_overshot", "车身已过门，未在岔口停稳")
+
+    park.side_effect = overshoot
+    with pytest.raises(TaskError, match="未在岔口停稳"):
+        await workflow.acceptance_round(game, {"gate_only": True})
+    receipt = json.loads(sorted(tmp_path.glob("*.json"))[-1].read_text("utf-8"))
+    assert receipt["stage"] == "gate_failed" and not receipt["gate"]["stopped"]
+    assert receipt["gate"]["crossing"]["evidence"] == "crossing.png"
+    assert receipt["milestones_utc_epoch"]["gate"] > 0
 
 
 @pytest.mark.asyncio

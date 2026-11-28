@@ -654,7 +654,7 @@ def _drive_choice_ready(hits, choice, *, car):
     return False
 
 
-async def _scan_road_sector(game, before, side, degrees=30):
+async def _scan_road_sector(game, before, side, degrees=30, *, cruiser=None):
     degrees = min(30, max(6, abs(degrees)))
     await _turn_camera_deg(game, side * degrees)
     await _log(game, f"镜头输入已发送，目标向{'右' if side > 0 else '左'} {degrees:.0f}°")
@@ -679,6 +679,13 @@ async def _scan_road_sector(game, before, side, degrees=30):
         if shift is not None and -side * shift >= min(.025, degrees*.001):
             await _log(game, f"画面已确认镜头移动，路景横移 {shift:+.1%}")
             return after
+        if cruiser is not None:
+            tracked = track_cruiser(before, pixels, cruiser)
+            if tracked is not None:
+                shift_x = tracked.center[0] - cruiser.center[0]
+                if -side * shift_x >= min(.025, degrees*.001):
+                    await _log(game, f"已确认同一警车在新画面横移 {shift_x:+.1%}，继续找车门")
+                    return after
     await safe_abort(game, "overworld_v2_camera_stalled", "30° 扫视后未确认路景朝预期方向移动",
                      state={"requested_degrees": side * degrees, "scenery_shift": shift})
 
@@ -1192,13 +1199,13 @@ async def _approach_police_car(game, *, attempts=None, to_camp=False):
                     if rear_move is None and wrong_way and abs(offset) > .06 and abs(offset) > abs(previous_door["x"]-.5)+.025:
                         last_side = 1 if offset > 0 else -1
                         decision["turn"] = last_side * min(30, abs(offset)*76)
-                        next_frame = await _scan_road_sector(game, pixels, last_side, abs(decision["turn"]))
+                        next_frame = await _scan_road_sector(game, pixels, last_side, abs(decision["turn"]), cruiser=car)
                         continue
             if abs(offset) > .05:
                 last_side = 1 if offset > 0 else -1
             if not clipped_side and rear_move is None and passed_car and abs(offset) > .26:
                 decision["turn"] = last_side * min(30, abs(offset)*76)
-                next_frame = await _scan_road_sector(game, pixels, last_side, abs(decision["turn"]))
+                next_frame = await _scan_road_sector(game, pixels, last_side, abs(decision["turn"]), cruiser=car)
                 continue
             if choice.drive_hit and attempt - last_scroll >= 2:
                 selected_key = next((h for h in hits if normalized_text(h.text).lower() == "f" and h.score >= .7), None)
@@ -1218,7 +1225,7 @@ async def _approach_police_car(game, *, attempts=None, to_camp=False):
                 milestones.setdefault("beside_source", "车侧画面估计")
             if not clipped_side and rear_move is None and abs(offset) > (.29 if side_visible and car.area_fraction >= .055 else .16):
                 decision["turn"] = last_side * min(30, abs(offset)*76)
-                next_frame = await _scan_road_sector(game, pixels, last_side, abs(decision["turn"]))
+                next_frame = await _scan_road_sector(game, pixels, last_side, abs(decision["turn"]), cruiser=car)
                 continue
             if stalled >= 2:
                 # Back clear of the body before changing the approach angle.
@@ -1599,6 +1606,11 @@ async def acceptance_round(game, cmd):
         temp.write_text(json.dumps(result, ensure_ascii=False, indent=2), encoding="utf-8")
         temp.replace(path)
 
+    def save_crossing(crossing):
+        result["gate"] = {"crossing": crossing, "stopped": False}
+        result["milestones_utc_epoch"]["gate"] = epoch_offset + crossing["at"]
+        save("gate")
+
     try:
         save("prepare")
         result["prepare"] = await stage_prepare(game)
@@ -1636,9 +1648,9 @@ async def acceptance_round(game, cmd):
         save("boarded")
         if gate_only or cmd.get("patrol") is True:
             save("gate")
-            result["gate"] = await drive_to_camp_gate(game, just_boarded=True)
-            if crossing := result["gate"].get("crossing"):
-                result["milestones_utc_epoch"]["gate"] = epoch_offset + crossing["at"]
+            result["gate"] = await drive_to_camp_gate(game, just_boarded=True, on_crossing=save_crossing)
+            if stopped_at := result["gate"].get("stopped_at"):
+                result["milestones_utc_epoch"]["fork_stop"] = epoch_offset + stopped_at
             save("gate_stopped")
             if gate_only and cmd.get("hold_at_gate") is True:
                 await _log(game, "本轮已在门内岔口停稳，保留驾驶现场")

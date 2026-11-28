@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 import math
 import time
+from collections.abc import Callable
 
 import cv2
 
@@ -111,7 +112,7 @@ async def _back_away(game, obstacle, heading):
     game.ctx.log(f"倒车给 S {held:.2f} 秒，测得后移 {clearance:.3f} 地图单位，已松手刹")
 
 
-async def drive_to_camp_gate(game, *, just_boarded=False):
+async def drive_to_camp_gate(game, *, just_boarded=False, on_crossing: Callable[[dict], None] | None = None):
     """Drive directly toward the south gate and verify the parked position."""
     ctl = game.browser.input
     fixes = []
@@ -177,7 +178,8 @@ async def drive_to_camp_gate(game, *, just_boarded=False):
                 point, heading, evidence = await _park_at_fork(game, point, heading)
                 if evidence:
                     return {"gate": point, "heading": heading, "fixes": fixes, "evidence": evidence,
-                            "crossing": crossing, "stopped": True, "alignment_seconds": alignment_seconds}
+                            "crossing": crossing, "stopped": True, "stopped_at": time.monotonic(),
+                            "alignment_seconds": alignment_seconds}
                 continue
             final_approach = distance(point, GATE) <= GATE_SLOPE_DISTANCE
             lateral = point[0] - GATE[0]
@@ -342,6 +344,8 @@ async def drive_to_camp_gate(game, *, just_boarded=False):
                     crossing = {"from": previous, "to": point, "at": crossed_at,
                                 "seat_to_gate_seconds": round(crossed_at-seat_at, 3) if seat_at else None,
                                 "evidence": await game.capture_evidence(f"police_crossing_{time.time_ns()}", fresh=True, required=True)}
+                    if on_crossing is not None:
+                        on_crossing(crossing)
                     game.ctx.log("车位轨迹穿过南门，开始门内制动")
             yaw_change = angle_diff_deg(heading, old_heading)
             fixes.append({"point": point, "heading": heading, "turn": round(delta,1), "target": target,
