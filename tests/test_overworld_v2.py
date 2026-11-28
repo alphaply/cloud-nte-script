@@ -1798,6 +1798,56 @@ def test_gate_line_crossed_between_round_57_fixes():
 
 
 @pytest.mark.asyncio
+async def test_gate_relocation_into_camp_switches_to_fork_without_claiming_crossing(monkeypatch):
+    game = _make_fake_game()
+    x, y = routes.GATE
+    approach = (x, y + .065)
+    inside = (x, y - .018)
+    monkeypatch.setattr(south_gate, "_roadside_pose", lambda _: (approach, 0.))
+    monkeypatch.setattr(south_gate, "police_driver_meter", lambda _: True)
+    monkeypatch.setattr(south_gate, "cruiser_speed_band", lambda _: "zero")
+    monkeypatch.setattr(south_gate, "stopped_police_meter", lambda _: True)
+    monkeypatch.setattr(south_gate, "vehicle_minimap_fix", lambda *_: routes.INNER_FORK)
+
+    async def sample(game, previous):
+        if previous == approach:
+            await game.browser.input.key_up("w")
+            game.gate_speed_band = "10-19"
+            game.gate_pose_relocated = True
+            return inside, 0., True
+        assert previous == inside and game.browser.input.key_downs == ["w"]
+        return routes.INNER_FORK, 0., True
+
+    monkeypatch.setattr(south_gate, "_gate_road_pose", sample)
+    result = await south_gate.drive_to_camp_gate(game, just_boarded=True)
+
+    assert result["stopped"] and result["crossing"] is None
+
+
+@pytest.mark.asyncio
+async def test_gate_wall_recovery_does_not_count_map_jitter_as_reverse_progress(monkeypatch):
+    game = _make_fake_game()
+    x, y = routes.GATE
+    outside = (x - .104, y + .005)
+    apparent_shift = (outside[0], y - .011)
+    monkeypatch.setattr(south_gate, "_roadside_pose", lambda _: (outside, 110.))
+    monkeypatch.setattr(south_gate, "police_driver_meter", lambda _: True)
+    monkeypatch.setattr(south_gate, "cruiser_speed_band", lambda _: "zero")
+    read_pose = AsyncMock(return_value=(apparent_shift, 110., True))
+    world_map = AsyncMock(return_value=(outside, 110.))
+    monkeypatch.setattr(south_gate, "_gate_road_pose", read_pose)
+    monkeypatch.setattr(south_gate, "vehicle_map_fix", world_map)
+    monkeypatch.setattr(south_gate, "_brake_to_rest", AsyncMock())
+
+    with pytest.raises(TaskError) as error:
+        await south_gate.drive_to_camp_gate(game, just_boarded=True)
+
+    assert error.value.code == "overworld_v2_wall_clearance"
+    assert read_pose.await_count == 8
+    world_map.assert_awaited_once_with(game)
+
+
+@pytest.mark.asyncio
 @pytest.mark.parametrize(("wall_side", "reverse_steer"), [(-1, "a"), (1, "d")])
 async def test_wall_retreat_leaves_the_nose_pointing_towards_opening(monkeypatch, wall_side, reverse_steer):
     game = _make_fake_game()

@@ -52,6 +52,11 @@ def _crossed_south_gate(before, after):
     return abs(crossing_x - GATE[0]) < GATE_HALF_WIDTH
 
 
+def _mapped_inside_entrance(point):
+    """A world-map fix beyond the wall can establish the driving phase."""
+    return INNER_FORK[1] - .10 <= point[1] <= GATE[1] - .014 and abs(point[0] - GATE[0]) <= .080
+
+
 def _approach_target(point, fast):
     # The last access-road bends run northward. Interpolate ahead along
     # their centreline so an overshot waypoint is always left behind.
@@ -120,6 +125,7 @@ async def drive_to_camp_gate(game, *, just_boarded=False, on_crossing: Callable[
     stationary_origin = None
     stationary_samples = 0
     wall_side = 0
+    best_wall_clearance = 0.
     unmoved_backing = 0
     alignment_start = getattr(game, "gate_alignment_started", None) or time.monotonic()
     game.gate_alignment_started = None
@@ -159,7 +165,8 @@ async def drive_to_camp_gate(game, *, just_boarded=False, on_crossing: Callable[
     game.gate_speed_band = cruiser_speed_band(initial)
     game.gate_previous_mini = None
     game.gate_last_fix_at = time.monotonic()
-    passed_gate = point[1] < GATE[1] and abs(point[0] - GATE[0]) < GATE_HALF_WIDTH
+    passed_gate = ((point[1] < GATE[1] and abs(point[0] - GATE[0]) < GATE_HALF_WIDTH)
+                   or (pose is None and _mapped_inside_entrance(point)))
     crossing = None
     correcting_fork_overshoot = False
     reverse_fork_misses = 0
@@ -193,6 +200,7 @@ async def drive_to_camp_gate(game, *, just_boarded=False, on_crossing: Callable[
             if (wall_side == 0 and not estimated and not passed_gate and -.014 <= ahead < .045
                     and abs(lateral) > GATE_HALF_WIDTH and not aimed_inside):
                 wall_side = 1 if lateral > 0 else -1
+                best_wall_clearance = ahead
             if wall_side:
                 if powered:
                     await ctl.key_up("w")
@@ -210,14 +218,26 @@ async def drive_to_camp_gate(game, *, just_boarded=False, on_crossing: Callable[
                     finally:
                         if side:
                             await ctl.key_up(side)
-                    previous = point
-                    point, heading, _ = await _gate_road_pose(game, previous)
-                    unmoved_backing = unmoved_backing + 1 if distance(point, previous) < .003 else 0
+                    point, heading, _ = await _gate_road_pose(game, point)
+                    if getattr(game, "gate_pose_relocated", False):
+                        game.gate_pose_relocated = False
+                        if _mapped_inside_entrance(point):
+                            passed_gate, wall_side, unmoved_backing = True, 0, 0
+                            continue
+                    if point[1] - GATE[1] > best_wall_clearance + .004:
+                        best_wall_clearance, unmoved_backing = point[1] - GATE[1], 0
+                    else:
+                        unmoved_backing += 1
                     if unmoved_backing == 4:
                         await _brake_to_rest(game, "ShiftLeft")
                         point, heading = await vehicle_map_fix(game)
                         game.gate_previous_mini = None
                         game.gate_last_fix_at = time.monotonic()
+                        if _mapped_inside_entrance(point):
+                            passed_gate, wall_side, unmoved_backing = True, 0, 0
+                            continue
+                        if point[1] - GATE[1] > best_wall_clearance + .004:
+                            best_wall_clearance, unmoved_backing = point[1] - GATE[1], 0
                     elif unmoved_backing >= 8:
                         await safe_abort(game, "overworld_v2_wall_clearance", "退离围墙仍无位移，已记录车位", position=point)
                     game.ctx.log(f"门外让出转弯距离，距墙 {point[1]-GATE[1]:.3f}，横偏 {point[0]-GATE[0]:+.3f}")
@@ -319,6 +339,9 @@ async def drive_to_camp_gate(game, *, just_boarded=False, on_crossing: Callable[
                 powered = False
                 game.gate_pose_relocated = False
                 throttle = 0.
+                if point is not None and not passed_gate and _mapped_inside_entrance(point):
+                    passed_gate = True
+                    game.ctx.log("大地图确认车已在门内，继续到第一岔口")
 
             if not seated or point is None or heading is None:
                 await safe_abort(game, "overworld_v2_gate_pose_lost", "进营途中丢失警车位置或驾驶状态", position=previous)
@@ -383,6 +406,13 @@ async def drive_to_camp_gate(game, *, just_boarded=False, on_crossing: Callable[
                 game.gate_heading_bias = 0.
                 game.gate_previous_mini = None
                 game.gate_last_fix_at = time.monotonic()
+                if not passed_gate and _mapped_inside_entrance(point):
+                    passed_gate = True
+                    stationary_samples = 0
+                    stationary_throttle = 0.
+                    stationary_origin = None
+                    game.ctx.log("脱困定位确认车已在门内，继续到第一岔口")
+                    continue
                 turn = angle_diff_deg(bearing_deg(point, target), heading)
                 side = ("a" if turn < 0 else "d") if abs(turn) > 3 else ("a" if point[0] >= target[0] else "d")
                 game.ctx.log(f"目标偏角 {turn:+.0f}°，W+{side.upper()} 绕开")
