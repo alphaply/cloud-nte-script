@@ -373,6 +373,42 @@ async def test_gate_probe_crossing_does_not_turn_back_to_fork(monkeypatch):
     assert "a" not in game.browser.input.key_downs
 
 
+@pytest.mark.asyncio
+async def test_patrol_coasts_on_straight_and_brakes_near_parking(monkeypatch):
+    monkeypatch.setattr(driving.asyncio, "sleep", AsyncMock())
+    game = _make_fake_game()
+    game.gate_speed_band = "10-19"
+    leg = routes.RouteLeg(3, "直路", "停车点", "road", ((.5, .7), (.5, .5)),
+                          routes.build_route()[0].speed_profile)
+    poses = AsyncMock(side_effect=[((.5, y), 0., True) for y in (.7, .68, .66, .535, .5)])
+
+    result = await driving.cruise_leg(game, leg, stop_at_end=True, pose_reader=poses)
+
+    assert result.completed
+    assert game.browser.input.held_log == [("Space", .09)]
+    assert "w" not in game.browser.input.key_downs
+
+
+@pytest.mark.asyncio
+async def test_patrol_keeps_rolling_through_ordinary_photo_handoffs(monkeypatch):
+    game = _make_fake_game()
+    itinerary = routes.build_route()
+    cruise = AsyncMock(side_effect=[
+        driving.CruiseResult(leg.index, leg.from_name, leg.to_name, leg.terrain, leg.end, 0, 0, True)
+        for leg in itinerary
+    ])
+    brake = AsyncMock()
+    photos = AsyncMock()
+    monkeypatch.setattr(driving, "cruise_leg", cruise)
+    monkeypatch.setattr(driving, "_brake_to_rest", brake)
+
+    await driving.cruise_route(game, itinerary, on_leg_done=photos)
+
+    assert [leg.index for leg, call in zip(itinerary, cruise.await_args_list) if call.kwargs["stop_at_end"]] == [9, 13, 14]
+    assert brake.await_count == 2
+    assert photos.await_count == len(itinerary)
+
+
 def test_signpost_pose_rejoins_current_lane_before_its_next_bend():
     start, end = routes.build_route()[0].points[2:4]
     for offset in (-.014, .014):

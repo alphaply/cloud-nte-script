@@ -128,13 +128,13 @@ async def cruise_leg(
     stuck_recoveries = 0
     bridge_events = []
     speed_samples: dict[str, int] = {}
-    previous_speed = None
 
     try:
         for wp_idx in range(first_waypoint, len(leg.points)):
             seg_start = leg.points[wp_idx - 1]
             target = leg.points[wp_idx]
             parking = stop_at_end and wp_idx == len(leg.points) - 1
+            reaction_stop = leg.terrain == "courtyard" and target in COURTYARD_REACTION_STOPS
             entry_turn = leg.index == 1 and distance(seg_start, INNER_FORK) <= .035
             bend_radius = min(arrival_radius, distance(seg_start, target) * .4)
             if target == INNER_FORK or entry_turn or parking:
@@ -366,16 +366,17 @@ async def cruise_leg(
                 steer_key = ("d" if delta > 0 else "a") if abs(delta) > deadband else None
                 speed = getattr(game, "gate_speed_band", "unknown")
                 speed_samples[speed] = speed_samples.get(speed, 0) + 1
-                sustained_speed = speed == previous_speed
-                previous_speed = speed
                 step = distance(recent_positions[-1], recent_positions[-2]) if len(recent_positions) >= 2 else 0.
-                near_bend = distance(anchor, target) <= arrival_radius + 2 * step and bend >= 35
+                until_target = distance(anchor, target)
+                near_bend = until_target <= arrival_radius + 2 * step and bend >= 35
+                near_stop = (target == INNER_FORK and until_target < .06) or (
+                    (parking or reaction_stop) and until_target < bend_radius + max(.012, 2 * step)
+                )
                 turn_time = min(.50, abs(delta)*steer_gain/100)
                 if abs(delta) > 60 and not bridge and leg.terrain != "water_crossing" and speed in ("zero", "1-9"):
                     turn_time = min(1.15, abs(delta)/95)
                 if speed in ("10-19", "20+"):
-                    if (speed == "20+" or sustained_speed or near_bend or bridge or narrow_approach
-                            or downhill or parking or leg.terrain == "courtyard"):
+                    if speed == "20+" or near_bend or bridge or downhill or near_stop or abs(delta) >= 35:
                         brake_seconds = .18 if speed == "20+" or near_bend or bridge or downhill else .09
                         if speed == "20+" and leg.terrain == "road" and (near_bend or abs(delta) >= 55):
                             brake_seconds = .32
@@ -399,10 +400,6 @@ async def cruise_leg(
                         game.ctx.log("按手开记录驶出 5 号点，右转起步完成")
                         total_pulses += 1
                         continue
-                    until_target = distance(anchor, target)
-                    near_stop = (target == INNER_FORK and until_target < .06) or (
-                        parking and until_target < bend_radius + step
-                    )
                     taps = 2 if near_stop or leg.terrain == "courtyard" else 4
                     await patrol_start_taps(game.browser.input, steer_key, count=taps)
                     await asyncio.sleep(coast_sec)
@@ -425,7 +422,7 @@ async def cruise_leg(
                         await pulse_throttle(game, gas, coast_sec, steer_key=steer_key,
                                              steer_seconds=turn_time)
                         if (speed == "1-9" and steer_key is None and leg.terrain == "road" and not bridge and not narrow_approach
-                                and not near_bend and distance(anchor, target) > .055):
+                                and not near_bend and until_target > .055):
                             # Long straight sections can use the same light tap twice per pose sample.
                             await pulse_throttle(game, gas, coast_sec)
                 total_pulses += 1
@@ -448,7 +445,7 @@ async def cruise_leg(
             if leg.index == 1 and target == INNER_FORK and pose_reader is None:
                 await _brake_to_rest(game, "Space")
                 game.ctx.log("门内第一岔口停稳，从左支重新起步")
-            if leg.terrain == "courtyard" and leg.index in (12, 14) and target in COURTYARD_REACTION_STOPS:
+            if reaction_stop:
                 await _brake_to_rest(game, "Space")
                 reverse = COURTYARD_REACTION_STOPS[target]
                 if reverse:
@@ -500,9 +497,11 @@ async def cruise_route(
     results: list[CruiseResult] = []
     for idx, leg in enumerate(legs):
         outgoing = legs[idx + 1].points[1] if idx + 1 < len(legs) else None
+        # Through turns keep rolling across the photo checkpoint. Near-right-angle
+        # transitions to narrow lanes still settle before starting the next leg.
         sharp_handoff = outgoing is not None and abs(angle_diff_deg(
             bearing_deg(leg.end, outgoing), bearing_deg(leg.points[-2], leg.end)
-        )) >= 55
+        )) >= 90
         result = await cruise_leg(
             game,
             leg,
