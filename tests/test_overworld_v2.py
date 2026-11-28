@@ -383,6 +383,15 @@ def test_signpost_pose_rejoins_current_lane_before_its_next_bend():
         assert projected["t_raw"] < correction["t_raw"] < 1.
 
 
+def test_northeast_bridge_approach_steers_back_into_forward_lane():
+    start, corner, approach = routes.build_route()[6].points[:3]
+    car = (.854, .264)
+    aim = driving.lane_aim(car, start, corner, outgoing=approach, heading=162.)
+
+    assert routes.segment_progress(aim, corner, approach)["deviation"] < .001
+    assert aim[1] > car[1]
+
+
 @pytest.mark.asyncio
 async def test_patrol_keeps_forward_progress_after_a_downhill_pose_gap(monkeypatch):
     monkeypatch.setattr(driving.asyncio, "sleep", AsyncMock())

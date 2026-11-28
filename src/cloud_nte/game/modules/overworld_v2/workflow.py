@@ -1314,9 +1314,15 @@ async def stage_drive_to_gate_and_patrol(
     *, just_boarded=False, parked_gate=None, resume_leg=None, exit_after_patrol=False,
 ) -> dict:
     """Stage 6: drive from road to South Gate (`南门`), then execute slow patrol route."""
-    await _log(game, "v2 驶向南门并开始低速警车巡线")
-    gate = parked_gate or await drive_to_camp_gate(game, just_boarded=just_boarded)
-    await _log(game, "已确认警车抵达南门，切换营内低速巡线")
+    if parked_gate is None:
+        await _log(game, "v2 驶向南门并开始低速警车巡线")
+        gate = await drive_to_camp_gate(game, just_boarded=just_boarded)
+    else:
+        gate = parked_gate
+    if resume_leg is None:
+        await _log(game, "已确认警车抵达南门，切换营内低速巡线")
+    else:
+        await _log(game, f"从第 {resume_leg[0]} 段折点 {resume_leg[1]} 接续低速巡线")
     patrol_started = time.monotonic()
     game.patrol_last_map_recovery = None
     game.patrol_odometry_distance = 0.
