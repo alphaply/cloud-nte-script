@@ -140,6 +140,7 @@ async def cruise_leg(
             if target == INNER_FORK or entry_turn or parking:
                 bend_radius = min(bend_radius, .010)
             next_point = leg.points[wp_idx + 1] if wp_idx + 1 < len(leg.points) else outgoing_point
+            aim_outgoing = next_point if not parking or leg.terrain == "courtyard" else None
             bend = (abs(angle_diff_deg(bearing_deg(target, next_point), bearing_deg(seg_start, target)))
                     if next_point is not None else 0.)
             if bend >= 35 or leg.terrain == "road":
@@ -280,7 +281,7 @@ async def cruise_leg(
                         waypoint_recoveries += 1
                         recent_positions.clear()
                         aim = lane_aim(current_pos, seg_start, target, entry_turn=entry_turn,
-                                       outgoing=None if parking else next_point,
+                                       outgoing=aim_outgoing,
                                        heading=current_heading if leg.terrain == "road" and not (bridge or narrow_approach) else None,
                                        lookahead=.034 if southeast_approach else .025)
                         error = angle_diff_deg(bearing_deg(current_pos, aim), current_heading) if current_heading is not None else 0.
@@ -321,7 +322,8 @@ async def cruise_leg(
                                     game.ctx.log(f"桥面车位停滞，补油 {gas:.2f} 秒回正")
                                 elif narrow_approach and abs(error) > 30:
                                     await pulse_throttle(game, .42, coast_sec, steer_key=steering, steer_seconds=.42)
-                                elif leg.terrain == "road" and not (downhill or entry_turn or near_parking):
+                                elif (leg.terrain == "road" and not (downhill or entry_turn or near_parking)
+                                      or leg.terrain == "courtyard" and not near_parking and abs(error) <= 30):
                                     # Four separate starts lose momentum on the camp inclines.
                                     await pulse_throttle(game, .68, coast_sec, steer_key=steering,
                                                          steer_seconds=.54 if abs(error) >= 45 else .20)
@@ -353,7 +355,7 @@ async def cruise_leg(
 
                 anchor = current_pos or seg_start
                 aim = lane_aim(anchor, seg_start, target, entry_turn=entry_turn,
-                               outgoing=None if parking else next_point,
+                               outgoing=aim_outgoing,
                                heading=current_heading if leg.terrain == "road" and not (bridge or narrow_approach) else None,
                                lookahead=.034 if southeast_approach else .025)
                 target_bearing = bearing_deg(anchor, aim)
