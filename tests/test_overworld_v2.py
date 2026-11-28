@@ -538,6 +538,22 @@ async def test_patrol_does_not_turn_back_after_three_short_bends(monkeypatch):
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize(("position", "heading"), [((.154684, .835462), 286.), ((.153, .826), 284.)])
+async def test_southwest_patrol_follows_the_outgoing_lane_without_turning_back_to_a_vertex(position, heading):
+    from dataclasses import replace
+
+    game = _make_fake_game()
+    leg = routes.build_route()[0]
+    leg = replace(leg, points=leg.points[:18])
+    poses = AsyncMock(side_effect=[(position, heading, True), (leg.points[16], 297., True), (leg.end, 347., True)])
+
+    result = await driving.cruise_leg(game, leg, first_waypoint=15, start_position=position, pose_reader=poses)
+
+    assert result.completed and result.pulses == 0
+    assert not game.browser.input.held_log
+
+
+@pytest.mark.asyncio
 @pytest.mark.parametrize("movement", [0, .018])
 async def test_patrol_only_reopens_the_map_after_renewed_pose_loss_and_movement(monkeypatch, movement):
     game = _make_fake_game()

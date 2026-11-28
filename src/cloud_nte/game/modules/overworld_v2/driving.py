@@ -230,22 +230,29 @@ async def cruise_leg(
                     if (not parking or bridge_exit) and next_point is not None:
                         outgoing_heading = bearing_deg(target, next_point)
                         if (leg.terrain == "road" and (not bridge or bridge_exit) and not narrow_approach
-                                and not entry_turn and bend < 35
+                                and not entry_turn and not entry_lane and bend < 65
                                 and current_heading is not None
-                                and abs(angle_diff_deg(outgoing_heading, current_heading)) < 50):
-                            exit_width = max(exit_width, .019)
+                                and abs(angle_diff_deg(outgoing_heading, current_heading)) < (50 if bend < 35 else 35)):
+                            # Once aligned with the next section, follow its lane
+                            # instead of looping back around a nearby atlas vertex.
+                            exit_width = max(exit_width, .019 if bend < 35 else .015)
                         if _on_outgoing_road(current_pos, target, next_point, exit_width):
                             break
-                    if (leg.terrain == "road" and not bridge and not narrow_approach and not entry_turn and not parking
+                    if (leg.terrain == "road" and not bridge and not narrow_approach and not entry_turn
+                            and not entry_lane and not parking
                             and next_point is not None and bend < 65 and current_heading is not None):
                         # A fresh fix can land several short vertices ahead after coasting downhill.
                         connected = False
                         previous_bearing = bearing_deg(target, next_point)
+                        past_outgoing = segment_progress(current_pos, target, next_point)["t_raw"] >= 1.
+                        bend_limit = 55 if past_outgoing else 35
+                        heading_limit = 70 if past_outgoing else 45
                         for a, b in zip(leg.points[wp_idx + 1:wp_idx + 3], leg.points[wp_idx + 2:wp_idx + 4]):
                             bearing = bearing_deg(a, b)
-                            if distance(target, b) > .10 or abs(angle_diff_deg(bearing, previous_bearing)) >= 35:
+                            if distance(target, b) > .10 or abs(angle_diff_deg(bearing, previous_bearing)) >= bend_limit:
                                 break
-                            if abs(angle_diff_deg(bearing, current_heading)) < 45 and _on_outgoing_road(current_pos, a, b, .016):
+                            if (abs(angle_diff_deg(bearing, current_heading)) < heading_limit
+                                    and _on_outgoing_road(current_pos, a, b, .014 if past_outgoing else .016)):
                                 connected = True
                                 break
                             previous_bearing = bearing
