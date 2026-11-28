@@ -12,17 +12,18 @@ import cv2
 import numpy as np
 
 
-def record(url, directory, fps=12, *, stages=False):
+def record(url, directory, fps=12, *, stages=False, seconds=None):
     directory.mkdir(parents=True, exist_ok=True)
     sequence = 0
     writer = None
     previous = None
     last_contact = time.monotonic()
+    deadline = None if seconds is None else last_contact + seconds
     phase = "取车"
     cursor = None
     poll_at = 0.
     try:
-        while True:
+        while deadline is None or time.monotonic() < deadline:
             if stages and time.monotonic() >= poll_at:
                 poll_at = time.monotonic() + .4
                 try:
@@ -41,7 +42,8 @@ def record(url, directory, fps=12, *, stages=False):
                     if "巡场 " in message or phase != (segment_phase if writer else phase):
                         with (directory / "阶段时间.jsonl").open("a", encoding="utf-8") as out:
                             print(json.dumps(event, ensure_ascii=False), file=out)
-                    if any(mark in message for mark in ("保留驾驶现场", "进营失败", "进营起步失败", "取车未完成", "巡场结束停车")):
+                    if any(mark in message for mark in ("保留驾驶现场", "进营失败", "进营起步失败", "取车未完成",
+                                                      "巡场结束，已停车", "最后一个巡点已停车")):
                         return
                 if entries:
                     cursor = max(event["id"] for event in entries)
@@ -98,5 +100,8 @@ if __name__ == "__main__":
     parser.add_argument("url")
     parser.add_argument("directory", type=Path)
     parser.add_argument("--stages", action="store_true")
+    parser.add_argument("--seconds", type=int, help="最长录制秒数")
     args = parser.parse_args()
-    record(args.url, args.directory, stages=args.stages)
+    if args.seconds is not None and args.seconds <= 0:
+        parser.error("--seconds 需要大于 0")
+    record(args.url, args.directory, stages=args.stages, seconds=args.seconds)
