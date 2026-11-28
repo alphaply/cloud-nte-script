@@ -22,7 +22,7 @@ STUCK_WINDOW = 4
 COURTYARD_REACTION_STOPS = {atlas(305, 279): .90, atlas(334, 396): 0.}
 
 
-def lane_aim(position, start, end, *, entry_turn=False, outgoing=None, heading=None):
+def lane_aim(position, start, end, *, entry_turn=False, outgoing=None, heading=None, lookahead=.025):
     """Aim ahead of the projection on the ordered lane, clamped at its next bend."""
     progress = segment_progress(position, start, end)
     length = distance(start, end)
@@ -40,8 +40,8 @@ def lane_aim(position, start, end, *, entry_turn=False, outgoing=None, heading=N
         # to a bend that has already passed beside the car.
         to_bend = (1 - progress["t_clamped"]) * length
         outgoing_length = distance(end, outgoing)
-        if to_bend < .025 and outgoing_length:
-            t = min(1., (.025 - to_bend) / outgoing_length)
+        if to_bend < lookahead and outgoing_length:
+            t = min(1., (lookahead - to_bend) / outgoing_length)
             return tuple(a + t * (b - a) for a, b in zip(end, outgoing))
     if not length or progress["deviation"] <= (.006 if entry_turn else .012):
         return end
@@ -279,8 +279,9 @@ async def cruise_leg(
                         waypoint_recoveries += 1
                         recent_positions.clear()
                         aim = lane_aim(current_pos, seg_start, target, entry_turn=entry_turn,
-                                       outgoing=None if parking or southeast_approach else next_point,
-                                       heading=current_heading if leg.terrain == "road" and not bridge else None)
+                                       outgoing=None if parking else next_point,
+                                       heading=current_heading if leg.terrain == "road" and not (bridge or southeast_approach) else None,
+                                       lookahead=.034 if southeast_approach else .025)
                         error = angle_diff_deg(bearing_deg(current_pos, aim), current_heading) if current_heading is not None else 0.
                         steering = ("d" if error > 0 else "a") if abs(error) > 8 else None
                         stalled_speed = getattr(game, "gate_speed_band", None)
@@ -313,6 +314,8 @@ async def cruise_leg(
                                 elif bridge:
                                     await pulse_throttle(game, .55, coast_sec, steer_key=steering, steer_seconds=.28)
                                     game.ctx.log("桥面车位停滞，补油 0.55 秒回正")
+                                elif southeast_approach and abs(error) > 30:
+                                    await pulse_throttle(game, .42, coast_sec, steer_key=steering, steer_seconds=.42)
                                 elif leg.terrain == "road" and not (downhill or entry_turn or near_parking):
                                     # Four separate starts lose momentum on the camp inclines.
                                     await pulse_throttle(game, .68, coast_sec, steer_key=steering,
@@ -345,8 +348,9 @@ async def cruise_leg(
 
                 anchor = current_pos or seg_start
                 aim = lane_aim(anchor, seg_start, target, entry_turn=entry_turn,
-                               outgoing=None if parking or southeast_approach else next_point,
-                               heading=current_heading if leg.terrain == "road" and not bridge else None)
+                               outgoing=None if parking else next_point,
+                               heading=current_heading if leg.terrain == "road" and not (bridge or southeast_approach) else None,
+                               lookahead=.034 if southeast_approach else .025)
                 target_bearing = bearing_deg(anchor, aim)
                 if current_heading is None:
                     await safe_abort(game, "overworld_v2_vehicle_heading_unknown", "未确认警车车头朝向", leg=leg)

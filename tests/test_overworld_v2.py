@@ -392,6 +392,16 @@ def test_northeast_bridge_approach_steers_back_into_forward_lane():
     assert aim[1] > car[1]
 
 
+def test_southeast_bridge_turn_starts_before_the_edge_of_the_road():
+    road = routes.build_route()[7]
+    start, bend, mouth = road.points[1:4]
+    car = (.868, .682)
+    aim = driving.lane_aim(car, start, bend, outgoing=mouth, lookahead=.034)
+
+    assert routes.segment_progress(aim, bend, mouth)["t_raw"] > 0
+    assert routes.bearing_deg(car, aim) > routes.bearing_deg(car, bend)
+
+
 @pytest.mark.asyncio
 async def test_patrol_keeps_forward_progress_after_a_downhill_pose_gap(monkeypatch):
     monkeypatch.setattr(driving.asyncio, "sleep", AsyncMock())
