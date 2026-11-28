@@ -353,10 +353,9 @@ async def stage_set_camp_time(game, *, target_hour: int = 10, weather: str | Non
     while time.monotonic() < close_deadline:
         if field_hud(reference(await game.frame(fresh=True))):
             break
-        if await game.find("时间系统", TIME_TITLE_ROI, contains=True, fresh=True):
-            await game.tap(.955, .058, settle=1.5)
-        else:
-            await game.press("Escape", settle=.7)
+        # Escape closes both the clock and the phone. The clock's visible ×
+        # has ignored mouse clicks in the cloud client even after the animation.
+        await game.press("Escape", settle=.7)
     else:
         await safe_abort(game, "map_not_ready", "调时后未确认已返回大世界",
                          evidence_label="overworld_v2_time_exit_failed")
