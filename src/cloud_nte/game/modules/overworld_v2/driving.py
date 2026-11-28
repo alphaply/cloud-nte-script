@@ -28,8 +28,8 @@ def lane_aim(position, start, end, *, entry_turn=False, outgoing=None, heading=N
     length = distance(start, end)
     if outgoing is not None and heading is not None and not entry_turn:
         next_lane = segment_progress(position, end, outgoing)
-        if (0 < next_lane["t_raw"] < 1 and next_lane["deviation"] < .04
-                and next_lane["deviation"] + .008 < distance(position, end)
+        if (.15 < next_lane["t_raw"] < 1 and next_lane["deviation"] < .04
+                and next_lane["deviation"] + .004 < distance(position, end)
                 and abs(angle_diff_deg(bearing_deg(end, outgoing), heading)) < 55):
             # Rejoin the current direction after drifting wide of the bend.
             next_length = distance(end, outgoing)
