@@ -10,10 +10,11 @@ import cv2
 
 from cloud_nte.game.modules.overworld.overworld_navigation import reference
 from cloud_nte.runtime.browser import TaskError
-from .routes import Point, RouteLeg, angle_diff_deg, bearing_deg, distance, segment_progress
+from .routes import GATE, INNER_FORK, Point, RouteLeg, angle_diff_deg, bearing_deg, distance, segment_progress
 from .vision import (
     centered_road_map_fix, cruiser_speed_band, detect_vehicle_hud, police_driver_meter,
-    south_gate_map_fix, stopped_police_meter, vehicle_landmark_fix, vehicle_minimap_fix, vehicle_minimap_step,
+    south_gate_map_fix, south_gate_marker_below_arrow, stopped_police_meter, vehicle_landmark_fix,
+    vehicle_minimap_fix, vehicle_minimap_step,
 )
 
 
@@ -157,6 +158,10 @@ async def read_vehicle_pose(game, *, last_position=None, map_fallback=False, pat
             point = tuple(value + offset for value, offset in zip(point, calibration[1]))
     else:
         point = vehicle_landmark_fix(pixels)
+    if point is None and not patrol and last_position is not None:
+        x, y = last_position
+        if abs(x - GATE[0]) < .055 and INNER_FORK[1] - .025 <= y <= GATE[1] + .105:
+            point = south_gate_marker_below_arrow(pixels)
     if point is None and last_position is not None:
         point = vehicle_minimap_fix(pixels, last_position)
     bearing = arrow(pixels, (156,138))

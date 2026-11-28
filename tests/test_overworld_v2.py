@@ -29,6 +29,27 @@ def test_sunlit_north_slope_dashboard_still_reports_zero():
     assert vision.cruiser_speed_band(frame) == "zero"
 
 
+@pytest.mark.parametrize(("sample", "offset"), [
+    ("round92_south_gate_before", None),
+    ("round92_south_gate_overlap", None),
+    ("round92_south_gate_after", 7),
+    ("round93_south_gate_after", 6),
+])
+def test_gate_marker_recovers_as_it_emerges_behind_the_arrow(sample, offset):
+    from pathlib import Path
+
+    import cv2
+
+    fixture = Path(__file__).parent / "fixtures" / "overworld_v2" / f"{sample}.png"
+    frame = _blank_frame()
+    frame[143:174, 137:176] = cv2.imread(str(fixture))
+    pose = vision.south_gate_marker_below_arrow(frame)
+    if offset is None:
+        assert pose is None
+    else:
+        assert pose == pytest.approx((routes.GATE[0], routes.GATE[1] - offset / 230))
+
+
 def _draw_party_portraits(frame: np.ndarray, *, alive_slots: tuple[bool, bool, bool, bool], active_slot: int | None = 1):
     """Paint synthetic portrait arcs matching `combat_hud.portrait_state` geometry."""
     slot_y = (247, 380, 513, 646)

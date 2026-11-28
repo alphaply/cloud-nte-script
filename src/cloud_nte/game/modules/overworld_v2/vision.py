@@ -16,6 +16,7 @@ import numpy as np
 from cloud_nte.game.combat.combat_hud import bar_health, portrait_state
 from cloud_nte.game.common.visual import Region, TextHit, normalized_text
 from cloud_nte.game.modules.overworld.overworld_navigation import reference
+from .routes import GATE
 
 # Normalized (x, y, width, height) ROIs on the 1920x1080 reference frame.
 QUEST_TITLE_ROI: Region = (0.035, 0.012, 0.12, 0.10)
@@ -1220,6 +1221,25 @@ def vehicle_landmark_fix(pixels, *, with_name=False):
             point = world[0]-dx/230, world[1]-dy/230
             return (name, point) if with_name else point
     return None
+
+
+def south_gate_marker_below_arrow(pixels):
+    """Read the visible lower half as the south gate emerges behind the player arrow."""
+    icon = _scene_template("south_gate_icon.png")
+    lower = icon[icon.shape[0] // 2:]
+    # At the gate the arrow overlays the top of the marker; search just below it.
+    roi = pixels[143:174, 137:176]
+    gray = cv2.cvtColor(roi, cv2.COLOR_BGR2GRAY)
+    _, score, _, (x, y) = cv2.minMaxLoc(cv2.matchTemplate(gray, lower, cv2.TM_CCOEFF_NORMED))
+    if score < .60:
+        return None
+    b, g, r = cv2.split(roi[y:y+lower.shape[0], x:x+lower.shape[1]].astype(np.int16))
+    violet = (b > g + 9) & (r > g + 6) & (b > 47) & (r > 37)
+    if np.count_nonzero(violet) < 7:
+        return None
+    dx = x + 137 + icon.shape[1] / 2 - 156
+    dy = y + 143 - 138
+    return GATE[0] - dx / 230, GATE[1] - dy / 230
 
 
 def vehicle_minimap_fix(pixels, prior, *, radius=.14):

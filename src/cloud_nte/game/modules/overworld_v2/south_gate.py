@@ -15,7 +15,9 @@ from .routes import GATE, INNER_FORK, SOUTH_APPROACH, angle_diff_deg, atlas, bea
 from .vehicle_control import (
     _brake_to_rest, _on_outgoing_road, _roadside_pose, pulse_throttle, read_vehicle_pose, safe_abort, vehicle_map_fix,
 )
-from .vision import cruiser_speed_band, detect_vehicle_hud, find_cruiser, police_driver_meter, stopped_police_meter, vehicle_landmark_fix, vehicle_minimap_fix, vehicle_minimap_step
+from .vision import (cruiser_speed_band, detect_vehicle_hud, find_cruiser, police_driver_meter,
+                     south_gate_marker_below_arrow, stopped_police_meter, vehicle_landmark_fix,
+                     vehicle_minimap_fix, vehicle_minimap_step)
 
 
 async def _gate_road_pose(game, previous):
@@ -99,7 +101,8 @@ async def _park_at_fork(game, point, heading):
         frame = await game.frame(fresh=True)
         pixels = reference(frame)
         zero = stopped_police_meter(pixels)
-        fix = vehicle_landmark_fix(pixels) or vehicle_minimap_fix(pixels, point)
+        fix = (vehicle_landmark_fix(pixels) or south_gate_marker_below_arrow(pixels)
+               or vehicle_minimap_fix(pixels, point))
         if zero and fix is None:
             fix, heading = await vehicle_map_fix(game)
         if fix is not None and not _at_fork(fix):
