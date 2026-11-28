@@ -106,6 +106,25 @@ def launch_reference(pixels, pose):
     return pose, mini, bias
 
 
+async def set_patrol_reference(game, position, heading):
+    """Calibrate the minimap from a parked patrol starting position."""
+    game.patrol_landmark_offset = None
+    game.gate_previous_mini = None
+    game.gate_heading_bias = 0.
+    for _ in range(8):
+        pixels = reference(await game.frame(fresh=True))
+        if stopped_police_meter(pixels):
+            _, game.gate_previous_mini, game.gate_heading_bias = launch_reference(pixels, (position, heading))
+            game.gate_last_fix_at = time.monotonic()
+            landmark = vehicle_landmark_fix(pixels, with_name=True)
+            if landmark and distance(position, landmark[1]) <= .04:
+                offset = tuple(a - b for a, b in zip(position, landmark[1]))
+                game.patrol_landmark_offset = landmark[0], offset
+                game.ctx.log(f"起点标定，小地图车位修正 {offset[0]:+.3f},{offset[1]:+.3f}，车头修正 {game.gate_heading_bias:+.0f}°")
+            return
+        await asyncio.sleep(.12)
+
+
 async def read_vehicle_pose(game, *, last_position=None, map_fallback=False, patrol=False):
     from cloud_nte.game.modules.overworld.overworld_patrol import arrow
     frame = await game.frame(fresh=True)

@@ -373,6 +373,27 @@ async def test_gate_probe_crossing_does_not_turn_back_to_fork(monkeypatch):
 
 
 @pytest.mark.asyncio
+async def test_patrol_start_calibrates_the_minimap_against_stopped_map_pose(monkeypatch):
+    game = _make_fake_game()
+    game.patrol_landmark_offset = ("old_landmark", (.1, .1))
+    expected = (.475, .916)
+    uncalibrated = (.472, .901)
+    monkeypatch.setattr(vehicle_control, "stopped_police_meter", lambda _: True)
+    def landmark(_, *, with_name):
+        assert with_name
+        return "gate", uncalibrated
+    monkeypatch.setattr(vehicle_control, "vehicle_landmark_fix", landmark)
+    monkeypatch.setattr(vehicle_control, "cruiser_speed_band", lambda _: "zero")
+
+    await vehicle_control.set_patrol_reference(game, expected, 273.)
+    position, _, seated = await vehicle_control.read_vehicle_pose(game, last_position=expected, patrol=True)
+
+    assert seated and position == pytest.approx(expected)
+    assert game.patrol_landmark_offset[0] == "gate"
+    game.press.assert_not_awaited()
+
+
+@pytest.mark.asyncio
 async def test_patrol_coasts_on_straight_and_brakes_near_parking(monkeypatch):
     monkeypatch.setattr(driving.asyncio, "sleep", AsyncMock())
     game = _make_fake_game()

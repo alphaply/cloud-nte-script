@@ -9,7 +9,7 @@ from cloud_nte.game.modules.overworld.overworld_navigation import reference
 from cloud_nte.runtime.browser import TaskError
 from cloud_nte.game.inspection.control import InspectionControl
 from .routes import angle_diff_deg, bearing_deg, distance
-from .vehicle_control import _brake_to_rest, launch_reference, patrol_start_taps, vehicle_map_fix
+from .vehicle_control import _brake_to_rest, patrol_start_taps, set_patrol_reference, vehicle_map_fix
 
 
 class PatrolSamplingControl(InspectionControl):
@@ -151,22 +151,8 @@ async def survey_lane(game, leg, first, last):
     pos, heading = await vehicle_map_fix(game)
     game.patrol_last_map_recovery = None
     game.patrol_map_relocalizations = 0
-    # Share the task's rolling controller. Intermediate bends only guide steering.
-    from .vision import stopped_police_meter, vehicle_landmark_fix
-    for _ in range(12):
-        pixels = reference(await game.frame(fresh=True))
-        if stopped_police_meter(pixels):
-            _, game.gate_previous_mini, game.gate_heading_bias = launch_reference(pixels, (pos, heading))
-            game.gate_last_fix_at = time.monotonic()
-            game.patrol_odometry_distance = 0.
-            landmark = vehicle_landmark_fix(pixels, with_name=True)
-            if landmark:
-                offset = tuple(a - b for a, b in zip(pos, landmark[1]))
-                if distance(pos, landmark[1]) <= .04:
-                    game.patrol_landmark_offset = landmark[0], offset
-                    game.ctx.log(f"停车对照大小地图，地标修正 {offset[0]:+.3f},{offset[1]:+.3f}，车头修正 {game.gate_heading_bias:+.0f}°")
-            break
-        await asyncio.sleep(.12)
+    game.patrol_odometry_distance = 0.
+    await set_patrol_reference(game, pos, heading)
     from dataclasses import replace
     from .driving import cruise_leg
     road = replace(leg, points=leg.points[:last + 1])

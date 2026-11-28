@@ -31,7 +31,7 @@ from cloud_nte.game.modules.overworld.overworld_progress import periods, total_d
 from .departure import boarding_departure, departure_mode, reverse_and_stop, start_toward_camp
 from .driving import CruiseResult, cruise_route
 from .south_gate import drive_to_camp_gate
-from .vehicle_control import _brake_to_rest, launch_reference, safe_abort, vehicle_map_fix
+from .vehicle_control import _brake_to_rest, launch_reference, safe_abort, set_patrol_reference, vehicle_map_fix
 from cloud_nte.game.modules.overworld_v2.routes import GATE, RouteLeg, bearing_deg, build_route, distance, segment_progress, south_exit_leg
 from cloud_nte.game.modules.overworld_v2.vision import (
     EXIT_CONFIRM_ROI,
@@ -1336,6 +1336,8 @@ async def stage_drive_to_gate_and_patrol(
     game.patrol_last_map_recovery = None
     game.patrol_odometry_distance = 0.
     game.patrol_map_relocalizations = 0
+    if gate.get("heading") is not None:
+        await set_patrol_reference(game, tuple(gate["gate"]), gate["heading"])
 
     legs: list[RouteLeg] = build_route(
         include_northwest=settings.include_northwest,
@@ -1903,17 +1905,7 @@ async def survey(game, command: dict | None) -> dict:
                 else:
                     await game.capture_evidence("police_fork_start_meter", fresh=False, required=True)
                     raise TaskError("overworld_v2_fork_start", "未确认岔口车辆零速")
-                from .vehicle_control import read_vehicle_pose
-                from .routes import INNER_FORK
-                position, heading, seated = await read_vehicle_pose(game, last_position=INNER_FORK)
-                if not seated or position is None or heading is None:
-                    position, heading = await vehicle_map_fix(game)
-                    # The map can fade after Escape. Wait here before handing
-                    # the first lane to the driving loop.
-                    for _ in range(8):
-                        if stopped_police_meter(reference(await game.frame(fresh=True))):
-                            break
-                        await asyncio.sleep(.15)
+                position, heading = await vehicle_map_fix(game)
                 if not _at_fork(position):
                     raise TaskError("overworld_v2_fork_start", "当前车位在岔口之外", details={"position": position})
                 parked_gate = {"gate": position, "heading": heading, "stopped": True}
