@@ -374,14 +374,27 @@ async def cruise_leg(
                 near_stop = (target == INNER_FORK and until_target < .06) or (
                     (parking or reaction_stop) and until_target < bend_radius + max(.012, 2 * step)
                 )
+                rolling_without_meter = entry_lane and speed == "unknown" and step >= .005
                 turn_time = min(.50, abs(delta)*steer_gain/100)
                 if abs(delta) > 60 and not bridge and leg.terrain != "water_crossing" and speed in ("zero", "1-9"):
                     turn_time = min(1.15, abs(delta)/95)
-                if speed in ("10-19", "20+"):
-                    if speed == "20+" or near_bend or bridge or downhill or entry_lane or near_stop or abs(delta) >= 35:
+                if entry_lane and (speed in ("10-19", "20+") or rolling_without_meter):
+                    brake_seconds = .22 if speed == "20+" else (.16 if steer_key else .10)
+                    # Reduce speed as the wheels turn. Delaying the steering until
+                    # after the brake leaves the car sliding past the entry bend.
+                    ctl = game.browser.input
+                    if steer_key:
+                        await ctl.key_down(steer_key)
+                    try:
+                        await ctl.hold("Space", brake_seconds)
+                        await asyncio.sleep(max(0., turn_time - brake_seconds))
+                    finally:
+                        if steer_key:
+                            await ctl.key_up(steer_key)
+                    await asyncio.sleep(coast_sec)
+                elif speed in ("10-19", "20+"):
+                    if speed == "20+" or near_bend or bridge or downhill or near_stop or abs(delta) >= 35:
                         brake_seconds = .18 if speed == "20+" or near_bend or bridge or downhill else .09
-                        if entry_lane and speed == "10-19":
-                            brake_seconds = .12
                         if speed == "20+" and leg.terrain == "road" and (near_bend or abs(delta) >= 55):
                             brake_seconds = .32
                         await game.browser.input.hold("Space", brake_seconds)

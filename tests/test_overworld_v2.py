@@ -410,14 +410,15 @@ async def test_patrol_coasts_on_straight_and_brakes_near_parking(monkeypatch):
 
 
 @pytest.mark.asyncio
-async def test_patrol_takes_the_first_camp_bend_at_rolling_crawl_speed(monkeypatch):
+@pytest.mark.parametrize("second_speed", ["1-9", "unknown"])
+async def test_patrol_takes_the_first_camp_bend_at_rolling_crawl_speed(monkeypatch, second_speed):
     from dataclasses import replace
 
     game = _make_fake_game()
     monkeypatch.setattr(driving.asyncio, "sleep", AsyncMock())
     leg = routes.build_route()[0]
     leg = replace(leg, points=leg.points[:4])
-    readings = iter([((.459, .909), 307., "10-19"), ((.452, .901), 318., "1-9"), (leg.end, 325., "1-9")])
+    readings = iter([((.459, .909), 307., "10-19"), ((.452, .901), 318., second_speed), (leg.end, 325., "1-9")])
 
     async def pose(game, *, last_position):
         position, heading, game.gate_speed_band = next(readings)
@@ -426,7 +427,9 @@ async def test_patrol_takes_the_first_camp_bend_at_rolling_crawl_speed(monkeypat
     result = await driving.cruise_leg(game, leg, first_waypoint=3, pose_reader=pose)
 
     assert result.completed
-    assert ("Space", .12) in game.browser.input.held_log
+    brakes = [seconds for key, seconds in game.browser.input.held_log if key == "Space"]
+    assert brakes[0] == .16
+    assert len(brakes) == (2 if second_speed == "unknown" else 1)
     assert "w" not in game.browser.input.key_downs
 
 
