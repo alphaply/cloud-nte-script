@@ -181,6 +181,7 @@ async def read_vehicle_pose(game, *, last_position=None, map_fallback=False, pat
             game.patrol_odometry_distance = 0.
             game.patrol_last_map_recovery = point
             game.patrol_map_relocalizations = getattr(game, "patrol_map_relocalizations", 0) + 1
+            game.ctx.log(f"巡场定位恢复 #{game.patrol_map_relocalizations}，车位 {point[0]:.3f},{point[1]:.3f}")
             game.gate_speed_band = "zero"
         else:
             game.gate_heading_bias = 0.

@@ -174,7 +174,7 @@ async def cruise_leg(
                 if pose_reader is None:
                     last_map_recovery = getattr(game, "patrol_last_map_recovery", None)
                     can_relocalize = (last_map_recovery is None or current_pos is None
-                                      or distance(last_map_recovery, current_pos) >= .025)
+                                      or distance(last_map_recovery, current_pos) >= .015)
                     pos, heading, in_vehicle = await read_vehicle_pose(game, last_position=current_pos,
                                                                        map_fallback=consecutive_misses >= 5 and can_relocalize,
                                                                        patrol=True)

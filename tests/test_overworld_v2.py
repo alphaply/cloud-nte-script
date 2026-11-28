@@ -538,7 +538,8 @@ async def test_patrol_does_not_turn_back_after_three_short_bends(monkeypatch):
 
 
 @pytest.mark.asyncio
-async def test_patrol_stops_after_repeated_pose_loss_at_same_map_fix(monkeypatch):
+@pytest.mark.parametrize("movement", [0, .018])
+async def test_patrol_only_reopens_the_map_after_renewed_pose_loss_and_movement(monkeypatch, movement):
     game = _make_fake_game()
     leg = routes.build_route()[2]
     game.patrol_last_map_recovery = leg.start
@@ -547,11 +548,12 @@ async def test_patrol_stops_after_repeated_pose_loss_at_same_map_fix(monkeypatch
     monkeypatch.setattr(driving, "read_vehicle_pose", read_pose)
     monkeypatch.setattr(driving, "_brake_to_rest", brake)
 
+    start = leg.start[0] + movement, leg.start[1]
     with pytest.raises(TaskError) as error:
-        await driving.cruise_leg(game, leg, start_position=leg.start)
+        await driving.cruise_leg(game, leg, start_position=start)
 
     assert error.value.code == "overworld_v2_position_unknown"
-    assert all(not sample.kwargs["map_fallback"] for sample in read_pose.await_args_list)
+    assert sum(sample.kwargs["map_fallback"] for sample in read_pose.await_args_list) == (1 if movement else 0)
     brake.assert_awaited_once_with(game, "Space")
 
 
