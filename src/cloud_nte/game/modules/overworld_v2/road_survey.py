@@ -131,7 +131,7 @@ async def sample_drive(game, gear, steer, seconds, waypoint=None, taps=1, groups
         bands.append(band)
         if waypoint and band == "1-9":
             await asyncio.sleep(.30)
-        await _brake_to_rest(game, "Space")
+        await _brake_to_rest(game, "ShiftLeft")
         if band != "1-9":
             break
     (samples / f"{stamp}-meter.png").write_bytes(cv2.imencode(".png", rolling[920:1020,750:1120])[1].tobytes())
@@ -146,7 +146,7 @@ async def sample_drive(game, gear, steer, seconds, waypoint=None, taps=1, groups
 
 
 async def sample_brake_gate(game, gear):
-    """Observe whether Space overrides a held accelerator, including re-engaging the brake."""
+    """Measure how the handbrake affects a continuously held accelerator."""
     from .vision import cruiser_speed_band, stopped_police_meter
 
     if gear not in ("w", "s"):
@@ -157,30 +157,33 @@ async def sample_brake_gate(game, gear):
     ctl = game.browser.input
     frames = {}
     try:
-        await ctl.key_down("Space")
+        await ctl.key_down("ShiftLeft")
         await ctl.key_down(gear)
         await asyncio.sleep(.40)
         frames["brake_held"] = await game.frame(fresh=True)
         if cruiser_speed_band(reference(frames["brake_held"])) == "zero":
-            await ctl.key_up("Space")
+            await ctl.key_up("ShiftLeft")
             try:
-                await asyncio.sleep(.36)
-                async with asyncio.timeout(.25):
+                await asyncio.sleep(.48)
+                async with asyncio.timeout(.55):
                     frames["brake_released"] = await game.frame(fresh=True)
             except TimeoutError:
                 pass
             finally:
-                await ctl.key_down("Space")
+                await ctl.key_down("ShiftLeft")
             await asyncio.sleep(.40)
             frames["brake_reapplied"] = await game.frame(fresh=True)
+            if not stopped_police_meter(reference(frames["brake_reapplied"])):
+                await asyncio.sleep(.50)
+                frames["brake_settled"] = await game.frame(fresh=True)
     finally:
         await ctl.release()
-    await _brake_to_rest(game, "Space")
+    await _brake_to_rest(game, "ShiftLeft")
     bands = {phase: cruiser_speed_band(reference(frame)) for phase, frame in frames.items()}
     stamp = time.time_ns()
     evidence = {phase: await game.capture_evidence(f"patrol_brake_{stamp}_{phase}", frame=frame, required=True)
                 for phase, frame in frames.items()}
-    game.ctx.log(f"原地油门刹车测试，{gear.upper()} 保持，仪表 {bands}")
+    game.ctx.log(f"原地手刹测试，{gear.upper()} 保持，仪表 {bands}")
     return {"stage": "manual_drive", "gear": gear, "speed_bands": bands, "evidence": evidence}
 
 
@@ -198,7 +201,7 @@ async def survey_lane(game, leg, first, last):
     result = await cruise_leg(game, road, first_waypoint=first, start_position=pos,
                               initial_heading=heading, stop_at_end=True,
                               outgoing_point=leg.points[last + 1] if last + 1 < len(leg.points) else None)
-    await _brake_to_rest(game, "Space")
+    await _brake_to_rest(game, "ShiftLeft")
     pos, heading = await vehicle_map_fix(game)
     error = distance(pos, road.end)
     evidence = await game.capture_evidence(f"police_road_{leg.index}_{last}", fresh=True, required=True)

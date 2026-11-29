@@ -128,7 +128,7 @@ async def set_patrol_reference(game, position, heading):
 
 async def relocalize_patrol(game, *, parked=False):
     if not parked:
-        await _brake_to_rest(game, "Space")
+        await _brake_to_rest(game, "ShiftLeft")
     point, heading = await vehicle_map_fix(game)
     await set_patrol_reference(game, point, heading)
     game.patrol_odometry_distance = 0.
@@ -193,7 +193,7 @@ async def read_vehicle_pose(game, *, last_position=None, map_fallback=False, pat
         if patrol:
             point, heading = await relocalize_patrol(game)
         else:
-            await game.browser.input.hold("Space", .35)
+            await game.browser.input.hold("ShiftLeft", .35)
             point, heading = await vehicle_map_fix(game)
             game.gate_heading_bias = 0.
             game.gate_previous_mini = None

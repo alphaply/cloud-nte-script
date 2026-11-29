@@ -115,7 +115,7 @@ async def reverse_and_stop(game, pixels, *, initial_pose=None):
         if rolling and (speed == "zero" or still >= 2):
             exit_reason = "倒车曾有速度，现已停住，松 S 驶离"
             break
-    stopped = await _brake_to_rest(game, "Space")
+    stopped = await _brake_to_rest(game, "ShiftLeft")
     game.ctx.log(f"{exit_reason}，末次车头 {current_heading}°，切前进挡点油")
     return stopped, {"initial_heading": heading, "final_heading": current_heading,
                      "reverse_steer": side, "steer_seconds": turn_time, "reason": exit_reason,
