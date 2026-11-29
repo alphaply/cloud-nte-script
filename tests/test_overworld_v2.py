@@ -2132,6 +2132,13 @@ def test_fork_accepts_west_branch_without_turning_back_to_pin():
     assert not south_gate._at_fork((.25, .79))
 
 
+def test_fork_accepts_the_surveyed_inside_staging_pose_without_stopping_on_the_gate():
+    assert south_gate._at_fork((.5139462348, .9607058197))  # Manual checkpoint before the west turn.
+    assert south_gate._at_fork((.5231142947, .9613966088))  # First inside fix in round 96.
+    assert not south_gate._at_fork((.5194, .973))
+    assert not south_gate._at_fork((.537, .9607))
+
+
 @pytest.mark.asyncio
 async def test_gate_eases_off_before_the_door_and_powers_the_slope_if_speed_drops(monkeypatch):
     game = _make_fake_game()

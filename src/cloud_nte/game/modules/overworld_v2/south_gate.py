@@ -20,6 +20,9 @@ from .vision import (cruiser_speed_band, detect_vehicle_hud, find_cruiser, polic
                      south_gate_marker_below_arrow, stopped_police_meter, vehicle_landmark_fix,
                      vehicle_minimap_fix, vehicle_minimap_step)
 
+# The manual run stopped here, inside the gate just before turning left at the fork.
+FORK_APPROACH = (.514, .961)
+
 
 async def _gate_map_fix(game):
     point, heading = await vehicle_map_fix(game)
@@ -80,7 +83,8 @@ def _approach_target(point, fast):
 def _at_fork(point):
     # The west branch immediately beyond the fork also provides a stopping area.
     west_branch = atlas(310, 593)  # Calibrated gate-arrival corridor on the west branch.
-    return (distance(point, INNER_FORK) < .024 or
+    approach_stop = point[1] < GATE[1] - .016 and distance(point, FORK_APPROACH) <= .012
+    return (approach_stop or distance(point, INNER_FORK) < .024 or
             (point[1] < GATE[1] - .02 and _on_outgoing_road(point, INNER_FORK, west_branch, .022)))
 
 
