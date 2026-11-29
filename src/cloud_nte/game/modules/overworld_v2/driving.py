@@ -313,10 +313,14 @@ async def cruise_leg(
                     consecutive_misses = 0
                     prev_pos = current_pos
                     current_pos = pos
-                    if reverse_origin is not None:
+                    after_reverse = reverse_origin is not None
+                    if after_reverse:
                         dx, dy = (p - b for p, b in zip(pos, reverse_origin))
                         game.ctx.log(f"巡场 {leg.index} 段折点 {wp_idx} 倒车后，车位 {pos[0]:.3f},{pos[1]:.3f}，"
                                      f"位移 {dx:+.3f},{dy:+.3f}")
+                        if fork_lane_corner and distance(pos, reverse_origin) >= .008:
+                            # A real retreat needs one forward attempt from its new position.
+                            waypoint_recoveries = min(waypoint_recoveries, max_stuck_retries - 1)
                         reverse_origin = None
                     if heading is not None:
                         current_heading = heading
@@ -325,7 +329,9 @@ async def cruise_leg(
                     exit_heading = current_heading
                     if fork_lane_corner:
                         # A rolling car can enter the adjacent lane before its nose aligns with it.
-                        if prev_pos is not None and .004 <= distance(prev_pos, pos) < .075:
+                        if after_reverse:
+                            fork_motion_heading = None
+                        elif prev_pos is not None and .004 <= distance(prev_pos, pos) < .075:
                             fork_motion_heading = bearing_deg(prev_pos, pos)
                         elif getattr(game, "gate_speed_band", None) == "zero":
                             fork_motion_heading = None
@@ -351,7 +357,8 @@ async def cruise_leg(
                         outgoing_heading = bearing_deg(target, next_point)
                         if (fork_lane_corner and exit_heading is not None
                                 and abs(angle_diff_deg(outgoing_heading, exit_heading)) < 70):
-                            exit_width = max(exit_width, .020)
+                            fork_exit_width = .012 if distance(target, next_point) <= .014 else .020
+                            exit_width = max(exit_width, fork_exit_width)
                         if (leg.terrain == "road" and (not bridge or bridge_exit) and not narrow_approach
                                 and not entry_turn and not entry_lane and bend < 65
                                 and current_heading is not None
@@ -460,7 +467,7 @@ async def cruise_leg(
                                     game.ctx.log(f"桥面车位停滞，补油 {gas:.2f} 秒回正")
                                 elif narrow_approach and abs(error) > 30:
                                     await pulse_throttle(game, .42, coast_sec, steer_key=steering, steer_seconds=.42)
-                                elif at_entry and (entry_turn or abs(error) >= 45):
+                                elif fork_lane_corner or (at_entry and (entry_turn or abs(error) >= 45)):
                                     gas = .64 if abs(error) >= 45 else .54
                                     await _patrol_power(game, "w", gas, steer=steering)
                                     await asyncio.sleep(coast_sec)
@@ -542,6 +549,9 @@ async def cruise_leg(
                     recent_positions.clear()
                 elif sharp_fork_turn and speed == "zero":
                     await _creep_through_fork(game, steer_key)
+                elif fork_lane_corner and not entry_turn and speed == "zero" and abs(delta) < 45:
+                    await _patrol_power(game, "w", .62, steer=steer_key)
+                    await asyncio.sleep(coast_sec)
                 elif entry_turn and wp_idx == 1 and speed == "zero" and abs(delta) < 45:
                     await _patrol_power(game, "w", .48, steer=steer_key)
                     await asyncio.sleep(coast_sec)

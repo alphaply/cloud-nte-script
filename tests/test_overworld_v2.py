@@ -636,6 +636,45 @@ async def test_round110_fork_brakes_for_right_turn_or_backs_up_if_already_off_ro
 
 
 @pytest.mark.asyncio
+async def test_round111_fork_does_not_advance_from_the_grass_beside_short_corner(monkeypatch):
+    from dataclasses import replace
+
+    game = _make_fake_game()
+    game.gate_speed_band = "zero"
+    original = routes.build_route()[0]
+    leg = replace(original, points=original.points[3:6])
+    off_road = (.427, .852)
+    readings = AsyncMock(side_effect=[(off_road, 13., True), (leg.points[1], 0., True), (leg.end, 315., True)])
+    creep = AsyncMock()
+    monkeypatch.setattr(driving, "_creep_through_fork", creep)
+
+    result = await driving.cruise_leg(game, leg, pose_reader=readings, start_position=off_road)
+
+    assert result.completed
+    creep.assert_awaited_once_with(game, "d")
+
+
+@pytest.mark.asyncio
+async def test_round111_fork_uses_one_traction_pulse_after_reversing_to_grass_edge(monkeypatch):
+    from dataclasses import replace
+
+    game = _make_fake_game()
+    game.gate_speed_band = "zero"
+    monkeypatch.setattr(driving.asyncio, "sleep", AsyncMock())
+    original = routes.build_route()[0]
+    leg = replace(original, points=original.points[4:7])
+    stopped = (.4228013, .8654155)
+    readings = AsyncMock(side_effect=[(stopped, 57., True), (leg.points[1], 315., True), (leg.end, 313., True)])
+    power = AsyncMock()
+    monkeypatch.setattr(driving, "_patrol_power", power)
+
+    result = await driving.cruise_leg(game, leg, pose_reader=readings, start_position=stopped)
+
+    assert result.completed
+    power.assert_awaited_once_with(game, "w", .62, steer="a")
+
+
+@pytest.mark.asyncio
 async def test_round102_southwest_slope_turns_before_the_corner_and_gets_initial_traction(monkeypatch):
     from dataclasses import replace
 
