@@ -56,7 +56,7 @@ async def _gate_road_pose(game, previous):
     await game.browser.input.key_up("w")
     missing = "车位" if point is None else "黄色箭头朝向"
     game.ctx.log(f"驾驶状态仍在，小地图缺少{missing}，重新标定车位和朝向")
-    await game.browser.input.hold("ShiftLeft", .38)
+    await game.browser.input.hold("Space", .38)
     point, heading = await _gate_map_fix(game)
     game.gate_pose_relocated = True
     return point, heading, True
@@ -137,7 +137,7 @@ def _recovery_course(point, heading, target, obstacle, previous_recovery):
 async def _park_at_fork(game, point, heading):
     previous = None
     for _ in range(8):
-        await game.browser.input.hold("ShiftLeft", .38)
+        await game.browser.input.hold("Space", .38)
         frame = await game.frame(fresh=True)
         pixels = reference(frame)
         zero = stopped_police_meter(pixels)
@@ -172,8 +172,8 @@ async def _back_away(game, obstacle, heading):
         fix = vehicle_landmark_fix(pixels) or vehicle_minimap_fix(pixels, obstacle)
         if fix is not None and distance(obstacle, fix) <= .12:
             clearance = (obstacle[0] - fix[0]) * math.sin(yaw) + (fix[1] - obstacle[1]) * math.cos(yaw)
-    await _brake_to_rest(game, "ShiftLeft")
-    game.ctx.log(f"倒车给 S {held:.2f} 秒，测得后移 {clearance:.3f} 地图单位，已松手刹")
+    await _brake_to_rest(game, "Space")
+    game.ctx.log(f"倒车给 S {held:.2f} 秒，测得后移 {clearance:.3f} 地图单位，已松刹车")
 
 
 async def drive_to_camp_gate(game, *, just_boarded=False, on_crossing: Callable[[dict], None] | None = None):
@@ -279,7 +279,7 @@ async def drive_to_camp_gate(game, *, just_boarded=False, on_crossing: Callable[
                     await ctl.key_up("w")
                     powered = False
                 if not doorway_map_checked:
-                    await _brake_to_rest(game, "ShiftLeft")
+                    await _brake_to_rest(game, "Space")
                     point, heading = await _gate_map_fix(game)
                     doorway_map_checked = True
                     if _mapped_inside_entrance(point):
@@ -316,7 +316,7 @@ async def drive_to_camp_gate(game, *, just_boarded=False, on_crossing: Callable[
                     else:
                         unmoved_backing += 1
                     if unmoved_backing == 4:
-                        await _brake_to_rest(game, "ShiftLeft")
+                        await _brake_to_rest(game, "Space")
                         point, heading = await _gate_map_fix(game)
                         if _mapped_inside_entrance(point):
                             passed_gate, wall_side, unmoved_backing = True, 0, 0
@@ -328,7 +328,7 @@ async def drive_to_camp_gate(game, *, just_boarded=False, on_crossing: Callable[
                     game.ctx.log(f"门外让出转弯距离，{'S' if moving_back else 'W'}+{(side or '—').upper()}，"
                                  f"距墙 {point[1]-GATE[1]:.3f}，离入口中线 {point[0]-SOUTH_GATE_ROAD_CENTER[0]:+.3f}")
                     continue
-                await _brake_to_rest(game, "ShiftLeft")
+                await _brake_to_rest(game, "Space")
                 point, heading, _ = await _gate_road_pose(game, point)
                 wall_side = 0
                 unmoved_backing = 0
@@ -386,7 +386,7 @@ async def drive_to_camp_gate(game, *, just_boarded=False, on_crossing: Callable[
                 if overshot_fork:
                     throttle = 0.
                     if not correcting_fork_overshoot:
-                        await _brake_to_rest(game, "ShiftLeft")
+                        await _brake_to_rest(game, "Space")
                         point, heading = await _gate_map_fix(game)
                         game.gate_speed_band = "zero"
                         if point[1] >= GATE[1]:
@@ -398,7 +398,7 @@ async def drive_to_camp_gate(game, *, just_boarded=False, on_crossing: Callable[
                         game.ctx.log("已越过岔口，停车定位后沿来路退回")
                         continue
                     if estimated or speed in ("10-19", "20+"):
-                        await ctl.hold("ShiftLeft", .28)
+                        await ctl.hold("Space", .28)
                     else:
                         reverse_error = angle_diff_deg(bearing_deg(point, INNER_FORK) + 180., heading)
                         reverse_side, reverse_turn = forward_steering(-reverse_error)
@@ -411,7 +411,7 @@ async def drive_to_camp_gate(game, *, just_boarded=False, on_crossing: Callable[
                             if reverse_side:
                                 await ctl.key_up(reverse_side)
                 elif speed == "20+":
-                    await ctl.hold("ShiftLeft", .24)
+                    await ctl.hold("Space", .24)
                     throttle = 0.
                 else:
                     throttle = .28 if speed in ("zero", "1-9", "unknown") else 0.
@@ -430,7 +430,7 @@ async def drive_to_camp_gate(game, *, just_boarded=False, on_crossing: Callable[
                     want_power = False
                     throttle = {"zero": .48, "1-9": .26}.get(speed, 0.)
                     if speed == "20+":
-                        await ctl.hold("ShiftLeft", .15)
+                        await ctl.hold("Space", .15)
                 elif easing_into_gate:
                     # Gate landmark fixes can lag behind the moving car. Limit
                     # each push so an old position cannot keep W down into the fork.
@@ -447,7 +447,7 @@ async def drive_to_camp_gate(game, *, just_boarded=False, on_crossing: Callable[
                 if easing_into_gate and not entry_brake_used and speed == "20+":
                     # The fork is only .049 map units past the gate. Bleed some
                     # speed while rolling uphill; low-speed frames still get W.
-                    await ctl.hold("ShiftLeft", .12)
+                    await ctl.hold("Space", .12)
                     entry_brake_used = True
                 if throttle:
                     await pulse_throttle(game, throttle, 0, steer_key=side, steer_seconds=steer_time)
@@ -473,7 +473,7 @@ async def drive_to_camp_gate(game, *, just_boarded=False, on_crossing: Callable[
                 else:
                     reverse_fork_misses += 1
                 if reverse_fork_misses >= 6:
-                    await _brake_to_rest(game, "ShiftLeft")
+                    await _brake_to_rest(game, "Space")
                     await safe_abort(game, "overworld_v2_fork_reverse_stalled", "倒车未能接近岔口，已停车留图", position=point)
             if not game.gate_pose_estimated and not relocated and _crossed_south_gate(previous, point):
                 passed_gate = True
@@ -483,7 +483,7 @@ async def drive_to_camp_gate(game, *, just_boarded=False, on_crossing: Callable[
                     powered = False
                 speed_at_crossing = game.gate_speed_band
                 if speed_at_crossing == "20+" or (speed_at_crossing != "zero" and _at_fork(point)):
-                    await ctl.hold("ShiftLeft", .38)
+                    await ctl.hold("Space", .38)
                 if crossing is None:
                     seat_at = getattr(game, "police_seated_at", None)
                     crossing = {"from": previous, "to": point, "at": crossed_at,

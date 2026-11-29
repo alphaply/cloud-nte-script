@@ -119,7 +119,7 @@ async def _patrol_power(game, key, seconds, *, steer=None):
         finally:
             await ctl.key_up(key)
         if not under_limit:
-            await ctl.hold("ShiftLeft", .14)
+            await ctl.hold("Space", .14)
     finally:
         if steer:
             await ctl.key_up(steer)
@@ -152,7 +152,7 @@ async def recover_from_stuck(
                 await ctl.key_up(steer_key)
     finally:
         await ctl.key_up("s")
-    await _brake_to_rest(game, "ShiftLeft")
+    await _brake_to_rest(game, "Space")
     game.ctx.log(f"营内脱困，倒车最多 {reverse_sec:.2f} 秒，方向 {steer_key.upper()}，已执行制动")
 
 
@@ -287,7 +287,7 @@ async def cruise_leg(
                 # Slow down even if this frame finishes a waypoint or loses the map fix.
                 speed = getattr(game, "gate_speed_band", "unknown")
                 if speed == "20+" or (pos is None and speed in PATROL_BRAKE_BANDS):
-                    await game.browser.input.hold("ShiftLeft", .22 if speed == "20+" else .10)
+                    await game.browser.input.hold("Space", .22 if speed == "20+" else .10)
 
                 if pos is not None:
                     remaining_attempts -= 1
@@ -408,7 +408,7 @@ async def cruise_leg(
                                 if fork_turn:
                                     reverse_seconds = .65
                                 if stalled_speed == "1-9":
-                                    await _brake_to_rest(game, "ShiftLeft")
+                                    await _brake_to_rest(game, "Space")
                                 await recover_from_stuck(
                                     game, stuck_recoveries, at_entry=at_entry, turn_error=error,
                                     reverse_sec=reverse_seconds,
@@ -421,9 +421,9 @@ async def cruise_leg(
                             else:
                                 near_parking = parking and distance(current_pos, target) < bend_radius * 1.5
                                 if bridge and stalled_after_gas and reverse_attempts == 0 and abs(error) >= 15:
-                                    await _brake_to_rest(game, "ShiftLeft")
+                                    await _brake_to_rest(game, "Space")
                                     await _patrol_power(game, "s", 1.45)
-                                    await _brake_to_rest(game, "ShiftLeft")
+                                    await _brake_to_rest(game, "Space")
                                     reverse_attempts += 1
                                     game.ctx.log("桥面驶离护栏，沿当前车轴短退后重新对线")
                                 elif bridge:
@@ -459,7 +459,7 @@ async def cruise_leg(
                     consecutive_misses += 1
                     if consecutive_misses >= 6:
                         if pose_reader is None:
-                            await _brake_to_rest(game, "ShiftLeft")
+                            await _brake_to_rest(game, "Space")
                         await safe_abort(
                             game,
                             "overworld_v2_position_unknown",
@@ -490,7 +490,7 @@ async def cruise_leg(
                     game.ctx.log("从实测停车位复现左转，驶入左支后核对位置")
                     await _replay_fork_turn(game)
                     if pose_reader is None:
-                        await _brake_to_rest(game, "ShiftLeft")
+                        await _brake_to_rest(game, "Space")
                         current_pos, current_heading = await relocalize_patrol(game, parked=True)
                     total_pulses += 1
                     continue
@@ -507,7 +507,7 @@ async def cruise_leg(
                 if (on_southwest_bend and abs(delta) >= 85 and speed in ("zero", "1-9")
                         and reverse_attempts == 0 and segment_progress(anchor, seg_start, target)["deviation"] > .020):
                     if speed == "1-9":
-                        await _brake_to_rest(game, "ShiftLeft")
+                        await _brake_to_rest(game, "Space")
                     await recover_from_stuck(game, stuck_recoveries + 1, turn_error=delta,
                                              reverse_sec=.85, steer_while_reversing=True)
                     reverse_attempts += 1
@@ -530,7 +530,7 @@ async def cruise_leg(
                         await ctl.key_down(steer_key)
                     try:
                         if speed != "20+":  # Already braked before advancing the waypoint.
-                            await ctl.hold("ShiftLeft", brake_seconds)
+                            await ctl.hold("Space", brake_seconds)
                         if steer_key:
                             await asyncio.sleep(max(0., turn_time - brake_seconds))
                     finally:
@@ -588,14 +588,14 @@ async def cruise_leg(
                         state={"target": list(target), "pulses": total_pulses},
                     )
             if leg.index == 1 and target == INNER_FORK and pose_reader is None:
-                await _brake_to_rest(game, "ShiftLeft")
+                await _brake_to_rest(game, "Space")
                 game.ctx.log("门内第一岔口停稳，从左支重新起步")
             if reaction_stop:
-                await _brake_to_rest(game, "ShiftLeft")
+                await _brake_to_rest(game, "Space")
                 reverse = COURTYARD_REACTION_STOPS[target]
                 if reverse:
                     await _patrol_power(game, "s", reverse, steer="d")
-                    await _brake_to_rest(game, "ShiftLeft")
+                    await _brake_to_rest(game, "Space")
                 await asyncio.sleep(2.5)
                 game.ctx.log("中央营房弯道已停留 2.5 秒，继续巡场")
             marker = {(7, 2): "东北斜桥入口", (7, 5): "东北斜桥驶出",
@@ -656,7 +656,7 @@ async def cruise_route(
         )
         results.append(result)
         if sharp_handoff and pose_reader is None and leg.end not in COURTYARD_REACTION_STOPS:
-            await _brake_to_rest(game, "ShiftLeft")
+            await _brake_to_rest(game, "Space")
             if getattr(game, "patrol_odometry_distance", 0.) >= NARROW_MINIMAP_TRAVEL_LIMIT:
                 position, heading = await relocalize_patrol(game, parked=True)
                 result = replace(result, position=position, heading=heading)

@@ -1397,7 +1397,7 @@ async def stage_drive_to_gate_and_patrol(
         initial_heading=gate.get("heading"),
         first_waypoint=first_waypoint, start_position=tuple(gate["gate"]),
     )
-    await _brake_to_rest(game, "ShiftLeft")
+    await _brake_to_rest(game, "Space")
     elapsed = time.monotonic() - patrol_started
     parked = await game.capture_evidence(f"police_patrol_end_{time.time_ns()}", fresh=True, required=True)
     exited = bool(results and results[-1].leg_index == patrol_count + 1 and results[-1].completed)

@@ -131,7 +131,7 @@ async def sample_drive(game, gear, steer, seconds, waypoint=None, taps=1, groups
         bands.append(band)
         if waypoint and band == "1-9":
             await asyncio.sleep(.30)
-        await _brake_to_rest(game, "ShiftLeft")
+        await _brake_to_rest(game, "Space")
         if band != "1-9":
             break
     (samples / f"{stamp}-meter.png").write_bytes(cv2.imencode(".png", rolling[920:1020,750:1120])[1].tobytes())
@@ -146,7 +146,7 @@ async def sample_drive(game, gear, steer, seconds, waypoint=None, taps=1, groups
 
 
 async def sample_brake_gate(game, gear):
-    """Measure how the handbrake affects a continuously held accelerator."""
+    """Try one 400 ms release of the service brake with the accelerator held."""
     from .vision import cruiser_speed_band, stopped_police_meter
 
     if gear not in ("w", "s"):
@@ -156,35 +156,38 @@ async def sample_brake_gate(game, gear):
         raise TaskError("manual_drive_meter", "油门刹车测试需要先停稳车辆")
     ctl = game.browser.input
     frames = {}
+    release_seconds = None
+
     try:
-        await ctl.key_down("ShiftLeft")
+        await ctl.key_down("Space")
         await ctl.key_down(gear)
         await asyncio.sleep(.40)
         frames["brake_held"] = await game.frame(fresh=True)
         if cruiser_speed_band(reference(frames["brake_held"])) == "zero":
-            await ctl.key_up("ShiftLeft")
-            try:
-                await asyncio.sleep(.48)
-                async with asyncio.timeout(.55):
-                    frames["brake_released"] = await game.frame(fresh=True)
-            except TimeoutError:
-                pass
-            finally:
-                await ctl.key_down("ShiftLeft")
+            await ctl.key_up("Space")
+            released_at = time.monotonic()
             await asyncio.sleep(.40)
+            await ctl.key_down("Space")
+            reapplied_at = time.monotonic()
+            release_seconds = round(reapplied_at - released_at, 3)
+            # The screenshot request can delay key events on the same browser.
+            # Capture only after sending the brake key so it cannot lengthen the release.
+            frames["near_reapply"] = await game.frame(fresh=True)
+            await asyncio.sleep(max(0., .40 - (time.monotonic() - reapplied_at)))
             frames["brake_reapplied"] = await game.frame(fresh=True)
             if not stopped_police_meter(reference(frames["brake_reapplied"])):
                 await asyncio.sleep(.50)
                 frames["brake_settled"] = await game.frame(fresh=True)
     finally:
         await ctl.release()
-    await _brake_to_rest(game, "ShiftLeft")
+    await _brake_to_rest(game, "Space")
     bands = {phase: cruiser_speed_band(reference(frame)) for phase, frame in frames.items()}
     stamp = time.time_ns()
     evidence = {phase: await game.capture_evidence(f"patrol_brake_{stamp}_{phase}", frame=frame, required=True)
                 for phase, frame in frames.items()}
-    game.ctx.log(f"原地手刹测试，{gear.upper()} 保持，仪表 {bands}")
-    return {"stage": "manual_drive", "gear": gear, "speed_bands": bands, "evidence": evidence}
+    game.ctx.log(f"原地 Space 刹车测试，{gear.upper()} 保持，松刹 {release_seconds} 秒，仪表 {bands}")
+    return {"stage": "manual_drive", "gear": gear, "release_seconds": release_seconds,
+            "speed_bands": bands, "evidence": evidence}
 
 
 async def survey_lane(game, leg, first, last):
@@ -201,7 +204,7 @@ async def survey_lane(game, leg, first, last):
     result = await cruise_leg(game, road, first_waypoint=first, start_position=pos,
                               initial_heading=heading, stop_at_end=True,
                               outgoing_point=leg.points[last + 1] if last + 1 < len(leg.points) else None)
-    await _brake_to_rest(game, "ShiftLeft")
+    await _brake_to_rest(game, "Space")
     pos, heading = await vehicle_map_fix(game)
     error = distance(pos, road.end)
     evidence = await game.capture_evidence(f"police_road_{leg.index}_{last}", fresh=True, required=True)

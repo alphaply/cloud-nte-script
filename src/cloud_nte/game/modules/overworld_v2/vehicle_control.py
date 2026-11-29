@@ -8,7 +8,7 @@ import time
 
 import cv2
 
-from cloud_nte.game.modules.overworld.overworld_navigation import reference
+from cloud_nte.game.modules.overworld.overworld_navigation import map_zoom_controls, reference
 from cloud_nte.runtime.browser import TaskError
 from .routes import GATE, INNER_FORK, Point, RouteLeg, angle_diff_deg, bearing_deg, distance, segment_progress
 from .vision import (
@@ -67,8 +67,15 @@ async def vehicle_map_fix(game):
 
     await game.press("m", settle=.5)
     first = reference(await game.frame(fresh=True))
+    if not map_zoom_controls(first) and stopped_police_meter(first):
+        await asyncio.sleep(.18)
+        first = reference(await game.frame(fresh=True))
+        if not map_zoom_controls(first) and stopped_police_meter(first):
+            game.ctx.log("大地图未打开，仪表仍为零速，重发一次 M")
+            await game.press("m", settle=.65)
+            first = reference(await game.frame(fresh=True))
     registered = centered_road_map_fix(first)
-    if registered is None:
+    if registered is None and not map_zoom_controls(first):
         await game.wait_text("都市闲趣", (.03,.84,.18,.15), contains=True, timeout=3)
     try:
         await game.tap(.05, .369, settle=.35)
@@ -128,7 +135,7 @@ async def set_patrol_reference(game, position, heading):
 
 async def relocalize_patrol(game, *, parked=False):
     if not parked:
-        await _brake_to_rest(game, "ShiftLeft")
+        await _brake_to_rest(game, "Space")
     point, heading = await vehicle_map_fix(game)
     await set_patrol_reference(game, point, heading)
     game.patrol_odometry_distance = 0.
@@ -193,7 +200,7 @@ async def read_vehicle_pose(game, *, last_position=None, map_fallback=False, pat
         if patrol:
             point, heading = await relocalize_patrol(game)
         else:
-            await game.browser.input.hold("ShiftLeft", .35)
+            await game.browser.input.hold("Space", .35)
             point, heading = await vehicle_map_fix(game)
             game.gate_heading_bias = 0.
             game.gate_previous_mini = None
