@@ -1657,6 +1657,11 @@ async def acceptance_round(game, cmd):
                 result["milestones_utc_epoch"]["fork_stop"] = epoch_offset + stopped_at
             save("gate_stopped")
             if gate_only and cmd.get("hold_at_gate") is True:
+                if cmd.get("brake_gate_probe") is True:
+                    from .road_survey import sample_brake_gate
+
+                    result["brake_gate_probe"] = await sample_brake_gate(game, "w")
+                    save("gate_stopped")
                 await _log(game, "本轮已在门内岔口停稳，保留驾驶现场")
                 return {**result, "report": path.name}
         if not gate_only and cmd.get("patrol") is True:

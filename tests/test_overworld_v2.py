@@ -1127,21 +1127,24 @@ async def test_gate_reverses_after_repeated_zero_speed_even_with_a_masked_marker
     monkeypatch.setattr(south_gate, "_roadside_pose", lambda _: (start, 357.))
     monkeypatch.setattr(south_gate, "police_driver_meter", lambda _: True)
     monkeypatch.setattr(south_gate, "cruiser_speed_band", lambda _: "zero")
-    reverse = AsyncMock()
-    monkeypatch.setattr(south_gate, "_back_away", reverse)
     monkeypatch.setattr(south_gate, "pulse_throttle", AsyncMock())
-    monkeypatch.setattr(south_gate, "vehicle_map_fix", AsyncMock(return_value=(south_gate.FORK_APPROACH, 354.)))
+    monkeypatch.setattr(south_gate, "_brake_to_rest", AsyncMock())
     monkeypatch.setattr(south_gate, "_park_at_fork", AsyncMock(return_value=(south_gate.FORK_APPROACH, 354., "fork.png")))
+    centered = (south_gate.SOUTH_GATE_ROAD_CENTER[0], routes.GATE[1] + .060)
+    reversed_frames = iter((centered, centered, south_gate.FORK_APPROACH))
 
     async def move(game, previous):
+        if any(key == "s" for key, _ in game.browser.input.held_log):
+            return next(reversed_frames), 0., True
         game.gate_pose_estimated = True
         return previous, 357., True
 
     monkeypatch.setattr(south_gate, "_gate_road_pose", move)
 
     assert (await south_gate.drive_to_camp_gate(game, just_boarded=True))["stopped"]
-    reverse.assert_awaited_once_with(game, start, 357., steer_key="d")
-    assert south_gate.pulse_throttle.await_count == 4
+    assert [key for key, _ in game.browser.input.held_log].count("s") == 1
+    assert "a" in game.browser.input.key_downs
+    assert south_gate.pulse_throttle.await_count == 5
 
 @pytest.mark.asyncio
 async def test_time_10am_sync(monkeypatch):
@@ -2281,8 +2284,8 @@ async def test_gate_wall_recovery_does_not_count_map_jitter_as_reverse_progress(
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize(("wall_side", "reverse_steer"), [(-1, "a"), (1, "d")])
-async def test_wall_retreat_leaves_the_nose_pointing_towards_opening(monkeypatch, wall_side, reverse_steer):
+@pytest.mark.parametrize(("wall_side", "reverse_steer"), [(-1, "d"), (1, "a")])
+async def test_wall_retreat_steers_the_rear_towards_opening(monkeypatch, wall_side, reverse_steer):
     game = _make_fake_game()
     x, y = routes.GATE
     start = (x + wall_side * .03, y + .033)
@@ -2683,20 +2686,11 @@ async def test_obstacle_reverse_ends_at_clearance_or_three_seconds(monkeypatch, 
     brake.assert_awaited_once_with(game, "ShiftLeft")
 
 
-@pytest.mark.asyncio
-async def test_gate_reverse_turns_the_wheels_only_after_starting_to_roll(monkeypatch):
-    game = _make_fake_game()
-    ctl = game.browser.input
-    origin = (.531, 1.001)
-    positions = iter(((.531, 1.009), (.531, 1.027)))
-    monkeypatch.setattr(south_gate, "vehicle_landmark_fix", lambda _: next(positions))
-    monkeypatch.setattr(south_gate, "_brake_to_rest", AsyncMock())
-    monkeypatch.setattr(south_gate.asyncio, "sleep", AsyncMock())
-
-    await south_gate._back_away(game, origin, 0., steer_key="d")
-
-    assert ctl.held_log == [("s", .5), ("d", .32)]
-    assert ctl.key_downs == ctl.key_ups == ["s"]
+def test_gate_reverse_straightens_after_entering_the_strip():
+    origin = south_gate.SOUTH_GATE_ROAD_CENTER
+    assert south_gate._doorway_backing_steer((origin[0] + .024, origin[1]), 0., True) == "a"
+    assert south_gate._doorway_backing_steer((origin[0] + .010, origin[1]), 28., True) == "d"
+    assert south_gate._doorway_backing_steer((origin[0] + .010, origin[1]), 0., True) is None
 
 
 @pytest.mark.asyncio

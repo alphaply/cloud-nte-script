@@ -24,6 +24,8 @@ from .vision import (cruiser_speed_band, detect_vehicle_hud, find_cruiser, polic
 FORK_APPROACH = (.514, .961)
 FORK_APPROACH_RADIUS = .012
 SOUTH_GATE_ROAD_CENTER = (.512, GATE[1])
+GATE_LANE_HALF_WIDTH = .014
+GATE_REVERSE_DEPTH = .055
 SOUTH_ROADSIDE_PYLON = (.477, 1.442)
 WEST_OF_PYLON = (.395, 1.385)
 
@@ -95,6 +97,19 @@ def _approach_target(point, fast):
     return SOUTH_GATE_ROAD_CENTER if point[1] <= road[0][1] else GATE
 
 
+def _doorway_backing_steer(point, heading, moving_back):
+    """Steer the moving end of the car into the strip centered on the opening."""
+    offset = point[0] - SOUTH_GATE_ROAD_CENTER[0]
+    # Limit diagonal travel along the wall while the rear moves toward the center.
+    sideways = offset if abs(offset) > GATE_LANE_HALF_WIDTH else 0.
+    retreat_angle = math.degrees(math.atan2(sideways, .035))
+    nose = max(-38., min(38., retreat_angle)) + (0. if moving_back else 180.)
+    error = angle_diff_deg(nose, heading)
+    if abs(error) <= 6:
+        return None
+    return "a" if (error > 0) == moving_back else "d"
+
+
 def _at_fork(point):
     # The west branch immediately beyond the fork also provides a stopping area.
     west_branch = atlas(310, 593)  # Calibrated gate-arrival corridor on the west branch.
@@ -143,7 +158,7 @@ async def _park_at_fork(game, point, heading):
     await safe_abort(game, "overworld_v2_gate_stop", "南门停车位置或零速仪表未确认", position=point)
 
 
-async def _back_away(game, obstacle, heading, *, steer_key=None):
+async def _back_away(game, obstacle, heading):
     """Back a short measured distance, with a hard limit on time holding S."""
     ctl = game.browser.input
     yaw = math.radians(heading)
@@ -151,15 +166,7 @@ async def _back_away(game, obstacle, heading, *, steer_key=None):
     clearance = 0.
     while held < 3. and clearance < .020:
         duration = min(.50, 3. - held)
-        if steer_key and held == .50:
-            await ctl.key_down("s")
-            try:
-                await ctl.hold(steer_key, .32)
-                await asyncio.sleep(duration - .32)
-            finally:
-                await ctl.key_up("s")
-        else:
-            await ctl.hold("s", duration)
+        await ctl.hold("s", duration)
         held += duration
         pixels = reference(await game.frame(fresh=True))
         fix = vehicle_landmark_fix(pixels) or vehicle_minimap_fix(pixels, obstacle)
@@ -179,6 +186,8 @@ async def drive_to_camp_gate(game, *, just_boarded=False, on_crossing: Callable[
     previous_recovery = None
     detour_target = None
     wall_side = 0
+    wall_depth_goal = GATE_REVERSE_DEPTH
+    rejoining_doorway = False
     best_wall_clearance = 0.
     unmoved_backing = 0
     alignment_start = getattr(game, "gate_alignment_started", None) or time.monotonic()
@@ -256,20 +265,25 @@ async def drive_to_camp_gate(game, *, just_boarded=False, on_crossing: Callable[
                     entry_brake_used = False
             intercept = None if passed_gate else _gate_intercept(point, heading)
             aimed_inside = intercept is not None and abs(intercept) < GATE_HALF_WIDTH
+            aimed_at_doorway = (intercept is not None
+                                and abs(intercept + GATE[0] - SOUTH_GATE_ROAD_CENTER[0]) <= GATE_LANE_HALF_WIDTH)
             if (wall_side == 0 and not estimated and not passed_gate and -.014 <= ahead < .045
                     and abs(lateral) > GATE_HALF_WIDTH and not aimed_inside):
                 wall_side = 1 if lateral > 0 else -1
                 best_wall_clearance = ahead
+                wall_depth_goal = max(GATE_REVERSE_DEPTH, ahead + .020)
+                rejoining_doorway = True
             if wall_side:
                 if powered:
                     await ctl.key_up("w")
                     powered = False
-                if ahead < .055 or estimated:
-                    # Move the tail away from the opening so the nose turns toward it.
+                outside_strip = abs(point[0] - SOUTH_GATE_ROAD_CENTER[0]) > GATE_LANE_HALF_WIDTH
+                backing_into_strip = outside_strip and not aimed_at_doorway and ahead < wall_depth_goal + .035
+                if ahead < wall_depth_goal or backing_into_strip or estimated:
                     moving_back = math.cos(math.radians(heading)) >= 0
-                    outward_heading = -22. * wall_side + (0 if moving_back else 180)
-                    turn = angle_diff_deg(outward_heading, heading)
-                    side = ("a" if (turn > 0) == moving_back else "d") if abs(turn) > 8 else None
+                    side = _doorway_backing_steer(point, heading, moving_back)
+                    if unmoved_backing % 4 in (2, 3):
+                        side = ("d" if side == "a" else "a") if side else ("a" if wall_side < 0 else "d")
                     if side:
                         await ctl.key_down(side)
                     try:
@@ -297,7 +311,8 @@ async def drive_to_camp_gate(game, *, just_boarded=False, on_crossing: Callable[
                             best_wall_clearance, unmoved_backing = point[1] - GATE[1], 0
                     elif unmoved_backing >= 8:
                         await safe_abort(game, "overworld_v2_wall_clearance", "退离围墙仍无位移，已记录车位", position=point)
-                    game.ctx.log(f"门外让出转弯距离，距墙 {point[1]-GATE[1]:.3f}，横偏 {point[0]-GATE[0]:+.3f}")
+                    game.ctx.log(f"门外让出转弯距离，{'S' if moving_back else 'W'}+{(side or '—').upper()}，"
+                                 f"距墙 {point[1]-GATE[1]:.3f}，离入口中线 {point[0]-SOUTH_GATE_ROAD_CENTER[0]:+.3f}")
                     continue
                 await _brake_to_rest(game, "ShiftLeft")
                 point, heading, _ = await _gate_road_pose(game, point)
@@ -313,6 +328,12 @@ async def drive_to_camp_gate(game, *, just_boarded=False, on_crossing: Callable[
             approach_road = not passed_gate and ahead > 0 and point[1] <= SOUTH_APPROACH[4][1]
             if approach_road:
                 target = _approach_target(point, game.gate_speed_band == "20+")
+            if rejoining_doorway and not passed_gate:
+                if aimed_at_doorway and not estimated:
+                    rejoining_doorway = False
+                    game.ctx.log("箭头已指入门洞中间，继续向前过门")
+                elif ahead >= .014:
+                    target = (SOUTH_GATE_ROAD_CENTER[0], max(GATE[1] + .010, point[1] - .035))
             if pylon_bypass is not None:
                 if passed_gate or point[1] <= pylon_bypass[1] + .018:
                     pylon_bypass = None
@@ -390,7 +411,13 @@ async def drive_to_camp_gate(game, *, just_boarded=False, on_crossing: Callable[
                 if not estimated and aimed_inside and 0 < ahead <= .075:
                     easing_into_gate = True
                 throttle = 0.
-                if easing_into_gate:
+                if rejoining_doorway:
+                    # Keep enough motion for A/D, then reread the arrow before committing.
+                    want_power = False
+                    throttle = {"zero": .48, "1-9": .26}.get(speed, 0.)
+                    if speed == "20+":
+                        await ctl.hold("Space", .15)
+                elif easing_into_gate:
                     # Gate landmark fixes can lag behind the moving car. Limit
                     # each push so an old position cannot keep W down into the fork.
                     want_power = False
@@ -487,12 +514,15 @@ async def drive_to_camp_gate(game, *, just_boarded=False, on_crossing: Callable[
                 obstacle = point
                 cross_track = obstacle[0] - SOUTH_GATE_ROAD_CENTER[0]
                 depth = obstacle[1] - GATE[1]
-                reverse_steer = None
-                if not passed_gate and -.010 <= depth <= .060 and abs(cross_track) >= .010:
-                    # Turn the nose toward the opening while the car is already rolling backwards.
-                    reverse_steer = "d" if cross_track > 0 else "a"
-                    game.ctx.log(f"门柱旁倒车时向 {reverse_steer.upper()} 摆正车头")
-                await _back_away(game, obstacle, heading, steer_key=reverse_steer)
+                if not passed_gate and -.010 <= depth <= .075:
+                    wall_side = 1 if cross_track > 0 else -1
+                    wall_depth_goal = max(GATE_REVERSE_DEPTH, depth + .020)
+                    best_wall_clearance = depth
+                    unmoved_backing = 0
+                    rejoining_doorway = True
+                    game.ctx.log("门柱旁未推进，倒车带方向退入入口中线附近")
+                    continue
+                await _back_away(game, obstacle, heading)
                 point, heading = await _gate_map_fix(game)
                 if not passed_gate and _mapped_inside_entrance(point):
                     passed_gate = True
