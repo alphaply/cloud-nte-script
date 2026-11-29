@@ -92,7 +92,7 @@ async def recover_from_stuck(
     ctl = game.browser.input
     await ctl.release()
     if at_entry:
-        reverse_sec = .15
+        reverse_sec = min(reverse_sec, .65 if abs(turn_error) >= 45 else .15)
     steer_key = ("a" if turn_error > 0 else "d") if abs(turn_error) > 10 else ("a" if attempt % 2 else "d")
     # On the southwest incline the measured reverse turn starts steering immediately.
     steer_seconds = reverse_sec if steer_while_reversing else reverse_sec * .4
@@ -309,12 +309,16 @@ async def cruise_leg(
                             retry_reverse = reverse_attempts == 1 and not (at_entry or on_southwest_bend)
                             if can_reverse and ((stalled_after_gas and reverse_attempts == 0) or retry_reverse):
                                 longer_reverse = retry_reverse or (on_southwest_bend and abs(error) >= 40)
+                                fork_turn = at_entry and abs(error) >= 45
+                                reverse_seconds = 1.8 if longer_reverse else .45
+                                if fork_turn:
+                                    reverse_seconds = .65
                                 if stalled_speed == "1-9":
                                     await _brake_to_rest(game, "Space")
                                 await recover_from_stuck(
                                     game, stuck_recoveries, at_entry=at_entry, turn_error=error,
-                                    reverse_sec=1.8 if longer_reverse else .45,
-                                    steer_while_reversing=longer_reverse,
+                                    reverse_sec=reverse_seconds,
+                                    steer_while_reversing=longer_reverse or fork_turn,
                                 )
                                 if longer_reverse:
                                     recovered_heading = current_heading
@@ -337,6 +341,9 @@ async def cruise_leg(
                                     game.ctx.log(f"桥面车位停滞，补油 {gas:.2f} 秒回正")
                                 elif narrow_approach and abs(error) > 30:
                                     await pulse_throttle(game, .42, coast_sec, steer_key=steering, steer_seconds=.42)
+                                elif at_entry and abs(error) >= 45:
+                                    await pulse_throttle(game, .64, coast_sec, steer_key=steering, steer_seconds=.64)
+                                    game.ctx.log("第一岔口给油转向，确认左支的起步位移")
                                 elif (leg.terrain == "road" and not (downhill or entry_lane or entry_turn or near_parking)
                                       or leg.terrain == "courtyard" and not near_parking and abs(error) <= 30):
                                     # Four separate starts lose momentum on the camp inclines.
@@ -391,7 +398,10 @@ async def cruise_leg(
                 turn_time = min(.50, abs(delta)*steer_gain/100)
                 if abs(delta) > 60 and not bridge and leg.terrain != "water_crossing" and speed in ("zero", "1-9"):
                     turn_time = min(1.15, abs(delta)/95)
-                if entry_lane and (speed in ("10-19", "20+") or rolling_without_meter):
+                if entry_turn and abs(delta) >= 45 and speed in ("zero", "1-9"):
+                    gas = .44 if speed == "zero" else .26
+                    await pulse_throttle(game, gas, coast_sec, steer_key=steer_key, steer_seconds=gas)
+                elif entry_lane and (speed in ("10-19", "20+") or rolling_without_meter):
                     brake_seconds = .22 if speed == "20+" else (.16 if steer_key else .10)
                     # Reduce speed as the wheels turn. Delaying the steering until
                     # after the brake leaves the car sliding past the entry bend.

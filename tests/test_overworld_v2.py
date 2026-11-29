@@ -498,6 +498,38 @@ async def test_patrol_takes_the_first_camp_bend_at_rolling_crawl_speed(monkeypat
 
 
 @pytest.mark.asyncio
+async def test_northward_stop_at_the_fork_starts_with_left_steering_from_rest(monkeypatch):
+    from dataclasses import replace
+
+    game = _make_fake_game()
+    game.gate_speed_band = "zero"
+    monkeypatch.setattr(driving.asyncio, "sleep", AsyncMock())
+    parked = (.524, .938)
+    route = routes.build_route()[0]
+    leg = replace(route, points=(parked, route.points[2]))
+    readings = AsyncMock(side_effect=[(parked, 4., True), (leg.end, 298., True)])
+
+    result = await driving.cruise_leg(game, leg, pose_reader=readings, start_position=parked)
+
+    assert result.completed
+    assert ("a", .44) in game.browser.input.held_log
+    assert game.browser.input.key_downs.count("w") == game.browser.input.key_ups.count("w") == 1
+
+
+@pytest.mark.asyncio
+async def test_blocked_fork_can_back_up_briefly_to_swing_nose_left(monkeypatch):
+    game = _make_fake_game()
+    monkeypatch.setattr(driving.asyncio, "sleep", AsyncMock())
+    monkeypatch.setattr(driving, "_brake_to_rest", AsyncMock())
+
+    await driving.recover_from_stuck(game, 1, at_entry=True, turn_error=-106.,
+                                     reverse_sec=.65, steer_while_reversing=True)
+
+    assert game.browser.input.held_log == [("d", .65)]
+    assert game.browser.input.key_downs == game.browser.input.key_ups == ["s"]
+
+
+@pytest.mark.asyncio
 async def test_patrol_keeps_rolling_through_ordinary_photo_handoffs(monkeypatch):
     game = _make_fake_game()
     itinerary = routes.build_route()
