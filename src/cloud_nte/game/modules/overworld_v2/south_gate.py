@@ -33,6 +33,7 @@ async def _gate_map_fix(game):
     pixels = reference(await game.frame(fresh=True))
     _, game.gate_previous_mini, game.gate_heading_bias = launch_reference(pixels, (point, heading))
     game.gate_last_fix_at = time.monotonic()
+    game.gate_pose_estimated = False
     return point, heading
 
 
@@ -460,7 +461,10 @@ async def drive_to_camp_gate(game, *, just_boarded=False, on_crossing: Callable[
                          f"车头 {old_heading:.0f}°→{heading:.0f}°，距门 {distance(point,GATE):.3f}")
             if powered:
                 throttle = time.monotonic() - started
-            if throttle and not game.gate_pose_estimated and distance(previous, point) <= .012 and stopped_police_meter(reference(await game.frame(fresh=True))):
+            # At the entrance the marker can overlap the arrow for several frames.
+            # Repeated zero-speed readings after forward input still show a stall there.
+            if (throttle and game.gate_speed_band == "zero" and distance(previous, point) <= .012
+                    and (not game.gate_pose_estimated or distance(point, GATE) < .11)):
                 if stationary_origin is None:
                     stationary_origin = previous
                 if distance(stationary_origin, point) <= .012:

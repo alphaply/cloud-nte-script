@@ -20,7 +20,7 @@ STUCK_WINDOW = 4
 NARROW_MINIMAP_TRAVEL_LIMIT = .22
 OPEN_ROAD_MINIMAP_TRAVEL_LIMIT = .32
 FORK_LANE_CORNERS = (atlas(324, 603), atlas(315, 589), atlas(314, 558), atlas(310, 554))
-SOUTHWEST_SLOPE_CORNERS = (atlas(204, 527), atlas(204, 533), atlas(192, 561), atlas(171, 570))
+SOUTHWEST_SLOPE_CORNERS = (atlas(204, 527), atlas(204, 533), atlas(192, 561), atlas(171, 570), atlas(154, 562))
 # The manual "回到2" recording starts from rest at FORK_APPROACH, facing 356°.
 FORK_TURN_INPUTS = (
     (0., "a", True), (.34, "w", True), (.46, "a", False), (.50, "a", True),
@@ -472,7 +472,8 @@ async def cruise_leg(
                         await game.browser.input.hold(steer_key, turn_time)
                     await asyncio.sleep(coast_sec)
                 elif speed == "zero":
-                    if barracks_launch and steer_key == "d" and distance(anchor, seg_start) < .035:
+                    if (barracks_launch and steer_key == "d" and distance(anchor, seg_start) < .015
+                            and abs(angle_diff_deg(current_heading, 260.)) <= 12):
                         barracks_launch = False
                         ctl = game.browser.input
                         await ctl.key_down("w")

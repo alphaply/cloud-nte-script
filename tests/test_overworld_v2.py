@@ -604,6 +604,26 @@ async def test_round102_southwest_slope_turns_before_the_corner_and_gets_initial
 
 
 @pytest.mark.asyncio
+async def test_round103_barracks_does_not_replay_the_right_turn_from_a_different_heading(monkeypatch):
+    from dataclasses import replace
+
+    game = _make_fake_game()
+    game.gate_speed_band = "zero"
+    original = routes.build_route()[0]
+    leg = replace(original, points=original.points[13:15])
+    approaching = (.222, .855)
+    poses = AsyncMock(side_effect=[(approaching, 220., True), (leg.end, 290., True)])
+    throttle = AsyncMock()
+    monkeypatch.setattr(driving, "pulse_throttle", throttle)
+
+    await driving.cruise_leg(game, leg, pose_reader=poses, start_position=approaching)
+
+    assert throttle.await_args.args[1] == .44
+    assert throttle.await_args.kwargs["steer_key"] == "d"
+    assert not game.browser.input.held_log
+
+
+@pytest.mark.asyncio
 async def test_blocked_fork_can_back_up_briefly_to_swing_nose_left(monkeypatch):
     game = _make_fake_game()
     monkeypatch.setattr(driving.asyncio, "sleep", AsyncMock())
@@ -990,6 +1010,30 @@ async def test_gate_trims_heading_when_the_position_is_temporarily_estimated(mon
 
     assert result["stopped"] and result["fixes"][1]["steer"] == "a"
     assert ("a", .12) in game.browser.input.held_log
+
+
+@pytest.mark.asyncio
+async def test_gate_reverses_after_repeated_zero_speed_even_with_a_masked_marker(monkeypatch):
+    game = _make_fake_game()
+    start = (.533, 1.020)
+    monkeypatch.setattr(south_gate, "_roadside_pose", lambda _: (start, 357.))
+    monkeypatch.setattr(south_gate, "police_driver_meter", lambda _: True)
+    monkeypatch.setattr(south_gate, "cruiser_speed_band", lambda _: "zero")
+    reverse = AsyncMock()
+    monkeypatch.setattr(south_gate, "_back_away", reverse)
+    monkeypatch.setattr(south_gate, "pulse_throttle", AsyncMock())
+    monkeypatch.setattr(south_gate, "vehicle_map_fix", AsyncMock(return_value=(south_gate.FORK_APPROACH, 354.)))
+    monkeypatch.setattr(south_gate, "_park_at_fork", AsyncMock(return_value=(south_gate.FORK_APPROACH, 354., "fork.png")))
+
+    async def move(game, previous):
+        game.gate_pose_estimated = True
+        return previous, 357., True
+
+    monkeypatch.setattr(south_gate, "_gate_road_pose", move)
+
+    assert (await south_gate.drive_to_camp_gate(game, just_boarded=True))["stopped"]
+    reverse.assert_awaited_once_with(game, start, 357., steer_key="d")
+    assert south_gate.pulse_throttle.await_count == 4
 
 @pytest.mark.asyncio
 async def test_time_10am_sync(monkeypatch):
