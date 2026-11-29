@@ -185,7 +185,7 @@ async def read_vehicle_pose(game, *, last_position=None, map_fallback=False, pat
             point = tuple(float(a+b) for a,b in zip(last_position,movement))
             if patrol_travel is not None:
                 game.patrol_odometry_distance = patrol_travel + math.hypot(*movement)
-    if not patrol or point is not None:
+    if point is not None or (not patrol and previous_mini is None):
         game.gate_previous_mini = mini
     if map_fallback and heading is None and point is not None and last_position is not None and distance(last_position, point) > .004:
         heading = bearing_deg(last_position, point)

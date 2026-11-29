@@ -13,11 +13,20 @@ from cloud_nte.game.modules.overworld.overworld_navigation import reference
 from .departure import GATE_HALF_WIDTH, GATE_SLOPE_DISTANCE, _gate_intercept, forward_steering
 from .routes import GATE, INNER_FORK, SOUTH_APPROACH, angle_diff_deg, atlas, bearing_deg, distance
 from .vehicle_control import (
-    _brake_to_rest, _on_outgoing_road, _roadside_pose, pulse_throttle, read_vehicle_pose, safe_abort, vehicle_map_fix,
+    _brake_to_rest, _on_outgoing_road, _roadside_pose, launch_reference, pulse_throttle, read_vehicle_pose,
+    safe_abort, vehicle_map_fix,
 )
 from .vision import (cruiser_speed_band, detect_vehicle_hud, find_cruiser, police_driver_meter,
                      south_gate_marker_below_arrow, stopped_police_meter, vehicle_landmark_fix,
                      vehicle_minimap_fix, vehicle_minimap_step)
+
+
+async def _gate_map_fix(game):
+    point, heading = await vehicle_map_fix(game)
+    pixels = reference(await game.frame(fresh=True))
+    _, game.gate_previous_mini, game.gate_heading_bias = launch_reference(pixels, (point, heading))
+    game.gate_last_fix_at = time.monotonic()
+    return point, heading
 
 
 async def _gate_road_pose(game, previous):
@@ -37,10 +46,7 @@ async def _gate_road_pose(game, previous):
     missing = "车位" if point is None else "黄色箭头朝向"
     game.ctx.log(f"驾驶状态仍在，小地图缺少{missing}，重新标定车位和朝向")
     await game.browser.input.hold("Space", .38)
-    point, heading = await vehicle_map_fix(game)
-    game.gate_heading_bias = 0.
-    game.gate_last_fix_at = time.monotonic()
-    game.gate_previous_mini = None
+    point, heading = await _gate_map_fix(game)
     game.gate_pose_relocated = True
     return point, heading, True
 
@@ -253,9 +259,7 @@ async def drive_to_camp_gate(game, *, just_boarded=False, on_crossing: Callable[
                         unmoved_backing += 1
                     if unmoved_backing == 4:
                         await _brake_to_rest(game, "ShiftLeft")
-                        point, heading = await vehicle_map_fix(game)
-                        game.gate_previous_mini = None
-                        game.gate_last_fix_at = time.monotonic()
+                        point, heading = await _gate_map_fix(game)
                         if _mapped_inside_entrance(point):
                             passed_gate, wall_side, unmoved_backing = True, 0, 0
                             continue
@@ -307,10 +311,7 @@ async def drive_to_camp_gate(game, *, just_boarded=False, on_crossing: Callable[
                     throttle = 0.
                     if not correcting_fork_overshoot:
                         await _brake_to_rest(game, "Space")
-                        point, heading = await vehicle_map_fix(game)
-                        game.gate_previous_mini = None
-                        game.gate_heading_bias = 0.
-                        game.gate_last_fix_at = time.monotonic()
+                        point, heading = await _gate_map_fix(game)
                         game.gate_speed_band = "zero"
                         if point[1] >= GATE[1]:
                             passed_gate = False
@@ -440,10 +441,7 @@ async def drive_to_camp_gate(game, *, just_boarded=False, on_crossing: Callable[
                     powered = False
                 obstacle = point
                 await _back_away(game, obstacle, heading)
-                point, heading = await vehicle_map_fix(game)
-                game.gate_heading_bias = 0.
-                game.gate_previous_mini = None
-                game.gate_last_fix_at = time.monotonic()
+                point, heading = await _gate_map_fix(game)
                 if not passed_gate and _mapped_inside_entrance(point):
                     passed_gate = True
                     stationary_samples = 0

@@ -796,10 +796,14 @@ async def test_camp_reuses_v1_parking_and_requires_foot_hud(monkeypatch, on_foot
 @pytest.mark.asyncio
 async def test_gate_relocates_when_still_driving_without_minimap_position(monkeypatch):
     game = _make_fake_game()
+    minimap = object()
+    game.gate_previous_mini = object()
     monkeypatch.setattr(south_gate, "read_vehicle_pose", AsyncMock(return_value=(None, 200., True)))
     monkeypatch.setattr(south_gate, "vehicle_map_fix", AsyncMock(return_value=((.7, 1.37), 204.)))
+    monkeypatch.setattr(south_gate, "launch_reference", lambda pixels, pose: (pose, minimap, 4.))
     assert await south_gate._gate_road_pose(game, (.76, 1.37)) == ((.7, 1.37), 204., True)
     assert game.gate_pose_relocated and "w" in game.browser.input.key_ups
+    assert game.gate_previous_mini is minimap and game.gate_heading_bias == 4.
 
 
 @pytest.mark.asyncio
