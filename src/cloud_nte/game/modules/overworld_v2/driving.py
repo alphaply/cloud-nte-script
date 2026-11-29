@@ -20,7 +20,10 @@ STUCK_WINDOW = 4
 NARROW_MINIMAP_TRAVEL_LIMIT = .22
 OPEN_ROAD_MINIMAP_TRAVEL_LIMIT = .32
 FORK_LANE_CORNERS = (atlas(324, 603), atlas(315, 589), atlas(314, 558), atlas(310, 554))
-SOUTHWEST_SLOPE_CORNERS = (atlas(204, 527), atlas(204, 533), atlas(192, 561), atlas(171, 570), atlas(154, 562))
+SOUTHWEST_SLOPE_CORNERS = (
+    atlas(281, 522), atlas(240, 502),
+    atlas(204, 527), atlas(204, 533), atlas(192, 561), atlas(171, 570), atlas(154, 562),
+)
 # The manual "回到2" recording starts from rest at FORK_APPROACH, facing 356°.
 FORK_TURN_INPUTS = (
     (0., "a", True), (.34, "w", True), (.46, "a", False), (.50, "a", True),

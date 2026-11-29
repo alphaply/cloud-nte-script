@@ -624,6 +624,24 @@ async def test_round103_barracks_does_not_replay_the_right_turn_from_a_different
 
 
 @pytest.mark.asyncio
+async def test_round104_early_southwest_bend_keeps_traction_while_steering_toward_the_road(monkeypatch):
+    from dataclasses import replace
+
+    game = _make_fake_game()
+    game.gate_speed_band = "1-9"
+    original = routes.build_route()[0]
+    leg = replace(original, points=original.points[6:9])
+    approaching = (.376, .757)
+    poses = AsyncMock(side_effect=[(approaching, 334., True), (leg.points[1], 286., True), (leg.end, 300., True)])
+    throttle = AsyncMock()
+    monkeypatch.setattr(driving, "pulse_throttle", throttle)
+
+    await driving.cruise_leg(game, leg, pose_reader=poses, start_position=approaching)
+
+    throttle.assert_awaited_once_with(game, .26, leg.speed_profile.cruise_coast_sec, steer_key="a", steer_seconds=.26)
+
+
+@pytest.mark.asyncio
 async def test_blocked_fork_can_back_up_briefly_to_swing_nose_left(monkeypatch):
     game = _make_fake_game()
     monkeypatch.setattr(driving.asyncio, "sleep", AsyncMock())
