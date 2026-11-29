@@ -598,6 +598,27 @@ def test_repeated_stall_on_gate_approach_passes_on_the_other_side():
     assert detour is None
 
 
+@pytest.mark.asyncio
+async def test_round97_launch_passes_west_of_pylon_only_for_an_intersecting_line(monkeypatch):
+    game = _make_fake_game()
+    launch = (.4366011617, 1.7040851888)
+    assert south_gate._pylon_bypass((.38, 1.65)) is None
+    assert south_gate._pylon_bypass((.49, 1.39)) is None
+    monkeypatch.setattr(south_gate, "_roadside_pose", lambda _: (launch, 3.1))
+    monkeypatch.setattr(south_gate, "police_driver_meter", lambda _: True)
+    monkeypatch.setattr(south_gate, "cruiser_speed_band", lambda _: "10-19")
+    monkeypatch.setattr(south_gate, "_gate_road_pose", AsyncMock(side_effect=[
+        ((.397, 1.398), 355., True), (routes.INNER_FORK, 0., True),
+    ]))
+    monkeypatch.setattr(south_gate, "_park_at_fork", AsyncMock(return_value=(routes.INNER_FORK, 0., "fork.png")))
+
+    result = await south_gate.drive_to_camp_gate(game, just_boarded=True)
+
+    assert result["fixes"][0]["target"] == south_gate.WEST_OF_PYLON
+    assert result["fixes"][0]["steer"] == "a"
+    assert result["fixes"][1]["target"] == routes.GATE
+
+
 def test_northeast_bridge_approach_steers_back_into_forward_lane():
     start, corner, approach = routes.build_route()[6].points[:3]
     car = (.854, .264)

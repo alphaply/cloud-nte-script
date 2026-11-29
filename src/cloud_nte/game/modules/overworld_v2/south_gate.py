@@ -22,6 +22,8 @@ from .vision import (cruiser_speed_band, detect_vehicle_hud, find_cruiser, polic
 
 # The manual run stopped here, inside the gate just before turning left at the fork.
 FORK_APPROACH = (.514, .961)
+SOUTH_ROADSIDE_PYLON = (.477, 1.442)
+WEST_OF_PYLON = (.395, 1.385)
 
 
 async def _gate_map_fix(game):
@@ -66,6 +68,15 @@ def _crossed_south_gate(before, after):
 def _mapped_inside_entrance(point):
     """A world-map fix beyond the wall can establish the driving phase."""
     return INNER_FORK[1] - .10 <= point[1] <= GATE[1] - .014 and abs(point[0] - GATE[0]) <= .080
+
+
+def _pylon_bypass(point):
+    pylon_x, pylon_y = SOUTH_ROADSIDE_PYLON
+    if point[1] <= pylon_y:
+        return None
+    fraction = (point[1] - pylon_y) / (point[1] - GATE[1])
+    crossing_x = point[0] + fraction * (GATE[0] - point[0])
+    return WEST_OF_PYLON if abs(crossing_x - pylon_x) <= .032 else None
 
 
 def _approach_target(point, fast):
@@ -194,6 +205,9 @@ async def drive_to_camp_gate(game, *, just_boarded=False, on_crossing: Callable[
     if not (-.35 <= point[0] <= 1.2 and .65 <= point[1] <= 2.1):
         await safe_abort(game, "overworld_v2_gate_start", "当前车辆位于公路进营路线之外", position=point)
     game.gate_speed_band = cruiser_speed_band(initial)
+    pylon_bypass = _pylon_bypass(point)
+    if pylon_bypass is not None:
+        game.ctx.log("直线会经过公路旁铁塔，先走铁塔西侧再接入口")
     game.gate_previous_mini = None
     game.gate_last_fix_at = time.monotonic()
     passed_gate = ((point[1] < GATE[1] and abs(point[0] - GATE[0]) < GATE_HALF_WIDTH)
@@ -287,6 +301,11 @@ async def drive_to_camp_gate(game, *, just_boarded=False, on_crossing: Callable[
             approach_road = not passed_gate and ahead > 0 and point[1] <= SOUTH_APPROACH[4][1]
             if approach_road:
                 target = _approach_target(point, game.gate_speed_band == "20+")
+            if pylon_bypass is not None:
+                if passed_gate or point[1] <= pylon_bypass[1] + .018:
+                    pylon_bypass = None
+                else:
+                    target = pylon_bypass
             if detour_target is not None:
                 if passed_gate or ahead <= .12 or point[1] < detour_target[1] + .012 or distance(point, detour_target) < .020:
                     detour_target = None
@@ -453,7 +472,7 @@ async def drive_to_camp_gate(game, *, just_boarded=False, on_crossing: Callable[
                     stationary_origin = None
                     game.ctx.log("脱困定位确认车已在门内，继续到第一岔口")
                     continue
-                target = INNER_FORK if passed_gate else _approach_target(point, False)
+                target = INNER_FORK if passed_gate else pylon_bypass or _approach_target(point, False)
                 side, detour_target = _recovery_course(point, heading, target, obstacle, previous_recovery)
                 previous_recovery = (obstacle, side)
                 if detour_target is None:
