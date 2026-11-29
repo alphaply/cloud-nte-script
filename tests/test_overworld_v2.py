@@ -578,7 +578,8 @@ async def test_round98_fork_progress_follows_the_lane_after_passing_the_first_co
     result = await driving.cruise_leg(game, leg, pose_reader=readings, start_position=parked)
 
     assert result.completed and result.pulses == 3
-    assert game.browser.input.held_log[-1][0] == "d"
+    assert game.browser.input.held_log[-1] == ("Space", .40)
+    assert game.browser.input.key_ups[-1] == "d"
 
 
 @pytest.mark.asyncio
@@ -601,6 +602,37 @@ async def test_round101_fork_progress_uses_motion_into_the_next_lane_over_nose_a
     result = await driving.cruise_leg(game, leg, pose_reader=poses, first_waypoint=3, start_position=approaching)
 
     assert result.completed and result.pulses == 2
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("off_road", [False, True])
+async def test_round110_fork_brakes_for_right_turn_or_backs_up_if_already_off_road(monkeypatch, off_road):
+    from dataclasses import replace
+
+    game = _make_fake_game()
+    game.gate_speed_band = "1-9"
+    monkeypatch.setattr(driving.asyncio, "sleep", AsyncMock())
+    monkeypatch.setattr(driving, "_brake_to_rest", AsyncMock())
+    reverse = AsyncMock()
+    throttle = AsyncMock()
+    monkeypatch.setattr(driving, "recover_from_stuck", reverse)
+    monkeypatch.setattr(driving, "pulse_throttle", throttle)
+    original = routes.build_route()[0]
+    leg = replace(original, points=original.points[3:5])
+    position, heading = ((.398, .857), 312.) if off_road else ((.437, .883), 291.)
+    readings = AsyncMock(side_effect=[(position, heading, True), (leg.end, 0., True)])
+
+    result = await driving.cruise_leg(game, leg, pose_reader=readings, start_position=position)
+
+    assert result.completed
+    throttle.assert_not_awaited()
+    if off_road:
+        assert reverse.await_args.kwargs["turn_error"] > 85
+        assert reverse.await_args.kwargs["reverse_sec"] == .85
+    else:
+        reverse.assert_not_awaited()
+        assert game.browser.input.held_log == [("Space", .40)]
+        assert game.browser.input.key_downs == game.browser.input.key_ups == ["d"]
 
 
 @pytest.mark.asyncio

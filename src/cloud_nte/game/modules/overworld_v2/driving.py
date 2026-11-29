@@ -8,7 +8,8 @@ from dataclasses import dataclass, replace
 from typing import Awaitable, Callable
 
 from cloud_nte.game.modules.overworld.overworld_navigation import reference
-from .routes import (INNER_FORK, PATROL_GAS_TAP, PATROL_TURN_GAS_TAP, Point, RouteLeg, angle_diff_deg, atlas,
+from .routes import (INNER_FORK, PATROL_BRAKE_RELEASE_SEC, PATROL_GAS_TAP, PATROL_TURN_GAS_TAP,
+                     Point, RouteLeg, angle_diff_deg, atlas,
                      bearing_deg, distance, is_stalled, segment_progress)
 from .vehicle_control import (_brake_to_rest, _on_outgoing_road, patrol_start_taps, pulse_throttle,
                               read_vehicle_pose, relocalize_patrol, safe_abort, vehicle_map_fix)
@@ -156,6 +157,23 @@ async def recover_from_stuck(
     game.ctx.log(f"营内脱困，倒车最多 {reverse_sec:.2f} 秒，方向 {steer_key.upper()}，已执行制动")
 
 
+async def _creep_through_fork(game, steer):
+    """Let a stopped car roll into the tight turn, then catch it with the service brake."""
+    ctl = game.browser.input
+    try:
+        await ctl.key_down(steer)
+        await ctl.key_down("Space")
+        await ctl.key_down("w")
+        await asyncio.sleep(.10)
+        await ctl.key_up("Space")
+        await asyncio.sleep(PATROL_BRAKE_RELEASE_SEC)
+        await ctl.key_down("Space")
+        await ctl.key_up("w")
+        await asyncio.sleep(.40)
+    finally:
+        await ctl.release()
+
+
 async def _replay_fork_turn(game):
     ctl = game.browser.input
     elapsed = 0.
@@ -231,6 +249,7 @@ async def cruise_leg(
             recent_positions: list[Point] = []
             stalled_after_gas = False
             reverse_attempts = 0
+            reverse_origin = None
             waypoint_recoveries = 0
             recovered_heading = None
             bridge = (leg.index == 7 and 2 <= wp_idx <= 5) or (leg.index == 9 and wp_idx <= 4)
@@ -294,6 +313,11 @@ async def cruise_leg(
                     consecutive_misses = 0
                     prev_pos = current_pos
                     current_pos = pos
+                    if reverse_origin is not None:
+                        dx, dy = (p - b for p, b in zip(pos, reverse_origin))
+                        game.ctx.log(f"巡场 {leg.index} 段折点 {wp_idx} 倒车后，车位 {pos[0]:.3f},{pos[1]:.3f}，"
+                                     f"位移 {dx:+.3f},{dy:+.3f}")
+                        reverse_origin = None
                     if heading is not None:
                         current_heading = heading
                     elif prev_pos is not None and distance(prev_pos, pos) >= 0.004:
@@ -409,6 +433,7 @@ async def cruise_leg(
                                     reverse_seconds = .65
                                 if stalled_speed == "1-9":
                                     await _brake_to_rest(game, "Space")
+                                reverse_origin = current_pos
                                 await recover_from_stuck(
                                     game, stuck_recoveries, at_entry=at_entry, turn_error=error,
                                     reverse_sec=reverse_seconds,
@@ -501,27 +526,31 @@ async def cruise_leg(
                     (parking or reaction_stop) and until_target < bend_radius + max(.012, 2 * step)
                 )
                 rolling_without_meter = entry_lane and speed == "unknown" and step >= .005
+                sharp_fork_turn = fork_lane_corner and not entry_turn and abs(delta) >= 55
                 turn_time = min(.50, abs(delta)*steer_gain/100)
                 if abs(delta) > 60 and not bridge and leg.terrain != "water_crossing" and speed in ("zero", "1-9"):
                     turn_time = min(1.15, abs(delta)/95)
-                if (on_southwest_bend and abs(delta) >= 85 and speed in ("zero", "1-9")
+                if ((on_southwest_bend or sharp_fork_turn) and abs(delta) >= 85 and speed in ("zero", "1-9")
                         and reverse_attempts == 0 and segment_progress(anchor, seg_start, target)["deviation"] > .020):
                     if speed == "1-9":
                         await _brake_to_rest(game, "Space")
+                    reverse_origin = anchor
                     await recover_from_stuck(game, stuck_recoveries + 1, turn_error=delta,
                                              reverse_sec=.85, steer_while_reversing=True)
                     reverse_attempts += 1
                     stuck_recoveries += 1
                     recent_positions.clear()
+                elif sharp_fork_turn and speed == "zero":
+                    await _creep_through_fork(game, steer_key)
                 elif entry_turn and wp_idx == 1 and speed == "zero" and abs(delta) < 45:
                     await _patrol_power(game, "w", .48, steer=steer_key)
                     await asyncio.sleep(coast_sec)
                 elif ((entry_turn or fork_lane_corner) and abs(delta) >= 45
-                        and speed in ("zero", "1-9")):
+                        and (speed == "zero" or speed == "1-9" and not sharp_fork_turn)):
                     gas = .44 if speed == "zero" else .26
                     await pulse_throttle(game, gas, coast_sec, steer_key=steer_key, steer_seconds=gas)
-                elif speed in PATROL_BRAKE_BANDS or rolling_without_meter:
-                    brake_seconds = (.16 if entry_lane and steer_key else
+                elif speed in PATROL_BRAKE_BANDS or rolling_without_meter or (sharp_fork_turn and speed == "1-9"):
+                    brake_seconds = (.40 if sharp_fork_turn else .16 if entry_lane and steer_key else
                                      .14 if near_bend or bridge or downhill or abs(delta) >= 35 else .10)
                     # Reduce speed as the wheels turn. Delaying the steering until
                     # after the brake leaves the car sliding past the entry bend.
@@ -573,10 +602,13 @@ async def cruise_leg(
                 total_pulses += 1
                 if total_pulses % 6 == 1:
                     game.ctx.log(f"巡场 {leg.index} 段折点 {wp_idx}，车位 {anchor[0]:.3f},{anchor[1]:.3f}，"
+                                 f"折点坐标 {target[0]:.3f},{target[1]:.3f}，"
                                  f"车头 {current_heading:.0f}°，目标 {target_bearing:.0f}°，"
                                  f"方向 {(steer_key or '—').upper()}，仪表 {speed}")
             else:
                 if current_pos is None or distance(current_pos, target) > bend_radius:
+                    if pose_reader is None:
+                        await _brake_to_rest(game, "Space")
                     await safe_abort(
                         game,
                         "overworld_v2_waypoint_timeout",

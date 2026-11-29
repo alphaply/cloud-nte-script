@@ -8,7 +8,7 @@ import cv2
 from cloud_nte.game.modules.overworld.overworld_navigation import reference
 from cloud_nte.runtime.browser import TaskError
 from cloud_nte.game.inspection.control import InspectionControl
-from .routes import angle_diff_deg, bearing_deg, distance
+from .routes import PATROL_BRAKE_RELEASE_SEC, angle_diff_deg, bearing_deg, distance
 from .vehicle_control import _brake_to_rest, patrol_start_taps, set_patrol_reference, vehicle_map_fix
 
 
@@ -146,7 +146,7 @@ async def sample_drive(game, gear, steer, seconds, waypoint=None, taps=1, groups
 
 
 async def sample_brake_gate(game, gear):
-    """Try one 400 ms release of the service brake with the accelerator held."""
+    """Try one short release of the service brake with the accelerator held."""
     from .vision import cruiser_speed_band, stopped_police_meter
 
     if gear not in ("w", "s"):
@@ -161,19 +161,19 @@ async def sample_brake_gate(game, gear):
     try:
         await ctl.key_down("Space")
         await ctl.key_down(gear)
-        await asyncio.sleep(.40)
+        await asyncio.sleep(PATROL_BRAKE_RELEASE_SEC)
         frames["brake_held"] = await game.frame(fresh=True)
         if cruiser_speed_band(reference(frames["brake_held"])) == "zero":
             await ctl.key_up("Space")
             released_at = time.monotonic()
-            await asyncio.sleep(.40)
+            await asyncio.sleep(PATROL_BRAKE_RELEASE_SEC)
             await ctl.key_down("Space")
             reapplied_at = time.monotonic()
             release_seconds = round(reapplied_at - released_at, 3)
             # The screenshot request can delay key events on the same browser.
             # Capture only after sending the brake key so it cannot lengthen the release.
             frames["near_reapply"] = await game.frame(fresh=True)
-            await asyncio.sleep(max(0., .40 - (time.monotonic() - reapplied_at)))
+            await asyncio.sleep(max(0., PATROL_BRAKE_RELEASE_SEC - (time.monotonic() - reapplied_at)))
             frames["brake_reapplied"] = await game.frame(fresh=True)
             if not stopped_police_meter(reference(frames["brake_reapplied"])):
                 await asyncio.sleep(.50)

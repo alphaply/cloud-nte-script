@@ -12,6 +12,7 @@ Terrain = Literal["road", "water_crossing", "courtyard"]
 # In-camp forward taps. Steering can outlast the accelerator.
 PATROL_GAS_TAP = .10
 PATROL_TURN_GAS_TAP = .08
+PATROL_BRAKE_RELEASE_SEC = .80
 
 
 def atlas(x: float, y: float) -> Point:
