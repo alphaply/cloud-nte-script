@@ -240,8 +240,10 @@ async def verify_canhong_party(game):
 
 
 async def stage_prepare(game) -> dict:
-    """Stage 1: leave detention if needed, cancel quest tracking, verify Party 1, teleport south phone booth."""
-    await _log(game, "v2 准备阶段：检查拘留所状态、取消任务追踪、核对第 1 队并传送演训场南侧电话亭")
+    """Stage 1: teleport to the south phone booth before activating Canhong."""
+    await _log(game, "v2 准备阶段：先传送演训场南侧电话亭，到站后核对第 1 队和残虹")
+    if await game.find("使用复活道具", (.25, .16, .50, .16), fresh=True, score=.90):
+        await game.click_text("取消", (.18, .58, .36, .22), timeout=4)
     if await game.find("下车", DRIVE_HELP, contains=True, fresh=True):
         await game.press("f", settle=1.0)
     detention_info = None
@@ -252,18 +254,14 @@ async def stage_prepare(game) -> dict:
         detention_info = await leave_detention(game, teleport=True)
 
     await clear_quest(game)
+    phone = "active" if detention_info is not None and detention_info.get("phone") == "active" else None
+    if phone is None:
+        phone = await phone_gate(game, teleport=True)
+    if phone == "locked":
+        return {"detention": detention_info, "phone": phone, "arrival": None}
+
     party = await verify_canhong_party(game)
     await select_canhong(game)
-    if detention_info is not None and detention_info.get("phone") == "active":
-        return {
-            "detention": detention_info,
-            "party": party,
-            "phone": "active",
-            "arrival": "演训场南侧电话亭",
-        }
-    phone = await phone_gate(game, teleport=True)
-    if phone == "locked":
-        return {"detention": detention_info, "party": party, "phone": "locked", "arrival": None}
     return {"detention": detention_info, "party": party, "phone": phone, "arrival": "演训场南侧电话亭"}
 
 

@@ -7,18 +7,22 @@ import time
 from dataclasses import dataclass, replace
 from typing import Awaitable, Callable
 
+from cloud_nte.game.modules.overworld.overworld_navigation import reference
 from .routes import (INNER_FORK, PATROL_GAS_TAP, PATROL_TURN_GAS_TAP, Point, RouteLeg, angle_diff_deg, atlas,
                      bearing_deg, distance, is_stalled, segment_progress)
 from .vehicle_control import (_brake_to_rest, _on_outgoing_road, patrol_start_taps, pulse_throttle,
                               read_vehicle_pose, relocalize_patrol, safe_abort, vehicle_map_fix)
 from .departure import boarding_departure, reverse_and_stop, start_toward_camp
 from .south_gate import FORK_APPROACH, FORK_APPROACH_RADIUS, drive_to_camp_gate
+from .vision import cruiser_speed_band
 
 ARRIVAL_RADIUS = .030
 WATER_ARRIVAL_RADIUS = .036
 STUCK_WINDOW = 4
 NARROW_MINIMAP_TRAVEL_LIMIT = .22
 OPEN_ROAD_MINIMAP_TRAVEL_LIMIT = .32
+PATROL_BRAKE_BANDS = ("10-19", "20+")  # The existing meter cannot resolve 15 within the first band.
+PATROL_SPEED_CHECK_SEC = .22
 FORK_LANE_CORNERS = (atlas(324, 603), atlas(315, 589), atlas(314, 558), atlas(310, 554))
 SOUTHWEST_SLOPE_CORNERS = (
     atlas(281, 522), atlas(240, 502),
@@ -92,6 +96,35 @@ async def steer_toward_bearing(game, target_bearing_deg, current_bearing_deg, *,
     return delta
 
 
+async def _patrol_speed_wait(game, seconds):
+    """Interrupt extended driving as soon as the dashboard leaves crawl speed."""
+    while seconds >= PATROL_SPEED_CHECK_SEC:
+        await asyncio.sleep(PATROL_SPEED_CHECK_SEC)
+        seconds -= PATROL_SPEED_CHECK_SEC
+        if cruiser_speed_band(reference(await game.frame(fresh=True))) in PATROL_BRAKE_BANDS:
+            return False
+    await asyncio.sleep(seconds)
+    return True
+
+
+async def _patrol_power(game, key, seconds, *, steer=None):
+    """Cut off exceptional sustained inputs, such as a restart on a slope."""
+    ctl = game.browser.input
+    if steer:
+        await ctl.key_down(steer)
+    try:
+        await ctl.key_down(key)
+        try:
+            under_limit = await _patrol_speed_wait(game, seconds)
+        finally:
+            await ctl.key_up(key)
+        if not under_limit:
+            await ctl.hold("Space", .14)
+    finally:
+        if steer:
+            await ctl.key_up(steer)
+
+
 async def recover_from_stuck(
     game,
     attempt: int,
@@ -111,22 +144,38 @@ async def recover_from_stuck(
     steer_seconds = reverse_sec if steer_while_reversing else reverse_sec * .4
     await ctl.key_down("s")
     try:
-        await asyncio.sleep(reverse_sec - steer_seconds)
-        await ctl.hold(steer_key, steer_seconds)
+        if await _patrol_speed_wait(game, reverse_sec - steer_seconds):
+            await ctl.key_down(steer_key)
+            try:
+                await _patrol_speed_wait(game, steer_seconds)
+            finally:
+                await ctl.key_up(steer_key)
     finally:
         await ctl.key_up("s")
     await _brake_to_rest(game, "Space")
-    game.ctx.log(f"营内脱困，倒车 {reverse_sec:.2f} 秒，按 {steer_key.upper()} {steer_seconds:.2f} 秒，已执行制动")
+    game.ctx.log(f"营内脱困，倒车最多 {reverse_sec:.2f} 秒，方向 {steer_key.upper()}，已执行制动")
 
 
 async def _replay_fork_turn(game):
     ctl = game.browser.input
+    elapsed = 0.
     started = time.monotonic()
-    for seconds, key, pressed in FORK_TURN_INPUTS:
-        delay = started + seconds - time.monotonic()
-        if delay > 0:
-            await asyncio.sleep(delay)
-        await (ctl.key_down if pressed else ctl.key_up)(key)
+    pressed_keys = set()
+    try:
+        for seconds, key, pressed in FORK_TURN_INPUTS:
+            delay = seconds - max(elapsed, time.monotonic() - started)
+            if delay > 0 and not await _patrol_speed_wait(game, delay):
+                game.ctx.log("门内左转达到限速档，结束固定按键并重新接续路线")
+                return
+            await (ctl.key_down if pressed else ctl.key_up)(key)
+            if pressed:
+                pressed_keys.add(key)
+            else:
+                pressed_keys.discard(key)
+            elapsed = seconds
+    finally:
+        for key in sorted(pressed_keys):
+            await ctl.key_up(key)
 
 
 async def cruise_leg(
@@ -235,6 +284,11 @@ async def cruise_leg(
                         state={"pulses": total_pulses, "stuck_recoveries": stuck_recoveries},
                     )
 
+                # Slow down even if this frame finishes a waypoint or loses the map fix.
+                speed = getattr(game, "gate_speed_band", "unknown")
+                if speed == "20+" or (pos is None and speed in PATROL_BRAKE_BANDS):
+                    await game.browser.input.hold("Space", .22 if speed == "20+" else .10)
+
                 if pos is not None:
                     remaining_attempts -= 1
                     consecutive_misses = 0
@@ -316,7 +370,8 @@ async def cruise_leg(
                             recent_positions.clear()
                             recovered_heading = None
                     tolerance = .004 if getattr(game, "gate_speed_band", None) == "zero" else .0025
-                    if len(recent_positions) == STUCK_WINDOW and is_stalled(recent_positions, min_displacement=tolerance):
+                    if (speed not in PATROL_BRAKE_BANDS and len(recent_positions) == STUCK_WINDOW
+                            and is_stalled(recent_positions, min_displacement=tolerance)):
                         if waypoint_recoveries >= max_stuck_retries:
                             await safe_abort(
                                 game,
@@ -367,7 +422,7 @@ async def cruise_leg(
                                 near_parking = parking and distance(current_pos, target) < bend_radius * 1.5
                                 if bridge and stalled_after_gas and reverse_attempts == 0 and abs(error) >= 15:
                                     await _brake_to_rest(game, "Space")
-                                    await game.browser.input.hold("s", 1.45)
+                                    await _patrol_power(game, "s", 1.45)
                                     await _brake_to_rest(game, "Space")
                                     reverse_attempts += 1
                                     game.ctx.log("桥面驶离护栏，沿当前车轴短退后重新对线")
@@ -375,22 +430,24 @@ async def cruise_leg(
                                     # The east approach needs a single push over the deck lip.
                                     ramp = (leg.index, wp_idx) == (9, 1)
                                     gas = .85 if ramp else .55
-                                    await pulse_throttle(game, gas, coast_sec, steer_key=steering,
-                                                         steer_seconds=.58 if ramp else .28)
+                                    await _patrol_power(game, "w", gas, steer=steering)
+                                    await asyncio.sleep(coast_sec)
                                     game.ctx.log(f"桥面车位停滞，补油 {gas:.2f} 秒回正")
                                 elif narrow_approach and abs(error) > 30:
                                     await pulse_throttle(game, .42, coast_sec, steer_key=steering, steer_seconds=.42)
                                 elif at_entry and abs(error) >= 45:
-                                    await pulse_throttle(game, .64, coast_sec, steer_key=steering, steer_seconds=.64)
+                                    await _patrol_power(game, "w", .64, steer=steering)
+                                    await asyncio.sleep(coast_sec)
                                     game.ctx.log("第一岔口给油转向，确认左支的起步位移")
                                 elif (leg.terrain == "road" and not (downhill or entry_lane or entry_turn or near_parking)
                                       or leg.terrain == "courtyard" and not near_parking and abs(error) <= 30):
                                     # Four separate starts lose momentum on the camp inclines.
-                                    await pulse_throttle(game, .68, coast_sec, steer_key=steering,
-                                                         steer_seconds=.54 if abs(error) >= 45 else .20)
-                                    game.ctx.log("巡场零速且车位未动，连续补油 0.68 秒后复测")
+                                    gas = .68 if abs(error) >= 45 or steering is None else .42
+                                    await _patrol_power(game, "w", gas, steer=steering)
+                                    await asyncio.sleep(coast_sec)
+                                    game.ctx.log(f"巡场零速且车位未动，补油最多 {gas:.2f} 秒后复测")
                                 else:
-                                    await patrol_start_taps(game.browser.input, steering, count=4, seconds=.20)
+                                    await patrol_start_taps(game.browser.input, steering, count=2, seconds=.20)
                                     game.ctx.log("巡场零速且车位未动，短点油补坡")
                                 stalled_after_gas = True
                         else:
@@ -425,7 +482,6 @@ async def cruise_leg(
                 delta = angle_diff_deg(target_bearing, current_heading)
                 deadband = 4 if bridge or narrow_approach else (18 if leg.terrain == "water_crossing" else 8)
                 steer_key = ("d" if delta > 0 else "a") if abs(delta) > deadband else None
-                speed = getattr(game, "gate_speed_band", "unknown")
                 speed_samples[speed] = speed_samples.get(speed, 0) + 1
                 if (entry_turn and target == FORK_LANE_CORNERS[0] and total_pulses == 0 and speed == "zero"
                         and distance(anchor, FORK_APPROACH) <= FORK_APPROACH_RADIUS
@@ -460,51 +516,35 @@ async def cruise_leg(
                         and speed in ("zero", "1-9")):
                     gas = .44 if speed == "zero" else .26
                     await pulse_throttle(game, gas, coast_sec, steer_key=steer_key, steer_seconds=gas)
-                elif entry_lane and (speed in ("10-19", "20+") or rolling_without_meter):
-                    brake_seconds = .22 if speed == "20+" else (.16 if steer_key else .10)
+                elif speed in PATROL_BRAKE_BANDS or rolling_without_meter:
+                    brake_seconds = (.16 if entry_lane and steer_key else
+                                     .14 if near_bend or bridge or downhill or abs(delta) >= 35 else .10)
                     # Reduce speed as the wheels turn. Delaying the steering until
                     # after the brake leaves the car sliding past the entry bend.
                     ctl = game.browser.input
                     if steer_key:
                         await ctl.key_down(steer_key)
                     try:
-                        await ctl.hold("Space", brake_seconds)
-                        await asyncio.sleep(max(0., turn_time - brake_seconds))
+                        if speed != "20+":  # Already braked before advancing the waypoint.
+                            await ctl.hold("Space", brake_seconds)
+                        if steer_key:
+                            await asyncio.sleep(max(0., turn_time - brake_seconds))
                     finally:
                         if steer_key:
                             await ctl.key_up(steer_key)
-                    await asyncio.sleep(coast_sec)
-                elif speed in ("10-19", "20+"):
-                    if speed == "20+" or near_bend or bridge or downhill or near_stop or abs(delta) >= 35:
-                        brake_seconds = .18 if speed == "20+" or near_bend or bridge or downhill else .09
-                        if speed == "20+" and leg.terrain == "road" and (near_bend or abs(delta) >= 55):
-                            brake_seconds = .32
-                        await game.browser.input.hold("Space", brake_seconds)
-                    if steer_key:
-                        await game.browser.input.hold(steer_key, turn_time)
                     await asyncio.sleep(coast_sec)
                 elif speed == "zero":
                     if (barracks_launch and steer_key == "d" and distance(anchor, seg_start) < .015
                             and abs(angle_diff_deg(current_heading, 260.)) <= 12):
                         barracks_launch = False
-                        ctl = game.browser.input
-                        await ctl.key_down("w")
-                        try:
-                            await ctl.hold("d", .70)
-                            await asyncio.sleep(.25)
-                            await ctl.hold("d", .20)
-                            await asyncio.sleep(.30)
-                            await ctl.hold("d", .22)
-                        finally:
-                            await ctl.key_up("w")
-                        game.ctx.log("按手开记录驶出 5 号点，右转起步完成")
+                        await pulse_throttle(game, .42, coast_sec, steer_key="d", steer_seconds=.42)
+                        game.ctx.log("驶出 5 号点，短点油右转后复测车位")
                         total_pulses += 1
                         continue
                     if on_southwest_bend and not near_stop and abs(delta) < 85:
                         await pulse_throttle(game, .42, coast_sec, steer_key=steer_key, steer_seconds=turn_time)
                     else:
-                        taps = 2 if near_stop or entry_lane or leg.terrain == "courtyard" else 4
-                        await patrol_start_taps(game.browser.input, steer_key, count=taps)
+                        await patrol_start_taps(game.browser.input, steer_key, count=2)
                         await asyncio.sleep(coast_sec)
                 elif (downhill or entry_lane) and speed == "1-9":
                     if steer_key:
@@ -526,10 +566,6 @@ async def cruise_leg(
                     else:
                         await pulse_throttle(game, gas, coast_sec, steer_key=steer_key,
                                              steer_seconds=turn_time)
-                        if (speed == "1-9" and steer_key is None and leg.terrain == "road" and not bridge and not narrow_approach
-                                and not near_bend and until_target > .055):
-                            # Long straight sections can use the same light tap twice per pose sample.
-                            await pulse_throttle(game, gas, coast_sec)
                 total_pulses += 1
                 if total_pulses % 6 == 1:
                     game.ctx.log(f"巡场 {leg.index} 段折点 {wp_idx}，车位 {anchor[0]:.3f},{anchor[1]:.3f}，"
@@ -554,11 +590,7 @@ async def cruise_leg(
                 await _brake_to_rest(game, "Space")
                 reverse = COURTYARD_REACTION_STOPS[target]
                 if reverse:
-                    await game.browser.input.key_down("d")
-                    try:
-                        await game.browser.input.hold("s", reverse)
-                    finally:
-                        await game.browser.input.key_up("d")
+                    await _patrol_power(game, "s", reverse, steer="d")
                     await _brake_to_rest(game, "Space")
                 await asyncio.sleep(2.5)
                 game.ctx.log("中央营房弯道已停留 2.5 秒，继续巡场")

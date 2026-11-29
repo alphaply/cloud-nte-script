@@ -1,7 +1,7 @@
 from __future__ import annotations
 
 from types import SimpleNamespace
-from unittest.mock import AsyncMock
+from unittest.mock import AsyncMock, Mock, call
 
 import numpy as np
 import pytest
@@ -458,7 +458,7 @@ async def test_open_patrol_road_keeps_using_good_minimap_motion_past_narrow_limi
 
 
 @pytest.mark.asyncio
-async def test_patrol_coasts_on_straight_and_brakes_near_parking(monkeypatch):
+async def test_patrol_brakes_in_the_10_to_19_band_even_on_a_straight(monkeypatch):
     monkeypatch.setattr(driving.asyncio, "sleep", AsyncMock())
     game = _make_fake_game()
     game.gate_speed_band = "10-19"
@@ -469,7 +469,7 @@ async def test_patrol_coasts_on_straight_and_brakes_near_parking(monkeypatch):
     result = await driving.cruise_leg(game, leg, stop_at_end=True, pose_reader=poses)
 
     assert result.completed
-    assert game.browser.input.held_log == [("Space", .09)]
+    assert game.browser.input.held_log == [("Space", .10)] * 4
     assert "w" not in game.browser.input.key_downs
 
 
@@ -677,8 +677,26 @@ async def test_blocked_fork_can_back_up_briefly_to_swing_nose_left(monkeypatch):
     await driving.recover_from_stuck(game, 1, at_entry=True, turn_error=-106.,
                                      reverse_sec=.65, steer_while_reversing=True)
 
-    assert game.browser.input.held_log == [("d", .65)]
-    assert game.browser.input.key_downs == game.browser.input.key_ups == ["s"]
+    assert game.browser.input.key_downs == ["s", "d"]
+    assert game.browser.input.key_ups == ["d", "s"]
+
+
+@pytest.mark.asyncio
+async def test_patrol_releases_power_before_braking_at_speed_limit(monkeypatch):
+    game = _make_fake_game()
+    ctl = game.browser.input
+    monkeypatch.setattr(driving.asyncio, "sleep", AsyncMock())
+    monkeypatch.setattr(driving, "cruiser_speed_band", lambda _: "10-19")
+    events = Mock()
+    events.attach_mock(ctl.key_down, "press")
+    events.attach_mock(ctl.key_up, "release")
+    events.attach_mock(ctl.hold, "hold")
+
+    await driving._patrol_power(game, "w", .68, steer="d")
+
+    assert events.mock_calls == [call.press("d"), call.press("w"), call.release("w"),
+                                 call.hold("Space", .14), call.release("d")]
+    driving.asyncio.sleep.assert_awaited_once_with(.22)
 
 
 @pytest.mark.asyncio
@@ -948,6 +966,8 @@ async def test_patrol_stall_resumes_forward_without_reverse(monkeypatch):
 async def test_rock_stuck_exceeding_retries_aborts_safely_with_evidence(monkeypatch, leg_index, reverse_sec, speed):
     monkeypatch.setattr(driving, "_brake_to_rest", AsyncMock())
     monkeypatch.setattr(driving.asyncio, "sleep", AsyncMock())
+    wait_with_limit = AsyncMock(wraps=driving._patrol_speed_wait)
+    monkeypatch.setattr(driving, "_patrol_speed_wait", wait_with_limit)
     game = _make_fake_game()
     game.gate_speed_band = speed
     leg = routes.build_route()[0]
@@ -972,7 +992,8 @@ async def test_rock_stuck_exceeding_retries_aborts_safely_with_evidence(monkeypa
     assert game.browser.input.release.await_count >= 2
     assert game.browser.input.key_downs.count("s") == 1
     assert game.browser.input.key_ups.count("s") == 1
-    assert any(key in ("a", "d") and seconds == reverse_sec * .4 for key, seconds in game.browser.input.held_log)
+    assert wait_with_limit.await_args_list[-2:] == [call(game, reverse_sec - reverse_sec * .4),
+                                                   call(game, reverse_sec * .4)]
     game.capture_evidence.assert_awaited()
 
 
@@ -1597,6 +1618,30 @@ async def test_stage_prepare_recovers_from_detention_and_skips_redundant_telepor
     assert res["arrival"] == "演训场南侧电话亭"
     leave_mock.assert_awaited_once_with(game, teleport=True)
     phone_mock.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_stage_prepare_cancels_revive_prompt_and_teleports_before_switching(monkeypatch):
+    from cloud_nte.game.modules.overworld_v2 import detention
+
+    game = _make_fake_game()
+    game.find.side_effect = [TextHit("使用复活道具", .98, .5, .23, .1, .02), None]
+    monkeypatch.setattr(detention, "detention_entry", AsyncMock(return_value=False))
+    monkeypatch.setattr(workflow, "clear_quest", AsyncMock())
+    sequence = Mock()
+    sequence.attach_mock(game.click_text, "cancel")
+    sequence.teleport = AsyncMock(return_value="active")
+    sequence.party = AsyncMock(return_value={"slot": 1, "members": ["残虹"]})
+    sequence.switch = AsyncMock()
+    monkeypatch.setattr(workflow, "phone_gate", sequence.teleport)
+    monkeypatch.setattr(workflow, "verify_canhong_party", sequence.party)
+    monkeypatch.setattr(workflow, "select_canhong", sequence.switch)
+
+    result = await workflow.stage_prepare(game)
+
+    assert result["arrival"] == "演训场南侧电话亭"
+    assert sequence.mock_calls == [call.cancel("取消", (.18, .58, .36, .22), timeout=4),
+                                   call.teleport(game, teleport=True), call.party(game), call.switch(game)]
 
 
 @pytest.mark.asyncio
@@ -2446,12 +2491,14 @@ async def test_courtyard_turn_backs_up_and_waits_for_enemy_reaction(monkeypatch)
     brake = AsyncMock()
     wait = AsyncMock()
     monkeypatch.setattr(driving, "_brake_to_rest", brake)
+    monkeypatch.setattr(driving, "_patrol_speed_wait", AsyncMock(return_value=True))
     monkeypatch.setattr(driving.asyncio, "sleep", wait)
     poses = AsyncMock(return_value=(leg.end, 276., True))
 
     await driving.cruise_leg(game, leg, first_waypoint=len(leg.points) - 1, pose_reader=poses)
 
-    assert ("s", .90) in game.browser.input.held_log
+    assert "s" in game.browser.input.key_downs and "s" in game.browser.input.key_ups
+    driving._patrol_speed_wait.assert_awaited_once_with(game, .90)
     assert "d" in game.browser.input.key_downs and "d" in game.browser.input.key_ups
     assert brake.await_count == 2
     wait.assert_awaited_once_with(2.5)
@@ -2511,7 +2558,7 @@ async def test_bridge_coasts_and_logs_travel_direction(monkeypatch, index, expec
     result = await driving.cruise_leg(game, leg, pose_reader=AsyncMock(side_effect=poses))
     assert [e["name"] for e in result.bridge_events] == expected
     assert "w" not in game.browser.input.key_downs
-    assert ("Space", .18) in game.browser.input.held_log
+    assert ("Space", .22) in game.browser.input.held_log
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize(("offset", "side"), [(-90, "a"), (90, "d"), (3, None)])
