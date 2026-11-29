@@ -618,7 +618,7 @@ async def test_round103_barracks_does_not_replay_the_right_turn_from_a_different
 
     await driving.cruise_leg(game, leg, pose_reader=poses, start_position=approaching)
 
-    assert throttle.await_args.args[1] == .44
+    assert throttle.await_args.args[1] == .42
     assert throttle.await_args.kwargs["steer_key"] == "d"
     assert not game.browser.input.held_log
 
@@ -635,10 +635,37 @@ async def test_round104_early_southwest_bend_keeps_traction_while_steering_towar
     poses = AsyncMock(side_effect=[(approaching, 334., True), (leg.points[1], 286., True), (leg.end, 300., True)])
     throttle = AsyncMock()
     monkeypatch.setattr(driving, "pulse_throttle", throttle)
+    monkeypatch.setattr(driving.asyncio, "sleep", AsyncMock())
 
     await driving.cruise_leg(game, leg, pose_reader=poses, start_position=approaching)
 
-    throttle.assert_awaited_once_with(game, .26, leg.speed_profile.cruise_coast_sec, steer_key="a", steer_seconds=.26)
+    throttle.assert_awaited_once_with(game, .14, 0)
+    assert game.browser.input.key_downs == game.browser.input.key_ups == ["a"]
+    assert driving.asyncio.sleep.await_args_list[0].args[0] > .40
+
+
+@pytest.mark.asyncio
+async def test_round105_southwest_bend_reverses_when_off_road_and_facing_away(monkeypatch):
+    from dataclasses import replace
+
+    game = _make_fake_game()
+    game.gate_speed_band = "1-9"
+    original = routes.build_route()[0]
+    leg = replace(original, points=original.points[6:9])
+    off_road = (.337, .718)
+    poses = AsyncMock(side_effect=[(off_road, 322., True), (leg.points[1], 273., True), (leg.end, 300., True)])
+    reverse = AsyncMock()
+    throttle = AsyncMock()
+    monkeypatch.setattr(driving, "recover_from_stuck", reverse)
+    monkeypatch.setattr(driving, "_brake_to_rest", AsyncMock())
+    monkeypatch.setattr(driving, "pulse_throttle", throttle)
+
+    result = await driving.cruise_leg(game, leg, pose_reader=poses, start_position=off_road)
+
+    assert result.completed and result.stuck_recoveries == 1
+    assert reverse.await_args.kwargs["turn_error"] < -85
+    assert reverse.await_args.kwargs["reverse_sec"] == .85
+    throttle.assert_not_awaited()
 
 
 @pytest.mark.asyncio

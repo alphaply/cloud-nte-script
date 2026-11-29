@@ -447,7 +447,16 @@ async def cruise_leg(
                 turn_time = min(.50, abs(delta)*steer_gain/100)
                 if abs(delta) > 60 and not bridge and leg.terrain != "water_crossing" and speed in ("zero", "1-9"):
                     turn_time = min(1.15, abs(delta)/95)
-                if ((entry_turn or fork_lane_corner or on_southwest_bend) and abs(delta) >= 45
+                if (on_southwest_bend and abs(delta) >= 85 and speed in ("zero", "1-9")
+                        and reverse_attempts == 0 and segment_progress(anchor, seg_start, target)["deviation"] > .020):
+                    if speed == "1-9":
+                        await _brake_to_rest(game, "Space")
+                    await recover_from_stuck(game, stuck_recoveries + 1, turn_error=delta,
+                                             reverse_sec=.85, steer_while_reversing=True)
+                    reverse_attempts += 1
+                    stuck_recoveries += 1
+                    recent_positions.clear()
+                elif ((entry_turn or fork_lane_corner) and abs(delta) >= 45
                         and speed in ("zero", "1-9")):
                     gas = .44 if speed == "zero" else .26
                     await pulse_throttle(game, gas, coast_sec, steer_key=steer_key, steer_seconds=gas)
@@ -491,7 +500,7 @@ async def cruise_leg(
                         game.ctx.log("按手开记录驶出 5 号点，右转起步完成")
                         total_pulses += 1
                         continue
-                    if on_southwest_bend and not near_stop:
+                    if on_southwest_bend and not near_stop and abs(delta) < 85:
                         await pulse_throttle(game, .42, coast_sec, steer_key=steer_key, steer_seconds=turn_time)
                     else:
                         taps = 2 if near_stop or entry_lane or leg.terrain == "courtyard" else 4
@@ -503,6 +512,8 @@ async def cruise_leg(
                     await asyncio.sleep(coast_sec)
                 else:
                     gas = min(throttle_sec, PATROL_TURN_GAS_TAP if steer_key else PATROL_GAS_TAP)
+                    if on_southwest_bend and speed == "1-9" and 45 <= abs(delta) < 85:
+                        gas = min(throttle_sec, .14)
                     if steer_key and turn_time > gas:
                         ctl = game.browser.input
                         await ctl.key_down(steer_key)
