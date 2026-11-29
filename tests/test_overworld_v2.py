@@ -517,6 +517,26 @@ async def test_northward_stop_at_the_fork_starts_with_left_steering_from_rest(mo
 
 
 @pytest.mark.asyncio
+async def test_round108_fork_uses_one_limited_power_pulse_to_get_rolling(monkeypatch):
+    from dataclasses import replace
+
+    game = _make_fake_game()
+    game.gate_speed_band = "zero"
+    monkeypatch.setattr(driving.asyncio, "sleep", AsyncMock())
+    power = AsyncMock()
+    monkeypatch.setattr(driving, "_patrol_power", power)
+    original = routes.build_route()[0]
+    parked = (.51506965, .95934994)
+    leg = replace(original, points=(parked, original.points[2]))
+    poses = AsyncMock(side_effect=[(parked, 344.74, True), (leg.end, 307., True)])
+
+    result = await driving.cruise_leg(game, leg, pose_reader=poses, start_position=parked)
+
+    assert result.completed
+    power.assert_awaited_once_with(game, "w", .48, steer="a")
+
+
+@pytest.mark.asyncio
 @pytest.mark.parametrize(("parked", "heading"), [
     ((.51507, .95935), 353.66),
     ((.51072, .95065), 358.73),
@@ -697,6 +717,28 @@ async def test_patrol_releases_power_before_braking_at_speed_limit(monkeypatch):
     assert events.mock_calls == [call.press("d"), call.press("w"), call.release("w"),
                                  call.hold("Space", .14), call.release("d")]
     driving.asyncio.sleep.assert_awaited_once_with(.22)
+
+
+@pytest.mark.asyncio
+async def test_space_probe_keeps_w_held_while_releasing_and_reapplying_brake(monkeypatch):
+    from cloud_nte.game.modules.overworld_v2 import road_survey
+
+    game = _make_fake_game()
+    ctl = game.browser.input
+    monkeypatch.setattr(road_survey.asyncio, "sleep", AsyncMock())
+    monkeypatch.setattr(road_survey, "_brake_to_rest", AsyncMock())
+    monkeypatch.setattr(vision, "stopped_police_meter", lambda _: True)
+    monkeypatch.setattr(vision, "cruiser_speed_band", Mock(side_effect=["zero", "zero", "1-9", "zero"]))
+    events = Mock()
+    events.attach_mock(ctl.key_down, "press")
+    events.attach_mock(ctl.key_up, "release")
+    events.attach_mock(ctl.release, "release_all")
+
+    result = await road_survey.sample_brake_gate(game, "w")
+
+    assert events.mock_calls == [call.press("Space"), call.press("w"), call.release("Space"),
+                                 call.press("Space"), call.release_all()]
+    assert result["speed_bands"] == {"brake_held": "zero", "brake_released": "1-9", "brake_reapplied": "zero"}
 
 
 @pytest.mark.asyncio

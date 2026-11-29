@@ -1702,7 +1702,8 @@ async def acceptance_round(game, cmd):
         if result["stage"] in {"gate", "patrol"}:
             failed_stage = result["stage"]
             await game.browser.input.release()
-            await _log(game, f"进营失败，{exc.message}，立即进入试用消星")
+            stage_message = "已过南门并停到岔口，营内巡场未完成" if failed_stage == "patrol" else "南门进场未完成"
+            await _log(game, f"{stage_message}，{exc.message}，进入试用消星")
             try:
                 result["recovery"] = await stage_clear_wanted_via_tutorial(game, from_driver=True)
             except TaskError as recovery_error:
@@ -1774,7 +1775,9 @@ async def survey(game, command: dict | None) -> dict:
             from .road_survey import supervised_lane
             return await supervised_lane(game, cmd)
         if stage == "manual_drive":
-            from .road_survey import sample_drive
+            from .road_survey import sample_brake_gate, sample_drive
+            if cmd.get("brake_gate") is True:
+                return await sample_brake_gate(game, cmd.get("gear", "w"))
             return await sample_drive(game, cmd.get("gear", "w"), cmd.get("steer"), float(cmd.get("seconds", 0)))
         if stage == "untrack_camp":
             await untrack_ground(game)

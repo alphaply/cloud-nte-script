@@ -376,7 +376,7 @@ async def cruise_leg(
                             await safe_abort(
                                 game,
                                 "overworld_v2_route_blocked",
-                                f"路段 {leg.from_name}->{leg.to_name} 卡阻超过 {max_stuck_retries} 次，已安全停车",
+                                f"路段 {leg.from_name}->{leg.to_name} 补油和修正后仍未取得位移，已停车",
                                 evidence_label="overworld_v2_stuck",
                                 leg=leg,
                                 waypoint_index=wp_idx,
@@ -435,8 +435,9 @@ async def cruise_leg(
                                     game.ctx.log(f"桥面车位停滞，补油 {gas:.2f} 秒回正")
                                 elif narrow_approach and abs(error) > 30:
                                     await pulse_throttle(game, .42, coast_sec, steer_key=steering, steer_seconds=.42)
-                                elif at_entry and abs(error) >= 45:
-                                    await _patrol_power(game, "w", .64, steer=steering)
+                                elif at_entry and (entry_turn or abs(error) >= 45):
+                                    gas = .64 if abs(error) >= 45 else .54
+                                    await _patrol_power(game, "w", gas, steer=steering)
                                     await asyncio.sleep(coast_sec)
                                     game.ctx.log("第一岔口给油转向，确认左支的起步位移")
                                 elif (leg.terrain == "road" and not (downhill or entry_lane or entry_turn or near_parking)
@@ -512,6 +513,9 @@ async def cruise_leg(
                     reverse_attempts += 1
                     stuck_recoveries += 1
                     recent_positions.clear()
+                elif entry_turn and wp_idx == 1 and speed == "zero" and abs(delta) < 45:
+                    await _patrol_power(game, "w", .48, steer=steer_key)
+                    await asyncio.sleep(coast_sec)
                 elif ((entry_turn or fork_lane_corner) and abs(delta) >= 45
                         and speed in ("zero", "1-9")):
                     gas = .44 if speed == "zero" else .26

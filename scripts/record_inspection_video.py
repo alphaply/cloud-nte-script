@@ -45,7 +45,8 @@ def record(url, directory, fps=12, *, stages=False, seconds=None):
                         with (directory / "阶段时间.jsonl").open("a", encoding="utf-8") as out:
                             print(json.dumps(event, ensure_ascii=False), file=out)
                     if deadline is None and any(mark in message for mark in (
-                        "保留驾驶现场", "进营失败", "进营起步失败", "取车未完成", "巡场结束，已停车", "最后一个巡点已停车",
+                        "保留驾驶现场", "进营失败", "南门进场未完成", "营内巡场未完成", "进营起步失败",
+                        "取车未完成", "巡场结束，已停车", "最后一个巡点已停车",
                     )):
                         return
                 if entries:

@@ -145,6 +145,45 @@ async def sample_drive(game, gear, steer, seconds, waypoint=None, taps=1, groups
     return {"stage": "manual_drive", "position": pos, "heading": heading, "speed_band": band}
 
 
+async def sample_brake_gate(game, gear):
+    """Observe whether Space overrides a held accelerator, including re-engaging the brake."""
+    from .vision import cruiser_speed_band, stopped_police_meter
+
+    if gear not in ("w", "s"):
+        raise ValueError("油门刹车测试需要 W 或 S")
+    start = reference(await game.frame(fresh=True))
+    if not stopped_police_meter(start):
+        raise TaskError("manual_drive_meter", "油门刹车测试需要先停稳车辆")
+    ctl = game.browser.input
+    frames = {}
+    try:
+        await ctl.key_down("Space")
+        await ctl.key_down(gear)
+        await asyncio.sleep(.40)
+        frames["brake_held"] = await game.frame(fresh=True)
+        if cruiser_speed_band(reference(frames["brake_held"])) == "zero":
+            await ctl.key_up("Space")
+            try:
+                await asyncio.sleep(.36)
+                async with asyncio.timeout(.25):
+                    frames["brake_released"] = await game.frame(fresh=True)
+            except TimeoutError:
+                pass
+            finally:
+                await ctl.key_down("Space")
+            await asyncio.sleep(.40)
+            frames["brake_reapplied"] = await game.frame(fresh=True)
+    finally:
+        await ctl.release()
+    await _brake_to_rest(game, "Space")
+    bands = {phase: cruiser_speed_band(reference(frame)) for phase, frame in frames.items()}
+    stamp = time.time_ns()
+    evidence = {phase: await game.capture_evidence(f"patrol_brake_{stamp}_{phase}", frame=frame, required=True)
+                for phase, frame in frames.items()}
+    game.ctx.log(f"原地油门刹车测试，{gear.upper()} 保持，仪表 {bands}")
+    return {"stage": "manual_drive", "gear": gear, "speed_bands": bands, "evidence": evidence}
+
+
 async def survey_lane(game, leg, first, last):
     if not 1 <= first <= last < len(leg.points):
         raise ValueError("踩点起止折点超出当前路段")
