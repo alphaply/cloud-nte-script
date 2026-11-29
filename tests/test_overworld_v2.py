@@ -562,6 +562,28 @@ async def test_round98_fork_progress_follows_the_lane_after_passing_the_first_co
 
 
 @pytest.mark.asyncio
+async def test_round101_fork_progress_uses_motion_into_the_next_lane_over_nose_angle(monkeypatch):
+    from dataclasses import replace
+
+    game = _make_fake_game()
+    game.gate_speed_band = "1-9"
+    monkeypatch.setattr(driving.asyncio, "sleep", AsyncMock())
+    original = routes.build_route()[0]
+    leg = replace(original, points=(south_gate.FORK_APPROACH, *original.points[2:7]))
+    approaching = (.437, .875)
+    on_outgoing_lane = (.419, .809)
+    poses = AsyncMock(side_effect=[
+        (approaching, 318., True), (on_outgoing_lane, 34., True),
+        (on_outgoing_lane, 34., True), (on_outgoing_lane, 34., True),
+        (leg.end, 317., True),
+    ])
+
+    result = await driving.cruise_leg(game, leg, pose_reader=poses, first_waypoint=3, start_position=approaching)
+
+    assert result.completed and result.pulses == 2
+
+
+@pytest.mark.asyncio
 async def test_blocked_fork_can_back_up_briefly_to_swing_nose_left(monkeypatch):
     game = _make_fake_game()
     monkeypatch.setattr(driving.asyncio, "sleep", AsyncMock())
