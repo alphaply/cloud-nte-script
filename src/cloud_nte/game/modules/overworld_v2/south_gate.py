@@ -22,6 +22,7 @@ from .vision import (cruiser_speed_band, detect_vehicle_hud, find_cruiser, polic
 
 # The manual run stopped here, inside the gate just before turning left at the fork.
 FORK_APPROACH = (.514, .961)
+SOUTH_GATE_ROAD_CENTER = (.512, GATE[1])
 SOUTH_ROADSIDE_PYLON = (.477, 1.442)
 WEST_OF_PYLON = (.395, 1.385)
 
@@ -35,18 +36,19 @@ async def _gate_map_fix(game):
 
 
 async def _gate_road_pose(game, previous):
+    # The south gate marker briefly sits under the arrow. Keep rolling from
+    # the last fix during that transition while the arrow remains readable.
+    pose_grace = 6. if distance(previous, GATE) < .11 else 2.
     for _ in range(4):
         point, heading, seated = await read_vehicle_pose(game, last_position=previous)
         if point is not None and heading is not None and seated:
             return point, heading, seated
+        if seated and heading is not None and time.monotonic() - getattr(game, "gate_last_fix_at", 0) < pose_grace:
+            game.gate_pose_estimated = True
+            return previous, heading, True
         await asyncio.sleep(.10)
     if not seated:
         await safe_abort(game, "overworld_v2_driver_hud_lost", "仪表及驾驶操作提示均未确认", position=previous)
-    # Between fresh fixes keep the current course briefly. A repeated coordinate
-    # is only a steering reference, never evidence of arrival or an obstruction.
-    if heading is not None and time.monotonic() - getattr(game, "gate_last_fix_at", 0) < 2:
-        game.gate_pose_estimated = True
-        return previous, heading, True
     await game.browser.input.key_up("w")
     missing = "车位" if point is None else "黄色箭头朝向"
     game.ctx.log(f"驾驶状态仍在，小地图缺少{missing}，重新标定车位和朝向")
@@ -83,12 +85,12 @@ def _approach_target(point, fast):
     # The last access-road bends run northward. Interpolate ahead along
     # their centreline so an overshot waypoint is always left behind.
     y = point[1] - (.080 if fast else .055)
-    road = SOUTH_APPROACH[4:]
+    road = (*SOUTH_APPROACH[4:-1], SOUTH_GATE_ROAD_CENTER)
     for a, b in zip(road, road[1:]):
         if b[1] < y <= a[1]:
             t = (y - a[1]) / (b[1] - a[1])
             return (a[0] + t * (b[0] - a[0]), y)
-    return GATE
+    return SOUTH_GATE_ROAD_CENTER if point[1] <= road[0][1] else GATE
 
 
 def _at_fork(point):

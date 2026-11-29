@@ -19,6 +19,7 @@ WATER_ARRIVAL_RADIUS = .036
 STUCK_WINDOW = 4
 NARROW_MINIMAP_TRAVEL_LIMIT = .22
 OPEN_ROAD_MINIMAP_TRAVEL_LIMIT = .32
+FORK_LANE_CORNERS = (atlas(324, 603), atlas(315, 589))
 
 # The manual 40 -> 41 recording backs up before turning down the west side.
 # At 43 the car pauses by the inner court before the last northbound turn.
@@ -139,6 +140,7 @@ async def cruise_leg(
             parking = stop_at_end and wp_idx == len(leg.points) - 1
             reaction_stop = leg.terrain == "courtyard" and target in COURTYARD_REACTION_STOPS
             entry_turn = leg.index == 1 and distance(seg_start, INNER_FORK) <= .035
+            fork_lane_corner = leg.index == 1 and target in FORK_LANE_CORNERS
             entry_edge = atlas(310, 554)
             entry_lane = leg.index == 1 and target[0] >= entry_edge[0] and target[1] >= entry_edge[1]
             bend_radius = min(arrival_radius, distance(seg_start, target) * .4)
@@ -235,6 +237,9 @@ async def cruise_leg(
                         stalled_after_gas = False
                     if (not parking or bridge_exit) and next_point is not None:
                         outgoing_heading = bearing_deg(target, next_point)
+                        if (fork_lane_corner and current_heading is not None
+                                and abs(angle_diff_deg(outgoing_heading, current_heading)) < 70):
+                            exit_width = max(exit_width, .020)
                         if (leg.terrain == "road" and (not bridge or bridge_exit) and not narrow_approach
                                 and not entry_turn and not entry_lane and bend < 65
                                 and current_heading is not None
@@ -244,21 +249,22 @@ async def cruise_leg(
                             exit_width = max(exit_width, .019 if bend < 35 else .015)
                         if _on_outgoing_road(current_pos, target, next_point, exit_width):
                             break
-                    if (leg.terrain == "road" and not bridge and not narrow_approach and not entry_turn
-                            and not entry_lane and not parking
+                    if (leg.terrain == "road" and not bridge and not narrow_approach and not parking
+                            and (fork_lane_corner or not (entry_turn or entry_lane))
                             and next_point is not None and bend < 65 and current_heading is not None):
                         # A fresh fix can land several short vertices ahead after coasting downhill.
                         connected = False
                         previous_bearing = bearing_deg(target, next_point)
                         past_outgoing = segment_progress(current_pos, target, next_point)["t_raw"] >= 1.
                         bend_limit = 55 if past_outgoing else 35
-                        heading_limit = 70 if past_outgoing else 45
+                        heading_limit = 70 if past_outgoing or fork_lane_corner else 45
+                        connected_width = .020 if fork_lane_corner else (.014 if past_outgoing else .016)
                         for a, b in zip(leg.points[wp_idx + 1:wp_idx + 3], leg.points[wp_idx + 2:wp_idx + 4]):
                             bearing = bearing_deg(a, b)
                             if distance(target, b) > .10 or abs(angle_diff_deg(bearing, previous_bearing)) >= bend_limit:
                                 break
                             if (abs(angle_diff_deg(bearing, current_heading)) < heading_limit
-                                    and _on_outgoing_road(current_pos, a, b, .014 if past_outgoing else .016)):
+                                    and _on_outgoing_road(current_pos, a, b, connected_width)):
                                 connected = True
                                 break
                             previous_bearing = bearing

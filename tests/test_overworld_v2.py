@@ -517,6 +517,29 @@ async def test_northward_stop_at_the_fork_starts_with_left_steering_from_rest(mo
 
 
 @pytest.mark.asyncio
+async def test_round98_fork_progress_follows_the_lane_after_passing_the_first_corner(monkeypatch):
+    from dataclasses import replace
+
+    game = _make_fake_game()
+    game.gate_speed_band = "1-9"
+    monkeypatch.setattr(driving.asyncio, "sleep", AsyncMock())
+    parked = (.5194, .9593)
+    original = routes.build_route()[0]
+    leg = replace(original, points=(parked, *original.points[2:5]))
+    on_north_lane = (.459, .879)
+    readings = AsyncMock(side_effect=[
+        (parked, 352., True), ((.493, .914), 328., True),
+        (on_north_lane, 312., True), (on_north_lane, 312., True),
+        ((.441, .861), 300., True), (leg.end, 350., True),
+    ])
+
+    result = await driving.cruise_leg(game, leg, pose_reader=readings, start_position=parked)
+
+    assert result.completed and result.pulses == 3
+    assert game.browser.input.held_log[-1][0] == "d"
+
+
+@pytest.mark.asyncio
 async def test_blocked_fork_can_back_up_briefly_to_swing_nose_left(monkeypatch):
     game = _make_fake_game()
     monkeypatch.setattr(driving.asyncio, "sleep", AsyncMock())
@@ -869,6 +892,18 @@ async def test_brief_loss_of_position_keeps_throttle_without_opening_map(monkeyp
     assert game.gate_pose_estimated
     south_gate.vehicle_map_fix.assert_not_awaited()
     assert not game.browser.input.key_ups
+
+
+@pytest.mark.asyncio
+async def test_gate_icon_overlap_allows_time_to_clear_without_reopening_map(monkeypatch):
+    game = _make_fake_game()
+    game.gate_last_fix_at = south_gate.time.monotonic() - 4.5
+    monkeypatch.setattr(south_gate, "read_vehicle_pose", AsyncMock(return_value=(None, 354., True)))
+    monkeypatch.setattr(south_gate, "vehicle_map_fix", AsyncMock())
+
+    assert await south_gate._gate_road_pose(game, (.53, 1.043)) == ((.53, 1.043), 354., True)
+    assert game.gate_pose_estimated
+    south_gate.vehicle_map_fix.assert_not_awaited()
 
 @pytest.mark.asyncio
 async def test_time_10am_sync(monkeypatch):
@@ -2164,7 +2199,7 @@ def test_fork_accepts_the_surveyed_inside_staging_pose_without_stopping_on_the_g
 async def test_gate_eases_off_before_the_door_and_powers_the_slope_if_speed_drops(monkeypatch):
     game = _make_fake_game()
     ctl = game.browser.input
-    x, y = routes.GATE
+    x, y = south_gate.SOUTH_GATE_ROAD_CENTER
     start = (x, y + .090)
     samples = iter((((x, y + .060), "10-19", True), ((x, y + .025), "1-9", False),
                     (routes.INNER_FORK, "10-19", False)))
