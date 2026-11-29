@@ -20,6 +20,7 @@ STUCK_WINDOW = 4
 NARROW_MINIMAP_TRAVEL_LIMIT = .22
 OPEN_ROAD_MINIMAP_TRAVEL_LIMIT = .32
 FORK_LANE_CORNERS = (atlas(324, 603), atlas(315, 589), atlas(314, 558), atlas(310, 554))
+SOUTHWEST_SLOPE_CORNERS = (atlas(204, 527), atlas(204, 533), atlas(192, 561), atlas(171, 570))
 # The manual "回到2" recording starts from rest at FORK_APPROACH, facing 356°.
 FORK_TURN_INPUTS = (
     (0., "a", True), (.34, "w", True), (.46, "a", False), (.50, "a", True),
@@ -160,6 +161,7 @@ async def cruise_leg(
             reaction_stop = leg.terrain == "courtyard" and target in COURTYARD_REACTION_STOPS
             entry_turn = leg.index == 1 and distance(seg_start, INNER_FORK) <= .035
             fork_lane_corner = leg.index == 1 and target in FORK_LANE_CORNERS
+            on_southwest_bend = leg.index == 1 and target in SOUTHWEST_SLOPE_CORNERS
             entry_edge = atlas(310, 554)
             entry_lane = leg.index == 1 and target[0] >= entry_edge[0] and target[1] >= entry_edge[1]
             bend_radius = min(arrival_radius, distance(seg_start, target) * .4)
@@ -182,6 +184,7 @@ async def cruise_leg(
             bridge = (leg.index == 7 and 2 <= wp_idx <= 5) or (leg.index == 9 and wp_idx <= 4)
             bridge_exit = (leg.index, wp_idx) in ((7, 5), (9, 4))
             southeast_approach = leg.index == 8 and wp_idx >= 2
+            lookahead = .043 if on_southwest_bend else (.034 if southeast_approach else .025)
             narrow_approach = southeast_approach or (leg.index == 9 and wp_idx >= 11)
             travel_limit = (NARROW_MINIMAP_TRAVEL_LIMIT if bridge or narrow_approach or leg.terrain != "road"
                             else OPEN_ROAD_MINIMAP_TRAVEL_LIMIT)
@@ -332,14 +335,13 @@ async def cruise_leg(
                         aim = lane_aim(current_pos, seg_start, target, entry_turn=entry_turn,
                                        outgoing=aim_outgoing,
                                        heading=current_heading if leg.terrain == "road" and not (bridge or narrow_approach) else None,
-                                       lookahead=.034 if southeast_approach else .025)
+                                       lookahead=lookahead)
                         error = angle_diff_deg(bearing_deg(current_pos, aim), current_heading) if current_heading is not None else 0.
                         steering = ("d" if error > 0 else "a") if abs(error) > 8 else None
                         stalled_speed = getattr(game, "gate_speed_band", None)
                         if stalled_speed in ("zero", "1-9"):
                             at_entry = leg.index == 1 and wp_idx == 1
                             can_reverse = leg.terrain != "water_crossing" and not bridge
-                            on_southwest_bend = leg.index == 1 and 9 <= wp_idx <= 12
                             retry_reverse = reverse_attempts == 1 and not (at_entry or on_southwest_bend)
                             if can_reverse and ((stalled_after_gas and reverse_attempts == 0) or retry_reverse):
                                 longer_reverse = retry_reverse or (on_southwest_bend and abs(error) >= 40)
@@ -413,7 +415,7 @@ async def cruise_leg(
                 aim = lane_aim(anchor, seg_start, target, entry_turn=entry_turn,
                                outgoing=aim_outgoing,
                                heading=current_heading if leg.terrain == "road" and not (bridge or narrow_approach) else None,
-                               lookahead=.034 if southeast_approach else .025)
+                               lookahead=lookahead)
                 target_bearing = bearing_deg(anchor, aim)
                 if current_heading is None:
                     await safe_abort(game, "overworld_v2_vehicle_heading_unknown", "未确认警车车头朝向", leg=leg)
@@ -442,7 +444,8 @@ async def cruise_leg(
                 turn_time = min(.50, abs(delta)*steer_gain/100)
                 if abs(delta) > 60 and not bridge and leg.terrain != "water_crossing" and speed in ("zero", "1-9"):
                     turn_time = min(1.15, abs(delta)/95)
-                if entry_turn and abs(delta) >= 45 and speed in ("zero", "1-9"):
+                if ((entry_turn or fork_lane_corner or on_southwest_bend) and abs(delta) >= 45
+                        and speed in ("zero", "1-9")):
                     gas = .44 if speed == "zero" else .26
                     await pulse_throttle(game, gas, coast_sec, steer_key=steer_key, steer_seconds=gas)
                 elif entry_lane and (speed in ("10-19", "20+") or rolling_without_meter):
@@ -484,9 +487,12 @@ async def cruise_leg(
                         game.ctx.log("按手开记录驶出 5 号点，右转起步完成")
                         total_pulses += 1
                         continue
-                    taps = 2 if near_stop or entry_lane or leg.terrain == "courtyard" else 4
-                    await patrol_start_taps(game.browser.input, steer_key, count=taps)
-                    await asyncio.sleep(coast_sec)
+                    if on_southwest_bend and not near_stop:
+                        await pulse_throttle(game, .42, coast_sec, steer_key=steer_key, steer_seconds=turn_time)
+                    else:
+                        taps = 2 if near_stop or entry_lane or leg.terrain == "courtyard" else 4
+                        await patrol_start_taps(game.browser.input, steer_key, count=taps)
+                        await asyncio.sleep(coast_sec)
                 elif (downhill or entry_lane) and speed == "1-9":
                     if steer_key:
                         await game.browser.input.hold(steer_key, turn_time)

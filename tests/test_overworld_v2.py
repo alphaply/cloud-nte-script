@@ -584,6 +584,26 @@ async def test_round101_fork_progress_uses_motion_into_the_next_lane_over_nose_a
 
 
 @pytest.mark.asyncio
+async def test_round102_southwest_slope_turns_before_the_corner_and_gets_initial_traction(monkeypatch):
+    from dataclasses import replace
+
+    game = _make_fake_game()
+    game.gate_speed_band = "zero"
+    original = routes.build_route()[0]
+    leg = replace(original, points=original.points[11:14])
+    approaching = (.246, .827)
+    poses = AsyncMock(side_effect=[(approaching, 190., True), (leg.points[1], 220., True), (leg.end, 242., True)])
+    throttle = AsyncMock()
+    monkeypatch.setattr(driving, "pulse_throttle", throttle)
+
+    result = await driving.cruise_leg(game, leg, pose_reader=poses, start_position=approaching)
+
+    assert result.completed and result.pulses == 1
+    assert throttle.await_args.args[1] == .42
+    assert throttle.await_args.kwargs["steer_key"] == "d"
+
+
+@pytest.mark.asyncio
 async def test_blocked_fork_can_back_up_briefly_to_swing_nose_left(monkeypatch):
     game = _make_fake_game()
     monkeypatch.setattr(driving.asyncio, "sleep", AsyncMock())
@@ -2483,6 +2503,22 @@ async def test_obstacle_reverse_ends_at_clearance_or_three_seconds(monkeypatch, 
     await south_gate._back_away(game, origin, 0.)
     assert game.browser.input.held_log == [("s", .5)] * expected
     brake.assert_awaited_once_with(game, "ShiftLeft")
+
+
+@pytest.mark.asyncio
+async def test_gate_reverse_turns_the_wheels_only_after_starting_to_roll(monkeypatch):
+    game = _make_fake_game()
+    ctl = game.browser.input
+    origin = (.531, 1.001)
+    positions = iter(((.531, 1.009), (.531, 1.027)))
+    monkeypatch.setattr(south_gate, "vehicle_landmark_fix", lambda _: next(positions))
+    monkeypatch.setattr(south_gate, "_brake_to_rest", AsyncMock())
+    monkeypatch.setattr(south_gate.asyncio, "sleep", AsyncMock())
+
+    await south_gate._back_away(game, origin, 0., steer_key="d")
+
+    assert ctl.held_log == [("s", .5), ("d", .32)]
+    assert ctl.key_downs == ctl.key_ups == ["s"]
 
 
 @pytest.mark.asyncio

@@ -142,7 +142,7 @@ async def _park_at_fork(game, point, heading):
     await safe_abort(game, "overworld_v2_gate_stop", "南门停车位置或零速仪表未确认", position=point)
 
 
-async def _back_away(game, obstacle, heading):
+async def _back_away(game, obstacle, heading, *, steer_key=None):
     """Back a short measured distance, with a hard limit on time holding S."""
     ctl = game.browser.input
     yaw = math.radians(heading)
@@ -150,7 +150,15 @@ async def _back_away(game, obstacle, heading):
     clearance = 0.
     while held < 3. and clearance < .020:
         duration = min(.50, 3. - held)
-        await ctl.hold("s", duration)
+        if steer_key and held == .50:
+            await ctl.key_down("s")
+            try:
+                await ctl.hold(steer_key, .32)
+                await asyncio.sleep(duration - .32)
+            finally:
+                await ctl.key_up("s")
+        else:
+            await ctl.hold("s", duration)
         held += duration
         pixels = reference(await game.frame(fresh=True))
         fix = vehicle_landmark_fix(pixels) or vehicle_minimap_fix(pixels, obstacle)
@@ -473,7 +481,14 @@ async def drive_to_camp_gate(game, *, just_boarded=False, on_crossing: Callable[
                     await ctl.key_up("w")
                     powered = False
                 obstacle = point
-                await _back_away(game, obstacle, heading)
+                cross_track = obstacle[0] - SOUTH_GATE_ROAD_CENTER[0]
+                depth = obstacle[1] - GATE[1]
+                reverse_steer = None
+                if not passed_gate and -.010 <= depth <= .060 and abs(cross_track) >= .010:
+                    # Turn the nose toward the opening while the car is already rolling backwards.
+                    reverse_steer = "d" if cross_track > 0 else "a"
+                    game.ctx.log(f"门柱旁倒车时向 {reverse_steer.upper()} 摆正车头")
+                await _back_away(game, obstacle, heading, steer_key=reverse_steer)
                 point, heading = await _gate_map_fix(game)
                 if not passed_gate and _mapped_inside_entrance(point):
                     passed_gate = True
