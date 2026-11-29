@@ -324,7 +324,13 @@ async def drive_to_camp_gate(game, *, just_boarded=False, on_crossing: Callable[
                 alignment_window_reported = True
             old_heading = heading
             speed = game.gate_speed_band
-            side, steer_time = forward_steering(delta) if not estimated else (None, 0.)
+            side, steer_time = forward_steering(delta)
+            if estimated:
+                if not passed_gate and distance(point, GATE) < .11:
+                    # Use the fresh arrow to trim heading while the gate marker overlaps it.
+                    steer_time = min(steer_time, .12)
+                else:
+                    side, steer_time = None, 0.
             started = time.monotonic()
             reversing_to_fork = False
             if passed_gate:

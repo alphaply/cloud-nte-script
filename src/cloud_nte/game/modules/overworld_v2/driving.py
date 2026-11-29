@@ -12,7 +12,7 @@ from .routes import (INNER_FORK, PATROL_GAS_TAP, PATROL_TURN_GAS_TAP, Point, Rou
 from .vehicle_control import (_brake_to_rest, _on_outgoing_road, patrol_start_taps, pulse_throttle,
                               read_vehicle_pose, relocalize_patrol, safe_abort, vehicle_map_fix)
 from .departure import boarding_departure, reverse_and_stop, start_toward_camp
-from .south_gate import drive_to_camp_gate
+from .south_gate import FORK_APPROACH, drive_to_camp_gate
 
 ARRIVAL_RADIUS = .030
 WATER_ARRIVAL_RADIUS = .036
@@ -20,6 +20,14 @@ STUCK_WINDOW = 4
 NARROW_MINIMAP_TRAVEL_LIMIT = .22
 OPEN_ROAD_MINIMAP_TRAVEL_LIMIT = .32
 FORK_LANE_CORNERS = (atlas(324, 603), atlas(315, 589))
+# The manual "回到2" recording starts from rest at FORK_APPROACH, facing 356°.
+FORK_TURN_INPUTS = (
+    (0., "a", True), (.34, "w", True), (.46, "a", False), (.50, "a", True),
+    (1.31, "a", False), (1.33, "w", False), (2.10, "a", True), (2.69, "a", False),
+    (2.93, "a", True), (4.14, "a", False), (4.79, "s", True), (5.31, "s", False),
+    (8.17, "w", True), (8.32, "d", True), (8.66, "d", False), (9.06, "d", True),
+    (9.14, "d", False), (9.31, "w", False), (10.92, "s", True), (11.98, "s", False),
+)
 
 # The manual 40 -> 41 recording backs up before turning down the west side.
 # At 43 the car pauses by the inner court before the last northbound turn.
@@ -105,6 +113,16 @@ async def recover_from_stuck(
         await ctl.key_up("s")
     await _brake_to_rest(game, "Space")
     game.ctx.log(f"营内脱困，倒车 {reverse_sec:.2f} 秒，按 {steer_key.upper()} {steer_seconds:.2f} 秒，已执行制动")
+
+
+async def _replay_fork_turn(game):
+    ctl = game.browser.input
+    started = time.monotonic()
+    for seconds, key, pressed in FORK_TURN_INPUTS:
+        delay = started + seconds - time.monotonic()
+        if delay > 0:
+            await asyncio.sleep(delay)
+        await (ctl.key_down if pressed else ctl.key_up)(key)
 
 
 async def cruise_leg(
@@ -394,6 +412,16 @@ async def cruise_leg(
                 steer_key = ("d" if delta > 0 else "a") if abs(delta) > deadband else None
                 speed = getattr(game, "gate_speed_band", "unknown")
                 speed_samples[speed] = speed_samples.get(speed, 0) + 1
+                if (entry_turn and target == FORK_LANE_CORNERS[0] and total_pulses == 0 and speed == "zero"
+                        and distance(anchor, FORK_APPROACH) <= .009
+                        and abs(angle_diff_deg(current_heading, 356.)) <= 8):
+                    game.ctx.log("从实测停车位复现左转，驶入左支后核对位置")
+                    await _replay_fork_turn(game)
+                    if pose_reader is None:
+                        await _brake_to_rest(game, "Space")
+                        current_pos, current_heading = await relocalize_patrol(game, parked=True)
+                    total_pulses += 1
+                    continue
                 step = distance(recent_positions[-1], recent_positions[-2]) if len(recent_positions) >= 2 else 0.
                 until_target = distance(anchor, target)
                 near_bend = until_target <= arrival_radius + 2 * step and bend >= 35
