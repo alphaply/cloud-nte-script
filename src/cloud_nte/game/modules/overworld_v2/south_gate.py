@@ -22,6 +22,7 @@ from .vision import (cruiser_speed_band, detect_vehicle_hud, find_cruiser, polic
 
 # The manual run stopped here, inside the gate just before turning left at the fork.
 FORK_APPROACH = (.514, .961)
+FORK_APPROACH_RADIUS = .012
 SOUTH_GATE_ROAD_CENTER = (.512, GATE[1])
 SOUTH_ROADSIDE_PYLON = (.477, 1.442)
 WEST_OF_PYLON = (.395, 1.385)
@@ -96,7 +97,7 @@ def _approach_target(point, fast):
 def _at_fork(point):
     # The west branch immediately beyond the fork also provides a stopping area.
     west_branch = atlas(310, 593)  # Calibrated gate-arrival corridor on the west branch.
-    approach_stop = point[1] < GATE[1] - .016 and distance(point, FORK_APPROACH) <= .012
+    approach_stop = point[1] < GATE[1] - .016 and distance(point, FORK_APPROACH) <= FORK_APPROACH_RADIUS
     return (approach_stop or distance(point, INNER_FORK) < .024 or
             (point[1] < GATE[1] - .02 and _on_outgoing_road(point, INNER_FORK, west_branch, .022)))
 
@@ -430,7 +431,8 @@ async def drive_to_camp_gate(game, *, just_boarded=False, on_crossing: Callable[
                 if powered:
                     await ctl.key_up("w")
                     powered = False
-                if game.gate_speed_band == "20+":
+                speed_at_crossing = game.gate_speed_band
+                if speed_at_crossing == "20+" or (speed_at_crossing != "zero" and _at_fork(point)):
                     await ctl.hold("Space", .38)
                 if crossing is None:
                     seat_at = getattr(game, "police_seated_at", None)

@@ -12,7 +12,7 @@ from .routes import (INNER_FORK, PATROL_GAS_TAP, PATROL_TURN_GAS_TAP, Point, Rou
 from .vehicle_control import (_brake_to_rest, _on_outgoing_road, patrol_start_taps, pulse_throttle,
                               read_vehicle_pose, relocalize_patrol, safe_abort, vehicle_map_fix)
 from .departure import boarding_departure, reverse_and_stop, start_toward_camp
-from .south_gate import FORK_APPROACH, drive_to_camp_gate
+from .south_gate import FORK_APPROACH, FORK_APPROACH_RADIUS, drive_to_camp_gate
 
 ARRIVAL_RADIUS = .030
 WATER_ARRIVAL_RADIUS = .036
@@ -413,7 +413,7 @@ async def cruise_leg(
                 speed = getattr(game, "gate_speed_band", "unknown")
                 speed_samples[speed] = speed_samples.get(speed, 0) + 1
                 if (entry_turn and target == FORK_LANE_CORNERS[0] and total_pulses == 0 and speed == "zero"
-                        and distance(anchor, FORK_APPROACH) <= .009
+                        and distance(anchor, FORK_APPROACH) <= FORK_APPROACH_RADIUS
                         and abs(angle_diff_deg(current_heading, 356.)) <= 8):
                     game.ctx.log("从实测停车位复现左转，驶入左支后核对位置")
                     await _replay_fork_turn(game)

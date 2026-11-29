@@ -517,16 +517,19 @@ async def test_northward_stop_at_the_fork_starts_with_left_steering_from_rest(mo
 
 
 @pytest.mark.asyncio
-async def test_round99_pose_reuses_the_manual_fork_maneuver_once(monkeypatch):
+@pytest.mark.parametrize(("parked", "heading"), [
+    ((.51507, .95935), 353.66),
+    ((.51072, .95065), 358.73),
+])
+async def test_surveyed_gate_parking_reuses_the_manual_fork_maneuver_once(monkeypatch, parked, heading):
     from dataclasses import replace
 
     game = _make_fake_game()
     game.gate_speed_band = "zero"
     monkeypatch.setattr(driving.asyncio, "sleep", AsyncMock())
-    parked = (.51507, .95935)
     original = routes.build_route()[0]
     leg = replace(original, points=(parked, original.points[2]))
-    poses = AsyncMock(side_effect=[(parked, 353.66, True), (leg.end, 297., True)])
+    poses = AsyncMock(side_effect=[(parked, heading, True), (leg.end, 297., True)])
 
     result = await driving.cruise_leg(game, leg, pose_reader=poses, start_position=parked)
 
@@ -2261,7 +2264,7 @@ async def test_gate_eases_off_before_the_door_and_powers_the_slope_if_speed_drop
 
     assert (await south_gate.drive_to_camp_gate(game, just_boarded=True))["stopped"]
     gas.assert_awaited_once_with(game, .24, 0, steer_key=None, steer_seconds=0.)
-    assert all(key != "Space" for key, _ in ctl.held_log)
+    assert [(key, seconds) for key, seconds in ctl.held_log if key == "Space"] == [("Space", .38)]
 
 
 @pytest.mark.asyncio
