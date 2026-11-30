@@ -441,8 +441,17 @@ async def restart_ride(game, on_arrival=None):
     await autodrive(game, retry=False, on_arrival=on_arrival)
 
 
+async def wait_smart_drive_off(game, timeout):
+    try:
+        await game.wait_text("开启智能驾驶", DRIVE_HELP, contains=True, timeout=timeout)
+    except TaskError as error:
+        if error.code != "game_page_not_recognized" or not await game.dismiss_reward():
+            raise
+        await game.wait_text("开启智能驾驶", DRIVE_HELP, contains=True, timeout=timeout)
+
+
 async def autodrive(game, *, retry=True, on_arrival=None):
-    await game.wait_text("开启智能驾驶", DRIVE_HELP, contains=True, timeout=8)
+    await wait_smart_drive_off(game, 8)
     await game.press("t", settle=1.3)
     try:
         await game.wait_text("退出智能驾驶", DRIVE_HELP, contains=True, timeout=9)
@@ -475,10 +484,13 @@ async def autodrive(game, *, retry=True, on_arrival=None):
             break
         await asyncio.sleep(1.8)
     if retry:
+        if await game.dismiss_reward() and await resume_parking(game):
+            if on_arrival:
+                await on_arrival()
+            return
         if await game.find("退出智能驾驶", DRIVE_HELP, contains=True, fresh=True):
             await game.press("t")
-            await game.wait_text("开启智能驾驶", DRIVE_HELP, contains=True, timeout=6)
-        await game.wait_text("开启智能驾驶", DRIVE_HELP, contains=True, timeout=5)
+        await wait_smart_drive_off(game, 6)
         await game.browser.input.hold("Space", 1.8)
         return await restart_ride(game, on_arrival)
     raise TaskError("overworld_drive_unconfirmed", "重新对正后仍未确认公路停车点")

@@ -276,6 +276,7 @@ async def verify_canhong_party(game):
 async def stage_prepare(game) -> dict:
     """Stage 1: teleport to the south phone booth before activating Canhong."""
     await _log(game, "v2 准备阶段：先传送演训场南侧电话亭，到站后核对第 1 队和残虹")
+    await game.dismiss_reward()
     if await game.find("使用复活道具", (.25, .16, .50, .16), fresh=True, score=.90):
         await game.click_text("取消", (.18, .58, .36, .22), timeout=4)
     if await game.find("下车", DRIVE_HELP, contains=True, fresh=True):

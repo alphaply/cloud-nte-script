@@ -136,6 +136,7 @@ def _make_fake_game(pixels: np.ndarray | None = None):
         scroll=AsyncMock(),
         drag=AsyncMock(),
         phone=AsyncMock(),
+        dismiss_reward=AsyncMock(return_value=False),
         wait_map=AsyncMock(),
         ensure_map=AsyncMock(),
         capture_evidence=AsyncMock(return_value="evidence.png"),
