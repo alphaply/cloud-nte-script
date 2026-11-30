@@ -95,6 +95,7 @@ from .south_gate import drive_to_camp_gate
 from . import parking
 from .vehicle_control import (
     _brake_to_rest,
+    _roadside_pose,
     launch_reference,
     record_segment_stop,
     resume_segment_stop,
@@ -797,12 +798,18 @@ async def _launch_locked_cruiser(game, token, pressed_at, *, to_camp=False):
     if to_camp:
         game.police_first_gas_at = None
         game.gate_departure_turn_south = False
-        pose = await vehicle_map_fix(game)
+        for _ in range(5):
+            launch_pixels = reference(await game.frame(fresh=True))
+            pose = _roadside_pose(launch_pixels)
+            if pose is not None:
+                break
+            await asyncio.sleep(.12)
+        else:
+            await safe_abort(game, "overworld_v2_departure_minimap", "入座后未读到公路小地图车位和车头")
         point, heading = pose
         mode = departure_mode(*pose)
-        launch_pixels = reference(await game.frame(fresh=True))
         game.gate_launch_anchor = launch_reference(launch_pixels, pose)
-        await _log(game, f"大地图定位完成，车位 {point}，车头 {heading:.1f}°，南门方位 {bearing_deg(point, GATE):.1f}°，起步选择 {mode}")
+        await _log(game, f"公路小地图定位完成，车位 {point}，车头 {heading:.1f}°，南门方位 {bearing_deg(point, GATE):.1f}°，起步选择 {mode}")
         if mode != "wall":
             departure = await start_toward_camp(game, launch_pixels, initial_pose=pose)
         gas_at = game.police_first_gas_at
@@ -1766,18 +1773,27 @@ async def acceptance_round(game, cmd):
                 result["milestones_utc_epoch"]["fork_stop"] = epoch_offset + stopped_at
             save("gate_stopped")
             if gate_only and cmd.get("measure_gate") is True:
-                from .recording import parked_pose
+                from .recording import confirm_zero, parked_pose
 
+                gate = result["gate"]
+                evidence = gate.get("map_evidence")
                 try:
-                    x, y, heading = await parked_pose(game)
+                    if evidence and gate.get("stopped"):
+                        # The final map was captured after braking. No driving input has followed.
+                        await confirm_zero(game)
+                        x, y = gate["gate"]
+                        heading = gate["heading"]
+                    elif "gate_map_reads" in gate:
+                        raise ValueError("门内停车复核缺少本次终点地图截图")
+                    else:
+                        x, y, heading = await parked_pose(game)
+                        evidence = await game.capture_evidence(
+                            f"police_fork_measurement_{time.time_ns()}", frame=game.last_parked_world_map[2], required=True)
                 except ValueError as exc:
                     await safe_abort(game, "overworld_v2_gate_measurement", str(exc))
                 position_error = distance((x, y), parking.TARGET)
                 heading_error = abs(angle_diff_deg(heading, parking.HEADING))
-                gate = result["gate"]
                 arrival_verified = bool(gate.get("stopped") and (gate.get("crossing") or {}).get("evidence"))
-                evidence = await game.capture_evidence(
-                    f"police_fork_measurement_{time.time_ns()}", frame=game.last_parked_world_map[2], required=True)
                 result["gate_measurement"] = {
                     "position": [x, y], "heading": heading, "target": [*parking.TARGET, parking.HEADING],
                     "parking_bounds": list(parking.PARKING_BOUNDS), "inside_parking_area": parking.in_parking_area((x, y)),

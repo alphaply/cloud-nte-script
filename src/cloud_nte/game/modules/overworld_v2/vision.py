@@ -1253,16 +1253,38 @@ def vehicle_minimap_step(before, after, *, patrol=False, allow_sparse=False):
     return -median/230
 
 
+SOUTH_GATE_LANDMARK = "south_gate_icon.png"
+
+
+def _vehicle_landmark_offset(mini, name):
+    icon = _scene_template(name)
+    scores = cv2.matchTemplate(mini, icon, cv2.TM_CCOEFF_NORMED)
+    _, score, _, (x, y) = cv2.minMaxLoc(scores)
+    dx, dy = x + icon.shape[1] / 2 - 88, y + icon.shape[0] / 2 - 88
+    # Tracked icons on the rim are clamped and cannot supply a world offset.
+    if score >= .79 and math.hypot(dx, dy) < 71:
+        return dx, dy
+    return None
+
+
+def south_gate_landmark_position(pixels):
+    """Read absolute driving position from a complete south gate minimap icon."""
+    mini = cv2.cvtColor(pixels[50:226, 68:244], cv2.COLOR_BGR2GRAY)
+    offset = _vehicle_landmark_offset(mini, SOUTH_GATE_LANDMARK)
+    if offset is None:
+        return None
+    dx, dy = offset
+    # Whole-icon center and driving zoom fitted against parked world-map poses.
+    return .5240 - dx / 222, 1.0033 - dy / 222
+
+
 def vehicle_landmark_fix(pixels, *, with_name=False):
-    # Only interior icons retain their true world offsets. Tracked icons on the rim are clamped.
     mini = cv2.cvtColor(pixels[50:226,68:244], cv2.COLOR_BGR2GRAY)
-    anchors = (("south_gate_icon.png", (.5194, .9854)), ("road_race_flag.png", (.273,1.54)))
+    anchors = ((SOUTH_GATE_LANDMARK, (.5194, .9854)), ("road_race_flag.png", (.273,1.54)))
     for name, world in anchors:
-        icon = _scene_template(name)
-        scores = cv2.matchTemplate(mini, icon, cv2.TM_CCOEFF_NORMED)
-        _, score, _, (x,y) = cv2.minMaxLoc(scores)
-        dx, dy = x+icon.shape[1]/2-88, y+icon.shape[0]/2-88
-        if score >= .79 and math.hypot(dx,dy) < 71:
+        offset = _vehicle_landmark_offset(mini, name)
+        if offset is not None:
+            dx, dy = offset
             point = world[0]-dx/230, world[1]-dy/230
             return (name, point) if with_name else point
     return None

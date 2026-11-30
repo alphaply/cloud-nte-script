@@ -1,10 +1,11 @@
 import math
 from types import SimpleNamespace
-from unittest.mock import AsyncMock
+from unittest.mock import AsyncMock, Mock
 
 import pytest
 
 from cloud_nte.game.modules.overworld_v2 import parking
+from cloud_nte.runtime.browser import TaskError
 
 
 def test_red_box_and_heading_are_separate_parking_requirements():
@@ -45,15 +46,144 @@ def test_manoeuvres_reach_the_requested_pose_in_vehicle_model(point, yaw, runup)
     assert arrived(point, yaw)
 
 
-async def test_parking_rechecks_boundary_before_returning(monkeypatch):
-    target = parking.TARGET, parking.HEADING
-    game = SimpleNamespace(browser=SimpleNamespace(input=AsyncMock()), ctx=SimpleNamespace(log=lambda _: None))
-    # The second map opening puts the car outside. Drive, brake and confirm again.
-    fix = AsyncMock(side_effect=[target, ((.526, .934), 343.), target, target])
+async def test_parking_tracks_multiple_pulses_before_single_final_map_verification(monkeypatch):
+    x, y = parking.TARGET
+    start = ((x, y + .030), 0.)
+    target = ((x + .001, y), 359.)
+    game = SimpleNamespace(browser=SimpleNamespace(input=AsyncMock()), ctx=SimpleNamespace(log=lambda _: None),
+                           gate_heading_bias=-12., gate_map_phase="driving")
+    last_map_frame = object()
+
+    async def read_map(game):
+        assert game.gate_map_phase == "final" and brake.await_count == 3
+        game.last_parked_world_map = (0., target[0], last_map_frame)
+        return target
+
+    fix = AsyncMock(side_effect=read_map)
     brake = AsyncMock()
+    samples = AsyncMock(side_effect=[(object(), 12., None) for _ in range(4)])
     monkeypatch.setattr(parking, "vehicle_map_fix", fix)
     monkeypatch.setattr(parking, "_brake_to_rest", brake)
-    x, yaw, moves = await parking.align_parking(game)
-    assert (x, yaw) == target and len(moves) == 1
-    assert fix.await_count == 4
-    brake.assert_awaited_once_with(game, "Space")
+    monkeypatch.setattr(parking, "_parked_minimap", samples)
+    monkeypatch.setattr(parking, "_checkpoint_motion", Mock(return_value=(0., -.010)))
+
+    point, yaw, moves = await parking.align_parking(game, tracked_pose=start)
+
+    assert (point, yaw) == target
+    assert [move["position_source"] for move in moves] == ["minimap"] * 3
+    assert all(move["steer"] is None and move["end_heading"] == 0. for move in moves)
+    assert brake.await_count == 3
+    fix.assert_awaited_once_with(game)
+    assert game.gate_map_phase == "driving"
+    assert game.last_parked_world_map[2] is last_map_frame
+
+
+async def test_parking_preserves_failed_final_map_without_moving_or_reopening(monkeypatch):
+    x, y = parking.TARGET
+    start = ((x, y + .030), 0.)
+    miss = ((x, y + .010), 0.)
+    map_frame = object()
+    game = SimpleNamespace(browser=SimpleNamespace(input=AsyncMock()), ctx=SimpleNamespace(log=lambda _: None),
+                           gate_map_phase="driving", capture_evidence=AsyncMock(return_value="final_map.png"))
+
+    async def read_map(game):
+        assert game.gate_map_phase == "final"
+        game.last_parked_world_map = (0., miss[0], map_frame)
+        return miss
+
+    fix = AsyncMock(side_effect=read_map)
+    abort = AsyncMock(side_effect=TaskError("parking_offset", "地图未确认达标"))
+    monkeypatch.setattr(parking, "vehicle_map_fix", fix)
+    monkeypatch.setattr(parking, "_brake_to_rest", AsyncMock())
+    monkeypatch.setattr(parking, "_parked_minimap", AsyncMock(return_value=(object(), 0., None)))
+    monkeypatch.setattr(parking, "_checkpoint_motion", Mock(return_value=(0., -.030)))
+    monkeypatch.setattr(parking, "safe_abort", abort)
+
+    with pytest.raises(TaskError, match="地图未确认达标"):
+        await parking.align_parking(game, tracked_pose=start)
+
+    fix.assert_awaited_once_with(game)
+    game.browser.input.hold.assert_awaited_once()
+    assert game.capture_evidence.await_args.kwargs["frame"] is map_frame
+    assert abort.await_args.kwargs["state"]["map_evidence"] == "final_map.png"
+    assert not abort.await_args.kwargs.get("capture_map")
+    assert game.gate_map_phase == "driving"
+
+
+async def test_parking_stops_without_map_when_minimap_motion_is_unavailable(monkeypatch):
+    game = SimpleNamespace(browser=SimpleNamespace(input=AsyncMock()), ctx=SimpleNamespace(log=lambda _: None))
+    x, y = parking.TARGET
+    fix = AsyncMock()
+    motion = Mock(return_value=None)
+    abort = AsyncMock(side_effect=TaskError("parking_offset", "车辆位置无法连续确认"))
+    monkeypatch.setattr(parking, "vehicle_map_fix", fix)
+    monkeypatch.setattr(parking, "_brake_to_rest", AsyncMock())
+    monkeypatch.setattr(parking, "_parked_minimap", AsyncMock(return_value=(object(), 0., None)))
+    monkeypatch.setattr(parking, "_checkpoint_motion", motion)
+    monkeypatch.setattr(parking, "safe_abort", abort)
+
+    with pytest.raises(TaskError, match="车辆位置无法连续确认"):
+        await parking.align_parking(game, tracked_pose=((x, y + .028), 0.))
+
+    fix.assert_not_awaited()
+    game.browser.input.hold.assert_awaited_once()
+    assert motion.call_count == 3
+    assert not abort.await_args.kwargs.get("capture_map")
+    assert abort.await_args.kwargs["state"]["moves"][-1]["position_source"] == "unconfirmed"
+
+
+async def test_parking_raises_throttle_duration_when_the_first_pulse_does_not_move(monkeypatch):
+    x, y = parking.TARGET
+    game = SimpleNamespace(browser=SimpleNamespace(input=AsyncMock()), ctx=SimpleNamespace(log=lambda _: None))
+    monkeypatch.setattr(parking, "vehicle_map_fix", AsyncMock(return_value=(parking.TARGET, 0.)))
+    monkeypatch.setattr(parking, "_brake_to_rest", AsyncMock())
+    monkeypatch.setattr(parking, "_parked_minimap", AsyncMock(return_value=(object(), 0., None)))
+    monkeypatch.setattr(parking, "_checkpoint_motion", Mock(side_effect=[(0., 0.), (0., -.010)]))
+
+    await parking.align_parking(game, tracked_pose=((x, y + .010), 0.))
+
+    _, first = game.browser.input.hold.await_args_list[0].args
+    _, second = game.browser.input.hold.await_args_list[1].args
+    assert second >= first + .19
+
+
+async def test_parking_leaves_final_map_phase_after_map_error(monkeypatch):
+    game = SimpleNamespace(browser=SimpleNamespace(input=AsyncMock()), ctx=SimpleNamespace(log=lambda _: None),
+                           gate_map_phase="driving")
+    fix = AsyncMock(side_effect=TaskError("map_unknown", "大地图定位失败"))
+    monkeypatch.setattr(parking, "vehicle_map_fix", fix)
+
+    with pytest.raises(TaskError, match="大地图定位失败"):
+        await parking.align_parking(game, tracked_pose=(parking.TARGET, 0.))
+
+    fix.assert_awaited_once_with(game)
+    assert game.gate_map_phase == "driving"
+    game.browser.input.hold.assert_not_awaited()
+
+
+def test_parking_accepts_matching_landmark_translation_when_optical_flow_is_missing(monkeypatch):
+    x, y = parking.TARGET
+    start = (x, y + .026)
+    before = object(), 12., ("gate", (.519, .952))
+    after = object(), 13., ("gate", (.519, .941))
+    monkeypatch.setattr(parking, "_checkpoint_motion", Mock(return_value=None))
+
+    position, heading = parking._parking_pose_from_minimap(before, after, start, 0., -12., .012)
+
+    assert position == pytest.approx((x, y + .015))
+    assert heading == 1.
+    assert parking._parking_pose_from_minimap(before, after, start, 0., -12., -.012) is None
+
+
+def test_parking_uses_absolute_full_gate_reading_to_correct_prior_drift(monkeypatch):
+    x, y = parking.TARGET
+    before = object(), 12., (parking.SOUTH_GATE_LANDMARK, (x, y + .011))
+    after = object(), 13., (parking.SOUTH_GATE_LANDMARK, (x, y + .003))
+    flow = Mock(return_value=(0., .020))
+    monkeypatch.setattr(parking, "_checkpoint_motion", flow)
+
+    position, heading = parking._parking_pose_from_minimap(before, after, (x, y + .020), 0., -12., .008)
+
+    assert position == (x, y + .003)
+    assert heading == 1.
+    flow.assert_not_called()

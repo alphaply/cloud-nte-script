@@ -74,17 +74,18 @@ def validate(route):
         raise ValueError("请完成驾驶、停车并松开全部驾驶键后保存")
 
 
-async def parked_pose(game):
-    async def confirm_zero():
-        for _ in range(4):
-            if stopped_police_meter(reference(await game.frame(fresh=True))):
-                return
-            await asyncio.sleep(.12)
-        raise ValueError("请在警车驾驶位停稳，等待零速后再操作")
+async def confirm_zero(game):
+    for _ in range(4):
+        if stopped_police_meter(reference(await game.frame(fresh=True))):
+            return
+        await asyncio.sleep(.12)
+    raise ValueError("请在警车驾驶位停稳，等待零速后再操作")
 
-    await confirm_zero()
+
+async def parked_pose(game):
+    await confirm_zero(game)
     position, heading = await vehicle_map_fix(game)
-    await confirm_zero()
+    await confirm_zero(game)
     return [*position, heading]
 
 

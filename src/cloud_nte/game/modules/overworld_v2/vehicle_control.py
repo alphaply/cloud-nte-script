@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 import math
 import time
+from functools import wraps
 from zipfile import BadZipFile
 
 import cv2
@@ -23,6 +24,27 @@ from .vision import (
 CHECKPOINT_REANCHOR_RADIUS = .030
 SEGMENT_STOP_REUSE_SECONDS = 5 * 60
 PATROL_ENEMY_CHECK_INTERVAL = .65
+ROAD_SPEED_RATES = {"zero": 0., "1-9": .009, "10-19": .020, "20+": .035}
+ROAD_FIX_LIMITS = {"zero": .012, "1-9": .024, "10-19": .034, "20+": .046, "unknown": .028}
+ROAD_BRIDGE_SECONDS = 1.25
+
+
+def two_map_gate_drive(drive):
+    @wraps(drive)
+    async def limited(game, *args, **kwargs):
+        game.gate_map_reads = {}
+        game.gate_entry_fix = None
+        game.gate_map_phase = "driving"
+        try:
+            result = await drive(game, *args, **kwargs)
+            return {**result, "gate_map_reads": dict(game.gate_map_reads), "gate_entry_fix": game.gate_entry_fix}
+        except TaskError as exc:
+            exc.details["gate_map_reads"] = dict(game.gate_map_reads)
+            exc.details["gate_entry_fix"] = game.gate_entry_fix
+            raise
+        finally:
+            game.gate_map_phase = None
+    return limited
 
 
 def patrol_enemy_bar(pixels):
@@ -66,6 +88,8 @@ async def _capture_parked_failure_map(game, label: str, position: Point | None):
         if (recent and position is not None and distance(position, recent[1]) <= .003
                 and time.monotonic() - recent[0] <= 6.):
             return await _capture_failure_evidence(game, label, frame=recent[2]), recent[2]
+        if getattr(game, "gate_map_phase", None):
+            return None, None
         await game.press("m", settle=.55)
         for _ in range(3):
             frame = await game.frame(fresh=True)
@@ -146,6 +170,13 @@ def _world_map_vehicle_fix(pixels):
 
 async def vehicle_map_fix(game):
     """Read the north-up map with the vehicle stationary. Close only the verified map."""
+    phase = getattr(game, "gate_map_phase", None)
+    if phase:
+        reads = game.gate_map_reads
+        if phase not in ("entry", "final") or phase in reads or (phase == "entry" and reads):
+            await safe_abort(game, "overworld_v2_gate_map_limit", "南门行驶中禁止再次开图",
+                             state={"phase": phase, "map_reads": dict(reads)})
+        reads[phase] = 1
     await game.press("m", settle=.5)
     first_frame = await game.frame(fresh=True)
     first = reference(first_frame)
@@ -154,6 +185,8 @@ async def vehicle_map_fix(game):
         first_frame = await game.frame(fresh=True)
         first = reference(first_frame)
         if not map_zoom_controls(first) and stopped_police_meter(first):
+            if phase:
+                await safe_abort(game, "overworld_v2_gate_map_not_open", "本次开图未获画面确认，已停车留图")
             game.ctx.log("大地图未打开，仪表仍为零速，重发一次 M")
             await game.press("m", settle=.65)
             first_frame = await game.frame(fresh=True)
@@ -254,9 +287,9 @@ def remember_patrol_checkpoint(game, checkpoint, position):
         game.ctx.log("停车点小地图参考未保存，本轮继续巡场")
 
 
-def _checkpoint_motion(before, live):
+def _checkpoint_motion(before, live, *, max_distance=.035):
     movement = vehicle_minimap_step(before, live, patrol=True, allow_sparse=True)
-    if movement is None or math.hypot(*movement) > .035:
+    if movement is None or math.hypot(*movement) > max_distance:
         return None
     reverse = vehicle_minimap_step(live, before, patrol=True, allow_sparse=True)
     if reverse is not None and math.hypot(*(a + b for a, b in zip(movement, reverse))) <= .005:
@@ -375,12 +408,31 @@ async def relocalize_patrol(game, *, parked=False):
     return point, heading
 
 
+def _road_speed_bridge(previous, point, heading, speed, now):
+    """Use recent dashboard speed only until a minimap observation returns."""
+    if previous is None or heading is None or speed not in ROAD_SPEED_RATES:
+        return None
+    old_point, old_heading, last_sample, visual_at = previous
+    if old_point != point or now - visual_at > ROAD_BRIDGE_SECONDS:
+        return None
+    elapsed = now - last_sample
+    if not 0. < elapsed <= .85:
+        return None
+    delta = angle_diff_deg(heading, old_heading)
+    if abs(delta) > 45.:
+        return None
+    yaw = math.radians(old_heading + delta / 2)
+    travel = min(elapsed, .65) * ROAD_SPEED_RATES[speed]
+    return point[0] + travel * math.sin(yaw), point[1] - travel * math.cos(yaw)
+
+
 async def read_vehicle_pose(
     game, *, last_position=None, map_fallback=False, patrol=False, minimap_travel_limit=.22, use_drive_help=True,
-    motion_only=False,
+    motion_only=False, frame=None, pose_change_limit=None, road_bridge=False,
 ):
     from cloud_nte.game.modules.overworld.overworld_patrol import arrow
-    frame = await game.frame(fresh=True)
+    if frame is None:
+        frame = await game.frame(fresh=True)
     pixels = reference(frame)
     speed = cruiser_speed_band(pixels)
     if speed not in ("zero", "unknown"):
@@ -391,6 +443,9 @@ async def read_vehicle_pose(
     if not in_vehicle:
         return None, None, False
     game.gate_speed_band = speed
+    road_tracking = not patrol and not motion_only and last_position is not None
+    if road_tracking:
+        game.gate_pose_estimated = False
     if patrol:
         game.patrol_speed_kmh = patrol_speed_kmh(pixels, speed)
         now = time.monotonic()
@@ -423,13 +478,17 @@ async def read_vehicle_pose(
         if abs(x - GATE[0]) < .055 and INNER_FORK[1] - .025 <= y <= GATE[1] + .105:
             point = south_gate_marker_below_arrow(pixels)
     if point is None and not motion_only and last_position is not None:
-        if patrol and minimap_travel_limit > .22:
+        if road_tracking:
+            point = vehicle_minimap_fix(pixels, last_position, radius=.095, allow_low_contrast=True)
+        elif patrol and minimap_travel_limit > .22:
             point = vehicle_minimap_fix(pixels, last_position, allow_low_contrast=True)
         else:
             point = vehicle_minimap_fix(pixels, last_position)
     bearing = arrow(pixels, (156,138))
     heading = (math.degrees(bearing) + getattr(game, "gate_heading_bias", 0.)) % 360 if bearing is not None else None
     max_pose_change = .06 if patrol else .17
+    if pose_change_limit is not None:
+        max_pose_change = min(max_pose_change, pose_change_limit)
     sample_at = time.monotonic()
     last_pose_at = getattr(game, "patrol_last_pose_at", None) if patrol else None
     if last_pose_at is not None and speed in ("zero", "1-9"):
@@ -443,12 +502,17 @@ async def read_vehicle_pose(
     patrol_travel = getattr(game, "patrol_odometry_distance", 0.) if patrol else None
     tracked = None
     movement_length = 0.
-    if (patrol or point is None) and previous_mini is not None and last_position is not None:
+    if (patrol or road_tracking or point is None) and previous_mini is not None and last_position is not None:
         can_track = (patrol_travel < minimap_travel_limit if patrol else
                      time.monotonic() - getattr(game, "gate_last_fix_at", 0) < (3 if map_fallback else 12))
         if can_track:
-            movement = vehicle_minimap_step(previous_mini, mini, patrol=patrol or motion_only,
-                                            allow_sparse=motion_only or patrol and minimap_travel_limit > .22)
+            if road_tracking:
+                movement = _checkpoint_motion(previous_mini, mini, max_distance=min(.060, max_pose_change))
+                if speed == "zero" and movement is not None and math.hypot(*movement) > ROAD_FIX_LIMITS[speed]:
+                    movement = None
+            else:
+                movement = vehicle_minimap_step(previous_mini, mini, patrol=patrol or motion_only,
+                                                allow_sparse=motion_only or patrol and minimap_travel_limit > .22)
             if movement is not None and math.hypot(*movement) <= max_pose_change:
                 movement_length = math.hypot(*movement)
                 tracked = tuple(float(a + b) for a, b in zip(last_position, movement))
@@ -462,7 +526,7 @@ async def read_vehicle_pose(
                     tracked = anchored
                     movement_length = distance(anchored, last_position)
     tolerance = .010 if speed == "zero" else .018
-    if patrol and point is not None and tracked is not None:
+    if (patrol or road_tracking) and point is not None and tracked is not None:
         disagreement = distance(point, tracked)
         if disagreement > tolerance:
             # The template can match a parallel road. Keep the measured motion instead.
@@ -472,6 +536,8 @@ async def read_vehicle_pose(
             # should not jump the car across a waypoint while it is taking a bend.
             weight = min(.25, .003 / disagreement)
             point = tuple(a + weight * (b - a) for a, b in zip(tracked, point))
+    if road_tracking and tracked is None and point is not None and distance(point, last_position) > ROAD_FIX_LIMITS[speed]:
+        point = None
     if patrol and point is None and tracked is None and speed == "zero" and heading is not None:
         parked = getattr(game, "last_parked_world_map", None)
         if (parked is not None and last_position is not None and sample_at - parked[0] <= 6.
@@ -480,12 +546,27 @@ async def read_vehicle_pose(
             point = parked[1]
     if point is not None:
         game.gate_last_fix_at = time.monotonic()
+        if road_tracking:
+            game.gate_pose_source = "landmark" if landmark_position is not None else "road"
         if patrol_travel is not None:
             game.patrol_odometry_distance = 0.
     elif tracked is not None:
         point = tracked
+        if road_tracking:
+            game.gate_pose_source = "minimap_motion"
         if patrol_travel is not None:
             game.patrol_odometry_distance = patrol_travel + movement_length
+    if road_tracking and road_bridge and heading is not None:
+        previous_road = getattr(game, "gate_road_motion", None)
+        visual_at = sample_at
+        if point is None:
+            point = _road_speed_bridge(previous_road, last_position, heading, speed, sample_at)
+            if point is not None:
+                game.gate_pose_estimated = True
+                game.gate_pose_source = "dashboard"
+                visual_at = previous_road[3]
+        if point is not None:
+            game.gate_road_motion = point, heading, sample_at, visual_at
     if point is not None or (previous_mini is None and (heading is not None or not (patrol or motion_only))):
         game.gate_previous_mini = mini
         if patrol:
