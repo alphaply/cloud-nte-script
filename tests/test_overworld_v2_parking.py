@@ -13,10 +13,17 @@ from cloud_nte.runtime.browser import TaskError
 
 def test_red_box_and_heading_are_separate_parking_requirements():
     assert parking.parked(parking.TARGET, 359.)
-    assert parking.parked(parking.TARGET, 2.)
-    assert not parking.parked(parking.TARGET, 357.)
-    assert not parking.parked((.502, .913), 0.)
+    assert parking.parked(parking.TARGET, 5.)
+    assert parking.parked(parking.TARGET, 355.)
+    assert not parking.parked(parking.TARGET, 5.01)
+    assert not parking.parked(parking.TARGET, 354.99)
+    assert parking.parked((.502, .913), 0.)
     assert not parking.parked((.511, .959), 0.)
+    assert not parking.parked((.5143, .78513), 3.18)
+    left, right, top, bottom = parking.PARKING_BOUNDS
+    assert parking.parked((left, top), 5.)
+    assert parking.parked((right, bottom), 355.)
+    assert not parking.parked((left - .0001, top), 0.)
 
 
 def test_runup_needs_a_clear_line_all_the_way_to_the_target():
@@ -37,7 +44,7 @@ def test_runup_needs_a_clear_line_all_the_way_to_the_target():
     ((.501, 1.040), 0., True),  # Already parallel, but in the wrong lane.
 ])
 def test_manoeuvres_reach_the_requested_pose_in_vehicle_model(point, yaw, runup):
-    arrived = parking.aligned_runup if runup else parking.parked
+    arrived = parking.aligned_runup if runup else parking._parking_estimate_ready
     for _ in range(20):
         if arrived(point, yaw):
             break
@@ -77,7 +84,7 @@ async def test_parking_tracks_multiple_pulses_before_single_final_map_verificati
     assert all(move["steer"] is None and move["end_heading"] == 0. for move in moves)
     assert brake.await_count == 3
     fix.assert_awaited_once_with(game)
-    assert samples.await_args.kwargs == {"require_consensus": True}
+    assert samples.await_args.args == (game,)
     assert game.gate_map_phase == "driving"
     assert game.last_parked_world_map[2] is last_map_frame
 
@@ -85,7 +92,7 @@ async def test_parking_tracks_multiple_pulses_before_single_final_map_verificati
 async def test_parking_preserves_failed_final_map_without_moving_or_reopening(monkeypatch):
     x, y = parking.TARGET
     start = ((x, y + .030), 0.)
-    miss = ((x, y + .010), 0.)
+    miss = ((x, .78513), 0.)
     map_frame = object()
     game = SimpleNamespace(browser=SimpleNamespace(input=AsyncMock()), ctx=SimpleNamespace(log=lambda _: None),
                            gate_map_phase="driving", capture_evidence=AsyncMock(return_value="final_map.png"))
@@ -194,21 +201,113 @@ def test_parking_uses_absolute_full_gate_reading_to_correct_prior_drift(monkeypa
     flow.assert_not_called()
 
 
-async def test_parking_heading_consensus_counts_distinct_frames_and_wraps_north(monkeypatch):
-    pixels = [np.full((64, 64, 3), value, np.uint8) for value in (0, 0, 1, 2, 3)]
+async def test_parking_minimap_requires_a_fresh_zero_speed_frame(monkeypatch):
+    pixels = [np.full((64, 64, 3), value, np.uint8) for value in (0, 1)]
     game = SimpleNamespace(frame=AsyncMock(side_effect=pixels))
-    headings = (359.4, .4, 8., .2)
     monkeypatch.setattr(parking, "reference", lambda frame: frame)
-    monkeypatch.setattr(parking, "stopped_police_meter", Mock(return_value=True))
-    monkeypatch.setattr(parking, "_parking_minimap", lambda image: (image, headings[image[0, 0, 0]], None))
+    monkeypatch.setattr(parking, "stopped_police_meter", Mock(side_effect=(False, True)))
+    observe = Mock(return_value=(pixels[1], .4, None))
+    monkeypatch.setattr(parking, "_parking_minimap", observe)
 
-    _, heading, _ = await parking._parked_minimap(game, require_consensus=True)
+    frame, heading, _ = await parking._parked_minimap(game)
 
-    assert heading == pytest.approx(.3)
-    assert game.frame.await_count == 5
+    assert frame is pixels[1]
+    assert heading == pytest.approx(.4)
+    assert game.frame.await_count == 2
+    observe.assert_called_once_with(pixels[1])
     assert parking._parking_heading(.4, -4.) == pytest.approx(.4)
-    assert parking.parked(parking.TARGET, 1.7)
-    assert not parking._parking_estimate_ready(parking.TARGET, 1.7)
+
+
+async def test_confirmed_round_146_parks_without_throttle_or_brake(monkeypatch):
+    target = (0.5199460896883866, 0.9260205540122255), 3.0127875041833403
+    small = (0.5194954954954956, 0.9244711711711713)
+    game = SimpleNamespace(browser=SimpleNamespace(input=AsyncMock()), gate_map_phase="driving")
+    brake = AsyncMock()
+    final = AsyncMock(return_value=target)
+    sample = AsyncMock(return_value=(object(), 7.242, (parking.SOUTH_GATE_LANDMARK, small)))
+    monkeypatch.setattr(parking, "_brake_to_rest", brake)
+    monkeypatch.setattr(parking, "vehicle_map_fix", final)
+    monkeypatch.setattr(parking, "_parked_minimap", sample)
+
+    assert await parking.align_parking(game, tracked_pose=(small, 7.242)) == (*target, [])
+
+    sample.assert_awaited_once_with(game)
+    final.assert_awaited_once_with(game)
+    brake.assert_not_awaited()
+    game.browser.input.hold.assert_not_awaited()
+
+
+@pytest.mark.parametrize("moves", [True, False])
+async def test_final_map_reanchors_short_correction_before_optional_recheck(monkeypatch, moves):
+    x, y = parking.TARGET
+    initial_fix = (x, y), 8.
+    final_fix = (x, y - .002), 3.
+    game = SimpleNamespace(browser=SimpleNamespace(input=AsyncMock()), ctx=SimpleNamespace(log=lambda _: None),
+                           gate_map_phase="driving", capture_evidence=AsyncMock(return_value="first_final.png"))
+    phases = []
+
+    async def read_map(game):
+        phases.append(game.gate_map_phase)
+        if phases == ["final"]:
+            game.last_parked_world_map = (0., initial_fix[0], object())
+            return initial_fix
+        assert moves and phases == ["final", "final_verify"]
+        return final_fix
+
+    async def read_minimap(game, pixels=None):
+        heading = 4. if len(phases) == 1 and moves and game.browser.input.hold.await_count else 9.
+        return object(), heading if phases else 3., None
+
+    monkeypatch.setattr(parking, "vehicle_map_fix", read_map)
+    monkeypatch.setattr(parking, "_parked_minimap", read_minimap)
+    monkeypatch.setattr(parking, "_brake_to_rest", AsyncMock())
+    monkeypatch.setattr(parking, "parking_move", Mock(return_value=(.002, -1)))
+    monkeypatch.setattr(parking, "_checkpoint_motion", Mock(return_value=(0., -.002 if moves else 0.)))
+    abort = AsyncMock(side_effect=TaskError("parking_offset", "车辆没有完成修正"))
+    monkeypatch.setattr(parking, "safe_abort", abort)
+
+    if moves:
+        point, heading, trace = await parking.align_parking(game, tracked_pose=(parking.TARGET, 3.))
+        assert (point, heading) == final_fix
+        assert len(trace) == 1 and trace[0]["after_map_correction"]
+        assert trace[0]["end_heading"] == 3.
+        assert phases == ["final", "final_verify"]
+        game.browser.input.hold.assert_awaited_once()
+    else:
+        with pytest.raises(TaskError, match="车辆没有完成修正"):
+            await parking.align_parking(game, tracked_pose=(parking.TARGET, 3.))
+        assert phases == ["final"]
+        assert game.browser.input.hold.await_count == 4
+        assert abort.await_args.kwargs["state"]["first_map_evidence"] == "first_final.png"
+    assert game.gate_map_phase == "driving"
+
+
+async def test_final_map_reanchors_an_outside_position_before_recheck(monkeypatch):
+    x, y = parking.TARGET
+    outside = (x, .934), 0.
+    returned = (x, .928), 0.
+    game = SimpleNamespace(browser=SimpleNamespace(input=AsyncMock()), ctx=SimpleNamespace(log=lambda _: None),
+                           gate_map_phase="driving")
+    phases = []
+
+    async def read_map(game):
+        phases.append(game.gate_map_phase)
+        return outside if len(phases) == 1 else returned
+
+    positions = ((x, y), (x, .930), (x, .923), (x, .923))
+    minis = ((object(), 0., (parking.SOUTH_GATE_LANDMARK, point)) for point in positions)
+    monkeypatch.setattr(parking, "vehicle_map_fix", read_map)
+    monkeypatch.setattr(parking, "_parked_minimap", AsyncMock(side_effect=minis))
+    monkeypatch.setattr(parking, "_brake_to_rest", AsyncMock())
+
+    point, heading, trace = await parking.align_parking(game, tracked_pose=(parking.TARGET, 0.))
+
+    assert (point, heading) == returned
+    assert phases == ["final", "final_verify"]
+    assert len(trace) == 1
+    assert trace[0]["start"] == outside[0]
+    assert trace[0]["end"] == pytest.approx((x, y))
+    assert trace[0]["position_source"] == "south_gate_landmark"
 
 
 def test_rounded_tip_fit_resists_asymmetric_edge_pixel():

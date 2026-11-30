@@ -175,8 +175,14 @@ async def vehicle_map_fix(game):
     phase = getattr(game, "gate_map_phase", None)
     if phase:
         reads = game.gate_map_reads
-        order = ("road", "entry", "final")
-        if phase not in order or any(later in reads for later in order[order.index(phase):]):
+        order = ("road", "entry", "final", "final_verify")
+        if phase == "recovery":
+            permitted = "recovery" not in reads and "final" not in reads
+        elif phase == "final_verify":
+            permitted = "final" in reads and "final_verify" not in reads
+        else:
+            permitted = phase in order and not any(later in reads for later in order[order.index(phase):])
+        if not permitted:
             await safe_abort(game, "overworld_v2_gate_map_limit", "南门行驶中禁止再次开图",
                              state={"phase": phase, "map_reads": dict(reads)})
         reads[phase] = 1

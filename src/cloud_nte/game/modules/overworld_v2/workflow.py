@@ -1794,12 +1794,15 @@ async def acceptance_round(game, cmd):
                 position_error = distance((x, y), parking.TARGET)
                 heading_error = abs(angle_diff_deg(heading, parking.HEADING))
                 arrival_verified = bool(gate.get("stopped") and (gate.get("crossing") or {}).get("evidence"))
+                crossing = gate.get("crossing") or {}
                 result["gate_measurement"] = {
                     "position": [x, y], "heading": heading, "target": [*parking.TARGET, parking.HEADING],
                     "parking_bounds": list(parking.PARKING_BOUNDS), "inside_parking_area": parking.in_parking_area((x, y)),
-                    "heading_tolerance": parking.HEADING_TOLERANCE, "position_tolerance": parking.POSITION_TOLERANCE,
+                    "heading_tolerance": parking.HEADING_TOLERANCE,
                     "position_error": position_error, "heading_error": heading_error,
                     "arrival_verified": arrival_verified, "map_evidence": evidence,
+                    "crossing_speed_band": crossing.get("speed_band"),
+                    "crossing_20_kmh_observed": crossing.get("speed_band") == "20+",
                     "passed": arrival_verified and bool(evidence) and parking.parked((x, y), heading),
                 }
                 save("gate_measured")
