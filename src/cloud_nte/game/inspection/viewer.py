@@ -38,19 +38,54 @@ PAGE = """<!doctype html><html lang="zh-CN"><meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
 <title>云游戏诊断 · 只读观看</title>
 <style>
-*{box-sizing:border-box}body{margin:0;background:#0d1018;color:#e8eaf1;
-font:15px system-ui,"Microsoft YaHei",sans-serif;height:100vh;display:flex;flex-direction:column}
-header{padding:12px 20px;display:flex;align-items:center;justify-content:space-between;gap:16px}
-strong{font-size:16px}#status{color:#93dfb3}main{min-height:0;flex:1;display:flex;flex-direction:column}
-img{flex:1;min-height:0;width:100%;object-fit:contain;user-select:none;pointer-events:none}
-aside{margin:4px 16px 0;padding:8px 12px;background:#171d28;border-radius:6px}
-ol{margin:6px 0 0;padding:0;list-style:none;height:clamp(65px,15vh,140px);overflow:auto}
-li{font-size:13px;line-height:1.45}time{color:#a8b7c9;margin-right:10px;font-variant-numeric:tabular-nums}
-footer{padding:10px 20px;color:#a5adbf;font-size:13px;text-align:center}
+:root{color-scheme:dark;--bg:#101619;--panel:#192124;--line:#344246;--text:#e8efed;--muted:#aabbb9;--accent:#89e2bb}
+*{box-sizing:border-box}
+body{margin:0;background:var(--bg);color:var(--text);font:14px/1.5 "Inter","Microsoft YaHei UI",system-ui,sans-serif;
+ height:100vh;height:100dvh;display:grid;grid-template-rows:auto minmax(0,1fr) auto}
+header,footer{display:flex;align-items:center;gap:12px;padding:12px 18px;background:var(--panel)}
+header{border-bottom:1px solid var(--line)}
+header strong{margin-right:auto;font-size:18px;font-weight:650}
+header strong::before{content:"";display:inline-block;width:14px;height:10px;border:2px solid var(--accent);
+ border-radius:3px;margin:0 10px 0 0;vertical-align:2px}
+#status,.coord{color:var(--muted);font-variant-numeric:tabular-nums;font-size:12px}
+#status[data-live=true]{color:var(--accent)}
+main{display:grid;grid-template-columns:minmax(0,1fr) clamp(300px,27vw,420px);gap:12px;padding:12px;min-height:0}
+.stage,aside,details{border:1px solid var(--line);border-radius:9px;min-width:0}
+.stage{background:#080c0d;overflow:hidden;display:grid;min-height:0;place-items:stretch}
+#picture{width:100%;height:100%;min-height:0;object-fit:contain;user-select:none;pointer-events:none}
+.rail{display:flex;flex-direction:column;min-height:0;gap:10px;overflow:auto}
+aside,details{background:var(--panel);padding:12px}
+aside{display:flex;flex:1;min-height:110px;flex-direction:column}
+aside strong,summary{font-size:14px;font-weight:650}
+ol{list-style:none;margin:10px 0 0;padding:0;overflow:auto;scrollbar-width:thin}
+li{border-top:1px solid var(--line);padding:7px 0;font-size:13px;overflow-wrap:anywhere}
+time,.coord{font-family:Consolas,monospace}
+time{color:var(--muted);margin-right:8px;font-size:11px}
+summary,button,select{cursor:pointer}
+details label{display:block;font-size:12px;color:var(--muted);margin-top:10px}
+button,select,input,textarea{font:inherit;color:var(--text);background:#202c30;border:1px solid #495c60;border-radius:5px}
+button{padding:6px 11px}button:hover:enabled,summary:hover{color:var(--accent)}
+button:disabled{opacity:.45;cursor:default}
+:focus-visible{outline:2px solid var(--accent);outline-offset:2px}
+.primary{background:var(--accent);color:#12231b;border-color:var(--accent);font-weight:650}
+.primary:hover:enabled{background:#a6f4ce;color:#12231b}
+select,textarea{width:100%;margin-top:4px;padding:6px}
+textarea{display:block;resize:vertical;height:112px;max-height:30vh;background:#0f1719;font:12px/1.5 Consolas,monospace}
+.actions{display:flex;flex-wrap:wrap;gap:6px;align-items:baseline;margin-top:8px}
+.actions label{margin:0}.actions input{width:3.5em;padding:4px}
+output{display:block;color:var(--accent);font-size:12px;overflow-wrap:anywhere}
+footer{flex-wrap:wrap;border-top:1px solid var(--line);color:var(--muted);font-size:13px}
+footer .end{margin-left:auto}footer .note{flex:1;min-width:12em}
+@media(max-width:800px){
+ body{height:auto;min-height:100dvh;grid-template-rows:auto auto 1fr}
+ main{display:flex;flex-direction:column;padding:8px}
+ .stage{height:auto;aspect-ratio:16/9}.rail{overflow:visible}aside{height:clamp(140px,23vh,240px);flex:none}
+ header,footer{padding:9px 12px}footer{align-self:start}.note{order:1;flex-basis:100%}
+}
 </style>
 <header><strong>云游戏诊断</strong><span id="status">等待游戏画面</span></header>
-<main><mark id="offer" hidden style="position:fixed;z-index:2;transform:translate(-50%,-50%);border:2px solid #ffc35b;border-radius:8px;padding:4px;background:#251e10dd;color:white;pointer-events:none"></mark><img id="picture" draggable="false" alt="游戏实时画面"><aside><strong>执行日志</strong>
-<ol id="events" aria-label="执行日志"></ol></aside></main>
+<main><section class="stage" aria-label="游戏画面"><mark id="offer" hidden style="position:fixed;z-index:2;transform:translate(-50%,-50%);border:2px solid #ffc35b;border-radius:8px;padding:4px;background:#251e10dd;color:white;pointer-events:none"></mark><img id="picture" draggable="false" alt="游戏实时画面"></section>
+<div class="rail"><aside><strong>执行日志</strong><ol id="events" aria-label="执行日志"></ol></aside></div></main>
 <footer>只读观看 · 鼠标、键盘和滚轮不会传给游戏</footer>
 <script>
 let previous=null, sequence=0, lastFrame=0, displayed=0, measuredAt=performance.now(), fps=0;
@@ -68,13 +103,18 @@ async function refresh(){
     fps=Math.round(displayed*1000/(lastFrame-measuredAt));displayed=0;measuredAt=lastFrame;
    }
    statusText('实时 · '+fps+' 帧/秒');
+  }else if(response.status===503 && !sequence){
+   statusText('等待游戏画面');delay=250;
   }else if(response.status===204){
    if(!sequence || performance.now()-lastFrame>1500)statusText(sequence?'画面暂未更新':'等待游戏画面');
   }else throw Error();
  }catch{statusText('观看连接已断开');delay=500;}
  setTimeout(refresh,delay);
 }
-function statusText(text){document.getElementById('status').textContent=text;}
+function statusText(text){
+ const status=document.getElementById('status');
+ status.textContent=text;status.dataset.live=String(text.startsWith('实时'));
+}
 refresh();
 let cursor=0;
 async function logs(){

@@ -13,34 +13,26 @@ function initInspectionControl() {
   quit.onclick = () => window.inspectionControl({type:"quit"});
   const note = document.createElement("span");
   const coordHud = document.createElement("span");
-  coordHud.style.cssText = "color:#8ec5ff;font-size:13px;font-variant-numeric:tabular-nums";
+  coordHud.className = "coord";
   coordHud.textContent = "坐标: -";
   header.insertBefore(coordHud, header.lastElementChild);
+  take.className = "primary";
+  quit.className = "end";
+  note.className = "note";
   footer.replaceChildren(take, camera, record, note, quit);
-  footer.style.cssText += ";display:flex;align-items:center;justify-content:center;gap:12px";
-  for (const button of [take, camera, record, quit]) {
-    button.style.cssText = "padding:6px 12px;border:1px solid #566276;border-radius:5px;background:#202937;color:#fff;cursor:pointer";
-  }
   document.title = "云游戏诊断台";
   document.querySelector("header strong").textContent = document.title;
   const editor = document.createElement("details");
-  editor.innerHTML = `<summary>步骤编排（支持动作与自定义点击/按键脚本）</summary>
-    <div class="presets" style="display:flex;flex-wrap:wrap;gap:6px;margin:6px 0"></div>
-    <label>诊断指令（JSON 数组：支持 action / click / key / hold / wait / drag / sequence）<textarea rows="4" spellcheck="false"></textarea></label>
-    <div style="display:flex;align-items:center;gap:10px;margin-top:4px;flex-wrap:wrap">
-      <label>从第 <input type="number" min="1" value="1"> 步开始</label>
-      <button type="button" data-role="run">重载并执行</button>
+  editor.innerHTML = `<summary>步骤编排</summary>
+    <label>动作模板<select><option value="">选择模板</option></select></label>
+    <label>诊断指令（JSON 数组）<textarea rows="4" spellcheck="false"></textarea></label>
+    <div class="actions">
+      <label>从第 <input type="number" min="1" value="1"> 步</label>
+      <button class="primary" type="button" data-role="run">重载并执行</button>
       <button type="button" data-role="pick">拾取画面坐标</button>
-      <output aria-live="polite"></output>
-    </div>`;
-  editor.style.cssText = "margin:4px 16px;color:#d9e4f2";
+    </div><output aria-live="polite"></output>`;
   const area = editor.querySelector("textarea"), start = editor.querySelector("input");
-  area.style.cssText = "display:block;width:100%;resize:vertical;max-height:24vh;background:#101520;color:#e8eaf1;border:1px solid #3c485c;border-radius:4px;padding:6px;font:13px/1.4 monospace";
-  start.style.width = "4em";
   const run = editor.querySelector('[data-role="run"]'), pick = editor.querySelector('[data-role="pick"]'), feedback = editor.querySelector("output");
-  for (const btn of [run, pick]) {
-    btn.style.cssText = "padding:4px 10px;border:1px solid #566276;border-radius:4px;background:#202937;color:#fff;cursor:pointer";
-  }
   const presets = [
     ["重载+状态", [{name:"reload"},{name:"session_status"}]],
     ["点击/按键宏示例", [{type:"sequence",steps:[{type:"click",x:0.5,y:0.5,button:"middle"},{type:"hold",key:"w",seconds:0.5},{type:"key",key:"Space"},{type:"wait",seconds:0.3}]}]],
@@ -59,21 +51,18 @@ function initInspectionControl() {
     ["电话亭三轮巡营并消星", [{name:"overworld_v2_survey",stage:"accept_boarding",rounds:3,execute:true,target_camp_hour:14,weather:"晴",patrol:true,continue_on_failure:true}]],
     ["电话亭三轮取车计时，上车即试用消星", [{name:"overworld_v2_survey",stage:"accept_boarding",rounds:3,execute:true,target_camp_hour:14,weather:"晴"}]],
   ];
-  const presetBar = editor.querySelector(".presets");
-  for (const [label, data] of presets) {
-    const b = document.createElement("button");
-    b.type = "button";
-    b.textContent = label;
-    b.style.cssText = "padding:3px 8px;font-size:12px;border:1px solid #445166;border-radius:4px;background:#192230;color:#d9e4f2;cursor:pointer";
-    b.onclick = () => {
-      area.value = JSON.stringify(data, null, 2);
-      start.value = "1";
-      feedback.textContent = "已填入模板：" + label;
-    };
-    presetBar.append(b);
-  }
+  const selector = editor.querySelector("select");
+  presets.forEach(([label], index) => selector.add(new Option(label, String(index))));
+  selector.onchange = () => {
+    if (selector.value === "") return;
+    const [label, steps] = presets[Number(selector.value)];
+    area.value = JSON.stringify(steps, null, 2);
+    start.value = "1";
+    feedback.textContent = "已填入模板：" + label;
+    selector.value = "";
+  };
   area.value = JSON.stringify([{name:"reload"},{name:"session_status"}],null,2);
-  footer.before(editor);
+  document.querySelector(".rail").prepend(editor);
   let planStep = -1, picking = false;
   pick.onclick = () => {
     picking = !picking;

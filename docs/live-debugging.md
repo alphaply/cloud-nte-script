@@ -20,7 +20,7 @@ uv run python scripts/inspect_game_ui.py --data-dir .data --interactive --skip-b
 uv run --extra vision python scripts/inspect_game_ui.py --data-dir .data --control --skip-basics --pause-on-ready --seconds 1800
 ```
 
-自动打开的「云游戏诊断台」同页显示画面、执行日志和控制权。展开「步骤编排」填写 JSON 动作数组，选择起始步，点「重载并执行」。默认的 `reload` 与 `session_status` 可核对同一会话中的源码版本及浏览器进程。每个动作都会预检当前源码。清体力演练可使用以下编排。
+宽屏诊断台左侧显示游戏，右侧显示步骤编排和日志；窄屏时日志位于画面下方。展开「步骤编排」，从「动作模板」选择流程，或直接填写 JSON 动作数组。核对起始步后点「重载并执行」。默认的 `reload` 与 `session_status` 可核对同一会话中的源码版本及浏览器进程。每个动作都会预检当前源码。清体力演练可使用以下编排。
 
 ```json
 [
