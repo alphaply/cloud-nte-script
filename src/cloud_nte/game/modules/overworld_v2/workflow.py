@@ -1385,7 +1385,7 @@ async def stage_drive_to_gate_and_patrol(
         raise ValueError("分段停车点必须在起始路段之后或同一段，且不能同时选择驶出南门")
     if parked_gate is None:
         await _log(game, "v2 驶向南门并开始低速警车巡线")
-        gate = await drive_to_camp_gate(game, just_boarded=just_boarded)
+        gate = await drive_gate_with_recovery(game, just_boarded=just_boarded)
     else:
         gate = parked_gate
     if resume_leg is None and end_leg_index is None and not exit_after_patrol:
@@ -1601,6 +1601,22 @@ async def stage_clear_wanted_via_tutorial(game, *, from_driver=False, from_wante
         "wanted_cleared": True,
         "camp_position": list(camp_pos) if camp_pos is not None else None,
     }
+
+
+async def drive_gate_with_recovery(game, **kwargs):
+    try:
+        return await drive_to_camp_gate(game, **kwargs)
+    except TaskError as exc:
+        await game.browser.input.release()
+        if exc.code in {"account_in_use", "no_video"}:
+            raise
+        try:
+            frame = reference(await game.frame(fresh=True))
+            if police_driver_meter(frame) or police_driver_hud(await game.texts(DRIVE_HELP, fresh=False)):
+                exc.details["recovery"] = await stage_clear_wanted_via_tutorial(game, from_driver=True)
+        except TaskError as recovery_error:
+            exc.details["recovery_error"] = recovery_error.message
+        raise
 
 
 async def run(game, config) -> StepResult:
@@ -1878,9 +1894,6 @@ async def acceptance_round(game, cmd):
                       and stopped_police_meter(reference(await game.frame(fresh=True)))):
                     result["retained_patrol_scene"] = True
                     await _log(game, "巡场已停车，保留驾驶现场供同一会话接续")
-                elif failed_stage == "gate":
-                    result["retained_gate_scene"] = True
-                    await _log(game, "已释放驾驶输入，保留当前路段现场")
                 elif exc.code != "no_video":
                     result["recovery"] = await stage_clear_wanted_via_tutorial(game, from_driver=True)
             except TaskError as recovery_error:
@@ -2043,8 +2056,9 @@ async def survey(game, command: dict | None) -> dict:
             boarded = await stealth_and_board(game, to_camp=cmd.get("patrol") is True or cmd.get("gate_only") is True)
             result = {"stage": stage, **wanted, **boarded}
             if cmd.get("gate_only") is True:
-                result["gate"] = await drive_to_camp_gate(game, just_boarded=True)
-                result["tutorial"] = await stage_clear_wanted_via_tutorial(game, from_driver=True)
+                result["gate"] = await drive_gate_with_recovery(game, just_boarded=True)
+                if cmd.get("hold_at_gate") is not True:
+                    result["tutorial"] = await stage_clear_wanted_via_tutorial(game, from_driver=True)
             elif cmd.get("patrol") is True:
                 result["patrol_route"] = await stage_drive_to_gate_and_patrol(game, settings, just_boarded=True)
                 result["tutorial"] = await stage_clear_wanted_via_tutorial(game, from_driver=True)
@@ -2074,7 +2088,7 @@ async def survey(game, command: dict | None) -> dict:
                 boarded.update(await park_after_boarding(game))
             return {"stage": "boarding", **boarded}
         if stage == "gate":
-            gate = await drive_to_camp_gate(game, just_boarded=cmd.get("confirmed_driver") is True,
+            gate = await drive_gate_with_recovery(game, just_boarded=cmd.get("confirmed_driver") is True,
                                             reposition_gate=cmd.get("reposition_gate") is True)
             parked_map = getattr(game, "last_parked_world_map", None)
             if gate.get("stopped") and parked_map is not None and distance(parked_map[1], gate["gate"]) <= .003:

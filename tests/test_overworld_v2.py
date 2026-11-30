@@ -2844,6 +2844,21 @@ async def test_camp_time_retries_escape_until_the_overworld_is_visible(monkeypat
 
 
 @pytest.mark.asyncio
+async def test_acquired_car_losing_pose_clears_wanted_and_keeps_drive_error(monkeypatch):
+    game = _make_fake_game()
+    failure = TaskError("overworld_v2_gate_pose_lost", "公路失位")
+    monkeypatch.setattr(workflow, "drive_to_camp_gate", AsyncMock(side_effect=failure))
+    monkeypatch.setattr(workflow, "police_driver_meter", lambda frame: True)
+    clear = AsyncMock(return_value={"wanted_cleared": True, "stars": 0})
+    monkeypatch.setattr(workflow, "stage_clear_wanted_via_tutorial", clear)
+    with pytest.raises(TaskError) as raised:
+        await workflow.drive_gate_with_recovery(game, just_boarded=True)
+    assert raised.value is failure and failure.details["recovery"]["wanted_cleared"]
+    clear.assert_awaited_once_with(game, from_driver=True)
+    game.browser.input.release.assert_awaited()
+
+
+@pytest.mark.asyncio
 async def test_gate_acceptance_stops_batch_without_recovery_on_forced_logout(monkeypatch, tmp_path):
     import json
 
