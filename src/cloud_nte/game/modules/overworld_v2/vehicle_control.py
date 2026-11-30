@@ -29,7 +29,7 @@ ROAD_FIX_LIMITS = {"zero": .012, "1-9": .024, "10-19": .034, "20+": .046, "unkno
 ROAD_BRIDGE_SECONDS = 1.25
 
 
-def two_map_gate_drive(drive):
+def limit_gate_map_reads(drive):
     @wraps(drive)
     async def limited(game, *args, **kwargs):
         game.gate_map_reads = {}
@@ -175,7 +175,8 @@ async def vehicle_map_fix(game):
     phase = getattr(game, "gate_map_phase", None)
     if phase:
         reads = game.gate_map_reads
-        if phase not in ("entry", "final") or phase in reads or (phase == "entry" and reads):
+        order = ("road", "entry", "final")
+        if phase not in order or any(later in reads for later in order[order.index(phase):]):
             await safe_abort(game, "overworld_v2_gate_map_limit", "南门行驶中禁止再次开图",
                              state={"phase": phase, "map_reads": dict(reads)})
         reads[phase] = 1

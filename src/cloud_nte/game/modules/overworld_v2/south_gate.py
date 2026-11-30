@@ -37,10 +37,10 @@ from .vehicle_control import (
     _on_outgoing_road,
     _roadside_pose,
     launch_reference,
+    limit_gate_map_reads,
     pulse_throttle,
     read_vehicle_pose,
     safe_abort,
-    two_map_gate_drive,
     vehicle_map_fix,
 )
 from .vision import (
@@ -74,6 +74,8 @@ GATE_RUNUP_MIN = .035
 GATE_LINE_DISTANCE = .13
 GATE_APPROACH_COMMIT_DISTANCE = .085
 GATE_ACCESS_ROAD_DEPTH = .16
+GATE_ENTRY_CALIBRATION_DEPTH = .13
+GATE_WALL_LATERAL = .025
 GATE_REPOSITION_ROAD_DISTANCE = .80
 GATE_RUNUP_MAX_SECONDS = 7.
 GATE_CROSSING_RATE = {"1-9": .009, "10-19": .020, "20+": .033}
@@ -82,20 +84,25 @@ SOUTH_ROADSIDE_PYLON = (.477, 1.442)
 WEST_OF_PYLON = (.395, 1.385)
 
 
-async def _gate_map_fix(game):
-    game.gate_map_phase = "entry"
+async def _gate_map_fix(game, *, phase="entry"):
+    game.gate_map_phase = phase
     try:
         point, heading = await vehicle_map_fix(game)
     finally:
         game.gate_map_phase = "driving"
     parked_map = getattr(game, "last_parked_world_map", None)
-    evidence = (await game.capture_evidence(f"police_gate_entry_map_{time.time_ns()}", frame=parked_map[2])
-                if parked_map is not None and parked_map[1] == point else None)
-    game.gate_entry_fix = {"position": point, "heading": heading, "map_evidence": evidence}
-    game.ctx.log(f"入门首次大地图，车位 {point[0]:.4f},{point[1]:.4f}，车头 {heading:.1f}°，距门 {distance(point, GATE):.3f}")
+    if phase == "entry":
+        evidence = (await game.capture_evidence(f"police_gate_entry_map_{time.time_ns()}", frame=parked_map[2])
+                    if parked_map is not None and parked_map[1] == point else None)
+        game.gate_entry_fix = {"position": point, "heading": heading, "map_evidence": evidence}
+    label = "门前校准" if phase == "entry" else "公路补定位"
+    game.ctx.log(f"{label}大地图，车位 {point[0]:.4f},{point[1]:.4f}，车头 {heading:.1f}°，距门 {distance(point, GATE):.3f}")
     await _anchor_gate_pose(game, point, heading)
-    game.gate_entry_anchored = True
-    game.gate_motion_only = _near_gate_area(point)
+    game.gate_map_anchored = True
+    game.gate_entry_anchored = phase == "entry" and _near_gate_area(point)
+    game.gate_motion_only = game.gate_entry_anchored
+    if _near_gate_area(point):
+        game.gate_doorway_hint = time.monotonic(), point
     if not game.gate_motion_only:
         sampled_at = time.monotonic()
         game.gate_road_motion = point, heading, sampled_at, sampled_at
@@ -146,6 +153,14 @@ def _gate_location_confirmed(game, point):
     return hint is not None and time.monotonic() - hint[0] <= 3. and distance(point, hint[1]) <= .035
 
 
+def _wall_restage_side(point, heading):
+    lateral = point[0] - GATE[0]
+    if (GATE[1] - GATE_INSIDE_DEPTH <= point[1] <= GATE[1] + GATE_ENTRY_CALIBRATION_DEPTH
+            and abs(lateral) > GATE_WALL_LATERAL and not _has_gate_line(point, heading)):
+        return "a" if lateral > 0. else "d"
+    return None
+
+
 async def _read_gate_pose(game, point, *, use_drive_help=False, motion_only=False, expected=None, check_road=False,
                           road_bridge=False):
     anchored = getattr(game, "gate_entry_anchored", False)
@@ -167,7 +182,7 @@ async def _read_gate_pose(game, point, *, use_drive_help=False, motion_only=Fals
     if verified:
         fix = landmark
         game.gate_pose_source = "landmark"
-    elif anchored:
+    elif anchored or getattr(game, "gate_map_anchored", False):
         target = expected or point
         mark = _gate_landmark(pixels)
         previous_mark = getattr(game, "gate_landmark_reference", None)
@@ -197,8 +212,6 @@ async def _read_gate_pose(game, point, *, use_drive_help=False, motion_only=Fals
             game.gate_pose_source = "calibrated_minimap"
     if verified and _near_gate_area(fix):
         game.gate_doorway_hint = time.monotonic(), fix
-        if anchored:
-            game.gate_motion_only = True
     if verified:
         game.gate_pose_estimated = False
     if fix is not None:
@@ -246,12 +259,12 @@ async def _gate_road_pose(game, previous):
     missing = "车位" if point is None else "黄色箭头朝向"
     await _brake_to_rest(game, "Space")
     if _on_southern_access_road(previous) and distance(previous, GATE) > GATE_ACCESS_ROAD_DEPTH:
-        entry_used = getattr(game, "gate_entry_anchored", False) or "entry" in getattr(game, "gate_map_reads", {})
-        if entry_used:
+        reads = getattr(game, "gate_map_reads", {})
+        if "road" in reads or "entry" in reads or getattr(game, "gate_entry_anchored", False):
             point, heading = await _recover_stopped_road_pose(game, previous)
         else:
-            game.ctx.log(f"公路小地图未确认{missing}，已刹停，用本轮首次大地图重新定位")
-            point, heading = await _gate_map_fix(game)
+            game.ctx.log(f"公路小地图未确认{missing}，已刹停补读公路大地图")
+            point, heading = await _gate_map_fix(game, phase="road")
             if not _on_southern_access_road(point):
                 await safe_abort(game, "overworld_v2_gate_reposition_area", "重新定位后不在南门公路续跑范围",
                                  position=point, state={"heading": heading}, capture_map=True)
@@ -508,7 +521,7 @@ async def _trim_gate_runup(game, point, heading):
     return fix, yaw, True
 
 
-async def _recover_gate_line(game, point, heading, alignment):
+async def _recover_gate_line(game, point, heading, alignment, *, wall_side=None):
     ctl = game.browser.input
     before_image = await game.capture_evidence(f"police_gate_align_before_{time.time_ns()}", fresh=False, required=True)
     enough_pose = False
@@ -525,11 +538,18 @@ async def _recover_gate_line(game, point, heading, alignment):
             await safe_abort(game, "overworld_v2_gate_alignment", "骑线车头角度过大，未确认安全回撤方向",
                              position=point, state={"heading": heading, "speed": "zero", "alignment": alignment},
                              capture_map=True)
-        side = None if in_doorway else _doorway_backing_steer(point, heading)
+        if wall_side:
+            side = wall_side if attempt == 0 else ("d" if wall_side == "a" else "a")
+        else:
+            side = None if in_doorway else _doorway_backing_steer(point, heading)
         reverse_limit = min(reverse_budget, GATE_PILLAR_REVERSE_SECONDS if in_doorway or (side and not _has_gate_line(point, heading))
                             else GATE_REVERSE_SECONDS)
+        if wall_side:
+            reverse_limit = min(reverse_budget, GATE_PILLAR_REVERSE_SECONDS if attempt == 0 else GATE_REVERSE_SECONDS)
         steer_limit = min(2.05, .55 + abs(_doorway_heading_error(point, heading)) / 34.) if side else 0.
-        if point[1] - GATE[1] >= GATE_RUNUP_MIN:
+        if wall_side:
+            steer_limit = min(2.05, reverse_limit)
+        elif point[1] - GATE[1] >= GATE_RUNUP_MIN:
             near_left_pillar = point[0] < .512 and point[1] - GATE[1] < GATE_REVERSE_DEPTH
             reverse_limit = min(reverse_limit, 2. if near_left_pillar else max(.75, steer_limit + .12))
         steering_done = asyncio.Event()
@@ -556,6 +576,13 @@ async def _recover_gate_line(game, point, heading, alignment):
                     if fix is not None:
                         point = fix
                         fresh_position = distance(point, before[0]) >= .002
+                    if wall_side:
+                        moved_inward = abs(reverse_start[0] - GATE[0]) - abs(point[0] - GATE[0])
+                        if attempt == 0 and moved_inward >= .012 and point[1] - reverse_start[1] >= .025:
+                            break
+                        if attempt == 1 and fresh_position and fresh_heading and abs(_doorway_heading_error(point, heading)) <= 7.:
+                            break
+                        continue
                     if fresh_position and fresh_heading and _centered_recovery_line(point, heading):
                         break
                     if fresh_position and (point[1] - GATE[1] >= reverse_depth
@@ -603,6 +630,8 @@ async def _recover_gate_line(game, point, heading, alignment):
                           "reverse_held_seconds": held, "steer": side, "position_source": source})
         game.ctx.log(f"门口短倒第 {attempt + 1} 次，S+{side or '直退'} {held:.2f} 秒，"
                      f"已刹停，车位 {point[0]:.3f},{point[1]:.3f}，车头 {heading:.0f}°，依据 {source}")
+        if wall_side:
+            continue
         if enough_pose and not _centered_recovery_line(point, heading):
             point, heading, trimmed = await _trim_gate_runup(game, point, heading)
             if trimmed:
@@ -614,13 +643,13 @@ async def _recover_gate_line(game, point, heading, alignment):
             or distance(point, reverse_start) >= reverse_travel
         )):
             break
-    if not enough_pose or not _centered_recovery_line(point, heading):
+    if not wall_side and (not enough_pose or not _centered_recovery_line(point, heading)):
         game.ctx.log("短倒已结束，停车复核相对位置和门洞方向")
         fix, yaw = await _stopped_gate_pose(game, point, allow_missing=True)
         if fix is not None:
             point, heading = fix, yaw
             alignment[-1].update(to=point, to_heading=heading)
-    if not _centered_recovery_line(point, heading):
+    if not wall_side and not _centered_recovery_line(point, heading):
         point, heading, trimmed = await _trim_gate_runup(game, point, heading)
         if trimmed:
             alignment[-1]["forward_trim"] = {"position": point, "heading": heading}
@@ -628,7 +657,12 @@ async def _recover_gate_line(game, point, heading, alignment):
     alignment[-1]["after_evidence"] = await game.capture_evidence(
         f"police_gate_align_after_{time.time_ns()}", fresh=True, required=True,
     )
-    if not _centered_recovery_line(point, heading):
+    if wall_side:
+        moved_inward = abs(reverse_start[0] - GATE[0]) - abs(point[0] - GATE[0])
+        if moved_inward < .006 or point[1] - reverse_start[1] < .014 or not fresh_heading:
+            await safe_abort(game, "overworld_v2_gate_wall_restage", "倒车后未确认向门洞横移并退到有余量的土路",
+                             position=point, state={"heading": heading, "alignment": alignment}, capture_map=True)
+    elif not _centered_recovery_line(point, heading):
         await safe_abort(game, "overworld_v2_gate_alignment", "短倒并刹停后仍未确认门洞方向",
                          position=point, state={"heading": heading, "speed": "zero", "alignment": alignment},
                          capture_map=True)
@@ -813,7 +847,7 @@ async def _align_and_cross(game, *, initial_pose=None, blocked=False, on_crossin
     return point, heading, crossing, alignment
 
 
-@two_map_gate_drive
+@limit_gate_map_reads
 async def drive_to_camp_gate(
     game, *, just_boarded=False, reposition_gate=False, on_crossing: Callable[[dict], None] | None = None,
 ):
@@ -827,12 +861,14 @@ async def drive_to_camp_gate(
     detour_target = None
     alignment = []
     game.gate_entry_anchored = False
+    game.gate_map_anchored = False
     game.gate_motion_only = False
     game.gate_doorway_hint = None
     game.gate_road_motion = None
     game.gate_pose_relocated = False
     game.gate_fork_offset = None
     road_recoveries = 0
+    wall_restages = 0
     alignment_start = getattr(game, "gate_alignment_started", None) or time.monotonic()
     game.gate_alignment_started = None
     alignment_seconds = None
@@ -855,7 +891,9 @@ async def drive_to_camp_gate(
     game.gate_previous_mini = None
     if reposition_gate:
         await _brake_to_rest(game, "Space")
-        pose = await _gate_map_fix(game)
+        marker = south_gate_landmark_position(initial)
+        phase = "entry" if marker is not None and _near_gate_area(marker) else "road"
+        pose = await _gate_map_fix(game, phase=phase)
     elif anchor is None:
         pose = _roadside_pose(initial)
     else:
@@ -903,7 +941,7 @@ async def drive_to_camp_gate(
         if not straddling and not _on_southern_access_road(point):
             await safe_abort(game, "overworld_v2_gate_reposition_area", "当前车辆超出南门现场续跑范围",
                              position=point, state={"heading": heading}, capture_map=True)
-        if clear_line or straddling:
+        if game.gate_entry_anchored and (clear_line or straddling):
             point, heading, crossing, alignment = await _align_and_cross(
                 game, initial_pose=(point, heading), blocked=straddling, on_crossing=on_crossing,
             )
@@ -939,6 +977,42 @@ async def drive_to_camp_gate(
                         "alignment_seconds": alignment_seconds, "alignment": alignment}
             ahead = point[1] - GATE[1]
             doorway_confirmed = _gate_location_confirmed(game, point)
+            calibrated_now = False
+            if (not passed_gate and not game.gate_entry_anchored and doorway_confirmed
+                    and _near_gate_area(point) and ahead <= GATE_ENTRY_CALIBRATION_DEPTH):
+                if powered:
+                    await ctl.key_up("w")
+                    powered = False
+                await _brake_to_rest(game, "Space")
+                point, heading = await _gate_map_fix(game)
+                if _mapped_inside_entrance(point):
+                    await safe_abort(game, "overworld_v2_gate_unplanned_crossing", "门前校准发现车辆提前进入营地",
+                                     position=point, state={"heading": heading}, capture_map=True)
+                if not game.gate_entry_anchored:
+                    continue
+                calibrated_now, estimated, doorway_confirmed = True, False, True
+                ahead = point[1] - GATE[1]
+            wall_side = _wall_restage_side(point, heading) if game.gate_entry_anchored else None
+            if not passed_gate and wall_side is not None:
+                if powered:
+                    await ctl.key_up("w")
+                    powered = False
+                if not calibrated_now:
+                    await _brake_to_rest(game, "Space")
+                if estimated:
+                    point, heading = await _stopped_gate_pose(game, point)
+                    wall_side = _wall_restage_side(point, heading)
+                    if wall_side is None:
+                        continue
+                if wall_restages >= 2:
+                    await safe_abort(game, "overworld_v2_gate_wall_restage", "两次回撤后仍在门墙外侧",
+                                     position=point, state={"heading": heading, "alignment": alignment}, capture_map=True)
+                wall_restages += 1
+                point, heading = await _recover_gate_line(game, point, heading, alignment, wall_side=wall_side)
+                stationary_samples = 0
+                stationary_throttle = 0.
+                stationary_origin = None
+                continue
             opens_into_gate = (doorway_confirmed and not estimated and distance(point, GATE) <= GATE_APPROACH_COMMIT_DISTANCE
                                and _has_gate_line(point, heading))
             if (opens_into_gate and fixes and game.gate_speed_band == "20+"
@@ -962,12 +1036,13 @@ async def drive_to_camp_gate(
                     if not _near_gate_area(point):
                         game.ctx.log("大地图确认尚在门前土路，继续沿道路定位驶向南门")
                         continue
-                elif not opens_into_gate:
+                elif not opens_into_gate and not calibrated_now:
                     await _brake_to_rest(game, "Space")
                     point, heading = await _stopped_gate_pose(game, point)
-                point, heading, crossing, alignment = await _align_and_cross(
+                point, heading, crossing, corrections = await _align_and_cross(
                     game, initial_pose=(point, heading), on_crossing=on_crossing,
                 )
+                alignment.extend(corrections)
                 if lost_near_gate:
                     last_doorway_check = time.monotonic()
                 passed_gate = crossing is not None or _mapped_inside_entrance(point)
@@ -1129,9 +1204,10 @@ async def drive_to_camp_gate(
                         point, heading = await _stopped_gate_pose(game, point)
                     else:
                         point, heading = await _gate_map_fix(game)
-                    point, heading, crossing, alignment = await _align_and_cross(
+                    point, heading, crossing, corrections = await _align_and_cross(
                         game, initial_pose=(point, heading), blocked=True, on_crossing=on_crossing,
                     )
+                    alignment.extend(corrections)
                     passed_gate = crossing is not None or _mapped_inside_entrance(point)
                     stationary_samples = 0
                     stationary_throttle = 0.
