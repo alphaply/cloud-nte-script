@@ -12,7 +12,7 @@ from pydantic import ValidationError
 
 from cloud_nte.core.db import make_database
 from cloud_nte.core.models import Account
-from cloud_nte.game.common.visual import TextHit
+from cloud_nte.game.common.visual import TextHit, VisualGame
 from cloud_nte.game.modules.overworld import overworld, overworld_navigation, overworld_patrol
 from cloud_nte.game.modules.overworld.overworld_combat import (
     FieldObserver,
@@ -80,22 +80,87 @@ async def test_parking_map_opens_even_when_the_footer_text_is_unreadable():
 
 
 @pytest.mark.asyncio
-async def test_untrack_opens_the_visible_camp_before_changing_zoom(monkeypatch):
+async def test_untrack_waits_for_visible_camp_panel_before_changing_zoom(monkeypatch):
+    marker = frame("untrack_camp_marker.png")
+    view = np.zeros((540, 960, 3), dtype=np.uint8)
+    view[160:228, 434:527] = marker
     game = SimpleNamespace(
-        frame=AsyncMock(return_value=SimpleNamespace(pixels=frame("north.png"))),
-        tap=AsyncMock(), ensure_map=AsyncMock(), find=AsyncMock(return_value=True),
-        wait_text=AsyncMock(return_value=TextHit("取消追踪", .99, .86, .891, .1, .03)),
+        frame=AsyncMock(return_value=SimpleNamespace(pixels=view)),
+        tap=AsyncMock(), ensure_map=AsyncMock(),
     )
+    panel_reads = 0
+
+    async def find(labels, region, *, fresh=False, contains=False):
+        nonlocal panel_reads
+        if labels == "废弃演训场" and region == overworld_navigation.PANEL and game.tap.await_count:
+            assert fresh and contains
+            panel_reads += 1
+            if panel_reads >= 2:
+                return TextHit(labels, .99, .846, .094, .08, .025)
+        if region == overworld_navigation.BUTTON:
+            assert fresh and not contains
+            if labels == ["取消追踪", "追踪"]:
+                return TextHit("取消追踪", .99, .86, .891, .1, .03)
+            if labels == "追踪" and game.tap.await_count == 2:
+                return TextHit("追踪", .99, .86, .891, .06, .03)
+        return None
+
+    game.find = AsyncMock(side_effect=find)
+    game.wait_text = VisualGame.wait_text.__get__(game)
     monkeypatch.setattr(overworld_navigation, "open_map", AsyncMock())
-    monkeypatch.setattr(overworld_navigation, "locate", lambda *args, **kwargs: (958.5, 375.5))
+    monkeypatch.setattr(overworld_navigation.asyncio, "sleep", AsyncMock())
     zoom_and_search = AsyncMock(side_effect=AssertionError("不应重新拖动地图"))
     monkeypatch.setattr(overworld_navigation, "find_north", zoom_and_search)
 
     await overworld_navigation.untrack_ground(game)
 
-    assert [call.args for call in game.tap.await_args_list] == [(958.5 / 1920, 375.5 / 1080), (.86, .891)]
+    assert [call.args for call in game.tap.await_args_list] == [(958 / 1920, 387 / 1080), (.86, .891)]
+    assert panel_reads == 2
     assert game.frame.await_count == 2
     zoom_and_search.assert_not_awaited()
+    game.ensure_map.assert_awaited_once()
+
+
+@pytest.mark.asyncio
+async def test_untrack_reuses_an_already_open_camp_panel(monkeypatch):
+    title = TextHit("废弃演训场", .99, .846, .094, .08, .025)
+    button = TextHit("取消追踪", .99, .86, .891, .1, .03)
+    clear = TextHit("追踪", .99, .86, .891, .06, .03)
+    game = SimpleNamespace(
+        frame=AsyncMock(), tap=AsyncMock(), ensure_map=AsyncMock(),
+        find=AsyncMock(return_value=title), wait_text=AsyncMock(side_effect=[button, clear]),
+    )
+    monkeypatch.setattr(overworld_navigation, "open_map", AsyncMock())
+
+    await overworld_navigation.untrack_ground(game)
+
+    game.frame.assert_not_awaited()
+    game.tap.assert_awaited_once_with(.86, .891, settle=.65)
+    assert game.wait_text.await_args.args == ("追踪", overworld_navigation.BUTTON)
+    game.ensure_map.assert_awaited_once()
+
+
+@pytest.mark.asyncio
+async def test_untrack_resolves_named_camp_in_stacked_map_selection(monkeypatch):
+    title = TextHit("废弃演训场", .99, .846, .094, .08, .025)
+    choice = TextHit("废弃演训场", .99, .53, .37, .08, .025)
+    clear = TextHit("追踪", .99, .86, .891, .06, .03)
+    game = SimpleNamespace(
+        frame=AsyncMock(return_value=SimpleNamespace(pixels=frame("north.png"))),
+        tap=AsyncMock(), ensure_map=AsyncMock(), find=AsyncMock(side_effect=[None, choice]),
+        wait_text=AsyncMock(side_effect=[TaskError("game_page_not_recognized", "等待地点面板"), title, clear]),
+    )
+    monkeypatch.setattr(overworld_navigation, "open_map", AsyncMock())
+    monkeypatch.setattr(overworld_navigation, "locate", lambda *_, **__: (958, 387))
+    monkeypatch.setattr(overworld_navigation, "landmark_icon", lambda *_: (958, 387))
+    pick = AsyncMock(return_value=True)
+    monkeypatch.setattr(overworld_navigation, "tap_landmark", pick)
+    monkeypatch.setattr(overworld_navigation, "cancel_pin_editor", AsyncMock(return_value=False))
+
+    await overworld_navigation.untrack_ground(game)
+
+    pick.assert_awaited_once_with(game, (958, 387), "camp")
+    game.tap.assert_awaited_once_with(choice.x, choice.y, settle=.65)
     game.ensure_map.assert_awaited_once()
 
 

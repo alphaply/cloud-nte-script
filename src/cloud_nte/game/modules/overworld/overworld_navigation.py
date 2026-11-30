@@ -303,43 +303,73 @@ async def track_ground(game, *, reuse_guidance=False):
 
 
 async def untrack_ground(game):
+    title = "废弃演训场"
+
+    async def wait_camp_panel():
+        try:
+            await game.wait_text(title, PANEL, contains=True, timeout=3)
+        except TaskError as error:
+            if error.code != "game_page_not_recognized":
+                raise
+            return False
+        return True
+
+    async def select_visible_camp(point):
+        if not await tap_landmark(game, point, "camp"):
+            return False
+        if await wait_camp_panel():
+            return True
+        if await cancel_pin_editor(game):
+            return False
+        # A stacked icon can bring up a list before the location panel.
+        choice = await game.find(title, (.09, .10, .62, .76), fresh=True)
+        if choice is None:
+            return False
+        await game.tap(choice.x, choice.y, settle=.65)
+        return await wait_camp_panel()
+
     async def select_camp():
+        if await game.find(title, PANEL, contains=True, fresh=True):
+            return
         pixels = reference(await game.frame(fresh=True))
-        bounds = (85, 72, 1860, 1005)
-        point = locate(pixels, "mid_gate_mark", bounds, minimum=.80)
-        if point:
-            await asyncio.sleep(.15)
-            fresh = reference(await game.frame(fresh=True))
-            live = locate(fresh, "mid_gate_mark", bounds, minimum=.80)
-            if live and np.linalg.norm(np.subtract(point, live)) <= 3:
-                await game.tap(live[0]/1920, live[1]/1080)
-                if await game.find("废弃演训场", PANEL, contains=True, fresh=True):
-                    return
-                await cancel_pin_editor(game)
+        projected = locate(pixels, "mid_gate_mark", (85, 72, 1860, 1005), minimum=.80)
+        visible = landmark_icon(pixels, projected, "camp") if projected is not None else None
+        if visible is not None and await select_visible_camp(visible):
+            return
         for attempt in range(2):
-            point = await find_north(game, booth=False)
-            # Resolve the tracked icon again in the current frame. The map
-            # can keep scrolling after find_north releases a drag.
-            pixels = reference(await game.frame(fresh=True))
-            live = landmark_icon(pixels, point, "camp")
-            if live:
-                await game.tap(live[0]/1920, live[1]/1080)
-                if await game.find("废弃演训场", PANEL, contains=True, fresh=True):
+            if await game.find(title, PANEL, contains=True, fresh=True):
+                return
+            try:
+                point = await find_north(game, booth=False)
+            except TaskError as error:
+                if error.code != "overworld_map_location":
+                    raise
+            else:
+                if await select_visible_camp(point):
                     return
-                await cancel_pin_editor(game)
             if attempt == 0:
                 game.ctx.log("演训场面板尚未打开，按新画面重新查找营地图标")
         raise TaskError("overworld_map_location", "重新选择演训场后仍未打开地点面板")
 
     await open_map(game)
-    await select_camp()
-    button = await game.wait_text(["取消追踪", "追踪"], BUTTON, timeout=5)
-    if normalized_text(button.text) == "取消追踪":
-        await game.tap(button.x, button.y)
-        if not await game.find("追踪", BUTTON, fresh=True):
-            if not await game.find("废弃演训场", PANEL, contains=True):
+    try:
+        await select_camp()
+        button = await game.wait_text(["取消追踪", "追踪"], BUTTON, timeout=5)
+        if normalized_text(button.text) == "取消追踪":
+            await game.tap(button.x, button.y, settle=.65)
+            try:
+                await game.wait_text("追踪", BUTTON, timeout=3)
+            except TaskError as error:
+                if error.code != "game_page_not_recognized" or await game.find(title, PANEL, contains=True, fresh=True):
+                    raise
                 await select_camp()
-            await game.wait_text("追踪", BUTTON, timeout=5)
+                await game.wait_text("追踪", BUTTON, timeout=5)
+    except TaskError as error:
+        if error.code in {"overworld_map_location", "game_page_not_recognized"}:
+            evidence = await game.capture_evidence("overworld_untrack_failed", fresh=False, required=True)
+            if evidence:
+                error.details.setdefault("untrack_evidence", evidence)
+        raise
     await game.ensure_map()
 
 
