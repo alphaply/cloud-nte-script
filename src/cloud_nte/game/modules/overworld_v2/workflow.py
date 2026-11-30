@@ -1862,7 +1862,8 @@ async def acceptance_round(game, cmd):
         if result["stage"] in {"gate", "patrol"}:
             failed_stage = result["stage"]
             await game.browser.input.release()
-            stage_message = "已过南门并停到岔口，营内巡场未完成" if failed_stage == "patrol" else "南门进场未完成"
+            stage_message = ("已过南门并停到岔口，营内巡场未完成" if failed_stage == "patrol"
+                             else f"{exc.details.get('drive_stage', '前往南门')}中断")
             await _log(game, f"{stage_message}，{exc.message}")
             try:
                 from .detention import detention_entry
@@ -1875,7 +1876,7 @@ async def acceptance_round(game, cmd):
                     await _log(game, "巡场已停车，保留驾驶现场供同一会话接续")
                 elif failed_stage == "gate":
                     result["retained_gate_scene"] = True
-                    await _log(game, "已释放驾驶输入，保留南门现场供核对和继续对位")
+                    await _log(game, "已释放驾驶输入，保留当前路段现场")
                 elif exc.code != "no_video":
                     result["recovery"] = await stage_clear_wanted_via_tutorial(game, from_driver=True)
             except TaskError as recovery_error:

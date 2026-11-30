@@ -34,6 +34,7 @@ def two_map_gate_drive(drive):
     async def limited(game, *args, **kwargs):
         game.gate_map_reads = {}
         game.gate_entry_fix = None
+        game.gate_drive_stage = "警车起步"
         game.gate_map_phase = "driving"
         try:
             result = await drive(game, *args, **kwargs)
@@ -41,6 +42,7 @@ def two_map_gate_drive(drive):
         except TaskError as exc:
             exc.details["gate_map_reads"] = dict(game.gate_map_reads)
             exc.details["gate_entry_fix"] = game.gate_entry_fix
+            exc.details["drive_stage"] = game.gate_drive_stage
             raise
         finally:
             game.gate_map_phase = None

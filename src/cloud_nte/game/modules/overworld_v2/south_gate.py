@@ -74,7 +74,7 @@ GATE_RUNUP_MIN = .035
 GATE_LINE_DISTANCE = .13
 GATE_APPROACH_COMMIT_DISTANCE = .085
 GATE_ACCESS_ROAD_DEPTH = .16
-GATE_REPOSITION_ROAD_DEPTH = .42
+GATE_REPOSITION_ROAD_DISTANCE = .80
 GATE_RUNUP_MAX_SECONDS = 7.
 GATE_CROSSING_RATE = {"1-9": .009, "10-19": .020, "20+": .033}
 GATE_START_TRAVEL = .0075
@@ -245,8 +245,54 @@ async def _gate_road_pose(game, previous):
     await game.browser.input.key_up("w")
     missing = "车位" if point is None else "黄色箭头朝向"
     await _brake_to_rest(game, "Space")
+    if _on_southern_access_road(previous) and distance(previous, GATE) > GATE_ACCESS_ROAD_DEPTH:
+        entry_used = getattr(game, "gate_entry_anchored", False) or "entry" in getattr(game, "gate_map_reads", {})
+        if entry_used:
+            point, heading = await _recover_stopped_road_pose(game, previous)
+        else:
+            game.ctx.log(f"公路小地图未确认{missing}，已刹停，用本轮首次大地图重新定位")
+            point, heading = await _gate_map_fix(game)
+            if not _on_southern_access_road(point):
+                await safe_abort(game, "overworld_v2_gate_reposition_area", "重新定位后不在南门公路续跑范围",
+                                 position=point, state={"heading": heading}, capture_map=True)
+        if point is not None:
+            game.gate_pose_relocated = True
+            game.gate_pose_source = "road_relocated"
+            game.gate_speed_band = "zero"
+            return point, heading, True
     await safe_abort(game, "overworld_v2_gate_pose_lost", f"小地图未确认{missing}，已停稳留图",
                      position=previous, capture_map=True)
+
+
+def _on_southern_access_road(point):
+    return (.12 <= point[0] <= .74 and point[1] >= GATE[1]
+            and distance(point, GATE) <= GATE_REPOSITION_ROAD_DISTANCE)
+
+
+async def _recover_stopped_road_pose(game, previous):
+    """Retry the local road match while stationary without spending another map opening."""
+    candidate = None
+    for _ in range(4):
+        pixels = reference(await game.frame(fresh=True))
+        yaw = arrow(pixels, (156, 138))
+        point = vehicle_landmark_fix(pixels) or vehicle_minimap_fix(pixels, previous)
+        if (yaw is not None and point is not None and stopped_police_meter(pixels)
+                and _on_southern_access_road(point) and distance(previous, point) <= .10):
+            heading = (math.degrees(yaw) + getattr(game, "gate_heading_bias", 0.)) % 360
+            if (candidate is not None and distance(candidate[0], point) <= .018
+                    and abs(angle_diff_deg(candidate[1], heading)) <= 8.):
+                game.gate_previous_mini = _driving_minimap(pixels)
+                game.gate_last_fix_at = time.monotonic()
+                game.gate_road_motion = point, heading, game.gate_last_fix_at, game.gate_last_fix_at
+                game.gate_pose_estimated = False
+                game.gate_speed_band = "zero"
+                game.ctx.log("停车后两帧小地图确认公路车位，继续驶向南门")
+                return point, heading
+            candidate = point, heading
+        else:
+            candidate = None
+        await asyncio.sleep(.10)
+    return None, None
 
 
 def _crossed_south_gate(before, after):
@@ -592,6 +638,7 @@ async def _recover_gate_line(game, point, heading, alignment):
 
 async def _align_and_cross(game, *, initial_pose=None, blocked=False, on_crossing=None, retries=2):
     """Use an already clear doorway line and recover only after a failed entry."""
+    game.gate_drive_stage = "南门过门"
     ctl = game.browser.input
     if initial_pose is None:
         if getattr(game, "gate_entry_anchored", False):
@@ -783,6 +830,7 @@ async def drive_to_camp_gate(
     game.gate_motion_only = False
     game.gate_doorway_hint = None
     game.gate_road_motion = None
+    game.gate_pose_relocated = False
     game.gate_fork_offset = None
     road_recoveries = 0
     alignment_start = getattr(game, "gate_alignment_started", None) or time.monotonic()
@@ -852,8 +900,7 @@ async def drive_to_camp_gate(
     if reposition_gate and not passed_gate:
         clear_line = _has_gate_line(point, heading)
         straddling = _straddles_gate(point)
-        on_access_road = GATE[1] <= point[1] <= GATE[1] + GATE_REPOSITION_ROAD_DEPTH and abs(point[0] - GATE[0]) <= .13
-        if not straddling and not on_access_road:
+        if not straddling and not _on_southern_access_road(point):
             await safe_abort(game, "overworld_v2_gate_reposition_area", "当前车辆超出南门现场续跑范围",
                              position=point, state={"heading": heading}, capture_map=True)
         if clear_line or straddling:
@@ -864,10 +911,12 @@ async def drive_to_camp_gate(
             alignment_seconds = round(time.monotonic() - alignment_start, 2)
     game.gate_pose_estimated = False
     powered = False
+    fast_turn_samples = 0
     last_doorway_check = None
     approach_deadline = time.monotonic() + 115.
     try:
         while time.monotonic() < approach_deadline:
+            game.gate_drive_stage = "门内停车" if passed_gate else ("公路南侧调头" if turning_south else "入口土路")
             estimated = game.gate_pose_estimated
             game.gate_pose_estimated = False
             if passed_gate and not estimated and point[1] <= GATE[1] - GATE_INSIDE_DEPTH:
@@ -969,6 +1018,7 @@ async def drive_to_camp_gate(
                 else:
                     side, steer_time = None, 0.
             started = time.monotonic()
+            light_brake = False
             if passed_gate:
                 if powered:
                     await ctl.key_up("w")
@@ -987,6 +1037,7 @@ async def drive_to_camp_gate(
                     else:
                         await asyncio.sleep(.16)
             else:
+                fast_turn_samples = fast_turn_samples + 1 if speed == "20+" and abs(delta) >= 40. else 0
                 speed_cap = ("10-19", "20+") if turning_south or near_gate_with_stale_pose else ("20+",)
                 want_power = speed not in speed_cap if speed != "unknown" else powered
                 throttle = 0.
@@ -996,6 +1047,9 @@ async def drive_to_camp_gate(
                     else:
                         await ctl.key_up("w")
                     powered = want_power
+                if fast_turn_samples >= 2:
+                    await ctl.hold("Space", .20)
+                    light_brake = True
                 if side:
                     await ctl.hold(side, steer_time)
                 else:
@@ -1004,6 +1058,17 @@ async def drive_to_camp_gate(
             point, heading, seated = await _gate_road_pose(game, previous)
             if not seated or point is None or heading is None:
                 await safe_abort(game, "overworld_v2_gate_pose_lost", "进营途中丢失警车位置或驾驶状态", position=previous)
+            if game.gate_pose_relocated:
+                game.gate_pose_relocated = False
+                powered = False
+                stationary_origin = None
+                stationary_samples = 0
+                stationary_throttle = 0.
+                fast_turn_samples = 0
+                pylon_bypass = _pylon_bypass(point)
+                detour_target = None
+                fixes.append({"point": point, "heading": heading, "position_source": "road_relocated", "yaw_change": 0.})
+                continue
             if (not passed_gate and not game.gate_pose_estimated and _mapped_inside_entrance(point)
                     and _gate_location_confirmed(game, point)):
                 if powered:
@@ -1022,7 +1087,7 @@ async def drive_to_camp_gate(
             fixes.append({"point": point, "heading": heading, "turn": round(delta,1), "target": target,
                           "projected_gate_offset": intercept, "steer": side, "yaw_change": round(yaw_change,1)})
             phase = "门内驶向停车区" if passed_gate else ("公路南侧调头" if turning_south else "入口土路")
-            drive_action = "给油" if powered or throttle else "收油"
+            drive_action = "轻刹" if light_brake else ("给油" if powered or throttle else "收油")
             game.ctx.log(f"{phase}，仪表 {speed}，{drive_action}，"
                          f"目标偏角 {delta:+.0f}°，转向 {(side or '—').upper()}，"
                          f"车头 {old_heading:.0f}°→{heading:.0f}°，距门 {distance(point,GATE):.3f}")

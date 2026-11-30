@@ -2,8 +2,11 @@ import math
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, Mock
 
+import cv2
+import numpy as np
 import pytest
 
+from cloud_nte.game.modules.overworld.overworld_patrol import arrow_mask
 from cloud_nte.game.modules.overworld_v2 import parking
 from cloud_nte.runtime.browser import TaskError
 
@@ -51,7 +54,7 @@ async def test_parking_tracks_multiple_pulses_before_single_final_map_verificati
     start = ((x, y + .030), 0.)
     target = ((x + .001, y), 359.)
     game = SimpleNamespace(browser=SimpleNamespace(input=AsyncMock()), ctx=SimpleNamespace(log=lambda _: None),
-                           gate_heading_bias=-12., gate_map_phase="driving")
+                           gate_heading_bias=-24., gate_map_phase="driving")
     last_map_frame = object()
 
     async def read_map(game):
@@ -61,7 +64,7 @@ async def test_parking_tracks_multiple_pulses_before_single_final_map_verificati
 
     fix = AsyncMock(side_effect=read_map)
     brake = AsyncMock()
-    samples = AsyncMock(side_effect=[(object(), 12., None) for _ in range(4)])
+    samples = AsyncMock(side_effect=[(object(), 24., None) for _ in range(5)])
     monkeypatch.setattr(parking, "vehicle_map_fix", fix)
     monkeypatch.setattr(parking, "_brake_to_rest", brake)
     monkeypatch.setattr(parking, "_parked_minimap", samples)
@@ -74,6 +77,7 @@ async def test_parking_tracks_multiple_pulses_before_single_final_map_verificati
     assert all(move["steer"] is None and move["end_heading"] == 0. for move in moves)
     assert brake.await_count == 3
     fix.assert_awaited_once_with(game)
+    assert samples.await_args.kwargs == {"require_consensus": True}
     assert game.gate_map_phase == "driving"
     assert game.last_parked_world_map[2] is last_map_frame
 
@@ -152,6 +156,7 @@ async def test_parking_leaves_final_map_phase_after_map_error(monkeypatch):
                            gate_map_phase="driving")
     fix = AsyncMock(side_effect=TaskError("map_unknown", "大地图定位失败"))
     monkeypatch.setattr(parking, "vehicle_map_fix", fix)
+    monkeypatch.setattr(parking, "_parked_minimap", AsyncMock(return_value=(object(), 0., None)))
 
     with pytest.raises(TaskError, match="大地图定位失败"):
         await parking.align_parking(game, tracked_pose=(parking.TARGET, 0.))
@@ -164,26 +169,54 @@ async def test_parking_leaves_final_map_phase_after_map_error(monkeypatch):
 def test_parking_accepts_matching_landmark_translation_when_optical_flow_is_missing(monkeypatch):
     x, y = parking.TARGET
     start = (x, y + .026)
-    before = object(), 12., ("gate", (.519, .952))
-    after = object(), 13., ("gate", (.519, .941))
+    before = object(), 24., ("gate", (.519, .952))
+    after = object(), 25., ("gate", (.519, .941))
     monkeypatch.setattr(parking, "_checkpoint_motion", Mock(return_value=None))
 
-    position, heading = parking._parking_pose_from_minimap(before, after, start, 0., -12., .012)
+    position, heading = parking._parking_pose_from_minimap(before, after, start, 0., -24., .012)
 
     assert position == pytest.approx((x, y + .015))
     assert heading == 1.
-    assert parking._parking_pose_from_minimap(before, after, start, 0., -12., -.012) is None
+    assert parking._parking_pose_from_minimap(before, after, start, 0., -24., -.012) is None
 
 
 def test_parking_uses_absolute_full_gate_reading_to_correct_prior_drift(monkeypatch):
     x, y = parking.TARGET
-    before = object(), 12., (parking.SOUTH_GATE_LANDMARK, (x, y + .011))
-    after = object(), 13., (parking.SOUTH_GATE_LANDMARK, (x, y + .003))
+    before = object(), 24., (parking.SOUTH_GATE_LANDMARK, (x, y + .011))
+    after = object(), 25., (parking.SOUTH_GATE_LANDMARK, (x, y + .003))
     flow = Mock(return_value=(0., .020))
     monkeypatch.setattr(parking, "_checkpoint_motion", flow)
 
-    position, heading = parking._parking_pose_from_minimap(before, after, (x, y + .020), 0., -12., .008)
+    position, heading = parking._parking_pose_from_minimap(before, after, (x, y + .020), 0., -24., .008)
 
     assert position == (x, y + .003)
     assert heading == 1.
     flow.assert_not_called()
+
+
+async def test_parking_heading_consensus_counts_distinct_frames_and_wraps_north(monkeypatch):
+    pixels = [np.full((64, 64, 3), value, np.uint8) for value in (0, 0, 1, 2, 3)]
+    game = SimpleNamespace(frame=AsyncMock(side_effect=pixels))
+    headings = (359.4, .4, 8., .2)
+    monkeypatch.setattr(parking, "reference", lambda frame: frame)
+    monkeypatch.setattr(parking, "stopped_police_meter", Mock(return_value=True))
+    monkeypatch.setattr(parking, "_parking_minimap", lambda image: (image, headings[image[0, 0, 0]], None))
+
+    _, heading, _ = await parking._parked_minimap(game, require_consensus=True)
+
+    assert heading == pytest.approx(.3)
+    assert game.frame.await_count == 5
+    assert parking._parking_heading(.4, -4.) == pytest.approx(.4)
+    assert parking.parked(parking.TARGET, 1.7)
+    assert not parking._parking_estimate_ready(parking.TARGET, 1.7)
+
+
+def test_rounded_tip_fit_resists_asymmetric_edge_pixel():
+    mask = np.zeros((60, 60), np.uint8)
+    head = np.int32([(29, 14), (31, 14), (41, 33), (30, 31), (19, 33)])
+    tail = np.int32([(25, 35), (35, 35), (30, 41)])
+    cv2.fillPoly(mask, [head, tail], 255)
+    cv2.line(mask, (31, 14), (32, 12), 255, 1)
+
+    assert abs(math.degrees(arrow_mask(mask))) > 4.
+    assert abs(math.degrees(arrow_mask(mask, refine_north=True))) < 2.

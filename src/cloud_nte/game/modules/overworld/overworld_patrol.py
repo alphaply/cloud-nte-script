@@ -206,32 +206,49 @@ ANCHORS = (("south_gate_road", (515.5, 921.5)), ("center", (473, 495)), ("southw
 FIELD_SPEED = .0137
 
 
-def arrow(pixels, center):
+def arrow(pixels, center, *, refine_north=False):
     x, y = center
     area = pixels[y-30:y+30, x-30:x+30]
     hsv = cv2.cvtColor(area, cv2.COLOR_BGR2HSV)
     for low, high in (((14, 36, 217), (37, 180, 255)), ((10, 35, 175), (45, 235, 255))):
-        bearing = arrow_mask(cv2.inRange(hsv, low, high))
+        bearing = arrow_mask(cv2.inRange(hsv, low, high), refine_north=refine_north)
         if bearing is not None:
             return bearing
     return None
 
 
-def arrow_mask(mask):
-    contours, _ = cv2.findContours(mask, cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_SIMPLE)
+def arrow_mask(mask, *, refine_north=False):
+    approximation = cv2.CHAIN_APPROX_NONE if refine_north else cv2.CHAIN_APPROX_SIMPLE
+    contours, _ = cv2.findContours(mask, cv2.RETR_EXTERNAL, approximation)
     body = sorted((c for c in contours if 100 <= cv2.contourArea(c) <= 450),
                   key=cv2.contourArea, reverse=True)
     if not body:
         return None
     main = body[0]
-    tails = [cv2.minEnclosingCircle(c)[0] for c in contours if 12 <= cv2.contourArea(c) <= 82]
     mid = np.array(cv2.minEnclosingCircle(main)[0])
-    tails = [t for t in tails if 7 < np.linalg.norm(mid-t) < 22]
+    tails = [(c, np.array(cv2.minEnclosingCircle(c)[0])) for c in contours if 12 <= cv2.contourArea(c) <= 82]
+    tails = [(c, t) for c, t in tails if 7 < np.linalg.norm(mid-t) < 22]
     if len(tails) != 1:
         return None
-    diff = main.reshape(-1, 2) - np.array(tails[0])
+    tail, tail_center = tails[0]
+    diff = main.reshape(-1, 2) - tail_center
     dx, dy = diff[np.argmax(np.linalg.norm(diff, axis=1))]
-    return math.atan2(dx, -dy)
+    bearing = math.atan2(dx, -dy)
+    if refine_north and abs(bearing) <= math.radians(22):
+        # Use the whole rounded tip and the tail's area centroid. A single
+        # compressed edge pixel can shift a 20 px lever arm several degrees.
+        body_moments = cv2.moments(main)
+        tail_moments = cv2.moments(tail)
+        centroid = np.array([tail_moments[key] / tail_moments["m00"] for key in ("m10", "m01")])
+        body_center = np.array([body_moments[key] / body_moments["m00"] for key in ("m10", "m01")])
+        outline = main.reshape(-1, 2)
+        projection = outline @ (body_center - centroid)
+        tip = outline[projection >= np.percentile(projection, 92)].mean(axis=0)
+        dx, dy = tip - centroid
+        refined = math.atan2(dx, -dy)
+        if abs(refined - bearing) <= math.radians(8):
+            return refined
+    return bearing
 
 
 def direction_marker(pixels, center):
