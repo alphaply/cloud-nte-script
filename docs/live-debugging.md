@@ -33,7 +33,7 @@ uv run --extra vision python scripts/inspect_game_ui.py --data-dir .data --contr
 
 「结束诊断」会关闭会话，云时长或账号连接也可能结束会话。实际可接管的入口是本机控制窗口或本次 `viewer.json` 的 `control_url`。旁观者只使用 `url`。
 
-Compose 后台使用 `--interactive --control-url-only`。例如选择端口 18769 时，传入 `-e CLOUD_NTE_CONTROL_PORT=18769 -p 127.0.0.1:18769:18769`，源码与账号卷沿用当前项目。游戏与控制服务可在无桌面环境运行。先取得本次链接、确认账号和新帧，再通过「步骤编排」选择「电话亭：十轮进门停车定位」。每轮回执在 `/data/game-inspection/police-acceptance-*.json`，`gate_measurement` 记录停车地图截图、坐标、朝向与误差。未完成安全恢复时批次会停下，核对本轮回执及画面后重新指定剩余轮数。
+Compose 后台使用 `--interactive --control-url-only`。例如选择端口 18769 时，传入 `-e CLOUD_NTE_CONTROL_PORT=18769 -p 127.0.0.1:18769:18769`，源码与账号卷沿用当前项目。游戏与控制服务可在无桌面环境运行。先取得本次链接、确认账号和新帧，再通过「步骤编排」选择「电话亭：十轮进门停车定位」。准备交接录制时选「电话亭：五轮定点停车，末轮接管」。前四轮复核后消星，第五轮复核后保留驾驶位。操作者点「接管键鼠」，再点「录制营地路线」。每轮回执在 `/data/game-inspection/police-acceptance-*.json`，`gate_measurement` 记录停车地图截图、坐标、朝向与误差。未完成安全恢复时批次会停下，核对本轮回执及画面后重新指定剩余轮数。
 
 ## 命令与安全边界
 

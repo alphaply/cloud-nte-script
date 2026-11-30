@@ -44,6 +44,7 @@ function initInspectionControl() {
     ["停车点：刷星并取车", [{name:"overworld_v2_survey",stage:"acquire",execute:true,pause_after:true}]],
     ["警车驾驶位：进南门，巡场后消星", [{name:"overworld_v2_survey",stage:"driving",execute:true,clear_after_patrol:true}]],
     ["出狱或电话亭：取警车到门内岔口", [{name:"overworld_v2_survey",stage:"accept_boarding",execute:true,target_camp_hour:14,weather:"晴",gate_only:true,hold_at_gate:true}]],
+    ["电话亭：五轮定点停车，末轮接管", [{name:"overworld_v2_survey",stage:"accept_boarding",execute:true,target_camp_hour:14,weather:"晴",gate_only:true,measure_gate:true,rounds:5,hold_last_at_gate:true}]],
     ["电话亭：十轮进门停车定位", [{name:"overworld_v2_survey",stage:"accept_boarding",execute:true,target_camp_hour:14,weather:"晴",gate_only:true,measure_gate:true,rounds:10,continue_on_failure:true}]],
     ["门内岔口：巡营并消星（优先录制路线）", [{name:"overworld_v2_survey",stage:"driving",execute:true,start:"fork",clear_after_patrol:true}]],
     ["门内岔口：只验第 1–2 段", [{name:"overworld_v2_survey",stage:"driving",execute:true,start:"fork",end_leg_index:2}]],
