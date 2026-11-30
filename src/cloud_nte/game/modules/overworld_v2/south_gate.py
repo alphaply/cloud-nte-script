@@ -863,7 +863,8 @@ async def _align_and_cross(game, *, initial_pose=None, blocked=False, on_crossin
         if fix is None or retries <= 0 or not _in_gate_recovery_area(point) or not (stalled or can_continue):
             await safe_abort(game, "overworld_v2_gate_crossing_unconfirmed", "直行后未确认整车通过南门",
                              position=point, state={"heading": heading, "speed": fastest, "alignment": alignment,
-                                                    "stopped_by": stopped_by}, capture_map=True)
+                                                    "stopped_by": stopped_by, "motion": forward_motion.report()},
+                             capture_map=True)
         retries -= 1
         blocked = stalled
         if blocked:
@@ -1374,4 +1375,5 @@ async def drive_to_camp_gate(
             await ctl.key_up("w")
     await _brake_to_rest(game, "Space")
     await safe_abort(game, "overworld_v2_gate_approach_timeout", "未在限时内到达南门或第一岔口",
-                     position=point, state={"heading": heading, "speed": game.gate_speed_band, "fixes": fixes})
+                     position=point, state={"heading": heading, "speed": game.gate_speed_band, "fixes": fixes,
+                                            "road_motion": road_motion.report()})
