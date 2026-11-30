@@ -888,6 +888,9 @@ async def inspect(args):
 
                     control = viewer.control
                     if control:
+                        from cloud_nte.game.modules.overworld_v2.recording import CampRecorder
+
+                        control.recorder = CampRecorder(parking.game)
                         def discard_file_queue():
                             nonlocal consumed
                             consumed = len(command_file.read_text(encoding="utf-8-sig").splitlines())

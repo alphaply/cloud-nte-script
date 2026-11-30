@@ -97,7 +97,7 @@ export function moduleSummary(module: ModuleInstance, definition?: ModuleDefinit
     case 'overworld_v2': {
       const v2 = p.overworld_v2
       const method = v2?.wanted_method === 'npc_attack' ? '攻击 NPC 通缉' : '上绿车通缉'
-      return [method, v2?.include_northwest ? '含西北补线' : '主线 14 段', `营地 ${v2?.target_camp_hour ?? 10}:00`].join(' · ')
+      return [method, '营房西侧 · 双桥 · 内院', `营地 ${v2?.target_camp_hour ?? 10}:00`].join(' · ')
     }
     case 'heist': {
       const h = p.heist

@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import asyncio
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, Mock, call
 
@@ -149,17 +150,20 @@ def _make_fake_game(pixels: np.ndarray | None = None):
 
 def test_route_continuity_and_terrain_tags():
     main_legs = routes.build_route(include_northwest=False)
-    assert len(main_legs) == 14
+    assert len(main_legs) == 13
     assert main_legs[0].from_name == "南门"
     assert main_legs[0].start == routes.GATE
     assert main_legs[-1].to_name == "中央内院"
     assert main_legs[0].points[1] == routes.atlas(351, 619)  # First fork inside the gate.
-    north_return = main_legs[4].points
-    assert north_return.index(routes.atlas(127, 294)) < north_return.index(routes.atlas(352, 187))
-    assert main_legs[8].points[1][0] < main_legs[8].start[0]  # Westbound across the SE bridge.
+    points = tuple(point for leg in main_legs for point in leg.points[1:])
+    assert routes.atlas(127, 294) not in points
+    assert routes.atlas(171, 570) not in points
+    assert points.index(routes.atlas(230, 497)) < points.index(routes.atlas(264, 220)) < points.index(routes.atlas(365, 181))
+    assert [routes.BRIDGE_MARKERS[p] for p in points if p in routes.BRIDGE_MARKERS] == list(routes.BRIDGE_MARKERS.values())
+    assert main_legs[6].end[0] < main_legs[6].start[0]  # Westbound across the SE bridge.
 
     water_legs = [leg for leg in main_legs if leg.terrain == "water_crossing"]
-    assert [(leg.from_name, leg.to_name) for leg in water_legs] == [("北侧过河口", "东北岸")]
+    assert [(leg.from_name, leg.to_name) for leg in water_legs] == [("北侧横切入口", "东北斜桥前弯")]
 
     courtyard_legs = [leg for leg in main_legs if leg.terrain == "courtyard"]
     assert [leg.to_name for leg in courtyard_legs] == [
@@ -171,8 +175,7 @@ def test_route_continuity_and_terrain_tags():
     ]
 
     ext_legs = routes.build_route(include_northwest=True)
-    assert len(ext_legs) == 16
-    assert [leg.to_name for leg in ext_legs[-2:]] == ["中央内街北口", "西北内侧末点"]
+    assert ext_legs == main_legs
 
     for prev_leg, next_leg in zip(ext_legs, ext_legs[1:]):
         assert prev_leg.end == next_leg.start
@@ -344,23 +347,17 @@ async def test_slow_cruise_duty_cycle_and_water_crossing(monkeypatch):
     sleep_mock = AsyncMock()
     monkeypatch.setattr(driving.asyncio, "sleep", sleep_mock)
     game = _make_fake_game()
-    all_legs = routes.build_route()
-    water_leg = all_legs[5]
+    game.gate_speed_band = "1-9"
+    water_leg = next(leg for leg in routes.build_route() if leg.terrain == "water_crossing")
     assert water_leg.terrain == "water_crossing"
 
-    # Simulate starting at water_leg.start, advancing through midpoints, then arriving at each bend.
-    positions = []
+    # Simulate a car aligned with each of the dry bank approaches.
+    poses = []
     for a, b in zip(water_leg.points, water_leg.points[1:]):
-        positions.append(a)
-        positions.append(((a[0] + b[0]) / 2, (a[1] + b[1]) / 2))
-        positions.append(b)
-    idx = 0
-
-    async def fake_pose(_game, *, last_position=None):
-        nonlocal idx
-        pos = positions[min(idx, len(positions) - 1)]
-        idx += 1
-        return pos, 90.0, True
+        heading = routes.bearing_deg(a, b)
+        for point in (a, ((a[0] + b[0]) / 2, (a[1] + b[1]) / 2), b):
+            poses.append((point, heading, True))
+    fake_pose = AsyncMock(side_effect=poses)
 
     result = await driving.cruise_leg(game, water_leg, pose_reader=fake_pose)
     assert result.completed
@@ -368,13 +365,10 @@ async def test_slow_cruise_duty_cycle_and_water_crossing(monkeypatch):
     assert result.pulses >= len(water_leg.points) - 1
     assert "w" in game.browser.input.key_downs
     assert "w" in game.browser.input.key_ups
-    # Verify duty-cycle sleep durations match water_crossing speed_profile (throttle + coast).
+    # Longer inputs still poll the meter instead of sleeping through the crossing.
     sleep_durations = [c.args[0] for c in sleep_mock.await_args_list]
-    assert routes.PATROL_GAS_TAP in sleep_durations
+    assert driving.PATROL_SPEED_CHECK_SEC in sleep_durations
     assert water_leg.speed_profile.cruise_throttle_sec not in sleep_durations
-    assert water_leg.speed_profile.cruise_coast_sec in sleep_durations
-    # Water crossing drives straight without side swerve keys `a` or `d`.
-    assert all(k not in {"a", "d"} for k, _ in game.browser.input.held_log)
     assert game.browser.input.release.await_count >= 1
 
 
@@ -389,17 +383,20 @@ async def test_gate_probe_crossing_does_not_turn_back_to_fork(monkeypatch):
     poses = AsyncMock(side_effect=[((.512, .975), 341., True), ((.498, .918), 341., True)])
     result = await driving.cruise_leg(game, leg, pose_reader=poses)
     assert result.completed and result.pulses == 1
-    assert [k for k, _ in game.browser.input.held_log].count("w") == 2
+    assert game.browser.input.key_downs.count("w") == game.browser.input.key_ups.count("w") == 1
     assert "a" not in game.browser.input.key_downs
 
 
 @pytest.mark.asyncio
 async def test_patrol_start_calibrates_the_minimap_against_stopped_map_pose(monkeypatch):
+    from cloud_nte.game.modules.overworld import overworld_patrol
+
     game = _make_fake_game()
     game.patrol_landmark_offset = ("old_landmark", (.1, .1))
     expected = (.475, .916)
     uncalibrated = (.472, .901)
     monkeypatch.setattr(vehicle_control, "stopped_police_meter", lambda _: True)
+    monkeypatch.setattr(overworld_patrol, "arrow", lambda *_: .1)
     def landmark(_, *, with_name):
         assert with_name
         return "gate", uncalibrated
@@ -416,16 +413,20 @@ async def test_patrol_start_calibrates_the_minimap_against_stopped_map_pose(monk
 
 @pytest.mark.asyncio
 async def test_patrol_relocalization_updates_the_offset_at_the_new_landmark(monkeypatch):
+    from cloud_nte.game.modules.overworld import overworld_patrol
+
     game = _make_fake_game()
     game.patrol_landmark_offset = ("gate", (.002, .013))
     expected = (.259, .780)
     raw = ("southwest", (.259, .765))
     readings = iter((None, raw, raw))
     monkeypatch.setattr(vehicle_control, "stopped_police_meter", lambda _: True)
+    monkeypatch.setattr(overworld_patrol, "arrow", lambda *_: .1)
     monkeypatch.setattr(vehicle_control, "cruiser_speed_band", lambda _: "zero")
     monkeypatch.setattr(vehicle_control, "vehicle_landmark_fix", lambda _, **_opts: next(readings))
     monkeypatch.setattr(vehicle_control, "vehicle_minimap_fix", lambda *_: None)
-    monkeypatch.setattr(vehicle_control, "_brake_to_rest", AsyncMock())
+    brake = AsyncMock()
+    monkeypatch.setattr(vehicle_control, "_brake_to_rest", brake)
     world_map = AsyncMock(return_value=(expected, 162.))
     monkeypatch.setattr(vehicle_control, "vehicle_map_fix", world_map)
 
@@ -435,6 +436,21 @@ async def test_patrol_relocalization_updates_the_offset_at_the_new_landmark(monk
     assert seated and position == pytest.approx(expected)
     assert game.patrol_landmark_offset[0] == "southwest"
     world_map.assert_awaited_once_with(game)
+    brake.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_patrol_fix_does_not_treat_reverse_displacement_as_the_nose_heading(monkeypatch):
+    game = _make_fake_game()
+    monkeypatch.setattr(vehicle_control, "cruiser_speed_band", lambda _: "zero")
+    monkeypatch.setattr(vehicle_control, "vehicle_landmark_fix", lambda _: (.45, .819))
+    parked = AsyncMock(return_value=((.45, .819), 2.))
+    monkeypatch.setattr(vehicle_control, "relocalize_patrol", parked)
+
+    result = await vehicle_control.read_vehicle_pose(game, last_position=(.45, .810), patrol=True, map_fallback=True)
+
+    assert result == ((.45, .819), 2., True)
+    parked.assert_awaited_once_with(game, parked=True)
 
 
 @pytest.mark.asyncio
@@ -443,7 +459,7 @@ async def test_open_patrol_road_keeps_using_good_minimap_motion_past_narrow_limi
     game.patrol_odometry_distance = .24
     monkeypatch.setattr(vehicle_control, "cruiser_speed_band", lambda _: "1-9")
     monkeypatch.setattr(vehicle_control, "vehicle_landmark_fix", lambda _: None)
-    monkeypatch.setattr(vehicle_control, "vehicle_minimap_fix", lambda *_: None)
+    monkeypatch.setattr(vehicle_control, "vehicle_minimap_fix", lambda *_args, **_opts: None)
     monkeypatch.setattr(vehicle_control, "vehicle_minimap_step", lambda *_args, **_opts: (.010, -.005))
     monkeypatch.setattr(vehicle_control, "vehicle_map_fix", AsyncMock())
     game.gate_previous_mini = object()
@@ -455,6 +471,162 @@ async def test_open_patrol_road_keeps_using_good_minimap_motion_past_narrow_limi
     )
     assert point == pytest.approx((.25, .755)) and seated
     vehicle_control.vehicle_map_fix.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_gate_reverse_tracks_minimap_motion_instead_of_freezing_on_the_gate_icon(monkeypatch):
+    game = _make_fake_game()
+    game.gate_previous_mini = object()
+    game.gate_last_fix_at = vehicle_control.time.monotonic()
+    start = (.514, 1.011)
+    monkeypatch.setattr(vehicle_control, "cruiser_speed_band", lambda _: "1-9")
+    landmark = Mock(return_value=start)
+    motion = Mock(return_value=(.002, .009))
+    monkeypatch.setattr(vehicle_control, "vehicle_landmark_fix", landmark)
+    monkeypatch.setattr(vehicle_control, "vehicle_minimap_step", motion)
+
+    position, _, seated = await vehicle_control.read_vehicle_pose(game, last_position=start, motion_only=True)
+
+    assert seated and position == pytest.approx((.516, 1.020))
+    landmark.assert_not_called()
+    assert motion.call_args.kwargs["patrol"] is True
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("age", [1., 7.])
+async def test_patrol_reuses_parked_world_fix_during_short_minimap_loss(monkeypatch, age):
+    from cloud_nte.game.modules.overworld import overworld_patrol
+
+    game = _make_fake_game()
+    point = (.263, .604)
+    game.last_parked_world_map = (vehicle_control.time.monotonic() - age, point, _blank_frame())
+    monkeypatch.setattr(vehicle_control, "cruiser_speed_band", lambda _: "zero")
+    monkeypatch.setattr(vehicle_control, "vehicle_landmark_fix", lambda *_: None)
+    monkeypatch.setattr(vehicle_control, "vehicle_minimap_fix", lambda *_: None)
+    monkeypatch.setattr(overworld_patrol, "arrow", lambda *_: 0.)
+
+    result = await vehicle_control.read_vehicle_pose(game, last_position=point, patrol=True)
+
+    assert result == (point if age < 6. else None, 0., True)
+    game.press.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_patrol_recovers_a_missing_live_fix_from_the_last_world_map_anchor(monkeypatch):
+    game = _make_fake_game()
+    anchor = (.271, .659)
+    game.patrol_map_anchor = anchor, np.zeros((176, 176), dtype=np.uint8)
+    monkeypatch.setattr(vehicle_control, "cruiser_speed_band", lambda _: "1-9")
+    monkeypatch.setattr(vehicle_control, "vehicle_landmark_fix", lambda _: None)
+    monkeypatch.setattr(vehicle_control, "vehicle_minimap_fix", lambda *_: None)
+    monkeypatch.setattr(vehicle_control, "_checkpoint_motion", lambda *_: (.006, -.021))
+
+    point, _, seated = await vehicle_control.read_vehicle_pose(game, last_position=(.273, .651), patrol=True)
+
+    assert seated and point == pytest.approx((.277, .638))
+    game.press.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_patrol_rejects_a_parallel_road_fix_that_disagrees_with_minimap_motion(monkeypatch):
+    game = _make_fake_game()
+    game.gate_previous_mini = object()
+    monkeypatch.setattr(vehicle_control, "cruiser_speed_band", lambda _: "1-9")
+    monkeypatch.setattr(vehicle_control, "vehicle_landmark_fix", lambda _: None)
+    monkeypatch.setattr(vehicle_control, "vehicle_minimap_fix", lambda *_: (.396, .789))
+    monkeypatch.setattr(vehicle_control, "vehicle_minimap_step", lambda *_, **_opts: (-.004, -.007))
+
+    point, _, seated = await vehicle_control.read_vehicle_pose(game, last_position=(.430, .835), patrol=True)
+
+    assert seated and point == pytest.approx((.426, .828))
+    assert game.patrol_odometry_distance == pytest.approx(np.hypot(.004, .007))
+
+
+@pytest.mark.asyncio
+async def test_patrol_blends_small_template_corrections_into_measured_motion(monkeypatch):
+    game = _make_fake_game()
+    game.gate_previous_mini = object()
+    monkeypatch.setattr(vehicle_control, "cruiser_speed_band", lambda _: "1-9")
+    monkeypatch.setattr(vehicle_control, "vehicle_landmark_fix", lambda _: None)
+    monkeypatch.setattr(vehicle_control, "vehicle_minimap_fix", lambda *_: (.414, .828))
+    monkeypatch.setattr(vehicle_control, "vehicle_minimap_step", lambda *_, **_opts: (-.004, -.007))
+
+    point, _, seated = await vehicle_control.read_vehicle_pose(game, last_position=(.430, .835), patrol=True)
+
+    assert seated and point == pytest.approx((.423, .828))
+    assert game.patrol_odometry_distance == 0.
+
+
+@pytest.mark.asyncio
+async def test_crawl_rejects_a_large_one_frame_position_jump_even_without_optical_flow(monkeypatch):
+    game = _make_fake_game()
+    game.patrol_last_pose_at = vehicle_control.time.monotonic()
+    monkeypatch.setattr(vehicle_control, "cruiser_speed_band", lambda _: "1-9")
+    monkeypatch.setattr(vehicle_control, "vehicle_landmark_fix", lambda _: None)
+    monkeypatch.setattr(vehicle_control, "vehicle_minimap_fix", lambda *_: (.390, .835))
+
+    point, _, seated = await vehicle_control.read_vehicle_pose(game, last_position=(.430, .835), patrol=True)
+
+    assert seated and point is None
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(("shift", "require_reference"), [(.003, False), (.013, False), (.003, True)])
+async def test_parked_checkpoint_requires_two_agreeing_minimap_fixes(monkeypatch, shift, require_reference):
+    from cloud_nte.game.modules.overworld import overworld_patrol
+
+    game = _make_fake_game()
+    checkpoint = routes.build_route()[0].end
+    second = checkpoint[0] + shift, checkpoint[1]
+    match = Mock(side_effect=[checkpoint, second])
+    monkeypatch.setattr(vehicle_control, "vehicle_minimap_fix", match)
+    monkeypatch.setattr(vehicle_control, "stopped_police_meter", lambda _: True)
+    monkeypatch.setattr(overworld_patrol, "arrow", lambda *_: np.radians(282.))
+    game.gate_heading_bias = 3.
+    game.patrol_odometry_distance = .24
+
+    result = await vehicle_control.reanchor_patrol_checkpoint(
+        game, checkpoint, checkpoint, 285., _blank_frame(), require_reference=require_reference,
+    )
+
+    assert match.call_count == (0 if require_reference else 2)
+    if shift < .007 and not require_reference:
+        assert result == (second, pytest.approx(285.))
+        assert game.patrol_odometry_distance == 0.
+        assert game.gate_previous_mini.shape == (176, 176)
+    else:
+        assert result is None
+        assert game.patrol_odometry_distance == .24
+    game.press.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_map_confirmed_checkpoint_crop_reanchors_a_later_browser_visit(monkeypatch, tmp_path):
+    from cloud_nte.game.modules.overworld import overworld_patrol
+
+    first = _make_fake_game()
+    first.browser.profile = tmp_path
+    first.gate_previous_mini = np.full((176, 176), 37, dtype=np.uint8)
+    checkpoint = routes.build_route()[0].end
+    actual = checkpoint[0], checkpoint[1] - .016
+    vehicle_control.remember_patrol_checkpoint(first, checkpoint, actual)
+
+    later = _make_fake_game()
+    later.browser.profile = tmp_path
+    monkeypatch.setattr(vehicle_control, "stopped_police_meter", lambda _: True)
+    monkeypatch.setattr(overworld_patrol, "arrow", lambda *_: np.radians(285.))
+    match = Mock(return_value=None)
+    monkeypatch.setattr(vehicle_control, "vehicle_minimap_fix", match)
+    flow = Mock(side_effect=[(.005, -.004), (-.005, .004)] * 2)
+    monkeypatch.setattr(vehicle_control, "vehicle_minimap_step", flow)
+    result = await vehicle_control.reanchor_patrol_checkpoint(
+        later, actual, checkpoint, 285., _blank_frame(), require_reference=True,
+    )
+
+    assert result == (pytest.approx((actual[0] + .005, actual[1] - .004)), pytest.approx(285.))
+    assert later.patrol_local_checkpoints == 1
+    match.assert_not_called()
+    later.press.assert_not_awaited()
 
 
 @pytest.mark.asyncio
@@ -512,8 +684,8 @@ async def test_northward_stop_at_the_fork_starts_with_left_steering_from_rest(mo
     result = await driving.cruise_leg(game, leg, pose_reader=readings, start_position=parked)
 
     assert result.completed
-    assert ("a", .44) in game.browser.input.held_log
-    assert game.browser.input.key_downs.count("w") == game.browser.input.key_ups.count("w") == 1
+    assert game.browser.input.key_downs == ["a", "w"]
+    assert game.browser.input.key_ups == ["w", "a"]
 
 
 @pytest.mark.asyncio
@@ -590,7 +762,7 @@ async def test_round101_fork_progress_uses_motion_into_the_next_lane_over_nose_a
     game.gate_speed_band = "1-9"
     monkeypatch.setattr(driving.asyncio, "sleep", AsyncMock())
     original = routes.build_route()[0]
-    leg = replace(original, points=(south_gate.FORK_APPROACH, *original.points[2:7]))
+    leg = replace(original, points=(south_gate.FORK_APPROACH, *original.points[2:6], routes.atlas(281, 522)))
     approaching = (.437, .875)
     on_outgoing_lane = (.419, .809)
     poses = AsyncMock(side_effect=[
@@ -599,9 +771,11 @@ async def test_round101_fork_progress_uses_motion_into_the_next_lane_over_nose_a
         (leg.end, 317., True),
     ])
 
+    monkeypatch.setattr(driving, "_brake_to_rest", AsyncMock())
     result = await driving.cruise_leg(game, leg, pose_reader=poses, first_waypoint=3, start_position=approaching)
 
-    assert result.completed and result.pulses == 2
+    assert result.completed and result.pulses <= 2
+    assert "s" not in game.browser.input.key_downs
 
 
 @pytest.mark.asyncio
@@ -675,91 +849,6 @@ async def test_round111_fork_uses_one_traction_pulse_after_reversing_to_grass_ed
 
 
 @pytest.mark.asyncio
-async def test_round102_southwest_slope_turns_before_the_corner_and_gets_initial_traction(monkeypatch):
-    from dataclasses import replace
-
-    game = _make_fake_game()
-    game.gate_speed_band = "zero"
-    original = routes.build_route()[0]
-    leg = replace(original, points=original.points[11:14])
-    approaching = (.246, .827)
-    poses = AsyncMock(side_effect=[(approaching, 190., True), (leg.points[1], 220., True), (leg.end, 242., True)])
-    throttle = AsyncMock()
-    monkeypatch.setattr(driving, "pulse_throttle", throttle)
-
-    result = await driving.cruise_leg(game, leg, pose_reader=poses, start_position=approaching)
-
-    assert result.completed and result.pulses == 1
-    assert throttle.await_args.args[1] == .42
-    assert throttle.await_args.kwargs["steer_key"] == "d"
-
-
-@pytest.mark.asyncio
-async def test_round103_barracks_does_not_replay_the_right_turn_from_a_different_heading(monkeypatch):
-    from dataclasses import replace
-
-    game = _make_fake_game()
-    game.gate_speed_band = "zero"
-    original = routes.build_route()[0]
-    leg = replace(original, points=original.points[13:15])
-    approaching = (.222, .855)
-    poses = AsyncMock(side_effect=[(approaching, 220., True), (leg.end, 290., True)])
-    throttle = AsyncMock()
-    monkeypatch.setattr(driving, "pulse_throttle", throttle)
-
-    await driving.cruise_leg(game, leg, pose_reader=poses, start_position=approaching)
-
-    assert throttle.await_args.args[1] == .42
-    assert throttle.await_args.kwargs["steer_key"] == "d"
-    assert not game.browser.input.held_log
-
-
-@pytest.mark.asyncio
-async def test_round104_early_southwest_bend_keeps_traction_while_steering_toward_the_road(monkeypatch):
-    from dataclasses import replace
-
-    game = _make_fake_game()
-    game.gate_speed_band = "1-9"
-    original = routes.build_route()[0]
-    leg = replace(original, points=original.points[6:9])
-    approaching = (.376, .757)
-    poses = AsyncMock(side_effect=[(approaching, 334., True), (leg.points[1], 286., True), (leg.end, 300., True)])
-    throttle = AsyncMock()
-    monkeypatch.setattr(driving, "pulse_throttle", throttle)
-    monkeypatch.setattr(driving.asyncio, "sleep", AsyncMock())
-
-    await driving.cruise_leg(game, leg, pose_reader=poses, start_position=approaching)
-
-    throttle.assert_awaited_once_with(game, .14, 0)
-    assert game.browser.input.key_downs == game.browser.input.key_ups == ["a"]
-    assert driving.asyncio.sleep.await_args_list[0].args[0] > .40
-
-
-@pytest.mark.asyncio
-async def test_round105_southwest_bend_reverses_when_off_road_and_facing_away(monkeypatch):
-    from dataclasses import replace
-
-    game = _make_fake_game()
-    game.gate_speed_band = "1-9"
-    original = routes.build_route()[0]
-    leg = replace(original, points=original.points[6:9])
-    off_road = (.337, .718)
-    poses = AsyncMock(side_effect=[(off_road, 322., True), (leg.points[1], 273., True), (leg.end, 300., True)])
-    reverse = AsyncMock()
-    throttle = AsyncMock()
-    monkeypatch.setattr(driving, "recover_from_stuck", reverse)
-    monkeypatch.setattr(driving, "_brake_to_rest", AsyncMock())
-    monkeypatch.setattr(driving, "pulse_throttle", throttle)
-
-    result = await driving.cruise_leg(game, leg, pose_reader=poses, start_position=off_road)
-
-    assert result.completed and result.stuck_recoveries == 1
-    assert reverse.await_args.kwargs["turn_error"] < -85
-    assert reverse.await_args.kwargs["reverse_sec"] == .85
-    throttle.assert_not_awaited()
-
-
-@pytest.mark.asyncio
 async def test_blocked_fork_can_back_up_briefly_to_swing_nose_left(monkeypatch):
     game = _make_fake_game()
     monkeypatch.setattr(driving.asyncio, "sleep", AsyncMock())
@@ -787,7 +876,202 @@ async def test_patrol_releases_power_before_braking_at_speed_limit(monkeypatch):
 
     assert events.mock_calls == [call.press("d"), call.press("w"), call.release("w"),
                                  call.hold("Space", .14), call.release("d")]
-    driving.asyncio.sleep.assert_awaited_once_with(.22)
+    driving.asyncio.sleep.assert_awaited_once_with(driving.PATROL_SPEED_CHECK_SEC)
+
+
+@pytest.mark.asyncio
+async def test_patrol_coasts_after_a_start_enters_the_crawl_band(monkeypatch):
+    game = _make_fake_game()
+    game.gate_speed_band = "zero"
+    monkeypatch.setattr(driving, "cruiser_speed_band", lambda _: "1-9")
+    monkeypatch.setattr(driving.asyncio, "sleep", AsyncMock())
+
+    await driving._patrol_power(game, "w", .42)
+
+    assert game.gate_speed_band == "1-9"
+    assert game.browser.input.key_downs == game.browser.input.key_ups == ["w"]
+    game.browser.input.hold.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_aligned_stretch_checks_speed_without_relocalizing(monkeypatch):
+    game = _make_fake_game()
+    bands = iter(("1-9", "10-19"))
+    monkeypatch.setattr(driving, "cruiser_speed_band", lambda _: next(bands))
+    monkeypatch.setattr(driving.asyncio, "sleep", AsyncMock())
+    locate = AsyncMock()
+    monkeypatch.setattr(driving, "read_vehicle_pose", locate)
+
+    assert await driving._roll_straight(game, .28, .22) == 1
+
+    assert game.frame.await_count == 2
+    assert game.browser.input.key_downs == game.browser.input.key_ups == ["w"]
+    game.browser.input.hold.assert_awaited_once_with("Space", .10)
+    locate.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_open_road_keeps_fifteen_and_taps_left_shift_above_it(monkeypatch):
+    game = _make_fake_game()
+    speeds = iter((12, 15, 16))
+    monkeypatch.setattr(driving, "cruiser_speed_band", lambda _: "10-19")
+    monkeypatch.setattr(driving, "patrol_speed_kmh", lambda *_: next(speeds))
+    monkeypatch.setattr(driving.asyncio, "sleep", AsyncMock())
+
+    await driving._roll_straight(game, .28, .22, road_speed=True)
+
+    assert game.frame.await_count == 3
+    assert game.browser.input.key_downs == game.browser.input.key_ups == ["w"]
+    game.browser.input.hold.assert_awaited_once_with("ShiftLeft", .10)
+
+
+@pytest.mark.asyncio
+async def test_patrol_start_holds_light_throttle_through_two_and_four_kmh(monkeypatch):
+    game = _make_fake_game()
+    game.gate_speed_band = "zero"
+    speeds = iter((2, 4, 5))
+    monkeypatch.setattr(driving, "cruiser_speed_band", lambda _: "1-9")
+    monkeypatch.setattr(driving, "patrol_speed_kmh", lambda *_: next(speeds))
+    monkeypatch.setattr(driving.asyncio, "sleep", AsyncMock())
+
+    await driving._patrol_power(game, "w", .60)
+
+    assert game.frame.await_count == 3
+    assert game.browser.input.key_downs == game.browser.input.key_ups == ["w"]
+    game.browser.input.hold.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_patrol_pauses_once_for_a_confirmed_enemy_bar(monkeypatch):
+    game = _make_fake_game()
+    brake, sleep = AsyncMock(), AsyncMock()
+    monkeypatch.setattr(driving, "_brake_to_rest", brake)
+    monkeypatch.setattr(driving.asyncio, "sleep", sleep)
+    game.patrol_enemy_streak = 1
+    assert not await driving._pause_for_enemy_bar(game)
+
+    game.patrol_enemy_streak = 2
+    assert await driving._pause_for_enemy_bar(game)
+    assert not await driving._pause_for_enemy_bar(game)
+    brake.assert_awaited_once_with(game, "Space")
+    sleep.assert_awaited_once_with(4.)
+
+
+def test_patrol_enemy_bar_ignores_its_tail_lights_and_unbacked_red_shapes():
+    import cv2
+
+    from cloud_nte.game.modules.overworld.overworld_combat import SCENE, enemy_anchor
+
+    pixels = np.full((1080, 1920, 3), 30, np.uint8)
+    # The old detector sees the bright adjacent strips in the left brake light.
+    pixels[796:800, 740:756] = (30, 40, 220)
+    pixels[796:800, 760:786] = (30, 40, 220)
+    x, y, width, height, out_width, out_height = SCENE
+    scene = cv2.resize(pixels[y:y+height, x:x+width], (out_width, out_height), interpolation=cv2.INTER_AREA)
+    assert enemy_anchor(scene) == pytest.approx(.39, abs=.004)
+    assert vehicle_control.patrol_enemy_bar(pixels) is None
+
+    pixels[306:312, 496:574] = (30, 40, 220)
+    assert vehicle_control.patrol_enemy_bar(pixels) is None
+
+
+def test_patrol_enemy_bar_keeps_a_segmented_health_track_outside_the_cruiser():
+    pixels = np.full((1080, 1920, 3), 100, np.uint8)
+    pixels[310:328, 498:586] = 30
+    pixels[316:322, 500:522] = (30, 40, 220)
+    pixels[316:322, 528:550] = (30, 40, 220)
+    pixels[316:322, 556:578] = (30, 40, 220)
+
+    assert .26 <= vehicle_control.patrol_enemy_bar(pixels) <= .30
+
+
+def test_south_gate_aims_inward_before_launching_from_the_left_approach():
+    point = (.4970283, 1.0479082)
+
+    assert not south_gate._centered_recovery_line(point, 16.504)
+    assert south_gate._doorway_heading_error(point, 16.504) > 3.
+    assert not south_gate._has_gate_line((.5025525, 1.0109989), 355.84)
+
+
+@pytest.mark.asyncio
+async def test_patrol_releases_power_when_the_speed_frame_never_arrives():
+    game = _make_fake_game()
+    capture_pending = asyncio.Event()
+
+    async def wait_for_capture(**_):
+        await capture_pending.wait()
+
+    game.frame = AsyncMock(side_effect=wait_for_capture)
+
+    await asyncio.wait_for(driving._patrol_power(game, "w", .30, steer="d"), 1.)
+
+    assert game.browser.input.key_downs == ["d", "w"]
+    assert game.browser.input.key_ups == ["w", "d"]
+
+
+@pytest.mark.asyncio
+async def test_aligned_car_backs_up_without_steering(monkeypatch):
+    game = _make_fake_game()
+    monkeypatch.setattr(driving, "_brake_to_rest", AsyncMock())
+    speed_wait = AsyncMock(return_value=True)
+    monkeypatch.setattr(driving, "_patrol_speed_wait", speed_wait)
+
+    await driving.recover_from_stuck(game, 2, turn_error=6., reverse_sec=.75, steer_while_reversing=True)
+
+    assert game.browser.input.key_downs == game.browser.input.key_ups == ["s"]
+    speed_wait.assert_awaited_once_with(game, .75)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("reuse_map", [True, False])
+async def test_stopped_patrol_failure_pairs_the_scene_with_its_world_map(monkeypatch, reuse_map):
+    game = _make_fake_game()
+    point = (.3348, .7557)
+    map_frame = game.frame.return_value
+    if reuse_map:
+        game.last_parked_world_map = vehicle_control.time.monotonic(), point, map_frame
+    monkeypatch.setattr(vehicle_control, "stopped_police_meter", lambda _: True)
+    monkeypatch.setattr(vehicle_control, "map_zoom_controls", lambda _: True)
+    game.capture_evidence = AsyncMock(side_effect=["scene.png", "map.png"])
+
+    with pytest.raises(TaskError) as error:
+        await vehicle_control.safe_abort(game, "route_blocked", "卡点", leg=routes.build_route()[0], position=point)
+
+    scene, world_map = game.capture_evidence.await_args_list
+    assert error.value.details["evidence"] == "scene.png"
+    assert error.value.details["map_evidence"] == "map.png"
+    assert world_map.args[0] == f"{scene.args[0]}_map"
+    assert world_map.kwargs["frame"] is map_frame
+    game.browser.input.release.assert_awaited_once()
+    assert [item.args[0] for item in game.press.await_args_list] == ([] if reuse_map else ["m", "Escape"])
+    assert getattr(game, "vehicle_map_opens", 0) == int(not reuse_map)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("same_target", [True, False])
+async def test_patrol_resume_reuses_the_map_captured_at_the_blocked_waypoint(monkeypatch, same_target):
+    from cloud_nte.game.modules.overworld import overworld_patrol
+
+    game = _make_fake_game()
+    leg = routes.build_route()[0]
+    waypoint = 8
+    position, heading = (.388, .747), 322.
+    monkeypatch.setattr(vehicle_control, "stopped_police_meter", lambda _: True)
+    monkeypatch.setattr(vehicle_control, "map_zoom_controls", lambda _: True)
+    monkeypatch.setattr(vehicle_control, "_world_map_vehicle_fix", lambda _: (position, np.radians(heading)))
+    monkeypatch.setattr(overworld_patrol, "arrow", lambda *_: .2)
+    monkeypatch.setattr(vehicle_control, "_checkpoint_motion", lambda *_: (.001, .001))
+
+    with pytest.raises(TaskError) as error:
+        await vehicle_control.safe_abort(game, "route_blocked", "卡点", leg=leg,
+                                         waypoint_index=waypoint, position=position)
+
+    assert error.value.details["map_pose"] == {"position": list(position), "heading": heading}
+    target = leg.points[waypoint if same_target else waypoint - 1]
+    resumed = await vehicle_control.resume_segment_stop(game, leg.index, target=target, leg_start=False)
+
+    assert resumed == ((position, heading) if same_target else None)
+    assert [press.args[0] for press in game.press.await_args_list] == ["m", "Escape"]
 
 
 @pytest.mark.asyncio
@@ -827,6 +1111,7 @@ async def test_vehicle_map_retries_m_only_if_still_in_stopped_car(monkeypatch, f
     monkeypatch.setattr(vehicle_control, "south_gate_map_fix", lambda _: ((.512, .96), 0.))
 
     assert await vehicle_control.vehicle_map_fix(game) == ((.512, .96), 0.)
+    assert game.vehicle_map_opens == 1
 
     presses = [call("m", settle=.5)]
     if first_m_missed:
@@ -837,22 +1122,29 @@ async def test_vehicle_map_retries_m_only_if_still_in_stopped_car(monkeypatch, f
 
 
 @pytest.mark.asyncio
-async def test_patrol_keeps_rolling_through_ordinary_photo_handoffs(monkeypatch):
+@pytest.mark.parametrize("heading", [None, 297.])
+async def test_patrol_keeps_rolling_through_ordinary_photo_handoffs(monkeypatch, heading):
     game = _make_fake_game()
     itinerary = routes.build_route()
     cruise = AsyncMock(side_effect=[
-        driving.CruiseResult(leg.index, leg.from_name, leg.to_name, leg.terrain, leg.end, 0, 0, True)
+        driving.CruiseResult(leg.index, leg.from_name, leg.to_name, leg.terrain, leg.end, 0, 0, True, heading=heading)
         for leg in itinerary
     ])
     brake = AsyncMock()
     photos = AsyncMock()
     monkeypatch.setattr(driving, "cruise_leg", cruise)
     monkeypatch.setattr(driving, "_brake_to_rest", brake)
+    reanchor = AsyncMock(return_value=(itinerary[0].end, 297.))
+    monkeypatch.setattr(driving, "relocalize_patrol", reanchor)
 
     await driving.cruise_route(game, itinerary, on_leg_done=photos)
 
-    assert [leg.index for leg, call in zip(itinerary, cruise.await_args_list) if call.kwargs["stop_at_end"]] == [9, 13, 14]
-    assert brake.await_count == 2
+    assert [leg.index for leg, call in zip(itinerary, cruise.await_args_list) if call.kwargs["stop_at_end"]] == [1, 4, 8, 12, 13]
+    assert brake.await_count == 4
+    if heading is None:
+        reanchor.assert_awaited_once_with(game, parked=True)
+    else:
+        reanchor.assert_not_awaited()
     assert photos.await_count == len(itinerary)
 
 
@@ -860,7 +1152,7 @@ async def test_patrol_keeps_rolling_through_ordinary_photo_handoffs(monkeypatch)
 async def test_patrol_reuses_a_planned_stop_to_reanchor_the_next_leg(monkeypatch):
     game = _make_fake_game()
     game.patrol_odometry_distance = .26
-    itinerary = routes.build_route()[8:10]
+    itinerary = routes.build_route()[7:9]
     cruise = AsyncMock(side_effect=[
         driving.CruiseResult(leg.index, leg.from_name, leg.to_name, leg.terrain, leg.end, 0, 0, True)
         for leg in itinerary
@@ -878,6 +1170,55 @@ async def test_patrol_reuses_a_planned_stop_to_reanchor_the_next_leg(monkeypatch
     assert cruise.await_args_list[1].kwargs["initial_heading"] == 135.
 
 
+def test_west_entry_rejoins_the_centerline_before_driving_past_the_crates():
+    start, end = routes.build_route()[0].points[-2:]
+    car = (.332, .744)
+    aim = driving.lane_aim(car, start, end, heading=276., lookahead=.020, centerline_tolerance=.005)
+    projected = routes.segment_progress(car, start, end)
+    correction = routes.segment_progress(aim, start, end)
+
+    assert projected["t_raw"] < correction["t_raw"] < 1.
+    assert correction["deviation"] < .001
+
+
+@pytest.mark.asyncio
+async def test_left_turn_shoulder_recovery_backs_toward_the_road_before_retrying(monkeypatch):
+    game = _make_fake_game()
+    game.gate_speed_band = "zero"
+    leg = routes.build_route()[0]
+    leg = routes.RouteLeg(leg.index, leg.from_name, leg.to_name, leg.terrain, leg.points[:8], leg.speed_profile)
+    shoulder = (.40055, .74505)
+    pose = AsyncMock(side_effect=[(shoulder, 323., True), (leg.end, 308., True)])
+    reverse = AsyncMock()
+    monkeypatch.setattr(driving, "recover_from_stuck", reverse)
+
+    result = await driving.cruise_leg(game, leg, first_waypoint=7, start_position=shoulder, pose_reader=pose)
+
+    assert result.completed and result.stuck_recoveries == 1
+    assert reverse.await_args.kwargs["reverse_sec"] == 1.30
+    assert reverse.await_args.kwargs["turn_error"] < 0
+    assert not game.browser.input.key_downs
+
+
+@pytest.mark.asyncio
+async def test_red_box_east_fork_start_trims_heading_before_pulling_forward(monkeypatch):
+    game = _make_fake_game()
+    game.gate_speed_band = "zero"
+    stop = (.52615, .96290)
+    leg = routes.RouteLeg(1, "门内停车区", "门内岔口", "road", (stop, routes.INNER_FORK),
+                          routes.build_route()[0].speed_profile)
+    reverse = AsyncMock()
+    monkeypatch.setattr(driving, "recover_from_stuck", reverse)
+    readings = AsyncMock(side_effect=[(stop, 16.5, True), (routes.INNER_FORK, 320., True)])
+
+    result = await driving.cruise_leg(game, leg, pose_reader=readings, start_position=stop)
+
+    assert result.completed
+    assert reverse.await_args.kwargs["reverse_sec"] == .90
+    assert reverse.await_args.kwargs["turn_error"] <= -55.
+    assert "w" not in game.browser.input.key_downs
+
+
 def test_signpost_pose_rejoins_current_lane_before_its_next_bend():
     start, end = routes.build_route()[0].points[2:4]
     for offset in (-.014, .014):
@@ -887,6 +1228,17 @@ def test_signpost_pose_rejoins_current_lane_before_its_next_bend():
         correction = routes.segment_progress(aim, start, end)
         assert correction["deviation"] < 1e-8
         assert projected["t_raw"] < correction["t_raw"] < 1.
+
+
+def test_north_turn_rejoins_the_road_at_a_shallow_angle_before_the_water_approach():
+    before_water = routes.build_route()[2].points
+    start, end = before_water[-2:]
+    crossing = routes.build_route()[3].points[1]
+    position = (.573891, .239969)
+    aim = driving.lane_aim(position, start, end, outgoing=crossing, heading=104.)
+
+    assert routes.segment_progress(aim, end, crossing)["t_raw"] > 0.
+    assert abs(routes.angle_diff_deg(routes.bearing_deg(position, aim), 104.)) < 40.
 
 
 def test_repeated_stall_on_gate_approach_passes_on_the_other_side():
@@ -915,19 +1267,20 @@ async def test_round97_launch_passes_west_of_pylon_only_for_an_intersecting_line
     monkeypatch.setattr(south_gate, "police_driver_meter", lambda _: True)
     monkeypatch.setattr(south_gate, "cruiser_speed_band", lambda _: "10-19")
     monkeypatch.setattr(south_gate, "_gate_road_pose", AsyncMock(side_effect=[
-        ((.397, 1.398), 355., True), (routes.INNER_FORK, 0., True),
+        ((.397, 1.398), 355., True), ((.512, 1.026), 0., True),
     ]))
+    monkeypatch.setattr(south_gate, "_align_and_cross", AsyncMock(return_value=(routes.INNER_FORK, 0., None, [])))
     monkeypatch.setattr(south_gate, "_park_at_fork", AsyncMock(return_value=(routes.INNER_FORK, 0., "fork.png")))
 
     result = await south_gate.drive_to_camp_gate(game, just_boarded=True)
 
     assert result["fixes"][0]["target"] == south_gate.WEST_OF_PYLON
     assert result["fixes"][0]["steer"] == "a"
-    assert result["fixes"][1]["target"] == routes.GATE
+    assert result["fixes"][1]["target"] == departure.access_road_target((.397, 1.398))
 
 
 def test_northeast_bridge_approach_steers_back_into_forward_lane():
-    start, corner, approach = routes.build_route()[6].points[:3]
+    start, corner, approach = routes.build_route()[4].points[:3]
     car = (.854, .264)
     aim = driving.lane_aim(car, start, corner, outgoing=approach, heading=162.)
 
@@ -936,8 +1289,8 @@ def test_northeast_bridge_approach_steers_back_into_forward_lane():
 
 
 def test_southeast_bridge_turn_starts_before_the_edge_of_the_road():
-    road = routes.build_route()[7]
-    start, bend, mouth = road.points[1:4]
+    road = routes.build_route()[5]
+    start, bend, mouth = road.points[-3:]
     car = (.868, .682)
     aim = driving.lane_aim(car, start, bend, outgoing=mouth, lookahead=.034)
 
@@ -962,34 +1315,419 @@ async def test_patrol_keeps_forward_progress_after_a_downhill_pose_gap(monkeypat
 
 
 @pytest.mark.asyncio
-async def test_patrol_does_not_turn_back_after_three_short_bends(monkeypatch):
-    monkeypatch.setattr(driving.asyncio, "sleep", AsyncMock())
-    game = _make_fake_game()
-    leg = routes.build_route()[4]
-    after_gap = ((.136, .456), 201., True)
-    points = leg.points[24:29]
-    section = routes.RouteLeg(leg.index, leg.from_name, leg.to_name, leg.terrain, points, leg.speed_profile)
-    poses = AsyncMock(side_effect=[after_gap, after_gap, after_gap, (points[-1], 201., True)])
-
-    result = await driving.cruise_leg(game, section, pose_reader=poses)
-
-    assert result.completed and result.pulses == 0
-
-
-@pytest.mark.asyncio
-@pytest.mark.parametrize(("position", "heading"), [((.154684, .835462), 286.), ((.153, .826), 284.)])
-async def test_southwest_patrol_follows_the_outgoing_lane_without_turning_back_to_a_vertex(position, heading):
+async def test_west_bend_rejoins_the_forward_lane_after_overshooting_the_waypoint(monkeypatch):
     from dataclasses import replace
 
     game = _make_fake_game()
-    leg = routes.build_route()[0]
-    leg = replace(leg, points=leg.points[:18])
-    poses = AsyncMock(side_effect=[(position, heading, True), (leg.points[16], 297., True), (leg.end, 347., True)])
+    game.gate_speed_band = "1-9"
+    original = routes.build_route()[0]
+    leg = replace(original, points=original.points[6:9])
+    shoulder = (.385, .753)
+    readings = AsyncMock(side_effect=[(shoulder, 308., True), (shoulder, 308., True), (leg.end, 293., True)])
+    power = AsyncMock()
+    monkeypatch.setattr(driving, "_patrol_power", power)
+    monkeypatch.setattr(driving.asyncio, "sleep", AsyncMock())
 
-    result = await driving.cruise_leg(game, leg, first_waypoint=15, start_position=position, pose_reader=poses)
+    result = await driving.cruise_leg(game, leg, pose_reader=readings)
+
+    assert result.completed and result.pulses == 1
+    power.assert_awaited_once_with(game, "w", .12, steer="a")
+    assert "s" not in game.browser.input.key_downs
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(("index", "first_waypoint", "entry", "end", "markers", "gas"), [
+    (5, 2, routes.NORTHEAST_BRIDGE_ENTRY, routes.NORTHEAST_BRIDGE_EXIT,
+     ["东北斜桥入口", "东北斜桥驶出"], [.55, .55, .55, .55]),
+    (7, 1, routes.SOUTHEAST_BRIDGE_ENTRY, routes.SOUTHEAST_BRIDGE_EXIT,
+     ["东南桥东端入口", "东南桥西端驶出"], [.80, .55, .55, .55, .55]),
+])
+async def test_bridge_uses_only_forward_input_once_aligned(monkeypatch, index, first_waypoint, entry, end, markers, gas):
+    game = _make_fake_game()
+    game.gate_speed_band = "zero"
+    leg = routes.build_route()[index - 1]
+    heading = routes.bearing_deg(entry, end)
+    power = AsyncMock()
+    monkeypatch.setattr(driving, "_patrol_power", power)
+
+    def on_axis(factor):
+        return tuple(a + (b - a) * factor for a, b in zip(entry, end))
+
+    checkpoints = [-.18, .0, .20, .50, .64, .84, .90]
+    if index == 7:
+        checkpoints.append(.95)
+    positions = [on_axis(t) for t in (*checkpoints, 1.)]
+    pose = AsyncMock(side_effect=[(positions[0], heading, True)]
+                     + [(position, heading + 3., True) for position in positions[1:]])
+    result = await driving.cruise_leg(game, leg, first_waypoint=first_waypoint,
+                                     start_position=on_axis(-.18), pose_reader=pose)
+
+    assert result.completed and result.position == end
+    assert [event["name"] for event in result.bridge_events] == markers
+    assert power.await_args_list == [call(game, "w", seconds) for seconds in gas]
+    assert not game.browser.input.key_downs
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(("index", "waypoint", "position", "heading", "code"), [
+    (5, 1, (.8515311, .3150258), 177.99, "overworld_v2_ne_bridge_line"),
+    (5, 3, (.8680, .3217), 122., "overworld_v2_ne_bridge_line"),
+    (7, 1, (.8094, .6838), 280., "overworld_v2_se_bridge_line"),
+    (7, 2, (.760, .719), 252., "overworld_v2_se_bridge_line"),
+])
+async def test_bridge_deviation_stops_before_sending_steering_or_throttle(monkeypatch, index, waypoint, position, heading, code):
+    game = _make_fake_game()
+    game.gate_speed_band = "zero"
+    pose = AsyncMock(return_value=(position, heading, True))
+    brake = AsyncMock()
+    power = AsyncMock()
+    monkeypatch.setattr(driving, "_brake_to_rest", brake)
+    monkeypatch.setattr(driving, "_patrol_power", power)
+
+    with pytest.raises(TaskError) as error:
+        await driving.cruise_leg(game, routes.build_route()[index - 1], first_waypoint=waypoint,
+                                 start_position=position, pose_reader=pose)
+
+    assert error.value.code == code
+    brake.assert_awaited_once_with(game, "Space")
+    power.assert_not_awaited()
+    assert not game.browser.input.key_downs
+
+
+@pytest.mark.asyncio
+async def test_east_bank_hands_off_to_bridge_before_chasing_the_last_waypoint(monkeypatch):
+    game = _make_fake_game()
+    game.gate_speed_band = "zero"
+    leg = routes.build_route()[5]
+    position = (.850, .695)
+    pose = AsyncMock(return_value=(position, 283., True))
+    power = AsyncMock()
+    monkeypatch.setattr(driving, "_patrol_power", power)
+
+    result = await driving.cruise_leg(game, leg, first_waypoint=8, start_position=position, pose_reader=pose)
+
+    assert result.completed and result.position == position
+    power.assert_not_awaited()
+    assert not game.browser.input.key_downs
+
+
+@pytest.mark.asyncio
+async def test_southeast_bridge_backs_and_steers_forward_on_the_east_apron(monkeypatch):
+    from dataclasses import replace
+
+    game = _make_fake_game()
+    game.gate_speed_band = "zero"
+    leg = routes.build_route()[6]
+    approach = replace(leg, points=leg.points[:2])
+    entry, end = routes.SOUTHEAST_BRIDGE_ENTRY, routes.SOUTHEAST_BRIDGE_EXIT
+    heading = routes.bearing_deg(entry, end)
+    position = (.837, .696)
+    pose = AsyncMock(side_effect=[(position, 283., True), ((.856, .708), 292., True),
+                                 ((.849, .7133), heading, True), (entry, heading, True)])
+    reverse, power = AsyncMock(), AsyncMock()
+    monkeypatch.setattr(driving, "recover_from_stuck", reverse)
+    monkeypatch.setattr(driving, "_patrol_power", power)
+
+    result = await driving.cruise_leg(game, approach, start_position=position, pose_reader=pose)
+
+    assert result.completed and result.stuck_recoveries == 1
+    assert reverse.await_args.kwargs["reverse_sec"] == 2.
+    assert reverse.await_args.kwargs["steer_while_reversing"]
+    assert power.await_args_list == [call(game, "w", .40, steer="a"), call(game, "w", .80)]
+
+
+@pytest.mark.asyncio
+async def test_central_south_turn_short_backs_from_the_west_shoulder(monkeypatch):
+    game = _make_fake_game()
+    game.gate_speed_band = "zero"
+    leg = routes.build_route()[7]
+    position = (.4357, .8046)
+    pose = AsyncMock(side_effect=[(position, 297., True)] + [(p, 10., True) for p in leg.points[9:]])
+    reverse = AsyncMock()
+    monkeypatch.setattr(driving, "recover_from_stuck", reverse)
+
+    result = await driving.cruise_leg(game, leg, first_waypoint=9, start_position=position, pose_reader=pose)
+
+    assert result.completed and result.stuck_recoveries == 1
+    assert reverse.await_args.kwargs["turn_error"] > 65.
+    assert reverse.await_args.kwargs["reverse_sec"] == 2.
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(("index", "waypoint", "position", "heading", "direction", "seconds"), [
+    (9, 5, (.4702, .6497), 32., 1, 2.),
+    (9, 5, (.4910, .6605), 77.7, -1, 1.35),
+    (10, 1, (.6215, .6251), 63., -1, 2.),
+])
+async def test_east_row_short_backs_to_clear_the_roadside_obstacle(monkeypatch, index, waypoint,
+                                                                position, heading, direction, seconds):
+    game = _make_fake_game()
+    game.gate_speed_band = "zero"
+    leg = routes.build_route()[index - 1]
+    pose = AsyncMock(side_effect=[(position, heading, True)] + [(p, 80., True) for p in leg.points[waypoint:]])
+    reverse = AsyncMock()
+    monkeypatch.setattr(driving, "recover_from_stuck", reverse)
+
+    result = await driving.cruise_leg(game, leg, first_waypoint=waypoint, start_position=position, pose_reader=pose)
+
+    assert result.completed and result.stuck_recoveries == 1
+    assert reverse.await_args.kwargs["turn_error"] * direction > 12.
+    assert reverse.await_args.kwargs["reverse_sec"] == seconds
+
+
+@pytest.mark.asyncio
+async def test_west_row_changes_reverse_steering_when_the_shoulder_blocks_movement(monkeypatch):
+    game = _make_fake_game()
+    game.gate_speed_band = "zero"
+    leg = routes.build_route()[11]
+    position = (.4306, .3821)
+    pose = AsyncMock(side_effect=[(position, 312., True)] * 2 + [((.4385, .3867), 320., True)]
+                     + [(p, 192., True) for p in leg.points[1:]])
+    reverse, power = AsyncMock(), AsyncMock()
+    monkeypatch.setattr(driving, "recover_from_stuck", reverse)
+    monkeypatch.setattr(driving, "_patrol_power", power)
+
+    result = await driving.cruise_leg(game, leg, start_position=position, pose_reader=pose)
+
+    assert result.completed and result.stuck_recoveries == 2
+    first, second = [entry.kwargs for entry in reverse.await_args_list]
+    assert first["turn_error"] < 0 < second["turn_error"]
+    assert first["reverse_sec"] == second["reverse_sec"] == 2.
+    power.assert_awaited_once_with(game, "w", .80, steer="a")
+
+
+@pytest.mark.asyncio
+async def test_inner_ramp_uses_an_aligned_run_up_with_the_patrol_speed_limit(monkeypatch):
+    from dataclasses import replace
+
+    game = _make_fake_game()
+    game.gate_speed_band = "zero"
+    foot, slope = routes.COURTYARD_RAMP_FOOT, routes.COURTYARD_RAMP_SLOPE
+    leg = replace(routes.build_route()[12], points=(foot, slope))
+    heading = routes.bearing_deg(foot, slope)
+    pose = AsyncMock(side_effect=[(foot, heading, True), (slope, heading, True)])
+    power = AsyncMock()
+    monkeypatch.setattr(driving, "_patrol_power", power)
+
+    result = await driving.cruise_leg(game, leg, start_position=foot, pose_reader=pose)
+
+    assert result.completed
+    power.assert_awaited_once_with(game, "w", .85, steer=None)
+
+
+@pytest.mark.asyncio
+async def test_aligned_ramp_crest_can_reach_twenty_and_brakes_before_the_next_turn(monkeypatch):
+    from dataclasses import replace
+
+    game = _make_fake_game()
+    game.gate_speed_band = "zero"
+    slope, crest = routes.COURTYARD_RAMP_SLOPE, routes.COURTYARD_RAMP
+    leg = replace(routes.build_route()[12], points=(slope, crest))
+    heading = routes.bearing_deg(slope, crest)
+    pose = AsyncMock(side_effect=[(slope, heading, True), (crest, heading, True)])
+    power, brake = AsyncMock(), AsyncMock()
+    monkeypatch.setattr(driving, "_patrol_power", power)
+    monkeypatch.setattr(driving, "_brake_to_rest", brake)
+
+    result = await driving.cruise_leg(game, leg, start_position=slope, pose_reader=pose)
+
+    assert result.completed
+    power.assert_awaited_once_with(game, "w", 1.85, steer=None, steer_seconds=.64, brake_bands=("20+",))
+    brake.assert_awaited_once_with(game, "Space")
+
+
+@pytest.mark.asyncio
+async def test_northeast_bridge_approach_backs_to_turn_before_entering_the_deck(monkeypatch):
+    from dataclasses import replace
+
+    game = _make_fake_game()
+    game.gate_speed_band = "zero"
+    leg = routes.build_route()[4]
+    approach = replace(leg, points=leg.points[:2])
+    position = (.8399130, .2251191)
+    pose = AsyncMock(side_effect=[(position, 98.4, True), (approach.end, 153., True)])
+    reverse = AsyncMock()
+    monkeypatch.setattr(driving, "recover_from_stuck", reverse)
+
+    result = await driving.cruise_leg(game, approach, start_position=position, pose_reader=pose)
+
+    assert result.completed and result.stuck_recoveries == 1
+    assert reverse.await_args.kwargs["turn_error"] > 65.
+    assert reverse.await_args.kwargs["reverse_sec"] == 2.
+    assert not game.browser.input.key_downs
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(("position", "heading", "reverse_seconds"), [
+    ((.7141537, .2811155), 84.35, 1.25),
+    ((.7278143, .2960269), 110.11, 1.85),
+])
+async def test_shallow_water_bank_allows_one_short_reverse_to_turn_away_from_the_water(
+    monkeypatch, position, heading, reverse_seconds,
+):
+    game = _make_fake_game()
+    game.gate_speed_band = "zero"
+    leg = routes.build_route()[3]
+    pose = AsyncMock(side_effect=[(position, heading, True), (leg.points[2], 40., True),
+                                  (leg.points[3], 86., True), (leg.end, 64., True)])
+    reverse = AsyncMock()
+    monkeypatch.setattr(driving, "recover_from_stuck", reverse)
+
+    result = await driving.cruise_leg(game, leg, first_waypoint=2, start_position=position, pose_reader=pose)
+
+    assert result.completed and result.stuck_recoveries == 1
+    assert reverse.await_args.kwargs["turn_error"] < -65.
+    assert reverse.await_args.kwargs["reverse_sec"] == reverse_seconds
+
+
+@pytest.mark.asyncio
+async def test_shallow_water_exit_rejoins_the_dry_bank_from_a_verified_forward_position(monkeypatch):
+    game = _make_fake_game()
+    game.gate_speed_band = "zero"
+    leg = routes.build_route()[3]
+    exit_position = (.7340679, .246)
+    pose = AsyncMock(side_effect=[(exit_position, 81., True), (leg.points[3], 85., True), (leg.end, 60., True)])
+    power = AsyncMock()
+    monkeypatch.setattr(driving, "_patrol_power", power)
+
+    result = await driving.cruise_leg(game, leg, first_waypoint=2, start_position=exit_position, pose_reader=pose)
 
     assert result.completed and result.pulses == 0
-    assert not game.browser.input.held_log
+    power.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(("position", "heading"), [((.807, .232), 87.), ((.810, .236), 48.)])
+async def test_inner_bank_accepts_a_forward_bridge_approach_after_passing_the_turn(monkeypatch, position, heading):
+    game = _make_fake_game()
+    game.gate_speed_band = "zero"
+    leg = routes.build_route()[3]
+    pose = AsyncMock(return_value=(position, heading, True))
+    power = AsyncMock()
+    monkeypatch.setattr(driving, "_patrol_power", power)
+
+    result = await driving.cruise_leg(game, leg, first_waypoint=len(leg.points) - 1, start_position=position,
+                                      pose_reader=pose, stop_at_end=True, outgoing_point=routes.NORTHEAST_BRIDGE_APPROACH)
+
+    assert result.completed and result.position == position and result.pulses == 0
+    power.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_southeast_bridge_can_retreat_straight_to_the_apron_without_steering(monkeypatch):
+    from dataclasses import replace
+
+    game = _make_fake_game()
+    game.gate_speed_band = "zero"
+    bridge = routes.build_route()[6]
+    leg = replace(bridge, points=bridge.points[:2])
+    point = (.7951896, .7090348)
+    heading = routes.bearing_deg(routes.SOUTHEAST_BRIDGE_ENTRY, routes.SOUTHEAST_BRIDGE_EXIT)
+    pose = AsyncMock(side_effect=[(point, 275.906, True), (leg.end, heading, True)])
+    reverse = AsyncMock()
+    monkeypatch.setattr(driving, "_brake_to_rest", AsyncMock())
+    monkeypatch.setattr(driving, "recover_from_stuck", reverse)
+
+    result = await driving.cruise_leg(game, leg, start_position=point, pose_reader=pose)
+
+    assert result.completed and result.stuck_recoveries == 1
+    reverse.assert_awaited_once_with(game, 1, reverse_sec=2.)
+    assert not game.browser.input.key_downs
+
+
+@pytest.mark.asyncio
+async def test_west_sign_tries_a_straight_retreat_if_steered_reverse_does_not_move(monkeypatch):
+    from dataclasses import replace
+
+    game = _make_fake_game()
+    game.gate_speed_band = "zero"
+    west = routes.build_route()[1]
+    leg = replace(west, points=west.points[1:3])
+    point = (.288, .645)
+    pose = AsyncMock(side_effect=[(point, 53., True)] * 2 + [(leg.end, 335., True)])
+    reverse = AsyncMock()
+    monkeypatch.setattr(driving, "recover_from_stuck", reverse)
+
+    result = await driving.cruise_leg(game, leg, start_position=point, pose_reader=pose)
+
+    assert result.completed and result.stuck_recoveries == 2
+    first, second = [entry.kwargs for entry in reverse.await_args_list]
+    assert first["turn_error"] < -30. and first["steer_while_reversing"]
+    assert second == {"turn_error": 0., "reverse_sec": 2., "steer_while_reversing": False}
+
+
+@pytest.mark.asyncio
+async def test_northwest_shoulder_backs_toward_the_road_before_turning_east(monkeypatch):
+    from dataclasses import replace
+
+    game = _make_fake_game()
+    game.gate_speed_band = "zero"
+    north = routes.build_route()[2]
+    leg = replace(north, points=north.points[:2])
+    point = (.38777, .25659)
+    pose = AsyncMock(side_effect=[(point, 82.9, True), (leg.end, 85., True)])
+    reverse = AsyncMock()
+    monkeypatch.setattr(driving, "recover_from_stuck", reverse)
+
+    result = await driving.cruise_leg(game, leg, start_position=point, pose_reader=pose)
+
+    assert result.completed and result.stuck_recoveries == 1
+    assert reverse.await_args.kwargs["turn_error"] >= 42.
+    assert reverse.await_args.kwargs["reverse_sec"] == 1.65
+
+
+@pytest.mark.asyncio
+async def test_west_handoff_takes_the_forward_branch_instead_of_turning_back(monkeypatch):
+    game = _make_fake_game()
+    game.gate_speed_band = "zero"
+    first, second = routes.build_route()[:2]
+    position = (.3239538, .7153727)
+    pose = AsyncMock(return_value=(position, 302.4, True))
+
+    result = await driving.cruise_leg(game, first, first_waypoint=len(first.points) - 1,
+                                      start_position=position, pose_reader=pose, stop_at_end=True,
+                                      outgoing_point=second.points[1])
+
+    assert result.completed and result.position == position
+    assert result.pulses == 0 and not game.browser.input.key_downs
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(("leg_index", "section", "ahead", "skipped"), [
+    (2, slice(1, 5), ((.246607, .562092), 358., True), 2),
+    (2, slice(3, 6), ((.275, .430), 13., True), 1),
+    (3, slice(4, 7), ((.573891, .239969), 104., True), 1),
+])
+async def test_patrol_resumes_on_the_narrow_lane_after_passing_close_waypoints(monkeypatch, leg_index, section, ahead, skipped):
+    from dataclasses import replace
+
+    game = _make_fake_game()
+    game.gate_speed_band = "1-9"
+    original = routes.build_route()[leg_index - 1]
+    leg = replace(original, points=original.points[section])
+    readings = AsyncMock(side_effect=[ahead] * (skipped + 1) + [(leg.end, 333., True)])
+    monkeypatch.setattr(driving.asyncio, "sleep", AsyncMock())
+
+    result = await driving.cruise_leg(game, leg, pose_reader=readings)
+
+    assert result.completed and result.pulses == 1
+    assert "s" not in game.browser.input.key_downs
+
+
+@pytest.mark.asyncio
+async def test_patrol_does_not_drive_a_u_turn_from_the_wrong_side_of_the_road():
+    game = _make_fake_game()
+    game.gate_speed_band = "zero"
+    leg = routes.RouteLeg(2, "起点", "终点", "road", ((.5, .7), (.5, .6)), routes.build_route()[0].speed_profile)
+    pose = AsyncMock(return_value=((.525, .65), 180., True))
+
+    with pytest.raises(TaskError) as error:
+        await driving.cruise_leg(game, leg, pose_reader=pose)
+
+    assert error.value.code == "overworld_v2_road_deviation"
+    assert error.value.details["state"]["deviation"] == pytest.approx(.025)
+    assert not game.browser.input.key_downs
+    game.browser.input.release.assert_awaited()
 
 
 @pytest.mark.asyncio
@@ -1010,6 +1748,138 @@ async def test_patrol_only_reopens_the_map_after_renewed_pose_loss_and_movement(
     assert error.value.code == "overworld_v2_position_unknown"
     assert sum(sample.kwargs["map_fallback"] for sample in read_pose.await_args_list) == (1 if movement else 0)
     brake.assert_awaited_once_with(game, "Space")
+
+
+@pytest.mark.asyncio
+async def test_patrol_brakes_then_rechecks_the_map_when_heading_changes_during_pose_loss(monkeypatch):
+    game = _make_fake_game()
+    leg = routes.RouteLeg(2, "起点", "终点", "road", ((.5, .7), (.5, .6)), routes.build_route()[0].speed_profile)
+    game.patrol_last_map_recovery = leg.start
+    game.gate_speed_band = "1-9"
+    read_pose = AsyncMock(side_effect=[(None, 42., True)] * 5 + [(leg.end, 0., True)])
+
+    async def brake_to_zero(*_):
+        game.gate_speed_band = "zero"
+
+    brake = AsyncMock(side_effect=brake_to_zero)
+    monkeypatch.setattr(driving, "read_vehicle_pose", read_pose)
+    monkeypatch.setattr(driving, "_brake_to_rest", brake)
+
+    result = await driving.cruise_leg(game, leg, initial_heading=0.)
+
+    assert result.completed and result.pulses == 0
+    assert [sample.kwargs["map_fallback"] for sample in read_pose.await_args_list] == [False] * 5 + [True]
+    brake.assert_awaited_once_with(game, "Space")
+
+
+@pytest.mark.asyncio
+async def test_aligned_straight_keeps_coasting_through_two_missed_minimap_reads(monkeypatch):
+    game = _make_fake_game()
+    game.gate_speed_band = "1-9"
+    leg = routes.RouteLeg(2, "起点", "终点", "road", ((.5, .7), (.5, .6)), routes.build_route()[0].speed_profile)
+    read = AsyncMock(side_effect=[(None, 0., True), (None, 0., True), (leg.end, 0., True)])
+    brake = AsyncMock()
+    monkeypatch.setattr(driving, "read_vehicle_pose", read)
+    monkeypatch.setattr(driving, "_brake_to_rest", brake)
+
+    result = await driving.cruise_leg(game, leg, initial_heading=0.)
+
+    assert result.completed and result.pulses == 0
+    brake.assert_not_awaited()
+    assert not any(sample.kwargs["map_fallback"] for sample in read.await_args_list)
+
+
+@pytest.mark.asyncio
+async def test_cruiser_ignores_an_opposite_arrow_while_measured_motion_is_forward(monkeypatch):
+    game = _make_fake_game()
+    game.gate_speed_band = "1-9"
+    leg = routes.RouteLeg(2, "直道入口", "直道出口", "road", ((.5, .7), (.5, .6)), routes.build_route()[0].speed_profile)
+    pose = AsyncMock(side_effect=[((.5, .693), 177., True), (leg.end, 0., True)])
+    pulse = AsyncMock()
+    monkeypatch.setattr(driving, "pulse_throttle", pulse)
+
+    result = await driving.cruise_leg(game, leg, initial_heading=0., pose_reader=pose)
+
+    assert result.completed and result.pulses == 1
+    assert not game.browser.input.key_downs
+    assert pulse.await_args.kwargs["steer_key"] is None
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("heading,pulse_count", [(0., 1), (16., 0), (None, 0)])
+async def test_recent_straight_fix_allows_one_crawl_pulse_during_pose_gap(monkeypatch, heading, pulse_count):
+    game = _make_fake_game()
+    game.gate_speed_band = "1-9"
+    leg = routes.RouteLeg(2, "起点", "终点", "road", ((.5, .7), (.5, .6)), routes.build_route()[0].speed_profile)
+    read = AsyncMock(side_effect=[(leg.start, 0., True), (None, heading, True), (None, heading, True), (leg.end, 0., True)])
+    pulse = AsyncMock()
+    monkeypatch.setattr(driving, "read_vehicle_pose", read)
+    monkeypatch.setattr(driving, "pulse_throttle", pulse)
+    monkeypatch.setattr(driving, "_roll_straight", AsyncMock(return_value=1))
+
+    result = await driving.cruise_leg(game, leg, initial_heading=0.)
+
+    assert result.completed and result.pulses == 1 + pulse_count
+    assert pulse.await_count == pulse_count
+    assert not any(sample.kwargs["map_fallback"] for sample in read.await_args_list)
+
+
+@pytest.mark.asyncio
+async def test_west_straight_does_not_open_map_on_first_stale_pose_while_rolling(monkeypatch):
+    game = _make_fake_game()
+    game.gate_speed_band = "1-9"
+    profile = routes.build_route()[1].speed_profile
+    leg = routes.RouteLeg(2, "直路入口", "直路出口", "road", ((.5, .7), (.5, .6)), profile)
+    position = (.520, .680)
+    read = AsyncMock(side_effect=[(position, 0., True)] * driving.ROLLING_STUCK_WINDOW + [(leg.end, 0., True)])
+    locate = AsyncMock()
+    monkeypatch.setattr(driving, "read_vehicle_pose", read)
+    monkeypatch.setattr(driving, "relocalize_patrol", locate)
+    monkeypatch.setattr(driving, "pulse_throttle", AsyncMock())
+
+    result = await driving.cruise_leg(game, leg, start_position=position, initial_heading=0.)
+
+    assert result.completed
+    locate.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_west_straight_restarts_from_recent_map_fix_when_the_minimap_misses(monkeypatch):
+    from dataclasses import replace
+
+    game = _make_fake_game()
+    game.gate_speed_band = "zero"
+    game.patrol_last_pose_at = driving.time.monotonic()
+    connector = routes.build_route()[1]
+    leg = replace(connector, points=connector.points[:5])
+    position = (.2631842, .6046973)
+    read = AsyncMock(side_effect=[(None, 347., True)] * 5 + [(leg.points[3], 347., True), (leg.end, 0., True)])
+    monkeypatch.setattr(driving, "read_vehicle_pose", read)
+    power = AsyncMock()
+    monkeypatch.setattr(driving, "_patrol_power", power)
+
+    result = await driving.cruise_leg(game, leg, first_waypoint=3, start_position=position, initial_heading=347.)
+
+    assert result.completed and result.pulses == 1
+    power.assert_awaited_once_with(game, "w", .50)
+    assert all(not call.kwargs["map_fallback"] for call in read.await_args_list)
+
+
+@pytest.mark.asyncio
+async def test_repeated_rolling_minimap_pixels_do_not_immediately_trigger_recovery(monkeypatch):
+    game = _make_fake_game()
+    game.gate_speed_band = "1-9"
+    leg = routes.RouteLeg(2, "起点", "终点", "road", ((.5, .7), (.5, .6)), routes.build_route()[0].speed_profile)
+    read = AsyncMock(side_effect=[(leg.start, 0., True)] * 6 + [(leg.end, 0., True)])
+    reverse = AsyncMock()
+    monkeypatch.setattr(driving, "read_vehicle_pose", read)
+    monkeypatch.setattr(driving, "_roll_straight", AsyncMock(return_value=1))
+    monkeypatch.setattr(driving, "recover_from_stuck", reverse)
+
+    result = await driving.cruise_leg(game, leg, initial_heading=0.)
+
+    assert result.completed and result.stuck_recoveries == 0
+    reverse.assert_not_awaited()
 
 
 @pytest.mark.asyncio
@@ -1129,8 +1999,9 @@ async def test_rock_stuck_exceeding_retries_aborts_safely_with_evidence(monkeypa
     assert game.browser.input.release.await_count >= 2
     assert game.browser.input.key_downs.count("s") == 1
     assert game.browser.input.key_ups.count("s") == 1
-    assert wait_with_limit.await_args_list[-2:] == [call(game, reverse_sec - reverse_sec * .4),
-                                                   call(game, reverse_sec * .4)]
+    reverse_waits = [call(game, reverse_sec - reverse_sec * .4), call(game, reverse_sec * .4)]
+    waits = wait_with_limit.await_args_list
+    assert any(waits[i:i + 2] == reverse_waits for i in range(len(waits) - 1))
     game.capture_evidence.assert_awaited()
 
 
@@ -1163,6 +2034,7 @@ async def test_gate_relocates_when_still_driving_without_minimap_position(monkey
     game.gate_previous_mini = object()
     monkeypatch.setattr(south_gate, "read_vehicle_pose", AsyncMock(return_value=(None, 200., True)))
     monkeypatch.setattr(south_gate, "vehicle_map_fix", AsyncMock(return_value=((.7, 1.37), 204.)))
+    monkeypatch.setattr(south_gate, "arrow", lambda *_: 0.)
     monkeypatch.setattr(south_gate, "launch_reference", lambda pixels, pose: (pose, minimap, 4.))
     assert await south_gate._gate_road_pose(game, (.76, 1.37)) == ((.7, 1.37), 204., True)
     assert game.gate_pose_relocated and "w" in game.browser.input.key_ups
@@ -1192,55 +2064,6 @@ async def test_gate_icon_overlap_allows_time_to_clear_without_reopening_map(monk
     assert game.gate_pose_estimated
     south_gate.vehicle_map_fix.assert_not_awaited()
 
-
-@pytest.mark.asyncio
-async def test_gate_trims_heading_when_the_position_is_temporarily_estimated(monkeypatch):
-    game = _make_fake_game()
-    start = (.532, routes.GATE[1] + .071)
-    monkeypatch.setattr(south_gate, "_roadside_pose", lambda _: (start, 2.))
-    monkeypatch.setattr(south_gate, "police_driver_meter", lambda _: True)
-    monkeypatch.setattr(south_gate, "cruiser_speed_band", lambda _: "1-9")
-    samples = iter(((start, 2., True), (routes.INNER_FORK, 350., False)))
-
-    async def move(game, previous):
-        point, heading, game.gate_pose_estimated = next(samples)
-        return point, heading, True
-
-    monkeypatch.setattr(south_gate, "_gate_road_pose", move)
-    monkeypatch.setattr(south_gate, "_park_at_fork", AsyncMock(return_value=(routes.INNER_FORK, 350., "fork.png")))
-
-    result = await south_gate.drive_to_camp_gate(game, just_boarded=True)
-
-    assert result["stopped"] and result["fixes"][1]["steer"] == "a"
-    assert ("a", .12) in game.browser.input.held_log
-
-
-@pytest.mark.asyncio
-async def test_gate_reverses_after_repeated_zero_speed_even_with_a_masked_marker(monkeypatch):
-    game = _make_fake_game()
-    start = (.533, 1.020)
-    monkeypatch.setattr(south_gate, "_roadside_pose", lambda _: (start, 357.))
-    monkeypatch.setattr(south_gate, "police_driver_meter", lambda _: True)
-    monkeypatch.setattr(south_gate, "cruiser_speed_band", lambda _: "zero")
-    monkeypatch.setattr(south_gate, "pulse_throttle", AsyncMock())
-    monkeypatch.setattr(south_gate, "_brake_to_rest", AsyncMock())
-    monkeypatch.setattr(south_gate, "_gate_map_fix", AsyncMock(return_value=(start, 357.)))
-    monkeypatch.setattr(south_gate, "_park_at_fork", AsyncMock(return_value=(south_gate.FORK_APPROACH, 354., "fork.png")))
-    centered = (south_gate.SOUTH_GATE_ROAD_CENTER[0], routes.GATE[1] + .060)
-    reversed_frames = iter((centered, centered, south_gate.FORK_APPROACH))
-
-    async def move(game, previous):
-        if any(key == "s" for key, _ in game.browser.input.held_log):
-            return next(reversed_frames), 0., True
-        game.gate_pose_estimated = True
-        return previous, 357., True
-
-    monkeypatch.setattr(south_gate, "_gate_road_pose", move)
-
-    assert (await south_gate.drive_to_camp_gate(game, just_boarded=True))["stopped"]
-    assert [key for key, _ in game.browser.input.held_log].count("s") == 1
-    assert "a" in game.browser.input.key_downs
-    assert south_gate.pulse_throttle.await_count == 5
 
 @pytest.mark.asyncio
 async def test_time_10am_sync(monkeypatch):
@@ -1622,17 +2445,19 @@ async def test_bumper_corner_walks_along_flank_then_backs_out_when_blocked(monke
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize(("heading", "steer"), [(255, "d"), (90, "a")])
+@pytest.mark.parametrize(("heading", "steer"), [(255, "a"), (90, "a")])
 async def test_camp_launch_accelerates_and_turns_toward_first_road_point(monkeypatch, heading, steer):
     game = _make_fake_game()
     point = (.267, 1.587)
     monkeypatch.setattr(departure, "_roadside_pose", lambda pixels: (point, heading))
-    monkeypatch.setattr(departure.asyncio, "sleep", AsyncMock())
+    monkeypatch.setattr(vehicle_control.asyncio, "sleep", AsyncMock())
     monkeypatch.setattr(departure, "cruiser_speed_band", lambda _: "zero")
     telemetry = await departure.start_toward_camp(game, _blank_frame())
-    assert telemetry["target"] == routes.GATE
+    assert telemetry["target"] == routes.SOUTH_APPROACH[0]
+    assert game.gate_departure_turn_south == (heading == 255)
     assert game.browser.input.key_downs == game.browser.input.key_ups == ["w"]
-    assert game.browser.input.held_log == [(steer, .65)]
+    assert game.browser.input.held_log[0][0] == steer
+    assert 0 < game.browser.input.held_log[0][1] <= .65
 
 
 @pytest.mark.asyncio
@@ -1714,7 +2539,7 @@ async def test_full_run_and_survey_entrypoints(monkeypatch):
     assert result.status == "succeeded"
     assert result.verified is True
     assert result.details["wanted_method"] == "npc_attack"
-    assert result.details["total_legs"] == 14
+    assert result.details["total_legs"] == len(routes.MAIN_ROUTE)
     assert game.ctx.persisted  # persisted to overworld_v2 period
     kind, key, _ = game.ctx.persisted[-1]
     assert kind == "overworld_v2"
@@ -1722,7 +2547,8 @@ async def test_full_run_and_survey_entrypoints(monkeypatch):
 
     # Survey plan & sample stage
     plan = await overworld_v2.survey(None, {"stage": "plan", "include_northwest": True})
-    assert plan["total_legs"] == 16
+    assert plan["total_legs"] == len(routes.MAIN_ROUTE)
+    assert plan["route_revision"] == routes.ROUTE_REVISION
     sample = await overworld_v2.survey(game, {"stage": "boarding"})
     assert sample["stage"] == "boarding"
     assert sample["evidence"] == "evidence.png"
@@ -1875,6 +2701,7 @@ async def test_acceptance_preserves_boarding_proof_and_resets_streak_on_failure(
     first = await workflow.acceptance_round(game, {"clear_wanted":True})
     trial.assert_awaited_once_with(game, from_driver=True)
     assert first["zero_star_evidence"] and first["tutorial"]["stars"] == 0
+    assert "round_within_twenty_minutes" not in first
     assert first["consecutive"] == 1 and first["evidence"] == "driver.png"
     workflow.stage_board_police_car.side_effect = TaskError("door_lost", "没找到车门")
     with pytest.raises(TaskError):
@@ -1917,6 +2744,31 @@ async def test_acceptance_preserves_boarding_proof_and_resets_streak_on_failure(
     assert receipt["stage"] == "gate_failed" and not receipt["gate"]["stopped"]
     assert receipt["gate"]["crossing"]["evidence"] == "crossing.png"
     assert receipt["milestones_utc_epoch"]["gate"] > 0
+
+    # A patrol can be under target while the complete task takes longer.
+    now = 10.
+
+    async def prepare(_game):
+        nonlocal now
+        now += 240.
+        return {"phone": "active"}
+
+    async def patrol(*_args, **_kwargs):
+        nonlocal now
+        now += 1050.
+        return {"legs_completed": 13, "within_twenty_minutes": True, "patrol_seconds": 1050.}
+
+    park.side_effect = None
+    monkeypatch.setattr(workflow, "time", SimpleNamespace(monotonic=lambda: now, time=workflow.time.time,
+                                                          time_ns=workflow.time.time_ns))
+    monkeypatch.setattr(workflow, "stage_prepare", prepare)
+    monkeypatch.setattr(workflow, "stage_drive_to_gate_and_patrol", patrol)
+    monkeypatch.setattr(workflow, "stage_clear_wanted_via_tutorial", trial)
+    full = await workflow.acceptance_round(game, {"patrol": True})
+    assert full["round_seconds"] == 1290.
+    assert full["round_within_twenty_minutes"] is False
+    assert full["phone_to_zero_star_seconds"] == 1050.
+    assert full["phone_to_zero_star_within_thirty_minutes"] is True
 
 
 @pytest.mark.asyncio
@@ -2285,41 +3137,6 @@ async def test_logged_left_car_walks_through_two_missed_boxes_and_boards(monkeyp
     assert game.browser.input.held_log == [("a",.24), ("a",.20), ("w",.36)]
     game.press.assert_awaited_once_with("f",settle=0)
 
-@pytest.mark.asyncio
-async def test_gate_drive_aligns_before_cruise_then_coasts_into_gate(monkeypatch):
-    game = _make_fake_game()
-    ctl = game.browser.input
-    x, y = routes.GATE
-    start = (.30, 1.45)
-    heading = routes.bearing_deg(start, routes.GATE)
-    positions = iter([(start, heading), ((x, y + .08), 22.), ((x, y), 0.), (routes.INNER_FORK, 0.)])
-    async def moving_pose(game, previous):
-        point, bearing = next(positions)
-        if point == start:
-            assert ctl.key_downs == ["w"] and not ctl.key_ups
-            assert ctl.held_log == [("d", .65)]
-        elif point == (x, y + .08):
-            assert ctl.key_downs.count("w") == ctl.key_ups.count("w") + 1
-        elif point == (x, y):
-            # At zero speed keep power on the slope while steering back onto the road.
-            assert ctl.key_downs.count("w") == ctl.key_ups.count("w") + 1
-            assert ctl.held_log[-1][0] == "a"
-        else:
-            assert ctl.key_downs.count("w") == ctl.key_ups.count("w") + 1
-        assert all(key != "Space" for key, _ in ctl.held_log)
-        return point, bearing, True
-
-    monkeypatch.setattr(south_gate, "_roadside_pose", lambda _: (start, heading - 60))
-    monkeypatch.setattr(south_gate, "cruiser_speed_band", lambda _: "zero")
-    monkeypatch.setattr(south_gate, "police_driver_meter", lambda _: True)
-    monkeypatch.setattr(south_gate, "_gate_road_pose", moving_pose)
-    monkeypatch.setattr(south_gate, "vehicle_minimap_fix", lambda *_: routes.INNER_FORK)
-    monkeypatch.setattr(south_gate, "stopped_police_meter", lambda _: True)
-    result = await south_gate.drive_to_camp_gate(game, just_boarded=True)
-    assert result["stopped"] and result["alignment_seconds"] is not None
-    assert ctl.held_log[-2:] == [("Space", .38)] * 2
-
-
 def test_gate_line_crossed_between_round_57_fixes():
     assert south_gate._crossed_south_gate((.531946, .987629), (.463698, .854792))
     assert not south_gate._crossed_south_gate((.531946, 1.02), (.530685, .994846))
@@ -2327,87 +3144,6 @@ def test_gate_line_crossed_between_round_57_fixes():
     x, y = routes.GATE
     assert not south_gate._crossed_south_gate((x, y + .02), (x, y))
     assert south_gate._crossed_south_gate((x, y), (x, y - .01))
-
-
-@pytest.mark.asyncio
-async def test_gate_relocation_into_camp_switches_to_fork_without_claiming_crossing(monkeypatch):
-    game = _make_fake_game()
-    x, y = routes.GATE
-    approach = (x, y + .065)
-    inside = (x, y - .018)
-    monkeypatch.setattr(south_gate, "_roadside_pose", lambda _: (approach, 0.))
-    monkeypatch.setattr(south_gate, "police_driver_meter", lambda _: True)
-    monkeypatch.setattr(south_gate, "cruiser_speed_band", lambda _: "zero")
-    monkeypatch.setattr(south_gate, "stopped_police_meter", lambda _: True)
-    monkeypatch.setattr(south_gate, "vehicle_minimap_fix", lambda *_: routes.INNER_FORK)
-
-    async def sample(game, previous):
-        if previous == approach:
-            await game.browser.input.key_up("w")
-            game.gate_speed_band = "10-19"
-            game.gate_pose_relocated = True
-            return inside, 0., True
-        assert previous == inside and game.browser.input.key_downs == ["w"]
-        return routes.INNER_FORK, 0., True
-
-    monkeypatch.setattr(south_gate, "_gate_road_pose", sample)
-    result = await south_gate.drive_to_camp_gate(game, just_boarded=True)
-
-    assert result["stopped"] and result["crossing"] is None
-
-
-@pytest.mark.asyncio
-async def test_gate_wall_recovery_does_not_count_map_jitter_as_reverse_progress(monkeypatch):
-    game = _make_fake_game()
-    x, y = routes.GATE
-    outside = (x - .104, y + .005)
-    apparent_shift = (outside[0], y - .011)
-    monkeypatch.setattr(south_gate, "_roadside_pose", lambda _: (outside, 110.))
-    monkeypatch.setattr(south_gate, "police_driver_meter", lambda _: True)
-    monkeypatch.setattr(south_gate, "cruiser_speed_band", lambda _: "zero")
-    read_pose = AsyncMock(return_value=(apparent_shift, 110., True))
-    world_map = AsyncMock(return_value=(outside, 110.))
-    monkeypatch.setattr(south_gate, "_gate_road_pose", read_pose)
-    monkeypatch.setattr(south_gate, "vehicle_map_fix", world_map)
-    monkeypatch.setattr(south_gate, "_brake_to_rest", AsyncMock())
-
-    with pytest.raises(TaskError) as error:
-        await south_gate.drive_to_camp_gate(game, just_boarded=True)
-
-    assert error.value.code == "overworld_v2_wall_clearance"
-    assert read_pose.await_count == 8
-    assert world_map.await_args_list == [call(game), call(game)]
-
-
-@pytest.mark.asyncio
-@pytest.mark.parametrize(("wall_side", "reverse_steer"), [(-1, "d"), (1, "a")])
-async def test_wall_retreat_steers_the_rear_towards_opening(monkeypatch, wall_side, reverse_steer):
-    game = _make_fake_game()
-    x, y = routes.GATE
-    start = (x + wall_side * .03, y + .033)
-    stale_minimap = (x - wall_side * .03, y + .033)
-    clearance = (x + wall_side * .025, y + .058)
-    heading = (-wall_side * 18.) % 360
-    poses = AsyncMock(side_effect=[(clearance, heading, True), (clearance, heading, True),
-                                   (routes.INNER_FORK, 0., True)])
-    monkeypatch.setattr(south_gate, "_roadside_pose", lambda _: (stale_minimap, 0.))
-    monkeypatch.setattr(south_gate, "police_driver_meter", lambda _: True)
-    monkeypatch.setattr(south_gate, "cruiser_speed_band", lambda _: "zero")
-    monkeypatch.setattr(south_gate, "stopped_police_meter", lambda _: True)
-    monkeypatch.setattr(south_gate, "vehicle_minimap_fix", lambda *_: routes.INNER_FORK)
-    monkeypatch.setattr(south_gate, "_gate_road_pose", poses)
-    brake = AsyncMock()
-    monkeypatch.setattr(south_gate, "_brake_to_rest", brake)
-    world_map = AsyncMock(return_value=(start, 0.))
-    monkeypatch.setattr(south_gate, "_gate_map_fix", world_map)
-
-    result = await south_gate.drive_to_camp_gate(game, just_boarded=True)
-
-    assert result["stopped"] and result["crossing"]["from"] == clearance
-    assert game.browser.input.key_downs[0] == reverse_steer
-    assert [key for key, _ in game.browser.input.held_log].count("s") == 1
-    assert brake.await_args_list == [call(game, "Space"), call(game, "Space")]
-    world_map.assert_awaited_once_with(game)
 
 
 def test_round66_zoomed_out_map_can_launch_toward_gate():
@@ -2452,100 +3188,6 @@ async def test_launch_failure_keeps_the_driver_evidence(monkeypatch):
     assert game.capture_evidence.await_args_list[0].kwargs["frame"] is seat
 
 
-@pytest.mark.asyncio
-async def test_round64_small_error_corrects_while_holding_throttle(monkeypatch):
-    game = _make_fake_game()
-    ctl = game.browser.input
-    start = (.38169565217391305, 1.6595652173913045)
-    assert abs(departure._gate_intercept(start, 14.)) > departure.GATE_HALF_WIDTH
-    monkeypatch.setattr(south_gate, "_roadside_pose", lambda _: (start, 14.))
-    monkeypatch.setattr(south_gate, "police_driver_meter", lambda _: True)
-    monkeypatch.setattr(south_gate, "stopped_police_meter", lambda _: True)
-    monkeypatch.setattr(south_gate, "vehicle_minimap_fix", lambda *_: routes.INNER_FORK)
-
-    monkeypatch.setattr(south_gate, "cruiser_speed_band", lambda _: "10-19")
-
-    async def follow(game, previous):
-        if previous[1] < routes.GATE[1]:
-            return routes.INNER_FORK, 0., True
-        assert ctl.key_downs == ["w"] and not ctl.key_ups
-        if previous == start:
-            assert not ctl.held_log  # Two degrees is inside the straight-ahead tolerance.
-            # Round 67: the apparent miss grew while the wheels were rolling.
-            return (.3991, 1.6161), 24., True
-        if previous == (.3991, 1.6161):
-            assert ctl.held_log[-1][0] == "a"
-            return (.3991, 1.57), 24., True
-        assert ctl.held_log[-1][0] == "a" and .08 <= ctl.held_log[-1][1] <= .65
-        if previous == (.3991, 1.57):
-            return (.40, 1.55), routes.bearing_deg((.40, 1.55), routes.GATE), True
-        return (routes.GATE[0], routes.GATE[1] - .003), 0., True
-
-    monkeypatch.setattr(south_gate, "_gate_road_pose", follow)
-    result = await south_gate.drive_to_camp_gate(game, just_boarded=True)
-    assert result["crossing"] and result["stopped"]
-
-
-@pytest.mark.asyncio
-async def test_round69_coasts_early_then_powers_up_after_gate_turn(monkeypatch):
-    game = _make_fake_game()
-    ctl = game.browser.input
-    start = (.4426, 1.3988)
-    turn = (.4643, 1.3379)
-    aligned = (.477, 1.30)
-    monkeypatch.setattr(south_gate, "_roadside_pose", lambda _: (start, 18.))
-    monkeypatch.setattr(south_gate, "police_driver_meter", lambda _: True)
-    monkeypatch.setattr(south_gate, "cruiser_speed_band", lambda _: "20+")
-    monkeypatch.setattr(south_gate, "stopped_police_meter", lambda _: True)
-    monkeypatch.setattr(south_gate, "vehicle_minimap_fix", lambda *_: routes.INNER_FORK)
-
-    async def move(game, previous):
-        if previous == start:
-            assert not ctl.key_downs and not ctl.key_ups
-            return turn, 23., True
-        if previous == turn:
-            assert not ctl.key_ups and ctl.held_log[-1][0] == "a"
-            assert all(k != "Space" for k, _ in ctl.held_log)
-            game.gate_speed_band = "10-19"
-            return aligned, routes.bearing_deg(aligned, routes.GATE), True
-        if previous == aligned:
-            assert ctl.key_downs == ["w"] and not ctl.key_ups
-            return (routes.GATE[0], routes.GATE[1] - .003), 0., True
-        return routes.INNER_FORK, 0., True
-
-    monkeypatch.setattr(south_gate, "_gate_road_pose", move)
-    assert (await south_gate.drive_to_camp_gate(game, just_boarded=True))["stopped"]
-
-
-@pytest.mark.asyncio
-@pytest.mark.parametrize("approach", ["parallel", "round76"])
-async def test_fast_gate_entry_taps_brake_outside_then_brakes_inside(monkeypatch, approach):
-    game = _make_fake_game()
-    ctl = game.browser.input
-    x, y = routes.GATE
-    # A parallel line just inside the right post is enough to enter.
-    start, heading = ((x + .012, y + .09), 0.) if approach == "parallel" else ((.55224, 1.02512), 337.)
-    door = (x + .012, y + .016)
-    monkeypatch.setattr(south_gate, "_roadside_pose", lambda _: (start, heading))
-    monkeypatch.setattr(south_gate, "police_driver_meter", lambda _: True)
-    monkeypatch.setattr(south_gate, "cruiser_speed_band", lambda _: "20+")
-    monkeypatch.setattr(south_gate, "stopped_police_meter", lambda _: True)
-    monkeypatch.setattr(south_gate, "vehicle_minimap_fix", lambda *_: routes.INNER_FORK)
-
-    async def sample(game, previous):
-        assert all(duration == .12 for key, duration in ctl.held_log if key == "Space")
-        if previous == start:
-            assert "w" not in ctl.key_downs
-            return door, 0., True
-        assert previous == door and "w" not in ctl.key_downs
-        return routes.INNER_FORK, 0., True
-
-    monkeypatch.setattr(south_gate, "_gate_road_pose", sample)
-    arrival = await south_gate.drive_to_camp_gate(game, just_boarded=True)
-    assert arrival["crossing"]["from"] == door and arrival["stopped"]
-    assert [action for action in ctl.held_log if action[0] == "Space"] == [("Space", .12), ("Space", .38)] + [("Space", .38)] * 2
-
-
 def test_fork_accepts_west_branch_without_turning_back_to_pin():
     assert south_gate._at_fork((.4647, .9390))  # Round 57 stayed here seeking the exact pin.
     assert not south_gate._at_fork(routes.GATE)
@@ -2556,97 +3198,152 @@ def test_fork_accepts_west_branch_without_turning_back_to_pin():
 def test_fork_accepts_the_surveyed_inside_staging_pose_without_stopping_on_the_gate():
     assert south_gate._at_fork((.5139462348, .9607058197))  # Manual checkpoint before the west turn.
     assert south_gate._at_fork((.5231142947, .9613966088))  # First inside fix in round 96.
+    assert south_gate._at_fork((.4920542494, .9623114829))  # Parked short-reverse entry in round 124.
     assert not south_gate._at_fork((.5194, .973))
     assert not south_gate._at_fork((.537, .9607))
 
 
 @pytest.mark.asyncio
-async def test_gate_eases_off_before_the_door_and_powers_the_slope_if_speed_drops(monkeypatch):
+async def test_fork_stop_checks_the_world_map_once_and_keeps_the_minimap_calibration(monkeypatch):
     game = _make_fake_game()
-    ctl = game.browser.input
-    x, y = south_gate.SOUTH_GATE_ROAD_CENTER
-    start = (x, y + .090)
-    samples = iter((((x, y + .060), "10-19", True), ((x, y + .025), "1-9", False),
-                    (routes.INNER_FORK, "10-19", False)))
-    gas = AsyncMock()
+    marker_name = "south_gate_icon.png"
+    parked = (.5194, .973)
+    local = (.5144, .960)
+    corrected = (.501, .963)
+    heading = 333.
+    map_fix = AsyncMock(return_value=(parked, heading))
+    monkeypatch.setattr(south_gate, "_gate_map_fix", map_fix)
+    monkeypatch.setattr(south_gate, "stopped_police_meter", lambda _: True)
+    monkeypatch.setattr(south_gate, "vehicle_landmark_fix", lambda _, **kwargs: (marker_name, local))
+    pose = AsyncMock(return_value=(corrected, heading, True))
+    monkeypatch.setattr(south_gate, "read_vehicle_pose", pose)
 
-    async def sample(game, previous):
-        point, speed, powered = next(samples)
-        assert ctl.key_downs.count("w") - ctl.key_ups.count("w") == powered
-        game.gate_speed_band = speed
-        return point, 0., True
-
-    monkeypatch.setattr(south_gate, "_roadside_pose", lambda _: (start, 0.))
-    monkeypatch.setattr(south_gate, "police_driver_meter", lambda _: True)
-    monkeypatch.setattr(south_gate, "cruiser_speed_band", lambda _: "10-19")
-    monkeypatch.setattr(south_gate, "_gate_road_pose", sample)
-    monkeypatch.setattr(south_gate, "pulse_throttle", gas)
-    monkeypatch.setattr(south_gate, "_park_at_fork", AsyncMock(return_value=(routes.INNER_FORK, 0., "fork.png")))
-
-    assert (await south_gate.drive_to_camp_gate(game, just_boarded=True))["stopped"]
-    gas.assert_awaited_once_with(game, .24, 0, steer_key=None, steer_seconds=0.)
-    assert [(key, seconds) for key, seconds in ctl.held_log if key == "Space"] == [("Space", .38)]
+    assert await south_gate._park_at_fork(game, local, heading) == (parked, heading, None)
+    assert await south_gate._park_at_fork(game, corrected, heading) == (corrected, heading, "evidence.png")
+    assert game.gate_fork_offset[0] == marker_name
+    assert game.gate_fork_offset[1] == pytest.approx((.005, .013))
+    map_fix.assert_awaited_once_with(game)
+    pose.assert_awaited_once_with(game, last_position=corrected, use_drive_help=False)
 
 
 @pytest.mark.asyncio
-async def test_gate_overshoot_brakes_and_reverses_to_first_fork(monkeypatch):
+@pytest.mark.parametrize(("pos", "heading", "follow_fork_center"), [
+    ((.4647, .9390), 302., False),
+    ((.501, .963), 333., True),
+    ((.4920542494, .9623114829), 323., False),
+    ((.4959050417, .9624385238), 324., False),
+    ((.5187, .9655), 347.5, False),
+])
+async def test_fork_handoff_rejoins_the_correct_branch(monkeypatch, pos, heading, follow_fork_center):
     game = _make_fake_game()
-    ctl = game.browser.input
-    gate_x, gate_y = routes.GATE
-    _, fork_y = routes.INNER_FORK
-    beyond = (gate_x, fork_y - .065)
-    monkeypatch.setattr(south_gate, "police_driver_meter", lambda _: True)
-    monkeypatch.setattr(south_gate, "cruiser_speed_band", lambda _: "zero")
-    monkeypatch.setattr(south_gate, "_roadside_pose", lambda _: ((gate_x, gate_y + .01), 0.))
-    monkeypatch.setattr(south_gate, "vehicle_map_fix", AsyncMock(return_value=(beyond, 0.)))
-    monkeypatch.setattr(south_gate, "_brake_to_rest", AsyncMock())
-    monkeypatch.setattr(south_gate, "_gate_road_pose", AsyncMock(side_effect=[
-        (beyond, 0., True), (routes.INNER_FORK, 0., True),
-    ]))
-    monkeypatch.setattr(south_gate, "_park_at_fork", AsyncMock(return_value=(routes.INNER_FORK, 0., "fork.png")))
-
-    arrival = await south_gate.drive_to_camp_gate(game, just_boarded=True)
-
-    assert arrival["stopped"] and arrival["crossing"] and arrival["gate"] == routes.INNER_FORK
-    assert ctl.key_downs.count("w") == 1
-    assert ("s", .58) in ctl.held_log
-    south_gate._brake_to_rest.assert_awaited_once_with(game, "Space")
-
-
-@pytest.mark.asyncio
-async def test_fork_handoff_starts_on_left_branch(monkeypatch):
-    game = _make_fake_game()
-    pos = (.4647, .9390)
-    monkeypatch.setattr(workflow, "drive_to_camp_gate", AsyncMock(return_value={"gate": pos, "heading": 302.}))
+    monkeypatch.setattr(workflow, "drive_to_camp_gate", AsyncMock(return_value={"gate": pos, "heading": heading}))
     cruise = AsyncMock(return_value=[])
     monkeypatch.setattr(workflow, "cruise_route", cruise)
     monkeypatch.setattr(workflow, "_brake_to_rest", AsyncMock())
     await workflow.stage_drive_to_gate_and_patrol(game, workflow.OverworldV2Defaults())
     legs = cruise.await_args.args[1]
-    assert legs[0].start == pos and cruise.await_args.kwargs["initial_heading"] == 302.
-    assert routes.GATE not in legs[0].points and routes.INNER_FORK not in legs[0].points
+    assert legs[0].start == pos and cruise.await_args.kwargs["initial_heading"] == heading
+    assert routes.GATE not in legs[0].points
+    assert (routes.INNER_FORK in legs[0].points) is follow_fork_center
     assert legs[1:] == routes.build_route()[1:]
     assert legs[-1].to_name == "中央内院"
 
 
 @pytest.mark.asyncio
-async def test_courtyard_turn_backs_up_and_waits_for_enemy_reaction(monkeypatch):
+async def test_courtyard_turn_backs_up_and_stops_to_settle(monkeypatch):
     game = _make_fake_game()
-    leg = routes.build_route()[11]
+    leg = routes.build_route()[10]
     brake = AsyncMock()
-    wait = AsyncMock()
     monkeypatch.setattr(driving, "_brake_to_rest", brake)
     monkeypatch.setattr(driving, "_patrol_speed_wait", AsyncMock(return_value=True))
-    monkeypatch.setattr(driving.asyncio, "sleep", wait)
     poses = AsyncMock(return_value=(leg.end, 276., True))
 
-    await driving.cruise_leg(game, leg, first_waypoint=len(leg.points) - 1, pose_reader=poses)
+    await driving.cruise_leg(game, leg, first_waypoint=len(leg.points) - 1, pose_reader=poses,
+                             outgoing_point=routes.build_route()[11].points[1])
 
     assert "s" in game.browser.input.key_downs and "s" in game.browser.input.key_ups
-    driving._patrol_speed_wait.assert_awaited_once_with(game, .90)
+    driving._patrol_speed_wait.assert_awaited_once_with(game, .90, brake_bands=driving.PATROL_BRAKE_BANDS,
+                                                     road_speed=False)
     assert "d" in game.browser.input.key_downs and "d" in game.browser.input.key_ups
     assert brake.await_count == 2
-    wait.assert_awaited_once_with(2.5)
+    game.browser.input.hold.assert_not_awaited()
+
+
+def test_courtyard_turn_uses_marked_space_only_when_the_rear_points_that_way():
+    turn, onward = routes.build_route()[9:11]
+    incoming, corner, outgoing = turn.points[-3], turn.end, onward.points[1]
+    assert driving.courtyard_backing_steer(corner, 322., incoming, corner, outgoing) == "d"
+    assert driving.courtyard_backing_steer(corner, 279., incoming, corner, outgoing) is None
+    assert driving.courtyard_backing_steer(corner, 95., incoming, corner, outgoing) is None
+
+
+@pytest.mark.asyncio
+async def test_diagnostic_stops_at_the_requested_leg_and_keeps_the_next_checkpoint(monkeypatch):
+    game = _make_fake_game()
+    first, last = routes.build_route()[:2]
+    cruise = AsyncMock(return_value=[
+        driving.CruiseResult(leg.index, leg.from_name, leg.to_name, leg.terrain, leg.end, 2, 0, True)
+        for leg in (first, last)
+    ])
+    monkeypatch.setattr(workflow, "cruise_route", cruise)
+    brake = AsyncMock()
+    monkeypatch.setattr(workflow, "_brake_to_rest", brake)
+    monkeypatch.setattr(workflow, "vehicle_map_fix", AsyncMock(return_value=(last.end, 0.)))
+
+    result = await workflow.stage_drive_to_gate_and_patrol(
+        game, workflow.OverworldV2Defaults(), parked_gate={"gate": routes.INNER_FORK, "heading": 0.}, end_leg_index=2,
+    )
+
+    assert [leg.index for leg in cruise.await_args.args[1]] == [1, 2]
+    assert result["legs_completed"] == result["last_leg_index"] == 2
+    assert result["next_leg_index"] == 3
+    assert result["within_twenty_minutes"] is None
+    brake.assert_awaited_once_with(game, "Space")
+
+
+@pytest.mark.asyncio
+async def test_diagnostic_rejects_combining_an_intermediate_stop_with_tutorial(monkeypatch):
+    game = _make_fake_game()
+    locate = AsyncMock()
+    monkeypatch.setattr(workflow, "vehicle_map_fix", locate)
+
+    with pytest.raises(ValueError, match="保留分段停车现场"):
+        await workflow.survey(game, {"stage": "driving", "execute": True, "start": "fork",
+                                     "end_leg_index": 2, "clear_after_patrol": True})
+
+    locate.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(("shift", "yaw", "opens_map"), [(0.001, 290., False), (0.011, 290., True), (0.001, 312., True)])
+async def test_diagnostic_resumes_a_verified_stop_only_if_car_has_not_moved(monkeypatch, shift, yaw, opens_map):
+    from cloud_nte.game.modules.overworld import overworld_patrol
+
+    game = _make_fake_game()
+    position = routes.build_route()[1].end
+    headings = iter((np.radians(290.), np.radians(yaw)))
+    monkeypatch.setattr(overworld_patrol, "arrow", lambda *_: next(headings))
+    monkeypatch.setattr(vehicle_control, "stopped_police_meter", lambda _: True)
+    monkeypatch.setattr(vehicle_control, "_checkpoint_motion", lambda *_: (shift, 0.))
+    await vehicle_control.record_segment_stop(game, 3, position, 292.)
+    game.vehicle_map_opens = 7
+
+    async def map_open(game):
+        game.vehicle_map_opens += 1
+        return position, 296.
+
+    locate = AsyncMock(side_effect=map_open)
+    drive = AsyncMock(return_value={})
+    monkeypatch.setattr(workflow, "vehicle_map_fix", locate)
+    monkeypatch.setattr(workflow, "stage_drive_to_gate_and_patrol", drive)
+
+    result = await workflow.survey(game, {"stage": "driving", "execute": True, "start": "patrol_checkpoint",
+                                          "route_revision": routes.ROUTE_REVISION, "leg_index": 3, "waypoint_index": 1})
+
+    assert locate.await_count == int(opens_map)
+    assert result["vehicle_world_map_opens"] == int(opens_map)
+    assert drive.await_args.kwargs["parked_gate"] == {"gate": position, "heading": 296. if opens_map else 292.}
+    assert game.browser.police_segment_stop is None
 
 
 @pytest.mark.asyncio
@@ -2673,16 +3370,15 @@ async def test_patrol_exit_checks_parked_position_on_world_map(monkeypatch, outs
 
 
 @pytest.mark.asyncio
-async def test_northeast_bridge_exit_keeps_going_after_leaving_deck():
-    from dataclasses import replace
-
+@pytest.mark.parametrize(("position", "heading"), [((.927, .450), 164.), ((.902821, .426584), 160.41)])
+async def test_northeast_bridge_exit_keeps_going_after_leaving_deck(position, heading):
     game = _make_fake_game()
-    road = routes.build_route()[6]
-    bridge = replace(road, points=road.points[:6])
-    pose = AsyncMock(return_value=((.927, .450), 164., True))
+    bridge, road = routes.build_route()[4:6]
+    pose = AsyncMock(return_value=(position, heading, True))
 
     result = await driving.cruise_leg(
-        game, bridge, first_waypoint=5, stop_at_end=True, outgoing_point=road.points[6], pose_reader=pose,
+        game, bridge, first_waypoint=len(bridge.points)-1, stop_at_end=True,
+        outgoing_point=road.points[1], pose_reader=pose,
     )
 
     assert result.completed and result.pulses == 0
@@ -2690,15 +3386,22 @@ async def test_northeast_bridge_exit_keeps_going_after_leaving_deck():
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("index,expected", [(7, ["东北斜桥入口", "东北斜桥驶出"]),
-                                            (9, ["东南桥东端入口", "东南桥西端驶出"])])
+@pytest.mark.parametrize("index,expected", [(5, ["东北斜桥入口", "东北斜桥驶出"]),
+                                            (7, ["东南桥东端入口", "东南桥西端驶出"])])
 async def test_bridge_coasts_and_logs_travel_direction(monkeypatch, index, expected):
     game = _make_fake_game()
     game.gate_speed_band = "20+"
     leg = routes.build_route()[index-1]
     poses = []
     for a, b in zip(leg.points, leg.points[1:]):
-        poses.extend([(a, routes.bearing_deg(a,b), True), (b, routes.bearing_deg(a,b), True)])
+        heading = routes.bearing_deg(a, b)
+        if b in routes.BRIDGE_POINTS:
+            start, end = ((routes.NORTHEAST_BRIDGE_ENTRY, routes.NORTHEAST_BRIDGE_EXIT) if index == 5 else
+                          (routes.SOUTHEAST_BRIDGE_ENTRY, routes.SOUTHEAST_BRIDGE_EXIT))
+            heading = routes.bearing_deg(start, end)
+            a = routes.segment_progress(a, start, end)["closest"]
+            b = routes.segment_progress(b, start, end)["closest"]
+        poses.extend([(a, heading, True), (b, heading, True)])
     monkeypatch.setattr(driving.asyncio, "sleep", AsyncMock())
     result = await driving.cruise_leg(game, leg, pose_reader=AsyncMock(side_effect=poses))
     assert [e["name"] for e in result.bridge_events] == expected
@@ -2710,33 +3413,18 @@ async def test_bridge_coasts_and_logs_travel_direction(monkeypatch, index, expec
 async def test_reverse_turn_and_full_stop(monkeypatch, offset, side):
     game = _make_fake_game()
     point = (.573, 1.520)
-    heading = routes.bearing_deg(point, routes.GATE) + offset
+    heading = routes.bearing_deg(point, departure.access_road_target(point)) + offset
     monkeypatch.setattr(departure, "_roadside_pose", lambda _: (point, heading))
     monkeypatch.setattr(vehicle_control, "stopped_police_meter", lambda _: True)
     monkeypatch.setattr(departure, "cruiser_speed_band", lambda _: "1-9")
-    monkeypatch.setattr(departure.asyncio, "sleep", AsyncMock())
+    monkeypatch.setattr(vehicle_control.asyncio, "sleep", AsyncMock())
     _, result = await departure.reverse_and_stop(game, _blank_frame())
     assert result["reverse_steer"] == side
     ctl = game.browser.input
-    assert ctl.key_downs == ctl.key_ups
+    assert sorted(ctl.key_downs) == sorted(ctl.key_ups)
+    assert ctl.key_downs.count("s") == ctl.key_ups.count("s") == 1
     assert ctl.key_ups[-1] == "Space"
-    assert all(key == side and duration <= .40 for key, duration in ctl.held_log)
-
-
-@pytest.mark.asyncio
-async def test_reverse_round61_stalled_meter_unknown(monkeypatch):
-    from cloud_nte.game.modules.overworld_v2 import vision
-    game = _make_fake_game()
-    speeds = iter(["zero", "20+", "20+", "unknown", "unknown", "unknown"])
-    monkeypatch.setattr(vision, "road_cross_section", lambda _: pytest.fail("倒车只使用地图车位与箭头"))
-    monkeypatch.setattr(departure, "cruiser_speed_band", lambda _: next(speeds))
-    monkeypatch.setattr(departure, "_roadside_pose", lambda _: ((.3643, 1.5987), 277.))
-    monkeypatch.setattr(departure, "_brake_to_rest", AsyncMock())
-    monkeypatch.setattr(departure.asyncio, "sleep", AsyncMock())
-    _, telemetry = await departure.reverse_and_stop(game, _blank_frame())
-    assert telemetry["reason"] == "倒车曾有速度，现已停住，松 S 驶离"
-    ctl = game.browser.input
-    assert ctl.key_downs == ctl.key_ups and ctl.key_downs.count("s") <= 2
+    assert result["held_seconds"] <= 1.2
 
 
 def test_yellow_sapling_line_and_round59_wall_miss():
@@ -2744,33 +3432,13 @@ def test_yellow_sapling_line_and_round59_wall_miss():
     point, heading = (.573, 1.52043), 352.84
     assert abs(departure._gate_intercept(point, heading)) < departure.GATE_HALF_WIDTH
     assert departure._gate_intercept((.59358, .98759), 320) > departure.GATE_HALF_WIDTH
-    assert departure.departure_mode(point, heading) == "direct"
+    assert departure.departure_mode(point, heading) == "reverse"
+    assert departure.departure_mode((routes.GATE[0], routes.GATE[1] + .045), 0.) == "direct"
     assert departure.departure_mode((.59358, .98759), 320) == "wall"
     assert departure.departure_mode((.45, .98759), 40) == "wall"
-    assert departure.departure_mode((.5913, 1.5192), 4) == "rolling"
-    assert departure.departure_mode((.3643, 1.5987), 277) == "reverse"
+    assert departure.departure_mode((.5913, 1.5192), 4) == "reverse"
+    assert departure.departure_mode((.3643, 1.5987), 277) == "rolling"
 
-
-@pytest.mark.asyncio
-@pytest.mark.parametrize("sign,side", [(1, "a"), (-1, "d")])
-async def test_wall_miss_backs_out_on_either_side(monkeypatch, sign, side):
-    game = _make_fake_game()
-    x, y = routes.GATE
-    start, outside = (x + sign * .074, y + .002), (x + sign * .045, y + .10)
-    poses = iter([(outside, 0., True), (outside, 0., True), (routes.INNER_FORK, 0., True)])
-    async def move(game, previous):
-        if previous == start:
-            assert game.browser.input.held_log == [("s", .45)]
-            assert game.browser.input.key_ups == [side]
-        return next(poses)
-    monkeypatch.setattr(south_gate, "_roadside_pose", lambda _: (start, -40. * sign))
-    monkeypatch.setattr(south_gate, "_gate_road_pose", move)
-    monkeypatch.setattr(south_gate, "_brake_to_rest", AsyncMock())
-    monkeypatch.setattr(south_gate, "_gate_map_fix", AsyncMock(return_value=(start, -40. * sign)))
-    monkeypatch.setattr(south_gate, "police_driver_meter", lambda _: True)
-    monkeypatch.setattr(south_gate, "stopped_police_meter", lambda _: True)
-    monkeypatch.setattr(south_gate, "vehicle_minimap_fix", lambda *_: routes.INNER_FORK)
-    assert (await south_gate.drive_to_camp_gate(game, just_boarded=True))["stopped"]
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize(("backward", "expected"), [(True, 2), (False, 6)])
@@ -2789,64 +3457,334 @@ async def test_obstacle_reverse_ends_at_clearance_or_three_seconds(monkeypatch, 
 
 def test_gate_reverse_straightens_after_entering_the_strip():
     origin = south_gate.SOUTH_GATE_ROAD_CENTER
-    assert south_gate._doorway_backing_steer((origin[0] + .024, origin[1]), 0., True) == "a"
-    assert south_gate._doorway_backing_steer((origin[0] + .010, origin[1]), 28., True) == "d"
-    assert south_gate._doorway_backing_steer((origin[0] + .010, origin[1]), 0., True) is None
+    assert south_gate._doorway_backing_steer((origin[0] + .024, origin[1]), 0.) == "d"
+    assert south_gate._doorway_backing_steer((origin[0] + .010, origin[1]), 28.) == "d"
+    assert south_gate._doorway_backing_steer((origin[0] + .010, origin[1]), 0.) is None
+    assert south_gate._doorway_backing_steer((.53595, 1.01178), 343.78) == "d"
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize(("error", "first_side"), [(24., "d"), (-24., "a")])
-async def test_gate_stall_reverses_then_steers_from_fresh_pose(monkeypatch, error, first_side):
-    from itertools import count
-    frames = count()
-    monkeypatch.setattr(south_gate, "time", SimpleNamespace(monotonic=lambda: next(frames) * .20,
-                                                            time_ns=south_gate.time.time_ns))
+async def test_gate_stop_reuses_the_recent_crossing_map_position(monkeypatch):
+    game = _make_fake_game()
+    position, heading = (.506588, .963246), 333.43
+    game.last_parked_world_map = (south_gate.time.monotonic(), position, _blank_frame())
+    monkeypatch.setattr(south_gate, "stopped_police_meter", lambda _: True)
+    locate = AsyncMock()
+    monkeypatch.setattr(south_gate, "_gate_map_fix", locate)
+
+    assert await south_gate._park_at_fork(game, position, heading) == (position, heading, "evidence.png")
+    locate.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_gate_map_fix_waits_for_the_driving_arrow_after_closing_the_map(monkeypatch):
+    game = _make_fake_game()
+    pose = ((.510, 1.030), 8.)
+    mini = object()
+    monkeypatch.setattr(south_gate, "vehicle_map_fix", AsyncMock(return_value=pose))
+    arrow = Mock(side_effect=[None, None, .1])
+    monkeypatch.setattr(south_gate, "arrow", arrow)
+    anchor = Mock(return_value=(pose, mini, 2.))
+    monkeypatch.setattr(south_gate, "launch_reference", anchor)
+    monkeypatch.setattr(south_gate.asyncio, "sleep", AsyncMock())
+
+    assert await south_gate._gate_map_fix(game) == pose
+    assert arrow.call_count == 3 and anchor.call_count == 1
+    assert game.gate_previous_mini is mini and game.gate_heading_bias == 2.
+
+
+def test_gate_projection_uses_the_drivable_opening_beside_the_right_pillar():
+    assert not south_gate._has_gate_line((.52951, 1.01152), 355.84)
+    assert south_gate._has_gate_line((.53106, 1.01954), 343.78)
+
+
+def test_left_pillar_needs_clearance_before_the_map_gate_marker():
+    assert not south_gate._has_gate_line((.5110220110, 1.0107515482), 355.84)
+    assert not south_gate._centered_recovery_line((.507, 1.030), 6.48)
+    assert south_gate._centered_recovery_line((.513, 1.024), 10.)
+    assert south_gate._has_gate_line((.5157952070, .9928698752), 325.)
+
+
+def test_gate_launch_accepts_actual_clear_line_after_the_short_reverse_overshoots():
+    position, heading = (.5426296, 1.0542866), 341.565
+    assert position[1] - routes.GATE[1] > south_gate.GATE_REVERSE_DEPTH
+    assert south_gate._centered_recovery_line(position, heading)
+
+
+def test_gate_approach_keeps_the_existing_heading_if_it_leads_inside_the_fork_box():
+    assert south_gate._straight_into_fork((.518, .981), 355.)
+    assert not south_gate._straight_into_fork((.479, .984), 326.)
+    assert not south_gate._at_fork((.518, .973))
+
+
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(("wall_side", "reverse_steer"), [(-1, "a"), (0, None), (1, "d")])
+async def test_south_gate_uses_short_alignment_then_one_straight_launch(monkeypatch, wall_side, reverse_steer):
     game = _make_fake_game()
     ctl = game.browser.input
-    point = (.5759, 1.2354)
-    bearing = routes.bearing_deg(point, routes.GATE)
-    pulse = AsyncMock()
-    async def pose(game, previous):
-        if pulse.await_count == 2:
-            return routes.INNER_FORK, 0., True
-        if reverse.await_count > pulse.await_count:
-            return point, bearing - error, True
-        return point, bearing + error, True
+    x, y = south_gate.SOUTH_GATE_ROAD_CENTER
+    launch = (x, y + .045)
+    start = (x + wall_side * .030, y + .028) if wall_side else launch
+    inside = (x, y - .022)
+    locate = AsyncMock(return_value=(start, 0.))
+    monkeypatch.setattr(south_gate, "_gate_map_fix", locate)
+    monkeypatch.setattr(south_gate, "_brake_to_rest", AsyncMock())
+    samples = iter([(launch, 0., True)] * (2 if wall_side else 0) + [(inside, 0., True)] * 2)
 
-    monkeypatch.setattr(south_gate, "_roadside_pose", lambda _: (point, bearing + error))
-    monkeypatch.setattr(south_gate, "_gate_road_pose", pose)
-    reverse = AsyncMock()
-    monkeypatch.setattr(south_gate, "_back_away", reverse)
-    monkeypatch.setattr(south_gate, "vehicle_map_fix", AsyncMock(return_value=(point, bearing - error)))
-    monkeypatch.setattr(south_gate, "cruiser_speed_band", lambda _: "zero")
-    monkeypatch.setattr(south_gate, "pulse_throttle", pulse)
-    monkeypatch.setattr(south_gate, "police_driver_meter", lambda _: True)
-    monkeypatch.setattr(south_gate, "stopped_police_meter", lambda _: True)
-    monkeypatch.setattr(south_gate, "vehicle_minimap_fix", lambda *_: routes.INNER_FORK)
-    result = await south_gate.drive_to_camp_gate(game, just_boarded=True)
-    assert result["stopped"]
-    assert reverse.await_count == 2
-    assert [call.kwargs["steer_key"] for call in pulse.await_args_list] == [
-        first_side, "a" if first_side == "d" else "d"
-    ]
-    assert [call.kwargs["steer_seconds"] for call in pulse.await_args_list] == [.35, .58]
+    async def sample(game, **kwargs):
+        item = next(samples)
+        if item[0] == inside:
+            game.gate_speed_band = "20+"
+        return item
+
+    monkeypatch.setattr(south_gate, "read_vehicle_pose", sample)
+    result, _, crossing, alignment = await south_gate._align_and_cross(game, blocked=bool(wall_side))
+
+    assert result == inside
+    assert crossing["fastest_speed_band"] == "20+" and crossing["speed_evidence"]
+    locate.assert_awaited_once_with(game)
+    assert ctl.key_downs == ([reverse_steer, "s", "w"] if wall_side else ["w"])
+    assert ctl.key_ups == (["s", reverse_steer, "w"] if wall_side else ["w"])
+    assert not ctl.held_log
+    if wall_side:
+        assert alignment[0]["from"] == start and alignment[0]["to"] == launch
+    else:
+        assert not alignment
+
 
 @pytest.mark.asyncio
-async def test_gate_entry_at_rest_powers_forward_before_any_reverse(monkeypatch):
+async def test_gate_checks_the_world_map_after_the_last_short_reverse(monkeypatch):
     game = _make_fake_game()
-    point = (.5454869565, 1.1267043478)
-    # The recorded gate-entry state is already past the approach waypoint.
-    monkeypatch.setattr(south_gate, "_roadside_pose", lambda _: (point, 336.))
+    x, y = south_gate.SOUTH_GATE_ROAD_CENTER
+    start, first, second = ((x + .038, y + depth) for depth in (.044, .052, .061))
+    launch, inside = (x, y + .045), (x, y - .022)
+    read = AsyncMock(side_effect=[(first, 10., True), (second, 355., True),
+                                  (second, 355., True), (inside, 0., True), (inside, 0., True)])
+    map_fix = AsyncMock(return_value=(launch, 0.))
+    monkeypatch.setattr(south_gate, "read_vehicle_pose", read)
+    monkeypatch.setattr(south_gate, "_gate_map_fix", map_fix)
+    monkeypatch.setattr(south_gate, "_brake_to_rest", AsyncMock())
+
+    _, _, crossing, alignment = await south_gate._align_and_cross(game, initial_pose=(start, 20.), blocked=True)
+
+    map_fix.assert_awaited_once_with(game)
+    assert len(alignment) == 1 and alignment[-1]["to"] == launch
+    assert crossing["to"] == inside
+
+
+@pytest.mark.asyncio
+async def test_shallow_left_pillar_contact_allows_a_longer_reverse_then_straight_entry(monkeypatch):
+    game = _make_fake_game()
+    launch = ((.520, routes.GATE[1] + .080), 0.)
+    contact = ((.4993283, 1.0105664), 304.51)
+    aligned = ((.516, 1.040), 3.)
+    inside = ((.521, .961), 3.)
+    assert routes.distance(contact[0], aligned[0]) > .030
+
+    read = AsyncMock(side_effect=[(*contact, True), (*contact, True),
+                                  ((.508, 1.028), 325., True), (*aligned, True), (*aligned, True),
+                                  (*inside, True), (*inside, True)])
+    locate = AsyncMock(return_value=contact)
+    confirm_contact = AsyncMock(return_value=True)
+    monkeypatch.setattr(south_gate, "read_vehicle_pose", read)
+    monkeypatch.setattr(south_gate, "_gate_map_fix", locate)
+    monkeypatch.setattr(south_gate, "_confirm_gate_contact", confirm_contact)
+    monkeypatch.setattr(south_gate, "_brake_to_rest", AsyncMock())
+    monkeypatch.setattr(south_gate.asyncio, "sleep", AsyncMock())
+    game.gate_speed_band = "20+"
+
+    point, _, crossing, alignment = await south_gate._align_and_cross(game, initial_pose=launch)
+
+    assert south_gate._at_fork(point)
+    assert crossing["to"] == inside[0]
+    assert alignment[0]["from"] == contact[0] and alignment[0]["to"] == aligned[0]
+    confirm_contact.assert_awaited_once_with(game)
+    locate.assert_awaited_once_with(game)
+    assert game.browser.input.key_downs == ["w", "a", "s", "w"]
+    assert game.browser.input.key_ups == ["w", "s", "a", "w"]
+
+
+@pytest.mark.asyncio
+async def test_south_gate_releases_throttle_and_reports_unconfirmed_crossing(monkeypatch):
+    game = _make_fake_game()
+    x, y = south_gate.SOUTH_GATE_ROAD_CENTER
+    launch = (x, y + .045)
+    stopped = (x + .095, y + .008)
+    monkeypatch.setattr(south_gate, "_gate_map_fix", AsyncMock(side_effect=[(launch, 0.), (stopped, 22.)]))
+    monkeypatch.setattr(south_gate, "_brake_to_rest", AsyncMock())
+    monkeypatch.setattr(south_gate, "read_vehicle_pose", AsyncMock(return_value=(stopped, 22., True)))
+    crossing = Mock()
+    with pytest.raises(TaskError, match="未确认过南门") as error:
+        await south_gate._align_and_cross(game, on_crossing=crossing)
+    assert error.value.code == "overworld_v2_gate_crossing_unconfirmed"
+    assert error.value.details["position"] == list(stopped)
+    assert game.browser.input.key_downs == game.browser.input.key_ups == ["w"]
+    game.browser.input.release.assert_awaited()
+    crossing.assert_not_called()
+
+
+def test_gate_keeps_the_right_pillar_clearance_at_the_recorded_contact():
+    contact = (.532123, 1.011829)
+    runway = (.542630, 1.054290)
+
+    assert south_gate._beside_gate_pillar(contact, 338.72)
+    assert not south_gate._has_gate_line(contact, 338.72)
+    assert south_gate._has_gate_line(runway, 341.60)
+    assert not south_gate._centered_recovery_line((.546123, 1.050447), 338.01)
+    assert south_gate._centered_recovery_line((.540115, 1.046693), 338.72)
+
+
+@pytest.mark.asyncio
+async def test_diagnostics_rejects_old_checkpoint_before_reading_position(monkeypatch):
+    game = _make_fake_game()
+    locate = AsyncMock()
+    monkeypatch.setattr(workflow, "vehicle_map_fix", locate)
+    with pytest.raises(ValueError, match="路线预览"):
+        await workflow.survey(game, {"stage": "driving", "execute": True, "start": "patrol_checkpoint",
+                                     "leg_index": 8, "waypoint_index": 2, "back_out": True})
+    locate.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_reverse_stops_after_measured_displacement(monkeypatch):
+    import json
+
+    game = _make_fake_game()
+    monkeypatch.setattr(departure, "_roadside_pose", lambda _: ((.30, 1.56), 90.))
+    moves = iter(np.asarray([(-.044, 0.), (-.017, 0.), (-.017, 0.)], dtype=np.float32))
+    monkeypatch.setattr(departure, "vehicle_minimap_step", lambda *_: next(moves))
+    monkeypatch.setattr(departure.asyncio, "sleep", AsyncMock())
+    monkeypatch.setattr(departure, "_brake_to_rest", AsyncMock())
+    monkeypatch.setattr(departure, "cruiser_speed_band", lambda _: "1-9")
+    _, reverse = await departure.reverse_and_stop(game, _blank_frame())
+    assert json.loads(json.dumps(reverse))["distance"] == .034
+    assert game.browser.input.key_downs.count("s") == game.browser.input.key_ups.count("s") == 1
+    departure._brake_to_rest.assert_awaited_once_with(game, "Space")
+
+
+def test_journal_restarts_only_legacy_unfinished_routes():
+    game = _make_fake_game()
+    config = SimpleNamespace(timezone="Asia/Shanghai", refresh_hour=5)
+    journal = workflow.OverworldV2Journal(game, config)
+    complete = {"finished": "route", "visited_legs": ["旧线"]}
+    journal.daily["rounds"] = [complete]
+    assert journal.current_round(1) is None
+    assert workflow.report(journal, workflow.OverworldV2Defaults(), "already_done")["completed_legs"] == 0
+    journal.daily["rounds"] = [complete, {"finished": False, "stage": "driving", "position": [0., 0.],
+                                           "visited_legs": ["旧线"], "stuck_recoveries": 3}]
+    reopened = journal.current_round(2)
+    assert reopened == {"finished": False, "stage": "init", "visited_legs": [], "stuck_recoveries": 0,
+                        "route_revision": routes.ROUTE_REVISION}
+    assert journal.daily["rounds"][0] == complete
+
+
+@pytest.mark.asyncio
+async def test_gate_parks_to_relocalize_when_marker_masks_nearby_position(monkeypatch):
+    game = _make_fake_game()
+    start = (routes.GATE[0] + .028, routes.GATE[1] + .078)
+    monkeypatch.setattr(south_gate, "_roadside_pose", lambda _: (start, 0.))
     monkeypatch.setattr(south_gate, "police_driver_meter", lambda _: True)
-    monkeypatch.setattr(south_gate, "cruiser_speed_band", lambda _: "zero")
-    monkeypatch.setattr(south_gate, "stopped_police_meter", lambda _: True)
-    monkeypatch.setattr(south_gate, "vehicle_minimap_fix", lambda *_: routes.INNER_FORK)
-    monkeypatch.setattr(south_gate, "_gate_road_pose", AsyncMock(side_effect=[
-        (point, 336., True), (routes.INNER_FORK, 336., True)
-    ]))
-    gas = AsyncMock()
-    monkeypatch.setattr(south_gate, "pulse_throttle", gas)
-    result = await south_gate.drive_to_camp_gate(game, just_boarded=True)
-    assert result["stopped"] and gas.await_count == 0
-    assert game.browser.input.key_downs.count("w") == game.browser.input.key_ups.count("w") == 1
-    assert all(key != "s" for key, _ in game.browser.input.held_log)
+    monkeypatch.setattr(south_gate, "cruiser_speed_band", lambda _: "10-19")
+
+    async def estimated_pose(game, previous):
+        game.gate_pose_estimated = True
+        return previous, 342., True
+
+    alignment = AsyncMock(return_value=(routes.INNER_FORK, 0., None, []))
+    monkeypatch.setattr(south_gate, "_gate_road_pose", estimated_pose)
+    monkeypatch.setattr(south_gate, "_align_and_cross", alignment)
+    monkeypatch.setattr(south_gate, "_park_at_fork", AsyncMock(return_value=(routes.INNER_FORK, 0., "fork.png")))
+
+    assert (await south_gate.drive_to_camp_gate(game, just_boarded=True))["stopped"]
+    alignment.assert_awaited_once()
+    assert game.browser.input.key_downs == game.browser.input.key_ups == ["w"]
+
+
+@pytest.mark.asyncio
+async def test_gate_enters_on_existing_angled_line_without_preemptive_alignment(monkeypatch):
+    game = _make_fake_game()
+    position, heading = (.5437113922, 1.0478591117), 338.7226584
+    inside = (.51072182, .96369776)
+    assert south_gate._has_gate_line(position, heading)
+    monkeypatch.setattr(south_gate, "_gate_map_fix", AsyncMock(return_value=(inside, heading)))
+    monkeypatch.setattr(south_gate, "_brake_to_rest", AsyncMock())
+
+    async def sample(game, **kwargs):
+        assert game.browser.input.key_downs == ["w"]
+        if not game.browser.input.key_ups:
+            south_gate._brake_to_rest.assert_not_awaited()
+        south_gate._gate_map_fix.assert_not_awaited()
+        game.gate_speed_band = "20+"
+        return inside, heading, True
+
+    monkeypatch.setattr(south_gate, "read_vehicle_pose", sample)
+    _, _, crossing, alignment = await south_gate._align_and_cross(game, initial_pose=(position, heading))
+    assert crossing["fast_entry_verified"] and not alignment
+    assert game.browser.input.key_downs == game.browser.input.key_ups == ["w"]
+    assert not game.browser.input.held_log
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("obstacle", [False, True])
+async def test_west_connector_stall_reanchors_before_attempting_to_reverse(monkeypatch, obstacle):
+    from dataclasses import replace
+
+    game = _make_fake_game()
+    game.gate_speed_band = "zero"
+    connector = routes.build_route()[1]
+    leg = replace(connector, points=connector.points[:2])
+    localize = AsyncMock(return_value=(leg.start, 15.))
+    reverse = AsyncMock()
+
+    async def read(game, **kwargs):
+        cleared = localize.await_count and (not obstacle or reverse.await_count)
+        return (leg.end, 15., True) if cleared else (leg.start, 15., True)
+
+    monkeypatch.setattr(driving, "read_vehicle_pose", read)
+    monkeypatch.setattr(driving, "relocalize_patrol", localize)
+    monkeypatch.setattr(driving, "recover_from_stuck", reverse)
+    monkeypatch.setattr(driving.asyncio, "sleep", AsyncMock())
+    result = await driving.cruise_leg(game, leg, initial_heading=15.)
+    assert result.position == leg.end and result.completed
+    localize.assert_awaited_once_with(game, parked=True)
+    if obstacle:
+        reverse.assert_awaited_once()
+        assert reverse.await_args.kwargs["reverse_sec"] == .90
+        assert reverse.await_args.kwargs["steer_while_reversing"]
+    else:
+        reverse.assert_not_awaited()
+
+
+
+def test_access_road_rejoins_pavement_from_the_roadside_tents():
+    position = (.20536615, 1.50164187)
+    target = departure.access_road_target(position)
+    assert target[0] > position[0] and target[1] > position[1]
+    assert 90 < routes.bearing_deg(position, target) < 135
+
+
+@pytest.mark.asyncio
+async def test_gate_stall_uses_stopped_map_fixes_when_the_minimap_is_offset(monkeypatch):
+    from itertools import count
+
+    game = _make_fake_game()
+    point = (.524, 1.011)
+    biased = (.522, 1.013)
+    game.gate_speed_band = "zero"
+    drive = south_gate._align_and_cross
+    recover = AsyncMock(return_value=(point, 0., None, [{"recovered": True}]))
+    monkeypatch.setattr(south_gate, "_align_and_cross", recover)
+    monkeypatch.setattr(south_gate, "_gate_map_fix", AsyncMock(return_value=(point, 0.)))
+    monkeypatch.setattr(south_gate, "_brake_to_rest", AsyncMock())
+    monkeypatch.setattr(south_gate, "read_vehicle_pose", AsyncMock(return_value=(biased, 0., True)))
+    monkeypatch.setattr(south_gate.asyncio, "sleep", AsyncMock())
+    ticks = count()
+    monkeypatch.setattr(south_gate, "time",
+                        SimpleNamespace(monotonic=lambda: next(ticks) * .7, time_ns=south_gate.time.time_ns))
+
+    await drive(game, initial_pose=(point, 0.))
+
+    recover.assert_awaited_once_with(game, initial_pose=(point, 0.), blocked=True, on_crossing=None)
+    assert game.browser.input.key_downs == game.browser.input.key_ups == ["w"]

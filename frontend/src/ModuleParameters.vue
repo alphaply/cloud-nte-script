@@ -85,7 +85,6 @@ function addGift() {
       <div class="field-grid">
         <label>营地调时目标（小时）<NInputNumber v-model:value="model.overworld_v2.target_camp_hour" :min="0" :max="23"/></label>
       </div>
-      <NCheckbox v-model:checked="model.overworld_v2.include_northwest">包含西北补线（额外 2 段）</NCheckbox>
       <details class="secondary-options">
         <summary>高级设置</summary>
         <div class="field-grid">

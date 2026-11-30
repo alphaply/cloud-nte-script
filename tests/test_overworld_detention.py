@@ -142,3 +142,14 @@ async def test_nighttime_cell_rests_on_bed_when_bars_have_no_guard_prompt(monkey
         call.args[:2] == ("管教", detention.CELL_INTERACTION) and call.kwargs.get("timeout") == 14
         for call in game.wait_text.await_args_list
     )
+
+
+async def test_wait_for_release_keeps_polling_without_resubmitting_modal(monkeypatch):
+    confirm = AsyncMock(return_value=30000)
+    monkeypatch.setattr(detention, "_confirm_fine_modal", confirm)
+    monkeypatch.setattr(detention, "guard_dialogue_body", AsyncMock(return_value=""))
+    monkeypatch.setattr(detention, "detention_portraits", AsyncMock(return_value=0))
+    monkeypatch.setattr(detention.asyncio, "sleep", AsyncMock())
+    game = SimpleNamespace(frame=AsyncMock(), map_ready=AsyncMock(side_effect=[False, False, True]))
+    assert await detention.wait_for_release(game, 30000) == "world"
+    confirm.assert_not_awaited()

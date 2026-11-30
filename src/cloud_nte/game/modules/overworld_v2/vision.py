@@ -814,6 +814,28 @@ def cruiser_speed_band(pixels):
     return "1-9" if tens is None else ("10-19" if tens <= 20 else "20+")
 
 
+def patrol_speed_kmh(pixels, band):
+    """Refine the illuminated units digit without OCR or a new screenshot."""
+    if band == "zero":
+        return 0
+    if band not in ("1-9", "10-19"):
+        return None
+    gray = cv2.cvtColor(pixels[944:998,964:997], cv2.COLOR_BGR2GRAY)
+    ink = (gray >= 213).astype(np.uint8)
+    stats = cv2.connectedComponentsWithStats(ink)[2][1:]
+    glyphs = [(x, y, w, h) for x, y, w, h, area in stats if 4 <= w <= 32 and 24 <= h <= 47 and area >= 65]
+    if len(glyphs) != 1:
+        return None
+    x, y, w, h = glyphs[0]
+    glyph = cv2.resize(ink[y:y+h, x:x+w].astype(np.float32), (13, 21), interpolation=cv2.INTER_AREA) >= .5
+    templates = np.split(_scene_template("police_speed_unit_digits.png") > 0, 10, axis=1)
+    scores = [2 * np.count_nonzero(glyph & digit) / (glyph.sum() + digit.sum()) for digit in templates]
+    best, second = sorted(range(10), key=scores.__getitem__, reverse=True)[:2]
+    if scores[best] < .86 or scores[best] - scores[second] < .025 or band == "1-9" and best == 0:
+        return None
+    return best + (10 if band == "10-19" else 0)
+
+
 def interaction_bar_visible(pixels):
     strip = cv2.cvtColor(pixels[454:735,1150:1250], cv2.COLOR_BGR2HSV)
     pink = (strip[:,:,0] >= 150) & (strip[:,:,1] >= 85) & (strip[:,:,2] >= 90)
@@ -1188,23 +1210,46 @@ def south_gate_map_fix(pixels):
     return None
 
 
-def vehicle_minimap_step(before, after, *, patrol=False):
+_DARK_MINIMAP_CONTRAST = np.clip((np.arange(256, dtype=np.float32) - 16.) * (255. / 36.), 0, 255).astype(np.uint8)
+
+
+def vehicle_minimap_step(before, after, *, patrol=False, allow_sparse=False):
     """Measure translation of fixed map details across two north-up driving frames."""
     mask = np.zeros(before.shape, np.uint8)
     cv2.circle(mask, (88,88), 71, 255, -1)
     cv2.circle(mask, (88,88), 21, 0, -1)
+    if patrol and all(12 <= np.median(frame[mask != 0]) <= 47 for frame in (before, after)):
+        # Bring out low-contrast roads before finding corners. Icons and HUD
+        # highlights then contribute less than the road that actually moves.
+        before = cv2.LUT(before, _DARK_MINIMAP_CONTRAST)
+        after = cv2.LUT(after, _DARK_MINIMAP_CONTRAST)
     corners = cv2.goodFeaturesToTrack(before, 64, .004 if patrol else .012, 4, mask=mask)
     minimum_tracks = 4 if patrol else 5
     if corners is None or len(corners) < minimum_tracks:
         return None
     tracked, status, _ = cv2.calcOpticalFlowPyrLK(before, after, corners, None)
-    shifts = (tracked-corners).reshape(-1,2)[status.ravel()==1]
+    valid = status.ravel() == 1
+    shifts = (tracked - corners).reshape(-1, 2)[valid]
     if len(shifts) < minimum_tracks:
         return None
     median = np.median(shifts, axis=0)
-    agreement = np.mean(np.linalg.norm(shifts - median, axis=1) < 1.4)
-    if np.linalg.norm(median) > 17 or agreement < (1. if len(shifts) == 4 else .70):
+    inliers = np.linalg.norm(shifts - median, axis=1) < 1.4
+    if np.linalg.norm(median) > 17:
         return None
+    if inliers.mean() < (1. if len(shifts) == 4 else .70):
+        # A dark road can have only a few usable details. Keep a smaller
+        # consensus only if the same corners also track back to their origin.
+        if not allow_sparse or inliers.sum() < 6 or inliers.mean() < .60:
+            return None
+        original = corners[valid][inliers]
+        final = tracked[valid][inliers]
+        returned, reverse_status, _ = cv2.calcOpticalFlowPyrLK(
+            after, before, final, original.copy(), flags=cv2.OPTFLOW_USE_INITIAL_FLOW,
+        )
+        round_trip = np.linalg.norm((returned - original).reshape(-1, 2), axis=1) < .8
+        if np.count_nonzero(round_trip & (reverse_status.ravel() == 1)) < 6:
+            return None
+        median = np.median(shifts[inliers], axis=0)
     return -median/230
 
 
@@ -1242,7 +1287,7 @@ def south_gate_marker_below_arrow(pixels):
     return GATE[0] - dx / 230, GATE[1] - dy / 230
 
 
-def vehicle_minimap_fix(pixels, prior, *, radius=.14):
+def vehicle_minimap_fix(pixels, prior, *, radius=.14, allow_low_contrast=False):
     """Register roads on the vehicle-zoom minimap near the last known world position."""
     from cloud_nte.game.modules.overworld.overworld_field import minimap
     from cloud_nte.game.modules.overworld.overworld_minimap import street_detail
@@ -1252,8 +1297,11 @@ def vehicle_minimap_fix(pixels, prior, *, radius=.14):
     mask = ((rr>14**2) & (rr<34**2) & (tile.max(axis=2)<144) & (np.ptp(tile,axis=2)<28)).astype("uint8")
     if mask.sum() < 800:
         return None
-    detail = street_detail(cv2.cvtColor(tile, cv2.COLOR_BGR2GRAY))
+    gray = cv2.cvtColor(tile, cv2.COLOR_BGR2GRAY)
+    detail = street_detail(gray)
+    low_contrast = allow_low_contrast and 12 <= np.median(gray[mask != 0]) <= 35
     matches = []
+    local_matches = []
     for atlas, scale in _vehicle_road_maps():
         cx, cy = (308+561*prior[0])*scale, (4+561*prior[1])*scale
         pad = max(7, int(radius*561*scale))
@@ -1265,13 +1313,20 @@ def vehicle_minimap_fix(pixels, prior, *, radius=.14):
         np.nan_to_num(scores,copy=False,nan=-1,posinf=-1,neginf=-1)
         _, score, _, (u,v) = cv2.minMaxLoc(scores)
         cv2.circle(scores,(u,v),4,-1,-1)
-        if score < .49 or score-cv2.minMaxLoc(scores)[1] < .035:
-            continue
+        runner_up = cv2.minMaxLoc(scores)[1]
         point = (((x+u)/scale-308)/561, ((y+v)/scale-4)/561)
-        matches.append((score, point))
+        if score >= .49 and score - runner_up >= .035:
+            matches.append((score, point))
+        if (low_contrast and score >= .19 and score - runner_up >= .055
+                and runner_up <= .72 * score and math.dist(point, prior) <= .058):
+            local_matches.append((score, point))
     for score, point in sorted(matches, reverse=True):
         if sum(math.dist(point, other)<.043 for _,other in matches)>=2:
             return point
+    for _, point in sorted(local_matches, reverse=True):
+        close = [other for _, other in local_matches if math.dist(point, other) <= .020]
+        if len(close) >= 2:
+            return tuple(sum(values) / len(close) for values in zip(*close))
     return None
 
 

@@ -178,7 +178,8 @@ class InspectionViewer:
                     try:
                         event = json.loads(body.decode("utf-8"))
                         fut = asyncio.run_coroutine_threadsafe(owner.control.dispatch(event), owner.loop)
-                        result = fut.result(timeout=15)
+                        # Reading the parked map at recording boundaries may take several seconds.
+                        result = fut.result(timeout=60 if event["type"] in {"record_begin", "record_save", "status", "return"} else 15)
                         payload = json.dumps({"ok": True, "result": result}, ensure_ascii=False).encode("utf-8")
                         self._send(200, payload, "application/json; charset=utf-8")
                     except Exception as exc:

@@ -7,6 +7,7 @@ function initInspectionControl() {
   const footer = document.querySelector("footer");
   const take = document.createElement("button");
   const camera = document.createElement("button");
+  const record = document.createElement("button");
   const quit = document.createElement("button");
   quit.textContent = "结束诊断";
   quit.onclick = () => window.inspectionControl({type:"quit"});
@@ -15,9 +16,9 @@ function initInspectionControl() {
   coordHud.style.cssText = "color:#8ec5ff;font-size:13px;font-variant-numeric:tabular-nums";
   coordHud.textContent = "坐标: -";
   header.insertBefore(coordHud, header.lastElementChild);
-  footer.replaceChildren(take, camera, note, quit);
+  footer.replaceChildren(take, camera, record, note, quit);
   footer.style.cssText += ";display:flex;align-items:center;justify-content:center;gap:12px";
-  for (const button of [take, camera, quit]) {
+  for (const button of [take, camera, record, quit]) {
     button.style.cssText = "padding:6px 12px;border:1px solid #566276;border-radius:5px;background:#202937;color:#fff;cursor:pointer";
   }
   document.title = "云游戏诊断台";
@@ -50,6 +51,9 @@ function initInspectionControl() {
     ["飞鸟身旁：连跳 A → 隐身上警车", [{name:"overworld_v2_survey",stage:"stealth_probe",execute:true}]],
     ["停车点：刷星并取车", [{name:"overworld_v2_survey",stage:"acquire",execute:true,pause_after:true}]],
     ["警车驾驶位：进南门，巡场后消星", [{name:"overworld_v2_survey",stage:"driving",execute:true,clear_after_patrol:true}]],
+    ["出狱或电话亭：取警车到门内岔口", [{name:"overworld_v2_survey",stage:"accept_boarding",execute:true,target_camp_hour:14,weather:"晴",gate_only:true,hold_at_gate:true}]],
+    ["门内岔口：巡营并消星（优先录制路线）", [{name:"overworld_v2_survey",stage:"driving",execute:true,start:"fork",clear_after_patrol:true}]],
+    ["门内岔口：只验第 1–2 段", [{name:"overworld_v2_survey",stage:"driving",execute:true,start:"fork",end_leg_index:2}]],
     ["电话亭：上警车并巡营", [{name:"overworld_v2_survey",stage:"accept_boarding",execute:true,target_camp_hour:14,weather:"晴",patrol:true,pause_after:true}]],
     ["电话亭三轮巡营并消星", [{name:"overworld_v2_survey",stage:"accept_boarding",rounds:3,execute:true,target_camp_hour:14,weather:"晴",patrol:true,continue_on_failure:true}]],
     ["电话亭三轮取车计时，上车即试用消星", [{name:"overworld_v2_survey",stage:"accept_boarding",rounds:3,execute:true,target_camp_hour:14,weather:"晴"}]],
@@ -87,6 +91,7 @@ function initInspectionControl() {
     } catch (e) { feedback.textContent = e.message; run.disabled = false; }
   };
   let id = null, acquiring = false, sending = false, queue = [];
+  let recording = false, changingRecording = false, recordingMessage = "";
   const held = new Set();
   const buttons = ["left", "middle", "right"];
   function render(ready) {
@@ -94,13 +99,19 @@ function initInspectionControl() {
     take.disabled = acquiring || (!id && !ready);
     quit.disabled = !id && !ready;
     camera.hidden = !id;
+    record.hidden = !id;
+    record.disabled = changingRecording;
+    record.textContent = recording ? "停车并保存为当前路线" : "录制营地路线";
     camera.textContent = "鼠标转向";
     picture.style.pointerEvents = (id || picking) ? "auto" : "none";
     note.textContent = id ? "点击画面操作 · Esc 退出鼠标转向 · 切出窗口交还控制"
                           : (ready ? "等待接管（可点「接管键鼠」或展开「步骤编排」发指令）" : "诊断正在执行，请稍候");
+    if (id && recordingMessage) note.textContent = recordingMessage;
   }
   function reset() {
     id = null;
+    recording = false;
+    recordingMessage = "";
     held.clear();
     queue = [];
     if (document.pointerLockElement === picture) document.exitPointerLock();
@@ -132,14 +143,23 @@ function initInspectionControl() {
     try {
       while (id && queue.length) {
         const event = queue.shift();
+        if (recording && performance.now() - event.queuedAt > 150) {
+          throw new Error("驾驶输入排队超过 150 毫秒，本次录制已取消");
+        }
         if (!await window.inspectionControl(event) && id === event.id) reset();
+        if (recording && id === event.id && performance.now() - event.queuedAt > 150) {
+          throw new Error("驾驶输入确认超过 150 毫秒，本次录制已取消");
+        }
       }
-    } catch { await relinquish(); }
+    } catch (e) { feedback.textContent = e.message; editor.open = true; await relinquish(); }
     finally { sending = false; }
   }
   function send(event) {
-    if (!id) return;
+    if (!id || changingRecording) return;
+    if (recording && !(event.type === "move" ||
+        (["key_down","key_up"].includes(event.type) && ["KeyW","KeyA","KeyS","KeyD","Space","ShiftLeft","ShiftRight"].includes(event.key)))) return;
     event.id = id;
+    event.queuedAt = performance.now();
     const last = queue.at(-1);
     if (last && last.type === event.type && event.type === "move") {
       last.dx += event.dx;
@@ -160,6 +180,26 @@ function initInspectionControl() {
       if (id && !document.hasFocus()) await relinquish();
     } catch { reset(); }
     finally { acquiring = false; render(false); take.blur(); }
+  };
+  record.onclick = async () => {
+    if (!id || changingRecording) return;
+    if (held.size) {
+      recordingMessage = "请先松开全部按键再操作";
+      return;
+    }
+    const owner = id;
+    changingRecording = true;
+    recordingMessage = "正在核对停车位置…";
+    render(false);
+    try {
+      while (sending && id === owner) await new Promise(resolve => setTimeout(resolve, 5));
+      if (id !== owner) return;
+      const result = await window.inspectionControl({type:recording ? "record_save" : "record_begin", id});
+      if (id !== owner || !result) return;
+      recording = !recording;
+      recordingMessage = recording ? "录制中 · WASD、Shift、空格及鼠标转向 · F8 放弃" : result;
+    } catch (e) { recordingMessage = e.message; }
+    finally { changingRecording = false; held.clear(); render(false); record.blur(); }
   };
   camera.onclick = () => picture.requestPointerLock().catch(() => {
     note.textContent = "未取得鼠标转向，可重新点击";
@@ -231,6 +271,7 @@ function initInspectionControl() {
       if (event.type === "keydown") relinquish();
       return;
     }
+    if (changingRecording) return;
     if (!/^(Key[A-Z]|Digit[0-9]|Shift(Left|Right)|Control(Left|Right)|Alt(Left|Right)|Space|Escape|Tab|Enter|Arrow(Left|Right|Up|Down)|F([1-9]|1[0-2])|Backspace)$/.test(event.code)) return;
     if (event.type === "keydown") {
       if (held.has(event.code)) return;

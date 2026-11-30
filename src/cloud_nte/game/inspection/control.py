@@ -23,6 +23,8 @@ class InspectionControl:
         self.message = "等待编排"
         self.label = ""
         self.on_take = lambda: None
+        self.recorder = None
+        self.recording = False
 
     def start_step(self, coroutine, label):
         if self.active or self.returned or self.task is not None:
@@ -94,6 +96,7 @@ class InspectionControl:
 
     async def stop(self):
         async with self.lock:
+            self.recording = False
             self.ready = False
             await self.interrupt()
             if self.active:
@@ -102,8 +105,11 @@ class InspectionControl:
                 await self.browser.input.release()
 
     async def expire(self):
-        if self.active and time.monotonic() - self.heartbeat > 3:
-            await self.stop()
+        async with self.lock:
+            if self.active and time.monotonic() - self.heartbeat > 3:
+                self.active = self.recording = False
+                self.returned = True
+                await self.browser.input.release()
 
     async def dispatch(self, event):
         async with self.lock:
@@ -113,7 +119,7 @@ class InspectionControl:
                     self.heartbeat = time.monotonic()
                 return {"ready": self.ready and not self.returned, "active": self.active,
                         "running": self.running or self.task is not None, "step": self.index,
-                        "label": self.label, "message": self.message}
+                        "label": self.label, "message": self.message, "recording": self.recording}
             if kind == "schedule":
                 if not self.ready or self.active or self.returned or self.running or self.task:
                     raise ValueError("请先交还控制并等当前步骤结束")
@@ -147,9 +153,40 @@ class InspectionControl:
             io = self.browser.input
             mouse = self.browser.page.mouse
             if kind == "return":
+                self.recording = False
                 self.active = False
                 self.returned = True
                 await io.release()
+            elif kind in {"record_begin", "record_save"}:
+                if self.recorder is None or (kind == "record_save") != self.recording:
+                    raise ValueError("当前无法执行录制操作")
+                if io.held:
+                    raise ValueError("请先松开驾驶键")
+                try:
+                    if kind == "record_begin":
+                        await io.release()
+                        await self.recorder.begin()
+                        self.recording = True
+                        return "正在录制营地驾驶"
+                    message = await self.recorder.save()
+                    self.recording = False
+                    return message
+                finally:
+                    self.heartbeat = time.monotonic()
+            elif self.recording:
+                from cloud_nte.game.modules.overworld_v2.recording import driving_event, send_driving_input
+
+                command = driving_event(event)
+                if command is not None:
+                    try:
+                        stamp = time.monotonic()
+                        await send_driving_input(io, command)
+                        self.recorder.append(command, stamp)
+                    except BaseException:
+                        self.recording = self.active = False
+                        self.returned = True
+                        await io.release()
+                        raise
             elif kind == "key_down":
                 await io.key_down(event["key"])
             elif kind == "key_up":

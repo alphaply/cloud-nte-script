@@ -8,6 +8,7 @@ from typing import Literal, Sequence
 
 Point = tuple[float, float]
 Terrain = Literal["road", "water_crossing", "courtyard"]
+ROUTE_REVISION = "camp-red-20261130-13"
 
 # In-camp forward taps. Steering can outlast the accelerator.
 PATROL_GAS_TAP = .10
@@ -84,58 +85,28 @@ class RouteLeg:
         }
 
 
-# Surveyed route from the gate through its first fork, in north-up atlas pixels.
-# Keep the northern return loop in order: the west junction is visited twice.
+# Ordered centerlines in north-up atlas pixels. The left fork remains part of
+# the approach to the central buildings; the old western perimeter is omitted.
 MAIN_ROUTE: tuple[tuple[str, Terrain, tuple[tuple[int, int], ...]], ...] = (
-    ("西南营房", "road", (
-        (351, 619), (324, 603), (315, 589), (314, 558), (310, 554), (281, 522),
-        (240, 502), (235, 498), (229, 498), (204, 527), (204, 533),
-        (192, 561), (171, 570), (154, 562), (143, 565),
-        (131, 559), (121, 516), (120, 504), (119, 479), (116, 436),
-        (101, 434), (80, 429),
+    ("营房西侧南口", "road", (
+        (351, 619), (324, 603), (315, 589), (314, 558), (310, 554),
+        (302, 539), (281, 521), (255, 510), (230, 497),
     )),
-    ("西侧营道", "road", (
-        (77, 416), (79, 402), (85, 394), (84, 377), (75, 366),
-        (76, 351), (83, 330), (99, 304), (104, 299),
+    ("营房西北路口", "road", (
+        (231, 476), (205, 418), (203, 395), (211, 319), (225, 251), (245, 230), (264, 220),
     )),
-    ("西北外环", "road", (
-        (104, 292), (95, 279), (85, 254), (82, 236), (82, 223),
-        (87, 205), (95, 192), (106, 174), (107, 163), (109, 143),
-        (115, 133), (141, 130),
+    ("北侧横切入口", "road", (
+        (286, 213), (315, 210), (333, 202), (365, 181), (383, 199), (407, 204),
     )),
-    ("北环高点", "road", (
-        (155, 130), (170, 120), (185, 117), (215, 114), (230, 111),
-        (260, 100), (275, 98), (302, 96), (350, 93), (380, 94),
-        (395, 99), (405, 106), (411, 116), (406, 130), (392, 145),
-    )),
-    ("北侧过河口", "road", (
-        (380, 153), (372, 162), (364, 156), (354, 153), (346, 154),
-        (332, 160), (320, 161), (308, 156), (297, 154), (284, 157),
-        (276, 155), (268, 151), (252, 147), (236, 147), (220, 152),
-        (196, 159), (177, 165), (164, 172), (148, 195), (139, 215),
-        (136, 245), (131, 265), (126, 287),
-        (127, 294), (124, 299), (128, 306), (128, 317), (124, 329), (124, 341),
-        (126, 350), (151, 373), (156, 389), (160, 394), (159, 409),
-        (164, 415), (186, 425), (195, 425), (202, 426), (204, 424), (202, 385),
-        (202, 372), (210, 349), (212, 324), (213, 315), (221, 295),
-        (224, 278), (224, 251), (229, 243), (251, 221),
-        (273, 217), (316, 209),
-        (329, 202), (345, 188), (352, 187), (356, 181), (365, 181),
-        (384, 200), (398, 207), (407, 204),
-    )),
-    ("东北岸", "water_crossing", (
-        (464, 196), (518, 177),
-    )),
-    ("东岸弯道", "road", (
-        (552, 198), (565, 225), (583, 260), (596, 287), (601, 302),
-        (607, 332), (605, 340), (613, 356), (615, 372), (614, 392), (592, 432),
-    )),
-    ("东南桥头", "road", (
+    ("东北斜桥前弯", "water_crossing", ((453, 190), (479, 188), (503, 188), (530, 166))),
+    ("东北斜桥东岸", "road", ((552, 198), (565, 225), (583, 260), (596, 287), (601, 302))),
+    ("东南桥东口", "road", (
+        (607, 332), (605, 340), (607, 367), (608, 393), (592, 432),
         (583, 459), (572, 470), (558, 476),
     )),
+    ("东南桥西口", "road", ((551, 479), (516, 480), (476, 482), (471, 480))),
     ("中央南入口", "road", (
-        (551, 479), (516, 480), (476, 482), (471, 480), (444, 482),
-        (423, 493), (392, 495), (378, 502), (371, 507), (353, 522),
+        (444, 482), (423, 493), (392, 495), (378, 502), (371, 507), (353, 522),
         (333, 530), (327, 530), (324, 527), (324, 512), (329, 510),
     )),
     ("中央东南排", "courtyard", (
@@ -152,25 +123,54 @@ MAIN_ROUTE: tuple[tuple[str, Terrain, tuple[tuple[int, int], ...]], ...] = (
         (300, 285), (288, 319), (287, 329), (289, 366), (279, 412),
     )),
     ("中央内院", "courtyard", (
-        (311, 401), (334, 396), (356, 397), (356, 351),
+        (315, 411), (323, 395), (334, 396), (356, 397), (356, 351),
     )),
 )
 
-# Optional yellow northwest extension (8, 2 legs).
-NORTHWEST_EXTENSION: tuple[tuple[str, Terrain, tuple[tuple[int, int], ...]], ...] = (
-    ("中央内街北口", "courtyard", (
-        (356, 385), (371, 377), (380, 366), (387, 347), (390, 335),
-        (396, 326), (398, 312), (397, 296), (388, 292), (354, 292),
-        (337, 291), (319, 284), (304, 274), (291, 259),
-    )),
-    ("西北内侧末点", "road", (
-        (284, 246), (278, 228), (272, 222), (263, 220), (239, 221),
-        (216, 221), (206, 224), (201, 232), (203, 242), (211, 255),
-        (220, 266), (216, 271), (192, 271), (165, 276), (141, 279),
-        (131, 278), (129, 270), (129, 255), (133, 236), (136, 219),
-        (143, 207),
-    )),
-)
+NORTHEAST_BRIDGE_ENTRY = atlas(565, 225)
+NORTHEAST_BRIDGE_EXIT = atlas(601, 302)
+NORTHEAST_BRIDGE_DECK = {NORTHEAST_BRIDGE_ENTRY, atlas(583, 260), atlas(596, 287), NORTHEAST_BRIDGE_EXIT}
+SOUTHEAST_BRIDGE_ENTRY = atlas(551, 479)
+SOUTHEAST_BRIDGE_EXIT = atlas(471, 480)
+SOUTHEAST_BRIDGE_DECK = {SOUTHEAST_BRIDGE_ENTRY, atlas(516, 480), atlas(476, 482), SOUTHEAST_BRIDGE_EXIT}
+BRIDGE_MARKERS = {
+    NORTHEAST_BRIDGE_ENTRY: "东北斜桥入口",
+    NORTHEAST_BRIDGE_EXIT: "东北斜桥驶出",
+    SOUTHEAST_BRIDGE_ENTRY: "东南桥东端入口",
+    SOUTHEAST_BRIDGE_EXIT: "东南桥西端驶出",
+}
+BRIDGE_EXITS = {NORTHEAST_BRIDGE_EXIT, SOUTHEAST_BRIDGE_EXIT}
+NORTHEAST_BRIDGE_APPROACH = atlas(552, 198)
+NORTHEAST_INNER_BANK_TURN = atlas(530, 166)
+SOUTHEAST_BRIDGE_APPROACH = atlas(558, 476)
+COURTYARD_RAMP = atlas(334, 396)
+COURTYARD_RAMP_FOOT = atlas(315, 411)
+COURTYARD_RAMP_SLOPE = atlas(323, 395)
+COURTYARD_PARK = atlas(356, 351)
+COURTYARD_EASTBOUND_TURN = atlas(354, 440)
+COURTYARD_NORTHBOUND_ENTRY = atlas(418, 395)
+COURTYARD_NORTHEAST_APPROACH = atlas(421, 319)
+BRIDGE_POINTS = NORTHEAST_BRIDGE_DECK | SOUTHEAST_BRIDGE_DECK
+EAST_BANK_BRIDGE_TURN = atlas(583, 459)
+CENTRAL_SOUTH_TURN = atlas(324, 527)
+SOUTHEAST_APPROACH = {atlas(572, 470), atlas(558, 476)}
+SHALLOW_WATER_EXIT = atlas(479, 188)
+
+
+def shallow_bank_recovery(position: Point) -> bool:
+    x, y = position
+    return .695 <= x <= .738 and .266 <= y <= .307
+
+
+WEST_CONNECTOR = {
+    atlas(231, 476), atlas(205, 418), atlas(203, 395), atlas(211, 319),
+}
+NORTH_CONNECTOR_TURN = {atlas(333, 202), atlas(365, 181), atlas(383, 199)}
+NARROW_ROAD_POINTS = SOUTHEAST_APPROACH | WEST_CONNECTOR | NORTH_CONNECTOR_TURN | {
+    atlas(453, 190), SHALLOW_WATER_EXIT,  # Straight approach into the inner bank before turning onto the bridge.
+    NORTHEAST_BRIDGE_APPROACH,
+    CENTRAL_SOUTH_TURN, atlas(324, 512), atlas(329, 510), COURTYARD_RAMP_FOOT, COURTYARD_RAMP_SLOPE, COURTYARD_RAMP,
+}
 
 
 def speed_profile_for_terrain(
@@ -205,12 +205,11 @@ def build_route(
     cruise_throttle_sec: float = 0.28,
     cruise_coast_sec: float = 0.22,
 ) -> list[RouteLeg]:
-    """Build the ordered patrol route legs starting from 南门 (GATE)."""
-    itinerary = MAIN_ROUTE + NORTHWEST_EXTENSION if include_northwest else MAIN_ROUTE
+    """Build the current route. Older callers may still pass include_northwest."""
     start_name = "南门"
     start_point = GATE
     legs: list[RouteLeg] = []
-    for index, (end_name, terrain, bends) in enumerate(itinerary, start=1):
+    for index, (end_name, terrain, bends) in enumerate(MAIN_ROUTE, start=1):
         points = (start_point, *(atlas(x, y) for x, y in bends))
         profile = speed_profile_for_terrain(
             terrain,
@@ -239,10 +238,8 @@ def south_exit_leg(legs: Sequence[RouteLeg]) -> RouteLeg:
     for leg in reversed(legs[entry:]):
         points.extend(reversed(leg.points[:-1]))
     # The southern junction joins the outgoing driveway at the first left branch.
-    points.extend((atlas(324, 513), atlas(324, 537)))
-    entry_bends = MAIN_ROUTE[0][2]
-    junction = entry_bends.index((310, 554))
-    points.extend(atlas(*p) for p in reversed(entry_bends[:junction + 1]))
+    points.extend((atlas(324, 527), atlas(324, 537), atlas(314, 550)))
+    points.extend(atlas(*p) for p in ((314, 558), (315, 589), (324, 603), (351, 619)))
     points.extend((GATE, SOUTH_APPROACH[-3], SOUTH_APPROACH[-4]))
     return RouteLeg(legs[-1].index + 1, legs[-1].to_name, "南门外土路", "road",
                     tuple(points), legs[0].speed_profile)

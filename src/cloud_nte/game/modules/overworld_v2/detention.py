@@ -86,7 +86,7 @@ async def detention_dialogue(game):
     )
 
 
-async def _confirm_fine_modal(game) -> int | None:
+async def _confirm_fine_modal(game, *, known_amount=None) -> int | None:
     """Confirm the `缴纳罚款 / 是否缴纳罚款，办理解除羁押手续？` modal popup when present."""
     find = getattr(game, "find", None)
     if not callable(find):
@@ -95,8 +95,13 @@ async def _confirm_fine_modal(game) -> int | None:
         return None
     modal_hits = await game.texts(FINE_MODAL_ROI)
     joined = "".join(normalized_text(hit.text) for hit in modal_hits if hit.score >= .75)
-    match = re.search(r"(\d{3,})", joined)
-    amount = int(match.group(1)) if match else 30000
+    match = re.search(r"(\d{1,3}(?:,\d{3})+|\d{3,})", joined)
+    amount = int(match.group(1).replace(",", "")) if match else known_amount
+    if not amount:
+        await safe_abort(game, "overworld_v2_detention_fine_unconfirmed", "罚款窗口未读到应缴金额")
+    if known_amount is not None and amount != known_amount:
+        await safe_abort(game, "overworld_v2_detention_fine_changed", "罚款确认金额与原对白不一致",
+                         state={"dialogue_amount": known_amount, "modal_amount": amount})
     confirm = await find(["确认", "确定"], FINE_MODAL_CONFIRM_ROI, score=.80)
     if confirm is not None:
         await game.tap(confirm.x, confirm.y, settle=1.0)
@@ -160,8 +165,6 @@ async def rest_after_intake(game, body):
 async def wait_for_release(game, amount):
     for _ in range(20):
         await game.frame(fresh=True)
-        if await _confirm_fine_modal(game) is not None:
-            continue
         if release_dialogue(await guard_dialogue_body(game)):
             await game.tap(.50, .84, settle=1.0)
         elif await game.map_ready():
@@ -228,7 +231,7 @@ async def pay_fine(game, body):
     await game.capture_evidence("overworld_v2_detention_fine", fresh=False, required=True)
     await game.tap(confirm.x, confirm.y, settle=.8)
     await game.frame(fresh=True)
-    await _confirm_fine_modal(game)
+    await _confirm_fine_modal(game, known_amount=amount)
     return amount
 
 

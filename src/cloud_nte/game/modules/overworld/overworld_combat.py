@@ -125,7 +125,7 @@ class FieldRotation(RotationPlanner):
             super().sent(decision, now)
 
 
-def enemy_anchor(scene):
+def enemy_anchor(scene, *, require_health_track=False):
     # Read the level tag over its health-track backing even when only a few
     # red pixels remain, or a purple shield covers most of the red fill.
     gray = cv2.cvtColor(scene, cv2.COLOR_BGR2GRAY)
@@ -138,12 +138,13 @@ def enemy_anchor(scene):
             targets.append((x + 12) / scene.shape[1])
     if targets:
         return min(targets, key=lambda point: abs(point - .5))
-    hostile = cv2.resize(template("hostile"), (18, 18))
-    scores = cv2.matchTemplate(gray, hostile, cv2.TM_CCOEFF_NORMED)
-    for y, x in zip(*np.where(scores >= .70)):
-        b, g, r = cv2.split(scene[y:y+18, x:x+18].astype(np.int16))
-        if np.mean((r > 170) & (g < r-12) & (b >= g-8) & (b < r+5) & (g > 68)) > .26:
-            return (x+9) / scene.shape[1]
+    if not require_health_track:
+        hostile = cv2.resize(template("hostile"), (18, 18))
+        scores = cv2.matchTemplate(gray, hostile, cv2.TM_CCOEFF_NORMED)
+        for y, x in zip(*np.where(scores >= .70)):
+            b, g, r = cv2.split(scene[y:y+18, x:x+18].astype(np.int16))
+            if np.mean((r > 170) & (g < r-12) & (b >= g-8) & (b < r+5) & (g > 68)) > .26:
+                return (x+9) / scene.shape[1]
     b, g, r = cv2.split(scene)
     mask = ((r > 175) & (g >= 18) & (g < 92) & (b >= 15) & (b < 110)).astype(np.uint8)
     components, _ = cv2.findContours(mask, cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_SIMPLE)
@@ -152,14 +153,21 @@ def enemy_anchor(scene):
         x, y, w, h = cv2.boundingRect(component)
         if not (8 <= w <= 95 and 1 <= h <= 6 and w >= h*3 and np.mean(mask[y:y+h, x:x+w]) >= .68):
             continue
-        if w >= 22 and h >= 2:
+        if not require_health_track and w >= 22 and h >= 2:
             return (x+w/2) / scene.shape[1]
         segments.append((x, y, w, h))
     # Thin health bars have regular dark divisions. Video compression can
     # shrink each red span to nine pixels, but preserves the adjacent spans.
     for x, y, w, h in segments:
-        if any(0 < xx - (x+w) < 13 and abs((yy+hh/2)-(y+h/2)) < 1.6
-               for xx, yy, _, hh in segments):
+        for xx, yy, ww, hh in segments:
+            gap = xx - (x + w)
+            if not (0 < gap < 13 and abs((yy+hh/2)-(y+h/2)) < 1.6):
+                continue
+            if require_health_track:
+                base = max(y + h, yy + hh)
+                backing = gray[base:base+2, x:xx+ww]
+                if gap > 8 or max(w, ww) > 2 * min(w, ww) or not backing.size or np.mean(backing < 83) < .80:
+                    continue
             return (x+w/2) / scene.shape[1]
     return None
 
