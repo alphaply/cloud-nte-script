@@ -111,7 +111,7 @@ class InspectionViewer:
     def __init__(self, browser, output, *, enabled=True, control=False, open_window=True):
         self.browser, self.output, self.enabled = browser, output, enabled
         self.control = InspectionControl(browser) if control else None
-        self.open_window = open_window or control
+        self.open_window = open_window
         self.frames_changed = threading.Condition()
         self.closed = False
         self.frame = None
@@ -264,7 +264,8 @@ class InspectionViewer:
                 pass
 
         # Compose publishes this optional read-only listener on host loopback.
-        port = int(os.environ.get("CLOUD_NTE_VIEWER_PORT", "0")) if not self.control else 0
+        variable = "CLOUD_NTE_CONTROL_PORT" if self.control else "CLOUD_NTE_VIEWER_PORT"
+        port = int(os.environ.get(variable, "0"))
         self.server = ThreadingHTTPServer(("0.0.0.0" if port else "127.0.0.1", port), Handler)
         self.thread = threading.Thread(target=self.server.serve_forever, daemon=True)
         self.thread.start()
@@ -283,7 +284,7 @@ class InspectionViewer:
                 self.window = BrowserSession(self.browser.chrome, self.output / "viewer-profile",
                                              headless=False, viewport={"width": 1280, "height": 720})
                 await self.window.__aenter__()
-            if self.control:
+            if self.control and self.window:
                 page = self.window.page
                 async def handle(source, event):
                     if source["frame"] != page.main_frame or page.url != self.url:
@@ -294,11 +295,11 @@ class InspectionViewer:
             if self.window:
                 await self.window.page.goto(self.url, wait_until="domcontentloaded")
             self.task = asyncio.create_task(self.capture(), name="inspection-view-only")
-            meta = {"url": self.url, "read_only": True, "control_window": bool(self.control)}
+            meta = {"url": self.url, "read_only": True, "control_window": bool(self.control and self.window)}
             if self.control_url:
                 meta["control_url"] = self.control_url
             (self.output / "viewer.json").write_text(json.dumps(meta, ensure_ascii=False), encoding="utf-8")
-            out = {"viewer": self.url, "read_only": True, "control_window": bool(self.control)}
+            out = {"viewer": self.url, "read_only": True, "control_window": meta["control_window"]}
             if self.control_url:
                 out["control_url"] = self.control_url
             print(json.dumps(out), flush=True)

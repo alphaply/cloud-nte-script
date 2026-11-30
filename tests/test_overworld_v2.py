@@ -3788,3 +3788,19 @@ async def test_gate_stall_uses_stopped_map_fixes_when_the_minimap_is_offset(monk
 
     recover.assert_awaited_once_with(game, initial_pose=(point, 0.), blocked=True, on_crossing=None)
     assert game.browser.input.key_downs == game.browser.input.key_ups == ["w"]
+
+async def test_gate_precision_ten_independent_rounds(monkeypatch):
+    game = _make_fake_game()
+    results = [dict(attempt=i, report=f"round-{i}.json", boarded=True, gate_measurement={
+        "position": [i * .001, .959], "position_error": i * .001,
+        "heading_error": i * .5, "passed": i <= 8,
+    }) for i in range(1, 11)]
+    attempt = AsyncMock(side_effect=results)
+    monkeypatch.setattr(workflow, "acceptance_round", attempt)
+    cmd = dict(stage="accept_boarding", execute=True, rounds=10, gate_only=True, measure_gate=True)
+    report = await workflow.survey(game, cmd)
+    assert attempt.await_count == 10
+    assert report["gate_precision"] == pytest.approx(dict(requested=10, measured=10, passed=8,
+        max_position_error=.010, max_heading_error=5., max_pair_distance=.009))
+    with pytest.raises(ValueError):
+        await workflow.survey(game, {**cmd, "hold_at_gate": True})

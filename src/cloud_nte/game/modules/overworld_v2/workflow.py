@@ -1752,6 +1752,26 @@ async def acceptance_round(game, cmd):
             if stopped_at := result["gate"].get("stopped_at"):
                 result["milestones_utc_epoch"]["fork_stop"] = epoch_offset + stopped_at
             save("gate_stopped")
+            if gate_only and cmd.get("measure_gate") is True:
+                from .recording import parked_pose
+
+                try:
+                    x, y, heading = await parked_pose(game)
+                except ValueError as exc:
+                    await safe_abort(game, "overworld_v2_gate_measurement", str(exc))
+                position_error = distance((x, y), (.511, .959))
+                heading_error = abs(angle_diff_deg(heading, 343.))
+                gate = result["gate"]
+                arrival_verified = bool(gate.get("stopped") and (gate.get("crossing") or {}).get("evidence"))
+                evidence = await game.capture_evidence(
+                    f"police_fork_measurement_{time.time_ns()}", frame=game.last_parked_world_map[2], required=True)
+                result["gate_measurement"] = {
+                    "position": [x, y], "heading": heading, "target": [.511, .959, 343.],
+                    "position_error": position_error, "heading_error": heading_error,
+                    "arrival_verified": arrival_verified, "map_evidence": evidence,
+                    "passed": arrival_verified and bool(evidence) and position_error <= .008 and heading_error <= 7.,
+                }
+                save("gate_measured")
             if gate_only and cmd.get("hold_at_gate") is True:
                 if cmd.get("brake_gate_probe") is True:
                     from .road_survey import sample_brake_gate
@@ -1909,8 +1929,13 @@ async def survey(game, command: dict | None) -> dict:
             if cmd.get("require_motion_probe") and not getattr(game.browser, "police_motion_profile", None):
                 raise TaskError("motion_probe_required", "请在本次诊断台先通过零星公路镜头和步行验证")
             rounds = int(cmd.get("rounds", 1))
-            if not 1 <= rounds <= 3:
-                raise ValueError("电话亭验收轮数范围为 1–3")
+            measuring = cmd.get("measure_gate") is True
+            if measuring and (cmd.get("gate_only") is not True or cmd.get("patrol")
+                              or (rounds > 1 and cmd.get("hold_at_gate"))):
+                raise ValueError("多轮停车定位验收需要只进南门并在每轮结束后消星")
+            limit = 10 if measuring else 3
+            if not 1 <= rounds <= limit:
+                raise ValueError(f"电话亭验收轮数范围为 1–{limit}")
             results = []
             for _ in range(rounds):
                 try:
@@ -1929,7 +1954,16 @@ async def survey(game, command: dict | None) -> dict:
                         "f_to_driver_seconds", "g_to_driver_seconds", "phone_to_driver_seconds",
                         "g_to_stop_seconds", "star_to_g_seconds", "g_to_side_visible_seconds", "g_to_beside_seconds",
                         "g_to_drive_row_seconds", "g_to_moving_seconds")} for r in results]
+            poses = [r["gate_measurement"] for r in results if r.get("gate_measurement")]
+            precision = {
+                "requested": rounds, "measured": len(poses), "passed": sum(p["passed"] for p in poses),
+                "max_position_error": max((p["position_error"] for p in poses), default=None),
+                "max_heading_error": max((p["heading_error"] for p in poses), default=None),
+                "max_pair_distance": max((distance(p["position"], q["position"])
+                                          for i, p in enumerate(poses) for q in poses[:i]), default=None),
+            } if measuring else None
             return {**results[-1], "stage": stage, "reports": [r["report"] for r in results],
+                    **({"gate_precision": precision} if measuring else {}),
                     "round_count": len(results), "boarded_count": sum(bool(r["boarded"]) for r in results),
                     "failed_count": sum(bool(r.get("failure")) for r in results),
                     "gate_stopped_count": sum(bool(r.get("gate", {}).get("stopped")) for r in results),

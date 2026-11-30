@@ -913,7 +913,7 @@ async def inspect(args):
 
                     while time.monotonic() < deadline:
                         lines = command_file.read_text(encoding="utf-8-sig").splitlines()
-                        if control and (control.quit_requested or viewer.window.page.is_closed()):
+                        if control and (control.quit_requested or (viewer.window and viewer.window.page.is_closed())):
                             return
                         if control and control.active:
                             if any(json.loads(line).get("type") == "quit" for line in lines[consumed:]):
@@ -1007,7 +1007,12 @@ if __name__ == "__main__":
                          help="Serve the read-only diagnostic URL without opening a window")
     display.add_argument("--control", action="store_true",
                          help="Open the diagnostic window with exclusive manual keyboard/mouse takeover")
+    display.add_argument("--control-url-only", action="store_true",
+                         help="Serve private control and read-only URLs without opening a diagnostic window")
     parser.add_argument("--interactive", action="store_true")
     parser.add_argument("--skip-basics", action="store_true")
     parser.add_argument("--no-pointer-lock", action="store_true")
-    asyncio.run(inspect(parser.parse_args()))
+    args = parser.parse_args()
+    if args.control_url_only:
+        args.control = args.viewer_url_only = True
+    asyncio.run(inspect(args))

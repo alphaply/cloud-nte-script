@@ -153,3 +153,15 @@ async def test_control_url_serves_interactive_console_and_schedules_primitive_ma
     finally:
         await viewer.__aexit__(None, None, None)
 
+
+async def test_control_url_without_window_publishes_separate_links(tmp_path, monkeypatch):
+    import json
+
+    monkeypatch.setenv("CLOUD_NTE_CONTROL_PORT", "0")
+    async with InspectionViewer(SimpleNamespace(), tmp_path, control=True, open_window=False) as viewer:
+        metadata = json.loads((tmp_path / "viewer.json").read_text("utf-8"))
+        assert viewer.window is None and metadata["control_window"] is False
+        async with httpx.AsyncClient() as client:
+            status = await client.post(metadata["control_url"] + "api", json={"type": "status"})
+            assert status.json()["ok"]
+            assert (await client.post(metadata["url"] + "api", json={"type": "take"})).status_code == 501
