@@ -13,7 +13,7 @@ import zipfile
 from pathlib import Path
 
 from filelock import FileLock
-from prepare_runtime import chrome_binary, file_sha, platform_target
+from prepare_runtime import chrome_binary, file_sha, move_prepared_directory, platform_target
 
 from cloud_nte import cli
 from cloud_nte.core.config import Settings
@@ -67,12 +67,12 @@ def node_toolchain(target):
             # Only replace our versioned tool directory once the download has verified.
             backup = Path(tmp) / "previous-node"
             if install.exists():
-                install.replace(backup)
+                move_prepared_directory(install, backup)
             try:
-                (Path(tmp) / dirname).replace(install)
+                move_prepared_directory(Path(tmp) / dirname, install)
             except OSError:
                 if backup.exists():
-                    backup.replace(install)
+                    move_prepared_directory(backup, install)
                 raise
     return str(bindir / npm_name), bindir
 
@@ -121,12 +121,12 @@ def build_frontend(target):
             raise ValueError("WebUI 构建缺少 index.html")
         backup = Path(tmp) / "previous-dist"
         if dist.exists():
-            dist.replace(backup)
+            move_prepared_directory(dist, backup)
         try:
-            built.replace(dist)
+            move_prepared_directory(built, dist)
         except OSError:
             if backup.exists():
-                backup.replace(dist)
+                move_prepared_directory(backup, dist)
             raise
     stamp.write_text(json.dumps({"source": source_hash, "output": fingerprint(dist, dist.rglob("*"))}))
 

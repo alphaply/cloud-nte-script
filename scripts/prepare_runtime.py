@@ -9,6 +9,7 @@ import shutil
 import stat
 import sys
 import tempfile
+import time
 import urllib.request
 import zipfile
 from pathlib import Path
@@ -32,6 +33,18 @@ def chrome_binary(runtime, target):
 def file_sha(path):
     with path.open("rb") as stream:
         return hashlib.file_digest(stream, "sha256").hexdigest()
+
+
+def move_prepared_directory(source, destination):
+    # Windows may briefly hold newly extracted executables open for scanning.
+    for delay in (0.1, 0.25, 0.5, 1, 2, 4):
+        try:
+            return source.rename(destination)
+        except PermissionError as error:
+            if getattr(error, "winerror", None) not in {5, 32, 33}:
+                raise
+            time.sleep(delay)
+    return source.rename(destination)
 
 
 def extract_browser(archive, destination):
@@ -82,12 +95,12 @@ def browser(runtime: Path, manifest: dict):
             raise ValueError("Invalid browser destination")
         backup = stage / "previous-browser"
         if destination.exists():
-            destination.replace(backup)
+            move_prepared_directory(destination, backup)
         try:
-            (unpacked / f"chrome-{target}").replace(destination)
+            move_prepared_directory(unpacked / f"chrome-{target}", destination)
         except BaseException:
             if backup.exists() and not destination.exists():
-                backup.replace(destination)
+                move_prepared_directory(backup, destination)
             raise
     manifest.update(chrome_archive_sha256=digest, platform=target,
                     chrome_binary_sha256=file_sha(executable))

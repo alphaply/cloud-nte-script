@@ -19,7 +19,11 @@ function Get-LocalUv {
         $ProgressPreference = 'SilentlyContinue'
         $url = 'https://github.com/astral-sh/uv/releases/download/0.8.14/uv-x86_64-pc-windows-msvc.zip'
         Invoke-WebRequest -UseBasicParsing -Uri $url -OutFile $zip
-        if ((Get-FileHash -LiteralPath $zip -Algorithm SHA256).Hash -ne '3f68ab95d2856e6b238e0e3f4255a723ccdc2cf1d4b8e53f5a4f5a47b645dc72') {
+        $sha = [Security.Cryptography.SHA256]::Create()
+        $stream = [IO.File]::OpenRead($zip)
+        try { $digest = [BitConverter]::ToString($sha.ComputeHash($stream)).Replace('-', '') }
+        finally { $stream.Dispose(); $sha.Dispose() }
+        if ($digest -ne '3f68ab95d2856e6b238e0e3f4255a723ccdc2cf1d4b8e53f5a4f5a47b645dc72') {
             throw 'The uv download failed its SHA-256 check. Run start.bat again.'
         }
         Add-Type -AssemblyName System.IO.Compression.FileSystem
