@@ -4,6 +4,7 @@ import { NButton, NInput, NTag, useMessage } from 'naive-ui'
 import { cloneData, instanceId, type ModuleCatalog, type ModuleDefinition, type ModuleInstance } from './plans'
 import { moduleSummary, type WeekPlan, type WeekSlot } from './weekPlan'
 import WeekModules from './WeekModules.vue'
+import ModuleIcon from './ModuleIcon.vue'
 
 const props = defineProps<{
   slot: WeekSlot
@@ -194,7 +195,7 @@ function handleModalApply(kind: string, params: Record<string, any>) {
         >
           <span class="drag-handle" title="拖拽调整顺序" aria-hidden="true">⋮⋮</span>
           <span class="order-num" :aria-label="`第 ${index + 1} 项`">{{ index + 1 }}</span>
-
+          <ModuleIcon :kind="module.kind" />
           <div class="configured-main">
             <div class="configured-title">
               <b>{{ defs[module.kind]?.name || module.kind }}</b>
@@ -278,6 +279,7 @@ function handleModalApply(kind: string, params: Record<string, any>) {
           class="candidate-row"
           :class="{ unavailable: def.available === false }"
         >
+          <ModuleIcon :kind="def.kind" />
           <div class="candidate-info">
             <div class="candidate-title">
               <strong>{{ def.name }}</strong>
@@ -573,6 +575,7 @@ function handleModalApply(kind: string, params: Record<string, any>) {
 @media (max-width: 600px) {
   .configured-row {
     flex-wrap: wrap;
+    gap: 7px;
   }
 
   .configured-actions {

@@ -7,6 +7,7 @@ import { dayLabels } from './schedule'
 import { applyDayToAllWeek, copyDay, createSlot, createUniformWeekSlots, moduleSummary, planForPreview, slotsForDays, weekdayIn, weekBody, type WeekArchive, type WeekPlan, type WeekSlot, type WeekTarget } from './weekPlan'
 import WeekModules from './WeekModules.vue'
 import SlotModuleList from './SlotModuleList.vue'
+import ModuleIcon from './ModuleIcon.vue'
 import WeekSlotEditor from './WeekSlotEditor.vue'
 import PlanEditor from './PlanEditor.vue'
 
@@ -300,7 +301,9 @@ async function estimate(){
         </NAlert>
         <NSelect v-if="slots.filter(runnable).length>1" v-model:value="runId" aria-label="选择执行时段" :options="slots.filter(runnable).map(s=>({value:s.id,label:(s.automatic?s.time:'手动')+' · '+s.name}))" @update:value="preview=''"/>
         <template v-if="runSlot"><h3 class="run-heading">{{runSlot.name}}（按以下顺序执行）</h3><ol class="week-run-list">
-          <li v-for="m in runSlot.modules.filter(m=>m.enabled)" :key="m.id">{{defs[m.kind]?.name}}<small>{{m.kind==='cloud_check'&&week.cloud_checked_today?'今日已检查，将跳过':moduleSummary(m,defs[m.kind])}}</small></li></ol>
+          <li v-for="m in runSlot.modules.filter(m=>m.enabled)" :key="m.id">
+            <span class="run-module"><ModuleIcon :kind="m.kind" /><span>{{defs[m.kind]?.name || m.kind}}<small>{{m.kind==='cloud_check'&&week.cloud_checked_today?'今日已检查，将跳过':moduleSummary(m,defs[m.kind])}}</small></span></span>
+          </li></ol>
           <p class="run-site-note">{{runSlot.modules.some(m=>m.enabled&&m.kind!=='cloud_check')?'本次将进入游戏，使用云时长。':'本次仅访问云游戏官网。'}}</p>
           <NButton v-if="runSlot.modules.some(m=>m.enabled&&m.kind==='stamina')" text :loading="previewBusy" @click="estimate">预估体力</NButton><p v-if="preview" class="run-site-note">{{preview}}</p>
         </template><p v-else>当天没有可执行的时段。</p>
@@ -728,6 +731,13 @@ async function estimate(){
 
 .week-run-list li {
   padding: 5px 0;
+}
+
+.run-module {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  vertical-align: middle;
 }
 
 .week-run-list small {

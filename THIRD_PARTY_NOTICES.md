@@ -1,5 +1,9 @@
 # 第三方代码与素材
 
+## WebUI 模块图标
+
+任务模块使用 Lucide 的 Vue 图标。构建后的 WebUI 随附原始许可。[Lucide](https://lucide.dev/) · [许可文本](frontend/public/licenses/lucide.txt)
+
 ## OK-NTE 粉爪路线
 
 `src/cloud_nte/game/modules/heist/routes/HeistEntrancePath.py`、`HeistPathA.py`、`HeistPathB.py`、`HeistPathC.py`，

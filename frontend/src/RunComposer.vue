@@ -5,6 +5,7 @@ import { api, type Account, type Run } from './api'
 import { cloneData, instanceId, type ModuleCatalog, type ModuleInstance } from './plans'
 import { moduleSummary, type WeekPlan } from './weekPlan'
 import WeekModules from './WeekModules.vue'
+import ModuleIcon from './ModuleIcon.vue'
 
 const props=defineProps<{accounts:Account[]; accountId:string; previous?:Run}>()
 const emit=defineEmits<{close:[]; open:[run:Run]}>()
@@ -74,7 +75,8 @@ async function run(){
       <ol v-else class="compose-list">
         <li v-for="(m,i) in modules" :key="m.id">
           <button class="edit-module" :disabled="sending" @click="edit={item:m}">
-            <b>{{definitions[m.kind]?.name || m.kind}}</b><span>{{definitions[m.kind]?.notice || moduleSummary(m,definitions[m.kind])}}</span>
+            <ModuleIcon :kind="m.kind" />
+            <b>{{definitions[m.kind]?.name || m.kind}}</b><small>{{definitions[m.kind]?.notice || moduleSummary(m,definitions[m.kind])}}</small>
           </button>
           <NButton text :disabled="sending||!canMove(i,-1)" :aria-label="'上移第'+(i+1)+'项'" @click="move(i,-1)">上移</NButton>
           <NButton text :disabled="sending||!canMove(i,1)" :aria-label="'下移第'+(i+1)+'项'" @click="move(i,1)">下移</NButton>
@@ -94,6 +96,7 @@ async function run(){
 label{display:grid;gap:6px;margin-bottom:20px}.n-empty{padding:20px 0 24px}
 .compose-list{padding:0;counter-reset:module}.compose-list li{display:flex;align-items:center;gap:12px;padding:10px 0;border-bottom:1px solid #dee5ef}
 .compose-list li:before{counter-increment:module;content:counter(module);color:#60738a;font-variant-numeric:tabular-nums}
-.edit-module{flex:1;min-width:0;display:grid;gap:4px;text-align:left;background:none;border:0;color:inherit;cursor:pointer}
-.edit-module span{font-size:12px;color:#60738a}
+.edit-module{flex:1;min-width:0;display:grid;grid-template-columns:auto 1fr;gap:3px 8px;text-align:left;background:none;border:0;color:inherit;cursor:pointer}
+.edit-module .module-icon{grid-row:span 2;align-self:center}
+.edit-module small{font-size:12px;color:var(--text-secondary)}
 </style>

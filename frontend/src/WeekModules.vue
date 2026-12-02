@@ -5,6 +5,7 @@ import { cloneData, type ModuleCatalog, type ModuleDefinition, type ModuleInstan
 import { TIMEZONE_OPTIONS } from './theme'
 import type { WeekPlan } from './weekPlan'
 import ModuleParameters from './ModuleParameters.vue'
+import ModuleIcon from './ModuleIcon.vue'
 
 const props = defineProps<{
   mode: 'add' | 'edit' | 'account'
@@ -196,12 +197,14 @@ function requestClose() {
     :show="true"
     preset="card"
     class="module-settings-modal"
-    :title="modalTitle"
     closable
     :mask-closable="true"
     :close-on-esc="true"
     @update:show="v => { if (!v) requestClose() }"
   >
+    <template #header>
+      <span class="module-heading"><ModuleIcon v-if="selected" :kind="selected.kind" />{{ modalTitle }}</span>
+    </template>
     <div class="modal-scroll-body">
       <div class="module-context">
         <span>{{ accountName }}</span>
@@ -242,8 +245,8 @@ function requestClose() {
             @click="choose(def)"
           >
             <span class="choice-top">
-              <strong>{{ def.name }}</strong>
-              <span>{{ common ? '编辑默认值' : def.fields.length ? '配置' : '添加' }} ›</span>
+              <strong class="module-heading"><ModuleIcon :kind="def.kind" />{{ def.name }}</strong>
+              <span class="choice-action">{{ common ? '编辑默认值' : def.fields.length ? '配置' : '添加' }} ›</span>
             </span>
             <span>{{ def.help?.summary }}</span>
             <small>{{ def.notice || def.requirement }}</small>
@@ -390,7 +393,14 @@ function requestClose() {
   color: var(--text);
 }
 
-.choice-top > span {
+.module-heading {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.choice-action {
+  flex: none;
   font-size: 12px;
   font-weight: 600;
   color: var(--accent);
