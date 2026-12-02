@@ -126,6 +126,13 @@ async def time_task(ctx: TaskContext, params: TimeParams):
     }
 
 
+async def cloud_balance_task(ctx: TaskContext, params: TimeParams):
+    site = CloudSite(ctx.browser)
+    await site.open()
+    snapshot = await site.account_balance(ctx.expected_uid)
+    return {"status": "succeeded", "message": "官网账户数据已更新", "_cloud_balance": snapshot}
+
+
 def available_budget(balance: dict, requested: int, allow_paid: bool) -> int:
     if allow_paid or (balance.get("membership_days") or 0) > 0:
         return requested
@@ -419,6 +426,10 @@ async def probe_task(ctx: TaskContext, params: ProbeParams):
 
 
 TASKS = {
+    "cloud_balance": {
+        "name": "更新账户数据", "description": "在官网大厅读取免费时长、付费时长和畅玩卡状态",
+        "params": TimeParams, "run": cloud_balance_task, "schedulable": False,
+    },
     "cloud_management": {
         "name": "云游戏检查", "description": "在官网按此账号的常用配置领取免费时长和临期礼包，每个自然日检查一次。",
         "params": CloudParams, "run": cloud_task, "schedulable": False,

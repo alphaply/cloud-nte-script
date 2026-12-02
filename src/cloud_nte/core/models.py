@@ -39,6 +39,8 @@ class Account(Base):
     week_settings: Mapped[dict] = mapped_column(JSON, default=dict)
     enabled: Mapped[bool] = mapped_column(Boolean, default=True)
     auth_status: Mapped[str] = mapped_column(String(32), default="unknown")
+    cloud_balance: Mapped[dict | None] = mapped_column(JSON, nullable=True)
+    notification_settings: Mapped[dict | None] = mapped_column(JSON, nullable=True)
     created_at: Mapped[float] = mapped_column(Float, default=time.time)
 
 
@@ -84,6 +86,14 @@ class RunEvent(Base):
     level: Mapped[str] = mapped_column(String(16), default="info")
     message: Mapped[str] = mapped_column(Text)
     details: Mapped[dict] = mapped_column(JSON, default=dict)
+
+
+class NotificationDelivery(Base):
+    __tablename__ = "notification_deliveries"
+    run_id: Mapped[str] = mapped_column(ForeignKey("runs.id", ondelete="CASCADE"), primary_key=True)
+    channel: Mapped[str] = mapped_column(String(16), primary_key=True)
+    revision: Mapped[str] = mapped_column(String(32))
+    status: Mapped[str] = mapped_column(String(16), index=True)
 
 
 class RoutinePlan(Base):

@@ -236,10 +236,11 @@ async function estimate(){
     <p v-if="error" role="alert">{{error}} <NButton @click="load(accountId)">重新加载</NButton></p>
     <p v-else-if="!week" role="status">正在读取周计划…</p>
     <template v-else-if="catalog && targets">
-      <div class="archive-bar">
+      <details class="week-archives">
+        <summary>整周存档 <span>{{ archives.length }} 份</span></summary>
+        <div class="archive-bar">
         <div class="archive-select">
-          <NTag size="small" :bordered="false" type="info">整周存档</NTag>
-          <NSelect v-model:value="archiveId" clearable filterable size="small" :disabled="archiveBusy"
+          <NSelect v-model:value="archiveId" aria-label="选择整周存档" clearable filterable size="small" :disabled="archiveBusy"
             :options="archives.map(a=>({value:a.id,label:`${a.name}（${a.slots.length} 个时段）`}))"
             placeholder="暂无整周存档，可先保存当前周配置"/>
         </div>
@@ -249,13 +250,14 @@ async function estimate(){
           <NButton v-if="archiveId" size="small" :disabled="archiveBusy||busy" @click="submitArchive(archiveId)">覆盖更新</NButton>
           <NButton v-if="archiveId" size="small" quaternary type="error" :disabled="archiveBusy||busy" @click="deleteSelectedArchive">删除</NButton>
         </div>
-      </div>
+        </div>
+      </details>
       <div class="week-strip" role="group" aria-label="选择星期">
         <button v-for="(label,i) in dayLabels" :key="label" :aria-pressed="day===i+1" :aria-label="label" @click="day=i+1;focusId=''">
           <b>{{label}}</b><small>{{week.slots.filter(s=>s.weekday===i+1).length || '休息'}}<span v-if="week.slots.some(s=>s.weekday===i+1)"> 个时段</span></small>
         </button>
       </div>
-      <div class="week-day-heading"><h2>{{dayLabels[day-1]}}<small>{{slots.length?'执行安排 · 改完一天可一键铺满全周':'休息日'}}</small></h2><div class="week-actions">
+      <div class="week-day-heading"><h2>{{dayLabels[day-1]}}<small>{{slots.length ? slots.length + ' 个时段' : '休息日'}}</small></h2><div class="week-actions">
         <NButton v-if="slots.length" size="small" secondary type="primary" @click="applyTodayToWholeWeek">一键应用当天到全周</NButton>
         <NButton v-if="slots.length" text size="small" @click="copyTargets=[]">复制到指定天…</NButton>
         <NButton v-if="!week.slots.length" size="small" secondary @click="fillUniformWeek">一键生成全周通用日常</NButton>
@@ -340,7 +342,12 @@ async function estimate(){
 }
 
 .week-account-bar {
-  padding-bottom: 18px;
+  flex-wrap: wrap;
+  padding: 16px;
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-radius: 12px;
+  margin-bottom: 12px;
 }
 
 .week-account {
@@ -360,6 +367,17 @@ async function estimate(){
   color: var(--accent);
   font-size: 23px;
 }
+
+.week-archives {
+  margin: 0 0 16px;
+  border-bottom: 1px solid var(--border);
+}
+.week-archives summary {
+  cursor: pointer;
+  padding: 8px 4px 12px;
+  font-weight: 600;
+}
+.week-archives summary span { font-size: 12px; font-weight: 400; color: var(--muted); margin-left: 6px; }
 
 .archive-bar {
   display: flex;

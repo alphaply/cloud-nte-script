@@ -224,6 +224,48 @@ async def test_game_hiding_home_does_not_invalidate_identity(chrome, tmp_path):
         assert await CloudSite(browser).require_identity("12345") == "12345"
 
 
+async def test_account_balance_reads_both_provider_layouts_without_clicking(chrome, tmp_path):
+    async with BrowserSession(chrome, tmp_path / "profile") as browser:
+        site = CloudSite(browser)
+        for hours, minutes, paid, vip, expected_status, days, expiry in [
+            (8, 25, 0, "畅玩卡（未开通）", "inactive", None, None),
+            (2, 32, 0, '畅玩卡 <span class="days">（6 天后到期）</span>', "active", 6, None),
+            (0, 0, 75, '<span class="days" title="2026-12-08 14:25">0 天后到期</span>', "active", 0, "2026-12-08 14:25"),
+            (0, 1, 0, "畅玩卡已过期", "expired", None, None),
+        ]:
+            await browser.page.set_content(f"""
+                <div class="login-after-panel"><div class="uid-panel"><span>12345</span></div>
+                <div class="vip-panel">{vip}</div>
+                <div class="duration-panel free">免费时长 <b data-name="hour">{hours}</b>小时
+                  <b data-name="minute">{minutes}</b>分钟</div>
+                <div>付费时长 {paid // 60} 小时 {paid % 60} 分钟</div>
+                <button>续费</button><button>购买</button><button>进入游戏</button></div>
+                <script>window.clicks=0;document.addEventListener('click',()=>window.clicks++)</script>""")
+            reading = await site.account_balance("12345")
+            assert reading["free_minutes"] == hours * 60 + minutes
+            assert reading["paid_minutes"] == paid
+            assert (reading["membership_status"], reading["membership_days"],
+                    reading["membership_expires_at"]) == (expected_status, days, expiry)
+            assert reading["observed_at"] == reading["checked_at"] and reading["uid"] == "12345"
+            assert await browser.page.evaluate("window.clicks") == 0
+        with pytest.raises(TaskError, match="UID"):
+            await site.account_balance("67890")
+        await browser.page.locator(".vip-panel").evaluate("""el => {
+            el.textContent = '畅玩卡';
+            el.insertAdjacentHTML('afterend', '<span>（到期时间 2026-12-08）</span>');
+        }""")
+        dated = await site.account_balance("12345")
+        assert dated["membership_expires_at"] == "2026-12-08" and dated["membership_days"] is None
+        await browser.page.get_by_text("付费时长", exact=False).last.evaluate("el => el.remove()")
+        assert (await site.balance(expected_uid="12345"))["paid_minutes"] is None
+        with pytest.raises(TaskError) as incomplete:
+            await site.account_balance("12345")
+        assert incomplete.value.code == "balance_unknown"
+        await browser.page.locator(".login-after-panel").evaluate("el => el.hidden = true")
+        with pytest.raises(TaskError):
+            await site.balance(expected_uid="12345")
+
+
 async def test_entry_selects_recommended_node_before_video(chrome, tmp_path):
     async with BrowserSession(chrome, tmp_path / "profile") as browser:
         await browser.page.set_content("""<div class="login-after-panel"><div class="uid-panel"><span>12345</span></div></div>

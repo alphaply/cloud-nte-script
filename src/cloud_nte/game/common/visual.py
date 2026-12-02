@@ -68,6 +68,11 @@ def merge_marker_scales(hits: list[TextHit]) -> list[TextHit]:
     return kept
 
 
+def pixel_roi(region: Region, frame_width: int, frame_height: int) -> tuple[int, int, int, int]:
+    x, y, width, height = region
+    return int(x * frame_width), int(y * frame_height), int(width * frame_width), int(height * frame_height)
+
+
 @dataclass
 class GameFrame:
     pixels: object
@@ -76,6 +81,16 @@ class GameFrame:
     height: int
     captured_at: float
     regions: dict[Region, list[TextHit]] = field(default_factory=dict)
+    video_frames: int | None = None
+
+    def reuse_regions(self, previous: "GameFrame"):
+        if (self.width, self.height) != (previous.width, previous.height):
+            return
+        for region, hits in previous.regions.items():
+            x, y, width, height = pixel_roi(region, self.width, self.height)
+            crop = (slice(y, y + height), slice(x, x + width))
+            if (self.pixels[crop] == previous.pixels[crop]).all():
+                self.regions[region] = hits
 
 
 class VisualGame:
@@ -107,19 +122,14 @@ class VisualGame:
             data = await self.browser.frames.capture(game_only=True)
             pixels = self.vision.decode(data)
             height, width = pixels.shape[:2]
-            self.current = GameFrame(pixels, data, width, height, time.monotonic())
+            self.current = GameFrame(pixels, data, width, height, time.monotonic(),
+                                     video_frames=self.last_video[1] if self.last_video else None)
         return self.current
 
     async def texts(self, region: Region = FULL, *, fresh=False) -> list[TextHit]:
         frame = await self.frame(fresh=fresh)
         if region not in frame.regions:
-            x, y, width, height = region
-            roi = (
-                int(x * frame.width),
-                int(y * frame.height),
-                int(width * frame.width),
-                int(height * frame.height),
-            )
+            roi = pixel_roi(region, frame.width, frame.height)
             recognized = await asyncio.to_thread(self.vision.text, frame.pixels, roi)
             frame.regions[region] = [
                 TextHit(
@@ -385,13 +395,37 @@ class VisualGame:
         return hits
 
     async def wait_text(
-        self, labels: str | list[str], region: Region = FULL, *, timeout=20, contains=False
+        self, labels: str | list[str], region: Region = FULL, *, timeout=20, contains=False,
+        after_frame: GameFrame | None = None,
     ) -> TextHit:
-        deadline = time.monotonic() + timeout
+        started = time.monotonic()
+        deadline = started + timeout
+        unchanged = misses = 0
         while time.monotonic() < deadline:
-            hit = await self.find(labels, region, fresh=True, contains=contains)
+            if after_frame is not None:
+                current = await self.frame(fresh=True)
+                if current.data == after_frame.data:
+                    unchanged += 1
+                    await asyncio.sleep(0.6)
+                    continue
+            hit = await self.find(labels, region, fresh=after_frame is None, contains=contains)
             if hit:
+                if after_frame is not None:
+                    self.ctx.emit({"type": "metric", "details": {
+                        "transition_unchanged_captures": unchanged,
+                        "transition_ocr_misses": misses,
+                        "transition_video_frame": current.video_frames,
+                        "transition_wait_ms": round((time.monotonic() - started) * 1000),
+                    }})
                 return hit
+            if after_frame is not None:
+                from cloud_nte.game.common.account_guard import (
+                    NOTICE_REGION,
+                    stop_if_account_in_use,
+                )
+
+                misses += 1
+                await stop_if_account_in_use(self, await self.texts(NOTICE_REGION))
             await asyncio.sleep(0.6)
         raise TaskError(
             "game_page_not_recognized",
@@ -508,12 +542,26 @@ class VisualGame:
             await asyncio.sleep(1)
         raise TaskError("map_not_ready", "等待地图超时，已停止后续操作")
 
-    async def ensure_map(self):
+    async def ensure_map(self, *, reuse_map=False):
         from cloud_nte.game.common.screen_recovery import close_known_dialog
 
         last_screen, repetitions = None, 0
-        for _ in range(6):
-            self.current = None
+        for attempt in range(6):
+            if reuse_map and attempt == 0 and self.current is not None:
+                previous = self.current
+                fresh = await self.frame(fresh=True)
+                fresh.reuse_regions(previous)
+                self.ctx.emit({
+                    "type": "metric",
+                    "details": {
+                        "handoff_reused_ocr_regions": len(fresh.regions),
+                        "handoff_previous_video_frame": previous.video_frames,
+                        "handoff_current_video_frame": fresh.video_frames,
+                        "handoff_capture_gap_ms": round((fresh.captured_at - previous.captured_at) * 1000),
+                    },
+                })
+            else:
+                self.current = None
             # Some cloud-game dialogs ignore Escape. Their explicit cancel
             # action takes priority over the world HUD visible underneath.
             screen = await close_known_dialog(self)

@@ -192,7 +192,8 @@ export interface paths {
         delete?: never;
         options?: never;
         head?: never;
-        patch?: never;
+        /** Update Module Default */
+        patch: operations["update_module_default_api_v1_accounts__account_id__week_plan_patch"];
         trace?: never;
     };
     "/api/v1/accounts/{account_id}/week-plan/archives": {
@@ -311,6 +312,76 @@ export interface paths {
         /** Save Vision Llm */
         put: operations["save_vision_llm_api_v1_settings_vision_llm_put"];
         post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/settings/notifications": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Global Settings */
+        get: operations["global_settings_api_v1_settings_notifications_get"];
+        /** Save Global */
+        put: operations["save_global_api_v1_settings_notifications_put"];
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/accounts/{account_id}/notifications": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Account Settings */
+        get: operations["account_settings_api_v1_accounts__account_id__notifications_get"];
+        /** Save Account */
+        put: operations["save_account_api_v1_accounts__account_id__notifications_put"];
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/settings/notifications/test": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Test Global */
+        post: operations["test_global_api_v1_settings_notifications_test_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/accounts/{account_id}/notifications/test": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Test Account */
+        post: operations["test_account_api_v1_accounts__account_id__notifications_test_post"];
         delete?: never;
         options?: never;
         head?: never;
@@ -924,6 +995,7 @@ export interface components {
             id: string;
             /** Auth Status */
             auth_status: string;
+            cloud_balance?: components["schemas"]["CloudBalanceView"] | null;
             /** Created At */
             created_at: number;
         };
@@ -1089,6 +1161,29 @@ export interface components {
              * @default true
              */
             prefer_fast_team: boolean;
+        };
+        /** CloudBalanceView */
+        CloudBalanceView: {
+            /** Free Minutes */
+            free_minutes?: number | null;
+            /** Paid Minutes */
+            paid_minutes?: number | null;
+            /**
+             * Membership Status
+             * @default unknown
+             * @enum {string}
+             */
+            membership_status: "active" | "inactive" | "expired" | "unknown";
+            /** Membership Days */
+            membership_days?: number | null;
+            /** Membership Expires At */
+            membership_expires_at?: string | null;
+            /** Observed At */
+            observed_at?: number | null;
+            /** Checked At */
+            checked_at: number;
+            /** Refresh Error */
+            refresh_error?: string | null;
         };
         /** CloudParams */
         CloudParams: {
@@ -1416,6 +1511,12 @@ export interface components {
             /** Token */
             token: string;
         };
+        /** ModuleDefaultEdit */
+        ModuleDefaultEdit: {
+            /** Revision */
+            revision: string;
+            module: components["schemas"]["ModuleInstance"];
+        };
         /** ModuleInstance */
         ModuleInstance: {
             /** Id */
@@ -1436,6 +1537,72 @@ export interface components {
             params?: {
                 [key: string]: unknown;
             };
+        };
+        /** NotificationEdit */
+        NotificationEdit: {
+            /**
+             * Mode
+             * @default off
+             * @enum {string}
+             */
+            mode: "inherit" | "off" | "custom";
+            /** Channels */
+            channels?: ("serverchan" | "pushplus" | "webhook")[];
+            /** Events */
+            events?: ("succeeded" | "partial" | "failed" | "waiting_login" | "interrupted" | "cancelled" | "skipped")[];
+            /**
+             * Webhook Method
+             * @default POST
+             * @enum {string}
+             */
+            webhook_method: "POST" | "PUT" | "PATCH";
+            /**
+             * Webhook Format
+             * @default json
+             * @enum {string}
+             */
+            webhook_format: "json" | "text";
+            /** Serverchan Key */
+            serverchan_key?: string | null;
+            /** Pushplus Token */
+            pushplus_token?: string | null;
+            /** Webhook Url */
+            webhook_url?: string | null;
+            /** Webhook Headers */
+            webhook_headers?: string | null;
+            /** Webhook Body */
+            webhook_body?: string | null;
+        };
+        /** NotificationView */
+        NotificationView: {
+            /**
+             * Mode
+             * @default off
+             * @enum {string}
+             */
+            mode: "inherit" | "off" | "custom";
+            /** Channels */
+            channels?: ("serverchan" | "pushplus" | "webhook")[];
+            /** Events */
+            events?: ("succeeded" | "partial" | "failed" | "waiting_login" | "interrupted" | "cancelled" | "skipped")[];
+            /**
+             * Webhook Method
+             * @default POST
+             * @enum {string}
+             */
+            webhook_method: "POST" | "PUT" | "PATCH";
+            /**
+             * Webhook Format
+             * @default json
+             * @enum {string}
+             */
+            webhook_format: "json" | "text";
+            /** Configured */
+            configured: {
+                [key: string]: boolean;
+            };
+            /** Global Channels */
+            global_channels: ("serverchan" | "pushplus" | "webhook")[];
         };
         /** OverworldConfig */
         OverworldConfig: {
@@ -2574,6 +2741,41 @@ export interface operations {
             };
         };
     };
+    update_module_default_api_v1_accounts__account_id__week_plan_patch: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                account_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["ModuleDefaultEdit"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["WeekView"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
     save_week_archive_api_v1_accounts__account_id__week_plan_archives_post: {
         parameters: {
             query?: never;
@@ -2839,6 +3041,176 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["VisionLLMView"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    global_settings_api_v1_settings_notifications_get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["NotificationView"];
+                };
+            };
+        };
+    };
+    save_global_api_v1_settings_notifications_put: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["NotificationEdit"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["NotificationView"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    account_settings_api_v1_accounts__account_id__notifications_get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                account_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["NotificationView"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    save_account_api_v1_accounts__account_id__notifications_put: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                account_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["NotificationEdit"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["NotificationView"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    test_global_api_v1_settings_notifications_test_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": unknown;
+                };
+            };
+        };
+    };
+    test_account_api_v1_accounts__account_id__notifications_test_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                account_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": unknown;
                 };
             };
             /** @description Validation Error */

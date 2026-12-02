@@ -396,25 +396,72 @@ class CloudSite:
             > 0
         )
 
-    async def balance(self) -> dict:
-        return await self.page.evaluate("""() => {
-            const root=document.querySelector('.login-after-panel');
-            const number=(selector)=>{
-                const text=root?.querySelector(selector)?.textContent.trim();
-                return /^\\d+$/.test(text || '') ? Number(text) : null;
+    async def balance(self, *, expected_uid: str | None = None) -> dict:
+        # Take identity and all balances from one visible DOM snapshot. The home
+        # panel also exists underneath an active game and can contain old values.
+        reading = await self.page.evaluate(r"""() => {
+            const visible = el => !!el?.getClientRects().length && getComputedStyle(el).visibility === 'visible';
+            const root = [...document.querySelectorAll('.login-after-panel')].find(visible);
+            const text = el => visible(el) ? el.innerText.trim() : '';
+            const lobbyText = text(root);
+            const rows = [...(root?.querySelectorAll('.duration-panel') || [])].filter(visible);
+            function duration(label, selector) {
+                const row = rows.find(el => el.matches(selector)) || rows.find(el => text(el).includes(label));
+                const hour = text(row?.querySelector('[data-name="hour"]'));
+                const minute = text(row?.querySelector('[data-name="minute"]'));
+                if (/^\d+$/.test(hour) && /^\d+$/.test(minute)) return Number(hour) * 60 + Number(minute);
+                // The desktop and compact layouts display the same labelled units.
+                const match = lobbyText.match(new RegExp(label + '\\s*(\\d+)\\s*小时\\s*(\\d+)\\s*分钟'));
+                return match ? Number(match[1]) * 60 + Number(match[2]) : null;
+            }
+            const vip = [...(root?.querySelectorAll('.vip-panel') || [])].find(visible);
+            const daysLabel = vip?.querySelector('.days');
+            // On compact layouts the expiry is a sibling of the card badge.
+            const cardHeader = lobbyText.split('畅玩卡')[1]?.split(/月卡特权|剩余时长|免费时长|续费|购买/)[0] || '';
+            const vipText = text(vip) + ' ' + cardHeader.slice(0, 160);
+            const expiryText = [vipText, visible(daysLabel) ? daysLabel.title : '', vip?.title || ''].join(' ');
+            const days = text(daysLabel).match(/(\d+)\s*天/) || vipText.match(/(\d+)\s*天后?到期|剩余\s*(\d+)\s*天/);
+            const expiry = expiryText.match(/20\d{2}[-/.年]\d{1,2}[-/.月]\d{1,2}日?(?:[ T]\d{1,2}:\d{2}(?::\d{2})?)?/);
+            let status = 'unknown';
+            if (/未开通|未激活/.test(vipText)) status = 'inactive';
+            else if (/已过期|已到期/.test(vipText)) status = 'expired';
+            else if (days || expiry || /已开通|生效中|今天到期/.test(vipText)) status = 'active';
+            let remainingDays = null;
+            if (status === 'active' && days) remainingDays = Number(days[1] || days[2]);
+            else if (status === 'active' && /今天到期/.test(vipText)) remainingDays = 0;
+            const award = document.querySelector('.first-login-panel');
+            return {
+                uid: text(root?.querySelector('.uid-panel span')),
+                free_minutes: duration('免费时长', '.free'),
+                paid_minutes: duration('付费时长', '.paid, .pay, .charge'),
+                membership_status: status, membership_days: remainingDays,
+                membership_expires_at: expiry?.[0] || null,
+                award_notice_observed: visible(award), award_minutes: text(award?.querySelector('.duration')) || null
             };
-            const hours=number('.duration-panel.free [data-name="hour"]');
-            const minutes=number('.duration-panel.free [data-name="minute"]');
-            const vip=root?.querySelector('.vip-panel .days');
-            const vipText=vip?.getClientRects().length ? vip.textContent.trim() : '';
-            const days=vipText.match(/(\\d+)\\s*天/);
-            const award=document.querySelector('.first-login-panel');
-            const awardVisible=!!award?.getClientRects().length;
-            return {free_minutes:hours!==null&&minutes!==null?hours*60+minutes:null,
-                membership_days:days?Number(days[1]):null,
-                award_notice_observed:awardVisible,
-                award_minutes:awardVisible?award.querySelector('.duration')?.textContent.trim():null};
         }""")
+        uid = reading.pop("uid")
+        if expected_uid is not None and uid != expected_uid:
+            raise TaskError("account_mismatch", "官网余额不属于当前绑定账号", "waiting_login")
+        return reading
+
+    async def account_balance(self, expected_uid: str | None) -> dict:
+        """Read only the signed-in lobby, without entering a game or redeeming anything."""
+        identity = await self.require_identity(expected_uid)
+        await self.page.locator(".login-after-panel:visible").first.wait_for(timeout=3000)
+        for attempt in range(5):
+            value = await self.balance(expected_uid=identity)
+            if (value["free_minutes"] is not None and value["paid_minutes"] is not None
+                    and value["membership_status"] != "unknown"):
+                break
+            if attempt < 4:
+                await asyncio.sleep(.25)
+        else:
+            raise TaskError("balance_unknown", "官网尚未完整显示免费时长、付费时长和畅玩卡状态")
+        fields = {k: value[k] for k in (
+            "free_minutes", "paid_minutes", "membership_status", "membership_days", "membership_expires_at",
+        )}
+        now = time.time()
+        return {"uid": identity, "checked_at": now, "observed_at": now, **fields}
 
     async def ready_balance(self) -> dict:
         for _ in range(30):

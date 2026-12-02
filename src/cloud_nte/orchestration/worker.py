@@ -37,9 +37,11 @@ def worker_main(spec: dict, events, commands, cancel):
 
     artifact = None
     acknowledgements = {}
+    balance_update = None
+    collecting_balance = False
 
     async def execute():
-        nonlocal artifact
+        nonlocal artifact, balance_update, collecting_balance
         params = TASKS[spec["task_id"]]["params"].model_validate(spec["params"])
         async with BrowserSession(
             Path(spec["chrome"]), Path(spec["profile"]), spec["headless"]
@@ -188,12 +190,20 @@ def worker_main(spec: dict, events, commands, cancel):
             services = [asyncio.create_task(monitor())]
             if spec.get("preview_channels"):
                 services.append(asyncio.create_task(serve_frames(browser, *spec["preview_channels"])))
+            identity = ctx.expected_uid
             try:
-                return await TASKS[spec["task_id"]]["run"](ctx, params)
-            except Exception:
+                result = await TASKS[spec["task_id"]]["run"](ctx, params)
+                if spec["task_id"] == "login":
+                    identity = result.get("identity")
+                if result.get("status") in {"waiting_login", "cancelled", "interrupted"}:
+                    identity = None
+                return result
+            except Exception as exc:
+                if isinstance(exc, TaskError) and exc.status == "waiting_login":
+                    identity = None
                 # Only game pixels belonging to the verified account may be saved.
                 # Login pages, input fields and CAPTCHA frames are never retained.
-                if spec["task_id"] not in {"login", "manual_play"} and spec.get("expected_uid"):
+                if spec["task_id"] not in {"login", "manual_play", "cloud_balance"} and identity:
                     try:
                         site = CloudSite(browser)
                         if await site.identity() == spec["expected_uid"]:
@@ -205,6 +215,22 @@ def worker_main(spec: dict, events, commands, cancel):
                         pass
                 raise
             finally:
+                if (identity and spec["task_id"] != "cloud_balance" and not cancel.is_set()
+                        and not asyncio.current_task().cancelling()):
+                    collecting_balance = True
+                    try:
+                        async with asyncio.timeout(7):
+                            site = CloudSite(browser)
+                            if browser.page.url != "about:blank":
+                                await site.page.locator(".login-after-panel:visible").first.wait_for(timeout=2500)
+                                await site.require_identity(identity)
+                            # Reload the lobby after logout from the game stream.
+                            # Its hidden pre-run DOM may still carry the opening balance.
+                            await site.open()
+                            balance_update = await site.account_balance(identity)
+                    except Exception:
+                        balance_update = {"uid": identity, "checked_at": time.time(),
+                                          "refresh_error": "本次未能从官网更新账户数据"}
                 for service in services:
                     service.cancel()
                 await asyncio.gather(*services, return_exceptions=True)
@@ -218,7 +244,7 @@ def worker_main(spec: dict, events, commands, cancel):
             if cancel.is_set():
                 reason = "cancelled"
                 break
-            if time.monotonic() >= deadline:
+            if time.monotonic() >= deadline and not collecting_balance:
                 reason = "timeout"
                 break
             await asyncio.sleep(0.1)
@@ -245,4 +271,11 @@ def worker_main(spec: dict, events, commands, cancel):
         }
     if artifact:
         result["artifact"] = artifact
+    if balance_update is not None:
+        result["_cloud_balance"] = balance_update
+    elif spec.get("expected_uid") and "_cloud_balance" not in result:
+        result["_cloud_balance"] = {
+            "uid": spec["expected_uid"], "checked_at": time.time(),
+            "refresh_error": "本次未能从官网更新账户数据",
+        }
     emit({"type": "result", "result": result})

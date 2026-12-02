@@ -20,6 +20,7 @@ from cloud_nte.core.models import (
     AccountAutomation,
     AccountShare,
     CloudReceipt,
+    NotificationDelivery,
     RoutinePlan,
     Run,
     RunEvent,
@@ -32,7 +33,7 @@ SHARE_COOKIE = "cloud_nte_account"
 account_scope: ContextVar[str | None] = ContextVar("account_scope", default=None)
 share_scope: ContextVar[dict | None] = ContextVar("share_scope", default=None)
 SHARED_TASKS = {"login", "daily_routine", "routine_plan", "stamina_farm", "weekly_boss",
-                "city_vitality", "cloud_time", "cloud_management", "account_status",
+                "city_vitality", "cloud_time", "cloud_management", "cloud_balance", "account_status",
                 "cultivation_plan", "gift_inventory"}
 
 
@@ -47,6 +48,9 @@ def scope_queries(execute_state):
                                             include_aliases=True))
     options.append(with_loader_criteria(
         RunEvent, RunEvent.run_id.in_(select(Run.id).where(Run.account_id == account_id)),
+        include_aliases=True))
+    options.append(with_loader_criteria(
+        NotificationDelivery, NotificationDelivery.run_id.in_(select(Run.id).where(Run.account_id == account_id)),
         include_aliases=True))
     execute_state.statement = execute_state.statement.options(*options)
 
@@ -63,7 +67,7 @@ def scope_writes(db, *_):
             allowed = obj.account_id == account_id
             if isinstance(obj, (Run, Schedule)):
                 allowed = allowed and obj.task_id in SHARED_TASKS
-        elif isinstance(obj, RunEvent):
+        elif isinstance(obj, (RunEvent, NotificationDelivery)):
             allowed = db.get(Run, obj.run_id) is not None
         else:
             allowed = False
@@ -110,6 +114,10 @@ def allowed_path(path, method):
         return not (method in {"POST", "DELETE"} and route.count("/") == 2)
     if re.fullmatch(r"/runs/[a-f0-9]{32}", route) and method == "DELETE":
         return True
+    if re.fullmatch(r"/accounts/[a-f0-9]{32}/notifications", route):
+        return method in {"GET", "PUT"}
+    if re.fullmatch(r"/accounts/[a-f0-9]{32}/notifications/test", route):
+        return method == "POST"
     if re.fullmatch(r"/runs(?:/[a-f0-9]{32}(?:/(?:cancel|retry|events|stream|artifact|control|preview|metrics|modules))?)?", route):
         return method in {"GET", "POST", "WEBSOCKET"}
     if re.fullmatch(r"/schedules(?:/[a-f0-9]{32})?", route):

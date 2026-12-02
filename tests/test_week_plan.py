@@ -53,6 +53,30 @@ def test_shared_defaults_copy_on_insert_and_confirmation_checks_version(client, 
     assert client.put(shared + f"/accounts/{other['id']}/week-plan", json=update).status_code == 404
 
 
+def test_account_card_default_patch_preserves_slots_schedules_and_other_accounts(client, account):
+    from tests.test_sharing import share
+
+    _, shared = share(client, account["id"])
+    path = shared + f"/accounts/{account['id']}/week-plan"
+    week = client.get(path).json()
+    draft = edit(week)
+    draft["slots"] = [dict(id=uuid4().hex, weekday=2, name="收菜", time="09:15", automatic=True,
+                           defaults=week["base"], modules=[{"kind": "coffee"}])]
+    saved = client.put(path, json=draft).json()
+    schedules = client.get(shared + "/schedules").json()
+    patch = {"revision": saved["revision"], "module": {"kind": "coffee", "params": {"coffee_wait_seconds": 61}}}
+    response = client.patch(path, json=patch)
+    assert response.is_success, response.text
+    updated = response.json()
+    assert updated["module_defaults"] == {**saved["module_defaults"], "coffee": {"coffee_wait_seconds": 61}}
+    assert updated["slots"] == saved["slots"] and updated["sources"] == saved["sources"]
+    assert updated["revision"] != saved["revision"]
+    assert client.get(shared + "/schedules").json() == schedules
+    assert client.patch(path, json=patch).status_code == 409
+    other = client.post("/api/v1/accounts", json={"name": "乙"}).json()
+    assert client.patch(shared + f"/accounts/{other['id']}/week-plan", json=patch).status_code == 404
+
+
 def test_week_slots_have_own_times_defaults_and_queued_snapshots(client, account, app):
     path = f"/api/v1/accounts/{account['id']}/week-plan"
     week = client.get(path).json()

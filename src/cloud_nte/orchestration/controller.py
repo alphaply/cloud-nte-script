@@ -18,6 +18,12 @@ from sqlalchemy import event as db_event
 
 from cloud_nte.core.models import Account, Run, RunEvent, Schedule
 from cloud_nte.core.process_guard import ProcessGuard, isolated_worker
+from cloud_nte.core.schemas import CloudBalanceView
+from cloud_nte.orchestration.notifications import (
+    dispatch_notifications,
+    enqueue_notifications,
+    recover_deliveries,
+)
 from cloud_nte.orchestration.progress import recover_progress
 from cloud_nte.orchestration.tasks import TASKS, validate_task
 from cloud_nte.orchestration.worker import worker_main
@@ -138,6 +144,7 @@ class Controller:
 
     def recover(self):
         with self.sessions.begin() as db:
+            recover_deliveries(db)
             for run in db.scalars(select(Run).where(Run.status == "running")):
                 run.status = "interrupted"
                 run.finished_at = time.time()
@@ -150,6 +157,7 @@ class Controller:
                     },
                 )
                 self.event(db, run.id, "恢复检测：上次执行已中断，未自动重放游戏操作", "warning")
+                enqueue_notifications(db, run)
 
     def start(self):
         self.recover()
@@ -161,6 +169,8 @@ class Controller:
             coalesce=True,
             misfire_grace_time=10,
         )
+        self.scheduler.add_job(dispatch_notifications, "interval", args=[self.sessions], seconds=2,
+                               max_instances=1, coalesce=True)
         self.scheduler.start()
 
     def enqueue(self, db, account_id, task_id, params, source="manual", dedupe_key=None, due=None):
@@ -272,6 +282,7 @@ class Controller:
         if run.status == "queued":
             run.status = "cancelled"
             run.finished_at = time.time()
+            enqueue_notifications(db, run)
         self.event(db, run.id, "已请求取消任务")
 
     def delete_queued(self, db, run: Run):
@@ -307,6 +318,8 @@ class Controller:
                 pass  # Disabled or already busy: next occurrence remains scheduled.
 
     def finish(self, db, run, result):
+        result = dict(result)
+        balance = result.pop("_cloud_balance", None)
         status = result.get("status", "failed")
         if status not in TERMINAL:
             status = "failed"
@@ -325,6 +338,22 @@ class Controller:
             if run.task_id == "login" and result.get("identity"):
                 account.expected_uid = account.expected_uid or result["identity"]
             account.auth_status = "ready"
+        if balance is None and run.task_id == "cloud_balance" and status in {"failed", "waiting_login", "interrupted"}:
+            balance = {"uid": account.expected_uid, "checked_at": run.finished_at,
+                       "refresh_error": "本次未能从官网更新账户数据"}
+        if isinstance(balance, dict) and account.expected_uid and balance.get("uid") == account.expected_uid:
+            previous = account.cloud_balance or {}
+            snapshot = {k: v for k, v in balance.items() if k != "uid"}
+            if snapshot.get("refresh_error"):
+                snapshot = {**previous, "checked_at": snapshot.get("checked_at"),
+                            "refresh_error": snapshot["refresh_error"]}
+            try:
+                checked = CloudBalanceView.model_validate(snapshot)
+            except ValidationError:
+                pass  # A malformed optional reading must never lose the main task result.
+            else:
+                if checked.checked_at >= previous.get("checked_at", 0):
+                    account.cloud_balance = checked.model_dump()
         event_details = {"status": status}
         if status == "failed":
             evidence = result.get("evidence") if isinstance(result.get("evidence"), dict) else {}
@@ -349,6 +378,8 @@ class Controller:
             "error" if status == "failed" else "info",
             event_details,
         )
+
+        enqueue_notifications(db, run)
 
     def drain_events(self, db, run, active):
         # This also runs during shutdown: receipts can arrive after the last

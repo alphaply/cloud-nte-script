@@ -1,0 +1,244 @@
+import asyncio
+import json
+import threading
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from urllib.parse import parse_qs
+
+import pytest
+from sqlalchemy import select
+
+from cloud_nte.core.models import NotificationDelivery, Run, RunEvent
+from cloud_nte.orchestration import notifications
+from cloud_nte.runtime import notifications as transport
+from tests.test_sharing import share
+
+GLOBAL = "/api/v1/settings/notifications"
+FIELDS = {
+    "title": "测试标题",
+    "content": '甲说“好”\n"乙"',
+    "account": "账号甲",
+    "task": "收菜",
+    "status": "succeeded",
+    "run_id": "sample",
+}
+
+
+def test_modes_tokens_and_share_boundaries(client, account):
+    path = f"/accounts/{account['id']}/notifications"
+    assert client.get(GLOBAL).json()["mode"] == "off"
+    assert client.get("/api/v1" + path).json()["mode"] == "inherit"
+    other_id = client.post("/api/v1/accounts", json={"name": "账号乙"}).json()["id"]
+    _, shared = share(client, account["id"])
+    assert client.get(shared + "/settings/notifications").status_code == 403
+    assert client.get(shared + f"/accounts/{other_id}/notifications").status_code == 404
+    assert client.post(shared + path + "/test").status_code == 403
+    config = {
+        "mode": "custom",
+        "channels": ["serverchan", "pushplus"],
+        "events": ["failed"],
+        "serverchan_key": "SCTfixture",
+        "pushplus_token": "fixture-value",
+    }
+    response = client.put(shared + path, json=config)
+    assert response.is_success, response.text
+    assert response.json()["configured"]["serverchan_key"] and "SCTfixture" not in response.text
+    assert "fixture-value" not in client.get(shared + path).text
+    assert client.get(GLOBAL).json()["channels"] == []
+    changed = {
+        "mode": "custom",
+        "channels": ["pushplus"],
+        "events": ["succeeded"],
+        "serverchan_key": "",
+    }
+    assert client.put(shared + path, json=changed).json()["configured"] == {
+        "serverchan_key": False,
+        "pushplus_token": True,
+        "webhook_url": False,
+        "webhook_headers": False,
+        "webhook_body": False,
+    }
+    assert client.put(shared + path, json={**changed, "pushplus_token": ""}).status_code == 422
+    assert client.put(GLOBAL, json={"mode": "inherit"}).status_code == 422
+
+
+@pytest.mark.parametrize(
+    "channel,key,expected_url,code",
+    [
+        ("serverchan", "SCTfixture", "https://sctapi.ftqq.com/SCTfixture.send", 0),
+        ("serverchan", "sctp123tfixture", "https://123.push.ft07.com/send/sctp123tfixture.send", 0),
+        ("pushplus", "fixture", "https://www.pushplus.plus/send", 200),
+    ],
+)
+def test_provider_checks_acknowledgement(monkeypatch, channel, key, expected_url, code):
+    replies = iter(({"code": code}, {"code": 400, "msg": "private response"}))
+
+    def receive(url, method, headers, body, **_):
+        assert url == expected_url and method == "POST"
+        if channel == "pushplus":
+            assert json.loads(body) == {
+                "token": key,
+                "title": FIELDS["title"],
+                "content": FIELDS["content"],
+                "template": "txt",
+            }
+        else:
+            assert parse_qs(body.decode()) == {
+                "title": [FIELDS["title"]],
+                "desp": [FIELDS["content"]],
+            }
+        return True, next(replies)
+
+    monkeypatch.setattr(transport, "request", receive)
+    config = {"serverchan_key": key, "pushplus_token": key}
+    assert transport.deliver(channel, config, FIELDS)[0]
+    ok, message = transport.deliver(channel, config, FIELDS)
+    assert not ok and "private response" not in message
+
+
+def test_custom_webhook_real_local_receiver_and_template_reset(client, account):
+    received = []
+
+    class Receiver(BaseHTTPRequestHandler):
+        def do_PUT(self):
+            received.append(
+                (
+                    self.path,
+                    self.headers.get("X-Fixture"),
+                    self.headers["Content-Type"],
+                    self.rfile.read(int(self.headers["Content-Length"])).decode(),
+                )
+            )
+            self.send_response(204)
+            self.end_headers()
+
+        def log_message(self, *_):
+            pass
+
+    with ThreadingHTTPServer(("127.0.0.1", 0), Receiver) as server:
+        thread = threading.Thread(target=server.serve_forever, daemon=True)
+        thread.start()
+        try:
+            path = f"/api/v1/accounts/{account['id']}/notifications"
+            url = f"http://127.0.0.1:{server.server_port}"
+            options = {
+                "mode": "custom",
+                "channels": ["webhook"],
+                "webhook_method": "PUT",
+                "webhook_url": url + "/first",
+                "webhook_headers": '{"X-Fixture":"offline"}',
+                "webhook_body": '{"text":{"account":"{{account}}","message":"{{content}}"}}',
+            }
+            assert client.put(path, json=options).is_success
+            assert client.post(path + "/test").json()[0]["ok"]
+            destination, header, mime, body = received[-1]
+            assert (destination, header) == ("/first", "offline") and mime.startswith(
+                "application/json"
+            )
+            assert json.loads(body)["text"]["account"] == account["name"] and "测试通知" in body
+            change = {
+                k: v for k, v in options.items() if k not in {"webhook_body", "webhook_headers"}
+            }
+            change["webhook_url"] = url + "/second"
+            assert not client.put(path, json=change).json()["configured"]["webhook_headers"]
+            assert client.post(path + "/test").json()[0]["ok"]
+            assert received[-1][1] is None and json.loads(received[-1][3])["status"] == "test"
+            assert client.put(
+                path,
+                json={**change, "webhook_format": "text", "webhook_body": "{{account}} / {{task}}"},
+            ).is_success
+            assert client.post(path + "/test").json()[0]["ok"]
+            assert received[-1][3] == account["name"] + " / 测试通知"
+            _, scoped = share(client, account["id"])
+            shared_path = scoped + path.removeprefix("/api/v1")
+            assert client.put(shared_path, json=change).is_success
+            assert not client.post(shared_path + "/test").json()[0]["ok"] and len(received) == 3
+        finally:
+            server.shutdown()
+            thread.join()
+
+
+async def test_committed_run_uses_its_account_policy_once_and_keeps_task_result(
+    client, app, account, monkeypatch
+):
+    other = client.post("/api/v1/accounts", json={"name": "账号乙"}).json()
+    off = client.post("/api/v1/accounts", json={"name": "账号丙"}).json()
+    assert client.put(
+        GLOBAL,
+        json={
+            "mode": "custom",
+            "channels": ["serverchan"],
+            "events": ["succeeded"],
+            "serverchan_key": "SCTtest",
+        },
+    ).is_success
+    assert client.put(
+        f"/api/v1/accounts/{other['id']}/notifications",
+        json={
+            "mode": "custom",
+            "channels": ["pushplus", "webhook"],
+            "events": ["failed"],
+            "pushplus_token": "token",
+            "webhook_url": "https://example.test/notify",
+        },
+    ).is_success
+    assert client.put(
+        f"/api/v1/accounts/{off['id']}/notifications", json={"mode": "off"}
+    ).is_success
+    received = []
+
+    def send(channel, config, fields):
+        received.append((channel, fields["account"], fields["status"]))
+        return (False, "网络不可用") if channel == "webhook" else (True, "已受理")
+
+    monkeypatch.setattr(notifications, "deliver", send)
+    with app.state.sessions.begin() as db:
+        for item, status in (
+            (account, "succeeded"),
+            (account, "failed"),
+            (other, "failed"),
+            (off, "succeeded"),
+        ):
+            run = app.state.controller.enqueue(db, item["id"], "cloud_time", {})
+            app.state.controller.finish(db, run, {"status": status, "message": "原任务结果"})
+            notifications.enqueue_notifications(db, run)
+    await asyncio.gather(
+        notifications.dispatch_notifications(app.state.sessions),
+        notifications.dispatch_notifications(app.state.sessions),
+    )
+    await notifications.dispatch_notifications(app.state.sessions)
+    assert sorted(received) == sorted(
+        [
+            ("serverchan", account["name"], "succeeded"),
+            ("pushplus", "账号乙", "failed"),
+            ("webhook", "账号乙", "failed"),
+        ]
+    )
+    with app.state.sessions() as db:
+        assert sorted(db.scalars(select(NotificationDelivery.status))) == ["failed", "sent", "sent"]
+        assert all(run.result["message"] == "原任务结果" for run in db.scalars(select(Run)))
+        assert any("网络不可用" in e.message for e in db.scalars(select(RunEvent)))
+
+
+async def test_restart_does_not_repeat_uncertain_or_reroute_stale_notifications(
+    client, app, account, monkeypatch
+):
+    config = {
+        "mode": "custom",
+        "channels": ["pushplus"],
+        "events": ["cancelled", "interrupted"],
+        "pushplus_token": "first",
+    }
+    assert client.put(GLOBAL, json=config).is_success
+    with app.state.sessions.begin() as db:
+        ctrl = app.state.controller
+        a = ctrl.enqueue(db, account["id"], "cloud_time", {})
+        ctrl.cancel(db, a)
+        b = ctrl.enqueue(db, account["id"], "cloud_time", {})
+        b.status = "running"
+        db.get(NotificationDelivery, (a.id, "pushplus")).status = "sending"
+    ctrl.recover()
+    assert client.put(GLOBAL, json={**config, "pushplus_token": "new"}).is_success
+    monkeypatch.setattr(notifications, "deliver", lambda *_: pytest.fail("stale delivery"))
+    await notifications.dispatch_notifications(app.state.sessions)
+    with app.state.sessions() as db:
+        assert sorted(db.scalars(select(NotificationDelivery.status))) == ["skipped", "unknown"]

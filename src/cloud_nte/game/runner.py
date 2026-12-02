@@ -193,7 +193,6 @@ async def execute_steps(game, config, steps, *, modules=None, step_offset=0):
     handlers = {
         "bagel": bagel,
         "mail": daily.mail,
-        "coffee": lambda game: daily.coffee(game, config),
         "furniture": furniture,
         "courier": courier,
         "pearls": pearls,
@@ -241,6 +240,10 @@ async def execute_steps(game, config, steps, *, modules=None, step_offset=0):
                 from cloud_nte.game.modules.daily.adventures import run_adventure
 
                 result = asdict(await run_adventure(game, config, step))
+            elif step == "coffee":
+                previous = outcomes[-1] if outcomes else {}
+                reuse_map = previous.get("step") == "bagel" and previous.get("status") in {"succeeded", "partial"}
+                result = asdict(await daily.coffee(game, config, reuse_map=reuse_map))
             elif step == "volleyball":
                 from cloud_nte.game.modules.volleyball.task import volleyball
 

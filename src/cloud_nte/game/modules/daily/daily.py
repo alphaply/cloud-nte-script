@@ -10,11 +10,15 @@ from cloud_nte.game.common.visual import VisualGame, normalized_text
 from cloud_nte.runtime.browser import TaskError
 
 
-async def open_city(game: VisualGame):
-    await game.ensure_map()
+async def open_city(game: VisualGame, *, reuse_map=False):
+    if reuse_map:
+        await game.ensure_map(reuse_map=True)
+    else:
+        await game.ensure_map()
+    transition = {"after_frame": game.current} if reuse_map else {}
     await game.press("F5", settle=2)
-    await game.wait_text("都市大亨", (0, 0, 0.3, 0.15), timeout=25)
-    await game.wait_text(["一咖舍", "都市闲趣"], timeout=20, contains=True)
+    await game.wait_text("都市大亨", (0, 0, 0.3, 0.15), timeout=25, **transition)
+    return await game.wait_text(["一咖舍", "都市闲趣"], timeout=20, contains=True)
 
 
 async def coffee_pending(game):
@@ -56,12 +60,13 @@ async def claim_coffee(game, button, before, *, timeout=30):
             game.ctx.log("收菜点击后页面与余额未改变，重新定位按钮后重试一次")
 
 
-async def coffee(game: VisualGame, config=None):
+async def coffee(game: VisualGame, config=None, *, reuse_map=False):
     wait_seconds = config.coffee_wait_seconds if config is not None else 30
-    await open_city(game)
+    hit = await open_city(game, reuse_map=reuse_map)
     # The city label floats above its 3D marker. Use the observed marker base,
     # only while the city and shop name are both present.
-    hit = await game.wait_text("一咖舍", contains=True)
+    if "一咖舍" not in normalized_text(hit.text):
+        hit = await game.wait_text("一咖舍", contains=True)
     await game.tap(hit.x, min(0.9, hit.y + 0.04), settle=2)
     await game.wait_text("商铺管理", (0, 0, 0.35, 0.15))
     button = await game.wait_text("提取收益", (0.05, 0.75, 0.3, 0.2))

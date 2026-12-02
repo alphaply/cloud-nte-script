@@ -16,6 +16,7 @@ const props = defineProps<{
   slotName?: string
   initialKind?: string
   immediate?: boolean
+  saveDefault?: (kind: string, params: Record<string, any>) => Promise<void>
 }>()
 const emit = defineEmits<{
   close: []
@@ -30,6 +31,7 @@ const search = ref('')
 const zone = ref(props.week.timezone)
 const zoneError = ref('')
 const fieldError = ref('')
+const saving = ref(false)
 const selected = ref<ModuleDefinition>()
 const form = ref<Record<string, any>>({})
 const initialSnapshot = ref('')
@@ -52,9 +54,9 @@ const modalTitle = computed(() => {
 })
 
 const confirmLabel = computed(() => {
-  if (common.value) return '保存常用配置'
-  if (props.mode === 'add') return props.immediate ? '加入本次运行' : '确认添加'
-  return props.immediate ? '更新参数' : '应用设置'
+  if (common.value) return props.saveDefault ? '保存为账号默认' : '应用到账号默认草稿'
+  if (props.mode === 'add') return props.immediate ? '加入本次运行' : '添加到此时段'
+  return props.immediate ? '应用到本次运行' : '应用到此时段'
 })
 
 const isFormDirty = computed(
@@ -109,8 +111,8 @@ function validateForm(def: ModuleDefinition, value: Record<string, any>): string
   return ''
 }
 
-function apply(asDefault = false) {
-  if (!selected.value) return
+async function apply(asDefault = false) {
+  if (!selected.value || saving.value) return
   const err = validateForm(selected.value, form.value)
   if (err) {
     fieldError.value = err
@@ -123,7 +125,19 @@ function apply(asDefault = false) {
       params.volleyball.players = cloneData(props.week.module_defaults.volleyball?.volleyball?.players ?? [])
     }
     if (selected.value.kind === 'volleyball') params.volleyball.override_players = []
-    emit('common', selected.value.kind, params)
+    if (props.saveDefault) {
+      saving.value = true
+      try {
+        await props.saveDefault(selected.value.kind, params)
+      } catch (error) {
+        fieldError.value = (error as Error).message
+        return
+      } finally {
+        saving.value = false
+      }
+    } else {
+      emit('common', selected.value.kind, params)
+    }
     initialSnapshot.value = JSON.stringify(form.value)
     if (common.value) selected.value = undefined
   } else {
@@ -162,10 +176,11 @@ function backToCatalog() {
 }
 
 function requestClose() {
+  if (saving.value) return
   if (isFormDirty.value) {
     dialog.warning({
       title: '关闭前确认',
-      content: '当前设置尚未应用到时段草稿，关闭弹窗将放弃这些修改，是否继续？',
+      content: '关闭后将丢弃这次修改的模块参数。',
       positiveText: '放弃修改',
       negativeText: '继续编辑',
       onPositiveClick: () => emit('close'),
@@ -191,12 +206,12 @@ function requestClose() {
       <div class="module-context">
         <span>{{ accountName }}</span>
         <span v-if="slotName"> / {{ slotName }}</span>
-        <span v-if="selected && mode === 'add'" class="context-pill">配置确认后加入左栏</span>
+        <span class="context-pill">{{ common ? '账号默认' : immediate ? '本次运行' : '当前时段' }}</span>
       </div>
 
       <template v-if="!selected">
         <template v-if="common">
-          <div class="zone-field">
+          <div v-if="!saveDefault" class="zone-field">
             <label>账号时区</label>
             <div class="zone-row">
               <NSelect
@@ -213,7 +228,7 @@ function requestClose() {
               {{ zoneError }}
             </NAlert>
           </div>
-          <p class="common-note">向时段新添加模块时，会默认复制这里保存的参数；已安排的时段保持独立配置。</p>
+          <p class="common-note">新增模块会使用此账号的默认参数。已有时段可在每周计划里单独编辑。</p>
         </template>
 
         <NInput v-model:value="search" clearable placeholder="搜索可配置的常用模块" aria-label="查找模块" />
@@ -238,7 +253,7 @@ function requestClose() {
       </template>
 
       <template v-else>
-        <NButton v-if="common" text size="small" style="margin-bottom: 10px" @click="backToCatalog">
+        <NButton v-if="common" text size="small" :disabled="saving" style="margin-bottom: 10px" @click="backToCatalog">
           ← 返回账号常用配置
         </NButton>
 
@@ -255,7 +270,9 @@ function requestClose() {
           </details>
         </div>
 
-        <ModuleParameters v-if="selected.fields.length" v-model="form" :kind="selected.kind" :catalog="targets" :account-defaults="common" />
+        <fieldset v-if="selected.fields.length" class="parameter-fields" :disabled="saving">
+          <ModuleParameters v-model="form" :kind="selected.kind" :catalog="targets" :account-defaults="common" />
+        </fieldset>
       </template>
     </div>
 
@@ -273,8 +290,8 @@ function requestClose() {
         </div>
         <div class="footer-right">
           <template v-if="selected">
-            <NButton @click="requestClose">取消</NButton>
-            <NButton type="primary" @click="apply(false)">{{ confirmLabel }}</NButton>
+            <NButton :disabled="saving" @click="requestClose">取消</NButton>
+            <NButton type="primary" :loading="saving" @click="apply(false)">{{ confirmLabel }}</NButton>
           </template>
           <NButton v-else @click="requestClose">完成</NButton>
         </div>
@@ -322,12 +339,14 @@ function requestClose() {
 
 .module-catalog {
   display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 230px), 1fr));
   gap: 10px;
   margin-top: 14px;
 }
 
 .module-catalog button {
   display: grid;
+  align-content: start;
   gap: 5px;
   text-align: left;
   border: 1px solid var(--border);
@@ -337,6 +356,13 @@ function requestClose() {
   padding: 13px 15px;
   font: inherit;
   transition: border-color 0.15s ease, background-color 0.15s ease;
+}
+
+.parameter-fields {
+  border: 0;
+  min-width: 0;
+  margin: 0;
+  padding: 0;
 }
 
 .module-catalog button:hover:not(:disabled),

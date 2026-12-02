@@ -94,6 +94,11 @@ class WeekEdit(StrictModel):
         return self
 
 
+class ModuleDefaultEdit(StrictModel):
+    revision: str
+    module: ModuleInstance
+
+
 class SlotSource(StrictModel):
     plan_id: str
     timing_id: str | None
@@ -430,6 +435,24 @@ def install_week_routes(app):
             db.connection().exec_driver_sql("BEGIN IMMEDIATE")
             item = account(db, account_id)
             AccountWeek(db, item).save(db, body)
+            return AccountWeek(db, item).view()
+
+    @app.patch("/api/v1/accounts/{account_id}/week-plan", response_model=WeekView)
+    def update_module_default(account_id: str, body: ModuleDefaultEdit):
+        with app.state.sessions.begin() as db:
+            db.connection().exec_driver_sql("BEGIN IMMEDIATE")
+            item = account(db, account_id)
+            week = AccountWeek(db, item)
+            week.check_revision(body.revision)
+            settings = item.week_settings or {}
+            item.week_settings = {
+                **settings,
+                "module_defaults": {
+                    **settings.get("module_defaults", {}),
+                    body.module.kind: effective_params(week.base, body.module),
+                },
+            }
+            db.flush()
             return AccountWeek(db, item).view()
 
     @app.post("/api/v1/accounts/{account_id}/week-plan/archives", response_model=list[WeekArchive])

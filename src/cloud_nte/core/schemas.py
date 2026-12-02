@@ -31,10 +31,22 @@ class AccountInput(StrictModel):
     enabled: bool = True
 
 
+class CloudBalanceView(StrictModel):
+    free_minutes: int | None = Field(default=None, ge=0)
+    paid_minutes: int | None = Field(default=None, ge=0)
+    membership_status: Literal["active", "inactive", "expired", "unknown"] = "unknown"
+    membership_days: int | None = Field(default=None, ge=0)
+    membership_expires_at: str | None = None
+    observed_at: float | None = None
+    checked_at: float
+    refresh_error: str | None = None
+
+
 class AccountView(AccountInput):
     model_config = ConfigDict(from_attributes=True)
     id: str
     auth_status: str
+    cloud_balance: CloudBalanceView | None = None
     created_at: float
 
 

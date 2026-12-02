@@ -49,6 +49,7 @@ from cloud_nte.planning.routine import (
 )
 from cloud_nte.web.account_activity import activity_summary
 from cloud_nte.web.cloud_queue import queue_statistics
+from cloud_nte.web.notifications import install_notification_routes
 from cloud_nte.web.sharing import SHARED_TASKS, account_scope, authorized, install_sharing
 from cloud_nte.web.system_settings import install_system_routes, read_execution
 
@@ -103,6 +104,7 @@ def create_app(settings: Settings | None = None, worker_target=None) -> FastAPI:
     install_plan_routes(app)
     install_week_routes(app)
     install_system_routes(app)
+    install_notification_routes(app)
     install_sharing(app)
     from cloud_nte.web.cloud_management import install_cloud_routes
 
@@ -205,6 +207,7 @@ def create_app(settings: Settings | None = None, worker_target=None) -> FastAPI:
                 raise HTTPException(409, "请先取消该账号的活动任务")
             if "expected_uid" in body.model_fields_set and body.expected_uid != account.expected_uid:
                 account.auth_status = "unknown"
+                account.cloud_balance = None
             for key, value in body.model_dump(exclude_unset=True).items():
                 setattr(account, key, value)
             return AccountView.model_validate(account)

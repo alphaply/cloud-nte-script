@@ -643,7 +643,7 @@ async def test_coffee_preserves_only_confirmed_receipts_on_cleanup_failure(
 
     button = TextHit("提取收益", 0.99, 0.185, 0.867, 0.1, 0.03)
     feedback = TextHit(feedback_label, 0.99, 0.5, 0.43, 0.08, 0.03)
-    monkeypatch.setattr(daily, "open_city", AsyncMock())
+    monkeypatch.setattr(daily, "open_city", AsyncMock(return_value=TextHit("一咖舍", .99, .4, .5, .1, .03)))
     monkeypatch.setattr(daily, "coffee_pending", AsyncMock(return_value=100))
     monkeypatch.setattr(daily, "claim_coffee", AsyncMock(return_value=(feedback, 100)))
     game = SimpleNamespace(
