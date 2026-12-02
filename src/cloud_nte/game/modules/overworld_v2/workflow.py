@@ -180,6 +180,7 @@ class OverworldV2Journal:
         self.daily = deepcopy(state.get(self.day, {"rounds": []}))
         self.daily.setdefault("rounds", [])
         self.before_run = deepcopy(self.daily)
+        self.run_visited_legs: list[str] = []
 
     async def commit(self):
         key, value = self.day, self.daily
@@ -227,10 +228,6 @@ def report(journal: OverworldV2Journal, settings: OverworldV2Defaults, reason: s
             cruise_coast_sec=settings.cruise_coast_sec,
         )
     )
-    visited = []
-    for index, round_data in enumerate(rounds):
-        old = before[index].get("visited_legs", ()) if index < len(before) else ()
-        visited.extend(leg for leg in round_data.get("visited_legs", ()) if leg not in old)
     last = rounds[-1] if rounds else {}
     return {
         "route": "废弃演训场（警车版 v2）",
@@ -241,7 +238,7 @@ def report(journal: OverworldV2Journal, settings: OverworldV2Defaults, reason: s
         "route_revision": DEMO_CIRCUIT_REVISION,
         "total_legs": planned_legs,
         "completed_legs": len(last.get("visited_legs", [])) if last.get("route_revision") == DEMO_CIRCUIT_REVISION else 0,
-        "run_visited_legs": visited,
+        "run_visited_legs": list(journal.run_visited_legs),
         "materials": materials,
         "run_materials": {
             name: count - old_materials.get(name, 0)
@@ -1658,8 +1655,8 @@ async def stage_drive_to_gate_and_patrol(
                            "map_relocalizations": map_checks})
             if current_round is not None:
                 current_round["patrol_photos"] = list(photos)
+        label = f"{result.from_name}->{result.to_name}"
         if current_round is not None:
-            label = f"{result.from_name}->{result.to_name}"
             if label not in current_round["visited_legs"]:
                 current_round["visited_legs"].append(label)
             current_round["stuck_recoveries"] = (
@@ -1669,7 +1666,7 @@ async def stage_drive_to_gate_and_patrol(
         if journal is not None:
             await journal.commit()
         if on_checkpoint is not None:
-            on_checkpoint()
+            on_checkpoint(label)
         await _log(game, f"巡场 {result.leg_index}/{route_size} 已到{result.to_name}，用时 {leg_seconds:.1f} 秒，"
                          f"驾驶操作 {result.pulses} 次，途中大地图复核 {map_checks} 次")
         leg_started = time.monotonic()
@@ -1962,6 +1959,7 @@ async def run(game, config) -> StepResult:
             driving_info = await stage_drive_to_gate_and_patrol(
                 game, settings, journal=journal, current_round=current, just_boarded=True,
                 doorstep_launch=acquired["boarding"].get("camp_departure"), demonstrated=True,
+                on_checkpoint=journal.run_visited_legs.append,
             )
 
             current["stage"] = "tutorial"
@@ -2279,7 +2277,7 @@ async def acceptance_round(game, cmd):
             try:
                 result["patrol_route"] = await stage_drive_to_gate_and_patrol(
                     game, settings, current_round=result, parked_gate=result["gate"], demonstrated=demonstrated,
-                    on_checkpoint=lambda: save("patrol"),
+                    on_checkpoint=lambda _leg: save("patrol"),
                 )
             finally:
                 result["patrol_attempt_seconds"] = round(time.monotonic() - patrol_test_started, 1)

@@ -3121,6 +3121,15 @@ async def test_pickup_retry_requires_recovered_unseated_character(code, details)
 
 @pytest.mark.asyncio
 async def test_full_run_and_survey_entrypoints(monkeypatch):
+    legs = [f"{leg.from_name}->{leg.to_name}" for leg in routes.build_demo_route()]
+
+    async def patrol(_game, _settings, *, current_round, on_checkpoint, **kwargs):
+        current_round["visited_legs"] = []
+        for label in legs:
+            current_round["visited_legs"].append(label)
+            on_checkpoint(label)
+        return {"legs_completed": len(legs), "total_pulses": 120, "stuck_recoveries": 0}
+
     monkeypatch.setattr(workflow, "stage_prepare", AsyncMock(return_value={"party": {"slot": 1}, "phone": "active"}))
     monkeypatch.setattr(workflow, "stage_flag_and_camp", AsyncMock(return_value={"flag_tracked": True, "popup_handled": True}))
     monkeypatch.setattr(workflow, "stage_set_camp_time", AsyncMock(return_value={"target_hour": 10, "confirmed": True}))
@@ -3130,7 +3139,7 @@ async def test_full_run_and_survey_entrypoints(monkeypatch):
     monkeypatch.setattr(
         workflow,
         "stage_drive_to_gate_and_patrol",
-        AsyncMock(return_value={"legs_completed": 14, "total_pulses": 120, "stuck_recoveries": 0}),
+        AsyncMock(side_effect=patrol),
     )
     monkeypatch.setattr(workflow, "stage_clear_wanted_via_tutorial", AsyncMock(return_value={"stars": 0, "wanted_cleared": True}))
 
@@ -3149,12 +3158,17 @@ async def test_full_run_and_survey_entrypoints(monkeypatch):
         ),
     )
 
+    period = workflow.OverworldV2Journal(game, config).day
+    game.ctx.account_state["overworld_v2"] = {period: {"rounds": [
+        {"finished": False, "route_revision": routes.DEMO_CIRCUIT_REVISION, "visited_legs": legs[:5]},
+    ]}}
     result = await overworld_v2.run(game, config)
     assert isinstance(result, StepResult)
     assert result.status == "succeeded"
     assert result.verified is True
     assert result.details["wanted_method"] == "npc_attack"
     assert result.details["total_legs"] == len(routes.build_demo_route())
+    assert result.details["run_visited_legs"] == legs
     assert workflow.stage_drive_to_gate_and_patrol.await_args.kwargs["demonstrated"]
     assert game.ctx.persisted  # persisted to overworld_v2 period
     kind, key, _ = game.ctx.persisted[-1]
