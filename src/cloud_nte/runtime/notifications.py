@@ -9,9 +9,13 @@ import ssl
 from urllib.parse import urlencode, urlsplit
 
 CHANNEL_NAMES = {"serverchan": "Server 酱", "pushplus": "PushPlus", "webhook": "Webhook"}
-VARIABLE = re.compile(r"\{\{(title|content|account|task|status|run_id)\}\}")
+VARIABLE = re.compile(
+    r"\{\{(title|content|account|task|status|run_id|report|started_at|finished_at|"
+    r"elapsed_seconds|steps|balance|free_minutes|paid_minutes|membership_status|"
+    r"membership_days|membership_expires_at)\}\}"
+)
 DEFAULT_BODY = {
-    name: "{{" + name + "}}" for name in ("title", "content", "account", "task", "status", "run_id")
+    name: "{{" + name + "}}" for name in ("title", "content", "account", "task", "status", "run_id", "report")
 }
 
 
@@ -72,9 +76,16 @@ def webhook_body(raw, fmt):
         raise ValueError("Webhook 请求体需要有效的 JSON") from None
 
 
-def render(value, fields):
+def render(value, fields, *, typed=True):
     if isinstance(value, str):
-        return VARIABLE.sub(lambda match: fields[match[1]], value)
+        if typed and (match := VARIABLE.fullmatch(value)):
+            return fields.get(match[1])
+
+        def substitute(match):
+            item = fields.get(match[1])
+            return item if isinstance(item, str) else json.dumps(item, ensure_ascii=False)
+
+        return VARIABLE.sub(substitute, value)
     if isinstance(value, list):
         return [render(item, fields) for item in value]
     if isinstance(value, dict):
@@ -159,7 +170,7 @@ def deliver(channel, config, fields):
             expected = 200
         else:
             fmt = config["webhook_format"]
-            payload = render(webhook_body(config.get("webhook_body"), fmt), fields)
+            payload = render(webhook_body(config.get("webhook_body"), fmt), fields, typed=fmt == "json")
             data = payload if fmt == "text" else json.dumps(payload, ensure_ascii=False)
             headers = webhook_headers(config.get("webhook_headers"))
             if not any(k.lower() == "content-type" for k in headers):

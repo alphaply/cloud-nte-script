@@ -20,6 +20,7 @@ import NotificationSettings from './NotificationSettings.vue'
 import SystemPerformance from './SystemPerformance.vue'
 import RunPerformance from './RunPerformance.vue'
 import RunReport from './RunReport.vue'
+import RunFiles from './RunFiles.vue'
 import RunTimeline from './RunTimeline.vue'
 import { diagnosticEvent, durationLabel, loadRunEvents, mergeRunEvents } from './runPresentation'
 import AccountActivityPanel from './AccountActivity.vue'
@@ -49,9 +50,11 @@ const keepWeek = ref(false)
 const detail = ref<Run | null>(null), logEvents = ref<RunEvent[]>([])
 const queueStats = ref<QueueStats | null>(null)
 let poll: ReturnType<typeof setInterval> | undefined, stream: EventSource | null = null
-const recordTabs = ['执行日志', '诊断日志', '执行结果', '性能'] as const
+const recordTabs = ['执行日志', '诊断日志', '执行结果', '录像与导出', '性能'] as const
 const recordTab = ref<typeof recordTabs[number]>('执行日志')
 const currentPhase = computed(() => {
+  const live = detail.value?.status === 'running' && metricsFor(detail.value.id)?.task_phase?.message
+  if (live) return live
   const latest = [...logEvents.value].reverse()
   return latest.find(e => e.details.task_phase)?.message || latest.find(e => !diagnosticEvent(e))?.message
 })
@@ -658,7 +661,7 @@ onBeforeUnmount(() => {
                 <ReadOnlyPreview v-else :key="detail.id" :run-id="detail.id" :control-supported="diagnostics?.control_protocol === 2"/>
               </template>
               <div v-else-if="detail.status === 'queued'" class="ended-banner">任务正在队列等待执行，开始后此处将显示实时画面与「暂停并接管」控制。</div>
-              <div v-else class="ended-banner">任务已结束 · 本记录仅支持回看历史日志与结算；空闲账号如需手动操作，请返回账号页启动「手动游玩」。</div>
+              <div v-else class="ended-banner">任务已结束，可以查看执行结果或下载本次保存的诊断文件。</div>
             </div>
 
             <div :key="detail.id" class="record-pane">
@@ -667,6 +670,7 @@ onBeforeUnmount(() => {
               </div>
               <RunTimeline v-show="recordTab === '执行日志'" :events="logEvents" :diagnostic="false" :visible="recordTab === '执行日志'" :run-id="detail.id"/>
               <RunTimeline v-show="recordTab === '诊断日志'" :events="logEvents" diagnostic :visible="recordTab === '诊断日志'" :run-id="detail.id"/>
+              <RunFiles v-if="recordTab === '录像与导出'" :run-id="detail.id" :status="detail.status"/>
               <template v-if="recordTab === '执行结果'">
                 <RunReport :run-id="detail.id" :result="detail.result || {}" :events="logEvents"/>
                 <p v-if="!detail.result" class="helper">任务结束后显示结算和逐项结果。</p>

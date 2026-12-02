@@ -109,7 +109,13 @@ async function sendTest() {
               :placeholder="settings.configured[f.key] ? '留空保留已保存内容' : f.key === 'webhook_body' && settings.webhook_format === 'text' ? '{{content}}' : f.hint"/>
             <NButton v-if="settings.configured[f.key]" text size="tiny" :disabled="busy" @click="toggleClear(f.key)">{{ cleared.includes(f.key) ? '撤销清除' : '清除此项' }}</NButton>
           </div>
-          <p v-if="channel === 'webhook'" class="helper">模板变量 <code v-pre>{{title}} {{content}} {{account}} {{task}} {{status}} {{run_id}}</code>。更换地址时请重新填写所需的请求头和模板。</p>
+          <details v-if="channel === 'webhook'" class="helper">
+            <summary>任务报告与模板变量</summary>
+            <p>默认 JSON 的 <code>report</code> 包含账号余额、畅玩卡状态、任务起止时间和逐项回执。免费与付费时长以分钟计。</p>
+            <p>完整报告 <code v-pre>{{report}}</code>，逐项结果 <code v-pre>{{steps}}</code>，余额与采集时间 <code v-pre>{{balance}}</code>。在 JSON 中把变量作为完整的字符串值，可以保留对象、数组和数字类型。</p>
+            <code v-pre>{{title}} {{content}} {{account}} {{task}} {{status}} {{run_id}} {{started_at}} {{finished_at}} {{elapsed_seconds}} {{free_minutes}} {{paid_minutes}} {{membership_status}} {{membership_days}} {{membership_expires_at}}</code>
+            <p>更换地址时请重新填写所需的请求头和模板。</p>
+          </details>
         </div>
       </template>
       <div class="notice-actions">

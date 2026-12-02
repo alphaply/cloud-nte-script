@@ -1,13 +1,15 @@
 import asyncio
 import json
 import threading
+import time
+from datetime import datetime
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import parse_qs
 
 import pytest
 from sqlalchemy import select
 
-from cloud_nte.core.models import NotificationDelivery, Run, RunEvent
+from cloud_nte.core.models import Account, NotificationDelivery, Run, RunEvent
 from cloud_nte.orchestration import notifications
 from cloud_nte.runtime import notifications as transport
 from tests.test_sharing import share
@@ -21,6 +23,65 @@ FIELDS = {
     "status": "succeeded",
     "run_id": "sample",
 }
+
+
+async def test_webhook_report_keeps_this_runs_balance_and_individual_receipt_times(client, account, monkeypatch):
+    ctrl = client.app.state.controller
+    path = f"/api/v1/accounts/{account['id']}/notifications"
+    assert client.put(path, json={"mode": "custom", "channels": ["webhook"],
+                                  "webhook_url": "https://receiver.test/report"}).is_success
+    now = int(time.time())
+    steps = [
+        {"step": "coffee", "module_id": "first", "name": "收菜", "message": "已领取",
+         "status": "succeeded", "elapsed_seconds": 15},
+        {"step": "coffee", "module_id": "second", "name": "再次收菜", "message": "已跳过",
+         "status": "skipped", "elapsed_seconds": 0},
+    ]
+    with ctrl.sessions.begin() as db:
+        run = ctrl.enqueue(db, account["id"], "cloud_time", {})
+        run.started_at = now - 60
+        for index, step in enumerate(steps):
+            ctrl.event(db, run.id, step["message"], details={**step, "recorded_at": now - 40 + index * 8})
+        ctrl.finish(db, run, {"status": "partial", "message": "完成两项核对", "steps": steps,
+                              "_cloud_balance": {"uid": account["expected_uid"], "checked_at": now,
+                              "observed_at": now, "free_minutes": 152, "paid_minutes": 0,
+                              "membership_status": "active", "membership_days": 6,
+                              "membership_expires_at": "2026-12-08"}})
+    with ctrl.sessions.begin() as db:
+        db.get(Account, account["id"]).cloud_balance = {"free_minutes": 900, "observed_at": now + 10}
+    received = []
+    monkeypatch.setattr(notifications, "deliver", lambda channel, config, fields:
+                        (received.append(fields) is None, "已受理"))
+    await notifications.dispatch_notifications(ctrl.sessions)
+    fields, = received
+    payload = transport.render(transport.webhook_body(None, "json"), fields)
+    report = payload["report"]
+    balance = report["balance"]
+    assert (balance["freshness"], balance["free_minutes"], balance["paid_minutes"]) == ("current", 152, 0)
+    assert (balance["membership_status"], balance["membership_days"], balance["membership_expires_at"]) == (
+        "active", 6, "2026-12-08")
+    assert [datetime.fromisoformat(s["finished_at"]).timestamp() for s in report["steps"]] == [now - 40, now - 32]
+    assert report["started_at"].endswith("+08:00") and report["finished_at"] and report["elapsed_seconds"] >= 60
+    assert report["summary"] in fields["content"]
+    assert all(t in fields["content"] for t in ("2 小时 32 分钟", "0 小时 0 分钟", "剩余 6 天", "再次收菜"))
+    assert transport.render({"steps": "{{steps}}", "paid": "{{paid_minutes}}"}, fields) == {
+        "steps": report["steps"], "paid": 0}
+    assert transport.render("{{paid_minutes}}", fields, typed=False) == "0"
+
+
+def test_report_labels_previous_missing_and_future_readings_without_guessing(client, account):
+    now = time.time()
+    ctrl = client.app.state.controller
+    with ctrl.sessions.begin() as db:
+        row = db.get(Account, account["id"])
+        run = ctrl.enqueue(db, row.id, "cloud_time", {})
+        run.started_at, run.finished_at, run.status = now - 30, now, "failed"
+        for observed, expected in [(now - 90, "last_known"), (now + 10, "unknown"), (None, "unknown")]:
+            row.cloud_balance = {"free_minutes": 0, "membership_status": "expired", "observed_at": observed}
+            fields = notifications.message_fields(row, run)
+            assert fields["balance"]["freshness"] == expected
+            assert fields["free_minutes"] == (0 if expected == "last_known" else None)
+            assert ("上次读数" if expected == "last_known" else "尚无读数") in fields["content"]
 
 
 def test_modes_tokens_and_share_boundaries(client, account):

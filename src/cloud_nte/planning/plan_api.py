@@ -184,12 +184,14 @@ def install_plan_routes(app):
     @app.put("/api/v1/settings/diagnostics", response_model=DiagnosticPreferences)
     def update_diagnostic_settings(body: DiagnosticPreferences):
         with app.state.sessions.begin() as db:
+            db.connection().exec_driver_sql("BEGIN IMMEDIATE")
+            preferences = read_preferences(db).model_copy(update=body.model_dump(exclude_unset=True))
             row = db.get(AppPreference, "diagnostics")
             if row is None:
                 row = AppPreference(key="diagnostics")
                 db.add(row)
-            row.value = body.model_dump()
-        return body
+            row.value = preferences.model_dump()
+        return preferences
 
     @app.get("/api/v1/runs/{run_id}/metrics")
     def metrics(run_id: str):

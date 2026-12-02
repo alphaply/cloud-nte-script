@@ -118,6 +118,8 @@ def allowed_path(path, method):
         return method in {"GET", "PUT"}
     if re.fullmatch(r"/accounts/[a-f0-9]{32}/notifications/test", route):
         return method == "POST"
+    if re.fullmatch(r"/runs/[a-f0-9]{32}/files(?:/(?:recording|logs))?", route):
+        return method == "GET"
     if re.fullmatch(r"/runs(?:/[a-f0-9]{32}(?:/(?:cancel|retry|events|stream|artifact|control|preview|metrics|modules))?)?", route):
         return method in {"GET", "POST", "WEBSOCKET"}
     if re.fullmatch(r"/schedules(?:/[a-f0-9]{32})?", route):

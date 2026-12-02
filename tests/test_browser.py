@@ -1,9 +1,11 @@
 import asyncio
+import base64
 import functools
 import http.server
 import io
 import threading
 from pathlib import Path
+from unittest.mock import AsyncMock
 
 import pytest
 from PIL import Image
@@ -42,6 +44,53 @@ def chrome():
     if not path.exists():
         pytest.skip("Run scripts/prepare_runtime.py first")
     return path
+
+
+async def test_verified_game_video_exports_a_decodable_webm(chrome, tmp_path, monkeypatch):
+    from cloud_nte.runtime.recording import GameRecording
+
+    path = tmp_path / "verified.webm"
+    async with BrowserSession(chrome, tmp_path / "profile") as browser:
+        page = browser.page
+        await page.set_content("""<input value="login page text">
+            <div class="login-after-panel"><div class="uid-panel"><span>12345</span></div></div>
+            <div id="gameVideo"><video autoplay muted></video></div>""")
+        await page.evaluate("""async () => {
+            const canvas = document.createElement('canvas');
+            canvas.width = 160; canvas.height = 90;
+            const g = canvas.getContext('2d');
+            function paint() { g.fillStyle = '#118833'; g.fillRect(0,0,160,90);
+                g.fillStyle = 'white'; g.fillRect(Date.now()/10%160,0,3,3); requestAnimationFrame(paint); }
+            paint();
+            const v = document.querySelector('video');
+            v.srcObject = canvas.captureStream(15); await v.play();
+        }""")
+        site = CloudSite(browser)
+        monkeypatch.setattr(site, "_wait_for_game", AsyncMock())
+        browser.recording = GameRecording(path, "99999")
+        await site.enter_game(5, lambda _: None)
+        assert browser.recording.task is None and not path.exists()
+        browser.recording = GameRecording(path, "12345")
+        await site.enter_game(5, lambda _: None)
+        assert browser.recording.task is not None
+        await asyncio.sleep(1.35)
+        assert not path.exists()
+        await site.exit_game()
+        await browser.recording.stop()
+        assert browser.recording.status == "saved" and not path.with_suffix(".webm.part").exists()
+        assert await page.evaluate("document.querySelector('video').srcObject.getVideoTracks()[0].readyState") == "live"
+        data = path.read_bytes()
+        assert data.startswith(b"\x1a\x45\xdf\xa3")
+        playback = await page.evaluate("""async data => {
+            const bytes = Uint8Array.from(atob(data), c => c.charCodeAt(0));
+            const v = document.createElement('video');
+            v.src = URL.createObjectURL(new Blob([bytes], {type:'video/webm'}));
+            v.muted = true; await v.play();
+            const c = document.createElement('canvas'), g = c.getContext('2d');
+            g.drawImage(v,0,0); const pixel = [...g.getImageData(30,30,1,1).data];
+            URL.revokeObjectURL(v.src); return [v.videoWidth,v.videoHeight,pixel];
+        }""", base64.b64encode(data).decode())
+        assert playback[:2] == [160, 90] and playback[2][1] > 100 and playback[2][0] < 45
 
 
 async def test_headless_frames_clicks_text_and_relative_input(chrome, tmp_path, origin):

@@ -50,6 +50,7 @@ from cloud_nte.planning.routine import (
 from cloud_nte.web.account_activity import activity_summary
 from cloud_nte.web.cloud_queue import queue_statistics
 from cloud_nte.web.notifications import install_notification_routes
+from cloud_nte.web.run_files import install_run_file_routes
 from cloud_nte.web.sharing import SHARED_TASKS, account_scope, authorized, install_sharing
 from cloud_nte.web.system_settings import install_system_routes, read_execution
 
@@ -105,6 +106,7 @@ def create_app(settings: Settings | None = None, worker_target=None) -> FastAPI:
     install_week_routes(app)
     install_system_routes(app)
     install_notification_routes(app)
+    install_run_file_routes(app)
     install_sharing(app)
     from cloud_nte.web.cloud_management import install_cloud_routes
 

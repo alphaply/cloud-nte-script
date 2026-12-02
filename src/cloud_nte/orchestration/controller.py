@@ -3,7 +3,6 @@ import math
 import multiprocessing as mp
 import os
 import queue
-import re
 import time
 from copy import deepcopy
 from datetime import datetime
@@ -24,6 +23,7 @@ from cloud_nte.orchestration.notifications import (
     enqueue_notifications,
     recover_deliveries,
 )
+from cloud_nte.orchestration.preferences import clean_diagnostics, read_preferences
 from cloud_nte.orchestration.progress import recover_progress
 from cloud_nte.orchestration.tasks import TASKS, validate_task
 from cloud_nte.orchestration.worker import worker_main
@@ -129,8 +129,6 @@ class Controller:
     def persist_metrics(self, db, run_id, *, force=False):
         from copy import deepcopy
 
-        from cloud_nte.orchestration.preferences import read_preferences
-
         snapshot = self.metric_states.get(run_id)
         if not snapshot or not read_preferences(db).performance_history:
             return
@@ -210,7 +208,10 @@ class Controller:
                 if request_signature and duplicate.config_snapshot.get("request_signature") != request_signature:
                     raise ValueError("本次提交标识已用于不同的编排")
                 return duplicate
-        snapshot = {"routine": deepcopy(account.routine_config or {})}
+        snapshot = {
+            "routine": deepcopy(account.routine_config or {}),
+            "diagnostics": read_preferences(db).model_dump(),
+        }
         if task_id == "cloud_management":
             from cloud_nte.planning.plans import account_defaults
 
@@ -382,6 +383,8 @@ class Controller:
         enqueue_notifications(db, run)
 
     def drain_events(self, db, run, active):
+        preferences = (run.config_snapshot or {}).get("diagnostics", {})
+        save_logs = preferences.get("save_logs", True)
         # This also runs during shutdown: receipts can arrive after the last
         # scheduler tick while the worker is releasing browser resources.
         for _ in range(100):
@@ -462,6 +465,8 @@ class Controller:
             elif event["type"] == "task_phase":
                 self.metrics["task_phase"] = {"message": event["message"], **event["details"]}
                 active.setdefault("metrics", {})["task_phase"] = self.metrics["task_phase"]
+                if not save_logs:
+                    continue
                 self.event(
                     db,
                     run.id,
@@ -531,13 +536,10 @@ class Controller:
                     },
                 )
             elif event["type"] == "combat_event":
-                from cloud_nte.orchestration.preferences import read_preferences
-
-                if read_preferences(db).verbose_logs or event["details"].get("kind") in {
-                    "switch_confirmed",
-                    "skill_confirmed",
-                    "mechanic_completed",
-                }:
+                if save_logs and (
+                    preferences.get("verbose_logs")
+                    or event["details"].get("kind") in {"switch_confirmed", "skill_confirmed", "mechanic_completed"}
+                ):
                     self.event(
                         db, run.id, event["message"], details={"combat_event": event["details"]}
                     )
@@ -567,7 +569,7 @@ class Controller:
             else:
                 message = (event.get("message") or "").strip()
                 details = event.get("details") or {}
-                if message or details:
+                if save_logs and (message or details):
                     self.event(db, run.id, message, event.get("level", "info"), details)
 
     async def tick(self):
@@ -576,32 +578,10 @@ class Controller:
             with self.sessions.begin() as db:
                 self.schedules_due(db, now)
                 if now - self.last_cleanup > 3600:
-                    from cloud_nte.orchestration.preferences import read_preferences
-
-                    cutoff = now - read_preferences(db).retention_days * 86400
-                    terminal_runs = select(Run.id).where(Run.status.not_in(ACTIVE))
-                    db.execute(
-                        delete(RunEvent).where(
-                            RunEvent.created_at < cutoff,
-                            RunEvent.run_id.in_(terminal_runs),
-                            RunEvent.details["step"].as_string().is_(None),
-                            RunEvent.details["account_observation"].as_string().is_(None),
-                            RunEvent.details["cultivation_snapshot"].as_string().is_(None),
-                            RunEvent.details["reward_submission"].as_string().is_(None),
-                            RunEvent.details["combat_summary"].as_string().is_(None),
-                        )
+                    clean_diagnostics(
+                        db, self.settings.data_dir / "artifacts", now, self.settings.log_retention_days
                     )
                     self.last_cleanup = now
-                    for artifact in (self.settings.data_dir / "artifacts").glob("*.png"):
-                        if (
-                            re.fullmatch(
-                                r"[0-9a-f]{32}(?:_[a-z0-9_]{1,60})?\.png",
-                                artifact.name,
-                            )
-                            and not artifact.is_symlink()
-                            and artifact.stat().st_mtime < cutoff
-                        ):
-                            artifact.unlink(missing_ok=True)
                 for active in list(self.workers.values()):
                     run = db.get(Run, active["run_id"])
                     self.drain_events(db, run, active)
@@ -673,12 +653,16 @@ class Controller:
             else self.settings.headless,
         }
         from cloud_nte.core.models import AccountAutomation, BagelDay, CloudReceipt
-        from cloud_nte.orchestration.preferences import read_preferences
         from cloud_nte.planning.routine import RoutineConfig
         from cloud_nte.web.account_activity import activity_summary, game_day, witch_claims
         from cloud_nte.web.system_settings import read_vision_llm
 
-        spec["diagnostics"] = read_preferences(db).model_dump()
+        if "diagnostics" not in (run.config_snapshot or {}):
+            run.config_snapshot = {
+                **(run.config_snapshot or {}),
+                "diagnostics": read_preferences(db).model_dump(),
+            }
+        spec["diagnostics"] = run.config_snapshot["diagnostics"]
         spec["vision_llm"] = read_vision_llm(db)
         activity = activity_summary(db, account)
         spec["account_state"] = {r["resource"]: r for r in activity["resources"]}

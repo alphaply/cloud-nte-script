@@ -72,6 +72,7 @@ class Run(Base):
     created_at: Mapped[float] = mapped_column(Float, default=time.time)
     started_at: Mapped[float | None] = mapped_column(Float, nullable=True)
     finished_at: Mapped[float | None] = mapped_column(Float, nullable=True)
+    diagnostics_purged_at: Mapped[float | None] = mapped_column(Float, nullable=True)
 
     @property
     def plan_name(self):
@@ -94,6 +95,7 @@ class NotificationDelivery(Base):
     channel: Mapped[str] = mapped_column(String(16), primary_key=True)
     revision: Mapped[str] = mapped_column(String(32))
     status: Mapped[str] = mapped_column(String(16), index=True)
+    payload: Mapped[dict | None] = mapped_column(JSON, nullable=True)
 
 
 class RoutinePlan(Base):

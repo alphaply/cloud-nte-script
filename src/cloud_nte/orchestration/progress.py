@@ -113,7 +113,7 @@ def recover_progress(db, run_id, result):
         # Performance summaries are evidence of execution, never reward receipts.
         output.setdefault("combat_reports", combat)
     steps = output.get("steps", [])
-    existing = {step.get("module_id") or step.get("step") for step in steps}
+    existing = {step.get("module_id") or step.get("step"): step for step in steps}
     latest = {}
     for event in events:
         snapshot = event.details
@@ -122,14 +122,20 @@ def recover_progress(db, run_id, result):
             "partial",
             "skipped",
             "failed",
+            "waiting_login",
         }:
             latest[snapshot.get("module_id") or snapshot["step"]] = event
     for event in sorted(latest.values(), key=lambda item: item.id):
         snapshot = deepcopy(event.details)
-        if (snapshot.get("module_id") or snapshot["step"]) not in existing:
+        key = snapshot.get("module_id") or snapshot["step"]
+        if key not in existing:
             snapshot.setdefault("name", STEP_NAMES[snapshot["step"]])
             snapshot.setdefault("message", event.message)
             steps.append(snapshot)
+        # The worker stamps the receipt at the module boundary, before queuing it.
+        target = existing.get(key, snapshot)
+        if target.get("status") == snapshot["status"] and snapshot.get("recorded_at") is not None:
+            target["finished_at"] = snapshot["recorded_at"]
 
     counts = {kind: represented_receipts(output, steps, kind) for kind in RECORD_KEYS}
     missing = {kind: [] for kind in RECORD_KEYS}

@@ -236,6 +236,7 @@ class BrowserSession:
             VIEWPORT.copy() if headless else headed_viewport(self.work_area)
         )
         self.context = self.page = self.playwright = None
+        self.recording = None
         self.lock = FileLock(str(profile) + ".lock", timeout=0)
 
     async def __aenter__(self):
@@ -488,6 +489,8 @@ class CloudSite:
         try:
             await self._wait_for_game(timeout, log, tracker)
             tracker.finish("entered")
+            if recording := getattr(self.browser, "recording", None):
+                await recording.start(self)
         except asyncio.CancelledError:
             tracker.finish("cancelled")
             raise
@@ -567,6 +570,8 @@ class CloudSite:
         }""")
 
     async def exit_game(self):
+        if recording := getattr(self.browser, "recording", None):
+            await recording.stop()
         try:
             quit_queue = self.page.locator(".queue-popup [data-btn='quit']").last
             if await quit_queue.is_visible():

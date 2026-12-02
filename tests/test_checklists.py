@@ -314,9 +314,16 @@ async def test_disabled_diagnostic_screenshot_does_not_capture_or_write(tmp_path
 
 def test_diagnostic_preferences_survive_api_round_trip(client):
     path = "/api/v1/settings/diagnostics"
-    value = dict(verbose_logs=False, screenshots=False, performance_history=False, retention_days=3)
+    defaults = client.get(path).json()
+    assert defaults["retention_days"] == 3 and defaults["save_logs"] and not defaults["save_recordings"]
+    value = dict(save_logs=False, save_recordings=True, verbose_logs=False, screenshots=False,
+                 performance_history=False, retention_days=5)
     assert client.put(path, json=value).json() == value
     assert client.get(path).json() == value
+    # An older client can still change just the settings it understands.
+    assert client.put(path, json={"retention_days": 8}).json() == {**value, "retention_days": 8}
+    for days in (0, 91):
+        assert client.put(path, json={"retention_days": days}).status_code == 422
 
 
 async def test_chain_and_cleanup_share_the_manual_limit(farming_sim):

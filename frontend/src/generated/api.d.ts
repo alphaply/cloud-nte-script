@@ -388,6 +388,40 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/runs/{run_id}/files": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Files */
+        get: operations["files_api_v1_runs__run_id__files_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/runs/{run_id}/files/{kind}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Download */
+        get: operations["download_api_v1_runs__run_id__files__kind__get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/accounts/{account_id}/share": {
         parameters: {
             query?: never;
@@ -1314,6 +1348,16 @@ export interface components {
         /** DiagnosticPreferences */
         DiagnosticPreferences: {
             /**
+             * Save Logs
+             * @default true
+             */
+            save_logs: boolean;
+            /**
+             * Save Recordings
+             * @default false
+             */
+            save_recordings: boolean;
+            /**
              * Verbose Logs
              * @default false
              */
@@ -1330,7 +1374,7 @@ export interface components {
             performance_history: boolean;
             /**
              * Retention Days
-             * @default 7
+             * @default 3
              */
             retention_days: number;
         };
@@ -1879,6 +1923,25 @@ export interface components {
              * @default true
              */
             continue_on_step_failure: boolean;
+        };
+        /** RunFiles */
+        RunFiles: {
+            /**
+             * Recording
+             * @enum {string}
+             */
+            recording: "available" | "pending" | "disabled" | "expired" | "no_stream" | "unavailable";
+            /**
+             * Logs
+             * @enum {string}
+             */
+            logs: "available" | "pending" | "disabled" | "expired" | "no_stream" | "unavailable";
+            /** Recording Bytes */
+            recording_bytes?: number | null;
+            /** Expires At */
+            expires_at?: number | null;
+            /** Retention Days */
+            retention_days: number;
         };
         /** RunInput */
         RunInput: {
@@ -3212,6 +3275,86 @@ export interface operations {
                 content: {
                     "application/json": unknown;
                 };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    files_api_v1_runs__run_id__files_get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                run_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["RunFiles"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    download_api_v1_runs__run_id__files__kind__get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                run_id: string;
+                kind: "recording" | "logs";
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "video/webm": string;
+                    "application/x-ndjson": string;
+                };
+            };
+            /** @description Partial WebM download */
+            206: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "video/webm": string;
+                };
+            };
+            /** @description Diagnostic file expired */
+            410: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
             };
             /** @description Validation Error */
             422: {

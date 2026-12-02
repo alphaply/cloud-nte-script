@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { computed } from 'vue'
 import { NTag } from 'naive-ui'
-import { apiPath, statusLabels, type RunEvent } from './api'
+import { apiPath, statusLabels, timeLabel, type RunEvent } from './api'
 import { collectCombatReports, durationLabel } from './runPresentation'
 const props=withDefaults(defineProps<{runId:string;result:Record<string,any>;events?:RunEvent[]}>(),{events:()=>[]})
 const stamina=computed(()=>props.result.steps?.find((item:any)=>item.step==='stamina')?.details||(props.result.details?.plan?props.result.details:props.result))
@@ -59,7 +59,7 @@ function artifact(file:string, runId=props.runId){return apiPath(`/runs/${encode
     <h3>各项执行结果</h3>
     <div v-for="step in result.steps" :key="step.module_id||step.step" class="step-outcome">
       <div><b>{{step.name}}</b><NTag size="small" :type="step.status==='failed'?'error':step.status==='partial'?'warning':step.verified?'success':'default'">{{statusLabels[step.status]||step.status}}</NTag></div>
-      <p>{{step.message}}</p><small><span v-if="step.elapsed_seconds!=null">耗时 {{durationLabel(step.elapsed_seconds)}} · </span>{{step.verified?'已核对游戏状态':step.details?.reward_verified?'奖励已确认，收尾未完成':'尚未确认完成'}}<span v-if="step.code"> · {{step.code}}</span></small>
+      <p>{{step.message}}</p><small><span v-if="step.finished_at">结束于 {{timeLabel(step.finished_at)}} · </span><span v-if="step.elapsed_seconds!=null">耗时 {{durationLabel(step.elapsed_seconds)}} · </span>{{step.verified?'已核对游戏状态':step.details?.reward_verified?'奖励已确认，收尾未完成':'尚未确认完成'}}<span v-if="step.code"> · {{step.code}}</span></small>
       <div v-if="step.details?.screenshot || step.details?.recovery_screenshot" class="step-shot-links">
         <template v-if="step.details?.screenshot">
           <a :href="artifact(step.details.screenshot)" target="_blank" rel="noopener">查看报错截图</a>

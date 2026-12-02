@@ -39,15 +39,27 @@ def worker_main(spec: dict, events, commands, cancel):
     acknowledgements = {}
     balance_update = None
     collecting_balance = False
+    recording = None
 
     async def execute():
-        nonlocal artifact, balance_update, collecting_balance
+        nonlocal artifact, balance_update, collecting_balance, recording
         params = TASKS[spec["task_id"]]["params"].model_validate(spec["params"])
         async with BrowserSession(
             Path(spec["chrome"]), Path(spec["profile"]), spec["headless"]
         ) as browser:
 
             from cloud_nte.game.modules.heist.handoff import HeistHandoff
+            from cloud_nte.runtime.recording import GameRecording
+
+            if (
+                (spec.get("diagnostics") or {}).get("save_recordings")
+                and spec.get("expected_uid")
+                and spec["task_id"] != "login"
+            ):
+                recording = GameRecording(
+                    Path(spec["artifacts"]) / (spec["run_id"] + ".webm"), spec["expected_uid"]
+                )
+                browser.recording = recording
 
             handoff = HeistHandoff(emit)
             manual = {"ready": False, "seen": 0.}
@@ -215,6 +227,8 @@ def worker_main(spec: dict, events, commands, cancel):
                         pass
                 raise
             finally:
+                if recording is not None:
+                    await recording.stop()
                 if (identity and spec["task_id"] != "cloud_balance" and not cancel.is_set()
                         and not asyncio.current_task().cancelling()):
                     collecting_balance = True
@@ -271,6 +285,8 @@ def worker_main(spec: dict, events, commands, cancel):
         }
     if artifact:
         result["artifact"] = artifact
+    if recording is not None:
+        result["recording_status"] = recording.status
     if balance_update is not None:
         result["_cloud_balance"] = balance_update
     elif spec.get("expected_uid") and "_cloud_balance" not in result:

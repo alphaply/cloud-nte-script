@@ -10,7 +10,7 @@ from sqlalchemy import select
 
 from cloud_nte.core.models import Account, AppPreference, NotificationDelivery, Run, RunEvent
 from cloud_nte.core.schemas import StrictModel
-from cloud_nte.orchestration.tasks import TASKS
+from cloud_nte.orchestration.run_report import message_fields, report_snapshot
 from cloud_nte.runtime.notifications import (
     CHANNEL_NAMES,
     deliver,
@@ -23,15 +23,6 @@ Status = Literal[
     "succeeded", "partial", "failed", "waiting_login", "interrupted", "cancelled", "skipped"
 ]
 Channel = Literal["serverchan", "pushplus", "webhook"]
-STATUS_NAMES = {
-    "succeeded": "已完成",
-    "partial": "部分完成",
-    "failed": "失败",
-    "waiting_login": "等待登录",
-    "interrupted": "已中断",
-    "cancelled": "已取消",
-    "skipped": "已跳过",
-}
 CREDENTIALS = ("serverchan_key", "pushplus_token", "webhook_url", "webhook_headers", "webhook_body")
 
 
@@ -132,51 +123,22 @@ def effective_settings(db, account):
 
 
 def enqueue_notifications(db, run):
-    config = effective_settings(db, db.get(Account, run.account_id))
+    account = db.get(Account, run.account_id)
+    config = effective_settings(db, account)
     if config.get("mode") != "custom" or run.status not in config.get("events", ()):
         return
+    report = report_snapshot(account, run)
     for channel in config["channels"]:
         if db.get(NotificationDelivery, (run.id, channel)) is None:
             db.add(
                 NotificationDelivery(
-                    run_id=run.id, channel=channel, status="pending", revision=config["revision"]
+                    run_id=run.id,
+                    channel=channel,
+                    status="pending",
+                    revision=config["revision"],
+                    payload=report,
                 )
             )
-
-
-def message_fields(account, run=None):
-    name = account.name if account else "全局通知"
-    task = (
-        (run.plan_name or TASKS.get(run.task_id, {}).get("name", run.task_id))
-        if run
-        else "测试通知"
-    )
-    status = run.status if run else "test"
-    label = STATUS_NAMES.get(status, "测试")
-    title = "云异环 · " + label + " · " + name.replace("\n", " ").replace("\r", " ")
-    lines = [f"账号：{name}", f"任务：{task}", f"状态：{label}"]
-    if run and run.started_at and run.finished_at:
-        lines.append(f"耗时：{max(0, round(run.finished_at - run.started_at))} 秒")
-    balance = account.cloud_balance if account else None
-    if run and balance and balance.get("observed_at") and not balance.get("refresh_error"):
-        if (run.started_at or run.created_at) <= balance["observed_at"] <= run.finished_at:
-            for field, caption in (("free_minutes", "免费时长"), ("paid_minutes", "付费时长")):
-                if (minutes := balance.get(field)) is not None:
-                    lines.append(f"{caption}：{minutes // 60} 小时 {minutes % 60} 分钟")
-            days = balance.get("membership_days")
-            pass_state = {"inactive": "未开通", "expired": "已到期", "active": "已开通"}.get(
-                balance.get("membership_status")
-            )
-            if pass_state:
-                lines.append("畅玩卡：" + (f"{days} 天后到期" if days is not None else pass_state))
-    return {
-        "account": name,
-        "task": task,
-        "status": status,
-        "run_id": run.id if run else "",
-        "title": title,
-        "content": "\n".join(lines),
-    }
 
 
 def record_outcome(db, row, state, detail):
@@ -218,7 +180,7 @@ async def dispatch_notifications(sessions):
             if row.revision != config.get("revision") or config.get("mode") != "custom":
                 record_outcome(db, row, "skipped", "通知配置已变更")
                 return
-            fields = message_fields(account, run)
+            fields = message_fields(account, run, snapshot=row.payload)
             row.status = "sending"
         ok, detail = await asyncio.to_thread(deliver, key.channel, config, fields)
         with sessions.begin() as db:
