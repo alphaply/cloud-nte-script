@@ -86,6 +86,12 @@ async def detention_dialogue(game):
     )
 
 
+async def _check_fine_limit(game, amount):
+    limit = getattr(game, "detention_fine_limit", None)
+    if limit is not None and amount > limit:
+        await safe_abort(game, "overworld_v2_fine_limit", f"Fine {amount} exceeds limit {limit}")
+
+
 async def _confirm_fine_modal(game, *, known_amount=None) -> int | None:
     """Confirm the `缴纳罚款 / 是否缴纳罚款，办理解除羁押手续？` modal popup when present."""
     find = getattr(game, "find", None)
@@ -99,6 +105,7 @@ async def _confirm_fine_modal(game, *, known_amount=None) -> int | None:
     amount = int(match.group(1).replace(",", "")) if match else known_amount
     if not amount:
         await safe_abort(game, "overworld_v2_detention_fine_unconfirmed", "罚款窗口未读到应缴金额")
+    await _check_fine_limit(game, amount)
     if known_amount is not None and amount != known_amount:
         await safe_abort(game, "overworld_v2_detention_fine_changed", "罚款确认金额与原对白不一致",
                          state={"dialogue_amount": known_amount, "modal_amount": amount})
@@ -228,6 +235,7 @@ async def pay_fine(game, body):
             game, "overworld_v2_detention_fine_unconfirmed", "未确认管教的缴费金额和出狱选项",
             evidence_label="overworld_v2_detention_fine_unconfirmed",
         )
+    await _check_fine_limit(game, amount)
     await game.capture_evidence("overworld_v2_detention_fine", fresh=False, required=True)
     await game.tap(confirm.x, confirm.y, settle=.8)
     await game.frame(fresh=True)

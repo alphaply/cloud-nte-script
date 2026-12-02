@@ -17,6 +17,22 @@ def edit(week):
     )
 
 
+def test_police_patrol_can_be_added_to_week_slot_with_own_pickup_retries(client, account):
+    path = f"/api/v1/accounts/{account['id']}/week-plan"
+    week = client.get(path).json()
+    catalog = client.get("/api/v1/modules").json()
+    assert any(m["kind"] == "overworld_v2" and m["fields"] == ["overworld_v2"] for m in catalog["modules"])
+    assert catalog["defaults"]["overworld_v2"]["max_pickup_retries"] == 2
+    draft = edit(week)
+    draft["slots"] = [dict(id=uuid4().hex, name="警车日常", weekday=1, time=None, automatic=False,
+                           defaults=week["base"], modules=[dict(kind="overworld_v2",
+                           params={"overworld_v2":{"max_pickup_retries": 1}})])]
+    assert client.put(path, json=draft).status_code == 200
+    saved = client.get(path).json()
+    assert saved["slots"][0]["modules"][0]["params"]["overworld_v2"]["max_pickup_retries"] == 1
+    assert saved["module_defaults"]["overworld_v2"]["overworld_v2"]["max_pickup_retries"] == 2
+
+
 def test_shared_defaults_copy_on_insert_and_confirmation_checks_version(client, account):
     from tests.test_sharing import share
 

@@ -81,10 +81,12 @@ function addGift() {
       </details>
     </template>
     <template v-else-if="kind==='overworld_v2'">
-      <p class="helper">请先激活废弃演训场南侧电话亭，把残虹放在第 1 队 1 号位。自动驾驶至演训场后，下车接近飞鸟并跳攻至一星，等警车到场后用 G 隐身。</p>
+      <p class="helper">请先激活废弃演训场南侧电话亭，并在一支预设队伍的 1 号位编入残虹。到公路停车点下车后接近飞鸟，触发一星，再按 G 隐身取车。</p>
       <div class="field-grid">
+        <label>取车失败重试次数<NInputNumber v-model:value="model.overworld_v2.max_pickup_retries" :min="0" :max="2" :precision="0"/></label>
         <label>营地调时目标（小时）<NInputNumber v-model:value="model.overworld_v2.target_camp_hour" :min="0" :max="23"/></label>
       </div>
+      <p class="helper">每次重试从南侧电话亭重新取车。设为 2 时连同首次共可尝试 3 次。</p>
       <details class="secondary-options">
         <summary>高级设置</summary>
         <div class="field-grid">

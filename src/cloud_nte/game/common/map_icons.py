@@ -21,6 +21,18 @@ def landmark_template(kind):
     return cv2.imread(str(assets / (filename + ".png")))
 
 
+def selected_camp_icon(pixels):
+    # The white selection ring changes the pixels around the glyph.
+    gray = cv2.cvtColor(pixels, cv2.COLOR_BGR2GRAY)
+    icon = cv2.cvtColor(landmark_template("camp"), cv2.COLOR_BGR2GRAY)
+    for inset in (8, 10):
+        glyph = icon[inset:-inset, inset:-inset]
+        scores = cv2.matchTemplate(gray, glyph, cv2.TM_CCOEFF_NORMED)
+        _, confidence, _, (x, y) = cv2.minMaxLoc(scores)
+        if confidence >= .96:
+            return x + glyph.shape[1] // 2, y + glyph.shape[0] // 2
+
+
 def _red_ring_mask(image) -> np.ndarray:
     b, g, r = image[..., 0].astype(np.int16), image[..., 1].astype(np.int16), image[..., 2].astype(np.int16)
     return ((r >= 150) & (r - g >= 55) & (r - b >= 55)).astype(np.float32)
@@ -91,6 +103,10 @@ def landmark_icon(pixels, projected, kind):
             else:
                 continue
         return x - 32 + dx + icon.shape[1] // 2, y - 32 + dy + icon.shape[0] // 2
+    if kind == "camp":
+        selected = selected_camp_icon(patch)
+        if selected is not None:
+            return x - 32 + selected[0], y - 32 + selected[1]
     if kind == "phone":
         part = visible_phone_beside_player(patch)
         if part is not None:

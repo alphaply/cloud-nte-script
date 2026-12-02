@@ -61,6 +61,7 @@ async def inspect(args):
             browser, output, enabled=args.view_only or control_window or args.viewer_url_only,
             control=control_window, open_window=not args.viewer_url_only,
         ) as viewer:
+            browser.inspection_viewer = viewer if viewer.enabled else None
             if args.no_pointer_lock:
                 await browser.context.add_init_script("""(() => {
                     const original = Element.prototype.requestPointerLock;
@@ -792,6 +793,7 @@ async def inspect(args):
                                     or exc.code
                                     in {
                                         "no_video",
+                                        "browser_page_crashed",
                                         "video_stalled",
                                         "video_layout_unstable",
                                         "provider_network_error",
@@ -997,7 +999,7 @@ if __name__ == "__main__":
     parser = argparse.ArgumentParser()
     parser.add_argument("--data-dir", type=Path, default=Path(".data"))
     parser.add_argument("--account-id", help="Select the ready account for this diagnostic session")
-    parser.add_argument("--seconds", type=int, default=900)
+    parser.add_argument("--seconds", type=int, help="Session duration in seconds (interactive default: 24 hours)")
     parser.add_argument("--pause-on-ready", action="store_true")
     display = parser.add_mutually_exclusive_group()
     display.add_argument("--headed", action="store_true")
@@ -1015,4 +1017,6 @@ if __name__ == "__main__":
     args = parser.parse_args()
     if args.control_url_only:
         args.control = args.viewer_url_only = True
+    if args.seconds is None:
+        args.seconds = 24 * 60 * 60 if args.interactive or args.control else 900
     asyncio.run(inspect(args))

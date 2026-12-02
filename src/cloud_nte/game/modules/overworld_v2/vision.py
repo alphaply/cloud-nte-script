@@ -13,10 +13,10 @@ from typing import Sequence
 import cv2
 import numpy as np
 
-from cloud_nte.game.combat.combat_hud import bar_health, portrait_state
+from cloud_nte.game.combat.combat_hud import SLOT_Y, bar_health, portrait_state
 from cloud_nte.game.common.visual import Region, TextHit, normalized_text
 from cloud_nte.game.modules.overworld.overworld_navigation import reference
-from .routes import GATE
+from .routes import GATE, GATE_STRAIGHT_CENTERS
 
 # Normalized (x, y, width, height) ROIs on the 1920x1080 reference frame.
 QUEST_TITLE_ROI: Region = (0.035, 0.012, 0.12, 0.10)
@@ -189,98 +189,6 @@ def minimap_arrow_heading(pixels: np.ndarray) -> float | None:
     return None
 
 
-_FEINIAO_FLAG_TEMPLATE: np.ndarray | None = None
-_FEINIAO_FLAG_CHECKED = False
-
-
-def _load_feiniao_flag_template() -> np.ndarray | None:
-    global _FEINIAO_FLAG_TEMPLATE, _FEINIAO_FLAG_CHECKED
-    if _FEINIAO_FLAG_CHECKED:
-        return _FEINIAO_FLAG_TEMPLATE
-    _FEINIAO_FLAG_CHECKED = True
-    path = Path(__file__).resolve().parents[2] / "assets" / "feiniao_flag.png"
-    if path.is_file():
-        _FEINIAO_FLAG_TEMPLATE = cv2.imread(str(path))
-    return _FEINIAO_FLAG_TEMPLATE
-
-
-@lru_cache(maxsize=1)
-def _flag_variants():
-    near = cv2.imread(str(Path(__file__).resolve().parents[2] / "assets" / "feiniao_flag_near.png"))
-    return [cv2.resize(t, None, fx=scale, fy=scale)
-            for t in (_load_feiniao_flag_template(), near) if t is not None
-            for scale in (.67, .85, 1., 1.15, 1.30)]
-
-
-def detect_feiniao_overhead(pixels: np.ndarray) -> tuple[float, float] | None:
-    """Locate the overhead pink race-flag icon above `飞鸟` via multi-scale template matching, returning `(cx, cy)`."""
-    tpl = _load_feiniao_flag_template()
-    if tpl is None:
-        return None
-    ref = pixels if pixels.shape[:2] == (1080, 1920) else cv2.resize(pixels, (1920, 1080))
-    roi = ref[95:750, 280:1730]
-    # White glyph and magenta fill localize the same icon against sky, grass and tree backgrounds.
-    hsv = cv2.cvtColor(roi, cv2.COLOR_BGR2HSV)
-    magenta = cv2.inRange(hsv, (142, 100, 90), (179, 255, 255))
-    contours, _ = cv2.findContours(cv2.morphologyEx(magenta, cv2.MORPH_CLOSE, np.ones((3, 3), np.uint8)),
-                                   cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_SIMPLE)
-    best_score, best_pos = 0., None
-    for contour in contours:
-        x, y, w, h = cv2.boundingRect(contour)
-        if not (10 <= w <= 55 and 9 <= h <= 64):
-            continue
-        search = roi[max(0,y-23):y+h+23, max(0,x-23):x+w+23]
-        for template in _flag_variants():
-            th, tw = template.shape[:2]
-            if th > search.shape[0] or tw > search.shape[1]:
-                continue
-            _, score, _, (mx, my) = cv2.minMaxLoc(cv2.matchTemplate(search, template, cv2.TM_CCOEFF_NORMED))
-            if score > best_score:
-                best_score = score
-                best_pos = ((280 + max(0,x-23) + mx + tw/2)/1920,
-                            (95 + max(0,y-23) + my + th/2)/1080)
-    if best_score < 0.62 or best_pos is None:
-        return None
-    return best_pos
-
-
-def detect_npc_flag_offset(
-    pixels: np.ndarray,
-) -> tuple[float | None, float | None, float]:
-    """Return `(minimap_angle_delta_deg, screen_dx, minimap_dist_px)` toward the camp race-flag NPC (`飞鸟`).
-
-    - `minimap_angle_delta_deg`: signed turn angle in [-180, 180] from current heading to minimap flag.
-    - `screen_dx`: normalized horizontal offset (fx - 0.5) of the 3D overhead magenta flag icon, if visible.
-    - `minimap_dist_px`: Euclidean distance (px at 1920x1080) from minimap center (144, 128) to flag.
-    """
-    ref = pixels if pixels.shape[:2] == (1080, 1920) else cv2.resize(pixels, (1920, 1080))
-    mini_flags = [
-        item
-        for item in detect_race_flag_candidates(ref, (52 / 1920, 32 / 1080, 180 / 1920, 190 / 1080))
-        # Exclude the pink chat/event bubble mounted on the outer rim of the minimap.
-        if math.hypot(item[0] * 1920.0 - 144.0, item[1] * 1080.0 - 128.0) <= 68.0
-    ]
-    angle_delta: float | None = None
-    flag_dist = 0.0
-    if mini_flags:
-        fx, fy, _ = mini_flags[0]
-        dx = fx * 1920.0 - 144.0
-        dy = fy * 1080.0 - 128.0
-        flag_dist = math.hypot(dx, dy)
-        flag_bearing = (math.degrees(math.atan2(dx, -dy)) + 360.0) % 360.0
-        heading = minimap_arrow_heading(ref)
-        if heading is not None:
-            angle_delta = ((flag_bearing - heading + 180.0) % 360.0) - 180.0
-
-    screen_flags = [
-        item
-        for item in detect_race_flag_candidates(ref, (0.15, 0.12, 0.70, 0.65))
-        if item[2] >= 400.0
-    ]
-    screen_dx = (screen_flags[0][0] - 0.50) if screen_flags else None
-    return (angle_delta, screen_dx, flag_dist)
-
-
 def clock_target_point(
     target_hour: int,
     *,
@@ -343,6 +251,73 @@ def detect_wanted_state(
     """Detect active wanted stars (0 vs 1+) via template matching on the police badge + neon-cyan star check."""
     ref = pixels if pixels.shape[:2] == (1080, 1920) else cv2.resize(pixels, (1920, 1080))
     return wanted_from_corner(ref, banner_hits)
+
+
+def _damage_red_channel(bgr):
+    blue, green, red = cv2.split(bgr)
+    red = red.astype(np.float32)
+    strength = np.clip((red - cv2.max(blue, green)) / 28., 0., 1.)
+    strokes = red - cv2.GaussianBlur(red, (0, 0), 1.15)
+    return np.clip(128 + 2 * strength * strokes, 0, 255).astype(np.uint8)
+
+
+@lru_cache(maxsize=1)
+def _driver_damage_template():
+    path = Path(__file__).resolve().parents[2] / "assets" / "police_damage_digits.png"
+    return _damage_red_channel(cv2.imread(str(path)))
+
+
+def _digit_edges(bgr):
+    gray = cv2.cvtColor(bgr, cv2.COLOR_BGR2GRAY)
+    return cv2.subtract(gray, cv2.GaussianBlur(gray, (0, 0), 2.))
+
+
+@lru_cache(maxsize=1)
+def _large_damage_template():
+    path = Path(__file__).resolve().parents[2] / "assets" / "police_damage_large.png"
+    return _digit_edges(cv2.imread(str(path)))
+
+
+def large_cruiser_hit(pixels):
+    """The floating 2243 over the rear window expands as it fades."""
+    region = pixels[486:907, 614:1306]
+    template = _large_damage_template()
+    h, w = template.shape
+    for width in (103, 135, 172, 225, 300, 380):
+        view = cv2.resize(region, (width, round(width * region.shape[0] / region.shape[1])), interpolation=cv2.INTER_AREA)
+        _, score, _, (x, y) = cv2.minMaxLoc(cv2.matchTemplate(_digit_edges(view), template, cv2.TM_CCOEFF_NORMED))
+        if score >= .72:
+            blue, green, red = cv2.split(view[y:y+h, x:x+w].astype(np.int16))
+            if np.mean((red - green > 17) & (red - blue > 4)) > .17:
+                return True
+    return False
+
+
+def driver_damage_number(pixels):
+    """Match the red damage number observed over the rear of the occupied cruiser."""
+    rear = _damage_red_channel(cv2.resize(pixels[475:870, 675:1265], (295, 198), interpolation=cv2.INTER_AREA))
+    template = _driver_damage_template()
+    response = cv2.matchTemplate(rear, template, cv2.TM_CCOEFF_NORMED)
+    _, score, _, (x, y) = cv2.minMaxLoc(response)
+    h, w = template.shape
+    digit_patch = rear[y:y+h, x:x+w]
+    if score >= .75 and np.ptp(digit_patch) >= 28:
+        return True
+    # Successive 2243 hits can overlap the background padding of the other
+    # row. Require the digit strokes to match twice, at the same horizontal position.
+    strokes = template[3:-3, 2:-2]
+    rows = cv2.matchTemplate(rear, strokes, cv2.TM_CCOEFF_NORMED)
+    h, w = strokes.shape
+    for y, x in zip(*np.where(rows >= .65)):
+        left = max(0, x-2)
+        below = rows[y+7:y+14, left:x+3]
+        if not below.size or np.ptp(rear[y:y+h, x:x+w]) < 28:
+            continue
+        _, match, _, (dx, dy) = cv2.minMaxLoc(below)
+        bx, by = left + dx, y + 7 + dy
+        if match >= .65 and np.ptp(rear[by:by+h, bx:bx+w]) >= 28:
+            return True
+    return False
 
 
 def melee_minimap(corner):
@@ -713,7 +688,9 @@ def stealth_ready(pixels):
     """Match the open eye in G's skill slot; a cooldown number replaces it after use."""
     icon = _scene_template("canhong_stealth_ready.png")
     roi = cv2.cvtColor(pixels[969:1016,1536:1601], cv2.COLOR_BGR2GRAY)
-    return cv2.minMaxLoc(cv2.matchTemplate(roi, icon, cv2.TM_CCOEFF_NORMED))[1] >= .86
+    # Bright grass shows through the eye button. Ready frames scored .83–.89
+    # across two teams; the same cars' 19.9 s cooldown frames scored below .24.
+    return cv2.minMaxLoc(cv2.matchTemplate(roi, icon, cv2.TM_CCOEFF_NORMED))[1] >= .80
 
 
 def feiniao_standing_offset(pixels):
@@ -782,8 +759,24 @@ def stopped_police_meter(pixels):
             glyph = zero[6:40, left:left + 25]
             screen = region[y + 6:y + 40, x + left:x + left + 25]
             digit_scores.append(float(cv2.matchTemplate(screen, glyph, cv2.TM_CCOEFF_NORMED)[0, 0]))
-        if min(digit_scores) < .84 or (score < .70 and sum(digit_scores) < 3 * .92):
-            return False
+        # Flowers behind the translucent unit label can lower the full match
+        # to .67 while the three zeros still score .92, .94 and .88.
+        mean_required = .90 if score >= .65 and min(digit_scores) >= .86 else .92
+        if min(digit_scores) < .84 or (score < .70 and sum(digit_scores) < 3 * mean_required):
+            if score < .70:
+                return False
+            # On the ridge, the tilted number plate covers the tops of all three
+            # digits. The neutral N and the three lower zero shapes remain visible.
+            gear = cv2.cvtColor(pixels[950:998,837:890], cv2.COLOR_BGR2GRAY)
+            ink = (gear > 223).astype(np.uint8) * 255
+            neutral = _scene_template("police_neutral_gear.png")
+            if cv2.matchTemplate(ink, neutral, cv2.TM_CCOEFF_NORMED).max() < .88:
+                return False
+            for left in (5, 33, 61):
+                glyph = zero[22:40, left:left+25]
+                screen = region[y+22:y+40, x+left:x+left+25]
+                if cv2.matchTemplate(screen, glyph, cv2.TM_CCOEFF_NORMED)[0, 0] < .84:
+                    return False
     return not positive_police_speed(pixels)
 
 
@@ -836,8 +829,10 @@ def patrol_speed_kmh(pixels, band):
     return best + (10 if band == "10-19" else 0)
 
 
-def interaction_bar_visible(pixels):
-    strip = cv2.cvtColor(pixels[454:735,1150:1250], cv2.COLOR_BGR2HSV)
+def interaction_bar_visible(pixels, row_bounds=(454, 735)):
+    ref = pixels if pixels.shape[:2] == (1080, 1920) else cv2.resize(pixels, (1920, 1080))
+    top, bottom = row_bounds
+    strip = cv2.cvtColor(ref[top:bottom,1150:1250], cv2.COLOR_BGR2HSV)
     pink = (strip[:,:,0] >= 150) & (strip[:,:,1] >= 85) & (strip[:,:,2] >= 90)
     return bool(np.count_nonzero(pink.sum(axis=1) >= 32) >= 8)
 
@@ -1014,12 +1009,16 @@ def front_door_landmark(pixels, car):
             "y": round(min(.995, (top+height*1.025)/pixels.shape[0]), 4), "feature": "rear_lamp_estimate"}
 
 
-def find_cruiser(pixels, candidates=None):
+def find_cruiser(pixels, candidates=None, previous=()):
     if candidates is None:
         candidates = vehicle_candidates(pixels)
     identified = detect_police_car_yolo(pixels, candidates=candidates) or cruiser_cabin(pixels)
     if identified is not None:
         return identified
+    for earlier in previous:
+        vehicle = flashing_roof_vehicle(earlier, pixels, candidates)
+        if vehicle is not None:
+            return vehicle
     lights = detect_police_car(pixels)
     if lights is None or lights.confidence < .85:
         return None
@@ -1027,6 +1026,13 @@ def find_cruiser(pixels, candidates=None):
         x, y, w, h = candidate.bbox
         if x-.015 <= lights.center[0] <= x+w+.015 and y-.06 <= lights.center[1] <= y+h*.6:
             return candidate
+    # The officer's pink interaction row and blue uniform produced a small
+    # light-only box beside the real cruiser in round 25.
+    if lights.area_fraction < .025 and .60 <= lights.center[0] <= .76:
+        _, y, _, h = lights.bbox
+        top, bottom = max(454, round(y*1080)), min(735, round((y+h)*1080))
+        if top < bottom and interaction_bar_visible(pixels, (top, bottom)):
+            return None
     return lights
 
 
@@ -1128,7 +1134,7 @@ def _gate_and_flag_fix(pixels, heading, center=(960, 540)):
 
 def centered_road_map_fix(pixels):
     """Register road geometry even when the gate is beyond the visible map."""
-    from cloud_nte.game.modules.overworld.overworld_patrol import arrow
+    from cloud_nte.game.modules.overworld.overworld_patrol import arrow, direction_marker
     center = (960, 540)
     heading = arrow(pixels, center)
     if heading is None:
@@ -1141,7 +1147,7 @@ def centered_road_map_fix(pixels):
                 x, y = cv2.minEnclosingCircle(contour)[0]
                 pos = (round(160+x), round(72+y))
                 yaw = arrow(pixels, pos)
-                if yaw is not None:
+                if yaw is not None and not direction_marker(pixels, pos):
                     candidates.append((pos, yaw))
         if len(candidates) != 1:
             return None
@@ -1177,19 +1183,50 @@ def centered_road_map_fix(pixels):
     return ((float(ax-308)/561, float(ay-4)/561), heading)
 
 
-def south_gate_map_fix(pixels):
-    """Register the square training field by its southern border and both corners."""
-    from cloud_nte.game.modules.overworld.overworld_patrol import arrow
-    gray = cv2.cvtColor(pixels, cv2.COLOR_BGR2GRAY)
-    border = cv2.inRange(gray, 29, 39)
+def _south_camp_borders(gray):
+    border = cv2.inRange(gray, 27, 39)
     horizontal = cv2.morphologyEx(border, cv2.MORPH_OPEN, np.ones((1, 65), np.uint8))
     horizontal = cv2.morphologyEx(horizontal, cv2.MORPH_CLOSE, np.ones((1, 100), np.uint8))
     contours, _ = cv2.findContours(horizontal, cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_SIMPLE)
     for edge in contours:
         x, y, w, h = cv2.boundingRect(edge)
-        if not (400 < w < 1450 and h <= 8 and 100 < y < 980 and x > 5 and x+w < 1915):
+        if not (220 < w < 1450 and h <= 8 and 100 < y < 980 and x > 5 and x+w < 1915):
             continue
         if any(border[y-70:y-5, tip-4:tip+5].max(axis=1).mean() < 170 for tip in (x, x+w-1)):
+            continue
+        yield x, y, w
+
+
+def gate_map_road_centerline(pixels):
+    """Measure the final straight shoulder-to-shoulder gray stripe on a registered map."""
+    gray = cv2.cvtColor(pixels, cv2.COLOR_BGR2GRAY)
+    for x, y, width in _south_camp_borders(gray):
+        centerline = []
+        for expected_x, world_y in GATE_STRAIGHT_CENTERS:
+            row = round(y + (world_y - 1.) * width)
+            left, right = (round(x + (expected_x + offset) * width) for offset in (-.040, .040))
+            if not (3 < row < gray.shape[0]-3 and 0 <= left < right <= gray.shape[1]):
+                continue
+            rows = gray[row-2:row+3, left:right]
+            stripe = ((rows >= 26) & (rows <= 43)).sum(axis=0) >= 3
+            edges = np.diff(np.r_[False, stripe, False].astype(int))
+            spans = [(a, b) for a, b in zip(np.flatnonzero(edges == 1), np.flatnonzero(edges == -1))
+                     if .006 < (b-a)/width < .047 and a > 0 and b < right-left]
+            if len(spans) == 1:
+                center = (left + (sum(spans[0])-1)/2 - x) / width
+                if abs(center-expected_x) <= .012:
+                    centerline.append((float(center), world_y))
+        if len(centerline) >= 3:
+            return tuple(centerline)
+    return None
+
+
+def south_gate_map_fix(pixels, *, min_width=0):
+    """Register the square training field by its southern border and both corners."""
+    from cloud_nte.game.modules.overworld.overworld_patrol import arrow, direction_marker
+    gray = cv2.cvtColor(pixels, cv2.COLOR_BGR2GRAY)
+    for x, y, w in _south_camp_borders(gray):
+        if w < min_width:
             continue
         top = max(70, int(y-.19*w))
         bottom = min(1045, int(y+.75*w))
@@ -1203,7 +1240,7 @@ def south_gate_map_fix(pixels):
                 (cx, cy), _ = cv2.minEnclosingCircle(piece)
                 ax, ay = round(cx)+left, round(cy)+top
                 heading = arrow(pixels,(ax,ay))
-                if heading is not None:
+                if heading is not None and not direction_marker(pixels, (ax, ay)):
                     fixes.append((((ax-x)/w, 1+(ay-y)/w), heading))
         if len(fixes) == 1:
             return fixes[0]
@@ -1211,6 +1248,110 @@ def south_gate_map_fix(pixels):
 
 
 _DARK_MINIMAP_CONTRAST = np.clip((np.arange(256, dtype=np.float32) - 16.) * (255. / 36.), 0, 255).astype(np.uint8)
+
+
+def gate_post_correction(pixels):
+    """Signed side to move when the visible fence and dirt shoulder both block a northbound launch."""
+    scene = cv2.resize(pixels, (960, 540), interpolation=cv2.INTER_AREA)
+    hsv = cv2.cvtColor(scene, cv2.COLOR_BGR2HSV)
+
+    def shoulder(x):
+        h, s, v = cv2.split(hsv[363:427, x-38:x+38])
+        dirt = np.mean((h > 4) & (h < 23) & (s < 91) & (v > 140))
+        grass = np.mean((h >= 30) & (h <= 76) & (s >= 57) & (v > 55))
+        return dirt, grass
+
+    left_dirt, left_grass = shoulder(308)
+    right_dirt, right_grass = shoulder(651)
+    if left_dirt < .18 and left_grass > .55 and right_dirt > .62:
+        side = 1
+    elif right_dirt < .18 and right_grass > .55 and left_dirt > .62:
+        side = -1
+    else:
+        return None
+    gray = cv2.cvtColor(scene[94:262], cv2.COLOR_BGR2GRAY)
+    segments = cv2.createLineSegmentDetector(cv2.LSD_REFINE_STD).detect(gray)[0]
+    if segments is None:
+        return None
+    poles, rails = [], []
+    for x1, y1, x2, y2 in segments.reshape(-1, 4):
+        if side < 0:
+            x1, x2 = 960 - x1, 960 - x2
+        lo, hi = sorted((y1 + 94, y2 + 94))
+        if abs(x1 - x2) < 4 and hi-lo >= 34 and lo <= 202 and hi >= 180:
+            poles.append((x1+x2)/2)
+        if abs(x2-x1) > 32 and abs(y2-y1) < .055*abs(x2-x1) and 108 < lo < 190:
+            rails.append(sorted((x1, x2)))
+    for post in poles:
+        if not 420 <= post <= 556:
+            continue
+        # Require the horizontal top of the mesh to meet a support on the
+        # grass side. A single utility pole ahead cannot identify the gate.
+        has_support = any(post-255 < a < post-94 and b <= post+5 and any(abs(p-a) < 16 for p in poles)
+                          for a, b in rails)
+        has_second_edge = any(2 < abs(p-post) < 20 or 228 < p-post < 455 for p in poles)
+        if has_support and has_second_edge:
+            return side
+    return None
+
+
+def gate_minimap_straight_x(pixels, point, centerline):
+    """Cross-check lateral position on the observed gate straight, outside the arrow overlay."""
+    tile = cv2.cvtColor(pixels[50:226, 68:244], cv2.COLOR_BGR2GRAY)
+    world_x, world_y = np.asarray(centerline)[::-1].T
+    deviations = []
+    for dy in range(-28, 32):
+        y = point[1] + dy / 230.
+        if not world_y[0] <= y <= world_y[-1]:
+            continue
+        predicted = 88 + 230 * (np.interp(y, world_y, world_x) - point[0])
+        if abs(predicted - 88) > 52 or (abs(dy) <= 8 and abs(predicted - 88) < 14):
+            continue
+        signal = np.convolve(tile[88+dy], np.ones(3)/3, mode="same")
+        xs = np.arange(int(predicted)-11, int(predicted)+12)
+        contrast = signal[xs] - np.maximum(signal[xs-8], signal[xs+8])
+        peak = int(contrast.argmax())
+        if contrast[peak] < 6 or signal[xs[peak]] > 55:
+            continue
+        centers = xs[contrast >= max(5., .70 * contrast[peak])]
+        if np.ptp(centers) <= 7:
+            deviations.append(centers.mean() - predicted)
+    if len(deviations) < 7:
+        return None
+    shift = np.median(deviations)
+    if abs(shift) > 9. or np.quantile(abs(np.asarray(deviations)-shift), .8) > 2.3:
+        return None
+    return float(point[0] - shift / 230.)
+
+
+def gate_minimap_translation(before, after, radius=40):
+    """Register the dark road texture, excluding the player, HUD and rotating view cone."""
+    yy, xx = np.ogrid[-88:88, -88:88]
+    rr = xx*xx + yy*yy
+    annulus = (rr < 66**2) & (rr > 24**2) & ((yy > 14) | ((yy < -17) & (abs(xx) > 20)))
+
+    def detail(frame):
+        smooth = cv2.GaussianBlur(np.minimum(frame, 55).astype(np.float32), (5, 5), .9)
+        texture = np.clip(smooth - cv2.GaussianBlur(smooth, (0, 0), 3), -5., 7.)
+        bright_neighbor = cv2.dilate(frame, np.ones((13, 13), np.uint8)) >= 55
+        valid = (annulus & ~bright_neighbor).astype(np.float32)
+        return texture * valid, valid
+
+    a, mask_a = detail(before)
+    b, mask_b = detail(after)
+    # Compute normalized correlation only over road pixels visible in both frames.
+    # Keeping the bright fixed rim would make a stopped car and a moving car look alike.
+    def correlate(reference, sample):
+        return cv2.matchTemplate(np.pad(sample, radius), reference, cv2.TM_CCORR)
+
+    norm = np.sqrt(np.maximum(0., correlate(a*a, mask_b) * correlate(mask_a, b*b)))
+    scores = correlate(a, b) / np.maximum(norm, 1.)
+    scores[(norm < 600.) | (correlate(mask_a, mask_b) < 1700)] = -1.
+    _, peak, _, (x, y) = cv2.minMaxLoc(scores)
+    cv2.circle(scores, (x, y), 3, -1., -1)
+    if peak < .48 or peak - float(scores.max()) < .055 or min(x, y, 2*radius-x, 2*radius-y) < 1:
+        return None
+    return (radius-x)/230., (radius-y)/230.
 
 
 def vehicle_minimap_step(before, after, *, patrol=False, allow_sparse=False):
@@ -1256,8 +1397,10 @@ def vehicle_minimap_step(before, after, *, patrol=False, allow_sparse=False):
 SOUTH_GATE_LANDMARK = "south_gate_icon.png"
 
 
-def _vehicle_landmark_offset(mini, name):
+def _vehicle_landmark_offset(mini, name, *, scale=1.):
     icon = _scene_template(name)
+    if scale != 1.:
+        icon = cv2.resize(icon, None, fx=scale, fy=scale)
     scores = cv2.matchTemplate(mini, icon, cv2.TM_CCOEFF_NORMED)
     _, score, _, (x, y) = cv2.minMaxLoc(scores)
     dx, dy = x + icon.shape[1] / 2 - 88, y + icon.shape[0] / 2 - 88
@@ -1265,6 +1408,27 @@ def _vehicle_landmark_offset(mini, name):
     if score >= .79 and math.hypot(dx, dy) < 71:
         return dx, dy
     return None
+
+
+def moving_gate_position(pixels):
+    """Measure the live driving zoom from the two landmarks while both are off the rim."""
+    mini = cv2.cvtColor(pixels[50:226, 68:244], cv2.COLOR_BGR2GRAY)
+    flag = _vehicle_landmark_offset(mini, "road_race_flag.png")
+    if flag is None:
+        return None
+    gate = (_vehicle_landmark_offset(mini, SOUTH_GATE_LANDMARK)
+            or _vehicle_landmark_offset(mini, SOUTH_GATE_LANDMARK, scale=1.1))
+    if gate is None:
+        return None
+    # The minimap is north-up. The vector between icons is independent of car position.
+    wx, wy = .5240 - .273, 1.0033 - 1.54
+    dx, dy = gate[0] - flag[0], gate[1] - flag[1]
+    scale = (dx * wx + dy * wy) / (wx * wx + wy * wy)
+    if not 155. <= scale <= 250. or math.hypot(dx - scale * wx, dy - scale * wy) > 2.5:
+        return None
+    x = (.273 + .5240 - (flag[0] + gate[0]) / scale) / 2
+    y = (1.54 + 1.0033 - (flag[1] + gate[1]) / scale) / 2
+    return x, y
 
 
 def south_gate_landmark_position(pixels):
@@ -1377,15 +1541,20 @@ def road_geometry(pixels):
     return section[:2] if section else None
 
 
-def scenery_shift(before, after):
+def scenery_shift(before, after, side=0):
     """Median horizontal displacement of matched scenery as a fraction of the screen width."""
     detector = cv2.ORB_create(nfeatures=500)
     def features(pixels):
         gray = cv2.cvtColor(cv2.resize(pixels, (768, 432)), cv2.COLOR_BGR2GRAY)
         # Keep trees, slopes and buildings, mask the character and HUD.
         mask = np.zeros_like(gray)
-        mask[75:260, 90:678] = 255
-        mask[140:260, 317:451] = 0
+        if side:
+            # A nearby car and its officer can fill one half of the view.
+            left, right = (90, 325) if side < 0 else (451, 678)
+            mask[75:230, left:right] = 255
+        else:
+            mask[75:260, 90:678] = 255
+            mask[140:260, 317:451] = 0
         return detector.detectAndCompute(gray, mask)
     ka, da = features(before)
     kb, db = features(after)
@@ -1589,6 +1758,18 @@ def read_party_vitality(pixels: np.ndarray) -> PartyVitality:
     ref = pixels if pixels.shape[:2] == (1080, 1920) else cv2.resize(pixels, (1920, 1080))
     active_slot, usable, _ = portrait_state(ref)
     hp_fraction, _ = bar_health(ref[1003:1030, 805:1120])
+    if active_slot != 1 and hp_fraction is not None and hp_fraction > 0:
+        # The active member's digit is dim. Normalized correlation alone also
+        # matched that dim digit just after switching to slot 2.
+        keys = np.vsplit(_scene_template("police_party_shortcuts.png"), 3)
+        for y, key in zip(SLOT_Y[1:], keys):
+            patch = cv2.cvtColor(ref[y-13:y+15, 1860:1887], cv2.COLOR_BGR2GRAY)
+            _, score, _, (x, top) = cv2.minMaxLoc(cv2.matchTemplate(patch, key, cv2.TM_CCOEFF_NORMED))
+            glyph = patch[top:top+key.shape[0], x:x+key.shape[1]]
+            if score < .80 or glyph[key >= 150].mean() < 110:
+                break
+        else:
+            active_slot = 1
     if active_slot is not None and hp_fraction is not None and hp_fraction > 0:
         usable = tuple(True if i == active_slot - 1 else val for i, val in enumerate(usable))
     alive_count = sum(1 for val in usable if val is True)

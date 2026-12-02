@@ -11,19 +11,19 @@ from zipfile import BadZipFile
 import cv2
 import numpy as np
 
-from cloud_nte.game.modules.overworld.overworld_combat import SCENE, enemy_anchor
 from cloud_nte.game.modules.overworld.overworld_navigation import map_zoom_controls, reference
 from cloud_nte.runtime.browser import TaskError
 from .routes import GATE, INNER_FORK, ROUTE_REVISION, Point, RouteLeg, angle_diff_deg, bearing_deg, distance, segment_progress
+from .speed_control import dashboard_kmh
 from .vision import (
-    centered_road_map_fix, cruiser_speed_band, detect_vehicle_hud, patrol_speed_kmh, police_driver_meter,
+    centered_road_map_fix, cruiser_speed_band, detect_vehicle_hud, detect_wanted_state, driver_damage_number,
+    large_cruiser_hit, patrol_speed_kmh, police_driver_meter,
     south_gate_map_fix, south_gate_marker_below_arrow, stopped_police_meter, vehicle_landmark_fix,
     vehicle_minimap_fix, vehicle_minimap_step,
 )
 
 CHECKPOINT_REANCHOR_RADIUS = .030
 SEGMENT_STOP_REUSE_SECONDS = 5 * 60
-PATROL_ENEMY_CHECK_INTERVAL = .65
 ROAD_SPEED_RATES = {"zero": 0., "1-9": .009, "10-19": .020, "20+": .035}
 ROAD_FIX_LIMITS = {"zero": .012, "1-9": .024, "10-19": .034, "20+": .046, "unknown": .028}
 ROAD_BRIDGE_SECONDS = 1.25
@@ -35,26 +35,27 @@ def limit_gate_map_reads(drive):
         game.gate_map_reads = {}
         game.gate_entry_fix = None
         game.gate_drive_stage = "警车起步"
+        game.gate_approach_fixes = []
+        game.gate_obstacle_recoveries = []
+        game.gate_reentry_attempts = []
         game.gate_map_phase = "driving"
         try:
             result = await drive(game, *args, **kwargs)
-            return {**result, "gate_map_reads": dict(game.gate_map_reads), "gate_entry_fix": game.gate_entry_fix}
+            return {**result, "obstacle_recoveries": game.gate_obstacle_recoveries,
+                    "gate_reentry_attempts": game.gate_reentry_attempts, "gate_map_reads": dict(game.gate_map_reads),
+                    "gate_entry_fix": game.gate_entry_fix}
         except TaskError as exc:
             exc.details["gate_map_reads"] = dict(game.gate_map_reads)
             exc.details["gate_entry_fix"] = game.gate_entry_fix
             exc.details["drive_stage"] = game.gate_drive_stage
+            exc.details["obstacle_recoveries"] = game.gate_obstacle_recoveries
+            exc.details["gate_reentry_attempts"] = game.gate_reentry_attempts
+            if game.gate_approach_fixes:
+                exc.details["approach_fixes"] = game.gate_approach_fixes[-24:]
             raise
         finally:
             game.gate_map_phase = None
     return limited
-
-
-def patrol_enemy_bar(pixels):
-    x, y, width, height, out_width, out_height = SCENE
-    scene = cv2.resize(pixels[y:y+height, x:x+width], (out_width, out_height), interpolation=cv2.INTER_AREA)
-    # The rear camera puts the roof strobes, reflections, and brake lights here.
-    scene[177:, 308:652] = 96
-    return enemy_anchor(scene, require_health_track=True)
 
 
 async def _capture_failure_evidence(game, label: str, *, frame=None) -> str | None:
@@ -119,6 +120,42 @@ async def _capture_parked_failure_map(game, label: str, position: Point | None):
     return None, None
 
 
+async def stop_if_driver_in_danger(game, frame, point, *, blocked_reason=None, repeated_contact=False):
+    """Let the car escape an isolated hit; record sustained fire while barely moving."""
+    pixels = reference(frame)
+    large = getattr(game, "gate_crossing_only", False) and large_cruiser_hit(pixels)
+    hit = large or driver_damage_number(pixels)
+    prior = getattr(game, "police_last_vehicle_hit", None)
+    now = time.monotonic()
+    recent_contact_damage = bool(repeated_contact and blocked_reason and prior and point is not None
+                                 and now - prior[0] <= 8. and distance(prior[1], point) <= .05)
+    if not (hit or recent_contact_damage) or not detect_wanted_state(pixels).active:
+        return False
+    if large and point is not None:
+        impacts = [(at, p) for at, p in getattr(game, "gate_large_impacts", []) if now - at <= 20.]
+        if prior is None or now - prior[0] >= 1.25:
+            impacts.append((now, point))
+        game.gate_large_impacts = impacts
+        stationary_hits = len(impacts) >= 2 and distance(impacts[-2][1], point) <= .012
+        if (len(impacts) >= 3 or stationary_hits) and cruiser_speed_band(pixels) in ("zero", "1-9"):
+            blocked_reason = "低速下连续遭受大额车损"
+    if hit and point is not None:
+        game.police_last_vehicle_hit = (now, point)
+    first_hit = getattr(game, "police_vehicle_damage", None) is None
+    if not first_hit and not blocked_reason:
+        return True
+    if blocked_reason:
+        await game.browser.input.release()
+    scene = await game.capture_evidence(f"police_vehicle_damage_{time.time_ns()}", frame=frame, required=True)
+    if first_hit:
+        game.police_vehicle_damage = {"scene": scene, "position": point}
+        game.ctx.log("观察到警车车身受击")
+    if blocked_reason:
+        raise TaskError("overworld_v2_driver_danger", blocked_reason + "，已确认车身受击，释放按键并立即消星",
+                        details={"position": point, "scene": scene, "state": {"danger": blocked_reason}})
+    return True
+
+
 async def safe_abort(
     game,
     code: str,
@@ -170,22 +207,47 @@ def _world_map_vehicle_fix(pixels):
     return centered_road_map_fix(pixels) or south_gate_map_fix(pixels) or camp_fix(pixels)
 
 
+async def _camp_map_view(game, frame):
+    from cloud_nte.game.modules.overworld.overworld_patrol import camp_fix, direction_marker
+
+    too_small = False
+    for zoom in (.369, .405, .448, .478):
+        await game.tap(.05, 364 / 1080 if too_small else zoom, settle=.58)
+        frame = await game.frame(fresh=True)
+        pixels = reference(frame)
+        if direction_marker(pixels, (960, 150)):
+            await game.drag((.48, .23), (.48, .65), settle=.55)
+            frame = await game.frame(fresh=True)
+        elif direction_marker(pixels, (960, 930)):
+            await game.drag((.48, .72), (.48, .32), settle=.55)
+            frame = await game.frame(fresh=True)
+        pixels = reference(frame)
+        # A .010 parking radius spans fewer than four pixels on the wide map.
+        # camp_fix uses an independent atlas calibrated to a width of 1030 px.
+        fix = south_gate_map_fix(pixels, min_width=700) or camp_fix(pixels)
+        if fix is not None:
+            game.last_parked_world_map = time.monotonic(), fix[0], frame
+            game.ctx.log("放大地图已按营区尺度和车位箭头配准")
+            return fix[0], math.degrees(fix[1]) % 360
+        wide = south_gate_map_fix(pixels)
+        too_small = wide is not None
+        if wide and distance(wide[0], GATE) > .22 and game.gate_map_phase in {"recovery", "alignment", "entry"}:
+            game.last_parked_world_map = time.monotonic(), wide[0], frame
+            game.ctx.log(f"宽图已确认当前位置 {wide[0][0]:.3f},{wide[0][1]:.3f}，位于门前校准区外")
+            return wide[0], math.degrees(wide[1]) % 360
+    await safe_abort(game, "overworld_v2_camp_map_unknown", "本次地图未同时确认营区边界与车位箭头，已停车留图",
+                     evidence_label="overworld_v2_camp_map_unknown")
+
+
 async def vehicle_map_fix(game):
     """Read the north-up map with the vehicle stationary. Close only the verified map."""
     phase = getattr(game, "gate_map_phase", None)
     if phase:
         reads = game.gate_map_reads
-        order = ("road", "entry", "final", "final_verify")
-        if phase == "recovery":
-            permitted = "recovery" not in reads and "final" not in reads
-        elif phase == "final_verify":
-            permitted = "final" in reads and "final_verify" not in reads
-        else:
-            permitted = phase in order and not any(later in reads for later in order[order.index(phase):])
-        if not permitted:
+        if phase == "driving":
             await safe_abort(game, "overworld_v2_gate_map_limit", "南门行驶中禁止再次开图",
                              state={"phase": phase, "map_reads": dict(reads)})
-        reads[phase] = 1
+        reads[phase] = reads.get(phase, 0) + 1
     await game.press("m", settle=.5)
     first_frame = await game.frame(fresh=True)
     first = reference(first_frame)
@@ -194,17 +256,19 @@ async def vehicle_map_fix(game):
         first_frame = await game.frame(fresh=True)
         first = reference(first_frame)
         if not map_zoom_controls(first) and stopped_police_meter(first):
-            if phase:
-                await safe_abort(game, "overworld_v2_gate_map_not_open", "本次开图未获画面确认，已停车留图")
             game.ctx.log("大地图未打开，仪表仍为零速，重发一次 M")
             await game.press("m", settle=.65)
             first_frame = await game.frame(fresh=True)
             first = reference(first_frame)
-    registered = centered_road_map_fix(first)
-    if registered is None and not map_zoom_controls(first):
+    if not map_zoom_controls(first):
         await game.wait_text("都市闲趣", (.03,.84,.18,.15), contains=True, timeout=3)
+        first_frame = await game.frame(fresh=True)
+        first = reference(first_frame)
     game.vehicle_map_opens = getattr(game, "vehicle_map_opens", 0) + 1
     try:
+        if phase in {"entry", "runup", "doorway", "alignment", "recovery", "final", "final_verify"}:
+            return await _camp_map_view(game, first_frame)
+        registered = _world_map_vehicle_fix(first) if phase == "road" else centered_road_map_fix(first)
         await game.tap(.05, .369, settle=.35)
         previous = None
         for attempt in range(7):
@@ -222,6 +286,16 @@ async def vehicle_map_fix(game):
                 game.ctx.log("放大地图视野已稳定，已重新读取车位和车头")
                 return fix[0], math.degrees(fix[1]) % 360
             if registered is not None:
+                break
+            if phase == "road" and attempt >= 2:
+                # A saved, zoomed map can place both the road and camp beyond
+                # the viewport. Recover from the same opening at a wider scale.
+                await game.tap(.05, .53, settle=.55)
+                wide_frame = await game.frame(fresh=True)
+                wide_fix = _world_map_vehicle_fix(reference(wide_frame))
+                if wide_fix is not None:
+                    game.last_parked_world_map = time.monotonic(), wide_fix[0], wide_frame
+                    return wide_fix[0], math.degrees(wide_fix[1]) % 360
                 break
             await game.drag((.47, .30), (.47, .42), settle=.35)
             previous = None
@@ -444,6 +518,9 @@ async def read_vehicle_pose(
         frame = await game.frame(fresh=True)
     pixels = reference(frame)
     speed = cruiser_speed_band(pixels)
+    # Sunlight can obscure the km/h label while both speed digits remain legible.
+    if speed == "unknown" and dashboard_kmh(pixels, speed) is not None:
+        speed = "20+"
     if speed not in ("zero", "unknown"):
         game.last_parked_world_map = None
     in_vehicle = speed != "unknown" or police_driver_meter(pixels) or detect_vehicle_hud(pixels)
@@ -457,21 +534,7 @@ async def read_vehicle_pose(
         game.gate_pose_estimated = False
     if patrol:
         game.patrol_speed_kmh = patrol_speed_kmh(pixels, speed)
-        now = time.monotonic()
-        if now - getattr(game, "patrol_enemy_checked_at", -float("inf")) >= PATROL_ENEMY_CHECK_INTERVAL:
-            game.patrol_enemy_checked_at = now
-            anchor = patrol_enemy_bar(pixels)
-            previous = getattr(game, "patrol_enemy_anchor", None)
-            seen = getattr(game, "patrol_enemy_streak", 0)
-            game.patrol_enemy_anchor = anchor
-            if anchor is None:
-                game.patrol_enemy_streak = min(0, seen) - 1
-            else:
-                same_bar = previous is not None and abs(anchor - previous) <= .10
-                game.patrol_enemy_streak = max(0, seen) + 1 if same_bar else 1
-            if game.patrol_enemy_streak <= -2:
-                game.patrol_enemy_handled = False
-    calibration = getattr(game, "patrol_landmark_offset" if patrol else "gate_fork_offset", None)
+    calibration = getattr(game, "patrol_landmark_offset", None) if patrol else None
     if motion_only:
         point = None
     elif calibration:
@@ -547,6 +610,14 @@ async def read_vehicle_pose(
             point = tuple(a + weight * (b - a) for a, b in zip(tracked, point))
     if road_tracking and tracked is None and point is not None and distance(point, last_position) > ROAD_FIX_LIMITS[speed]:
         point = None
+    if (road_tracking and point is None and landmark_position is not None and heading is not None
+            and getattr(game, "police_pickup_position", None) is not None and distance(landmark_position, last_position) <= .12):
+        # On the spawn bend a frozen track can disagree with the race flag.
+        # Register the actual road in this frame before accepting the flag again.
+        road = vehicle_minimap_fix(pixels, last_position, radius=.14, allow_low_contrast=True)
+        if road is not None and distance(road, landmark_position) <= .020:
+            point = landmark_position
+            game.ctx.log("赛旗和公路形状已在同一帧确认车位，按当前车头继续驶向门口")
     if patrol and point is None and tracked is None and speed == "zero" and heading is not None:
         parked = getattr(game, "last_parked_world_map", None)
         if (parked is not None and last_position is not None and sample_at - parked[0] <= 6.
@@ -607,19 +678,30 @@ def _roadside_pose(pixels):
     return None
 
 
-async def _brake_to_rest(game, key):
+async def _brake_to_rest(game, key, *, observe_frame=None):
     ctl = game.browser.input
     await ctl.key_down(key)
     try:
-        await asyncio.sleep(.4)
-        for _ in range(12):
-            stopped = reference(await game.frame(fresh=True))
+        if observe_frame is None:
+            await asyncio.sleep(.4)
+        started = time.monotonic()
+        for _ in range(16 if observe_frame else 12):
+            frame = await game.frame(fresh=True)
+            stopped = reference(frame)
+            if getattr(game, "police_pickup_position", None) is not None:
+                await stop_if_driver_in_danger(game, frame, None)
+            if observe_frame is not None:
+                await observe_frame(frame)
+                if time.monotonic() - started < .4:
+                    await asyncio.sleep(.08)
+                    continue
             if stopped_police_meter(stopped):
                 return stopped
             await asyncio.sleep(.12)
     finally:
         await ctl.key_up(key)
-    await safe_abort(game, "overworld_v2_reverse_stop", "倒车制动后未读到零速仪表")
+    await safe_abort(game, "overworld_v2_reverse_stop", "制动后未读到零速仪表",
+                     evidence_label=f"police_brake_stop_{time.time_ns()}")
 
 
 async def patrol_start_taps(ctl, steer=None, count=8, *, seconds=.15):

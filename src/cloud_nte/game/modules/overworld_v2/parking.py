@@ -3,6 +3,7 @@
 import asyncio
 import math
 import time
+from dataclasses import dataclass
 
 from cloud_nte.game.modules.overworld.overworld_navigation import reference
 from cloud_nte.game.modules.overworld.overworld_patrol import arrow
@@ -26,6 +27,8 @@ from .vision import (
 # in the southeast portion of the box when approaching from the gate.
 PARKING_BOUNDS = (.499, .530, .891, .931)
 TARGET = (.521, .927)
+ENTRANCE_STOP = (.518, .959)
+ENTRANCE_STOP_RADIUS = .010
 RUNUP = (TARGET[0], GATE[1] + .054)
 GATE_INSIDE_DEPTH = .018
 RUNUP_BOUNDS = (.445, .597, GATE[1] + .015, GATE[1] + .16)
@@ -58,6 +61,33 @@ def parked(point, heading):
     return in_parking_area(point) and abs(angle_diff_deg(heading, HEADING)) <= HEADING_TOLERANCE
 
 
+@dataclass(frozen=True)
+class ParkingTarget:
+    point: tuple[float, float]
+    heading: float
+    radius: float
+    angle_tolerance: float
+    north_entrance: bool = False
+    maneuver_bounds: tuple[float, float, float, float] | None = None
+
+    def can_maneuver(self, point):
+        if self.maneuver_bounds is None:
+            return can_align_parking(point)
+        left, right, top, bottom = self.maneuver_bounds
+        return left <= point[0] <= right and top <= point[1] <= bottom
+
+    def accepts(self, point, heading):
+        return (self.can_maneuver(point) and distance(point, self.point) <= self.radius
+                and abs(angle_diff_deg(heading, self.heading)) <= self.angle_tolerance
+                and (not self.north_entrance or entrance_parked(point, heading)))
+
+
+ENTRANCE_TARGET = ParkingTarget(ENTRANCE_STOP, HEADING, ENTRANCE_STOP_RADIUS, HEADING_TOLERANCE)
+entrance_parked = ENTRANCE_TARGET.accepts
+# Midpoint of the two stopped world-map readings from the player's demonstrations.
+DOORSTEP = ParkingTarget((.5237, .9942), 0., .010, 15., maneuver_bounds=(.493, .549, .977, 1.095))
+
+
 def _parking_estimate_ready(point, heading):
     return in_parking_area(point) and abs(angle_diff_deg(heading, HEADING)) <= PARKING_ESTIMATE_HEADING_TOLERANCE
 
@@ -71,18 +101,30 @@ def _runup_area(point):
     return left <= point[0] <= right and top <= point[1] <= bottom
 
 
-def parking_move(point, heading, curvature, *, runup=False, correcting=False):
+def parking_move(point, heading, curvature, *, runup=False, correcting=False, entrance=False, parking_target=ENTRANCE_TARGET):
     """Compare short forward and reverse arcs, including a change of gear before arrival."""
     target = RUNUP if runup else TARGET
     inside = _runup_area if runup else can_align_parking
     arrived = aligned_runup if runup else (parked if correcting else _parking_estimate_ready)
+    if entrance:
+        target, arrived, inside = parking_target.point, parking_target.accepts, parking_target.can_maneuver
     if arrived(point, heading):
         return None
-    if on_entry_line(point, heading) and abs(point[1] - target[1]) > .002:
+    straight = (abs(point[0] - target[0]) <= LANE_TOLERANCE and abs(angle_diff_deg(heading, HEADING)) <= 2.
+                if entrance else on_entry_line(point, heading))
+    if straight and (not entrance or abs(angle_diff_deg(parking_target.heading, 0.)) <= 2.) and abs(point[1] - target[1]) > .002:
         return max(-.033, min(.033, point[1] - target[1])), 0
 
+    return steering_move(point, heading, curvature, target, parking_target.heading if entrance else HEADING,
+                         inside, arrived)
+
+
+def steering_move(point, heading, curvature, target, target_heading, inside, arrived, *,
+                  steps=(.002, -.002, .004, -.004, .009, -.009, .018, -.018, .033, -.033),
+                  first_gear=None, check_midpoint=False):
+    """Search forward/reverse steering arcs, returning just the next measured manoeuvre."""
     def cost(x, y, yaw):
-        return distance((x, y), target) + abs(angle_diff_deg(yaw, HEADING)) * .00065
+        return distance((x, y), target) + abs(angle_diff_deg(yaw, target_heading)) * .00065
 
     frontier = [(0., 0., *point, heading, None)]
     best = (float("inf"), None)
@@ -90,13 +132,19 @@ def parking_move(point, heading, curvature, *, runup=False, correcting=False):
         next_moves = {}
         arrivals = []
         for _, travelled, x, y, yaw, first in frontier:
-            for step in (.002, -.002, .004, -.004, .009, -.009, .018, -.018, .033, -.033):
+            for step in steps:
+                if first is None and first_gear is not None and step * first_gear < 0:
+                    continue
                 for turn in (-1, 0, 1):
                     delta = turn * curvature * step
                     mid = math.radians(yaw + delta / 2)
                     nx, ny = x + step * math.sin(mid), y - step * math.cos(mid)
                     if not inside((nx, ny)):
                         continue
+                    if check_midpoint:
+                        half = math.radians(yaw + delta / 4)
+                        if not inside((x + .5 * step * math.sin(half), y - .5 * step * math.cos(half))):
+                            continue
                     nyaw = (yaw + delta) % 360.
                     path_cost = travelled + abs(step) * .09 + .0007
                     score = cost(nx, ny, nyaw) + path_cost
@@ -158,7 +206,7 @@ def _full_gate_position(landmark, offset=(0., 0.)):
 
 
 def _parking_pose_from_minimap(before, after, point, heading, bias, step, *,
-                               correcting=False, position_offset=(0., 0.)):
+                               correcting=False, position_offset=(0., 0.), inside=can_align_parking):
     """Measure short parked-to-parked motion against the last accepted frame."""
     if after is None:
         return None
@@ -192,10 +240,17 @@ def _parking_pose_from_minimap(before, after, point, heading, bias, step, *,
     along = dx * math.sin(midpoint) - dy * math.cos(midpoint)
     if abs(delta) > 80. or math.copysign(1., step) * along < -.004:
         return None
-    return (estimate, yaw) if can_align_parking(estimate) else None
+    return (estimate, yaw) if inside(estimate) else None
 
 
-async def align_parking(game, *, tracked_pose):
+def _calibrate_parked_minimap(point, heading, minimap):
+    bias = angle_diff_deg(heading, minimap[1])
+    mark = _full_gate_position(minimap[2])
+    offset = tuple(a - b for a, b in zip(point, mark)) if mark is not None else None
+    return bias, offset
+
+
+async def align_parking(game, *, tracked_pose, entrance=False, parking_target=ENTRANCE_TARGET):
     """Continue the gate minimap track and open the map only for the final parked pose."""
     point, heading = tracked_pose
     trace = []
@@ -206,15 +261,46 @@ async def align_parking(game, *, tracked_pose):
     minimap = None
     bias = getattr(game, "gate_heading_bias", 0.)
     position_offset = (0., 0.)
-    correction_anchor = None
+    correction_anchor = tracked_pose if entrance else None
     correction_moves = 0
     start_estimate = None
     first_map_evidence = None
     map_evidence = None
     failure = "红框定点停车未通过，保留现场"
+    best_stop_error = math.inf
+    last_progress = time.monotonic()
+    stationary_moves = 0
+    stationary_anchor = tracked_pose
+    best_map_error = math.inf
+    stagnant_maps = 0
+    target_point = parking_target.point if entrance else TARGET
+    target_heading = parking_target.heading if entrance else HEADING
+    inside = parking_target.can_maneuver if entrance else can_align_parking
+
+    def pose_error(position, yaw):
+        return distance(position, target_point) + abs(angle_diff_deg(target_heading, yaw)) * .00065
+
+    def map_stalled(position, yaw):
+        nonlocal stagnant_maps, best_map_error
+        error = pose_error(position, yaw)
+        if error < best_map_error - .001:
+            best_map_error, stagnant_maps = error, 0
+        else:
+            stagnant_maps += 1
+        return stagnant_maps >= 3
+
+    if entrance:
+        if parking_target.accepts(point, heading):
+            return point, heading, trace
+        if inside(point):
+            minimap = await _parked_minimap(game)
+        if minimap is None:
+            await safe_abort(game, "overworld_v2_gate_stop_offset", "门内调位缺少可用车位或零速小地图",
+                             position=point, state={"heading": heading, "target": parking_target.point})
+        bias, position_offset = _calibrate_parked_minimap(point, heading, minimap)
     while True:
         correcting = correction_anchor is not None
-        ready = parked if correcting else _parking_estimate_ready
+        ready = parking_target.accepts if entrance else parked if correcting else _parking_estimate_ready
         if ready(point, heading):
             minimap = await _parked_minimap(game)
             if minimap is None:
@@ -232,33 +318,35 @@ async def align_parking(game, *, tracked_pose):
                     failure = "停车修正后未确认有效位移或转向，已保留停车现场"
                     break
             start_estimate = point, heading
-            game.gate_map_phase = "final_verify" if correcting else "final"
+            game.gate_map_phase = "alignment" if entrance else "final_verify" if correcting else "final"
             try:
                 point, heading = await vehicle_map_fix(game)
             finally:
                 game.gate_map_phase = "driving"
-            if parked(point, heading):
+            if (parking_target.accepts if entrance else parked)(point, heading):
                 return point, heading, trace
             parked_map = getattr(game, "last_parked_world_map", None)
             if parked_map is not None and parked_map[1] == point:
                 map_evidence = await game.capture_evidence(f"police_gate_parking_map_{time.time_ns()}",
                                                            frame=parked_map[2], required=True)
             failure = "终点地图未确认红框车位和朝向，已停车保留现场"
-            if correcting or not can_align_parking(point):
+            if not inside(point):
                 break
-            first_map_evidence = map_evidence
+            if map_stalled(point, heading):
+                failure = "连续零速大地图确认停车修正未接近目标"
+                break
+            first_map_evidence = first_map_evidence or map_evidence
             correction_anchor = point, heading
+            correction_moves = 0
+            stationary_anchor, stationary_moves = correction_anchor, 0
             minimap = await _parked_minimap(game)
             if minimap is None:
                 failure = "终点地图超限，关图后未确认车辆零速和车头，已保留停车现场"
                 break
-            bias = angle_diff_deg(heading, minimap[1])
-            measured = _full_gate_position(minimap[2])
-            position_offset = tuple(a - b for a, b in zip(point, measured)) if measured is not None else None
-            game.ctx.log(f"终点地图校准车位 {point[0]:.4f},{point[1]:.4f}，车头 {heading:.1f}°，进行一次停车修正")
+            bias, position_offset = _calibrate_parked_minimap(point, heading, minimap)
+            game.ctx.log(f"终点地图校准车位 {point[0]:.4f},{point[1]:.4f}，车头 {heading:.1f}°，继续停车修正")
             continue
-        moves_exhausted = correction_moves >= 4 if correcting else len(trace) >= 20
-        if moves_exhausted or not can_align_parking(point):
+        if not inside(point):
             break
         if minimap is None:
             minimap = await _parked_minimap(game)
@@ -269,12 +357,12 @@ async def align_parking(game, *, tracked_pose):
             landmark = minimap[2]
             if landmark is not None and landmark[0] == SOUTH_GATE_LANDMARK:
                 point = landmark[1]
-                if not can_align_parking(point):
+                if not inside(point):
                     failure = "车已停稳，南门图标确认车位已离开停车区域"
                     break
             if ready(point, heading):
-                    continue
-        move = parking_move(point, heading, curvature, correcting=correcting)
+                continue
+        move = parking_move(point, heading, curvature, correcting=correcting, entrance=entrance, parking_target=parking_target)
         if move is None:
             break
         step, turn = move
@@ -292,7 +380,7 @@ async def align_parking(game, *, tracked_pose):
         stopped = await _brake_to_rest(game, "Space")
         current = await _parked_minimap(game, stopped)
         fix = _parking_pose_from_minimap(minimap, current, point, heading, bias, step,
-                                        correcting=correcting, position_offset=position_offset)
+                                        correcting=correcting, position_offset=position_offset, inside=inside)
         movement = dict(start=point, heading=heading, gear=gear, steer=side, seconds=round(seconds, 2))
         if correcting:
             correction_moves += 1
@@ -302,19 +390,42 @@ async def align_parking(game, *, tracked_pose):
                 break
             current = await _parked_minimap(game)
             fix = _parking_pose_from_minimap(minimap, current, point, heading, bias, step,
-                                            correcting=correcting, position_offset=position_offset)
-        if fix is None:
-            trace.append({**movement, "end": None, "end_heading": None, "position_source": "unconfirmed"})
-            failure = "红框停车小地图定位丢失，已停车保留现场"
-            break
+                                            correcting=correcting, position_offset=position_offset, inside=inside)
+        if fix is None or time.monotonic() - last_progress > 14.:
+            # The marker can be hidden under the arrow when reversing on this short road.
+            game.gate_map_phase = "alignment" if entrance else "final_verify" if correcting else "final"
+            try:
+                point, heading = await vehicle_map_fix(game)
+            finally:
+                game.gate_map_phase = "driving"
+            trace.append({**movement, "end": point, "end_heading": heading, "position_source": "alignment_map"})
+            if (parking_target.accepts if entrance else parked)(point, heading):
+                return point, heading, trace
+            parked_map = getattr(game, "last_parked_world_map", None)
+            if parked_map is not None and parked_map[1] == point:
+                map_evidence = await game.capture_evidence(f"police_gate_parking_map_{time.time_ns()}",
+                                                           frame=parked_map[2], required=True)
+            if not inside(point) or map_stalled(point, heading):
+                failure = "门内零速复核未确认可继续调位，保留大地图"
+                break
+            correction_anchor = point, heading
+            correction_moves = 0
+            stationary_anchor, stationary_moves = correction_anchor, 0
+            minimap = await _parked_minimap(game)
+            if minimap is None:
+                failure = "门内停车地图校准后未确认小地图或零速"
+                break
+            bias, position_offset = _calibrate_parked_minimap(point, heading, minimap)
+            best_stop_error, last_progress = math.inf, time.monotonic()
+            continue
         after, yaw = fix
         minimap = current
         travel = distance(point, after)
         landmark = current[2]
         source = "south_gate_landmark" if _full_gate_position(landmark, position_offset) is not None else "minimap"
         trace.append({**movement, "end": after, "end_heading": yaw, "position_source": source})
-        game.ctx.log(f"红框定点停车 {len(trace)}：{gear.upper()}+{(side or '直行').upper()} {seconds:.2f} 秒，"
-                     f"车位 {after[0]:.4f},{after[1]:.4f}，车头 {yaw:.1f}°，离目标 {distance(after, TARGET):.4f}")
+        game.ctx.log(f"定点停车 {len(trace)}：{gear.upper()}+{(side or '直行').upper()} {seconds:.2f} 秒，"
+                     f"车位 {after[0]:.4f},{after[1]:.4f}，车头 {yaw:.1f}°，离目标 {distance(after, target_point):.4f}")
         gain[gear] = max(.007, min(.060, .5 * gain[gear] + .5 * travel / seconds**1.82))
         if travel < .001:
             minimum_hold[gear] = min(1.35, seconds + .20)
@@ -325,7 +436,17 @@ async def align_parking(game, *, tracked_pose):
             if observed > 0:
                 curvature = max(350., min(1800., .5 * curvature + .5 * observed))
         point, heading = after, yaw
+        if distance(point, stationary_anchor[0]) < .001 and abs(angle_diff_deg(heading, stationary_anchor[1])) < 1.:
+            stationary_moves += 1
+        else:
+            stationary_anchor, stationary_moves = (point, heading), 0
+        if stationary_moves >= 4:
+            failure = "连续调位后停车画面仍无位移和转向"
+            break
+        stop_error = pose_error(point, heading)
+        if stop_error < best_stop_error - .001:
+            best_stop_error, last_progress = stop_error, time.monotonic()
     await safe_abort(game, "overworld_v2_gate_parking_offset", failure,
-                     position=point, state={"heading": heading, "target": TARGET, "target_heading": HEADING,
+                     position=point, state={"heading": heading, "target": target_point, "target_heading": target_heading,
                                             "moves": trace, "estimated_parking_pose": start_estimate,
                                             "first_map_evidence": first_map_evidence, "map_evidence": map_evidence})

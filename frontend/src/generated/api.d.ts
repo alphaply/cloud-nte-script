@@ -1674,12 +1674,15 @@ export interface components {
              */
             max_minutes: number;
         };
-        /** OverworldV2Settings */
+        /**
+         * OverworldV2Settings
+         * @description Configuration for police-car overworld patrol (overworld_v2).
+         */
         OverworldV2Settings: {
             /**
              * Wanted Method
              * @default npc_attack
-             * @enum {string}
+             * @constant
              */
             wanted_method: "npc_attack";
             /**
@@ -1702,6 +1705,11 @@ export interface components {
              * @default 3
              */
             max_stuck_retries: number;
+            /**
+             * Max Pickup Retries
+             * @default 2
+             */
+            max_pickup_retries: number;
             /**
              * Target Camp Hour
              * @default 10

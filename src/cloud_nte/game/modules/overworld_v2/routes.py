@@ -9,6 +9,24 @@ from typing import Literal, Sequence
 Point = tuple[float, float]
 Terrain = Literal["road", "water_crossing", "courtyard"]
 ROUTE_REVISION = "camp-red-20261130-13"
+DEMO_CIRCUIT_REVISION = "camp-doorstep-20261202-25"
+CAMP_SOUTHEAST_BAY = (.609, .659)
+CAMP_NORTHEAST_BAY = (.661, .447)
+# The manual replay stopped on the approach at 05:45, selected R at the
+# wooden crates at 05:49 and backed past the bend sign to the fenced lane.
+CAMP_NORTHWEST_APPROACH = (.454, .402)
+CAMP_NORTHWEST_PIVOT = (.412, .398)
+CAMP_NORTHWEST_BAY = (.427, .352)
+CAMP_RAMP_TURN = (.394, .577)
+CAMP_RAMP_CREST = (.477, .576)
+CAMP_SOUTH_RAMP_CREST = (.539, .603)
+# The southern opening is visible on the left at 05:04 in the demonstration.
+# Follow the dirt lane around the raised platform and approach the opening facing north.
+CAMP_SOUTH_RAMP = ((.391,.597), (.405,.615), (.427,.631), (.454,.653), (.479,.651),
+                   (.501,.645), (.519,.645), (.531,.641), (.538,.633), (.539,.621),
+                   CAMP_SOUTH_RAMP_CREST, (.539,.582), (.532,.561), (.516,.540), (.503,.525))
+# Nose directions during the three intentional reverses at 05:10, 05:30 and 05:49.
+CAMP_REVERSE_BAYS = {CAMP_SOUTHEAST_BAY: 348., CAMP_NORTHEAST_BAY: 281., CAMP_NORTHWEST_BAY: 188.}
 
 # In-camp forward taps. Steering can outlast the accelerator.
 PATROL_GAS_TAP = .10
@@ -31,6 +49,8 @@ CAMP_ENTRY_ROAD: Point = atlas(362, 710)
 SOUTH_APPROACH = ((.273,1.54), (.300,1.45), (.352,1.38), (.449,1.34),
                   (.521,1.27), (.546,1.18), (.532,1.10), (.518,1.045),
                   (.517,1.018), GATE)
+# Approximate search windows for the visible gray straight just outside the doorway.
+GATE_STRAIGHT_CENTERS = ((.5218, 1.075), (.5174, 1.055), (.5160, 1.035), (.5135, 1.015))
 
 
 @dataclass(frozen=True)
@@ -128,6 +148,7 @@ MAIN_ROUTE: tuple[tuple[str, Terrain, tuple[tuple[int, int], ...]], ...] = (
 )
 
 NORTHEAST_BRIDGE_ENTRY = atlas(565, 225)
+CAMP_NORTHEAST_BRIDGE_STOP = (.860, .307)
 NORTHEAST_BRIDGE_EXIT = atlas(601, 302)
 NORTHEAST_BRIDGE_DECK = {NORTHEAST_BRIDGE_ENTRY, atlas(583, 260), atlas(596, 287), NORTHEAST_BRIDGE_EXIT}
 SOUTHEAST_BRIDGE_ENTRY = atlas(551, 479)
@@ -138,6 +159,10 @@ BRIDGE_MARKERS = {
     NORTHEAST_BRIDGE_EXIT: "东北斜桥驶出",
     SOUTHEAST_BRIDGE_ENTRY: "东南桥东端入口",
     SOUTHEAST_BRIDGE_EXIT: "东南桥西端驶出",
+}
+CAMP_BRIDGE_MARKERS = {
+    (CAMP_NORTHEAST_BRIDGE_STOP if point == NORTHEAST_BRIDGE_ENTRY else point): label
+    for point, label in BRIDGE_MARKERS.items()
 }
 BRIDGE_EXITS = {NORTHEAST_BRIDGE_EXIT, SOUTHEAST_BRIDGE_EXIT}
 NORTHEAST_BRIDGE_APPROACH = atlas(552, 198)
@@ -150,7 +175,7 @@ COURTYARD_PARK = atlas(356, 351)
 COURTYARD_EASTBOUND_TURN = atlas(354, 440)
 COURTYARD_NORTHBOUND_ENTRY = atlas(418, 395)
 COURTYARD_NORTHEAST_APPROACH = atlas(421, 319)
-BRIDGE_POINTS = NORTHEAST_BRIDGE_DECK | SOUTHEAST_BRIDGE_DECK
+BRIDGE_POINTS = NORTHEAST_BRIDGE_DECK | SOUTHEAST_BRIDGE_DECK | {CAMP_NORTHEAST_BRIDGE_STOP}
 EAST_BANK_BRIDGE_TURN = atlas(583, 459)
 CENTRAL_SOUTH_TURN = atlas(324, 527)
 SOUTHEAST_APPROACH = {atlas(572, 470), atlas(558, 476)}
@@ -228,6 +253,78 @@ def build_route(
         )
         start_name = end_name
         start_point = points[-1]
+    return legs
+
+
+def build_demo_route(*, cruise_throttle_sec=.28, cruise_coast_sec=.22) -> list[RouteLeg]:
+    from .parking import DOORSTEP
+
+    original = build_route(cruise_throttle_sec=cruise_throttle_sec, cruise_coast_sec=cruise_coast_sec)
+    legs = []
+
+    def add(label, points, terrain="road"):
+        start = legs[-1].end if legs else DOORSTEP.point
+        name = legs[-1].to_name if legs else "示范门口"
+        speed = speed_profile_for_terrain(terrain, cruise_throttle_sec=cruise_throttle_sec, cruise_coast_sec=cruise_coast_sec)
+        legs.append(RouteLeg(len(legs) + 1, name, label, terrain, (start, *points), speed))
+
+    def road(label, pixels):
+        # Actual gray road inside the 561 px camp square of police_camp_road_map.png.
+        add(label, [(x / 561., y / 561.) for x, y in pixels])
+
+    add("西南岔口", original[0].points[1:])
+    road("西南营房外侧", ((148, 444), (140, 462), (125, 482), (99, 480), (80, 471), (75, 451), (72, 427)))
+    road("西侧外环路口", ((57, 420), (33, 419), (35, 395), (23, 378), (23, 370), (32, 361),
+                        (30, 335), (38, 325), (37, 306), (31, 298), (34, 265), (38, 256), (58, 236)))
+    road("北侧外环顶端", ((40, 198), (37, 164), (44, 146), (59, 130), (60, 100), (67, 86),
+                        (98, 86), (124, 72), (167, 68), (198, 56), (241, 51), (282, 50),
+                        (308, 50), (322, 56), (332, 66)))
+    road("北路向西折返", ((332, 81), (304, 109), (276, 105), (266, 110), (248, 110),
+                        (236, 103), (213, 108), (198, 99), (175, 99), (127, 112)))
+    # On the southbound ridge the dirt is to the driver's right (west).
+    # The previous straight grazed the grass and tree at (.18,.30).
+    road("西侧内环低口", ((118, 111), (107, 118), (98, 127), (87, 144), (82, 160), (80, 175), (79, 192), (73, 234),
+                        (79, 244), (75, 279), (100, 304), (106, 322), (106, 336)))
+    road("北侧浅滩入口", ((127, 316), (145, 309), (153, 282), (156, 252), (165, 224), (166, 204),
+                        (166, 191), (191, 167), (221, 157), (252, 154), (288, 129), (322, 152), (328, 160)))
+    # The 03:21–03:58 video crosses the shallows eastward, then bends southeast
+    # on the high bank. The northern tip of the sketch is above the filmed turn.
+    add("东北斜桥前弯", [(.627,.266), (.674,.245), (.713,.241), (.752,.240),
+                         (.776,.241), (.798,.244)], "water_crossing")
+    # The demonstration stopped on the painted bridge deck to the left of the
+    # traffic drums. Rounds 4 and 6 hit the right-hand stack near (.848,.313).
+    add("东北斜桥东岸", [(.830,.252), CAMP_NORTHEAST_BRIDGE_STOP, *original[4].points[3:]])
+    for leg in original[5:8]:
+        add(leg.to_name, leg.points[1:], leg.terrain)
+    # Clear the projecting red wall before steering east. The player turned
+    # from north through 25°, 38° and 66°, then used the straight at ~82°.
+    add("中央东南排", [(.462,.747), (.461,.717), (.461,.694), (.463,.675), (.471,.659),
+                     (.481,.651), (.497,.644), (.519,.642), (.545,.642), (.566,.645),
+                     (.588,.641), (.602,.634), (.602,.617),
+                     CAMP_SOUTHEAST_BAY], "courtyard")
+    # Pass the red building on the dirt between the left rubble (.604,.451)
+    # and the right verge (.624,.460). Turn west only after clearing both.
+    add("中央东北角", [(.611,.609), (.610,.552), (.611,.498), (.6115,.472), (.6165,.443),
+                     (.613,.432), (.603,.430), CAMP_NORTHEAST_BAY], "courtyard")
+    # Leaving the reverse bay, the demonstration stayed on the right half of
+    # the westbound dirt lane until the rubble and wooden post were behind it.
+    add("中央西北角", [(.648,.444), (.635,.440), (.621,.436), (.606,.432),
+                     (.588,.427), (.560,.422), (.508,.414),
+                     CAMP_NORTHWEST_APPROACH, (.436,.394), (.425,.389), (.417,.390),
+                     CAMP_NORTHWEST_PIVOT, CAMP_NORTHWEST_BAY], "courtyard")
+    # After leaving the rubble, the player drove south along the west row.
+    # At 06:38–06:43 the car climbed the paved ramp facing 73–108°, then
+    # turned north on the platform. The 06:42 minimap fix was (.4554,.5784).
+    # At (.419,.538) the left wheel climbed the rubble below the chain-link
+    # fence. Stay in the dirt lane to its west until the next paved entrance.
+    add("中央西排", [(.426,.374), (.423,.393), (.416,.416), (.407,.430), (.399,.448), (.395,.471),
+                    (.397,.495), (.399,.519), (.397,.541), (.395,.561), CAMP_RAMP_TURN], "courtyard")
+    add("中央下一入口缓坡及停车位", [
+        # Stay on the grass south of the loose stones at (.416,.578). After
+        # clearing them, line up between the rubble and the barrel on the ramp.
+        (.400,.588), (.411,.597), (.427,.598), (.443,.591), (.455,.583), CAMP_RAMP_CREST, (.483,.570),
+        (.491,.562), (.497,.541), (.49757,.50243),
+    ], "courtyard")
     return legs
 
 

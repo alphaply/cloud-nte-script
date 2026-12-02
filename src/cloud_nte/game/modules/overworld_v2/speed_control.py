@@ -13,7 +13,7 @@ from .vision import _scene_template, patrol_speed_kmh
 
 
 def dashboard_kmh(pixels, band: str) -> int | None:
-    if band != "20+":
+    if band not in ("20+", "unknown"):
         return patrol_speed_kmh(pixels, band)
     gray = cv2.cvtColor(pixels[944:998, 900:997], cv2.COLOR_BGR2GRAY)
     ink = (gray >= 213).astype(np.uint8)
@@ -49,6 +49,7 @@ class SpeedSample:
 class LongitudinalMotion:
     def __init__(self, brake_decelerations=None):
         self.sample: SpeedSample | None = None
+        self.last_dashboard: SpeedSample | None = None
         self.last_pose: SpeedSample | None = None
         self.rate: float | None = None
         self.interval: float | None = None
@@ -59,6 +60,8 @@ class LongitudinalMotion:
         if self.sample is not None and sample.at <= self.sample.at:
             return
         self.sample = sample
+        if sample.band != "unknown":
+            self.last_dashboard = sample
         self.rate = self.interval = None
         if sample.point is None or sample.heading is None:
             return
@@ -77,6 +80,14 @@ class LongitudinalMotion:
         cross = dx * math.cos(heading) + dy * math.sin(heading)
         if abs(cross) <= max(.007, .6 * abs(along)):
             self.rate, self.interval = along / dt, dt
+
+    def control_sample(self, current: SpeedSample) -> SpeedSample:
+        recent = self.last_dashboard
+        if (current.band == "unknown" and recent is not None
+                and 0. <= current.at - recent.at <= 1.1):
+            if recent.band != "zero" or self.rate is None or self.rate < .006:
+                return SpeedSample(current.at, current.point, current.heading, recent.band, recent.kmh)
+        return current
 
     def braking_lead(self) -> float:
         """Reserve observation lag and the distance traveled under braking."""
@@ -109,7 +120,7 @@ class LongitudinalMotion:
         return self.segments
 
 
-def road_action(sample, rate, turn, *, powered, cautious=False, fast_turn=False):
+def road_action(sample, rate, turn, *, powered, cautious=False, fast_turn=False, open_road=False):
     """Keep ordinary road speed above crawl and slow sooner for a tight turn."""
     speed = sample.kmh
     hard_turn = abs(turn) >= 40.
@@ -119,6 +130,8 @@ def road_action(sample, rate, turn, *, powered, cautious=False, fast_turn=False)
         return "brake"
     if speed is not None:
         cutoff = 12 if cautious else 20 if hard_turn else 26
+        if open_road and not cautious and abs(turn) <= 25.:
+            cutoff = 38
         return "power" if speed < cutoff else "coast"
     if rate is not None and rate >= (.018 if cautious else .033 if hard_turn else .039):
         return "coast"

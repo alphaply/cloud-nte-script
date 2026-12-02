@@ -11,6 +11,21 @@ from cloud_nte.game.modules.overworld_v2 import parking
 from cloud_nte.runtime.browser import TaskError
 
 
+@pytest.mark.parametrize(("bands", "expected"), [
+    (["unknown", "zero", "zero"], "zero"),
+    (["zero", "1-9"], "moving"),
+    (["unknown"] * 6, "unknown"),
+])
+async def test_parking_uses_fresh_hud_after_closing_map(monkeypatch, bands, expected):
+    from cloud_nte.game.modules.overworld_v2 import south_gate
+    game = SimpleNamespace(frame=AsyncMock(side_effect=bands))
+    monkeypatch.setattr(south_gate, "reference", lambda frame: frame)
+    monkeypatch.setattr(south_gate, "cruiser_speed_band", lambda frame: frame)
+    monkeypatch.setattr(south_gate.asyncio, "sleep", AsyncMock())
+    assert await south_gate._parking_hud_after_map(game) == (bands[-1], expected)
+    assert all(call.kwargs == {"fresh": True} for call in game.frame.await_args_list)
+
+
 def test_red_box_and_heading_are_separate_parking_requirements():
     assert parking.parked(parking.TARGET, 359.)
     assert parking.parked(parking.TARGET, 5.)
@@ -121,10 +136,10 @@ async def test_parking_preserves_failed_final_map_without_moving_or_reopening(mo
     assert game.gate_map_phase == "driving"
 
 
-async def test_parking_stops_without_map_when_minimap_motion_is_unavailable(monkeypatch):
+async def test_parking_confirms_stop_on_map_when_minimap_motion_is_unavailable(monkeypatch):
     game = SimpleNamespace(browser=SimpleNamespace(input=AsyncMock()), ctx=SimpleNamespace(log=lambda _: None))
     x, y = parking.TARGET
-    fix = AsyncMock()
+    fix = AsyncMock(return_value=(parking.TARGET, parking.HEADING))
     motion = Mock(return_value=None)
     abort = AsyncMock(side_effect=TaskError("parking_offset", "车辆位置无法连续确认"))
     monkeypatch.setattr(parking, "vehicle_map_fix", fix)
@@ -133,14 +148,13 @@ async def test_parking_stops_without_map_when_minimap_motion_is_unavailable(monk
     monkeypatch.setattr(parking, "_checkpoint_motion", motion)
     monkeypatch.setattr(parking, "safe_abort", abort)
 
-    with pytest.raises(TaskError, match="车辆位置无法连续确认"):
-        await parking.align_parking(game, tracked_pose=((x, y + .028), 0.))
-
-    fix.assert_not_awaited()
+    point, heading, moves = await parking.align_parking(game, tracked_pose=((x, y + .028), 0.))
+    assert (point, heading) == (parking.TARGET, parking.HEADING)
+    fix.assert_awaited_once_with(game)
     game.browser.input.hold.assert_awaited_once()
-    assert motion.call_count == 3
-    assert not abort.await_args.kwargs.get("capture_map")
-    assert abort.await_args.kwargs["state"]["moves"][-1]["position_source"] == "unconfirmed"
+    assert motion.called
+    abort.assert_not_awaited()
+    assert moves[-1]["position_source"] == "alignment_map"
 
 
 async def test_parking_raises_throttle_duration_when_the_first_pulse_does_not_move(monkeypatch):

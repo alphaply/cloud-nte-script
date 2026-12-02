@@ -8,7 +8,7 @@ from pathlib import Path
 import cv2
 import numpy as np
 
-from cloud_nte.game.common.map_icons import cancel_pin_editor, landmark_icon, tap_landmark
+from cloud_nte.game.common.map_icons import cancel_pin_editor, landmark_icon, selected_camp_icon, tap_landmark
 from cloud_nte.game.common.visual import normalized_text
 from cloud_nte.runtime.browser import TaskError
 
@@ -126,12 +126,20 @@ async def open_map(game):
     await game.wait_text("都市闲趣", MAP_LABEL, contains=True, timeout=7)
 
 
+def camp_map_marker(pixels):
+    marker = locate(pixels, "mid_gate_mark", (85, 72, 1860, 1005), minimum=.80)
+    if marker is not None:
+        return marker
+    selected = selected_camp_icon(pixels[72:1005, 85:1860])
+    if selected is not None:
+        return selected[0] + 85, selected[1] + 72
+
+
 async def find_north(game, *, booth):
     await game.tap(.05, .670 if booth else .526)
     for attempt in range(6):
         pixels = reference(await game.frame(fresh=True))
-        hit = (north_booth(pixels) if booth else
-               locate(pixels, "mid_gate_mark", (85, 72, 1860, 1005), minimum=.80))
+        hit = north_booth(pixels) if booth else camp_map_marker(pixels)
         if not booth and hit is None:
             terrain = locate(pixels, "mid_terrain", (65, 52, 1860, 1012), minimum=.87)
             if terrain:
@@ -250,7 +258,7 @@ async def clear_quest(game):
 
 
 def camp_guidance_visible(pixels):
-    center = locate(pixels, "mid_gate_mark", (85, 72, 1860, 1005), minimum=.80)
+    center = camp_map_marker(pixels)
     if center is None:
         return False
     x, y = map(round, center)
@@ -265,26 +273,40 @@ async def track_ground(game, *, reuse_guidance=False):
     await open_map(game)
     try:
         async def resume_guidance():
-            if not reuse_guidance or not camp_guidance_visible(reference(await game.frame(fresh=True))):
-                return False
-            await game.press("Escape", settle=.45)
-            await game.wait_map()
-            return True
+            if reuse_guidance:
+                for _ in range(2):
+                    if camp_guidance_visible(reference(await game.frame(fresh=True))):
+                        await game.press("Escape", settle=.45)
+                        await game.wait_map()
+                        return True
+                    await asyncio.sleep(.18)
+            return False
 
-        if await resume_guidance():
-            return
-        x, y = await find_north(game, booth=False)
-        if await resume_guidance():
-            return
         if reuse_guidance:
-            try:
-                await select_map_point(game, x, y, "废弃演训场", allow_map_label=False)
-            except TaskError as error:
-                await cancel_pin_editor(game)
-                if error.code in {"overworld_map_location", "game_page_not_recognized"} and await resume_guidance():
+            for attempt in range(2):
+                if await resume_guidance():
                     return
-                raise
+                x, y = await find_north(game, booth=False)
+                if await resume_guidance():
+                    return
+                try:
+                    await select_map_point(game, x, y, "废弃演训场", allow_map_label=False)
+                    break
+                except TaskError as error:
+                    if error.code not in {"overworld_map_location", "game_page_not_recognized"}:
+                        raise
+                    # The pin editor can animate in after the first title read.
+                    # Cancel it and drop the old map coordinates before looking again.
+                    for _ in range(2):
+                        if await cancel_pin_editor(game):
+                            break
+                        await asyncio.sleep(.18)
+                    if await resume_guidance():
+                        return
+                    if attempt == 1:
+                        raise
         else:
+            x, y = await find_north(game, booth=False)
             await select_map_point(game, x, y, "废弃演训场")
         if not await game.find("取消追踪", BUTTON, fresh=True):
             await game.click_text("追踪", BUTTON, timeout=5)
@@ -332,7 +354,7 @@ async def untrack_ground(game):
         if await game.find(title, PANEL, contains=True, fresh=True):
             return
         pixels = reference(await game.frame(fresh=True))
-        projected = locate(pixels, "mid_gate_mark", (85, 72, 1860, 1005), minimum=.80)
+        projected = camp_map_marker(pixels)
         visible = landmark_icon(pixels, projected, "camp") if projected is not None else None
         if visible is not None and await select_visible_camp(visible):
             return
@@ -432,28 +454,37 @@ async def first_vehicle(game):
         await game.wait_map()
 
 
-async def mount(game):
+async def mount(game, *, recover_spawn=False):
     await game.tap(.5, .5, button="middle")
     control = game.browser.input
     await control.hold("a", .9)
     await control.hold("w", .85)
-    await game.press("t")
-    try:
-        await game.wait_text("驾驶", INTERACT, timeout=7)
-    except TaskError as error:
-        if error.code != "game_page_not_recognized":
-            raise
-        await game.capture_evidence("overworld_mount_missing", required=True)
-        trigger_state = {
-            "map_ready": await game.map_ready(),
-            "interact_texts": [h.text for h in await game.texts(INTERACT, fresh=False)],
-            "drive_help_texts": [h.text for h in await game.texts(DRIVE_HELP, fresh=False)],
-        }
-        raise TaskError(
-            "overworld_bike_missing",
-            "未看到驾驶提示，请确认已配置支持智能驾驶的当前载具",
-            details={"trigger_state": trigger_state},
-        ) from error
+    for attempt in range(2):
+        await game.press("t")
+        try:
+            await game.wait_text("驾驶", INTERACT, timeout=7)
+            break
+        except TaskError as error:
+            if error.code != "game_page_not_recognized":
+                raise
+            if attempt == 0 and recover_spawn and getattr(game, "overworld_phone_spawn", False):
+                from .overworld_field import field_hud
+
+                if field_hud(reference(await game.frame(fresh=True))):
+                    game.ctx.log("电话亭旁未出现驾驶提示，后退离开建筑后重新召唤一次")
+                    await control.hold("s", .85)
+                    continue
+            await game.capture_evidence("overworld_mount_missing", required=True)
+            trigger_state = {
+                "map_ready": await game.map_ready(),
+                "interact_texts": [h.text for h in await game.texts(INTERACT, fresh=False)],
+                "drive_help_texts": [h.text for h in await game.texts(DRIVE_HELP, fresh=False)],
+            }
+            raise TaskError(
+                "overworld_bike_missing",
+                "未看到驾驶提示，请确认已配置支持智能驾驶的当前载具",
+                details={"trigger_state": trigger_state},
+            ) from error
     await game.press("f", settle=1.5)
     await game.wait_text("下车", DRIVE_HELP, contains=True, timeout=10)
 

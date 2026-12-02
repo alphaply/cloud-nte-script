@@ -5,7 +5,7 @@
 先确认对应控制服务没有排队或运行中的任务，再停止该控制服务。使用同一数据目录启动诊断；控制进程锁和账号目录锁仍然生效。不要同时从 Windows 和 Docker 登录同一游戏账号。
 
 ```powershell
-uv run python scripts/inspect_game_ui.py --data-dir .data --interactive --skip-basics --pause-on-ready --seconds 1800
+uv run python scripts/inspect_game_ui.py --data-dir .data --interactive --skip-basics --pause-on-ready --seconds 86400
 ```
 
 `.data` 是本项目当前本机验收目录。正式安装通常使用 `%LOCALAPPDATA%\CloudNTE`，应传入实际服务的数据目录。只需旁观时加 `--view-only`，游戏仍以无头模式运行，另开本地只读页面显示实时画面和执行日志。页面地址由本次会话写入 `game-inspection/viewer.json`。用户明确要求操作游戏窗口时才使用 `--headed`。Linux 代码需要通过源码挂载提供给诊断容器。
@@ -17,7 +17,7 @@ uv run python scripts/inspect_game_ui.py --data-dir .data --interactive --skip-b
 需要在诊断画面里亲手操作时，启动：
 
 ```powershell
-uv run --extra vision python scripts/inspect_game_ui.py --data-dir .data --control --skip-basics --pause-on-ready --seconds 1800
+uv run --extra vision python scripts/inspect_game_ui.py --data-dir .data --control --skip-basics --pause-on-ready --seconds 86400
 ```
 
 宽屏诊断台左侧显示游戏，右侧显示步骤编排和日志；窄屏时日志位于画面下方。展开「步骤编排」，从「动作模板」选择流程，或直接填写 JSON 动作数组。核对起始步后点「重载并执行」。默认的 `reload` 与 `session_status` 可核对同一会话中的源码版本及浏览器进程。每个动作都会预检当前源码。清体力演练可使用以下编排。
@@ -33,7 +33,9 @@ uv run --extra vision python scripts/inspect_game_ui.py --data-dir .data --contr
 
 「结束诊断」会关闭会话，云时长或账号连接也可能结束会话。实际可接管的入口是本机控制窗口或本次 `viewer.json` 的 `control_url`。旁观者只使用 `url`。
 
-Compose 后台使用 `--interactive --control-url-only`。例如选择端口 18769 时，传入 `-e CLOUD_NTE_CONTROL_PORT=18769 -p 127.0.0.1:18769:18769`，源码与账号卷沿用当前项目。游戏与控制服务可在无桌面环境运行。先取得本次链接、确认账号和新帧，再通过「步骤编排」选择「电话亭：十轮进门停车定位」。准备交接录制时选「电话亭：五轮定点停车，末轮接管」。前四轮复核后消星，第五轮复核后保留驾驶位。操作者点「接管键鼠」，再点「录制营地路线」。每轮回执在 `/data/game-inspection/police-acceptance-*.json`，`gate_measurement` 记录停车地图截图、坐标、朝向与误差。未完成安全恢复时批次会停下，核对本轮回执及画面后重新指定剩余轮数。
+`stream-*.jsonl` 记录游戏页崩溃事件 `page_crash`，以及断线前云游戏弹窗的 `conflict_notice`、`duration_notice` 和 `network_notice`。需要判断是否顶号时，可核对同一会话最后几个样本。游戏页崩溃会停止本轮输入，回执记 `browser_page_crashed`。警车自动实测复用诊断台的最新画面，由 Python 进程以 12 帧/秒编码 WebM，时长沿用单调时钟；时间线首行标记 `viewer_cfr_12`。游戏页面记录实际按键和视频帧时间。手动示范录制仍使用云视频轨副本，结束后释放。录像中断会标记 `recording_interrupted`，已保存的部分可以单独回看。
+
+Compose 后台使用 `--interactive --control-url-only`。例如选择端口 18769 时，传入 `-e CLOUD_NTE_CONTROL_PORT=18769 -p 127.0.0.1:18769:18769`，源码与账号卷沿用当前项目。游戏与控制服务可在无桌面环境运行。先取得本次链接、确认账号和新帧，再通过「步骤编排」选择「电话亭：连续十轮进门停车」。准备交接录制时选「电话亭：五轮定点停车，末轮接管」。前四轮复核后消星，第五轮复核后保留驾驶位。操作者点「接管键鼠」，再点「录制营地路线」。每轮回执在 `/data/game-inspection/police-acceptance-*.json`，`gate_measurement` 记录停车地图截图、坐标、朝向与误差。十轮编排在首个失败处停止，核对本轮回执及画面后另起连续批次。
 
 ## 命令与安全边界
 

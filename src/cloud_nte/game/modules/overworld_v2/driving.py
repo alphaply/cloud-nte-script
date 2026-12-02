@@ -74,7 +74,6 @@ OPEN_ROAD_MINIMAP_TRAVEL_LIMIT = .32
 PATROL_BRAKE_BANDS = ("10-19", "20+")  # Narrow passages keep the lower speed cap.
 PATROL_ROAD_MIN_KMH = 5
 PATROL_ROAD_MAX_KMH = 15
-PATROL_ENEMY_STOP_SECONDS = 4.
 PATROL_SPEED_CHECK_SEC = .16
 ROLLING_COAST_LIMIT = .12
 STRAIGHT_FIX_GRACE_SECONDS = 2.2
@@ -299,17 +298,6 @@ async def _roll_straight(game, throttle, coast, *, speed_samples=None, road_spee
     return 1
 
 
-async def _pause_for_enemy_bar(game):
-    if getattr(game, "patrol_enemy_streak", 0) < 2 or getattr(game, "patrol_enemy_handled", False):
-        return False
-    await game.browser.input.release()
-    await _brake_to_rest(game, "Space")
-    game.patrol_enemy_handled = True
-    game.ctx.log("巡场识别到敌人血条，已停稳并等待 4 秒")
-    await asyncio.sleep(PATROL_ENEMY_STOP_SECONDS)
-    return True
-
-
 async def recover_from_stuck(
     game,
     attempt: int,
@@ -527,9 +515,6 @@ async def cruise_leg(
 
                 # Slow down even if this frame finishes a waypoint or loses the map fix.
                 speed = getattr(game, "gate_speed_band", "unknown")
-                if pose_reader is None and await _pause_for_enemy_bar(game):
-                    recent_positions.clear()
-                    continue
                 if speed == "20+" or (pos is None and speed in PATROL_BRAKE_BANDS):
                     await game.browser.input.hold("Space", .22 if speed == "20+" else .10)
 

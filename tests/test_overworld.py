@@ -21,7 +21,7 @@ from cloud_nte.game.modules.overworld.overworld_combat import (
     loot_heading,
     pickup_text,
 )
-from cloud_nte.game.modules.overworld.overworld_field import CameraSweep, climbing
+from cloud_nte.game.modules.overworld.overworld_field import CameraSweep, climbing, field_hud
 from cloud_nte.game.modules.overworld.overworld_landmarks import CENTRAL_SOUTH, GATE, STOPS, atlas
 from cloud_nte.game.modules.overworld.overworld_navigation import (
     north_booth,
@@ -56,6 +56,16 @@ def frame(name):
     image = cv2.imread(str(FRAMES / name))
     assert image is not None
     return image
+
+
+def test_dismounted_field_hud_with_two_similarly_highlighted_portraits():
+    from cloud_nte.game.combat.combat_hud import portrait_state
+
+    pixels = frame("dismounted_party_hud.webp")
+    assert portrait_state(pixels)[0] is None
+    assert field_hud(pixels)
+    pixels[1003:1030, 805:1120] = 0
+    assert not field_hud(pixels)
 
 
 def test_map_replay():

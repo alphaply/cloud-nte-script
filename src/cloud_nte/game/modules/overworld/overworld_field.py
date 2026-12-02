@@ -27,8 +27,10 @@ def climbing(crop):
 
 
 def field_hud(pixels):
-    return (portrait_state(pixels)[0] is not None
-            and (bar_health(pixels[1003:1030, 805:1120])[0] or 0) > 0)
+    active, usable, scores = portrait_state(pixels)
+    # Two pink portraits can obscure which character is selected after dismounting.
+    party_visible = active is not None or (all(slot is True for slot in usable) and max(scores) >= .12)
+    return party_visible and (bar_health(pixels[1003:1030, 805:1120])[0] or 0) > 0
 
 
 async def release_wall(game):

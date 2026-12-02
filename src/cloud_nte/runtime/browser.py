@@ -6,6 +6,7 @@ import time
 from pathlib import Path
 
 from filelock import FileLock
+from playwright.async_api import Error as PlaywrightError
 from playwright.async_api import TimeoutError as BrowserTimeoutError
 from playwright.async_api import async_playwright
 
@@ -53,16 +54,40 @@ class TaskError(Exception):
         super().__init__(message)
 
 
+class BrowserPageCrashed(TaskError):
+    def __init__(self):
+        super().__init__("browser_page_crashed", "Chromium 游戏页面已崩溃，本轮输入已停止")
+
+
+def game_page_crashed(browser, error=None):
+    if getattr(getattr(browser, "input", None), "page_crashed", False) is True:
+        return True
+    return isinstance(error, PlaywrightError) and any(
+        text in str(error).lower() for text in ("target crashed", "page crashed")
+    )
+
+
 class InputController:
     def __init__(self, page):
         self.page = page
         self.held: set[str] = set()
+        self.page_crashed = False
+
+    def mark_page_crashed(self, *_):
+        self.page_crashed = True
+        self.held.clear()
+
+    def require_page(self):
+        if self.page_crashed:
+            raise BrowserPageCrashed()
 
     async def key_down(self, key: str):
+        self.require_page()
         self.held.add(key)
         await self.page.keyboard.down(key)
 
     async def key_up(self, key: str):
+        self.require_page()
         await self.page.keyboard.up(key)
         self.held.discard(key)
 
@@ -74,6 +99,9 @@ class InputController:
             await self.key_up(key)
 
     async def release(self):
+        if self.page_crashed:
+            self.held.clear()
+            return
         for key in list(self.held):
             try:
                 await self.key_up(key)
@@ -87,12 +115,15 @@ class InputController:
                 pass
 
     async def move_relative(self, dx: float, dy: float):
+        self.require_page()
         # Welink's DOM listener consumes movementX/Y. This is a page input adapter,
         # not a claim that the server camera moved; real-game validation is separate.
         return await relative_mouse(self.page, dx, dy)
 
     async def command(self, command: dict):
         kind = command["type"]
+        if kind != "release":
+            self.require_page()
         if kind == "click":
             size = self.page.viewport_size or VIEWPORT
             await self.page.mouse.click(command["x"] * size["width"], command["y"] * size["height"])
@@ -315,6 +346,7 @@ class BrowserSession:
             self.page.set_default_timeout(8000)
             self.page.on("dialog", lambda dialog: dialog.dismiss())
             self.input = InputController(self.page)
+            self.page.on("crash", self.input.mark_page_crashed)
             self.frames = FrameSource(self.page)
             return self
         except BaseException:
