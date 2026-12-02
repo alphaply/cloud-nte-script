@@ -11,6 +11,7 @@ import numpy as np
 
 from cloud_nte.game.combat.combat_capture import VideoTileSource
 from cloud_nte.game.common.account_guard import NOTICE_REGION, stop_if_account_in_use
+from cloud_nte.game.modules.overworld.overworld_navigation import reference
 from cloud_nte.game.modules.overworld.overworld_patrol import arrow
 from cloud_nte.runtime.browser import TaskError
 
@@ -24,7 +25,9 @@ from .routes import (
 )
 from .speed_control import dashboard_kmh
 from .vehicle_control import _brake_to_rest, vehicle_map_fix
-from .vision import cruiser_speed_band, police_driver_meter, vehicle_minimap_fix, vehicle_minimap_step
+from .vision import (
+    DRIVE_HELP_ROI, cruiser_speed_band, police_driver_hud, police_driver_meter, vehicle_minimap_fix, vehicle_minimap_step,
+)
 
 
 # Repeated stationary HUD samples in the demonstration, snapped to its marked road.
@@ -71,6 +74,7 @@ class CampCar:
         self.pixels = np.zeros((1012, 1044, 3), np.uint8)
         self.last_road = 0.
         self.peak = 0
+        self.meter_relocalized = False
         self.reset_clock()
 
     def reset_clock(self):
@@ -125,6 +129,7 @@ class CampCar:
             self.speed = {"zero": 0., "1-9": 6., "10-19": 15., "20+": max(24., self.speed)}.get(band, self.speed)
         if kmh is not None or band != "unknown" or police_driver_meter(self.pixels):
             self.last_hud = now
+            self.meter_relocalized = False
         if now - self.last_hud > 2.:
             await self.game.browser.input.release()
             hits = await self.game.texts(NOTICE_REGION, fresh=True)
@@ -134,7 +139,22 @@ class CampCar:
                 error.details.update(position=self.position, scene=await self.game.capture_evidence(
                     f"camp_forced_logout_{time.time_ns()}", fresh=False, required=True))
                 raise
-            raise TaskError("overworld_v2_driver_hud_lost", "营内驾驶仪表已消失", details={"position": self.position})
+            # Passing foliage can obscure the translucent digits while the exit
+            # and brake controls remain visible on the right of the same frame.
+            if not self.meter_relocalized:
+                for attempt in range(2):
+                    if attempt:
+                        await asyncio.sleep(.25)
+                    pixels = reference(await self.game.frame(fresh=True))
+                    panel = cruiser_speed_band(pixels)
+                    if (panel != "unknown" or dashboard_kmh(pixels, panel) is not None
+                            or police_driver_meter(pixels) or police_driver_hud(await self.game.texts(DRIVE_HELP_ROI, fresh=False))):
+                        self.game.ctx.log("已在新画面确认驾驶位，停车校准后接回当前路段")
+                        await self.relocalize()
+                        self.meter_relocalized = True
+                        return None
+            evidence = await self.game.capture_evidence(f"camp_driver_hud_lost_{time.time_ns()}", fresh=False, required=True)
+            raise TaskError("overworld_v2_driver_hud_lost", "营内未能恢复驾驶仪表", details={"position": self.position, "evidence": evidence})
         dt = min(1.2, now - self.previous)
         yaw = arrow(sample.tile("map"), (88, 88), refine_north=True)
         heading = None if yaw is None else math.degrees(yaw) % 360.

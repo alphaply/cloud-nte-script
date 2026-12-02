@@ -1,8 +1,10 @@
 from types import SimpleNamespace
 from unittest.mock import AsyncMock
 from contextlib import asynccontextmanager
+from pathlib import Path
 import json
 
+import cv2
 import pytest
 import numpy as np
 
@@ -75,6 +77,7 @@ def test_north_loop_reacquires_a_real_turn_without_following_one_bad_arrow():
 ])
 async def test_camp_hud_loss_reads_the_notice_once_and_keeps_the_same_frame(notice,code):
     game = SimpleNamespace(browser=SimpleNamespace(input=AsyncMock()), capture_evidence=AsyncMock(return_value="scene.png"))
+    game.frame = AsyncMock(return_value=SimpleNamespace(pixels=np.zeros((1080,1920,3), np.uint8)))
     async def read_notice(*_args, **_kwargs):
         game.browser.input.release.assert_awaited()
         return [TextHit(notice,.99,.5,.5,.32,.03)]
@@ -86,12 +89,41 @@ async def test_camp_hud_loss_reads_the_notice_once_and_keeps_the_same_frame(noti
     with pytest.raises(camp_drive.TaskError) as failure:
         await car.measure()
     assert failure.value.code == code and failure.value.details["position"] == car.position
-    game.texts.assert_awaited_once_with(camp_drive.NOTICE_REGION, fresh=True)
     if code == "account_in_use":
+        game.texts.assert_awaited_once_with(camp_drive.NOTICE_REGION, fresh=True)
         assert failure.value.status == "waiting_login" and failure.value.details["scene"] == "scene.png"
-        assert game.capture_evidence.await_args.kwargs == {"fresh": False, "required": True}
     else:
-        game.capture_evidence.assert_not_awaited()
+        assert [c.args[0] for c in game.texts.await_args_list] == [
+            camp_drive.NOTICE_REGION, camp_drive.DRIVE_HELP_ROI, camp_drive.DRIVE_HELP_ROI,
+        ]
+        assert failure.value.details["evidence"] == "scene.png"
+    assert game.capture_evidence.await_args.kwargs == {"fresh": False, "required": True}
+
+
+@pytest.mark.parametrize("digits_visible", [True, False])
+async def test_obscured_meter_reanchors_once_from_fresh_digits_or_driver_controls(digits_visible):
+    labels = [TextHit(s, .99, .9, .7, .06, .02) for s in ("下车", "刹车")]
+    pixels = np.zeros((1080,1920,3), np.uint8)
+    if digits_visible:
+        x,y,w,h = camp_drive.METER
+        pixels[y:y+h,x:x+w] = cv2.imread(str(Path(__file__).parent / "fixtures/overworld_v2/camp_foliage_meter.png"))
+    game = SimpleNamespace(browser=SimpleNamespace(input=AsyncMock()), ctx=SimpleNamespace(log=lambda message: None),
+                           frame=AsyncMock(return_value=SimpleNamespace(pixels=pixels)),
+                           texts=AsyncMock(side_effect=[[], []] if digits_visible else [[], labels, []]),
+                           capture_evidence=AsyncMock(return_value="hud.png"))
+    regions = {"speed": camp_drive.METER, "map": camp_drive.MINIMAP}
+    tiles = {name: np.zeros((h,w,3), np.uint8) for name,(_,_,w,h) in regions.items()}
+    source = SimpleNamespace(capture=AsyncMock(return_value=SimpleNamespace(tile=tiles.__getitem__)))
+    car = camp_drive.CampCar(game, source, (.139,.362), 188.)
+    car.relocalize = AsyncMock()
+    car.last_hud -= 3.
+    assert await car.measure() is None
+    car.relocalize.assert_awaited_once()
+    game.browser.input.release.assert_awaited_once()
+    with pytest.raises(camp_drive.TaskError, match="驾驶仪表") as lost:
+        await car.measure()
+    assert lost.value.details["evidence"] == "hud.png"
+    car.relocalize.assert_awaited_once()
 
 
 @pytest.mark.parametrize("map_pose", [None, {"position": (.169, .295), "heading": 198.}])
