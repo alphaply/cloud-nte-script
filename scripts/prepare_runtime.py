@@ -125,11 +125,20 @@ def main():
     source = Path(__file__).resolve().parents[1] / "runtime-manifest.json"
     manifest = json.loads(source.read_text())
     existing = runtime / "manifest.json"
-    if existing.exists():
-        previous = json.loads(existing.read_text())
+    try:
+        previous = json.loads(existing.read_text(encoding="utf-8"))
+    except (FileNotFoundError, ValueError):
+        previous = {}
+    if isinstance(previous, dict):
         if (previous.get("chrome_version") == manifest["chrome_version"]
                 and previous.get("platform") == platform_target()):
-            manifest.update(previous)
+            for key in ("chrome_archive_sha256", "chrome_binary_sha256", "platform"):
+                if key in previous:
+                    manifest[key] = previous[key]
+        if all(previous.get(key) == manifest[key] for key in ("resource_version", "ocr_engine")):
+            for key in ("model_sha256", "ocr_models"):
+                if key in previous:
+                    manifest[key] = previous[key]
     if not args.models_only:
         browser(runtime, manifest)
     if not args.browser_only:
@@ -143,10 +152,15 @@ def main():
             print("Using verified CPU OCR model cache", flush=True)
         manifest["ocr_models"] = "PP-OCRv4 mobile / CPU"
         manifest["model_sha256"] = {
-            path.name: hashlib.file_digest(path.open("rb"), "sha256").hexdigest()
+            path.relative_to(runtime / "models").as_posix(): file_sha(path)
             for path in (runtime / "models").rglob("*.onnx")
         }
-    existing.write_text(json.dumps(manifest, indent=2), encoding="utf-8")
+    with tempfile.NamedTemporaryFile(mode="w", dir=runtime, encoding="utf-8", delete=False) as out:
+        json.dump(manifest, out, indent=2)
+    try:
+        Path(out.name).replace(existing)
+    finally:
+        Path(out.name).unlink(missing_ok=True)
     print("Runtime prepared:", runtime)
 
 

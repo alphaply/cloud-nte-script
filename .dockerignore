@@ -2,6 +2,8 @@
 .venv
 .data
 .runtime
+.bootstrap
+frontend/dist
 node_modules
 frontend/node_modules
 dist

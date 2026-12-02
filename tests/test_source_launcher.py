@@ -1,0 +1,63 @@
+import importlib
+import json
+import subprocess
+from pathlib import Path
+
+import pytest
+
+
+@pytest.fixture
+def launcher(tmp_path, monkeypatch):
+    monkeypatch.syspath_prepend(str(Path(__file__).resolve().parents[1] / "scripts"))
+    script = importlib.import_module("start_source")
+    monkeypatch.setattr(script, "WEB", tmp_path / "frontend")
+    monkeypatch.setattr(script, "CACHE", tmp_path / ".bootstrap")
+    script.WEB.mkdir()
+    script.CACHE.mkdir()
+    (script.WEB / "src").mkdir()
+    (script.WEB / "src" / "App.vue").write_text("one")
+    (script.WEB / "package.json").write_text("{}")
+    (script.WEB / "package-lock.json").write_text("{}")
+    monkeypatch.setattr(script, "node_toolchain", lambda _: ("npm", tmp_path))
+    return script
+
+
+def test_frontend_cache_heals_after_source_or_output_changes(launcher, monkeypatch):
+    builds = []
+    installs = []
+
+    def npm(command, *, cwd, env):
+        if command[1] == "ci":
+            entry = cwd / "node_modules/vite/bin/vite.js"
+            entry.parent.mkdir(parents=True, exist_ok=True)
+            entry.touch()
+            installs.append(1)
+            return
+        builds.append(1)
+        out = cwd / command[command.index("--outDir") + 1]
+        out.mkdir()
+        (out / "index.html").write_text("built")
+        (out / "asset.js").write_text("asset")
+
+    monkeypatch.setattr(launcher, "checked", npm)
+    stamp = launcher.CACHE / "frontend.json"
+    stamp.write_text("[]")
+    launcher.build_frontend("win64")
+    launcher.build_frontend("win64")
+    assert (len(installs), len(builds)) == (1, 1)
+
+    (launcher.WEB / "dist/asset.js").unlink()
+    launcher.build_frontend("win64")
+    assert (len(installs), len(builds)) == (1, 2)
+
+    stamp_before = json.loads(stamp.read_text())
+    (launcher.WEB / "src/App.vue").write_text("two")
+
+    def fail(command, **kwargs):
+        raise subprocess.CalledProcessError(1, command)
+
+    monkeypatch.setattr(launcher, "checked", fail)
+    with pytest.raises(subprocess.CalledProcessError):
+        launcher.build_frontend("win64")
+    assert (launcher.WEB / "dist/index.html").read_text() == "built"
+    assert json.loads(stamp.read_text()) == stamp_before

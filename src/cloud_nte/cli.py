@@ -13,8 +13,7 @@ def launch_settings(options):
     return Settings(**options)
 
 
-def main():
-    multiprocessing.freeze_support()
+def argument_parser():
     parser = argparse.ArgumentParser(description="Cloud NTE control server")
     parser.add_argument("--host")
     parser.add_argument("--port", type=int)
@@ -28,9 +27,14 @@ def main():
         default=None,
         help="Override saved access settings (--no-auth disables the optional management password)",
     )
-    parser.add_argument("--open", action="store_true", help="Open the local WebUI")
+    parser.add_argument("--open", action=argparse.BooleanOptionalAction, default=False,
+                        help="Open the local WebUI once the server is ready")
     parser.add_argument("--self-test", metavar="REPORT", help="Check bundled browser/OCR offline")
-    args = parser.parse_args()
+    return parser
+
+
+def serve(args):
+    multiprocessing.freeze_support()
     if args.self_test:
         from cloud_nte.core.runtime_check import self_test
 
@@ -45,24 +49,42 @@ def main():
         options["headless"] = False
     settings = launch_settings(options)
     settings.prepare()
-    print(f"Cloud NTE: http://{settings.host}:{settings.port}")
-    if settings.auth_enabled:
-        print(f"管理口令文件: {settings.data_dir / 'admin-token'}")
-    else:
-        print("免口令访问：直接打开 WebUI")
-    if args.open:
-        timer = threading.Timer(2, webbrowser.open, args=(f"http://127.0.0.1:{settings.port}",))
-        timer.daemon = True
-        timer.start()
-    uvicorn.run(
-        create_app(settings),
+    host = {"0.0.0.0": "127.0.0.1", "::": "::1"}.get(settings.host, settings.host)
+    url = f"http://{'[' + host + ']' if ':' in host else host}:{settings.port}"
+    print(f"Cloud NTE: {url}\n数据目录: {settings.data_dir}", flush=True)
+    app = create_app(settings)
+    server = uvicorn.Server(uvicorn.Config(
+        app,
         host=settings.host,
         port=settings.port,
         workers=1,
         access_log=False,
         ws_max_size=4096,
         ws_max_queue=16,
-    )
+    ))
+    stopped = threading.Event()
+
+    def show_ready():
+        while not stopped.wait(0.1):
+            if server.started:
+                auth = app.state.auth
+                if auth.enabled and not auth.config.get("password_hash"):
+                    print(f"管理口令文件: {settings.data_dir / 'admin-token'}", flush=True)
+                if args.open:
+                    webbrowser.open(url)
+                return
+
+    threading.Thread(target=show_ready, daemon=True).start()
+    try:
+        server.run()
+    finally:
+        stopped.set()
+    if not server.started:
+        raise SystemExit(3)
+
+
+def main():
+    serve(argument_parser().parse_args())
 
 
 if __name__ == "__main__":

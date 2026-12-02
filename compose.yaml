@@ -1,7 +1,7 @@
 services:
   app:
     platform: linux/amd64
-    image: cloud-nte:${CLOUD_NTE_IMAGE_TAG:-0.1.0-local}
+    image: ${CLOUD_NTE_IMAGE_REPOSITORY:-cloud-nte}:${CLOUD_NTE_IMAGE_TAG:-0.1.0-local}
     build:
       context: .
       args:
@@ -22,5 +22,6 @@ services:
       CLOUD_NTE_HEADLESS: "true"
       CLOUD_NTE_TIMEZONE: Asia/Shanghai
       CLOUD_NTE_AUTH_ENABLED: ${CLOUD_NTE_AUTH_ENABLED:-}
+      CLOUD_NTE_COOKIE_SECURE: ${CLOUD_NTE_COOKIE_SECURE:-false}
 volumes:
   cloud-nte-data:

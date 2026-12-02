@@ -10,6 +10,7 @@ frontend/dist/
 dist/
 build/
 .runtime/
+.bootstrap/
 .data/
 .env
 *.db
