@@ -1,6 +1,8 @@
 import importlib
 import json
+import stat
 import subprocess
+import sys
 from pathlib import Path
 
 import pytest
@@ -61,3 +63,15 @@ def test_frontend_cache_heals_after_source_or_output_changes(launcher, monkeypat
         launcher.build_frontend("win64")
     assert (launcher.WEB / "dist/index.html").read_text() == "built"
     assert json.loads(stamp.read_text()) == stamp_before
+
+
+def test_runtime_manifest_can_be_read_by_the_service_user(tmp_path, monkeypatch):
+    monkeypatch.syspath_prepend(str(Path(__file__).resolve().parents[1] / "scripts"))
+    runtime = importlib.import_module("prepare_runtime")
+    output = tmp_path / "runtime"
+    monkeypatch.setattr(sys, "argv", ["prepare_runtime.py", "--browser-only", "--output", str(output)])
+    monkeypatch.setattr(runtime, "browser", lambda target, manifest: None)
+    runtime.main()
+    manifest = output / "manifest.json"
+    assert json.loads(manifest.read_text())["chrome_version"]
+    assert manifest.stat().st_mode & stat.S_IROTH

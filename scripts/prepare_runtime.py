@@ -156,9 +156,13 @@ def main():
         browser(runtime, manifest)
     if not args.browser_only:
         checksums = manifest.get("model_sha256", {})
-        valid = bool(checksums) and (runtime / "ocr-config.yaml").is_file() and all(
-            (runtime / "models" / name).is_file() and file_sha(runtime / "models" / name) == digest
-            for name, digest in checksums.items())
+        valid = (
+            isinstance(checksums, dict) and bool(checksums) and (runtime / "ocr-config.yaml").is_file()
+            and all(
+                (runtime / "models" / name).is_file() and file_sha(runtime / "models" / name) == digest
+                for name, digest in checksums.items()
+            )
+        )
         if not valid:
             models(runtime)
         else:
@@ -169,11 +173,14 @@ def main():
             for path in (runtime / "models").rglob("*.onnx")
         }
     with tempfile.NamedTemporaryFile(mode="w", dir=runtime, encoding="utf-8", delete=False) as out:
+        pending = Path(out.name)
         json.dump(manifest, out, indent=2)
     try:
-        Path(out.name).replace(existing)
+        # This public build metadata is read by the non-root service in the Docker image.
+        pending.chmod(0o644)
+        pending.replace(existing)
     finally:
-        Path(out.name).unlink(missing_ok=True)
+        pending.unlink(missing_ok=True)
     print("Runtime prepared:", runtime)
 
 
