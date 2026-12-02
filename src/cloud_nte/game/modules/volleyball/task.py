@@ -534,8 +534,18 @@ async def weekly_completion(game):
 
 async def open_week_schedule(game):
     until = time.monotonic() + 20
+    areas = ((0.264, 0.457, 0.449, 0.544), (0.570, 0.457, 0.765, 0.544))
     while time.monotonic() < until:
         frame = (await game.frame(fresh=True)).pixels
+        if await game.find("赛程进度", (0.07, 0.22, 0.3, 0.19)):
+            # The header fades in before the playable card and its yellow border.
+            groups = [color_ratio(frame, area, (0, 115, 175), (125, 240, 255)) for area in areas]
+            active = 0 if groups[0] > groups[1] else 1
+            if groups[active] >= 0.015 and abs(groups[0] - groups[1]) >= 0.01:
+                card = await game.find(("小组赛", "冠军赛")[active], (0.23, 0.44, 0.55, 0.13))
+                if card:
+                    await game.tap(card.x, card.y)
+                    return
         # Returning to the same court can open the active lineup directly.
         if markers(frame, "wc_start") and await game.find("开始比赛", (0.31, 0.81, 0.4, 0.15)):
             return
@@ -545,20 +555,10 @@ async def open_week_schedule(game):
             return
         if await game.find("晋级冠军赛", WEEK_PROMOTION, contains=True):
             return
-        if await game.find("赛程进度", (0.07, 0.22, 0.3, 0.19)):
-            break
         if await weekly_completion(game):
             return
         await asyncio.sleep(0.35)
-    else:
-        raise TaskError("volleyball_schedule_unknown", "未确认周赛赛程或当前参赛阵容")
-    # The currently playable stage has a yellow outline; the other is grey.
-    areas = ((0.264, 0.457, 0.449, 0.544), (0.570, 0.457, 0.765, 0.544))
-    groups = [color_ratio(frame, area, (0, 115, 175), (125, 240, 255)) for area in areas]
-    active = 0 if groups[0] > groups[1] else 1
-    if groups[active] < 0.015 or abs(groups[0] - groups[1]) < 0.01:
-        raise TaskError("volleyball_schedule_unknown", "未识别到当前可进入的周赛阶段")
-    await game.click_text(("小组赛", "冠军赛")[active], (0.23, 0.44, 0.55, 0.13))
+    raise TaskError("volleyball_schedule_unknown", "未确认可进入的周赛阶段或当前参赛阵容")
 
 
 async def wait_for_play(game, *, weekly, after_result=False, allow_picker=False, override=()):

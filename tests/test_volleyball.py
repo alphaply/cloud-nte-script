@@ -64,6 +64,29 @@ async def test_retries_count_and_stop_before_next_click(monkeypatch, stars, butt
     game.browser.input.release.assert_awaited_once()
 
 
+@pytest.mark.parametrize(("stage", "x"), [("小组赛", .35), ("冠军赛", .66)])
+async def test_weekly_schedule_waits_for_the_visible_highlighted_card(monkeypatch, stage, x):
+    import numpy as np
+
+    empty = np.zeros((180, 320, 3), dtype=np.uint8)
+    card = empty.copy()
+    center = round(320 * x)
+    card[87:93, center-15:center+15] = (40, 180, 230)
+    frame = AsyncMock(side_effect=[SimpleNamespace(pixels=image) for image in (empty, card, card)])
+
+    async def find(label, *args, **kwargs):
+        if label == "赛程进度" or (label == stage and frame.await_count == 3):
+            return SimpleNamespace(x=x, y=.5)
+        return None
+
+    game = SimpleNamespace(frame=frame, find=find, tap=AsyncMock())
+    monkeypatch.setattr(task, "markers", lambda *_: [])
+    monkeypatch.setattr(task.asyncio, "sleep", AsyncMock())
+    await task.open_week_schedule(game)
+    assert frame.await_count == 3
+    game.tap.assert_awaited_once_with(x, .5)
+
+
 async def test_weekly_never_submits_start_twice(monkeypatch):
     game = SimpleNamespace(
         ctx=SimpleNamespace(log=Mock(), account_state={}),
