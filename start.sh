@@ -8,11 +8,12 @@ case "${1:-}" in
         echo "       ./start.sh docker"
         exit 0 ;;
     docker)
-        if [ "$#" -ne 1 ]; then echo "Set Docker options in .env. Usage: ./start.sh docker" >&2; exit 2; fi
+        if [ "$#" -ne 1 ]; then echo "Set Docker options in compose.yaml. Usage: ./start.sh docker" >&2; exit 2; fi
         command -v docker >/dev/null || { echo "Install and start Docker with Compose v2." >&2; exit 1; }
-        BUILD_SHA=${BUILD_SHA:-$(git rev-parse --verify HEAD 2>/dev/null || echo development)}
-        export BUILD_SHA
-        docker compose up --build --detach --wait app
+        revision=$(git rev-parse --verify HEAD 2>/dev/null || echo development)
+        source_compose() { docker compose -f compose.yaml -f packaging/docker/compose-source.yaml "$@"; }
+        source_compose build --build-arg "BUILD_SHA=$revision" app
+        source_compose up --no-build --pull never --detach --wait app
         binding=$(docker compose port app 8765)
         echo "Cloud NTE: http://$binding"
         exit 0 ;;

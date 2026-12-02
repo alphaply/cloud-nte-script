@@ -1,0 +1,5 @@
+# 由源码启动器叠加到根目录 compose.yaml，在本地构建当前工作副本。
+services:
+  app:
+    image: cloud-nte:0.1.0-local
+    build: .

@@ -46,13 +46,17 @@ try {
         exit 0
     }
     if ($args.Count -and $args[0] -eq 'docker') {
-        if ($args.Count -gt 1) { throw 'Set Docker options in .env. Usage: start.bat docker' }
+        if ($args.Count -gt 1) { throw 'Set Docker options in compose.yaml. Usage: start.bat docker' }
         if (-not (Get-Command docker -ErrorAction SilentlyContinue)) { throw 'Install and start Docker with Compose v2.' }
-        if (-not $env:BUILD_SHA -and (Get-Command git -ErrorAction SilentlyContinue)) {
-            $revision = git rev-parse --verify HEAD 2>$null
-            if ($LASTEXITCODE -eq 0) { $env:BUILD_SHA = $revision }
+        $revision = 'development'
+        if (Get-Command git -ErrorAction SilentlyContinue) {
+            $headSha = git rev-parse --verify HEAD 2>$null
+            if ($LASTEXITCODE -eq 0) { $revision = $headSha }
         }
-        & docker compose up --build --detach --wait app
+        $sourceCompose = @('-f', 'compose.yaml', '-f', 'packaging/docker/compose-source.yaml')
+        & docker compose @sourceCompose build --build-arg "BUILD_SHA=$revision" app
+        if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+        & docker compose @sourceCompose up --no-build --pull never --detach --wait app
         if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
         $binding = docker compose port app 8765
         if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }

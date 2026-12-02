@@ -4,7 +4,18 @@
 
 ![账号控制台中的免费时长、付费时长与畅玩卡](docs/images/webui/accounts.png)
 
-## 克隆后启动
+## Docker 单文件部署
+
+将 [compose.yaml](compose.yaml) 保存到一个目录，所有部署参数直接在该文件顶部修改。默认使用私有 GHCR 的发行镜像，新机器先通过 `docker login ghcr.io` 登录有读取权限的账号。
+
+```sh
+docker compose run --rm prepare-browser
+docker compose up -d --wait
+```
+
+第一条命令只在单独复制 YAML 后首次执行。完整克隆已经带有沙箱规则，可直接运行第二条。就绪后打开[本机管理界面](http://127.0.0.1:8765)。端口、数据卷、备份和升级见[部署指南](docs/deployment.md#docker-compose)。
+
+## 克隆后运行当前源码
 
 ```sh
 git clone https://github.com/alphaply/cloud-nte-script.git
@@ -18,7 +29,7 @@ cd cloud-nte-script
 | Windows x64 | 双击 `start.bat`，或在 PowerShell 执行 `.\start.bat` |
 | Apple Silicon Mac，macOS 14 及以上 | 双击 `Start.command`，或在终端执行 `./start.sh` |
 | Linux x86_64，glibc | 在终端执行 `./start.sh` |
-| Docker Compose，Linux 容器 | Windows 执行 `.\start.bat docker`，macOS 或 Linux 执行 `./start.sh docker` |
+| 从当前源码构建 Linux 容器 | Windows 执行 `.\start.bat docker`，macOS 或 Linux 执行 `./start.sh docker` |
 
 打开 [本机管理界面](http://127.0.0.1:8765)。源码服务随终端运行，按 `Ctrl+C` 停止。Docker 在后台运行，用 `docker compose stop app` 停止。更改端口、备份数据、从私有镜像部署或升级已有安装，请看[部署指南](docs/deployment.md)。
 

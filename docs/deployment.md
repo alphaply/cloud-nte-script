@@ -1,6 +1,8 @@
 # 部署与运行
 
-首次需要能访问 Git 仓库、Python 和 npm 软件源、Chrome for Testing 及 RapidOCR 模型下载地址。源码启动器优先采用已有的 uv 和 Node.js 22 及以上版本，缺少的 uv 或 Node.js 会下载到仓库的 `.bootstrap`。Python 3.12 由 uv 准备，项目依赖保存在 `.venv`。后续启动校验本地缓存，源码或依赖变化时才重新构建 WebUI。
+使用发行镜像可直接跳到 [Docker Compose 单文件部署](#docker-compose)。
+
+从源码运行时，首次需要能访问 Git 仓库、Python 和 npm 软件源、Chrome for Testing 及 RapidOCR 模型下载地址。启动器优先采用已有的 uv 和 Node.js 22 及以上版本，缺少的 uv 或 Node.js 会下载到仓库的 `.bootstrap`。Python 3.12 由 uv 准备，项目依赖保存在 `.venv`。后续启动校验本地缓存，源码或依赖变化时才重新构建 WebUI。
 
 ## 获取代码
 
@@ -66,24 +68,42 @@ cd cloud-nte-script
 
 ## Docker Compose
 
-Windows 和 macOS 使用支持 Linux 容器的 Docker Desktop，Linux 可使用 Docker Engine 配合 Compose v2。`docker compose version` 应能成功执行。Docker 会在镜像内构建 WebUI、安装 Python 和 Chrome、准备 OCR。镜像目标为 `linux/amd64`，Apple Silicon 需要启用对应的仿真支持。
+部署只需一份 [compose.yaml](../compose.yaml)。端口、镜像版本、资源限制、访问设置和浏览器沙箱规则都在这个文件中。使用 Linux 容器和支持 `up --wait` 的 Docker Compose v2。镜像平台为 `linux/amd64`，Apple Silicon 需支持 amd64 仿真。
 
-| 宿主系统 | 构建并后台启动 |
-| --- | --- |
-| Windows PowerShell | `.\start.bat docker` |
-| macOS 或 Linux | `./start.sh docker` |
+### 首次启动
 
-启动器执行 `docker compose up --build --detach --wait app`，传入当前 Git 提交并等待健康检查，然后打印实际映射地址。默认使用 [本机 8765 端口](http://127.0.0.1:8765)。运行环境与构建提交可在「系统设置 → 运行环境」查看。
+1. 将 `compose.yaml` 保存到固定目录，并在该目录打开终端。完整克隆仓库的用户直接进入仓库根目录即可。
+2. 默认镜像位于私有 GHCR。有软件包读取权限的用户在新机器上先执行 `docker login ghcr.io`，按提示填写 GitHub 用户名和具有 `read:packages` 权限的凭据。Docker 负责保存登录信息。
+3. **如果目录里只有这份 YAML**，首次执行下面的命令。它用同一个应用镜像，把 YAML 内嵌的沙箱规则写到 `packaging/docker/playwright-seccomp.json`。完整克隆已带有这份文件，可以直接进入下一步。
 
-需要自定义部署时，首次将 `.env.example` 复制为 `.env`。PowerShell 执行 `Copy-Item .env.example .env`，macOS 或 Linux 执行 `cp .env.example .env`。以后继续使用现有文件。
+   ```sh
+   docker compose run --rm prepare-browser
+   ```
 
-| Compose 设置 | 默认值与用途 |
-| --- | --- |
-| `CLOUD_NTE_PORT` | `8765`，宿主仅绑定 `127.0.0.1` |
-| `CLOUD_NTE_IMAGE_REPOSITORY`、`CLOUD_NTE_IMAGE_TAG` | 本地构建的镜像名默认为 `cloud-nte:0.1.0-local` |
-| `CLOUD_NTE_CPU_LIMIT`、`CLOUD_NTE_MEMORY_LIMIT`、`CLOUD_NTE_SHM_SIZE` | 默认 4 核、6 GiB 内存、1 GiB 共享内存 |
-| `CLOUD_NTE_AUTH_ENABLED` | 留空采用已保存的界面设置。显式 `true` 或 `false` 会固定访问模式 |
-| `CLOUD_NTE_COOKIE_SECURE` | 默认 `false`，通过 HTTPS 反向代理访问时可设为 `true` |
+4. 启动服务并等待健康检查。
+
+   ```sh
+   docker compose up -d --wait
+   ```
+
+打开[本机管理页](http://127.0.0.1:8765)。在「系统设置 → 运行环境」可以核对构建提交、浏览器和 OCR。以后在同一目录运行 `docker compose up -d --wait` 即可。首次准备好沙箱规则后请保留生成的文件，Compose 在创建容器时从宿主机读取它，Chrome 在容器内以普通用户运行。
+
+### 直接在 YAML 中修改设置
+
+| 要修改的设置 | `compose.yaml` 中的位置 | 默认值 |
+| --- | --- | --- |
+| 镜像与版本 | 文件顶部的 `x-app-image` | `ghcr.io/alphaply/cloud-nte-script:v0.1.0`，应用和首次准备工具共用同一镜像 |
+| 本机访问端口 | `services.app.ports` | `127.0.0.1:8765:8765`。改成 `127.0.0.1:8876:8765` 后从本机 8876 端口访问 |
+| CPU、内存、共享内存 | `cpus`、`mem_limit`、`shm_size` | 4 核、6 GiB、1 GiB |
+| 账号与登录数据 | `volumes` 挂载到 `/data` | 命名卷 `cloud-nte-data`，按 Compose 项目隔离 |
+| 时区与访问方式 | `services.app.environment` | 默认 `Asia/Shanghai`。`CLOUD_NTE_AUTH_ENABLED` 留空，沿用 WebUI 的管理口令设置 |
+| HTTPS 反向代理 | `services.app.environment.CLOUD_NTE_COOKIE_SECURE` | 默认 `"false"`，通过 HTTPS 反代访问时可改为 `"true"` |
+
+保存 YAML 后再次执行 `docker compose up -d --wait` 应用更改。
+
+**已有部署首次切换时**，先用 `docker compose images app` 核对正在使用的镜像，并备份数据。如果此前运行的是本地源码镜像，可以把 `x-app-image` 写成原来的镜像名，例如 `cloud-nte:0.1.0-local`，或继续使用下文的源码启动入口。以前在 `.env` 自定义的端口、资源限制或强制口令要迁入上表对应字段。沿用原目录和 Compose 项目名。原来显式指定项目名的部署，后续命令同样带上 `-p 原项目名`，以接回原有数据卷。
+
+### 停止、备份与更新
 
 ```sh
 docker compose ps
@@ -92,11 +112,7 @@ docker compose stop app
 docker compose start app
 ```
 
-容器使用非 root 用户运行 Chrome，浏览器沙箱依赖仓库内的 `packaging/docker/playwright-seccomp.json`。数据挂在 `/data` 的命名卷中。继续使用相同的 Compose 项目名和数据卷，更新镜像后账号和登录态会沿用。源码的 `.data` 与默认 Compose 卷是两个独立位置。[Compose 启动与健康等待](https://docs.docker.com/reference/cli/docker/compose/up/)
-
-### 备份与更新
-
-等待任务结束，停止服务后复制完整的 `/data` 到一个新的备份目录。以下命令应在同一 Compose 项目目录执行。
+备份前先等待任务结束，再停止服务并将整个 `/data` 复制到一个新的备份目录。
 
 ```sh
 docker compose stop app
@@ -104,36 +120,29 @@ docker compose cp app:/data/. ./cloud-nte-backup
 docker compose start app
 ```
 
-源码构建的部署可在备份后执行 `git pull --ff-only`，再运行本平台的 `docker` 启动入口。直接调用 Compose 时也可手动设置 `BUILD_SHA` 为 `git rev-parse HEAD` 的结果，构建信息才会显示该提交。首次访问默认为免口令，准备对外使用时可先在「系统设置 → 访问设置」设置管理口令，再从账号卡片创建限定到该账号的分享链接。
-
-## 私有 GitHub 流程
-
-已有发行镜像时，可直接部署 Git 标签对应的 `ghcr.io/alphaply/cloud-nte-script`。使用有软件包读取权限的 GitHub 账号按终端提示登录。
-
-```sh
-docker login ghcr.io
-```
-
-在 `.env` 中把镜像仓库设置为 `ghcr.io/alphaply/cloud-nte-script`，把镜像标签替换为仓库中已经发布的实际 Git 标签。
-
-```dotenv
-CLOUD_NTE_IMAGE_REPOSITORY=ghcr.io/alphaply/cloud-nte-script
-CLOUD_NTE_IMAGE_TAG=<已发布的 Git 标签>
-```
+升级发行版时，在 `x-app-image` 填入已经发布的目标标签，再拉取和启动。同一项目的命名卷会保留账号、计划和浏览器登录态。首次对外分享账号前，可在「系统设置 → 访问设置」启用总管理口令。[Compose 启动与健康检查](https://docs.docker.com/reference/cli/docker/compose/up/)
 
 ```sh
 docker compose pull app
-docker compose up -d --no-build --wait app
+docker compose up -d --wait
 ```
 
-发布维护者从打标签的同一提交构建 `linux/amd64` 镜像，把完整提交 SHA 作为 `BUILD_SHA` 传入，以相同标签推送私有仓库，并核对远端摘要和页面显示的构建提交。使用本地源码启动器的 `docker` 模式会重新构建当前工作副本。
+### 从当前源码构建 Docker 镜像
+
+要运行刚克隆的代码或验证尚未发版的 WebUI，在完整仓库根目录执行 `.\start.bat docker`（Windows）或 `./start.sh docker`（macOS / Linux）。启动器自动以当前 Git 提交构建 `cloud-nte:0.1.0-local`，服务名仍为 `app`，端口与数据卷使用根目录 YAML 中的设置。日后继续用同一个启动入口更新这个源码部署。仅停止或重启现有容器可用 `docker compose stop app` 和 `docker compose start app`。
+
+## 私有 GitHub 流程
+
+发布维护者从 Git 标签指向的提交构建 `linux/amd64` 镜像，将完整提交 SHA 作为构建参数 `BUILD_SHA` 写入镜像，以同名标签推送 `ghcr.io/alphaply/cloud-nte-script`。发版时核对远端镜像摘要和管理页的构建提交，并同步更新单文件部署示例顶部的镜像标签。用户部署固定的发行标签时只需执行上文的 Compose 命令。
 
 ## 常见问题
 
 | 现象 | 怎么处理 |
 | --- | --- |
 | 首次启动停在下载阶段 | 保留终端查看正在获取的资源。检查到 GitHub、Python / npm 软件源、nodejs.org、Google Chrome for Testing 和 RapidOCR 模型源的连通性，恢复网络后重新执行原命令 |
-| 端口已占用 | 源码传 `--port 8876`。Compose 在 `.env` 设置 `CLOUD_NTE_PORT=8876` 后重新运行 Docker 启动入口 |
+| 端口已占用 | 源码传 `--port 8876`。Compose 将 YAML 的端口映射改为 `127.0.0.1:8876:8765` 后按原部署方式重新启动 |
+| 首次启动提示找不到 seccomp 文件 | 在存放 YAML 的目录执行 `docker compose run --rm prepare-browser`，然后重新启动 |
+| 拉取镜像提示 `unauthorized` 或 `denied` | 执行 `docker login ghcr.io`，核对账户对私有镜像的读取权限和所选标签 |
 | WebUI 能打开，云游戏无法启动 | 查看「系统设置 → 运行环境」中的浏览器和 CPU OCR 状态，再打开对应任务的诊断日志 |
 | 重启后显示空账号列表 | 核对启动终端打印的数据路径，或核对 Compose 项目名和 `/data` 挂载的卷。停止服务后指向原数据位置再启动 |
 | 仅需确认部署 | 访问 `/api/v1/health` 确认服务已响应，在「系统设置」核对构建提交、浏览器和 OCR |
