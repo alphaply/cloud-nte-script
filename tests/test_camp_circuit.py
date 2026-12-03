@@ -258,6 +258,33 @@ async def test_northwest_sign_recovery_rejoins_the_approach_before_reversing_dow
         await camp_drive.drive_leg(car, leg, (), 11, False, 2)
 
 
+async def test_blocked_northwest_reverse_pulls_clear_then_resumes_the_same_stop(monkeypatch):
+    leg = routes.build_demo_route()[14]
+    index = leg.points.index(routes.CAMP_NORTHWEST_BAY)
+    sign = (.432, .382)
+    car = camp_drive.CampCar(SimpleNamespace(ctx=SimpleNamespace(log=lambda _: None)), None, sign, 174.)
+    car.relocalize = AsyncMock()
+    elapsed = 0.
+    async def tick(_):
+        nonlocal elapsed
+        elapsed += 4.
+    async def pull(parked, aim, *, travel, seconds):
+        parked.relocalize.assert_awaited_once()
+        assert parked.position == sign and (aim, travel, seconds) == (145., .026, 4.)
+        parked.position = (.444, .402)
+    async def measure(*, reverse):
+        assert reverse and car.waypoint == (leg, index)
+        if car.position != sign:
+            raise RuntimeError('resumed original reverse')
+        return 'zero'
+    car.measure = measure
+    monkeypatch.setattr(camp_drive, 'time', SimpleNamespace(monotonic=lambda: elapsed))
+    monkeypatch.setattr(camp_drive.asyncio, 'sleep', tick)
+    monkeypatch.setattr(camp_drive, 'pull_forward_from_reverse', pull)
+    with pytest.raises(RuntimeError, match='resumed original reverse'):
+        await camp_drive.drive_leg(car, leg, (), index, False, 2)
+
+
 async def test_southwest_barracks_rejoins_the_dirt_after_a_measured_retreat(monkeypatch):
     leg = routes.build_demo_route()[1]
     shoulder = (.15536, .83080)

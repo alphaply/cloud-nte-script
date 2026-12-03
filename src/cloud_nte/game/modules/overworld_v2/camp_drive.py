@@ -284,14 +284,11 @@ async def back_to_clearance(car, nose_heading, axis, *, stop_at=None):
     await car.relocalize()
 
 
-async def free_northeast_reverse(car):
-    # From the stopped front-left wheel at (.608,.450), the dirt on the
-    # right is open. Pull a little to the right before engaging reverse again.
+async def pull_forward_from_reverse(car, aim, *, travel, seconds):
     start = car.position
-    deadline = time.monotonic() + 1.6
-    aim = (car.heading + 29.) % 360.
+    deadline = time.monotonic() + seconds
     try:
-        while time.monotonic() < deadline and distance(car.position, start) < .012:
+        while time.monotonic() < deadline and distance(car.position, start) < travel:
             await car.keys(aim, 13.)
             await asyncio.sleep(.13)
             await car.measure()
@@ -314,6 +311,7 @@ async def drive_leg(car, leg, following, first, final, retries):
     reverse_corrected = False
     backed_off_red_wall = False
     backed_off_northwest_sign = False
+    pulled_clear_of_reverse_sign = False
     backed_off_southwest_barracks = False
     south_ramp = CAMP_SOUTH_RAMP_CREST in leg.points
     active_since = last_progress = last_log = time.monotonic()
@@ -496,7 +494,16 @@ async def drive_leg(car, leg, following, first, final, retries):
                 else:
                     recoveries = retries
             elif blocked and target == CAMP_NORTHEAST_BAY and .596 <= point[0] <= .621 and .431 <= point[1] <= .461:
-                await free_northeast_reverse(car)
+                await pull_forward_from_reverse(car, (car.heading + 29.) % 360., travel=.012, seconds=1.6)
+            elif (blocked and target == CAMP_NORTHWEST_BAY and not pulled_clear_of_reverse_sign
+                  and .423 <= point[0] <= .440 and .373 <= point[1] <= .391 and 145. <= car.heading <= 210.):
+                # Four stopped maps at (.432,.382) showed the rear against the sign.
+                # Pull southeast into the junction, then resume the usual reverse to the same stop.
+                pulled_clear_of_reverse_sign = True
+                game.ctx.log("西北倒车被路牌挡住，向东南前移后沿原支路倒车")
+                await pull_forward_from_reverse(car, 145., travel=.026, seconds=4.)
+                if car.position[1] < point[1] + .009:
+                    recoveries = retries
             elif (blocked and northwest_turn and not backing and not backed_off_northwest_sign and
                   .414 <= point[0] <= .438 and .373 <= point[1] <= .391 and 260. <= car.heading <= 326.):
                 # At (.426,.382), steering at full lock moved less than .003 across three
