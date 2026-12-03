@@ -498,6 +498,16 @@ async def drive_leg(car, leg, following, first, final, retries):
                     index = 8
                 else:
                     recoveries = retries
+            elif (leg.index == 13 and index <= 2 and blocked and
+                  .466 <= point[0] <= .485 and .729 <= point[1] <= .761 and 20. <= car.heading <= 75.):
+                # At (.473,.743) three short steered reverses left the same
+                # wheel against the fence. Back straight to the painted lane.
+                game.ctx.log("中央南入口右侧围栏受阻，沿车身直退回黄线路面")
+                await back_to_clearance(car, car.heading, axis=0, stop_at=.456)
+                if car.position[0] <= .463:
+                    index = 1 if car.position[1] > leg.points[1][1] else 2
+                else:
+                    recoveries = retries
             elif ramp_barrel:
                 # The right barrel is outside the concrete. A 0.9 s tap moved
                 # the parked map by only .002 before the front wheel touched it again.
@@ -530,6 +540,8 @@ async def drive_leg(car, leg, following, first, final, retries):
         lead = (.028 if narrow else .042) + min(.016, car.speed * .0004)
         if northwest_turn:
             lead = .013
+        elif south_entry and index >= 10:
+            lead = .033
         elif south_entry:
             lead = .016
         elif stone_corner or stone_exit or red_wall_turn or pivot:

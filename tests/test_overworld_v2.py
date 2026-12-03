@@ -19,6 +19,19 @@ def _blank_frame(width: int = 1920, height: int = 1080) -> np.ndarray:
     return np.zeros((height, width, 3), dtype=np.uint8)
 
 
+def test_central_south_handoff_follows_the_painted_lane_before_the_fence():
+    from cloud_nte.game.modules.overworld_v2.camp_drive import driving_target
+
+    south, inside = routes.build_demo_route()[11:13]
+    points = south.points + inside.points[1:4]
+    assert south.end == inside.start
+    for i in (10, 11, 12):
+        assert abs(routes.angle_diff_deg(routes.bearing_deg(points[i-1], points[i]), 0.)) < 12
+    approach = (.446, .786)
+    aim = routes.bearing_deg(approach, driving_target(approach, points, 10, .033))
+    assert 0 < aim < 24
+
+
 def test_first_slot_can_be_verified_from_all_three_bench_shortcuts():
     from pathlib import Path
     import cv2

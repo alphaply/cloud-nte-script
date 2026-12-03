@@ -9,7 +9,7 @@ from typing import Literal, Sequence
 Point = tuple[float, float]
 Terrain = Literal["road", "water_crossing", "courtyard"]
 ROUTE_REVISION = "camp-red-20261130-13"
-DEMO_CIRCUIT_REVISION = "camp-doorstep-20261203-27"
+DEMO_CIRCUIT_REVISION = "camp-doorstep-20261203-28"
 CAMP_SOUTHEAST_BAY = (.609, .659)
 CAMP_NORTHEAST_BAY = (.661, .447)
 # The manual replay stopped on the approach at 05:45, selected R at the
@@ -294,11 +294,15 @@ def build_demo_route(*, cruise_throttle_sec=.28, cruise_coast_sec=.22) -> list[R
     # The demonstration stopped on the painted bridge deck to the left of the
     # traffic drums. Rounds 4 and 6 hit the right-hand stack near (.848,.313).
     add("东北斜桥东岸", [(.830,.252), CAMP_NORTHEAST_BRIDGE_STOP, *original[4].points[3:]])
-    for leg in original[5:8]:
+    for leg in original[5:7]:
         add(leg.to_name, leg.points[1:], leg.terrain)
+    # Both clear passes entered this gate facing 1–4° on the painted lane.
+    # The old final eastward kink pointed the car 51° into the right fence.
+    south = original[7]
+    add(south.to_name, [*south.points[1:9], (.457,.790), (.456,.777), (.459,.757)], south.terrain)
     # Clear the projecting red wall before steering east. The player turned
     # from north through 25°, 38° and 66°, then used the straight at ~82°.
-    add("中央东南排", [(.462,.747), (.461,.717), (.461,.694), (.463,.675), (.471,.659),
+    add("中央东南排", [(.460,.745), (.461,.717), (.461,.694), (.463,.675), (.471,.659),
                      (.481,.651), (.497,.644), (.519,.642), (.545,.642), (.566,.645),
                      (.588,.641), (.602,.634), (.602,.617),
                      CAMP_SOUTHEAST_BAY], "courtyard")
