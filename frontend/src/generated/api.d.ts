@@ -2172,14 +2172,14 @@ export interface components {
             minutes: number;
             /**
              * Repeat Receive Pass
-             * @default false
+             * @default true
              */
             repeat_receive_pass: boolean;
             /**
              * Upgrade Talent
              * @default false
              */
-            upgrade_talent?: boolean;
+            upgrade_talent: boolean;
             /** Weekly Matches */
             weekly_matches?: number | null;
             /** Override Players */

@@ -83,4 +83,10 @@ describe('每周计划', ()=>{
     expect(moduleSummary(mod as never)).toContain('优先双倍')
     expect(moduleSummary(off as never)).toContain('单倍领奖')
   })
+  it('shows whether a weekly volleyball run will stop early', ()=>{
+    const makeModule=(cap:number|null)=>({...createSlot(week,1).modules[0], kind:'volleyball' as const,
+      params:{volleyball:{mode:'weekly',weekly_matches:cap}}})
+    expect(moduleSummary(makeModule(null))).toContain('打完本周赛程')
+    expect(moduleSummary(makeModule(1))).toContain('最多 1 场')
+  })
 })

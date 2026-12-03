@@ -145,7 +145,7 @@ class VolleyballConfig(StrictModel):
     limit: Literal["matches", "minutes"] = "matches"
     matches: int = Field(default=3, ge=1, le=500)
     minutes: int = Field(default=15, ge=1, le=240)
-    repeat_receive_pass: bool = False
+    repeat_receive_pass: bool = True
     upgrade_talent: bool = False
     weekly_matches: int | None = Field(default=None, ge=1, le=100)
     override_players: list[Annotated[str, Field(pattern=r"^[a-f0-9]{20}$")]] = Field(

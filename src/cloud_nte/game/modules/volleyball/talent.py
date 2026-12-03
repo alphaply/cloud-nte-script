@@ -4,7 +4,7 @@ import asyncio
 import base64
 import re
 
-from cloud_nte.game.modules.volleyball.roster import read_roster, roster_path
+from cloud_nte.game.modules.volleyball.roster import roster_path, selected_portraits
 from cloud_nte.runtime.browser import TaskError
 
 TALENT_PRIORITY = ("扣球", "发球", "接球", "传球", "救球", "拦网")
@@ -155,7 +155,7 @@ async def upgrade_weekly_talents(game, selected_players, *, expected_names=()) -
         await game.wait_text("排球之星", PANEL_TITLE_ROI, contains=True, timeout=8)
         return {"skipped": "no_bread", "bread": 0, "upgraded": 0}
 
-    saved_roster = read_roster(roster_path(game.browser.profile, game.ctx.expected_uid))
+    saved_roster = selected_portraits(roster_path(game.browser.profile, game.ctx.expected_uid), selected)
     upgraded = 0
     changes = []
     for index, player_key in enumerate(selected):

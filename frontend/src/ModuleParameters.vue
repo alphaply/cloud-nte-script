@@ -56,6 +56,7 @@ function addGift() {
         <label v-else>运行分钟数<NInputNumber v-model:value="model.volleyball.minutes" :min="1" :max="240"/></label>
       </template>
       <label v-if="model.volleyball.mode==='weekly'">周赛最多场数（留空打完赛程）<NInputNumber v-model:value="model.volleyball.weekly_matches" clearable :min="1" :max="100" placeholder="打完赛程"/></label>
+      <p v-if="model.volleyball.mode==='weekly'" class="helper">每周安排一次，场数留空会自动打到本周最终名次。默认主控「零」、队友残虹。</p>
       <NCheckbox v-if="model.volleyball.mode==='weekly'" v-model:checked="model.volleyball.repeat_receive_pass">周赛连续接球和传球</NCheckbox>
       <NCheckbox v-if="model.volleyball.mode==='weekly'" v-model:checked="model.volleyball.upgrade_talent">周赛前自动提升参赛球员才能（消耗才能面包）</NCheckbox>
       <VolleyballRoster v-if="accountDefaults" v-model="model.volleyball.players" :account-id="catalog.accountId"/>

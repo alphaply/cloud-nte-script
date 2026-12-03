@@ -92,14 +92,15 @@ async def test_weekly_never_submits_start_twice(monkeypatch):
         ctx=SimpleNamespace(log=Mock(), account_state={}),
         texts=AsyncMock(
             return_value=[
-                SimpleNamespace(text="薄荷", x=0.27, score=0.97),
+                SimpleNamespace(text="残虹", x=0.27, score=0.97),
                 SimpleNamespace(text="「零」", x=0.37, score=0.96),
             ]
         ),
         frame=AsyncMock(return_value=SimpleNamespace(pixels=None)),
-        find=AsyncMock(return_value=None),
+        find=AsyncMock(return_value=SimpleNamespace(text="选择参赛球员")),
         tap=AsyncMock(),
     )
+    monkeypatch.setattr(task, "pick_team", AsyncMock())
     monkeypatch.setattr(
         task, "markers", lambda frame, name: [(0.4, 0.9)] if name == "wc_start" else []
     )
@@ -111,6 +112,7 @@ async def test_weekly_never_submits_start_twice(monkeypatch):
     with pytest.raises(TaskError, match="结果未知"):
         await task.start_weekly(game)
     game.tap.assert_awaited_once_with(0.4, 0.9)
+    task.pick_team.assert_awaited_once_with(game, task.DEFAULT_PLAYERS)
 
 
 def test_serve_color_excludes_dim_controls():
@@ -434,6 +436,7 @@ async def test_weekly_single_match_with_override_stops_at_receipt(monkeypatch):
     names = ["残虹", "真红"]
     game = SimpleNamespace(
         tap=AsyncMock(),
+        find=AsyncMock(return_value=None),
         ctx=SimpleNamespace(log=Mock(), emit=Mock()),
         browser=SimpleNamespace(input=SimpleNamespace(release=AsyncMock())),
     )
@@ -482,14 +485,14 @@ async def test_experience_restarts_after_each_settlement(monkeypatch):
 async def test_time_limit_releases_input_without_counting_live_match(monkeypatch):
     import asyncio
 
-    game = SimpleNamespace(browser=SimpleNamespace(input=SimpleNamespace(release=AsyncMock())))
+    game = SimpleNamespace(ctx=SimpleNamespace(account_state={}), browser=SimpleNamespace(input=SimpleNamespace(release=AsyncMock())))
 
     async def waiting(*args):
         await asyncio.sleep(5)
 
     monkeypatch.setattr(task, "volleyball_open", waiting)
     config = SimpleNamespace(
-        volleyball=SimpleNamespace(mode="challenge", limit="minutes", minutes=0.0001)
+        volleyball=SimpleNamespace(mode="challenge", limit="minutes", minutes=0.0001, players=[], override_players=[])
     )
     result = await task.volleyball(game, config)
     assert result.details["stop_reason"] == "minutes" and result.details["matches"] == 0
@@ -729,7 +732,7 @@ async def test_weekly_full_continues_after_group_receipt_until_league_finishes(m
         tap=AsyncMock(), capture_evidence=AsyncMock(return_value="evidence.png"),
         frame=AsyncMock(return_value=SimpleNamespace(pixels=None)),
         find=AsyncMock(side_effect=[
-            None, None, None, None, None, SimpleNamespace(text="小组赛排名"),
+            None, None, None, None, None, None, SimpleNamespace(text="小组赛排名"),
             SimpleNamespace(text="冠军赛"), SimpleNamespace(text="本周赛程已结束"),
         ]),
         browser=SimpleNamespace(input=SimpleNamespace(release=AsyncMock())),
@@ -746,13 +749,58 @@ async def test_weekly_full_continues_after_group_receipt_until_league_finishes(m
     assert [call.args for call in game.tap.await_args_list] == [(0.05, 0.8), (0.05, 0.7)]
 
 
+@pytest.mark.parametrize("title,outcome", [
+    ("获得冠军", "champion"), ("获得亚军", "runner_up"), ("止步四强", "top_four"),
+    ("止步八强", "top_eight"), ("止步小组赛", "group_exit"),
+])
 @pytest.mark.parametrize("rewards_visible", [True, False])
-async def test_weekly_champion_requires_reward_panel(monkeypatch, rewards_visible):
+async def test_weekly_placement_requires_reward_panel(rewards_visible, title, outcome):
     game = SimpleNamespace(find=AsyncMock(side_effect=[
-        None, SimpleNamespace(text="获得冠军"),
+        None, SimpleNamespace(text=title),
         SimpleNamespace(text="世界积分") if rewards_visible else None,
     ]))
-    assert await task.weekly_completion(game) == ("champion" if rewards_visible else None)
+    assert await task.weekly_completion(game) == (outcome if rewards_visible else None)
+
+
+@pytest.mark.parametrize("label,outcome", [
+    ("获得冠军", "champion"), ("止步小组赛", "group_exit"), ("本周联赛已结束", "finished"),
+])
+async def test_finished_week_ends_at_hub_before_travel_or_talent(monkeypatch, label, outcome):
+    for name in ("volleyball_open", "enter_court", "upgrade_weekly_talents", "start_weekly"):
+        monkeypatch.setattr(task, name, AsyncMock())
+    game = SimpleNamespace(
+        ctx=SimpleNamespace(account_state={}), browser=SimpleNamespace(input=SimpleNamespace(release=AsyncMock())),
+        find=AsyncMock(return_value=SimpleNamespace(text=label)), capture_evidence=AsyncMock(return_value="hub.png"),
+    )
+    config = RoutineConfig(volleyball={"mode": "weekly", "upgrade_talent": True})
+    assert config.volleyball.weekly_matches is None and config.volleyball.repeat_receive_pass
+    result = await task.volleyball(game, config)
+    assert result.verified and result.details["matches"] == 0
+    assert result.details["stop_reason"] == "weekly_finished" and result.details["completion"] == outcome
+    assert result.details["already_finished"] and result.details["evidence"] == "hub.png"
+    task.volleyball_open.assert_awaited_once()
+    task.enter_court.assert_not_awaited()
+    task.upgrade_weekly_talents.assert_not_awaited()
+    task.start_weekly.assert_not_awaited()
+
+
+@pytest.mark.parametrize("cap", [None, 2])
+async def test_weekly_group_exit_finishes_with_default_team_even_at_match_cap(monkeypatch, cap):
+    for name in ("volleyball_open", "enter_court", "open_week_schedule", "start_weekly", "park_pointer"):
+        monkeypatch.setattr(task, name, AsyncMock())
+    monkeypatch.setattr(task, "wait_for_play", AsyncMock(side_effect=["lineup", "lineup"]))
+    monkeypatch.setattr(task, "match_result", AsyncMock(side_effect=[(object(), (.1, .8)), (object(), None)]))
+    monkeypatch.setattr(task, "weekly_completion", AsyncMock(return_value="group_exit"))
+    game = SimpleNamespace(
+        ctx=SimpleNamespace(log=Mock(), emit=Mock(), account_state={}),
+        browser=SimpleNamespace(input=SimpleNamespace(release=AsyncMock())),
+        find=AsyncMock(return_value=None), capture_evidence=AsyncMock(return_value="placing.png"), tap=AsyncMock(),
+    )
+    result = await task.volleyball(game, RoutineConfig(volleyball={"mode": "weekly", "weekly_matches": cap}))
+    assert result.details["matches"] == 2 and result.details["stop_reason"] == "weekly_finished"
+    assert result.details["completion"] == "group_exit"
+    assert [c.args[1] for c in task.start_weekly.await_args_list] == [task.DEFAULT_PLAYERS] * 2
+    game.tap.assert_awaited_once_with(.1, .8)
 
 
 async def test_upgrade_weekly_talents_skips_immediately_when_bread_is_zero(monkeypatch):
@@ -825,6 +873,7 @@ async def test_volleyball_config_upgrade_talent_default_and_weekly_hook(monkeypa
     monkeypatch.setattr(task, "wait_for_play", AsyncMock(return_value="finished"))
     game = SimpleNamespace(
         ctx=SimpleNamespace(log=Mock(), emit=Mock(), account_state={}),
+        find=AsyncMock(return_value=None), capture_evidence=AsyncMock(),
         browser=SimpleNamespace(input=SimpleNamespace(release=AsyncMock())),
     )
     players = ["a" * 20, "b" * 20]
@@ -907,7 +956,7 @@ async def test_talent_upgrade_counts_confirmed_cost_once(monkeypatch, after):
     from cloud_nte.game.modules.volleyball import talent
 
     monkeypatch.setattr(talent, "open_talent_tab", AsyncMock())
-    monkeypatch.setattr(talent, "read_roster", lambda _: {})
+    monkeypatch.setattr(talent, "selected_portraits", lambda *_: {})
     monkeypatch.setattr(talent, "roster_path", lambda *args: None)
     monkeypatch.setattr(talent, "_find_player_with_scroll", AsyncMock(return_value=(0.93, 0.2)))
     monkeypatch.setattr(talent, "asyncio", SimpleNamespace(sleep=AsyncMock()))

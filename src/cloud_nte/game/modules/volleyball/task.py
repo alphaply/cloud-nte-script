@@ -7,8 +7,11 @@ from dataclasses import dataclass
 
 from cloud_nte.game.combat.combat_capture import VideoTileSource
 from cloud_nte.game.common.results import complete
+from cloud_nte.game.common.visual import normalized_text
 from cloud_nte.game.modules.daily.leisure import open_leisure
-from cloud_nte.game.modules.volleyball.roster import locate_pair, observe_players
+from cloud_nte.game.modules.volleyball.roster import (
+    DEFAULT_NAMES, DEFAULT_PLAYERS, locate_pair, observe_players, roster_path,
+)
 from cloud_nte.game.modules.volleyball.talent import upgrade_weekly_talents
 from cloud_nte.game.modules.volleyball.vision import (
     VOLLEYBALL_TILES,
@@ -27,13 +30,18 @@ TITLE = (0, 0, 0.36, 0.16)
 CARDS = (0.08, 0.42, 0.86, 0.37)
 PROMPTS = (0.54, 0.42, 0.30, 0.25)
 WEEK_FINISHED = ["本周赛事已结束", "本周联赛已完成", "本周联赛已结束", "本周赛程已结束"]
+WEEK_PLACEMENTS = {
+    "获得冠军": "champion", "冠军": "champion", "获得亚军": "runner_up", "亚军": "runner_up",
+    "止步四强": "top_four", "止步八强": "top_eight", "止步小组赛": "group_exit",
+}
+WEEK_CARD_STATUS = (0.43, 0.622, 0.225, 0.084)
 WEEK_STAGE_HEADER = (0.20, 0.02, 0.60, 0.14)
 WEEK_STAGE_BUTTON = (0.36, 0.84, 0.28, 0.10)
 WEEK_STAGE_NAMES = ["小组赛排名", "冠军赛", "四分之一决赛", "半决赛", "决赛"]
 WEEK_PROMOTION = (0.30, 0.26, 0.33, 0.24)
 WEEK_CHAMPIONSHIP_HEADER = (0.01, 0.04, 0.19, 0.12)
-WEEK_CHAMPION_TITLE = (0.32, 0.27, 0.25, 0.17)
-WEEK_CHAMPION_REWARDS = (0.23, 0.52, 0.28, 0.12)
+WEEK_RESULT_TITLE = (0.30, 0.27, 0.30, 0.17)
+WEEK_RESULT_REWARDS = (0.23, 0.52, 0.28, 0.12)
 DIFFICULTIES = ("热身时间", "小展身手", "渐入佳境", "职业赛场")
 
 # Browser timings in seconds.
@@ -146,17 +154,26 @@ async def rookie_stage(game, *, professional_first=False):
 PICKER = (0.22, 0.065, 0.65, 0.12)
 
 
+def lineup_players(game, override=()):
+    return override or (getattr(game.ctx, "account_state", None) or {}).get("volleyball_players") or DEFAULT_PLAYERS
+
+
 async def pick_team(game, override=()):
-    selected = override or (game.ctx.account_state or {}).get("volleyball_players", [])
-    if len(selected) != 2:
-        await observe_players(game)
-        raise TaskError(
-            "volleyball_team_required",
-            "已保存此账号可选球员的头像。请在每周计划的账号常用配置中选好两名球员，再次运行。",
-        )
+    selected = lineup_players(game, override)
+    if tuple(selected) == DEFAULT_PLAYERS and not roster_path(game.browser.profile, game.ctx.expected_uid).exists():
+        try:
+            await observe_players(game)
+        except TaskError as exc:
+            if exc.code != "volleyball_roster_unreadable":
+                raise
     previous_roles = None
     for _ in range(7):
-        visible = await locate_pair(game, selected)
+        try:
+            visible = await locate_pair(game, selected)
+        except TaskError as exc:
+            if exc.code == "volleyball_player_missing" and tuple(selected) == DEFAULT_PLAYERS:
+                raise TaskError(exc.code, "未找到默认阵容的「零」和残虹，请核对解锁情况或在账号常用配置选择球员") from exc
+            raise
         roles = {}
         for hit in await game.texts((0.05, 0.07, 0.90, 0.80)):
             role = hit.text.strip()
@@ -525,10 +542,17 @@ async def play_rally(game, repeat, inputs, sampler=None):
 async def weekly_completion(game):
     if await game.find(WEEK_FINISHED, contains=True):
         return "finished"
-    if await game.find("获得冠军", WEEK_CHAMPION_TITLE, contains=True) and await game.find(
-        ["世界积分", "周赛奖励"], WEEK_CHAMPION_REWARDS, contains=True
-    ):
-        return "champion"
+    title = await game.find(list(WEEK_PLACEMENTS), WEEK_RESULT_TITLE)
+    if title and await game.find(["世界积分", "周赛奖励"], WEEK_RESULT_REWARDS, contains=True):
+        return WEEK_PLACEMENTS[normalized_text(title.text)]
+    return None
+
+
+async def weekly_card_completion(game):
+    # The activity hub shows the current week's result beneath its middle card.
+    hit = await game.find([*WEEK_PLACEMENTS, *WEEK_FINISHED], WEEK_CARD_STATUS, fresh=True)
+    if hit:
+        return WEEK_PLACEMENTS.get(normalized_text(hit.text), "finished")
     return None
 
 
@@ -702,24 +726,20 @@ async def prepare_weekly(game, override=(), expected_names=()):
     if not start:
         raise TaskError("volleyball_start_missing", "未确认周赛的开赛按钮")
     empty = markers(frame, "empty_player")
-    selected = override or (game.ctx.account_state or {}).get("volleyball_players", [])
-    if empty or selected:
-        if not await game.find("选择参赛球员", PICKER):
-            if empty:
-                await game.tap(*empty[0])
-            else:
-                await verify_weekly_lineup(game)
-                await game.tap(0.27, 0.64)
-            await game.wait_text("选择参赛球员", PICKER)
-        await pick_team(game, selected)
+    selected = lineup_players(game, override)
+    if not await game.find("选择参赛球员", PICKER):
+        await game.tap(*(empty[0] if empty else (0.27, 0.64)))
+        await game.wait_text("选择参赛球员", PICKER)
+    await pick_team(game, selected)
     button, names = await verify_weekly_lineup(game)
     # The schedule can show the partner on the left even when the picker correctly
     # labels the lead. pick_team verifies ordered role badges; nameplates confirm identity.
     displayed = {name.strip("「」 ") for name in names}
-    expected = {name.strip("「」 ") for name in expected_names}
-    if expected and (not selected or displayed != expected):
+    using_default = tuple(selected) == DEFAULT_PLAYERS
+    expected = {name.strip("「」 ") for name in (expected_names or (DEFAULT_NAMES if using_default else ()))}
+    if expected and displayed != expected:
         raise TaskError("volleyball_lineup_unknown", f"赛前名牌为 {names}，与本次指定球员不符")
-    game.ctx.log("周赛出场：" + "、".join(names))
+    game.ctx.log("周赛出场：主控「零」，队友残虹" if using_default else "周赛出场：" + "、".join(names))
     return button
 
 
@@ -833,12 +853,14 @@ async def volleyball(
 ):
     settings = config.volleyball
     weekly = settings.mode == "weekly"
+    players = lineup_players(game, settings.override_players or settings.players)
     seconds = (
         settings.minutes * 60
         if settings.mode == "challenge" and settings.limit == "minutes"
         else None
     )
     rounds, stage = 0, ""
+    completion = None
     stop_reason = "weekly_finished" if weekly else settings.limit
     timer = asyncio.timeout(seconds)
     try:
@@ -868,14 +890,21 @@ async def volleyball(
                     resumed = True
             if not resumed:
                 await volleyball_open(game)
-                if weekly and settings.upgrade_talent:
-                    selected = settings.override_players or (game.ctx.account_state or {}).get(
-                        "volleyball_players", []
+                if weekly and (card_result := await weekly_card_completion(game)):
+                    evidence = await game.capture_evidence("weekly_finished_card", fresh=False)
+                    if weekly_diagnostics is not None:
+                        weekly_diagnostics.update(completion=card_result, finished_evidence=evidence)
+                    return complete(
+                        "本周已获得冠军" if card_result == "champion" else "本周赛程已结束",
+                        mode="weekly", matches=0, stop_reason="weekly_finished",
+                        completion=card_result, already_finished=True, evidence=evidence,
                     )
-                    if expected_weekly_names:
-                        await upgrade_weekly_talents(game, selected, expected_names=expected_weekly_names)
+                if weekly and settings.upgrade_talent:
+                    names = expected_weekly_names or (DEFAULT_NAMES if tuple(players) == DEFAULT_PLAYERS else ())
+                    if names:
+                        await upgrade_weekly_talents(game, players, expected_names=names)
                     else:
-                        await upgrade_weekly_talents(game, selected)
+                        await upgrade_weekly_talents(game, players)
                 await enter_court(game, weekly)
             if weekly:
                 if not resumed:
@@ -884,7 +913,7 @@ async def volleyball(
             else:
                 stage = await rookie_stage(game)
                 state = await wait_for_play(
-                    game, weekly=False, allow_picker=True, override=settings.override_players
+                    game, weekly=False, allow_picker=True, override=players
                 )
             while state != "finished":
                 report = None
@@ -901,7 +930,7 @@ async def volleyball(
                             f"weekly_full_{rounds + 1}_fixture", required=True
                         )
                 if state == "lineup":
-                    await start_weekly(game, settings.override_players, expected_weekly_names)
+                    await start_weekly(game, players, expected_weekly_names)
                 repeat = not weekly or settings.repeat_receive_pass
                 if report is not None:
                     matched = await match_result(game, weekly, repeat, diagnostics=report)
@@ -959,12 +988,13 @@ async def volleyball(
                     and rounds >= settings.matches
                 ):
                     break
+                if weekly and button is None:
+                    completion = completion or await weekly_completion(game)
+                    if not completion:
+                        raise TaskError("volleyball_weekly_finish_unknown", "周赛无继续按钮，且未确认赛程结束")
+                    break
                 if weekly and rounds == settings.weekly_matches:
                     stop_reason = "matches"
-                    break
-                if weekly and button is None:
-                    if not await weekly_completion(game):
-                        raise TaskError("volleyball_weekly_finish_unknown", "周赛无继续按钮，且未确认赛程结束")
                     break
                 if settings.mode == "experience" and rounds == experience_probe_rounds:
                     stop_reason = "inspection_limit"
@@ -978,20 +1008,20 @@ async def volleyball(
                     weekly=weekly,
                     after_result=True,
                     allow_picker=not weekly,
-                    override=settings.override_players,
+                    override=players,
                 )
-            if weekly and weekly_diagnostics is not None and stop_reason == "weekly_finished":
-                weekly_diagnostics["completion"] = await weekly_completion(game)
-                weekly_diagnostics["finished_evidence"] = await game.capture_evidence(
-                    "weekly_full_finished", required=True
+            details = dict(matches=rounds, mode=settings.mode, initial_stage=stage, stop_reason=stop_reason)
+            message = f"排球已结算 {rounds} 局"
+            if weekly and stop_reason == "weekly_finished":
+                completion = completion or await weekly_completion(game)
+                evidence = await game.capture_evidence(
+                    "weekly_full_finished", fresh=False, required=weekly_diagnostics is not None
                 )
-            return complete(
-                f"排球已结算 {rounds} 局",
-                matches=rounds,
-                mode=settings.mode,
-                initial_stage=stage,
-                stop_reason=stop_reason,
-            )
+                details.update(completion=completion, evidence=evidence)
+                message = f"本周排球赛程已结束，本次结算 {rounds} 场"
+                if weekly_diagnostics is not None:
+                    weekly_diagnostics.update(completion=completion, finished_evidence=evidence)
+            return complete(message, **details)
     except TimeoutError:
         if not timer.expired():
             raise

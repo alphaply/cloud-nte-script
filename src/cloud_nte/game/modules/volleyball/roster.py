@@ -4,9 +4,27 @@ import base64
 import hashlib
 import json
 import re
+from functools import lru_cache
 from pathlib import Path
 
 from cloud_nte.runtime.browser import TaskError
+
+
+DEFAULT_PLAYERS = ("zero", "canhong")
+DEFAULT_NAMES = ("「零」", "残虹")
+
+
+@lru_cache(maxsize=1)
+def default_portraits():
+    assets = Path(__file__).with_name("assets")
+    return {role: base64.b64encode((assets / f"player_{role}.png").read_bytes()).decode("ascii")
+            for role in DEFAULT_PLAYERS}
+
+
+def selected_portraits(path, selected):
+    if tuple(selected) == DEFAULT_PLAYERS:
+        return default_portraits()
+    return read_roster(path)
 
 
 def roster_path(profile, uid):
@@ -86,7 +104,7 @@ async def locate_pair(game, selected):
     title = await game.find("选择参赛球员", (0.22, 0.065, 0.65, 0.12))
     if not title:
         raise TaskError("volleyball_picker_missing", "未确认球员选择框")
-    saved = read_roster(roster_path(game.browser.profile, game.ctx.expected_uid))
+    saved = selected_portraits(roster_path(game.browser.profile, game.ctx.expected_uid), selected)
     left = max(0, round((title.x - title.width / 2 - 0.015) * frame.width))
     top = round((title.y + 0.025) * frame.height)
     panel = frame.pixels[top : round(0.88 * frame.height), left : left + round(0.29 * frame.width)]

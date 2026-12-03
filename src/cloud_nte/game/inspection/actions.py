@@ -1027,14 +1027,17 @@ async def volleyball_weekly_lineup(game, command):
         frame = (await game.frame(fresh=True)).pixels
         if command.get("upgrade_talent") or not (task.markers(frame, "wc_start") and await game.find(["小组赛排名","冠军赛"], (.20,.02,.60,.12))):
             await task.volleyball_open(game)
+            if completion := await task.weekly_card_completion(game):
+                return {"finished": True, "completion": completion, "match_started": False}
             if command.get("upgrade_talent"):
-                upgrades = await talent.upgrade_weekly_talents(game, command.get("players", []),
+                upgrades = await talent.upgrade_weekly_talents(game, task.lineup_players(game, command.get("players", [])),
                                                               expected_names=command.get("names", []))
                 game.ctx.log(f"周常赛前档案检查完成：{upgrades}")
             await task.enter_court(game, True)
             await task.open_week_schedule(game)
-        if await game.find(task.WEEK_FINISHED, contains=True, fresh=True):
-            return {"finished": True, "talents": upgrades, "match_started": False}
+        await game.frame(fresh=True)
+        if completion := await task.weekly_completion(game):
+            return {"finished": True, "completion": completion, "talents": upgrades, "match_started": False}
         await task.prepare_weekly(game, command.get("players", []), command.get("names", []))
     finally:
         try:
@@ -1129,7 +1132,7 @@ async def volleyball_match_probe(game, command):
     if not isinstance(movement, list) or len(movement) != matches or any(type(v) is not bool for v in movement):
         raise ValueError("移动对照表需要为每局指定一个布尔值")
     players = command.get("players", [])
-    reselect = bool(command.get("reselect") or command.get("professional_first"))
+    reselect = bool(command.get("reselect") or command.get("professional_first") or command.get("stop_at_lineup"))
     results = []
     try:
         for index in range(matches):
@@ -1146,7 +1149,10 @@ async def volleyball_match_probe(game, command):
                     game.ctx.log(f"排球诊断选关：{stage}")
                     await game.wait_text("选择参赛球员", task.PICKER, timeout=15)
                 await task.pick_team(game, players)
-                await game.capture_evidence("volleyball_picker_selected", fresh=True)
+                selection = await game.capture_evidence("volleyball_picker_selected", fresh=True)
+                if command.get("stop_at_lineup"):
+                    await task.park_pointer(game)
+                    return {"lineup_confirmed": True, "match_started": False, "evidence": selection}
                 picker_texts = [
                     h.text.strip()
                     for h in await game.texts((0.05, 0.07, 0.90, 0.80))

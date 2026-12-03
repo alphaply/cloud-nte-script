@@ -108,7 +108,7 @@ export function moduleSummary(module: ModuleInstance, definition?: ModuleDefinit
     case 'volleyball': {
       const v = p.volleyball
       if (v?.mode === 'weekly') {
-        const parts = [v.weekly_matches ? `周常联赛 · 最多 ${v.weekly_matches} 场` : '周常联赛']
+        const parts = [v.weekly_matches ? `周常联赛 · 最多 ${v.weekly_matches} 场` : '周常联赛 · 打完本周赛程']
         if (v.upgrade_talent) parts.push('自动提才能')
         return parts.join(' · ')
       }
