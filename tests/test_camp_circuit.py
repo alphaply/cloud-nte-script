@@ -44,7 +44,7 @@ def test_full_route_clears_bridge_drums_and_central_red_wall():
     assert min(y for _, y in shallows.points) <= .241
     assert 145 < routes.bearing_deg(bridge.points[1], bridge.points[2]) < 157
     for leg, obstacle, clearance in [(bridge, (.848,.313), .012), (south, (.493,.664), .015),
-                                     (legs[5], (.178,.300), .028),
+                                     (legs[5], (.187,.209), .012), (legs[5], (.178,.300), .028),
                                      (legs[15], (.436,.446), .018), (legs[15], (.419,.538), .016),
                                      (legs[15], (.412,.558), .015), (legs[16], (.412,.558), .020),
                                      (legs[16], (.416,.578), .016), (legs[16], (.453,.596), .013)]:
