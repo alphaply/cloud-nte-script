@@ -29,7 +29,7 @@ from cloud_nte.game.modules.stamina.farming import stamina, stamina_operation
 from cloud_nte.game.modules.stamina.weekly import read_allowance, weekly, weekly_operation
 from cloud_nte.planning.plans import ModuleInstance
 from cloud_nte.planning.routine import FarmTarget, RoutineConfig, resolve_plan
-from cloud_nte.runtime.browser import CloudSite, TaskError
+from cloud_nte.runtime.browser import CloudSite, TaskError, game_page_crashed
 
 
 class RoutineParams(StrictModel):
@@ -81,6 +81,7 @@ FATAL_CODES = {
     "witch_claim_unconfirmed",
     "mining_pass_not_closed",
     "video_stalled",
+    "browser_page_crashed",
     "no_video",
     "video_layout_unstable",
     "provider_network_error",
@@ -145,7 +146,7 @@ async def _capture_failure_evidence(game: Any, base_label: str) -> str | None:
             label = f"{label}_{int(time.monotonic())}"[:60]
 
     capture = getattr(game, "capture_evidence", None)
-    if callable(capture):
+    if callable(capture) and not game_page_crashed(getattr(game, "browser", None)):
         try:
             filename = await capture(label, fresh=True, required=True)
         except TypeError:

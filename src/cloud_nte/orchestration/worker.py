@@ -9,7 +9,7 @@ import psutil
 
 from cloud_nte.core.schemas import ControlInput
 from cloud_nte.orchestration.tasks import TASKS, TaskContext
-from cloud_nte.runtime.browser import BrowserSession, CloudSite, TaskError
+from cloud_nte.runtime.browser import BrowserSession, CloudSite, TaskError, game_page_crashed
 
 
 def worker_main(spec: dict, events, commands, cancel):
@@ -215,7 +215,8 @@ def worker_main(spec: dict, events, commands, cancel):
                     identity = None
                 # Only game pixels belonging to the verified account may be saved.
                 # Login pages, input fields and CAPTCHA frames are never retained.
-                if spec["task_id"] not in {"login", "manual_play", "cloud_balance"} and identity:
+                if (spec["task_id"] not in {"login", "manual_play", "cloud_balance"} and identity
+                        and not game_page_crashed(browser, exc)):
                     try:
                         site = CloudSite(browser)
                         if await site.identity() == spec["expected_uid"]:
@@ -230,7 +231,7 @@ def worker_main(spec: dict, events, commands, cancel):
                 if recording is not None:
                     await recording.stop()
                 if (identity and spec["task_id"] != "cloud_balance" and not cancel.is_set()
-                        and not asyncio.current_task().cancelling()):
+                        and not asyncio.current_task().cancelling() and not game_page_crashed(browser)):
                     collecting_balance = True
                     try:
                         async with asyncio.timeout(7):

@@ -604,6 +604,8 @@ class CloudSite:
     async def exit_game(self):
         if recording := getattr(self.browser, "recording", None):
             await recording.stop()
+        if game_page_crashed(self.browser):
+            return
         try:
             quit_queue = self.page.locator(".queue-popup [data-btn='quit']").last
             if await quit_queue.is_visible():

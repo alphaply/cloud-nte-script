@@ -7,7 +7,7 @@ from cloud_nte.game import runner
 from cloud_nte.game.common.visual import VisualGame
 from cloud_nte.orchestration import tasks
 from cloud_nte.planning.routine import RoutineConfig
-from cloud_nte.runtime.browser import TaskError
+from cloud_nte.runtime.browser import BrowserPageCrashed, CloudSite, TaskError
 
 
 async def test_lost_video_keeps_last_verified_game_frame_and_failure_stage(monkeypatch, tmp_path):
@@ -122,6 +122,22 @@ async def test_waiting_login_step_error_does_not_capture_screenshot(monkeypatch,
     assert exc.value.status == "waiting_login"
     game.capture_evidence.assert_not_awaited()
     assert list(tmp_path.glob("*.png")) == []
+
+
+async def test_crashed_page_keeps_cached_evidence_and_stops_the_plan(monkeypatch, tmp_path):
+    browser = SimpleNamespace(page=None, input=SimpleNamespace(page_crashed=True))
+    game = SimpleNamespace(
+        browser=browser, capture_evidence=AsyncMock(), evidence={},
+        ctx=SimpleNamespace(run_id="crashed", artifact_dir=tmp_path, emit=lambda _: None,
+                            _last_game_frame=b"last game frame"),
+    )
+    monkeypatch.setattr(runner, "courier", AsyncMock(side_effect=BrowserPageCrashed()))
+    with pytest.raises(BrowserPageCrashed):
+        await runner.execute_steps(game, RoutineConfig(continue_on_step_failure=True), ["courier", "mail"])
+    assert len(game.step_results) == 1
+    assert (tmp_path / game.step_results[0]["details"]["screenshot"]).read_bytes() == b"last game frame"
+    game.capture_evidence.assert_not_awaited()
+    await CloudSite(browser).exit_game()
 
 
 def test_weekly_reward_and_controller_json_safe_handle_numpy_float32(monkeypatch):
