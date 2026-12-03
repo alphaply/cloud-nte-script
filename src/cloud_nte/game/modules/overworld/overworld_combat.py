@@ -272,6 +272,16 @@ def loot_heading(crop):
     return cv2.minMaxLoc(score)[1] >= .40
 
 
+async def read_pickup_rows(crop, captured_at, last_receipt_at, read_pixels):
+    """Return visible rows, an empty feed, or None during a brief flicker."""
+    elapsed = captured_at - last_receipt_at
+    if loot_heading(crop) or elapsed <= 3:
+        rows = pickup_text(await read_pixels(crop), continuation=True, crop=crop)
+        if rows:
+            return rows
+    return None if elapsed < 1.3 else []
+
+
 class FieldObserver(CombatObserver):
     def __init__(self, game, feed, save):
         super().__init__(game, regions={"field": SCENE, "pickups": PICKUPS, "mini": MINIMAP})
@@ -341,22 +351,13 @@ class FieldObserver(CombatObserver):
             return
         self.last_drop_frame = tiles.frame_id
         crop = tiles.tile("pickups")
-        # Pickups have a stack of item icons with bright text on a dark backing.
-        # Suppress background text (especially location labels) outside loot rows.
-        heading = loot_heading(crop)
-        continuation = tiles.captured_at - self.last_receipt_at <= 3
-        rows = None
-        if heading or continuation:
-            text = await self.read_pixels(crop)
-            rows = pickup_text(text, continuation=heading or continuation, crop=crop)
+        rows = await read_pickup_rows(crop, tiles.captured_at, self.last_receipt_at, self.read_pixels)
+        if rows is None:
+            return
         if rows:
             self.last_receipt_at = tiles.captured_at
-        elif tiles.captured_at - self.last_receipt_at < 1.3:
-            return
-        if rows is None:
-            rows = []
         unread = len(self.feed.current["unread"])
-        if self.feed.observe(rows, verified=bool(rows) and (heading or continuation)):
+        if self.feed.observe(rows, verified=bool(rows)):
             if self.feed.added or unread != len(self.feed.current["unread"]):
                 self.has_reward = True
                 ctx = self.game.ctx

@@ -1688,6 +1688,8 @@ export interface components {
             canhong_slot: number;
             /** Field Member Slot */
             field_member_slot?: number | null;
+            /** Max Rounds */
+            max_rounds?: number | null;
             /**
              * Wanted Method
              * @default npc_attack

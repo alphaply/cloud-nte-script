@@ -559,6 +559,15 @@ def test_unread_quantity_is_reconciled_once():
     assert run["unread"] == []
 
 
+def test_a_coin_that_scrolled_off_cannot_match_a_later_stack():
+    run = {"materials": {}, "unread": []}
+    feed = LootFeed(run)
+    coin, card, stone = ("甲硬币", 48), ("褪色掠影", 2), ("渴念幻妄", 1)
+    for rows in ([coin, coin, card, stone, coin], [card, stone, coin], [stone, coin, coin], [coin] * 3):
+        feed.observe(rows, verified=True)
+    assert run["materials"] == {"甲硬币": 240, "褪色掠影": 2, "渴念幻妄": 1}
+
+
 def test_pickups_require_a_loot_heading():
     original = frame("pickup_panel.png")
     ok, jpeg = cv2.imencode(".jpg", original, [cv2.IMWRITE_JPEG_QUALITY, 90])

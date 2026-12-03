@@ -32,6 +32,7 @@ def test_overworld_v2_settings_defaults_and_validation():
     assert OverworldV2Settings is RoutineConfig.model_fields["overworld_v2"].annotation
     defaults = OverworldV2Settings()
     assert defaults.team_slot is None and defaults.canhong_slot == 1
+    assert defaults.max_rounds is None
     assert defaults.wanted_method == "npc_attack"
     assert defaults.include_northwest is False
     assert defaults.cruise_throttle_sec == 0.28
@@ -58,6 +59,8 @@ def test_overworld_v2_settings_defaults_and_validation():
         {"canhong_slot": 5},
         {"field_member_slot": 0},
         {"field_member_slot": 5},
+        {"max_rounds": 0},
+        {"max_rounds": 51},
         {"wanted_method": "ramming"},
         {"cruise_throttle_sec": 0.04},
         {"cruise_throttle_sec": 2.1},
@@ -77,6 +80,19 @@ def test_overworld_v2_settings_defaults_and_validation():
     assert isinstance(routine.overworld_v2, OverworldV2Settings)
 
 
+async def test_patrol_pickups_count_a_stable_unlisted_name_once(monkeypatch):
+    from cloud_nte.game.modules.overworld_v2 import pickups
+
+    # The middle reading is a transient OCR spelling of the same visible row.
+    readings = [[("新素材", 3)], [("新素才", 3)], [("新素材", 3)], [("新素材", 3)], [("新素材", 3)]]
+    monkeypatch.setattr(pickups, "read_pickup_rows", AsyncMock(side_effect=readings))
+    current = {"materials": {"此前拾取": 2}}
+    reader = pickups.PatrolPickups(current, AsyncMock())
+    for index in range(5):
+        await reader.observe(None, index * .55)
+    assert current["materials"] == {"此前拾取": 2, "新素材": 3}
+
+
 def test_overworld_v2_registered_alongside_original_overworld(client, account):
     assert "overworld" in ModuleKind.__args__
     assert "overworld_v2" in ModuleKind.__args__
@@ -86,6 +102,10 @@ def test_overworld_v2_registered_alongside_original_overworld(client, account):
     assert MODULE_FIELDS["overworld_v2"] == {"overworld_v2"}
     assert "overworld" in HELP and "overworld_v2" in HELP
     assert "overworld" in REQUIREMENTS and "overworld_v2" in REQUIREMENTS
+
+    assert module_config(RoutineConfig(), ModuleInstance(
+        kind="overworld_v2", params={"overworld_v2": {"max_rounds": 3}},
+    )).overworld_v2.max_rounds == 3
 
     with pytest.raises(ValidationError):
         ModuleInstance(kind="overworld_v2", params={"overworld": {"max_rounds": 2}})

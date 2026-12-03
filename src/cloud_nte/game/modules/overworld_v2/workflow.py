@@ -83,6 +83,7 @@ from cloud_nte.runtime.browser import BrowserPageCrashed, TaskError, game_page_c
 from .departure import departure_mode, start_toward_camp
 from .doorstep import DOORSTEP_ROUTE, drive_to_doorstep, launch_toward_west
 from .camp_drive import WAIT_SECONDS, cruise_circuit
+from .pickups import collect_patrol_pickups
 from .driving import CruiseResult, at_calibrated_fork_start, cruise_route
 from .routes import (
     DEMO_CIRCUIT_REVISION,
@@ -2011,14 +2012,18 @@ async def run(game, config) -> StepResult:
             current["stage"] = "driving"
             current["telemetry"] = acquired
             await journal.commit()
-            driving_info = await stage_drive_to_gate_and_patrol(
-                game, settings, journal=journal, current_round=current, just_boarded=True,
-                doorstep_launch=acquired["boarding"].get("camp_departure"), demonstrated=True,
-                on_checkpoint=journal.run_visited_legs.append,
-            )
+            try:
+                async with collect_patrol_pickups(game, current):
+                    driving_info = await stage_drive_to_gate_and_patrol(
+                        game, settings, journal=journal, current_round=current, just_boarded=True,
+                        doorstep_launch=acquired["boarding"].get("camp_departure"), demonstrated=True,
+                        on_checkpoint=journal.run_visited_legs.append,
+                    )
+                current["stage"] = "tutorial"
+                current["telemetry"]["driving"] = driving_info
+            finally:
+                await journal.commit()
 
-            current["stage"] = "tutorial"
-            current["telemetry"]["driving"] = driving_info
             tutorial_info = await stage_clear_wanted_via_tutorial(game, from_driver=True)
 
             current["stage"] = "returned"

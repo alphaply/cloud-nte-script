@@ -94,10 +94,12 @@ function addGift() {
       <details class="secondary-options">
         <summary>高级设置</summary>
         <div class="field-grid">
+          <label>每游戏日最多巡场次数<NInputNumber v-model:value="model.overworld_v2.max_rounds" clearable placeholder="沿用锄大地设置" :min="1" :max="50" :precision="0"/></label>
           <label>低速油门脉宽（秒）<NInputNumber v-model:value="model.overworld_v2.cruise_throttle_sec" :min="0.05" :max="2.0" :step="0.02"/></label>
           <label>滑行间隔（秒）<NInputNumber v-model:value="model.overworld_v2.cruise_coast_sec" :min="0.05" :max="2.0" :step="0.02"/></label>
           <label>卡石倒车重试上限<NInputNumber v-model:value="model.overworld_v2.max_stuck_retries" :min="1" :max="10"/></label>
         </div>
+        <p class="helper">每次运行巡场一圈，当天已完成的圈数计入上限。</p>
       </details>
     </template>
     <p v-else class="helper">按当前游戏状态处理；已经完成或没有可领取内容时正常跳过。</p>

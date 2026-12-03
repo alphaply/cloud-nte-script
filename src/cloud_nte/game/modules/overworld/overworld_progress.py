@@ -137,8 +137,12 @@ def loot_rows(hits):
         # confusions otherwise make a stationary row appear to be a new drop.
         if re.fullmatch(r"U[-‐－][O0]{2}NE", name, re.IGNORECASE):
             name = "U-00NE"
-        elif name == "情谬絮语":
+        elif name in {"情谬絮语", "谬絮语"}:
             name = "悖谬絮语"
+        elif name in {"德色掠影", "色掠影"}:
+            name = "褪色掠影"
+        elif name == "模数符":
+            name = "模糊数符"
         elif re.fullmatch(r"(?:\d?甲|电|申)硬[币市]", name):
             name = "甲硬币"
         elif name == "喝念幻妄":
@@ -219,6 +223,11 @@ class LootFeed:
         for name, amount in self.added:
             counts = self.current["materials"]
             counts[name] = counts.get(name, 0) + amount
+        # Two surviving rows and a newly appended bottom row confirm a scroll.
+        # Retaining the departed prefix can hide a later identical coin stack.
+        if (len(pairs) >= 2 and pairs[0][1] == 0 and pairs[-1][1] < len(rows) - 1
+                and len({rows[j] for _, j in pairs}) >= 2):
+            visible = visible[pairs[0][0]:]
         self.current["feed"] = [list(row) for row in visible[-12:]]
         return self.current["feed"] != [list(row) for row in previous]
 

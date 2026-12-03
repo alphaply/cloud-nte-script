@@ -15,6 +15,7 @@ class OverworldV2Settings(StrictModel):
     team_slot: int | None = Field(default=None, ge=1, le=6)
     canhong_slot: int = Field(default=1, ge=1, le=4)
     field_member_slot: int | None = Field(default=None, ge=1, le=4)
+    max_rounds: int | None = Field(default=None, ge=1, le=50)
     wanted_method: Literal["npc_attack"] = "npc_attack"
     include_northwest: bool = False
     cruise_throttle_sec: float = Field(default=0.28, ge=0.05, le=2.0)
