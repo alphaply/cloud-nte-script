@@ -9,13 +9,14 @@ from typing import Literal, Sequence
 Point = tuple[float, float]
 Terrain = Literal["road", "water_crossing", "courtyard"]
 ROUTE_REVISION = "camp-red-20261130-13"
-DEMO_CIRCUIT_REVISION = "camp-doorstep-20261203-31"
+DEMO_CIRCUIT_REVISION = "camp-doorstep-20261203-32"
 CAMP_SOUTHEAST_BAY = (.609, .659)
 CAMP_NORTHEAST_BAY = (.661, .447)
 # The manual replay stopped on the approach at 05:45, selected R at the
 # wooden crates at 05:49 and backed past the bend sign to the fenced lane.
 CAMP_NORTHWEST_APPROACH = (.454, .402)
 CAMP_NORTHWEST_PIVOT = (.412, .398)
+CAMP_NORTHWEST_REVERSE_ENTRY = (.440, .374)
 CAMP_NORTHWEST_BAY = (.427, .352)
 CAMP_RAMP_TURN = (.394, .577)
 CAMP_RAMP_CREST = (.477, .576)
@@ -307,9 +308,10 @@ def build_demo_route(*, cruise_throttle_sec=.28, cruise_coast_sec=.22) -> list[R
                      (.481,.651), (.497,.644), (.519,.642), (.545,.642), (.566,.645),
                      (.588,.641), (.602,.634), (.602,.617),
                      CAMP_SOUTHEAST_BAY], "courtyard")
+    # Leave the southeast bay to the west of the lamp at (.615,.589).
     # Pass the red building on the dirt between the left rubble (.604,.451)
     # and the right verge (.624,.460). Turn west only after clearing both.
-    add("中央东北角", [(.611,.609), (.610,.552), (.611,.498), (.6115,.472), (.6165,.443),
+    add("中央东北角", [(.601,.590), (.610,.552), (.611,.498), (.6115,.472), (.6165,.443),
                      (.613,.432), (.603,.430), CAMP_NORTHEAST_BAY], "courtyard")
     # Leaving the reverse bay, the demonstration stayed on the right half of
     # the westbound dirt lane until the rubble and wooden post were behind it.

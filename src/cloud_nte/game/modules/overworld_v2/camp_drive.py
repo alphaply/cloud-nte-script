@@ -19,7 +19,7 @@ from .doorstep import METER, MINIMAP, _position_fix
 from .driving import CruiseResult, recover_from_stuck
 from .routes import (
     BRIDGE_POINTS, CAMP_BRIDGE_MARKERS, CAMP_NORTHEAST_BAY, CAMP_NORTHWEST_APPROACH, CAMP_NORTHWEST_BAY, CAMP_NORTHWEST_PIVOT,
-    CAMP_RAMP_CREST, CAMP_RAMP_TURN,
+    CAMP_NORTHWEST_REVERSE_ENTRY, CAMP_RAMP_CREST, CAMP_RAMP_TURN,
     CAMP_REVERSE_BAYS, CAMP_SOUTH_RAMP, CAMP_SOUTH_RAMP_CREST, EAST_BANK_BRIDGE_TURN, angle_diff_deg,
     SOUTHEAST_BRIDGE_ENTRY, SOUTHEAST_BRIDGE_EXIT, bearing_deg, distance, path_progress, segment_progress,
 )
@@ -284,14 +284,11 @@ async def back_to_clearance(car, nose_heading, axis, *, stop_at=None):
     await car.relocalize()
 
 
-async def free_northeast_reverse(car):
-    # From the stopped front-left wheel at (.608,.450), the dirt on the
-    # right is open. Pull a little to the right before engaging reverse again.
+async def pull_forward_from_reverse(car, aim, *, travel, seconds):
     start = car.position
-    deadline = time.monotonic() + 1.6
-    aim = (car.heading + 29.) % 360.
+    deadline = time.monotonic() + seconds
     try:
-        while time.monotonic() < deadline and distance(car.position, start) < .012:
+        while time.monotonic() < deadline and distance(car.position, start) < travel:
             await car.keys(aim, 13.)
             await asyncio.sleep(.13)
             await car.measure()
@@ -496,7 +493,15 @@ async def drive_leg(car, leg, following, first, final, retries):
                 else:
                     recoveries = retries
             elif blocked and target == CAMP_NORTHEAST_BAY and .596 <= point[0] <= .621 and .431 <= point[1] <= .461:
-                await free_northeast_reverse(car)
+                await pull_forward_from_reverse(car, (car.heading + 29.) % 360., travel=.012, seconds=1.6)
+            elif (blocked and target == CAMP_NORTHWEST_BAY and .420 <= point[0] <= .442
+                  and .370 <= point[1] <= .393 and 140. <= car.heading <= 215.):
+                # The sign was against the rear bumper at (.432,.382). Pull
+                # south into the junction before backing past its eastern side.
+                game.ctx.log("西北支路倒车顶住路牌，前进腾出空间再倒入支路")
+                await pull_forward_from_reverse(car, 160., travel=.020, seconds=3.5)
+                if car.position[1] < point[1] + .007:
+                    recoveries = retries
             elif (blocked and northwest_turn and not backing and not backed_off_northwest_sign and
                   .414 <= point[0] <= .438 and .373 <= point[1] <= .391 and 260. <= car.heading <= 326.):
                 # At (.426,.382), steering at full lock moved less than .003 across three
@@ -591,7 +596,12 @@ async def drive_leg(car, leg, following, first, final, retries):
             ahead = leg.points[:-1]
         aim = bearing_deg(point, driving_target(point, ahead, index, lead))
         if backing:
-            aim = reverse_heading + max(-24., min(24., angle_diff_deg(bearing_deg(point, target) + 180., reverse_heading)))
+            # Successful reverses pass east of the sign before lining up with
+            # the marked stop. A straight line from the crates clips the post.
+            entering_lane = target == CAMP_NORTHWEST_BAY and point[1] > .384
+            reverse_target = CAMP_NORTHWEST_REVERSE_ENTRY if entering_lane else target
+            offset = angle_diff_deg(bearing_deg(point, reverse_target) + 180., reverse_heading)
+            aim = reverse_heading + max(-24., min(48. if entering_lane else 24., offset))
             if target == CAMP_NORTHEAST_BAY and car.speed < 4. and point[0] < .630:
                 aim = car.heading
         if ramp and index >= 5 and .568 <= point[1] <= .584:

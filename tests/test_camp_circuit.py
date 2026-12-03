@@ -45,6 +45,7 @@ def test_full_route_clears_bridge_drums_and_central_red_wall():
     assert 145 < routes.bearing_deg(bridge.points[1], bridge.points[2]) < 157
     for leg, obstacle, clearance in [(bridge, (.848,.313), .012), (south, (.493,.664), .015),
                                      (legs[5], (.187,.209), .012), (legs[5], (.178,.300), .028),
+                                     (legs[13], (.615,.589), .013),
                                      (legs[15], (.436,.446), .018), (legs[15], (.419,.538), .016),
                                      (legs[15], (.412,.558), .015), (legs[16], (.412,.558), .020),
                                      (legs[16], (.416,.578), .016), (legs[16], (.453,.596), .013)]:
@@ -196,6 +197,46 @@ async def test_northwest_shifts_on_first_southwest_pass_at_crates(monkeypatch, p
     monkeypatch.setattr(camp_drive.asyncio, "sleep", AsyncMock())
     with pytest.raises(RuntimeError, match=expected):
         await camp_drive.drive_leg(car, leg, (), leg.points.index(routes.CAMP_NORTHWEST_PIVOT), False, 2)
+
+
+@pytest.mark.parametrize(('point', 'heading', 'bounds'), [
+    ((.414, .402), 274., (220., 230.)),  # Leave enough room on the east side of the sign.
+    ((.435, .372), 170., (164., 171.)),  # Align again with the demonstrated stop.
+])
+async def test_northwest_reverse_steers_past_the_sign(monkeypatch, point, heading, bounds):
+    leg = routes.build_demo_route()[14]
+    car = camp_drive.CampCar(SimpleNamespace(), None, point, heading)
+    car.measure = AsyncMock(return_value='zero')
+    car.keys = AsyncMock(side_effect=RuntimeError('steer'))
+    monkeypatch.setattr(camp_drive.asyncio, 'sleep', AsyncMock())
+    with pytest.raises(RuntimeError, match='steer'):
+        await camp_drive.drive_leg(car, leg, (), len(leg.points) - 1, False, 2)
+    assert bounds[0] <= car.keys.await_args.args[0] <= bounds[1]
+    assert car.keys.await_args.kwargs == {'reverse': True}
+
+
+async def test_northwest_reverse_pulls_forward_when_the_rear_hits_the_sign(monkeypatch):
+    leg = routes.build_demo_route()[14]
+    car = camp_drive.CampCar(SimpleNamespace(ctx=SimpleNamespace(log=lambda _: None)), None, (.432, .382), 174.)
+    car.relocalize = AsyncMock()
+    elapsed = 0.
+    async def tick(_):
+        nonlocal elapsed
+        elapsed += 4.
+    async def measure(*, reverse):
+        assert reverse
+        if car.position[1] > .393:
+            raise RuntimeError('resumed reverse')
+        return 'zero'
+    async def pull(_car, aim, *, travel, seconds):
+        assert (aim, travel, seconds) == (160., .020, 3.5)
+        car.position = (.438, .399)
+    car.measure = measure
+    monkeypatch.setattr(camp_drive, 'time', SimpleNamespace(monotonic=lambda: elapsed))
+    monkeypatch.setattr(camp_drive.asyncio, 'sleep', tick)
+    monkeypatch.setattr(camp_drive, 'pull_forward_from_reverse', pull)
+    with pytest.raises(RuntimeError, match='resumed reverse'):
+        await camp_drive.drive_leg(car, leg, (), len(leg.points) - 1, False, 2)
 
 
 async def test_departing_northeast_bay_aims_outside_the_stone_before_accelerating(monkeypatch):
