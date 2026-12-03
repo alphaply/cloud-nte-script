@@ -35,8 +35,10 @@ INTERACT_ROI: Region = (0.50, 0.40, 0.36, 0.32)
 DRIVE_HELP_ROI: Region = (0.82, 0.45, 0.175, 0.45)
 SPEEDOMETER_ROI: Region = (0.35, 0.84, 0.30, 0.15)
 F1_GUIDE_TITLE_ROI: Region = (0.04, 0.00, 0.25, 0.12)
-F1_TUTORIAL_TAB_ROI: Region = (0.40, 0.13, 0.40, 0.10)
-F1_TUTORIAL_LIST_ROI: Region = (0.40, 0.21, 0.54, 0.68)
+# On the 1440x1080 reconnect layout the tab is centered at y=.128 and
+# the first 前往 button at y=.205. Keep their entire glyphs in both layouts.
+F1_TUTORIAL_TAB_ROI: Region = (0.38, 0.08, 0.57, 0.145)
+F1_TUTORIAL_LIST_ROI: Region = (0.40, 0.173, 0.54, 0.735)
 EXIT_CONFIRM_ROI: Region = (0.24, 0.22, 0.52, 0.56)
 
 # Pixel ROIs on 1920x1080 reference frame.
