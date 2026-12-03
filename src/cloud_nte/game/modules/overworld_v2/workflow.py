@@ -2118,6 +2118,11 @@ async def run(game, config) -> StepResult:
             await game.browser.input.release()
             try:
                 if await _wanted_driver(game):
+                    if exc.code == "overworld_v2_route_blocked" and all(
+                        exc.details.get(key) is not None for key in ("leg_name", "leg_index", "waypoint_index")
+                    ):
+                        leg = exc.details["leg_name"].split("->")[-1]
+                        await _log(game, f"巡场停在 {exc.details['leg_index']}.{exc.details['waypoint_index']} {leg}，脱困后仍未接回路线")
                     exc.details["recovery"] = await stage_clear_wanted_via_tutorial(game, from_driver=True)
             except TaskError as recovery_error:
                 exc.details["recovery_error"] = recovery_error.message
