@@ -3312,7 +3312,8 @@ async def test_selected_field_slot_uses_confirmed_member_without_a_canhong_searc
     party = AsyncMock(return_value={"slot": 4, "members": ["残虹", "安魂曲", "早雾", "黑羽"]})
     monkeypatch.setattr(workflow, "prepare_combat_party", party)
     monkeypatch.setattr(workflow, "select_pickup_member", AsyncMock())
-    result = await workflow.stage_prepare(game, settings=workflow.OverworldV2Defaults(team_slot=4, field_member_slot=2))
+    result = await workflow.stage_prepare(game, settings=workflow.OverworldV2Defaults(
+        team_slot=4, has_canhong=False, field_member_slot=2))
     party.assert_awaited_once_with(game, 4)
     assert workflow.pickup_member(game) == (2, "安魂曲")
     assert result["field_member"]["name"] == "安魂曲"
@@ -3322,6 +3323,20 @@ async def test_selected_field_slot_uses_confirmed_member_without_a_canhong_searc
     result = await workflow.stage_prepare(game, settings=workflow.OverworldV2Defaults(team_slot=4, has_canhong=False))
     assert result["party_selection"]["canhong_slot"] is None
     assert workflow.pickup_member(game) == (1, "早雾") and not workflow.uses_pickup_stealth(game)
+
+    # Saved direct-mode settings must not override the slot after enabling Canhong.
+    async def verify(game, settings):
+        assert settings.canhong_slot == 3
+        game.police_pickup_member = (3, "残虹")
+        return {"slot": 2, "members": ["翳", "薄荷", "残虹", "早雾"]}
+
+    monkeypatch.setattr(workflow, "verify_canhong_party", verify)
+    calls = party.await_count
+    result = await workflow.stage_prepare(game, settings=workflow.OverworldV2Defaults(
+        has_canhong=True, canhong_slot=3, field_member_slot=2))
+    assert party.await_count == calls
+    assert result["party_selection"] == {"team_slot": 2, "slot": 3, "name": "残虹", "canhong_slot": 3,
+                                         "roster_complete": True, "stealth": True}
 
 
 @pytest.mark.asyncio

@@ -358,7 +358,9 @@ async def stage_prepare(game, *, trial_slot=None, settings=None) -> dict:
         config = getattr(game.ctx, "routine_config", None) or {}
         settings = OverworldV2Settings.model_validate(config.get("overworld_v2", {}))
     game.police_allow_stealth = settings.has_canhong
-    member_slot = trial_slot or settings.field_member_slot or (1 if not settings.has_canhong else None)
+    member_slot = trial_slot
+    if member_slot is None and not settings.has_canhong:
+        member_slot = settings.field_member_slot or 1
     await _log(game, f"传送演训场南侧电话亭，到站后核对出场角色 {member_slot} 号位" if member_slot
                else "传送演训场南侧电话亭，到站后核对残虹的队伍和号位")
     await game.dismiss_reward()

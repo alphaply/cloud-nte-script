@@ -23,6 +23,10 @@ const policeMembers = computed(() => policeTeams.value[model.value.overworld_v2?
 const policeSlots = computed(() => Array.from({length:4}, (_,i) => ({
   label: [`${i+1} 号位`, policeMembers.value[i]].filter(Boolean).join(' · '), value: i+1
 })))
+const policeTeamOptions = computed(() => [
+  { label: model.value.overworld_v2?.has_canhong === false ? '默认（当前队伍）' : '默认（优先当前队伍）', value: 0 },
+  ...Array.from({ length: 6 }, (_, i) => ({ label: `第 ${i + 1} 队`, value: i + 1 })),
+])
 function addGift() {
   model.value.gifts.push({
     character: '',
@@ -99,25 +103,25 @@ function addGift() {
       </details>
     </template>
     <template v-else-if="kind==='overworld_v2'">
-      <p class="helper">到南侧电话亭后核对队伍和操控角色。残虹可隐身取车，其他角色直接上车。</p>
-      <label>队伍有残虹 <NSwitch aria-label="队伍有残虹" :value="model.overworld_v2.has_canhong !== false" @update:value="value => model.overworld_v2.has_canhong = value"/></label>
+      <label>启用残虹 <NSwitch aria-label="启用残虹" :value="model.overworld_v2.has_canhong !== false" @update:value="value => model.overworld_v2.has_canhong = value"/></label>
       <div class="field-grid">
-        <label>使用队伍<NSelect v-model:value="model.overworld_v2.team_slot" clearable :placeholder="model.overworld_v2.field_member_slot || model.overworld_v2.has_canhong === false ? '当前队伍' : '自动查找残虹'" :options="Array.from({length:6},(_,i)=>({label:`第 ${i+1} 队`,value:i+1}))"/></label>
-        <label v-if="model.overworld_v2.has_canhong !== false">残虹位置<NSelect v-model:value="model.overworld_v2.canhong_slot" :options="Array.from({length:4},(_,i)=>({label:`${i+1} 号位`,value:i+1}))"/></label>
-        <label>操控角色<NSelect v-model:value="model.overworld_v2.field_member_slot" clearable :placeholder="model.overworld_v2.has_canhong === false ? '默认 1 号位' : '默认残虹'" :options="policeSlots"/></label>
-        <label>取车失败重试次数<NInputNumber v-model:value="model.overworld_v2.max_pickup_retries" :min="0" :max="2" :precision="0"/></label>
-        <label>营地调时目标（小时）<NInputNumber v-model:value="model.overworld_v2.target_camp_hour" :min="0" :max="23"/></label>
+        <label>使用队伍<NSelect :value="model.overworld_v2.team_slot ?? 0" :options="policeTeamOptions" @update:value="value => model.overworld_v2.team_slot = value || null"/></label>
+        <label v-if="model.overworld_v2.has_canhong !== false">残虹号位<NSelect v-model:value="model.overworld_v2.canhong_slot" :options="policeSlots"/></label>
       </div>
-      <p v-if="policeMembers.length" class="helper">角色名称来自这支队伍上次的编队画面，出发时会再次核对。</p>
-      <p class="helper">每次重试从南侧电话亭重新取车。设为 2 时连同首次共可尝试 3 次。</p>
+      <p v-if="model.overworld_v2.has_canhong !== false" class="helper">{{ model.overworld_v2.team_slot ? '在所选队伍核对残虹号位后，使用隐身取车。' : '先核对当前队伍，再从其他预设中查找该号位的残虹。' }}</p>
+      <p v-else class="helper">使用 {{ model.overworld_v2.field_member_slot || 1 }} 号位直接取车。可在高级设置更换号位。</p>
       <details class="secondary-options">
         <summary>高级设置</summary>
         <div class="field-grid">
+          <label v-if="model.overworld_v2.has_canhong === false">直接取车号位<NSelect v-model:value="model.overworld_v2.field_member_slot" clearable placeholder="默认 1 号位" :options="policeSlots"/></label>
+          <label>取车失败重试次数<NInputNumber v-model:value="model.overworld_v2.max_pickup_retries" :min="0" :max="2" :precision="0"/></label>
+          <label>营地调时目标（小时）<NInputNumber v-model:value="model.overworld_v2.target_camp_hour" :min="0" :max="23"/></label>
           <label>每游戏日最多巡场次数<NInputNumber v-model:value="model.overworld_v2.max_rounds" clearable placeholder="沿用锄大地设置" :min="1" :max="50" :precision="0"/></label>
           <label>低速油门脉宽（秒）<NInputNumber v-model:value="model.overworld_v2.cruise_throttle_sec" :min="0.05" :max="2.0" :step="0.02"/></label>
           <label>滑行间隔（秒）<NInputNumber v-model:value="model.overworld_v2.cruise_coast_sec" :min="0.05" :max="2.0" :step="0.02"/></label>
           <label>卡石倒车重试上限<NInputNumber v-model:value="model.overworld_v2.max_stuck_retries" :min="1" :max="10"/></label>
         </div>
+        <p class="helper">每次取车重试都从南侧电话亭重新出发，默认最多重试 2 次。</p>
         <p class="helper">每次运行巡场一圈，当天已完成的圈数计入上限。</p>
       </details>
     </template>
