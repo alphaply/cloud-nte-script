@@ -272,18 +272,33 @@ async def test_resume_walks_only_remaining_stops(monkeypatch):
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize(("from_booth", "recovery", "expected"), [
+    (True, True, 1.30), (False, True, .9), (True, False, .9),
+])
+async def test_bike_summon_steps_into_traffic_lane_only_at_the_south_booth(from_booth, recovery, expected):
+    hold = AsyncMock()
+    game = SimpleNamespace(browser=SimpleNamespace(input=SimpleNamespace(hold=hold)),
+                           tap=AsyncMock(), press=AsyncMock(), wait_text=AsyncMock(),
+                           overworld_phone_spawn=from_booth)
+    await overworld_navigation.mount(game, recover_spawn=recovery)
+    assert [entry.args for entry in hold.await_args_list] == [("a", expected), ("w", .85)]
+
+
+@pytest.mark.asyncio
 async def test_smart_drive_correction_requires_confirmed_off_state(monkeypatch):
     async def wait(label, *_args, **_kwargs):
         if label == "退出智能驾驶":
             raise TaskError("game_page_not_recognized", "未启动")
-    game = SimpleNamespace(wait_text=wait, press=AsyncMock(), find=AsyncMock(return_value=True))
+    game = SimpleNamespace(wait_text=wait, press=AsyncMock(), find=AsyncMock(return_value=True),
+                           capture_evidence=AsyncMock())
     retry = AsyncMock()
     monkeypatch.setattr(overworld_navigation, "restart_ride", retry)
     await overworld_navigation.autodrive(game)
     retry.assert_awaited_once_with(game, None)
-    with pytest.raises(TaskError):
+    with pytest.raises(TaskError, match="智能驾驶仍未开启"):
         await overworld_navigation.autodrive(game, retry=False)
     assert retry.await_count == 1
+    game.capture_evidence.assert_awaited_once_with("overworld_bike_smart_drive_off", required=True)
 
 
 @pytest.mark.asyncio
@@ -297,7 +312,7 @@ async def test_restarting_a_parked_bike_reuses_the_existing_verified_camp_route(
     await overworld_navigation.restart_ride(game)
     phone.assert_awaited_once_with(game)
     track.assert_awaited_once_with(game, reuse_guidance=True)
-    mount.assert_awaited_once_with(game, recover_spawn=True)
+    mount.assert_awaited_once_with(game, recover_spawn=True, booth_strafe_seconds=1.55)
     drive.assert_awaited_once_with(game, retry=False, on_arrival=None)
 
 

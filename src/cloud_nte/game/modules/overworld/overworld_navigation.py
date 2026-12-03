@@ -454,10 +454,13 @@ async def first_vehicle(game):
         await game.wait_map()
 
 
-async def mount(game, *, recover_spawn=False):
+async def mount(game, *, recover_spawn=False, booth_strafe_seconds=1.30):
     await game.tap(.5, .5, button="middle")
     control = game.browser.input
-    await control.hold("a", .9)
+    from_booth = recover_spawn and getattr(game, "overworld_phone_spawn", False)
+    # From the south booth, A crosses the red shoulder and W faces uphill.
+    # Bikes summoned too close to the curb can be boarded but cannot start auto-drive.
+    await control.hold("a", booth_strafe_seconds if from_booth else .9)
     await control.hold("w", .85)
     for attempt in range(2):
         await game.press("t")
@@ -467,7 +470,7 @@ async def mount(game, *, recover_spawn=False):
         except TaskError as error:
             if error.code != "game_page_not_recognized":
                 raise
-            if attempt == 0 and recover_spawn and getattr(game, "overworld_phone_spawn", False):
+            if attempt == 0 and from_booth:
                 from .overworld_field import field_hud
 
                 if field_hud(reference(await game.frame(fresh=True))):
@@ -493,13 +496,13 @@ async def restart_ride(game, on_arrival=None):
     # Only dismount after confirming the vehicle is parked with auto-drive off.
     if not await game.find("开启智能驾驶", DRIVE_HELP, contains=True, fresh=True):
         raise TaskError("overworld_drive_unconfirmed", "校正方向前未确认智能驾驶已关闭")
-    game.ctx.log("智能驾驶已关闭，回电话亭沿已确认的演训场导航重新出发")
+    game.ctx.log("智能驾驶已关闭，回电话亭向车道内多走一步再出发")
     await game.press("f")
     await game.wait_map()
     if await phone_gate(game) != "active":
         raise TaskError("overworld_drive_unconfirmed", "校正朝向时未确认原电话亭")
     await track_ground(game, reuse_guidance=True)
-    await mount(game, recover_spawn=True)
+    await mount(game, recover_spawn=True, booth_strafe_seconds=1.55)
     await autodrive(game, retry=False, on_arrival=on_arrival)
 
 
@@ -518,9 +521,13 @@ async def autodrive(game, *, retry=True, on_arrival=None):
     try:
         await game.wait_text("退出智能驾驶", DRIVE_HELP, contains=True, timeout=9)
     except TaskError as error:
-        if (error.code != "game_page_not_recognized" or not retry or
+        if (error.code != "game_page_not_recognized" or
                 not await game.find("开启智能驾驶", DRIVE_HELP, contains=True, fresh=True)):
             raise
+        if not retry:
+            await game.capture_evidence("overworld_bike_smart_drive_off", required=True)
+            raise TaskError("overworld_drive_unconfirmed", "重新召唤摩托后智能驾驶仍未开启",
+                            details=error.details) from error
         # Still parked with smart driving OFF. Reset via the same verified spawn
         # rather than toggling T while a driving request may already be active.
         return await restart_ride(game, on_arrival)
