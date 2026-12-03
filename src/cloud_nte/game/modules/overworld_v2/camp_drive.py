@@ -314,6 +314,7 @@ async def drive_leg(car, leg, following, first, final, retries):
     reverse_corrected = False
     backed_off_red_wall = False
     backed_off_northwest_sign = False
+    backed_off_southwest_barracks = False
     south_ramp = CAMP_SOUTH_RAMP_CREST in leg.points
     active_since = last_progress = last_log = time.monotonic()
     progress_at = car.position
@@ -349,6 +350,8 @@ async def drive_leg(car, leg, following, first, final, retries):
         west_fence = leg.index == 16
         southwest_rock = leg.index == 2 and index <= 3
         southwest_exit = leg.index == 2 and index >= len(leg.points)-2
+        southwest_barracks = leg.index == 2 and 4 <= index < len(leg.points)-1
+        southwest_fork = leg.index == 1 and index >= len(leg.points)-2
         ridge_bend = leg.index == 6 and target[1] <= .345
         radius = .016 if narrow or wait else .021
         if terminal or southwest_exit:
@@ -357,6 +360,8 @@ async def drive_leg(car, leg, following, first, final, retries):
             radius = .008
         if northwest_turn:
             radius = .006
+        if southwest_rock or southwest_barracks:
+            radius = .007
         if south_entry and index >= 7:
             radius = .007
         stopping = wait or pivot or terminal or northeast_apron or ramp_turn
@@ -479,6 +484,17 @@ async def drive_leg(car, leg, following, first, final, retries):
             elif blocked and west_fence and .412 <= point[0] <= .433 and .515 <= point[1] <= .553:
                 await back_to_clearance(car, 153., axis=1)
                 index = 7
+            elif (blocked and southwest_barracks and not backed_off_southwest_barracks and
+                  .147 <= point[0] <= .164 and .821 <= point[1] <= .839 and 290. <= car.heading <= 345.):
+                # The nose at (.155,.831) is on the grass inside the corner. A short
+                # straight reverse moved only .002 before driving onto the same shoulder.
+                backed_off_southwest_barracks = True
+                game.ctx.log("西南营房内侧草肩受阻，直倒回南侧土路，再绕西侧弯")
+                await back_to_clearance(car, car.heading, axis=1, stop_at=.854)
+                if car.position[1] >= .846:
+                    index = 5
+                else:
+                    recoveries = retries
             elif blocked and target == CAMP_NORTHEAST_BAY and .596 <= point[0] <= .621 and .431 <= point[1] <= .461:
                 await free_northeast_reverse(car)
             elif (blocked and northwest_turn and not backing and not backed_off_northwest_sign and
@@ -564,7 +580,9 @@ async def drive_leg(car, leg, following, first, final, retries):
             lead = .019
         elif east_turn or bridge_entry or northeast_entry:
             lead = .029
-        elif southwest_exit or southwest_rock or west_fence or ridge_bend:
+        elif southwest_rock or southwest_barracks:
+            lead = .014
+        elif southwest_exit or southwest_fork or west_fence or ridge_bend:
             lead = .025
         ahead = points
         if stopping:
@@ -604,6 +622,10 @@ async def drive_leg(car, leg, following, first, final, retries):
             # The three passes cleared this rock at 13–18 km/h. At 37 the
             # car ricocheted into the wall before it could finish the bend.
             desired = 24. if index == 1 else 18.
+        elif southwest_barracks:
+            desired = 22. if index == 4 else 17.
+        elif southwest_fork:
+            desired = 23.
         if stone_corner:
             desired = min(desired, 15. if index >= 4 else 21.)
         if stone_exit:
@@ -693,7 +715,7 @@ async def cruise_circuit(game, legs, *, start_position, initial_heading, first_w
                 # The east-bank replay held A+W for a full second while its photo
                 # was being saved. Coast through a checkpoint with the wheels straight.
                 ctl = game.browser.input
-                if ctl.held.intersection(("a", "d")):
+                if ctl.held.intersection(("a", "d")) or (leg.index == 1 and "w" in ctl.held):
                     await ctl.release()
                 await on_leg_done(result)
     except TaskError as error:

@@ -258,6 +258,33 @@ async def test_northwest_sign_recovery_rejoins_the_approach_before_reversing_dow
         await camp_drive.drive_leg(car, leg, (), 11, False, 2)
 
 
+async def test_southwest_barracks_rejoins_the_dirt_after_a_measured_retreat(monkeypatch):
+    leg = routes.build_demo_route()[1]
+    shoulder = (.15536, .83080)
+    assert min(routes.segment_progress(shoulder, a, b)["deviation"]
+               for a, b in zip(leg.points[3:], leg.points[4:])) > .012
+    car = camp_drive.CampCar(SimpleNamespace(ctx=SimpleNamespace(log=lambda _: None)), None, shoulder, 325.)
+    elapsed = 0.
+    async def tick(_):
+        nonlocal elapsed
+        elapsed += 4.
+    async def back(_car, heading, axis, *, stop_at):
+        assert (heading, axis, stop_at) == (325., 1, .854)
+        car.position = (.168, .851)
+    async def measure(*, reverse):
+        assert not reverse
+        if car.position != shoulder:
+            assert car.waypoint == (leg, 5) and leg.points[5][1] > .848
+            raise RuntimeError("rejoined on dirt")
+        return "0"
+    car.measure, car.relocalize = measure, AsyncMock()
+    monkeypatch.setattr(camp_drive, "time", SimpleNamespace(monotonic=lambda: elapsed))
+    monkeypatch.setattr(camp_drive.asyncio, "sleep", tick)
+    monkeypatch.setattr(camp_drive, "back_to_clearance", back)
+    with pytest.raises(RuntimeError, match="rejoined on dirt"):
+        await camp_drive.drive_leg(car, leg, (), 7, False, 2)
+
+
 @pytest.mark.parametrize("actual_y,cleared", [(.493, True), (.462, False)])
 async def test_northbound_verge_rejoins_only_after_measured_reverse(monkeypatch, actual_y, cleared):
     leg = routes.build_demo_route()[13]

@@ -9,7 +9,7 @@ from typing import Literal, Sequence
 Point = tuple[float, float]
 Terrain = Literal["road", "water_crossing", "courtyard"]
 ROUTE_REVISION = "camp-red-20261130-13"
-DEMO_CIRCUIT_REVISION = "camp-doorstep-20261203-29"
+DEMO_CIRCUIT_REVISION = "camp-doorstep-20261203-30"
 CAMP_SOUTHEAST_BAY = (.609, .659)
 CAMP_NORTHEAST_BAY = (.661, .447)
 # The manual replay stopped on the approach at 05:45, selected R at the
@@ -273,7 +273,8 @@ def build_demo_route(*, cruise_throttle_sec=.28, cruise_coast_sec=.22) -> list[R
         add(label, [(x / 561., y / 561.) for x, y in pixels])
 
     add("西南岔口", original[0].points[1:])
-    road("西南营房外侧", ((148, 444), (140, 462), (125, 482), (99, 480), (80, 471), (75, 451), (72, 427)))
+    road("西南营房外侧", ((148, 444), (140, 462), (125, 482), (99, 480), (87, 477),
+                        (80, 471), (75, 451), (72, 427)))
     road("西侧外环路口", ((57, 420), (33, 419), (35, 395), (23, 378), (23, 370), (32, 361),
                         (30, 335), (38, 325), (37, 306), (31, 298), (34, 265), (38, 256), (58, 236)))
     road("北侧外环顶端", ((40, 198), (37, 164), (44, 146), (59, 130), (60, 100), (67, 86),
