@@ -286,6 +286,21 @@ async def test_smart_drive_correction_requires_confirmed_off_state(monkeypatch):
     assert retry.await_count == 1
 
 
+@pytest.mark.asyncio
+async def test_restarting_a_parked_bike_reuses_the_existing_verified_camp_route(monkeypatch):
+    game = SimpleNamespace(find=AsyncMock(return_value=True), press=AsyncMock(), wait_map=AsyncMock(),
+                           ctx=SimpleNamespace(log=lambda _: None))
+    phone = AsyncMock(return_value="active")
+    track, mount, drive = AsyncMock(), AsyncMock(), AsyncMock()
+    for name, fn in (("phone_gate", phone), ("track_ground", track), ("mount", mount), ("autodrive", drive)):
+        monkeypatch.setattr(overworld_navigation, name, fn)
+    await overworld_navigation.restart_ride(game)
+    phone.assert_awaited_once_with(game)
+    track.assert_awaited_once_with(game, reuse_guidance=True)
+    mount.assert_awaited_once_with(game, recover_spawn=True)
+    drive.assert_awaited_once_with(game, retry=False, on_arrival=None)
+
+
 def test_driving_arrival_and_encounter_replays():
     assert not road_arrival(frame("road_moving.png"))
     assert road_arrival(frame("road_arrived.png"))

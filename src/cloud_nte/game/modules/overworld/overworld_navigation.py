@@ -493,12 +493,13 @@ async def restart_ride(game, on_arrival=None):
     # Only dismount after confirming the vehicle is parked with auto-drive off.
     if not await game.find("开启智能驾驶", DRIVE_HELP, contains=True, fresh=True):
         raise TaskError("overworld_drive_unconfirmed", "校正方向前未确认智能驾驶已关闭")
+    game.ctx.log("智能驾驶已关闭，回电话亭沿已确认的演训场导航重新出发")
     await game.press("f")
     await game.wait_map()
     if await phone_gate(game) != "active":
         raise TaskError("overworld_drive_unconfirmed", "校正朝向时未确认原电话亭")
-    await track_ground(game)
-    await mount(game)
+    await track_ground(game, reuse_guidance=True)
+    await mount(game, recover_spawn=True)
     await autodrive(game, retry=False, on_arrival=on_arrival)
 
 
