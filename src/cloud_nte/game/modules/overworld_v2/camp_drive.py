@@ -309,6 +309,7 @@ async def drive_leg(car, leg, following, first, final, retries):
     resume_floor = first
     changes = recoveries = 0
     turn_checked = ramp_runup_used = False
+    cleared_ramp_barrel = False
     reverse_corrected = False
     backed_off_red_wall = False
     south_ramp = CAMP_SOUTH_RAMP_CREST in leg.points
@@ -434,6 +435,8 @@ async def drive_leg(car, leg, following, first, final, retries):
                     game.ctx.log(f"营内实测车位接回第 {leg.index} 段折点 {index}")
             ramp_runup = (blocked and retries > 0 and not ramp_runup_used and target == CAMP_RAMP_CREST
                           and .448 <= point[0] <= .470 and .560 <= point[1] <= .590)
+            ramp_barrel = (ramp and blocked and index in (4, 5, 6) and .446 <= point[0] <= .465
+                           and .589 <= point[1] <= .607 and 32. <= car.heading <= 105.)
             west_rocks = ramp and blocked and .405 <= point[0] <= .448 and .546 <= point[1] <= .598
             red_wall_verge = (leg.index == 14 and index in (4, 5) and blocked and
                               .617 <= point[0] <= .637 and .448 <= point[1] <= .482 and
@@ -451,7 +454,7 @@ async def drive_leg(car, leg, following, first, final, retries):
                     progress_at = point
                     active_since = last_progress = time.monotonic()
                     continue
-            if (outside or red_wall_verge or (west_rocks and recoveries >= 1)
+            if (outside or red_wall_verge or (west_rocks and recoveries >= 1) or (ramp_barrel and cleared_ramp_barrel)
                     or (recoveries >= retries and not ramp_runup)):
                 # The immediately preceding measurement is already a stopped world map.
                 parked_map = game.last_parked_world_map[2]
@@ -482,6 +485,14 @@ async def drive_leg(car, leg, following, first, final, retries):
                     index = 2 if car.position[0] >= .635 else 3
                 else:
                     recoveries = retries
+            elif ramp_barrel:
+                # The right barrel is outside the concrete. A 0.9 s tap moved
+                # the parked map by only .002 before the front wheel touched it again.
+                cleared_ramp_barrel = True
+                game.ctx.log("缓坡右侧油桶受阻，倒回坡前草地，重新对准坡心")
+                await back_to_clearance(car, 84., axis=0, stop_at=.417)
+                if car.position[0] <= .427:
+                    index = 3
             elif blocked and ramp and index <= 3 and .405 <= point[0] <= .431 and .544 <= point[1] <= .568:
                 await back_to_clearance(car, 135., axis=1)
                 index = 1
@@ -508,6 +519,8 @@ async def drive_leg(car, leg, following, first, final, retries):
             lead = .013
         elif stone_corner or stone_exit or red_wall_turn or pivot:
             lead = .017
+        elif ramp and index in (3, 4):
+            lead = .024
         elif ramp or south_climb:
             lead = .019
         elif east_turn or bridge_entry or northeast_entry:
@@ -540,6 +553,8 @@ async def drive_leg(car, leg, following, first, final, retries):
             desired = 21.
         elif ramp:
             desired = 28. if index >= 5 else 19.
+            if index in (3, 4):
+                desired = 16.
         elif south_climb:
             desired = 28. if target in CAMP_SOUTH_RAMP[9:11] else 16.
         elif southwest_rock:
@@ -603,7 +618,12 @@ async def drive_south_ramp_if_blocked(car, leg, error, retries):
     if not (.375 <= x <= .418 and .545 <= y <= .628):
         raise error
     game.camp_ramp_detour["departure"] = {"position": car.position, "heading": car.heading}
-    detour = replace(leg, points=(car.position, *CAMP_SOUTH_RAMP, leg.end))
+    # A retreat from the barrel can already end on the southern dirt road.
+    # Driving north to the first grass waypoint sent the car back toward the fence.
+    entry = 1 if y >= .610 else 0
+    if x >= .404 and y >= .622:
+        entry = 2
+    detour = replace(leg, points=(car.position, *CAMP_SOUTH_RAMP[entry:], leg.end))
     game.camp_ramp_detour["final_waypoint"] = len(detour.points) - 1
     return await drive_leg(car, detour, (), 1, True, retries)
 

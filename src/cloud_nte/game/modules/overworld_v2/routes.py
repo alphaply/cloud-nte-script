@@ -9,7 +9,7 @@ from typing import Literal, Sequence
 Point = tuple[float, float]
 Terrain = Literal["road", "water_crossing", "courtyard"]
 ROUTE_REVISION = "camp-red-20261130-13"
-DEMO_CIRCUIT_REVISION = "camp-doorstep-20261202-25"
+DEMO_CIRCUIT_REVISION = "camp-doorstep-20261203-26"
 CAMP_SOUTHEAST_BAY = (.609, .659)
 CAMP_NORTHEAST_BAY = (.661, .447)
 # The manual replay stopped on the approach at 05:45, selected R at the
@@ -22,7 +22,7 @@ CAMP_RAMP_CREST = (.477, .576)
 CAMP_SOUTH_RAMP_CREST = (.539, .603)
 # The southern opening is visible on the left at 05:04 in the demonstration.
 # Follow the dirt lane around the raised platform and approach the opening facing north.
-CAMP_SOUTH_RAMP = ((.391,.597), (.405,.615), (.427,.631), (.454,.653), (.479,.651),
+CAMP_SOUTH_RAMP = ((.391,.597), (.406,.623), (.429,.644), (.454,.660), (.479,.654),
                    (.501,.645), (.519,.645), (.531,.641), (.538,.633), (.539,.621),
                    CAMP_SOUTH_RAMP_CREST, (.539,.582), (.532,.561), (.516,.540), (.503,.525))
 # Nose directions during the three intentional reverses at 05:10, 05:30 and 05:49.
@@ -322,7 +322,7 @@ def build_demo_route(*, cruise_throttle_sec=.28, cruise_coast_sec=.22) -> list[R
     add("中央下一入口缓坡及停车位", [
         # Stay on the grass south of the loose stones at (.416,.578). After
         # clearing them, line up between the rubble and the barrel on the ramp.
-        (.400,.588), (.411,.597), (.427,.598), (.443,.591), (.455,.583), CAMP_RAMP_CREST, (.483,.570),
+        (.400,.588), (.413,.597), (.426,.595), (.440,.585), (.454,.579), CAMP_RAMP_CREST, (.483,.570),
         (.491,.562), (.497,.541), (.49757,.50243),
     ], "courtyard")
     return legs

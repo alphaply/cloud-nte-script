@@ -47,7 +47,7 @@ def test_full_route_clears_bridge_drums_and_central_red_wall():
                                      (legs[5], (.178,.300), .028),
                                      (legs[15], (.436,.446), .018), (legs[15], (.419,.538), .016),
                                      (legs[15], (.412,.558), .015), (legs[16], (.412,.558), .020),
-                                     (legs[16], (.416,.578), .016)]:
+                                     (legs[16], (.416,.578), .016), (legs[16], (.453,.596), .013)]:
         assert min(routes.segment_progress(obstacle, a, b)['deviation']
                    for a, b in zip(leg.points, leg.points[1:])) >= clearance
     assert {(9,2), (13,2), (13,9)} <= camp_drive.WAIT_POINTS
@@ -289,20 +289,22 @@ async def test_central_parking_keeps_six_seconds_in_the_world_after_braking(monk
     game.frame.assert_awaited_once_with(fresh=True)
 
 
-async def test_south_ramp_replaces_only_a_blocked_west_approach_before_its_stop(monkeypatch):
+@pytest.mark.parametrize("retreat,entry", [((.397, .588), 0), ((.396, .624), 1), ((.408, .625), 2)])
+async def test_south_ramp_replaces_only_a_blocked_west_approach_before_its_stop(monkeypatch, retreat, entry):
     leg = routes.build_demo_route()[-1]
     game = SimpleNamespace(camp_waits=[], ctx=SimpleNamespace(log=lambda *_: None))
     car = camp_drive.CampCar(game, None, (.416, .578), 96.)
     error = camp_drive.TaskError("overworld_v2_route_blocked", "west rubble", details={
         "map_pose": {"position": car.position}, "waypoint_index": 3, "evidence": "west.png"})
     async def back(_car, *_args, **_kwargs):
-        car.position = (.397, .588)
+        car.position = retreat
     monkeypatch.setattr(camp_drive, "back_to_clearance", back)
     drive = AsyncMock(return_value="completed")
     monkeypatch.setattr(camp_drive, "drive_leg", drive)
     assert await camp_drive.drive_south_ramp_if_blocked(car, leg, error, 2) == "completed"
     _, alternate, following, first, final, _ = drive.await_args.args
     assert alternate.index == 17 and alternate.start == car.position and alternate.end == leg.end
+    assert alternate.points[1] == routes.CAMP_SOUTH_RAMP[entry]
     assert first == 1 and final and following == ()
     crest = alternate.points.index(routes.CAMP_SOUTH_RAMP_CREST)
     assert .499 < alternate.points[crest][0] < .575

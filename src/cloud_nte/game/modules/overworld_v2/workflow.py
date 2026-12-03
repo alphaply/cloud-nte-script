@@ -301,7 +301,9 @@ async def select_pickup_member(game):
     await safe_abort(game, "overworld_v2_character_unconfirmed", f"未确认{name}已在场")
 
 
-async def verify_canhong_party(game, settings):
+async def verify_canhong_party(game, settings=None):
+    if settings is None:
+        settings = OverworldV2Defaults()
     member = settings.canhong_slot
     state = await open_party(game)
     current = [state.slot] if state.active and state.slot else []
