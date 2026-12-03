@@ -10,7 +10,7 @@ from concurrent.futures import Future
 from contextlib import asynccontextmanager, nullcontext
 from urllib.request import Request, urlopen
 
-from cloud_nte.runtime.browser import BrowserPageCrashed, game_page_crashed
+from cloud_nte.runtime.browser import game_session_failure
 
 
 def record_heist_gallery(game, trace):
@@ -151,8 +151,8 @@ async def record_game_round(game, name, video_name, *, required=True, start_on_i
                     await asyncio.sleep(.5)
             finally:
                 try:
-                    if game_page_crashed(game.browser):
-                        raise BrowserPageCrashed()
+                    if failure := game_session_failure(game.browser):
+                        raise failure
                     await page.evaluate("""async clean => {
                       const {r,v,frame,key,mouse,tracks}=window.__heistGallery;
                       if(clean&&window.__heistGallery.recording)window.__heistGallery.events.push({type:'recording_end',at:performance.now()});
@@ -174,7 +174,7 @@ async def record_game_round(game, name, video_name, *, required=True, start_on_i
         try:
             await capture()
         except Exception as error:
-            reason = BrowserPageCrashed() if game_page_crashed(game.browser, error) else error
+            reason = game_session_failure(game.browser, error) or error
             if last_event_at is not None and not ended:
                 with (folder / "timeline.jsonl").open("a", encoding="utf-8") as timeline:
                     timeline.write(json.dumps({"type":"recording_interrupted", "at":last_event_at,

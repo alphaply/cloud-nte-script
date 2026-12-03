@@ -2,12 +2,13 @@ from types import SimpleNamespace
 from unittest.mock import AsyncMock
 
 import pytest
+from playwright.async_api import Error as PlaywrightError
 
 from cloud_nte.game import runner
 from cloud_nte.game.common.visual import VisualGame
 from cloud_nte.orchestration import tasks
 from cloud_nte.planning.routine import RoutineConfig
-from cloud_nte.runtime.browser import BrowserPageCrashed, CloudSite, TaskError
+from cloud_nte.runtime.browser import BrowserDisconnected, BrowserPageCrashed, BrowserSession, CloudSite, InputController, TaskError
 
 
 async def test_lost_video_keeps_last_verified_game_frame_and_failure_stage(monkeypatch, tmp_path):
@@ -138,6 +139,36 @@ async def test_crashed_page_keeps_cached_evidence_and_stops_the_plan(monkeypatch
     assert (tmp_path / game.step_results[0]["details"]["screenshot"]).read_bytes() == b"last game frame"
     game.capture_evidence.assert_not_awaited()
     await CloudSite(browser).exit_game()
+
+
+@pytest.mark.parametrize("error", [
+    Exception("Connection closed while reading from the driver"),
+    pytest.param(PlaywrightError(
+        "Page.evaluate: Target page, context or browser has been closed"), id="closed-target"),
+])
+async def test_driver_exit_keeps_the_failed_step_and_cached_frame(monkeypatch, tmp_path, error):
+    browser = SimpleNamespace(page=None, input=InputController(None))
+    game = SimpleNamespace(browser=browser, capture_evidence=AsyncMock(), evidence={},
+                           ctx=SimpleNamespace(run_id="lost", artifact_dir=tmp_path, emit=lambda _: None,
+                                               _last_game_frame=b"confirmed game frame"))
+    monkeypatch.setattr(runner, "courier", AsyncMock(side_effect=error))
+    with pytest.raises(BrowserDisconnected):
+        await runner.execute_steps(game, RoutineConfig(continue_on_step_failure=True), ["courier", "mail"])
+    failed, = game.step_results
+    assert failed["code"] == "browser_disconnected" and browser.input.disconnected
+    assert (tmp_path / failed["details"]["screenshot"]).read_bytes() == b"confirmed game frame"
+    game.capture_evidence.assert_not_awaited()
+    await CloudSite(browser).exit_game()
+
+
+async def test_closed_driver_during_teardown_still_releases_the_profile(tmp_path):
+    session = BrowserSession(tmp_path/"chrome", tmp_path/"profile")
+    session.profile.mkdir(parents=True, exist_ok=True)
+    session.lock.acquire(timeout=1)
+    session.context = SimpleNamespace(close=AsyncMock(side_effect=PlaywrightError("Target page, context or browser has been closed")))
+    session.playwright = SimpleNamespace(stop=AsyncMock(side_effect=Exception("Connection closed while reading from the driver")))
+    await session.__aexit__(None, None, None)
+    assert not session.lock.is_locked
 
 
 def test_weekly_reward_and_controller_json_safe_handle_numpy_float32(monkeypatch):

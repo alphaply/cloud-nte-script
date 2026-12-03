@@ -29,7 +29,7 @@ from cloud_nte.game.modules.stamina.farming import stamina, stamina_operation
 from cloud_nte.game.modules.stamina.weekly import read_allowance, weekly, weekly_operation
 from cloud_nte.planning.plans import ModuleInstance
 from cloud_nte.planning.routine import FarmTarget, RoutineConfig, resolve_plan
-from cloud_nte.runtime.browser import CloudSite, TaskError, game_page_crashed
+from cloud_nte.runtime.browser import CloudSite, TaskError, game_session_failure
 
 
 class RoutineParams(StrictModel):
@@ -82,6 +82,7 @@ FATAL_CODES = {
     "mining_pass_not_closed",
     "video_stalled",
     "browser_page_crashed",
+    "browser_disconnected",
     "no_video",
     "video_layout_unstable",
     "provider_network_error",
@@ -146,7 +147,7 @@ async def _capture_failure_evidence(game: Any, base_label: str) -> str | None:
             label = f"{label}_{int(time.monotonic())}"[:60]
 
     capture = getattr(game, "capture_evidence", None)
-    if callable(capture) and not game_page_crashed(getattr(game, "browser", None)):
+    if callable(capture) and not game_session_failure(getattr(game, "browser", None)):
         try:
             filename = await capture(label, fresh=True, required=True)
         except TypeError:
@@ -253,7 +254,10 @@ async def execute_steps(game, config, steps, *, modules=None, step_offset=0):
                 raise TaskError("module_unavailable", f"{name}的浏览器执行模块尚未就绪")
             else:
                 result = asdict(await handlers[step](game))
-        except TaskError as exc:
+        except Exception as problem:
+            exc = game_session_failure(getattr(game, "browser", None), problem) or problem
+            if not isinstance(exc, TaskError):
+                raise
             details = dict(exc.details or {})
             if exc.status != "waiting_login":
                 shot = await _capture_failure_evidence(game, f"{step}_failed")
@@ -265,7 +269,9 @@ async def execute_steps(game, config, steps, *, modules=None, step_offset=0):
                           "elapsed_seconds": round(time.monotonic() - started, 2)}
                 outcomes.append(failed)
                 game.ctx.emit({"type": "step_result", "message": str(exc), "details": failed, "level": "error"})
-                raise
+                if exc is problem:
+                    raise
+                raise exc from problem
             result = {
                 "status": "failed",
                 "verified": False,

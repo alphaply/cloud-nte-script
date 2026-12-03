@@ -794,6 +794,7 @@ async def inspect(args):
                                     in {
                                         "no_video",
                                         "browser_page_crashed",
+                                        "browser_disconnected",
                                         "video_stalled",
                                         "video_layout_unstable",
                                         "provider_network_error",

@@ -5,7 +5,7 @@ import json
 import time
 from importlib import import_module
 
-from cloud_nte.runtime.browser import BrowserPageCrashed, TaskError, game_page_crashed
+from cloud_nte.runtime.browser import TaskError, game_session_failure
 
 from .parking import DOORSTEP
 from .recording import parked_pose
@@ -78,17 +78,14 @@ async def record_circuit(game, settings):
             record.update(stage="interrupted", interrupted_stage=record["stage"])
             raise
         except Exception as problem:
-            if isinstance(problem, BrowserPageCrashed):
-                error = problem
-            elif game_page_crashed(game.browser, problem):
-                error = BrowserPageCrashed()
-            else:
+            error = game_session_failure(game.browser, problem)
+            if error is None:
                 error = problem if isinstance(problem, TaskError) else TaskError("overworld_v2_camp_error", str(problem))
             record.update(stage="failed", failed_stage=record["stage"], failure={"code": error.code, "message": error.message, **error.details})
             error.details["report"] = f"{name}/receipt.json"
             await game.browser.input.release()
             await receipt.commit()
-            if error.code not in ("account_in_use", "no_video", "browser_page_crashed"):
+            if error.code not in ("account_in_use", "no_video", "browser_page_crashed", "browser_disconnected"):
                 try:
                     if not record["failure"].get("evidence"):
                         record["failure"]["evidence"] = await game.capture_evidence(f"camp_circuit_failure_{time.time_ns()}", fresh=True)

@@ -76,9 +76,8 @@ from cloud_nte.game.modules.overworld_v2.vision import (
     vehicle_candidates,
     wanted_from_corner,
 )
-from playwright.async_api import Error as PlaywrightError
 
-from cloud_nte.runtime.browser import BrowserPageCrashed, TaskError, game_page_crashed
+from cloud_nte.runtime.browser import TaskError, game_session_failure
 
 from .departure import departure_mode, start_toward_camp
 from .doorstep import DOORSTEP_ROUTE, drive_to_doorstep, launch_toward_west
@@ -2070,12 +2069,13 @@ async def run(game, config) -> StepResult:
         )
     except asyncio.CancelledError:
         raise
-    except (TaskError, PlaywrightError) as problem:
-        if game_page_crashed(getattr(game, "browser", None), problem) or isinstance(problem, BrowserPageCrashed):
-            exc = BrowserPageCrashed()
+    except Exception as problem:
+        if exc := game_session_failure(getattr(game, "browser", None), problem):
             current["failure"] = {"stage": current.get("stage"), "code": exc.code, "message": exc.message}
             await journal.commit()
             exc.details.update(report(journal, settings, exc.code))
+            if exc is problem:
+                raise
             raise exc from problem
         if not isinstance(problem, TaskError):
             raise
@@ -2382,9 +2382,8 @@ async def acceptance_round(game, cmd):
         save("interrupted")
         await _log(game, f"本轮编排中断，已记录阶段 {result['interrupted_stage']}，释放按键")
         raise
-    except (TaskError, PlaywrightError) as problem:
-        if game_page_crashed(game.browser, problem) or isinstance(problem, BrowserPageCrashed):
-            exc = problem if isinstance(problem, BrowserPageCrashed) else BrowserPageCrashed()
+    except Exception as problem:
+        if exc := game_session_failure(game.browser, problem):
             result["failure"] = {"code": exc.code, "message": exc.message, **exc.details}
             save(f"{result['stage']}_failed")
             exc.details["report"] = path.name
@@ -2716,7 +2715,7 @@ async def survey(game, command: dict | None) -> dict:
                     else:
                         results.append(await acceptance_round(game, round_cmd))
                 except TaskError as exc:
-                    continue_batch = exc.code not in {"account_in_use", "no_video", "browser_page_crashed"} and cmd.get("continue_on_failure")
+                    continue_batch = exc.code not in {"account_in_use", "no_video", "browser_page_crashed", "browser_disconnected"} and cmd.get("continue_on_failure")
                     receipt_name = exc.details.get("report")
                     if not receipt_name or not (measuring or continue_batch):
                         raise
@@ -2729,7 +2728,7 @@ async def survey(game, command: dict | None) -> dict:
                     if measuring and not continue_batch:
                         gate_report = _save_gate_batch(game.ctx.artifact_dir, gate_batch, rounds, results, stopped=True)
                         exc.details["gate_batch_report"] = gate_report["gate_batch_report"]
-                    if exc.code in {"account_in_use", "no_video", "browser_page_crashed"} or not cmd.get("continue_on_failure"):
+                    if exc.code in {"account_in_use", "no_video", "browser_page_crashed", "browser_disconnected"} or not cmd.get("continue_on_failure"):
                         raise
                     if not continue_batch:
                         break

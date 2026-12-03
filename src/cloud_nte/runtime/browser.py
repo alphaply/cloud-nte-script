@@ -59,12 +59,28 @@ class BrowserPageCrashed(TaskError):
         super().__init__("browser_page_crashed", "Chromium 游戏页面已崩溃，本轮输入已停止")
 
 
-def game_page_crashed(browser, error=None):
-    if getattr(getattr(browser, "input", None), "page_crashed", False) is True:
-        return True
-    return isinstance(error, PlaywrightError) and any(
-        text in str(error).lower() for text in ("target crashed", "page crashed")
-    )
+class BrowserDisconnected(TaskError):
+    def __init__(self):
+        super().__init__("browser_disconnected", "游戏浏览器连接已断开，本轮输入已停止")
+
+
+def game_session_failure(browser, error=None):
+    if isinstance(error, (BrowserPageCrashed, BrowserDisconnected)):
+        return error
+    control = getattr(browser, "input", None)
+    message = str(error).lower() if isinstance(error, PlaywrightError) else ""
+    if getattr(control, "page_crashed", False) is True or any(t in message for t in ("target crashed", "page crashed")):
+        return BrowserPageCrashed()
+    if getattr(control, "disconnected", False) is True:
+        return BrowserDisconnected()
+    pipe_closed = type(error) is Exception and error.args == ("Connection closed while reading from the driver",)
+    if pipe_closed or (isinstance(error, PlaywrightError) and (type(error).__name__ == "TargetClosedError"
+            or "target page, context or browser has been closed" in message
+            or "connection closed while reading from the driver" in message)):
+        if isinstance(control, InputController):
+            control.mark_disconnected()
+        return BrowserDisconnected()
+    return None
 
 
 class InputController:
@@ -72,6 +88,7 @@ class InputController:
         self.page = page
         self.held: set[str] = set()
         self.page_crashed = False
+        self.disconnected = False
 
     def mark_page_crashed(self, *_):
         self.page_crashed = True
@@ -80,6 +97,12 @@ class InputController:
     def require_page(self):
         if self.page_crashed:
             raise BrowserPageCrashed()
+        if self.disconnected:
+            raise BrowserDisconnected()
+
+    def mark_disconnected(self, *_):
+        self.disconnected = True
+        self.held.clear()
 
     async def key_down(self, key: str):
         self.require_page()
@@ -99,7 +122,7 @@ class InputController:
             await self.key_up(key)
 
     async def release(self):
-        if self.page_crashed:
+        if self.page_crashed or self.disconnected:
             self.held.clear()
             return
         for key in list(self.held):
@@ -347,6 +370,7 @@ class BrowserSession:
             self.page.on("dialog", lambda dialog: dialog.dismiss())
             self.input = InputController(self.page)
             self.page.on("crash", self.input.mark_page_crashed)
+            self.page.on("close", self.input.mark_disconnected)
             self.frames = FrameSource(self.page)
             return self
         except BaseException:
@@ -358,11 +382,20 @@ class BrowserSession:
             if hasattr(self, "input"):
                 await self.input.release()
             if self.context:
-                await self.context.close()
+                try:
+                    await self.context.close()
+                except Exception as error:
+                    if not game_session_failure(self, error):
+                        raise
         finally:
-            if self.playwright:
-                await self.playwright.stop()
-            self.lock.release()
+            try:
+                if self.playwright:
+                    await self.playwright.stop()
+            except Exception as error:
+                if not game_session_failure(self, error):
+                    raise
+            finally:
+                self.lock.release()
 
 
 class CloudSite:
@@ -604,7 +637,7 @@ class CloudSite:
     async def exit_game(self):
         if recording := getattr(self.browser, "recording", None):
             await recording.stop()
-        if game_page_crashed(self.browser):
+        if game_session_failure(self.browser):
             return
         try:
             quit_queue = self.page.locator(".queue-popup [data-btn='quit']").last
