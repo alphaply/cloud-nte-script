@@ -116,6 +116,8 @@ def allowed_path(path, method):
         return True
     if re.fullmatch(r"/accounts/[a-f0-9]{32}/notifications", route):
         return method in {"GET", "PUT"}
+    if re.fullmatch(r"/accounts/[a-f0-9]{32}/police-teams", route):
+        return method == "GET"
     if re.fullmatch(r"/accounts/[a-f0-9]{32}/notifications/test", route):
         return method == "POST"
     if re.fullmatch(r"/runs/[a-f0-9]{32}/files(?:/(?:recording|logs))?", route):

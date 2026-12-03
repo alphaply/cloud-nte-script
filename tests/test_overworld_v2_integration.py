@@ -28,6 +28,24 @@ from cloud_nte.planning.routine import OverworldConfig, RoutineConfig
 from cloud_nte.web.account_activity import activity_summary, game_day
 
 
+def test_police_team_picker_reads_latest_actual_roster_for_this_account_and_uid(app, client, account):
+    first = {"slot": 4, "members": ["残虹", "安魂曲", "早雾", "黑羽"]}
+    second = {"slot": 4, "members": ["安魂曲", "残虹", "早雾", "黑羽"]}
+    other = {"slot": 6, "members": ["黑羽"]}
+    path = f"/api/v1/accounts/{account['id']}/police-teams"
+    assert client.get(path).json() == {}
+    with app.state.sessions() as db:
+        for uid, date, rounds in [
+            ("10001", "2026-12-01", [{"telemetry": {"prepare": {"party": first}}}]),
+            ("10001", "2026-12-02", [{"party": second}, {"party": other}]),
+            ("10002", "2026-12-03", [{"party": first}]),
+        ]:
+            db.add(OverworldPeriod(account_id=account["id"], game_uid=uid, period="v2:"+date,
+                                   progress={"rounds": rounds}))
+        db.commit()
+    assert client.get(path).json() == {"4": second["members"], "6": other["members"]}
+
+
 def test_overworld_v2_settings_defaults_and_validation():
     assert OverworldV2Settings is RoutineConfig.model_fields["overworld_v2"].annotation
     defaults = OverworldV2Settings()

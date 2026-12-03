@@ -2001,6 +2001,9 @@ async def run(game, config) -> StepResult:
             journal.party_selection = game.police_party_selection
         if prep.get("phone") == "locked":
             return None
+        if prep.get("party"):
+            current["party"] = prep["party"]
+            await journal.commit()
         current["stage"] = "flag"
         flag = await stage_flag_and_camp(game)
         current["stage"] = "time_10am"

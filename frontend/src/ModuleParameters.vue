@@ -1,11 +1,28 @@
 <script setup lang="ts">
+import { computed, ref, watch } from 'vue'
 import { NButton, NCheckbox, NInput, NInputNumber, NSelect, NSwitch } from 'naive-ui'
+import { api } from './api'
 import VolleyballRoster from './VolleyballRoster.vue'
 import StaminaConfigEditor from './modules/stamina/StaminaConfigEditor.vue'
 import HeistConfigEditor from './modules/heist/HeistConfigEditor.vue'
 
 const model = defineModel<Record<string, any>>({ required: true })
 const props = defineProps<{ kind: string; catalog: any; accountDefaults?: boolean; help?: { summary: string; description: string } }>()
+const policeTeams = ref<Record<number, string[]>>({})
+watch(() => props.kind === 'overworld_v2' && props.catalog?.accountId, async (id, _, onCleanup) => {
+  let current = true
+  onCleanup(() => { current = false })
+  policeTeams.value = {}
+  if (!id) return
+  try {
+    const teams = await api<Record<number, string[]>>('/accounts/'+encodeURIComponent(id)+'/police-teams')
+    if (current) policeTeams.value = teams
+  } catch { /* A new account can always select by slot. */ }
+}, { immediate: true })
+const policeMembers = computed(() => policeTeams.value[model.value.overworld_v2?.team_slot] ?? [])
+const policeSlots = computed(() => Array.from({length:4}, (_,i) => ({
+  label: [`${i+1} 号位`, policeMembers.value[i]].filter(Boolean).join(' · '), value: i+1
+})))
 function addGift() {
   model.value.gifts.push({
     character: '',
@@ -87,10 +104,11 @@ function addGift() {
       <div class="field-grid">
         <label>使用队伍<NSelect v-model:value="model.overworld_v2.team_slot" clearable :placeholder="model.overworld_v2.field_member_slot || model.overworld_v2.has_canhong === false ? '当前队伍' : '自动查找残虹'" :options="Array.from({length:6},(_,i)=>({label:`第 ${i+1} 队`,value:i+1}))"/></label>
         <label v-if="model.overworld_v2.has_canhong !== false">残虹位置<NSelect v-model:value="model.overworld_v2.canhong_slot" :options="Array.from({length:4},(_,i)=>({label:`${i+1} 号位`,value:i+1}))"/></label>
-        <label>操控角色<NSelect v-model:value="model.overworld_v2.field_member_slot" clearable :placeholder="model.overworld_v2.has_canhong === false ? '默认 1 号位' : '默认残虹'" :options="Array.from({length:4},(_,i)=>({label:`${i+1} 号位`,value:i+1}))"/></label>
+        <label>操控角色<NSelect v-model:value="model.overworld_v2.field_member_slot" clearable :placeholder="model.overworld_v2.has_canhong === false ? '默认 1 号位' : '默认残虹'" :options="policeSlots"/></label>
         <label>取车失败重试次数<NInputNumber v-model:value="model.overworld_v2.max_pickup_retries" :min="0" :max="2" :precision="0"/></label>
         <label>营地调时目标（小时）<NInputNumber v-model:value="model.overworld_v2.target_camp_hour" :min="0" :max="23"/></label>
       </div>
+      <p v-if="policeMembers.length" class="helper">角色名称来自这支队伍上次的编队画面，出发时会再次核对。</p>
       <p class="helper">每次重试从南侧电话亭重新取车。设为 2 时连同首次共可尝试 3 次。</p>
       <details class="secondary-options">
         <summary>高级设置</summary>

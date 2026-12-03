@@ -5,7 +5,7 @@ from copy import deepcopy
 from fastapi import HTTPException
 from sqlalchemy import select, update
 
-from cloud_nte.core.models import Account, AppPreference, RoutinePlan, Run, RunEvent
+from cloud_nte.core.models import Account, AppPreference, OverworldPeriod, RoutinePlan, Run, RunEvent
 from cloud_nte.orchestration.preferences import DiagnosticPreferences, read_preferences
 from cloud_nte.planning.plans import (
     MODULE_FIELDS,
@@ -63,6 +63,22 @@ def install_plan_routes(app):
             account = account_or_404(db, account_id)
             profile = app.state.settings.data_dir / "profiles" / account.id
             return read_roster(roster_path(profile, account.expected_uid))
+
+    @app.get("/api/v1/accounts/{account_id}/police-teams")
+    def police_teams(account_id: str) -> dict[int, list[str]]:
+        with app.state.sessions() as db:
+            account = account_or_404(db, account_id)
+            periods = db.scalars(select(OverworldPeriod.progress).where(
+                OverworldPeriod.account_id == account.id, OverworldPeriod.game_uid == account.expected_uid,
+                OverworldPeriod.period.like("v2:%")).order_by(OverworldPeriod.period.desc()).limit(7))
+            teams = {}
+            for period in periods:
+                for run in reversed(period.get("rounds", [])):
+                    party = run.get("party") or run.get("telemetry", {}).get("prepare", {}).get("party") or {}
+                    slot, members = party.get("slot"), party.get("members")
+                    if slot in range(1, 7) and slot not in teams and members:
+                        teams[slot] = members
+            return teams
 
     @app.get("/api/v1/accounts/{account_id}/plans")
     def plans(account_id: str):
