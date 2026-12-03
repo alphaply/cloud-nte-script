@@ -13,14 +13,16 @@ const claimReports=computed(()=>{
 })
 const cityReport=computed(()=>props.result.details?.city_rounds?props.result.details:props.result.steps?.find((item:any)=>item.details?.city_rounds)?.details)
 const patrolReports=computed(()=>{
-  const steps=(props.result.steps || []).filter((step:any)=>step.step==='overworld' && step.details?.route)
-  const reports = steps.length ? steps : props.result.details?.route==='废弃演训场'
+  const steps=(props.result.steps || []).filter((step:any)=>['overworld','overworld_v2'].includes(step.step) && step.details?.route)
+  const reports = steps.length ? steps : ['废弃演训场','废弃演训场（警车版 v2）'].includes(props.result.details?.route)
     ? [{details:props.result.details,message:props.result.message,elapsed_seconds:props.result.details.elapsed_seconds}] : []
   return reports.map((step:any) => {
     const d=step.details
     const selected = [...new Set<string>([...(d.material_filter || []), ...Object.keys(d.material_targets || {})])]
     const names = selected.length ? selected : Object.keys(d.materials || {})
-    return {...step, displayMaterials:names.map(name=>({name, quantity:d.materials?.[name] ?? 0}))}
+    return {...step, police:step.step==='overworld_v2' || d.total_legs!=null,
+      rounds:(d.rounds||[]).map((round:any)=>({...round,visited:round.visited||round.visited_legs||[]})),
+      displayMaterials:names.map(name=>({name, quantity:d.materials?.[name] ?? 0}))}
   })
 })
 const patrolReasons:Record<string,string>={route:'巡完全部点位',targets:'达到本轮材料目标',time_limit:'达到时限',already_done:'本游戏日已完成',phone_locked:'电话亭未激活',bike_missing:'第一格缺少可用摩托车'}
@@ -73,17 +75,17 @@ function artifact(file:string, runId=props.runId){return apiPath(`/runs/${encode
     </div>
   </section>
   <section v-for="(step,index) in patrolReports" :key="'patrol-'+index" class="plan-report">
-    <h3>废弃演训场 · {{step.details.game_day}}</h3>
-    <p>{{patrolReasons[step.details.stop_reason] || step.message}} · 本次确认 {{step.details.run_battles ?? step.details.battles}} 场战斗<span v-if="step.elapsed_seconds != null"> · 本次用时 {{durationLabel(step.elapsed_seconds)}}</span></p>
+    <h3>{{step.details.route}} · {{step.details.game_day}}</h3>
+    <p>{{patrolReasons[step.details.stop_reason] || step.message}}<span v-if="step.police"> · 本次已巡 {{step.details.run_visited_legs?.length ?? 0}} / {{step.details.total_legs}} 段</span><span v-else> · 本次确认 {{step.details.run_battles ?? step.details.battles}} 场战斗</span><span v-if="step.elapsed_seconds != null"> · 本次用时 {{durationLabel(step.elapsed_seconds)}}</span></p>
     <p v-if="step.details.run_visited?.length">本次到访　{{step.details.run_visited.join(' → ')}}</p>
-    <div v-for="(round,roundIndex) in step.details.rounds" :key="Number(roundIndex)">
-      <b>第 {{Number(roundIndex)+1}} 圈 · 已巡 {{round.visited.length}} / {{round.total_points ?? step.details.total_points}} 点</b>
+    <div v-for="(round,roundIndex) in step.rounds" :key="Number(roundIndex)">
+      <b>第 {{Number(roundIndex)+1}} 圈 · 已巡 {{round.visited.length}} / {{round.total_points ?? step.details.total_points ?? step.details.total_legs}} {{step.police?'段':'点'}}</b>
       <p v-if="round.visited.length">{{round.visited.join(' → ')}}</p>
       <p v-if="round.minimap_fixes || round.world_map_fixes">场内定位　小地图 {{round.minimap_fixes}} 次 · 大地图 {{round.world_map_fixes}} 次</p>
       <p v-if="round.point_battles"><span v-for="(count,point) in round.point_battles" :key="point">{{point}} {{encounterCount(round,String(point),Number(count))}}　</span></p>
       <p v-if="round.unread?.length">数量待核对　{{round.unread.join('、')}}</p>
       <details v-if="round.receipts?.length"><summary>逐条拾取记录（{{round.receipts.length}}）</summary>
-        <p v-for="(pickup,i) in round.receipts" :key="i">{{pickup.point}}　{{pickup.name}} × {{pickup.quantity}}
+        <p v-for="(pickup,i) in round.receipts" :key="i">{{pickup.point || (pickup.completed_legs!=null ? '完成 '+pickup.completed_legs+' 段后' : '')}}　{{pickup.name}} × {{pickup.quantity}}
           <a v-if="pickup.evidence && pickup.run_id && pickup.run_id!=='inspection'" :href="apiPath('/runs/'+encodeURIComponent(pickup.run_id)+'/artifact?name='+encodeURIComponent(pickup.evidence))" target="_blank" rel="noopener">提示画面</a>
         </p>
       </details>
