@@ -310,6 +310,7 @@ async def drive_leg(car, leg, following, first, final, retries):
     changes = recoveries = 0
     turn_checked = ramp_runup_used = False
     cleared_ramp_barrel = False
+    cleared_south_entry_rock = False
     reverse_corrected = False
     backed_off_red_wall = False
     south_ramp = CAMP_SOUTH_RAMP_CREST in leg.points
@@ -337,6 +338,7 @@ async def drive_leg(car, leg, following, first, final, retries):
         bridge_entry = leg.index == 11 and index == 1
         northeast_entry = (leg.index == 8 and index >= 4) or (leg.index == 9 and index <= 2)
         northeast_apron = leg.index == 9 and index == 1
+        south_entry = leg.index == 12 and index >= 6
         ramp = leg.index == 17 and not south_ramp and target[0] <= CAMP_RAMP_CREST[0]
         south_climb = south_ramp and target in CAMP_SOUTH_RAMP[7:11]
         stone_corner = leg.index == 14 and index >= 3
@@ -354,6 +356,8 @@ async def drive_leg(car, leg, following, first, final, retries):
             radius = .008
         if northwest_turn:
             radius = .006
+        if south_entry and index >= 7:
+            radius = .007
         stopping = wait or pivot or terminal or northeast_apron or ramp_turn
         if target in (EAST_BANK_BRIDGE_TURN, CAMP_NORTHWEST_APPROACH) and not turn_checked and distance(point, target) <= .030:
             await car.relocalize()
@@ -485,6 +489,15 @@ async def drive_leg(car, leg, following, first, final, retries):
                     index = 2 if car.position[0] >= .635 else 3
                 else:
                     recoveries = retries
+            elif (south_entry and blocked and not cleared_south_entry_rock and .435 <= point[0] <= .451
+                  and .763 <= point[1] <= .792 and 285. <= car.heading <= 345.):
+                cleared_south_entry_rock = True
+                game.ctx.log("中央南口内侧石头受阻，向东南倒回土路再转北")
+                await back_to_clearance(car, 311., axis=0, stop_at=.463)
+                if car.position[0] >= .454:
+                    index = 8
+                else:
+                    recoveries = retries
             elif ramp_barrel:
                 # The right barrel is outside the concrete. A 0.9 s tap moved
                 # the parked map by only .002 before the front wheel touched it again.
@@ -517,6 +530,8 @@ async def drive_leg(car, leg, following, first, final, retries):
         lead = (.028 if narrow else .042) + min(.016, car.speed * .0004)
         if northwest_turn:
             lead = .013
+        elif south_entry:
+            lead = .016
         elif stone_corner or stone_exit or red_wall_turn or pivot:
             lead = .017
         elif ramp and index in (3, 4):
@@ -551,6 +566,10 @@ async def drive_leg(car, leg, following, first, final, retries):
             desired = 19. if index <= 4 else 15.
         elif west_fence or ridge_bend:
             desired = 21.
+        elif south_entry:
+            # The westbound dirt road folds north in less than one normal
+            # waypoint radius. Entering at 38 km/h carried the left wheels onto the rock.
+            desired = 23. if index == 6 else 16.
         elif ramp:
             desired = 28. if index >= 5 else 19.
             if index in (3, 4):
