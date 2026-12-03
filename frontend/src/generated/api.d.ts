@@ -1682,6 +1682,11 @@ export interface components {
             /** Team Slot */
             team_slot?: number | null;
             /**
+             * Has Canhong
+             * @default true
+             */
+            has_canhong: boolean;
+            /**
              * Canhong Slot
              * @default 1
              */

@@ -89,4 +89,9 @@ describe('每周计划', ()=>{
     expect(moduleSummary(makeModule(null))).toContain('打完本周赛程')
     expect(moduleSummary(makeModule(1))).toContain('最多 1 场')
   })
+  it('keeps the selected driver independent of the Canhong slot in a police patrol', ()=>{
+    const make=(p:Record<string,unknown>)=>({...createSlot(week,1).modules[0],kind:'overworld_v2',params:{overworld_v2:p}} as never)
+    expect(moduleSummary(make({team_slot:4,canhong_slot:1,field_member_slot:3}))).toContain('第 4 队 · 残虹在 1 号位 · 操控 3 号位')
+    expect(moduleSummary(make({has_canhong:false,canhong_slot:3}))).toContain('当前队伍 · 无残虹 · 操控 1 号位')
+  })
 })

@@ -96,10 +96,11 @@ export function moduleSummary(module: ModuleInstance, definition?: ModuleDefinit
     case 'overworld': return `${p.overworld?.team_slot ? `第 ${p.overworld.team_slot} 队` : '当前队伍'} · 最多 ${p.overworld.max_rounds} 圈`
     case 'overworld_v2': {
       const v2 = p.overworld_v2
-      const method = v2?.wanted_method === 'npc_attack' ? '攻击 NPC 通缉' : '上绿车通缉'
-      const team = v2?.team_slot ? `第 ${v2.team_slot} 队` : v2?.field_member_slot ? '当前队伍' : '自动查找队伍'
-      const member = v2?.field_member_slot ? `出场 ${v2.field_member_slot} 号位` : `${v2?.canhong_slot ?? 1} 号位残虹`
-      return [team, member, method, '营房西侧 · 双桥 · 内院', `营地 ${v2?.target_camp_hour ?? 10}:00`, `取车重试 ${v2?.max_pickup_retries ?? 2} 次`].join(' · ')
+      const hasCanhong = v2?.has_canhong !== false
+      const team = v2?.team_slot ? `第 ${v2.team_slot} 队` : v2?.field_member_slot || !hasCanhong ? '当前队伍' : '自动查找队伍'
+      const roster = hasCanhong ? `残虹在 ${v2?.canhong_slot ?? 1} 号位` : '无残虹'
+      const member = v2?.field_member_slot ?? (hasCanhong ? v2?.canhong_slot ?? 1 : 1)
+      return [team, roster, `操控 ${member} 号位`, `取车重试 ${v2?.max_pickup_retries ?? 2} 次`].join(' · ')
     }
     case 'heist': {
       const h = p.heist

@@ -38,6 +38,24 @@ def test_dim_digit_of_active_second_member_does_not_force_slot_one(monkeypatch):
     assert vision.read_party_vitality(frame).active_slot == 2
 
 
+@pytest.mark.parametrize("slot", [1, 2, 3, 4])
+def test_bench_shortcuts_identify_each_field_slot_despite_an_ambiguous_portrait(monkeypatch, slot):
+    from pathlib import Path
+    import cv2
+
+    fixtures = Path(__file__).parent / "fixtures"
+    frame = cv2.imread(str(fixtures / "overworld/dismounted_party_hud.webp"))
+    phone = cv2.imread(str(fixtures / "overworld_v2/phone_bench_shortcuts.png"))
+    for index, (y, cut) in enumerate(zip(vision.SLOT_Y, np.vsplit(phone, 4)), 1):
+        area = frame[y-13:y+15, 1860:1887]
+        if slot == 2 or (index != 2 and index != slot):
+            area[:] = cut
+        elif index == slot:
+            area[:] = cut // 2
+    monkeypatch.setattr(vision, "portrait_state", lambda _: (1, (True,)*4, (0.,)*4))
+    assert vision.read_party_vitality(frame).active_slot == slot
+
+
 def test_canhong_stealth_ready_in_sunlight_and_on_cooldown():
     from pathlib import Path
     import cv2
@@ -3285,6 +3303,12 @@ async def test_selected_field_slot_uses_confirmed_member_without_a_canhong_searc
     party.assert_awaited_once_with(game, 4)
     assert workflow.pickup_member(game) == (2, "安魂曲")
     assert result["field_member"]["name"] == "安魂曲"
+    assert result["party_selection"] == {"team_slot":4, "slot":2, "name":"安魂曲", "canhong_slot":1,
+                                         "roster_complete":True, "stealth":False}
+    party.return_value = {"slot":4, "members":["早雾", "安魂曲", "黑羽", "薄荷"]}
+    result = await workflow.stage_prepare(game, settings=workflow.OverworldV2Defaults(team_slot=4, has_canhong=False))
+    assert result["party_selection"]["canhong_slot"] is None
+    assert workflow.pickup_member(game) == (1, "早雾") and not workflow.uses_pickup_stealth(game)
 
 
 @pytest.mark.asyncio

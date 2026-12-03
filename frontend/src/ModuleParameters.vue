@@ -82,11 +82,12 @@ function addGift() {
       </details>
     </template>
     <template v-else-if="kind==='overworld_v2'">
-      <p class="helper">请先激活废弃演训场南侧电话亭。到站后会核对出场角色，残虹用隐身取车，其他角色直接上车。</p>
+      <p class="helper">到南侧电话亭后核对队伍和操控角色。残虹可隐身取车，其他角色直接上车。</p>
+      <label>队伍有残虹 <NSwitch aria-label="队伍有残虹" :value="model.overworld_v2.has_canhong !== false" @update:value="value => model.overworld_v2.has_canhong = value"/></label>
       <div class="field-grid">
-        <label>使用队伍<NSelect v-model:value="model.overworld_v2.team_slot" clearable :placeholder="model.overworld_v2.field_member_slot ? '当前队伍' : '自动查找'" :options="Array.from({length:6},(_,i)=>({label:`第 ${i+1} 队`,value:i+1}))"/></label>
-        <label>出场角色<NSelect v-model:value="model.overworld_v2.field_member_slot" clearable placeholder="残虹" :options="Array.from({length:4},(_,i)=>({label:`${i+1} 号位`,value:i+1}))"/></label>
-        <label v-if="!model.overworld_v2.field_member_slot">残虹位置<NSelect v-model:value="model.overworld_v2.canhong_slot" :options="Array.from({length:4},(_,i)=>({label:`${i+1} 号位`,value:i+1}))"/></label>
+        <label>使用队伍<NSelect v-model:value="model.overworld_v2.team_slot" clearable :placeholder="model.overworld_v2.field_member_slot || model.overworld_v2.has_canhong === false ? '当前队伍' : '自动查找残虹'" :options="Array.from({length:6},(_,i)=>({label:`第 ${i+1} 队`,value:i+1}))"/></label>
+        <label v-if="model.overworld_v2.has_canhong !== false">残虹位置<NSelect v-model:value="model.overworld_v2.canhong_slot" :options="Array.from({length:4},(_,i)=>({label:`${i+1} 号位`,value:i+1}))"/></label>
+        <label>操控角色<NSelect v-model:value="model.overworld_v2.field_member_slot" clearable :placeholder="model.overworld_v2.has_canhong === false ? '默认 1 号位' : '默认残虹'" :options="Array.from({length:4},(_,i)=>({label:`${i+1} 号位`,value:i+1}))"/></label>
         <label>取车失败重试次数<NInputNumber v-model:value="model.overworld_v2.max_pickup_retries" :min="0" :max="2" :precision="0"/></label>
         <label>营地调时目标（小时）<NInputNumber v-model:value="model.overworld_v2.target_camp_hour" :min="0" :max="23"/></label>
       </div>

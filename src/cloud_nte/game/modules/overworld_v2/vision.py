@@ -1762,18 +1762,21 @@ def read_party_vitality(pixels: np.ndarray) -> PartyVitality:
     ref = pixels if pixels.shape[:2] == (1080, 1920) else cv2.resize(pixels, (1920, 1080))
     active_slot, usable, _ = portrait_state(ref)
     hp_fraction, _ = bar_health(ref[1003:1030, 805:1120])
-    if active_slot != 1 and hp_fraction is not None and hp_fraction > 0:
-        # The active member's digit is dim. Normalized correlation alone also
-        # matched that dim digit just after switching to slot 2.
-        keys = np.vsplit(_scene_template("police_party_shortcuts.png"), 3)
-        for y, key in zip(SLOT_Y[1:], keys):
+    if hp_fraction is not None and hp_fraction > 0:
+        # Only the three bench shortcuts are lit. Their glyphs are independent
+        # of the portrait art and remain visible while the active ring animates.
+        bench = set()
+        keys = np.vsplit(_scene_template("police_party_shortcuts.png"), 4)
+        for slot, (y, key) in enumerate(zip(SLOT_Y, keys), 1):
             patch = cv2.cvtColor(ref[y-13:y+15, 1860:1887], cv2.COLOR_BGR2GRAY)
             _, score, _, (x, top) = cv2.minMaxLoc(cv2.matchTemplate(patch, key, cv2.TM_CCOEFF_NORMED))
             glyph = patch[top:top+key.shape[0], x:x+key.shape[1]]
-            if score < .80 or glyph[key >= 150].mean() < 110:
-                break
-        else:
-            active_slot = 1
+            if score >= .80:
+                ink = glyph[key >= 150].mean()
+                if ink >= 150 and ink - glyph[key <= 50].mean() >= 45:
+                    bench.add(slot)
+        if len(bench) == 3:
+            active_slot = next(slot for slot in range(1, 5) if slot not in bench)
     if active_slot is not None and hp_fraction is not None and hp_fraction > 0:
         usable = tuple(True if i == active_slot - 1 else val for i, val in enumerate(usable))
     alive_count = sum(1 for val in usable if val is True)

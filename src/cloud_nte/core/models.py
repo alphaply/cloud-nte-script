@@ -13,6 +13,7 @@ class OverworldV2Settings(StrictModel):
     """Configuration for police-car overworld patrol (overworld_v2)."""
 
     team_slot: int | None = Field(default=None, ge=1, le=6)
+    has_canhong: bool = True
     canhong_slot: int = Field(default=1, ge=1, le=4)
     field_member_slot: int | None = Field(default=None, ge=1, le=4)
     max_rounds: int | None = Field(default=None, ge=1, le=50)

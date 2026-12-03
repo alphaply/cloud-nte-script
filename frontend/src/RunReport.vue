@@ -76,6 +76,7 @@ function artifact(file:string, runId=props.runId){return apiPath(`/runs/${encode
   </section>
   <section v-for="(step,index) in patrolReports" :key="'patrol-'+index" class="plan-report">
     <h3>{{step.details.route}} · {{step.details.game_day}}</h3>
+    <p v-if="step.details.party_selection">第 {{step.details.party_selection.team_slot}} 队 · 操控 {{step.details.party_selection.slot}} 号{{step.details.party_selection.name}} · {{step.details.party_selection.canhong_slot ? '残虹在 '+step.details.party_selection.canhong_slot+' 号位' : step.details.party_selection.roster_complete ? '队内无残虹' : '未读到残虹'}} · {{step.details.party_selection.stealth ? '隐身取车' : '直接取车'}}</p>
     <p>{{patrolReasons[step.details.stop_reason] || step.message}}<span v-if="step.police"> · 本次已巡 {{step.details.run_visited_legs?.length ?? 0}} / {{step.details.total_legs}} 段</span><span v-else> · 本次确认 {{step.details.run_battles ?? step.details.battles}} 场战斗</span><span v-if="step.elapsed_seconds != null"> · 本次用时 {{durationLabel(step.elapsed_seconds)}}</span></p>
     <p v-if="step.details.run_visited?.length">本次到访　{{step.details.run_visited.join(' → ')}}</p>
     <div v-for="(round,roundIndex) in step.rounds" :key="Number(roundIndex)">
