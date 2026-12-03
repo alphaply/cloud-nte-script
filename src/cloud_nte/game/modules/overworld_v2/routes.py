@@ -9,7 +9,7 @@ from typing import Literal, Sequence
 Point = tuple[float, float]
 Terrain = Literal["road", "water_crossing", "courtyard"]
 ROUTE_REVISION = "camp-red-20261130-13"
-DEMO_CIRCUIT_REVISION = "camp-doorstep-20261203-28"
+DEMO_CIRCUIT_REVISION = "camp-doorstep-20261203-29"
 CAMP_SOUTHEAST_BAY = (.609, .659)
 CAMP_NORTHEAST_BAY = (.661, .447)
 # The manual replay stopped on the approach at 05:45, selected R at the
@@ -314,7 +314,8 @@ def build_demo_route(*, cruise_throttle_sec=.28, cruise_coast_sec=.22) -> list[R
     # the westbound dirt lane until the rubble and wooden post were behind it.
     add("中央西北角", [(.648,.444), (.635,.440), (.621,.436), (.606,.432),
                      (.588,.427), (.560,.422), (.508,.414),
-                     CAMP_NORTHWEST_APPROACH, (.436,.394), (.425,.389), (.417,.390),
+                     # Stay on the dirt south of the bend sign before turning at the crates.
+                     CAMP_NORTHWEST_APPROACH, (.436,.402), (.425,.401), (.417,.400),
                      CAMP_NORTHWEST_PIVOT, CAMP_NORTHWEST_BAY], "courtyard")
     # After leaving the rubble, the player drove south along the west row.
     # At 06:38–06:43 the car climbed the paved ramp facing 73–108°, then

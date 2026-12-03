@@ -127,12 +127,23 @@ def skill_tile(crop, values=()):
     return SkillReading(ready, cooldown, round(white, 4))
 
 
+def _red_hp_pixels(hsv):
+    h, s, v = cv2.split(hsv)
+    return ((h < 8) | (h > 173)) & (s > 160) & (v > 180)
+
+
+def red_health_bar(crop):
+    """Look for the red fill at the HP bar's left edge, even with only a few pixels of life."""
+    red = _red_hp_pixels(cv2.cvtColor(crop[:22, :26], cv2.COLOR_BGR2HSV))
+    line = (red[11:16].sum(axis=0) >= 4) & ~red[6] & ~red[20]
+    # A scene-wide red damage flash lacks the two dark edges of the HUD line.
+    return any(line[start:start+4].all() for start in range(8, 15))
+
+
 def bar_health(crop):
     """Measure the white HP bar, excluding numeric text. Mid-bar occlusion is explicit."""
     hsv = cv2.cvtColor(crop, cv2.COLOR_BGR2HSV)
-    white = ((hsv[:, :, 1] < 65) & (hsv[:, :, 2] > 205)) | (
-        ((hsv[:, :, 0] < 8) | (hsv[:, :, 0] > 173)) & (hsv[:, :, 1] > 160) & (hsv[:, :, 2] > 180)
-    )
+    white = ((hsv[:, :, 1] < 65) & (hsv[:, :, 2] > 205)) | _red_hp_pixels(hsv)
     columns = white[11:16].mean(axis=0) >= 0.8
     starts = np.flatnonzero(np.diff(np.r_[False, columns, False].astype(np.int8)) == 1)
     ends = np.flatnonzero(np.diff(np.r_[False, columns, False].astype(np.int8)) == -1)

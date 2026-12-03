@@ -3760,16 +3760,18 @@ def test_real_two_row_driver_prompt_requires_selected_drive_and_aligned_f():
     assert not vision.selected_drive_row(frame)
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("hp,damage", [
-    ([(1, .26), (1, .05), (1, .26)], False),
-    ([(1, .26), (3, .05), (1, .26)], False),
-    ([(1, .26), (1, .10), (1, .11)], True),
+@pytest.mark.parametrize("second,damage,expected_hp", [
+    ((1, .05, False), False, .05),
+    ((3, .05, True), False, .26),
+    ((1, .10, True), True, .10),
+    ((1, None, True), True, None),
 ])
-async def test_boarding_health_is_independent_of_unconfirmed_f(monkeypatch, hp, damage):
+async def test_boarding_stops_only_for_the_active_roles_red_bar(monkeypatch, second, damage, expected_hp):
     game = _make_fake_game()
     game.police_approach_hp = .26
     monkeypatch.setattr(workflow, "read_party_vitality", Mock(side_effect=[
-        SimpleNamespace(active_slot=slot, hp_fraction=value, is_wiped=False) for slot, value in hp]))
+        SimpleNamespace(active_slot=slot, hp_fraction=value, red_hp=red, is_wiped=False)
+        for slot, value, red in [(1, .26, False), second]]))
     monkeypatch.setattr(workflow, "selected_drive_row", lambda _: True)
     launch = AsyncMock(side_effect=[None, {"boarded": True, "f_to_throttle": .12}])
     monkeypatch.setattr(workflow, "_launch_locked_cruiser", launch)
@@ -3777,10 +3779,25 @@ async def test_boarding_health_is_independent_of_unconfirmed_f(monkeypatch, hp, 
         with pytest.raises(TaskError) as error:
             await workflow._approach_police_car(game, attempts=range(1, 4))
         assert error.value.code == "overworld_v2_boarding_damage" and launch.await_count == 1
+        assert error.value.details["state"]["red_hp"]
+        game.browser.input.release.assert_awaited()
     else:
         result = await workflow._approach_police_car(game, attempts=range(1, 4))
         assert result["unconfirmed_f_presses"] == result["knockbacks"] == 1 and launch.await_count == 2
-        assert result["boarding_hp"]["initial"] == result["boarding_hp"]["last"] == .26
+        assert result["boarding_hp"]["initial"] == .26 and result["boarding_hp"]["last"] == expected_hp
+
+
+def test_critical_bar_color_survives_a_short_fill_and_rejects_white_hp_or_damage_flash():
+    from pathlib import Path
+    import cv2
+    from cloud_nte.game.combat.combat_hud import red_health_bar
+    bar = cv2.imread(str(Path(__file__).parent / "fixtures/overworld_v2/critical_hp_bar.png"))
+    assert red_health_bar(bar)
+    bar[:, 18:99] = 0
+    assert red_health_bar(bar)
+    assert not red_health_bar(cv2.cvtColor(cv2.cvtColor(bar, cv2.COLOR_BGR2GRAY), cv2.COLOR_GRAY2BGR))
+    bar[:] = (20, 20, 240)
+    assert not red_health_bar(bar)
 
 
 @pytest.mark.asyncio

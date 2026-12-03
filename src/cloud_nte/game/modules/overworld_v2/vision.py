@@ -13,7 +13,7 @@ from typing import Sequence
 import cv2
 import numpy as np
 
-from cloud_nte.game.combat.combat_hud import SLOT_Y, bar_health, portrait_state
+from cloud_nte.game.combat.combat_hud import SLOT_Y, bar_health, portrait_state, red_health_bar
 from cloud_nte.game.common.visual import Region, TextHit, normalized_text
 from cloud_nte.game.modules.overworld.overworld_navigation import reference
 from .routes import GATE, GATE_STRAIGHT_CENTERS
@@ -89,6 +89,7 @@ class PartyVitality:
     down_count: int
     hp_fraction: float | None
     is_wiped: bool
+    red_hp: bool = False
 
 
 def _crop_norm(pixels: np.ndarray, region: Region) -> tuple[np.ndarray, int, int]:
@@ -1761,8 +1762,11 @@ def read_party_vitality(pixels: np.ndarray) -> PartyVitality:
     """Inspect right-side party portraits + active HP bar to track deaths vs full party wipe."""
     ref = pixels if pixels.shape[:2] == (1080, 1920) else cv2.resize(pixels, (1920, 1080))
     active_slot, usable, _ = portrait_state(ref)
-    hp_fraction, _ = bar_health(ref[1003:1030, 805:1120])
-    if hp_fraction is not None and hp_fraction > 0:
+    bar = ref[1003:1030, 805:1120]
+    hp_fraction, _ = bar_health(bar)
+    red_hp = red_health_bar(bar)
+    alive = red_hp or (hp_fraction is not None and hp_fraction > 0)
+    if alive:
         # Only the three bench shortcuts are lit. Their glyphs are independent
         # of the portrait art and remain visible while the active ring animates.
         bench = set()
@@ -1777,18 +1781,19 @@ def read_party_vitality(pixels: np.ndarray) -> PartyVitality:
                     bench.add(slot)
         if len(bench) == 3:
             active_slot = next(slot for slot in range(1, 5) if slot not in bench)
-    if active_slot is not None and hp_fraction is not None and hp_fraction > 0:
+    if active_slot is not None and alive:
         usable = tuple(True if i == active_slot - 1 else val for i, val in enumerate(usable))
     alive_count = sum(1 for val in usable if val is True)
     down_count = sum(1 for val in usable if val is False)
     # Wipe only when every slot is explicitly confirmed down and active bar has no health.
-    is_wiped = down_count == len(usable) and len(usable) > 0 and (hp_fraction is None or hp_fraction <= 0.0)
+    is_wiped = down_count == len(usable) and len(usable) > 0 and not alive
     return PartyVitality(
         active_slot=active_slot,
         usable=usable,
         alive_count=alive_count,
         down_count=down_count,
         hp_fraction=hp_fraction,
+        red_hp=red_hp,
         is_wiped=is_wiped,
     )
 

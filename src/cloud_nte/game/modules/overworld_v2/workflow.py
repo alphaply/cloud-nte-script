@@ -14,6 +14,8 @@ from typing import Any, Literal
 import cv2
 import numpy as np
 
+from cloud_nte.game.combat.combat_capture import TILES
+from cloud_nte.game.combat.combat_hud import red_health_bar
 from cloud_nte.game.common.party import SLOT_Y, close_party, enable_selected, focus_preset, open_party, prepare_combat_party, read_party
 from cloud_nte.game.common.results import StepResult, complete, skip
 from cloud_nte.game.common.visual import GameFrame, normalized_text
@@ -1110,7 +1112,7 @@ async def _walk_to_locked_door(ctl, moves, source):
     try:
         while True:
             sample = await source.capture()
-            if sample is not None and selected_drive_tile(sample.tile("door")):
+            if sample is not None and (red_health_bar(sample.tile("health")) or selected_drive_tile(sample.tile("door"))):
                 return sample
             if motion.done():
                 await motion
@@ -1227,17 +1229,38 @@ async def _approach_police_car(game, *, attempts=None, to_camp=False):
     game.police_approach_hp = None
     minimum_hp = last_hp = initial_hp
     hp_samples = int(initial_hp is not None)
-    low_hp = False
     choice_text = ()
     clipped_side = None
     source = None
     if callable(getattr(getattr(game.browser, "page", None), "evaluate", None)):
         from cloud_nte.game.combat.combat_capture import VideoTileSource
         source = VideoTileSource(game, capture_key="__ntePoliceApproach")
-        source.set_extra_regions({"door": DOOR_TILE}, include_combat=False)
+        source.set_extra_regions({"door": DOOR_TILE, "health": TILES["health"][:4]}, include_combat=False)
+
+    async def check_health(party):
+        nonlocal last_hp, initial_hp, minimum_hp, hp_samples
+        if party.active_slot != pickup_slot:
+            return
+        if party.hp_fraction is not None:
+            last_hp = party.hp_fraction
+            hp_samples += 1
+            initial_hp = last_hp if initial_hp is None else initial_hp
+            minimum_hp = min(last_hp if minimum_hp is None else minimum_hp, last_hp)
+        if getattr(party, "red_hp", False):
+            await safe_abort(game, "overworld_v2_boarding_damage", "当前操控角色血条已变红",
+                             state={"slot": pickup_slot, "initial_hp": initial_hp, "hp": party.hp_fraction, "red_hp": True})
 
     async def enter(decision, frame, seen_at):
         nonlocal unconfirmed_f
+        if hasattr(frame, "tile") and red_health_bar(frame.tile("health")):
+            # The short walking pulse has already released its keys. Confirm whose
+            # bar it is before abandoning the attempt or acting on the door prompt.
+            frame = await game.frame(fresh=True)
+            pixels = reference(frame)
+            await check_health(read_party_vitality(pixels))
+            if not selected_drive_row(pixels):
+                return None
+            seen_at = time.monotonic()
         decision["input"] = "F"
         pressed_at = time.monotonic()
         decision["frame_to_f"] = round(pressed_at - seen_at, 4)
@@ -1290,20 +1313,8 @@ async def _approach_police_car(game, *, attempts=None, to_camp=False):
                 continue
             previous_video = video
             party = read_party_vitality(pixels)
+            await check_health(party)
             driver_ready = selected_drive_row(pixels)
-            if party.active_slot == pickup_slot and party.hp_fraction is not None:
-                last_hp = party.hp_fraction
-                hp_samples += 1
-                initial_hp = last_hp if initial_hp is None else initial_hp
-                minimum_hp = min(initial_hp if minimum_hp is None else minimum_hp, last_hp)
-                can_enter_now = not stealth and driver_ready and unconfirmed_f == 0 and last_hp >= .55
-                if initial_hp - last_hp > .06 and not can_enter_now:
-                    if low_hp:
-                        await safe_abort(game, "overworld_v2_boarding_damage", "靠车时连续两帧确认同一角色生命下降，结束取车并消星",
-                                         state={"slot": pickup_slot, "initial_hp": initial_hp, "hp": last_hp})
-                    low_hp = True
-                    continue
-            low_hp = False
             if driver_ready:
                 decision = {"seconds": round(elapsed, 2), "selected_drive": True, "box": last_box}
                 decisions.append(decision)

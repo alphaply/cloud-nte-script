@@ -313,6 +313,7 @@ async def drive_leg(car, leg, following, first, final, retries):
     cleared_south_entry_rock = False
     reverse_corrected = False
     backed_off_red_wall = False
+    backed_off_northwest_sign = False
     south_ramp = CAMP_SOUTH_RAMP_CREST in leg.points
     active_since = last_progress = last_log = time.monotonic()
     progress_at = car.position
@@ -480,6 +481,17 @@ async def drive_leg(car, leg, following, first, final, retries):
                 index = 7
             elif blocked and target == CAMP_NORTHEAST_BAY and .596 <= point[0] <= .621 and .431 <= point[1] <= .461:
                 await free_northeast_reverse(car)
+            elif (blocked and northwest_turn and not backing and not backed_off_northwest_sign and
+                  .414 <= point[0] <= .438 and .373 <= point[1] <= .391 and 260. <= car.heading <= 326.):
+                # At (.426,.382), steering at full lock moved less than .003 across three
+                # reverses. Back straight until the front clears the sign, then re-enter on dirt.
+                backed_off_northwest_sign = True
+                game.ctx.log("西北路牌旁受阻，直倒回土路，停车核对退距")
+                await back_to_clearance(car, car.heading, axis=0, stop_at=.451)
+                if car.position[0] >= point[0] + .012:
+                    index = leg.points.index(CAMP_NORTHWEST_APPROACH)
+                else:
+                    recoveries = retries
             elif blocked and stone_exit and .590 <= point[0] <= .623 and .432 <= point[1] <= .460:
                 # A steered 0.9 s reverse left the front-left wheel against the
                 # post. Back straight into the bay before rejoining the wider arc.
@@ -597,7 +609,7 @@ async def drive_leg(car, leg, following, first, final, retries):
         if stone_exit:
             desired = min(desired, 19.)
         if northwest_turn:
-            desired = min(desired, 19.)
+            desired = min(desired, 15.)
         if backing:
             desired = 22.
         if turn > 60.:
