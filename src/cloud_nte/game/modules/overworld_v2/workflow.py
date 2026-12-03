@@ -1483,11 +1483,12 @@ async def _approach_police_car(game, *, attempts=None, to_camp=False):
                 left, top, width, height = car.bbox
                 right = left + width
                 if top+height >= .69:
-                    # W passes the rear corner towards the front door when the avatar is alongside.
-                    if min(abs(.5-left), abs(.5-right)) <= .14:
-                        rear_move = ("w", .62 if not stealth and source is not None else .24)
-                    elif left < .5 < right:
+                    # Direct pickup needs room past the bumper before W can reach the front door.
+                    inset = .14 if stealth else .025
+                    if left + inset < .5 < right - inset:
                         rear_move = ("a" if .5-left < right-.5 else "d", .24)
+                    elif min(abs(.5-left), abs(.5-right)) <= .14:
+                        rear_move = ("w", .62 if not stealth and source is not None else .24)
             passed_car = False
             if pending_motion is not None:
                 dx = car.center[0] - pending_motion.center[0]
@@ -1546,8 +1547,13 @@ async def _approach_police_car(game, *, attempts=None, to_camp=False):
             if stalled >= 2:
                 # Back clear of the body before changing the approach angle.
                 stalled = 0
-                side = "d" if offset > 0 else "a"
-                moves = [("s", .32), (side, .20), ("w", .24)]
+                if rear_move and not stealth:
+                    side = "d" if car.center[0] < .5 else "a"
+                    moves = [("s", .25), (side, .40), ("w", .62)]
+                    decision["rear_escape"] = side
+                else:
+                    side = "d" if offset > 0 else "a"
+                    moves = [("s", .32), (side, .20), ("w", .24)]
                 await _log(game, f"车框连续变化小，退开后向{'右' if side == 'd' else '左'}绕一步，再靠近车门")
             elif rear_move:
                 moves = [rear_move]

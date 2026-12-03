@@ -4074,6 +4074,30 @@ async def test_locked_rear_corner_walks_forward_or_boards_after_30_seconds(monke
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize(("left", "side"), [(.15, "d"), (.45, "a")])
+async def test_direct_pickup_steps_past_the_nearest_rear_corner_after_stalling(monkeypatch, left, side):
+    game = _make_fake_game()
+    game.police_pickup_member = (2, "安魂曲")
+    car = vision.PoliceCarDetection((left+.2, .67), (left, .45, .4, .44), 0., .176, .95, 0, 0, 0)
+    monkeypatch.setattr(workflow, "find_cruiser", lambda *args: car)
+    monkeypatch.setattr(workflow, "vehicle_candidates", lambda _: [car])
+    monkeypatch.setattr(workflow, "front_door_landmark", lambda *_: None)
+    monkeypatch.setattr(workflow, "rear_plate_visible", lambda *_: True)
+    monkeypatch.setattr(workflow, "bike_offset", lambda _: None)
+    monkeypatch.setattr(workflow, "read_party_vitality", lambda _: SimpleNamespace(
+        active_slot=2, hp_fraction=.9, is_wiped=False))
+    monkeypatch.setattr(workflow, "selected_drive_row", lambda _: len(game.browser.input.held_log) >= 5)
+    monkeypatch.setattr(workflow, "_launch_locked_cruiser", AsyncMock(return_value={
+        "boarded": True, "f_to_throttle": .1}))
+
+    result = await workflow._approach_police_car(game, attempts=range(1, 5))
+
+    assert result["boarded"]
+    assert game.browser.input.held_log == [(side,.24), (side,.24), ("s",.25), (side,.40), ("w",.62)]
+    game.press.assert_awaited_once_with("f", settle=0)
+
+
+@pytest.mark.asyncio
 @pytest.mark.parametrize(("x", "key"), [(.518, "d"), (.0715, "a")])
 async def test_clipped_front_wheel_keeps_search_at_door(monkeypatch, x, key):
     game = _make_fake_game()
