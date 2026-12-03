@@ -44,8 +44,7 @@ def test_full_route_clears_bridge_drums_and_central_red_wall():
     assert min(y for _, y in shallows.points) <= .241
     assert 145 < routes.bearing_deg(bridge.points[1], bridge.points[2]) < 157
     for leg, obstacle, clearance in [(bridge, (.848,.313), .012), (south, (.493,.664), .015),
-                                     (legs[5], (.187,.209), .012), (legs[5], (.178,.300), .028),
-                                     (legs[13], (.615,.589), .013),
+                                     (legs[5], (.178,.300), .028),
                                      (legs[15], (.436,.446), .018), (legs[15], (.419,.538), .016),
                                      (legs[15], (.412,.558), .015), (legs[16], (.412,.558), .020),
                                      (legs[16], (.416,.578), .016), (legs[16], (.453,.596), .013)]:
@@ -197,60 +196,6 @@ async def test_northwest_shifts_on_first_southwest_pass_at_crates(monkeypatch, p
     monkeypatch.setattr(camp_drive.asyncio, "sleep", AsyncMock())
     with pytest.raises(RuntimeError, match=expected):
         await camp_drive.drive_leg(car, leg, (), leg.points.index(routes.CAMP_NORTHWEST_PIVOT), False, 2)
-
-
-@pytest.mark.parametrize(('point', 'heading', 'bounds'), [
-    ((.414, .402), 274., (220., 230.)),  # Leave enough room on the east side of the sign.
-    ((.435, .372), 170., (157., 160.)),  # Align again with the demonstrated stop.
-])
-async def test_northwest_reverse_steers_past_the_sign(monkeypatch, point, heading, bounds):
-    leg = routes.build_demo_route()[14]
-    car = camp_drive.CampCar(SimpleNamespace(), None, point, heading)
-    car.measure = AsyncMock(return_value='zero')
-    car.keys = AsyncMock(side_effect=RuntimeError('steer'))
-    monkeypatch.setattr(camp_drive.asyncio, 'sleep', AsyncMock())
-    with pytest.raises(RuntimeError, match='steer'):
-        await camp_drive.drive_leg(car, leg, (), len(leg.points) - 1, False, 2)
-    assert bounds[0] <= car.keys.await_args.args[0] <= bounds[1]
-    assert car.keys.await_args.kwargs == {'reverse': True}
-
-
-async def test_northwest_reverse_pulls_forward_when_the_rear_hits_the_sign(monkeypatch):
-    leg = routes.build_demo_route()[14]
-    car = camp_drive.CampCar(SimpleNamespace(ctx=SimpleNamespace(log=lambda _: None)), None, (.432, .382), 174.)
-    car.relocalize = AsyncMock()
-    elapsed = 0.
-    async def tick(_):
-        nonlocal elapsed
-        elapsed += 4.
-    async def measure(*, reverse):
-        assert reverse
-        if car.position[1] > .393:
-            raise RuntimeError('resumed reverse')
-        return 'zero'
-    async def pull(_car, aim, *, travel, seconds):
-        assert (aim, travel, seconds) == (160., .020, 3.5)
-        car.position = (.438, .399)
-    car.measure = measure
-    monkeypatch.setattr(camp_drive, 'time', SimpleNamespace(monotonic=lambda: elapsed))
-    monkeypatch.setattr(camp_drive.asyncio, 'sleep', tick)
-    monkeypatch.setattr(camp_drive, 'pull_forward_from_reverse', pull)
-    with pytest.raises(RuntimeError, match='resumed reverse'):
-        await camp_drive.drive_leg(car, leg, (), len(leg.points) - 1, False, 2)
-
-
-async def test_northwest_reverse_brakes_on_the_stop_line_with_lateral_error(monkeypatch):
-    leg = routes.build_demo_route()[14]
-    stop = len(leg.points) - 1
-    car = camp_drive.CampCar(SimpleNamespace(), None, (.436, .350), 164.)
-    car.measure = AsyncMock(return_value='10-19')
-    car.keys = AsyncMock()
-    car.wait_at_stop = AsyncMock(side_effect=RuntimeError('braked for map'))
-    monkeypatch.setattr(camp_drive.asyncio, 'sleep', AsyncMock())
-    with pytest.raises(RuntimeError, match='braked for map'):
-        await camp_drive.drive_leg(car, leg, (), stop, False, 2)
-    car.wait_at_stop.assert_awaited_once_with(leg, stop, allow_reverse_correction=True)
-    car.keys.assert_not_awaited()
 
 
 async def test_departing_northeast_bay_aims_outside_the_stone_before_accelerating(monkeypatch):
@@ -579,7 +524,7 @@ async def test_southeast_bridge_checks_the_parked_map_before_counting_stop(monke
     monkeypatch.setattr(camp_drive, "_brake_to_rest", AsyncMock(return_value=parked))
     lookup = AsyncMock(side_effect=[((.793, .745), 311.), ((.780, .717), 271.),
                                     ((.4532, .3946), 188.), ((.428, .374), 188.), ((.428, .374), 188.),
-                                    ((.445, .348), 164.), ((.426, .352), 188.), ((.467, .573), 82.), ((.610, .554), 2.)])
+                                    ((.426, .352), 188.), ((.467, .573), 82.), ((.610, .554), 2.)])
     monkeypatch.setattr(camp_drive, "vehicle_map_fix", lookup)
     monkeypatch.setattr(camp_drive.asyncio, "sleep", AsyncMock())
     game = SimpleNamespace(browser=SimpleNamespace(input=AsyncMock()), ctx=SimpleNamespace(log=lambda *_: None),
@@ -599,14 +544,6 @@ async def test_southeast_bridge_checks_the_parked_map_before_counting_stop(monke
     assert await car.wait_at_stop(northwest, index) is False
     with pytest.raises(TaskError, match="西北倒车未到示范的支路停点"):
         await car.wait_at_stop(northwest, index, allow_reverse_correction=False)
-    async def pull_from_side(parked_car, aim, *, travel, seconds):
-        assert parked_car.position == (.445, .348) and aim == 180.
-        assert parked_car.speed == 0. and camp_drive.time.monotonic() - parked_car.last_hud < 1.
-        assert travel == pytest.approx(.033) and seconds == 5.
-        parked_car.position = (.444, .376)
-    monkeypatch.setattr(camp_drive, 'pull_forward_from_reverse', pull_from_side)
-    car.speed, car.last_hud = 18., 0.
-    assert await car.wait_at_stop(northwest, index) is False
     assert len(game.camp_waits) == 1
     await car.wait_at_stop(northwest, len(northwest.points)-1)
     assert car.position == (.426, .352) and car.heading == 188.
@@ -637,19 +574,6 @@ async def test_demonstrated_circuit_does_not_replay_user_recording(monkeypatch):
                                                      parked_gate=gate, demonstrated=True)
     _, legs = drive.await_args.args
     assert legs[0].start == DOORSTEP.point and len(legs) == 17
-
-
-async def test_wanted_driver_after_the_stopped_map_closes(monkeypatch):
-    fixtures = Path(__file__).parent / 'fixtures/overworld_v2'
-    map_frame = cv2.imread(str(fixtures / 'gate_curve_world_map.png'))
-    wanted = cv2.resize(cv2.imread(str(fixtures / 'drive_off_camera.jpg')), (1920, 1080))
-    wanted[944:998, 900:1040] = cv2.imread(str(fixtures / 'west_row_zero_meter.png'))
-    monkeypatch.setattr(workflow.asyncio, 'sleep', AsyncMock())
-    for second, expected in [(wanted, True), (map_frame, False)]:
-        game = SimpleNamespace(frame=AsyncMock(side_effect=[SimpleNamespace(pixels=f) for f in (map_frame, second)]),
-                               texts=AsyncMock(return_value=[]))
-        assert await workflow._wanted_driver(game) is expected
-        assert game.frame.await_count == 2
 
 
 async def test_failed_recorded_circuit_keeps_only_reached_legs_and_clears_wanted(tmp_path, monkeypatch):

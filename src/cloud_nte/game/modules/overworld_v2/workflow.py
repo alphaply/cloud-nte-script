@@ -527,13 +527,9 @@ async def stage_set_camp_time(game, *, target_hour: int = 10, weather: str | Non
             if field_hud(reference(await game.frame(fresh=True))):
                 break
             continue
-        # The character can be visible on the road before the HUD fades in.
-        # An Escape during that transition reopens the phone.
-        if (await game.find("时间系统", TIME_TITLE_ROI, contains=True, fresh=False)
-                or await game.find("时间系统", PHONE_MENU_ROI, contains=True, fresh=False)):
-            await game.press("Escape", settle=.7)
-        else:
-            await asyncio.sleep(.35)
+        # Escape closes both the clock and the phone. The clock's visible ×
+        # has ignored mouse clicks in the cloud client even after the animation.
+        await game.press("Escape", settle=.7)
     else:
         await safe_abort(game, "map_not_ready", "调时后未确认已返回大世界",
                          evidence_label="overworld_v2_time_exit_failed")
@@ -1952,18 +1948,13 @@ async def stage_clear_wanted_via_tutorial(game, *, from_driver=False, from_wante
 
 
 async def _wanted_driver(game):
-    for attempt in range(2):
-        if attempt:
-            # The parked map can still be fading out on the first frame.
-            await asyncio.sleep(.4)
-        pixels = reference(await game.frame(fresh=True))
-        if not (stopped_police_meter(pixels) or police_driver_meter(pixels)
-                or police_driver_hud(await game.texts(DRIVE_HELP, fresh=False))):
-            continue
-        if (detect_wanted_state(pixels).active or (await _wanted_banner(game, pixels)).active
-                or await game.find("通缉状态", WANTED_BANNER_ROI, contains=True, fresh=True)):
-            return True
-    return False
+    pixels = reference(await game.frame(fresh=True))
+    if not (stopped_police_meter(pixels) or police_driver_meter(pixels)
+            or police_driver_hud(await game.texts(DRIVE_HELP, fresh=False))):
+        return False
+    if detect_wanted_state(pixels).active or (await _wanted_banner(game, pixels)).active:
+        return True
+    return bool(await game.find("通缉状态", WANTED_BANNER_ROI, contains=True, fresh=True))
 
 
 async def _clear_driver_danger(game, exc):

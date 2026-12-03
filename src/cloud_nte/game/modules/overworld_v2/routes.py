@@ -9,14 +9,13 @@ from typing import Literal, Sequence
 Point = tuple[float, float]
 Terrain = Literal["road", "water_crossing", "courtyard"]
 ROUTE_REVISION = "camp-red-20261130-13"
-DEMO_CIRCUIT_REVISION = "camp-doorstep-20261203-32"
+DEMO_CIRCUIT_REVISION = "camp-doorstep-20261203-30"
 CAMP_SOUTHEAST_BAY = (.609, .659)
 CAMP_NORTHEAST_BAY = (.661, .447)
 # The manual replay stopped on the approach at 05:45, selected R at the
 # wooden crates at 05:49 and backed past the bend sign to the fenced lane.
 CAMP_NORTHWEST_APPROACH = (.454, .402)
 CAMP_NORTHWEST_PIVOT = (.412, .398)
-CAMP_NORTHWEST_REVERSE_ENTRY = (.440, .374)
 CAMP_NORTHWEST_BAY = (.427, .352)
 CAMP_RAMP_TURN = (.394, .577)
 CAMP_RAMP_CREST = (.477, .576)
@@ -283,9 +282,9 @@ def build_demo_route(*, cruise_throttle_sec=.28, cruise_coast_sec=.22) -> list[R
                         (308, 50), (322, 56), (332, 66)))
     road("北路向西折返", ((332, 81), (304, 109), (276, 105), (266, 110), (248, 110),
                         (236, 103), (213, 108), (198, 99), (175, 99), (127, 112)))
-    # Turn left onto the dirt before the rock at (.187,.209). Farther downhill
-    # the lane runs west of the tree at (.178,.300).
-    road("西侧内环低口", ((118, 115), (109, 123), (101, 135), (90, 150), (82, 160), (80, 175), (79, 192), (73, 234),
+    # On the southbound ridge the dirt is to the driver's right (west).
+    # The previous straight grazed the grass and tree at (.18,.30).
+    road("西侧内环低口", ((118, 111), (107, 118), (98, 127), (87, 144), (82, 160), (80, 175), (79, 192), (73, 234),
                         (79, 244), (75, 279), (100, 304), (106, 322), (106, 336)))
     road("北侧浅滩入口", ((127, 316), (145, 309), (153, 282), (156, 252), (165, 224), (166, 204),
                         (166, 191), (191, 167), (221, 157), (252, 154), (288, 129), (322, 152), (328, 160)))
@@ -308,10 +307,9 @@ def build_demo_route(*, cruise_throttle_sec=.28, cruise_coast_sec=.22) -> list[R
                      (.481,.651), (.497,.644), (.519,.642), (.545,.642), (.566,.645),
                      (.588,.641), (.602,.634), (.602,.617),
                      CAMP_SOUTHEAST_BAY], "courtyard")
-    # Leave the southeast bay to the west of the lamp at (.615,.589).
     # Pass the red building on the dirt between the left rubble (.604,.451)
     # and the right verge (.624,.460). Turn west only after clearing both.
-    add("中央东北角", [(.601,.590), (.610,.552), (.611,.498), (.6115,.472), (.6165,.443),
+    add("中央东北角", [(.611,.609), (.610,.552), (.611,.498), (.6115,.472), (.6165,.443),
                      (.613,.432), (.603,.430), CAMP_NORTHEAST_BAY], "courtyard")
     # Leaving the reverse bay, the demonstration stayed on the right half of
     # the westbound dirt lane until the rubble and wooden post were behind it.

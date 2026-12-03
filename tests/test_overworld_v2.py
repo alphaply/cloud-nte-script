@@ -3429,22 +3429,20 @@ def test_police_car_temporal_rejects_static_background_and_detects_flashing_stro
 
 
 @pytest.mark.asyncio
-async def test_camp_time_closes_visible_menus_and_waits_through_the_hud_fade(monkeypatch):
+async def test_camp_time_retries_escape_until_the_overworld_is_visible(monkeypatch):
     game = _make_fake_game()
     world = iter((False, True, False, False, False, True, True))
     monkeypatch.setattr(workflow, "field_hud", lambda _: next(world))
     title = TextHit("时间系统", .99, .2, .2, .05, .05)
     confirm = TextHit("确认", .99, .88, .92, .05, .05)
-    # Clock still open, character visible without a HUD, then the phone home
-    # screen. Escape on the middle frame would reopen the phone.
-    game.find.side_effect = [title, confirm, title, None, None, None, title]
+    game.find.side_effect = [title, confirm]
     game.texts.return_value = [TextHit("14:00", .99, .5, .47, .1, .1)]
 
     result = await workflow.stage_set_camp_time(game, target_hour=14)
 
     assert result["observed_time"] == [14, 0]
     assert result["confirmed"] is True
-    assert game.press.await_count == 2
+    assert game.press.await_count == 3
     assert all(call.args == ("Escape",) and call.kwargs == {"settle": .7} for call in game.press.await_args_list)
     game.tap.assert_not_awaited()
     game.wait_text.assert_not_awaited()
