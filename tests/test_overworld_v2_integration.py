@@ -31,6 +31,7 @@ from cloud_nte.web.account_activity import activity_summary, game_day
 def test_overworld_v2_settings_defaults_and_validation():
     assert OverworldV2Settings is RoutineConfig.model_fields["overworld_v2"].annotation
     defaults = OverworldV2Settings()
+    assert defaults.team_slot is None and defaults.canhong_slot == 1
     assert defaults.wanted_method == "npc_attack"
     assert defaults.include_northwest is False
     assert defaults.cruise_throttle_sec == 0.28
@@ -51,6 +52,10 @@ def test_overworld_v2_settings_defaults_and_validation():
     assert custom.target_camp_hour == 0
 
     for bad_kwargs in (
+        {"team_slot": 7},
+        {"team_slot": 0},
+        {"canhong_slot": 0},
+        {"canhong_slot": 5},
         {"wanted_method": "ramming"},
         {"cruise_throttle_sec": 0.04},
         {"cruise_throttle_sec": 2.1},
@@ -87,9 +92,10 @@ def test_overworld_v2_registered_alongside_original_overworld(client, account):
 
     inst = ModuleInstance(
         kind="overworld_v2",
-        params={"overworld_v2": {"wanted_method": "npc_attack", "include_northwest": True}},
+        params={"overworld_v2": {"wanted_method": "npc_attack", "include_northwest": True, "team_slot": 5, "canhong_slot": 3}},
     )
     resolved = module_config(RoutineConfig(), inst)
+    assert (resolved.overworld_v2.team_slot, resolved.overworld_v2.canhong_slot) == (5, 3)
     assert resolved.overworld_v2.wanted_method == "npc_attack"
     assert resolved.overworld_v2.include_northwest is True
 

@@ -2671,14 +2671,16 @@ async def test_patrol_triggers_one_g_and_immediate_search_then_confirms_boarding
 
 
 @pytest.mark.asyncio
-async def test_stealth_uses_g_on_the_road_without_crossing_or_turning(monkeypatch):
+@pytest.mark.parametrize("slot", [1, 3])
+async def test_stealth_uses_g_on_the_road_without_crossing_or_turning(monkeypatch, slot):
     game = _make_fake_game()
+    game.police_pickup_member = (slot, "残虹")
     import time
     game.police_star_at = time.monotonic() - 14.7
     game.police_road_at = time.monotonic() - 3.
     monkeypatch.setattr(workflow, "find_cruiser", lambda *args: None)
     game.texts.side_effect = AssertionError("按 G 前不读取警察交互")
-    monkeypatch.setattr(workflow, "read_party_vitality", lambda _: SimpleNamespace(active_slot=1, hp_fraction=.9, is_wiped=False))
+    monkeypatch.setattr(workflow, "read_party_vitality", lambda _: SimpleNamespace(active_slot=slot, hp_fraction=.9, is_wiped=False))
     monkeypatch.setattr(workflow, "detect_wanted_state", lambda _: SimpleNamespace(active=True))
     turn = AsyncMock()
     monkeypatch.setattr(workflow, "_turn_camera_deg", turn)
@@ -2697,7 +2699,7 @@ async def test_second_member_trial_approaches_seen_vehicle_without_using_g(monke
     import time
     game = _make_fake_game()
     game.police_star_at = time.monotonic()-8
-    game.police_trial_member = (2, "安魂曲")
+    game.police_pickup_member = (2, "安魂曲")
     car = vision.PoliceCarDetection((.75,.62),(.58,.44,.34,.36),15.,.12,.95,0,0,0)
     monkeypatch.setattr(workflow, "find_cruiser", lambda *_: car)
     monkeypatch.setattr(workflow, "detect_wanted_state", lambda _: SimpleNamespace(active=True))
@@ -3197,6 +3199,31 @@ async def test_full_run_and_survey_entrypoints(monkeypatch):
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("name", ["残虹", "薄荷"])
+async def test_configured_police_party_verifies_only_its_preset_and_member(monkeypatch, name):
+    from cloud_nte.game.common.party import PartyPanel
+
+    game = _make_fake_game()
+    monkeypatch.setattr(workflow, "open_party", AsyncMock(return_value=PartyPanel(4, True)))
+    focus = AsyncMock(return_value=PartyPanel(5, False))
+    monkeypatch.setattr(workflow, "focus_preset", focus)
+    enable = AsyncMock()
+    monkeypatch.setattr(workflow, "enable_selected", enable)
+    monkeypatch.setattr(workflow, "close_party", AsyncMock())
+    monkeypatch.setattr(workflow, "read_party", AsyncMock(return_value={"slot": 5, "members": ["翳", "早雾", name]}))
+    settings = workflow.OverworldV2Defaults(team_slot=5, canhong_slot=3)
+    if name == "残虹":
+        await workflow.verify_canhong_party(game, settings)
+        assert workflow.pickup_member(game) == (3, "残虹")
+        enable.assert_awaited_once()
+    else:
+        with pytest.raises(TaskError, match="第 5 队未读到 3 号位残虹"):
+            await workflow.verify_canhong_party(game, settings)
+        enable.assert_not_awaited()
+    focus.assert_awaited_once_with(game, 5)
+
+
+@pytest.mark.asyncio
 async def test_stage_prepare_recovers_from_detention_and_skips_redundant_teleport(monkeypatch):
     from cloud_nte.game.modules.overworld_v2 import detention
 
@@ -3239,7 +3266,7 @@ async def test_stage_prepare_cancels_revive_prompt_and_teleports_before_switchin
 
     assert result["arrival"] == "演训场南侧电话亭"
     assert sequence.mock_calls == [call.cancel("取消", (.18, .58, .36, .22), timeout=4),
-                                   call.teleport(game, teleport=True), call.party(game), call.switch(game)]
+                                   call.teleport(game, teleport=True), call.party(game, None), call.switch(game)]
 
 
 @pytest.mark.asyncio

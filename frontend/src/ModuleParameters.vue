@@ -82,8 +82,10 @@ function addGift() {
       </details>
     </template>
     <template v-else-if="kind==='overworld_v2'">
-      <p class="helper">请先激活废弃演训场南侧电话亭，并在一支预设队伍的 1 号位编入残虹。到公路停车点下车后接近飞鸟，触发一星，再按 G 隐身取车。</p>
+      <p class="helper">请先激活废弃演训场南侧电话亭。选好游戏内的预设队伍和残虹所在的位置，到站后会核对并切到残虹。</p>
       <div class="field-grid">
+        <label>使用队伍<NSelect v-model:value="model.overworld_v2.team_slot" clearable placeholder="自动查找" :options="Array.from({length:6},(_,i)=>({label:`第 ${i+1} 队`,value:i+1}))"/></label>
+        <label>残虹位置<NSelect v-model:value="model.overworld_v2.canhong_slot" :options="Array.from({length:4},(_,i)=>({label:`${i+1} 号位`,value:i+1}))"/></label>
         <label>取车失败重试次数<NInputNumber v-model:value="model.overworld_v2.max_pickup_retries" :min="0" :max="2" :precision="0"/></label>
         <label>营地调时目标（小时）<NInputNumber v-model:value="model.overworld_v2.target_camp_hour" :min="0" :max="23"/></label>
       </div>

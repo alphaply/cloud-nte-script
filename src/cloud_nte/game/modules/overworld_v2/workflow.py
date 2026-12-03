@@ -151,6 +151,8 @@ class OverworldV2Defaults:
     max_stuck_retries: int = 3
     max_pickup_retries: int = 2
     target_camp_hour: int = 10
+    team_slot: int | None = None
+    canhong_slot: int = 1
 
 
 def get_settings(config: Any) -> OverworldV2Defaults:
@@ -159,6 +161,8 @@ def get_settings(config: Any) -> OverworldV2Defaults:
     if raw is None:
         return OverworldV2Defaults()
     return OverworldV2Defaults(
+        team_slot=getattr(raw, "team_slot", None),
+        canhong_slot=getattr(raw, "canhong_slot", 1),
         wanted_method="npc_attack",
         cruise_throttle_sec=float(getattr(raw, "cruise_throttle_sec", 0.28)),
         cruise_coast_sec=float(getattr(raw, "cruise_coast_sec", 0.22)),
@@ -280,7 +284,7 @@ async def wait_at_central_parking(game, leg, position):
 
 
 def pickup_member(game):
-    return getattr(game, "police_trial_member", None) or (1, "残虹")
+    return getattr(game, "police_pickup_member", None) or (1, "残虹")
 
 
 async def select_pickup_member(game):
@@ -294,12 +298,19 @@ async def select_pickup_member(game):
     await safe_abort(game, "overworld_v2_character_unconfirmed", f"未确认{name}已在场")
 
 
-async def verify_canhong_party(game):
+async def verify_canhong_party(game, settings=None):
+    if settings is None:
+        from cloud_nte.core.models import OverworldV2Settings
+
+        config = getattr(game.ctx, "routine_config", None) or {}
+        settings = OverworldV2Settings.model_validate(config.get("overworld_v2", {}))
+    member = settings.canhong_slot
     state = await open_party(game)
     current = [state.slot] if state.active and state.slot else []
+    presets = [settings.team_slot] if settings.team_slot else dict.fromkeys([*current, *range(1, len(SLOT_Y) + 1)])
     observed = {}
     try:
-        for slot in dict.fromkeys([*current, *range(1, len(SLOT_Y) + 1)]):
+        for slot in presets:
             state = await focus_preset(game, slot)
             try:
                 party = await read_party(game, require_full=False, require_active=state.active, slot=slot)
@@ -308,32 +319,34 @@ async def verify_canhong_party(game):
                     raise
                 continue
             observed[slot] = party["members"]
-            if party["members"][:1] != ["残虹"]:
+            if party["members"][member-1:member] != ["残虹"]:
                 continue
             if not state.active:
                 await enable_selected(game, state)
                 party = await read_party(game, require_full=False, require_active=True, slot=slot)
-                if party["members"][:1] != ["残虹"]:
-                    await safe_abort(game, "overworld_v2_canhong_mismatch", "启用后未确认首位残虹",
+                if party["members"][member-1:member] != ["残虹"]:
+                    await safe_abort(game, "overworld_v2_canhong_mismatch", f"启用第 {slot} 队后未确认 {member} 号位残虹",
                                      state={"party": party})
             await game.capture_evidence("combat_party", fresh=False)
             break
         else:
-            await safe_abort(game, "overworld_v2_canhong_mismatch", "现有编队未读到首位残虹",
+            target = f"第 {settings.team_slot} 队" if settings.team_slot else "现有编队"
+            await safe_abort(game, "overworld_v2_canhong_mismatch", f"{target}未读到 {member} 号位残虹",
                              evidence_label="police_party_mismatch", state={"presets": observed})
     except TaskError as error:
         if error.code.startswith(("party_", "combat_party_", "overworld_v2_canhong_")):
             await close_party(game)
         raise
     await close_party(game)
-    await _log(game, f"已核对第 {party['slot']} 队，1 号位残虹")
+    game.police_pickup_member = member, "残虹"
+    await _log(game, f"已核对第 {party['slot']} 队，{member} 号位残虹")
     return party
 
 
-async def stage_prepare(game, *, trial_slot=None) -> dict:
+async def stage_prepare(game, *, trial_slot=None, settings=None) -> dict:
     """Stage 1: teleport to the south phone booth before activating Canhong."""
     await _log(game, f"传送演训场南侧电话亭，到站后核对当前队伍的 {trial_slot} 号位" if trial_slot
-               else "传送演训场南侧电话亭，到站后核对首位残虹的编队")
+               else "传送演训场南侧电话亭，到站后核对残虹的队伍和号位")
     await game.dismiss_reward()
     if await game.find("使用复活道具", (.25, .16, .50, .16), fresh=True, score=.90):
         await game.click_text("取消", (.18, .58, .36, .22), timeout=4)
@@ -372,10 +385,10 @@ async def stage_prepare(game, *, trial_slot=None) -> dict:
         members = party["members"]
         if len(members) < trial_slot or not members[trial_slot-1] or members[trial_slot-1] == "残虹":
             raise TaskError("overworld_v2_trial_member_missing", "未确认该位置的非残虹角色", details={"party": party})
-        game.police_trial_member = trial_slot, members[trial_slot-1]
+        game.police_pickup_member = trial_slot, members[trial_slot-1]
         await _log(game, f"本轮实测第 {party['slot']} 队 {trial_slot} 号位{members[trial_slot-1]}直接取车")
     else:
-        party = await verify_canhong_party(game)
+        party = await verify_canhong_party(game, settings)
     await select_pickup_member(game)
     result = {"detention": detention_info, "party": party, "phone": phone, "arrival": "演训场南侧电话亭"}
     if trial_slot:
@@ -857,7 +870,7 @@ async def stage_observe_stealth(game):
     pixels = reference(frame)
     party = read_party_vitality(pixels)
     slot, name = pickup_member(game)
-    direct = slot != 1
+    direct = name != "残虹"
     if not (detect_wanted_state(pixels).active or (await _wanted_banner(game, pixels)).active) or party.active_slot != slot:
         await safe_abort(game, "overworld_v2_stealth_precondition", f"路肩未确认{name}和通缉星")
     seen = None
@@ -1152,7 +1165,7 @@ async def _approach_police_car(game, *, attempts=None, to_camp=False):
     stop_reason = "未能确认警车驾驶位"
     last_side = patrol_side or -1
     initial_hp = getattr(game, "police_approach_hp", None)
-    pickup_slot, _ = pickup_member(game)
+    pickup_slot, pickup_name = pickup_member(game)
     game.police_approach_hp = None
     minimum_hp = last_hp = initial_hp
     hp_samples = int(initial_hp is not None)
@@ -1312,7 +1325,7 @@ async def _approach_police_car(game, *, attempts=None, to_camp=False):
                 if result:
                     return result
                 continue
-            if pickup_slot == 1 and party.active_slot == 1 and time.monotonic()-last_g_at >= 2 and stealth_ready(pixels):
+            if pickup_name == "残虹" and party.active_slot == pickup_slot and time.monotonic()-last_g_at >= 2 and stealth_ready(pixels):
                 await ctl.hold("g", .08)
                 last_g_at = time.monotonic()
                 g_recasts += 1
@@ -1922,7 +1935,7 @@ async def run(game, config) -> StepResult:
 
     async def acquire():
         current["stage"] = "prepare"
-        prep = await stage_prepare(game)
+        prep = await stage_prepare(game, settings=settings)
         if prep.get("phone") == "locked":
             return None
         current["stage"] = "flag"
@@ -2392,7 +2405,7 @@ async def acceptance_round(game, cmd):
         exc.details["report"] = path.name
         raise
     finally:
-        game.police_trial_member = None
+        game.police_pickup_member = None
         await game.browser.input.release()
 
 

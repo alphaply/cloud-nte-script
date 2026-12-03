@@ -12,6 +12,8 @@ from cloud_nte.core.schemas import StrictModel
 class OverworldV2Settings(StrictModel):
     """Configuration for police-car overworld patrol (overworld_v2)."""
 
+    team_slot: int | None = Field(default=None, ge=1, le=6)
+    canhong_slot: int = Field(default=1, ge=1, le=4)
     wanted_method: Literal["npc_attack"] = "npc_attack"
     include_northwest: bool = False
     cruise_throttle_sec: float = Field(default=0.28, ge=0.05, le=2.0)

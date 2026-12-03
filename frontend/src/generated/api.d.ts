@@ -1679,6 +1679,13 @@ export interface components {
          * @description Configuration for police-car overworld patrol (overworld_v2).
          */
         OverworldV2Settings: {
+            /** Team Slot */
+            team_slot?: number | null;
+            /**
+             * Canhong Slot
+             * @default 1
+             */
+            canhong_slot: number;
             /**
              * Wanted Method
              * @default npc_attack
