@@ -1,3 +1,4 @@
+FROM node:24.23.0-bookworm-slim AS playwright-node
 FROM node:22.14.0-bookworm-slim AS web
 WORKDIR /web
 COPY frontend/package.json frontend/package-lock.json ./
@@ -26,6 +27,11 @@ COPY src ./src
 COPY README.md ./
 RUN --mount=type=cache,target=/root/.cache/uv uv sync --frozen --extra vision --no-dev
 COPY --from=web /web/dist ./frontend/dist
+# The Python Playwright driver runs in its own Node process. Pin the runtime
+# independently of its protocol package and the project's full Chrome binary.
+COPY --from=playwright-node /usr/local/bin/node /opt/playwright/bin/node
+ENV PLAYWRIGHT_NODEJS_PATH=/opt/playwright/bin/node
+RUN .venv/bin/playwright --version
 ARG BUILD_SHA=development
 ARG APP_VERSION=0.1.0
 ENV CLOUD_NTE_BUILD_SHA=${BUILD_SHA}
