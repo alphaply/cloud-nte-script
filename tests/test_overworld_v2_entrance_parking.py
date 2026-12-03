@@ -56,24 +56,26 @@ async def test_upper_tree_backoff_confirms_location_and_actual_motion(monkeypatc
     monkeypatch.setattr(doorstep, "_brake_to_rest", AsyncMock())
     retreat = AsyncMock()
     monkeypatch.setattr(driving, "recover_from_stuck", retreat)
-    assert await doorstep._back_from_upper_tree(game) == ((.461, 1.128), 48.)
+    assert await doorstep._back_from_slope_tree(game) == ((.461, 1.128), 48.)
     assert maps.await_count == 2 and retreat.await_count == 1
     assert game.gate_map_phase == "driving" and game.gate_obstacle_recoveries[0]["before"] == (.484, 1.123)
 
 
-async def test_gate_side_tree_reverses_toward_dirt_road_from_measured_pose(monkeypatch):
+@pytest.mark.parametrize(("start", "cleared", "turn", "seconds"), [
+    (((.50097, 1.08704), 48.5), ((.490, 1.099), 72.), 31.5, 2.),
+    (((.350, 1.166), 15.), ((.345, 1.181), 38.), 80., 1.6),
+])
+async def test_slope_tree_reverses_toward_open_ground_from_measured_pose(monkeypatch, start, cleared, turn, seconds):
     from cloud_nte.game.modules.overworld_v2 import doorstep, driving
 
     game = SimpleNamespace(browser=SimpleNamespace(input=AsyncMock()), gate_obstacle_recoveries=[],
                            ctx=SimpleNamespace(log=lambda _: None))
-    start = ((.50097, 1.08704), 48.5)
-    cleared = ((.490, 1.099), 72.)
     monkeypatch.setattr(doorstep, "vehicle_map_fix", AsyncMock(side_effect=[start, cleared]))
     monkeypatch.setattr(doorstep, "_brake_to_rest", AsyncMock())
     retreat = AsyncMock()
     monkeypatch.setattr(driving, "recover_from_stuck", retreat)
-    assert await doorstep._back_from_upper_tree(game) == cleared
-    retreat.assert_awaited_once_with(game, 1, turn_error=31.5, reverse_sec=2.)
+    assert await doorstep._back_from_slope_tree(game) == cleared
+    retreat.assert_awaited_once_with(game, 1, turn_error=turn, reverse_sec=seconds)
 
 
 @pytest.mark.parametrize(("point", "heading", "passes"), [

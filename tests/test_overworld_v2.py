@@ -3,7 +3,7 @@ from __future__ import annotations
 import asyncio
 import math
 from types import SimpleNamespace
-from unittest.mock import AsyncMock, Mock, call
+from unittest.mock import ANY, AsyncMock, Mock, call
 
 import numpy as np
 import pytest
@@ -3266,7 +3266,34 @@ async def test_stage_prepare_cancels_revive_prompt_and_teleports_before_switchin
 
     assert result["arrival"] == "演训场南侧电话亭"
     assert sequence.mock_calls == [call.cancel("取消", (.18, .58, .36, .22), timeout=4),
-                                   call.teleport(game, teleport=True), call.party(game, None), call.switch(game)]
+                                   call.teleport(game, teleport=True), call.party(game, ANY), call.switch(game)]
+    assert sequence.party.call_args.args[1].canhong_slot == 1
+
+
+@pytest.mark.asyncio
+async def test_selected_field_slot_uses_confirmed_member_without_a_canhong_search(monkeypatch):
+    from cloud_nte.game.modules.overworld_v2 import detention
+
+    game = _make_fake_game()
+    monkeypatch.setattr(detention, "detention_entry", AsyncMock(return_value=False))
+    monkeypatch.setattr(workflow, "clear_quest", AsyncMock())
+    monkeypatch.setattr(workflow, "phone_gate", AsyncMock(return_value="active"))
+    party = AsyncMock(return_value={"slot": 4, "members": ["残虹", "安魂曲", "早雾", "黑羽"]})
+    monkeypatch.setattr(workflow, "prepare_combat_party", party)
+    monkeypatch.setattr(workflow, "select_pickup_member", AsyncMock())
+    result = await workflow.stage_prepare(game, settings=workflow.OverworldV2Defaults(team_slot=4, field_member_slot=2))
+    party.assert_awaited_once_with(game, 4)
+    assert workflow.pickup_member(game) == (2, "安魂曲")
+    assert result["field_member"]["name"] == "安魂曲"
+
+
+@pytest.mark.asyncio
+async def test_direct_approach_closes_measured_gap_and_stops_on_feiniao_prompt(monkeypatch):
+    game = _make_fake_game()
+    game.texts.side_effect = [[], [TextHit("飞鸟", .98, .62, .55, .06, .03)]]
+    monkeypatch.setattr(workflow, "melee_flag_offset", lambda _: (-20.9, .7))
+    _, moves, near = await workflow.close_to_feiniao(game, _blank_frame())
+    assert near and moves == [("w", 3.2)]
 
 
 @pytest.mark.asyncio

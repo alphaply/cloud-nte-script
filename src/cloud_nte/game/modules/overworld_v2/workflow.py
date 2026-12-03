@@ -14,7 +14,7 @@ from typing import Any, Literal
 import cv2
 import numpy as np
 
-from cloud_nte.game.common.party import SLOT_Y, close_party, enable_selected, focus_preset, open_party, read_party
+from cloud_nte.game.common.party import SLOT_Y, close_party, enable_selected, focus_preset, open_party, prepare_combat_party, read_party
 from cloud_nte.game.common.results import StepResult, complete, skip
 from cloud_nte.game.common.visual import GameFrame, normalized_text
 from cloud_nte.game.modules.overworld.overworld_field import field_hud, minimap
@@ -153,6 +153,7 @@ class OverworldV2Defaults:
     target_camp_hour: int = 10
     team_slot: int | None = None
     canhong_slot: int = 1
+    field_member_slot: int | None = None
 
 
 def get_settings(config: Any) -> OverworldV2Defaults:
@@ -163,6 +164,7 @@ def get_settings(config: Any) -> OverworldV2Defaults:
     return OverworldV2Defaults(
         team_slot=getattr(raw, "team_slot", None),
         canhong_slot=getattr(raw, "canhong_slot", 1),
+        field_member_slot=getattr(raw, "field_member_slot", None),
         wanted_method="npc_attack",
         cruise_throttle_sec=float(getattr(raw, "cruise_throttle_sec", 0.28)),
         cruise_coast_sec=float(getattr(raw, "cruise_coast_sec", 0.22)),
@@ -298,12 +300,7 @@ async def select_pickup_member(game):
     await safe_abort(game, "overworld_v2_character_unconfirmed", f"未确认{name}已在场")
 
 
-async def verify_canhong_party(game, settings=None):
-    if settings is None:
-        from cloud_nte.core.models import OverworldV2Settings
-
-        config = getattr(game.ctx, "routine_config", None) or {}
-        settings = OverworldV2Settings.model_validate(config.get("overworld_v2", {}))
+async def verify_canhong_party(game, settings):
     member = settings.canhong_slot
     state = await open_party(game)
     current = [state.slot] if state.active and state.slot else []
@@ -344,8 +341,14 @@ async def verify_canhong_party(game, settings=None):
 
 
 async def stage_prepare(game, *, trial_slot=None, settings=None) -> dict:
-    """Stage 1: teleport to the south phone booth before activating Canhong."""
-    await _log(game, f"传送演训场南侧电话亭，到站后核对当前队伍的 {trial_slot} 号位" if trial_slot
+    """Teleport to the south phone booth, confirm the preset and switch to the field member."""
+    if settings is None:
+        from cloud_nte.core.models import OverworldV2Settings
+
+        config = getattr(game.ctx, "routine_config", None) or {}
+        settings = OverworldV2Settings.model_validate(config.get("overworld_v2", {}))
+    member_slot = trial_slot or settings.field_member_slot
+    await _log(game, f"传送演训场南侧电话亭，到站后核对出场角色 {member_slot} 号位" if member_slot
                else "传送演训场南侧电话亭，到站后核对残虹的队伍和号位")
     await game.dismiss_reward()
     if await game.find("使用复活道具", (.25, .16, .50, .16), fresh=True, score=.90):
@@ -376,23 +379,22 @@ async def stage_prepare(game, *, trial_slot=None, settings=None) -> dict:
     if phone == "locked":
         return {"detention": detention_info, "phone": phone, "arrival": None}
 
-    if trial_slot:
-        state = await open_party(game)
-        try:
-            party = await read_party(game, require_active=True, slot=state.slot)
-        finally:
-            await close_party(game)
+    if member_slot:
+        party = await prepare_combat_party(game, settings.team_slot)
         members = party["members"]
-        if len(members) < trial_slot or not members[trial_slot-1] or members[trial_slot-1] == "残虹":
-            raise TaskError("overworld_v2_trial_member_missing", "未确认该位置的非残虹角色", details={"party": party})
-        game.police_pickup_member = trial_slot, members[trial_slot-1]
-        await _log(game, f"本轮实测第 {party['slot']} 队 {trial_slot} 号位{members[trial_slot-1]}直接取车")
+        if len(members) < member_slot or not members[member_slot-1]:
+            raise TaskError("overworld_v2_member_missing", f"第 {party['slot']} 队未读到 {member_slot} 号位角色", details={"party": party})
+        name = members[member_slot-1]
+        if trial_slot and name == "残虹":
+            raise TaskError("overworld_v2_trial_member_missing", "该位置是残虹，请选队内其他角色实测", details={"party": party})
+        game.police_pickup_member = member_slot, name
+        await _log(game, f"已核对第 {party['slot']} 队，{member_slot} 号位{name}")
     else:
         party = await verify_canhong_party(game, settings)
     await select_pickup_member(game)
     result = {"detention": detention_info, "party": party, "phone": phone, "arrival": "演训场南侧电话亭"}
-    if trial_slot:
-        result["field_member"] = {"slot": trial_slot, "name": members[trial_slot-1],
+    if member_slot:
+        result["field_member"] = {"slot": member_slot, "name": name,
                                   "scene": await game.capture_evidence(f"police_field_member_{time.time_ns()}", fresh=True, required=True)}
     if inherited_wanted is not None:
         result["inherited_wanted"] = inherited_wanted
@@ -621,6 +623,25 @@ async def walk_from_parking(game):
         await ctl.hold(key, seconds)
 
 
+async def close_to_feiniao(game, pixels):
+    # The recorded final walk moves the minimap flag about 3.5 px per second.
+    # The prompt fixes a character-independent fighting spot, even behind bushes.
+    steps = []
+    for attempt in range(4):
+        if _has_npc_interact(await game.texts((.56, .49, .15, .15))):
+            return pixels, steps, True
+        offset = melee_flag_offset(pixels)
+        if attempt == 3 or offset is None or max(map(abs, offset)) <= 6:
+            break
+        key = jump_direction(offset, "w")
+        seconds = min(3.2, (max(map(abs, offset)) - 4) / 3.5)
+        await game.browser.input.hold(key, seconds)
+        steps.append((key, round(seconds, 2)))
+        await asyncio.sleep(.16)
+        pixels = reference(await game.frame(fresh=True))
+    return pixels, steps, False
+
+
 async def stage_trigger_wanted(game, *, method="npc_attack", from_parking=True, align_endpoint=False):
     if method != "npc_attack":
         raise ValueError("警车版仅支持 npc_attack")
@@ -648,25 +669,35 @@ async def stage_trigger_wanted(game, *, method="npc_attack", from_parking=True, 
         if active:
             await safe_abort(game, "overworld_v2_already_wanted", "开始跳攻前已有通缉星")
         corrections = []
-        resume_at_bird = align_endpoint and _has_npc_interact(await game.texts(INTERACT_ROI, fresh=True))
-        if from_parking or (align_endpoint and not resume_at_bird):
-            # The fixed walk already reaches melee range. One short closing step
-            # is enough here; later jumps keep steering toward the flag.
-            offset = melee_flag_offset(pixels)
-            if offset is not None and max(map(abs, offset)) > 14:
-                key = jump_direction(offset, "s")
-                seconds = min(.40, (max(map(abs, offset)) - 10) * .04)
-                await ctl.hold(key, seconds)
-                corrections.append((key, round(seconds, 2)))
-                pixels = reference(await game.frame(fresh=True))
-            await _log(game, f"固定步行结束，近旗补步 {len(corrections)} 次，直接跳攻")
+        name = pickup_member(game)[1]
+        direct = name != "残虹"
+        near_prompt = not from_parking and not align_endpoint
+        approach = {"flag_at_walk_end": melee_flag_offset(pixels)}
+        if from_parking or align_endpoint:
+            if direct:
+                pixels, corrections, near_prompt = await close_to_feiniao(game, pixels)
+            else:
+                near_prompt = align_endpoint and _has_npc_interact(await game.texts(INTERACT_ROI, fresh=True))
+                offset = approach["flag_at_walk_end"]
+                if not near_prompt and offset is not None and max(map(abs, offset)) > 14:
+                    key = jump_direction(offset, "s")
+                    seconds = min(.40, (max(map(abs, offset)) - 10) * .04)
+                    await ctl.hold(key, seconds)
+                    corrections.append((key, round(seconds, 2)))
+                    pixels = reference(await game.frame(fresh=True))
+        approach.update(steps=list(corrections), named_interaction=near_prompt,
+                        flag_at_attack=melee_flag_offset(pixels))
+        if direct:
+            approach["scene"] = await game.capture_evidence(f"police_{token}_attack_position", fresh=False, required=True)
+        await _log(game, f"近旗补步 {len(corrections)} 次，" + ("已看到飞鸟交互" if near_prompt else "按小地图旗标就位"))
         from cloud_nte.game.combat.basic_attack import basic_attack
         from cloud_nte.game.combat.combat_capture import VideoTileSource
 
         source = VideoTileSource(game, capture_key="__ntePoliceJump")
         source.set_extra_regions({"corner": (0, 0, 275, 290)}, include_combat=False)
         origin = melee_minimap(pixels)
-        start_offset = melee_flag_offset(pixels) or (0, 0)
+        anchored = direct and near_prompt
+        start_offset = (0, 0) if anchored else melee_flag_offset(pixels) or (0, 0)
         offset = start_offset
         async def watch_star():
             nonlocal offset
@@ -682,21 +713,21 @@ async def stage_trigger_wanted(game, *, method="npc_attack", from_parking=True, 
                     if state.active:
                         game.police_star_at = time.monotonic()
                         return state.stars
-                    offset = melee_flag_offset(corner)
+                    offset = None if anchored else melee_flag_offset(corner)
                     if offset is None:
                         drift = melee_offset(origin, corner)
                         offset = tuple(a+b for a,b in zip(start_offset, drift)) if drift is not None else None
                 await asyncio.sleep(.06)
 
-        name = pickup_member(game)[1]
         await _log(game, f"已到攻击位置，{name}开始连续跳 A")
         monitor = asyncio.create_task(watch_star())
         direction = "s"
         count = 0
+        attack_started = time.monotonic()
         try:
             next_progress = time.monotonic() + 5
             last_correction_at = -3
-            while not monitor.done():
+            while not monitor.done() and (not direct or time.monotonic() - attack_started < 50):
                 if time.monotonic() >= next_progress:
                     await _log(game, f"{name}已跳攻 {count} 次，尚未确认一星，继续攻击")
                     next_progress = time.monotonic() + 5
@@ -713,8 +744,12 @@ async def stage_trigger_wanted(game, *, method="npc_attack", from_parking=True, 
                     corrections.append((key, round(seconds, 2)))
                     last_correction_at = count
                     continue
-                direction = jump_direction(offset, direction)
-                await ctl.key_down(direction)
+                # A jump attack already moves some characters. Stay on the confirmed
+                # spot until the minimap actually shows drift.
+                steer = not direct or (offset is not None and max(map(abs, offset)) > 4)
+                if steer:
+                    direction = jump_direction(offset, direction)
+                    await ctl.key_down(direction)
                 try:
                     await ctl.hold("Space", .06)
                     await asyncio.sleep(.08)
@@ -723,7 +758,8 @@ async def stage_trigger_wanted(game, *, method="npc_attack", from_parking=True, 
                     await basic_attack(game, .055)
                     count += 1
                 finally:
-                    await ctl.key_up(direction)
+                    if steer:
+                        await ctl.key_up(direction)
                 await asyncio.wait({monitor}, timeout=.28)
             if not monitor.done():
                 await asyncio.wait({monitor}, timeout=.45)
@@ -741,9 +777,13 @@ async def stage_trigger_wanted(game, *, method="npc_attack", from_parking=True, 
             if active:
                 game.police_star_at = time.monotonic()
         if not active:
-            await safe_abort(game, "overworld_v2_wanted_unconfirmed", "跳攻后未确认一星", state={"npc": npc})
+            await safe_abort(game, "overworld_v2_wanted_unconfirmed", "飞鸟跳攻后未确认一星，已停止攻击",
+                             state={"npc": npc, "jump_attacks": count, "approach": approach, "last_offset": offset})
+        attack_seconds = round(time.monotonic() - attack_started, 2)
         result = await _return_from_feiniao(game, token, method, npc, count, stars)
         result["endpoint_corrections"] = corrections
+        result["approach"] = approach
+        result["attack_seconds"] = attack_seconds
         return result
     finally:
         await ctl.release()
@@ -1232,19 +1272,21 @@ async def _approach_police_car(game, *, attempts=None, to_camp=False):
                 continue
             previous_video = video
             party = read_party_vitality(pixels)
+            driver_ready = selected_drive_row(pixels)
             if party.active_slot == pickup_slot and party.hp_fraction is not None:
                 last_hp = party.hp_fraction
                 hp_samples += 1
                 initial_hp = last_hp if initial_hp is None else initial_hp
                 minimum_hp = min(initial_hp if minimum_hp is None else minimum_hp, last_hp)
-                if initial_hp - last_hp > .06:
+                can_enter_now = pickup_name != "残虹" and driver_ready and unconfirmed_f == 0 and last_hp >= .55
+                if initial_hp - last_hp > .06 and not can_enter_now:
                     if low_hp:
                         await safe_abort(game, "overworld_v2_boarding_damage", "靠车时连续两帧确认同一角色生命下降，结束取车并消星",
                                          state={"slot": pickup_slot, "initial_hp": initial_hp, "hp": last_hp})
                     low_hp = True
                     continue
             low_hp = False
-            if selected_drive_row(pixels):
+            if driver_ready:
                 decision = {"seconds": round(elapsed, 2), "selected_drive": True, "box": last_box}
                 decisions.append(decision)
                 result = await enter(decision, frame, started + elapsed)
@@ -1425,7 +1467,7 @@ async def _approach_police_car(game, *, attempts=None, to_camp=False):
                 if top+height >= .69:
                     # W passes the rear corner towards the front door when the avatar is alongside.
                     if min(abs(.5-left), abs(.5-right)) <= .14:
-                        rear_move = ("w", .24)
+                        rear_move = ("w", .62 if pickup_name != "残虹" and source is not None else .24)
                     elif left < .5 < right:
                         rear_move = ("a" if .5-left < right-.5 else "d", .24)
             passed_car = False
@@ -2063,8 +2105,8 @@ async def acceptance_round(game, cmd):
     import json
 
     trial_slot = cmd.get("trial_member_slot")
-    if trial_slot is not None and (type(trial_slot) is not int or trial_slot not in (2, 3, 4)):
-        raise TaskError("invalid_config", "队内其他角色实测位置须为 2、3 或 4")
+    if trial_slot is not None and (type(trial_slot) is not int or trial_slot not in (1, 2, 3, 4)):
+        raise TaskError("invalid_config", "队内其他角色实测位置须为 1 至 4")
     round_started = time.monotonic()
     vehicle_maps_at_start = getattr(game, "vehicle_map_opens", 0)
     directory = game.ctx.artifact_dir
@@ -2108,7 +2150,7 @@ async def acceptance_round(game, cmd):
         vehicle_hit = game.police_vehicle_damage or {}
         hp = result.get("boarding_hp") or {}
         role_damage = True if failure.get("code") == "overworld_v2_boarding_damage" else None
-        if role_damage is None and hp.get("slot") == (trial_slot or 1) and hp.get("samples", 0) >= 2 and hp["initial"] - hp["last"] <= .06:
+        if role_damage is None and hp.get("slot") == pickup_member(game)[0] and hp.get("samples", 0) >= 2 and hp["initial"] - hp["last"] <= .06:
             role_damage = False
         result["safety"] = {"vehicle_damage_observed": bool(vehicle_hit), "vehicle_damage_evidence": vehicle_hit.get("scene"),
                             "character_damage_confirmed": role_damage,
@@ -2205,7 +2247,7 @@ async def acceptance_round(game, cmd):
                 result["milestones_utc_epoch"][name] = epoch_offset + stamp
         if g_at is not None and "g_to_driver_seconds" in result:
             result["phone_to_driver_seconds"] = round(g_at-phone_at + result["g_to_driver_seconds"], 3)
-        elif trial_slot and getattr(game, "police_seated_at", None) is not None:
+        elif getattr(game, "police_seated_at", None) is not None:
             result["phone_to_driver_seconds"] = round(game.police_seated_at-phone_at, 3)
         result["consecutive"] = 1 + int(preceding.get("consecutive", 0))
         save("boarded")

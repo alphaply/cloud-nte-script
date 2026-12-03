@@ -25,13 +25,13 @@ from .vision import (
     police_driver_meter,
 )
 
-DOORSTEP_ROUTE = "south-gate-doorstep-west-7"
+DOORSTEP_ROUTE = "south-gate-doorstep-west-8"
 # The third drive turned from the yellow centre line here. Its approach leaves
 # a lane of turning room before the right shoulder, even from an angled pickup.
 ROAD_TURN = (.150, 1.646)
 # The successful approaches passed north of the first tree, then east of the
 # second trunk at (.501, 1.087) before straightening on the gate's dirt road.
-SLOPE = ((.102, 1.466), (.302, 1.194), (.426, 1.143), (.461, 1.123),
+SLOPE = ((.102, 1.466), (.302, 1.217), (.355, 1.191), (.426, 1.143), (.461, 1.123),
          (.485, 1.106), (.505, 1.092), (.519, 1.080), (.5237, 1.059), DOORSTEP.point)
 MAP_UNITS_PER_KMH_SECOND = .00084
 # The arrow covers the gate icon on the final straight. At a .013 margin the
@@ -112,11 +112,15 @@ def _course(stage, point, heading):
     return "门前", bearing_deg(point, _slope_aim(point)), min(35., max(9., ahead * 300.))
 
 
-def _upper_bend(point):
-    return .445 < point[0] < .53 and 1.08 < point[1] < 1.17
+def _slope_obstacle(point):
+    if .320 < point[0] < .385 and 1.145 < point[1] < 1.197:
+        return "middle_tree"
+    if .445 < point[0] < .53 and 1.08 < point[1] < 1.17:
+        return "upper_bend"
+    return None
 
 
-async def _back_from_upper_tree(game):
+async def _back_from_slope_tree(game):
     from .driving import recover_from_stuck
 
     await game.browser.input.release()
@@ -124,10 +128,14 @@ async def _back_from_upper_tree(game):
     game.gate_map_phase = "recovery"
     try:
         before, heading = await vehicle_map_fix(game)
-        if not _upper_bend(before):
+        obstacle = _slope_obstacle(before)
+        if not obstacle:
             return None
         near_gate_tree = before[0] >= .489 and before[1] <= 1.104
-        if near_gate_tree:
+        if obstacle == "middle_tree":
+            game.ctx.log("地图已确认坡中斜树位置，倒出车头后从树的东南侧接回上坡路")
+            await recover_from_stuck(game, 1, turn_error=angle_diff_deg(95., heading), reverse_sec=1.6)
+        elif near_gate_tree:
             game.ctx.log("门外树旁已核对车位，先直退，倒挡后段把车头转向右侧土路")
             await recover_from_stuck(game, 1, turn_error=angle_diff_deg(80., heading), reverse_sec=2.)
         else:
@@ -135,7 +143,7 @@ async def _back_from_upper_tree(game):
             await recover_from_stuck(game, 1, turn_error=angle_diff_deg(0., heading),
                                      reverse_sec=1.2, steer_while_reversing=True)
         point, new_heading = await vehicle_map_fix(game)
-        game.gate_obstacle_recoveries.append({"obstacle": "upper_bend", "before": before, "after": point,
+        game.gate_obstacle_recoveries.append({"obstacle": obstacle, "before": before, "after": point,
                                              "heading_before": heading, "heading_after": new_heading})
         if distance(before, point) < .006:
             return None
@@ -156,7 +164,7 @@ async def _drive_slope(game, launch):
     started = previous = last_yaw = last_speed = last_log = time.monotonic()
     last_moving = started
     last_driver = started
-    upper_tree_retry = False
+    recovered_obstacles = set()
     trace = game.gate_approach_fixes
     try:
         while time.monotonic() - started < 65.:
@@ -202,17 +210,18 @@ async def _drive_slope(game, launch):
             if speed > 5.:
                 last_moving = now
             if now - last_moving > 3.2 and "w" in ctl.held:
-                if not upper_tree_retry and _upper_bend(point):
-                    upper_tree_retry = True
-                    settled = await _back_from_upper_tree(game)
+                obstacle = _slope_obstacle(point)
+                if obstacle and obstacle not in recovered_obstacles:
+                    recovered_obstacles.add(obstacle)
+                    settled = await _back_from_slope_tree(game)
                     if settled is not None:
                         point, heading = settled
                         speed = 0.
                         previous = last_moving = last_driver = last_yaw = last_speed = time.monotonic()
                         continue
-                    if game.gate_obstacle_recoveries:
+                    if game.gate_obstacle_recoveries and game.gate_obstacle_recoveries[-1]["obstacle"] == obstacle:
                         fix = game.gate_obstacle_recoveries[-1]
-                        raise TaskError("overworld_v2_road_stalled", "门外树旁倒车后未取得足够间距",
+                        raise TaskError("overworld_v2_road_stalled", "上坡树旁倒车后未取得足够间距",
                                         details={"position": fix["after"], "map_pose": {
                                             "position": fix["after"], "heading": fix["heading_after"]}})
                 raise TaskError("overworld_v2_road_stalled", "持续给油仍停在原地", details={"position": point})

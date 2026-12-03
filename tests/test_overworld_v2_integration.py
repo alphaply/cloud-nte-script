@@ -56,6 +56,8 @@ def test_overworld_v2_settings_defaults_and_validation():
         {"team_slot": 0},
         {"canhong_slot": 0},
         {"canhong_slot": 5},
+        {"field_member_slot": 0},
+        {"field_member_slot": 5},
         {"wanted_method": "ramming"},
         {"cruise_throttle_sec": 0.04},
         {"cruise_throttle_sec": 2.1},

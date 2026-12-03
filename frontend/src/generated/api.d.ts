@@ -1686,6 +1686,8 @@ export interface components {
              * @default 1
              */
             canhong_slot: number;
+            /** Field Member Slot */
+            field_member_slot?: number | null;
             /**
              * Wanted Method
              * @default npc_attack
