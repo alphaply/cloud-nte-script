@@ -60,7 +60,7 @@ async def test_wrapped_map_description_keeps_cost_on_its_verified_row(monkeypatc
         with pytest.raises(TaskError) as error:
             await navigation.goto_domain(game, target)
         assert error.value.code == "domain_cost_unreadable"
-        game.click_text.assert_awaited_once_with("经验及甲硬币", (0.1, 0.11, 0.88, 0.09))
+        game.click_text.assert_awaited_once_with("经验及甲硬币", navigation.GUIDE_DOMAIN_TABS)
     else:
         result = await navigation.goto_domain(game, target)
         assert result["reward_cost"] == 40 and result["stamina"] == 200

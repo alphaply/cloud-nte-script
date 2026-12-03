@@ -6,7 +6,7 @@ import time
 from dataclasses import dataclass
 
 from cloud_nte.game.common.movement import DirectionHold, _motion_sample
-from cloud_nte.game.common.visual import VisualGame, normalized_text
+from cloud_nte.game.common.visual import GUIDE_DOMAIN_TABS, VisualGame, normalized_text
 from cloud_nte.game.modules.stamina.catalog import canonical_target_name
 from cloud_nte.planning.routine import CATEGORY_LABELS, FarmTarget
 from cloud_nte.runtime.browser import TaskError
@@ -357,7 +357,7 @@ async def read_stamina(game: VisualGame, region=(0.77, 0.01, 0.14, 0.08)) -> tup
 
 async def select_guide_target(game: VisualGame, target: FarmTarget) -> str:
     tab = "经验及甲硬币" if target.category in EXP_TARGETS else CATEGORY_LABELS[target.category]
-    await game.click_text(tab, (0.1, 0.11, 0.88, 0.09))
+    await game.click_text(tab, GUIDE_DOMAIN_TABS)
     wanted = canonical_target_name(target.category, target.target_name) or EXP_TARGETS.get(
         target.category
     )
@@ -476,7 +476,7 @@ async def goto_domain(game: VisualGame, target: FarmTarget) -> dict:
         # The ordinary domains share a portal per tab. The specific challenge
         # is selected and rechecked in open_domain_entry, after interacting.
         tab = "经验及甲硬币" if target.category in EXP_TARGETS else CATEGORY_LABELS[target.category]
-        await game.click_text(tab, (0.1, 0.11, 0.88, 0.09))
+        await game.click_text(tab, GUIDE_DOMAIN_TABS)
         await game.scroll(-1200, x=0.57, y=0.61, settle=.6)
         for attempt in range(3):
             if attempt:

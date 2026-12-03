@@ -44,6 +44,30 @@ async def test_lost_video_keeps_last_verified_game_frame_and_failure_stage(monke
     site.exit_game.assert_awaited_once()
 
 
+@pytest.mark.parametrize("map_ready", [True, False])
+async def test_plan_with_unclear_resource_tabs_only_starts_after_returning_to_world(monkeypatch, map_ready):
+    site = SimpleNamespace(open=AsyncMock(), require_identity=AsyncMock(), enter_game=AsyncMock(),
+                           ready_balance=AsyncMock(return_value={"free_minutes": 30}), exit_game=AsyncMock())
+    monkeypatch.setattr(runner, "CloudSite", lambda _: site)
+    monkeypatch.setattr(tasks, "enter_world", AsyncMock())
+    browser = SimpleNamespace(input=SimpleNamespace(release=AsyncMock()))
+    ctx = tasks.TaskContext(browser, "12345", lambda _: None, lambda _: None)
+    ctx.plan_config = {"modules": [{"kind": "overworld_v2"}]}
+    game = SimpleNamespace(guide=AsyncMock(side_effect=TaskError("game_page_not_recognized", "标签不清")),
+                           ensure_map=AsyncMock(side_effect=None if map_ready else TaskError("map_not_ready", "未返回")),
+                           capture_evidence=AsyncMock(), evidence={}, step_results=[])
+    monkeypatch.setattr(runner, "VisualGame", lambda _: game)
+    operation = AsyncMock(return_value={"status": "succeeded"})
+    result = await runner.run_game(ctx, runner.RoutineParams(timeout_seconds=120), operation)
+    game.ensure_map.assert_awaited_once()
+    if map_ready:
+        assert result["status"] == "succeeded"
+        operation.assert_awaited_once()
+    else:
+        assert result["code"] == "map_not_ready"
+        operation.assert_not_awaited()
+
+
 async def test_step_failure_captures_required_screenshot_even_when_diagnostics_disabled(
     monkeypatch, tmp_path
 ):

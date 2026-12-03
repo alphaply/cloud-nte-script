@@ -16,6 +16,7 @@ if TYPE_CHECKING:
 
 Region = tuple[float, float, float, float]
 FULL: Region = (0, 0, 1, 0.98)  # Exclude the bottom game UID from normal OCR.
+GUIDE_DOMAIN_TABS: Region = (.10, .075, .88, .125)
 
 
 def normalized_text(text: str) -> str:
@@ -612,7 +613,7 @@ class VisualGame:
             "domains": ["经验及甲硬币", "异象巡礼"],
         }
         if page == "domains":
-            await self.wait_text(expected[page], (0.1, 0.11, 0.88, 0.09), contains=True)
+            await self.wait_text(expected[page], GUIDE_DOMAIN_TABS, contains=True)
         else:
             await self.wait_text(expected[page], contains=True)
 

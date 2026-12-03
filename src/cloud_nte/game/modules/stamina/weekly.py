@@ -7,7 +7,7 @@ from dataclasses import asdict
 from datetime import datetime, timezone
 
 from cloud_nte.game.common.results import complete, skip
-from cloud_nte.game.common.visual import normalized_text
+from cloud_nte.game.common.visual import GUIDE_DOMAIN_TABS, normalized_text
 from cloud_nte.game.modules.stamina.availability import (
     can_skip,
     record_fallback,
@@ -35,7 +35,7 @@ async def read_allowance(game) -> int:
     from cloud_nte.web.account_activity import observe_resource
 
     await game.guide("domains")
-    await game.click_text("异象巡礼", (0.1, 0.11, 0.88, 0.09))
+    await game.click_text("异象巡礼", GUIDE_DOMAIN_TABS)
     for attempt in range(3):
         hits = await game.texts((0.41, 0.195, 0.3, 0.065), fresh=True)
         count = parse_allowance([hit.text for hit in hits if hit.score >= 0.8])

@@ -449,13 +449,13 @@ async def run_game(ctx, params, operation, *, recover_detention=False):
             if getattr(ctx, "plan_config", None):
                 from cloud_nte.game.common.navigation import read_stamina
 
-                await game.guide("domains")
                 try:
+                    await game.guide("domains")
                     await read_stamina(game)
                 except TaskError as exc:
-                    if exc.code != "stamina_unreadable":
+                    if exc.code not in {"stamina_unreadable", "game_page_not_recognized"}:
                         raise
-                    ctx.log("本次体力采样未读清，领取奖励前会重新核对")
+                    ctx.log("本次体力采样未读清，先返回大世界；领取奖励前会重新核对")
                 await game.ensure_map()
             result = await operation(game, config)
             result["evidence"] = game.evidence

@@ -372,13 +372,14 @@ async def reward_probe(game, command):
 
 
 async def domain_catalog(game, command):
+    from cloud_nte.game.common.visual import GUIDE_DOMAIN_TABS
     from cloud_nte.planning.routine import CATEGORY_LABELS
 
     category = command["category"]
     if category not in {"arc", "ability", "console"}:
         raise ValueError("Only material guides are supported")
     await game.guide("domains")
-    await game.click_text(CATEGORY_LABELS[category], (0.1, 0.11, 0.88, 0.09))
+    await game.click_text(CATEGORY_LABELS[category], GUIDE_DOMAIN_TABS)
     await game.scroll(-1500, x=0.88, y=0.64, settle=1)
     hits = await game.texts((0.415, 0.25, 0.19, 0.54), fresh=True)
     return {"category": category, "visible_labels": [h.text for h in hits if h.score >= 0.85]}
