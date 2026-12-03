@@ -30,7 +30,8 @@ COPY --from=web /web/dist ./frontend/dist
 # The Python Playwright driver runs in its own Node process. Pin the runtime
 # independently of its protocol package and the project's full Chrome binary.
 COPY --from=playwright-node /usr/local/bin/node /opt/playwright/bin/node
-ENV PLAYWRIGHT_NODEJS_PATH=/opt/playwright/bin/node
+COPY --chmod=755 packaging/docker/playwright-node.sh /opt/playwright/bin/driver-node
+ENV PLAYWRIGHT_NODEJS_PATH=/opt/playwright/bin/driver-node
 RUN .venv/bin/playwright --version
 ARG BUILD_SHA=development
 ARG APP_VERSION=0.1.0
