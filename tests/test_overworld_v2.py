@@ -4115,6 +4115,30 @@ async def test_direct_pickup_steps_past_the_nearest_rear_corner_after_stalling(m
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize(("stealth", "mirror"), [(False, False), (False, True), (True, False)])
+async def test_rear_wheel_stays_on_the_walk_to_the_door_only_during_direct_pickup(monkeypatch, stealth, mirror):
+    game = _make_fake_game()
+    slot = 1 if stealth else 2
+    game.police_pickup_member = (slot, "残虹" if stealth else "安魂曲")
+    # Consecutive boxes in the recording as the player clears the bumper.
+    cars = []
+    for x, y, w, h in [(.5459, .4357, .3011, .3278), (.5602, .325, .4393, .6582)]:
+        left = 1. - x - w if mirror else x
+        cars.append(vision.PoliceCarDetection((left+w/2, y+h/2), (left, y, w, h), 0., w*h, .95, 0, 0, 0))
+    monkeypatch.setattr(workflow, "find_cruiser", Mock(side_effect=cars))
+    monkeypatch.setattr(workflow, "vehicle_candidates", lambda _: [])
+    monkeypatch.setattr(workflow, "front_door_landmark", lambda *_: None)
+    monkeypatch.setattr(workflow, "rear_plate_visible", lambda _, car: car is cars[0])
+    monkeypatch.setattr(workflow, "read_party_vitality", lambda _: SimpleNamespace(
+        active_slot=slot, hp_fraction=.90, is_wiped=False))
+    monkeypatch.setattr(workflow, "selected_drive_row", lambda _: len(game.browser.input.held_log) == 2)
+    monkeypatch.setattr(workflow, "_launch_locked_cruiser", AsyncMock(return_value={"boarded":True, "f_to_throttle":.1}))
+    result = await workflow._approach_police_car(game, attempts=range(1,4))
+    assert game.browser.input.held_log == [("w",.24), ("d",.16) if stealth else ("w",.44)]
+    assert result["boarded"] and bool(result["decisions"][1].get("following_rear_wheel")) is not stealth
+
+
+@pytest.mark.asyncio
 @pytest.mark.parametrize(("x", "key"), [(.518, "d"), (.0715, "a")])
 async def test_clipped_front_wheel_keeps_search_at_door(monkeypatch, x, key):
     game = _make_fake_game()

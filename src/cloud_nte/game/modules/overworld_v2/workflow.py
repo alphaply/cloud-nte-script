@@ -1211,6 +1211,7 @@ async def _approach_police_car(game, *, attempts=None, to_camp=False):
     last_g_at = g_at or float("-inf")
     g_recasts = 0
     flank_key = None
+    rear_flank = None
     scan_count = 0
     road_step = None
     previous_video = None
@@ -1404,6 +1405,7 @@ async def _approach_police_car(game, *, attempts=None, to_camp=False):
                 await _log(game, "G 隐身图标已就绪，已补按 G")
             if car is None:
                 pending_motion = None
+                rear_flank = None
                 stalled = 0
                 if last_car is not None and misses == 0:
                     lost += 1
@@ -1500,6 +1502,17 @@ async def _approach_police_car(game, *, attempts=None, to_camp=False):
                         rear_move = ("a" if .5-left < right-.5 else "d", .24)
                     elif min(abs(.5-left), abs(.5-right)) <= .14:
                         rear_move = ("w", .62 if not stealth and source is not None else .24)
+            if not stealth:
+                if rear_move and rear_move[0] == "w":
+                    rear_flank = ("d" if car.center[0] > .5 else "a", elapsed)
+                elif (clipped_side and rear_flank and clipped_side == rear_flank[0]
+                      and elapsed - rear_flank[1] <= 2.2 and rear_move is None):
+                    # The near rear wheel can fill the frame and hide the plate.
+                    # Continue alongside the same side until the front door appears.
+                    rear_move = ("w", .44)
+                    decision["following_rear_wheel"] = True
+                else:
+                    rear_flank = None
             passed_car = False
             if pending_motion is not None:
                 dx = car.center[0] - pending_motion.center[0]
@@ -1558,6 +1571,7 @@ async def _approach_police_car(game, *, attempts=None, to_camp=False):
             if stalled >= 2:
                 # Back clear of the body before changing the approach angle.
                 stalled = 0
+                rear_flank = None
                 if rear_move and not stealth:
                     side = "d" if car.center[0] < .5 else "a"
                     moves = [("s", .25), (side, .40), ("w", .62)]
