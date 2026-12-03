@@ -222,10 +222,15 @@ class CampCar:
             if leg.points[index] == CAMP_NORTHWEST_BAY and distance(self.position, CAMP_NORTHWEST_BAY) > .012:
                 x, y = self.position
                 tx, ty = CAMP_NORTHWEST_BAY
-                if allow_reverse_correction and abs(x - tx) <= .020 and ty + .004 < y <= ty + .052:
+                if allow_reverse_correction and abs(x - tx) <= .020 and ty + .014 < y <= ty + .052:
                     self.game.ctx.log(f"西北支路还没倒到停点，从停车地图 {x:.3f},{y:.3f} 接着倒")
                     self.reset_clock()
                     return False
+                if allow_reverse_correction and abs(x - tx) <= .026 and ty - .025 <= y <= ty + .014:
+                    self.game.ctx.log(f"西北停车地图 {x:.3f},{y:.3f}，前移留出横向对正空间")
+                    await pull_forward_from_reverse(self, 180., travel=ty + .029 - y, seconds=5.)
+                    if self.position[1] >= ty + .017:
+                        return False
                 raise TaskError("overworld_v2_reverse_off_lane", "西北倒车未到示范的支路停点",
                                 details={**stop, "position": self.position, "target": CAMP_NORTHWEST_BAY,
                                          "leg_index": leg.index, "waypoint_index": index})
@@ -377,7 +382,10 @@ async def drive_leg(car, leg, following, first, final, retries):
             # the exact pivot at steering lock made two circles in round 23.
             ready_to_back = (point[0] <= target[0] + .006 and distance(point, target) <= .019
                              and abs(angle_diff_deg(222., car.heading)) <= 22.)
-        if ready_to_back or passed_bend(point, points[index-1], target, exit_point, radius):
+        # At (.436,.350) the bumper had crossed the stop line while the car
+        # was still east of the point. Continuing to reverse took it to y=.271.
+        at_reverse_stop_line = target == CAMP_NORTHWEST_BAY and point[1] <= target[1] + .003
+        if ready_to_back or at_reverse_stop_line or passed_bend(point, points[index-1], target, exit_point, radius):
             if target in CAMP_BRIDGE_MARKERS:
                 events.append({"name": CAMP_BRIDGE_MARKERS[target], "point": point, "time": time.time()})
             if pivot:
@@ -598,10 +606,12 @@ async def drive_leg(car, leg, following, first, final, retries):
         if backing:
             # Successful reverses pass east of the sign before lining up with
             # the marked stop. A straight line from the crates clips the post.
-            entering_lane = target == CAMP_NORTHWEST_BAY and point[1] > .384
+            northwest_bay = target == CAMP_NORTHWEST_BAY
+            entering_lane = northwest_bay and point[1] > .384
             reverse_target = CAMP_NORTHWEST_REVERSE_ENTRY if entering_lane else target
             offset = angle_diff_deg(bearing_deg(point, reverse_target) + 180., reverse_heading)
-            aim = reverse_heading + max(-24., min(48. if entering_lane else 24., offset))
+            limit = 50. if northwest_bay else 24.
+            aim = reverse_heading + max(-limit, min(limit, offset))
             if target == CAMP_NORTHEAST_BAY and car.speed < 4. and point[0] < .630:
                 aim = car.heading
         if ramp and index >= 5 and .568 <= point[1] <= .584:
