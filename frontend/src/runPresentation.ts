@@ -5,7 +5,14 @@ export function isBlankEvent(event: RunEvent): boolean {
 }
 
 function drivingSample(event: RunEvent): boolean {
-  return /^营内 \d+\.\d+，车位 |^营内停车地图复核 |^放大地图视野已稳定，已重新读取车位和车头$/.test(event.message)
+  return /^(?:营内 \d+\.\d+|公路直行|帐篷西侧向北|上坡|门前)，车位 /.test(event.message)
+    || /^营内停车地图复核 |^放大地图视野已稳定，已重新读取车位和车头$/.test(event.message)
+    || /^靠车已执行 [WASD] |^移动后车框横移 |^画面已确认镜头移动，路景横移 |^镜头输入已发送，目标向/.test(event.message)
+}
+
+export function eventHeadline(event: RunEvent): string {
+  const leg = /^巡场 (\d+\/\d+) 已到(.+?)，用时 ([\d.]+) 秒，驾驶操作 \d+ 次，途中大地图复核 \d+ 次$/.exec(event.message)
+  return leg ? `巡场 ${leg[1]} · ${leg[2]} · ${leg[3]} 秒` : event.message
 }
 
 export function coordinatePair(value: unknown): string | null {

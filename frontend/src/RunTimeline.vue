@@ -2,7 +2,7 @@
 import { computed, nextTick, ref, watch } from 'vue'
 import { NButton } from 'naive-ui'
 import { apiPath, type RunEvent } from './api'
-import { diagnosticEvent, isBlankEvent, routeEventSummary } from './runPresentation'
+import { diagnosticEvent, eventHeadline, isBlankEvent, routeEventSummary } from './runPresentation'
 import EventFields from './EventFields.vue'
 
 const props = defineProps<{ events: RunEvent[]; diagnostic: boolean; visible: boolean; runId?: string }>()
@@ -132,16 +132,17 @@ watch(
         <time>{{ new Date(event.created_at * 1000).toLocaleTimeString('zh-CN', { hour12: false }) }}</time>
         <div class="stage-body">
           <div class="stage-head">
-            <span class="stage-msg">{{ event.message }}</span>
+            <span class="stage-msg">{{ eventHeadline(event) }}</span>
             <span v-if="phaseBadge(event)" class="phase-badge">{{ phaseBadge(event) }}</span>
           </div>
           <span v-if="routeEventSummary(event)" class="route-summary">{{ routeEventSummary(event) }}</span>
           <div v-if="eventScreenshots(event).length" class="shot-links">
             <a v-for="shot in eventScreenshots(event)" :key="shot.filename" :href="shot.url" target="_blank" rel="noopener">{{ shot.label }}</a>
           </div>
-          <details v-if="visibleDetails(event)" class="stage-details" @toggle="toggleDetails(event.id, $event)">
+          <details v-if="visibleDetails(event) || eventHeadline(event) !== event.message" class="stage-details" @toggle="toggleDetails(event.id, $event)">
             <summary>诊断详情</summary>
-            <EventFields v-if="expanded.has(event.id)" :value="visibleDetails(event)!"/>
+            <p v-if="expanded.has(event.id) && eventHeadline(event) !== event.message">{{event.message}}</p>
+            <EventFields v-if="expanded.has(event.id) && visibleDetails(event)" :value="visibleDetails(event)!"/>
             <div v-if="expanded.has(event.id) && eventScreenshots(event).length" class="stage-shots">
             <figure v-for="shot in eventScreenshots(event)" :key="shot.filename" class="stage-shot">
               <a :href="shot.url" target="_blank" rel="noopener">
