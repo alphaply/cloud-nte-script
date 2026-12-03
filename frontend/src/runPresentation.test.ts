@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest'
 import type { RunEvent } from './api'
-import { collectCombatReports, diagnosticEvent, durationLabel, loadRunEvents, mergeRunEvents, runtimeMetrics } from './runPresentation'
+import { collectCombatReports, diagnosticEvent, durationLabel, loadRunEvents, mergeRunEvents, routeEventSummary, runtimeMetrics } from './runPresentation'
 
 function event(id:number, message='运行指标', details:Record<string,unknown>={}, level='info'): RunEvent {
   return {id,run_id:'test',created_at:id,level,message,details}
@@ -8,6 +8,16 @@ function event(id:number, message='运行指标', details:Record<string,unknown>
 const combat={elapsed_seconds:35.5,attack_clicks:24,skill_inputs:8,performance:{hud_frames:130,capture_ms:{p95:20}}}
 
 describe('run presentation',()=>{
+  it('summarizes a blocked waypoint and keeps the entire driving trace in diagnostics',()=>{
+    const samples=Array.from({length:250},(_,i)=>event(i+1,'营内 17.5，车位 0.454,0.645，车头 116°'))
+    const blocked=event(252,'巡场受阻',{details:{leg_index:17,waypoint_index:5,position:[.454025,.644938],target:[.479,.651]}},'error')
+    const stop=event(251,'示范停点 15.12，停稳等 6 秒')
+    const logs=mergeRunEvents(samples,[stop,blocked])
+    expect(logs.filter(diagnosticEvent)).toHaveLength(250)
+    expect(logs.filter(e=>!diagnosticEvent(e))).toEqual([stop,blocked])
+    expect(routeEventSummary(blocked)).toBe('第 17 段 · 第 5 个路点 · 车位 (0.454, 0.645)')
+    expect(routeEventSummary(stop)).toBe('')
+  })
   it('shows milestones even when a run produced more than 500 OCR samples',async()=>{
     const events=[event(1,'开始：体力'),...Array.from({length:598},(_,i)=>event(i+2,'运行指标',{ocr_ms:i})),event(600,'体力失败',{},'error')]
     let loaded:RunEvent[]=[]

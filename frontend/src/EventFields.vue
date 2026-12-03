@@ -1,5 +1,6 @@
 <script setup lang="ts">
 import { computed } from 'vue'
+import { coordinatePair } from './runPresentation'
 const props = withDefaults(defineProps<{ value: Record<string, any>; depth?: number }>(), { depth: 0 })
 const labels: Record<string, string> = {
   step: '模块',
@@ -78,6 +79,12 @@ const labels: Record<string, string> = {
   capacity: '上限',
   source: '来源',
   route: '路线',
+  leg_index: '路段',
+  leg_name: '路段名称',
+  waypoint_index: '路点',
+  position: '车位',
+  target: '目标位置',
+  map_pose: '停车地图读数',
   game_day: '游戏日',
   total_points: '总点位',
   run_battles: '本轮战斗',
@@ -157,9 +164,9 @@ function format(value: any) {
 <template>
   <div class="event-fields">
     <template v-for="[key, val] in entries" :key="key">
-      <div v-if="typeof val !== 'object'" class="event-field">
+      <div v-if="typeof val !== 'object' || (['position','target'].includes(key) && coordinatePair(val))" class="event-field">
         <span>{{ labels[key] || key }}</span>
-        <b>{{ format(val) }}</b>
+        <b>{{ typeof val === 'object' ? coordinatePair(val) : format(val) }}</b>
       </div>
       <div v-else-if="depth < 3 && Object.keys(val).length" class="event-group">
         <div class="event-group-title">

@@ -4,11 +4,28 @@ export function isBlankEvent(event: RunEvent): boolean {
   return !(event.message || '').trim() && !Object.keys(event.details || {}).length
 }
 
+function drivingSample(event: RunEvent): boolean {
+  return /^营内 \d+\.\d+，车位 |^营内停车地图复核 |^放大地图视野已稳定，已重新读取车位和车头$/.test(event.message)
+}
+
+export function coordinatePair(value: unknown): string | null {
+  if (!Array.isArray(value) || value.length !== 2 || !value.every(n => typeof n === 'number' && Number.isFinite(n))) return null
+  return `(${value[0].toFixed(3)}, ${value[1].toFixed(3)})`
+}
+
+export function routeEventSummary(event: RunEvent): string {
+  const d = event.details?.details as Record<string, unknown> | undefined
+  if (!d || typeof d.leg_index !== 'number') return ''
+  const point = typeof d.waypoint_index === 'number' ? `第 ${d.waypoint_index} 个路点` : ''
+  const position = coordinatePair(d.position)
+  return [`第 ${d.leg_index} 段`, point, position && `车位 ${position}`].filter(Boolean).join(' · ')
+}
+
 export function diagnosticEvent(event: RunEvent): boolean {
   if (['error', 'warning'].includes(event.level)) return false
   return event.level === 'debug' || event.message === '运行指标' ||
     !!event.details.runtime_metrics || !!event.details.combat_event ||
-    event.message.startsWith('排轴输入：')
+    event.message.startsWith('排轴输入：') || drivingSample(event)
 }
 
 // Keep every milestone and battle summary; cap only verbose samples in memory.
@@ -19,7 +36,7 @@ export function mergeRunEvents(current: RunEvent[], incoming: RunEvent[]): RunEv
   }
   const ordered = [...byId.values()].sort((a, b) => a.id - b.id)
   let diagnostics = 0
-  return ordered.reverse().filter(event => !diagnosticEvent(event) || ++diagnostics <= 200).reverse()
+  return ordered.reverse().filter(event => !diagnosticEvent(event) || drivingSample(event) || ++diagnostics <= 200).reverse()
 }
 
 export async function loadRunEvents(

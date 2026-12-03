@@ -2,7 +2,7 @@
 import { computed, nextTick, ref, watch } from 'vue'
 import { NButton } from 'naive-ui'
 import { apiPath, type RunEvent } from './api'
-import { diagnosticEvent, isBlankEvent } from './runPresentation'
+import { diagnosticEvent, isBlankEvent, routeEventSummary } from './runPresentation'
 import EventFields from './EventFields.vue'
 
 const props = defineProps<{ events: RunEvent[]; diagnostic: boolean; visible: boolean; runId?: string }>()
@@ -11,6 +11,13 @@ const entries = computed(() =>
 )
 const list = ref<HTMLElement>()
 const following = ref(true)
+const expanded = ref(new Set<number>())
+watch(() => props.runId, () => expanded.value.clear())
+
+function toggleDetails(id: number, event: Event) {
+  if ((event.currentTarget as HTMLDetailsElement).open) expanded.value.add(id)
+  else expanded.value.delete(id)
+}
 
 const HIDDEN_DETAIL_KEYS = new Set([
   'event_id',
@@ -128,10 +135,14 @@ watch(
             <span class="stage-msg">{{ event.message }}</span>
             <span v-if="phaseBadge(event)" class="phase-badge">{{ phaseBadge(event) }}</span>
           </div>
-          <div v-if="visibleDetails(event)" class="stage-details">
-            <EventFields :value="visibleDetails(event)!"/>
+          <span v-if="routeEventSummary(event)" class="route-summary">{{ routeEventSummary(event) }}</span>
+          <div v-if="eventScreenshots(event).length" class="shot-links">
+            <a v-for="shot in eventScreenshots(event)" :key="shot.filename" :href="shot.url" target="_blank" rel="noopener">{{ shot.label }}</a>
           </div>
-          <div v-if="eventScreenshots(event).length" class="stage-shots">
+          <details v-if="visibleDetails(event)" class="stage-details" @toggle="toggleDetails(event.id, $event)">
+            <summary>诊断详情</summary>
+            <EventFields v-if="expanded.has(event.id)" :value="visibleDetails(event)!"/>
+            <div v-if="expanded.has(event.id) && eventScreenshots(event).length" class="stage-shots">
             <figure v-for="shot in eventScreenshots(event)" :key="shot.filename" class="stage-shot">
               <a :href="shot.url" target="_blank" rel="noopener">
                 <img :src="shot.url" :alt="shot.label" loading="lazy"/>
@@ -144,7 +155,8 @@ watch(
                 </span>
               </figcaption>
             </figure>
-          </div>
+            </div>
+          </details>
         </div>
       </div>
       <p v-if="!entries.length" class="helper">{{ diagnostic ? '暂无诊断条目' : '暂无执行日志' }}</p>
@@ -157,13 +169,17 @@ watch(
 .stage-list{max-height:600px;overflow:auto;padding-right:6px}
 .stage-line{display:grid;grid-template-columns:82px minmax(0,1fr);gap:6px 14px;padding:12px 4px;border-bottom:1px solid var(--border);font-size:14.5px;line-height:1.6;color:var(--text)}
 .stage-line time{color:var(--muted);font-variant-numeric:tabular-nums;font-size:13.5px;padding-top:1px}
-.stage-body{min-width:0;display:flex;flex-direction:column;gap:8px}
+.stage-body{min-width:0;display:flex;flex-direction:column;gap:3px}
 .stage-head{display:flex;align-items:center;flex-wrap:wrap;gap:8px 10px}
 .stage-msg{word-break:break-word;font-weight:500}
 .stage-line.warning .stage-msg{color:var(--warning-text)}
 .stage-line.error .stage-msg{color:#ef4444;font-weight:600}
 .phase-badge{font-size:12px;line-height:1.2;padding:2px 8px;border-radius:999px;background:var(--accent-soft);border:1px solid var(--accent-border);color:var(--accent);font-weight:600;white-space:nowrap}
-.stage-details{padding:10px 12px;border-radius:8px;background:var(--surface-muted);border:1px solid var(--border)}
+.route-summary,.stage-details summary,.shot-links{font-size:13px;color:var(--muted)}
+.stage-details summary{cursor:pointer;width:fit-content}
+.stage-details[open]{padding:8px 12px;border-radius:8px;background:var(--surface-muted);border:1px solid var(--border)}
+.shot-links{display:flex;gap:10px;flex-wrap:wrap}
+.shot-links a{color:var(--accent)}
 .stage-shots{display:flex;flex-wrap:wrap;gap:12px}
 .stage-shot{margin:0;max-width:360px;border:1px solid var(--border);border-radius:8px;overflow:hidden;background:var(--surface-muted)}
 .stage-shot img{display:block;width:100%;max-height:220px;object-fit:contain;background:#0b1018}
