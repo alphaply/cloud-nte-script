@@ -1,5 +1,5 @@
 {
-  "chrome_version": "157.0.8103.78",
+  "chrome_version": "159.0.8154.6",
   "resource_version": "0.1.0",
   "platforms": ["linux64", "win64", "mac-arm64"],
   "ocr_engine": "onnxruntime-cpu"

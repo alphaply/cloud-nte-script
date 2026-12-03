@@ -3,6 +3,7 @@ import json
 import stat
 import subprocess
 import sys
+from importlib.resources import files
 from pathlib import Path
 
 import pytest
@@ -63,6 +64,14 @@ def test_frontend_cache_heals_after_source_or_output_changes(launcher, monkeypat
         launcher.build_frontend("win64")
     assert (launcher.WEB / "dist/index.html").read_text() == "built"
     assert json.loads(stamp.read_text()) == stamp_before
+
+
+def test_full_chrome_matches_the_installed_playwright_driver():
+    root = Path(__file__).resolve().parents[1]
+    manifest = json.loads((root / "runtime-manifest.json").read_text(encoding="utf-8"))
+    browsers = files("playwright").joinpath("driver", "package", "browsers.json").read_text(encoding="utf-8")
+    chromium = next(item for item in json.loads(browsers)["browsers"] if item["name"] == "chromium")
+    assert manifest["chrome_version"] == chromium["browserVersion"]
 
 
 def test_runtime_manifest_can_be_read_by_the_service_user(tmp_path, monkeypatch):
