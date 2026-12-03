@@ -527,9 +527,13 @@ async def stage_set_camp_time(game, *, target_hour: int = 10, weather: str | Non
             if field_hud(reference(await game.frame(fresh=True))):
                 break
             continue
-        # Escape closes both the clock and the phone. The clock's visible ×
-        # has ignored mouse clicks in the cloud client even after the animation.
-        await game.press("Escape", settle=.7)
+        # The character can be visible on the road before the HUD fades in.
+        # An Escape during that transition reopens the phone.
+        if (await game.find("时间系统", TIME_TITLE_ROI, contains=True, fresh=False)
+                or await game.find("时间系统", PHONE_MENU_ROI, contains=True, fresh=False)):
+            await game.press("Escape", settle=.7)
+        else:
+            await asyncio.sleep(.35)
     else:
         await safe_abort(game, "map_not_ready", "调时后未确认已返回大世界",
                          evidence_label="overworld_v2_time_exit_failed")
