@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest'
 import type { RunEvent } from './api'
-import { collectCombatReports, diagnosticEvent, durationLabel, eventHeadline, loadRunEvents, mergeRunEvents, routeEventSummary, runtimeMetrics } from './runPresentation'
+import { collectCombatReports, diagnosticEvent, durationLabel, eventContext, eventHeadline, loadRunEvents, mergeRunEvents, runtimeMetrics } from './runPresentation'
 
 function event(id:number, message='运行指标', details:Record<string,unknown>={}, level='info'): RunEvent {
   return {id,run_id:'test',created_at:id,level,message,details}
@@ -15,8 +15,9 @@ describe('run presentation',()=>{
     const logs=mergeRunEvents(samples,[stop,blocked])
     expect(logs.filter(diagnosticEvent)).toHaveLength(250)
     expect(logs.filter(e=>!diagnosticEvent(e))).toEqual([stop,blocked])
-    expect(routeEventSummary(blocked)).toBe('第 17 段 · 第 5 个路点 · 车位 (0.454, 0.645)')
-    expect(routeEventSummary(stop)).toBe('')
+    expect(eventContext(blocked)).toBe('第 17 段 · 第 5 个路点 · 车位 (0.454, 0.645)')
+    expect(eventContext(stop)).toBe('')
+    expect(eventContext(event(256,'页面未确认',{code:'game_page_not_recognized',details:{expected_text:'废弃演训场'}},'error'))).toBe('待确认「废弃演训场」')
     const leg=event(253,'巡场 12/17 已到中央南入口，用时 23.2 秒，驾驶操作 61 次，途中大地图复核 0 次')
     expect(eventHeadline(leg)).toBe('巡场 12/17 · 中央南入口 · 23.2 秒')
     expect(diagnosticEvent(event(254,'上坡，车位 0.177,1.389，车头 42°，目标 31°，仪表 59'))).toBe(true)

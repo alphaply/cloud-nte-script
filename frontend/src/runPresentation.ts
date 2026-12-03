@@ -20,9 +20,15 @@ export function coordinatePair(value: unknown): string | null {
   return `(${value[0].toFixed(3)}, ${value[1].toFixed(3)})`
 }
 
-export function routeEventSummary(event: RunEvent): string {
+export function eventContext(event: RunEvent): string {
   const d = event.details?.details as Record<string, unknown> | undefined
-  if (!d || typeof d.leg_index !== 'number') return ''
+  if (!d) return ''
+  if (typeof d.leg_index !== 'number') {
+    if (event.details.code === 'game_page_not_recognized' && typeof d.expected_text === 'string') {
+      return `待确认「${d.expected_text}」`
+    }
+    return ''
+  }
   const point = typeof d.waypoint_index === 'number' ? `第 ${d.waypoint_index} 个路点` : ''
   const position = coordinatePair(d.position)
   return [`第 ${d.leg_index} 段`, point, position && `车位 ${position}`].filter(Boolean).join(' · ')

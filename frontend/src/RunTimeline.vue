@@ -2,7 +2,7 @@
 import { computed, nextTick, ref, watch } from 'vue'
 import { NButton } from 'naive-ui'
 import { apiPath, type RunEvent } from './api'
-import { diagnosticEvent, eventHeadline, isBlankEvent, routeEventSummary } from './runPresentation'
+import { diagnosticEvent, eventContext, eventHeadline, isBlankEvent } from './runPresentation'
 import EventFields from './EventFields.vue'
 
 const props = defineProps<{ events: RunEvent[]; diagnostic: boolean; visible: boolean; runId?: string }>()
@@ -135,7 +135,7 @@ watch(
             <span class="stage-msg">{{ eventHeadline(event) }}</span>
             <span v-if="phaseBadge(event)" class="phase-badge">{{ phaseBadge(event) }}</span>
           </div>
-          <span v-if="routeEventSummary(event)" class="route-summary">{{ routeEventSummary(event) }}</span>
+          <span v-if="eventContext(event)" class="route-summary">{{ eventContext(event) }}</span>
           <div v-if="eventScreenshots(event).length" class="shot-links">
             <a v-for="shot in eventScreenshots(event)" :key="shot.filename" :href="shot.url" target="_blank" rel="noopener">{{ shot.label }}</a>
           </div>
