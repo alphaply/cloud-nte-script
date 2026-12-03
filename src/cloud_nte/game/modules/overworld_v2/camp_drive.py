@@ -228,6 +228,7 @@ class CampCar:
                     return False
                 if allow_reverse_correction and abs(x - tx) <= .026 and ty - .025 <= y <= ty + .014:
                     self.game.ctx.log(f"西北停车地图 {x:.3f},{y:.3f}，前移留出横向对正空间")
+                    self.reset_clock()
                     await pull_forward_from_reverse(self, 180., travel=ty + .029 - y, seconds=5.)
                     if self.position[1] >= ty + .017:
                         return False
@@ -389,7 +390,9 @@ async def drive_leg(car, leg, following, first, final, retries):
             if target in CAMP_BRIDGE_MARKERS:
                 events.append({"name": CAMP_BRIDGE_MARKERS[target], "point": point, "time": time.time()})
             if pivot:
-                if leg.index == 14:
+                if leg.index in (14, 15):
+                    # Start these reverse turns from the stopped map. At the
+                    # northwest sign the moving estimate drifted .009 east.
                     await car.relocalize()
                 else:
                     await game.browser.input.release()

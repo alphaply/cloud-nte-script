@@ -601,9 +601,11 @@ async def test_southeast_bridge_checks_the_parked_map_before_counting_stop(monke
         await car.wait_at_stop(northwest, index, allow_reverse_correction=False)
     async def pull_from_side(parked_car, aim, *, travel, seconds):
         assert parked_car.position == (.445, .348) and aim == 180.
+        assert parked_car.speed == 0. and camp_drive.time.monotonic() - parked_car.last_hud < 1.
         assert travel == pytest.approx(.033) and seconds == 5.
         parked_car.position = (.444, .376)
     monkeypatch.setattr(camp_drive, 'pull_forward_from_reverse', pull_from_side)
+    car.speed, car.last_hud = 18., 0.
     assert await car.wait_at_stop(northwest, index) is False
     assert len(game.camp_waits) == 1
     await car.wait_at_stop(northwest, len(northwest.points)-1)
@@ -635,6 +637,19 @@ async def test_demonstrated_circuit_does_not_replay_user_recording(monkeypatch):
                                                      parked_gate=gate, demonstrated=True)
     _, legs = drive.await_args.args
     assert legs[0].start == DOORSTEP.point and len(legs) == 17
+
+
+async def test_wanted_driver_after_the_stopped_map_closes(monkeypatch):
+    fixtures = Path(__file__).parent / 'fixtures/overworld_v2'
+    map_frame = cv2.imread(str(fixtures / 'gate_curve_world_map.png'))
+    wanted = cv2.resize(cv2.imread(str(fixtures / 'drive_off_camera.jpg')), (1920, 1080))
+    wanted[944:998, 900:1040] = cv2.imread(str(fixtures / 'west_row_zero_meter.png'))
+    monkeypatch.setattr(workflow.asyncio, 'sleep', AsyncMock())
+    for second, expected in [(wanted, True), (map_frame, False)]:
+        game = SimpleNamespace(frame=AsyncMock(side_effect=[SimpleNamespace(pixels=f) for f in (map_frame, second)]),
+                               texts=AsyncMock(return_value=[]))
+        assert await workflow._wanted_driver(game) is expected
+        assert game.frame.await_count == 2
 
 
 async def test_failed_recorded_circuit_keeps_only_reached_legs_and_clears_wanted(tmp_path, monkeypatch):
