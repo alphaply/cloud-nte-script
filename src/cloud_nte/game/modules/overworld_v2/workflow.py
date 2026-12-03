@@ -625,22 +625,19 @@ async def walk_from_parking(game):
 
 
 async def close_to_feiniao(game, pixels):
-    # The recorded final walk moves the minimap flag about 3.5 px per second.
-    # The prompt fixes a character-independent fighting spot, even behind bushes.
     steps = []
     for attempt in range(4):
-        if _has_npc_interact(await game.texts((.56, .49, .15, .15))):
-            return pixels, steps, True
-        offset = melee_flag_offset(pixels)
-        if attempt == 3 or offset is None or max(map(abs, offset)) <= 6:
+        offset = melee_flag_offset(pixels, attack_side=True)
+        if attempt == 3 or offset is None or max(map(abs, offset)) <= 2.5:
             break
         key = jump_direction(offset, "w")
-        seconds = min(3.2, (max(map(abs, offset)) - 4) / 3.5)
+        seconds = min(2.1, (max(map(abs, offset)) - 1) / 6.)
         await game.browser.input.hold(key, seconds)
         steps.append((key, round(seconds, 2)))
         await asyncio.sleep(.16)
         pixels = reference(await game.frame(fresh=True))
-    return pixels, steps, False
+    near = _has_npc_interact(await game.texts((.56, .49, .15, .15)))
+    return pixels, steps, near
 
 
 async def stage_trigger_wanted(game, *, method="npc_attack", from_parking=True, align_endpoint=False):
@@ -697,8 +694,9 @@ async def stage_trigger_wanted(game, *, method="npc_attack", from_parking=True, 
         source = VideoTileSource(game, capture_key="__ntePoliceJump")
         source.set_extra_regions({"corner": (0, 0, 275, 290)}, include_combat=False)
         origin = melee_minimap(pixels)
-        anchored = direct and near_prompt
-        start_offset = (0, 0) if anchored else melee_flag_offset(pixels) or (0, 0)
+        start_offset = melee_flag_offset(pixels, attack_side=direct) or (0, 0)
+        if direct:
+            approach["attack_side_offset"] = start_offset
         offset = start_offset
         async def watch_star():
             nonlocal offset
@@ -714,7 +712,7 @@ async def stage_trigger_wanted(game, *, method="npc_attack", from_parking=True, 
                     if state.active:
                         game.police_star_at = time.monotonic()
                         return state.stars
-                    offset = None if anchored else melee_flag_offset(corner)
+                    offset = melee_flag_offset(corner, attack_side=direct)
                     if offset is None:
                         drift = melee_offset(origin, corner)
                         offset = tuple(a+b for a,b in zip(start_offset, drift)) if drift is not None else None
@@ -732,9 +730,10 @@ async def stage_trigger_wanted(game, *, method="npc_attack", from_parking=True, 
                 if time.monotonic() >= next_progress:
                     await _log(game, f"{name}已跳攻 {count} 次，尚未确认一星，继续攻击")
                     next_progress = time.monotonic() + 5
-                if count - last_correction_at >= 3 and offset is not None and max(map(abs, offset)) > 17:
+                if count - last_correction_at >= 3 and offset is not None and max(map(abs, offset)) > (8 if direct else 17):
                     key = jump_direction(offset, direction)
-                    seconds = min(.45, (max(map(abs, offset)) - 12) * .045)
+                    distance = max(map(abs, offset))
+                    seconds = min(.65, (distance - 3) / 6.) if direct else min(.45, (distance - 12) * .045)
                     await _log(game, f"跳攻后偏离旗标，按 {key.upper()} {seconds:.2f} 秒回旗")
                     await ctl.key_down(key)
                     try:
@@ -745,12 +744,8 @@ async def stage_trigger_wanted(game, *, method="npc_attack", from_parking=True, 
                     corrections.append((key, round(seconds, 2)))
                     last_correction_at = count
                     continue
-                # A jump attack already moves some characters. Stay on the confirmed
-                # spot until the minimap actually shows drift.
-                steer = not direct or (offset is not None and max(map(abs, offset)) > 4)
-                if steer:
-                    direction = jump_direction(offset, direction)
-                    await ctl.key_down(direction)
+                direction = "w" if direct and offset is not None and max(map(abs, offset)) <= 2.5 else jump_direction(offset, direction)
+                await ctl.key_down(direction)
                 try:
                     await ctl.hold("Space", .06)
                     await asyncio.sleep(.08)
@@ -759,8 +754,7 @@ async def stage_trigger_wanted(game, *, method="npc_attack", from_parking=True, 
                     await basic_attack(game, .055)
                     count += 1
                 finally:
-                    if steer:
-                        await ctl.key_up(direction)
+                    await ctl.key_up(direction)
                 await asyncio.wait({monitor}, timeout=.28)
             if not monitor.done():
                 await asyncio.wait({monitor}, timeout=.45)

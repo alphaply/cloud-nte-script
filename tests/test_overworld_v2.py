@@ -3288,12 +3288,13 @@ async def test_selected_field_slot_uses_confirmed_member_without_a_canhong_searc
 
 
 @pytest.mark.asyncio
-async def test_direct_approach_closes_measured_gap_and_stops_on_feiniao_prompt(monkeypatch):
+async def test_direct_approach_returns_to_attack_side_even_inside_prompt(monkeypatch):
     game = _make_fake_game()
-    game.texts.side_effect = [[], [TextHit("飞鸟", .98, .62, .55, .06, .03)]]
-    monkeypatch.setattr(workflow, "melee_flag_offset", lambda _: (-20.9, .7))
+    game.texts.return_value = [TextHit("飞鸟", .98, .62, .55, .06, .03)]
+    offsets = iter([(15.7, 2.2), (1., 1.)])
+    monkeypatch.setattr(workflow, "melee_flag_offset", lambda _, *, attack_side: next(offsets))
     _, moves, near = await workflow.close_to_feiniao(game, _blank_frame())
-    assert near and moves == [("w", 3.2)]
+    assert near and moves == [("s", 2.1)]
 
 
 @pytest.mark.asyncio

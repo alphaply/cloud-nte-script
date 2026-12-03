@@ -697,8 +697,8 @@ def feiniao_standing_offset(pixels):
     return melee_offset(_scene_template("feiniao_melee_minimap.png"), pixels)
 
 
-def melee_flag_offset(pixels):
-    """Screen-space vector from the yellow arrow to the near race flag on the minimap."""
+def melee_flag_offset(pixels, *, attack_side=False):
+    """Offset to the flag, or to the road-facing side used for direct jump attacks."""
     hsv = cv2.cvtColor(pixels[88:189,106:207], cv2.COLOR_BGR2HSV)
     yy, xx = np.ogrid[-50:51,-50:51]
     arrow = cv2.inRange(hsv, (13,60,160), (45,255,255))
@@ -707,8 +707,12 @@ def melee_flag_offset(pixels):
     fy, fx = np.nonzero((pink > 0) & (xx*xx + yy*yy <= 45**2))
     if ax.size < 20 or fx.size < 8:
         # When the arrow hides the flag, use the registered melee standing spot.
-        return feiniao_standing_offset(pixels)
+        return None if attack_side else feiniao_standing_offset(pixels)
     dx, dy = float(fx.mean()-ax.mean()), float(fy.mean()-ay.mean())
+    if attack_side:
+        # Two one-star frames put the flag 7–9 px west. The interaction also
+        # shows 8 px EAST of the arrow after walking right past the NPC.
+        return dx + 8., dy + 2.
     if fx.size < 115 and math.hypot(dx, dy) <= 10:
         return (0., 0.)
     return dx, dy
