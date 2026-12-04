@@ -150,7 +150,7 @@ class OverworldV2Defaults:
     include_northwest: bool = False
     cruise_throttle_sec: float = 0.28
     cruise_coast_sec: float = 0.22
-    max_stuck_retries: int = 3
+    max_stuck_retries: int = 5
     max_pickup_retries: int = 2
     target_camp_hour: int = 10
     team_slot: int | None = None
@@ -172,7 +172,7 @@ def get_settings(config: Any) -> OverworldV2Defaults:
         wanted_method="npc_attack",
         cruise_throttle_sec=float(getattr(raw, "cruise_throttle_sec", 0.28)),
         cruise_coast_sec=float(getattr(raw, "cruise_coast_sec", 0.22)),
-        max_stuck_retries=int(getattr(raw, "max_stuck_retries", 3)),
+        max_stuck_retries=int(getattr(raw, "max_stuck_retries", OverworldV2Defaults.max_stuck_retries)),
         max_pickup_retries=int(getattr(raw, "max_pickup_retries", 2)),
         target_camp_hour=int(getattr(raw, "target_camp_hour", 10)),
     )
@@ -2875,7 +2875,7 @@ async def survey(game, command: dict | None) -> dict:
             settings = OverworldV2Defaults(
                 cruise_throttle_sec=float(cmd.get("cruise_throttle_sec", 0.28)),
                 cruise_coast_sec=float(cmd.get("cruise_coast_sec", 0.22)),
-                max_stuck_retries=int(cmd.get("max_stuck_retries", 3)),
+                max_stuck_retries=int(cmd.get("max_stuck_retries", OverworldV2Defaults.max_stuck_retries)),
             )
             parked_gate = None
             resume_leg = None

@@ -21,7 +21,7 @@ class OverworldV2Settings(StrictModel):
     include_northwest: bool = False
     cruise_throttle_sec: float = Field(default=0.28, ge=0.05, le=2.0)
     cruise_coast_sec: float = Field(default=0.22, ge=0.05, le=2.0)
-    max_stuck_retries: int = Field(default=3, ge=1, le=10)
+    max_stuck_retries: int = Field(default=5, ge=1, le=10)
     max_pickup_retries: int = Field(default=2, ge=0, le=2)
     target_camp_hour: int = Field(default=10, ge=0, le=23)
 

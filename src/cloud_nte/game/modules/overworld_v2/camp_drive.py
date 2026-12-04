@@ -36,6 +36,8 @@ WAIT_POINTS = {(3, 8), (4, 5), (4, 7), (4, 12), (7, 6), (7, 8), (7, 13), (9, 2),
                (10, 1), (11, 2), (12, 8), (13, 2), (13, 9), (14, 2), (17, 6)}
 WAIT_SECONDS = 6.
 NORTHWEST_STOP_RADIUS = .012
+# Keep the rear east of the sign at (.432, .382) until it is inside the lane.
+NORTHWEST_REVERSE_ENTRY = (.446, .375)
 # The north road and northeast crossing in the demonstration independently
 # measured .00086–.00090 map units per km/h-second between stopped map fixes.
 CAMP_UNITS_PER_KMH_SECOND = .00087
@@ -297,13 +299,13 @@ class CampCar:
         return len(changes)
 
 
-async def back_to_clearance(car, nose_heading, axis, *, stop_at=None):
+async def back_to_clearance(car, nose_heading, axis, *, stop_at=None, seconds=None):
     # Short taps moved only .002 on the stopped world map. Free the front
     # wheels by backing far enough to steer from the open dirt road again.
     start = car.position[axis]
     clear_at = start - .025 if stop_at is None else stop_at
     direction = 1. if clear_at > start else -1.
-    deadline = time.monotonic() + min(8., 1.5 + abs(clear_at - start) * 80.)
+    deadline = time.monotonic() + (seconds if seconds is not None else min(8., 1.5 + abs(clear_at - start) * 80.))
     try:
         while time.monotonic() < deadline and direction * (clear_at - car.position[axis]) > 0:
             await car.keys(nose_heading, 16., reverse=True)
@@ -342,6 +344,7 @@ async def drive_leg(car, leg, following, first, final, retries):
     backed_off_red_wall = False
     backed_off_northwest_sign = False
     northwest_sign_attempts = 0
+    northwest_straight_heading = None
     backed_off_southwest_barracks = False
     south_ramp = CAMP_SOUTH_RAMP_CREST in leg.points
     active_since = last_progress = last_log = time.monotonic()
@@ -418,13 +421,16 @@ async def drive_leg(car, leg, following, first, final, retries):
             if target in CAMP_BRIDGE_MARKERS:
                 events.append({"name": CAMP_BRIDGE_MARKERS[target], "point": point, "time": time.time()})
             if pivot:
-                if leg.index == 14:
+                if leg.index == 14 or target == CAMP_NORTHWEST_PIVOT:
                     await car.relocalize()
+                    if target == CAMP_NORTHWEST_PIVOT and 240. <= car.heading <= 315. and car.position[0] < .428:
+                        northwest_straight_heading = car.heading
                 else:
                     await game.browser.input.release()
                     await _brake_to_rest(game, "Space")
                     car.reset_clock()
-                game.ctx.log(f"营内 {leg.index} 段在路口换倒挡，车头 {car.heading:.0f}°")
+                suffix = "，先沿来路直退给路牌留出车宽" if northwest_straight_heading is not None else ""
+                game.ctx.log(f"营内 {leg.index} 段在路口换倒挡，车头 {car.heading:.0f}°{suffix}")
             elif ramp_turn:
                 # The outgoing turn goes around the concrete end post. Take the
                 # leg-end photo with the wheels stopped; at 19 km/h the moving
@@ -485,6 +491,8 @@ async def drive_leg(car, leg, following, first, final, retries):
             red_wall_verge = (leg.index == 14 and index in (4, 5) and blocked and
                               .617 <= point[0] <= .637 and .448 <= point[1] <= .482 and
                               abs(angle_diff_deg(0., car.heading)) <= 35.)
+            northwest_sign = (blocked and northwest_stop and .420 <= point[0] <= .444 and .370 <= point[1] <= .394
+                              and (northwest_sign_attempts > 0 or 140. <= car.heading <= 220.))
             if red_wall_verge and not backed_off_red_wall and recoveries < retries and not outside:
                 # In round 24 a short reverse freed only .002 before the car
                 # drove onto the same verge. Back southwest into the dirt lane.
@@ -498,9 +506,9 @@ async def drive_leg(car, leg, following, first, final, retries):
                     progress_at = point
                     active_since = last_progress = time.monotonic()
                     continue
+            used = northwest_sign_attempts if northwest_sign else recoveries
             if (outside or red_wall_verge or (west_rocks and recoveries >= 1) or (ramp_barrel and cleared_ramp_barrel)
-                    or (northwest_stop and blocked and northwest_sign_attempts >= 3)
-                    or (recoveries >= retries and not ramp_runup)):
+                    or (used >= retries and not ramp_runup)):
                 # The immediately preceding measurement is already a stopped world map.
                 parked_map = game.last_parked_world_map[2]
                 name = f"camp_circuit_blocked_{time.time_ns()}"
@@ -536,23 +544,30 @@ async def drive_leg(car, leg, following, first, final, retries):
                     recoveries = retries
             elif blocked and target == CAMP_NORTHEAST_BAY and .596 <= point[0] <= .621 and .431 <= point[1] <= .461:
                 await pull_forward_from_reverse(car, (car.heading + 29.) % 360., travel=.012, seconds=1.6)
-            elif (blocked and northwest_stop and .423 <= point[0] <= .440 and .373 <= point[1] <= .391
-                  and (northwest_sign_attempts or 140. <= car.heading <= 210.)):
-                # In the failed replay the first pull changed the heading by 13°
-                # with only .001 of travel. Use the remaining configured attempts
-                # to change the wheel angle while clear of the reverse throttle.
-                while True:
+            elif northwest_sign:
+                northwest_straight_heading = None
+                while northwest_sign_attempts < retries:
                     northwest_sign_attempts += 1
+                    log = f"西北路牌脱困 {northwest_sign_attempts}/{retries}"
                     if northwest_sign_attempts == 1:
-                        game.ctx.log("西北倒车被路牌挡住，向东南前移后沿原支路倒车")
+                        game.ctx.log(f"{log}，向东南前移")
                         await pull_forward_from_reverse(car, 145., travel=.026, seconds=4.)
                     elif northwest_sign_attempts == 2:
-                        game.ctx.log("西北路牌仍挡住车尾，换右舵朝路口拉开，再核对停车地图")
-                        await pull_forward_from_reverse(car, 205., travel=.032, seconds=4.)
+                        game.ctx.log(f"{log}，换右舵沿路口前移，最多 6 秒")
+                        await pull_forward_from_reverse(car, 205., travel=.036, seconds=6.)
+                    elif northwest_sign_attempts == 3:
+                        # At (.429,.387), 211°, immediately reversing drove back
+                        # onto the same post. Keep the gained angle and pull free.
+                        game.ctx.log(f"{log}，回正车轮沿当前车头驶离，最多 6 秒")
+                        await pull_forward_from_reverse(car, car.heading, travel=.035, seconds=6.)
+                    elif northwest_sign_attempts % 2 == 0:
+                        game.ctx.log(f"{log}，向东侧空地持续倒车，最多 6 秒")
+                        await back_to_clearance(car, 250., axis=0, stop_at=.448, seconds=6.)
                     else:
-                        game.ctx.log("车尾仍靠着路牌，挂倒挡从路牌东侧退入原支路")
-                        await back_to_clearance(car, 212., axis=1, stop_at=.368)
-                    if car.position[1] >= point[1] + .009 or recoveries >= retries or northwest_sign_attempts == 3:
+                        game.ctx.log(f"{log}，向南前移腾出倒车空间，最多 6 秒")
+                        await pull_forward_from_reverse(car, 179., travel=.036, seconds=6.)
+                    x, y = car.position
+                    if y >= .396 or y <= .370 or x >= .444 or northwest_sign_attempts == retries:
                         break
                     recoveries += 1
             elif (blocked and northwest_turn and not backing and not backed_off_northwest_sign and
@@ -651,15 +666,16 @@ async def drive_leg(car, leg, following, first, final, retries):
         if backing:
             reverse_target = target
             max_turn = 24.
-            if northwest_stop and northwest_sign_attempts and point[1] > .375:
-                # The passing replay leaves the sign west of the car. Only the
-                # measured recovery needs this offset before aiming at the bay.
-                reverse_target = (.442, .374)
-                max_turn = 48.
-            elif northwest_stop and reverse_corrected:
-                max_turn = 48.
+            if northwest_stop:
+                if point[0] >= .428 or point[1] < .390:
+                    northwest_straight_heading = None
+                if point[1] > .377:
+                    reverse_target = NORTHWEST_REVERSE_ENTRY
+                max_turn = 58.
             offset = angle_diff_deg(bearing_deg(point, reverse_target) + 180., reverse_heading)
             aim = reverse_heading + max(-max_turn, min(max_turn, offset))
+            if northwest_straight_heading is not None:
+                aim = northwest_straight_heading
             if target == CAMP_NORTHEAST_BAY and car.speed < 4. and point[0] < .630:
                 aim = car.heading
         if ramp and index >= 5 and .568 <= point[1] <= .584:
@@ -701,7 +717,7 @@ async def drive_leg(car, leg, following, first, final, retries):
         if northwest_turn:
             desired = min(desired, 15.)
         if backing:
-            desired = 22.
+            desired = 15. if northwest_stop else 22.
         if turn > 60.:
             desired = min(desired, 16.)
         elif turn > 28.:
@@ -763,7 +779,7 @@ async def drive_south_ramp_if_blocked(car, leg, error, retries):
     return await drive_leg(car, detour, (), 1, True, retries)
 
 
-async def cruise_circuit(game, legs, *, start_position, initial_heading, first_waypoint=1, max_stuck_retries=2, on_leg_done=None):
+async def cruise_circuit(game, legs, *, start_position, initial_heading, first_waypoint=1, max_stuck_retries=5, on_leg_done=None):
     source = VideoTileSource(game, capture_key="__nteCampDriving")
     source.set_extra_regions({"map": MINIMAP, "speed": METER}, include_combat=False)
     car = CampCar(game, source, start_position, initial_heading)

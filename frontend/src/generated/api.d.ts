@@ -1735,7 +1735,7 @@ export interface components {
             cruise_coast_sec: number;
             /**
              * Max Stuck Retries
-             * @default 3
+             * @default 5
              */
             max_stuck_retries: number;
             /**

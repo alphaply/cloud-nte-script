@@ -55,7 +55,7 @@ def test_overworld_v2_settings_defaults_and_validation():
     assert defaults.include_northwest is False
     assert defaults.cruise_throttle_sec == 0.28
     assert defaults.cruise_coast_sec == 0.22
-    assert defaults.max_stuck_retries == 3
+    assert defaults.max_stuck_retries == 5
     assert defaults.target_camp_hour == 10
 
     custom = OverworldV2Settings(

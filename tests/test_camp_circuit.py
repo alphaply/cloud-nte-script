@@ -198,6 +198,34 @@ async def test_northwest_shifts_on_first_southwest_pass_at_crates(monkeypatch, p
         await camp_drive.drive_leg(car, leg, (), leg.points.index(routes.CAMP_NORTHWEST_PIVOT), False, 2)
 
 
+async def test_northwest_backs_straight_from_parked_map_then_east_of_the_sign(monkeypatch):
+    leg = routes.build_demo_route()[14]
+    pivot = leg.points.index(routes.CAMP_NORTHWEST_PIVOT)
+    car = camp_drive.CampCar(SimpleNamespace(ctx=SimpleNamespace(log=lambda _: None)), None, leg.points[pivot], 216.)
+    async def parked_fix():
+        car.position, car.heading = (.417, .402), 281.
+    samples = iter([(.418, .402), (.425, .401), (.431, .400), (.439, .385), (.445, .371)])
+    async def measure(*, reverse):
+        if reverse:
+            car.position = next(samples)
+        return "1-9"
+    commands = []
+    async def keys(aim, speed, *, reverse):
+        assert reverse and speed <= 15.
+        commands.append(aim)
+        if len(commands) == 5:
+            raise RuntimeError("past sign")
+        return 1
+    car.relocalize, car.measure, car.keys = AsyncMock(side_effect=parked_fix), measure, keys
+    monkeypatch.setattr(camp_drive.asyncio, "sleep", AsyncMock())
+    with pytest.raises(RuntimeError, match="past sign"):
+        await camp_drive.drive_leg(car, leg, (), pivot, False, 5)
+    car.relocalize.assert_awaited_once()
+    assert commands[:2] == [281., 281.]
+    assert 195. < commands[2] < 235. and 195. < commands[3] < 235.
+    assert 125. < commands[4] < 150.
+
+
 async def test_departing_northeast_bay_aims_outside_the_stone_before_accelerating(monkeypatch):
     leg = routes.build_demo_route()[14]
     car = camp_drive.CampCar(SimpleNamespace(), None, (.620, .440), 281.)
@@ -285,7 +313,7 @@ async def test_blocked_northwest_reverse_pulls_clear_then_resumes_the_same_stop(
         await camp_drive.drive_leg(car, leg, (), index, False, 2)
 
 
-@pytest.mark.parametrize("budget", [1, 2, 3])
+@pytest.mark.parametrize("budget", [1, 2, 3, 4, 5, 10])
 async def test_northwest_sign_uses_only_available_attempts_when_first_pull_turns_in_place(monkeypatch, budget):
     leg = routes.build_demo_route()[14]
     index = leg.points.index(routes.CAMP_NORTHWEST_BAY)
@@ -298,28 +326,34 @@ async def test_northwest_sign_uses_only_available_attempts_when_first_pull_turns
         elapsed += 4.
     car.measure = AsyncMock(return_value="zero")
     car.relocalize = AsyncMock()
-    async def pull(car, aim, **kwargs):
-        car.position = (.433, .382)
-        car.heading = 149. if aim == 145. else 173.
-    async def back(car, aim, axis, *, stop_at):
-        assert (aim, axis, stop_at) == (212., 1, .368)
-        car.position = routes.CAMP_NORTHWEST_BAY
-    pull, back = AsyncMock(side_effect=pull), AsyncMock(side_effect=back)
+    actions = []
+    async def pull(car, aim, *, travel, seconds):
+        actions.append(("forward", aim, travel, seconds))
+        if len(actions) == 1:
+            car.position, car.heading = (.433, .382), 149.
+        elif len(actions) == 2:
+            car.position, car.heading = (.429, .387), 211.
+        elif len(actions) == 5 and budget == 5:
+            car.position = routes.CAMP_NORTHWEST_BAY
+    async def back(car, aim, axis, *, stop_at, seconds):
+        assert axis == 0
+        actions.append(("reverse", aim, stop_at, seconds))
     car.wait_at_stop = AsyncMock()
     monkeypatch.setattr(camp_drive, "time", SimpleNamespace(monotonic=lambda: elapsed, time_ns=lambda: 123))
     monkeypatch.setattr(camp_drive.asyncio, "sleep", tick)
     monkeypatch.setattr(camp_drive, "pull_forward_from_reverse", pull)
     monkeypatch.setattr(camp_drive, "back_to_clearance", back)
-    if budget < 3:
+    if budget != 5:
         with pytest.raises(camp_drive.TaskError, match="西北支路倒车受阻"):
             await camp_drive.drive_leg(car, leg, (), index, False, budget)
         car.wait_at_stop.assert_not_awaited()
     else:
         result = await camp_drive.drive_leg(car, leg, (), index, False, budget)
-        assert result.completed and result.stuck_recoveries == 3
+        assert result.completed and result.stuck_recoveries == 5
         car.wait_at_stop.assert_awaited_once_with(leg, index, allow_reverse_correction=True)
-    assert [call.args[1] for call in pull.await_args_list] == [145., 205.][:budget]
-    assert back.await_count == int(budget == 3)
+    expected = [("forward", 145., .026, 4.), ("forward", 205., .036, 6.), ("forward", 211., .035, 6.)]
+    expected += [("reverse", 250., .448, 6.), ("forward", 179., .036, 6.)] * 4
+    assert actions == expected[:budget]
 
 
 async def test_northwest_small_reverse_correction_brakes_before_passing_the_demonstration_stop(monkeypatch):
