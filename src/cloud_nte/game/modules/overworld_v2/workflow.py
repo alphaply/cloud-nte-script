@@ -2117,7 +2117,13 @@ async def run(game, config) -> StepResult:
                 and not any(key in exc.details for key in ("recovery", "recovery_error", "recovery_attempted"))):
             await game.browser.input.release()
             try:
-                if await _wanted_driver(game):
+                wanted_driver = await _wanted_driver(game)
+                if not wanted_driver and exc.details.get("map_pose") and exc.details.get("map_evidence"):
+                    # The parked map can still be fading. On the next scene the
+                    # stopped meter and the wanted banner were both visible.
+                    await asyncio.sleep(.5)
+                    wanted_driver = await _wanted_driver(game)
+                if wanted_driver:
                     if exc.code == "overworld_v2_route_blocked" and all(
                         exc.details.get(key) is not None for key in ("leg_name", "leg_index", "waypoint_index")
                     ):

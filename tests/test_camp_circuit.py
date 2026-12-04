@@ -344,6 +344,48 @@ async def test_northwest_small_reverse_correction_brakes_before_passing_the_demo
     car.keys.assert_awaited_once()
 
 
+@pytest.mark.parametrize("moves", [True, False])
+async def test_northwest_adjusts_a_measured_near_miss_and_restarts_the_hold(monkeypatch, moves):
+    leg = routes.build_demo_route()[14]
+    index = leg.points.index(routes.CAMP_NORTHWEST_BAY)
+    parked = np.zeros((1080, 1920, 3), np.uint8)
+    near = (.4395335, .3535633)
+    inside = (.4366, .3506)
+    game = SimpleNamespace(ctx=SimpleNamespace(log=lambda _: None), browser=SimpleNamespace(input=AsyncMock()),
+                           patrol_map_relocalizations=0, camp_waits=[], last_parked_world_map=(0, None, parked),
+                           capture_evidence=AsyncMock(side_effect=lambda label, **_: label))
+    car = camp_drive.CampCar(game, None, near, 148.86)
+    now = 100.
+    async def sleep(dt):
+        nonlocal now
+        now += dt
+    async def map_fix(_):
+        await sleep(2.)
+        return (inside if moves and game.patrol_map_relocalizations else near), 148.86
+    async def measure(*, reverse):
+        assert reverse
+        car.travel += .002
+    car.keys, car.measure = AsyncMock(), measure
+    monkeypatch.setattr(camp_drive, "time", SimpleNamespace(monotonic=lambda: now, time=lambda: now, time_ns=lambda: int(now*1e9)))
+    monkeypatch.setattr(camp_drive.asyncio, "sleep", sleep)
+    monkeypatch.setattr(camp_drive, "vehicle_map_fix", map_fix)
+    monkeypatch.setattr(camp_drive, "_brake_to_rest", AsyncMock(return_value=parked))
+    if moves:
+        await car.wait_at_stop(leg, index, allow_reverse_correction=False)
+        stop, = game.camp_waits
+        assert stop["map_pose"]["position"] == inside and game.patrol_map_relocalizations == 2
+        assert stop["stationary_seconds"] == pytest.approx(6.) and stop["stopped_utc_epoch"] == pytest.approx(now-6.)
+    else:
+        with pytest.raises(camp_drive.TaskError, match="未到示范的支路停点") as failure:
+            await car.wait_at_stop(leg, index, allow_reverse_correction=False)
+        assert failure.value.details["map_pose"]["position"] == near
+        assert not game.camp_waits and game.patrol_map_relocalizations == 3
+    assert 0 < car.keys.await_count <= 8
+    for command in car.keys.await_args_list:
+        aim, speed = command.args
+        assert 95. < aim < 100. and speed == 6. and command.kwargs["reverse"]
+
+
 async def test_southwest_barracks_rejoins_the_dirt_after_a_measured_retreat(monkeypatch):
     leg = routes.build_demo_route()[1]
     shoulder = (.15536, .83080)

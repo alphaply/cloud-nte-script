@@ -3152,6 +3152,25 @@ async def test_pickup_retry_requires_recovered_unseated_character(code, details)
     assert attempt.await_count == 1
 
 
+@pytest.mark.parametrize("wanted", [True, False])
+async def test_patrol_cleanup_rechecks_the_driver_after_closing_a_failed_stop_map(monkeypatch, wanted):
+    game = _make_fake_game()
+    config = SimpleNamespace(timezone="Asia/Shanghai", refresh_hour=5, overworld_v2=SimpleNamespace())
+    failure = TaskError("overworld_v2_reverse_off_lane", "西北倒车未到示范的支路停点", details={
+        "map_pose": {"position": (.43953, .35356)}, "map_evidence": "parked.png"})
+    monkeypatch.setattr(workflow, "pickup_with_retries", AsyncMock(return_value={"boarding": {"boarded": True}}))
+    monkeypatch.setattr(workflow, "stage_drive_to_gate_and_patrol", AsyncMock(side_effect=failure))
+    driver = AsyncMock(side_effect=[False, wanted])
+    clear = AsyncMock(return_value={"wanted_cleared": True})
+    monkeypatch.setattr(workflow, "_wanted_driver", driver)
+    monkeypatch.setattr(workflow, "stage_clear_wanted_via_tutorial", clear)
+    with pytest.raises(TaskError) as caught:
+        await workflow.run(game, config)
+    assert caught.value is failure and driver.await_count == 2
+    assert clear.await_count == int(wanted)
+    assert bool(failure.details.get("recovery", {}).get("wanted_cleared")) == wanted
+
+
 @pytest.mark.asyncio
 async def test_full_run_and_survey_entrypoints(monkeypatch):
     legs = [f"{leg.from_name}->{leg.to_name}" for leg in routes.build_demo_route()]

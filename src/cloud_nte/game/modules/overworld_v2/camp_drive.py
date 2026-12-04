@@ -214,22 +214,32 @@ class CampCar:
         }.get((leg.index, index))
         if prefix:
             # Read the map during the stationary pause already visible in the demonstration.
-            label = f"{prefix}_{leg.index}_{time.time_ns()}"
-            stop["evidence"] = await self.game.capture_evidence(label, fresh=False, required=True)
-            self.position, self.heading = await vehicle_map_fix(self.game)
-            self.game.patrol_map_relocalizations += 1
-            stop["map_evidence"] = await self.game.capture_evidence(label+"_map", frame=self.game.last_parked_world_map[2], required=True)
-            stop["map_pose"] = {"position": self.position, "heading": self.heading}
-            if leg.points[index] == CAMP_NORTHWEST_BAY and distance(self.position, CAMP_NORTHWEST_BAY) > NORTHWEST_STOP_RADIUS:
+            for adjustment in range(3):
+                label = f"{prefix}_{leg.index}_{time.time_ns()}"
+                stop["evidence"] = await self.game.capture_evidence(label, fresh=False, required=True)
+                self.position, self.heading = await vehicle_map_fix(self.game)
+                self.game.patrol_map_relocalizations += 1
+                stop["map_evidence"] = await self.game.capture_evidence(label+"_map", frame=self.game.last_parked_world_map[2], required=True)
+                stop["map_pose"] = {"position": self.position, "heading": self.heading}
+                if leg.points[index] != CAMP_NORTHWEST_BAY or distance(self.position, CAMP_NORTHWEST_BAY) <= NORTHWEST_STOP_RADIUS:
+                    break
                 x, y = self.position
                 tx, ty = CAMP_NORTHWEST_BAY
                 if allow_reverse_correction and abs(x - tx) <= .020 and ty + .004 < y <= ty + .052:
                     self.game.ctx.log(f"西北支路还没倒到停点，从停车地图 {x:.3f},{y:.3f} 接着倒")
                     self.reset_clock()
                     return False
-                raise TaskError("overworld_v2_reverse_off_lane", "西北倒车未到示范的支路停点",
-                                details={**stop, "position": self.position, "target": CAMP_NORTHWEST_BAY,
-                                         "leg_index": leg.index, "waypoint_index": index})
+                if adjustment == 2 or abs(x - tx) > .022 or abs(y - ty) > .014:
+                    raise TaskError("overworld_v2_reverse_off_lane", "西北倒车未到示范的支路停点",
+                                    details={**stop, "position": self.position, "target": CAMP_NORTHWEST_BAY,
+                                             "leg_index": leg.index, "waypoint_index": index})
+                # Already alongside the stop. Starting another long reverse here
+                # takes the car past it. Measure a short roll from this parked pose.
+                self.game.ctx.log(f"西北停点还差一点，从实测 {x:.4f},{y:.4f} 低速调位")
+                await self.trim_northwest_stop()
+                allow_reverse_correction = False
+                started = time.monotonic()
+                stop["stopped_utc_epoch"] = time.time()
             if leg.index == 11:
                 deck = segment_progress(self.position, SOUTHEAST_BRIDGE_ENTRY, SOUTHEAST_BRIDGE_EXIT)
                 if not 0. < deck["t_raw"] < 1. or deck["deviation"] > .014:
@@ -248,6 +258,25 @@ class CampCar:
         self.game.camp_waits.append({**stop, "position": self.position,
                                      "stationary_seconds": round(time.monotonic() - started, 2)})
         self.reset_clock()
+
+    async def trim_northwest_stop(self):
+        tx, ty = CAMP_NORTHWEST_BAY
+        x, y = self.position
+        radians = math.radians(self.heading)
+        along = (tx - x) * math.sin(radians) - (ty - y) * math.cos(radians)
+        reverse = along < 0.
+        aim = (bearing_deg(self.position, CAMP_NORTHWEST_BAY) + (180. if reverse else 0.)) % 360.
+        travel = max(.006, min(.012, abs(along)))
+        self.reset_clock()
+        deadline = time.monotonic() + 3.
+        try:
+            while self.travel < travel and time.monotonic() < deadline:
+                await self.keys(aim, 6., reverse=reverse)
+                await asyncio.sleep(.13)
+                await self.measure(reverse=reverse)
+        finally:
+            await self.game.browser.input.release()
+        await _brake_to_rest(self.game, "Space")
 
     async def keys(self, aim, desired, *, reverse=False):
         error = angle_diff_deg(aim, self.heading + min(14., max(-14., .19 * self.yaw_rate)))
