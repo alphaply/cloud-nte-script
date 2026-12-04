@@ -40,6 +40,7 @@ NORTHWEST_STOP_RADIUS = .012
 NORTHWEST_REVERSE_ENTRY = (.446, .375)
 # On the eastbound reverse the dirt is to the driver's right of the yellow brick wall.
 NORTHEAST_REVERSE_ENTRY = (.640, .443)
+NORTHEAST_REVERSE_RUNUP = (.632, .447)
 # The north road and northeast crossing in the demonstration independently
 # measured .00086–.00090 map units per km/h-second between stopped map fixes.
 CAMP_UNITS_PER_KMH_SECOND = .00087
@@ -69,6 +70,12 @@ def passed_bend(point, start, end, following, radius):
     ahead = segment_progress(point, end, following)
     return (here["t_raw"] > .65 and ahead["t_raw"] > .08 and
             ahead["deviation"] < min(radius * 1.5, here["deviation"]))
+
+
+def northeast_reverse_needs_runup(point, heading):
+    x, y = point
+    return x >= .638 and (x >= CAMP_NORTHEAST_BAY[0] or abs(y - CAMP_NORTHEAST_BAY[1]) > .014
+                          or abs(angle_diff_deg(CAMP_REVERSE_BAYS[CAMP_NORTHEAST_BAY], heading)) > 55.)
 
 
 class CampCar:
@@ -225,6 +232,19 @@ class CampCar:
                 self.game.patrol_map_relocalizations += 1
                 stop["map_evidence"] = await self.game.capture_evidence(label+"_map", frame=self.game.last_parked_world_map[2], required=True)
                 stop["map_pose"] = {"position": self.position, "heading": self.heading}
+                if leg.points[index] == CAMP_NORTHEAST_BAY:
+                    # In 17 distinct parked fixes the car was within .019 of the bay
+                    # and .014 across the dirt road. Grass north of the lamp is outside.
+                    error = distance(self.position, CAMP_NORTHEAST_BAY)
+                    if (error <= .019 and abs(self.position[1] - CAMP_NORTHEAST_BAY[1]) <= .014
+                            and abs(angle_diff_deg(CAMP_REVERSE_BAYS[CAMP_NORTHEAST_BAY], self.heading)) <= 55.):
+                        break
+                    if allow_reverse_correction and error <= .100:
+                        self.reset_clock()
+                        return False
+                    raise TaskError("overworld_v2_route_blocked", "东北倒车复核仍在停车路段外",
+                                    details={**stop, "position": self.position, "target": CAMP_NORTHEAST_BAY,
+                                             "leg_index": leg.index, "waypoint_index": index})
                 if leg.points[index] != CAMP_NORTHWEST_BAY or distance(self.position, CAMP_NORTHWEST_BAY) <= NORTHWEST_STOP_RADIUS:
                     break
                 x, y = self.position
@@ -331,6 +351,22 @@ async def pull_forward_from_reverse(car, aim, *, travel, seconds):
     await car.relocalize()
 
 
+async def return_to_northeast_runup(car):
+    # Once east of the bay, another eastbound reverse only increases the error.
+    # Use forward gear on the dirt until there is room to reverse from its west end.
+    deadline = time.monotonic() + min(13., 3. + 95. * distance(car.position, NORTHEAST_REVERSE_RUNUP))
+    try:
+        while car.position[0] > NORTHEAST_REVERSE_RUNUP[0] + .003 and time.monotonic() < deadline:
+            west = angle_diff_deg(bearing_deg(car.position, NORTHEAST_REVERSE_RUNUP), 270.)
+            aim = 270. + max(-36., min(36., west))
+            await car.keys(aim, 11.)
+            await asyncio.sleep(.13)
+            await car.measure()
+    finally:
+        await car.game.browser.input.release()
+    await car.relocalize()
+
+
 async def drive_leg(car, leg, following, first, final, retries):
     game = car.game
     samples = Counter()
@@ -420,7 +456,9 @@ async def drive_leg(car, leg, following, first, final, retries):
             ready_to_back = (point[0] <= target[0] + .006 and distance(point, target) <= .019
                              and abs(angle_diff_deg(222., car.heading)) <= 22.)
         crossed_reverse_stop = northwest_stop and point[1] <= target[1] - .002
-        if ready_to_back or crossed_reverse_stop or passed_bend(point, points[index-1], target, exit_point, radius):
+        east_stop = target == CAMP_NORTHEAST_BAY
+        east_beyond_lane = east_stop and northeast_reverse_needs_runup(point, car.heading)
+        if ready_to_back or crossed_reverse_stop or east_beyond_lane or passed_bend(point, points[index-1], target, exit_point, radius):
             if target in CAMP_BRIDGE_MARKERS:
                 events.append({"name": CAMP_BRIDGE_MARKERS[target], "point": point, "time": time.time()})
             if pivot:
@@ -452,8 +490,15 @@ async def drive_leg(car, leg, following, first, final, retries):
             elif northeast_apron:
                 await car.relocalize()
             elif wait:
-                if await car.wait_at_stop(leg, index, allow_reverse_correction=not reverse_corrected) is False:
-                    reverse_corrected = True
+                may_correct = reverse_recoveries < retries if east_stop else not reverse_corrected
+                if await car.wait_at_stop(leg, index, allow_reverse_correction=may_correct) is False:
+                    if east_stop and northeast_reverse_needs_runup(car.position, car.heading):
+                        recoveries += 1
+                        reverse_recoveries += 1
+                        game.ctx.log(f"东北倒车偏离停点，挂前进挡回土路再倒 {reverse_recoveries}/{retries}")
+                        await return_to_northeast_runup(car)
+                    else:
+                        reverse_corrected = True
                     progress_at = car.position
                     active_since = last_progress = time.monotonic()
                     continue
@@ -691,8 +736,9 @@ async def drive_leg(car, leg, following, first, final, retries):
                 if point[1] > .377:
                     reverse_target = NORTHWEST_REVERSE_ENTRY
                 max_turn = 58.
-            elif east_reverse_verge:
-                reverse_target = NORTHEAST_REVERSE_ENTRY
+            elif east_stop:
+                if east_reverse_verge and point[0] < .635:
+                    reverse_target = NORTHEAST_REVERSE_ENTRY
                 max_turn = 42.
             offset = angle_diff_deg(bearing_deg(point, reverse_target) + 180., reverse_heading)
             aim = reverse_heading + max(-max_turn, min(max_turn, offset))
@@ -740,7 +786,7 @@ async def drive_leg(car, leg, following, first, final, retries):
             desired = min(desired, 15.)
         if backing:
             desired = 15. if northwest_stop else 22.
-            if east_reverse_verge:
+            if east_reverse_verge or (east_stop and point[0] >= .635):
                 desired = 13.
         if turn > 60.:
             desired = min(desired, 16.)
