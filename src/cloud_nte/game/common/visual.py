@@ -652,7 +652,8 @@ class VisualGame:
 
     async def dismiss_mining_pass(self) -> bool:
         """Confirm only the observed mining-permit login overlay, then resume."""
-        title_region, hint_region = (0.32, 0.07, 0.36, 0.14), (0.3, 0.85, 0.4, 0.1)
+        # On the 4:3 login screen the title is centered at 22% of the height.
+        title_region, hint_region = (0.32, 0.07, 0.36, 0.20), (0.3, 0.85, 0.4, 0.1)
         if not await self.find("异晶开采凭证", title_region, score=0.9):
             return False
         claim = await self.find("点击领取今日奖励", hint_region, score=0.9)

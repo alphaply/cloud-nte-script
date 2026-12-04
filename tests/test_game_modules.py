@@ -562,9 +562,10 @@ async def test_reward_popup_uses_observed_blank_area_close_prompt():
 @pytest.mark.parametrize(
     "owned,claim,expected", [(False, True, False), (True, False, False), (True, True, True)]
 )
-async def test_daily_pass_requires_specific_title_and_claim_hint(owned, claim, expected):
+@pytest.mark.parametrize("title_y", [0.13, 0.222])
+async def test_daily_pass_requires_specific_title_and_claim_hint(owned, claim, expected, title_y):
     game = object.__new__(VisualGame)
-    title = TextHit("异晶开采凭证", 0.99, 0.5, 0.13, 0.1, 0.03)
+    title = TextHit("异晶开采凭证", 0.99, 0.5, title_y, 0.1, 0.03)
     hint = TextHit("点击领取今日奖励", 0.99, 0.5, 0.9, 0.1, 0.03)
     game.find = AsyncMock(
         side_effect=[None, title if owned else None, hint if claim else None, None]
@@ -573,6 +574,8 @@ async def test_daily_pass_requires_specific_title_and_claim_hint(owned, claim, e
     game.ctx = SimpleNamespace(log=lambda message: None)
     assert await game.dismiss_reward() == expected
     assert game.tap.await_count == int(expected)
+    _, top, _, height = game.find.await_args_list[1].args[1]
+    assert top <= title_y - .015 and top + height >= title_y + .015
 
 
 async def test_mining_pass_does_not_keep_clicking_when_confirmation_is_stuck(monkeypatch):
