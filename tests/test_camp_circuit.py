@@ -314,6 +314,7 @@ async def test_northwest_backs_straight_from_parked_map_then_east_of_the_sign(mo
     async def measure(*, reverse):
         if reverse:
             car.position = next(samples)
+            car.speed = 10.
         return "1-9"
     commands = []
     async def keys(aim, speed, *, reverse):
@@ -469,11 +470,11 @@ async def test_northwest_small_reverse_correction_brakes_before_passing_the_demo
     car.measure = AsyncMock(return_value="1-9")
     async def wait(leg, index, *, allow_reverse_correction):
         if allow_reverse_correction:
-            car.position = (.438, .357)
+            car.position = (.430, .373)
             return False
         assert car.position == (.436, .350)
     async def creep(aim, desired, *, reverse):
-        assert reverse and desired <= 6. and aim < 164.
+        assert reverse and desired <= 6. and 150. < aim < 185.
         car.position = (.436, .350)
         return 1
     car.wait_at_stop = AsyncMock(side_effect=wait)
@@ -484,46 +485,40 @@ async def test_northwest_small_reverse_correction_brakes_before_passing_the_demo
     car.keys.assert_awaited_once()
 
 
-@pytest.mark.parametrize("moves", [True, False])
-async def test_northwest_adjusts_a_measured_near_miss_and_restarts_the_hold(monkeypatch, moves):
+@pytest.mark.parametrize("point", [(.4405, .3535), (.4411, .3537), (.438, .357), (.442, .369)])
+async def test_northwest_shoulder_holds_then_departs_without_more_reverse(monkeypatch, point):
     leg = routes.build_demo_route()[14]
     index = leg.points.index(routes.CAMP_NORTHWEST_BAY)
     parked = np.zeros((1080, 1920, 3), np.uint8)
-    near = (.4395335, .3535633)
-    inside = (.4366, .3506)
     game = SimpleNamespace(ctx=SimpleNamespace(log=lambda _: None), browser=SimpleNamespace(input=AsyncMock()),
                            patrol_map_relocalizations=0, camp_waits=[], last_parked_world_map=(0, None, parked),
                            capture_evidence=AsyncMock(side_effect=lambda label, **_: label))
-    car = camp_drive.CampCar(game, None, near, 148.86)
+    car = camp_drive.CampCar(game, None, point, 140.)
     now = 100.
-    async def sleep(dt):
+    async def tick(dt):
         nonlocal now
         now += dt
     async def map_fix(_):
-        await sleep(2.)
-        return (inside if moves and game.patrol_map_relocalizations else near), 148.86
-    async def measure(*, reverse):
-        assert reverse
-        car.travel += .002
-    car.keys, car.measure = AsyncMock(), measure
+        await tick(2.)
+        return point, 140.
+    car.keys = AsyncMock()
+    car.measure = AsyncMock(return_value="zero")
     monkeypatch.setattr(camp_drive, "time", SimpleNamespace(monotonic=lambda: now, time=lambda: now, time_ns=lambda: int(now*1e9)))
-    monkeypatch.setattr(camp_drive.asyncio, "sleep", sleep)
+    monkeypatch.setattr(camp_drive.asyncio, "sleep", tick)
     monkeypatch.setattr(camp_drive, "vehicle_map_fix", map_fix)
     monkeypatch.setattr(camp_drive, "_brake_to_rest", AsyncMock(return_value=parked))
-    if moves:
-        await car.wait_at_stop(leg, index, allow_reverse_correction=False)
-        stop, = game.camp_waits
-        assert stop["map_pose"]["position"] == inside and game.patrol_map_relocalizations == 2
-        assert stop["stationary_seconds"] == pytest.approx(6.) and stop["stopped_utc_epoch"] == pytest.approx(now-6.)
-    else:
-        with pytest.raises(camp_drive.TaskError, match="未到示范的支路停点") as failure:
-            await car.wait_at_stop(leg, index, allow_reverse_correction=False)
-        assert failure.value.details["map_pose"]["position"] == near
-        assert not game.camp_waits and game.patrol_map_relocalizations == 3
-    assert 0 < car.keys.await_count <= 8
-    for command in car.keys.await_args_list:
-        aim, speed = command.args
-        assert 95. < aim < 100. and speed == 6. and command.kwargs["reverse"]
+    result = await camp_drive.drive_leg(car, leg, (), index, False, 5)
+    parked_stop, = game.camp_waits
+    assert result.completed and result.position == point and parked_stop["map_pose"]["position"] == point
+    assert parked_stop["nearby_stop"] and parked_stop["stationary_seconds"] == pytest.approx(6.)
+    assert game.patrol_map_relocalizations == 1
+    car.keys.assert_not_awaited()
+    car.keys.reset_mock()
+    west = routes.build_demo_route()[15]
+    car.keys.side_effect = RuntimeError("depart")
+    with pytest.raises(RuntimeError, match="depart"):
+        await camp_drive.drive_leg(car, west, (), 1, False, 5)
+    assert not car.keys.await_args.kwargs["reverse"]
 
 
 async def test_southwest_barracks_rejoins_the_dirt_after_a_measured_retreat(monkeypatch):

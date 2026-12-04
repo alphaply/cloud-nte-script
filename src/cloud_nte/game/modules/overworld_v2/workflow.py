@@ -267,6 +267,15 @@ async def _log(game, msg: str) -> None:
         log_fn(msg)
 
 
+def partial_patrol_result(details: dict, reason: str) -> StepResult | None:
+    completed = len(details.get("run_visited_legs", ()))
+    if (details.get("stop_reason") in {"overworld_v2_reverse_off_lane", "overworld_v2_route_blocked",
+                                       "overworld_v2_bridge_off_deck", "overworld_v2_patrol_end_unconfirmed"}
+            and completed and (details.get("recovery") or {}).get("wanted_cleared")):
+        return StepResult("partial", f"已巡 {completed}/{details['total_legs']}，{reason}，已消星返回", False, details)
+    return None
+
+
 async def wait_at_central_parking(game, leg, position):
     # The final map has been measured and closed. Give the last patrol point its
     # full dwell in the driving world before any caller can open the tutorial.
@@ -2134,7 +2143,9 @@ async def run(game, config) -> StepResult:
                 exc.details["recovery_error"] = recovery_error.message
         exc.details.update(report(journal, settings, exc.code))
         exc.details["elapsed_seconds"] = round(time.monotonic() - started, 1)
-        raise
+        result = partial_patrol_result(exc.details, exc.message) if current.get("stage") == "driving" else None
+        if result is None:
+            raise
     finally:
         input_ctl = getattr(getattr(game, "browser", None), "input", None)
         if input_ctl is not None:

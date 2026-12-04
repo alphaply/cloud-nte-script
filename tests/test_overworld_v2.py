@@ -3171,6 +3171,35 @@ async def test_patrol_cleanup_rechecks_the_driver_after_closing_a_failed_stop_ma
     assert bool(failure.details.get("recovery", {}).get("wanted_cleared")) == wanted
 
 
+@pytest.mark.parametrize(("completed", "zero", "expect_partial"), [(14, True, True), (0, True, False), (14, False, False)])
+async def test_route_interruption_keeps_only_this_runs_confirmed_patrol_as_partial(monkeypatch, completed, zero, expect_partial):
+    game = _make_fake_game()
+    config = SimpleNamespace(timezone="Asia/Shanghai", refresh_hour=5, overworld_v2=SimpleNamespace())
+    error = TaskError("overworld_v2_reverse_off_lane", "西北支路受阻", details={"map_evidence": "parked.png"})
+    async def stop_at_branch(_, settings, *, on_checkpoint, current_round, **kwargs):
+        legs = routes.build_demo_route()
+        current_round["visited_legs"] = []
+        for leg in legs[:completed]:
+            label = f"{leg.from_name}->{leg.to_name}"
+            current_round["visited_legs"].append(label)
+            on_checkpoint(label)
+        current_round["materials"] = {"甲硬币": 48}
+        raise error
+    monkeypatch.setattr(workflow, "pickup_with_retries", AsyncMock(return_value={"boarding": {"boarded": True}}))
+    monkeypatch.setattr(workflow, "stage_drive_to_gate_and_patrol", stop_at_branch)
+    monkeypatch.setattr(workflow, "_wanted_driver", AsyncMock(return_value=True))
+    monkeypatch.setattr(workflow, "stage_clear_wanted_via_tutorial", AsyncMock(return_value={"wanted_cleared": zero}))
+    if expect_partial:
+        result = await workflow.run(game, config)
+        assert result.status == "partial" and not result.verified and "14/17" in result.message
+        assert len(result.details["run_visited_legs"]) == 14 and result.details["run_materials"] == {"甲硬币": 48}
+        assert not result.details["rounds"][-1]["finished"] and result.details["map_evidence"] == "parked.png"
+    else:
+        with pytest.raises(TaskError) as failed:
+            await workflow.run(game, config)
+        assert failed.value is error
+
+
 @pytest.mark.asyncio
 async def test_full_run_and_survey_entrypoints(monkeypatch):
     legs = [f"{leg.from_name}->{leg.to_name}" for leg in routes.build_demo_route()]

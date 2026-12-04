@@ -78,6 +78,12 @@ def northeast_reverse_needs_runup(point, heading):
                           or abs(angle_diff_deg(CAMP_REVERSE_BAYS[CAMP_NORTHEAST_BAY], heading)) > 55.)
 
 
+def in_northwest_branch(point):
+    # The short shoulder beside the broken pavement serves the same patrol stop.
+    x, y = CAMP_NORTHWEST_BAY
+    return abs(point[0] - x) <= .022 and y - .016 <= point[1] <= y + .020
+
+
 class CampCar:
     def __init__(self, game, source, position, heading):
         self.game, self.source = game, source
@@ -225,45 +231,35 @@ class CampCar:
         }.get((leg.index, index))
         if prefix:
             # Read the map during the stationary pause already visible in the demonstration.
-            for adjustment in range(3):
-                label = f"{prefix}_{leg.index}_{time.time_ns()}"
-                stop["evidence"] = await self.game.capture_evidence(label, fresh=False, required=True)
-                self.position, self.heading = await vehicle_map_fix(self.game)
-                self.game.patrol_map_relocalizations += 1
-                stop["map_evidence"] = await self.game.capture_evidence(label+"_map", frame=self.game.last_parked_world_map[2], required=True)
-                stop["map_pose"] = {"position": self.position, "heading": self.heading}
-                if leg.points[index] == CAMP_NORTHEAST_BAY:
-                    # In 17 distinct parked fixes the car was within .019 of the bay
-                    # and .014 across the dirt road. Grass north of the lamp is outside.
-                    error = distance(self.position, CAMP_NORTHEAST_BAY)
-                    if (error <= .019 and abs(self.position[1] - CAMP_NORTHEAST_BAY[1]) <= .014
-                            and abs(angle_diff_deg(CAMP_REVERSE_BAYS[CAMP_NORTHEAST_BAY], self.heading)) <= 55.):
-                        break
+            label = f"{prefix}_{leg.index}_{time.time_ns()}"
+            stop["evidence"] = await self.game.capture_evidence(label, fresh=False, required=True)
+            self.position, self.heading = await vehicle_map_fix(self.game)
+            self.game.patrol_map_relocalizations += 1
+            stop["map_evidence"] = await self.game.capture_evidence(label+"_map", frame=self.game.last_parked_world_map[2], required=True)
+            stop["map_pose"] = {"position": self.position, "heading": self.heading}
+            if leg.points[index] == CAMP_NORTHEAST_BAY:
+                error = distance(self.position, CAMP_NORTHEAST_BAY)
+                if (error > .019 or abs(self.position[1] - CAMP_NORTHEAST_BAY[1]) > .014
+                        or abs(angle_diff_deg(CAMP_REVERSE_BAYS[CAMP_NORTHEAST_BAY], self.heading)) > 55.):
                     if allow_reverse_correction and error <= .100:
                         self.reset_clock()
                         return False
                     raise TaskError("overworld_v2_route_blocked", "东北倒车复核仍在停车路段外",
                                     details={**stop, "position": self.position, "target": CAMP_NORTHEAST_BAY,
                                              "leg_index": leg.index, "waypoint_index": index})
-                if leg.points[index] != CAMP_NORTHWEST_BAY or distance(self.position, CAMP_NORTHWEST_BAY) <= NORTHWEST_STOP_RADIUS:
-                    break
+            if leg.points[index] == CAMP_NORTHWEST_BAY:
                 x, y = self.position
                 tx, ty = CAMP_NORTHWEST_BAY
-                if allow_reverse_correction and abs(x - tx) <= .020 and ty + .004 < y <= ty + .052:
-                    self.game.ctx.log(f"西北支路还没倒到停点，从停车地图 {x:.3f},{y:.3f} 接着倒")
+                if in_northwest_branch(self.position):
+                    stop["nearby_stop"] = distance(self.position, CAMP_NORTHWEST_BAY) > NORTHWEST_STOP_RADIUS
+                elif allow_reverse_correction and abs(x - tx) <= .020 and ty + .020 < y <= ty + .052:
+                    self.game.ctx.log(f"西北支路还没进到停留区，从停车地图 {x:.3f},{y:.3f} 接着倒")
                     self.reset_clock()
                     return False
-                if adjustment == 2 or abs(x - tx) > .022 or abs(y - ty) > .014:
+                else:
                     raise TaskError("overworld_v2_reverse_off_lane", "西北倒车未到示范的支路停点",
                                     details={**stop, "position": self.position, "target": CAMP_NORTHWEST_BAY,
                                              "leg_index": leg.index, "waypoint_index": index})
-                # Already alongside the stop. Starting another long reverse here
-                # takes the car past it. Measure a short roll from this parked pose.
-                self.game.ctx.log(f"西北停点还差一点，从实测 {x:.4f},{y:.4f} 低速调位")
-                await self.trim_northwest_stop()
-                allow_reverse_correction = False
-                started = time.monotonic()
-                stop["stopped_utc_epoch"] = time.time()
             if leg.index == 11:
                 deck = segment_progress(self.position, SOUTHEAST_BRIDGE_ENTRY, SOUTHEAST_BRIDGE_EXIT)
                 if not 0. < deck["t_raw"] < 1. or deck["deviation"] > .014:
@@ -277,30 +273,12 @@ class CampCar:
             elif self.travel > .46:
                 self.position, self.heading = await vehicle_map_fix(self.game)
                 self.game.patrol_map_relocalizations += 1
-        self.game.ctx.log(f"示范停点 {leg.index}.{index}，停稳等 {WAIT_SECONDS:.0f} 秒")
+        site = "西北支路边就近停留" if stop.get("nearby_stop") else "示范停点"
+        self.game.ctx.log(f"{site} {leg.index}.{index}，停稳等 {WAIT_SECONDS:.0f} 秒")
         await asyncio.sleep(max(0., WAIT_SECONDS - (time.monotonic() - started)))
         self.game.camp_waits.append({**stop, "position": self.position,
                                      "stationary_seconds": round(time.monotonic() - started, 2)})
         self.reset_clock()
-
-    async def trim_northwest_stop(self):
-        tx, ty = CAMP_NORTHWEST_BAY
-        x, y = self.position
-        radians = math.radians(self.heading)
-        along = (tx - x) * math.sin(radians) - (ty - y) * math.cos(radians)
-        reverse = along < 0.
-        aim = (bearing_deg(self.position, CAMP_NORTHWEST_BAY) + (180. if reverse else 0.)) % 360.
-        travel = max(.006, min(.012, abs(along)))
-        self.reset_clock()
-        deadline = time.monotonic() + 3.
-        try:
-            while self.travel < travel and time.monotonic() < deadline:
-                await self.keys(aim, 6., reverse=reverse)
-                await asyncio.sleep(.13)
-                await self.measure(reverse=reverse)
-        finally:
-            await self.game.browser.input.release()
-        await _brake_to_rest(self.game, "Space")
 
     async def keys(self, aim, desired, *, reverse=False):
         error = angle_diff_deg(aim, self.heading + min(14., max(-14., .19 * self.yaw_rate)))
@@ -455,7 +433,10 @@ async def drive_leg(car, leg, following, first, final, retries):
             # the exact pivot at steering lock made two circles in round 23.
             ready_to_back = (point[0] <= target[0] + .006 and distance(point, target) <= .019
                              and abs(angle_diff_deg(222., car.heading)) <= 22.)
-        crossed_reverse_stop = northwest_stop and point[1] <= target[1] - .002
+        crossed_reverse_stop = northwest_stop and (
+            point[1] <= target[1] - .002 or
+            (in_northwest_branch(point) and (point[1] <= target[1] + .008 or car.speed < 1. or now - last_progress > 3.8))
+        )
         east_stop = target == CAMP_NORTHEAST_BAY
         east_beyond_lane = east_stop and northeast_reverse_needs_runup(point, car.heading)
         if ready_to_back or crossed_reverse_stop or east_beyond_lane or passed_bend(point, points[index-1], target, exit_point, radius):
