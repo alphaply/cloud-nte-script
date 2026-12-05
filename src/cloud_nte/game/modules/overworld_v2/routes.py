@@ -9,7 +9,7 @@ from typing import Literal, Sequence
 Point = tuple[float, float]
 Terrain = Literal["road", "water_crossing", "courtyard"]
 ROUTE_REVISION = "camp-red-20261130-13"
-DEMO_CIRCUIT_REVISION = "camp-doorstep-20261205-32"
+DEMO_CIRCUIT_REVISION = "camp-doorstep-20261205-33"
 CAMP_SOUTHEAST_BAY = (.609, .659)
 CAMP_NORTHEAST_BAY = (.661, .447)
 # The manual replay stopped on the approach at 05:45, selected R at the

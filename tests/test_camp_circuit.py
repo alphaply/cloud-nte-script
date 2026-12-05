@@ -844,6 +844,9 @@ async def test_marked_stop_waits_the_same_time_with_and_without_red_screen_objec
 
 @pytest.mark.parametrize(("position", "heading", "next_index"), [
     ((.833, .728), 258., 1),
+    ((.813, .720), 246., 1),
+    ((.813, .720), 262., 2),
+    ((.806, .734), 270., 1),
     (routes.SOUTHEAST_BRIDGE_ENTRY, 225., 1),
     (routes.SOUTHEAST_BRIDGE_ENTRY, 270., 2),
 ])
@@ -866,6 +869,9 @@ async def test_southeast_bridge_starts_from_a_stopped_fix_and_keeps_crawl_speed(
     car.relocalize.assert_awaited_once()
     assert car.waypoint == (leg, next_index)
     assert car.keys.await_args.args[1] <= 12.
+    if position == (.813, .720):
+        aim = car.keys.await_args.args[0]
+        assert abs(routes.angle_diff_deg(aim, 270.)) <= 15.
 
 
 async def test_southeast_bridge_checks_the_parked_map_before_counting_stop(monkeypatch):

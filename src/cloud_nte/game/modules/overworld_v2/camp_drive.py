@@ -85,6 +85,11 @@ def northeast_reverse_needs_runup(point, heading):
                           or abs(angle_diff_deg(CAMP_REVERSE_BAYS[CAMP_NORTHEAST_BAY], heading)) > 55.)
 
 
+def beyond_bridge_entrance(point, middle):
+    deck = segment_progress(point, SOUTHEAST_BRIDGE_ENTRY, middle)
+    return 0. < deck["t_raw"] <= 1. and deck["deviation"] <= .008
+
+
 def in_northwest_branch(point):
     # The short shoulder beside the broken pavement serves the same patrol stop.
     x, y = CAMP_NORTHWEST_BAY
@@ -512,9 +517,10 @@ async def drive_leg(car, leg, following, first, final, retries):
         east_stop = target == CAMP_NORTHEAST_BAY
         east_beyond_lane = east_stop and northeast_reverse_needs_runup(point, car.heading)
         reached = passed_bend(point, points[index-1], target, exit_point, radius)
+        on_east_deck = bridge_entry and beyond_bridge_entrance(point, leg.points[2])
         if bridge_entry:
             bridge_axis = bearing_deg(SOUTHEAST_BRIDGE_ENTRY, SOUTHEAST_BRIDGE_EXIT)
-            reached = reached and abs(angle_diff_deg(bridge_axis, car.heading)) <= 18.
+            reached = (reached or on_east_deck) and abs(angle_diff_deg(bridge_axis, car.heading)) <= 18.
         if ready_to_back or crossed_reverse_stop or east_beyond_lane or reached:
             if target in CAMP_BRIDGE_MARKERS:
                 events.append({"name": CAMP_BRIDGE_MARKERS[target], "point": point, "time": time.time()})
@@ -577,7 +583,11 @@ async def drive_leg(car, leg, following, first, final, retries):
         if blocked or deviation > .075 or now - active_since > 14.:
             await car.relocalize()
             point = car.position
-            if passed_bend(point, points[index-1], target, exit_point, radius):
+            at_waypoint = passed_bend(point, points[index-1], target, exit_point, radius)
+            if bridge_entry:
+                at_waypoint = ((at_waypoint or beyond_bridge_entrance(point, leg.points[2])) and
+                               abs(angle_diff_deg(bridge_axis, car.heading)) <= 18.)
+            if at_waypoint:
                 continue
             outside = segment_progress(point, points[index-1], target)["deviation"] > .075
             if backing and not blocked and not outside:
@@ -807,9 +817,10 @@ async def drive_leg(car, leg, following, first, final, retries):
             # at the nearly coincident waypoint swung the car across the incline.
             lane = bearing_deg(point, (CAMP_SOUTH_RAMP_CREST[0], point[1] - .027))
             aim = max(-14., min(14., angle_diff_deg(lane, 0.)))
-        if bridge_entry and distance(point, target) <= .009:
-            # At the lip, steer towards the bridge centre instead of chasing
-            # the entry point after the front wheels have crossed it.
+        if (bridge_entry and (on_east_deck or distance(point, target) <= .009)
+                or southeast_deck and index == 2):
+            # The westbound car can pass the entry marker while straightening.
+            # Keep aiming down the deck while its heading settles.
             aim = bearing_deg(point, leg.points[2])
         east_reverse_verge = target == CAMP_NORTHEAST_BAY and point[0] < .640 and point[1] >= .445
         if backing:
