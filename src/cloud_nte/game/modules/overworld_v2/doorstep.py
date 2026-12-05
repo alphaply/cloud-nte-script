@@ -16,7 +16,7 @@ from .parking import DOORSTEP, align_parking
 from .routes import angle_diff_deg, bearing_deg, distance, segment_progress
 from .south_gate import _parking_hud_after_map
 from .speed_control import dashboard_kmh
-from .vehicle_control import _brake_to_rest, limit_gate_map_reads, pulse_throttle, vehicle_map_fix
+from .vehicle_control import _brake_to_rest, _roadside_pose, limit_gate_map_reads, patrol_start_taps, pulse_throttle, vehicle_map_fix
 from .vision import (
     SOUTH_GATE_LANDMARK,
     _vehicle_landmark_offset,
@@ -165,6 +165,7 @@ async def _drive_slope(game, launch):
     last_moving = started
     last_driver = started
     recovered_obstacles = set()
+    launch_retries = 0
     trace = game.gate_approach_fixes
     try:
         while time.monotonic() - started < 65.:
@@ -210,6 +211,24 @@ async def _drive_slope(game, launch):
             if speed > 5.:
                 last_moving = now
             if now - last_moving > 3.2 and "w" in ctl.held:
+                if (stage == "公路直行" and distance(point, launch["point"]) < .045
+                        and launch_retries < 2 and westbound_pickup(point, heading)):
+                    launch_retries += 1
+                    await ctl.release()
+                    await _brake_to_rest(game, "Space")
+                    if launch_retries == 1:
+                        game.ctx.log("公路起步零速，重新挂前进挡，短按油门起步")
+                        await patrol_start_taps(ctl, count=5)
+                    else:
+                        game.ctx.log("公路起步仍受阻，倒出车距后向右错开前车")
+                        await ctl.hold("s", 1.45)
+                        parked = await _brake_to_rest(game, "Space")
+                        pose = _roadside_pose(parked)
+                        if pose and distance(point, pose[0]) < .09:
+                            point, heading = pose
+                        await pulse_throttle(game, .9, 0., steer_key="d", steer_seconds=.45)
+                    previous = last_moving = last_yaw = last_speed = time.monotonic()
+                    continue
                 obstacle = _slope_obstacle(point)
                 if obstacle and obstacle not in recovered_obstacles:
                     recovered_obstacles.add(obstacle)
