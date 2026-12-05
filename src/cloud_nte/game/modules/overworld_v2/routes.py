@@ -9,7 +9,7 @@ from typing import Literal, Sequence
 Point = tuple[float, float]
 Terrain = Literal["road", "water_crossing", "courtyard"]
 ROUTE_REVISION = "camp-red-20261130-13"
-DEMO_CIRCUIT_REVISION = "camp-doorstep-20261203-30"
+DEMO_CIRCUIT_REVISION = "camp-doorstep-20261205-31"
 CAMP_SOUTHEAST_BAY = (.609, .659)
 CAMP_NORTHEAST_BAY = (.661, .447)
 # The manual replay stopped on the approach at 05:45, selected R at the
@@ -319,18 +319,11 @@ def build_demo_route(*, cruise_throttle_sec=.28, cruise_coast_sec=.22) -> list[R
                      CAMP_NORTHWEST_APPROACH, (.436,.402), (.425,.401), (.417,.400),
                      CAMP_NORTHWEST_PIVOT, CAMP_NORTHWEST_BAY], "courtyard")
     # After leaving the rubble, the player drove south along the west row.
-    # At 06:38–06:43 the car climbed the paved ramp facing 73–108°, then
-    # turned north on the platform. The 06:42 minimap fix was (.4554,.5784).
-    # At (.419,.538) the left wheel climbed the rubble below the chain-link
-    # fence. Stay in the dirt lane to its west until the next paved entrance.
+    # Keep the west row clear of the fence rubble, then follow the dirt road
+    # around the platform. The southern concrete entrance is climbed facing north.
     add("中央西排", [(.426,.374), (.423,.393), (.416,.416), (.407,.430), (.399,.448), (.395,.471),
                     (.397,.495), (.399,.519), (.397,.541), (.395,.561), CAMP_RAMP_TURN], "courtyard")
-    add("中央下一入口缓坡及停车位", [
-        # Stay on the grass south of the loose stones at (.416,.578). After
-        # clearing them, line up between the rubble and the barrel on the ramp.
-        (.400,.588), (.413,.597), (.426,.595), (.440,.585), (.454,.579), CAMP_RAMP_CREST, (.483,.570),
-        (.491,.562), (.497,.541), (.49757,.50243),
-    ], "courtyard")
+    add("南侧水泥坡及中央停车位", [*CAMP_SOUTH_RAMP, (.49757,.50243)], "courtyard")
     return legs
 
 

@@ -2978,6 +2978,37 @@ async def test_scan_confirms_motion_on_the_side_opposite_the_car(monkeypatch):
     game.browser.input.release.assert_not_awaited()
 
 
+@pytest.mark.parametrize(("second_frame_at", "message"), [
+    (61., "连续 60 秒未确认可接近的警车"),
+    (121., "取车用时超过 120 秒，仍未确认驾驶位"),
+])
+async def test_live_police_search_ends_and_releases_input_when_no_car_appears(
+    monkeypatch, second_frame_at, message
+):
+    game = _make_fake_game()
+    frames = iter((0., second_frame_at))
+    clock = 0.
+
+    async def frame(**_kwargs):
+        nonlocal clock
+        clock = next(frames)
+        return game.frame.return_value
+
+    game.frame.side_effect = frame
+    monkeypatch.setattr(workflow, "time", SimpleNamespace(monotonic=lambda: clock, time_ns=lambda: 1))
+    monkeypatch.setattr(workflow, "selected_drive_row", lambda _: False)
+    monkeypatch.setattr(workflow, "vehicle_candidates", lambda _: [])
+    monkeypatch.setattr(workflow, "find_cruiser", lambda *_: None)
+    monkeypatch.setattr(workflow, "read_party_vitality", lambda _: SimpleNamespace(active_slot=1, hp_fraction=1., is_wiped=False))
+    monkeypatch.setattr(workflow, "stealth_ready", lambda _: False)
+    monkeypatch.setattr(workflow.asyncio, "sleep", AsyncMock())
+    with pytest.raises(TaskError, match=message) as error:
+        await workflow._approach_police_car(game)
+    assert error.value.code == "overworld_v2_boarding_failed"
+    game.browser.input.release.assert_awaited()
+    game.press.assert_not_awaited()
+
+
 @pytest.mark.asyncio
 @pytest.mark.parametrize("conflict", ["none", "own", "second_car"])
 async def test_clipped_driver_row_after_close_approach(monkeypatch, conflict):

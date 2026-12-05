@@ -117,6 +117,8 @@ from .vehicle_control import (
 
 POLICE_ROUND_TARGET_SECONDS = 20 * 60
 POLICE_ACCEPTANCE_LIMIT_SECONDS = 30 * 60
+POLICE_NO_CAR_SECONDS = 60.
+POLICE_BOARDING_LIMIT_SECONDS = 120.
 
 SURVEY_STAGES = (
     "manual_handoff", "camp_reference", "camp_circuit",
@@ -1204,6 +1206,7 @@ async def _approach_police_car(game, *, attempts=None, to_camp=False):
         last_car, previous = scout_lock[:2]
     lost = unconfirmed_f = misses = tracked_frames = 0
     started = time.monotonic()
+    last_car_seen_at = started
     decisions = []
     milestones = {}
     game.police_boarding_times = milestones
@@ -1316,7 +1319,11 @@ async def _approach_police_car(game, *, attempts=None, to_camp=False):
             frame = next_frame if next_frame is not None else await game.frame(fresh=True)
             next_frame = None
             pixels = reference(frame)
-            elapsed = time.monotonic() - started
+            observed_at = time.monotonic()
+            elapsed = observed_at - started
+            if elapsed >= POLICE_BOARDING_LIMIT_SECONDS:
+                stop_reason = f"取车用时超过 {POLICE_BOARDING_LIMIT_SECONDS:.0f} 秒，仍未确认驾驶位"
+                break
             video = getattr(game, "last_video", None)
             if video is not None and previous_video is not None and video[1] == previous_video[1]:
                 await asyncio.sleep(.05)
@@ -1340,6 +1347,11 @@ async def _approach_police_car(game, *, attempts=None, to_camp=False):
                 local_track = car is not None
             if car is None:
                 car = find_cruiser(pixels, candidates)
+            if car is not None:
+                last_car_seen_at = observed_at
+            elif observed_at - last_car_seen_at >= POLICE_NO_CAR_SECONDS:
+                stop_reason = f"连续 {POLICE_NO_CAR_SECONDS:.0f} 秒未确认可接近的警车"
+                break
             sector_done = False
             if car is None and sector_samples:
                 for old in reversed(sector_samples):
