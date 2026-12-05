@@ -968,7 +968,7 @@ async def test_offset_bridge_entry_returns_to_bank_before_forward_throttle(monke
         await camp_drive.drive_leg(car, leg, (), 1, False, 5)
     reposition.assert_awaited_once_with(car, 0, 5)
     assert car.waypoint == (leg, 1)
-    assert abs(routes.angle_diff_deg(car.keys.await_args.args[0], 270.)) < 3.
+    assert abs(routes.angle_diff_deg(car.keys.await_args.args[0], 270.)) < 8.
     assert car.keys.await_args.kwargs["reverse"] is False
 
 
@@ -999,6 +999,55 @@ async def test_bridge_retreat_requires_east_bank_stopped_fix(monkeypatch, limit)
     assert car.relocalize.await_count == limit and game.browser.input.release.await_count == limit
     assert all(c.kwargs["reverse"] and abs(routes.angle_diff_deg(c.args[0], 270.)) <= 15.
                for c in car.keys.await_args_list)
+
+
+def test_southeast_bridge_aims_clear_of_north_rail_and_keeps_physical_deck_check():
+    # The right front wheel caught the barrier at (.795,.709). The clean
+    # westbound passes between x=.782 and x=.805 measured y=.714 to .718.
+    axis = camp_drive.SOUTHEAST_BRIDGE_AXIS
+    assert routes.angle_diff_deg(camp_drive.southeast_bridge_course((.795, .709)), axis) < -10.
+    assert abs(routes.angle_diff_deg(camp_drive.southeast_bridge_course((.795, .718)), axis)) < 2.
+    assert camp_drive.unsafe_bridge_entry((.822, .726), 243.)
+
+
+@pytest.mark.parametrize(("code", "budget", "reenter"), [
+    ("overworld_v2_bridge_off_deck", 1, True),
+    ("overworld_v2_bridge_off_deck", 0, False),
+    ("no_video", 5, False),
+])
+async def test_bridge_stop_reenters_only_on_confirmed_off_deck_fix(monkeypatch, code, budget, reenter):
+    leg = routes.build_demo_route()[10]
+    entry, middle, last_bend, exit_point = leg.points[1:]
+    car = camp_drive.CampCar(SimpleNamespace(ctx=SimpleNamespace(log=lambda _: None)), None, entry, 270.)
+    positions = iter([entry, entry, middle, entry, middle, last_bend, exit_point])
+    async def measure(*, reverse=False):
+        car.position, car.heading = next(positions), 270.
+        return "zero"
+    car.measure = measure
+    car.relocalize = AsyncMock()
+    off_deck = (.76356, .73499)
+    async def stop(_leg, _index, **_kwargs):
+        if car.wait_at_stop.await_count == 1:
+            car.position, car.heading = off_deck, 284.
+            raise camp_drive.TaskError(code, "停车地图", details={"map_evidence": "off_deck_map.png"})
+    car.wait_at_stop = AsyncMock(side_effect=stop)
+    async def return_to_bank(car, used, limit):
+        assert car.position == off_deck and (used, limit) == (0, 1)
+        car.position, car.heading = (.847, .713), 268.
+        return 1
+    maneuver = AsyncMock(side_effect=return_to_bank)
+    monkeypatch.setattr(camp_drive, "back_to_east_apron", maneuver)
+    monkeypatch.setattr(camp_drive.asyncio, "sleep", AsyncMock())
+    if reenter:
+        result = await camp_drive.drive_leg(car, leg, (), 1, False, budget)
+        assert result.completed and result.stuck_recoveries == 1
+        assert [m["name"] for m in result.bridge_events] == ["东南桥东端入口", "东南桥西端驶出"]
+        assert car.wait_at_stop.await_count == 2 and maneuver.await_count == 1
+    else:
+        with pytest.raises(camp_drive.TaskError) as failed:
+            await camp_drive.drive_leg(car, leg, (), 1, False, budget)
+        assert failed.value.code == code and failed.value.details["map_evidence"] == "off_deck_map.png"
+        maneuver.assert_not_awaited()
 
 
 async def test_southeast_bridge_checks_the_parked_map_before_counting_stop(monkeypatch):

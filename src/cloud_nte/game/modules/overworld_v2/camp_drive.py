@@ -16,7 +16,7 @@ from cloud_nte.game.modules.overworld.overworld_patrol import arrow
 from cloud_nte.runtime.browser import TaskError
 
 from .doorstep import METER, MINIMAP, _position_fix
-from .driving import CruiseResult, _bridge_line, recover_from_stuck
+from .driving import SOUTHEAST_BRIDGE_LEFT_CLEARANCE, CruiseResult, _bridge_line, recover_from_stuck
 from .routes import (
     BRIDGE_POINTS, CAMP_BRIDGE_MARKERS, CAMP_NORTHEAST_BAY, CAMP_NORTHWEST_APPROACH, CAMP_NORTHWEST_BAY, CAMP_NORTHWEST_PIVOT,
     CAMP_RAMP_CREST, CAMP_RAMP_TURN,
@@ -104,6 +104,9 @@ def southeast_bridge_course(point, *, reverse=False):
     # The rail prevents a car below the deck from moving back across its side.
     if reverse and along > 0. and abs(lateral) > .014:
         return SOUTHEAST_BRIDGE_AXIS
+    if not reverse:
+        # The westbound lane passes left of the barrels along the north rail.
+        lateral += SOUTHEAST_BRIDGE_LEFT_CLEARANCE
     limit = 12. if along >= 0. else 20.
     trim = max(-limit, min(limit, math.degrees(math.atan2(lateral, .040))))
     return SOUTHEAST_BRIDGE_AXIS + (trim if reverse else -trim)
@@ -641,8 +644,23 @@ async def drive_leg(car, leg, following, first, final, retries):
                 await car.relocalize()
             elif wait:
                 may_correct = reverse_recoveries < retries if east_stop else not reverse_corrected
-                if await car.wait_at_stop(leg, index, allow_reverse_correction=may_correct) is False:
-                    if east_stop and northeast_reverse_needs_runup(car.position, car.heading):
+                try:
+                    parked = await car.wait_at_stop(leg, index, allow_reverse_correction=may_correct)
+                except TaskError as error:
+                    if not (southeast_deck and index == 2 and error.code == "overworld_v2_bridge_off_deck"
+                            and recoveries < retries):
+                        raise
+                    # The stationary world map from wait_at_stop is authoritative.
+                    # Retain the off-deck photo and earn the stop on a fresh crossing.
+                    game.ctx.log(f"桥面停车地图实测 {car.position[0]:.3f},{car.position[1]:.3f} 在桥外，回东岸重过")
+                    car.reset_clock()
+                    parked = False
+                if parked is False:
+                    if southeast_deck:
+                        recoveries = await back_to_east_apron(car, recoveries, retries)
+                        events.clear()
+                        index = resume_floor = 1
+                    elif east_stop and northeast_reverse_needs_runup(car.position, car.heading):
                         recoveries += 1
                         reverse_recoveries += 1
                         game.ctx.log(f"东北倒车偏离停点，挂前进挡回土路再倒 {reverse_recoveries}/{retries}")
