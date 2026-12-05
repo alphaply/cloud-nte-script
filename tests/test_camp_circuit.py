@@ -230,6 +230,45 @@ async def test_south_ramp_turn_finishes_on_dirt_and_runs_straight_over_crest(mon
     assert 0. <= aim <= 14. and speed == 28.
 
 
+async def test_south_road_passes_the_rock_on_the_right_before_turning_left(monkeypatch):
+    leg = routes.build_demo_route()[-1]
+    index = leg.points.index(routes.CAMP_SOUTH_ROCK_EXIT)
+    car = camp_drive.CampCar(SimpleNamespace(), None, (.449, .646), 121.)
+    car.measure = AsyncMock(return_value="10-19")
+    car.keys = AsyncMock(side_effect=RuntimeError("captured"))
+    monkeypatch.setattr(camp_drive.asyncio, "sleep", AsyncMock())
+    with pytest.raises(RuntimeError, match="captured"):
+        await camp_drive.drive_leg(car, leg, (), index, True, 5)
+    assert car.waypoint == (leg, index)
+    aim, speed = car.keys.await_args.args
+    assert 140. <= aim <= 170. and speed == 20.
+    assert not camp_drive.passed_bend((.454, .645), leg.points[index-1], leg.points[index], leg.points[index+1], .016)
+
+
+async def test_blocked_rock_lengthens_reverse_until_stopped_map_shows_clearance(monkeypatch):
+    car = SimpleNamespace(position=(.454, .645), heading=133., game=SimpleNamespace(ctx=SimpleNamespace(log=lambda _: None)))
+    samples = iter([(.453, .644), (.452, .644), (.428, .620)])
+
+    async def reverse(_car, nose, axis, *, stop_at, seconds):
+        assert axis == 0 and nose == 133. and stop_at < car.position[0]
+        car.position = next(samples)
+
+    drive = AsyncMock(side_effect=reverse)
+    monkeypatch.setattr(camp_drive, "back_to_clearance", drive)
+    used, strikes = await camp_drive.reverse_past_obstacle(car, (.479, .654), 1, 5, 1, south_rock=True)
+    assert (used, strikes) == (3, 3)
+    assert [call.kwargs["seconds"] for call in drive.await_args_list] == [1.6, 2.5, 3.5]
+
+
+async def test_reverse_that_clears_first_time_keeps_normal_duration(monkeypatch):
+    car = SimpleNamespace(position=(.4, .6), heading=90., game=SimpleNamespace(ctx=SimpleNamespace(log=lambda _: None)))
+    tap = AsyncMock()
+    monkeypatch.setattr(camp_drive, "recover_from_stuck", tap)
+    car.relocalize = AsyncMock(side_effect=lambda: setattr(car, "position", (.387, .6)))
+    assert await camp_drive.reverse_past_obstacle(car, (.45, .6), 1, 5, 1) == (1, 1)
+    assert tap.await_args.kwargs["reverse_sec"] == .90
+
+
 async def test_northeast_reverse_rolls_clear_of_the_rock_before_steering(monkeypatch):
     leg = routes.build_demo_route()[13]
     car = camp_drive.CampCar(SimpleNamespace(), None, (.605, .441), 297.)
