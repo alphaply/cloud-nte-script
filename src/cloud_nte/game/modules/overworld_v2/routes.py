@@ -9,7 +9,7 @@ from typing import Literal, Sequence
 Point = tuple[float, float]
 Terrain = Literal["road", "water_crossing", "courtyard"]
 ROUTE_REVISION = "camp-red-20261130-13"
-DEMO_CIRCUIT_REVISION = "camp-doorstep-20261205-31"
+DEMO_CIRCUIT_REVISION = "camp-doorstep-20261205-32"
 CAMP_SOUTHEAST_BAY = (.609, .659)
 CAMP_NORTHEAST_BAY = (.661, .447)
 # The manual replay stopped on the approach at 05:45, selected R at the
@@ -22,9 +22,13 @@ CAMP_RAMP_CREST = (.477, .576)
 CAMP_SOUTH_RAMP_CREST = (.539, .603)
 # The southern opening is visible on the left at 05:04 in the demonstration.
 # Follow the dirt lane around the raised platform and approach the opening facing north.
-CAMP_SOUTH_RAMP = ((.391,.597), (.406,.623), (.429,.644), (.454,.660), (.479,.654),
-                   (.501,.645), (.519,.645), (.531,.641), (.538,.633), (.539,.621),
-                   CAMP_SOUTH_RAMP_CREST, (.539,.582), (.532,.561), (.516,.540), (.503,.525))
+# Turn on the dirt south of the opening. At y=.626 the left edge is already rock.
+CAMP_SOUTH_RAMP_BEND = ((.479,.659), (.500,.661), (.516,.660), (.528,.656),
+                        (.536,.650), (.540,.643))
+CAMP_SOUTH_RAMP_STRAIGHT = ((.540,.635), (.540,.622), CAMP_SOUTH_RAMP_CREST)
+CAMP_SOUTH_RAMP = ((.391,.597), (.406,.623), (.429,.644), (.454,.660),
+                   *CAMP_SOUTH_RAMP_BEND, *CAMP_SOUTH_RAMP_STRAIGHT,
+                   (.539,.582), (.532,.561), (.516,.540), (.503,.525))
 # Nose directions during the three intentional reverses at 05:10, 05:30 and 05:49.
 CAMP_REVERSE_BAYS = {CAMP_SOUTHEAST_BAY: 348., CAMP_NORTHEAST_BAY: 281., CAMP_NORTHWEST_BAY: 188.}
 

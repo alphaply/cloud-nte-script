@@ -2,10 +2,10 @@
 
 import time
 
-from sqlalchemy import select
+from sqlalchemy import or_, select
 
-from cloud_nte.core.models import Run, RunEvent
-from cloud_nte.planning.plans import module_config
+from cloud_nte.core.models import BagelDay, Run, RunEvent
+from cloud_nte.planning.plans import MODULE_LABELS, module_config
 from cloud_nte.planning.routine import RoutineConfig
 from cloud_nte.web.account_activity import activity_summary, day_start, game_day
 
@@ -103,9 +103,62 @@ def forecast(db, account, plan, *, now=None):
     }
 
 
+def module_activity(db, account, summary, config):
+    from cloud_nte.game.modules.bagel.bagel_progress import confirmed_bagel_counts
+
+    days = {day["game_date"]: day for week in summary["weeks"] for day in week["days"]}
+    for day in days.values():
+        day.update(modules={}, bagel=None)
+    for row in db.scalars(select(BagelDay).where(
+        BagelDay.account_id == account.id, BagelDay.game_uid == account.expected_uid,
+        BagelDay.game_date.between(min(days), summary["game_date"]),
+    )):
+        days[row.game_date]["bagel"] = confirmed_bagel_counts(row.progress)
+
+    # Only project final step headers and verified counters. Police step details
+    # can contain hours of accumulated driving telemetry.
+    event = RunEvent.details
+    metrics = {
+        "pearls": ("pearls_claimed",), "coffee": ("observed_pending",),
+        "courier": ("dispatched", "settled_visible"),
+        "volleyball": ("matches",), "activity_rewards": ("reward_batches",),
+    }
+    fields = [name for names in metrics.values() for name in names]
+    rows = db.execute(select(
+        RunEvent.run_id, RunEvent.created_at, event["recorded_at"].as_float(),
+        event["index"].as_integer(), event["step"].as_string(), event["module_id"].as_string(),
+        event["status"].as_string(), event["verified"].as_boolean(),
+        *(event["details"][key].as_integer() for key in fields),
+    ).join(Run).where(
+        Run.account_id == account.id, RunEvent.created_at >= summary["weeks"][-1]["starts_at"],
+        event["index"].as_integer().is_not(None), event["status"].as_string().is_not(None),
+        or_(event["account_uid"].as_string() == account.expected_uid,
+            event["account_uid"].as_string().is_(None)),
+    ).order_by(RunEvent.id))
+    seen = set()
+    for run_id, created, recorded, index, kind, module_id, status, verified, *values in rows:
+        key = (run_id, index, module_id or kind)
+        if kind not in MODULE_LABELS or key in seen:
+            continue
+        when = recorded if isinstance(recorded, (float, int)) else created
+        day = days.get(game_day(when, config).isoformat()) if when <= summary["as_of"] else None
+        if day is None:
+            continue
+        seen.add(key)
+        item = day["modules"].setdefault(kind, {"name": MODULE_LABELS[kind], "outcomes": {}, "confirmed": {}})
+        counts = item["outcomes"]
+        counts[status] = counts.get(status, 0) + 1
+        if status == "succeeded" and verified:
+            confirmed = item["confirmed"]
+            for name, value in zip(fields, values):
+                if name in metrics.get(kind, ()) and type(value) is int and value > 0:
+                    confirmed[name] = confirmed.get(name, 0) + value
+
+
 def statistics_summary(db, account):
     summary = activity_summary(db, account)
     config = RoutineConfig.model_validate(account.routine_config or {})
+    module_activity(db, account, summary, config)
     today = day_start(game_day(time.time(), config), config)
     cultivation = None
     combats = []
@@ -113,7 +166,9 @@ def statistics_summary(db, account):
         select(RunEvent)
         .join(Run)
         .where(
-            Run.account_id == account.id, RunEvent.created_at >= summary["weeks"][-1]["starts_at"]
+            Run.account_id == account.id, RunEvent.created_at >= summary["weeks"][-1]["starts_at"],
+            or_(RunEvent.details["cultivation_snapshot"].as_string().is_not(None),
+                RunEvent.details["combat_summary"].as_string().is_not(None)),
         )
         .order_by(RunEvent.id)
     ):

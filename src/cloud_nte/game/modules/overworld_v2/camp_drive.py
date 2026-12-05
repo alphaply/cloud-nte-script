@@ -20,7 +20,8 @@ from .driving import CruiseResult, recover_from_stuck
 from .routes import (
     BRIDGE_POINTS, CAMP_BRIDGE_MARKERS, CAMP_NORTHEAST_BAY, CAMP_NORTHWEST_APPROACH, CAMP_NORTHWEST_BAY, CAMP_NORTHWEST_PIVOT,
     CAMP_RAMP_CREST, CAMP_RAMP_TURN,
-    CAMP_REVERSE_BAYS, CAMP_SOUTH_RAMP, CAMP_SOUTH_RAMP_CREST, EAST_BANK_BRIDGE_TURN, angle_diff_deg,
+    CAMP_REVERSE_BAYS, CAMP_SOUTH_RAMP, CAMP_SOUTH_RAMP_BEND, CAMP_SOUTH_RAMP_CREST,
+    CAMP_SOUTH_RAMP_STRAIGHT, EAST_BANK_BRIDGE_TURN, angle_diff_deg,
     SOUTHEAST_BRIDGE_ENTRY, SOUTHEAST_BRIDGE_EXIT, bearing_deg, distance, path_progress, segment_progress,
 )
 from .speed_control import dashboard_kmh
@@ -434,7 +435,8 @@ async def drive_leg(car, leg, following, first, final, retries):
         northeast_apron = leg.index == 9 and index == 1
         south_entry = leg.index == 12 and index >= 6
         ramp = leg.index == 17 and not south_ramp and target[0] <= CAMP_RAMP_CREST[0]
-        south_climb = south_ramp and target in CAMP_SOUTH_RAMP[7:11]
+        south_bend = south_ramp and target in CAMP_SOUTH_RAMP_BEND
+        south_climb = south_ramp and target in CAMP_SOUTH_RAMP_STRAIGHT
         stone_corner = leg.index == 14 and index >= 3
         stone_exit = leg.index == 15 and index <= 5
         northwest_turn = leg.index == 15 and target[0] <= CAMP_NORTHWEST_APPROACH[0]
@@ -449,7 +451,7 @@ async def drive_leg(car, leg, following, first, final, retries):
         radius = .016 if narrow or wait else .021
         if terminal or southwest_exit:
             radius = .012
-        if east_turn or bridge_entry or northeast_entry or ramp or south_climb or stone_corner or stone_exit or red_wall_turn or west_fence or ridge_bend or pivot or backing:
+        if east_turn or bridge_entry or northeast_entry or ramp or south_bend or south_climb or stone_corner or stone_exit or red_wall_turn or west_fence or ridge_bend or pivot or backing:
             radius = .008
         if northwest_turn:
             radius = .006
@@ -780,6 +782,8 @@ async def drive_leg(car, leg, following, first, final, retries):
             lead = .017
         elif ramp and index in (3, 4):
             lead = .024
+        elif south_bend:
+            lead = .013
         elif ramp or south_climb:
             lead = .019
         elif southeast_deck:
@@ -798,6 +802,11 @@ async def drive_leg(car, leg, following, first, final, retries):
         elif leg.end in CAMP_REVERSE_BAYS:
             ahead = leg.points[:-1]
         aim = bearing_deg(point, driving_target(point, ahead, index, lead))
+        if south_climb and abs(point[0] - CAMP_SOUTH_RAMP_CREST[0]) <= .012:
+            # Keep the nose on the lane centre as the front wheels crest. Aiming
+            # at the nearly coincident waypoint swung the car across the incline.
+            lane = bearing_deg(point, (CAMP_SOUTH_RAMP_CREST[0], point[1] - .027))
+            aim = max(-14., min(14., angle_diff_deg(lane, 0.)))
         if bridge_entry and distance(point, target) <= .009:
             # At the lip, steer towards the bridge centre instead of chasing
             # the entry point after the front wheels have crossed it.
@@ -844,8 +853,10 @@ async def drive_leg(car, leg, following, first, final, retries):
             desired = 28. if index >= 5 else 19.
             if index in (3, 4):
                 desired = 16.
+        elif south_bend:
+            desired = 17.
         elif south_climb:
-            desired = 28. if target in CAMP_SOUTH_RAMP[9:11] else 16.
+            desired = 28. if target != CAMP_SOUTH_RAMP_STRAIGHT[0] or turn <= 15. else 16.
         elif southwest_rock:
             # The three passes cleared this rock at 13–18 km/h. At 37 the
             # car ricocheted into the wall before it could finish the bend.

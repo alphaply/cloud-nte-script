@@ -265,6 +265,7 @@ async def vehicle_map_fix(game):
         first_frame = await game.frame(fresh=True)
         first = reference(first_frame)
     game.vehicle_map_opens = getattr(game, "vehicle_map_opens", 0) + 1
+    game.vehicle_map_visible = True
     try:
         if phase in {"entry", "runup", "doorway", "alignment", "recovery", "final", "final_verify"}:
             return await _camp_map_view(game, first_frame)
@@ -306,7 +307,10 @@ async def vehicle_map_fix(game):
         await safe_abort(game, "overworld_v2_vehicle_map_unknown", "未确认警车在营区地图上的位置",
                          evidence_label="overworld_v2_vehicle_map_unknown")
     finally:
-        await game.press("Escape", settle=.40)
+        try:
+            await game.press("Escape", settle=.40)
+        finally:
+            game.vehicle_map_visible = False
 
 
 def _driving_minimap(pixels):

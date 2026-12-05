@@ -111,6 +111,40 @@ async def test_patrol_pickups_count_a_stable_unlisted_name_once(monkeypatch):
     assert current["materials"] == {"此前拾取": 2, "新素材": 3}
 
 
+async def test_pickup_tail_survives_map_without_recounting_old_rows(monkeypatch):
+    from cloud_nte.game.modules.overworld_v2 import pickups
+
+    async def visible(crop, at, last, read):
+        return crop if at < 1 or at - last < 3 else []
+
+    monkeypatch.setattr(pickups, "read_pickup_rows", visible)
+    current = {}
+    reader = pickups.PatrolPickups(current, AsyncMock())
+    head = [("甲硬币", 120), ("U-00NE", 1)]
+    for at in (0., .5):
+        await reader.observe(head, at)
+    for at in (1., 2., 3., 4., 5.):
+        await reader.observe(None, at, map_visible=True)
+    for at in (5.5, 6., 6.5):
+        await reader.observe([*head, ("茫昧絮语", 2)], at)
+    assert current["materials"] == {"甲硬币": 120, "U-00NE": 1, "茫昧絮语": 2}
+
+
+async def test_misread_first_row_does_not_reissue_the_visible_prefix(monkeypatch):
+    from cloud_nte.game.modules.overworld_v2 import pickups
+
+    coin, shard, chip, large = ("甲硬币", 48), ("悬想幻妄", 2), ("U-00NE", 1), ("甲硬币", 120)
+    rows = [coin, shard, chip, large]
+    readings = [rows, rows, [coin, ("悬想幻安", 2), chip, large],
+                [("甲便币", 48), shard, chip, large, chip], [*rows, chip], [*rows, chip]]
+    monkeypatch.setattr(pickups, "read_pickup_rows", AsyncMock(side_effect=readings))
+    current = {}
+    reader = pickups.PatrolPickups(current, AsyncMock())
+    for i in range(len(readings)):
+        await reader.observe(None, i * .55)
+    assert current["materials"] == {"甲硬币": 168, "悬想幻妄": 2, "U-00NE": 2}
+
+
 def test_overworld_v2_registered_alongside_original_overworld(client, account):
     assert "overworld" in ModuleKind.__args__
     assert "overworld_v2" in ModuleKind.__args__

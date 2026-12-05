@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import { computed, onBeforeUnmount, ref, watch } from 'vue'
 import { NAlert, NButton, NEmpty, NSelect, NTag } from 'naive-ui'
+import DailyModuleActivity from './DailyModuleActivity.vue'
 import { api, type Account, type AccountActivity, type Run } from './api'
 
 const props = defineProps<{accounts: Account[]; runs: Run[]}>()
@@ -59,9 +60,7 @@ onBeforeUnmount(()=>{request++})
         <template v-if="week"><div class="weekly-totals"><div><span>战斗场次</span><strong>{{week.combat_count}}</strong></div><div><span>成功战斗</span><strong>{{week.combat_successes}}</strong></div><div><span>平均战斗时间</span><strong>{{week.average_combat_seconds??'—'}}<small>秒</small></strong></div></div>
           <div class="weekly-totals"><div v-for="item in totals" :key="item.key"><span>{{item.label}}</span><strong>{{week.totals[item.key]}}<small>{{item.unit}}</small></strong></div></div>
           <div class="table-wrap"><table><thead><tr><th>游戏日期</th><th>体力消耗</th><th>副本领奖</th><th>其中周本</th><th>都市活力消耗</th><th>店长结算</th><th>赠礼份数</th></tr></thead><tbody><tr v-for="day in week.days" :key="day.game_date"><td>{{day.game_date}}</td><td>{{day.stamina_spent}}</td><td>{{day.stamina_claims}}</td><td>{{day.weekly_claims}}</td><td>{{day.vitality_spent}}</td><td>{{day.city_rounds}}</td><td>{{day.gifts_sent}}</td></tr></tbody></table></div>
-          <template v-for="day in week.days" :key="'drops-'+day.game_date">
-            <p v-if="Object.keys(day.material_drops || {}).length"><b>{{day.game_date}} 锄地实收</b>　<span v-for="(count,name) in day.material_drops" :key="name">{{name}} × {{count}}　</span></p>
-          </template>
+          <DailyModuleActivity :days="week.days" :today="report.game_date"/>
         </template>
         <p class="helper summary-note">只累计助手已确认的领奖、结算和赠礼事件。任务随后失败或中断，已确认部分仍计入；零活力测试不计收益。手动操作及旧版本缺失的事件不补估。</p>
       </section>

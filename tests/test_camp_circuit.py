@@ -211,6 +211,22 @@ async def test_car_keeps_power_until_it_crosses_the_ramp_lip(monkeypatch):
     assert car.keys.await_args.kwargs["reverse"] is False
 
 
+async def test_south_ramp_turn_finishes_on_dirt_and_runs_straight_over_crest(monkeypatch):
+    leg = routes.build_demo_route()[-1]
+    bend = routes.CAMP_SOUTH_RAMP_BEND
+    assert min(y for _, y in bend) >= .643
+    before_crest = routes.CAMP_SOUTH_RAMP_STRAIGHT[:-1]
+    assert all(abs(x - routes.CAMP_SOUTH_RAMP_CREST[0]) < .002 for x, _ in before_crest)
+    car = camp_drive.CampCar(SimpleNamespace(), None, (.536, .605), 4.)
+    car.measure = AsyncMock(return_value="10-19")
+    car.keys = AsyncMock(side_effect=RuntimeError("captured"))
+    monkeypatch.setattr(camp_drive.asyncio, "sleep", AsyncMock())
+    with pytest.raises(RuntimeError, match="captured"):
+        await camp_drive.drive_leg(car, leg, (), leg.points.index(routes.CAMP_SOUTH_RAMP_CREST), True, 2)
+    aim, speed = car.keys.await_args.args
+    assert 0. <= aim <= 14. and speed == 28.
+
+
 async def test_northeast_reverse_rolls_clear_of_the_rock_before_steering(monkeypatch):
     leg = routes.build_demo_route()[13]
     car = camp_drive.CampCar(SimpleNamespace(), None, (.605, .441), 297.)

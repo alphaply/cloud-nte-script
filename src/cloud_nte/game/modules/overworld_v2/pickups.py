@@ -21,14 +21,26 @@ class PatrolPickups:
         self.feed = LootFeed(current)
         self.last_receipt_at = float("-inf")
         self.previous_names = set()
+        self.map_hidden_since = None
 
-    async def observe(self, crop, captured_at):
+    async def observe(self, crop, captured_at, *, map_visible=False):
+        # The map covers the notification list. It can return without its
+        # heading, with the same old rows and a new material at the bottom.
+        if map_visible:
+            if self.map_hidden_since is None:
+                self.map_hidden_since = captured_at
+            return []
+        if self.map_hidden_since is not None:
+            self.last_receipt_at += captured_at - self.map_hidden_since
+            self.map_hidden_since = None
         rows = await read_pickup_rows(crop, captured_at, self.last_receipt_at, self.read_pixels)
         if rows is None:
             return []
+        starts_at_top = True
         if rows:
             self.last_receipt_at = captured_at
             names = {name for name, _ in rows}
+            starts_at_top = rows[0][0] in self.previous_names
             confirmed = [row for row in rows if row[0] in self.previous_names]
             self.previous_names = names
             if not confirmed:
@@ -36,7 +48,7 @@ class PatrolPickups:
             rows = confirmed
         else:
             self.previous_names.clear()
-        self.feed.observe(rows, verified=bool(rows))
+        self.feed.observe(rows, verified=bool(rows), starts_at_top=starts_at_top)
         return self.feed.added
 
 
@@ -54,7 +66,8 @@ async def collect_patrol_pickups(game, current):
                 tiles = await source.capture()
                 if tiles is not None:
                     crop = tiles.tile("pickups")
-                    added = await reader.observe(crop, tiles.captured_at)
+                    added = await reader.observe(crop, tiles.captured_at,
+                                                 map_visible=getattr(game, "vehicle_map_visible", False))
                     if added:
                         evidence = None
                         if ctx.artifact_dir and (ctx.diagnostics is None or ctx.diagnostics.get("screenshots")):

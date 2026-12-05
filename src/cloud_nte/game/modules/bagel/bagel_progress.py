@@ -10,6 +10,17 @@ from cloud_nte.web.account_activity import game_day
 LIMIT = 5
 
 
+def confirmed_bagel_counts(data):
+    posts = data.get("posts", {}).values()
+    return {
+        "photos": len(data.get("photos", [])),
+        "published": len(data.get("published", [])),
+        "interacted": sum("confirmed" in post.values() for post in posts),
+        **{action: sum(post.get(action) == "confirmed" for post in posts)
+           for action in ("like", "follow", "comment")},
+    }
+
+
 class BagelJournal:
     def __init__(self, ctx, progress=None):
         self.ctx = ctx
@@ -32,18 +43,7 @@ class BagelJournal:
 
     @property
     def counts(self):
-        posts = self.data["posts"].values()
-        return {
-            "photos": len(self.data["photos"]),
-            "published": len(self.data["published"]),
-            "interacted": sum(
-                any(value == "confirmed" for value in post.values()) for post in posts
-            ),
-            **{
-                action: sum(post.get(action) == "confirmed" for post in posts)
-                for action in ("like", "follow", "comment")
-            },
-        }
+        return confirmed_bagel_counts(self.data)
 
     @property
     def social_complete(self):

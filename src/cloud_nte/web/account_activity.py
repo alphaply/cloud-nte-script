@@ -2,6 +2,7 @@
 
 import math
 import time
+from collections import Counter
 from datetime import datetime, timedelta
 from datetime import time as day_time
 from zoneinfo import ZoneInfo
@@ -97,24 +98,24 @@ def activity_summary(db, account, *, now=None, weeks=8):
     monday = today - timedelta(days=today.weekday())
     oldest = monday - timedelta(weeks=weeks - 1)
     days = {oldest + timedelta(days=n): empty_totals() for n in range(weeks * 7)}
-    from collections import Counter
-
     from cloud_nte.game.modules.overworld.overworld_progress import total_drops
 
-    drop_rows = db.scalars(select(OverworldPeriod).where(
+    patrol_rows = db.scalars(select(OverworldPeriod).where(
         OverworldPeriod.account_id == account.id, OverworldPeriod.game_uid == account.expected_uid,
-        OverworldPeriod.period.between("day:" + oldest.isoformat(), "day:" + today.isoformat())))
-    daily_materials = {row.period[4:]: total_drops(row.progress) for row in drop_rows}
-    v2_rows = db.scalars(select(OverworldPeriod).where(
-        OverworldPeriod.account_id == account.id, OverworldPeriod.game_uid == account.expected_uid,
-        OverworldPeriod.period.between("v2:" + oldest.isoformat(), "v2:" + today.isoformat())))
-    for row in v2_rows:
+        or_(*(OverworldPeriod.period.between(prefix + oldest.isoformat(), prefix + today.isoformat())
+              for prefix in ("day:", "v2:")))))
+    daily_materials, daily_patrols = {}, {}
+    for row in patrol_rows:
+        prefix, day_key = row.period.split(":", 1)
+        rounds = row.progress.get("rounds", [])
         drops = total_drops(row.progress)
-        if drops:
-            day_key = row.period[3:]
-            merged = Counter(daily_materials.get(day_key, {}))
-            merged.update(drops)
-            daily_materials[day_key] = dict(merged)
+        daily_materials.setdefault(day_key, Counter()).update(drops)
+        daily_patrols.setdefault(day_key, {})["v2" if prefix == "v2" else "v1"] = {
+            "completed": sum(item.get("finished") == "route" for item in rounds),
+            "materials": drops,
+            "unread": sum(len(item.get("unread") or []) for item in rounds),
+            "audited_rows": sum(len(item.get("material_audits") or {}) for item in rounds),
+        }
     observations, receipts_seen = {}, set()
     # Ordinary logs can expire. These compact events are retained by the controller.
     rows = db.execute(
@@ -222,6 +223,7 @@ def activity_summary(db, account, *, now=None, weeks=8):
             {
                 "game_date": (first + timedelta(days=i)).isoformat(),
                 "material_drops": daily_materials.get((first + timedelta(days=i)).isoformat(), {}),
+                "patrols": daily_patrols.get((first + timedelta(days=i)).isoformat(), {}),
                 **days[first + timedelta(days=i)],
             }
             for i in range(7)

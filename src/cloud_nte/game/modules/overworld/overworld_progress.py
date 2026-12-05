@@ -108,10 +108,22 @@ def target_met(counts, targets):
     return bool(targets) and all(counts.get(name, 0) >= count for name, count in targets.items())
 
 
+LOOT_NAME_ALIASES = {
+    "嗨暗掠影": "晦暗掠影",
+    "范昧絮语": "茫昧絮语",
+    "茫味絮语": "茫昧絮语",
+}
+
+
 def total_drops(daily):
     counts = Counter()
     for run in daily.get("rounds", []):
-        counts.update(run.get("materials", {}))
+        for name, amount in run.get("materials", {}).items():
+            counts[LOOT_NAME_ALIASES.get(name, name)] += amount
+        # Historical video audits are signed once per distinct HUD row. Keep
+        # the original OCR receipts intact for inspection and future replays.
+        for audit in run.get("material_audits", {}).values():
+            counts[audit["name"]] += audit["delta"]
     return dict(counts)
 
 
@@ -149,8 +161,8 @@ def loot_rows(hits):
             name = "渴念幻妄"
         elif name == "失落絮语·":
             name = "失落絮语"
-        elif name == "茫味絮语":
-            name = "茫昧絮语"
+        elif name in LOOT_NAME_ALIASES:
+            name = LOOT_NAME_ALIASES[name]
         elif name in {"渴念幻宴", "悬想幻宴"}:
             name = name[:-1] + "妄"
         elif re.fullmatch(r"[Ll][vV]?\.?\s*\d+", name):
@@ -171,7 +183,7 @@ class LootFeed:
         self.candidate = None
         self.added = []
 
-    def observe(self, rows, *, verified=False):
+    def observe(self, rows, *, verified=False, starts_at_top=True):
         self.added = []
         previous = [tuple(row) for row in self.current.get("feed", [])]
         if not rows:
@@ -225,7 +237,7 @@ class LootFeed:
             counts[name] = counts.get(name, 0) + amount
         # Two surviving rows and a newly appended bottom row confirm a scroll.
         # Retaining the departed prefix can hide a later identical coin stack.
-        if (len(pairs) >= 2 and pairs[0][1] == 0 and pairs[-1][1] < len(rows) - 1
+        if (starts_at_top and len(pairs) >= 2 and pairs[0][1] == 0 and pairs[-1][1] < len(rows) - 1
                 and len({rows[j] for _, j in pairs}) >= 2):
             visible = visible[pairs[0][0]:]
         self.current["feed"] = [list(row) for row in visible[-12:]]
