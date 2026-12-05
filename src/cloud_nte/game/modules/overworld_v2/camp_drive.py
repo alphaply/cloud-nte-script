@@ -40,6 +40,9 @@ WAIT_SECONDS = 6.
 NORTHWEST_STOP_RADIUS = .012
 # Keep the rear east of the sign at (.432, .382) until it is inside the lane.
 NORTHWEST_REVERSE_ENTRY = (.446, .375)
+# The 19:58 parked map placed the car on the grass beside the reverse bay.
+NORTHWEST_EAST_SHOULDER = (.4531, .3633)
+NORTHWEST_SHOULDER_EXIT = (.445, .384)
 # On the eastbound reverse the dirt is to the driver's right of the yellow brick wall.
 NORTHEAST_REVERSE_ENTRY = (.640, .443)
 NORTHEAST_REVERSE_RUNUP = (.632, .447)
@@ -117,10 +120,14 @@ def unsafe_bridge_entry(point, heading):
     return (along >= -.012 and abs(lateral) > .010) or (along >= -.003 and abs(yaw) > 45.)
 
 
+def on_northwest_east_shoulder(point):
+    return point[0] > CAMP_NORTHWEST_BAY[0] + .022 and distance(point, NORTHWEST_EAST_SHOULDER) <= .012
+
+
 def in_northwest_branch(point):
-    # The short shoulder beside the broken pavement serves the same patrol stop.
     x, y = CAMP_NORTHWEST_BAY
-    return abs(point[0] - x) <= .022 and y - .016 <= point[1] <= y + .020
+    return (abs(point[0] - x) <= .022 and y - .016 <= point[1] <= y + .020
+            or on_northwest_east_shoulder(point))
 
 
 class CampCar:
@@ -480,6 +487,10 @@ async def drive_leg(car, leg, following, first, final, retries):
     game = car.game
     samples = Counter()
     events = []
+    if first == 1 and leg.index == 16 and leg.start == CAMP_NORTHWEST_BAY and on_northwest_east_shoulder(car.position):
+        # From this shoulder, use the approach seen on the clear forward passes
+        # before rejoining the west row. The first old target points across the sign.
+        leg = replace(leg, points=(car.position, NORTHWEST_SHOULDER_EXIT, *leg.points[2:]))
     points = leg.points + following
     index = first
     resume_floor = first
@@ -603,6 +614,7 @@ async def drive_leg(car, leg, following, first, final, retries):
                              and abs(angle_diff_deg(222., car.heading)) <= 22.)
         crossed_reverse_stop = northwest_stop and (
             point[1] <= target[1] - .002 or
+            (on_northwest_east_shoulder(point) and point[1] <= target[1] + .015) or
             (in_northwest_branch(point) and (point[1] <= target[1] + .008 or car.speed < 1. or now - last_progress > 3.8))
         )
         east_stop = target == CAMP_NORTHEAST_BAY

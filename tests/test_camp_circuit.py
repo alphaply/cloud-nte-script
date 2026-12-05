@@ -606,7 +606,8 @@ async def test_northwest_small_reverse_correction_brakes_before_passing_the_demo
     car.keys.assert_awaited_once()
 
 
-@pytest.mark.parametrize("point", [(.4405, .3535), (.4411, .3537), (.438, .357), (.442, .369)])
+@pytest.mark.parametrize("point", [(.4405, .3535), (.4411, .3537), (.438, .357), (.442, .369),
+                                  (.45314532068387303, .3633389240438754)])
 async def test_northwest_shoulder_holds_then_departs_without_more_reverse(monkeypatch, point):
     leg = routes.build_demo_route()[14]
     index = leg.points.index(routes.CAMP_NORTHWEST_BAY)
@@ -614,14 +615,18 @@ async def test_northwest_shoulder_holds_then_departs_without_more_reverse(monkey
     game = SimpleNamespace(ctx=SimpleNamespace(log=lambda _: None), browser=SimpleNamespace(input=AsyncMock()),
                            patrol_map_relocalizations=0, camp_waits=[], last_parked_world_map=(0, None, parked),
                            capture_evidence=AsyncMock(side_effect=lambda label, **_: label))
-    car = camp_drive.CampCar(game, None, point, 140.)
+    east_shoulder = point[0] > .449
+    heading = 128.5 if east_shoulder else 140.
+    car = camp_drive.CampCar(game, None, point, heading)
+    if east_shoulder:
+        car.speed = 13.
     now = 100.
     async def tick(dt):
         nonlocal now
         now += dt
     async def map_fix(_):
         await tick(2.)
-        return point, 140.
+        return point, heading
     car.keys = AsyncMock()
     car.measure = AsyncMock(return_value="zero")
     monkeypatch.setattr(camp_drive, "time", SimpleNamespace(monotonic=lambda: now, time=lambda: now, time_ns=lambda: int(now*1e9)))
@@ -640,6 +645,16 @@ async def test_northwest_shoulder_holds_then_departs_without_more_reverse(monkey
     with pytest.raises(RuntimeError, match="depart"):
         await camp_drive.drive_leg(car, west, (), 1, False, 5)
     assert not car.keys.await_args.kwargs["reverse"]
+    if east_shoulder:
+        departure = car.waypoint[0]
+        assert departure.points[:2] == (point, camp_drive.NORTHWEST_SHOULDER_EXIT)
+        assert departure.points[2:] == west.points[2:]
+        assert 190. < car.keys.await_args.args[0] % 360. < 225.
+
+
+@pytest.mark.parametrize("point", [(.4532, .3946), (.470, .363), (.453, .335)])
+def test_westward_pivot_and_adjacent_yards_are_outside_reverse_stop(point):
+    assert not camp_drive.in_northwest_branch(point)
 
 
 async def test_southwest_barracks_rejoins_the_dirt_after_a_measured_retreat(monkeypatch):
