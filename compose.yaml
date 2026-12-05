@@ -1,6 +1,6 @@
 # 从完整仓库启动：docker compose up -d --wait
 # 只复制本文件：首次先执行 docker compose run --rm prepare-browser
-x-app-image: &app-image ghcr.io/alphaply/cloud-nte-script:v0.1.0
+x-app-image: &app-image ghcr.io/alphaply/cloud-nte-script:v0.1.1
 
 services:
   app:

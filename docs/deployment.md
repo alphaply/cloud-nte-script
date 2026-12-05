@@ -92,7 +92,7 @@ cd cloud-nte-script
 
 | 要修改的设置 | `compose.yaml` 中的位置 | 默认值 |
 | --- | --- | --- |
-| 镜像与版本 | 文件顶部的 `x-app-image` | `ghcr.io/alphaply/cloud-nte-script:v0.1.0`，应用和首次准备工具共用同一镜像 |
+| 镜像与版本 | 文件顶部的 `x-app-image` | `ghcr.io/alphaply/cloud-nte-script:v0.1.1`，应用和首次准备工具共用同一镜像 |
 | 本机访问端口 | `services.app.ports` | `127.0.0.1:8765:8765`。改成 `127.0.0.1:8876:8765` 后从本机 8876 端口访问 |
 | CPU、内存、共享内存 | `cpus`、`mem_limit`、`shm_size` | 4 核、6 GiB、1 GiB |
 | 账号与登录数据 | `volumes` 挂载到 `/data` | 命名卷 `cloud-nte-data`，按 Compose 项目隔离 |
