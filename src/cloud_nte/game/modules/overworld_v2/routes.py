@@ -9,7 +9,7 @@ from typing import Literal, Sequence
 Point = tuple[float, float]
 Terrain = Literal["road", "water_crossing", "courtyard"]
 ROUTE_REVISION = "camp-red-20261130-13"
-DEMO_CIRCUIT_REVISION = "camp-doorstep-20261205-33"
+DEMO_CIRCUIT_REVISION = "camp-doorstep-20261205-34"
 CAMP_SOUTHEAST_BAY = (.609, .659)
 CAMP_NORTHEAST_BAY = (.661, .447)
 # The manual replay stopped on the approach at 05:45, selected R at the
@@ -22,9 +22,10 @@ CAMP_RAMP_CREST = (.477, .576)
 CAMP_SOUTH_RAMP_CREST = (.539, .603)
 # The southern opening is visible on the left at 05:04 in the demonstration.
 # Follow the dirt lane around the raised platform and approach the opening facing north.
-# Turn on the dirt south of the opening. At y=.626 the left edge is already rock.
-CAMP_SOUTH_RAMP_BEND = ((.479,.659), (.500,.661), (.516,.660), (.528,.656),
-                        (.536,.650), (.540,.643))
+# Follow the dirt past the brick corner at (.492,.661), then finish turning
+# before the slope. Further south, the building and utility pole obstruct the arc.
+CAMP_SOUTH_RAMP_BEND = ((.479,.654), (.501,.645), (.513,.647), (.523,.647),
+                        (.531,.645), (.537,.642), (.540,.639))
 CAMP_SOUTH_RAMP_STRAIGHT = ((.540,.635), (.540,.622), CAMP_SOUTH_RAMP_CREST)
 CAMP_SOUTH_RAMP = ((.391,.597), (.406,.623), (.429,.644), (.454,.660),
                    *CAMP_SOUTH_RAMP_BEND, *CAMP_SOUTH_RAMP_STRAIGHT,

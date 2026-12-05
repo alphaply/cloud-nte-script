@@ -214,7 +214,10 @@ async def test_car_keeps_power_until_it_crosses_the_ramp_lip(monkeypatch):
 async def test_south_ramp_turn_finishes_on_dirt_and_runs_straight_over_crest(monkeypatch):
     leg = routes.build_demo_route()[-1]
     bend = routes.CAMP_SOUTH_RAMP_BEND
-    assert min(y for _, y in bend) >= .643
+    assert min(y for _, y in bend) >= .639
+    for obstruction in ((.492, .661), (.536, .654)):
+        assert min(routes.segment_progress(obstruction, a, b)["deviation"]
+                   for a, b in zip(bend, bend[1:])) >= .009
     before_crest = routes.CAMP_SOUTH_RAMP_STRAIGHT[:-1]
     assert all(abs(x - routes.CAMP_SOUTH_RAMP_CREST[0]) < .002 for x, _ in before_crest)
     car = camp_drive.CampCar(SimpleNamespace(), None, (.536, .605), 4.)
