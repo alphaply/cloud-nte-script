@@ -2779,6 +2779,28 @@ def test_scenery_shift_distinguishes_yaw_from_a_static_frame():
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize(("changes", "accepted"), [
+    ((-59.2, -61.3), True), ((59.2, 61.3), False), ((-60., None), False), ((-58., -19.), False),
+])
+async def test_direct_scan_checks_obscured_turn_against_two_minimap_views(monkeypatch, changes, accepted):
+    from cloud_nte.game.modules.overworld_v2 import motion
+
+    game = _make_fake_game()
+    game.police_allow_stealth = False
+    monkeypatch.setattr(workflow, "_turn_camera_deg", AsyncMock())
+    monkeypatch.setattr(workflow, "scenery_shift", lambda *_: None)
+    monkeypatch.setattr(workflow, "find_cruiser", lambda *_: None)
+    monkeypatch.setattr(workflow, "road_cross_section", lambda *_: (75., 1., 10.))
+    values = iter(changes * 3)
+    monkeypatch.setattr(motion, "cone_change", lambda *_: next(values))
+    if accepted:
+        assert await workflow._scan_road_sector(game, _blank_frame(), -1) is game.frame.return_value
+    else:
+        with pytest.raises(TaskError, match="扫视后未确认"):
+            await workflow._scan_road_sector(game, _blank_frame(), -1)
+
+
+@pytest.mark.asyncio
 async def test_scan_continues_when_the_locked_cruiser_moves_in_the_correct_direction(monkeypatch):
     game = _make_fake_game()
     prior = SimpleNamespace(center=(.072, .61))

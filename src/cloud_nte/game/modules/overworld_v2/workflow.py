@@ -885,7 +885,8 @@ async def _scan_road_sector(game, before, side, degrees=30, *, cruiser=None):
     # A guardrail or sign can hide the original landmarks halfway through a turn.
     previous = None
     local_motion = 0.
-    recent = deque(maxlen=3)
+    direct = getattr(game, "police_allow_stealth", None) is False
+    recent = deque(maxlen=5 if direct else 3)
     tracked = None
     for attempt in range(6):
         if attempt:
@@ -901,7 +902,7 @@ async def _scan_road_sector(game, before, side, degrees=30, *, cruiser=None):
             shift = local_motion if step is not None else None
         else:
             local_motion = shift or 0.
-        if cruiser is not None and previous is not None:
+        if (cruiser is not None or direct) and previous is not None:
             recent.append(previous)
         previous = pixels
         if shift is not None and -side * shift >= min(.025, degrees*.001):
@@ -925,6 +926,22 @@ async def _scan_road_sector(game, before, side, degrees=30, *, cruiser=None):
         if shift is not None and -side * shift >= min(.025, degrees*.001):
             await _log(game, f"车身对侧路景横移 {shift:+.1%}，已确认镜头转动")
             return after
+    if direct and recent:
+        from .motion import cone_change
+
+        road = road_cross_section(before)
+        if road:
+            last_turn = None
+            for sample in (*recent, pixels):
+                current = road_cross_section(sample)
+                turn = cone_change(before, sample) if current and abs(current[1] - road[1]) <= 2.5 else None
+                if turn is None or not degrees * .4 <= side * turn <= min(80., degrees * 2.6):
+                    last_turn = None
+                elif last_turn is not None and abs(turn - last_turn) <= 15.:
+                    await _log(game, "路景受遮挡，小地图视锥已连续确认扫视方向，继续找车门")
+                    return after
+                else:
+                    last_turn = turn
     await safe_abort(game, "overworld_v2_camera_stalled", f"{degrees:.0f}° 扫视后未确认路景朝预期方向移动",
                      state={"requested_degrees": side * degrees, "scenery_shift": shift})
 
