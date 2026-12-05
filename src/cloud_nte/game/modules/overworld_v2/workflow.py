@@ -406,7 +406,7 @@ async def stage_prepare(game, *, trial_slot=None, settings=None) -> dict:
         return {"detention": detention_info, "phone": phone, "arrival": None}
 
     if member_slot:
-        party = await prepare_combat_party(game, settings.team_slot)
+        party = await prepare_combat_party(game, settings.team_slot, member_slot=member_slot)
         members = party["members"]
         if len(members) < member_slot or not members[member_slot-1]:
             raise TaskError("overworld_v2_member_missing", f"第 {party['slot']} 队未读到 {member_slot} 号位角色", details={"party": party})

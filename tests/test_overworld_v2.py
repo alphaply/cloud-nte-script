@@ -3393,7 +3393,7 @@ async def test_selected_field_slot_uses_confirmed_member_without_a_canhong_searc
     monkeypatch.setattr(workflow, "select_pickup_member", AsyncMock())
     result = await workflow.stage_prepare(game, settings=workflow.OverworldV2Defaults(
         team_slot=4, has_canhong=False, field_member_slot=2))
-    party.assert_awaited_once_with(game, 4)
+    party.assert_awaited_once_with(game, 4, member_slot=2)
     assert workflow.pickup_member(game) == (2, "安魂曲")
     assert result["field_member"]["name"] == "安魂曲"
     assert result["party_selection"] == {"team_slot":4, "slot":2, "name":"安魂曲", "canhong_slot":1,
