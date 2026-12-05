@@ -8,6 +8,18 @@ from cloud_nte.game.modules.stamina.cultivation import CultivationRead
 from cloud_nte.planning.routine import FarmTarget, RoutineConfig
 
 
+async def test_unconfigured_gifts_skip_before_starting_browser_game(monkeypatch):
+    from cloud_nte.game import runner
+
+    start = AsyncMock()
+    monkeypatch.setattr(runner, "run_game", start)
+    ctx = SimpleNamespace(plan_config={"name": "赠礼试跑", "modules": [{"kind": "gifts"}]}, emit=Mock())
+    result = await runner.daily_task(ctx, object())
+    assert result["status"] == "skipped"
+    assert result["steps"][0]["message"] == "未配置赠礼目标，按配置跳过"
+    start.assert_not_awaited()
+
+
 @pytest.fixture
 def simulation(monkeypatch):
     game = SimpleNamespace(ctx=SimpleNamespace(log=Mock(), emit=Mock()))

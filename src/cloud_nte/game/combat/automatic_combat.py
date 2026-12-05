@@ -25,7 +25,8 @@ async def dodge_key_receipt(page):
     expected = [("keydown", "KeyD"), ("keydown", "ShiftLeft"), ("keyup", "ShiftLeft"),
                 ("keyup", "KeyD"), ("keydown", "ShiftLeft"), ("keyup", "ShiftLeft")]
     delivered = [(e["type"], e["code"]) for e in events if not e["repeat"]] == expected
-    return {"browser_sequence_verified": delivered, "browser_events": events}
+    lead = round(events[1]["at"] - events[0]["at"], 1) if delivered and len(events) == len(expected) else None
+    return {"browser_sequence_verified": delivered, "browser_events": events, "direction_to_shift_ms": lead}
 
 
 def party_names(hits):
@@ -90,9 +91,11 @@ async def execute_input(game, decision):
     elif decision.kind == "dodge":
         keyboard = game.browser.page.keyboard
         try:
-            # Dispatch the chord within the browser driver. Awaiting separate
-            # Python RPCs put 120 ms between D and the first Shift in a real fight.
-            await keyboard.press(f"{decision.key}+ShiftLeft", delay=40)
+            # Allow one frame of movement after Chromium accepts the direction key.
+            await keyboard.down(decision.key)
+            await asyncio.sleep(.020)
+            await keyboard.press("ShiftLeft", delay=40)
+            await keyboard.up(decision.key)
             await asyncio.sleep(.02)
             await keyboard.press("ShiftLeft", delay=40)
         except BaseException:

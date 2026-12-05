@@ -1,6 +1,6 @@
 from pathlib import Path
 from types import SimpleNamespace
-from unittest.mock import AsyncMock, call
+from unittest.mock import AsyncMock, Mock, call
 
 import cv2
 import numpy as np
@@ -12,6 +12,125 @@ from cloud_nte.game.modules.stamina import reward_navigation as nav
 from cloud_nte.runtime.browser import TaskError
 
 PROMPT = TextHit("领取纪念品", .99, .7, .55, .1, .03)
+
+
+@pytest.mark.parametrize("reverse", [False, True])
+def test_morphix_center_direction_checks_floor_between_character_and_center(reverse):
+    from cloud_nte.game.modules.stamina.weekly_reward import _morphix_center_direction
+
+    floor = np.full((270, 480, 3), (0, 0, 176), np.uint8)
+    floor[150:188, 325:425] = (0, 188, 240)
+    view = floor[:, ::-1] if reverse else floor
+    assert _morphix_center_direction(SimpleNamespace(pixels=view)) == ("a" if reverse else "d")
+
+    floor[185:229, 315:360] = (176, 48, 0)
+    assert _morphix_center_direction(SimpleNamespace(pixels=view)) is None
+
+    floor[185:229, 315:360] = (0, 0, 176)
+    floor[210:232, 205:275] = (0, 188, 240)
+    assert _morphix_center_direction(SimpleNamespace(pixels=view)) is None
+
+
+def test_morphix_outer_boards_move_away_from_visible_sky():
+    from cloud_nte.game.modules.stamina.weekly_reward import _morphix_center_direction
+
+    frame = SimpleNamespace(pixels=np.full((270, 480, 3), (28, 34, 53), np.uint8))
+    frame.pixels[170:222, 70:205] = (200, 134, 64)
+    assert _morphix_center_direction(frame) == "d"
+
+    frame.pixels[185:229, 315:360] = (200, 134, 64)
+    assert _morphix_center_direction(frame) is None
+
+
+def test_morphix_walks_toward_broad_center_only_with_both_flanks_on_floor():
+    from cloud_nte.game.modules.stamina.weekly_reward import _morphix_center_direction
+
+    floor = np.full((270, 480, 3), (51, 32, 44), np.uint8)
+    floor[110:150, 150:329] = (0, 188, 240)
+    frame = SimpleNamespace(pixels=floor)
+    assert _morphix_center_direction(frame) == "w"
+
+    floor[152:172, 279:319] = (200, 134, 64)
+    assert _morphix_center_direction(frame) is None
+
+
+def test_debtor_camera_looks_down_when_tatami_reaches_the_top_of_the_frame():
+    from cloud_nte.game.modules.stamina.weekly_reward import _debtor_view_points_down
+
+    frame = SimpleNamespace(pixels=np.full((270, 480, 3), (168, 48, 0), np.uint8))
+    frame.pixels[150:, :] = (71, 123, 88)
+    assert not _debtor_view_points_down(frame)
+    frame.pixels[20:55, 270:405] = (71, 123, 88)
+    assert _debtor_view_points_down(frame)
+
+
+async def test_debtor_camera_raises_after_two_low_frames(monkeypatch):
+    from cloud_nte.game.modules.stamina import weekly_reward
+
+    monkeypatch.setattr(weekly_reward, "in_weekly_arena", lambda frame: True)
+    monkeypatch.setattr(weekly_reward, "interaction_key_visible", lambda frame: False)
+    monkeypatch.setattr(weekly_reward, "prompt_visible", lambda frame: False)
+    monkeypatch.setattr(weekly_reward, "_debtor_view_points_down", lambda frame: frame.low)
+    move = AsyncMock(return_value=True)
+    monkeypatch.setattr(weekly_reward, "move_camera_trusted", move)
+    frames = [
+        SimpleNamespace(captured_at=1., low=True),
+        SimpleNamespace(captured_at=2., low=True),
+        SimpleNamespace(captured_at=3., low=False),
+    ]
+    game = SimpleNamespace(frame=AsyncMock(side_effect=frames), checkpoint=AsyncMock(),
+                           ctx=SimpleNamespace(log=Mock()), current=frames[0])
+    assert await weekly_reward._raise_debtor_view(game) == 1
+    move.assert_awaited_once_with(game, 0, -.35)
+
+
+def test_debtor_reposition_requires_an_open_tatami_lane():
+    from cloud_nte.game.modules.stamina.weekly_reward import _debtor_reposition_direction
+
+    floor = np.full((270, 480, 3), (71, 123, 88), np.uint8)
+    floor[211:232, 210:239] = (168, 48, 0)
+    frame = SimpleNamespace(pixels=floor)
+    assert _debtor_reposition_direction(frame) == "d"
+
+    floor[184:225, 315:360] = (168, 48, 0)
+    assert _debtor_reposition_direction(frame) is None
+
+
+def test_debtor_rail_reposition_requires_visible_floor_behind_the_player():
+    from cloud_nte.game.modules.stamina.weekly_reward import _debtor_reposition_direction
+
+    pixels = np.full((270, 480, 3), (71, 123, 88), np.uint8)
+    pixels[105:126, 77:401] = (28, 46, 106)
+    pixels[149:204, 77:401] = (70, 34, 20)
+    frame = SimpleNamespace(pixels=pixels)
+    assert _debtor_reposition_direction(frame) == "s"
+
+    pixels[204:241, 185:293] = (0, 0, 0)
+    assert _debtor_reposition_direction(frame) is None
+
+
+@pytest.mark.parametrize("frame_at, prompt_visible, direction", [(1., False, None), (2., True, None), (2., False, "d")])
+async def test_weekly_reposition_rechecks_new_frame_before_input(monkeypatch, frame_at, prompt_visible, direction):
+    from cloud_nte.game.modules.stamina import weekly_reward
+
+    monkeypatch.setattr(weekly_reward, "in_weekly_arena", lambda frame: True)
+    monkeypatch.setattr(weekly_reward, "interaction_key_visible", lambda frame: prompt_visible)
+    monkeypatch.setattr(weekly_reward, "prompt_visible", lambda frame: False)
+    frame = SimpleNamespace(captured_at=1.)
+    hold = AsyncMock()
+    game = SimpleNamespace(
+        frame=AsyncMock(return_value=SimpleNamespace(captured_at=frame_at)),
+        checkpoint=AsyncMock(), ctx=SimpleNamespace(log=Mock()),
+        browser=SimpleNamespace(input=SimpleNamespace(hold=hold)),
+        current=frame,
+    )
+    move = await weekly_reward._reposition_for_weekly_search(game, "墨菲克斯", lambda _: "d", frame)
+    assert move == direction
+    if direction:
+        hold.assert_awaited_once_with(direction, 2.15)
+        assert game.current is None
+    else:
+        hold.assert_not_awaited()
 
 
 def frame_sequence(monkeypatch, points, *, frozen_at=None):
@@ -53,6 +172,146 @@ async def test_w_stays_down_when_strafing_and_stops_on_prompt(monkeypatch):
     assert game.find.await_count == 2
 
 
+@pytest.mark.parametrize("recognition_seconds, allotted_credit", [(0., 0.), (.08, .06)])
+async def test_weekly_search_waits_on_same_heading_when_first_frame_misses(
+    monkeypatch, recognition_seconds, allotted_credit,
+):
+    from cloud_nte.game.modules.overworld.overworld_field import CameraSweep
+
+    game, controls, locate = frame_sequence(monkeypatch, [None, None, None, .52, "prompt"])
+    game.ctx = SimpleNamespace(log=Mock())
+    capture = game.frame.side_effect
+    recognition_elapsed = 0.0
+    real_monotonic = nav.time.monotonic
+    monkeypatch.setattr(nav, "time", SimpleNamespace(monotonic=lambda: real_monotonic() + recognition_elapsed))
+
+    async def frame(*, fresh):
+        current = await capture(fresh=fresh)
+        current.pixels = np.zeros((540, 960, 3), np.uint8)
+        current.width, current.height = 960, 540
+        current.captured_at = nav.time.monotonic()
+        return current
+
+    async def turn_once(sweep, game):
+        sweep.attempts += 1
+
+    async def recognize(frame):
+        nonlocal recognition_elapsed
+        if frame.index == 2:
+            recognition_elapsed += recognition_seconds
+        return await locate(frame)
+
+    sweep = AsyncMock(side_effect=turn_once)
+    monkeypatch.setattr(CameraSweep, "reward_step", lambda self, game: sweep(self, game))
+    game.frame.side_effect = frame
+    assert await nav.approach_marker(
+        game, recognize, nav.instance_prompt, timeout=3, error_code="weekly_reward_unreachable",
+        sweep_when_lost=True, short_sweep=True, reward_sweep=True, reward_turn_dwell=.06,
+    ) == PROMPT
+    sweep.assert_awaited_once()
+    report = game.treasure_navigation_performance
+    assert report["reward_turn_rechecks"] == 1
+    assert report["reward_turn_dwell_credit_seconds"] == pytest.approx(allotted_credit, abs=.01)
+    assert "recheck_after_reward_turn" in report["decisions"]
+    controls.key_down.assert_awaited_once_with("w")
+
+
+async def test_weekly_repeat_sweep_reverses_and_widens_the_turn(monkeypatch):
+    from cloud_nte.game.modules.overworld.overworld_field import CameraSweep
+
+    game, _, locate = frame_sequence(monkeypatch, [None] * 7 + [.52, "prompt"])
+    game.ctx = SimpleNamespace(log=Mock())
+    capture = game.frame.side_effect
+    turns = []
+
+    async def frame(*, fresh):
+        current = await capture(fresh=fresh)
+        current.pixels = np.zeros((540, 960, 3), np.uint8)
+        current.width, current.height = 960, 540
+        current.captured_at = nav.time.monotonic()
+        return current
+
+    async def turn(sweep, game, *, degrees=30):
+        turns.append((sweep.direction, degrees))
+        sweep.attempts += 1
+
+    game.frame.side_effect = frame
+    monkeypatch.setattr(CameraSweep, "REWARD_STEP_LIMIT", 1)
+    monkeypatch.setattr(CameraSweep, "reward_step", turn)
+    assert await nav.approach_marker(
+        game, locate, nav.instance_prompt, timeout=4, error_code="weekly_reward_unreachable",
+        sweep_when_lost=True, short_sweep=True, reward_sweep=True, reward_turn_dwell=.01,
+        retry_reward_sweep=True,
+    ) == PROMPT
+    assert turns == [(1, 30), (-1, 36)]
+    assert locate.wide_scan is True
+    assert "search_drop_second_round" in game.treasure_navigation_performance["decisions"]
+
+
+def test_weekly_tiles_ignore_large_scenery_and_foreground_after_enlarging(monkeypatch):
+    from cloud_nte.game.modules.stamina import weekly_reward
+
+    model = Mock(return_value={"predictions": np.array([[
+        [120, 440, 390], [200, 480, 248], [260, 32, 24], [233, 30, 27], [.52, .57, .38],
+    ]], dtype=np.float32)})
+    model.input.return_value.shape = (1, 3, 640, 640)
+    model.output.return_value = "predictions"
+    monkeypatch.setattr(weekly_reward, "detector", lambda: model)
+    frame = SimpleNamespace(pixels=np.zeros((540, 960, 3), np.uint8), height=540, width=960)
+
+    coal = weekly_reward._candidate(frame, region=(.09, .24, .58, .75))
+    assert coal is not None and coal.score == pytest.approx(.38)
+
+
+def test_weekly_clipped_silhouette_is_kept_only_as_an_edge_bearing(monkeypatch):
+    from cloud_nte.game.modules.stamina import weekly_reward
+
+    model = Mock(return_value={"predictions": np.array([[
+        [215], [200], [460], [410], [.73],
+    ]], dtype=np.float32)})
+    model.input.return_value.shape = (1, 3, 640, 640)
+    model.output.return_value = "predictions"
+    monkeypatch.setattr(weekly_reward, "detector", lambda: model)
+    pixels = np.full((540, 960, 3), 180, np.uint8)
+    pixels[220:322, :110] = 10
+    frame = SimpleNamespace(pixels=pixels, height=540, width=960)
+
+    edge, reads = weekly_reward._clipped_edge_drop(frame)
+    assert reads == 1 and weekly_reward._edge_drop(edge) and not weekly_reward._valid_drop(edge)
+    assert edge.score == pytest.approx(.73) and .06 < edge.x < .10
+
+
+@pytest.mark.parametrize("target", [None, "墨菲克斯"])
+async def test_weekly_tile_candidate_requires_consistent_position_and_one_strong_frame(monkeypatch, target):
+    from cloud_nte.game.modules.stamina import weekly_reward
+
+    first = TextHit("boss_claim_tile", .354, .246, .411, .04, .05)
+    second = TextHit("boss_claim_tile", .158, .258, .424, .04, .05)
+    weak = TextHit("boss_claim_tile", .175, .63, .49, .04, .05)
+    monkeypatch.setattr(weekly_reward, "locate_reward", lambda frame: None)
+    monkeypatch.setattr(weekly_reward, "_candidate", lambda frame, **kwargs: None)
+    tiles = Mock(side_effect=lambda frame: frame.hit)
+    monkeypatch.setattr(weekly_reward, "_tile_drop", tiles)
+    clock = Mock(return_value=1.)
+    monkeypatch.setattr(weekly_reward, "time", SimpleNamespace(monotonic=clock))
+
+    async def try_locate(game, locate, *args, **kwargs):
+        if target is None:
+            locate.wide_scan = True
+        else:
+            assert await locate(SimpleNamespace(hit=first)) is None and not locate.pending
+            tiles.assert_not_called()
+            clock.return_value += weekly_reward.MORPHIX_TILE_DELAY
+        for hit in (weak, weak):
+            assert await locate(SimpleNamespace(hit=hit)) is None
+        assert await locate(SimpleNamespace(hit=first)) is None and locate.pending
+        assert await locate(SimpleNamespace(hit=second)) == second
+        return PROMPT
+
+    monkeypatch.setattr(weekly_reward, "approach_marker", try_locate)
+    assert await weekly_reward.approach_weekly_reward(None, target_name=target) == PROMPT
+
+
 async def test_stale_video_releases_all_keys(monkeypatch):
     game, controls, locate = frame_sequence(monkeypatch, [.66, .62], frozen_at=0)
     with pytest.raises(TaskError) as error:
@@ -76,7 +335,35 @@ async def test_hunter_turns_before_walking_and_stops_at_prompt(monkeypatch):
     controls.key_up.assert_awaited_once_with("w")
 
 
-async def test_centered_rear_pointer_still_turns_before_w(monkeypatch):
+async def test_hunter_uses_larger_trusted_turn_for_a_detected_drop(monkeypatch):
+    game, controls, locate = frame_sequence(monkeypatch, [.19, .51, "prompt"])
+    trusted = AsyncMock(return_value=True)
+    monkeypatch.setattr(nav, "_align_camera_trusted", trusted)
+    result = await nav.approach_marker(
+        game, locate, nav.instance_prompt, timeout=3, error_code="hunter_reward_unreachable",
+        align_camera=True, tracked_bearing_turn=True,
+    )
+    assert result == PROMPT
+    trusted.assert_awaited_once_with(game, pytest.approx(-.31), max_fraction=.15, gain=.39)
+    controls.move_relative.assert_not_awaited()
+    controls.key_down.assert_awaited_once_with("w")
+    controls.key_up.assert_awaited_once_with("w")
+
+
+async def test_hunter_continues_forward_toward_verified_slightly_offset_drop(monkeypatch):
+    game, controls, locate = frame_sequence(monkeypatch, [.409, .46, "prompt"])
+    locate.verified_bearing = True
+    assert await nav.approach_marker(
+        game, locate, nav.instance_prompt, timeout=2, error_code="hunter_reward_unreachable",
+        align_camera=True, tracked_bearing_turn=True,
+    ) == PROMPT
+    controls.move_relative.assert_not_awaited()
+    assert controls.key_down.await_args_list == [call("w"), call("a")]
+    assert game.treasure_navigation_performance["waypoints"][0]["keys"] == ["w", "a"]
+
+
+@pytest.mark.parametrize("tracked_bearing_turn", [False, True])
+async def test_centered_rear_pointer_still_turns_before_w(monkeypatch, tracked_bearing_turn):
     game, controls, locate = frame_sequence(monkeypatch, [.50, .492, "prompt"])
     capture = game.frame.side_effect
 
@@ -96,7 +383,8 @@ async def test_centered_rear_pointer_still_turns_before_w(monkeypatch):
     game.checkpoint = AsyncMock()
     monkeypatch.setattr(nav, "waypoint_distance", AsyncMock(return_value=12))
     assert await nav.approach_marker(game, locate, nav.instance_prompt, timeout=3,
-                                     error_code="hunter_reward_unreachable", align_camera=True) == PROMPT
+                                     error_code="hunter_reward_unreachable", align_camera=True,
+                                     tracked_bearing_turn=tracked_bearing_turn) == PROMPT
     controls.move_relative.assert_awaited_once_with(-120, 0)
     controls.key_down.assert_awaited_once_with("w")
     controls.key_up.assert_awaited_once_with("w")
@@ -294,6 +582,15 @@ async def test_entrance_rechecks_same_frame_before_walking_past_prompt():
     game.browser.input.hold.assert_not_awaited()
 
 
+@pytest.mark.parametrize(("text", "confidence"), [("免子洞", .90), ("兔子洞", .839)])
+async def test_rabbit_hole_name_is_verified_in_the_prompt_strip(text, confidence):
+    interaction = TextHit(text, confidence, .64, .55, .04, .02)
+    game = SimpleNamespace(find=AsyncMock(side_effect=[None, None, interaction]), press=AsyncMock())
+    await approach_interaction(game, "兔子洞")
+    assert game.find.await_args == call(["兔子洞", "免子洞"], (.61, .52, .095, .055), score=.8)
+    game.press.assert_awaited_once_with("f", settle=1.5)
+
+
 @pytest.mark.parametrize("label_delayed", [False, True])
 async def test_entrance_keycap_releases_movement_before_name_ocr(monkeypatch, label_delayed):
     from cloud_nte.game.modules.stamina import treasure
@@ -365,7 +662,7 @@ async def test_weekly_weak_drop_must_stay_in_place_before_approach(monkeypatch):
 
     async def observe(game, locate, read_prompt, **options):
         assert options["confirm_twice"] and options["sweep_when_lost"]
-        for _ in range(3):
+        for _ in range(2):
             assert await locate(object()) is None
         assert locate.pending
         hit = await locate(object())
@@ -376,6 +673,72 @@ async def test_weekly_weak_drop_must_stay_in_place_before_approach(monkeypatch):
     monkeypatch.setattr(weekly_reward, "approach_marker", observe)
     assert await weekly_reward.approach_weekly_reward(None) == PROMPT
     assert searched == [False, True, True, True]
+
+
+async def test_weekly_local_tracking_refreshes_on_the_fourth_frame(monkeypatch):
+    from cloud_nte.game.modules.stamina import weekly_reward
+
+    frame = SimpleNamespace(pixels=np.zeros((540, 960, 3), dtype=np.uint8))
+    confirmed = TextHit("boss_claim", .98, .37, .44, .06, .10)
+    tracked = TextHit("tracked_coal", .91, .39, .45, .06, .10)
+    detect = Mock(return_value=confirmed)
+    track = Mock(return_value=tracked)
+
+    async def observe(game, locate, read_prompt, **options):
+        assert await locate(frame) == confirmed
+        for _ in range(3):
+            assert await locate(frame) == tracked
+        assert detect.call_count == 1
+        assert await locate(frame) == confirmed
+        return PROMPT
+
+    monkeypatch.setattr(weekly_reward, "locate_reward", detect)
+    monkeypatch.setattr(weekly_reward, "_track_drop", track)
+    monkeypatch.setattr(weekly_reward, "approach_marker", observe)
+    assert await weekly_reward.approach_weekly_reward(None) == PROMPT
+    assert detect.call_count == 2
+    assert all(call.kwargs == {"min_score": .84} for call in track.call_args_list)
+
+
+async def test_weekly_confirms_a_clipped_drop_before_using_its_bearing(monkeypatch):
+    from cloud_nte.game.modules.stamina import weekly_reward
+
+    edge = TextHit("boss_claim", .835, .06, .57, .09, .10)
+    centered = TextHit("boss_claim", .91, .42, .57, .09, .10)
+    monkeypatch.setattr(weekly_reward, "locate_reward", Mock(return_value=None))
+    monkeypatch.setattr(weekly_reward, "_candidate", Mock(side_effect=[edge, edge, centered]))
+
+    async def observe(game, locate, read_prompt, **options):
+        assert await locate(object()) is None
+        assert locate.pending and not locate.turn_only
+        assert await locate(object()) == edge
+        assert locate.turn_only and not locate.pending
+        assert await locate(object()) == centered
+        assert not locate.turn_only
+        return PROMPT
+
+    monkeypatch.setattr(weekly_reward, "approach_marker", observe)
+    assert await weekly_reward.approach_weekly_reward(None) == PROMPT
+
+
+async def test_edge_drop_can_turn_but_cannot_start_walking(monkeypatch):
+    game, controls, sample = frame_sequence(monkeypatch, [.06, .48, "prompt"])
+
+    async def locate(frame):
+        locate.turn_only = frame.index == 0
+        return await sample(frame)
+
+    async def turn_without_walking(*args, **kwargs):
+        controls.key_down.assert_not_awaited()
+        return True
+
+    trusted = AsyncMock(side_effect=turn_without_walking)
+    monkeypatch.setattr(nav, "_align_camera_trusted", trusted)
+    assert await nav.approach_marker(game, locate, nav.instance_prompt, timeout=3,
+                                     error_code="weekly_reward_unreachable") == PROMPT
+    trusted.assert_awaited_once_with(game, pytest.approx(-.44), gain=.39)
+    controls.key_down.assert_awaited_once_with("w")
+
 
 async def test_weekly_leaving_arena_stops_before_search_or_interaction(monkeypatch):
     from cloud_nte.game.modules.stamina import weekly_reward
@@ -736,7 +1099,7 @@ async def test_weekly_locate_stays_in_full_view_after_miss(monkeypatch):
     monkeypatch.setattr(weekly_reward, "_candidate", candidate)
     monkeypatch.setattr(weekly_reward, "approach_marker", observe)
     assert await weekly_reward.approach_weekly_reward(None) == PROMPT
-    assert searched == [False, True, True]
+    assert searched == [False, True, True, True]
 
 
 async def test_prefer_keyboard_rotate_uses_key_middle_click_then_falls_back_to_mouse(monkeypatch):

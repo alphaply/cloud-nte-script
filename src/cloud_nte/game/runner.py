@@ -79,6 +79,9 @@ FATAL_CODES = {
     "heist_exit_unconfirmed",
     "heist_extract_unconfirmed",
     "witch_claim_unconfirmed",
+    "owner_claim_pending",
+    "owner_claim_unconfirmed",
+    "owner_reward_unconfirmed",
     "mining_pass_not_closed",
     "video_stalled",
     "browser_page_crashed",
@@ -263,7 +266,10 @@ async def execute_steps(game, config, steps, *, modules=None, step_offset=0):
                 shot = await _capture_failure_evidence(game, f"{step}_failed")
                 if shot:
                     details["screenshot"] = shot
-            if exc.status == "waiting_login" or exc.code in FATAL_CODES or getattr(game.ctx, "pending_reward", None):
+            pending_owner = step == "city_vitality" and (getattr(game.ctx, "account_state", None) or {}).get(
+                "pending_owner_reward"
+            )
+            if exc.status == "waiting_login" or exc.code in FATAL_CODES or getattr(game.ctx, "pending_reward", None) or pending_owner:
                 failed = {**position, "status": exc.status, "code": exc.code, "message": str(exc),
                           "details": details, "verified": False,
                           "elapsed_seconds": round(time.monotonic() - started, 2)}
@@ -507,6 +513,7 @@ async def run_game(ctx, params, operation, *, recover_detention=False):
 
 
 async def daily_task(ctx, params):
+    from cloud_nte.game.common.results import skip
     from cloud_nte.planning.plans import MODULE_LABELS, PlanInput, module_config
     from cloud_nte.web.cloud_management import cloud_task
 
@@ -550,27 +557,30 @@ async def daily_task(ctx, params):
 
     enabled_ids = {m.id for m in game_modules
                    if m.enabled and (plan.weekday is not None or selected_day in m.weekdays)}
-    bagel_done = None
-    if enabled_ids and all(m.kind == "bagel" for m in game_modules if m.id in enabled_ids):
+    local_skips = {m.id: asdict(skip("未配置赠礼目标，按配置跳过")) for m in game_modules
+                   if m.id in enabled_ids and m.kind == "gifts" and not module_config(plan.defaults, m).gifts}
+    bagel_ids = [m.id for m in game_modules if m.id in enabled_ids and m.kind == "bagel"]
+    if bagel_ids and (set(bagel_ids) | local_skips.keys()) == enabled_ids:
         from cloud_nte.game.modules.bagel.bagel_progress import BagelJournal
 
         journal = BagelJournal(ctx)
         if journal.complete:
-            bagel_done = asdict(journal.result("skipped", "今天的呗果日常已完成"))
-    if not enabled_ids or bagel_done:
+            result = asdict(journal.result("skipped", "今天的呗果日常已完成"))
+            local_skips.update({module_id: result for module_id in bagel_ids})
+    if enabled_ids == local_skips.keys():
         skipped = [{"step": m.kind, "name": MODULE_LABELS[m.kind], "module_id": m.id,
                     "status": "skipped", "verified": True, "message": "本次未启用此模块"}
                    for m in game_modules]
-        if bagel_done:
-            for step in skipped:
-                if step["module_id"] in enabled_ids:
-                    step.update(bagel_done)
-                    ctx.emit({"type": "step_result", "message": step["message"], "details": step})
+        for step in skipped:
+            if step["module_id"] in local_skips:
+                step.update(local_skips[step["module_id"]])
+                ctx.emit({"type": "step_result", "message": step["message"], "details": step})
         statuses = {step["status"] for step in cloud_results}
         status = next((s for s in ("failed", "partial", "succeeded") if s in statuses), "skipped")
         return {"status": status, "plan_name": plan.name, "steps": cloud_results + skipped,
                 "message": " · ".join(s["message"] for s in cloud_results)
-                or (bagel_done["message"] if bagel_done else "此时段没有待执行模块")}
+                or " · ".join(dict.fromkeys(row["message"] for row in local_skips.values()))
+                or "此时段没有待执行模块"}
 
     async def operation(game, config):
         return await execute_steps(game, plan.defaults, [m.kind for m in game_modules],

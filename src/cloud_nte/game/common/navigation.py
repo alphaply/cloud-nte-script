@@ -34,6 +34,12 @@ class DomainEntryState:
     button: object | None = None
 
 
+def mark_stamina_probe(game, phase):
+    points = getattr(game, "stamina_probe_points", None)
+    if points is not None:
+        points.setdefault(phase, time.monotonic())
+
+
 def entry_phase(game, phase, message, target_name, elapsed=0):
     game.ctx.emit(
         {
@@ -357,7 +363,8 @@ async def read_stamina(game: VisualGame, region=(0.77, 0.01, 0.14, 0.08)) -> tup
 
 async def select_guide_target(game: VisualGame, target: FarmTarget) -> str:
     tab = "经验及甲硬币" if target.category in EXP_TARGETS else CATEGORY_LABELS[target.category]
-    await game.click_text(tab, GUIDE_DOMAIN_TABS)
+    if target.category != "weekly" or not await game.find(tab, (.10, .724, .28, .083), score=.85):
+        await game.click_text(tab, GUIDE_DOMAIN_TABS)
     wanted = canonical_target_name(target.category, target.target_name) or EXP_TARGETS.get(
         target.category
     )
@@ -555,10 +562,12 @@ async def _trigger_interaction(game: VisualGame, hit, *, by_pointer: bool) -> No
     if by_pointer:
         await game.browser.input.key_down("Alt")
         try:
+            mark_stamina_probe(game, "entry_interaction")
             await game.tap(hit.x, hit.y, settle=1.5)
         finally:
             await game.browser.input.key_up("Alt")
     else:
+        mark_stamina_probe(game, "entry_interaction")
         await game.press("f", settle=1.5)
 
 
@@ -570,7 +579,11 @@ async def _find_interaction(game: VisualGame, label: str, *, fresh: bool = True)
         # match instead of treating OCR substitutions as valid entrances.
         hit = await game.find(label, (0.5, 0.4, 0.45, 0.3), contains=True, score=0.8)
     if not hit and label == "兔子洞":
-        hit = await game.find(label, (.61, .52, .095, .055), score=.8)
+        # This prompt's first glyph loses its dot in lower-resolution cloud frames.
+        # Use the known name strip and keep a higher threshold for the variant.
+        hit = await game.find([label, "免子洞"], (.61, .52, .095, .055), score=.80)
+        if hit and normalized_text(hit.text) == "免子洞" and hit.score < .85:
+            return None
     return hit
 
 

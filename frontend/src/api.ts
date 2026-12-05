@@ -2,6 +2,8 @@ import type { components } from './generated/api'
 export type Account = components['schemas']['AccountView']
 export type AuthStatus = components['schemas']['AuthStatus']
 export type Run = components['schemas']['RunView']
+export type RunSummary = components['schemas']['RunSummary']
+export type RunPage = components['schemas']['RunPage']
 export type Schedule = components['schemas']['ScheduleView']
 export type RunEvent = components['schemas']['EventView']
 export type QueueStats = components['schemas']['CloudQueueStats']

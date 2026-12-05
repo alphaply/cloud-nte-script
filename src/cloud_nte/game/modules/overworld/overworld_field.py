@@ -147,11 +147,13 @@ class CameraSweep:
 
     REWARD_STEP_DEGREES = 30
     REWARD_STEP_LIMIT = 360 // REWARD_STEP_DEGREES
+    REWARD_WIDE_STEP_DEGREES = 36
+    REWARD_WIDE_STEP_LIMIT = 360 // REWARD_WIDE_STEP_DEGREES
 
-    async def reward_step(self, game, still_searching=None):
+    async def reward_step(self, game, still_searching=None, *, degrees=REWARD_STEP_DEGREES):
         # At the diagnostic viewport, .016 widths turned stationary scenery by 2.41°.
         self.trusted = True
-        await self.step(game, still_searching, mouse_fraction=.016 * self.REWARD_STEP_DEGREES / 2.41)
+        await self.step(game, still_searching, mouse_fraction=.016 * degrees / 2.41)
 
     def __init__(self, mini, direction):
         self.rings = [cone_ring(mini)]

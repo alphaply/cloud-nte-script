@@ -86,10 +86,17 @@ async def check_official_site(ctx, params):
     await site.open()
     await site.require_identity(ctx.expected_uid)
     balance = await site.ready_balance()
+    recorder = getattr(ctx.browser, "recording", None)
+    if recorder is not None:
+        await recorder.official_frame(site.page, ".login-after-panel .duration-panel.free:visible", "已读取免费时长")
+        if balance.get("award_notice_observed"):
+            await recorder.official_frame(site.page, ".first-login-panel:visible .tips-panel", "官方赠时提示")
     daily = bool(params.claim_daily and balance.get("award_notice_observed"))
     claimed, uncertain = [], []
     if params.redeem_expiring:
         rows = await gift_pages(site)
+        if recorder is not None:
+            await recorder.official_frame(site.page, ".gift-popup:visible", "已打开并核对临期礼包")
         receipts = (ctx.account_state or {}).get("cloud_receipts", {})
         async def save_gift(key, details):
             await ctx.persist_state("cloud_receipt", key, dict(details))
@@ -128,6 +135,8 @@ async def check_official_site(ctx, params):
             await site.open()
             await site.require_identity(ctx.expected_uid)
             rows = await gift_pages(site)
+            if recorder is not None:
+                await recorder.official_frame(site.page, ".gift-popup:visible", "重读礼包列表核对提交结果")
             result = next((r for r in rows if str(r.get("id")) == item["id"]), None)
             verified = result is not None and result.get("giveStatus") == 1
             receipt["state"] = "confirmed" if verified else "unknown"

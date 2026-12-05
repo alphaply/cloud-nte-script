@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { NAlert, NButton, NEmpty, NForm, NFormItem, NInput, NInputNumber, NModal, NSelect, NSwitch, NTag, useMessage, useDialog } from 'naive-ui'
-import { api, apiPath, bootstrapShare, shareId, defaults, statusLabels, timeLabel, type Account, type AuthStatus, type Run, type RunEvent, type Schedule, type Task, type QueueStats } from './api'
+import { api, bootstrapShare, shareId, defaults, statusLabels, timeLabel, type Account, type AuthStatus, type Run, type RunPage, type RunSummary, type Schedule, type Task, type QueueStats } from './api'
 import ReadOnlyPreview from './ReadOnlyPreview.vue'
 import LiveSession from './LiveSession.vue'
 import OverviewStats from './OverviewStats.vue'
@@ -21,8 +21,9 @@ import SystemPerformance from './SystemPerformance.vue'
 import RunPerformance from './RunPerformance.vue'
 import RunReport from './RunReport.vue'
 import RunFiles from './RunFiles.vue'
-import RunTimeline from './RunTimeline.vue'
-import { diagnosticEvent, durationLabel, loadRunEvents, mergeRunEvents } from './runPresentation'
+import RunLogBrowser from './RunLogBrowser.vue'
+import RunHistoryTable from './RunHistoryTable.vue'
+import { durationLabel } from './runPresentation'
 import AccountActivityPanel from './AccountActivity.vue'
 import AccessSettings from './AccessSettings.vue'
 import AccountShare from './AccountShare.vue'
@@ -31,7 +32,9 @@ import ThemePicker from './ThemePicker.vue'
 const message = useMessage(), dialog = useDialog()
 const authenticated = ref(false), booting = ref(true), token = ref(''), busy = ref(false)
 const authRequired = ref(true), shareTarget = ref<Account | null>(null), bootError = ref('')
-const tab = ref('accounts'), accounts = ref<Account[]>([]), runs = ref<Run[]>([]), schedules = ref<Schedule[]>([]), tasks = ref<Task[]>([]), diagnostics = ref<any>(null)
+const tab = ref('accounts'), accounts = ref<Account[]>([]), runs = ref<RunSummary[]>([]), schedules = ref<Schedule[]>([]), tasks = ref<Task[]>([]), diagnostics = ref<any>(null)
+const recent = ref<RunSummary[]>([]), lastByAccount = ref<RunSummary[]>([]), historyRevision = ref(0)
+const dailyTotal = ref(0), dailyCompleted = ref(0)
 const accountModal = ref(false), accountEdit = ref<string | null>(null), accountForm = ref({ name: '', note: '', login_phone: '', enabled: true })
 const taskModal = ref(false), developerTask = ref(false), quickDaily = ref(false), selectedAccount = ref<string | null>(null), selectedTask = ref('daily_routine'), params = ref<Record<string, any>>({})
 const scheduleModal = ref(false), scheduleEdit = ref<Schedule | null>(null), scheduleAccount = ref<string | null>(null)
@@ -47,21 +50,16 @@ const quickDoubleClaim = ref(true)
 const quickCultivation = ref(false)
 const routineCatalog = ref<any>(null)
 const keepWeek = ref(false)
-const detail = ref<Run | null>(null), logEvents = ref<RunEvent[]>([])
+const detail = ref<Run | null>(null), logPhase = ref('')
 const queueStats = ref<QueueStats | null>(null)
-let poll: ReturnType<typeof setInterval> | undefined, stream: EventSource | null = null
+let poll: ReturnType<typeof setInterval> | undefined
 const recordTabs = ['执行日志', '诊断日志', '执行结果', '录像与导出', '性能'] as const
 const recordTab = ref<typeof recordTabs[number]>('执行日志')
-const currentPhase = computed(() => {
-  const live = detail.value?.status === 'running' && metricsFor(detail.value.id)?.task_phase?.message
-  if (live) return live
-  const latest = [...logEvents.value].reverse()
-  return latest.find(e => e.details.task_phase)?.message || latest.find(e => !diagnosticEvent(e))?.message
-})
+const currentPhase = computed(() => metricsFor(detail.value?.id)?.task_phase?.message || logPhase.value)
 const elapsed = computed(() => detail.value?.started_at == null ? null :
   (detail.value.finished_at ?? Date.now() / 1000) - detail.value.started_at)
 let detailRequest = 0
-let flushLogs: ReturnType<typeof setTimeout> | undefined
+let refreshRequest = 0
 const navGroups = [
   { name: '账号与计划', items: [
     { id: 'accounts', label: '账号控制台', icon: '◎' },
@@ -120,9 +118,34 @@ function statusType(status: string): 'success' | 'error' | 'warning' | 'info' | 
 async function perform(action: () => Promise<void>) { busy.value = true; try { await action() } catch (e) { message.error((e as Error).message) } finally { busy.value = false } }
 async function refresh() {
   if (!authenticated.value) return
-  const data = await Promise.all([api<Account[]>('/accounts'), api<Run[]>('/runs'), api<Schedule[]>('/schedules'), api<any>('/diagnostics'), api<QueueStats>('/queue/stats')])
+  const request = ++refreshRequest, view = tab.value
+  const today = new Date().setHours(0, 0, 0, 0) / 1000
+  const [data, page] = await Promise.all([
+    Promise.all([api<Account[]>('/accounts'), api<RunSummary[]>('/runs/active'), api<Schedule[]>('/schedules'), api<any>('/diagnostics'), api<QueueStats>('/queue/stats')]),
+    view === 'overview' ? api<RunPage>(`/runs/history?limit=6&today_from=${today}`) : view === 'accounts'
+      ? api<RunPage>('/runs/history?latest_per_account=true&limit=100') : null,
+  ])
+  if (request !== refreshRequest || !authenticated.value) return
+  const activeKey = (items: RunSummary[]) => items.map(item => `${item.id}:${item.status}`).join(',')
+  if (activeKey(runs.value) !== activeKey(data[1])) historyRevision.value++
   ;[accounts.value, runs.value, schedules.value, diagnostics.value, queueStats.value] = data
-  if (detail.value) detail.value = runs.value.find(r => r.id === detail.value?.id) || detail.value
+  if (page && view === tab.value) {
+    if (view === 'overview') {
+      recent.value = page.items
+      dailyTotal.value = page.daily_total ?? 0
+      dailyCompleted.value = page.daily_completed ?? 0
+    }
+    if (view === 'accounts') lastByAccount.value = page.items
+  }
+  const current = detail.value
+  if (current && ['queued', 'running'].includes(current.status)) {
+    const summary = runs.value.find(run => run.id === current.id)
+    if (summary) detail.value = { ...current, ...summary }
+    else {
+      const finished = await api<Run>(`/runs/${current.id}`)
+      if (request === refreshRequest && detail.value?.id === current.id) detail.value = finished
+    }
+  }
 }
 async function signIn() {
   await perform(async () => {
@@ -133,7 +156,7 @@ async function signIn() {
   })
 }
 async function signOut() { await api('/auth/logout', 'POST'); expire() }
-function expire() { authenticated.value = false; authRequired.value = true; detail.value = null; defaultsEditor.value = undefined; notifyAccount.value = undefined; navOpen.value = false; stream?.close() }
+function expire() { authenticated.value = false; authRequired.value = true; detail.value = null; defaultsEditor.value = undefined; notifyAccount.value = undefined; navOpen.value = false; ++detailRequest }
 function editAccount(account?: Account) { accountEdit.value = account?.id || null; accountForm.value = { name: account?.name || '', note: account?.note || '', login_phone: account?.login_phone || '', enabled: account?.enabled ?? true }; accountModal.value = true }
 async function saveAccount(startLogin = false) {
   await perform(async () => {
@@ -204,7 +227,7 @@ async function saveAccountDefault(kind: string, params: Record<string, any>) {
   message.success('已保存到「' + editor.account.name + '」的模块默认值')
 }
 function latestFinishedFor(account: Account) {
-  return runs.value.find(r => r.account_id === account.id && !['running', 'queued'].includes(r.status))
+  return lastByAccount.value.find(r => r.account_id === account.id)
 }
 function manualRun(account: Account) {
   return activeRunFor(account)
@@ -272,31 +295,19 @@ function openSchedule(schedule?: Schedule, accountId?: string) {
 async function saveSchedule(body: ScheduleBody, id?: string) {
   await perform(async () => { await api('/schedules' + (id ? '/' + id : ''), id ? 'PUT' : 'POST', body); scheduleModal.value = false; await refresh(); message.success('自动运行计划已保存') })
 }
-async function openDetail(run: Run) {
-  tab.value = 'run_detail'; window.location.hash = '/runs/' + run.id
-  stream?.close(); stream = null; clearTimeout(flushLogs); flushLogs = undefined; detail.value = run; logEvents.value = []
-  recordTab.value = !['running', 'queued'].includes(run.status) && run.result ? '执行结果' : '执行日志'
+async function openDetail(entry: Run | RunSummary) {
   const request = ++detailRequest
-  const current = () => request === detailRequest && detail.value?.id === run.id
   try {
-    const after = await loadRunEvents(
-      cursor => api<RunEvent[]>(`/runs/${run.id}/events?after=${cursor}`), current,
-      events => { logEvents.value = mergeRunEvents(logEvents.value, events) },
-    )
-    if (after === null || !current()) return
-    stream = new EventSource(apiPath(`/runs/${run.id}/stream?after=${after}`))
-    const pending: RunEvent[] = []
-    stream.addEventListener('log', e => {
-      if (!current()) return
-      pending.push(JSON.parse((e as MessageEvent).data))
-      if (flushLogs === undefined) flushLogs = setTimeout(() => {
-        flushLogs = undefined
-        if (current()) logEvents.value = mergeRunEvents(logEvents.value, pending.splice(0))
-      }, 150)
-    })
-  } catch (e) { if (current()) message.error((e as Error).message) }
+    const run = 'params' in entry ? entry : await api<Run>(`/runs/${entry.id}`)
+    if (request !== detailRequest) return
+    detail.value = run
+    logPhase.value = ''
+    recordTab.value = run.result || run.result_expired ? '执行结果' : '执行日志'
+    tab.value = 'run_detail'
+    window.location.hash = '/runs/' + run.id
+  } catch (e) { if (request === detailRequest) message.error((e as Error).message) }
 }
-async function runAction(run: Run, action: string) {
+async function runAction(run: RunSummary, action: string) {
   await perform(async () => {
     const next = await api<Run | { ok?: boolean }>('/runs/' + run.id + '/' + action, 'POST')
     await refresh()
@@ -308,7 +319,7 @@ async function runAction(run: Run, action: string) {
     }
   })
 }
-async function deleteQueuedRun(run: Run) {
+async function deleteQueuedRun(run: RunSummary) {
   await perform(async () => {
     await api('/runs/' + run.id, 'DELETE')
     if (detail.value?.id === run.id) {
@@ -333,8 +344,14 @@ async function readRoute() {
   if (tabs.some(t => t.id === page)) chooseTab(page)
 }
 function routeChanged() { void readRoute().catch(e => message.error((e as Error).message)) }
-watch(tab, value => { if (value !== 'run_detail') { detail.value = null; window.location.hash = '/' + value } })
-watch(detail, v => { if (!v) { ++detailRequest; stream?.close(); stream = null } })
+watch(tab, value => {
+  if (value !== 'run_detail') {
+    ++detailRequest
+    detail.value = null
+    window.location.hash = '/' + value
+  }
+  if (value === 'accounts' || value === 'overview') void refresh().catch(() => {})
+})
 onMounted(async () => {
   window.addEventListener('auth-expired', expire)
   window.addEventListener('hashchange', routeChanged)
@@ -357,7 +374,7 @@ onMounted(async () => {
   poll = setInterval(() => refresh().catch(() => {}), 2500)
 })
 onBeforeUnmount(() => {
-  clearTimeout(flushLogs); ++detailRequest; clearInterval(poll); stream?.close()
+  ++detailRequest; ++refreshRequest; clearInterval(poll)
   window.removeEventListener('auth-expired', expire)
   window.removeEventListener('hashchange', routeChanged)
 })
@@ -521,7 +538,8 @@ onBeforeUnmount(() => {
               <NButton secondary type="primary" @click="openDetail(run)">查看运行</NButton>
             </div>
           </section>
-          <OverviewStats :accounts="accounts" :runs="runs" :schedules="schedules" :tasks="tasks" @schedules="tab = 'schedules'"/>
+          <OverviewStats :accounts="accounts" :runs="runs" :schedules="schedules" :tasks="tasks"
+                         :daily-total="dailyTotal" :daily-completed="dailyCompleted" @schedules="tab = 'schedules'"/>
           <div class="overview-grid">
             <section class="panel current-run">
               <div class="section-title"><h2>实时活动</h2></div>
@@ -574,33 +592,9 @@ onBeforeUnmount(() => {
           </div>
         </section>
 
-        <section v-if="tab === 'overview' || tab === 'runs'" class="panel history">
-          <div class="section-title">
-            <h2>{{ tab === 'overview' ? '最近运行' : '全部任务与日志' }}</h2>
-            <NButton v-if="tab === 'overview'" text @click="tab = 'runs'">查看全部 →</NButton>
-            <span v-else class="subtle">最近 200 条记录（跨账号回看）</span>
-          </div>
-          <NEmpty v-if="!runs.length" description="任务开始后，执行记录会显示在这里" style="padding:48px"/>
-          <div v-else class="table-wrap">
-            <table>
-              <thead><tr><th>任务名称</th><th>账号</th><th>状态</th><th>创建时间</th><th>操作</th></tr></thead>
-              <tbody>
-                <tr v-for="run in (tab === 'overview' ? runs.slice(0, 6) : runs)" :key="run.id">
-                  <td><b>{{ run.plan_name || taskName(run.task_id) }}</b><small>{{ run.source === 'schedule' ? '定时触发' : run.source === 'retry' ? '手动重试' : '手动触发' }}</small></td>
-                  <td>{{ name(run.account_id) }}</td>
-                  <td><NTag :type="statusType(run.status)" size="small" :bordered="false">{{ statusLabels[run.status] || run.status }}</NTag></td>
-                  <td>{{ timeLabel(run.created_at) }}</td>
-                  <td>
-                    <div style="display:flex;gap:10px;align-items:center">
-                      <NButton text type="primary" @click="openDetail(run)">详情</NButton>
-                      <NButton v-if="run.status === 'queued'" text type="error" :disabled="busy" @click="deleteQueuedRun(run)">删除</NButton>
-                    </div>
-                  </td>
-                </tr>
-              </tbody>
-            </table>
-          </div>
-        </section>
+        <RunHistoryTable v-if="tab === 'overview' || tab === 'runs'" :accounts="accounts" :tasks="tasks"
+                         :overview="tab === 'overview'" :recent="recent" :busy="busy" :revision="historyRevision"
+                         @all="tab = 'runs'" @open="openDetail" @remove="deleteQueuedRun"/>
 
         <template v-if="tab === 'system' && !shareId">
           <div class="settings-grid">
@@ -641,15 +635,17 @@ onBeforeUnmount(() => {
             <div class="detail-heading">
               <div>
                 <h3>{{ detail.plan_name || taskName(detail.task_id) }} · {{ name(detail.account_id) }}</h3>
-                <p>{{ timeLabel(detail.created_at) }}<span v-if="elapsed != null"> · 已用时 {{ durationLabel(elapsed) }}</span></p>
+                <p>{{ timeLabel(detail.started_at || detail.created_at) }}<span v-if="elapsed != null"> · 已用时 {{ durationLabel(elapsed) }}</span>
+                   <span v-if="detail.finished_at"> · 结束于 {{ timeLabel(detail.finished_at) }}</span></p>
+                <p v-if="detail.result_expires_at && !detail.result_expired">结果保留至 {{ timeLabel(detail.result_expires_at) }}</p>
                 <p v-if="detail.status === 'running'">当前阶段：{{ currentPhase || '正在准备执行' }}</p>
               </div>
               <div class="detail-actions">
                 <NTag :type="statusType(detail.status)" :bordered="false">{{ statusLabels[detail.status] }}</NTag>
                 <NButton v-if="detail.status === 'queued'" type="error" secondary :disabled="busy" :loading="busy" @click="deleteQueuedRun(detail)">删除排队</NButton>
                 <NButton v-else-if="detail.status === 'running'" type="error" secondary :disabled="busy" :loading="busy" @click="runAction(detail, 'cancel')">停止任务</NButton>
-                <NButton v-else :disabled="busy" :loading="busy" @click="runAction(detail, 'retry')">重新检查并重试</NButton>
-                <NButton v-if="detail.plan_name" :disabled="!accounts.find(a => a.id === detail?.account_id)?.enabled" @click="compose(detail.account_id, detail)">按此次配置再编排</NButton>
+                <NButton v-else-if="!detail.result_expired" :disabled="busy" :loading="busy" @click="runAction(detail, 'retry')">重新检查并重试</NButton>
+                <NButton v-if="detail.plan_name && !detail.result_expired" :disabled="!accounts.find(a => a.id === detail?.account_id)?.enabled" @click="compose(detail.account_id, detail)">按此次配置再编排</NButton>
               </div>
             </div>
 
@@ -661,6 +657,7 @@ onBeforeUnmount(() => {
                 <ReadOnlyPreview v-else :key="detail.id" :run-id="detail.id" :control-supported="diagnostics?.control_protocol === 2"/>
               </template>
               <div v-else-if="detail.status === 'queued'" class="ended-banner">任务正在队列等待执行，开始后此处将显示实时画面与「暂停并接管」控制。</div>
+              <div v-else-if="detail.result_expired" class="ended-banner">执行结果已超过保留期。</div>
               <div v-else class="ended-banner">任务已结束，可以查看执行结果或下载本次保存的诊断文件。</div>
             </div>
 
@@ -668,14 +665,15 @@ onBeforeUnmount(() => {
               <div class="record-tabs" role="tablist">
                 <button v-for="item in recordTabs" :key="item" role="tab" :aria-selected="recordTab === item" @click="recordTab = item">{{ item }}</button>
               </div>
-              <RunTimeline v-show="recordTab === '执行日志'" :events="logEvents" :diagnostic="false" :visible="recordTab === '执行日志'" :run-id="detail.id"/>
-              <RunTimeline v-show="recordTab === '诊断日志'" :events="logEvents" diagnostic :visible="recordTab === '诊断日志'" :run-id="detail.id"/>
+              <RunLogBrowser v-if="recordTab === '执行日志' || recordTab === '诊断日志'" :key="recordTab" :run-id="detail.id"
+                             :channel="recordTab === '执行日志' ? 'execution' : 'diagnostic'" :active="detail.status === 'running'"
+                             @phase="logPhase = $event"/>
               <RunFiles v-if="recordTab === '录像与导出'" :run-id="detail.id" :status="detail.status"/>
               <template v-if="recordTab === '执行结果'">
-                <RunReport :run-id="detail.id" :result="detail.result || {}" :events="logEvents"/>
-                <p v-if="!detail.result" class="helper">任务结束后显示结算和逐项结果。</p>
+                <RunReport v-if="detail.result" :run-id="detail.id" :result="detail.result"/>
+                <p v-else-if="!detail.result_expired" class="helper">任务结束后显示结算和逐项结果。</p>
               </template>
-              <RunPerformance v-if="recordTab === '性能'" :run-id="detail.id" :result="detail.result || {}" :events="logEvents" :current="metricsFor(detail.id)"/>
+              <RunPerformance v-if="recordTab === '性能'" :run-id="detail.id" :result="detail.result || {}" :current="metricsFor(detail.id)"/>
             </div>
           </div>
         </section>

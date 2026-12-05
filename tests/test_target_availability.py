@@ -81,6 +81,7 @@ async def test_lock_text_from_description_above_action_area_does_not_block_telep
 
 async def test_locked_guide_row_without_go_button_is_not_misreported_as_missing(game, clock):
     game.click_text, game.scroll, game.tap = AsyncMock(), AsyncMock(), AsyncMock()
+    game.find = AsyncMock(return_value=hit("异象巡礼", 0.76))
     game.texts = AsyncMock(
         side_effect=lambda region, **kw: (
             [hit("贵腐巢母", 0.4)] if region[0] == 0.415 else [hit("未解锁", 0.41)]
@@ -91,6 +92,7 @@ async def test_locked_guide_row_without_go_button_is_not_misreported_as_missing(
             game, FarmTarget(category="weekly", target_name="贵腐巢母")
         )
     assert can_skip(failure.value)
+    game.click_text.assert_not_awaited()
     game.tap.assert_not_awaited()
     assert game.scroll.await_count == 1
 

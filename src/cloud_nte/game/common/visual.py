@@ -601,7 +601,10 @@ class VisualGame:
         anchors = {"progress": 0.18, "activity": 0.305, "cultivation": 0.435, "domains": 0.564}
         if page not in anchors:
             raise ValueError("Unknown guide page")
-        if not await self.find("探索指南", (0.04, 0, 0.25, 0.12), fresh=True):
+        guide_open = await self.find("探索指南", (0.04, 0, 0.25, 0.12), fresh=True)
+        if guide_open and page == "domains" and await self.find(["经验及甲硬币", "异象巡礼"], GUIDE_DOMAIN_TABS):
+            return
+        if not guide_open:
             await self.ensure_map()
             await self.press("F1", settle=.35 if page == "domains" else .8)
             await self.wait_text("探索指南", (0.04, 0, 0.25, 0.12))
@@ -641,11 +644,16 @@ class VisualGame:
         for _ in range(3):
             close_hint = await self.find("点击空白区域关闭", (0.2, 0.7, 0.6, 0.25), contains=True)
             if close_hint:
-                await self.tap(close_hint.x, close_hint.y, settle=1.3)
+                await self.tap(close_hint.x, close_hint.y, settle=0.45)
             else:
-                await self.press("Escape", settle=1.3)
-            # The cloud game may ignore input during the reward animation.
-            # Retry only while the same reward overlay remains visible.
+                await self.press("Escape", settle=0.45)
+            # Confirm a fast close across two frames. The original animation
+            # window still elapses before another input can be sent.
+            if not await self.find(labels, region, contains=True, fresh=True):
+                await asyncio.sleep(0.15)
+                if not await self.find(labels, region, contains=True, fresh=True):
+                    return True
+            await asyncio.sleep(0.85)
             if not await self.find(labels, region, contains=True, fresh=True):
                 return True
         raise TaskError("reward_popup_not_closed", "奖励弹窗仍未关闭，已停止该步骤")

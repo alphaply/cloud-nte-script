@@ -1,9 +1,11 @@
+import importlib
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, Mock
 
 import pytest
 
 from cloud_nte.game.common.visual import TextHit
+from cloud_nte.game.inspection import actions
 from cloud_nte.game.modules.city import city
 from cloud_nte.planning.routine import RoutineConfig
 from cloud_nte.runtime.browser import TaskError
@@ -31,6 +33,42 @@ def game_stub():
 
 def configured(**changes):
     return RoutineConfig(city={"afk_build_ready": True, **changes})
+
+
+async def test_owner_benchmark_counts_ten_consecutive_rounds(monkeypatch):
+    game = game_stub()
+    now = 0
+
+    async def open_selection(game):
+        nonlocal now
+        now += 40
+
+    async def select_stage(game):
+        nonlocal now
+        now += 5
+
+    async def settle(game, vitality, *, round_number, minimum_stars, cycle_started):
+        nonlocal now
+        assert vitality == 0 and minimum_stars == 3
+        now += 30
+        return {"stars": 3, "cost": 0, "cycle_seconds": now - cycle_started, "round_number": round_number}
+
+    monkeypatch.setattr(importlib, "reload", lambda module: module)
+    monkeypatch.setattr(actions, "time", SimpleNamespace(monotonic=lambda: now))
+    monkeypatch.setattr(city, "open_owner_selection", AsyncMock(side_effect=open_selection))
+    monkeypatch.setattr(city, "read_vitality", AsyncMock(return_value=0))
+    monkeypatch.setattr(city, "select_owner_stage", AsyncMock(side_effect=select_stage))
+    monkeypatch.setattr(city, "owner_round", AsyncMock(side_effect=settle))
+
+    result = await actions.owner_benchmark(game, {"rounds": 10, "cold_setup": True, "keep_verified_team": True})
+
+    city.open_owner_selection.assert_awaited_once_with(game)
+    assert city.select_owner_stage.await_count == 10
+    assert [row["round_number"] for row in result["rounds"]] == list(range(1, 11))
+    assert result["entry_seconds"] == 40
+    assert result["batch_seconds"] == 350
+    assert result["batch_seconds_per_round"] == 35
+    assert result["module_seconds"] == 390
 
 
 @pytest.mark.parametrize(
@@ -264,6 +302,18 @@ async def test_changed_cost_does_not_claim(monkeypatch):
     assert [call.args[0] for call in game.click_text.call_args_list] == ["开始营业"]
 
 
+async def test_late_settlement_name_is_rechecked_before_single_claim(monkeypatch):
+    game = setup_round(monkeypatch, before=0, after=0, reward=False)
+    monkeypatch.setattr(city, "read_vitality", AsyncMock(side_effect=[0, 0]))
+    require = AsyncMock(side_effect=[TaskError("owner_stage_unconfirmed", "名称尚未显示"), None])
+    monkeypatch.setattr(city, "require_stage", require)
+    result = await city.settle_owner_round(game, {"before": 0}, minimum_stars=3)
+    assert result["settlement_verified"] and result["cost"] == result["after"] == 0
+    assert require.call_args_list[0].kwargs == {"fresh": False}
+    assert require.call_args_list[1].args == (game, city.SETTLEMENT_NAME)
+    game.click_text.assert_awaited_once_with("领取", city.CLAIM)
+
+
 async def test_wrong_balance_change_does_not_retry(monkeypatch):
     game = setup_round(monkeypatch, after=2)
     with pytest.raises(TaskError) as error:
@@ -275,7 +325,7 @@ async def test_wrong_balance_change_does_not_retry(monkeypatch):
 async def test_timeout_after_confirmation_keeps_receipt(monkeypatch):
     game = setup_round(monkeypatch)
 
-    async def capture(label):
+    async def capture(label, *, fresh=True):
         if label.startswith("owner_returned"):
             raise TimeoutError
 
@@ -286,6 +336,69 @@ async def test_timeout_after_confirmation_keeps_receipt(monkeypatch):
     assert game.pending_step_results[0]["verified"]
     game.ctx.emit.assert_called_once()
     assert game.ctx.emit.call_args.args[0]["details"]["details"]["cost"] == 4
+
+
+async def test_disconnect_after_observed_reward_recovers_without_another_click(monkeypatch):
+    game = setup_round(monkeypatch)
+    game.ctx.account_state = {}
+    game.ctx.persist_state = AsyncMock()
+
+    async def claim(label, _region):
+        if label == "领取":
+            assert game.ctx.account_state["pending_owner_reward"]["reward_seen"] is False
+
+    game.click_text.side_effect = claim
+    game.dismiss_reward.side_effect = TaskError("browser_disconnected", "连接中断")
+    with pytest.raises(TaskError) as error:
+        await city.owner_round(game, 4)
+    assert error.value.code == "browser_disconnected"
+    pending = game.ctx.account_state["pending_owner_reward"]
+    assert pending["pending"] and pending["reward_seen"]
+
+    monkeypatch.setattr(city, "open_owner_selection", AsyncMock())
+    monkeypatch.setattr(city, "read_vitality", AsyncMock(return_value=0))
+    recovered = game_stub()
+    recovered.ctx.account_state = {"pending_owner_reward": pending}
+    recovered.ctx.persist_state = AsyncMock()
+    result = await city.city_vitality(recovered, configured(max_rounds=2))
+    assert result.verified and result.details["vitality_spent"] == 4
+    assert result.details["city_rounds"][0]["reconciled"]
+    assert "pending_owner_reward" not in recovered.ctx.account_state
+    kind, identifier, final = recovered.ctx.persist_state.await_args.args
+    assert kind == "owner_reward" and identifier == pending["id"] and not final["pending"]
+    recovered.click_text.assert_not_awaited()
+
+
+@pytest.mark.parametrize("reward_seen, after", [(False, 0), (True, 4)])
+async def test_unknown_owner_settlement_reads_vitality_and_stays_pending(monkeypatch, reward_seen, after):
+    game = game_stub()
+    pending = {"id": "previous", "round": {"before": 4, "cost": 4}, "reward_seen": reward_seen}
+    game.ctx.account_state = {"pending_owner_reward": pending}
+    monkeypatch.setattr(city, "open_owner_selection", AsyncMock())
+    monkeypatch.setattr(city, "read_vitality", AsyncMock(return_value=after))
+    with pytest.raises(TaskError) as failure:
+        await city.city_vitality(game, configured(max_rounds=2))
+    assert failure.value.code == "owner_claim_pending" and failure.value.details["vitality"] == after
+    assert game.ctx.account_state["pending_owner_reward"] == pending
+    game.click_text.assert_not_awaited()
+
+
+async def test_first_round_checks_staff_once_and_keeps_reward_when_screenshot_write_fails(monkeypatch):
+    game = setup_round(monkeypatch)
+    monkeypatch.setattr(city, "open_owner_selection", AsyncMock())
+    monkeypatch.setattr(city, "select_owner_stage", AsyncMock())
+    monkeypatch.setattr(city, "read_vitality", AsyncMock(side_effect=[4, 4, 4, 0]))
+
+    async def capture(label, *, fresh=True):
+        if label.startswith("owner_reward"):
+            raise OSError("disk unavailable")
+
+    game.capture_evidence.side_effect = capture
+    result = await city.city_vitality(game, configured(max_rounds=1))
+    assert result.verified and result.details["vitality_spent"] == 4
+    city.require_afk_staff.assert_awaited_once()
+    assert game.click_text.await_count == 2
+    assert game.ctx.emit.call_args.args[0]["details"]["details"]["reward_verified"]
 
 
 async def test_zero_vitality_settlement_is_not_emitted_as_a_reward(monkeypatch):

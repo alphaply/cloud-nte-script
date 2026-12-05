@@ -444,6 +444,7 @@ async def test_guide_waits_for_delayed_frame_after_scroll_without_extra_scrollin
     last = first + [TextHit("前往", 0.99, 0.91, 0.714, 0.03, 0.03)]
     game = SimpleNamespace(
         click_text=AsyncMock(),
+        find=AsyncMock(return_value=None),
         scroll=AsyncMock(),
         tap=AsyncMock(),
         texts=AsyncMock(
@@ -458,6 +459,7 @@ async def test_guide_waits_for_delayed_frame_after_scroll_without_extra_scrollin
         == "贵腐巢母"
     )
     assert game.scroll.await_count == 2  # Initial reset, then only one forward scroll.
+    game.click_text.assert_awaited_once_with("异象巡礼", navigation.GUIDE_DOMAIN_TABS)
     game.tap.assert_awaited_once_with(0.91, 0.714, settle=1.5)
 
 

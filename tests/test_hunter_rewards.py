@@ -101,6 +101,7 @@ async def test_post_clear_weak_marker_needs_time_fresh_frames_and_evidence(monke
                            treasure_navigation_performance={})
 
     async def approach(game, locate, *args, **kwargs):
+        assert kwargs["retry_reward_sweep"] and kwargs["reward_turn_dwell"] == .65
         frame = SimpleNamespace(captured_at=1)
         tick[0] = 7
         assert await locate(frame) is None and not locate.pending
@@ -116,6 +117,43 @@ async def test_post_clear_weak_marker_needs_time_fresh_frames_and_evidence(monke
     await hunter_rewards.approach_reward(game)
     counters = game.treasure_navigation_performance["low_confidence_drop"]
     assert counters["face_confirmed"] + counters["distance_confirmed"] == int(accepted)
+
+
+async def test_unverified_high_edge_match_checks_other_bearings_before_turning(monkeypatch):
+    tick = [0]
+    monkeypatch.setattr(hunter_rewards, "time", SimpleNamespace(monotonic=lambda: tick[0]))
+    decoy = TextHit("boss_treasure", .94, .12, .43, .01, .02)
+    distant = TextHit("boss_treasure", .77, .564, .35, .01, .02)
+
+    def find_waypoint(frame, *, threshold, region=(.09, .15, .89, .82)):
+        for hit in (decoy, distant):
+            if region[0] <= hit.x < region[2] and hit.score >= threshold:
+                return hit
+        return None
+
+    monkeypatch.setattr(hunter_rewards, "reward_waypoint", find_waypoint)
+    monkeypatch.setattr(hunter_rewards, "drop_face_visible", lambda frame, hit: False)
+    read_distance = AsyncMock(return_value=27)
+    monkeypatch.setattr("cloud_nte.game.modules.stamina.treasure.waypoint_distance", read_distance)
+    game = SimpleNamespace(browser=SimpleNamespace(input=SimpleNamespace(key_down=AsyncMock(), key_up=AsyncMock())),
+                           treasure_navigation_performance={})
+
+    async def approach(game, locate, *args, **kwargs):
+        first = SimpleNamespace(captured_at=1)
+        assert await locate(first) is None and locate.pending
+        assert await locate(first) is None and locate.pending
+        read_distance.assert_not_awaited()
+        tick[0] = 1
+        frame = SimpleNamespace(captured_at=2)
+        assert await locate(frame) == distant and locate.verified_bearing
+        assert await locate(SimpleNamespace(captured_at=3)) == distant and locate.verified_bearing
+        read_distance.assert_awaited_once_with(game, frame, distant, enhance_small_text=True)
+
+    monkeypatch.setattr(hunter_rewards, "approach_marker", approach)
+    await hunter_rewards.approach_reward(game)
+    counters = game.treasure_navigation_performance["low_confidence_drop"]
+    assert counters["distance_confirmed"] == counters["tracked"] == 1
+    assert counters["unverified_edge"] == 1
 
 
 async def test_visible_boss_without_drop_searches_camera_until_bounded_timeout(monkeypatch):
@@ -345,6 +383,29 @@ async def test_image_worker_uses_hud_captured_before_its_async_processing(monkey
     monkeypatch.setattr(hunter_combat, "reward_waypoint", detect)
     assert (await observer.read_end())[1] == "boss_reward_waypoint"
     game.vision.text.assert_not_called()
+
+
+async def test_distant_drop_can_confirm_combat_after_the_relaxation_delay(monkeypatch):
+    from cloud_nte.game.modules.stamina import hunter_combat
+
+    frame = replay("hunter_no_drop_region")
+    frame.captured_at = 7
+    game = SimpleNamespace(frame=AsyncMock(return_value=frame), ctx=SimpleNamespace(artifact_dir=None),
+                           vision=SimpleNamespace(text=Mock(return_value={"texts": [], "scores": [], "boxes": []})))
+    observer = hunter_combat.HunterObserver(game, "无首铁驭")
+    observer.hud = SimpleNamespace(active_slot=1, health_ratio=1, observed_at=6.8)
+    observer.encounter.missing_since = 0
+    monkeypatch.setattr(hunter_combat, "hunter_arena_visible", lambda _: True)
+    distant = TextHit("boss_treasure", .76, .564, .35, .01, .02)
+    recover = AsyncMock(return_value=distant)
+    monkeypatch.setattr(hunter_combat, "verified_relaxed_drop", recover)
+
+    assert (await observer.read_end())[1] is None
+    recover.assert_not_awaited()
+    frame.captured_at = 9
+    observer.hud.observed_at = 8.8
+    assert (await observer.read_end())[1] == "boss_reward_waypoint"
+    recover.assert_awaited_once_with(game, frame)
 
 
 async def test_live_input_retains_local_roi_across_single_miss(monkeypatch):

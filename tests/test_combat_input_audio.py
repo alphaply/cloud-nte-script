@@ -112,6 +112,26 @@ async def test_audio_repeated_window_and_reconnect(monkeypatch):
     assert "闪避音轨状态 stalled" in [call.args[0] for call in game.ctx.log.call_args_list]
 
 
+async def test_dodge_waits_for_the_browser_to_accept_direction():
+    direction_received = False
+
+    async def down(key):
+        nonlocal direction_received
+        assert key == "d"
+        await asyncio.sleep(.05)
+        direction_received = True
+
+    async def press(key, delay):
+        assert direction_received
+        assert key == "ShiftLeft" and delay == 40
+
+    keyboard = SimpleNamespace(down=down, press=AsyncMock(side_effect=press), up=AsyncMock())
+    game = SimpleNamespace(browser=SimpleNamespace(page=SimpleNamespace(keyboard=keyboard), input=None))
+    await execute_input(game, Decision("dodge", "d", "声音闪避", 1))
+    assert keyboard.press.await_count == 2
+    keyboard.up.assert_awaited_once_with("d")
+
+
 @pytest.mark.browser
 async def test_game_input_and_received_webrtc_audio():
     binary = Path(".runtime/chrome-win64/chrome.exe")
@@ -134,6 +154,7 @@ async def test_game_input_and_received_webrtc_audio():
             await execute_input(game, Decision("dodge", "d", "声音闪避", 1))
             receipt = await dodge_key_receipt(page)
             assert receipt["browser_sequence_verified"]
+            assert receipt["direction_to_shift_ms"] >= 12
             assert all(e["location"] == 1 for e in receipt["browser_events"] if e["code"] == "ShiftLeft")
             assert not game.browser.input.held
             await basic_attack(game,.02)

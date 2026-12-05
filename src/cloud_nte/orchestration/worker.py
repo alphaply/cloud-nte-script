@@ -1,5 +1,6 @@
 import asyncio
 import base64
+import os
 import queue
 import time
 import uuid
@@ -57,7 +58,8 @@ def worker_main(spec: dict, events, commands, cancel):
                 and spec["task_id"] != "login"
             ):
                 recording = GameRecording(
-                    Path(spec["artifacts"]) / (spec["run_id"] + ".webm"), spec["expected_uid"]
+                    Path(spec["artifacts"]) / (spec["run_id"] + ".webm"), spec["expected_uid"],
+                    audit_inputs=os.environ.get("CLOUD_NTE_ACCEPTANCE_INPUT_TRACE") == "1",
                 )
                 browser.recording = recording
 

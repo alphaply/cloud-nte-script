@@ -2,12 +2,15 @@
 
 import asyncio
 import re
+import time
 from dataclasses import asdict, dataclass
 from uuid import uuid4
 
 from cloud_nte.game.common.parsing import integer_amount
 from cloud_nte.game.common.visual import normalized_text
 from cloud_nte.runtime.browser import TaskError
+
+TITLE_REGION = (.30, .28, .40, .14)
 
 
 @dataclass(frozen=True)
@@ -59,7 +62,7 @@ def hunter_costs(hits):
 
 async def panel_visible(game):
     await game.frame(fresh=True)
-    title = await game.find("领取奖励", (.30, .28, .40, .14))
+    title = await game.find("领取奖励", TITLE_REGION)
     if not title or normalized_text(title.text) != "领取奖励":
         return False
     currency = await game.find("本性像素", (.20, .40, .60, .20), contains=True)
@@ -67,9 +70,14 @@ async def panel_visible(game):
 
 
 async def inspect_panel(game, kind, info):
-    await game.wait_text("领取奖励", (0.3, 0.28, 0.4, 0.14))
+    current = getattr(game, "current", None)
+    title_seen = (current is not None and time.monotonic() - current.captured_at <= .9
+                  and any(hit.score >= .75 and normalized_text(hit.text) == "领取奖励"
+                          for hit in current.regions.get(TITLE_REGION, ())))
+    if not title_seen:
+        await game.wait_text("领取奖励", TITLE_REGION)
     try:
-        return await inspect_panel_frame(game, kind, info)
+        return await inspect_panel_frame(game, kind, info, fresh=False)
     except TaskError as error:
         if error.code not in {"reward_cost_unreadable", "reward_panel_unknown"}:
             raise
@@ -79,14 +87,15 @@ async def inspect_panel(game, kind, info):
     return await inspect_panel_frame(game, kind, info)
 
 
-async def inspect_panel_frame(game, kind, info):
-    frame = await game.frame(fresh=True)
-    title = await game.find("领取奖励", (0.3, 0.28, 0.4, 0.14))
+async def inspect_panel_frame(game, kind, info, *, fresh=True):
+    frame = await game.frame(fresh=fresh)
+    title = await game.find("领取奖励", TITLE_REGION)
     if not title:
         raise TaskError("reward_panel_unknown", "当前帧未确认领奖标题")
     if kind != "hunter" and not await game.find("本性像素", (0.2, 0.4, 0.6, 0.2), contains=True):
         raise TaskError("reward_panel_unknown", "当前领奖面板未确认本性像素")
     base = info["reward_cost"]
+    lower = right = None
     if kind == "hunter":
         # The full sentence identifies both the currency and the price.
         body = await game.texts((0.2, 0.4, 0.6, 0.2))
@@ -100,7 +109,13 @@ async def inspect_panel_frame(game, kind, info):
                             details={"body_ocr": [{"text": h.text, "score": round(h.score, 3)} for h in body]})
         region, label = (0.52, 0.62, 0.18, 0.08), "确认"
     elif kind == "weekly":
-        costs = numbers(await game.texts((0.25, 0.58, 0.5, 0.13)))
+        bottom = await game.texts((0.25, 0.58, 0.5, 0.14))
+        lower = [hit for hit in bottom if hit.y <= .71]
+        costs = numbers(lower)
+        if not costs:
+            lower = await game.texts((0.25, 0.58, 0.5, 0.13))
+            costs = numbers(lower)
+        right = [hit for hit in bottom if hit.x >= .50]
         region, label = (0.4, 0.59, 0.22, 0.13), "领取"
     else:
         costs = numbers(await game.texts((0.29, 0.61, 0.035, 0.075)))
@@ -109,11 +124,17 @@ async def inspect_panel_frame(game, kind, info):
         raise TaskError("reward_cost_unreadable", "当前帧未读到单次领奖费用")
     if costs != [base] or base <= 0 or (kind in {"hunter", "weekly"} and base != 60):
         raise TaskError("reward_cost_changed", f"领奖对话框的单次体力消耗未与副本信息一致，弹窗读数 {costs}，副本信息 {base}")
-    button = await game.find(label, region, score=0.85)
+    if kind == "hunter":
+        lower = right = await game.texts((0.50, 0.58, 0.25, 0.14))
+    x, y, width, height = region
+    buttons = [hit for hit in lower or () if hit.score >= .85 and normalized_text(hit.text) == label
+               and x <= hit.x <= x + width and y <= hit.y <= y + height]
+    button = buttons[0] if len(buttons) == 1 else await game.find(label, region, score=0.85)
     if not button:
         raise TaskError("reward_panel_unknown", "没有识别到当前面板的单倍按钮")
     offers = [Offer(label, base, 1, button.x, button.y)]
-    right = await game.texts((0.50, 0.58, 0.25, 0.14))
+    if right is None:
+        right = await game.texts((0.50, 0.58, 0.25, 0.14))
     if kind not in {"hunter", "weekly"}:
         buttons = [hit for hit in right if hit.score >= 0.85 and
                    normalized_text(hit.text) in {"双倍", "双倍领取", "双倍领奖"}]

@@ -12,6 +12,8 @@ from cloud_nte.game.modules.stamina.reward_navigation import approach_marker, dr
 from cloud_nte.runtime.browser import TaskError
 
 INTERACTION = (0.58, 0.38, 0.28, 0.3)
+HUNTER_RELAX_SECONDS = 8
+HUNTER_REWARD_TURN_DWELL = .65
 
 
 @lru_cache(maxsize=1)
@@ -131,6 +133,45 @@ def drop_face_visible(frame, hit):
     return False
 
 
+def _drop_region(hit, horizontal, vertical):
+    return (max(.09, hit.x - horizontal), max(.15, hit.y - vertical),
+            min(.89, hit.x + horizontal), min(.82, hit.y + vertical))
+
+
+def _same_drop(hit, previous, *, horizontal=.025, vertical=.022):
+    return abs(hit.x - previous.x) < horizontal and abs(hit.y - previous.y) < vertical
+
+
+def _relaxed_drop_candidates(frame):
+    # A bright prop near the edge can score higher than the actual distant
+    # waypoint. Give each part of the frame its own candidate for verification.
+    candidates = []
+    for region in ((.28, .15, .72, .82), (.09, .15, .32, .82), (.68, .15, .89, .82)):
+        hit = reward_waypoint(frame, threshold=.70, region=region)
+        if hit and not any(_same_drop(hit, previous) for previous in candidates):
+            candidates.append(hit)
+    return candidates
+
+
+async def _drop_evidence(game, frame, hit, *, previous_frame=None, previous_hit=None):
+    from cloud_nte.game.modules.stamina.treasure import waypoint_distance
+
+    if drop_face_visible(frame, hit):
+        return "face_confirmed"
+    metres = await waypoint_distance(game, frame, hit, enhance_small_text=True)
+    if metres is None and previous_frame is not None:
+        metres = await waypoint_distance(game, previous_frame, previous_hit, enhance_small_text=True)
+    return "distance_confirmed" if metres is not None else None
+
+
+async def verified_relaxed_drop(game, frame):
+    """Find independent visual evidence for a reward before declaring a clear."""
+    for hit in await asyncio.to_thread(_relaxed_drop_candidates, frame):
+        if await _drop_evidence(game, frame, hit):
+            return hit
+    return None
+
+
 async def approach_reward(game, *, timeout=None):
     from cloud_nte.game.common.targets import turn
     from cloud_nte.game.modules.stamina.hunter_combat import health_fill
@@ -138,86 +179,89 @@ async def approach_reward(game, *, timeout=None):
     controls = getattr(getattr(game, "browser", None), "input", None)
     live_input = hasattr(controls, "key_down") and hasattr(controls, "key_up")
     if timeout is None:
-        timeout = 80 if live_input else 30
+        timeout = 100 if live_input else 30
     if live_input:
-        from cloud_nte.game.modules.stamina.treasure import waypoint_distance
-
         misses = 0
         previous = None
         anchor = None
-        last_confirmed = time.monotonic()
-        weak_candidate = None
+        relax_at = time.monotonic() + HUNTER_RELAX_SECONDS
+        verified = None
+        weak_candidates = []
         weak_frame = None
-        fallback = {"searches": 0, "face_confirmed": 0, "distance_confirmed": 0}
+        weak_frame_at = None
+        fallback = {"searches": 0, "face_confirmed": 0, "distance_confirmed": 0, "tracked": 0}
 
         async def locate(frame):
-            nonlocal misses, previous, anchor, last_confirmed, weak_candidate, weak_frame
-            # Only the post-clear approach may relax the threshold. First try
-            # a crop around the last observation (retaining an anchor across brief
-            # misses), then the whole search area.
-            candidate = None
-            weak_hit = None
-            ref = previous or (anchor if misses <= 2 else None)
-            if ref:
-                pad_x = 0.12 if previous else 0.18
-                pad_y = 0.10 if previous else 0.16
-                roi = (max(.09, ref.x - pad_x), max(.15, ref.y - pad_y),
-                       min(.89, ref.x + pad_x), min(.82, ref.y + pad_y))
-                candidate = await asyncio.to_thread(reward_waypoint, frame, threshold=.85, region=roi)
-            if candidate is None:
-                if time.monotonic() - last_confirmed >= 8:
-                    fallback["searches"] += 1
-                    candidate = await asyncio.to_thread(reward_waypoint, frame, threshold=.70)
-                    if candidate and candidate.score < .85:
-                        weak_hit, candidate = candidate, None
-                else:
+            nonlocal misses, previous, anchor, verified, weak_candidates, weak_frame, weak_frame_at, relax_at
+            locate.pending = False
+            locate.verified_bearing = False
+            if time.monotonic() < relax_at:
+                candidate = None
+                ref = previous or (anchor if misses <= 2 else None)
+                if ref:
+                    roi = _drop_region(ref, .12 if previous else .18, .10 if previous else .16)
+                    candidate = await asyncio.to_thread(reward_waypoint, frame, threshold=.85, region=roi)
+                if candidate is None:
                     candidate = await asyncio.to_thread(reward_waypoint, frame, threshold=.85 if misses else .90)
-            if candidate and (candidate.score >= .90 or
-                              ref and abs(candidate.x-ref.x)<.035 and abs(candidate.y-ref.y)<.03):
-                previous = anchor = candidate
-                misses = 0
-                last_confirmed = time.monotonic()
-                weak_candidate = weak_frame = None
-                locate.pending = False
-                return candidate
-            locate.pending = candidate is not None
-            previous, misses = candidate, misses + 1
-            if candidate is not None:
-                anchor = candidate
-                weak_candidate = weak_frame = None
-                return None
-            if weak_hit is not None:
-                hit = weak_hit
-                stamp = frame.captured_at
-                if weak_candidate and abs(hit.x-weak_candidate.x) < .015 and abs(hit.y-weak_candidate.y) < .015:
-                    if stamp == weak_frame:
-                        locate.pending = True
-                        return None
-                    evidence = None
-                    if drop_face_visible(frame, hit):
-                        evidence = "face_confirmed"
-                    elif await waypoint_distance(game, frame, hit) is not None:
-                        evidence = "distance_confirmed"
-                    if evidence:
-                        fallback[evidence] += 1
-                        previous = anchor = hit
+                if candidate and (candidate.score >= .90 or ref and _same_drop(
+                    candidate, ref, horizontal=.035, vertical=.03,
+                )):
+                    edge = candidate.x < .18 or candidate.x > .82
+                    if not edge or drop_face_visible(frame, candidate):
+                        previous = anchor = candidate
                         misses = 0
-                        weak_candidate, weak_frame = hit, stamp
-                        return hit
-                    weak_candidate = weak_frame = None
+                        return candidate
+                    # An unverified edge match can keep steering away from a
+                    # visible drop. Verify alternatives before moving the camera.
+                    relax_at = time.monotonic()
+                    fallback["unverified_edge"] = 1
                 else:
-                    # Allow one stationary observation, then let the camera search
-                    # resume if the candidate keeps changing.
-                    locate.pending = weak_candidate is None
-                    weak_candidate, weak_frame = (hit, stamp) if locate.pending else (None, None)
-            else:
-                weak_candidate = weak_frame = None
+                    previous, misses = candidate, misses + 1
+                    if candidate:
+                        anchor = candidate
+                        locate.pending = True
+                    return None
+
+            if verified is not None:
+                hit = await asyncio.to_thread(reward_waypoint, frame, threshold=.70,
+                                              region=_drop_region(verified, .09, .08))
+                if hit and _same_drop(hit, verified, horizontal=.055, vertical=.05):
+                    verified = hit
+                    fallback["tracked"] += 1
+                    locate.verified_bearing = True
+                    return hit
+                verified = None
+
+            # The deadline runs from the start of the approach. An unverified
+            # high template score cannot restart it or win over a real waypoint.
+            fallback["searches"] += 1
+            candidates = await asyncio.to_thread(_relaxed_drop_candidates, frame)
+            if not weak_candidates:
+                weak_candidates = candidates
+                weak_frame = frame
+                weak_frame_at = frame.captured_at
+                locate.pending = bool(candidates)
+                return None
+            if frame.captured_at == weak_frame_at:
+                locate.pending = True
+                return None
+            stable = [(hit, old) for hit in candidates for old in weak_candidates if _same_drop(hit, old)]
+            weak_candidates = []
+            for hit, old in stable:
+                evidence = await _drop_evidence(game, frame, hit, previous_frame=weak_frame, previous_hit=old)
+                if not evidence:
+                    continue
+                fallback[evidence] += 1
+                verified = hit
+                locate.verified_bearing = True
+                return hit
             return None
 
         try:
             return await approach_marker(game, locate, read_reward_prompt, timeout=timeout,
                                          error_code="hunter_reward_unreachable", confirm_twice=True, align_camera=True,
-                                         reward_sweep=True)
+                                         reward_sweep=True, tracked_bearing_turn=True,
+                                         reward_turn_dwell=HUNTER_REWARD_TURN_DWELL, retry_reward_sweep=True)
         finally:
             report = getattr(game, "treasure_navigation_performance", None)
             if isinstance(report, dict):

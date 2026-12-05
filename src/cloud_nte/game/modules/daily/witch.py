@@ -107,6 +107,23 @@ async def open_divination(game):
     await game.wait_text("魔女之家", (0, 0, 0.3, 0.13))
 
 
+async def divination_button(game):
+    region = (.82, .88, .17, .10)
+    for attempt in range(3):
+        hit = await game.find("占卜", region, fresh=True)
+        if hit:
+            return hit.x, hit.y
+        # The narrow button crop can read its two verified glyphs separately.
+        glyphs = sorted((h for h in await game.texts((.876, .902, .065, .055)) if h.score >= .85),
+                        key=lambda h: h.x)
+        if (glyphs and "".join(normalized_text(h.text) for h in glyphs) == "占卜"
+            and max(h.y for h in glyphs) - min(h.y for h in glyphs) <= .02):
+            return ((glyphs[0].x + glyphs[-1].x) / 2, (glyphs[0].y + glyphs[-1].y) / 2)
+        if attempt < 2:
+            await asyncio.sleep(.25)
+    raise TaskError("witch_button_unconfirmed", "未核对占卜按钮，已停止提交")
+
+
 async def read_counts(game):
     await game.wait_text("魔女之家", (0, 0, 0.3, 0.13), timeout=8)
     values = []
@@ -166,7 +183,7 @@ async def witch(game, config):
     frame = await game.frame(fresh=True)
     if selected_card(frame.pixels) != index:
         raise TaskError("witch_selection_unconfirmed", "未确认占卜选项的高亮边框，停止提交")
-    button = await game.wait_text("占卜", (0.82, 0.88, 0.17, 0.1))
+    button = await divination_button(game)
     pending = skip(
         "占卜即将提交，等待结果与次数核对",
         choice=choice,
@@ -177,7 +194,7 @@ async def witch(game, config):
     publish(game, key, pending)
     try:
         # Exactly one submission. Pending receipt survives an ambiguous result.
-        await game.tap(button.x, button.y)
+        await game.tap(*button)
         await game.wait_text(
             [label, "佚闻", "侠闻"] if index == 0 else label, (0.34, 0.38, 0.32, 0.2), timeout=15
         )

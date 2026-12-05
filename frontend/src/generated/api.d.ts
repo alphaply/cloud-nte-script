@@ -439,6 +439,57 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/runs/active": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Active Runs */
+        get: operations["active_runs_api_v1_runs_active_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/runs/history": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** History */
+        get: operations["history_api_v1_runs_history_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/runs/{run_id}/event-page": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Event Page */
+        get: operations["event_page_api_v1_runs__run_id__event_page_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/accounts/{account_id}/share": {
         parameters: {
             query?: never;
@@ -1394,6 +1445,30 @@ export interface components {
              * @default 3
              */
             retention_days: number;
+            /**
+             * Recording Retention Days
+             * @default 3
+             */
+            recording_retention_days: number;
+            /**
+             * Result Retention Days
+             * @default 30
+             */
+            result_retention_days: number;
+        };
+        /** EventPage */
+        EventPage: {
+            /** Items */
+            items: components["schemas"]["EventView"][];
+            /** Next Before */
+            next_before: number | null;
+            /** Head Id */
+            head_id: number;
+            /**
+             * Expired
+             * @default false
+             */
+            expired: boolean;
         };
         /** EventView */
         EventView: {
@@ -1983,6 +2058,10 @@ export interface components {
             expires_at?: number | null;
             /** Retention Days */
             retention_days: number;
+            /** Recording Expires At */
+            recording_expires_at?: number | null;
+            /** Recording Retention Days */
+            recording_retention_days: number;
         };
         /** RunInput */
         RunInput: {
@@ -1994,6 +2073,40 @@ export interface components {
             params?: {
                 [key: string]: unknown;
             };
+        };
+        /** RunPage */
+        RunPage: {
+            /** Items */
+            items: components["schemas"]["RunSummary"][];
+            /** Next Before */
+            next_before: string | null;
+            /** Daily Total */
+            daily_total?: number | null;
+            /** Daily Completed */
+            daily_completed?: number | null;
+        };
+        /** RunSummary */
+        RunSummary: {
+            /** Id */
+            id: string;
+            /** Account Id */
+            account_id: string;
+            /** Task Id */
+            task_id: string;
+            /** Plan Name */
+            plan_name?: string | null;
+            /** Status */
+            status: string;
+            /** Source */
+            source: string;
+            /** Created At */
+            created_at: number;
+            /** Started At */
+            started_at: number | null;
+            /** Finished At */
+            finished_at: number | null;
+            /** Result Expires At */
+            result_expires_at?: number | null;
         };
         /** RunView */
         RunView: {
@@ -2025,6 +2138,13 @@ export interface components {
             started_at: number | null;
             /** Finished At */
             finished_at: number | null;
+            /** Result Expires At */
+            result_expires_at?: number | null;
+            /**
+             * Result Expired
+             * @default false
+             */
+            result_expired: boolean;
         };
         /** ScheduleInput */
         ScheduleInput: {
@@ -3441,6 +3561,102 @@ export interface operations {
             };
         };
     };
+    active_runs_api_v1_runs_active_get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["RunSummary"][];
+                };
+            };
+        };
+    };
+    history_api_v1_runs_history_get: {
+        parameters: {
+            query?: {
+                before?: string | null;
+                limit?: number;
+                account_id?: string | null;
+                task_id?: string | null;
+                status?: string | null;
+                start?: number | null;
+                end?: number | null;
+                latest_per_account?: boolean;
+                today_from?: number | null;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["RunPage"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    event_page_api_v1_runs__run_id__event_page_get: {
+        parameters: {
+            query?: {
+                before?: number | null;
+                limit?: number;
+                channel?: ("execution" | "diagnostic") | null;
+                level?: ("debug" | "info" | "warning" | "error") | null;
+                q?: string;
+            };
+            header?: never;
+            path: {
+                run_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["EventPage"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
     get_share_api_v1_accounts__account_id__share_get: {
         parameters: {
             query?: never;
@@ -4367,6 +4583,9 @@ export interface operations {
         parameters: {
             query?: {
                 after?: number;
+                channel?: ("execution" | "diagnostic") | null;
+                level?: ("debug" | "info" | "warning" | "error") | null;
+                q?: string;
             };
             header?: never;
             path: {

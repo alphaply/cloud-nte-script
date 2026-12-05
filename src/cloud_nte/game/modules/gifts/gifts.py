@@ -249,13 +249,15 @@ async def liked_gift(game, slot):
     return len(hits) == 1
 
 
-async def select_liked_normal(game, target):
+async def select_liked_normal(game, target, *, excluded_slots=()):
     # The lower row's quantity can be clipped by the selected-item caption.
     # Automatic selection requires a readable stock count, unlike an explicitly
     # chosen icon, and never guesses that a partly visible number is sufficient.
     await game.frame(fresh=True)
     candidates = []
     for slot in range(5):
+        if slot in excluded_slots:
+            continue
         quantity = await inventory_quantity(game, slot)
         if quantity is not None and quantity > target.inventory_reserve:
             candidates.append((await liked_gift(game, slot), quantity, slot))
@@ -347,9 +349,23 @@ async def gift_scan(game, config):
     return await capture_gifts(game, config.gifts[0].character if config.gifts else "")
 
 
+async def decline_rare_gift(game):
+    if not await game.find("是否赠送稀有礼物", (.34, .45, .32, .10), contains=True, fresh=True, score=.85):
+        return False
+    await game.capture_evidence("gift_rare_prompt")
+    await game.click_text("取消", (.28, .61, .22, .10), timeout=5)
+    return True
+
+
 async def give_once(game, target, before):
     # A send is never retried until both counters confirm the previous debit.
     await game.click_text(f"赠送{before['character']}/3", SEND, settle=0.5)
+    if await decline_rare_gift(game):
+        await game.wait_text("角色喜爱", (.6, .27, .25, .07), timeout=8)
+        if (await selected_counters(game) != before
+                or normalized_text(await current_character(game)) != normalized_text(target.character)):
+            raise TaskError("gift_count_changed", "取消稀有礼物后次数或角色变化，已暂停赠礼")
+        raise TaskError("gift_rare_prompt", "已取消稀有礼物，保留赠礼次数")
     return await confirm_gift_debit(game, target, before, 1)
 
 
@@ -414,10 +430,9 @@ async def gifts(game, config):
                 skipped.append({"character": target.character, "reason": "好感度已满级"})
                 continue
             await reset_inventory(game)
-            for _ in range(target.count):
-                if sent_for_target >= target.count:
-                    break
-                selected = await select_liked_normal(game, target)
+            excluded_slots = set()
+            while sent_for_target < target.count:
+                selected = await select_liked_normal(game, target, excluded_slots=excluded_slots)
                 if selected is None:
                     skipped.append(
                         {
@@ -446,14 +461,21 @@ async def gifts(game, config):
                 if quantity is not None and quantity <= target.inventory_reserve:
                     skipped.append({"character": target.character, "reason": "礼物库存已达保留量"})
                     break
-                receipt = None
                 pending = min(before["daily"], goal - (3 - before["character"]))
-                if target.prefer_batch and pending > 1 and quantity is not None:
-                    from cloud_nte.game.modules.gifts.gift_batch import try_batch
+                try:
+                    receipt = None
+                    if target.prefer_batch and pending > 1 and quantity is not None:
+                        from cloud_nte.game.modules.gifts.gift_batch import try_batch
 
-                    receipt = await try_batch(game, target, before, slot, quantity, pending)
-                if receipt is None:
-                    receipt = await give_once(game, target, before)
+                        receipt = await try_batch(game, target, before, slot, quantity, pending)
+                    if receipt is None:
+                        receipt = await give_once(game, target, before)
+                except TaskError as error:
+                    if error.code != "gift_rare_prompt":
+                        raise
+                    excluded_slots.add(slot)
+                    game.ctx.log(f"{target.character}：{error.message}，继续选择普通礼物")
+                    continue
                 receipt.update(
                     selection=target.selection, gift_slot=slot, inventory_before=quantity
                 )

@@ -14,7 +14,12 @@ from cloud_nte.game.combat.combat_observer import CombatObserver, white_mask
 from cloud_nte.game.combat.encounter_state import EncounterState
 from cloud_nte.game.common.movement import DirectionHold, hold_forward_until
 from cloud_nte.game.common.visual import TextHit, normalized_text
-from cloud_nte.game.modules.stamina.hunter_rewards import read_reward_prompt, reward_waypoint
+from cloud_nte.game.modules.stamina.hunter_rewards import (
+    HUNTER_RELAX_SECONDS,
+    read_reward_prompt,
+    reward_waypoint,
+    verified_relaxed_drop,
+)
 from cloud_nte.game.modules.stamina.treasure import interaction_key_visible
 from cloud_nte.runtime.browser import TaskError
 
@@ -30,10 +35,16 @@ def arena_exit_template(width, variant="hunter_arena_exit"):
 
 
 def hunter_arena_visible(frame):
-    if getattr(frame, "pixels", None) is None:
+    pixels = getattr(frame, "pixels", None)
+    if pixels is None or not pixels.size:
         return False
-    h, w = frame.pixels.shape[:2]
-    area = frame.pixels[:round(.085*h), round(.014*w):round(.064*w)]
+    h, w = pixels.shape[:2]
+    if w < 1600:
+        # Match the arrow outline at its reference scale. Small bright video
+        # streams lose detail when the template is reduced and then dilated.
+        pixels = cv2.resize(pixels, (1920, 1080))
+        h, w = 1080, 1920
+    area = pixels[:round(.085 * h), round(.014 * w):round(.064 * w)]
     icon = arena_exit_template(w)
     if icon is None or area.shape[0] < icon.shape[0] or area.shape[1] < icon.shape[1]:
         return False
@@ -61,23 +72,32 @@ def hunter_arena_visible(frame):
     return False
 
 
-async def scan_arena_drop(game, still_missing=None):
+async def scan_arena_drop(game, still_missing=None, *, relaxed=False):
     """Look around the stationary player, stopping on a drop, interaction or returning Boss."""
     from cloud_nte.game.modules.overworld.overworld_field import CameraSweep, minimap
 
     sweep = None
+    missed_arena = False
     while True:
         frame = await game.frame(fresh=True)
         if still_missing and not still_missing():
             return False
         if not hunter_arena_visible(frame):
+            if not missed_arena:
+                missed_arena = True
+                continue
+            if still_missing:
+                game.ctx.log("连续两张新画面未确认追猎场地，暂停转镜，继续核对当前画面")
             return False
+        missed_arena = False
         pixels = cv2.resize(frame.pixels, (1920, 1080))
         if (health_fill(pixels[20:105, 580:1340]) or 0) > .01:
             return False
-        if await asyncio.to_thread(reward_waypoint, frame) or (
-            interaction_key_visible(frame) and await read_reward_prompt(game)
-        ):
+        if interaction_key_visible(frame) and await read_reward_prompt(game):
+            return True
+        marker = (await verified_relaxed_drop(game, frame) if relaxed
+                  else await asyncio.to_thread(reward_waypoint, frame))
+        if marker:
             return True
         mini = minimap(pixels)
         if sweep is None:
@@ -87,6 +107,8 @@ async def scan_arena_drop(game, still_missing=None):
         if sweep.complete or sweep.attempts >= CameraSweep.REWARD_STEP_LIMIT:
             break
         await sweep.reward_step(game, still_missing)
+        if still_missing and sweep.attempts == 1 and still_missing():
+            game.ctx.log("已请求第一步收容搜索转镜，等待新画面")
     return False
 
 
@@ -300,26 +322,31 @@ class HunterObserver(CombatObserver):
             self.transition_artifacts.append(name)
             self.saved_transition = self.transition_number
         hud = self.hud
-        if (hud is not None and hud.active_slot is not None and (hud.health_ratio or 0) > 0
-                and 0 <= frame.captured_at - hud.observed_at < .9 and interaction_key_visible(frame)):
+        alive = (hud is not None and (hud.health_ratio or 0) > 0
+                 and 0 <= frame.captured_at - hud.observed_at < .9)
+        missing = self.encounter.missing_since
+        relaxed = missing is not None and frame.captured_at - missing >= HUNTER_RELAX_SECONDS
+        in_arena = bool(alive and not self.weekly and (relaxed or hud.active_slot is None)
+                        and hunter_arena_visible(frame))
+        # During the end animation more than one party border may be lit. A
+        # visible party and its living health bar still support drop verification.
+        living_hud = alive and (hud.active_slot is not None
+                                or (in_arena and len(hud.party_usable) == 4
+                                    and all(slot is True for slot in hud.party_usable)))
+        if living_hud and interaction_key_visible(frame):
             if await read_reward_prompt(self.game):
                 return frame.captured_at, "containment_interaction"
         image_start = time.perf_counter()
         if getattr(self, "weekly", False):
             from cloud_nte.game.modules.stamina.weekly_reward import locate_reward
             marker = await asyncio.to_thread(locate_reward, frame)
+        elif living_hud and relaxed and in_arena:
+            marker = await verified_relaxed_drop(self.game, frame)
         else:
             marker = await asyncio.to_thread(reward_waypoint, frame)
         self.end_image_checks += 1
         self.end_image_ms.append((time.perf_counter() - image_start) * 1000)
-        if (
-            marker
-            and hud is not None
-            and hud.active_slot is not None
-            and hud.health_ratio is not None
-            and hud.health_ratio > 0
-            and 0 <= frame.captured_at - hud.observed_at < 0.9
-        ):
+        if marker and living_hud:
             # An unobscured, living party HUD plus a separate drop glyph does
             # not need text recognition. Missing/stale HUD keeps defeat and
             # overlay OCR checks. The caller still checks fresh Boss frames and
@@ -405,14 +432,17 @@ class HunterObserver(CombatObserver):
                     )
                     return
                 missing = self.encounter.missing_since
-                if (not self.weekly and not signal and missing is not None and time.monotonic() - missing > 3
+                if (not self.weekly and not signal and missing is not None
+                        and time.monotonic() - missing >= HUNTER_RELAX_SECONDS
                         and self.scanned_transition != missing
                         and time.monotonic() - getattr(self, "ultimate_sent_at", 0) > 4
                         and self.hud and self.hud.active_slot and (self.hud.health_ratio or 0) > 0):
                     self.scanned_transition = missing
                     self.game.ctx.log("角色界面已恢复，Boss 血条仍未出现，正在查找收容掉落")
-                    await scan_arena_drop(self.game, lambda: self.encounter.missing_since == missing
-                                          and not self.gate)
+                    if await scan_arena_drop(self.game, lambda: self.encounter.missing_since == missing
+                                             and not self.gate, relaxed=True):
+                        self.game.ctx.log("当前画面已见收容候选，立即复核清场凭据")
+                        self.request.set()
                 if self.encounter.timed_out(time.monotonic()):
                     await self.game.capture_evidence("hunter_result_unconfirmed")
                     raise TaskError(
@@ -444,24 +474,66 @@ async def fight_hunter(game, target_name, config, *, observer=None):
     )
 
 
-async def enter_hunter_portal(game, observer, info, *, diagnostic):
-    from cloud_nte.game.common.navigation import ENTRY_TITLE_REGION, _find_interaction
+def rider_portal_hint(frame):
+    """Stop on the named portal strip even while its F key is translucent."""
+    pixels = getattr(frame, "pixels", None)
+    if pixels is None:
+        return False
+    h, w = pixels.shape[:2]
+    strip = pixels[round(.515 * h):round(.567 * h), round(.606 * w):round(.73 * w)]
+    if not strip.size:
+        return False
+    hue, saturation, value = cv2.split(cv2.cvtColor(strip, cv2.COLOR_BGR2HSV))
+    pink = (157 <= hue) & (hue <= 177) & (saturation >= 40) & (value >= 68)
+    return np.count_nonzero(pink.mean(axis=1) >= .58) >= max(3, round(.008 * h))
+
+
+async def enter_hunter_portal(game, observer, info, *, diagnostic, approach_keys=()):
+    from cloud_nte.game.common.navigation import (
+        ENTRY_TITLE_REGION,
+        _find_interaction,
+        mark_stamina_probe,
+    )
+    from cloud_nte.game.modules.stamina.reward_navigation import reverse_reward_step
 
     await game.browser.input.release()
     target_name = info["target_name"]
     labels = [target_name, *NAMEPLATE_VARIANTS.get(target_name, ())]
     lookup = labels if len(labels) > 1 else target_name
+
+    async def read_portal_prompt():
+        if target_name == "无首铁驭":
+            hit = await game.find(lookup, (.60, .51, .16, .08), fresh=True, score=.85)
+            return hit or await _find_interaction(game, lookup, fresh=False)
+        return await _find_interaction(game, lookup)
+
     for attempt in range(3):
         if attempt:
             await asyncio.sleep(.2)
-        interaction = await _find_interaction(game, lookup)
+        interaction = await read_portal_prompt()
         if not interaction and target_name == "囿巢鸟" and interaction_key_visible(await game.frame(fresh=True)):
             interaction = await game.find(lookup, (.5625, .407, .318, .272), score=.77)
-        if interaction:
+        named = interaction and normalized_text(interaction.text) in labels
+        if target_name == "无首铁驭" and (named or approach_keys):
+            frame = await game.frame(fresh=True)
+            for _ in range(2):
+                if interaction_key_visible(frame) or not named or not rider_portal_hint(frame):
+                    break
+                frame = await game.frame(fresh=True)
+            if not interaction_key_visible(frame):
+                await game.capture_evidence("hunter_portal_prompt_lost", frame=frame)
+                if not approach_keys or attempt == 2 or not await game.map_ready():
+                    raise TaskError("hunter_entry_prompt_lost", "无首铁驭交互已消失，未发送 F")
+                game.ctx.log("无首铁驭交互在松键后消失，沿来路短退一次并核对")
+                await reverse_reward_step(game, approach_keys, .35)
+                approach_keys = ()
+                continue
+        if named:
             break
-    if not interaction or normalized_text(interaction.text) not in labels:
+    else:
         raise TaskError("hunter_entry_prompt_unconfirmed", "已松键，追猎入口名称待重新确认")
     game.ctx.log(f"已停在{info['target_name']}交互处，打开追猎入口")
+    mark_stamina_probe(game, "entry_interaction")
     await game.press("f", settle=.7)
     retried = False
     for attempt in range(5):
@@ -483,10 +555,11 @@ async def enter_hunter_portal(game, observer, info, *, diagnostic):
             await game.click_text("进入", (.66, .87, .28, .08), timeout=5)
             break
         if attempt >= 2 and not retried and interaction_key_visible(await game.frame(fresh=True)):
-            prompt = await _find_interaction(game, lookup)
+            prompt = await read_portal_prompt()
             if prompt and normalized_text(prompt.text) in labels:
-                retried = True
-                await game.press("f", settle=.7)
+                if target_name != "无首铁驭" or interaction_key_visible(await game.frame(fresh=True)):
+                    retried = True
+                    await game.press("f", settle=.7)
         await asyncio.sleep(.35)
     for _ in range(12):
         if await observer.read_encounter(game):
@@ -494,12 +567,13 @@ async def enter_hunter_portal(game, observer, info, *, diagnostic):
         if hunter_arena_visible(await game.frame(fresh=True)):
             return True
         await asyncio.sleep(.35)
-    raise TaskError("hunter_entry_unconfirmed", "已打开追猎交互，尚未确认具名关卡或 Boss")
+    raise TaskError("hunter_entry_unconfirmed", "已发送追猎入口按键，尚未确认具名关卡或 Boss")
 
 
 async def approach_hunter(game, observer, info, *, diagnostic):
     from cloud_nte.game.common.navigation import climbing_visible
-    from cloud_nte.game.modules.overworld.overworld_field import release_wall
+    from cloud_nte.game.modules.overworld.overworld_field import field_hud, release_wall
+    from cloud_nte.game.modules.overworld.overworld_navigation import reference
     from cloud_nte.game.modules.stamina.treasure import interaction_key_visible
 
     if await observer.read_encounter(game):
@@ -533,27 +607,38 @@ async def approach_hunter(game, observer, info, *, diagnostic):
         while hold.moved < 8.5 and time.monotonic() - started < 15:
             await game.checkpoint()
             lease = min(1.2, max(0.08, 8.5 - hold.moved))
+            near_rider = diagonal and hold.moved >= 2.4
+            if near_rider:
+                lease = min(.42, lease)
             await hold.renew(lease)
             if strafe and hold.moved >= .5:
                 await strafe.renew(lease)
-            await asyncio.sleep(min(0.18, lease))
+            await asyncio.sleep(min(.12 if near_rider else .18, lease))
             frame = await game.frame(fresh=True)
             now = time.monotonic()
             if now - getattr(game, "last_progress", now) > 1.5:
                 raise TaskError("video_stalled", "追猎接近时没有新解码帧，已松开方向键")
-            prompt = interaction_key_visible(frame)
+            keycap = interaction_key_visible(frame)
+            rider_strip = near_rider and not keycap and rider_portal_hint(frame)
+            prompt = keycap or rider_strip
             climbing = not prompt and climbing_visible(frame)
             if prompt or climbing:
+                approach_keys = (direction, "d") if strafe and strafe.moved else (direction,)
                 await moving.aclose()
                 if climbing:
                     await release_wall(game)
-                return await enter_hunter_portal(game, observer, info, diagnostic=diagnostic)
-            if await observer.read_encounter(game):
+                if rider_strip:
+                    game.ctx.log("无首铁驭入口提示条已出现，松键复核关卡名和 F 键")
+                return await enter_hunter_portal(game, observer, info, diagnostic=diagnostic,
+                                                 approach_keys=approach_keys if prompt else ())
+            pixels = reference(frame) if diagonal and getattr(frame, "pixels", None) is not None else None
+            may_have_boss = (pixels is None or (health_fill(pixels[20:105, 580:1340]) or 0) > .01)
+            if may_have_boss and await observer.read_encounter(game):
                 await moving.aclose()
                 game.ctx.log("已确认目标 Boss 名称与血条，开始自动排轴")
                 return
             if time.monotonic() >= next_map_check:
-                if not await game.map_ready():
+                if (pixels is None or not field_hud(pixels)) and not await game.map_ready():
                     raise TaskError("hunter_entry_unknown", "接近 Boss 时大世界状态不明，停止移动")
                 next_map_check = time.monotonic() + 1.0
 
@@ -643,12 +728,26 @@ async def approach_arena_boss(game, observer):
         if not hunter_arena_visible(await game.frame(fresh=True)):
             raise TaskError("hunter_arena_unconfirmed", "追猎场地画面发生变化，已停止接敌")
         remaining = 4.5 - result.moved
-        if remaining <= 0:
-            raise TaskError("hunter_arena_boss_unconfirmed", "已到达接敌距离上限，未确认目标 Boss 血条")
-        result = await hold_forward_until(game, probe, max_seconds=remaining, lease_seconds=.85)
-        if result.value is arena_missing:
-            raise TaskError("hunter_arena_unconfirmed", "追猎场地画面再次变化，已停止接敌")
-    if result.status != "matched":
+        if remaining > 0:
+            result = await hold_forward_until(game, probe, max_seconds=remaining, lease_seconds=.85)
+            if result.value is arena_missing:
+                raise TaskError("hunter_arena_unconfirmed", "追猎场地画面再次变化，已停止接敌")
+    if result.status != "matched" or result.value is arena_missing:
+        # A fresh nameplate can appear as the final forward lease ends.
+        # Wait for the entrance animation at rest before deciding to leave.
+        deadline = time.monotonic() + 2.5
+        for attempt in range(4):
+            if attempt:
+                remaining = deadline - time.monotonic()
+                if remaining <= 0:
+                    break
+                await asyncio.sleep(min(.32, remaining))
+            frame = await game.frame(fresh=True)
+            if not hunter_arena_visible(frame):
+                break
+            if await observer.read_encounter(game):
+                game.ctx.log("接敌移动结束后已松键，新画面确认具名 Boss 血条")
+                return
         raise TaskError("hunter_arena_boss_unconfirmed", "已进入场地，未确认目标 Boss 血条")
 
 
@@ -683,7 +782,7 @@ async def leave_hunter_arena(game):
 async def combat_probe(game, target, config, *, open_reward=False, ledger=None, team_slot=None, full_entry=False):
     """A bounded, no-claim diagnostic; production farming is enabled separately."""
     from cloud_nte.game.combat.automatic_combat import prepare
-    from cloud_nte.game.common.navigation import goto_domain
+    from cloud_nte.game.common.navigation import goto_domain, mark_stamina_probe
     from cloud_nte.game.common.recovery import RECOVERABLE, recover_before_combat, revive_party
     from cloud_nte.game.modules.stamina.catalog import target_info
 
@@ -730,6 +829,7 @@ async def combat_probe(game, target, config, *, open_reward=False, ledger=None, 
             else:
                 raise TaskError("hunter_entry_timeout", "未在有限接近范围内确认目标 Boss")
         try:
+            mark_stamina_probe(game, "combat_started")
             result = await fight_hunter(game, info["target_name"], config, observer=observer)
         except TaskError as error:
             if error.code in RECOVERABLE and config.revive_by_teleport:
@@ -740,6 +840,8 @@ async def combat_probe(game, target, config, *, open_reward=False, ledger=None, 
                     recovery_error.details["original_code"] = error.code
                     raise
             raise
+        if result.get("cleared"):
+            mark_stamina_probe(game, "combat_confirmed")
         receipt = {
             "diagnostic_only": True,
             "reward_verified": False,

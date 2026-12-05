@@ -30,9 +30,9 @@ def test_star_icons_count_separately_and_ignore_unearned(width, height):
     frame = np.zeros((height, width, 3), dtype=np.uint8)
     icon = vision.template("star", width, height)
     h, w = icon.shape[:2]
-    x = round(2408 * width / 2560)
-    for index, reference_y in enumerate([751, 831, 911]):
-        y = round(reference_y * height / 1440)
+    x = round(1806 * width / 1920)
+    for index, reference_y in enumerate([563, 623, 683]):
+        y = round(reference_y * height / 1080)
         frame[y : y + h, x : x + w] = icon
         assert len(vision.markers(frame, "star")) == index + 1
     frame[y : y + h, x : x + w] = cv2.cvtColor(
@@ -479,6 +479,24 @@ async def test_experience_restarts_after_each_settlement(monkeypatch):
         await task.volleyball(game, RoutineConfig(volleyball={"mode": "experience"}))
     assert error.value.details["matches"] == 2
     assert [call.args for call in game.tap.await_args_list] == [(0.1, 0.81), (0.1, 0.81)]
+    game.browser.input.release.assert_awaited_once()
+
+
+async def test_experience_probe_stops_on_first_settlement_without_restarting(monkeypatch):
+    game = SimpleNamespace(
+        tap=AsyncMock(),
+        ctx=SimpleNamespace(log=Mock(), emit=Mock()),
+        browser=SimpleNamespace(input=SimpleNamespace(release=AsyncMock())),
+    )
+    for method in ("volleyball_open", "enter_court", "rookie_stage", "wait_for_play"):
+        monkeypatch.setattr(task, method, AsyncMock(return_value="playing"))
+    match = AsyncMock(return_value=(object(), (0.1, 0.81)))
+    monkeypatch.setattr(task, "match_result", match)
+    result = await task.volleyball(game, RoutineConfig(volleyball={"mode": "experience"}), experience_probe_rounds=1)
+    assert result.details["matches"] == 1
+    assert result.details["stop_reason"] == "inspection_limit"
+    match.assert_awaited_once()
+    game.tap.assert_not_awaited()
     game.browser.input.release.assert_awaited_once()
 
 

@@ -23,6 +23,8 @@ class RunFiles(BaseModel):
     recording_bytes: int | None = None
     expires_at: float | None = None
     retention_days: int
+    recording_expires_at: float | None = None
+    recording_retention_days: int
 
 
 def install_run_file_routes(app):
@@ -32,24 +34,29 @@ def install_run_file_routes(app):
         run = db.get(Run, run_id) if re.fullmatch(r"[0-9a-f]{32}", run_id) else None
         if run is None:
             raise HTTPException(404, "运行记录不存在")
-        prefs = (run.config_snapshot or {}).get("diagnostics", {})
-        days = read_preferences(db).retention_days
+        prefs = (run.config_snapshot or {}).get("diagnostics") or {}
+        preferences = read_preferences(db)
+        days = preferences.retention_days
+        recording_days = preferences.recording_retention_days
         pending = run.status in ("queued", "running")
         ended = run.finished_at if run.finished_at is not None else run.created_at
         expires = None if pending else ended + days * 86400
-        state = "available"
-        if pending:
-            state = "pending"
-        elif run.diagnostics_purged_at is not None or expires <= time.time():
-            state = "expired"
+        recording_expires = None if pending else ended + recording_days * 86400
+        now = time.time()
+
+        def state(deadline, purged):
+            if deadline is None:
+                return "pending"
+            return "expired" if purged is not None or deadline <= now else "available"
+
         path = root / (run.id + ".webm")
         size = None
-        recording = state
+        recording = state(recording_expires, run.recording_purged_at)
         if not prefs.get("save_recordings"):
             recording = "disabled"
         elif run.task_id in {"login", "cloud_time", "cloud_balance", "cloud_management"}:
             recording = "no_stream"
-        elif state == "available":
+        elif recording == "available":
             try:
                 info = path.lstat()
                 if stat.S_ISREG(info.st_mode):
@@ -60,7 +67,7 @@ def install_run_file_routes(app):
                 reason = (run.result or {}).get("recording_status")
                 recording = "no_stream" if reason == "no_stream" else "unavailable"
 
-        logs = state if prefs.get("save_logs", True) else "disabled"
+        logs = state(expires, run.diagnostics_purged_at) if prefs.get("save_logs", True) else "disabled"
         if (
             logs == "available"
             and db.scalar(select(RunEvent.id).where(RunEvent.run_id == run_id).limit(1)) is None
@@ -72,6 +79,8 @@ def install_run_file_routes(app):
             recording_bytes=size,
             expires_at=expires,
             retention_days=days,
+            recording_expires_at=recording_expires,
+            recording_retention_days=recording_days,
         ), path
 
     @app.get("/api/v1/runs/{run_id}/files", response_model=RunFiles)

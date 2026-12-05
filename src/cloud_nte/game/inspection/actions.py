@@ -4,7 +4,10 @@ import asyncio
 import hashlib
 import json
 import os
+import re
+import shutil
 import time
+from contextlib import AsyncExitStack
 from pathlib import Path
 
 from cloud_nte.runtime.browser import TaskError
@@ -26,6 +29,12 @@ def preflight_reload(root=None):
         digest.update(b"\0")
         digest.update(source)
     return {"source_revision": digest.hexdigest()[:16], "source_files": len(files)}
+
+
+def acceptance_directory(game, batch):
+    if not isinstance(batch, str) or not re.fullmatch(r"[a-z0-9-]{1,60}", batch):
+        raise ValueError("验收批次名称无效")
+    return game.ctx.artifact_dir.parent / f"acceptance-{batch}"
 
 
 async def audio_probe(game, command):
@@ -169,8 +178,8 @@ async def acceptance_probe(game, command):
 
     # A batch reuses its browser. Refresh camera code and its importers
     # together between targets, before any movement or frame reader starts.
-    for name in ("common.movement", "modules.overworld.overworld_field", "modules.stamina.reward_navigation",
-                 "modules.stamina.hunter_rewards", "modules.stamina.weekly_reward",
+    for name in ("common.movement", "common.navigation", "modules.overworld.overworld_field", "modules.stamina.reward_navigation",
+                 "modules.stamina.reward_panel", "modules.stamina.hunter_rewards", "modules.stamina.weekly_reward",
                  "modules.stamina.hunter_combat", "modules.stamina.weekly"):
         reload(import_module("cloud_nte.game." + name))
     module = reload(import_module("cloud_nte.game.modules.stamina.diagnostics"))
@@ -179,26 +188,40 @@ async def acceptance_probe(game, command):
     # The viewer marker belongs to the current reward panel, not the next run.
     module.clear_reward_preview(game)
     run_id = f"acceptance_{category}_{time.time_ns()}"
+    archive = None
+    if batch := command.get("record_batch"):
+        archive = acceptance_directory(game, batch) / run_id
     game.ctx.run_id = run_id
 
     watching = asyncio.create_task(latest_frame_preview(game))
     result = None
     try:
-        result = await module.run(game, command)
-        if command.get("exit_after") is True and (
-            result.get("reward_dialog_verified")
-            or result.get("last_safe_phase") in {
-                "combat_complete", "weekly_entry", "hunter_entry_choice",
-            }
-        ):
-            from cloud_nte.planning.routine import FarmTarget
+        async with AsyncExitStack() as recording:
+            if archive is not None:
+                from record_game_video import record_game_round
 
-            try:
-                await module.exit_rehearsal(game, FarmTarget.model_validate(command["target"]), result)
-            except TaskError as error:
-                error.details["acceptance"] = result
-                raise
-            result["returned_to_map"] = True
+                await recording.enter_async_context(record_game_round(
+                    game, run_id, "game", output_root=archive.parent,
+                    viewer=getattr(game.browser, "inspection_viewer", None), required=False,
+                ))
+            result = await module.run(game, command)
+            if command.get("exit_after") is True and (
+                result.get("reward_dialog_verified")
+                or result.get("last_safe_phase") in {
+                    "combat_complete", "weekly_entry", "hunter_entry_choice",
+                }
+            ):
+                from cloud_nte.planning.routine import FarmTarget
+
+                exit_started = time.monotonic()
+                try:
+                    await module.exit_rehearsal(game, FarmTarget.model_validate(command["target"]), result)
+                except TaskError as error:
+                    error.details["acceptance"] = result
+                    raise
+                result["returned_to_map"] = True
+                result["exit_seconds"] = round(time.monotonic() - exit_started, 2)
+                result["exit_evidence"] = await game.capture_evidence("acceptance_returned_to_world")
         return result
     except Exception as error:
         result = {
@@ -209,11 +232,15 @@ async def acceptance_probe(game, command):
     finally:
         watching.cancel()
         await asyncio.gather(watching, return_exceptions=True)
-        if game.ctx.artifact_dir and result is not None:
-            (game.ctx.artifact_dir / f"{run_id}.json").write_text(
-                json.dumps(result, ensure_ascii=False, default=str), encoding="utf-8"
-            )
         game.ctx.run_id = previous_id
+        if game.ctx.artifact_dir and result is not None:
+            result["target"] = command["target"]
+            body = json.dumps(result, ensure_ascii=False, default=str)
+            (game.ctx.artifact_dir / f"{run_id}.json").write_text(body, encoding="utf-8")
+            if archive is not None and archive.is_dir():
+                (archive / "receipt.json").write_text(body, encoding="utf-8")
+                for path in game.ctx.artifact_dir.glob(f"{run_id}_*.png"):
+                    shutil.copy2(path, archive / path.name)
 
 
 async def stamina_rehearsals(game, command):
@@ -262,6 +289,7 @@ async def stamina_rehearsals(game, command):
                 "full_hunter_entry": command.get("full_hunter_entry") is True,
                 "inspect_weekly_reward": command.get("inspect_weekly_reward") is True,
                 "show_panel_seconds": command.get("show_panel_seconds", 0),
+                "record_batch": command.get("record_batch"),
             })
         except TaskError as error:
             result = error.details.get("acceptance", {})
@@ -294,7 +322,14 @@ async def stamina_rehearsals(game, command):
         ):
             game.ctx.log(f"{entry['name']} 已清场，领奖弹窗尚未确认，保留现场并暂停批次")
             break
-        if halted:
+        verified_zero_weekly = (
+            entry["category"] == "weekly"
+            and result.get("reason") in {"weekly_rewards_exhausted", "weekly_reward_not_found_at_zero"}
+            and result.get("entry_allowance") == 0 and result.get("returned_to_map") is True
+            and (result.get("combat") or {}).get("cleared") is True and result.get("claim_submitted") is False
+        )
+        if halted or (command.get("halt_on_unverified")
+                      and not (result.get("reward_dialog_verified") or verified_zero_weekly)):
             break
         if not result.get("returned_to_map"):
             await game.ensure_map()
@@ -403,11 +438,24 @@ async def hunter_claim(game, command):
 
 async def weekly_recover_panel(game, command):
     """Resume only the post-clear inspection of a retained zero-allowance rehearsal."""
+    from functools import partial
     from importlib import import_module, reload
 
-    from cloud_nte.game.modules.stamina.diagnostics import record_approach, reward_input_audit
+    from cloud_nte.game.common.navigation import entry_phase
+    from cloud_nte.game.modules.stamina.budget import StaminaLedger
+    from cloud_nte.game.modules.stamina.diagnostics import (
+        exit_rehearsal,
+        record_approach,
+        reward_input_audit,
+    )
     from cloud_nte.game.modules.stamina.reward_navigation import open_reward_panel
-    from cloud_nte.game.modules.stamina.reward_panel import inspect_panel, panel_visible
+    from cloud_nte.game.modules.stamina.reward_panel import (
+        choose,
+        inspect_panel,
+        panel_visible,
+        simulate,
+    )
+    from cloud_nte.planning.routine import FarmTarget
 
     weekly = reload(import_module("cloud_nte.game.modules.stamina.weekly_reward"))
     name = command["target_name"]
@@ -416,31 +464,77 @@ async def weekly_recover_panel(game, command):
         raise ValueError("巡礼演练编号须为数字")
     filename = f"acceptance_weekly_{run}.json" if run is not None else "acceptance_probe_result.json"
     receipt = json.loads((game.ctx.artifact_dir / filename).read_text(encoding="utf8"))
+    retained = receipt.get("combat_only") or (
+        receipt.get("failure_code") == "weekly_reward_unreachable" and receipt.get("cleared_instance_retained")
+    )
     if (receipt.get("target", {}).get("target_name") != name or receipt.get("entry_allowance") != 0
-            or receipt.get("failure_code") != "weekly_reward_unreachable"
             or receipt.get("claim_submitted") is not False
             or not receipt.get("combat", {}).get("cleared")
-            or not receipt.get("cleared_instance_retained")):
+            or not retained):
         raise TaskError("weekly_recovery_mismatch", "没有对应的已清场零次数演练记录")
-    info = {"target_name": name, "reward_cost": 60}
-    result = {"target_name": name, "claim_submitted": False}
-    if not await panel_visible(game):
-        if not await game.find("挑战成功", (.17,.07,.67,.32), contains=True):
-            raise TaskError("weekly_recovery_mismatch", "当前画面未确认挑战成功")
-        interaction = await record_approach(game, weekly_approach=weekly.approach_weekly_reward)
-        async with reward_input_audit(game, result, allow_f=True):
-            result["interaction"] = interaction.text
-            await open_reward_panel(game, interaction, read_prompt=weekly.weekly_prompt, allowed=weekly.WEEKLY_REWARD_PROMPTS)
-            result["after_f_evidence"] = await game.capture_evidence("weekly_after_f")
-    async with reward_input_audit(game, result, allow_f=False):
-        await inspect_panel(game, "weekly", info)
-        result.update(reward_dialog_verified=True, reward_evidence=await game.capture_evidence(f"weekly_resumed_panel_{time.time_ns()}"))
+    info = receipt["entry"]
+    result = {key: receipt[key] for key in ("target", "entry", "entry_confirmation", "entry_allowance",
+                                            "combat", "combat_seconds", "claim_submitted") if key in receipt}
+    result.update(combat_record=filename.removesuffix(".json"), reward_dialog_verified=False,
+                  last_safe_phase="combat_complete")
+    started = time.monotonic()
+    try:
+        if not await panel_visible(game):
+            frame = await game.frame(fresh=True)
+            if not weekly.in_weekly_arena(frame) or not await game.find("挑战成功", (.17, .07, .67, .32), contains=True):
+                raise TaskError("weekly_recovery_mismatch", "当前画面未确认巡礼已清场")
+            center_verified = command.get("center_verified") is True
+            if center_verified:
+                result["center_evidence"] = await game.capture_evidence("weekly_survey_center", frame=frame)
+            entry_phase(game, "acceptance_reward_dialog", "正在清场后的巡礼场地搜索领奖交互", name)
+            target_name = None if center_verified else name
+            approach = partial(weekly.approach_weekly_reward, target_name=target_name)
+            interaction = await record_approach(game, weekly_approach=approach)
+            async with reward_input_audit(game, result, allow_f=True):
+                result["interaction"] = interaction.text
+                await open_reward_panel(game, interaction, read_prompt=weekly.weekly_prompt,
+                                        allowed=weekly.WEEKLY_REWARD_PROMPTS)
+                result["after_f_evidence"] = await game.capture_evidence("weekly_after_f")
+        async with reward_input_audit(game, result, allow_f=False):
+            panel = await inspect_panel(game, "weekly", info)
+            offer = choose(panel, StaminaLedger(60, 0), info["stamina"], prefer_double=False)
+            simulation = simulate(panel, offer)
+            game.ctx.emit({"type": "reward_simulation", "message": "模拟提交 · 演练不扣体力", "details": simulation})
+            result.update(simulation=simulation, reward_dialog_verified=True, last_safe_phase="reward_panel",
+                          reward_evidence=await game.capture_evidence("weekly_resumed_panel"))
+    except TaskError as error:
+        performance = error.details.get("performance") or {}
+        result["reward_navigation"] = performance
+        result["failure_evidence"] = await game.capture_evidence("weekly_survey_unconfirmed")
+        bounded_search = {"full_drop_search_exhausted", "camera_turn_limit_reached"}.intersection(
+            performance.get("decisions", ())
+        )
+        if (result.get("center_evidence") and error.code == "weekly_reward_unreachable"
+                and bounded_search and not performance.get("waypoints")):
+            result.update(status="skipped", reason="weekly_reward_not_found_at_zero", reward_dialog_available=False)
+            entry_phase(game, "acceptance_reward_unavailable", "已在场地中部实查，未确认可领取的巡礼掉落", name)
+        else:
+            result.update(status="failed", failure_code=error.code, failure_message=error.message)
+            error.details["acceptance"] = result
+            raise
+    finally:
+        await game.browser.input.release()
+    result["reward_dialog_seconds"] = round(time.monotonic() - started, 2)
+    result["total_seconds"] = round(receipt["total_seconds"] + result["reward_dialog_seconds"], 2)
+    result.setdefault("reward_navigation", getattr(game, "treasure_navigation_performance", None))
+    if result["reward_dialog_verified"]:
+        await asyncio.sleep(min(15, max(0, float(command.get("show_panel_seconds", 0)))))
     if command.get("exit_after") is True:
-        from cloud_nte.game.modules.stamina.diagnostics import exit_rehearsal
-        from cloud_nte.planning.routine import FarmTarget
-
-        await exit_rehearsal(game, FarmTarget.model_validate(receipt["target"]), result)
+        exit_started = time.monotonic()
+        try:
+            await exit_rehearsal(game, FarmTarget.model_validate(receipt["target"]), result)
+        except TaskError as error:
+            result.update(failure_code=error.code, failure_message=error.message, failed_phase="exit")
+            error.details["acceptance"] = result
+            raise
         result["returned_to_map"] = True
+        result["exit_seconds"] = round(time.monotonic() - exit_started, 2)
+        result["exit_evidence"] = await game.capture_evidence("acceptance_returned_to_world")
     return result
 
 
@@ -584,25 +678,83 @@ async def leisure_entry(game, command):
 
 async def owner_benchmark(game, command):
     from importlib import import_module, reload
+    from statistics import fmean
 
     for name in ("common.movement", "modules.daily.fountain", "modules.city.city_party", "modules.city.city_staff_ui", "modules.city.city_performance"):
         reload(import_module("cloud_nte.game." + name))
     city = reload(import_module("cloud_nte.game.modules.city.city"))
+    if command.get("resume_zero_settlement") is True:
+        # The settlement helper checks the visible title, three stars and both
+        # zero balance and zero displayed cost before it can send a claim.
+        result = await city.settle_owner_round(game, {
+            "stage_name": "1-1 新品练习 I", "before": 0, "zero_vitality_probe": True,
+        }, minimum_stars=3)
+        return {"round": result, "resumed_settlement": True}
     game.owner_prefer_fast_team = not command.get("keep_verified_team", False)
+    requested_rounds = min(10, max(1, int(command.get("rounds", 1))))
+    entry_started = time.monotonic()
     await city.open_owner_selection(game)
     before = await city.read_vitality(game)
     if before != 0:
-        return {"probe_skipped": True, "reason": "只允许零活力营业测试"}
-    # Configure staff once, as production reuses its verified selection. Include
-    # stage selection and per-round checks in the repeated-cycle measurement.
-    await city.select_owner_stage(game)
-    await city.require_afk_staff(game)
-    cycle_started = time.monotonic()
-    await city.select_owner_stage(game)
-    result = await city.owner_round(game, 0, minimum_stars=3, cycle_started=cycle_started)
+        return {"probe_skipped": True, "vitality": before, "reason": "只允许零活力营业测试"}
+    batch_started = time.monotonic()
+    entry_seconds = round(batch_started - entry_started, 2)
+    if not command.get("cold_setup"):
+        await city.select_owner_stage(game)
+        await city.require_afk_staff(game)
+    rounds = []
+    for number in range(1, requested_rounds + 1):
+        cycle_started = time.monotonic()
+        try:
+            await city.select_owner_stage(game)
+            receipt = await city.owner_round(
+                game, 0, round_number=number, minimum_stars=3, cycle_started=cycle_started,
+            )
+        except TaskError as error:
+            error.details["acceptance"] = {
+                "rounds": rounds, "failed_round": number, "failure_code": error.code,
+                "message": error.message, "details": dict(error.details), "rounds_requested": requested_rounds,
+                "entry_seconds": entry_seconds, "batch_seconds": round(time.monotonic() - batch_started, 2),
+            }
+            raise
+        rounds.append(receipt)
+        game.ctx.log(f"店长特供第 {number} 轮已确认三星，回到选关耗时 {receipt['cycle_seconds']:.2f} 秒")
+    finished = time.monotonic()
     from cloud_nte.game.modules.city.city_performance import estimate_700
 
-    return {"round": result, "estimate_700": estimate_700([result])}
+    averages = {}
+    for key in ("three_star_seconds", "settlement_stars_seconds", "cycle_seconds"):
+        samples = [receipt[key] for receipt in rounds if key in receipt]
+        if samples:
+            averages[key] = round(fmean(samples), 2)
+    batch_seconds = finished - batch_started
+    return {
+        "round": rounds[-1], "rounds": rounds, "rounds_requested": requested_rounds,
+        "entry_seconds": entry_seconds, "batch_seconds": round(batch_seconds, 2),
+        "batch_seconds_per_round": round(batch_seconds / len(rounds), 2),
+        "module_seconds": round(finished - entry_started, 2),
+        "averages": averages, "estimate_700": estimate_700(rounds),
+    }
+
+
+async def gifts_acceptance(game, command):
+    from dataclasses import asdict
+    from importlib import import_module, reload
+
+    from cloud_nte.planning.routine import RoutineConfig
+
+    reload(import_module("cloud_nte.game.modules.gifts.gift_batch"))
+    module = reload(import_module("cloud_nte.game.modules.gifts.gifts"))
+    config = RoutineConfig.model_validate({"gifts": command["gifts"], "execution_style": "checklist"})
+    result = asdict(await module.gifts(game, config))
+    try:
+        await game.ensure_map()
+    except TaskError as error:
+        result.update(failure_code=error.code, failure_message=error.message, failed_phase="exit")
+        error.details["acceptance"] = result
+        raise
+    result["returned_to_map"] = True
+    return result
 
 
 async def witch(game, command):
@@ -1011,7 +1163,21 @@ async def volleyball_experience_probe(game, command):
 
     reload(task)
     config = RoutineConfig(volleyball={"mode": "experience"})
-    return asdict(await task.volleyball(game, config, experience_probe_rounds=2))
+    rounds = command.get("rounds", 2)
+    if type(rounds) is not int or rounds not in (1, 2):
+        raise ValueError("排球练级演练可指定 1 或 2 局")
+    result = asdict(await task.volleyball(game, config, experience_probe_rounds=rounds))
+    if command.get("exit_after") is True:
+        result["settlement_evidence"] = await game.capture_evidence("volleyball_experience_settlement", required=True)
+        try:
+            await task.return_from_match(game, result["details"].get("stop_reason"))
+        except TaskError as error:
+            result.update(failure_code=error.code, failure_message=error.message, failed_phase="exit")
+            error.details["acceptance"] = result
+            raise
+        result["returned_to_map"] = True
+        result["exit_evidence"] = await game.capture_evidence("volleyball_experience_returned", required=True)
+    return result
 
 
 async def volleyball_weekly_lineup(game, command):
@@ -1235,6 +1401,7 @@ HANDLERS = {
     "witch": witch,
     "leisure_entry": leisure_entry,
     "owner_benchmark": owner_benchmark,
+    "gifts_acceptance": gifts_acceptance,
     "owner_door_probe": owner_door_probe,
     "reward_probe": reward_probe,
     "owner_staff": owner_staff,
@@ -1258,4 +1425,31 @@ async def dispatch(game, command):
     handler = HANDLERS.get(command.get("name"))
     if handler is None:
         raise ValueError("Unknown inspection action")
+    recording_prefix = {owner_benchmark: "owner_zero", weekly_recover_panel: "acceptance_weekly",
+                        gifts_acceptance: "gifts_full", volleyball_experience_probe: "volleyball_experience"}.get(handler)
+    if recording_prefix and command.get("record_batch"):
+        from record_game_video import record_game_round
+
+        name = f"{recording_prefix}_{time.time_ns()}"
+        archive = acceptance_directory(game, command["record_batch"])
+        previous_id, game.ctx.run_id = game.ctx.run_id, name
+        result = {}
+        try:
+            async with record_game_round(game, name, "game", output_root=archive,
+                                         viewer=getattr(game.browser, "inspection_viewer", None), required=False):
+                result = await handler(game, command)
+                return result
+        except TaskError as error:
+            result = error.details.get("acceptance") or {
+                "failure_code": error.code, "message": error.message, "details": error.details,
+            }
+            raise
+        finally:
+            game.ctx.run_id = previous_id
+            folder = archive / name
+            if folder.is_dir():
+                body = json.dumps(result, ensure_ascii=False, default=str)
+                (folder / "receipt.json").write_text(body, encoding="utf-8")
+                for path in game.ctx.artifact_dir.glob(f"{name}_*.png"):
+                    shutil.copy2(path, folder / path.name)
     return await handler(game, command)

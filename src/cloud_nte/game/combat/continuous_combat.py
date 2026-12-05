@@ -270,6 +270,11 @@ async def fight(
                                 cause="audio_counter_attack",
                             )
                     dispatch_at = time.monotonic()
+                    if dispatch_at - detected_at > .25:
+                        stats["expired_audio_cues"] += 1
+                        event("audio_cue_expired", "提示音匹配距今超过 250 毫秒，已跳过过期闪避或反击",
+                              cue=kind, age_ms=round((dispatch_at - detected_at) * 1000))
+                        return
                     if await execute_input(game, action) is False:
                         return
                     sent = time.monotonic()
@@ -304,6 +309,7 @@ async def fight(
                         key=action.key,
                         score=round(cue_score, 4),
                         hit_to_dispatch_ms=hit_ms,
+                        dispatch_monotonic=dispatch_at,
                         dispatch_to_return_ms=round(1000 * (sent - dispatch_at), 1),
                         boss_gate=observer.gate,
                         game_feedback_confirmed=False,

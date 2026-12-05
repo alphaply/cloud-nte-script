@@ -32,6 +32,7 @@ REPLIES = OKNTE_PRESET_REPLIES
 _CORE_TEXT_RE = re.compile(r"[^\u4e00-\u9fffA-Za-z0-9]")
 _STAR_CORE_TEXT_RE = re.compile(r"[^\u4e00-\u9fffA-Za-z0-9*]")
 _EMPTY_PLACEHOLDERS = ("请输入标题", "请输入正文", "说点什么", "搜索帖子")
+_PUBLISH_COUNT_RE = re.compile(r"(?<!\d)([0-5])/5(?!\d)")
 
 
 def stop(message):
@@ -52,15 +53,24 @@ async def enter_feed(game):
     await game.wait_text("创作中心", SIDEBAR)
 
 
+async def read_publish_quota(game):
+    await game.wait_text("发布次数", QUOTA, contains=True, timeout=6)
+    lines = await read_lines(game, QUOTA, fresh=False)
+    # A cloud frame can report both "今日发布次数:0" and "0/5".
+    # Prefer a complete counter in an individual hit to joining overlapping text.
+    counts = {int(number) for line in lines for number in _PUBLISH_COUNT_RE.findall(line)}
+    if not counts:
+        counts = {int(number) for number in _PUBLISH_COUNT_RE.findall("".join(lines))}
+    return counts.pop() if len(counts) == 1 else None
+
+
 async def open_compose(game):
     await game.click_text("发布", (0, 0.88, 0.12, 0.1))
     await game.wait_text("发布帖子", COMPOSE)
-    await game.wait_text("发布次数", QUOTA, contains=True, timeout=6)
-    lines = "".join(await read_lines(game, QUOTA, fresh=False))
-    match = re.search(r"([0-5])/5", lines)
-    if not match:
+    quota = await read_publish_quota(game)
+    if quota is None:
         raise stop("未读清今日发布次数")
-    return int(match[1])
+    return quota
 
 
 async def open_picker(game):
@@ -119,6 +129,9 @@ async def input_text(game, point, value, region):
         # The composer wraps body text. OCR returns one hit per displayed line.
         actual = "".join(await read_lines(game, region, min_score=0.6))
         if _text_matches(value, actual):
+            # The browser editor can intercept the mouse-up that opened it.
+            # Release the game-side buttons after the editor has closed.
+            await game.browser.input.release()
             return
         await asyncio.sleep(0.25)
     capture = getattr(game, "capture_evidence", None)
@@ -248,15 +261,21 @@ async def verify_publication(game, journal, *, just_submitted=False):
             return
         if hasattr(game, "texts"):
             lines = await read_lines(game, (0.162, 0.35, 0.82, 0.64), fresh=False, min_score=0.6)
-            if any(_text_matches(pending["title"], line) for line in lines):
+            if any(_CORE_TEXT_RE.sub("", pending["title"]) == _CORE_TEXT_RE.sub("", line) for line in lines):
                 await journal.confirm()
                 return
         await asyncio.sleep(0.35)
-    if not just_submitted:
-        raise stop("个人帖子列表尚未确认上次提交的标题")
     quota = await open_compose(game)
+    repeated_quota = None
+    if not just_submitted and quota == pending["before"] and hasattr(game, "texts"):
+        repeated_quota = await read_publish_quota(game)
     await game.press("Escape")
     await game.wait_text("创作中心", SIDEBAR)
+    if not just_submitted:
+        if repeated_quota == quota:
+            await journal.mark_unpublished()
+            raise stop("个人列表未出现该帖子，且两次读到的发布次数与提交前一致。已记录本次未发布")
+        raise stop("个人帖子列表尚未确认上次提交的标题")
     if quota != pending["before"] + 1:
         raise stop("已提交的照片帖尚未在个人页或今日发布次数中确认")
     await journal.confirm()
@@ -375,7 +394,8 @@ async def bagel(game):
                 if not journal.social_complete and not journal.data["pending"]:
                     await game.ensure_map()
                     await enter_feed(game)
-        if not journal.social_complete:
+        pending = (journal.data["pending"] or {}).get("kind")
+        if not journal.social_complete and pending not in {"photo", "publish"}:
             own_name = await my_profile(game)
             await browse(game, journal, own_name)
         if not journal.complete and not reason:

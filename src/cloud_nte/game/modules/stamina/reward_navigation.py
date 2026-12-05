@@ -189,7 +189,7 @@ def _is_marker_near(marker, metres, *, near_y: float, near_bottom_y: float | Non
     return False
 
 
-async def _align_camera_trusted(game, offset: float, *, max_fraction=None) -> bool:
+async def move_camera_trusted(game, horizontal: float, vertical: float) -> bool:
     page = getattr(getattr(game, "browser", None), "page", None)
     ctl = getattr(getattr(game, "browser", None), "input", None)
     if page is None or ctl is None or not hasattr(page, "locator"):
@@ -206,13 +206,17 @@ async def _align_camera_trusted(game, offset: float, *, max_fraction=None) -> bo
     finally:
         await ctl.key_up("Alt")
     await asyncio.sleep(0.08)
-    direction = 1 if offset > 0 else -1
-    fraction = float(np.clip(abs(offset) * 0.22, 0.045, 0.11))
-    if max_fraction is not None:
-        fraction = min(fraction, max_fraction)
-    await page.mouse.move(x + direction * bounds["width"] * fraction, y, steps=2)
+    await page.mouse.move(x + horizontal * bounds["width"], y + vertical * bounds["height"], steps=2)
     await asyncio.sleep(0.15)
     return True
+
+
+async def _align_camera_trusted(game, offset: float, *, max_fraction=None, gain=.22) -> bool:
+    direction = 1 if offset > 0 else -1
+    fraction = float(np.clip(abs(offset) * gain, .045, .15 if gain > .22 else .11))
+    if max_fraction is not None:
+        fraction = min(fraction, max_fraction)
+    return await move_camera_trusted(game, direction * fraction, 0)
 
 
 def _arena_features(pixels):
@@ -251,7 +255,8 @@ async def approach_marker(game, locate, read_prompt, *, timeout, error_code, tra
                           short_sweep=False, align_offcenter=False, prefer_keyboard_rotate=False,
                           near_y=.60, near_bottom_y=None, near_lease=.22,
                           default_lease=.9, search_timeout=None, check_scene=None, fine_turn_fraction=None,
-                          shoulder_offset=0.0, reward_sweep=False):
+                          shoulder_offset=0.0, reward_sweep=False, tracked_bearing_turn=False,
+                          reposition_from_edge=None, reward_turn_dwell=0.0, retry_reward_sweep=False):
     started = time.monotonic()
     search_deadline = started + (search_timeout if search_timeout is not None else timeout)
     hard_deadline = started + (
@@ -293,11 +298,18 @@ async def approach_marker(game, locate, read_prompt, *, timeout, error_code, tra
     sweep_trusted = short_sweep
     reposition_walks = 0
     offcenter_aligns = 0
+    edge_turns = 0
     use_keyboard_rotate = prefer_keyboard_rotate
     keyboard_rotate_attempts = 0
     shoulder = None
     last_offset = None
     sweep_limit = 36 if short_sweep or tracker is not None else 18
+    check_after_turn = False
+    turn_dwells = 0
+    turn_dwell_credit = 0.0
+    wide_reward_sweep = False
+    wide_sweep_direction = None
+    reward_round_turns = 0
 
     async def read():
         nonlocal interaction_checks, interaction_ms
@@ -410,6 +422,34 @@ async def approach_marker(game, locate, read_prompt, *, timeout, error_code, tra
                 detected = time.monotonic()
                 if detected >= deadline:
                     break
+                if check_after_turn:
+                    check_after_turn = False
+                    if marker is None:
+                        dwell = reward_turn_dwell + (.30 if wide_reward_sweep else 0)
+                        if not turn_dwells:
+                            game.ctx.log(f"转镜后暂未确认炭团，同一朝向至少留 {dwell:.2f} 秒复看")
+                        turn_dwells += 1
+                        decisions.append("recheck_after_reward_turn")
+                        # Recognition of the first image already consumes some of
+                        # the settling time. Keep the interval between fresh images.
+                        elapsed = min(dwell, detected - arrived)
+                        turn_dwell_credit += elapsed
+                        await asyncio.sleep(min(dwell - elapsed, max(0, deadline - detected)))
+                        continue
+                if marker and getattr(locate, "turn_only", False) is True:
+                    for hold in holds.values():
+                        await hold.stop()
+                    offset = marker.x - .5
+                    if edge_turns < 2 and await _align_camera_trusted(game, offset, gain=.39):
+                        decisions.append(f"align_edge_drop:{offset:+.3f}")
+                        edge_turns += 1
+                        camera_search = None
+                        misses = 0
+                        last_offset = offset
+                        approach_keys = ()
+                        check_after_turn = reward_turn_dwell > 0
+                        continue
+                    marker = None
                 if not marker:
                     if (
                         short_sweep
@@ -460,6 +500,14 @@ async def approach_marker(game, locate, read_prompt, *, timeout, error_code, tra
                     # WASD is camera-relative. Never undo an old vector after a turn.
                     approach_keys = ()
                     if (align_camera or sweep_when_lost) and hasattr(frame, "pixels"):
+                        if reposition_from_edge and not travelled and deadline - time.monotonic() >= 3:
+                            direction = await reposition_from_edge(frame)
+                            if direction:
+                                decisions.append(f"search_reposition_on_visible_floor:{direction}")
+                                camera_search = None
+                                misses = 0
+                                travelled = True
+                                continue
                         from cloud_nte.game.modules.overworld.overworld_field import (
                             CameraSweep,
                             minimap,
@@ -470,6 +518,8 @@ async def approach_marker(game, locate, read_prompt, *, timeout, error_code, tra
                             direction = 1 if short_sweep else search_direction
                             if shoulder_offset and last_offset is not None:
                                 direction = 1 if last_offset > 0 else -1
+                            if wide_reward_sweep:
+                                direction = wide_sweep_direction
                             camera_search = CameraSweep(
                                 mini, direction
                             )
@@ -494,8 +544,20 @@ async def approach_marker(game, locate, read_prompt, *, timeout, error_code, tra
                                     decisions.append("treasure_turn_unconfirmed_use_mouse")
                         max_attempts = 12 if use_keyboard_rotate else sweep_limit
                         if reward_sweep:
-                            max_attempts = CameraSweep.REWARD_STEP_LIMIT
-                        if camera_search.complete or camera_search.attempts >= max_attempts:
+                            max_attempts = (CameraSweep.REWARD_WIDE_STEP_LIMIT if wide_reward_sweep
+                                            else CameraSweep.REWARD_STEP_LIMIT)
+                        used_turns = reward_round_turns if reward_sweep and retry_reward_sweep else camera_search.attempts
+                        if camera_search.complete or used_turns >= max_attempts:
+                            if reward_sweep and retry_reward_sweep and not wide_reward_sweep:
+                                wide_reward_sweep = True
+                                wide_sweep_direction = -camera_search.direction
+                                locate.wide_scan = True
+                                camera_search = None
+                                misses = 0
+                                reward_round_turns = 0
+                                decisions.append("search_drop_second_round")
+                                game.ctx.log("首圈未确认炭团，反向扩大搜索步幅并延长停镜复核")
+                                continue
                             if short_sweep and not reward_sweep and reposition_walks < 2:
                                 reposition_walks += 1
                                 decisions.append(f"search_reposition_walk:{reposition_walks}")
@@ -551,14 +613,24 @@ async def approach_marker(game, locate, read_prompt, *, timeout, error_code, tra
                         # Search once per new heading. Alignment uses the smaller
                         # corrections above and below this branch.
                         if reward_sweep:
-                            await camera_search.reward_step(game)
-                            game.ctx.log(f"寻找奖励：第 {camera_search.attempts}/{max_attempts} 次转镜，目标 {CameraSweep.REWARD_STEP_DEGREES}°")
+                            degrees = (CameraSweep.REWARD_WIDE_STEP_DEGREES if wide_reward_sweep
+                                       else CameraSweep.REWARD_STEP_DEGREES)
+                            if wide_reward_sweep:
+                                await camera_search.reward_step(game, degrees=degrees)
+                            else:
+                                await camera_search.reward_step(game)
+                            reward_round_turns += 1
+                            sweep_label = "第二圈寻找奖励" if wide_reward_sweep else "寻找奖励"
+                            attempt = reward_round_turns if retry_reward_sweep else camera_search.attempts
+                            game.ctx.log(f"{sweep_label}：第 {attempt}/{max_attempts} 次转镜，目标 {degrees}°")
+                            check_after_turn = reward_turn_dwell > 0
                         elif fine_turn_fraction:
                             await camera_search.step(game, short=True, mouse_fraction=fine_turn_fraction)
                         else:
                             await camera_search.step(game, short=short_sweep or tracker is not None)
                         sweep_trusted = camera_search.trusted
-                        decisions.append(f"search_drop_turn:{camera_search.attempts}:{camera_search.degrees:.0f}deg")
+                        used_turns = reward_round_turns if reward_sweep and retry_reward_sweep else camera_search.attempts
+                        decisions.append(f"search_drop_turn:{used_turns}:{camera_search.degrees:.0f}deg")
                         continue
                     if searches == len(search_steps):
                         decisions.append("search_limit_stop")
@@ -584,6 +656,10 @@ async def approach_marker(game, locate, read_prompt, *, timeout, error_code, tra
                 camera_error = offset - (shoulder or 0) * shoulder_offset
                 pointer = drop_pointer(frame, marker) if align_camera else None
                 align_tolerance = .08 if any(hold.held for hold in holds.values()) else .045
+                verified_front = (align_camera and pointer is None
+                                  and getattr(locate, "verified_bearing", False) is True)
+                if verified_front:
+                    align_tolerance = .115
                 if align_camera and (pointer is not None or abs(offset) > align_tolerance):
                     for hold in holds.values():
                         await hold.stop()
@@ -591,10 +667,14 @@ async def approach_marker(game, locate, read_prompt, *, timeout, error_code, tra
                         search_direction = 1 if offset > 0 else -1
                     elif pointer is not None and abs(pointer) > 4:
                         search_direction = 1 if pointer > 0 else -1
-                    dx = search_direction * (120 if pointer is not None else
-                                             int(np.clip(abs(offset) * 450, 16, 120)))
-                    await turn(game, dx)
-                    decisions.append(f"align_drop:{dx}")
+                    if (tracked_bearing_turn and abs(offset) > .13
+                            and await _align_camera_trusted(game, offset, max_fraction=.15, gain=.39)):
+                        decisions.append(f"align_drop_trusted:{offset:+.3f}")
+                    else:
+                        dx = search_direction * (120 if pointer is not None else
+                                                 int(np.clip(abs(offset) * 450, 16, 120)))
+                        await turn(game, dx)
+                        decisions.append(f"align_drop:{dx}")
                     approach_keys = ()
                     active_side = None
                     continue
@@ -663,7 +743,12 @@ async def approach_marker(game, locate, read_prompt, *, timeout, error_code, tra
                             active_side = None
                             decisions.append(f"align_offcenter_key:{turn_key}:{offset:+.3f}")
                             continue
-                    if not aligned and await _align_camera_trusted(game, camera_error, max_fraction=fine_turn_fraction):
+                    fraction = fine_turn_fraction
+                    if tracked_bearing_turn and shoulder_offset:
+                        # Keep the confirmed drop to one side of the avatar.
+                        # Large errors take a larger step, with a fresh read after it.
+                        fraction = max(fraction or 0, min(.10, abs(camera_error) * .29))
+                    if not aligned and await _align_camera_trusted(game, camera_error, max_fraction=fraction):
                         approach_keys = ()
                         offcenter_aligns += 1
                         active_side = None
@@ -676,7 +761,7 @@ async def approach_marker(game, locate, read_prompt, *, timeout, error_code, tra
                 keys = [near_direction(marker, side, last_step)] if near else ["w"]
                 if not near and side and (not align_offcenter or abs(offset) > 0.08):
                     keys.append(side)
-                if align_camera:
+                if align_camera and (not verified_front or near):
                     keys = ["w"]
                 if near and keys == ["s"] and last_step == "s" and marker.y >= .78 and side:
                     # A pinned rear marker can keep nearly the same screen x
@@ -775,6 +860,8 @@ async def approach_marker(game, locate, read_prompt, *, timeout, error_code, tra
             "stage_latency_ms": latency.summary(),
             "decisions": decisions,
             "waypoints": observations,
+            **({"reward_turn_rechecks": turn_dwells, "reward_turn_dwell_credit_seconds": round(turn_dwell_credit, 2)}
+               if reward_turn_dwell else {}),
             "last_movement_keys": list(approach_keys) if not reverse_steps else [],
             **({key: getattr(tracker, key) for key in (
                 "local_searches", "global_searches", "tracked_frames",

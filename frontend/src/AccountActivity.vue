@@ -2,9 +2,9 @@
 import { computed, onBeforeUnmount, ref, watch } from 'vue'
 import { NAlert, NButton, NEmpty, NSelect, NTag } from 'naive-ui'
 import DailyModuleActivity from './DailyModuleActivity.vue'
-import { api, type Account, type AccountActivity, type Run } from './api'
+import { api, type Account, type AccountActivity, type RunSummary } from './api'
 
-const props = defineProps<{accounts: Account[]; runs: Run[]}>()
+const props = defineProps<{accounts: Account[]; runs: RunSummary[]}>()
 const emit = defineEmits<{run:[accountId:string,taskId:string];open:[runId:string]}>()
 const selectedAccount = ref<string|null>(null), selectedWeek = ref<string|null>(null)
 type Statistics = Omit<AccountActivity,'resources'|'weeks'> & {weeks:(AccountActivity['weeks'][number]&{combat_count:number;combat_successes:number;average_combat_seconds:number|null})[];cultivation:{observed_at:number;materials:{name:string;owned:number;needed:number}[]}|null}

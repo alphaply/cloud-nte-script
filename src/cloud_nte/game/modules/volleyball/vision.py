@@ -1,4 +1,4 @@
-"""Locate OK-NTE controls within their original 2560×1440 reference regions."""
+"""Locate volleyball controls in the shared 1920×1080 game reference."""
 
 from dataclasses import dataclass
 from functools import lru_cache
@@ -8,16 +8,19 @@ import cv2
 import numpy as np
 
 ASSETS = Path(__file__).with_name("assets")
-# Coordinates bound the search, including layout variation of the weekly team panel.
+REFERENCE_WIDTH, REFERENCE_HEIGHT = 1920, 1080
+TEMPLATE_SOURCE_WIDTH, TEMPLATE_SOURCE_HEIGHT = 2560, 1440
+
+# 1080p search bounds, including layout variation of the weekly team panel.
 REGIONS = {
-    "exit_1": (10, 17, 157, 140),
-    "exit_2": (10, 17, 157, 140),
-    "next": (30, 980, 230, 1170),
-    "restart": (30, 1090, 230, 1300),
-    "wc_next": (30, 1090, 230, 1300),
-    "wc_start": (760, 1100, 1240, 1430),
-    "empty_player": (160, 650, 1260, 1160),
-    "star": (2375, 722, 2492, 992),
+    "exit_1": (8, 13, 118, 105),
+    "exit_2": (8, 13, 118, 105),
+    "next": (22, 735, 172, 878),
+    "restart": (22, 818, 172, 975),
+    "wc_next": (22, 818, 172, 975),
+    "wc_start": (570, 825, 930, 1072),
+    "empty_player": (120, 488, 945, 870),
+    "star": (1781, 542, 1869, 744),
 }
 
 # Minimal 1920x1080 tiles matching OK-NTE's exit icon, cyan SPACE spike ring, and serve strip.
@@ -27,7 +30,9 @@ VOLLEYBALL_TILES = {
     "serve": (1814, 434, 44, 142),
     "strike": (1796, 704, 36, 58, 18, 29),
 }
-COURT_BOUNDS = (58 / 1920, 660 / 1080, 1140 / 1920, 380 / 1080)
+COURT_BOUNDS = (
+    58 / REFERENCE_WIDTH, 660 / REFERENCE_HEIGHT, 1140 / REFERENCE_WIDTH, 380 / REFERENCE_HEIGHT
+)
 
 
 @dataclass(frozen=True)
@@ -41,17 +46,25 @@ class RallyHudState:
     player_pos: tuple[float, float] | None = None
 
 
+@lru_cache(maxsize=8)
+def _source_template(name):
+    prefix = name if name.startswith("exit_") else "volleyball_" + name
+    path = next(ASSETS.glob(f"{prefix}_{TEMPLATE_SOURCE_WIDTH}x{TEMPLATE_SOURCE_HEIGHT}_*.png"))
+    return cv2.imdecode(np.frombuffer(path.read_bytes(), np.uint8), cv2.IMREAD_COLOR)
+
+
 @lru_cache(maxsize=64)
 def template(name, width, height):
-    prefix = name if name.startswith("exit_") else "volleyball_" + name
-    path = next(ASSETS.glob(prefix + "_2560x1440_*.png"))
-    raw = cv2.imdecode(np.frombuffer(path.read_bytes(), np.uint8), cv2.IMREAD_COLOR)
-    return cv2.resize(raw, None, fx=width / 2560, fy=height / 1440, interpolation=cv2.INTER_AREA)
+    return cv2.resize(
+        _source_template(name), None,
+        fx=width / TEMPLATE_SOURCE_WIDTH, fy=height / TEMPLATE_SOURCE_HEIGHT,
+        interpolation=cv2.INTER_AREA,
+    )
 
 
 @lru_cache(maxsize=16)
 def exit_mask(name, width, height):
-    original = template(name, 2560, 1440)
+    original = _source_template(name)
     white = cv2.inRange(original, (227, 226, 226), (247, 246, 246))
     mask = cv2.dilate(white, np.ones((5, 5), np.uint8))
     shape = template(name, width, height).shape
@@ -61,8 +74,11 @@ def exit_mask(name, width, height):
 def markers(frame, name):
     height, width = frame.shape[:2]
     x, y, right, bottom = REGIONS[name]
-    left, top = round(x * width / 2560), round(y * height / 1440)
-    area = frame[top : round(bottom * height / 1440), left : round(right * width / 2560)]
+    left, top = round(x * width / REFERENCE_WIDTH), round(y * height / REFERENCE_HEIGHT)
+    area = frame[
+        top : round(bottom * height / REFERENCE_HEIGHT),
+        left : round(right * width / REFERENCE_WIDTH),
+    ]
     icon = template(name, width, height)
     h, w = icon.shape[:2]
     is_exit = name.startswith("exit_")
@@ -181,21 +197,23 @@ def strike_ready(tile):
 
 def spike_controls_active(frame):
     h, w = frame.shape[:2]
+    x, y, width, height, tile_width, tile_height = VOLLEYBALL_TILES["strike"]
     area = frame[
-        round(704 * h / 1080) : round(762 * h / 1080),
-        round(1796 * w / 1920) : round(1832 * w / 1920),
+        round(y * h / REFERENCE_HEIGHT) : round((y + height) * h / REFERENCE_HEIGHT),
+        round(x * w / REFERENCE_WIDTH) : round((x + width) * w / REFERENCE_WIDTH),
     ]
-    return strike_ready(cv2.resize(area, (18, 29), interpolation=cv2.INTER_AREA))
+    return strike_ready(cv2.resize(area, (tile_width, tile_height), interpolation=cv2.INTER_AREA))
 
 
 def exit_in_tile(tile):
     """Detect the top-left exit icon in the 1920x1080 'exit' tile."""
     for name in ("exit_1", "exit_2"):
-        icon = template(name, 1920, 1080)
+        icon = template(name, REFERENCE_WIDTH, REFERENCE_HEIGHT)
         if tile.shape[0] < icon.shape[0] or tile.shape[1] < icon.shape[1]:
             continue
         scores = cv2.matchTemplate(
-            tile, icon, cv2.TM_CCOEFF_NORMED, mask=exit_mask(name, 1920, 1080)
+            tile, icon, cv2.TM_CCOEFF_NORMED,
+            mask=exit_mask(name, REFERENCE_WIDTH, REFERENCE_HEIGHT),
         )
         np.nan_to_num(scores, copy=False, nan=0, posinf=0, neginf=0)
         _, best, _, _ = cv2.minMaxLoc(scores)

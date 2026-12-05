@@ -117,9 +117,17 @@ async def abandon_domain(game):
         return
     if not await game.find(exit_labels, (0.2, 0.25, 0.6, 0.45), contains=True, fresh=True):
         await game.press("Escape")
-    if not cleared and await game.map_ready():
+    if await game.map_ready():
         return
-    await game.wait_text(exit_labels, (0.2, 0.25, 0.6, 0.45), contains=True, timeout=5)
+    try:
+        await game.wait_text(exit_labels, (0.2, 0.25, 0.6, 0.45), contains=True, timeout=5)
+    except TaskError as error:
+        if error.code != "game_page_not_recognized":
+            raise
+        # Some cleared weekly arenas return directly after Escape. Wait for the
+        # world markers when there was no separate exit confirmation to click.
+        await game.wait_map(timeout=8)
+        return
     await game.click_text(["确定", "确认"], (0.5, 0.58, 0.28, 0.17), timeout=5)
     await game.wait_map()
 

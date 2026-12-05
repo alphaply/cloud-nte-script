@@ -1,3 +1,4 @@
+import time
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, Mock
 
@@ -7,6 +8,7 @@ from cloud_nte.game.common.visual import TextHit
 from cloud_nte.game.modules.stamina.budget import StaminaLedger
 from cloud_nte.game.modules.stamina.planning import cultivation_decision, preview
 from cloud_nte.game.modules.stamina.reward_panel import (
+    TITLE_REGION,
     Offer,
     RewardPanel,
     choose,
@@ -72,19 +74,36 @@ async def test_read_120_240_panel_and_keep_activity_multiplier_separate():
     game.tap.assert_not_awaited()
 
 
-async def test_weekly_uses_its_single_claim_even_if_double_text_is_visible():
+@pytest.mark.parametrize("age, waits", [(0.0, 0), (1.5, 1)])
+async def test_recent_reward_title_reuses_frame_but_checks_the_current_offer(age, waits):
     def hit(text):
-        return TextHit(text, .99, .50, .66, .04, .03)
+        return TextHit(text, .99, .5, .65, .03, .03)
 
-    regions = {(.25, .58, .5, .13): [hit("60")],
-               (.50, .58, .25, .14): [hit("120"), hit("双倍领取")]}
+    frame = SimpleNamespace(captured_at=time.monotonic() - age, regions={TITLE_REGION: [hit("领取奖励")]})
+    game = SimpleNamespace(current=frame, frame=AsyncMock(return_value=frame), wait_text=AsyncMock(),
+                           find=AsyncMock(side_effect=lambda name, *args, **kwargs: hit(name)),
+                           texts=AsyncMock(side_effect=[[hit("40")], []]), ctx=SimpleNamespace(emit=Mock()))
+    result = await inspect_panel(game, "domain", {"target_name": "硬币记", "reward_cost": 40})
+    assert game.wait_text.await_count == waits
+    game.frame.assert_awaited_once_with(fresh=False)
+    assert result.offers[0].cost == 40
+
+
+async def test_weekly_uses_its_single_claim_even_if_double_text_is_visible():
+    def hit(text, y=.66):
+        return TextHit(text, .99, .50, y, .04, .03)
+
+    region = (.25, .58, .5, .14)
     game = SimpleNamespace(
         frame=AsyncMock(return_value=SimpleNamespace(captured_at=1)), wait_text=AsyncMock(),
         find=AsyncMock(side_effect=lambda name, *args, **kw: hit(name)),
-        texts=AsyncMock(side_effect=regions.__getitem__), ctx=SimpleNamespace(emit=Mock()),
+        texts=AsyncMock(return_value=[hit("60"), hit("120", .714), hit("双倍领取", .714),
+                                     hit("活动奖励×2", .715)]), ctx=SimpleNamespace(emit=Mock()),
     )
     panel = await inspect_panel(game, "weekly", {"target_name": "贵腐巢母", "reward_cost": 60})
     assert [(o.label, o.cost, o.portions) for o in panel.offers] == [("领取", 60, 1)]
+    assert panel.activity_bonus == "活动奖励×2"
+    game.texts.assert_awaited_once_with(region)
     game.find.assert_any_await("领取", (.4, .59, .22, .13), score=.85)
 
 

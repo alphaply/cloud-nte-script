@@ -4,6 +4,7 @@ import asyncio
 import re
 import time
 from dataclasses import asdict
+from uuid import uuid4
 
 from cloud_nte.game.common.parsing import integer_amount
 from cloud_nte.game.common.results import complete, skip
@@ -15,11 +16,13 @@ from cloud_nte.runtime.browser import TaskError
 INTERACTION = (0.62, 0.47, 0.18, 0.14)
 TITLE = (0, 0, 0.35, 0.15)
 START = (0.83, 0.9, 0.14, 0.06)
+STAGE_HEADER = (0.23, 0.125, 0.3, 0.065)
 VITALITY = (0.84, 0.02, 0.055, 0.048)
 LEISURE_VITALITY = (0.72, 0.125, 0.07, 0.055)
 BUSINESS_STAGE = (0.787, 0.02, 0.20, 0.32)
 REVENUE = BUSINESS_STAGE
 SETTLEMENT_STAGE = (0.29, 0.15, 0.42, 0.4)
+SETTLEMENT_NAME = (0.435, 0.286, 0.13, 0.054)
 CLAIM = (0.53, 0.74, 0.15, 0.07)
 COST = (1185 / 1920, 870 / 1080, 60 / 1920, 60 / 1080)
 
@@ -80,19 +83,19 @@ async def require_stage(game, region, *, fresh=True):
 
 
 async def select_owner_stage(game):
-    if not await selection_ready(game, fresh=True):
+    if not await selection_ready(game):
         raise TaskError("owner_selection_missing", "未确认店长特供关卡列表")
     # The game resets to 1-5 after a round on the observed account. Select and
     # verify the actual header every round; never reuse the previous selection.
     for attempt in range(2):
         rows = [
             hit
-            for hit in await game.texts((0.015, 0.21, 0.15, 0.62), fresh=True)
+            for hit in await game.texts((0.015, 0.21, 0.15, 0.62), fresh=attempt > 0)
             if hit.score >= 0.85 and stage_one(hit.text)
         ]
         if len(rows) == 1:
             await game.tap(rows[0].x, rows[0].y)
-            await require_stage(game, (0.23, 0.125, 0.3, 0.065))
+            await require_stage(game, STAGE_HEADER)
             return
         if not attempt:
             await game.scroll(-1200, x=0.09, y=0.5)
@@ -275,7 +278,8 @@ async def hammer_goal(game):
     business_started = time.monotonic()
     next_click, unknown_since = 0.0, None
     while time.monotonic() - started < 90:
-        stars = business_stars(await game.frame(fresh=True))
+        frame = await game.frame(fresh=True)
+        stars = business_stars(frame)
         now = time.monotonic()
         if stars is None:
             unknown_since = now if unknown_since is None else unknown_since
@@ -286,14 +290,12 @@ async def hammer_goal(game):
         unknown_since = None
         if stars == 3 or (stars >= 1 and now - business_started > 62):
             await require_stage(game, BUSINESS_STAGE, fresh=False)
-            await game.capture_evidence("owner_target_reached")
-            elapsed = round(time.monotonic() - started, 2)
-            business_seconds = round(time.monotonic() - business_started, 2)
+            await game.capture_evidence("owner_target_reached", frame=frame)
             await game.tap(0.023, 0.0361)
             return {
                 "target_revenue": 100,
-                "elapsed_seconds": elapsed,
-                "business_seconds": business_seconds,
+                "elapsed_seconds": round(now - started, 2),
+                "business_seconds": round(now - business_started, 2),
                 "observed_goal_stars": stars,
             }
         if now >= next_click:
@@ -301,6 +303,44 @@ async def hammer_goal(game):
             next_click = time.monotonic() + 0.5
         await asyncio.sleep(0.1)
     raise TaskError("owner_goal_timeout", "未在上限内确认三星营业，已停止锤子操作")
+
+
+async def save_owner_reward(game, submission, *, receipt=None):
+    record = {**submission, "pending": receipt is None}
+    if receipt is not None:
+        record["receipt"] = receipt
+    persist = getattr(game.ctx, "persist_state", None)
+    if persist:
+        await persist("owner_reward", record["id"], record)
+    state = getattr(game.ctx, "account_state", None)
+    if state is not None:
+        if receipt is None:
+            state["pending_owner_reward"] = record
+        else:
+            state.pop("pending_owner_reward", None)
+
+
+async def record_owner_settlement(game, receipt, submission):
+    records = getattr(game, "city_receipts", [])
+    records.append(receipt)
+    game.city_receipts = records
+    verified = all(row["reward_verified"] for row in records)
+    game.pending_step_results = [{
+        "step": "city_vitality",
+        "module_id": getattr(game, "current_module_id", "city_vitality"),
+        "name": "店长特供 · 已核对结算",
+        "status": "succeeded" if verified else "failed",
+        "message": f"已核对 {len(records)} 轮结算的活力变化",
+        "verified": verified,
+        "details": {"city_rounds": records, "vitality_spent": sum(row["cost"] for row in records)},
+    }]
+    if submission and receipt["reward_verified"]:
+        await save_owner_reward(game, submission, receipt=receipt)
+        if not getattr(game.ctx, "persist_state", None):
+            game.ctx.emit({
+                "type": "step_result", "message": f"店长特供第 {submission['number']} 轮结算已确认",
+                "details": {"step": "city_round", "status": "succeeded", "verified": True, "details": receipt},
+            })
 
 
 async def owner_round(
@@ -313,28 +353,56 @@ async def owner_round(
     """
     if cycle_started is None:
         cycle_started = time.monotonic()
-    await require_stage(game, (0.23, 0.125, 0.3, 0.065))
+    await require_stage(game, STAGE_HEADER, fresh=False)
     if await read_vitality(game, fresh=False) != before:
         raise TaskError("city_vitality_changed", "开局前都市活力已变化，请重新检查")
+    staff_started = time.monotonic()
     staff = await require_afk_staff(game)
+    staff_seconds = round(time.monotonic() - staff_started, 2)
     game.owner_hammer_enabled = {"白藏", "娜娜莉"} <= set(staff)
     if deadline is not None and time.monotonic() + 180 > deadline:
         raise TaskError("owner_time_reserve", "选人后剩余时间不足一轮营业与结算，未开局")
     # Staff selection opens another panel; re-check the stage after returning.
-    await require_stage(game, (0.23, 0.125, 0.3, 0.065))
+    await require_stage(game, STAGE_HEADER, fresh=False)
+    launch_started = time.monotonic()
     await game.click_text("开始营业", START)
+    launch_seconds = time.monotonic() - launch_started
     progress = await wait_owner_goal(game)
+    if progress.get("observed_goal_stars") == 3:
+        progress["three_star_seconds"] = round(launch_seconds + progress["elapsed_seconds"], 2)
+    return await settle_owner_round(game, {
+        "stage_name": "1-1 新品练习 I", "before": before, "staff": staff,
+        "staff_seconds": staff_seconds, "zero_vitality_probe": before == 0, **progress,
+    }, round_number=round_number, minimum_stars=minimum_stars, cycle_started=cycle_started,
+        launch_started=launch_started)
+
+
+async def settle_owner_round(
+    game, round_details, *, round_number=1, minimum_stars=1, cycle_started=None, launch_started=None,
+):
+    """Verify the visible result, then submit once and reconcile the resource balance."""
+    settlement_started = time.monotonic()
+    before = round_details["before"]
     await game.wait_text("挑战成功", SETTLEMENT_STAGE, timeout=15)
-    await require_stage(game, SETTLEMENT_STAGE)
+    # The title can fade in after the success banner. Re-read the name strip
+    # after it settles, without re-opening the match or sending a claim.
+    try:
+        await require_stage(game, SETTLEMENT_NAME, fresh=False)
+    except TaskError as error:
+        if error.code != "owner_stage_unconfirmed":
+            raise
+        await asyncio.sleep(.24)
+        await require_stage(game, SETTLEMENT_NAME)
     from cloud_nte.game.modules.city.city_performance import settlement_stars
 
     stars = settlement_stars(await game.frame(fresh=True)) if minimum_stars == 3 else None
+    stars_seen_at = time.monotonic()
     if minimum_stars == 3 and stars != 3:
         await game.capture_evidence("owner_stars_below_target")
         raise TaskError(
             "owner_three_stars_unconfirmed",
             "本轮未确认三星，停止领取和下一轮营业",
-            details={"stars": stars, "progress": progress},
+            details={"stars": stars, "progress": round_details},
         )
     if await read_vitality(game, fresh=False) != before:
         raise TaskError("city_vitality_changed", "结算前都市活力已变化，未点击领取")
@@ -345,16 +413,35 @@ async def owner_round(
     ]
     if len(costs) != 1 or costs[0] not in {min(before, value) for value in (2, 4, 6)}:
         raise TaskError("owner_cost_unconfirmed", "未确认本轮结算消耗，未点击领取")
-    await game.capture_evidence(f"owner_settlement_{round_number}")
+    await game.capture_evidence(f"owner_settlement_{round_number}", fresh=False)
+    round_details = {
+        **round_details, "cost": costs[0], "stars": stars,
+    }
+    if stars == 3 and launch_started is not None:
+        round_details["settlement_stars_seconds"] = round(stars_seen_at - launch_started, 2)
+    if "elapsed_seconds" in round_details:
+        round_details["ten_second_goal"] = stars == 3 and round_details["elapsed_seconds"] <= 10
+    submission = None
+    if before > 0:
+        submission = {"id": uuid4().hex, "number": round_number, "round": round_details, "reward_seen": False}
+        await save_owner_reward(game, submission)
     await game.click_text("领取", CLAIM)
     reward_seen = False
     deadline = time.monotonic() + 25
     while time.monotonic() < deadline:
-        if await game.find(["获得物品", "获得道具"], (0.2, 0.12, 0.6, 0.5), fresh=True):
-            reward_seen = True
-            await game.capture_evidence(f"owner_reward_{round_number}")
+        reward_popup = await game.find(["获得物品", "获得道具"], (0.2, 0.12, 0.6, 0.5), fresh=True)
+        if reward_popup:
+            if not reward_seen:
+                reward_seen = True
+                if submission:
+                    submission = {**submission, "reward_seen": True}
+                    await save_owner_reward(game, submission)
+            try:
+                await game.capture_evidence(f"owner_reward_{round_number}")
+            except OSError:
+                game.ctx.log("奖励画面已识别，截图写入失败，继续核对活力")
             await game.dismiss_reward()
-        if await selection_ready(game, fresh=True):
+        if await selection_ready(game, fresh=bool(reward_popup)):
             after = await read_vitality(game, fresh=False)
             if before - after != costs[0]:
                 raise TaskError(
@@ -362,55 +449,13 @@ async def owner_round(
                     "领取后都市活力变化未与结算消耗一致，停止重复领取",
                     details={"before": before, "after": after, "cost": costs[0]},
                 )
-            receipt = {
-                "stage_name": "1-1 新品练习 I",
-                "before": before,
-                "after": after,
-                "cost": costs[0],
-                "staff": staff,
-                "settlement_verified": True,
-                "reward_verified": reward_seen,
-                "zero_vitality_probe": before == 0,
-                "stars": stars,
-                "cycle_seconds": round(time.monotonic() - cycle_started, 2),
-                "ten_second_goal": stars == 3 and progress.get("elapsed_seconds", 999) <= 10,
-                **progress,
-            }
-            # Persist observed consumption before screenshot/cleanup, so a
-            # later timeout or browser failure cannot erase a completed claim.
-            records = getattr(game, "city_receipts", [])
-            records.append(receipt)
-            game.city_receipts = records
-            game.pending_step_results = [
-                {
-                    "step": "city_vitality",
-                    "module_id": getattr(game, "current_module_id", "city_vitality"),
-                    "name": "店长特供 · 已核对结算",
-                    "status": "succeeded"
-                    if all(r["reward_verified"] for r in records)
-                    else "failed",
-                    "message": f"已核对 {len(records)} 轮结算的活力变化",
-                    "verified": all(r["reward_verified"] for r in records),
-                    "details": {
-                        "city_rounds": records,
-                        "vitality_spent": sum(r["cost"] for r in records),
-                    },
-                }
-            ]
-            if before > 0 and reward_seen:
-                game.ctx.emit(
-                    {
-                        "type": "step_result",
-                        "message": f"店长特供第 {round_number} 轮结算已确认",
-                        "details": {
-                            "step": "city_round",
-                            "status": "succeeded",
-                            "verified": True,
-                            "details": receipt,
-                        },
-                    }
-                )
-            await game.capture_evidence(f"owner_returned_{round_number}")
+            finished = time.monotonic()
+            receipt = {**round_details, "after": after, "settlement_verified": True,
+                       "reward_verified": reward_seen, "settlement_seconds": round(finished - settlement_started, 2)}
+            if cycle_started is not None:
+                receipt["cycle_seconds"] = round(finished - cycle_started, 2)
+            await record_owner_settlement(game, receipt, submission)
+            await game.capture_evidence(f"owner_returned_{round_number}", fresh=False)
             if before > 0 and not reward_seen:
                 raise TaskError(
                     "owner_reward_unconfirmed",
@@ -450,6 +495,17 @@ async def _city_vitality(game, config):
     try:
         await open_owner_selection(game)
         initial = before = await read_vitality(game)
+        pending = (getattr(game.ctx, "account_state", None) or {}).get("pending_owner_reward")
+        if pending:
+            previous = pending["round"]
+            if not pending["reward_seen"] or previous["before"] - before != previous["cost"]:
+                raise TaskError("owner_claim_pending", "上次店长特供结算仍待核对，本轮已读回活力并暂停开局",
+                                details={"vitality": before, "owner_submission": pending["id"]})
+            receipt = {**previous, "after": before, "settlement_verified": True,
+                       "reward_verified": True, "reconciled": True}
+            await record_owner_settlement(game, receipt, pending)
+            return complete("已读回并核对上一轮店长特供结算", city_rounds=[receipt],
+                            vitality_spent=receipt["cost"], vitality=before, stop_reason="previous_round_reconciled")
         if before == 0:
             await game.capture_evidence("owner_vitality_empty")
             return skip("都市活力为 0，已停止开局", verified=True, vitality=0, city_rounds=[])
@@ -460,9 +516,6 @@ async def _city_vitality(game, config):
             if time.monotonic() - started + 180 > config.city.max_minutes * 60:
                 stop_reason = "time_limit"
                 break
-            if number == 1:
-                await require_afk_staff(game)
-                setup_seconds = round(time.monotonic() - started, 2)
             cycle_started = time.monotonic()
             await select_owner_stage(game)
             try:

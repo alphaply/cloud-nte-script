@@ -46,7 +46,8 @@ def chrome():
     return path
 
 
-async def test_verified_game_video_exports_a_decodable_webm(chrome, tmp_path, monkeypatch):
+@pytest.mark.parametrize("interrupted", [False, True])
+async def test_verified_game_video_exports_a_decodable_webm(chrome, tmp_path, monkeypatch, interrupted):
     from cloud_nte.runtime.recording import GameRecording
 
     path = tmp_path / "verified.webm"
@@ -70,15 +71,30 @@ async def test_verified_game_video_exports_a_decodable_webm(chrome, tmp_path, mo
         browser.recording = GameRecording(path, "99999")
         await site.enter_game(5, lambda _: None)
         assert browser.recording.task is None and not path.exists()
-        browser.recording = GameRecording(path, "12345")
+        browser.recording = GameRecording(path, "12345", audit_inputs=True)
         await site.enter_game(5, lambda _: None)
         assert browser.recording.task is not None
-        await asyncio.sleep(1.35)
+        await page.locator("input").focus()
+        await page.keyboard.press("Q")
+        await page.locator("video").click()
+        await page.keyboard.press("Space")
+        part = path.with_suffix(".webm.part")
+        async with asyncio.timeout(5):
+            while not part.exists() or not part.stat().st_size:
+                await asyncio.sleep(.1)
         assert not path.exists()
-        await site.exit_game()
+        if interrupted:
+            await page.set_content("<p>Game stream interrupted</p>")
+            await page.reload()
+        else:
+            await site.exit_game()
         await browser.recording.stop()
-        assert browser.recording.status == "saved" and not path.with_suffix(".webm.part").exists()
-        assert await page.evaluate("document.querySelector('video').srcObject.getVideoTracks()[0].readyState") == "live"
+        assert browser.recording.status == ("interrupted" if interrupted else "saved") and not part.exists()
+        trace = path.with_suffix(".inputs.jsonl").read_text(encoding="utf-8")
+        assert '"type": "clock"' in trace and '"key": "Space"' in trace
+        assert '"key": "KeyQ"' not in trace and "login page text" not in trace
+        if not interrupted:
+            assert await page.evaluate("document.querySelector('video').srcObject.getVideoTracks()[0].readyState") == "live"
         data = path.read_bytes()
         assert data.startswith(b"\x1a\x45\xdf\xa3")
         playback = await page.evaluate("""async data => {

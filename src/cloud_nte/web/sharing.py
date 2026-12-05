@@ -106,7 +106,7 @@ def authorized(app, connection):
 def allowed_path(path, method):
     route = path.removeprefix("/api/v1")
     if method == "GET" and route in {
-        "/auth/status", "/accounts", "/runs", "/schedules", "/tasks", "/modules",
+        "/auth/status", "/accounts", "/runs", "/runs/history", "/runs/active", "/schedules", "/tasks", "/modules",
         "/routine/catalog", "/diagnostics", "/queue/stats", "/health",
     }:
         return True
@@ -120,7 +120,7 @@ def allowed_path(path, method):
         return method == "GET"
     if re.fullmatch(r"/accounts/[a-f0-9]{32}/notifications/test", route):
         return method == "POST"
-    if re.fullmatch(r"/runs/[a-f0-9]{32}/files(?:/(?:recording|logs))?", route):
+    if re.fullmatch(r"/runs/[a-f0-9]{32}/(?:event-page|files(?:/(?:recording|logs))?)", route):
         return method == "GET"
     if re.fullmatch(r"/runs(?:/[a-f0-9]{32}(?:/(?:cancel|retry|events|stream|artifact|control|preview|metrics|modules))?)?", route):
         return method in {"GET", "POST", "WEBSOCKET"}

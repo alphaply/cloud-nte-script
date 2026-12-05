@@ -31,6 +31,11 @@ watch(() => [props.runId, props.status, refresh.value], async (_, __, onCleanup)
 function size(bytes: number) {
   return bytes < 1048576 ? `${Math.ceil(bytes / 1024)} KB` : `${(bytes / 1048576).toFixed(1)} MB`
 }
+function deadline(meta: Files, kind: typeof kinds[number]) {
+  const expires = kind === 'recording' ? meta.recording_expires_at : meta.expires_at
+  const days = kind === 'recording' ? meta.recording_retention_days : meta.retention_days
+  return expires ? '可下载至 ' + timeLabel(expires) : `从任务结束起保留 ${days} 天`
+}
 </script>
 
 <template>
@@ -42,15 +47,13 @@ function size(bytes: number) {
         <div>
           <strong>{{ names[kind] }}</strong>
           <span>{{ kind === 'recording' ? 'WebM' : 'JSONL · UTF-8' }}<template v-if="kind === 'recording' && files.recording_bytes"> · {{ size(files.recording_bytes) }}</template></span>
+          <span v-if="['available', 'pending'].includes(files[kind])">{{ deadline(files, kind) }}</span>
         </div>
         <a v-if="files[kind] === 'available'" :href="apiPath(`/runs/${runId}/files/${kind}`)" download>
           {{ kind === 'recording' ? '下载录像' : '导出日志' }}
         </a>
         <span v-else>{{ states[files[kind]] }}</span>
       </div>
-      <p v-if="kinds.some(kind => ['available', 'pending'].includes(files![kind]))" class="helper">
-        {{ files.expires_at ? '可下载至 ' + timeLabel(files.expires_at) : '文件从任务结束起保留 ' + files.retention_days + ' 天。' }}
-      </p>
     </template>
   </section>
 </template>

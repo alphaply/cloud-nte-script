@@ -97,7 +97,7 @@ async def test_send_requires_both_counter_debits_and_is_never_retried(
     monkeypatch.setattr(gifts, "current_character", AsyncMock(return_value="A"))
     monkeypatch.setattr(gifts, "time", SimpleNamespace(monotonic=iter([0, 0, 20]).__next__))
     monkeypatch.setattr(gifts, "asyncio", SimpleNamespace(sleep=AsyncMock()))
-    game = SimpleNamespace(click_text=AsyncMock())
+    game = SimpleNamespace(click_text=AsyncMock(), find=AsyncMock(return_value=None))
     target = GiftTarget(character="A", gift="B")
     before = {"special": False, "daily": 5, "character": 3}
     if confirmed:
@@ -107,6 +107,21 @@ async def test_send_requires_both_counter_debits_and_is_never_retried(
         with pytest.raises(TaskError, match="停止重复赠送"):
             await gifts.give_once(game, target, before)
     assert game.click_text.await_count == 1
+
+
+async def test_rare_gift_confirmation_is_cancelled_and_unspent_before_reselection(monkeypatch):
+    before = {"special": False, "daily": 4, "character": 1}
+    game = SimpleNamespace(click_text=AsyncMock(), find=AsyncMock(return_value=True), wait_text=AsyncMock(),
+                           capture_evidence=AsyncMock())
+    monkeypatch.setattr(gifts, "selected_counters", AsyncMock(return_value=before))
+    monkeypatch.setattr(gifts, "current_character", AsyncMock(return_value="薄荷"))
+    confirm = AsyncMock()
+    monkeypatch.setattr(gifts, "confirm_gift_debit", confirm)
+    with pytest.raises(TaskError) as failure:
+        await gifts.give_once(game, GiftTarget(character="薄荷"), before)
+    assert failure.value.code == "gift_rare_prompt"
+    assert [call.args[0] for call in game.click_text.await_args_list] == ["赠送1/3", "取消"]
+    confirm.assert_not_awaited()
 
 
 @pytest.mark.parametrize("remaining,accepted", [(30, True), (7, False), (None, False)])

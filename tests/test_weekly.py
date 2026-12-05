@@ -93,6 +93,30 @@ def test_allowance_preserves_ocr_detection_boundaries(texts, expected):
     assert weekly.parse_allowance(texts) == expected
 
 
+@pytest.mark.parametrize("named_tab", [True, False])
+@pytest.mark.parametrize("merged_icon", [True, False])
+async def test_untranslated_guide_counter_requires_weekly_tab(monkeypatch, named_tab, merged_icon):
+    text = "<MISSING STRING TABLE ENTRY>O/3"
+
+    async def hits(region, **_):
+        read = "K" + text[1:] if merged_icon and region == (.41, .195, .3, .065) else text
+        return [TextHit(read, .97, .57, .23, .18, .016)]
+
+    game = SimpleNamespace(
+        guide=AsyncMock(), click_text=AsyncMock(), find=AsyncMock(return_value=named_tab),
+        texts=AsyncMock(side_effect=hits),
+        capture_evidence=AsyncMock(),
+    )
+    monkeypatch.setattr(weekly.asyncio, "sleep", AsyncMock())
+    if named_tab:
+        assert await weekly.read_allowance(game) == 0
+        game.capture_evidence.assert_awaited_once_with("weekly_allowance")
+    else:
+        with pytest.raises(TaskError, match="未进入周本"):
+            await weekly.read_allowance(game)
+        game.capture_evidence.assert_not_awaited()
+
+
 @pytest.mark.parametrize("second", [(0, 1), (0, 7), None])
 async def test_weekly_counter_rechecks_an_unexpected_enemy_total(monkeypatch, second):
     from cloud_nte.game.combat import combat

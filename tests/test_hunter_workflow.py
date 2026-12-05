@@ -19,8 +19,10 @@ def test_rider_arena_exit_over_bright_scenery(image, expected):
     assert hunter_combat.hunter_arena_visible(SimpleNamespace(pixels=pixels)) is expected
 
 
-@pytest.mark.parametrize("next_arena,expected_calls", [(True, 2), (False, 1)])
-async def test_arena_approach_rechecks_missing_hud_while_stopped(monkeypatch, next_arena, expected_calls):
+@pytest.mark.parametrize("next_arena,moved,expected_limits", [
+    (True, .5, [4.5, 4.0]), (False, .5, [4.5]), (True, 4.5, [4.5]),
+])
+async def test_arena_approach_rechecks_missing_hud_while_stopped(monkeypatch, next_arena, moved, expected_limits):
     from cloud_nte.game.common.movement import HoldResult
 
     game = SimpleNamespace(ctx=SimpleNamespace(log=Mock()), frame=AsyncMock(return_value=next_arena))
@@ -29,25 +31,46 @@ async def test_arena_approach_rechecks_missing_hud_while_stopped(monkeypatch, ne
 
     async def approach(game, probe, *, max_seconds, lease_seconds):
         limits.append(max_seconds)
-        return HoldResult("matched", value=await probe(len(limits) == 2), moved=.5)
+        return HoldResult("matched", value=await probe(len(limits) == 2), moved=moved)
 
     monkeypatch.setattr(hunter_combat, "hunter_arena_visible", bool)
     monkeypatch.setattr(hunter_combat, "hold_forward_until", approach)
     if next_arena:
         await hunter_combat.approach_arena_boss(game, observer)
-        assert limits == [4.5, 4.0]
         observer.read_encounter.assert_awaited_once()
     else:
         with pytest.raises(TaskError) as error:
             await hunter_combat.approach_arena_boss(game, observer)
         assert error.value.code == "hunter_arena_unconfirmed"
         observer.read_encounter.assert_not_awaited()
-    assert len(limits) == expected_calls
+    assert limits == expected_limits
+
+
+@pytest.mark.parametrize("named_boss", [(0, 1), None])
+async def test_arena_approach_checks_late_nameplate_without_walking_again(monkeypatch, named_boss):
+    from cloud_nte.game.common.movement import HoldResult
+
+    game = SimpleNamespace(ctx=SimpleNamespace(log=Mock()), frame=AsyncMock(return_value=True))
+    samples = [None, named_boss] if named_boss else [None] * 4
+    observer = SimpleNamespace(read_encounter=AsyncMock(side_effect=samples))
+    walk = AsyncMock(return_value=HoldResult("distance_exhausted", moved=4.5))
+    monkeypatch.setattr(hunter_combat, "hold_forward_until", walk)
+    monkeypatch.setattr(hunter_combat, "hunter_arena_visible", bool)
+
+    if named_boss:
+        await hunter_combat.approach_arena_boss(game, observer)
+    else:
+        with pytest.raises(TaskError) as error:
+            await hunter_combat.approach_arena_boss(game, observer)
+        assert error.value.code == "hunter_arena_boss_unconfirmed"
+    walk.assert_awaited_once()
+    assert game.frame.await_count == observer.read_encounter.await_count == len(samples)
 
 
 @pytest.mark.parametrize("drop_at", [0, 4, 12, None])
 async def test_scan_arena_drop_observes_every_turn_including_the_last(monkeypatch, drop_at):
     import numpy as np
+
     from cloud_nte.game.modules.overworld.overworld_field import CameraSweep
 
     frame = SimpleNamespace(pixels=np.zeros((1080, 1920, 3), np.uint8))

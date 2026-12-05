@@ -21,6 +21,7 @@ def game(monkeypatch):
         tap=AsyncMock(),
         press=AsyncMock(),
         wait_map=AsyncMock(),
+        find=AsyncMock(return_value=SimpleNamespace(x=0.9, y=0.93)),
         wait_text=AsyncMock(return_value=SimpleNamespace(x=0.9, y=0.93)),
         texts=AsyncMock(return_value=[SimpleNamespace(text="攻击力提升15%", score=0.99)]),
         frame=AsyncMock(return_value=SimpleNamespace(pixels=None)),
@@ -30,6 +31,20 @@ def game(monkeypatch):
     monkeypatch.setattr(module, "open_witch", AsyncMock())
     monkeypatch.setattr(module, "selected_card", lambda pixels: 1)
     return game
+
+
+@pytest.mark.parametrize("second_y", [.93, .96])
+async def test_divination_button_accepts_only_same_row_glyphs(monkeypatch, second_y):
+    game = SimpleNamespace(find=AsyncMock(return_value=None), texts=AsyncMock(return_value=[
+        SimpleNamespace(text="占", score=.88, x=.89, y=.93),
+        SimpleNamespace(text="卜", score=.99, x=.91, y=second_y),
+    ]))
+    monkeypatch.setattr(module.asyncio, "sleep", AsyncMock())
+    if second_y == .93:
+        assert await module.divination_button(game) == (.9, .93)
+    else:
+        with pytest.raises(TaskError, match="已停止提交"):
+            await module.divination_button(game)
 
 
 async def test_confirmed_receipt_prevents_another_submission(game, monkeypatch):

@@ -317,7 +317,8 @@ def test_diagnostic_preferences_survive_api_round_trip(client):
     defaults = client.get(path).json()
     assert defaults["retention_days"] == 3 and defaults["save_logs"] and not defaults["save_recordings"]
     value = dict(save_logs=False, save_recordings=True, verbose_logs=False, screenshots=False,
-                 performance_history=False, retention_days=5)
+                 performance_history=False, retention_days=5, recording_retention_days=3,
+                 result_retention_days=30)
     assert client.put(path, json=value).json() == value
     assert client.get(path).json() == value
     # An older client can still change just the settings it understands.

@@ -23,8 +23,9 @@ from cloud_nte.orchestration.notifications import (
     enqueue_notifications,
     recover_deliveries,
 )
-from cloud_nte.orchestration.preferences import clean_diagnostics, read_preferences
+from cloud_nte.orchestration.preferences import DAY, clean_diagnostics, read_preferences
 from cloud_nte.orchestration.progress import recover_progress
+from cloud_nte.orchestration.recording_cleanup import expire_inspection_recordings
 from cloud_nte.orchestration.tasks import TASKS, validate_task
 from cloud_nte.orchestration.worker import worker_main
 from cloud_nte.web.cloud_queue import QUEUE_EVENT
@@ -79,12 +80,13 @@ class Controller:
         self.scheduler = AsyncIOScheduler(timezone=settings.timezone)
         self.workers = {}
         self.tick_lock = asyncio.Lock()
+        self.maintenance_lock = asyncio.Lock()
+        self.last_cleanup = 0.0
         self.metrics = {}
         self.metric_run_id = None
         self.metric_summary = {}
         self.metric_log_at = None
         self.metric_states = {}
-        self.last_cleanup = 0.0
 
     def event(self, db, run_id, message, level="info", details=None):
         db.add(RunEvent(run_id=run_id, message=message, level=level, details=_json_safe(details or {})))
@@ -170,6 +172,25 @@ class Controller:
         self.scheduler.add_job(dispatch_notifications, "interval", args=[self.sessions], seconds=2,
                                max_instances=1, coalesce=True)
         self.scheduler.start()
+
+    async def cleanup_expired(self):
+        async with self.maintenance_lock:
+            work = asyncio.create_task(asyncio.to_thread(self._cleanup_expired))
+            try:
+                await asyncio.shield(work)
+            except asyncio.CancelledError:
+                await work
+                raise
+
+    def _cleanup_expired(self):
+        now = time.time()
+        with self.sessions.begin() as db:
+            days = read_preferences(db).recording_retention_days
+            clean_diagnostics(db, self.settings.data_dir / "artifacts", now, self.settings.log_retention_days)
+        for _ in expire_inspection_recordings(
+            self.settings.data_dir / "game-inspection", now - days * DAY, remove=True
+        ):
+            pass
 
     def enqueue(self, db, account_id, task_id, params, source="manual", dedupe_key=None, due=None):
         account = db.get(Account, account_id)
@@ -430,6 +451,15 @@ class Controller:
                         db, run.id, "领奖待核对" if details["pending"] else "实际领奖回执已核对",
                         details={"reward_submission": details, "account_uid": active["expected_uid"]},
                     )
+                elif event["kind"] == "owner_reward":
+                    details = event["details"]
+                    body = {"owner_reward_submission": details, "account_uid": active["expected_uid"]}
+                    message = "店长特供结算待核对"
+                    if not details["pending"]:
+                        body.update(step="city_round", status="succeeded", verified=True,
+                                    details=details["receipt"], recorded_at=time.time())
+                        message = f"店长特供第 {details['number']} 轮结算已确认"
+                    self.event(db, run.id, message, details=body)
                 elif event["kind"] in {"party_recovery", "heist_camera"}:
                     row = db.get(AccountAutomation, run.account_id)
                     if row is None:
@@ -575,13 +605,11 @@ class Controller:
     async def tick(self):
         async with self.tick_lock:
             now = time.time()
+            if now - self.last_cleanup >= 3600:
+                await self.cleanup_expired()
+                self.last_cleanup = now
             with self.sessions.begin() as db:
                 self.schedules_due(db, now)
-                if now - self.last_cleanup > 3600:
-                    clean_diagnostics(
-                        db, self.settings.data_dir / "artifacts", now, self.settings.log_retention_days
-                    )
-                    self.last_cleanup = now
                 for active in list(self.workers.values()):
                     run = db.get(Run, active["run_id"])
                     self.drain_events(db, run, active)
@@ -672,13 +700,14 @@ class Controller:
         spec["account_state"]["weekly_receipts"] = {
             week["week_start"]: week["totals"]["weekly_claims"]
         }
-        submission = db.scalar(select(RunEvent).join(Run).where(
-            Run.account_id == account.id,
-            RunEvent.details["account_uid"].as_string() == account.expected_uid,
-            RunEvent.details["reward_submission"].as_string().is_not(None),
-        ).order_by(RunEvent.id.desc()).limit(1))
-        if submission and submission.details["reward_submission"].get("pending"):
-            spec["account_state"]["pending_reward"] = submission.details["reward_submission"]
+        for key, name in (("reward_submission", "pending_reward"), ("owner_reward_submission", "pending_owner_reward")):
+            submission = db.scalar(select(RunEvent.details[key]).join(Run).where(
+                Run.account_id == account.id,
+                RunEvent.details["account_uid"].as_string() == account.expected_uid,
+                RunEvent.details[key].as_string().is_not(None),
+            ).order_by(RunEvent.id.desc()).limit(1))
+            if submission and submission.get("pending"):
+                spec["account_state"][name] = submission
         spec["account_state"]["witch_claims"] = witch_claims(
             db, account, RoutineConfig.model_validate(spec["routine_config"])
         )
@@ -780,6 +809,8 @@ class Controller:
     async def stop(self):
         if self.scheduler.running:
             self.scheduler.shutdown(wait=False)
+        async with self.maintenance_lock:
+            pass
         async with self.tick_lock:
             workers = list(self.workers.values())
             for active in workers:

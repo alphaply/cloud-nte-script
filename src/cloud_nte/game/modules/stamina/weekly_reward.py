@@ -2,6 +2,7 @@
 
 import asyncio
 import os
+import time
 from functools import lru_cache
 from pathlib import Path
 
@@ -9,7 +10,12 @@ import cv2
 import numpy as np
 
 from cloud_nte.game.common.visual import TextHit
-from cloud_nte.game.modules.stamina.reward_navigation import REWARD_PROMPTS, approach_marker
+from cloud_nte.game.modules.stamina.reward_navigation import (
+    REWARD_PROMPTS,
+    approach_marker,
+    move_camera_trusted,
+)
+from cloud_nte.game.modules.stamina.treasure import interaction_key_visible, prompt_visible
 from cloud_nte.runtime.browser import TaskError
 
 
@@ -65,13 +71,18 @@ def _distant_coal():
             for s in (.35, .42, .50, .60, .72, .86, 1.03, 1.16, 1.35, 1.6) for image in images]
 
 
-def _candidate(frame, *, full_view=False):
+def _candidate(frame, *, full_view=False, region=None, clipped_edge=False):
     model = detector()
     _, _, height, width = map(int, model.input().shape)
     x0, x1 = round(0.098437 * frame.width), round(0.896094 * frame.width)
     y0, y1 = round(0.104167 * frame.height), round(0.894444 * frame.height)
     if full_view:
         x0, y0, x1, y1 = 0, 0, frame.width, frame.height
+    if region is not None:
+        x0, y0, x1, y1 = (
+            round(value * extent)
+            for value, extent in zip(region, (frame.width, frame.height, frame.width, frame.height))
+        )
     crop = frame.pixels[y0:y1, x0:x1].copy()
     ch, cw = crop.shape[:2]
 
@@ -97,14 +108,34 @@ def _candidate(frame, *, full_view=False):
     blob = cv2.dnn.blobFromImage(canvas, 1 / 255, swapRB=True)
     predictions = model(blob)[model.output()][0]
     scores = predictions[4]
+    if region is not None:
+        cx, cy, box_w, box_h = predictions[:4]
+        frame_x = ((cx - left) / scale + x0) / frame.width
+        frame_y = ((cy - top) / scale + y0) / frame.height
+        box_width = box_w / (scale * frame.width)
+        box_height = box_h / (scale * frame.height)
+        within_crop = (left <= cx) & (cx < left + w) & (top <= cy) & (cy < top + h)
+        if clipped_edge:
+            # A close drop can fill a large box beyond the edge of the image.
+            # This candidate only supplies a bearing for a short camera turn.
+            clipped = (((.025 <= frame_x) & (frame_x <= .10) & (frame_x - box_width / 2 <= .015))
+                       | ((.90 <= frame_x) & (frame_x <= .975) & (frame_x + box_width / 2 >= .985)))
+            valid = (within_crop & clipped & (.31 <= frame_y) & (frame_y <= .74)
+                     & (.065 <= box_width) & (box_width <= .29) & (.09 <= box_height) & (box_height <= .45))
+        else:
+            # Exclude large scenery and foreground before ranking distant coal.
+            valid = (within_crop & (.10 < frame_x) & (frame_x < .86) & (.14 < frame_y) & (frame_y <= .66)
+                     & (0 < box_width) & (box_width <= .105) & (0 < box_height) & (box_height <= .18))
+        scores = np.where(valid, scores, -1.)
     idx = int(np.argmax(scores))
-    if scores[idx] < (0.35 if full_view else 0.5):
-        return _coal_candidate(frame) if full_view else None
+    minimum = .65 if clipped_edge else (.15 if region is not None else (.35 if full_view else .5))
+    if scores[idx] < minimum:
+        return _coal_candidate(frame) if full_view and region is None else None
     x, y, bw, bh = predictions[:4, idx]
     if not (left <= x < left + w and top <= y < top + h and bw > 0 and bh > 0):
         return None
     return TextHit(
-        "boss_claim",
+        "boss_claim_edge" if clipped_edge else ("boss_claim_tile" if region is not None else "boss_claim"),
         float(scores[idx]),
         float(((x - left) / scale + x0) / frame.width),
         float(((y - top) / scale + y0) / frame.height),
@@ -129,6 +160,8 @@ def in_weekly_arena(frame):
 
 
 WEEKLY_REWARD_PROMPTS = (*REWARD_PROMPTS, "炭团的谢礼")
+WEEKLY_REWARD_TURN_DWELL = .65
+MORPHIX_TILE_DELAY = 6.0
 
 
 async def weekly_prompt(game):
@@ -144,6 +177,29 @@ def _valid_drop(hit):
     )
 
 
+def _edge_drop(hit):
+    return bool(
+        hit and ((hit.text == "boss_claim" and hit.score >= .78)
+                 or (hit.text == "boss_claim_edge" and hit.score >= .65))
+        and (.025 <= hit.x <= .10 or .86 <= hit.x <= .975)
+        and .31 <= hit.y <= .74
+    )
+
+
+def _tile_drop(frame):
+    regions = ((.09, .24, .58, .75), (.42, .24, .90, .75))
+    hits = (_candidate(frame, region=region) for region in regions)
+    return max((hit for hit in hits if _valid_drop(hit)), key=lambda hit: hit.score, default=None)
+
+
+def _clipped_edge_drop(frame):
+    gray = cv2.resize(cv2.cvtColor(frame.pixels, cv2.COLOR_BGR2GRAY), (480, 270), interpolation=cv2.INTER_AREA)
+    sides = ((gray[96:170, :62], (0, .32, .25, .80)), (gray[96:170, -62:], (.75, .32, 1, .80)))
+    hits = [_candidate(frame, region=region, clipped_edge=True) for band, region in sides
+            if (band < 27).mean() >= .09]
+    return max((hit for hit in hits if _edge_drop(hit)), key=lambda hit: hit.score, default=None), len(hits)
+
+
 def reward_drop_visible(frame):
     return in_weekly_arena(frame) and _valid_drop(locate_reward(frame))
 
@@ -154,7 +210,7 @@ def _drop_patch(gray, hit):
     return gray[max(0,y-h):y+h, max(0,x-w):x+w].copy()
 
 
-def _track_drop(gray, patch, hit):
+def _track_drop(gray, patch, hit, *, min_score=.69):
     x, y = round(hit.x*960), round(hit.y*540)
     h, w = patch.shape
     left, top = max(65, x-w//2-75), max(65, y-h//2-43)
@@ -166,19 +222,152 @@ def _track_drop(gray, patch, hit):
         if th > area.shape[0] or tw > area.shape[1]:
             continue
         _, score, _, (dx, dy) = cv2.minMaxLoc(cv2.matchTemplate(area, template, cv2.TM_CCOEFF_NORMED))
-        if score >= .69 and (best is None or score > best.score):
+        if score >= min_score and (best is None or score > best.score):
             best = TextHit("tracked_coal", score, (left+dx+tw/2)/960, (top+dy+th/2)/540,
                            tw/(.84*960), th/(.84*540))
     return best
 
 
-async def approach_weekly_reward(game, *, timeout=60, search_timeout=120):
+def _morphix_center_direction(frame):
+    # In this arena the outer red floor surrounds the gold-painted middle.
+    # Check the nearby floor as well as the paint farther ahead before strafing.
+    view = cv2.resize(frame.pixels, (480, 270), interpolation=cv2.INTER_AREA)
+    hue, saturation, value = cv2.split(cv2.cvtColor(view, cv2.COLOR_BGR2HSV))
+    gold = (13 <= hue) & (hue <= 39) & (saturation >= 85) & (value >= 112)
+    red = ((hue <= 9) | (hue >= 165)) & (saturation >= 80) & (value >= 38)
+    feet = np.s_[210:232, 215:265]
+    wood = ((hue <= 43) | (hue >= 155)) & (saturation >= 24) & (value >= 22)
+    sky = (84 <= hue) & (hue <= 129) & (saturation >= 30) & (value >= 85)
+    if gold[feet].mean() < .18 and red[feet].mean() < .40:
+        # From the outer boards the painted center can also be straight ahead.
+        # Require the broad paint on both sides of the avatar and unbroken floor
+        # in both flanks of the forward lane before taking a bounded step.
+        paint = gold | (red & (saturation >= 100) & (value >= 70))
+        center = [paint[110:150, x:x + 36].mean() for x in (157, 194, 247, 285)]
+        boards = wood | ((112 <= hue) & (hue <= 154) & (value <= 88))
+        lanes = [boards[y:y + 20, x:x + 40].mean()
+                 for x in (159, 279) for y in (152, 176, 200)]
+        if min(center) >= .18 and np.mean(center) >= .28 and min(lanes) >= .82:
+            return "w"
+    if wood[feet].mean() >= .45:
+        # The outer boards can be too dark for the painted-floor test. If one
+        # side opens into the sky, move only across a continuous lane away from it.
+        left_sky = sky[170:222, 70:205].mean()
+        right_sky = sky[170:222, 270:405].mean()
+        for key, start, own_sky, opposite_sky in (
+            ("a", 70, left_sky, right_sky), ("d", 270, right_sky, left_sky),
+        ):
+            if own_sky <= .06 and opposite_sky >= .32:
+                lane = wood[185:229, start:start + 135]
+                if min(part.mean() for part in np.hsplit(lane, 3)) >= .70:
+                    return key
+    if red[feet].mean() < .50 or gold[feet].mean() > .18:
+        return None
+    left = gold[150:188, 35:150].mean()
+    right = gold[150:188, 325:425].mean()
+    if max(left, right) < .40 or abs(left - right) < .28:
+        return None
+    direction, lanes = ("a", (70, 115, 160, 205)) if left > right else ("d", (270, 315, 360, 405))
+    floor = red | gold
+    if min(floor[185:229, x1:x2].mean() for x1, x2 in zip(lanes, lanes[1:])) < .70:
+        return None
+    return direction
+
+
+def _debtor_reposition_direction(frame):
+    # In this arena the green tatami panels show where a lateral step has room.
+    view = cv2.resize(frame.pixels, (480, 270), interpolation=cv2.INTER_AREA)
+    hue, saturation, value = cv2.split(cv2.cvtColor(view, cv2.COLOR_BGR2HSV))
+    tatami = (33 <= hue) & (hue <= 89) & (saturation >= 18) & (value >= 50)
+    boards = (88 <= hue) & (hue <= 135) & (saturation >= 20) & (value >= 15)
+    railing = ((hue <= 22) | (hue >= 169)) & (saturation >= 65) & (value >= 40)
+    front, behind = np.s_[149:204, 77:401], np.s_[201:241, 77:401]
+    # A nearby rail and its dark walkway span the foreground. Backing away
+    # from the rail stays within the visible aisle or the adjacent tatami.
+    if (min(part.mean() for part in np.hsplit(railing[88:201, 77:401], 3)) >= .07
+            and min(part.mean() for part in np.hsplit(boards[front], 3)) >= .35
+            and min(part.mean() for part in np.hsplit((tatami | boards)[behind], 3)) >= .60):
+        return "s"
+    underfoot = tatami[211:232, 210:268].mean()
+    if not .30 <= underfoot <= .60:
+        return None
+    right = tatami[184:225, 270:405]
+    if min(lane.mean() for lane in np.hsplit(right, 3)) < .68:
+        return None
+    return "d"
+
+
+def _debtor_view_points_down(frame):
+    view = cv2.resize(frame.pixels, (480, 270), interpolation=cv2.INTER_AREA)
+    hue, saturation, value = cv2.split(cv2.cvtColor(view, cv2.COLOR_BGR2HSV))
+    tatami = (33 <= hue) & (hue <= 89) & (saturation >= 18) & (value >= 43)
+    return max(tatami[20:55, 95:212].mean(), tatami[20:55, 270:405].mean()) >= .40
+
+
+async def _raise_debtor_view(game):
+    previous = None
+    raised = 0
+    for _ in range(3):
+        frame = await game.frame(fresh=True)
+        if (not in_weekly_arena(frame) or interaction_key_visible(frame)
+                or prompt_visible(frame) or not _debtor_view_points_down(frame)):
+            break
+        if previous is None or frame.captured_at <= previous:
+            previous = frame.captured_at
+            continue
+        previous = frame.captured_at
+        await game.checkpoint()
+        if not await move_camera_trusted(game, 0, -.35):
+            break
+        raised += 1
+        game.current = None
+        if raised == 1:
+            game.ctx.log("讨债人镜头仍朝向脚下，抬起视角后重新核对场地")
+    return raised
+
+
+async def _reposition_for_weekly_search(game, target_name, direction_reader, frame):
+    direction = direction_reader(frame)
+    if direction is None:
+        return None
+    fresh = await game.frame(fresh=True)
+    if (fresh.captured_at <= frame.captured_at or not in_weekly_arena(fresh)
+            or interaction_key_visible(fresh) or prompt_visible(fresh)
+            or direction_reader(fresh) != direction):
+        return None
+    await game.checkpoint()
+    movement = {"s": "后撤", "w": "向场地中间走", "a": "横移", "d": "横移"}[direction]
+    game.ctx.log(f"{target_name} 已确认{direction.upper()}方向有连续地面，{movement}后重新找领奖")
+    await game.browser.input.hold(direction, {"s": 1.55, "w": 1.9}.get(direction, 2.15))
+    game.current = None
+    if direction == "s":
+        arrived = await game.frame(fresh=True)
+        if in_weekly_arena(arrived) and not (interaction_key_visible(arrived) or prompt_visible(arrived)):
+            await game.tap(.5, .5, button="middle", settle=.35)
+    return direction
+
+
+async def approach_weekly_reward(game, *, target_name=None, timeout=60, search_timeout=120):
+    direction_reader = {"墨菲克斯": _morphix_center_direction, "讨债人": _debtor_reposition_direction}.get(target_name)
+    pitch_adjustments = await _raise_debtor_view(game) if target_name == "讨债人" else 0
     previous = None
     full_view = False
     patch = anchor = None
     tracked_frames = 0
+    fast_tracks = detector_reads = tile_reads = tile_matches = clipped_reads = clipped_matches = 0
 
     missing_hud = 0
+    zoom_after_reposition = False
+    early_tile_at = time.monotonic() + MORPHIX_TILE_DELAY if target_name == "墨菲克斯" else float("inf")
+
+    async def reposition(frame):
+        nonlocal previous, full_view, patch, anchor, tracked_frames, zoom_after_reposition
+        direction = await _reposition_for_weekly_search(game, target_name, direction_reader, frame)
+        if direction:
+            previous = patch = anchor = None
+            full_view, tracked_frames = False, 0
+            zoom_after_reposition = target_name == "墨菲克斯"
+        return direction
 
     def check_arena(frame):
         nonlocal missing_hud
@@ -189,56 +378,112 @@ async def approach_weekly_reward(game, *, timeout=60, search_timeout=120):
 
     async def locate(frame):
         nonlocal previous, full_view, patch, anchor, tracked_frames
+        nonlocal fast_tracks, detector_reads, tile_reads, tile_matches, clipped_reads, clipped_matches
+        locate.turn_only = False
+        gray = None
+        if patch is not None:
+            gray = cv2.resize(cv2.cvtColor(frame.pixels, cv2.COLOR_BGR2GRAY), (960, 540))
+        if patch is not None and tracked_frames < 3:
+            tracked = _track_drop(gray, patch, anchor, min_score=.84)
+            if (_valid_drop(tracked) and abs(tracked.x - anchor.x) <= .05
+                    and abs(tracked.y - anchor.y) <= .045):
+                anchor = tracked
+                tracked_frames += 1
+                fast_tracks += 1
+                locate.pending = False
+                return tracked
         if not full_view:
+            detector_reads += 1
             hit = await asyncio.to_thread(locate_reward, frame)
-            if not _valid_drop(hit):
-                hit = None
-            full_view = hit is None
-            locate.pending = full_view
-            if not hit and patch is None:
-                return None
+            full_view = not _valid_drop(hit)
         else:
+            hit = None
+        if full_view:
+            detector_reads += 1
             hit = await asyncio.to_thread(_candidate, frame, full_view=True)
-        # Keep scanning in full_view once active; weekly best.xml expects the full 16:9 frame.
-        # Resetting back to full_view=False on misses doubled per-cycle detection latency.
-        gray = (cv2.resize(cv2.cvtColor(frame.pixels, cv2.COLOR_BGR2GRAY), (960, 540))
-                if hasattr(frame, "pixels") else None)
-        if not _valid_drop(hit):
+        # A clipped detection can recover the bearing. Approach still requires
+        # a centered observation after the turn.
+        edge = _edge_drop(hit)
+        if not (_valid_drop(hit) or edge) and (
+            zoom_after_reposition or getattr(locate, "wide_scan", False) or time.monotonic() >= early_tile_at
+        ):
+            if not tile_reads and target_name == "墨菲克斯" and getattr(game, "ctx", None):
+                game.ctx.log("墨菲克斯全图尚未确认炭团，分区放大并复核两帧")
+            tile_reads += 1
+            detector_reads += 2
+            hit = await asyncio.to_thread(_tile_drop, frame)
+            if hit is None and target_name == "墨菲克斯" and hasattr(frame, "pixels"):
+                hit, reads = await asyncio.to_thread(_clipped_edge_drop, frame)
+                clipped_reads += reads
+                detector_reads += reads
+                edge = _edge_drop(hit)
+        if not (_valid_drop(hit) or edge):
             previous = None
             locate.pending = False
             if patch is not None and tracked_frames < 8:
                 tracked_frames += 1
                 tracked = _track_drop(gray, patch, anchor)
-                if tracked:
+                if _valid_drop(tracked):
                     anchor = tracked
                     return tracked
             return None
         stable = previous and abs(previous.x-hit.x) < .025 and abs(previous.y-hit.y) < .035
-        if anchor is not None and tracked_frames < 8:
+        if hit.text == "boss_claim_tile":
+            # The same bearing must be visible on both frames, with at least
+            # one usable score. A single weak tile cannot send movement.
+            paired = stable and previous.text == hit.text
+            enough = paired and max(previous.score, hit.score) >= .30
+            if not enough:
+                previous = hit
+                locate.pending = hit.score >= .30 and not paired
+                return None
+            tile_matches += 1
+        if not edge and anchor is not None and tracked_frames < 8:
             stable = stable or (abs(anchor.x-hit.x) < .04 and abs(anchor.y-hit.y) < .04)
         previous = hit
-        locate.pending = (hit.text == "coal_stack" or hit.score < .5) and not stable
-        if not locate.pending and gray is not None:
+        locate.pending = (edge or hit.text == "coal_stack" or hit.score < .5) and not stable
+        if locate.pending:
+            return None
+        if edge:
+            locate.turn_only = True
+            if hit.text == "boss_claim_edge":
+                clipped_matches += 1
+        elif hasattr(frame, "pixels"):
+            if gray is None:
+                gray = cv2.resize(cv2.cvtColor(frame.pixels, cv2.COLOR_BGR2GRAY), (960, 540))
             patch, anchor, tracked_frames = _drop_patch(gray, hit), hit, 0
-        return None if locate.pending else hit
+        return hit
 
-    return await approach_marker(
-        game,
-        locate,
-        weekly_prompt,
-        timeout=timeout,
-        search_timeout=search_timeout,
-        error_code="weekly_reward_unreachable",
-        confirm_twice=True,
-        sweep_when_lost=True,
-        short_sweep=True,
-        align_offcenter=True,
-        fine_turn_fraction=.016,
-        shoulder_offset=.16,
-        reward_sweep=True,
-        near_y=0.76,
-        near_bottom_y=0.83,
-        near_lease=0.32,
-        default_lease=2.4,
-        check_scene=check_arena,
-    )
+    try:
+        return await approach_marker(
+            game,
+            locate,
+            weekly_prompt,
+            timeout=timeout,
+            search_timeout=search_timeout,
+            error_code="weekly_reward_unreachable",
+            confirm_twice=True,
+            sweep_when_lost=True,
+            short_sweep=True,
+            align_offcenter=True,
+            fine_turn_fraction=.016,
+            shoulder_offset=.16,
+            reward_sweep=True,
+            tracked_bearing_turn=True,
+            near_y=0.76,
+            near_bottom_y=0.83,
+            near_lease=0.32,
+            default_lease=2.4,
+            check_scene=check_arena,
+            reposition_from_edge=reposition if direction_reader else None,
+            reward_turn_dwell=WEEKLY_REWARD_TURN_DWELL,
+            retry_reward_sweep=True,
+        )
+    finally:
+        report = getattr(game, "treasure_navigation_performance", None)
+        if isinstance(report, dict):
+            report.update(weekly_fast_tracks=fast_tracks, weekly_detector_reads=detector_reads,
+                          weekly_tile_reads=tile_reads, weekly_tile_matches=tile_matches,
+                          weekly_clipped_reads=clipped_reads, weekly_clipped_matches=clipped_matches)
+            if target_name == "讨债人":
+                report["weekly_pitch_adjustments"] = pitch_adjustments

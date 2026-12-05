@@ -4,12 +4,14 @@ import threading
 import time
 from datetime import datetime
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from queue import SimpleQueue
 from urllib.parse import parse_qs
+from uuid import uuid4
 
 import pytest
 from sqlalchemy import select
 
-from cloud_nte.core.models import Account, NotificationDelivery, Run, RunEvent
+from cloud_nte.core.models import Account, NotificationDelivery, Run, RunEvent, Schedule
 from cloud_nte.orchestration import notifications
 from cloud_nte.runtime import notifications as transport
 from tests.test_sharing import share
@@ -23,6 +25,62 @@ FIELDS = {
     "status": "succeeded",
     "run_id": "sample",
 }
+
+
+async def test_scheduled_slot_notifies_once_with_all_modules_at_run_end(client, account, monkeypatch):
+    ctrl = client.app.state.controller
+    account_path = f"/api/v1/accounts/{account['id']}"
+    assert client.put(f"{account_path}/notifications", json={
+        "mode": "custom", "channels": ["webhook"], "webhook_url": "https://receiver.test/report",
+        "events": ["succeeded", "partial"],
+    }).is_success
+    plan_path = f"{account_path}/week-plan"
+    week = client.get(plan_path).json()
+    draft = {key: week[key] for key in ("timezone", "revision", "module_defaults")}
+    draft["slots"] = [{
+        "id": uuid4().hex, "name": "早间日常", "weekday": 1, "time": "08:00",
+        "automatic": True, "defaults": week["base"],
+        "modules": [{"kind": "mail"}, {"kind": "coffee"}],
+    }]
+    response = client.put(plan_path, json=draft)
+    assert response.is_success, response.text
+
+    delivered = []
+
+    def deliver(channel, config, fields):
+        delivered.append(fields["report"])
+        return True, "已受理"
+
+    monkeypatch.setattr(notifications, "deliver", deliver)
+    with ctrl.sessions.begin() as db:
+        schedule = db.scalars(select(Schedule)).one()
+        ctrl.schedules_due(db, schedule.next_run_at)
+        run = db.scalars(select(Run)).one()
+        assert run.source == "schedule"
+        run.status, run.started_at = "running", time.time()
+        run_id, modules = run.id, run.config_snapshot["plan"]["modules"]
+
+    events = SimpleQueue()
+    expected = []
+    for module, status in zip(modules, ("succeeded", "partial"), strict=True):
+        expected.append((module["id"], status))
+        events.put({
+            "type": "step_result", "message": "模块结束", "recorded_at": time.time(),
+            "details": {"step": module["kind"], "module_id": module["id"], "status": status},
+        })
+        with ctrl.sessions.begin() as db:
+            ctrl.drain_events(db, db.get(Run, run_id), {"events": events})
+            assert db.get(NotificationDelivery, (run_id, "webhook")) is None
+        await notifications.dispatch_notifications(ctrl.sessions)
+        assert delivered == []
+
+    with ctrl.sessions.begin() as db:
+        ctrl.finish(db, db.get(Run, run_id), {"status": "partial", "message": "时段结束"})
+    await notifications.dispatch_notifications(ctrl.sessions)
+    await notifications.dispatch_notifications(ctrl.sessions)
+    report, = delivered
+    assert (report["run_id"], report["task"], report["status"]) == (run_id, "早间日常", "partial")
+    assert [(step["module_id"], step["status"]) for step in report["steps"]] == expected
 
 
 async def test_webhook_report_keeps_this_runs_balance_and_individual_receipt_times(client, account, monkeypatch):

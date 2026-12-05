@@ -8,7 +8,6 @@ from cloud_nte.game.modules.stamina import diagnostics as acceptance
 from cloud_nte.planning.routine import FarmTarget, RoutineConfig
 from cloud_nte.runtime.browser import TaskError
 
-
 F_PRESS = [{"type": "keydown", "key": "f"}, {"type": "keyup", "key": "f"}]
 
 
@@ -435,6 +434,26 @@ async def test_hunter_preserves_combat_when_dialog_approach_fails(setup, monkeyp
     assert result["combat"]["cleared"] and result["combat_seconds"] == 7
     assert not result["claim_submitted"] and result["failed_phase"] == "reward_dialog"
     assert hunter_probe.await_args.kwargs["open_reward"] is False
+
+
+async def test_hunter_entry_failure_does_not_count_as_combat(setup, monkeypatch):
+    from cloud_nte.game.modules.stamina import hunter, hunter_combat
+
+    game, clock, _ = setup
+
+    async def miss_entry(*args, **kwargs):
+        clock.now += 12
+        raise TaskError("hunter_entry_timeout", "未确认无首铁驭交互")
+
+    monkeypatch.setattr(hunter_combat, "combat_probe", miss_entry)
+    monkeypatch.setattr(hunter, "retreat", AsyncMock())
+    with pytest.raises(TaskError) as error:
+        await acceptance.probe(game, FarmTarget(category="hunter", target_name="无首铁驭"),
+                               RoutineConfig(), rehearse=True)
+
+    result = error.value.details["acceptance"]
+    assert result["failed_phase"] == "entry" and result["combat_seconds"] == 0
+    assert "combat_started" not in result["phase_clock"] and result["returned_to_map"]
 
 
 async def test_hunter_rehearsal_keeps_arena_on_reward_timeout(setup, monkeypatch):

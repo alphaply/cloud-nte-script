@@ -383,7 +383,7 @@ def _marker_metres(marker, label):
     return None
 
 
-async def waypoint_distance(game, frame, marker, tracker=None):
+async def waypoint_distance(game, frame, marker, tracker=None, *, enhance_small_text=False):
     """Read the small distance crop from the supplied frame, even if video advances."""
     left = max(0, round((marker.x - 0.029) * frame.width))
     right = min(frame.width, round((marker.x + 0.029) * frame.width))
@@ -392,20 +392,27 @@ async def waypoint_distance(game, frame, marker, tracker=None):
     if right <= left or bottom <= top:
         return None
     crop = frame.pixels[top:bottom, left:right]
-    scale = max(1, 1920 / frame.width)
+    scale = max(1, (2880 if enhance_small_text else 1920) / frame.width)
     if scale > 1:
         crop = cv2.resize(crop, None, fx=scale, fy=scale, interpolation=cv2.INTER_CUBIC)
-    started = time.perf_counter()
-    result = await asyncio.to_thread(game.vision.text, crop)
-    if tracker is not None:
-        tracker.distance_checks += 1
-        tracker.distance_ms += (time.perf_counter() - started) * 1000
-    for text, score, box in zip(result["texts"], result["scores"], result["boxes"]):
-        x = (sum(point[0] for point in box) / len(box) / scale + left) / frame.width
-        y = (sum(point[1] for point in box) / len(box) / scale + top) / frame.height
-        metres = _marker_metres(marker, TextHit(text, score, x, y, 0, 0))
-        if metres is not None:
-            return metres
+    crops = (crop,)
+    if enhance_small_text:
+        gray = cv2.cvtColor(crop, cv2.COLOR_BGR2GRAY)
+        normalized = cv2.normalize(gray, None, 0, 255, cv2.NORM_MINMAX)
+        _, white_text = cv2.threshold(gray, 159, 255, cv2.THRESH_BINARY)
+        crops = tuple(cv2.cvtColor(image, cv2.COLOR_GRAY2BGR) for image in (normalized, white_text))
+    for variant in crops:
+        started = time.perf_counter()
+        result = await asyncio.to_thread(game.vision.text, variant)
+        if tracker is not None:
+            tracker.distance_checks += 1
+            tracker.distance_ms += (time.perf_counter() - started) * 1000
+        for text, score, box in zip(result["texts"], result["scores"], result["boxes"]):
+            x = (sum(point[0] for point in box) / len(box) / scale + left) / frame.width
+            y = (sum(point[1] for point in box) / len(box) / scale + top) / frame.height
+            metres = _marker_metres(marker, TextHit(text, score, x, y, 0, 0))
+            if metres is not None:
+                return metres
     return None
 
 

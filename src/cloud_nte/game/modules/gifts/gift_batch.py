@@ -65,7 +65,12 @@ async def close_batch(game):
 
 
 async def try_batch(game, target, before, slot, quantity, pending):
-    from cloud_nte.game.modules.gifts.gifts import confirm_gift_debit, icon_image, select_gift
+    from cloud_nte.game.modules.gifts.gifts import (
+        confirm_gift_debit,
+        decline_rare_gift,
+        icon_image,
+        select_gift,
+    )
 
     limit = min(pending, before["daily"], before["character"], quantity - target.inventory_reserve)
     if before["special"] or limit < 2:
@@ -89,11 +94,16 @@ async def try_batch(game, target, before, slot, quantity, pending):
     if await proposal_count(game, reference, limit) != count:
         raise TaskError("gift_batch_proposal_changed", "批量礼物方案仍在变化，停止发送")
     await game.click_text("赠送", (0.42, 0.81, 0.16, 0.07), settle=1)
+    rare = await decline_rare_gift(game)
     # Some game versions keep this dialog after submission. Closing it only
     # reveals the original counters; the send itself is never repeated.
     if await game.find("批量赠送", TITLE, fresh=True):
         await close_batch(game)
     await game.wait_text("角色喜爱", (0.6, 0.27, 0.25, 0.07), timeout=12)
-    await select_gift(game, slot, target.character)
+    restored = await select_gift(game, slot, target.character)
+    if rare:
+        if restored != before:
+            raise TaskError("gift_count_changed", "取消稀有批量礼物后次数变化，已暂停赠礼")
+        raise TaskError("gift_rare_prompt", "已取消稀有批量礼物，保留赠礼次数")
     receipt = await confirm_gift_debit(game, target, before, count)
     return {**receipt, "delivery": "batch"}

@@ -72,7 +72,7 @@ async def test_batch_submission_is_single_and_fallback_happens_only_before_send(
         frame=AsyncMock(return_value=frame),
         click_text=AsyncMock(),
         tap=AsyncMock(),
-        find=AsyncMock(return_value=True),
+        find=AsyncMock(side_effect=lambda label, *args, **kwargs: label == "批量赠送"),
         wait_text=AsyncMock(),
         ctx=SimpleNamespace(log=Mock()),
     )

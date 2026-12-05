@@ -18,6 +18,7 @@ from cloud_nte.game.modules.stamina.hunter_combat import (
     health_fill,
 )
 from cloud_nte.planning.routine import FarmTarget
+from cloud_nte.runtime.browser import TaskError
 
 
 @pytest.mark.parametrize(
@@ -45,8 +46,10 @@ async def test_hunter_approach_releases_before_opening_the_named_portal(
     async def key_up(key):
         events.append(f"up:{key}")
 
-    async def open_portal(game, observer, info, *, diagnostic):
+    async def open_portal(game, observer, info, *, diagnostic, approach_keys=()):
         assert info["target_name"] == target and diagnostic
+        if target == "无首铁驭":
+            assert approach_keys == ("w", "d")
         events.append("open")
 
     frames = iter(range(1, 30))
@@ -71,6 +74,64 @@ async def test_hunter_approach_releases_before_opening_the_named_portal(
     observer = SimpleNamespace(read_encounter=AsyncMock(return_value=None))
     await hunter_combat.approach_hunter(game, observer, {"target_name": target}, diagnostic=True)
     assert events == expected
+
+
+@pytest.mark.parametrize("approach_keys", [(), ("w", "d")])
+async def test_rider_checks_the_keycap_after_reading_the_name(monkeypatch, approach_keys):
+    from cloud_nte.game.modules.stamina import reward_navigation
+
+    hit = TextHit("无首铁驭", .99, .65, .546, .04, .025)
+    browser = SimpleNamespace(input=SimpleNamespace(release=AsyncMock()))
+    game = SimpleNamespace(
+        browser=browser, ctx=SimpleNamespace(log=Mock()), find=AsyncMock(return_value=hit),
+        frame=AsyncMock(side_effect=[False, True]), press=AsyncMock(),
+        capture_evidence=AsyncMock(), map_ready=AsyncMock(return_value=True),
+    )
+    observer = SimpleNamespace(read_encounter=AsyncMock(return_value=True))
+    monkeypatch.setattr(hunter_combat, "interaction_key_visible", bool)
+    reverse = AsyncMock()
+    monkeypatch.setattr(reward_navigation, "reverse_reward_step", reverse)
+    info = {"target_name": "无首铁驭"}
+
+    if approach_keys:
+        await hunter_combat.enter_hunter_portal(game, observer, info, diagnostic=True, approach_keys=approach_keys)
+        reverse.assert_awaited_once_with(game, approach_keys, .35)
+        game.press.assert_awaited_once_with("f", settle=.7)
+        assert game.find.await_count == 2
+    else:
+        with pytest.raises(TaskError, match="交互已消失"):
+            await hunter_combat.enter_hunter_portal(game, observer, info, diagnostic=True)
+        reverse.assert_not_awaited()
+        game.press.assert_not_awaited()
+
+
+async def test_rider_waits_in_place_when_the_named_strip_precedes_the_keycap(monkeypatch):
+    from cloud_nte.game.modules.stamina import reward_navigation
+
+    pixels = np.zeros((540, 960, 3), np.uint8)
+    pixels[287:303, 585:702] = (83, 35, 119)
+    strip = SimpleNamespace(pixels=pixels, keycap=False)
+    empty = SimpleNamespace(pixels=np.zeros_like(pixels), keycap=False)
+    ready = SimpleNamespace(pixels=pixels, keycap=True)
+    assert hunter_combat.rider_portal_hint(strip)
+    assert not hunter_combat.rider_portal_hint(empty)
+    monkeypatch.setattr(hunter_combat, "interaction_key_visible", lambda frame: frame.keycap)
+    reverse = AsyncMock()
+    monkeypatch.setattr(reward_navigation, "reverse_reward_step", reverse)
+    game = SimpleNamespace(
+        browser=SimpleNamespace(input=SimpleNamespace(release=AsyncMock())),
+        ctx=SimpleNamespace(log=Mock()),
+        frame=AsyncMock(side_effect=[strip, ready]),
+        find=AsyncMock(return_value=TextHit("无首铁驭", .95, .65, .546, .04, .025)),
+        press=AsyncMock(),
+    )
+    observer = SimpleNamespace(read_encounter=AsyncMock(return_value=True))
+
+    await hunter_combat.enter_hunter_portal(game, observer, {"target_name": "无首铁驭"},
+                                           diagnostic=True, approach_keys=("w", "d"))
+
+    game.press.assert_awaited_once_with("f", settle=.7)
+    reverse.assert_not_awaited()
 
 
 async def test_hunter_guide_pairs_artwork_title_with_travel_button_and_ignores_level():
@@ -193,6 +254,29 @@ async def test_missing_boss_without_containment_is_not_reported_as_victory():
     assert observer.error.code == "hunter_result_unconfirmed"
     assert not observer.gate
     game.capture_evidence.assert_awaited_once_with("hunter_result_unconfirmed")
+
+
+@pytest.mark.parametrize("inside,party_usable,expected", [
+    (True, (True, True, True, True), "boss_reward_waypoint"),
+    (False, (True, True, True, True), None),
+    (True, (None, True, True, True), None),
+])
+async def test_hunter_clear_can_read_drop_with_ambiguous_active_portrait(monkeypatch, inside, party_usable, expected):
+    frame = SimpleNamespace(pixels=np.zeros((540, 960, 3), np.uint8), width=960, height=540, captured_at=10.)
+    scan = Mock(return_value={"texts": [], "boxes": [], "scores": []})
+    game = SimpleNamespace(frame=AsyncMock(return_value=frame), ctx=SimpleNamespace(artifact_dir=None),
+                           vision=SimpleNamespace(text=scan))
+    observer = HunterObserver(game, "海囚")
+    observer.hud = SimpleNamespace(active_slot=None, health_ratio=.89, observed_at=9.8, party_usable=party_usable)
+    observer.encounter.missing_since = 1.
+    relax = AsyncMock(return_value=TextHit("boss_treasure", .86, .118, .44, .015, .022))
+    monkeypatch.setattr(hunter_combat, "hunter_arena_visible", lambda _: inside)
+    monkeypatch.setattr(hunter_combat, "interaction_key_visible", lambda _: False)
+    monkeypatch.setattr(hunter_combat, "verified_relaxed_drop", relax)
+    monkeypatch.setattr(hunter_combat, "reward_waypoint", Mock(return_value=relax.return_value))
+
+    assert await observer.read_end() == (10., expected)
+    assert observer.end_ocr_skipped == int(expected is not None)
 
 
 async def test_containment_signal_separately_confirms_defeated_boss():

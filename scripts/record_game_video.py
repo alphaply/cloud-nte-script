@@ -69,9 +69,11 @@ def _write_preview_video(viewer, path, origin, stop, ready):
 
 
 @asynccontextmanager
-async def record_game_round(game, name, video_name, *, required=True, start_on_input=False, viewer=None):
+async def record_game_round(
+    game, name, video_name, *, required=True, start_on_input=False, viewer=None, output_root=None
+):
     """Capture the game video track and timestamp presented frames and DOM input on one clock."""
-    folder = game.ctx.artifact_dir / name
+    folder = (output_root or game.ctx.artifact_dir) / name
     folder.mkdir(parents=True)
     done = asyncio.Event()
     ready = asyncio.get_running_loop().create_future()

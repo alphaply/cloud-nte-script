@@ -116,3 +116,8 @@ class BagelJournal:
             self.data["posts"].setdefault(pending["post"], {})[kind] = "confirmed"
         self.data["pending"] = None
         await self.save()
+
+    async def mark_unpublished(self):
+        self.data["last_unpublished"] = {**self.data["pending"], "checked_at": time.time()}
+        self.data["pending"] = None
+        await self.save()

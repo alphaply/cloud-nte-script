@@ -38,7 +38,21 @@ async def read_allowance(game) -> int:
     await game.click_text("异象巡礼", GUIDE_DOMAIN_TABS)
     for attempt in range(3):
         hits = await game.texts((0.41, 0.195, 0.3, 0.065), fresh=True)
-        count = parse_allowance([hit.text for hit in hits if hit.score >= 0.8])
+        texts = [hit.text for hit in hits if hit.score >= 0.8]
+        count = parse_allowance(texts)
+        if count is None:
+            # Some clients render an untranslated heading and OCR reads 0 as O.
+            # The icon to its left can merge with the opening bracket. Read the
+            # text band alone before accepting that counter on the named tab.
+            pattern = r"<?MISSINGSTRINGTABLEENTRY>([0-3O])/3"
+            placeholder = re.fullmatch(pattern, normalized_text("".join(texts)).upper())
+            if not placeholder:
+                band = await game.texts((.43, .21, .27, .042))
+                placeholder = re.fullmatch(pattern, normalized_text("".join(
+                    hit.text for hit in band if hit.score >= .85
+                )).upper())
+            if placeholder and await game.find("异象巡礼", (.10, .724, .28, .083), score=.85):
+                count = int(placeholder[1].replace("O", "0"))
         if count is not None:
             observe_resource(game, "weekly_remaining", count, 3, "weekly_guide")
             await game.capture_evidence("weekly_allowance")
@@ -108,7 +122,7 @@ async def open_entry(game, info, remaining, *, allow_zero=False):
     for attempt in range(3):
         if attempt:
             await asyncio.sleep(.25)
-        hits = await game.texts((0.83, 0.82, 0.07, 0.06), fresh=True)
+        hits = await game.texts((0.83, 0.82, 0.07, 0.06), fresh=attempt > 0)
         costs = [int(m[1]) for hit in hits if hit.score >= .85
                  and (m := re.fullmatch(r"[xX×](\d{1,3})", normalized_text(hit.text)))]
         if costs and costs != [60]:
@@ -309,9 +323,16 @@ async def weekly_round(game, target, config, ledger, before_allowance):
     from cloud_nte.game.common.navigation import goto_domain, read_stamina
     from cloud_nte.game.modules.stamina.catalog import SAFE_REWARD_PROMPTS, production_target
     from cloud_nte.game.modules.stamina.farming import abandon_domain
-    from cloud_nte.game.modules.stamina.reward_navigation import open_reward_panel, retry_reward_position
+    from cloud_nte.game.modules.stamina.reward_navigation import (
+        open_reward_panel,
+        retry_reward_position,
+    )
     from cloud_nte.game.modules.stamina.reward_panel import finish_submission, panel_visible, submit
-    from cloud_nte.game.modules.stamina.weekly_reward import approach_weekly_reward, reward_drop_visible, weekly_prompt
+    from cloud_nte.game.modules.stamina.weekly_reward import (
+        approach_weekly_reward,
+        reward_drop_visible,
+        weekly_prompt,
+    )
 
     if not production_target(target):
         raise TaskError("domain_unavailable", "该巡礼尚未开放生产执行", details={"safe_to_skip": True})
@@ -335,7 +356,7 @@ async def weekly_round(game, target, config, ledger, before_allowance):
             interaction = (
                 await approach_weekly_reward(game, timeout=45, search_timeout=45)
                 if attempt
-                else await approach_weekly_reward(game)
+                else await approach_weekly_reward(game, target_name=info["target_name"])
             )
             try:
                 await open_reward_panel(

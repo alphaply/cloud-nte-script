@@ -6,11 +6,13 @@ import { diagnosticEvent, eventContext, eventHeadline, isBlankEvent } from './ru
 import EventFields from './EventFields.vue'
 
 const props = defineProps<{ events: RunEvent[]; diagnostic: boolean; visible: boolean; runId?: string }>()
+const emit = defineEmits<{ following: [following: boolean] }>()
 const entries = computed(() =>
   props.events.filter(e => !isBlankEvent(e) && diagnosticEvent(e) === props.diagnostic)
 )
 const list = ref<HTMLElement>()
 const following = ref(true)
+watch(following, value => emit('following', value))
 const expanded = ref(new Set<number>())
 watch(() => props.runId, () => expanded.value.clear())
 

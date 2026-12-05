@@ -67,6 +67,8 @@ class RunView(RunInput):
     created_at: float
     started_at: float | None
     finished_at: float | None
+    result_expires_at: float | None = None
+    result_expired: bool = False
 
 
 class ScheduleInput(RunInput):

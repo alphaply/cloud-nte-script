@@ -1,15 +1,9 @@
-"""Headless run-report acceptance using read-only historical events.
-
-Copies one terminal run into a disposable DB. No profiles are copied, the
-scheduler is disabled, and a worker target refuses execution. Never uses 8765.
-"""
+"""Exercise history, long logs and result rendering with a disposable database."""
 
 import asyncio
 import json
 import os
-import shutil
 import socket
-import sqlite3
 import subprocess
 import sys
 import tempfile
@@ -41,39 +35,32 @@ def create_test_app():
 
 
 def prepare_fixture(data):
-    source = ROOT / ".data" / "cloud-nte.db"
-    with sqlite3.connect(source.resolve().as_uri() + "?mode=ro", uri=True) as connection:
-        connection.row_factory = sqlite3.Row
-        run = dict(connection.execute("SELECT * FROM runs WHERE id=?", (RUN_ID,)).fetchone())
-        events = [
-            dict(row)
-            for row in connection.execute(
-                "SELECT * FROM run_events WHERE run_id=? ORDER BY id", (RUN_ID,)
-            )
-        ]
-    assert run["status"] == "failed"
-    assert sum(event["message"] == "运行指标" for event in events) == 598
     settings = Settings(data_dir=data, scheduler_enabled=False, auth_enabled=False)
     settings.prepare()
     engine, sessions = make_database(settings.database_url)
-    for key in ("params", "result"):
-        run[key] = json.loads(run[key]) if run[key] else None
+    now = time.time() - 20
+    owner = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+    last = {"message": "历史日志末尾的失败回执"}
     with sessions.begin() as db:
-        # Account names/phone/profile data are unnecessary for this acceptance.
-        db.add(Account(id=run["account_id"], name="历史日常日志验收"))
-        db.add(Run(**run))
-        for event in events:
-            event["details"] = json.loads(event["details"])
-            db.add(RunEvent(**event))
+        db.add(Account(id=owner, name="历史日常日志验收"))
+        db.flush()
+        db.add(Run(id=RUN_ID, account_id=owner, task_id="daily_routine", status="failed",
+                   created_at=now, started_at=now, finished_at=now + 5, result={"code": "worker_exit"}))
+        db.add_all(Run(account_id=owner, task_id="account_status", status="failed", created_at=now-i-2,
+                      finished_at=now-i-1) for i in range(230))
+        db.flush()
+        db.add_all(RunEvent(run_id=RUN_ID, message="运行指标", details={"ocr_ms": n}) for n in range(598))
+        db.add_all(RunEvent(run_id=RUN_ID, message=f"执行步骤 {n}") for n in range(105))
+        db.add(RunEvent(run_id=RUN_ID, level="error", **last))
         db.add(
             Run(
                 id=SUMMARY_ID,
-                account_id=run["account_id"],
+                account_id=owner,
                 task_id="cloud_time",
                 status="failed",
-                created_at=run["created_at"] + 1,
-                started_at=run["started_at"],
-                finished_at=run["finished_at"],
+                created_at=now + 1,
+                started_at=now + 1,
+                finished_at=now + 5,
                 result={
                     "code": "worker_exit",
                     "runtime_metrics": {
@@ -90,9 +77,7 @@ def prepare_fixture(data):
             )
         )
     engine.dispose()
-    for artifact in (ROOT / ".data" / "artifacts").glob(RUN_ID + "*.png"):
-        shutil.copy2(artifact, data / "artifacts" / artifact.name)
-    return events[-1], len(events)
+    return last, 704
 
 
 async def check(base, output, last_event, event_count):
@@ -105,7 +90,7 @@ async def check(base, output, last_event, event_count):
         page.on("pageerror", lambda error: errors.append(str(error)))
         page.on("request", lambda request: requests.append(request.url))
         try:
-            await page.goto(base)
+            await page.goto(base + "/#/overview")
             await page.get_by_role("heading", name="运行总览", exact=True).wait_for()
             tasks = await (await page.request.get(base + "/api/v1/tasks")).json()
             names = {task["id"]: task["name"] for task in tasks}
@@ -128,18 +113,18 @@ async def check(base, output, last_event, event_count):
                 await page.locator(".stage-list:visible").get_by_text("运行指标", exact=True).count() == 0
             )
             await page.get_by_role("tab", name="诊断日志").click()
-            await expect(page.locator(".stage-list:visible .stage-line")).to_have_count(200)
+            await expect(page.locator(".stage-list:visible .stage-line")).to_have_count(100)
+            await page.get_by_role("button", name="更早", exact=True).click()
+            await expect(page.get_by_text("第 2 页 · 100 条")).to_be_visible()
+            await page.get_by_role("button", name="回到最新").click()
+            await expect(page.get_by_text("第 1 页 · 100 条")).to_be_visible()
             await page.get_by_role("tab", name="执行日志").click()
-            # This final event lies after the first 500 results. SSE must resume
-            # after the actual last event rather than replaying the whole run.
-            assert any(
-                f"/events?after={last_event['id']}" not in url
-                and "/events?after=" in url
-                and not url.endswith("after=0")
-                for url in requests
-            )
+            await page.get_by_placeholder("搜索日志关键词").fill("末尾的失败")
+            await page.get_by_role("button", name="搜索", exact=True).click()
+            await expect(page.locator(".stage-list:visible .stage-line")).to_have_count(1)
+            assert not any("/events?after=" in url for url in requests)
             await expect(page.locator(".detail-heading")).to_contain_text("失败")
-            status_box = await page.locator(".detail-heading > .n-tag").bounding_box()
+            status_box = await page.locator(".detail-heading .detail-actions > .n-tag").bounding_box()
             assert status_box and status_box["width"] < 100, "status badge stretched by flex rule"
             await page.screenshot(path=str(output / "history-desktop.png"))
             assert not any("/metrics" in url for url in requests if "/runs/" in url)
@@ -151,7 +136,7 @@ async def check(base, output, last_event, event_count):
             await metrics.locator("summary").click()
             await expect(metrics).to_contain_text("历史记录：显示最近保留的样本")
             await metrics.screenshot(path=str(output / "legacy-metrics.png"))
-            assert any(url.endswith(f"/stream?after={last_event['id']}") for url in requests)
+            assert not any("/stream?" in url for url in requests)
 
             await page.get_by_role("tab", name="执行日志").click()
             await page.set_viewport_size({"width": 390, "height": 844})
@@ -161,9 +146,18 @@ async def check(base, output, last_event, event_count):
                 "page overflow"
             )
             await page.get_by_role("tab", name="诊断日志").click()
+            await expect(page.locator(".stage-list:visible .stage-line")).to_have_count(100)
             await page.screenshot(path=str(output / "diagnostics-mobile.png"))
-            assert await page.evaluate("document.documentElement.scrollWidth <= innerWidth")
-            await page.get_by_text("← 返回任务列表").click()
+            assert await page.evaluate("document.documentElement.scrollWidth <= innerWidth"), await page.evaluate("""() => ({
+                viewport:innerWidth, width:document.documentElement.scrollWidth,
+                outside:[...document.querySelectorAll('body *')].filter(e=>e.getBoundingClientRect().right>innerWidth+1)
+                    .slice(0,12).map(e=>[e.tagName,e.className,e.getBoundingClientRect().right])
+            })""")
+            await page.get_by_role("button", name="查看任务列表").click()
+            await expect(page.locator(".history tbody tr")).to_have_count(25)
+            await page.get_by_role("button", name="下一页").click()
+            await expect(page.get_by_text("第 2 页 · 25 条")).to_be_visible()
+            await page.get_by_role("button", name="上一页").click()
 
             await open_run("cloud_time")
             await page.get_by_role("tab", name="性能", exact=True).click()
@@ -186,7 +180,8 @@ async def check(base, output, last_event, event_count):
                 "passed": True,
                 "historical_events": event_count,
                 "historical_metric_samples": 598,
-                "displayed_diagnostic_samples": 200,
+                "displayed_diagnostic_samples": 100,
+                "history_page_size": 25,
                 "last_failure_visible": True,
                 "metrics_collapsed_by_default": True,
                 "aggregated_metrics_visible": True,

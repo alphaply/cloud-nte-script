@@ -10,7 +10,7 @@ from contextlib import asynccontextmanager
 from datetime import datetime, timezone
 from urllib.parse import urlparse
 
-from fastapi import FastAPI, HTTPException, Request, Response, WebSocket, WebSocketDisconnect
+from fastapi import FastAPI, HTTPException, Query, Request, Response, WebSocket, WebSocketDisconnect
 from fastapi.responses import FileResponse, JSONResponse, StreamingResponse
 from filelock import FileLock
 from pydantic import ValidationError
@@ -37,6 +37,7 @@ from cloud_nte.core.schemas import (
     ScheduleView,
 )
 from cloud_nte.orchestration.controller import ACTIVE, BusyError, Controller, next_occurrence
+from cloud_nte.orchestration.preferences import read_preferences, result_expiration
 from cloud_nte.orchestration.tasks import TASKS, task_catalog, validate_task
 from cloud_nte.planning.routine import (
     CATEGORY_LABELS,
@@ -51,6 +52,15 @@ from cloud_nte.web.account_activity import activity_summary
 from cloud_nte.web.cloud_queue import queue_statistics
 from cloud_nte.web.notifications import install_notification_routes
 from cloud_nte.web.run_files import install_run_file_routes
+from cloud_nte.web.run_history import (
+    Channel,
+    Level,
+    detail_run_view,
+    full_run_view,
+    install_history_routes,
+    matching_events,
+    visible_history,
+)
 from cloud_nte.web.sharing import SHARED_TASKS, account_scope, authorized, install_sharing
 from cloud_nte.web.system_settings import install_system_routes, read_execution
 
@@ -107,6 +117,7 @@ def create_app(settings: Settings | None = None, worker_target=None) -> FastAPI:
     install_system_routes(app)
     install_notification_routes(app)
     install_run_file_routes(app)
+    install_history_routes(app)
     install_sharing(app)
     from cloud_nte.web.cloud_management import install_cloud_routes
 
@@ -297,7 +308,10 @@ def create_app(settings: Settings | None = None, worker_target=None) -> FastAPI:
     @app.get("/api/v1/runs", response_model=list[RunView])
     def runs():
         with app.state.sessions() as db:
-            return list(db.scalars(select(Run).order_by(Run.created_at.desc()).limit(200)))
+            preferences, now = read_preferences(db), time.time()
+            rows = db.scalars(select(Run).where(visible_history(preferences, now))
+                              .order_by(Run.created_at.desc(), Run.id.desc()).limit(200))
+            return JSONResponse([full_run_view(run, preferences, now).model_dump(mode="json") for run in rows])
 
     @app.post("/api/v1/runs", response_model=RunView, status_code=202)
     def add_run(body: RunInput):
@@ -315,7 +329,8 @@ def create_app(settings: Settings | None = None, worker_target=None) -> FastAPI:
             run = db.get(Run, run_id)
             if not run:
                 raise HTTPException(404, "运行记录不存在")
-            return run
+            view = detail_run_view(db, run, read_preferences(db), time.time())
+            return JSONResponse(view.model_dump(mode="json"))
 
     @app.post("/api/v1/runs/{run_id}/cancel")
     def cancel_run(run_id: str):
@@ -346,6 +361,8 @@ def create_app(settings: Settings | None = None, worker_target=None) -> FastAPI:
                 raise HTTPException(404, "运行记录不存在")
             if previous.status in ACTIVE:
                 raise HTTPException(409, "任务仍在执行或排队")
+            if result_expiration(previous, read_preferences(db), time.time())[1]:
+                raise HTTPException(410, "执行结果和重试配置已超过保留期")
             params = dict(previous.params)
             params.pop("request_id", None)
             if previous.task_id == "routine_plan" and "modules" in params:
@@ -364,6 +381,8 @@ def create_app(settings: Settings | None = None, worker_target=None) -> FastAPI:
 
         with app.state.sessions() as db:
             run = db.get(Run, run_id)
+            if run is not None and result_expiration(run, read_preferences(db), time.time())[1]:
+                raise HTTPException(410, "模块编排记录已超过保留期")
             if run is None or not (run.config_snapshot or {}).get("plan"):
                 raise HTTPException(404, "此运行没有模块编排记录")
             plan = PlanInput.from_stored(run.config_snapshot["plan"])
@@ -373,14 +392,9 @@ def create_app(settings: Settings | None = None, worker_target=None) -> FastAPI:
     @app.get("/api/v1/runs/{run_id}/events", response_model=list[EventView])
     def events(run_id: str, after: int = 0):
         with app.state.sessions() as db:
-            return list(
-                db.scalars(
-                    select(RunEvent)
-                    .where(RunEvent.run_id == run_id, RunEvent.id > after)
-                    .order_by(RunEvent.id)
-                    .limit(500)
-                )
-            )
+            rows = db.scalars(select(RunEvent).where(RunEvent.run_id == run_id, RunEvent.id > after)
+                             .order_by(RunEvent.id).limit(500))
+            return JSONResponse([EventView.model_validate(row).model_dump(mode="json") for row in rows])
 
     @app.get("/api/v1/runs/{run_id}/artifact")
     def artifact(run_id: str, name: str | None = None):
@@ -402,9 +416,11 @@ def create_app(settings: Settings | None = None, worker_target=None) -> FastAPI:
                         val = step_details.get(key)
                         if isinstance(val, str):
                             allowed.add(val)
+            if not filename.startswith(run.id) or "/" in filename or "\\" in filename:
+                raise HTTPException(404, "没有留存的游戏截图")
             if filename not in allowed:
                 for details in db.scalars(
-                    select(RunEvent.details).where(RunEvent.run_id == run_id)
+                    select(RunEvent.details).where(RunEvent.run_id == run_id).execution_options(yield_per=128)
                 ):
                     if not isinstance(details, dict):
                         continue
@@ -414,12 +430,9 @@ def create_app(settings: Settings | None = None, worker_target=None) -> FastAPI:
                                 val = container.get(key)
                                 if isinstance(val, str):
                                     allowed.add(val)
-            if (
-                filename not in allowed
-                or not filename.startswith(run.id)
-                or "/" in filename
-                or "\\" in filename
-            ):
+                    if filename in allowed:
+                        break
+            if filename not in allowed:
                 raise HTTPException(404, "没有留存的游戏截图")
             path = (settings.data_dir / "artifacts" / filename).resolve()
             root = (settings.data_dir / "artifacts").resolve()
@@ -428,7 +441,10 @@ def create_app(settings: Settings | None = None, worker_target=None) -> FastAPI:
             return FileResponse(path, media_type="image/png")
 
     @app.get("/api/v1/runs/{run_id}/stream")
-    async def stream(run_id: str, request: Request, after: int = 0):
+    async def stream(
+        run_id: str, request: Request, after: int = Query(0, ge=0), channel: Channel | None = None,
+        level: Level | None = None, q: str = Query("", max_length=160),
+    ):
         try:
             cursor = int(request.headers.get("last-event-id", str(after)))
         except ValueError:
@@ -439,10 +455,13 @@ def create_app(settings: Settings | None = None, worker_target=None) -> FastAPI:
             while not await request.is_disconnected():
                 if not authorized(app, request):
                     return
-                batch = events(run_id, cursor)
+                with app.state.sessions() as db:
+                    batch = list(db.scalars(matching_events(run_id, channel, level, q)
+                                            .where(RunEvent.id > cursor).order_by(RunEvent.id).limit(500)))
                 for event in batch:
                     cursor = event.id
-                    data = EventView.model_validate(event).model_dump_json()
+                    data = json.dumps(EventView.model_validate(event).model_dump(mode="json"),
+                                      ensure_ascii=False, separators=(",", ":"))
                     yield f"id: {cursor}\nevent: log\ndata: {data}\n\n"
                 yield ": heartbeat\n\n"
                 await asyncio.sleep(1)

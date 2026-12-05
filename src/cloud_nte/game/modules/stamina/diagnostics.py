@@ -7,6 +7,7 @@ open for inspection. It owns no stamina ledger and never imports a claim helper.
 import asyncio
 import time
 from contextlib import asynccontextmanager
+from functools import partial
 from pathlib import Path
 
 from cloud_nte.game.combat import automatic_combat, combat
@@ -168,6 +169,10 @@ async def probe(
         "combat_seconds": 0.0,
         "reward_dialog_seconds": 0.0,
     }
+    points = None
+    if rehearse and target.category in {"hunter", "weekly"}:
+        points = {"probe_started": started}
+        game.stamina_probe_points = points
     phase_started = started
     phase = "entry"
     entered = False
@@ -272,12 +277,14 @@ async def probe(
                 game, "acceptance_combat", "正在验收战斗结束反馈", target.target_name
             )
             if target.category == "weekly":
+                navigation.mark_stamina_probe(game, "combat_started")
                 result["combat"] = await weekly.boss_encounter(game, target.target_name, config)
             else:
                 result["combat"] = await combat.fight(game, config.combat)
             result["combat_seconds"] = round(time.monotonic() - phase_started, 2)
             if not result["combat"].get("cleared"):
                 raise TaskError("combat_result_unconfirmed", "未确认战斗结束，不继续前往领奖")
+            navigation.mark_stamina_probe(game, "combat_confirmed")
             result["combat_evidence"] = await game.capture_evidence("acceptance_combat_finished")
             if target.category == "weekly" and result["entry_allowance"] == 0 and not inspect_weekly_reward:
                 result.update(
@@ -318,8 +325,9 @@ async def probe(
                     async with reward_input_audit(game, result, allow_f=False):
                         panel = await inspect_panel(game, "weekly", info)
                 else:
-                    interaction = (await record_approach(game, weekly_approach=approach_weekly_reward)
-                                   if inspect_weekly_reward else await approach_weekly_reward(game))
+                    approach = partial(approach_weekly_reward, target_name=info["target_name"])
+                    interaction = (await record_approach(game, weekly_approach=approach)
+                                   if inspect_weekly_reward else await approach(game))
                 read_prompt = weekly_prompt
             elif rehearse:
                 interaction = await record_approach(game)
@@ -336,6 +344,8 @@ async def probe(
             if panel is None:
                 result["interaction"] = normalized_text(interaction.text)
                 result["last_safe_phase"] = "reward_interaction"
+                interaction_at = time.monotonic()
+                navigation.mark_stamina_probe(game, "reward_interaction")
                 allow_f = result["interaction"] in metadata["safe_reward_prompts"]
                 if inspect_weekly_reward and target.category == "weekly" and result["entry_allowance"] == 0:
                     allow_f |= result["interaction"] in {"领取奖励", "领取纪念品", "收取奖励"}
@@ -348,9 +358,13 @@ async def probe(
                     label = result["interaction"]
                     allow_f |= observed_drop and (label in {"收容", "领取奖励"} or label.endswith("的谢礼"))
                 if target.category == "hunter":
-                    from cloud_nte.game.modules.stamina.hunter_rewards import reward_waypoint as retry_drop
+                    from cloud_nte.game.modules.stamina.hunter_rewards import (
+                        reward_waypoint as retry_drop,
+                    )
                 elif target.category == "weekly":
-                    from cloud_nte.game.modules.stamina.weekly_reward import reward_drop_visible as retry_drop
+                    from cloud_nte.game.modules.stamina.weekly_reward import (
+                        reward_drop_visible as retry_drop,
+                    )
                 else:
                     retry_drop = None
                 async with reward_input_audit(game, result, allow_f=allow_f, max_presses=2 if retry_drop else 1):
@@ -361,13 +375,21 @@ async def probe(
                     await targets.open_reward_panel(game, interaction, read_prompt=read_prompt,
                                                     retry_drop_visible=retry_drop,
                                                     settle=.8 if target.category == "hunter" else .4)
+                    opened_at = time.monotonic()
+                    navigation.mark_stamina_probe(game, "panel_opened")
                     phase = "panel_read_only"
                     if inspect_weekly_reward and target.category == "weekly":
-                        result["after_f_evidence"] = await game.capture_evidence("weekly_after_f")
+                        result["after_f_evidence"] = await game.capture_evidence("weekly_after_f", fresh=False)
                     panel = await inspect_panel(game, target.category, info)
+                    result["reward_timing"] = {
+                        "to_interaction_seconds": round(interaction_at - phase_started, 2),
+                        "open_seconds": round(opened_at - interaction_at, 2),
+                        "panel_read_seconds": round(time.monotonic() - opened_at, 2),
+                    }
             if result.get("browser_audit_error"):
                 raise TaskError("rehearsal_input_detected", "未能核对领奖弹窗前的浏览器输入")
             phase = "panel_read_only"
+            navigation.mark_stamina_probe(game, "panel_confirmed")
             limit = config.stamina_budget
             if config.manual_stamina_limit is not None:
                 limit = min(limit, config.manual_stamina_limit)
@@ -400,6 +422,10 @@ async def probe(
         )
         return result
     except TaskError as error:
+        navigation.mark_stamina_probe(game, "failed_at")
+        if (phase == "combat" and target.category == "hunter" and points is not None
+                and "combat_started" not in points):
+            phase = "entry"
         result["failed_phase"] = phase
         if phase in {"combat", "reward_dialog"}:
             result[f"{phase}_seconds"] = round(time.monotonic() - phase_started, 2)
@@ -460,6 +486,10 @@ async def probe(
                 result["cleanup_error"] = getattr(cleanup_error, "code", "cleanup_timeout")
         raise
     finally:
+        if points is not None:
+            points["probe_finished"] = time.monotonic()
+            result["phase_clock"] = {key: round(value, 3) for key, value in points.items()}
+            del game.stamina_probe_points
         await game.browser.input.release()
 
 

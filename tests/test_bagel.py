@@ -148,6 +148,25 @@ async def test_publication_reconciles_without_repeating_submit(monkeypatch):
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("counter", [["今日发布次数：0/5"], ["今日发布次数:0", "0/5"]])
+async def test_unchanged_quota_and_missing_post_resolve_without_replaying(monkeypatch, counter):
+    ctx = SimpleNamespace(account_state={}, persist_state=AsyncMock())
+    journal = BagelJournal(ctx)
+    game = SimpleNamespace(press=AsyncMock(), wait_text=AsyncMock(), find=AsyncMock(return_value=None),
+                           texts=AsyncMock(), tap=AsyncMock())
+    monkeypatch.setattr(module, "my_profile", AsyncMock(return_value="玩家"))
+    monkeypatch.setattr(module, "open_compose", AsyncMock(return_value=0))
+    monkeypatch.setattr(module, "read_lines", AsyncMock(side_effect=[[], [], [], counter]))
+    monkeypatch.setattr(module.asyncio, "sleep", AsyncMock())
+    await journal.begin("publish", slot=0, title="街头随拍", before=0)
+    with pytest.raises(TaskError, match="已记录本次未发布"):
+        await module.verify_publication(game, journal)
+    assert journal.data["pending"] is None and journal.counts["published"] == 0
+    assert journal.data["last_unpublished"]["title"] == "街头随拍"
+    game.tap.assert_not_awaited()
+
+
+@pytest.mark.asyncio
 async def test_submit_requires_attached_photo_and_verified_text(monkeypatch):
     from cloud_nte.game.modules.bagel import bagel_album
 
@@ -404,10 +423,11 @@ async def test_input_text_tolerates_punctuation_and_captures_required_evidence_o
         wait_text=AsyncMock(),
         click_text=AsyncMock(),
         capture_evidence=AsyncMock(),
-        browser=SimpleNamespace(input=SimpleNamespace(command=AsyncMock())),
+        browser=SimpleNamespace(input=SimpleNamespace(command=AsyncMock(), release=AsyncMock())),
     )
     await module.input_text(game, (0.8, 0.2), "晚霞落在街角！", (0.7, 0.19, 0.2, 0.08))
     game.capture_evidence.assert_not_awaited()
+    game.browser.input.release.assert_awaited_once()
 
     monkeypatch.setattr(module, "read_lines", AsyncMock(return_value=["完全不匹配"]))
     with pytest.raises(module.TaskError, match="未能核对输入"):

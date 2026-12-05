@@ -384,6 +384,20 @@ def test_daily_and_weekly_steps_share_one_run_budget():
     assert second is first and not second.affordable(100, 60)
 
 
+async def test_weekly_exit_can_return_to_world_without_a_confirmation_dialog():
+    from cloud_nte.game.modules.stamina import farming
+
+    game = SimpleNamespace(
+        find=AsyncMock(side_effect=[True, None, None]), map_ready=AsyncMock(return_value=False),
+        press=AsyncMock(), wait_map=AsyncMock(), click_text=AsyncMock(),
+        wait_text=AsyncMock(side_effect=TaskError("game_page_not_recognized", "未出现退出确认")),
+    )
+    await farming.abandon_domain(game)
+    game.press.assert_awaited_once_with("Escape")
+    game.wait_map.assert_awaited_once_with(timeout=8)
+    game.click_text.assert_not_awaited()
+
+
 async def test_claim_survives_failure_to_exit_the_completed_domain(monkeypatch):
     from cloud_nte.game.modules.stamina import farming
     from cloud_nte.planning.routine import FarmTarget
@@ -551,11 +565,12 @@ async def test_reward_popup_uses_observed_blank_area_close_prompt():
             TextHit("获得物品", 0.99, 0.5, 0.43, 0.08, 0.03),
             TextHit("点击空白区域关闭", 0.99, 0.5, 0.89, 0.1, 0.03),
             None,
+            None,
         ]
     )
     game.tap, game.press = AsyncMock(), AsyncMock()
     assert await game.dismiss_reward()
-    game.tap.assert_awaited_once_with(0.5, 0.89, settle=1.3)
+    game.tap.assert_awaited_once_with(0.5, 0.89, settle=0.45)
     game.press.assert_not_awaited()
 
 
@@ -593,16 +608,17 @@ async def test_mining_pass_does_not_keep_clicking_when_confirmation_is_stuck(mon
 
 
 @pytest.mark.parametrize("stuck", [False, True])
-async def test_reward_close_is_bounded_and_never_clicks_after_overlay_disappears(stuck):
+async def test_reward_close_is_bounded_and_never_clicks_after_overlay_disappears(stuck, monkeypatch):
     game = object.__new__(VisualGame)
     reward = TextHit("获得物品", 0.99, 0.5, 0.43, 0.08, 0.03)
     close_hint = TextHit("点击空白区域关闭", 0.99, 0.5, 0.89, 0.1, 0.03)
     game.find = AsyncMock(
-        side_effect=[reward, close_hint, reward, close_hint, reward, close_hint, reward]
+        side_effect=[reward, close_hint, reward, reward, close_hint, reward, reward, close_hint, reward, reward]
         if stuck
-        else [reward, close_hint, reward, close_hint, None]
+        else [reward, close_hint, None, reward, reward, close_hint, None, None]
     )
     game.tap, game.press = AsyncMock(), AsyncMock()
+    monkeypatch.setattr("cloud_nte.game.common.visual.asyncio.sleep", AsyncMock())
     if stuck:
         with pytest.raises(TaskError, match="奖励弹窗仍未关闭"):
             await game.dismiss_reward()

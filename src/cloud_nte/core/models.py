@@ -79,6 +79,8 @@ class Run(Base):
     started_at: Mapped[float | None] = mapped_column(Float, nullable=True)
     finished_at: Mapped[float | None] = mapped_column(Float, nullable=True)
     diagnostics_purged_at: Mapped[float | None] = mapped_column(Float, nullable=True)
+    recording_purged_at: Mapped[float | None] = mapped_column(Float, nullable=True)
+    result_purged_at: Mapped[float | None] = mapped_column(Float, nullable=True)
 
     @property
     def plan_name(self):
