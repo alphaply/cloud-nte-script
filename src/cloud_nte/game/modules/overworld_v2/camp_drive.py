@@ -68,8 +68,12 @@ def passed_bend(point, start, end, following, radius):
     # the incline, where braking can strand the front axle. Cross the crest first.
     if end == CAMP_SOUTH_RAMP_CREST and point[1] > end[1]:
         return False
-    if end == CAMP_SOUTH_ROCK_EXIT and point[0] < .469 and point[1] < .653:
-        return False
+    if end in (CAMP_SOUTH_ROCK_OUTSIDE, CAMP_SOUTH_ROCK_EXIT):
+        if end == CAMP_SOUTH_ROCK_EXIT and point[0] < .469 and point[1] < .653:
+            return False
+        if point[0] >= end[0] and .653 <= point[1] <= .682:
+            # The eastbound car has passed this marker on the clear side.
+            return True
     if distance(point, end) <= radius:
         return True
     here = segment_progress(point, start, end)
@@ -810,7 +814,7 @@ async def drive_leg(car, leg, following, first, final, retries):
                 await back_to_clearance(car, 79., axis=0)
                 index = 4
             elif blocked and not backing:
-                at_south_rock = south_ramp and .442 <= point[0] <= .464 and .635 <= point[1] <= .650
+                at_south_rock = south_ramp and .442 <= point[0] <= .471 and .635 <= point[1] <= .650
                 same_spot = last_generic_block is not None and distance(point, last_generic_block) <= .018
                 same_spot_strikes = same_spot_strikes + 1 if same_spot else 1
                 last_generic_block = point
@@ -854,6 +858,12 @@ async def drive_leg(car, leg, following, first, final, retries):
         elif leg.end in CAMP_REVERSE_BAYS:
             ahead = leg.points[:-1]
         aim = bearing_deg(point, driving_target(point, ahead, index, lead))
+        if (rock_turn or (south_bend and target == CAMP_SOUTH_RAMP_BEND[0])) and (
+                point[1] >= .652 or point[0] >= CAMP_SOUTH_ROCK_EXIT[0] + .002):
+            # After clearing the rock, recover toward the dirt lane while
+            # travelling east. Chasing a marker behind us turns across the road.
+            forward = (max(target[0], point[0] + .020), target[1])
+            aim = max(58., min(140., bearing_deg(point, forward)))
         if south_climb and abs(point[0] - CAMP_SOUTH_RAMP_CREST[0]) <= .012:
             # Keep the nose on the lane centre as the front wheels crest. Aiming
             # at the nearly coincident waypoint swung the car across the incline.
@@ -906,7 +916,7 @@ async def drive_leg(car, leg, following, first, final, retries):
             desired = 28. if index >= 5 else 19.
             if index in (3, 4):
                 desired = 16.
-        elif rock_turn:
+        elif rock_turn or (south_ramp and next_point == CAMP_SOUTH_ROCK_OUTSIDE):
             desired = 20.
         elif south_bend:
             desired = 17.

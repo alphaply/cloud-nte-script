@@ -260,6 +260,24 @@ async def test_blocked_rock_lengthens_reverse_until_stopped_map_shows_clearance(
     assert [call.kwargs["seconds"] for call in drive.await_args_list] == [1.6, 2.5, 3.5]
 
 
+@pytest.mark.parametrize(("position", "heading", "expected_target"), [
+    ((.448, .676), 140., routes.CAMP_SOUTH_ROCK_EXIT),
+    ((.466, .680), 66., routes.CAMP_SOUTH_RAMP_BEND[0]),
+    ((.474, .660), 334., routes.CAMP_SOUTH_RAMP_BEND[1]),
+])
+async def test_south_road_rejoins_eastward_from_outside_of_bend(monkeypatch, position, heading, expected_target):
+    leg = routes.build_demo_route()[-1]
+    car = camp_drive.CampCar(SimpleNamespace(), None, position, heading)
+    car.measure = AsyncMock(return_value="10-19")
+    car.keys = AsyncMock(side_effect=RuntimeError("captured"))
+    monkeypatch.setattr(camp_drive.asyncio, "sleep", AsyncMock())
+    with pytest.raises(RuntimeError, match="captured"):
+        await camp_drive.drive_leg(car, leg, (), leg.points.index(routes.CAMP_SOUTH_ROCK_EXIT), True, 5)
+    assert car.waypoint == (leg, leg.points.index(expected_target))
+    aim, speed = car.keys.await_args.args
+    assert 55. <= aim <= 90. and speed <= 20.
+
+
 async def test_reverse_that_clears_first_time_keeps_normal_duration(monkeypatch):
     car = SimpleNamespace(position=(.4, .6), heading=90., game=SimpleNamespace(ctx=SimpleNamespace(log=lambda _: None)))
     tap = AsyncMock()
