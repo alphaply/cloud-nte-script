@@ -47,7 +47,7 @@ flowchart LR
 
 ### 方式一：Docker 单文件部署
 
-将 [compose.yaml](compose.yaml) 保存到目录（默认拉取 Docker Hub 公开镜像 `alphaply712/cloud-nte:latest`，如需锁定版本可修改 `services.app.image`），直接一键启动：
+将 [compose.yaml](compose.yaml) 保存到部署目录。默认镜像为 `ghcr.io/alphaply/cloud-nte-script:latest`。GHCR 包为私有时，请先登录 GHCR。[登录步骤](docs/deployment.md#首次启动)
 
 ```sh
 docker compose up -d --wait

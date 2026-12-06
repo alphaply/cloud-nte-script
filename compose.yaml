@@ -1,9 +1,9 @@
 # Cloud NTE 单文件 Docker Compose 一键部署
 # 启动 / 更新：docker compose pull app && docker compose up -d --wait
-# 默认追踪 Docker Hub 最新版（latest）；如需锁定版本可改为具体标签，例如 v0.1.1
+# 默认追踪 GHCR 的 latest 标签
 services:
   app:
-    image: alphaply712/cloud-nte:latest
+    image: ghcr.io/alphaply/cloud-nte-script:latest
     platform: linux/amd64
     init: true
     restart: unless-stopped

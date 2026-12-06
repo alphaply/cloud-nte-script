@@ -102,7 +102,11 @@ cd cloud-nte-script
 
 ### 首次启动
 
-将 `compose.yaml` 放入目录并打开终端（完整克隆仓库直接进入根目录即可），直接一键启动并等待健康检查通过：
+将 `compose.yaml` 放入部署目录并打开终端。克隆了完整仓库的用户可直接进入仓库根目录。
+
+GHCR 包为私有时，先用具备包读取权限的 GitHub 账号运行 `docker login ghcr.io`。按提示输入 GitHub 用户名，并在密码提示中输入带 `read:packages` 权限的 GitHub Personal Access Token (classic)。
+
+运行以下命令并等待健康检查通过。
 
 ```sh
 docker compose up -d --wait
@@ -114,7 +118,7 @@ docker compose up -d --wait
 
 | 设置项 | `compose.yaml` 位置 | 默认值与说明 |
 | --- | --- | --- |
-| **镜像与版本** | `services.app.image` | `alphaply712/cloud-nte:latest`（如需锁定版本可改为具体标签，如 `v0.1.1`） |
+| **镜像与版本** | `services.app.image` | `ghcr.io/alphaply/cloud-nte-script:latest` |
 | **本机访问端口** | `services.app.ports` | `127.0.0.1:8765:8765`，修改中间端口即可换绑 |
 | **共享内存** | `services.app.shm_size` | 默认 `1gb`，防止无头 Chrome 崩溃；`cpus` 与 `mem_limit` 默认不限制，可按需手动添加 |
 | **数据持久化** | `volumes` 挂载 `/data` | 命名卷 `cloud-nte-data`，按 Compose 项目隔离 |
@@ -157,7 +161,9 @@ docker compose up -d --wait
 
 ## 发版与镜像推送
 
-发布维护者从 Git 标签指向的提交构建 `linux/amd64` 镜像，将完整提交 SHA 作为 `BUILD_SHA` 写入镜像，并以同名版本标签（如 `v0.1.1`）推送至 Docker Hub `alphaply712/cloud-nte`，同时将 `latest` 标签更新到同一摘要。发版时需核对远端镜像摘要与管理页构建提交；默认单文件 [compose.yaml](../compose.yaml) 追踪 `latest`。
+发布维护者从 Git 标签指向的提交构建 `linux/amd64` 镜像，将完整提交 SHA 作为 `BUILD_SHA` 写入镜像。以同名版本标签推送至 `ghcr.io/alphaply/cloud-nte-script`，同时将 `latest` 标签更新到同一摘要。发版时核对远端镜像摘要与管理页的构建提交。单文件 [compose.yaml](../compose.yaml) 默认追踪 `latest`。
+
+手动推送前，执行 `docker login ghcr.io -u <GitHub 用户名>`，在密码提示中输入带 `write:packages` 权限的 GitHub Personal Access Token (classic)。[GHCR 认证说明](https://docs.github.com/en/packages/working-with-a-github-packages-registry/working-with-the-container-registry#authenticating-to-the-container-registry)
 
 ## 常见问题
 
@@ -165,7 +171,7 @@ docker compose up -d --wait
 | --- | --- |
 | **首次启动停在下载阶段** | 保持终端观察当前下载资源；检查 GitHub、Python/npm 源、nodejs.org、Chrome for Testing 与 RapidOCR 连通性后重试原命令 |
 | **端口被占用** | 源码模式传 `--port 8876`；Docker 修改 `compose.yaml` 中 `127.0.0.1:8876:8765` 后重启 |
-| **拉取镜像报 `unauthorized` / `denied`** | 确认目标标签存在且 Docker Hub 镜像仓库 `alphaply712/cloud-nte` 为公开状态；若遇到拉取限流，可执行 `docker login` 后重试 |
+| **拉取镜像报 `unauthorized` / `denied`** | 确认 GHCR 上有目标标签。私有包需用有读取权限的账号登录。[登录步骤](#首次启动) |
 | **WebUI 可打开但云游戏启动失败** | 到「系统设置 → 运行环境」检查浏览器与 CPU OCR 状态，再查看对应任务的诊断日志 |
 | **重启后账号列表为空** | 核对终端打印的数据目录路径，或检查 Docker Compose 项目名与 `/data` 挂载卷是否一致 |
 | **快速健康检查** | 请求 `/api/v1/health` 确认服务正常，在「系统设置」核对构建提交、浏览器与 OCR 状态 |
