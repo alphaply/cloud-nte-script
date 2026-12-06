@@ -10,7 +10,11 @@ from cloud_nte.runtime.browser import TaskError
 
 @pytest.fixture
 def navigation(monkeypatch):
-    state = SimpleNamespace(now=0.0, clicks=0, ready_after=2, title=True, challenge=False)
+    state = SimpleNamespace(
+        now=0.0, clicks=0, ready_after=2, map_ready_at=0, title=True, title_visible_at=0,
+        title_ocr_delay=0, loading=False,
+        hide_title_on_click=False, first_click_at=None, challenge=False, ocr_before_click=[],
+    )
 
     class Clock:
         @staticmethod
@@ -25,14 +29,19 @@ def navigation(monkeypatch):
         state.now += seconds
 
     async def click(*args, **kwargs):
+        if state.first_click_at is None:
+            state.first_click_at = state.now
         state.clicks += 1
 
     async def identity(*args):
         if state.challenge:
             raise TaskError("verification_required", "请人工接管", "waiting_login")
 
+    async def video_status(*args):
+        return {"current_time": state.now, "frames": int(state.now * 60)}
+
     class FakeVision:
-        def __init__(self, *_):
+        def __init__(self, *_, **kwargs):
             pass
 
         @staticmethod
@@ -41,11 +50,15 @@ def navigation(monkeypatch):
 
         @staticmethod
         def text(frame, roi):
-            ready = state.clicks >= state.ready_after
+            if not state.clicks:
+                state.ocr_before_click.append(roi)
+            ready = state.clicks >= state.ready_after and state.now >= state.map_ready_at
             if roi[1] == 0:
                 texts = ["ESC", "F1", "F2", "F3"] if ready else []
             elif roi[1] == 972:
                 texts = ["20000/20000"] if ready else []
+            elif roi[0] == 1756:
+                texts = ["0%"] if state.loading and state.clicks and not ready else []
             elif getattr(state, "update_failures", 0) > state.clicks:
                 return {
                     "texts": ["更新失败，请重新尝试", "重试"],
@@ -57,7 +70,13 @@ def navigation(monkeypatch):
                     "latency_ms": 1,
                 }
             else:
-                texts = ["进入游戏"] if state.title else []
+                title_visible = (
+                    state.title and state.now >= state.title_visible_at
+                    and not (state.hide_title_on_click and state.clicks)
+                )
+                if title_visible:
+                    state.now += state.title_ocr_delay
+                texts = ["进入游戏"] if title_visible else []
             return {
                 "texts": texts,
                 "boxes": [[[250, 110], [390, 110], [390, 140], [250, 140]]],
@@ -69,11 +88,12 @@ def navigation(monkeypatch):
     monkeypatch.setattr(tasks.asyncio, "sleep", sleep)
     monkeypatch.setattr(tasks, "Vision", FakeVision)
     monkeypatch.setattr(tasks.CloudSite, "require_identity", identity)
+    monkeypatch.setattr(tasks.CloudSite, "video_status", video_status)
     from cloud_nte.game.common.visual import VisualGame
 
     monkeypatch.setattr(VisualGame, "dismiss_reward", AsyncMock(return_value=False))
     page = SimpleNamespace(
-        mouse=SimpleNamespace(click=AsyncMock(side_effect=click)),
+        mouse=SimpleNamespace(move=AsyncMock(), click=AsyncMock(side_effect=click)),
         bring_to_front=AsyncMock(),
         locator=Mock(
             return_value=SimpleNamespace(
@@ -84,7 +104,7 @@ def navigation(monkeypatch):
     browser = SimpleNamespace(
         chrome=Path("runtime/chrome/chrome.exe"),
         page=page,
-        frames=SimpleNamespace(capture=AsyncMock(return_value=b"frame")),
+        frames=SimpleNamespace(capture=AsyncMock(return_value=b"frame"), last_latency_ms=1),
     )
     return state, tasks.TaskContext(browser, "12345", Mock(), Mock())
 
@@ -95,6 +115,67 @@ async def test_title_click_retries_when_first_click_did_not_enter(navigation):
     assert state.clicks == 2
     assert state.now >= 3
     assert any("进入游戏完成" in call.args[0] for call in ctx.log.call_args_list)
+
+
+async def test_title_skips_health_and_login_overlays_before_click(navigation):
+    state, ctx = navigation
+    state.ready_after = 1
+    await tasks.enter_world(ctx)
+    assert state.ocr_before_click == [(1280, 0, 640, 180), (480, 324, 960, 702)]
+
+
+async def test_late_title_click_leaves_time_to_confirm_a_new_map_frame(navigation):
+    state, ctx = navigation
+    state.title_visible_at = ctx.title_timeout_seconds - 2
+    state.title_ocr_delay = 10
+    state.hide_title_on_click = True
+    state.loading = True
+    state.ready_after, state.map_ready_at = 1, ctx.title_timeout_seconds + 90
+    await tasks.enter_world(ctx)
+    assert ctx.title_timeout_seconds < state.first_click_at < state.map_ready_at
+    assert state.clicks == 1
+    assert state.now >= state.map_ready_at
+    assert any("加载画面（0%）" in call.args[0] for call in ctx.log.call_args_list)
+
+
+async def test_late_title_read_after_grace_window_does_not_click(navigation):
+    state, ctx = navigation
+    state.title_visible_at = ctx.title_timeout_seconds - 2
+    state.title_ocr_delay = 35
+    with pytest.raises(TaskError) as raised:
+        await tasks.enter_world(ctx)
+    assert raised.value.code == "title_not_found"
+    assert state.clicks == 0
+
+
+async def test_loading_progress_does_not_extend_the_configured_world_deadline(navigation):
+    state, ctx = navigation
+    state.loading = True
+    state.ready_after = 100
+    ctx.world_load_timeout_seconds = 40
+    with pytest.raises(TaskError) as raised:
+        await tasks.enter_world(ctx)
+    assert state.clicks == 1
+    assert raised.value.code == "world_load_timeout"
+    assert raised.value.details["loading_percent"] == 0
+    assert 40 <= raised.value.details["map_wait_seconds"] < 43
+
+
+@pytest.mark.parametrize(("profile", "explicit", "budget"), [("balanced", None, 20), ("low_cpu", None, 35), ("low_cpu", 8, 8)])
+async def test_low_cpu_extends_only_default_text_wait(navigation, monkeypatch, profile, explicit, budget):
+    from cloud_nte.game.common import visual
+
+    state, ctx = navigation
+    ctx.ocr_profile = profile
+    monkeypatch.setattr(visual, "time", tasks.time)
+    game = visual.VisualGame(ctx)
+    game.find = AsyncMock(return_value=None)
+    kwargs = {} if explicit is None else {"timeout": explicit}
+    with pytest.raises(TaskError) as raised:
+        await game.wait_text("探索指南", **kwargs)
+    assert raised.value.details["timeout_seconds"] == budget
+    assert raised.value.details["ocr_misses"] == game.find.await_count
+    assert budget <= state.now <= budget + .6
 
 
 async def test_known_cloud_update_dialog_retries_then_enters(navigation):
@@ -120,6 +201,8 @@ async def test_title_click_is_bounded_and_never_reports_unconfirmed_map(navigati
     with pytest.raises(TaskError) as raised:
         await tasks.enter_world(ctx)
     assert raised.value.code == "world_load_timeout"
+    assert "新画面仍显示标题按钮" in raised.value.message
+    assert raised.value.details["title_click_attempts"] == 3
     assert state.clicks == 3
 
 
@@ -179,4 +262,4 @@ async def test_login_overlay_extensions_do_not_reset_the_entry_deadline(navigati
     monkeypatch.setattr(VisualGame, "dismiss_reward", overlay)
     with pytest.raises(TaskError):
         await tasks.enter_world(ctx)
-    assert state.now <= 127
+    assert state.now <= ctx.title_timeout_seconds + 37

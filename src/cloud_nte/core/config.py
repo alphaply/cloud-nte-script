@@ -1,11 +1,17 @@
 import json
 import os
 import platform
+import re
 import sys
 from pathlib import Path
+from typing import Literal
 
 from platformdirs import user_data_path
+from pydantic import Field, SecretStr, field_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
+
+TITLE_TIMEOUT_SECONDS = 120
+WORLD_LOAD_TIMEOUT_SECONDS = 180
 
 
 def bundle_root() -> Path:
@@ -32,7 +38,9 @@ def bundle_runtime() -> Path:
 
 
 class Settings(BaseSettings):
-    model_config = SettingsConfigDict(env_prefix="CLOUD_NTE_", extra="ignore", env_ignore_empty=True)
+    model_config = SettingsConfigDict(
+        env_prefix="CLOUD_NTE_", extra="ignore", env_ignore_empty=True, hide_input_in_errors=True,
+    )
     data_dir: Path = user_data_path("CloudNTE", appauthor=False)
     runtime_dir: Path = bundle_runtime()
     frontend_dir: Path = bundle_root() / "frontend" / "dist"
@@ -41,10 +49,22 @@ class Settings(BaseSettings):
     headless: bool = True
     cookie_secure: bool = False
     auth_enabled: bool = False
+    auth_password: SecretStr | None = Field(default=None, min_length=8, max_length=256)
+    auth_token: SecretStr | None = Field(default=None, min_length=8, max_length=256)
+    ocr_profile: Literal["balanced", "low_cpu"] = "balanced"
+    title_timeout_seconds: int = Field(default=TITLE_TIMEOUT_SECONDS, ge=30, le=600)
+    world_load_timeout_seconds: int = Field(default=WORLD_LOAD_TIMEOUT_SECONDS, ge=30, le=900)
     timezone: str = "Asia/Shanghai"
     log_retention_days: int = 7
     build_sha: str = build_revision()
     scheduler_enabled: bool = True
+
+    @field_validator("auth_token")
+    @classmethod
+    def validate_auth_token(cls, value: SecretStr | None) -> SecretStr | None:
+        if value and not re.fullmatch(r"[A-Za-z0-9._~+/-]+=*", value.get_secret_value()):
+            raise ValueError("访问令牌必须使用可用于 Bearer 请求头的字符，且不能含空格")
+        return value
 
     @property
     def database_url(self) -> str:

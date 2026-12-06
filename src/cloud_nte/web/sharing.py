@@ -100,7 +100,10 @@ def share_valid(app, principal=None):
 def authorized(app, connection):
     if share_scope.get():
         return share_valid(app)
-    return app.state.auth.valid(connection.cookies.get(COOKIE))
+    auth = app.state.auth
+    return auth.valid(connection.cookies.get(COOKIE)) or auth.valid_bearer(
+        connection.headers.get("authorization", "")
+    )
 
 
 def allowed_path(path, method):

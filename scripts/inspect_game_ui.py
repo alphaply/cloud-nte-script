@@ -71,7 +71,7 @@ async def inspect(args):
                     };
                 })()""")
             site = CloudSite(browser)
-            vision = Vision(settings.runtime_dir)
+            vision = Vision(settings.runtime_dir, profile=settings.ocr_profile)
             stream_file = output / f"stream-{time.time_ns()}.jsonl"
             stream_start = time.monotonic()
 
@@ -189,6 +189,9 @@ async def inspect(args):
                     "party_recovery": json.loads(pending[0]) if pending else {},
                     "volleyball_players": common.get("volleyball", {}).get("volleyball", {}).get("players", []),
                 },
+                ocr_profile=settings.ocr_profile,
+                title_timeout_seconds=settings.title_timeout_seconds,
+                world_load_timeout_seconds=settings.world_load_timeout_seconds,
                 _vision=vision,
             )
 

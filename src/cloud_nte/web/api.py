@@ -85,7 +85,12 @@ def create_app(settings: Settings | None = None, worker_target=None) -> FastAPI:
                 settings, sessions, **({"target": worker_target} if worker_target else {})
             )
             app.state.sessions, app.state.controller = sessions, controller
-            app.state.auth = Auth(settings.data_dir, enabled=auth_override)
+            app.state.auth = Auth(
+                settings.data_dir,
+                enabled=auth_override,
+                password=settings.auth_password.get_secret_value() if settings.auth_password else None,
+                token=settings.auth_token.get_secret_value() if settings.auth_token else None,
+            )
             settings.auth_enabled = app.state.auth.enabled
             if settings.scheduler_enabled:
                 controller.start()
@@ -574,6 +579,9 @@ def create_app(settings: Settings | None = None, worker_target=None) -> FastAPI:
             "python": platform.python_version(),
             "browser_installed": settings.chrome_path.is_file(),
             "ocr_installed": (settings.runtime_dir / "ocr-config.yaml").is_file(),
+            "ocr_profile": settings.ocr_profile,
+            "title_timeout_seconds": settings.title_timeout_seconds,
+            "world_load_timeout_seconds": settings.world_load_timeout_seconds,
             "runtime": manifest,
             "dependencies": versions,
             "headless": settings.headless,

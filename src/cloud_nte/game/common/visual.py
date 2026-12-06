@@ -151,6 +151,7 @@ class VisualGame:
                     "type": "metric",
                     "details": {
                         "ocr_ms": round(recognized["latency_ms"], 1),
+                        "ocr_cache_hit": recognized.get("cache_hit", False),
                         "screenshot_ms": round(self.browser.frames.last_latency_ms, 1),
                     },
                 }
@@ -396,9 +397,11 @@ class VisualGame:
         return hits
 
     async def wait_text(
-        self, labels: str | list[str], region: Region = FULL, *, timeout=20, contains=False,
+        self, labels: str | list[str], region: Region = FULL, *, timeout=None, contains=False,
         after_frame: GameFrame | None = None,
     ) -> TextHit:
+        if timeout is None:
+            timeout = 35 if getattr(self.ctx, "ocr_profile", "balanced") == "low_cpu" else 20
         started = time.monotonic()
         deadline = started + timeout
         unchanged = misses = 0
@@ -419,19 +422,20 @@ class VisualGame:
                         "transition_wait_ms": round((time.monotonic() - started) * 1000),
                     }})
                 return hit
+            misses += 1
             if after_frame is not None:
                 from cloud_nte.game.common.account_guard import (
                     NOTICE_REGION,
                     stop_if_account_in_use,
                 )
 
-                misses += 1
                 await stop_if_account_in_use(self, await self.texts(NOTICE_REGION))
             await asyncio.sleep(0.6)
         raise TaskError(
             "game_page_not_recognized",
             "未识别到预期的游戏页面或按钮，已停止该步骤",
-            details={"expected_text": labels, "region": region},
+            details={"expected_text": labels, "region": region, "timeout_seconds": timeout,
+                     "ocr_misses": misses, "unchanged_captures": unchanged},
         )
 
     async def tap(self, x: float, y: float, *, settle=0.8, button="left"):
@@ -526,13 +530,13 @@ class VisualGame:
         await asyncio.sleep(settle)
 
     async def map_ready(self) -> bool:
-        from cloud_nte.orchestration.tasks import map_hud_ready
+        from cloud_nte.orchestration.tasks import map_hotkeys_ready, map_hud_ready
 
-        top = await self.texts((2 / 3, 0, 1 / 3, 1 / 6))
+        top = {"texts": [hit.text for hit in await self.texts((2 / 3, 0, 1 / 3, 1 / 6))]}
+        if not map_hotkeys_ready(top):
+            return False
         bottom = await self.texts((1 / 3, 0.9, 1 / 3, 0.08))
-        return map_hud_ready(
-            {"texts": [hit.text for hit in top]}, {"texts": [hit.text for hit in bottom]}
-        )
+        return map_hud_ready(top, {"texts": [hit.text for hit in bottom]})
 
     async def wait_map(self, timeout=90):
         deadline = time.monotonic() + timeout

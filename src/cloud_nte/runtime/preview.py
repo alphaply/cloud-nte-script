@@ -7,10 +7,11 @@ import time
 import uuid
 
 
-async def serve_frames(browser, requests, replies):
+async def serve_frames(browser, requests, replies, *, low_cpu=False):
     session = None
     fresh = asyncio.Event()
     latest = None
+    width, height, quality, frame_step = (960, 540, 60, 4) if low_cpu else (1280, 720, 70, 2)
     replies.cancel_join_thread()
 
     async def open_stream():
@@ -29,8 +30,8 @@ async def serve_frames(browser, requests, replies):
 
         channel.on("Page.screencastFrame", on_frame)
         try:
-            await channel.send("Page.startScreencast", {"format": "jpeg", "quality": 70,
-                               "maxWidth": 1280, "maxHeight": 720, "everyNthFrame": 2})
+            await channel.send("Page.startScreencast", {"format": "jpeg", "quality": quality,
+                               "maxWidth": width, "maxHeight": height, "everyNthFrame": frame_step})
         except BaseException:
             session = None
             await channel.detach()
@@ -60,9 +61,9 @@ async def serve_frames(browser, requests, replies):
                             # Chrome can stop emitting compositor events in a static menu.
                             viewport = browser.frames.viewport
                             frame = await session.send("Page.captureScreenshot", {
-                                "format": "jpeg", "quality": 70, "captureBeyondViewport": False,
+                                "format": "jpeg", "quality": quality, "captureBeyondViewport": False,
                                 "clip": {"x": 0, "y": 0, **viewport,
-                                         "scale": min(1., 1280 / viewport["width"])},
+                                         "scale": min(1., width / viewport["width"], height / viewport["height"])},
                             })
                             latest = latest or frame["data"]
                     data = base64.b64decode(latest)

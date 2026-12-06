@@ -19,7 +19,7 @@ async def check_runtime():
             await browser.page.set_content(
                 '<body style="background:white;color:black;font:48px Arial;padding:80px">'
                 'CLOUD NTE 12345</body>')
-            vision = Vision(settings.runtime_dir)
+            vision = Vision(settings.runtime_dir, profile=settings.ocr_profile)
             pixels = vision.decode(await browser.page.screenshot())
             result = await asyncio.to_thread(vision.text, pixels)
             if "12345" not in " ".join(result["texts"]):

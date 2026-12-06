@@ -198,12 +198,15 @@ def worker_main(spec: dict, events, commands, cancel):
                 persist_state=persist_state,
                 heist_handoff=handoff,
                 manual_session=manual,
+                **spec.get("vision_settings", {}),
             )
             from cloud_nte.runtime.preview import serve_frames
 
             services = [asyncio.create_task(monitor())]
             if spec.get("preview_channels"):
-                services.append(asyncio.create_task(serve_frames(browser, *spec["preview_channels"])))
+                services.append(asyncio.create_task(serve_frames(
+                    browser, *spec["preview_channels"], low_cpu=ctx.ocr_profile == "low_cpu",
+                )))
             identity = ctx.expected_uid
             try:
                 result = await TASKS[spec["task_id"]]["run"](ctx, params)

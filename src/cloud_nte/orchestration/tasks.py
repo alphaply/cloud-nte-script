@@ -7,6 +7,7 @@ from typing import Callable
 
 from pydantic import Field
 
+from cloud_nte.core.config import TITLE_TIMEOUT_SECONDS, WORLD_LOAD_TIMEOUT_SECONDS
 from cloud_nte.core.schemas import StrictModel
 from cloud_nte.game.runner import (
     GiftScanParams,
@@ -71,12 +72,17 @@ class TaskContext:
     persist_state: Callable | None = None
     heist_handoff: object | None = None
     manual_session: dict | None = None
+    ocr_profile: str = "balanced"
+    title_timeout_seconds: int = TITLE_TIMEOUT_SECONDS
+    world_load_timeout_seconds: int = WORLD_LOAD_TIMEOUT_SECONDS
     _vision: Vision | None = field(default=None, repr=False)
     _last_game_frame: bytes | None = field(default=None, repr=False)
 
     def vision(self) -> Vision:
         if self._vision is None:
-            self._vision = Vision(self.runtime_dir or self.browser.chrome.parent.parent)
+            self._vision = Vision(
+                self.runtime_dir or self.browser.chrome.parent.parent, profile=self.ocr_profile,
+            )
         return self._vision
 
 
@@ -147,16 +153,20 @@ def available_budget(balance: dict, requested: int, allow_paid: bool) -> int:
 
 
 async def enter_world(ctx: TaskContext, *, allow_cleared_weekly=False, allow_detention=False):
-    """A bounded, optional OCR action on the known title-screen button."""
+    """Handle the title screen and confirm the game scene before running tasks."""
     vision = ctx.vision()
     site = CloudSite(ctx.browser)
-    from cloud_nte.game.common.visual import GameFrame, VisualGame
+    from cloud_nte.game.common.visual import GameFrame, VisualGame, normalized_text
 
     game = VisualGame(ctx)
     entry_started = time.monotonic()
-    deadline = entry_started + 90
+    deadline = entry_started + ctx.title_timeout_seconds
+    title_limit = overlay_limit = deadline + 30
     attempts, update_attempts, next_click = 0, 0, 0.0
-    ctx.log("等待标题画面的“进入游戏”；仅在 OCR 匹配后点击")
+    first_click_at = None
+    title_visible_after_click = False
+    loading_percent = None
+    ctx.log("等待识别标题画面的“进入游戏”按钮")
     while time.monotonic() < deadline:
         await site.require_identity(ctx.expected_uid)
         data = await ctx.browser.frames.capture(game_only=True)
@@ -166,8 +176,6 @@ async def enter_world(ctx: TaskContext, *, allow_cleared_weekly=False, allow_det
             ctx.log("已识别到地图 HUD 与生命值，进入游戏完成")
             return
         height, width = frame.shape[:2]
-        # The permit can cover the first HUD immediately after login. Reuse this
-        # capture; waiting for HUD before handling it would deadlock entry.
         game.current = GameFrame(frame, data, width, height, time.monotonic())
         if allow_detention:
             from cloud_nte.game.modules.overworld_v2.detention import detention_entry
@@ -199,84 +207,113 @@ async def enter_world(ctx: TaskContext, *, allow_cleared_weekly=False, allow_det
                     and await game.find("确认", EXIT_BUTTON, score=.9)):
                 ctx.log("已识别中断后的粉爪退出确认，交给恢复流程核对")
                 return
-        if await game.dismiss_reward(fresh=False):
-            # A verified login overlay can be followed by an obtained-items
-            # popup. Both are bounded and the complete entry still has a cap.
-            deadline = min(entry_started + 120, deadline + 15)
-            continue
-        # The observed cloud-client update failure is a central dialog. Include
-        # its message and retry button in the same frame as the title action.
-        roi = (width // 4, height * 3 // 10, width // 2, height * 13 // 20)
-        started = time.perf_counter()
-        recognized = await asyncio.to_thread(vision.text, frame, roi)
-        ctx.emit(
-            {
-                "type": "metric",
-                "details": {
-                    "ocr_ms": round(recognized["latency_ms"], 1),
-                    "ocr_total_ms": round((time.perf_counter() - started) * 1000, 1),
-                },
-            }
-        )
+        if first_click_at is not None:
+            for hit in await game.texts((.915, .907, .085, .08)):
+                percent = normalized_text(hit.text)
+                if hit.score >= .85 and re.fullmatch(r"(?:100|[1-9]?\d)%", percent):
+                    if loading_percent is None:
+                        ctx.log(f"已识别到进场加载画面（{percent}），等待地图")
+                    loading_percent = int(percent[:-1])
+                    title_visible_after_click = False
+                    break
+            else:
+                percent = None
+            if percent is not None:
+                await asyncio.sleep(2)
+                continue
+        # Read the title button and the central update dialog from one crop.
+        # Only look for login overlays when this frame has no entry button.
+        hits = await game.texts((.25, .30, .50, .65))
         update_failed = any(
-            "更新失败" in text.replace(" ", "") and score >= 0.9
-            for text, score in zip(recognized["texts"], recognized["scores"])
+            hit.score >= .9 and "更新失败" in normalized_text(hit.text) for hit in hits
         )
-        if update_failed and update_attempts >= 2 and time.monotonic() >= next_click:
-            raise TaskError("cloud_update_failed", "云游戏客户端更新重试两次仍失败，已退出")
         wanted = "重试" if update_failed else "进入游戏"
-        for text, box, score in zip(recognized["texts"], recognized["boxes"], recognized["scores"]):
-            if (
-                text.replace(" ", "") == wanted
-                and score >= 0.85
-                and (update_attempts < 2 if update_failed else attempts < 3)
-                and time.monotonic() >= next_click
-            ):
-                x = (sum(p[0] for p in box) / 4 + roi[0]) / width
-                y = (sum(p[1] for p in box) / 4 + roi[1]) / height
-                bounds = await ctx.browser.page.locator("#gameVideo video").bounding_box()
-                if not bounds:
-                    raise TaskError("no_video", "游戏画面不可见，已停止点击")
+        button = next(
+            (hit for hit in hits if hit.score >= .85 and normalized_text(hit.text) == wanted),
+            None,
+        )
+        title_visible = button is not None and not update_failed
+        if first_click_at is not None:
+            title_visible_after_click = title_visible
+        # An OCR scan started in time can finish after the title deadline on a
+        # slow host. Accept a first match while a full map wait still fits.
+        action_deadline = title_limit if title_visible and first_click_at is None else deadline
+        now = time.monotonic()
+        if now >= action_deadline:
+            break
+        if update_failed and update_attempts >= 2 and now >= next_click:
+            raise TaskError("cloud_update_failed", "云游戏客户端更新重试两次仍失败，已退出")
+        if button is not None:
+            if now >= next_click and (update_attempts < 2 if update_failed else attempts < 3):
                 await ctx.browser.page.bring_to_front()
-                await ctx.browser.page.mouse.click(
-                    bounds["x"] + bounds["width"] * x,
-                    bounds["y"] + bounds["height"] * y,
-                    delay=80,
-                )
-                next_click = time.monotonic() + 3
+                await game.tap(button.x, button.y, settle=0)
+                clicked_at = time.monotonic()
+                next_click = clicked_at + 3
                 if update_failed:
                     update_attempts += 1
                     ctx.log(f"识别到云游戏客户端更新失败，已重试（第 {update_attempts} 次）")
                 else:
                     attempts += 1
-                    ctx.log(f"已点击标题画面的“进入游戏”（第 {attempts} 次），等待地图确认")
-                break
+                    if first_click_at is None:
+                        first_click_at = clicked_at
+                        deadline = clicked_at + ctx.world_load_timeout_seconds
+                        overlay_limit = deadline + 30
+                    loading_percent = None
+                    title_visible_after_click = False
+                    ctx.log(f"已发送“进入游戏”点击（第 {attempts} 次），等待新画面确认地图")
+        elif await game.dismiss_reward(fresh=False):
+            # A verified login permit can cover the first map HUD.
+            deadline = min(overlay_limit, deadline + 15)
+            if game.current is not None:
+                ctx._last_game_frame = game.current.data
+            continue
         await asyncio.sleep(1)
-    if attempts:
-        raise TaskError("world_load_timeout", "进入游戏等待时限内未确认地图；已停止后续输入")
-    raise TaskError("title_not_found", "90 秒内未识别到地图或标题画面的进入游戏按钮；请查看画面")
+    if first_click_at is not None:
+        if title_visible_after_click:
+            message = "点击“进入游戏”后，新画面仍显示标题按钮。已停止后续输入"
+        elif loading_percent is not None:
+            message = f"等待进场加载超时，最后读到 {loading_percent}%。已停止后续输入"
+        else:
+            message = "点击“进入游戏”后，等待时限内未确认地图。已停止后续输入"
+        raise TaskError(
+            "world_load_timeout",
+            message,
+            details={
+                "title_click_attempts": attempts,
+                "title_wait_seconds": round(first_click_at - entry_started, 1),
+                "map_wait_seconds": round(time.monotonic() - first_click_at, 1),
+                "loading_percent": loading_percent,
+            },
+        )
+    raise TaskError("title_not_found", "等待超时，未确认地图或“进入游戏”按钮。请查看现场截图")
 
 
-def map_hud_ready(top: dict, bottom: dict) -> bool:
+def map_hotkeys_ready(top: dict) -> bool:
     hotkeys = {
         token
         for text in top["texts"]
         for token in re.findall(r"(?<![A-Z])(?:ESC|F[1-4]|[BC])(?![A-Z0-9])", text.upper())
     }
-    # Cloud compression can turn the health slash into "1"; the ROI excludes UID text.
-    health = any(
-        re.search(r"\d+\s*[/|]\s*\d+", text) or len(re.sub(r"\D", "", text)) >= 6
-        for text in bottom["texts"]
-    )
     actions = {"F1", "F2", "F3", "F4", "B", "C"}
     # Bright street scenery can hide ESC or a single key label while neighbouring
     # controls and the numeric health bar remain legible.
-    return health and (len(hotkeys & actions) >= 5 or ("ESC" in hotkeys and len(hotkeys & actions) >= 3))
+    count = len(hotkeys & actions)
+    return count >= 5 or ("ESC" in hotkeys and count >= 3)
+
+
+def map_hud_ready(top: dict, bottom: dict) -> bool:
+    # Cloud compression can turn the health slash into "1"; the ROI excludes UID text.
+    return map_hotkeys_ready(top) and any(
+        re.search(r"\d+\s*[/|]\s*\d+", text) or len(re.sub(r"\D", "", text)) >= 6
+        for text in bottom["texts"]
+    )
 
 
 async def recognize_map(vision: Vision, frame) -> bool:
     h, w = frame.shape[:2]
     top = await asyncio.to_thread(vision.text, frame, (w * 2 // 3, 0, w // 3, h // 6))
+    if not map_hotkeys_ready(top):
+        return False
     bottom = await asyncio.to_thread(vision.text, frame, (w // 3, h * 9 // 10, w // 3, h // 10))
     return map_hud_ready(top, bottom)
 

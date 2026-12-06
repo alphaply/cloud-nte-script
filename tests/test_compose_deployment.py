@@ -29,5 +29,10 @@ def test_standalone_compose_single_file_config(tmp_path):
     assert str(app["shm_size"]) == "1073741824"
     assert app["logging"] == {"driver": "json-file", "options": {"max-size": "20m", "max-file": "3"}}
     assert app["environment"]["CLOUD_NTE_AUTH_ENABLED"] == ""
+    assert app["environment"]["CLOUD_NTE_AUTH_PASSWORD"] == ""
+    assert app["environment"]["CLOUD_NTE_AUTH_TOKEN"] == ""
+    assert app["environment"]["CLOUD_NTE_OCR_PROFILE"] == "balanced"
+    assert app["environment"]["CLOUD_NTE_TITLE_TIMEOUT_SECONDS"] == "120"
+    assert app["environment"]["CLOUD_NTE_WORLD_LOAD_TIMEOUT_SECONDS"] == "180"
     assert app["ports"][0]["host_ip"] == "127.0.0.1" and app["ports"][0]["published"] == "8765"
     assert app["security_opt"] == ["seccomp=unconfined"]

@@ -123,10 +123,26 @@ docker compose up -d --wait
 | **共享内存** | `services.app.shm_size` | 默认 `1gb`，防止无头 Chrome 崩溃；`cpus` 与 `mem_limit` 默认不限制，可按需手动添加 |
 | **数据持久化** | `volumes` 挂载 `/data` | 命名卷 `cloud-nte-data`，按 Compose 项目隔离 |
 | **日志轮转** | `services.app.logging` | `json-file`，单文件上限 `20m`、最多保留 `3` 份 |
-| **时区与鉴权** | `services.app.environment` | `TZ: Asia/Shanghai`；`CLOUD_NTE_AUTH_ENABLED` 留空以沿用 WebUI 设置 |
+| **时区** | `services.app.environment.TZ` | `Asia/Shanghai` |
+| **管理口令与访问令牌** | `CLOUD_NTE_AUTH_PASSWORD`、`CLOUD_NTE_AUTH_TOKEN` | 填写任一项即可用配置的值登录，两项可同时使用 |
+| **访问开关** | `CLOUD_NTE_AUTH_ENABLED` | 留空时由已配置的凭据或 WebUI 已保存的设置决定 |
+| **OCR 模式** | `CLOUD_NTE_OCR_PROFILE` | 默认 `"balanced"`，低性能设备可设为 `"low_cpu"` |
+| **进场时限** | `CLOUD_NTE_TITLE_TIMEOUT_SECONDS`、`CLOUD_NTE_WORLD_LOAD_TIMEOUT_SECONDS` | 默认分别为 `"120"` 和 `"180"`，单位为秒 |
 | **HTTPS 反向代理** | `CLOUD_NTE_COOKIE_SECURE` | 默认 `"false"`，通过 HTTPS 反代访问时改为 `"true"` |
 
 修改后执行 `docker compose up -d --wait` 生效。
+
+### 访问配置与 NAS 性能
+
+编辑 `services.app.environment` 下对应的值。口令为 8–256 个字符，令牌为 8–256 个可用于 Bearer 请求头的字符。填写任一凭据会自动开启验证。两项同时填写时，WebUI 接受其中任一项，API 请求的 `Authorization: Bearer <令牌>` 使用访问令牌。应用使用部署配置中的值验证登录，修改启动凭据后，旧管理会话会失效。部署文件中的 `$` 可写成 `$$` 以保留字面值。[Compose 变量插值](https://docs.docker.com/reference/compose-file/interpolation/)
+
+三项 `CLOUD_NTE_AUTH_*` 都留空时，新数据卷可直接访问，现有数据卷沿用 WebUI 已保存的设置。需要在首次访问后开启口令，可在「系统设置 → 访问与分享」中设置。显式设为 `"false"` 或 `"true"` 会固定访问开关，留空可将开关交回 WebUI。访问范围超过本机时，应在开放端口前先配置管理凭据，使用 HTTPS 反向代理时设置 `CLOUD_NTE_COOKIE_SECURE: "true"`。
+
+在 4 核 NAS 上先用单路账号并发。`low_cpu` 把 OCR 设置为单线程，减少小截图在检测前的放大，并降低任务预览的编码分辨率和频率。常用界面提示的默认等待从 20 秒放宽到 35 秒。两个 OCR 模式都会复用像素完全相同的区域识别结果。
+
+标题按钮识别和首次点击后的进场加载各自计时。`CLOUD_NTE_TITLE_TIMEOUT_SECONDS` 可设为 30–600，`CLOUD_NTE_WORLD_LOAD_TIMEOUT_SECONDS` 可设为 30–900。云时长和任务总预算仍会限制整次运行。若日志已识别到加载百分比，可以凭失败截图和最后读到的百分比核对游戏卡在哪个阶段。
+
+在「系统设置 → 运行环境」核对 OCR 模式和进场时限，在「访问与分享 → 执行资源」核对容器可用的逻辑 CPU、内存和建议并发。任务详情的「性能」页可比较取帧与 OCR 耗时。容器限额和宿主机上的其他进程也会影响这些耗时。[Docker 容器运行指标](https://docs.docker.com/engine/containers/runmetrics/)
 
 > [!TIP]
 > **从旧部署迁移**：先用 `docker compose images app` 核对原镜像并备份数据；若继续沿用本地源码镜像，可将 `services.app.image` 改为 `cloud-nte:0.1.0-local`，并用 `-p 原项目名` 接回原有数据卷。
@@ -173,6 +189,7 @@ docker compose up -d --wait
 | **端口被占用** | 源码模式传 `--port 8876`；Docker 修改 `compose.yaml` 中 `127.0.0.1:8876:8765` 后重启 |
 | **拉取镜像报 `unauthorized` / `denied`** | 确认 GHCR 上有目标标签。私有包需用有读取权限的账号登录。[登录步骤](#首次启动) |
 | **WebUI 可打开但云游戏启动失败** | 到「系统设置 → 运行环境」检查浏览器与 CPU OCR 状态，再查看对应任务的诊断日志 |
+| **NAS 进场已点击但加载超时** | 根据诊断图和加载百分比确认当前状态，必要时提高 `CLOUD_NTE_WORLD_LOAD_TIMEOUT_SECONDS`。如果任务性能页显示识别慢，可启用 `low_cpu` |
 | **重启后账号列表为空** | 核对终端打印的数据目录路径，或检查 Docker Compose 项目名与 `/data` 挂载卷是否一致 |
 | **快速健康检查** | 请求 `/api/v1/health` 确认服务正常，在「系统设置」核对构建提交、浏览器与 OCR 状态 |
 

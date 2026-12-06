@@ -392,10 +392,10 @@ onBeforeUnmount(() => {
         <ThemePicker />
       </div>
       <h2>进入控制台</h2>
-      <p>输入系统设置中保存的管理口令。</p>
+      <p>输入管理口令或访问令牌。</p>
       <NForm @submit.prevent="signIn">
-        <NFormItem label="管理口令">
-          <NInput v-model:value="token" type="password" show-password-on="click" placeholder="输入管理口令" :input-props="{ autocomplete: 'current-password' }"/>
+        <NFormItem label="口令或令牌">
+          <NInput v-model:value="token" type="password" show-password-on="click" placeholder="输入口令或令牌" :input-props="{ autocomplete: 'current-password' }"/>
         </NFormItem>
         <NButton type="primary" attr-type="submit" block size="large" :loading="busy">登录进入 →</NButton>
       </NForm>
@@ -420,7 +420,7 @@ onBeforeUnmount(() => {
         <div class="engine-card"><span class="dot online"/>执行引擎在线<small>并发 {{ diagnostics?.concurrency || 1 }} · {{ diagnostics?.headless ? '无头浏览器' : '有头调试' }}</small></div>
         <button v-if="authRequired" class="logout" @click="signOut">退出管理界面 ↗</button>
         <small v-else>免口令访问</small>
-        <small>v{{ diagnostics?.version || '0.1.1' }}</small>
+        <small>v{{ diagnostics?.version || '0.1.2' }}</small>
       </div>
     </aside>
     <main>
@@ -609,6 +609,8 @@ onBeforeUnmount(() => {
               <div><span>浏览器版本</span><b>{{ diagnostics?.runtime?.chrome_version || '未安装' }}</b></div>
               <div><span>资源版本</span><b>{{ diagnostics?.runtime?.resource_version || '未安装' }}</b></div>
               <div><span>CPU OCR 模型</span><b>{{ diagnostics?.ocr_installed ? '已就绪' : '未安装' }}</b></div>
+              <div v-if="diagnostics?.ocr_profile"><span>OCR 模式</span><b>{{ diagnostics.ocr_profile === 'low_cpu' ? '低占用' : '均衡' }}</b></div>
+              <div v-if="diagnostics?.title_timeout_seconds"><span>标题识别 / 进场加载时限</span><b>{{ diagnostics.title_timeout_seconds }} / {{ diagnostics.world_load_timeout_seconds }} 秒</b></div>
               <div><span>执行模式</span><b>{{ diagnostics?.headless ? '无头浏览器' : '有头调试' }} / 并发 {{ diagnostics?.concurrency || 1 }}</b></div>
               <div><span>Python</span><b>{{ diagnostics?.python }}</b></div>
               <div><span>平台</span><b>{{ diagnostics?.platform }}</b></div>

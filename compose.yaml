@@ -16,8 +16,13 @@ services:
     stop_grace_period: 120s
     environment:
       TZ: Asia/Shanghai
-      CLOUD_NTE_AUTH_ENABLED: ""        # 留空沿用 WebUI 内保存的访问设置
+      CLOUD_NTE_AUTH_ENABLED: ""        # 留空按凭据或 WebUI 已保存的设置决定
+      CLOUD_NTE_AUTH_PASSWORD: ""       # 可直接填写管理口令，8–256 个字符
+      CLOUD_NTE_AUTH_TOKEN: ""          # 可直接填写管理令牌，支持 WebUI 登录和 API Bearer
       CLOUD_NTE_COOKIE_SECURE: "false"  # 通过 HTTPS 反代访问时改为 "true"
+      CLOUD_NTE_OCR_PROFILE: "balanced" # 低性能 NAS 可改为 "low_cpu"
+      CLOUD_NTE_TITLE_TIMEOUT_SECONDS: "120"
+      CLOUD_NTE_WORLD_LOAD_TIMEOUT_SECONDS: "180" # 从首次点击「进入游戏」起计时
     logging:
       driver: json-file
       options:

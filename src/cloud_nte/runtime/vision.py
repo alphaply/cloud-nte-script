@@ -1,4 +1,7 @@
+import hashlib
 import time
+from collections import OrderedDict
+from copy import deepcopy
 from pathlib import Path
 from threading import Lock
 
@@ -6,10 +9,12 @@ from threading import Lock
 class Vision:
     """Lazy CPU-only image recognition; one decoded frame can serve several checks."""
 
-    def __init__(self, runtime: Path):
+    def __init__(self, runtime: Path, *, profile: str = "balanced"):
         self.runtime = runtime
+        self.profile = profile
         self._ocr = None
         self._ocr_lock = Lock()
+        self._text_cache = OrderedDict()
 
     @staticmethod
     def decode(data: bytes):
@@ -39,23 +44,39 @@ class Vision:
                 raise ValueError("ROI outside frame")
             frame = frame[y : y + h, x : x + w]
         start = time.perf_counter()
+        pixels = frame if frame.flags.c_contiguous else frame.tobytes()
+        key = (frame.shape, frame.dtype.str, hashlib.blake2b(pixels, digest_size=16).digest())
         with self._ocr_lock:
-            if self._ocr is None:
-                from rapidocr import RapidOCR
-
-                config = self.runtime / "ocr-config.yaml"
-                if not config.is_file():
-                    raise RuntimeError("OCR runtime missing; run scripts/prepare_runtime.py --models")
-                self._ocr = RapidOCR(
-                    config_path=str(config),
-                    params={"Global.model_root_dir": str(self.runtime / "models")},
-                )
-            result = self._ocr(frame)
+            reading = self._text_cache.get(key)
+            cache_hit = reading is not None
+            if reading is None:
+                if self._ocr is None:
+                    self._ocr = self._load_ocr()
+                result = self._ocr(frame)
+                reading = {
+                    "texts": list(result.txts or []),
+                    "boxes": result.boxes.tolist() if result.boxes is not None else [],
+                    "scores": [float(score) for score in result.scores]
+                    if result.scores is not None else [],
+                }
+                self._text_cache[key] = reading
+                if len(self._text_cache) > 32:
+                    self._text_cache.popitem(last=False)
+            self._text_cache.move_to_end(key)
         return {
-            "texts": list(result.txts or []),
-            "boxes": result.boxes.tolist() if result.boxes is not None else [],
-            "scores": [float(score) for score in result.scores]
-            if result.scores is not None
-            else [],
+            **deepcopy(reading),
             "latency_ms": (time.perf_counter() - start) * 1000,
+            "cache_hit": cache_hit,
         }
+
+    def _load_ocr(self):
+        from rapidocr import RapidOCR
+
+        config = self.runtime / "ocr-config.yaml"
+        if not config.is_file():
+            raise RuntimeError("OCR runtime missing; run scripts/prepare_runtime.py --models-only")
+        params = {"Global.model_root_dir": str(self.runtime / "models")}
+        if self.profile == "low_cpu":
+            # Small HUD crops can be much larger after detector upscaling.
+            params.update({"Det.limit_side_len": 384, "EngineConfig.onnxruntime.intra_op_num_threads": 1})
+        return RapidOCR(config_path=str(config), params=params)

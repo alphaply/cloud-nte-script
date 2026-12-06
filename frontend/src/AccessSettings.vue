@@ -5,10 +5,11 @@ import { api, type VisionLLMConfig } from './api'
 
 const emit = defineEmits<{ saved: [] }>()
 const message = useMessage()
-const access = ref<{ enabled: boolean; startup_override: boolean | null; password_configured: boolean }>({
+const access = ref<{ enabled: boolean; startup_override: boolean | null; password_configured: boolean; environment_credentials: boolean }>({
   enabled: false,
   startup_override: null,
   password_configured: false,
+  environment_credentials: false,
 })
 const execution = ref({ concurrency: 1, public_base_url: '' })
 const visionLlm = ref<VisionLLMConfig>({
@@ -90,12 +91,15 @@ async function saveVisionLlm() {
 </script>
 <template>
   <section class="panel settings-section">
-    <div class="section-title"><h2>访问与分享</h2><span class="subtle">默认直接进入</span></div>
+    <div class="section-title"><h2>访问与分享</h2></div>
     <div class="setting-row"><div><b>总管理口令</b><p>开启后，总管理入口需要口令；账号分享链接仍可直接访问对应账号。</p></div><NSwitch v-model:value="access.enabled" :disabled="access.startup_override!==null" aria-label="总管理口令"/></div>
-    <NAlert v-if="access.startup_override!==null" type="info">开关由启动参数或环境变量指定。移除该覆盖后，可以在这里修改并保存。</NAlert>
-    <label>设置或修改口令<NInput v-model:value="password" type="password" show-password-on="click" autocomplete="new-password" placeholder="8–256 个字符；不修改时留空"/></label>
-    <p class="helper">总入口免口令时，访问该地址即可管理全部账号。公开部署需要账号隔离时，可在这里开启口令。</p>
-    <NButton type="primary" :loading="busy" @click="saveAccess">保存访问设置</NButton>
+    <NAlert v-if="access.environment_credentials" type="info">管理口令或访问令牌由部署配置指定。请在 Compose 环境变量中修改。</NAlert>
+    <NAlert v-else-if="access.startup_override!==null" type="info">访问开关由启动配置指定。</NAlert>
+    <template v-if="!access.environment_credentials">
+      <label>设置或修改口令<NInput v-model:value="password" type="password" show-password-on="click" autocomplete="new-password" placeholder="8–256 个字符，不修改时留空"/></label>
+      <p class="helper">总入口免口令时，访问该地址即可管理全部账号。可在这里开启口令。</p>
+      <NButton type="primary" :loading="busy" @click="saveAccess">保存访问设置</NButton>
+    </template>
   </section>
 
   <section class="panel settings-section">

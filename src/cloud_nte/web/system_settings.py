@@ -141,7 +141,9 @@ def install_system_routes(app):
     def access():
         auth = app.state.auth
         return {"enabled": auth.enabled, "startup_override": auth.override,
-                "password_configured": bool(auth.config.get("password_hash") or auth.token_hash)}
+                "environment_credentials": auth.environment_credentials,
+                "password_configured": bool(auth.environment_credentials or auth.config.get("password_hash")
+                                            or auth.token_hash)}
 
     @app.put("/api/v1/settings/access")
     def save_access(body: AccessSettings, response: Response):

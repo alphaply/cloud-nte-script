@@ -1,0 +1,26 @@
+from types import SimpleNamespace
+from unittest.mock import Mock
+
+import pytest
+
+from cloud_nte.runtime.vision import Vision
+
+
+def test_ocr_reuses_only_identical_pixels_and_keeps_boxes_in_crop_coordinates(tmp_path):
+    np = pytest.importorskip("numpy")
+    vision = Vision(tmp_path)
+    vision._ocr = Mock(return_value=SimpleNamespace(
+        txts=("进入游戏",), boxes=np.array([[[2, 3], [8, 3], [8, 7], [2, 7]]]), scores=(.99,),
+    ))
+    frame = np.zeros((16, 24, 3), dtype=np.uint8)
+    crop = (4, 2, 10, 9)
+    first = vision.text(frame, crop)
+    identical = vision.text(frame.copy(), crop)
+    assert not first["cache_hit"] and identical["cache_hit"]
+    assert identical["boxes"] == first["boxes"]
+    identical["boxes"][0][0][0] = -1
+    assert vision.text(frame, crop)["boxes"][0][0] == [2, 3]
+
+    frame[2, 4, 0] = 1
+    assert not vision.text(frame, crop)["cache_hit"]
+    assert vision._ocr.call_count == 2

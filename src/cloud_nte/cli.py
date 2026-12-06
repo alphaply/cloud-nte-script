@@ -68,7 +68,7 @@ def serve(args):
         while not stopped.wait(0.1):
             if server.started:
                 auth = app.state.auth
-                if auth.enabled and not auth.config.get("password_hash"):
+                if auth.enabled and auth.token_hash is not None and not auth.config.get("password_hash"):
                     print(f"管理口令文件: {settings.data_dir / 'admin-token'}", flush=True)
                 if args.open:
                     webbrowser.open(url)

@@ -675,6 +675,11 @@ class Controller:
             "plan_config": (run.config_snapshot or {}).get("plan"),
             "chrome": str(self.settings.chrome_path),
             "runtime": str(self.settings.runtime_dir),
+            "vision_settings": {
+                "ocr_profile": self.settings.ocr_profile,
+                "title_timeout_seconds": self.settings.title_timeout_seconds,
+                "world_load_timeout_seconds": self.settings.world_load_timeout_seconds,
+            },
             "profile": str(self.settings.data_dir / "profiles" / account.id),
             "headless": not run.params.get("headed", False)
             if run.task_id == "login"

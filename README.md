@@ -55,6 +55,12 @@ docker compose up -d --wait
 
 服务就绪后打开 [本机管理界面](http://127.0.0.1:8765)。日常更新可执行 `docker compose pull app && docker compose up -d --wait`，停止使用 `docker compose stop app`。
 
+#### NAS 访问与 OCR 配置
+
+在 `compose.yaml` 的 `services.app.environment` 中填写 `CLOUD_NTE_AUTH_PASSWORD` 或 `CLOUD_NTE_AUTH_TOKEN` 即可开启访问验证。WebUI 可用口令或令牌登录，API 支持 `Authorization: Bearer <令牌>`。全新数据卷且访问配置留空时，首次可直接进入 WebUI，再到「系统设置 → 访问与分享」开启口令。
+
+NAS 识别较慢时，可将 `CLOUD_NTE_OCR_PROFILE` 设为 `"low_cpu"`。`CLOUD_NTE_TITLE_TIMEOUT_SECONDS` 默认 `"120"`，`CLOUD_NTE_WORLD_LOAD_TIMEOUT_SECONDS` 默认 `"180"`，后者从首次点击「进入游戏」起独立计时。配置方式、访问开关优先级和排查步骤见 [Docker Compose 部署说明](docs/deployment.md#访问配置与-nas-性能)。
+
 ### 方式二：克隆后运行当前源码
 
 ```sh
