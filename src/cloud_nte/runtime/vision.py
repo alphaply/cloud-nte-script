@@ -77,6 +77,6 @@ class Vision:
             raise RuntimeError("OCR runtime missing; run scripts/prepare_runtime.py --models-only")
         params = {"Global.model_root_dir": str(self.runtime / "models")}
         if self.profile == "low_cpu":
-            # Small HUD crops can be much larger after detector upscaling.
-            params.update({"Det.limit_side_len": 384, "EngineConfig.onnxruntime.intra_op_num_threads": 1})
+            # 384 drops small HUD hotkey labels (F1/B) on compressed frames; 512 preserves recall at lower CPU than 736.
+            params.update({"Det.limit_side_len": 512, "EngineConfig.onnxruntime.intra_op_num_threads": 1})
         return RapidOCR(config_path=str(config), params=params)

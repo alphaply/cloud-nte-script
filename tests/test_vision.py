@@ -24,3 +24,23 @@ def test_ocr_reuses_only_identical_pixels_and_keeps_boxes_in_crop_coordinates(tm
     frame[2, 4, 0] = 1
     assert not vision.text(frame, crop)["cache_hit"]
     assert vision._ocr.call_count == 2
+
+
+def test_low_cpu_ocr_keeps_512_detector_limit(tmp_path, monkeypatch):
+    import rapidocr
+
+    (tmp_path / "ocr-config.yaml").write_text("{}", encoding="utf-8")
+    captured = {}
+
+    def fake_rapid_ocr(*, config_path, params):
+        captured["config_path"] = config_path
+        captured["params"] = params
+        return "ocr-instance"
+
+    monkeypatch.setattr(rapidocr, "RapidOCR", fake_rapid_ocr)
+    assert Vision(tmp_path, profile="low_cpu")._load_ocr() == "ocr-instance"
+    assert captured["params"] == {
+        "Global.model_root_dir": str(tmp_path / "models"),
+        "Det.limit_side_len": 512,
+        "EngineConfig.onnxruntime.intra_op_num_threads": 1,
+    }
