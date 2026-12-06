@@ -56,7 +56,8 @@ async def inspect(args):
                 "SELECT recovery FROM account_automation WHERE account_id=?", (account_id,)
             ).fetchone()
         async with BrowserSession(
-            settings.chrome_path, args.data_dir / "profiles" / account_id, headless=not args.headed
+            settings.chrome_path, args.data_dir / "profiles" / account_id, headless=not args.headed,
+            fast_game_capture=not args.headed and settings.ocr_profile == "low_cpu",
         ) as browser, InspectionViewer(
             browser, output, enabled=args.view_only or control_window or args.viewer_url_only,
             control=control_window, open_window=not args.viewer_url_only,

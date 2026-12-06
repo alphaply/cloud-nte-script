@@ -1,14 +1,24 @@
 from types import SimpleNamespace
-from unittest.mock import AsyncMock
+from unittest.mock import AsyncMock, Mock
 
 import pytest
 from playwright.async_api import Error as PlaywrightError
 
 from cloud_nte.game import runner
+from cloud_nte.game.common import navigation
 from cloud_nte.game.common.visual import VisualGame
 from cloud_nte.orchestration import tasks
+from cloud_nte.planning.plans import ModuleInstance, PlanInput
 from cloud_nte.planning.routine import RoutineConfig
-from cloud_nte.runtime.browser import BrowserDisconnected, BrowserPageCrashed, BrowserSession, CloudSite, InputController, TaskError
+from cloud_nte.runtime.browser import (
+    BrowserDisconnected,
+    BrowserPageCrashed,
+    BrowserSession,
+    CloudSite,
+    FrameSource,
+    InputController,
+    TaskError,
+)
 
 
 async def test_lost_video_keeps_last_verified_game_frame_and_failure_stage(monkeypatch, tmp_path):
@@ -52,13 +62,12 @@ async def test_plan_with_unclear_resource_tabs_only_starts_after_returning_to_wo
     monkeypatch.setattr(tasks, "enter_world", AsyncMock())
     browser = SimpleNamespace(input=SimpleNamespace(release=AsyncMock()))
     ctx = tasks.TaskContext(browser, "12345", lambda _: None, lambda _: None)
-    ctx.plan_config = {"modules": [{"kind": "overworld_v2"}]}
     game = SimpleNamespace(guide=AsyncMock(side_effect=TaskError("game_page_not_recognized", "标签不清")),
                            ensure_map=AsyncMock(side_effect=None if map_ready else TaskError("map_not_ready", "未返回")),
                            capture_evidence=AsyncMock(), evidence={}, step_results=[])
     monkeypatch.setattr(runner, "VisualGame", lambda _: game)
     operation = AsyncMock(return_value={"status": "succeeded"})
-    result = await runner.run_game(ctx, runner.RoutineParams(timeout_seconds=120), operation)
+    result = await runner.run_game(ctx, runner.RoutineParams(timeout_seconds=120), operation, sample_stamina=True)
     game.ensure_map.assert_awaited_once()
     if map_ready:
         assert result["status"] == "succeeded"
@@ -66,6 +75,85 @@ async def test_plan_with_unclear_resource_tabs_only_starts_after_returning_to_wo
     else:
         assert result["code"] == "map_not_ready"
         operation.assert_not_awaited()
+
+
+@pytest.mark.parametrize(("kind", "samples"), [("overworld_v2", False), ("stamina", True)])
+async def test_plan_samples_stamina_only_if_a_selected_module_uses_it(monkeypatch, kind, samples):
+    site = SimpleNamespace(open=AsyncMock(), require_identity=AsyncMock(), enter_game=AsyncMock(),
+                           ready_balance=AsyncMock(return_value={"free_minutes": 30}), exit_game=AsyncMock())
+    monkeypatch.setattr(runner, "CloudSite", lambda _: site)
+    monkeypatch.setattr(tasks, "enter_world", AsyncMock(return_value=None))
+    sample = AsyncMock()
+    monkeypatch.setattr(navigation, "read_stamina", sample)
+    game = SimpleNamespace(guide=AsyncMock(), ensure_map=AsyncMock(), evidence={})
+    monkeypatch.setattr(runner, "VisualGame", lambda _: game)
+    execute = AsyncMock(return_value={"status": "succeeded", "steps": []})
+    monkeypatch.setattr(runner, "execute_steps", execute)
+    browser = SimpleNamespace(input=SimpleNamespace(release=AsyncMock()))
+    ctx = tasks.TaskContext(browser, "12345", lambda _: None, lambda _: None)
+    ctx.plan_config = PlanInput(name="测试", modules=[ModuleInstance(kind=kind)]).model_dump()
+
+    result = await runner.daily_task(ctx, runner.RoutineParams())
+
+    assert result["status"] == "succeeded"
+    assert game.guide.await_count == sample.await_count == game.ensure_map.await_count == int(samples)
+    execute.assert_awaited_once()
+
+
+async def test_browser_error_after_stamina_sample_reports_phase_without_raw_error(monkeypatch, tmp_path):
+    site = SimpleNamespace(open=AsyncMock(), require_identity=AsyncMock(), enter_game=AsyncMock(),
+                           ready_balance=AsyncMock(return_value={"free_minutes": 30}), exit_game=AsyncMock())
+    monkeypatch.setattr(runner, "CloudSite", lambda _: site)
+    monkeypatch.setattr(tasks, "enter_world", AsyncMock(return_value=None))
+    monkeypatch.setattr(navigation, "read_stamina", AsyncMock(return_value=(57, 360)))
+    release = AsyncMock()
+    browser = SimpleNamespace(input=SimpleNamespace(release=release))
+    ctx = tasks.TaskContext(browser, "12345", lambda _: None, lambda _: None,
+                            artifact_dir=tmp_path, run_id="guide")
+    ctx._last_game_frame = b"guide frame"
+
+    async def capture(*args, **kwargs):
+        release.assert_awaited_once()
+
+    game = SimpleNamespace(
+        guide=AsyncMock(), evidence={}, step_results=[], ctx=ctx, browser=browser,
+        capture_evidence=AsyncMock(side_effect=capture),
+        ensure_map=AsyncMock(side_effect=PlaywrightError(
+            "Page.evaluate: Execution context was destroyed at https://example.invalid/private-data"
+        )),
+    )
+    monkeypatch.setattr(runner, "VisualGame", lambda _: game)
+    operation = AsyncMock()
+
+    result = await runner.run_game(ctx, runner.RoutineParams(), operation, sample_stamina=True)
+
+    assert result["code"] == "browser_command_failed"
+    assert result["details"] == {"stage": "execute_task", "execution_phase": "return_from_stamina_screen",
+                                 "browser_operation": "Page.evaluate", "browser_failure": "frame_context_changed",
+                                 "screenshot_source": "last_verified_frame"}
+    assert "private-data" not in repr(result)
+    operation.assert_not_awaited()
+
+
+@pytest.mark.parametrize("held", [False, True])
+async def test_game_capture_retries_transient_error_only_without_held_keys(held):
+    video = SimpleNamespace(count=AsyncMock(return_value=1), bounding_box=AsyncMock(
+        return_value={"x": 40, "y": 0, "width": 80, "height": 60},
+    ))
+    error = PlaywrightError("Page.screenshot: Protocol error: Unable to capture screenshot")
+    page = SimpleNamespace(locator=Mock(return_value=SimpleNamespace(first=video)),
+                           viewport_size={"width": 160, "height": 100},
+                           screenshot=AsyncMock(side_effect=[error, b"new game frame"]))
+    frames = FrameSource(page, input_controller=SimpleNamespace(held={"w"} if held else set()))
+    if held:
+        with pytest.raises(TaskError) as raised:
+            await frames.capture(game_only=True)
+        assert raised.value.code == "game_frame_capture_failed"
+        assert raised.value.details["capture_attempts"] == 1
+        page.screenshot.assert_awaited_once()
+    else:
+        assert await frames.capture(game_only=True) == b"new game frame"
+        assert frames.game_capture_retries == 1 and video.bounding_box.await_count == 2
 
 
 async def test_step_failure_captures_required_screenshot_even_when_diagnostics_disabled(

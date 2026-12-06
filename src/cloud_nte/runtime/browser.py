@@ -1,4 +1,5 @@
 import asyncio
+import base64
 import math
 import re
 import sys
@@ -65,9 +66,14 @@ class BrowserDisconnected(TaskError):
 
 
 def game_session_failure(browser, error=None):
-    if isinstance(error, (BrowserPageCrashed, BrowserDisconnected)):
-        return error
     control = getattr(browser, "input", None)
+    if isinstance(error, (BrowserPageCrashed, BrowserDisconnected)):
+        if isinstance(control, InputController):
+            if isinstance(error, BrowserDisconnected):
+                control.mark_disconnected()
+            else:
+                control.mark_page_crashed()
+        return error
     message = str(error).lower() if isinstance(error, PlaywrightError) else ""
     if getattr(control, "page_crashed", False) is True or any(t in message for t in ("target crashed", "page crashed")):
         return BrowserPageCrashed()
@@ -81,6 +87,41 @@ def game_session_failure(browser, error=None):
             control.mark_disconnected()
         return BrowserDisconnected()
     return None
+
+
+def browser_operation(error):
+    match = re.match(r"((?:Page|Locator|Keyboard|Mouse|CDPSession|BrowserContext)\.\w+):", str(error))
+    return match[1] if match else None
+
+
+def browser_read_failure(error):
+    if isinstance(error, (BrowserTimeoutError, TimeoutError)):
+        return "timeout"
+    message = str(error).lower()
+    if any(pattern in message for pattern in ("unable to capture screenshot", "screenshot failed")):
+        return "screenshot_unavailable"
+    if any(pattern in message for pattern in (
+        "execution context was destroyed", "cannot find context with specified id", "frame was detached",
+    )):
+        return "frame_context_changed"
+    return None
+
+
+def browser_task_failure(browser, error):
+    stopped = game_session_failure(browser, error)
+    if stopped is not None:
+        return stopped
+    if not isinstance(error, PlaywrightError):
+        return None
+    timed_out = isinstance(error, BrowserTimeoutError)
+    return TaskError(
+        "browser_timeout" if timed_out else "browser_command_failed",
+        "浏览器操作响应超时，已停止后续输入" if timed_out else "浏览器操作未完成，已停止后续输入",
+        details={
+            "browser_operation": browser_operation(error) or "unknown",
+            "browser_failure": browser_read_failure(error) or "command_error",
+        },
+    )
 
 
 class InputController:
@@ -170,10 +211,15 @@ class InputController:
 
 
 class FrameSource:
-    def __init__(self, page):
+    def __init__(self, page, *, fast_game_capture=False, input_controller=None):
         self.page = page
+        self.input_controller = input_controller
         self.last_latency_ms = 0.0
         self.last_region = {"x": 0, "y": 0, **self.viewport}
+        self.fast_game_capture = fast_game_capture
+        self.game_capture_retries = 0
+        self._game_capture_lock = asyncio.Lock()
+        self._capture_cdp = None
 
     @property
     def viewport(self):
@@ -219,48 +265,91 @@ class FrameSource:
             "height": max(1, min(size["height"], bounds["y"] + bounds["height"] + margin) - y),
         }
 
+    async def _game_clip(self):
+        target = self.page.locator("#gameVideo video, #gameVideo canvas").first
+        if not await target.count():
+            raise TaskError("no_video", "尚未检测到游戏画面")
+        bounds = await target.bounding_box(timeout=5000)
+        size = self.viewport
+        if (
+            not bounds
+            or not all(math.isfinite(value) for value in bounds.values())
+            or bounds["width"] <= 0
+            or bounds["height"] <= 0
+            or bounds["x"] < -0.5
+            or bounds["y"] < -0.5
+            or bounds["x"] + bounds["width"] > size["width"] + 0.5
+            or bounds["y"] + bounds["height"] > size["height"] + 0.5
+        ):
+            raise TaskError("video_layout_unstable", "游戏画面未完整位于固定视口内，停止截图与输入")
+        left, top = max(0, math.floor(bounds["x"])), max(0, math.floor(bounds["y"]))
+        return {
+            "x": left,
+            "y": top,
+            "width": min(size["width"], math.ceil(bounds["x"] + bounds["width"])) - left,
+            "height": min(size["height"], math.ceil(bounds["y"] + bounds["height"])) - top,
+        }
+
+    async def _fast_game_png(self, clip):
+        if self._capture_cdp is None:
+            self._capture_cdp = await self.page.context.new_cdp_session(self.page)
+        viewport = (await self._capture_cdp.send("Page.getLayoutMetrics")).get("cssVisualViewport")
+        if not viewport or (
+            viewport["pageX"] != 0 or viewport["pageY"] != 0 or viewport["scale"] != 1
+            or viewport.get("zoom", 1) != 1
+            or clip["x"] + clip["width"] > viewport["clientWidth"]
+            or clip["y"] + clip["height"] > viewport["clientHeight"]
+        ):
+            return None
+        result = await self._capture_cdp.send("Page.captureScreenshot", {
+            "format": "png", "captureBeyondViewport": False, "optimizeForSpeed": True,
+            "clip": {**clip, "scale": 1},
+        })
+        data = base64.b64decode(result["data"])
+        width, height = int.from_bytes(data[16:20], "big"), int.from_bytes(data[20:24], "big")
+        if data.startswith(b"\x89PNG\r\n\x1a\n") and (width, height) == (clip["width"], clip["height"]):
+            return data
+        return None
+
+    async def _capture_game(self) -> bytes:
+        for attempt in (1, 2):
+            fast = False
+            try:
+                async with asyncio.timeout(8):
+                    clip = await self._game_clip()
+                    if attempt == 1 and self.fast_game_capture:
+                        fast = True
+                        data = await self._fast_game_png(clip)
+                        if data is not None:
+                            return data
+                        fast = False
+                    # Keep the screenshot within the game viewport and leave the page layout alone.
+                    return await self.page.screenshot(
+                        type="png", clip=clip, timeout=5000, full_page=False,
+                        caret="initial", animations="allow", scale="css",
+                    )
+            except (PlaywrightError, TimeoutError) as error:
+                stopped = game_session_failure(None, error)
+                if stopped is not None:
+                    raise stopped from error
+                reason = browser_read_failure(error)
+                if attempt == 1 and (reason or fast) and not getattr(self.input_controller, "held", None):
+                    self.game_capture_retries += 1
+                    await asyncio.sleep(.25)
+                    continue
+                raise TaskError(
+                    "game_frame_capture_failed", "浏览器无法取得游戏画面，已停止后续输入",
+                    details={"browser_operation": browser_operation(error) or "game_frame",
+                             "browser_failure": reason or "command_error", "capture_attempts": attempt},
+                ) from error
+
     async def capture(
         self, game_only: bool = False, focus_login: bool = False, freeze_region: bool = False
     ) -> bytes:
         start = time.perf_counter()
         if game_only:
-            target = self.page.locator("#gameVideo video, #gameVideo canvas").first
-            if not await target.count():
-                raise TaskError("no_video", "尚未检测到游戏画面")
-            bounds = await target.bounding_box(timeout=5000)
-            size = self.viewport
-            if (
-                not bounds
-                or not all(math.isfinite(value) for value in bounds.values())
-                or bounds["width"] <= 0
-                or bounds["height"] <= 0
-                or bounds["x"] < -0.5
-                or bounds["y"] < -0.5
-                or bounds["x"] + bounds["width"] > size["width"] + 0.5
-                or bounds["y"] + bounds["height"] > size["height"] + 0.5
-            ):
-                raise TaskError(
-                    "video_layout_unstable", "游戏画面未完整位于固定视口内，停止截图与输入"
-                )
-            left, top = max(0, math.floor(bounds["x"])), max(0, math.floor(bounds["y"]))
-            clip = {
-                "x": left,
-                "y": top,
-                "width": min(size["width"], math.ceil(bounds["x"] + bounds["width"])) - left,
-                "height": min(size["height"], math.ceil(bounds["y"] + bounds["height"])) - top,
-            }
-            # Element screenshots scroll the element into view. Use a bounded
-            # viewport screenshot instead: no scroll, offscreen capture, caret
-            # style mutation, or animation manipulation on the cloud SDK page.
-            data = await self.page.screenshot(
-                type="png",
-                clip=clip,
-                timeout=5000,
-                full_page=False,
-                caret="initial",
-                animations="allow",
-                scale="css",
-            )
+            async with self._game_capture_lock:
+                data = await self._capture_game()
         else:
             if not freeze_region:
                 self.last_region = (
@@ -282,9 +371,11 @@ class FrameSource:
 
 class BrowserSession:
     def __init__(
-        self, chrome: Path, profile: Path, headless: bool = True, viewport: dict | None = None
+        self, chrome: Path, profile: Path, headless: bool = True, viewport: dict | None = None,
+        *, fast_game_capture: bool = False,
     ):
         self.chrome, self.profile, self.headless = chrome, profile, headless
+        self.fast_game_capture = fast_game_capture
         self.work_area = desktop_work_area() if not headless else None
         self.viewport = viewport or (
             VIEWPORT.copy() if headless else headed_viewport(self.work_area)
@@ -371,7 +462,8 @@ class BrowserSession:
             self.input = InputController(self.page)
             self.page.on("crash", self.input.mark_page_crashed)
             self.page.on("close", self.input.mark_disconnected)
-            self.frames = FrameSource(self.page)
+            self.frames = FrameSource(self.page, fast_game_capture=self.fast_game_capture,
+                                      input_controller=self.input)
             return self
         except BaseException:
             await self.__aexit__(None, None, None)

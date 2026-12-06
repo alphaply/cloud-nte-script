@@ -215,6 +215,27 @@ def test_metric_samples_are_aggregated_and_final_snapshot_is_durable(controller,
         assert next_run.result["runtime_metrics"]["latest"] == {"ocr_ms": 3}
 
 
+def test_terminal_failure_event_includes_safe_browser_diagnostics(controller):
+    with controller.sessions.begin() as db:
+        account = Account(name="diagnosis")
+        db.add(account)
+        db.flush()
+        run = controller.enqueue(db, account.id, "cloud_time", {})
+        controller.finish(db, run, {
+            "status": "failed", "code": "game_frame_capture_failed",
+            "details": {"stage": "execute_task", "execution_phase": "return_from_stamina_screen",
+                        "browser_operation": "Page.screenshot", "capture_attempts": 2,
+                        "screenshot_source": "last_verified_frame", "raw_message": "internal trace"},
+            "evidence": {"game_task_failed": "guide.png"},
+        })
+        event = db.scalars(select(RunEvent).where(RunEvent.run_id == run.id, RunEvent.level == "error")).one()
+        assert event.details == {
+            "status": "failed", "code": "game_frame_capture_failed", "stage": "execute_task",
+            "execution_phase": "return_from_stamina_screen", "browser_operation": "Page.screenshot",
+            "capture_attempts": 2, "screenshot_source": "last_verified_frame", "screenshot": "guide.png",
+        }
+
+
 def test_phase_events_keep_human_progress_separate_from_diagnostics(controller):
     events = queue.Queue()
     details = {"phase": "recovering", "step": "stamina", "target_name": "副本"}

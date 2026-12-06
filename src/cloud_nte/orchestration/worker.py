@@ -10,7 +10,13 @@ import psutil
 
 from cloud_nte.core.schemas import ControlInput
 from cloud_nte.orchestration.tasks import TASKS, TaskContext
-from cloud_nte.runtime.browser import BrowserSession, CloudSite, TaskError, game_session_failure
+from cloud_nte.runtime.browser import (
+    BrowserSession,
+    CloudSite,
+    TaskError,
+    browser_task_failure,
+    game_session_failure,
+)
 
 
 def worker_main(spec: dict, events, commands, cancel):
@@ -45,8 +51,10 @@ def worker_main(spec: dict, events, commands, cancel):
     async def execute():
         nonlocal artifact, balance_update, collecting_balance, recording
         params = TASKS[spec["task_id"]]["params"].model_validate(spec["params"])
+        low_cpu = spec.get("vision_settings", {}).get("ocr_profile") == "low_cpu"
         async with BrowserSession(
-            Path(spec["chrome"]), Path(spec["profile"]), spec["headless"]
+            Path(spec["chrome"]), Path(spec["profile"]), spec["headless"],
+            fast_game_capture=spec["headless"] and low_cpu,
         ) as browser:
 
             from cloud_nte.game.modules.heist.handoff import HeistHandoff
@@ -162,6 +170,7 @@ def worker_main(spec: dict, events, commands, cancel):
                                     "tree_cpu_percent": round(cpu, 1),
                                     "tree_rss_mb": round(rss / 1024**2, 1),
                                     "screenshot_ms": round(browser.frames.last_latency_ms, 1),
+                                    "game_capture_retries": getattr(browser.frames, "game_capture_retries", 0),
                                 },
                             }
                         )
@@ -231,7 +240,7 @@ def worker_main(spec: dict, events, commands, cancel):
                             artifact = target.name
                     except Exception:
                         pass
-                if not isinstance(exc, TaskError) and (failure := game_session_failure(browser, exc)):
+                if not isinstance(exc, TaskError) and (failure := browser_task_failure(browser, exc)):
                     raise failure from exc
                 raise
             finally:
@@ -284,6 +293,8 @@ def worker_main(spec: dict, events, commands, cancel):
         result = asyncio.run(main())
     except TaskError as exc:
         result = {"status": exc.status, "code": exc.code, "message": exc.message}
+        if exc.details:
+            result["details"] = exc.details
     except BaseException as exc:
         # Never leak browser exception URLs, page contents or authentication data.
         result = {

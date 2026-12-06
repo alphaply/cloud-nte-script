@@ -34,7 +34,7 @@ COPY --chmod=755 packaging/docker/playwright-node.sh /opt/playwright/bin/driver-
 ENV PLAYWRIGHT_NODEJS_PATH=/opt/playwright/bin/driver-node
 RUN .venv/bin/playwright --version
 ARG BUILD_SHA=development
-ARG APP_VERSION=0.1.2
+ARG APP_VERSION=0.1.3
 ENV CLOUD_NTE_BUILD_SHA=${BUILD_SHA} PYTHONFAULTHANDLER=1
 LABEL org.opencontainers.image.title="Cloud NTE" \
       org.opencontainers.image.version=${APP_VERSION} \

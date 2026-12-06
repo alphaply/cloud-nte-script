@@ -29,7 +29,12 @@ from cloud_nte.game.modules.stamina.farming import stamina, stamina_operation
 from cloud_nte.game.modules.stamina.weekly import read_allowance, weekly, weekly_operation
 from cloud_nte.planning.plans import ModuleInstance
 from cloud_nte.planning.routine import FarmTarget, RoutineConfig, resolve_plan
-from cloud_nte.runtime.browser import CloudSite, TaskError, game_session_failure
+from cloud_nte.runtime.browser import (
+    CloudSite,
+    TaskError,
+    browser_task_failure,
+    game_session_failure,
+)
 
 
 class RoutineParams(StrictModel):
@@ -86,6 +91,9 @@ FATAL_CODES = {
     "video_stalled",
     "browser_page_crashed",
     "browser_disconnected",
+    "browser_timeout",
+    "browser_command_failed",
+    "game_frame_capture_failed",
     "no_video",
     "video_layout_unstable",
     "provider_network_error",
@@ -135,7 +143,7 @@ async def inspect_plan(game, config):
     }
 
 
-async def _capture_failure_evidence(game: Any, base_label: str) -> str | None:
+async def _capture_failure_evidence(game: Any, base_label: str, *, details: dict | None = None) -> str | None:
     """Capture a required failure screenshot, falling back to cached frame bytes."""
     evidence = getattr(game, "evidence", None)
     evidence_dict = evidence if isinstance(evidence, dict) else None
@@ -161,6 +169,8 @@ async def _capture_failure_evidence(game: Any, base_label: str) -> str | None:
         except Exception:
             filename = None
         if isinstance(filename, str) and filename:
+            if details is not None:
+                details["screenshot_source"] = "captured_after_failure"
             return filename
 
     ctx = getattr(game, "ctx", None)
@@ -185,6 +195,8 @@ async def _capture_failure_evidence(game: Any, base_label: str) -> str | None:
             return None
         if evidence_dict is not None:
             evidence_dict[label] = filename
+        if details is not None:
+            details["screenshot_source"] = "last_verified_frame"
         return filename
     return None
 
@@ -231,6 +243,7 @@ async def execute_steps(game, config, steps, *, modules=None, step_offset=0):
             continue
         started = time.monotonic()
         game.pending_step_results = []
+        inputs_released = False
         game.ctx.emit(
             {
                 "type": "task_phase",
@@ -258,12 +271,18 @@ async def execute_steps(game, config, steps, *, modules=None, step_offset=0):
             else:
                 result = asdict(await handlers[step](game))
         except Exception as problem:
-            exc = game_session_failure(getattr(game, "browser", None), problem) or problem
+            browser = getattr(game, "browser", None)
+            exc = browser_task_failure(browser, problem) or problem
             if not isinstance(exc, TaskError):
                 raise
             details = dict(exc.details or {})
             if exc.status != "waiting_login":
-                shot = await _capture_failure_evidence(game, f"{step}_failed")
+                controller = getattr(browser, "input", None)
+                release = getattr(controller, "release", None)
+                if release is not None:
+                    await release()
+                    inputs_released = True
+                shot = await _capture_failure_evidence(game, f"{step}_failed", details=details)
                 if shot:
                     details["screenshot"] = shot
             pending_owner = step == "city_vitality" and (getattr(game.ctx, "account_state", None) or {}).get(
@@ -324,7 +343,8 @@ async def execute_steps(game, config, steps, *, modules=None, step_offset=0):
                 }
             )
             try:
-                await game.browser.input.release()
+                if not inputs_released:
+                    await game.browser.input.release()
                 await game.ensure_map()
             except TaskError as recovery_error:
                 if recovery_error.status == "waiting_login":
@@ -403,7 +423,7 @@ async def execute_steps(game, config, steps, *, modules=None, step_offset=0):
     }
 
 
-async def run_game(ctx, params, operation, *, recover_detention=False):
+async def run_game(ctx, params, operation, *, recover_detention=False, sample_stamina=False):
     from cloud_nte.orchestration.tasks import available_budget, enter_world
 
     config = RoutineConfig.model_validate(ctx.routine_config or {})
@@ -415,6 +435,8 @@ async def run_game(ctx, params, operation, *, recover_detention=False):
         await site.ready_balance(), params.timeout_seconds, params.allow_paid_time
     )
     stage = "enter_stream"
+    phase = None
+    inputs_released = False
     try:
         async with asyncio.timeout(budget):
             await site.enter_game(min(params.queue_timeout_seconds, budget), ctx.log, ctx.emit)
@@ -452,9 +474,10 @@ async def run_game(ctx, params, operation, *, recover_detention=False):
                 base_emit(event)
 
             ctx.emit = scoped_emit
-            if getattr(ctx, "plan_config", None):
+            if sample_stamina:
                 from cloud_nte.game.common.navigation import read_stamina
 
+                phase = "sample_stamina"
                 try:
                     await game.guide("domains")
                     await read_stamina(game)
@@ -462,15 +485,23 @@ async def run_game(ctx, params, operation, *, recover_detention=False):
                     if exc.code not in {"stamina_unreadable", "game_page_not_recognized"}:
                         raise
                     ctx.log("本次体力采样未读清，先返回大世界；领取奖励前会重新核对")
+                phase = "return_from_stamina_screen"
                 await game.ensure_map()
+            phase = "run_modules"
             result = await operation(game, config)
             result["evidence"] = game.evidence
             return result
-    except Exception as exc:
+    except Exception as problem:
+        exc = browser_task_failure(ctx.browser, problem) or problem
+        await ctx.browser.input.release()
+        inputs_released = True
+        details = {"stage": stage, **(exc.details if isinstance(exc, TaskError) else {})}
+        if phase:
+            details["execution_phase"] = phase
         evidence = {}
         waiting_login = isinstance(exc, TaskError) and exc.status == "waiting_login"
         if game and not waiting_login:
-            await _capture_failure_evidence(game, "game_task_failed")
+            await _capture_failure_evidence(game, "game_task_failed", details=details)
             if isinstance(getattr(game, "evidence", None), dict):
                 evidence = game.evidence
         if (
@@ -483,21 +514,18 @@ async def run_game(ctx, params, operation, *, recover_detention=False):
             try:
                 (ctx.artifact_dir / filename).write_bytes(ctx._last_game_frame)
                 evidence["last_game_frame"] = filename
+                details["screenshot_source"] = "last_verified_frame"
             except OSError:
                 pass
         return {
             "status": exc.status if isinstance(exc, TaskError) else "failed",
             "code": exc.code
             if isinstance(exc, TaskError)
-            else "browser_timeout"
-            if isinstance(exc, BrowserTimeoutError)
             else "time_budget"
             if isinstance(exc, TimeoutError)
             else type(exc).__name__,
             "message": exc.message
             if isinstance(exc, TaskError)
-            else "浏览器等待响应超时，已停止任务"
-            if isinstance(exc, BrowserTimeoutError)
             else "达到云时长预算，已退出游戏"
             if isinstance(exc, TimeoutError)
             else "游戏模块执行异常，已停止并保留诊断画面",
@@ -505,11 +533,14 @@ async def run_game(ctx, params, operation, *, recover_detention=False):
             "steps": (game.step_results + getattr(game, "pending_step_results", []))
             if game
             else [],
-            "details": {"stage": stage, **(exc.details if isinstance(exc, TaskError) else {})},
+            "details": details,
         }
     finally:
-        await ctx.browser.input.release()
-        await site.exit_game()
+        try:
+            if not inputs_released:
+                await ctx.browser.input.release()
+        finally:
+            await site.exit_game()
 
 
 async def daily_task(ctx, params):
@@ -586,10 +617,11 @@ async def daily_task(ctx, params):
         return await execute_steps(game, plan.defaults, [m.kind for m in game_modules],
                                    modules=game_modules, step_offset=len(cloud_results))
 
-    if any(m.kind == "overworld_v2" and m.id in enabled_ids for m in game_modules):
-        result = await run_game(ctx, params, operation, recover_detention=True)
-    else:
-        result = await run_game(ctx, params, operation)
+    enabled_kinds = {module.kind for module in game_modules if module.id in enabled_ids}
+    result = await run_game(
+        ctx, params, operation, recover_detention="overworld_v2" in enabled_kinds,
+        sample_stamina=bool({"stamina", "weekly"} & enabled_kinds),
+    )
     result["steps"] = cloud_results + result.get("steps", [])
     result["plan_name"] = plan.name
     if result["status"] == "succeeded" and any(s["status"] in {"failed", "partial"} for s in cloud_results):

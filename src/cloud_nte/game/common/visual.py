@@ -5,18 +5,28 @@ import math
 import re
 import time
 import unicodedata
+from asyncio import timeout
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import TYPE_CHECKING
 
-from cloud_nte.runtime.browser import CloudSite, TaskError
+from playwright.async_api import Error as PlaywrightError
+
+from cloud_nte.runtime.browser import (
+    CloudSite,
+    TaskError,
+    browser_read_failure,
+    game_session_failure,
+)
 
 if TYPE_CHECKING:
     from cloud_nte.orchestration.tasks import TaskContext
 
 Region = tuple[float, float, float, float]
 FULL: Region = (0, 0, 1, 0.98)  # Exclude the bottom game UID from normal OCR.
+GUIDE_TITLE: Region = (.04, 0, .25, .12)
 GUIDE_DOMAIN_TABS: Region = (.10, .075, .88, .125)
+GUIDE_CLOSE: Region = (.926, .022, .057, .080)
 
 
 def normalized_text(text: str) -> str:
@@ -106,8 +116,24 @@ class VisualGame:
         self.last_video: tuple[float, int] | None = None
 
     async def checkpoint(self):
-        await self.site.require_identity(self.ctx.expected_uid)
-        video = await self.site.video_status()
+        for attempt in (1, 2):
+            try:
+                async with timeout(8):
+                    await self.site.require_identity(self.ctx.expected_uid)
+                    video = await self.site.video_status()
+                break
+            except (PlaywrightError, TimeoutError) as error:
+                stopped = game_session_failure(self.browser, error)
+                if stopped is not None:
+                    raise stopped from error
+                controller = getattr(self.browser, "input", None)
+                if attempt == 1 and browser_read_failure(error) and not getattr(controller, "held", None):
+                    await asyncio.sleep(.25)
+                    continue
+                if isinstance(error, PlaywrightError):
+                    raise
+                raise TaskError("browser_timeout", "核对账号与视频状态超时，已停止后续输入",
+                                details={"browser_operation": "game_checkpoint", "read_attempts": attempt}) from error
         progress = (video["current_time"], video["frames"])
         if self.last_video is None or (
             progress[0] > self.last_video[0] and progress[1] > self.last_video[1]
@@ -125,10 +151,15 @@ class VisualGame:
             height, width = pixels.shape[:2]
             self.current = GameFrame(pixels, data, width, height, time.monotonic(),
                                      video_frames=self.last_video[1] if self.last_video else None)
+            self.ctx._last_game_frame = data
         return self.current
 
     async def texts(self, region: Region = FULL, *, fresh=False) -> list[TextHit]:
-        frame = await self.frame(fresh=fresh)
+        # Reading another crop of the same verified capture needs no new DOM or video query.
+        # Each fresh capture and each input still checks the account and video.
+        frame = None if fresh else getattr(self, "current", None)
+        if frame is None:
+            frame = await self.frame(fresh=fresh)
         if region not in frame.regions:
             roi = pixel_roi(region, frame.width, frame.height)
             recognized = await asyncio.to_thread(self.vision.text, frame.pixels, roi)
@@ -578,11 +609,16 @@ class VisualGame:
                 continue
             if await self.map_ready():
                 return
-            if await self.dismiss_reward():
+            guide = await self.find("探索指南", GUIDE_TITLE, score=.9)
+            close = await self.find(["×", "X", "x"], GUIDE_CLOSE, score=.6) if guide else None
+            if close:
+                await self.tap(close.x, close.y, settle=.5)
+            elif await self.dismiss_reward(fresh=False):
                 continue
-            await self.press("Escape")
+            else:
+                await self.press("Escape")
             # Read the transition before another Escape can reopen the phone.
-            for _ in range(2):
+            for _ in range(3 if guide else 2):
                 self.current = None
                 if await self.map_ready():
                     return
@@ -605,13 +641,13 @@ class VisualGame:
         anchors = {"progress": 0.18, "activity": 0.305, "cultivation": 0.435, "domains": 0.564}
         if page not in anchors:
             raise ValueError("Unknown guide page")
-        guide_open = await self.find("探索指南", (0.04, 0, 0.25, 0.12), fresh=True)
+        guide_open = await self.find("探索指南", GUIDE_TITLE, fresh=True)
         if guide_open and page == "domains" and await self.find(["经验及甲硬币", "异象巡礼"], GUIDE_DOMAIN_TABS):
             return
         if not guide_open:
             await self.ensure_map()
             await self.press("F1", settle=.35 if page == "domains" else .8)
-            await self.wait_text("探索指南", (0.04, 0, 0.25, 0.12))
+            await self.wait_text("探索指南", GUIDE_TITLE)
         await self.tap(0.055, anchors[page], settle=.35 if page == "domains" else .8)
         expected = {
             "progress": "阶段奖励",

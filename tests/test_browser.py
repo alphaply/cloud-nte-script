@@ -16,6 +16,7 @@ from cloud_nte.runtime.browser import (
     WINDOW_INSETS,
     BrowserSession,
     CloudSite,
+    FrameSource,
     TaskError,
     headed_viewport,
 )
@@ -44,6 +45,26 @@ def chrome():
     if not path.exists():
         pytest.skip("Run scripts/prepare_runtime.py first")
     return path
+
+
+async def test_fast_game_png_matches_viewport_capture_with_an_offset(chrome, tmp_path):
+    async with BrowserSession(chrome, tmp_path / "profile", viewport={"width": 640, "height": 360},
+                              fast_game_capture=True) as browser:
+        await browser.page.set_content("""<style>
+            body { margin:0; height:800px; background:red }
+            #gameVideo { position:fixed; left:31px; top:23px }
+            canvas { background:blue }
+            </style><div id="gameVideo"><canvas width="400" height="260"></canvas></div>""")
+        ordinary = FrameSource(browser.page)
+        expected = Image.open(io.BytesIO(await ordinary.capture(game_only=True)))
+        fast = await browser.frames._fast_game_png(await browser.frames._game_clip())
+        assert fast is not None
+        assert Image.open(io.BytesIO(fast)).tobytes() == expected.tobytes()
+        assert expected.size == (400, 260)
+
+        await browser.page.evaluate("window.scrollTo(0, 160)")
+        assert await browser.frames._fast_game_png(await browser.frames._game_clip()) is None
+        assert Image.open(io.BytesIO(await browser.frames.capture(game_only=True))).tobytes() == expected.tobytes()
 
 
 @pytest.mark.parametrize("interrupted", [False, True])

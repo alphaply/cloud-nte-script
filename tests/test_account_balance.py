@@ -96,7 +96,7 @@ def test_worker_refreshes_once_after_the_entire_run(
             page=SimpleNamespace(url="about:blank"), frames=SimpleNamespace(last_latency_ms=0)
         )
     )
-    monkeypatch.setattr(worker, "BrowserSession", lambda *args: session)
+    monkeypatch.setattr(worker, "BrowserSession", lambda *args, **kwargs: session)
     monkeypatch.setattr(worker, "CloudSite", lambda browser: site)
     monkeypatch.setitem(worker.TASKS["daily_routine"], "run", AsyncMock(return_value=outcome))
     events = Queue()

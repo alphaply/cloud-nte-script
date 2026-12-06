@@ -378,6 +378,15 @@ class Controller:
                     account.cloud_balance = checked.model_dump()
         event_details = {"status": status}
         if status == "failed":
+            if isinstance(result.get("code"), str):
+                event_details["code"] = result["code"]
+            diagnosis = result.get("details")
+            if isinstance(diagnosis, dict):
+                for key in ("stage", "execution_phase", "browser_operation", "browser_failure",
+                            "screenshot_source", "capture_attempts", "read_attempts"):
+                    value = diagnosis.get(key)
+                    if isinstance(value, (str, int)):
+                        event_details[key] = value
             evidence = result.get("evidence") if isinstance(result.get("evidence"), dict) else {}
             terminal_shot = next(
                 (
