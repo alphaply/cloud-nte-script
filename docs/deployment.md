@@ -114,7 +114,7 @@ docker compose up -d --wait
 
 | 设置项 | `compose.yaml` 位置 | 默认值与说明 |
 | --- | --- | --- |
-| **镜像与版本** | `services.app.image` | `ghcr.io/alphaply/cloud-nte-script:latest`（如需锁定版本可改为具体标签，如 `v0.1.1`） |
+| **镜像与版本** | `services.app.image` | `alphaply712/cloud-nte:latest`（如需锁定版本可改为具体标签，如 `v0.1.1`） |
 | **本机访问端口** | `services.app.ports` | `127.0.0.1:8765:8765`，修改中间端口即可换绑 |
 | **共享内存** | `services.app.shm_size` | 默认 `1gb`，防止无头 Chrome 崩溃；`cpus` 与 `mem_limit` 默认不限制，可按需手动添加 |
 | **数据持久化** | `volumes` 挂载 `/data` | 命名卷 `cloud-nte-data`，按 Compose 项目隔离 |
@@ -155,9 +155,9 @@ docker compose up -d --wait
 
 在完整仓库根目录执行 `.\start.bat docker`（Windows）或 `./start.sh docker`（macOS / Linux），启动器会自动以当前 Git 提交构建 `cloud-nte:0.1.0-local` 并拉起 `app` 服务。
 
-## GitHub 发版流程
+## 发版与镜像推送
 
-发布维护者从 Git 标签指向的提交构建 `linux/amd64` 镜像，将完整提交 SHA 作为 `BUILD_SHA` 写入镜像，并以同名版本标签（如 `v0.1.1`）推送至 `ghcr.io/alphaply/cloud-nte-script`，同时将 `latest` 标签更新到同一摘要。发版时需核对远端镜像摘要与管理页构建提交；默认单文件 [compose.yaml](../compose.yaml) 追踪 `latest`。
+发布维护者从 Git 标签指向的提交构建 `linux/amd64` 镜像，将完整提交 SHA 作为 `BUILD_SHA` 写入镜像，并以同名版本标签（如 `v0.1.1`）推送至 Docker Hub `alphaply712/cloud-nte`，同时将 `latest` 标签更新到同一摘要。发版时需核对远端镜像摘要与管理页构建提交；默认单文件 [compose.yaml](../compose.yaml) 追踪 `latest`。
 
 ## 常见问题
 
@@ -165,7 +165,7 @@ docker compose up -d --wait
 | --- | --- |
 | **首次启动停在下载阶段** | 保持终端观察当前下载资源；检查 GitHub、Python/npm 源、nodejs.org、Chrome for Testing 与 RapidOCR 连通性后重试原命令 |
 | **端口被占用** | 源码模式传 `--port 8876`；Docker 修改 `compose.yaml` 中 `127.0.0.1:8876:8765` 后重启 |
-| **拉取镜像报 `unauthorized` / `denied`** | 确认目标标签存在且 GHCR 镜像包已设为 Public；若拉取私有测试镜像，先执行 `docker login ghcr.io` |
+| **拉取镜像报 `unauthorized` / `denied`** | 确认目标标签存在且 Docker Hub 镜像仓库 `alphaply712/cloud-nte` 为公开状态；若遇到拉取限流，可执行 `docker login` 后重试 |
 | **WebUI 可打开但云游戏启动失败** | 到「系统设置 → 运行环境」检查浏览器与 CPU OCR 状态，再查看对应任务的诊断日志 |
 | **重启后账号列表为空** | 核对终端打印的数据目录路径，或检查 Docker Compose 项目名与 `/data` 挂载卷是否一致 |
 | **快速健康检查** | 请求 `/api/v1/health` 确认服务正常，在「系统设置」核对构建提交、浏览器与 OCR 状态 |

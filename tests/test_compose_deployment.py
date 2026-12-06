@@ -25,7 +25,7 @@ def test_standalone_compose_single_file_config(tmp_path):
     app = services["app"]
     assert "build" not in app and not app.get("profiles")
     assert "cpus" not in app and "mem_limit" not in app
-    assert app["image"] == "ghcr.io/alphaply/cloud-nte-script:latest"
+    assert app["image"] == "alphaply712/cloud-nte:latest"
     assert str(app["shm_size"]) == "1073741824"
     assert app["logging"] == {"driver": "json-file", "options": {"max-size": "20m", "max-file": "3"}}
     assert app["environment"]["CLOUD_NTE_AUTH_ENABLED"] == ""
