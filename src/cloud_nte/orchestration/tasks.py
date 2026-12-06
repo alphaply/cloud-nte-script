@@ -219,7 +219,7 @@ async def enter_world(ctx: TaskContext, *, allow_cleared_weekly=False, allow_det
             else:
                 percent = None
             if percent is not None:
-                await asyncio.sleep(2)
+                await asyncio.sleep(3 if ctx.ocr_profile == "low_cpu" else 2)
                 continue
         # Read the title button and the central update dialog from one crop.
         # Only look for login overlays when this frame has no entry button.

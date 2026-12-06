@@ -324,3 +324,71 @@ def test_weekly_reward_and_controller_json_safe_handle_numpy_float32(monkeypatch
     payload = _json_safe({"waypoints": [{"x": np.float32(0.512), "y": np.float32(0.384)}]})
     assert type(payload["waypoints"][0]["x"]) is float
     json.dumps(payload)
+
+
+def test_chromium_launch_args_for_desktop_and_linux_containers():
+    from cloud_nte.runtime.browser import (
+        LINUX_MIN_SHM_BYTES,
+        chromium_launch_args,
+        game_session_failure,
+    )
+
+    for platform_name in ("win32", "darwin"):
+        args = chromium_launch_args(
+            headless=True,
+            platform_name=platform_name,
+            shm_bytes=512 * 1024 * 1024,
+            has_gpu=False,
+            window_args=["--window-size=1280,720"],
+        )
+        assert "--disable-dev-shm-usage" not in args
+        assert "--disable-gpu" not in args
+        assert "--mute-audio" in args
+        assert "--window-size=1280,720" in args
+
+    linux_low_shm = chromium_launch_args(
+        headless=True,
+        platform_name="linux",
+        shm_bytes=1024 * 1024 * 1024,
+        has_gpu=False,
+    )
+    assert "--disable-dev-shm-usage" in linux_low_shm
+    assert "--disable-gpu" in linux_low_shm
+
+    linux_large_shm_no_gpu = chromium_launch_args(
+        headless=True,
+        platform_name="linux",
+        shm_bytes=LINUX_MIN_SHM_BYTES,
+        has_gpu=False,
+    )
+    assert "--disable-dev-shm-usage" not in linux_large_shm_no_gpu
+    assert "--disable-gpu" in linux_large_shm_no_gpu
+
+    linux_with_gpu = chromium_launch_args(
+        headless=True,
+        platform_name="linux",
+        shm_bytes=2 * 1024 * 1024 * 1024,
+        has_gpu=True,
+    )
+    assert "--disable-dev-shm-usage" not in linux_with_gpu
+    assert "--disable-gpu" not in linux_with_gpu
+
+    linux_headed_no_gpu = chromium_launch_args(
+        headless=False,
+        platform_name="linux",
+        shm_bytes=2 * 1024 * 1024 * 1024,
+        has_gpu=False,
+    )
+    assert "--disable-gpu" not in linux_headed_no_gpu
+    assert "--mute-audio" not in linux_headed_no_gpu
+
+    fake_browser = SimpleNamespace(
+        input=InputController(None),
+        launch_args=["--disable-dev-shm-usage", "--disable-gpu"],
+    )
+    fake_browser.input.browser = fake_browser
+    crashed = game_session_failure(fake_browser, PlaywrightError("Page.screenshot: Target crashed"))
+    assert isinstance(crashed, BrowserPageCrashed)
+    assert crashed.details["disable_dev_shm_usage"] is True
+    assert crashed.details["disable_gpu"] is True
+    assert "mem_available_mb" in crashed.details

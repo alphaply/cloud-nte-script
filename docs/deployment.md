@@ -120,7 +120,7 @@ docker compose up -d --wait
 | --- | --- | --- |
 | **镜像与版本** | `services.app.image` | `ghcr.io/alphaply/cloud-nte-script:latest` |
 | **本机访问端口** | `services.app.ports` | `127.0.0.1:8765:8765`，修改中间端口即可换绑 |
-| **共享内存** | `services.app.shm_size` | 默认 `1gb`，防止无头 Chrome 崩溃；`cpus` 与 `mem_limit` 默认不限制，可按需手动添加 |
+| **共享内存** | `services.app.shm_size` | 默认 `2gb`，防止无头 Chrome 崩溃；若容器 `/dev/shm` 小于 `1.5gb`，Linux 会自动启用 `--disable-dev-shm-usage`；`cpus` 与 `mem_limit` 默认不限制，可按需手动添加 |
 | **数据持久化** | `volumes` 挂载 `/data` | 命名卷 `cloud-nte-data`，按 Compose 项目隔离 |
 | **日志轮转** | `services.app.logging` | `json-file`，单文件上限 `20m`、最多保留 `3` 份 |
 | **时区** | `services.app.environment.TZ` | `Asia/Shanghai` |
@@ -143,6 +143,8 @@ docker compose up -d --wait
 标题按钮识别和首次点击后的进场加载各自计时。`CLOUD_NTE_TITLE_TIMEOUT_SECONDS` 可设为 30–600，`CLOUD_NTE_WORLD_LOAD_TIMEOUT_SECONDS` 可设为 30–900。云时长和任务总预算仍会限制整次运行。若日志已识别到加载百分比，可以凭失败截图和最后读到的百分比核对游戏卡在哪个阶段。
 
 在「系统设置 → 运行环境」核对 OCR 模式和进场时限，在「访问与分享 → 执行资源」核对容器可用的逻辑 CPU、内存和建议并发。任务详情的「性能」页可比较取帧与 OCR 耗时。容器限额和宿主机上的其他进程也会影响这些耗时。[Docker 容器运行指标](https://docs.docker.com/engine/containers/runmetrics/)
+
+单容器即可稳定运行，不需要把 Chromium 拆成独立容器；Playwright 通过本地管道通信与浏览器生命周期绑定，拆分容器会增加跨容器网络/IPC 延迟并丢失进程树级资源监控。本地源码运行（Windows / macOS）会直接利用宿主显卡硬件解码与系统内存，而 Docker 无头 Linux 容器在未挂载 `/dev/dri` 时会自动禁用无头 GPU 加速以避免软件合成与渲染进程崩溃，且性能监控中的 `tree_rss_mb` 统计的是整棵进程树（含 Chromium 多进程共享页）的 RSS 之和，因此数值通常高于任务管理器中的单进程独占内存。
 
 > [!TIP]
 > **从旧部署迁移**：先用 `docker compose images app` 核对原镜像并备份数据；若继续沿用本地源码镜像，可将 `services.app.image` 改为 `cloud-nte:0.1.0-local`，并用 `-p 原项目名` 接回原有数据卷。
@@ -191,6 +193,7 @@ docker compose up -d --wait
 | **WebUI 可打开但云游戏启动失败** | 到「系统设置 → 运行环境」检查浏览器与 CPU OCR 状态，再查看对应任务的诊断日志 |
 | **NAS 进场已点击但加载超时** | 根据诊断图和加载百分比确认当前状态，必要时提高 `CLOUD_NTE_WORLD_LOAD_TIMEOUT_SECONDS`。如果任务性能页显示识别慢，可启用 `low_cpu` |
 | **进图后浏览器操作失败** | 在任务结果中查看失败阶段、浏览器操作和画面来源。截图标为最后一帧时，按最后一次已取得的画面判断进度。没有按住按键时，短暂取帧异常会重试一次 |
+| **Chromium 页面崩溃 (`browser_page_crashed`)** | 检查诊断详情中的 `shm_total_mb`、`shm_free_mb` 与 `mem_available_mb`。建议在 Compose 中保持 `shm_size: 2gb`；在低功耗 NAS 上使用 `CLOUD_NTE_OCR_PROFILE=low_cpu`、单并发执行，并关闭 `save_recordings`（浏览器端 WebM 软编码会显著增加渲染内存与 CPU 占用） |
 | **重启后账号列表为空** | 核对终端打印的数据目录路径，或检查 Docker Compose 项目名与 `/data` 挂载卷是否一致 |
 | **快速健康检查** | 请求 `/api/v1/health` 确认服务正常，在「系统设置」核对构建提交、浏览器与 OCR 状态 |
 

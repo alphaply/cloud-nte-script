@@ -1,11 +1,13 @@
 import asyncio
 import base64
 import math
+import os
 import re
 import sys
 import time
 from pathlib import Path
 
+import psutil
 from filelock import FileLock
 from playwright.async_api import Error as PlaywrightError
 from playwright.async_api import TimeoutError as BrowserTimeoutError
@@ -46,6 +48,79 @@ def headed_viewport(work_area: tuple[int, int, int, int]) -> dict[str, int]:
     return {"width": width, "height": width * 9 // 16}
 
 
+LINUX_MIN_SHM_BYTES = 1536 * 1024 * 1024
+
+
+def linux_shm_bytes(path: str = "/dev/shm") -> int | None:
+    if sys.platform != "linux":
+        return None
+    try:
+        stats = os.statvfs(path)
+    except OSError:
+        return None
+    return stats.f_frsize * stats.f_blocks
+
+
+def linux_has_gpu_device(dri_dir: Path = Path("/dev/dri")) -> bool:
+    if sys.platform != "linux" or not dri_dir.is_dir():
+        return False
+    try:
+        return any(
+            entry.name.startswith(("renderD", "card"))
+            for entry in dri_dir.iterdir()
+        )
+    except OSError:
+        return False
+
+
+def chromium_launch_args(
+    *,
+    headless: bool,
+    platform_name: str = sys.platform,
+    shm_bytes: int | None = None,
+    has_gpu: bool = True,
+    window_args: list[str] | tuple[str, ...] = (),
+) -> list[str]:
+    args = [
+        *(["--mute-audio"] if headless else []),
+        "--autoplay-policy=no-user-gesture-required",
+        "--disable-background-timer-throttling",
+        "--disable-renderer-backgrounding",
+        "--disable-breakpad",
+        "--disable-extensions",
+        "--disable-component-update",
+        "--no-first-run",
+        "--disable-features=Translate,BackForwardCache,MediaRouter",
+    ]
+    if platform_name == "linux":
+        if shm_bytes is not None and shm_bytes < LINUX_MIN_SHM_BYTES:
+            args.append("--disable-dev-shm-usage")
+        if headless and not has_gpu:
+            args.append("--disable-gpu")
+    args.extend(window_args)
+    return args
+
+
+def browser_crash_details(browser=None) -> dict:
+    details: dict[str, object] = {"platform": sys.platform}
+    try:
+        details["mem_available_mb"] = psutil.virtual_memory().available // (1024 * 1024)
+    except Exception:
+        pass
+    if sys.platform == "linux":
+        try:
+            stats = os.statvfs("/dev/shm")
+            details["shm_total_mb"] = (stats.f_frsize * stats.f_blocks) // (1024 * 1024)
+            details["shm_free_mb"] = (stats.f_frsize * stats.f_bavail) // (1024 * 1024)
+        except OSError:
+            pass
+    launch_args = getattr(browser, "launch_args", None)
+    if launch_args is not None:
+        details["disable_dev_shm_usage"] = "--disable-dev-shm-usage" in launch_args
+        details["disable_gpu"] = "--disable-gpu" in launch_args
+    return details
+
+
 class TaskError(Exception):
     def __init__(
         self, code: str, message: str, status: str = "failed", *, details: dict | None = None
@@ -56,8 +131,10 @@ class TaskError(Exception):
 
 
 class BrowserPageCrashed(TaskError):
-    def __init__(self):
-        super().__init__("browser_page_crashed", "Chromium 游戏页面已崩溃，本轮输入已停止")
+    def __init__(self, details: dict | None = None):
+        super().__init__(
+            "browser_page_crashed", "Chromium 游戏页面已崩溃，本轮输入已停止", details=details
+        )
 
 
 class BrowserDisconnected(TaskError):
@@ -67,16 +144,19 @@ class BrowserDisconnected(TaskError):
 
 def game_session_failure(browser, error=None):
     control = getattr(browser, "input", None)
+    target_browser = browser or getattr(control, "browser", None)
     if isinstance(error, (BrowserPageCrashed, BrowserDisconnected)):
         if isinstance(control, InputController):
             if isinstance(error, BrowserDisconnected):
                 control.mark_disconnected()
             else:
                 control.mark_page_crashed()
+        if isinstance(error, BrowserPageCrashed) and not error.details:
+            error.details.update(browser_crash_details(target_browser))
         return error
     message = str(error).lower() if isinstance(error, PlaywrightError) else ""
     if getattr(control, "page_crashed", False) is True or any(t in message for t in ("target crashed", "page crashed")):
-        return BrowserPageCrashed()
+        return BrowserPageCrashed(browser_crash_details(target_browser))
     if getattr(control, "disconnected", False) is True:
         return BrowserDisconnected()
     pipe_closed = type(error) is Exception and error.args == ("Connection closed while reading from the driver",)
@@ -125,8 +205,9 @@ def browser_task_failure(browser, error):
 
 
 class InputController:
-    def __init__(self, page):
+    def __init__(self, page, *, browser=None):
         self.page = page
+        self.browser = browser
         self.held: set[str] = set()
         self.page_crashed = False
         self.disconnected = False
@@ -137,7 +218,7 @@ class InputController:
 
     def require_page(self):
         if self.page_crashed:
-            raise BrowserPageCrashed()
+            raise BrowserPageCrashed(browser_crash_details(self.browser))
         if self.disconnected:
             raise BrowserDisconnected()
 
@@ -382,6 +463,9 @@ class BrowserSession:
         )
         self.context = self.page = self.playwright = None
         self.recording = None
+        self.shm_bytes = None
+        self.has_gpu = True
+        self.launch_args = []
         self.lock = FileLock(str(profile) + ".lock", timeout=0)
 
     async def __aenter__(self):
@@ -402,6 +486,14 @@ class BrowserSession:
                     f"--window-size={outer_width},{outer_height}",
                     f"--window-position={left + (right - left - outer_width) // 2},{top + (bottom - top - outer_height) // 2}",
                 ]
+            self.shm_bytes = linux_shm_bytes()
+            self.has_gpu = linux_has_gpu_device() if sys.platform == "linux" else True
+            self.launch_args = chromium_launch_args(
+                headless=self.headless,
+                shm_bytes=self.shm_bytes,
+                has_gpu=self.has_gpu,
+                window_args=window_args,
+            )
             self.context = await self.playwright.chromium.launch_persistent_context(
                 str(self.profile),
                 executable_path=str(self.chrome),
@@ -412,14 +504,7 @@ class BrowserSession:
                 timezone_id="Asia/Shanghai",
                 accept_downloads=False,
                 chromium_sandbox=True,
-                args=[
-                    *(["--mute-audio"] if self.headless else []),
-                    "--autoplay-policy=no-user-gesture-required",
-                    "--disable-background-timer-throttling",
-                    "--disable-renderer-backgrounding",
-                    "--disable-breakpad",
-                    *window_args,
-                ],
+                args=self.launch_args,
             )
             self.page = (
                 self.context.pages[0] if self.context.pages else await self.context.new_page()
@@ -459,7 +544,7 @@ class BrowserSession:
                 await session.detach()
             self.page.set_default_timeout(8000)
             self.page.on("dialog", lambda dialog: dialog.dismiss())
-            self.input = InputController(self.page)
+            self.input = InputController(self.page, browser=self)
             self.page.on("crash", self.input.mark_page_crashed)
             self.page.on("close", self.input.mark_disconnected)
             self.frames = FrameSource(self.page, fast_game_capture=self.fast_game_capture,
@@ -473,6 +558,13 @@ class BrowserSession:
         try:
             if hasattr(self, "input"):
                 await self.input.release()
+            capture_cdp = getattr(getattr(self, "frames", None), "_capture_cdp", None)
+            if capture_cdp is not None:
+                try:
+                    await capture_cdp.detach()
+                except Exception:
+                    pass
+                self.frames._capture_cdp = None
             if self.context:
                 try:
                     await self.context.close()
