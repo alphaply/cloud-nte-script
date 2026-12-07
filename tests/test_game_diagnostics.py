@@ -439,3 +439,34 @@ async def test_fast_video_canvas_capture_and_png_normalization():
     captured = await frames.capture(game_only=True)
     assert captured == png_bytes
     assert frames.last_capture_source == "screenshot"
+
+
+async def test_preview_capture_uses_video_canvas_without_cdp_screencast():
+    import base64
+
+    import cv2
+    import numpy as np
+
+    from cloud_nte.runtime.preview import _capture_preview_bytes
+
+    img = np.full((36, 64, 3), (30, 140, 210), dtype=np.uint8)
+    ok, jpg = cv2.imencode(".jpg", img)
+    assert ok
+    jpg_bytes = jpg.tobytes()
+
+    context = SimpleNamespace(new_cdp_session=AsyncMock())
+    page = SimpleNamespace(
+        evaluate=AsyncMock(return_value=base64.b64encode(jpg_bytes).decode()),
+        screenshot=AsyncMock(return_value=b"fallback-jpg"),
+    )
+    browser = SimpleNamespace(page=page, context=context)
+
+    data = await _capture_preview_bytes(browser, width=960, height=540, quality=60)
+    assert data == jpg_bytes
+    context.new_cdp_session.assert_not_awaited()
+    page.screenshot.assert_not_awaited()
+
+    page.evaluate = AsyncMock(return_value=None)
+    fallback = await _capture_preview_bytes(browser, width=960, height=540, quality=60)
+    assert fallback == b"fallback-jpg"
+    context.new_cdp_session.assert_not_awaited()

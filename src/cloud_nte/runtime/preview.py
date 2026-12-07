@@ -1,4 +1,4 @@
-"""Share the most recent compositor frame between viewers of one worker."""
+"""Share the most recent on-demand frame between read-only viewers of one worker."""
 
 import asyncio
 import base64
@@ -6,80 +6,93 @@ import queue
 import time
 import uuid
 
+PREVIEW_VIDEO_CAPTURE = """({maxWidth, maxHeight, quality}) => {
+    const video = document.querySelector('#gameVideo video');
+    if (!video || video.readyState < 2 || !video.videoWidth || !video.videoHeight) return null;
+    const scale = Math.min(1, maxWidth / video.videoWidth, maxHeight / video.videoHeight);
+    const width = Math.max(1, Math.round(video.videoWidth * scale));
+    const height = Math.max(1, Math.round(video.videoHeight * scale));
+    let state = window.__cloudNtePreviewCapture;
+    if (!state) {
+        const canvas = document.createElement('canvas');
+        canvas.width = width;
+        canvas.height = height;
+        state = window.__cloudNtePreviewCapture = {
+            canvas,
+            ctx: canvas.getContext('2d', {willReadFrequently: false}),
+        };
+    } else if (state.canvas.width !== width || state.canvas.height !== height) {
+        state.canvas.width = width;
+        state.canvas.height = height;
+    }
+    try {
+        state.ctx.drawImage(video, 0, 0, width, height);
+        const url = state.canvas.toDataURL('image/jpeg', quality / 100);
+        const comma = url.indexOf(',');
+        return comma < 0 ? null : url.slice(comma + 1);
+    } catch {
+        return null;
+    }
+}"""
+
+
+async def _capture_preview_bytes(browser, *, width: int, height: int, quality: int) -> bytes | None:
+    """Capture a lightweight JPEG without Page.startScreencast (which can force 800x600 on headless Linux)."""
+    page = browser.page
+    if page is None:
+        return None
+    encoded = await page.evaluate(
+        PREVIEW_VIDEO_CAPTURE,
+        {"maxWidth": width, "maxHeight": height, "quality": quality},
+    )
+    if encoded:
+        data = base64.b64decode(encoded)
+        if data.startswith(b"\xff\xd8\xff"):
+            return data
+    return await page.screenshot(
+        type="jpeg",
+        quality=quality,
+        timeout=2000,
+        full_page=False,
+        caret="initial",
+        animations="allow",
+        scale="css",
+    )
+
 
 async def serve_frames(browser, requests, replies, *, low_cpu=False):
-    session = None
-    fresh = asyncio.Event()
     latest = None
-    width, height, quality, frame_step = (960, 540, 60, 10) if low_cpu else (1280, 720, 70, 6)
+    last_at = 0.0
+    width, height, quality, min_interval = (
+        (960, 540, 60, 0.45) if low_cpu else (1280, 720, 70, 0.25)
+    )
     replies.cancel_join_thread()
 
-    async def open_stream():
-        nonlocal session
-        channel = session = await browser.context.new_cdp_session(browser.page)
-
-        async def on_frame(event):
-            nonlocal latest
-            try:
-                await channel.send("Page.screencastFrameAck", {"sessionId": event["sessionId"]})
-            except Exception:
-                return
-            if channel is session:
-                latest = event["data"]
-                fresh.set()
-
-        channel.on("Page.screencastFrame", on_frame)
+    while True:
         try:
-            await channel.send("Page.startScreencast", {"format": "jpeg", "quality": quality,
-                               "maxWidth": width, "maxHeight": height, "everyNthFrame": frame_step})
-        except BaseException:
-            session = None
-            await channel.detach()
-            raise
-        return channel
-
-    try:
-        while True:
+            token = await asyncio.to_thread(requests.get, True, 1.0)
+        except queue.Empty:
+            latest = None
+            continue
+        data = None
+        now = time.monotonic()
+        if latest is not None and now - last_at < min_interval:
+            data = latest
+        else:
             try:
-                token = await asyncio.to_thread(requests.get, True, 1.)
-            except queue.Empty:
-                if session:
-                    closing, session = session, None
-                    await closing.detach()
-                    latest = None
-                    fresh.clear()
-                continue
-            data = None
-            try:
-                async with asyncio.timeout(1.5):
-                    if session is None:
-                        session = await open_stream()
-                    if not latest:
-                        try:
-                            await asyncio.wait_for(fresh.wait(), .5)
-                        except TimeoutError:
-                            # Chrome can stop emitting compositor events in a static menu.
-                            viewport = browser.frames.viewport
-                            frame = await session.send("Page.captureScreenshot", {
-                                "format": "jpeg", "quality": quality, "captureBeyondViewport": False,
-                                "clip": {"x": 0, "y": 0, **viewport,
-                                         "scale": min(1., width / viewport["width"], height / viewport["height"])},
-                            })
-                            latest = latest or frame["data"]
-                    data = base64.b64decode(latest)
+                async with asyncio.timeout(2.2):
+                    data = await _capture_preview_bytes(
+                        browser, width=width, height=height, quality=quality
+                    )
+                if data is not None:
+                    latest = data
+                    last_at = time.monotonic()
             except Exception:
-                if session:
-                    closing, session = session, None
-                    await closing.detach()
                 latest = None
-                fresh.clear()
-            try:
-                replies.put_nowait((token, data))
-            except queue.Full:
-                pass
-    finally:
-        if session:
-            await session.detach()
+        try:
+            replies.put_nowait((token, data))
+        except queue.Full:
+            pass
 
 
 async def read_frame(worker):
