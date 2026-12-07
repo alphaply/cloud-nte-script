@@ -454,13 +454,13 @@ class FrameSource:
             return data
         return None
 
-    async def _capture_game(self) -> bytes:
+    async def _capture_game(self, *, include_overlay=False) -> bytes:
         self.last_game_video_frames = None
         for attempt in (1, 2):
             fast = False
             try:
                 async with asyncio.timeout(8):
-                    if attempt == 1 and self.fast_game_capture:
+                    if attempt == 1 and self.fast_game_capture and not include_overlay:
                         fast = True
                         data = await self._fast_video_frame()
                         if data is not None:
@@ -495,12 +495,13 @@ class FrameSource:
                 ) from error
 
     async def capture(
-        self, game_only: bool = False, focus_login: bool = False, freeze_region: bool = False
+        self, game_only: bool = False, focus_login: bool = False, freeze_region: bool = False,
+        *, include_overlay: bool = False,
     ) -> bytes:
         start = time.perf_counter()
         if game_only:
             async with self._game_capture_lock:
-                data = await self._capture_game()
+                data = await self._capture_game(include_overlay=include_overlay)
         else:
             if not freeze_region:
                 self.last_region = (

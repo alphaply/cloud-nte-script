@@ -637,6 +637,16 @@ async def test_unresolved_rear_bearing_stops_after_one_view_change(monkeypatch, 
     controls.move_relative.assert_awaited_once()
     assert controls.key_down.await_count == controls.key_up.await_count
 
+async def test_domain_resumes_search_after_rear_bearing_stays_pinned(monkeypatch):
+    game, controls, locate = frame_sequence(monkeypatch, [(.51, .876)] * 15 + ["prompt"])
+    game.checkpoint = AsyncMock()
+    assert await nav.approach_marker(game, locate, nav.instance_prompt, timeout=10,
+                                     error_code="treasure_unreachable", sweep_when_lost=True) == PROMPT
+    assert "rear_bearing_unresolved" in game.treasure_navigation_performance["decisions"]
+    assert controls.move_relative.await_count > 1
+    assert controls.key_down.await_count == controls.key_up.await_count
+
+
 def test_weekly_distant_coal_visible_in_matchmaking_replay():
     from cloud_nte.game.modules.stamina.weekly_reward import _coal_candidate
 

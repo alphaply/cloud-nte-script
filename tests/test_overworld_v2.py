@@ -2718,7 +2718,7 @@ async def test_patrol_triggers_one_g_and_immediate_search_then_confirms_boarding
     car = vision.PoliceCarDetection((.49,.55), (.36,.41,.28,.3), 0., .084, .95, 0, 0, 0)
     monkeypatch.setattr(workflow, "find_cruiser", lambda *args: car)
     import time
-    game.police_star_at = time.monotonic() - 14.7
+    game.police_star_at = time.monotonic() - 16.7
     monkeypatch.setattr(workflow, "bike_offset", lambda _: None)
     prompt_states = iter((True,))
     monkeypatch.setattr(workflow, "selected_drive_row", lambda _: next(prompt_states))
@@ -2742,7 +2742,7 @@ async def test_stealth_uses_g_on_the_road_without_crossing_or_turning(monkeypatc
     game = _make_fake_game()
     game.police_pickup_member = (slot, "残虹")
     import time
-    game.police_star_at = time.monotonic() - 14.7
+    game.police_star_at = time.monotonic() - 16.7
     game.police_road_at = time.monotonic() - 3.
     monkeypatch.setattr(workflow, "find_cruiser", lambda *args: None)
     game.texts.side_effect = AssertionError("按 G 前不读取警察交互")
@@ -2753,7 +2753,7 @@ async def test_stealth_uses_g_on_the_road_without_crossing_or_turning(monkeypatc
     result = await workflow.stage_observe_stealth(game)
     assert result["g_count"] == 1 and game.police_g_at > 0
     assert game.police_approach_hp == .9
-    assert 15.0 <= result["star_to_g_seconds"] < 15.4
+    assert 17.0 <= result["star_to_g_seconds"] < 17.4
     assert 3.0 <= result["wait_seconds"] < 3.7
     assert result["search_camera"] == "third_person"
     assert [call.args[0] for call in game.press.await_args_list] == []

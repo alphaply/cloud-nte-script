@@ -121,9 +121,15 @@ def _text_matches(expected: str, actual: str) -> bool:
 async def input_text(game, point, value, region):
     # The cloud client opens a text editor across the top of the video.
     await game.tap(*point)
-    await game.wait_text("确认", (0.81, 0, 0.11, 0.065), timeout=5)
+    # The editor belongs to the cloud webpage, above the decoded game video.
+    try:
+        confirm = await game.wait_text("确认", (0.81, 0, 0.11, 0.065), timeout=15, include_overlay=True)
+    except TaskError as error:
+        if error.code != "game_page_not_recognized":
+            raise
+        raise stop("点击文字栏后未出现云端输入框的确认按钮") from error
     await game.browser.input.command({"type": "text", "text": value})
-    await game.click_text("确认", (0.81, 0, 0.11, 0.065))
+    await game.tap(confirm.x, confirm.y)
     actual = ""
     for _ in range(4):
         # The composer wraps body text. OCR returns one hit per displayed line.
@@ -390,8 +396,11 @@ async def bagel(game):
                 reason = "。".join(filter(None, (reason, exc.message)))
                 if exc.details.get("expected_text"):
                     reason += f"（{exc.details['expected_text']}）"
+                game.ctx.log(f"呗果发帖暂停：{reason}")
                 await game.capture_evidence("bagel_unconfirmed")
                 if not journal.social_complete and not journal.data["pending"]:
+                    if await game.find("发布帖子", COMPOSE, fresh=True):
+                        await game.tap(.954, .063)
                     await game.ensure_map()
                     await enter_feed(game)
         pending = (journal.data["pending"] or {}).get("kind")

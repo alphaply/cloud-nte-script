@@ -630,7 +630,7 @@ async def _turn_camera_deg(game, delta_deg: float) -> None:
         await asyncio.sleep(0.10)
 
 
-STAR_TO_STEALTH_SECONDS = 15.0
+STAR_TO_STEALTH_SECONDS = 17.0
 # Calibrated at the fixed pickup approach: feet immediately right of the dashed stripe.
 PICKUP_ROAD_OFFSET = 3.5
 PICKUP_ROAD_TOLERANCE = 1.

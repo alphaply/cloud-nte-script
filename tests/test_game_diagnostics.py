@@ -431,6 +431,11 @@ async def test_fast_video_canvas_capture_and_png_normalization():
     frames._fast_game_png.assert_not_awaited()
     page.screenshot.assert_not_awaited()
 
+    assert await frames.capture(game_only=True, include_overlay=True) == png_bytes
+    assert frames.last_capture_source == "screenshot"
+    assert frames.last_game_video_frames is None
+    frames._game_clip.reset_mock()
+
     # When <video> is unavailable, fall back to CDP PNG then page.screenshot.
     page.evaluate = AsyncMock(return_value=None)
     captured = await frames.capture(game_only=True)

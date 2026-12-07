@@ -26,6 +26,8 @@ RUN .venv/bin/python scripts/prepare_runtime.py && \
 COPY src ./src
 COPY README.md ./
 RUN --mount=type=cache,target=/root/.cache/uv uv sync --frozen --extra vision --no-dev
+# Validate the installed models before a deployment mounts its persistent data volume.
+RUN .venv/bin/python -c "from cloud_nte.game.modules.overworld_v2.vision import yolo_vehicle_model_available; from cloud_nte.game.modules.stamina.weekly_reward import detector; assert yolo_vehicle_model_available(), 'missing or invalid bundled police vehicle model'; detector()"
 COPY --from=web /web/dist ./frontend/dist
 # The Python Playwright driver runs in its own Node process. Pin the runtime
 # independently of its protocol package and the project's full Chrome binary.

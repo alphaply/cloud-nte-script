@@ -291,7 +291,7 @@ async def approach_marker(game, locate, read_prompt, *, timeout, error_code, tra
     rear_anchor = None
     rear_steps = 0
     rear_turn_used = False
-    rear_recheck = 0
+    rear_reads_left = None
     camera_search = None
     previous_view = None
     unconfirmed_turns = 0
@@ -450,6 +450,24 @@ async def approach_marker(game, locate, read_prompt, *, timeout, error_code, tra
                         check_after_turn = reward_turn_dwell > 0
                         continue
                     marker = None
+                if rear_reads_left is not None:
+                    # A marker pinned to the bottom only gives a rear bearing. Wait
+                    # for fresh views with movement released, then use the normal
+                    # camera search until a usable marker or the actual prompt returns.
+                    measured = tracker is not None and tracker.distance_frame is frame and tracker.metres is not None
+                    if marker and (marker.y < .78 or measured):
+                        rear_reads_left = None
+                        near = marker.y >= near_y or (measured and tracker.metres <= 5)
+                    else:
+                        if rear_reads_left:
+                            rear_reads_left -= 1
+                            if rear_reads_left:
+                                continue
+                            decisions.append("rear_bearing_unresolved")
+                            if not sweep_when_lost:
+                                break
+                            prompt_due = 0.
+                        marker = None
                 if not marker:
                     if (
                         short_sweep
@@ -469,12 +487,6 @@ async def approach_marker(game, locate, read_prompt, *, timeout, error_code, tra
                         if getattr(locate, "pending", False):
                             decisions.append("verify_drop_candidate")
                             continue
-                    if rear_recheck:
-                        rear_recheck -= 1
-                        if not rear_recheck:
-                            decisions.append("rear_bearing_unresolved")
-                            break
-                        continue
                     rear_anchor = None
                     rear_steps = 0
                     misses += 1
@@ -693,16 +705,6 @@ async def approach_marker(game, locate, read_prompt, *, timeout, error_code, tra
                 if (tracker is not None or align_camera) and distance_task is None and arrived >= distance_due and marker.y < .74 and hasattr(frame, "pixels"):
                     distance_due = arrived + (1.0 if marker.y >= 0.62 else 1.5)
                     distance_task = asyncio.create_task(read_distance(frame, marker))
-                if rear_recheck:
-                    if marker.y < .78 or metres is not None:
-                        rear_recheck = 0
-                        near = marker.y >= near_y or (metres is not None and metres <= 5)
-                    else:
-                        rear_recheck -= 1
-                        if rear_recheck == 0:
-                            decisions.append("rear_bearing_unresolved")
-                            break
-                        continue
                 if near and marker.y < near_y - .05 and (metres is None or metres > 7):
                     if near_bottom_y is None or (marker.y + getattr(marker, "height", 0.0) * 0.5) < near_bottom_y - .05:
                         near = False
@@ -781,7 +783,7 @@ async def approach_marker(game, locate, read_prompt, *, timeout, error_code, tra
                         approach_keys = ()
                         decisions.append("rear_marker_change_view")
                         rear_turn_used = True
-                        rear_recheck = 2
+                        rear_reads_left = 6 if sweep_when_lost else 2
                         if distance_task is not None:
                             distance_task.cancel()
                             with suppress(asyncio.CancelledError):
@@ -874,7 +876,7 @@ async def approach_marker(game, locate, read_prompt, *, timeout, error_code, tra
                     details={"performance": game.treasure_navigation_performance})
 
 
-async def approach_treasure(game, *, timeout=60):
+async def approach_treasure(game, *, timeout=90):
     tracker = TreasureTracker()
 
     async def locate(frame):

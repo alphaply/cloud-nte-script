@@ -144,10 +144,13 @@ class VisualGame:
             raise TaskError("video_stalled", "云游戏画面超过 15 秒未推进，已停止操作")
         self.last_video = progress
 
-    async def frame(self, fresh=False) -> GameFrame:
+    async def frame(self, fresh=False, *, include_overlay=False) -> GameFrame:
         await self.checkpoint()
-        if fresh or self.current is None:
-            data = await self.browser.frames.capture(game_only=True)
+        if fresh or include_overlay or self.current is None:
+            if include_overlay:
+                data = await self.browser.frames.capture(game_only=True, include_overlay=True)
+            else:
+                data = await self.browser.frames.capture(game_only=True)
             pixels = self.vision.decode(data)
             height, width = pixels.shape[:2]
             video_frames = getattr(self.browser.frames, "last_game_video_frames", None)
@@ -432,7 +435,7 @@ class VisualGame:
 
     async def wait_text(
         self, labels: str | list[str], region: Region = FULL, *, timeout=None, contains=False,
-        after_frame: GameFrame | None = None,
+        after_frame: GameFrame | None = None, include_overlay=False,
     ) -> TextHit:
         if timeout is None:
             timeout = 35 if getattr(self.ctx, "ocr_profile", "balanced") == "low_cpu" else 20
@@ -440,13 +443,14 @@ class VisualGame:
         deadline = started + timeout
         unchanged = misses = 0
         while time.monotonic() < deadline:
-            if after_frame is not None:
-                current = await self.frame(fresh=True)
-                if current.data == after_frame.data:
+            if after_frame is not None or include_overlay:
+                current = (await self.frame(fresh=True, include_overlay=True) if include_overlay
+                           else await self.frame(fresh=True))
+                if after_frame is not None and current.data == after_frame.data:
                     unchanged += 1
                     await asyncio.sleep(0.6)
                     continue
-            hit = await self.find(labels, region, fresh=after_frame is None, contains=contains)
+            hit = await self.find(labels, region, fresh=after_frame is None and not include_overlay, contains=contains)
             if hit:
                 if after_frame is not None:
                     self.ctx.emit({"type": "metric", "details": {

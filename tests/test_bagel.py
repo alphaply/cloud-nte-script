@@ -361,7 +361,7 @@ async def test_generate_bagel_caption_uses_local_corpus_without_llm():
 async def test_post_text_failure_still_continues_to_social_interactions(monkeypatch):
     from cloud_nte.game.modules.bagel import bagel_social
 
-    ctx = SimpleNamespace(account_state={}, persist_state=AsyncMock())
+    ctx = SimpleNamespace(account_state={}, persist_state=AsyncMock(), log=Mock())
     monkeypatch.setattr(module, "enter_feed", AsyncMock())
     monkeypatch.setattr(module, "my_profile", AsyncMock(return_value="自己"))
     monkeypatch.setattr(
@@ -373,6 +373,8 @@ async def test_post_text_failure_still_continues_to_social_interactions(monkeypa
     monkeypatch.setattr(bagel_social, "browse", browse)
     game = SimpleNamespace(
         ctx=ctx,
+        find=AsyncMock(return_value=True),
+        tap=AsyncMock(),
         ensure_map=AsyncMock(),
         capture_evidence=AsyncMock(),
         browser=SimpleNamespace(input=SimpleNamespace(release=AsyncMock())),
@@ -380,6 +382,7 @@ async def test_post_text_failure_still_continues_to_social_interactions(monkeypa
     result = await bagel(game)
     assert result.status == "partial"
     assert "未能核对输入到呗果的文字（示例）" in result.details["reason"]
+    game.tap.assert_awaited_once_with(.954, .063)
     browse.assert_awaited_once()
     game.ensure_map.assert_awaited()
 
@@ -426,6 +429,8 @@ async def test_input_text_tolerates_punctuation_and_captures_required_evidence_o
         browser=SimpleNamespace(input=SimpleNamespace(command=AsyncMock(), release=AsyncMock())),
     )
     await module.input_text(game, (0.8, 0.2), "晚霞落在街角！", (0.7, 0.19, 0.2, 0.08))
+    game.wait_text.assert_awaited_once_with("确认", (0.81, 0, 0.11, 0.065), timeout=15, include_overlay=True)
+    game.browser.input.command.assert_awaited_once_with({"type": "text", "text": "晚霞落在街角！"})
     game.capture_evidence.assert_not_awaited()
     game.browser.input.release.assert_awaited_once()
 

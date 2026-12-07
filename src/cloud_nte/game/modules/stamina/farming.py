@@ -43,7 +43,7 @@ async def claim_domain(game, info, ledger: StaminaLedger):
         if await panel_visible(game):
             break
         interaction = (
-            await approach_treasure(game, timeout=25)
+            await approach_treasure(game, timeout=45)
             if attempt
             else await approach_treasure(game)
         )
