@@ -388,13 +388,14 @@ async def test_weekly_exit_can_return_to_world_without_a_confirmation_dialog():
     from cloud_nte.game.modules.stamina import farming
 
     game = SimpleNamespace(
-        find=AsyncMock(side_effect=[True, None, None]), map_ready=AsyncMock(return_value=False),
+        find=AsyncMock(side_effect=[True, None]), map_ready=AsyncMock(return_value=False),
         press=AsyncMock(), wait_map=AsyncMock(), click_text=AsyncMock(),
-        wait_text=AsyncMock(side_effect=TaskError("game_page_not_recognized", "未出现退出确认")),
+        texts=AsyncMock(return_value=[]),
     )
     await farming.abandon_domain(game)
     game.press.assert_awaited_once_with("Escape")
-    game.wait_map.assert_awaited_once_with(timeout=8)
+    game.wait_map.assert_awaited_once()
+    assert game.wait_map.await_args.kwargs["exit_dialog"].clicks == 0
     game.click_text.assert_not_awaited()
 
 

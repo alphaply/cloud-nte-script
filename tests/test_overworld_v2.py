@@ -216,6 +216,7 @@ def _make_fake_game(pixels: np.ndarray | None = None):
     game = SimpleNamespace(
         ctx=ctx,
         browser=SimpleNamespace(input=ctl),
+        current=frame_obj,
         frame=AsyncMock(return_value=frame_obj),
         texts=AsyncMock(return_value=[]),
         find=AsyncMock(return_value=None),
@@ -3358,7 +3359,7 @@ async def test_f1_tutorial_star_clear_and_failure_check(monkeypatch):
         side_effect=[
             [TextHit("角色教学", 0.96, 0.50, 0.18, 0.10, 0.03)],
             [TextHit("前往", 0.96, 0.68, 0.28, 0.06, 0.03)],
-            [TextHit("退出", 0.92, 0.5, 0.4, 0.2, 0.03), TextHit("确认", 0.96, 0.58, 0.62, 0.06, 0.03)],
+            [TextHit("是否退出异象空间？", 0.92, 0.5, 0.4, 0.2, 0.03), TextHit("确认", 0.96, 0.58, 0.62, 0.06, 0.03)],
             [],
         ]
     )

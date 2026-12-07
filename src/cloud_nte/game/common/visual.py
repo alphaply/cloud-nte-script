@@ -576,10 +576,13 @@ class VisualGame:
         bottom = await self.texts((1 / 3, 0.9, 1 / 3, 0.08))
         return map_hud_ready(top, {"texts": [hit.text for hit in bottom]})
 
-    async def wait_map(self, timeout=90):
+    async def wait_map(self, timeout=90, *, exit_dialog=None):
         deadline = time.monotonic() + timeout
         while time.monotonic() < deadline:
             self.current = None
+            if exit_dialog is not None and await exit_dialog.observe(self):
+                await asyncio.sleep(.5)
+                continue
             if await self.map_ready():
                 return
             await asyncio.sleep(1)

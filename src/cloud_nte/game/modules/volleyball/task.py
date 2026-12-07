@@ -6,6 +6,7 @@ import time
 from dataclasses import dataclass
 
 from cloud_nte.game.combat.combat_capture import VideoTileSource
+from cloud_nte.game.common.exit_dialog import ExitDialog
 from cloud_nte.game.common.results import complete
 from cloud_nte.game.common.visual import normalized_text
 from cloud_nte.game.modules.daily.leisure import open_leisure
@@ -72,16 +73,22 @@ async def return_from_match(game, stop_reason):
         frame = (await game.frame(fresh=True)).pixels
         if markers(frame, "exit_1") or markers(frame, "exit_2"):
             await game.press("Escape")
-            prompt = await game.find(
-                ["退出比赛", "离开比赛", "放弃比赛", "退出当前比赛"],
-                (0.22, 0.22, 0.58, 0.48),
-                contains=True,
-                fresh=True,
-            )
-            if prompt:
-                await game.click_text(
-                    ["确定", "确认", "退出", "离开"], (0.40, 0.48, 0.40, 0.32), timeout=5
-                )
+            dialog = ExitDialog(match=True)
+            deadline = time.monotonic() + 20.
+            while time.monotonic() < deadline:
+                if not await dialog.observe(game):
+                    pixels = game.current.pixels
+                    if markers(pixels, "restart") or markers(pixels, "wc_next"):
+                        await leave_settlement(game)
+                        break
+                    if not (markers(pixels, "exit_1") or markers(pixels, "exit_2")):
+                        if await game.map_ready():
+                            return
+                        if await game.find("排球之星", TITLE):
+                            break
+                await asyncio.sleep(.5)
+            else:
+                raise TaskError("volleyball_exit_unconfirmed", "未确认排球比赛已退出")
     await game.ensure_map()
 
 
@@ -589,11 +596,24 @@ async def wait_for_play(game, *, weekly, after_result=False, allow_picker=False,
     """After a single start/continue click, wait for a distinct observed state."""
     started = time.monotonic()
     skip_clicks = 0
+    skip_confirm_clicks = 0
+    next_skip_confirm = started
     until = started + 45
     picked = False
     advanced = set()
     while time.monotonic() < until:
         frame = (await game.frame(fresh=True)).pixels
+        if skip_clicks and await game.find("是否跳过", (0.25, 0.32, 0.50, 0.22), contains=True):
+            if time.monotonic() >= next_skip_confirm:
+                button = await game.find(["确认", "确定"], (0.45, 0.48, 0.38, 0.24))
+                if button:
+                    if skip_confirm_clicks >= 3:
+                        raise TaskError("volleyball_skip_stalled", "已点击三次，排球开场仍显示跳过确认框")
+                    await game.tap(button.x, button.y, settle=.35)
+                    skip_confirm_clicks += 1
+                    next_skip_confirm = time.monotonic() + 3.
+            await asyncio.sleep(.25)
+            continue
         # The intro can already show the exit icon. Handle its right-hand skip first.
         icons = await game.markers("dialog_skip", (0.88, 0.015, 0.12, 0.135))
         skip = (
@@ -607,13 +627,6 @@ async def wait_for_play(game, *, weekly, after_result=False, allow_picker=False,
             await game.tap(skip.x, skip.y, settle=0.35)
             game.ctx.log("排球开场：已点击右侧跳过，等候比赛画面")
             skip_clicks += 1
-            continue
-        if skip_clicks and await game.find("是否跳过", (0.25, 0.32, 0.50, 0.22), contains=True):
-            if "skip_confirm" not in advanced:
-                await game.click_text(["确认", "确定"], (0.45, 0.48, 0.38, 0.24))
-                advanced.add("skip_confirm")
-            else:
-                await asyncio.sleep(0.25)
             continue
         if markers(frame, "exit_1") or markers(frame, "exit_2"):
             return "playing"

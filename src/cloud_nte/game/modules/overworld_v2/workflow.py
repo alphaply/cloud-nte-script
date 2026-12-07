@@ -16,6 +16,7 @@ import numpy as np
 
 from cloud_nte.game.combat.combat_capture import TILES
 from cloud_nte.game.combat.combat_hud import red_health_bar
+from cloud_nte.game.common.exit_dialog import ExitDialog
 from cloud_nte.game.common.party import SLOT_Y, close_party, enable_selected, focus_preset, open_party, prepare_combat_party, read_party
 from cloud_nte.game.common.results import StepResult, complete, skip
 from cloud_nte.game.common.visual import GameFrame, normalized_text
@@ -34,7 +35,6 @@ from cloud_nte.game.modules.overworld.overworld_navigation import (
 from cloud_nte.game.modules.overworld.overworld_progress import periods, total_drops
 from cloud_nte.game.modules.overworld_v2.vision import (
     DOOR_TILE,
-    EXIT_CONFIRM_ROI,
     F1_GUIDE_TITLE_ROI,
     F1_TUTORIAL_LIST_ROI,
     F1_TUTORIAL_TAB_ROI,
@@ -48,7 +48,6 @@ from cloud_nte.game.modules.overworld_v2.vision import (
     bike_offset,
     clock_target_point,
     close_front_fender_side,
-    detect_exit_confirm,
     detect_tutorial_screen,
     detect_wanted_state,
     drive_scroll_direction,
@@ -2184,20 +2183,18 @@ async def stage_clear_wanted_via_tutorial(game, *, from_driver=False, from_wante
 
     # Wait for tutorial trial to finish loading, then press Esc until the exit confirmation appears.
     await asyncio.sleep(1.2)
-    confirm_exit = None
-    for _ in range(10):
-        await game.press("Escape", settle=0.9)
-        exit_hits = await game.texts(EXIT_CONFIRM_ROI, fresh=True)
-        confirm_exit = detect_exit_confirm(exit_hits)
-        if confirm_exit is not None:
+    dialog = ExitDialog()
+    seen = False
+    for attempt in range(9):
+        if not seen and attempt % 3 == 0:
+            await game.press("Escape", settle=.9)
+        seen = await dialog.observe(game) or seen
+        if dialog.clicks:
             break
-        await asyncio.sleep(0.8)
-    if confirm_exit is not None:
-        await game.tap(confirm_exit.x, confirm_exit.y, settle=1.2)
-    else:
-        await game.click_text(["确认", "确定"], EXIT_CONFIRM_ROI, timeout=8, settle=1.2)
-
-    await game.wait_map(timeout=20)
+        await asyncio.sleep(.6)
+    if not dialog.clicks:
+        raise TaskError("tutorial_exit_missing", "未确认角色教学的退出弹窗")
+    await game.wait_map(timeout=90, exit_dialog=dialog)
     frame = await game.frame(fresh=True)
     pixels = reference(frame)
     banner_hits = await game.texts(WANTED_BANNER_ROI, fresh=False)

@@ -4,6 +4,7 @@ from dataclasses import asdict
 from datetime import datetime, timezone
 
 from cloud_nte.game.combat.combat import fight
+from cloud_nte.game.common.exit_dialog import ExitDialog
 from cloud_nte.game.common.navigation import enter_domain, goto_domain, read_stamina
 from cloud_nte.game.common.results import StepResult, complete, skip
 from cloud_nte.game.modules.stamina.availability import (
@@ -103,33 +104,21 @@ async def claim_domain(game, info, ledger: StaminaLedger):
         info["repeat_started"] = True
         return result
     await game.click_text("退出", (0.29, 0.82, 0.2, 0.1), contains=True)
-    await game.wait_map()
+    await game.wait_map(exit_dialog=ExitDialog())
     return result
 
 
 async def abandon_domain(game):
-    exit_labels = ["退出挑战", "退出副本", "放弃挑战", "是否退出异象空间"]
     cleared = await game.find("挑战成功", (.17, .07, .67, .32), contains=True, fresh=True)
     if not cleared and await game.map_ready():
         return
     if await game.find("环期赏令", (0.7, 0.2, 0.28, 0.5), fresh=True):
         await game.ensure_map()
         return
-    if not await game.find(exit_labels, (0.2, 0.25, 0.6, 0.45), contains=True, fresh=True):
+    dialog = ExitDialog()
+    if not await dialog.observe(game):
         await game.press("Escape")
-    if await game.map_ready():
-        return
-    try:
-        await game.wait_text(exit_labels, (0.2, 0.25, 0.6, 0.45), contains=True, timeout=5)
-    except TaskError as error:
-        if error.code != "game_page_not_recognized":
-            raise
-        # Some cleared weekly arenas return directly after Escape. Wait for the
-        # world markers when there was no separate exit confirmation to click.
-        await game.wait_map(timeout=8)
-        return
-    await game.click_text(["确定", "确认"], (0.5, 0.58, 0.28, 0.17), timeout=5)
-    await game.wait_map()
+    await game.wait_map(exit_dialog=dialog)
 
 
 async def domain_round(game, target, config, ledger):

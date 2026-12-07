@@ -597,6 +597,36 @@ async def test_wait_for_play_retries_restart_only_in_challenge(monkeypatch):
     weekly_game.tap.assert_not_awaited()
 
 
+async def test_intro_rechecks_skip_confirmation_even_with_skip_icon_behind_it(monkeypatch):
+    now = 0.
+    clicks = []
+    skip = SimpleNamespace(x=.93, y=.07)
+    confirm = SimpleNamespace(x=.60, y=.66)
+
+    async def tap(x, y, **kwargs):
+        clicks.append((x, y, now))
+
+    async def sleep(seconds):
+        nonlocal now
+        now += seconds
+
+    async def find(label, *args, **kwargs):
+        if 1 <= len(clicks) <= 2 and (label == "是否跳过" or label == ["确认", "确定"]):
+            return confirm
+
+    game = SimpleNamespace(
+        frame=AsyncMock(return_value=SimpleNamespace(pixels=object())),
+        markers=AsyncMock(side_effect=lambda *args: [skip] if len(clicks) < 3 else []),
+        ctx=SimpleNamespace(log=Mock()), find=find, tap=tap,
+    )
+    monkeypatch.setattr(task, "time", SimpleNamespace(monotonic=lambda: now))
+    monkeypatch.setattr(task, "asyncio", SimpleNamespace(sleep=sleep))
+    monkeypatch.setattr(task, "markers", lambda frame, name: name == "exit_1" and len(clicks) == 3)
+    assert await task.wait_for_play(game, weekly=False) == "playing"
+    assert [(x, y) for x, y, _ in clicks] == [(.93, .07), (.60, .66), (.60, .66)]
+    assert clicks[-1][2] - clicks[1][2] >= 3.
+
+
 def test_hud_bright_sky_over_serve_does_not_block_rally_or_spike():
     import numpy as np
 

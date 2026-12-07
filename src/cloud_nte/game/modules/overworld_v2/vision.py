@@ -39,7 +39,6 @@ F1_GUIDE_TITLE_ROI: Region = (0.04, 0.00, 0.25, 0.12)
 # the first 前往 button at y=.205. Keep their entire glyphs in both layouts.
 F1_TUTORIAL_TAB_ROI: Region = (0.38, 0.08, 0.57, 0.145)
 F1_TUTORIAL_LIST_ROI: Region = (0.40, 0.173, 0.54, 0.735)
-EXIT_CONFIRM_ROI: Region = (0.24, 0.22, 0.52, 0.56)
 
 # Pixel ROIs on 1920x1080 reference frame.
 # Bottom-right rim of the circular minimap where the blue wanted badge and stars glow.
@@ -1994,16 +1993,9 @@ def detect_tutorial_screen(hits: Sequence[TextHit]) -> dict:
 
 def detect_exit_confirm(hits: Sequence[TextHit]) -> TextHit | None:
     """Locate the `确认` / `确定` button in the Esc tutorial exit dialog."""
-    joined = " ".join(normalized_text(h.text) for h in hits if h.score >= 0.70)
-    if not any(kw in joined for kw in ("退出", "离开", "返回", "结束", "提示")):
-        return None
-    for h in hits:
-        if h.score >= 0.75 and normalized_text(h.text) in {"确认", "确定", "退出"}:
-            if normalized_text(h.text) != "退出" or any(
-                c in joined for c in ("取消", "确认离开", "退出教学", "是否退出")
-            ):
-                return h
-    return None
+    from cloud_nte.game.common.exit_dialog import exit_controls
+
+    return exit_controls(hits)[1]
 
 
 async def sample_frame_diagnostics(game) -> dict:

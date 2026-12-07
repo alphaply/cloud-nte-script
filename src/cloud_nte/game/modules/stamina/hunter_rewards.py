@@ -7,6 +7,7 @@ from pathlib import Path
 
 import cv2
 
+from cloud_nte.game.common.exit_dialog import ExitDialog
 from cloud_nte.game.common.visual import TextHit, normalized_text
 from cloud_nte.game.modules.stamina.reward_navigation import approach_marker, drop_pointer
 from cloud_nte.runtime.browser import TaskError
@@ -459,5 +460,5 @@ async def claim_reward(game, info, ledger, *, dialog_open=False):
     game.ctx.hunter_claim_submission = None
     await game.capture_evidence("hunter_claim_balance")
     await game.press("Escape")
-    await game.wait_map()
+    await game.wait_map(exit_dialog=ExitDialog())
     return receipt

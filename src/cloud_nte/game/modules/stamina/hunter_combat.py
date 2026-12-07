@@ -12,6 +12,7 @@ import numpy as np
 
 from cloud_nte.game.combat.combat_observer import CombatObserver, white_mask
 from cloud_nte.game.combat.encounter_state import EncounterState
+from cloud_nte.game.common.exit_dialog import ExitDialog
 from cloud_nte.game.common.movement import DirectionHold, hold_forward_until
 from cloud_nte.game.common.visual import TextHit, normalized_text
 from cloud_nte.game.modules.stamina.hunter_rewards import (
@@ -762,18 +763,17 @@ async def leave_hunter_arena(game):
         await game.tap(74 / 1920, 49 / 1080)
     finally:
         await controls.key_up("Alt")
-    titles = ["退出挑战", "退出副本", "放弃挑战", "是否退出异象空间", "离开异象空间"]
-    region = (.2, .25, .6, .45)
-    try:
-        await game.wait_text(titles, region, contains=True, timeout=5)
-    except TaskError as error:
-        if error.code != "game_page_not_recognized" or not hunter_arena_visible(await game.frame(fresh=True)):
-            raise
-        await game.press("Escape", settle=.45)
-        await game.wait_text(titles, region, contains=True, timeout=5)
-    await game.click_text(["确定", "确认"], (.5, .58, .28, .17), timeout=5)
-    for _ in range(8):
-        if not hunter_arena_visible(await game.frame(fresh=True)) and await game.map_ready():
+    dialog = ExitDialog()
+    started = time.monotonic()
+    allow_escape = True
+    while time.monotonic() - started < 90.:
+        if await dialog.observe(game):
+            allow_escape = False
+        elif hunter_arena_visible(game.current):
+            if allow_escape and time.monotonic() - started >= 5.:
+                await game.press("Escape", settle=.45)
+                allow_escape = False
+        elif await game.map_ready():
             return
         await asyncio.sleep(.45)
     raise TaskError("hunter_arena_exit_unconfirmed", "未确认已离开追猎场地")

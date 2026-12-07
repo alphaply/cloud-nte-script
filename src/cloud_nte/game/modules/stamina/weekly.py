@@ -6,6 +6,7 @@ import time
 from dataclasses import asdict
 from datetime import datetime, timezone
 
+from cloud_nte.game.common.exit_dialog import ExitDialog
 from cloud_nte.game.common.results import complete, skip
 from cloud_nte.game.common.visual import GUIDE_DOMAIN_TABS, normalized_text
 from cloud_nte.game.modules.stamina.availability import (
@@ -377,7 +378,7 @@ async def weekly_round(game, target, config, ledger, before_allowance):
         await game.wait_text("获得道具", (0.3, 0.15, 0.4, 0.18))
         after, capacity = await read_stamina(game, (0.4, 0.7, 0.4, 0.15))
         await game.click_text("退出", (0.3, 0.81, 0.25, 0.12), contains=True)
-        await game.wait_map()
+        await game.wait_map(exit_dialog=ExitDialog())
         remaining = await read_allowance(game)
         if remaining != before_allowance - 1:
             raise TaskError(
