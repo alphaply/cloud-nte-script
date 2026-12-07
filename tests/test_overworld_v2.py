@@ -4264,24 +4264,20 @@ async def test_confirmed_driver_uses_parked_map_when_initial_minimap_cannot_loca
 
 
 @pytest.mark.parametrize(("cx", "side"), [(.46, "d"), (.54, "a")])
-async def test_close_grille_goes_around_front_then_uses_visible_door(monkeypatch, cx, side):
+async def test_close_car_goes_around_front_then_uses_visible_door(monkeypatch, cx, side):
     import cv2
-    from dataclasses import replace
     from pathlib import Path
     car = vision.PoliceCarDetection((cx, .63), (cx-.20, .42, .40, .42), 0., .168, .94, 0, 0, 0)
     front = _blank_frame()
     x = round(cx*1920)
     cv2.rectangle(front, (x-44,710), (x-18,720), (255,25,5), -1)
     cv2.rectangle(front, (x+18,710), (x+45,720), (5,25,255), -1)
-    assert vision.facing_close_bumper(front, car)
-    assert not vision.facing_close_bumper(np.roll(front, -200, axis=0), car)
-    assert not vision.facing_close_bumper(front, replace(car, bbox=(.61,.42,.32,.42)))
     dark = _blank_frame()
     at_door = cv2.imread(str(Path(__file__).parent / "fixtures/overworld_v2/drive_off_camera.jpg"))
     game = _make_fake_game()
     game.police_pickup_member = (1, "残虹")
-    game.frame.side_effect = [SimpleNamespace(pixels=p) for p in (front, dark, dark, front, at_door)]
-    monkeypatch.setattr(workflow, "find_cruiser", Mock(side_effect=[car, None, car, car]))
+    game.frame.side_effect = [SimpleNamespace(pixels=p) for p in (front, dark, dark, at_door)]
+    monkeypatch.setattr(workflow, "find_cruiser", Mock(side_effect=[car, None, car]))
     monkeypatch.setattr(workflow, "vehicle_candidates", lambda _: [])
     monkeypatch.setattr(workflow, "track_cruiser", lambda *_: None)
     monkeypatch.setattr(workflow, "bike_offset", lambda _: None)

@@ -636,7 +636,7 @@ def vehicle_candidates(
     return [v for _, v in sorted(candidates, key=lambda pair: pair[0], reverse=True)]
 
 
-def _grille_strobes(hsv, *, central=False):
+def _grille_strobes(hsv):
     """Paired, horizontally aligned red and blue lamps embedded in a dark grille."""
     h, w = hsv.shape[:2]
     lo, hi = int(h * .27), int(h * .77)
@@ -660,19 +660,7 @@ def _grille_strobes(hsv, *, central=False):
         return False
     reds = lamps((0,145,185), (13,255,255))
     return any(.025*w <= abs(bx-rx) <= .26*w and abs(by-ry) <= max(3, .035*h)
-               and (not central or (.32*w <= (bx+rx)/2 <= .68*w and lo+(by+ry)/2 >= .46*h))
                for bx, by in blues for rx, ry in reds)
-
-
-def facing_close_bumper(pixels, car):
-    """Require a close central bumper across the player's path and lights in its grille."""
-    x, y, w, h = car.bbox
-    if (w*h < .085 or y+h < .76 or not x+.15*w < .5 < x+.85*w
-            or w*pixels.shape[1] > 2.25*h*pixels.shape[0]):
-        return False
-    body, _, _ = _crop_norm(pixels, car.bbox)
-    small = cv2.resize(body, (256, max(1, round(256*body.shape[0]/body.shape[1]))), interpolation=cv2.INTER_AREA)
-    return _grille_strobes(cv2.cvtColor(small, cv2.COLOR_BGR2HSV), central=True)
 
 
 def close_front_fender_side(pixels, car):
