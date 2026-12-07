@@ -633,7 +633,7 @@ async def _turn_camera_deg(game, delta_deg: float) -> None:
 STAR_TO_STEALTH_SECONDS = 15.0
 # Calibrated at the fixed pickup approach: feet immediately right of the dashed stripe.
 PICKUP_ROAD_OFFSET = 3.5
-PICKUP_ROAD_TOLERANCE = 1.5
+PICKUP_ROAD_TOLERANCE = 1.
 CAMP_WALK = (("w", 16.4), ("d", .43), ("w", .51))
 
 
@@ -844,7 +844,7 @@ async def _return_from_feiniao(game, token, method, npc, count, stars):
     corrections = 0
     road = None
     aligned = False
-    for _ in range(8):
+    for observation in range(8):
         frame = await game.frame(fresh=True)
         pixels = reference(frame)
         number = getattr(frame, "video_frames", None)
@@ -858,11 +858,12 @@ async def _return_from_feiniao(game, token, method, npc, count, stars):
             if abs(error) <= PICKUP_ROAD_TOLERANCE and not grass:
                 aligned = True
                 break
-        if corrections >= 4 or time.monotonic() - getattr(game, "police_star_at", road_at) >= 12.5:
+        if observation == 7 or time.monotonic() - getattr(game, "police_star_at", road_at) >= 12.5:
             break
         if road is not None:
             key = "a" if error > 0 else "d"
-            seconds = .45 if grass else min(.45, max(.14, abs(error)*.055))
+            # On the fixed approach .45 s moved the minimap offset by 2.7 px.
+            seconds = .45 if grass else min(.55, max(.14, abs(error)*.14))
             await _log(game, f"白线站位偏移 {road[1]:+.1f}，按 {key.upper()} {seconds:.2f} 秒微调")
             await ctl.key_down(key)
             try:

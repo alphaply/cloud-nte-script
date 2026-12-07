@@ -2682,8 +2682,18 @@ async def test_return_cannot_claim_position_on_wrong_side_of_white_line(monkeypa
     with pytest.raises(TaskError) as exc:
         await workflow._return_from_feiniao(game, "offset", "npc_attack", {}, 25, 1)
     assert exc.value.details["scene"] and exc.value.details["recovery"]["wanted_cleared"]
-    assert game.browser.input.key_downs == game.browser.input.key_ups == ["d"]*4
+    assert game.browser.input.key_downs == game.browser.input.key_ups == ["d"]*7
     clear.assert_awaited_once()
+
+
+async def test_slow_road_approach_can_finish_after_four_corrections(monkeypatch):
+    game = _make_fake_game()
+    offsets = (11.7, 9., 7.3, 5.6, 5.5, 3.9)
+    monkeypatch.setattr(workflow, "road_geometry", Mock(side_effect=[(75., x) for x in offsets]))
+    monkeypatch.setattr(workflow.asyncio, "sleep", AsyncMock())
+    result = await workflow._return_from_feiniao(game, "offset", "npc_attack", {}, 30, 1)
+    assert result["road_offset"] == 3.9
+    assert result["road_corrections"] == 5
 
 
 def test_suspect_car_and_other_selected_actions_block_f():
