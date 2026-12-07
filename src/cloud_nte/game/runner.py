@@ -513,7 +513,7 @@ async def run_game(ctx, params, operation, *, recover_detention=False, sample_st
         ):
             filename = f"{ctx.run_id}_last_game_frame.png"
             try:
-                (ctx.artifact_dir / filename).write_bytes(ctx._last_game_frame)
+                (ctx.artifact_dir / filename).write_bytes(ensure_png_bytes(ctx._last_game_frame))
                 evidence["last_game_frame"] = filename
                 details["screenshot_source"] = "last_verified_frame"
             except OSError:

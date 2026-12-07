@@ -282,3 +282,34 @@ def test_detect_non_16_9_frame_flags_4_3_and_pillarboxed_frames():
 
     dark_loading = np.zeros((1080, 1920, 3), dtype=np.uint8)
     assert tasks.detect_non_16_9_frame(dark_loading) is None
+
+
+async def test_recover_widescreen_viewport_nudges_and_confirms_16_9(monkeypatch):
+    monkeypatch.setattr(tasks.asyncio, "sleep", AsyncMock())
+    set_sizes = []
+    dispatched = []
+
+    async def set_viewport(size):
+        set_sizes.append(size)
+
+    async def evaluate(expr):
+        dispatched.append(expr)
+        return None
+
+    logs = []
+    ctx = SimpleNamespace(
+        browser=SimpleNamespace(
+            page=SimpleNamespace(set_viewport_size=set_viewport, evaluate=evaluate),
+            frames=SimpleNamespace(viewport={"width": 1920, "height": 1080}),
+        ),
+        log=logs.append,
+    )
+    site = SimpleNamespace(
+        video_status=AsyncMock(
+            side_effect=[{"width": 800, "height": 600}, {"width": 1920, "height": 1080}]
+        )
+    )
+    assert await tasks._recover_widescreen_viewport(ctx, site, "非 16:9 画面比例（800×600）") is True
+    assert set_sizes == [{"width": 1918, "height": 1080}, {"width": 1920, "height": 1080}]
+    assert len(dispatched) == 1
+    assert any("已同步为 16:9（1920×1080）" in msg for msg in logs)

@@ -178,6 +178,52 @@ def detect_non_16_9_frame(frame) -> str | None:
     return None
 
 
+async def _recover_widescreen_viewport(ctx: TaskContext, site: CloudSite, aspect_issue: str) -> bool:
+    """Nudge the browser viewport and dispatch resize so Welink renegotiates 16:9."""
+    page = ctx.browser.page
+    size = getattr(ctx.browser.frames, "viewport", None) or {"width": 1920, "height": 1080}
+    width, height = int(size["width"]), int(size["height"])
+    ctx.log(f"检测到{aspect_issue}，正在尝试触发 16:9 视口尺寸同步（目标 {width}×{height}）")
+    try:
+        if hasattr(page, "set_viewport_size"):
+            await page.set_viewport_size({"width": max(320, width - 2), "height": height})
+            await asyncio.sleep(0.35)
+            await page.set_viewport_size({"width": width, "height": height})
+        if hasattr(page, "evaluate"):
+            await page.evaluate("() => window.dispatchEvent(new Event('resize'))")
+    except Exception:
+        return False
+    for _ in range(8):
+        await asyncio.sleep(0.5)
+        try:
+            state = await site.video_status()
+        except Exception:
+            break
+        vw, vh = int(state.get("width") or 0), int(state.get("height") or 0)
+        if vw > 0 and vh > 0 and 1.65 <= vw / vh <= 1.90:
+            ctx.log(f"云游戏画面已同步为 16:9（{vw}×{vh}），继续进场")
+            return True
+    dom_info = ""
+    try:
+        if hasattr(page, "evaluate"):
+            geom = await page.evaluate("""() => {
+                const v = document.querySelector('#gameVideo video');
+                const r = v?.getBoundingClientRect();
+                return {
+                    vw: v?.videoWidth || 0, vh: v?.videoHeight || 0,
+                    rw: Math.round(r?.width || 0), rh: Math.round(r?.height || 0),
+                    iw: window.innerWidth, ih: window.innerHeight,
+                };
+            }""")
+            dom_info = f"（video={geom['vw']}×{geom['vh']}，DOM={geom['rw']}×{geom['rh']}，视口={geom['iw']}×{geom['ih']}）"
+    except Exception:
+        pass
+    ctx.log(
+        f"视口同步后画面仍非 16:9{dom_info}，所有识别区域会偏移；请在云游戏内或左侧悬浮球设置中将分辨率设为 16:9（如 1920×1080 或 1280×720）"
+    )
+    return False
+
+
 async def enter_world(ctx: TaskContext, *, allow_cleared_weekly=False, allow_detention=False):
     """Handle the title screen and confirm the game scene before running tasks."""
     vision = ctx.vision()
@@ -192,25 +238,19 @@ async def enter_world(ctx: TaskContext, *, allow_cleared_weekly=False, allow_det
     first_click_at = None
     title_visible_after_click = False
     loading_percent = None
-    non_16_9_streak = 0
-    non_16_9_warned = False
+    non_16_9_attempted = False
     ctx.log("等待识别标题画面的“进入游戏”按钮")
     while time.monotonic() < deadline:
         await site.require_identity(ctx.expected_uid)
         data = await ctx.browser.frames.capture(game_only=True)
         ctx._last_game_frame = data
         frame = vision.decode(data)
-        if not non_16_9_warned:
+        if not non_16_9_attempted:
             aspect_issue = detect_non_16_9_frame(frame)
             if aspect_issue:
-                non_16_9_streak += 1
-                if non_16_9_streak >= 3:
-                    non_16_9_warned = True
-                    ctx.log(
-                        f"检测到{aspect_issue}，所有识别区域会偏移；请在云游戏内将分辨率设为 16:9（如 1920×1080 或 1280×720）"
-                    )
-            else:
-                non_16_9_streak = 0
+                non_16_9_attempted = True
+                if await _recover_widescreen_viewport(ctx, site, aspect_issue):
+                    continue
         if await recognize_map(vision, frame):
             ctx.log("已识别到地图 HUD 与生命值，进入游戏完成")
             return
