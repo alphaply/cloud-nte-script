@@ -359,7 +359,7 @@ async def photo_posts(game, journal):
 
 
 async def bagel(game):
-    from cloud_nte.game.modules.bagel.bagel_social import browse
+    from cloud_nte.game.modules.bagel.bagel_social import browse, resume_liked_post
 
     def remember(journal):
         result = journal.result("partial", "当前已保存的呗果进度")
@@ -387,6 +387,9 @@ async def bagel(game):
         pending = (journal.data["pending"] or {}).get("kind")
         if pending is not None or len(journal.data["photos"]) >= LIMIT:
             await enter_feed(game)
+        if pending in ("like", "follow", "comment") and len(journal.data["published"]) < LIMIT:
+            await resume_liked_post(game, journal, await my_profile(game))
+            pending = (journal.data["pending"] or {}).get("kind")
         if pending in (None, "photo", "publish"):
             try:
                 reason = await photo_posts(game, journal)

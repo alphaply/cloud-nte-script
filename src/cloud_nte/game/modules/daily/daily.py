@@ -164,6 +164,7 @@ async def read_activity(game: VisualGame) -> int:
     # An isolated large zero is missed by the detector after the daily reset.
     # Keep the whole header for OCR, then constrain the number to the labelled
     # counter. The 20/40/60/80/100 reward thresholds must never become its value.
+    previous_crop = None
     for attempt in range(3):
         hits = await game.texts((250 / 1920, 180 / 1080, 1520 / 1920, 125 / 1080), fresh=True)
         labels = [
@@ -187,6 +188,20 @@ async def read_activity(game: VisualGame) -> int:
             return values[0]
         if len(values) > 1:
             break
+        if len(labels) == 1:
+            # low_cpu can omit the isolated zero when it resizes the whole header.
+            digits = await game.texts((.196, .188, .055, .064), fresh=False)
+            crop_values = [int(s) for hit in digits if hit.score >= .65
+                           and (s := normalized_text(hit.text)).isdecimal() and len(s) <= 3
+                           and int(s) <= 100 and abs(hit.x-labels[0].x) < .03
+                           and .01 < labels[0].y-hit.y < .075]
+            current = crop_values[0] if len(crop_values) == 1 else None
+            if current is not None and current == previous_crop:
+                observe_resource(game, "activity", current, 100, "activity_guide")
+                return current
+            previous_crop = current
+        else:
+            previous_crop = None
         if attempt < 2:
             await asyncio.sleep(0.4)
     raise TaskError("activity_unreadable", "未可靠读取当前活跃度")

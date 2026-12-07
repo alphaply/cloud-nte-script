@@ -657,6 +657,34 @@ def test_westward_pivot_and_adjacent_yards_are_outside_reverse_stop(point):
     assert not camp_drive.in_northwest_branch(point)
 
 
+@pytest.mark.parametrize("retreat_y,can_turn", [(.199, True), (.167, False)])
+async def test_north_outer_rock_turns_right_only_after_verified_clearance(monkeypatch, retreat_y, can_turn):
+    leg = routes.build_demo_route()[3]
+    car = camp_drive.CampCar(SimpleNamespace(ctx=SimpleNamespace(log=lambda _: None)), None, (.336, .165), 20.)
+    elapsed = 0.
+    async def tick(_):
+        nonlocal elapsed
+        elapsed += 4.
+    async def back(*args, **kwargs):
+        car.position, car.heading = (.324, retreat_y), 25.
+    async def measure(*, reverse):
+        if car.position[0] == .324:
+            raise RuntimeError("next control cycle")
+        return "0"
+    car.measure, car.relocalize = measure, AsyncMock()
+    forward = AsyncMock()
+    monkeypatch.setattr(camp_drive, "time", SimpleNamespace(monotonic=lambda: elapsed))
+    monkeypatch.setattr(camp_drive.asyncio, "sleep", tick)
+    monkeypatch.setattr(camp_drive, "back_to_clearance", back)
+    monkeypatch.setattr(camp_drive, "pull_forward_from_reverse", forward)
+    with pytest.raises(RuntimeError, match="next control cycle"):
+        await camp_drive.drive_leg(car, leg, (), 10, False, 2)
+    if can_turn:
+        assert 20. < routes.angle_diff_deg(forward.await_args.args[1], car.heading) < 50.
+    else:
+        forward.assert_not_awaited()
+
+
 async def test_southwest_barracks_rejoins_the_dirt_after_a_measured_retreat(monkeypatch):
     leg = routes.build_demo_route()[1]
     shoulder = (.15536, .83080)

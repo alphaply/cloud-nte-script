@@ -420,7 +420,7 @@ onBeforeUnmount(() => {
         <div class="engine-card"><span class="dot online"/>执行引擎在线<small>并发 {{ diagnostics?.concurrency || 1 }} · {{ diagnostics?.headless ? '无头浏览器' : '有头调试' }}</small></div>
         <button v-if="authRequired" class="logout" @click="signOut">退出管理界面 ↗</button>
         <small v-else>免口令访问</small>
-        <small>v{{ diagnostics?.version || '0.1.4' }}</small>
+        <small v-if="diagnostics?.version">v{{ diagnostics.version }}</small>
       </div>
     </aside>
     <main>

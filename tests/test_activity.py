@@ -46,6 +46,14 @@ async def test_missing_ambiguous_or_unlabelled_activity_stops(monkeypatch, value
     assert error.value.code == "activity_unreadable"
 
 
+async def test_isolated_zero_requires_two_labelled_frames_when_header_ocr_misses_it():
+    header = [hit("活跃度", y=.261), hit("20", x=.356, y=.265)]
+    digit = [hit("0", score=.70)]
+    game = SimpleNamespace(texts=AsyncMock(side_effect=[header, digit, header, digit]))
+    assert await daily.read_activity(game) == 0
+    assert [call.kwargs["fresh"] for call in game.texts.await_args_list] == [True, False, True, False]
+
+
 async def test_claim_waits_for_counter_animation_without_second_click(monkeypatch):
     monkeypatch.setattr(daily, "read_activity", AsyncMock(side_effect=[0, 0, 30]))
     monkeypatch.setattr(daily, "asyncio", SimpleNamespace(sleep=AsyncMock()))

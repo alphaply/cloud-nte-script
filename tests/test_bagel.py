@@ -644,6 +644,25 @@ async def test_fresh_bagel_opens_camera_before_entering_feed(monkeypatch):
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("copies", [1, 2])
+async def test_album_relocation_requires_unique_matching_thumbnail(monkeypatch, copies):
+    from cloud_nte.game.modules.bagel import bagel_album
+
+    page = [("ff", .15, .25)] + [("42", x, .25) for x in (.382, .614)[:copies]]
+    monkeypatch.setattr(bagel_album, "visible_photos", lambda _: page)
+    tap = AsyncMock()
+    monkeypatch.setattr(bagel_album, "_tap_and_confirm_photo", tap)
+    game = SimpleNamespace(frame=AsyncMock(return_value=SimpleNamespace(pixels=None)))
+    if copies == 1:
+        await bagel_album.album(game, select={"index": 0, "stamp": "42"})
+        tap.assert_awaited_once_with(game, .382, .25)
+    else:
+        with pytest.raises(TaskError) as exc:
+            await bagel_album.album(game, select={"index": 0, "stamp": "42"})
+        assert exc.value.details["candidates"] == 2
+        tap.assert_not_awaited()
+
+
 async def test_album_selects_from_end_and_allows_preview_compression(monkeypatch):
     from cloud_nte.game.modules.bagel import bagel_album
 

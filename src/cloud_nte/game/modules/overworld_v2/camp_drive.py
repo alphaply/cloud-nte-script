@@ -508,6 +508,7 @@ async def drive_leg(car, leg, following, first, final, retries):
     northwest_straight_heading = None
     parking_checks = 0
     backed_off_southwest_barracks = False
+    bypassed_north_rock = False
     south_ramp = CAMP_SOUTH_RAMP_CREST in leg.points
     north_return = leg.index == 5 and leg.terrain == "road"
     north_checked = False
@@ -936,6 +937,18 @@ async def drive_leg(car, leg, following, first, final, retries):
                 ramp_runup_used = True
                 await back_to_clearance(car, 79., axis=0)
                 index = 4
+            elif (blocked and leg.index == 4 and index == 10 and not bypassed_north_rock
+                  and .327 <= point[0] <= .349 and .154 <= point[1] <= .174
+                  and abs(angle_diff_deg(20., car.heading)) <= 22.):
+                # The recorded north-facing car was south of the eastbound road.
+                # Approaching the waypoint immediately after reversing hit the same rock.
+                bypassed_north_rock = True
+                game.ctx.log("北侧外环石头前受阻，退够车距后向右低速绕回土路")
+                await back_to_clearance(car, car.heading, axis=1, stop_at=point[1]+.033, seconds=4.)
+                if car.position[1] - point[1] >= .018:
+                    aim = bearing_deg(car.position, (target[0]+.018, point[1]))
+                    game.ctx.log(f"倒车净空已确认，前进绕石，车头 {car.heading:.0f}°，目标 {aim:.0f}°")
+                    await pull_forward_from_reverse(car, aim, travel=.045, seconds=5.)
             elif blocked and not backing:
                 at_south_rock = south_ramp and .442 <= point[0] <= .471 and .635 <= point[1] <= .650
                 same_spot = last_generic_block is not None and distance(point, last_generic_block) <= .018
@@ -1072,6 +1085,8 @@ async def drive_leg(car, leg, following, first, final, retries):
             desired = min(desired, 16.)
         elif turn > 28.:
             desired = min(desired, 23.)
+        if leg.index == 4 and index in (9, 10) and turn > 28. and car.speed > 30.:
+            desired = min(desired, 14.)
         if next_point is not None and distance(point, target) < .060:
             bend = abs(angle_diff_deg(bearing_deg(target, next_point), bearing_deg(points[index-1], target)))
             if bend > 45.:

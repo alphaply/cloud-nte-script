@@ -1,6 +1,8 @@
 """Read public posts and operate only the controls on a verified mutual-help post."""
 
+import asyncio
 import re
+import time
 from dataclasses import dataclass
 from functools import lru_cache
 from pathlib import Path
@@ -239,8 +241,8 @@ async def follow_state(game):
     return None
 
 
-async def own_comment(game, name, text):
-    lines = await game.texts((0.71, 0.30, 0.268, 0.54), fresh=True)
+async def own_comment(game, name, text, *, fresh=True):
+    lines = await game.texts((0.71, 0.30, 0.268, 0.54), fresh=fresh)
     return any(
         normalized_text(a.text) == name
         and a.score >= 0.75
@@ -296,19 +298,24 @@ async def interact(game, journal, number, own_name, author_name=""):
             await game.tap(0.533, 0.849)
         else:
             await game.tap(button.x, button.y)
-        for _ in range(3):
+        deadline = time.monotonic() + 12.
+        for _ in range(8 if kind == "comment" else 3):
             if kind == "like":
                 ok = heart_state((await game.frame(fresh=True)).pixels) == "already"
             elif kind == "follow":
                 ok = await follow_state(game) == "already"
             else:
-                ok = await own_comment(game, own_name, reply) or await game.find(
+                ok = await game.find(
                     ["评论成功", "发布评论成功"], (0.25, 0.1, 0.50, 0.6), fresh=True
-                )
+                ) or await own_comment(game, own_name, reply, fresh=False)
             if ok:
                 await journal.confirm()
                 break
-        else:
+            if kind == "comment":
+                if time.monotonic() >= deadline:
+                    break
+                await asyncio.sleep(.35)
+        if journal.data["pending"]:
             raise stop("互动已提交，尚未确认结果")
 
 

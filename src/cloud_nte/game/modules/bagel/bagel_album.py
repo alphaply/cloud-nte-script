@@ -7,7 +7,7 @@ from pathlib import Path
 import cv2
 import numpy as np
 
-from cloud_nte.game.modules.bagel.bagel import crop, stop
+from cloud_nte.game.modules.bagel.bagel import COMPOSE, crop, open_picker, stop
 from cloud_nte.runtime.browser import TaskError
 
 GRID_TOP, GRID_BOTTOM = 0.124, 0.852
@@ -85,7 +85,7 @@ async def _tap_and_confirm_photo(game, x, y):
         raise stop("未确认选中本次拍摄的照片")
 
 
-async def album(game, select=None):
+async def album(game, select=None, *, relocated=False):
     # Each opening of the selector starts at its first row.
     all_stamps = []
     last_page = None
@@ -106,6 +106,8 @@ async def album(game, select=None):
             and all(matches(a, b) for a, b in zip(stamps, last_page))
         ):
             break
+        if last_page is not None and not page:
+            break
         common = overlap(all_stamps, stamps) if last_page is not None else 0
         start = len(all_stamps) - common
         all_stamps.extend(stamps[common:])
@@ -116,42 +118,39 @@ async def album(game, select=None):
             stamp, x, y = page[select["index"] - start]
             # Camera preview crops and picker thumbnails use different scales.
             tolerance = 36 if select.get("preview") else 6
-            if not matches(stamp, select["stamp"], tolerance=tolerance):
-                raise TaskError("bagel_photo_missing", "相册中的照片已改变，未选择旧照片")
-            await _tap_and_confirm_photo(game, x, y)
-            return all_stamps
+            if matches(stamp, select["stamp"], tolerance=tolerance):
+                await _tap_and_confirm_photo(game, x, y)
+                return all_stamps
         if len(stamps) < 12 and last_page is None:
             break
         if not page:
             break
         last_page = stamps
         await game.scroll(360, x=0.5, y=0.64)
-    if select and "from_end" in select:
+    if select:
         tolerance = 36 if select.get("preview") else 6
-        target_idx = len(all_stamps) - int(select["from_end"])
-        local_idx = target_idx - last_page_start
-        chosen = None
-        if 0 <= local_idx < len(last_nonempty_page):
-            stamp, x, y = last_nonempty_page[local_idx]
-            if matches(stamp, select["stamp"], tolerance=tolerance):
-                chosen = (x, y)
-        if chosen is None:
-            for stamp, x, y in reversed(last_nonempty_page[-8:]):
-                if matches(stamp, select["stamp"], tolerance=tolerance):
-                    chosen = (x, y)
-                    break
-        if chosen is None:
+        target = len(all_stamps) - int(select["from_end"]) if "from_end" in select else select["index"]
+        candidates = [i for i, stamp in enumerate(all_stamps) if matches(stamp, select["stamp"], tolerance)]
+        if target not in candidates:
+            if len(candidates) == 1 and not relocated:
+                target = candidates[0]
+            else:
+                raise TaskError("bagel_photo_missing",
+                                f"当前相册有 {len(all_stamps)} 张，找到 {len(candidates)} 张与待发照片匹配",
+                                details={"empty": not all_stamps, "candidates": len(candidates)})
+        local = target - last_page_start
+        if page and 0 <= local < len(last_nonempty_page):
+            _, x, y = last_nonempty_page[local]
+            await _tap_and_confirm_photo(game, x, y)
+        elif not relocated:
+            # The only match was on an earlier page. Reopen and verify the exact thumbnail.
+            await game.press("Escape")
+            await game.wait_text("发布帖子", COMPOSE)
+            await open_picker(game)
+            return await album(game, {"index": target, "stamp": all_stamps[target]}, relocated=True)
+        else:
             raise TaskError(
                 "bagel_photo_missing",
                 "相册中的照片已改变，未选择旧照片",
-                details={"empty": not all_stamps},
             )
-        await _tap_and_confirm_photo(game, *chosen)
-        return all_stamps
-    if select:
-        raise TaskError(
-            "bagel_photo_missing",
-            "本次云会话的相册未找到当天已拍的照片",
-            details={"empty": not all_stamps},
-        )
     return all_stamps
