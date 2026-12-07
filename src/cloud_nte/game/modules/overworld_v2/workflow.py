@@ -2098,7 +2098,10 @@ async def stage_drive_to_gate_and_patrol(
             )
         await _log(game, "巡场结束，已停车并在大地图确认驶出南门")
     elif results:
-        final_position, final_heading = await vehicle_map_fix(game)
+        if results[-1].stopped_map_verified:
+            final_position, final_heading = results[-1].position, results[-1].heading
+        else:
+            final_position, final_heading = await vehicle_map_fix(game)
         allowed_error = .018 if demonstrated and end_leg_index is None else .035
         if distance(final_position, legs[-1].end) > allowed_error:
             await safe_abort(game, "overworld_v2_patrol_end_unconfirmed", "大地图未确认警车停在指定巡点",

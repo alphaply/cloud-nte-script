@@ -9,7 +9,7 @@ from typing import Literal, Sequence
 Point = tuple[float, float]
 Terrain = Literal["road", "water_crossing", "courtyard"]
 ROUTE_REVISION = "camp-red-20261130-13"
-DEMO_CIRCUIT_REVISION = "camp-doorstep-20261205-39"
+DEMO_CIRCUIT_REVISION = "camp-doorstep-20261207-40"
 CAMP_SOUTHEAST_BAY = (.609, .659)
 CAMP_NORTHEAST_BAY = (.661, .447)
 # The manual replay stopped on the approach at 05:45, selected R at the
@@ -26,8 +26,8 @@ CAMP_SOUTH_ROCK_EXIT = (.458, .660)
 # Follow the dirt lane around the raised platform and approach the opening facing north.
 # Follow the dirt past the brick corner at (.492,.661), then finish turning
 # before the slope. Further south, the building and utility pole obstruct the arc.
-CAMP_SOUTH_RAMP_BEND = ((.479,.654), (.501,.645), (.513,.647), (.523,.647),
-                        (.531,.645), (.537,.642), (.540,.639))
+CAMP_SOUTH_RAMP_BEND = ((.474,.653), (.493,.651), (.513,.645), (.523,.644),
+                        (.530,.643), (.534,.641), (.538,.639))
 CAMP_SOUTH_RAMP_STRAIGHT = ((.540,.635), (.540,.622), CAMP_SOUTH_RAMP_CREST)
 CAMP_SOUTH_RAMP = ((.391,.597), (.406,.623), (.426,.645), CAMP_SOUTH_ROCK_OUTSIDE, CAMP_SOUTH_ROCK_EXIT,
                    *CAMP_SOUTH_RAMP_BEND, *CAMP_SOUTH_RAMP_STRAIGHT,

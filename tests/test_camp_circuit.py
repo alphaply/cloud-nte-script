@@ -813,10 +813,44 @@ async def test_central_parking_releases_throttle_before_the_checkpoint_photo(mon
     monkeypatch.setattr(camp_drive.asyncio, "sleep", AsyncMock())
     brake = AsyncMock()
     monkeypatch.setattr(camp_drive, "_brake_to_rest", brake)
+    car.game.patrol_map_relocalizations = 0
+    car.game.ctx = SimpleNamespace(log=lambda _: None)
+    monkeypatch.setattr(camp_drive, "vehicle_map_fix", AsyncMock(return_value=(leg.end, 0.)))
     result = await camp_drive.drive_leg(car, leg, (), len(leg.points)-1, True, 2)
-    assert result.completed and result.position == leg.end
+    assert result.completed and result.stopped_map_verified and result.position == leg.end
     control.release.assert_awaited_once()
     brake.assert_awaited_once_with(car.game, "Space")
+
+
+async def test_central_parking_reaches_actual_stop_after_minimap_drift(monkeypatch):
+    leg = routes.build_demo_route()[-1]
+    game = SimpleNamespace(ctx=SimpleNamespace(log=lambda _: None))
+    car = camp_drive.CampCar(game, None, leg.end, 345.)
+    car.measure = AsyncMock(return_value="1-9")
+    poses = iter([(.49561,.52111), leg.end])
+    async def parked():
+        car.position = next(poses)
+    async def move(*_, **__):
+        car.position = leg.end
+        return 1
+    car.keys = AsyncMock(side_effect=move)
+    car.relocalize = AsyncMock(side_effect=parked)
+    monkeypatch.setattr(camp_drive.asyncio, "sleep", AsyncMock())
+    result = await camp_drive.drive_leg(car, leg, (), len(leg.points)-1, True, 2)
+    assert result.stopped_map_verified and result.position == leg.end
+    assert car.relocalize.await_count == 2 and car.keys.await_count == 1
+
+
+async def test_south_ramp_aims_back_into_entrance_from_east_edge(monkeypatch):
+    leg = routes.build_demo_route()[-1]
+    car = camp_drive.CampCar(SimpleNamespace(), None, (.55045,.64682), 4.)
+    car.measure = AsyncMock(return_value="1-9")
+    car.keys = AsyncMock(side_effect=RuntimeError("captured"))
+    monkeypatch.setattr(camp_drive.asyncio, "sleep", AsyncMock())
+    with pytest.raises(RuntimeError, match="captured"):
+        await camp_drive.drive_leg(car, leg, (), leg.points.index(routes.CAMP_SOUTH_RAMP_STRAIGHT[0]), True, 5)
+    aim, _ = car.keys.await_args.args
+    assert -30. <= aim < -14.
 
 
 @pytest.mark.parametrize("active", [1, 4])

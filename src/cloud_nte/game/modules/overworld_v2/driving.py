@@ -211,6 +211,7 @@ class CruiseResult:
     bridge_events: tuple = ()
     heading: float | None = None
     speed_samples: tuple[tuple[str, int], ...] = ()
+    stopped_map_verified: bool = False
 
 
 async def steer_toward_bearing(game, target_bearing_deg, current_bearing_deg, *, steer_gain=1.0):
