@@ -16,6 +16,7 @@ from cloud_nte.runtime.browser import (
     CloudSite,
     TaskError,
     browser_read_failure,
+    ensure_png_bytes,
     game_session_failure,
 )
 
@@ -671,7 +672,9 @@ class VisualGame:
         if frame is None:
             frame = self.current if not fresh and self.current is not None else await self.frame(fresh=True)
         filename = f"{self.ctx.run_id}_{label}.png"
-        (self.ctx.artifact_dir / filename).write_bytes(frame.data)
+        (self.ctx.artifact_dir / filename).write_bytes(
+            ensure_png_bytes(frame.data, getattr(frame, "pixels", None))
+        )
         self.evidence[label] = filename
         return filename
 

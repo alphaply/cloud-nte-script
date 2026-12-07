@@ -33,6 +33,7 @@ from cloud_nte.runtime.browser import (
     CloudSite,
     TaskError,
     browser_task_failure,
+    ensure_png_bytes,
     game_session_failure,
 )
 
@@ -190,7 +191,7 @@ async def _capture_failure_evidence(game: Any, base_label: str, *, details: dict
         try:
             target_dir = Path(artifact_dir)
             target_dir.mkdir(parents=True, exist_ok=True)
-            (target_dir / filename).write_bytes(bytes(frame_data))
+            (target_dir / filename).write_bytes(ensure_png_bytes(bytes(frame_data)))
         except OSError:
             return None
         if evidence_dict is not None:

@@ -303,3 +303,41 @@ async def test_dispatch_limit_returns_immediately_without_closing_picker(monkeyp
     )
     assert await courier.selected_order(game, "帮派补给品派送") == "dispatch_limit"
     close_picker.assert_not_awaited()
+
+
+async def test_slow_host_checks_second_fresh_frame_before_unrecognized(monkeypatch):
+    now = {"t": 0.0}
+    monkeypatch.setattr(courier.time, "monotonic", lambda: now["t"])
+    monkeypatch.setattr(courier.asyncio, "sleep", AsyncMock())
+    monkeypatch.setattr(courier, "require_selected_order", AsyncMock())
+
+    # Simulate a slow NAS where the first post-click OCR frame alone exceeds deadline
+    # before the UI updates to "派遣中", and the second fresh frame confirms dispatch.
+    texts_calls = {"n": 0}
+
+    async def fake_texts(region, *, fresh=False):
+        texts_calls["n"] += 1
+        if texts_calls["n"] == 1:
+            return []  # initial ACTION check
+        if texts_calls["n"] == 2:
+            return []  # NOTICE after clicking tab
+        if texts_calls["n"] == 3:
+            now["t"] += 14.0  # first post-dispatch frame took 14s
+            return []
+        if texts_calls["n"] == 4:
+            return []  # second post-dispatch NOTICE check
+        return [hit("家具运送")]  # ORDER_TITLE confirmation
+
+    find_results = iter([None, None, hit("派遣"), None, hit("派遣中"), None])
+    game = SimpleNamespace(
+        ctx=SimpleNamespace(ocr_profile="balanced"),
+        wait_text=AsyncMock(),
+        click_text=AsyncMock(),
+        press=AsyncMock(),
+        texts=AsyncMock(side_effect=fake_texts),
+        find=AsyncMock(side_effect=lambda *a, **kw: next(find_results)),
+        tap=AsyncMock(),
+        capture_evidence=AsyncMock(),
+    )
+    assert await courier.selected_order(game, "家具运送") == "dispatched"
+    game.capture_evidence.assert_not_awaited()

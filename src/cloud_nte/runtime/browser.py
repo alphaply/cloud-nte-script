@@ -291,11 +291,56 @@ class InputController:
             await self.release()
 
 
+VIDEO_FRAME_CAPTURE = """() => {
+    const video = document.querySelector('#gameVideo video');
+    if (!video || video.readyState < 2 || !video.videoWidth || !video.videoHeight) return null;
+    const width = video.videoWidth, height = video.videoHeight;
+    let state = window.__cloudNteFrameCapture;
+    if (!state) {
+        const canvas = document.createElement('canvas');
+        canvas.width = width;
+        canvas.height = height;
+        state = window.__cloudNteFrameCapture = {
+            canvas,
+            ctx: canvas.getContext('2d', {willReadFrequently: false}),
+        };
+    } else if (state.canvas.width !== width || state.canvas.height !== height) {
+        state.canvas.width = width;
+        state.canvas.height = height;
+    }
+    try {
+        state.ctx.drawImage(video, 0, 0, width, height);
+        const url = state.canvas.toDataURL('image/jpeg', 0.92);
+        const comma = url.indexOf(',');
+        if (comma < 0) return null;
+        return {data: url.slice(comma + 1), width, height};
+    } catch {
+        return null;
+    }
+}"""
+
+
+def ensure_png_bytes(data: bytes, pixels=None) -> bytes:
+    """Ensure artifact bytes are valid PNG even when hot-path capture returned JPEG."""
+    if data.startswith(b"\x89PNG\r\n\x1a\n"):
+        return data
+    import cv2
+    import numpy as np
+
+    if pixels is None:
+        pixels = cv2.imdecode(np.frombuffer(data, np.uint8), cv2.IMREAD_COLOR)
+    if pixels is None:
+        return data
+    ok, encoded = cv2.imencode(".png", pixels)
+    return encoded.tobytes() if ok else data
+
+
 class FrameSource:
     def __init__(self, page, *, fast_game_capture=False, input_controller=None):
         self.page = page
         self.input_controller = input_controller
         self.last_latency_ms = 0.0
+        self.last_capture_source = "screenshot"
         self.last_region = {"x": 0, "y": 0, **self.viewport}
         self.fast_game_capture = fast_game_capture
         self.game_capture_retries = 0
@@ -392,6 +437,15 @@ class FrameSource:
             return data
         return None
 
+    async def _fast_video_frame(self):
+        result = await self.page.evaluate(VIDEO_FRAME_CAPTURE)
+        if not result or not result.get("data"):
+            return None
+        data = base64.b64decode(result["data"])
+        if data.startswith(b"\xff\xd8\xff"):
+            return data
+        return None
+
     async def _capture_game(self) -> bytes:
         for attempt in (1, 2):
             fast = False
@@ -400,11 +454,17 @@ class FrameSource:
                     clip = await self._game_clip()
                     if attempt == 1 and self.fast_game_capture:
                         fast = True
+                        data = await self._fast_video_frame()
+                        if data is not None:
+                            self.last_capture_source = "video_canvas"
+                            return data
                         data = await self._fast_game_png(clip)
                         if data is not None:
+                            self.last_capture_source = "cdp_png"
                             return data
                         fast = False
                     # Keep the screenshot within the game viewport and leave the page layout alone.
+                    self.last_capture_source = "screenshot"
                     return await self.page.screenshot(
                         type="png", clip=clip, timeout=5000, full_page=False,
                         caret="initial", animations="allow", scale="css",

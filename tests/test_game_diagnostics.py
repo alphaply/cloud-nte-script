@@ -392,3 +392,50 @@ def test_chromium_launch_args_for_desktop_and_linux_containers():
     assert crashed.details["disable_dev_shm_usage"] is True
     assert crashed.details["disable_gpu"] is True
     assert "mem_available_mb" in crashed.details
+
+
+async def test_fast_video_canvas_capture_and_png_normalization():
+    import base64
+
+    import cv2
+    import numpy as np
+
+    from cloud_nte.runtime.browser import FrameSource, ensure_png_bytes
+
+    img = np.full((36, 64, 3), (40, 120, 200), dtype=np.uint8)
+    ok, jpg = cv2.imencode(".jpg", img)
+    assert ok
+    jpg_bytes = jpg.tobytes()
+    assert jpg_bytes.startswith(b"\xff\xd8\xff")
+
+    png_bytes = ensure_png_bytes(jpg_bytes)
+    assert png_bytes.startswith(b"\x89PNG\r\n\x1a\n")
+    assert ensure_png_bytes(png_bytes) is png_bytes
+
+    page = SimpleNamespace(
+        viewport_size={"width": 64, "height": 36},
+        evaluate=AsyncMock(
+            return_value={"data": base64.b64encode(jpg_bytes).decode(), "width": 64, "height": 36}
+        ),
+        screenshot=AsyncMock(return_value=png_bytes),
+    )
+    frames = FrameSource(page, fast_game_capture=True)
+    frames._game_clip = AsyncMock(return_value={"x": 0, "y": 0, "width": 64, "height": 36})
+    frames._fast_game_png = AsyncMock(return_value=png_bytes)
+
+    captured = await frames.capture(game_only=True)
+    assert captured == jpg_bytes
+    assert frames.last_capture_source == "video_canvas"
+    frames._fast_game_png.assert_not_awaited()
+    page.screenshot.assert_not_awaited()
+
+    # When <video> is unavailable, fall back to CDP PNG then page.screenshot.
+    page.evaluate = AsyncMock(return_value=None)
+    captured = await frames.capture(game_only=True)
+    assert captured == png_bytes
+    assert frames.last_capture_source == "cdp_png"
+
+    frames._fast_game_png = AsyncMock(return_value=None)
+    captured = await frames.capture(game_only=True)
+    assert captured == png_bytes
+    assert frames.last_capture_source == "screenshot"

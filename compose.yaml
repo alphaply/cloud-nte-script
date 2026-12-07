@@ -13,6 +13,9 @@ services:
     volumes:
       - cloud-nte-data:/data
     shm_size: 2gb
+    # 若 Intel / AMD NAS 具备核显，取消注释以下两行可启用硬件解码、大幅降低 CPU 占用
+    # devices:
+    #   - "/dev/dri:/dev/dri"
     stop_grace_period: 120s
     environment:
       TZ: Asia/Shanghai

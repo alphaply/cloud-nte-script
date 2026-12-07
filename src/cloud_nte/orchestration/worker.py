@@ -15,6 +15,7 @@ from cloud_nte.runtime.browser import (
     CloudSite,
     TaskError,
     browser_task_failure,
+    ensure_png_bytes,
     game_session_failure,
 )
 
@@ -51,10 +52,9 @@ def worker_main(spec: dict, events, commands, cancel):
     async def execute():
         nonlocal artifact, balance_update, collecting_balance, recording
         params = TASKS[spec["task_id"]]["params"].model_validate(spec["params"])
-        low_cpu = spec.get("vision_settings", {}).get("ocr_profile") == "low_cpu"
         async with BrowserSession(
             Path(spec["chrome"]), Path(spec["profile"]), spec["headless"],
-            fast_game_capture=spec["headless"] and low_cpu,
+            fast_game_capture=spec["headless"],
         ) as browser:
 
             from cloud_nte.game.modules.heist.handoff import HeistHandoff
@@ -170,6 +170,7 @@ def worker_main(spec: dict, events, commands, cancel):
                                     "tree_cpu_percent": round(cpu, 1),
                                     "tree_rss_mb": round(rss / 1024**2, 1),
                                     "screenshot_ms": round(browser.frames.last_latency_ms, 1),
+                                    "capture_source": getattr(browser.frames, "last_capture_source", "screenshot"),
                                     "game_capture_retries": getattr(browser.frames, "game_capture_retries", 0),
                                 },
                             }
@@ -236,7 +237,7 @@ def worker_main(spec: dict, events, commands, cancel):
                         if await site.identity() == spec["expected_uid"]:
                             target = Path(spec["artifacts"]) / (spec["run_id"] + ".png")
                             if not target.exists():
-                                target.write_bytes(await browser.frames.capture(game_only=True))
+                                target.write_bytes(ensure_png_bytes(await browser.frames.capture(game_only=True)))
                             artifact = target.name
                     except Exception:
                         pass

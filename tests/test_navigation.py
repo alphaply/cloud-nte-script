@@ -263,3 +263,22 @@ async def test_login_overlay_extensions_do_not_reset_the_entry_deadline(navigati
     with pytest.raises(TaskError):
         await tasks.enter_world(ctx)
     assert state.now <= ctx.title_timeout_seconds + 37
+
+
+def test_detect_non_16_9_frame_flags_4_3_and_pillarboxed_frames():
+    import numpy as np
+
+    normal = np.full((1080, 1920, 3), 80, dtype=np.uint8)
+    assert tasks.detect_non_16_9_frame(normal) is None
+
+    four_by_three = np.full((960, 1280, 3), 80, dtype=np.uint8)
+    issue = tasks.detect_non_16_9_frame(four_by_three)
+    assert issue is not None and "1280×960" in issue
+
+    pillarboxed = np.zeros((1080, 1920, 3), dtype=np.uint8)
+    pillarboxed[:, 240:1680] = 90
+    issue = tasks.detect_non_16_9_frame(pillarboxed)
+    assert issue is not None and "左右黑边" in issue
+
+    dark_loading = np.zeros((1080, 1920, 3), dtype=np.uint8)
+    assert tasks.detect_non_16_9_frame(dark_loading) is None

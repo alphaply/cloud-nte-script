@@ -465,7 +465,7 @@ async def stage_set_camp_time(game, *, target_hour: int = 10, weather: str | Non
         weather = "晴"
     await _log(game, f"v2 时间同步：打开手机时间系统，调整至 {target_hour:02d}:00" + (f"（{weather}）" if weather else ""))
     if not await game.find("时间系统", TIME_TITLE_ROI, contains=True, fresh=True):
-        clock_app = await game.find("时间系统", PHONE_MENU_ROI, contains=True, fresh=True)
+        clock_app = await game.find("时间系统", PHONE_MENU_ROI, contains=True, fresh=False)
         if not clock_app:
             await game.phone()
             clock_app = await game.wait_text("时间系统", PHONE_MENU_ROI, contains=True, timeout=8)
@@ -878,8 +878,8 @@ def _drive_choice_ready(hits, choice, *, car):
     return False
 
 
-async def _scan_road_sector(game, before, side, degrees=30, *, cruiser=None):
-    degrees = min(30, max(6, abs(degrees)))
+async def _scan_road_sector(game, before, side, degrees=45, *, cruiser=None):
+    degrees = min(45, max(6, abs(degrees)))
     await _turn_camera_deg(game, side * degrees)
     await _log(game, f"镜头输入已发送，目标向{'右' if side > 0 else '左'} {degrees:.0f}°")
     # A guardrail or sign can hide the original landmarks halfway through a turn.
@@ -935,7 +935,7 @@ async def _scan_road_sector(game, before, side, degrees=30, *, cruiser=None):
             for sample in (*recent, pixels):
                 current = road_cross_section(sample)
                 turn = cone_change(before, sample) if current and abs(current[1] - road[1]) <= 2.5 else None
-                if turn is None or not degrees * .4 <= side * turn <= min(80., degrees * 2.6):
+                if turn is None or not degrees * .4 <= side * turn <= min(115., degrees * 2.6):
                     last_turn = None
                 elif last_turn is not None and abs(turn - last_turn) <= 15.:
                     await _log(game, "路景受遮挡，小地图视锥已连续确认扫视方向，继续找车门")
@@ -1491,10 +1491,10 @@ async def _approach_police_car(game, *, attempts=None, to_camp=False):
                     last_side *= -1
                     scan_count = 0
                     await _log(game, "当前方向未见警车，换方向沿路查找")
-                decision.update(turn=last_side * 30, lost=misses)
+                decision.update(turn=last_side * 45, lost=misses)
                 # A camera-only turn clears the visual tracker but preserves proximity.
                 last_car = previous = None
-                after_turn = await _scan_road_sector(game, pixels, last_side)
+                after_turn = await _scan_road_sector(game, pixels, last_side, 45)
                 turned = reference(after_turn)
                 section = road_cross_section(turned)
                 key = _along_road_key(pixels, turned, section, (scan_count//3) % 2)

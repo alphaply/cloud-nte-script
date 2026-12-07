@@ -2752,7 +2752,7 @@ async def test_camera_stall_does_not_keep_turning(monkeypatch):
     monkeypatch.setattr(workflow, "_turn_camera_deg", turn)
     with pytest.raises(TaskError, match="扫视后未确认"):
         await workflow._scan_road_sector(game, _blank_frame(), -1)
-    turn.assert_awaited_once_with(game, -30)
+    turn.assert_awaited_once_with(game, -45)
     game.browser.input.release.assert_awaited()
 
 
@@ -2769,7 +2769,7 @@ async def test_scan_uses_new_landmarks_after_losing_the_starting_view(monkeypatc
     else:
         with pytest.raises(TaskError, match="扫视后未确认"):
             await workflow._scan_road_sector(game, before, 1)
-    turn.assert_awaited_once_with(game, 30)
+    turn.assert_awaited_once_with(game, 45)
 
 
 def test_scenery_shift_distinguishes_yaw_from_a_static_frame():

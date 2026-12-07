@@ -11,7 +11,7 @@ async def serve_frames(browser, requests, replies, *, low_cpu=False):
     session = None
     fresh = asyncio.Event()
     latest = None
-    width, height, quality, frame_step = (960, 540, 60, 4) if low_cpu else (1280, 720, 70, 2)
+    width, height, quality, frame_step = (960, 540, 60, 10) if low_cpu else (1280, 720, 70, 6)
     replies.cancel_join_thread()
 
     async def open_stream():

@@ -206,8 +206,11 @@ async def selected_order(game, name):
     # selected driver's estimate and exact dispatch button before submission.
     await game.wait_text("预估用时", (0.34, 0.37, 0.12, 0.05))
     await game.click_text("派遣", ACTION, settle=0.3)
-    deadline = time.monotonic() + 6
-    while time.monotonic() < deadline:
+    low_cpu = getattr(getattr(game, "ctx", None), "ocr_profile", "balanced") == "low_cpu"
+    deadline = time.monotonic() + (15 if low_cpu else 12)
+    checks = 0
+    while checks < 2 or time.monotonic() < deadline:
+        checks += 1
         reason = dispatch_reason("".join(h.text for h in await game.texts(NOTICE, fresh=True)))
         if reason:
             if reason == "dispatch_limit":
@@ -222,6 +225,8 @@ async def selected_order(game, name):
                 if await game.find("司机列表", (0.09, 0.1, 0.13, 0.055), fresh=True):
                     await game.press("Escape", settle=0.5)
                 return "dispatched"
+        if checks >= 2 and time.monotonic() >= deadline:
+            break
         await asyncio.sleep(0.2)
     await game.capture_evidence("courier_dispatch_unconfirmed")
     return "unrecognized"

@@ -152,6 +152,32 @@ def available_budget(balance: dict, requested: int, allow_paid: bool) -> int:
     return budget
 
 
+def detect_non_16_9_frame(frame) -> str | None:
+    """Detect non-16:9 video frames or symmetric left/right black pillarbox bars."""
+    if frame is None or getattr(frame, "ndim", 0) < 2:
+        return None
+    height, width = frame.shape[:2]
+    if width <= 0 or height <= 0:
+        return None
+    ratio = width / height
+    if ratio < 1.65 or ratio > 1.90:
+        return f"非 16:9 画面比例（{width}×{height}）"
+    edge = int(width * 0.08)
+    y0, y1 = height // 6, (height * 5) // 6
+    if edge <= 0 or y1 <= y0:
+        return None
+    left = frame[y0:y1, :edge]
+    right = frame[y0:y1, width - edge :]
+    center = frame[y0:y1, width // 4 : (width * 3) // 4]
+    if (
+        float((left < 12).mean()) >= 0.92
+        and float((right < 12).mean()) >= 0.92
+        and float(center.mean()) >= 25.0
+    ):
+        return f"画面存在左右黑边（{width}×{height}）"
+    return None
+
+
 async def enter_world(ctx: TaskContext, *, allow_cleared_weekly=False, allow_detention=False):
     """Handle the title screen and confirm the game scene before running tasks."""
     vision = ctx.vision()
@@ -166,12 +192,25 @@ async def enter_world(ctx: TaskContext, *, allow_cleared_weekly=False, allow_det
     first_click_at = None
     title_visible_after_click = False
     loading_percent = None
+    non_16_9_streak = 0
+    non_16_9_warned = False
     ctx.log("等待识别标题画面的“进入游戏”按钮")
     while time.monotonic() < deadline:
         await site.require_identity(ctx.expected_uid)
         data = await ctx.browser.frames.capture(game_only=True)
         ctx._last_game_frame = data
         frame = vision.decode(data)
+        if not non_16_9_warned:
+            aspect_issue = detect_non_16_9_frame(frame)
+            if aspect_issue:
+                non_16_9_streak += 1
+                if non_16_9_streak >= 3:
+                    non_16_9_warned = True
+                    ctx.log(
+                        f"检测到{aspect_issue}，所有识别区域会偏移；请在云游戏内将分辨率设为 16:9（如 1920×1080 或 1280×720）"
+                    )
+            else:
+                non_16_9_streak = 0
         if await recognize_map(vision, frame):
             ctx.log("已识别到地图 HUD 与生命值，进入游戏完成")
             return
