@@ -8,6 +8,7 @@ from cloud_nte.runtime.browser import TaskError
 from cloud_nte.web.account_activity import game_day
 
 LIMIT = 5
+SOCIAL_ACTIONS = ("like", "follow", "comment")
 
 
 def confirmed_bagel_counts(data):
@@ -47,15 +48,9 @@ class BagelJournal:
 
     @property
     def social_complete(self):
-        return (
-            self.counts["interacted"] == LIMIT
-            and self.data["pending"] is None
-            and all(
-                len(post) == 3
-                for post in self.data["posts"].values()
-                if "confirmed" in post.values()
-            )
-        )
+        counts = self.counts
+        return (not self.data.get("unverified_social") and self.data["pending"] is None
+                and all(counts[k] >= LIMIT for k in SOCIAL_ACTIONS))
 
     @property
     def complete(self):
@@ -81,7 +76,8 @@ class BagelJournal:
         counts = self.counts
         added = {k: count - self.started[k] for k, count in counts.items()}
         message = (
-            f"今日照片 {counts['photos']}/5，发帖 {counts['published']}/5，互动 {counts['interacted']}/5"
+            f"今日照片 {counts['photos']}/5，发帖 {counts['published']}/5，已互动 {counts['interacted']} 帖"
+            f"，点赞 {counts['like']}/5、关注 {counts['follow']}/5、评论 {counts['comment']}/5"
             f"。本次新增赞 {added['like']}、关注 {added['follow']}、评论 {added['comment']}"
         )
         return StepResult(
@@ -94,8 +90,20 @@ class BagelJournal:
                 "game_date": self.day,
                 "reason": reason,
                 "pending": (self.data["pending"] or {}).get("kind"),
+                "unverified_social": len(self.data.get("unverified_social", {})),
             },
         )
+
+    def needs_social(self, kind):
+        reserved = sum(item["kind"] == kind for item in self.data.get("unverified_social", {}).values())
+        return self.counts[kind] + reserved < LIMIT
+
+    async def defer_social(self):
+        pending = self.data["pending"]
+        if pending and pending["kind"] in SOCIAL_ACTIONS:
+            self.data.setdefault("unverified_social", {})[pending["post"]] = pending
+            self.data["pending"] = None
+            await self.save()
 
     async def begin(self, kind, **details):
         if self.data["pending"]:
@@ -109,7 +117,12 @@ class BagelJournal:
         pending = self.data["pending"]
         kind = pending["kind"]
         if kind == "photo":
-            self.data["photos"].append(photo)
+            photos = self.data["photos"]
+            slot = pending.get("slot", len(photos))
+            if slot == len(photos):
+                photos.append(photo)
+            else:
+                photos[slot] = photo
         elif kind == "publish":
             self.data["published"].append(pending["slot"])
         else:

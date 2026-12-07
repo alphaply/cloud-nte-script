@@ -114,12 +114,15 @@ async def test_pending_survives_restart_and_completed_day_skips_all_input():
             for i in range(5)
         },
     )
+    assert not restarted.social_complete
+    for post in restarted.data["posts"].values():
+        post["follow"] = "confirmed"
     await restarted.save()
     game = SimpleNamespace(ctx=restarted.ctx, phone=AsyncMock())
     result = await bagel(game)
     assert result.status == "skipped"
     assert result.details["interacted"] == result.details["like"] == 5
-    assert result.details["follow"] == 0
+    assert result.details["follow"] == 5
     game.phone.assert_not_awaited()
 
 
@@ -159,8 +162,7 @@ async def test_unchanged_quota_and_missing_post_resolve_without_replaying(monkey
     monkeypatch.setattr(module, "read_lines", AsyncMock(side_effect=[[], [], [], counter]))
     monkeypatch.setattr(module.asyncio, "sleep", AsyncMock())
     await journal.begin("publish", slot=0, title="街头随拍", before=0)
-    with pytest.raises(TaskError, match="已记录本次未发布"):
-        await module.verify_publication(game, journal)
+    await module.verify_publication(game, journal)
     assert journal.data["pending"] is None and journal.counts["published"] == 0
     assert journal.data["last_unpublished"]["title"] == "街头随拍"
     game.tap.assert_not_awaited()
@@ -193,29 +195,38 @@ async def test_submit_requires_attached_photo_and_verified_text(monkeypatch):
 
 
 @pytest.mark.asyncio
-async def test_unavailable_session_photos_preserve_daily_shutter_limit(monkeypatch):
+@pytest.mark.parametrize("already_published", [0, 2])
+async def test_new_session_recaptures_only_unpublished_slots_and_keeps_social_intent(monkeypatch, already_published):
     from cloud_nte.game.modules.bagel import bagel_album, bagel_social
 
     ctx = SimpleNamespace(account_state={}, persist_state=AsyncMock())
     journal = BagelJournal(ctx)
-    journal.data["photos"] = [{"index": i, "stamp": "abc"} for i in range(5)]
-    await journal.save()
-    for name in ("enter_feed", "open_picker", "close_picker", "my_profile", "capture_batch"):
+    pixels = np.full((270, 480, 3), 85, np.uint8)
+    journal.data["photos"] = [{"index": i, "stamp": signature(pixels)} for i in range(5)]
+    journal.data["published"] = list(range(already_published))
+    await journal.begin("comment", post="123", text="好看")
+    for name in ("enter_feed", "open_picker", "close_picker", "feed_to_phone", "start_camera", "my_profile"):
         monkeypatch.setattr(module, name, AsyncMock())
-    monkeypatch.setattr(module, "open_compose", AsyncMock(return_value=0))
-    monkeypatch.setattr(
-        bagel_album, "album", AsyncMock(side_effect=TaskError("bagel_photo_missing", "相册为空"))
-    )
+    monkeypatch.setattr(module, "open_compose", AsyncMock(return_value=already_published))
+    monkeypatch.setattr(bagel_album, "album", AsyncMock(return_value=[]))
+    submitted = []
+    async def publish(game, journal, slot):
+        submitted.append(slot)
+        await journal.begin("publish", slot=slot)
+        await journal.confirm()
+    monkeypatch.setattr(module, "publish_photo", publish)
     monkeypatch.setattr(bagel_social, "browse", AsyncMock())
     game = SimpleNamespace(
-        ctx=ctx,
-        ensure_map=AsyncMock(),
-        capture_evidence=AsyncMock(),
+        ctx=ctx, frame=AsyncMock(return_value=SimpleNamespace(pixels=pixels)), press=AsyncMock(),
+        wait_text=AsyncMock(), ensure_map=AsyncMock(),
         browser=SimpleNamespace(input=SimpleNamespace(release=AsyncMock())),
     )
     result = await bagel(game)
-    assert result.status == "partial" and result.details["reason"] == "相册为空"
-    module.capture_batch.assert_not_awaited()
+    assert result.status == "partial" and result.details["published"] == result.details["photos"] == 5
+    assert result.details["unverified_social"] == 1
+    assert submitted == list(range(already_published, 5))
+    assert sum(c.args == ("f",) for c in game.press.await_args_list) == 5 - already_published
+    assert BagelJournal(ctx).data["unverified_social"]["123"]["text"] == "好看"
     bagel_social.browse.assert_awaited_once()
 
 
@@ -282,16 +293,20 @@ async def test_recovers_fifth_shutter_from_album_and_publishes_only_outstanding(
 
 
 @pytest.mark.asyncio
-async def test_album_reset_does_not_publish_reused_thumbnail_twice(monkeypatch):
+async def test_duplicate_album_ordinals_are_not_used_twice(monkeypatch):
+    from cloud_nte.game.modules.bagel import bagel_album
     journal = BagelJournal(SimpleNamespace(account_state={}, persist_state=AsyncMock()))
-    journal.data["photos"] = [{"index": i, "stamp": "similar"} for i in (0, 1, 0, 1, 2)]
+    journal.data["photos"] = [{"index": i, "stamp": "00"} for i in (0, 1, 0, 1, 2)]
+    journal.data["published"] = [0, 1]
+    for name in ("open_picker", "close_picker", "start_camera"):
+        monkeypatch.setattr(module, name, AsyncMock())
+    monkeypatch.setattr(module, "open_compose", AsyncMock(return_value=2))
+    monkeypatch.setattr(bagel_album, "album", AsyncMock(return_value=["00"] * 3))
     publish = AsyncMock(return_value="")
     monkeypatch.setattr(module, "publish_photo", publish)
-    assert "旧照片" in await module.photo_posts(None, journal)
-    publish.assert_not_awaited()
-    journal.data["published"] = [0, 1]
-    assert "旧照片" in await module.photo_posts(None, journal)
-    assert [call.args[2] for call in publish.await_args_list] == [2, 3, 4]
+    assert await module.photo_posts(None, journal) == ""
+    assert [c.args[2] for c in publish.await_args_list] == [2, 3, 4]
+    module.start_camera.assert_not_awaited()
 
 
 @pytest.mark.asyncio
@@ -304,7 +319,10 @@ async def test_full_album_checks_capacity_before_sending_shutter(monkeypatch):
         monkeypatch.setattr(module, name, AsyncMock())
     monkeypatch.setattr(module, "open_compose", AsyncMock(return_value=0))
     monkeypatch.setattr(bagel_album, "album", AsyncMock(return_value=["00"] * 36))
+    publish = AsyncMock(return_value="")
+    monkeypatch.setattr(module, "publish_photo", publish)
     assert "相册已满" in await module.photo_posts(None, journal)
+    publish.assert_awaited_once_with(None, journal, 0)
     module.start_camera.assert_not_awaited()
     assert journal.counts["photos"] == 1 and journal.data["pending"] is None
 
@@ -679,3 +697,30 @@ async def test_album_selects_from_end_and_allows_preview_compression(monkeypatch
     stamps = await bagel_album.album(game, select={"index": 0, "from_end": 1, "stamp": noisy_target, "preview": True})
     assert len(stamps) == 3
     bagel_album._tap_and_confirm_photo.assert_awaited_once_with(game, 0.614, 0.25)
+
+@pytest.mark.asyncio
+async def test_resume_pending_comment_and_top_up_actions_independently(monkeypatch):
+    from cloud_nte.game.modules.bagel import bagel_social as social
+
+    ctx = SimpleNamespace(account_state={}, persist_state=AsyncMock())
+    journal = BagelJournal(ctx)
+    journal.data["posts"] = {str(i): dict.fromkeys(("like", "follow", "comment"), "confirmed") for i in range(3)}
+    journal.data["posts"]["3"] = {"like": "confirmed", "follow": "confirmed"}
+    await journal.begin("comment", post="3", text="好看")
+    await journal.defer_social()
+    journal = BagelJournal(ctx)
+    game = SimpleNamespace(scroll=AsyncMock(), tap=AsyncMock())
+    monkeypatch.setattr(social, "own_comment", AsyncMock(side_effect=[False, True]))
+    await social.reconcile_social(game, journal, "3", "自己")
+    game.tap.assert_not_awaited()
+    assert not journal.data["unverified_social"] and journal.counts["comment"] == 4
+    assert all(journal.needs_social(k) for k in ("like", "follow", "comment"))
+    journal.data["posts"]["4"] = {"like":"confirmed", "follow":"already", "comment":"confirmed"}
+    assert not journal.social_complete and journal.needs_social("follow")
+    assert not journal.needs_social("like") and not journal.needs_social("comment")
+    monkeypatch.setattr(social, "follow_state", AsyncMock(side_effect=["available", "already"]))
+    game.wait_text = AsyncMock(return_value=SimpleNamespace(x=.92, y=.16))
+    await social.interact(game, journal, "5", "自己")
+    assert journal.social_complete
+    assert journal.counts["follow"] == journal.counts["like"] == journal.counts["comment"] == 5
+    game.tap.assert_awaited_once_with(.92, .16)

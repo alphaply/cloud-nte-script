@@ -179,6 +179,8 @@ docker compose up -d --wait
 
 ## 发版与镜像推送
 
+本项目默认在功能或修复通过验收后直接发版。维护者递增版本号，将提交和版本标签推送到 GitHub，并在同一次发布中更新 GHCR 的版本标签和 `latest`。用户明确指定仅做本地验证或暂缓发布时，按当次要求执行。
+
 发布维护者从 Git 标签指向的提交构建 `linux/amd64` 镜像，将完整提交 SHA 作为 `BUILD_SHA` 写入镜像。以同名版本标签推送至 `ghcr.io/alphaply/cloud-nte-script`，同时将 `latest` 标签更新到同一摘要。发版时核对远端镜像摘要与管理页的构建提交。单文件 [compose.yaml](../compose.yaml) 默认追踪 `latest`。
 
 手动推送前，执行 `docker login ghcr.io -u <GitHub 用户名>`，在密码提示中输入带 `write:packages` 权限的 GitHub Personal Access Token (classic)。[GHCR 认证说明](https://docs.github.com/en/packages/working-with-a-github-packages-registry/working-with-the-container-registry#authenticating-to-the-container-registry)

@@ -706,7 +706,7 @@ async def stage_trigger_wanted(game, *, method="npc_attack", from_parking=True, 
             if not _has_npc_interact(await game.texts(INTERACT_ROI, fresh=True)):
                 await safe_abort(game, "overworld_v2_npc_interact_missing", "未确认自由起点的飞鸟交互")
         token = time.time_ns()
-        npc = await game.capture_evidence(f"police_{token}_feiniao", fresh=True, required=True)
+        npc = await game.capture_evidence(f"police_{token}_feiniao", fresh=True)
         active, stars, pixels = await _read_wanted_frame(game)
         if active:
             await safe_abort(game, "overworld_v2_already_wanted", "开始跳攻前已有通缉星")
@@ -730,7 +730,7 @@ async def stage_trigger_wanted(game, *, method="npc_attack", from_parking=True, 
         approach.update(steps=list(corrections), named_interaction=near_prompt,
                         flag_at_attack=melee_flag_offset(pixels))
         if direct:
-            approach["scene"] = await game.capture_evidence(f"police_{token}_attack_position", fresh=False, required=True)
+            approach["scene"] = await game.capture_evidence(f"police_{token}_attack_position", fresh=False)
         await _log(game, f"近旗补步 {len(corrections)} 次，" + ("已看到飞鸟交互" if near_prompt else "按小地图旗标就位"))
         from cloud_nte.game.combat.basic_attack import basic_attack
         from cloud_nte.game.combat.combat_capture import VideoTileSource
@@ -874,7 +874,7 @@ async def _return_from_feiniao(game, token, method, npc, count, stars):
             corrections += 1
             road_at = time.monotonic()
         await asyncio.sleep(.18)
-    scene = await game.capture_evidence(f"police_{token}_road_position", frame=frame, required=True)
+    scene = await game.capture_evidence(f"police_{token}_road_position", frame=frame, required=not aligned)
     if not aligned:
         await ctl.release()
         await _log(game, "未确认白线偏右站位，已松键并保存现场，进入试用消星")
@@ -2024,7 +2024,7 @@ async def stage_drive_to_gate_and_patrol(
         leg_seconds = round(reached - leg_started, 1)
         map_checks = game.patrol_map_relocalizations - maps_at_leg_start
         if result.leg_index <= patrol_count:
-            photo = await game.capture_evidence(f"police_patrol_{result.leg_index:02d}_{time.time_ns()}", fresh=True, required=True)
+            photo = await game.capture_evidence(f"police_patrol_{result.leg_index:02d}_{time.time_ns()}", fresh=True)
             photos.append({"leg": result.to_name, "file": photo, "position": list(result.position),
                            "reached_utc_epoch": time.time() - (time.monotonic() - reached),
                            "elapsed_seconds": round(reached - patrol_started, 1), "leg_seconds": leg_seconds,

@@ -171,34 +171,52 @@ async def capture_batch(game, journal):
     pending = journal.data["pending"]
     existing_photos = len(journal.data["photos"])
     fresh_start = not pending and existing_photos == 0
-    if fresh_start:
-        stamps = []
-        quota = 0
-        count = LIMIT
-    else:
+    photos = journal.data["photos"]
+    published = set(journal.data["published"])
+    ready = []
+    stamps = []
+    quota = 0
+    if not fresh_start:
         quota = await open_compose(game)
         if quota >= LIMIT and not pending:
             await game.press("Escape")
             await game.wait_text("创作中心", SIDEBAR)
-            return "游戏内今日发布次数已用完"
+            return [], "游戏内今日发布次数已用完"
         await open_picker(game)
         stamps = await album(game)
         await close_picker(game)
         if pending:
             before = pending["before"]
-            if (
-                len(stamps) != before + 1
-                or not matches(stamps[-1], pending["stamp"], tolerance=36)
-                or (before and not matches(stamps[before - 1], pending["previous"], tolerance=16))
-            ):
+            if not stamps:
+                # A shutter has no publication or social side effect. The
+                # verified empty album needs a new exposure in this session.
+                journal.data["pending"] = None
+                await journal.save()
+            elif (len(stamps) == before + 1 and matches(stamps[-1], pending["stamp"], tolerance=36)
+                  and (not before or matches(stamps[before-1], pending["previous"], tolerance=16))):
+                await journal.confirm(photo={"index": before, "stamp": stamps[-1]})
+            else:
                 raise stop("相册中的新增照片与拍摄记录未对应，保留待核对进度")
-            await journal.confirm(photo={"index": before, "stamp": stamps[-1]})
-        remaining = LIMIT - len(journal.data["photos"])
-        count = min(remaining, LIMIT - quota, 36 - len(stamps))
-        if count > 0:
-            await feed_to_phone(game)
-    if fresh_start:
-        remaining = LIMIT
+        # Resolve relative ordinals before appending new pictures to this album.
+        # Each thumbnail can serve only one daily slot.
+        claimed = set()
+        for slot in reversed(range(len(photos))):
+            photo = photos[slot]
+            index = len(stamps) - photo["from_end"] if "from_end" in photo else photo["index"]
+            if 0 <= index < len(stamps) and index not in claimed and matches(
+                stamps[index], photo["stamp"], tolerance=36 if photo.get("preview") else 6
+            ):
+                claimed.add(index)
+                if slot not in published:
+                    photo.pop("from_end", None)
+                    photo["index"] = index
+                    ready.append(slot)
+    missing = [slot for slot in range(LIMIT) if slot not in published and slot not in ready]
+    budget = max(0, LIMIT - quota - len(ready))
+    slots = missing[:min(budget, 36 - len(stamps))]
+    count = len(slots)
+    if count and not fresh_start:
+        await feed_to_phone(game)
     if count > 0:
         await start_camera(game)
     controls = getattr(getattr(game, "browser", None), "input", None)
@@ -209,7 +227,7 @@ async def capture_batch(game, journal):
             game._bagel_shot_images = shot_images
         except AttributeError:
             pass
-    for shot_index in range(count):
+    for shot_index, slot in enumerate(slots):
         if shot_index > 0 and controls is not None:
             if hasattr(controls, "hold"):
                 await controls.hold(CAMERA_STEPS[(shot_index - 1) % len(CAMERA_STEPS)], 0.28)
@@ -220,7 +238,7 @@ async def capture_batch(game, journal):
         frame = await game.frame(fresh=True)
         await journal.begin(
             "photo",
-            before=len(stamps),
+            slot=slot, before=len(stamps),
             previous=stamps[-1] if stamps else "",
             stamp=signature(crop(frame.pixels, (0.09, 0.11, 0.82, 0.78))),
         )
@@ -231,22 +249,23 @@ async def capture_batch(game, journal):
         preview = await game.frame()
         exposure = crop(preview.pixels, (0.2066, 0.2014, 0.5978, 0.5273))
         stamp = signature(exposure)
-        slot_index = len(journal.data["photos"])
-        shot_images[slot_index] = exposure
+        shot_images[slot] = exposure
         photo_record = {"index": len(stamps), "stamp": stamp, "preview": True}
         if fresh_start:
             photo_record["index"] = shot_index
             photo_record["from_end"] = count - shot_index
         await journal.confirm(photo=photo_record)
         stamps.append(stamp)
+        ready.append(slot)
         await game.press("Escape")
         await game.wait_text("拍照", CAMERA, contains=True)
     if count > 0:
         await game.press("Escape")
         await enter_feed(game)
-    if not fresh_start and count < remaining:
-        return "相册已满，已保留原有照片" if len(stamps) >= 36 else "游戏内今日发布额度不足"
-    return ""
+    reason = ""
+    if count < len(missing):
+        reason = "相册已满，已保留原有照片" if len(stamps) >= 36 else "游戏内今日发布额度不足"
+    return sorted(ready), reason
 
 
 async def my_profile(game):
@@ -280,7 +299,7 @@ async def verify_publication(game, journal, *, just_submitted=False):
     if not just_submitted:
         if repeated_quota == quota:
             await journal.mark_unpublished()
-            raise stop("个人列表未出现该帖子，且两次读到的发布次数与提交前一致。已记录本次未发布")
+            return
         raise stop("个人帖子列表尚未确认上次提交的标题")
     if quota != pending["before"] + 1:
         raise stop("已提交的照片帖尚未在个人页或今日发布次数中确认")
@@ -330,20 +349,10 @@ async def photo_posts(game, journal):
     pending = (journal.data["pending"] or {}).get("kind")
     if pending == "publish":
         await verify_publication(game, journal)
-    reason = ""
-    if pending == "photo" or len(journal.data["photos"]) < LIMIT:
-        reason = await capture_batch(game, journal)
-    # A fresh cloud album can reuse the ordinals of lost photos. Only the
-    # most recent exposure assigned to each ordinal can still occupy it.
-    slots = {photo["index"]: i for i, photo in enumerate(journal.data["photos"])}
-    if len(slots) < len(journal.data["photos"]) and not reason:
-        reason = "云相册已更换，部分旧照片已不在当前相册中"
-    ready_count = len(set(slots.values()) | set(journal.data["published"]))
-    if ready_count < LIMIT:
-        return reason or f"当前已确认保存 {ready_count}/{LIMIT} 张照片，不足 {LIMIT} 张暂不提前发帖"
-    for slot in sorted(slots.values()):
-        if slot in journal.data["published"]:
-            continue
+    if len(journal.data["published"]) >= LIMIT:
+        return ""
+    slots, reason = await capture_batch(game, journal)
+    for slot in slots:
         try:
             limit = await publish_photo(game, journal, slot)
         except TaskError as exc:
@@ -359,7 +368,7 @@ async def photo_posts(game, journal):
 
 
 async def bagel(game):
-    from cloud_nte.game.modules.bagel.bagel_social import browse, resume_liked_post
+    from cloud_nte.game.modules.bagel.bagel_social import browse
 
     def remember(journal):
         result = journal.result("partial", "当前已保存的呗果进度")
@@ -385,11 +394,10 @@ async def bagel(game):
     }
     try:
         pending = (journal.data["pending"] or {}).get("kind")
-        if pending is not None or len(journal.data["photos"]) >= LIMIT:
+        if pending is not None or journal.data["photos"]:
             await enter_feed(game)
-        if pending in ("like", "follow", "comment") and len(journal.data["published"]) < LIMIT:
-            await resume_liked_post(game, journal, await my_profile(game))
-            pending = (journal.data["pending"] or {}).get("kind")
+        await journal.defer_social()
+        pending = (journal.data["pending"] or {}).get("kind")
         if pending in (None, "photo", "publish"):
             try:
                 reason = await photo_posts(game, journal)
@@ -400,7 +408,7 @@ async def bagel(game):
                 if exc.details.get("expected_text"):
                     reason += f"（{exc.details['expected_text']}）"
                 game.ctx.log(f"呗果发帖暂停：{reason}")
-                await game.capture_evidence("bagel_unconfirmed")
+                await game.capture_evidence("bagel_unconfirmed", required=True)
                 if not journal.social_complete and not journal.data["pending"]:
                     if await game.find("发布帖子", COMPOSE, fresh=True):
                         await game.tap(.954, .063)
@@ -418,7 +426,7 @@ async def bagel(game):
         reason = "。".join(filter(None, (reason, exc.message)))
         if exc.details.get("expected_text"):
             reason += f"（{exc.details['expected_text']}）"
-        await game.capture_evidence("bagel_unconfirmed")
+        await game.capture_evidence("bagel_unconfirmed", required=True)
     await game.browser.input.release()
     await game.ensure_map()
     return journal.result("succeeded" if journal.complete else "partial", reason)

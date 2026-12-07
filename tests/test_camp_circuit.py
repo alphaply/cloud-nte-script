@@ -685,6 +685,43 @@ async def test_north_outer_rock_turns_right_only_after_verified_clearance(monkey
         forward.assert_not_awaited()
 
 
+@pytest.mark.parametrize("after,clear", [((.452,.798), True), ((.448,.777), False)])
+async def test_south_entry_straight_reverse_requires_measured_clearance(monkeypatch, after, clear):
+    leg = routes.build_demo_route()[11]
+    start = (.448178, .777226)
+    game = SimpleNamespace(ctx=SimpleNamespace(log=lambda *_: None), capture_evidence=AsyncMock(return_value="blocked.png"),
+                           last_parked_world_map=(0, None, object()))
+    car = camp_drive.CampCar(game, None, start, 344.5)
+    elapsed = 0.
+    async def tick(_):
+        nonlocal elapsed
+        elapsed += 4.
+    async def retreat(car, heading, axis, *, stop_at, seconds=None):
+        if axis == 1:
+            assert (heading, stop_at, seconds) == (344.5, .800, 5.)
+            car.position = after
+        else:
+            assert (heading, stop_at) == (311., .463)
+    async def measure(*, reverse):
+        if clear and car.position == after:
+            assert car.waypoint == (leg, 9)
+            raise RuntimeError("rejoined")
+        return "0"
+    car.measure, car.relocalize = measure, AsyncMock()
+    monkeypatch.setattr(camp_drive, "time", SimpleNamespace(monotonic=lambda: elapsed, time_ns=lambda: 1))
+    monkeypatch.setattr(camp_drive.asyncio, "sleep", tick)
+    back = AsyncMock(side_effect=retreat)
+    monkeypatch.setattr(camp_drive, "back_to_clearance", back)
+    if clear:
+        with pytest.raises(RuntimeError, match="rejoined"):
+            await camp_drive.drive_leg(car, leg, (), 11, False, 2)
+    else:
+        with pytest.raises(camp_drive.TaskError, match="中央南入口乱石"):
+            await camp_drive.drive_leg(car, leg, (), 11, False, 2)
+        assert game.capture_evidence.await_count == 2
+    assert back.await_count == 2
+
+
 async def test_southwest_barracks_rejoins_the_dirt_after_a_measured_retreat(monkeypatch):
     leg = routes.build_demo_route()[1]
     shoulder = (.15536, .83080)
@@ -1215,3 +1252,27 @@ async def test_failed_recorded_circuit_keeps_only_reached_legs_and_clears_wanted
     assert receipt["stage"] == "failed" and receipt["failure"]["evidence"] == "scene.png"
     assert receipt["recovery"]["wanted_cleared"] and (tmp_path/receipt["trace"]).is_file()
     clear.assert_awaited_once_with(game, from_driver=True)
+
+@pytest.mark.parametrize("index,position,heading,slow", [
+    (8, (.478,.798), 257., True),
+    (9, (.464,.799), 265., True),
+    (10, (.448,.788), 344., True),
+    (10, (.457,.789), 3., False),
+])
+async def test_south_gate_turn_adjusts_only_for_westward_approach_or_inside_drift(monkeypatch, index, position, heading, slow):
+    leg = routes.build_demo_route()[11]
+    game = SimpleNamespace(ctx=SimpleNamespace(log=lambda *_: None))
+    car = camp_drive.CampCar(game, None, position, heading)
+    car.measure = AsyncMock(return_value="12")
+    monkeypatch.setattr(camp_drive.asyncio, "sleep", AsyncMock())
+    async def drive(aim, desired, *, reverse):
+        assert not reverse
+        if slow:
+            assert desired <= 9.
+            assert routes.angle_diff_deg(aim, heading) > 10.
+        else:
+            assert desired > 9.
+        raise RuntimeError("steered")
+    car.keys = drive
+    with pytest.raises(RuntimeError, match="steered"):
+        await camp_drive.drive_leg(car, leg, (), index, False, 2)

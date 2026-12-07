@@ -278,10 +278,10 @@ class CampCar:
         if prefix:
             # Read the map during the stationary pause already visible in the demonstration.
             label = f"{prefix}_{leg.index}_{time.time_ns()}"
-            stop["evidence"] = await self.game.capture_evidence(label, fresh=False, required=True)
+            stop["evidence"] = await self.game.capture_evidence(label, fresh=False)
             self.position, self.heading = await vehicle_map_fix(self.game)
             self.game.patrol_map_relocalizations += 1
-            stop["map_evidence"] = await self.game.capture_evidence(label+"_map", frame=self.game.last_parked_world_map[2], required=True)
+            stop["map_evidence"] = await self.game.capture_evidence(label+"_map", frame=self.game.last_parked_world_map[2])
             stop["map_pose"] = {"position": self.position, "heading": self.heading}
             if leg.points[index] == CAMP_NORTHEAST_BAY:
                 error = distance(self.position, CAMP_NORTHEAST_BAY)
@@ -770,6 +770,28 @@ async def drive_leg(car, leg, following, first, final, retries):
                               abs(angle_diff_deg(0., car.heading)) <= 35.)
             northwest_sign = (blocked and northwest_stop and .420 <= point[0] <= .444 and .370 <= point[1] <= .394
                               and (northwest_sign_attempts > 0 or 140. <= car.heading <= 220.))
+            south_entry_rock = (south_entry and blocked and .435 <= point[0] <= .451
+                                and .763 <= point[1] <= .792 and 285. <= car.heading <= 345.)
+            if south_entry_rock and not cleared_south_entry_rock and recoveries < retries and not outside:
+                progress_before_rock = point
+                cleared_south_entry_rock = True
+                recoveries += 1
+                game.ctx.log("中央南口内侧石头受阻，向东南倒回土路再转北")
+                await back_to_clearance(car, 311., axis=0, stop_at=.463)
+                if car.position[0] < .454 and recoveries < retries:
+                    # At (.448,.777), 344°, steering in reverse left the parked
+                    # pose unchanged. Unwind the wheels and back along the lane.
+                    recoveries += 1
+                    game.ctx.log("中央南口未退到东侧土路，沿当前车身直倒，再用停车地图核对")
+                    await back_to_clearance(car, car.heading, axis=1, stop_at=.800, seconds=5.)
+                point = car.position
+                game.ctx.log(f"中央南口倒车后实测 {point[0]:.3f},{point[1]:.3f}，车头 {car.heading:.0f}°")
+                if point[0] >= .454 or (point[1] >= .795 and point[1] - progress_before_rock[1] >= .010):
+                    index = 9
+                    game.ctx.log("停车地图已确认退出乱石，接回 12.9，沿右侧路线向北")
+                    progress_at = point
+                    active_since = last_progress = time.monotonic()
+                    continue
             if red_wall_verge and not backed_off_red_wall and recoveries < retries and not outside:
                 # In round 24 a short reverse freed only .002 before the car
                 # drove onto the same verge. Back southwest into the dirt lane.
@@ -795,7 +817,7 @@ async def drive_leg(car, leg, following, first, final, retries):
                         active_since = last_progress = time.monotonic()
                         continue
             used = reverse_recoveries if backing else recoveries
-            if (outside or red_wall_verge or (west_rocks and recoveries >= 1) or (ramp_barrel and cleared_ramp_barrel)
+            if (outside or red_wall_verge or south_entry_rock or (west_rocks and recoveries >= 1) or (ramp_barrel and cleared_ramp_barrel)
                     or (used >= retries and not (ramp_runup or south_runup))):
                 # The immediately preceding measurement is already a stopped world map.
                 parked_map = game.last_parked_world_map[2]
@@ -805,6 +827,8 @@ async def drive_leg(car, leg, following, first, final, retries):
                 reason = "连续行驶后仍未接回当前路段"
                 if red_wall_verge:
                     reason = "第 14 段红砖房右侧路肩受阻，停车复核未能接回土路"
+                elif south_entry_rock:
+                    reason = "中央南入口乱石处倒车后仍未确认退回土路"
                 elif north_return:
                     reason = "第 5 段北路折返受阻，停车复核未能接回土路"
                 elif northwest_stop and northwest_sign_attempts:
@@ -889,15 +913,6 @@ async def drive_leg(car, leg, following, first, final, retries):
                 await back_to_clearance(car, car.heading, axis=0, stop_at=.635)
                 if car.position[0] >= .621:
                     index = 2 if car.position[0] >= .635 else 3
-                else:
-                    recoveries = retries
-            elif (south_entry and blocked and not cleared_south_entry_rock and .435 <= point[0] <= .451
-                  and .763 <= point[1] <= .792 and 285. <= car.heading <= 345.):
-                cleared_south_entry_rock = True
-                game.ctx.log("中央南口内侧石头受阻，向东南倒回土路再转北")
-                await back_to_clearance(car, 311., axis=0, stop_at=.463)
-                if car.position[0] >= .454:
-                    index = 8
                 else:
                     recoveries = retries
             elif (leg.index == 13 and index <= 2 and blocked and
@@ -994,6 +1009,27 @@ async def drive_leg(car, leg, following, first, final, retries):
         elif leg.end in CAMP_REVERSE_BAYS:
             ahead = leg.points[:-1]
         aim = bearing_deg(point, driving_target(point, ahead, index, lead))
+        # The approach is westbound. At 12.8 a car still facing 265° has
+        # enough steering lock but too little road to carry speed to the west.
+        # Aim at the north edge of the stop, then follow the painted lane.
+        entering_south_turn = (
+            leg.index == 12 and 235. <= car.heading <= 335. and (
+                (index in (7, 8) and distance(point, leg.points[8]) < .022)
+                or index == 9
+            )
+        )
+        if entering_south_turn:
+            if index <= 8:
+                x, y = leg.points[8]
+                aim = bearing_deg(point, (x + .002, y - .005))
+            else:
+                aim = bearing_deg(point, leg.points[10])
+        correcting_south_lane = (south_entry and index in (9, 10, 11)
+                                 and point[0] < .454 and point[1] > .765)
+        if correcting_south_lane:
+            # A long lookahead from the west verge aims almost parallel to the
+            # rocks. Rejoin the dirt to the right before accelerating north.
+            aim = bearing_deg(point, (.459, point[1] - .012))
         if (rock_turn or (south_bend and target == CAMP_SOUTH_RAMP_BEND[0])) and (
                 point[1] >= .652 or point[0] >= CAMP_SOUTH_ROCK_EXIT[0] + .002):
             # After clearing the rock, recover toward the dirt lane while
@@ -1051,6 +1087,8 @@ async def drive_leg(car, leg, following, first, final, retries):
             # The westbound dirt road folds north in less than one normal
             # waypoint radius. Entering at 38 km/h carried the left wheels onto the rock.
             desired = 23. if index == 6 else 16.
+            if entering_south_turn or correcting_south_lane:
+                desired = 9.
         elif ramp:
             desired = 28. if index >= 5 else 19.
             if index in (3, 4):

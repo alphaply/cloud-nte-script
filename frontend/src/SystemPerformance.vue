@@ -52,7 +52,7 @@ async function save() {
         <NCheckbox v-model:checked="preferences.verbose_logs" :disabled="!preferences.save_logs">记录详细战斗日志</NCheckbox>
         <p>保存额外的战斗事件，便于排查输入和识别问题。</p>
       </div>
-      <div class="preference-row"><NCheckbox v-model:checked="preferences.screenshots">保存诊断截图</NCheckbox><p>报错现场会自动留图。</p></div>
+      <div class="preference-row"><NCheckbox v-model:checked="preferences.screenshots">调试模式：保留过程截图</NCheckbox><p>默认保留关键结果和报错现场。开启后额外保存巡场路点、站位和停车复核画面。</p></div>
       <div class="preference-row"><NCheckbox v-model:checked="preferences.performance_history">保存性能曲线</NCheckbox></div>
       <div class="retention-fields">
         <label>执行结果保留天数<NInputNumber v-model:value="preferences.result_retention_days" :min="1" :max="365"/></label>

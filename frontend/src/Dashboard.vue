@@ -436,7 +436,7 @@ onBeforeUnmount(() => {
           <div>
             <h1>{{ title }}</h1>
           </div>
-          <div v-if="!['routine', 'cloud', 'system'].includes(tab)" class="heading-actions">
+          <div v-if="!['runs', 'routine', 'cloud', 'system'].includes(tab)" class="heading-actions">
             <NButton v-if="tab === 'overview' || tab === 'accounts'" secondary :disabled="!accountOptions.length" @click="compose()">多模块编排</NButton>
             <NButton v-if="!['accounts', 'schedules'].includes(tab)" :disabled="busy" @click="openTask()">其他任务</NButton>
             <NButton type="primary" :disabled="busy" @click="tab === 'accounts' ? editAccount(shareId ? accounts[0] : undefined) : tab === 'schedules' ? openSchedule() : runDaily()">

@@ -11,6 +11,7 @@ from statistics import median
 import cv2
 
 from cloud_nte.game.common.visual import normalized_text
+from cloud_nte.game.modules.bagel.bagel_progress import SOCIAL_ACTIONS
 from cloud_nte.game.modules.bagel.bagel import (
     AUTHOR,
     FOLLOW,
@@ -258,8 +259,8 @@ async def own_comment(game, name, text, *, fresh=True):
 async def interact(game, journal, number, own_name, author_name=""):
     post = journal.data["posts"].setdefault(number, {})
     pending = journal.data["pending"]
-    for kind in ("like", "follow", "comment"):
-        if kind in post:
+    for kind in SOCIAL_ACTIONS:
+        if kind in post or (not journal.needs_social(kind) and not (pending and pending["kind"] == kind)):
             continue
         recovering = pending is not None and pending["kind"] == kind
         if pending and not recovering:
@@ -358,23 +359,43 @@ async def walk_posts(game, tab, tab_region, body_region, *, pages, visit, comple
     return f"已浏览「{tab}」列表的 {pages} 屏帖子"
 
 
+async def reconcile_social(game, journal, number, own_name):
+    unverified = journal.data["unverified_social"]
+    intent = unverified[number]
+    kind = intent["kind"]
+    if kind == "comment":
+        confirmed = await own_comment(game, own_name, intent["text"])
+        for _ in range(2):
+            if confirmed:
+                break
+            await game.scroll(360, x=.87, y=.71)
+            confirmed = await own_comment(game, own_name, intent["text"])
+    elif kind == "like":
+        confirmed = heart_state((await game.frame(fresh=True)).pixels) == "already"
+    else:
+        confirmed = await follow_state(game) == "already"
+    if confirmed:
+        journal.data["posts"].setdefault(number, {})[kind] = "confirmed"
+        del unverified[number]
+        await journal.save()
+
+
 async def resume_liked_post(game, journal, own_name):
-    pending = journal.data["pending"] or {}
-    wanted = (
-        {pending["post"]}
-        if "post" in pending
-        else {
-            number
-            for number, post in journal.data["posts"].items()
-            if "confirmed" in post.values() and len(post) < 3
-        }
-    )
+    await journal.defer_social()
+    unverified = journal.data.get("unverified_social", {})
+    wanted = set(unverified) | {
+        number for number, post in journal.data["posts"].items()
+        if "confirmed" in post.values() and any(k not in post and journal.needs_social(k) for k in SOCIAL_ACTIONS)
+    }
     if not wanted:
         return
 
     async def resume(item, card):
         number, author, content = item
-        if (number in wanted and author != own_name and (invites_help(content) or is_clean_post(content))
+        if number in unverified and author != own_name:
+            await reconcile_social(game, journal, number, own_name)
+            wanted.discard(number)
+        elif (number in wanted and author != own_name and (invites_help(content) or is_clean_post(content))
                 and await follow_state(game) is not None):
             await interact(game, journal, number, own_name, author_name=author)
             wanted.discard(number)
@@ -412,6 +433,9 @@ async def browse(game, journal, own_name):
         if number in seen:
             return False
         seen.add(number)
+        if number in journal.data.get("unverified_social", {}) and author != own_name:
+            await reconcile_social(game, journal, number, own_name)
+            return journal.social_complete
         pending = journal.data["pending"]
         prior = journal.data["posts"].get(number, {})
         if (
@@ -419,7 +443,7 @@ async def browse(game, journal, own_name):
             and author != own_name
             and (invites_help(content) or is_clean_post(content))
             and (not pending or pending.get("post") == number)
-            and (journal.counts["interacted"] < 5 or "confirmed" in prior.values())
+            and any(kind not in prior and journal.needs_social(kind) for kind in SOCIAL_ACTIONS)
             and await follow_state(game) is not None
         ):
             labels[number] = {"title": card.title, "author": card.author}
@@ -428,5 +452,7 @@ async def browse(game, journal, own_name):
 
     reason = await walk_posts(game, "最新", SORT, (.165, .28, .827, .69), pages=12,
                               visit=visit, completed=completed)
+    if journal.data.get("unverified_social"):
+        reason = "。".join(filter(None, (reason, "有已提交的互动仍待游戏画面确认，已保留当天进度")))
     if reason:
         raise stop(reason)
