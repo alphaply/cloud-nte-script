@@ -2782,11 +2782,12 @@ def test_scenery_shift_distinguishes_yaw_from_a_static_frame():
 @pytest.mark.parametrize(("changes", "accepted"), [
     ((-59.2, -61.3), True), ((59.2, 61.3), False), ((-60., None), False), ((-58., -19.), False),
 ])
-async def test_direct_scan_checks_obscured_turn_against_two_minimap_views(monkeypatch, changes, accepted):
+@pytest.mark.parametrize("stealth", [True, False])
+async def test_scan_checks_obscured_turn_against_two_minimap_views(monkeypatch, changes, accepted, stealth):
     from cloud_nte.game.modules.overworld_v2 import motion
 
     game = _make_fake_game()
-    game.police_allow_stealth = False
+    game.police_allow_stealth = stealth
     monkeypatch.setattr(workflow, "_turn_camera_deg", AsyncMock())
     monkeypatch.setattr(workflow, "scenery_shift", lambda *_: None)
     monkeypatch.setattr(workflow, "find_cruiser", lambda *_: None)
@@ -2795,9 +2796,99 @@ async def test_direct_scan_checks_obscured_turn_against_two_minimap_views(monkey
     monkeypatch.setattr(motion, "cone_change", lambda *_: next(values))
     if accepted:
         assert await workflow._scan_road_sector(game, _blank_frame(), -1) is game.frame.return_value
+        assert game.frame.await_count == 2
     else:
         with pytest.raises(TaskError, match="扫视后未确认"):
             await workflow._scan_road_sector(game, _blank_frame(), -1)
+
+
+async def test_repeated_stream_frame_cannot_confirm_scan(monkeypatch):
+    game = _make_fake_game()
+    game.frame.return_value.video_frames = 42
+    game.current = game.frame.return_value
+    turn = AsyncMock()
+    monkeypatch.setattr(workflow, "_turn_camera_deg", turn)
+    monkeypatch.setattr(workflow.asyncio, "sleep", AsyncMock())
+    monkeypatch.setattr(workflow, "scenery_shift", lambda *_: pytest.fail("重复帧不能确认转向"))
+    with pytest.raises(TaskError, match="未收到新的视频帧"):
+        await workflow._scan_road_sector(game, game.current.pixels, -1)
+    turn.assert_awaited_once()
+    game.browser.input.release.assert_awaited_once()
+
+
+async def test_lost_scout_target_searches_both_sides_and_returns_to_front(monkeypatch):
+    game = _make_fake_game()
+    car = vision.PoliceCarDetection((.6,.55), (.46,.4,.28,.3), 7., .084, .95, 0, 0, 0)
+    game.police_scout_lock = (car, game.frame.return_value.pixels, workflow.time.monotonic() - 5)
+    monkeypatch.setattr(workflow, "vehicle_candidates", lambda _: [])
+    monkeypatch.setattr(workflow, "find_cruiser", lambda *_: None)
+    monkeypatch.setattr(workflow, "read_party_vitality", lambda _: SimpleNamespace(active_slot=1, hp_fraction=1., is_wiped=False))
+    scan = AsyncMock(return_value=game.frame.return_value)
+    monkeypatch.setattr(workflow, "_scan_road_sector", scan)
+    monkeypatch.setattr(workflow.asyncio, "sleep", AsyncMock())
+    with pytest.raises(TaskError, match="已回正并复核前方和两侧"):
+        await workflow._approach_police_car(game)
+    assert [call.args[2:] for call in scan.await_args_list] == [(1,15), (-1,15), (-1,15), (1,15)]
+    assert [call.kwargs["return_view"] is game.frame.return_value.pixels
+            for call in scan.await_args_list] == [False, True, False, True]
+    assert not game.browser.input.held_log
+
+
+async def test_reverse_camera_input_alone_does_not_confirm_front(monkeypatch):
+    game = _make_fake_game()
+    monkeypatch.setattr(workflow, "_turn_camera_deg", AsyncMock())
+    monkeypatch.setattr(workflow, "scenery_shift", lambda *_: .10)
+    monkeypatch.setattr(workflow, "find_cruiser", lambda *_: None)
+    monkeypatch.setattr(workflow.asyncio, "sleep", AsyncMock())
+    with pytest.raises(TaskError, match="未能与找车前的路景对齐"):
+        await workflow._scan_road_sector(game, _blank_frame(), -1, 15, return_view=_blank_frame())
+    game.browser.input.release.assert_awaited_once()
+
+
+def test_scouted_car_body_matches_with_center_occluded_but_rejects_ambiguous_boxes():
+    import cv2
+    from pathlib import Path
+    body = cv2.imread(str(Path(__file__).parent / "fixtures/overworld_v2/rear_cruiser.jpg"))
+    p = _blank_frame()
+    p[432:756, 576:1344] = cv2.resize(body, (768, 324))
+    car = vision.PoliceCarDetection((.5,.55), (.3,.4,.4,.3), 0., .12, .95, 0, 0, 0)
+    current = p.copy()
+    current[:, 875:1045] = 0
+    assert vision.match_scouted_body(p, car, current, [car]) is car
+    assert vision.match_scouted_body(p, car, current, [car, car]) is None
+    assert vision.match_scouted_body(p, car, _blank_frame(), [car]) is None
+
+
+def test_new_vehicle_in_front_invalidates_the_fast_tracker():
+    before = _blank_frame()
+    after = before.copy()
+    after[550:665, 890:1020] = (65, 80, 120)
+    assert not vision.road_view_changed(before, before)
+    assert vision.road_view_changed(before, after)
+
+
+@pytest.mark.parametrize("new_vehicle", [False, True])
+async def test_low_cpu_refreshes_detector_on_a_changed_road(monkeypatch, new_vehicle):
+    game = _make_fake_game()
+    game.ctx.ocr_profile = "low_cpu"
+    game.browser.page = SimpleNamespace(evaluate=AsyncMock())
+    initial = game.frame.return_value
+    second = SimpleNamespace(pixels=initial.pixels.copy())
+    if new_vehicle:
+        second.pixels[550:665, 890:1020] = (65, 80, 120)
+    game.frame.side_effect = [initial, second, initial]
+    car = vision.PoliceCarDetection((.5,.55), (.36,.4,.28,.3), 0., .084, .95, 0, 0, 0)
+    detector = Mock(return_value=[car])
+    monkeypatch.setattr(workflow, "vehicle_candidates", detector)
+    monkeypatch.setattr(workflow, "find_cruiser", lambda *_: car)
+    monkeypatch.setattr(workflow, "track_cruiser", lambda *_: car)
+    monkeypatch.setattr(workflow, "read_party_vitality", lambda _: SimpleNamespace(active_slot=1, hp_fraction=1., is_wiped=False))
+    monkeypatch.setattr(workflow, "selected_drive_row", Mock(side_effect=[False, False, True]))
+    monkeypatch.setattr(workflow, "_walk_to_locked_door", AsyncMock(return_value=None))
+    monkeypatch.setattr(workflow, "_launch_locked_cruiser", AsyncMock(return_value={"boarded":True, "f_to_throttle":.1}))
+    monkeypatch.setattr(workflow.asyncio, "sleep", AsyncMock())
+    assert (await workflow._approach_police_car(game, attempts=range(1, 4)))["boarded"]
+    assert detector.call_count == (2 if new_vehicle else 1)
 
 
 @pytest.mark.asyncio
@@ -3029,6 +3120,30 @@ async def test_live_police_search_ends_and_releases_input_when_no_car_appears(
     assert error.value.code == "overworld_v2_boarding_failed"
     game.browser.input.release.assert_awaited()
     game.press.assert_not_awaited()
+
+
+async def test_flashing_roof_counts_as_a_sighting_at_the_search_deadline(monkeypatch):
+    game = _make_fake_game()
+    car = vision.PoliceCarDetection((.5, .55), (.36, .41, .28, .3), 0., .084, .95, 0, 0, 0)
+    times = iter((0., 61., 62.))
+    clock = 0.
+
+    async def frame(**_kwargs):
+        nonlocal clock
+        clock = next(times)
+        return game.frame.return_value
+
+    game.frame.side_effect = frame
+    monkeypatch.setattr(workflow, "time", SimpleNamespace(monotonic=lambda: clock, time_ns=lambda: 1))
+    monkeypatch.setattr(workflow, "vehicle_candidates", lambda _: [car])
+    monkeypatch.setattr(workflow, "find_cruiser", lambda *_: None)
+    monkeypatch.setattr(workflow, "flashing_roof_vehicle", lambda *_: car)
+    monkeypatch.setattr(workflow, "read_party_vitality", lambda _: SimpleNamespace(active_slot=1, hp_fraction=1., is_wiped=False))
+    monkeypatch.setattr(workflow, "selected_drive_row", lambda _: clock == 62.)
+    monkeypatch.setattr(workflow, "_launch_locked_cruiser", AsyncMock(return_value={"boarded": True, "f_to_throttle": .1}))
+    monkeypatch.setattr(workflow.asyncio, "sleep", AsyncMock())
+    result = await workflow._approach_police_car(game, attempts=range(1, 4))
+    assert result["boarded"] and result["decisions"][1]["box"] == car.bbox
 
 
 @pytest.mark.asyncio
@@ -3859,6 +3974,7 @@ def test_real_two_row_driver_prompt_requires_selected_drive_and_aligned_f():
     assert vision.selected_drive_row(frame)
     frame[598:643,1090:1145] = key
     assert not vision.selected_drive_row(frame)
+    assert vision.drive_scroll_direction(frame) == -120
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("second,damage,expected_hp", [
@@ -3899,6 +4015,21 @@ def test_critical_bar_color_survives_a_short_fill_and_rejects_white_hp_or_damage
     assert not red_health_bar(cv2.cvtColor(cv2.cvtColor(bar, cv2.COLOR_BGR2GRAY), cv2.COLOR_GRAY2BGR))
     bar[:] = (20, 20, 240)
     assert not red_health_bar(bar)
+
+
+async def test_repeated_low_hp_after_damage_stops_search_before_red(monkeypatch):
+    game = _make_fake_game()
+    game.police_approach_hp = .8
+    game.frame.side_effect = [SimpleNamespace(pixels=_blank_frame(), video_frames=i) for i in (1, 2)]
+    health = [SimpleNamespace(active_slot=1, hp_fraction=hp, red_hp=False, is_wiped=False) for hp in (.29,.26)]
+    monkeypatch.setattr(workflow, "read_party_vitality", Mock(side_effect=health))
+    monkeypatch.setattr(workflow, "vehicle_candidates", lambda _: [])
+    monkeypatch.setattr(workflow, "find_cruiser", lambda *_: None)
+    with pytest.raises(TaskError, match="连续处于低血量") as stopped:
+        await workflow._approach_police_car(game)
+    assert stopped.value.details["state"]["hp"] == .26
+    game.browser.input.release.assert_awaited()
+    game.press.assert_not_awaited()
 
 
 @pytest.mark.asyncio

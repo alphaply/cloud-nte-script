@@ -135,7 +135,7 @@ class VisualGame:
                     raise
                 raise TaskError("browser_timeout", "核对账号与视频状态超时，已停止后续输入",
                                 details={"browser_operation": "game_checkpoint", "read_attempts": attempt}) from error
-        progress = (video["current_time"], video["frames"])
+        progress = (video["current_time"], video["frames"] - video.get("dropped_frames", 0))
         if self.last_video is None or (
             progress[0] > self.last_video[0] and progress[1] > self.last_video[1]
         ):
@@ -150,8 +150,10 @@ class VisualGame:
             data = await self.browser.frames.capture(game_only=True)
             pixels = self.vision.decode(data)
             height, width = pixels.shape[:2]
-            self.current = GameFrame(pixels, data, width, height, time.monotonic(),
-                                     video_frames=self.last_video[1] if self.last_video else None)
+            video_frames = getattr(self.browser.frames, "last_game_video_frames", None)
+            if video_frames is None and self.last_video:
+                video_frames = self.last_video[1]
+            self.current = GameFrame(pixels, data, width, height, time.monotonic(), video_frames=video_frames)
             self.ctx._last_game_frame = data
         return self.current
 

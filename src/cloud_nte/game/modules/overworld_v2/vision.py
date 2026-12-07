@@ -852,8 +852,7 @@ def selected_drive_row(pixels):
     return selected_drive_tile(pixels[y:y+h, x:x+w])
 
 
-def selected_drive_tile(tile):
-    """The wheel and 驾驶 glyphs share one row. A selected row has a pink leading edge."""
+def _drive_label(tile):
     gray = cv2.cvtColor(tile[20:295, 47:215], cv2.COLOR_BGR2GRAY)
     best = (-1., 0, 0, 0)
     for name in ("police_drive_option.png", "police_drive_active.png"):
@@ -863,10 +862,31 @@ def selected_drive_tile(tile):
         if score > best[0]:
             best = (score, x, y, tpl.shape[0])
     score, x, y, height = best
+    return score, x + 47, y + 20 + height // 2
+
+
+def drive_scroll_direction(pixels):
+    """Read the driving glyph and F badge on different rows of the door menu."""
+    x, y, w, h = DOOR_TILE
+    tile = pixels[y:y+h, x:x+w]
+    score, _, row = _drive_label(tile)
+    if score < .80:
+        return None
+    key = _scene_template("police_drive_key.png")
+    column = cv2.cvtColor(tile[:, :50], cv2.COLOR_BGR2GRAY)
+    scores = cv2.matchTemplate(column, key, cv2.TM_CCOEFF_NORMED)
+    _, match, _, (_, top) = cv2.minMaxLoc(scores)
+    offset = row - (top + key.shape[0] // 2)
+    if match >= .75 and 22 <= abs(offset) <= 150:
+        return 120 if offset > 0 else -120
+    return None
+
+
+def selected_drive_tile(tile):
+    """The wheel and 驾驶 glyphs share one row. A selected row has a pink leading edge."""
+    score, left, row = _drive_label(tile)
     if score < .68:
         return False
-    row = y + 20 + height // 2
-    left = x + 47
     edge = cv2.cvtColor(tile[row-9:row+9, left-14:left-1], cv2.COLOR_BGR2HSV)
     highlighted = ((edge[:, :, 0] > 150) & (edge[:, :, 1] > 85) & (edge[:, :, 2] > 115)).mean() > .18
     if not highlighted:
@@ -920,6 +940,14 @@ def track_cruiser(previous, pixels, car):
     cx, cy = car.center
     return PoliceCarDetection((cx+dx, cy+dy), (x+dx, y+dy, w, h), (cx+dx-.5)*70,
                               car.area_fraction, score, car.red_pixels, car.blue_pixels, car.badge_pixels)
+
+
+def road_view_changed(previous, current):
+    """Check localized color changes across the road, including directly in front."""
+    old, new = [cv2.resize(p[270:894, 96:1824], (96, 48), interpolation=cv2.INTER_AREA)
+                for p in (previous, current)]
+    changed = cv2.absdiff(old, new).max(axis=2) > 28
+    return bool(changed.reshape(6, 8, 12, 8).mean(axis=(1, 3)).max() > .20)
 
 
 def patrol_indicator_side(pixels):
@@ -1050,6 +1078,30 @@ def nearby_vehicle(pixels, previous, candidates=None):
                 and abs(candidate.center[1]-previous.center[1]) < .12):
             return candidate
     return None
+
+
+def match_scouted_body(previous, car, pixels, candidates):
+    """Match both flanks of the scouted car when G or the avatar obscures its center."""
+    nearby = [candidate for candidate in candidates
+              if nearby_vehicle(pixels, car, [candidate]) is not None]
+    if len(nearby) != 1:
+        return None
+    candidate = nearby[0]
+
+    def gray_body(frame, box):
+        crop, _, _ = _crop_norm(frame, box)
+        return cv2.resize(cv2.cvtColor(crop, cv2.COLOR_BGR2GRAY), (128, 64))
+
+    old = gray_body(previous, car.bbox)
+    new = gray_body(pixels, candidate.bbox)
+    for left in (12, 84):
+        patch = old[16:48, left:left+32]
+        if patch.std() < 12:
+            return None
+        search = new[10:54, left-6:left+38]
+        if cv2.matchTemplate(search, patch, cv2.TM_CCOEFF_NORMED).max() < .80:
+            return None
+    return candidate
 
 
 def flashing_roof_vehicle(before, after, candidates):

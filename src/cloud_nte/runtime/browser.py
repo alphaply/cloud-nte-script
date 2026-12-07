@@ -291,9 +291,13 @@ class InputController:
             await self.release()
 
 
-VIDEO_FRAME_CAPTURE = """() => {
-    const video = document.querySelector('#gameVideo video');
-    if (!video || video.readyState < 2 || !video.videoWidth || !video.videoHeight) return null;
+VIDEO_FRAME_CAPTURE = """viewport => {
+    const video = document.querySelector('#gameVideo video, #gameVideo canvas');
+    if (!(video instanceof HTMLVideoElement) || video.readyState < 2 ||
+        !video.videoWidth || !video.videoHeight) return null;
+    const rect = video.getBoundingClientRect();
+    if (!(rect.width > 0 && rect.height > 0 && rect.left >= -0.5 && rect.top >= -0.5 &&
+          rect.right <= viewport.width + 0.5 && rect.bottom <= viewport.height + 0.5)) return null;
     const width = video.videoWidth, height = video.videoHeight;
     let state = window.__cloudNteFrameCapture;
     if (!state) {
@@ -310,10 +314,12 @@ VIDEO_FRAME_CAPTURE = """() => {
     }
     try {
         state.ctx.drawImage(video, 0, 0, width, height);
+        const quality = video.getVideoPlaybackQuality?.();
+        const frames = quality ? quality.totalVideoFrames - quality.droppedVideoFrames : null;
         const url = state.canvas.toDataURL('image/jpeg', 0.92);
         const comma = url.indexOf(',');
         if (comma < 0) return null;
-        return {data: url.slice(comma + 1), width, height};
+        return {data: url.slice(comma + 1), width, height, frames};
     } catch {
         return null;
     }
@@ -341,6 +347,7 @@ class FrameSource:
         self.input_controller = input_controller
         self.last_latency_ms = 0.0
         self.last_capture_source = "screenshot"
+        self.last_game_video_frames = None
         self.last_region = {"x": 0, "y": 0, **self.viewport}
         self.fast_game_capture = fast_game_capture
         self.game_capture_retries = 0
@@ -438,26 +445,29 @@ class FrameSource:
         return None
 
     async def _fast_video_frame(self):
-        result = await self.page.evaluate(VIDEO_FRAME_CAPTURE)
+        result = await self.page.evaluate(VIDEO_FRAME_CAPTURE, self.viewport)
         if not result or not result.get("data"):
             return None
         data = base64.b64decode(result["data"])
         if data.startswith(b"\xff\xd8\xff"):
+            self.last_game_video_frames = result.get("frames")
             return data
         return None
 
     async def _capture_game(self) -> bytes:
+        self.last_game_video_frames = None
         for attempt in (1, 2):
             fast = False
             try:
                 async with asyncio.timeout(8):
-                    clip = await self._game_clip()
                     if attempt == 1 and self.fast_game_capture:
                         fast = True
                         data = await self._fast_video_frame()
                         if data is not None:
                             self.last_capture_source = "video_canvas"
                             return data
+                    clip = await self._game_clip()
+                    if fast:
                         data = await self._fast_game_png(clip)
                         if data is not None:
                             self.last_capture_source = "cdp_png"

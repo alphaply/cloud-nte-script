@@ -415,7 +415,7 @@ async def test_fast_video_canvas_capture_and_png_normalization():
     page = SimpleNamespace(
         viewport_size={"width": 64, "height": 36},
         evaluate=AsyncMock(
-            return_value={"data": base64.b64encode(jpg_bytes).decode(), "width": 64, "height": 36}
+            return_value={"data": base64.b64encode(jpg_bytes).decode(), "width": 64, "height": 36, "frames": 12}
         ),
         screenshot=AsyncMock(return_value=png_bytes),
     )
@@ -426,6 +426,8 @@ async def test_fast_video_canvas_capture_and_png_normalization():
     captured = await frames.capture(game_only=True)
     assert captured == jpg_bytes
     assert frames.last_capture_source == "video_canvas"
+    assert frames.last_game_video_frames == 12
+    frames._game_clip.assert_not_awaited()
     frames._fast_game_png.assert_not_awaited()
     page.screenshot.assert_not_awaited()
 
@@ -434,6 +436,8 @@ async def test_fast_video_canvas_capture_and_png_normalization():
     captured = await frames.capture(game_only=True)
     assert captured == png_bytes
     assert frames.last_capture_source == "cdp_png"
+    assert frames.last_game_video_frames is None
+    frames._game_clip.assert_awaited_once()
 
     frames._fast_game_png = AsyncMock(return_value=None)
     captured = await frames.capture(game_only=True)

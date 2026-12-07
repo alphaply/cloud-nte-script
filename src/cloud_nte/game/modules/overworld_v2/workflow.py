@@ -49,12 +49,14 @@ from cloud_nte.game.modules.overworld_v2.vision import (
     detect_exit_confirm,
     detect_tutorial_screen,
     detect_wanted_state,
+    drive_scroll_direction,
     filter_drive_interaction,
     find_cruiser,
     flashing_roof_vehicle,
     front_door_landmark,
     highlighted_interaction_y,
     interaction_bar_visible,
+    match_scouted_body,
     melee_flag_offset,
     melee_minimap,
     melee_offset,
@@ -68,6 +70,7 @@ from cloud_nte.game.modules.overworld_v2.vision import (
     rear_plate_visible,
     road_cross_section,
     road_geometry,
+    road_view_changed,
     sample_frame_diagnostics,
     scenery_shift,
     selected_drive_row,
@@ -878,7 +881,10 @@ def _drive_choice_ready(hits, choice, *, car):
     return False
 
 
-async def _scan_road_sector(game, before, side, degrees=45, *, cruiser=None):
+async def _scan_road_sector(game, before, side, degrees=45, *, cruiser=None, return_view=None, check_health=None):
+    from .motion import cone_change
+
+    last_video_frame = getattr(getattr(game, "current", None), "video_frames", None)
     degrees = min(45, max(6, abs(degrees)))
     await _turn_camera_deg(game, side * degrees)
     await _log(game, f"镜头输入已发送，目标向{'右' if side > 0 else '左'} {degrees:.0f}°")
@@ -888,13 +894,35 @@ async def _scan_road_sector(game, before, side, degrees=45, *, cruiser=None):
     direct = getattr(game, "police_allow_stealth", None) is False
     recent = deque(maxlen=5 if direct else 3)
     tracked = None
-    for attempt in range(6):
+    road = road_cross_section(before)
+    last_cone_turn = None
+    shift = None
+    samples = 0
+    # Keep the six-image budget for distinct observations. A slow stream can
+    # return the last pre-turn frame several times after the mouse input.
+    for attempt in range(12):
         if attempt:
             await asyncio.sleep(.15 if attempt >= 4 else .10)
-        after = await game.frame(fresh=True)
+        frame = await game.frame(fresh=True)
+        number = getattr(frame, "video_frames", None)
+        if number is not None and number == last_video_frame:
+            continue
+        last_video_frame = number
+        samples += 1
+        after = frame
         pixels = reference(after)
+        if check_health is not None:
+            await check_health(read_party_vitality(pixels), frame)
         if selected_drive_row(pixels):
             return after
+        if return_view is not None:
+            shift = scenery_shift(return_view, pixels)
+            if shift is not None and abs(shift) <= .025:
+                await _log(game, f"已对回找车前的路景，横向误差 {shift:+.1%} 屏宽")
+                return after
+            if samples >= 6:
+                break
+            continue
         shift = scenery_shift(before, pixels)
         if shift is None and previous is not None:
             step = scenery_shift(previous, pixels)
@@ -915,35 +943,37 @@ async def _scan_road_sector(game, before, side, degrees=45, *, cruiser=None):
                 if -side * shift_x >= min(.025, degrees*.001):
                     await _log(game, f"已确认同一警车在新画面横移 {shift_x:+.1%}，继续找车门")
                     return after
+        if road:
+            current = road_cross_section(pixels)
+            turn = cone_change(before, pixels) if current and abs(current[1] - road[1]) <= 2.5 else None
+            if turn is None or not degrees * .4 <= side * turn <= min(115., degrees * 2.6):
+                last_cone_turn = None
+            elif last_cone_turn is not None and abs(turn - last_cone_turn) <= 15.:
+                await _log(game, "路景受遮挡，小地图视锥已连续确认扫视方向，继续找车门")
+                return after
+            else:
+                last_cone_turn = turn
+        if samples >= 6:
+            break
+    if not samples:
+        await safe_abort(game, "overworld_v2_camera_stalled", "扫视后未收到新的视频帧",
+                         state={"requested_degrees": side * degrees, "video_frame": last_video_frame})
     visible = (find_cruiser(pixels, None, reversed(recent)) if recent else find_cruiser(pixels)) or tracked
     if visible is not None:
         game.police_car_after_scan = visible
         await _log(game, "新画面仍见警车，按车身位置直接靠近前门")
         return after
+    if return_view is not None:
+        await safe_abort(game, "overworld_v2_camera_stalled", "回正后未能与找车前的路景对齐",
+                         state={"requested_degrees": side * degrees, "front_shift": shift})
     if cruiser is not None:
         opposite = -1 if cruiser.center[0] >= .5 else 1
         shift = scenery_shift(before, pixels, opposite)
         if shift is not None and -side * shift >= min(.025, degrees*.001):
             await _log(game, f"车身对侧路景横移 {shift:+.1%}，已确认镜头转动")
             return after
-    if direct and recent:
-        from .motion import cone_change
-
-        road = road_cross_section(before)
-        if road:
-            last_turn = None
-            for sample in (*recent, pixels):
-                current = road_cross_section(sample)
-                turn = cone_change(before, sample) if current and abs(current[1] - road[1]) <= 2.5 else None
-                if turn is None or not degrees * .4 <= side * turn <= min(115., degrees * 2.6):
-                    last_turn = None
-                elif last_turn is not None and abs(turn - last_turn) <= 15.:
-                    await _log(game, "路景受遮挡，小地图视锥已连续确认扫视方向，继续找车门")
-                    return after
-                else:
-                    last_turn = turn
     await safe_abort(game, "overworld_v2_camera_stalled", f"{degrees:.0f}° 扫视后未确认路景朝预期方向移动",
-                     state={"requested_degrees": side * degrees, "scenery_shift": shift})
+                     state={"requested_degrees": side * degrees, "scenery_shift": shift, "fresh_samples": samples})
 
 
 async def stage_observe_stealth(game):
@@ -965,12 +995,13 @@ async def stage_observe_stealth(game):
     async def scout():
         nonlocal seen
         current = pixels
+        captured_at = getattr(frame, "captured_at", time.monotonic())
         recent = deque(maxlen=3)
         while True:
             car = await asyncio.to_thread(find_cruiser, current, None, tuple(reversed(recent)))
             if car is not None:
                 seen = car
-                game.police_scout_lock = (car, current, time.monotonic())
+                game.police_scout_lock = (car, current, captured_at)
                 game.police_search_side = -1 if car.center[0] < .5 else 1
                 if direct:
                     return
@@ -978,7 +1009,9 @@ async def stage_observe_stealth(game):
                 game.police_search_side = patrol_indicator_side(current) or game.police_search_side
             recent.append(current)
             await asyncio.sleep(.12)
-            current = reference(await game.frame(fresh=True))
+            sample = await game.frame(fresh=True)
+            captured_at = getattr(sample, "captured_at", time.monotonic())
+            current = reference(sample)
 
     observer = asyncio.create_task(scout())
     try:
@@ -1002,7 +1035,7 @@ async def stage_observe_stealth(game):
         return {"pickup_method": "direct", "g_count": 0, "search_camera": "third_person",
                 "field_member": {"slot": slot, "name": name}, "direct_approach_box": seen.bbox if seen else None}
     elapsed = round(game.police_g_at - started, 3)
-    await _log(game, f"确认一星后 {elapsed:.2f} 秒按 G，{'已看见警车' if seen else '开始靠车'}")
+    await _log(game, f"确认一星后 {elapsed:.2f} 秒按 G，{'按 G 前见过警车，先复核原方向' if seen else '开始找车'}")
     return {"g_count": 1, "search_camera": "third_person", "star_to_g_seconds": elapsed,
             "pre_g_box": seen.bbox if seen else None,
             "wait_seconds": round(game.police_g_at-road_at, 3)}
@@ -1167,6 +1200,7 @@ def _along_road_key(before, after, road, reverse):
 
 async def stage_board_police_car(game, *, to_camp=False):
     game.police_vehicle_damage = None
+    game.gate_large_impacts = []
     game.police_last_vehicle_hit = None
     game.police_seated_frame = None
     try:
@@ -1224,6 +1258,9 @@ async def _approach_police_car(game, *, attempts=None, to_camp=False):
     lost = unconfirmed_f = misses = tracked_frames = 0
     started = time.monotonic()
     last_car_seen_at = started
+    last_detection_at = float("-inf")
+    single_candidate = False
+    last_slow_log = float("-inf")
     decisions = []
     milestones = {}
     game.police_boarding_times = milestones
@@ -1232,6 +1269,7 @@ async def _approach_police_car(game, *, attempts=None, to_camp=False):
     near_lock = None
     near_since = float("-inf")
     last_scroll = 0
+    skip_next_ocr = False
     near_steps = 0
     patrol_side = getattr(game, "police_search_side", None)
     game.police_search_side = None
@@ -1253,12 +1291,20 @@ async def _approach_police_car(game, *, attempts=None, to_camp=False):
     stalled = 0
     stop_reason = "未能确认警车驾驶位"
     last_side = patrol_side or -1
+    # G can hide a car behind a character effect. Keep the last sightline as a
+    # search direction even when its box is too old for visual tracking.
+    front_view = None
+    front_step = 0
+    front_side = last_side
+    low_cpu = getattr(game.ctx, "ocr_profile", "balanced") == "low_cpu"
     initial_hp = getattr(game, "police_approach_hp", None)
     pickup_slot = pickup_member(game)[0]
     stealth = uses_pickup_stealth(game)
     game.police_approach_hp = None
     minimum_hp = last_hp = initial_hp
     hp_samples = int(initial_hp is not None)
+    low_after_damage = False
+    health_frame = None
     choice_text = ()
     clipped_side = None
     source = None
@@ -1267,9 +1313,14 @@ async def _approach_police_car(game, *, attempts=None, to_camp=False):
         source = VideoTileSource(game, capture_key="__ntePoliceApproach")
         source.set_extra_regions({"door": DOOR_TILE, "health": TILES["health"][:4]}, include_combat=False)
 
-    async def check_health(party):
-        nonlocal last_hp, initial_hp, minimum_hp, hp_samples
+    async def check_health(party, frame):
+        nonlocal last_hp, initial_hp, minimum_hp, hp_samples, low_after_damage, health_frame
+        number = getattr(frame, "video_frames", None)
+        if number is not None and number == health_frame:
+            return
+        health_frame = number
         if party.active_slot != pickup_slot:
+            low_after_damage = False
             return
         if party.hp_fraction is not None:
             last_hp = party.hp_fraction
@@ -1279,6 +1330,12 @@ async def _approach_police_car(game, *, attempts=None, to_camp=False):
         if getattr(party, "red_hp", False):
             await safe_abort(game, "overworld_v2_boarding_damage", "当前操控角色血条已变红",
                              state={"slot": pickup_slot, "initial_hp": initial_hp, "hp": party.hp_fraction, "red_hp": True})
+        low = (party.hp_fraction is not None and party.hp_fraction <= .30
+               and initial_hp is not None and initial_hp - party.hp_fraction >= .15)
+        if low and low_after_damage:
+            await safe_abort(game, "overworld_v2_boarding_damage", "取车角色掉血后连续处于低血量，停止靠车",
+                             state={"slot": pickup_slot, "initial_hp": initial_hp, "hp": party.hp_fraction})
+        low_after_damage = low
 
     async def enter(decision, frame, seen_at):
         nonlocal unconfirmed_f
@@ -1287,7 +1344,7 @@ async def _approach_police_car(game, *, attempts=None, to_camp=False):
             # bar it is before abandoning the attempt or acting on the door prompt.
             frame = await game.frame(fresh=True)
             pixels = reference(frame)
-            await check_health(read_party_vitality(pixels))
+            await check_health(read_party_vitality(pixels), frame)
             if not selected_drive_row(pixels):
                 return None
             seen_at = time.monotonic()
@@ -1333,6 +1390,7 @@ async def _approach_police_car(game, *, attempts=None, to_camp=False):
         for attempt in (count(1) if attempts is None else attempts):
             scanned_car = game.police_car_after_scan if next_frame is not None else None
             game.police_car_after_scan = None
+            read_started = time.monotonic()
             frame = next_frame if next_frame is not None else await game.frame(fresh=True)
             next_frame = None
             pixels = reference(frame)
@@ -1341,13 +1399,13 @@ async def _approach_police_car(game, *, attempts=None, to_camp=False):
             if elapsed >= POLICE_BOARDING_LIMIT_SECONDS:
                 stop_reason = f"取车用时超过 {POLICE_BOARDING_LIMIT_SECONDS:.0f} 秒，仍未确认驾驶位"
                 break
-            video = getattr(game, "last_video", None)
-            if video is not None and previous_video is not None and video[1] == previous_video[1]:
+            video = getattr(frame, "video_frames", None)
+            if video is not None and video == previous_video:
                 await asyncio.sleep(.05)
                 continue
             previous_video = video
             party = read_party_vitality(pixels)
-            await check_health(party)
+            await check_health(party, frame)
             driver_ready = selected_drive_row(pixels)
             if driver_ready:
                 decision = {"seconds": round(elapsed, 2), "selected_drive": True, "box": last_box}
@@ -1356,26 +1414,50 @@ async def _approach_police_car(game, *, attempts=None, to_camp=False):
                 if result:
                     return result
                 continue
-            candidates = vehicle_candidates(pixels)
+            detection_started = time.monotonic()
             car = scanned_car
             local_track = False
             if car is None and source is not None and last_car is not None and previous is not None and tracked_frames < 2:
                 car = track_cruiser(previous, pixels, last_car)
                 local_track = car is not None
+            # Reuse only an unambiguous lock between full detections. Any local
+            # change in the road (including a car entering in front) forces YOLO now.
+            if (low_cpu and local_track and single_candidate and observed_at - last_detection_at < 1.
+                    and not interaction_bar_visible(pixels) and not road_view_changed(previous, pixels)):
+                candidates = [car]
+            else:
+                candidates = vehicle_candidates(pixels)
+                single_candidate = len(candidates) == 1
+                last_detection_at = observed_at
+                if low_cpu and local_track and candidates:
+                    car = None
+                    local_track = False
+            if (car is None and scout_lock and last_box is None and front_step == 0
+                    and observed_at - scout_lock[2] <= STAR_TO_STEALTH_SECONDS):
+                car = match_scouted_body(scout_lock[1], scout_lock[0], pixels, candidates)
+                if car is not None:
+                    await _log(game, "已在当前画面对上刚才警车的两侧车身，直接靠车")
             if car is None:
                 car = find_cruiser(pixels, candidates)
-            if car is not None:
-                last_car_seen_at = observed_at
-            elif observed_at - last_car_seen_at >= POLICE_NO_CAR_SECONDS:
-                stop_reason = f"连续 {POLICE_NO_CAR_SECONDS:.0f} 秒未确认可接近的警车"
-                break
             sector_done = False
             if car is None and sector_samples:
                 for old in reversed(sector_samples):
                     car = flashing_roof_vehicle(old, pixels, candidates)
                     if car is not None:
                         break
-                sector_done = not candidates or len(sector_samples) >= 3
+                front_search = scout_lock is not None or last_box is not None
+                sector_done = len(sector_samples) >= 3 or (not candidates and not front_search)
+            detection_seconds = time.monotonic() - detection_started
+            frame_seconds = observed_at - read_started
+            if max(detection_seconds, frame_seconds) >= .5 and observed_at - last_slow_log >= 10:
+                await _log(game, f"找车采样较慢，本轮取帧及画面准备 {frame_seconds:.2f} 秒，"
+                                 f"车辆识别 {detection_seconds:.2f} 秒，车辆候选 {len(candidates)} 个")
+                last_slow_log = observed_at
+            if car is not None:
+                last_car_seen_at = observed_at
+            elif observed_at - last_car_seen_at >= POLICE_NO_CAR_SECONDS:
+                stop_reason = f"连续 {POLICE_NO_CAR_SECONDS:.0f} 秒未确认可接近的警车"
+                break
             if party.is_wiped:
                 await safe_abort(game, "overworld_v2_party_wiped", "取车时已确认全队倒下",
                                  state={"hp": minimum_hp, "slot": party.active_slot, "decisions": decisions, "knockbacks": unconfirmed_f})
@@ -1391,7 +1473,10 @@ async def _approach_police_car(game, *, attempts=None, to_camp=False):
             elif car is not None:
                 tracked_frames = 0
             elif last_car is not None and previous is not None and tracked_frames < 3:
-                car = track_cruiser(previous, pixels, last_car) or nearby_vehicle(pixels, last_car, candidates)
+                if source is None or tracked_frames >= 2:
+                    car = track_cruiser(previous, pixels, last_car)
+                if car is None and last_box is not None:
+                    car = nearby_vehicle(pixels, last_car, candidates)
                 tracked_frames += 1
             if car is not None:
                 if fresh_identity and g_at is not None:
@@ -1417,20 +1502,50 @@ async def _approach_police_car(game, *, attempts=None, to_camp=False):
                     near_since = float("-inf")
             read_options = identity is not None and (source is None or (
                 attempt % 3 == 0 and interaction_bar_visible(pixels)))
+            if low_cpu:
+                if read_options and attempt - last_scroll >= 2:
+                    direction = drive_scroll_direction(pixels)
+                    if direction is not None:
+                        await game.browser.page.mouse.wheel(0, direction)
+                        last_scroll = attempt
+                        continue
+                if skip_next_ocr or (car is not None and car.area_fraction < .065 and near_steps < 3):
+                    read_options = False
+                skip_next_ocr = False
             hits = await game.texts(INTERACT_ROI) if read_options else []
             choice = filter_drive_interaction(hits)
+            drive_ready = not at_bike and _drive_choice_ready(hits, choice, car=identity)
+            if low_cpu and read_options and time.monotonic() - observed_at >= .5 and not drive_ready:
+                # An officer or a new vehicle may have arrived during OCR. Recheck
+                # the live scene and allow one visual-only decision before trying it again.
+                skip_next_ocr = True
+                continue
             choice_text = choice.texts
             decision = {"seconds": round(elapsed, 2), "box": car.bbox if car else None, "interactions": choice_text,
                         "selected_drive": False, "near_own_vehicle": at_bike}
             decisions.append(decision)
-            if not at_bike and _drive_choice_ready(hits, choice, car=identity):
+            if drive_ready:
                 # OCR can finish after the officer has taken the F slot.
                 frame = await game.frame(fresh=True)
-                decision["selected_drive"] = selected_drive_row(reference(frame))
+                fresh_pixels = reference(frame)
+                await check_health(read_party_vitality(fresh_pixels), frame)
+                decision["selected_drive"] = selected_drive_row(fresh_pixels)
                 if not decision["selected_drive"]:
                     last_hits = await game.texts(INTERACT_ROI)
                     if not _drive_choice_ready(last_hits, filter_drive_interaction(last_hits), car=identity):
                         continue
+                    if low_cpu:
+                        # The OCR fallback must still describe the current menu. A changed
+                        # menu after a slow second read goes back through vehicle detection.
+                        latest = await game.frame(fresh=True)
+                        latest_pixels = reference(latest)
+                        await check_health(read_party_vitality(latest_pixels), latest)
+                        x, y, w, h = DOOR_TILE
+                        if not np.array_equal(fresh_pixels[y:y+h, x:x+w], latest_pixels[y:y+h, x:x+w]):
+                            if not selected_drive_row(latest_pixels):
+                                skip_next_ocr = True
+                                continue
+                        frame = latest
                 result = await enter(decision, frame, started + elapsed)
                 if result:
                     return result
@@ -1485,6 +1600,22 @@ async def _approach_police_car(game, *, attempts=None, to_camp=False):
                     sector_samples.append(pixels)
                     await asyncio.sleep(.12)
                     continue
+                if scout_lock is not None or last_box is not None:
+                    if front_step == 4:
+                        stop_reason = "已回正并复核前方和两侧，仍未重新确认刚才的警车"
+                        break
+                    if front_step == 0:
+                        front_view = pixels
+                        front_side = last_side if last_box else (-1 if scout_lock[0].center[0] < .5 else 1)
+                    side = (front_side, -front_side, -front_side, front_side)[front_step]
+                    returning = front_step in (1, 3)
+                    front_step += 1
+                    decision.update(turn=side * 15, return_to_front=returning)
+                    await _log(game, "向原先正面回看" if returning else "原地小幅扫视 15°，复核刚才的警车")
+                    next_frame = await _scan_road_sector(game, pixels, side, 15, check_health=check_health,
+                                                         return_view=front_view if returning else None)
+                    sector_samples.clear()
+                    continue
                 if last_box is None:
                     last_side = patrol_indicator_side(pixels) or last_side
                 if scan_count >= 10:
@@ -1494,7 +1625,7 @@ async def _approach_police_car(game, *, attempts=None, to_camp=False):
                 decision.update(turn=last_side * 45, lost=misses)
                 # A camera-only turn clears the visual tracker but preserves proximity.
                 last_car = previous = None
-                after_turn = await _scan_road_sector(game, pixels, last_side, 45)
+                after_turn = await _scan_road_sector(game, pixels, last_side, 45, check_health=check_health)
                 turned = reference(after_turn)
                 section = road_cross_section(turned)
                 key = _along_road_key(pixels, turned, section, (scan_count//3) % 2)
@@ -1510,6 +1641,8 @@ async def _approach_police_car(game, *, attempts=None, to_camp=False):
                 scan_count += 1
                 continue
             misses = 0
+            front_step = 0
+            front_view = None
             road_step = None
             sector_samples.clear()
             scan_count = 0
@@ -1574,13 +1707,13 @@ async def _approach_police_car(game, *, attempts=None, to_camp=False):
                     if not walk_after_scan and rear_move is None and wrong_way and abs(offset) > .06 and abs(offset) > abs(previous_door["x"]-.5)+.025:
                         last_side = 1 if offset > 0 else -1
                         decision["turn"] = last_side * min(30, abs(offset)*76)
-                        next_frame = await _scan_road_sector(game, pixels, last_side, abs(decision["turn"]), cruiser=car)
+                        next_frame = await _scan_road_sector(game, pixels, last_side, abs(decision["turn"]), cruiser=car, check_health=check_health)
                         continue
             if abs(offset) > .05:
                 last_side = 1 if offset > 0 else -1
             if not walk_after_scan and not clipped_side and rear_move is None and passed_car and abs(offset) > .26:
                 decision["turn"] = last_side * min(30, abs(offset)*76)
-                next_frame = await _scan_road_sector(game, pixels, last_side, abs(decision["turn"]), cruiser=car)
+                next_frame = await _scan_road_sector(game, pixels, last_side, abs(decision["turn"]), cruiser=car, check_health=check_health)
                 continue
             if choice.drive_hit and attempt - last_scroll >= 2:
                 selected_key = next((h for h in hits if normalized_text(h.text).lower() == "f" and h.score >= .7), None)
@@ -1604,7 +1737,7 @@ async def _approach_police_car(game, *, attempts=None, to_camp=False):
                                 and (x <= .035 or x+width >= .965))
             if not walk_after_scan and not clipped_side and not near_screen_edge and rear_move is None and abs(offset) > (.29 if car.area_fraction >= .04 else .16):
                 decision["turn"] = last_side * min(30, abs(offset)*76)
-                next_frame = await _scan_road_sector(game, pixels, last_side, abs(decision["turn"]), cruiser=car)
+                next_frame = await _scan_road_sector(game, pixels, last_side, abs(decision["turn"]), cruiser=car, check_health=check_health)
                 continue
             if stalled >= 2:
                 # Back clear of the body before changing the approach angle.

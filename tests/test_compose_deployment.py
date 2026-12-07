@@ -14,6 +14,7 @@ def test_standalone_compose_single_file_config(tmp_path):
     root = Path(__file__).resolve().parents[1]
     shutil.copyfile(root / "compose.yaml", tmp_path / "compose.yaml")
     env = {k: v for k, v in os.environ.items() if not k.startswith("COMPOSE_")}
+    env.pop("CLOUD_NTE_OCR_PROFILE", None)
     # Historical host settings must not silently replace the values in the deployment file.
     env.update(CLOUD_NTE_PORT="19321", CLOUD_NTE_AUTH_ENABLED="false")
     result = subprocess.run(

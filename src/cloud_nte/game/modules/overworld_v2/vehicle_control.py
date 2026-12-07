@@ -123,7 +123,8 @@ async def _capture_parked_failure_map(game, label: str, position: Point | None):
 async def stop_if_driver_in_danger(game, frame, point, *, blocked_reason=None, repeated_contact=False):
     """Let the car escape an isolated hit; record sustained fire while barely moving."""
     pixels = reference(frame)
-    large = getattr(game, "gate_crossing_only", False) and large_cruiser_hit(pixels)
+    slow = point is not None and cruiser_speed_band(pixels) in ("zero", "1-9")
+    large = (getattr(game, "gate_crossing_only", False) or slow) and large_cruiser_hit(pixels)
     hit = large or driver_damage_number(pixels)
     prior = getattr(game, "police_last_vehicle_hit", None)
     now = time.monotonic()
@@ -133,11 +134,11 @@ async def stop_if_driver_in_danger(game, frame, point, *, blocked_reason=None, r
         return False
     if large and point is not None:
         impacts = [(at, p) for at, p in getattr(game, "gate_large_impacts", []) if now - at <= 20.]
-        if prior is None or now - prior[0] >= 1.25:
+        if not impacts or now - impacts[-1][0] >= 1.25:
             impacts.append((now, point))
         game.gate_large_impacts = impacts
         stationary_hits = len(impacts) >= 2 and distance(impacts[-2][1], point) <= .012
-        if (len(impacts) >= 3 or stationary_hits) and cruiser_speed_band(pixels) in ("zero", "1-9"):
+        if (len(impacts) >= 3 or stationary_hits) and slow:
             blocked_reason = "低速下连续遭受大额车损"
     if hit and point is not None:
         game.police_last_vehicle_hit = (now, point)
