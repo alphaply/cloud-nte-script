@@ -44,6 +44,7 @@ from cloud_nte.game.modules.overworld_v2.vision import (
     TIME_DIAL_OCR_ROI,
     TIME_TITLE_ROI,
     WANTED_BANNER_ROI,
+    beside_rear_wheel,
     bike_offset,
     clock_target_point,
     detect_exit_confirm,
@@ -68,6 +69,7 @@ from cloud_nte.game.modules.overworld_v2.vision import (
     positive_police_speed,
     read_party_vitality,
     rear_plate_visible,
+    recover_unboxed_body,
     road_cross_section,
     road_geometry,
     road_view_changed,
@@ -121,6 +123,7 @@ from .vehicle_control import (
 POLICE_ROUND_TARGET_SECONDS = 20 * 60
 POLICE_ACCEPTANCE_LIMIT_SECONDS = 30 * 60
 POLICE_NO_CAR_SECONDS = 60.
+POLICE_BODY_REFERENCE_SECONDS = 15.
 POLICE_BOARDING_LIMIT_SECONDS = 120.
 
 SURVEY_STAGES = (
@@ -1251,6 +1254,7 @@ async def _approach_police_car(game, *, attempts=None, to_camp=False):
     token = time.time_ns()
     last_car = previous = lock_evidence = None
     scout_lock = getattr(game, "police_scout_lock", None)
+    body_reference = scout_lock
     game.police_scout_lock = None
     game.police_car_after_scan = None
     if scout_lock and time.monotonic() - scout_lock[2] <= 2.:
@@ -1296,6 +1300,9 @@ async def _approach_police_car(game, *, attempts=None, to_camp=False):
     front_view = None
     front_step = 0
     front_side = last_side
+    front_watch_until = 0.
+    first_walk = True
+    rear_wheel_steps = 0
     low_cpu = getattr(game.ctx, "ocr_profile", "balanced") == "low_cpu"
     initial_hp = getattr(game, "police_approach_hp", None)
     pickup_slot = pickup_member(game)[0]
@@ -1432,10 +1439,12 @@ async def _approach_police_car(game, *, attempts=None, to_camp=False):
                 if low_cpu and local_track and candidates:
                     car = None
                     local_track = False
-            if (car is None and scout_lock and last_box is None and front_step == 0
-                    and observed_at - scout_lock[2] <= STAR_TO_STEALTH_SECONDS):
-                car = match_scouted_body(scout_lock[1], scout_lock[0], pixels, candidates)
+            recent_body = body_reference is not None and observed_at - body_reference[2] <= POLICE_BODY_REFERENCE_SECONDS
+            body_match = None
+            if car is None and recent_body and last_box is None and front_step == 0 and candidates:
+                car = match_scouted_body(body_reference[1], body_reference[0], pixels, candidates)
                 if car is not None:
+                    body_match = "scout"
                     await _log(game, "已在当前画面对上刚才警车的两侧车身，直接靠车")
             if car is None:
                 car = find_cruiser(pixels, candidates)
@@ -1447,6 +1456,20 @@ async def _approach_police_car(game, *, attempts=None, to_camp=False):
                         break
                 front_search = scout_lock is not None or last_box is not None
                 sector_done = len(sector_samples) >= 3 or (not candidates and not front_search)
+            if car is None and recent_body and last_box is not None:
+                anchor, anchor_pixels, _ = body_reference
+                if candidates:
+                    car = match_scouted_body(anchor_pixels, anchor, pixels, candidates)
+                else:
+                    car = recover_unboxed_body(anchor_pixels, anchor, pixels)
+                if car is not None:
+                    body_match = "candidate_flanks" if candidates else "visible_flanks"
+                    if misses:
+                        await _log(game, "已用最近确认的两侧车身找回当前车位，继续靠门")
+            if car is not None and not local_track and body_match is None:
+                # Keep this independently identified frame across short tracking losses.
+                # A template match must not prolong the lifetime of its own reference.
+                body_reference = (car, pixels, getattr(frame, "captured_at", observed_at))
             detection_seconds = time.monotonic() - detection_started
             frame_seconds = observed_at - read_started
             if max(detection_seconds, frame_seconds) >= .5 and observed_at - last_slow_log >= 10:
@@ -1481,6 +1504,7 @@ async def _approach_police_car(game, *, attempts=None, to_camp=False):
             if car is not None:
                 if fresh_identity and g_at is not None:
                     milestones.setdefault("g_to_lock_seconds", round(started+elapsed-g_at, 3))
+                last_box = car.bbox
                 if lock_evidence is None:
                     lock_evidence = await game.capture_evidence(f"police_{token}_lock", frame=frame, required=True)
                     await _log(game, f"已识别警车，车框 {car.bbox}")
@@ -1524,6 +1548,8 @@ async def _approach_police_car(game, *, attempts=None, to_camp=False):
             decision = {"seconds": round(elapsed, 2), "box": car.bbox if car else None, "interactions": choice_text,
                         "selected_drive": False, "near_own_vehicle": at_bike}
             decisions.append(decision)
+            if body_match:
+                decision["body_match"] = body_match
             if drive_ready:
                 # OCR can finish after the officer has taken the F slot.
                 frame = await game.frame(fresh=True)
@@ -1556,6 +1582,33 @@ async def _approach_police_car(game, *, attempts=None, to_camp=False):
                 g_recasts += 1
                 decision["g_recast"] = True
                 await _log(game, "G 隐身图标已就绪，已补按 G")
+            wheel_car = car if car is not None else (body_reference[0] if recent_body and last_box else None)
+            if (wheel_car is not None and rear_wheel_steps < 3 and not at_bike
+                    and sum(c.area_fraction >= .025 for c in candidates) <= 1
+                    and (not candidates or car is not None or nearby_vehicle(pixels, wheel_car, candidates) is not None)
+                    and beside_rear_wheel(pixels, wheel_car)):
+                rear_wheel_steps += 1
+                if car is not None:
+                    last_car, previous = car, pixels
+                # The angled bumper is visible beside the avatar. Take one step along
+                # the flank and require both lamps and the plate again for another.
+                pending_motion = previous_door = None
+                sector_samples.clear()
+                misses = stalled = 0
+                front_step = 0
+                front_view = road_step = None
+                move = ("w", .24)
+                decision.update(rear_wheel_step=rear_wheel_steps, moves=[move])
+                since_lock_walk += move[1]
+                await _log(game, "已在后轮旁，沿车身按 W 0.24 秒靠近前门")
+                first_walk = False
+                sample = await _walk_to_locked_door(ctl, [move], source)
+                if sample is not None:
+                    decision.update(selected_drive=True, during_approach=True)
+                    result = await enter(decision, sample, sample.captured_at)
+                    if result:
+                        return result
+                continue
             if car is None:
                 pending_motion = None
                 rear_flank = None
@@ -1602,6 +1655,10 @@ async def _approach_police_car(game, *, attempts=None, to_camp=False):
                     continue
                 if scout_lock is not None or last_box is not None:
                     if front_step == 4:
+                        if observed_at < front_watch_until:
+                            sector_samples = (sector_samples + [pixels])[-3:]
+                            await asyncio.sleep(.15)
+                            continue
                         stop_reason = "已回正并复核前方和两侧，仍未重新确认刚才的警车"
                         break
                     if front_step == 0:
@@ -1614,6 +1671,9 @@ async def _approach_police_car(game, *, attempts=None, to_camp=False):
                     await _log(game, "向原先正面回看" if returning else "原地小幅扫视 15°，复核刚才的警车")
                     next_frame = await _scan_road_sector(game, pixels, side, 15, check_health=check_health,
                                                          return_view=front_view if returning else None)
+                    if front_step == 4 and last_box is not None:
+                        front_watch_until = time.monotonic() + 2.
+                        await _log(game, "已回到正面，原地复核新车框和车门交互")
                     sector_samples.clear()
                     continue
                 if last_box is None:
@@ -1646,7 +1706,6 @@ async def _approach_police_car(game, *, attempts=None, to_camp=False):
             road_step = None
             sector_samples.clear()
             scan_count = 0
-            last_box = car.bbox
             last_car, previous = car, pixels
             offset = car.center[0] - .5
             walk_after_scan = scanned_car is not None
@@ -1805,7 +1864,9 @@ async def _approach_police_car(game, *, attempts=None, to_camp=False):
                 motion_start = pixels
                 executed = "、".join(f"{key.upper()} {duration:.2f} 秒" for key, duration in moves)
                 action = "从后轮沿车侧走向前门" if decision.get("rear_corner") else ("沿车身找门" if "flank" in decision else "靠车")
-                await _log(game, f"{action}已执行 {executed} 并松键，正在核对新画面")
+                prefix = "首次靠车，" if first_walk else ""
+                await _log(game, f"{prefix}{action}已执行 {executed} 并松键，正在核对新画面")
+                first_walk = False
             await asyncio.sleep(.10)
         heading = _minimap_heading_deg(pixels)
         await safe_abort(game, "overworld_v2_boarding_failed", stop_reason,

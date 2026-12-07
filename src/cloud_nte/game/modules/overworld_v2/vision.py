@@ -5,7 +5,7 @@ from __future__ import annotations
 import math
 import os
 import re
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from functools import lru_cache
 from pathlib import Path
 from typing import Sequence
@@ -986,6 +986,45 @@ def rear_plate_visible(pixels, car):
     return False
 
 
+def beside_rear_wheel(pixels, car):
+    """Recognize the angled rear panel when the player is already alongside the bumper."""
+    x, y, w, h = car.bbox
+    if w*h < .025 or x > .61 or x+w < .39 or y+h < .62:
+        return False
+    small = cv2.resize(pixels, (480, 270), interpolation=cv2.INTER_AREA)
+    strip = small[118:222, 18:462]
+    gray = cv2.cvtColor(strip, cv2.COLOR_BGR2GRAY)
+    template = _scene_template("police_rear_quarter_right.png")
+    matches = []
+    for scale in (.72, .86, 1., 1.18, 1.40):
+        right = cv2.resize(template, None, fx=scale, fy=scale)
+        th, tw = right.shape
+        for direction, panel in ((1, right), (-1, cv2.flip(right, 1))):
+            # The avatar must be past the inner tail lamp, on the side leading to the door.
+            inner_min, inner_max = (240-.95*tw, 240-.22*tw) if direction == 1 else (240+.22*tw, 240+.95*tw)
+            inset = tw if direction == 1 else 0
+            left = max(0, round(inner_min-inset)-18)
+            end = min(gray.shape[1], round(inner_max-inset)-18+tw)
+            if end-left < tw:
+                continue
+            scores = cv2.matchTemplate(gray[:, left:end], panel, cv2.TM_CCOEFF_NORMED)
+            _, score, _, (px, py) = cv2.minMaxLoc(scores)
+            if score < .78:
+                continue
+            px += left
+            # Require red lamps at both ends of the matched plate panel on this frame.
+            hsv = cv2.cvtColor(strip[py:py+th, px:px+tw], cv2.COLOR_BGR2HSV)
+            red = ((hsv[:,:,0] < 14) | (hsv[:,:,0] > 166)) & (hsv[:,:,1] > 95) & (hsv[:,:,2] > 105)
+            if not (red[:, :tw//4].mean() > .07 and red[:, -tw//4:].mean() > .07):
+                continue
+            # The panel and our last cruiser must still occupy the same part of the road.
+            if not y-.05 <= (118+py+th/2)/270 <= y+h+.08:
+                continue
+            if x-.18 <= (18+px+inset)/480 <= x+w+.18:
+                matches.append(direction)
+    return bool(matches) and min(matches) == max(matches)
+
+
 def front_door_landmark(pixels, car):
     """Locate the sloping front window, mirror and door badge in a confirmed cruiser."""
     body, left, top = _crop_norm(pixels, car.bbox)
@@ -1072,21 +1111,22 @@ def find_cruiser(pixels, candidates=None, previous=()):
 
 
 def nearby_vehicle(pixels, previous, candidates=None):
+    match = None
     for candidate in (vehicle_candidates(pixels) if candidates is None else candidates):
         if (.45 <= candidate.area_fraction/previous.area_fraction <= 2.5
                 and abs(candidate.center[0]-previous.center[0]) < min(.19, previous.bbox[2]*.65)
                 and abs(candidate.center[1]-previous.center[1]) < .12):
-            return candidate
-    return None
+            if match is not None:
+                return None
+            match = candidate
+    return match
 
 
 def match_scouted_body(previous, car, pixels, candidates):
     """Match both flanks of the scouted car when G or the avatar obscures its center."""
-    nearby = [candidate for candidate in candidates
-              if nearby_vehicle(pixels, car, [candidate]) is not None]
-    if len(nearby) != 1:
+    candidate = nearby_vehicle(pixels, car, candidates)
+    if candidate is None:
         return None
-    candidate = nearby[0]
 
     def gray_body(frame, box):
         crop, _, _ = _crop_norm(frame, box)
@@ -1102,6 +1142,56 @@ def match_scouted_body(previous, car, pixels, candidates):
         if cv2.matchTemplate(search, patch, cv2.TM_CCOEFF_NORMED).max() < .80:
             return None
     return candidate
+
+
+def recover_unboxed_body(previous, car, pixels):
+    """Locate both textured flanks together near a recently identified cruiser."""
+    x, y, w, h = car.bbox
+    if x < 0 or y < 0 or x+w > 1.001 or y+h > 1.001:
+        return None
+    old, _, _ = _crop_norm(previous, car.bbox)
+    width, height = round(w*480), round(h*270)
+    if width < 40 or height < 24:
+        return None
+    body = cv2.resize(cv2.cvtColor(old, cv2.COLOR_BGR2GRAY), (width, height))
+    scene = cv2.cvtColor(cv2.resize(pixels, (480, 270)), cv2.COLOR_BGR2GRAY)
+    cx, cy = (x+w/2)*480, (y+h/2)*270
+    matches = []
+    for scale in (1., .8, 1.25, 1.55):
+        bw, bh = round(width*scale), round(height*scale)
+        left, right = max(0, round(cx-bw/2-76)), min(480-bw, round(cx-bw/2+76))
+        top, bottom = max(0, round(cy-bh/2-40)), min(270-bh, round(cy-bh/2+40))
+        if left > right or top > bottom:
+            continue
+        scaled = cv2.resize(body, (bw, bh))
+        scores = []
+        for start in (.10, .66):
+            dx, dy = round(start*bw), round(.25*bh)
+            pw, ph = round(.24*bw), round(.50*bh)
+            patch = scaled[dy:dy+ph, dx:dx+pw]
+            if patch.std() < 12:
+                break
+            search = scene[top+dy:bottom+dy+ph, left+dx:right+dx+pw]
+            scores.append(cv2.matchTemplate(search, patch, cv2.TM_CCOEFF_NORMED))
+        if len(scores) != 2:
+            continue
+        # Every score compares the two sides at the same displacement and scale.
+        joint = np.minimum(*scores)
+        for _ in range(2):
+            _, score, _, (px, py) = cv2.minMaxLoc(joint)
+            if score < .82:
+                break
+            matches.append((score, (left+px+bw/2)/480, (top+py+bh/2)/270, bw/480, bh/270))
+            rx, ry = max(1, bw//4), max(1, bh//4)
+            joint[max(0, py-ry):py+ry+1, max(0, px-rx):px+rx+1] = -1
+    if not matches:
+        return None
+    score, cx, cy, w, h = max(matches)
+    for other, ox, oy, _, _ in matches:
+        if other >= score-.04 and (abs(cx-ox) > w/4 or abs(cy-oy) > h/4):
+            return None
+    return replace(car, bbox=(cx-w/2, cy-h/2, w, h), center=(cx, cy), area_fraction=w*h,
+                   bearing_deg=(cx-.5)*70, confidence=score)
 
 
 def flashing_roof_vehicle(before, after, candidates):

@@ -2867,6 +2867,57 @@ def test_new_vehicle_in_front_invalidates_the_fast_tracker():
     assert vision.road_view_changed(before, after)
 
 
+def test_recover_unboxed_cruiser_after_walking_and_center_occlusion():
+    import cv2
+    from pathlib import Path
+    body = cv2.imread(str(Path(__file__).parent / "fixtures/overworld_v2/rear_cruiser.jpg"))
+    old, new = _blank_frame(), _blank_frame()
+    old[540:780, 900:1380] = cv2.resize(body, (480, 240))
+    car = vision.PoliceCarDetection((1140/1920, 660/1080), (900/1920, .5, .25, 240/1080),
+                                    0., .25*240/1080, .9, 0, 0, 0)
+    new[524:824, 880:1480] = cv2.resize(body, (600, 300))
+    new[:, 1100:1260] = 0
+    found = vision.recover_unboxed_body(old, car, new)
+    assert found is not None
+    assert found.center == pytest.approx((1180/1920, 674/1080), abs=.01)
+    assert found.bbox[2] == pytest.approx(600/1920, abs=.01)
+    new[:, 1260:] = 0
+    assert vision.recover_unboxed_body(old, car, new) is None
+
+
+@pytest.mark.parametrize("mirror", [False, True])
+async def test_rear_wheel_view_walks_forward_even_after_loss_of_vehicle_box(monkeypatch, mirror):
+    import cv2
+    from pathlib import Path
+    fixtures = Path(__file__).parent / "fixtures/overworld_v2"
+    wheel = cv2.imread(str(fixtures / "rear_wheel_approach.png"))
+    if mirror:
+        wheel = cv2.flip(wheel, 1)
+    initial = _blank_frame()
+    car = vision.PoliceCarDetection((.5, .60), (.36, .45, .28, .30), 0., .084, .93, 0, 0, 0)
+    assert vision.beside_rear_wheel(wheel, car)
+    assert not vision.beside_rear_wheel(cv2.cvtColor(cv2.cvtColor(wheel, cv2.COLOR_BGR2GRAY),
+                                                      cv2.COLOR_GRAY2BGR), car)
+    game = _make_fake_game()
+    game.ctx.ocr_profile = "low_cpu"
+    drive = cv2.imread(str(fixtures / "drive_off_camera.jpg"))
+    game.frame.side_effect = [SimpleNamespace(pixels=p) for p in (initial, initial, initial, initial, wheel, drive)]
+    monkeypatch.setattr(workflow, "find_cruiser", lambda p, _: car if p is initial and game.frame.await_count == 1 else None)
+    monkeypatch.setattr(workflow, "vehicle_candidates", lambda _: [])
+    monkeypatch.setattr(workflow, "bike_offset", lambda _: None)
+    monkeypatch.setattr(workflow, "read_party_vitality", lambda _: SimpleNamespace(active_slot=1, hp_fraction=1., is_wiped=False))
+    monkeypatch.setattr(workflow, "_launch_locked_cruiser", AsyncMock(return_value={"boarded":True, "f_to_throttle":.1}))
+    scan = AsyncMock()
+    monkeypatch.setattr(workflow, "_scan_road_sector", scan)
+    monkeypatch.setattr(workflow.asyncio, "sleep", AsyncMock())
+    result = await workflow._approach_police_car(game, attempts=range(1, 7))
+    assert result["decisions"][-2]["moves"] == [("w", .24)]
+    assert result["decisions"][-2]["rear_wheel_step"] == 1
+    assert result["decisions"][-2]["box"] is None
+    game.press.assert_awaited_once_with("f", settle=0)
+    scan.assert_not_awaited()
+
+
 @pytest.mark.parametrize("new_vehicle", [False, True])
 async def test_low_cpu_refreshes_detector_on_a_changed_road(monkeypatch, new_vehicle):
     game = _make_fake_game()
