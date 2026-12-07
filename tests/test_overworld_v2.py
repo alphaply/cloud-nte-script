@@ -4325,6 +4325,21 @@ async def test_close_end_on_body_with_unlit_lamps_is_skirted(monkeypatch):
     assert game.browser.input.held_log == [("a", .22)]
 
 
+async def test_blocked_front_bumper_backs_clear_before_sliding_to_door(monkeypatch):
+    from pathlib import Path
+    import cv2
+    img = cv2.imread(str(Path(__file__).parent / "fixtures/overworld_v2/blocked_front_bumper.png"))
+    game = _make_fake_game(img)
+    car = vision.PoliceCarDetection((.2474,.6997), (.0004,.4253,.4939,.5487), -17.7,.271,.9,0,0,0)
+    monkeypatch.setattr(workflow, "find_cruiser", lambda *_: car)
+    monkeypatch.setattr(workflow, "vehicle_candidates", lambda _: [car])
+    monkeypatch.setattr(workflow, "bike_offset", lambda _: None)
+    monkeypatch.setattr(workflow, "read_party_vitality", lambda _: SimpleNamespace(active_slot=1,hp_fraction=1.,is_wiped=False))
+    with pytest.raises(TaskError):
+        await workflow._approach_police_car(game, attempts=range(1,4))
+    assert game.browser.input.held_log == [("a",.16), ("a",.16), ("s",.40), ("a",.48)]
+
+
 def test_grille_only_lights_must_belong_to_one_vehicle():
     import cv2
     frame = _blank_frame()

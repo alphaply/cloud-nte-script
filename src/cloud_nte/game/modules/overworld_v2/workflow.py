@@ -1720,7 +1720,8 @@ async def _approach_police_car(game, *, attempts=None, to_camp=False):
             last_car, previous = car, pixels
             offset = car.center[0] - .5
             walk_after_scan = scanned_car is not None
-            last_at_front = False
+            if door is not None:
+                last_at_front = False
             x, y, width, height = car.bbox
             clipped_side = None
             if identity is not None and door is None and height >= .45 and y + height >= .78:
@@ -1813,7 +1814,12 @@ async def _approach_police_car(game, *, attempts=None, to_camp=False):
                 # Back clear of the body before changing the approach angle.
                 stalled = 0
                 rear_flank = None
-                if rear_move and not stealth:
+                if rear_move is None and (clipped_side or last_at_front):
+                    side = clipped_side or ("a" if offset < 0 else "d")
+                    moves = [("s", .40), (side, .48)]
+                    last_at_front = True
+                    decision["around_blocked_bumper"] = side
+                elif rear_move and not stealth:
                     side = "d" if car.center[0] < .5 else "a"
                     moves = [("s", .25), (side, .40), ("w", .62)]
                     decision["rear_escape"] = side
