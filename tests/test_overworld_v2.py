@@ -2652,13 +2652,38 @@ async def test_continuous_jump_corrects_drift_until_star(monkeypatch, lose_targe
     monkeypatch.setattr(workflow, "wanted_from_corner", lambda _: SimpleNamespace(
         stars=1, active=attack.await_count >= 2))
     monkeypatch.setattr(workflow, "melee_offset", lambda *a: (20, 0) if lose_target else None)
-    monkeypatch.setattr(workflow, "road_geometry", lambda _: (75., 6.))
+    monkeypatch.setattr(workflow, "road_geometry", lambda _: (75., 3.8))
     result = await workflow.stage_trigger_wanted(game, from_parking=False)
     assert result["stars"] == 1 and result["jump_attacks"] == 2
     assert bool(result["endpoint_corrections"]) == lose_target
     assert game.browser.input.held_log[-1][0] == "a"
     assert game.browser.input.key_downs == game.browser.input.key_ups
     source.close.assert_awaited_once()
+
+
+@pytest.mark.parametrize(("offset", "expected"), [(7.1, ["a"]), (-1., ["d"]), (3.8, [])])
+async def test_return_stops_at_calibrated_offset_on_the_right_of_white_line(monkeypatch, offset, expected):
+    game = _make_fake_game()
+    monkeypatch.setattr(workflow, "road_geometry", Mock(side_effect=[None, (75., offset), (75., 3.5)]))
+    monkeypatch.setattr(workflow.asyncio, "sleep", AsyncMock())
+    result = await workflow._return_from_feiniao(game, "offset", "npc_attack", {}, 25, 1)
+    assert result["road_corrections"] == len(expected)
+    assert result["road_offset"] == (3.5 if expected else offset)
+    assert game.browser.input.key_downs == game.browser.input.key_ups == expected
+    assert result["road_scene"]
+
+
+async def test_return_cannot_claim_position_on_wrong_side_of_white_line(monkeypatch):
+    game = _make_fake_game()
+    monkeypatch.setattr(workflow, "road_geometry", lambda _: (75., -3.5))
+    monkeypatch.setattr(workflow.asyncio, "sleep", AsyncMock())
+    clear = AsyncMock(return_value={"wanted_cleared":True})
+    monkeypatch.setattr(workflow, "stage_clear_wanted_via_tutorial", clear)
+    with pytest.raises(TaskError) as exc:
+        await workflow._return_from_feiniao(game, "offset", "npc_attack", {}, 25, 1)
+    assert exc.value.details["scene"] and exc.value.details["recovery"]["wanted_cleared"]
+    assert game.browser.input.key_downs == game.browser.input.key_ups == ["d"]*4
+    clear.assert_awaited_once()
 
 
 def test_suspect_car_and_other_selected_actions_block_f():

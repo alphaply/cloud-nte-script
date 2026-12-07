@@ -631,6 +631,9 @@ async def _turn_camera_deg(game, delta_deg: float) -> None:
 
 
 STAR_TO_STEALTH_SECONDS = 15.0
+# Calibrated at the fixed pickup approach: feet immediately right of the dashed stripe.
+PICKUP_ROAD_OFFSET = 3.5
+PICKUP_ROAD_TOLERANCE = 1.5
 CAMP_WALK = (("w", 16.4), ("d", .43), ("w", .51))
 
 
@@ -837,40 +840,52 @@ async def _return_from_feiniao(game, token, method, npc, count, stars):
     road_at = time.monotonic()
     star = await game.capture_evidence(f"police_{token}_one_star", frame=star_frame, required=True)
     await asyncio.sleep(.18)
-    pixels = reference(await game.frame(fresh=True))
-    road = road_geometry(pixels)
-    for _ in range(4):
-        # Read ground to either side of the feet. A roadside guardrail can
-        # overlap the center stripe on the minimap while we are still on grass.
-        ground = cv2.cvtColor(pixels[772:874, 760:1160], cv2.COLOR_BGR2HSV)
-        grass = cv2.inRange(ground, (30, 50, 35), (90, 255, 255)).mean() > 110
-        if road is None or (abs(road[1]) <= 4 and not grass):
+    previous_video = None
+    corrections = 0
+    road = None
+    aligned = False
+    for _ in range(8):
+        frame = await game.frame(fresh=True)
+        pixels = reference(frame)
+        number = getattr(frame, "video_frames", None)
+        fresh = number is None or number != previous_video
+        previous_video = number
+        road = road_geometry(pixels) if fresh else None
+        if road is not None:
+            ground = cv2.cvtColor(pixels[772:874, 760:1160], cv2.COLOR_BGR2HSV)
+            grass = cv2.inRange(ground, (30, 50, 35), (90, 255, 255)).mean() > 110
+            error = road[1] - PICKUP_ROAD_OFFSET
+            if abs(error) <= PICKUP_ROAD_TOLERANCE and not grass:
+                aligned = True
+                break
+        if corrections >= 4 or time.monotonic() - getattr(game, "police_star_at", road_at) >= 12.5:
             break
-        if time.monotonic() - getattr(game, "police_star_at", road_at) >= 11:
-            break
-        if grass and road[1] < -4:
-            break  # Already on the far shoulder.
-        key = "a" if grass or road[1] > 0 else "d"
-        seconds = .45 if grass else min(.45, abs(road[1]) * .045)
-        await ctl.key_down(key)
-        try:
-            if grass:
-                await ctl.hold("Space", .08)
-            await asyncio.sleep(seconds)
-        finally:
-            await ctl.key_up(key)
-        road_at = time.monotonic()
-        await asyncio.sleep(.12)
-        pixels = reference(await game.frame(fresh=True))
-        road = road_geometry(pixels)
-    if road is not None:
-        await _log(game, f"回公路完成，小地图距中心线 {road[1]:+.1f} 像素")
-    if road is None or abs(road[1]) > 17:
-        await safe_abort(game, "overworld_v2_return_road_missing", "返回公路后未确认路肩",
-                         state={"road": road, "npc": npc, "star": star})
+        if road is not None:
+            key = "a" if error > 0 else "d"
+            seconds = .45 if grass else min(.45, max(.14, abs(error)*.055))
+            await _log(game, f"白线站位偏移 {road[1]:+.1f}，按 {key.upper()} {seconds:.2f} 秒微调")
+            await ctl.key_down(key)
+            try:
+                if grass:
+                    await ctl.hold("Space", .08)
+                await asyncio.sleep(seconds)
+            finally:
+                await ctl.key_up(key)
+            corrections += 1
+            road_at = time.monotonic()
+        await asyncio.sleep(.18)
+    scene = await game.capture_evidence(f"police_{token}_road_position", frame=frame, required=True)
+    if not aligned:
+        await ctl.release()
+        await _log(game, "未确认白线偏右站位，已松键并保存现场，进入试用消星")
+        recovery = await stage_clear_wanted_via_tutorial(game, from_wanted_road=True)
+        raise TaskError("overworld_v2_return_road_missing", "未确认白线偏右站位",
+                        details={"road": road, "scene": scene, "star": star, "recovery": recovery})
+    await _log(game, f"白线偏右站位已确认，小地图距中心线 {road[1]:+.1f} 像素")
     game.police_road_at = road_at
     return {"method": method, "endpoint_corrections": [], "npc": npc, "star": star, "jump_attacks": count, "stars": stars,
-            "at_road": True, "road_axis": road[0], "road_offset": road[1]}
+            "at_road": True, "road_axis": road[0], "road_offset": road[1], "road_scene": scene,
+            "road_corrections": corrections}
 
 
 def _drive_choice_ready(hits, choice, *, car):
@@ -1915,7 +1930,8 @@ async def pickup_with_retries(game, attempt, limit, save_failure):
             return await attempt()
         except TaskError as error:
             if error.code not in {"overworld_v2_boarding_failed", "overworld_v2_boarding_damage",
-                                  "overworld_v2_camera_stalled", "overworld_v2_detention"} or error.details.get("driver_evidence"):
+                                  "overworld_v2_camera_stalled", "overworld_v2_detention",
+                                  "overworld_v2_return_road_missing"} or error.details.get("driver_evidence"):
                 raise
             recovery = error.details.get("recovery") or {}
             detention = error.details.get("detention") or {}
