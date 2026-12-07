@@ -47,10 +47,12 @@ from cloud_nte.game.modules.overworld_v2.vision import (
     beside_rear_wheel,
     bike_offset,
     clock_target_point,
+    close_front_fender_side,
     detect_exit_confirm,
     detect_tutorial_screen,
     detect_wanted_state,
     drive_scroll_direction,
+    facing_close_bumper,
     filter_drive_interaction,
     find_cruiser,
     flashing_roof_vehicle,
@@ -1303,6 +1305,11 @@ async def _approach_police_car(game, *, attempts=None, to_camp=False):
     front_watch_until = 0.
     first_walk = True
     rear_wheel_steps = 0
+    bumper_side = None
+    fender_steps = 0
+    last_at_front = False
+    bumper_steps = 0
+    bumper_seen_at = float("-inf")
     low_cpu = getattr(game.ctx, "ocr_profile", "balanced") == "low_cpu"
     initial_hp = getattr(game, "police_approach_hp", None)
     pickup_slot = pickup_member(game)[0]
@@ -1583,26 +1590,67 @@ async def _approach_police_car(game, *, attempts=None, to_camp=False):
                 decision["g_recast"] = True
                 await _log(game, "G 隐身图标已就绪，已补按 G")
             wheel_car = car if car is not None else (body_reference[0] if recent_body and last_box else None)
-            if (wheel_car is not None and rear_wheel_steps < 3 and not at_bike
-                    and sum(c.area_fraction >= .025 for c in candidates) <= 1
-                    and (not candidates or car is not None or nearby_vehicle(pixels, wheel_car, candidates) is not None)
-                    and beside_rear_wheel(pixels, wheel_car)):
+            door = front_door_landmark(pixels, car) if car is not None else None
+            clear_view = (wheel_car is not None and not at_bike and sum(c.area_fraction >= .025 for c in candidates) <= 1
+                          and (not candidates or car is not None or nearby_vehicle(pixels, wheel_car, candidates) is not None))
+            direct_door = door is not None and door.get("feature") == "front_window_and_door"
+            close_move = None
+            grille_visible = clear_view and car is not None and not direct_door and facing_close_bumper(pixels, car)
+            fender_side = (close_front_fender_side(pixels, wheel_car)
+                           if clear_view and not grille_visible and not direct_door else None)
+            if grille_visible:
+                bumper_seen_at = observed_at
+            bumper_across_path = False
+            if clear_view and car is not None and bumper_side and door is None:
+                x, y, w, h = car.bbox
+                bumper_across_path = (x+.15*w < .5 < x+.85*w and w*h >= .085 and y+h >= .76
+                                      and w*pixels.shape[1] <= 2.25*h*pixels.shape[0])
+            if fender_side:
+                if fender_steps >= 4:
+                    stop_reason = "已沿车头向前门短移四次，仍停在前保险杠旁"
+                    break
+                fender_steps += 1
+                bumper_side = None
+                bumper_steps = 0
+                close_move = (fender_side, .20)
+                decision["front_fender"] = fender_side
+                await _log(game, f"已贴近车头，沿引擎盖按 {fender_side.upper()} 0.20 秒靠向前门")
+            elif grille_visible or bumper_across_path:
+                fender_steps = 0
+                if not grille_visible and observed_at-bumper_seen_at < 1.2:
+                    await asyncio.sleep(.12)
+                    continue
+                if bumper_side is None:
+                    bumper_side = "a" if car.center[0] >= .5 else "d"
+                if bumper_steps >= 4:
+                    stop_reason = "已沿近侧横移四次，车头仍挡在角色正前方"
+                    break
+                bumper_steps += 1
+                close_move = (bumper_side, .22)
+                decision["front_bumper_step"] = bumper_steps
+                await _log(game, f"车头正对角色，按 {bumper_side.upper()} 0.22 秒绕向车侧")
+            elif bumper_side and car is not None:
+                bumper_side = None
+                bumper_steps = 0
+            if close_move is None and clear_view and not direct_door and rear_wheel_steps < 3 and beside_rear_wheel(pixels, wheel_car):
                 rear_wheel_steps += 1
+                fender_steps = 0
+                close_move = ("w", .24)
+                decision["rear_wheel_step"] = rear_wheel_steps
+                await _log(game, "已在后轮旁，沿车身按 W 0.24 秒靠近前门")
+            if close_move is not None:
+                last_at_front = bool(fender_side or bumper_side)
                 if car is not None:
                     last_car, previous = car, pixels
-                # The angled bumper is visible beside the avatar. Take one step along
-                # the flank and require both lamps and the plate again for another.
                 pending_motion = previous_door = None
                 sector_samples.clear()
                 misses = stalled = 0
                 front_step = 0
                 front_view = road_step = None
-                move = ("w", .24)
-                decision.update(rear_wheel_step=rear_wheel_steps, moves=[move])
-                since_lock_walk += move[1]
-                await _log(game, "已在后轮旁，沿车身按 W 0.24 秒靠近前门")
+                decision["moves"] = [close_move]
+                since_lock_walk += close_move[1]
                 first_walk = False
-                sample = await _walk_to_locked_door(ctl, [move], source)
+                sample = await _walk_to_locked_door(ctl, [close_move], source)
                 if sample is not None:
                     decision.update(selected_drive=True, during_approach=True)
                     result = await enter(decision, sample, sample.captured_at)
@@ -1617,7 +1665,7 @@ async def _approach_police_car(game, *, attempts=None, to_camp=False):
                     lost += 1
                 misses += 1
                 near_steps = 0
-                if misses <= 2 and last_car is not None and elapsed-near_since < 4 and identity is not None and not at_bike:
+                if misses <= 2 and not last_at_front and last_car is not None and elapsed-near_since < 4 and identity is not None and not at_bike:
                     offset = last_car.center[0] - .5
                     if last_car.area_fraction >= .025:
                         last_target = previous_door["x"]-.5 if previous_door else offset
@@ -1707,9 +1755,10 @@ async def _approach_police_car(game, *, attempts=None, to_camp=False):
             sector_samples.clear()
             scan_count = 0
             last_car, previous = car, pixels
+            last_at_front = False
+            fender_steps = 0
             offset = car.center[0] - .5
             walk_after_scan = scanned_car is not None
-            door = front_door_landmark(pixels, car)
             x, y, width, height = car.bbox
             clipped_side = None
             if identity is not None and door is None and height >= .45 and y + height >= .78:
@@ -1816,6 +1865,12 @@ async def _approach_police_car(game, *, attempts=None, to_camp=False):
             elif clipped_side:
                 moves = [(clipped_side, .16)]
                 decision["clipped_side"] = clipped_side
+            elif (not side_visible and identity is not None and car.area_fraction >= .085 and y+height >= .76
+                  and x+.15*width < .5 < x+.85*width):
+                # A close end-on body still blocks W even if the lamps are dark.
+                side = "a" if car.center[0] >= .5 else "d"
+                moves = [(side, .22)]
+                decision["around_vehicle_end"] = side
             elif not side_visible and y+height < .80 and car.area_fraction >= .025 and abs(offset) > .14:
                 moves = [("a" if offset < 0 else "d", .22), ("w", .36)]
             elif not side_visible and abs(offset) <= .14 and y+height < .80:

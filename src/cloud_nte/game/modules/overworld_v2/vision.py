@@ -636,7 +636,7 @@ def vehicle_candidates(
     return [v for _, v in sorted(candidates, key=lambda pair: pair[0], reverse=True)]
 
 
-def _grille_strobes(hsv):
+def _grille_strobes(hsv, *, central=False):
     """Paired, horizontally aligned red and blue lamps embedded in a dark grille."""
     h, w = hsv.shape[:2]
     lo, hi = int(h * .27), int(h * .77)
@@ -660,7 +660,51 @@ def _grille_strobes(hsv):
         return False
     reds = lamps((0,145,185), (13,255,255))
     return any(.025*w <= abs(bx-rx) <= .26*w and abs(by-ry) <= max(3, .035*h)
+               and (not central or (.32*w <= (bx+rx)/2 <= .68*w and lo+(by+ry)/2 >= .46*h))
                for bx, by in blues for rx, ry in reds)
+
+
+def facing_close_bumper(pixels, car):
+    """Require a close central bumper across the player's path and lights in its grille."""
+    x, y, w, h = car.bbox
+    if (w*h < .085 or y+h < .76 or not x+.15*w < .5 < x+.85*w
+            or w*pixels.shape[1] > 2.25*h*pixels.shape[0]):
+        return False
+    body, _, _ = _crop_norm(pixels, car.bbox)
+    small = cv2.resize(body, (256, max(1, round(256*body.shape[0]/body.shape[1]))), interpolation=cv2.INTER_AREA)
+    return _grille_strobes(cv2.cvtColor(small, cv2.COLOR_BGR2HSV), central=True)
+
+
+def close_front_fender_side(pixels, car):
+    """Read which side the hood extends to from the amber marker on a dark fender."""
+    x, y, w, h = car.bbox
+    if w*h < .075 or y+h < .76:
+        return None
+    small = cv2.resize(pixels, (480, 270), interpolation=cv2.INTER_AREA)
+    hsv = cv2.cvtColor(small, cv2.COLOR_BGR2HSV)
+    amber = cv2.inRange(hsv[159:244], (3, 95, 110), (18, 255, 255))
+    contours, _ = cv2.findContours(amber, cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_SIMPLE)
+    sides = set()
+    for contour in contours:
+        left, top, width, height = cv2.boundingRect(contour)
+        if not (16 <= width <= 66 and 2.5 <= width/height <= 7 and cv2.contourArea(contour) >= .45*width*height):
+            continue
+        cx, top = left+width//2, top+159
+        if not (x-.05 <= cx/480 <= x+w+.05 and y <= top/270 <= y+h+.05 and .8*width < abs(cx-240) < 4.2*width):
+            continue
+        if np.median(hsv[top+height:top+height+7, left:left+width, 2]) > 115:
+            continue
+        band = hsv[top-round(1.15*width):top-round(.65*width)]
+        pale = (band[:,:,1] < 56) & (band[:,:,2] > 140)
+        if pale[:,left:left+width].mean() < .65:
+            continue
+        # The silver hood continues behind the marker and ends towards the grille.
+        inward = 1 if cx < 240 else -1
+        outer = min(468, max(0, cx-inward*round(1.55*width)-6))
+        inner = min(468, max(0, cx+inward*round(1.55*width)-6))
+        if pale[:,outer:outer+12].mean() > .65 and pale[:,inner:inner+12].mean() < .25:
+            sides.add("a" if cx < 240 else "d")
+    return sides.pop() if len(sides) == 1 else None
 
 
 def detect_police_car_yolo(pixels: np.ndarray, *, candidates=None) -> PoliceCarDetection | None:
