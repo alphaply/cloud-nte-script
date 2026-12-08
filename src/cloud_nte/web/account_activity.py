@@ -117,6 +117,7 @@ def activity_summary(db, account, *, now=None, weeks=8):
             "audited_rows": sum(len(item.get("material_audits") or {}) for item in rounds),
         }
     observations, receipts_seen = {}, set()
+    weekly_incentives = {}
     # Ordinary logs can expire. These compact events are retained by the controller.
     rows = db.execute(
         select(RunEvent, Run.status)
@@ -141,6 +142,13 @@ def activity_summary(db, account, *, now=None, weeks=8):
             except ValidationError:
                 continue
             if read.observed_at > now:
+                continue
+            if read.resource == "tycoon_incentive":
+                date = game_day(read.observed_at, config)
+                first = date - timedelta(days=date.weekday())
+                previous = weekly_incentives.get(first)
+                if date in days and (previous is None or read.observed_at >= previous["observed_at"]):
+                    weekly_incentives[first] = {**read.model_dump(), "run_id": event.run_id}
                 continue
             previous = observations.get(read.resource)
             if previous is None or read.observed_at >= previous[0].observed_at:
@@ -231,6 +239,7 @@ def activity_summary(db, account, *, now=None, weeks=8):
         history.append(
             {
                 "week_start": first.isoformat(),
+                "tycoon_incentive": weekly_incentives.get(first),
                 "starts_at": day_start(first, config),
                 "ends_at": day_start(first + timedelta(days=7), config),
                 "totals": {key: sum(row[key] for row in entries) for key in TOTAL_KEYS},

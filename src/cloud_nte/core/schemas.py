@@ -111,14 +111,19 @@ class EventView(BaseModel):
 
 
 class ResourceObservation(StrictModel):
-    resource: Literal["stamina", "weekly_remaining", "vitality", "activity"]
-    value: int = Field(ge=0, le=3000, strict=True)
-    capacity: int = Field(gt=0, le=3000, strict=True)
+    resource: Literal["stamina", "weekly_remaining", "vitality", "activity", "tycoon_incentive"]
+    value: int = Field(ge=0, le=999_999_999, strict=True)
+    capacity: int = Field(gt=0, le=999_999_999, strict=True)
     source: str = Field(min_length=1, max_length=80)
     observed_at: float = Field(gt=0, allow_inf_nan=False)
 
     @model_validator(mode="after")
     def valid_capacity(self):
+        if self.resource == "tycoon_incentive":
+            if self.value > self.capacity:
+                raise ValueError("激励金进度超过本期上限")
+        elif max(self.value, self.capacity) > 3000:
+            raise ValueError("资源读数超出范围")
         expected = {"weekly_remaining": 3, "vitality": 700, "activity": 100}.get(self.resource)
         if expected is not None and (self.capacity != expected or self.value > expected):
             raise ValueError("资源读数与容量不符")

@@ -7,6 +7,34 @@ from cloud_nte.planning.routine import RoutineConfig
 from cloud_nte.web.account_activity import game_day
 
 
+def test_incentive_is_latest_observation_in_selected_account_and_week(client, account):
+    from cloud_nte.web.account_activity import day_start
+    from datetime import timedelta
+
+    now = time.time()
+    with client.app.state.sessions.begin() as db:
+        owner = db.get(Account, account["id"])
+        config = RoutineConfig.model_validate(owner.routine_config or {})
+        today = game_day(now, config)
+        monday = day_start(today - timedelta(days=today.weekday()), config)
+        run = Run(account_id=owner.id, task_id="daily_routine", params={}, status="partial")
+        db.add(run)
+        db.flush()
+        for at, value, uid in [(monday - 1, 990000, owner.expected_uid),
+                               (monday, 20000, owner.expected_uid),
+                               (now, 36000, owner.expected_uid), (now, 36000, owner.expected_uid),
+                               (now, 88000, "other")]:
+            db.add(RunEvent(run_id=run.id, created_at=at, message="账户资源读数", details={
+                "account_uid": uid, "account_observation": {
+                    "resource": "tycoon_incentive", "source": "volleyball_placement",
+                    "observed_at": at, "value": value, "capacity": 1150000,
+                }}))
+    weeks = client.get(f"/api/v1/accounts/{account['id']}/statistics").json()["weeks"]
+    assert weeks[0]["tycoon_incentive"]["value"] == 36000
+    assert weeks[1]["tycoon_incentive"]["value"] == 990000
+    assert weeks[2]["tycoon_incentive"] is None
+
+
 def test_daily_statistics_use_account_journals_and_deduplicate_final_steps(client, account):
     at = time.time()
     with client.app.state.sessions.begin() as db:

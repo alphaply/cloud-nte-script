@@ -10,6 +10,7 @@ from cloud_nte.game.common.exit_dialog import ExitDialog
 from cloud_nte.game.common.results import complete
 from cloud_nte.game.common.visual import normalized_text
 from cloud_nte.game.modules.daily.leisure import open_leisure
+from cloud_nte.game.modules.daily.tycoon import observe_incentive
 from cloud_nte.game.modules.volleyball.roster import (
     DEFAULT_NAMES, DEFAULT_PLAYERS, locate_pair, observe_players, roster_path,
 )
@@ -103,6 +104,7 @@ async def volleyball_open(game, config=None):
     await game.wait_text("排球之星", TITLE, contains=True, timeout=8)
     await game.wait_text("新秀赛事", CARDS, timeout=6)
     await game.wait_text("周常联赛", CARDS, timeout=6)
+    await observe_incentive(game, "volleyball_hub")
     return {"activity": "排球之星", "panel_confirmed": True}
 
 
@@ -1058,6 +1060,8 @@ async def volleyball(
             message = f"排球已结算 {rounds} 局"
             if weekly and stop_reason == "weekly_finished":
                 completion = completion or await weekly_completion(game)
+                if completion in WEEK_PLACEMENTS.values():
+                    await observe_incentive(game, "volleyball_placement")
                 evidence = await game.capture_evidence(
                     "weekly_full_finished", fresh=False, required=weekly_diagnostics is not None
                 )

@@ -11,6 +11,7 @@ from cloud_nte.game.common.results import StepResult, complete
 from cloud_nte.game.common.visual import normalized_text
 from cloud_nte.game.modules.daily.fountain import remember_skip_today
 from cloud_nte.game.modules.daily.leisure import open_leisure
+from cloud_nte.game.modules.daily.tycoon import observe_incentive
 from cloud_nte.game.modules.heist.routes import vision
 from cloud_nte.game.modules.heist.routes.browser import BrowserHeist, StageReached
 from cloud_nte.game.modules.heist.routes.HeistPathB import HeistPathB
@@ -398,6 +399,7 @@ async def extract(game):
         amount = settlement_amount(await game.texts(region))
         if amount is not None:
             rewards[name] = amount
+    await observe_incentive(game, "heist_settlement")
     try:
         await asyncio.sleep(1)
         await game.wait_map(timeout=600)

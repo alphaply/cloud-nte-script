@@ -69,6 +69,16 @@ class Vision:
             "cache_hit": cache_hit,
         }
 
+    def text_line(self, crop):
+        """Recognize an already located line without running the text detector."""
+        with self._ocr_lock:
+            if self._ocr is None:
+                self._ocr = self._load_ocr()
+            result = self._ocr(crop, use_det=False, use_cls=False)
+        if result.txts and len(result.txts) == 1 and result.scores is not None:
+            return result.txts[0], float(result.scores[0])
+        return "", 0.
+
     def _load_ocr(self):
         from rapidocr import RapidOCR
 
