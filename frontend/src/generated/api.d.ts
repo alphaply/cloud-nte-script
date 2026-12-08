@@ -2303,7 +2303,7 @@ export interface components {
         VolleyballConfig: {
             /**
              * Mode
-             * @default challenge
+             * @default weekly
              * @enum {string}
              */
             mode: "challenge" | "experience" | "weekly";

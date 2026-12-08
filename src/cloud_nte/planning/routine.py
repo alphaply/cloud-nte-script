@@ -141,7 +141,7 @@ class CityConfig(StrictModel):
 
 
 class VolleyballConfig(StrictModel):
-    mode: Literal["challenge", "experience", "weekly"] = "challenge"
+    mode: Literal["challenge", "experience", "weekly"] = "weekly"
     limit: Literal["matches", "minutes"] = "matches"
     matches: int = Field(default=3, ge=1, le=500)
     minutes: int = Field(default=15, ge=1, le=240)

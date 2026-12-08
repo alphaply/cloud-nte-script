@@ -70,7 +70,7 @@ function addGift() {
       <p class="helper">当前适配 1-1，优先达芙蒂尔、安魂曲、海月，其次白藏、娜娜莉、海月。</p>
     </template>
     <template v-else-if="kind==='volleyball'">
-      <label>排球玩法<NSelect v-model:value="model.volleyball.mode" :options="[{label:'自动闯关',value:'challenge'},{label:'刷经验',value:'experience'},{label:'周常联赛',value:'weekly'}]"/></label>
+      <label>排球玩法<NSelect v-model:value="model.volleyball.mode" :options="[{label:'周常联赛',value:'weekly'},{label:'自动闯关',value:'challenge'},{label:'刷经验',value:'experience'}]"/></label>
       <template v-if="model.volleyball.mode==='challenge'">
         <label>结束条件<NSelect v-model:value="model.volleyball.limit" :options="[{label:'按结算局数',value:'matches'},{label:'按运行时长',value:'minutes'}]"/></label>
         <label v-if="model.volleyball.limit==='matches'">比赛局数<NInputNumber v-model:value="model.volleyball.matches" :min="1" :max="500"/></label>

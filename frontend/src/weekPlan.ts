@@ -108,8 +108,8 @@ export function moduleSummary(module: ModuleInstance, definition?: ModuleDefinit
     }
     case 'city_vitality': return `${p.city.stage_name} · 最多 ${p.city.max_rounds} 轮`
     case 'volleyball': {
-      const v = p.volleyball
-      if (v?.mode === 'weekly') {
+      const v = p.volleyball ?? {}
+      if ((v.mode ?? 'weekly') === 'weekly') {
         const parts = [v.weekly_matches ? `周常联赛 · 最多 ${v.weekly_matches} 场` : '周常联赛 · 打完本周赛程']
         if (v.upgrade_talent) parts.push('自动提才能')
         return parts.join(' · ')

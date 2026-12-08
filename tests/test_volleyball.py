@@ -15,9 +15,11 @@ vision = pytest.importorskip("cloud_nte.game.modules.volleyball.vision")
 
 def test_independent_instances_and_roster():
     base = RoutineConfig()
-    week = ModuleInstance(kind="volleyball", params={"volleyball": {"mode": "weekly"}})
-    challenge = ModuleInstance(kind="volleyball", params={"volleyball": {"matches": 5}})
+    week = ModuleInstance(kind="volleyball")
+    challenge = ModuleInstance(kind="volleyball", params={"volleyball": {"mode": "challenge", "matches": 5}})
     assert module_config(base, week).volleyball.mode == "weekly"
+    assert module_config(base, week).volleyball.weekly_matches is None
+    assert module_config(base, challenge).volleyball.mode == "challenge"
     assert module_config(base, challenge).volleyball.matches == 5
     with pytest.raises(ValidationError):
         VolleyballConfig(players=["ab" * 10, "ab" * 10])
@@ -57,7 +59,7 @@ async def test_retries_count_and_stop_before_next_click(monkeypatch, stars, butt
     monkeypatch.setattr(
         task, "markers", lambda frame, name: [1] * stars if name == "star" else [(0.1, 0.73)]
     )
-    result = await task.volleyball(game, RoutineConfig(volleyball={"matches": 3}))
+    result = await task.volleyball(game, RoutineConfig(volleyball={"mode": "challenge", "matches": 3}))
     assert result.verified and result.details["matches"] == 3
     assert waiter.await_count == 3
     assert [call.args for call in game.tap.await_args_list] == [button, button]
