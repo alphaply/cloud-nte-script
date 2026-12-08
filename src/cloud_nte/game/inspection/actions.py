@@ -1180,6 +1180,19 @@ async def volleyball_experience_probe(game, command):
     return result
 
 
+async def volleyball_practice_talents(game, command):
+    from importlib import reload
+
+    from cloud_nte.game.modules.volleyball import roster, talent, task
+
+    reload(talent)
+    if not await game.find("球员档案", talent.ROSTER_BUTTON_ROI, fresh=True):
+        await task.volleyball_open(game)
+    return await talent.upgrade_weekly_talents(
+        game, roster.DEFAULT_PLAYERS, expected_names=roster.DEFAULT_NAMES, capture_maxed=True,
+    )
+
+
 async def volleyball_weekly_lineup(game, command):
     """Verify the weekly route and lineup without starting a league match."""
     from importlib import reload
@@ -1393,6 +1406,7 @@ HANDLERS = {
     "volleyball_weekly_group": volleyball_weekly_group,
     "volleyball_match_probe": volleyball_match_probe,
     "volleyball_weekly_lineup": volleyball_weekly_lineup,
+    "volleyball_practice_talents": volleyball_practice_talents,
     "volleyball_experience_probe": volleyball_experience_probe,
     "bagel_feed_probe": bagel_feed_probe,
     "audio_probe": audio_probe,

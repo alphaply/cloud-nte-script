@@ -718,14 +718,14 @@ async def test_move_release_pass_groups_and_spike_preemption(monkeypatch, move_d
     assert not held
     if move_during_receive:
         assert [key for key, _, _ in sent][:10] == [
-            "j", "j", "k", "a_down", "j", "a_up", "j", "j", "k", "d_down",
+            "j", "j", "j", "a_down", "j", "a_up", "j", "j", "j", "d_down",
         ]
         assert task.MOVE_HOLD <= sent[5][1] - sent[3][1] < task.MOVE_HOLD + .1
         assert sent[6][1] == pytest.approx(sent[5][1], abs=0.001)
     else:
         assert all(key in {"j", "k", "Space"} for key, _, _ in sent)
     passes = [(key, t) for key, t, _ in sent if key in {"j", "k"}]
-    assert [key for key, _ in passes[:4]] == ["j", "j", "k", "j"]
+    assert [key for key, _ in passes[:4]] == ["j", "j", "j", "j"]
     assert passes[1][1] - passes[0][1] == pytest.approx(task.RECEIVE_INTERVAL)
     assert [key for key, t, _ in sent if 6 <= t < 6.6 and not key.endswith("_up")] == ["Space"]
 
@@ -1020,11 +1020,14 @@ async def test_open_talent_tab_confirms_selected_fill():
 async def test_talent_upgrade_counts_confirmed_cost_once(monkeypatch, after):
     from cloud_nte.game.modules.volleyball import talent
 
+    monkeypatch.setattr(talent, "select_talent_row", AsyncMock())
     monkeypatch.setattr(talent, "open_talent_tab", AsyncMock())
     monkeypatch.setattr(talent, "selected_portraits", lambda *_: {})
     monkeypatch.setattr(talent, "roster_path", lambda *args: None)
     monkeypatch.setattr(talent, "_find_player_with_scroll", AsyncMock(return_value=(0.93, 0.2)))
     monkeypatch.setattr(talent, "asyncio", SimpleNamespace(sleep=AsyncMock()))
+
+    modal_counts = iter(["1", after, after, after, after])
 
     async def texts(region, **kwargs):
         if region == talent.MODAL_STATS_ROI:
@@ -1032,7 +1035,7 @@ async def test_talent_upgrade_counts_confirmed_cost_once(monkeypatch, after):
                 SimpleNamespace(text=stat, x=0.62, y=0.38 + i * 0.05)
                 for i, stat in enumerate(talent.TALENT_PRIORITY)
             ]
-        return [SimpleNamespace(text="1" if region == talent.ARCHIVE_BREAD_ROI else after, x=0.82)]
+        return [SimpleNamespace(text="1" if region == talent.ARCHIVE_BREAD_ROI else next(modal_counts), x=0.82)]
 
     game = SimpleNamespace(
         ctx=SimpleNamespace(log=Mock(), expected_uid="test"),
@@ -1052,3 +1055,16 @@ async def test_talent_upgrade_counts_confirmed_cost_once(monkeypatch, after):
         with pytest.raises(TaskError, match="未确认余额"):
             await talent.upgrade_weekly_talents(game, ["lead", "partner"])
     assert [call.args[0] for call in game.click_text.await_args_list].count("确认提升") == 1
+
+
+@pytest.mark.parametrize("height", [720, 1080])
+def test_talent_row_requires_its_own_selected_radio(height):
+    import numpy as np
+    from cloud_nte.game.modules.volleyball.talent import talent_row_selected
+
+    width = height * 16 // 9
+    frame = np.full((height, width, 3), 48, np.uint8)
+    cv2.circle(frame, (round(width * .502), round(height * .62)), round(height * .008),
+               (121, 58, 228), -1)
+    assert talent_row_selected(frame, .62)
+    assert not talent_row_selected(frame, .55)

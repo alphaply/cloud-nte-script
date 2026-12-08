@@ -53,7 +53,7 @@ PASS_INTERVAL = 0.50
 MOVE_HOLD = 0.60
 RECEIVE_INTERVAL = 0.12
 RECEIVE_DIRECTIONS = ("a", "d", "w", "s")
-RECEIVE_PASSES = ("j", "j", "k")
+RECEIVE_BURST_COUNT = 3
 EXIT_CHECK_INTERVAL = 0.25
 POLL_INTERVAL = 0.065
 UNCHANGED_POLL_INTERVAL = 0.015
@@ -521,9 +521,9 @@ async def play_rally(game, repeat, inputs, sampler=None):
                         await receive("j")
                         move_contact = None
                 elif burst_index is not None and now >= next_at:
-                    next_at = await receive(RECEIVE_PASSES[burst_index], released_at=released_at)
+                    next_at = await receive("j", released_at=released_at)
                     burst_index += 1
-                    if burst_index == len(RECEIVE_PASSES):
+                    if burst_index == RECEIVE_BURST_COUNT:
                         burst_index = None
                         next_at = time.monotonic()
                 elif burst_index is None and now >= next_at:
@@ -553,7 +553,7 @@ async def play_rally(game, repeat, inputs, sampler=None):
             await controls.key_up(moving)
 
     game.ctx.log(
-        f"排球回合按键：击球 J/K 共 {passes} 次，扣球 K 共 {spikes} 次，方向键长按完成 {moves} 段"
+        f"排球回合按键：接传 J 共 {passes} 次，扣球 K 共 {spikes} 次，方向键长按完成 {moves} 段"
         f"（采样均值 {sampler.mean_latency_ms:.1f}ms）"
     )
 

@@ -3,8 +3,9 @@
 import asyncio
 import base64
 import re
+from pathlib import Path
 
-from cloud_nte.game.modules.volleyball.roster import roster_path, selected_portraits
+from cloud_nte.game.modules.volleyball.roster import DEFAULT_PLAYERS, roster_path, selected_portraits
 from cloud_nte.runtime.browser import TaskError
 
 TALENT_PRIORITY = ("扣球", "发球", "接球", "传球", "救球", "拦网")
@@ -55,7 +56,12 @@ def locate_archive_player(frame, saved_roster, player_key) -> tuple[float, float
     encoded = saved_roster.get(player_key)
     if not encoded or not isinstance(frame, np.ndarray) or frame.size == 0:
         return None
-    face = cv2.imdecode(np.frombuffer(base64.b64decode(encoded), np.uint8), cv2.IMREAD_COLOR)
+    if player_key == DEFAULT_PLAYERS[1]:
+        # Canhong uses a different pose in the archive and the match picker.
+        asset = Path(__file__).with_name("assets") / "archive_canhong.png"
+        face = cv2.imdecode(np.fromfile(asset, dtype=np.uint8), cv2.IMREAD_COLOR)
+    else:
+        face = cv2.imdecode(np.frombuffer(base64.b64decode(encoded), np.uint8), cv2.IMREAD_COLOR)
     if face is None:
         return None
     height, width = frame.shape[:2]
@@ -67,7 +73,7 @@ def locate_archive_player(frame, saved_roster, player_key) -> tuple[float, float
 
     core = face[7:33, 7:33]
     best_score, best_point = 0.0, None
-    for factor in (0.85, 1.0, 1.15):
+    for factor in (0.75, 0.85, 1.0, 1.15):
         size = max(12, round(0.044 * height * factor))
         if size > strip.shape[0] or size > strip.shape[1]:
             continue
@@ -88,13 +94,13 @@ async def _find_player_with_scroll(game, saved_roster, player_key):
     if point := locate_archive_player(frame, saved_roster, player_key):
         return point
     for _ in range(2):
-        await game.scroll(600, x=0.95, y=0.50)
+        await game.drag((0.955, 0.785), (0.955, 0.195))
         await asyncio.sleep(0.35)
         frame = (await game.frame(fresh=True)).pixels
         if point := locate_archive_player(frame, saved_roster, player_key):
             return point
     for _ in range(3):
-        await game.scroll(-600, x=0.95, y=0.50)
+        await game.drag((0.955, 0.195), (0.955, 0.785))
         await asyncio.sleep(0.35)
         frame = (await game.frame(fresh=True)).pixels
         if point := locate_archive_player(frame, saved_roster, player_key):
@@ -133,7 +139,25 @@ async def open_talent_tab(game):
     raise TaskError("volleyball_talent_tab_unknown", "点击后未确认「球员才能」页签已选中")
 
 
-async def upgrade_weekly_talents(game, selected_players, *, expected_names=()) -> dict:
+def talent_row_selected(frame, y):
+    # Each available row has a radio button to the left of its label.
+    h, w = frame.shape[:2]
+    dot = frame[round((y - .009) * h):round((y + .009) * h), round(.497 * w):round(.507 * w)].astype("int16")
+    blue, green, red = dot[..., 0], dot[..., 1], dot[..., 2]
+    return bool(dot.size and ((red - blue > 18) & (red - green > 45)).mean() > .12)
+
+
+async def select_talent_row(game, stat):
+    for _ in range(2):
+        if talent_row_selected((await game.frame(fresh=True)).pixels, stat.y):
+            return
+        await game.tap(.502, stat.y, settle=.4)
+        if talent_row_selected((await game.frame(fresh=True)).pixels, stat.y):
+            return
+    raise TaskError("volleyball_talent_unselected", f"「{stat.text}」未选中，未提交提升")
+
+
+async def upgrade_weekly_talents(game, selected_players, *, expected_names=(), capture_maxed=False) -> dict:
     """Upgrade non-maxed talents for configured weekly players using available bread."""
     selected = list(selected_players or ())
     if not selected:
@@ -147,8 +171,6 @@ async def upgrade_weekly_talents(game, selected_players, *, expected_names=()) -
 
     await open_talent_tab(game)
     bread = parse_bread_count(await game.texts(ARCHIVE_BREAD_ROI, fresh=True))
-    if bread is None:
-        raise TaskError("volleyball_bread_unknown", "未读到球员档案的才能面包余额")
     if bread == 0:
         game.ctx.log("周赛才能提升：才能面包为 0，跳过才能提升")
         await game.press("Escape")
@@ -159,19 +181,26 @@ async def upgrade_weekly_talents(game, selected_players, *, expected_names=()) -
     upgraded = 0
     changes = []
     for index, player_key in enumerate(selected):
-        if bread <= 0:
+        if bread == 0:
             break
         point = await _find_player_with_scroll(game, saved_roster, player_key)
         if not point:
             raise TaskError("volleyball_player_missing", "未在球员档案识别到指定球员")
         await game.tap(*point, settle=0.4)
-        if expected_names:
-            await game.wait_text(
-                expected_names[index], (0.59, 0.10, 0.23, 0.10), contains=True, timeout=5
-            )
         await open_talent_tab(game)
         await game.click_text("提升才能", UPGRADE_BUTTON_ROI, timeout=8)
         await game.wait_text("才能提升", MODAL_TITLE_ROI, contains=True, timeout=8)
+        if expected_names:
+            name = expected_names[index].strip("「」")
+            labels = [expected_names[index], name]
+            name_area = (.21, .21, .25, .10)
+            if not await game.find(labels, name_area, fresh=True):
+                found = await game.find(labels)
+                if not (found and .21 <= found.x <= .46 and .21 <= found.y <= .31):
+                    await game.wait_text(labels, name_area, timeout=5)
+        bread = parse_bread_count(await game.texts(MODAL_BREAD_ROI, fresh=True))
+        if bread is None:
+            raise TaskError("volleyball_bread_unknown", "未读到「才能提升」弹窗的才能面包余额")
         while bread > 0:
             hits = await game.texts(MODAL_STATS_ROI, fresh=True)
             labels = {hit.text.strip() for hit in hits}
@@ -182,8 +211,10 @@ async def upgrade_weekly_talents(game, selected_players, *, expected_names=()) -
             stat = pick_next_talent_stat(hits)
             if stat is None:
                 game.ctx.log(f"周赛才能提升：球员 {player_key[:8]} 全部才能已满")
+                if capture_maxed:
+                    await game.capture_evidence(f"talent_max_{player_key}", fresh=False, required=True)
                 break
-            await game.tap(stat.x, stat.y, settle=0.25)
+            await select_talent_row(game, stat)
             await game.click_text("确认提升", MODAL_CONFIRM_ROI, timeout=6, settle=0.6)
             for _ in range(4):
                 # The archive balance may be visible when the confirmation closes the modal.
