@@ -1249,14 +1249,17 @@ async def volleyball_weekly_group(game, command):
         "repeat_receive_pass": True, "upgrade_talent": command.get("upgrade_talent", False),
     })
     settings = config.volleyball
-    if len(settings.override_players) != 2 or len(names) != 2 or len(set(names)) != 2:
+    if not settings.override_players and not names:
+        names = list(roster.DEFAULT_NAMES)
+    elif len(settings.override_players) != 2 or len(names) != 2 or len(set(names)) != 2:
         raise ValueError("小组赛验收需要两名球员的头像和姓名")
     for module in (vision, roster, talent, task):
         reload(module)
     diagnostics = {"results": []}
     result = await stoppable_action(
         game,
-        task.volleyball(game, config, expected_weekly_names=names, weekly_diagnostics=diagnostics),
+        task.volleyball(game, config, expected_weekly_names=names, weekly_diagnostics=diagnostics,
+                        resume_current_match=command.get("resume_current_match") is True),
         "volleyball_weekly_stopped", "已停止周常比赛诊断",
     )
     return {**asdict(result), **diagnostics}

@@ -14,6 +14,20 @@ from cloud_nte.runtime.browser import TaskError
 PROMPT = TextHit("领取纪念品", .99, .7, .55, .1, .03)
 
 
+def test_dimmed_f_key_is_a_navigation_hint_but_not_ready_to_retry():
+    from cloud_nte.game.modules.stamina.treasure import _keycap_template, interaction_key_visible
+
+    template = _keycap_template(960)
+    pixels = np.zeros((540, 960, 3), np.uint8)
+    cap = pixels[290:290 + template.shape[0], 570:570 + template.shape[1]]
+    frame = SimpleNamespace(pixels=pixels)
+    cap[:] = template[:, :, None]
+    assert interaction_key_visible(frame, ready_row=.55)
+    cap[:] //= 2
+    assert interaction_key_visible(frame)
+    assert not interaction_key_visible(frame, ready_row=.55)
+
+
 @pytest.mark.parametrize("reverse", [False, True])
 def test_morphix_center_direction_checks_floor_between_character_and_center(reverse):
     from cloud_nte.game.modules.stamina.weekly_reward import _morphix_center_direction
@@ -547,6 +561,8 @@ async def test_missed_domain_f_retries_in_place_only_on_same_cleared_prompt(
     monkeypatch, title, currency, cleared, still_prompt, expected,
 ):
     game, controls, _ = frame_sequence(monkeypatch, ["prompt", "prompt"])
+    monkeypatch.setattr(nav, "interaction_key_visible", lambda frame, **kw: still_prompt)
+    monkeypatch.setattr(nav, "observed_waypoints", AsyncMock(return_value=[]))
     game.wait_text = AsyncMock(side_effect=TaskError("game_page_not_recognized", "timeout"))
     def find(labels, *args, **kwargs):
         if labels == "领取奖励":
@@ -560,6 +576,19 @@ async def test_missed_domain_f_retries_in_place_only_on_same_cleared_prompt(
                                 retry_domain_prompt=True)
     assert game.press.await_args_list == [call("f", settle=.4)] * expected
     controls.key_down.assert_not_awaited()
+
+
+@pytest.mark.parametrize("late_panel,ready,expected", [(True, True, 1), (False, False, 1), (False, True, 2)])
+async def test_gray_reward_row_needs_one_step_and_new_evidence(monkeypatch, late_panel, ready, expected):
+    game, controls, _ = frame_sequence(monkeypatch, ["prompt"] * 3)
+    controls.hold = AsyncMock()
+    game.find.side_effect = lambda label, *a, **kw: label == "领取奖励" and game.current.index == 2 and late_panel
+    game.wait_text = AsyncMock(side_effect=TaskError("game_page_not_recognized", "timeout"))
+    monkeypatch.setattr(nav, "observed_waypoints", AsyncMock(return_value=[SimpleNamespace(x=.51, y=.45)]))
+    monkeypatch.setattr(nav, "interaction_key_visible", lambda frame, **kw: frame.index == 2 and ready)
+    await nav.open_reward_panel(game, PROMPT, read_prompt=AsyncMock(return_value=PROMPT), retry_domain_prompt=True)
+    controls.hold.assert_awaited_once_with("w", .16)
+    assert game.press.await_count == expected
 
 
 def test_distances_give_faster_near_target_stop():

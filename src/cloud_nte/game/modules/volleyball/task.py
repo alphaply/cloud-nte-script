@@ -69,6 +69,11 @@ async def leave_settlement(game):
 
 async def return_from_match(game, stop_reason):
     await leave_settlement(game)
+    if stop_reason == "weekly_finished":
+        # The placement banner waits for a click even when Escape is sent.
+        placement = await game.find(list(WEEK_PLACEMENTS), WEEK_RESULT_TITLE, fresh=True)
+        if placement and await game.find(["世界积分", "周赛奖励"], WEEK_RESULT_REWARDS, contains=True):
+            await game.tap(placement.x, placement.y, settle=.8)
     if stop_reason == "minutes":
         frame = (await game.frame(fresh=True)).pixels
         if markers(frame, "exit_1") or markers(frame, "exit_2"):
@@ -533,7 +538,12 @@ async def play_rally(game, repeat, inputs, sampler=None):
             await asyncio.sleep(min(POLL_INTERVAL, remaining) if remaining > 0 else POLL_INTERVAL)
             sample = await _wait_state(sampler)
             if sample is None:
-                raise TaskError("volleyball_video_stalled", "比赛画面未更新，停止发送按键")
+                if moving and inputs.move_during_receive:
+                    await controls.key_up(moving)
+                moving = move_contact = spike_due_at = None
+                sample = await _wait_state(sampler, timeout=3)
+                if sample is None:
+                    raise TaskError("volleyball_video_stalled", "比赛画面未更新，已松键并等待新帧")
             state = sample
 
     finally:
@@ -601,6 +611,14 @@ async def wait_for_play(game, *, weekly, after_result=False, allow_picker=False,
     until = started + 45
     picked = False
     advanced = set()
+    last_page = "等待开场"
+
+    def advanced_from(key, page):
+        nonlocal until, last_page
+        advanced.add(key)
+        last_page = page
+        until = time.monotonic() + 45
+
     while time.monotonic() < until:
         frame = (await game.frame(fresh=True)).pixels
         if skip_clicks and await game.find("是否跳过", (0.25, 0.32, 0.50, 0.22), contains=True):
@@ -646,6 +664,10 @@ async def wait_for_play(game, *, weekly, after_result=False, allow_picker=False,
             await game.tap(restart_hits[0][0], restart_hits[0][1])
             continue
         elif weekly:
+            start_button = markers(frame, "wc_start")
+            if start_button and markers(frame, "empty_player"):
+                game.ctx.log("周赛已到本场阵容页，准备选择两名球员")
+                return "lineup"
             if await weekly_completion(game):
                 return "finished"
             promotion = await game.find("晋级冠军赛", WEEK_PROMOTION, contains=True)
@@ -653,7 +675,7 @@ async def wait_for_play(game, *, weekly, after_result=False, allow_picker=False,
                 if "promotion" not in advanced:
                     await game.capture_evidence("weekly_championship_promotion", fresh=False, required=True)
                     await game.tap(promotion.x, promotion.y)
-                    advanced.add("promotion")
+                    advanced_from("promotion", "晋级冠军赛")
                 await asyncio.sleep(0.3)
                 continue
             continuation = await game.find("继续比赛", WEEK_STAGE_BUTTON)
@@ -669,20 +691,20 @@ async def wait_for_play(game, *, weekly, after_result=False, allow_picker=False,
                         await park_pointer(game)
                         await game.tap(continuation.x, continuation.y)
                         game.ctx.log(f"周常阶段结算「{stage.text}」：已点击继续比赛")
-                        advanced.add(boundary)
+                        advanced_from(boundary, stage.text)
                     await asyncio.sleep(0.3)
                     continue
-            if markers(frame, "wc_start") and await game.find(
+            if start_button and await game.find(
                 "冠军赛", WEEK_CHAMPIONSHIP_HEADER, contains=True
             ) and await game.find("获得冠军", (0.37, 0.16, 0.25, 0.13)):
                 if "championship_bracket" not in advanced:
                     start = await game.wait_text("开始比赛", WEEK_STAGE_BUTTON, timeout=5)
                     await game.capture_evidence("weekly_championship_bracket", fresh=False, required=True)
                     await game.tap(start.x, start.y)
-                    advanced.add("championship_bracket")
+                    advanced_from("championship_bracket", "冠军赛对阵表")
                 await asyncio.sleep(0.3)
                 continue
-            if markers(frame, "wc_start"):
+            if start_button:
                 return "lineup"
             if (
                 after_result
@@ -690,7 +712,7 @@ async def wait_for_play(game, *, weekly, after_result=False, allow_picker=False,
                 and await game.find("赛程进度", (0.07, 0.22, 0.3, 0.19))
             ):
                 await open_week_schedule(game)
-                advanced.add("schedule")
+                advanced_from("schedule", "赛程进度")
                 continue
             if after_result:
                 prompt = await game.find(
@@ -702,7 +724,8 @@ async def wait_for_play(game, *, weekly, after_result=False, allow_picker=False,
                     advanced.add(prompt.text)
                     await game.tap(prompt.x, prompt.y)
         await asyncio.sleep(0.3)
-    raise TaskError("volleyball_start_unknown", "开赛后未确认比赛画面，已停止并保留现场")
+    raise TaskError("volleyball_start_unknown", f"排球转场超时，最后确认阶段「{last_page}」",
+                    details={"last_page": last_page})
 
 
 async def park_pointer(game):
@@ -862,7 +885,8 @@ async def match_result(game, weekly, repeat, *, move_during_receive=True, diagno
 
 
 async def volleyball(
-    game, config, *, experience_probe_rounds=None, expected_weekly_names=(), weekly_diagnostics=None
+    game, config, *, experience_probe_rounds=None, expected_weekly_names=(), weekly_diagnostics=None,
+    resume_current_match=False,
 ):
     settings = config.volleyball
     weekly = settings.mode == "weekly"
@@ -873,6 +897,7 @@ async def volleyball(
         else None
     )
     rounds, stage = 0, ""
+    last_page = "排球入口"
     completion = None
     stop_reason = "weekly_finished" if weekly else settings.limit
     timer = asyncio.timeout(seconds)
@@ -883,7 +908,10 @@ async def volleyball(
                 frame = (await game.frame(fresh=True)).pixels
                 continuation = markers(frame, "wc_next")
                 completion = await weekly_completion(game)
-                if completion:
+                if resume_current_match and read_rally_hud_from_frame(frame).in_rally:
+                    state = "playing"
+                    resumed = True
+                elif completion:
                     state = "finished"
                     resumed = True
                 elif continuation and await game.find("球员经验", (0.63, 0.18, 0.36, 0.24)):
@@ -943,7 +971,9 @@ async def volleyball(
                             f"weekly_full_{rounds + 1}_fixture", required=True
                         )
                 if state == "lineup":
+                    last_page = "本场阵容"
                     await start_weekly(game, players, expected_weekly_names)
+                last_page = "比赛画面"
                 repeat = not weekly or settings.repeat_receive_pass
                 if report is not None:
                     matched = await match_result(game, weekly, repeat, diagnostics=report)
@@ -952,6 +982,7 @@ async def volleyball(
                 frame, button, *extra = matched
                 match_spikes = extra[0] if extra else 0
                 rounds += 1
+                last_page = "比赛结算"
                 stars = None
                 score_text = ""
                 won = None
@@ -1048,6 +1079,7 @@ async def volleyball(
     except TaskError as exc:
         exc.details = {
             **(exc.details or {}),
+            "last_page": (exc.details or {}).get("last_page", last_page),
             "matches": rounds,
             "mode": settings.mode,
             "initial_stage": stage,

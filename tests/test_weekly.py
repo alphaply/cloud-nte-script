@@ -84,6 +84,8 @@ async def test_probe_checks_unchanged_allowance_and_no_stamina_debit(monkeypatch
     [
         (["本周领取奖励次数：0", "0/3"], 0),
         (["本周领取奖励次数：", "3/3"], 3),
+        (["本周领取奖励次数：", "1", "/", "3"], 1),
+        (["本周领取奖励次数：2/3"], 2),
         (["本周领取奖励次数：0/3", "1/3"], None),
         (["本周领取奖励次数：0/3", "0/3"], None),
         (["剩余体力", "0/3"], None),
@@ -93,13 +95,22 @@ def test_allowance_preserves_ocr_detection_boundaries(texts, expected):
     assert weekly.parse_allowance(texts) == expected
 
 
+async def test_weekly_counter_refreshes_after_a_transition(monkeypatch):
+    reads = [[], [], [TextHit("本周领取奖励次数：2/3", .99, .55, .23, .18, .016)]]
+    game = SimpleNamespace(guide=AsyncMock(), click_text=AsyncMock(), texts=AsyncMock(side_effect=reads),
+                           capture_evidence=AsyncMock())
+    monkeypatch.setattr(weekly.asyncio, "sleep", AsyncMock())
+    assert await weekly.read_allowance(game) == 2
+    assert game.texts.await_args_list[-1].kwargs.get("fresh")
+
+
 @pytest.mark.parametrize("named_tab", [True, False])
 @pytest.mark.parametrize("merged_icon", [True, False])
 async def test_untranslated_guide_counter_requires_weekly_tab(monkeypatch, named_tab, merged_icon):
     text = "<MISSING STRING TABLE ENTRY>O/3"
 
     async def hits(region, **_):
-        read = "K" + text[1:] if merged_icon and region == (.41, .195, .3, .065) else text
+        read = "K" + text[1:] if merged_icon else text
         return [TextHit(read, .97, .57, .23, .18, .016)]
 
     game = SimpleNamespace(
@@ -110,7 +121,7 @@ async def test_untranslated_guide_counter_requires_weekly_tab(monkeypatch, named
     monkeypatch.setattr(weekly.asyncio, "sleep", AsyncMock())
     if named_tab:
         assert await weekly.read_allowance(game) == 0
-        game.capture_evidence.assert_awaited_once_with("weekly_allowance")
+        game.capture_evidence.assert_awaited_once_with("weekly_allowance", fresh=False)
     else:
         with pytest.raises(TaskError, match="未进入周本"):
             await weekly.read_allowance(game)

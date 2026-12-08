@@ -190,6 +190,25 @@ async def test_fixed_quota_is_partial_and_next_invocation_uses_own_quota(farming
     assert state.stamina == 120
 
 
+@pytest.mark.parametrize("remaining,weekly,normal", [(3, 2, 0), (0, 0, 3), (None, 0, 0)])
+async def test_priority_weekly_with_partial_stamina(farming_sim, remaining, weekly, normal):
+    from cloud_nte.runtime.browser import TaskError
+
+    game, state, allowance = farming_sim
+    game.ensure_map = AsyncMock()
+    state.stamina, state.remaining = 127, remaining
+    if remaining is None:
+        allowance.side_effect = TaskError("weekly_allowance_unreadable", "次数未知")
+    targets = [FarmTarget(category="weekly", target_name="贵腐巢母", runs=3),
+               FarmTarget(category="console", target_name="钟表把戏", runs=4)]
+    result = await checklist_stamina(game, RoutineConfig(prefer_game_cultivation=False, default_targets=targets))
+    assert state.order == ["贵腐巢母"] * weekly + ["钟表把戏"] * normal
+    assert result.details["weekly_decisions"][0]["remaining"] == remaining
+    if remaining is None:
+        game.ensure_map.assert_awaited_once()
+        assert result.details["stop_reason"] == "weekly_allowance_unreadable"
+
+
 async def test_cultivation_does_not_inherit_manual_quota_and_then_runs_chain(farming_sim):
     game, state, _ = farming_sim
     state.stamina, state.cultivation = 280, 6

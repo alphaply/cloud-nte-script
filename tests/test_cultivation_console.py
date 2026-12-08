@@ -91,8 +91,10 @@ async def test_console_fallback_requires_only_weekly_and_actual_zero(
 
 async def test_unknown_allowance_does_not_spend_on_any_fallback(setup):
     setup.allowance.side_effect = TaskError("weekly_allowance_unreadable", "unknown")
-    with pytest.raises(TaskError, match="unknown"):
-        await farming.stamina(setup.game, RoutineConfig())
+    setup.game.ensure_map = AsyncMock()
+    result = await farming.stamina(setup.game, RoutineConfig())
+    assert result.status == "skipped" and result.details["stop_reason"] == "weekly_allowance_unreadable"
+    setup.game.ensure_map.assert_awaited_once()
     assert not setup.attempts
     setup.recommendation.assert_not_awaited()
 

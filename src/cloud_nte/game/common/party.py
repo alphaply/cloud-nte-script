@@ -106,16 +106,32 @@ async def open_party(game):
     game.ctx.heist_health = None
     game.ctx.combat_party = game.ctx.combat_party_slot = None
     await game.press("l", settle=.12)
-    if state := await wait_panel(game):
+    if state := await wait_panel(game, timeout=6):
         return state
-    for _ in range(2):
-        await game.phone()
-        label = await game.wait_text("编队", (.82, .64, .11, .15))
-        await game.tap(label.x, label.y-.06, settle=.12)
+    await game.phone()
+    region = (.82, .64, .11, .15)
+    label = await game.wait_text("编队", region)
+    point = (label.x, label.y - .06)
+    last_page = "手机菜单"
+    for attempt in range(2):
+        await game.tap(*point, settle=.12)
         if state := await wait_panel(game):
             return state
-    await game.capture_evidence("party_open_failed")
-    raise TaskError("party_open_failed", "未打开编队页面")
+        # A second tap is meaningful only while the same phone tile is still visible.
+        for _ in range(2):
+            label = await game.find("编队", region, fresh=True)
+            if not label or abs(label.x - point[0]) > .02 or abs(label.y - .06 - point[1]) > .02:
+                last_page = "切页中或页面未识别"
+                break
+            last_page = "手机菜单"
+        if last_page != "手机菜单" or attempt:
+            if state := await wait_panel(game, timeout=6):
+                return state
+            break
+    shot = await game.capture_evidence("party_open_failed", required=True)
+    raise TaskError("party_open_failed", f"未打开编队页面，最后识别为{last_page}",
+                    details={"tap_point": point, "last_page": last_page, "screenshot": shot,
+                             "screenshot_source": "party_open_failed"})
 
 
 async def _read_party(game, *, require_active, require_full, require_slot, slot, reuse, member_slot=None):

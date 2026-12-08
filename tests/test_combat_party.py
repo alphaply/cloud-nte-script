@@ -109,6 +109,22 @@ async def test_recovery_does_not_click_when_the_party_panel_disappears(monkeypat
     assert game.actions == []
 
 
+@pytest.mark.parametrize("observations,still_phone,taps", [
+    ([None, party.PartyPanel(4, True)], True, 1),
+    ([None, None, party.PartyPanel(4, True)], True, 2),
+    ([None, None, party.PartyPanel(4, True)], False, 1),
+])
+async def test_phone_tile_retried_only_on_a_stable_phone(monkeypatch, observations, still_phone, taps):
+    tile = SimpleNamespace(x=.868, y=.770)
+    game = SimpleNamespace(ctx=SimpleNamespace(), press=AsyncMock(), phone=AsyncMock(),
+                           wait_text=AsyncMock(return_value=tile), tap=AsyncMock(),
+                           find=AsyncMock(return_value=tile if still_phone else None))
+    monkeypatch.setattr(party, "wait_panel", AsyncMock(side_effect=observations))
+    assert await party.open_party(game) == party.PartyPanel(4, True)
+    game.phone.assert_awaited_once()
+    assert game.tap.await_count == taps
+
+
 async def test_a_lost_rail_click_retries_only_after_seeing_the_original_party(monkeypatch):
     game = PartyMenu()
     tap = game.tap

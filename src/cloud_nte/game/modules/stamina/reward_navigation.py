@@ -141,7 +141,34 @@ async def open_reward_panel(game, interaction, *, read_prompt=instance_prompt, s
     if retry_drop_visible:
         if not await asyncio.to_thread(retry_drop_visible, frame):
             return
-    elif not await game.find(["挑战成功", "挑战完成"], (.33, .15, .34, .14), score=.9):
+    elif retry_domain_prompt:
+        prompt = await read_prompt(game)
+        same = prompt and normalized_text(prompt.text) == normalized_text(confirmed.text)
+        if prompt and not same:
+            return
+        cleared = await game.find(["挑战成功", "挑战完成"], (.33, .15, .34, .14), score=.9)
+        if not (same or cleared):
+            return
+        ready = same and interaction_key_visible(frame, ready_row=prompt.y)
+        if ready and cleared:
+            await game.press("f", settle=settle)
+            return
+        markers = await observed_waypoints(game, WAYPOINT_REGION, frame=frame)
+        if len(markers) != 1:
+            return
+        marker = markers[0]
+        if not ready:
+            offset = marker.x - .5
+            side = ("d" if offset > 0 else "a") if abs(offset) > .12 else None
+            await game.browser.input.hold(near_direction(marker, side, None), .16)
+            await asyncio.sleep(.2)
+        await game.frame(fresh=True)
+        if await game.find("领取奖励", title_region) or await game.find("本性像素", (.2, .4, .6, .2), contains=True):
+            return
+        prompt = await read_prompt(game)
+        if (prompt and normalized_text(prompt.text) == normalized_text(confirmed.text)
+                and interaction_key_visible(game.current, ready_row=prompt.y)):
+            await game.press("f", settle=settle)
         return
     prompt = await read_prompt(game)
     if prompt and normalized_text(prompt.text) == normalized_text(confirmed.text):

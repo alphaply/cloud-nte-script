@@ -8,7 +8,7 @@ from datetime import datetime, timezone
 
 from cloud_nte.game.common.exit_dialog import ExitDialog
 from cloud_nte.game.common.results import complete, skip
-from cloud_nte.game.common.visual import GUIDE_DOMAIN_TABS, normalized_text
+from cloud_nte.game.common.visual import GUIDE_DOMAIN_TABS, GameFrame, normalized_text, pixel_roi
 from cloud_nte.game.modules.stamina.availability import (
     can_skip,
     record_fallback,
@@ -29,6 +29,10 @@ def parse_allowance(text: str | list[str]) -> int | None:
     matches = [
         match for item in texts for match in re.findall(r"(?<![\d.+-])([0-3])/3(?![\d.])", item)
     ]
+    if not matches:
+        # OCR sometimes splits the numerator, slash and denominator into separate boxes.
+        split = re.fullmatch(r".*本周领取奖励次数[:：]?([0-3])/3", "".join(texts))
+        return int(split[1]) if split else None
     return int(matches[0]) if len(matches) == 1 else None
 
 
@@ -37,30 +41,37 @@ async def read_allowance(game) -> int:
 
     await game.guide("domains")
     await game.click_text("异象巡礼", GUIDE_DOMAIN_TABS)
-    for attempt in range(3):
-        hits = await game.texts((0.41, 0.195, 0.3, 0.065), fresh=True)
+    region = (.41, .195, .3, .065)
+    for attempt in range(4):
+        hits = await game.texts(region, fresh=True)
         texts = [hit.text for hit in hits if hit.score >= 0.8]
         count = parse_allowance(texts)
         if count is None:
             # Some clients render an untranslated heading and OCR reads 0 as O.
             # The icon to its left can merge with the opening bracket. Read the
             # text band alone before accepting that counter on the named tab.
-            pattern = r"<?MISSINGSTRINGTABLEENTRY>([0-3O])/3"
+            pattern = r"[<K]?MISSINGSTRINGTABLEENTRY>([0-3O])/3"
             placeholder = re.fullmatch(pattern, normalized_text("".join(texts)).upper())
             if not placeholder:
                 band = await game.texts((.43, .21, .27, .042))
-                placeholder = re.fullmatch(pattern, normalized_text("".join(
-                    hit.text for hit in band if hit.score >= .85
-                )).upper())
+                band_text = [hit.text for hit in band if hit.score >= .85]
+                count = parse_allowance(band_text)
+                placeholder = re.fullmatch(pattern, normalized_text("".join(band_text)).upper())
             if placeholder and await game.find("异象巡礼", (.10, .724, .28, .083), score=.85):
                 count = int(placeholder[1].replace("O", "0"))
         if count is not None:
             observe_resource(game, "weekly_remaining", count, 3, "weekly_guide")
-            await game.capture_evidence("weekly_allowance")
+            await game.capture_evidence("weekly_allowance", fresh=False)
             return count
-        if attempt < 2:
+        if attempt < 3:
             await asyncio.sleep(.25)
-    raise TaskError("weekly_allowance_unreadable", "无法可靠读取本周领奖次数，未进入周本")
+    details = {"counter_ocr": texts}
+    frame = getattr(game, "current", None)
+    if frame is not None:
+        x, y, w, h = pixel_roi(region, frame.width, frame.height)
+        crop = GameFrame(frame.pixels[y:y+h, x:x+w], b"", w, h, frame.captured_at)
+        details["screenshot"] = await game.capture_evidence("weekly_allowance_unreadable", frame=crop, required=True)
+    raise TaskError("weekly_allowance_unreadable", "无法可靠读取本周领奖次数，未进入周本", details=details)
 
 
 async def boss_encounter(game, target_name, config):

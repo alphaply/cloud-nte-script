@@ -48,7 +48,7 @@ def clear_reward_preview(game):
 
 
 @asynccontextmanager
-async def reward_input_audit(game, result, *, allow_f, max_presses=1):
+async def reward_input_audit(game, result, *, allow_f, max_presses=1, allow_approach_step=False):
     await audit_boundary(game)
     try:
         yield
@@ -61,6 +61,13 @@ async def reward_input_audit(game, result, *, allow_f, max_presses=1):
             result["browser_audit_error"] = type(error).__name__
         else:
             result.setdefault("browser_boundary_events", []).extend(events)
+            # The domain may take one short movement after the first complete F.
+            # Keep it in the audit and exclude only that matched down/up pair.
+            keys = [(event["type"], (event.get("key") or "").lower()) for event in events]
+            if (allow_f and allow_approach_step and keys[:2] == [("keydown", "f"), ("keyup", "f")]
+                    and len(keys) >= 4 and keys[2][1] in {"w", "a", "s", "d"}
+                    and keys[2:4] == [("keydown", keys[2][1]), ("keyup", keys[2][1])]):
+                events = events[:2] + events[4:]
             invalid = [
                 event for event in events
                 if not (event["type"] in {"keydown", "keyup"} and (event.get("key") or "").lower() == "f")
@@ -93,7 +100,7 @@ async def instance_rehearsal_panel(game, info, result, allowed):
             result.update(interaction=text, last_safe_phase="reward_interaction")
             if text not in allowed:
                 raise TaskError("reward_interaction_unverified", "当前提示未确认只打开普通界域领奖弹窗")
-            async with reward_input_audit(game, result, allow_f=True, max_presses=2):
+            async with reward_input_audit(game, result, allow_f=True, max_presses=2, allow_approach_step=True):
                 await targets.open_reward_panel(game, interaction, allowed=allowed, retry_domain_prompt=True)
                 sent_f = True
                 panel = await inspect_panel(game, "domain", info)

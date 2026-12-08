@@ -728,9 +728,12 @@ async def test_move_release_pass_groups_and_spike_preemption(monkeypatch, move_d
     assert [key for key, t, _ in sent if 6 <= t < 6.6 and not key.endswith("_up")] == ["Space"]
 
 
-async def test_weekly_advances_rankings_promotion_and_bracket_before_lineup(monkeypatch):
+@pytest.mark.parametrize("delay", [.1, 25])
+async def test_weekly_advances_rankings_promotion_and_bracket_before_lineup(monkeypatch, delay):
     scene = "rankings"
     clicks = []
+    clock = [100.]
+    monkeypatch.setattr(task, "time", SimpleNamespace(monotonic=lambda: clock[0]))
     controls = {
         "rankings": {"继续比赛", "小组赛排名"},
         "promotion": {"晋级冠军赛"},
@@ -745,6 +748,7 @@ async def test_weekly_advances_rankings_promotion_and_bracket_before_lineup(monk
 
     async def tap(*point, **kwargs):
         nonlocal scene
+        clock[0] += delay
         clicks.append(scene)
         scene = {"rankings": "promotion", "promotion": "bracket", "bracket": "lineup"}[scene]
 
@@ -759,6 +763,17 @@ async def test_weekly_advances_rankings_promotion_and_bracket_before_lineup(monk
     )
     assert await task.wait_for_play(game, weekly=True, after_result=True) == "lineup"
     assert clicks == ["rankings", "promotion", "bracket"]
+
+
+async def test_return_from_weekly_placement_banner_checks_rewards_before_tapping(monkeypatch):
+    monkeypatch.setattr(task, "leave_settlement", AsyncMock())
+    banner = SimpleNamespace(x=.45, y=.38)
+    game = SimpleNamespace(find=AsyncMock(side_effect=[banner, True, banner, None]),
+                           tap=AsyncMock(), ensure_map=AsyncMock())
+    await task.return_from_match(game, "weekly_finished")
+    await task.return_from_match(game, "weekly_finished")
+    game.tap.assert_awaited_once_with(.45, .38, settle=.8)
+    assert game.ensure_map.await_count == 2
 
 
 async def test_weekly_full_continues_after_group_receipt_until_league_finishes(monkeypatch):

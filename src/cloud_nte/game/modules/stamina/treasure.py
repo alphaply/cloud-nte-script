@@ -10,6 +10,7 @@ from pathlib import Path
 from types import SimpleNamespace
 
 import cv2
+import numpy as np
 
 from cloud_nte.game.common.visual import TextHit, merge_marker_scales, normalized_text
 from cloud_nte.runtime.browser import TaskError
@@ -445,7 +446,7 @@ def _keycap_template(width):
     return cv2.resize(image, None, fx=width / 1920, fy=width / 1920)
 
 
-def interaction_key_visible(frame):
+def interaction_key_visible(frame, *, ready_row=None):
     """Cheap F-key stop hint for chest, weekly and world portals."""
     pixels = getattr(frame, "pixels", None)
     if pixels is None:
@@ -454,8 +455,16 @@ def interaction_key_visible(frame):
     template = _keycap_template(w)
     if template is None:
         return False
-    area = pixels[round(.38*h):round(.68*h), round(.54*w):round(.65*w)]
+    top, bottom = (.38, .68) if ready_row is None else (max(.38, ready_row-.035), min(.68, ready_row+.035))
+    area = pixels[round(top*h):round(bottom*h), round(.54*w):round(.65*w)]
     if area.shape[0] < template.shape[0] or area.shape[1] < template.shape[1]:
         return False
     gray = cv2.cvtColor(area, cv2.COLOR_BGR2GRAY)
-    return cv2.minMaxLoc(cv2.matchTemplate(gray, template, cv2.TM_CCOEFF_NORMED))[1] >= .77
+    _, score, _, (x, y) = cv2.minMaxLoc(cv2.matchTemplate(gray, template, cv2.TM_CCOEFF_NORMED))
+    if score < .77 or ready_row is None:
+        return score >= .77
+    # Normalized correlation also matches a dimmed F. Check the bright strokes
+    # on the same row as the recognized reward before sending a second input.
+    patch = gray[y:y + template.shape[0], x:x + template.shape[1]]
+    bright = template >= np.percentile(template, 90)
+    return float(np.median(patch[bright])) >= float(np.median(template[bright])) * .78

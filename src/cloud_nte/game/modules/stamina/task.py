@@ -46,6 +46,7 @@ async def checklist_stamina(game, config):
     completed_chain = 0
     phase = "cultivation" if config.prefer_game_cultivation else "configured"
     unaffordable = set()
+    weekly_decisions = []
 
     async def allowance():
         nonlocal remaining, allowance_week
@@ -58,12 +59,7 @@ async def checklist_stamina(game, config):
                 observed is not None
                 and game_day(observed, config).isocalendar()[:2] == current_week
             )
-            try:
-                remaining = 0 if cached.get("value") == 0 and same_week else await read_allowance(game)
-            except TaskError as error:
-                if error.code != "weekly_allowance_unreadable":
-                    raise
-                remaining = None
+            remaining = 0 if cached.get("value") == 0 and same_week else await read_allowance(game)
             allowance_week = current_week
         return remaining
 
@@ -83,7 +79,16 @@ async def checklist_stamina(game, config):
                 "weekly_receipts", {}).get(receipt_week(config), 0)
             reason = weekly_stop(config, weekday, None, confirmed, ledger.weekly_claims)
             if reason == "巡礼次数待读取":
-                reason = weekly_stop(config, weekday, await allowance(), confirmed, ledger.weekly_claims)
+                try:
+                    reason = weekly_stop(config, weekday, await allowance(), confirmed, ledger.weekly_claims)
+                except TaskError as error:
+                    if error.code == "weekly_allowance_unreadable":
+                        error.details["target_name"] = target.target_name
+                    raise
+            decision = {"target_name": target.target_name, "remaining": remaining, "reason": reason or "进入周本"}
+            weekly_decisions.append(decision)
+            count = f"{remaining}/3" if remaining is not None else "未读取"
+            game.ctx.log(f"周本「{target.target_name}」剩余次数 {count}，{decision['reason']}")
             if reason:
                 skipped.append({"target_name": target.target_name, "reason": reason})
                 return False
@@ -155,6 +160,7 @@ async def checklist_stamina(game, config):
                 "completed_count": completed_chain if requested else len(claims),
                 "stop_reason": stop_reason,
                 "weekly_skipped": skipped,
+                "weekly_decisions": weekly_decisions,
                 "cultivation_snapshot": cultivation_snapshot,
                 "phase": phase,
                 "plan": {
@@ -313,7 +319,21 @@ async def checklist_stamina(game, config):
                 stop_reason = "round_limit"
         return outcome()
     except TaskError as error:
+        if error.code == "weekly_allowance_unreadable" and "target_name" in error.details and not error.details.get("pending_claim"):
+            stop_reason = error.code
+            decision = {**error.details, "remaining": None, "reason": "次数未读清，保留体力"}
+            weekly_decisions.append(decision)
+            game.ctx.emit({"type": "log", "level": "warning", "message":
+                f"周本「{decision.get('target_name', '')}」次数未读清，保留体力并继续后续日常", "details": decision})
+            await game.ensure_map()
+            result = outcome()
+            result.status = "partial" if claims else "skipped"
+            result.verified = False
+            result.message += "，周本次数未读清，已保留体力"
+            return result
         error.details.update(
+            weekly_decisions=weekly_decisions,
+            weekly_skipped=skipped,
             claims=ledger.receipts,
             stamina_spent=ledger.spent,
             materials=material_rows,

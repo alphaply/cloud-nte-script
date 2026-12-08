@@ -167,7 +167,19 @@ async def domain_round(game, target, config, ledger):
         info["planned_portions"] = getattr(ledger, "planned_portions", 0)
         rounds = []
         while True:
-            claim = await claim_domain(game, info, ledger)
+            try:
+                claim = await claim_domain(game, info, ledger)
+            except TaskError as error:
+                if (not getattr(game.ctx, "pending_reward", None)
+                        and error.code in {"reward_prompt_lost", "treasure_unreachable", "game_page_not_recognized",
+                                           "reward_panel_unknown", "reward_cost_unreadable"}):
+                    try:
+                        shot = await game.capture_evidence("domain_reward_failed", fresh=False, required=True)
+                    except OSError:
+                        shot = None
+                    if shot:
+                        error.details.update(screenshot=shot, screenshot_source="before_domain_exit")
+                raise
             rounds.append({**claim, "combat": combat})
             if not info.pop("repeat_started", False):
                 break
@@ -248,18 +260,6 @@ async def _stamina(game, config: RoutineConfig):
         )
         if weekly_priority:
             plan = weekly_priority
-            weekly_remaining = await read_allowance(game)
-            if weekly_remaining == 0 or ledger.weekly_claims >= config.weekly.max_rewards:
-                weekly_priority_done = True
-                for target in plan.targets:
-                    skipped_weekly[target_key(target)] = {
-                        "target_name": target.target_name,
-                        "reason": "本周领奖次数已用完"
-                        if weekly_remaining == 0
-                        else "达到本次周本领奖上限",
-                        "remaining": weekly_remaining,
-                    }
-                continue
         elif fallback is None:
             if config.prefer_game_cultivation and not config.use_weekday_plan:
                 try:
@@ -290,8 +290,23 @@ async def _stamina(game, config: RoutineConfig):
             plan = fallback
         # Read the actual account every round. A zero is never persisted across
         # runs or a Monday reset, including a long job spanning that reset.
-        if not weekly_priority and any(target.category == "weekly" for target in plan.targets):
-            weekly_remaining = await read_allowance(game)
+        weekly_targets = [t.target_name for t in plan.targets if t.category == "weekly"]
+        if weekly_targets:
+            names = "、".join(weekly_targets)
+            try:
+                weekly_remaining = await read_allowance(game)
+            except TaskError as error:
+                if error.code != "weekly_allowance_unreadable":
+                    raise
+                message = f"周本「{names}」次数未读清，已保留体力"
+                game.ctx.log(message)
+                await game.ensure_map()
+                return StepResult("partial" if claims else "skipped", message, False, {
+                    **error.details, "claims": claims, "stamina_spent": ledger.spent - initial_spent,
+                    "weekly_targets": weekly_targets, "stop_reason": error.code,
+                })
+            decision = "继续下一目标" if weekly_remaining == 0 or ledger.weekly_claims >= config.weekly.max_rewards else "按计划核对周本"
+            game.ctx.log(f"周本「{names}」剩余次数 {weekly_remaining}/3，{decision}")
         candidates, pending = [], []
         for index, target in enumerate(plan.targets):
             key = target_key(target)
@@ -377,6 +392,7 @@ async def _stamina(game, config: RoutineConfig):
                     "fallbacks": fallbacks,
                     "recommended_consoles": recommendations,
                     "weekly_remaining": weekly_remaining,
+                    "weekly_skipped": list(skipped_weekly.values()),
                 }
             )
             raise
