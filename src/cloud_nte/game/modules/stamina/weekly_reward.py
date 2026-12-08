@@ -347,7 +347,7 @@ async def _reposition_for_weekly_search(game, target_name, direction_reader, fra
     return direction
 
 
-async def approach_weekly_reward(game, *, target_name=None, timeout=60, search_timeout=120):
+async def approach_weekly_reward(game, *, target_name=None, timeout=90, search_timeout=180):
     direction_reader = {"墨菲克斯": _morphix_center_direction, "讨债人": _debtor_reposition_direction}.get(target_name)
     pitch_adjustments = await _raise_debtor_view(game) if target_name == "讨债人" else 0
     previous = None
@@ -401,6 +401,8 @@ async def approach_weekly_reward(game, *, target_name=None, timeout=60, search_t
         if full_view:
             detector_reads += 1
             hit = await asyncio.to_thread(_candidate, frame, full_view=True)
+            # A new bearing can bring the drop back into the higher-resolution crop.
+            full_view = _valid_drop(hit) or _edge_drop(hit)
         # A clipped detection can recover the bearing. Approach still requires
         # a centered observation after the turn.
         edge = _edge_drop(hit)

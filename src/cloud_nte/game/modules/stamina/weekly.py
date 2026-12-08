@@ -16,6 +16,7 @@ from cloud_nte.game.modules.stamina.availability import (
     target_key,
     unavailable_targets,
 )
+from cloud_nte.game.modules.stamina.reward_trace import trace_claim
 from cloud_nte.planning.routine import FarmTarget, WeeklyConfig, resolve_plan
 from cloud_nte.runtime.browser import TaskError
 
@@ -362,31 +363,33 @@ async def weekly_round(game, target, config, ledger, before_allowance):
     claimed = None
     try:
         combat = await enter_and_fight_weekly(game, info, config, before_allowance)
-        for attempt in range(2):
-            if await panel_visible(game):
-                break
-            interaction = (
-                await approach_weekly_reward(game, timeout=45, search_timeout=45)
-                if attempt
-                else await approach_weekly_reward(game, target_name=info["target_name"])
-            )
-            try:
-                await open_reward_panel(
-                    game,
-                    interaction,
-                    read_prompt=weekly_prompt,
-                    retry_drop_visible=reward_drop_visible,
-                    allowed=SAFE_REWARD_PROMPTS.get(info["target_name"], ()),
+        async with trace_claim(game):
+            game.ctx.log("战斗结束，开始定位巡礼奖励")
+            for attempt in range(2):
+                if await panel_visible(game):
+                    break
+                interaction = (
+                    await approach_weekly_reward(game, target_name=info["target_name"], timeout=60, search_timeout=60)
+                    if attempt
+                    else await approach_weekly_reward(game, target_name=info["target_name"])
                 )
-                break
-            except TaskError as exc:
-                if exc.code != "reward_prompt_lost" or attempt == 1:
-                    raise
-                await retry_reward_position(game)
-                if hasattr(getattr(game, "ctx", None), "log"):
-                    game.ctx.log("松键后奖励交互暂时消失，重新靠近领奖")
-        await submit(game, "weekly", info, ledger, info["stamina"])
-        await game.wait_text("获得道具", (0.3, 0.15, 0.4, 0.18))
+                try:
+                    await open_reward_panel(
+                        game,
+                        interaction,
+                        read_prompt=weekly_prompt,
+                        retry_drop_visible=reward_drop_visible,
+                        allowed=SAFE_REWARD_PROMPTS.get(info["target_name"], ()),
+                    )
+                    break
+                except TaskError as exc:
+                    if exc.code != "reward_prompt_lost" or attempt == 1:
+                        raise
+                    await retry_reward_position(game)
+                    if hasattr(getattr(game, "ctx", None), "log"):
+                        game.ctx.log("松键后奖励交互暂时消失，重新靠近领奖")
+            await submit(game, "weekly", info, ledger, info["stamina"])
+            await game.wait_text("获得道具", (0.3, 0.15, 0.4, 0.18))
         after, capacity = await read_stamina(game, (0.4, 0.7, 0.4, 0.15))
         await game.click_text("退出", (0.3, 0.81, 0.25, 0.12), contains=True)
         await game.wait_map(exit_dialog=ExitDialog())

@@ -44,3 +44,16 @@ def test_low_cpu_ocr_keeps_512_detector_limit(tmp_path, monkeypatch):
         "Det.limit_side_len": 512,
         "EngineConfig.onnxruntime.intra_op_num_threads": 1,
     }
+
+def test_single_line_restores_shared_engine_stages(tmp_path):
+    import numpy as np
+
+    engine = Mock(use_det=True, use_cls=True)
+    def run(frame, *, use_det, use_cls):
+        engine.use_det, engine.use_cls = use_det, use_cls
+        return SimpleNamespace(txts=("1/3",), scores=(.99,))
+    engine.side_effect = run
+    vision = Vision(tmp_path)
+    vision._ocr = engine
+    assert vision.text_line(np.zeros((20, 80, 3), dtype=np.uint8)) == ("1/3", .99)
+    assert engine.use_det and engine.use_cls

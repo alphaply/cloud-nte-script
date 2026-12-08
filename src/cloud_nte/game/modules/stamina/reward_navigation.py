@@ -11,6 +11,7 @@ from cloud_nte.game.common.latency import StageLatencyTracker
 from cloud_nte.game.common.movement import DirectionHold, _motion_sample
 from cloud_nte.game.common.targets import turn
 from cloud_nte.game.common.visual import normalized_text
+from cloud_nte.game.modules.stamina.reward_trace import remember
 from cloud_nte.game.modules.stamina.treasure import (
     TreasureTracker,
     interaction_key_visible,
@@ -121,6 +122,7 @@ async def open_reward_panel(game, interaction, *, read_prompt=instance_prompt, s
         raise TaskError("reward_prompt_lost", "松键后奖励交互已消失，未发送 F")
     if allowed is not None and normalized_text(confirmed.text) not in allowed:
         raise TaskError("reward_interaction_unverified", "此奖励交互的费用边界待确认，未发送 F")
+    remember(game, "before_f")
     await game.press("f", settle=settle)
     if not (retry_domain_prompt or retry_drop_visible):
         return
@@ -134,6 +136,7 @@ async def open_reward_panel(game, interaction, *, read_prompt=instance_prompt, s
     # Retry only the identified F-to-open prompt, on a still-cleared arena.
     # Check all evidence on the same fresh frame immediately before the input.
     frame = await game.frame(fresh=True)
+    remember(game, "after_f", frame)
     if await game.find("领取奖励", title_region) or await game.find(
         "本性像素", (.2, .4, .6, .2), contains=True
     ):
@@ -150,19 +153,25 @@ async def open_reward_panel(game, interaction, *, read_prompt=instance_prompt, s
         if not (same or cleared):
             return
         ready = same and interaction_key_visible(frame, ready_row=prompt.y)
-        if ready and cleared:
-            await game.press("f", settle=settle)
+        if ready:
+            if cleared:
+                await game.press("f", settle=settle)
             return
-        markers = await observed_waypoints(game, WAYPOINT_REGION, frame=frame)
-        if len(markers) != 1:
-            return
-        marker = markers[0]
-        if not ready:
+        if same and cleared:
+            # Up close the pedestal marker can disappear behind the character.
+            key = "w"
+        else:
+            markers = await observed_waypoints(game, WAYPOINT_REGION, frame=frame)
+            if len(markers) != 1:
+                return
+            marker = markers[0]
             offset = marker.x - .5
             side = ("d" if offset > 0 else "a") if abs(offset) > .12 else None
-            await game.browser.input.hold(near_direction(marker, side, None), .16)
-            await asyncio.sleep(.2)
+            key = near_direction(marker, side, None)
+        await game.browser.input.hold(key, .16)
+        await asyncio.sleep(.2)
         await game.frame(fresh=True)
+        remember(game, "adjusted")
         if await game.find("领取奖励", title_region) or await game.find("本性像素", (.2, .4, .6, .2), contains=True):
             return
         prompt = await read_prompt(game)
@@ -378,6 +387,7 @@ async def approach_marker(game, locate, read_prompt, *, timeout, error_code, tra
                 capture_started = time.monotonic()
                 frame = await game.frame(fresh=True)
                 arrived = time.monotonic()
+                remember(game, "start", frame)
                 video = getattr(game, "last_video", None)
                 moving = any(hold.held for hold in holds.values())
                 if video is not None and last_video is not None and (
@@ -403,7 +413,7 @@ async def approach_marker(game, locate, read_prompt, *, timeout, error_code, tra
                 if (
                     has_bubble
                     or lost_label is not None
-                    or (not moving and arrived >= prompt_due)
+                    or (not moving and arrived >= prompt_due and (not (short_sweep and reward_sweep) or searches or misses))
                     or (misses == 1 and not short_sweep and not sweep_when_lost)
                 ):
                     if has_bubble:
@@ -411,7 +421,7 @@ async def approach_marker(game, locate, read_prompt, *, timeout, error_code, tra
                             await hold.stop()
                         decisions.append("prompt_stop")
                     hit = await read()
-                    prompt_due = time.monotonic() + (3.5 if (short_sweep or sweep_when_lost) else 1.5)
+                    prompt_due = time.monotonic() + (7 if short_sweep and reward_sweep else 3.5 if (short_sweep or sweep_when_lost) else 1.5)
                     if hit and (lost_label is None or hit.text == lost_label):
                         for hold in holds.values():
                             await hold.stop()
@@ -446,6 +456,8 @@ async def approach_marker(game, locate, read_prompt, *, timeout, error_code, tra
                 near_step_pending = False
                 last_sample = sample
                 marker = await locate(frame)
+                if marker:
+                    remember(game, "target", frame)
                 detected = time.monotonic()
                 if detected >= deadline:
                     break
@@ -553,6 +565,7 @@ async def approach_marker(game, locate, read_prompt, *, timeout, error_code, tra
                         )
 
                         mini = minimap(cv2.resize(frame.pixels, (1920, 1080)))
+                        remember(game, "search", frame)
                         if camera_search is None:
                             direction = 1 if short_sweep else search_direction
                             if shoulder_offset and last_offset is not None:
@@ -563,12 +576,12 @@ async def approach_marker(game, locate, read_prompt, *, timeout, error_code, tra
                                 mini, direction
                             )
                             camera_search.trusted = sweep_trusted
-                            if tracker is not None:
+                            if tracker is not None or reward_sweep:
                                 previous_view = _arena_features(frame.pixels)
                                 unconfirmed_turns = 0
                         else:
                             delta = camera_search.observe(mini)
-                            if tracker is not None:
+                            if tracker is not None or reward_sweep:
                                 view = _arena_features(frame.pixels)
                                 shift = _arena_shift(previous_view, view)
                                 previous_view = view
@@ -578,6 +591,16 @@ async def approach_marker(game, locate, read_prompt, *, timeout, error_code, tra
                                     confirmed = -shift * camera_search.direction >= 8
                                 unconfirmed_turns = 0 if confirmed else unconfirmed_turns + 1
                                 decisions.append("treasure_scene_shift:" + ("unknown" if shift is None else f"{shift:.0f}px"))
+                                if (reward_sweep and reward_round_turns < CameraSweep.REWARD_WIDE_STEP_LIMIT
+                                        and unconfirmed_turns >= 2 and shift is not None
+                                        and abs(shift) < 4 and (delta is None or abs(delta) < 4)):
+                                    if await _rotate_step_center(game, controls, key="d" if camera_search.direction > 0 else "a"):
+                                        unconfirmed_turns = 0
+                                        camera_search.attempts += 1
+                                        reward_round_turns += 1
+                                        decisions.append("reward_turn_recenter")
+                                        game.ctx.log("连续转镜后场景仍未移动，已短步侧转并回正镜头")
+                                        continue
                                 if unconfirmed_turns >= 2 and not camera_search.trusted:
                                     camera_search.trusted = True
                                     decisions.append("treasure_turn_unconfirmed_use_mouse")
@@ -903,7 +926,7 @@ async def approach_marker(game, locate, read_prompt, *, timeout, error_code, tra
                     details={"performance": game.treasure_navigation_performance})
 
 
-async def approach_treasure(game, *, timeout=90):
+async def approach_treasure(game, *, timeout=120):
     tracker = TreasureTracker()
 
     async def locate(frame):

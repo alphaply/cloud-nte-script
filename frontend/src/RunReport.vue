@@ -40,7 +40,12 @@ const availabilityReports=computed(()=>{
 const planLabels:Record<string,string>={cultivation:'游戏内培养计划',cultivation_console:'培养推荐空幕',weekday:'星期安排',default:'默认副本',weekly:'日常周本优先'}
 const combatReports=computed(()=>collectCombatReports(props.result,props.events))
 const categories:Record<string,string>={character_exp:'角色经验',arc_exp:'弧盘经验',coins:'甲硬币',ability:'异能升级材料',arc:'弧盘突破材料',console:'空幕',weekly:'异象巡礼',hunter:'异象追猎'}
-const evidence=computed(()=>({...props.result.input_evidence,...props.result.evidence}))
+const evidence=computed(()=>{
+  const shown=new Set((props.result.steps || []).flatMap((step:any)=>
+    (step.details?.reward_trace || []).map((shot:any)=>shot.file)))
+  return Object.fromEntries(Object.entries({...props.result.input_evidence,...props.result.evidence} as Record<string,string>)
+    .filter(([,file])=>!shown.has(file)))
+})
 const stages:Record<string,string>={before:'输入前',menu:'菜单展开',restored:'菜单收起',moved:'移动后',camera:'视角输入后',coffee_report:'收菜结果',mail_reward:'邮件奖励',activity_rewards:'活跃度奖励',battle_pass_tasks:'环期任务',battle_pass_free:'免费环期奖励',weekly_allowance:'本周领奖次数',cultivation_plan:'培养计划',game_task_failed:'停止时的游戏画面',last_game_frame:'停止时的最后画面',furniture_empty:'家具领取次数',furniture_reward:'家具奖励'}
 const stepNames:Record<string,string>={mail:'邮件',coffee:'咖啡与收菜',furniture:'家具收益',courier:'物流派遣',pearls:'珍珠贝',fountain:'许愿池',gifts:'好感赠礼',activity_rewards:'活跃度奖励',bagel:'呗果日常',stamina:'清体力',weekly:'异象巡礼',witch:'魔女之家',heist:'粉爪大劫案',overworld:'废弃演训场',overworld_v2:'锄大地 v2（警车版）',city_vitality:'店长特供'}
 function evidenceLabel(stage:string|number){
@@ -55,6 +60,7 @@ function evidenceLabel(stage:string|number){
   return key
 }
 function artifact(file:string, runId=props.runId){return apiPath(`/runs/${encodeURIComponent(runId)}/artifact?name=${encodeURIComponent(file)}`)}
+const rewardStages: Record<string,string> = {start:'开始寻找', search:'转镜寻找', target:'发现目标', before_f:'交互前', after_f:'按 F 后', adjusted:'微调后', last:'失败现场'}
 </script>
 <template>
   <section v-if="result.steps?.length" class="step-report">
@@ -62,6 +68,11 @@ function artifact(file:string, runId=props.runId){return apiPath(`/runs/${encode
     <div v-for="step in result.steps" :key="step.module_id||step.step" class="step-outcome">
       <div><b>{{step.name}}</b><NTag size="small" :type="step.status==='failed'?'error':step.status==='partial'?'warning':step.verified?'success':'default'">{{statusLabels[step.status]||step.status}}</NTag></div>
       <p>{{step.message}}</p><small><span v-if="step.finished_at">结束于 {{timeLabel(step.finished_at)}} · </span><span v-if="step.elapsed_seconds!=null">耗时 {{durationLabel(step.elapsed_seconds)}} · </span>{{step.verified?'已核对游戏状态':step.details?.reward_verified?'奖励已确认，收尾未完成':'尚未确认完成'}}<span v-if="step.code"> · {{step.code}}</span></small>
+      <details v-if="step.details?.reward_trace?.length"><summary>查看领奖失败过程（{{step.details.reward_trace.length}} 张）</summary>
+        <div class="evidence-grid"><a v-for="shot in step.details.reward_trace" :key="shot.file" :href="artifact(shot.file)" target="_blank" rel="noopener">
+          <span>{{ rewardStages[shot.phase] ?? shot.phase }}</span><img :src="artifact(shot.file)" loading="lazy" alt="领奖过程画面"/>
+        </a></div>
+      </details>
       <div v-if="step.details?.screenshot || step.details?.recovery_screenshot" class="step-shot-links">
         <template v-if="step.details?.screenshot">
           <a :href="artifact(step.details.screenshot)" target="_blank" rel="noopener">查看报错截图</a>

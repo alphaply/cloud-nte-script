@@ -423,7 +423,7 @@ async def test_claim_survives_failure_to_exit_the_completed_domain(monkeypatch):
         click_text=AsyncMock(),
         capture_evidence=AsyncMock(),
         wait_map=AsyncMock(side_effect=TaskError("map_not_ready", "退出未确认")),
-        ctx=SimpleNamespace(emit=lambda event: None),
+        ctx=SimpleNamespace(log=lambda message: None, emit=lambda event: None),
     )
     ledger = StaminaLedger(80, 0)
     with pytest.raises(TaskError) as failure:
@@ -454,7 +454,7 @@ async def test_confirmed_claim_is_reported_before_a_failing_screenshot(monkeypat
         click_text=AsyncMock(),
         capture_evidence=AsyncMock(side_effect=OSError("artifact disk unavailable")),
         wait_map=AsyncMock(),
-        ctx=SimpleNamespace(emit=emitted.append),
+        ctx=SimpleNamespace(log=lambda message: None, emit=emitted.append),
     )
     ledger = StaminaLedger(200, 0)
     monkeypatch.setattr(farming, "approach_treasure", AsyncMock())

@@ -24,6 +24,7 @@ from cloud_nte.game.modules.stamina.reward_navigation import (
     open_reward_panel,
     retry_reward_position,
 )
+from cloud_nte.game.modules.stamina.reward_trace import trace_claim
 from cloud_nte.game.modules.stamina.weekly import read_allowance, weekly_round
 from cloud_nte.planning.routine import (
     RoutineConfig,
@@ -40,31 +41,32 @@ async def claim_domain(game, info, ledger: StaminaLedger):
     from cloud_nte.game.modules.stamina.catalog import SAFE_REWARD_PROMPTS
     from cloud_nte.game.modules.stamina.reward_panel import finish_submission, panel_visible, submit
 
-    for attempt in range(2):
-        if await panel_visible(game):
-            break
-        interaction = (
-            await approach_treasure(game, timeout=45)
-            if attempt
-            else await approach_treasure(game)
-        )
-        try:
-            await open_reward_panel(
-                game,
-                interaction,
-                allowed=SAFE_REWARD_PROMPTS.get(info["target_name"], ()),
-                retry_domain_prompt=True,
+    async with trace_claim(game):
+        for attempt in range(2):
+            if await panel_visible(game):
+                break
+            interaction = (
+                await approach_treasure(game, timeout=45)
+                if attempt
+                else await approach_treasure(game)
             )
-            break
-        except TaskError as exc:
-            if exc.code != "reward_prompt_lost" or attempt == 1:
-                raise
-            await retry_reward_position(game)
-            if hasattr(getattr(game, "ctx", None), "log"):
-                game.ctx.log("松键后奖励交互暂时消失，重新靠近领奖")
-    offer, bonus = await submit(game, "domain", info, ledger, info["stamina"])
-    await game.wait_text("获得道具", (0.36, 0.18, 0.28, 0.12), timeout=20)
-    after, capacity = await read_stamina(game, (0.56, 0.76, 0.14, 0.07))
+            try:
+                await open_reward_panel(
+                    game,
+                    interaction,
+                    allowed=SAFE_REWARD_PROMPTS.get(info["target_name"], ()),
+                    retry_domain_prompt=True,
+                )
+                break
+            except TaskError as exc:
+                if exc.code != "reward_prompt_lost" or attempt == 1:
+                    raise
+                await retry_reward_position(game)
+                if hasattr(getattr(game, "ctx", None), "log"):
+                    game.ctx.log("松键后奖励交互暂时消失，重新靠近领奖")
+        offer, bonus = await submit(game, "domain", info, ledger, info["stamina"])
+        await game.wait_text("获得道具", (0.36, 0.18, 0.28, 0.12), timeout=20)
+        after, capacity = await read_stamina(game, (0.56, 0.76, 0.14, 0.07))
     actual_cost, portions = offer.cost, offer.portions
     ledger.confirm(info["stamina"], after, actual_cost, reward_seen=True)
     result = {
@@ -168,9 +170,10 @@ async def domain_round(game, target, config, ledger):
         rounds = []
         while True:
             try:
+                game.ctx.log("战斗结束，开始定位界域奖励")
                 claim = await claim_domain(game, info, ledger)
             except TaskError as error:
-                if (not getattr(game.ctx, "pending_reward", None)
+                if (not error.details.get("reward_trace") and not getattr(game.ctx, "pending_reward", None)
                         and error.code in {"reward_prompt_lost", "treasure_unreachable", "game_page_not_recognized",
                                            "reward_panel_unknown", "reward_cost_unreadable"}):
                     try:

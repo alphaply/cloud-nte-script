@@ -75,7 +75,7 @@ async def inspect_panel(game, kind, info):
                   and any(hit.score >= .75 and normalized_text(hit.text) == "领取奖励"
                           for hit in current.regions.get(TITLE_REGION, ())))
     if not title_seen:
-        await game.wait_text("领取奖励", TITLE_REGION)
+        await game.wait_text("领取奖励", TITLE_REGION, timeout=60)
     try:
         return await inspect_panel_frame(game, kind, info, fresh=False)
     except TaskError as error:

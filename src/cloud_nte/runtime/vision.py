@@ -74,7 +74,12 @@ class Vision:
         with self._ocr_lock:
             if self._ocr is None:
                 self._ocr = self._load_ocr()
-            result = self._ocr(crop, use_det=False, use_cls=False)
+            # RapidOCR retains per-call stage switches on its shared engine.
+            det, cls = self._ocr.use_det, self._ocr.use_cls
+            try:
+                result = self._ocr(crop, use_det=False, use_cls=False)
+            finally:
+                self._ocr.use_det, self._ocr.use_cls = det, cls
         if result.txts and len(result.txts) == 1 and result.scores is not None:
             return result.txts[0], float(result.scores[0])
         return "", 0.

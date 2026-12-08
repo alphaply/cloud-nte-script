@@ -1118,7 +1118,7 @@ async def test_search_timeout_extends_deadline_once_marker_found(monkeypatch):
     assert controls.key_down.await_args_list == [call("w")]
 
 
-async def test_weekly_locate_stays_in_full_view_after_miss(monkeypatch):
+async def test_weekly_locate_rechecks_center_crop_after_full_view_miss(monkeypatch):
     from cloud_nte.game.modules.stamina import weekly_reward
 
     searched = []
@@ -1128,7 +1128,7 @@ async def test_weekly_locate_stays_in_full_view_after_miss(monkeypatch):
         return None
 
     async def observe(game, locate, read_prompt, **options):
-        assert options["search_timeout"] == 120
+        assert options["search_timeout"] == 180
         assert options["align_offcenter"] is True
         await locate(object())
         await locate(object())
@@ -1138,7 +1138,7 @@ async def test_weekly_locate_stays_in_full_view_after_miss(monkeypatch):
     monkeypatch.setattr(weekly_reward, "_candidate", candidate)
     monkeypatch.setattr(weekly_reward, "approach_marker", observe)
     assert await weekly_reward.approach_weekly_reward(None) == PROMPT
-    assert searched == [False, True, True, True]
+    assert searched == [False, True] * 3
 
 
 async def test_prefer_keyboard_rotate_uses_key_middle_click_then_falls_back_to_mouse(monkeypatch):
@@ -1316,3 +1316,39 @@ async def test_near_bottom_y_keeps_tall_weekly_drop_continuous_until_close(monke
     waypoints = game.treasure_navigation_performance["waypoints"]
     assert waypoints[0]["near"] is False and waypoints[0]["lease"] == 2.4
     assert len(waypoints) == 1
+
+async def test_cleared_gray_named_prompt_without_waypoint_steps_towards_pedestal(monkeypatch):
+    game, controls, _ = frame_sequence(monkeypatch, ["prompt"] * 3)
+    controls.hold = AsyncMock()
+    game.find.side_effect = lambda labels, *a, **kw: isinstance(labels, list)
+    game.wait_text = AsyncMock(side_effect=TaskError("game_page_not_recognized", "timeout"))
+    monkeypatch.setattr(nav, "observed_waypoints", AsyncMock(return_value=[]))
+    monkeypatch.setattr(nav, "interaction_key_visible", lambda frame, **kw: frame.index == 2)
+    await nav.open_reward_panel(game, PROMPT, read_prompt=AsyncMock(return_value=PROMPT), retry_domain_prompt=True)
+    controls.hold.assert_awaited_once_with("w", .16)
+    assert game.press.await_count == 2
+
+
+@pytest.mark.parametrize("fail", [True, False])
+async def test_reward_process_frames_only_written_on_failure(fail):
+    from cloud_nte.game.common.visual import GameFrame
+    from cloud_nte.game.modules.stamina.reward_trace import remember, trace_claim
+
+    game = SimpleNamespace(capture_evidence=AsyncMock(side_effect=lambda name, **kw: name + ".png"))
+    async def round_trip():
+        async with trace_claim(game):
+            for tick in range(20):
+                game.current = GameFrame(None, b"captured", 1920, 1080, tick)
+                remember(game, "start")
+                remember(game, "search")
+            if fail:
+                raise TaskError("weekly_reward_unreachable", "未确认")
+    if fail:
+        with pytest.raises(TaskError) as error:
+            await round_trip()
+        assert [s["at"] for s in error.value.details["reward_trace"]] == [0, 19]
+        assert game.capture_evidence.await_count == 2
+    else:
+        await round_trip()
+        game.capture_evidence.assert_not_awaited()
+    assert game.reward_trace is None
