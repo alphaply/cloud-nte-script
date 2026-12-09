@@ -152,6 +152,13 @@ def main():
     desktop = sys.platform in {"win32", "darwin"} or bool(os.getenv("DISPLAY") or os.getenv("WAYLAND_DISPLAY"))
     parser.set_defaults(open=desktop, data_dir=os.getenv("CLOUD_NTE_DATA_DIR") or str(ROOT / ".data"))
     args = parser.parse_args()
+    from source_updates import run_archive_update
+
+    paths = ["--data-dir", str(Path(args.data_dir).resolve()), "--runtime-dir",
+             str(Path(args.runtime_dir or Settings().runtime_dir).resolve())]
+    result = run_archive_update(ROOT, sys.argv[1:], paths)
+    if result is not None:
+        raise SystemExit(result)
     target = platform_target()
     platforms = json.loads((ROOT / "runtime-manifest.json").read_text())["platforms"]
     if target not in platforms or target not in NODE_ARCHIVES:
@@ -165,7 +172,7 @@ def main():
         build_frontend(target)
     if args.prepare_only:
         return
-    if not os.getenv("CLOUD_NTE_BUILD_SHA") and shutil.which("git"):
+    if not os.getenv("CLOUD_NTE_BUILD_SHA") and (ROOT / ".git").exists() and shutil.which("git"):
         revision = subprocess.run(["git", "rev-parse", "HEAD"], cwd=ROOT, capture_output=True, text=True)
         if revision.returncode == 0:
             os.environ["CLOUD_NTE_BUILD_SHA"] = revision.stdout.strip()

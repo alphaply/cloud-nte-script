@@ -258,6 +258,7 @@ async def test_character_search_skips_unrelated_unreadable_names_and_checks_all_
         AsyncMock(
             side_effect=[
                 unreadable,
+                "初始",
                 "A",
                 "B",
                 "C",
@@ -265,6 +266,9 @@ async def test_character_search_skips_unrelated_unreadable_names_and_checks_all_
                 "E",
                 "F",
                 unreadable,
+                "浔",
+                "浔",
+                "黑羽",
                 "黑羽",
             ]
         ),
@@ -275,3 +279,32 @@ async def test_character_search_skips_unrelated_unreadable_names_and_checks_all_
     assert await gifts.select_character(game, "黑羽") == "黑羽"
     assert game.tap.await_count == 8
     assert game.tap.await_args.args == points[2]
+
+
+@pytest.mark.parametrize("second_mismatch", [False, True])
+async def test_drift_before_send_reselects_once(monkeypatch, second_mismatch):
+    from unittest.mock import Mock
+
+    select = AsyncMock()
+    monkeypatch.setattr(gifts, "open_gifts", AsyncMock())
+    monkeypatch.setattr(gifts, "select_character", select)
+    monkeypatch.setattr(gifts, "reset_inventory", AsyncMock())
+    monkeypatch.setattr(gifts, "affection_level", AsyncMock(return_value=5))
+    drift = TaskError("gift_character_changed", "当前读到浔")
+    available = (1, {"special": False, "daily": 10, "character": 3}, 8)
+    monkeypatch.setattr(gifts, "select_liked_normal", AsyncMock(side_effect=[
+        drift, drift if second_mismatch else available, available,
+    ]))
+    send = AsyncMock(return_value={"count": 1})
+    monkeypatch.setattr(gifts, "give_once", send)
+    game = SimpleNamespace(ctx=Mock(), capture_evidence=AsyncMock())
+    config = RoutineConfig(gifts=[GiftTarget(character=name) for name in ("早雾", "伊洛伊")])
+    if second_mismatch:
+        with pytest.raises(TaskError, match="当前读到浔"):
+            await gifts.gifts(game, config)
+        send.assert_not_awaited()
+    else:
+        result = await gifts.gifts(game, config)
+        assert result.status == "succeeded"
+        assert [call.args[1].character for call in send.await_args_list] == ["早雾", "伊洛伊"]
+    assert [call.args[1] for call in select.await_args_list][:2] == ["早雾", "早雾"]

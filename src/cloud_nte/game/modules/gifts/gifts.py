@@ -130,6 +130,32 @@ async def current_character(game):
     return names[0]
 
 
+async def read_portrait(game, wanted, previous=None, *, wait_for_target=False):
+    """Wait out a late portrait switch; accept a target only on two fresh reads."""
+    previous = normalized_text(previous or "")
+    matched = None
+    for attempt in range(4):
+        if attempt:
+            await asyncio.sleep(0.35)
+        try:
+            name = await current_character(game)
+        except TaskError as exc:
+            if exc.code != "gift_character_unreadable":
+                raise
+            matched = None
+            continue
+        value = normalized_text(name)
+        if not wanted or value == normalized_text(wanted):
+            if matched == value:
+                return name
+            matched = value
+        else:
+            matched = None
+            if attempt == 3 or (value != previous and not wait_for_target):
+                return name
+    return None
+
+
 async def open_gifts(game):
     if not await game.find("好感度", (0.77, 0.13, 0.08, 0.04), fresh=True):
         await game.phone()
@@ -149,14 +175,12 @@ async def open_gifts(game):
 
 
 async def select_character(game, wanted):
-    try:
-        current = await current_character(game)
-    except TaskError as exc:
-        if not wanted or exc.code != "gift_character_unreadable":
-            raise
-    else:
+    current = await read_portrait(game, wanted)
+    if current:
         if not wanted or normalized_text(current) == normalized_text(wanted):
             return current
+    elif not wanted:
+        raise TaskError("gift_character_unreadable", "未可靠识别当前羁遇角色")
     for _ in range(3):
         await game.drag((0.952, 0.22), (0.952, 0.8), settle=0.5)
     seen, unchanged = set(), 0
@@ -169,13 +193,9 @@ async def select_character(game, wanted):
             raise TaskError("gift_character_list_unreadable", "未识别到完整角色头像，停止列表操作")
         for x, y in portraits:
             await game.tap(x, y, settle=0.6)
-            try:
-                name = await current_character(game)
-            except TaskError as exc:
-                if exc.code != "gift_character_unreadable":
-                    raise
-                # An unrelated new character with an unfamiliar name must not
-                # prevent scanning. Sending still requires the exact target.
+            name = await read_portrait(game, wanted, current)
+            current = name or current
+            if not name:
                 continue
             names.append(name)
             if normalized_text(name) == normalized_text(wanted):
@@ -286,8 +306,8 @@ async def selected_counters(game, *, fresh=True):
 async def select_gift(game, slot, expected_character):
     x, y, width, height = gift_region(slot)
     if selection_visible(await game.frame(), slot):
-        if normalized_text(await current_character(game)) == normalized_text(expected_character):
-            return await selected_counters(game)
+        await verify_gift_recipient(game, expected_character)
+        return await selected_counters(game)
     for _ in range(2):
         await game.tap(x + width / 2, y + height / 2, settle=0.25)
         bounds = await game.browser.page.locator("#gameVideo video").bounding_box()
@@ -299,12 +319,17 @@ async def select_gift(game, slot, expected_character):
         )
         await asyncio.sleep(0.15)
         if selection_visible(await game.frame(fresh=True), slot):
-            if normalized_text(await current_character(game)) != normalized_text(
-                expected_character
-            ):
-                raise TaskError("gift_character_changed", "赠礼角色发生变化，停止赠送")
+            await verify_gift_recipient(game, expected_character)
             return await selected_counters(game)
     raise TaskError("gift_selection_unconfirmed", "所选礼物未出现选中标记，停止赠送")
+
+
+async def verify_gift_recipient(game, expected):
+    observed = await read_portrait(game, expected, wait_for_target=True)
+    if not observed or normalized_text(observed) != normalized_text(expected):
+        raise TaskError("gift_character_changed",
+                        f"赠礼目标为{expected}，当前读到{observed or '不清晰'}，未确认收礼角色",
+                        details={"expected_character": expected, "observed_character": observed})
 
 
 async def capture_gifts(game, character=""):
@@ -431,8 +456,22 @@ async def gifts(game, config):
                 continue
             await reset_inventory(game)
             excluded_slots = set()
+            reselected = False
             while sent_for_target < target.count:
-                selected = await select_liked_normal(game, target, excluded_slots=excluded_slots)
+                try:
+                    selected = await select_liked_normal(game, target, excluded_slots=excluded_slots)
+                except TaskError as exc:
+                    if exc.code != "gift_character_changed" or reselected:
+                        raise
+                    # Only reselect during inventory browsing, before any send.
+                    game.ctx.log(f"{exc.message}，重新定位一次")
+                    reselected = True
+                    await select_character(game, target.character)
+                    if target.skip_max_affection and await affection_level(game) == 10:
+                        skipped.append({"character": target.character, "reason": "好感度已满级"})
+                        break
+                    await reset_inventory(game)
+                    continue
                 if selected is None:
                     skipped.append(
                         {

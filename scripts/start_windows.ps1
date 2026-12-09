@@ -42,14 +42,25 @@ function Get-LocalUv {
 try {
     if ($args.Count -and $args[0] -in '--help', '-h') {
         Write-Host 'Usage: start.bat [--port PORT] [--no-open] [--data-dir DIR] [--prepare-only]'
-        Write-Host '       start.bat docker'
+        Write-Host '       start.bat image | docker'
+        exit 0
+    }
+    if ($args.Count -and $args[0] -eq 'image') {
+        if ($args.Count -ne 1) { throw 'Usage: start.bat image' }
+        & docker compose pull app
+        if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+        & docker compose up -d --wait app
+        if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+        $binding = docker compose port app 8765
+        if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+        Write-Host "Cloud NTE: http://$binding"
         exit 0
     }
     if ($args.Count -and $args[0] -eq 'docker') {
         if ($args.Count -gt 1) { throw 'Set Docker options in compose.yaml. Usage: start.bat docker' }
         if (-not (Get-Command docker -ErrorAction SilentlyContinue)) { throw 'Install and start Docker with Compose v2.' }
         $revision = 'development'
-        if (Get-Command git -ErrorAction SilentlyContinue) {
+        if ((Test-Path -LiteralPath '.git') -and (Get-Command git -ErrorAction SilentlyContinue)) {
             $headSha = git rev-parse --verify HEAD 2>$null
             if ($LASTEXITCODE -eq 0) { $revision = $headSha }
         }

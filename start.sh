@@ -5,7 +5,13 @@ CDPATH= cd -P "$(dirname "$0")"
 case "${1:-}" in
     --help|-h)
         echo "Usage: ./start.sh [--port PORT] [--no-open] [--data-dir DIR] [--prepare-only]"
-        echo "       ./start.sh docker"
+        echo "       ./start.sh image | docker"
+        exit 0 ;;
+    image)
+        if [ "$#" -ne 1 ]; then echo "Usage: ./start.sh image" >&2; exit 2; fi
+        docker compose pull app
+        docker compose up -d --wait app
+        echo "Cloud NTE: http://$(docker compose port app 8765)"
         exit 0 ;;
     docker)
         if [ "$#" -ne 1 ]; then echo "Set Docker options in compose.yaml. Usage: ./start.sh docker" >&2; exit 2; fi

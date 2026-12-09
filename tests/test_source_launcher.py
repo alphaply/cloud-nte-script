@@ -84,3 +84,27 @@ def test_runtime_manifest_can_be_read_by_the_service_user(tmp_path, monkeypatch)
     manifest = output / "manifest.json"
     assert json.loads(manifest.read_text())["chrome_version"]
     assert manifest.stat().st_mode & stat.S_IROTH
+
+
+def test_zip_updates_prepare_before_activation_and_keep_data_path(launcher, tmp_path, monkeypatch):
+    from unittest.mock import Mock
+
+    updater = importlib.import_module("source_updates")
+    (tmp_path / "pyproject.toml").write_text('[project]\nversion="0.1.4.19"')
+    tag, sha = "v0.1.4.20", "a" * 40
+    tree = tmp_path / ".bootstrap/releases" / f"{tag}-{sha}"
+    tree.mkdir(parents=True)
+    lookup = Mock(return_value=(tag, sha))
+    monkeypatch.setattr(updater, "latest_release", lookup)
+    monkeypatch.setattr(updater, "stage_release", lambda *args: tree)
+    launch = Mock(side_effect=[1, 0, 0, 0])
+    monkeypatch.setattr(updater, "launch", launch)
+    paths = ["--data-dir", str(tmp_path / ".data"), "--runtime-dir", str(tmp_path / ".runtime")]
+    args = ["--port", "8766"]
+    assert updater.run_archive_update(tmp_path, args, paths) is None
+    assert not (tree.parent / "active").exists()
+    assert updater.run_archive_update(tmp_path, args, paths) == 0
+    assert (tree.parent / "active").read_text() == tree.name
+    lookup.side_effect = OSError("offline")
+    assert updater.run_archive_update(tmp_path, args, paths) == 0
+    assert launch.call_args.args == (tree, sha, [*args, *paths], tmp_path)

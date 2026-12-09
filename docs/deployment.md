@@ -8,7 +8,7 @@
 | --- | --- | --- | --- |
 | **Docker 发行镜像** | Docker + Compose v2 | 容器内预打包（Python 3.12 + WebUI + Chrome `159.0.8154.6` + RapidOCR） | 生产常驻、服务器、NAS、免配环境 |
 | **本机源码一键启动** | 网络连通（Linux 首次可能需要 `sudo` 装 Chrome 系统库） | 自动引导至仓库 `.bootstrap/`、`.venv/`、`.runtime/` 与 `frontend/dist/` | 本地日常使用、开发调试 |
-| **源码构建 Docker 镜像** | Docker + Git | 自动基于当前 Git 提交构建 `linux/amd64` 镜像 `cloud-nte:0.1.0-local` | 本机验收容器改动 |
+| **源码构建 Docker 镜像** | Docker + Compose v2 | 从完整源码目录构建 `linux/amd64` 镜像 `cloud-nte:0.1.0-local` | 本机验收容器改动 |
 
 ```mermaid
 flowchart TD
@@ -29,12 +29,7 @@ flowchart TD
 
 ## 获取代码
 
-使用 Docker 单文件部署只需复制根目录的 [compose.yaml](../compose.yaml)；源码运行或本地构建容器请先克隆完整仓库：
-
-```sh
-git clone https://github.com/alphaply/cloud-nte-script.git
-cd cloud-nte-script
-```
+普通用户从 [GitHub 版本列表](https://github.com/alphaply/cloud-nte-script/tags) 下载最新正式标签的 **zip**，解压到固定目录。源码启动器随项目提供。Docker 单文件部署只需保存 [compose.yaml](../compose.yaml)。开发者也可以使用 Git 克隆仓库。
 
 ## Windows 源码运行
 
@@ -94,7 +89,16 @@ cd cloud-nte-script
 | `.bootstrap/` | 启动器自动下载的 `uv 0.8.14`、Node.js 与前端构建缓存 |
 | `.venv/`、`frontend/dist/` | Python 3.12 虚拟环境与构建好的 WebUI 静态产物 |
 
-只有直接运行 `cloud-nte` 命令且未指定数据目录时才使用操作系统默认用户目录；源码启动器默认使用仓库内的 `.data/`。升级源码前建议先备份数据目录，然后执行 `git pull --ff-only` 并重新运行平台启动入口。
+只有直接运行 `cloud-nte` 命令且未指定数据目录时才使用操作系统默认用户目录；源码启动器默认使用仓库内的 `.data/`。
+
+## 源码 ZIP 更新
+
+从 v0.1.4.19 起，每次从同一个解压目录运行 `start.bat` 或 `sh start.sh`，启动器都会在启动服务前检查 GitHub 正式版本标签。它按版本号选择新版，将该提交的源码和依赖准备在原目录的 `.bootstrap/releases/`，准备成功后才记为启用。下载或准备失败会提示并继续启动上次可用版本。需要更新正在运行的服务时，等任务结束后关闭启动窗口，再从原入口启动。服务运行期间不会自行重启。
+
+- **账号和端口**：默认继续使用原解压目录的 `.data/` 和 `.runtime/`。自定义的 `--data-dir`、`--runtime-dir`、`--port` 等启动参数也会传给新版。后续一直从原目录启动，无需进入缓存目录。
+- **固定当前版本**：在启动前设置环境变量 `CLOUD_NTE_AUTO_UPDATE=0`。已成功启用的版本仍会运行；清除此变量后恢复检查。Git 工作副本沿用开发者自己的更新流程。
+- **从旧 ZIP 迁移**：等任务完成，关闭旧服务，备份旧目录中的 `.data/`。把 v0.1.4.19 或以上版本解压到新目录，将备份的 `.data/` 放入新目录再启动。原来用外置数据目录的用户继续传原来的绝对路径。原目录可留作备份。
+- **空间与恢复**：更新保留已下载的版本。要恢复到旧版，在独立目录解压对应源码，使用升级前备份的数据，并设置 `CLOUD_NTE_AUTO_UPDATE=0` 后启动。
 
 ## Docker Compose
 
@@ -102,7 +106,7 @@ cd cloud-nte-script
 
 ### 首次启动
 
-将 `compose.yaml` 放入部署目录并打开终端。克隆了完整仓库的用户可直接进入仓库根目录。
+将 `compose.yaml` 放入部署目录并打开终端。下载了源码 ZIP 的用户可直接进入解压目录。
 
 GHCR 包为私有时，先用具备包读取权限的 GitHub 账号运行 `docker login ghcr.io`。按提示输入 GitHub 用户名，并在密码提示中输入带 `read:packages` 权限的 GitHub Personal Access Token (classic)。
 
@@ -133,6 +137,8 @@ docker compose up -d --wait
 修改后执行 `docker compose up -d --wait` 生效。
 
 ### 访问配置与 NAS 性能
+
+从其他设备访问 NAS 时，先配置管理口令，再把端口映射的宿主地址从 `127.0.0.1` 改为 NAS 的局域网 IP，例如 `192.168.1.20:8765:8765`。重新执行 Compose 启动命令后，在同一局域网打开该地址。
 
 编辑 `services.app.environment` 下对应的值。口令为 8–256 个字符，令牌为 8–256 个可用于 Bearer 请求头的字符。填写任一凭据会自动开启验证。两项同时填写时，WebUI 接受其中任一项，API 请求的 `Authorization: Bearer <令牌>` 使用访问令牌。应用使用部署配置中的值验证登录，修改启动凭据后，旧管理会话会失效。部署文件中的 `$` 可写成 `$$` 以保留字面值。[Compose 变量插值](https://docs.docker.com/reference/compose-file/interpolation/)
 
@@ -173,9 +179,17 @@ docker compose pull app
 docker compose up -d --wait
 ```
 
+下载了源码的用户也可以在部署目录执行 `start.bat image` 或 `sh start.sh image` 完成相同步骤。使用同一目录和 Compose 项目名，端口、口令和数据卷会沿用。
+
+**NAS 自动更新**：要无人值守更新，可在 NAS 的任务计划中选一个没有日常任务的维护时段，执行下面这一行（替换为首次安装目录，沿用原项目名和环境变量）。有新版时 Compose 会重建服务，运行中的任务会中断。手动固定镜像版本的用户需要改标签才会升版。
+
+```sh
+cd /volume1/docker/cloud-nte && docker compose up -d --pull always --wait app
+```
+
 ### 从当前源码构建 Docker 镜像
 
-在完整仓库根目录执行 `.\start.bat docker`（Windows）或 `./start.sh docker`（macOS / Linux），启动器会自动以当前 Git 提交构建 `cloud-nte:0.1.0-local` 并拉起 `app` 服务。
+在完整仓库根目录执行 `.\start.bat docker`（Windows）或 `./start.sh docker`（macOS / Linux），启动器会从当前目录构建 `cloud-nte:0.1.0-local` 并拉起 `app` 服务。
 
 ## 发版与镜像推送
 

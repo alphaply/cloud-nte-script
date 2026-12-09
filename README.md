@@ -37,47 +37,20 @@ flowchart LR
     VIS -->|"状态识别"| WK
 ```
 
-## 快速部署（自动配环境，无需预装 `uv`）
+## 下载并启动
 
-| 部署方式 | 适用场景 | 宿主机要求 | 是否自动配置环境 |
-| --- | --- | --- | --- |
-| **Docker 单文件部署（推荐）** | 服务器、NAS、Linux/Windows 后台常驻 | Docker + Compose v2 | 镜像内置全套环境，开箱即用 |
-| **本机源码一键启动** | Windows / Apple Silicon Mac / Linux 直接运行 | 仅需网络连通 | 首次自动下载 `uv 0.8.14`、Python 3.12、Node.js 22+、WebUI、Chrome `159` 与 OCR |
-| **从源码构建容器** | 本机验证未发版的容器改动 | Docker + Git | 自动以当前 Git 提交构建 `linux/amd64` 镜像并启动 |
+**普通电脑推荐下载源码 ZIP。** 打开 [正式版本列表](https://github.com/alphaply/cloud-nte-script/tags)，选择最新版本的 **zip**，解压到一个固定目录。第一次启动需要联网，启动器会准备 Python、前端、浏览器和识别模型。
 
-### 方式一：Docker 单文件部署
-
-将 [compose.yaml](compose.yaml) 保存到部署目录。默认镜像为 `ghcr.io/alphaply/cloud-nte-script:latest`。GHCR 包为私有时，请先登录 GHCR。[登录步骤](docs/deployment.md#首次启动)
-
-```sh
-docker compose up -d --wait
-```
-
-服务就绪后打开 [本机管理界面](http://127.0.0.1:8765)。日常更新可执行 `docker compose pull app && docker compose up -d --wait`，停止使用 `docker compose stop app`。
-
-#### NAS 访问与 OCR 配置
-
-在 `compose.yaml` 的 `services.app.environment` 中填写 `CLOUD_NTE_AUTH_PASSWORD` 或 `CLOUD_NTE_AUTH_TOKEN` 即可开启访问验证。WebUI 可用口令或令牌登录，API 支持 `Authorization: Bearer <令牌>`。全新数据卷且访问配置留空时，首次可直接进入 WebUI，再到「系统设置 → 访问与分享」开启口令。
-
-NAS 识别较慢时，可将 `CLOUD_NTE_OCR_PROFILE` 设为 `"low_cpu"`。`CLOUD_NTE_TITLE_TIMEOUT_SECONDS` 默认 `"120"`，`CLOUD_NTE_WORLD_LOAD_TIMEOUT_SECONDS` 默认 `"180"`，后者从首次点击「进入游戏」起独立计时。配置方式、访问开关优先级和排查步骤见 [Docker Compose 部署说明](docs/deployment.md#访问配置与-nas-性能)。
-
-### 方式二：克隆后运行当前源码
-
-```sh
-git clone https://github.com/alphaply/cloud-nte-script.git
-cd cloud-nte-script
-```
-
-在项目根目录运行对应入口，首次启动会自动在项目内 `.bootstrap/`、`.venv/` 与 `.runtime/` 完成环境准备：
-
-| 运行平台 | 启动命令 |
+| 你的设备 | 在解压目录中操作 |
 | --- | --- |
-| **Windows x64** | 双击 `start.bat`，或在 PowerShell 执行 `.\start.bat` |
-| **macOS (Apple Silicon, 14+)** | 双击 `Start.command`，或在终端执行 `./start.sh` |
-| **Linux (x86_64, glibc)** | 在终端执行 `./start.sh`（缺系统库时按提示安装 Playwright 依赖） |
-| **从当前源码构建 Linux 容器** | Windows 执行 `.\start.bat docker`；macOS / Linux 执行 `./start.sh docker` |
+| Windows 64 位 | 双击 `start.bat`。如果 Windows 提示下载的脚本被阻止，在 ZIP 的属性中选择「解除锁定」后重新解压。 |
+| Apple Silicon Mac，macOS 14 或以上 | 在终端进入解压目录，运行 `sh start.sh`。 |
+| Linux x86_64，glibc | 在终端进入解压目录，运行 `sh start.sh`。首次缺少浏览器系统库时按终端提示安装。 |
+| 使用 Docker 的电脑或 NAS | 安装 Docker 和 Compose v2。下载单个 [compose.yaml](compose.yaml) 到固定目录，在该目录运行 `docker compose up -d --pull always --wait app`。已有完整源码时，Windows 也可用 `start.bat image`，macOS / Linux 可用 `sh start.sh image`。 |
 
-打开 [本机管理界面](http://127.0.0.1:8765)。源码模式随终端运行，按 `Ctrl+C` 停止。更多端口、备份与升级说明见 [部署与运行指南](docs/deployment.md)。
+服务就绪后打开 [本机控制台](http://127.0.0.1:8765)。NAS 默认只监听宿主机回环地址，局域网访问见[部署指南](docs/deployment.md#访问配置与-nas-性能)。
+
+**以后怎么更新？** 从 v0.1.4.19 开始，ZIP 用户每次用原目录的启动入口打开服务，都会自动检查正式版本。有新版时另存源码、准备依赖，沿用原有账号和计划。Docker 用户在任务空闲时再次执行上表的命令，就会拉取镜像并更新同一个服务。旧版 ZIP 的迁移、固定版本和 NAS 定时更新见[更新说明](docs/deployment.md#源码-zip-更新)。
 
 ## 上手四步
 
