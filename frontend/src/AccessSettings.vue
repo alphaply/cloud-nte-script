@@ -3,6 +3,7 @@ import { onMounted, ref } from 'vue'
 import { NButton, NInput, NInputNumber, NSwitch, NAlert, NTag, useMessage } from 'naive-ui'
 import { api, type VisionLLMConfig } from './api'
 
+const props = withDefaults(defineProps<{ section?: 'general' | 'ai' | 'all' }>(), { section: 'all' })
 const emit = defineEmits<{ saved: [] }>()
 const message = useMessage()
 const access = ref<{ enabled: boolean; startup_override: boolean | null; password_configured: boolean; environment_credentials: boolean }>({
@@ -90,7 +91,7 @@ async function saveVisionLlm() {
 }
 </script>
 <template>
-  <section class="panel settings-section">
+  <section v-if="props.section === 'all' || props.section === 'general'" class="panel settings-section">
     <div class="section-title"><h2>访问与分享</h2></div>
     <div class="setting-row"><div><b>总管理口令</b><p>开启后，总管理入口需要口令；账号分享链接仍可直接访问对应账号。</p></div><NSwitch v-model:value="access.enabled" :disabled="access.startup_override!==null" aria-label="总管理口令"/></div>
     <NAlert v-if="access.environment_credentials" type="info">管理口令或访问令牌由部署配置指定。请在 Compose 环境变量中修改。</NAlert>
@@ -102,7 +103,7 @@ async function saveVisionLlm() {
     </template>
   </section>
 
-  <section class="panel settings-section">
+  <section v-if="props.section === 'all' || props.section === 'general'" class="panel settings-section">
     <div class="section-title"><h2>执行资源</h2><span class="subtle">按账号分配独立会话</span></div>
     <div class="resource-summary" v-if="capacity"><span>{{capacity.cpu_count}} 个可用逻辑 CPU</span><span>{{capacity.memory_available_gib}} / {{capacity.memory_total_gib}} GiB 可用内存</span><strong>建议 {{capacity.recommended}} 路</strong></div>
     <div class="setting-row"><label>同时运行账号数<NInputNumber v-model:value="execution.concurrency" :min="1" :max="8"/></label><NButton v-if="capacity" @click="execution.concurrency=capacity.recommended">应用建议值</NButton></div>
@@ -111,7 +112,7 @@ async function saveVisionLlm() {
     <NButton type="primary" :loading="busy" @click="saveExecution">保存执行设置</NButton>
   </section>
 
-  <section class="panel settings-section">
+  <section v-if="props.section === 'all' || props.section === 'ai'" class="panel settings-section">
     <div class="section-title">
       <h2>呗果日常 · 视觉大模型（可选）</h2>
       <NTag size="small" :type="visionLlm.enabled?'success':'default'" :bordered="false">{{ visionLlm.enabled ? '已启用' : '使用内置语料库' }}</NTag>
@@ -143,5 +144,5 @@ async function saveVisionLlm() {
   </section>
 </template>
 <style scoped>
-.settings-section{margin-top:20px}.setting-row{display:flex;align-items:center;justify-content:space-between;gap:20px;margin:16px 0}.setting-row p{font-size:12px;color:var(--muted);margin-top:6px;line-height:1.7}.settings-section label{display:block;font-size:13px;margin:14px 0;color:var(--text-secondary)}.settings-section label .n-input,.settings-section label .n-input-number{margin-top:8px}.resource-summary{display:flex;gap:16px;flex-wrap:wrap;color:var(--text-secondary);font-size:13px;padding:14px 16px;background:var(--surface-muted);border:1px solid var(--border);border-radius:8px}.resource-summary strong{color:var(--accent)}.field-grid-two{display:grid;grid-template-columns:repeat(auto-fit,minmax(240px,1fr));gap:16px}.key-badge{margin-left:8px;color:#10b981;font-weight:500}.llm-actions{display:flex;align-items:center;gap:12px;margin-top:12px}
+.settings-section{margin-top:0}.setting-row{display:flex;align-items:center;justify-content:space-between;gap:20px;margin:16px 0}.setting-row p{font-size:12px;color:var(--muted);margin-top:6px;line-height:1.7}.settings-section label{display:block;font-size:13px;margin:14px 0;color:var(--text-secondary)}.settings-section label .n-input,.settings-section label .n-input-number{margin-top:8px}.resource-summary{display:flex;gap:16px;flex-wrap:wrap;color:var(--text-secondary);font-size:13px;padding:14px 16px;background:var(--surface-muted);border:1px solid var(--border);border-radius:8px}.resource-summary strong{color:var(--accent)}.field-grid-two{display:grid;grid-template-columns:repeat(auto-fit,minmax(240px,1fr));gap:16px}.key-badge{margin-left:8px;color:#10b981;font-weight:500}.llm-actions{display:flex;align-items:center;gap:12px;margin-top:12px}
 </style>

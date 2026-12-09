@@ -17,7 +17,7 @@ import type { ModuleCatalog } from './plans'
 import WeekModules from './WeekModules.vue'
 import AccountBalance from './AccountBalance.vue'
 import NotificationSettings from './NotificationSettings.vue'
-import SystemPerformance from './SystemPerformance.vue'
+import SystemSettingsView from './SystemSettingsView.vue'
 import RunPerformance from './RunPerformance.vue'
 import RunReport from './RunReport.vue'
 import RunFiles from './RunFiles.vue'
@@ -25,9 +25,9 @@ import RunLogBrowser from './RunLogBrowser.vue'
 import RunHistoryTable from './RunHistoryTable.vue'
 import { durationLabel } from './runPresentation'
 import AccountActivityPanel from './AccountActivity.vue'
-import AccessSettings from './AccessSettings.vue'
 import AccountShare from './AccountShare.vue'
 import ThemePicker from './ThemePicker.vue'
+import { fallbackStaminaIcon, staminaIconUrl, type CatalogEntry } from './staminaIcons'
 
 const message = useMessage(), dialog = useDialog()
 const authenticated = ref(false), booting = ref(true), token = ref(''), busy = ref(false)
@@ -100,6 +100,10 @@ const verifiedTargetOptions = computed(() => {
     }
   }
   return items.length ? items : [{ value: 'coins::硬币记', label: '硬币记（40体力/支持双倍）' }]
+})
+const quickTargetMeta = computed<CatalogEntry | null>(() => {
+  const info = routineCatalog.value?.target_info
+  return info?.[quickTarget.value.category]?.[quickTarget.value.target_name] || null
 })
 
 function name(id: string) { return accounts.value.find(a => a.id === id)?.name || '账号' }
@@ -567,7 +571,7 @@ onBeforeUnmount(() => {
         </template>
 
         <CloudQueue v-if="tab === 'queue'" :stats="queueStats" @open="openQueueRun"/>
-        <AccountActivityPanel v-if="tab === 'activity'" :accounts="accounts" :runs="runs" @run="openRoutineTask" @open="openQueueRun"/>
+        <AccountActivityPanel v-if="tab === 'activity'" :accounts="accounts" :runs="runs" :catalog="routineCatalog" @run="openRoutineTask" @open="openQueueRun"/>
         <div v-if="tab === 'routine' || keepWeek" v-show="tab === 'routine'">
           <WeekPlanner :accounts="accounts" :target="planTarget" @dirty="v => weekDirty = v" @compose="compose" @open="openDetail" @saved="refresh"/>
         </div>
@@ -596,37 +600,17 @@ onBeforeUnmount(() => {
                          :overview="tab === 'overview'" :recent="recent" :busy="busy" :revision="historyRevision"
                          @all="tab = 'runs'" @open="openDetail" @remove="deleteQueuedRun"/>
 
-        <template v-if="tab === 'system' && !shareId">
-          <div class="settings-grid">
-            <section class="panel settings-section"><div class="section-title"><h2>全局通知</h2></div><NotificationSettings/></section>
-            <AccessSettings @saved="settingsSaved"/>
-          </div>
-          <section class="panel" style="margin-top:20px">
-            <div class="section-title"><h2>运行环境</h2></div>
-            <div class="diagnostic-grid">
-              <div><span>应用版本</span><b>{{ diagnostics?.version }}</b></div>
-              <div><span>构建提交</span><b>{{ diagnostics?.build_sha }}</b></div>
-              <div><span>浏览器版本</span><b>{{ diagnostics?.runtime?.chrome_version || '未安装' }}</b></div>
-              <div><span>资源版本</span><b>{{ diagnostics?.runtime?.resource_version || '未安装' }}</b></div>
-              <div><span>CPU OCR 模型</span><b>{{ diagnostics?.ocr_installed ? '已就绪' : '未安装' }}</b></div>
-              <div v-if="diagnostics?.ocr_profile"><span>OCR 模式</span><b>{{ diagnostics.ocr_profile === 'low_cpu' ? '低占用' : '均衡' }}</b></div>
-              <div v-if="diagnostics?.title_timeout_seconds"><span>标题识别 / 进场加载时限</span><b>{{ diagnostics.title_timeout_seconds }} / {{ diagnostics.world_load_timeout_seconds }} 秒</b></div>
-              <div><span>执行模式</span><b>{{ diagnostics?.headless ? '无头浏览器' : '有头调试' }} / 并发 {{ diagnostics?.concurrency || 1 }}</b></div>
-              <div><span>Python</span><b>{{ diagnostics?.python }}</b></div>
-              <div><span>平台</span><b>{{ diagnostics?.platform }}</b></div>
-            </div>
-          </section>
-          <SystemPerformance :run-id="active?.id" :metrics="metricsFor(active?.id)" settings/>
-        </template>
-        <section v-if="tab === 'system'" class="panel" style="margin-top:20px">
-          <details>
-            <summary>开发与诊断工具</summary>
-            <p class="helper">链路探针用于验证浏览器、视频和输入。</p>
-            <div class="heading-actions">
-              <NButton v-for="item in tasks.filter(t => !commonTasks(tasks).includes(t) && t.id !== 'login' && t.id !== 'routine_plan')" :key="item.id" :disabled="busy" @click="openTask(undefined, item.id, true)">{{ item.name }}</NButton>
-            </div>
-          </details>
-        </section>
+        <SystemSettingsView
+          v-if="tab === 'system'"
+          :diagnostics="diagnostics"
+          :active-run-id="active?.id"
+          :active-metrics="metricsFor(active?.id)"
+          :tasks="tasks"
+          :busy="busy"
+          :share-mode="!!shareId"
+          @saved="settingsSaved"
+          @open-task="id => openTask(undefined, id, true)"
+        />
 
         <section v-if="tab === 'run_detail' && detail" class="panel run-detail-page">
           <div style="display:flex;gap:12px;margin-bottom:14px">
@@ -723,8 +707,23 @@ onBeforeUnmount(() => {
         </div>
         <div v-if="quickMode === 'stamina'" class="quick-stamina-box">
           <label>选择已验证副本
-            <NSelect :value="quickTargetKey()" :options="verifiedTargetOptions" @update:value="setQuickTargetKey"/>
+            <NSelect :value="quickTargetKey()" :options="verifiedTargetOptions" filterable @update:value="setQuickTargetKey"/>
           </label>
+          <div v-if="quickTargetMeta" class="quick-target-preview">
+            <img class="quick-target-thumb" :src="staminaIconUrl(quickTargetMeta.icon)" :alt="quickTargetMeta.name" @error="fallbackStaminaIcon"/>
+            <div class="quick-target-info">
+              <div class="quick-target-head">
+                <b>{{ quickTargetMeta.name }}</b>
+                <span>{{ quickTargetMeta.entrance }} · {{ quickTargetMeta.stamina_cost }} 体力</span>
+              </div>
+              <div class="quick-drops">
+                <span v-for="item in quickTargetMeta.materials" :key="item.id" class="quick-drop-pill" :class="{ common: item.common }">
+                  <img :src="staminaIconUrl(item.icon)" :alt="item.name" @error="fallbackStaminaIcon"/>
+                  {{ item.name }}
+                </span>
+              </div>
+            </div>
+          </div>
           <div class="quick-inline-grid">
             <label>领奖份数<NInputNumber v-model:value="quickTarget.runs" :min="1" :max="20"/></label>
             <label class="quick-switch"><span>优先双倍领奖</span><NSwitch v-model:value="quickDoubleClaim"/></label>
@@ -756,6 +755,15 @@ onBeforeUnmount(() => {
 .quick-mode-row{display:flex;flex-wrap:wrap;gap:8px;margin-bottom:12px}.quick-stamina-box{display:grid;gap:12px;padding:12px;background:var(--surface);border:1px solid var(--border);border-radius:8px}
 .quick-stamina-box label{display:grid;gap:6px;font-size:12px;color:var(--text-secondary)}
 .quick-inline-grid{display:grid;grid-template-columns:120px 1fr 1fr;gap:12px;align-items:end}
+.quick-target-preview{display:flex;align-items:flex-start;gap:10px;padding:10px;border:1px solid var(--border);border-radius:8px;background:var(--surface-muted)}
+.quick-target-thumb{width:36px;height:36px;border-radius:7px;object-fit:contain;background:var(--surface);border:1px solid var(--border);padding:2px;flex:none}
+.quick-target-info{flex:1;min-width:0;display:grid;gap:6px}
+.quick-target-head{display:flex;align-items:baseline;gap:8px;flex-wrap:wrap;font-size:12px;color:var(--muted)}
+.quick-target-head b{font-size:13px;color:var(--text)}
+.quick-drops{display:flex;flex-wrap:wrap;gap:5px}
+.quick-drop-pill{display:inline-flex;align-items:center;gap:4px;padding:2px 7px 2px 4px;border-radius:999px;background:var(--surface);border:1px solid var(--border);font-size:11.5px;color:var(--text-secondary)}
+.quick-drop-pill.common{opacity:.78;border-style:dashed}
+.quick-drop-pill img{width:16px;height:16px;object-fit:contain;flex:none}
 .quick-switch{display:grid;gap:6px;justify-items:start}
 @media(max-width:600px){.quick-inline-grid{grid-template-columns:1fr}}
 </style>

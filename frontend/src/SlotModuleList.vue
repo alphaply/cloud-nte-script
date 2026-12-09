@@ -170,7 +170,7 @@ function handleModalApply(kind: string, params: Record<string, any>) {
           <h4>已配置模块</h4>
           <NTag size="small" :bordered="false">{{ configured.length }} 项</NTag>
         </div>
-        <span class="col-subtitle">从上到下按此顺序执行</span>
+        <span class="col-subtitle">拖拽左侧手柄调整执行顺序</span>
       </header>
 
       <div v-if="!configured.length" class="col-empty">
@@ -206,6 +206,7 @@ function handleModalApply(kind: string, params: Record<string, any>) {
 
           <div class="configured-actions">
             <NButton
+              class="touch-order-btn"
               size="tiny"
               quaternary
               :disabled="!canMove(module, -1)"
@@ -216,6 +217,7 @@ function handleModalApply(kind: string, params: Record<string, any>) {
               ↑
             </NButton>
             <NButton
+              class="touch-order-btn"
               size="tiny"
               quaternary
               :disabled="!canMove(module, 1)"
@@ -283,8 +285,6 @@ function handleModalApply(kind: string, params: Record<string, any>) {
           <div class="candidate-info">
             <div class="candidate-title">
               <strong>{{ def.name }}</strong>
-              <span v-if="def.fields.length" class="config-tag">需配置</span>
-              <span v-else class="direct-tag">直加</span>
             </div>
             <small>{{ def.help?.summary || def.notice || def.requirement }}</small>
           </div>
@@ -495,8 +495,12 @@ function handleModalApply(kind: string, params: Record<string, any>) {
 .configured-actions {
   display: flex;
   align-items: center;
-  gap: 4px;
+  gap: 6px;
   flex-shrink: 0;
+}
+
+.touch-order-btn {
+  display: none;
 }
 
 .candidate-list {
@@ -569,6 +573,12 @@ function handleModalApply(kind: string, params: Record<string, any>) {
 
   .candidate-list {
     max-height: none;
+  }
+}
+
+@media (max-width: 700px), (hover: none) {
+  .touch-order-btn {
+    display: inline-flex;
   }
 }
 

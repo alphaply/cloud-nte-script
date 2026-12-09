@@ -1,10 +1,10 @@
 <script setup lang="ts">
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
-import { NAlert, NButton, NCheckbox, NCheckboxGroup, NDropdown, NEmpty, NInput, NModal, NSelect, NTag, useDialog, useMessage } from 'naive-ui'
+import { NAlert, NButton, NCheckbox, NCheckboxGroup, NEmpty, NInput, NModal, NSelect, useDialog, useMessage } from 'naive-ui'
 import { api, type Account, type Run } from './api'
-import { cloneData, instanceId, type ModuleCatalog } from './plans'
+import { cloneData, type ModuleCatalog } from './plans'
 import { dayLabels } from './schedule'
-import { applyDayToAllWeek, copyDay, createSlot, createUniformWeekSlots, moduleSummary, planForPreview, slotsForDays, weekdayIn, weekBody, type WeekArchive, type WeekPlan, type WeekSlot, type WeekTarget } from './weekPlan'
+import { copyDay, createSlot, createUniformWeekSlots, moduleSummary, planForPreview, slotsForDays, weekdayIn, weekBody, type WeekArchive, type WeekPlan, type WeekSlot, type WeekTarget } from './weekPlan'
 import WeekModules from './WeekModules.vue'
 import SlotModuleList from './SlotModuleList.vue'
 import ModuleIcon from './ModuleIcon.vue'
@@ -20,7 +20,7 @@ const original=ref(''), busy=ref(false), error=ref(''), focusId=ref('')
 const slotEditor=ref<WeekSlot>(), panel=ref<{mode:'account';initialKind?:string}>()
 const copyTargets=ref<number[]|null>(null), moreOpen=ref(false), legacyId=ref('')
 const runId=ref(''), runOpen=ref(false), preview=ref(''), previewBusy=ref(false)
-const archiveId=ref<string|null>(null), archiveModal=ref(false), archiveName=ref(''), archiveBusy=ref(false)
+const archiveId=ref<string|null>(null), archiveManagerOpen=ref(false), archiveName=ref(''), archiveBusy=ref(false)
 const archives=computed<WeekArchive[]>(()=>week.value?.archives || [])
 const accountName=computed(()=>props.accounts.find(a=>a.id===accountId.value)?.name || '')
 const activeAccount=computed(()=>props.accounts.find(a=>a.id===accountId.value)?.enabled)
@@ -119,21 +119,13 @@ function saveCommon(kind:string,params:Record<string,any>){
 function slotAction(slot:WeekSlot,key:string){
   if(key==='edit')slotEditor.value=slot
   if(key==='enable')slot.enabled=true
-  if(key==='sync_all'){
-    const others=[1,2,3,4,5,6,7].filter(d=>d!==slot.weekday)
-    const cloned=slotsForDays(slot,others).map(s=>({...s,id:instanceId()}))
-    week.value!.slots.push(...cloned)
-    message.success(`已将「${slot.name}」复制到其余 6 天，可逐天单独微调后保存`)
-  }
   if(key==='remove')dialog.warning({title:'移除时段',content:'移除「'+slot.name+'」及其中的模块？',negativeText:'取消',positiveText:'移除',
     onPositiveClick:()=>{week.value!.slots=week.value!.slots.filter(s=>s.id!==slot.id)}})
 }
-function applyTodayToWholeWeek(){
-  if(!week.value||!slots.value.length)return
-  const occupied=[1,2,3,4,5,6,7].filter(d=>d!==day.value && week.value!.slots.some(s=>s.weekday===d))
-  const run=()=>{week.value!.slots=applyDayToAllWeek(week.value!.slots,day.value);message.success('已一键铺满周一至周日，可切换到任意一天微调后保存')}
-  if(occupied.length) dialog.warning({title:'一键应用到全周',content:`将用${dayLabels[day.value-1]}的安排覆盖${occupied.map(d=>dayLabels[d-1]).join('、')}已有时段，是否继续？`,negativeText:'取消',positiveText:'确认铺满全周',onPositiveClick:run})
-  else run()
+function pickCopyPreset(kind:'all'|'workdays'|'weekend'|'clear'){
+  if(kind==='clear'){copyTargets.value=[];return}
+  const pool=kind==='all'?[1,2,3,4,5,6,7]:kind==='workdays'?[1,2,3,4,5]:[6,7]
+  copyTargets.value=pool.filter(d=>d!==day.value)
 }
 function fillUniformWeek(){
   if(!week.value)return
@@ -141,9 +133,9 @@ function fillUniformWeek(){
   if(week.value.slots.length) dialog.warning({title:'生成全周通用日常',content:'将用统一日常时段覆盖当前 7 天配置（可再逐天调整），是否继续？',negativeText:'取消',positiveText:'确认生成',onPositiveClick:apply})
   else apply()
 }
-function openArchiveSave(){
+function openArchiveManager(){
   archiveName.value=''
-  archiveModal.value=true
+  archiveManagerOpen.value=true
 }
 async function submitArchive(overwriteId?:string){
   if(!week.value||archiveBusy.value)return
@@ -161,7 +153,7 @@ async function submitArchive(overwriteId?:string){
     })
     week.value.archives=list
     if(!overwriteId && list[0]) archiveId.value=list[0].id
-    archiveModal.value=false
+    if(!overwriteId) archiveName.value=''
     message.success(overwriteId?`已更新存档「${label}」`:`已保存整周存档「${label}」`)
   }catch(e){message.error((e as Error).message)}
   finally{archiveBusy.value=false}
@@ -174,7 +166,7 @@ async function applySelectedArchive(){
     archiveBusy.value=true
     try{
       const updated=await api<WeekPlan>(`/accounts/${accountId.value}/week-plan/archives/${target.id}/apply`,'POST')
-      accept(updated);emit('saved');message.success(`已切换并应用整周存档「${target.name}」`)
+      accept(updated);archiveManagerOpen.value=false;emit('saved');message.success(`已切换并应用整周存档「${target.name}」`)
     }catch(e){message.error((e as Error).message)}
     finally{archiveBusy.value=false}
   }
@@ -231,41 +223,33 @@ async function estimate(){
     <div class="week-account-bar"><div class="week-account"><span class="account-symbol" aria-hidden="true">◎</span>
       <NSelect v-if="accounts.length>1" :value="accountId" :options="accounts.map(a=>({value:a.id,label:a.name}))" :disabled="busy" aria-label="配置账号" @update:value="switchAccount"/>
       <strong v-else>{{accountName}}</strong><span v-if="week" class="week-zone">{{week.timezone}}</span></div>
-      <div class="week-actions"><NButton :disabled="!week||busy" @click="panel={mode:'account'}">账号常用配置</NButton>
-        <NButton type="primary" secondary :disabled="!activeAccount" @click="emit('compose',accountId)">编排并运行</NButton></div>
+      <div class="week-actions">
+        <NButton size="small" :disabled="!week||busy" @click="panel={mode:'account'}">常用配置</NButton>
+        <NButton size="small" :disabled="!week||busy" @click="openArchiveManager">方案存档<template v-if="archives.length"> ({{archives.length}})</template></NButton>
+        <NButton size="small" type="primary" secondary :disabled="!activeAccount" @click="emit('compose',accountId)">编排并运行</NButton>
+      </div>
     </div>
     <p v-if="error" role="alert">{{error}} <NButton @click="load(accountId)">重新加载</NButton></p>
     <p v-else-if="!week" role="status">正在读取周计划…</p>
     <template v-else-if="catalog && targets">
-      <details class="week-archives">
-        <summary>整周存档 <span>{{ archives.length }} 份</span></summary>
-        <div class="archive-bar">
-        <div class="archive-select">
-          <NSelect v-model:value="archiveId" aria-label="选择整周存档" clearable filterable size="small" :disabled="archiveBusy"
-            :options="archives.map(a=>({value:a.id,label:`${a.name}（${a.slots.length} 个时段）`}))"
-            placeholder="暂无整周存档，可先保存当前周配置"/>
-        </div>
-        <div class="week-actions">
-          <NButton size="small" type="primary" secondary :disabled="!archiveId||archiveBusy||busy" @click="applySelectedArchive">应用此存档</NButton>
-          <NButton size="small" :disabled="archiveBusy||busy" @click="openArchiveSave">另存为新存档</NButton>
-          <NButton v-if="archiveId" size="small" :disabled="archiveBusy||busy" @click="submitArchive(archiveId)">覆盖更新</NButton>
-          <NButton v-if="archiveId" size="small" quaternary type="error" :disabled="archiveBusy||busy" @click="deleteSelectedArchive">删除</NButton>
-        </div>
-        </div>
-      </details>
       <div class="week-strip" role="group" aria-label="选择星期">
         <button v-for="(label,i) in dayLabels" :key="label" :aria-pressed="day===i+1" :aria-label="label" @click="day=i+1;focusId=''">
           <b>{{label}}</b><small>{{week.slots.filter(s=>s.weekday===i+1).length || '休息'}}<span v-if="week.slots.some(s=>s.weekday===i+1)"> 个时段</span></small>
         </button>
       </div>
       <div class="week-day-heading"><h2>{{dayLabels[day-1]}}<small>{{slots.length ? slots.length + ' 个时段' : '休息日'}}</small></h2><div class="week-actions">
-        <NButton v-if="slots.length" size="small" secondary type="primary" @click="applyTodayToWholeWeek">一键应用当天到全周</NButton>
-        <NButton v-if="slots.length" text size="small" @click="copyTargets=[]">复制到指定天…</NButton>
-        <NButton v-if="!week.slots.length" size="small" secondary @click="fillUniformWeek">一键生成全周通用日常</NButton>
-        <NButton type="primary" @click="slotEditor=createSlot(week,day)">＋ 添加时段</NButton>
+        <NButton v-if="slots.length" size="small" secondary @click="copyTargets=[]">复制当天安排…</NButton>
+        <NButton type="primary" size="small" @click="slotEditor=createSlot(week,day)">＋ 添加时段</NButton>
       </div></div>
       <WeekSlotEditor v-if="slotEditor" :key="slotEditor.id" :slot="slotEditor" :week="week" :creating="!week.slots.some(s=>s.id===slotEditor?.id)" :catalog="catalog" :targets="targets" :account-name="accountName" @apply="setSlot" @close="slotEditor=undefined" @common="saveCommon"/>
-      <div v-if="!slots.length && !slotEditor" class="week-rest"><b>这天还没有安排</b><p>可点右上角「＋ 添加时段」（默认勾选每天），或点「一键生成全周通用日常」铺满 7 天后再微调。</p></div>
+      <div v-if="!slots.length && !slotEditor" class="week-rest">
+        <b>这天还没有安排</b>
+        <p>点击「＋ 添加时段」（默认勾选每天）即可开始安排，或一键生成全周通用日常后再微调。</p>
+        <div class="week-rest-actions">
+          <NButton v-if="!week.slots.length" secondary @click="fillUniformWeek">一键生成每日通用日常</NButton>
+          <NButton type="primary" @click="slotEditor=createSlot(week,day)">＋ 添加时段</NButton>
+        </div>
+      </div>
       <article v-for="s in slots.filter(s=>s.id!==slotEditor?.id)" :id="'slot-'+s.id" :key="s.id" class="week-slot" :class="{focused:focusId===s.id}">
         <header>
           <div class="slot-time">{{s.automatic?s.time:'手动'}}<small>{{s.enabled?(s.automatic?'定时执行':'按需执行'):'已停用'}}</small></div>
@@ -274,9 +258,10 @@ async function estimate(){
             <span class="slot-module-count">已配 {{s.modules.filter(m=>m.enabled).length}} 个模块</span>
           </div>
           <div class="week-actions">
-            <NButton size="small" quaternary @click="slotAction(s,'edit')">编辑时段信息</NButton>
-            <NButton size="small" secondary :disabled="!runnable(s)||!activeAccount||busy" @click="openRun(s)">立即执行此时段</NButton>
-            <NDropdown trigger="click" :options="[{key:'sync_all',label:'同步此时段到其余每天'},...(!s.enabled?[{key:'enable',label:'启用时段'}]:[]),{key:'remove',label:'移除时段'}]" @select="k=>slotAction(s,k)"><NButton quaternary size="small" :aria-label="s.name+'时段操作'">•••</NButton></NDropdown>
+            <NButton v-if="!s.enabled" size="small" secondary type="primary" @click="slotAction(s,'enable')">启用</NButton>
+            <NButton size="small" secondary type="primary" :disabled="!runnable(s)||!activeAccount||busy" @click="openRun(s)">立即执行</NButton>
+            <NButton size="small" quaternary @click="slotAction(s,'edit')">编辑</NButton>
+            <NButton size="small" quaternary type="error" @click="slotAction(s,'remove')">移除</NButton>
           </div>
         </header>
         <SlotModuleList :slot="s" :week="week" :targets="targets" :catalog="catalog" :account-name="accountName" @common="saveCommon"/>
@@ -289,10 +274,16 @@ async function estimate(){
         <NButton type="primary" :loading="busy" :disabled="!!slotEditor" @click="save">保存周计划</NButton>
       </div>
       <WeekModules v-if="panel" :mode="panel.mode" :initial-kind="panel.initialKind" :account-name="accountName" :week="week" :catalog="catalog" :targets="targets" @close="panel=undefined" @common="saveCommon" @timezone="v=>week!.timezone=v"/>
-      <NModal :show="copyTargets!==null" preset="card" class="week-modal" title="复制到其他天" @update:show="v=>{if(!v)copyTargets=null}">
-        <p>复制{{dayLabels[day-1]}}的时段、模块顺序和参数。</p>
+      <NModal :show="copyTargets!==null" preset="card" class="week-modal" title="复制当天安排到其他天" @update:show="v=>{if(!v)copyTargets=null}">
+        <p class="run-site-note" style="margin-top:0">将{{dayLabels[day-1]}}的全部时段、模块顺序和参数复制到所选日期（覆盖目标日原有安排）。</p>
+        <div class="copy-presets">
+          <NButton size="tiny" secondary type="primary" @click="pickCopyPreset('all')">全周（其余 6 天）</NButton>
+          <NButton size="tiny" secondary @click="pickCopyPreset('workdays')">仅工作日</NButton>
+          <NButton size="tiny" secondary @click="pickCopyPreset('weekend')">仅周末</NButton>
+          <NButton size="tiny" quaternary @click="pickCopyPreset('clear')">清空</NButton>
+        </div>
         <NCheckboxGroup v-if="copyTargets" v-model:value="copyTargets" class="week-check-days"><NCheckbox v-for="(label,i) in dayLabels" :key="i" :value="i+1" :disabled="day===i+1">{{label}}</NCheckbox></NCheckboxGroup>
-        <template #footer><div class="week-modal-actions"><NButton @click="copyTargets=null">取消</NButton><NButton type="primary" :disabled="!copyTargets?.length" @click="confirmCopy">复制安排</NButton></div></template>
+        <template #footer><div class="week-modal-actions"><NButton @click="copyTargets=null">取消</NButton><NButton type="primary" :disabled="!copyTargets?.length" @click="confirmCopy">复制到 {{copyTargets?.length || 0}} 天</NButton></div></template>
       </NModal>
       <NModal v-model:show="runOpen" preset="card" class="week-modal" title="确认执行时段">
         <div class="run-context">{{accountName}} · {{dayLabels[day-1]}}</div>
@@ -313,10 +304,27 @@ async function estimate(){
       <NModal v-model:show="moreOpen" preset="card" class="legacy-week-modal" title="手动清单与高级规则">
         <PlanEditor v-if="moreOpen" :accounts="accounts.filter(a=>a.id===accountId)" :target="{accountId,planId:legacyId}" :allowed-ids="week.more.map(p=>p.id)" :module-defaults="week.module_defaults" @open="r=>emit('open',r)" @saved="legacySaved"/>
       </NModal>
-      <NModal v-model:show="archiveModal" preset="card" class="week-modal" title="保存当前整周配置为存档">
-        <p class="run-site-note">将当前 7 天全部时段与账号常用模块配置另存为一份整周存档，后续可随时一键切换回这份周计划。</p>
-        <NInput v-model:value="archiveName" placeholder="例如：工作日省流 / 周末双倍清体 / 长假挂机" maxlength="80" @keyup.enter="submitArchive()"/>
-        <template #footer><div class="week-modal-actions"><NButton @click="archiveModal=false">取消</NButton><NButton type="primary" :loading="archiveBusy" :disabled="!archiveName.trim()" @click="submitArchive()">保存存档</NButton></div></template>
+      <NModal v-model:show="archiveManagerOpen" preset="card" class="week-modal" title="整周方案存档">
+        <div class="archive-modal-stack">
+          <div class="archive-section">
+            <label class="archive-label">切换或管理已有存档（{{ archives.length }} 份）</label>
+            <NSelect v-model:value="archiveId" aria-label="选择整周存档" clearable filterable :disabled="archiveBusy"
+              :options="archives.map(a=>({value:a.id,label:`${a.name}（${a.slots.length} 个时段）`}))"
+              placeholder="暂无整周存档，可在下方另存当前周配置"/>
+            <div v-if="archiveId" class="week-actions" style="margin-top:8px">
+              <NButton size="small" type="primary" secondary :disabled="archiveBusy||busy" @click="applySelectedArchive">应用此存档</NButton>
+              <NButton size="small" :disabled="archiveBusy||busy" @click="submitArchive(archiveId)">用当前计划覆盖</NButton>
+              <NButton size="small" quaternary type="error" :disabled="archiveBusy||busy" @click="deleteSelectedArchive">删除</NButton>
+            </div>
+          </div>
+          <div class="archive-section archive-new">
+            <label class="archive-label">将当前 7 天配置另存为新存档</label>
+            <div class="archive-input-row">
+              <NInput v-model:value="archiveName" placeholder="例如：工作日省流 / 周末双倍清体" maxlength="80" @keyup.enter="submitArchive()"/>
+              <NButton type="primary" :loading="archiveBusy" :disabled="!archiveName.trim()" @click="submitArchive()">保存</NButton>
+            </div>
+          </div>
+        </div>
       </NModal>
     </template>
   </div>
@@ -625,6 +633,46 @@ async function estimate(){
 
 .week-rest p {
   margin: 6px 0 0;
+}
+
+.week-rest-actions {
+  display: flex;
+  justify-content: center;
+  gap: 10px;
+  flex-wrap: wrap;
+  margin-top: 16px;
+}
+
+.copy-presets {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.archive-modal-stack {
+  display: grid;
+  gap: 18px;
+}
+
+.archive-section {
+  display: grid;
+  gap: 8px;
+}
+
+.archive-new {
+  padding-top: 14px;
+  border-top: 1px solid var(--border);
+}
+
+.archive-label {
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--text);
+}
+
+.archive-input-row {
+  display: flex;
+  gap: 8px;
 }
 
 .week-save-bar {

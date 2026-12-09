@@ -44,3 +44,19 @@ def test_target_info_exposes_support_tiers_and_double_claim_metadata():
             assert entry["runnable"] is True
             assert entry["support_state"] == "verified"
             assert entry["status_note"] == ""
+
+
+def test_target_and_material_icons_exist_in_frontend_public_dir():
+    from pathlib import Path
+
+    icons_root = Path(__file__).resolve().parents[1] / "frontend" / "public" / "stamina-icons"
+    catalog = target_catalog()
+    for group in catalog["target_info"].values():
+        for entry in group.values():
+            icon = entry["icon"]
+            icon_path = icons_root / (icon if "." in icon else f"{icon}.png")
+            assert icon_path.is_file(), f"missing target icon: {icon_path}"
+            for mat in entry["materials"]:
+                mat_icon = mat["icon"]
+                mat_path = icons_root / (mat_icon if "." in mat_icon else f"{mat_icon}.png")
+                assert mat_path.is_file(), f"missing material icon: {mat_path}"

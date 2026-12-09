@@ -63,6 +63,110 @@ TARGET_ALIASES = {
 
 COMMON_DROPS = {"console": ["萝卜币", "空幕强化资源"]}
 
+MATERIAL_ICONS: dict[str, str] = {
+    # 经验与货币
+    "新锐猎人攻略": "items/CharacterExp1.webp",
+    "资深猎人攻略": "items/CharacterExp2.webp",
+    "特级猎人攻略": "items/CharacterExp3.webp",
+    "淡色染剂": "items/ForkExp1.webp",
+    "无彩染剂": "items/ForkExp2.webp",
+    "混沌染剂": "items/ForkExp3.webp",
+    "甲硬币": "items/Jiayingbi.webp",
+    # 技能本（胡迪尼的诡计舞台）
+    "雏鸟的希冀": "items/Skill1_1.webp",
+    "白鸽的振翅": "items/Skill1_2.webp",
+    "橄榄枝": "items/Skill1_3.webp",
+    "新兵的怯懦": "items/Skill2_1.webp",
+    "尉官的谨慎": "items/Skill2_2.webp",
+    "白蔷薇": "items/Skill2_3.webp",
+    "初次的期许": "items/Skill3_1.webp",
+    "已知的倦怠": "items/Skill3_2.webp",
+    "黑帽子": "items/Skill3_3.webp",
+    "思维的同频": "items/Skill4_1.webp",
+    "信仰的共鸣": "items/Skill4_2.webp",
+    "心跳夜": "items/Skill4_3.webp",
+    "水波的迟疑": "items/Skill5_1.webp",
+    "倒悬的轻响": "items/Skill5_2.webp",
+    "第二人": "items/Skill5_3.webp",
+    # 泡影罐头工厂
+    "铁制苹果核": "items/Fork1_1.webp",
+    "银质苹果核": "items/Fork1_2.webp",
+    "金色苹果核": "items/Fork1_3.webp",
+    "螺旋乐碎屑": "items/Fork2_1.webp",
+    "螺旋乐小节": "items/Fork2_2.webp",
+    "螺旋乐齐奏": "items/Fork2_3.webp",
+    "液态梦试用装": "items/Fork3_1.webp",
+    "液态梦旅行装": "items/Fork3_2.webp",
+    "罐装液态梦": "items/Fork3_3.webp",
+    "无味冷点心": "items/Fork4_1.webp",
+    "原味冷点心": "items/Fork4_2.webp",
+    "特制冷点心": "items/Fork4_3.webp",
+    "入门级戏剧芯": "items/Fork5_1.webp",
+    "大师级戏剧芯": "items/Fork5_2.webp",
+    "典藏级戏剧芯": "items/Fork5_3.webp",
+    # 兔子洞（空幕）
+    "失落光芒": "items/Core_Guang.webp",
+    "迪亚波罗斯": "items/Core_An.webp",
+    "恶魔之血：诅咒": "items/Core_Hun.webp",
+    "街头拳王": "items/Core_Xiang.webp",
+    "森林萤火之心": "items/Core_Ling.webp",
+    "真红：双生蝶": "items/Core_Zhou.webp",
+    "缇娅的夜间酒馆": "items/Core_Heal.webp",
+    "守卫王国": "items/Core_Def.webp",
+    "音速蓝刺猬": "items/Core_Buff.webp",
+    "静谧山庄": "items/Core_Heart.webp",
+    "影之信条": "items/Core_Atk.webp",
+    "小小大冒险": "items/Core_HP.webp",
+    "萝卜币": "items/Jinbi.webp",
+    "空幕强化资源": "items/KongmuExp3.webp",
+    # 异象追猎（角色突破）
+    "水月色拨片": "items/Break1.webp",
+    "上膛骑士火花塞": "items/Break2.webp",
+    "倾诉花种": "items/Break3.webp",
+    "妄想彼端的一页": "items/Break4.webp",
+    "海之泪": "items/Break5.webp",
+    "护巢残片": "items/Break6.webp",
+    "斑斓的票根": "items/Break7.webp",
+    # 异象巡礼（周本）
+    "好狗狗印章": "items/Weekly1.webp",
+    "名为炫耀的裙袂": "items/Weekly2.webp",
+    "记忆的永恒": "items/Weekly3.webp",
+    "空心花籽": "items/Weekly4.webp",
+}
+
+TARGET_ICONS: dict[str, str] = {
+    "合订本": "items/CharacterExp3.webp",
+    "万花筒": "items/ForkExp3.webp",
+    "硬币记": "items/Jiayingbi.webp",
+    "小心鸽子": "items/Skill1_3.webp",
+    "扑克茶会": "items/Skill2_3.webp",
+    "惊喜派对": "items/Skill3_3.webp",
+    "心电感应": "items/Skill4_3.webp",
+    "越狱艺术": "items/Skill5_3.webp",
+    "泡影罐头·苹果核": "items/Fork1_3.webp",
+    "泡影罐头·螺旋乐": "items/Fork2_3.webp",
+    "泡影罐头·液态梦": "items/Fork3_3.webp",
+    "泡影罐头·冷甜点": "items/Fork4_3.webp",
+    "泡影罐头·戏剧芯": "items/Fork5_3.webp",
+    "钟表把戏": "items/Core_Guang.webp",
+    "雕塑展馆": "items/Core_Hun.webp",
+    "纬线织机": "items/Core_Ling.webp",
+    "守卫萝卜": "items/Core_Heal.webp",
+    "精神图谱": "items/Core_Buff.webp",
+    "轨道之夜": "items/Core_Atk.webp",
+    "音霸魔王": "items/Mapicon_boss1.png",
+    "无首铁驭": "items/Mapicon_boss2.png",
+    "塞润尼缇": "items/Mapicon_boss3.png",
+    "黑之书": "items/Mapicon_boss4.png",
+    "海囚": "items/Mapicon_boss5.png",
+    "囿巢鸟": "items/Mapicon_boss6.png",
+    "斑蝶": "items/Mapicon_boss7.png",
+    "墨菲克斯": "items/Mapicon_wboss1.png",
+    "永不谢幕的阿拉克涅": "items/Mapicon_wboss2.png",
+    "讨债人": "items/Mapicon_wboss3.png",
+    "贵腐巢母": "items/Weekly4.webp",
+}
+
 
 def canonical_target_name(category: str, name: str) -> str:
     name = name.strip()
@@ -128,9 +232,16 @@ def describe_target(category, key, name, drops):
         "entrance": ENTRANCES.get(category, name), "support_state": "verified",
         "stamina_cost": 60 if category in ("weekly", "hunter") else 40,
         "supports_double": category not in ("weekly", "hunter"),
-        "materials": [{"id": "material." + material, "name": material, "icon": category}
-                      for material in [*drops, *COMMON_DROPS.get(category, ())]],
-        "drops": "、".join(drops), "icon": category, "status_note": "",
+        "materials": [
+            {
+                "id": "material." + material,
+                "name": material,
+                "icon": MATERIAL_ICONS.get(material, category),
+                "common": material in COMMON_DROPS.get(category, ()),
+            }
+            for material in [*drops, *COMMON_DROPS.get(category, ())]
+        ],
+        "drops": "、".join(drops), "icon": TARGET_ICONS.get(name, category), "status_note": "",
         "panel_verified": name in PANELS, "reward_verified": name in RECEIPTS, "runnable": True,
         "safe_reward_prompts": SAFE_REWARD_PROMPTS.get(name, ()),
     }
