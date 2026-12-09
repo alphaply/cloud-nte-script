@@ -1,3 +1,5 @@
+import { WIKI_ITEM_ICONS } from './wikiItemIcons'
+
 export interface CatalogMaterial {
   id: string
   name: string
@@ -48,4 +50,15 @@ export function buildMaterialIndex(
     }
   }
   return map
+}
+
+export function lookupItemIcon(
+  name: string,
+  materialIndex?: Map<string, { material: CatalogMaterial; entry: CatalogEntry }>,
+): string | null {
+  const clean = name.trim()
+  if (!clean) return null
+  const fromCatalog = materialIndex?.get(clean)?.material.icon
+  if (fromCatalog) return fromCatalog
+  return WIKI_ITEM_ICONS[clean] ?? null
 }

@@ -3,7 +3,7 @@ import { computed, onBeforeUnmount, ref, watch } from 'vue'
 import { NAlert, NButton, NEmpty, NSelect, NTag } from 'naive-ui'
 import DailyModuleActivity from './DailyModuleActivity.vue'
 import { api, type Account, type AccountActivity, type RunSummary } from './api'
-import { buildMaterialIndex, fallbackStaminaIcon, staminaIconUrl, type CatalogEntry } from './staminaIcons'
+import { buildMaterialIndex, fallbackStaminaIcon, lookupItemIcon, staminaIconUrl, type CatalogEntry } from './staminaIcons'
 
 const props = defineProps<{
   accounts: Account[]
@@ -277,7 +277,7 @@ onBeforeUnmount(() => {
               <article v-for="mat in report.cultivation.materials" :key="mat.name" class="mat-card" :class="{ done: mat.owned >= mat.needed }">
                 <img
                   class="mat-icon"
-                  :src="staminaIconUrl(materialIndex.get(mat.name)?.material.icon)"
+                  :src="staminaIconUrl(lookupItemIcon(mat.name, materialIndex))"
                   :alt="mat.name"
                   @error="fallbackStaminaIcon"
                 />

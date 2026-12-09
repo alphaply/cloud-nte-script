@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { computed, ref, watch } from 'vue'
 import { NTag } from 'naive-ui'
-import { fallbackStaminaIcon, staminaIconUrl, type CatalogEntry, type CatalogMaterial } from './staminaIcons'
+import { fallbackStaminaIcon, lookupItemIcon, staminaIconUrl, type CatalogEntry, type CatalogMaterial } from './staminaIcons'
 
 type Counts = Record<string, number>
 type Patrol = { completed: number; materials: Counts; unread: number; audited_rows: number }
@@ -156,12 +156,13 @@ const audits = computed(() => (patrols.value.v1?.audited_rows ?? 0) + (patrols.v
               <td>
                 <span class="mat-name-cell">
                   <img
-                    v-if="materialIndex?.get(name)"
+                    v-if="lookupItemIcon(name, materialIndex)"
                     class="mat-mini-icon"
-                    :src="staminaIconUrl(materialIndex.get(name)?.material.icon)"
+                    :src="staminaIconUrl(lookupItemIcon(name, materialIndex))"
                     :alt="name"
                     @error="fallbackStaminaIcon"
                   />
+                  <span v-else class="mat-mini-placeholder" aria-hidden="true" />
                   {{ name }}
                 </span>
               </td>
@@ -278,10 +279,18 @@ const audits = computed(() => (patrols.value.v1?.audited_rows ?? 0) + (patrols.v
   gap: 6px;
 }
 .mat-mini-icon {
-  width: 20px;
-  height: 20px;
+  width: 22px;
+  height: 22px;
   object-fit: contain;
   border-radius: 4px;
+  flex: none;
+}
+.mat-mini-placeholder {
+  width: 22px;
+  height: 22px;
+  border-radius: 4px;
+  border: 1px dashed var(--border-strong);
+  background: var(--surface);
   flex: none;
 }
 </style>

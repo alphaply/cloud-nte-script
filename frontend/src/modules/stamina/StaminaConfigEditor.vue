@@ -5,6 +5,7 @@ import CombatTeamSelect from '../../CombatTeamSelect.vue'
 import { api, type FarmTarget } from '../../api'
 import {
   fallbackStaminaIcon,
+  lookupItemIcon,
   staminaIconUrl,
   type CatalogEntry,
   type CatalogMaterial,
@@ -134,7 +135,7 @@ watch(
       </div>
       <div v-if="forecast?.snapshot?.materials?.length" class="gap-list">
         <div v-for="gap in forecast.snapshot.materials" :key="gap.name" class="gap-item">
-          <img class="item-thumb" :src="icon(materials.get(gap.name)?.icon || gap.source?.category)" :alt="gap.name" @error="fallbackStaminaIcon" />
+          <img class="item-thumb" :src="icon(materials.get(gap.name)?.icon || lookupItemIcon(gap.name) || gap.source?.category)" :alt="gap.name" @error="fallbackStaminaIcon" />
           <div class="gap-info">
             <div class="gap-title">
               <b>{{ gap.name }}</b>
