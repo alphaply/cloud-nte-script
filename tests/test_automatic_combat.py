@@ -571,3 +571,34 @@ async def test_audio_dodge_allows_moderate_frame_age_and_sets_planner_settle(mon
     assert planner.settle_until > time.monotonic() - 1.0
     suppressed = [e for e in emitted if e.get("details", {}).get("kind") == "audio_dodge_suppressed"]
     assert len(suppressed) == 1 and "已过期" in suppressed[0]["message"]
+
+async def test_stalled_domain_counter_reacquires_enemy(monkeypatch):
+    from cloud_nte.game.combat import combat
+    from cloud_nte.game.common import targets
+
+    observer = fake_observer(progress=(5, 6))
+    now = time.monotonic()
+    monkeypatch.setattr(continuous_combat, "time", SimpleNamespace(monotonic=lambda: now))
+    observer.check.side_effect = lambda: setattr(observer.latest, "captured_at", now)
+    monkeypatch.setattr(combat, "encounter_progress", AsyncMock(return_value=(5, 6)))
+
+    async def send(game, decision):
+        nonlocal now
+        now += 21
+
+    async def search(game, *, still_active):
+        assert still_active()
+        observer.outcome = "cleared"
+        assert not still_active()
+        return True
+
+    monkeypatch.setattr(targets, "engage_visible_enemy", search)
+    monkeypatch.setattr(automatic_combat, "execute_input", send)
+    game = SimpleNamespace(
+        ctx=SimpleNamespace(combat_party=("测试",), emit=Mock(), log=Mock()),
+        browser=SimpleNamespace(input=SimpleNamespace(release=AsyncMock())), capture_evidence=AsyncMock(),
+    )
+    result = await continuous_combat.fight(
+        game, CombatConfig(auto_dodge=False), observer=observer, evidence_prefix="test",
+    )
+    assert result["cleared"] and result["target_searches"] == 1

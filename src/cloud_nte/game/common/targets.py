@@ -37,7 +37,7 @@ async def _hold_step_or_continuous(game: VisualGame, seconds: float) -> None:
     game.current = None
 
 
-async def engage_visible_enemy(game: VisualGame, *, initial=False):
+async def engage_visible_enemy(game: VisualGame, *, initial=False, still_active=None):
     """Short movement only after a combat counter has been confirmed by caller."""
     controls = game.browser.input
     if initial and hasattr(controls, "key_down") and hasattr(controls, "key_up"):
@@ -56,13 +56,20 @@ async def engage_visible_enemy(game: VisualGame, *, initial=False):
 
     for _ in range(8 if initial else 3):
         target = await enemy_label(game)
+        if still_active is not None and not still_active():
+            return False
         if target:
             if abs(target.x - 0.5) > 0.12:
                 await turn(game, 120 if target.x > 0.5 else -120)
+            if still_active is not None and not still_active():
+                return False
             await _hold_step_or_continuous(game, 0.5 if initial else 0.25)
             return True
         if initial:
             await _hold_step_or_continuous(game, 0.5)
         else:
-            await turn(game, 120, bursts=4)
+            for _ in range(4):
+                if still_active is not None and not still_active():
+                    return False
+                await turn(game, 120)
     return False

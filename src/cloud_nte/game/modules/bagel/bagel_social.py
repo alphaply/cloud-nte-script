@@ -317,7 +317,12 @@ async def interact(game, journal, number, own_name, author_name=""):
                     break
                 await asyncio.sleep(.35)
         if journal.data["pending"]:
-            raise stop("互动已提交，尚未确认结果")
+            await journal.defer_social()
+            await reconcile_social(game, journal, number, own_name)
+            if number in journal.data["unverified_social"]:
+                action = {"like": "点赞", "follow": "关注", "comment": "评论"}[kind]
+                game.ctx.log(f"呗果帖子 {number} 的{action}已提交待核对，继续浏览")
+                return
 
 
 async def walk_posts(game, tab, tab_region, body_region, *, pages, visit, completed=(), cards_per_page=8):

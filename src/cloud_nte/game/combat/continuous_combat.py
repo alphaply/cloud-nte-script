@@ -83,9 +83,12 @@ async def fight(
         if source == "generic":
             game.ctx.log(f"{names[slot - 1]} 未配置角色档案，使用通用策略；特殊连招尚未验证")
     start = time.monotonic()
+    last_progress = None
+    next_search = start + 20
     cpu_start, rss_peak = process_usage()
     stats = {
         "mode": "automatic",
+        "target_searches": 0,
         "skill_inputs": 0,
         "cooldown_transitions": 0,
         "unconfirmed_skill_inputs": 0,
@@ -474,6 +477,25 @@ async def fight(
                     "部分队友血量弧未显示，继续使用当前可用角色",
                     unavailable_slots=depleted,
                 )
+            if advance and progress_reader is None and observer.progress is not None:
+                count = observer.progress
+                if count != last_progress:
+                    last_progress, next_search = count, now + 20
+                elif count[0] < count[1] and now >= next_search and not input_lock.locked():
+                    def still_active():
+                        observer.check()
+                        return (observer.gate and not observer.outcome and observer.progress == count
+                                and observer.latest and time.monotonic() - observer.latest.captured_at <= max_age
+                                and observer.hud and observer.hud.health_ratio
+                                and not audio_priority and not sound.interrupt.is_set())
+
+                    async with input_lock:
+                        found = await engage_visible_enemy(game, still_active=still_active)
+                    stats["target_searches"] += 1
+                    event("target_search", f"击败计数停在 {count[0]}/{count[1]}，重新搜索敌人",
+                          progress=count, approached=found)
+                    next_search = time.monotonic() + (5 if found else 10)
+                    continue
             if last_slot != hud.active_slot:
                 if planner.pending_switch == hud.active_slot:
                     stats["switches_confirmed"] += 1
@@ -607,8 +629,12 @@ async def fight(
                     stats[counter] += 1
                     if counter == "attack_clicks":
                         stats["attack_clicks_by_slot"][hud.active_slot] += 1
-        await game.capture_evidence(evidence_prefix + "_timeout")
-        raise TaskError("combat_timeout", "自动排轴达到单场时限，停止当前挑战")
+        details = {}
+        with suppress(Exception):
+            shot = await game.capture_evidence(evidence_prefix + "_timeout", required=True)
+            if shot:
+                details.update(screenshot=shot, screenshot_source="before_domain_exit")
+        raise TaskError("combat_timeout", "自动排轴达到单场时限，停止当前挑战", details=details)
     except TaskError as error:
         error.details["combat"] = report()
         game.ctx.emit({"type": "combat_summary", "details": error.details["combat"]})

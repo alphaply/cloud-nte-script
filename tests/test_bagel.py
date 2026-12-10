@@ -724,3 +724,27 @@ async def test_resume_pending_comment_and_top_up_actions_independently(monkeypat
     assert journal.social_complete
     assert journal.counts["follow"] == journal.counts["like"] == journal.counts["comment"] == 5
     game.tap.assert_awaited_once_with(.92, .16)
+
+@pytest.mark.parametrize("visible_after_scroll", [True, False])
+async def test_submitted_comment_below_fold_is_checked_without_resubmission(monkeypatch, visible_after_scroll):
+    from cloud_nte.game.modules.bagel import bagel_social as social
+
+    ctx = SimpleNamespace(account_state={}, persist_state=AsyncMock(), log=Mock())
+    journal = BagelJournal(ctx)
+    journal.data["posts"]["123"] = {"like": "confirmed", "follow": "confirmed"}
+    game = SimpleNamespace(
+        find=AsyncMock(return_value=None), scroll=AsyncMock(), tap=AsyncMock(),
+        wait_text=AsyncMock(return_value=SimpleNamespace(x=.92, y=.89)), ctx=ctx,
+    )
+
+    async def read_comment(*args, **kwargs):
+        return visible_after_scroll and game.scroll.await_count > 0
+
+    monkeypatch.setattr(social, "own_comment", read_comment)
+    monkeypatch.setattr(social, "input_text", AsyncMock())
+    monkeypatch.setattr(social, "asyncio", SimpleNamespace(sleep=AsyncMock()))
+    await social.interact(game, journal, "123", "Ethan")
+    game.tap.assert_awaited_once()
+    assert journal.data["pending"] is None
+    assert journal.counts["comment"] == int(visible_after_scroll)
+    assert ("123" in journal.data["unverified_social"]) != visible_after_scroll
