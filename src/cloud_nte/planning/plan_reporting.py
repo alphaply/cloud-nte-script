@@ -50,12 +50,12 @@ def forecast(db, account, plan, *, now=None):
         config = module_config(plan.defaults, module)
         if game_day(next_at, config).isoweekday() not in module.weekdays:
             continue
-        if config.prefer_game_cultivation:
+        if config.auto_weekly_first or config.prefer_game_cultivation:
             modules.append(
                 {
                     "module_id": module.id,
                     "requires_game_read": True,
-                    "message": "培养优先，执行时读取缺口并清理可用体力",
+                    "message": "运行时核对周本次数，优先周本，余量刷随机界域" if config.auto_weekly_first else "培养优先，执行时读取缺口并清理可用体力",
                 }
             )
             available = None

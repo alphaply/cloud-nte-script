@@ -194,6 +194,7 @@ class RoutineConfig(StaminaConfig):
     coffee_wait_seconds: int = Field(default=30, ge=8, le=180)
     refresh_hour: int = Field(default=5, ge=0, le=23)
     timezone: str = "Asia/Shanghai"
+    auto_gift_recipients: bool = False
     gifts: list[GiftTarget] = Field(default_factory=list, max_length=10)
     combat_team_slot: int | None = Field(default=None, ge=1, le=6)
     combat: CombatConfig = Field(default_factory=CombatConfig)

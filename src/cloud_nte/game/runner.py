@@ -592,7 +592,8 @@ async def daily_task(ctx, params):
     enabled_ids = {m.id for m in game_modules
                    if m.enabled and (plan.weekday is not None or selected_day in m.weekdays)}
     local_skips = {m.id: asdict(skip("未配置赠礼目标，按配置跳过")) for m in game_modules
-                   if m.id in enabled_ids and m.kind == "gifts" and not module_config(plan.defaults, m).gifts}
+                   if m.id in enabled_ids and m.kind == "gifts" and not (cfg := module_config(plan.defaults, m)).gifts
+                   and not cfg.auto_gift_recipients}
     bagel_ids = [m.id for m in game_modules if m.id in enabled_ids and m.kind == "bagel"]
     if bagel_ids and (set(bagel_ids) | local_skips.keys()) == enabled_ids:
         from cloud_nte.game.modules.bagel.bagel_progress import BagelJournal

@@ -4,6 +4,7 @@ import {
   copyDay,
   createSlot,
   createUniformWeekSlots,
+  createDefaultDailyWeek,
   moduleSummary,
   planForPreview,
   slotsForDays,
@@ -82,6 +83,21 @@ describe('每周计划', ()=>{
     const off={...mod, params:{prefer_double_claim:false, stamina_reserve:20, default_targets:[]}}
     expect(moduleSummary(mod as never)).toContain('优先双倍')
     expect(moduleSummary(off as never)).toContain('单倍领奖')
+  })
+  it('builds the daily preset with Wednesday and Saturday claims and independent settings', () => {
+    const slots = createDefaultDailyWeek(week)
+    for (const slot of slots) {
+      const pearls = [3, 6].includes(slot.weekday) ? ['pearls'] : []
+      expect(slot.modules.map(m=>m.kind)).toEqual(['cloud_check','coffee','courier','stamina',...pearls,
+        'bagel','furniture','overworld_v2','volleyball','gifts','activity_rewards'])
+      expect(slot.modules[3]!.params.auto_weekly_first).toBe(true)
+      expect(slot.modules.find(m=>m.kind==='gifts')!.params.auto_gift_recipients).toBe(true)
+      expect(slot.automatic).toBe(false)
+    }
+    const configured = {...week, module_defaults:{...week.module_defaults,
+      stamina:{default_targets:[{category:'coins'}]}, gifts:{gifts:[{character:'薄荷'}]}}}
+    expect(createDefaultDailyWeek(configured)[0]!.modules[3]!.params).toEqual(configured.module_defaults.stamina)
+    expect(createDefaultDailyWeek(configured)[0]!.modules.find(m=>m.kind==='gifts')!.params).toEqual(configured.module_defaults.gifts)
   })
   it('shows whether a weekly volleyball run will stop early', ()=>{
     const makeModule=(cap:number|null)=>({...createSlot(week,1).modules[0], kind:'volleyball' as const,

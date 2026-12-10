@@ -1935,6 +1935,8 @@ export interface components {
         };
         /** RoutineConfig */
         RoutineConfig: {
+            /** Auto Weekly First */
+            auto_weekly_first?: boolean | null;
             /**
              * After Cultivation
              * @default stop
@@ -2023,6 +2025,11 @@ export interface components {
              * @default Asia/Shanghai
              */
             timezone: string;
+            /**
+             * Auto Gift Recipients
+             * @default false
+             */
+            auto_gift_recipients: boolean;
             /** Gifts */
             gifts?: components["schemas"]["GiftTarget"][];
             /** Combat Team Slot */

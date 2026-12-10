@@ -1,11 +1,12 @@
 """Cultivation drains first; explicit chains keep independent per-invocation quotas."""
 
+import random
 import time
 from datetime import datetime, timezone
 
 from cloud_nte.game.common.results import StepResult
 from cloud_nte.game.modules.stamina.budget import StaminaLedger
-from cloud_nte.game.modules.stamina.catalog import target_info
+from cloud_nte.game.modules.stamina.catalog import TARGET_INFO, target_info
 from cloud_nte.game.modules.stamina.config import FarmTarget
 from cloud_nte.game.modules.stamina.planning import (
     configured_chain,
@@ -148,6 +149,12 @@ async def checklist_stamina(game, config):
                 message += f"；培养缺口目标暂不可刷：{reasons}"
         elif stop_reason == "cultivation_console_unreadable":
             message += "；未读到培养计划推荐空幕"
+        if config.auto_weekly_first:
+            source, explanation = "auto_weekly_first", "周本优先，剩余体力刷随机界域"
+        elif config.prefer_game_cultivation:
+            source, explanation = "cultivation", "培养优先，再按配置处理剩余体力"
+        else:
+            source, explanation = "default", "按本轮配置次数执行"
         return StepResult(
             status,
             message,
@@ -164,12 +171,10 @@ async def checklist_stamina(game, config):
                 "cultivation_snapshot": cultivation_snapshot,
                 "phase": phase,
                 "plan": {
-                    "source": "cultivation" if config.prefer_game_cultivation else "default",
-                    "explanation": "培养优先，再按配置处理剩余体力"
-                    if config.prefer_game_cultivation
-                    else "按本轮配置次数执行",
+                    "source": source,
+                    "explanation": explanation,
                     "targets": targets_used,
-                    "automatic_runs": config.prefer_game_cultivation,
+                    "automatic_runs": config.auto_weekly_first or config.prefer_game_cultivation,
                     "game_date": game_day(time.time(), config).isoformat(),
                 },
             },
@@ -235,6 +240,30 @@ async def checklist_stamina(game, config):
     )
 
     try:
+        if config.auto_weekly_first:
+            phase = "auto_weekly_first"
+            if config.manual_stamina_limit is not None:
+                ledger.limit = min(ledger.limit, config.manual_stamina_limit)
+            for categories, cost in (({"weekly"}, 60), (NORMAL_DOMAINS, 40)):
+                pool = [FarmTarget(category=category, target_name=name)
+                        for category, rows in TARGET_INFO.items() if category in categories
+                        for name, info in rows.items() if info["runnable"]]
+                random.shuffle(pool)
+                for target in pool:
+                    if ledger.limit - ledger.spent < cost:
+                        break
+                    if target_key(target) in unavailable_targets(game):
+                        continue
+                    game.ctx.log(f"自动清体力选中「{target.target_name}」")
+                    for _ in range(1 + ledger.limit // cost):
+                        if ledger.spent + cost > ledger.limit or not await once(target):
+                            break
+                    if target_key(target) not in unavailable_targets(game):
+                        break
+            if ledger.limit - ledger.spent < 40:
+                stop_reason = "stamina_or_budget_limit"
+            return outcome()
+
         if config.prefer_game_cultivation:
             for _ in range(150):
                 if ledger.spent >= ledger.limit:

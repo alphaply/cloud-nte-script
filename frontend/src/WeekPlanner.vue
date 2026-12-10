@@ -4,7 +4,7 @@ import { NAlert, NButton, NCheckbox, NCheckboxGroup, NEmpty, NInput, NModal, NSe
 import { api, type Account, type Run } from './api'
 import { cloneData, type ModuleCatalog } from './plans'
 import { dayLabels } from './schedule'
-import { copyDay, createSlot, createUniformWeekSlots, moduleSummary, planForPreview, slotsForDays, weekdayIn, weekBody, type WeekArchive, type WeekPlan, type WeekSlot, type WeekTarget } from './weekPlan'
+import { copyDay, createSlot, createUniformWeekSlots, createDefaultDailyWeek, moduleSummary, planForPreview, slotsForDays, weekdayIn, weekBody, type WeekArchive, type WeekPlan, type WeekSlot, type WeekTarget } from './weekPlan'
 import WeekModules from './WeekModules.vue'
 import SlotModuleList from './SlotModuleList.vue'
 import ModuleIcon from './ModuleIcon.vue'
@@ -127,6 +127,19 @@ function pickCopyPreset(kind:'all'|'workdays'|'weekend'|'clear'){
   const pool=kind==='all'?[1,2,3,4,5,6,7]:kind==='workdays'?[1,2,3,4,5]:[6,7]
   copyTargets.value=pool.filter(d=>d!==day.value)
 }
+function applyDailyWeek(){
+  if (!week.value) return
+  const apply = () => {
+    week.value!.slots = createDefaultDailyWeek(week.value!)
+    message.success('已生成七天默认日常，请核对赠礼、清体力和执行时间后保存')
+  }
+  dialog.info({
+    title: '套用默认日常',
+    content: (week.value.slots.length ? '将替换当前七天的时段。' : '') +
+      '周三、周六额外领取即刻落槌收益。请核对清体力和羁遇赠礼配置：未指定关卡时默认先查周本次数，再刷随机界域；未指定赠礼角色时自动跳过好感度 10 级的角色。各天初始为手动执行。',
+    positiveText: '套用到七天', negativeText: '取消', onPositiveClick: apply,
+  })
+}
 function fillUniformWeek(){
   if(!week.value)return
   const apply=()=>{week.value!.slots=createUniformWeekSlots(week.value!);message.success('已生成每天相同的基础日常配置，可逐天按需微调后保存')}
@@ -224,6 +237,7 @@ async function estimate(){
       <NSelect v-if="accounts.length>1" :value="accountId" :options="accounts.map(a=>({value:a.id,label:a.name}))" :disabled="busy" aria-label="配置账号" @update:value="switchAccount"/>
       <strong v-else>{{accountName}}</strong><span v-if="week" class="week-zone">{{week.timezone}}</span></div>
       <div class="week-actions">
+        <NButton size="small" :disabled="!week||busy||!!slotEditor" @click="applyDailyWeek">套用默认日常</NButton>
         <NButton size="small" :disabled="!week||busy" @click="panel={mode:'account'}">常用配置</NButton>
         <NButton size="small" :disabled="!week||busy" @click="openArchiveManager">方案存档<template v-if="archives.length"> ({{archives.length}})</template></NButton>
         <NButton size="small" type="primary" secondary :disabled="!activeAccount" @click="emit('compose',accountId)">编排并运行</NButton>

@@ -48,6 +48,7 @@ MODULE_LABELS = {
 MODULE_FIELDS = {
     "cloud_check": {"cloud"},
     "stamina": {
+        "auto_weekly_first",
         "combat_team_slot",
         "prefer_game_cultivation",
         "prefer_double_claim",
@@ -62,7 +63,7 @@ MODULE_FIELDS = {
         "remaining_target",
     },
     "coffee": {"coffee_wait_seconds"},
-    "gifts": {"gifts"},
+    "gifts": {"gifts", "auto_gift_recipients"},
     "city_vitality": {"city"},
     "witch": {"witch"},
     "volleyball": {"volleyball"},

@@ -50,6 +50,7 @@ function addGift() {
     </template>
     <StaminaConfigEditor v-else-if="kind==='stamina'" v-model="model" :catalog="catalog"/>
     <template v-else-if="kind==='gifts'">
+      <NCheckbox v-model:checked="model.auto_gift_recipients">未指定角色时，逐个为好感度低于 10 级的角色赠礼</NCheckbox>
       <div v-for="(gift,i) in model.gifts" :key="i" class="gift-target">
         <NInput v-model:value="gift.character" placeholder="角色名称"/>
         <NInputNumber v-model:value="gift.count" :min="1" :max="3"/>

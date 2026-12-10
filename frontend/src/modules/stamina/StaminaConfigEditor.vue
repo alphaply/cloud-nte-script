@@ -123,12 +123,13 @@ watch(
 <template>
   <div class="stamina-settings">
     <div class="modes" aria-label="执行模式">
-      <button v-for="(text, i) in ['按培养目标', '固定副本清单']" :key="text" type="button" :aria-pressed="cultivation === (i === 0)" @click="model.prefer_game_cultivation = i === 0">
+      <button v-for="(text, i) in ['按培养目标', '固定副本清单', '周本优先 · 随机界域']" :key="text" type="button" :aria-pressed="i === (model.auto_weekly_first ? 2 : cultivation ? 0 : 1)" @click="model.auto_weekly_first = i === 2; model.prefer_game_cultivation = i === 0">
         {{ text }}
       </button>
     </div>
 
-    <section v-if="cultivation" class="cultivation-box">
+    <p v-if="model.auto_weekly_first">运行时核对本周巡礼次数。优先刷随机周本，剩余体力用于随机界域。</p>
+    <section v-else-if="cultivation" class="cultivation-box">
       <div class="cultivation-head">
         <h3>{{ forecast?.snapshot?.character || '培养角色待读取' }}</h3>
         <small v-if="forecast?.snapshot?.observed_at">最近观察 {{ dateLabel(forecast.snapshot.observed_at) }}</small>
@@ -165,7 +166,7 @@ watch(
       </label>
     </section>
 
-    <section v-if="!cultivation || fallback" class="columns">
+    <section v-if="!model.auto_weekly_first && (!cultivation || fallback)" class="columns">
       <div class="col-box">
         <h3>{{ cultivation ? '后备清单' : '已选计划' }} · 按优先级</h3>
         <p v-if="weekly.targets?.length"><small>旧计划中的巡礼优先项 · {{ weekly.targets.join('、') }}</small></p>

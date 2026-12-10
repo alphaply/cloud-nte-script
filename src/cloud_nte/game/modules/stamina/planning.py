@@ -41,6 +41,14 @@ def weekly_stop(config, weekday, remaining, confirmed, run_claims=0):
 def preview(config, snapshot, *, resources=None, confirmed_weekly=0, now=None):
     now = time.time() if now is None else now
     resources = resources or {}
+    if config.auto_weekly_first:
+        budget = config.stamina_budget
+        if config.manual_stamina_limit is not None:
+            budget = min(budget, config.manual_stamina_limit)
+        return {"snapshot": snapshot, "decision": "auto_weekly_first", "items": [], "resources": resources,
+                "current": "按巡礼星期和上限检查本周剩余次数，有次数时优先挑战随机周本",
+                "next": "剩余体力用于随机界域，执行时记录选中的关卡",
+                "stop": f"本次上限 {budget}，至少保留 {config.stamina_reserve} 体力"}
     weekday = game_day(now, config).isoweekday()
     materials = (snapshot or {}).get("materials", [])
     read = SimpleNamespace(state=(snapshot or {}).get("state", "unreadable"),

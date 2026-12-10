@@ -308,3 +308,24 @@ async def test_drift_before_send_reselects_once(monkeypatch, second_mismatch):
         assert result.status == "succeeded"
         assert [call.args[1].character for call in send.await_args_list] == ["早雾", "伊洛伊"]
     assert [call.args[1] for call in select.await_args_list][:2] == ["早雾", "早雾"]
+
+
+async def test_automatic_recipients_stop_at_level_ten_and_daily_limit(monkeypatch):
+    from unittest.mock import Mock
+
+    game = SimpleNamespace(frame=AsyncMock(), drag=AsyncMock(), tap=AsyncMock(), capture_evidence=AsyncMock(),
+                           ctx=SimpleNamespace(emit=Mock()))
+    monkeypatch.setattr(gifts, "open_gifts", AsyncMock())
+    monkeypatch.setattr(gifts, "avatar_centers", lambda frame: [(0.95, y) for y in (.2, .35, .5, .65)])
+    monkeypatch.setattr(gifts, "read_portrait", AsyncMock(side_effect=["A", "B", "C"]))
+    monkeypatch.setattr(gifts, "affection_level", AsyncMock(side_effect=[10, 9, 10, 8]))
+    monkeypatch.setattr(gifts, "reset_inventory", AsyncMock())
+    monkeypatch.setattr(gifts, "select_liked_normal", AsyncMock(side_effect=[
+        (0, {"special": False, "daily": n, "character": 3}, 9) for n in (2, 1)
+    ]))
+    send = AsyncMock(side_effect=[{"count": 1, "daily_after": n} for n in (1, 0)])
+    monkeypatch.setattr(gifts, "give_once", send)
+    result = await gifts.gifts(game, RoutineConfig(auto_gift_recipients=True))
+    assert [call.args[1].character for call in send.await_args_list] == ["B", "C"]
+    assert game.tap.await_count == 3
+    assert result.verified and [row["character"] for row in result.details["skipped_gifts"]] == ["A", "B"]

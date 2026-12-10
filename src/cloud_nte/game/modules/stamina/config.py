@@ -46,6 +46,7 @@ class WeeklyConfig(StrictModel):
 class StaminaConfig(StrictModel):
     """Fields shared by saved routines, weekly module parameters and previews."""
 
+    auto_weekly_first: bool | None = None
     after_cultivation: Literal["stop", "list", "console"] = "stop"
     cultivation_fallback: Literal["console", "keep"] = "console"
     clear_remaining: bool = False

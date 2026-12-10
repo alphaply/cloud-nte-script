@@ -477,3 +477,24 @@ async def test_stamina_falls_back_to_recommended_console_when_configured_or_list
     assert result.details["stamina_spent"] == 80
     assert result.details["phase"] == "console_fallback"
     assert result.details["cultivation_snapshot"]["recommended_console"]["set_name"] == "失落光芒"
+
+
+@pytest.mark.parametrize("remaining, weekly_runs, normal_runs", [(0, 0, 3), (1, 1, 2), (None, 0, 0)])
+async def test_default_stamina_uses_weekly_allowance_before_random_domains(
+    farming_sim, remaining, weekly_runs, normal_runs
+):
+    from cloud_nte.game.modules.stamina.catalog import TARGET_NAMES
+    from cloud_nte.runtime.browser import TaskError
+
+    game, state, allowance = farming_sim
+    state.stamina, state.remaining = 175, remaining
+    game.ensure_map = AsyncMock()
+    if remaining is None:
+        allowance.side_effect = TaskError("weekly_allowance_unreadable", "未读清")
+    config = RoutineConfig(auto_weekly_first=True, manual_stamina_limit=150, stamina_reserve=30)
+    result = await checklist_stamina(game, config)
+    assert [name in TARGET_NAMES["weekly"] for name in state.order] == [True] * weekly_runs + [False] * normal_runs
+    assert state.stamina >= 30
+    assert result.details["stamina_spent"] == weekly_runs * 60 + normal_runs * 40
+    assert result.verified == (remaining is not None)
+    allowance.assert_awaited_once()

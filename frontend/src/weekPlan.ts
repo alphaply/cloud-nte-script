@@ -69,6 +69,27 @@ export function createUniformWeekSlots(week: WeekPlan, name = '每日日常'): W
   }
   return slotsForDays(template, [1, 2, 3, 4, 5, 6, 7])
 }
+export function createDefaultDailyWeek(week: WeekPlan): WeekSlot[] {
+  return [1, 2, 3, 4, 5, 6, 7].map(day => {
+    const slot = createSlot(week, day)
+    slot.name = '默认日常'
+    const kinds = ['cloud_check', 'coffee', 'courier', 'stamina']
+    if (day === 3 || day === 6) kinds.push('pearls')
+    kinds.push('bagel', 'furniture', 'overworld_v2', 'volleyball', 'gifts', 'activity_rewards')
+    slot.modules = kinds.map(kind => {
+      const params = cloneData(week.module_defaults[kind] || {})
+      if (kind === 'stamina' && params.auto_weekly_first == null && !params.default_targets?.length
+          && !params.weekly?.targets?.length && !params.clear_remaining
+          && (!params.after_cultivation || params.after_cultivation === 'stop')) {
+        params.auto_weekly_first = true
+      }
+      if (kind === 'gifts' && !params.gifts?.length) params.auto_gift_recipients = true
+      if (kind === 'volleyball') params.volleyball = {...params.volleyball, mode:'weekly'}
+      return {id:instanceId(), kind, enabled:true, params}
+    })
+    return slot
+  })
+}
 export function weekBody(week: WeekPlan) {
   const {revision, timezone, module_defaults, slots} = week
   return {revision, timezone, module_defaults, slots}
@@ -89,7 +110,7 @@ export function moduleSummary(module: ModuleInstance, definition?: ModuleDefinit
     case 'stamina': {
       const targets = (p.default_targets || []).map((t:{target_name?:string;runs:number})=>`${t.target_name || '指定副本'} ${t.runs} 份`)
       return [p.combat_team_slot ? `第 ${p.combat_team_slot} 队` : '当前队伍',
-        p.prefer_game_cultivation ? '培养优先' : targets.join('、') || '按周本配置',
+        p.auto_weekly_first ? '周本优先 · 随机界域' : p.prefer_game_cultivation ? '培养优先' : targets.join('、') || '按周本配置',
         p.prefer_double_claim !== false ? '优先双倍' : '单倍领奖',
         p.stamina_reserve ? `保留 ${p.stamina_reserve} 体力` : ''].filter(Boolean).join(' · ')
     }
@@ -118,7 +139,7 @@ export function moduleSummary(module: ModuleInstance, definition?: ModuleDefinit
       return v?.limit === 'minutes' ? `自动闯关 · ${v.minutes} 分钟` : `自动闯关 · ${v?.matches ?? 3} 局`
     }
     case 'witch': return p.witch.choice
-    case 'gifts': return p.gifts.length ? p.gifts.map((g:{character:string;count:number})=>`${g.character} × ${g.count}`).join('、') : '尚未选择角色'
+    case 'gifts': return p.gifts.length ? p.gifts.map((g:{character:string;count:number})=>`${g.character} × ${g.count}`).join('、') : p.auto_gift_recipients ? '自动选择好感度低于 10 级的角色' : '尚未选择角色'
     case 'coffee': return `最多等待 ${p.coffee_wait_seconds} 秒`
     default: return definition?.help?.summary || ''
   }

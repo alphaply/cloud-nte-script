@@ -435,13 +435,48 @@ async def confirm_gift_debit(game, target, before, count):
     )
 
 
+async def gift_targets(game, config, automatic):
+    if not automatic:
+        for target in config.gifts:
+            await select_character(game, target.character)
+            yield target
+        return
+
+    from cloud_nte.planning.routine import GiftTarget
+
+    for _ in range(3):
+        await game.drag((0.952, 0.22), (0.952, 0.8), settle=0.5)
+    seen = set()
+    previous_page = None
+    for _ in range(22):
+        page = []
+        portraits = avatar_centers(await game.frame(fresh=True))
+        if not portraits:
+            raise TaskError("gift_character_list_unreadable", "未识别到完整角色头像")
+        for x, y in portraits:
+            await game.tap(x, y, settle=0.6)
+            name = await read_portrait(game, "")
+            if not name:
+                raise TaskError("gift_character_unreadable", "自动选人时未确认当前角色")
+            page.append(name)
+            if name not in seen:
+                seen.add(name)
+                yield GiftTarget(character=name, count=3, prefer_batch=False)
+        if page == previous_page:
+            return
+        previous_page = page
+        await game.drag((0.952, 0.78), (0.952, 0.25), settle=0.5)
+    raise TaskError("gift_character_list_unreadable", "角色列表翻页后仍未确认末页")
+
+
 async def gifts(game, config):
-    if not config.gifts:
+    automatic = not config.gifts and getattr(config, "auto_gift_recipients", False)
+    if not config.gifts and not automatic:
         return skip("未配置赠礼目标，按配置跳过")
     receipts, skipped, goals = [], [], {}
     await open_gifts(game)
     try:
-        for target in config.gifts:
+        async for target in gift_targets(game, config, automatic):
             # Legacy explicit-icon configurations remain loadable, but daily
             # automation now chooses from the current screen for every run.
             target = target.model_copy(
@@ -450,14 +485,17 @@ async def gifts(game, config):
             goals[target.character] = goals.get(target.character, 0) + target.count
             goal = goals[target.character]
             sent_for_target, goal_initialized = 0, False
-            await select_character(game, target.character)
             if target.skip_max_affection and await affection_level(game) == 10:
                 skipped.append({"character": target.character, "reason": "好感度已满级"})
                 continue
             await reset_inventory(game)
+            daily_exhausted = False
             excluded_slots = set()
             reselected = False
             while sent_for_target < target.count:
+                if automatic and sent_for_target and await affection_level(game) == 10:
+                    skipped.append({"character": target.character, "reason": "好感度已满级"})
+                    break
                 try:
                     selected = await select_liked_normal(game, target, excluded_slots=excluded_slots)
                 except TaskError as exc:
@@ -486,7 +524,8 @@ async def gifts(game, config):
                     goal_initialized = True
                 if before["special"]:
                     raise TaskError("gift_special_blocked", "所选物品为特殊礼物，未进行赠送")
-                if before["daily"] == 0 or 3 - before["character"] >= goal:
+                daily_exhausted = before["daily"] == 0
+                if daily_exhausted or 3 - before["character"] >= goal:
                     skipped.append(
                         {"character": target.character, "reason": "今日次数或配置目标已完成"}
                     )
@@ -532,6 +571,11 @@ async def gifts(game, config):
                         },
                     }
                 )
+                if automatic and receipt["daily_after"] == 0:
+                    daily_exhausted = True
+                    break
+            if automatic and daily_exhausted:
+                break
         await game.capture_evidence("gifts_result")
     except TaskError as exc:
         exc.details.update(gifts_sent=receipts, skipped_gifts=skipped)
