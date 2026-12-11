@@ -409,6 +409,7 @@ async def test_cankou_lg1_elevator_uses_non_lock_and_retries_once_on_miss(first_
         handoff=None,
         log_round_info=Mock(),
         result_log=Mock(),
+        align_lobby_lift=AsyncMock(),
         sleep=AsyncMock(),
         switch_to_avoider=AsyncMock(),
         send_key_down=AsyncMock(),
@@ -426,10 +427,47 @@ async def test_cankou_lg1_elevator_uses_non_lock_and_retries_once_on_miss(first_
     assert interact_kwargs[3] == {"direction": "w", "is_lock": False, "time_out": 3.2, "raise_timeout": False}
     if first_lift_ok:
         assert len(interact_kwargs) == 4
+        playback.align_lobby_lift.assert_not_awaited()
     else:
         assert len(interact_kwargs) == 5
         assert interact_kwargs[4] == {"direction": "w", "is_lock": False, "time_out": 3.2, "raise_timeout": True}
-        playback.result_log.assert_called_once()
+        playback.align_lobby_lift.assert_awaited_once()
+
+
+@pytest.mark.parametrize("positions,keys,failed", [
+    ([None], ["s", "a"], False),
+    ([.14, .19, .37, .48], ["s", "a", "a"], False),
+    ([.81, .76, .52], ["s", "d"], False),
+    ([.13, .20, None, None], ["s", "a"], True),
+    ([.15] * 5, ["s", "a", "a", "a"], True),
+])
+async def test_cankou_lift_correction_follows_door_and_is_bounded(monkeypatch, positions, keys, failed):
+    from cloud_nte.game.modules.heist.routes import vision
+
+    frame = AsyncMock(return_value=SimpleNamespace(pixels=object()))
+    playback = SimpleNamespace(game=SimpleNamespace(frame=frame), send_key=AsyncMock(), sleep=AsyncMock(),
+                               result_log=Mock(), find_interac=AsyncMock(return_value=False))
+    monkeypatch.setattr(vision, "lobby_lift_center", Mock(side_effect=positions))
+    if failed:
+        with pytest.raises(TaskError, match="首梯"):
+            await BrowserHeist.align_lobby_lift(playback)
+    else:
+        await BrowserHeist.align_lobby_lift(playback)
+    assert [key.args[0] for key in playback.send_key.await_args_list] == keys
+    assert frame.await_args_list == [call(fresh=True)] * len(positions)
+
+
+def test_cankou_lift_center_reads_door_axis_at_different_distances():
+    from cloud_nte.game.modules.heist.routes import vision
+
+    scene = np.zeros((540, 960, 3), dtype=np.uint8)
+    assert vision.lobby_lift_center(scene) is None
+    for x, scale in ((130, 1.), (690, .70)):
+        scene.fill(0)
+        patch = cv2.resize(vision.lobby_lift_fan(), None, fx=scale, fy=scale)
+        height, width = patch.shape
+        scene[54:54 + height, x:x + width] = cv2.cvtColor(patch, cv2.COLOR_GRAY2BGR)
+        assert vision.lobby_lift_center(scene) == pytest.approx((x - 11 * scale) / 960, abs=.004)
 
 
 async def test_cankou_lg1_to_lg2_waits_for_elevator_settle():

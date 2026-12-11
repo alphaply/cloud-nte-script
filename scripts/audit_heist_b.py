@@ -100,9 +100,7 @@ def main():
             assert ast.unparse(lift_interact) == "self.wait_and_interact(direction='w', is_lock=True, time_out=5.2)"
             upstream[name].body[-1:] = ast.parse(
                 "if not self.wait_and_interact(direction='w', is_lock=False, time_out=3.2, raise_timeout=False):\n"
-                "    self.result_log('elevator_retry', '电梯门已开但未触发乘梯提示，回退微调左移重试一次')\n"
-                "    self.send_key('s', down_time=0.35, after_sleep=0.10)\n"
-                "    self.send_key('a', down_time=0.45, after_sleep=0.10)\n"
+                "    self.align_lobby_lift()\n"
                 "    self.send_key_down('w')\n"
                 "    self.wait_and_interact(direction='w', is_lock=False, time_out=3.2, raise_timeout=True)\n"
             ).body

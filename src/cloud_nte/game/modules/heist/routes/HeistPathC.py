@@ -130,9 +130,7 @@ class HeistPathC(HeistPathB):
         if not await self.wait_and_interact(
             direction="w", is_lock=False, time_out=3.2, raise_timeout=False
         ):
-            self.result_log("elevator_retry", "电梯门已开但未触发乘梯提示，回退微调左移重试一次")
-            await self.send_key("s", down_time=0.35, after_sleep=0.10)
-            await self.send_key("a", down_time=0.45, after_sleep=0.10)
+            await self.align_lobby_lift()
             await self.send_key_down("w")
             await self.wait_and_interact(
                 direction="w", is_lock=False, time_out=3.2, raise_timeout=True

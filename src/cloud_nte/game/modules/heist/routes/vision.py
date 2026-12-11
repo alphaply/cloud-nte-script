@@ -126,6 +126,26 @@ def cankou_elevator_hud(team):
     return bool(np.nan_to_num(scores, nan=-1, posinf=-1, neginf=-1).max() >= .7)
 
 
+@lru_cache(maxsize=1)
+def lobby_lift_fan():
+    return cv2.imread(str(ROOT / "lobby_lift_fan.png"), cv2.IMREAD_GRAYSCALE)
+
+
+def lobby_lift_center(pixels):
+    """Locate the brass fan over the first lift after the normal approach misses."""
+    scene = cv2.resize(pixels, (960, 540), interpolation=cv2.INTER_AREA)
+    upper = cv2.cvtColor(scene[:324], cv2.COLOR_BGR2GRAY)
+    best, center = .82, None
+    for scale in (.55, .62, .70, .78, .86, .93, 1., 1.08, 1.18, 1.30):
+        patch = cv2.resize(lobby_lift_fan(), None, fx=scale, fy=scale)
+        scores = cv2.matchTemplate(upper, patch, cv2.TM_CCOEFF_NORMED)
+        _, score, _, (x, _) = cv2.minMaxLoc(scores)
+        if score > best:
+            # The template is the right half of the fan; its hub is the door axis.
+            best, center = score, (x - 11 * scale) / 960
+    return center
+
+
 def extraction_confirm(pixels):
     # AutoHeistTask.exit_heist restricts find_confirm to this second-dialog box.
     x, y, right, bottom = (round(v * size) for v, size in

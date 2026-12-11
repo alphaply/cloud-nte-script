@@ -547,6 +547,39 @@ class BrowserHeist:
     async def interaction_gone(self):
         return not await self.find_interac()
 
+    async def align_lobby_lift(self):
+        async def center():
+            frame = await self.game.frame(fresh=True)
+            return vision.lobby_lift_center(frame.pixels)
+
+        x = await center()
+        if x is None:
+            self.result_log("elevator_retry", "乘梯提示未出现，按原回退左移路线重试")
+            await self.send_key("s", down_time=.35, after_sleep=.10)
+            await self.send_key("a", down_time=.45, after_sleep=.10)
+            return
+        self.result_log("elevator_retry", f"首梯门心位于画面 {x:.0%}，后退脱离门侧后对正")
+        await self.send_key("s", down_time=.55, after_sleep=.16)
+        backed_up = await center()
+        if backed_up is not None:
+            x = backed_up
+        for _ in range(3):
+            if abs(x - .50) <= .085 or await self.find_interac():
+                return
+            direction = "a" if x < .50 else "d"
+            await self.send_key(direction, down_time=min(.52, abs(x - .50) * 1.35), after_sleep=.16)
+            # After moving sideways the previous measurement cannot direct another input.
+            x = await center()
+            if x is None:
+                await self.sleep(.12)
+                x = await center()
+            if x is None:
+                if await self.find_interac():
+                    return
+                raise AbortException("首梯横移后未重新看到门心或乘梯提示")
+        if abs(x - .50) > .085 and not await self.find_interac():
+            raise AbortException(f"首梯横向修正后门心仍位于画面 {x:.0%}")
+
     async def lobby_cash(self):
         previous = None
         for attempt in range(3):
