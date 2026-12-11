@@ -827,6 +827,15 @@ def test_exit_marker_uses_nearby_minimap_area_across_viewport_sizes():
     assert vision.nearby_exit1_marker(scene) is None
 
 
+def test_exit_marker_after_closing_real_preview_at_the_sofa():
+    from cloud_nte.game.modules.heist.routes import vision
+
+    scene = np.zeros((540, 960, 3), dtype=np.uint8)
+    crop = cv2.imread(str(Path(__file__).parent / "fixtures" / "heist_exit1_minimap.png"))
+    scene[32:98, 48:124] = crop
+    assert vision.nearby_exit1_marker(scene) == (93, 59)
+
+
 async def test_exit_preview_must_close_before_the_loot_route():
     playback = SimpleNamespace(
         handoff=None, stop_after=None, result_log=Mock(), wait_until=AsyncMock(side_effect=[True, True, True, False]),

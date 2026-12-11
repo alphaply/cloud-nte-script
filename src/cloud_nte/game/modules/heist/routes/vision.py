@@ -105,9 +105,12 @@ def nearby_exit1_marker(pixels):
     patch = exit1_map_marker()
     xmin, ymin = 48, 32
     vicinity = frame[ymin:98, xmin:124]
-    _, score, _, (x, y) = cv2.minMaxLoc(cv2.matchTemplate(vicinity, patch, cv2.TM_CCOEFF_NORMED))
-    if score >= .76:
-        return xmin + x + patch.shape[1] // 2, ymin + y + patch.shape[0] // 2
+    # A stationary exit icon spans either 15 or 16 pixels in recorded previews.
+    for size, threshold in ((15, .76), (16, .78)):
+        icon = patch if size == 15 else cv2.resize(patch, (size, size))
+        _, score, _, (x, y) = cv2.minMaxLoc(cv2.matchTemplate(vicinity, icon, cv2.TM_CCOEFF_NORMED))
+        if score >= threshold:
+            return xmin + x + size // 2, ymin + y + size // 2
 
 
 @lru_cache(maxsize=2)
