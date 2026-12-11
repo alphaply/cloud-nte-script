@@ -213,12 +213,17 @@ def locked_lobby_lift_center(pixels):
 
 @lru_cache(maxsize=1)
 def cleared_lobby_fan_patterns():
-    fan = cv2.imread(str(ROOT / "lobby_cleared_fan.png"))
+    front = cv2.imread(str(ROOT / "lobby_cleared_fan.png"))
+    side = cv2.imread(str(ROOT / "lobby_cleared_fan_side.png"))
+    distant = (.50, .60, .72, .85, 1., 1.18, 1.40, 1.65, 1.95, 2.30, 2.70)
+    oblique = (.62, .75, .90, 1., 1.18, 1.40, 1.65, 1.95, 2.30)
     patterns = []
-    for scale in (.50, .60, .72, .85, 1., 1.18, 1.40, 1.65, 1.95, 2.30, 2.70):
-        patch = cv2.resize(fan, None, fx=scale, fy=scale, interpolation=cv2.INTER_AREA)
-        white = (patch.min(axis=2) > 171) & (np.ptp(patch, axis=2) < 49)
-        patterns.append((patch[:, :, 0].copy(), white))
+    for fan, scales, score, coverage in ((front, distant, .86, .70), (side, oblique, .88, .77),
+                                         (cv2.flip(side, 1), oblique, .88, .77)):
+        for scale in scales:
+            patch = cv2.resize(fan, None, fx=scale, fy=scale, interpolation=cv2.INTER_AREA)
+            white = (patch.min(axis=2) > 171) & (np.ptp(patch, axis=2) < 49)
+            patterns.append((patch[:, :, 0].copy(), white, score, coverage))
     return patterns
 
 
@@ -226,14 +231,14 @@ def cleared_lobby_lift_center(pixels):
     """Locate the white fan on the brass lift door that unlocks when the guards fall."""
     scene = cv2.resize(pixels, (960, 540), interpolation=cv2.INTER_AREA)[:324, 36:916]
     blue = scene[:, :, 0].copy()
-    best, center = .86, None
-    for patch, white in cleared_lobby_fan_patterns():
+    best, center = 0., None
+    for patch, white, min_score, coverage in cleared_lobby_fan_patterns():
         _, score, _, (x, y) = cv2.minMaxLoc(cv2.matchTemplate(blue, patch, cv2.TM_CCOEFF_NORMED))
-        if score <= best:
+        if score <= max(best, min_score):
             continue
         height, width = patch.shape
         lamp = scene[y:y + height, x:x + width][white]
-        if np.mean((lamp.min(axis=1) > 140) & (np.ptp(lamp, axis=1) < 60)) >= .70:
+        if np.mean((lamp.min(axis=1) > 140) & (np.ptp(lamp, axis=1) < 60)) >= coverage:
             best, center = score, (36 + x + width / 2) / 960
     return center
 

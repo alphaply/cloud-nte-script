@@ -614,11 +614,15 @@ def test_cankou_recognizes_locked_door_and_destination_separately():
     assert vision.locked_lobby_lift_center(scene) is None
 
 
-def test_cleared_lobby_lamp_locates_the_white_lift_across_the_hall():
+@pytest.mark.parametrize("asset,mirror", [("lobby_cleared_fan.png", False), ("lobby_cleared_fan_side.png", False),
+                                          ("lobby_cleared_fan_side.png", True)])
+def test_cleared_lobby_lamp_locates_the_white_lift_across_the_hall(asset, mirror):
     from cloud_nte.game.modules.heist.routes import vision
 
     scene = np.zeros((540, 960, 3), dtype=np.uint8)
-    fan = cv2.imread(str(vision.ROOT / "lobby_cleared_fan.png"))
+    fan = cv2.imread(str(vision.ROOT / asset))
+    if mirror:
+        fan = cv2.flip(fan, 1)
     h, w = fan.shape[:2]
     scene[128:128 + h, 368:368 + w] = fan
     assert vision.cleared_lobby_lift_center(scene) == pytest.approx((368 + w / 2) / 960, abs=.004)
