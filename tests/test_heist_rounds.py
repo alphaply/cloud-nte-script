@@ -608,7 +608,8 @@ async def test_cankou_ignores_unrelated_f_prompt_at_office_lift(mandatory):
 
 @pytest.mark.parametrize("positions,presses,error", [
     ([.495], 0, None), ([None], 0, None), ([.451, .513], 1, None),
-    ([.451, None, .503], 1, None), ([.451, None, None], 1, "重新确认"),
+    ([.451, None, .503], 1, None), ([.479, None, None, None, None, .531], 1, None),
+    ([.451] + [None] * 7, 1, "重新确认"),
     ([.451] * 4, 3, "仍未进入门洞"),
 ])
 async def test_inner_lobby_gate_strafe_only_when_right_jamb_blocks_route(monkeypatch, positions, presses, error):
@@ -708,6 +709,28 @@ async def test_cleared_lobby_recovery_faces_the_white_door_before_approaching(mo
     playback.send_key_down.assert_awaited_once_with("w")
     playback.wait_until.assert_awaited_once_with(playback.lobby_open_door_prompt, time_out=4.8)
     playback.send_key_up.assert_awaited_once_with("w", after_sleep=.18)
+
+
+@pytest.mark.parametrize("after_turn", [.51, None])
+async def test_post_combat_recovery_resets_low_camera_and_searches_before_walking(monkeypatch, after_turn):
+    from cloud_nte.game.modules.heist.routes import browser, vision
+
+    locate = Mock(side_effect=[None, None, after_turn])
+    monkeypatch.setattr(vision, "cleared_lobby_lift_center", locate)
+    sweep = Mock(attempts=0, complete=False)
+    sweep.observe.side_effect = lambda _: setattr(sweep, "complete", sweep.reward_step.await_count > 0)
+    sweep.reward_step = AsyncMock()
+    monkeypatch.setattr(browser, "CameraSweep", Mock(return_value=sweep))
+    frame = SimpleNamespace(pixels=np.zeros((540, 960, 3), np.uint8))
+    playback = SimpleNamespace(game=SimpleNamespace(frame=AsyncMock(return_value=frame)), result_log=Mock(),
+                               click=AsyncMock(), check=Mock(), failure=None,
+                               _video_bounds=AsyncMock(return_value={"width": 1920}),
+                               inputs=SimpleNamespace(move_relative=AsyncMock()), lobby_open_door_prompt=AsyncMock(),
+                               send_key_down=AsyncMock(), send_key_up=AsyncMock(), wait_until=AsyncMock(return_value=True))
+    assert await BrowserHeist.recover_lobby_door(playback, after_combat=True) is (after_turn is not None)
+    playback.click.assert_awaited_once_with(.5, .5, key="middle", down_time=.08, after_sleep=.32)
+    sweep.reward_step.assert_awaited_once()
+    assert playback.wait_until.await_count == playback.send_key_down.await_count == int(after_turn is not None)
 
 
 @pytest.mark.parametrize("has_f,has_label", [(False, True), (True, False), (True, True)])

@@ -14,6 +14,8 @@ from cloud_nte.game.common.parsing import integer_amount
 from cloud_nte.game.common.visual import normalized_text
 from cloud_nte.game.modules.heist.routes import vision
 from cloud_nte.game.modules.heist.routes.base import AbortException, Timer
+from cloud_nte.game.modules.overworld.overworld_field import CameraSweep, minimap
+from cloud_nte.game.modules.overworld.overworld_navigation import reference
 from cloud_nte.runtime.browser import TaskError
 
 KEY_NAMES = {"lshift": "ShiftLeft", "shift": "ShiftLeft", "space": "Space", "esc": "Escape"}
@@ -607,8 +609,12 @@ class BrowserHeist:
         for attempt in range(4):
             edge = await read_edge()
             if edge is None and attempt:
-                await self.sleep(.14)
-                edge = await read_edge()
+                # A guard's hit can obscure the lintel after a successful strafe.
+                for _ in range(6):
+                    await self.sleep(.22)
+                    edge = await read_edge()
+                    if edge is not None:
+                        break
             if edge is None:
                 if attempt:
                     raise AbortException("接待大厅铁门横移后未能重新确认右门框")
@@ -645,7 +651,8 @@ class BrowserHeist:
             tolerance = .10
         width = (await self._video_bounds())["width"]
         turns = 0
-        for _ in range(14):
+        sweep = None
+        for _ in range(24 if after_combat else 14):
             frame = await self.game.frame(fresh=True)
             x = locate(frame.pixels)
             if x is not None and abs(x - .5) <= tolerance:
@@ -657,6 +664,21 @@ class BrowserHeist:
                     return bool(await self.wait_until(prompt, time_out=4.8))
                 finally:
                     await self.send_key_up("w", after_sleep=.18)
+            if x is None and after_combat:
+                if sweep is None:
+                    # Fighting can leave the camera pitched at the floor. Recenter
+                    # once, then search for the lamp from the new view while stationary.
+                    self.result_log("elevator_retry", "清场后门灯不在视野，回正镜头后原地转向寻找首梯")
+                    await self.click(.5, .5, key="middle", down_time=.08, after_sleep=.32)
+                    frame = await self.game.frame(fresh=True)
+                    sweep = CameraSweep(minimap(reference(frame)), -1)
+                    continue
+                sweep.observe(minimap(reference(frame)))
+                if sweep.complete or sweep.attempts >= 16:
+                    break
+                self.check()
+                await sweep.reward_step(self.game, still_searching=lambda: self.failure is None)
+                continue
             if x is None:
                 if turns >= 10:
                     break

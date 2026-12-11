@@ -481,12 +481,19 @@ async def test_heist_shift_overlap_and_interrupted_cleanup(chrome, tmp_path):
     from cloud_nte.game.modules.heist.task import resolve_roles
 
     async with BrowserSession(chrome, tmp_path / "profile") as browser:
-        await browser.page.set_content("""<script>
+        await browser.page.set_content("""<div id="gameVideo"><video autoplay muted></video></div><script>
             window.keys = [];
             for (const event of ['keydown', 'keyup']) {
                 addEventListener(event, e => keys.push([e.type, e.code, e.timeStamp]));
             }
         </script>""")
+        await browser.page.evaluate("""async () => {
+            const canvas = document.createElement('canvas');
+            canvas.getContext('2d').fillRect(0, 0, canvas.width, canvas.height);
+            const video = document.querySelector('video');
+            video.srcObject = canvas.captureStream(15);
+            await video.play();
+        }""")
         game = SimpleNamespace(browser=browser, checkpoint=lambda: asyncio.sleep(0))
         roles = resolve_roles(HeistConfig(), ["翳", "任意", "薄荷", "早雾"])
         with pytest.raises(TaskError, match="interrupt"):
