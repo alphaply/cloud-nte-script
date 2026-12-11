@@ -937,6 +937,9 @@ async def test_second_lift_releases_forward_and_acts_once_on_the_correct_label(m
 async def test_cankou_rechecks_an_interrupted_lock_before_confirming_it(monkeypatch, first, guard, after_fight, retry, travel):
     from cloud_nte.game.modules.heist.routes import vision
 
+    async def wait_for(predicate, **kwargs):
+        return True if "settle_time" in kwargs else await predicate()
+
     enemy = AsyncMock(return_value=guard)
     monkeypatch.setattr(vision, "video_enemy_bar", enemy)
     playback = SimpleNamespace(interaction_number=1, result_log=Mock(), game=object(),
@@ -944,7 +947,7 @@ async def test_cankou_rechecks_an_interrupted_lock_before_confirming_it(monkeypa
                                collection_lift_state=AsyncMock(return_value=after_fight), lift_force_open=AsyncMock(return_value=True),
                                clear_current_combat=AsyncMock(), switch_to_avoider=AsyncMock(), recover_lift_door=AsyncMock(),
                                pick_lift_lock=AsyncMock(), send_key_down=AsyncMock(), send_key=AsyncMock(),
-                               wait_until=AsyncMock(return_value=True))
+                               wait_until=wait_for)
     if travel:
         await BrowserHeist.board_collection_lift(playback)
         playback.send_key.assert_awaited_once_with("f")
@@ -955,6 +958,8 @@ async def test_cankou_rechecks_an_interrupted_lock_before_confirming_it(monkeypa
         playback.send_key.assert_not_awaited()
         assert not any("已确认开锁" in c.args[1] for c in playback.result_log.call_args_list)
     assert playback.clear_current_combat.await_count == int(guard)
+    if guard:
+        playback.clear_current_combat.assert_awaited_once_with(enemy_confirmed=True)
     assert playback.pick_lift_lock.await_count == int(retry is not None)
     assert enemy.await_count == int(first == "lock")
 

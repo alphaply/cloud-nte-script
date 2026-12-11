@@ -562,10 +562,10 @@ class BrowserHeist:
         await self.send_key_up("lshift", after_sleep=.1)
         await self.send_key_up("w")
 
-    async def clear_current_combat(self):
+    async def clear_current_combat(self, *, enemy_confirmed=False):
         key = await self.switch_to_fighter(check_switched=True)
 
-        if not await self.wait_until(lambda: vision.video_enemy_bar(self.game, 100)):
+        if not enemy_confirmed and not await self.wait_until(lambda: vision.video_enemy_bar(self.game, 100)):
             raise AbortException("清场未看到敌方血条")
         deadline = Timer(60)
         clear_since = missing_since = None
@@ -784,8 +784,8 @@ class BrowserHeist:
         state = await self.approach_collection_button()
         if state == "lock":
             self.result_log("elevator_retry", "第二部电梯仍显示强制开启，撬锁被打断")
-            if await vision.video_enemy_bar(self.game, 10):
-                await self.clear_current_combat()
+            if await self.wait_until(lambda: vision.video_enemy_bar(self.game, 10), time_out=.8):
+                await self.clear_current_combat(enemy_confirmed=True)
                 await self.switch_to_avoider(check_switched=True)
                 state = await self.collection_lift_state() or await self.recover_lift_door(after_combat=True, to_floor=2)
             if state == "lock":
