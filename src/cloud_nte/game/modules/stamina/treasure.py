@@ -468,3 +468,26 @@ def interaction_key_visible(frame, *, ready_row=None):
     patch = gray[y:y + template.shape[0], x:x + template.shape[1]]
     bright = template >= np.percentile(template, 90)
     return float(np.median(patch[bright])) >= float(np.median(template[bright])) * .78
+
+
+def domain_prompt_ready(frame, row):
+    """The ordinary chest highlights the selected speech-bubble row in pink."""
+    pixels = getattr(frame, "pixels", None)
+    if pixels is None:
+        return False
+    h, w = pixels.shape[:2]
+    icon = _prompt_template(w)
+    area = pixels[round(max(.38, row-.035)*h):round(min(.68, row+.035)*h),
+                  round(.58*w):round(.68*w)]
+    ih, iw = icon.shape
+    if area.shape[0] >= ih and area.shape[1] >= iw:
+        gray = cv2.cvtColor(area, cv2.COLOR_BGR2GRAY)
+        _, score, _, (x, y) = cv2.minMaxLoc(cv2.matchTemplate(gray, icon, cv2.TM_CCOEFF_NORMED))
+        if score >= .85:
+            # Sample the bar above the text, immediately to the right of the
+            # icon. The F itself looked identical on both states in the NAS run.
+            strip = area[y:y+max(1, ih//5), x+iw:x+iw+iw//2]
+            if strip.size:
+                hsv = cv2.cvtColor(strip, cv2.COLOR_BGR2HSV)
+                return cv2.inRange(hsv, (155, 90, 130), (179, 255, 255)).mean() > 127
+    return interaction_key_visible(frame, ready_row=row)

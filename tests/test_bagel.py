@@ -617,8 +617,47 @@ async def test_latest_feed_skips_completed_card_on_restart_but_visits_another_au
     monkeypatch.setattr(social, "interact", interact)
     await social.browse(game, journal, "自己")
     game.tap.assert_awaited_once_with(.47, .55, settle=.7)
-    assert journal.data["feed_labels"]["5"] == {"title": "每日打卡", "author": "作者乙"}
+    assert journal.data["feed_labels"]["5"] == {"title": "每日打卡", "author": "作者乙", "detail_author": "作者乙"}
     game.scroll.assert_not_awaited()
+
+
+async def test_top_up_fifth_follow_past_twelve_screens_without_repeating_other_actions(monkeypatch):
+    from cloud_nte.game.modules.bagel import bagel_social as social
+
+    ctx = SimpleNamespace(account_state={}, persist_state=AsyncMock(), log=Mock())
+    journal = BagelJournal(ctx)
+    journal.data.update(photos=list(range(5)), published=list(range(5)), posts={
+        str(i): dict(like="confirmed", comment="confirmed", follow="confirmed" if i < 4 else "already")
+        for i in range(5)
+    })
+    await journal.save()
+    journal = BagelJournal(ctx)
+    screen = 0
+    opened = []
+    followed = []
+    def author():
+        return "老作者" if screen < 12 else "新作者"
+    async def texts(*args, **kwargs):
+        return [SimpleNamespace(text=text, x=.45, y=y, width=.09, height=.024, score=.95)
+                for text, y in [(f"随手拍第{screen}张", .55), (author(), .59)]]
+    async def scroll(*args, **kwargs):
+        nonlocal screen
+        screen += 1
+    async def tap(x, y, **kwargs):
+        if x > .88:
+            followed.append(author())
+        else:
+            opened.append(author())
+    game = SimpleNamespace(ctx=ctx, texts=texts, scroll=scroll, wait_text=AsyncMock(return_value=SimpleNamespace(x=.92, y=.17)),
+                           press=AsyncMock(), tap=tap, find=AsyncMock(return_value=True))
+    monkeypatch.setattr(social, "open_latest", AsyncMock())
+    monkeypatch.setattr(social, "detail", AsyncMock(side_effect=lambda _: (str(screen+10), author(), "互赞互关")))
+    monkeypatch.setattr(social, "follow_state", AsyncMock(side_effect=lambda _: "already" if screen < 12 or followed else "available"))
+    await social.browse(game, journal, "自己")
+    assert opened == ["老作者", "新作者"] and followed == ["新作者"]
+    assert journal.complete and journal.data["posts"]["22"] == {"follow": "confirmed"}
+    assert journal.result("succeeded").details["this_run"] == dict(photos=0, published=0, interacted=1,
+                                                                  like=0, follow=1, comment=0)
 
 
 @pytest.mark.asyncio

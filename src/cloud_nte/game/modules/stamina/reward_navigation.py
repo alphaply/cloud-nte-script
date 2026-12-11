@@ -14,6 +14,7 @@ from cloud_nte.game.common.visual import normalized_text
 from cloud_nte.game.modules.stamina.reward_trace import remember
 from cloud_nte.game.modules.stamina.treasure import (
     TreasureTracker,
+    domain_prompt_ready,
     interaction_key_visible,
     observed_waypoints,
     prompt_visible,
@@ -99,19 +100,71 @@ async def reverse_reward_step(game, keys, duration):
     await asyncio.sleep(.20)
 
 
-async def retry_reward_position(game, *, missed_f=False):
+async def retry_reward_position(game):
     motion = getattr(game, "treasure_navigation_performance", None) or {}
-    keys = motion.get("last_movement_keys", ())
-    if keys or missed_f:
+    keys = motion.get("last_movement_keys")
+    if keys is None and motion.get("waypoints"):
+        keys = motion["waypoints"][-1].get("keys")
+    if keys:
         await game.checkpoint()
-        await reverse_reward_step(game, keys or ("w",), .16)
+        await reverse_reward_step(game, keys, .16)
+        if hasattr(getattr(game, "ctx", None), "log"):
+            game.ctx.log(f"领奖位置微调：沿来路反向短按 {'+'.join(REVERSE_DIRECTION[k].upper() for k in keys)} 0.16 秒")
+        if getattr(game, "reward_trace", None) is not None:
+            remember(game, "adjusted", await game.frame(fresh=True))
+
+
+async def stable_domain_prompt(game, prompt, read_prompt):
+    expected = normalized_text(prompt.text)
+    consecutive = 0
+    for sample in range(3):
+        if sample:
+            await asyncio.sleep(.30)
+            prompt = await confirm_prompt(game, read_prompt)
+        if prompt and normalized_text(prompt.text) != expected:
+            raise TaskError("reward_interaction_unverified", "停步后交互目标已改变")
+        if prompt and domain_prompt_ready(game.current, prompt.y):
+            consecutive += 1
+            if consecutive == 2:
+                return True
+        else:
+            consecutive = 0
+    return False
+
+
+async def open_domain_reward(game, interaction, read_prompt, settle):
+    prompt = interaction
+    title_region = (.30, .28, .40, .14)
+    for attempt in range(2):
+        if not await stable_domain_prompt(game, prompt, read_prompt):
+            raise TaskError("reward_prompt_lost", "停步后领奖交互未稳定点亮")
+        if not attempt:
+            remember(game, "before_f")
+        await game.press("f", settle=settle)
+        try:
+            await game.wait_text("领取奖励", title_region, timeout=3)
+            return
+        except TaskError as error:
+            if error.code != "game_page_not_recognized":
+                raise
+        frame = await game.frame(fresh=True)
+        remember(game, "after_f", frame)
+        if await game.find("领取奖励", title_region) or await game.find("本性像素", (.2, .4, .6, .2), contains=True):
+            return
+        prompt = await read_prompt(game)
+        if ((prompt and normalized_text(prompt.text) != normalized_text(interaction.text))
+                or not await game.find(["挑战成功", "挑战完成"], (.33, .15, .34, .14), score=.9)):
+            # Let the caller observe a slow panel transition without moving.
+            return
+        if attempt or not prompt or not domain_prompt_ready(frame, prompt.y):
+            raise TaskError("reward_prompt_lost", "界域已清场，F 未打开领奖面板，重新核对领奖位置")
 
 
 async def open_reward_panel(game, interaction, *, read_prompt=instance_prompt, settle=0.4,
                               allowed=None, retry_domain_prompt=False, retry_drop_visible=None):
     await game.browser.input.release()
     if retry_domain_prompt or retry_drop_visible:
-        await asyncio.sleep(.2)
+        await asyncio.sleep(.45 if retry_domain_prompt else .2)
     confirmed = await confirm_prompt(game, read_prompt)
     if confirmed is None and read_prompt is not instance_prompt:
         # The boss drop label may disappear for one frame as movement stops.
@@ -122,9 +175,11 @@ async def open_reward_panel(game, interaction, *, read_prompt=instance_prompt, s
         raise TaskError("reward_prompt_lost", "松键后奖励交互已消失，未发送 F")
     if allowed is not None and normalized_text(confirmed.text) not in allowed:
         raise TaskError("reward_interaction_unverified", "此奖励交互的费用边界待确认，未发送 F")
+    if retry_domain_prompt:
+        return await open_domain_reward(game, confirmed, read_prompt, settle)
     remember(game, "before_f")
     await game.press("f", settle=settle)
-    if not (retry_domain_prompt or retry_drop_visible):
+    if not retry_drop_visible:
         return
     title_region = (.30, .28, .40, .14)
     try:
@@ -141,43 +196,7 @@ async def open_reward_panel(game, interaction, *, read_prompt=instance_prompt, s
         "本性像素", (.2, .4, .6, .2), contains=True
     ):
         return
-    if retry_drop_visible:
-        if not await asyncio.to_thread(retry_drop_visible, frame):
-            return
-    elif retry_domain_prompt:
-        prompt = await read_prompt(game)
-        same = prompt and normalized_text(prompt.text) == normalized_text(confirmed.text)
-        if prompt and not same:
-            return
-        cleared = await game.find(["挑战成功", "挑战完成"], (.33, .15, .34, .14), score=.9)
-        if not (same or cleared):
-            return
-        ready = same and interaction_key_visible(frame, ready_row=prompt.y)
-        if ready:
-            if cleared:
-                await game.press("f", settle=settle)
-            return
-        if same and cleared:
-            # Up close the pedestal marker can disappear behind the character.
-            key = "w"
-        else:
-            markers = await observed_waypoints(game, WAYPOINT_REGION, frame=frame)
-            if len(markers) != 1:
-                return
-            marker = markers[0]
-            offset = marker.x - .5
-            side = ("d" if offset > 0 else "a") if abs(offset) > .12 else None
-            key = near_direction(marker, side, None)
-        await game.browser.input.hold(key, .16)
-        await asyncio.sleep(.2)
-        await game.frame(fresh=True)
-        remember(game, "adjusted")
-        if await game.find("领取奖励", title_region) or await game.find("本性像素", (.2, .4, .6, .2), contains=True):
-            return
-        prompt = await read_prompt(game)
-        if (prompt and normalized_text(prompt.text) == normalized_text(confirmed.text)
-                and interaction_key_visible(game.current, ready_row=prompt.y)):
-            await game.press("f", settle=settle)
+    if not await asyncio.to_thread(retry_drop_visible, frame):
         return
     prompt = await read_prompt(game)
     if prompt and normalized_text(prompt.text) == normalized_text(confirmed.text):
@@ -322,6 +341,7 @@ async def approach_marker(game, locate, read_prompt, *, timeout, error_code, tra
     near_step_pending = False
     last_step = None
     approach_keys = ()
+    backtrack_keys = ()
     lost_label = None
     reverse_steps = 0
     rear_anchor = None
@@ -360,7 +380,7 @@ async def approach_marker(game, locate, read_prompt, *, timeout, error_code, tra
         return frame.captured_at, await waypoint_distance(game, frame, marker, tracker)
 
     async def backtrack(holds):
-        nonlocal reverse_steps, prompt_due
+        nonlocal reverse_steps, prompt_due, backtrack_keys
         if not approach_keys or reverse_steps >= 2:
             return False
         for hold in holds.values():
@@ -374,6 +394,7 @@ async def approach_marker(game, locate, read_prompt, *, timeout, error_code, tra
         if hasattr(getattr(game, "ctx", None), "log"):
             game.ctx.log(f"领奖位置已错过，沿来路短退 {duration:.2f} 秒，再核对交互")
         await reverse_reward_step(game, approach_keys, duration)
+        backtrack_keys = tuple(keys)
         prompt_due = 0.0
         return True
 
@@ -871,6 +892,7 @@ async def approach_marker(game, locate, read_prompt, *, timeout, error_code, tra
                         correction = min(correction, .12)
                     await holds[key].renew(min(lease, correction) if key != "w" else lease)
                 approach_keys = tuple(keys)
+                backtrack_keys = ()
                 active_side = side
                 travelled = True
                 sent = time.monotonic()
@@ -914,7 +936,7 @@ async def approach_marker(game, locate, read_prompt, *, timeout, error_code, tra
             "waypoints": observations,
             **({"reward_turn_rechecks": turn_dwells, "reward_turn_dwell_credit_seconds": round(turn_dwell_credit, 2)}
                if reward_turn_dwell else {}),
-            "last_movement_keys": list(approach_keys) if not reverse_steps else [],
+            "last_movement_keys": list(backtrack_keys or approach_keys) if approach_keys else [],
             **({key: getattr(tracker, key) for key in (
                 "local_searches", "global_searches", "tracked_frames",
                 "distance_checks", "distance_ms", "shape_ms",

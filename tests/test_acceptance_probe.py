@@ -80,6 +80,7 @@ def setup(monkeypatch):
                         acceptance.targets.approach_treasure)
     monkeypatch.setattr("cloud_nte.game.modules.stamina.reward_panel.panel_visible",
                         AsyncMock(return_value=False))
+    monkeypatch.setattr(acceptance.targets, "stable_domain_prompt", AsyncMock(return_value=True))
     return game, clock, calls
 
 

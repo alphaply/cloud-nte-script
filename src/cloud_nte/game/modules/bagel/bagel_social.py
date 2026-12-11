@@ -325,22 +325,35 @@ async def interact(game, journal, number, own_name, author_name=""):
                 return
 
 
-async def walk_posts(game, tab, tab_region, body_region, *, pages, visit, completed=(), cards_per_page=8):
+async def walk_posts(game, tab, tab_region, body_region, *, pages, visit, completed=(), cards_per_page=8,
+                     needs_follow=None, skip_card=None):
     async def read_list():
         await game.wait_text(tab, tab_region, timeout=5)
         return feed_cards(await game.texts(body_region))
 
-    attempted = list(completed)
+    known_labels = {(card.title, card.author) for card in completed if card.author}
+    attempts = 0
     cards = await read_list()
-    for page in range(pages):
+    tried_here = []
+    # Some authors publish several identical cards in a row. Keep searching
+    # the same list for the missing follow while scrolling still makes progress.
+    limit = pages + (24 if needs_follow else 0)
+    page = 0
+    for page in range(1, limit + 1):
+        previous_attempts = attempts
         for _ in range(cards_per_page):
-            card = next((c for c in cards if not any(c.same_post(old) for old in attempted)), None)
+            card = next((c for c in cards if (c.title, c.author) not in known_labels
+                         and not any(abs(c.x-old.x) < .12 and c.same_post(old) for old in tried_here)
+                         and not (skip_card and skip_card(c))), None)
             if card is None:
                 break
-            attempted.append(card)
+            tried_here.append(card)
+            attempts += 1
             await game.tap(card.x, card.y, settle=.7)
             if await game.find("说点什么", REPLY, contains=True, fresh=True):
                 item = await detail(game)
+                if item and card.author:
+                    known_labels.add((card.title, card.author))
                 done = item and await visit(item, card)
                 await game.press("Escape")
                 if done:
@@ -348,9 +361,10 @@ async def walk_posts(game, tab, tab_region, body_region, *, pages, visit, comple
             # Escape can restore an earlier scroll position or reorder the cards.
             # A missed tap also invalidates the coordinates from the previous frame.
             cards = await read_list()
-        if page + 1 == pages:
+        if page == limit or (page >= pages and not (needs_follow and needs_follow())):
             break
-        await game.scroll(600, x=.72, y=.71, hover_settle=.15)
+        distance = 1200 if attempts == previous_attempts and needs_follow and needs_follow() else 600
+        await game.scroll(distance, x=.72, y=.71, hover_settle=.15)
         next_cards = await read_list()
         if not advanced(cards, next_cards):
             # The video can receive a wheel event without the in-game list moving.
@@ -359,9 +373,14 @@ async def walk_posts(game, tab, tab_region, body_region, *, pages, visit, comple
             next_cards = await read_list()
             if not advanced(cards, next_cards):
                 return f"「{tab}」列表已到底或滚动后未见新帖子"
-        game.ctx.log(f"呗果「{tab}」列表已向下翻动，本次已尝试打开 {len(attempted) - len(completed)} 张卡片")
+        game.ctx.log(f"呗果「{tab}」列表已向下翻动，本次已尝试打开 {attempts} 张卡片")
+        # A clipped byline can be deduplicated while the same card moves up
+        # this column. Its title alone must not suppress later screens.
+        tried_here = [card for card in next_cards if any(
+            card.same_post(old) and abs(card.x-old.x) < .12 and card.y < old.y-.025 for old in tried_here
+        )]
         cards = next_cards
-    return f"已浏览「{tab}」列表的 {pages} 屏帖子"
+    return f"已达「{tab}」本次浏览上限 {page} 屏"
 
 
 async def reconcile_social(game, journal, number, own_name):
@@ -432,8 +451,22 @@ async def browse(game, journal, own_name):
     labels = journal.data.setdefault("feed_labels", {})
     completed = [FeedCard(label["title"], label["author"], 0, 0)
                  for number, label in labels.items() if len(journal.data["posts"].get(number, {})) == 3]
+    followed_authors = {label["detail_author"] for number, label in labels.items()
+                        if label.get("detail_author")
+                        and journal.data["posts"].get(number, {}).get("follow") in ("already", "confirmed")}
+    skipped_followed = set()
+    unreadable_follows = 0
+
+    def skip_card(card):
+        if (card.author in followed_authors and journal.needs_social("follow")
+                and not journal.needs_social("like") and not journal.needs_social("comment")
+                and not journal.data.get("unverified_social")):
+            skipped_followed.add(card.author)
+            return True
+        return False
 
     async def visit(item, card):
+        nonlocal unreadable_follows
         number, author, content = item
         if number in seen:
             return False
@@ -449,14 +482,25 @@ async def browse(game, journal, own_name):
             and (invites_help(content) or is_clean_post(content))
             and (not pending or pending.get("post") == number)
             and any(kind not in prior and journal.needs_social(kind) for kind in SOCIAL_ACTIONS)
-            and await follow_state(game) is not None
         ):
-            labels[number] = {"title": card.title, "author": card.author}
+            state = await follow_state(game)
+            if state is None:
+                unreadable_follows += 1
+                return False
+            labels[number] = {"title": card.title, "author": card.author, "detail_author": author}
+            if state == "already":
+                skipped_followed.add(author)
             await interact(game, journal, number, own_name, author_name=author)
+            if journal.data["posts"].get(number, {}).get("follow") in ("already", "confirmed"):
+                followed_authors.add(author)
         return journal.social_complete
 
     reason = await walk_posts(game, "最新", SORT, (.165, .28, .827, .69), pages=12,
-                              visit=visit, completed=completed)
+                              visit=visit, completed=completed, needs_follow=lambda: journal.needs_social("follow"),
+                              skip_card=skip_card)
+    if reason and journal.needs_social("follow"):
+        reason += (f"。本次读到 {len(seen)} 篇不同帖子，遇到 {len(skipped_followed)} 位已关注作者，"
+                   f"{unreadable_follows} 帖未读清关注状态")
     if journal.data.get("unverified_social"):
         reason = "。".join(filter(None, (reason, "有已提交的互动仍待游戏画面确认，已保留当天进度")))
     if reason:

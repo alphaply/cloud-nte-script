@@ -59,11 +59,15 @@ async def claim_domain(game, info, ledger: StaminaLedger):
                 )
                 break
             except TaskError as exc:
-                if exc.code != "reward_prompt_lost" or attempt == 1:
+                if exc.code != "reward_prompt_lost":
+                    raise
+                if await panel_visible(game):
+                    break
+                if attempt:
                     raise
                 await retry_reward_position(game)
                 if hasattr(getattr(game, "ctx", None), "log"):
-                    game.ctx.log("松键后奖励交互暂时消失，重新靠近领奖")
+                    game.ctx.log("领奖交互未稳定，重新定位奖励")
         offer, bonus = await submit(game, "domain", info, ledger, info["stamina"])
         await game.wait_text("获得道具", (0.36, 0.18, 0.28, 0.12), timeout=20)
         after, capacity = await read_stamina(game, (0.56, 0.76, 0.14, 0.07))

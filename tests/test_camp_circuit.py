@@ -1016,6 +1016,51 @@ async def test_marked_stop_waits_the_same_time_with_and_without_red_screen_objec
     assert [(w["leg"], w["waypoint"]) for w in game.camp_waits] == [(3, 8), (3, 8)]
 
 
+async def test_northeast_bridge_uses_crawl_speed_until_measured_east_bank(monkeypatch):
+    leg = routes.build_demo_route()[8]
+    exit_x, exit_y = leg.end
+    samples = iter([((.852, .311), 161.), (leg.points[3], 155.), (leg.points[4], 155.),
+                    ((exit_x-.002, exit_y-.004), 155.), ((exit_x+.002, exit_y+.004), 155.),
+                    ((exit_x+.003, exit_y+.006), 155.)])
+    car = camp_drive.CampCar(SimpleNamespace(ctx=SimpleNamespace(log=lambda _: None)), None, leg.points[2], 161.)
+    async def measure(**_):
+        car.position, car.heading = next(samples)
+        return "10-19"
+    def parked():
+        if car.relocalize.await_count == 1:
+            car.position = (exit_x-.002, exit_y-.004)
+    car.measure = measure
+    car.relocalize = AsyncMock(side_effect=parked)
+    car.keys = AsyncMock(return_value=1)
+    monkeypatch.setattr(camp_drive.asyncio, "sleep", AsyncMock())
+    result = await camp_drive.drive_leg(car, leg, (), 3, False, 5)
+    assert result.completed and car.relocalize.await_count == 2
+    assert [event["name"] for event in result.bridge_events] == ["东北斜桥驶出"]
+    assert all(speed <= 12. and abs(aim - camp_drive.NORTHEAST_BRIDGE_AXIS) <= 10.
+               for (aim, speed), kwargs in car.keys.await_args_list)
+
+
+@pytest.mark.parametrize(("position", "heading"), [((.888, .397), 196.), ((.868, .383), 154.)])
+async def test_northeast_bridge_aborts_on_confirmed_nas_collision_without_reversing(monkeypatch, position, heading):
+    leg = routes.build_demo_route()[8]
+    game = SimpleNamespace(capture_evidence=AsyncMock(side_effect=["stopped.png", "map.png"]),
+                           last_parked_world_map=(0, None, object()))
+    car = camp_drive.CampCar(game, None, position, heading)
+    car.measure = AsyncMock(return_value="zero")
+    car.relocalize = AsyncMock()
+    car.keys = AsyncMock()
+    reverse = AsyncMock()
+    monkeypatch.setattr(camp_drive, "reverse_past_obstacle", reverse)
+    monkeypatch.setattr(camp_drive.asyncio, "sleep", AsyncMock())
+    with pytest.raises(camp_drive.TaskError) as failure:
+        await camp_drive.drive_leg(car, leg, (), 5, False, 5)
+    assert failure.value.details["map_pose"] == {"position": position, "heading": heading}
+    assert failure.value.details["map_evidence"] == "map.png"
+    car.relocalize.assert_awaited_once()
+    car.keys.assert_not_awaited()
+    reverse.assert_not_awaited()
+
+
 @pytest.mark.parametrize(("position", "heading", "next_index"), [
     ((.820, .721), 246., 1),
     ((.813, .720), 246., 1),
