@@ -129,6 +129,14 @@ def main():
                                if ast.unparse(stmt) == "self.send_key_up('s', after_sleep=4.04)")
             assert ast.unparse(upstream[name].body[last_strafe + 1]) == "self.send_key_up('d')"
             upstream[name].body.insert(last_strafe + 2, ast.parse("self.log_table_loot(loot_before)").body[0])
+        if name == "lg2_wp2_to_exit2_Cankou":
+            room = upstream[name].body
+            cross = next(i for i, stmt in enumerate(room) if ast.unparse(stmt) ==
+                         "self.send_key('d', down_time=1.07, after_sleep=0.23)")
+            room.insert(cross, ast.parse("self.align_small_room_exit()").body[0])
+            stairs = next(i for i, stmt in enumerate(room)
+                          if ast.unparse(stmt) == "self.log_round_info('薄荷、前往撤离点2')")
+            room.insert(stairs, ast.parse("self.confirm_small_room_stairs()").body[0])
         if body(local[name].body) != body(upstream[name].body):
             raise SystemExit(f"C recorded actions differ in {name}")
     stages = [stmt for stage in STAGES for stmt in local[stage].body
@@ -140,7 +148,8 @@ def main():
     if body(stages) != body(cankou_run):
         raise SystemExit("C stage or exit order differs")
     print("C/Cankou matches apart from pre-recenter A, locked and post-combat first-lift recovery and destination checks,"
-          " the office-label wait, LG2 settle, the exit-1 W cap, display-stand start alignment and loot checks.")
+          " the office-label wait, LG2 settle, the exit-1 W cap, display-stand alignment and loot checks,"
+          " and the small-room doorway and stair checkpoints.")
     print(f"{count} method bodies and the B/Sakiri stage order match {PIN}.")
 
 

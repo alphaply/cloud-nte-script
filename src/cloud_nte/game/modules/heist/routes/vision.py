@@ -103,6 +103,24 @@ def nearby_exit1_marker(pixels):
         return xmin + x + patch.shape[1] // 2, ymin + y + patch.shape[0] // 2
 
 
+@lru_cache(maxsize=2)
+def small_room_map_patch(stairs):
+    name = "small_room_stairs_map.png" if stairs else "small_room_exit_map.png"
+    return cv2.imread(str(ROOT / name), cv2.IMREAD_GRAYSCALE)
+
+
+def small_room_map_offset(pixels, *, stairs=False):
+    # These wall corners exclude the moving player arrow on the north-up LG2 minimap.
+    x, y, mx, my = (47, 24, 10, 8) if stairs else (48, 28, 18, 14)
+    patch = small_room_map_patch(stairs)
+    h, w = patch.shape
+    frame = cv2.resize(pixels, (960, 540), interpolation=cv2.INTER_AREA)
+    vicinity = cv2.cvtColor(frame[y-my:y+h+my, x-mx:x+w+mx], cv2.COLOR_BGR2GRAY)
+    _, score, _, (left, top) = cv2.minMaxLoc(cv2.matchTemplate(vicinity, patch, cv2.TM_CCOEFF_NORMED))
+    if score >= .85:
+        return left - mx, top - my
+
+
 @lru_cache(maxsize=1)
 def interaction_mask():
     rim = cv2.inRange(templates()["interactable"], (119, 71, 197), (133, 78, 221))

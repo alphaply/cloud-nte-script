@@ -350,10 +350,12 @@ class HeistPathC(HeistPathB):
         await self.send_key("a", down_time=0.17, after_sleep=0.37)  # press key 'a'
         await self.send_key("s", down_time=1.80, after_sleep=0.94)  # press key 's'
         await self.send_key("f", down_time=0.09, after_sleep=0.69)  # press key 'f'
+        await self.align_small_room_exit()
         await self.send_key("d", down_time=1.07, after_sleep=0.23)  # press key 'd'
         await self.send_key("d", down_time=0.15, after_sleep=0.14)  # press key 'd'
         await self.send_key("s", down_time=0.64, after_sleep=2.47)  # press key 's
         await self.send_key_up("f")  # end pick
+        await self.confirm_small_room_stairs()
         self.log_round_info("薄荷、前往撤离点2")
         await self.stop_interaction_watch()
         await self.switch_to_runner(check_switched=True)

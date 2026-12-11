@@ -686,6 +686,42 @@ class BrowserHeist:
                    if before is not None and after is not None and after > before else "展示台搜集段未读到收益增加")
         self.result_log("table_loot", message, before=before, after=after)
 
+    async def small_room_position(self, *, stairs=False):
+        for attempt in range(2):
+            if attempt:
+                await self.sleep(.15)
+            frame = await self.game.frame(fresh=True)
+            offset = vision.small_room_map_offset(frame.pixels, stairs=stairs)
+            if offset is not None:
+                return offset
+        return None
+
+    async def align_small_room_exit(self):
+        # Only adjust the depth before the recorded D crosses the narrow side door.
+        for attempt in range(4):
+            offset = await self.small_room_position()
+            if offset is None or abs(offset[0]) > 8 or abs(offset[1]) > 10:
+                if attempt:
+                    raise AbortException("小房间门前微调后未重新确认门口位置")
+                self.result_log("room_exit", "小房间门前未读到近处地图拐角，按原动作出门后核对楼梯")
+                return
+            dy = offset[1]
+            if abs(dy) <= 1:
+                self.result_log("room_exit", f"小房间门前位置已核对，地图偏移 {offset}", offset=offset)
+                return
+            if attempt == 3:
+                break
+            key = "s" if dy < 0 else "w"
+            self.result_log("room_exit", f"小房间门前纵向偏移 {dy}，短按 {key.upper()} 对正门口",
+                            offset=offset, correction=key)
+            await self.send_key(key, down_time=min(.36, abs(dy) / 24), after_sleep=.16)
+        raise AbortException(f"小房间门前纵向修正后仍未对正，地图偏移 {offset}")
+
+    async def confirm_small_room_stairs(self):
+        if await self.small_room_position(stairs=True) is None:
+            raise AbortException("小房间搜集后未确认穿过侧门到达红毯楼梯")
+        self.result_log("room_exit", "已穿过小房间侧门，确认到达红毯楼梯")
+
     async def wait_and_interact(self, direction=None, interact=True, key_up_sleep=.7,
                                 is_lock=False, time_out=10, raise_timeout=True, allow_blocked=False,
                                 allow_cash_pickup=False, retry_missing=None, office_lift=False):

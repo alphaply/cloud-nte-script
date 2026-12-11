@@ -649,6 +649,46 @@ async def test_cleared_lobby_door_requires_open_door_text(has_f, has_label):
     assert game.find.await_count == int(has_f)
 
 
+@pytest.mark.parametrize("positions,keys,failed", [
+    ([(0, -1)], [], False), ([(0, -3), (0, 0)], ["s"], False),
+    ([(1, 4), (1, 1)], ["w"], False), ([None], [], False),
+    ([(0, -3), None], ["s"], True), ([(0, 3)] * 4, ["w"] * 3, True),
+])
+async def test_small_room_exit_corrects_depth_only_from_observed_positions(positions, keys, failed):
+    playback = SimpleNamespace(small_room_position=AsyncMock(side_effect=positions),
+                               send_key=AsyncMock(), result_log=Mock())
+    if failed:
+        with pytest.raises(AbortException):
+            await BrowserHeist.align_small_room_exit(playback)
+    else:
+        await BrowserHeist.align_small_room_exit(playback)
+    assert [entry.args[0] for entry in playback.send_key.await_args_list] == keys
+
+
+def test_small_room_minimap_distinguishes_the_inner_door_from_the_stair_landing():
+    from cloud_nte.game.modules.heist.routes import vision
+
+    canvas = np.zeros((540, 960, 3), dtype=np.uint8)
+    for stairs, x, y, expected_y in ((False, 48, 25, -3), (True, 47, 24, 0)):
+        canvas.fill(0)
+        patch = vision.small_room_map_patch(stairs)
+        h, w = patch.shape
+        canvas[y:y + h, x:x + w] = cv2.cvtColor(patch, cv2.COLOR_GRAY2BGR)
+        assert vision.small_room_map_offset(canvas, stairs=stairs) == (0, expected_y)
+        assert vision.small_room_map_offset(canvas, stairs=not stairs) is None
+
+
+@pytest.mark.parametrize("offset", [None, (-2, 0)])
+async def test_next_exit_requires_the_stair_landing(offset):
+    playback = SimpleNamespace(small_room_position=AsyncMock(return_value=offset), result_log=Mock())
+    if offset is None:
+        with pytest.raises(AbortException, match="红毯楼梯"):
+            await BrowserHeist.confirm_small_room_stairs(playback)
+    else:
+        await BrowserHeist.confirm_small_room_stairs(playback)
+    playback.small_room_position.assert_awaited_once_with(stairs=True)
+
+
 @pytest.mark.parametrize("observations,keys,fails", [
     ([(93, 63)], [], False),
     ([(93, 48), (93, 61)], ["s"], False),
