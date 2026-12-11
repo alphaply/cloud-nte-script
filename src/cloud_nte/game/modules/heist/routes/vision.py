@@ -161,6 +161,25 @@ def cankou_elevator_hud(team):
 
 
 @lru_cache(maxsize=1)
+def lobby_gate_lintel_patterns():
+    lintel = cv2.imread(str(ROOT / "lobby_gate_lintel.png"), cv2.IMREAD_GRAYSCALE)
+    return [(cv2.resize(lintel, None, fx=s, fy=s, interpolation=cv2.INTER_AREA), 54 * s)
+            for s in (.80, .86, .90, .94, .97, 1., 1.04, 1.08, 1.13, 1.20)]
+
+
+def lobby_gate_right_edge(pixels):
+    """Locate the right edge of the gate opening above the guard and the player."""
+    frame = cv2.resize(pixels, (960, 540), interpolation=cv2.INTER_AREA)
+    search = cv2.cvtColor(frame[15:190, 230:690], cv2.COLOR_BGR2GRAY)
+    best, edge = .85, None
+    for patch, right_jamb in lobby_gate_lintel_patterns():
+        _, score, _, (x, _) = cv2.minMaxLoc(cv2.matchTemplate(search, patch, cv2.TM_CCOEFF_NORMED))
+        if score > best:
+            best, edge = score, (230 + x + right_jamb) / 960
+    return edge
+
+
+@lru_cache(maxsize=1)
 def lobby_lift_fan():
     return cv2.imread(str(ROOT / "lobby_lift_fan.png"), cv2.IMREAD_GRAYSCALE)
 

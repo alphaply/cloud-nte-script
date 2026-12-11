@@ -585,6 +585,31 @@ class BrowserHeist:
     async def interaction_gone(self):
         return not await self.find_interac()
 
+    async def align_open_lobby_gate(self):
+        # Cankou stands just left of screen center. On the failed approach the
+        # right jamb was at 45.1%; the narrowest recorded clear passage was 49.5%.
+        async def read_edge():
+            return vision.lobby_gate_right_edge((await self.game.frame(fresh=True)).pixels)
+
+        for attempt in range(4):
+            edge = await read_edge()
+            if edge is None and attempt:
+                await self.sleep(.14)
+                edge = await read_edge()
+            if edge is None:
+                if attempt:
+                    raise AbortException("接待大厅铁门横移后未能重新确认右门框")
+                return
+            if edge >= .49:
+                self.result_log("entry_gate", f"接待大厅铁门右框位于画面 {edge:.1%}，已核对门洞", right_edge=edge)
+                return
+            if attempt == 3:
+                break
+            self.result_log("entry_gate", f"人物偏在接待大厅铁门右侧，右框位于画面 {edge:.1%}，短按 A 回到门洞",
+                            right_edge=edge)
+            await self.send_key("a", down_time=min(.18, max(.07, (.515 - edge) * 1.85)), after_sleep=.18)
+        raise AbortException(f"接待大厅铁门横移后仍未进入门洞，右框位于画面 {edge:.1%}")
+
     async def lobby_office_prompt(self):
         return vision.lobby_office_prompt((await self.game.frame(fresh=True)).pixels)
 

@@ -70,6 +70,7 @@ class HeistPathC(HeistPathB):
         await self.send_key_up("f")
         await self.sleep(1.64)
         await self.wait_and_interact(direction="w", is_lock=True, time_out=5.2)
+        await self.align_open_lobby_gate()
         await self.send_key_down("w", after_sleep=0.32)
         await self.send_key_down("d", after_sleep=0.19)
         await self.send_key("shift", down_time=0.22, after_sleep=0.92)

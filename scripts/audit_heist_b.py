@@ -90,6 +90,9 @@ def main():
             # The cloud route reads the actual office label as soon as the lift interaction ends.
             assert ast.unparse(upstream[name].body[-1]) == "self.sleep(2.0)"
             upstream[name].body.pop()
+            inner_lock = next(i for i, s in enumerate(upstream[name].body) if ast.unparse(s) ==
+                              "self.wait_and_interact(direction='w', is_lock=True, time_out=5.2)")
+            upstream[name].body.insert(inner_lock + 1, ast.parse("self.align_open_lobby_gate()").body[0])
             # Only the first lift's rightward lock approach can re-locate the red door lamp.
             gate = next(s for s in upstream[name].body if ast.unparse(s) ==
                         "self.wait_and_interact(direction='d', is_lock=True, time_out=3.2)")
@@ -146,7 +149,7 @@ def main():
     cankou_run.insert(wp5_index + 1, ast.parse("self.wait_team_ui_settle()").body[0])
     if body(stages) != body(cankou_run):
         raise SystemExit("C stage or exit order differs")
-    print("C/Cankou matches apart from pre-recenter A, locked and post-combat first-lift recovery and destination checks,"
+    print("C/Cankou matches apart from the inner gate clearance, pre-recenter A, locked and post-combat first-lift recovery and destination checks,"
           " the office-label wait, LG2 settle, the exit-1 W cap, display-stand alignment and loot checks,"
           " and the small-room doorway and stair checkpoints.")
     print(f"{count} method bodies and the B/Sakiri stage order match {PIN}.")

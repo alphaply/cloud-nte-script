@@ -525,6 +525,7 @@ async def test_cankou_lg1_elevator_uses_non_lock_and_retries_once_on_miss(first_
         log_round_info=Mock(),
         result_log=Mock(),
         align_lobby_lift=AsyncMock(),
+        align_open_lobby_gate=AsyncMock(),
         recover_lobby_door=AsyncMock(),
         sleep=AsyncMock(),
         switch_to_avoider=AsyncMock(),
@@ -538,6 +539,7 @@ async def test_cankou_lg1_elevator_uses_non_lock_and_retries_once_on_miss(first_
         wait_and_interact=AsyncMock(side_effect=wait_interact),
     )
     await HeistPathC(playback).goto_lg1_skip_Cankou()
+    playback.align_open_lobby_gate.assert_awaited_once()
     interact_kwargs = [kw for _, kw in calls]
     assert interact_kwargs[2]["allow_blocked"] is True
     assert interact_kwargs[2]["locked_lift"] is True
@@ -602,6 +604,38 @@ async def test_cankou_ignores_unrelated_f_prompt_at_office_lift(mandatory):
         assert not await BrowserHeist.wait_and_interact(playback, **args)
     playback.send_key_up.assert_awaited_once()
     playback.send_key.assert_not_awaited()
+
+
+@pytest.mark.parametrize("positions,presses,error", [
+    ([.495], 0, None), ([None], 0, None), ([.451, .513], 1, None),
+    ([.451, None, .503], 1, None), ([.451, None, None], 1, "重新确认"),
+    ([.451] * 4, 3, "仍未进入门洞"),
+])
+async def test_inner_lobby_gate_strafe_only_when_right_jamb_blocks_route(monkeypatch, positions, presses, error):
+    from cloud_nte.game.modules.heist.routes import vision
+
+    monkeypatch.setattr(vision, "lobby_gate_right_edge", Mock(side_effect=positions))
+    frame = AsyncMock(return_value=SimpleNamespace(pixels=object()))
+    playback = SimpleNamespace(game=SimpleNamespace(frame=frame), send_key=AsyncMock(), sleep=AsyncMock(), result_log=Mock())
+    if error:
+        with pytest.raises(AbortException, match=error):
+            await BrowserHeist.align_open_lobby_gate(playback)
+    else:
+        await BrowserHeist.align_open_lobby_gate(playback)
+    assert frame.await_args_list == [call(fresh=True)] * len(positions)
+    assert playback.send_key.await_count == presses
+    for move in playback.send_key.await_args_list:
+        assert move.args == ("a",) and .07 <= move.kwargs["down_time"] <= .18
+
+
+def test_lobby_gate_lintel_locates_right_jamb_without_the_guard():
+    from cloud_nte.game.modules.heist.routes import vision
+
+    scene = np.zeros((540, 960, 3), dtype=np.uint8)
+    assert vision.lobby_gate_right_edge(scene) is None
+    patch, offset = vision.lobby_gate_lintel_patterns()[5]
+    scene[48:48 + patch.shape[0], 379:379 + patch.shape[1]] = cv2.cvtColor(patch, cv2.COLOR_GRAY2BGR)
+    assert vision.lobby_gate_right_edge(scene) == pytest.approx((379 + offset) / 960, abs=.003)
 
 
 @pytest.mark.parametrize("centers,walk", [([None, .75, .51], True), ([None] * 11, False)])
