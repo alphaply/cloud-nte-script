@@ -132,6 +132,67 @@ async def test_cankou_wait_and_interact_timeout_aborts_by_default(raise_timeout)
         ) is False
 
 
+@pytest.mark.parametrize("cash,accepted", [([0, 800, 800], True), ([0, 0], False),
+                                           ([0, 800, 300], False), ([None], False)])
+async def test_lobby_desk_accepts_confirmed_cash_instead_of_a_lock(cash, accepted):
+    playback = SimpleNamespace(
+        roles={"route": "B"}, segment="早雾、大厅前往LG1", interaction_number=1,
+        wait_until=AsyncMock(side_effect=[True, True, False, True]),
+        find_interac=AsyncMock(return_value=False), send_key_up=AsyncMock(), interaction_gone=AsyncMock(),
+        is_lock_pick_active=AsyncMock(), lock_pick_finished=AsyncMock(), sleep=AsyncMock(),
+        result_log=Mock(), lobby_cash=AsyncMock(side_effect=cash),
+    )
+    action = BrowserHeist.wait_and_interact(playback, direction="w", is_lock=True,
+                                            allow_blocked=True, allow_cash_pickup=True)
+    if accepted:
+        assert await action
+        assert playback.result_log.call_args.kwargs["cash_after"] == 800
+    else:
+        with pytest.raises(AbortException, match="未确认撬锁"):
+            await action
+
+
+@pytest.mark.parametrize("values,expected", [
+    ([("0", .66), ("0", .58)], 0),
+    ([("800", .99)], 800),
+    ([("3", .65), ("8", .66), ("1", .64)], None),
+])
+async def test_lobby_cash_requires_corroboration_for_weak_digits(values, expected):
+    hits = [[SimpleNamespace(text=text, score=score)] for text, score in values]
+    playback = SimpleNamespace(game=SimpleNamespace(texts=AsyncMock(side_effect=hits)), sleep=AsyncMock())
+    assert await BrowserHeist.lobby_cash(playback) == expected
+
+
+async def test_settlement_retries_only_missing_values_without_resubmitting(monkeypatch):
+    from cloud_nte.game.common.visual import TextHit
+
+    first = True
+    async def texts(region):
+        if region[0] == .615:
+            return [TextHit("×837", .99, 0, 0, 0, 0)]
+        if region[0] == .546 and not first:
+            return [TextHit("x136,158", .98, 0, 0, 0, 0)]
+        return []
+
+    async def next_frame(**_):
+        nonlocal first
+        first = False
+
+    game = SimpleNamespace(wait_text=AsyncMock(return_value=SimpleNamespace(x=.74, y=.7)),
+                           texts=AsyncMock(side_effect=texts), find=AsyncMock(return_value=True),
+                           frame=next_frame, capture_evidence=AsyncMock(return_value="receipt.png"),
+                           tap=AsyncMock(), wait_map=AsyncMock())
+    monkeypatch.setattr(task.asyncio, "sleep", AsyncMock())
+    monkeypatch.setattr(task, "wait_settlement", AsyncMock())
+    monkeypatch.setattr(task, "observe_incentive", AsyncMock())
+    monkeypatch.setattr(task, "inside", AsyncMock(return_value=False))
+    result = await task.extract(game)
+    assert result["heist_coins"] == 837 and result["heist_loot_value"] == 136158
+    assert "heist_cash" not in result
+    game.tap.assert_awaited_once()
+    assert game.texts.await_args_list.count(call((.615, .556, .084, .060))) == 1
+
+
 @pytest.mark.parametrize("missing,restore_timeout", [(False, False), (False, True), (True, False)])
 async def test_two_rounds_one_party_and_verified_receipts(monkeypatch, missing, restore_timeout):
     events = []

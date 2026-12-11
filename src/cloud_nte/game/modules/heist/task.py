@@ -9,7 +9,7 @@ from cloud_nte.game.combat.combat_hud import SLOT_Y, reference_frame
 from cloud_nte.game.common import party
 from cloud_nte.game.common.results import StepResult, complete
 from cloud_nte.game.common.visual import normalized_text
-from cloud_nte.game.modules.daily.fountain import remember_skip_today
+from cloud_nte.game.modules.daily.fountain import confirm_story_skip
 from cloud_nte.game.modules.daily.leisure import open_leisure
 from cloud_nte.game.modules.daily.tycoon import observe_incentive
 from cloud_nte.game.modules.heist.routes import vision
@@ -129,8 +129,7 @@ async def skip_intro(game, playback, pixels=None):
         box = screen[604:724, 1265:1408]
         if any(vision.match(box, name, .8) for name in ("confirm_btn_1", "confirm_btn_2")):
             if await game.find("是否跳过剧情", (.30, .32, .42, .22), fresh=True, contains=True):
-                await remember_skip_today(game)
-                await game.click_text("确认", (.52, .55, .22, .14), timeout=3, settle=.4)
+                await confirm_story_skip(game, (.52, .55, .22, .14), settle=.4)
                 return True
     x, y, w, h = vision.REGIONS["dialog_skip"]
     icon = vision.intro_skip_button(screen[y:y+h, x:x+w])
@@ -386,19 +385,25 @@ async def extract(game):
     # The large animated counter first reports a fraction of the payout. Its
     # final smaller label and amount fit in this region together.
     previous_cash = None
-    for _ in range(4):
-        await asyncio.sleep(.45)
-        cash = settlement_amount(await game.texts((.365, .397, .282, .096), fresh=True),
+    for attempt in range(5):
+        if attempt:
+            await asyncio.sleep(.45)
+            await game.frame(fresh=True)
+            if not await game.find(["本局用时", "本局藏品价值"], RECEIPT_TITLE, contains=True):
+                continue
+        for name, region in {"heist_coins": (.615, .556, .084, .060),
+                             "heist_loot_value": (.546, .316, .079, .059)}.items():
+            if name not in rewards:
+                amount = settlement_amount(await game.texts(region))
+                if amount is not None:
+                    rewards[name] = amount
+        cash = settlement_amount(await game.texts((.365, .397, .282, .096)),
                                  require_cash_label=True)
         if cash is not None and cash == previous_cash:
             rewards["heist_cash"] = cash
+        if len(rewards) == 3:
             break
         previous_cash = cash
-    for name, region in {"heist_coins": (.615, .556, .084, .060),
-                         "heist_loot_value": (.546, .316, .079, .059)}.items():
-        amount = settlement_amount(await game.texts(region))
-        if amount is not None:
-            rewards[name] = amount
     await observe_incentive(game, "heist_settlement")
     try:
         await asyncio.sleep(1)

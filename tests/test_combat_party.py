@@ -72,6 +72,18 @@ async def test_full_roster_waits_for_preset_highlight_after_footer_appears():
     assert game.actions == ["l"]
 
 
+async def test_reread_middle_name_on_same_party_panel():
+    game = PartyMenu()
+    await game.press("l")
+    row = [SimpleNamespace(x=x, text=name, score=score) for x, name, score in
+           ((.21, "残虹", .97), (.39, "浔", .82), (.58, "薄荷", .98), (.79, "早雾", .96))]
+    game.texts = AsyncMock(side_effect=[row, [SimpleNamespace(x=.39, text="浔", score=.94)]])
+    party_read = await party.read_party(game, require_active=True)
+    assert party_read["members"] == ["残虹", "浔", "薄荷", "早雾"]
+    assert game.texts.await_count == 2
+    assert game.texts.await_args.args[0] == pytest.approx((.33, .65, .12, .095))
+
+
 @pytest.mark.parametrize("mode", ["automatic", "sequence"])
 async def test_numbered_team_switches_in_one_visit_and_reuses_the_verified_roster(mode):
     game = PartyMenu()

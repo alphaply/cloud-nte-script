@@ -6,7 +6,7 @@ from functools import lru_cache
 from pathlib import Path
 from typing import NamedTuple
 
-from cloud_nte.game.combat.automatic_combat import party_names
+from cloud_nte.game.combat.automatic_combat import PARTY_COLUMNS, party_name_slots, party_names
 from cloud_nte.game.common.visual import TextHit, normalized_text
 from cloud_nte.runtime.browser import TaskError
 
@@ -156,13 +156,19 @@ async def _read_party(game, *, require_active, require_full, require_slot, slot,
     if confidence >= .94:
         hits = [*hits, TextHit("翳", confidence, (left+x+template.shape[1]/2)/frame.width,
                               (top+y+template.shape[0]/2)/frame.height, 0, 0)]
+    slots = party_name_slots(hits)
+    required = 4 if require_full else max(member_slot or 0, max(slots, default=0))
+    # The whole row can miss a one-glyph name between two valid members.
+    # Re-read only the empty nameplates on the same frame at the usual threshold.
+    for index, (left, right) in enumerate(PARTY_COLUMNS[:required], 1):
+        if index not in slots:
+            local = await game.texts((left + .03, .65, right - left - .08, .095))
+            if index == member_slot and index not in party_name_slots(local):
+                local = await game.texts((left, .59, right - left, .19))
+            hits = [*hits, *(hit for hit in local if left < hit.x < right)]
     names = party_names(hits)
     if member_slot and len(names) < member_slot:
-        left, right = ((.13, .30), (.30, .50), (.50, .72), (.72, .92))[member_slot-1]
-        local = await game.texts((left, .59, right-left, .19))
-        names = party_names([*hits, *local])
-        if len(names) < member_slot:
-            raise TaskError("party_members_unreadable", f"未读清 {member_slot} 号位角色")
+        raise TaskError("party_members_unreadable", f"未读清 {member_slot} 号位角色")
     if require_full and len(names) != 4:
         raise TaskError("party_members_unreadable", "未读清四个角色，保持原队伍")
     return {"slot": state.slot, "members": list(names)}

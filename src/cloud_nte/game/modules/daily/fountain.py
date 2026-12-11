@@ -507,14 +507,35 @@ def skip_today_checked(pixels):
 
 async def remember_skip_today(game):
     if not await game.find("今日不再提示", (.4, .47, .22, .1), contains=True):
+        return True
+    deadline = time.monotonic() + 1.5
+    tapped = False
+    while True:
+        checked = skip_today_checked((await game.frame(fresh=True)).pixels)
+        if checked is True:
+            if tapped:
+                game.ctx.log("跳过剧情：已勾选今日不再提示")
+                await game.capture_evidence("dialog_skip_remember_today")
+            return True
+        if checked is None and not await game.find("是否跳过剧情", (.30, .32, .42, .22), contains=True):
+            return False
+        if time.monotonic() >= deadline:
+            raise TaskError("dialog_skip_preference_unconfirmed", "未确认勾选今日不再提示，停止跳过剧情")
+        if checked is False and not tapped:
+            tapped = True
+            await game.tap(.451, .52, settle=.15)
+        else:
+            await asyncio.sleep(.12)
+
+
+async def confirm_story_skip(game, region, *, settle):
+    if not await remember_skip_today(game):
         return
-    if skip_today_checked((await game.frame()).pixels) is True:
-        return
-    await game.tap(.451, .52, settle=.25)
-    if skip_today_checked((await game.frame(fresh=True)).pixels) is not True:
-        raise TaskError("dialog_skip_preference_unconfirmed", "未确认勾选今日不再提示，停止跳过剧情")
-    game.ctx.log("跳过剧情：已勾选今日不再提示")
-    await game.capture_evidence("dialog_skip_remember_today")
+    # A short NPC line can finish while the checkbox or button is being read.
+    if await game.find("是否跳过剧情", (.30, .32, .42, .22), fresh=True, contains=True):
+        button = await game.find("确认", region)
+        if button:
+            await game.tap(button.x, button.y, settle=settle)
 
 
 async def advance_dialog(game, *, fresh=True):
@@ -524,8 +545,7 @@ async def advance_dialog(game, *, fresh=True):
         game.ctx.log("剧情：已点击右上角跳过")
         return True
     if await game.find("是否跳过剧情", (0.33, 0.37, 0.34, 0.1), contains=True):
-        await remember_skip_today(game)
-        await game.click_text("确认", (0.55, 0.57, 0.18, 0.09), settle=1)
+        await confirm_story_skip(game, (0.55, 0.57, 0.18, 0.09), settle=1)
         return True
     return False
 

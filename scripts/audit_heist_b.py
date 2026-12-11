@@ -30,7 +30,7 @@ class Recording(ast.NodeTransformer):
         self.generic_visit(node)
         if isinstance(node.func, ast.Attribute):
             if node.func.attr == "wait_and_interact":
-                node.keywords = [kw for kw in node.keywords if kw.arg != "allow_blocked"]
+                node.keywords = [kw for kw in node.keywords if kw.arg not in {"allow_blocked", "allow_cash_pickup"}]
             if node.func.attr == "wait_team_ui_settle":
                 node.args = []
         return node

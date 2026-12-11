@@ -29,7 +29,10 @@ async def dodge_key_receipt(page):
     return {"browser_sequence_verified": delivered, "browser_events": events, "direction_to_shift_ms": lead}
 
 
-def party_names(hits):
+PARTY_COLUMNS = ((.13, .30), (.30, .50), (.50, .72), (.72, .92))
+
+
+def party_name_slots(hits):
     slots = {}
     for hit in hits:
         name = normalized_text(hit.text)
@@ -44,15 +47,18 @@ def party_names(hits):
         slot = next(
             (
                 i
-                for i, (left, right) in enumerate(
-                    ((0.13, 0.30), (0.30, 0.50), (0.50, 0.72), (0.72, 0.92)), 1
-                )
+                for i, (left, right) in enumerate(PARTY_COLUMNS, 1)
                 if left < hit.x < right
             ),
             None,
         )
         if slot is not None:
             slots.setdefault(slot, set()).add(name)
+    return slots
+
+
+def party_names(hits):
+    slots = party_name_slots(hits)
     if not slots or any(len(names) != 1 for names in slots.values()):
         raise TaskError("combat_party_unreadable", "无法准确读取当前编队名称，未启动自动排轴")
     if sorted(slots) != list(range(1, len(slots) + 1)):

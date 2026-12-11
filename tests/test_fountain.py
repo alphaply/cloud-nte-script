@@ -1,5 +1,5 @@
 from types import SimpleNamespace
-from unittest.mock import AsyncMock, Mock
+from unittest.mock import AsyncMock, Mock, call
 
 import pytest
 
@@ -141,14 +141,21 @@ async def test_district_phone_requires_one_label_and_one_map_icon(labels, phone_
 
 @pytest.mark.parametrize("already_checked", [False, True])
 async def test_story_skip_checks_today_once_before_confirming(monkeypatch, already_checked):
-    game = SimpleNamespace(find=AsyncMock(return_value=True), frame=AsyncMock(), markers=AsyncMock(return_value=[]),
-                           tap=AsyncMock(), click_text=AsyncMock(), capture_evidence=AsyncMock(),
+    game = SimpleNamespace(find=AsyncMock(return_value=hit(.64, .62, "确认")), frame=AsyncMock(), markers=AsyncMock(return_value=[]),
+                           tap=AsyncMock(), capture_evidence=AsyncMock(),
                            ctx=SimpleNamespace(log=Mock()))
     monkeypatch.setattr(fountain, "skip_today_checked",
                         Mock(side_effect=[already_checked, True]))
     assert await fountain.advance_dialog(game)
-    assert game.tap.await_count == (0 if already_checked else 1)
-    game.click_text.assert_awaited_once_with("确认", (0.55, 0.57, 0.18, 0.09), settle=1)
+    expected = [] if already_checked else [call(.451, .52, settle=.15)]
+    assert game.tap.await_args_list == [*expected, call(.64, .62, settle=1)]
+
+
+async def test_no_confirm_click_after_short_story_advances(monkeypatch):
+    game = SimpleNamespace(find=AsyncMock(side_effect=[True, None]), frame=AsyncMock(), tap=AsyncMock())
+    monkeypatch.setattr(fountain, "skip_today_checked", Mock(side_effect=[False, None]))
+    await fountain.confirm_story_skip(game, (.52, .55, .22, .14), settle=.4)
+    game.tap.assert_awaited_once_with(.451, .52, settle=.15)
 
 
 @pytest.mark.parametrize(

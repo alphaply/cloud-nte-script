@@ -9,6 +9,7 @@ from dataclasses import dataclass
 from types import SimpleNamespace
 
 from cloud_nte.game.combat.combat_capture import TILES, VideoTileSource
+from cloud_nte.game.common.parsing import integer_amount
 from cloud_nte.game.common.visual import normalized_text
 from cloud_nte.game.modules.heist.routes import vision
 from cloud_nte.game.modules.heist.routes.base import AbortException, Timer
@@ -546,8 +547,26 @@ class BrowserHeist:
     async def interaction_gone(self):
         return not await self.find_interac()
 
+    async def lobby_cash(self):
+        previous = None
+        for attempt in range(3):
+            if attempt:
+                await self.sleep(.12)
+            hits = await self.game.texts((.109, .332, .071, .056), fresh=True)
+            values = [(amount, hit.score) for hit in hits if hit.score >= .55
+                      and (amount := integer_amount(hit.text)) is not None]
+            if len(values) == 1:
+                amount, score = values[0]
+                if score >= .85 or amount == previous:
+                    return amount
+                previous = amount
+            else:
+                previous = None
+        return None
+
     async def wait_and_interact(self, direction=None, interact=True, key_up_sleep=.7,
-                                is_lock=False, time_out=10, raise_timeout=True, allow_blocked=False):
+                                is_lock=False, time_out=10, raise_timeout=True, allow_blocked=False,
+                                allow_cash_pickup=False):
         self.interaction_number += 1
         label = f"交互 {self.interaction_number}"
         cankou = self.roles["route"] == "C"
@@ -561,6 +580,7 @@ class BrowserHeist:
             return False
         if not interact:
             return True
+        before = await self.lobby_cash() if allow_cash_pickup else None
         gone = await self.wait_until(self.interaction_gone, pre_action=lambda: self.send_key("f", interval=1))
         lock_started = lock_finished = None
         if is_lock:
@@ -582,6 +602,16 @@ class BrowserHeist:
             self.result_log("prompt", f"{label} {message}", prompt_gone=gone, lock=is_lock)
             return True
         if not gone or (is_lock and not (lock_started and lock_finished)):
+            # The desk can spawn loose notes in place of a safe. Confirm the
+            # gain on the HUD before continuing past this particular pickup.
+            if gone and not lock_started and before is not None and not await self.find_interac():
+                after = await self.lobby_cash()
+                if after is not None and after > before:
+                    await self.sleep(.15)
+                    if await self.lobby_cash() == after:
+                        self.result_log("prompt", f"{label} 已拾取纸钞，本局收益 {before} → {after}",
+                                        prompt_gone=True, cash_before=before, cash_after=after)
+                        return True
             # Two Sakiri doors have an upstream guard/combat branch while F remains visible.
             reason = "提示未消失" if not gone else "未确认撬锁开始或结束"
             if allow_blocked and await self.find_interac():

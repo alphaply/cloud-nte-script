@@ -87,7 +87,8 @@ class HeistPathB(HeistPathA):
         await self.send_key("a", down_time=0.20)
         await self.sleep(0.10)
         await self.send_key_down("w")
-        await self.wait_and_interact(direction="w", is_lock=True, time_out=6.4, allow_blocked=True)
+        await self.wait_and_interact(direction="w", is_lock=True, time_out=6.4,
+                                     allow_blocked=True, allow_cash_pickup=True)
         if await self.find_interac():
             await self.send_key("s", down_time=0.10)
             await self.sleep(0.25)
