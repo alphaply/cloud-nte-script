@@ -3,7 +3,6 @@
 # Browser port of the upstream route. See THIRD_PARTY_NOTICES.md.
 
 import asyncio
-import re
 
 from cloud_nte.game.modules.heist.routes.base import AbortException
 from cloud_nte.game.modules.heist.routes.HeistPathB import HeistPathB
@@ -20,7 +19,7 @@ class HeistPathC(HeistPathB):
         await self.lg1_wp1_safer()
         await self.lg1_wp2()
         await self.lg1_wp3()
-        await self.lg1_wp4_buster()
+        await self.lg1_wp4_buster(check_laser_exit=True)
         await self.lg1_wp5_Cankou()
         await self.wait_team_ui_settle(2)
 
@@ -101,28 +100,8 @@ class HeistPathC(HeistPathB):
                                      locked_lift=True)
         if await self.find_interac():
             await self.clear_current_combat()
-            await self.sleep(0.20)
-            await self.send_key("a", down_time=2.32, after_sleep=0.35)  # press key 'a'
-            await self.send_key_down("w", after_sleep=1.08)  # key down 'w'
-            await self.send_key("a", down_time=0.63, after_sleep=0.30)  # press key 'a'
-            await self.send_key_up("w", after_sleep=0.84)  # key up 'w'
-            await self.send_key("d", down_time=2.07, after_sleep=0.16)  # press key 'd'
-            if await self.wait_ocr(
-                x=0.55, y=0.48, to_x=0.75, to_y=0.61, match=re.compile("开门"), time_out=1.14
-            ) or await self.recover_lobby_door(after_combat=True):
-                await self.sleep(0.20)
-                await self.send_key("f", down_time=0.01)
-                await self.sleep(0.20)
-                await self.send_key_down("a")
-                await self.sleep(0.15)
-                await self.send_key_up("a")
-                await self.send_key_down("w")
-                await self.wait_and_interact(direction="w", is_lock=False, time_out=5.0, office_lift=True)
-                return
-            else:
-                from cloud_nte.game.modules.heist.routes.base import AbortException
-
-                raise AbortException("首梯清场后未在白色门灯前确认开门提示")
+            await self.board_lobby_lift_after_combat()
+            return
 
         await self.send_key_down("a")
         await self.sleep(0.2)
@@ -152,11 +131,11 @@ class HeistPathC(HeistPathB):
         await self.sleep(0.3)
         await self.send_key_up("shift")
         await self.sleep(0.30)
-        await self.wait_and_interact(direction="a", is_lock=True, time_out=5.2)
+        await self.unlock_collection_lift()
         await self.sleep(0.10)
         await self.send_key_down("w")
         await self.sleep(0.30)
-        await self.wait_and_interact(direction="w")
+        await self.board_collection_lift()
 
     async def lg2_wp1_to_exit1_Cankou(self):
         self.log_round_info("“残虹、隐身到撤离点1”")

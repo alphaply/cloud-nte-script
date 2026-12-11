@@ -601,8 +601,8 @@ class BrowserHeist:
         return not await self.find_interac()
 
     async def align_open_lobby_gate(self):
-        # Cankou stands just left of screen center. On the failed approach the
-        # right jamb was at 45.1%; the narrowest recorded clear passage was 49.5%.
+        # At 49.1% a guard could push Cankou back onto the reception side.
+        # Leave a little clearance for the next forward-right stride.
         async def read_edge():
             return vision.lobby_gate_right_edge((await self.game.frame(fresh=True)).pixels)
 
@@ -619,7 +619,7 @@ class BrowserHeist:
                 if attempt:
                     raise AbortException("接待大厅铁门横移后未能重新确认右门框")
                 return
-            if edge >= .49:
+            if edge >= .505:
                 self.result_log("entry_gate", f"接待大厅铁门右框位于画面 {edge:.1%}，已核对门洞", right_edge=edge)
                 return
             if attempt == 3:
@@ -636,11 +636,21 @@ class BrowserHeist:
         return await self.find_interac() and bool(
             await self.game.find("开门", (.55, .48, .20, .13), contains=True, fresh=True, score=.80))
 
+    async def lobby_door_action(self):
+        frame = await self.game.frame(fresh=True)
+        if vision.lobby_office_prompt(frame.pixels):
+            return "office"
+        if vision.lift_force_open(frame.pixels) and vision.locked_lobby_lift_center(frame.pixels) is not None:
+            return "lock"
+        if await self.lobby_open_door_prompt():
+            return "open"
+        return None
+
     async def recover_lobby_door(self, *, after_combat=False):
         if after_combat:
-            self.result_log("elevator_retry", "首梯清场后未看到开门提示，重新寻找白色门灯")
+            self.result_log("elevator_retry", "首梯清场后重新定位红色或白色门灯")
             locate = vision.cleared_lobby_lift_center
-            prompt = self.lobby_open_door_prompt
+            prompt = self.lobby_door_action
             tolerance = .04
         else:
             # On the locked approach a guard can pin Cankou against the side wall.
@@ -655,13 +665,15 @@ class BrowserHeist:
         for _ in range(24 if after_combat else 14):
             frame = await self.game.frame(fresh=True)
             x = locate(frame.pixels)
+            if x is None and after_combat:
+                x = vision.locked_lobby_lift_center(frame.pixels)
             if x is not None and abs(x - .5) <= tolerance:
-                message = (f"已对准首梯白色门灯（{x:.0%}），靠近确认开门提示" if after_combat else
+                message = (f"已对准首梯门灯（{x:.0%}），靠近读取门的当前状态" if after_combat else
                            f"已对准首梯红色门头（{x:.0%}），重新靠近确认开锁提示")
                 self.result_log("elevator_retry", message)
                 await self.send_key_down("w")
                 try:
-                    return bool(await self.wait_until(prompt, time_out=4.8))
+                    return await self.wait_until(prompt, time_out=4.8)
                 finally:
                     await self.send_key_up("w", after_sleep=.18)
             if x is None and after_combat:
@@ -689,6 +701,80 @@ class BrowserHeist:
             await self.inputs.move_relative(round(dx * width), 0)
             await self.sleep(.20)
         return False
+
+    async def board_lobby_lift_after_combat(self):
+        action = await self.lobby_door_action() or await self.recover_lobby_door(after_combat=True)
+        if not action:
+            raise AbortException("首梯清场后未在门前读到开锁、开门或前往办公层的提示")
+        if action == "lock":
+            self.result_log("elevator_retry", "首梯清场后仍显示强制开启，重新撬锁一次")
+            await self.pick_lift_lock()
+            async def unlocked():
+                current = await self.lobby_door_action()
+                return current if current in ("office", "open") else None
+
+            action = await self.wait_until(unlocked, time_out=1.2)
+            if not action and await self.lift_force_open():
+                raise AbortException("首梯重新撬锁后仍显示强制开启")
+        if action == "office":
+            await self.send_key("f")
+            return
+        if action == "open":
+            await self.send_key("f", after_sleep=.20)
+        await self.send_key_down("w")
+        await self.wait_and_interact(direction="w", is_lock=False, time_out=5.0, office_lift=True)
+
+    async def align_office_laser_exit(self):
+        frame = await self.game.frame(fresh=True)
+        if not vision.office_laser_wall(frame.pixels):
+            return
+        self.result_log("office_exit", "激光房出口仍正对壁灯，向右补走到蓝色楼梯厅")
+        for _ in range(5):
+            await self.send_key("d", down_time=.42, after_sleep=.12)
+            post = vision.office_stair_post((await self.game.frame(fresh=True)).pixels)
+            if post is None:
+                continue
+            if .65 <= post <= .86:
+                self.result_log("office_exit", f"已对准楼梯左侧通道，梯柱位于画面 {post:.0%}")
+                return
+            if post < .65:
+                break
+        raise AbortException("激光房横移后未确认楼梯左侧通道")
+
+    async def lift_force_open(self):
+        return vision.lift_force_open((await self.game.frame(fresh=True)).pixels)
+
+    async def pick_lift_lock(self):
+        await self.send_key("f")
+        if not await self.wait_until(self.is_lock_pick_active, time_out=2.5):
+            raise AbortException("电梯按 F 后未看到撬锁进度")
+        if not await self.wait_until(self.lock_pick_finished, settle_time=.22, time_out=12):
+            raise AbortException("电梯撬锁进度未结束")
+
+    async def unlock_collection_lift(self):
+        self.interaction_number += 1
+        try:
+            found = await self.wait_until(self.lift_force_open, time_out=5.2)
+        finally:
+            await self.send_key_up("w", after_sleep=.12)
+        if not found or not await self.wait_until(self.lift_force_open, time_out=.9):
+            raise AbortException("第二部电梯门前未确认强制开启")
+        await self.pick_lift_lock()
+        self.result_log("prompt", f"交互 {self.interaction_number} 已确认开锁", lock=True)
+
+    async def board_collection_lift(self):
+        async def destination():
+            return vision.collection_lift_prompt((await self.game.frame(fresh=True)).pixels)
+
+        self.interaction_number += 1
+        try:
+            found = await self.wait_until(destination, time_out=4.8)
+        finally:
+            await self.send_key_up("w", after_sleep=.12)
+        if not found or not await self.wait_until(destination, time_out=1.0, settle_time=.12):
+            raise AbortException("第二部电梯未出现前往 LG2 藏品层的提示")
+        await self.send_key("f")
+        self.result_log("prompt", f"交互 {self.interaction_number} 已按 F 前往 LG2 藏品层")
 
     async def align_lobby_lift(self):
         async def center():
@@ -1001,6 +1087,19 @@ class BrowserHeist:
                 await self.confirm_floor(1)
             self.floor = 1
             self.finish_stage("elevator1")
+            return
+        if expected == 2 and self.roles["route"] == "C":
+            # The same lift now offers the return to LG1. A stable HUD and
+            # this changed label confirm arrival even when a black frame was missed.
+            async def arrived():
+                return await self.team_hud_matches(True) and await self.lobby_office_prompt()
+
+            if not await self.wait_until(arrived, settle_time=.18, time_out=3.0):
+                await self.confirm_floor(2)
+                if not await self.wait_until(lambda: self.team_hud_matches(True), settle_time=.18, time_out=12):
+                    raise AbortException("藏品层楼层栏已出现，队伍 HUD 未恢复")
+            self.floor = 2
+            self.finish_stage("elevator2")
             return
         hidden = await self.wait_until(lambda: self.team_hud_matches(False), time_out=3)
         if not await self.wait_until(lambda: self.team_hud_matches(True), time_out=30, settle_time=.25):

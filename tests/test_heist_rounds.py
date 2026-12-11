@@ -15,7 +15,7 @@ from cloud_nte.game.modules.heist.routes.HeistPathC import HeistPathC
 from cloud_nte.runtime.browser import TaskError
 
 
-@pytest.mark.parametrize("route,floor", [("B", 1), ("B", 2), ("C", 2)])
+@pytest.mark.parametrize("route,floor", [("B", 1), ("B", 2)])
 @pytest.mark.parametrize("diagnose", [False, True])
 async def test_elevator_floor_ocr_only_for_diagnostics(route, floor, diagnose):
     stage = f"elevator{floor}"
@@ -37,7 +37,7 @@ async def test_elevator_floor_ocr_only_for_diagnostics(route, floor, diagnose):
     playback.finish_stage.assert_called_once_with(stage, verified=diagnose)
 
 
-@pytest.mark.parametrize("route,floor", [("B", 2), ("C", 2)])
+@pytest.mark.parametrize("route,floor", [("B", 2)])
 async def test_elevator_settle_verifies_floor_when_hud_disappearance_missed(route, floor):
     async def wait_for(predicate, **_):
         return await predicate()
@@ -607,8 +607,8 @@ async def test_cankou_ignores_unrelated_f_prompt_at_office_lift(mandatory):
 
 
 @pytest.mark.parametrize("positions,presses,error", [
-    ([.495], 0, None), ([None], 0, None), ([.451, .513], 1, None),
-    ([.451, None, .503], 1, None), ([.479, None, None, None, None, .531], 1, None),
+    ([.512], 0, None), ([.491, .519], 1, None), ([None], 0, None), ([.451, .513], 1, None),
+    ([.451, None, .513], 1, None), ([.479, None, None, None, None, .531], 1, None),
     ([.451] + [None] * 7, 1, "重新确认"),
     ([.451] * 4, 3, "仍未进入门洞"),
 ])
@@ -701,13 +701,13 @@ async def test_cleared_lobby_recovery_faces_the_white_door_before_approaching(mo
         game=SimpleNamespace(frame=AsyncMock(return_value=SimpleNamespace(pixels=None))), result_log=Mock(),
         _video_bounds=AsyncMock(return_value={"width": 1920}), inputs=SimpleNamespace(move_relative=AsyncMock()),
         send_key=AsyncMock(), send_key_down=AsyncMock(), send_key_up=AsyncMock(), sleep=AsyncMock(),
-        lobby_open_door_prompt=AsyncMock(), wait_until=AsyncMock(return_value=confirmed),
+        lobby_door_action=AsyncMock(), wait_until=AsyncMock(return_value=confirmed),
     )
     assert await BrowserHeist.recover_lobby_door(playback, after_combat=True) is confirmed
     playback.inputs.move_relative.assert_awaited_once_with(-65, 0)
     playback.send_key.assert_not_awaited()
     playback.send_key_down.assert_awaited_once_with("w")
-    playback.wait_until.assert_awaited_once_with(playback.lobby_open_door_prompt, time_out=4.8)
+    playback.wait_until.assert_awaited_once_with(playback.lobby_door_action, time_out=4.8)
     playback.send_key_up.assert_awaited_once_with("w", after_sleep=.18)
 
 
@@ -717,6 +717,7 @@ async def test_post_combat_recovery_resets_low_camera_and_searches_before_walkin
 
     locate = Mock(side_effect=[None, None, after_turn])
     monkeypatch.setattr(vision, "cleared_lobby_lift_center", locate)
+    monkeypatch.setattr(vision, "locked_lobby_lift_center", lambda _: None)
     sweep = Mock(attempts=0, complete=False)
     sweep.observe.side_effect = lambda _: setattr(sweep, "complete", sweep.reward_step.await_count > 0)
     sweep.reward_step = AsyncMock()
@@ -725,7 +726,7 @@ async def test_post_combat_recovery_resets_low_camera_and_searches_before_walkin
     playback = SimpleNamespace(game=SimpleNamespace(frame=AsyncMock(return_value=frame)), result_log=Mock(),
                                click=AsyncMock(), check=Mock(), failure=None,
                                _video_bounds=AsyncMock(return_value={"width": 1920}),
-                               inputs=SimpleNamespace(move_relative=AsyncMock()), lobby_open_door_prompt=AsyncMock(),
+                               inputs=SimpleNamespace(move_relative=AsyncMock()), lobby_door_action=AsyncMock(),
                                send_key_down=AsyncMock(), send_key_up=AsyncMock(), wait_until=AsyncMock(return_value=True))
     assert await BrowserHeist.recover_lobby_door(playback, after_combat=True) is (after_turn is not None)
     playback.click.assert_awaited_once_with(.5, .5, key="middle", down_time=.08, after_sleep=.32)
@@ -856,7 +857,95 @@ async def test_cankou_lg1_to_lg2_waits_for_elevator_settle():
     route.lg1_wp5_Cankou = AsyncMock()
     route.wait_team_ui_settle = AsyncMock()
     await route.lg1_to_lg2()
+    route.lg1_wp4_buster.assert_awaited_once_with(check_laser_exit=True)
     route.wait_team_ui_settle.assert_awaited_once_with(2)
+
+
+@pytest.mark.parametrize("initial,next_action,presses,walk", [
+    ("office", None, 1, False), ("open", None, 1, True), ("lock", "office", 1, False),
+    ("lock", "open", 1, True), (None, "lock", 0, False),
+])
+async def test_cankou_boards_from_actual_post_combat_door(initial, next_action, presses, walk):
+    async def wait_for(predicate, **kwargs):
+        return await predicate()
+
+    playback = SimpleNamespace(lobby_door_action=AsyncMock(side_effect=[initial, next_action]),
+                               recover_lobby_door=AsyncMock(return_value=None), result_log=Mock(),
+                               pick_lift_lock=AsyncMock(), send_key=AsyncMock(), send_key_down=AsyncMock(),
+                               wait_and_interact=AsyncMock(), wait_until=wait_for)
+    if initial:
+        await BrowserHeist.board_lobby_lift_after_combat(playback)
+    else:
+        with pytest.raises(AbortException, match="首梯清场后"):
+            await BrowserHeist.board_lobby_lift_after_combat(playback)
+    assert playback.pick_lift_lock.await_count == int(initial == "lock")
+    assert playback.send_key.await_count == presses
+    assert playback.wait_and_interact.await_count == int(walk)
+    assert playback.recover_lobby_door.await_count == int(not initial)
+
+
+@pytest.mark.parametrize("in_room,posts,keys,error", [
+    (False, [], 0, False), (True, [None, .89, .76], 3, False),
+    (True, [None] * 5, 5, True), (True, [.58], 1, True),
+])
+async def test_cankou_corrects_the_laser_exit_only_at_the_observed_wall(monkeypatch, in_room, posts, keys, error):
+    from cloud_nte.game.modules.heist.routes import vision
+
+    monkeypatch.setattr(vision, "office_laser_wall", lambda _: in_room)
+    monkeypatch.setattr(vision, "office_stair_post", Mock(side_effect=posts))
+    playback = SimpleNamespace(game=SimpleNamespace(frame=AsyncMock(return_value=SimpleNamespace(pixels=None))),
+                               result_log=Mock(), send_key=AsyncMock())
+    if error:
+        with pytest.raises(AbortException, match="楼梯左侧"):
+            await BrowserHeist.align_office_laser_exit(playback)
+    else:
+        await BrowserHeist.align_office_laser_exit(playback)
+    assert playback.send_key.await_args_list == [call("d", down_time=.42, after_sleep=.12)] * keys
+
+
+@pytest.mark.parametrize("method,found,stable", [
+    ("unlock_collection_lift", True, True), ("board_collection_lift", True, True),
+    ("unlock_collection_lift", False, False), ("board_collection_lift", True, False),
+])
+async def test_second_lift_releases_forward_and_acts_once_on_the_correct_label(method, found, stable):
+    steps = Mock()
+    playback = SimpleNamespace(interaction_number=0, result_log=Mock(), lift_force_open=AsyncMock())
+    for name, func in (("wait_until", AsyncMock(side_effect=[found, stable])), ("send_key_up", AsyncMock()),
+                       ("send_key", AsyncMock()), ("pick_lift_lock", AsyncMock())):
+        steps.attach_mock(func, name)
+        setattr(playback, name, func)
+    if stable:
+        await getattr(BrowserHeist, method)(playback)
+    else:
+        with pytest.raises(AbortException):
+            await getattr(BrowserHeist, method)(playback)
+    playback.send_key_up.assert_awaited_once_with("w", after_sleep=.12)
+    sequence = [c[0] for c in steps.mock_calls]
+    assert sequence[:2] == ["wait_until", "send_key_up"]
+    if method == "unlock_collection_lift":
+        assert playback.pick_lift_lock.await_count == int(stable)
+        playback.send_key.assert_not_awaited()
+    else:
+        assert playback.send_key.await_args_list == ([call("f")] if stable else [])
+
+
+@pytest.mark.parametrize("inverse,hud", [(True, True), (False, True), (False, False)])
+async def test_cankou_lg2_confirms_return_label_or_floor_and_hud(inverse, hud):
+    async def wait_for(predicate, **_):
+        return await predicate()
+
+    playback = SimpleNamespace(roles={"route": "C"}, floor=1, finish_stage=Mock(), wait_until=wait_for,
+                               confirm_floor=AsyncMock(), lobby_office_prompt=AsyncMock(return_value=inverse),
+                               team_hud_matches=AsyncMock(return_value=hud))
+    if hud:
+        await BrowserHeist.wait_team_ui_settle(playback, 2)
+        playback.finish_stage.assert_called_once_with("elevator2")
+        assert playback.floor == 2
+    else:
+        with pytest.raises(AbortException, match="HUD"):
+            await BrowserHeist.wait_team_ui_settle(playback, 2)
+        assert playback.floor == 1
+    assert playback.confirm_floor.await_count == int(not inverse)
 
 
 async def test_cankou_exit1_approach_caps_walk_and_rechecks_briefly(monkeypatch):

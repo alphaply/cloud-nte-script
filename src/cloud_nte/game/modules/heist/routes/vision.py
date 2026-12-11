@@ -237,7 +237,16 @@ def locked_lobby_lift_center(pixels):
         score = .7 * shape + .3 * color
         if score > best:
             best, center = score, (36 + x + width / 2) / 960
-    return center
+    if center is not None:
+        return center
+    # After combat the fan is also visible at an angle. The square brass
+    # surround distinguishes this lift from the red arch on the opposite wall.
+    for plaque in ("lobby_locked_plaque", "lobby_locked_plaque_side"):
+        center = _landmark_center(scene, plaque, .82, (.40, .55, .72, .85, 1., 1.2, 1.5),
+                                  x_offset=36, require_red=True)
+        if center is not None:
+            return center
+    return None
 
 
 @lru_cache(maxsize=1)
@@ -278,9 +287,64 @@ def lobby_office_label():
 
 
 def lobby_office_prompt(pixels):
+    return _lift_prompt(pixels, lobby_office_label(), .79)
+
+
+def _lift_prompt(pixels, label, threshold):
     scene = cv2.resize(pixels, (960, 540), interpolation=cv2.INTER_AREA)
-    text = cv2.cvtColor(scene[226:355, 588:735], cv2.COLOR_BGR2GRAY)
-    return cv2.minMaxLoc(cv2.matchTemplate(text, lobby_office_label(), cv2.TM_CCOEFF_NORMED))[1] >= .79
+    text = cv2.cvtColor(scene[226:355, 574:735], cv2.COLOR_BGR2GRAY)
+    return cv2.minMaxLoc(cv2.matchTemplate(text, label, cv2.TM_CCOEFF_NORMED))[1] >= threshold
+
+
+@lru_cache(maxsize=None)
+def _landmark(name, scale):
+    patch = cv2.imread(str(ROOT / f"{name}.png"))
+    return cv2.resize(patch, None, fx=scale, fy=scale, interpolation=cv2.INTER_AREA)
+
+
+def _landmark_center(region, name, threshold, scales, *, x_offset=0, require_red=False):
+    center = None
+    for scale in scales:
+        patch = _landmark(name, scale)
+        h, w = patch.shape[:2]
+        _, score, _, (x, y) = cv2.minMaxLoc(cv2.matchTemplate(region, patch, cv2.TM_CCOEFF_NORMED))
+        if score <= threshold:
+            continue
+        if require_red:
+            red = _red_lamp(patch) > 0
+            if np.mean(_red_lamp(region[y:y + h, x:x + w])[red] > 0) < .70:
+                continue
+        center, threshold = (x_offset + x + w / 2) / 960, score
+    return center
+
+
+def office_laser_wall(pixels):
+    scene = cv2.resize(pixels, (960, 540), interpolation=cv2.INTER_AREA)
+    # The lamp is directly ahead on the warm wall, above the gold patterned carpet.
+    carpet = scene[454:486, 230:716].astype(np.int16)
+    if np.mean((carpet[:, :, 2] - carpet[:, :, 0]) > 40) < .20:
+        return False
+    return _landmark_center(scene[:246, 190:880], "office_laser_wall_lamp", .84,
+                            (.70, .85, 1., 1.17, 1.38, 1.50, 1.64)) is not None
+
+
+def office_stair_post(pixels):
+    scene = cv2.resize(pixels, (960, 540), interpolation=cv2.INTER_AREA)
+    return _landmark_center(scene[90:372, 265:915], "office_stair_post", .86,
+                            (.72, .85, 1., 1.15, 1.34), x_offset=265)
+
+
+def collection_lift_prompt(pixels):
+    return _lift_prompt(pixels, _lift_label("collection_lift_prompt"), .80)
+
+
+@lru_cache(maxsize=None)
+def _lift_label(name):
+    return cv2.imread(str(ROOT / f"{name}.png"), cv2.IMREAD_GRAYSCALE)
+
+
+def lift_force_open(pixels):
+    return _lift_prompt(pixels, _lift_label("lift_force_open"), .80)
 
 
 def extraction_confirm(pixels):

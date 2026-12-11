@@ -253,7 +253,7 @@ class HeistPathB(HeistPathA):
         await self.send_key_up("d")
         await self.sleep(0.12)
 
-    async def lg1_wp4_buster(self):
+    async def lg1_wp4_buster(self, *, check_laser_exit=False):
         self.log_round_info("LG1 WP4 bUSTER")
         await self.send_key_down("d")
         await self.sleep(0.11)
@@ -341,6 +341,8 @@ class HeistPathB(HeistPathA):
         await self.sleep(0.60)
         await self.send_key_up("d")
         await self.sleep(0.11)
+        if check_laser_exit:
+            await self.align_office_laser_exit()
         await self.send_key_down("w")
         await self.sleep(3.38)
         await self.send_key_up("w")
