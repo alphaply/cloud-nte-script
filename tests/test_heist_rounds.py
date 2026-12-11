@@ -141,6 +141,34 @@ async def test_cankou_lock_checks_final_prompt_and_blocking(prompt_visible, allo
     playback.send_key_up.assert_awaited_once_with("w", after_sleep=.7)
 
 
+@pytest.mark.parametrize("prompt,center,recovered,expected", [
+    (True, .36, False, True), (True, None, False, False), (True, .90, True, True),
+    (False, None, True, True),
+])
+async def test_first_lift_checks_door_before_pressing_f(monkeypatch, prompt, center, recovered, expected):
+    from cloud_nte.game.modules.heist.routes import vision
+
+    locate = Mock(return_value=center)
+    monkeypatch.setattr(vision, "locked_lobby_lift_center", locate)
+    playback = SimpleNamespace(
+        roles={"route": "C"}, segment="大厅", interaction_number=2, find_interac=AsyncMock(return_value=False),
+        game=SimpleNamespace(frame=AsyncMock(return_value=SimpleNamespace(pixels=object()))),
+        wait_until=AsyncMock(side_effect=[prompt, True, True, True]), recover_lobby_door=AsyncMock(return_value=recovered),
+        send_key_up=AsyncMock(), interaction_gone=AsyncMock(), is_lock_pick_active=AsyncMock(),
+        lock_pick_finished=AsyncMock(), result_log=Mock(),
+    )
+    action = BrowserHeist.wait_and_interact(playback, direction="d", is_lock=True, allow_blocked=True, locked_lift=True)
+    if expected:
+        assert await action
+    else:
+        with pytest.raises(AbortException, match="首梯红色门头"):
+            await action
+        assert playback.wait_until.await_count == 1
+    assert playback.recover_lobby_door.await_count == int(not prompt or center is None or center > .75)
+    assert locate.call_count == int(prompt)
+    playback.send_key_up.assert_awaited_once_with("d", after_sleep=.7)
+
+
 @pytest.mark.parametrize("safe_prompts,gone,started,finished,changed", [
     ([True, False], True, True, True, True),
     ([True, False], True, False, True, True),
@@ -512,7 +540,7 @@ async def test_cankou_lg1_elevator_uses_non_lock_and_retries_once_on_miss(first_
     await HeistPathC(playback).goto_lg1_skip_Cankou()
     interact_kwargs = [kw for _, kw in calls]
     assert interact_kwargs[2]["allow_blocked"] is True
-    assert interact_kwargs[2]["retry_missing"] is playback.recover_lobby_door
+    assert interact_kwargs[2]["locked_lift"] is True
     assert interact_kwargs[3] == {"direction": "w", "is_lock": False, "time_out": 3.2,
                                  "raise_timeout": False, "office_lift": True}
     if first_lift_ok:

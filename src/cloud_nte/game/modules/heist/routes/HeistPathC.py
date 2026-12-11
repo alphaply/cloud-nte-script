@@ -97,7 +97,7 @@ class HeistPathC(HeistPathB):
         await self.sleep(0.1)
         await self.send_key_down("d")
         await self.wait_and_interact(direction="d", is_lock=True, time_out=3.2, allow_blocked=True,
-                                     retry_missing=self.recover_lobby_door)
+                                     locked_lift=True)
         if await self.find_interac():
             await self.clear_current_combat()
             await self.sleep(0.20)

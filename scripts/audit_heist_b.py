@@ -93,8 +93,7 @@ def main():
             # Only the first lift's rightward lock approach can re-locate the red door lamp.
             gate = next(s for s in upstream[name].body if ast.unparse(s) ==
                         "self.wait_and_interact(direction='d', is_lock=True, time_out=3.2)")
-            gate.value.keywords.append(ast.keyword(arg="retry_missing",
-                                                   value=ast.parse("self.recover_lobby_door", mode="eval").body))
+            gate.value.keywords.append(ast.keyword(arg="locked_lift", value=ast.Constant(True)))
             # Keep the combat clear branch from falling through to the normal lift walk.
             combat_if = next(s for s in upstream[name].body if isinstance(s, ast.If))
             ocr_if = next(s for s in combat_if.body if isinstance(s, ast.If))

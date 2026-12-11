@@ -724,15 +724,23 @@ class BrowserHeist:
 
     async def wait_and_interact(self, direction=None, interact=True, key_up_sleep=.7,
                                 is_lock=False, time_out=10, raise_timeout=True, allow_blocked=False,
-                                allow_cash_pickup=False, retry_missing=None, office_lift=False):
+                                allow_cash_pickup=False, locked_lift=False, office_lift=False):
         self.interaction_number += 1
         label = f"交互 {self.interaction_number}"
         cankou = self.roles["route"] == "C"
         found = await self.wait_until(self.find_interac, time_out=time_out)
         if interact and direction is not None:
             await self.send_key_up(direction, after_sleep=key_up_sleep)
-        if not found and retry_missing is not None:
-            found = await retry_missing()
+        if locked_lift:
+            # The reception desk also offers F for loose notes. Read the door
+            # after releasing the strafe, before sending the first interaction.
+            if found:
+                center = vision.locked_lobby_lift_center((await self.game.frame(fresh=True)).pixels)
+                found = center is not None and .25 <= center <= .75
+            if not found:
+                found = await self.recover_lobby_door()
+                if not found:
+                    raise AbortException(f"{self.segment} · {label} 未在首梯红色门头前确认开锁提示")
         if found and office_lift and not await self.lobby_office_prompt():
             self.result_log("prompt", f"{label} 未看到前往 LG1 办公层的提示")
             if raise_timeout:
