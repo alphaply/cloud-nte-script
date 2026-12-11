@@ -18,6 +18,7 @@ from cloud_nte.game.modules.heist.routes.browser import BrowserHeist, StageReach
 from cloud_nte.game.modules.heist.routes.HeistPathB import HeistPathB
 from cloud_nte.game.modules.heist.routes.HeistPathC import HeistPathC
 from cloud_nte.runtime.browser import TaskError
+from cloud_nte.runtime.vision import release_unused_working_memory
 
 JOIN = (.65, .36, .30, .23)
 ENTRY_TITLE = (.57, .03, .39, .14)
@@ -551,6 +552,9 @@ async def heist(game, routine):
                             break
                         continue
                     break
+                finally:
+                    if getattr(game.ctx, "ocr_profile", None) == "low_cpu":
+                        release_unused_working_memory()
                 settled = {"round": number, "seconds": time.monotonic() - started, **result}
                 at_npc = True
                 rounds.append(settled)

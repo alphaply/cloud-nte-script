@@ -349,7 +349,9 @@ async def test_entry_failure_retries_from_world(monkeypatch):
     async def party(game, config):
         yield {}
 
-    game = SimpleNamespace(checkpoint=AsyncMock(), ctx=SimpleNamespace(emit=Mock(), log=Mock()))
+    game = SimpleNamespace(checkpoint=AsyncMock(), ctx=SimpleNamespace(emit=Mock(), log=Mock(), ocr_profile="low_cpu"))
+    trim = Mock()
+    monkeypatch.setattr(task, "release_unused_working_memory", trim)
     replay = AsyncMock(side_effect=[AbortException("切换未确认"), {"round_completed": True}])
     monkeypatch.setattr(task, "ensure_bank_map", AsyncMock(return_value=True))
     monkeypatch.setattr(task, "configured_party", party)
@@ -358,6 +360,7 @@ async def test_entry_failure_retries_from_world(monkeypatch):
     monkeypatch.setattr(task, "retreat_if_inside", AsyncMock())
     monkeypatch.setattr(task, "record_failure", AsyncMock(return_value={}))
     await task.heist(game, SimpleNamespace(heist=HeistConfig(max_rounds=2, continue_on_failure=True)))
+    assert trim.call_count == 2
     assert [call.kwargs["at_npc"] for call in replay.await_args_list] == [False, False]
     assert [call.kwargs["at_bank_front"] for call in replay.await_args_list] == [True, False]
 

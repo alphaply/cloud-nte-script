@@ -1,9 +1,20 @@
 import hashlib
+import sys
 import time
 from collections import OrderedDict
 from copy import deepcopy
 from pathlib import Path
 from threading import Lock
+
+
+def release_unused_working_memory():
+    """Return freed native OCR and frame buffers to Linux at an idle task boundary."""
+    if sys.platform == "linux":
+        import ctypes
+
+        trim = getattr(ctypes.CDLL(None), "malloc_trim", None)
+        if trim is not None:
+            trim(ctypes.c_size_t(0))
 
 
 class Vision:
