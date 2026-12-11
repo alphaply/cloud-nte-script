@@ -20,6 +20,23 @@ STATUS_NAMES = {
 CARD_NAMES = {"active": "已开通", "inactive": "未开通", "expired": "已到期", "unknown": "未读取"}
 
 
+def elapsed_label(value):
+    try:
+        total = max(0, int(float(value) + .5))
+    except (TypeError, ValueError, OverflowError):
+        return "未知"
+    hours, remainder = divmod(total, 3600)
+    minutes, seconds = divmod(remainder, 60)
+    parts = []
+    if hours:
+        parts.append(f"{hours} 小时")
+    if minutes:
+        parts.append(f"{minutes} 分")
+    if seconds or not parts:
+        parts.append(f"{seconds} 秒")
+    return " ".join(parts)
+
+
 def report_snapshot(account, run=None):
     config = (
         ((run.config_snapshot or {}).get("routine") if run else None)
@@ -131,7 +148,7 @@ def message_fields(account=None, run=None, *, snapshot=None):
         if report[key]:
             lines.append(f"{caption}：{report[key].replace('T', ' ')}")
     if report["elapsed_seconds"] is not None:
-        lines.append(f"耗时：{report['elapsed_seconds']} 秒")
+        lines.append(f"耗时：{elapsed_label(report['elapsed_seconds'])}")
     balance = report["balance"]
     source = {"current": "本次采集", "last_known": "上次读数，本次未更新", "unknown": "尚无读数"}
     lines.append(
@@ -156,7 +173,7 @@ def message_fields(account=None, run=None, *, snapshot=None):
         if step["finished_at"]:
             parts.append(step["finished_at"].replace("T", " "))
         if step["elapsed_seconds"] is not None:
-            parts.append(f"{step['elapsed_seconds']} 秒")
+            parts.append(elapsed_label(step["elapsed_seconds"]))
         if step["message"]:
             parts.append(step["message"])
         lines.append(" · ".join(parts))
