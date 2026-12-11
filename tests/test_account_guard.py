@@ -1,3 +1,4 @@
+import asyncio
 import json
 from dataclasses import replace
 from pathlib import Path
@@ -17,6 +18,9 @@ from cloud_nte.game.common.account_guard import (
 )
 from cloud_nte.game.common.visual import TextHit, VisualGame
 from cloud_nte.game.inspection.pause import InspectionPause
+from cloud_nte.game.modules.heist import task as heist
+from cloud_nte.game.modules.heist.config import HeistConfig
+from cloud_nte.game.modules.heist.routes.browser import BrowserHeist
 from cloud_nte.planning.routine import RoutineConfig
 from cloud_nte.runtime.browser import TaskError
 from cloud_nte.runtime.vision import Vision
@@ -101,6 +105,50 @@ async def test_watchdog_reports_account_in_use_without_dismissing_notice_or_new_
     game.tap.assert_not_awaited()
     game.press.assert_not_awaited()
     game.capture_evidence.assert_not_awaited()
+
+
+@pytest.mark.parametrize("has_band,notice,blocked", [
+    (False, "forced_logout", False), (True, "exit_cancel", False), (True, "forced_logout", True),
+])
+async def test_heist_checks_explicit_logout_during_recorded_movement(has_band, notice, blocked):
+    game = game_with_notice()
+    game.texts.return_value = recorded_hits(notice)
+    strip = np.full((22, 2, 3), 28, np.uint8)
+    if has_band:
+        strip[3:19] = 229
+    playback = BrowserHeist.__new__(BrowserHeist)
+    playback.game, playback.inputs = game, game.browser.input
+    playback.failure = playback.watch_result = playback.pending_switch = None
+    playback.notice_source = SimpleNamespace(capture=AsyncMock(return_value=SimpleNamespace(tile=lambda _: strip)))
+    if blocked:
+        await asyncio.wait_for(playback.watch(), timeout=2)
+        with pytest.raises(TaskError) as caught:
+            playback.check()
+        assert (caught.value.code, caught.value.status) == ("account_in_use", "waiting_login")
+        assert game.browser.input.release.await_count >= 1
+    else:
+        await playback.check_account_notice()
+        game.browser.input.release.assert_not_awaited()
+    assert game.texts.await_count == int(has_band)
+    game.press.assert_not_awaited()
+    game.tap.assert_not_awaited()
+
+
+async def test_heist_preserves_original_team_journal_on_other_login(monkeypatch):
+    original = {"slot": 4, "members": ["残虹", "安魂曲", "早雾", "黑羽"]}
+    selected = {"slot": 1, "members": ["残虹", "浔", "薄荷", "早雾"]}
+    state = {"party_recovery": {"original": original, "target": selected, "restore": True}}
+    game = SimpleNamespace(ensure_map=AsyncMock(), ctx=SimpleNamespace(account_state=state, log=Mock()))
+    for name in ("restore_pending", "open_party", "journal", "activate", "finish_restore"):
+        monkeypatch.setattr(heist.party, name, AsyncMock())
+    monkeypatch.setattr(heist.party, "read_party", AsyncMock(return_value=original))
+    monkeypatch.setattr(heist.party, "inspect_preset", AsyncMock(return_value=selected))
+    with pytest.raises(TaskError) as caught:
+        async with heist.configured_party(game, HeistConfig(team_slot=1, route="C")):
+            raise TaskError("account_in_use", "账号在其他设备登录", "waiting_login")
+    assert caught.value.status == "waiting_login"
+    assert state["party_recovery"]["original"] == original
+    heist.party.finish_restore.assert_not_awaited()
 
 
 async def test_combat_resume_reuses_ocr_and_cannot_cancel_confirm_or_resume_forced_logout():

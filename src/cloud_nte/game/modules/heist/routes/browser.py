@@ -9,6 +9,7 @@ from dataclasses import dataclass
 from types import SimpleNamespace
 
 from cloud_nte.game.combat.combat_capture import TILES, VideoTileSource
+from cloud_nte.game.common.account_guard import NOTICE_REGION, stop_if_account_in_use
 from cloud_nte.game.common.parsing import integer_amount
 from cloud_nte.game.common.visual import normalized_text
 from cloud_nte.game.modules.heist.routes import vision
@@ -51,6 +52,8 @@ class BrowserHeist:
         party_regions = {key: region[:4] for key, region in TILES.items()
                         if key.startswith(("slot", "switch"))}
         self.source.set_extra_regions({**party_regions, **vision.REGIONS}, include_combat=False)
+        self.notice_source = VideoTileSource(game, capture_key="__cloudNteHeistAccountNotice")
+        self.notice_source.set_extra_regions({"band": (501, 375, 4, 330, 2, 22)}, include_combat=False)
         self.exit1_source = None
         self.video_lock = asyncio.Lock()
         self.latest = None
@@ -97,6 +100,7 @@ class BrowserHeist:
             self.held_buttons.clear()
             await self.inputs.release()
         await self.source.close()
+        await self.notice_source.close()
         if self.exit1_source is not None:
             await self.exit1_source.close()
         if self.pointer:
@@ -458,10 +462,19 @@ class BrowserHeist:
             raise AbortException(f"{self.segment}：录制路段内未出现交互提示")
         return bool(found)
 
+    async def check_account_notice(self):
+        frame = await self.notice_source.capture()
+        if frame is not None and vision.forced_logout_band(frame.tile("band")):
+            await stop_if_account_in_use(self.game, await self.game.texts(NOTICE_REGION, fresh=True))
+
     async def watch(self):
+        next_notice = 0.
         try:
             while True:
                 await asyncio.sleep(.1)
+                if time.monotonic() >= next_notice:
+                    next_notice = time.monotonic() + .65
+                    await self.check_account_notice()
                 if self.watch_result is False and await self.find_interac() and self.watch_result is False:
                     self.watch_result = True
                 pending = self.pending_switch

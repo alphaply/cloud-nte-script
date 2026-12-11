@@ -38,6 +38,13 @@ FEATURES = {
 }
 
 
+def forced_logout_band(strip):
+    # A stationary 44-pixel sample gates OCR of the exact two-clause notice.
+    # The panel has a pale center with dark bands above and below.
+    return bool(strip[:2].max() < 112 and strip[-2:].max() < 112 and strip[5:17].min() > 185
+                and np.ptp(strip[5:17]) < 28)
+
+
 def active_party_slot(portraits, shortcuts):
     selected, _, scores = portrait_tiles(portraits)
     if selected is not None:

@@ -63,10 +63,12 @@ async def configured_party(game, config):
         if config.team_slot and config.team_slot != original["slot"]:
             selected = await party.inspect_preset(game, config.team_slot)
         roles = resolve_roles(config, selected["members"])
-    except BaseException:
-        await party.close_party(game)
+    except BaseException as error:
+        if not isinstance(error, TaskError) or error.status != "waiting_login":
+            await party.close_party(game)
         raise
     should_restore = config.restore_party and selected != original
+    session_available = True
     try:
         await party.journal(game, {"original": original, "target": selected, "reason": "heist",
                                    "restore": should_restore})
@@ -78,8 +80,11 @@ async def configured_party(game, config):
         game.ctx.log(f"粉爪 · 队伍 {selected['slot']} · 跑图 {roles['runner']} 号"
                      f" · 避战 {roles['avoider'] or '未选'} · 战斗 {roles['fighters']}")
         yield roles
+    except TaskError as error:
+        session_available = error.status != "waiting_login"
+        raise
     finally:
-        if (game.ctx.account_state or {}).get("party_recovery"):
+        if session_available and (game.ctx.account_state or {}).get("party_recovery"):
             await party.finish_restore(game, attempts=1)
 
 

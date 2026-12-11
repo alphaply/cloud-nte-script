@@ -296,6 +296,8 @@ async def restore_pending(game):
         game.ctx.log("已核对并恢复原编队" if snapshot.get("restore", True)
                      else "粉爪已退出，保留当前粉爪队伍")
     except Exception as exc:
+        if isinstance(exc, TaskError) and exc.status == "waiting_login":
+            raise
         await game.capture_evidence("party_restore_unconfirmed")
         raise TaskError("party_restore_unconfirmed", "原编队恢复未确认，保留恢复记录并停止后续任务",
                         details={"phase": phase, "cause": getattr(exc, "code", type(exc).__name__),
