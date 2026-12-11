@@ -7,6 +7,7 @@ from contextlib import asynccontextmanager
 
 from cloud_nte.game.combat.combat_hud import SLOT_Y, reference_frame
 from cloud_nte.game.common import party
+from cloud_nte.game.common.parsing import integer_amount
 from cloud_nte.game.common.results import StepResult, complete
 from cloud_nte.game.common.visual import normalized_text
 from cloud_nte.game.modules.daily.fountain import confirm_story_skip
@@ -26,6 +27,7 @@ EXIT_BUTTON = (.55, .61, .14, .12)
 EXIT_WORDS = ["确认退出", "退出挑战", "退出副本", "放弃挑战", "离开副本"]
 EXTRACT_BUTTON = (.51, .64, .20, .12)
 RECEIPT_TITLE = (.24, .20, .53, .22)
+RECEIPT_COIN_ROWS = (.298, .47, .415, .24)
 CAMERA = {"移动镜头修正": "禁用", "按下锁定镜头回正": "启用"}
 STOPS = ("entry", "elevator1", "elevator2", "loot", "extraction")
 
@@ -338,11 +340,31 @@ async def retreat_if_inside(game):
         raise TaskError("heist_exit_unconfirmed", "副本退出未确认，已停止后续粉爪操作")
 
 
-def settlement_amount(hits, *, require_cash_label=False):
+def settlement_amount(hits, *, require_cash_label=False, min_score=.85):
     label = "本局收益" if require_cash_label else ""
-    matches = [match for hit in hits if hit.score >= .85
-               and (match := re.fullmatch(label + r"[xX×]?(\d+(?:,\d{3})*)", normalized_text(hit.text)))]
-    return int(matches[0][1].replace(",", "")) if len(matches) == 1 else None
+    amounts = [value for hit in hits if hit.score >= min_score
+               and (match := re.fullmatch(label + r"[xX×]?([\d,.]+)", normalized_text(hit.text)))
+               and (value := integer_amount(match[1])) is not None]
+    return amounts[0] if len(amounts) == 1 else None
+
+
+async def settlement_row_amount(game, label, region, right, width):
+    """Read the value beside this label while the settlement panel slides into place."""
+    hits = await game.texts(region)
+    labels = [hit for hit in hits if hit.score >= .75 and hit.x < right and normalized_text(hit.text) == label]
+    if len(labels) != 1:
+        return None
+    y = labels[0].y
+    cells = [hit for hit in hits if right <= hit.x <= right + width and abs(hit.y - y) <= .020]
+    amount = settlement_amount(cells)
+    if amount is not None:
+        return amount
+    # A separate crop can keep the currency icon out of a joined OCR result.
+    narrow = await game.texts((right, y - .020, width, .040))
+    weak = settlement_amount(cells, min_score=.78)
+    if weak is not None:
+        return weak if settlement_amount(narrow, min_score=.78) == weak else None
+    return settlement_amount(narrow)
 
 
 async def wait_settlement(game):
@@ -385,18 +407,23 @@ async def extract(game):
     # The large animated counter first reports a fraction of the payout. Its
     # final smaller label and amount fit in this region together.
     previous_cash = None
+    previous_amounts = {}
     for attempt in range(5):
         if attempt:
             await asyncio.sleep(.45)
             await game.frame(fresh=True)
             if not await game.find(["本局用时", "本局藏品价值"], RECEIPT_TITLE, contains=True):
                 continue
-        for name, region in {"heist_coins": (.615, .556, .084, .060),
-                             "heist_loot_value": (.546, .316, .079, .059)}.items():
+        for name, label, region, right, width in (
+            ("heist_coins", "爪爪币", RECEIPT_COIN_ROWS, .615, .084),
+            ("heist_loot_value", "本局藏品价值", RECEIPT_TITLE, .546, .079),
+        ):
             if name not in rewards:
-                amount = settlement_amount(await game.texts(region))
+                amount = await settlement_row_amount(game, label, region, right, width)
                 if amount is not None:
-                    rewards[name] = amount
+                    if previous_amounts.get(name) == amount:
+                        rewards[name] = amount
+                    previous_amounts[name] = amount
         cash = settlement_amount(await game.texts((.365, .397, .282, .096)),
                                  require_cash_label=True)
         if cash is not None and cash == previous_cash:

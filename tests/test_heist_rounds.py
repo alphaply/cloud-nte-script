@@ -189,15 +189,25 @@ async def test_lobby_cash_requires_corroboration_for_weak_digits(values, expecte
     assert await BrowserHeist.lobby_cash(playback) == expected
 
 
-async def test_settlement_retries_only_missing_values_without_resubmitting(monkeypatch):
+@pytest.mark.parametrize("first_coin,coin_reads", [("×837", 2), ("×839", 3)])
+async def test_settlement_tracks_moving_coin_row_and_retries_missing_values_without_resubmitting(monkeypatch, first_coin, coin_reads):
     from cloud_nte.game.common.visual import TextHit
 
     first = True
     async def texts(region):
-        if region[0] == .615:
-            return [TextHit("×837", .99, 0, 0, 0, 0)]
+        if region == task.RECEIPT_COIN_ROWS:
+            points_y, coin_y = (.585, .639) if first else (.531, .585)
+            return [
+                TextHit("粉爪积分", .99, .34, points_y, .06, .024),
+                TextHit("x8,730", .99, .67, points_y, .06, .024),
+                TextHit("爪爪币", .84, .33, coin_y, .05, .024),
+                TextHit(first_coin if first else "×837", .91, .67, coin_y, .04, .024),
+            ]
+        if region == task.RECEIPT_TITLE:
+            return [TextHit("本局藏品价值", .99, .43, .346, .09, .028),
+                    TextHit("fx136,158", .90, .58, .346, .06, .028)]
         if region[0] == .546 and not first:
-            return [TextHit("x136,158", .98, 0, 0, 0, 0)]
+            return [TextHit("x136.158", .98, .58, .346, .06, .028)]
         return []
 
     async def next_frame(**_):
@@ -216,7 +226,29 @@ async def test_settlement_retries_only_missing_values_without_resubmitting(monke
     assert result["heist_coins"] == 837 and result["heist_loot_value"] == 136158
     assert "heist_cash" not in result
     game.tap.assert_awaited_once()
-    assert game.texts.await_args_list.count(call((.615, .556, .084, .060))) == 1
+    assert game.texts.await_args_list.count(call(task.RECEIPT_COIN_ROWS)) == coin_reads
+
+
+async def test_settlement_ignores_points_without_coin_label():
+    from cloud_nte.game.common.visual import TextHit
+
+    game = SimpleNamespace(texts=AsyncMock(return_value=[
+        TextHit("粉爪积分", .99, .34, .585, .06, .024),
+        TextHit("x8,730", .99, .67, .585, .06, .024),
+    ]))
+    assert await task.settlement_row_amount(game, "爪爪币", task.RECEIPT_COIN_ROWS, .615, .084) is None
+    game.texts.assert_awaited_once_with(task.RECEIPT_COIN_ROWS)
+
+
+@pytest.mark.parametrize("cropped,expected", [("×50.320", 50320), ("×50.329", None)])
+async def test_weak_receipt_value_needs_agreement_between_crops(cropped, expected):
+    from cloud_nte.game.common.visual import TextHit
+
+    game = SimpleNamespace(texts=AsyncMock(side_effect=[
+        [TextHit("本局藏品价值", .99, .43, .346, .09, .028), TextHit("x50,320", .838, .58, .345, .06, .028)],
+        [TextHit(cropped, .84, .58, .345, .06, .028)],
+    ]))
+    assert await task.settlement_row_amount(game, "本局藏品价值", task.RECEIPT_TITLE, .546, .079) == expected
 
 
 @pytest.mark.parametrize("missing,restore_timeout", [(False, False), (False, True), (True, False)])
