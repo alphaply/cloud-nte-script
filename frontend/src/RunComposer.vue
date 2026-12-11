@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { computed, onBeforeUnmount, ref, watch } from 'vue'
-import { NButton, NEmpty, NModal, NSelect } from 'naive-ui'
+import { NButton, NEmpty, NInputNumber, NModal, NSelect } from 'naive-ui'
 import { api, type Account, type Run } from './api'
 import { cloneData, instanceId, type ModuleCatalog, type ModuleInstance } from './plans'
 import { moduleSummary, type WeekPlan } from './weekPlan'
@@ -11,6 +11,7 @@ const props=defineProps<{accounts:Account[]; accountId:string; previous?:Run}>()
 const emit=defineEmits<{close:[]; open:[run:Run]}>()
 const options=computed(()=>props.accounts.filter(a=>a.enabled).map(a=>({label:a.name,value:a.id})))
 const selected=ref(props.accountId), modules=ref<ModuleInstance[]>([])
+const timeoutSeconds=ref<number>()
 const week=ref<WeekPlan>(), catalog=ref<ModuleCatalog>(), targets=ref<any>()
 const definitions=computed(()=>Object.fromEntries((catalog.value?.modules || []).map(m=>[m.kind,m])))
 const edit=ref<{item?:ModuleInstance}>(), loading=ref(true), sending=ref(false), error=ref('')
@@ -19,6 +20,8 @@ onBeforeUnmount(()=>version++)
 watch(selected,load,{immediate:true})
 async function load(id:string) {
   const current=++version
+  const previousTimeout=props.previous?.account_id===id ? props.previous.params?.timeout_seconds : undefined
+  timeoutSeconds.value=typeof previousTimeout==='number' ? previousTimeout : undefined
   modules.value=[];week.value=undefined;edit.value=undefined;error.value='';requestId=instanceId();loading.value=true
   if(!id){loading.value=false;return}
   try {
@@ -52,13 +55,17 @@ function move(index:number,delta:number) {
   modules.value.splice(index+delta,0,item);requestId=instanceId()
 }
 function remove(index:number){modules.value.splice(index,1);requestId=instanceId()}
+function setTimeoutMinutes(minutes:number|null) {
+  timeoutSeconds.value=minutes===null ? undefined : minutes*60
+  requestId=instanceId()
+}
 const runnable=computed(()=>!!week.value && modules.value.length>0 && modules.value.every(m=>definitions.value[m.kind]?.available))
 async function run(){
   if(sending.value || !runnable.value)return
   sending.value=true;error.value=''
   try{
     const result=await api<Run>('/runs','POST',{account_id:selected.value,task_id:'routine_plan',
-      params:{modules:modules.value,request_id:requestId}})
+      params:{modules:modules.value,request_id:requestId,timeout_seconds:timeoutSeconds.value}})
     emit('open',result)
   }catch(e){error.value=(e as Error).message}
   finally{sending.value=false}
@@ -71,6 +78,9 @@ async function run(){
     <p v-if="loading" role="status">正在读取模块…</p>
     <p v-if="error" role="alert">{{error}} <NButton v-if="!week" text @click="load(selected)">重试</NButton></p>
     <template v-if="week && catalog">
+      <label>整个清单最长用时（分钟）<NInputNumber :value="timeoutSeconds===undefined ? null : Math.ceil(timeoutSeconds/60)"
+        :min="1" :max="420" :precision="0" clearable placeholder="默认 65 分钟" :disabled="sending"
+        @update:value="setTimeoutMinutes"/></label>
       <NEmpty v-if="!modules.length" description="选择本次要运行的模块"/>
       <ol v-else class="compose-list">
         <li v-for="(m,i) in modules" :key="m.id">
