@@ -141,31 +141,24 @@ async def test_cankou_lock_checks_final_prompt_and_blocking(prompt_visible, allo
     playback.send_key_up.assert_awaited_once_with("w", after_sleep=.7)
 
 
-@pytest.mark.parametrize("prompt,center,recovered,expected", [
-    (True, .36, False, True), (True, None, False, False), (True, .90, True, True),
-    (False, None, True, True),
-])
-async def test_first_lift_checks_door_before_pressing_f(monkeypatch, prompt, center, recovered, expected):
-    from cloud_nte.game.modules.heist.routes import vision
-
-    locate = Mock(return_value=center)
-    monkeypatch.setattr(vision, "locked_lobby_lift_center", locate)
+@pytest.mark.parametrize("prompt,recovered", [(True, False), (False, False), (False, True)])
+async def test_first_lift_only_searches_for_the_door_if_the_lock_prompt_is_missing(prompt, recovered):
     playback = SimpleNamespace(
         roles={"route": "C"}, segment="大厅", interaction_number=2, find_interac=AsyncMock(return_value=False),
-        game=SimpleNamespace(frame=AsyncMock(return_value=SimpleNamespace(pixels=object()))),
+        lift_force_open=AsyncMock(),
         wait_until=AsyncMock(side_effect=[prompt, True, True, True]), recover_lift_door=AsyncMock(return_value=recovered),
         send_key_up=AsyncMock(), interaction_gone=AsyncMock(), is_lock_pick_active=AsyncMock(),
         lock_pick_finished=AsyncMock(), result_log=Mock(),
     )
     action = BrowserHeist.wait_and_interact(playback, direction="d", is_lock=True, allow_blocked=True, locked_lift=True)
-    if expected:
+    if prompt or recovered:
         assert await action
     else:
         with pytest.raises(AbortException, match="首梯红色门头"):
             await action
         assert playback.wait_until.await_count == 1
-    assert playback.recover_lift_door.await_count == int(not prompt or center is None or center > .75)
-    assert locate.call_count == int(prompt)
+    assert playback.wait_until.await_args_list[0].args == (playback.lift_force_open,)
+    assert playback.recover_lift_door.await_count == int(not prompt)
     playback.send_key_up.assert_awaited_once_with("d", after_sleep=.7)
 
 
@@ -648,12 +641,12 @@ async def test_cankou_seeks_door_on_fresh_frames_before_walking(monkeypatch, cen
         game=SimpleNamespace(frame=AsyncMock(return_value=SimpleNamespace(pixels=None))), result_log=Mock(),
         _video_bounds=AsyncMock(return_value={"width": 1920}), inputs=SimpleNamespace(move_relative=AsyncMock()),
         send_key=AsyncMock(), send_key_down=AsyncMock(), send_key_up=AsyncMock(), sleep=AsyncMock(),
-        safe_prompt=AsyncMock(), wait_until=AsyncMock(return_value=True),
+        lift_force_open=AsyncMock(), wait_until=AsyncMock(return_value=True),
     )
     assert bool(await BrowserHeist.recover_lift_door(playback)) is walk
     assert playback.game.frame.await_count == len(centers)
     if walk:
-        playback.wait_until.assert_awaited_once_with(playback.safe_prompt, time_out=4.8)
+        playback.wait_until.assert_awaited_once_with(playback.lift_force_open, time_out=4.8)
         playback.send_key_up.assert_awaited_once_with("w", after_sleep=.18)
     else:
         playback.send_key_down.assert_not_awaited()
@@ -666,6 +659,7 @@ def test_cankou_recognizes_locked_door_and_destination_separately():
     scene = np.zeros((540, 960, 3), dtype=np.uint8)
     patch, _ = vision.lobby_locked_fan_patterns()[7]
     h, w = patch.shape[:2]
+    scene[120 - h:120, 300:300 + w] = (70, 91, 95)
     scene[120:120 + h, 300:300 + w] = patch
     assert vision.locked_lobby_lift_center(scene) == pytest.approx((300 + w / 2) / 960, abs=.005)
     assert vision.cleared_lobby_lift_center(scene) is None
@@ -675,6 +669,17 @@ def test_cankou_recognizes_locked_door_and_destination_separately():
     scene[288:288 + label.shape[0], 601:601 + label.shape[1]] = label
     assert vision.lobby_office_prompt(scene)
     assert vision.locked_lobby_lift_center(scene) is None
+
+
+def test_first_lift_selects_the_brass_door_when_both_red_fans_are_visible():
+    from cloud_nte.game.modules.heist.routes import vision
+
+    doors = cv2.imread(str(Path(__file__).parent / "fixtures/heist_lobby_lift_and_arch.png"))
+    scene = np.zeros((540, 960, 3), dtype=np.uint8)
+    scene[58:310, 123:260] = doors[:, :137]
+    assert vision.locked_lobby_lift_center(scene) is None
+    scene[31:283, 558:695] = doors[:, 137:]
+    assert vision.locked_lobby_lift_center(scene) == pytest.approx(.655, abs=.01)
 
 
 @pytest.mark.parametrize("asset,mirror", [("lobby_cleared_fan.png", False), ("lobby_cleared_fan_side.png", False),
@@ -742,19 +747,14 @@ async def test_cleared_lobby_door_requires_open_door_text(has_f, has_label):
     assert game.find.await_count == int(has_f)
 
 
-@pytest.mark.parametrize("positions,keys,failed", [
-    ([(0, -1)], [], False), ([(0, -3), (0, 0)], ["s"], False),
-    ([(1, 4), (1, 1)], ["w"], False), ([None], [], False),
-    ([(0, -3), None], ["s"], True), ([(0, 3)] * 4, ["w"] * 3, True),
+@pytest.mark.parametrize("offset,keys", [
+    ((0, -1), []), ((0, -3), ["s"]), ((1, 4), ["w"]), (None, []), ((9, -3), []), ((0, 11), []),
 ])
-async def test_small_room_exit_corrects_depth_only_from_observed_positions(positions, keys, failed):
-    playback = SimpleNamespace(small_room_position=AsyncMock(side_effect=positions),
+async def test_small_room_adjusts_once_before_the_recorded_exit(offset, keys):
+    playback = SimpleNamespace(small_room_position=AsyncMock(return_value=offset),
                                send_key=AsyncMock(), result_log=Mock())
-    if failed:
-        with pytest.raises(AbortException):
-            await BrowserHeist.align_small_room_exit(playback)
-    else:
-        await BrowserHeist.align_small_room_exit(playback)
+    await BrowserHeist.align_small_room_exit(playback)
+    playback.small_room_position.assert_awaited_once()
     assert [entry.args[0] for entry in playback.send_key.await_args_list] == keys
 
 

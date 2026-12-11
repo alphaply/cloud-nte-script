@@ -224,7 +224,7 @@ def lobby_locked_fan_patterns():
     return patterns
 
 
-def locked_lobby_lift_center(pixels):
+def red_lift_center(pixels):
     scene = cv2.resize(pixels, (960, 540), interpolation=cv2.INTER_AREA)[:324, 36:916]
     lamps = _red_lamp(scene)
     best, center = .74, None
@@ -237,16 +237,56 @@ def locked_lobby_lift_center(pixels):
         score = .7 * shape + .3 * color
         if score > best:
             best, center = score, (36 + x + width / 2) / 960
-    if center is not None:
-        return center
-    # After combat the fan is also visible at an angle. The square brass
-    # surround distinguishes this lift from the red arch on the opposite wall.
-    for plaque in ("lobby_locked_plaque", "lobby_locked_plaque_side"):
-        center = _landmark_center(scene, plaque, .82, (.40, .55, .72, .85, 1., 1.2, 1.5),
-                                  x_offset=36, require_red=True)
-        if center is not None:
-            return center
-    return None
+    return center
+
+
+def _red_fan_components(scene):
+    lamps = _red_lamp(scene)
+    # Close the gaps between adjacent spokes only for the bounding boxes.
+    mask = cv2.morphologyEx((lamps > 0).astype(np.uint8), cv2.MORPH_CLOSE, np.ones((5, 5), np.uint8))
+    return lamps, cv2.connectedComponentsWithStats(mask)[2][1:]
+
+
+@lru_cache(maxsize=1)
+def lobby_fan_spokes():
+    patterns = []
+    for name in ("lobby_locked_fan", "lobby_locked_plaque", "lobby_locked_plaque_side"):
+        source = cv2.imread(str(ROOT / f"{name}.png"))
+        for scale in (.57, 1.):
+            patch = cv2.resize(source, None, fx=scale, fy=scale, interpolation=cv2.INTER_AREA)
+            lamps, components = _red_fan_components(patch)
+            x, y, w, h, _ = max(components, key=lambda component: component[4])
+            fan = cv2.resize(lamps[y:y + h, x:x + w], (42, 26), interpolation=cv2.INTER_AREA)
+            patterns.extend((fan, cv2.flip(fan, 1)))
+    return patterns
+
+
+def _brass_lift_surround(scene, cx, cy, w, h):
+    top = round(cy - 1.55 * h)
+    if top < 0:
+        return False
+    above = scene[top:round(cy - .5 * h), max(0, round(cx - .58 * w)):round(cx + .58 * w)]
+    b, g, r = cv2.split(above.astype(np.int16))
+    return np.mean((g > b + 3) & (r > b + 4) & (g > 37)) >= .38
+
+
+def locked_lobby_lift_center(pixels):
+    # Used while searching from a distance. The other red fan in the same
+    # room has an arched surround instead of the lift's brass plaque.
+    scene = cv2.resize(pixels, (960, 540), interpolation=cv2.INTER_AREA)
+    lamps, components = _red_fan_components(scene[:324, 36:916])
+    best, center = .68, None
+    for x, y, w, h, area in components:
+        if not (12 <= w <= 176 and 7 <= h <= 120 and .68 < w / h < 3.05 and area > .4 * w * h):
+            continue
+        cx, cy = x + 36 + w / 2, y + h / 2
+        if not _brass_lift_surround(scene, cx, cy, w, h):
+            continue
+        fan = cv2.resize(lamps[y:y + h, x:x + w], (42, 26), interpolation=cv2.INTER_AREA)
+        score = max(cv2.matchTemplate(fan, pattern, cv2.TM_CCOEFF_NORMED).item() for pattern in lobby_fan_spokes())
+        if score > best:
+            best, center = score, float(cx / 960)
+    return center
 
 
 @lru_cache(maxsize=1)
@@ -302,18 +342,14 @@ def _landmark(name, scale):
     return cv2.resize(patch, None, fx=scale, fy=scale, interpolation=cv2.INTER_AREA)
 
 
-def _landmark_center(region, name, threshold, scales, *, x_offset=0, require_red=False):
+def _landmark_center(region, name, threshold, scales, *, x_offset=0):
     center = None
     for scale in scales:
         patch = _landmark(name, scale)
-        h, w = patch.shape[:2]
-        _, score, _, (x, y) = cv2.minMaxLoc(cv2.matchTemplate(region, patch, cv2.TM_CCOEFF_NORMED))
+        w = patch.shape[1]
+        _, score, _, (x, _) = cv2.minMaxLoc(cv2.matchTemplate(region, patch, cv2.TM_CCOEFF_NORMED))
         if score <= threshold:
             continue
-        if require_red:
-            red = _red_lamp(patch) > 0
-            if np.mean(_red_lamp(region[y:y + h, x:x + w])[red] > 0) < .70:
-                continue
         center, threshold = (x_offset + x + w / 2) / 960, score
     return center
 

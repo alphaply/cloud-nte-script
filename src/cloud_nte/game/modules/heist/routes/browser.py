@@ -640,7 +640,7 @@ class BrowserHeist:
         frame = await self.game.frame(fresh=True)
         if vision.lobby_office_prompt(frame.pixels):
             return "office"
-        if vision.lift_force_open(frame.pixels) and vision.locked_lobby_lift_center(frame.pixels) is not None:
+        if vision.lift_force_open(frame.pixels):
             return "lock"
         if await self.lobby_open_door_prompt():
             return "open"
@@ -650,7 +650,7 @@ class BrowserHeist:
         if after_combat:
             name = "首梯" if to_floor == 1 else "第二部电梯"
             self.result_log("elevator_retry", f"{name}清场后重新定位门灯")
-            locate = vision.cleared_lobby_lift_center if to_floor == 1 else vision.locked_lobby_lift_center
+            locate = vision.cleared_lobby_lift_center if to_floor == 1 else vision.red_lift_center
             prompt = self.lobby_door_action if to_floor == 1 else self.collection_lift_state
             tolerance = .04
         else:
@@ -658,8 +658,8 @@ class BrowserHeist:
             self.result_log("elevator_retry", "首梯开门提示缺失，退离墙边寻找红色门头")
             await self.send_key("s", down_time=.55, after_sleep=.16)
             locate = vision.locked_lobby_lift_center
-            prompt = self.safe_prompt
-            tolerance = .10
+            prompt = self.lift_force_open
+            tolerance = .06
         width = (await self._video_bounds())["width"]
         turns = 0
         sweep = None
@@ -799,11 +799,6 @@ class BrowserHeist:
         if state != "travel":
             raise AbortException("第二部电梯未出现前往 LG2 藏品层的提示")
 
-        async def destination():
-            return await self.collection_lift_state() == "travel"
-
-        if not await self.wait_until(destination, time_out=1., settle_time=.12):
-            raise AbortException("第二部电梯乘梯提示在按 F 前消失")
         self.result_log("prompt", f"交互 {self.interaction_number} 已确认开锁", lock=True)
         self.interaction_number += 1
         await self.send_key("f")
@@ -876,25 +871,15 @@ class BrowserHeist:
         return None
 
     async def align_small_room_exit(self):
-        # Only adjust the depth before the recorded D crosses the narrow side door.
-        for attempt in range(4):
-            offset = await self.small_room_position()
-            if offset is None or abs(offset[0]) > 8 or abs(offset[1]) > 10:
-                if attempt:
-                    raise AbortException("小房间门前微调后未重新确认门口位置")
-                self.result_log("room_exit", "小房间门前未读到近处地图拐角，按原动作出门后核对楼梯")
-                return
-            dy = offset[1]
-            if abs(dy) <= 1:
-                self.result_log("room_exit", f"小房间门前位置已核对，地图偏移 {offset}", offset=offset)
-                return
-            if attempt == 3:
-                break
-            key = "s" if dy < 0 else "w"
-            self.result_log("room_exit", f"小房间门前纵向偏移 {dy}，短按 {key.upper()} 对正门口",
-                            offset=offset, correction=key)
-            await self.send_key(key, down_time=min(.36, abs(dy) / 24), after_sleep=.16)
-        raise AbortException(f"小房间门前纵向修正后仍未对正，地图偏移 {offset}")
+        # A small depth error is corrected once. The recorded D crosses the door.
+        offset = await self.small_room_position()
+        if offset is None or abs(offset[0]) > 8 or not 1 < abs(offset[1]) <= 10:
+            return
+        dy = offset[1]
+        key = "s" if dy < 0 else "w"
+        self.result_log("room_exit", f"小房间门前纵向偏移 {dy}，短按 {key.upper()} 对正门口",
+                        offset=offset, correction=key)
+        await self.send_key(key, down_time=min(.36, abs(dy) / 24), after_sleep=.16)
 
     async def confirm_small_room_stairs(self):
         if await self.small_room_position(stairs=True) is None:
@@ -907,19 +892,14 @@ class BrowserHeist:
         self.interaction_number += 1
         label = f"交互 {self.interaction_number}"
         cankou = self.roles["route"] == "C"
-        found = await self.wait_until(self.find_interac, time_out=time_out)
+        prompt = self.lift_force_open if locked_lift else self.find_interac
+        found = await self.wait_until(prompt, time_out=time_out)
         if interact and direction is not None:
             await self.send_key_up(direction, after_sleep=key_up_sleep)
-        if locked_lift:
-            # The reception desk also offers F for loose notes. Read the door
-            # after releasing the strafe, before sending the first interaction.
-            if found:
-                center = vision.locked_lobby_lift_center((await self.game.frame(fresh=True)).pixels)
-                found = center is not None and .25 <= center <= .75
+        if locked_lift and not found:
+            found = await self.recover_lift_door()
             if not found:
-                found = await self.recover_lift_door()
-                if not found:
-                    raise AbortException(f"{self.segment} · {label} 未在首梯红色门头前确认开锁提示")
+                raise AbortException(f"{self.segment} · {label} 未在首梯红色门头前确认开锁提示")
         if found and office_lift and not await self.lobby_office_prompt():
             self.result_log("prompt", f"{label} 未看到前往 LG1 办公层的提示")
             if raise_timeout:
