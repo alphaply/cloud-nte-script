@@ -146,6 +146,48 @@ def lobby_lift_center(pixels):
     return center
 
 
+def _red_lamp(pixels):
+    hue, saturation, value = cv2.split(cv2.cvtColor(pixels, cv2.COLOR_BGR2HSV))
+    return np.where(((hue < 14) | (hue >= 168)) & (saturation > 75) & (value > 85), value, 0).astype(np.uint8)
+
+
+@lru_cache(maxsize=1)
+def lobby_locked_fan_patterns():
+    fan = cv2.imread(str(ROOT / "lobby_locked_fan.png"))
+    patterns = []
+    for scale in (.17, .20, .24, .28, .33, .40, .48, .57, .68, .78, .86, .93, 1., 1.08, 1.17, 1.29, 1.4):
+        patch = cv2.resize(fan, None, fx=scale, fy=scale, interpolation=cv2.INTER_AREA)
+        patterns.append((patch, _red_lamp(patch)))
+    return patterns
+
+
+def locked_lobby_lift_center(pixels):
+    scene = cv2.resize(pixels, (960, 540), interpolation=cv2.INTER_AREA)[:324, 36:916]
+    lamps = _red_lamp(scene)
+    best, center = .74, None
+    for patch, lamp in lobby_locked_fan_patterns():
+        _, shape, _, (x, y) = cv2.minMaxLoc(cv2.matchTemplate(lamps, lamp, cv2.TM_CCOEFF_NORMED))
+        if shape < .80:
+            continue
+        height, width = lamp.shape
+        color = cv2.matchTemplate(scene[y:y + height, x:x + width], patch, cv2.TM_CCOEFF_NORMED).item()
+        score = .7 * shape + .3 * color
+        if score > best:
+            best, center = score, (36 + x + width / 2) / 960
+    return center
+
+
+@lru_cache(maxsize=1)
+def lobby_office_label():
+    return cv2.imread(str(ROOT / "lobby_office_prompt.png"), cv2.IMREAD_GRAYSCALE)
+
+
+def lobby_office_prompt(pixels):
+    scene = cv2.resize(pixels, (960, 540), interpolation=cv2.INTER_AREA)
+    text = cv2.cvtColor(scene[226:355, 588:735], cv2.COLOR_BGR2GRAY)
+    return cv2.minMaxLoc(cv2.matchTemplate(text, lobby_office_label(), cv2.TM_CCOEFF_NORMED))[1] >= .79
+
+
 def extraction_confirm(pixels):
     # AutoHeistTask.exit_heist restricts find_confirm to this second-dialog box.
     x, y, right, bottom = (round(v * size) for v, size in

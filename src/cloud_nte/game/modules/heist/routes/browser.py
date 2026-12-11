@@ -547,6 +547,36 @@ class BrowserHeist:
     async def interaction_gone(self):
         return not await self.find_interac()
 
+    async def lobby_office_prompt(self):
+        return vision.lobby_office_prompt((await self.game.frame(fresh=True)).pixels)
+
+    async def recover_lobby_door(self):
+        # A guard can pin Cankou against the side wall during the fixed approach.
+        self.result_log("elevator_retry", "首梯开门提示缺失，退离墙边寻找红色门头")
+        await self.send_key("s", down_time=.55, after_sleep=.16)
+        width = (await self._video_bounds())["width"]
+        turns = 0
+        for _ in range(14):
+            frame = await self.game.frame(fresh=True)
+            x = vision.locked_lobby_lift_center(frame.pixels)
+            if x is not None and abs(x - .5) <= .10:
+                self.result_log("elevator_retry", f"已对准首梯红色门头（{x:.0%}），重新靠近确认开锁提示")
+                await self.send_key_down("w")
+                try:
+                    return bool(await self.wait_until(self.safe_prompt, time_out=4.8))
+                finally:
+                    await self.send_key_up("w", after_sleep=.18)
+            if x is None:
+                if turns >= 10:
+                    break
+                turns += 1
+                dx = -.24
+            else:
+                dx = (x - .5) * .45
+            await self.inputs.move_relative(round(dx * width), 0)
+            await self.sleep(.20)
+        return False
+
     async def align_lobby_lift(self):
         async def center():
             frame = await self.game.frame(fresh=True)
@@ -564,7 +594,7 @@ class BrowserHeist:
         if backed_up is not None:
             x = backed_up
         for _ in range(3):
-            if abs(x - .50) <= .085 or await self.find_interac():
+            if abs(x - .50) <= .085 or await self.lobby_office_prompt():
                 return
             direction = "a" if x < .50 else "d"
             await self.send_key(direction, down_time=min(.52, abs(x - .50) * 1.35), after_sleep=.16)
@@ -574,10 +604,10 @@ class BrowserHeist:
                 await self.sleep(.12)
                 x = await center()
             if x is None:
-                if await self.find_interac():
+                if await self.lobby_office_prompt():
                     return
                 raise AbortException("首梯横移后未重新看到门心或乘梯提示")
-        if abs(x - .50) > .085 and not await self.find_interac():
+        if abs(x - .50) > .085 and not await self.lobby_office_prompt():
             raise AbortException(f"首梯横向修正后门心仍位于画面 {x:.0%}")
 
     async def lobby_cash(self):
@@ -599,13 +629,20 @@ class BrowserHeist:
 
     async def wait_and_interact(self, direction=None, interact=True, key_up_sleep=.7,
                                 is_lock=False, time_out=10, raise_timeout=True, allow_blocked=False,
-                                allow_cash_pickup=False):
+                                allow_cash_pickup=False, retry_missing=None, office_lift=False):
         self.interaction_number += 1
         label = f"交互 {self.interaction_number}"
         cankou = self.roles["route"] == "C"
         found = await self.wait_until(self.find_interac, time_out=time_out)
         if interact and direction is not None:
             await self.send_key_up(direction, after_sleep=key_up_sleep)
+        if not found and retry_missing is not None:
+            found = await retry_missing()
+        if found and office_lift and not await self.lobby_office_prompt():
+            self.result_log("prompt", f"{label} 未看到前往 LG1 办公层的提示")
+            if raise_timeout:
+                raise AbortException(f"{self.segment} · {label} 未确认前往 LG1 办公层的提示")
+            return False
         if not found:
             if raise_timeout:
                 raise AbortException(f"{self.segment} · {label} 等待提示超时（{time_out:g} 秒）")
@@ -784,7 +821,21 @@ class BrowserHeist:
 
     async def wait_team_ui_settle(self, expected):
         if expected == 1 and self.roles["route"] == "C":
-            await self.confirm_floor(1)
+            try:
+                await self.confirm_floor(1)
+            except AbortException:
+                # Only re-enter an open lift if a fresh frame still shows the lobby.
+                frame = await self.game.frame(fresh=True)
+                if vision.lobby_lift_center(frame.pixels) is None or not any(
+                    "接待大厅" in normalized_text(hit.text) and hit.score >= .8
+                    for hit in await self.game.texts(FLOOR_REGION)
+                ):
+                    raise
+                self.result_log("elevator_retry", "交互后仍在接待大厅，按已打开的首梯重新对正")
+                await self.align_lobby_lift()
+                await self.send_key_down("w")
+                await self.wait_and_interact(direction="w", time_out=3.2, office_lift=True)
+                await self.confirm_floor(1)
             self.floor = 1
             self.finish_stage("elevator1")
             return

@@ -96,7 +96,8 @@ class HeistPathC(HeistPathB):
         await self.send_key_up("w")
         await self.sleep(0.1)
         await self.send_key_down("d")
-        await self.wait_and_interact(direction="d", is_lock=True, time_out=3.2, allow_blocked=True)
+        await self.wait_and_interact(direction="d", is_lock=True, time_out=3.2, allow_blocked=True,
+                                     retry_missing=self.recover_lobby_door)
         if await self.find_interac():
             await self.clear_current_combat()
             await self.sleep(0.20)
@@ -115,7 +116,7 @@ class HeistPathC(HeistPathB):
                 await self.sleep(0.15)
                 await self.send_key_up("a")
                 await self.send_key_down("w")
-                await self.wait_and_interact(direction="w", is_lock=False, time_out=5.0)
+                await self.wait_and_interact(direction="w", is_lock=False, time_out=5.0, office_lift=True)
                 return
             else:
                 from cloud_nte.game.modules.heist.routes.base import AbortException
@@ -128,12 +129,12 @@ class HeistPathC(HeistPathB):
         await self.sleep(0.2)
         await self.send_key_up("a")
         if not await self.wait_and_interact(
-            direction="w", is_lock=False, time_out=3.2, raise_timeout=False
+            direction="w", is_lock=False, time_out=3.2, raise_timeout=False, office_lift=True
         ):
             await self.align_lobby_lift()
             await self.send_key_down("w")
             await self.wait_and_interact(
-                direction="w", is_lock=False, time_out=3.2, raise_timeout=True
+                direction="w", is_lock=False, time_out=3.2, raise_timeout=True, office_lift=True
             )
         # lobby_to_lg1 immediately waits for the office label on a fresh frame.
 
