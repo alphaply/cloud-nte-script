@@ -115,6 +115,32 @@ async def test_cankou_lock_checks_final_prompt_and_blocking(prompt_visible, allo
     playback.send_key_up.assert_awaited_once_with("w", after_sleep=.7)
 
 
+@pytest.mark.parametrize("safe_prompts,gone,started,finished,changed", [
+    ([True, False], True, True, True, True),
+    ([True, False], True, False, True, True),
+    ([True, True], True, True, True, False),
+    ([True], False, True, True, False),
+    ([True], True, True, False, False),
+    ([False, False], True, True, True, True),
+    ([False], True, False, True, False),
+])
+async def test_optional_safe_reports_changed_prompt_without_replaying_input(safe_prompts, gone, started, finished, changed):
+    playback = SimpleNamespace(
+        roles={"route": "C"}, segment="LG2 WP3镭射房", interaction_number=0,
+        find_interac=AsyncMock(return_value=True), safe_prompt=AsyncMock(side_effect=safe_prompts),
+        wait_until=AsyncMock(side_effect=[True, gone, started, finished]), interaction_gone=AsyncMock(),
+        is_lock_pick_active=AsyncMock(), lock_pick_finished=AsyncMock(), result_log=Mock(), send_key=AsyncMock(),
+    )
+    assert not await BrowserHeist.wait_and_interact(playback, is_lock=True, raise_timeout=False)
+    data = playback.result_log.call_args.kwargs
+    if changed:
+        assert data == {"prompt_changed": True, "lock_started": started, "lock_finished": finished}
+    else:
+        assert data == {"opened": False}
+    playback.send_key.assert_not_awaited()
+    assert playback.safe_prompt.await_count == len(safe_prompts)
+
+
 @pytest.mark.parametrize("raise_timeout", [True, False])
 async def test_cankou_wait_and_interact_timeout_aborts_by_default(raise_timeout):
     playback = SimpleNamespace(

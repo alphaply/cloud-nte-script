@@ -613,6 +613,8 @@ class BrowserHeist:
             return False
         if not interact:
             return True
+        optional_safe = cankou and is_lock and not raise_timeout and not allow_blocked
+        saw_safe_prompt = optional_safe and await self.safe_prompt()
         before = await self.lobby_cash() if allow_cash_pickup else None
         gone = await self.wait_until(self.interaction_gone, pre_action=lambda: self.send_key("f", interval=1))
         lock_started = lock_finished = None
@@ -629,7 +631,13 @@ class BrowserHeist:
                     return False
                 if raise_timeout:
                     raise AbortException(f"{self.segment} · {label} {reason}")
-                self.result_log("prompt", f"{label} 可选锁未确认", opened=False)
+                ended_lock = optional_safe and lock_finished and (saw_safe_prompt or lock_started)
+                if ended_lock and gone and still_prompt and not await self.safe_prompt():
+                    # An opened safe can immediately offer its contents on F.
+                    self.result_log("prompt", f"{label} 开锁提示已切换为后续交互，继续搜集",
+                                    prompt_changed=True, lock_started=lock_started, lock_finished=lock_finished)
+                else:
+                    self.result_log("prompt", f"{label} 可选锁未确认", opened=False)
                 return False
             message = "已确认开锁" if is_lock and lock_started and lock_finished else "已确认互动"
             self.result_log("prompt", f"{label} {message}", prompt_gone=gone, lock=is_lock)
