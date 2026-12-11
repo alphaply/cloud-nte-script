@@ -88,6 +88,22 @@ def exit1_prompt_visible(tile):
 
 
 @lru_cache(maxsize=1)
+def exit1_map_marker():
+    return cv2.imread(str(ROOT / "exit1_map_marker.png"))
+
+
+def nearby_exit1_marker(pixels):
+    # Coordinates use the 960x540 reference minimap, north up in the collection hall.
+    frame = cv2.resize(pixels, (960, 540), interpolation=cv2.INTER_AREA)
+    patch = exit1_map_marker()
+    xmin, ymin = 48, 32
+    vicinity = frame[ymin:98, xmin:124]
+    _, score, _, (x, y) = cv2.minMaxLoc(cv2.matchTemplate(vicinity, patch, cv2.TM_CCOEFF_NORMED))
+    if score >= .76:
+        return xmin + x + patch.shape[1] // 2, ymin + y + patch.shape[0] // 2
+
+
+@lru_cache(maxsize=1)
 def interaction_mask():
     rim = cv2.inRange(templates()["interactable"], (119, 71, 197), (133, 78, 221))
     return cv2.dilate(rim, np.ones((4, 4), np.uint8))

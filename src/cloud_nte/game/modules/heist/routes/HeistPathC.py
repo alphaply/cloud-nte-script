@@ -223,14 +223,14 @@ class HeistPathC(HeistPathB):
             else:
                 try:
                     async with asyncio.timeout(walk_limit):
-                        found = await self.wait_until(self.find_interac)
+                        found = await self.wait_until(self.first_exit_prompt)
                 except TimeoutError:
                     pass
         finally:
             if direction:
                 await self.send_key_up(direction, after_sleep=.30)
         if not found and walk_limit is not None:
-            found = await self.wait_until(self.find_interac, time_out=1.5)
+            found = await self.wait_until(self.first_exit_prompt, time_out=1.5)
         if not found:
             raise AbortException("未找到出口交互")
 
@@ -242,12 +242,16 @@ class HeistPathC(HeistPathB):
         await self.sleep(.30)
         returned = await self.wait_until(lambda: self.team_hud_matches(True),
                                          pre_action=lambda: self.send_key("esc", action_name="ensure_in_team", interval=2))
-        self.result_log("exit", "撤离预览已关闭，队伍 HUD 已恢复" if returned else
-                        "撤离预览已确认，等待队伍 HUD 恢复超时", available=True)
+        if not returned:
+            raise AbortException("撤离预览关闭后未确认队伍 HUD 恢复")
+        self.result_log("exit", "撤离预览已关闭，队伍 HUD 已恢复", available=True)
         return True
 
     async def lg2_wp1_remains_Cankou(self):
         self.log_round_info("残虹、lg2_wp1_remains_Cankou")
+        if self.exit_state[1]:
+            await self.align_exit1_for_loot()
+        loot_before = await self.lobby_cash()
         await self.send_key("w", down_time=1.39)
         await self.send_key("a", down_time=0.71, after_sleep=0.18)
         await self.send_key_down("s", after_sleep=0.85)  # key down 's'
@@ -278,6 +282,7 @@ class HeistPathC(HeistPathB):
         await self.send_key_down("d")  # key down 'd'
         await self.send_key_up("s", after_sleep=4.04)  # key up 's'
         await self.send_key_up("d")  # key up 'd'
+        await self.log_table_loot(loot_before)
         await self.send_key("d", down_time=0.05, after_sleep=0.32)  # press key 'd'
         await self.send_key("d", down_time=0.09, after_sleep=1.63)  # press key 'd'
         await self.send_key_down("f")

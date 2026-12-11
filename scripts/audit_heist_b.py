@@ -115,6 +115,15 @@ def main():
             probe = upstream[name].body[-2]
             assert ast.unparse(probe) == "self.exit_state[1] = self.try_open_exit(direction='w')"
             probe.value = ast.parse("self.probe_exit1_after_approach()", mode="eval").body
+        if name == "lg2_wp1_remains_Cankou":
+            # Check the starting position and record the display-stand pickups at the first idle boundary.
+            upstream[name].body[1:1] = ast.parse(
+                "if self.exit_state[1]:\n    self.align_exit1_for_loot()\nloot_before = self.lobby_cash()"
+            ).body
+            last_strafe = next(i for i, stmt in enumerate(upstream[name].body)
+                               if ast.unparse(stmt) == "self.send_key_up('s', after_sleep=4.04)")
+            assert ast.unparse(upstream[name].body[last_strafe + 1]) == "self.send_key_up('d')"
+            upstream[name].body.insert(last_strafe + 2, ast.parse("self.log_table_loot(loot_before)").body[0])
         if body(local[name].body) != body(upstream[name].body):
             raise SystemExit(f"C recorded actions differ in {name}")
     stages = [stmt for stage in STAGES for stmt in local[stage].body
@@ -126,7 +135,7 @@ def main():
     if body(stages) != body(cankou_run):
         raise SystemExit("C stage or exit order differs")
     print("C/Cankou matches apart from pre-recenter A, first-lift door recovery and destination checks,"
-          " the office-label wait, LG2 settle, and the exit-1 W cap.")
+          " the office-label wait, LG2 settle, the exit-1 W cap, display-stand start alignment and loot checks.")
     print(f"{count} method bodies and the B/Sakiri stage order match {PIN}.")
 
 

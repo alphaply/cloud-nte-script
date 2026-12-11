@@ -105,13 +105,13 @@ async def test_cankou_exit_probe_order(hidden, preview):
             await pre_action()
         return await predicate()
     playback = SimpleNamespace(wait_until=wait_for, handoff=None, stop_after=None, result_log=Mock())
-    for name, result in (("find_interac", True), ("send_key_up", None), ("send_key", None),
+    for name, result in (("first_exit_prompt", True), ("send_key_up", None), ("send_key", None),
                          ("team_hud_matches", hidden), ("extract_panel", preview), ("sleep", None)):
         action = AsyncMock(return_value=result)
         events.attach_mock(action, name)
         setattr(playback, name, action)
     assert await HeistPathC(playback).probe_exit1_after_approach() == (hidden and preview)
-    expected = [call.find_interac(), call.send_key_up("w", after_sleep=.30),
+    expected = [call.first_exit_prompt(), call.send_key_up("w", after_sleep=.30),
                 call.send_key("f", interval=2), call.team_hud_matches(False)]
     if hidden:
         expected.append(call.extract_panel())
@@ -610,6 +610,62 @@ def test_cankou_recognizes_locked_door_and_destination_separately():
     assert vision.locked_lobby_lift_center(scene) is None
 
 
+@pytest.mark.parametrize("observations,keys,fails", [
+    ([(93, 63)], [], False),
+    ([(93, 48), (93, 61)], ["s"], False),
+    ([(100, 67), (94, 67), (93, 63)], ["a", "w"], False),
+    ([(85, 63), None, (92, 63)], ["d"], False),
+    ([None, None], [], True),
+    ([(93, 52)] * 4, ["s"] * 3, True),
+])
+async def test_display_stand_starts_from_confirmed_exit_marker(monkeypatch, observations, keys, fails):
+    from cloud_nte.game.modules.heist.routes import vision
+
+    monkeypatch.setattr(vision, "nearby_exit1_marker", Mock(side_effect=observations))
+    playback = SimpleNamespace(game=SimpleNamespace(frame=AsyncMock(return_value=SimpleNamespace(pixels=None))),
+                               sleep=AsyncMock(), send_key=AsyncMock(), result_log=Mock())
+    if fails:
+        with pytest.raises(AbortException, match="展示台"):
+            await BrowserHeist.align_exit1_for_loot(playback)
+    else:
+        await BrowserHeist.align_exit1_for_loot(playback)
+    assert [item.args[0] for item in playback.send_key.await_args_list] == keys
+    assert playback.game.frame.await_count == len(observations)
+
+
+@pytest.mark.parametrize("before,after,increased", [(17320, 23616, True), (17320, 17320, False), (None, 23616, False)])
+async def test_display_stand_reports_observed_gain(before, after, increased):
+    playback = SimpleNamespace(lobby_cash=AsyncMock(return_value=after), result_log=Mock())
+    await BrowserHeist.log_table_loot(playback, before)
+    event = playback.result_log.call_args
+    assert event.kwargs == {"before": before, "after": after}
+    assert ("→" in event.args[1]) == increased
+
+
+def test_exit_marker_uses_nearby_minimap_area_across_viewport_sizes():
+    from cloud_nte.game.modules.heist.routes import vision
+
+    scene = np.zeros((540, 960, 3), dtype=np.uint8)
+    patch = vision.exit1_map_marker()
+    height, width = patch.shape[:2]
+    scene[56:56 + height, 86:86 + width] = patch
+    assert vision.nearby_exit1_marker(scene) == (93, 63)
+    assert vision.nearby_exit1_marker(cv2.resize(scene, (1920, 1080))) == (93, 63)
+    scene.fill(0)
+    scene[160:160 + height, 180:180 + width] = patch
+    assert vision.nearby_exit1_marker(scene) is None
+
+
+async def test_exit_preview_must_close_before_the_loot_route():
+    playback = SimpleNamespace(
+        handoff=None, stop_after=None, result_log=Mock(), wait_until=AsyncMock(side_effect=[True, True, True, False]),
+        find_interac=AsyncMock(), first_exit_prompt=AsyncMock(), send_key_up=AsyncMock(), send_key=AsyncMock(),
+        team_hud_matches=AsyncMock(), extract_panel=AsyncMock(), sleep=AsyncMock(),
+    )
+    with pytest.raises(AbortException, match="HUD"):
+        await HeistPathC(playback).probe_exit1_after_approach()
+
+
 async def test_cankou_lg1_to_lg2_waits_for_elevator_settle():
     route = HeistPathC(SimpleNamespace(handoff=None))
     route.switch_to_runner = AsyncMock()
@@ -644,7 +700,7 @@ async def test_cankou_exit1_approach_caps_walk_and_rechecks_briefly(monkeypatch)
         return False
 
     playback = SimpleNamespace(
-        wait_until=fake_wait_until, find_interac=AsyncMock(return_value=False),
+        wait_until=fake_wait_until, first_exit_prompt=AsyncMock(return_value=False),
         handoff=None, stop_after=None, send_key_up=AsyncMock(),
     )
     route = HeistPathC(playback)

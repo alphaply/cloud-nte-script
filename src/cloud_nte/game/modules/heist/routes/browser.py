@@ -363,6 +363,44 @@ class BrowserHeist:
     async def safe_prompt(self):
         return bool(vision.match((await self.tiles()).tile("prompt"), "heist_interac_lock_pick", .7))
 
+    async def first_exit_prompt(self):
+        if not await self.find_interac():
+            return False
+        frame = await self.game.frame(fresh=True)
+        x, y, w, h = vision.EXIT1_PROMPT_REGION
+        return vision.exit1_prompt_visible(vision.reference_frame(frame.pixels)[y:y + h, x:x + w])
+
+    async def align_exit1_for_loot(self):
+        async def marker():
+            point = vision.nearby_exit1_marker((await self.game.frame(fresh=True)).pixels)
+            if point is None:
+                await self.sleep(.15)
+                point = vision.nearby_exit1_marker((await self.game.frame(fresh=True)).pixels)
+            return point
+
+        # At rest after a successful preview, this marker is 15 px east and 6 px
+        # north of the player. The recorded table walk starts at that position.
+        target_x, target_y = 93, 63
+        point = await marker()
+        for attempt in range(4):
+            if point is None:
+                raise AbortException("1 号预览关闭后未读到近处的撤离标记，无法确认展示台路线起点")
+            dx, dy = target_x - point[0], target_y - point[1]
+            if max(abs(dx), abs(dy)) <= 3:
+                self.result_log("exit1_position", f"展示台路线起点已核对，小地图撤离标记 {point}", marker=point)
+                return
+            if attempt == 3:
+                break
+            horizontal = abs(dx) > abs(dy)
+            error = dx if horizontal else dy
+            # The camera faces south. A/W move the stationary icon left/up on this minimap.
+            key = ("d" if dx > 0 else "a") if horizontal else ("s" if dy > 0 else "w")
+            self.result_log("exit1_position", f"展示台起点偏移，小地图撤离标记 {point}，短按 {key.upper()} 复位",
+                            marker=point, correction=key)
+            await self.send_key(key, down_time=min(.55, abs(error) / 23), after_sleep=.14)
+            point = await marker()
+        raise AbortException(f"1 号撤离点修正后仍未对准展示台路线起点，小地图标记 {point}")
+
     async def is_lock_pick_active(self):
         return vision.lock_active((await self.tiles()).tile("lock"))
 
@@ -626,6 +664,12 @@ class BrowserHeist:
             else:
                 previous = None
         return None
+
+    async def log_table_loot(self, before):
+        after = await self.lobby_cash()
+        message = (f"展示台搜集段本局收益 {before:,} → {after:,}"
+                   if before is not None and after is not None and after > before else "展示台搜集段未读到收益增加")
+        self.result_log("table_loot", message, before=before, after=after)
 
     async def wait_and_interact(self, direction=None, interact=True, key_up_sleep=.7,
                                 is_lock=False, time_out=10, raise_timeout=True, allow_blocked=False,
