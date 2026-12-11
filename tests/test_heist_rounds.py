@@ -602,12 +602,51 @@ def test_cankou_recognizes_locked_door_and_destination_separately():
     h, w = patch.shape[:2]
     scene[120:120 + h, 300:300 + w] = patch
     assert vision.locked_lobby_lift_center(scene) == pytest.approx((300 + w / 2) / 960, abs=.005)
+    assert vision.cleared_lobby_lift_center(scene) is None
     assert not vision.lobby_office_prompt(scene)
     label = cv2.cvtColor(vision.lobby_office_label(), cv2.COLOR_GRAY2BGR)
     scene.fill(0)
     scene[288:288 + label.shape[0], 601:601 + label.shape[1]] = label
     assert vision.lobby_office_prompt(scene)
     assert vision.locked_lobby_lift_center(scene) is None
+
+
+def test_cleared_lobby_lamp_locates_the_white_lift_across_the_hall():
+    from cloud_nte.game.modules.heist.routes import vision
+
+    scene = np.zeros((540, 960, 3), dtype=np.uint8)
+    fan = cv2.imread(str(vision.ROOT / "lobby_cleared_fan.png"))
+    h, w = fan.shape[:2]
+    scene[128:128 + h, 368:368 + w] = fan
+    assert vision.cleared_lobby_lift_center(scene) == pytest.approx((368 + w / 2) / 960, abs=.004)
+    assert vision.locked_lobby_lift_center(scene) is None
+
+
+@pytest.mark.parametrize("confirmed", [False, True])
+async def test_cleared_lobby_recovery_faces_the_white_door_before_approaching(monkeypatch, confirmed):
+    from cloud_nte.game.modules.heist.routes import vision
+
+    monkeypatch.setattr(vision, "cleared_lobby_lift_center", Mock(side_effect=[.425, .49]))
+    playback = SimpleNamespace(
+        game=SimpleNamespace(frame=AsyncMock(return_value=SimpleNamespace(pixels=None))), result_log=Mock(),
+        _video_bounds=AsyncMock(return_value={"width": 1920}), inputs=SimpleNamespace(move_relative=AsyncMock()),
+        send_key=AsyncMock(), send_key_down=AsyncMock(), send_key_up=AsyncMock(), sleep=AsyncMock(),
+        lobby_open_door_prompt=AsyncMock(), wait_until=AsyncMock(return_value=confirmed),
+    )
+    assert await BrowserHeist.recover_lobby_door(playback, after_combat=True) is confirmed
+    playback.inputs.move_relative.assert_awaited_once_with(-65, 0)
+    playback.send_key.assert_not_awaited()
+    playback.send_key_down.assert_awaited_once_with("w")
+    playback.wait_until.assert_awaited_once_with(playback.lobby_open_door_prompt, time_out=4.8)
+    playback.send_key_up.assert_awaited_once_with("w", after_sleep=.18)
+
+
+@pytest.mark.parametrize("has_f,has_label", [(False, True), (True, False), (True, True)])
+async def test_cleared_lobby_door_requires_open_door_text(has_f, has_label):
+    game = SimpleNamespace(find=AsyncMock(return_value=has_label))
+    playback = SimpleNamespace(find_interac=AsyncMock(return_value=has_f), game=game)
+    assert await BrowserHeist.lobby_open_door_prompt(playback) is (has_f and has_label)
+    assert game.find.await_count == int(has_f)
 
 
 @pytest.mark.parametrize("observations,keys,fails", [

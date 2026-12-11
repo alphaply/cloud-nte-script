@@ -588,20 +588,35 @@ class BrowserHeist:
     async def lobby_office_prompt(self):
         return vision.lobby_office_prompt((await self.game.frame(fresh=True)).pixels)
 
-    async def recover_lobby_door(self):
-        # A guard can pin Cankou against the side wall during the fixed approach.
-        self.result_log("elevator_retry", "首梯开门提示缺失，退离墙边寻找红色门头")
-        await self.send_key("s", down_time=.55, after_sleep=.16)
+    async def lobby_open_door_prompt(self):
+        return await self.find_interac() and bool(
+            await self.game.find("开门", (.55, .48, .20, .13), contains=True, fresh=True, score=.80))
+
+    async def recover_lobby_door(self, *, after_combat=False):
+        if after_combat:
+            self.result_log("elevator_retry", "首梯清场后未看到开门提示，重新寻找白色门灯")
+            locate = vision.cleared_lobby_lift_center
+            prompt = self.lobby_open_door_prompt
+            tolerance = .04
+        else:
+            # On the locked approach a guard can pin Cankou against the side wall.
+            self.result_log("elevator_retry", "首梯开门提示缺失，退离墙边寻找红色门头")
+            await self.send_key("s", down_time=.55, after_sleep=.16)
+            locate = vision.locked_lobby_lift_center
+            prompt = self.safe_prompt
+            tolerance = .10
         width = (await self._video_bounds())["width"]
         turns = 0
         for _ in range(14):
             frame = await self.game.frame(fresh=True)
-            x = vision.locked_lobby_lift_center(frame.pixels)
-            if x is not None and abs(x - .5) <= .10:
-                self.result_log("elevator_retry", f"已对准首梯红色门头（{x:.0%}），重新靠近确认开锁提示")
+            x = locate(frame.pixels)
+            if x is not None and abs(x - .5) <= tolerance:
+                message = (f"已对准首梯白色门灯（{x:.0%}），靠近确认开门提示" if after_combat else
+                           f"已对准首梯红色门头（{x:.0%}），重新靠近确认开锁提示")
+                self.result_log("elevator_retry", message)
                 await self.send_key_down("w")
                 try:
-                    return bool(await self.wait_until(self.safe_prompt, time_out=4.8))
+                    return bool(await self.wait_until(prompt, time_out=4.8))
                 finally:
                     await self.send_key_up("w", after_sleep=.18)
             if x is None:

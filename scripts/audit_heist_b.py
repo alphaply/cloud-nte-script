@@ -98,6 +98,11 @@ def main():
             # Keep the combat clear branch from falling through to the normal lift walk.
             combat_if = next(s for s in upstream[name].body if isinstance(s, ast.If))
             ocr_if = next(s for s in combat_if.body if isinstance(s, ast.If))
+            assert ast.unparse(ocr_if.test).startswith("self.wait_ocr(")
+            ocr_if.test = ast.BoolOp(op=ast.Or(), values=[
+                ocr_if.test, ast.parse("self.recover_lobby_door(after_combat=True)", mode="eval").body])
+            assert ast.unparse(ocr_if.orelse[-1]) == "raise AbortException('路径中断')"
+            ocr_if.orelse[-1].exc.args[0] = ast.Constant("首梯清场后未在白色门灯前确认开门提示")
             assert ast.unparse(ocr_if.body[-1]) == "self.wait_and_interact(direction='w', is_lock=False, time_out=5.0)"
             ocr_if.body[-1].value.keywords.append(ast.keyword(arg="office_lift", value=ast.Constant(True)))
             ocr_if.body.append(ast.Return(value=None))
@@ -134,7 +139,7 @@ def main():
     cankou_run.insert(wp5_index + 1, ast.parse("self.wait_team_ui_settle()").body[0])
     if body(stages) != body(cankou_run):
         raise SystemExit("C stage or exit order differs")
-    print("C/Cankou matches apart from pre-recenter A, first-lift door recovery and destination checks,"
+    print("C/Cankou matches apart from pre-recenter A, locked and post-combat first-lift recovery and destination checks,"
           " the office-label wait, LG2 settle, the exit-1 W cap, display-stand start alignment and loot checks.")
     print(f"{count} method bodies and the B/Sakiri stage order match {PIN}.")
 

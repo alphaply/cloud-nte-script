@@ -108,7 +108,7 @@ class HeistPathC(HeistPathB):
             await self.send_key("d", down_time=2.07, after_sleep=0.16)  # press key 'd'
             if await self.wait_ocr(
                 x=0.55, y=0.48, to_x=0.75, to_y=0.61, match=re.compile("开门"), time_out=1.14
-            ):
+            ) or await self.recover_lobby_door(after_combat=True):
                 await self.sleep(0.20)
                 await self.send_key("f", down_time=0.01)
                 await self.sleep(0.20)
@@ -121,7 +121,7 @@ class HeistPathC(HeistPathB):
             else:
                 from cloud_nte.game.modules.heist.routes.base import AbortException
 
-                raise AbortException("路径中断")
+                raise AbortException("首梯清场后未在白色门灯前确认开门提示")
 
         await self.send_key_down("a")
         await self.sleep(0.2)
