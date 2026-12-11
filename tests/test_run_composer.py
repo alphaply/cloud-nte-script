@@ -1,5 +1,6 @@
 from concurrent.futures import ThreadPoolExecutor
 from copy import deepcopy
+from uuid import uuid4
 
 from sqlalchemy import select
 
@@ -62,6 +63,29 @@ def test_retired_safe_does_not_block_recomposing_or_retrying_other_modules(clien
     retry = client.post(f"/api/v1/runs/{run['id']}/retry")
     assert retry.status_code == 202, retry.text
     assert client.get(f"/api/v1/runs/{retry.json()['id']}/modules").json() == restored
+
+
+def test_retry_scheduled_plan_with_null_modules_uses_saved_plan(client, app, account):
+    path = f"/api/v1/accounts/{account['id']}/week-plan"
+    week = client.get(path).json()
+    draft = {key: week[key] for key in ("timezone", "revision", "module_defaults")}
+    slot = uuid4().hex
+    draft["slots"] = [{"id": slot, "name": "每日日常", "weekday": 5, "time": "06:00", "automatic": True,
+                       "defaults": week["base"], "modules": [{"kind": "stamina"}, {"kind": "bagel"}]}]
+    saved = client.put(path, json=draft)
+    assert saved.is_success, saved.text
+    with app.state.sessions.begin() as db:
+        previous = app.state.controller.enqueue(db, account["id"], "routine_plan",
+            {"plan_id": slot, "timing_id": slot}, source="schedule")
+        assert previous.params["modules"] is None
+        previous.status = "failed"
+        original_id = previous.id
+    retry = client.post(f"/api/v1/runs/{original_id}/retry")
+    assert retry.status_code == 202, retry.text
+    run = retry.json()
+    assert run["source"] == "retry" and run["params"]["plan_id"] == slot
+    assert run["params"]["timing_id"] == slot and run["params"]["modules"] is None
+    assert client.get(f"/api/v1/runs/{run['id']}/modules").json() == client.get(f"/api/v1/runs/{original_id}/modules").json()
 
 
 def test_once_run_rejects_invalid_sources(client, account):

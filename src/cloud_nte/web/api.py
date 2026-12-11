@@ -370,7 +370,7 @@ def create_app(settings: Settings | None = None, worker_target=None) -> FastAPI:
                 raise HTTPException(410, "执行结果和重试配置已超过保留期")
             params = dict(previous.params)
             params.pop("request_id", None)
-            if previous.task_id == "routine_plan" and "modules" in params:
+            if previous.task_id == "routine_plan" and params.get("modules") is not None:
                 from cloud_nte.planning.plans import current_modules
 
                 params["modules"] = current_modules(params["modules"])
