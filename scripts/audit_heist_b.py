@@ -90,19 +90,25 @@ def main():
             # The cloud route reads the actual office label as soon as the lift interaction ends.
             assert ast.unparse(upstream[name].body[-1]) == "self.sleep(2.0)"
             upstream[name].body.pop()
+            # Only the first lift's rightward lock approach can re-locate the red door lamp.
+            gate = next(s for s in upstream[name].body if ast.unparse(s) ==
+                        "self.wait_and_interact(direction='d', is_lock=True, time_out=3.2)")
+            gate.value.keywords.append(ast.keyword(arg="retry_missing",
+                                                   value=ast.parse("self.recover_lobby_door", mode="eval").body))
             # Keep the combat clear branch from falling through to the normal lift walk.
             combat_if = next(s for s in upstream[name].body if isinstance(s, ast.If))
             ocr_if = next(s for s in combat_if.body if isinstance(s, ast.If))
             assert ast.unparse(ocr_if.body[-1]) == "self.wait_and_interact(direction='w', is_lock=False, time_out=5.0)"
+            ocr_if.body[-1].value.keywords.append(ast.keyword(arg="office_lift", value=ast.Constant(True)))
             ocr_if.body.append(ast.Return(value=None))
-            # The elevator button is not a lock; retry once with a bounded left nudge if blocked on the frame.
+            # Verify the office destination and re-align once if the normal lift approach misses.
             lift_interact = upstream[name].body[-1]
             assert ast.unparse(lift_interact) == "self.wait_and_interact(direction='w', is_lock=True, time_out=5.2)"
             upstream[name].body[-1:] = ast.parse(
-                "if not self.wait_and_interact(direction='w', is_lock=False, time_out=3.2, raise_timeout=False):\n"
+                "if not self.wait_and_interact(direction='w', is_lock=False, time_out=3.2, raise_timeout=False, office_lift=True):\n"
                 "    self.align_lobby_lift()\n"
                 "    self.send_key_down('w')\n"
-                "    self.wait_and_interact(direction='w', is_lock=False, time_out=3.2, raise_timeout=True)\n"
+                "    self.wait_and_interact(direction='w', is_lock=False, time_out=3.2, raise_timeout=True, office_lift=True)\n"
             ).body
         if name == "lg2_wp1_to_exit1_Cankou":
             # The sole local movement adjustment caps the final W at exit 1.
@@ -119,7 +125,8 @@ def main():
     cankou_run.insert(wp5_index + 1, ast.parse("self.wait_team_ui_settle()").body[0])
     if body(stages) != body(cankou_run):
         raise SystemExit("C stage or exit order differs")
-    print("C/Cankou matches apart from pre-recenter A, the office-label wait, LG2 settle, lift button retry, and the exit-1 W cap.")
+    print("C/Cankou matches apart from pre-recenter A, first-lift door recovery and destination checks,"
+          " the office-label wait, LG2 settle, and the exit-1 W cap.")
     print(f"{count} method bodies and the B/Sakiri stage order match {PIN}.")
 
 
