@@ -28,6 +28,9 @@ FULL: Region = (0, 0, 1, 0.98)  # Exclude the bottom game UID from normal OCR.
 GUIDE_TITLE: Region = (.04, 0, .25, .12)
 GUIDE_DOMAIN_TABS: Region = (.10, .075, .88, .125)
 GUIDE_CLOSE: Region = (.926, .022, .057, .080)
+REWARD_TITLES = ["获得物品", "获得奖励", "奖励获得", "获得道具"]
+REWARD_TITLE_REGION: Region = (.2, .08, .6, .5)
+REWARD_CLOSE_REGION: Region = (.30, .70, .40, .25)
 
 
 def normalized_text(text: str) -> str:
@@ -585,6 +588,16 @@ class VisualGame:
                 continue
             if await self.map_ready():
                 return
+            hint = await self.find("点击空白区域关闭", REWARD_CLOSE_REGION)
+            if hint:
+                title = await self.find(REWARD_TITLES, REWARD_TITLE_REGION)
+                if title:
+                    await self._close_reward_popup(title, hint)
+                    if exit_dialog is not None and await exit_dialog.observe(self):
+                        continue
+                    if await self.map_ready():
+                        return
+                    continue
             await asyncio.sleep(1)
         raise TaskError("map_not_ready", "等待地图超时，已停止后续操作")
 
@@ -688,27 +701,42 @@ class VisualGame:
         return filename
 
     async def dismiss_reward(self, *, fresh=True) -> bool:
-        labels = ["获得物品", "获得奖励", "奖励获得", "获得道具"]
-        region = (0.2, 0.08, 0.6, 0.5)
-        visible = await self.find(labels, region, contains=True, fresh=fresh)
-        if not visible:
+        title = await self.find(REWARD_TITLES, REWARD_TITLE_REGION, contains=True, fresh=fresh)
+        if not title:
             return await self.dismiss_mining_pass()
-        for _ in range(3):
-            close_hint = await self.find("点击空白区域关闭", (0.2, 0.7, 0.6, 0.25), contains=True)
-            if close_hint:
-                await self.tap(close_hint.x, close_hint.y, settle=0.45)
+        hint = await self.find("点击空白区域关闭", REWARD_CLOSE_REGION, contains=True)
+        await self._close_reward_popup(title, hint)
+        return True
+
+    async def _close_reward_popup(self, title: TextHit, hint: TextHit | None):
+        heading = normalized_text(title.text)
+        label = next(label for label in REWARD_TITLES if label in heading)
+        # A preview underneath can mention the same words in a longer sentence.
+        partial = heading != label
+        actions = []
+        for attempt, x in enumerate((.36, None, .64), start=1):
+            # The footer is an instruction. Click clear space beside and above it.
+            # If the first tap was ignored, try Escape before the opposite side.
+            if attempt == 3:
+                hint = await self.find("点击空白区域关闭", REWARD_CLOSE_REGION, contains=True)
+            if hint is not None and x is not None:
+                action = "点击左下空白处" if attempt == 1 else "点击右下空白处"
+                await self.tap(x, hint.y - .06 if attempt == 1 else hint.y, settle=.45)
             else:
-                await self.press("Escape", settle=0.45)
-            # Confirm a fast close across two frames. The original animation
-            # window still elapses before another input can be sent.
-            if not await self.find(labels, region, contains=True, fresh=True):
-                await asyncio.sleep(0.15)
-                if not await self.find(labels, region, contains=True, fresh=True):
-                    return True
-            await asyncio.sleep(0.85)
-            if not await self.find(labels, region, contains=True, fresh=True):
-                return True
-        raise TaskError("reward_popup_not_closed", "奖励弹窗仍未关闭，已停止该步骤")
+                action = "按 Escape"
+                await self.press("Escape", settle=.45)
+            actions.append(action)
+            self.ctx.log(f"「{label}」弹窗第 {attempt} 次关闭尝试，{action}")
+            for delay in (0, .85):
+                if delay:
+                    await asyncio.sleep(delay)
+                if not await self.find(label, REWARD_TITLE_REGION, contains=partial, fresh=True):
+                    await asyncio.sleep(.20)
+                    if not await self.find(label, REWARD_TITLE_REGION, contains=partial, fresh=True):
+                        self.ctx.log(f"已确认「{label}」弹窗关闭，继续当前任务")
+                        return
+        raise TaskError("reward_popup_not_closed", "奖励弹窗仍未关闭，已停止该步骤",
+                        details={"reward_title": label, "close_actions": actions})
 
     async def dismiss_mining_pass(self) -> bool:
         """Confirm only the observed mining-permit login overlay, then resume."""

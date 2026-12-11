@@ -561,6 +561,7 @@ async def test_empty_cotton_still_enters_house_and_tries_claim_all(monkeypatch, 
 
 async def test_reward_popup_uses_observed_blank_area_close_prompt():
     game = object.__new__(VisualGame)
+    game.ctx = SimpleNamespace(log=Mock())
     game.find = AsyncMock(
         side_effect=[
             TextHit("获得物品", 0.99, 0.5, 0.43, 0.08, 0.03),
@@ -571,7 +572,28 @@ async def test_reward_popup_uses_observed_blank_area_close_prompt():
     )
     game.tap, game.press = AsyncMock(), AsyncMock()
     assert await game.dismiss_reward()
-    game.tap.assert_awaited_once_with(0.5, 0.89, settle=0.45)
+    game.tap.assert_awaited_once_with(.36, pytest.approx(.83), settle=.45)
+    game.press.assert_not_awaited()
+    assert all(call.kwargs["fresh"] for call in game.find.await_args_list[-2:])
+
+
+async def test_closed_reward_is_not_retried_on_underlying_item_preview(monkeypatch):
+    from cloud_nte.game.common.visual import REWARD_TITLE_REGION
+
+    game = object.__new__(VisualGame)
+    game.ctx = SimpleNamespace(log=Mock())
+    game.tap, game.press = AsyncMock(), AsyncMock()
+    monkeypatch.setattr("cloud_nte.game.common.visual.asyncio.sleep", AsyncMock())
+
+    async def texts(region, *, fresh=False):
+        if region == REWARD_TITLE_REGION:
+            title = "可获得物品预览" if game.tap.await_count else "获得物品"
+            return [TextHit(title, .99, .50, .43, .05, .02)]
+        return [TextHit("点击空白区域关闭", .99, .5, .89, .12, .03)]
+
+    game.texts = texts
+    assert await game.dismiss_reward()
+    game.tap.assert_awaited_once()
     game.press.assert_not_awaited()
 
 
@@ -611,22 +633,62 @@ async def test_mining_pass_does_not_keep_clicking_when_confirmation_is_stuck(mon
 @pytest.mark.parametrize("stuck", [False, True])
 async def test_reward_close_is_bounded_and_never_clicks_after_overlay_disappears(stuck, monkeypatch):
     game = object.__new__(VisualGame)
+    game.ctx = SimpleNamespace(log=Mock())
     reward = TextHit("获得物品", 0.99, 0.5, 0.43, 0.08, 0.03)
     close_hint = TextHit("点击空白区域关闭", 0.99, 0.5, 0.89, 0.1, 0.03)
-    game.find = AsyncMock(
-        side_effect=[reward, close_hint, reward, reward, close_hint, reward, reward, close_hint, reward, reward]
-        if stuck
-        else [reward, close_hint, None, reward, reward, close_hint, None, None]
-    )
+    post_click = iter([None, reward, reward, None, None])
+
+    async def find(labels, region, *, fresh=False, contains=False):
+        if labels == close_hint.text:
+            return close_hint
+        if isinstance(labels, list):
+            return reward
+        assert fresh and labels == reward.text
+        return reward if stuck else next(post_click)
+
+    game.find = find
     game.tap, game.press = AsyncMock(), AsyncMock()
     monkeypatch.setattr("cloud_nte.game.common.visual.asyncio.sleep", AsyncMock())
     if stuck:
-        with pytest.raises(TaskError, match="奖励弹窗仍未关闭"):
+        with pytest.raises(TaskError, match="奖励弹窗仍未关闭") as exc:
             await game.dismiss_reward()
-        assert game.tap.await_count == 3
+        assert exc.value.details["close_actions"] == ["点击左下空白处", "按 Escape", "点击右下空白处"]
+        assert [call.args[0] for call in game.tap.await_args_list] == [.36, .64]
     else:
         assert await game.dismiss_reward()
-        assert game.tap.await_count == 2
+        game.tap.assert_awaited_once()
+    game.press.assert_awaited_once_with("Escape", settle=.45)
+
+
+@pytest.mark.parametrize("heading,footer,clicks", [
+    ("获得物品", "点击空白区域关闭", 1),
+    ("获得物品", "", 0),
+    ("确认购买", "点击空白区域关闭", 0),
+    ("可获得物品预览", "点击空白区域关闭", 0),
+    ("异晶开采凭证", "点击领取今日奖励", 0),
+])
+async def test_wait_map_only_dismisses_a_reward_with_its_close_instruction(heading, footer, clicks, monkeypatch):
+    from cloud_nte.game.common.visual import REWARD_CLOSE_REGION, REWARD_TITLE_REGION
+
+    game = object.__new__(VisualGame)
+    game.ctx = SimpleNamespace(log=Mock())
+    game.map_ready = AsyncMock(side_effect=[False, True])
+    game.tap, game.press = AsyncMock(), AsyncMock()
+    monkeypatch.setattr("cloud_nte.game.common.visual.asyncio.sleep", AsyncMock())
+
+    async def texts(region, *, fresh=False):
+        if game.tap.await_count:
+            assert fresh
+            return []
+        if region == REWARD_CLOSE_REGION and footer:
+            return [TextHit(footer, .99, .50, .89, .12, .03)]
+        if region == REWARD_TITLE_REGION and heading:
+            return [TextHit(heading, .99, .50, .43, .05, .02)]
+        return []
+
+    game.texts = texts
+    await game.wait_map()
+    assert game.tap.await_count == clicks
     game.press.assert_not_awaited()
 
 

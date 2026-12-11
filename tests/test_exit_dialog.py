@@ -54,7 +54,7 @@ def replay(monkeypatch, scenes):
         monkeypatch.setattr(module, "time", SimpleNamespace(monotonic=advance))
     monkeypatch.setattr(visual, "asyncio", SimpleNamespace(sleep=sleep))
     frames = iter(scenes)
-    game = SimpleNamespace(ctx=SimpleNamespace(log=Mock()), tap=AsyncMock())
+    game = SimpleNamespace(ctx=SimpleNamespace(log=Mock()), tap=AsyncMock(), find=AsyncMock(return_value=None))
 
     async def texts(region, *, fresh):
         assert region == exit_dialog.EXIT_REGION and fresh
