@@ -1,5 +1,7 @@
 # Cloud NTE · 云异环助手
 
+[在线使用手册](https://alphaply.github.io/cloud-nte-docs/) · [每周计划](https://alphaply.github.io/cloud-nte-docs/guide/week.html) · [清体力与周本](https://alphaply.github.io/cloud-nte-docs/guide/stamina.html) · [配队与出招策略](https://alphaply.github.io/cloud-nte-docs/strategies/)
+
 基于浏览器自动化与本地视觉识别的**云异环多账号控制面板**。集中管理多账号登录态、云时长余额、每周定时计划、远程验证码接管、消息通知及录像日志导出。
 
 ![账号控制台中的免费时长、付费时长与畅玩卡](docs/images/webui/accounts.png)

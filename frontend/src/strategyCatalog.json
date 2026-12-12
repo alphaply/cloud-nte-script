@@ -1,0 +1,36 @@
+{
+  "schema": 1,
+  "builtin": "2026.11.16.1",
+  "teams": [
+    {
+      "id": "standard",
+      "name": "内置参考",
+      "intro": "四人都沿用助手默认参数。想先观察现有队伍的轮换，用这个方案对照即可。",
+      "changes": {}
+    },
+    {
+      "id": "mingyinlin",
+      "name": "明音凛主输出",
+      "intro": "保留明音凛的 12 秒 Q 窗口。把安魂曲设为副输出，普通驻场从 8 秒改为 4 秒，让她更早检查交接机会。",
+      "changes": {
+        "安魂曲": {
+          "role": "sub_dps",
+          "field_seconds": 4
+        }
+      }
+    },
+    {
+      "id": "anhunqu",
+      "name": "安魂曲主输出",
+      "intro": "安魂曲保留 8 秒普通驻场。明音凛改为副输出，普通驻场 4 秒，关闭额外 Q 窗口和窗口内重复 E，方便比较短轮换。",
+      "changes": {
+        "明音凛": {
+          "role": "sub_dps",
+          "field_seconds": 4,
+          "burst_seconds": 0,
+          "repeat_e_during_burst": false
+        }
+      }
+    }
+  ]
+}

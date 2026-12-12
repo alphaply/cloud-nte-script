@@ -2,6 +2,8 @@
 import { computed, ref, watch } from 'vue'
 import { NButton, NCheckbox, NInputNumber, NSelect, NTag } from 'naive-ui'
 import CombatTeamSelect from '../../CombatTeamSelect.vue'
+import GuideLink from '../../GuideLink.vue'
+import { guides } from '../../guides'
 import { api, type FarmTarget } from '../../api'
 import {
   fallbackStaminaIcon,
@@ -129,6 +131,10 @@ watch(
 
 <template>
   <div class="stamina-settings">
+    <div class="stamina-guides">
+      <GuideLink :href="guides.stamina">清体力教程</GuideLink>
+      <GuideLink :href="guides.team">查看配队教程</GuideLink>
+    </div>
     <div class="modes" aria-label="执行模式">
       <button v-for="(text, i) in ['跟随培养', '指定材料与关卡', '周本优先 · 随机']" :key="text" type="button" :aria-pressed="i === (model.auto_weekly_first ? 2 : cultivation ? 0 : 1)" @click="model.auto_weekly_first = i === 2; model.prefer_game_cultivation = i === 0">
         {{ text }}
@@ -285,6 +291,7 @@ watch(
       <summary>高级设置</summary>
       <div class="advanced-stack">
         <CombatTeamSelect v-model="model.combat_team_slot" />
+        <small>队伍编号对应游戏里的编队。需要调整出招时，在时段的「高级设置 → 角色战斗档案」中配置。</small>
         <label>清单额外上限<NInputNumber v-model:value="model.manual_stamina_limit" clearable :min="0" :max="3000" /></label>
         <NCheckbox v-model:checked="model.clear_remaining">完成份数后使用剩余额度</NCheckbox>
         <label v-if="model.clear_remaining">
@@ -310,6 +317,7 @@ watch(
   gap: 16px;
   container-type: inline-size;
 }
+.stamina-guides { display: flex; justify-content: flex-end; gap: 14px; flex-wrap: wrap; }
 .modes {
   display: flex;
   gap: 4px;

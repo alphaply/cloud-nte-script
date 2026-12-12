@@ -910,6 +910,10 @@ footer {
     padding: 6px 16px;
   }
 
+  .topbar .breadcrumb { display: none; }
+  .topbar-right { flex: 1; }
+  .topbar-right .guide-link { margin-right: auto; }
+
   .page-content {
     padding: 16px 12px;
   }

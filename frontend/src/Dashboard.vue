@@ -26,6 +26,9 @@ import { durationLabel } from './runPresentation'
 import AccountActivityPanel from './AccountActivity.vue'
 import AccountShare from './AccountShare.vue'
 import ThemePicker from './ThemePicker.vue'
+import GuideLink from './GuideLink.vue'
+import { guides } from './guides'
+import { dashboardReads, pollDue, type UpdatedAt } from './dashboardPolling'
 import { fallbackStaminaIcon, staminaIconUrl, type CatalogEntry } from './staminaIcons'
 
 const WeekPlanner = defineAsyncComponent(() => import('./WeekPlanner.vue'))
@@ -60,6 +63,8 @@ const elapsed = computed(() => detail.value?.started_at == null ? null :
   (detail.value.finished_at ?? Date.now() / 1000) - detail.value.started_at)
 let detailRequest = 0
 let refreshRequest = 0
+let refreshing = false
+const lastRead: UpdatedAt = {}
 const navGroups = [
   { name: '账号与计划', items: [
     { id: 'accounts', label: '账号控制台', icon: '◎' },
@@ -120,20 +125,49 @@ function statusType(status: string): 'success' | 'error' | 'warning' | 'info' | 
         : ['running', 'queued'].includes(status) ? 'info' : 'default'
 }
 async function perform(action: () => Promise<void>) { busy.value = true; try { await action() } catch (e) { message.error((e as Error).message) } finally { busy.value = false } }
-async function refresh() {
+const activeKey = (items: RunSummary[]) => items.map(item => `${item.id}:${item.status}`).join(',')
+function resumeDashboard() {
+  if (!document.hidden) void refresh().catch(() => {})
+}
+async function refresh(polling = false) {
   if (!authenticated.value) return
-  const request = ++refreshRequest, view = tab.value
+  const now = performance.now()
+  const live = !!(runs.value.length || queueStats.value?.current || (detail.value && ['queued','running'].includes(detail.value.status)))
+  if (polling && (refreshing || !pollDue(now, lastRead, live, document.hidden))) return
+  const request = ++refreshRequest
+  refreshing = true
+  try { await readDashboard(request, now, polling) }
+  finally { if (request === refreshRequest) refreshing = false }
+}
+async function readDashboard(request: number, now: number, polling: boolean) {
+  const view = tab.value
   const today = new Date().setHours(0, 0, 0, 0) / 1000
-  const [data, page] = await Promise.all([
-    Promise.all([api<Account[]>('/accounts'), api<RunSummary[]>('/runs/active'), api<Schedule[]>('/schedules'), api<any>('/diagnostics'), api<QueueStats>('/queue/stats')]),
-    view === 'overview' ? api<RunPage>(`/runs/history?limit=6&today_from=${today}`) : view === 'accounts'
+  const activeRequest = api<RunSummary[]>('/runs/active')
+  // A status transition invalidates the cached balance, schedule and history in this same pass.
+  const activePage = polling ? await activeRequest : null
+  if (request !== refreshRequest || !authenticated.value) return
+  const force = !activePage || activeKey(runs.value) !== activeKey(activePage)
+  const live = !!(activePage?.length || queueStats.value?.current)
+  const reads = dashboardReads(view, now, lastRead, live, force)
+  const [nextRuns, accountList, scheduleList, system, queue, page] = await Promise.all([
+    activeRequest,
+    reads.accounts ? api<Account[]>('/accounts') : null,
+    reads.schedules ? api<Schedule[]>('/schedules') : null,
+    reads.diagnostics ? api<any>('/diagnostics') : null,
+    reads.queue ? api<QueueStats>('/queue/stats') : null,
+    !reads.history ? null : view === 'overview' ? api<RunPage>(`/runs/history?limit=6&today_from=${today}`) : view === 'accounts'
       ? api<RunPage>('/runs/history?latest_per_account=true&limit=100') : null,
   ])
   if (request !== refreshRequest || !authenticated.value) return
-  const activeKey = (items: RunSummary[]) => items.map(item => `${item.id}:${item.status}`).join(',')
-  if (activeKey(runs.value) !== activeKey(data[1])) historyRevision.value++
-  ;[accounts.value, runs.value, schedules.value, diagnostics.value, queueStats.value] = data
+  if (activeKey(runs.value) !== activeKey(nextRuns)) historyRevision.value++
+  runs.value = nextRuns
+  lastRead.active = now
+  if (accountList) { accounts.value = accountList; lastRead.accounts = now }
+  if (scheduleList) { schedules.value = scheduleList; lastRead.schedules = now }
+  if (system) { diagnostics.value = system; lastRead.diagnostics = now }
+  if (queue) queueStats.value = queue
   if (page && view === tab.value) {
+    lastRead.history = now
     if (view === 'overview') {
       recent.value = page.items
       dailyTotal.value = page.daily_total ?? 0
@@ -354,7 +388,7 @@ watch(tab, value => {
     detail.value = null
     window.location.hash = '/' + value
   }
-  if (value === 'accounts' || value === 'overview') void refresh().catch(() => {})
+  if (['accounts','overview','schedules','queue','system','run_detail'].includes(value)) void refresh().catch(() => {})
 })
 onMounted(async () => {
   window.addEventListener('auth-expired', expire)
@@ -375,10 +409,12 @@ onMounted(async () => {
   } finally {
     booting.value = false
   }
-  poll = setInterval(() => refresh().catch(() => {}), 2500)
+  document.addEventListener('visibilitychange', resumeDashboard)
+  poll = setInterval(() => refresh(true).catch(() => {}), 2500)
 })
 onBeforeUnmount(() => {
   ++detailRequest; ++refreshRequest; clearInterval(poll)
+  document.removeEventListener('visibilitychange', resumeDashboard)
   window.removeEventListener('auth-expired', expire)
   window.removeEventListener('hashchange', routeChanged)
 })
@@ -431,6 +467,7 @@ onBeforeUnmount(() => {
       <header class="topbar">
         <div class="breadcrumb">工作空间 <span>/</span> {{ title }}</div>
         <div class="topbar-right">
+          <GuideLink :href="tab === 'routine' ? guides.week : guides.home">{{ tab === 'routine' ? '每周计划教程' : '使用手册' }}</GuideLink>
           <span class="local-badge">● {{ shareId ? '账号专属视图' : '主控台' }}</span>
           <ThemePicker />
         </div>

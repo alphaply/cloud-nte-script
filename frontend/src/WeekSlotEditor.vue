@@ -170,6 +170,7 @@ function setTime(value: string | null) {
         <details>
           <summary>角色战斗档案</summary>
           <CombatProfiles
+            scope="时段"
             v-model="form.defaults.combat.character_profiles"
             :builtin="targets.combat_profiles"
             :defaults="targets.default_combat_profile"
