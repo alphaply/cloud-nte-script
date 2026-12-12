@@ -2,6 +2,7 @@
 import { computed, onBeforeUnmount, ref, watch } from 'vue'
 import { NAlert, NButton, NEmpty, NSelect, NTag } from 'naive-ui'
 import DailyModuleActivity from './DailyModuleActivity.vue'
+import PatrolMaterials from './PatrolMaterials.vue'
 import { api, type Account, type AccountActivity, type RunSummary } from './api'
 import { buildMaterialIndex, fallbackStaminaIcon, lookupItemIcon, staminaIconUrl, type CatalogEntry } from './staminaIcons'
 
@@ -25,7 +26,7 @@ type Statistics = Omit<AccountActivity, 'resources' | 'weeks'> & {
 
 const selectedAccount = ref<string | null>(null)
 const selectedWeek = ref<string | null>(null)
-const detailTab = ref<'daily' | 'breakdown' | 'cultivation'>('daily')
+const detailTab = ref<'patrol' | 'daily' | 'breakdown' | 'cultivation'>('patrol')
 const sources: Record<string, string> = {
   volleyball_hub: '排球入口',
   volleyball_placement: '排球周赛结算',
@@ -56,9 +57,12 @@ const combatWinRate = computed(() => {
   return Math.round((week.value.combat_successes / week.value.combat_count) * 100)
 })
 const materialIndex = computed(() => buildMaterialIndex(props.catalog?.target_info))
-const cultivationGaps = computed(() =>
-  (report.value?.cultivation?.materials || []).filter(m => m.owned < m.needed).length,
-)
+const cultivation = computed(() => {
+  const current = report.value?.cultivation
+  if (!current || !week.value || current.observed_at < week.value.starts_at || current.observed_at >= week.value.ends_at) return null
+  return current
+})
+const cultivationGaps = computed(() => cultivation.value?.materials.filter(m => m.owned < m.needed).length ?? 0)
 
 const totals = [
   { key: 'stamina_spent', label: '体力消耗', unit: '点' },
@@ -145,86 +149,20 @@ onBeforeUnmount(() => {
         </label>
         <NButton size="small" :loading="loading" @click="load">刷新记录</NButton>
       </div>
-      <p class="bar-note">
-        统计仅包含脚本已确认的资源消耗与执行回执
-        <template v-if="report">
-          · 按 {{ report.timezone }} 每日 {{ String(report.refresh_hour).padStart(2, '0') }}:00 划分游戏日
-        </template>
-      </p>
+      <p v-if="report" class="bar-note">{{ report.timezone }} · 游戏日 {{ String(report.refresh_hour).padStart(2, '0') }}:00 刷新</p>
     </section>
 
     <NAlert v-if="error" type="error">{{ error }}</NAlert>
 
     <template v-if="report && week">
-      <section class="summary-grid">
-        <article class="panel incentive-card">
-          <div class="card-head">
-            <h3>大亨计划激励金</h3>
-            <NTag v-if="incentive" size="small" :bordered="false" :type="incentive.value >= incentive.capacity ? 'success' : 'info'">
-              {{ incentivePercent }}%
-            </NTag>
-          </div>
-          <template v-if="incentive">
-            <div class="amount">
-              <strong>{{ incentive.value.toLocaleString('zh-CN') }}</strong>
-              <span>/ {{ incentive.capacity.toLocaleString('zh-CN') }}</span>
-            </div>
-            <div class="progress-track" role="progressbar" :aria-valuenow="incentive.value" :aria-valuemax="incentive.capacity" aria-label="大亨计划激励金进度">
-              <div class="progress-fill" :style="{ width: incentivePercent + '%' }" />
-            </div>
-            <div class="observation">
-              <span>{{ incentive.value >= incentive.capacity ? '本期已达上限' : '距上限还差 ' + (incentive.capacity - incentive.value).toLocaleString('zh-CN') }}</span>
-              <NButton text size="tiny" type="primary" @click="emit('open', incentive.run_id)">
-                {{ sources[incentive.source] ?? '游戏画面' }} · {{ dateTime(incentive.observed_at) }} ↗
-              </NButton>
-            </div>
-          </template>
-          <p v-else class="helper" style="margin-top:10px">所选周暂无激励金读数。</p>
-        </article>
-
-        <article class="panel kpi-group-card">
-          <div class="card-head"><h3>体力与副本</h3></div>
-          <div class="kpi-row">
-            <div><span>体力消耗</span><strong>{{ week.totals.stamina_spent }}<small>点</small></strong></div>
-            <div><span>副本领奖</span><strong>{{ week.totals.stamina_claims }}<small>次</small></strong></div>
-            <div><span>其中周本</span><strong>{{ week.totals.weekly_claims }}<small>次</small></strong></div>
-          </div>
-        </article>
-
-        <article class="panel kpi-group-card">
-          <div class="card-head"><h3>都市与日常</h3></div>
-          <div class="kpi-row">
-            <div><span>都市活力</span><strong>{{ week.totals.vitality_spent }}<small>点</small></strong></div>
-            <div><span>店长结算</span><strong>{{ week.totals.city_rounds }}<small>轮</small></strong></div>
-            <div><span>羁遇赠礼</span><strong>{{ week.totals.gifts_sent }}<small>份</small></strong></div>
-          </div>
-        </article>
-
-        <article class="panel kpi-group-card">
-          <div class="card-head">
-            <h3>战斗表现</h3>
-            <NTag v-if="combatWinRate != null" size="tiny" :bordered="false" :type="combatWinRate >= 90 ? 'success' : 'warning'">
-              胜率 {{ combatWinRate }}%
-            </NTag>
-          </div>
-          <div class="kpi-row">
-            <div><span>战斗场次</span><strong>{{ week.combat_count }}<small>场</small></strong></div>
-            <div><span>成功战斗</span><strong>{{ week.combat_successes }}<small>场</small></strong></div>
-            <div>
-              <span>平均耗时</span>
-              <strong>{{ week.average_combat_seconds ?? '—' }}<small v-if="week.average_combat_seconds != null">秒</small></strong>
-            </div>
-          </div>
-        </article>
-      </section>
-
       <section class="panel detail-panel">
         <div class="detail-tabs" role="tablist" aria-label="统计明细分类">
+          <button type="button" role="tab" :aria-selected="detailTab === 'patrol'" @click="detailTab = 'patrol'">锄大地素材</button>
           <button type="button" role="tab" :aria-selected="detailTab === 'daily'" @click="detailTab = 'daily'">
-            每日模块与掉落
+            每日执行
           </button>
           <button type="button" role="tab" :aria-selected="detailTab === 'breakdown'" @click="detailTab = 'breakdown'">
-            逐日消耗明细
+            资源与战斗
           </button>
           <button type="button" role="tab" :aria-selected="detailTab === 'cultivation'" @click="detailTab = 'cultivation'">
             培养材料缺口
@@ -232,14 +170,62 @@ onBeforeUnmount(() => {
           </button>
         </div>
 
-        <DailyModuleActivity
-          v-if="detailTab === 'daily'"
+        <PatrolMaterials
+          v-if="detailTab === 'patrol'"
           :days="week.days"
           :today="report.game_date"
           :material-index="materialIndex"
         />
+        <DailyModuleActivity
+          v-else-if="detailTab === 'daily'"
+          :days="week.days"
+          :today="report.game_date"
+        />
 
         <div v-else-if="detailTab === 'breakdown'" class="breakdown-pane">
+          <section class="summary-grid">
+            <article class="incentive-card">
+              <div class="card-head">
+                <h3>大亨计划激励金</h3>
+                <NTag v-if="incentive" size="small" :bordered="false" :type="incentive.value >= incentive.capacity ? 'success' : 'info'">
+                  {{ incentivePercent }}%
+                </NTag>
+              </div>
+              <template v-if="incentive">
+                <div class="amount">
+                  <strong>{{ incentive.value.toLocaleString('zh-CN') }}</strong>
+                  <span>/ {{ incentive.capacity.toLocaleString('zh-CN') }}</span>
+                </div>
+                <div class="progress-track" role="progressbar" :aria-valuenow="incentive.value" :aria-valuemax="incentive.capacity" aria-label="大亨计划激励金进度">
+                  <div class="progress-fill" :style="{ width: incentivePercent + '%' }" />
+                </div>
+                <div class="observation">
+                  <span>{{ incentive.value >= incentive.capacity ? '本期已达上限' : '距上限还差 ' + (incentive.capacity - incentive.value).toLocaleString('zh-CN') }}</span>
+                  <NButton text size="tiny" type="primary" @click="emit('open', incentive.run_id)">
+                    {{ sources[incentive.source] ?? '游戏画面' }} · {{ dateTime(incentive.observed_at) }} ↗
+                  </NButton>
+                </div>
+              </template>
+              <p v-else class="helper" style="margin-top:10px">所选周暂无激励金读数。</p>
+            </article>
+
+            <article class="kpi-group-card">
+              <div class="card-head">
+                <h3>战斗表现</h3>
+                <NTag v-if="combatWinRate != null" size="tiny" :bordered="false" :type="combatWinRate >= 90 ? 'success' : 'warning'">
+                  胜率 {{ combatWinRate }}%
+                </NTag>
+              </div>
+              <div class="kpi-row">
+                <div><span>战斗场次</span><strong>{{ week.combat_count }}<small>场</small></strong></div>
+                <div><span>成功战斗</span><strong>{{ week.combat_successes }}<small>场</small></strong></div>
+                <div>
+                  <span>平均耗时</span>
+                  <strong>{{ week.average_combat_seconds ?? '—' }}<small v-if="week.average_combat_seconds != null">秒</small></strong>
+                </div>
+              </div>
+            </article>
+          </section>
           <div class="table-wrap">
             <table class="breakdown-table">
               <thead>
@@ -268,13 +254,13 @@ onBeforeUnmount(() => {
         </div>
 
         <div v-else-if="detailTab === 'cultivation'" class="cultivation-pane">
-          <template v-if="report.cultivation?.materials?.length">
+          <template v-if="cultivation?.materials.length">
             <div class="cultivation-meta">
-              <span>最近采样 {{ dateTime(report.cultivation.observed_at) }}</span>
-              <span>共 {{ report.cultivation.materials.length }} 项材料 · {{ cultivationGaps }} 项仍有缺口</span>
+              <span>最近采样 {{ dateTime(cultivation.observed_at) }}</span>
+              <span>共 {{ cultivation.materials.length }} 项材料 · {{ cultivationGaps }} 项仍有缺口</span>
             </div>
             <div class="cultivation-grid">
-              <article v-for="mat in report.cultivation.materials" :key="mat.name" class="mat-card" :class="{ done: mat.owned >= mat.needed }">
+              <article v-for="mat in cultivation.materials" :key="mat.name" class="mat-card" :class="{ done: mat.owned >= mat.needed }">
                 <img
                   class="mat-icon"
                   :src="staminaIconUrl(lookupItemIcon(mat.name, materialIndex))"
@@ -302,7 +288,7 @@ onBeforeUnmount(() => {
               </article>
             </div>
           </template>
-          <NEmpty v-else description="暂无当天培养材料采样记录" style="padding:36px 0" />
+          <NEmpty v-else description="所选周没有培养材料采样记录" style="padding:36px 0" />
         </div>
       </section>
     </template>
@@ -341,6 +327,7 @@ onBeforeUnmount(() => {
   color: var(--muted);
 }
 .summary-grid {
+  margin-bottom: 18px;
   display: grid;
   grid-template-columns: repeat(2, minmax(0, 1fr));
   gap: 16px;

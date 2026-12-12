@@ -91,6 +91,20 @@ def empty_totals():
     return dict.fromkeys(TOTAL_KEYS, 0)
 
 
+def patrol_round_summary(record, police):
+    stops = record.get("visited_legs" if police else "visited")
+    visited = len(stops) if isinstance(stops, list) else None
+    total = record.get("total_legs") if police else len(record.get("route_points") or []) or None
+    if total is None and visited and record.get("finished") == "route":
+        total = visited
+    last = stops[-1] if stops and isinstance(stops[-1], str) else None
+    return {
+        "visited": visited, "total": total,
+        "last_stop": last.rsplit("->", 1)[-1] if last else None,
+        "finished": record.get("finished") or None, "revision": record.get("route_revision"),
+    }
+
+
 def activity_summary(db, account, *, now=None, weeks=8):
     now = time.time() if now is None else now
     config = RoutineConfig.model_validate(account.routine_config or {})
@@ -113,6 +127,7 @@ def activity_summary(db, account, *, now=None, weeks=8):
         daily_patrols.setdefault(day_key, {})["v2" if prefix == "v2" else "v1"] = {
             "completed": sum(item.get("finished") == "route" for item in rounds),
             "materials": drops,
+            "rounds": [patrol_round_summary(item, prefix == "v2") for item in rounds],
             "unread": sum(len(item.get("unread") or []) for item in rounds),
             "audited_rows": sum(len(item.get("material_audits") or {}) for item in rounds),
         }

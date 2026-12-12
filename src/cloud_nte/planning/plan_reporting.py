@@ -128,6 +128,8 @@ def module_activity(db, account, summary, config):
         RunEvent.run_id, RunEvent.created_at, event["recorded_at"].as_float(),
         event["index"].as_integer(), event["step"].as_string(), event["module_id"].as_string(),
         event["status"].as_string(), event["verified"].as_boolean(),
+        event["details"]["game_day"].as_string(), event["details"]["route_revision"].as_string(),
+        event["details"]["total_legs"].as_integer(),
         *(event["details"][key].as_integer() for key in fields),
     ).join(Run).where(
         Run.account_id == account.id, RunEvent.created_at >= summary["weeks"][-1]["starts_at"],
@@ -136,7 +138,7 @@ def module_activity(db, account, summary, config):
             event["account_uid"].as_string().is_(None)),
     ).order_by(RunEvent.id))
     seen = set()
-    for run_id, created, recorded, index, kind, module_id, status, verified, *values in rows:
+    for run_id, created, recorded, index, kind, module_id, status, verified, patrol_date, revision, total_legs, *values in rows:
         key = (run_id, index, module_id or kind)
         if kind not in MODULE_LABELS or key in seen:
             continue
@@ -144,6 +146,12 @@ def module_activity(db, account, summary, config):
         day = days.get(game_day(when, config).isoformat()) if when <= summary["as_of"] else None
         if day is None:
             continue
+        # Older journals stored the route length only in the final module receipt.
+        if kind == "overworld_v2" and revision and type(total_legs) is int and total_legs > 0:
+            patrol_day = days.get(patrol_date or day["game_date"], {})
+            for record in patrol_day.get("patrols", {}).get("v2", {}).get("rounds", []):
+                if record["total"] is None and record["revision"] == revision:
+                    record["total"] = total_legs
         seen.add(key)
         item = day["modules"].setdefault(kind, {"name": MODULE_LABELS[kind], "outcomes": {}, "confirmed": {}})
         counts = item["outcomes"]

@@ -73,3 +73,33 @@ def test_daily_statistics_use_account_journals_and_deduplicate_final_steps(clien
 def test_verified_spelling_variants_match_before_feed_deduplication():
     for raw, expected in (("嗨暗掠影", "晦暗掠影"), ("范昧絮语", "茫昧絮语")):
         assert loot_rows([TextHit(raw + " ×2", .95, .1, .4, 0, 0)]) == [(expected, 2)]
+
+
+def test_partial_patrol_uses_the_saved_route_length_and_counts_its_drops_once(client, account):
+    now = time.time()
+    with client.app.state.sessions.begin() as db:
+        owner = db.get(Account, account["id"])
+        date = game_day(now, RoutineConfig.model_validate(owner.routine_config or {})).isoformat()
+        run = Run(account_id=owner.id, task_id="routine_plan", params={}, status="partial")
+        db.add(run)
+        db.flush()
+        visited = [f"营房 {i}->营房 {i + 1}" for i in range(14)] + ["中央东北角->中央西北角"]
+        db.add(OverworldPeriod(account_id=owner.id, game_uid=owner.expected_uid, period="v2:" + date,
+            progress={"rounds": [
+                {"route_revision": "old", "visited_legs": visited, "materials": {"甲硬币": 4104}, "finished": False},
+                {"route_revision": "new", "total_legs": 12, "visited_legs": []},
+                {"route_revision": "unknown", "visited_legs": ["甲->乙"]},
+            ]}))
+        for _ in range(2):
+            db.add(RunEvent(run_id=run.id, created_at=now, message="模块结束", details={
+                "index": 1, "step": "overworld_v2", "status": "partial", "account_uid": owner.expected_uid,
+                "details": {"game_day": date, "total_legs": 17, "route_revision": "old"},
+            }))
+    summary = client.get(f"/api/v1/accounts/{account['id']}/statistics").json()
+    day = next(d for d in summary["weeks"][0]["days"] if d["game_date"] == date)
+    patrol = day["patrols"]["v2"]
+    assert patrol["materials"] == day["material_drops"] == {"甲硬币": 4104}
+    assert patrol["completed"] == 0
+    assert [(r["visited"], r["total"], r["last_stop"]) for r in patrol["rounds"]] == [
+        (15, 17, "中央西北角"), (0, 12, None), (1, None, "乙"),
+    ]
