@@ -1,13 +1,13 @@
 <script setup lang="ts">
-import { computed, ref, watch } from 'vue'
+import { computed, defineAsyncComponent, ref, watch } from 'vue'
 import { NButton, NCheckbox, NInput, NInputNumber, NSelect, NSwitch } from 'naive-ui'
 import { api } from './api'
 import VolleyballRoster from './VolleyballRoster.vue'
-import StaminaConfigEditor from './modules/stamina/StaminaConfigEditor.vue'
 import HeistConfigEditor from './modules/heist/HeistConfigEditor.vue'
 
+const StaminaConfigEditor = defineAsyncComponent(() => import('./modules/stamina/StaminaConfigEditor.vue'))
 const model = defineModel<Record<string, any>>({ required: true })
-const props = defineProps<{ kind: string; catalog: any; accountDefaults?: boolean; help?: { summary: string; description: string } }>()
+const props = defineProps<{ kind: string; catalog: any; accountDefaults?: boolean; previewDay?: number; weeklyFocus?: boolean; help?: { summary: string; description: string } }>()
 const policeTeams = ref<Record<number, string[]>>({})
 watch(() => props.kind === 'overworld_v2' && props.catalog?.accountId, async (id, _, onCleanup) => {
   let current = true
@@ -48,7 +48,7 @@ function addGift() {
       <NCheckbox v-model:checked="model.cloud.redeem_expiring">领取临期礼包</NCheckbox>
       <label v-if="model.cloud.redeem_expiring">领取几天内到期的礼包<NInputNumber v-model:value="model.cloud.expiry_days" :min="1" :max="30"/></label>
     </template>
-    <StaminaConfigEditor v-else-if="kind==='stamina'" v-model="model" :catalog="catalog"/>
+    <StaminaConfigEditor v-else-if="kind==='stamina'" v-model="model" :catalog="catalog" :preview-day="previewDay" :weekly-focus="weeklyFocus"/>
     <template v-else-if="kind==='gifts'">
       <NCheckbox v-model:checked="model.auto_gift_recipients">未指定角色时，逐个为好感度低于 10 级的角色赠礼</NCheckbox>
       <div v-for="(gift,i) in model.gifts" :key="i" class="gift-target">

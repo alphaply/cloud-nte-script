@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
+import { computed, defineAsyncComponent, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { NAlert, NButton, NCheckbox, NCheckboxGroup, NEmpty, NInput, NModal, NSelect, useDialog, useMessage } from 'naive-ui'
 import { api, type Account, type Run } from './api'
 import { cloneData, type ModuleCatalog } from './plans'
@@ -11,11 +11,14 @@ import ModuleIcon from './ModuleIcon.vue'
 import WeekSlotEditor from './WeekSlotEditor.vue'
 import PlanEditor from './PlanEditor.vue'
 
+const WeekModulePlanner = defineAsyncComponent(() => import('./WeekModulePlanner.vue'))
 const props=defineProps<{accounts:Account[];target?:WeekTarget|null}>()
 const emit=defineEmits<{open:[run:Run];compose:[accountId:string];saved:[];dirty:[value:boolean]}>()
 const message=useMessage(), dialog=useDialog()
 const accountId=ref(''), day=ref(1), week=ref<WeekPlan>(), catalog=ref<ModuleCatalog>(), targets=ref<any>()
 const saveError=ref('')
+const batchOpen=ref(false), presetOpen=ref(false)
+const extras=ref<string[]>([])
 const original=ref(''), busy=ref(false), error=ref(''), focusId=ref('')
 const slotEditor=ref<WeekSlot>(), panel=ref<{mode:'account';initialKind?:string}>()
 const copyTargets=ref<number[]|null>(null), moreOpen=ref(false), legacyId=ref('')
@@ -30,6 +33,11 @@ const slots=computed(()=>(week.value?.slots || []).filter(s=>s.weekday===day.val
 const runSlot=computed(()=>week.value?.slots.find(s=>s.id===runId.value))
 const defs=computed(()=>Object.fromEntries((catalog.value?.modules||[]).map(m=>[m.kind,m])))
 const runnable=(s:WeekSlot)=>s.enabled && s.modules.some(m=>m.enabled)
+const daySummary=computed(()=>dayLabels.map((_,i)=>{
+  const active=(week.value?.slots || []).filter(s=>s.weekday===i+1 && runnable(s))
+  const timed=active.filter(s=>s.automatic).length
+  return {count:active.length,timed}
+}))
 let request=0
 watch(dirty,v=>emit('dirty',v))
 function guard(event:BeforeUnloadEvent){if(dirty.value)event.preventDefault()}
@@ -72,6 +80,7 @@ async function load(id:string,target?:WeekTarget|null){
   const token=++request
   accountId.value=id;week.value=undefined;original.value='';error.value='';busy.value=true
   panel.value=undefined;moreOpen.value=false;legacyId.value='';runOpen.value=false;slotEditor.value=undefined;copyTargets.value=null
+  batchOpen.value=false;presetOpen.value=false
   try{
     const [data,modules,choices]=await Promise.all([api<WeekPlan>('/accounts/'+id+'/week-plan'),
       catalog.value||api<ModuleCatalog>('/modules'),targets.value||api('/routine/catalog')])
@@ -129,16 +138,14 @@ function pickCopyPreset(kind:'all'|'workdays'|'weekend'|'clear'){
 }
 function applyDailyWeek(){
   if (!week.value) return
-  const apply = () => {
-    week.value!.slots = createDefaultDailyWeek(week.value!)
-    message.success('已生成七天默认日常，请核对赠礼、清体力和执行时间后保存')
-  }
-  dialog.info({
-    title: '套用默认日常',
-    content: (week.value.slots.length ? '将替换当前七天的时段。' : '') +
-      '周三、周六额外领取即刻落槌收益。请核对清体力和羁遇赠礼配置：未指定关卡时默认先查周本次数，再刷随机界域；未指定赠礼角色时自动跳过好感度 10 级的角色。各天初始为手动执行。',
-    positiveText: '套用到七天', negativeText: '取消', onPositiveClick: apply,
-  })
+  week.value.slots = createDefaultDailyWeek(week.value,extras.value)
+  presetOpen.value=false
+  message.success('已生成七天手动时段，请核对模块和关卡后保存')
+}
+function applyBatch(slots:WeekSlot[]){
+  week.value!.slots=slots
+  batchOpen.value=false
+  message.success('已应用到草稿，保存周计划后生效')
 }
 function fillUniformWeek(){
   if(!week.value)return
@@ -237,7 +244,8 @@ async function estimate(){
       <NSelect v-if="accounts.length>1" :value="accountId" :options="accounts.map(a=>({value:a.id,label:a.name}))" :disabled="busy" aria-label="配置账号" @update:value="switchAccount"/>
       <strong v-else>{{accountName}}</strong><span v-if="week" class="week-zone">{{week.timezone}}</span></div>
       <div class="week-actions">
-        <NButton size="small" :disabled="!week||busy||!!slotEditor" @click="applyDailyWeek">套用默认日常</NButton>
+        <NButton size="small" type="primary" :disabled="!week||busy||!!slotEditor" @click="batchOpen=true">按模块排一周</NButton>
+        <NButton size="small" :disabled="!week||busy||!!slotEditor" @click="extras=[];presetOpen=true">套用默认日常</NButton>
         <NButton size="small" :disabled="!week||busy" @click="panel={mode:'account'}">常用配置</NButton>
         <NButton size="small" :disabled="!week||busy" @click="openArchiveManager">方案存档<template v-if="archives.length"> ({{archives.length}})</template></NButton>
         <NButton size="small" type="primary" secondary :disabled="!activeAccount" @click="emit('compose',accountId)">编排并运行</NButton>
@@ -246,9 +254,31 @@ async function estimate(){
     <p v-if="error" role="alert">{{error}} <NButton @click="load(accountId)">重新加载</NButton></p>
     <p v-else-if="!week" role="status">正在读取周计划…</p>
     <template v-else-if="catalog && targets">
+      <WeekModulePlanner v-if="batchOpen" :week="week" :catalog="catalog" :targets="targets" :account-name="accountName"
+                         @close="batchOpen=false" @apply="applyBatch"/>
+      <NModal v-model:show="presetOpen" preset="card" title="套用默认日常" class="week-modal">
+        <div class="daily-template">
+          <NAlert v-if="week.slots.length" type="warning">这会替换草稿中七天的全部时段。只改个别模块请使用「按模块排一周」。</NAlert>
+          <b>每天 · 手动执行</b>
+          <span>云游戏检查、一咖舍、物流派遣、清体力、异象家具、活跃度奖励</span>
+          <small>清体力沿用账号设置。尚未配置时先检查周本，再用剩余体力刷随机界域。</small>
+          <b>每周几次</b>
+          <span>周三和周六收取即刻落槌收益，周六打排球周赛。</span>
+          <b>可选 · 加入每天的安排</b>
+          <NCheckboxGroup v-model:value="extras">
+            <NCheckbox value="gifts">羁遇赠礼（未指定角色时自动选择）</NCheckbox>
+            <NCheckbox value="bagel">呗果日常（包含发帖与互动）</NCheckbox>
+            <NCheckbox value="overworld_v2">锄大地 v2（警车版）</NCheckbox>
+          </NCheckboxGroup>
+        </div>
+        <template #footer><div class="week-modal-actions"><NButton @click="presetOpen=false">取消</NButton>
+          <NButton type="primary" @click="applyDailyWeek">{{ week.slots.length ? '替换七天草稿' : '套用到七天' }}</NButton></div></template>
+      </NModal>
       <div class="week-strip" role="group" aria-label="选择星期">
         <button v-for="(label,i) in dayLabels" :key="label" :aria-pressed="day===i+1" :aria-label="label" @click="day=i+1;focusId=''">
-          <b>{{label}}</b><small>{{week.slots.filter(s=>s.weekday===i+1).length || '休息'}}<span v-if="week.slots.some(s=>s.weekday===i+1)"> 个时段</span></small>
+          <b>{{label}}</b>
+          <small v-if="daySummary[i].count">{{daySummary[i].count}}<span> 个时段 · </span>{{!daySummary[i].timed ? '手动' : daySummary[i].timed === daySummary[i].count ? '定时' : '混合'}}</small>
+          <small v-else>休息</small>
         </button>
       </div>
       <div class="week-day-heading"><h2>{{dayLabels[day-1]}}<small>{{slots.length ? slots.length + ' 个时段' : '休息日'}}</small></h2><div class="week-actions">
@@ -258,7 +288,7 @@ async function estimate(){
       <WeekSlotEditor v-if="slotEditor" :key="slotEditor.id" :slot="slotEditor" :week="week" :creating="!week.slots.some(s=>s.id===slotEditor?.id)" :catalog="catalog" :targets="targets" :account-name="accountName" @apply="setSlot" @close="slotEditor=undefined" @common="saveCommon"/>
       <div v-if="!slots.length && !slotEditor" class="week-rest">
         <b>这天还没有安排</b>
-        <p>点击「＋ 添加时段」（默认勾选每天）即可开始安排，或一键生成全周通用日常后再微调。</p>
+        <p>用「按模块排一周」选择每天或每周几次，也可以单独添加时段。</p>
         <div class="week-rest-actions">
           <NButton v-if="!week.slots.length" secondary @click="fillUniformWeek">一键生成每日通用日常</NButton>
           <NButton type="primary" @click="slotEditor=createSlot(week,day)">＋ 添加时段</NButton>
@@ -283,7 +313,7 @@ async function estimate(){
       <button v-if="week.more.length" class="week-more" @click="showMore">更多 · 手动清单与高级规则 ›</button>
       <p v-if="saveError" role="alert">保存失败 · {{saveError}}</p>
       <div v-if="dirty" class="week-save-bar">
-        <span class="week-save-notice">有未保存的修改（保存后定时规则与执行记录才会更新）</span>
+        <span class="week-save-notice">未保存 · 已安排 {{ daySummary.filter(d=>d.count).length }} 天，定时 {{ daySummary.reduce((n,d)=>n+d.timed,0) }} 个时段</span>
         <NButton :disabled="busy" @click="load(accountId)">放弃修改</NButton>
         <NButton type="primary" :loading="busy" :disabled="!!slotEditor" @click="save">保存周计划</NButton>
       </div>
@@ -344,6 +374,9 @@ async function estimate(){
   </div>
 </template>
 <style>
+.daily-template,.daily-template .n-checkbox-group { display:grid; gap:10px; }
+.daily-template small { color:var(--muted); }
+.week-account-bar .week-actions { flex-wrap:wrap; gap:8px; }
 .week-workspace {
   color: var(--text);
   width: 100%;
@@ -821,10 +854,6 @@ async function estimate(){
     justify-items: center;
   }
 
-  .week-strip small span {
-    display: none;
-  }
-
   .week-strip small {
     font-size: 11px;
   }
@@ -900,5 +929,11 @@ async function estimate(){
   .week-run-list small {
     overflow-wrap: anywhere;
   }
+}
+@media (max-width: 1070px) {
+  .week-strip small span { display:none; }
+}
+@media (max-width: 370px) {
+  .week-strip small { font-size:10px; }
 }
 </style>

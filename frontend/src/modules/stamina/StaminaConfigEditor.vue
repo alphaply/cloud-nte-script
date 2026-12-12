@@ -1,20 +1,23 @@
 <script setup lang="ts">
 import { computed, ref, watch } from 'vue'
-import { NButton, NCheckbox, NInput, NInputNumber, NSelect, NTag } from 'naive-ui'
+import { NButton, NCheckbox, NInputNumber, NSelect, NTag } from 'naive-ui'
 import CombatTeamSelect from '../../CombatTeamSelect.vue'
 import { api, type FarmTarget } from '../../api'
 import {
   fallbackStaminaIcon,
   lookupItemIcon,
   staminaIconUrl,
-  type CatalogEntry,
   type CatalogMaterial,
 } from '../../staminaIcons'
 
-type Entry = CatalogEntry & { category: FarmTarget['category'] }
+import StaminaPicker from './StaminaPicker.vue'
+import { addTarget, matchesTarget, type Entry } from './targets'
 type Gap = { name: string; owned: number; needed: number; source?: FarmTarget; acquisition_text?: string[]; source_reason?: string }
 type Reading = { value: number | null; observed_at: number | null }
 type Preview = {
+  weekday: number
+  confirmed_weekly: number
+  weekly_pending?: boolean
   current: string
   next: string
   stop: string
@@ -24,6 +27,7 @@ type Preview = {
     cost: number | null
     portions: number
     planned_portions: number
+    pending?: boolean
     status: string | null
     materials: CatalogMaterial[]
   }[]
@@ -31,56 +35,58 @@ type Preview = {
   resources?: Record<string, Reading>
 }
 
-const props = defineProps<{ catalog?: { accountId?: string; target_info?: Record<string, Record<string, Entry>> } }>()
+const props = defineProps<{ previewDay?: number; weeklyFocus?: boolean; catalog?: { accountId?: string; target_info?: Record<string, Record<string, Entry>> } }>()
 const model = defineModel<Record<string, any>>({ required: true })
-const search = ref('')
+const group = ref(props.weeklyFocus ? 'weekly' : 'all')
+const expanded = ref(0)
+const previewDay = ref<number | null>(props.previewDay ?? null)
 const forecast = ref<Preview>()
 const previewError = ref('')
 
 const entries = computed<Entry[]>(() =>
   Object.values(props.catalog?.target_info || {}).flatMap(group => Object.values(group)),
 )
-const groups = [
-  { name: '异象界域', id: 'domain' },
-  { name: '异象追猎', id: 'hunter' },
-  { name: '异象巡礼', id: 'weekly' },
-]
 const days = ['一', '二', '三', '四', '五', '六', '日']
 const list = computed<FarmTarget[]>(() => model.value.default_targets || [])
 const cultivation = computed(() => model.value.prefer_game_cultivation !== false)
 const fallback = computed(() => model.value.after_cultivation === 'list')
 const weekly = computed(() => model.value.weekly || {})
 const materials = computed(() => new Map(entries.value.flatMap(entry => entry.materials.map(item => [item.name, item] as const))))
-const find = (t: FarmTarget) =>
-  entries.value.find(
-    e =>
-      e.category === t.category &&
-      (e.name === t.target_name ||
-        e.aliases.includes(t.target_name || '') ||
-        (!t.target_name && ['coins', 'arc_exp', 'character_exp'].includes(t.category))),
-  )
+const find = (t: FarmTarget) => entries.value.find(e => matchesTarget(e,t))
+const showWeekly = computed(() => model.value.auto_weekly_first || cultivation.value || props.weeklyFocus ||
+  weekly.value.targets?.length || list.value.some(t => t.category === 'weekly'))
+const summary = computed(() => {
+  const f = forecast.value
+  if (!f || cultivation.value || model.value.auto_weekly_first || !f.items.length) return ''
+  const used = f.items.reduce((sum,item) => sum + (item.cost ?? 0), 0)
+  const balance = f.resources?.stamina?.value
+  if (f.weekly_pending) return '巡礼次数待核对 · 后续用量待定'
+  if (balance == null) return '按预算最多用 ' + used + ' · 体力待读取'
+  return (model.value.clear_remaining ? '加刷前' : '预计') + '用 ' + used + ' · 剩 ' + Math.max(0,balance-used)
+})
+function pickWeekly() {
+  model.value.auto_weekly_first = false
+  model.value.prefer_game_cultivation = false
+  group.value = 'weekly'
+}
 const remainingOptions = computed(() =>
   entries.value.filter(e => e.runnable && e.category !== 'weekly').map(e => ({ label: e.name, value: e.id })),
 )
 
-function matches(id: string) {
-  const term = search.value.trim().toLowerCase()
-  return entries.value.filter(
-    e =>
-      (['weekly', 'hunter'].includes(e.category) ? e.category : 'domain') === id &&
-      [e.name, e.entrance, ...e.aliases, ...e.materials.map(m => m.name)].join(' ').toLowerCase().includes(term),
-  )
-}
-function add(e: Entry) {
-  if (e.runnable && list.value.length < 20) {
-    model.value.default_targets = [...list.value, { category: e.category, target_name: e.name, stage: 1, runs: 1 }]
-  }
+function add(entry: Entry) {
+  model.value.default_targets = addTarget(list.value, entry)
+  expanded.value = list.value.findIndex(t => matchesTarget(entry,t))
 }
 function move(i: number, by: number) {
   const rows = [...list.value]
   const [row] = rows.splice(i, 1)
   rows.splice(i + by, 0, row!)
   model.value.default_targets = rows
+  expanded.value = i + by
+}
+function remove(index: number) {
+  model.value.default_targets = list.value.filter((_, i) => i !== index)
+  expanded.value = Math.min(index, list.value.length - 1)
 }
 function weekday(d: number) {
   const current: number[] = weekly.value.weekdays ?? [1, 2, 3, 4, 5, 6, 7]
@@ -97,15 +103,16 @@ const icon = (id?: string) => staminaIconUrl(id)
 const dateLabel = (value: number) => new Date(value * 1000).toLocaleString()
 
 watch(
-  () => [props.catalog?.accountId, JSON.stringify(model.value)],
-  ([id], _, cleanup) => {
+  () => [props.catalog?.accountId, JSON.stringify(model.value), previewDay.value] as const,
+  ([id, , day], _, cleanup) => {
     forecast.value = undefined
     previewError.value = ''
     if (!id) return
     let active = true
     const timer = setTimeout(async () => {
       try {
-        const value = await api<Preview>('/accounts/' + id + '/stamina-preview', 'POST', model.value)
+        const path = '/accounts/' + id + '/stamina-preview' + (day ? '?weekday=' + day : '')
+        const value = await api<Preview>(path, 'POST', model.value)
         if (active) forecast.value = value
       } catch {
         if (active) previewError.value = '暂时无法读取账号预览'
@@ -123,13 +130,26 @@ watch(
 <template>
   <div class="stamina-settings">
     <div class="modes" aria-label="执行模式">
-      <button v-for="(text, i) in ['按培养目标', '固定副本清单', '周本优先 · 随机界域']" :key="text" type="button" :aria-pressed="i === (model.auto_weekly_first ? 2 : cultivation ? 0 : 1)" @click="model.auto_weekly_first = i === 2; model.prefer_game_cultivation = i === 0">
+      <button v-for="(text, i) in ['跟随培养', '指定材料与关卡', '周本优先 · 随机']" :key="text" type="button" :aria-pressed="i === (model.auto_weekly_first ? 2 : cultivation ? 0 : 1)" @click="model.auto_weekly_first = i === 2; model.prefer_game_cultivation = i === 0">
         {{ text }}
       </button>
     </div>
 
-    <p v-if="model.auto_weekly_first">运行时核对本周巡礼次数。优先刷随机周本，剩余体力用于随机界域。</p>
-    <section v-else-if="cultivation" class="cultivation-box">
+    <div class="budget">
+      <div class="field-grid">
+        <label>本次最多用<NInputNumber v-model:value="model.stamina_budget" :min="0" :max="3000" :precision="0" :input-props="{ 'aria-label':'本次最多用' }"/></label>
+        <label>至少保留体力<NInputNumber v-model:value="model.stamina_reserve" :min="0" :max="3000" :precision="0" :input-props="{ 'aria-label':'至少保留体力' }"/></label>
+      </div>
+      <div class="budget-result" aria-live="polite">
+        <strong>{{ summary || (forecast?.resources?.stamina?.value != null ? '最近体力 ' + forecast.resources.stamina.value : '按实际体力核对') }}</strong>
+        <small>{{ forecast?.resources?.stamina?.observed_at ? dateLabel(forecast.resources.stamina.observed_at) : '周本与普通本共用预算' }}</small>
+      </div>
+    </div>
+    <div v-if="model.auto_weekly_first || (weeklyFocus && cultivation)" class="mode-info">
+      <p>{{ model.auto_weekly_first ? '运行时优先刷随机周本，剩余体力刷随机界域。' : '按培养缺口选择关卡，巡礼使用下方的星期和限额。' }}</p>
+      <NButton size="small" secondary type="primary" @click="pickWeekly">改为指定周本和后续关卡</NButton>
+    </div>
+    <section v-if="cultivation && !model.auto_weekly_first" class="cultivation-box">
       <div class="cultivation-head">
         <h3>{{ forecast?.snapshot?.character || '培养角色待读取' }}</h3>
         <small v-if="forecast?.snapshot?.observed_at">最近观察 {{ dateLabel(forecast.snapshot.observed_at) }}</small>
@@ -170,9 +190,9 @@ watch(
       <div class="col-box">
         <h3>{{ cultivation ? '后备清单' : '已选计划' }} · 按优先级</h3>
         <p v-if="weekly.targets?.length"><small>旧计划中的巡礼优先项 · {{ weekly.targets.join('、') }}</small></p>
-        <p v-if="!list.length" class="empty-note">{{ cultivation ? '尚未添加后备副本（将自动刷取培养计划推荐空幕）' : '尚未添加副本，请从右侧挑选' }}</p>
+        <p v-if="!list.length" class="empty-note">{{ cultivation ? '尚未添加后备副本（将自动刷取培养计划推荐空幕）' : '搜索材料或关卡，添加后按顺序执行' }}</p>
         <div v-if="list.length" class="selected-scroll">
-          <article v-for="(t, i) in list" :key="i" class="selected-card">
+          <article v-for="(t, i) in list" :key="i + t.category + t.target_name" class="selected-card" :class="{ folded:expanded !== i }">
             <div class="row">
               <img class="dungeon-thumb" :src="icon(find(t)?.icon || t.category)" :alt="find(t)?.name || t.target_name || ''" @error="fallbackStaminaIcon" />
               <div class="entry-main">
@@ -180,9 +200,12 @@ watch(
                   <b>{{ find(t)?.name || t.target_name || '旧位置 ' + t.stage }}</b>
                   <span v-if="find(t)" class="cost-badge">{{ find(t)?.stamina_cost }} 体力</span>
                 </div>
-                <small v-if="find(t)">{{ find(t)?.entrance }}</small>
-                <small v-else>历史配置，对应目标待核对</small>
+                <small v-if="find(t) && find(t)?.entrance !== find(t)?.name">{{ find(t)?.entrance }}</small>
+                <small v-else-if="!find(t)">历史配置，对应目标待核对</small>
               </div>
+              <button type="button" class="mobile-edit" :aria-expanded="expanded === i" @click="expanded = expanded === i ? -1 : i">
+                {{ t.runs }} 份 · {{ expanded === i ? '收起' : '编辑' }}
+              </button>
             </div>
             <div v-if="find(t)?.materials?.length" class="material-pills">
               <span v-for="item in find(t)?.materials" :key="item.id" class="material-pill" :class="{ common: item.common }">
@@ -191,62 +214,33 @@ watch(
               </span>
             </div>
             <div class="selected-footer">
-              <label class="runs-field"><span>领奖份数</span><NInputNumber v-model:value="t.runs" size="small" :min="1" :max="50" /></label>
+              <label class="runs-field"><span>领奖份数</span><NInputNumber v-model:value="t.runs" size="small" :min="1" :max="50" :precision="0" :input-props="{ 'aria-label':(find(t)?.name || t.target_name) + '领奖份数' }" /></label>
               <div class="actions">
                 <NButton size="tiny" quaternary :disabled="!i" @click="move(i, -1)">上移</NButton>
                 <NButton size="tiny" quaternary :disabled="i + 1 === list.length" @click="move(i, 1)">下移</NButton>
-                <NButton size="tiny" quaternary type="error" @click="model.default_targets = list.filter((_, j) => j !== i)">移除</NButton>
+                <NButton size="tiny" quaternary type="error" @click="remove(i)">移除</NButton>
               </div>
             </div>
           </article>
         </div>
       </div>
 
-      <div class="col-box">
-        <h3>可添加副本与掉落物</h3>
-        <NInput v-model:value="search" clearable placeholder="搜索副本名称、掉落材料或入口" :input-props="{ 'aria-label': '搜索副本名称、材料或入口' }" />
-        <div class="catalog-scroll">
-          <details v-for="group in groups" :key="group.id" :open="!!search || group.id === 'domain'">
-            <summary>{{ group.name }} · {{ matches(group.id).length }}</summary>
-            <div v-for="e in matches(group.id)" :key="e.id" class="candidate">
-              <div class="row">
-                <img class="dungeon-thumb" :src="icon(e.icon)" :alt="e.name" @error="fallbackStaminaIcon" />
-                <div class="entry-main">
-                  <div class="entry-title">
-                    <b>{{ e.name }}</b>
-                    <span class="cost-badge">{{ e.stamina_cost }} 体力</span>
-                    <span v-if="e.supports_double" class="double-badge">双倍</span>
-                  </div>
-                  <small>{{ e.entrance }}</small>
-                </div>
-                <NButton size="tiny" secondary type="primary" :disabled="!e.runnable || list.length >= 20" :aria-label="'添加' + e.name" @click="add(e)">＋ 添加</NButton>
-              </div>
-              <div class="material-pills">
-                <span v-for="item in e.materials" :key="item.id" class="material-pill" :class="{ common: item.common }">
-                  <img :src="icon(item.icon)" :alt="item.name" @error="fallbackStaminaIcon" />
-                  {{ item.name }}
-                </span>
-              </div>
-            </div>
-          </details>
-        </div>
-      </div>
+      <StaminaPicker v-model:group="group" :account-id="catalog?.accountId" :entries="entries"
+                     :selected="list" :legacy="weekly.targets || []" @add="add"/>
     </section>
 
-    <div class="field-grid">
-      <label>本次体力硬上限<NInputNumber v-model:value="model.stamina_budget" :min="0" :max="3000" /></label>
-      <label>至少保留体力<NInputNumber v-model:value="model.stamina_reserve" :min="0" :max="3000" /></label>
-    </div>
-    <NCheckbox v-model:checked="model.prefer_double_claim">普通本允许双倍消耗领取两份</NCheckbox>
-
-    <details class="sub-details">
-      <summary>巡礼 · 星期与次数</summary>
+    <NCheckbox v-if="model.auto_weekly_first || cultivation || !list.length || list.some(t=>find(t)?.supports_double)" v-model:checked="model.prefer_double_claim">
+      普通本优先双倍领奖（一次领两份，消耗两份体力）
+    </NCheckbox>
+    <details v-if="showWeekly" class="sub-details" :open="!!(weeklyFocus || model.auto_weekly_first || weekly.targets?.length || list.some(t=>t.category==='weekly'))">
+      <summary>异象巡礼 · 每周最多 {{ weekly.weekly_limit ?? 3 }} 份，每次最多 {{ weekly.max_rewards ?? 3 }} 份</summary>
+      <small>仅在清体力已安排的游戏日内生效。本周已确认领取 {{ forecast?.confirmed_weekly ?? '—' }} 份，游戏剩余 {{ forecast?.resources?.weekly_remaining?.value ?? '待读取' }}。</small>
       <div class="weekly-days">
         <NCheckbox v-for="(day, i) in days" :key="day" :checked="(weekly.weekdays || [1, 2, 3, 4, 5, 6, 7]).includes(i + 1)" @update:checked="weekday(i + 1)">周{{ day }}</NCheckbox>
       </div>
       <div class="field-grid">
         <label>每周上限<NInputNumber :value="weekly.weekly_limit ?? 3" :min="0" :max="3" @update:value="v => setWeekly({ weekly_limit: v ?? 3 })" /></label>
-        <label>每轮上限<NInputNumber :value="weekly.max_rewards ?? 3" :min="1" :max="3" @update:value="v => setWeekly({ max_rewards: v ?? 3 })" /></label>
+        <label>每次上限<NInputNumber :value="weekly.max_rewards ?? 3" :min="1" :max="3" @update:value="v => setWeekly({ max_rewards: v ?? 3 })" /></label>
       </div>
       <label v-if="weekly.targets?.length">
         已保存的优先巡礼
@@ -255,7 +249,15 @@ watch(
     </details>
 
     <section class="forecast" aria-live="polite">
-      <h3>执行预览</h3>
+      <div class="forecast-title">
+        <h3>执行预览</h3>
+        <label v-if="showWeekly">模拟游戏日
+          <NSelect :value="previewDay" size="small" :options="days.map((d,i)=>({label:'周'+d,value:i+1}))"
+                   :placeholder="forecast ? '今天 · 周'+days[forecast.weekday-1] : '今天'" clearable aria-label="预览游戏日" @update:value="v=>previewDay=v"/>
+        </label>
+      </div>
+      <p v-if="forecast?.weekly_pending" class="pending">执行时先核对本周剩余次数。若仍未读清，将保留体力并结束本次清体力。</p>
+      <small v-if="previewDay && showWeekly">使用本周记录试算，切换星期不会修改执行安排。</small>
       <p><b>本次</b>　{{ forecast?.current || previewError || '正在读取计划' }}</p>
       <p><b>接着</b>　{{ forecast?.next || '—' }}</p>
       <small v-if="forecast?.resources?.stamina?.observed_at">体力最近读数 {{ forecast.resources.stamina.value ?? '待读取' }} · {{ dateLabel(forecast.resources.stamina.observed_at) }}</small>
@@ -264,7 +266,7 @@ watch(
         <img class="dungeon-thumb" :src="icon(item.icon)" :alt="item.name" @error="fallbackStaminaIcon" />
         <div class="entry-main">
           <div>
-            <b>{{ item.name }}</b> · 预计 {{ item.planned_portions }} / {{ item.portions }} 份
+            <b>{{ item.name }}</b> · <span v-if="item.pending">待核对</span><span v-else>预计 {{ item.planned_portions }} / {{ item.portions }} 份</span>
             <span v-if="item.planned_portions"> · {{ item.cost }} 体力</span>
           </div>
           <div v-if="item.materials?.length" class="material-pills">
@@ -295,6 +297,10 @@ watch(
         </label>
       </div>
     </details>
+    <div class="mobile-budget" aria-live="polite">
+      <b>{{ summary || (forecast?.resources?.stamina?.value != null ? '最近体力 ' + forecast.resources.stamina.value : '按实际体力核对') }}</b>
+      <span>上限 {{ model.stamina_budget }} · 保留 {{ model.stamina_reserve }}</span>
+    </div>
   </div>
 </template>
 
@@ -508,21 +514,14 @@ watch(
 .runs-field :deep(.n-input-number) {
   width: 104px;
 }
-.catalog-scroll {
-  max-height: 460px;
-  overflow-y: auto;
-  border: 1px solid var(--border);
-  border-radius: 10px;
-  padding: 6px 10px;
-  background: var(--surface);
-}
-.candidate {
-  padding: 10px 0;
-  border-bottom: 1px solid var(--border);
-}
-.candidate:last-child {
-  border-bottom: 0;
-}
+.budget,.mode-info,.forecast-title,.forecast-title label { display:flex; align-items:center; gap:12px; justify-content:space-between; flex-wrap:wrap; }
+.budget { position:sticky; top:0; z-index:3; background:var(--surface); padding:8px 0; border-bottom:1px solid var(--border); }
+.budget .field-grid { flex:1; min-width:min(100%,280px); max-width:440px; }
+.budget-result strong { color:var(--accent); font-size:15px; }
+.mode-info p { margin:0; font-size:13px; color:var(--text-secondary); }
+.forecast-title label { flex-wrap:nowrap; font-size:13px; }
+.forecast-title .n-select { width:134px; }
+.pending { color:var(--warning-text); }
 .field-grid {
   display: grid;
   grid-template-columns: repeat(2, minmax(0, 1fr));
@@ -577,9 +576,27 @@ summary {
   gap: 12px;
   margin-top: 8px;
 }
+.mobile-edit,.mobile-budget { display:none; }
 @container (max-width: 600px) {
+  .mobile-budget {
+    display:flex; justify-content:space-between; flex-wrap:wrap; gap:4px;
+    color:var(--text-secondary); background:var(--surface); border-top:1px solid var(--border);
+    font-size:12px; position:sticky; bottom:0; padding:11px 0; z-index:4;
+  }
+  .mobile-budget b { color:var(--accent); }
+  .mobile-edit {
+    display:block; background:var(--accent-soft); color:var(--accent); font-size:12px;
+    padding:9px 6px; border:0; border-radius:7px;
+  }
+  .folded .material-pills,.folded .selected-footer,.folded .entry-main small { display:none; }
+  .selected-card { padding:9px; }
+  .selected-footer,.actions { gap:4px; }
+  .budget { position:static; gap:8px; }
+  .budget-result { display:none; }
+  .modes button { padding:7px 2px; font-size:12px; }
+  .selected-scroll { max-height:285px; }
   .columns {
-    grid-template-columns: 1fr;
+    grid-template-columns:minmax(0,1fr);
   }
 }
 </style>

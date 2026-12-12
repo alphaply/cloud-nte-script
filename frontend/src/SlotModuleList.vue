@@ -1,6 +1,9 @@
 <script setup lang="ts">
 import { computed, ref } from 'vue'
-import { NButton, NInput, NTag, useMessage } from 'naive-ui'
+import { NButton, NTag, useMessage } from 'naive-ui'
+import ModuleFilter from './ModuleFilter.vue'
+import { gameWeekday } from './weekModules'
+import { filterModules, frequencyHint, type ModuleFrequency } from './moduleFrequency'
 import { cloneData, instanceId, type ModuleCatalog, type ModuleDefinition, type ModuleInstance } from './plans'
 import { moduleSummary, type WeekPlan, type WeekSlot } from './weekPlan'
 import WeekModules from './WeekModules.vue'
@@ -18,6 +21,7 @@ const message = useMessage()
 
 const modal = ref<{ mode: 'add' | 'edit'; def?: ModuleDefinition; module?: ModuleInstance } | null>(null)
 const candidateSearch = ref('')
+const group = ref<ModuleFrequency>('all')
 const dragId = ref<string | null>(null)
 const dragOverId = ref<string | null>(null)
 
@@ -30,21 +34,13 @@ const configuredKinds = computed(() => new Set(configured.value.map(m => m.kind)
 const allCandidates = computed(() =>
   props.catalog.modules.filter(def => !configuredKinds.value.has(def.kind)),
 )
-const filteredCandidates = computed(() => {
-  const q = candidateSearch.value.trim().toLowerCase()
-  if (!q) return allCandidates.value
-  return allCandidates.value.filter(def => {
-    const text = `${def.name} ${def.help?.summary || ''} ${def.notice || ''} ${def.requirement || ''}`.toLowerCase()
-    return text.includes(q)
-  })
-})
+const filteredCandidates = computed(() => filterModules(allCandidates.value, group.value, candidateSearch.value))
 
 function syncConfiguredOrder(nextConfigured: ModuleInstance[]) {
-  // Keep cloud_check ahead of in-game modules as required by the backend planner schema.
-  const cloud = nextConfigured.filter(m => m.kind === 'cloud_check')
-  const game = nextConfigured.filter(m => m.kind !== 'cloud_check')
-  const disabledResidue = props.slot.modules.filter(m => !m.enabled)
-  props.slot.modules = [...cloud, ...game, ...disabledResidue]
+  // Keep disabled entries in place too. The server checks cloud_check order even when disabled.
+  const ordered = [...nextConfigured.filter(m => m.kind === 'cloud_check'), ...nextConfigured.filter(m => m.kind !== 'cloud_check')]
+  let index = 0
+  props.slot.modules = props.slot.modules.map(m => m.enabled ? ordered[index++] : m)
 }
 
 function defaultParamsFor(def: ModuleDefinition): Record<string, any> {
@@ -53,23 +49,24 @@ function defaultParamsFor(def: ModuleDefinition): Record<string, any> {
 }
 
 function addConfiguredModule(def: ModuleDefinition, params: Record<string, any>) {
-  if (configured.value.length >= 50) {
+  const previous = props.slot.modules.find(m => m.kind === def.kind && !m.enabled)
+  if (previous) {
+    previous.enabled = true
+    previous.params = cloneData(params)
+    return true
+  }
+  if (props.slot.modules.length >= 50) {
     message.warning('每个时段最多配置 50 项模块')
     return false
   }
-  const cleanSlots = props.slot.modules.filter(m => m.kind !== def.kind || m.enabled)
   const item: ModuleInstance = {
     id: instanceId(),
     kind: def.kind,
     enabled: true,
     params: cloneData(params),
   }
-  const activeOnly = cleanSlots.filter(m => m.enabled)
-  const nextActive = def.kind === 'cloud_check' ? [item, ...activeOnly] : [...activeOnly, item]
-  const rest = cleanSlots.filter(m => !m.enabled)
-  const cloud = nextActive.filter(m => m.kind === 'cloud_check')
-  const game = nextActive.filter(m => m.kind !== 'cloud_check')
-  props.slot.modules = [...cloud, ...game, ...rest]
+  if (def.kind === 'cloud_check') props.slot.modules.unshift(item)
+  else props.slot.modules.push(item)
   return true
 }
 
@@ -255,13 +252,7 @@ function handleModalApply(kind: string, params: Record<string, any>) {
           <h4>待选模块</h4>
           <NTag size="small" :bordered="false">{{ allCandidates.length }} 项</NTag>
         </div>
-        <NInput
-          v-model:value="candidateSearch"
-          size="small"
-          clearable
-          placeholder="搜索模块名称或说明…"
-          :input-props="{ 'aria-label': '搜索待选模块' }"
-        />
+        <ModuleFilter v-model:group="group" v-model:search="candidateSearch"/>
       </header>
 
       <div v-if="!allCandidates.length" class="col-empty quiet">
@@ -271,7 +262,7 @@ function handleModalApply(kind: string, params: Record<string, any>) {
 
       <div v-else-if="!filteredCandidates.length" class="col-empty quiet">
         <strong>无匹配结果</strong>
-        <p>没有找到包含「{{ candidateSearch.trim() }}」的待选模块。</p>
+        <p>{{ candidateSearch.trim() ? '没有匹配的待选模块' : '此分类的模块均已添加' }}</p>
       </div>
 
       <ul v-else class="candidate-list">
@@ -286,7 +277,7 @@ function handleModalApply(kind: string, params: Record<string, any>) {
             <div class="candidate-title">
               <strong>{{ def.name }}</strong>
             </div>
-            <small>{{ def.help?.summary || def.notice || def.requirement }}</small>
+            <small>{{ frequencyHint(def.kind, group) || def.help?.summary || def.notice || def.requirement }}</small>
           </div>
           <NButton
             size="small"
@@ -306,9 +297,11 @@ function handleModalApply(kind: string, params: Record<string, any>) {
   <WeekModules
     v-if="modal"
     :mode="modal.mode"
-    :module="modal.module"
+    :module="modal.module ?? slot.modules.find(m => m.kind === modal?.def?.kind && !m.enabled)"
     :initial-kind="modal.def?.kind"
     :slot-name="slot.name"
+    :initial-group="/周本|巡礼/.test(candidateSearch) ? 'weekly' : group"
+    :preview-day="gameWeekday(slot)"
     :account-name="accountName"
     :week="week"
     :catalog="catalog"

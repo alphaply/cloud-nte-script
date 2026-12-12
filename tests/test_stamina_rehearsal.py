@@ -210,6 +210,46 @@ def test_draft_preview_retains_unsupported_rows_and_uses_remaining_budget():
     assert coins["planned_portions"] == 3 and coins["cost"] == 120
 
 
+def test_draft_preview_distinguishes_unknown_weekly_allowance_and_known_zero():
+    config = RoutineConfig(
+        prefer_game_cultivation=False, stamina_budget=200, stamina_reserve=40,
+        weekly={"weekdays": [3, 6], "weekly_limit": 2, "max_rewards": 1},
+        default_targets=[
+            {"category": "weekly", "target_name": "贵腐巢母", "runs": 3},
+            {"category": "coins", "target_name": "硬币记", "runs": 5},
+        ],
+    )
+    balance = {"stamina": {"value": 190}}
+    pending = preview(config, None, resources=balance, weekday=3)
+    assert pending["weekly_pending"] and all(row["pending"] for row in pending["items"])
+    assert not any(row["planned_portions"] for row in pending["items"])
+    for skip in (
+        preview(config, None, resources=balance, weekday=1),
+        preview(config, None, resources=balance, weekday=3, confirmed_weekly=2),
+        preview(config, None, resources={**balance, "weekly_remaining": {"value": 0}}, weekday=6),
+    ):
+        assert not skip["weekly_pending"]
+        assert [row["planned_portions"] for row in skip["items"]] == [0, 3]
+    capped = preview(config, None, resources={**balance, "weekly_remaining": {"value": 3}}, weekday=6)
+    assert [row["cost"] for row in capped["items"]] == [60, 80]
+
+
+def test_preview_simulated_day_is_validated_and_does_not_save(client, account):
+    path = f"/api/v1/accounts/{account['id']}"
+    original = client.get(path + "/week-plan").json()
+    payload = {"auto_weekly_first": True, "weekly": {"weekdays": [6]}}
+    route = path + "/stamina-preview"
+    assert client.post(route, json=payload).is_success
+    assert client.post(route + "?weekday=0", json=payload).status_code == 422
+    assert client.post(route + "?weekday=8", json=payload).status_code == 422
+    friday = client.post(route + "?weekday=5", json=payload).json()
+    saturday = client.post(route + "?weekday=6", json=payload).json()
+    assert friday["weekday"] == 5 and not friday["weekly_pending"]
+    assert saturday["weekday"] == 6 and saturday["weekly_pending"]
+    assert saturday["confirmed_weekly"] == 0
+    assert client.get(path + "/week-plan").json() == original
+
+
 def test_preview_unlocks_weekly_cultivation_and_recommended_console_fallback():
     weekly_snapshot = {
         "state": "configured",

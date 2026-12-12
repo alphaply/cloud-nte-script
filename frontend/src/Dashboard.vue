@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
+import { computed, defineAsyncComponent, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { NAlert, NButton, NEmpty, NForm, NFormItem, NInput, NInputNumber, NModal, NSelect, NSwitch, NTag, useMessage, useDialog } from 'naive-ui'
 import { api, bootstrapShare, shareId, defaults, statusLabels, timeLabel, type Account, type AuthStatus, type Run, type RunPage, type RunSummary, type Schedule, type Task, type QueueStats } from './api'
 import ReadOnlyPreview from './ReadOnlyPreview.vue'
@@ -10,7 +10,6 @@ import ScheduleEditor, { type ScheduleBody } from './ScheduleEditor.vue'
 import { commonTasks } from './taskOptions'
 import { scheduleLabel } from './schedule'
 import CloudQueue from './QueueStats.vue'
-import WeekPlanner from './WeekPlanner.vue'
 import RunComposer from './RunComposer.vue'
 import type { WeekPlan, WeekTarget } from './weekPlan'
 import type { ModuleCatalog } from './plans'
@@ -29,6 +28,7 @@ import AccountShare from './AccountShare.vue'
 import ThemePicker from './ThemePicker.vue'
 import { fallbackStaminaIcon, staminaIconUrl, type CatalogEntry } from './staminaIcons'
 
+const WeekPlanner = defineAsyncComponent(() => import('./WeekPlanner.vue'))
 const message = useMessage(), dialog = useDialog()
 const authenticated = ref(false), booting = ref(true), token = ref(''), busy = ref(false)
 const authRequired = ref(true), shareTarget = ref<Account | null>(null), bootError = ref('')

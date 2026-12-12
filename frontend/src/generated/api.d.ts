@@ -2791,7 +2791,9 @@ export interface operations {
     };
     stamina_preview_api_v1_accounts__account_id__stamina_preview_post: {
         parameters: {
-            query?: never;
+            query?: {
+                weekday?: number | null;
+            };
             header?: never;
             path: {
                 account_id: string;

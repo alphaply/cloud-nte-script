@@ -1,6 +1,8 @@
 <script setup lang="ts">
 import { computed, ref, watch } from 'vue'
-import { NAlert, NButton, NInput, NModal, NSelect, useDialog, useMessage } from 'naive-ui'
+import { NAlert, NButton, NModal, NSelect, useDialog, useMessage } from 'naive-ui'
+import ModuleFilter from './ModuleFilter.vue'
+import { filterModules, frequencyHint, type ModuleFrequency } from './moduleFrequency'
 import { cloneData, type ModuleCatalog, type ModuleDefinition, type ModuleInstance } from './plans'
 import { TIMEZONE_OPTIONS } from './theme'
 import type { WeekPlan } from './weekPlan'
@@ -16,6 +18,9 @@ const props = defineProps<{
   module?: ModuleInstance
   slotName?: string
   initialKind?: string
+  initialGroup?: ModuleFrequency
+  previewDay?: number
+  batch?: boolean
   immediate?: boolean
   saveDefault?: (kind: string, params: Record<string, any>) => Promise<void>
 }>()
@@ -29,6 +34,7 @@ const emit = defineEmits<{
 const message = useMessage()
 const dialog = useDialog()
 const search = ref('')
+const group = ref<ModuleFrequency>(props.initialGroup ?? 'all')
 const zone = ref(props.week.timezone)
 const zoneError = ref('')
 const fieldError = ref('')
@@ -38,13 +44,10 @@ const form = ref<Record<string, any>>({})
 const initialSnapshot = ref('')
 
 const common = computed(() => props.mode === 'account')
-const choices = computed(() =>
-  props.catalog.modules.filter(
-    m =>
-      (!common.value || m.fields.length) &&
-      `${m.name} ${m.help?.summary || ''}`.toLowerCase().includes(search.value.trim().toLowerCase()),
-  ),
-)
+const choices = computed(() => filterModules(
+  props.catalog.modules.filter(m => !common.value || m.fields.length),
+  group.value, search.value,
+))
 
 const modalTitle = computed(() => {
   if (selected.value) {
@@ -55,6 +58,7 @@ const modalTitle = computed(() => {
 })
 
 const confirmLabel = computed(() => {
+  if (props.batch) return '应用到选中日期'
   if (common.value) return props.saveDefault ? '保存为账号默认' : '应用到账号默认草稿'
   if (props.mode === 'add') return props.immediate ? '加入本次运行' : '添加到此时段'
   return props.immediate ? '应用到本次运行' : '应用到此时段'
@@ -98,6 +102,8 @@ function validateForm(def: ModuleDefinition, value: Record<string, any>): string
     }
   }
   if (def.kind === 'stamina') {
+    if (value.stamina_budget == null || value.stamina_reserve == null) return '请填写体力上限和保留量。'
+    if (value.default_targets?.some((t: { runs?: number }) => !t.runs)) return '请填写每个关卡的领奖份数。'
     if (
       value.clear_remaining &&
       value.remaining_target &&
@@ -197,6 +203,7 @@ function requestClose() {
     :show="true"
     preset="card"
     class="module-settings-modal"
+    :class="{ 'stamina-modal': selected?.kind === 'stamina' }"
     closable
     :mask-closable="true"
     :close-on-esc="true"
@@ -209,7 +216,7 @@ function requestClose() {
       <div class="module-context">
         <span>{{ accountName }}</span>
         <span v-if="slotName"> / {{ slotName }}</span>
-        <span class="context-pill">{{ common ? '账号默认' : immediate ? '本次运行' : '当前时段' }}</span>
+        <span class="context-pill">{{ batch ? '跨天设置' : common ? '账号默认' : immediate ? '本次运行' : '当前时段' }}</span>
       </div>
 
       <template v-if="!selected">
@@ -234,7 +241,7 @@ function requestClose() {
           <p class="common-note">新增模块会使用此账号的默认参数。已有时段可在每周计划里单独编辑。</p>
         </template>
 
-        <NInput v-model:value="search" clearable placeholder="搜索可配置的常用模块" aria-label="查找模块" />
+        <ModuleFilter v-model:group="group" v-model:search="search"/>
         <div class="module-catalog">
           <button
             v-for="def in choices"
@@ -248,7 +255,7 @@ function requestClose() {
               <strong class="module-heading"><ModuleIcon :kind="def.kind" />{{ def.name }}</strong>
               <span class="choice-action">{{ common ? '编辑默认值' : def.fields.length ? '配置' : '添加' }} ›</span>
             </span>
-            <span>{{ def.help?.summary }}</span>
+            <span>{{ frequencyHint(def.kind, group) || def.help?.summary }}</span>
             <small>{{ def.notice || def.requirement }}</small>
           </button>
           <p v-if="!choices.length" class="common-note">没有匹配的模块</p>
@@ -274,7 +281,8 @@ function requestClose() {
         </div>
 
         <fieldset v-if="selected.fields.length" class="parameter-fields" :disabled="saving">
-          <ModuleParameters v-model="form" :kind="selected.kind" :catalog="targets" :account-defaults="common" />
+          <ModuleParameters v-model="form" :kind="selected.kind" :catalog="targets" :account-defaults="common"
+                            :preview-day="previewDay" :weekly-focus="group === 'weekly' || /周本|巡礼/.test(search)" />
         </fieldset>
       </template>
     </div>
@@ -283,7 +291,7 @@ function requestClose() {
       <div class="modal-footer-bar">
         <div class="footer-left">
           <NButton
-            v-if="selected && !immediate && !common && selected.fields.length"
+            v-if="selected && !batch && !immediate && !common && selected.fields.length"
             text
             size="small"
             @click="apply(true)"
@@ -466,6 +474,7 @@ function requestClose() {
 .module-settings-modal.n-card {
   width: min(680px, 94vw);
 }
+.module-settings-modal.stamina-modal.n-card { width:min(980px, 96vw); }
 
 @media (max-width: 640px) {
   .module-settings-modal.n-card {
@@ -475,7 +484,9 @@ function requestClose() {
   }
 
   .module-settings-modal .modal-scroll-body {
-    max-height: calc(100dvh - 180px);
+    max-height: calc(100dvh - 230px);
   }
+  .module-settings-modal.n-card > .n-card__content,
+  .module-settings-modal.n-card > .n-card__footer { padding-inline:14px; }
 }
 </style>

@@ -2,10 +2,17 @@
 
 from copy import deepcopy
 
-from fastapi import HTTPException
+from fastapi import HTTPException, Query
 from sqlalchemy import select, update
 
-from cloud_nte.core.models import Account, AppPreference, OverworldPeriod, RoutinePlan, Run, RunEvent
+from cloud_nte.core.models import (
+    Account,
+    AppPreference,
+    OverworldPeriod,
+    RoutinePlan,
+    Run,
+    RunEvent,
+)
 from cloud_nte.orchestration.preferences import DiagnosticPreferences, read_preferences
 from cloud_nte.planning.plans import (
     MODULE_FIELDS,
@@ -158,7 +165,9 @@ def install_plan_routes(app):
             return forecast(db, account_or_404(db, account_id), body)
 
     @app.post("/api/v1/accounts/{account_id}/stamina-preview")
-    def stamina_preview(account_id: str, body: RoutineConfig):
+    def stamina_preview(
+        account_id: str, body: RoutineConfig, weekday: int | None = Query(None, ge=1, le=7)
+    ):
         from cloud_nte.game.modules.stamina.planning import preview
         from cloud_nte.web.account_activity import activity_summary
 
@@ -182,7 +191,7 @@ def install_plan_routes(app):
                 row["resource"]: {"value": row["value"], "observed_at": row["observed_at"]}
                 for row in activity["resources"] if row["resource"] in {"stamina", "weekly_remaining"}
             }
-            return preview(body, snapshot, resources=resources,
+            return preview(body, snapshot, resources=resources, weekday=weekday,
                            confirmed_weekly=activity["weeks"][0]["totals"]["weekly_claims"])
 
     @app.get("/api/v1/accounts/{account_id}/statistics")

@@ -38,23 +38,26 @@ def weekly_stop(config, weekday, remaining, confirmed, run_claims=0):
     return None
 
 
-def preview(config, snapshot, *, resources=None, confirmed_weekly=0, now=None):
+def preview(config, snapshot, *, resources=None, confirmed_weekly=0, now=None, weekday=None):
     now = time.time() if now is None else now
     resources = resources or {}
+    weekday = weekday or game_day(now, config).isoweekday()
+    context = {"weekday": weekday, "confirmed_weekly": confirmed_weekly}
+    weekly_observed = resources.get("weekly_remaining", {}).get("value")
     if config.auto_weekly_first:
         budget = config.stamina_budget
         if config.manual_stamina_limit is not None:
             budget = min(budget, config.manual_stamina_limit)
-        return {"snapshot": snapshot, "decision": "auto_weekly_first", "items": [], "resources": resources,
-                "current": "按巡礼星期和上限检查本周剩余次数，有次数时优先挑战随机周本",
+        reason = weekly_stop(config, weekday, weekly_observed, confirmed_weekly)
+        return {**context, "snapshot": snapshot, "decision": "auto_weekly_first", "items": [], "resources": resources,
+                "current": reason or "按巡礼星期和上限检查本周剩余次数，有次数时优先挑战随机周本",
+                "weekly_pending": reason == "巡礼次数待读取",
                 "next": "剩余体力用于随机界域，执行时记录选中的关卡",
                 "stop": f"本次上限 {budget}，至少保留 {config.stamina_reserve} 体力"}
-    weekday = game_day(now, config).isoweekday()
     materials = (snapshot or {}).get("materials", [])
     read = SimpleNamespace(state=(snapshot or {}).get("state", "unreadable"),
                            materials=materials, targets=[], blocked=[])
     decision, reason = cultivation_decision(config, read) if config.prefer_game_cultivation else ("list", "fixed")
-    weekly_observed = resources.get("weekly_remaining", {}).get("value")
     balance = resources.get("stamina", {}).get("value")
     budget = config.stamina_budget
     if config.manual_stamina_limit is not None:
@@ -63,19 +66,24 @@ def preview(config, snapshot, *, resources=None, confirmed_weekly=0, now=None):
         budget = min(budget, max(0, balance - config.stamina_reserve))
     items = []
     planned_weekly = 0
+    weekly_pending = False
     if not config.prefer_game_cultivation or config.after_cultivation == "list":
         for target in configured_chain(config):
             info = target_info(target)
             unit = info["stamina_cost"] if info else None
             status = None
             count = 0
-            if not info or not info["runnable"]:
+            if weekly_pending:
+                status = "待前面的巡礼次数确认后再估算"
+            elif not info or not info["runnable"]:
                 status = info["status_note"] if info else "历史配置，目标待核对"
             elif target.category == "weekly":
                 remaining = (max(0, weekly_observed - planned_weekly)
                              if weekly_observed is not None else None)
                 status = weekly_stop(config, weekday, remaining,
                                      confirmed_weekly + planned_weekly, planned_weekly)
+                # Unknown allowance blocks the rest of the chain. Zero permits other targets.
+                weekly_pending = status == "巡礼次数待读取"
                 if status is None:
                     count = min(target.runs, budget // unit, remaining,
                                 config.weekly.weekly_limit - confirmed_weekly - planned_weekly,
@@ -90,7 +98,7 @@ def preview(config, snapshot, *, resources=None, confirmed_weekly=0, now=None):
             items.append({
                 "name": info["name"] if info else target.target_name or f"列表第 {target.stage} 项",
                 "icon": target.category, "portions": target.runs, "planned_portions": count,
-                "unit_cost": unit, "cost": cost, "status": status,
+                "unit_cost": unit, "cost": cost, "status": status, "pending": weekly_pending,
                 "materials": info["materials"] if info else [],
             })
     reasons = {"cultivation_satisfied": "培养缺口已满足", "cultivation_unset": "未设置培养目标",
@@ -110,7 +118,7 @@ def preview(config, snapshot, *, resources=None, confirmed_weekly=0, now=None):
         decision = "console"
     elif decision == "list":
         first = next((item["name"] for item in items if item["planned_portions"]), None)
-        current += " · " + (first or "当前无预计可执行目标")
+        current += " · " + (first or ("需核对巡礼次数" if weekly_pending else "当前无预计可执行目标"))
     elif decision == "cultivate":
         targets = cultivation_order(
             FarmTarget.model_validate(row["source"]) for row in materials if row.get("source")
@@ -145,7 +153,8 @@ def preview(config, snapshot, *, resources=None, confirmed_weekly=0, now=None):
             next_step += "，随后按剩余额度执行" + (extra.target_name or "已配置目标")
     if balance is None:
         next_step += "。实际份数取决于开跑时可用体力"
-    return {"snapshot": snapshot, "decision": decision, "current": current, "next": next_step,
+    return {**context, "weekly_pending": weekly_pending,
+            "snapshot": snapshot, "decision": decision, "current": current, "next": next_step,
             "items": items, "resources": resources,
             "stop": f"本次上限 {config.stamina_budget}，至少保留 {config.stamina_reserve} 体力。无可执行项目或领奖结果待核对时停止"}
 

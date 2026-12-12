@@ -69,13 +69,18 @@ export function createUniformWeekSlots(week: WeekPlan, name = '每日日常'): W
   }
   return slotsForDays(template, [1, 2, 3, 4, 5, 6, 7])
 }
-export function createDefaultDailyWeek(week: WeekPlan): WeekSlot[] {
+export function createDefaultDailyWeek(week: WeekPlan, extras: string[] = []): WeekSlot[] {
   return [1, 2, 3, 4, 5, 6, 7].map(day => {
     const slot = createSlot(week, day)
     slot.name = '默认日常'
     const kinds = ['cloud_check', 'coffee', 'courier', 'stamina']
     if (day === 3 || day === 6) kinds.push('pearls')
-    kinds.push('bagel', 'furniture', 'overworld_v2', 'volleyball', 'gifts', 'activity_rewards')
+    if (extras.includes('bagel')) kinds.push('bagel')
+    kinds.push('furniture')
+    if (extras.includes('overworld_v2')) kinds.push('overworld_v2')
+    if (day === 6) kinds.push('volleyball')
+    if (extras.includes('gifts')) kinds.push('gifts')
+    kinds.push('activity_rewards')
     slot.modules = kinds.map(kind => {
       const params = cloneData(week.module_defaults[kind] || {})
       if (kind === 'stamina' && params.auto_weekly_first == null && !params.default_targets?.length
