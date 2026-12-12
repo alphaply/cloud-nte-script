@@ -118,8 +118,10 @@ const audited = computed(() => patrols.value.reduce((sum, item) => sum + item.re
 @media (max-width: 760px) {
   .patrol-layout { grid-template-columns: minmax(0, 1fr); gap: 12px; }
   .patrol-log { grid-row: 1; padding: 0 0 8px; border-left: 0; border-bottom: 1px solid var(--border); }
+  .patrol-log section { display: flex; flex-wrap: wrap; align-items: baseline; column-gap: 8px; }
   .patrol-log h3, .patrol-log h4 { display: inline-block; margin-right: 8px; }
-  .patrol-log li, .round-line { display: flex; flex-wrap: wrap; justify-content: start; gap: 12px; }
+  .patrol-log h3, .patrol-log h4, .patrol-log p { margin-bottom: 2px; }
+  .patrol-log li, .round-line { display: flex; flex-wrap: wrap; justify-content: start; gap: 8px; }
   .materials td, .materials th { padding: 7px 6px; }
 }
 </style>

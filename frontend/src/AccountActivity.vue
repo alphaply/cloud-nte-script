@@ -138,17 +138,15 @@ onBeforeUnmount(() => {
   <NEmpty v-if="!accounts.length" description="添加账号后可查看资源与每周记录" class="empty-account" />
   <div v-else class="activity-shell">
     <section class="panel activity-bar">
-      <div class="bar-controls">
-        <label class="bar-field">
-          <span>账号</span>
-          <NSelect v-model:value="selectedAccount" size="small" :options="accountOptions" />
-        </label>
-        <label v-if="weekOptions.length" class="bar-field">
-          <span>统计周</span>
-          <NSelect v-model:value="selectedWeek" size="small" :options="weekOptions" aria-label="统计周" />
-        </label>
-        <NButton size="small" :loading="loading" @click="load">刷新记录</NButton>
-      </div>
+      <label class="bar-field">
+        <span>账号</span>
+        <NSelect v-model:value="selectedAccount" size="small" :options="accountOptions" />
+      </label>
+      <label v-if="weekOptions.length" class="bar-field">
+        <span>统计周</span>
+        <NSelect v-model:value="selectedWeek" size="small" :options="weekOptions" aria-label="统计周" />
+      </label>
+      <NButton class="refresh-records" size="small" :loading="loading" @click="load">刷新记录</NButton>
       <p v-if="report" class="bar-note">{{ report.timezone }} · 游戏日 {{ String(report.refresh_hour).padStart(2, '0') }}:00 刷新</p>
     </section>
 
@@ -304,11 +302,7 @@ onBeforeUnmount(() => {
   gap: 16px;
 }
 .activity-bar {
-  display: grid;
-  gap: 10px;
   padding: 16px 20px;
-}
-.bar-controls {
   display: flex;
   align-items: flex-end;
   gap: 14px;
@@ -322,7 +316,8 @@ onBeforeUnmount(() => {
   color: var(--muted);
 }
 .bar-note {
-  margin: 0;
+  align-self: center;
+  margin: 0 0 0 auto;
   font-size: 12px;
   color: var(--muted);
 }
@@ -543,8 +538,43 @@ onBeforeUnmount(() => {
   }
 }
 @media (max-width: 600px) {
+  .activity-bar {
+    display: grid;
+    grid-template-columns: minmax(0, 0.9fr) minmax(0, 1.1fr);
+    align-items: end;
+    gap: 8px;
+    padding: 12px 16px;
+  }
   .bar-field {
-    width: 100%;
+    min-width: 0;
+    width: auto;
+  }
+  .refresh-records {
+    grid-column: 2;
+    grid-row: 2;
+    justify-self: end;
+  }
+  .bar-note {
+    grid-column: 1 / -1;
+    grid-row: 2;
+    justify-self: start;
+    max-width: calc(100% - 92px);
+    margin: 0;
+  }
+  .detail-panel {
+    min-width: 0;
+    gap: 12px;
+  }
+  .detail-tabs {
+    flex-wrap: nowrap;
+    gap: 2px;
+    padding-bottom: 8px;
+    overflow-x: auto;
+  }
+  .detail-tabs button {
+    flex: none;
+    padding: 6px;
+    font-size: 13px;
   }
   .kpi-row {
     grid-template-columns: repeat(3, minmax(0, 1fr));
