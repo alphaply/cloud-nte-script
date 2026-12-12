@@ -646,10 +646,24 @@ async def test_northwest_shoulder_holds_then_departs_without_more_reverse(monkey
         await camp_drive.drive_leg(car, west, (), 1, False, 5)
     assert not car.keys.await_args.kwargs["reverse"]
     if east_shoulder:
-        departure = car.waypoint[0]
-        assert departure.points[:2] == (point, camp_drive.NORTHWEST_SHOULDER_EXIT)
-        assert departure.points[2:] == west.points[2:]
         assert 190. < car.keys.await_args.args[0] % 360. < 225.
+
+
+async def test_west_row_leaves_the_recorded_inner_stop_east_of_the_blocked_car(monkeypatch):
+    leg = routes.build_demo_route()[15]
+    start = (.435175, .358829)
+    blocked = (.429319, .380033)
+    car = camp_drive.CampCar(SimpleNamespace(), None, start, 163.)
+    car.measure = AsyncMock(return_value="0")
+    car.keys = AsyncMock(side_effect=RuntimeError("depart"))
+    monkeypatch.setattr(camp_drive.asyncio, "sleep", AsyncMock())
+    with pytest.raises(RuntimeError, match="depart"):
+        await camp_drive.drive_leg(car, leg, (), 1, False, 5)
+    aim, speed = car.keys.await_args.args
+    assert 145. < aim % 360. < 175. and speed <= 15.
+    assert not car.keys.await_args.kwargs["reverse"]
+    assert routes.segment_progress(blocked, start, leg.points[1])["deviation"] > .012
+    assert leg.points[1][1] > blocked[1] and leg.points[2][0] < leg.points[1][0]
 
 
 @pytest.mark.parametrize("point", [(.4532, .3946), (.470, .363), (.453, .335)])

@@ -19,7 +19,7 @@ from .doorstep import METER, MINIMAP, _position_fix
 from .driving import SOUTHEAST_BRIDGE_LEFT_CLEARANCE, CruiseResult, _bridge_line, recover_from_stuck
 from .routes import (
     BRIDGE_POINTS, CAMP_BRIDGE_MARKERS, CAMP_NORTHEAST_BAY, CAMP_NORTHEAST_BRIDGE_STOP, CAMP_NORTHWEST_APPROACH, CAMP_NORTHWEST_BAY, CAMP_NORTHWEST_PIVOT,
-    CAMP_RAMP_CREST, CAMP_RAMP_TURN,
+    CAMP_NORTHWEST_EXIT, CAMP_RAMP_CREST, CAMP_RAMP_TURN,
     CAMP_REVERSE_BAYS, CAMP_SOUTH_RAMP, CAMP_SOUTH_RAMP_BEND, CAMP_SOUTH_RAMP_CREST,
     CAMP_SOUTH_RAMP_STRAIGHT, CAMP_SOUTH_ROCK_OUTSIDE, CAMP_SOUTH_ROCK_EXIT, EAST_BANK_BRIDGE_TURN, angle_diff_deg,
     NORTHEAST_BRIDGE_DECK, NORTHEAST_BRIDGE_ENTRY, NORTHEAST_BRIDGE_EXIT,
@@ -43,7 +43,6 @@ NORTHWEST_STOP_RADIUS = .012
 NORTHWEST_REVERSE_ENTRY = (.446, .375)
 # The 19:58 parked map placed the car on the grass beside the reverse bay.
 NORTHWEST_EAST_SHOULDER = (.4531, .3633)
-NORTHWEST_SHOULDER_EXIT = (.445, .384)
 # On the eastbound reverse the dirt is to the driver's right of the yellow brick wall.
 NORTHEAST_REVERSE_ENTRY = (.640, .443)
 NORTHEAST_REVERSE_RUNUP = (.632, .447)
@@ -503,10 +502,6 @@ async def drive_leg(car, leg, following, first, final, retries):
     game = car.game
     samples = Counter()
     events = []
-    if first == 1 and leg.index == 16 and leg.start == CAMP_NORTHWEST_BAY and on_northwest_east_shoulder(car.position):
-        # From this shoulder, use the approach seen on the clear forward passes
-        # before rejoining the west row. The first old target points across the sign.
-        leg = replace(leg, points=(car.position, NORTHWEST_SHOULDER_EXIT, *leg.points[2:]))
     points = leg.points + following
     index = first
     resume_floor = first
@@ -1037,7 +1032,7 @@ async def drive_leg(car, leg, following, first, final, retries):
         elif southwest_exit or southwest_fork or west_fence or ridge_bend:
             lead = .025
         ahead = points
-        if stopping or rock_turn:
+        if stopping or rock_turn or target == CAMP_NORTHWEST_EXIT:
             ahead = points[:index+1]
         elif leg.end in CAMP_REVERSE_BAYS:
             ahead = leg.points[:-1]
@@ -1118,6 +1113,8 @@ async def drive_leg(car, leg, following, first, final, retries):
             desired = 16.
         elif red_wall_turn:
             desired = 19. if index <= 4 else 15.
+        elif target == CAMP_NORTHWEST_EXIT:
+            desired = 15.
         elif west_fence or ridge_bend:
             desired = 21.
         elif south_entry:

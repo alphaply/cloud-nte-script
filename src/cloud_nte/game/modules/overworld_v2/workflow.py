@@ -280,7 +280,14 @@ def partial_patrol_result(details: dict, reason: str) -> StepResult | None:
     if (details.get("stop_reason") in {"overworld_v2_reverse_off_lane", "overworld_v2_route_blocked",
                                        "overworld_v2_bridge_off_deck", "overworld_v2_patrol_end_unconfirmed"}
             and completed and (details.get("recovery") or {}).get("wanted_cleared")):
-        return StepResult("partial", f"已巡 {completed}/{details['total_legs']}，{reason}，已消星返回", False, details)
+        location = ""
+        if details.get("leg_index") and details.get("leg_name"):
+            name = details["leg_name"].replace("->", "→")
+            location = f"第 {details['leg_index']} 段「{name}」"
+            if details.get("waypoint_index") is not None:
+                location += f"折点 {details['waypoint_index']}"
+            location += "，"
+        return StepResult("partial", f"已巡 {completed}/{details['total_legs']}，{location}{reason}，已消星返回", False, details)
     return None
 
 
@@ -1976,7 +1983,7 @@ async def stage_drive_to_gate_and_patrol(
 
     full_patrol = resume_leg is None and end_leg_index is None and not exit_after_patrol
     if demonstrated and full_patrol and current_round is not None:
-        current_round.update(visited_legs=[], patrol_photos=[], stuck_recoveries=0)
+        current_round.update(total_legs=patrol_count, visited_legs=[], patrol_photos=[], stuck_recoveries=0)
     route = account_recording(game) if full_patrol and not demonstrated else None
     if parked_gate is None:
         await _log(game, "v2 驶向南门，准备进入营内路线")

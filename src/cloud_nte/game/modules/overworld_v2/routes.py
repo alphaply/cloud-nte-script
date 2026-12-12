@@ -9,7 +9,7 @@ from typing import Literal, Sequence
 Point = tuple[float, float]
 Terrain = Literal["road", "water_crossing", "courtyard"]
 ROUTE_REVISION = "camp-red-20261130-13"
-DEMO_CIRCUIT_REVISION = "camp-doorstep-20261207-40"
+DEMO_CIRCUIT_REVISION = "camp-doorstep-20261212-41"
 CAMP_SOUTHEAST_BAY = (.609, .659)
 CAMP_NORTHEAST_BAY = (.661, .447)
 # The manual replay stopped on the approach at 05:45, selected R at the
@@ -17,6 +17,8 @@ CAMP_NORTHEAST_BAY = (.661, .447)
 CAMP_NORTHWEST_APPROACH = (.454, .402)
 CAMP_NORTHWEST_PIVOT = (.412, .398)
 CAMP_NORTHWEST_BAY = (.427, .352)
+# Three completed west-row drives passed east of the sign before turning west.
+CAMP_NORTHWEST_EXIT = (.447, .390)
 CAMP_RAMP_TURN = (.394, .577)
 CAMP_RAMP_CREST = (.477, .576)
 CAMP_SOUTH_RAMP_CREST = (.539, .603)
@@ -328,7 +330,7 @@ def build_demo_route(*, cruise_throttle_sec=.28, cruise_coast_sec=.22) -> list[R
     # After leaving the rubble, the player drove south along the west row.
     # Keep the west row clear of the fence rubble, then follow the dirt road
     # around the platform. The southern concrete entrance is climbed facing north.
-    add("中央西排", [(.426,.374), (.423,.393), (.416,.416), (.407,.430), (.399,.448), (.395,.471),
+    add("中央西排", [CAMP_NORTHWEST_EXIT, (.426,.402), (.416,.416), (.407,.430), (.399,.448), (.395,.471),
                     (.397,.495), (.399,.519), (.397,.541), (.395,.561), CAMP_RAMP_TURN], "courtyard")
     add("南侧水泥坡及中央停车位", [*CAMP_SOUTH_RAMP, (.49757,.50243)], "courtyard")
     return legs
