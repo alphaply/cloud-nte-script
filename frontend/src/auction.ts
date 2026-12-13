@@ -6,6 +6,17 @@ export const auctionModes = [
 ]
 const oldModes: Record<string, string> = { bargain: '首轮捡漏', progressive: '逐轮竞价' }
 
+export const redPolicies = [
+  { value: 'protect', label: '保留高价或毕业红（推荐）' },
+  { value: 'keep_all', label: '保留全部红品' },
+  { value: 'sell_all', label: '全部出售（含红）' },
+] as const
+export type RedPolicy = (typeof redPolicies)[number]['value']
+
+export function redPolicyLabel(policy?: string | null) {
+  return redPolicies.find((p) => p.value === policy)?.label ?? '旧版未记录'
+}
+
 export type AuctionSettings = {
   mode?: string
   run_by?: 'matches' | 'time' | 'goal'
@@ -16,6 +27,7 @@ export type AuctionSettings = {
   instruments?: 'off' | 'stock' | 'refill'
   balance_floor?: number | null
   balance_goal?: number | null
+  red_policy?: RedPolicy
   red_target?: number | null
   spend_limit?: number | null
 }
@@ -27,6 +39,16 @@ export function biddingMode(mode?: string) {
 export function biddingHelper(settings: AuctionSettings) {
   if (settings.assistant && settings.assistant !== 'auto') return settings.assistant
   return settings.mode === 'red' ? '哈尼娅' : '小吱'
+}
+
+export function changeRedPolicy(previous: AuctionSettings, red_policy: RedPolicy): AuctionSettings {
+  const next = { ...previous, red_policy }
+  if (red_policy === 'sell_all') {
+    next.red_target = null
+    if (next.run_by === 'goal' && !next.balance_goal && next.balance_floor == null)
+      next.run_by = 'matches'
+  }
+  return next
 }
 
 export function changeAuctionMode(mode: string, previous?: AuctionSettings): AuctionSettings {
@@ -53,7 +75,9 @@ export function changeAuctionMode(mode: string, previous?: AuctionSettings): Auc
       assistant: switching ? (previous?.assistant ?? 'auto') : 'auto',
       instruments: (switching && previous?.instruments) || (mode === 'red' ? 'stock' : 'off'),
       spend_limit: switching ? (previous?.spend_limit ?? null) : null,
-      red_target: mode === 'red' && switching ? previous?.red_target : null,
+      // A cash-only sale must be chosen explicitly for the selected mode.
+      red_policy: switching && previous?.red_policy === 'keep_all' ? 'keep_all' : 'protect',
+      red_target: switching ? previous?.red_target : null,
     })
   }
   if (
@@ -81,8 +105,7 @@ export function auctionSummary(settings?: AuctionSettings) {
         : '最多 ' + (settings.max_matches ?? 1) + ' 局'
   const parts = [name, venue, time]
   if (paid) parts.push('帮手 ' + biddingHelper(settings))
-  if (mode === 'profit') parts.push(settings.red_target ? '请取消红品目标' : '本局全卖（含红）')
-  if (mode === 'red') parts.push('低于 50 万且无目标的红品全卖')
+  if (paid) parts.push(redPolicyLabel(settings.red_policy ?? 'protect'))
   if (settings.red_target) parts.push('获得 ' + settings.red_target + ' 件红品')
   if (settings.balance_floor != null)
     parts.push('余额 ≤ ' + settings.balance_floor.toLocaleString('zh-CN'))

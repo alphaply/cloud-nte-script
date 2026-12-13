@@ -35,7 +35,7 @@ async def unbid_settlement(game, command, settings):
         require(
             len(starts) == 1
             and starts[0]["event"] == "start"
-            and starts[0]["settings"] == settings.model_dump(),
+            and {"red_policy": "protect", **starts[0]["settings"]} == settings.model_dump(),
             "诊断设置与原局不符",
         )
         session.log.begin_match(index)
@@ -64,6 +64,18 @@ async def unbid_settlement(game, command, settings):
             and start["assets"] == opening - session.refill,
             "入场记录不符",
         )
+        if command.get("cancel_prompt") is True:
+            require(
+                not command.get("from_history")
+                and rows[-1]["event"] == "stopped"
+                and rows[-1].get("code") == "auction_unconfirmed"
+                and rows[-1].get("committed") == 0
+                and rows[-2]["event"] == "paired_read"
+                and rows[-2].get("phase") == "admission"
+                and not any(r["event"] in {"panel", "cancel_prompt_intent"} for r in rows),
+                "非持续入场提示或已操作，禁止再次取消",
+            )
+            return await session.cancel_unpaid_prompt(recovery, started)
         panels = [r for r in rows if r.get("phase") in ("bidding", "waiting") and r.get("round_no")]
         require(
             panels
@@ -134,7 +146,49 @@ async def unbid_settlement(game, command, settings):
 
 
 async def history(game, command):
-    return await read_history(game, save_trace=command.get("save_trace") is True)
+    trace = command.get("save_trace") is True
+    if "return_credit" in command:
+        from cloud_nte.game.modules.auction.ledger import SessionBook
+        from cloud_nte.game.modules.auction.sale import return_credit
+
+        run, credit = command.get("previous_run", ""), command["return_credit"]
+        require(
+            run.startswith("auction_live_")
+            and run[13:].isdigit()
+            and "profile_assets" not in command,
+            "需指定原诊断局，仅关闭额外回款回执",
+        )
+        expected = SessionBook(game.ctx).pending_sale_balance(run, credit)
+        controls = Controls(game)
+        popup, pair, _ = await read_pair(game)
+        controls.accept(pair)
+        require(
+            popup.phase == "unknown"
+            and pair[0].digest != pair[1].digest
+            and return_credit(pair) == credit,
+            "未核实额外回款回执，不操作",
+        )
+        await controls.tap(0.5, 0.76, settle=1.3)
+        hall, pair, _ = await read_pair(game)
+        controls.accept(pair)
+        require(hall.phase == "lobby" and hall.assets == expected, "额外回款与大厅余额未对平")
+        return await read_history(game, confirmed=(hall, pair), save_trace=trace)
+    if "profile_assets" not in command:
+        return await read_history(game, save_trace=trace)
+    # Supervised recovery after a missed read-only history navigation.
+    expected = command["profile_assets"]
+    profile, _, _ = await read_pair(game)
+    require(
+        type(expected) is int
+        and expected > 0
+        and profile.phase == "profile"
+        and profile.assets == expected,
+        "未核实原个人信息页和资产",
+    )
+    await game.press("Escape", settle=1.5)
+    hall, pair, _ = await read_pair(game)
+    require(hall.phase == "lobby" and hall.assets == expected, "未恢复原大厅或资产变动")
+    return await read_history(game, confirmed=(hall, pair), save_trace=trace)
 
 
 async def prefill(game, command):

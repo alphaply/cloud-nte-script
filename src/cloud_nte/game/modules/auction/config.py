@@ -60,6 +60,7 @@ class AuctionConfig(StrictModel):
     venue: Venue | None = None
     assistant: Literal["auto", "小吱", "哈尼娅"] = "auto"
     instruments: Literal["off", "stock", "refill"] = "off"
+    red_policy: Literal["protect", "keep_all", "sell_all"] = "protect"
     red_target: int | None = Field(default=None, strict=True, ge=1, le=9999)
     balance_floor: int | None = Field(default=None, strict=True, ge=0, le=MAX_AMOUNT)
     balance_goal: int | None = Field(default=None, strict=True, ge=1, le=MAX_AMOUNT)
@@ -82,6 +83,8 @@ class AuctionConfig(StrictModel):
         if self.mode in LEGACY_MODES and (self.spend_limit or 0) < 1000:
             raise ValueError("本次竞价的累计支出上限至少为 1000 金贝铢")
         if self.mode in LIVE_MODES:
+            if self.red_policy == "sell_all" and self.red_target:
+                raise ValueError("全部出售（含红）不能同时设置红品入库目标")
             if self.mode == "red" and "instruments" not in self.model_fields_set:
                 self.instruments = "stock"
             if self.hall == "海贝场":
@@ -91,6 +94,8 @@ class AuctionConfig(StrictModel):
             if self.spend_limit is not None and self.spend_limit <= HALLS[self.hall].entry_fee:
                 raise ValueError("累计支出上限需高于门票，或关闭上限")
         else:
+            if self.red_policy != "protect":
+                raise ValueError("仅付费模式可以选择留红方式")
             if self.hall != "海贝场" or self.instruments != "off" or self.red_target:
                 raise ValueError("当前模式不允许付费场、消耗仪器或红品目标")
             if self.mode != "dividend" and (self.max_matches > 10 or self.run_by != "matches"):

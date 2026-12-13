@@ -199,7 +199,7 @@ def benchmark():
             "synthetic": True,
             "paths": len(delta),
             "policies": {str(p): metrics(runs) for p, runs in results.items()},
-            "pearl-3": {
+            ruleset_for(AuctionConfig(mode="profit")): {
                 mode: metrics([simulate_live(path, ratios, mode) for ratios in scenarios()])
                 for mode in LIVE_MODES
             },

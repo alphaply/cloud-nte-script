@@ -40,6 +40,11 @@ def paid(**kwargs):
         dict(run_by="goal"),
         dict(venue="海贝场"),
         dict(red_target=True),
+        dict(red_policy="invalid"),
+        dict(red_policy=None),
+        dict(red_policy="sell_all", red_target=1),
+        dict(mode="red", red_policy="sell_all", red_target=1),
+        dict(mode="dividend", red_policy="keep_all"),
         dict(balance_goal=8000, balance_floor=8000),
         dict(minutes=421),
         dict(max_matches=1000),
@@ -75,7 +80,13 @@ def test_modes_and_stopping():
         )
         assert not reason(config, matches=15)
         assert reason(config, **after)
-    assert "全卖" in reason(paid(red_target=1))
+    for mode in ("profit", "red"):
+        assert paid(mode=mode).red_policy == "protect"
+        for policy in ("protect", "keep_all"):
+            keep = paid(mode=mode, run_by="goal", red_policy=policy, red_target=1)
+            assert not reason(keep)
+            assert reason(keep, reds=1)
+        assert "全卖" in reason(keep.model_copy(update={"red_policy": "sell_all"}))
     assert reason(paid(), remaining=90)
     assert reason(paid(), assets=999_999)
     assert reason(paid(balance_floor=1_995_000))
@@ -117,7 +128,7 @@ def previous(rd, rival, **extra):
 
 @pytest.mark.parametrize("mode,base,coral", [("profit", 450000, 180000), ("red", 510000, 220000)])
 def test_opening_defense_and_verified_hold(mode, base, coral):
-    assert ruleset_for(AuctionConfig(mode=mode)) == "pearl-3"
+    assert ruleset_for(AuctionConfig(mode=mode)) == "pearl-6"
     assert ruleset_for(paid(mode=mode)) == "coral-3"
     options = dict(mode=mode, assistant="小吱")
     assert pearl(**options).amount == base - 20000
@@ -186,6 +197,77 @@ def test_compensation_and_visibility_do_not_replace_evidence():
     )
 
 
+@pytest.mark.parametrize("mode", ["profit", "red"])
+def test_low_estimate_floor_needs_two_revealed_competitors_and_visible_goods(mode):
+    prior = dict(round_no=3, verified=True, rivals={"1": 873000, "3": 562222, "4": 0})
+    params = dict(mode=mode, estimate=202628, gold=5, history=[prior])
+    assert pearl(4, **params).value == 1_050_000
+    assert pearl(4, **params, spend_limit=330000).amount <= 310000
+    assert pearl(4, **{**params, "gold": 0}).value == 902628
+    for override in (
+        {"field": "天黑了"},
+        {"history": [dict(prior, verified=False)]},
+        {"history": [dict(prior, rivals={"1": 873000, "3": 562222})]},
+        {"history": [dict(prior, rivals={"1": 873000, "3": 499999, "4": 0})]},
+        {"history": [dict(prior, rivals={"1": 799999, "3": 500000, "4": 0})]},
+    ):
+        assert pearl(4, **{**params, **override}).value == 950000
+    assert pearl(4, **params, venue="珊瑚场").value == 530000
+    assert pearl(4, **{**params, "estimate": 1_000_000}).value == 1_000_000
+    assert pearl(2, **{**params, "history": [dict(prior, round_no=1)]}).value == 950000
+
+
+@pytest.mark.parametrize(
+    "rd,estimate,reds,gold,rivals",
+    [
+        (4, 267177, 1, 0, (817520, 700000, 453520)),
+        (4, 211647, 1, 0, (0, 693333, 662222)),
+        (5, 474783, 1, 4, (1050000, 0, 0)),
+    ],
+)
+def test_profit_late_round_discount_only_on_verified_weak_support(rd, estimate, reds, gold, rivals):
+    prior = dict(
+        round_no=rd - 1,
+        verified=True,
+        estimate=estimate,
+        rivals=dict(zip(("1", "3", "4"), rivals)),
+    )
+    params = dict(estimate=estimate, reds=reds, gold=gold, history=[prior])
+    reduced = pearl(rd, **params)
+    assert reduced.value == estimate + 500_000
+    assert reduced.amount <= reduced.ceiling
+    assert pearl(rd, mode="red", **params).value >= estimate + 700_000
+    assert pearl(rd, field="天黑了", **params).value == estimate + 700_000
+    assert pearl(rd, venue="珊瑚场", **params).value == estimate + 280_000
+    assert pearl(rd, **{**params, "estimate": 500_000}).value == 1_200_000
+    assert pearl(3, **{**params, "history": [dict(prior, round_no=2)]}).value >= estimate + 700_000
+    for change in (
+        {"estimate": estimate - 1},
+        {"verified": False},
+        {"rivals": {"1": 550000}},
+        {"rivals": {"1": 1_000_000, "3": 500_000, "4": 0}},
+    ):
+        amount = pearl(rd, **{**params, "history": [dict(prior, **change)]})
+        assert amount.value >= estimate + 700_000
+
+
+@pytest.mark.parametrize(
+    "estimate,reds,gold,rival,next_bid",
+    [(685_399, 5, 0, 950_000, 959_520), (779_196, 1, 4, 1_783_333, 1_872_222)],
+)
+def test_deep_lot_holds_through_small_rival_increases(estimate, reds, gold, rival, next_bid):
+    prior = previous(2, rival)
+    options = dict(mode="red", estimate=estimate, instruments=10_000, history=[prior])
+    result = pearl(2, **options, reds=reds, gold=gold)
+    assert result.reason == "防绝杀留场"
+    assert result.amount == (rival * 105 + 159) // 160 <= result.ceiling < result.target
+    assert result.amount * 16 >= next_bid * 10
+    base = (rival * 10 + 15) // 16
+    assert pearl(2, **options, reds=1, gold=1).amount == base
+    assert pearl(2, **options, reds=reds, gold=gold, spend_limit=20_000 + base).amount == base
+    assert pearl(2, **options, reds=reds, gold=gold, field="天黑了").rival is None
+
+
 def test_hold_final_buffer_and_ties_require_evidence():
     assert pearl(3, estimate=80000, history=[previous(3, 900000)]).amount == 692308 + 111
     assert pearl(4, history=[previous(4, 9000000)]).amount == pearl(4).amount
@@ -241,6 +323,26 @@ def test_premium_budget_and_conditions(mode, heart, wave):
 def test_tails_respect_small_headroom_and_dark_badge_precision():
     from cloud_nte.game.modules.auction.policy import price_with_tail
 
+    # Game 66: a bare 375.325K R2 hold left the small badge ambiguous.
+    kwargs = dict(
+        mode="red",
+        estimate=100_259,
+        reds=1,
+        instruments=10_000,
+        field="加倍!",
+        history=[previous(2, 600_520)],
+    )
+    assert pearl(2, **kwargs).amount == 375_326
+    assert pearl(2, **kwargs, spend_limit=395_325).amount == 375_325
+    assert price_with_tail(375_325, 900_000, 2, False) == 375_326
+    assert price_with_tail(375_325, 375_325, 2, False) == 375_324
+    assert price_with_tail(375_325, 375_325, 1, False) == 375_325
+    for rd in (3, 4, 5):
+        assert price_with_tail(375_325, 375_326, rd, False) == 375_326
+        assert price_with_tail(375_325, 375_325, rd, False) == 375_324
+    # 944,000 / 1.3 rounded up plus 111 would show an ambiguous 726.265K.
+    assert price_with_tail(726_154, 1_006_480, 3, False) == 726_264
+    assert price_with_tail(726_154, 726_265, 3, False) == 726_264
     assert price_with_tail(820_889, 900_000, 3, False) == 820_999
     assert price_with_tail(820_000, 820_001, 4, False) == 820_001
     assert price_with_tail(820_000, 820_000, 5, True) == 819_990
@@ -349,6 +451,40 @@ def coral_steps(amount):
     ]
 
 
+@pytest.mark.parametrize("extra_lobbies", [1, 2])
+async def test_delayed_entry_prompt_never_repeats_a_fee(tmp_path, monkeypatch, extra_lobbies):
+    monkeypatch.setattr(task, "red_corners", lambda grid: ())
+    game = sea_game(
+        tmp_path,
+        monkeypatch,
+        coral(1200000),
+        *([coral(1200000)] * extra_lobbies),
+        *coral_steps(5000),
+        final_card(assets=1196000, reward=1000, price=50000, value=40000),
+        coral(1196000),
+    )
+    result = await run_session(game, paid(spend_limit=10000))
+    assert result.details["ticket"] == result.details["spent"] == 5000
+    clicks = [c.args for c in game.tap.await_args_list]
+    assert clicks.count((0.86, 0.92)) == extra_lobbies
+    assert clicks.count((0.6, 0.66)) == 1
+
+
+@pytest.mark.parametrize(
+    "second", [coral(1195000), coral(1200000), modal("匹配成功后将扣除入场费0，是否继续？")]
+)
+async def test_entry_miss_has_one_retry_only_on_identical_unpaid_lobby(
+    tmp_path, monkeypatch, second
+):
+    lobby = coral(1200000)
+    game = sea_game(tmp_path, monkeypatch, lobby, lobby, second, lobby)
+    with pytest.raises(TaskError, match="未核实入场"):
+        await run_session(game, paid())
+    clicks = [c.args for c in game.tap.await_args_list]
+    assert clicks == [(0.86, 0.92)] * (2 if second == lobby else 1)
+    assert SessionBook(game.ctx).recent() == []
+
+
 async def test_paid_loss_is_not_a_win_and_rewards_never_restore_spend_limit(tmp_path, monkeypatch):
     monkeypatch.setattr(task, "red_corners", lambda grid: ())
     game = sea_game(
@@ -367,6 +503,28 @@ async def test_paid_loss_is_not_a_win_and_rewards_never_restore_spend_limit(tmp_
     assert len(rows) == 1 and rows[0]["paid"] == 0 and rows[0]["sold"] == 0
     assert not settled(tmp_path / "auction.sqlite3", "other", 0, time.time() + 5)
     assert analysis(rows)["summary"]["reward"] == 1000
+
+
+async def test_paid_confirmation_keeps_same_echo_without_a_second_click(tmp_path, monkeypatch):
+    monkeypatch.setattr(task, "red_corners", lambda grid: ())
+    game = sea_game(
+        tmp_path,
+        monkeypatch,
+        coral(1200000),
+        *coral_steps(5000),
+        wallet(keypad("5,000", seconds=23), 1195000),
+        wallet(keypad("5,000", seconds=18), 1195000),
+        final_card(assets=1195000, reward=0, price=50000, value=60000),
+        coral(1195000),
+    )
+    result = await run_session(game, paid(spend_limit=10000))
+    confirmations = [c for c in game.tap.await_args_list if c.args == (0.687, 0.885)]
+    assert len(confirmations) == 1
+    assert confirmations[0].kwargs["hover_settle"] >= 0.3
+    assert confirmations[0].kwargs["press_ms"] >= 140
+    turn = result.details["receipts"][0]["rounds"][0]
+    assert turn["submission_unknown"] and not turn["verified"]
+    assert result.details["spent"] == 5000
 
 
 async def test_interruption_freezes_ticket_before_another_run(tmp_path, monkeypatch):
@@ -389,22 +547,25 @@ async def test_interruption_freezes_ticket_before_another_run(tmp_path, monkeypa
 
 
 @pytest.mark.parametrize(
-    "mode,red_value,wrong,protected",
+    "red_policy,red_value,wrong,protected,sell_all",
     [
-        ("red", 500000, False, False),
-        ("red", 499999, False, False),
-        ("red", 499999, True, False),
-        ("red", 499999, False, True),
-        ("profit", 900000, False, False),
-        ("profit", 900000, False, True),
+        ("protect", 500000, False, False, False),
+        ("protect", 499999, False, False, True),
+        ("protect", 499999, True, False, True),
+        ("protect", 499999, False, True, False),
+        ("keep_all", 50000, False, False, False),
+        ("keep_all", 900_000, False, True, False),
+        ("sell_all", 900_000, False, True, True),
+        ("sell_all", 50000, False, False, True),
+        ("sell_all", 50000, True, False, True),
     ],
 )
+@pytest.mark.parametrize("mode", ["profit", "red"])
 async def test_paid_red_settlement_matches_only_local_sale_and_stops(
-    tmp_path, monkeypatch, mode, red_value, wrong, protected
+    tmp_path, monkeypatch, mode, red_policy, red_value, wrong, protected, sell_all
 ):
     name = "哈尼娅" if mode == "red" else "小吱"
     price, nonred = (405400 if mode == "red" else 175000), 7000
-    sell_all = mode == "profit" or (red_value < 500000 and not protected)
     if protected:
         monkeypatch.setattr(task, "target_icons", lambda grid: (("永恒之心", 1, 2),))
     sold = nonred + red_value if sell_all else nonred
@@ -444,7 +605,9 @@ async def test_paid_red_settlement_matches_only_local_sale_and_stops(
         ],
         coral(opening + sold, name),
     )
-    settings = paid(mode=mode, red_target=2 if mode == "red" else None)
+    settings = paid(
+        mode=mode, red_policy=red_policy, red_target=None if red_policy == "sell_all" else 2
+    )
     if wrong:
         with pytest.raises(TaskError, match="含红全卖"):
             await run_session(game, settings)
@@ -464,6 +627,9 @@ async def test_paid_red_settlement_matches_only_local_sale_and_stops(
     assert stats["summary"]["sold_with_red"] == int(sell_all)
     assert stats["recent"][0]["sale_policy"] == ("sell_all" if sell_all else "keep_red")
     assert stats["recent"][0]["red_value"] == red_value
+    assert stats["recent"][0]["red_policy"] == red_policy
+    assert stats["recent"][0]["protected"] is protected
+    assert stats["groups"][0]["red_policy"] == red_policy
     assert stats["recent"][0]["red_total"] == 2
     assert stats["summary"]["active_win_rate"] == 100
     assert (
@@ -484,6 +650,174 @@ async def test_paid_red_settlement_matches_only_local_sale_and_stops(
     )
     assert any(a.args == (860 / 960, 440 / 540) for a in game.tap.await_args_list)
     assert stats["rounds"][0]["wins"] == 1
+
+
+@pytest.mark.parametrize("mode", ["profit", "red"])
+@pytest.mark.parametrize(
+    "case", ["partial", "all", "duplicate", "excess", "balance", "venue", "unrelated"]
+)
+async def test_post_exit_credit_closes_only_an_exact_sale_and_halts_collection(
+    tmp_path, monkeypatch, mode, case
+):
+    name = "哈尼娅" if mode == "red" else "小吱"
+    price = 405_400 if mode == "red" else 175_000
+    red, sold, credit = 1_014_152, 421_119, 59_440
+    if case in ("all", "excess"):
+        credit = red + int(case == "excess")
+    wallet_before = 1_195_000 - price
+    value = red + sold
+
+    def popup(amount):
+        return [
+            hit("获得物品", 0.5, 0.435),
+            hit(f"{amount:,}", 0.508, 0.581),
+            hit("点击空白区域关闭", 0.5, 0.887),
+        ]
+
+    def card(balance, quote):
+        return [
+            *final_card(assets=balance, price=price, value=value),
+            hit("出售价值", 0.721, 0.812),
+            hit(f"{quote:,}", 0.836, 0.812),
+            hit("一键出售", 0.896, 0.849),
+        ]
+
+    flags = [(True,) * 5 + (False,)] * 2 + [(False,) * 6] * 2
+    monkeypatch.setattr(task, "filters", lambda frame: flags.pop(0))
+    monkeypatch.setattr(task, "empty_bottom", lambda grid: True)
+    monkeypatch.setattr(task, "red_corners", lambda grid: ((0, 0), (1, 2)))
+    after = wallet_before + sold + credit
+    extra = popup(credit)
+    if case == "unrelated":
+        extra.append(hit("确认出售", 0.5, 0.7))
+    game = sea_game(
+        tmp_path,
+        monkeypatch,
+        coral(1_200_000, name),
+        *coral_steps(price),
+        card(wallet_before, sold),
+        popup(sold),
+        card(wallet_before + sold, 0),
+        extra,
+        *([extra] if case == "duplicate" else []),
+        wallet(hall(), after) if case == "venue" else coral(after - int(case == "balance"), name),
+    )
+    config = paid(
+        mode=mode,
+        red_policy="protect" if mode == "red" else "keep_all",
+        max_matches=10,
+        red_target=4,
+    )
+    path = tmp_path / "auction.sqlite3"
+    if case in ("partial", "all"):
+        result = await run_session(game, config)
+        assert result.details["matches"] == 1
+        assert "疑似藏品仓库已满" in result.details["stop_reason"]
+        assert result.details["return_credit"] == credit
+        assert result.details["sold"] == sold + credit
+        assert result.details["cash_change"] == after - 1_200_000
+        assert result.details["net_income"] == value - price - 5_000
+        assert result.details["inventory_value"] == red - credit
+        assert result.details["red_acquired"] == 0
+        report = account_analysis(path, "account", 0, time.time() + 5)
+        assert not report["pending"] and report["storage_warning"]["credit"] == credit
+        assert report["recent"][0]["return_credit"] == credit
+        partial = case == "partial"
+        assert report["recent"][0]["sale_policy"] == ("partial_red" if partial else "converted_all")
+        assert report["recent"][0]["red_acquired"] == (None if partial else 0)
+        summary = report["summary"]
+        assert summary["unknown_red_counts"] == summary["kept_red"] == int(partial)
+        assert summary["red_cost"] is None
+        assert summary["red_value"] == red - credit
+        assert not summary["sold_with_red"]
+        assert summary["return_credit"] == credit
+        game.ctx.run_id = "next"
+        with pytest.raises(TaskError, match="疑似藏品仓库已满"):
+            SessionBook(game.ctx).begin(retaining=True)
+        assert game.tap.await_args.args == (0.5, 0.76)
+    else:
+        with pytest.raises(TaskError):
+            await run_session(game, config)
+        report = account_analysis(path, "account", 0, time.time() + 5)
+        assert not report["recent"] and not report["storage_warning"]
+        assert report["pending"]["phase"] == "sale"
+    taps = [a.args for a in game.tap.await_args_list]
+    assert taps.count((860 / 960, 440 / 540)) == 1
+    assert taps.count((0.5, 0.76)) == (1 if case in {"excess", "unrelated"} else 2)
+
+
+def test_storage_confirmation_is_scoped_to_one_account_and_one_closed_receipt(
+    client, settings, account
+):
+    from cloud_nte.web.sharing import allowed_path
+
+    ctx = SimpleNamespace(
+        expected_uid="10001", run_id="first", artifact_dir=settings.data_dir / "artifacts"
+    )
+    book = SessionBook(ctx)
+    book.begin()
+
+    def stage_credit(book):
+        book.admit(1, 2_000_000, 5000)
+        book.action(1, "admission", 2_000_000, 5000, venue="珊瑚场")
+        book.reserve(1, 1, 480_000)
+        book.action(1, "won", 1_995_000, 480_000)
+        book.action(
+            1, "sale", 1_515_000, 421_119, reds=4, red_value=1_014_152, sale_policy="keep_red"
+        )
+
+    stage_credit(book)
+    receipt = dict(
+        ended=30,
+        return_credit=59_440,
+        sold=480_559,
+        red_total=4,
+        red_value=1_014_152,
+        inventory_value=954_712,
+        sale_policy="partial_red",
+        paid=480_000,
+        ticket=5000,
+        refill=0,
+        assets=1_995_559,
+    )
+    with pytest.raises(TaskError, match="停止核销"):
+        book.close(1, dict(receipt, sold=421_119))
+    book.close(1, receipt)
+    path = f"/api/v1/accounts/{account['id']}/auction-analysis"
+    endpoint = path + "/storage-cleared"
+    assert not allowed_path(endpoint, "POST")
+
+    def warning():
+        return client.get(path + "?start=0&end=1&mode=dividend").json()["storage_warning"]
+
+    version = warning()["version"]
+    assert account_analysis(book.path, "other", 0, 1)["storage_warning"] is None
+    ctx.run_id = "next"
+    with pytest.raises(TaskError, match="请先手动整理"):
+        SessionBook(ctx).begin(retaining=True)
+    assert client.post(endpoint, json={}).status_code == 422
+    assert client.post(endpoint, json={"version": "0" * 64}).status_code == 409
+    assert (
+        client.post(
+            endpoint.replace(account["id"], "0" * 32), json={"version": version}
+        ).status_code
+        == 404
+    )
+    assert client.post(endpoint, json={"version": version}).status_code == 200
+    assert warning() is None
+    assert client.post(endpoint, json={"version": version}).status_code == 409
+    assert settled(book.path, "10001", 0, 31) == [receipt]
+    next_book = SessionBook(ctx)
+    next_book.begin(retaining=True)
+    stage_credit(next_book)
+    next_book.close(1, receipt)
+    assert warning()["version"] != version
+    assert client.post(endpoint, json={"version": version}).status_code == 409
+    ctx.run_id = "no_collection"
+    cash_book = SessionBook(ctx)
+    cash_book.begin(retaining=False)
+    cash_book.action(1, "admission", 2_000_000, 5000, venue="珊瑚场")
+    assert client.post(endpoint, json={"version": warning()["version"]}).status_code == 409
 
 
 async def test_unverified_filters_cannot_sell_or_retry(tmp_path, monkeypatch):

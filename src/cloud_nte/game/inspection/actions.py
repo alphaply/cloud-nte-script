@@ -175,7 +175,14 @@ async def auction_live(game, command):
         return await reload(auction).unbid_settlement(game, command, settings)
     if game.ctx.run_id == "inspection":
         raise ValueError("实机竞拍需设置 record_batch 保存独立回执")
-    return asdict(await task.auction(game, SimpleNamespace(auction=settings)))
+    grid_dir = None
+    if command.get("save_grids") is True:
+        grid_dir = acceptance_directory(game, command["record_batch"]) / game.ctx.run_id / "grids"
+    config = SimpleNamespace(
+        auction=settings, grid_dir=grid_dir,
+        inspect_hidden=grid_dir is not None and command.get("inspect_hidden") is True,
+    )
+    return asdict(await task.auction(game, config))
 
 
 async def auction_lobby(game, command):

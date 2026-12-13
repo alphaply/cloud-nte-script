@@ -3,7 +3,7 @@
 from copy import deepcopy
 from typing import Literal
 
-from fastapi import HTTPException, Query
+from fastapi import Body, HTTPException, Query
 from sqlalchemy import select, update
 
 from cloud_nte.core.models import (
@@ -87,6 +87,21 @@ def install_plan_routes(app):
             uid = account_or_404(db, account_id).expected_uid
         path = app.state.settings.data_dir / "auction.sqlite3"
         return account_analysis(path, uid, start, end, mode)
+
+    @app.post("/api/v1/accounts/{account_id}/auction-analysis/storage-cleared")
+    def auction_storage_cleared(
+        account_id: str, version: str = Body(embed=True, pattern=r"^[0-9a-f]{64}$")
+    ):
+        from cloud_nte.game.modules.auction.ledger import confirm_storage
+        from cloud_nte.runtime.browser import TaskError
+
+        with app.state.sessions() as db:
+            uid = account_or_404(db, account_id).expected_uid
+        try:
+            confirm_storage(app.state.settings.data_dir / "auction.sqlite3", uid, version)
+        except TaskError as exc:
+            raise HTTPException(409, str(exc)) from exc
+        return {"confirmed": True}
 
     @app.get("/api/v1/accounts/{account_id}/police-teams")
     def police_teams(account_id: str) -> dict[int, list[str]]:

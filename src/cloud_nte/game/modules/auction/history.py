@@ -62,7 +62,7 @@ async def read_history(game, *, confirmed=None, save_trace=False):
     profile, pair, _ = await read_pair(game)
     require(profile.phase == "profile" and profile.assets == lobby.assets, "个人信息或资产不一致")
     button = paired_button(pair, (0.81, 0.84, 0.13, 0.075), "竞拍历史")
-    await game.tap(button.x, button.y)
+    await game.tap(button.x, button.y, hover_settle=0.32, press_ms=160, settle=1.2)
     details = await observe(game, AuctionConfig(), save_trace=save_trace)
     require(details["observation"]["phase"] == "history", "未读到完整历史，停在当前页")
     await game.press("Escape", settle=1.2)

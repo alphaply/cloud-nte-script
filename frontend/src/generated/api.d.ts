@@ -55,6 +55,23 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/accounts/{account_id}/auction-analysis/storage-cleared": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Auction Storage Cleared */
+        post: operations["auction_storage_cleared_api_v1_accounts__account_id__auction_analysis_storage_cleared_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/accounts/{account_id}/police-teams": {
         parameters: {
             query?: never;
@@ -1204,6 +1221,12 @@ export interface components {
              * @enum {string}
              */
             instruments: "off" | "stock" | "refill";
+            /**
+             * Red Policy
+             * @default protect
+             * @enum {string}
+             */
+            red_policy: "protect" | "keep_all" | "sell_all";
             /** Red Target */
             red_target?: number | null;
             /** Balance Floor */
@@ -1224,6 +1247,11 @@ export interface components {
             auth_required: boolean;
             /** Account Id */
             account_id?: string | null;
+        };
+        /** Body_auction_storage_cleared_api_v1_accounts__account_id__auction_analysis_storage_cleared_post */
+        Body_auction_storage_cleared_api_v1_accounts__account_id__auction_analysis_storage_cleared_post: {
+            /** Version */
+            version: string;
         };
         /** CharacterProfile */
         CharacterProfile: {
@@ -2637,6 +2665,41 @@ export interface operations {
             cookie?: never;
         };
         requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": unknown;
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    auction_storage_cleared_api_v1_accounts__account_id__auction_analysis_storage_cleared_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                account_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["Body_auction_storage_cleared_api_v1_accounts__account_id__auction_analysis_storage_cleared_post"];
+            };
+        };
         responses: {
             /** @description Successful Response */
             200: {

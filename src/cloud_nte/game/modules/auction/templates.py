@@ -46,12 +46,15 @@ def target_icons(grid):
 
     gray = cv2.cvtColor(grid, cv2.COLOR_BGR2GRAY)
     matches = []
+    # Only an overlap-verified settlement can extend below the first ten rows.
+    rows = round(grid.shape[0] / 28.2)
     for name, icon in target_templates().items():
         scores = cv2.matchTemplate(gray, icon, cv2.TM_CCOEFF_NORMED)
-        for row in range(11 - TARGETS[name][1]):
+        for row in range(rows + 1 - TARGETS[name][1]):
             for col in range(11 - TARGETS[name][1]):
                 x, y = round(col * 28.2) + 4, round(row * 28.2) + 4
-                if scores[y - 1 : y + 2, x - 1 : x + 2].max() >= 0.94:
+                neighborhood = scores[y - 1 : y + 2, x - 1 : x + 2]
+                if neighborhood.size and neighborhood.max() >= 0.94:
                     matches.append((name, col, row))
     return tuple(matches)
 
@@ -178,8 +181,6 @@ def glyphs(plane, box, italic, *, tilt=0.22, threshold=134):
 
 def read_digits(plane, name, *, seat_box=None, tilt=0.22, threshold=134):
     """An independent veto. Never fill in a missing digit or authorize a price alone."""
-    import numpy as np
-
     italic = seat_box is not None or name in ("amount", "value", "price")
     digits = glyphs(plane, seat_box or BOXES_NUM[name], italic, tilt=tilt, threshold=threshold)
     # The smaller amber seat font needs a larger gap from the runner-up.
@@ -189,6 +190,20 @@ def read_digits(plane, name, *, seat_box=None, tilt=0.22, threshold=134):
         # Only retry failed segmentation, never replace a conflicting number.
         digits = glyphs(plane, BOXES_NUM[name], True, tilt=0.26, threshold=142)
         minimum = 0.90
+    if not digits and seat_box is not None:
+        # Adjacent amber sevens can touch. Retry only failed segmentation,
+        # require two complete reads, and never repair a conflicting price.
+        values = [
+            _match_digits(glyphs(plane, seat_box, True, tilt=t, threshold=v), True, minimum, margin)
+            for t, v in ((0.20, 149), (0.24, 155))
+        ]
+        return values[0] if values[0] == values[1] else None
+    return _match_digits(digits, italic, minimum, margin)
+
+
+def _match_digits(digits, italic, minimum, margin):
+    import numpy as np
+
     if not 1 <= len(digits) <= 9:
         return None
     samples = descriptors()["italic" if italic else "regular"]
@@ -204,8 +219,8 @@ def read_digits(plane, name, *, seat_box=None, tilt=0.22, threshold=134):
     return int(result) if not (len(result) > 1 and result.startswith("0")) else None
 
 
-def seat_numbers(frame, plane):
-    """Only amber full-size revealed numbers, never the tiny history strip."""
+def amber_rows(frame):
+    """A visible price can outlast a failed digit read. Colour alone verifies nothing."""
     import cv2
 
     pixels = cv2.resize(frame.pixels, (960, 540), interpolation=cv2.INTER_AREA)
@@ -213,10 +228,17 @@ def seat_numbers(frame, plane):
     for seat, y in enumerate((133, 213, 293, 373), 1):
         blue, green, red = cv2.split(pixels[y - 12 : y + 12, 89:222])
         amber = (red > 205) & (green > 150) & (blue < 155)
-        if amber.sum() < 10:
-            continue
+        if amber.sum() >= 10:
+            result[seat] = (y, amber[:, 60:77].sum() >= 10)
+    return result
+
+
+def seat_numbers(frame, plane):
+    """Only amber full-size revealed numbers, never the tiny history strip."""
+    result = {}
+    for seat, (y, centered) in amber_rows(frame).items():
         n = read_digits(plane, "seat", seat_box=(89, y - 15, 222, y + 15))
-        if n is not None and (n != 0 or amber[:, 60:77].sum() >= 10):
+        if n is not None and (n != 0 or centered):
             result[f"seat_{seat}"] = n
     return result
 
@@ -333,8 +355,11 @@ def reveal_lines(frame, vision, *, dark_seat=None):
     """After submission, read the badge and only full-size amber seat amounts."""
     import cv2
 
+    # A rank is a receipt, never a new bid. A weak estimate must not
+    # obscure the short-lived rank, clock, round, wallet or exact badge.
+    header = BOARD_HEADER[:4] if dark_seat is not None else BOARD_HEADER
     hits = fixed_lines(
-        frame, vision, ("仪器", "放弃"), BOARD_HEADER + ((838, 493, 902, 514),), disabled=True
+        frame, vision, ("仪器", "放弃"), header + ((838, 493, 902, 514),), disabled=True
     )
     if (
         not hits
@@ -354,8 +379,14 @@ def reveal_lines(frame, vision, *, dark_seat=None):
         # Rank rows are animated in order. The badge alone only means waiting.
         y = 133 + 80 * (dark_seat - 1)
         row = fixed_lines(frame, vision, (), ((121, y - 15, 191, y + 13),))
-        if row and row[0].score >= 0.94 and re.fullmatch("第[1-4]名", normalized_text(row[0].text)):
-            return hits + field + row
+        if row and re.fullmatch("第[1-4]名", normalized_text(row[0].text)):
+            # The italic 3 can score below threshold on a compressed wide crop.
+            if row[0].score < 0.94:
+                tight = fixed_lines(frame, vision, (), ((130, y - 11, 182, y + 12),))
+                if tight and normalized_text(row[0].text) == normalized_text(tight[0].text):
+                    row = tight
+            if row[0].score >= 0.94:
+                return hits + field + row
         return hits + field
     numbers = seat_numbers(frame, plane)
     for seat, y in enumerate((133, 213, 293, 373), 1):
@@ -527,7 +558,7 @@ def empty_range(frame, hits, vision):
         return hits
     hit = box[0]
     text = normalized_text(hit.text)
-    match = re.fullmatch(r"可输入范[围国]0~([1-9]\d{0,2}(?:[,.]?\d{3}){1,2})", text)
+    match = re.fullmatch(r"可输入范[围国圈]0~([1-9]\d{0,2}(?:[,.]?\d{3}){1,2})", text)
     if not match or (
         hit.score >= 0.90 and re.fullmatch(r"可输入范围0~\d{1,3}(?:,\d{3}){1,2}", text)
     ):
@@ -560,8 +591,14 @@ def empty_range(frame, hits, vision):
     ]
     raw, confidence = vision.text_line(crop)
     exact = amount(raw, exact_digits=True)
-    if confidence < 0.94 or not exact or str(exact) != re.sub("[,.]", "", match[1]):
+    if confidence < 0.90 or not exact or str(exact) != re.sub("[,.]", "", match[1]):
         return hits
+    if confidence < 0.94:
+        # On a compressed stream the short hint can lose the bottom of an
+        # eight. A taller crop may reinforce the same fully punctuated digits.
+        other, confidence = read_crop(frame, vision, (658 + offset, 378, 739 - offset, 400))
+        if confidence < 0.94 or raw != other or other != f"{exact:,}":
+            return hits
     # classify() still requires an exact match to a separate wallet read.
     fixed = TextHit(
         f"可输入范围0~{exact:,}", min(score, confidence), hit.x, hit.y, hit.width, hit.height

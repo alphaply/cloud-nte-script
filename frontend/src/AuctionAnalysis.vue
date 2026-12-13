@@ -1,11 +1,12 @@
 <script setup lang="ts">
 import { ref, watch } from 'vue'
-import { NAlert, NEmpty, NSelect, NSpin } from 'naive-ui'
-import { api } from './api'
-import { auctionModes } from './auction'
+import { NAlert, NButton, NEmpty, NPopconfirm, NSelect, NSpin } from 'naive-ui'
+import { api, shareId } from './api'
+import { auctionModes, redPolicyLabel } from './auction'
 
 type Group = {
   ruleset?: string
+  red_policy?: string | null
   venue: string
   mode: string
   assistant?: string
@@ -24,6 +25,8 @@ type Group = {
   cash: number
   sold_with_red: number
   kept_red: number
+  return_credit: number
+  unknown_red_counts: number
   win_cash: number
   positive_wins: number
   cash_payoff: number | null
@@ -60,6 +63,8 @@ type Turn = {
   rank?: number
   bid?: number
   verified?: boolean
+  confirmation_stalled?: boolean
+  high_bid_sent?: boolean
   reason?: string
   targets?: string[]
   instrument?: string
@@ -69,6 +74,7 @@ type Turn = {
 }
 type Recent = {
   ruleset?: string
+  red_policy?: string | null
   ended: number
   venue: string
   mode: string
@@ -92,7 +98,8 @@ type Recent = {
   history_verified?: boolean
   aborted?: boolean
   cash_change: number
-  red_acquired: number
+  red_acquired: number | null
+  return_credit?: number
   visible_red?: number
   red_total?: number
   rounds: Turn[]
@@ -103,6 +110,7 @@ type Recent = {
   refill: number
 }
 type Data = {
+  storage_warning?: { ended: number; credit: number; version: string } | null
   summary: Group
   groups: Group[]
   rounds: {
@@ -127,6 +135,9 @@ const props = defineProps<{
 }>()
 const data = ref<Data>()
 function strategyLabel(ruleset?: string) {
+  if (ruleset === 'pearl-6') return '真珠场统一 6'
+  if (ruleset === 'pearl-5') return '真珠场统一 5'
+  if (ruleset === 'pearl-4') return '真珠场统一 4'
   if (ruleset === 'pearl-3') return '真珠场统一 3'
   if (ruleset === 'coral-3') return '珊瑚场统一 3'
   if (ruleset === 'pearl-2') return '真珠场盈利 2'
@@ -134,6 +145,24 @@ function strategyLabel(ruleset?: string) {
   return ruleset?.replace(/^fixed-(\d+)$/, '固定倍率 $1') || '早期测试'
 }
 const error = ref('')
+const confirming = ref(false)
+const refreshed = ref(0)
+async function confirmStorage() {
+  const warning = data.value?.storage_warning
+  if (!warning || confirming.value || shareId) return
+  confirming.value = true
+  const account = props.account
+  try {
+    await api('/accounts/' + encodeURIComponent(account) + '/auction-analysis/storage-cleared', 'POST', {
+      version: warning.version,
+    })
+    refreshed.value++
+  } catch (e) {
+    if (props.account === account) error.value = e instanceof Error ? e.message : '仓位确认失败'
+  } finally {
+    confirming.value = false
+  }
+}
 const mode = ref('')
 const options = [{ label: '全部模式', value: '' }, ...auctionModes.filter((m) => m.value !== 'observe')]
 const states: Record<string, string> = {
@@ -147,7 +176,7 @@ const states: Record<string, string> = {
 const modes: Record<string, string> = Object.fromEntries(auctionModes.map((m) => [m.value, m.label]))
 const policy: Record<string, string> = { off: '关闭', stock: '库存', refill: '可补充' }
 watch(
-  () => [props.account, props.start, props.end, mode.value, props.revision],
+  () => [props.account, props.start, props.end, mode.value, props.revision, refreshed.value],
   async (next, prev, cleanup) => {
     let active = true
     cleanup(() => (active = false))
@@ -187,6 +216,22 @@ function stamp(ended: number) {
     <NSelect v-model:value="mode" :options="options" size="small" aria-label="筛选竞拍模式" />
     <span>{{ mode ? '仅统计此模式已核账的对局' : '按结算时间统计，含单独核实的补全扣款' }}</span>
   </div>
+  <NAlert v-if="data?.storage_warning" type="warning" title="疑似仓库已满，已暂停留红匹配">
+    {{ stamp(data.storage_warning.ended) }} 退厅额外回款 {{ n(data.storage_warning.credit) }} 已核账。
+    请先手动整理旧仓库与展柜，避免毕业红被自动折现。
+    <NPopconfirm
+      v-if="!shareId && !data.pending"
+      :key="data.storage_warning.version"
+      positive-text="确认解除"
+      @positive-click="confirmStorage"
+    >
+      <template #trigger>
+        <NButton size="small" :loading="confirming">我已腾出仓位，解除留红暂停</NButton>
+      </template>
+      已手动腾出仓位？确认后允许后续任务留红，不会操作仓库或立即开局。
+    </NPopconfirm>
+    <span v-else-if="shareId">请由账号管理者确认仓位。</span>
+  </NAlert>
   <NAlert v-if="data?.pending" type="warning" title="当前账号有一局待核账">
     {{ stamp(data.pending.created) }} · {{ states[data.pending.phase] || '上次操作' }}
     {{ n(data.pending.amount)
@@ -227,7 +272,7 @@ function stamp(ended: number) {
         ><span>余额合计变化 {{ n(data.summary.cash) }} · 不含藏品估值</span>
       </article>
       <article v-if="data.summary.bidding_matches">
-        <small>红品入库</small><strong>{{ data.summary.reds }} 件</strong
+        <small>红品入库</small><strong>{{ data.summary.reds }} 件{{ data.summary.unknown_red_counts ? '（另有件数未核实）' : '' }}</strong
         ><span>留红估值 {{ n(data.summary.red_value) }} · 每小时 {{ n(data.summary.red_hour) }} 件</span>
       </article>
       <article v-else-if="data.summary.matches">
@@ -254,6 +299,10 @@ function stamp(ended: number) {
       每小时经济净收益 {{ n(data.summary.net_hour) }} · 最差一成平均收益
       {{ n(data.summary.worst_decile) }} · 仪器消耗 {{ n(data.summary.instruments) }} · 未中标且可见红品
       {{ data.summary.missed_red }} 局
+    </p>
+    <p v-if="data.summary.return_credit">
+      退厅额外回款 {{ n(data.summary.return_credit) }} 已计入出售。
+      <span v-if="data.summary.unknown_red_counts">{{ data.summary.unknown_red_counts }} 局留红件数未核实，暂不计算平均成本和每小时件数。</span>
     </p>
     <p v-if="data.summary.unassigned_refill">
       本周有 {{ n(data.summary.unassigned_refill) }} 金贝铢已用于补全，因未开局而单独计入余额变化。
@@ -299,7 +348,10 @@ function stamp(ended: number) {
                 strategyLabel(g.ruleset)
               }}</small>
             </td>
-            <td>{{ g.assistant || '—' }} · {{ policy[g.tools] }}</td>
+            <td>
+              {{ g.assistant || '—' }} · {{ policy[g.tools] }}
+              <small v-if="['profit', 'red'].includes(g.mode)">{{ redPolicyLabel(g.red_policy) }}</small>
+            </td>
             <td>{{ g.matches }}</td>
             <td>{{ n(g.duration_mean, ' 秒') }}</td>
             <td>
@@ -348,13 +400,13 @@ function stamp(ended: number) {
       <summary>
         {{ stamp(r.ended) }} · {{ r.venue }} · {{ modes[r.mode] || '旧版竞价' }} · {{ r.field }} ·
         {{ r.aborted ? '中途退出' : r.won ? '中标' : '未中标' }} · 余额 {{ n(r.cash_change) }} · 入库
-        {{ r.red_acquired }} 红
+        {{ r.red_acquired == null ? '件数未核实' : (r.return_credit && r.red_acquired ? '推定 ' : '') + r.red_acquired + ' 红' }}
       </summary>
       <p>
         {{ r.lot }} · {{ r.assistant || '未指定帮手' }} · {{ n(r.duration, ' 秒') }} ·
         {{ r.skip_sent ? '已跳过动画' : '未跳过动画' }} · {{ r.instruments?.join('、') || '未用仪器' }} ·
         耗材 {{ n(r.instrument_cost)
-        }}<span v-if="['profit', 'red'].includes(r.mode)"> · {{ strategyLabel(r.ruleset) }}</span>
+        }}<span v-if="['profit', 'red'].includes(r.mode)"> · {{ strategyLabel(r.ruleset) }} · {{ redPolicyLabel(r.red_policy) }}</span>
       </p>
       <p>
         成交 {{ n(r.sale_price) }} · 仓值 {{ n(r.actual_value) }} · 结算可见红品 {{ n(r.visible_red) }} ·
@@ -366,6 +418,10 @@ function stamp(ended: number) {
         }}<span v-if="r.manual_sale"> · 人工核对出售</span><span v-if="r.reconciled"> · 中断后核账</span>
         <span v-if="r.sale_policy === 'sell_all'"> · 含红全卖（红品 {{ n(r.red_value) }}）</span>
         <span v-else-if="r.sale_policy === 'keep_red'"> · 留红 {{ n(r.red_acquired) }} 件</span>
+        <span v-else-if="r.sale_policy === 'partial_red'"> · 部分留红</span>
+        <span v-else-if="r.sale_policy === 'converted_all'"> · 退厅红品全额折现</span>
+        <span v-if="r.return_credit"> · 退厅额外回款 {{ n(r.return_credit) }}（已计入出售）</span>
+        <span v-if="r.sale_policy === 'no_red'"> · 本局无红品</span>
         <span v-if="r.history_verified"> · 已用竞拍历史核账</span>
       </p>
       <p v-if="r.closing">
@@ -412,6 +468,8 @@ function stamp(ended: number) {
               </td>
               <td>
                 {{ t.reason || '观察' }}
+                <small v-if="t.high_bid_sent">高价提示金额一致，已再次核对</small>
+                <small v-if="t.confirmation_stalled">确认后仍显示键盘，未重复提交</small>
                 <small v-if="t.targets?.length">{{ t.targets.join('、') }}</small>
               </td>
               <td>{{ n(t.rival) }}</td>

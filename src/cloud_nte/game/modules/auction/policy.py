@@ -25,13 +25,16 @@ class Risk:
     ratios: tuple[int, ...]
     heart: int
     wave: int
+    late_discount: int
 
 
 RISKS = {
     "profit": Risk(
-        (450_000, 180_000), (0, 2, 4, 7, 12), (95, 94, 85, 75, 50, 32), 150_000, 600_000
+        (450_000, 180_000), (0, 2, 4, 7, 12), (95, 94, 85, 75, 50, 32), 150_000, 600_000, 200_000
     ),
-    "red": Risk((510_000, 220_000), (0, 2, 4, 8, 14), (108, 103, 90, 80, 55, 35), 250_000, 990_000),
+    "red": Risk(
+        (510_000, 220_000), (0, 2, 4, 8, 14), (108, 103, 90, 80, 55, 35), 250_000, 990_000, 0
+    ),
 }
 HALL_MARGIN = {"珊瑚场": 280_000, "真珠场": 700_000}
 
@@ -39,7 +42,7 @@ HALL_MARGIN = {"珊瑚场": 280_000, "真珠场": 700_000}
 def ruleset_for(settings):
     if settings.mode not in LIVE_MODES:
         return "fixed-2"
-    return "pearl-3" if settings.hall == "真珠场" else "coral-3"
+    return "pearl-6" if settings.hall == "真珠场" else "coral-3"
 
 
 def stop_reason(
@@ -52,8 +55,8 @@ def stop_reason(
     spent: int,
     remaining: float | None = None,
 ) -> str | None:
-    if settings.mode == "profit" and settings.red_target:
-        return "盈利优先全卖本局藏品，请取消红品目标或改选红品优先"
+    if settings.red_policy == "sell_all" and settings.red_target:
+        return "含红全卖无法保留红品，请取消红品目标或改选留红方式"
     if settings.red_target and reds >= settings.red_target:
         return f"本次已获得 {reds} 件红品"
     if settings.balance_floor is not None and assets <= settings.balance_floor:
@@ -117,10 +120,23 @@ def price_with_tail(amount, ceiling, rd, dark):
         if rd >= 3 and step == 10 and badge and badge % 1000 == 0:
             return badge - step
         return badge
+    # At .005K the badge can round either way, even on a bare R2 hold.
+    # A one-unit adjustment must never override a binding hold or target.
+    if (
+        rd >= 2
+        and 1_000 <= amount < 1_000_000
+        and amount % 10 == 5
+        and (rd == 2 or amount + 111 > ceiling)
+    ):
+        return amount + 1 if amount < ceiling else amount - 1
     if rd < 3:
         return amount
     if amount + 111 <= ceiling:
-        return amount + (110 if (amount + 111) % 1000 == 0 else 111)
+        # Avoid an exact half-step when the UI rounds the small badge to .01K.
+        proposed = amount + 111
+        if proposed % 1000 == 0 or (proposed < 1_000_000 and proposed % 10 == 5):
+            return proposed - 1
+        return proposed
     if amount >= 1_000 and amount % 1000 == 0:
         return amount - 1 if amount == ceiling else amount + 1
     return amount
@@ -166,6 +182,20 @@ def fixed_offer(
         depth = min(10, (reds or 0) + (gold or 0)) * 50_000
         value = HALL_MARGIN[settings.hall] + max(estimate, depth)
     rival = previous_rival(history, board.field, rd)
+    if pearl and 3 <= rd <= 5 and not large and rival is not None:
+        # Only a complete, verified previous reveal can move the compensation.
+        second = sorted(history[-1]["rivals"].values())[1]
+        sparse = reds is not None and gold is not None and reds + gold <= 1
+        if (
+            risk.late_discount
+            and rd >= 4
+            and not known
+            and history[-1].get("estimate") == estimate < 500_000
+            and (second == 0 or (sparse and rival < 1_000_000))
+        ):
+            value -= risk.late_discount
+        elif (reds or gold) and rival >= 800_000 and second >= 500_000:
+            value = max(value, 1_050_000)
     dark = board.field == "天黑了"
     raise_pct = risk.raises[min(rd, 5) - 1]
     costs = HALLS[settings.hall].entry_fee + instruments
@@ -187,6 +217,8 @@ def fixed_offer(
             cap = min(safe, hold + 111)
         ceiling = max(0, min(cap, available))
         bid = price_with_tail(ceiling, ceiling, rd, dark)
+        if hold and hold <= ceiling:
+            bid = max(bid, hold)
         return Offer(bid, ceiling, value, "试探防守", rival)
 
     if dark and previous and previous[-1].get("round_no") == rd - 1:
@@ -214,6 +246,13 @@ def fixed_offer(
             reserve = ceiling * (80 if rd < 4 else 90) // 100
             amount, reason = max(target, reserve), "争取本轮落槌"
         elif hold and hold <= ceiling:
+            # A bare hold loses to even a one-unit increase. Allow 5% on a
+            # well-revealed pearl lot without raising its valuation or ceiling.
+            if pearl and (
+                known or large or (estimate >= 500_000 and (reds or 0) + (gold or 0) >= 4)
+            ):
+                divisor = MULTIPLIERS[rd - 1] * 10
+                hold = min(ceiling, (rival * 105 + divisor - 1) // divisor)
             amount, reason = hold, "防绝杀留场"
     bid = price_with_tail(amount, ceiling, rd, dark)
     if target and target <= ceiling:

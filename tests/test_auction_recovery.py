@@ -65,6 +65,52 @@ async def test_wait_for_updated_estimate_checks_every_identity_field(tmp_path, m
     session.game.tap.assert_not_awaited()
 
 
+@pytest.mark.parametrize("bad", ["", "expired", "unclear", "valuable", "out", "slow"])
+async def test_reconsider_instrument_once_after_first_round_intel(tmp_path, monkeypatch, bad):
+    from dataclasses import replace
+
+    from cloud_nte.game.modules.auction.vision import Sample, Screen
+
+    session = supervised_session(tmp_path)
+    session.available = {"超级鉴定仪器"} if bad != "out" else set()
+    session.log.rounds[1] = {"round_no": 1}
+    original = Screen(
+        "bidding",
+        "",
+        round_no=1,
+        assets=35_001_818,
+        seconds=42,
+        estimate=307_640,
+        field="加倍!",
+        lot="锈蚀的保险箱",
+        seat_no=2,
+    )
+    updated = replace(
+        original,
+        seconds=34 if bad == "expired" else 38,
+        estimate=1_000_000 if bad == "valuable" else 307_640,
+    )
+    now = time.monotonic()
+    pair = [Sample(1, now - 0.4, "a", []), Sample(2, now, "b", [])]
+    fresh = [
+        Sample(3, now - (5 if bad == "slow" else 0.4), "c", [], red_origins=((4, 6),)),
+        Sample(4, now, "d", [], red_origins=None if bad == "unclear" else ((4, 6),)),
+    ]
+    session.wait_for_intel = AsyncMock(return_value=(updated, fresh))
+    used = AsyncMock(return_value=None)
+    monkeypatch.setattr(live, "use_tool", used)
+    monkeypatch.setattr(
+        live, "fill_price", AsyncMock(side_effect=TaskError("auction_unconfirmed", "键盘未打开"))
+    )
+    assert await session.play(1, original, pair, original.assets) == []
+    session.wait_for_intel.assert_awaited_once()
+    if bad:
+        used.assert_not_awaited()
+    else:
+        used.assert_awaited_once_with(session, 1, updated, fresh, "超级鉴定仪器")
+    session.game.tap.assert_not_awaited()
+
+
 @pytest.mark.parametrize("resumed", [True, False])
 async def test_settlement_discards_only_one_frozen_pair_and_never_replays_input(
     tmp_path, monkeypatch, resumed
@@ -106,6 +152,126 @@ async def test_after_exit_discard_stale_lobby_without_repeating_exit(
     assert await session.lobby(venue="真珠场", assets=7_000_000) == fresh[:2]
     assert read.await_count == 2 and session.controls.last_input == 3
     session.game.tap.assert_not_awaited()
+
+
+@pytest.mark.parametrize("problem", ["", "modal", "persistent", "wallet", "normal"])
+async def test_after_exit_transient_controls_get_one_passive_read(tmp_path, monkeypatch, problem):
+    from cloud_nte.game.modules.auction.vision import Screen
+
+    session = supervised_session(tmp_path)
+    monkeypatch.setattr(live.asyncio, "sleep", AsyncMock())
+    reason = (
+        "检测到网络提示或消费、确认弹窗，停止操作"
+        if problem == "modal"
+        else "存在额外交易控件，停止操作"
+    )
+    first = (Screen("blocked", reason), [])
+    lobby = (Screen("lobby", "", venue="真珠场", assets=35_061_818), [])
+    session.read = AsyncMock(side_effect=[first, first if problem == "persistent" else lobby])
+    result = session.lobby(
+        venue="真珠场", assets=35_061_818 - int(problem == "wallet"), after_exit=problem != "normal"
+    )
+    if problem:
+        with pytest.raises(TaskError):
+            await result
+    else:
+        assert await result == lobby
+    assert session.read.await_count == (1 if problem in ("normal", "modal") else 2)
+    session.game.tap.assert_not_awaited()
+
+
+@pytest.mark.parametrize("bad", ["", "wallet", "wrong_page", "returned_balance"])
+async def test_history_resume_only_from_verified_profile(tmp_path, monkeypatch, bad):
+    from tests.test_auction_live import hall, history_rows, profile, scripted_game
+
+    start = hall() if bad == "wrong_page" else profile()
+    panels = (start, hall(), profile(), history_rows(), profile(), hall())
+    game = scripted_game(tmp_path, monkeypatch, *panels)
+    command = {"profile_assets": 1_200_000 - int(bad == "wallet"), "save_trace": True}
+    if bad == "returned_balance":
+        from dataclasses import replace
+
+        panels[1][4] = replace(panels[1][4], text="1,199,999")
+    if bad:
+        with pytest.raises(TaskError):
+            await auction.history(game, command)
+        game.tap.assert_not_awaited()
+        assert game.press.await_count == int(bad == "returned_balance")
+    else:
+        result = await auction.history(game, command)
+        assert result["lobby_restored"] and result["assets"] == 1_200_000
+        assert game.tap.await_count == 2
+        assert [a.args for a in game.press.await_args_list] == [("Escape",)] * 3
+
+
+@pytest.mark.parametrize(
+    "problem",
+    ["", "wrong", "extra", "old", "popup", "uncertain", "moved", "lobby", "single", "changed_bid"],
+)
+async def test_supervised_additional_credit_checks_pending_sale_and_only_dismisses_receipt(
+    tmp_path, monkeypatch, problem
+):
+    from cloud_nte.game.modules.auction.ledger import SessionBook
+    from tests.test_auction_live import hall, scripted_game
+
+    run = "auction_live_123456"
+    popup = [
+        hit("390.247", 0.171, 0.318, 0.90),
+        hit("350.0", 0.157, 0.367, 0.74),
+        hit("获得物品", 0.5, 0.435),
+        hit("59440", 0.508, 0.581),
+        hit("点击空白区域关闭", 0.50, 0.887),
+    ]
+    if problem == "extra":
+        popup.append(hit("确认出售", 0.52, 0.6))
+    if problem == "uncertain":
+        popup[3] = hit("59440", 0.508, 0.581, 0.93)
+    if problem == "moved":
+        popup[3] = hit("59440", 0.408, 0.581)
+    after = hall()
+    after[5] = hit("当前：真珠场", 0.71, 0.57)
+    after[4] = hit("31,199,857" if problem != "lobby" else "31,140,417", 0.73, 0.06)
+    game = scripted_game(tmp_path / "proof", monkeypatch, popup, after)
+    game.ctx.run_id, game.ctx.expected_uid = run, "test"
+    book = SessionBook(game.ctx)
+    book.begin()
+    book.admit(1, 31_219_298, 20_000)
+    book.action(1, "admission", 31_219_298, 20_000, venue="真珠场")
+    book.reserve(1, 1, 480_000)
+    book.action(1, "won", 31_199_298, 480_000)
+    if problem != "popup":
+        book.action(
+            1,
+            "sale",
+            30_719_298,
+            421_119,
+            reds=1 if problem == "single" else 4,
+            red_value=1_014_152,
+            sale_policy="keep_red",
+        )
+    if problem == "changed_bid":
+        book.reserve(1, 2, 480_001)
+    game.ctx.run_id = "inspection"
+    command = dict(
+        previous_run=run if problem != "old" else "auction_live_1234",
+        return_credit=59_441 if problem == "wrong" else 59_440,
+    )
+    mock = AsyncMock(return_value={"lobby_restored": True})
+    monkeypatch.setattr(auction, "read_history", mock)
+    if problem:
+        with pytest.raises(TaskError):
+            await auction.history(game, command)
+        mock.assert_not_awaited()
+        assert game.tap.await_count == int(problem == "lobby")
+    else:
+        assert (await auction.history(game, command))["lobby_restored"]
+        mock.assert_awaited_once()
+        game.tap.assert_awaited_once()
+        assert game.tap.await_args.args == (0.5, 0.76)
+    game.press.assert_not_awaited()
+    assert game.ctx.run_id == "inspection"
+    with pytest.raises(TaskError, match="未核对的报价"):
+        book.begin()
 
 
 def history(stamp, outcome="竞拍失败", amount=10240):
@@ -306,3 +472,79 @@ def test_concurrent_reservation_blocks_reconciliation(tmp_path):
         book.close(1, {"paid": 0}, recovery=before)
     assert not book.recent()
     assert account_analysis(book.path, "test_uid", 0, time.time())["pending"]["bid"] == 500000
+
+
+@pytest.mark.parametrize(
+    "problem", ["", "refilled", "fee", "withdrawn", "wallet", "new_game", "reserved", "changed"]
+)
+async def test_confirm_still_on_screen_only_cancels_a_proven_unpaid_prompt(
+    tmp_path, monkeypatch, problem
+):
+    from tests.test_auction_live import modal, sea_game
+    from tests.test_auction_modes import coral
+
+    settings = AuctionConfig(
+        mode="profit", venue="珊瑚场", instruments="refill" if problem == "refilled" else "off"
+    )
+    fee = 5000
+    run = "auction_live_123456"
+    prompt = modal(f"匹配成功后将扣除入场费{fee:,}，是否继续？")
+    other = modal("匹配成功后将扣除入场费20,000，是否继续？") if problem == "fee" else prompt
+    if problem == "withdrawn":
+        other = modal("放弃后将无法出价并被视为放弃本局游戏，是否确认放弃？")
+    game = sea_game(
+        tmp_path, monkeypatch, prompt, other, coral(1200000 if problem != "wallet" else 1195000)
+    )
+    game.ctx.run_id = run
+    game.browser = SimpleNamespace(input=AsyncMock())
+    session = live.AuctionSession(game, settings)
+    session.book.begin()
+    log = session.log
+    log.write("start", settings=settings.model_dump())
+    log.begin_match(1)
+    if problem == "refilled":
+        session.book.action(1, "refill", 1220000, 20000, items=["超级鉴定仪器", "超级品鉴仪器"])
+        log.write("refill", cost=20000)
+    session.book.admit(1, 1200000, fee)
+    session.book.action(1, "admission", 1200000, fee, venue="珊瑚场")
+    log.write("admission", assets=1200000, entry_fee=fee, venue="珊瑚场")
+    log.write("paired_read", phase="admission", stage="board")
+    log.write("stopped", code="auction_unconfirmed", committed=0)
+    stamp = time.time() - (0 if problem == "new_game" else 65)
+    previous = datetime.fromtimestamp(stamp, timezone(timedelta(hours=8))).strftime(
+        "%Y-%m-%d %H:%M:%S"
+    )
+    if problem == "reserved":
+        session.book.reserve(1, 1, 200000)
+
+    async def history_match(*args, **kwargs):
+        if problem == "changed":
+            session.book.reserve(1, 1, 200000)
+        return dict(
+            lobby_restored=True,
+            assets=1200000,
+            venue="珊瑚场",
+            observation={"records": [dict(record_time=previous)]},
+        )
+
+    monkeypatch.setattr(live, "read_history", history_match)
+    game.ctx.run_id = "inspection"
+    command = dict(previous_run=run, cancel_prompt=True)
+    if problem not in {"", "refilled"}:
+        with pytest.raises(TaskError):
+            await auction.unbid_settlement(game, command, settings)
+        assert account_analysis(session.book.path, "account", 0, time.time() + 10)["pending"]
+    else:
+        result = await auction.unbid_settlement(game, command, settings)
+        assert result["cancelled"] and result["assets"] == 1200000
+        assert not session.book.recent()
+        report = account_analysis(session.book.path, "account", 0, time.time() + 10)
+        assert report["pending"] is None and report["summary"]["matches"] == 0
+        assert report["summary"]["cash"] == (-20000 if problem == "refilled" else 0)
+        with pytest.raises(TaskError):
+            session.book.admit(1, 1200000, fee)
+        with pytest.raises(TaskError):
+            await auction.unbid_settlement(game, command, settings)
+    assert game.ctx.run_id == "inspection"
+    assert game.tap.await_count == (0 if problem in {"fee", "withdrawn", "reserved"} else 1)
+    assert all(c.args[:2] == (0.4, 0.66) for c in game.tap.await_args_list)

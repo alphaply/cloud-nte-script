@@ -1,5 +1,6 @@
 """One local SQLite transaction per intention or receipt. No browser calls under lock."""
 
+import hashlib
 import json
 import sqlite3
 import time
@@ -385,6 +386,62 @@ class Ledger:
             return state["settlement"]
 
 
+STORAGE_WARNING = (
+    "疑似藏品仓库已满，已暂停留红匹配。请先手动整理旧仓库与展柜，再到「执行统计 → 即刻落槌分析」确认已腾出仓位"
+)
+
+
+def storage_warning(db, account):
+    """The last extra credit blocks collection, even outside the selected reporting week."""
+    row = db.execute(
+        """SELECT run_id, ordinal, json_extract(receipt,'$.ended'),
+                  json_extract(receipt,'$.return_credit')
+             FROM sea_games WHERE account=? AND receipt IS NOT NULL
+              AND json_extract(receipt,'$.return_credit')>0 ORDER BY rowid DESC LIMIT 1""",
+        (account,),
+    ).fetchone()
+    if not row:
+        return None
+    version = hashlib.sha256(json.dumps([account, *row]).encode()).hexdigest()
+    if (
+        db.execute(
+            "SELECT 1 FROM sqlite_master WHERE type='table' AND name='auction_storage_ack'"
+        ).fetchone()
+        and db.execute(
+            "SELECT 1 FROM auction_storage_ack WHERE account=? AND version=?", (account, version)
+        ).fetchone()
+    ):
+        return None
+    return {"ended": row[2], "credit": row[3], "version": version}
+
+
+def confirm_storage(path, account, version):
+    """Owner acknowledgement of one receipt. Neither alter the receipt nor start a game."""
+    require(account and path.is_file(), "未找到该账号的竞拍记录")
+    with (
+        closing(sqlite3.connect(path.resolve().as_uri() + "?mode=rw", uri=True, timeout=2)) as db,
+        db,
+    ):
+        db.execute("BEGIN IMMEDIATE")
+        require(
+            db.execute(
+                "SELECT 1 FROM sqlite_master WHERE type='table' AND name='sea_games'"
+            ).fetchone(),
+            "未找到竞拍记录",
+        )
+        warning = storage_warning(db, account)
+        require(warning and warning["version"] == version, "仓位提示已更新，请刷新后核对")
+        require(
+            not db.execute("SELECT 1 FROM auction_pending WHERE account=?", (account,)).fetchone(),
+            "请先核对未完成的竞拍",
+        )
+        db.execute("""CREATE TABLE IF NOT EXISTS auction_storage_ack (
+            account TEXT, version TEXT, confirmed REAL NOT NULL, PRIMARY KEY(account,version))""")
+        db.execute(
+            "INSERT INTO auction_storage_ack VALUES (?,?,?)", (account, version, time.time())
+        )
+
+
 class SessionBook:
     """Local run and admission ordinals, never presented as server match IDs."""
 
@@ -406,7 +463,7 @@ class SessionBook:
                 "auction_unconfirmed", "本次运行已执行或竞拍账本不可用，停止匹配"
             ) from exc
 
-    def begin(self):
+    def begin(self, *, retaining=False):
         with self.write() as db:
             db.execute("""CREATE TABLE IF NOT EXISTS sea_runs (
                 account TEXT, run_id TEXT, PRIMARY KEY(account,run_id))""")
@@ -450,6 +507,8 @@ class SessionBook:
                 ).fetchone(),
                 "上次竞拍的扣款、仪器或出售还未核对，停止匹配",
             )
+            if retaining:
+                require(not storage_warning(db, self.key[0]), STORAGE_WARNING)
             db.execute("INSERT INTO sea_runs VALUES (?,?)", self.key)
 
     def action(self, index, phase, assets, amount, **evidence):
@@ -510,8 +569,50 @@ class SessionBook:
             )
             return debit
 
+    def cancel_admission(self, recovery, venue, assets):
+        """Retire only an unpaid reservation. Keep the cancellation and any real refill."""
+        with self.write() as db:
+            index, opening, actions, evidence = recovery
+            ticket = HALLS[venue].entry_fee
+            require(
+                self._unbid(db) == recovery
+                and actions.keys() <= {"refill", "admission"}
+                and actions["admission"] == ticket > 0
+                and evidence == {"amount": ticket, "venue": venue}
+                and opening - actions.get("refill", 0) == assets,
+                "入场期间的余额、门票或操作已变化",
+            )
+            key = (*self.key, index)
+            result = db.execute(
+                """DELETE FROM sea_games WHERE account=? AND run_id=? AND ordinal=?
+                   AND opening=? AND pending=? AND receipt IS NULL""",
+                (*key, assets, ticket),
+            )
+            require(result.rowcount == 1, "未找到未扣款的门票预留")
+            db.execute(
+                """UPDATE auction_actions SET action='admission_cancelled',amount=0
+                   WHERE account=? AND run_id=? AND ordinal=? AND action='admission'""",
+                key,
+            )
+            db.execute(
+                """UPDATE auction_actions SET action='refill_verified'
+                   WHERE account=? AND run_id=? AND ordinal=? AND action='refill'""",
+                key,
+            )
+            db.execute(
+                "DELETE FROM auction_pending WHERE account=? AND run_id=? AND ordinal=?", key
+            )
+
     def admit(self, index, assets, fee=0):
         with self.write() as db:
+            require(
+                not db.execute(
+                    """SELECT 1 FROM auction_actions WHERE account=? AND run_id=?
+                       AND ordinal=? AND action='admission_cancelled'""",
+                    (*self.key, index),
+                ).fetchone(),
+                "本次门票预留已经取消，禁止重放",
+            )
             if index > 1:
                 require(
                     db.execute(
@@ -536,6 +637,65 @@ class SessionBook:
             )
             require(result.rowcount == 1, "未确认可用的入场记录")
             db.execute("INSERT INTO sea_turns VALUES (?,?,?,?,?)", (*self.key, index, turn, amount))
+
+    def pending_sale_balance(self, run, credit, *, ordinal=None):
+        """Check a post-sale credit without changing the open ledger."""
+        with self.write() as db:
+            return self._sale_balance(db, run, credit, ordinal)
+
+    def _sale_balance(self, db, run, credit, ordinal, receipt=None):
+        pending = db.execute(
+            """SELECT g.ordinal,g.opening,g.pending,p.evidence,p.opening FROM auction_pending p
+               JOIN sea_games g USING(account,run_id,ordinal)
+               WHERE p.account=? AND p.run_id=? AND p.phase='sale'
+               AND g.receipt IS NULL AND g.pending>0""",
+            (self.key[0], run),
+        ).fetchone()
+        require(pending, "未找到对应局的出售记录")
+        index, opening, bid, evidence, before_refill = pending
+        last_bid = db.execute(
+            """SELECT amount FROM sea_turns WHERE account=? AND run_id=? AND ordinal=?
+               ORDER BY turn DESC LIMIT 1""",
+            (self.key[0], run, index),
+        ).fetchone()
+        actions = dict(
+            db.execute(
+                "SELECT action,amount FROM auction_actions WHERE account=? AND run_id=? AND ordinal=?",
+                (self.key[0], run, index),
+            )
+        )
+        sale = json.loads(evidence)
+        ticket = actions.get("admission")
+        require(
+            type(credit) is int
+            and (ordinal is None or ordinal == index)
+            and 0 < credit <= sale["red_value"]
+            and sale.get("reds", 0) > 0
+            and (credit == sale["red_value"] or sale["reds"] > 1)
+            and sale["sale_policy"] == "keep_red"
+            and sale["amount"] == actions.get("sale")
+            and bid == actions.get("won")
+            and last_bid == (bid,)
+            and opening == before_refill - actions.get("refill", 0)
+            and ticket in {hall.entry_fee for hall in HALLS.values() if hall.entry_fee},
+            "原局未核实保留红品或金额不符",
+        )
+        balance = opening - ticket - bid + sale["amount"] + credit
+        if receipt is not None:
+            partial = credit < sale["red_value"]
+            require(
+                receipt.get("assets") == balance
+                and receipt.get("paid") == bid
+                and receipt.get("ticket") == ticket
+                and receipt.get("refill") == actions.get("refill", 0)
+                and receipt.get("sold") == sale["amount"] + credit
+                and receipt.get("red_total") == sale["reds"]
+                and receipt.get("red_value") == sale["red_value"]
+                and receipt.get("inventory_value") == sale["red_value"] - credit
+                and receipt.get("sale_policy") == ("partial_red" if partial else "converted_all"),
+                "退厅回款或本局出售记录已变化，停止核销",
+            )
+        return balance
 
     def pending_unbid(self):
         """Snapshot a supervised diagnostic match. Never reissue a payment on recovery."""
@@ -573,6 +733,8 @@ class SessionBook:
 
     def close(self, index, receipt, *, recovery=None):
         with self.write() as db:
+            if credit := receipt.get("return_credit"):
+                self._sale_balance(db, self.key[1], credit, index, receipt)
             if recovery is not None:
                 require(
                     recovery[0] == index and self._unbid(db) == recovery and not receipt["paid"],

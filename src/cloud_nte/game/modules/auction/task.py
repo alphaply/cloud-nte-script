@@ -23,6 +23,7 @@ from cloud_nte.game.modules.auction.sale import filters
 from cloud_nte.game.modules.auction.strategy import Decision, base_price
 from cloud_nte.game.modules.auction.submission import BidIO, Executor, Permission
 from cloud_nte.game.modules.auction.templates import (
+    amber_rows,
     board_lines,
     card_numbers,
     empty_range,
@@ -31,17 +32,21 @@ from cloud_nte.game.modules.auction.templates import (
     history_slashes,
     hud,
     keypad_lines,
+    read_crop,
     reveal_lines,
     seat_numbers,
     target_icons,
     tool_lines,
 )
 from cloud_nte.game.modules.auction.vision import (
+    HIGH_BID,
     Sample,
     amount,
     classify,
     classify_pair,
+    high_bid_amount,
     highlighted_seat,
+    keypad_visible,
     labelled_amount,
     matching_badge,
 )
@@ -115,10 +120,8 @@ def unchanged(frame, first, region):
     return (changed.max(axis=2) > 32).mean() <= 0.008
 
 
-async def watch_reveal(game, seat, own_bid, *, waiting=None):
-    """Sample full amber rows between heavier reads. Never issue an input."""
-    import cv2
-
+async def _seat_frames(game, seat, own_bid, waiting):
+    """Stay on the same seat, round and badge between paired full reads."""
     first = getattr(game, "current", None)
     if (
         first is None
@@ -126,7 +129,7 @@ async def watch_reveal(game, seat, own_bid, *, waiting=None):
         or first.width * 9 != first.height * 16
         or first.pixels is None
     ):
-        return {}
+        return
     if waiting is not None and (
         len(waiting) != 2
         or first.video_frames != waiting[-1].video_frames
@@ -138,8 +141,7 @@ async def watch_reveal(game, seat, own_bid, *, waiting=None):
             for s in waiting
         )
     ):
-        return {}
-    previous = None
+        return
     last = first
     for _ in range(8 if waiting is not None else 5):
         await asyncio.sleep(0.16)
@@ -155,6 +157,49 @@ async def watch_reveal(game, seat, own_bid, *, waiting=None):
             or highlighted_seat(frame) != seat
         ):
             break
+        yield frame
+        last = frame
+
+
+async def watch_dark_rank(game, seat, own_bid, waiting, round_no):
+    """A short ranking animation can fit between two full-screen reads."""
+    previous = None
+    async for frame in _seat_frames(game, seat, own_bid, waiting):
+        if seat not in amber_rows(frame):
+            previous = None
+            continue
+        hits = await asyncio.to_thread(reveal_lines, frame, game.vision, dark_seat=seat)
+        if not hits:
+            previous = None
+            continue
+        hits, numbers = hud(frame, hits)
+        sample = Sample(
+            frame.video_frames,
+            frame.captured_at,
+            hashlib.sha256(frame.data).hexdigest(),
+            hits,
+            seat,
+            numbers=numbers,
+        )
+        if previous is not None:
+            result = classify_pair(previous, sample)
+            if (
+                result.phase == "ranked"
+                and result.round_no == round_no
+                and result.seat_no == seat
+                and result.displayed_bid == own_bid
+            ):
+                return result.rank
+        previous = sample
+    return None
+
+
+async def watch_reveal(game, seat, own_bid, *, waiting=None):
+    """Sample full amber rows between heavier reads. Never issue an input."""
+    import cv2
+
+    previous = last = None
+    async for frame in _seat_frames(game, seat, own_bid, waiting):
         plane = cv2.resize(
             cv2.cvtColor(frame.pixels, cv2.COLOR_BGR2GRAY), (960, 540), interpolation=cv2.INTER_AREA
         )
@@ -261,7 +306,10 @@ async def board_texts(game, frame, first, scene="board"):
         screen = classify(lines, seat_no=highlighted_seat(frame))
         # A waiting row with no full amount cannot verify a bid. If the
         # highlighted row is already amber, try full OCR for the receipt.
-        if screen.phase == "waiting" and numbers.get(f"seat_{screen.seat_no}"):
+        if screen.phase == "waiting" and (
+            numbers.get(f"seat_{screen.seat_no}")
+            or (scene == "reveal" and screen.seat_no in amber_rows(frame))
+        ):
             return None
         if screen.phase != "bidding" and not (
             (scene == "reveal" and screen.phase in {"revealed", "waiting"})
@@ -278,7 +326,7 @@ async def board_texts(game, frame, first, scene="board"):
     return lines
 
 
-async def read_pair(game, *, save_trace=False, keypad=False, scene=None):
+async def read_pair(game, *, save_trace=False, keypad=False, scene=None, grids=None):
     """Keep each OCR result with the exact capture used by the observer and replay."""
     samples = []
     first_frame = None
@@ -305,12 +353,20 @@ async def read_pair(game, *, save_trace=False, keypad=False, scene=None):
         hits = await read_reward_line(game, frame, hits)
         hits = await read_estimate(game, frame, hits)
         hits, numbers = hud(frame, hits)
+        if high_bid_amount(hits) and getattr(game, "vision", None):
+            label, score = await asyncio.to_thread(
+                read_crop, frame, game.vision, (237, 253, 716, 289)
+            )
+            if score >= 0.94 and (match := HIGH_BID.fullmatch(normalized_text(label))):
+                numbers["warning"] = amount(match[1], exact_digits=True)
         on_board = any("竞拍第" in h.text for h in hits)
         card = any("竞拍结束" in h.text for h in hits)
         if card and getattr(game, "vision", None):
             hits = await asyncio.to_thread(card_numbers, frame, game.vision, hits, numbers)
-        covered = any(h.text in {"清空", "确认出价", "上轮出价"} for h in hits)
+        covered = keypad_visible(hits)
         grid = board_grid(frame) if (card or on_board) and not covered else None
+        if grids is not None and grid is not None:
+            grids.append(grid)
         sample = Sample(
             frame.video_frames,
             frame.captured_at,
@@ -465,7 +521,12 @@ async def auction(game, config, *, entry=None, io=None, permission=Permission())
     if settings.mode != "observe":
         from cloud_nte.game.modules.auction.session import run_session
 
-        return await run_session(game, settings)
+        return await run_session(
+            game,
+            settings,
+            grid_dir=getattr(config, "grid_dir", None),
+            inspect_hidden=getattr(config, "inspect_hidden", False),
+        )
     details = await observe(game, settings)
     screen = details["observation"]
     if screen["phase"] != "lobby":

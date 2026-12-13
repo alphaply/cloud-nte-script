@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { auctionSummary, biddingHelper, changeAuctionMode } from './auction'
+import { auctionSummary, biddingHelper, changeAuctionMode, changeRedPolicy, redPolicyLabel } from './auction'
 
 describe('即刻落槌模式', () => {
   it('摘要显示自动选择的实际帮手，并保留手动指定的角色', () => {
@@ -27,19 +27,37 @@ describe('即刻落槌模式', () => {
     expect(paid).toMatchObject({
       mode: 'profit',
       venue: '珊瑚场',
-      red_target: null,
-      run_by: 'matches',
+      red_target: 5,
+      red_policy: 'protect',
+      run_by: 'goal',
       assistant: '小吱',
       instruments: 'refill',
       spend_limit: 900000,
     })
-    expect(auctionSummary(paid)).toContain('本局全卖（含红）')
+    expect(auctionSummary(paid)).toContain('保留高价或毕业红')
     const free = changeAuctionMode('dividend', paid)
     expect(free).toMatchObject({ mode: 'dividend', run_by: 'matches', spend_limit: 0 })
-    for (const field of ['venue', 'assistant', 'instruments', 'red_target'])
+    for (const field of ['venue', 'assistant', 'instruments', 'red_target', 'red_policy'])
       expect(free).not.toHaveProperty(field)
     expect(auctionSummary(free)).not.toContain('补充')
   })
+  it.each(['profit', 'red'])('%s 默认保护毕业红，明确全卖才清除红品目标', (mode) => {
+    const selected = changeAuctionMode(mode)
+    expect(selected.red_policy).toBe('protect')
+    expect(auctionSummary({ mode })).toContain('保留高价或毕业红')
+    expect(redPolicyLabel(null)).toBe('旧版未记录')
+    const keep = changeRedPolicy({ ...selected, run_by: 'goal', red_target: 3 }, 'keep_all')
+    expect(auctionSummary(keep)).toContain('保留全部红品')
+    expect(keep.red_target).toBe(3)
+    expect(changeRedPolicy(keep, 'protect').red_target).toBe(3)
+    const sell = changeRedPolicy(keep, 'sell_all')
+    expect(sell.red_target).toBeNull()
+    expect(sell.run_by).toBe('matches')
+    expect(auctionSummary(sell)).toContain('全部出售（含红）')
+    expect(changeRedPolicy({ ...keep, balance_floor: 0 }, 'sell_all').run_by).toBe('goal')
+    expect(changeAuctionMode(mode === 'red' ? 'profit' : 'red', sell).red_policy).toBe('protect')
+  })
+
   it('首次切换到红品模式会显示金额风险并沿用停止时间', () => {
     const paid = changeAuctionMode('red', {
       mode: 'dividend',

@@ -288,8 +288,15 @@ async def use_tool(session, index, board, pair, name):
         and not all(s.tool_row == row for s in panel)
     ):
         await session.controls.tap(
-            0.152, (148 + 66 * row) / 540, settle=0.48, deadline=deadline - 22
+            0.152,
+            (148 + 66 * row) / 540,
+            settle=0.48,
+            deadline=deadline - 22,
+            deliberate=True,
         )
+        # A hover border can coexist with the previous selection. Move off
+        # the list before requiring one and only one selected row on both frames.
+        await session.controls.leave_card()
         _, panel = await session.read(scene="instrument")
     if (
         row is None
@@ -312,14 +319,16 @@ async def use_tool(session, index, board, pair, name):
         )
         session.pending_tool = (name, board.round_no)
         session.log.write("instrument_intent", name=name, round_no=board.round_no)
-        await session.controls.button(panel, USE_BUTTON, "使用", settle=3.2, deadline=deadline - 17)
+        await session.controls.button(panel, USE_BUTTON, "使用", settle=4.5, deadline=deadline - 17)
         session.report(f"已点击使用{name}，等待盘面更新")
-    for _ in range(3):
+    previous_seconds = board.seconds
+    for attempt in range(3):
         after, samples = await session.read(scene="effect")
         if after.phase == "bidding":
             require(
                 (after.round_no, after.assets, after.seat_no, after.lot, after.field)
-                == (board.round_no, board.assets, board.seat_no, board.lot, board.field),
+                == (board.round_no, board.assets, board.seat_no, board.lot, board.field)
+                and after.seconds <= previous_seconds,
                 "仪器操作后局面改变，不再出价",
             )
             if session.pending_tool:
@@ -337,6 +346,20 @@ async def use_tool(session, index, board, pair, name):
                 else:
                     session.available.clear()
                     session.report("仪器效果待回大厅核对，不再使用")
+            # The value can settle a frame before the actual icon. Only read
+            # another pair on the same panel, never press Use a second time.
+            a, b = samples
+            if (
+                not attempt
+                and name in session.consumed
+                and after.seconds >= 26
+                and time.monotonic() + 23 < deadline
+                and (a.red_origins, a.gold_origins, a.icons)
+                != (b.red_origins, b.gold_origins, b.icons)
+            ):
+                previous_seconds = after.seconds
+                session.log.write("instrument_animation", round_no=board.round_no)
+                continue
             return after, samples
         if after.phase != "unknown" or time.monotonic() + 17 >= deadline:
             break

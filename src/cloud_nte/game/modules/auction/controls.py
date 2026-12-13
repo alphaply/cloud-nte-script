@@ -2,6 +2,7 @@
 
 import asyncio
 import time
+from dataclasses import replace
 
 from cloud_nte.game.modules.auction.ledger import require
 from cloud_nte.game.modules.auction.vision import unique_hit
@@ -61,7 +62,7 @@ class Controls:
         )
         self.last_sample = b
 
-    async def tap(self, x, y, *, deadline=None, settle=0.8):
+    async def tap(self, x, y, *, deadline=None, settle=0.8, deliberate=False):
         last = self.last_sample
         cutoff = last.captured_at + MAX_FRAME_AGE
         if deadline is not None:
@@ -77,7 +78,10 @@ class Controls:
                     "输入前视频未推进，停止操作",
                 )
                 self.last_input = video[1]
-                await self.game.tap(x, y, settle=settle)
+                # Allow the cloud cursor to settle before a consequential click.
+                # Never repeat an uncertain charge or price confirmation.
+                options = {"hover_settle": 0.32, "press_ms": 160} if deliberate else {}
+                await self.game.tap(x, y, settle=settle, **options)
         except TimeoutError as exc:
             raise TaskError("auction_unconfirmed", "输入超时，不重试") from exc
 
@@ -113,12 +117,13 @@ async def fill_price(controls, read, board, pair, value, *, compact=False):
     deadline = pair[-1].captured_at + board.seconds - safety
     previous = board
 
-    async def check(phase):
+    async def check(phase, *, opening=False):
         nonlocal previous, deadline
         before = controls.last_sample
         screen, samples = await read()
         if (
             compact
+            and (not opening or previous is board)
             and screen.phase == "unknown"
             and screen.reason
             not in {"数字模板与文字识别读数不一致", "视频帧未更新，无法交叉确认", "倒计时回跳"}
@@ -127,8 +132,15 @@ async def fill_price(controls, read, board, pair, value, *, compact=False):
             # A keyboard transition can straddle the first pair. Re-sample
             # without re-opening, typing, or confirming anything.
             screen, samples = await read()
+            opening = False  # A transition is not an unchanged board.
+        unchanged_board = (
+            opening
+            and screen.phase == "bidding"
+            and screen.seconds < previous.seconds
+            and replace(screen, seconds=board.seconds) == board
+        )
         require(
-            screen.phase == phase
+            (screen.phase == phase or unchanged_board)
             and samples[0].digest != before.digest
             and screen.seconds <= previous.seconds
             and (screen.round_no, screen.assets, screen.estimate, screen.seat_no)
@@ -139,14 +151,27 @@ async def fill_price(controls, read, board, pair, value, *, compact=False):
         deadline = min(deadline, samples[-1].captured_at + screen.seconds - safety)
         return screen, samples
 
-    await controls.button(
-        pair,
-        (0.85, 0.90, 0.12, 0.065),
-        "出价",
-        deadline=deadline - (7 if compact else 16),
-        settle=1.05 if compact else 0.7,
-    )
-    _, pair = await check("cleared")
+    async def open_keypad(current):
+        await controls.button(
+            current,
+            (0.85, 0.90, 0.12, 0.065),
+            "出价",
+            deadline=deadline - (7 if compact else 16),
+            settle=1.05 if compact else 0.7,
+            deliberate=compact,
+        )
+
+    await open_keypad(pair)
+    screen, pair = await check("cleared", opening=compact)
+    if screen.phase == "bidding":
+        # The cursor may only have hovered. Wait through a delayed overlay.
+        # A second unchanged live board can reopen the keypad once, before
+        # any digits or intent. Never repeat typing or price confirmation.
+        screen, pair = await check("cleared", opening=True)
+        if screen.phase == "bidding":
+            require(time.monotonic() + 14 < deadline, "剩余时间不足以再次打开键盘")
+            await open_keypad(pair)
+            _, pair = await check("cleared")
     for sample in pair:
         require(
             unique_hit(sample.hits, (0.295, 0.50, 0.06, 0.08), "2")

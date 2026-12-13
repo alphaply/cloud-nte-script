@@ -6,18 +6,19 @@ from collections import defaultdict
 from contextlib import closing
 from pathlib import Path
 
+from cloud_nte.game.modules.auction.ledger import storage_warning
 from cloud_nte.game.modules.auction.rules import winning_threshold
 
 
 def _snapshot(path: Path, uid: str | None, start: float, end: float):
     """Read receipts and the current charge in one transaction, even during settlement."""
     if not uid or not path.is_file():
-        return [], 0, None
+        return [], 0, None, None
     with closing(sqlite3.connect(path.resolve().as_uri() + "?mode=ro", uri=True, timeout=2)) as db:
         db.execute("BEGIN")
         tables = {r[0] for r in db.execute("SELECT name FROM sqlite_master WHERE type='table'")}
         if "sea_games" not in tables:
-            return [], 0, None
+            return [], 0, None, None
         rows = [
             json.loads(row[0])
             for row in db.execute(
@@ -28,8 +29,9 @@ def _snapshot(path: Path, uid: str | None, start: float, end: float):
                 (uid, start, end),
             )
         ]
+        warning = storage_warning(db, uid)
         if "auction_actions" not in tables:
-            return rows, 0, None
+            return rows, 0, None, warning
         unassigned = db.execute(
             """SELECT coalesce(sum(amount),0) FROM auction_actions
             WHERE account=? AND action='refill_verified' AND created>=? AND created<?""",
@@ -57,7 +59,7 @@ def _snapshot(path: Path, uid: str | None, start: float, end: float):
                     bid_round=last[0] if last else None,
                     bid=last[1] if last else None,
                 )
-        return rows, unassigned, pending
+        return rows, unassigned, pending, warning
 
 
 def settled(path: Path, uid: str | None, start: float, end: float):
@@ -70,11 +72,11 @@ def standalone_refills(path: Path, uid: str | None, start: float, end: float) ->
 
 
 def account_analysis(path: Path, uid: str | None, start: float, end: float, mode=None):
-    rows, unassigned, pending = _snapshot(path, uid, start, end)
+    rows, unassigned, pending, warning = _snapshot(path, uid, start, end)
     if mode:
         rows = [r for r in rows if r.get("mode") == mode]
         unassigned = 0  # No match or mode was recorded against this debit.
-    return {**analysis(rows, unassigned=unassigned), "pending": pending}
+    return {**analysis(rows, unassigned=unassigned), "pending": pending, "storage_warning": warning}
 
 
 def ratio(n, d):
@@ -141,7 +143,8 @@ def summarize(rows, *, unassigned=0):
     net = [r["net_income"] for r in rows]
     profit = [n for n in net if n > 0]
     loss = [-n for n in net if n < 0]
-    reds = sum(r["red_acquired"] for r in wins)
+    reds = sum(r["red_acquired"] or 0 for r in wins)
+    unresolved = sum(r["red_acquired"] is None for r in wins)
     cost = sum(
         r["paid"] + r["instrument_cost"] + r["ticket"] - r["sold"]
         for r in wins
@@ -159,7 +162,11 @@ def summarize(rows, *, unassigned=0):
         "active_win_rate": ratio(len(wins) * 100, active),
         "wins": len(wins),
         "sold_with_red": sum(r.get("sale_policy") == "sell_all" for r in wins),
-        "kept_red": sum(bool(r["red_acquired"]) for r in wins),
+        "kept_red": sum(
+            bool(r["red_acquired"]) or r.get("sale_policy") == "partial_red" for r in wins
+        ),
+        "unknown_red_counts": unresolved,
+        "return_credit": sum(r.get("return_credit", 0) for r in wins),
         "win_rate": ratio(len(wins) * 100, len(bids)),
         "active_rate": ratio(active * 100, len(bids)),
         "net": sum(net),
@@ -182,12 +189,14 @@ def summarize(rows, *, unassigned=0):
         "red_value": sum(
             r["inventory_value"]
             for r in wins
-            if r["mode"] in ("profit", "red") and r["red_acquired"] and r["sold"]
+            if r["mode"] in ("profit", "red")
+            and (r["red_acquired"] or r.get("sale_policy") == "partial_red")
+            and r["sold"]
         ),
         "cash_hour": ratio(cash * 3600, seconds),
-        "red_hour": ratio(reds * 3600, seconds),
+        "red_hour": None if unresolved else ratio(reds * 3600, seconds),
         "reds": reds,
-        "red_cost": ratio(cost, reds),
+        "red_cost": None if unresolved else ratio(cost, reds),
         "seconds": round(seconds),
         "payoff": ratio(sum(profit) * len(loss), sum(loss) * len(profit)),
         "gain": ratio(sum(profit), len(profit)),
@@ -209,7 +218,14 @@ def analysis(rows, *, unassigned=0):
     for row in rows:
         ruleset = row.get("ruleset") if row["mode"] in ("red", "profit") else None
         groups[
-            (row["venue"], row["mode"], row["assistant"], row["instrument_policy"], ruleset)
+            (
+                row["venue"],
+                row["mode"],
+                row["assistant"],
+                row["instrument_policy"],
+                ruleset,
+                row.get("red_policy"),
+            )
         ].append(row)
         if row["mode"] != "dividend":
             for t in row["rounds"]:
@@ -240,10 +256,11 @@ def analysis(rows, *, unassigned=0):
                 "mode": mode,
                 "assistant": assistant,
                 "tools": tools,
+                "red_policy": red_policy,
                 "ruleset": ruleset,
                 **summarize(items),
             }
-            for (venue, mode, assistant, tools, ruleset), items in groups.items()
+            for (venue, mode, assistant, tools, ruleset, red_policy), items in groups.items()
         ],
         "rounds": detail,
         "recent": [
@@ -263,11 +280,14 @@ def analysis(rows, *, unassigned=0):
                     "actual_value",
                     "paid",
                     "sold",
+                    "return_credit",
                     "cash_change",
                     "red_acquired",
                     "visible_red",
                     "red_total",
+                    "red_policy",
                     "sale_policy",
+                    "protected",
                     "red_value",
                     "rounds",
                     "ticket",

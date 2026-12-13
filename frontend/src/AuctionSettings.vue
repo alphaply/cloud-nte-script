@@ -6,6 +6,8 @@ import {
   biddingHelper,
   biddingMode,
   changeAuctionMode,
+  changeRedPolicy,
+  redPolicies,
   type AuctionSettings,
 } from './auction'
 
@@ -117,12 +119,28 @@ function toggleLimit(key: LimitKey, value: number | null) {
         {{
           config.mode === 'red' ? '优先竞得红品，余额可能下降' : '以金贝铢净入账为目标，中标仍可能亏损'
         }}。
-        <strong v-if="config.mode === 'profit'">中标后全卖本局藏品，包括红品和稀有目标。</strong>
-        <template v-else>本局红品合计低于 50 万且未发现目标藏品时会连红品一起卖出，其余情况留红。</template>
       </p>
-      <p v-if="config.mode === 'profit' && config.red_target" class="note">
-        盈利优先不会保留红品。请取消红品目标并核对停止条件，否则不会匹配。
-      </p>
+      <template v-if="paid">
+        <label>中标后如何处理红品
+          <NSelect
+            :value="config.red_policy ?? 'protect'"
+            :options="[...redPolicies]"
+            @update:value="(value) => (config = changeRedPolicy(config, value))"
+          />
+        </label>
+        <p v-if="config.red_policy === 'sell_all'" class="note">
+          将出售本局全部藏品，包括永恒之心和碧波天垂。红品入库目标已关闭。
+        </p>
+        <p v-else-if="config.red_policy === 'keep_all'">
+          只勾选本局白至金色藏品，不主动出售任何红品。
+        </p>
+        <p v-else>
+          本局红品合计达到 50 万，或发现永恒之心、碧波天垂时，保留全部红品。其余情况含红全卖。
+        </p>
+        <p v-if="config.red_policy !== 'sell_all'" class="note">
+          请预留仓位。退厅时游戏可能自动折现红品。发现额外回款会暂停留红匹配。
+        </p>
+      </template>
       <details :open="config.run_by === 'goal' || !!goals || !!config.spend_limit">
         <summary>高级设置与提前停止</summary>
         <p v-if="paid">
@@ -149,7 +167,7 @@ function toggleLimit(key: LimitKey, value: number | null) {
         <p>任一条件达到后停止匹配。余额以大厅的金贝铢为准，已入场会先完成本局。</p>
         <div
           v-for="limit in limits.filter((item) =>
-            (!item.paid || paid) && (item.key !== 'red_target' || config.mode === 'red' || config.red_target)
+            (!item.paid || paid) && (item.key !== 'red_target' || config.red_policy !== 'sell_all')
           )"
           :key="limit.key"
           class="limit-row"

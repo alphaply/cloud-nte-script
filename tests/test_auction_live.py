@@ -264,7 +264,7 @@ async def test_history_route_has_no_match_or_extra_escape_on_partial_return(tmp_
     result = await dispatch(game, {"name": "auction_history", "save_trace": True})
     assert result["lobby_restored"] and not result["submitted"] and result["matches"] == 0
     assert result["observation"] == replay_trace(tmp_path / result["trace"])
-    assert game.tap.await_args_list == [call(0.49, 0.06), call(0.87, 0.88)]
+    assert game.tap.await_args_list == [call(0.49, 0.06), call(0.87, 0.88, hover_settle=0.32, press_ms=160, settle=1.2)]
     assert [a.args for a in game.press.await_args_list] == [("Escape",), ("Escape",)]
 
 

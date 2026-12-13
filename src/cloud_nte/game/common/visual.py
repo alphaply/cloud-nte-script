@@ -479,7 +479,9 @@ class VisualGame:
                      "ocr_misses": misses, "unchanged_captures": unchanged},
         )
 
-    async def tap(self, x: float, y: float, *, settle=0.8, button="left"):
+    async def tap(
+        self, x: float, y: float, *, settle=0.8, button="left", hover_settle=0.15, press_ms=80
+    ):
         if not 0 <= x <= 1 or not 0 <= y <= 1:
             raise ValueError("Input lies outside game frame")
         if button not in {"left", "right", "middle"}:
@@ -491,8 +493,8 @@ class VisualGame:
         px, py = bounds["x"] + x * bounds["width"], bounds["y"] + y * bounds["height"]
         await self.browser.page.mouse.move(px, py)
         # Allow the cloud-side cursor to reach the target before button-down.
-        await asyncio.sleep(0.15)
-        await self.browser.page.mouse.click(px, py, delay=80, button=button)
+        await asyncio.sleep(hover_settle)
+        await self.browser.page.mouse.click(px, py, delay=press_ms, button=button)
         self.current = None
         await asyncio.sleep(settle)
 

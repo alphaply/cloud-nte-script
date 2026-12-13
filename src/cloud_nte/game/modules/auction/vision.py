@@ -228,6 +228,17 @@ def _prompt(hits, pattern):
     return None
 
 
+HIGH_BID = re.compile(r"检测到当前出价([0-9,]+)疑似异常过高,是否确认出价\?")
+
+
+def high_bid_amount(hits):
+    """Only the four foreground labels of the CN price warning. No other prompts."""
+    if len(hits) != 4 or not (body := _prompt(hits, HIGH_BID)):
+        return None
+    match = HIGH_BID.fullmatch(unicodedata.normalize("NFKC", body.text).strip())
+    return amount(match[1], exact_digits=True) if match else None
+
+
 def _admission(hits):
     if body := _prompt(hits, r"匹配成功后将扣除入场费[0-9,]+,是否继续\?"):
         raw = unicodedata.normalize("NFKC", body.text).strip()
@@ -417,6 +428,16 @@ def _dark_rank(hits, seat_no):
     return int(normalized_text(rank.text)[1]), int(value)
 
 
+def keypad_visible(hits):
+    """A seat nickname can start with the same words as the keypad hint."""
+    for hit in hits:
+        word = normalized_text(hit.text)
+        if word in {"清空", "确认出价", "上轮出价"} or word.startswith("请输入"):
+            if not any(_in(hit, (0.06, 0.167 + i * 0.148, 0.15, 0.042)) for i in range(4)):
+                return True
+    return False
+
+
 def _cn_board(hits, words, seat_no):
     """CN game panel. The keypad is an overlay, and can outlive its round."""
     heading = unique_hit(hits, (0.40, 0.14, 0.17, 0.06), r"竞拍第[1-6]回合")
@@ -478,7 +499,7 @@ def _cn_board(hits, words, seat_no):
         return Screen("waiting", "右下角出价按钮不可见，不沿用输入框金额", **info)
     if estimate is None:
         return Screen("unknown", "估价缺失、错位或有歧义")
-    if any(w in {"清空", "确认出价", "上轮出价"} or w.startswith("请输入") for w in words):
+    if keypad_visible(hits):
         if not (
             unique_hit(hits, (0.60, 0.56, 0.17, 0.045), "请输入你愿意出的价格")
             and unique_hit(hits, (0.47, 0.86, 0.08, 0.065), "清空")
@@ -525,6 +546,8 @@ def classify(hits: list[TextHit], *, seat_no=None) -> Screen:
         return Screen("withdrawal", "已核对放弃本局提示，尚未确认")
     if any(BLOCKED.search(w) for w in words):
         return Screen("blocked", "检测到网络提示或消费、确认弹窗，停止操作")
+    if value := high_bid_amount(hits):
+        return Screen("bid_warning", "已识别高价提示，尚未确认", entered=value)
     # The 福利多多 introduction mentions settlement before the first round.
     # Match the entire two-line banner. Never weaken the settlement veto on a board.
     if (
@@ -665,6 +688,10 @@ def classify_pair(first: Sample, second: Sample) -> Screen:
         or (first.digest == second.digest and current.phase != "lobby")
     ):
         return Screen("unknown", "视频帧未更新，无法交叉确认")
+    if current.phase == "bid_warning" and any(
+        (s.numbers or {}).get("warning") != current.entered for s in (first, second)
+    ):
+        return Screen("unknown", "高价提示金额未通过独立复读")
     if current.phase == "settlement" and previous != current:
         return Screen("settlement", "结算尚未稳定，禁止报价，不确认盈亏")
     for name, expected in (
@@ -681,6 +708,18 @@ def classify_pair(first: Sample, second: Sample) -> Screen:
             return Screen("unknown", "数字模板与文字识别读数不一致")
     if current.phase in {"unknown", "settlement", "blocked", "timeout", "expired", "out", "locked"}:
         return current
+    # The short dark receipt crop deliberately excludes the estimate. A
+    # matching full-screen rank can still verify that bid, never a future price.
+    if (
+        current.phase == previous.phase == "ranked"
+        and previous.estimate != current.estimate
+        and None in (previous.estimate, current.estimate)
+    ):
+        estimate = previous.estimate if current.estimate is None else current.estimate
+        if any((s.numbers or {}).get("estimate", estimate) != estimate for s in (first, second)):
+            return Screen("unknown", "数字模板与文字识别读数不一致")
+        previous = replace(previous, estimate=None)
+        current = replace(current, estimate=None)
     if current.phase == previous.phase == "revealed" and previous.estimate != current.estimate:
         previous = replace(previous, estimate=None)
         current = replace(current, estimate=None)

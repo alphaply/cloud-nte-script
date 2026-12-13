@@ -182,6 +182,26 @@ class AuctionLog:
         except OSError as exc:
             raise TaskError("auction_log_failed", "无法保存竞拍记录，停止后续操作") from exc
 
+    def save_grids(self, directory, screen, pair, grids):
+        """Only the normalized grid of a fresh pair, in an opt-in live inspection."""
+        if not self.debug or not self.index or len(grids) != 2:
+            return
+        if screen.phase not in {"bidding", "revealed", "waiting", "settlement"}:
+            return
+        if screen.phase == "settlement" and screen.sale_price is None:
+            return
+        import cv2
+
+        stem = f"{self.index:04d}-{screen.phase}-{screen.round_no or 0}-{pair[-1].video_frames}"
+        try:
+            directory.mkdir(mode=0o700, parents=True, exist_ok=True)
+            for i, grid in enumerate(grids):
+                if not cv2.imwrite(str(directory / f"{stem}-{i}.png"), grid):
+                    raise OSError("PNG encoding failed")
+        except (OSError, cv2.error):
+            # A missing diagnostic must never interrupt a paid settlement.
+            self.write("grid_capture_failed", phase=screen.phase, round_no=screen.round_no)
+
     def panel(self, screen, pair):
         if not self.index or screen.phase not in {"bidding", "revealed", "waiting", "settlement"}:
             return

@@ -2,6 +2,7 @@
 
 import time
 from dataclasses import replace
+from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, Mock
 
@@ -76,6 +77,28 @@ def test_empty_prompt_correction_needs_matching_range_and_template():
     vision.text_line.return_value = ("39,880,472", 0.81)
     assert empty_range(f, hits, vision) == hits
     assert empty_range(f, hits * 2, vision) == hits * 2
+
+
+@pytest.mark.parametrize("prefix", ["范圈", "范围", "范国"])
+def test_empty_prompt_secondary_read_preserves_every_digit(prefix):
+    from cloud_nte.game.modules.auction.templates import BOXES, empty_range
+
+    f = frame()
+    x, y, r, b = BOXES["输入范围"]
+    f.pixels[y:b, x:r] = cv2.resize(
+        descriptors()["输入范围"], (r - x, b - y), interpolation=cv2.INTER_NEAREST
+    )[:, :, None]
+    hits = [hit(f"可输入{prefix}0~37,180.568", 0.685, 0.72, 0.87)]
+    vision = Mock()
+    vision.text_line.side_effect = [("37,180,568", 0.937), ("37,180,568", 0.955)]
+    assert empty_range(f, hits, vision)[0].text == "可输入范围0~37,180,568"
+    for a, b in (
+        (("37,180,568", 0.937), ("37,180,569", 0.955)),
+        (("37,180,569", 0.937), ("37,180,568", 0.955)),
+        (("37,180,568", 0.937), ("37,180,568", 0.91)),
+    ):
+        vision.text_line.side_effect = [a, b]
+        assert empty_range(f, hits, vision) == hits
 
 
 def test_replay_enrichment_only_accepts_pre_submit_evidence_for_the_same_match():
@@ -181,6 +204,57 @@ async def test_read_full_prices_during_wait_needs_badges_and_continuous_video(mo
     assert game.frame.await_count <= 8
 
 
+@pytest.mark.parametrize(
+    "bad", ["", "seat", "old", "badge", "header", "conflict", "stale", "rank", "amount", "round"]
+)
+async def test_dark_rank_between_slow_reads(monkeypatch, bad):
+    from cloud_nte.game.common.visual import GameFrame
+
+    def capture(i):
+        image = frame().pixels
+        image[95:108, 80:160] = (0, 130, 248)
+        if i >= 3 and bad == "header":
+            image[83:104, 418:514] = 245
+        if i >= 3 and bad == "conflict":
+            image[243:290, 375:502] = 247
+        return GameFrame(
+            image, bytes([min(3, i) if bad == "stale" else i]), 960, 540, i * 0.25, video_frames=i
+        )
+
+    def lines(frame, vision, dark_seat):
+        assert dark_seat == 1
+        row = "第3名" if bad == "rank" and frame.video_frames % 2 else "第4名"
+        price = "431K" if bad == "amount" else "430K"
+        return [
+            *board(button=price, number=2 if bad == "round" else 1)[:4],
+            hit("天黑了", 0.5, 0.88),
+            hit(row, 0.164, 0.249),
+            hit(price, 0.907, 0.933),
+        ]
+
+    game = SimpleNamespace(
+        current=capture(2),
+        vision=Mock(),
+        frame=AsyncMock(side_effect=[capture(i) for i in range(3, 11)]),
+    )
+    wait = [*board(button="430K")[:6], hit("天黑了", 0.5, 0.88), hit("430K", 0.907, 0.933)]
+    a = Sample(1, 0.25, "a", wait, 1)
+    b = Sample(2, 0.5, "b", wait, 1)
+    if bad == "seat":
+        a = replace(a, seat_no=4)
+    if bad == "old":
+        b = replace(b, captured_at=0.4)
+    if bad == "badge":
+        a = replace(a, hits=board(button="429K"))
+    monkeypatch.setattr(task, "reveal_lines", lines)
+    monkeypatch.setattr(task, "amber_rows", lambda f: {1: (133, True)})
+    monkeypatch.setattr(task, "hud", lambda frame, hits: (hits, {}))
+    monkeypatch.setattr(task.asyncio, "sleep", AsyncMock())
+    rank = await task.watch_dark_rank(game, 1, 430_000, (a, b), 1)
+    assert rank == (None if bad else 4)
+    assert game.frame.await_count <= 8
+
+
 def test_rival_crop_miss_still_reads_own_row(monkeypatch):
     from cloud_nte.game.modules.auction import templates
 
@@ -224,6 +298,67 @@ def test_dark_crop_needs_own_rank_and_field(monkeypatch, label, rank, phase):
     assert classify(hits, seat_no=1).phase == "waiting"
     if phase == "ranked":
         assert (own.rank, own.displayed_bid) == (3, 1_010_000)
+
+
+@pytest.mark.parametrize(
+    "retry,score,expected",
+    [("第3名", 0.99, "ranked"), ("第2名", 0.99, "waiting"), ("第3名", 0.93, "waiting")],
+)
+def test_compressed_third_place_needs_matching_tighter_crop(monkeypatch, retry, score, expected):
+    from cloud_nte.game.modules.auction import templates
+
+    base = board(button="1.26M")
+    read = Mock(
+        side_effect=[
+            base[:4] + base[-1:],
+            [hit("天黑了", 0.5, 0.88)],
+            [hit("第3名", 0.164, 0.248, 0.855)],
+            [hit(retry, 0.164, 0.248, score)],
+        ]
+    )
+    monkeypatch.setattr(templates, "fixed_lines", read)
+    hits = templates.reveal_lines(frame(), Mock(), dark_seat=1)
+    assert read.call_args.args[3] == ((130, 122, 182, 145),)
+    result = classify(hits, seat_no=1)
+    assert result.phase == expected
+    if expected == "ranked":
+        assert (result.rank, result.displayed_bid) == (3, 1_260_000)
+
+
+@pytest.mark.parametrize(
+    "bad", ["", "reversed", "amount", "estimate", "wallet", "rank", "seat", "round", "stalled"]
+)
+def test_mixed_dark_receipt_requires_matching_badge_rank_and_wallet(bad):
+    hits = [
+        *board(button="928.97K", number=4)[:4],
+        hit("天黑了", 0.5, 0.88),
+        hit("第3名", 0.164, 0.398),
+        hit("928.97K", 0.907, 0.933),
+    ]
+    a, b = samples(hits)
+    full = hits + [hit("当前估价：", 0.815, 0.155), hit("233,572", 0.878, 0.155)]
+    if bad == "estimate":
+        a = replace(a, hits=hits + [hit("当前估价：", 0.815, 0.155), hit("333,572", 0.878, 0.155)])
+    if bad == "reversed":
+        a, full = replace(a, hits=full), hits
+    if bad in {"amount", "rank", "round", "wallet"}:
+        i, text = {
+            "amount": (6, "928.98K"),
+            "rank": (5, "第2名"),
+            "round": (2, "竞拍第5回合"),
+            "wallet": (1, "1,200,010"),
+        }[bad]
+        full[i] = replace(full[i], text=text)
+    if bad == "seat":
+        b = replace(b, seat_no=1)
+    if bad == "stalled":
+        b = replace(b, digest=a.digest)
+    result = classify_pair(a, replace(b, hits=full))
+    if bad in {"", "reversed"}:
+        assert (result.phase, result.rank, result.displayed_bid) == ("ranked", 3, 928970)
+        assert result.estimate is None
+    else:
+        assert result.phase != "ranked"
 
 
 def test_exit_history_needs_three_slashes_and_ignores_only_clipped_footer():
@@ -286,6 +421,39 @@ def test_pink_rings_and_core_colours_are_independent(flags):
     assert filters(f) is None
 
 
+@pytest.mark.parametrize(
+    "first",
+    ["partial", "filters", "unknown", "wrong_price", "wrong_wallet", "blocked", "timeout"],
+)
+async def test_delayed_post_sale_verification_is_read_only(first):
+    from cloud_nte.game.modules.auction.sale import verify_sold_card
+
+    end = Screen(
+        "settlement", "", sale_price=720999, actual_value=523327, assets=38389543, reward=0
+    )
+    final = replace(end, assets=38912870)
+    cleared = samples([hit("退出(81s)", 0.909, 0.927)], filters=(False,) * 6)
+    stale = samples([hit("退出(85s)", 0.909, 0.927)], filters=(False,) * 5 + (True,))
+    interim = {
+        "partial": (Screen("settlement", ""), cleared),
+        "filters": (final, stale),
+        "unknown": (Screen("unknown", ""), cleared),
+        "wrong_price": (replace(final, sale_price=720998), cleared),
+        "wrong_wallet": (replace(final, assets=38912871), cleared),
+        "blocked": (Screen("blocked", ""), cleared),
+        "timeout": (end, stale),
+    }[first]
+    readings = [interim] * 4 if first == "timeout" else [interim, (final, cleared)]
+    session = SimpleNamespace(read=AsyncMock(side_effect=readings), log=Mock())
+    if first in {"wrong_price", "wrong_wallet", "blocked", "timeout"}:
+        with pytest.raises(TaskError, match="出售后"):
+            await verify_sold_card(session, end, 523327)
+        assert session.read.await_count == (4 if first == "timeout" else 1)
+    else:
+        assert await verify_sold_card(session, end, 523327) == cleared
+        assert session.read.await_count == 2
+
+
 def test_sale_requires_verified_red_exclusion_and_price():
     hits = [
         *final_card(),
@@ -333,6 +501,122 @@ def test_instrument_panel_follows_compacted_row_and_selection_outline():
     assert tool_choice(samples(hits + [hit("购买", 0.13, 0.65)]), b, "超级鉴定仪器") is None
     border(3)
     assert selected_tool_row(f) is None
+
+
+@pytest.mark.parametrize("problem", ["", "ambiguous", "wallet", "other_row"])
+async def test_instrument_hover_must_clear_before_use(problem):
+    from cloud_nte.game.modules.auction.loadout import use_tool
+
+    name = "超级鉴定仪器"
+    hits = [
+        *board(),
+        hit("仪器列表", 0.07, 0.151),
+        hit("使用", 0.20, 0.89),
+        hit(name, 0.16, 338 / 540),
+    ]
+    panel = Screen("bidding", "", round_no=1, assets=1_200_000, seconds=40)
+    origin = replace(samples(board())[0], captured_at=time.monotonic())
+    log = Mock(rounds={})
+    session = SimpleNamespace(
+        controls=AsyncMock(),
+        book=Mock(),
+        log=log,
+        available={name},
+        consumed=[],
+        pending_tool=None,
+        report=Mock(),
+    )
+    reads = 0
+
+    async def read(*, scene):
+        nonlocal reads
+        if scene == "effect":
+            return panel, samples([hit(name, 0.45, 0.54)])
+        reads += 1
+        if reads == 1:
+            return None, samples(hits, tool_row=4)
+        after = list(hits)
+        if problem == "wallet":
+            after[1] = hit("1,199,999", 0.92, 0.06)
+        picked = 4 if problem == "other_row" else 3
+        pair = samples(after, tool_row=picked)
+        # Two rows were outlined during the real cursor transition.
+        if not session.controls.leave_card.await_count or problem == "ambiguous":
+            return None, (pair[0], replace(pair[1], tool_row=None))
+        return None, pair
+
+    session.read = read
+    await use_tool(session, 1, panel, (origin, origin), name)
+    session.controls.leave_card.assert_awaited_once()
+    assert session.controls.button.await_count == (1 if problem else 2)
+    assert session.book.action.call_count == (0 if problem else 1)
+    assert session.consumed == ([] if problem else [name])
+
+
+@pytest.mark.parametrize("problem", ["", "same", "short", "seat", "wallet", "timer"])
+async def test_instrument_effect_rechecks_moving_grid_without_reuse(problem):
+    from cloud_nte.game.modules.auction.loadout import use_tool
+
+    name = "超级鉴定仪器"
+    panel = Screen(
+        "bidding",
+        "",
+        round_no=1,
+        seat_no=1,
+        assets=33_746_537,
+        seconds=42,
+        field="天黑了",
+        lot="完整的保险箱",
+        estimate=112_377,
+    )
+    hits = [
+        *board(),
+        hit("仪器列表", 0.07, 0.151),
+        hit("使用", 0.20, 0.89),
+        hit(name, 0.16, 338 / 540),
+    ]
+    hits[1] = hit("33,746,537", 0.92, 0.06)
+    origin = replace(samples(board())[0], captured_at=time.monotonic())
+    current = replace(panel, seconds=21 if problem == "short" else 32, estimate=231_970)
+    receipt = samples([hit(name, 0.45, 0.54)], red_origins=((0, 4),), gold_origins=((2, 8),))
+    moving = (replace(receipt[0], red_origins=(), gold_origins=()), receipt[1])
+    next_panel = replace(current, seconds=29)
+    if problem in ("seat", "wallet", "timer"):
+        next_panel = replace(
+            next_panel,
+            **{"seat": dict(seat_no=2), "wallet": dict(assets=1), "timer": dict(seconds=33)}[
+                problem
+            ],
+        )
+    log = Mock(rounds={})
+    session = SimpleNamespace(
+        controls=AsyncMock(),
+        book=Mock(),
+        log=log,
+        available={name},
+        consumed=[],
+        pending_tool=None,
+        report=Mock(),
+        read=AsyncMock(
+            side_effect=[
+                (None, samples(hits, tool_row=3)),
+                (current, receipt if problem == "same" else moving),
+                (next_panel, receipt),
+            ]
+        ),
+    )
+    result = use_tool(session, 1, panel, (origin, origin), name)
+    if problem in ("seat", "wallet", "timer"):
+        with pytest.raises(TaskError):
+            await result
+    elif problem in ("same", "short"):
+        assert (await result)[0] == current
+        assert session.read.await_count == 2
+    else:
+        assert await result == (next_panel, receipt)
+    assert session.controls.button.await_count == 2
+    session.book.action.assert_called_once()
+    assert session.consumed == [name]
 
 
 def kit(used, assets):
@@ -539,6 +823,154 @@ async def test_cropped_filled_keypad_requires_an_independent_exact_number(
     monkeypatch.setattr(task, "keypad_lines", lambda *args: keypad("8,000"))
     monkeypatch.setattr(task, "hud", lambda f, h: (h, {} if number is None else {"amount": number}))
     assert bool(await task.keypad_texts(game, frame(), None)) is accept
+
+
+def high_warning(label="3，481，977"):
+    return modal(f"检测到当前出价{label}疑似异常过高，是否确认出价？")
+
+
+def test_abnormal_price_warning_requires_exact_body_and_two_independent_totals():
+    a, b = samples(high_warning(), numbers={"warning": 3481977})
+    assert classify_pair(a, b).phase == "bid_warning"
+    for hits in (
+        high_warning("3,481,978"),
+        high_warning("3,48,1977"),
+        high_warning("348.1977万"),
+        high_warning()[:-1],
+        [*high_warning(), hit("竞拍结束", 0.10, 0.15)],
+        [*high_warning(), hit("确认购买", 0.10, 0.15)],
+        [replace(h, score=0.82) for h in high_warning()],
+    ):
+        assert classify_pair(a, replace(b, hits=hits)).phase != "bid_warning"
+    for changed in (replace(b, numbers=None), replace(b, numbers={"warning": 3481978}), a):
+        assert classify_pair(a, changed).phase != "bid_warning"
+
+
+@pytest.mark.parametrize("reason", ["", "changed", "not_paid", "late", "already_seen", "budget"])
+async def test_high_price_warning_only_for_the_reserved_bid_once(reason, tmp_path):
+    from cloud_nte.game.modules.auction.session import AuctionSession
+
+    value = 3_481_977
+    ctx = SimpleNamespace(expected_uid="a", run_id="auction_live_1", artifact_dir=tmp_path)
+    conf = AuctionConfig(mode="profit", spend_limit=3_000_000 if reason == "budget" else 5_000_000)
+    session = AuctionSession(SimpleNamespace(ctx=ctx), conf)
+    session.controls = AsyncMock()
+    session.book = Mock()
+    session.log = Mock(index=2, rounds={3: {"planned": value, "ceiling": value}})
+    session.paid = reason != "not_paid"
+    session.pending = value
+    bid = {"round_no": 3, "bid": value, "verified": False}
+    now = time.monotonic()
+    deadline = now - 1 if reason == "late" else now + 16
+    current = Screen("bidding", "", round_no=3, assets=10_000_000)
+    pair = samples(high_warning(), numbers={"warning": value})
+    view = classify_pair(*pair)
+    if reason == "changed":
+        view = replace(view, entered=value + 1)
+    waiting = [(Screen("unknown", ""), pair)] if reason == "already_seen" else []
+    # A persistent or repeated overlay can never trigger another click.
+    session.read = AsyncMock(
+        side_effect=[*waiting, (view, pair), (view, pair), (Screen("settlement", ""), pair)]
+    )
+    session.report = Mock()
+    await session.next_board(current, bid, deadline)
+    assert session.controls.button.await_count == int(not reason)
+    assert session.book.action.call_count == int(not reason)
+    assert bool(session.log.rounds[3].get("high_bid_sent")) == (not reason)
+    assert bid["verified"] is False
+
+
+async def test_missing_amber_own_number_falls_back_to_full_ocr(monkeypatch):
+    game = SimpleNamespace(vision=Mock())
+    game.vision.text.return_value = notice_ocr()
+    monkeypatch.setattr(task, "board_lines", Mock(return_value=None))
+    monkeypatch.setattr(task, "reveal_lines", Mock(return_value=board(button="1.14M")))
+    monkeypatch.setattr(task, "hud", lambda f, h: (h, {}))
+    monkeypatch.setattr(task, "highlighted_seat", lambda f: 1)
+    f = frame()
+    assert await task.board_texts(game, f, None, "reveal")
+    f.pixels[130:137, 140:181] = (90, 185, 238)
+    # The amber pixels are a reason to scan the whole screen, never proof of price.
+    assert await task.board_texts(game, f, None, "reveal") is None
+
+
+def test_ambiguous_amber_seat_digits_need_both_segmentations(monkeypatch):
+    import cv2
+
+    from cloud_nte.game.modules.auction import templates
+
+    # Two adjacent slanted sevens touch at the normal threshold on this real reveal.
+    crop = cv2.imread(str(Path(__file__).parent / "fixtures/auction/seat-777779.png"))
+    f = frame()
+    f.pixels[198:228, 89:222] = crop
+    plane = cv2.cvtColor(f.pixels, cv2.COLOR_BGR2GRAY)
+    assert templates.seat_numbers(f, plane) == {"seat_2": 777779}
+
+    original = templates.glyphs
+    monkeypatch.setattr(
+        templates,
+        "glyphs",
+        lambda *a, **kw: [] if kw.get("threshold") == 155 else original(*a, **kw),
+    )
+    assert templates.seat_numbers(f, plane) == {}
+
+
+@pytest.mark.parametrize(
+    "value,complete,seconds,changed,scrolls",
+    [
+        (1_299_999, False, 54, False, 0),
+        (1_300_000, True, 54, False, 0),
+        (1_300_000, False, 28, False, 0),
+        (1_300_000, False, 54, False, 1),
+        (1_300_000, False, 54, True, 1),
+    ],
+)
+async def test_inspect_loss_scroll_is_bounded_to_same_live_card(
+    value, complete, seconds, changed, scrolls
+):
+    from cloud_nte.game.modules.auction.sale import inspect_loss
+
+    hits = final_card(value=value)
+    hits[-1] = replace(hits[-1], text=f"退出({seconds}s)")
+    end = classify(hits)
+    follow = replace(end, actual_value=value + 1) if changed else end
+    pair = samples(hits, full_grid=complete)
+    last = samples(hits, full_grid=True)
+    session = SimpleNamespace(
+        game=SimpleNamespace(current=frame(), scroll=AsyncMock()),
+        controls=SimpleNamespace(leave_card=AsyncMock(), button=AsyncMock()),
+        read=AsyncMock(return_value=(follow, last)),
+    )
+    if changed:
+        with pytest.raises(TaskError, match="结算卡"):
+            await inspect_loss(session, end, pair)
+    else:
+        result = await inspect_loss(session, end, pair)
+        assert result == (last if scrolls else pair)
+    assert session.game.scroll.await_count == scrolls
+    session.controls.button.assert_not_called()
+
+
+def test_inspection_only_archives_paired_board_grids(tmp_path):
+    import cv2
+
+    from cloud_nte.game.modules.auction.evidence import AuctionLog, board_grid
+
+    ctx = SimpleNamespace(expected_uid="a", run_id="auction_live_1", artifact_dir=tmp_path)
+    log = AuctionLog(ctx, AuctionConfig())
+    log.begin_match(3)
+    root = tmp_path / "grids"
+    pair = samples([])
+    grids = [board_grid(frame()), board_grid(frame())]
+    board = Screen("bidding", "", round_no=2)
+    log.save_grids(root, Screen("settlement", ""), pair, grids)
+    log.save_grids(root, Screen("lobby", ""), pair, grids)
+    log.save_grids(root, board, pair, grids[:1])
+    assert not root.exists()
+    log.save_grids(root, board, pair, grids)
+    paths = sorted(root.glob("0003-bidding-2-2-*.png"))
+    assert len(paths) == 2
+    assert all(cv2.imread(str(path)).shape == (281, 282, 3) for path in paths)
 
 
 def test_diagnostic_timings_are_bounded_to_one_match(tmp_path):
@@ -793,6 +1225,32 @@ def test_review_requires_a_provable_closing_round_and_never_changes_actual_profi
     assert closing_review(dict(row, rounds=[dict(turn, round_no=5)]))["minimum"] == 600_001
 
 
+def test_calibrated_heart_and_three_real_decoys_on_normalized_grid():
+    from cloud_nte.game.modules.auction.evidence import confirmed_targets
+    from cloud_nte.game.modules.auction.templates import target_icons
+
+    # A fresh 960p-wide live preview plus three real auction cells, independent
+    # of the original 1920p-wide source crop. No account labels or panel edges.
+    tiles = cv2.imread(str(Path(__file__).parent / "fixtures/auction/heart-and-decoys.png"))
+    assert tiles.shape == (28, 112, 3)
+    grid = np.zeros((281, 282, 3), dtype=np.uint8)
+    grid[113:141, 85:197] = tiles
+    first = target_icons(grid)
+    assert first == (("永恒之心", 3, 4),)
+    grid[113:141, 84:196] = tiles
+    assert target_icons(grid) == first
+    a, b = samples(board(), icons=first)
+    assert confirmed_targets((a, b), 1_314_520) == ("永恒之心",)
+    assert not confirmed_targets((a, b), 1_299_999)
+    grid[113:141, 84:112] = 0
+    assert target_icons(grid) == ()
+    assert not confirmed_targets((a, replace(b, icons=target_icons(grid))), 1_314_520)
+    # A verified stitched settlement can have the same icon below row 10.
+    joined = np.zeros((564, 282, 3), dtype=np.uint8)
+    joined[338:366, 85:197] = tiles
+    assert target_icons(joined) == (("永恒之心", 3, 12),)
+
+
 @pytest.mark.parametrize(
     "name,side,minimum", [("永恒之心", 28, 1300000), ("碧波天垂", 56, 11000000)]
 )
@@ -893,6 +1351,69 @@ async def test_nearly_expired_echo_requires_a_new_read_not_more_input(next_amoun
     assert not readings
     controls.button.assert_awaited_once()
     assert controls.tap.await_count == 3  # 4, 3, 0000
+
+
+@pytest.mark.parametrize(
+    "change",
+    ["retry", "delayed", "price", "round", "time", "reversed", "still_closed", "uncertain"],
+)
+async def test_open_keypad_again_only_after_two_unchanged_boards(change):
+    from cloud_nte.game.modules.auction.controls import fill_price
+
+    now = time.monotonic()
+    start = classify(board(), seat_no=1)
+    pair = (Sample(1, now - 8, "1", board(), 1), Sample(2, now - 7, "2", board(), 1))
+    controls = SimpleNamespace(button=AsyncMock(), tap=AsyncMock(), last_sample=pair[-1])
+    second = board(seconds=32)
+    if change == "price":
+        second[5] = replace(second[5], text="32,000")
+    if change == "round":
+        second = board(number=2, seconds=32)
+    if change == "time":
+        second = board(seconds=10)
+    if change == "reversed":
+        second = board(seconds=38)
+    if change == "uncertain":
+        second = []
+    readings = [board(seconds=35), second]
+    if change == "delayed":
+        readings[1] = keypad(seconds=32)
+    elif change == "retry":
+        readings.append(keypad(seconds=29))
+    elif change == "still_closed":
+        readings.append(board(seconds=29))
+    if change in {"delayed", "retry"}:
+        readings.append(keypad("430,000", seconds=24))
+
+    async def read():
+        hits = readings.pop(0)
+        i = controls.last_sample.video_frames + 1
+        pair = tuple(Sample(j, now - 1 + j / 20, str(j), hits, 1) for j in (i, i + 1))
+        controls.last_sample = pair[-1]
+        return classify_pair(*pair), pair
+
+    action = fill_price(controls, read, start, pair, 430_000, compact=True)
+    if change in {"retry", "delayed"}:
+        echo, _, _ = await action
+        assert echo.entered == 430_000
+        assert controls.tap.await_count == 3
+    else:
+        with pytest.raises(TaskError):
+            await action
+        controls.tap.assert_not_awaited()
+    assert controls.button.await_count == (2 if change in {"retry", "still_closed"} else 1)
+    assert all(c.args[2] == "出价" for c in controls.button.await_args_list)
+    assert not readings
+
+
+@pytest.mark.parametrize("label", ["请输入示例", "清空", "上轮出价", "确认出价"])
+def test_left_nameplate_is_not_a_keyboard_prompt(label):
+    for seat in range(4):
+        nameplate = hit(label, 0.13, 0.188 + seat * 0.148)
+        assert classify([*board(), nameplate], seat_no=2).phase == "bidding"
+        assert classify([*keypad("430,000"), nameplate], seat_no=2).entered == 430000
+    assert classify([*board(), hit(label, 0.685, 0.58)], seat_no=2).phase == "unknown"
+    assert classify([*board(), hit("确认购买", 0.13, 0.632)], seat_no=2).phase == "blocked"
 
 
 def test_alternative_segmentation_is_limited_to_joined_keyboard_glyphs(monkeypatch):

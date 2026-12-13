@@ -5,6 +5,7 @@ import re
 from cloud_nte.game.common.visual import normalized_text
 from cloud_nte.game.modules.auction.evidence import board_grid, red_corners, visible_red
 from cloud_nte.game.modules.auction.ledger import require
+from cloud_nte.game.modules.auction.templates import TARGETS, target_icons
 from cloud_nte.game.modules.auction.vision import _number, unique_hit
 
 SELECTORS = (681, 728, 776, 823, 871, 918)
@@ -61,6 +62,27 @@ def exit_seconds(pair):
     return times[1]
 
 
+def return_credit(pair):
+    """An isolated lobby credit can follow a sale. It is not itself proof of inventory."""
+    if len(pair) != 2 or not all(s.digest for s in pair) or pair[0].digest == pair[1].digest:
+        return None
+    values = []
+    for sample in pair:
+        hits = [
+            h
+            for h in sample.hits
+            if not (0.12 < h.x < 0.22 and 0.29 < h.y < 0.40 and re.fullmatch(r"[\d,.]+", h.text))
+        ]
+        if not (
+            len(hits) == 3
+            and unique_hit(hits, (0.42, 0.40, 0.16, 0.07), "获得物品")
+            and unique_hit(hits, (0.38, 0.84, 0.24, 0.09), "点击空白区域关闭")
+        ):
+            return None
+        values.append(_number(hits, (0.45, 0.55, 0.11, 0.066)))
+    return values[0] if len(values) == 2 and values[0] and values[0] == values[1] else None
+
+
 def selection(pair, end, *, include_red=False):
     cells = []
     for sample in pair:
@@ -107,6 +129,35 @@ def stitch(grid, window):
     return np.concatenate((grid[:-6], window[-offset - 6 :]), axis=0)
 
 
+async def _next_window(session, end):
+    # Leave the grid before reading. Otherwise hovering can open an item detail.
+    await session.game.scroll(
+        1320, x=0.97, y=0.36, settle=0.04, hover_settle=0.12, notch_interval=0.055
+    )
+    await session.controls.leave_card()
+    card, pair = await session.read()
+    if card.phase in {"unknown", "settlement"} and card.sale_price is None:
+        card, pair = await session.read()
+    require(card == end, "滚动后结算卡发生变化")
+    return pair
+
+
+async def inspect_loss(session, end, pair):
+    """Opt-in inspection of hidden tiles on a verified loss. No sale or item counting."""
+    if (end.actual_value or 0) < min(t[2] for t in TARGETS.values()):
+        return pair
+    for _ in range(4):
+        if all(s.full_grid for s in pair) or exit_seconds(pair) < 35:
+            break
+        before = board_grid(session.game.current)
+        if before is None:
+            break
+        pair = await _next_window(session, end)
+        if stitch(before, board_grid(session.game.current)) is None:
+            break
+    return pair
+
+
 async def count_red(session, end, pair):
     protected = any(s.icons for s in pair)
     reds = visible_red(pair)
@@ -118,16 +169,7 @@ async def count_red(session, end, pair):
     for _ in range(6):
         # The CN client moves about 15 px per notch, leaving half a window
         # for matching. Verify the actual overlap instead of assuming it.
-        # Keeping the pointer over a collectible opens a full-screen
-        # description. Leave the grid before reading the next window.
-        await session.game.scroll(
-            1320, x=0.97, y=0.36, settle=0.04, hover_settle=0.12, notch_interval=0.055
-        )
-        await session.controls.leave_card()
-        card, pair = await session.read()
-        if card.phase in {"unknown", "settlement"} and card.sale_price is None:
-            card, pair = await session.read()
-        require(card == end, "滚动后结算卡发生变化")
+        pair = await _next_window(session, end)
         selection(pair, end)
         protected |= any(s.icons for s in pair)
         window = board_grid(session.game.current)
@@ -145,8 +187,39 @@ async def count_red(session, end, pair):
         if all(s.full_grid for s in pair):
             known = red_corners(grid)
             require(known is not None and len(known) >= reds, "跨屏红品识别冲突")
-            return len(known), pair, protected
+            # After a scroll the first row can be partial. Check the verified
+            # joined grid on its original cell boundaries before a red sale.
+            return len(known), pair, protected or bool(target_icons(grid))
     require(False, "未确认整仓末尾")
+
+
+async def verify_sold_card(session, end, sold):
+    """Read through the receipt animation without repeating the sale or dismissal."""
+    expected = end.assets + sold
+    for attempt in range(4):
+        after, pair = await session.read()
+        if after.phase not in {"unknown", "settlement"} or (
+            after.sale_price not in (None, end.sale_price)
+            or after.actual_value not in (None, end.actual_value)
+            or after.assets not in (None, end.assets, expected)
+        ):
+            break
+        if (
+            after.phase == "settlement"
+            and after.sale_price == end.sale_price
+            and after.actual_value == end.actual_value
+            and after.assets == expected
+            and all(s.filters == (False,) * 6 for s in pair)
+        ):
+            return pair
+        session.log.write(
+            "sale_wait",
+            attempt=attempt + 1,
+            phase=after.phase,
+            assets=after.assets,
+            filters=[s.filters for s in pair],
+        )
+    require(False, "出售后未能核对本局余额和筛选，不再出售")
 
 
 async def sell_lot(session, end, pair):
@@ -181,8 +254,10 @@ async def sell_lot(session, end, pair):
     red_value = end.actual_value - sold
     acquired = reds
     policy = "keep_red" if reds else "no_red"
+    choice = session.settings.red_policy
     if reds and (
-        session.settings.mode == "profit" or (red_value < RED_THRESHOLD and not protected)
+        choice == "sell_all"
+        or (choice == "protect" and red_value < RED_THRESHOLD and not protected)
     ):
         await session.controls.tap(SELECTORS[-1] / 960, 404 / 540, settle=0.35)
         card, pair = await session.read()
@@ -190,7 +265,9 @@ async def sell_lot(session, end, pair):
         flags, total = selection(pair, end, include_red=True)
         require(flags == ALL and total == end.actual_value, "含红全卖金额与整仓价值不符")
         sold, acquired, policy = total, 0, "sell_all"
-    evidence = dict(reds=reds, red_value=red_value, sale_policy=policy)
+    evidence = dict(
+        reds=reds, red_value=red_value, red_policy=choice, sale_policy=policy, protected=protected
+    )
     session.book.action(session.log.index, "sale", end.assets, sold, **evidence)
     session.log.write("sale_intent", sold=sold, **evidence)
     # selection() verified the two labels below the icon. The icon itself
@@ -207,32 +284,22 @@ async def sell_lot(session, end, pair):
         "无法核对出售回款，禁止重复出售",
     )
     await session.controls.tap(0.5, 0.76)
-    after, pair = await session.read()
-    if after.phase == "unknown":
-        after, pair = await session.read()
-    require(
-        after.phase == "settlement"
-        and after.sale_price == end.sale_price
-        and after.actual_value == end.actual_value
-        and after.assets == end.assets + sold
-        and all(s.filters == (False,) * 6 for s in pair),
-        "出售后未能核对本局余额和筛选，不再出售",
-    )
+    pair = await verify_sold_card(session, end, sold)
     exit_seconds(pair)
     if policy == "sell_all":
         session.report(f"出售本局整仓 +{sold:,}，含红品 {reds} 件，红品价值 {red_value:,}")
     else:
         session.report(f"出售本局非红藏品 +{sold:,}，保留红品 {acquired} 件")
     await session.controls.button(pair, EXIT, EXIT_LABEL, minimum=0.90)
-    hall, pair = await session.lobby(venue=session.venue, assets=end.assets + sold, attempts=10)
-    return (
-        hall,
-        pair,
-        {
-            "sold": sold,
-            "red_total": reds,
-            "red_acquired": acquired,
-            "sale_policy": policy,
-            "red_value": red_value,
-        },
+    sale = {
+        "sold": sold,
+        "red_total": reds,
+        "red_acquired": acquired,
+        "sale_policy": policy,
+        "protected": protected,
+        "red_value": red_value,
+    }
+    hall, pair = await session.lobby(
+        venue=session.venue, assets=end.assets + sold, attempts=10, after_exit=True, sale=sale
     )
+    return hall, pair, sale
