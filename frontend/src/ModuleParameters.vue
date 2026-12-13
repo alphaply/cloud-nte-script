@@ -60,6 +60,14 @@ function addGift() {
       <p class="helper">优先喜爱礼物，没有可用喜爱礼物时按列表顺序送普通礼物；遵守游戏中每人 3 份、全账号 10 份的每日限制。</p>
     </template>
     <label v-else-if="kind==='coffee'">领取等待上限（秒）<NInputNumber v-model:value="model.coffee_wait_seconds" :min="8" :max="180"/></label>
+    <template v-else-if="kind==='auction'">
+      <label>本次支出上限（金贝铢）
+        <NInputNumber :value="model.auction?.spend_limit ?? null" clearable :min="0" :max="999999999"
+          :validator="Number.isSafeInteger" placeholder="留空或 0 仅观察"
+          @update:value="value => model.auction = { spend_limit: value }"/>
+      </label>
+      <p class="helper">默认一局，沿用当前会场和帮手。上限含本次门票和实际扣款，收益不会增加额度。实机尚未标定，填正数也只核对大厅。局内读数请使用诊断台的只读观察。</p>
+    </template>
     <template v-else-if="kind==='city_vitality'">
       <NCheckbox v-model:checked="model.city.afk_build_ready">自动配置挂机队并营业</NCheckbox>
       <div class="field-grid">

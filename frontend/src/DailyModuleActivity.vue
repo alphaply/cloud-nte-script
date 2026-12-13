@@ -36,6 +36,10 @@ const metricLabels: Record<string, string> = {
   dispatched: '派遣订单',
   settled_visible: '结算订单',
   matches: '已打场次',
+  spent: '竞价总支出',
+  net_income: '竞价净收益',
+  cash_change: '可用余额变化',
+  inventory_value: '未出售藏品价值',
   reward_batches: '领奖批次',
   observed_pending: '提取前营收',
 }

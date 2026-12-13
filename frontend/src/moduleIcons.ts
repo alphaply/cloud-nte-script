@@ -1,6 +1,6 @@
 import type { Component } from 'vue'
 import {
-  Armchair, Camera, CarFront, CloudDownload, Coffee, Droplets, Gavel, Gift, Layers,
+  Armchair, Camera, CarFront, CloudDownload, Coffee, Droplets, Gavel, Gift, HandCoins, Layers,
   ListChecks, Mail, MapPinned, PawPrint, Store, Truck, Volleyball, WandSparkles, Zap,
 } from 'lucide-vue-next'
 import type { components } from './generated/api'
@@ -17,6 +17,7 @@ const catalog = {
   furniture:        { glyph: Armchair,      tone: 'violet' },
   courier:          { glyph: Truck,         tone: 'teal' },
   pearls:           { glyph: Gavel,         tone: 'amber' },
+  auction:          { glyph: HandCoins,     tone: 'teal' },
   fountain:         { glyph: Droplets,      tone: 'blue' },
   gifts:            { glyph: Gift,          tone: 'rose' },
   activity_rewards: { glyph: ListChecks,    tone: 'teal' },

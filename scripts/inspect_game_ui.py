@@ -311,6 +311,7 @@ async def inspect(args):
                         readonly_action = kind == "action" and command.get("name") in {
                             "reload",
                             "session_status",
+                            "auction_observe",
                             "capture_stability",
                             "combat_hud",
                             "audio_probe",

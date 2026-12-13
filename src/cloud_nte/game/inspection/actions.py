@@ -134,6 +134,17 @@ async def pearl_entry(game, command):
     return {"entry_opened": True}
 
 
+async def auction_observe(game, command):
+    from importlib import reload
+
+    from cloud_nte.game.modules.auction import task, vision
+    from cloud_nte.game.modules.auction.config import AuctionConfig
+
+    reload(vision)
+    settings = AuctionConfig.model_validate(command.get("auction", {}))
+    return await reload(task).observe(game, settings, save_trace=command.get("save_trace") is True)
+
+
 async def pearls(game, command):
     from dataclasses import asdict
     from importlib import import_module, reload
@@ -1434,6 +1445,7 @@ HANDLERS = {
     "capture_stability": capture_stability,
     "courier": courier,
     "pearl_entry": pearl_entry,
+    "auction_observe": auction_observe,
     "pearls": pearls,
 }
 

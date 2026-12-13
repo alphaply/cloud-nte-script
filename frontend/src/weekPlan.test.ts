@@ -102,6 +102,16 @@ describe('每周计划', ()=>{
     expect(extended[0]!.modules.map(m => m.kind)).toContain('overworld_v2')
     expect(createDefaultDailyWeek(configured,['gifts'])[0]!.modules.find(m=>m.kind==='gifts')!.params).toEqual(configured.module_defaults.gifts)
   })
+  it('keeps auction observation separate from automatic exhibition income', () => {
+    const module = {...createSlot(week,1).modules[0], kind:'auction', params:{
+      auction:{spend_limit:125000},
+    }}
+    expect(moduleSummary(module)).toBe('仅观察 · 本次支出上限 125,000 金贝铢')
+    for (const spend_limit of [0, null]) {
+      expect(moduleSummary({...module,params:{auction:{spend_limit}}})).toBe('仅观察 · 不支出')
+    }
+    expect(createDefaultDailyWeek(week).flatMap(slot=>slot.modules).some(m=>m.kind==='auction')).toBe(false)
+  })
   it('shows whether a weekly volleyball run will stop early', ()=>{
     const makeModule=(cap:number|null)=>({...createSlot(week,1).modules[0], kind:'volleyball' as const,
       params:{volleyball:{mode:'weekly',weekly_matches:cap}}})

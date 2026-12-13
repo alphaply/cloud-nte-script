@@ -120,10 +120,11 @@ def module_activity(db, account, summary, config):
     event = RunEvent.details
     metrics = {
         "pearls": ("pearls_claimed",), "coffee": ("observed_pending",),
+        "auction": ("matches", "spent", "net_income", "cash_change", "inventory_value"),
         "courier": ("dispatched", "settled_visible"),
         "volleyball": ("matches",), "activity_rewards": ("reward_batches",),
     }
-    fields = [name for names in metrics.values() for name in names]
+    fields = list(dict.fromkeys(name for names in metrics.values() for name in names))
     rows = db.execute(select(
         RunEvent.run_id, RunEvent.created_at, event["recorded_at"].as_float(),
         event["index"].as_integer(), event["step"].as_string(), event["module_id"].as_string(),
@@ -138,6 +139,7 @@ def module_activity(db, account, summary, config):
             event["account_uid"].as_string().is_(None)),
     ).order_by(RunEvent.id))
     seen = set()
+    settled_auctions = set()
     for run_id, created, recorded, index, kind, module_id, status, verified, patrol_date, revision, total_legs, *values in rows:
         key = (run_id, index, module_id or kind)
         if kind not in MODULE_LABELS or key in seen:
@@ -157,9 +159,15 @@ def module_activity(db, account, summary, config):
         counts = item["outcomes"]
         counts[status] = counts.get(status, 0) + 1
         if status == "succeeded" and verified:
+            if kind == "auction":
+                # One admitted match per run, even if another module restores the receipt.
+                if run_id in settled_auctions:
+                    continue
+                settled_auctions.add(run_id)
             confirmed = item["confirmed"]
             for name, value in zip(fields, values):
-                if name in metrics.get(kind, ()) and type(value) is int and value > 0:
+                signed = kind == "auction" and name in {"net_income", "cash_change"}
+                if name in metrics.get(kind, ()) and type(value) is int and (signed or value > 0):
                     confirmed[name] = confirmed.get(name, 0) + value
 
 

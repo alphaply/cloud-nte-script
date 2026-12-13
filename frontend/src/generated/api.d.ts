@@ -1149,6 +1149,14 @@ export interface components {
             /** Days */
             days: components["schemas"]["ActivityDay"][];
         };
+        /** AuctionConfig */
+        AuctionConfig: {
+            /**
+             * Spend Limit
+             * @default 0
+             */
+            spend_limit: number | null;
+        };
         /** AuthStatus */
         AuthStatus: {
             /** Authenticated */
@@ -1661,7 +1669,7 @@ export interface components {
              * Kind
              * @enum {string}
              */
-            kind: "cloud_check" | "mail" | "stamina" | "coffee" | "furniture" | "courier" | "pearls" | "fountain" | "gifts" | "activity_rewards" | "city_vitality" | "witch" | "heist" | "overworld" | "overworld_v2" | "bagel" | "volleyball";
+            kind: "cloud_check" | "mail" | "stamina" | "coffee" | "furniture" | "courier" | "pearls" | "auction" | "fountain" | "gifts" | "activity_rewards" | "city_vitality" | "witch" | "heist" | "overworld" | "overworld_v2" | "bagel" | "volleyball";
             /**
              * Enabled
              * @default true
@@ -2035,6 +2043,7 @@ export interface components {
             /** Combat Team Slot */
             combat_team_slot?: number | null;
             combat?: components["schemas"]["CombatConfig"];
+            auction?: components["schemas"]["AuctionConfig"];
             volleyball?: components["schemas"]["VolleyballConfig"];
             city?: components["schemas"]["CityConfig"];
             witch?: components["schemas"]["WitchConfig"];

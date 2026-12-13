@@ -267,6 +267,10 @@ async def execute_steps(game, config, steps, *, modules=None, step_offset=0):
                 from cloud_nte.game.modules.volleyball.task import volleyball
 
                 result = asdict(await volleyball(game, config))
+            elif step == "auction":
+                from cloud_nte.game.modules.auction.task import auction
+
+                result = asdict(await auction(game, config))
             elif step not in handlers:
                 raise TaskError("module_unavailable", f"{name}的浏览器执行模块尚未就绪")
             else:
@@ -291,7 +295,8 @@ async def execute_steps(game, config, steps, *, modules=None, step_offset=0):
             pending_owner = step == "city_vitality" and (getattr(game.ctx, "account_state", None) or {}).get(
                 "pending_owner_reward"
             )
-            if exc.status == "waiting_login" or exc.code in FATAL_CODES or getattr(game.ctx, "pending_reward", None) or pending_owner:
+            # A blind return-to-map sequence can dismiss a bid or a sale dialogue.
+            if step == "auction" or exc.status == "waiting_login" or exc.code in FATAL_CODES or getattr(game.ctx, "pending_reward", None) or pending_owner:
                 failed = {**position, "status": exc.status, "code": exc.code, "message": str(exc),
                           "details": details, "verified": False,
                           "elapsed_seconds": round(time.monotonic() - started, 2)}

@@ -9,12 +9,12 @@ const week = {
 
 describe('按模块排一周', () => {
   it('按频率提供多入口，跨组搜索每个模块只显示一次', () => {
-    const defs = ['stamina','pearls','volleyball','heist','coffee'].map(kind => ({ kind, name:kind, fields:[] }))
+    const defs = ['stamina','pearls','auction','volleyball','heist','coffee'].map(kind => ({ kind, name:kind, fields:[] }))
     const keys = (group: Parameters<typeof filterModules>[1], query = '') =>
       filterModules(defs, group, query).map(m => m.kind)
     expect(keys('daily')).toEqual(['stamina','coffee'])
     expect(keys('weekly')).toEqual(['stamina','pearls','volleyball'])
-    expect(keys('optional')).toEqual(['volleyball','heist'])
+    expect(keys('optional')).toEqual(['auction','volleyball','heist'])
     expect(keys('optional',' 周本 ')).toEqual(['stamina'])
     expect(keys('all')).toHaveLength(defs.length)
   })
