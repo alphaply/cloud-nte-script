@@ -134,6 +134,9 @@ def summarize(rows, *, unassigned=0):
         if not row["won"] and row.get("actual_value") is not None and row.get("sale_price")
     ]
     cash = sum(r["cash_change"] for r in rows) - unassigned
+    win_cash = sum(r["cash_change"] for r in wins)
+    cash_gains = [r["cash_change"] for r in rows if r["cash_change"] > 0]
+    cash_losses = [-r["cash_change"] for r in rows if r["cash_change"] < 0]
     seconds = sum(r["duration"] for r in rows)
     net = [r["net_income"] for r in rows]
     profit = [n for n in net if n > 0]
@@ -155,6 +158,8 @@ def summarize(rows, *, unassigned=0):
         "above_value": sum(n < 0 for n in lost_spreads),
         "active_win_rate": ratio(len(wins) * 100, active),
         "wins": len(wins),
+        "sold_with_red": sum(r.get("sale_policy") == "sell_all" for r in wins),
+        "kept_red": sum(bool(r["red_acquired"]) for r in wins),
         "win_rate": ratio(len(wins) * 100, len(bids)),
         "active_rate": ratio(active * 100, len(bids)),
         "net": sum(net),
@@ -166,7 +171,19 @@ def summarize(rows, *, unassigned=0):
         "zero_reward": sum(r["reward"] == 0 and not r["won"] for r in rows),
         "duration_mean": ratio(seconds, matches),
         "cash": cash,
+        "win_cash": win_cash,
+        "positive_wins": sum(r["cash_change"] > 0 for r in wins),
+        "cash_payoff": ratio(
+            sum(cash_gains) * len(cash_losses), sum(cash_losses) * len(cash_gains)
+        ),
         "inventory": sum(r["inventory_value"] for r in rows),
+        # Old sea hall receipts can have unsold inventory of mixed quality.
+        # Only paid wins with confirmed reds and non-red proceeds qualify.
+        "red_value": sum(
+            r["inventory_value"]
+            for r in wins
+            if r["mode"] in ("profit", "red") and r["red_acquired"] and r["sold"]
+        ),
         "cash_hour": ratio(cash * 3600, seconds),
         "red_hour": ratio(reds * 3600, seconds),
         "reds": reds,
@@ -207,6 +224,7 @@ def analysis(rows, *, unassigned=0):
                 "red_samples": len(seen),
                 "has_red": sum(n > 0 for n in seen),
                 "visible": ratio(sum(seen), len(seen)),
+                "sent": sum(bool(t.get("bid")) for t, _ in items),
                 "bids": sum(bool(t.get("bid") and t.get("verified")) for t, _ in items),
                 "wins": sum(
                     r["won"] and t.get("bid") == r["paid"] and number == r["winning_round"]
@@ -249,6 +267,8 @@ def analysis(rows, *, unassigned=0):
                     "red_acquired",
                     "visible_red",
                     "red_total",
+                    "sale_policy",
+                    "red_value",
                     "rounds",
                     "ticket",
                     "reward",
@@ -259,6 +279,7 @@ def analysis(rows, *, unassigned=0):
                     "skip_sent",
                     "manual_sale",
                     "reconciled",
+                    "history_verified",
                     "aborted",
                     "refill",
                     "net_income",

@@ -5,6 +5,7 @@ from dataclasses import dataclass
 from cloud_nte.game.modules.auction.config import HALLS, LIVE_MODES, AuctionConfig
 from cloud_nte.game.modules.auction.rules import MULTIPLIERS, winning_threshold
 from cloud_nte.game.modules.auction.strategy import Funds, sea_price
+from cloud_nte.game.modules.auction.templates import priced_targets
 
 
 @dataclass(frozen=True)
@@ -17,53 +18,28 @@ class Offer:
     target: int | None = None
 
 
-# These are fixed, versioned strategy weights, not measured catalogue values.
-RULESET = "fixed-2"
-PEARL_RULESET = "pearl-1"
-HALL_MARGIN = {"珊瑚场": 280_000, "真珠场": 700_000}
-ROUND_PERCENT = (0, 35, 75, 65, 55, 55)
+@dataclass(frozen=True)
+class Risk:
+    defense: tuple[int, int]  # pearl, coral
+    raises: tuple[int, ...]  # cumulative percentage points from round one
+    ratios: tuple[int, ...]
+    heart: int
+    wave: int
 
-# Reference outlay in units of 10,000, BEFORE the ticket and consumed tools.
-# The first sample of 22 completed pearl lots had a median sale of 1.22M
-# and median final value of 1.33M. These are fixed, testable bidding choices.
-PEARL_RED = (
-    (56, 73, 85, 88, 90),  # no visible red yet
-    (66, 86, 103, 112, 115),
-    (72, 95, 115, 126, 132),
-    (78, 104, 123, 133, 139),  # at least three visible
-)
-# Retained reds generate no cash. The two initial won lots sold 571k/692k
-# of non-red items. Leave room for poorer lots and any consumables.
-PEARL_PROFIT = (35, 42, 48, 50, 52)
+
+RISKS = {
+    "profit": Risk(
+        (450_000, 180_000), (0, 2, 4, 7, 12), (95, 94, 85, 75, 50, 32), 150_000, 600_000
+    ),
+    "red": Risk((510_000, 220_000), (0, 2, 4, 8, 14), (108, 103, 90, 80, 55, 35), 250_000, 990_000),
+}
+HALL_MARGIN = {"珊瑚场": 280_000, "真珠场": 700_000}
 
 
 def ruleset_for(settings):
-    return PEARL_RULESET if settings.hall == "真珠场" and settings.mode in LIVE_MODES else RULESET
-
-
-def pearl_reference(settings, board, history, reds, gold):
-    """Return a round-specific reference outlay and a descriptive label."""
-    rd = board.round_no
-    if reds is None or not (board.estimate or reds or gold):
-        return 0, ""
-    rd = min(rd, 5)
-    if settings.mode == "profit":
-        return PEARL_PROFIT[rd - 1] * 10_000, "真珠场可售档"
-    # Never sum the same collectibles across rounds. Earlier verified
-    # evidence survives a smaller visible window later in this lot.
-    seen = max([reds, *(t.get("visible_red") or 0 for t in history if t.get("verified"))])
-    tier = min(3, seen)
-    units = PEARL_RED[tier][rd - 1] + min(3, max(0, (gold or 0) - 2)) * 2
-    last = history[-1] if history else {}
-    if (
-        board.field == "天黑了"
-        and last.get("round_no") == rd - 1
-        and last.get("verified")
-        and last.get("rank") in (3, 4)
-    ):
-        units += 4
-    label = ("未见红", "一红", "双红", "三红以上")[tier]
-    return units * 10_000, f"真珠场{label}档"
+    if settings.mode not in LIVE_MODES:
+        return "fixed-2"
+    return "pearl-3" if settings.hall == "真珠场" else "coral-3"
 
 
 def stop_reason(
@@ -76,6 +52,8 @@ def stop_reason(
     spent: int,
     remaining: float | None = None,
 ) -> str | None:
+    if settings.mode == "profit" and settings.red_target:
+        return "盈利优先全卖本局藏品，请取消红品目标或改选红品优先"
     if settings.red_target and reds >= settings.red_target:
         return f"本次已获得 {reds} 件红品"
     if settings.balance_floor is not None and assets <= settings.balance_floor:
@@ -124,89 +102,34 @@ def previous_rival(history: list[dict], field: str, rd: int) -> int | None:
     return max(rivals.values()) or None
 
 
-def fixed_offer(settings, board, *, starting, spent, history, reds, gold, instruments=0):
-    """Same offer for the same panel and prior round, regardless of the account history."""
-    step, total, gold_value, extra = 1, board.estimate, 0, 0
-    reference, label = 0, ""
-    rd = board.round_no
-    if settings.mode in LIVE_MODES:
-        if not 1 <= rd <= 6 or board.estimate is None:
-            raise ValueError("未核对轮次和估价")
-        if settings.hall == "真珠场" and not (board.estimate or reds or gold):
-            return Offer(0, 0, 0, "未见可估值的拍品")
-        pct = ROUND_PERCENT[rd - 1]
-        if reds:
-            pct = 50 if rd <= 2 else min(100, 70 + 10 * reds)
-        extra = HALL_MARGIN[settings.hall] * pct // 100
-        # Count gold origins only. No OCR of descriptions, individual items,
-        # assistants' text or player names. A retained red does not count as cash.
-        gold_value = (gold or 0) * 50_000
-        total = max(board.estimate + extra, gold_value)
-        if ruleset_for(settings) == PEARL_RULESET:
-            reference, label = pearl_reference(settings, board, history, reds, gold)
-        if reference and rd != 6:
-            step = 10_000 if board.field == "天黑了" else 1000
-        elif rd != 6:
-            if board.field == "天黑了":
-                step = (
-                    10_000
-                    if board.estimate >= 500_000
-                    else 1000
-                    if board.estimate >= 100_000
-                    else 10
-                )
-            elif board.estimate >= 100_000:
-                step = 1000
-    return plan_offer(
-        settings,
-        board,
-        starting=starting,
-        spent=spent,
-        history=history,
-        reds=reds,
-        instruments=instruments,
-        valuation=total,
-        nonred=gold_value,
-        cash_bonus=extra // 2,
-        step=step,
-        reference=reference,
-        label=label,
+def tier(value):
+    return sum(value >= n for n in (1_000_000, 2_000_000, 5_000_000, 10_000_000)) + (
+        value > 20_000_000
     )
 
 
-def grid_price(amount: int, step: int) -> int:
-    return max(0, amount // step * step)
+def price_with_tail(amount, ceiling, rd, dark):
+    # A dark hall has no full seat row. Its K/M badge must still represent
+    # the exact integer read back on the keypad. Do not infer missing digits.
+    if dark:
+        step = 10_000 if amount >= 1_000_000 else 10
+        badge = min((amount + step - 1) // step, ceiling // step) * step
+        if rd >= 3 and step == 10 and badge and badge % 1000 == 0:
+            return badge - step
+        return badge
+    if rd < 3:
+        return amount
+    if amount + 111 <= ceiling:
+        return amount + (110 if (amount + 111) % 1000 == 0 else 111)
+    if amount >= 1_000 and amount % 1000 == 0:
+        return amount - 1 if amount == ceiling else amount + 1
+    return amount
 
 
-def sale_estimate(estimate, reds, history, bonus):
-    """The warehouse estimate can include a red even after it scrolls out of view."""
-    before_red = 0
-    for turn in history:
-        if not turn.get("verified"):
-            continue
-        if turn.get("visible_red"):
-            return max(before_red, bonus)
-        if turn.get("visible_red") == 0:
-            before_red = max(before_red, turn.get("estimate") or 0)
-    return estimate + bonus if reds == 0 else max(before_red, bonus)
-
-
-def plan_offer(
-    settings: AuctionConfig,
-    board,
-    *,
-    starting: int,
-    spent: int,
-    history: list[dict],
-    reds: int | None,
-    instruments: int = 0,
-    valuation: int = 0,
-    nonred: int = 0,
-    cash_bonus: int = 0,
-    step: int = 1,
-    reference: int = 0,
-    label: str = "",
-) -> Offer:
+def fixed_offer(
+    settings, board, *, starting, spent, history, reds, gold, instruments=0, targets=()
+):
+    """Use only paired observations and verified earlier turns of this lot."""
     rd, estimate = board.round_no, board.estimate
     if settings.mode not in LIVE_MODES:
         funds = Funds(
@@ -218,60 +141,83 @@ def plan_offer(
         )
         amount = sea_price(settings.mode, rd, estimate, funds)
         return Offer(amount, amount, estimate, "海贝场报价" if amount else "放弃并等结算")
-    if not (1 <= rd <= 6 and estimate >= 0 and step > 0):
-        raise ValueError("未核对轮次、估价或步长")
+    if not 1 <= rd <= 6 or estimate is None or estimate < 0 or instruments < 0:
+        raise ValueError("未核对轮次、估价或成本")
+    if not (estimate or reds or gold):
+        return Offer(0, 0, 0, "未见可估值的拍品")
+
+    risk = RISKS[settings.mode]
+    pearl = settings.hall == "真珠场"
+    previous = [t for t in history if t.get("verified") and t.get("round_no", 0) < rd]
+    known = set(priced_targets(targets, estimate))
+    for turn in previous:
+        known.update(priced_targets(turn.get("targets", ()), turn.get("estimate")))
+    large = estimate >= 1_000_000
+    decisive = (
+        rd >= 3
+        or large
+        or known
+        or any((t.get("estimate") or 0) >= 1_000_000 for t in previous)
+        or (settings.helper == "哈尼娅" and (rd >= 2 or reds or estimate >= 500_000))
+    )
+    # Only compensate a shallow reveal. Count origins, not occupied cells.
+    value = estimate
+    if not large:
+        depth = min(10, (reds or 0) + (gold or 0)) * 50_000
+        value = HALL_MARGIN[settings.hall] + max(estimate, depth)
+    rival = previous_rival(history, board.field, rd)
+    dark = board.field == "天黑了"
+    raise_pct = risk.raises[min(rd, 5) - 1]
     costs = HALLS[settings.hall].entry_fee + instruments
     available = spendable(settings, board.assets, spent)
-    total = max(estimate, valuation)
-    cash = min(total, max(nonred, sale_estimate(estimate, reds, history, cash_bonus)))
-    collecting = settings.mode == "red" and bool(reds)
-    if collecting:
-        cap = total + min(total // 20, 100_000) - costs
-    else:
-        cap = cash * 9 // 10 - costs
-    # The ticket is already paid. A small positive bid keeps access to the
-    # assistant's next reveal while risking less than liquid evidence alone.
-    if rd <= 2 and cap < step and not collecting:
-        cap = min(cash // 2, 10_000)
-    if reference:
-        # Both approaches include the same ticket and tool cost. The user
-        # budget is a hard ceiling even if the room reference is higher.
-        cap = max(cap, reference - costs)
-        total = max(total, reference)
-    ceiling = grid_price(min(available, cap), step)
-    rival = previous_rival(history, board.field, rd)
+    bonus = 0
+    if board.field in ("金色加倍", "加倍!!!", "加倍！！！"):
+        bonus = 450_000 if pearl else 250_000
+    discount = 85 if board.field == "福利多多" and not known and estimate < 5_000_000 else 100
+    hold = None
+    if rival and rd < 5:
+        ratio = MULTIPLIERS[rd - 1]
+        hold = (rival * 10 + ratio - 1) // ratio
+
+    if not decisive:
+        base = risk.defense[0 if pearl else 1]
+        cap = base * (100 + raise_pct) * discount // 10_000 + bonus - costs
+        safe = (650_000 if pearl else 260_000) - costs
+        if hold and cap < hold <= safe:
+            cap = min(safe, hold + 111)
+        ceiling = max(0, min(cap, available))
+        bid = price_with_tail(ceiling, ceiling, rd, dark)
+        return Offer(bid, ceiling, value, "试探防守", rival)
+
+    if dark and previous and previous[-1].get("round_no") == rd - 1:
+        if previous[-1].get("rank") in (3, 4) and (known or large):
+            raise_pct += 5
+    ratio = risk.ratios[tier(value)]
+    gross = value * ratio * (100 + raise_pct) * discount // 1_000_000
+    if "永恒之心" in known:
+        bonus += risk.heart
+    if "碧波天垂" in known:
+        bonus += risk.wave
+    ceiling = max(0, min(available, gross + bonus - costs))
     if rd == 6:
-        last = history[-1] if history else {}
-        own = last.get("bid", 0)
-        tied = own and rival == own
-        if last.get("round_no") != 5 or not last.get("verified") or not tied:
-            return Offer(0, ceiling, total, "加赛资格未核实")
-        amount = own + step if own + step <= ceiling else 0
-        return Offer(amount, ceiling, total, "并列加赛" if amount else "加赛超过上限", rival)
-    if not ceiling:
-        return Offer(0, 0, total, "当前可变现价值不足或无剩余额度", rival)
-    if reference:
-        # Avoid following one low sealed bid all the way down. A complete
-        # previous reveal can save money, but cannot raise the ceiling.
-        if rival is not None:
-            target = winning_threshold(rd, rival, step)
-            reserve = grid_price(
-                min(reference - costs, ceiling) * (80 if rd < 4 else 90) // 100, step
-            )
-            amount = min(ceiling, max(target, reserve))
-            return Offer(amount, ceiling, total, label, rival, target)
-        return Offer(ceiling, ceiling, total, label)
-    if rival is not None:
-        target = winning_threshold(rd, rival, step)
+        own = history[-1].get("bid") if history else None
+        if not own or rival != own:
+            return Offer(0, ceiling, value, "加赛资格未核实")
+        amount = own + 1 if own < ceiling else 0
+        return Offer(amount, ceiling, value, "并列加赛" if amount else "加赛超过上限", rival)
+
+    target = None
+    amount, reason = ceiling, "估价决胜"
+    if rival:
+        target = winning_threshold(rd, rival * 104 // 100 if rd == 5 else rival)
         if target <= ceiling:
-            return Offer(target, ceiling, total, "争取本轮落槌", rival, target)
-        if rd < 5:
-            ratio = MULTIPLIERS[rd - 1]
-            hold = ((rival * 10 + ratio * step - 1) // (ratio * step)) * step
-            if hold <= ceiling:
-                return Offer(hold, ceiling, total, "争取下一轮情报", rival, target)
-        # The current round is sealed. They can cut their bids or withdraw.
-        return Offer(ceiling, ceiling, total, "按可承受价格竞争", rival, target)
-    fraction = (75, 85, 100, 100, 100)[rd - 1] if not collecting else 100
-    amount = max(step, grid_price(ceiling * fraction // 100, step))
-    return Offer(amount, ceiling, total, "红品优先" if collecting else "按可变现价值竞价")
+            reserve = ceiling * (80 if rd < 4 else 90) // 100
+            amount, reason = max(target, reserve), "争取本轮落槌"
+        elif hold and hold <= ceiling:
+            amount, reason = hold, "防绝杀留场"
+    bid = price_with_tail(amount, ceiling, rd, dark)
+    if target and target <= ceiling:
+        bid = max(bid, target)
+    elif hold and hold <= ceiling:
+        bid = max(bid, hold)
+    return Offer(bid, ceiling, value, reason, rival, target)

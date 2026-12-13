@@ -245,21 +245,37 @@ def _board_assets(hits):
     return None
 
 
-def _settlement(hits):
-    pending = Screen("settlement", "发现结算或退出信号，禁止报价，不据此确认盈亏")
+def _final_card(hits):
     # The apparent value keeps increasing during the reveal, even though the
     # wallet already changed. Only the final card has the timed exit button.
-    if not (
+    return bool(
         unique_hit(hits, (0.04, 0.12, 0.12, 0.08), "竞拍结束")
         and unique_hit(hits, (0.05, 0.42, 0.11, 0.055), "最终成交价")
         and unique_hit(hits, (0.24, 0.42, 0.11, 0.055), "实际价值")
         and unique_hit(hits, (0.85, 0.89, 0.12, 0.075), r"退出\(\d+[s秒]\)", minimum=0.90)
-    ):
-        return pending
-    price = _number(hits, (0.048, 0.48, 0.15, 0.055))
-    value = _number(hits, (0.24, 0.48, 0.15, 0.055))
-    assets = _board_assets(hits)
+    )
+
+
+def _reward(hits):
     line = [h for h in hits if _in(h, (0.36, 0.90, 0.28, 0.07))]
+    if len(line) == 2:
+        title, number = sorted(line, key=lambda h: h.x)
+        duplicate = re.fullmatch(r"奖励金获取:([0-9])", normalized_text(title.text))
+        if duplicate:
+            # The label may include the first italic digit as well as the
+            # complete neighbouring crop. Never accept that digit by itself.
+            gap = number.x - number.width / 2 - title.x - title.width / 2
+            raw = normalized_text(number.text)
+            if (
+                reliable(title)
+                and reliable(number)
+                and abs(number.y - title.y) < 0.01
+                and -0.015 <= gap < 0
+                and raw.startswith(duplicate[1])
+                and re.fullmatch(r"[1-9][0-9]{0,2}(?:,[0-9]{3}){1,2}", raw)
+            ):
+                return amount(raw, exact_digits=True)
+            return None
     reward = labelled_amount(line, "奖励金获取")
     # The italic reward may overlap its label by a few pixels on a 1920px frame.
     if reward is None and len(line) == 2:
@@ -272,6 +288,34 @@ def _settlement(hits):
             and -0.009 <= number.x - number.width / 2 - title.x - title.width / 2 <= 0.018
         ):
             reward = amount(number.text, exact_digits=True)
+    return reward
+
+
+def loss_wallet(pair, opening):
+    """The timed card can prove a loss before it can prove the winning price."""
+    balances = []
+    for sample in pair:
+        hits = sample.hits
+        if not _final_card(hits) or any("出售" in h.text for h in hits):
+            return None
+        assets = _board_assets(hits)
+        reward = _reward(hits)
+        if assets is None or reward is None or opening + reward != assets:
+            return None
+        if (sample.numbers or {}).get("wallet", assets) != assets:
+            return None
+        balances.append(assets)
+    return balances[0] if len(balances) == 2 and balances[0] == balances[1] else None
+
+
+def _settlement(hits):
+    pending = Screen("settlement", "发现结算或退出信号，禁止报价，不据此确认盈亏")
+    if not _final_card(hits):
+        return pending
+    price = _number(hits, (0.048, 0.48, 0.15, 0.055))
+    value = _number(hits, (0.24, 0.48, 0.15, 0.055))
+    assets = _board_assets(hits)
+    reward = _reward(hits)
     if not price or value is None or assets is None:
         return pending
     return Screen(
@@ -335,6 +379,11 @@ def _revealed_bid(hits, seat_no):
     if seat_no is None:
         return None
     total = _number(hits, (0.10, 0.223 + (seat_no - 1) * 0.148, 0.125, 0.05))
+    return total if matching_badge(hits, total) else None
+
+
+def matching_badge(hits, total):
+    """Compare a badge with a known full amount, never derive one from it."""
     badge = unique_hit(hits, (0.85, 0.90, 0.12, 0.065), r"[0-9,]+(?:\.\d{1,3})?[KM]?")
     if total and badge:
         label = normalized_text(badge.text)
@@ -346,12 +395,9 @@ def _revealed_bid(hits, seat_no):
                 # Only ever return the full integer on the highlighted row.
                 units = Decimal(label[:-1])
                 hundredths = (total * 100 + scale // 2) // scale
-                if units * scale == total or units * 100 == hundredths:
-                    return total
-                return None
-        if total == amount(label, exact_digits=True):
-            return total
-    return None
+                return units * scale == total or units * 100 == hundredths
+        return total == amount(label, exact_digits=True)
+    return False
 
 
 def _dark_rank(hits, seat_no):
@@ -583,6 +629,7 @@ class Sample:
     gold_origins: tuple[tuple[int, int], ...] | None = None
     tool_row: int | None = None
     cropped: bool = False
+    icons: tuple[tuple[str, int, int], ...] = ()
 
 
 def can_skip_animation(pair):

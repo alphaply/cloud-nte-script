@@ -82,6 +82,8 @@ class AuctionConfig(StrictModel):
         if self.mode in LEGACY_MODES and (self.spend_limit or 0) < 1000:
             raise ValueError("本次竞价的累计支出上限至少为 1000 金贝铢")
         if self.mode in LIVE_MODES:
+            if self.mode == "red" and "instruments" not in self.model_fields_set:
+                self.instruments = "stock"
             if self.hall == "海贝场":
                 raise ValueError("盈利和红品模式请选择珊瑚场或真珠场")
             if "spend_limit" not in self.model_fields_set:

@@ -22,6 +22,12 @@ type Group = {
   win_rate: number | null
   active_rate: number | null
   cash: number
+  sold_with_red: number
+  kept_red: number
+  win_cash: number
+  positive_wins: number
+  cash_payoff: number | null
+  red_value: number
   net: number
   cash_hour: number | null
   reds: number
@@ -55,6 +61,7 @@ type Turn = {
   bid?: number
   verified?: boolean
   reason?: string
+  targets?: string[]
   instrument?: string
   rival?: number
   target?: number
@@ -80,6 +87,9 @@ type Recent = {
   skip_sent: boolean
   manual_sale?: boolean
   reconciled?: boolean
+  sale_policy?: string
+  red_value?: number
+  history_verified?: boolean
   aborted?: boolean
   cash_change: number
   red_acquired: number
@@ -101,6 +111,7 @@ type Data = {
     red_samples: number
     has_red: number
     visible: number | null
+    sent: number
     bids: number
     wins: number
   }[]
@@ -116,6 +127,9 @@ const props = defineProps<{
 }>()
 const data = ref<Data>()
 function strategyLabel(ruleset?: string) {
+  if (ruleset === 'pearl-3') return '真珠场统一 3'
+  if (ruleset === 'coral-3') return '珊瑚场统一 3'
+  if (ruleset === 'pearl-2') return '真珠场盈利 2'
   if (ruleset === 'pearl-1') return '真珠场分档 1'
   return ruleset?.replace(/^fixed-(\d+)$/, '固定倍率 $1') || '早期测试'
 }
@@ -206,15 +220,15 @@ function stamp(ended: number) {
         >
       </article>
       <article>
-        <small>金贝铢余额变化</small
-        ><strong :class="{ loss: data.summary.cash < 0 }">{{ n(data.summary.cash) }}</strong
-        ><span>每小时 {{ n(data.summary.cash_hour) }}</span>
+        <small>每小时净入账 · 金贝铢</small
+        ><strong :class="{ loss: (data.summary.cash_hour ?? 0) < 0 }">{{
+          n(data.summary.cash_hour)
+        }}</strong
+        ><span>余额合计变化 {{ n(data.summary.cash) }} · 不含藏品估值</span>
       </article>
       <article v-if="data.summary.bidding_matches">
         <small>红品入库</small><strong>{{ data.summary.reds }} 件</strong
-        ><span
-          >每小时 {{ n(data.summary.red_hour) }} 件 · 每件净成本 {{ n(data.summary.red_cost) }}</span
-        >
+        ><span>留红估值 {{ n(data.summary.red_value) }} · 每小时 {{ n(data.summary.red_hour) }} 件</span>
       </article>
       <article v-else-if="data.summary.matches">
         <small>平均每局分红</small>
@@ -222,15 +236,19 @@ function stamp(ended: number) {
         <span>平均每局耗时 {{ n(data.summary.duration_mean, ' 秒') }}</span>
       </article>
       <article v-if="data.summary.bidding_matches">
-        <small>经济净收益</small
-        ><strong :class="{ loss: data.summary.net < 0 }">{{ n(data.summary.net) }}</strong
-        ><span>盈亏比 {{ n(data.summary.payoff) }} · 库存价值 {{ n(data.summary.inventory) }}</span>
+        <small>中标局净入账 · 金贝铢</small
+        ><strong :class="{ loss: data.summary.win_cash < 0 }">{{ n(data.summary.win_cash) }}</strong
+        ><span>中标后余额增加 {{ data.summary.positive_wins }} / {{ data.summary.wins }} 局</span>
       </article>
     </div>
     <p>
       {{ data.summary.matches }} 局 · {{ Math.ceil(data.summary.seconds / 60) }} 分钟 · 门票
       {{ n(data.summary.tickets) }} · 成交实付 {{ n(data.summary.paid) }} · 补全扣款
       {{ n(data.summary.refill) }} · 出售 {{ n(data.summary.sold) }} · 分红 {{ n(data.summary.reward) }}
+    </p>
+    <p v-if="data.summary.bidding_matches">
+      留红 {{ data.summary.kept_red }} 局 · 含红全卖 {{ data.summary.sold_with_red }} 局 · 金贝铢盈亏比 {{ n(data.summary.cash_payoff) }} · 每件红品净成本 {{ n(data.summary.red_cost) }} ·
+      仓库留存估值 {{ n(data.summary.inventory) }} · 经济净收益 {{ n(data.summary.net) }}
     </p>
     <p v-if="data.summary.bidding_matches">
       每小时经济净收益 {{ n(data.summary.net_hour) }} · 最差一成平均收益
@@ -259,13 +277,16 @@ function stamp(ended: number) {
             <th>帮手 / 仪器</th>
             <th>局数</th>
             <th>局均耗时</th>
-            <th>有效报价率</th>
             <th>中标率</th>
-            <th>经济净收益</th>
             <th>每小时净入账</th>
-            <th>每小时经济净收益</th>
-            <th>盈亏比</th>
+            <th>中标局净入账</th>
+            <th>金贝铢盈亏比</th>
+            <th>留红估值</th>
             <th>红品 / 每小时</th>
+            <th>有效报价率</th>
+            <th>经济净收益</th>
+            <th>每小时经济净收益</th>
+            <th>经济盈亏比</th>
             <th>对手低于 / 高于仓值成交</th>
             <th>分红</th>
           </tr>
@@ -281,13 +302,19 @@ function stamp(ended: number) {
             <td>{{ g.assistant || '—' }} · {{ policy[g.tools] }}</td>
             <td>{{ g.matches }}</td>
             <td>{{ n(g.duration_mean, ' 秒') }}</td>
+            <td>
+              {{ n(g.win_rate, '%')
+              }}<small v-if="g.bidding_matches">{{ g.wins }} / {{ g.bidding_matches }} 局</small>
+            </td>
+            <td :class="{ loss: (g.cash_hour ?? 0) < 0 }">{{ n(g.cash_hour) }}</td>
+            <td :class="{ loss: g.win_cash < 0 }">{{ g.wins ? n(g.win_cash) : '—' }}</td>
+            <td>{{ n(g.cash_payoff) }}</td>
+            <td>{{ g.bidding_matches ? n(g.red_value) : '—' }}</td>
+            <td>{{ g.reds }} / {{ n(g.red_hour) }}</td>
             <td>{{ n(g.active_rate, '%') }}</td>
-            <td>{{ n(g.win_rate, '%') }}</td>
             <td>{{ n(g.net) }}</td>
-            <td>{{ n(g.cash_hour) }}</td>
             <td>{{ n(g.net_hour) }}</td>
             <td>{{ n(g.payoff) }}</td>
-            <td>{{ g.reds }} / {{ n(g.red_hour) }}</td>
             <td>{{ g.bidding_matches ? n(g.below_value) + ' / ' + n(g.above_value) : '—' }}</td>
             <td>
               {{ n(g.reward) }}<span v-if="g.mode === 'dividend'"> · {{ g.zero_reward }} 局为零</span>
@@ -297,15 +324,16 @@ function stamp(ended: number) {
       </table>
     </div>
     <p>
-      中标率和有效报价率以竞价模式的已核账局数为分母，包含放弃局。盈亏比为平均盈利除以平均亏损绝对值，按经济净收益统计。缺少数据时显示「—」。
+      中标率和有效报价率按竞价模式已核账局数计算，包含放弃局。每小时净入账按余额变化和对局总时长计算，包含门票、补全、实付、出售和分红。中标局净入账只算中标的对局。
     </p>
     <p>
-      余额按实际收支计算。经济净收益包含本次保留藏品的估值，按仪器消耗计价，补全时不重复扣减。可见红品只统计当前画面，同一件跨轮不累加。
+      盈亏比是平均盈利除以平均亏损绝对值，分别按单局金贝铢变化和经济净收益计算。经济净收益包括留存藏品估值，仪器按消耗计价。留红估值只计已核实出售非红藏品的付费中标局。缺少数据时显示「—」。
     </p>
     <h4 v-if="data.rounds.length">回合表现</h4>
     <div class="turns">
       <article v-for="r in data.rounds" :key="r.round">
-        <b>第 {{ r.round }} 轮</b><span>{{ r.wins }} 中标 / {{ r.bids }} 报价</span>
+        <b>第 {{ r.round }} 轮</b><span>{{ r.wins }} 中标 / {{ r.bids }} 已核实报价</span>
+        <small v-if="r.sent > r.bids">另有 {{ r.sent - r.bids }} 次已发送，未核实揭价</small>
         <progress
           v-if="r.red_samples"
           :max="r.red_samples"
@@ -336,6 +364,9 @@ function stamp(ended: number) {
       <p>
         经济净收益 {{ n(r.net_income) }} · 保留藏品估值 {{ n(r.inventory_value)
         }}<span v-if="r.manual_sale"> · 人工核对出售</span><span v-if="r.reconciled"> · 中断后核账</span>
+        <span v-if="r.sale_policy === 'sell_all'"> · 含红全卖（红品 {{ n(r.red_value) }}）</span>
+        <span v-else-if="r.sale_policy === 'keep_red'"> · 留红 {{ n(r.red_acquired) }} 件</span>
+        <span v-if="r.history_verified"> · 已用竞拍历史核账</span>
       </p>
       <p v-if="r.closing">
         第 {{ r.closing.round }} 轮按对手实际报价，直接中标至少需
@@ -357,7 +388,7 @@ function stamp(ended: number) {
               <th>对手报价或排名</th>
               <th>原因</th>
               <th>上轮对手最高价</th>
-              <th>按倍率试算</th>
+              <th>对手价推算目标</th>
               <th>本轮仪器</th>
             </tr>
           </thead>
@@ -379,7 +410,10 @@ function stamp(ended: number) {
                         .join(' / ') || '—'
                 }}
               </td>
-              <td>{{ t.reason || '观察' }}</td>
+              <td>
+                {{ t.reason || '观察' }}
+                <small v-if="t.targets?.length">{{ t.targets.join('、') }}</small>
+              </td>
               <td>{{ n(t.rival) }}</td>
               <td>{{ n(t.target) }}</td>
               <td>{{ t.instrument || '—' }}</td>
@@ -457,6 +491,9 @@ th {
 td:nth-child(-n + 2),
 th:nth-child(-n + 2) {
   text-align: left;
+}
+td small {
+  display: block;
 }
 h4 {
   margin: 18px 0 10px;

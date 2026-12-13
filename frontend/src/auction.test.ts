@@ -1,7 +1,19 @@
 import { describe, expect, it } from 'vitest'
-import { auctionSummary, changeAuctionMode } from './auction'
+import { auctionSummary, biddingHelper, changeAuctionMode } from './auction'
 
 describe('即刻落槌模式', () => {
+  it('摘要显示自动选择的实际帮手，并保留手动指定的角色', () => {
+    const profit = changeAuctionMode('profit')
+    expect(biddingHelper(profit)).toBe('小吱')
+    expect(auctionSummary(profit)).toContain('帮手 小吱')
+    const red = changeAuctionMode('red', profit)
+    expect(auctionSummary(red)).toContain('帮手 哈尼娅')
+    const custom = { ...profit, assistant: '哈尼娅' }
+    expect(biddingHelper(custom)).toBe('哈尼娅')
+    expect(auctionSummary(custom)).toContain('帮手 哈尼娅')
+    expect(auctionSummary(changeAuctionMode('dividend', custom))).not.toContain('帮手')
+  })
+
   it('在付费模式之间保留明确选择，回到海贝场时清除所有付费项', () => {
     const paid = changeAuctionMode('profit', {
       mode: 'red',
@@ -15,11 +27,13 @@ describe('即刻落槌模式', () => {
     expect(paid).toMatchObject({
       mode: 'profit',
       venue: '珊瑚场',
-      red_target: 5,
+      red_target: null,
+      run_by: 'matches',
       assistant: '小吱',
       instruments: 'refill',
       spend_limit: 900000,
     })
+    expect(auctionSummary(paid)).toContain('本局全卖（含红）')
     const free = changeAuctionMode('dividend', paid)
     expect(free).toMatchObject({ mode: 'dividend', run_by: 'matches', spend_limit: 0 })
     for (const field of ['venue', 'assistant', 'instruments', 'red_target'])
@@ -36,7 +50,7 @@ describe('即刻落槌模式', () => {
     expect(paid).toMatchObject({
       venue: '真珠场',
       assistant: 'auto',
-      instruments: 'off',
+      instruments: 'stock',
       spend_limit: null,
     })
     expect(auctionSummary(paid)).toContain('红品优先 · 真珠场 · 60 分钟')

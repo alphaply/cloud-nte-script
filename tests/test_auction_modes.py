@@ -12,7 +12,12 @@ from cloud_nte.game.modules.auction.analytics import account_analysis, analysis,
 from cloud_nte.game.modules.auction.config import AuctionConfig
 from cloud_nte.game.modules.auction.ledger import SessionBook
 from cloud_nte.game.modules.auction.loadout import choose_tool
-from cloud_nte.game.modules.auction.policy import fixed_offer, plan_offer, spendable, stop_reason
+from cloud_nte.game.modules.auction.policy import (
+    fixed_offer,
+    ruleset_for,
+    spendable,
+    stop_reason,
+)
 from cloud_nte.game.modules.auction.sale import stitch
 from cloud_nte.game.modules.auction.session import run_session
 from cloud_nte.game.modules.auction.vision import Sample, classify_pair
@@ -63,9 +68,14 @@ def test_modes_and_stopping():
         ("balance_goal", {"assets": 3_000_000}),
         ("balance_floor", {"assets": 1_000_000}),
     ]:
-        config = paid(run_by="goal", **{key: next(iter(after.values()))})
+        config = paid(
+            mode="red" if key == "red_target" else "profit",
+            run_by="goal",
+            **{key: next(iter(after.values()))},
+        )
         assert not reason(config, matches=15)
         assert reason(config, **after)
+    assert "全卖" in reason(paid(red_target=1))
     assert reason(paid(), remaining=90)
     assert reason(paid(), assets=999_999)
     assert reason(paid(balance_floor=1_995_000))
@@ -73,152 +83,168 @@ def test_modes_and_stopping():
     assert spendable(paid(spend_limit=500_000), 3_000_000, 410_000) == 90_000
 
 
-def offer(n, history=(), reds=0, mode="profit", estimate=1_200_000, field="标准对局", **options):
-    b = SimpleNamespace(round_no=n, estimate=estimate, assets=7_000_000, field=field)
-    return plan_offer(
-        paid(mode=mode, venue="真珠场"),
-        b,
-        starting=7_020_000,
-        spent=20_000,
-        history=list(history),
-        reds=reds,
-        **options,
-    )
-
-
-@pytest.mark.parametrize(("rd", "ratio"), [(2, 16), (3, 13), (4, 11), (5, 10)])
-def test_strict_threshold_and_previous_prices_only(rd, ratio):
-    prior = [{"rivals": {"1": 500000, "3": 0, "4": 70000}, "round_no": rd - 1, "verified": True}]
-    result = offer(rd, prior)
-    assert result.amount == 50000 * ratio + 1
-    assert result.ceiling == 1_060_000
-    assert offer(rd, prior, step=1000).amount == 50000 * ratio + 1000
-    assert offer(rd, prior, field="天黑了").rival is None
-    assert offer(rd, [dict(prior[0], verified=False)]).rival is None
-    assert offer(rd, [dict(prior[0], round_no=rd - 2)]).rival is None
-    assert offer(rd, [dict(prior[0], rivals={"3": 260921})]).rival is None
-
-
-def test_red_premium_is_limited_and_ties_require_evidence():
-    assert offer(3, reds=1, mode="red").ceiling == 1_240_000
-    assert offer(3, reds=3, mode="red", estimate=8_000_000).amount == 7_000_000
-    assert offer(3, reds=2, nonred=600000).ceiling == 520000
-    assert offer(3, reds=0, mode="red").ceiling == offer(3).ceiling
-    assert offer(6).amount == 0
-    fifth = {
-        "bid": 820000,
-        "rivals": {"1": 820000, "3": 0, "4": 1},
-        "round_no": 5,
-        "verified": True,
-    }
-    assert offer(6, [fifth]).amount == 820001
-    assert offer(6, [{**fifth, "verified": False}]).amount == 0
-    assert offer(6, [{**fifth, "rivals": {"2": 821000}}]).amount == 0
-    assert offer(6, [fifth], estimate=830000).amount == 0
-
-
-def test_fixed_policy_uses_only_last_revealed_rivals_and_cannot_chase_above_cap():
-    current = [{"rivals": {"1": 1100000, "2": 0, "3": 1}, "round_no": 3, "verified": True}]
-    board = SimpleNamespace(round_no=4, estimate=666422, assets=40580117, field="标准对局")
-
-    def decide(before):
-        return fixed_offer(
-            AuctionConfig(mode="red"),
-            board,
-            history=[before, *current],
-            starting=40610117,
-            spent=30000,
-            reds=1,
-            gold=3,
-            instruments=20000,
-        )
-
-    first = decide({"rivals": {"1": 1000000}})
-    assert first == decide({"rivals": {"1": 9000}})
-    assert (first.amount, first.ceiling, first.rival) == (1211000, 1247000, 1100000)
-    current[0]["rivals"]["1"] = 4000000
-    assert decide({}).amount == first.ceiling
-    board.field = "天黑了"
-    assert decide({}).rival is None
-
-
 def pearl(
-    rd=1, *, mode="red", reds=0, gold=1, estimate=12_000, history=(), field="标准对局", **limits
+    rd=1,
+    *,
+    mode="profit",
+    reds=0,
+    gold=0,
+    estimate=12_000,
+    history=(),
+    field="标准对局",
+    targets=(),
+    instruments=0,
+    venue="真珠场",
+    **limits,
 ):
-    current = SimpleNamespace(round_no=rd, estimate=estimate, assets=7_000_000, field=field)
+    current = SimpleNamespace(round_no=rd, estimate=estimate, assets=40_000_000, field=field)
     return fixed_offer(
-        AuctionConfig(mode=mode, venue="真珠场", **limits),
+        AuctionConfig(mode=mode, venue=venue, **limits),
         current,
-        starting=7_020_000,
+        starting=40_020_000,
         spent=20_000,
         history=list(history),
         reds=reds,
         gold=gold,
-        instruments=10_000,
+        instruments=instruments,
+        targets=targets,
     )
 
 
-@pytest.mark.parametrize("rd,reference", [(1, 56), (2, 73), (3, 85), (4, 88), (5, 90)])
-def test_pearl_uses_room_and_round_before_red_is_visible(rd, reference):
-    result = pearl(rd)
-    assert result.amount == result.ceiling == reference * 10_000 - 30_000
-    assert result.reason == "真珠场未见红档"
-    assert pearl(rd, estimate=0, reds=0, gold=0).amount == 0
-    assert pearl(rd, reds=None).amount < result.amount
+def previous(rd, rival, **extra):
+    return dict(round_no=rd - 1, verified=True, rivals={"1": rival, "3": 0, "4": 1}, **extra)
 
 
-def test_pearl_collecting_tiers_and_liquid_reference_diverge():
-    assert [pearl(4, reds=k).amount for k in (0, 1, 2, 3, 5)] == [
-        850000,
-        1090000,
-        1230000,
-        1300000,
-        1300000,
-    ]
-    assert pearl(4, reds=2, gold=9).amount == 1_290_000
-    assert pearl(4, reds=2, mode="profit", estimate=4_000_000).amount == 470000
-    assert pearl(4, reds=2, mode="profit", estimate=12_000).amount == 470000
-    earlier = dict(round_no=1, verified=True, visible_red=2, estimate=5_000)
-    assert pearl(2, reds=1, history=[earlier]).amount == pearl(2, reds=2).amount
+@pytest.mark.parametrize("mode,base,coral", [("profit", 450000, 180000), ("red", 510000, 220000)])
+def test_opening_defense_and_verified_hold(mode, base, coral):
+    assert ruleset_for(AuctionConfig(mode=mode)) == "pearl-3"
+    assert ruleset_for(paid(mode=mode)) == "coral-3"
+    options = dict(mode=mode, assistant="小吱")
+    assert pearl(**options).amount == base - 20000
+    assert pearl(**options, venue="珊瑚场").amount == coral - 5000
+    expected = base * 102 // 100 - 20000
+    assert pearl(2, **options).amount == expected
+    prior = previous(2, 900001)
+    assert pearl(2, **options, history=[prior]).amount == 562612
+    for bad in [
+        dict(prior, verified=False),
+        dict(prior, round_no=0),
+        dict(prior, rivals={"1": 900001}),
+        previous(2, 1100000),
+    ]:
+        assert pearl(2, **options, history=[bad]).amount == expected
+    assert pearl(2, **options, history=[prior], field="天黑了").rival is None
+    assert pearl(1, **options, estimate=0).amount == 0
+    assert pearl(1, **options, estimate=1_000_000).reason == "估价决胜"
+    assert pearl(2, **options, history=[previous(2, 100, estimate=1_200_000)]).reason != "试探防守"
+    assert pearl(1, mode=mode, assistant="哈尼娅", reds=1).reason == "估价决胜"
+    assert pearl(2, mode=mode, assistant="哈尼娅").reason == "估价决胜"
+
+
+@pytest.mark.parametrize(
+    "estimate,value,low,high",
+    [
+        (1, 700001, 95, 108),
+        (300000, 1000000, 94, 103),
+        (1000000, 1000000, 94, 103),
+        (2000000, 2000000, 85, 90),
+        (5000000, 5000000, 75, 80),
+        (10000000, 10000000, 50, 55),
+        (20000000, 20000000, 50, 55),
+        (20000001, 20000001, 32, 35),
+    ],
+)
+def test_curve_boundaries(estimate, value, low, high):
+    for mode, pct in [("profit", low), ("red", high)]:
+        result = pearl(3, mode=mode, estimate=estimate, instruments=10_000)
+        assert result.value == value
+        assert result.ceiling == value * pct * 104 // 10_000 - 30_000
+        assert 0 < result.amount <= result.ceiling and result.amount % 1000
+
+
+@pytest.mark.parametrize("rd,ratio", [(2, 16), (3, 13), (4, 11), (5, 10)])
+def test_strict_threshold_and_previous_prices_only(rd, ratio):
+    rival = {2: 600000, 3: 800000, 4: 1000000, 5: 1100000}[rd]
+    prior = previous(rd, rival)
+    result = pearl(rd, estimate=1200000, history=[prior])
+    assert result.target == (rival * ratio // 10 if rd != 5 else rival * 104 // 100) + 1
+    assert result.amount == result.target + (111 if rd >= 3 else 0)
+    assert pearl(rd, history=[prior], field="天黑了").rival is None
+    assert pearl(rd, history=[dict(prior, verified=False)]).rival is None
+    assert pearl(rd, history=[dict(prior, round_no=rd - 2)]).rival is None
+    assert pearl(rd, history=[dict(prior, rivals={"3": 260921})]).rival is None
+
+
+def test_compensation_and_visibility_do_not_replace_evidence():
+    assert pearl(3, estimate=1, reds=3, gold=5).value == 1100000
+    assert pearl(3, estimate=907065, reds=4, gold=3).value == 1607065
+    assert pearl(3, estimate=1, venue="珊瑚场").value == 280001
+    assert pearl(3, estimate=1300000, reds=1) == pearl(3, estimate=1300000, reds=None)
     assert (
-        pearl(2, reds=1, history=[dict(earlier, verified=False)]).amount == pearl(2, reds=1).amount
+        pearl(3, estimate=1300000, reds=1).ceiling
+        < pearl(3, estimate=1300000, targets=("永恒之心",)).ceiling
     )
 
 
-@pytest.mark.parametrize("current", [0, 1, None])
-def test_profit_keeps_red_value_out_of_cash_if_visibility_changes(current):
-    before = dict(round_no=1, verified=True, visible_red=0, estimate=700_000)
-    seen = dict(round_no=2, verified=True, visible_red=1, estimate=1_400_000)
-    hidden = dict(round_no=3, verified=True, visible_red=0, estimate=2_000_000)
-    result = pearl(
-        4, mode="profit", reds=current, estimate=3_000_000, history=[before, seen, hidden]
+def test_hold_final_buffer_and_ties_require_evidence():
+    assert pearl(3, estimate=80000, history=[previous(3, 900000)]).amount == 692308 + 111
+    assert pearl(4, history=[previous(4, 9000000)]).amount == pearl(4).amount
+    assert pearl(5, history=[previous(5, 900000)]).amount == pearl(5).amount
+    assert pearl(6).amount == 0
+    fifth = previous(6, 700000, bid=700000)
+    assert pearl(6, history=[fifth]).amount == 700001
+    assert pearl(6, history=[dict(fifth, verified=False)]).amount == 0
+    assert pearl(6, history=[dict(fifth, bid=600000)]).amount == 0
+    assert pearl(6, history=[fifth], spend_limit=720000).amount == 0
+
+
+@pytest.mark.parametrize("mode,heart,wave", [("profit", 150000, 600000), ("red", 250000, 990000)])
+def test_premium_budget_and_conditions(mode, heart, wave):
+    for target, estimate, premium in [("永恒之心", 1300000, heart), ("碧波天垂", 11000000, wave)]:
+        opts = dict(mode=mode, estimate=estimate)
+        base = pearl(**opts)
+        with_target = pearl(**opts, targets=(target,))
+        assert with_target.ceiling == base.ceiling + premium
+        assert pearl(**opts, targets=(target,), field="福利多多") == with_target
+        assert pearl(**opts, targets=(target,), spend_limit=350111).amount == 330111
+        assert pearl(**opts, targets=(target,), balance_floor=39999990).amount == 10
+        assert (
+            pearl(**opts, targets=(target,), instruments=10000).amount == with_target.amount - 10000
+        )
+        assert pearl(mode=mode, estimate=estimate - 1, targets=(target,)) == pearl(
+            mode=mode, estimate=estimate - 1
+        )
+        seen = dict(round_no=1, verified=True, targets=(target,), estimate=estimate)
+        assert pearl(3, **opts, history=[dict(seen, estimate=estimate - 1)]) == pearl(3, **opts)
+        assert pearl(3, **opts, targets=(target,), history=[seen]) == pearl(
+            3, **opts, history=[seen]
+        )
+    assert pearl(field="福利多多", mode=mode).amount < pearl(mode=mode).amount
+    assert pearl(field="福利多多", mode=mode, estimate=5000000) == pearl(
+        mode=mode, estimate=5000000
     )
-    assert result.ceiling == 600_000  # 90% of 700k less admission and one instrument.
+    assert pearl(field="加倍!!!", mode=mode).amount == pearl(mode=mode).amount + 450000
     assert (
-        pearl(4, mode="profit", reds=current, estimate=3_000_000, history=[seen]).ceiling <= 470_000
+        pearl(field="金色加倍", venue="珊瑚场", mode=mode).amount
+        == pearl(venue="珊瑚场", mode=mode).amount + 250000
     )
+    assert pearl(field="加倍!", mode=mode) == pearl(mode=mode)
+    rank = previous(3, 999999, rank=3)
+    dark = dict(mode=mode, field="天黑了", estimate=2000000)
+    high = pearl(3, history=[rank], **dark)
+    assert (
+        high.rival is None and high.amount % 10000 == 0 and high.ceiling > pearl(3, **dark).ceiling
+    )
+    assert pearl(3, history=[dict(rank, verified=False)], **dark) == pearl(3, **dark)
 
 
-def test_unknown_red_count_does_not_make_the_entire_estimate_liquid():
-    assert pearl(3, mode="profit", reds=None, estimate=3_000_000).ceiling == 206_000
-    assert pearl(3, mode="profit", reds=0, estimate=3_000_000).ceiling > 2_000_000
-    coral_board = SimpleNamespace(round_no=1, estimate=31_000, assets=1_195_000, field="标准对局")
-    assert not fixed_offer(
-        paid(), coral_board, starting=1_200_000, spent=5000, history=[], reds=None, gold=None
-    ).amount
+def test_tails_respect_small_headroom_and_dark_badge_precision():
+    from cloud_nte.game.modules.auction.policy import price_with_tail
 
-
-def test_pearl_guardrails_remain_above_every_reference_price():
-    assert pearl(3, reds=3, spend_limit=86_028).amount == 66000
-    assert pearl(3, reds=3, balance_floor=6_999_500).amount == 0
-    assert pearl(4, reds=3, balance_floor=6_500_000, spend_limit=351_100).amount == 331000
-    rivals = dict(round_no=2, verified=True, rivals={"1": 720000, "2": 0, "4": 100000})
-    assert pearl(3, history=[rivals], reds=2).amount == 937000
-    assert pearl(3, history=[dict(rivals, rivals={"1": 720000})], reds=2).amount == 1120000
-    assert pearl(3, history=[dict(rivals, rank=4)], reds=2, field="天黑了").amount == 1160000
-    assert pearl(6, reds=3).amount == 0
-    tie = dict(rivals, round_no=5, bid=720000)
-    assert pearl(6, reds=2, history=[tie]).amount == 720001
+    assert price_with_tail(820_889, 900_000, 3, False) == 820_999
+    assert price_with_tail(820_000, 820_001, 4, False) == 820_001
+    assert price_with_tail(820_000, 820_000, 5, True) == 819_990
+    assert price_with_tail(1_004_920, 1_004_920, 5, True) == 1_000_000
 
 
 def test_stock_policy_obeys_coverage_time_and_explicit_mode():
@@ -226,7 +252,12 @@ def test_stock_policy_obeys_coverage_time_and_explicit_mode():
     kit = {"超级品鉴仪器", "超级鉴定仪器"}
     assert choose_tool(paid(), b, 0, kit) is None
     assert choose_tool(paid(instruments="stock"), b, 0, kit) == "超级鉴定仪器"
-    assert choose_tool(paid(instruments="refill", mode="red"), b, 0, kit) == "超级品鉴仪器"
+    assert choose_tool(paid(instruments="refill", mode="red"), b, 0, kit) == "超级鉴定仪器"
+    assert choose_tool(paid(mode="red"), b, 0, {"超级品鉴仪器"}) is None
+    assert (
+        choose_tool(paid(mode="red"), SimpleNamespace(**{**vars(b), "estimate": 1000000}), 0, kit)
+        is None
+    )
     b.round_no = 2
     assert choose_tool(paid(instruments="stock", mode="red"), b, 2, kit) is None
     assert choose_tool(paid(instruments="stock", mode="red"), b, None, kit) is None
@@ -286,7 +317,7 @@ def test_cell_count_is_not_an_item_count_or_a_guaranteed_price():
     b = replace(a, digest="b", video_frames=2, captured_at=2)
     info = classify_pair(a, b)
     offer = fixed_offer(paid(), info, starting=1200000, spent=5000, history=[], reds=0, gold=0)
-    assert offer.value == 31000
+    assert offer.value == 311000
 
 
 def test_stitch_exact_offset_and_reject_black_rows():
@@ -324,7 +355,7 @@ async def test_paid_loss_is_not_a_win_and_rewards_never_restore_spend_limit(tmp_
         tmp_path,
         monkeypatch,
         coral(1200000),
-        *coral_steps(3750),
+        *coral_steps(5000),
         final_card(assets=1196000, reward=1000, price=50000, value=40000),
         coral(1196000),
     )
@@ -357,20 +388,40 @@ async def test_interruption_freezes_ticket_before_another_run(tmp_path, monkeypa
         SessionBook(game.ctx).begin()
 
 
-async def test_paid_red_settlement_matches_only_local_sale_and_stops(tmp_path, monkeypatch):
-    name = "哈尼娅"
-    price, nonred, red_value = 174550, 7000, 184000
+@pytest.mark.parametrize(
+    "mode,red_value,wrong,protected",
+    [
+        ("red", 500000, False, False),
+        ("red", 499999, False, False),
+        ("red", 499999, True, False),
+        ("red", 499999, False, True),
+        ("profit", 900000, False, False),
+        ("profit", 900000, False, True),
+    ],
+)
+async def test_paid_red_settlement_matches_only_local_sale_and_stops(
+    tmp_path, monkeypatch, mode, red_value, wrong, protected
+):
+    name = "哈尼娅" if mode == "red" else "小吱"
+    price, nonred = (405400 if mode == "red" else 175000), 7000
+    sell_all = mode == "profit" or (red_value < 500000 and not protected)
+    if protected:
+        monkeypatch.setattr(task, "target_icons", lambda grid: (("永恒之心", 1, 2),))
+    sold = nonred + red_value if sell_all else nonred
+    retained = 0 if sell_all else 2
     opening = 1195000 - price
 
-    def card(selected):
+    def card(amount):
         return [
             *final_card(assets=opening, price=price, value=nonred + red_value),
             hit("出售价值", 0.721, 0.812),
-            hit("7,000" if selected else "0", 0.836, 0.812),
+            hit(f"{amount:,}", 0.836, 0.812),
             hit("一键出售", 0.896, 0.849),
         ]
 
     flags = [(True,) * i + (False,) * (6 - i) for i in range(6) for _ in range(2)]
+    if sell_all:
+        flags.extend([(True,) * 6] * 2)
     flags.extend([(False,) * 6] * 2)
     monkeypatch.setattr(task, "filters", lambda frame: flags.pop(0))
     monkeypatch.setattr(task, "empty_bottom", lambda grid: True)
@@ -380,28 +431,49 @@ async def test_paid_red_settlement_matches_only_local_sale_and_stops(tmp_path, m
         monkeypatch,
         coral(1200000, name),
         *coral_steps(price),
-        *[card(i > 0) for i in range(6)],
-        [hit("获得物品", 0.5, 0.435), hit("7000", 0.5, 0.581), hit("点击空白区域关闭", 0.5, 0.887)],
+        *[card(nonred if i else 0) for i in range(6)],
+        *([card(sold - int(wrong))] if sell_all else []),
         [
-            *final_card(assets=opening + nonred, price=price, value=nonred + red_value),
+            hit("获得物品", 0.5, 0.435),
+            hit(f"{sold:,}", 0.5, 0.581),
+            hit("点击空白区域关闭", 0.5, 0.887),
+        ],
+        [
+            *final_card(assets=opening + sold, price=price, value=nonred + red_value),
             hit("出售价值", 0.721, 0.812),
         ],
-        coral(opening + nonred, name),
+        coral(opening + sold, name),
     )
-    result = await run_session(game, paid(mode="red", run_by="goal", red_target=2))
-    assert result.details["matches"] == 1 and result.details["red_acquired"] == 2
+    settings = paid(mode=mode, red_target=2 if mode == "red" else None)
+    if wrong:
+        with pytest.raises(TaskError, match="含红全卖"):
+            await run_session(game, settings)
+        assert not any(c.args == (860 / 960, 440 / 540) for c in game.tap.await_args_list)
+        return
+    result = await run_session(game, settings)
+    assert result.details["matches"] == 1 and result.details["red_acquired"] == retained
     assert result.details["won_matches"] == 1
-    assert result.details["inventory_value"] == red_value
-    assert result.details["cash_change"] == nonred - price - 5000
+    assert result.details["inventory_value"] == (0 if sell_all else red_value)
+    assert result.details["cash_change"] == sold - price - 5000
     assert result.details["net_income"] == nonred - price - 5000 + red_value
-    assert not any(abs(a.args[0] - 918 / 960) < 0.001 for a in game.tap.await_args_list)
+    assert sum(abs(a.args[0] - 918 / 960) < 0.001 for a in game.tap.await_args_list) == int(
+        sell_all
+    )
     stats = analysis(settled(tmp_path / "auction.sqlite3", "account", 0, time.time() + 5))
-    assert stats["summary"]["win_rate"] == 100 and stats["summary"]["reds"] == 2
+    assert stats["summary"]["win_rate"] == 100 and stats["summary"]["reds"] == retained
+    assert stats["summary"]["sold_with_red"] == int(sell_all)
+    assert stats["recent"][0]["sale_policy"] == ("sell_all" if sell_all else "keep_red")
+    assert stats["recent"][0]["red_value"] == red_value
+    assert stats["recent"][0]["red_total"] == 2
     assert stats["summary"]["active_win_rate"] == 100
     assert (
-        account_analysis(tmp_path / "auction.sqlite3", "account", 0, time.time() + 5, "profit")[
-            "summary"
-        ]["matches"]
+        account_analysis(
+            tmp_path / "auction.sqlite3",
+            "account",
+            0,
+            time.time() + 5,
+            "profit" if mode == "red" else "red",
+        )["summary"]["matches"]
         == 0
     )
     assert (
@@ -420,8 +492,8 @@ async def test_unverified_filters_cannot_sell_or_retry(tmp_path, monkeypatch):
         tmp_path,
         monkeypatch,
         coral(1200000),
-        *coral_steps(17175),
-        final_card(assets=1195000 - 17175, price=17175),
+        *coral_steps(175000),
+        final_card(assets=1195000 - 175000, price=175000),
     )
     with pytest.raises(TaskError, match="红品"):
         await run_session(game, paid())

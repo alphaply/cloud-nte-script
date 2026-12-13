@@ -6,6 +6,56 @@ from pathlib import Path
 
 from cloud_nte.game.common.visual import TextHit, normalized_text
 
+# Optional calibrated full tiles from the normalized CN grid, never colour swatches.
+TARGETS = {
+    "永恒之心": ("heart.png", 1, 1_300_000),
+    "碧波天垂": ("wave.png", 2, 11_000_000),
+}
+
+
+def priced_targets(names, estimate):
+    """Recheck the floor on the observation that identified the item."""
+    return tuple(
+        name
+        for name, (_, _, minimum) in TARGETS.items()
+        if name in names and (estimate or 0) >= minimum
+    )
+
+
+@lru_cache(maxsize=1)
+def target_templates():
+    import cv2
+
+    result = {}
+    for name, (filename, cells, _) in TARGETS.items():
+        path = Path(__file__).with_name(filename)
+        if not path.is_file():
+            continue
+        tile = cv2.imread(str(path), cv2.IMREAD_GRAYSCALE)
+        side = cells * 28
+        if tile is not None and tile.shape == (side, side) and tile[4:-4, 4:-4].std() >= 18:
+            result[name] = tile[4:-4, 4:-4]
+    return result
+
+
+def target_icons(grid):
+    """Ignore tile borders. Keep positions so adjacent frames must agree on the icon."""
+    if grid is None or not target_templates():
+        return ()
+    import cv2
+
+    gray = cv2.cvtColor(grid, cv2.COLOR_BGR2GRAY)
+    matches = []
+    for name, icon in target_templates().items():
+        scores = cv2.matchTemplate(gray, icon, cv2.TM_CCOEFF_NORMED)
+        for row in range(11 - TARGETS[name][1]):
+            for col in range(11 - TARGETS[name][1]):
+                x, y = round(col * 28.2) + 4, round(row * 28.2) + 4
+                if scores[y - 1 : y + 2, x - 1 : x + 2].max() >= 0.94:
+                    matches.append((name, col, row))
+    return tuple(matches)
+
+
 # Compare text *and* the luminance of the surrounding control. A disabled
 # animation button has the very same letters as an enabled one.
 BOXES = {
@@ -100,7 +150,7 @@ def signal(plane, box):
     return cv2.resize(region, (24, 12), interpolation=cv2.INTER_AREA)
 
 
-def glyphs(plane, box, italic):
+def glyphs(plane, box, italic, *, tilt=0.22, threshold=134):
     import cv2
     import numpy as np
 
@@ -108,9 +158,9 @@ def glyphs(plane, box, italic):
     image = plane[y:bottom, x:right]
     if italic:
         image = cv2.warpAffine(
-            image, np.float32([[1, 0.22, -2], [0, 1, 0]]), (image.shape[1], image.shape[0])
+            image, np.float32([[1, tilt, -2], [0, 1, 0]]), (image.shape[1], image.shape[0])
         )
-    _, mask = cv2.threshold(image, 134, 255, cv2.THRESH_BINARY)
+    _, mask = cv2.threshold(image, threshold, 255, cv2.THRESH_BINARY)
     _, _, stats, _ = cv2.connectedComponentsWithStats(mask, 8)
     digits = []
     for x, y, w, h, area in sorted(stats[1:].tolist()):
@@ -126,14 +176,19 @@ def glyphs(plane, box, italic):
     return digits
 
 
-def read_digits(plane, name, *, seat_box=None):
+def read_digits(plane, name, *, seat_box=None, tilt=0.22, threshold=134):
     """An independent veto. Never fill in a missing digit or authorize a price alone."""
     import numpy as np
 
     italic = seat_box is not None or name in ("amount", "value", "price")
-    digits = glyphs(plane, seat_box or BOXES_NUM[name], italic)
+    digits = glyphs(plane, seat_box or BOXES_NUM[name], italic, tilt=tilt, threshold=threshold)
     # The smaller amber seat font needs a larger gap from the runner-up.
     minimum, margin = (0.80, 0.12) if seat_box is not None else (0.84, 0.035)
+    if not digits and name == "amount" and seat_box is None:
+        # Compressed italic pairs such as "48" can form a single component.
+        # Only retry failed segmentation, never replace a conflicting number.
+        digits = glyphs(plane, BOXES_NUM[name], True, tilt=0.26, threshold=142)
+        minimum = 0.90
     if not 1 <= len(digits) <= 9:
         return None
     samples = descriptors()["italic" if italic else "regular"]
@@ -225,6 +280,12 @@ def fixed_lines(frame, vision, buttons, lines, *, disabled=False):
         text, score = read_crop(frame, vision, box)
         if not text or score < 0.84:
             return None
+        if box == BOARD_HEADER[5] and score < 0.94:
+            # Retry a weak complete estimate with a taller crop. Never repair
+            # a missing or conflicting digit. hud() still vetoes disagreement.
+            other, confidence = read_crop(frame, vision, (815, 74, 911, 96))
+            if other and normalized_text(other) == normalized_text(text):
+                score = max(score, confidence)
         if box == BOARD_HEADER[2] and score < 0.94:
             # Slightly narrower asset text on compressed streams. Keep the
             # full-width read as a veto against a clipped first or last digit.
@@ -268,7 +329,7 @@ def board_lines(frame, vision, *, used=False):
     return fixed_lines(frame, vision, ("出价", "放弃", "仪器"), BOARD_HEADER + LOT_LINES)
 
 
-def reveal_lines(frame, vision):
+def reveal_lines(frame, vision, *, dark_seat=None):
     """After submission, read the badge and only full-size amber seat amounts."""
     import cv2
 
@@ -284,6 +345,18 @@ def reveal_lines(frame, vision):
     plane = cv2.resize(
         cv2.cvtColor(frame.pixels, cv2.COLOR_BGR2GRAY), (960, 540), interpolation=cv2.INTER_AREA
     )
+    if dark_seat is not None:
+        if dark_seat not in (1, 2, 3, 4):
+            return None
+        field = fixed_lines(frame, vision, (), LOT_LINES[:1])
+        if not field or field[0].score < 0.94 or normalized_text(field[0].text) != "天黑了":
+            return None
+        # Rank rows are animated in order. The badge alone only means waiting.
+        y = 133 + 80 * (dark_seat - 1)
+        row = fixed_lines(frame, vision, (), ((121, y - 15, 191, y + 13),))
+        if row and row[0].score >= 0.94 and re.fullmatch("第[1-4]名", normalized_text(row[0].text)):
+            return hits + field + row
+        return hits + field
     numbers = seat_numbers(frame, plane)
     for seat, y in enumerate((133, 213, 293, 373), 1):
         value = numbers.get(f"seat_{seat}")
@@ -291,10 +364,20 @@ def reveal_lines(frame, vision):
             continue
         row = fixed_lines(frame, vision, (), ((105, y - 11, 209, y + 11),))
         if not row or normalized_text(row[0].text) not in (str(value), f"{value:,}"):
-            return None
+            # A blurry opponent row does not invalidate our own receipt.
+            # board_texts still falls back to full OCR if our row is missing.
+            continue
         hit = row[0]
         hits.append(TextHit(hit.text, max(0.94, hit.score), hit.x, hit.y, hit.width, hit.height))
     return hits
+
+
+def first_tool_receipt(frame, vision):
+    """On R1 the helper and the auctioneer precede the tool in the centre list."""
+    hits = fixed_lines(frame, vision, (), ((383, 285, 481, 309),))
+    if hits and hits[0].score >= 0.96 and normalized_text(hits[0].text) == "超级鉴定仪器":
+        return hits
+    return None
 
 
 def tool_lines(frame, vision):
@@ -319,6 +402,89 @@ def tool_lines(frame, vision):
     return hits + names
 
 
+def rotated_amount(hit):
+    # A rotated comma looks like a prime. Never infer a value by swapping
+    # digits or removing punctuation. Only re-read from the upright pixels.
+    return re.fullmatch(r"[0-9]{1,3}(?:[′’'][0-9]{1,3}){1,2}", hit.text.strip())
+
+
+def history_numbers(frame, vision, hits):
+    """Double-check a marginal timestamp or a rotated unsigned amount."""
+    from cloud_nte.game.modules.auction.vision import amount
+
+    if not any(h.text == "最高出价" for h in hits):
+        return hits
+    result = list(hits)
+    for i, hit in enumerate(hits):
+        y = round(hit.y * 540)
+        if (
+            0.85 <= hit.score < 0.94
+            and abs(hit.x * 960 - 128) < 6
+            and 170 <= y <= 404
+            and re.fullmatch(r"\d\d:\d\d:\d\d", normalized_text(hit.text))
+        ):
+            clocks = fixed_lines(
+                frame, vision, (), ((96, y - 9, 160, y + 9), (93, y - 10, 163, y + 10))
+            )
+            if clocks and all(
+                c.score >= 0.96 and normalized_text(c.text) == normalized_text(hit.text)
+                for c in clocks
+            ):
+                result[i] = clocks[0]
+            continue
+        if not rotated_amount(hit):
+            continue
+        for x, title in ((602, "藏品总价值"), (714, "最高出价")):
+            if not (165 <= y <= 401 and abs(hit.x * 960 - x) < 5):
+                continue
+            if not any(
+                h.text == title
+                and h.score >= 0.94
+                and abs(h.x * 960 - x) < 5
+                and 14 <= y - h.y * 540 <= 22
+                for h in hits
+            ):
+                continue
+            reads = fixed_lines(
+                frame,
+                vision,
+                (),
+                ((x - 50, y - 10, x + 50, y + 10), (x - 48, y - 11, x + 48, y + 11)),
+            )
+            if reads and min(r.score for r in reads) >= 0.96 and reads[0].text == reads[1].text:
+                if amount(reads[0].text, exact_digits=True):
+                    result[i] = reads[0]
+    return result
+
+
+def weak_card_price(frame, vision, hits, existing, expected):
+    """A run of nines can be detected upside down as unpunctuated sixes."""
+    from cloud_nte.game.modules.auction.vision import amount, unique_hit
+
+    if (
+        existing.score >= 0.90
+        or not re.fullmatch(r"[0-9]{6,9}", existing.text.strip())
+        or not unique_hit(hits, (0.05, 0.42, 0.11, 0.055), "最终成交价")
+    ):
+        return None
+    crops = fixed_lines(frame, vision, (), ((53, 257, 171, 288), (53, 259, 157, 288)))
+    if not crops or any(h.score < 0.97 for h in crops):
+        return None
+    price = amount(crops[0].text, exact_digits=True)
+    if not price or any(h.text != f"{price:,}" for h in crops):
+        return None
+    if expected is not None:
+        return crops[0] if price == expected else None
+    import cv2
+
+    plane = cv2.resize(
+        cv2.cvtColor(frame.pixels, cv2.COLOR_BGR2GRAY), (960, 540), interpolation=cv2.INTER_AREA
+    )
+    if all(read_digits(plane, "price", tilt=0.24, threshold=t) == price for t in (124, 134)):
+        return crops[0]
+    return None
+
+
 def card_numbers(frame, vision, hits, numbers):
     """A detector can omit an italic value such as 999,729 from the final card."""
     from cloud_nte.game.modules.auction.vision import amount
@@ -329,7 +495,15 @@ def card_numbers(frame, vision, hits, numbers):
     for name, box in (("price", (49, 259, 175, 286)), ("value", (235, 259, 365, 286))):
         expected = numbers.get(name)
         x, y, r, b = BOXES_NUM[name]
-        if not expected or any(x <= h.x * 960 <= r and y <= h.y * 540 <= b for h in hits):
+        existing = [h for h in hits if x <= h.x * 960 <= r and y <= h.y * 540 <= b]
+        if name == "price" and len(existing) == 1:
+            upright = weak_card_price(frame, vision, hits, existing[0], expected)
+            if upright:
+                result[result.index(existing[0])] = upright
+                continue
+        if not expected or len(existing) > 1:
+            continue
+        if existing and not rotated_amount(existing[0]):
             continue
         reading = fixed_lines(frame, vision, (), (box,))
         if (
@@ -338,6 +512,8 @@ def card_numbers(frame, vision, hits, numbers):
             and amount(reading[0].text, exact_digits=True) == expected
         ):
             h = reading[0]
+            if existing:
+                result.remove(existing[0])
             result.append(TextHit(h.text, max(h.score, 0.94), h.x, h.y, h.width, h.height))
     return result
 

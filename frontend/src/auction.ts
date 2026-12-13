@@ -24,6 +24,11 @@ export function biddingMode(mode?: string) {
   return mode === 'profit' || mode === 'red'
 }
 
+export function biddingHelper(settings: AuctionSettings) {
+  if (settings.assistant && settings.assistant !== 'auto') return settings.assistant
+  return settings.mode === 'red' ? '哈尼娅' : '小吱'
+}
+
 export function changeAuctionMode(mode: string, previous?: AuctionSettings): AuctionSettings {
   const max_matches = Math.min(
     previous?.max_matches ?? 1,
@@ -46,9 +51,9 @@ export function changeAuctionMode(mode: string, previous?: AuctionSettings): Auc
     Object.assign(settings, {
       venue: switching && previous?.venue === '珊瑚场' ? '珊瑚场' : '真珠场',
       assistant: switching ? (previous?.assistant ?? 'auto') : 'auto',
-      instruments: switching ? (previous?.instruments ?? 'off') : 'off',
+      instruments: (switching && previous?.instruments) || (mode === 'red' ? 'stock' : 'off'),
       spend_limit: switching ? (previous?.spend_limit ?? null) : null,
-      red_target: switching ? previous?.red_target : null,
+      red_target: mode === 'red' && switching ? previous?.red_target : null,
     })
   }
   if (
@@ -75,6 +80,9 @@ export function auctionSummary(settings?: AuctionSettings) {
         ? '按目标停止'
         : '最多 ' + (settings.max_matches ?? 1) + ' 局'
   const parts = [name, venue, time]
+  if (paid) parts.push('帮手 ' + biddingHelper(settings))
+  if (mode === 'profit') parts.push(settings.red_target ? '请取消红品目标' : '本局全卖（含红）')
+  if (mode === 'red') parts.push('低于 50 万且无目标的红品全卖')
   if (settings.red_target) parts.push('获得 ' + settings.red_target + ' 件红品')
   if (settings.balance_floor != null)
     parts.push('余额 ≤ ' + settings.balance_floor.toLocaleString('zh-CN'))
@@ -83,6 +91,7 @@ export function auctionSummary(settings?: AuctionSettings) {
   else if (settings.spend_limit)
     parts.push('累计上限 ' + settings.spend_limit.toLocaleString('zh-CN') + ' 金贝铢')
   else parts.push(paid ? '按策略出价，未设累计支出上限' : '待设置支出上限')
+  if (settings.instruments === 'stock') parts.push('仅用库存鉴定')
   if (settings.instruments === 'refill') parts.push('自动补充仪器')
   return parts.join(' · ')
 }

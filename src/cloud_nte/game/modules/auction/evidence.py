@@ -9,6 +9,7 @@ from collections import Counter
 from statistics import median
 
 from cloud_nte.game.modules.auction.config import VERSION
+from cloud_nte.game.modules.auction.templates import priced_targets
 from cloud_nte.game.modules.auction.vision import revealed_rivals
 from cloud_nte.runtime.browser import TaskError
 
@@ -75,6 +76,13 @@ def quality_corners(grid, quality):
             if top < 88 and left < 88:
                 origins.append((col, row))
     return tuple(origins)
+
+
+def confirmed_targets(pair, estimate):
+    """Caller has verified the panel and amount on two fresh video frames."""
+    a, b = pair
+    shared = set(a.icons).intersection(b.icons)
+    return priced_targets({name for name, _, _ in shared}, estimate)
 
 
 def visible_red(pair):

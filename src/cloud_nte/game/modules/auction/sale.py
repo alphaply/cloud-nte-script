@@ -1,4 +1,4 @@
-"""Keep reds on the post-auction board only. Never open the account warehouse."""
+"""Sell only a verified selection on the post-auction board. Never open the account warehouse."""
 
 import re
 
@@ -12,6 +12,8 @@ SELL = (0.865, 0.822, 0.061, 0.051)
 EXIT = (0.85, 0.89, 0.12, 0.075)
 EXIT_LABEL = r"退出\((\d+)[s秒]\)"
 NONRED = (True, True, True, True, True, False)
+ALL = (True,) * 6
+RED_THRESHOLD = 500_000
 
 
 def filters(frame):
@@ -59,12 +61,15 @@ def exit_seconds(pair):
     return times[1]
 
 
-def selection(pair, end):
+def selection(pair, end, *, include_red=False):
     cells = []
     for sample in pair:
         hits = sample.hits
         flags = sample.filters
-        require(flags is not None and not flags[-1], "红品未确认处于保留状态")
+        require(
+            flags == ALL if include_red else flags is not None and not flags[-1],
+            "红品筛选状态与出售计划不符",
+        )
         require(
             unique_hit(hits, (0.04, 0.12, 0.13, 0.08), "竞拍结束")
             and unique_hit(hits, (0.67, 0.78, 0.14, 0.07), "出售价值")
@@ -103,10 +108,11 @@ def stitch(grid, window):
 
 
 async def count_red(session, end, pair):
+    protected = any(s.icons for s in pair)
     reds = visible_red(pair)
     require(reds is not None, "未能核对第一屏红品数")
     if all(s.full_grid for s in pair):
-        return reds, pair
+        return reds, pair, protected
     grid = board_grid(session.game.current)
     stagnant = False
     for _ in range(6):
@@ -123,6 +129,7 @@ async def count_red(session, end, pair):
             card, pair = await session.read()
         require(card == end, "滚动后结算卡发生变化")
         selection(pair, end)
+        protected |= any(s.icons for s in pair)
         window = board_grid(session.game.current)
         joined = stitch(grid, window)
         if joined is None and grid is not None and window is not None and not stagnant:
@@ -138,21 +145,24 @@ async def count_red(session, end, pair):
         if all(s.full_grid for s in pair):
             known = red_corners(grid)
             require(known is not None and len(known) >= reds, "跨屏红品识别冲突")
-            return len(known), pair
+            return len(known), pair, protected
     require(False, "未确认整仓末尾")
 
 
-async def keep_red(session, end, pair):
+async def sell_lot(session, end, pair):
     """Only reachable from a won bid whose precise debit was reconciled."""
     initial = selection(pair, end)
-    reds, pair = await count_red(session, end, pair)
+    reds, pair, protected = await count_red(session, end, pair)
+    # In collection mode even a candidate icon vetoes a low-value red sale.
+    protected |= any(t.get("targets") for t in session.log.rounds.values())
     flags, sold = selection(pair, end)
     require((flags, sold) == initial, "滚动期间筛选或出售金额变化，保留全部藏品")
     for i, x in enumerate(SELECTORS[:-1]):
         if flags[i]:
             continue
         await session.controls.tap(x / 960, 404 / 540, settle=0.35)
-        _, pair = await session.read()
+        card, pair = await session.read()
+        require(card == end, "筛选后结算卡发生变化")
         next_flags, total = selection(pair, end)
         require(
             next_flags == (*flags[:i], True, *flags[i + 1 :])
@@ -168,8 +178,21 @@ async def keep_red(session, end, pair):
         and (sold < end.actual_value if reds else sold == end.actual_value),
         "待出售金额与保留红品不符",
     )
-    session.book.action(session.log.index, "sale", end.assets, sold, reds=reds)
-    session.log.write("sale_intent", sold=sold, reds=reds)
+    red_value = end.actual_value - sold
+    acquired = reds
+    policy = "keep_red" if reds else "no_red"
+    if reds and (
+        session.settings.mode == "profit" or (red_value < RED_THRESHOLD and not protected)
+    ):
+        await session.controls.tap(SELECTORS[-1] / 960, 404 / 540, settle=0.35)
+        card, pair = await session.read()
+        require(card == end, "勾选红品后结算卡发生变化")
+        flags, total = selection(pair, end, include_red=True)
+        require(flags == ALL and total == end.actual_value, "含红全卖金额与整仓价值不符")
+        sold, acquired, policy = total, 0, "sell_all"
+    evidence = dict(reds=reds, red_value=red_value, sale_policy=policy)
+    session.book.action(session.log.index, "sale", end.assets, sold, **evidence)
+    session.log.write("sale_intent", sold=sold, **evidence)
     # selection() verified the two labels below the icon. The icon itself
     # is the clickable area on the CN client.
     await session.controls.tap(860 / 960, 440 / 540, settle=1.35)
@@ -196,7 +219,20 @@ async def keep_red(session, end, pair):
         "出售后未能核对本局余额和筛选，不再出售",
     )
     exit_seconds(pair)
-    session.report(f"出售本局非红藏品 +{sold:,}，保留红品 {reds} 件")
+    if policy == "sell_all":
+        session.report(f"出售本局整仓 +{sold:,}，含红品 {reds} 件，红品价值 {red_value:,}")
+    else:
+        session.report(f"出售本局非红藏品 +{sold:,}，保留红品 {acquired} 件")
     await session.controls.button(pair, EXIT, EXIT_LABEL, minimum=0.90)
     hall, pair = await session.lobby(venue=session.venue, assets=end.assets + sold, attempts=10)
-    return hall, pair, {"sold": sold, "red_total": reds, "red_acquired": reds}
+    return (
+        hall,
+        pair,
+        {
+            "sold": sold,
+            "red_total": reds,
+            "red_acquired": acquired,
+            "sale_policy": policy,
+            "red_value": red_value,
+        },
+    )

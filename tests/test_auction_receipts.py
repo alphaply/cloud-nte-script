@@ -138,6 +138,94 @@ async def test_brief_reveal_window_requires_two_complete_matching_rows(monkeypat
     assert game.frame.await_count <= 5
 
 
+@pytest.mark.parametrize(
+    "bad", ["", "badge", "seat", "missing", "old", "overlay", "label", "transition", "incomplete"]
+)
+async def test_read_full_prices_during_wait_needs_badges_and_continuous_video(monkeypatch, bad):
+    from cloud_nte.game.common.visual import GameFrame
+    from cloud_nte.game.modules.auction.vision import Sample
+
+    def capture(i):
+        image = frame().pixels
+        image[95:108, 80:160] = (0, 130, 248)
+        if i >= 3 and bad == "overlay":
+            image[243:290, 375:502] = 247
+        if i >= 3 and bad == "label":
+            image[498:510, 851:899] = 255
+        return GameFrame(image, bytes([i]), 960, 540, i * 0.25, video_frames=i)
+
+    game = SimpleNamespace(
+        current=capture(2), frame=AsyncMock(side_effect=[capture(i) for i in range(3, 11)])
+    )
+    hits = board(button="550K")
+    a = Sample(1, 0.25, "a", hits, 1)
+    b = Sample(2, 0.5, "b", hits, 1)
+    if bad == "badge":
+        b = replace(b, hits=board(button="551K"))
+    if bad == "seat":
+        a = replace(a, seat_no=4)
+    if bad == "missing":
+        a = replace(a, hits=board())
+    if bad == "old":
+        b = replace(b, captured_at=0.4)
+    rows = dict(seat_1=550_000, seat_2=0, seat_3=1_150_000, seat_4=900_000)
+    if bad == "incomplete":
+        rows.pop("seat_3")
+    reads = [{}, {}, {**rows, "seat_2": 410_000}, rows, rows]
+    if bad == "transition":
+        reads[2]["seat_1"] = 550_010
+    monkeypatch.setattr(task, "seat_numbers", Mock(side_effect=reads + [rows] * 3))
+    monkeypatch.setattr(task.asyncio, "sleep", AsyncMock())
+    actual = await task.watch_reveal(game, 1, 550_000, waiting=(a, b))
+    assert actual == ({} if bad else {"2": 0, "3": 1_150_000, "4": 900_000})
+    assert game.frame.await_count <= 8
+
+
+def test_rival_crop_miss_still_reads_own_row(monkeypatch):
+    from cloud_nte.game.modules.auction import templates
+
+    row = hit("550,000", 0.167, 0.248)
+    monkeypatch.setattr(
+        templates,
+        "fixed_lines",
+        Mock(side_effect=[board(button="550K"), [row], [hit("?", 0.167, 0.396)]]),
+    )
+    monkeypatch.setattr(
+        templates, "seat_numbers", Mock(return_value={"seat_1": 550000, "seat_2": 950000})
+    )
+    hits = templates.reveal_lines(frame(), Mock())
+    assert row in hits and all(h.text != "?" for h in hits)
+
+
+@pytest.mark.parametrize(
+    "label,rank,phase",
+    [
+        ("天黑了", "第3名", "ranked"),
+        ("天黑了", "?", "waiting"),
+        ("天黑了", "第5名", "waiting"),
+        ("标准对局", "第1名", None),
+    ],
+)
+def test_dark_crop_needs_own_rank_and_field(monkeypatch, label, rank, phase):
+    from cloud_nte.game.modules.auction import templates
+
+    base = board(button="1.01M")
+    read = Mock(
+        side_effect=[base[:6] + base[-1:], [hit(label, 0.5, 0.88)], [hit(rank, 0.164, 0.398)]]
+    )
+    monkeypatch.setattr(templates, "fixed_lines", read)
+    hits = templates.reveal_lines(frame(), Mock(), dark_seat=2)
+    if phase is None:
+        assert hits is None
+        return
+    assert read.call_args.args[3] == ((121, 198, 191, 226),)
+    own = classify(hits, seat_no=2)
+    assert own.phase == phase
+    assert classify(hits, seat_no=1).phase == "waiting"
+    if phase == "ranked":
+        assert (own.rank, own.displayed_bid) == (3, 1_010_000)
+
+
 def test_exit_history_needs_three_slashes_and_ignores_only_clipped_footer():
     from tests.test_auction_live import history_rows
 
@@ -375,6 +463,34 @@ def test_missing_italic_final_value_needs_both_numeric_readings_and_timed_card()
     assert card_numbers(f, vision, hits, numbers) == hits
 
 
+def test_rotated_amount_needs_upright_pixels_and_corroboration():
+    from cloud_nte.game.modules.auction.templates import card_numbers, history_numbers
+
+    f = frame()
+    vision = Mock()
+    vision.text_line.return_value = ("1,999,999", 0.99)
+    hits = [hit("最高出价", 714 / 960, 154 / 540), hit("666′666", 714 / 960, 172 / 540)]
+    assert history_numbers(f, vision, hits)[1].text == "1,999,999"
+    assert history_numbers(f, vision, hits[1:]) == hits[1:]
+    card = [hit("退出（43s）", 0.91, 0.928), hit("666′666", 0.1, 0.5)]
+    assert card_numbers(f, vision, card, {"price": 1999999})[-1].text == "1,999,999"
+    assert card_numbers(f, vision, card, {"price": 999999}) == card
+    vision.text_line.side_effect = [("1,999,999", 0.99), ("999,999", 0.99)]
+    assert history_numbers(f, vision, hits) == hits
+
+
+def test_history_time_needs_both_local_reads_to_match_the_original():
+    from cloud_nte.game.modules.auction.templates import history_numbers
+
+    clock = hit("23:30:40", 128 / 960, 176 / 540, 0.927)
+    hits = [hit("最高出价", 0.744, 153 / 540), clock]
+    vision = Mock()
+    vision.text_line.return_value = ("23:30:40", 0.975)
+    assert history_numbers(frame(), vision, hits)[1].score >= 0.96
+    vision.text_line.side_effect = [("23:30:40", 0.975), ("23:30:48", 0.99)]
+    assert history_numbers(frame(), vision, hits) == hits
+
+
 async def test_changed_notice_always_falls_back_to_full_frame():
     a, b = frame(), frame()
     b.pixels[240:302, 316:647] = 255
@@ -501,10 +617,10 @@ def test_only_earlier_bids_and_settled_receipts_affect_replay():
                 "visible_red": 3,
                 "visible_gold": 1,
                 "instrument_cost": 10000,
-                "planned": 758000,
+                "planned": 480000,
                 "available": 41046601,
                 "rivals": {"3": 666666, "2": 789, "4": 0},
-                "bid": 758000,
+                "bid": 480000,
                 "verified": True,
             },
             {
@@ -513,25 +629,27 @@ def test_only_earlier_bids_and_settled_receipts_affect_replay():
                 "visible_red": 3,
                 "visible_gold": 3,
                 "instrument_cost": 20000,
-                "planned": 1020000,
+                "planned": 480200,
                 "available": 41046601,
-                "bid": 1020000,
+                "bid": 480200,
                 "verified": True,
             },
         ],
     )
+    missing = dict(row, rounds=[dict(row["rounds"][0], estimate=None)])
+    assert replay_receipts([missing])["incomplete_prefixes"] == 1
     report = replay_receipts([row])
     assert report["changed_matches"] == report["over_budget"] == 0
-    assert [t["replay_plan"] for t in report["rounds"]] == [758000, 1020000]
+    assert [t["replay_plan"] for t in report["rounds"]] == [480000, 480200]
     modified = dict(
         row,
         actual_value=100,
         ended=12,
-        rounds=[dict(row["rounds"][0], rivals={"3": 100000, "2": 789, "4": 0}), row["rounds"][1]],
+        rounds=[dict(row["rounds"][0], rivals={"3": 900001, "2": 789, "4": 0}), row["rounds"][1]],
     )
     turns = replay_receipts([modified, row])["rounds"]
-    assert turns[:2] == report["rounds"] and turns[2]["replay_plan"] == 758000
-    assert turns[3]["replay_plan"] == 816000
+    assert turns[:2] == report["rounds"] and turns[2]["replay_plan"] == 480000
+    assert turns[3]["replay_plan"] == 562612
     changed = dict(row, rounds=[dict(row["rounds"][0], available=50000), row["rounds"][1]])
     report = replay_receipts([changed])
     assert report["changed_matches"] == report["evaluated_rounds"] == 1
@@ -581,6 +699,55 @@ def test_summary_does_not_mix_unbid_dividends_with_bidding_win_rate():
     )
 
 
+def test_report_splits_cash_from_retained_reds_and_compares_profit_versions():
+    won = dict(
+        mode="profit",
+        venue="真珠场",
+        ruleset="pearl-2",
+        assistant="小吱",
+        instrument_policy="off",
+        rounds=[dict(round_no=3, bid=900_000, verified=True, visible_red=4)],
+        duration=180,
+        won=True,
+        winning_round=3,
+        paid=900_000,
+        sold=600_000,
+        ticket=20_000,
+        reward=0,
+        instrument_cost=0,
+        red_acquired=5,
+        inventory_value=1_000_000,
+        cash_change=-320_000,
+        net_income=680_000,
+    )
+    lost = dict(
+        won,
+        rounds=[dict(round_no=3, bid=460_000, verified=False)],
+        won=False,
+        paid=0,
+        winning_round=None,
+        sold=0,
+        inventory_value=0,
+        red_acquired=0,
+        reward=100_000,
+        cash_change=80_000,
+        net_income=80_000,
+        ruleset="pearl-1",
+        history_verified=True,
+    )
+    data = analysis([won, lost])
+    total = data["summary"]
+    assert total["cash"] == -240_000 and total["cash_hour"] == -2_400_000
+    assert total["cash_payoff"] == 0.25 and total["payoff"] is None
+    assert total["positive_wins"] == 0 and total["win_cash"] == -320_000
+    assert total["red_value"] == 1_000_000 and total["net"] == 760_000
+    assert data["rounds"][0]["sent"] == 2 and data["rounds"][0]["bids"] == 1
+    assert data["recent"][1]["history_verified"] is True
+    assert [g["cash_hour"] for g in data["groups"]] == [-6_400_000, 1_600_000]
+    old = analysis([dict(won, mode="bargain", red_acquired=0)])["summary"]
+    assert old["inventory"] == 1_000_000 and old["red_value"] == 0
+
+
 def test_review_requires_a_provable_closing_round_and_never_changes_actual_profit():
     turn = dict(round_no=3, bid=460_000, verified=True, rivals={"1": 600_000, "3": 0, "4": 0})
     row = dict(
@@ -624,3 +791,142 @@ def test_review_requires_a_provable_closing_round_and_never_changes_actual_profi
     assert closing_review(dict(row, field="天黑了")) is None
     assert closing_review(dict(row, won=True)) is None
     assert closing_review(dict(row, rounds=[dict(turn, round_no=5)]))["minimum"] == 600_001
+
+
+@pytest.mark.parametrize(
+    "name,side,minimum", [("永恒之心", 28, 1300000), ("碧波天垂", 56, 11000000)]
+)
+def test_targets_need_same_real_icon_and_estimate(tmp_path, monkeypatch, name, side, minimum):
+    from cloud_nte.game.modules.auction import templates
+    from cloud_nte.game.modules.auction.evidence import confirmed_targets
+
+    monkeypatch.setattr(templates, "__file__", str(tmp_path / "templates.py"))
+    templates.target_templates.cache_clear()
+    try:
+        grid = np.zeros((281, 282, 3), dtype=np.uint8)
+        grid[:, :, :] = (33, 33, 180)
+        assert templates.target_icons(grid) == ()
+        path = tmp_path / templates.TARGETS[name][0]
+        tile = np.random.default_rng(7).integers(0, 255, (side, side, 3), dtype=np.uint8)
+        assert cv2.imwrite(str(path), tile)
+        templates.target_templates.cache_clear()
+        assert templates.target_icons(grid) == ()
+        grid[56 : 56 + side, 85 : 85 + side] = tile
+        icons = templates.target_icons(grid)
+        assert icons == ((name, 3, 2),)
+        a, b = samples(board(), icons=icons)
+        assert confirmed_targets((a, b), minimum) == (name,)
+        assert not confirmed_targets((a, b), minimum - 1)
+        assert not confirmed_targets((a, replace(b, icons=((name, 4, 2),))), minimum)
+        assert not confirmed_targets((a, replace(b, icons=())), minimum)
+        assert not confirmed_targets(samples(board(), red_origins=((3, 2),)), minimum)
+    finally:
+        templates.target_templates.cache_clear()
+
+
+@pytest.mark.parametrize("extra,accepted", [("45,903", True), ("45,902", False), ("4,590", False)])
+def test_weak_estimate_needs_a_matching_taller_crop(monkeypatch, extra, accepted):
+    from cloud_nte.game.modules.auction import templates
+
+    crop = Mock(side_effect=[("45,903", 0.928), (extra, 0.965)])
+    monkeypatch.setattr(templates, "read_crop", crop)
+    hits = templates.fixed_lines(frame(), Mock(), (), (templates.BOARD_HEADER[5],))
+    assert hits[0].text == "45,903"
+    assert (hits[0].score >= 0.94) is accepted
+
+
+@pytest.mark.parametrize("amount,expected", [(1040112, True), (1040111, False), (1040000, False)])
+async def test_keyboard_tail_must_match_every_digit(monkeypatch, amount, expected):
+    game = SimpleNamespace(vision=Mock())
+    game.vision.text.return_value = notice_ocr()
+    monkeypatch.setattr(task, "keypad_lines", lambda *args: keypad("1,040,112"))
+    monkeypatch.setattr(task, "hud", lambda f, h: (h, {"amount": amount}))
+    assert bool(await task.keypad_texts(game, frame(), None)) is expected
+
+
+def test_tool_receipt_needs_full_name_and_confidence():
+    from cloud_nte.game.modules.auction.templates import first_tool_receipt
+
+    v = Mock()
+    for text, score, ok in [
+        ("超级鉴定仪器", 0.96, True),
+        ("超级品鉴仪器", 1, False),
+        ("超级鉴定仪器", 0.91, False),
+        ("鉴定仪器", 1, False),
+    ]:
+        v.text_line.return_value = (text, score)
+        assert bool(first_tool_receipt(frame(), v)) is ok
+
+
+@pytest.mark.parametrize("next_amount", [430_000, 430_001, None])
+async def test_nearly_expired_echo_requires_a_new_read_not_more_input(next_amount):
+    from cloud_nte.game.modules.auction.controls import fill_price
+
+    now = time.monotonic()
+
+    def sample(index, age, hits):
+        return Sample(index, now - age, str(index), hits, 1)
+
+    start = classify(board(), seat_no=1)
+    pair = (sample(1, 11, board()), sample(2, 10, board()))
+    controls = SimpleNamespace(button=AsyncMock(), tap=AsyncMock(), last_sample=pair[-1])
+    readings = [(keypad(seconds=35), 8), (keypad("430,000", seconds=30), 5.75)]
+    if next_amount is not None:
+        readings.append((keypad(f"{next_amount:,}", seconds=22), 0.1))
+    else:
+        readings.append((keypad("430,000", seconds=22), 4.5))
+
+    async def read():
+        hits, age = readings.pop(0)
+        index = controls.last_sample.video_frames + 1
+        samples = (sample(index, age + 0.2, hits), sample(index + 1, age, hits))
+        controls.last_sample = samples[-1]
+        return classify_pair(*samples), samples
+
+    action = fill_price(controls, read, start, pair, 430_000, compact=True)
+    if next_amount == 430_000:
+        echo, _, _ = await action
+        assert echo.entered == 430_000
+    else:
+        with pytest.raises(TaskError, match="剩余时间"):
+            await action
+    assert not readings
+    controls.button.assert_awaited_once()
+    assert controls.tap.await_count == 3  # 4, 3, 0000
+
+
+def test_alternative_segmentation_is_limited_to_joined_keyboard_glyphs(monkeypatch):
+    from cloud_nte.game.modules.auction import templates
+
+    reference = descriptors()["italic"]
+    digits = [reference[int(d), 0].reshape(14, 10) for d in "1434348"]
+    split = Mock(side_effect=[[], digits, digits[:2], []])
+    monkeypatch.setattr(templates, "glyphs", split)
+    assert templates.read_digits(None, "amount") == 1434348
+    assert split.call_args.kwargs == {"tilt": 0.26, "threshold": 142}
+    assert templates.read_digits(None, "amount") == 14
+    assert templates.read_digits(None, "wallet") is None
+    assert split.call_count == 4
+
+
+def test_weak_upside_down_price_needs_label_close_timer_and_four_reads(monkeypatch):
+    from cloud_nte.game.modules.auction import templates
+
+    f = frame()
+    label = hit("最终成交价", 0.095, 0.445)
+    timer = hit("退出（43s）", 0.91, 0.928)
+    weak = hit("6666697", 0.105, 0.505, 0.81)
+    card = [label, weak, timer]
+    vision = Mock()
+    vision.text_line.return_value = ("2,599,999", 0.99)
+    digits = Mock(return_value=2599999)
+    monkeypatch.setattr(templates, "read_digits", digits)
+    assert templates.card_numbers(f, vision, card, {})[1].text == "2,599,999"
+    assert digits.call_count == 2
+    assert templates.card_numbers(f, vision, card, {"price": 259999}) == card
+    for bad in [card[1:], card[:-1], card + [weak], [label, replace(weak, score=0.97), timer]]:
+        assert templates.card_numbers(f, vision, bad, {}) == bad
+    digits.side_effect = [2599999, 259999]
+    assert templates.card_numbers(f, vision, card, {}) == card
+    vision.text_line.side_effect = [("2,599,999", 0.99), ("2,599,998", 0.98)]
+    assert templates.card_numbers(f, vision, card, {"price": 2599999}) == card

@@ -4,7 +4,7 @@ import argparse
 import json
 from dataclasses import asdict
 from pathlib import Path
-from statistics import mean
+from statistics import mean, median
 from types import SimpleNamespace
 
 from cloud_nte.game.common.visual import TextHit
@@ -143,6 +143,50 @@ def metrics(runs):
     }
 
 
+def simulate_live(estimates, ratios, mode):
+    settings = AuctionConfig(mode=mode, assistant="小吱", instruments="off", spend_limit=2_000_000)
+    history, rounds = [], []
+    previous = None
+    for rd, estimate in enumerate((*estimates, estimates[-1]), 1):
+        board = SimpleNamespace(round_no=rd, estimate=estimate, field="标准对局", assets=5_480_000)
+        offer = fixed_offer(
+            settings, board, starting=5_500_000, spent=20_000, history=history, reds=0, gold=0
+        )
+        if not 0 <= offer.amount <= offer.ceiling <= 1_980_000:
+            raise ValueError("合成路径报价越界")
+        if rd == 6:
+            bids = tuple(
+                (offer.amount if i == 0 else previous.bids[i] + 1)
+                if i in previous.eligible_next
+                else None
+                for i in range(4)
+            )
+        else:
+            high = estimate * ratios[rd - 1] // 100
+            bids = (offer.amount, high, high * 8 // 10, high * 6 // 10)
+        previous = resolve(bids, previous)
+        rounds.append(previous)
+        if previous.finished:
+            break
+        history.append(
+            dict(
+                round_no=rd,
+                estimate=estimate,
+                bid=offer.amount,
+                verified=True,
+                rivals=dict(enumerate(bids[1:], 1)),
+            )
+        )
+    return net_result(
+        won=previous.winner == 0,
+        value=1_000_000,
+        price=previous.price,
+        reward=0,
+        fee=20_000,
+        instruments=0,
+    ), rounds
+
+
 def benchmark():
     report = {}
     for label, path in PATHS.items():
@@ -155,6 +199,10 @@ def benchmark():
             "synthetic": True,
             "paths": len(delta),
             "policies": {str(p): metrics(runs) for p, runs in results.items()},
+            "pearl-3": {
+                mode: metrics([simulate_live(path, ratios, mode) for ratios in scenarios()])
+                for mode in LIVE_MODES
+            },
             "shadow_vs_90": {
                 "better": sum(d > 0 for d in delta),
                 "equal": delta.count(0),
@@ -166,8 +214,65 @@ def benchmark():
     return report
 
 
+def replay_offer(row, turn, bids):
+    settings = AuctionConfig(mode=row["mode"], venue=row["venue"], assistant=row["assistant"])
+    board = SimpleNamespace(
+        round_no=turn["round_no"],
+        estimate=turn["estimate"],
+        field=row["field"],
+        assets=turn["available"],
+    )
+    return fixed_offer(
+        settings,
+        board,
+        reds=turn.get("visible_red"),
+        gold=turn.get("visible_gold"),
+        history=bids,
+        instruments=turn.get("instrument_cost", 0),
+        starting=board.assets,
+        spent=0,
+        targets=turn.get("targets", ()),
+    )
+
+
+def compare_snapshots(rows):
+    """Price each historical panel separately, never simulate a changed path or a win."""
+    prices = []
+    for row in rows:
+        if row.get("aborted"):
+            continue
+        for i, turn in enumerate(row["rounds"]):
+            if (
+                turn.get("planned") is None
+                or turn.get("available") is None
+                or turn.get("estimate") is None
+                or turn["round_no"] != i + 1
+            ):
+                continue
+            offer = replay_offer(row, turn, row["rounds"][:i])
+            prices.append(
+                (
+                    turn["round_no"],
+                    turn["planned"],
+                    offer.amount,
+                    0 <= offer.amount <= offer.ceiling <= turn["available"],
+                )
+            )
+    late = [(old, new) for rd, old, new, _ in prices if 3 <= rd <= 5]
+    return {
+        "panels": len(prices),
+        "over_budget": sum(not ok for *_, ok in prices),
+        "late_panels": len(late),
+        "late_original_median": median(a for a, _ in late) if late else None,
+        "late_repriced_median": median(b for _, b in late) if late else None,
+        "late_original_1m_to_1_5m": sum(1_000_000 <= a <= 1_500_000 for a, _ in late),
+        "late_repriced_1m_to_1_5m": sum(1_000_000 <= b <= 1_500_000 for _, b in late),
+    }
+
+
 def replay_receipts(rows: list[dict]) -> dict:
     """Evaluate an observed prefix only. Never synthesize a win from a changed offer."""
+    paid = [r for r in rows if r.get("mode") in LIVE_MODES and r.get("version") == VERSION]
     errors, turns = [], []
     changed = incomplete = 0
     for index, row in enumerate(sorted(rows, key=lambda r: r["ended"]), 1):
@@ -180,31 +285,14 @@ def replay_receipts(rows: list[dict]) -> dict:
             if (
                 turn.get("planned") is None
                 or turn.get("available") is None
+                or turn.get("estimate") is None
                 or number != len(bids) + 1
             ):
                 incomplete += 1
                 break
             # The effective cap already includes the wallet, ticket, refill,
             # previous gross charges and cash floor as observed before input.
-            board = SimpleNamespace(
-                round_no=number,
-                estimate=turn["estimate"],
-                field=row["field"],
-                lot=row["lot"],
-                assets=turn["available"],
-                seat_no=1,
-                seconds=1,
-            )
-            offer = fixed_offer(
-                settings,
-                board,
-                reds=turn.get("visible_red"),
-                gold=turn.get("visible_gold"),
-                history=bids,
-                instruments=turn.get("instrument_cost", 0),
-                starting=board.assets,
-                spent=0,
-            )
+            offer = replay_offer(row, turn, bids)
             turns.append(
                 {
                     "match": index,
@@ -216,7 +304,7 @@ def replay_receipts(rows: list[dict]) -> dict:
                     "rival": offer.rival,
                     "target": offer.target,
                     "ceiling": offer.ceiling,
-                    "within_budget": 0 <= offer.amount <= offer.ceiling <= board.assets,
+                    "within_budget": 0 <= offer.amount <= offer.ceiling <= turn["available"],
                 }
             )
             # Use the outcome only for scoring. Opposing bids only become
@@ -230,6 +318,10 @@ def replay_receipts(rows: list[dict]) -> dict:
                 break
             bids.append(turn)
     return {
+        "paid_matches": len(paid),
+        "aborted": sum(bool(r.get("aborted")) for r in paid),
+        "matches_with_priced_prefix": len({t["match"] for t in turns}),
+        "pearl_independent_panels": compare_snapshots([r for r in paid if r["venue"] == "真珠场"]),
         "rulesets": sorted({t["ruleset"] for t in turns}),
         "evaluated_rounds": len(turns),
         "changed_matches": changed,

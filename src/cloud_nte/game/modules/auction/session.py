@@ -8,7 +8,13 @@ from itertools import count
 from cloud_nte.game.common.results import complete, skip
 from cloud_nte.game.modules.auction.config import HALLS, LIVE_MODES, VERSION, AuctionConfig
 from cloud_nte.game.modules.auction.controls import Controls, fill_price
-from cloud_nte.game.modules.auction.evidence import AuctionLog, visible_gold, visible_red
+from cloud_nte.game.modules.auction.evidence import (
+    AuctionLog,
+    confirmed_targets,
+    visible_gold,
+    visible_red,
+)
+from cloud_nte.game.modules.auction.history import history_result, read_history
 from cloud_nte.game.modules.auction.ledger import SessionBook, require
 from cloud_nte.game.modules.auction.loadout import (
     TOOLS,
@@ -18,12 +24,13 @@ from cloud_nte.game.modules.auction.loadout import (
     use_tool,
 )
 from cloud_nte.game.modules.auction.policy import fixed_offer, ruleset_for, spendable, stop_reason
-from cloud_nte.game.modules.auction.sale import EXIT, EXIT_LABEL, exit_seconds, keep_red
+from cloud_nte.game.modules.auction.sale import EXIT, EXIT_LABEL, exit_seconds, sell_lot
 from cloud_nte.game.modules.auction.strategy import SEA_RATES
 from cloud_nte.game.modules.auction.task import read_pair, watch_reveal
 from cloud_nte.game.modules.auction.vision import (
     can_skip_animation,
     classify_pair,
+    loss_wallet,
     revealed_rivals,
 )
 from cloud_nte.runtime.browser import TaskError
@@ -51,6 +58,7 @@ class AuctionSession:
         self.pending_tool = None
         self.available = set()
         self.last_phase = None
+        self.entered_at = None
 
     def report(self, message, **details):
         self.game.ctx.emit(
@@ -70,19 +78,33 @@ class AuctionSession:
     async def read(self, *, keypad=False, settling=False, scene=None):
         started = time.monotonic()
         screen, pair, _ = await read_pair(self.game, keypad=keypad, scene=scene)
-        if settling and screen.phase != "blocked":
-            # A brief stall during the reveal can yield two captures of
-            # one video frame. Discard both without sending any input.
-            a, b = pair
-            if a.video_frames and a.video_frames == b.video_frames:
-                self.log.write("stalled_pair")
-                await asyncio.sleep(0.4)
-                screen, pair, _ = await read_pair(self.game)
+        if screen.phase != "blocked" and self.controls.stalled(pair):
+            # Transitions can straddle an input or duplicate the last video
+            # frame. Discard both observations, never repeat the input.
+            self.log.write(
+                "stalled_pair",
+                stage=scene or screen.phase,
+                frames=[s.video_frames for s in pair],
+                last_input=self.controls.last_input,
+            )
+            await asyncio.sleep(0.4)
+            screen, pair, _ = await read_pair(self.game, keypad=keypad, scene=scene)
         self.controls.accept(pair)
         self.log.panel(screen, pair)
         if self.log.debug:
             stage = "keypad" if keypad else "settlement" if settling else scene or screen.phase
             self.log.timing(stage, screen, pair, time.monotonic() - started)
+            if stage in ("effect", "keypad", "instrument", "board", "dark") and self.log.index:
+                self.log.write(
+                    "paired_read",
+                    stage=stage,
+                    phase=screen.phase,
+                    seconds=screen.seconds,
+                    age_ms=round((time.monotonic() - pair[-1].captured_at) * 1000),
+                    elapsed_ms=round((time.monotonic() - started) * 1000),
+                    cropped=[s.cropped for s in pair],
+                    digits=[s.numbers for s in pair],
+                )
         self.last_phase = screen.phase
         return screen, pair
 
@@ -147,6 +169,7 @@ class AuctionSession:
         )
         self.end_panel = None
         self.animation_skipped = False
+        self.entered_at = time.time()
         self.report(f"{self.venue} · 第 {index} 局 · 入场费 {self.ticket:,}")
         await self.controls.button(pair, CONFIRM, "确认")
         # The matched toast overlays a fully usable-looking lobby. Never match twice.
@@ -246,11 +269,16 @@ class AuctionSession:
                 turn["instrument_cost"] = instrument_cost
             if self.paid:
                 turn["available"] = spendable(self.settings, board.assets, self.spent)
+            gold = visible_gold(pair)
+            targets = confirmed_targets(pair, board.estimate) if self.paid else ()
+            if targets:
+                turn["targets"] = targets
             offer = fixed_offer(
                 self.settings,
                 board,
                 reds=reds,
-                gold=visible_gold(pair),
+                gold=gold,
+                targets=targets,
                 history=bids,
                 instruments=instrument_cost,
                 starting=starting,
@@ -262,6 +290,8 @@ class AuctionSession:
                 round_no=board.round_no,
                 estimate=board.estimate,
                 visible_red=reds,
+                visible_gold=gold,
+                targets=targets,
                 ruleset=ruleset_for(self.settings),
                 **asdict(offer),
             )
@@ -283,8 +313,13 @@ class AuctionSession:
                 self.pending = 0
                 await self.withdraw(board, pair)
                 break
+            detail = ""
+            if self.paid:
+                r = reds if reds is not None else "?"
+                g = gold if gold is not None else "?"
+                detail = f" · 可见 {r} 红 {g} 金 · 上限 {offer.ceiling:,}"
             self.report(
-                f"第 {board.round_no} 轮 · 估价 {board.estimate:,}，计划出价 {price:,} · {offer.reason}",
+                f"第 {board.round_no} 轮 · 估价 {board.estimate:,}，计划出价 {price:,} · {offer.reason}{detail}",
                 estimate=board.estimate,
                 round_no=board.round_no,
                 suggested_bid=price,
@@ -339,7 +374,7 @@ class AuctionSession:
                 }
             )
             if self.paid:
-                bids[-1].update(visible_red=reds)
+                bids[-1].update(visible_red=reds, targets=targets)
             self.report(f"已发送 {price:,}，等待本方席位揭价", committed=price)
             follow = await self.next_board(board, bids[-1])
             if follow is None:
@@ -353,7 +388,7 @@ class AuctionSession:
         await asyncio.sleep(0.25)
         previous = None
         for _ in range(45):
-            current, pair = await self.read(scene="board" if board.field == "天黑了" else "reveal")
+            current, pair = await self.read(scene="dark" if board.field == "天黑了" else "reveal")
             require(
                 current.phase not in {"blocked", "admission", "withdrawal", "lobby", "venues"},
                 "报价后出现未知页面，停止操作",
@@ -392,6 +427,23 @@ class AuctionSession:
                     return None
             if (
                 self.paid
+                and not bid["verified"]
+                and current.phase == "waiting"
+                and board.field != "天黑了"
+                and (current.round_no, current.seat_no, current.assets)
+                == (board.round_no, board.seat_no, board.assets)
+            ):
+                # A full OCR pass can outlast the reveal on a four-core host.
+                # Require the badge on both waiting frames and then two new,
+                # identical full-price rows for all four seats on this round.
+                prices = await watch_reveal(self.game, board.seat_no, bid["bid"], waiting=pair)
+                if prices:
+                    bid.update(verified=True, rivals=prices)
+                    self.log.rounds[board.round_no].update(verified=True, rivals=prices)
+                    self.log.write("reveal", **bid, source="seat_templates")
+                    self.report(f"已核对本方第 {board.round_no} 轮揭价 {bid['bid']:,}", **bid)
+            if (
+                self.paid
                 and current.phase == "revealed"
                 and current.round_no == board.round_no
                 and board.field != "天黑了"
@@ -419,14 +471,40 @@ class AuctionSession:
                 await asyncio.sleep(0.6)
         return None
 
+    async def check_loss_history(self, opening, hall, pair, red=None):
+        """Reconcile a missed final card without replaying a bid, purchase or sale."""
+        stopped = time.time()
+        require(
+            self.entered_at is not None
+            and 0 < stopped - self.entered_at < 420
+            and hall.phase == "lobby"
+            and hall.venue == self.venue
+            and hall.assets is not None
+            and hall.assets >= opening.assets
+            and not self.pending_tool,
+            "未确认未中标的大厅余额，保留原局待核账",
+        )
+        self.report("结算卡缺少完整数字，核对本局竞拍历史")
+        details = await read_history(self.game, confirmed=(hall, pair))
+        end, _, aborted = history_result(
+            details, self.venue, self.entered_at, stopped, opening.assets
+        )
+        require(not aborted and end.assets == hall.assets, "竞拍记录与本局不一致，停止匹配")
+        hall, pair = await self.lobby(venue=self.venue, assets=end.assets)
+        self.log.write("history_verified", price=end.sale_price, reward=end.reward)
+        return hall, pair, end, red, {"red_total": None, "history_verified": True}
+
     async def settle(self, opening):
         async with asyncio.timeout(420):
+            uncertain_cards = 0
             while True:
                 if self.end_panel:
                     end, pair = self.end_panel
                     self.end_panel = None
                 else:
                     end, pair = await self.read(settling=True)
+                if end.phase == "lobby" and uncertain_cards:
+                    return await self.check_loss_history(opening, end, pair)
                 require(
                     end.phase not in {"blocked", "lobby", "admission", "withdrawal", "venues"},
                     "未读到本局结算，停止后续匹配",
@@ -434,7 +512,39 @@ class AuctionSession:
                 if end.phase != "settlement":
                     await asyncio.sleep(2)
                     continue
+                if end.sale_price is None or (
+                    end.reward is None and end.assets is not None and end.assets >= opening.assets
+                ):
+                    uncertain_cards += 1
+                    if self.log.debug and uncertain_cards == 3:
+                        # Keep a single diagnostic of a persistent miss. No names
+                        # or full screenshots are needed to check number crops.
+                        self.log.write(
+                            "card_uncertain",
+                            reason=end.reason,
+                            values=[s.numbers for s in pair],
+                            labels=[
+                                [
+                                    (round(h.x * 960), round(h.y * 540), h.text, round(h.score, 3))
+                                    for h in s.hits
+                                    if (0.04 < h.x < 0.40 and 0.42 < h.y < 0.54)
+                                    or (0.35 < h.x < 0.97 and 0.90 < h.y < 0.97)
+                                ]
+                                for s in pair
+                            ],
+                        )
                 if end.sale_price is None:
+                    if uncertain_cards >= 3 and self.entered_at and not self.pending_tool:
+                        wallet = loss_wallet(pair, opening.assets)
+                        if wallet is not None:
+                            exit_seconds(pair)
+                            await self.controls.button(pair, EXIT, EXIT_LABEL, minimum=0.90)
+                            hall, fresh = await self.lobby(
+                                venue=self.venue, assets=wallet, attempts=10
+                            )
+                            return await self.check_loss_history(
+                                opening, hall, fresh, visible_red(pair)
+                            )
                     if not self.animation_skipped and can_skip_animation(pair):
                         await self.controls.button(pair, (0.69, 0.89, 0.13, 0.075), "跳过动画")
                         self.animation_skipped = True
@@ -463,7 +573,7 @@ class AuctionSession:
                             value=end.actual_value,
                             wallet=end.assets,
                         )
-                        hall, pair, sale = await keep_red(self, end, pair)
+                        hall, pair, sale = await sell_lot(self, end, pair)
                         return hall, pair, end, final_red, sale
                 elif end.reward is None:
                     continue
@@ -515,6 +625,8 @@ class AuctionSession:
             "visible_red": final_red,
             "red_total": sale.get("red_total"),
             "red_acquired": red,
+            "sale_policy": sale.get("sale_policy"),
+            "red_value": sale.get("red_value"),
             "skip_sent": self.animation_skipped,
             "won": bool(price),
             "spent": spent,
@@ -537,6 +649,8 @@ class AuctionSession:
             receipt["reconciled"] = True
             if sale.get("aborted"):
                 receipt["aborted"] = True
+        if sale.get("history_verified"):
+            receipt["history_verified"] = True
         self.book.close(index, receipt, recovery=recovery)
         self.log.write("closed", receipt=receipt)
         self.receipts.append({**receipt, "bids": bids})

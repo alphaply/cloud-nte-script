@@ -26,11 +26,14 @@ from cloud_nte.game.modules.auction.templates import (
     board_lines,
     card_numbers,
     empty_range,
+    first_tool_receipt,
+    history_numbers,
     history_slashes,
     hud,
     keypad_lines,
     reveal_lines,
     seat_numbers,
+    target_icons,
     tool_lines,
 )
 from cloud_nte.game.modules.auction.vision import (
@@ -40,6 +43,7 @@ from cloud_nte.game.modules.auction.vision import (
     classify_pair,
     highlighted_seat,
     labelled_amount,
+    matching_badge,
 )
 from cloud_nte.game.modules.daily.leisure import open_leisure
 from cloud_nte.game.modules.daily.pearls import TITLE
@@ -111,8 +115,8 @@ def unchanged(frame, first, region):
     return (changed.max(axis=2) > 32).mean() <= 0.008
 
 
-async def watch_reveal(game, seat, own_bid):
-    """After a verified own reveal, watch the staggered gold rows briefly, with no input."""
+async def watch_reveal(game, seat, own_bid, *, waiting=None):
+    """Sample full amber rows between heavier reads. Never issue an input."""
     import cv2
 
     first = getattr(game, "current", None)
@@ -123,9 +127,21 @@ async def watch_reveal(game, seat, own_bid):
         or first.pixels is None
     ):
         return {}
+    if waiting is not None and (
+        len(waiting) != 2
+        or first.video_frames != waiting[-1].video_frames
+        or first.captured_at != waiting[-1].captured_at
+        or any(
+            s.seat_no != seat
+            or not matching_badge(s.hits, own_bid)
+            or (s.numbers or {}).get(f"seat_{seat}", own_bid) != own_bid
+            for s in waiting
+        )
+    ):
+        return {}
     previous = None
     last = first
-    for _ in range(5):
+    for _ in range(8 if waiting is not None else 5):
         await asyncio.sleep(0.16)
         frame = await game.frame(fresh=True)
         if (
@@ -135,6 +151,7 @@ async def watch_reveal(game, seat, own_bid):
             or frame.captured_at - first.captured_at > 5.5
             or not unchanged(frame, first, NOTICE_REGION)
             or not unchanged(frame, first, (0.432, 0.152, 0.105, 0.045))
+            or (waiting is not None and not unchanged(frame, first, (0.872, 0.910, 0.07, 0.043)))
             or highlighted_seat(frame) != seat
         ):
             break
@@ -142,6 +159,9 @@ async def watch_reveal(game, seat, own_bid):
             cv2.cvtColor(frame.pixels, cv2.COLOR_BGR2GRAY), (960, 540), interpolation=cv2.INTER_AREA
         )
         values = seat_numbers(frame, plane)
+        if waiting is not None and f"seat_{seat}" not in values:
+            last, previous = frame, None
+            continue
         if values.get(f"seat_{seat}") != own_bid:
             break
         if len(values) == 4 and values == previous and frame.data != last.data:
@@ -230,6 +250,11 @@ async def board_texts(game, frame, first, scene="board"):
             lines = await asyncio.to_thread(board_lines, frame, game.vision)
         if not lines and scene == "reveal":
             lines = await asyncio.to_thread(reveal_lines, frame, game.vision)
+        if not lines and scene == "dark":
+            seat = highlighted_seat(frame)
+            if seat is None:
+                return None
+            lines = await asyncio.to_thread(reveal_lines, frame, game.vision, dark_seat=seat)
         if not lines:
             return None
         lines, numbers = hud(frame, lines)
@@ -239,7 +264,8 @@ async def board_texts(game, frame, first, scene="board"):
         if screen.phase == "waiting" and numbers.get(f"seat_{screen.seat_no}"):
             return None
         if screen.phase != "bidding" and not (
-            scene == "reveal" and screen.phase in {"revealed", "waiting"}
+            (scene == "reveal" and screen.phase in {"revealed", "waiting"})
+            or (scene == "dark" and screen.phase in {"ranked", "waiting"})
         ):
             return None
     if not await check_notice(game, frame, first):
@@ -247,7 +273,8 @@ async def board_texts(game, frame, first, scene="board"):
     if scene == "effect":
         # The post-use receipt is in the central list. Never infer consumption
         # from a changed estimate or from the click itself.
-        lines += await game.texts((0.335, 0.218, 0.322, 0.604))
+        receipt = await asyncio.to_thread(first_tool_receipt, frame, game.vision)
+        lines += receipt or await game.texts((0.335, 0.218, 0.322, 0.604))
     return lines
 
 
@@ -264,7 +291,7 @@ async def read_pair(game, *, save_trace=False, keypad=False, scene=None):
         hits = None
         if keypad:
             hits = await keypad_texts(game, frame, first_frame)
-        elif scene in {"board", "instrument", "effect", "reveal"}:
+        elif scene in {"board", "instrument", "effect", "reveal", "dark"}:
             hits = await board_texts(game, frame, first_frame, scene)
         cropped = hits is not None
         if hits is None:
@@ -273,12 +300,14 @@ async def read_pair(game, *, save_trace=False, keypad=False, scene=None):
                 hits = await asyncio.to_thread(empty_range, frame, hits, game.vision)
         await stop_if_account_in_use(game, hits)
         hits = history_slashes(frame, hits)
+        if getattr(game, "vision", None) and any(h.text == "最高出价" for h in hits):
+            hits = await asyncio.to_thread(history_numbers, frame, game.vision, hits)
         hits = await read_reward_line(game, frame, hits)
         hits = await read_estimate(game, frame, hits)
         hits, numbers = hud(frame, hits)
         on_board = any("竞拍第" in h.text for h in hits)
         card = any("竞拍结束" in h.text for h in hits)
-        if card and numbers and getattr(game, "vision", None):
+        if card and getattr(game, "vision", None):
             hits = await asyncio.to_thread(card_numbers, frame, game.vision, hits, numbers)
         covered = any(h.text in {"清空", "确认出价", "上轮出价"} for h in hits)
         grid = board_grid(frame) if (card or on_board) and not covered else None
@@ -295,6 +324,7 @@ async def read_pair(game, *, save_trace=False, keypad=False, scene=None):
             quality_corners(grid, "金") if on_board else None,
             selected_tool_row(frame) if any("仪器列表" in h.text for h in hits) else None,
             cropped=cropped,
+            icons=target_icons(grid),
         )
         samples.append(sample)
         if not index:

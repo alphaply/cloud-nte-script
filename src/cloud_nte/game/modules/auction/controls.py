@@ -33,6 +33,19 @@ class Controls:
         self.last_input = 0
         self.last_sample = None
 
+    def stalled(self, pair):
+        """A duplicated frame may be sampled again. A stream reset is a hard stop."""
+        a, b = pair
+        previous = self.last_sample
+        floor = max(self.last_input, previous.video_frames if previous else 0)
+        return bool(
+            a.video_frames
+            and b.video_frames
+            and floor <= a.video_frames <= b.video_frames
+            and (a.video_frames == floor or a.video_frames == b.video_frames)
+            and (not previous or a.captured_at >= previous.captured_at)
+        )
+
     def accept(self, pair):
         a, b = pair
         previous = self.last_sample
@@ -155,9 +168,21 @@ async def fill_price(controls, read, board, pair, value, *, compact=False):
         )
         digits = digits[size:]
     echo, pair = await check("editing")
+    # A six-second sample with only a fraction of a second left is not
+    # usable for both persisting the intent and completing the confirmation.
+    # Refresh one *matching* echo before reserving. Never retype or resubmit.
+    margin = 2.0 if compact else 0
+    now = time.monotonic()
+    if (
+        compact
+        and echo.entered == value
+        and now + margin >= pair[-1].captured_at + MAX_FRAME_AGE
+        and now + 6 < deadline
+    ):
+        echo, pair = await check("editing")
     require(
         echo.entered == value
-        and time.monotonic() < min(deadline, pair[-1].captured_at + MAX_FRAME_AGE),
+        and time.monotonic() + margin < min(deadline, pair[-1].captured_at + MAX_FRAME_AGE),
         "输入金额或剩余时间未核对",
     )
     return echo, pair, deadline

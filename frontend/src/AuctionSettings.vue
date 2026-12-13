@@ -1,7 +1,13 @@
 <script setup lang="ts">
 import { computed } from 'vue'
 import { NCheckbox, NInputNumber, NRadioButton, NRadioGroup, NSelect } from 'naive-ui'
-import { auctionModes, biddingMode, changeAuctionMode, type AuctionSettings } from './auction'
+import {
+  auctionModes,
+  biddingHelper,
+  biddingMode,
+  changeAuctionMode,
+  type AuctionSettings,
+} from './auction'
 
 const config = defineModel<AuctionSettings>({ required: true })
 const paid = computed(() => biddingMode(config.value?.mode))
@@ -16,7 +22,7 @@ const venues = [
   { value: '珊瑚场', label: '珊瑚场 · 门票 5,000' },
 ]
 const helpers = computed(() => [
-  { value: 'auto', label: '自动 · ' + (config.value.mode === 'red' ? '哈尼娅' : '小吱') },
+  { value: 'auto', label: '自动 · ' + biddingHelper({ mode: config.value.mode }) },
   { value: '小吱', label: '小吱' },
   { value: '哈尼娅', label: '哈尼娅' },
 ])
@@ -100,13 +106,22 @@ function toggleLimit(key: LimitKey, value: number | null) {
         只进免费的海贝场，首轮放弃后等分红。对手盈利时可能没有奖励。
       </p>
       <p v-else>
-        {{ config.venue || '真珠场' }} ·
-        <template v-if="pearl"
-          >按回合和{{ config.mode === 'red' ? '已见红品数' : '可售价值' }}分档。</template
-        >
+        {{ config.venue || '真珠场' }} · 帮手 {{ biddingHelper(config) }} ·
         {{
-          config.mode === 'red' ? '优先竞得红品，余额可能下降' : '以变现后增加金贝铢为目标'
-        }}。自动卖出本局金色及以下藏品，保留红品。
+          config.instruments === 'refill'
+            ? '自动补全仪器'
+            : config.instruments === 'stock'
+              ? '只用库存仪器'
+              : '不用仪器'
+        }}。
+        {{
+          config.mode === 'red' ? '优先竞得红品，余额可能下降' : '以金贝铢净入账为目标，中标仍可能亏损'
+        }}。
+        <strong v-if="config.mode === 'profit'">中标后全卖本局藏品，包括红品和稀有目标。</strong>
+        <template v-else>本局红品合计低于 50 万且未发现目标藏品时会连红品一起卖出，其余情况留红。</template>
+      </p>
+      <p v-if="config.mode === 'profit' && config.red_target" class="note">
+        盈利优先不会保留红品。请取消红品目标并核对停止条件，否则不会匹配。
       </p>
       <details :open="config.run_by === 'goal' || !!goals || !!config.spend_limit">
         <summary>高级设置与提前停止</summary>
@@ -114,20 +129,10 @@ function toggleLimit(key: LimitKey, value: number | null) {
           前四轮需超过第二高价的 2、1.6、1.3、1.1 倍，第五轮价高者得。
           上轮三席对手报价都核实后才参考最高价。预算和余额下限始终生效。
         </p>
-        <p v-if="pearl">
-          {{
-            config.mode === 'red'
-              ? '未见红时，前五轮分别参考 56、73、85、88、90 万。已见红品分一件、两件、三件以上三档加价。'
-              : '前五轮分别参考 35、42、48、50、52 万。留存红品不计入可售价值。'
-          }}
-          参考价和估值报价取较高者，再扣门票和耗材。参考价可能高于实际价值。
-        </p>
-        <p v-else-if="paid">
-          {{
-            config.mode === 'red'
-              ? '见红后最多加价 5%，封顶 10 万，再扣门票和耗材。'
-              : '按可变现估值的 90% 扣除门票和耗材，前两轮可小额试价。'
-          }}
+        <p v-if="paid">
+          首轮防守参考价为 {{ pearl ? (config.mode === 'red' ? 51 : 45) : (config.mode === 'red' ? 22 : 18) }} 万。
+          小吱第三轮、哈尼娅前两轮进入决胜。估价达 100 万时提前决胜，按估值分档出价，扣除门票和耗材。
+          第五轮对手参考价预留 4%。仅在图标与估价均核实时为永恒之心或碧波天垂加价。
         </p>
         <div v-if="paid" class="option-grid">
           <label>竞拍会场<NSelect v-model:value="config.venue" :options="venues" /></label>
@@ -135,7 +140,7 @@ function toggleLimit(key: LimitKey, value: number | null) {
           <label>仪器<NSelect v-model:value="config.instruments" :options="tools" /></label>
         </div>
         <p v-if="paid && config.instruments !== 'off'">
-          适用于已装备的「超级品鉴仪器组」，按需使用超级品鉴或超级鉴定仪器。{{
+          适用于已装备的「超级品鉴仪器组」，只在首轮按需使用一次超级鉴定仪器。{{
             config.instruments === 'refill'
               ? '缺少所需仪器时会用金贝铢补全整组。'
               : '库存用完后继续无仪器竞拍。'
@@ -143,7 +148,9 @@ function toggleLimit(key: LimitKey, value: number | null) {
         </p>
         <p>任一条件达到后停止匹配。余额以大厅的金贝铢为准，已入场会先完成本局。</p>
         <div
-          v-for="limit in limits.filter((item) => !item.paid || paid)"
+          v-for="limit in limits.filter((item) =>
+            (!item.paid || paid) && (item.key !== 'red_target' || config.mode === 'red' || config.red_target)
+          )"
           :key="limit.key"
           class="limit-row"
         >
@@ -163,7 +170,7 @@ function toggleLimit(key: LimitKey, value: number | null) {
             @update:value="(val) => toggleLimit(limit.key, val)"
           />
         </div>
-        <p v-if="config.run_by === 'goal' && !goals" class="note">请至少选择一个红品或余额目标。</p>
+        <p v-if="config.run_by === 'goal' && !goals" class="note">请至少选择一个可用的停止目标。</p>
         <p v-if="(config.balance_floor ?? 0) >= (config.balance_goal ?? Infinity)" class="note">
           余额上限需要高于下限。
         </p>

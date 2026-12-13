@@ -67,25 +67,20 @@ async def choose_helper(session, hall, pair):
 
 
 def choose_tool(settings, board, reds, available):
+    # Spend at most one verified tool per lot. No second-round retries.
     if (
         settings.instruments == "off"
         or board.field == "紧迫危机"
         or board.seconds < 32
+        or board.round_no != 1
         or reds is None
-        or (board.round_no == 2 and reds > 0)
-        or board.round_no > 2
         or not board.estimate
+        or board.estimate >= 1_000_000
     ):
         return None
-    if settings.mode == "red":
-        preferred = "超级品鉴仪器" if not reds else "超级鉴定仪器"
-    else:
-        if reds or board.estimate >= 600_000:
-            return None
-        preferred = "超级鉴定仪器"
-    if preferred in available:
-        return preferred
-    if settings.mode == "red" and "超级鉴定仪器" in available:
+    if settings.mode == "profit" and (reds or board.estimate >= 600_000):
+        return None
+    if "超级鉴定仪器" in available:
         return "超级鉴定仪器"
     return None
 
@@ -174,7 +169,7 @@ async def prepare_kit(session, hall, pair, index):
     pair, first = await read_kit(session, hall, pair)
     used, price, assets = first
     session.available = set(TOOLS) - set(used)
-    need = "超级品鉴仪器" if settings.mode == "red" else "超级鉴定仪器"
+    need = "超级鉴定仪器"
     ticket = HALLS[hall.venue]
     if (
         settings.instruments == "refill"
@@ -317,7 +312,7 @@ async def use_tool(session, index, board, pair, name):
         )
         session.pending_tool = (name, board.round_no)
         session.log.write("instrument_intent", name=name, round_no=board.round_no)
-        await session.controls.button(panel, USE_BUTTON, "使用", settle=2.3, deadline=deadline - 17)
+        await session.controls.button(panel, USE_BUTTON, "使用", settle=3.2, deadline=deadline - 17)
         session.report(f"已点击使用{name}，等待盘面更新")
     for _ in range(3):
         after, samples = await session.read(scene="effect")
@@ -330,7 +325,10 @@ async def use_tool(session, index, board, pair, name):
             if session.pending_tool:
                 if all(
                     any(
-                        0.33 < h.x < 0.65 and 0.2 < h.y < 0.82 and name in normalized_text(h.text)
+                        0.33 < h.x < 0.65
+                        and 0.2 < h.y < 0.82
+                        and h.score >= 0.94
+                        and name in normalized_text(h.text)
                         for h in s.hits
                     )
                     for s in samples
