@@ -35,7 +35,10 @@ function initInspectionControl() {
   const run = editor.querySelector('[data-role="run"]'), pick = editor.querySelector('[data-role="pick"]'), feedback = editor.querySelector("output");
   const presets = [
     ["重载+状态", [{name:"reload"},{name:"session_status"}]],
+    ["即刻落槌：从大世界核对大厅", [{name:"auction_lobby",snapshot:false}]],
+    ["即刻落槌：从大厅核对竞拍历史并返回", [{name:"auction_history",snapshot:false}]],
     ["即刻落槌：只读观察当前画面", [{name:"auction_observe",snapshot:false}]],
+    ["即刻落槌：首轮试填，停在确认前", [{name:"auction_prefill",auction:{spend_limit:8000},snapshot:false}]],
     ["点击/按键宏示例", [{type:"sequence",steps:[{type:"click",x:0.5,y:0.5,button:"middle"},{type:"hold",key:"w",seconds:0.5},{type:"key",key:"Space"},{type:"wait",seconds:0.3}]}]],
     ["出拘留所", [{name:"overworld_v2_survey",stage:"detention",execute:true,teleport:true}]],
     ["警车: F1消星", [{name:"overworld_v2_survey",stage:"tutorial",execute:true}]],

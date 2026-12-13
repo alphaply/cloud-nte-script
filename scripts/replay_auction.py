@@ -23,6 +23,7 @@ def replay_trace(path: Path) -> dict:
             row["captured_at"],
             row["digest"],
             [TextHit(**hit) for hit in row["hits"]],
+            row.get("seat_no"),
         )
         for row in data
     ]

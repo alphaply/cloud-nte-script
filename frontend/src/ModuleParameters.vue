@@ -66,7 +66,7 @@ function addGift() {
           :validator="Number.isSafeInteger" placeholder="留空或 0 仅观察"
           @update:value="value => model.auction = { spend_limit: value }"/>
       </label>
-      <p class="helper">默认一局，沿用当前会场和帮手。上限含本次门票和实际扣款，收益不会增加额度。实机尚未标定，填正数也只核对大厅。局内读数请使用诊断台的只读观察。</p>
+      <p class="helper">当前仅核对所选会场、资产和对应入场费。填写正数也不会自动匹配或报价。查看局内读数或竞拍历史，请使用诊断台。</p>
     </template>
     <template v-else-if="kind==='city_vitality'">
       <NCheckbox v-model:checked="model.city.afk_build_ready">自动配置挂机队并营业</NCheckbox>

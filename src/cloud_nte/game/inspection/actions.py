@@ -145,6 +145,30 @@ async def auction_observe(game, command):
     return await reload(task).observe(game, settings, save_trace=command.get("save_trace") is True)
 
 
+async def auction_diagnostic(game, command):
+    from importlib import reload
+
+    from cloud_nte.game.inspection import auction
+    from cloud_nte.game.modules.auction import task, vision
+
+    reload(vision)
+    reload(task)
+    module = reload(auction)
+    handlers = {"auction_history": module.history, "auction_prefill": module.prefill}
+    return await handlers[command["name"]](game, command)
+
+
+async def auction_lobby(game, command):
+    from dataclasses import asdict
+    from importlib import reload
+
+    from cloud_nte.game.modules.auction import task, vision
+    from cloud_nte.planning.routine import RoutineConfig
+
+    reload(vision)
+    return asdict(await reload(task).auction(game, RoutineConfig()))
+
+
 async def pearls(game, command):
     from dataclasses import asdict
     from importlib import import_module, reload
@@ -1446,6 +1470,9 @@ HANDLERS = {
     "courier": courier,
     "pearl_entry": pearl_entry,
     "auction_observe": auction_observe,
+    "auction_prefill": auction_diagnostic,
+    "auction_history": auction_diagnostic,
+    "auction_lobby": auction_lobby,
     "pearls": pearls,
 }
 

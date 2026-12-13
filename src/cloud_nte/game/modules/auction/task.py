@@ -1,4 +1,4 @@
-"""Live entry points. Never wire uncalibrated observations to an input action."""
+"""Read-only observation and the separate, explicitly admitted execution path."""
 
 import asyncio
 import hashlib
@@ -8,18 +8,44 @@ from dataclasses import asdict
 
 from cloud_nte.game.common.account_guard import stop_if_account_in_use
 from cloud_nte.game.common.results import complete, skip
+from cloud_nte.game.common.visual import TextHit, normalized_text, pixel_roi
 from cloud_nte.game.modules.auction.config import HALLS, AuctionConfig
 from cloud_nte.game.modules.auction.ledger import Entry, Ledger, require
 from cloud_nte.game.modules.auction.strategy import Decision, base_price
 from cloud_nte.game.modules.auction.submission import BidIO, Executor, Permission
-from cloud_nte.game.modules.auction.vision import Sample, classify_pair
+from cloud_nte.game.modules.auction.vision import Sample, classify_pair, highlighted_seat
 from cloud_nte.game.modules.daily.leisure import open_leisure
 from cloud_nte.game.modules.daily.pearls import TITLE
 from cloud_nte.runtime.browser import TaskError
 
 
-async def observe(game, settings: AuctionConfig, *, save_trace=False) -> dict:
-    """Sample the current panel in place. Optional traces are local to inspection."""
+async def read_reward_line(game, frame, hits):
+    """The detector can omit a standalone zero. Re-read the entire labelled line."""
+    words = [normalized_text(h.text) for h in hits]
+    if (
+        "竞拍结束" not in words
+        or words.count("奖励金获取:") != 1
+        or any(
+            0.36 < hit.x < 0.64 and 0.90 < hit.y < 0.97 and any(c.isdigit() for c in hit.text)
+            for hit in hits
+        )
+    ):
+        return hits
+    region = (800 / 1920, 991 / 1080, 312 / 1920, 43 / 1080)
+    x, y, w, h = pixel_roi(region, frame.width, frame.height)
+    text, score = await asyncio.to_thread(game.vision.text_line, frame.pixels[y : y + h, x : x + w])
+    if normalized_text(text) != "奖励金获取:0" or score < 0.94:
+        return hits
+    return [
+        TextHit(text, score, 0.5, 0.9375, region[2], region[3])
+        if word == "奖励金获取:" and 0.45 < hit.x < 0.52 and 0.91 < hit.y < 0.96
+        else hit
+        for hit, word in zip(hits, words)
+    ]
+
+
+async def read_pair(game, *, save_trace=False):
+    """Keep each OCR result with the exact capture used by the observer and replay."""
     samples = []
     trace = []
     stamp = time.time_ns()
@@ -29,8 +55,13 @@ async def observe(game, settings: AuctionConfig, *, save_trace=False) -> dict:
         frame = await game.frame(fresh=True)
         hits = await game.texts()
         await stop_if_account_in_use(game, hits)
+        hits = await read_reward_line(game, frame, hits)
         sample = Sample(
-            frame.video_frames, frame.captured_at, hashlib.sha256(frame.data).hexdigest(), hits
+            frame.video_frames,
+            frame.captured_at,
+            hashlib.sha256(frame.data).hexdigest(),
+            hits,
+            highlighted_seat(frame) if any("竞拍第" in h.text for h in hits) else None,
         )
         samples.append(sample)
         if save_trace:
@@ -45,7 +76,16 @@ async def observe(game, settings: AuctionConfig, *, save_trace=False) -> dict:
                     "image": filename,
                 }
             )
-    screen = classify_pair(*samples)
+    path = None
+    if save_trace:
+        path = game.ctx.artifact_dir / f"auction_{stamp}.json"
+        path.write_text(json.dumps(trace, ensure_ascii=False), encoding="utf-8")
+    return classify_pair(*samples), samples, path
+
+
+async def observe(game, settings: AuctionConfig, *, save_trace=False) -> dict:
+    """Sample the current panel in place. Optional traces are local to inspection."""
+    screen, _, path = await read_pair(game, save_trace=save_trace)
     limit = settings.spend_limit or 0
     details = {
         "observed_only": True,
@@ -66,12 +106,12 @@ async def observe(game, settings: AuctionConfig, *, save_trace=False) -> dict:
         base = base_price(screen.estimate)
         if screen.balance is not None:
             base = min(base, screen.balance)
+        if screen.assets is not None:
+            base = min(base, screen.assets)
         if base:
             details["suggested_bid"] = min(base, limit) if limit else base
         details["reason"] = "仅按可见估价试算，资格、费用及合法价格区间尚未标定，不提交"
-    if save_trace:
-        path = game.ctx.artifact_dir / f"auction_{stamp}.json"
-        path.write_text(json.dumps(trace, ensure_ascii=False), encoding="utf-8")
+    if path:
         details["trace"] = path.name
     game.ctx.emit(
         {

@@ -1,26 +1,42 @@
 """Read-only screen classification from one VisualGame capture.
 
 Full-frame labels are candidates for observation, never calibrated click targets.
-Numbers must be part of a label or its unique right-hand neighbour.
+Numbers must belong to a label or a uniquely identified panel and value box.
 """
 
+import math
 import re
 import unicodedata
 from dataclasses import dataclass, replace
+from datetime import datetime
 from decimal import Decimal
 
 from cloud_nte.game.common.parsing import integer_amount
-from cloud_nte.game.common.visual import TextHit, normalized_text
+from cloud_nte.game.common.visual import TextHit, normalized_text, pixel_roi
 from cloud_nte.game.modules.auction.config import FIELDS, HALLS, MAX_AMOUNT
-from cloud_nte.game.modules.daily.pearls import INCOME_TITLE, TITLE
+from cloud_nte.game.modules.daily.pearls import ASSETS, INCOME_TITLE, TITLE
 
-SETTLEMENT = re.compile(r"结算|实际价值|出售价值|奖励金获取|成交价|流拍|跳过动画|退出\(\d+[s秒]\)")
+SETTLEMENT = re.compile(
+    r"结算|竞拍结束|实际价值|出售价值|奖励金获取|成交价|流拍|跳过动画|退出\(\d+[s秒]\)"
+)
 BLOCKED = re.compile(
     r"断开连接|连接中断|网络异常|重新连接|正在重连|已断线|确认购买|确认兑换|确认出售|确认放弃"
 )
 ROUND = re.compile(r"第([1-6一二三四五六])(?:回合|轮)")
 TIMER = re.compile(r"(?:倒计时|剩余时间):?([0-9]{1,3})(?:s|秒)")
 MIN_SCORE = 0.94
+# In the fixed bottom navigation the game font sometimes yields 入回 for 入口.
+EXCHANGE_NAV = {"兑换入口", "兑换入回"}
+
+
+@dataclass(frozen=True)
+class HistoryRow:
+    record_time: str
+    venue: str
+    outcome: str
+    actual_value: int | None = None
+    highest_bid: int | None = None
+    reported_income: int | None = None
 
 
 @dataclass(frozen=True)
@@ -34,6 +50,15 @@ class Screen:
     seconds: int | None = None
     venue: str | None = None
     field: str | None = None
+    assets: int | None = None
+    quoted_fee: int | None = None
+    lot: str | None = None
+    sale_price: int | None = None
+    actual_value: int | None = None
+    reward: int | None = None
+    displayed_bid: int | None = None
+    seat_no: int | None = None
+    records: tuple[HistoryRow, ...] | None = None
 
 
 def amount(text: str, *, exact_digits=False) -> int | None:
@@ -47,9 +72,9 @@ def amount(text: str, *, exact_digits=False) -> int | None:
     return None
 
 
-def reliable(hit: TextHit) -> bool:
+def reliable(hit: TextHit, *, minimum=MIN_SCORE) -> bool:
     return (
-        MIN_SCORE <= hit.score <= 1
+        minimum <= hit.score <= 1
         and 0 < hit.width < 1
         and 0 < hit.height < 1
         and hit.width / 2 < hit.x < 1 - hit.width / 2
@@ -85,14 +110,274 @@ def _in(hit: TextHit, region: tuple) -> bool:
     return x <= hit.x <= x + w and y <= hit.y <= y + h
 
 
-def classify(hits: list[TextHit]) -> Screen:
+def unique_hit(hits, region, pattern, *, minimum=MIN_SCORE):
+    matches = [h for h in hits if _in(h, region) and re.fullmatch(pattern, normalized_text(h.text))]
+    return matches[0] if len(matches) == 1 and reliable(matches[0], minimum=minimum) else None
+
+
+def _number(hits, region):
+    candidates = [h for h in hits if _in(h, region) and re.search(r"\d", h.text)]
+    if len(candidates) == 1 and reliable(candidates[0]):
+        return amount(candidates[0].text, exact_digits=True)
+    return None
+
+
+def _history(hits):
+    """Read complete visible rows only. Highest bid is never our own bid receipt."""
+    incomplete = Screen("unknown", "竞拍记录缺列、错位或金额不完整")
+    outcomes = sorted(
+        [
+            h
+            for h in hits
+            if _in(h, (0.38, 0.23, 0.15, 0.60))
+            and normalized_text(h.text) in {"竞拍失败", "退出竞拍", "竞拍成功"}
+        ],
+        key=lambda h: h.y,
+    )
+    if not outcomes or len(outcomes) != sum(normalized_text(h.text) == "最高出价" for h in hits):
+        return incomplete
+    records = []
+    for status in outcomes:
+        y = status.y
+        date = unique_hit(hits, (0.09, y - 0.033, 0.10, 0.035), r"\d{4}/\d{2}/\d{2}")
+        clock = unique_hit(hits, (0.09, y + 0.004, 0.10, 0.035), r"\d{2}:\d{2}:\d{2}")
+        venue = unique_hit(hits, (0.26, y - 0.03, 0.11, 0.06), "|".join(HALLS))
+        if not (date and clock and venue and reliable(status)):
+            return incomplete
+        try:
+            stamp = datetime.strptime(
+                f"{normalized_text(date.text)} {normalized_text(clock.text)}", "%Y/%m/%d %H:%M:%S"
+            ).isoformat(sep=" ")
+        except ValueError:
+            return incomplete
+        if records and stamp >= records[-1].record_time:
+            return incomplete
+        outcome = normalized_text(status.text)
+        values = []
+        for x, label in ((0.63, "藏品总价值"), (0.748, "最高出价"), (0.857, "收益")):
+            if not unique_hit(hits, (x - 0.05, y - 0.04, 0.10, 0.035), label):
+                return incomplete
+            cells = [h for h in hits if _in(h, (x - 0.05, y, 0.10, 0.037))]
+            if outcome == "退出竞拍":
+                if any(normalized_text(h.text) != "/" for h in cells):
+                    return incomplete
+                continue
+            if len(cells) != 1 or not reliable(cells[0]):
+                return incomplete
+            raw = unicodedata.normalize("NFKC", cells[0].text).strip()
+            negative = label == "收益" and raw.startswith("-")
+            value = amount(raw[1:] if negative else raw, exact_digits=True)
+            if value is None:
+                return incomplete
+            values.append(-value if negative else value)
+        records.append(HistoryRow(stamp, normalized_text(venue.text), outcome, *values))
+    return Screen("history", "已核对可见竞拍记录，不自动入账或重试", records=tuple(records))
+
+
+def _lobby(hits, words):
+    if any("出价" in w or "回合" in w or ROUND.search(w) or "匹配中" in w for w in words):
+        return None
+    if not unique_hit(hits, INCOME_TITLE, "展览柜收益") or "我的资产" not in words:
+        return None
+    venue_hits = [h for h in hits if normalized_text(h.text).startswith("当前:")]
+    if not venue_hits and not any(
+        w in {"选择会场", "开始匹配"} or w in EXCHANGE_NAV for w in words
+    ):
+        if unique_hit(hits, TITLE, "即刻落槌") and any(
+            w == "我的资产" and reliable(h) for h, w in zip(hits, words)
+        ):
+            return Screen("lobby", "已识别即刻落槌大厅，不自动匹配")
+        return None
+    if not (
+        len(venue_hits) == 1
+        and reliable(venue_hits[0])
+        and _in(venue_hits[0], (0.65, 0.55, 0.12, 0.05))
+        and unique_hit(hits, (0.55, 0.03, 0.08, 0.055), "我的资产")
+        and unique_hit(hits, (0.87, 0.60, 0.09, 0.07), "选择会场")
+        and unique_hit(hits, (0.76, 0.89, 0.21, 0.065), "开始匹配")
+    ):
+        return None
+    # The stylized title scores about .84 on the CN lobby. Relax only this
+    # non-interactive heading after confirming the other four spatial anchors.
+    if not unique_hit(hits, TITLE, "即刻落槌", minimum=0.80):
+        return None
+    venue = normalized_text(venue_hits[0].text).removeprefix("当前:")
+    assets = _number(hits, ASSETS)
+    if venue in HALLS and assets is not None:
+        return Screen(
+            "lobby", f"已核对{venue}，大厅资产 {assets:,}，未匹配", venue=venue, assets=assets
+        )
+    return None
+
+
+def _admission(hits):
+    body = unique_hit(hits, (0.40, 0.46, 0.20, 0.08), r"匹配成功后将扣除入场费[0-9,]+,是否继续\?")
+    if (
+        body
+        and unique_hit(hits, (0.46, 0.31, 0.08, 0.07), "提示")
+        and unique_hit(hits, (0.34, 0.63, 0.11, 0.06), "取消")
+        and unique_hit(hits, (0.55, 0.63, 0.11, 0.06), "确认")
+    ):
+        raw = unicodedata.normalize("NFKC", body.text).strip()
+        fee = amount(
+            raw.removeprefix("匹配成功后将扣除入场费").removesuffix(",是否继续?"), exact_digits=True
+        )
+        if fee is not None:
+            return Screen("admission", f"匹配成功将扣除入场费 {fee:,}，尚未确认", quoted_fee=fee)
+    return Screen("blocked", "入场费提示不完整，停止操作")
+
+
+def _board_assets(hits):
+    if unique_hit(hits, (0.73, 0.03, 0.08, 0.06), "我的资产"):
+        return _number(hits, (0.85, 0.03, 0.14, 0.06))
+    return None
+
+
+def _settlement(hits):
+    pending = Screen("settlement", "发现结算或退出信号，禁止报价，不据此确认盈亏")
+    # The apparent value keeps increasing during the reveal, even though the
+    # wallet already changed. Only the final card has the timed exit button.
+    if not (
+        unique_hit(hits, (0.04, 0.12, 0.12, 0.08), "竞拍结束")
+        and unique_hit(hits, (0.05, 0.42, 0.11, 0.055), "最终成交价")
+        and unique_hit(hits, (0.24, 0.42, 0.11, 0.055), "实际价值")
+        and unique_hit(hits, (0.85, 0.89, 0.12, 0.075), r"退出\(\d+[s秒]\)", minimum=0.90)
+    ):
+        return pending
+    price = _number(hits, (0.048, 0.48, 0.15, 0.055))
+    value = _number(hits, (0.24, 0.48, 0.15, 0.055))
+    assets = _board_assets(hits)
+    reward = labelled_amount([h for h in hits if _in(h, (0.36, 0.90, 0.28, 0.07))], "奖励金获取")
+    if not price or value is None or assets is None:
+        return pending
+    return Screen(
+        "settlement",
+        "已读到成交价和藏品价值，待回大厅核对资产",
+        assets=assets,
+        sale_price=price,
+        actual_value=value,
+        reward=reward,
+    )
+
+
+def highlighted_seat(frame) -> int | None:
+    """Return the 1-based row of the unique orange nameplate, never a player name."""
+    if frame.pixels is None or frame.width * 9 != frame.height * 16:
+        return None
+    rows = []
+    for index in range(4):
+        region = (0.082, 0.175 + index * 0.148, 0.086, 0.026)
+        x, y, w, h = pixel_roi(region, frame.width, frame.height)
+        strip = frame.pixels[y : y + h, x : x + w]
+        if not strip.size:
+            return None
+        blue, green, red = (strip[:, :, channel] for channel in range(3))
+        orange = ((red > 200) & (green > 60) & (green < 200) & (blue < 85)).mean()
+        if orange >= 0.55:
+            rows.append(index + 1)
+        elif orange > 0.10:
+            return None
+    return rows[0] if len(rows) == 1 else None
+
+
+def _revealed_bid(hits, seat_no):
+    # A K abbreviation alone is lossy. Only expose the *displayed* amount if
+    # the highlighted row agrees with the replacement of the bid button.
+    if seat_no is None:
+        return None
+    total = _number(hits, (0.10, 0.223 + (seat_no - 1) * 0.148, 0.125, 0.05))
+    badge = unique_hit(hits, (0.85, 0.90, 0.12, 0.065), r"[0-9,]+K?")
+    if total and badge:
+        label = normalized_text(badge.text)
+        scale = 1000 if label.endswith("K") else 1
+        number = amount(label.removesuffix("K"), exact_digits=True)
+        if number and total == number * scale:
+            return total
+    return None
+
+
+def _cn_board(hits, words, seat_no):
+    """CN game panel. The keypad is an overlay, and can outlive its round."""
+    heading = unique_hit(hits, (0.40, 0.14, 0.17, 0.06), r"竞拍第[1-6]回合")
+    timer = unique_hit(hits, (0.465, 0.047, 0.08, 0.05), r"0[01]:[0-5][0-9]")
+    if not (
+        heading
+        and timer
+        and sum("回合" in w and ROUND.search(w) is not None for w in words) == 1
+        and sum(":" in w and _in(h, (0.465, 0.047, 0.08, 0.05)) for h, w in zip(hits, words)) == 1
+    ):
+        return Screen("unknown", "未读到唯一的竞拍回合和分秒计时")
+    number = int(normalized_text(heading.text)[3])
+    minutes, rest = normalized_text(timer.text).split(":")
+    seconds = int(minutes) * 60 + int(rest)
+    if not seconds:
+        return Screen("expired", "计时归零，禁止补交", round_no=number)
+    assets = _board_assets(hits)
+    estimate = labelled_amount([h for h in hits if _in(h, (0.77, 0.13, 0.20, 0.055))], "当前估价")
+    if assets is None or estimate is None or sum(w.startswith("当前估价") for w in words) != 1:
+        return Screen("unknown", "竞拍资产或估价缺失、错位或有歧义")
+    info = dict(round_no=number, seconds=seconds, assets=assets, estimate=estimate, seat_no=seat_no)
+    # After timeout the old keypad and its confirm button can stay on top of
+    # the next round. The original bottom-right bid button has disappeared.
+    if not unique_hit(hits, (0.85, 0.90, 0.12, 0.065), "出价"):
+        if (
+            "确认出价" not in words
+            and "出价" not in words
+            and (bid := _revealed_bid(hits, seat_no))
+        ):
+            return Screen(
+                "revealed", "橙色席位揭价与右下角金额一致，禁止重复报价", displayed_bid=bid, **info
+            )
+        return Screen("waiting", "右下角出价按钮不可见，不沿用输入框金额", **info)
+    if any(w in {"清空", "确认出价", "上轮出价"} or w.startswith("请输入") for w in words):
+        if not (
+            unique_hit(hits, (0.60, 0.56, 0.17, 0.045), "请输入你愿意出的价格")
+            and unique_hit(hits, (0.47, 0.86, 0.08, 0.065), "清空")
+            and unique_hit(hits, (0.62, 0.86, 0.14, 0.065), "确认出价")
+        ):
+            return Screen("unknown", "未完整核对竞价键盘")
+        # Exclude the recommendation above and the K abbreviation below.
+        box = (0.59, 0.695, 0.19, 0.05)
+        hint = unique_hit(hits, box, r"可输入范围0~[0-9,]+", minimum=0.90)
+        if (
+            hint
+            and normalized_text(hint.text) == f"可输入范围0~{assets:,}"
+            and sum(_in(h, box) for h in hits) == 1
+        ):
+            return Screen("cleared", "数字键盘显示可输入范围，未填入报价", **info)
+        entered = _number(hits, box)
+        if not entered or entered > assets:
+            return Screen("unknown", "输入金额缺失、越界或有歧义")
+        return Screen("editing", "已读到输入框金额，未确认提交", entered=entered, **info)
+    if not (
+        unique_hit(hits, (0.69, 0.90, 0.13, 0.065), "放弃")
+        and unique_hit(hits, (0.15, 0.90, 0.12, 0.065), "仪器")
+    ):
+        return Screen("unknown", "未核对完整的竞拍操作栏")
+    # Keep the literal condition. Punctuation cannot determine a quality bonus.
+    field = unique_hit(hits, (0.44, 0.85, 0.13, 0.055), "|".join((*FIELDS, r"加倍!{1,2}")))
+    lot = unique_hit(hits, (0.40, 0.91, 0.20, 0.055), r"[\u4e00-\u9fff]{2,10}(?:\(.+\))?")
+    if not field or not lot:
+        return Screen("unknown", "未确认拍品或场地条件")
+    return Screen(
+        "bidding",
+        "已读到竞拍画面，尚未核实本方资格",
+        field=normalized_text(field.text),
+        lot=normalized_text(lot.text).split("(")[0],
+        **info,
+    )
+
+
+def classify(hits: list[TextHit], *, seat_no=None) -> Screen:
     # Vetoes intentionally also look at low-confidence words. The result animation
     # can still show an estimate, assets and a countdown over the bidding board.
     words = [normalized_text(h.text) for h in hits]
-    if any(SETTLEMENT.search(w) for w in words):
-        return Screen("settlement", "发现结算或退出信号，禁止报价，不据此确认盈亏")
     if any(BLOCKED.search(w) for w in words):
         return Screen("blocked", "检测到网络提示或消费、确认弹窗，停止操作")
+    if any(SETTLEMENT.search(w) for w in words):
+        return _settlement(hits)
+    if unique_hit(hits, (0.08, 0.86, 0.20, 0.06), "仅显示最近20条竞拍记录"):
+        return _history(hits)
     if any(w in {"已放弃", "已淘汰", "已退出竞拍"} for w in words):
         return Screen("out", "出现弃权或淘汰提示，等待结算")
     if any(w in {"出价超时", "超时未出价"} for w in words):
@@ -103,15 +388,36 @@ def classify(hits: list[TextHit]) -> Screen:
         return Screen("locked", "已见提交或等待提示，禁止重复报价")
     good = [(h, w) for h, w in zip(hits, words) if reliable(h)]
     labels = [w for _, w in good]
-    if (
-        any(w == "即刻落槌" and _in(h, TITLE) for h, w in good)
-        and any(w == "展览柜收益" and _in(h, INCOME_TITLE) for h, w in good)
-        and "我的资产" in labels
-        and not any("出价" in w or "回合" in w or ROUND.search(w) for w in words)
+    if any(
+        re.search(r"购买|补全|兑换|出售", w)
+        and not (w in EXCHANGE_NAV and _in(h, (0.35, 0.935, 0.04, 0.035)))
+        for h, w in zip(hits, words)
     ):
-        return Screen("lobby", "已识别即刻落槌大厅，不自动匹配")
-    if any(re.search(r"购买|补全|兑换|出售", w) for w in words):
         return Screen("blocked", "存在额外交易控件，停止操作")
+    if any("扣除入场费" in w for w in words):
+        return _admission(hits)
+    if any(re.search(r"取消匹配|匹配进行中|匹配成功|匹配中", w) for w in words):
+        return Screen("matching", "正在匹配，禁止重复开局")
+    if (
+        unique_hit(hits, TITLE, "我的信息")
+        and unique_hit(hits, (0.60, 0.32, 0.11, 0.07), "个人信息")
+        and unique_hit(hits, (0.60, 0.40, 0.11, 0.07), "总竞拍局数")
+        and unique_hit(hits, (0.81, 0.84, 0.13, 0.075), "竞拍历史")
+    ):
+        return Screen("profile", "竞拍个人信息", assets=_number(hits, (0.86, 0.62, 0.12, 0.06)))
+    if screen := _lobby(hits, words):
+        return screen
+    if EXCHANGE_NAV.intersection(words):
+        return Screen("blocked", "未确认大厅，存在兑换入口，停止操作")
+    if unique_hit(hits, (0.40, 0.82, 0.20, 0.06), "请选择一个拍卖场") and all(
+        unique_hit(hits, (x - 0.05, 0.71, 0.10, 0.06), venue)
+        for x, venue in zip((0.24, 0.50, 0.76), HALLS)
+    ):
+        return Screen("venues", "选择会场页，未确认选中或扣费")
+    if any(w.startswith("竞拍第") for w in words):
+        return _cn_board(
+            hits, words, seat_no if type(seat_no) is int and 1 <= seat_no <= 4 else None
+        )
     rounds = [w for w in words if "回合" in w or ROUND.search(w)]
     timers = [w for w in words if "倒计时" in w or "剩余时间" in w]
     if not (
@@ -156,19 +462,25 @@ class Sample:
     captured_at: float
     digest: str
     hits: list[TextHit]
+    seat_no: int | None = None
 
 
 def classify_pair(first: Sample, second: Sample) -> Screen:
     """Live observation and OCR replay use the same checks, with no click path."""
-    previous, current = classify(first.hits), classify(second.hits)
+    previous = classify(first.hits, seat_no=first.seat_no)
+    current = classify(second.hits, seat_no=second.seat_no)
     if (
-        first.video_frames is None
-        or second.video_frames is None
-        or second.video_frames <= first.video_frames
+        type(first.video_frames) is not int
+        or type(second.video_frames) is not int
+        or not 0 < first.video_frames < second.video_frames
+        or not math.isfinite(first.captured_at)
+        or not math.isfinite(second.captured_at)
         or second.captured_at <= first.captured_at
         or (first.digest == second.digest and current.phase != "lobby")
     ):
         return Screen("unknown", "视频帧未更新，无法交叉确认")
+    if current.phase == "settlement" and previous != current:
+        return Screen("settlement", "结算尚未稳定，禁止报价，不确认盈亏")
     if current.phase in {"unknown", "settlement", "blocked", "timeout", "expired", "out", "locked"}:
         return current
     if replace(previous, seconds=current.seconds) != current:
