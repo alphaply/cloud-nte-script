@@ -1,6 +1,7 @@
 """Checklist editor API, account forecasts and optional diagnostics."""
 
 from copy import deepcopy
+from typing import Literal
 
 from fastapi import HTTPException, Query
 from sqlalchemy import select, update
@@ -70,6 +71,22 @@ def install_plan_routes(app):
             account = account_or_404(db, account_id)
             profile = app.state.settings.data_dir / "profiles" / account.id
             return read_roster(roster_path(profile, account.expected_uid))
+
+    @app.get("/api/v1/accounts/{account_id}/auction-analysis")
+    def auction_analysis(
+        account_id: str,
+        start: int = Query(ge=0),
+        end: int = Query(ge=1),
+        mode: Literal["dividend", "profit", "red"] | None = None,
+    ):
+        from cloud_nte.game.modules.auction.analytics import account_analysis
+
+        if not 0 < end - start <= 8 * 86400:
+            raise HTTPException(422, "请选择一个统计周")
+        with app.state.sessions() as db:
+            uid = account_or_404(db, account_id).expected_uid
+        path = app.state.settings.data_dir / "auction.sqlite3"
+        return account_analysis(path, uid, start, end, mode)
 
     @app.get("/api/v1/accounts/{account_id}/police-teams")
     def police_teams(account_id: str) -> dict[int, list[str]]:

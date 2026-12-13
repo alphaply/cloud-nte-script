@@ -9,6 +9,14 @@ MULTIPLIERS = (20, 16, 13, 11)
 SEATS = (0, 1, 2, 3)
 
 
+def winning_threshold(number: int, highest_rival: int, step: int = 1) -> int:
+    """Smallest grid price strictly clearing a given rival bid in rounds 1–5."""
+    if not 1 <= number <= 5 or highest_rival < 0 or step < 1:
+        raise ValueError("竞价轮次、对手价格或报价步长无效")
+    ratio = (*MULTIPLIERS, 10)[number - 1]
+    return (highest_rival * ratio // (10 * step) + 1) * step
+
+
 @dataclass(frozen=True)
 class RevealedRound:
     number: int
@@ -44,7 +52,7 @@ def resolve(bids: tuple[int | None, ...], previous: RevealedRound | None = None)
         return RevealedRound(number, bids, ())
     high, leader = ranked[-1]
     runner_up = ranked[-2][0] if len(ranked) > 1 else 0
-    if number <= 4 and high * 10 <= runner_up * MULTIPLIERS[number - 1]:
+    if number <= 4 and high < winning_threshold(number, runner_up):
         return RevealedRound(number, bids, tuple(i for i in active if bids[i]))
     if number == 5 and high == runner_up:
         return RevealedRound(number, bids, tuple(i for i in active if bids[i] == high))

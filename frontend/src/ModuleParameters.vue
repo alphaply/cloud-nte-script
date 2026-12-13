@@ -2,6 +2,7 @@
 import { computed, defineAsyncComponent, ref, watch } from 'vue'
 import { NButton, NCheckbox, NInput, NInputNumber, NSelect, NSwitch } from 'naive-ui'
 import { api } from './api'
+import AuctionSettings from './AuctionSettings.vue'
 import VolleyballRoster from './VolleyballRoster.vue'
 import HeistConfigEditor from './modules/heist/HeistConfigEditor.vue'
 
@@ -60,14 +61,7 @@ function addGift() {
       <p class="helper">优先喜爱礼物，没有可用喜爱礼物时按列表顺序送普通礼物；遵守游戏中每人 3 份、全账号 10 份的每日限制。</p>
     </template>
     <label v-else-if="kind==='coffee'">领取等待上限（秒）<NInputNumber v-model:value="model.coffee_wait_seconds" :min="8" :max="180"/></label>
-    <template v-else-if="kind==='auction'">
-      <label>本次支出上限（金贝铢）
-        <NInputNumber :value="model.auction?.spend_limit ?? null" clearable :min="0" :max="999999999"
-          :validator="Number.isSafeInteger" placeholder="留空或 0 仅观察"
-          @update:value="value => model.auction = { spend_limit: value }"/>
-      </label>
-      <p class="helper">当前仅核对所选会场、资产和对应入场费。填写正数也不会自动匹配或报价。查看局内读数或竞拍历史，请使用诊断台。</p>
-    </template>
+    <AuctionSettings v-else-if="kind==='auction'" v-model="model.auction"/>
     <template v-else-if="kind==='city_vitality'">
       <NCheckbox v-model:checked="model.city.afk_build_ready">自动配置挂机队并营业</NCheckbox>
       <div class="field-grid">

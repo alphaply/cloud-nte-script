@@ -1,0 +1,501 @@
+"""Fixed CN HUD geometry at 960×540. Only small, anonymous UI descriptors are bundled."""
+
+import re
+from functools import lru_cache
+from pathlib import Path
+
+from cloud_nte.game.common.visual import TextHit, normalized_text
+
+# Compare text *and* the luminance of the surrounding control. A disabled
+# animation button has the very same letters as an enabled one.
+BOXES = {
+    "出价": (841, 491, 900, 515),
+    "放弃": (698, 491, 754, 515),
+    "仪器": (175, 491, 231, 515),
+    "确认出价": (620, 467, 696, 492),
+    "清空": (464, 468, 512, 494),
+    "2": (292, 273, 336, 307),
+    "00": (291, 466, 337, 499),
+    "0000": (365, 466, 429, 499),
+    "输入范围": (581, 377, 655, 401),
+    "跳过动画": (684, 488, 759, 513),
+    "开始匹配": (791, 484, 869, 509),
+    "选择会场": (848, 332, 917, 355),
+    "小吱": (817, 385, 908, 444),
+    "哈尼娅": (817, 385, 908, 444),
+    "螺钿宝箱": (409, 494, 466, 515),
+    "皮制宝箱": (404, 494, 461, 515),
+    "奇趣的保险箱": (399, 494, 476, 515),
+    "古典的保险箱": (399, 494, 476, 515),
+}
+BOXES_NUM = {
+    "wallet": (843, 20, 941, 45),
+    "hall": (665, 19, 756, 45),
+    "estimate": (817, 73, 929, 95),
+    "amount": (574, 374, 748, 402),
+    "price": (48, 257, 202, 285),
+    "value": (226, 257, 391, 285),
+}
+
+
+@lru_cache(maxsize=1)
+def descriptors():
+    import numpy as np
+
+    with np.load(Path(__file__).with_name("signals.npz"), allow_pickle=False) as z:
+        return {key: z[key] for key in z.files}
+
+
+def history_slashes(frame, hits):
+    """Recover a weak '1' on a cancelled row only when ALL three strokes match '/'."""
+    if not any(h.text == "退出竞拍" for h in hits) or frame.pixels is None:
+        return hits
+    import numpy as np
+
+    if frame.width < 960 or frame.width * 9 != frame.height * 16:
+        return hits
+    scale = frame.width / 960
+
+    def slash(x, y):
+        tile = frame.pixels[
+            round((y - 9) * scale) : round((y + 9) * scale),
+            round((x - 27) * scale) : round((x + 27) * scale),
+        ]
+        rows, cols = np.where(tile.min(axis=2) < 150)
+        if not (
+            20 * scale**2 <= len(rows) <= 42 * scale**2
+            and 9 * scale <= np.ptp(rows) <= 13 * scale
+            and abs(cols.mean() / scale - 27) < 3
+        ):
+            return False
+        # The isolated italic slash descends to the left. A digit or an
+        # adjacent mark cannot fit the same thin diagonal band.
+        return bool(
+            np.std(cols + rows * 0.30) < 0.95 * scale and np.corrcoef(rows, cols)[0, 1] < -0.66
+        )
+
+    for status in hits:
+        if status.text != "退出竞拍" or status.score < 0.94 or not 0.23 < status.y < 0.81:
+            continue
+        y = status.y * 540 + 6
+        if all(slash(x, y) for x in (602, 714, 818)):
+            hits = [
+                h
+                for h in hits
+                if not (
+                    abs(h.y * 540 - y) < 6
+                    and min(abs(h.x * 960 - x) for x in (602, 714, 818)) < 5
+                    and h.score < 0.8
+                    and h.text in ("1", "I", "|")
+                )
+            ]
+    return hits
+
+
+def signal(plane, box):
+    import cv2
+
+    x, y, right, bottom = box
+    region = plane[y:bottom, x:right]
+    return cv2.resize(region, (24, 12), interpolation=cv2.INTER_AREA)
+
+
+def glyphs(plane, box, italic):
+    import cv2
+    import numpy as np
+
+    x, y, right, bottom = box
+    image = plane[y:bottom, x:right]
+    if italic:
+        image = cv2.warpAffine(
+            image, np.float32([[1, 0.22, -2], [0, 1, 0]]), (image.shape[1], image.shape[0])
+        )
+    _, mask = cv2.threshold(image, 134, 255, cv2.THRESH_BINARY)
+    _, _, stats, _ = cv2.connectedComponentsWithStats(mask, 8)
+    digits = []
+    for x, y, w, h, area in sorted(stats[1:].tolist()):
+        if h < (9 if italic else 7) and w <= (5 if italic else 4):
+            continue  # separators only
+        if h < (10 if italic else 7) or not 0.28 <= w / h < 1.08 or h > (17 if italic else 12):
+            return []
+        if x <= 0 or x + w >= image.shape[1] or y <= 0 or y + h >= image.shape[0]:
+            return []
+        digits.append(
+            cv2.resize(image[y : y + h, x : x + w], (10, 14), interpolation=cv2.INTER_LINEAR)
+        )
+    return digits
+
+
+def read_digits(plane, name, *, seat_box=None):
+    """An independent veto. Never fill in a missing digit or authorize a price alone."""
+    import numpy as np
+
+    italic = seat_box is not None or name in ("amount", "value", "price")
+    digits = glyphs(plane, seat_box or BOXES_NUM[name], italic)
+    # The smaller amber seat font needs a larger gap from the runner-up.
+    minimum, margin = (0.80, 0.12) if seat_box is not None else (0.84, 0.035)
+    if not 1 <= len(digits) <= 9:
+        return None
+    samples = descriptors()["italic" if italic else "regular"]
+    result = ""
+    for glyph in digits:
+        data = glyph.astype(np.float32) - glyph.mean()
+        scores = (samples @ data.flatten()) / max(1, np.linalg.norm(data))
+        best = scores.max(axis=1)
+        winner, second = np.argsort(best)[-2:][::-1]
+        if best[winner] < minimum or best[winner] - best[second] < margin:
+            return None
+        result += str(winner)
+    return int(result) if not (len(result) > 1 and result.startswith("0")) else None
+
+
+def seat_numbers(frame, plane):
+    """Only amber full-size revealed numbers, never the tiny history strip."""
+    import cv2
+
+    pixels = cv2.resize(frame.pixels, (960, 540), interpolation=cv2.INTER_AREA)
+    result = {}
+    for seat, y in enumerate((133, 213, 293, 373), 1):
+        blue, green, red = cv2.split(pixels[y - 12 : y + 12, 89:222])
+        amber = (red > 205) & (green > 150) & (blue < 155)
+        if amber.sum() < 10:
+            continue
+        n = read_digits(plane, "seat", seat_box=(89, y - 15, 222, y + 15))
+        if n is not None and (n != 0 or amber[:, 60:77].sum() >= 10):
+            result[f"seat_{seat}"] = n
+    return result
+
+
+BOARD_HEADER = (
+    (465, 30, 502, 49),  # clock
+    (712, 23, 776, 41),
+    (845, 23, 925, 42),  # wallet
+    (418, 83, 514, 104),  # round
+    (747, 75, 814, 94),
+    (818, 76, 922, 93),  # estimate
+)
+KEYPAD_LINES = BOARD_HEADER + (
+    (599, 307, 716, 323),  # price prompt
+    (576, 376, 743, 401),  # full amount or input range
+)
+LOT_LINES = ((425, 467, 537, 488), (390, 495, 570, 514))
+TOOL_LINES = BOARD_HEADER[1:4] + (
+    (40, 70, 103, 90),  # 仪器列表
+    (173, 473, 216, 493),  # 使用
+)
+
+
+def read_crop(frame, vision, box):
+    x, y, r, b = box
+    return vision.text_line(
+        frame.pixels[
+            y * frame.height // 540 : b * frame.height // 540,
+            x * frame.width // 960 : r * frame.width // 960,
+        ]
+    )
+
+
+def fixed_lines(frame, vision, buttons, lines, *, disabled=False):
+    """Check control appearance before recognizing any fixed text lines."""
+    if frame.width < 960 or frame.width * 9 != frame.height * 16 or frame.pixels is None:
+        return None
+    import cv2
+
+    if buttons:
+        plane = cv2.cvtColor(frame.pixels, cv2.COLOR_BGR2GRAY)
+        if plane.shape != (540, 960):
+            plane = cv2.resize(plane, (960, 540), interpolation=cv2.INTER_AREA)
+    hits = []
+    for name in buttons:
+        x, y, r, b = box = BOXES[name]
+        sample, ref = signal(plane, box), descriptors()[name]
+        score = float(cv2.matchTemplate(sample, ref, cv2.TM_CCOEFF_NORMED)[0, 0])
+        delta = float(sample.mean() - ref.mean())
+        if score < 0.96 or not (-90 <= delta <= -60 if disabled else abs(delta) <= 19):
+            return None
+        if disabled:
+            continue
+        hits.append(
+            TextHit(
+                name, min(score, 1.0), (x + r) / 1920, (y + b) / 1080, (r - x) / 960, (b - y) / 540
+            )
+        )
+    for box in lines:
+        x, y, r, b = box
+        text, score = read_crop(frame, vision, box)
+        if not text or score < 0.84:
+            return None
+        if box == BOARD_HEADER[2] and score < 0.94:
+            # Slightly narrower asset text on compressed streams. Keep the
+            # full-width read as a veto against a clipped first or last digit.
+            asset, confidence = read_crop(frame, vision, (848, 24, 922, 41))
+            if asset and normalized_text(asset) == normalized_text(text):
+                score = max(score, confidence)
+        hits.append(
+            TextHit(text, score, (x + r) / 1920, (y + b) / 1080, (r - x) / 960, (b - y) / 540)
+        )
+    return hits
+
+
+def keypad_lines(frame, vision):
+    hits = fixed_lines(frame, vision, ("出价", "确认出价", "清空", "2", "00", "0000"), KEYPAD_LINES)
+    if hits and hits[-1].text.startswith("可输入") and hits[-1].score < 0.92:
+        # Empty prompts are smaller than typed amounts. A tighter crop can
+        # disambiguate the separators, never change any digit or a filled bid.
+        hint = fixed_lines(frame, vision, (), ((580, 380, 738, 399),))
+        if (
+            hint
+            and hint[0].score >= 0.90
+            and re.fullmatch(r"可输入范围0~[0-9,]+", normalized_text(hint[0].text))
+            and re.sub(r"\D", "", hint[0].text) == re.sub(r"\D", "", hits[-1].text)
+        ):
+            hits[-1] = hint[0]
+    return hits
+
+
+def board_lines(frame, vision, *, used=False):
+    if used:
+        # After a tool is consumed its button stays grey for this round.
+        # The only permitted next action here is a bid or withdrawal.
+        if fixed_lines(frame, vision, ("仪器",), (), disabled=True) is None:
+            return None
+        hits = fixed_lines(
+            frame, vision, ("出价", "放弃"), BOARD_HEADER + LOT_LINES + (BOXES["仪器"],)
+        )
+        if not hits or normalized_text(hits[-1].text) != "仪器":
+            return None
+        return hits
+    return fixed_lines(frame, vision, ("出价", "放弃", "仪器"), BOARD_HEADER + LOT_LINES)
+
+
+def reveal_lines(frame, vision):
+    """After submission, read the badge and only full-size amber seat amounts."""
+    import cv2
+
+    hits = fixed_lines(
+        frame, vision, ("仪器", "放弃"), BOARD_HEADER + ((838, 493, 902, 514),), disabled=True
+    )
+    if (
+        not hits
+        or hits[-1].score < 0.94
+        or not re.fullmatch(r"[0-9,]+(?:\.\d{1,3})?[KM]?", normalized_text(hits[-1].text))
+    ):
+        return None
+    plane = cv2.resize(
+        cv2.cvtColor(frame.pixels, cv2.COLOR_BGR2GRAY), (960, 540), interpolation=cv2.INTER_AREA
+    )
+    numbers = seat_numbers(frame, plane)
+    for seat, y in enumerate((133, 213, 293, 373), 1):
+        value = numbers.get(f"seat_{seat}")
+        if not value:
+            continue
+        row = fixed_lines(frame, vision, (), ((105, y - 11, 209, y + 11),))
+        if not row or normalized_text(row[0].text) not in (str(value), f"{value:,}"):
+            return None
+        hit = row[0]
+        hits.append(TextHit(hit.text, max(0.94, hit.score), hit.x, hit.y, hit.width, hit.height))
+    return hits
+
+
+def tool_lines(frame, vision):
+    """Only enumerate contiguous, visible rows. Never infer a name from its slot."""
+    hits = fixed_lines(frame, vision, ("出价",), TOOL_LINES)
+    if not hits or [normalized_text(h.text) for h in hits[-2:]] != ["仪器列表", "使用"]:
+        return None
+    rows = []
+    for row in range(5):
+        y = 140 + 66 * row
+        tile = frame.pixels[
+            (y - 8) * frame.height // 540 : (y + 8) * frame.height // 540,
+            102 * frame.width // 960 : 180 * frame.width // 960,
+        ]
+        if tile.min() < 120:
+            if len(rows) != row:
+                return None
+            rows.append((102, y - 8, 180, y + 8))
+    names = fixed_lines(frame, vision, (), rows)
+    if not names or any(h.score < 0.94 for h in names):
+        return None
+    return hits + names
+
+
+def card_numbers(frame, vision, hits, numbers):
+    """A detector can omit an italic value such as 999,729 from the final card."""
+    from cloud_nte.game.modules.auction.vision import amount
+
+    if not any(re.fullmatch(r"退出\(\d+[s秒]\)", normalized_text(h.text)) for h in hits):
+        return hits
+    result = list(hits)
+    for name, box in (("price", (49, 259, 175, 286)), ("value", (235, 259, 365, 286))):
+        expected = numbers.get(name)
+        x, y, r, b = BOXES_NUM[name]
+        if not expected or any(x <= h.x * 960 <= r and y <= h.y * 540 <= b for h in hits):
+            continue
+        reading = fixed_lines(frame, vision, (), (box,))
+        if (
+            reading
+            and reading[0].score >= 0.90
+            and amount(reading[0].text, exact_digits=True) == expected
+        ):
+            h = reading[0]
+            result.append(TextHit(h.text, max(h.score, 0.94), h.x, h.y, h.width, h.height))
+    return result
+
+
+def empty_range(frame, hits, vision):
+    """Repair only the grey empty prompt. Never alter a typed number."""
+    if frame.width < 960 or frame.width * 9 != frame.height * 16 or frame.pixels is None:
+        return hits
+    box = [h for h in hits if 0.59 < h.x < 0.78 and 0.695 < h.y < 0.745]
+    if len(box) != 1 or box[0].score < 0.80:
+        return hits
+    hit = box[0]
+    text = normalized_text(hit.text)
+    match = re.fullmatch(r"可输入范[围国]0~([1-9]\d{0,2}(?:[,.]?\d{3}){1,2})", text)
+    if not match or (
+        hit.score >= 0.90 and re.fullmatch(r"可输入范围0~\d{1,3}(?:,\d{3}){1,2}", text)
+    ):
+        return hits
+    import cv2
+
+    from cloud_nte.game.modules.auction.vision import amount
+
+    plane = cv2.cvtColor(frame.pixels, cv2.COLOR_BGR2GRAY)
+    plane = cv2.resize(plane, (960, 540), interpolation=cv2.INTER_AREA)
+    x, y, r, b = BOXES["输入范围"]
+    ref = descriptors()["输入范围"]
+    # The whole hint is centred. Its left edge moves with the wallet length.
+    score, offset = max(
+        (
+            float(
+                cv2.matchTemplate(signal(plane, (x + dx, y, r + dx, b)), ref, cv2.TM_CCOEFF_NORMED)[
+                    0, 0
+                ]
+            ),
+            dx,
+        )
+        for dx in range(-6, 12)
+    )
+    if score < 0.93:
+        return hits
+    crop = frame.pixels[
+        380 * frame.height // 540 : 397 * frame.height // 540,
+        (659 + offset) * frame.width // 960 : (740 - offset) * frame.width // 960,
+    ]
+    raw, confidence = vision.text_line(crop)
+    exact = amount(raw, exact_digits=True)
+    if confidence < 0.94 or not exact or str(exact) != re.sub("[,.]", "", match[1]):
+        return hits
+    # classify() still requires an exact match to a separate wallet read.
+    fixed = TextHit(
+        f"可输入范围0~{exact:,}", min(score, confidence), hit.x, hit.y, hit.width, hit.height
+    )
+    return [fixed if h is hit else h for h in hits]
+
+
+def hud(frame, hits):
+    """Reinforce only fixed anchors belonging to an already identified scene."""
+    if frame.width < 960 or frame.width * 9 != frame.height * 16 or frame.pixels is None:
+        return hits, {}
+    import cv2
+
+    words = [normalized_text(h.text) for h in hits]
+    numbers = []
+    buttons = []
+    if "竞拍结束" in words:
+        buttons, numbers = ["跳过动画"], ["price", "value", "wallet"]
+    elif any("竞拍第" in w for w in words):
+        buttons, numbers = ["放弃", "出价", "仪器"], ["wallet", "estimate"]
+        if "清空" in words or "确认出价" in words:
+            buttons += ["清空", "确认出价", "2", "00", "0000"]
+            numbers.append("amount")
+    elif "展览柜收益" in words and "我的资产" in words:
+        buttons, numbers = ["小吱", "哈尼娅", "开始匹配", "选择会场"], ["hall"]
+    else:
+        return hits, {}
+    plane = cv2.cvtColor(frame.pixels, cv2.COLOR_BGR2GRAY)
+    if plane.shape != (540, 960):
+        plane = cv2.resize(plane, (960, 540), interpolation=cv2.INTER_AREA)
+    templates = descriptors()
+    hits = list(hits)
+    if "estimate" in numbers:
+        if "amount" in numbers and "输入范围" in templates:
+            sample = signal(plane, BOXES["输入范围"])
+            score = float(
+                cv2.matchTemplate(sample, templates["输入范围"], cv2.TM_CCOEFF_NORMED)[0, 0]
+            )
+            for i, h in enumerate(hits):
+                if (
+                    score >= 0.93
+                    and 0.80 <= h.score < 0.90
+                    and 0.59 < h.x < 0.78
+                    and 0.695 < h.y < 0.745
+                    and re.fullmatch(r"可输入范围0~[0-9,]+", normalized_text(h.text))
+                ):
+                    # This only recognizes an empty keypad. The entire range
+                    # must still match the separately read current wallet.
+                    hits[i] = TextHit(h.text, score, h.x, h.y, h.width, h.height)
+        # The golden subtitle lowers the score for the whole lot label. Match
+        # the white title separately and require a plausible OCR prefix.
+        for name in ("螺钿宝箱", "皮制宝箱", "奇趣的保险箱", "古典的保险箱"):
+            if name not in templates:
+                continue
+            score = float(
+                cv2.matchTemplate(
+                    signal(plane, BOXES[name]), templates[name], cv2.TM_CCOEFF_NORMED
+                )[0, 0]
+            )
+            if score < 0.94:
+                continue
+            for i, h in enumerate(hits):
+                if (
+                    0.40 < h.x < 0.60
+                    and 0.91 < h.y < 0.965
+                    and re.fullmatch(
+                        name[0] + "." + name[2:] + r"(?:\(.+\))?", normalized_text(h.text)
+                    )
+                ):
+                    hits[i] = TextHit(name, score, h.x, h.y, h.width, h.height)
+    for name in buttons:
+        if name not in templates:
+            continue
+        box = BOXES[name]
+        sample = signal(plane, box)
+        ref = templates[name]
+        if abs(float(sample.mean() - ref.mean())) > 23:
+            continue
+        score = float(cv2.matchTemplate(sample, ref, cv2.TM_CCOEFF_NORMED)[0, 0])
+        portrait = name in ("小吱", "哈尼娅")
+        if score < (0.89 if portrait else 0.95 if name.isdigit() else 0.925):
+            continue
+        x, y, r, b = box
+        if name == "跳过动画" and sample.mean() < 160:
+            continue
+        if portrait and any(normalized_text(h.text) == name and h.score >= 0.94 for h in hits):
+            continue
+        candidates = [h for h in hits if x <= h.x * 960 <= r and y <= h.y * 540 <= b]
+        if any(h.score >= 0.90 and normalized_text(h.text) != name for h in candidates):
+            continue
+        left, top = (x + r) / 1920, (y + b) / 1080
+        if portrait:
+            top = 0.835
+            hits = [
+                h for h in hits if not (0.85 < h.x < 0.95 and 0.81 < h.y < 0.86 and h.score < 0.94)
+            ]
+        elif any(normalized_text(h.text) == name and h.score >= 0.94 for h in candidates):
+            continue
+        hits = [h for h in hits if h not in candidates]
+        hits.append(TextHit(name, score, left, top, (r - x) / 960, (b - y) / 540))
+    read = {name: n for name in numbers if (n := read_digits(plane, name)) is not None}
+    for name, value in read.items():
+        left, top, right, bottom = BOXES_NUM[name]
+        for i, hit in enumerate(hits):
+            if not (left <= hit.x * 960 <= right and top <= hit.y * 540 <= bottom):
+                continue
+            # Only strengthen an exact full OCR candidate. A missing digit
+            # or decimal-looking suffix never becomes a confirmed amount.
+            if 0.84 <= hit.score < 0.94 and normalized_text(hit.text) in (str(value), f"{value:,}"):
+                hits[i] = TextHit(hit.text, 0.94, hit.x, hit.y, hit.width, hit.height)
+    if "estimate" in numbers and "出价" not in words and "确认出价" not in words:
+        read.update(seat_numbers(frame, plane))
+    return hits, read

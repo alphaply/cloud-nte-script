@@ -19,7 +19,7 @@ export function frequencyHint(kind: string, group: ModuleFrequency) {
   if (kind === 'stamina' && group === 'weekly') return '异象巡礼 · 在清体力里设置周本'
   if (kind === 'volleyball') return group === 'optional' ? '可在设置里选择闯关或练级' : '周赛建议每周一次，可打多局'
   if (kind === 'pearls') return '建议周三、周六收取'
-  if (kind === 'auction') return '仅观察 · 不自动匹配或提交'
+  if (kind === 'auction') return '默认仅观察 · 无本分红、盈利优先或红品优先'
   return ''
 }
 

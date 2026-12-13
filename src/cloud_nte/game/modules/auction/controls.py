@@ -1,0 +1,163 @@
+"""Controls shared by supervised inspection and CN auction sessions."""
+
+import asyncio
+import time
+
+from cloud_nte.game.modules.auction.ledger import require
+from cloud_nte.game.modules.auction.vision import unique_hit
+from cloud_nte.runtime.browser import TaskError
+
+MAX_FRAME_AGE = 6
+
+
+def paired_button(pair, region, label, *, minimum=0.94):
+    a, b = (unique_hit(sample.hits, region, label, minimum=minimum) for sample in pair)
+    require(
+        a and b and abs(a.x - b.x) < 0.01 and abs(a.y - b.y) < 0.01, f"未确认稳定的「{label}」入口"
+    )
+    require(0 <= time.monotonic() - pair[-1].captured_at < MAX_FRAME_AGE, "控件画面过期")
+    return b
+
+
+def digit_center(digit: str) -> tuple[float, float]:
+    # Only the left three columns. Use single digits, never 2x or a previous bid.
+    row, column = divmod(int(digit) - 1, 3) if digit != "0" else (3, 0)
+    return (0.240, 0.327, 0.414)[column], (0.535, 0.654, 0.773, 0.891)[row]
+
+
+class Controls:
+    """Inputs expire with the captured panel. A timeout never retries an input."""
+
+    def __init__(self, game):
+        self.game = game
+        self.last_input = 0
+        self.last_sample = None
+
+    def accept(self, pair):
+        a, b = pair
+        previous = self.last_sample
+        require(
+            a.video_frames
+            and b.video_frames
+            and self.last_input < a.video_frames < b.video_frames
+            and (
+                not previous
+                or (a.video_frames > previous.video_frames and a.captured_at > previous.captured_at)
+            ),
+            "视频未连续推进，停止操作",
+        )
+        self.last_sample = b
+
+    async def tap(self, x, y, *, deadline=None, settle=0.8):
+        last = self.last_sample
+        cutoff = last.captured_at + MAX_FRAME_AGE
+        if deadline is not None:
+            cutoff = min(cutoff, deadline)
+        now = time.monotonic()
+        require(last.captured_at <= now < cutoff, "控件已过期或倒计时不足")
+        try:
+            async with asyncio.timeout(cutoff - now):
+                await self.game.checkpoint()
+                video = self.game.last_video
+                require(
+                    video and video[1] > max(last.video_frames, self.last_input),
+                    "输入前视频未推进，停止操作",
+                )
+                self.last_input = video[1]
+                await self.game.tap(x, y, settle=settle)
+        except TimeoutError as exc:
+            raise TaskError("auction_unconfirmed", "输入超时，不重试") from exc
+
+    async def button(self, pair, region, label, *, minimum=0.94, **options):
+        button = paired_button(pair, region, label, minimum=minimum)
+        await self.tap(button.x, button.y, **options)
+
+    async def leave_card(self):
+        """Reset the hover state after Escape, without clicking a second control."""
+        await self.game.checkpoint()
+        page = self.game.browser.page
+        bounds = await page.locator("#gameVideo video").bounding_box()
+        require(bounds, "游戏画面不可见，停止操作")
+        await page.mouse.move(
+            bounds["x"] + bounds["width"] * 0.5, bounds["y"] + bounds["height"] * 0.5
+        )
+        await asyncio.sleep(0.25)
+
+
+async def fill_price(controls, read, board, pair, value, *, compact=False):
+    """Read back the integer on a fresh pair. This function cannot submit it."""
+    require(
+        board.phase == "bidding"
+        and board.lot
+        and board.field
+        and board.seat_no
+        and board.estimate is not None
+        and board.assets
+        and 0 < value <= board.assets,
+        "未核对拍品、席位或报价",
+    )
+    safety = 3 if compact else 4
+    deadline = pair[-1].captured_at + board.seconds - safety
+    previous = board
+
+    async def check(phase):
+        nonlocal previous, deadline
+        before = controls.last_sample
+        screen, samples = await read()
+        if (
+            compact
+            and screen.phase == "unknown"
+            and screen.reason
+            not in {"数字模板与文字识别读数不一致", "视频帧未更新，无法交叉确认", "倒计时回跳"}
+            and time.monotonic() + 6 < deadline
+        ):
+            # A keyboard transition can straddle the first pair. Re-sample
+            # without re-opening, typing, or confirming anything.
+            screen, samples = await read()
+        require(
+            screen.phase == phase
+            and samples[0].digest != before.digest
+            and screen.seconds <= previous.seconds
+            and (screen.round_no, screen.assets, screen.estimate, screen.seat_no)
+            == (board.round_no, board.assets, board.estimate, board.seat_no),
+            f"竞价键盘、席位、轮次或金额未核对。{screen.reason}",
+        )
+        previous = screen
+        deadline = min(deadline, samples[-1].captured_at + screen.seconds - safety)
+        return screen, samples
+
+    await controls.button(
+        pair,
+        (0.85, 0.90, 0.12, 0.065),
+        "出价",
+        deadline=deadline - (7 if compact else 16),
+        settle=1.05 if compact else 0.7,
+    )
+    _, pair = await check("cleared")
+    for sample in pair:
+        require(
+            unique_hit(sample.hits, (0.295, 0.50, 0.06, 0.08), "2")
+            and unique_hit(sample.hits, (0.295, 0.85, 0.06, 0.08), "00")
+            and unique_hit(sample.hits, (0.37, 0.85, 0.08, 0.08), "0000"),
+            "未确认数字键盘布局",
+        )
+    digits = str(value)
+    while digits:
+        if compact and digits.startswith("00"):
+            size = 4 if digits.startswith("0000") else 2
+            point = (0.414 if size == 4 else 0.327, 0.891)
+        else:
+            size, point = 1, digit_center(digits[0])
+        await controls.tap(
+            *point,
+            deadline=deadline - (4 if compact else 8),
+            settle=0.32 if len(digits) == size else 0.12,
+        )
+        digits = digits[size:]
+    echo, pair = await check("editing")
+    require(
+        echo.entered == value
+        and time.monotonic() < min(deadline, pair[-1].captured_at + MAX_FRAME_AGE),
+        "输入金额或剩余时间未核对",
+    )
+    return echo, pair, deadline

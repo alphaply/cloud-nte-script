@@ -1,0 +1,270 @@
+"""Read-only account statistics, derived from reconciled per-match receipts."""
+
+import json
+import sqlite3
+from collections import defaultdict
+from contextlib import closing
+from pathlib import Path
+
+from cloud_nte.game.modules.auction.rules import winning_threshold
+
+
+def _snapshot(path: Path, uid: str | None, start: float, end: float):
+    """Read receipts and the current charge in one transaction, even during settlement."""
+    if not uid or not path.is_file():
+        return [], 0, None
+    with closing(sqlite3.connect(path.resolve().as_uri() + "?mode=ro", uri=True, timeout=2)) as db:
+        db.execute("BEGIN")
+        tables = {r[0] for r in db.execute("SELECT name FROM sqlite_master WHERE type='table'")}
+        if "sea_games" not in tables:
+            return [], 0, None
+        rows = [
+            json.loads(row[0])
+            for row in db.execute(
+                """
+            SELECT receipt FROM sea_games WHERE account=? AND receipt IS NOT NULL
+            AND json_extract(receipt,'$.ended') >= ? AND json_extract(receipt,'$.ended') < ?
+            ORDER BY json_extract(receipt,'$.ended') DESC, rowid DESC""",
+                (uid, start, end),
+            )
+        ]
+        if "auction_actions" not in tables:
+            return rows, 0, None
+        unassigned = db.execute(
+            """SELECT coalesce(sum(amount),0) FROM auction_actions
+            WHERE account=? AND action='refill_verified' AND created>=? AND created<?""",
+            (uid, start, end),
+        ).fetchone()[0]
+        pending = None
+        if {"auction_pending", "sea_turns"} <= tables:
+            current = db.execute(
+                """SELECT p.run_id, p.ordinal, p.phase, a.created, a.amount
+                FROM auction_pending p JOIN auction_actions a USING(account, run_id, ordinal)
+                WHERE p.account=? AND p.phase=a.action""",
+                (uid,),
+            ).fetchone()
+            if current:
+                run, index, phase, created, amount = current
+                last = db.execute(
+                    """SELECT turn, amount FROM sea_turns WHERE account=? AND run_id=?
+                    AND ordinal=? AND amount>0 ORDER BY turn DESC LIMIT 1""",
+                    (uid, run, index),
+                ).fetchone()
+                pending = dict(
+                    phase=phase,
+                    created=created,
+                    amount=amount,
+                    bid_round=last[0] if last else None,
+                    bid=last[1] if last else None,
+                )
+        return rows, unassigned, pending
+
+
+def settled(path: Path, uid: str | None, start: float, end: float):
+    return _snapshot(path, uid, start, end)[0]
+
+
+def standalone_refills(path: Path, uid: str | None, start: float, end: float) -> int:
+    """An interrupted refill may have a confirmed debit but no admission or match."""
+    return _snapshot(path, uid, start, end)[1]
+
+
+def account_analysis(path: Path, uid: str | None, start: float, end: float, mode=None):
+    rows, unassigned, pending = _snapshot(path, uid, start, end)
+    if mode:
+        rows = [r for r in rows if r.get("mode") == mode]
+        unassigned = 0  # No match or mode was recorded against this debit.
+    return {**analysis(rows, unassigned=unassigned), "pending": pending}
+
+
+def ratio(n, d):
+    return round(n / d, 2) if d else None
+
+
+def closing_review(row):
+    """Review one fully revealed loss. Never infer the closing round from the sale alone."""
+    if (
+        row["mode"] not in ("profit", "red")
+        or row["won"]
+        or row.get("aborted")
+        or row.get("field") == "天黑了"
+        or not row.get("sale_price")
+        or row.get("actual_value") is None
+        or not row["rounds"]
+    ):
+        return None
+    last = row["rounds"][-1]
+    number = last["round_no"]
+    own = last.get("bid")
+    rivals = last.get("rivals") or {}
+    if (
+        not last.get("verified")
+        or not own
+        or not 1 <= number <= 5
+        or len(rivals) != 3
+        or any(type(n) is not int or n < 0 for n in rivals.values())
+    ):
+        return None
+    high, second, *_ = sorted([own, *rivals.values()], reverse=True)
+    if high == own or high != row["sale_price"] or high < winning_threshold(number, second):
+        return None
+    minimum = winning_threshold(number, high)
+    return {
+        "round": number,
+        "minimum": minimum,
+        "margin": row["actual_value"] - minimum - row["ticket"] - row["instrument_cost"],
+    }
+
+
+def summarize(rows, *, unassigned=0):
+    matches = len(rows)
+    bids = [r for r in rows if r["mode"] != "dividend"]
+    wins = [r for r in bids if r["won"]]
+    participated = [
+        row
+        for row in bids
+        if any(t.get("verified") and (t.get("bid") or 0) > 0 for t in row["rounds"])
+    ]
+    active = len(participated)
+    reviews = [row["closing"] for row in participated if row.get("closing")]
+    # Count the winner's observed spread, not a hypothetical profit for us.
+    lost_spreads = [
+        row["actual_value"] - row["sale_price"]
+        for row in participated
+        if not row["won"] and row.get("actual_value") is not None and row.get("sale_price")
+    ]
+    cash = sum(r["cash_change"] for r in rows) - unassigned
+    seconds = sum(r["duration"] for r in rows)
+    net = [r["net_income"] for r in rows]
+    profit = [n for n in net if n > 0]
+    loss = [-n for n in net if n < 0]
+    reds = sum(r["red_acquired"] for r in wins)
+    cost = sum(
+        r["paid"] + r["instrument_cost"] + r["ticket"] - r["sold"]
+        for r in wins
+        if r["red_acquired"]
+    )
+    return {
+        "matches": matches,
+        "aborted": sum(bool(r.get("aborted")) for r in rows),
+        "bidding_matches": len(bids),
+        "active": active,
+        "reviewed": len(reviews),
+        "positive_margin": sum(r["margin"] > 0 for r in reviews),
+        "below_value": sum(n > 0 for n in lost_spreads),
+        "above_value": sum(n < 0 for n in lost_spreads),
+        "active_win_rate": ratio(len(wins) * 100, active),
+        "wins": len(wins),
+        "win_rate": ratio(len(wins) * 100, len(bids)),
+        "active_rate": ratio(active * 100, len(bids)),
+        "net": sum(net),
+        "net_hour": ratio(sum(net) * 3600, seconds),
+        "worst_decile": ratio(sum(sorted(net)[: (matches + 9) // 10]), (matches + 9) // 10),
+        "unassigned_refill": unassigned,
+        "refill": sum(r.get("refill", 0) for r in rows) + unassigned,
+        "paid": sum(r["paid"] for r in rows),
+        "zero_reward": sum(r["reward"] == 0 and not r["won"] for r in rows),
+        "duration_mean": ratio(seconds, matches),
+        "cash": cash,
+        "inventory": sum(r["inventory_value"] for r in rows),
+        "cash_hour": ratio(cash * 3600, seconds),
+        "red_hour": ratio(reds * 3600, seconds),
+        "reds": reds,
+        "red_cost": ratio(cost, reds),
+        "seconds": round(seconds),
+        "payoff": ratio(sum(profit) * len(loss), sum(loss) * len(profit)),
+        "gain": ratio(sum(profit), len(profit)),
+        "loss": ratio(sum(loss), len(loss)),
+        "tickets": sum(r["ticket"] for r in rows),
+        "instruments": sum(r["instrument_cost"] for r in rows),
+        "sold": sum(r["sold"] for r in rows),
+        "reward": sum(r["reward"] for r in rows),
+        "missed_red": sum(
+            not r["won"] and (r.get("red_total") or r.get("visible_red") or 0) > 0 for r in bids
+        ),
+    }
+
+
+def analysis(rows, *, unassigned=0):
+    rows = [dict(row, closing=closing_review(row)) for row in rows]
+    groups = defaultdict(list)
+    rounds = defaultdict(list)
+    for row in rows:
+        ruleset = row.get("ruleset") if row["mode"] in ("red", "profit") else None
+        groups[
+            (row["venue"], row["mode"], row["assistant"], row["instrument_policy"], ruleset)
+        ].append(row)
+        if row["mode"] != "dividend":
+            for t in row["rounds"]:
+                rounds[t["round_no"]].append((t, row))
+    detail = []
+    for number, items in sorted(rounds.items()):
+        seen = [t["visible_red"] for t, _ in items if t.get("visible_red") is not None]
+        detail.append(
+            {
+                "round": number,
+                "observed": len(items),
+                "red_samples": len(seen),
+                "has_red": sum(n > 0 for n in seen),
+                "visible": ratio(sum(seen), len(seen)),
+                "bids": sum(bool(t.get("bid") and t.get("verified")) for t, _ in items),
+                "wins": sum(
+                    r["won"] and t.get("bid") == r["paid"] and number == r["winning_round"]
+                    for t, r in items
+                ),
+            }
+        )
+    return {
+        "summary": summarize(rows, unassigned=unassigned),
+        "groups": [
+            {
+                "venue": venue,
+                "mode": mode,
+                "assistant": assistant,
+                "tools": tools,
+                "ruleset": ruleset,
+                **summarize(items),
+            }
+            for (venue, mode, assistant, tools, ruleset), items in groups.items()
+        ],
+        "rounds": detail,
+        "recent": [
+            {
+                k: r.get(k)
+                for k in (
+                    "ended",
+                    "venue",
+                    "mode",
+                    "ruleset",
+                    "assistant",
+                    "lot",
+                    "field",
+                    "won",
+                    "sale_price",
+                    "closing",
+                    "actual_value",
+                    "paid",
+                    "sold",
+                    "cash_change",
+                    "red_acquired",
+                    "visible_red",
+                    "red_total",
+                    "rounds",
+                    "ticket",
+                    "reward",
+                    "instruments",
+                    "instrument_policy",
+                    "instrument_cost",
+                    "duration",
+                    "skip_sent",
+                    "manual_sale",
+                    "reconciled",
+                    "aborted",
+                    "refill",
+                    "net_income",
+                    "inventory_value",
+                )
+            }
+            for r in rows[:30]
+        ],
+    }

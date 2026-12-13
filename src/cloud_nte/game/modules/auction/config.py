@@ -3,7 +3,7 @@
 from dataclasses import dataclass
 from typing import Literal
 
-from pydantic import Field
+from pydantic import Field, model_validator
 
 from cloud_nte.core.schemas import StrictModel
 
@@ -47,6 +47,56 @@ HALLS: dict[Venue, Hall] = {
 }
 
 
+LIVE_MODES = ("profit", "red")
+LEGACY_MODES = ("bargain", "progressive")
+
+
 class AuctionConfig(StrictModel):
     # A limit alone never authorizes live inputs.
+    mode: Literal["observe", "dividend", "profit", "red", "bargain", "progressive"] = "observe"
+    run_by: Literal["matches", "time", "goal"] = "matches"
+    max_matches: int = Field(default=1, strict=True, ge=1, le=999)
+    minutes: int = Field(default=30, strict=True, ge=1, le=420)
+    venue: Venue | None = None
+    assistant: Literal["auto", "小吱", "哈尼娅"] = "auto"
+    instruments: Literal["off", "stock", "refill"] = "off"
+    red_target: int | None = Field(default=None, strict=True, ge=1, le=9999)
+    balance_floor: int | None = Field(default=None, strict=True, ge=0, le=MAX_AMOUNT)
+    balance_goal: int | None = Field(default=None, strict=True, ge=1, le=MAX_AMOUNT)
     spend_limit: int | None = Field(default=0, strict=True, ge=0, le=MAX_AMOUNT)
+
+    @property
+    def hall(self) -> str:
+        return self.venue or ("真珠场" if self.mode in LIVE_MODES else "海贝场")
+
+    @property
+    def helper(self) -> str:
+        if self.assistant == "auto":
+            return "哈尼娅" if self.mode == "red" else "小吱"
+        return self.assistant
+
+    @model_validator(mode="after")
+    def validate_budget(self):
+        if self.mode == "dividend" and self.spend_limit:
+            raise ValueError("免费分红不允许设置正数预算")
+        if self.mode in LEGACY_MODES and (self.spend_limit or 0) < 1000:
+            raise ValueError("本次竞价的累计支出上限至少为 1000 金贝铢")
+        if self.mode in LIVE_MODES:
+            if self.hall == "海贝场":
+                raise ValueError("盈利和红品模式请选择珊瑚场或真珠场")
+            if "spend_limit" not in self.model_fields_set:
+                self.spend_limit = None
+            if self.spend_limit is not None and self.spend_limit <= HALLS[self.hall].entry_fee:
+                raise ValueError("累计支出上限需高于门票，或关闭上限")
+        else:
+            if self.hall != "海贝场" or self.instruments != "off" or self.red_target:
+                raise ValueError("当前模式不允许付费场、消耗仪器或红品目标")
+            if self.mode != "dividend" and (self.max_matches > 10 or self.run_by != "matches"):
+                raise ValueError("观察与旧版模式仅支持 1–10 局")
+        if self.balance_goal and (self.balance_floor or 0) >= self.balance_goal:
+            raise ValueError("余额上限需高于下限")
+        if self.run_by == "goal" and all(
+            item is None for item in (self.red_target, self.balance_floor, self.balance_goal)
+        ):
+            raise ValueError("仅按目标运行时至少设置一个停止条件")
+        return self

@@ -1,0 +1,219 @@
+"""Local, anonymous auction observations. No names, chat, raw OCR or click targets."""
+
+import hashlib
+import json
+import math
+import os
+import time
+from collections import Counter
+from statistics import median
+
+from cloud_nte.game.modules.auction.config import VERSION
+from cloud_nte.game.modules.auction.vision import revealed_rivals
+from cloud_nte.runtime.browser import TaskError
+
+
+def visible_red_origins(frame):
+    """Count red top-left corners in the visible 10x10 window, never red pixels in icons."""
+    if frame.pixels is None or frame.width < 960 or frame.width * 9 != frame.height * 16:
+        return None
+    # Normalize the observed CN grid. Only use it on confirmed boards and final cards.
+    grid = board_grid(frame)
+    if grid is None:
+        return None
+    return red_corners(grid)
+
+
+def board_grid(frame):
+    if frame.pixels is None or frame.width < 960 or frame.width * 9 != frame.height * 16:
+        return None
+    import cv2
+
+    scale = frame.width / 960
+    pixels = frame.pixels[
+        round(106 * scale) : round(387 * scale), round(657 * scale) : round(939 * scale)
+    ]
+    return cv2.resize(pixels, (282, 281), interpolation=cv2.INTER_AREA) if pixels.size else None
+
+
+def empty_bottom(grid):
+    return grid is not None and bool((grid[-24:-5].max(axis=2) > 55).mean() < 0.01)
+
+
+def red_corners(grid):
+    return quality_corners(grid, "红")
+
+
+def quality_corners(grid, quality):
+    if grid is None:
+        return None
+    import cv2
+
+    hue, saturation, value = cv2.split(cv2.cvtColor(grid, cv2.COLOR_BGR2HSV))
+    if value.max() < 100:
+        return None
+    if quality == "红":
+        mask = ((hue >= 167) | (hue <= 5)) & (saturation > 140) & (value >= 88) & (value <= 192)
+    elif quality == "金":
+        mask = (hue > 6) & (hue <= 25) & (saturation > 105) & (value >= 62) & (value < 236)
+    else:
+        raise ValueError("未标定的品质")
+    origins = []
+    for row in range(round(grid.shape[0] / 28.2)):
+        if round(28.2 * row) + 22 > grid.shape[0]:
+            break
+        for col in range(10):
+            x, y = round(28.2 * col), round(28.2 * row)
+            if (
+                mask[y + 2 : y + 6, x + 5 : x + 22].mean() < 0.70
+                or mask[y + 5 : y + 22, x + 2 : x + 6].mean() < 0.70
+            ):
+                continue
+            # A boundary on BOTH axes separates adjacent tiles, including stacked reds.
+            top = value[max(0, y - 2) : y + 2, x + 4 : x + 23].mean(axis=1).min()
+            left = value[y + 4 : y + 23, max(0, x - 2) : x + 2].mean(axis=0).min()
+            if top < 88 and left < 88:
+                origins.append((col, row))
+    return tuple(origins)
+
+
+def visible_red(pair):
+    first, second = (s.red_origins for s in pair)
+    if first is None or first != second:
+        return None
+    return len(first)
+
+
+def visible_gold(pair):
+    first, second = (s.gold_origins for s in pair)
+    return len(first) if first is not None and first == second else None
+
+
+class AuctionLog:
+    """Append before the next action so interrupted and losing games remain available."""
+
+    def __init__(self, ctx, settings):
+        code = hashlib.sha256(f"{ctx.expected_uid}/{ctx.run_id}".encode()).hexdigest()[:24]
+        self.root = ctx.artifact_dir.parent / "auction-history"
+        self.code = code
+        self.path = self.root / f"{code}.jsonl"
+        self.debug = ctx.run_id.startswith("auction_live") or bool(
+            (getattr(ctx, "diagnostics", None) or {}).get("auction")
+        )
+        self.mode = settings.mode
+        self.index = 0
+        self.last = None
+        self.field = None
+        self.rounds = {}
+        self.latencies = {}
+        self.misses = Counter()
+        if self.root.is_dir():
+            self.prune()
+
+    def prune(self):
+        # Only files created by this logger. Unresolved charges live in SQLite.
+        try:
+            files = sorted(self.root.glob("*.jsonl"), key=os.path.getmtime, reverse=True)
+            cutoff = time.time() - 7 * 86400
+            for i, path in enumerate(files):
+                if (i >= 200 or path.stat().st_mtime < cutoff) and len(
+                    path.stem.split("-")[0]
+                ) == 24:
+                    path.unlink(missing_ok=True)
+        except OSError:
+            pass
+
+    def begin_match(self, index):
+        self.index, self.field, self.last, self.rounds = index, None, None, {}
+        self.latencies.clear()
+        self.misses.clear()
+        if self.debug:
+            self.path = self.root / f"{self.code}-{index:04d}.jsonl"
+
+    def timing(self, stage, screen, pair, elapsed):
+        if not self.debug or not self.index:
+            return
+        # Instrument selection is validated separately by tool_choice().
+        tool_menu = stage == "instrument" and all(s.tool_row is not None for s in pair)
+        if screen.phase == "unknown" and not tool_menu:
+            self.misses[f"{stage}/{screen.reason}"] += 1
+        elif stage in {"board", "reveal"}:
+            stage = screen.phase
+        path = ("full", "mixed", "crop")[sum(s.cropped for s in pair)]
+        self.latencies.setdefault(f"{stage}/{path}", []).append(round(elapsed * 1000))
+
+    def timing_summary(self):
+        groups = {}
+        for key, values in self.latencies.items():
+            ordered = sorted(values)
+            groups[key] = {
+                "pairs": len(values),
+                "median_ms": round(median(values)),
+                "p95_ms": ordered[math.ceil(0.95 * len(values)) - 1],
+                "max_ms": ordered[-1],
+            }
+        return {"reads": groups, "uncertain": dict(self.misses)}
+
+    def write(self, event, **values):
+        if not self.debug:
+            return
+        if event in {"closed", "stopped"} and self.latencies:
+            values["timing"] = self.timing_summary()
+        row = dict(
+            event=event,
+            match_index=self.index,
+            mode=self.mode,
+            version=VERSION,
+            recorded_at=time.time(),
+            **values,
+        )
+        try:
+            self.path.parent.mkdir(mode=0o700, exist_ok=True)
+            with self.path.open("a", encoding="utf-8") as output:
+                output.write(json.dumps(row, ensure_ascii=False) + "\n")
+        except OSError as exc:
+            raise TaskError("auction_log_failed", "无法保存竞拍记录，停止后续操作") from exc
+
+    def panel(self, screen, pair):
+        if not self.index or screen.phase not in {"bidding", "revealed", "waiting", "settlement"}:
+            return
+        if screen.phase == "settlement" and screen.sale_price is None:
+            return
+        if screen.field:
+            self.field = screen.field
+        reds = visible_red(pair)
+        rivals = None
+        if self.field and self.field != "天黑了" and screen.phase in {"revealed", "waiting"}:
+            rivals = revealed_rivals(pair, screen.seat_no) or None
+        if screen.round_no:
+            observed = self.rounds.setdefault(screen.round_no, {"round_no": screen.round_no})
+            if (
+                screen.phase == "bidding" and "planned" not in observed
+            ) or "estimate" not in observed:
+                observed.update(
+                    estimate=screen.estimate, visible_red=reds, visible_gold=visible_gold(pair)
+                )
+            if rivals and "planned" not in observed:
+                observed["rivals"] = rivals
+            # Only next_board can verify the submitted amount against our seat.
+            # A number read while waiting is not a receipt.
+        row = dict(
+            phase=screen.phase,
+            round_no=screen.round_no,
+            estimate=screen.estimate,
+            field=self.field,
+            rival_bids=rivals,
+            lot=screen.lot,
+            seat_no=screen.seat_no,
+            displayed_bid=screen.displayed_bid,
+            assets=screen.assets,
+            visible_red=reds,
+            red_origins=pair[-1].red_origins if reds is not None else None,
+            visible_gold=visible_gold(pair),
+            sale_price=screen.sale_price,
+            actual_value=screen.actual_value,
+            reward=screen.reward,
+        )
+        if row != self.last:
+            self.write("panel", seconds=screen.seconds, **row)
+            self.last = row

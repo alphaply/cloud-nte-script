@@ -3,6 +3,7 @@ import { computed, onBeforeUnmount, ref, watch } from 'vue'
 import { NAlert, NButton, NEmpty, NSelect, NTag } from 'naive-ui'
 import DailyModuleActivity from './DailyModuleActivity.vue'
 import PatrolMaterials from './PatrolMaterials.vue'
+import AuctionAnalysis from './AuctionAnalysis.vue'
 import { api, type Account, type AccountActivity, type RunSummary } from './api'
 import { buildMaterialIndex, fallbackStaminaIcon, lookupItemIcon, staminaIconUrl, type CatalogEntry } from './staminaIcons'
 
@@ -26,7 +27,8 @@ type Statistics = Omit<AccountActivity, 'resources' | 'weeks'> & {
 
 const selectedAccount = ref<string | null>(null)
 const selectedWeek = ref<string | null>(null)
-const detailTab = ref<'patrol' | 'daily' | 'breakdown' | 'cultivation'>('patrol')
+const detailTab = ref<'patrol' | 'daily' | 'breakdown' | 'cultivation' | 'auction'>('patrol')
+const activityRevision = ref(0)
 const sources: Record<string, string> = {
   volleyball_hub: '排球入口',
   volleyball_placement: '排球周赛结算',
@@ -96,6 +98,7 @@ async function load() {
     const next = await api<Statistics>(`/accounts/${id}/statistics`)
     if (version !== request) return
     report.value = next
+    activityRevision.value++
     error.value = ''
     if (!next.weeks.some(item => item.week_start === selectedWeek.value)) {
       selectedWeek.value = next.weeks[0]?.week_start || null
@@ -159,6 +162,7 @@ onBeforeUnmount(() => {
           <button type="button" role="tab" :aria-selected="detailTab === 'daily'" @click="detailTab = 'daily'">
             每日执行
           </button>
+          <button type="button" role="tab" :aria-selected="detailTab === 'auction'" @click="detailTab = 'auction'">即刻落槌分析</button>
           <button type="button" role="tab" :aria-selected="detailTab === 'breakdown'" @click="detailTab = 'breakdown'">
             资源与战斗
           </button>
@@ -180,6 +184,14 @@ onBeforeUnmount(() => {
           :today="report.game_date"
         />
 
+        <AuctionAnalysis
+          v-else-if="detailTab === 'auction' && selectedAccount"
+          :account="selectedAccount"
+          :start="week.starts_at"
+          :end="week.ends_at"
+          :revision="activityRevision"
+          :timezone="report.timezone"
+        />
         <div v-else-if="detailTab === 'breakdown'" class="breakdown-pane">
           <section class="summary-grid">
             <article class="incentive-card">
@@ -310,6 +322,7 @@ onBeforeUnmount(() => {
 }
 .bar-field {
   display: grid;
+  grid-template-columns: minmax(0, 1fr);
   gap: 5px;
   width: 210px;
   font-size: 12px;
@@ -408,6 +421,7 @@ onBeforeUnmount(() => {
 }
 .detail-panel {
   display: grid;
+  grid-template-columns: minmax(0, 1fr);
   gap: 16px;
 }
 .detail-tabs {

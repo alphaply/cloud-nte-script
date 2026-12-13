@@ -1,0 +1,345 @@
+"""Verify the equipped kit, optional refills, consumable use and assistant selection."""
+
+import re
+
+from cloud_nte.game.common.visual import normalized_text
+from cloud_nte.game.modules.auction.config import HALLS
+from cloud_nte.game.modules.auction.ledger import require
+from cloud_nte.game.modules.auction.policy import spendable
+from cloud_nte.game.modules.auction.vision import _number, unique_hit
+
+KIT = "超级品鉴仪器组"
+TOOLS = {
+    "特殊鉴定仪器": 50_000,
+    "超级品鉴仪器": 10_000,
+    "超级尺寸仪器": 10_000,
+    "超级鉴定仪器": 10_000,
+    "金品计数仪器": 20_000,
+}
+TOOL_ROWS = dict(zip(TOOLS, (0.291, 0.414, 0.536, 0.658, 0.781)))
+ASSISTANT_CARD = (0.845, 0.78, 0.11, 0.08)
+HELPER_TITLE = (0.085, 0.07, 0.18, 0.095)
+KIT_CARD = (0.62, 0.69, 0.19, 0.08)
+
+
+def both(pair, region, name, *, minimum=0.94):
+    return all(unique_hit(s.hits, region, name, minimum=minimum) for s in pair)
+
+
+def selected(pair, name):
+    if not both(pair, HELPER_TITLE, "竞拍帮手列表") or not both(
+        pair, (0.66, 0.375, 0.16, 0.087), "技能描述"
+    ):
+        return False
+    if name == "小吱":
+        return both(pair, (0.58, 0.44, 0.24, 0.064), "下午茶")
+    return both(pair, (0.635, 0.19, 0.21, 0.12), name)
+
+
+async def choose_helper(session, hall, pair):
+    """Use the unique skill on the detail panel when the stylized lobby name is weak."""
+    name = session.settings.helper
+    if both(pair, ASSISTANT_CARD, name):
+        return hall, pair
+    require(
+        hall.phase == "lobby" and hall.assets is not None and hall.venue == session.settings.hall,
+        "未核实帮手面板入口",
+    )
+    await session.controls.tap(0.901, 0.77)
+    _, pair = await session.read()
+    require(both(pair, HELPER_TITLE, "竞拍帮手列表"), "未打开竞拍帮手列表")
+    if not selected(pair, name):
+        # Known default top scroll position. Verify neighbours before using the
+        # 小吱 card, whose stylized name is not reliable enough for OCR.
+        require(
+            both(pair, (0.10, 0.46, 0.15, 0.08), "阿德勒")
+            and both(pair, (0.26, 0.46, 0.14, 0.08), "哈尼娅")
+            and both(pair, (0.41, 0.46, 0.14, 0.08), "九原"),
+            "帮手位置与列表不符",
+        )
+        await session.controls.tap(*((0.179, 0.69) if name == "小吱" else (0.327, 0.38)))
+        _, pair = await session.read()
+    require(selected(pair, name), f"无法确认已选中{name}，停止匹配")
+    await session.controls.button(pair, (0.64, 0.77, 0.2, 0.10), "确认")
+    hall, pair = await session.lobby(venue=hall.venue, assets=hall.assets)
+    session.report(f"已核对竞拍帮手 · {name}")
+    return hall, pair
+
+
+def choose_tool(settings, board, reds, available):
+    if (
+        settings.instruments == "off"
+        or board.field == "紧迫危机"
+        or board.seconds < 32
+        or reds is None
+        or (board.round_no == 2 and reds > 0)
+        or board.round_no > 2
+        or not board.estimate
+    ):
+        return None
+    if settings.mode == "red":
+        preferred = "超级品鉴仪器" if not reds else "超级鉴定仪器"
+    else:
+        if reds or board.estimate >= 600_000:
+            return None
+        preferred = "超级鉴定仪器"
+    if preferred in available:
+        return preferred
+    if settings.mode == "red" and "超级鉴定仪器" in available:
+        return "超级鉴定仪器"
+    return None
+
+
+def kit_info(hits):
+    if not (
+        unique_hit(hits, (0.02, 0.1, 0.14, 0.09), "仪器组合")
+        and unique_hit(hits, (0.26, 0.18, 0.21, 0.09), "内含下列仪器")
+        and all(
+            unique_hit(hits, (0.27, y - 0.04, 0.20, 0.08), name) for name, y in TOOL_ROWS.items()
+        )
+    ):
+        return None
+    used = tuple(
+        name
+        for name, y in TOOL_ROWS.items()
+        if unique_hit(hits, (0.47, y - 0.05, 0.12, 0.095), "已使用")
+    )
+    price = _number(hits, (0.17, 0.858, 0.13, 0.08))
+    return used, price, _number(hits, (0.14, 0.024, 0.14, 0.072))
+
+
+async def read_kit(session, hall, pair):
+    """A partial kit sorts first. A complete one is near the bottom of the list."""
+    require(both(pair, KIT_CARD, KIT), "未确认当前装备的仪器组")
+    await session.controls.tap(0.732, 0.778, settle=1.1)
+    page, pair = await session.read()
+    if page == hall and both(pair, KIT_CARD, KIT):
+        # A click immediately after returning from this panel may be ignored.
+        # Only the read-only kit entrance is safe to try again.
+        await session.controls.leave_card()
+        page, pair = await session.read()
+        if page == hall and both(pair, KIT_CARD, KIT):
+            await session.controls.button(pair, KIT_CARD, KIT, settle=1.1)
+            _, pair = await session.read()
+    if (
+        both(pair, (0.02, 0.1, 0.14, 0.09), "仪器组合")
+        and both(pair, (0.03, 0.20, 0.12, 0.08), "初级泛用仪器组")
+        and all(_number(s.hits, (0.14, 0.024, 0.14, 0.072)) == hall.assets for s in pair)
+    ):
+        # The wheel can change the selection without moving the list.
+        # Jump to its bottom through the left scrollbar, then verify the tail.
+        await session.controls.tap(226 / 960, 426 / 540, settle=1.1)
+        _, pair = await session.read()
+        require(
+            both(pair, (0.02, 0.1, 0.14, 0.09), "仪器组合")
+            and both(pair, (0.03, 0.64, 0.12, 0.09), "至尊仪器组")
+            and all(_number(s.hits, (0.14, 0.024, 0.14, 0.072)) == hall.assets for s in pair),
+            "未能核对仪器组列表末尾",
+        )
+        await session.controls.button(pair, (0.03, 0.32, 0.12, 0.09), KIT)
+        _, pair = await session.read()
+    first, second = [kit_info(s.hits) for s in pair]
+    require(first and first == second and first[2] == hall.assets, "无法确认当前仪器组及资产")
+    used, price, _ = first
+    require(
+        (not used and not price and both(pair, (0.30, 0.85, 0.17, 0.09), "使用"))
+        or (
+            used
+            and price == sum(TOOLS[name] for name in used)
+            and both(pair, (0.30, 0.85, 0.17, 0.09), "一键补全")
+        ),
+        "仪器组定价与库存不符",
+    )
+    return pair, first
+
+
+def refill_prompt(pair, price):
+    return (
+        all(len(s.hits) == 4 for s in pair)
+        and both(pair, (0.44, 0.3, 0.12, 0.09), "提示")
+        and both(
+            pair, (0.31, 0.42, 0.38, 0.17), rf"是否消耗{price:,}金贝铢一键补全\?", minimum=0.90
+        )
+        and both(pair, (0.34, 0.63, 0.11, 0.06), "取消")
+        and both(pair, (0.55, 0.63, 0.11, 0.06), "确认")
+    )
+
+
+async def prepare_kit(session, hall, pair, index):
+    settings = session.settings
+    session.available = set()
+    session.refill = 0
+    if settings.instruments == "off" or not both(pair, KIT_CARD, KIT):
+        return hall, pair
+    pair, first = await read_kit(session, hall, pair)
+    used, price, assets = first
+    session.available = set(TOOLS) - set(used)
+    need = "超级品鉴仪器" if settings.mode == "red" else "超级鉴定仪器"
+    ticket = HALLS[hall.venue]
+    if (
+        settings.instruments == "refill"
+        and need in used
+        and price
+        and price == sum(TOOLS[name] for name in used)
+        and spendable(settings, assets, session.spent) > price + ticket.entry_fee
+        and assets - price >= ticket.minimum_assets
+    ):
+        session.book.action(index, "refill", assets, price, items=used)
+        session.log.write("refill_intent", cost=price, items=used)
+        await session.controls.button(pair, (0.30, 0.85, 0.17, 0.09), "一键补全")
+        _, pair = await session.read()
+        require(refill_prompt(pair, price), "补全金额无法核对")
+        await session.controls.button(pair, (0.55, 0.63, 0.11, 0.06), "确认", settle=1.3)
+        # A successful refill returns directly to the lobby. Do not press Escape.
+        hall, pair = await session.lobby(venue=hall.venue, assets=assets - price, attempts=5)
+        require(both(pair, KIT_CARD, KIT), "补全后装备的仪器组发生变化")
+        session.refill, session.available = price, set(TOOLS)
+        session.spent += price
+        session.log.write("refill", cost=price)
+        session.report(f"已核对补全仪器组，扣款 {price:,}")
+        return hall, pair
+    await session.game.press("Escape", settle=0.55)
+    return await session.lobby(venue=hall.venue, assets=assets - session.refill)
+
+
+PANEL_TITLE = (0.025, 0.115, 0.1, 0.07)
+USE_BUTTON = (0.13, 0.85, 0.15, 0.09)
+
+
+def selected_tool_row(frame):
+    """Find the only pair of pink horizontal borders in the in-game tool list."""
+    if frame.pixels is None or frame.width < 960 or frame.width * 9 != frame.height * 16:
+        return None
+    import cv2
+
+    pixels = cv2.resize(frame.pixels, (960, 540), interpolation=cv2.INTER_AREA)
+    hue, sat, val = cv2.split(cv2.cvtColor(pixels[:455, 70:315], cv2.COLOR_BGR2HSV))
+    rows = ((hue >= 150) & (hue <= 178) & (sat > 40) & (val >= 180)).mean(axis=1)
+    marks = []
+    for i in range(5):
+        y = 140 + 66 * i
+        if rows[y - 22 : y - 11].max() > 0.72 and rows[y + 36 : y + 47].max() > 0.72:
+            marks.append(i)
+    return marks[0] if len(marks) == 1 else None
+
+
+def tool_choice(pair, board, name):
+    """Rows close up as consumables are spent. Match the current item, never a fixed slot."""
+    indices = []
+    for s in pair:
+        if (
+            not unique_hit(s.hits, PANEL_TITLE, "仪器列表")
+            or not unique_hit(s.hits, (0.40, 0.14, 0.17, 0.06), f"竞拍第{board.round_no}回合")
+            or not unique_hit(s.hits, (0.85, 0.90, 0.12, 0.065), "出价")
+            or not unique_hit(s.hits, USE_BUTTON, "使用")
+            or _number(s.hits, (0.85, 0.03, 0.14, 0.06)) != board.assets
+            or any(
+                re.search("购买|补全|兑换|确认|竞拍结束|出售", normalized_text(h.text))
+                for h in s.hits
+            )
+        ):
+            return None
+        item = unique_hit(s.hits, (0.095, 0.225, 0.16, 0.56), name)
+        if not item:
+            return None
+        row = round((item.y * 540 - 140) / 66)
+        if not 0 <= row < 5 or abs(item.y * 540 - 140 - row * 66) > 5:
+            return None
+        indices.append(row)
+    return indices[0] if indices[0] == indices[1] else None
+
+
+def consumed(session, name):
+    session.consumed.append(name)
+    session.available.discard(name)
+    session.log.rounds.setdefault(session.pending_tool[1], {"round_no": session.pending_tool[1]})[
+        "instrument"
+    ] = name
+    session.log.write("instrument", name=name, cost=TOOLS[name], round_no=session.pending_tool[1])
+    session.pending_tool = None
+    session.report(f"已核对使用{name}，耗材计价 {TOOLS[name]:,}")
+
+
+async def reconcile_consumption(session, hall, pair):
+    """If the on-board effect was obscured, check inventory once. No refill here."""
+    name, _ = session.pending_tool
+    require(both(pair, KIT_CARD, KIT), "需复核仪器库存，未确认原组合")
+    _, first = await read_kit(session, hall, pair)
+    if name in first[0]:
+        consumed(session, name)
+    else:
+        session.report("已复核库存，仪器未消耗")
+        session.pending_tool = None
+    await session.game.press("Escape", settle=0.55)
+    return await session.lobby(venue=hall.venue, assets=hall.assets)
+
+
+async def use_tool(session, index, board, pair, name):
+    import time
+
+    require(name in session.available and name in TOOLS, "仪器库存未确认")
+    deadline = pair[-1].captured_at + board.seconds
+    await session.controls.button(
+        pair, (0.15, 0.90, 0.12, 0.065), "仪器", settle=0.75, deadline=deadline - 21
+    )
+    _, panel = await session.read(scene="instrument")
+    row = tool_choice(panel, board, name)
+    if row is None and time.monotonic() + 28 < deadline:
+        _, panel = await session.read(scene="instrument")
+        row = tool_choice(panel, board, name)
+    if (
+        row is not None
+        and time.monotonic() + 24 < deadline
+        and not all(s.tool_row == row for s in panel)
+    ):
+        await session.controls.tap(
+            0.152, (148 + 66 * row) / 540, settle=0.48, deadline=deadline - 22
+        )
+        _, panel = await session.read(scene="instrument")
+    if (
+        row is None
+        or tool_choice(panel, board, name) != row
+        or not all(s.tool_row == row for s in panel)
+        or time.monotonic() + 19 >= deadline
+    ):
+        session.report("未能及时确认仪器选中框，未使用")
+        if (
+            both(panel, PANEL_TITLE, "仪器列表")
+            and both(panel, USE_BUTTON, "使用")
+            and time.monotonic() + 17 < deadline
+        ):
+            await session.controls.tap(347 / 960, 79 / 540, settle=0.6, deadline=deadline - 16)
+        else:
+            return None
+    else:
+        session.book.action(
+            index, "instrument_" + str(board.round_no), board.assets, TOOLS[name], instrument=name
+        )
+        session.pending_tool = (name, board.round_no)
+        session.log.write("instrument_intent", name=name, round_no=board.round_no)
+        await session.controls.button(panel, USE_BUTTON, "使用", settle=2.3, deadline=deadline - 17)
+        session.report(f"已点击使用{name}，等待盘面更新")
+    for _ in range(3):
+        after, samples = await session.read(scene="effect")
+        if after.phase == "bidding":
+            require(
+                (after.round_no, after.assets, after.seat_no, after.lot, after.field)
+                == (board.round_no, board.assets, board.seat_no, board.lot, board.field),
+                "仪器操作后局面改变，不再出价",
+            )
+            if session.pending_tool:
+                if all(
+                    any(
+                        0.33 < h.x < 0.65 and 0.2 < h.y < 0.82 and name in normalized_text(h.text)
+                        for h in s.hits
+                    )
+                    for s in samples
+                ):
+                    consumed(session, name)
+                else:
+                    session.available.clear()
+                    session.report("仪器效果待回大厅核对，不再使用")
+            return after, samples
+        if after.phase != "unknown" or time.monotonic() + 17 >= deadline:
+            break
+    return None

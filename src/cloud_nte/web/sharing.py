@@ -119,7 +119,7 @@ def allowed_path(path, method):
         return True
     if re.fullmatch(r"/accounts/[a-f0-9]{32}/notifications", route):
         return method in {"GET", "PUT"}
-    if re.fullmatch(r"/accounts/[a-f0-9]{32}/police-teams", route):
+    if re.fullmatch(r"/accounts/[a-f0-9]{32}/(?:police-teams|auction-analysis)", route):
         return method == "GET"
     if re.fullmatch(r"/accounts/[a-f0-9]{32}/notifications/test", route):
         return method == "POST"

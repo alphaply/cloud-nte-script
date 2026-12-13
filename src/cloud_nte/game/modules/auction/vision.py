@@ -57,6 +57,7 @@ class Screen:
     actual_value: int | None = None
     reward: int | None = None
     displayed_bid: int | None = None
+    rank: int | None = None
     seat_no: int | None = None
     records: tuple[HistoryRow, ...] | None = None
 
@@ -134,7 +135,11 @@ def _history(hits):
         ],
         key=lambda h: h.y,
     )
-    if not outcomes or len(outcomes) != sum(normalized_text(h.text) == "最高出价" for h in hits):
+    # A fifth row's headings can peek out under the bottom clipping mask.
+    # Missing cells in any of the four fully visible rows still veto the read.
+    if not outcomes or len(outcomes) != sum(
+        normalized_text(h.text) == "最高出价" and h.y < 0.81 for h in hits
+    ):
         return incomplete
     records = []
     for status in outcomes:
@@ -210,14 +215,21 @@ def _lobby(hits, words):
     return None
 
 
-def _admission(hits):
-    body = unique_hit(hits, (0.40, 0.46, 0.20, 0.08), r"匹配成功后将扣除入场费[0-9,]+,是否继续\?")
+def _prompt(hits, pattern):
+    """Require all four labels of the CN modal. Background labels can survive OCR."""
+    body = unique_hit(hits, (0.40, 0.46, 0.20, 0.08), pattern)
     if (
         body
         and unique_hit(hits, (0.46, 0.31, 0.08, 0.07), "提示")
         and unique_hit(hits, (0.34, 0.63, 0.11, 0.06), "取消")
         and unique_hit(hits, (0.55, 0.63, 0.11, 0.06), "确认")
     ):
+        return body
+    return None
+
+
+def _admission(hits):
+    if body := _prompt(hits, r"匹配成功后将扣除入场费[0-9,]+,是否继续\?"):
         raw = unicodedata.normalize("NFKC", body.text).strip()
         fee = amount(
             raw.removeprefix("匹配成功后将扣除入场费").removesuffix(",是否继续?"), exact_digits=True
@@ -247,7 +259,19 @@ def _settlement(hits):
     price = _number(hits, (0.048, 0.48, 0.15, 0.055))
     value = _number(hits, (0.24, 0.48, 0.15, 0.055))
     assets = _board_assets(hits)
-    reward = labelled_amount([h for h in hits if _in(h, (0.36, 0.90, 0.28, 0.07))], "奖励金获取")
+    line = [h for h in hits if _in(h, (0.36, 0.90, 0.28, 0.07))]
+    reward = labelled_amount(line, "奖励金获取")
+    # The italic reward may overlap its label by a few pixels on a 1920px frame.
+    if reward is None and len(line) == 2:
+        title, number = sorted(line, key=lambda h: h.x)
+        if (
+            reliable(title)
+            and reliable(number)
+            and normalized_text(title.text) == "奖励金获取:"
+            and abs(number.y - title.y) < 0.01
+            and -0.009 <= number.x - number.width / 2 - title.x - title.width / 2 <= 0.018
+        ):
+            reward = amount(number.text, exact_digits=True)
     if not price or value is None or assets is None:
         return pending
     return Screen(
@@ -280,20 +304,71 @@ def highlighted_seat(frame) -> int | None:
     return rows[0] if len(rows) == 1 else None
 
 
+def revealed_rivals(pair, seat_no):
+    """Read only unveiled full integers, never prior-round thumbnails, names or K badges."""
+    if seat_no is None or any(sample.seat_no != seat_no for sample in pair):
+        return {}
+    rivals = {}
+    for number in range(1, 5):
+        if number == seat_no:
+            continue
+        region = (0.10, 0.223 + (number - 1) * 0.148, 0.125, 0.05)
+        left, right = (_number(sample.hits, region) for sample in pair)
+        visual = [(s.numbers or {}).get(f"seat_{number}") for s in pair]
+        if any(n is not None and v is not None and n != v for n, v in zip((left, right), visual)):
+            continue
+        # A withdrawn seat may be a single zero below the OCR detector's
+        # text width. Require two matching isolated amber zero glyphs.
+        if visual == [0, 0] and left in (None, 0) and right in (None, 0):
+            if not any(
+                _in(h, region) and normalized_text(h.text) != "0" for s in pair for h in s.hits
+            ):
+                left = right = 0
+        if left is not None and left == right:
+            rivals[str(number)] = left
+    return rivals
+
+
 def _revealed_bid(hits, seat_no):
     # A K abbreviation alone is lossy. Only expose the *displayed* amount if
     # the highlighted row agrees with the replacement of the bid button.
     if seat_no is None:
         return None
     total = _number(hits, (0.10, 0.223 + (seat_no - 1) * 0.148, 0.125, 0.05))
-    badge = unique_hit(hits, (0.85, 0.90, 0.12, 0.065), r"[0-9,]+K?")
+    badge = unique_hit(hits, (0.85, 0.90, 0.12, 0.065), r"[0-9,]+(?:\.\d{1,3})?[KM]?")
     if total and badge:
         label = normalized_text(badge.text)
-        scale = 1000 if label.endswith("K") else 1
-        number = amount(label.removesuffix("K"), exact_digits=True)
-        if number and total == number * scale:
+        if label.endswith(("K", "M")):
+            scale = 1000 if label.endswith("K") else 1_000_000
+            if re.fullmatch(r"\d+(?:\.\d{1,3})?", label[:-1]):
+                # The small badge rounds to two decimals (e.g. 666.67K).
+                # Trailing zeros disappear: 78,096 is shown as 78.1K.
+                # Only ever return the full integer on the highlighted row.
+                units = Decimal(label[:-1])
+                hundredths = (total * 100 + scale // 2) // scale
+                if units * scale == total or units * 100 == hundredths:
+                    return total
+                return None
+        if total == amount(label, exact_digits=True):
             return total
     return None
+
+
+def _dark_rank(hits, seat_no):
+    # Only the dark hall replaces the full reveal with a ranking. Require
+    # both our highlighted row and the original badge on the same board.
+    if not seat_no or not unique_hit(hits, (0.44, 0.85, 0.13, 0.055), "天黑了"):
+        return None
+    rank = unique_hit(hits, (0.10, 0.223 + (seat_no - 1) * 0.148, 0.125, 0.05), r"第[1-4]名")
+    badge = unique_hit(hits, (0.85, 0.90, 0.12, 0.065), r"\d+(?:\.\d{1,2})?[KM]?")
+    if not rank or not badge:
+        return None
+    raw = normalized_text(badge.text)
+    scale = {"K": 1000, "M": 1_000_000}.get(raw[-1], 1)
+    value = Decimal(raw[:-1] if scale > 1 else raw) * scale
+    if not (0 < value <= MAX_AMOUNT and value == int(value)):
+        return None
+    return int(normalized_text(rank.text)[1]), int(value)
 
 
 def _cn_board(hits, words, seat_no):
@@ -303,23 +378,47 @@ def _cn_board(hits, words, seat_no):
     if not (
         heading
         and timer
-        and sum("回合" in w and ROUND.search(w) is not None for w in words) == 1
+        # 小吱's third-round skill refers to the first round in its body.
+        and sum(w.startswith("竞拍第") or ROUND.fullmatch(w) is not None for w in words) == 1
         and sum(":" in w and _in(h, (0.465, 0.047, 0.08, 0.05)) for h, w in zip(hits, words)) == 1
     ):
         return Screen("unknown", "未读到唯一的竞拍回合和分秒计时")
     number = int(normalized_text(heading.text)[3])
     minutes, rest = normalized_text(timer.text).split(":")
     seconds = int(minutes) * 60 + int(rest)
-    if not seconds:
+    # The server can expose all four bids while the clock reads 00:00.
+    # This is a read-only receipt. A keypad or bid button is always expired.
+    if not seconds and ("出价" in words or "确认出价" in words):
         return Screen("expired", "计时归零，禁止补交", round_no=number)
     assets = _board_assets(hits)
-    estimate = labelled_amount([h for h in hits if _in(h, (0.77, 0.13, 0.20, 0.055))], "当前估价")
-    if assets is None or estimate is None or sum(w.startswith("当前估价") for w in words) != 1:
-        return Screen("unknown", "竞拍资产或估价缺失、错位或有歧义")
+    region = [h for h in hits if _in(h, (0.77, 0.13, 0.20, 0.055))]
+    estimate = labelled_amount(region, "当前估价")
+    if estimate is None and len(region) == 2:
+        title, value = sorted(region, key=lambda h: h.x)
+        if (
+            reliable(title)
+            and reliable(value)
+            and normalized_text(title.text) == "当前估价:"
+            and abs(title.y - value.y) < 0.01
+            and -0.012 <= value.x - value.width / 2 - title.x - title.width / 2 <= 0.02
+        ):
+            estimate = amount(value.text, exact_digits=True)
+    if assets is None:
+        return Screen("unknown", "竞拍资产缺失、错位或有歧义")
+    if sum(w.startswith("当前估价") for w in words) != 1:
+        estimate = None
     info = dict(round_no=number, seconds=seconds, assets=assets, estimate=estimate, seat_no=seat_no)
     # After timeout the old keypad and its confirm button can stay on top of
     # the next round. The original bottom-right bid button has disappeared.
     if not unique_hit(hits, (0.85, 0.90, 0.12, 0.065), "出价"):
+        if "确认出价" not in words and "出价" not in words and (dark := _dark_rank(hits, seat_no)):
+            return Screen(
+                "ranked",
+                "天黑了，已核对本方名次和金额标记",
+                rank=dark[0],
+                displayed_bid=dark[1],
+                **info,
+            )
         if (
             "确认出价" not in words
             and "出价" not in words
@@ -328,7 +427,11 @@ def _cn_board(hits, words, seat_no):
             return Screen(
                 "revealed", "橙色席位揭价与右下角金额一致，禁止重复报价", displayed_bid=bid, **info
             )
+        if not seconds:
+            return Screen("expired", "计时归零，禁止补交", round_no=number)
         return Screen("waiting", "右下角出价按钮不可见，不沿用输入框金额", **info)
+    if estimate is None:
+        return Screen("unknown", "估价缺失、错位或有歧义")
     if any(w in {"清空", "确认出价", "上轮出价"} or w.startswith("请输入") for w in words):
         if not (
             unique_hit(hits, (0.60, 0.56, 0.17, 0.045), "请输入你愿意出的价格")
@@ -355,7 +458,7 @@ def _cn_board(hits, words, seat_no):
     ):
         return Screen("unknown", "未核对完整的竞拍操作栏")
     # Keep the literal condition. Punctuation cannot determine a quality bonus.
-    field = unique_hit(hits, (0.44, 0.85, 0.13, 0.055), "|".join((*FIELDS, r"加倍!{1,2}")))
+    field = unique_hit(hits, (0.44, 0.85, 0.13, 0.055), "|".join((*FIELDS, r"加倍!{1,3}")))
     lot = unique_hit(hits, (0.40, 0.91, 0.20, 0.055), r"[\u4e00-\u9fff]{2,10}(?:\(.+\))?")
     if not field or not lot:
         return Screen("unknown", "未确认拍品或场地条件")
@@ -372,8 +475,18 @@ def classify(hits: list[TextHit], *, seat_no=None) -> Screen:
     # Vetoes intentionally also look at low-confidence words. The result animation
     # can still show an estimate, assets and a countdown over the bidding board.
     words = [normalized_text(h.text) for h in hits]
+    if len(hits) == 4 and _prompt(hits, r"放弃后将无法出价并被视为放弃本局游戏,是否确认放弃\?"):
+        return Screen("withdrawal", "已核对放弃本局提示，尚未确认")
     if any(BLOCKED.search(w) for w in words):
         return Screen("blocked", "检测到网络提示或消费、确认弹窗，停止操作")
+    # The 福利多多 introduction mentions settlement before the first round.
+    # Match the entire two-line banner. Never weaken the settlement veto on a board.
+    if (
+        len(hits) == 2
+        and unique_hit(hits, (0.43, 0.42, 0.14, 0.06), "福利多多")
+        and unique_hit(hits, (0.39, 0.50, 0.22, 0.08), r"本局结算时,奖励金的获取倍率提升至30%。?")
+    ):
+        return Screen("intro", "福利多多开场说明，等待首轮")
     if any(SETTLEMENT.search(w) for w in words):
         return _settlement(hits)
     if unique_hit(hits, (0.08, 0.86, 0.20, 0.06), "仅显示最近20条竞拍记录"):
@@ -463,6 +576,32 @@ class Sample:
     digest: str
     hits: list[TextHit]
     seat_no: int | None = None
+    red_origins: tuple[tuple[int, int], ...] | None = None
+    numbers: dict | None = None
+    filters: tuple[bool, ...] | None = None
+    full_grid: bool = False
+    gold_origins: tuple[tuple[int, int], ...] | None = None
+    tool_row: int | None = None
+    cropped: bool = False
+
+
+def can_skip_animation(pair):
+    """A disabled skip label persists on the final card. Never tap it there."""
+    prices = []
+    for sample in pair:
+        hits = sample.hits
+        words = [normalized_text(h.text) for h in hits]
+        if (
+            classify(hits).phase != "settlement"
+            or any(re.search(r"退出|分享|奖励金|确认|取消|出售|兑换|购买", w) for w in words)
+            or not unique_hit(hits, (0.04, 0.12, 0.12, 0.08), "竞拍结束")
+            or not unique_hit(hits, (0.05, 0.42, 0.11, 0.055), "最终成交价")
+            or not unique_hit(hits, (0.24, 0.42, 0.11, 0.055), "实际价值")
+            or not unique_hit(hits, (0.69, 0.89, 0.13, 0.075), "跳过动画")
+        ):
+            return False
+        prices.append(_number(hits, (0.048, 0.48, 0.15, 0.055)))
+    return len(prices) == 2 and bool(prices[0]) and prices[0] == prices[1]
 
 
 def classify_pair(first: Sample, second: Sample) -> Screen:
@@ -481,8 +620,23 @@ def classify_pair(first: Sample, second: Sample) -> Screen:
         return Screen("unknown", "视频帧未更新，无法交叉确认")
     if current.phase == "settlement" and previous != current:
         return Screen("settlement", "结算尚未稳定，禁止报价，不确认盈亏")
+    for name, expected in (
+        ("hall" if current.phase == "lobby" else "wallet", current.assets),
+        ("price", current.sale_price),
+        ("value", current.actual_value),
+        ("amount", current.entered),
+        ("estimate", current.estimate),
+        (f"seat_{current.seat_no}", current.displayed_bid if current.phase == "revealed" else None),
+    ):
+        if expected is not None and any(
+            s.numbers and name in s.numbers and s.numbers[name] != expected for s in (first, second)
+        ):
+            return Screen("unknown", "数字模板与文字识别读数不一致")
     if current.phase in {"unknown", "settlement", "blocked", "timeout", "expired", "out", "locked"}:
         return current
+    if current.phase == previous.phase == "revealed" and previous.estimate != current.estimate:
+        previous = replace(previous, estimate=None)
+        current = replace(current, estimate=None)
     if replace(previous, seconds=current.seconds) != current:
         return Screen("unknown", "两帧状态或金额不一致")
     if previous.seconds is not None and (

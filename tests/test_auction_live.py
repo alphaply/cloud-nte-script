@@ -1,5 +1,6 @@
 """CN layout regressions from supervised play. No account images or names."""
 
+import json
 import time
 from dataclasses import replace
 from types import SimpleNamespace
@@ -226,7 +227,7 @@ def scripted_game(tmp_path, monkeypatch, *steps, seat=2, stalled=False):
         number += 10
         game.last_video = (time.monotonic(), number)
         return replace(
-            frame, data=bytes([number]), captured_at=time.monotonic(), video_frames=number
+            frame, data=number.to_bytes(4), captured_at=time.monotonic(), video_frames=number
         )
 
     async def checkpoint():
@@ -346,3 +347,361 @@ async def test_no_more_digits_after_video_stalls_mid_input(tmp_path, monkeypatch
         await dispatch(game, {"name": "auction_prefill", "auction": {"spend_limit": 8000}})
     assert [a.args for a in game.tap.await_args_list] == [(0.907, 0.933), (0.327, 0.773)]
     game.browser.input.release.assert_awaited_once()
+
+
+def modal(text):
+    return [
+        hit("提示", 0.5, 0.34),
+        hit(text, 0.5, 0.5),
+        hit("取消", 0.4, 0.66),
+        hit("确认", 0.6, 0.66),
+    ]
+
+
+FREE = modal("匹配成功后将扣除入场费0，是否继续？")
+PASS = modal("放弃后将无法出价并被视为放弃本局游戏，是否确认放弃？")
+
+
+def wallet(hits, assets):
+    return [replace(h, text=f"{assets:,}") if h.text == "1,200,000" else h for h in hits]
+
+
+def final_card(*, assets=1200000, reward=0, price=7000, value=17000):
+    return [
+        *wallet(board()[:2], assets),
+        hit("竞拍结束", 0.1, 0.15),
+        hit("最终成交价", 0.1, 0.45),
+        hit("实际价值", 0.29, 0.45),
+        hit(f"{price:,}", 0.11, 0.51),
+        hit(f"{value:,}", 0.3, 0.51),
+        hit(f"奖励金获取：{reward:,}", 0.48, 0.94),
+        hit("退出(55s)", 0.91, 0.93),
+    ]
+
+
+def sea_game(tmp_path, monkeypatch, *steps, **kwargs):
+    game = scripted_game(tmp_path, monkeypatch, *steps, **kwargs)
+    game.ctx.artifact_dir = tmp_path / "artifacts"
+    game.ctx.expected_uid, game.ctx.run_id = "account", "test"
+    game.ctx.diagnostics = {"auction": True}
+    game.map_ready = AsyncMock(return_value=False)
+    return game
+
+
+async def run_sea(game, mode="dividend", limit=0, matches=1):
+    from cloud_nte.game.modules.auction.config import AuctionConfig
+    from cloud_nte.game.modules.auction.session import run_session
+
+    settings = AuctionConfig(mode=mode, spend_limit=limit, max_matches=matches)
+    return await run_session(game, settings)
+
+
+def revealed(turn, value):
+    return [*board(number=turn, button=f"{value // 1000}K"), hit(f"{value:,}", 0.16, 0.398)]
+
+
+def test_zero_clock_reads_only_a_revealed_seat_and_badge():
+    hits = [
+        *board(seconds=0, button="4.14K"),
+        hit("4,137", 0.16, 0.25),
+        hit("800,000", 0.16, 0.398),
+    ]
+    screen = vision.classify(hits, seat_no=1)
+    assert (screen.phase, screen.displayed_bid, screen.seconds) == ("revealed", 4137, 0)
+    assert vision.classify(hits, seat_no=2).phase == "expired"
+    assert vision.classify(hits, seat_no=None).phase == "expired"
+    assert vision.classify([*hits, hit("确认出价", 0.685, 0.885)], seat_no=1).phase == "expired"
+    assert vision.classify(board(seconds=0), seat_no=1).phase == "expired"
+
+
+async def test_free_dividend_matches_twice_and_restores_original_hall(tmp_path, monkeypatch):
+    def pearl(assets):
+        return [
+            replace(h, text="当前：真珠场") if h.text.startswith("当前") else h
+            for h in wallet(hall(), assets)
+        ]
+
+    cards = [
+        hit("请选择一个拍卖场", 0.5, 0.85),
+        hit("海贝场", 0.24, 0.74),
+        hit("珊瑚场", 0.50, 0.74),
+        hit("真珠场", 0.76, 0.74),
+    ]
+    game = sea_game(
+        tmp_path,
+        monkeypatch,
+        pearl(1200000),
+        cards,
+        hall(),
+        FREE,
+        [*hall(), hit("匹配成功", 0.5, 0.5)],
+        board(),
+        PASS,
+        board(button="0"),
+        final_card(),
+        hall(),
+        FREE,
+        board(),
+        PASS,
+        final_card(assets=1219465, price=300008, value=105349, reward=19465),
+        wallet(hall(), 1219465),
+        cards,
+        pearl(1219465),
+    )
+    result = await run_sea(game, matches=2)
+    assert result.verified and result.details["matches"] == 2
+    assert result.details["restored_venue"] == "真珠场"
+    assert result.details["net_income"] == result.details["cash_change"] == 19465
+    assert not result.details["submitted"] and result.details["spent"] == 0
+    one = [(0.86, 0.92), (0.6, 0.66), (0.76, 0.93), (0.6, 0.66), (0.91, 0.93)]
+    assert [a.args for a in game.tap.await_args_list] == [
+        (0.91, 0.63),
+        (0.24, 0.74),
+        *one,
+        *one,
+        (0.91, 0.63),
+        (0.76, 0.74),
+    ]
+    game.browser.input.release.assert_awaited_once()
+
+
+async def test_low_bid_stops_after_first_and_checks_prior_receipt(tmp_path, monkeypatch):
+    game = sea_game(
+        tmp_path,
+        monkeypatch,
+        hall(),
+        FREE,
+        board(),
+        keypad(seconds=33),
+        keypad("8,000", seconds=27),
+        revealed(1, 8000),
+        board(number=2),
+        PASS,
+        final_card(price=23000),
+        hall(),
+    )
+    result = await run_sea(game, "bargain", 8000)
+    assert result.details["submitted"] and not result.details["spent"]
+    assert result.details["receipts"][0]["bids"] == [
+        dict(bid=8000, round_no=1, estimate=31000, verified=True)
+    ]
+    assert [a.args for a in game.tap.await_args_list].count((0.687, 0.885)) == 1
+
+
+async def test_progressive_turns_and_budget_stop_after_sale(tmp_path, monkeypatch):
+    game = sea_game(
+        tmp_path,
+        monkeypatch,
+        hall(),
+        FREE,
+        board(),
+        keypad(seconds=33),
+        keypad("18,000", seconds=27),
+        revealed(1, 18000),
+        board(number=2),
+        keypad(number=2, seconds=32),
+        keypad("20,000", number=2, seconds=24),
+        final_card(assets=1180000, price=20000, value=31000),
+        wallet(hall(), 1180000),
+    )
+    result = await run_sea(game, "progressive", 20000, 3)
+    assert result.details["matches"] == 1 and result.details["spent"] == 20000
+    assert result.details["cash_change"] == -20000 and result.details["net_income"] == 11000
+    assert result.details["inventory_value"] == 31000
+    assert [a.args for a in game.tap.await_args_list].count((0.687, 0.885)) == 2
+
+
+@pytest.mark.parametrize(
+    ("panels", "taps"),
+    [
+        ([modal("匹配成功后将扣除入场费5,000，是否继续？")], 1),
+        ([FREE, board(), modal("是否确认放弃？")], 3),
+        ([FREE, board(), [*PASS, hit("购买", 0.5, 0.3)]], 3),
+        ([FREE, board(), PASS, final_card(assets=1199999)], 4),
+        ([FREE, board(), PASS, final_card(), wallet(hall(), 1199000)], 5),
+    ],
+)
+async def test_uncertain_free_session_never_retries(tmp_path, monkeypatch, panels, taps):
+    game = sea_game(tmp_path, monkeypatch, hall(), *panels)
+    with pytest.raises(TaskError):
+        await run_sea(game, matches=3)
+    assert game.tap.await_count == taps
+    game.browser.input.release.assert_awaited_once()
+
+
+async def test_incorrect_echo_never_submits(tmp_path, monkeypatch):
+    game = sea_game(tmp_path, monkeypatch, hall(), FREE, board(), keypad(), keypad("80,000"))
+    with pytest.raises(TaskError, match="金额"):
+        await run_sea(game, "bargain", 8000)
+    assert (0.687, 0.885) not in [a.args for a in game.tap.await_args_list]
+
+
+async def test_bad_reveal_blocks_future_run_before_matching(tmp_path, monkeypatch):
+    game = sea_game(
+        tmp_path, monkeypatch, hall(), FREE, board(), keypad(), keypad("8,000"), revealed(1, 9000)
+    )
+    with pytest.raises(TaskError, match="揭价") as failure:
+        await run_sea(game, "bargain", 8000)
+    assert failure.value.details["committed"] == 8000
+    next_game = sea_game(tmp_path, monkeypatch, hall())
+    next_game.ctx.run_id = "new"
+    with pytest.raises(TaskError, match="未核对的报价"):
+        await run_sea(next_game)
+    next_game.tap.assert_not_awaited()
+
+
+def test_dividend_banner_with_settlement_text_never_authorizes_an_input():
+    intro = [hit("福利多多", 0.5, 0.45), hit("本局结算时，奖励金的获取倍率提升至30%。", 0.5, 0.54)]
+    assert vision.classify(intro).phase == "intro"
+    assert vision.classify([*intro, *board()]).phase == "settlement"
+    assert vision.classify([*intro, *final_card()]).phase == "settlement"
+
+
+@pytest.mark.parametrize(
+    ("mode", "prices"),
+    [
+        ("dividend", [0, 0, 0, 0]),
+        ("bargain", [70000, 0, 0, 0]),
+        ("progressive", [60000, 75000, 85000, 0]),
+    ],
+)
+def test_sea_policy_caps_and_never_reinvests_rewards(mode, prices):
+    from cloud_nte.game.modules.auction.strategy import Funds, sea_price
+
+    funds = Funds(150000, 100000, 0, 150000)
+    assert [sea_price(mode, n, 100000, funds) for n in range(1, 5)] == prices
+    assert sea_price(mode, 1, 100000, Funds(150000, 100000, 99500, 250000)) == 0
+    assert sea_price(mode, 1, 100000, Funds(150000, 100000, 50000, 250000)) <= 50000
+    assert sea_price(mode, 1, 100000, Funds(100000, 100000, 0, 6500)) <= 6000
+    assert sea_price(mode, 1, 0, funds) == 0
+    assert sea_price(mode, 1, 999999999, Funds(999999999, 999999999, 0, 999999999)) <= 999000
+
+
+async def test_no_foreign_bid_or_second_submission_after_missing_ack(tmp_path, monkeypatch):
+    game = sea_game(
+        tmp_path,
+        monkeypatch,
+        hall(),
+        FREE,
+        board(),
+        keypad(),
+        keypad("8,000"),
+        board(number=2),
+        final_card(price=18000),
+        hall(),
+    )
+    result = await run_sea(game, "progressive", 8000)
+    assert result.details["receipts"][0]["bids"][0]["verified"] is False
+    assert [a.args for a in game.tap.await_args_list].count((0.687, 0.885)) == 1
+
+
+async def test_replaying_a_finished_run_cannot_rematch(tmp_path, monkeypatch):
+    game = sea_game(tmp_path, monkeypatch, hall(), FREE, board(), PASS, final_card(), hall())
+    await run_sea(game)
+    replay = sea_game(tmp_path, monkeypatch, hall())
+    with pytest.raises(TaskError, match="本次运行已执行"):
+        await run_sea(replay)
+    replay.tap.assert_not_awaited()
+
+
+async def test_skip_only_once_and_record_final_numbers(tmp_path, monkeypatch):
+    animation = [*final_card(price=100000, value=146405)[:-2], hit("跳过动画", 0.755, 0.928)]
+    final = [*final_card(price=100000, value=159767), hit("跳过动画", 0.755, 0.928)]
+    game = sea_game(
+        tmp_path, monkeypatch, hall(), FREE, board(), PASS, animation, animation, final, hall()
+    )
+    result = await run_sea(game)
+    assert result.details["receipts"][0]["actual_value"] == 159767
+    assert [a.args for a in game.tap.await_args_list][-2:] == [(0.755, 0.928), (0.91, 0.93)]
+    log = tmp_path / "auction-history" / result.details["history_file"]
+    rows = [json.loads(line) for line in log.read_text().splitlines()]
+    assert [r["event"] for r in rows].count("skip_sent") == 1
+    assert rows[-1]["receipt"]["actual_value"] == 159767
+    assert any(r.get("round_no") == 1 and r.get("estimate") == 31000 for r in rows)
+
+
+async def test_skip_never_clicks_a_timed_exit_overlay_or_unstable_price(tmp_path, monkeypatch):
+    animation = [*final_card()[:-2], hit("跳过动画", 0.755, 0.928)]
+    a = vision.Sample(1, 1, "a", animation)
+    assert vision.can_skip_animation([a, replace(a, digest="b")])
+    for other in (
+        animation[:-1],
+        [*animation, hit("退出(50s)", 0.91, 0.93)],
+        [*animation, hit("确认购买", 0.5, 0.5)],
+        [*final_card(price=7777)[:-2], animation[-1]],
+    ):
+        assert not vision.can_skip_animation([a, replace(a, hits=other)])
+    game = sea_game(tmp_path, monkeypatch, hall(), FREE, board(seconds=8), final_card(), hall())
+    await run_sea(game, "bargain", 8000)
+    assert [a.args for a in game.tap.await_args_list] == [(0.86, 0.92), (0.6, 0.66), (0.91, 0.93)]
+
+
+def test_red_count_requires_both_edges_and_two_agreeing_frames():
+    np = pytest.importorskip("numpy")
+    from types import SimpleNamespace
+
+    from cloud_nte.game.modules.auction.evidence import visible_red, visible_red_origins
+
+    data = np.full((540, 960, 3), 20, dtype=np.uint8)
+    frame = SimpleNamespace(width=960, height=540, pixels=data)
+    assert visible_red_origins(frame) is None
+    data[108:189, 659:740] = (28, 14, 130)
+    data[192:217, 659:684] = (28, 14, 130)
+    data[116:126, 780:795] = (28, 14, 130)
+    origins = visible_red_origins(frame)
+    assert origins == ((0, 0), (0, 3))
+    a = vision.Sample(1, 1, "a", [], red_origins=origins)
+    assert visible_red([a, a]) == 2
+    assert visible_red([a, replace(a, red_origins=())]) is None
+
+
+def test_rivals_log_never_uses_rounded_or_unstable_rows():
+    hits = [
+        *revealed(1, 8000),
+        hit("100,000", 0.16, 0.25),
+        hit("30K", 0.16, 0.546),
+        hit("150,000", 0.16, 0.694),
+    ]
+    pair = [vision.Sample(1, 1, "a", hits, 2), vision.Sample(2, 2, "b", hits[:-1], 2)]
+    assert vision.revealed_rivals(pair, 2) == {"1": 100000}
+    assert vision.revealed_rivals(pair, 3) == {}
+    conflict = [replace(s, numbers={"seat_1": 900000}) for s in pair]
+    assert not vision.revealed_rivals(conflict, 2)
+    zero = [replace(s, hits=revealed(1, 8000), numbers={"seat_1": 0}) for s in pair]
+    assert vision.revealed_rivals(zero, 2) == {"1": 0}
+    assert vision.revealed_rivals([zero[0], replace(zero[1], numbers={})], 2) == {}
+    assert not vision.revealed_rivals([replace(s, numbers={"seat_1": 0}) for s in pair], 2)
+
+
+async def test_overlap_reveal_retains_only_consecutive_verified_frames(tmp_path, monkeypatch):
+    game = sea_game(
+        tmp_path,
+        monkeypatch,
+        hall(),
+        FREE,
+        board(),
+        keypad(),
+        keypad("8,000"),
+        board(button="8K"),
+        revealed(1, 8000),
+        board(number=2),
+        PASS,
+        final_card(price=23000),
+        hall(),
+    )
+    # Put both valid frames on opposite sides of a read_pair boundary.
+    rows = [hall(), FREE, board(), keypad(), keypad("8,000")]
+    game.texts.side_effect = [panel for panel in rows for _ in range(2)] + [
+        board(button="8K"),
+        revealed(1, 8000),
+        revealed(1, 8000),
+        [],
+        *[
+            panel
+            for panel in [board(number=2), PASS, final_card(price=23000), hall()]
+            for _ in range(2)
+        ],
+    ]
+    result = await run_sea(game, "bargain", 8000)
+    assert result.details["receipts"][0]["bids"][0]["verified"] is True
+    assert [a.args for a in game.tap.await_args_list].count((0.687, 0.885)) == 1

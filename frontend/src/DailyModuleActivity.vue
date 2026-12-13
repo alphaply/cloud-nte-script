@@ -37,6 +37,8 @@ const metricLabels: Record<string, string> = {
   settled_visible: '结算订单',
   matches: '已打场次',
   spent: '竞价总支出',
+  won_matches: '中标局数',
+  red_acquired: '获得红品',
   net_income: '竞价净收益',
   cash_change: '可用余额变化',
   inventory_value: '未出售藏品价值',

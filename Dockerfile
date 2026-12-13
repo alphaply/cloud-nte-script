@@ -28,6 +28,7 @@ COPY README.md ./
 RUN --mount=type=cache,target=/root/.cache/uv uv sync --frozen --extra vision --no-dev
 # Validate the installed models before a deployment mounts its persistent data volume.
 RUN .venv/bin/python -c "from cloud_nte.game.modules.overworld_v2.vision import yolo_vehicle_model_available; from cloud_nte.game.modules.stamina.weekly_reward import detector; assert yolo_vehicle_model_available(), 'missing or invalid bundled police vehicle model'; detector()"
+RUN .venv/bin/python -c "from cloud_nte.game.modules.auction.templates import descriptors; assert {'出价', '确认出价', 'regular', 'italic'} <= descriptors().keys(), 'missing auction descriptors'"
 COPY --from=web /web/dist ./frontend/dist
 # The Python Playwright driver runs in its own Node process. Pin the runtime
 # independently of its protocol package and the project's full Chrome binary.
@@ -36,7 +37,7 @@ COPY --chmod=755 packaging/docker/playwright-node.sh /opt/playwright/bin/driver-
 ENV PLAYWRIGHT_NODEJS_PATH=/opt/playwright/bin/driver-node
 RUN .venv/bin/playwright --version
 ARG BUILD_SHA=development
-ARG APP_VERSION=0.1.4.30
+ARG APP_VERSION=0.1.4.31
 ENV CLOUD_NTE_APP_VERSION=${APP_VERSION} CLOUD_NTE_BUILD_SHA=${BUILD_SHA} PYTHONFAULTHANDLER=1
 LABEL org.opencontainers.image.title="Cloud NTE" \
       org.opencontainers.image.version=${APP_VERSION} \

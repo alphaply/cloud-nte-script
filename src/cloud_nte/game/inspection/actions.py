@@ -134,39 +134,56 @@ async def pearl_entry(game, command):
     return {"entry_opened": True}
 
 
+def reload_auction():
+    """Reload dependencies before their consumers in the resident inspector."""
+    from importlib import import_module, reload
+
+    prefix = "cloud_nte.game.modules.auction."
+    for name in (
+        "config", "vision", "templates", "strategy", "ledger", "controls",
+        "evidence", "policy", "loadout", "sale", "task", "session",
+    ):
+        reload(import_module(prefix + name))
+    return import_module(prefix + "task")
+
+
 async def auction_observe(game, command):
-    from importlib import reload
-
-    from cloud_nte.game.modules.auction import task, vision
-    from cloud_nte.game.modules.auction.config import AuctionConfig
-
-    reload(vision)
-    settings = AuctionConfig.model_validate(command.get("auction", {}))
-    return await reload(task).observe(game, settings, save_trace=command.get("save_trace") is True)
+    task = reload_auction()
+    settings = task.AuctionConfig.model_validate(command.get("auction", {}))
+    return await task.observe(game, settings, save_trace=command.get("save_trace") is True)
 
 
 async def auction_diagnostic(game, command):
     from importlib import reload
 
     from cloud_nte.game.inspection import auction
-    from cloud_nte.game.modules.auction import task, vision
-
-    reload(vision)
-    reload(task)
+    reload_auction()
     module = reload(auction)
     handlers = {"auction_history": module.history, "auction_prefill": module.prefill}
     return await handlers[command["name"]](game, command)
 
 
-async def auction_lobby(game, command):
+async def auction_live(game, command):
     from dataclasses import asdict
     from importlib import reload
+    from types import SimpleNamespace
 
-    from cloud_nte.game.modules.auction import task, vision
+    task = reload_auction()
+    settings = task.AuctionConfig.model_validate(command["auction"])
+    if command.get("name") == "auction_unbid_settlement":
+        from cloud_nte.game.inspection import auction
+        return await reload(auction).unbid_settlement(game, command, settings)
+    if game.ctx.run_id == "inspection":
+        raise ValueError("实机竞拍需设置 record_batch 保存独立回执")
+    return asdict(await task.auction(game, SimpleNamespace(auction=settings)))
+
+
+async def auction_lobby(game, command):
+    from dataclasses import asdict
+
     from cloud_nte.planning.routine import RoutineConfig
 
-    reload(vision)
-    return asdict(await reload(task).auction(game, RoutineConfig()))
+    return asdict(await reload_auction().auction(game, RoutineConfig()))
 
 
 async def pearls(game, command):
@@ -1473,6 +1490,8 @@ HANDLERS = {
     "auction_prefill": auction_diagnostic,
     "auction_history": auction_diagnostic,
     "auction_lobby": auction_lobby,
+    "auction_live": auction_live,
+    "auction_unbid_settlement": auction_live,
     "pearls": pearls,
 }
 
@@ -1481,8 +1500,13 @@ async def dispatch(game, command):
     handler = HANDLERS.get(command.get("name"))
     if handler is None:
         raise ValueError("Unknown inspection action")
-    recording_prefix = {owner_benchmark: "owner_zero", weekly_recover_panel: "acceptance_weekly",
-                        gifts_acceptance: "gifts_full", volleyball_experience_probe: "volleyball_experience"}.get(handler)
+    recording_prefix = {
+        auction_live: "auction_live",
+        owner_benchmark: "owner_zero",
+        weekly_recover_panel: "acceptance_weekly",
+        gifts_acceptance: "gifts_full",
+        volleyball_experience_probe: "volleyball_experience",
+    }.get(handler)
     if recording_prefix and command.get("record_batch"):
         from record_game_video import record_game_round
 
@@ -1491,6 +1515,12 @@ async def dispatch(game, command):
         previous_id, game.ctx.run_id = game.ctx.run_id, name
         result = {}
         try:
+            if handler is auction_live and command.get("record_video") is False:
+                # Keep the unique run ID and per-game JSONL, without encoding
+                # hours of diagnostic video during repeated bid measurements.
+                game.ctx.log(f"竞拍逐场记录 · {name}")
+                result = await handler(game, command)
+                return result
             async with record_game_round(game, name, "game", output_root=archive,
                                          viewer=getattr(game.browser, "inspection_viewer", None), required=False):
                 result = await handler(game, command)

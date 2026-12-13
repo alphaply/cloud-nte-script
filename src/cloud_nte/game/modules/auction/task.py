@@ -3,67 +3,302 @@
 import asyncio
 import hashlib
 import json
+import re
 import time
 from dataclasses import asdict
 
-from cloud_nte.game.common.account_guard import stop_if_account_in_use
+from cloud_nte.game.common.account_guard import NOTICE_REGION, stop_if_account_in_use
 from cloud_nte.game.common.results import complete, skip
 from cloud_nte.game.common.visual import TextHit, normalized_text, pixel_roi
 from cloud_nte.game.modules.auction.config import HALLS, AuctionConfig
+from cloud_nte.game.modules.auction.evidence import (
+    board_grid,
+    empty_bottom,
+    quality_corners,
+    red_corners,
+)
 from cloud_nte.game.modules.auction.ledger import Entry, Ledger, require
+from cloud_nte.game.modules.auction.loadout import TOOLS, selected_tool_row
+from cloud_nte.game.modules.auction.sale import filters
 from cloud_nte.game.modules.auction.strategy import Decision, base_price
 from cloud_nte.game.modules.auction.submission import BidIO, Executor, Permission
-from cloud_nte.game.modules.auction.vision import Sample, classify_pair, highlighted_seat
+from cloud_nte.game.modules.auction.templates import (
+    board_lines,
+    card_numbers,
+    empty_range,
+    history_slashes,
+    hud,
+    keypad_lines,
+    reveal_lines,
+    seat_numbers,
+    tool_lines,
+)
+from cloud_nte.game.modules.auction.vision import (
+    Sample,
+    amount,
+    classify,
+    classify_pair,
+    highlighted_seat,
+    labelled_amount,
+)
 from cloud_nte.game.modules.daily.leisure import open_leisure
 from cloud_nte.game.modules.daily.pearls import TITLE
 from cloud_nte.runtime.browser import TaskError
 
 
 async def read_reward_line(game, frame, hits):
-    """The detector can omit a standalone zero. Re-read the entire labelled line."""
+    """Confirm a missing zero or a colon duplicated by overlapping OCR boxes."""
     words = [normalized_text(h.text) for h in hits]
-    if (
-        "竞拍结束" not in words
-        or words.count("奖励金获取:") != 1
-        or any(
-            0.36 < hit.x < 0.64 and 0.90 < hit.y < 0.97 and any(c.isdigit() for c in hit.text)
-            for hit in hits
-        )
-    ):
+    if "竞拍结束" not in words or not getattr(game, "vision", None):
+        return hits
+    line = sorted(
+        (
+            h
+            for h in hits
+            if 0.36 < h.x < 0.64
+            and 0.90 < h.y < 0.97
+            and ("奖励金获取" in h.text or any(c.isdigit() for c in h.text))
+        ),
+        key=lambda h: h.x,
+    )
+    if not 1 <= len(line) <= 2 or classify(hits).reward is not None:
+        return hits
+    original = re.fullmatch(
+        r"奖励金获取::?([0-9,]*)", "".join(normalized_text(h.text) for h in line)
+    )
+    if not original or min(h.score for h in line) < 0.85:
+        return hits
+    expected = amount(original[1] or "0", exact_digits=True)
+    if expected is None:
         return hits
     region = (800 / 1920, 991 / 1080, 312 / 1920, 43 / 1080)
     x, y, w, h = pixel_roi(region, frame.width, frame.height)
     text, score = await asyncio.to_thread(game.vision.text_line, frame.pixels[y : y + h, x : x + w])
-    if normalized_text(text) != "奖励金获取:0" or score < 0.94:
+    if normalized_text(text) != f"奖励金获取:{expected:,}" or score < 0.94:
         return hits
-    return [
+    return [h for h in hits if h not in line] + [
         TextHit(text, score, 0.5, 0.9375, region[2], region[3])
-        if word == "奖励金获取:" and 0.45 < hit.x < 0.52 and 0.91 < hit.y < 0.96
-        else hit
-        for hit, word in zip(hits, words)
     ]
 
 
-async def read_pair(game, *, save_trace=False):
+async def read_estimate(game, frame, hits):
+    """Repair a weak combined label only with an independent exact digit crop."""
+    if not getattr(game, "vision", None) or not any("竞拍第" in h.text for h in hits):
+        return hits
+    region = [h for h in hits if 0.77 < h.x < 0.97 and 0.13 < h.y < 0.185]
+    if len(region) != 1 or labelled_amount(region, "当前估价") is not None:
+        return hits
+    hit = region[0]
+    match = re.fullmatch(r"当前估价:([1-9]\d{0,2}(?:[,.]\d{3}){1,2})", normalized_text(hit.text))
+    if not match or hit.score < 0.82:
+        return hits
+    x, y, w, h = pixel_roi((0.847, 0.138, 0.107, 0.038), frame.width, frame.height)
+    raw, score = await asyncio.to_thread(game.vision.text_line, frame.pixels[y : y + h, x : x + w])
+    exact = amount(raw, exact_digits=True)
+    if not exact or score < 0.90 or f"{exact:,}" != match[1].replace(".", ","):
+        return hits
+    corrected = TextHit(f"当前估价:{exact:,}", 0.94, hit.x, hit.y, hit.width, hit.height)
+    return [corrected if h is hit else h for h in hits]
+
+
+def unchanged(frame, first, region):
+    import cv2
+
+    if (frame.width, frame.height) != (first.width, first.height):
+        return False
+    x, y, w, h = pixel_roi(region, frame.width, frame.height)
+    changed = cv2.absdiff(first.pixels[y : y + h, x : x + w], frame.pixels[y : y + h, x : x + w])
+    return (changed.max(axis=2) > 32).mean() <= 0.008
+
+
+async def watch_reveal(game, seat, own_bid):
+    """After a verified own reveal, watch the staggered gold rows briefly, with no input."""
+    import cv2
+
+    first = getattr(game, "current", None)
+    if (
+        first is None
+        or first.width < 960
+        or first.width * 9 != first.height * 16
+        or first.pixels is None
+    ):
+        return {}
+    previous = None
+    last = first
+    for _ in range(5):
+        await asyncio.sleep(0.16)
+        frame = await game.frame(fresh=True)
+        if (
+            not frame.video_frames
+            or frame.video_frames <= last.video_frames
+            or frame.captured_at <= last.captured_at
+            or frame.captured_at - first.captured_at > 5.5
+            or not unchanged(frame, first, NOTICE_REGION)
+            or not unchanged(frame, first, (0.432, 0.152, 0.105, 0.045))
+            or highlighted_seat(frame) != seat
+        ):
+            break
+        plane = cv2.resize(
+            cv2.cvtColor(frame.pixels, cv2.COLOR_BGR2GRAY), (960, 540), interpolation=cv2.INTER_AREA
+        )
+        values = seat_numbers(frame, plane)
+        if values.get(f"seat_{seat}") != own_bid:
+            break
+        if len(values) == 4 and values == previous and frame.data != last.data:
+            return {k.removeprefix("seat_"): v for k, v in values.items() if k != f"seat_{seat}"}
+        last, previous = frame, values
+    return {}
+
+
+def notice_lines(frame, vision):
+    """Keep the original pixels. Avoid scaling a narrow prompt to ~4000px wide."""
+    import cv2
+
+    x, y, w, h = pixel_roi(NOTICE_REGION, frame.width, frame.height)
+    strip = frame.pixels[y : y + h, x : x + w]
+    # RapidOCR scales the short edge up to the detector limit. Pad only the
+    # bottom so coordinates remain identical to the original notice crop.
+    padded = cv2.copyMakeBorder(strip, 0, max(0, min(736, w) - h), 0, 0, cv2.BORDER_CONSTANT)
+    result = vision.text(padded)
+    lines = []
+    for text, score, box in zip(result["texts"], result["scores"], result["boxes"]):
+        xs, ys = zip(*box)
+        lines.append(
+            TextHit(
+                text,
+                score,
+                (x + sum(xs) / len(xs)) / frame.width,
+                (y + sum(ys) / len(ys)) / frame.height,
+                (max(xs) - min(xs)) / frame.width,
+                (max(ys) - min(ys)) / frame.height,
+            )
+        )
+    return lines
+
+
+async def check_notice(game, frame, first):
+    """Never skip the account/transaction guard when narrowing the search area."""
+    if first is not None:
+        return True  # The region was checked and is unchanged on this frame.
+    notice = await asyncio.to_thread(notice_lines, frame, game.vision)
+    await stop_if_account_in_use(game, notice)
+    return not any(
+        re.search("断开|重连|网络|登录|下线|取消|确认|购买|兑换|出售|结算|超时|放弃", h.text)
+        for h in notice
+    )
+
+
+def can_crop(game, frame, first):
+    return (
+        getattr(game, "vision", None)
+        and frame.pixels is not None
+        and (first is None or unchanged(frame, first, NOTICE_REGION))
+    )
+
+
+async def keypad_texts(game, frame, first):
+    """Only trust a cropped filled amount when its independent glyphs agree."""
+    if not can_crop(game, frame, first):
+        return None
+    lines = await asyncio.to_thread(keypad_lines, frame, game.vision)
+    if not lines:
+        return None
+    lines = await asyncio.to_thread(empty_range, frame, lines, game.vision)
+    candidates, numbers = hud(frame, lines)
+    screen = classify(candidates, seat_no=highlighted_seat(frame))
+    if screen.phase != "cleared" and not (
+        screen.phase == "editing" and numbers.get("amount") == screen.entered
+    ):
+        return None
+    return candidates if await check_notice(game, frame, first) else None
+
+
+async def board_texts(game, frame, first, scene="board"):
+    """Limit recognition to controls and state needed at this step of the round."""
+    if not can_crop(game, frame, first):
+        return None
+    if scene == "instrument":
+        if selected_tool_row(frame) is None:
+            return None
+        lines = await asyncio.to_thread(tool_lines, frame, game.vision)
+        if not lines or any(h.text not in TOOLS for h in lines[6:]):
+            return None
+    else:
+        if scene == "effect":
+            lines = await asyncio.to_thread(board_lines, frame, game.vision, used=True)
+        else:
+            lines = await asyncio.to_thread(board_lines, frame, game.vision)
+        if not lines and scene == "reveal":
+            lines = await asyncio.to_thread(reveal_lines, frame, game.vision)
+        if not lines:
+            return None
+        lines, numbers = hud(frame, lines)
+        screen = classify(lines, seat_no=highlighted_seat(frame))
+        # A waiting row with no full amount cannot verify a bid. If the
+        # highlighted row is already amber, try full OCR for the receipt.
+        if screen.phase == "waiting" and numbers.get(f"seat_{screen.seat_no}"):
+            return None
+        if screen.phase != "bidding" and not (
+            scene == "reveal" and screen.phase in {"revealed", "waiting"}
+        ):
+            return None
+    if not await check_notice(game, frame, first):
+        return None
+    if scene == "effect":
+        # The post-use receipt is in the central list. Never infer consumption
+        # from a changed estimate or from the click itself.
+        lines += await game.texts((0.335, 0.218, 0.322, 0.604))
+    return lines
+
+
+async def read_pair(game, *, save_trace=False, keypad=False, scene=None):
     """Keep each OCR result with the exact capture used by the observer and replay."""
     samples = []
+    first_frame = None
     trace = []
     stamp = time.time_ns()
     for index in range(2):
         if index:
-            await asyncio.sleep(0.35)
+            await asyncio.sleep(max(0.05, 0.35 - (time.monotonic() - samples[-1].captured_at)))
         frame = await game.frame(fresh=True)
-        hits = await game.texts()
+        hits = None
+        if keypad:
+            hits = await keypad_texts(game, frame, first_frame)
+        elif scene in {"board", "instrument", "effect", "reveal"}:
+            hits = await board_texts(game, frame, first_frame, scene)
+        cropped = hits is not None
+        if hits is None:
+            hits = await game.texts()
+            if keypad and getattr(game, "vision", None):
+                hits = await asyncio.to_thread(empty_range, frame, hits, game.vision)
         await stop_if_account_in_use(game, hits)
+        hits = history_slashes(frame, hits)
         hits = await read_reward_line(game, frame, hits)
+        hits = await read_estimate(game, frame, hits)
+        hits, numbers = hud(frame, hits)
+        on_board = any("竞拍第" in h.text for h in hits)
+        card = any("竞拍结束" in h.text for h in hits)
+        if card and numbers and getattr(game, "vision", None):
+            hits = await asyncio.to_thread(card_numbers, frame, game.vision, hits, numbers)
+        covered = any(h.text in {"清空", "确认出价", "上轮出价"} for h in hits)
+        grid = board_grid(frame) if (card or on_board) and not covered else None
         sample = Sample(
             frame.video_frames,
             frame.captured_at,
             hashlib.sha256(frame.data).hexdigest(),
             hits,
-            highlighted_seat(frame) if any("竞拍第" in h.text for h in hits) else None,
+            highlighted_seat(frame) if on_board else None,
+            red_corners(grid),
+            numbers,
+            filters(frame) if any("出售价值" in h.text for h in hits) else None,
+            empty_bottom(grid) if card else False,
+            quality_corners(grid, "金") if on_board else None,
+            selected_tool_row(frame) if any("仪器列表" in h.text for h in hits) else None,
+            cropped=cropped,
         )
         samples.append(sample)
+        if not index:
+            first_frame = frame
         if save_trace:
             filename = await game.capture_evidence(
                 f"auction_{stamp}_{index}", required=True, frame=frame
@@ -185,15 +420,22 @@ async def run_admitted(game, entry: Entry, io: BidIO, permission: Permission):
 
 
 async def auction(game, config, *, entry=None, io=None, permission=Permission()):
-    """Only offline tests supply a verified driver. The stock UI ends at the hall."""
+    """Live hall sessions, read-only inspection, and the injected offline driver."""
     settings = config.auction
     if entry and io and settings.spend_limit and permission.ready:
         require(entry.limit == settings.spend_limit, "本次累计预算与账本不符")
         return await run_admitted(game, entry, io, permission)
     await game.frame(fresh=True)
-    if await game.map_ready():
+    world = await game.map_ready()
+    if world or (
+        hasattr(game, "find") and await game.find("环期赏令", (0.7, 0.2, 0.28, 0.5), score=0.9)
+    ):
         await open_leisure(game, "即刻落槌")
         await game.wait_text("即刻落槌", TITLE)
+    if settings.mode != "observe":
+        from cloud_nte.game.modules.auction.session import run_session
+
+        return await run_session(game, settings)
     details = await observe(game, settings)
     screen = details["observation"]
     if screen["phase"] != "lobby":

@@ -2,6 +2,7 @@
 
 import json
 import sqlite3
+import time
 from contextlib import closing, contextmanager
 from dataclasses import asdict, dataclass
 from pathlib import Path
@@ -382,3 +383,227 @@ class Ledger:
             }
             row.update(status="settled", held=0)
             return state["settlement"]
+
+
+class SessionBook:
+    """Local run and admission ordinals, never presented as server match IDs."""
+
+    def __init__(self, ctx):
+        require(
+            ctx.expected_uid and ctx.run_id and ctx.artifact_dir, "缺少账号、运行标识或持久目录"
+        )
+        self.path = ctx.artifact_dir.parent / "auction.sqlite3"
+        self.key = (ctx.expected_uid, ctx.run_id)
+
+    @contextmanager
+    def write(self):
+        try:
+            with closing(sqlite3.connect(self.path, timeout=1)) as db, db:
+                db.execute("BEGIN IMMEDIATE")
+                yield db
+        except sqlite3.Error as exc:
+            raise TaskError(
+                "auction_unconfirmed", "本次运行已执行或竞拍账本不可用，停止匹配"
+            ) from exc
+
+    def begin(self):
+        with self.write() as db:
+            db.execute("""CREATE TABLE IF NOT EXISTS sea_runs (
+                account TEXT, run_id TEXT, PRIMARY KEY(account,run_id))""")
+            db.execute("""CREATE TABLE IF NOT EXISTS sea_turns (
+                account TEXT, run_id TEXT, ordinal INTEGER, turn INTEGER, amount INTEGER,
+                PRIMARY KEY(account,run_id,ordinal,turn))""")
+            db.execute("""CREATE TABLE IF NOT EXISTS sea_games (
+                account TEXT, run_id TEXT, ordinal INTEGER, opening INTEGER,
+                pending INTEGER NOT NULL DEFAULT 0, receipt TEXT,
+                PRIMARY KEY(account,run_id,ordinal))""")
+            db.execute("""CREATE UNIQUE INDEX IF NOT EXISTS active_sea_bid
+                       ON sea_games(account) WHERE pending > 0""")
+            db.execute("""CREATE TABLE IF NOT EXISTS auction_actions (
+                account TEXT, run_id TEXT, ordinal INTEGER, action TEXT, amount INTEGER,
+                created REAL NOT NULL, PRIMARY KEY(account,run_id,ordinal,action))""")
+            db.execute("""CREATE TABLE IF NOT EXISTS auction_pending (
+                account TEXT PRIMARY KEY, run_id TEXT, ordinal INTEGER, phase TEXT,
+                opening INTEGER, evidence TEXT)""")
+            # Restrict weekly reports to their time range before decoding receipts.
+            db.execute("""CREATE INDEX IF NOT EXISTS auction_by_end
+                       ON sea_games(account, json_extract(receipt,'$.ended'))
+                       WHERE receipt IS NOT NULL""")
+            if db.execute(
+                "SELECT 1 FROM sqlite_master WHERE type='table' AND name='matches'"
+            ).fetchone():
+                require(
+                    not db.execute(
+                        "SELECT 1 FROM matches WHERE account=? AND closed=0", self.key[:1]
+                    ).fetchone(),
+                    "存在未核对的旧局",
+                )
+            require(
+                not db.execute(
+                    "SELECT 1 FROM sea_games WHERE account=? AND pending>0", self.key[:1]
+                ).fetchone(),
+                "存在未核对的报价，停止匹配",
+            )
+            require(
+                not db.execute(
+                    "SELECT 1 FROM auction_pending WHERE account=?", self.key[:1]
+                ).fetchone(),
+                "上次竞拍的扣款、仪器或出售还未核对，停止匹配",
+            )
+            db.execute("INSERT INTO sea_runs VALUES (?,?)", self.key)
+
+    def action(self, index, phase, assets, amount, **evidence):
+        """Persist before any new paid action. Do not repeat uncertain attempts."""
+        with self.write() as db:
+            db.execute(
+                "INSERT INTO auction_actions VALUES (?,?,?,?,?,?)",
+                (*self.key, index, phase, amount, time.time()),
+            )
+            result = db.execute(
+                """INSERT INTO auction_pending VALUES (?,?,?,?,?,?)
+                ON CONFLICT(account) DO UPDATE SET phase=excluded.phase, evidence=excluded.evidence
+                WHERE run_id=excluded.run_id AND ordinal=excluded.ordinal""",
+                (
+                    *self.key,
+                    index,
+                    phase,
+                    assets,
+                    json.dumps({"amount": amount, **evidence}, ensure_ascii=False),
+                ),
+            )
+            require(result.rowcount == 1, "另一局扣款未核实")
+
+    def reconcile_refill(self, index, *, assets, price, used):
+        """Reconcile an interrupted pre-match refill against the same kit and wallet."""
+        with self.write() as db:
+            key = (*self.key, index)
+            row = db.execute(
+                """SELECT opening,evidence FROM auction_pending
+                WHERE account=? AND run_id=? AND ordinal=? AND phase='refill'""",
+                key,
+            ).fetchone()
+            require(row, "没有待复核的补全请求")
+            before, intent = row[0], json.loads(row[1])
+            debit = before - assets
+            cancelled = debit == 0 and used and intent == {"amount": price, "items": list(used)}
+            filled = not used and not price and debit == intent["amount"] > 0
+            require(
+                (cancelled or filled)
+                and not db.execute(
+                    "SELECT 1 FROM sea_games WHERE account=? AND run_id=? AND ordinal=?", key
+                ).fetchone(),
+                "补全前后余额、库存或场次不符",
+            )
+            result = db.execute(
+                """UPDATE auction_actions SET action=?, amount=?
+                WHERE account=? AND run_id=? AND ordinal=? AND action='refill' AND amount=?""",
+                (
+                    "refill_verified" if filled else "refill_cancelled",
+                    debit,
+                    *key,
+                    intent["amount"],
+                ),
+            )
+            require(result.rowcount == 1, "没有对应的补全请求")
+            db.execute(
+                "DELETE FROM auction_pending WHERE account=? AND run_id=? AND ordinal=?", key
+            )
+            return debit
+
+    def admit(self, index, assets, fee=0):
+        with self.write() as db:
+            if index > 1:
+                require(
+                    db.execute(
+                        """SELECT 1 FROM sea_games WHERE account=? AND run_id=?
+                              AND ordinal=? AND receipt IS NOT NULL""",
+                        (*self.key, index - 1),
+                    ).fetchone(),
+                    "上一局尚未核对",
+                )
+            db.execute(
+                "INSERT INTO sea_games (account,run_id,ordinal,opening,pending) VALUES (?,?,?,?,?)",
+                (*self.key, index, assets, fee),
+            )
+
+    def reserve(self, index, turn, amount):
+        """Only after verified admission or a new eligible round with a prior receipt."""
+        with self.write() as db:
+            result = db.execute(
+                """UPDATE sea_games SET pending=? WHERE account=?
+                         AND run_id=? AND ordinal=? AND receipt IS NULL AND opening>=?""",
+                (amount, *self.key, index, amount),
+            )
+            require(result.rowcount == 1, "未确认可用的入场记录")
+            db.execute("INSERT INTO sea_turns VALUES (?,?,?,?,?)", (*self.key, index, turn, amount))
+
+    def pending_unbid(self):
+        """Snapshot a supervised diagnostic match. Never reissue a payment on recovery."""
+        with self.write() as db:
+            return self._unbid(db)
+
+    def _unbid(self, db):
+        pending = db.execute(
+            """SELECT p.ordinal,p.opening,p.phase,p.evidence,g.opening FROM auction_pending p
+               JOIN sea_games g USING(account,run_id,ordinal)
+               WHERE p.account=? AND p.run_id=? AND p.phase IN ('admission','instrument_1')
+               AND g.receipt IS NULL AND NOT EXISTS(
+                 SELECT 1 FROM sea_turns t WHERE t.account=p.account
+                 AND t.run_id=p.run_id AND t.ordinal=p.ordinal
+               )""",
+            self.key,
+        ).fetchone()
+        require(pending, "没有对应的未报价入场记录")
+        index, opening, phase, evidence, lobby = pending
+        actions = dict(
+            db.execute(
+                "SELECT action, amount FROM auction_actions WHERE account=? AND run_id=? AND ordinal=?",
+                (*self.key, index),
+            )
+        )
+        require(
+            actions.keys() <= {"refill", "admission", "instrument_1"}
+            and "admission" in actions
+            and phase in actions
+            and (phase == "instrument_1") == ("instrument_1" in actions)
+            and opening - actions.get("refill", 0) == lobby,
+            "待核账记录包含其他操作或余额不符",
+        )
+        return index, opening, actions, json.loads(evidence)
+
+    def close(self, index, receipt, *, recovery=None):
+        with self.write() as db:
+            if recovery is not None:
+                require(
+                    recovery[0] == index and self._unbid(db) == recovery and not receipt["paid"],
+                    "核账期间出现新的报价或操作，停止结算",
+                )
+            result = db.execute(
+                """UPDATE sea_games SET receipt=?, pending=0
+                WHERE account=? AND run_id=? AND ordinal=? AND receipt IS NULL""",
+                (json.dumps(receipt, ensure_ascii=False), *self.key, index),
+            )
+            require(result.rowcount == 1, "结算无法对应本次入场")
+            db.execute(
+                "DELETE FROM auction_pending WHERE account=? AND run_id=? AND ordinal=?",
+                (*self.key, index),
+            )
+            db.execute(
+                "DELETE FROM auction_actions WHERE account=? AND run_id=? AND ordinal=?",
+                (*self.key, index),
+            )
+            db.execute(
+                "DELETE FROM sea_turns WHERE account=? AND run_id=? AND ordinal=?",
+                (*self.key, index),
+            )
+
+    def recent(self, limit=500):
+        with closing(sqlite3.connect(self.path, timeout=2)) as db:
+            return [
+                json.loads(row[0])
+                for row in db.execute(
+                    """SELECT receipt FROM sea_games WHERE account=? AND receipt IS NOT NULL
+                ORDER BY rowid DESC LIMIT ?""",
+                    (self.key[0], limit),
+                )
+            ]

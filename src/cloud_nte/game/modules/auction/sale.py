@@ -1,0 +1,202 @@
+"""Keep reds on the post-auction board only. Never open the account warehouse."""
+
+import re
+
+from cloud_nte.game.common.visual import normalized_text
+from cloud_nte.game.modules.auction.evidence import board_grid, red_corners, visible_red
+from cloud_nte.game.modules.auction.ledger import require
+from cloud_nte.game.modules.auction.vision import _number, unique_hit
+
+SELECTORS = (681, 728, 776, 823, 871, 918)
+SELL = (0.865, 0.822, 0.061, 0.051)
+EXIT = (0.85, 0.89, 0.12, 0.075)
+EXIT_LABEL = r"退出\((\d+)[s秒]\)"
+NONRED = (True, True, True, True, True, False)
+
+
+def filters(frame):
+    """CN settlement dots are white, green, blue, violet, gold, red in order."""
+    if frame.pixels is None or frame.width < 960 or frame.width * 9 != frame.height * 16:
+        return None
+    import cv2
+    import numpy as np
+
+    image = cv2.resize(frame.pixels, (960, 540), interpolation=cv2.INTER_AREA)
+    hsv = cv2.cvtColor(image[391:416], cv2.COLOR_BGR2HSV)
+    outer = np.add.outer(np.arange(-12, 13) ** 2, np.arange(-12, 13) ** 2)
+    state = []
+    for x, limits in zip(SELECTORS, (None, (65, 92), (94, 119), (124, 157), (6, 25), (170, 6))):
+        tile = hsv[:, x - 12 : x + 13]
+        hue, sat, val = cv2.split(tile)
+        if limits:
+            start, end = limits
+            color = (hue >= start) & (hue <= end) if start < end else (hue >= start) | (hue <= end)
+            color &= (sat > 95) & (val > 115)
+        else:
+            color = (sat < 45) & (val > 125)
+        if np.count_nonzero(color & (outer <= 16)) < 32:
+            return None
+        # Only the pink annulus indicates selection. Exclude both the coloured
+        # centre and a hover highlight. An ambiguous red control vetoes sale.
+        rim = (outer >= 49) & (outer <= 110)
+        pink = rim & (hue > 149) & (hue < 177) & (sat > 66) & (val > 137)
+        if pink.sum() < 7 and (rim & (val > 137)).sum() < 22:
+            state.append(False)
+        elif min(pink[:12].sum(), pink[13:].sum(), pink[:, :12].sum(), pink[:, 13:].sum()) > 27:
+            state.append(True)
+        else:
+            return None
+    return tuple(state)
+
+
+def exit_seconds(pair):
+    times = []
+    for sample in pair:
+        button = unique_hit(sample.hits, EXIT, EXIT_LABEL, minimum=0.90)
+        require(button, "未核对限时退出")
+        times.append(int(re.fullmatch(EXIT_LABEL, normalized_text(button.text))[1]))
+    require(times[0] >= times[1] > 8, "退出倒计时不足或回跳")
+    return times[1]
+
+
+def selection(pair, end):
+    cells = []
+    for sample in pair:
+        hits = sample.hits
+        flags = sample.filters
+        require(flags is not None and not flags[-1], "红品未确认处于保留状态")
+        require(
+            unique_hit(hits, (0.04, 0.12, 0.13, 0.08), "竞拍结束")
+            and unique_hit(hits, (0.67, 0.78, 0.14, 0.07), "出售价值")
+            and unique_hit(hits, SELL, "一键出售")
+            and _number(hits, (0.048, 0.48, 0.15, 0.055)) == end.sale_price
+            and _number(hits, (0.24, 0.48, 0.15, 0.055)) == end.actual_value,
+            "未核对本局出售页面，不操作仓库",
+        )
+        cells.append((flags, _number(hits, (0.766, 0.785, 0.122, 0.055))))
+    require(cells[0] == cells[1], "出售筛选或报价不稳定")
+    require(exit_seconds(pair) >= 22, "结算剩余时间不足，保留本局全部藏品")
+    return cells[0]
+
+
+def stitch(grid, window):
+    """Confirm overlap by image content. Scroll position and notch size are not constant."""
+    import cv2
+    import numpy as np
+
+    if window is None or grid is None:
+        return None
+    tail = grid[-281:]
+    if window.shape != tail.shape:
+        return None
+    # A uniform black area or a repeated row cannot anchor a seam.
+    band = window[5:93, 5:-5]
+    if band.std() < 14:
+        return None
+    scores = cv2.matchTemplate(tail[5:, 5:-5], band, cv2.TM_CCOEFF_NORMED).flatten()
+    offset = int(scores.argmax())
+    if scores[offset] < 0.82 or offset < 8:
+        return None
+    if any(score > scores[offset] - 0.06 and abs(i - offset) > 5 for i, score in enumerate(scores)):
+        return None
+    return np.concatenate((grid[:-6], window[-offset - 6 :]), axis=0)
+
+
+async def count_red(session, end, pair):
+    reds = visible_red(pair)
+    require(reds is not None, "未能核对第一屏红品数")
+    if all(s.full_grid for s in pair):
+        return reds, pair
+    grid = board_grid(session.game.current)
+    stagnant = False
+    for _ in range(6):
+        # The CN client moves about 15 px per notch, leaving half a window
+        # for matching. Verify the actual overlap instead of assuming it.
+        # Keeping the pointer over a collectible opens a full-screen
+        # description. Leave the grid before reading the next window.
+        await session.game.scroll(
+            1320, x=0.97, y=0.36, settle=0.04, hover_settle=0.12, notch_interval=0.055
+        )
+        await session.controls.leave_card()
+        card, pair = await session.read()
+        if card.phase in {"unknown", "settlement"} and card.sale_price is None:
+            card, pair = await session.read()
+        require(card == end, "滚动后结算卡发生变化")
+        selection(pair, end)
+        window = board_grid(session.game.current)
+        joined = stitch(grid, window)
+        if joined is None and grid is not None and window is not None and not stagnant:
+            import cv2
+
+            if cv2.absdiff(grid[-281:], window).mean() < 5 and not all(s.full_grid for s in pair):
+                # No movement at all. One repeat is safe while still on
+                # this exact card. Never count the unchanged screen twice.
+                stagnant = True
+                continue
+        require(joined is not None, "未核对跨屏重叠区域，未重复累计红品")
+        grid = joined
+        if all(s.full_grid for s in pair):
+            known = red_corners(grid)
+            require(known is not None and len(known) >= reds, "跨屏红品识别冲突")
+            return len(known), pair
+    require(False, "未确认整仓末尾")
+
+
+async def keep_red(session, end, pair):
+    """Only reachable from a won bid whose precise debit was reconciled."""
+    initial = selection(pair, end)
+    reds, pair = await count_red(session, end, pair)
+    flags, sold = selection(pair, end)
+    require((flags, sold) == initial, "滚动期间筛选或出售金额变化，保留全部藏品")
+    for i, x in enumerate(SELECTORS[:-1]):
+        if flags[i]:
+            continue
+        await session.controls.tap(x / 960, 404 / 540, settle=0.35)
+        _, pair = await session.read()
+        next_flags, total = selection(pair, end)
+        require(
+            next_flags == (*flags[:i], True, *flags[i + 1 :])
+            and total is not None
+            and total >= (sold or 0),
+            "非红品质勾选未核实",
+        )
+        flags, sold = next_flags, total
+    require(
+        flags == NONRED
+        and sold is not None
+        and 0 < sold <= end.actual_value
+        and (sold < end.actual_value if reds else sold == end.actual_value),
+        "待出售金额与保留红品不符",
+    )
+    session.book.action(session.log.index, "sale", end.assets, sold, reds=reds)
+    session.log.write("sale_intent", sold=sold, reds=reds)
+    # selection() verified the two labels below the icon. The icon itself
+    # is the clickable area on the CN client.
+    await session.controls.tap(860 / 960, 440 / 540, settle=1.35)
+    _, popup = await session.read()
+    require(
+        all(
+            unique_hit(s.hits, (0.42, 0.40, 0.16, 0.07), "获得物品")
+            and _number(s.hits, (0.45, 0.55, 0.11, 0.066)) == sold
+            and unique_hit(s.hits, (0.38, 0.84, 0.24, 0.09), "点击空白区域关闭")
+            for s in popup
+        ),
+        "无法核对出售回款，禁止重复出售",
+    )
+    await session.controls.tap(0.5, 0.76)
+    after, pair = await session.read()
+    if after.phase == "unknown":
+        after, pair = await session.read()
+    require(
+        after.phase == "settlement"
+        and after.sale_price == end.sale_price
+        and after.actual_value == end.actual_value
+        and after.assets == end.assets + sold
+        and all(s.filters == (False,) * 6 for s in pair),
+        "出售后未能核对本局余额和筛选，不再出售",
+    )
+    exit_seconds(pair)
+    session.report(f"出售本局非红藏品 +{sold:,}，保留红品 {reds} 件")
+    await session.controls.button(pair, EXIT, EXIT_LABEL, minimum=0.90)
+    hall, pair = await session.lobby(venue=session.venue, assets=end.assets + sold, attempts=10)
+    return hall, pair, {"sold": sold, "red_total": reds, "red_acquired": reds}

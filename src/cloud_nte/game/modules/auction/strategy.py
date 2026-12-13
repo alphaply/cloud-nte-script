@@ -57,7 +57,7 @@ class Fact:
     seen_at: float
     source: str
     quality: str
-    kind: Literal["item", "count", "mean", "total", "rare_count"]
+    kind: Literal["item", "count", "mean", "total", "rare_count", "cells"]
     value: int
     position: str = ""
     basis: Literal["adjusted", "catalogue", "unknown"] = "adjusted"
@@ -194,7 +194,7 @@ def proven_value(view: Snapshot) -> tuple[int, str, tuple[str, ...]]:
         if f.quality not in ("白", "绿", "蓝", "紫", "金", "红"):
             continue  # Grey/unknown and incomplete outlines add no speculative premium.
         group = groups.setdefault(f.quality, {})
-        if f.kind == "count":
+        if f.kind in ("count", "cells"):
             data = f.value
         else:
             if f.unit != view.match.currency or f.basis not in ("catalogue", "adjusted"):
@@ -207,7 +207,7 @@ def proven_value(view: Snapshot) -> tuple[int, str, tuple[str, ...]]:
             item = f.quality, data[0]
             if not f.position or positions.setdefault(f.position, item) != item:
                 raise ValueError("同一位置的品质或价格不一致")
-        elif f.kind in ("count", "mean", "total"):
+        elif f.kind in ("count", "mean", "total", "cells"):
             if group.setdefault(f.kind, data) != data:
                 raise ValueError("同一品质的数量或金额冲突")
         else:
@@ -219,18 +219,28 @@ def proven_value(view: Snapshot) -> tuple[int, str, tuple[str, ...]]:
     for quality, group in groups.items():
         items = [v for q, v in positions.values() if q == quality]
         n = group.get("count")
+        if (
+            "cells" in group
+            and n is not None
+            and (n > group["cells"] or (not n and group["cells"]))
+        ):
+            raise ValueError("藏品件数与占格冲突")
         if n is not None and n < len(items):
             raise ValueError("已知藏品多于总件数")
+        # A positive mean proves the group is non-empty, even when its
+        # population is hidden. Only an exact count provides an upper bound.
+        minimum = max(len(items), int(group.get("mean", (0,))[0] > 0 or group.get("total", 0) > 0))
+        if n is not None and n < minimum:
+            raise ValueError("零件数与金额冲突")
         if quality in ("紫", "金", "红"):
-            rare_min += n if n is not None else len(items)
+            rare_min += n if n is not None else minimum
         low = sum(items)
         high = low if n == len(items) else MAX_AMOUNT
-        if "mean" in group and n is not None:
+        if "mean" in group:
             mean, factor = group["mean"]
-            if not n:
-                raise ValueError("零件数与均价冲突")
-            low = max(low, n * mean)
-            high = min(high, n * (mean + factor) - factor)
+            low = max(low, (minimum if n is None else n) * mean)
+            if n:
+                high = min(high, n * (mean + factor) - factor)
         if "total" in group:
             total = group["total"]
             low, high = max(low, total), min(high, total)
@@ -402,3 +412,28 @@ def decide(
         bid=offer,
         **common,
     )
+
+
+# These are conservative policy limits, not inferred probabilities of winning.
+SEA_RATES = {"dividend": (), "bargain": (70,), "progressive": (60, 75, 85)}
+
+
+def sea_price(mode: str, round_no: int, estimate: int, funds: Funds) -> int:
+    """Quote only whole thousands so the K badge can corroborate the integer."""
+    rates = SEA_RATES.get(mode, ())
+    if (
+        type(round_no) is not int
+        or not 1 <= round_no <= len(rates)
+        or not money(
+            estimate,
+            funds.starting,
+            funds.limit,
+            funds.spent,
+            funds.balance,
+            funds.committed,
+            funds.reserve,
+        )
+    ):
+        return 0
+    cap = min(estimate * rates[round_no - 1] // 100, funds.available(), 999_000)
+    return max(0, cap // 1000 * 1000)

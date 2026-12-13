@@ -177,6 +177,12 @@ def test_stale_frames_and_clock_or_round_changes_do_not_confirm():
         {"spend_limit": 10**9},
         {"venue": "未知"},
         {"mode": "auto"},
+        {"mode": "bargain"},
+        {"mode": "progressive", "spend_limit": 999},
+        {"mode": "dividend", "spend_limit": 1},
+        {"max_matches": True},
+        {"max_matches": 0},
+        {"max_matches": 11},
         {"auto_sell": True},
     ],
 )
@@ -196,7 +202,19 @@ def test_catalog_weekly_and_immediate_instances_preserve_existing_pearls(client,
     defaults = AuctionConfig().model_dump()
     assert week["module_defaults"]["auction"]["auction"] == defaults
     draft = {k: week[k] for k in ("revision", "timezone", "module_defaults")}
-    assert defaults == {"spend_limit": 0}
+    assert defaults == {
+        "mode": "observe",
+        "max_matches": 1,
+        "spend_limit": 0,
+        "run_by": "matches",
+        "minutes": 30,
+        "venue": None,
+        "assistant": "auto",
+        "instruments": "off",
+        "red_target": None,
+        "balance_floor": None,
+        "balance_goal": None,
+    }
     assert AuctionConfig(spend_limit=None).spend_limit is None
     settings = {"spend_limit": 60000}
     module = {"kind": "auction", "params": {"auction": settings}}
@@ -211,11 +229,14 @@ def test_catalog_weekly_and_immediate_instances_preserve_existing_pearls(client,
     ]
     assert client.put(path, json=draft).status_code == 200
     saved = client.get(path).json()["slots"][0]["modules"]
-    assert saved[0]["params"]["auction"] == settings
+    assert saved[0]["params"]["auction"] == {**defaults, **settings}
     assert saved[1]["params"] == {}
     acc = SimpleNamespace(routine_config={}, week_settings={})
     plan = run_once_plan(acc, [module], 300)
-    assert module_config(plan.defaults, plan.modules[0]).auction.model_dump() == settings
+    assert module_config(plan.defaults, plan.modules[0]).auction.model_dump() == {
+        **defaults,
+        **settings,
+    }
 
 
 async def test_diagnostic_trace_roundtrips_no_navigation_or_charge(monkeypatch, tmp_path):

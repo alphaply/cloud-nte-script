@@ -1,27 +1,176 @@
-"""Supervised auction diagnostics. No matching, confirmation or withdrawal."""
+"""Supervised auction diagnostics and reconciliation. No matching or rebidding."""
 
-import asyncio
-import time
 from dataclasses import asdict
 
 from cloud_nte.game.modules.auction.config import AuctionConfig
+from cloud_nte.game.modules.auction.controls import Controls, fill_price, paired_button
 from cloud_nte.game.modules.auction.ledger import require
 from cloud_nte.game.modules.auction.strategy import base_price
 from cloud_nte.game.modules.auction.task import observe, read_pair
-from cloud_nte.game.modules.auction.vision import unique_hit
 from cloud_nte.runtime.browser import TaskError
 
-MAX_FRAME_AGE = 6
 MAX_PREFILL = 10_000
 
 
-def paired_button(pair, region, label):
-    a, b = (unique_hit(sample.hits, region, label) for sample in pair)
+def history_result(details, venue, started, stopped, balance):
+    """Only reconcile the newest row of this venue on the CN server clock."""
+    from datetime import datetime, timedelta, timezone
+    from types import SimpleNamespace
+
+    records = details["observation"]["records"]
+    require(records and details["lobby_restored"] and details["venue"] == venue, "未核对会场和历史")
+
+    def timestamp(row):
+        local = datetime.strptime(row["record_time"], "%Y-%m-%d %H:%M:%S")
+        return local.replace(tzinfo=timezone(timedelta(hours=8))).timestamp()
+
+    match = records[0]
+    when = timestamp(match)
     require(
-        a and b and abs(a.x - b.x) < 0.01 and abs(a.y - b.y) < 0.01, f"未确认稳定的「{label}」入口"
+        match["venue"] == venue
+        and started - 3 <= when <= started + 420
+        and all(timestamp(r) < started - 3 for r in records[1:]),
+        "最新竞拍历史无法唯一对应中断的对局",
     )
-    require(0 <= time.monotonic() - pair[-1].captured_at < MAX_FRAME_AGE, "控件画面过期")
-    return b
+    value, price, reward = (match[k] for k in ("actual_value", "highest_bid", "reported_income"))
+    aborted = match["outcome"] == "退出竞拍"
+    if aborted:
+        require(value is None and price is None and reward is None, "退出竞拍的历史数据不完整")
+        reward = 0
+    else:
+        require(
+            match["outcome"] == "竞拍失败"
+            and value
+            and price
+            and reward is not None
+            and reward >= 0,
+            "未核实未中标的历史收益",
+        )
+    require(details["assets"] == balance + reward, "历史收益与余额不符，保留待核账记录")
+    end = SimpleNamespace(
+        assets=details["assets"], reward=reward, actual_value=value, sale_price=price
+    )
+    return end, max(when, stopped), aborted
+
+
+async def unbid_settlement(game, command, settings):
+    """Supervised reconciliation only. No bids, purchases, refills or resales."""
+    import json
+    import time
+    from types import SimpleNamespace
+
+    from cloud_nte.game.modules.auction.loadout import TOOLS, reconcile_consumption
+    from cloud_nte.game.modules.auction.session import AuctionSession
+
+    run_id = command["previous_run"]
+    require(run_id.startswith("auction_live_") and run_id[13:].isdigit(), "未指定诊断局")
+    previous, game.ctx.run_id = game.ctx.run_id, run_id
+    try:
+        session = AuctionSession(game, settings)
+        recovery = session.book.pending_unbid()
+        index, opening, actions, evidence = recovery
+        session.refill = actions.get("refill", 0)
+        require(actions["admission"] == session.ticket, "门票与原会场不符")
+        starts = [json.loads(line) for line in session.log.path.read_text().splitlines()]
+        require(
+            len(starts) == 1
+            and starts[0]["event"] == "start"
+            and starts[0]["settings"] == settings.model_dump(),
+            "诊断设置与原局不符",
+        )
+        session.log.begin_match(index)
+        rows = [json.loads(line) for line in session.log.path.read_text().splitlines()]
+        require(
+            all(
+                r["match_index"] == index
+                and r["mode"] == settings.mode
+                and r["event"] not in ("closed", "bid_intent", "bid_sent", "sale_intent")
+                for r in rows
+            ),
+            "原局已结算或有其他操作，不得重放",
+        )
+        require(
+            [r["cost"] for r in rows if r["event"] == "refill"]
+            == ([session.refill] if session.refill else []),
+            "原局补全记录不符",
+        )
+        admissions = [r for r in rows if r["event"] == "admission"]
+        require(len(admissions) == 1, "没有唯一入场记录")
+        start = admissions[0]
+        started = start["recorded_at"]
+        require(
+            start["venue"] == session.venue
+            and start["entry_fee"] == session.ticket
+            and start["assets"] == opening - session.refill,
+            "入场记录不符",
+        )
+        panels = [r for r in rows if r.get("phase") in ("bidding", "waiting") and r.get("round_no")]
+        require(
+            panels
+            and panels[0]["phase"] == "bidding"
+            and panels[0]["round_no"] == 1
+            and panels[0]["assets"] == start["assets"] - session.ticket,
+            "未核实首轮扣费",
+        )
+        source = SimpleNamespace(**panels[0])
+        session.spent = session.ticket + session.refill
+        session.animation_skipped = any(r["event"] == "skip_sent" for r in rows)
+        session.log.field = source.field
+        for entry in panels:
+            turn = session.log.rounds.setdefault(entry["round_no"], {})
+            turn.update(
+                {k: entry.get(k) for k in ("round_no", "estimate", "visible_red", "visible_gold")}
+            )
+            turn["reason"] = "未报价，中断后核账"
+        if "instrument_1" in actions:
+            name = evidence["instrument"]
+            require(
+                settings.instruments in {"stock", "refill"}
+                and TOOLS.get(name) == actions["instrument_1"]
+                and [r["name"] for r in rows if r["event"] == "instrument_intent"] == [name],
+                "未核实首轮仪器",
+            )
+            session.pending_tool = (name, 1)
+
+        if command.get("from_history") is True:
+            stopped = rows[-1]
+            require(
+                stopped["event"] == "stopped"
+                and stopped["committed"] == 0
+                and 0 < stopped["recorded_at"] - started < 420,
+                "中断时间或未提交状态未核实",
+            )
+            details = await history(game, command)
+            end, ended, aborted = history_result(
+                details, session.venue, started, stopped["recorded_at"], source.assets
+            )
+            hall, pair = await session.lobby(venue=session.venue, assets=end.assets)
+            result = (hall, pair, end, None, {"red_total": None, "aborted": aborted})
+        else:
+            require(0 < time.time() - started < 420, "超出原局时限，请核对竞拍历史")
+            cards = [r for r in rows if r.get("phase") == "settlement" and r.get("sale_price")]
+            if cards:
+                end = SimpleNamespace(**cards[-1])
+                require(
+                    end.reward is not None and end.assets == source.assets + end.reward,
+                    "未核对入场费和分红",
+                )
+                hall, pair = await session.lobby(venue=session.venue, assets=end.assets)
+                result = (hall, pair, end, end.visible_red, {"red_total": None})
+            else:
+                result = await session.settle(source)
+            ended = time.time()
+        if session.pending_tool:
+            hall, pair = await reconcile_consumption(session, result[0], result[1])
+            result = (hall, pair, *result[2:])
+        now = time.monotonic() - (ended - rows[0]["recorded_at"])
+        session.close_match(
+            index, opening, source, [], result, now, recovered_at=ended, recovery=recovery
+        )
+        return session.receipts[0]
+    finally:
+        game.ctx.run_id = previous
+        await game.browser.input.release()
 
 
 async def history(game, command):
@@ -53,92 +202,26 @@ async def history(game, command):
     return dict(details, venue=lobby.venue, assets=lobby.assets, lobby_restored=True)
 
 
-def digit_center(digit: str) -> tuple[float, float]:
-    # Only the left three columns. Use single digits, never 2x or a previous bid.
-    row, column = divmod(int(digit) - 1, 3) if digit != "0" else (3, 0)
-    return (0.240, 0.327, 0.414)[column], (0.535, 0.654, 0.773, 0.891)[row]
-
-
 async def prefill(game, command):
     limit = AuctionConfig.model_validate(command.get("auction", {})).spend_limit
     require(limit and limit > 0, "需明确本次试填上限，未操作")
     traces = []
-    last_frame = previous = None
-    last_input_frame = 0
-    deadline = None
+    controls = Controls(game)
 
-    async def read(phase):
-        nonlocal last_frame, previous, deadline
+    async def read():
         screen, samples, path = await read_pair(game, save_trace=True)
         traces.append(path.name)
-        require(
-            screen.phase == phase
-            and screen.round_no == 1
-            and screen.assets
-            and screen.estimate
-            and screen.seat_no is not None,
-            f"未核对首轮试填阶段 {phase}，当前画面 {screen.phase}。{screen.reason}",
-        )
-        if last_frame:
-            require(
-                samples[0].video_frames > max(last_frame.video_frames, last_input_frame)
-                and samples[0].captured_at > last_frame.captured_at
-                and samples[0].digest != last_frame.digest
-                and screen.seconds <= previous.seconds
-                and (screen.assets, screen.estimate, screen.seat_no)
-                == (previous.assets, previous.estimate, previous.seat_no),
-                "试填过程中画面、时间或金额不一致",
-            )
-        last_frame, previous = samples[-1], screen
-        expires = last_frame.captured_at + screen.seconds - 4
-        deadline = min(deadline, expires) if deadline is not None else expires
+        controls.accept(samples)
         return screen, samples
 
-    async def tap(x, y, *, remaining, settle):
-        nonlocal last_input_frame
-        cutoff = min(last_frame.captured_at + MAX_FRAME_AGE, deadline - remaining)
-        require(
-            last_frame.captured_at <= time.monotonic() < cutoff,
-            "试填画面过期或剩余时间不足，不再操作",
-        )
-        try:
-            # The browser can lose its video between OCR and locating the canvas.
-            # Bound the whole input including the locator wait. Never retry a tap.
-            async with asyncio.timeout(cutoff - time.monotonic()):
-                await game.checkpoint()
-                require(
-                    game.last_video
-                    and game.last_video[1] > max(last_frame.video_frames, last_input_frame),
-                    "视频未推进，停止试填",
-                )
-                last_input_frame = game.last_video[1]
-                await game.tap(x, y, settle=settle)
-        except TimeoutError as exc:
-            raise TaskError("auction_unconfirmed", "试填输入超时，停止操作") from exc
-
     try:
-        board, pair = await read("bidding")
-        require(board.lot and board.field, "未核对实机拍品和场地")
-        button = paired_button(pair, (0.85, 0.90, 0.12, 0.065), "出价")
-        value = min(limit, MAX_PREFILL, board.assets, base_price(board.estimate))
-        require(value > 0, "无正数试填金额")
-        await tap(button.x, button.y, remaining=16, settle=0.55)
-        _, pair = await read("cleared")
-        for sample in pair:
-            require(
-                unique_hit(sample.hits, (0.295, 0.50, 0.06, 0.08), "2")
-                and unique_hit(sample.hits, (0.295, 0.85, 0.06, 0.08), "00")
-                and unique_hit(sample.hits, (0.37, 0.85, 0.08, 0.08), "0000"),
-                "未确认数字键盘布局",
-            )
-        for digit in str(value):
-            await tap(*digit_center(digit), remaining=8, settle=0.12)
-        echo, _ = await read("editing")
+        board, pair = await read()
         require(
-            echo.entered == value
-            and time.monotonic() < min(deadline, last_frame.captured_at + MAX_FRAME_AGE),
-            "试填金额或剩余时间未核对",
+            board.phase == "bidding" and board.round_no == 1 and board.assets and board.estimate,
+            f"未确认首轮试填画面。{board.reason}",
         )
+        value = min(limit, MAX_PREFILL, board.assets, base_price(board.estimate))
+        echo, _, _ = await fill_price(controls, read, board, pair, value)
         result = {"observation": asdict(echo), "submitted": False, "traces": traces}
         game.ctx.log(f"首轮试填 {value:,}，两帧回读一致，未提交。请核对当前回合和倒计时")
         return result

@@ -5,9 +5,11 @@ import json
 from dataclasses import asdict
 from pathlib import Path
 from statistics import mean
+from types import SimpleNamespace
 
 from cloud_nte.game.common.visual import TextHit
-from cloud_nte.game.modules.auction.config import VERSION
+from cloud_nte.game.modules.auction.config import LIVE_MODES, VERSION, AuctionConfig
+from cloud_nte.game.modules.auction.policy import fixed_offer, ruleset_for
 from cloud_nte.game.modules.auction.rules import net_result, resolve
 from cloud_nte.game.modules.auction.strategy import Funds, History, Match, Snapshot, decide
 from cloud_nte.game.modules.auction.vision import Sample, classify_pair
@@ -24,6 +26,8 @@ def replay_trace(path: Path) -> dict:
             row["digest"],
             [TextHit(**hit) for hit in row["hits"]],
             row.get("seat_no"),
+            row.get("red_origins"),
+            row.get("numbers"),
         )
         for row in data
     ]
@@ -162,15 +166,176 @@ def benchmark():
     return report
 
 
+def replay_receipts(rows: list[dict]) -> dict:
+    """Evaluate an observed prefix only. Never synthesize a win from a changed offer."""
+    errors, turns = [], []
+    changed = incomplete = 0
+    for index, row in enumerate(sorted(rows, key=lambda r: r["ended"]), 1):
+        if row.get("mode") not in LIVE_MODES or row.get("version") != VERSION or row.get("aborted"):
+            continue
+        settings = AuctionConfig(mode=row["mode"], venue=row["venue"], assistant=row["assistant"])
+        bids = []
+        for turn in row["rounds"]:
+            number = turn["round_no"]
+            if (
+                turn.get("planned") is None
+                or turn.get("available") is None
+                or number != len(bids) + 1
+            ):
+                incomplete += 1
+                break
+            # The effective cap already includes the wallet, ticket, refill,
+            # previous gross charges and cash floor as observed before input.
+            board = SimpleNamespace(
+                round_no=number,
+                estimate=turn["estimate"],
+                field=row["field"],
+                lot=row["lot"],
+                assets=turn["available"],
+                seat_no=1,
+                seconds=1,
+            )
+            offer = fixed_offer(
+                settings,
+                board,
+                reds=turn.get("visible_red"),
+                gold=turn.get("visible_gold"),
+                history=bids,
+                instruments=turn.get("instrument_cost", 0),
+                starting=board.assets,
+                spent=0,
+            )
+            turns.append(
+                {
+                    "match": index,
+                    "ruleset": ruleset_for(settings),
+                    "round": number,
+                    "observed_plan": turn["planned"],
+                    "replay_plan": offer.amount,
+                    "estimate": offer.value,
+                    "rival": offer.rival,
+                    "target": offer.target,
+                    "ceiling": offer.ceiling,
+                    "within_budget": 0 <= offer.amount <= offer.ceiling <= board.assets,
+                }
+            )
+            # Use the outcome only for scoring. Opposing bids only become
+            # visible to the next decision after this round is reproduced.
+            if row.get("actual_value") is not None:
+                errors.append(abs(offer.value - row["actual_value"]))
+            if offer.amount != turn["planned"]:
+                changed += 1
+                break
+            if not offer.amount or not turn.get("verified") or turn.get("bid") != offer.amount:
+                break
+            bids.append(turn)
+    return {
+        "rulesets": sorted({t["ruleset"] for t in turns}),
+        "evaluated_rounds": len(turns),
+        "changed_matches": changed,
+        "incomplete_prefixes": incomplete,
+        "over_budget": sum(not t["within_budget"] for t in turns),
+        "mean_absolute_error": round(mean(errors)) if errors else None,
+        "rounds": turns,
+    }
+
+
+def enrich_turns(row, events):
+    """Use the original pre-submit cap, never infer it from a post-match wallet."""
+    from cloud_nte.game.modules.auction.loadout import TOOLS
+
+    if any(
+        e.get("match_index") != row["match_index"]
+        or e.get("mode") != row["mode"]
+        or e.get("version") != row["version"]
+        for e in events
+    ):
+        return
+    decisions, instruments = {}, {}
+    turns = {t["round_no"]: t for t in row["rounds"]}
+    for event in events:
+        kind = event["event"]
+        if kind in {"closed", "stopped"}:
+            break
+        number = event.get("round_no")
+        if number not in turns:
+            continue
+        turn = turns[number]
+        if kind == "instrument_intent" and number not in decisions:
+            if event["name"] not in TOOLS:
+                return
+            instruments[number] = TOOLS[event["name"]]
+        if (
+            kind == "decision"
+            and event["estimate"] == turn.get("estimate")
+            and event["amount"] == turn.get("planned")
+        ):
+            decisions[number] = sum(instruments.values())
+        if (
+            kind == "bid_intent"
+            and number in decisions
+            and event["estimate"] == turn.get("estimate")
+            and event["bid"] == turn.get("planned")
+            and event.get("remaining", 0) >= event["bid"]
+        ):
+            turn.setdefault("available", event["remaining"])
+            turn.setdefault("instrument_cost", decisions[number])
+
+
+def replay_ledger(path, uid, history=None):
+    import hashlib
+    import sqlite3
+    from contextlib import closing
+
+    rows = []
+    with closing(sqlite3.connect(path.resolve().as_uri() + "?mode=ro", uri=True)) as db:
+        if not uid:
+            accounts = db.execute(
+                "SELECT DISTINCT account FROM sea_games WHERE receipt IS NOT NULL LIMIT 2"
+            ).fetchall()
+            if len(accounts) != 1:
+                raise ValueError("账本未唯一对应一个账号，请指定 --uid")
+            uid = accounts[0][0]
+        for run, index, raw in db.execute(
+            "SELECT run_id,ordinal,receipt FROM sea_games WHERE account=? AND receipt IS NOT NULL",
+            (uid,),
+        ):
+            row = json.loads(raw)
+            if not row.get("ended"):
+                continue
+            if (
+                history
+                and row["mode"] in LIVE_MODES
+                and any(t.get("available") is None for t in row["rounds"])
+            ):
+                key = hashlib.sha256(f"{uid}/{run}".encode()).hexdigest()[:24]
+                log = history / f"{key}-{index:04d}.jsonl"
+                if log.is_file() and row["match_index"] == index:
+                    enrich_turns(row, [json.loads(line) for line in log.read_text().splitlines()])
+            rows.append(row)
+    return replay_receipts(rows)
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     source = parser.add_mutually_exclusive_group(required=True)
     source.add_argument("--synthetic", action="store_true", help="复算两组各 85 条合成路径")
     source.add_argument("--trace", type=Path, help="诊断台保存的本地双帧 OCR JSON")
+    source.add_argument("--ledger", type=Path, help="按时间回放已核账局，报价变化后不推算后续回合")
+    parser.add_argument("--uid", help="账本有多个账号时指定其中一个")
+    parser.add_argument(
+        "--history", type=Path, help="可选的诊断目录，用于补读旧记录的报价前可用金额"
+    )
     args = parser.parse_args()
+    if args.history and not args.ledger:
+        parser.error("--history 需与 --ledger 一起使用")
+    if args.ledger:
+        result = replay_ledger(args.ledger, args.uid, args.history)
+    else:
+        result = benchmark() if args.synthetic else replay_trace(args.trace)
     print(
         json.dumps(
-            benchmark() if args.synthetic else replay_trace(args.trace),
+            result,
             ensure_ascii=False,
             indent=2,
         )

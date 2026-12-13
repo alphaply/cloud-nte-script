@@ -120,7 +120,7 @@ def module_activity(db, account, summary, config):
     event = RunEvent.details
     metrics = {
         "pearls": ("pearls_claimed",), "coffee": ("observed_pending",),
-        "auction": ("matches", "spent", "net_income", "cash_change", "inventory_value"),
+        "auction": ("matches", "won_matches", "red_acquired", "spent", "net_income", "cash_change", "inventory_value"),
         "courier": ("dispatched", "settled_visible"),
         "volleyball": ("matches",), "activity_rewards": ("reward_batches",),
     }
@@ -160,7 +160,7 @@ def module_activity(db, account, summary, config):
         counts[status] = counts.get(status, 0) + 1
         if status == "succeeded" and verified:
             if kind == "auction":
-                # One admitted match per run, even if another module restores the receipt.
+                # The auction step aggregates all its matches. Do not count a restored receipt twice.
                 if run_id in settled_auctions:
                     continue
                 settled_auctions.add(run_id)

@@ -106,7 +106,7 @@ describe('每周计划', ()=>{
     const module = {...createSlot(week,1).modules[0], kind:'auction', params:{
       auction:{spend_limit:125000},
     }}
-    expect(moduleSummary(module)).toBe('仅观察 · 本次支出上限 125,000 金贝铢')
+    expect(moduleSummary(module)).toBe('仅观察 · 不支出')
     for (const spend_limit of [0, null]) {
       expect(moduleSummary({...module,params:{auction:{spend_limit}}})).toBe('仅观察 · 不支出')
     }

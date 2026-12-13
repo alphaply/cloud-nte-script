@@ -1,0 +1,240 @@
+<script setup lang="ts">
+import { computed } from 'vue'
+import { NCheckbox, NInputNumber, NRadioButton, NRadioGroup, NSelect } from 'naive-ui'
+import { auctionModes, biddingMode, changeAuctionMode, type AuctionSettings } from './auction'
+
+const config = defineModel<AuctionSettings>({ required: true })
+const paid = computed(() => biddingMode(config.value?.mode))
+const pearl = computed(() => paid.value && config.value.venue !== '珊瑚场')
+const fee = computed(() => (config.value?.venue === '珊瑚场' ? 5000 : 20000))
+const legacy = computed(() => ['bargain', 'progressive'].includes(config.value?.mode || ''))
+const goals = computed(
+  () => config.value?.red_target || config.value?.balance_floor != null || config.value?.balance_goal,
+)
+const venues = [
+  { value: '真珠场', label: '真珠场 · 门票 20,000' },
+  { value: '珊瑚场', label: '珊瑚场 · 门票 5,000' },
+]
+const helpers = computed(() => [
+  { value: 'auto', label: '自动 · ' + (config.value.mode === 'red' ? '哈尼娅' : '小吱') },
+  { value: '小吱', label: '小吱' },
+  { value: '哈尼娅', label: '哈尼娅' },
+])
+const tools = [
+  { value: 'off', label: '关闭' },
+  { value: 'stock', label: '仅用库存' },
+  { value: 'refill', label: '使用并按需补全' },
+]
+type LimitKey = 'balance_floor' | 'balance_goal' | 'red_target' | 'spend_limit'
+const limits: {
+  key: LimitKey
+  label: string
+  initial: number
+  min: number
+  max?: number
+  paid?: boolean
+}[] = [
+  { key: 'red_target', label: '获得红品达到（件）', initial: 5, min: 1, max: 9999, paid: true },
+  { key: 'balance_floor', label: '余额低于或等于', initial: 10000000, min: 0 },
+  { key: 'balance_goal', label: '余额高于或等于', initial: 50000000, min: 1 },
+  { key: 'spend_limit', label: '累计支出上限', initial: 3000000, min: 1, paid: true },
+]
+function toggleLimit(key: LimitKey, value: number | null) {
+  config.value[key] = value
+}
+</script>
+<template>
+  <div class="auction-settings">
+    <label
+      >挂机目标
+      <NSelect
+        :value="config?.mode ?? 'observe'"
+        :options="auctionModes"
+        @update:value="(mode) => (config = changeAuctionMode(mode, config))"
+      />
+    </label>
+    <p v-if="!config?.mode || config.mode === 'observe'">只查看会场、资产和门票，不匹配。</p>
+    <template v-else-if="legacy">
+      <p>旧版海贝场计划会沿用原有规则。选择新的挂机目标后，可使用新的竞拍策略。</p>
+      <label
+        >最多局数<NInputNumber v-model:value="config.max_matches" :min="1" :max="10" :precision="0"
+      /></label>
+      <label
+        >累计支出上限<NInputNumber
+          v-model:value="config.spend_limit"
+          :min="1000"
+          :max="999999999"
+          :precision="0"
+      /></label>
+    </template>
+    <template v-else>
+      <div class="how-long">
+        <NRadioGroup v-model:value="config.run_by" size="small">
+          <NRadioButton value="matches">按局数</NRadioButton>
+          <NRadioButton value="time">按时长</NRadioButton>
+          <NRadioButton value="goal">按目标</NRadioButton>
+        </NRadioGroup>
+        <NInputNumber
+          v-if="config.run_by === 'time'"
+          v-model:value="config.minutes"
+          :min="1"
+          :max="420"
+          :precision="0"
+        >
+          <template #suffix>分钟</template>
+        </NInputNumber>
+        <NInputNumber
+          v-else-if="config.run_by !== 'goal'"
+          v-model:value="config.max_matches"
+          :min="1"
+          :max="999"
+          :precision="0"
+        >
+          <template #suffix>局</template>
+        </NInputNumber>
+      </div>
+      <p v-if="config.run_by === 'time' || config.run_by === 'goal'">
+        还受整个清单的最长用时和云游戏时长限制。任务剩余不足 6 分钟时不再匹配。
+      </p>
+      <p v-if="config.mode === 'dividend'">
+        只进免费的海贝场，首轮放弃后等分红。对手盈利时可能没有奖励。
+      </p>
+      <p v-else>
+        {{ config.venue || '真珠场' }} ·
+        <template v-if="pearl"
+          >按回合和{{ config.mode === 'red' ? '已见红品数' : '可售价值' }}分档。</template
+        >
+        {{
+          config.mode === 'red' ? '优先竞得红品，余额可能下降' : '以变现后增加金贝铢为目标'
+        }}。自动卖出本局金色及以下藏品，保留红品。
+      </p>
+      <details :open="config.run_by === 'goal' || !!goals || !!config.spend_limit">
+        <summary>高级设置与提前停止</summary>
+        <p v-if="paid">
+          前四轮需超过第二高价的 2、1.6、1.3、1.1 倍，第五轮价高者得。
+          上轮三席对手报价都核实后才参考最高价。预算和余额下限始终生效。
+        </p>
+        <p v-if="pearl">
+          {{
+            config.mode === 'red'
+              ? '未见红时，前五轮分别参考 56、73、85、88、90 万。已见红品分一件、两件、三件以上三档加价。'
+              : '前五轮分别参考 35、42、48、50、52 万。留存红品不计入可售价值。'
+          }}
+          参考价和估值报价取较高者，再扣门票和耗材。参考价可能高于实际价值。
+        </p>
+        <p v-else-if="paid">
+          {{
+            config.mode === 'red'
+              ? '见红后最多加价 5%，封顶 10 万，再扣门票和耗材。'
+              : '按可变现估值的 90% 扣除门票和耗材，前两轮可小额试价。'
+          }}
+        </p>
+        <div v-if="paid" class="option-grid">
+          <label>竞拍会场<NSelect v-model:value="config.venue" :options="venues" /></label>
+          <label>竞拍帮手<NSelect v-model:value="config.assistant" :options="helpers" /></label>
+          <label>仪器<NSelect v-model:value="config.instruments" :options="tools" /></label>
+        </div>
+        <p v-if="paid && config.instruments !== 'off'">
+          适用于已装备的「超级品鉴仪器组」，按需使用超级品鉴或超级鉴定仪器。{{
+            config.instruments === 'refill'
+              ? '缺少所需仪器时会用金贝铢补全整组。'
+              : '库存用完后继续无仪器竞拍。'
+          }}
+        </p>
+        <p>任一条件达到后停止匹配。余额以大厅的金贝铢为准，已入场会先完成本局。</p>
+        <div
+          v-for="limit in limits.filter((item) => !item.paid || paid)"
+          :key="limit.key"
+          class="limit-row"
+        >
+          <NCheckbox
+            :checked="config[limit.key] != null"
+            @update:checked="(enabled) => toggleLimit(limit.key, enabled ? limit.initial : null)"
+            >{{ limit.label }}</NCheckbox
+          >
+          <NInputNumber
+            v-if="config[limit.key] != null"
+            :value="config[limit.key]"
+            :min="limit.key === 'spend_limit' ? fee + 1 : limit.min"
+            :max="limit.max || 999999999"
+            :precision="0"
+            :show-button="false"
+            :placeholder="limit.key === 'red_target' ? '件数' : '金贝铢'"
+            @update:value="(val) => toggleLimit(limit.key, val)"
+          />
+        </div>
+        <p v-if="config.run_by === 'goal' && !goals" class="note">请至少选择一个红品或余额目标。</p>
+        <p v-if="(config.balance_floor ?? 0) >= (config.balance_goal ?? Infinity)" class="note">
+          余额上限需要高于下限。
+        </p>
+        <p v-if="paid && config.spend_limit != null && config.spend_limit <= fee" class="note">
+          累计支出上限要高于当前门票。
+        </p>
+      </details>
+      <p class="risk">
+        <template v-if="paid"
+          >每局门票 {{ fee.toLocaleString('zh-CN') }} 金贝铢，{{
+            config.spend_limit == null
+              ? '未设累计支出上限'
+              : '本次累计支出上限 ' + config.spend_limit.toLocaleString('zh-CN')
+          }}。门票、中标和补全都会实际扣款，竞拍可能亏损。</template
+        >自动挂机有账号处罚风险。
+      </p>
+    </template>
+  </div>
+</template>
+<style scoped>
+.auction-settings {
+  display: grid;
+  gap: 12px;
+  min-width: 0;
+}
+label {
+  display: grid;
+  gap: 6px;
+  min-width: 0;
+}
+p {
+  margin: 0;
+  color: var(--muted);
+  font-size: 13px;
+  line-height: 1.65;
+}
+.how-long,
+.limit-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  justify-content: space-between;
+  flex-wrap: wrap;
+}
+.how-long .n-input-number,
+.limit-row .n-input-number {
+  min-width: 112px;
+  max-width: 154px;
+  flex: 1;
+}
+details {
+  border-top: 1px solid var(--border);
+  padding-top: 10px;
+}
+summary {
+  cursor: pointer;
+  font-size: 14px;
+  font-weight: 600;
+}
+details[open] > :not(summary) {
+  margin-top: 10px;
+}
+.option-grid {
+  display: grid;
+  gap: 10px;
+  grid-template-columns: repeat(auto-fit, minmax(158px, 1fr));
+}
+.note {
+  color: var(--warning, #b57519);
+}
+.risk {
+  font-size: 12px;
+}
+</style>

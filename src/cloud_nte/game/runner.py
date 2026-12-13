@@ -446,7 +446,7 @@ async def run_game(ctx, params, operation, *, recover_detention=False, sample_st
     phase = None
     inputs_released = False
     try:
-        async with asyncio.timeout(budget):
+        async with asyncio.timeout(budget) as running:
             await site.enter_game(min(params.queue_timeout_seconds, budget), ctx.log, ctx.emit)
             stage = "enter_world"
             if recover_detention:
@@ -455,6 +455,7 @@ async def run_game(ctx, params, operation, *, recover_detention=False, sample_st
                 entry_scene = await enter_world(ctx)
             stage = "execute_task"
             game = VisualGame(ctx)
+            game.session_deadline = running.when()
             if entry_scene == "detention":
                 from cloud_nte.game.modules.overworld_v2.detention import leave_detention
 

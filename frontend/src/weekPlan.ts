@@ -1,3 +1,4 @@
+import { auctionSummary } from './auction'
 import type { Routine } from './api'
 import { cloneData, instanceId, type ModuleInstance, type ModuleDefinition } from './plans'
 import { days } from './schedule'
@@ -132,10 +133,7 @@ export function moduleSummary(module: ModuleInstance, definition?: ModuleDefinit
       return [h.team_slot ? `第 ${h.team_slot} 队` : '当前队伍',
         h.route==='C'?'路线 C · 1 号残虹点按 G · 3 号薄荷跑图 · 1、4 号战斗':'路线 B · 1 号翳避战 · 3 号薄荷跑图 · 4 号早雾战斗', h.max_rounds===null?'持续连跑':`${h.max_rounds??1} 轮`].join(' · ')
     }
-    case 'auction': {
-      const limit = p.auction?.spend_limit
-      return limit ? `仅观察 · 本次支出上限 ${limit.toLocaleString('zh-CN')} 金贝铢` : '仅观察 · 不支出'
-    }
+    case 'auction': return auctionSummary(p.auction)
     case 'city_vitality': return `${p.city.stage_name} · 最多 ${p.city.max_rounds} 轮`
     case 'volleyball': {
       const v = p.volleyball ?? {}

@@ -38,6 +38,23 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/accounts/{account_id}/auction-analysis": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Auction Analysis */
+        get: operations["auction_analysis_api_v1_accounts__account_id__auction_analysis_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/accounts/{account_id}/police-teams": {
         parameters: {
             query?: never;
@@ -1151,6 +1168,48 @@ export interface components {
         };
         /** AuctionConfig */
         AuctionConfig: {
+            /**
+             * Mode
+             * @default observe
+             * @enum {string}
+             */
+            mode: "observe" | "dividend" | "profit" | "red" | "bargain" | "progressive";
+            /**
+             * Run By
+             * @default matches
+             * @enum {string}
+             */
+            run_by: "matches" | "time" | "goal";
+            /**
+             * Max Matches
+             * @default 1
+             */
+            max_matches: number;
+            /**
+             * Minutes
+             * @default 30
+             */
+            minutes: number;
+            /** Venue */
+            venue?: ("海贝场" | "珊瑚场" | "真珠场") | null;
+            /**
+             * Assistant
+             * @default auto
+             * @enum {string}
+             */
+            assistant: "auto" | "小吱" | "哈尼娅";
+            /**
+             * Instruments
+             * @default off
+             * @enum {string}
+             */
+            instruments: "off" | "stock" | "refill";
+            /** Red Target */
+            red_target?: number | null;
+            /** Balance Floor */
+            balance_floor?: number | null;
+            /** Balance Goal */
+            balance_goal?: number | null;
             /**
              * Spend Limit
              * @default 0
@@ -2536,6 +2595,41 @@ export interface operations {
     volleyball_players_api_v1_accounts__account_id__volleyball_players_get: {
         parameters: {
             query?: never;
+            header?: never;
+            path: {
+                account_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": unknown;
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    auction_analysis_api_v1_accounts__account_id__auction_analysis_get: {
+        parameters: {
+            query: {
+                start: number;
+                end: number;
+                mode?: ("dividend" | "profit" | "red") | null;
+            };
             header?: never;
             path: {
                 account_id: string;
