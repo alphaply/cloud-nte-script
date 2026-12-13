@@ -434,8 +434,11 @@ class FrameSource:
             or clip["y"] + clip["height"] > viewport["clientHeight"]
         ):
             return None
+        # Chrome can clip the bottom of an offset fixed canvas when it resizes
+        # the capture surface to the clip size. Keep the viewport checks above
+        # and use Playwright's document clipping mode for offset captures.
         result = await self._capture_cdp.send("Page.captureScreenshot", {
-            "format": "png", "captureBeyondViewport": False, "optimizeForSpeed": True,
+            "format": "png", "captureBeyondViewport": bool(clip["x"] or clip["y"]), "optimizeForSpeed": True,
             "clip": {**clip, "scale": 1},
         })
         data = base64.b64decode(result["data"])
