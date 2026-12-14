@@ -7,6 +7,7 @@ import { auctionModes, redPolicyLabel } from './auction'
 type Group = {
   ruleset?: string
   red_policy?: string | null
+  red_sell_below?: number | null
   venue: string
   mode: string
   assistant?: string
@@ -23,6 +24,8 @@ type Group = {
   win_rate: number | null
   active_rate: number | null
   cash: number
+  individual_red_count: number
+  individual_red_amount: number
   sold_with_red: number
   kept_red: number
   return_credit: number
@@ -75,6 +78,7 @@ type Turn = {
 type Recent = {
   ruleset?: string
   red_policy?: string | null
+  red_sell_below?: number | null
   ended: number
   venue: string
   mode: string
@@ -94,6 +98,9 @@ type Recent = {
   manual_sale?: boolean
   reconciled?: boolean
   sale_policy?: string
+  red_sold_values?: number[]
+  red_checked_values?: number[]
+  red_check?: 'protected' | 'high' | 'unverified' | 'low' | null
   red_value?: number
   history_verified?: boolean
   aborted?: boolean
@@ -110,6 +117,7 @@ type Recent = {
   refill: number
 }
 type Data = {
+  warehouse_sales?: { count: number; credit: number; recent: { name: string; price: number; ended: number }[] }
   storage_warning?: { ended: number; credit: number; version: string } | null
   summary: Group
   groups: Group[]
@@ -164,7 +172,7 @@ async function confirmStorage() {
   }
 }
 const mode = ref('')
-const options = [{ label: '全部模式', value: '' }, ...auctionModes.filter((m) => m.value !== 'observe')]
+const options = [{ label: '全部模式', value: '' }, ...auctionModes]
 const states: Record<string, string> = {
   refill: '补全仪器',
   admission: '报名入场',
@@ -172,6 +180,7 @@ const states: Record<string, string> = {
   instrument_2: '第二轮仪器',
   won: '中标扣款',
   sale: '出售回款',
+  warehouse_sale: '满仓单件出售',
 }
 const modes: Record<string, string> = Object.fromEntries(auctionModes.map((m) => [m.value, m.label]))
 const policy: Record<string, string> = { off: '关闭', stock: '库存', refill: '可补充' }
@@ -232,7 +241,7 @@ function stamp(ended: number) {
     </NPopconfirm>
     <span v-else-if="shareId">请由账号管理者确认仓位。</span>
   </NAlert>
-  <NAlert v-if="data?.pending" type="warning" title="当前账号有一局待核账">
+  <NAlert v-if="data?.pending" type="warning"  :title="data.pending.phase === 'warehouse_sale' ? '仓库出售待核账' : '当前账号有一局待核账'">
     {{ stamp(data.pending.created) }} · {{ states[data.pending.phase] || '上次操作' }}
     {{ n(data.pending.amount)
     }}<template v-if="data.pending.bid">
@@ -240,10 +249,16 @@ function stamp(ended: number) {
     >。
     金额待核实，暂不计入统计。若任务已中断，请先核对竞拍历史、余额与库存。系统会暂停新匹配，避免重复扣款。
   </NAlert>
+  <NAlert v-if="data?.warehouse_sales?.count" type="info" title="满仓出售记录">
+    已出售 {{ data.warehouse_sales.count }} 件，回款 {{ n(data.warehouse_sales.credit) }}。仓库回款单列，不计入对局收益。
+    <div v-for="sale in data.warehouse_sales.recent" :key="sale.ended">
+      {{ stamp(sale.ended) }} · {{ sale.name }} · +{{ n(sale.price) }}
+    </div>
+  </NAlert>
   <NAlert v-if="error" type="error">{{ error }}</NAlert>
   <NSpin v-else-if="!data" />
   <NEmpty
-    v-else-if="!data.summary.matches && !data.summary.unassigned_refill"
+    v-else-if="!data.summary.matches && !data.summary.unassigned_refill && !data.warehouse_sales?.count"
     class="empty"
     description="所选统计周暂无符合条件的已核账记录"
   />
@@ -300,6 +315,9 @@ function stamp(ended: number) {
       {{ n(data.summary.worst_decile) }} · 仪器消耗 {{ n(data.summary.instruments) }} · 未中标且可见红品
       {{ data.summary.missed_red }} 局
     </p>
+    <p v-if="data.summary.individual_red_count">
+      旧版结算按单价批售红品 {{ n(data.summary.individual_red_count) }} 件，合计 {{ n(data.summary.individual_red_amount) }}，已计入出售。
+    </p>
     <p v-if="data.summary.return_credit">
       退厅额外回款 {{ n(data.summary.return_credit) }} 已计入出售。
       <span v-if="data.summary.unknown_red_counts">{{ data.summary.unknown_red_counts }} 局留红件数未核实，暂不计算平均成本和每小时件数。</span>
@@ -350,7 +368,7 @@ function stamp(ended: number) {
             </td>
             <td>
               {{ g.assistant || '—' }} · {{ policy[g.tools] }}
-              <small v-if="['profit', 'red'].includes(g.mode)">{{ redPolicyLabel(g.red_policy) }}</small>
+              <small v-if="['profit', 'red'].includes(g.mode)">{{ redPolicyLabel(g.red_policy, g.red_sell_below) }}</small>
             </td>
             <td>{{ g.matches }}</td>
             <td>{{ n(g.duration_mean, ' 秒') }}</td>
@@ -406,7 +424,7 @@ function stamp(ended: number) {
         {{ r.lot }} · {{ r.assistant || '未指定帮手' }} · {{ n(r.duration, ' 秒') }} ·
         {{ r.skip_sent ? '已跳过动画' : '未跳过动画' }} · {{ r.instruments?.join('、') || '未用仪器' }} ·
         耗材 {{ n(r.instrument_cost)
-        }}<span v-if="['profit', 'red'].includes(r.mode)"> · {{ strategyLabel(r.ruleset) }} · {{ redPolicyLabel(r.red_policy) }}</span>
+        }}<span v-if="['profit', 'red'].includes(r.mode)"> · {{ strategyLabel(r.ruleset) }} · {{ redPolicyLabel(r.red_policy, r.red_sell_below) }}</span>
       </p>
       <p>
         成交 {{ n(r.sale_price) }} · 仓值 {{ n(r.actual_value) }} · 结算可见红品 {{ n(r.visible_red) }} ·
@@ -418,8 +436,13 @@ function stamp(ended: number) {
         }}<span v-if="r.manual_sale"> · 人工核对出售</span><span v-if="r.reconciled"> · 中断后核账</span>
         <span v-if="r.sale_policy === 'sell_all'"> · 含红全卖（红品 {{ n(r.red_value) }}）</span>
         <span v-else-if="r.sale_policy === 'keep_red'"> · 留红 {{ n(r.red_acquired) }} 件</span>
-        <span v-else-if="r.sale_policy === 'partial_red'"> · 部分留红</span>
+        <span v-else-if="r.sale_policy === 'partial_red'"> · 退厅后部分留红</span>
         <span v-else-if="r.sale_policy === 'converted_all'"> · 退厅红品全额折现</span>
+        <span v-if="r.red_check === 'high'"> · 有红品达到门槛</span>
+        <span v-else-if="r.red_check === 'protected'"> · 毕业目标保护</span>
+        <span v-else-if="r.red_check === 'unverified'"> · 未核清所有单价</span>
+        <span v-if="r.red_checked_values?.length && !r.red_sold_values?.length"> · 已核单价 {{ r.red_checked_values.map(v => n(v)).join('、') }}</span>
+        <span v-if="r.red_sold_values?.length"> · 旧版结算按单价批售 {{ r.red_sold_values.length }} 件红品（{{ r.red_sold_values.map(v => n(v)).join('、') }}）</span>
         <span v-if="r.return_credit"> · 退厅额外回款 {{ n(r.return_credit) }}（已计入出售）</span>
         <span v-if="r.sale_policy === 'no_red'"> · 本局无红品</span>
         <span v-if="r.history_verified"> · 已用竞拍历史核账</span>

@@ -41,6 +41,13 @@ def paid(**kwargs):
         dict(venue="海贝场"),
         dict(red_target=True),
         dict(red_policy="invalid"),
+        dict(red_policy="by_item", red_sell_below=None),
+        dict(red_policy="by_item", red_sell_below=0),
+        dict(red_policy="by_item", red_sell_below=False),
+        dict(red_policy="by_item", red_sell_below="400000"),
+        dict(red_policy="by_item", red_sell_below=400000.5),
+        dict(red_policy="by_item", red_sell_below=1_000_000_000),
+        dict(mode="dividend", red_policy="by_item"),
         dict(red_policy=None),
         dict(red_policy="sell_all", red_target=1),
         dict(mode="red", red_policy="sell_all", red_target=1),
@@ -82,7 +89,12 @@ def test_modes_and_stopping():
         assert reason(config, **after)
     for mode in ("profit", "red"):
         assert paid(mode=mode).red_policy == "protect"
-        for policy in ("protect", "keep_all"):
+        assert paid(mode=mode, red_policy="by_item").red_policy == "keep_all"
+        assert paid(mode=mode, red_policy="keep_all").red_sell_below == 400_000
+        assert (
+            paid(mode=mode, red_policy="by_item", red_sell_below=150_000).red_sell_below == 150_000
+        )
+        for policy in ("protect", "keep_all", "by_item"):
             keep = paid(mode=mode, run_by="goal", red_policy=policy, red_target=1)
             assert not reason(keep)
             assert reason(keep, reds=1)

@@ -1,0 +1,105 @@
+"""Locate individual CN warehouse tiles in paired, overlap-verified grids."""
+
+import re
+
+from cloud_nte.game.common.visual import normalized_text
+from cloud_nte.game.modules.auction.evidence import red_corners
+from cloud_nte.game.modules.auction.templates import TARGETS, read_crop, target_icons
+from cloud_nte.game.modules.auction.vision import amount
+
+
+def candidate_tiles(grids):
+    """Use either icon as a veto, but require both red origins before clicking."""
+    if len(grids) != 2 or grids[0].shape != grids[1].shape:
+        return None
+    origins = red_corners(grids[0])
+    if origins is None or origins != red_corners(grids[1]):
+        return None
+    blocked = set()
+    for grid in grids:
+        for name, x, y in target_icons(grid):
+            size = TARGETS[name][1]
+            blocked.update((x + i, y + j) for i in range(size) for j in range(size))
+    return origins, blocked
+
+
+def viewport(grid, windows):
+    """Match each view independently. Scroll distance is not a positioning signal."""
+    import cv2
+
+    offsets = []
+    if len(windows) != 2:
+        return None
+    for window in windows:
+        if window.shape != grid[:281].shape or window.std() < 14:
+            return None
+        scores = cv2.matchTemplate(
+            grid[4:-4, 4:-4], window[4:-4, 4:-4], cv2.TM_CCOEFF_NORMED
+        ).ravel()
+        offset = int(scores.argmax())
+        if scores[offset] < 0.88 or any(
+            score > scores[offset] - 0.06 and abs(i - offset) > 5 for i, score in enumerate(scores)
+        ):
+            return None
+        offsets.append(offset)
+    return offsets[0] if offsets[0] == offsets[1] else None
+
+
+def tile_size(grid, origin):
+    """The first dark seam on each axis bounds an item, including adjacent reds."""
+    col, row = origin
+    x, y = round(col * 28.2), round(row * 28.2)
+    v = grid.max(axis=2)
+
+    def span(start, at, pixels):
+        for i in range(start + 1, round(len(pixels) / 28.2)):
+            edge = round(i * 28.2)
+            if pixels[edge - 2 : edge + 2, at + 4 : at + 18].mean(axis=1).min() < 80:
+                return i - start
+        return round(len(pixels) / 28.2) - start
+
+    return span(col, y, v.T), span(row, x, v)
+
+
+def low_price(price, threshold, size):
+    # A missing or unrecognised rare-item icon must not waive its value floor.
+    return 0 < price < threshold and not any(
+        size == (cells, cells) and price >= minimum for _, cells, minimum in TARGETS.values()
+    )
+
+
+def item_detail(frame, vision):
+    """Identify a red detail popup before reading its name and exact selling value."""
+    import cv2
+
+    if frame.width < 960 or frame.width * 9 != frame.height * 16 or frame.pixels is None:
+        return None
+    picture = cv2.resize(frame.pixels, (960, 540), interpolation=cv2.INTER_AREA)
+    hue, sat, val = cv2.split(cv2.cvtColor(picture, cv2.COLOR_BGR2HSV))
+    red = ((hue >= 166) | (hue <= 6)) & (sat > 140) & (val > 60)
+    if red[195:284, 353:608].mean() < 0.20 or (val[341:382, 360:600] > 175).mean() < 0.85:
+        return None
+    for text, box in (("展览收益", (459, 234, 510, 251)), ("价值", (460, 258, 488, 274))):
+        label, confidence = read_crop(frame, vision, box)
+        if normalized_text(label) != text or confidence < 0.94:
+            return None
+    # A known detail card can be dismissed when the price is unclear,
+    # but a sale requires two exact reads on each frame and a second inspection.
+    name, confidence = read_crop(frame, vision, (454, 200, 547, 221))
+    name = normalized_text(name) if confidence >= 0.85 else ""
+    if not re.fullmatch(r"[\w·【】「」-]{2,24}", name):
+        return name, None
+    wide, narrow = (490, 257, 581, 276), (490, 258, 568, 274)
+    price = None
+    for zoom in (False, True):
+        a, sa = read_crop(frame, vision, wide, zoom=zoom)
+        b, sb = read_crop(frame, vision, narrow, zoom=zoom)
+        value = amount(a, exact_digits=True)
+        # A second scale can reinforce weak but agreeing digits. A conflict
+        # on either scale vetoes the sale, regardless of confidence.
+        if not value or value != amount(b, exact_digits=True) or (zoom and value != price):
+            break
+        if min(sa, sb) >= 0.90 and max(sa, sb) >= 0.94:
+            return name, value
+        price = value
+    return name, None

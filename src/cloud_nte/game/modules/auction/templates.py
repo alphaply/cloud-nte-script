@@ -46,7 +46,7 @@ def target_icons(grid):
 
     gray = cv2.cvtColor(grid, cv2.COLOR_BGR2GRAY)
     matches = []
-    # Only an overlap-verified settlement can extend below the first ten rows.
+    # Bidding, settlement and warehouse grids extend only at verified seams.
     rows = round(grid.shape[0] / 28.2)
     for name, icon in target_templates().items():
         scores = cv2.matchTemplate(gray, icon, cv2.TM_CCOEFF_NORMED)
@@ -262,14 +262,17 @@ TOOL_LINES = BOARD_HEADER[1:4] + (
 )
 
 
-def read_crop(frame, vision, box):
+def read_crop(frame, vision, box, *, zoom=False):
     x, y, r, b = box
-    return vision.text_line(
-        frame.pixels[
-            y * frame.height // 540 : b * frame.height // 540,
-            x * frame.width // 960 : r * frame.width // 960,
-        ]
-    )
+    crop = frame.pixels[
+        y * frame.height // 540 : b * frame.height // 540,
+        x * frame.width // 960 : r * frame.width // 960,
+    ]
+    if zoom:
+        import cv2
+
+        crop = cv2.resize(crop, None, fx=2, fy=2)
+    return vision.text_line(crop)
 
 
 def fixed_lines(frame, vision, buttons, lines, *, disabled=False):
@@ -300,12 +303,23 @@ def fixed_lines(frame, vision, buttons, lines, *, disabled=False):
     for box in lines:
         x, y, r, b = box
         text, score = read_crop(frame, vision, box)
+        if box == KEYPAD_LINES[-1] and text.startswith("可输入") and score < 0.92:
+            # The small empty range blurs more than a filled price. Read
+            # just that line before falling back to a whole-screen pass.
+            # Never repair a digit. empty_range and the wallet still veto it.
+            hint, confidence = read_crop(frame, vision, (580, 380, 738, 399))
+            if (
+                confidence > score
+                and re.fullmatch(r"可输入范[围国圈]0~[0-9,]+", normalized_text(hint))
+                and re.sub(r"\D", "", hint) == re.sub(r"\D", "", text)
+            ):
+                text, score = hint, confidence
         if not text or score < 0.84:
             return None
         if box == BOARD_HEADER[5] and score < 0.94:
             # Retry a weak complete estimate with a taller crop. Never repair
             # a missing or conflicting digit. hud() still vetoes disagreement.
-            other, confidence = read_crop(frame, vision, (815, 74, 911, 96))
+            other, confidence = read_crop(frame, vision, (815, 74, 911, 96), zoom=True)
             if other and normalized_text(other) == normalized_text(text):
                 score = max(score, confidence)
         if box == BOARD_HEADER[2] and score < 0.94:
@@ -321,19 +335,7 @@ def fixed_lines(frame, vision, buttons, lines, *, disabled=False):
 
 
 def keypad_lines(frame, vision):
-    hits = fixed_lines(frame, vision, ("出价", "确认出价", "清空", "2", "00", "0000"), KEYPAD_LINES)
-    if hits and hits[-1].text.startswith("可输入") and hits[-1].score < 0.92:
-        # Empty prompts are smaller than typed amounts. A tighter crop can
-        # disambiguate the separators, never change any digit or a filled bid.
-        hint = fixed_lines(frame, vision, (), ((580, 380, 738, 399),))
-        if (
-            hint
-            and hint[0].score >= 0.90
-            and re.fullmatch(r"可输入范围0~[0-9,]+", normalized_text(hint[0].text))
-            and re.sub(r"\D", "", hint[0].text) == re.sub(r"\D", "", hits[-1].text)
-        ):
-            hits[-1] = hint[0]
-    return hits
+    return fixed_lines(frame, vision, ("出价", "确认出价", "清空", "2", "00", "0000"), KEYPAD_LINES)
 
 
 def board_lines(frame, vision, *, used=False):
@@ -583,8 +585,16 @@ def empty_range(frame, hits, vision):
         )
         for dx in range(-6, 12)
     )
-    if score < 0.93:
-        return hits
+    weak_prefix = score < 0.93
+    if weak_prefix:
+        # Compression can blur the prompt without obscuring its digits.
+        # Independently identify the complete literal, then read the amount
+        # twice. This path is never entered for a filled bid.
+        if score < 0.90:
+            return hits
+        prefix, certainty = read_crop(frame, vision, (580 + offset, 379, 659 + offset, 399))
+        if certainty < 0.94 or normalized_text(prefix) != "可输入范围0~":
+            return hits
     crop = frame.pixels[
         380 * frame.height // 540 : 397 * frame.height // 540,
         (659 + offset) * frame.width // 960 : (740 - offset) * frame.width // 960,
@@ -593,7 +603,7 @@ def empty_range(frame, hits, vision):
     exact = amount(raw, exact_digits=True)
     if confidence < 0.90 or not exact or str(exact) != re.sub("[,.]", "", match[1]):
         return hits
-    if confidence < 0.94:
+    if weak_prefix or confidence < 0.94:
         # On a compressed stream the short hint can lose the bottom of an
         # eight. A taller crop may reinforce the same fully punctuated digits.
         other, confidence = read_crop(frame, vision, (658 + offset, 378, 739 - offset, 400))

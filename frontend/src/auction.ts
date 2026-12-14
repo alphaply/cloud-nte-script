@@ -1,19 +1,23 @@
 export const auctionModes = [
-  { value: 'observe', label: '仅观察' },
   { value: 'dividend', label: '无本分红' },
   { value: 'profit', label: '盈利优先' },
   { value: 'red', label: '红品优先' },
 ]
 const oldModes: Record<string, string> = { bargain: '首轮捡漏', progressive: '逐轮竞价' }
 
+export const defaultSellBelow = 400_000
 export const redPolicies = [
-  { value: 'protect', label: '保留高价或毕业红（推荐）' },
-  { value: 'keep_all', label: '保留全部红品' },
+  { value: 'keep_all', label: '本局保留全部红品（推荐）' },
+  { value: 'protect', label: '按红品合计保留高价或毕业红' },
   { value: 'sell_all', label: '全部出售（含红）' },
 ] as const
 export type RedPolicy = (typeof redPolicies)[number]['value']
 
-export function redPolicyLabel(policy?: string | null) {
+export function redPolicyLabel(policy?: string | null, threshold?: number | null) {
+  if (policy === 'by_item')
+    return '旧版结算逐件核价（' + (threshold ?? defaultSellBelow).toLocaleString('zh-CN') + '）'
+  if (policy === 'keep_all' && threshold)
+    return '本局保留全部红品 · 满仓时售出低于 ' + threshold.toLocaleString('zh-CN') + ' 的最低价红品（含旧库存）'
   return redPolicies.find((p) => p.value === policy)?.label ?? '旧版未记录'
 }
 
@@ -28,8 +32,18 @@ export type AuctionSettings = {
   balance_floor?: number | null
   balance_goal?: number | null
   red_policy?: RedPolicy
+  red_sell_below?: number
+  clean_full_warehouse?: boolean
   red_target?: number | null
   spend_limit?: number | null
+}
+
+// Only newly added modules may start in a live mode. An old, inactive
+// configuration must never start matching merely because it was opened.
+export function newAuctionSettings(previous?: AuctionSettings): AuctionSettings {
+  return !previous?.mode || previous.mode === 'observe'
+    ? changeAuctionMode('dividend')
+    : { ...previous }
 }
 
 export function biddingMode(mode?: string) {
@@ -43,6 +57,8 @@ export function biddingHelper(settings: AuctionSettings) {
 
 export function changeRedPolicy(previous: AuctionSettings, red_policy: RedPolicy): AuctionSettings {
   const next = { ...previous, red_policy }
+  if (red_policy === 'keep_all') next.red_sell_below ??= defaultSellBelow
+  else delete next.clean_full_warehouse
   if (red_policy === 'sell_all') {
     next.red_target = null
     if (next.run_by === 'goal' && !next.balance_goal && next.balance_floor == null)
@@ -76,7 +92,13 @@ export function changeAuctionMode(mode: string, previous?: AuctionSettings): Auc
       instruments: (switching && previous?.instruments) || (mode === 'red' ? 'stock' : 'off'),
       spend_limit: switching ? (previous?.spend_limit ?? null) : null,
       // A cash-only sale must be chosen explicitly for the selected mode.
-      red_policy: switching && previous?.red_policy === 'keep_all' ? 'keep_all' : 'protect',
+      red_policy: !switching
+        ? 'keep_all'
+        : previous?.red_policy === 'sell_all'
+          ? 'protect'
+          : previous?.red_policy ?? 'protect',
+      red_sell_below: (switching && previous?.red_sell_below) || defaultSellBelow,
+      clean_full_warehouse: switching && previous?.red_policy === 'keep_all' && previous.clean_full_warehouse === true,
       red_target: switching ? previous?.red_target : null,
     })
   }
@@ -92,9 +114,9 @@ export function changeAuctionMode(mode: string, previous?: AuctionSettings): Auc
 
 export function auctionSummary(settings?: AuctionSettings) {
   const mode = settings?.mode
-  if (!settings || !mode || mode === 'observe') return '仅观察 · 不支出'
+  if (!settings || !mode || mode === 'observe') return '未启用匹配 · 不支出'
   const name = oldModes[mode] || auctionModes.find((item) => item.value === mode)?.label
-  if (!name) return '仅观察 · 不支出'
+  if (!name) return '未启用匹配 · 不支出'
   const paid = biddingMode(mode)
   const venue = paid ? (settings.venue ?? '真珠场') : '海贝场'
   const time =
@@ -105,7 +127,10 @@ export function auctionSummary(settings?: AuctionSettings) {
         : '最多 ' + (settings.max_matches ?? 1) + ' 局'
   const parts = [name, venue, time]
   if (paid) parts.push('帮手 ' + biddingHelper(settings))
-  if (paid) parts.push(redPolicyLabel(settings.red_policy ?? 'protect'))
+  if (paid) {
+    const threshold = settings.clean_full_warehouse ? settings.red_sell_below ?? defaultSellBelow : null
+    parts.push(redPolicyLabel(settings.red_policy ?? 'protect', threshold))
+  }
   if (settings.red_target) parts.push('获得 ' + settings.red_target + ' 件红品')
   if (settings.balance_floor != null)
     parts.push('余额 ≤ ' + settings.balance_floor.toLocaleString('zh-CN'))

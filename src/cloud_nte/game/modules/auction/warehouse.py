@@ -1,0 +1,378 @@
+"""Opt-in, single-item relief for a proved full CN auction warehouse."""
+
+import asyncio
+import hashlib
+import re
+from dataclasses import dataclass
+
+from cloud_nte.game.common.account_guard import stop_if_account_in_use
+from cloud_nte.game.common.visual import normalized_text
+from cloud_nte.game.modules.auction.items import (
+    candidate_tiles,
+    item_detail,
+    low_price,
+    tile_size,
+    viewport,
+)
+from cloud_nte.game.modules.auction.ledger import require
+from cloud_nte.game.modules.auction.sale import paired_stitch, return_credit
+from cloud_nte.game.modules.auction.scan import thumb
+from cloud_nte.game.modules.auction.templates import TARGETS, read_crop
+from cloud_nte.game.modules.auction.vision import BLOCKED, Sample, amount, unique_hit
+
+# The bottom-right toolbar is a bulk action. Only the centre popup is actionable.
+DETAIL_SELL = (0.465, 0.65, 0.075, 0.06)
+COLUMNS, ROWS, PITCH = 10, 60, 28.2
+LABELS = (
+    ((0.04, 0.02, 0.12, 0.075), "藏品仓库"),
+    ((0.65, 0.02, 0.10, 0.08), "我的资产"),
+    ((0.72, 0.15, 0.09, 0.08), "仓库价值"),
+    ((0.06, 0.84, 0.10, 0.08), "展柜价值"),
+    ((0.46, 0.16, 0.10, 0.09), "领取收益"),
+    ((0.91, 0.89, 0.06, 0.06), "出售"),
+)
+TOTALS = (
+    ((0.797, 0.026, 0.118, 0.075), (772, 24, 870, 46)),
+    ((0.805, 0.158, 0.12, 0.075), (778, 94, 877, 117)),
+    ((0.198, 0.84, 0.12, 0.08), (203, 465, 292, 487)),
+)
+
+
+@dataclass(frozen=True)
+class Stock:
+    assets: int
+    stock: int
+    exhibit: int
+
+
+@dataclass(frozen=True)
+class Page:
+    totals: Stock
+    marker: tuple[int, int]
+    grids: tuple
+
+
+def _picture(frame):
+    import cv2
+
+    require(
+        frame.width >= 960 and frame.width * 9 == frame.height * 16 and frame.pixels is not None,
+        "仓库分辨率或画幅不符",
+    )
+    return cv2.resize(frame.pixels, (960, 540), interpolation=cv2.INTER_AREA)
+
+
+def _snapshot(frame, hits, vision):
+    if any(
+        BLOCKED.search(h.text) or re.search("确认|取消|获得物品|离线|重连", h.text) for h in hits
+    ):
+        return None
+    if not all(unique_hit(hits, region, label) for region, label in LABELS):
+        return None
+    values = []
+    for region, box in TOTALS:
+        hit = unique_hit(hits, region, r"[0-9,]+", minimum=0.90)
+        if not hit:
+            return None
+        value = amount(hit.text, exact_digits=True)
+        text, score = read_crop(frame, vision, box)
+        if (
+            value is None
+            or amount(text, exact_digits=True) != value
+            or score < 0.89
+            or max(hit.score, score) < 0.92
+        ):
+            return None
+        values.append(value)
+    return Stock(*values)
+
+
+def _detail(frame, hits, vision):
+    """Double-read the exact red detail, excluding locks, other actions and grey buttons."""
+    if any(
+        BLOCKED.search(h.text)
+        or re.search("锁|解锁|展柜|上架|取下|移出|取消|确认|批量|已售", h.text)
+        for h in hits
+    ):
+        return None
+    if not unique_hit(hits, DETAIL_SELL, "出售"):
+        return None
+    if any(0.63 < h.y < 0.73 and normalized_text(h.text) != "出售" for h in hits):
+        return None
+    button, confidence = read_crop(frame, vision, (461, 355, 500, 379))
+    image = _picture(frame)
+    if (
+        confidence < 0.94
+        or normalized_text(button) != "出售"
+        or (image[356:376, 421:453].min(axis=2) > 175).mean() < 0.9
+        or (image[356:376, 507:539].min(axis=2) > 175).mean() < 0.9
+    ):
+        return None
+    detail = item_detail(frame, vision)
+    if not detail or not detail[1]:
+        return None
+    name, price = detail
+    if not unique_hit(hits, (0.465, 0.36, 0.16, 0.06), re.escape(name)):
+        return None
+    return name, price
+
+
+async def _capture(session):
+    frames = []
+    pair = []
+    for _ in range(2):
+        frame = await session.game.frame(fresh=True)
+        hits = await session.game.texts()
+        await stop_if_account_in_use(session.game, hits)
+        frames.append(frame)
+        pair.append(
+            Sample(
+                frame.video_frames, frame.captured_at, hashlib.sha256(frame.data).hexdigest(), hits
+            )
+        )
+    session.controls.accept(pair)
+    return frames, pair
+
+
+async def _page(session, expected=None, captured=None):
+    for _ in range(2):
+        frames, pair = captured or await _capture(session)
+        captured = None
+        a, b = [
+            await asyncio.to_thread(_snapshot, f, s.hits, session.game.vision)
+            for f, s in zip(frames, pair)
+        ]
+        marks = [thumb(f, warehouse=True) for f in frames]
+        if a and b and (a != b or (expected and expected != a)):
+            require(False, "仓库、展柜或余额发生变化，暂停匹配")
+        if a and a == b and marks[0] and marks[0] == marks[1] and pair[0].digest != pair[1].digest:
+            return Page(a, marks[0], tuple(_picture(f)[132:413, 632:914].copy() for f in frames))
+    require(False, "未核实仓库金额、展柜或滚动位置，暂停匹配")
+
+
+def _cells(grid):
+    # Only count interiors of complete cells aligned to the verified top edge.
+    import numpy as np
+
+    v = grid.max(axis=2)
+    return np.asarray(
+        [
+            [
+                (v[y + 6 : y + 22, x + 6 : x + 22] > 55).mean()
+                for x in (round(i * PITCH) for i in range(COLUMNS))
+            ]
+            for y in (round(i * PITCH) for i in range(ROWS))
+            if y + 22 <= len(grid)
+        ]
+    )
+
+
+def has_gap(grids):
+    a, b = map(_cells, grids)
+    return bool(a.shape == b.shape and ((a < 0.02) & (b < 0.02)).any())
+
+
+def full_layout(grids, marker):
+    if (
+        len(grids) != 2
+        or not 271 <= marker[1] <= 275
+        or not 46 <= marker[1] - marker[0] + 1 <= 50
+        or grids[0].shape != grids[1].shape
+        or grids[0].shape[1:] != (282, 3)
+        or abs(len(grids[0]) - ROWS * PITCH) > 3
+    ):
+        return False
+    return all((_cells(grid) > 0.65).all() for grid in grids)
+
+
+async def _scroll(session, page, direction):
+    await session.game.scroll(
+        1320 * direction, x=0.94, y=0.52, settle=0.08, hover_settle=0.12, notch_interval=0.055
+    )
+    await session.controls.leave_card()
+    after = await _page(session, page.totals)
+    require((after.marker[0] - page.marker[0]) * direction > 0, "未核对仓库滚动方向")
+    return after
+
+
+async def _inventory(session, page):
+    require(page.marker[0] <= 9, "仓库未在首屏，暂停匹配")
+    layout = page.grids
+    for _ in range(12):
+        if has_gap(layout):
+            return None, page
+        if page.marker[1] >= 271:
+            require(full_layout(layout, page.marker), "未核实全部仓位，暂停匹配")
+            return layout, page
+        page = await _scroll(session, page, 1)
+        layout = paired_stitch(layout, page.grids)
+        require(layout, "仓库两帧重叠区域不一致，暂停匹配")
+    require(False, "未核对仓库末页，暂停匹配")
+
+
+def _point(origin, offset):
+    col, row = origin
+    y = round((row + 0.5) * PITCH) - offset
+    if not (0 <= col < COLUMNS and 0 <= row < ROWS and 14 <= y <= 267):
+        return None
+    return (632 + round((col + 0.5) * PITCH)) / 960, (132 + y) / 540
+
+
+def _position(layout, page):
+    a, b = (viewport(grid, page.grids) for grid in layout)
+    require(a is not None and a == b, "无法核对仓库藏品位置，停止出售")
+    return a
+
+
+async def _open(session, point):
+    await session.controls.tap(*point, settle=0.85)
+    frames, pair = await _capture(session)
+    a, b = [
+        await asyncio.to_thread(_detail, f, s.hits, session.game.vision)
+        for f, s in zip(frames, pair)
+    ]
+    require(
+        a and a == b and pair[0].digest != pair[1].digest,
+        "未核对单件名称、价值或可出售状态，暂停匹配",
+    )
+    return a, pair
+
+
+def eligible(detail, size, threshold):
+    name, price = detail
+    return bool(name) and not any(t in name for t in TARGETS) and low_price(price, threshold, size)
+
+
+def _time_left(session):
+    deadline = getattr(session.game, "session_deadline", None)
+    return not deadline or deadline - asyncio.get_running_loop().time() > 120
+
+
+async def _cheapest(session, layout, page, threshold):
+    tiles = candidate_tiles(layout)
+    require(tiles and tiles[0], "满仓但未明确识别可处理的红品，暂停匹配")
+    origins, blocked = tiles
+    pending = set(origins) - blocked
+    candidates = []
+    for _ in range(12):
+        offset = _position(layout, page)
+        for origin in sorted(pending, key=lambda p: (-p[1], p[0])):
+            point = _point(origin, offset)
+            if not point:
+                continue
+            require(_time_left(session), "云游戏剩余时间不足，停止仓库核价")
+            size = tile_size(layout[0], origin)
+            require(size == tile_size(layout[1], origin), "两帧仓库藏品尺寸不一致")
+            detail, _ = await _open(session, point)
+            if eligible(detail, size, threshold):
+                candidates.append((detail[1], origin, detail[0]))
+            await session.controls.tap(0.5, 0.807, settle=0.65)
+            page = await _page(session, page.totals)
+            require(_position(layout, page) == offset, "查看单品后仓库位置变化")
+            pending.remove(origin)
+        if not pending or page.marker[0] <= 9:
+            break
+        page = await _scroll(session, page, -1)
+    require(not pending and candidates, "未核清所有候选或没有低于门槛的红品，暂停匹配")
+    price, origin, name = min(candidates)
+    for _ in range(12):
+        point = _point(origin, _position(layout, page))
+        if point:
+            return point, (name, price)
+        page = await _scroll(session, page, 1)
+    require(False, "未重新定位最低价藏品，停止出售")
+
+
+def _confirm(pair, name, price):
+    """Allow only a single named item at the exact previously opened price."""
+    if len(pair) != 2 or pair[0].digest == pair[1].digest or not name:
+        return False
+    item = re.escape(normalized_text(name))
+    expected = re.compile(
+        rf"(?:是否)?(?:确认)?出售(?:{item}|「{item}」|【{item}】)(?:吗?[?,。:]?)"
+        rf"(?:将?获得)?(?:金贝铢)?(?:{price:,}|{price})(?:金贝铢)?[?。]?"
+    )
+    previous = None
+    for sample in pair:
+        hits = sample.hits
+        if not (
+            unique_hit(hits, (0.34, 0.62, 0.12, 0.09), "取消")
+            and unique_hit(hits, (0.54, 0.62, 0.12, 0.09), "确认")
+        ):
+            return False
+        # Unrelated text, another item, quantity or an additional action all
+        # make this an unknown dialog. Never use a substring as the item name.
+        lines = [h for h in hits if 0.3 < h.y < 0.6]
+        body = "".join(normalized_text(h.text) for h in lines)
+        if (
+            len(lines) + 2 != len(hits)
+            or any(h.score < 0.94 for h in hits)
+            or not expected.fullmatch(body)
+            or (previous is not None and previous != body)
+        ):
+            return False
+        previous = body
+    return True
+
+
+async def _sell(session, index, point, detail, before):
+    current, pair = await _open(session, point)
+    require(detail == current and _time_left(session), "最低价藏品复读不符或剩余时间不足，未出售")
+    name, price = detail
+    session.book.reserve_item(
+        index,
+        session.settings.mode,
+        before.assets,
+        before.stock,
+        before.exhibit,
+        name,
+        price,
+        session.settings.red_sell_below,
+    )
+    await session.controls.button(pair, DETAIL_SELL, "出售", deliberate=True, settle=1.25)
+    captured = await _capture(session)
+    if _confirm(captured[1], name, price):
+        await session.controls.button(
+            captured[1], (0.54, 0.62, 0.12, 0.09), "确认", deliberate=True, settle=1.25
+        )
+        captured = await _capture(session)
+    credit = return_credit(captured[1])
+    require(credit is None or credit == price, "单件出售回执金额不符，保留待核账")
+    if credit == price:
+        await session.controls.tap(0.5, 0.88)
+        captured = None
+    after = Stock(before.assets + price, before.stock - price, before.exhibit)
+    page = await _page(session, after, captured)
+    return page
+
+
+async def ensure_space(session, index, hall, pair):
+    settings = session.settings
+    require(
+        settings.clean_full_warehouse
+        and settings.red_policy == "keep_all"
+        and settings.mode in ("profit", "red")
+        and hall.phase == "lobby",
+        "未启用付费场满仓清理",
+    )
+    await session.controls.button(
+        pair, (0.22, 0.91, 0.12, 0.075), "藏品仓库", deliberate=True, settle=1.25
+    )
+    page = await _page(session)
+    require(page.totals.assets == hall.assets, "仓库与大厅余额不符")
+    layout, page = await _inventory(session, page)
+    if layout:
+        session.report("已核实仓库满仓，按单价核对仓库红品")
+        point, detail = await _cheapest(session, layout, page, settings.red_sell_below)
+        page = await _sell(session, index, point, detail, page.totals)
+    await session.controls.tap(917 / 960, 31 / 540, deliberate=True, settle=1.1)
+    lobby, fresh = await session.lobby(venue=hall.venue, assets=page.totals.assets)
+    if layout:
+        name, price = detail
+        session.book.close_item(
+            index, lobby.assets, page.totals.stock, page.totals.exhibit, name, price
+        )
+        session.report(f"满仓已出售 {name} +{price:,}，仓库回款单独核算")
+    else:
+        session.report("仓库有空位，未出售库存")
+    return lobby, fresh

@@ -218,22 +218,27 @@ def selected_tool_row(frame):
     return marks[0] if len(marks) == 1 else None
 
 
+def _same_list(pair, board):
+    return len(pair) == 2 and all(
+        unique_hit(s.hits, PANEL_TITLE, "仪器列表")
+        and unique_hit(s.hits, (0.40, 0.14, 0.17, 0.06), f"竞拍第{board.round_no}回合")
+        and unique_hit(s.hits, (0.85, 0.90, 0.12, 0.065), "出价")
+        and unique_hit(s.hits, USE_BUTTON, "使用")
+        and _number(s.hits, (0.85, 0.03, 0.14, 0.06)) == board.assets
+        and not any(
+            re.search("购买|补全|兑换|确认|竞拍结束|出售|断开|重连|取消", normalized_text(h.text))
+            for h in s.hits
+        )
+        for s in pair
+    )
+
+
 def tool_choice(pair, board, name):
     """Rows close up as consumables are spent. Match the current item, never a fixed slot."""
+    if not _same_list(pair, board):
+        return None
     indices = []
     for s in pair:
-        if (
-            not unique_hit(s.hits, PANEL_TITLE, "仪器列表")
-            or not unique_hit(s.hits, (0.40, 0.14, 0.17, 0.06), f"竞拍第{board.round_no}回合")
-            or not unique_hit(s.hits, (0.85, 0.90, 0.12, 0.065), "出价")
-            or not unique_hit(s.hits, USE_BUTTON, "使用")
-            or _number(s.hits, (0.85, 0.03, 0.14, 0.06)) != board.assets
-            or any(
-                re.search("购买|补全|兑换|确认|竞拍结束|出售", normalized_text(h.text))
-                for h in s.hits
-            )
-        ):
-            return None
         item = unique_hit(s.hits, (0.095, 0.225, 0.16, 0.56), name)
         if not item:
             return None
@@ -274,17 +279,22 @@ async def use_tool(session, index, board, pair, name):
 
     require(name in session.available and name in TOOLS, "仪器库存未确认")
     deadline = pair[-1].captured_at + board.seconds
+    # Account for the effect animation, another board read and the measured
+    # keyboard cycle even if a list read falls back to full-frame OCR.
+    timing = getattr(session, "bid_timing", None)
+    reserve = max(20, timing.submit + 5) if timing else 20
+    started = time.monotonic()
     await session.controls.button(
         pair, (0.15, 0.90, 0.12, 0.065), "仪器", settle=0.75, deadline=deadline - 21
     )
     _, panel = await session.read(scene="instrument")
     row = tool_choice(panel, board, name)
-    if row is None and time.monotonic() + 28 < deadline:
+    if row is None and time.monotonic() + reserve + 14 < deadline:
         _, panel = await session.read(scene="instrument")
         row = tool_choice(panel, board, name)
     if (
         row is not None
-        and time.monotonic() + 24 < deadline
+        and time.monotonic() + reserve + 12 < deadline
         and not all(s.tool_row == row for s in panel)
     ):
         await session.controls.tap(
@@ -302,17 +312,28 @@ async def use_tool(session, index, board, pair, name):
         row is None
         or tool_choice(panel, board, name) != row
         or not all(s.tool_row == row for s in panel)
-        or time.monotonic() + 19 >= deadline
+        or time.monotonic() + reserve + (13 if time.monotonic() - started > 8 else 10) >= deadline
     ):
-        session.report("未能及时确认仪器选中框，未使用")
-        if (
-            both(panel, PANEL_TITLE, "仪器列表")
-            and both(panel, USE_BUTTON, "使用")
-            and time.monotonic() + 17 < deadline
-        ):
-            await session.controls.tap(347 / 960, 79 / 540, settle=0.6, deadline=deadline - 16)
-        else:
+        # A transition may lose an anchor on just one frame. Re-read the
+        # list to close it, never to spend or change the selection.
+        if not _same_list(panel, board) and time.monotonic() + reserve + 5 < deadline:
+            current, panel = await session.read(scene="instrument")
+            if (
+                current
+                and current.phase == "bidding"
+                and (current.round_no, current.assets, current.seat_no, current.lot, current.field)
+                == (board.round_no, board.assets, board.seat_no, board.lot, board.field)
+                and 0 < current.seconds <= board.seconds
+            ):
+                session.report("仪器列表未打开，按原轮最新盘面报价")
+                return current, panel
+        if not _same_list(panel, board) or time.monotonic() + 17 >= deadline:
+            session.report("未核实仪器列表与回合，未使用仪器，停止本局输入")
             return None
+        session.report("仪器核验时间不足，保留仪器，关闭列表后核对报价")
+        await session.controls.tap(
+            347 / 960, 79 / 540, settle=0.6, deliberate=True, deadline=deadline - 16
+        )
     else:
         session.book.action(
             index, "instrument_" + str(board.round_no), board.assets, TOOLS[name], instrument=name
@@ -323,7 +344,7 @@ async def use_tool(session, index, board, pair, name):
         session.report(f"已点击使用{name}，等待盘面更新")
     previous_seconds = board.seconds
     for attempt in range(3):
-        after, samples = await session.read(scene="effect")
+        after, samples = await session.read(scene="effect" if session.pending_tool else "board")
         if after.phase == "bidding":
             require(
                 (after.round_no, after.assets, after.seat_no, after.lot, after.field)

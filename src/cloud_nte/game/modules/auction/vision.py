@@ -708,6 +708,16 @@ def classify_pair(first: Sample, second: Sample) -> Screen:
             return Screen("unknown", "数字模板与文字识别读数不一致")
     if current.phase in {"unknown", "settlement", "blocked", "timeout", "expired", "out", "locked"}:
         return current
+    if (
+        previous.phase == "waiting"
+        and current.phase == "revealed"
+        and not keypad_visible(first.hits)
+        and matching_badge(first.hits, current.displayed_bid)
+    ):
+        # As the four prices turn over, the first frame may contain only
+        # the badge. Preserve the waiting state, never certify one visible
+        # row. The fast watcher must still collect a new pair of full prices.
+        current = replace(current, phase="waiting", reason=previous.reason, displayed_bid=None)
     # The short dark receipt crop deliberately excludes the estimate. A
     # matching full-screen rank can still verify that bid, never a future price.
     if (

@@ -2,7 +2,7 @@
 import { computed,ref,watch } from 'vue'
 import { NButton,NCheckbox,NCheckboxGroup,NEmpty,NInput,NInputNumber,NSelect,NSwitch,NTag,useDialog,useMessage } from 'naive-ui'
 import { api,type Account,type Run } from './api'
-import { cloneData,clonePlan,hydratePlan,instanceId,planBody,type Plan,type ModuleCatalog } from './plans'
+import { cloneData,clonePlan,hydratePlan,instanceId,newModuleParams,planBody,type Plan,type ModuleCatalog } from './plans'
 import { moduleSummary } from './weekPlan'
 import ModuleParameters from './ModuleParameters.vue'
 import PlanTimingEditor from './PlanTimingEditor.vue'
@@ -25,7 +25,7 @@ function addModule(){
   if(!draft.value||!catalog.value||!addKind.value)return
   const def=catalog.value.modules.find(m=>m.kind===addKind.value)!
   const params=props.moduleDefaults?.[def.kind] ?? Object.fromEntries(def.fields.map(key=>[key,(draft.value!.defaults as any)[key]??(catalog.value!.defaults as any)[key]]))
-  const row={id:instanceId(),kind:def.kind,enabled:def.available!==false,params:cloneData(params)}
+  const row={id:instanceId(),kind:def.kind,enabled:def.available!==false,params:newModuleParams(def.kind,params)}
   if(def.kind==='cloud_check')draft.value.modules.unshift(row)
   else draft.value.modules.push(row)
   addKind.value=null

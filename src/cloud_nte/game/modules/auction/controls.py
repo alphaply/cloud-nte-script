@@ -81,9 +81,12 @@ class Controls:
                 # Allow the cloud cursor to settle before a consequential click.
                 # Never repeat an uncertain charge or price confirmation.
                 options = {"hover_settle": 0.32, "press_ms": 160} if deliberate else {}
-                await self.game.tap(x, y, settle=settle, **options)
+                await self.game.tap(x, y, settle=0, **options)
         except TimeoutError as exc:
             raise TaskError("auction_unconfirmed", "输入超时，不重试") from exc
+        # The deadline limits input. A passive animation (e.g. the 4.5s
+        # instrument reveal) can finish after the clicked panel expires.
+        await asyncio.sleep(settle)
 
     async def button(self, pair, region, label, *, minimum=0.94, **options):
         button = paired_button(pair, region, label, minimum=minimum)
@@ -101,7 +104,23 @@ class Controls:
         await asyncio.sleep(0.25)
 
 
-async def fill_price(controls, read, board, pair, value, *, compact=False):
+def _points(value, compact):
+    points = []
+    digits = str(value)
+    while digits:
+        if compact and digits.startswith("00"):
+            size = 4 if digits.startswith("0000") else 2
+            point = (0.414 if size == 4 else 0.327, 0.891)
+        else:
+            size, point = 1, digit_center(digits[0])
+        points.append(point)
+        digits = digits[size:]
+    return points
+
+
+async def fill_price(
+    controls, read, board, pair, value, *, compact=False, reprice=None, refresh=None
+):
     """Read back the integer on a fresh pair. This function cannot submit it."""
     require(
         board.phase == "bidding"
@@ -116,11 +135,13 @@ async def fill_price(controls, read, board, pair, value, *, compact=False):
     safety = 3 if compact else 4
     deadline = pair[-1].captured_at + board.seconds - safety
     previous = board
+    repriced = False
 
-    async def check(phase, *, opening=False):
-        nonlocal previous, deadline
+    async def check(phase, *, opening=False, refresh_empty=False):
+        nonlocal previous, deadline, board, value, repriced
         before = controls.last_sample
-        screen, samples = await read()
+        refreshed = await refresh(previous) if refresh_empty and refresh else None
+        screen, samples = refreshed or await read()
         if (
             compact
             and (not opening or previous is board)
@@ -142,11 +163,29 @@ async def fill_price(controls, read, board, pair, value, *, compact=False):
         require(
             (screen.phase == phase or unchanged_board)
             and samples[0].digest != before.digest
-            and screen.seconds <= previous.seconds
-            and (screen.round_no, screen.assets, screen.estimate, screen.seat_no)
-            == (board.round_no, board.assets, board.estimate, board.seat_no),
-            f"竞价键盘、席位、轮次或金额未核对。{screen.reason}",
+            and 0 < screen.seconds <= previous.seconds
+            and (screen.round_no, screen.assets, screen.seat_no)
+            == (board.round_no, board.assets, board.seat_no),
+            f"竞价键盘、席位或回合未核对。{screen.reason}",
         )
+        if screen.estimate != board.estimate:
+            # A helper may reveal more while opening the empty keypad. The
+            # verified pair already includes the new estimate. No reopening,
+            # retyping or submission is needed to update an uncommitted quote.
+            require(
+                compact
+                and reprice is not None
+                and not repriced
+                and screen.phase == phase == "cleared"
+                and screen.entered is None
+                and screen.estimate is not None
+                and screen.estimate > board.estimate,
+                "估价在输入期间变化，未提交旧报价",
+            )
+            board = replace(board, estimate=screen.estimate)
+            value = reprice(board)
+            require(0 < value <= board.assets, "新估价对应报价不可用")
+            repriced = True
         previous = screen
         deadline = min(deadline, samples[-1].captured_at + screen.seconds - safety)
         return screen, samples
@@ -163,15 +202,31 @@ async def fill_price(controls, read, board, pair, value, *, compact=False):
 
     await open_keypad(pair)
     screen, pair = await check("cleared", opening=compact)
-    if screen.phase == "bidding":
-        # The cursor may only have hovered. Wait through a delayed overlay.
-        # A second unchanged live board can reopen the keypad once, before
-        # any digits or intent. Never repeat typing or price confirmation.
+    # The click already settled for a second. If two fresh observations
+    # span a further 600 ms on the exact same board, no second OCR pair is
+    # needed. Only short samples can still straddle a delayed overlay.
+    if screen.phase == "bidding" and pair[-1].captured_at - pair[0].captured_at < 0.6:
         screen, pair = await check("cleared", opening=True)
-        if screen.phase == "bidding":
-            require(time.monotonic() + 14 < deadline, "剩余时间不足以再次打开键盘")
-            await open_keypad(pair)
-            _, pair = await check("cleared")
+    if screen.phase == "bidding":
+        require(time.monotonic() + 14 < deadline, "剩余时间不足以再次打开键盘")
+        await open_keypad(pair)
+        _, pair = await check("cleared")
+    points = _points(value, compact)
+    if compact:
+        # Each click includes cursor travel, a hold and a settle. Reserve the
+        # entire sequence before the first digit, including a longer final settle.
+        typing = 0.45 * len(points) + 0.35
+        if (
+            time.monotonic() + typing >= pair[-1].captured_at + MAX_FRAME_AGE
+            and time.monotonic() + typing + 7 < deadline
+        ):
+            _, pair = await check("cleared", refresh_empty=True)
+            points = _points(value, compact)
+            typing = 0.45 * len(points) + 0.35
+        require(
+            time.monotonic() + typing < min(deadline - 4, pair[-1].captured_at + MAX_FRAME_AGE),
+            "空键盘画面或剩余时间不足，未输入金额",
+        )
     for sample in pair:
         require(
             unique_hit(sample.hits, (0.295, 0.50, 0.06, 0.08), "2")
@@ -179,19 +234,12 @@ async def fill_price(controls, read, board, pair, value, *, compact=False):
             and unique_hit(sample.hits, (0.37, 0.85, 0.08, 0.08), "0000"),
             "未确认数字键盘布局",
         )
-    digits = str(value)
-    while digits:
-        if compact and digits.startswith("00"):
-            size = 4 if digits.startswith("0000") else 2
-            point = (0.414 if size == 4 else 0.327, 0.891)
-        else:
-            size, point = 1, digit_center(digits[0])
+    for index, point in enumerate(points):
         await controls.tap(
             *point,
             deadline=deadline - (4 if compact else 8),
-            settle=0.32 if len(digits) == size else 0.12,
+            settle=0.32 if index == len(points) - 1 else 0.12,
         )
-        digits = digits[size:]
     echo, pair = await check("editing")
     # A six-second sample with only a fraction of a second left is not
     # usable for both persisting the intent and completing the confirmation.

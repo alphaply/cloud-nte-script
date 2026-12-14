@@ -1,4 +1,5 @@
 import type { Routine } from './api'
+import { newAuctionSettings } from './auction'
 
 export type ModuleInstance = { id:string; kind:string; enabled:boolean; weekdays?:number[]; params:Record<string,any> }
 export type PlanTiming = { id:string; cron:string; timezone:string; enabled:boolean }
@@ -6,6 +7,11 @@ export type Plan = { id?:string; account_id?:string; revision?:number; expected_
 export type ModuleDefinition = {kind:string;name:string;fields:string[];available?:boolean;notice?:string;requirement?:string;help?:{summary:string;description:string}}
 export type ModuleCatalog = { modules:ModuleDefinition[]; defaults:Routine }
 export const cloneData = <T>(value:T):T => JSON.parse(JSON.stringify(value))
+export function newModuleParams(kind: string, defaults: ModuleInstance['params'] = {}) {
+  const params = cloneData(defaults)
+  if (kind === 'auction') params.auction = newAuctionSettings(params.auction)
+  return params
+}
 export const instanceId = () => Array.from(crypto.getRandomValues(new Uint8Array(16)), byte=>byte.toString(16).padStart(2,'0')).join('')
 export function hydratePlan(plan:Plan,catalog:ModuleCatalog):Plan {
   const next=cloneData(plan)

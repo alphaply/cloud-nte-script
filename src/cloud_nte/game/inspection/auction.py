@@ -2,7 +2,7 @@
 
 from dataclasses import asdict
 
-from cloud_nte.game.modules.auction.config import AuctionConfig
+from cloud_nte.game.modules.auction.config import DEFAULT_RED_SELL_BELOW, AuctionConfig
 from cloud_nte.game.modules.auction.controls import Controls, fill_price
 from cloud_nte.game.modules.auction.history import history_result, read_history
 from cloud_nte.game.modules.auction.ledger import require
@@ -32,10 +32,18 @@ async def unbid_settlement(game, command, settings):
         session.refill = actions.get("refill", 0)
         require(actions["admission"] == session.ticket, "门票与原会场不符")
         starts = [json.loads(line) for line in session.log.path.read_text().splitlines()]
+        if len(starts) == 1 and starts[0].get("settings", {}).get("red_policy") == "by_item":
+            starts[0]["settings"]["red_policy"] = "keep_all"
         require(
             len(starts) == 1
             and starts[0]["event"] == "start"
-            and {"red_policy": "protect", **starts[0]["settings"]} == settings.model_dump(),
+            and {
+                "red_policy": "protect",
+                "red_sell_below": DEFAULT_RED_SELL_BELOW,
+                "clean_full_warehouse": False,
+                **starts[0]["settings"],
+            }
+            == settings.model_dump(),
             "诊断设置与原局不符",
         )
         session.log.begin_match(index)

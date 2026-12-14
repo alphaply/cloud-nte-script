@@ -1,0 +1,317 @@
+"""Bounded read-only scrolling before a paid bid. Always re-read the original view."""
+
+import asyncio
+import hashlib
+import time
+from dataclasses import dataclass, replace
+
+from cloud_nte.game.common.account_guard import NOTICE_REGION
+from cloud_nte.game.common.visual import normalized_text
+from cloud_nte.game.modules.auction.evidence import board_grid, quality_corners, red_corners
+from cloud_nte.game.modules.auction.sale import paired_stitch
+from cloud_nte.game.modules.auction.templates import (
+    BOARD_HEADER,
+    BOXES,
+    KEYPAD_LINES,
+    LOT_LINES,
+    fixed_lines,
+    target_icons,
+)
+from cloud_nte.game.modules.auction.vision import Sample, highlighted_seat, unique_hit
+
+
+@dataclass
+class BidTiming:
+    # Per session high-water marks, including uncropped OCR and slow NAS hosts.
+    board: float = 8.5
+    submit: float = 15
+    step: float = 3.5
+
+    def reserve(self, delay):
+        return max(self.submit + 5, 11 + 3 * delay)
+
+    def need(self, delay, steps):
+        # One more descent, return every wheel step, then verify the original
+        # panel (possibly via full OCR) before even opening the keypad.
+        return self.reserve(delay) + max(self.board, 2 * delay) + self.step + 1.6 * (steps + 1)
+
+
+def thumb(frame, *, warehouse=False):
+    """Return the ends of the single light scroll thumb, in 960-wide coordinates."""
+    import cv2
+    import numpy as np
+
+    if (
+        not frame
+        or frame.pixels is None
+        or frame.width < 960
+        or frame.width * 9 != frame.height * 16
+    ):
+        return None
+    x, y = (918, 133) if warehouse else (943, 106)
+    image = cv2.resize(frame.pixels, (960, 540), interpolation=cv2.INTER_AREA)
+    line = image[y : y + 281, x - 1 : x + 2].min(axis=2)
+    marks = np.flatnonzero((line > 150).sum(axis=1) >= 2)
+    if not 36 <= len(marks) <= 162 or marks[-1] - marks[0] > len(marks) + 1:
+        return None
+    return int(marks[0]), int(marks[-1])
+
+
+def _same_turn(view, board):
+    return (
+        view.phase == "bidding"
+        and (view.seat_no, view.assets, view.round_no, view.field, view.lot)
+        == (board.seat_no, board.assets, board.round_no, board.field, board.lot)
+        and 0 < view.seconds <= board.seconds
+    )
+
+
+async def _move(session, steps):
+    for _ in range(abs(steps)):
+        await session.game.scroll(
+            1320 if steps > 0 else -1440,
+            x=0.97,
+            y=0.36,
+            settle=0.05,
+            hover_settle=0.12,
+            notch_interval=0.055,
+        )
+    await session.controls.leave_card()
+
+
+def _same_anchors(frame, first, *, keypad=False):
+    # Compare to the actual verified board, never an inferred round or an OCR
+    # result from an intermediate scroll. Exclude the live clock.
+    from cloud_nte.game.modules.auction.task import unchanged
+
+    lines = KEYPAD_LINES[1:] if keypad else BOARD_HEADER[1:] + LOT_LINES
+    return all(
+        unchanged(frame, first, (x / 960, y / 540, (r - x) / 960, (b - y) / 540))
+        for x, y, r, b in (*lines, BOXES["出价"])
+    )
+
+
+async def _peek(session, board, first):
+    """Read only the grid while away. No full OCR, retries or actionable controls."""
+    from cloud_nte.game.modules.auction.task import check_notice, unchanged
+
+    samples = []
+    grids = []
+    anchored = True
+    for i in range(2):
+        if i:
+            await asyncio.sleep(0.22)
+        frame = await session.game.frame(fresh=True)
+        if not unchanged(frame, first, NOTICE_REGION) and not await check_notice(
+            session.game, frame, None
+        ):
+            return None
+        if highlighted_seat(frame) != board.seat_no:
+            return None
+        anchored &= _same_anchors(frame, first)
+        grids.append(board_grid(frame))
+        samples.append(
+            Sample(
+                frame.video_frames, frame.captured_at, hashlib.sha256(frame.data).hexdigest(), []
+            )
+        )
+    session.controls.accept(samples)
+    if (
+        not anchored
+        or samples[0].digest == samples[1].digest
+        or samples[0].captured_at >= samples[1].captured_at
+        or any(g is None for g in grids)
+    ):
+        return ()
+    if session.grid_dir is not None:
+        session.log.save_grids(session.grid_dir, board, samples, grids)
+    return tuple(grids)
+
+
+async def refresh_panel(session, view, *, first=None, top=None):
+    """Refresh an unchanged board or still empty keyboard using just the live controls."""
+    import cv2
+
+    from cloud_nte.game.modules.auction.task import unchanged
+
+    game = session.game
+    if not getattr(game, "vision", None):
+        return None
+    empty = view.phase == "cleared"
+    if empty:
+        first = game.current
+        last = session.controls.last_sample
+        if (
+            view.entered is not None
+            or not first
+            or not last
+            or hashlib.sha256(first.data).hexdigest() != last.digest
+            or session.controls.last_input >= last.video_frames
+        ):
+            return None
+    elif view.phase != "bidding" or first is None or top is None:
+        return None
+
+    # Never reuse interactive controls, a typed amount or a prior clock.
+    # A changing anchor falls back to normal recognition, without a click.
+    buttons = ("出价", "确认出价", "清空", "2", "00", "0000") if empty else ("出价", "放弃", "仪器")
+    pair, grids = [], []
+    seconds = view.seconds
+    for index in range(2):
+        if index:
+            await asyncio.sleep(0.22)
+        frame = await game.frame(fresh=True)
+        if (
+            not unchanged(frame, first, NOTICE_REGION)
+            or highlighted_seat(frame) != view.seat_no
+            or not _same_anchors(frame, first, keypad=empty)
+        ):
+            return None
+        if not empty:
+            marker = thumb(frame)
+            grid = board_grid(frame)
+            if (
+                not marker
+                or abs(marker[0] - top[0]) > 2
+                or grid is None
+                or cv2.absdiff(grid, session.bid_grids[index]).mean() > 6
+            ):
+                return None
+            grids.append(grid)
+        hits = await asyncio.to_thread(fixed_lines, frame, game.vision, buttons, BOARD_HEADER[:1])
+        timer = hits and unique_hit(hits, (0.465, 0.047, 0.08, 0.05), r"00:[0-5][0-9]")
+        if not timer:
+            return None
+        left = int(normalized_text(timer.text)[-2:])
+        if not 0 < left <= seconds:
+            return None
+        seconds = left
+        pair.append(
+            Sample(
+                frame.video_frames,
+                frame.captured_at,
+                hashlib.sha256(frame.data).hexdigest(),
+                hits,
+                seat_no=view.seat_no,
+                cropped=True,
+            )
+        )
+    if pair[0].digest == pair[1].digest or pair[0].captured_at >= pair[1].captured_at:
+        return None
+    session.controls.accept(pair)
+    if not empty:
+        session.bid_grids = tuple(grids)
+        if session.grid_dir is not None:
+            session.log.save_grids(session.grid_dir, view, pair, grids)
+        pair = [
+            replace(
+                s,
+                red_origins=red_corners(g),
+                gold_origins=quality_corners(g, "金"),
+                icons=target_icons(g),
+            )
+            for s, g in zip(pair, grids)
+        ]
+    session.log.write("refresh_panel", phase=view.phase, round_no=view.round_no, seconds=seconds)
+    return replace(view, seconds=seconds), pair
+
+
+async def inspect_bid(session, board, pair):
+    """Only spend the time remaining after reserving a complete verified bid."""
+    import cv2
+
+    original = session.bid_grids
+    if len(original) != 2 or board.field == "紧迫危机":
+        return board, pair
+    first = session.game.current
+    top = thumb(first)
+    if top is None or top[0] > 10:
+        return board, pair
+    extent = original
+    deadline = pair[-1].captured_at + board.seconds
+    start = time.monotonic()
+    delay = start - pair[0].captured_at
+    timing = session.bid_timing
+    steps = 0
+    row = top[0]
+    for _ in range(3):
+        now = time.monotonic()
+        need = timing.need(delay, steps)
+        if delay >= 3 or deadline - now < need:
+            if not steps:
+                session.log.write(
+                    "bid_scroll_skipped",
+                    round_no=board.round_no,
+                    left=round(deadline - now, 2),
+                    need=round(need, 2),
+                    delay=round(delay, 2),
+                )
+                session.report(
+                    f"第 {board.round_no} 轮 · 剩余 {max(0, deadline - now):.0f} 秒，跳过滚动，优先报价"
+                )
+            break
+        await _move(session, 1)
+        steps += 1
+        grids = await _peek(session, board, first)
+        timing.step = max(timing.step, time.monotonic() - now)
+        if grids is None:
+            return None
+        marker = thumb(session.game.current)
+        if not grids or not marker or marker[0] <= row:
+            break
+        joined = paired_stitch(extent, grids)
+        if not joined:
+            break
+        # Do not infer a seam from the scroll position; use it only as a veto.
+        expected = (marker[0] - row) * 281 / (marker[1] - marker[0] + 1)
+        if abs(len(joined[0]) - len(extent[0]) - expected) > 12:
+            break
+        extent = joined
+        row = marker[0]
+        if marker[1] >= 270:
+            break
+    if not steps:
+        return board, pair
+    await _move(session, -steps)
+    restored = await refresh_panel(session, board, first=first, top=top)
+    view, fresh = restored or await session.read(scene="board")
+    if restored:
+        view = replace(view, seconds=min(view.seconds, int(deadline - fresh[-1].captured_at)))
+    if (
+        view.phase == "unknown"
+        and deadline - time.monotonic() >= timing.reserve(delay) + timing.board
+    ):
+        view, fresh = await session.read(scene="board")
+    session.log.write(
+        "bid_scroll_timing",
+        fast_return=bool(restored),
+        round_no=board.round_no,
+        steps=steps,
+        elapsed_ms=round((time.monotonic() - start) * 1000),
+        left=round(deadline - time.monotonic(), 2),
+    )
+    marker = thumb(session.game.current)
+    if not _same_turn(view, board) or marker is None or abs(marker[0] - top[0]) > 2:
+        return None
+    if (
+        extent is original
+        or len(session.bid_grids) != 2
+        or view.estimate != board.estimate
+        or any(cv2.absdiff(a, b).mean() > 6 for a, b in zip(original, session.bid_grids))
+    ):
+        session.log.write("bid_scroll_discarded", round_no=view.round_no, steps=steps)
+        return view, fresh
+    checked = [
+        replace(
+            s,
+            red_origins=red_corners(g),
+            gold_origins=quality_corners(g, "金"),
+            icons=target_icons(g),
+        )
+        for s, g in zip(fresh, extent)
+    ]
+    rows = int((len(extent[0]) + 5) / 28.2)
+    session.log.write("bid_scroll", round_no=view.round_no, steps=steps, rows=rows)
+    session.log.rounds[view.round_no]["scanned_rows"] = rows
+    session.report(f"第 {view.round_no} 轮 · 已滚动核对 {rows} 行并返回首屏")
+    return view, checked

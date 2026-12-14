@@ -114,9 +114,9 @@ describe('每周计划', ()=>{
     const module = {...createSlot(week,1).modules[0], kind:'auction', params:{
       auction:{spend_limit:125000},
     }}
-    expect(moduleSummary(module)).toBe('仅观察 · 不支出')
+    expect(moduleSummary(module)).toBe('未启用匹配 · 不支出')
     for (const spend_limit of [0, null]) {
-      expect(moduleSummary({...module,params:{auction:{spend_limit}}})).toBe('仅观察 · 不支出')
+      expect(moduleSummary({...module,params:{auction:{spend_limit}}})).toBe('未启用匹配 · 不支出')
     }
     expect(createDefaultDailyWeek(week).flatMap(slot=>slot.modules).some(m=>m.kind==='auction')).toBe(false)
   })

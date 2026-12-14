@@ -129,6 +129,36 @@ def stitch(grid, window):
     return np.concatenate((grid[:-6], window[-offset - 6 :]), axis=0)
 
 
+def paired_stitch(grids, windows):
+    """Both views must be stationary, with one common, unambiguous overlap."""
+    import cv2
+    import numpy as np
+
+    if len(grids) != 2 or len(windows) != 2 or grids[0].shape != grids[1].shape:
+        return ()
+    joined = tuple(stitch(g, w) for g, w in zip(grids, windows))
+    if any(g is None for g in joined) or abs(len(joined[0]) - len(joined[1])) > 1:
+        return ()
+    for a, b in ((grids[0][-281:], grids[1][-281:]), windows):
+        scores = cv2.matchTemplate(a, b[3:-3, 3:-3], cv2.TM_CCOEFF_NORMED)
+        if scores[3, 3] < 0.93 or cv2.minMaxLoc(scores)[3] != (3, 3):
+            return ()
+    if len(joined[0]) == len(joined[1]):
+        return joined
+    # Compression can move the peak by a pixel. Require both independent
+    # matches to support the common offset with essentially the same score.
+    scores = [
+        cv2.matchTemplate(g[-276:, 5:-5], w[5:93, 5:-5], cv2.TM_CCOEFF_NORMED).ravel()
+        for g, w in zip(grids, windows)
+    ]
+    offset = int(np.minimum(*scores).argmax())
+    if any(
+        abs(offset - int(s.argmax())) > 1 or s[offset] < max(0.82, s.max() - 0.02) for s in scores
+    ):
+        return ()
+    return tuple(np.concatenate((g[:-6], w[-offset - 6 :])) for g, w in zip(grids, windows))
+
+
 async def _next_window(session, end):
     # Leave the grid before reading. Otherwise hovering can open an item detail.
     await session.game.scroll(

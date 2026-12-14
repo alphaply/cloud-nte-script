@@ -141,7 +141,7 @@ def reload_auction():
     prefix = "cloud_nte.game.modules.auction."
     for name in (
         "config", "vision", "templates", "strategy", "ledger", "controls",
-        "evidence", "policy", "loadout", "sale", "task", "history", "session",
+        "evidence", "policy", "loadout", "items", "sale", "scan", "task", "warehouse", "history", "session",
     ):
         reload(import_module(prefix + name))
     return import_module(prefix + "task")

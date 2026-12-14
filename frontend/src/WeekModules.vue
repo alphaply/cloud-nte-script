@@ -3,7 +3,7 @@ import { computed, ref, watch } from 'vue'
 import { NAlert, NButton, NModal, NSelect, useDialog, useMessage } from 'naive-ui'
 import ModuleFilter from './ModuleFilter.vue'
 import { filterModules, frequencyHint, type ModuleFrequency } from './moduleFrequency'
-import { cloneData, type ModuleCatalog, type ModuleDefinition, type ModuleInstance } from './plans'
+import { cloneData, newModuleParams, type ModuleCatalog, type ModuleDefinition, type ModuleInstance } from './plans'
 import { TIMEZONE_OPTIONS } from './theme'
 import type { WeekPlan } from './weekPlan'
 import ModuleParameters from './ModuleParameters.vue'
@@ -81,7 +81,9 @@ function choose(def: ModuleDefinition) {
   selected.value = def
   const initialParams =
     props.module?.params ?? props.week.module_defaults[def.kind] ?? {}
-  form.value = cloneData(initialParams)
+  form.value = props.mode === 'add' && !props.module
+    ? newModuleParams(def.kind, initialParams)
+    : cloneData(initialParams)
   if (def.kind === 'gifts') {
     form.value.gifts ??= []
     if (!props.module && (!form.value.gifts.length || form.value.auto_gift_recipients == null)) form.value.auto_gift_recipients = true

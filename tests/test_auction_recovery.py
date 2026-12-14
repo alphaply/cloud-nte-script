@@ -25,6 +25,38 @@ def supervised_session(tmp_path):
     return live.AuctionSession(game, AuctionConfig(mode="red"))
 
 
+async def test_lingering_exact_card_waits_for_auto_exit_without_clicking(tmp_path, monkeypatch):
+    from cloud_nte.game.modules.auction.vision import Sample, Screen
+
+    session = supervised_session(tmp_path)
+    card = Screen("settlement", "", assets=32_980_384, sale_price=1_888_888, actual_value=1_921_402)
+    lobby = Screen("lobby", "", venue="真珠场", assets=card.assets)
+    elapsed = 0
+
+    async def wait(delay):
+        nonlocal elapsed
+        elapsed += delay
+
+    async def read():
+        nonlocal elapsed
+        elapsed += 3
+        if elapsed >= 85:
+            return lobby, []
+        hits = [hit(f"退出({int(85 - elapsed)}s)", 0.91, 0.93)]
+        return card, [Sample(i, elapsed, str(i), hits) for i in (1, 2)]
+
+    session.read = read
+    monkeypatch.setattr(live.asyncio, "sleep", wait)
+    assert await session.lobby(
+        venue="真珠场", assets=card.assets, attempts=10, after_exit=True
+    ) == (
+        lobby,
+        [],
+    )
+    session.game.tap.assert_not_awaited()
+    assert elapsed < 110
+
+
 async def test_wait_for_updated_estimate_checks_every_identity_field(tmp_path, monkeypatch):
     from dataclasses import replace
 
@@ -65,6 +97,82 @@ async def test_wait_for_updated_estimate_checks_every_identity_field(tmp_path, m
     session.game.tap.assert_not_awaited()
 
 
+@pytest.mark.parametrize(
+    "change",
+    ["", "wallet", "seat", "round", "decrease", "typed", "late", "wrong", "clock", "digest"],
+)
+async def test_late_helper_reveal_only_reprices_on_the_same_empty_keypad(tmp_path, change):
+    from dataclasses import replace
+
+    from cloud_nte.game.modules.auction.vision import Sample, classify_pair
+    from tests.test_auction_live import board, keypad
+
+    session = supervised_session(tmp_path)
+    session.book = Mock()
+    session.next_board = AsyncMock(return_value=None)
+    turn = session.log.rounds[3] = {"round_no": 3}
+
+    def sample(i, hits, estimate, seat=2):
+        hits[5] = replace(hits[5], text=f"{estimate:,}")
+        return Sample(i, time.monotonic(), str(i), hits, seat)
+
+    pair = tuple(sample(i, board(number=3, seconds=38), 400_708) for i in (1, 2))
+    start = replace(classify_pair(*pair), field="标准对局")
+    session.controls = SimpleNamespace(button=AsyncMock(), tap=AsyncMock(), last_sample=pair[-1])
+
+    def price(screen):
+        return live.fixed_offer(
+            session.settings,
+            screen,
+            starting=start.assets,
+            spent=0,
+            history=[],
+            reds=None,
+            gold=None,
+        ).amount
+
+    new_price = price(replace(start, estimate=406_676))
+    assert new_price != price(start)
+
+    async def read():
+        i = session.controls.last_sample.video_frames + 1
+        if i == 3:
+            hits = keypad(
+                number=4 if change == "round" else 3, seconds=40 if change == "clock" else 34
+            )
+            if change == "typed":
+                hits = keypad("1,000,000", number=3, seconds=34)
+            if change == "wallet":
+                hits[1] = replace(hits[1], text="1,300,000")
+                hits[11] = replace(hits[11], text="可输入范围0~1,300,000")
+            estimate = 400_707 if change == "decrease" else 406_676
+        else:
+            assert i == 5
+            hits = keypad(f"{new_price + (change == 'wrong'):,}", number=3, seconds=27)
+            estimate = 406_677 if change == "late" else 406_676
+        fresh = [sample(j, hits, estimate, 1 if change == "seat" else 2) for j in (i, i + 1)]
+        if change == "digest":
+            fresh[0] = replace(fresh[0], digest=session.controls.last_sample.digest)
+        session.controls.last_sample = fresh[-1]
+        return classify_pair(*fresh), fresh
+
+    session.read_keypad = AsyncMock(side_effect=read)
+    bids = await session.play(1, start, pair, start.assets)
+    if change:
+        assert not bids
+        session.controls.button.assert_awaited_once()
+        session.book.reserve.assert_not_called()
+        if change not in ("wrong", "late"):
+            session.controls.tap.assert_not_awaited()
+        return
+    assert session.read_keypad.await_count == 2
+    assert session.controls.button.await_count == 2
+    assert len(bids) == 1 and bids[0]["bid"] == turn["planned"] == turn["bid"] == new_price
+    assert bids[0]["estimate"] == turn["estimate"] == 406_676
+    session.book.reserve.assert_called_once_with(1, 3, new_price)
+    session.next_board.assert_awaited_once()
+
+
 @pytest.mark.parametrize("bad", ["", "expired", "unclear", "valuable", "out", "slow"])
 async def test_reconsider_instrument_once_after_first_round_intel(tmp_path, monkeypatch, bad):
     from dataclasses import replace
@@ -87,7 +195,7 @@ async def test_reconsider_instrument_once_after_first_round_intel(tmp_path, monk
     )
     updated = replace(
         original,
-        seconds=34 if bad == "expired" else 38,
+        seconds=34 if bad == "expired" else 40,
         estimate=1_000_000 if bad == "valuable" else 307_640,
     )
     now = time.monotonic()
@@ -548,3 +656,58 @@ async def test_confirm_still_on_screen_only_cancels_a_proven_unpaid_prompt(
     assert game.ctx.run_id == "inspection"
     assert game.tap.await_count == (0 if problem in {"fee", "withdrawn", "reserved"} else 1)
     assert all(c.args[:2] == (0.4, 0.66) for c in game.tap.await_args_list)
+
+
+@pytest.mark.parametrize(
+    "delay,age,seconds,prior,expected",
+    [
+        (3.5, 2.454, 39, 15, False),  # match 94: effect and keypad needed full OCR
+        (1.5, 0.31, 38, 15, False),  # match 95: no spare time for an ambiguous list
+        (1.9, 0.35, 38, 15, False),
+        (1.9, 0.35, 40, 15, True),
+        (1.7, 0.6, 42, 22, False),
+        (1.5, 0.4, 37, 15, False),
+        (2.8, 0.3, 40, 15, False),
+    ],
+)
+def test_optional_tool_yields_to_local_keyboard_budget(
+    tmp_path, delay, age, seconds, prior, expected
+):
+    from cloud_nte.game.modules.auction.vision import Sample, Screen
+
+    session = supervised_session(tmp_path)
+    session.available = {"超级鉴定仪器"}
+    session.bid_timing.submit = prior
+    board = Screen("bidding", "", estimate=48082, round_no=1, seconds=seconds)
+    now = time.monotonic()
+    pair = [Sample(1, now - delay, "a", []), Sample(2, now - age, "b", [])]
+    assert bool(session.timed_tool(board, pair, 1)) is expected
+
+
+async def test_slow_first_read_does_not_skip_post_animation_board(tmp_path, monkeypatch):
+    from dataclasses import replace
+
+    from cloud_nte.game.modules.auction.vision import Sample, Screen
+
+    session = supervised_session(tmp_path)
+    session.bid_timing.submit = 24
+    panel = Screen(
+        "bidding",
+        "",
+        round_no=3,
+        seat_no=1,
+        assets=32860286,
+        field="标准对局",
+        lot="拍品",
+        estimate=400708,
+        seconds=47,
+    )
+    now = time.monotonic()
+    first = [Sample(1, now - 5.23, "a", []), Sample(2, now - 4.563, "b", [])]
+    new = [Sample(3, now - 0.44, "c", []), Sample(4, now, "d", [])]
+    stable = replace(panel, seconds=38, estimate=406676)
+    session.read = AsyncMock(return_value=(stable, new))
+    monkeypatch.setattr(live.asyncio, "sleep", AsyncMock())
+    assert await session.wait_for_intel(panel, first) == (stable, new)
+    session.read.assert_awaited_once_with(scene="board")
+    session.game.tap.assert_not_awaited()

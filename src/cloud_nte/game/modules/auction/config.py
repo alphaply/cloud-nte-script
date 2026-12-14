@@ -3,7 +3,7 @@
 from dataclasses import dataclass
 from typing import Literal
 
-from pydantic import Field, model_validator
+from pydantic import Field, field_validator, model_validator
 
 from cloud_nte.core.schemas import StrictModel
 
@@ -31,6 +31,7 @@ ASSISTANTS = (
     "黑羽",
     "曳尔沐",
 )
+DEFAULT_RED_SELL_BELOW = 400_000
 MAX_AMOUNT = 999_999_999  # Local parsing guard, not a claimed in-game limit.
 
 
@@ -61,10 +62,19 @@ class AuctionConfig(StrictModel):
     assistant: Literal["auto", "小吱", "哈尼娅"] = "auto"
     instruments: Literal["off", "stock", "refill"] = "off"
     red_policy: Literal["protect", "keep_all", "sell_all"] = "protect"
+    red_sell_below: int = Field(default=DEFAULT_RED_SELL_BELOW, strict=True, ge=1, le=MAX_AMOUNT)
+    clean_full_warehouse: bool = Field(default=False, strict=True)
     red_target: int | None = Field(default=None, strict=True, ge=1, le=9999)
     balance_floor: int | None = Field(default=None, strict=True, ge=0, le=MAX_AMOUNT)
     balance_goal: int | None = Field(default=None, strict=True, ge=1, le=MAX_AMOUNT)
     spend_limit: int | None = Field(default=0, strict=True, ge=0, le=MAX_AMOUNT)
+
+    @field_validator("red_policy", mode="before")
+    @classmethod
+    def normalize_red_policy(cls, value):
+        # The trial option used the settlement grid. Only the warehouse
+        # supports selling one item. Preserve the separate opt-in below.
+        return "keep_all" if value == "by_item" else value
 
     @property
     def hall(self) -> str:
@@ -82,6 +92,10 @@ class AuctionConfig(StrictModel):
             raise ValueError("免费分红不允许设置正数预算")
         if self.mode in LEGACY_MODES and (self.spend_limit or 0) < 1000:
             raise ValueError("本次竞价的累计支出上限至少为 1000 金贝铢")
+        if self.clean_full_warehouse and (
+            self.mode not in LIVE_MODES or self.red_policy != "keep_all"
+        ):
+            raise ValueError("满仓清理仅适用于付费场保留全部红品")
         if self.mode in LIVE_MODES:
             if self.red_policy == "sell_all" and self.red_target:
                 raise ValueError("全部出售（含红）不能同时设置红品入库目标")

@@ -8,6 +8,23 @@ const week = {
 } as unknown as WeekPlan
 
 describe('按模块排一周', () => {
+  it('仅新建竞拍模块默认为免费一局，已有时段不升级为实际匹配', () => {
+    const inactive = { auction: { mode: 'observe', spend_limit: 100_000 } }
+    const base = { ...week, module_defaults: { ...week.module_defaults, auction: inactive } }
+    const choices = moduleDays([], 'auction')
+    choices[0]!.selected = true
+    const slots = mergeWeekModule(base, 'auction', choices)
+    const item = slots[0]!.modules[0]!
+    expect(item.params.auction).toMatchObject({ mode: 'dividend', max_matches: 1, spend_limit: 0 })
+    expect(inactive.auction.mode).toBe('observe')
+    item.params = inactive
+    const days = moduleDays(slots, 'auction')
+    days[1]!.selected = true
+    const updated = mergeWeekModule({ ...base, slots }, 'auction', days)
+    expect(updated[0]!.modules[0]!.params).toEqual(inactive)
+    expect(updated[1]!.modules[0]!.params.auction.mode).toBe('dividend')
+  })
+
   it('按频率提供多入口，跨组搜索每个模块只显示一次', () => {
     const defs = ['stamina','pearls','auction','volleyball','heist','coffee'].map(kind => ({ kind, name:kind, fields:[] }))
     const keys = (group: Parameters<typeof filterModules>[1], query = '') =>

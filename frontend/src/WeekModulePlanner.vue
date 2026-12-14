@@ -5,7 +5,7 @@ import ModuleFilter from './ModuleFilter.vue'
 import ModuleIcon from './ModuleIcon.vue'
 import WeekModules from './WeekModules.vue'
 import { filterModules, frequencyHint, type ModuleFrequency } from './moduleFrequency'
-import { cloneData, type ModuleCatalog, type ModuleInstance } from './plans'
+import { cloneData, newModuleParams, type ModuleCatalog, type ModuleInstance } from './plans'
 import { dayLabels } from './schedule'
 import { moduleSummary, type WeekPlan, type WeekSlot } from './weekPlan'
 import { gameWeekday, inspectDay, mergeWeekModule, moduleDays } from './weekModules'
@@ -30,7 +30,7 @@ const enabled = computed(() => rows.value.filter(r => r.day.selected && !r.day.l
 const source = computed(() => enabled.value.find(r => r.item))
 const initial = computed<ModuleInstance>(() => ({
   kind: kind.value, enabled: true, id: 'batch',
-  params: shared.value ?? source.value?.item?.params ?? props.week.module_defaults[kind.value] ?? {},
+  params: shared.value ?? source.value?.item?.params ?? newModuleParams(kind.value, props.week.module_defaults[kind.value]),
 }))
 const presets = [
   { name: '每天', values: [1,2,3,4,5,6,7] },

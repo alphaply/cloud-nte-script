@@ -1,7 +1,16 @@
 import { describe, expect, it } from 'vitest'
-import { auctionSummary, biddingHelper, changeAuctionMode, changeRedPolicy, redPolicyLabel } from './auction'
+import { auctionModes, newAuctionSettings, auctionSummary, biddingHelper, changeAuctionMode, changeRedPolicy, redPolicyLabel } from './auction'
 
 describe('即刻落槌模式', () => {
+  it('新增默认免费分红，已有未启用配置不会被打开或保存操作自动启用', () => {
+    expect(auctionModes.map(m => m.value)).toEqual(['dividend', 'profit', 'red'])
+    const legacy = { mode: 'observe', spend_limit: 7500000 }
+    expect(newAuctionSettings()).toMatchObject({ mode: 'dividend', spend_limit: 0, max_matches: 1 })
+    expect(newAuctionSettings(legacy)).toMatchObject({ mode: 'dividend', spend_limit: 0 })
+    expect(auctionSummary(legacy)).toContain('未启用匹配')
+    expect(newAuctionSettings({ mode: 'profit', red_target: 4 })).toEqual({ mode: 'profit', red_target: 4 })
+  })
+
   it('摘要显示自动选择的实际帮手，并保留手动指定的角色', () => {
     const profit = changeAuctionMode('profit')
     expect(biddingHelper(profit)).toBe('小吱')
@@ -41,9 +50,16 @@ describe('即刻落槌模式', () => {
       expect(free).not.toHaveProperty(field)
     expect(auctionSummary(free)).not.toContain('补充')
   })
-  it.each(['profit', 'red'])('%s 默认保护毕业红，明确全卖才清除红品目标', (mode) => {
+  it.each(['profit', 'red'])('%s 新建时默认留红，明确全卖才清除红品目标', (mode) => {
     const selected = changeAuctionMode(mode)
-    expect(selected.red_policy).toBe('protect')
+    expect(selected.red_policy).toBe('keep_all')
+    expect(selected.red_sell_below).toBe(400000)
+    expect(auctionSummary(selected)).toContain('本局保留全部红品')
+    expect(auctionSummary(selected)).not.toContain('400,000')
+    expect(redPolicyLabel('by_item', 400000)).toBe('旧版结算逐件核价（400,000）')
+    const custom = changeAuctionMode(mode === 'red' ? 'profit' : 'red', { ...selected, red_sell_below: 320000, clean_full_warehouse: true })
+    expect(auctionSummary(custom)).toContain('满仓时售出低于 320,000 的最低价红品')
+    expect(changeRedPolicy({mode, red_target: 5}, 'keep_all')).toMatchObject({red_sell_below: 400000, red_target: 5})
     expect(auctionSummary({ mode })).toContain('保留高价或毕业红')
     expect(redPolicyLabel(null)).toBe('旧版未记录')
     const keep = changeRedPolicy({ ...selected, run_by: 'goal', red_target: 3 }, 'keep_all')
@@ -56,6 +72,20 @@ describe('即刻落槌模式', () => {
     expect(auctionSummary(sell)).toContain('全部出售（含红）')
     expect(changeRedPolicy({ ...keep, balance_floor: 0 }, 'sell_all').run_by).toBe('goal')
     expect(changeAuctionMode(mode === 'red' ? 'profit' : 'red', sell).red_policy).toBe('protect')
+  })
+
+  it('清理满仓需要单独启用，退出本局留红档或付费模式后清除', () => {
+    const initial = changeAuctionMode('red')
+    expect(initial.clean_full_warehouse).toBeFalsy()
+    const enabled = { ...initial, clean_full_warehouse: true }
+    expect(auctionSummary(enabled)).toContain('含旧库存')
+    expect(changeAuctionMode('profit', enabled).clean_full_warehouse).toBe(true)
+    expect(changeAuctionMode('dividend', enabled).clean_full_warehouse).toBeFalsy()
+    for (const policy of ['sell_all', 'protect'] as const) {
+      const next = changeRedPolicy(enabled, policy)
+      expect(next.clean_full_warehouse).toBeFalsy()
+      expect(changeRedPolicy(next, 'keep_all').clean_full_warehouse).toBeFalsy()
+    }
   })
 
   it('首次切换到红品模式会显示金额风险并沿用停止时间', () => {
@@ -76,7 +106,7 @@ describe('即刻落槌模式', () => {
     expect(auctionSummary(paid)).toContain('余额 ≥ 50,000,000')
   })
   it('旧预算不启用报价，切换到竞价时必须重新填金额', () => {
-    expect(auctionSummary({ spend_limit: 50000 })).toBe('仅观察 · 不支出')
+    expect(auctionSummary({ spend_limit: 50000 })).toBe('未启用匹配 · 不支出')
     const previous = { mode: 'observe', max_matches: 3, spend_limit: 50000 }
     const next = changeAuctionMode('bargain', previous)
     expect(next).toEqual({ mode: 'bargain', max_matches: 3, spend_limit: null })

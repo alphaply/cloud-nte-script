@@ -386,9 +386,7 @@ class Ledger:
             return state["settlement"]
 
 
-STORAGE_WARNING = (
-    "疑似藏品仓库已满，已暂停留红匹配。请先手动整理旧仓库与展柜，再到「执行统计 → 即刻落槌分析」确认已腾出仓位"
-)
+STORAGE_WARNING = "疑似藏品仓库已满，已暂停留红匹配。请先手动整理旧仓库与展柜，再到「执行统计 → 即刻落槌分析」确认已腾出仓位"
 
 
 def storage_warning(db, account):
@@ -532,6 +530,68 @@ class SessionBook:
             )
             require(result.rowcount == 1, "另一局扣款未核实")
 
+    def reserve_item(self, index, mode, assets, stock, exhibit, name, price, threshold):
+        """Pre-admission storage actions never share an ordinal with a paid match."""
+        require(
+            index > 0
+            and mode in ("red", "profit")
+            and name
+            and 0 < price < threshold
+            and price <= stock,
+            "未核对满仓藏品或出售门槛",
+        )
+        intent = dict(
+            name=name, amount=price, threshold=threshold, mode=mode, stock=stock, exhibit=exhibit
+        )
+        with self.write() as db:
+            key = (*self.key, -index)
+            db.execute(
+                "INSERT INTO auction_actions VALUES (?,?,?,?,?,?)",
+                (*key, "warehouse_sale", price, time.time()),
+            )
+            db.execute(
+                "INSERT INTO auction_pending VALUES (?,?,?,?,?,?)",
+                (*key, "warehouse_sale", assets, json.dumps(intent, ensure_ascii=False)),
+            )
+
+    def close_item(self, index, assets, stock, exhibit, name, price):
+        with self.write() as db:
+            key = (*self.key, -index)
+            row = db.execute(
+                """SELECT opening, evidence FROM auction_pending WHERE account=? AND run_id=?
+                AND ordinal=? AND phase='warehouse_sale'""",
+                key,
+            ).fetchone()
+            require(index > 0 and row, "没有待核对的单件出售")
+            intent = json.loads(row[1])
+            require(
+                price == intent["amount"] == assets - row[0] == intent["stock"] - stock
+                and name == intent["name"]
+                and exhibit == intent["exhibit"],
+                "余额、仓库或展柜价值与单件出售不符，停止匹配",
+            )
+            db.execute("""CREATE TABLE IF NOT EXISTS auction_warehouse_sales (
+                account TEXT, run_id TEXT, ordinal INTEGER, mode TEXT, created REAL,
+                name TEXT, price INTEGER, threshold INTEGER, assets INTEGER, stock INTEGER,
+                exhibit INTEGER, PRIMARY KEY(account,run_id,ordinal))""")
+            db.execute(
+                "INSERT INTO auction_warehouse_sales VALUES (?,?,?,?,?,?,?,?,?,?,?)",
+                (
+                    *key,
+                    intent["mode"],
+                    time.time(),
+                    name,
+                    price,
+                    intent["threshold"],
+                    assets,
+                    stock,
+                    exhibit,
+                ),
+            )
+            db.execute(
+                "DELETE FROM auction_pending WHERE account=? AND run_id=? AND ordinal=?", key
+            )
+
     def reconcile_refill(self, index, *, assets, price, used):
         """Reconcile an interrupted pre-match refill against the same kit and wallet."""
         with self.write() as db:
@@ -673,6 +733,7 @@ class SessionBook:
             and sale.get("reds", 0) > 0
             and (credit == sale["red_value"] or sale["reds"] > 1)
             and sale["sale_policy"] == "keep_red"
+            and not sale.get("red_sold_values")
             and sale["amount"] == actions.get("sale")
             and bid == actions.get("won")
             and last_bid == (bid,)

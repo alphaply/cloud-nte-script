@@ -1227,6 +1227,16 @@ export interface components {
              * @enum {string}
              */
             red_policy: "protect" | "keep_all" | "sell_all";
+            /**
+             * Red Sell Below
+             * @default 400000
+             */
+            red_sell_below: number;
+            /**
+             * Clean Full Warehouse
+             * @default false
+             */
+            clean_full_warehouse: boolean;
             /** Red Target */
             red_target?: number | null;
             /** Balance Floor */

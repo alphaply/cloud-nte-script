@@ -9,7 +9,7 @@ from dataclasses import asdict
 
 from cloud_nte.game.common.account_guard import NOTICE_REGION, stop_if_account_in_use
 from cloud_nte.game.common.results import complete, skip
-from cloud_nte.game.common.visual import TextHit, normalized_text, pixel_roi
+from cloud_nte.game.common.visual import FULL, TextHit, normalized_text, pixel_roi
 from cloud_nte.game.modules.auction.config import HALLS, AuctionConfig
 from cloud_nte.game.modules.auction.evidence import (
     board_grid,
@@ -224,7 +224,15 @@ def notice_lines(frame, vision):
     # RapidOCR scales the short edge up to the detector limit. Pad only the
     # bottom so coordinates remain identical to the original notice crop.
     padded = cv2.copyMakeBorder(strip, 0, max(0, min(736, w) - h), 0, 0, cv2.BORDER_CONSTANT)
-    result = vision.text(padded)
+    return _text_hits(frame, vision.text(padded), x, y)
+
+
+def captured_lines(frame, vision):
+    """Read the earlier capture even after game.current has advanced."""
+    return _text_hits(frame, vision.text(frame.pixels, pixel_roi(FULL, frame.width, frame.height)))
+
+
+def _text_hits(frame, result, x=0, y=0):
     lines = []
     for text, score, box in zip(result["texts"], result["scores"], result["boxes"]):
         xs, ys = zip(*box)
@@ -267,7 +275,9 @@ async def keypad_texts(game, frame, first):
         return None
     lines = await asyncio.to_thread(keypad_lines, frame, game.vision)
     if not lines:
-        return None
+        # A missed open leaves the original lot and action bar exposed.
+        # Prefer that small, guarded read to another whole-screen pass.
+        return await board_texts(game, frame, first)
     lines = await asyncio.to_thread(empty_range, frame, lines, game.vision)
     candidates, numbers = hud(frame, lines)
     screen = classify(candidates, seat_no=highlighted_seat(frame))
@@ -326,16 +336,55 @@ async def board_texts(game, frame, first, scene="board"):
     return lines
 
 
+async def _prime_reveal(game, frame):
+    """Sample the rolling reveal before running OCR on the earlier seats."""
+    seat = highlighted_seat(frame)
+    if not seat:
+        return frame, None
+    first = frame
+    # The third seat can open while we are running a single full OCR pass
+    # over the first two. Discard those early samples, never their validation.
+    for _ in range(11):
+        rows = amber_rows(frame)
+        if seat in rows:
+            await asyncio.sleep(0.22)
+            return frame, await game.frame(fresh=True)
+        if not rows or frame.captured_at - first.captured_at >= 2.6:
+            break
+        await asyncio.sleep(0.16)
+        fresh = await game.frame(fresh=True)
+        if (
+            not frame.video_frames
+            or not fresh.video_frames
+            or fresh.video_frames <= frame.video_frames
+            or fresh.captured_at <= frame.captured_at
+            or highlighted_seat(fresh) != seat
+            or not unchanged(fresh, first, NOTICE_REGION)
+            or not unchanged(fresh, first, (0.432, 0.152, 0.105, 0.045))
+        ):
+            return frame, fresh
+        frame = fresh
+    return frame, None
+
+
 async def read_pair(game, *, save_trace=False, keypad=False, scene=None, grids=None):
     """Keep each OCR result with the exact capture used by the observer and replay."""
     samples = []
     first_frame = None
     trace = []
     stamp = time.time_ns()
+    second = None
     for index in range(2):
-        if index:
-            await asyncio.sleep(max(0.05, 0.35 - (time.monotonic() - samples[-1].captured_at)))
-        frame = await game.frame(fresh=True)
+        if index and second is not None:
+            frame = second
+        else:
+            if index:
+                await asyncio.sleep(max(0.05, 0.35 - (time.monotonic() - samples[-1].captured_at)))
+            frame = await game.frame(fresh=True)
+        # The full revealed number may last less than one OCR call. Amber
+        # affects capture timing only. Both frames still pass the same checks.
+        if not index and scene in {"reveal", "dark"} and can_crop(game, frame, None):
+            frame, second = await _prime_reveal(game, frame)
         hits = None
         if keypad:
             hits = await keypad_texts(game, frame, first_frame)
@@ -343,7 +392,10 @@ async def read_pair(game, *, save_trace=False, keypad=False, scene=None, grids=N
             hits = await board_texts(game, frame, first_frame, scene)
         cropped = hits is not None
         if hits is None:
-            hits = await game.texts()
+            if not index and second is not None:
+                hits = await asyncio.to_thread(captured_lines, frame, game.vision)
+            else:
+                hits = await game.texts()
             if keypad and getattr(game, "vision", None):
                 hits = await asyncio.to_thread(empty_range, frame, hits, game.vision)
         await stop_if_account_in_use(game, hits)

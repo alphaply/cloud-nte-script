@@ -7,6 +7,7 @@ import {
   biddingMode,
   changeAuctionMode,
   changeRedPolicy,
+  defaultSellBelow,
   redPolicies,
   type AuctionSettings,
 } from './auction'
@@ -56,12 +57,13 @@ function toggleLimit(key: LimitKey, value: number | null) {
     <label
       >挂机目标
       <NSelect
-        :value="config?.mode ?? 'observe'"
+        :value="!config?.mode || config.mode === 'observe' ? null : config.mode"
+        placeholder="请选择运行模式"
         :options="auctionModes"
         @update:value="(mode) => (config = changeAuctionMode(mode, config))"
       />
     </label>
-    <p v-if="!config?.mode || config.mode === 'observe'">只查看会场、资产和门票，不匹配。</p>
+    <p v-if="!config?.mode || config.mode === 'observe'">旧配置未启用匹配。选择运行模式后才会参与竞拍。</p>
     <template v-else-if="legacy">
       <p>旧版海贝场计划会沿用原有规则。选择新的挂机目标后，可使用新的竞拍策略。</p>
       <label
@@ -128,11 +130,34 @@ function toggleLimit(key: LimitKey, value: number | null) {
             @update:value="(value) => (config = changeRedPolicy(config, value))"
           />
         </label>
-        <p v-if="config.red_policy === 'sell_all'" class="note">
+        <template v-if="config.red_policy === 'keep_all'">
+          <p>结算时只卖白至金色藏品，本局红品全部入库。单件出售只在藏品仓库中进行。</p>
+          <NCheckbox
+            :checked="config.clean_full_warehouse === true"
+            @update:checked="(enabled) => (config.clean_full_warehouse = enabled)"
+          >满仓时出售最低价红品（含旧库存）</NCheckbox>
+          <template v-if="config.clean_full_warehouse">
+            <label>红品单价门槛
+              <NInputNumber
+                :value="config.red_sell_below ?? defaultSellBelow"
+                :min="1"
+                :max="999999999"
+                :precision="0"
+                :show-button="false"
+                @update:value="(value) => (config.red_sell_below = value ?? defaultSellBelow)"
+              >
+                <template #suffix>金贝铢</template>
+              </NInputNumber>
+            </label>
+            <p class="note">
+              匹配前检查仓位。只有确认满仓才出售一件单价低于门槛的最低价红品，包括旧库存。
+              出售无法撤回。保护永恒之心、碧波天垂、锁定品和展柜物品。核对不清时暂停。
+            </p>
+            <p v-if="(config.red_sell_below ?? 0) > 1300000">为防漏识别，1×1 达 130 万、2×2 达 1,100 万的红品仍会保留。</p>
+          </template>
+        </template>
+        <p v-else-if="config.red_policy === 'sell_all'" class="note">
           将出售本局全部藏品，包括永恒之心和碧波天垂。红品入库目标已关闭。
-        </p>
-        <p v-else-if="config.red_policy === 'keep_all'">
-          只勾选本局白至金色藏品，不主动出售任何红品。
         </p>
         <p v-else>
           本局红品合计达到 50 万，或发现永恒之心、碧波天垂时，保留全部红品。其余情况含红全卖。

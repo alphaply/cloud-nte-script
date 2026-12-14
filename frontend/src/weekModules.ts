@@ -1,4 +1,4 @@
-import { cloneData, instanceId, type ModuleInstance } from './plans'
+import { cloneData, instanceId, newModuleParams, type ModuleInstance } from './plans'
 import { createSlot, type WeekPlan, type WeekSlot } from './weekPlan'
 import { dayLabels } from './schedule'
 
@@ -68,7 +68,8 @@ export function mergeWeekModule(
       if (params && day.selected) target.params = cloneData(params)
     } else {
       const module = {
-        id: instanceId(), kind, enabled: true, params: cloneData(params ?? week.module_defaults[kind] ?? {}),
+        id: instanceId(), kind, enabled: true,
+        params: params ? cloneData(params) : newModuleParams(kind, week.module_defaults[kind]),
       }
       if (kind === 'cloud_check') next.modules.unshift(module)
       else {
