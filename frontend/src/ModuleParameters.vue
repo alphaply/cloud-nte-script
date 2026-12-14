@@ -28,6 +28,7 @@ const policeTeamOptions = computed(() => [
   { label: model.value.overworld_v2?.has_canhong === false ? '默认（当前队伍）' : '默认（优先当前队伍）', value: 0 },
   ...Array.from({ length: 6 }, (_, i) => ({ label: `第 ${i + 1} 队`, value: i + 1 })),
 ])
+const giftCount = computed(() => model.value.gifts?.reduce((total:number, gift:{count:number}) => total + (gift.count || 0), 0) || 0)
 function addGift() {
   model.value.gifts.push({
     character: '',
@@ -51,14 +52,23 @@ function addGift() {
     </template>
     <StaminaConfigEditor v-else-if="kind==='stamina'" v-model="model" :catalog="catalog" :preview-day="previewDay" :weekly-focus="weeklyFocus"/>
     <template v-else-if="kind==='gifts'">
-      <NCheckbox v-model:checked="model.auto_gift_recipients">未指定角色时，逐个为好感度低于 10 级的角色赠礼</NCheckbox>
+      <div class="gift-heading">
+        <strong>优先赠送</strong>
+        <span>已安排 {{ giftCount }} / 10 份</span>
+        <NButton size="small" :disabled="giftCount>=10 || model.gifts.length>=10" @click="addGift">＋ 添加角色</NButton>
+      </div>
       <div v-for="(gift,i) in model.gifts" :key="i" class="gift-target">
-        <NInput v-model:value="gift.character" placeholder="角色名称"/>
-        <NInputNumber v-model:value="gift.count" :min="1" :max="3"/>
+        <NInput v-model:value="gift.character" placeholder="游戏内角色名称" :maxlength="40" :input-props="{'aria-label':'优先角色 '+(Number(i)+1)}"/>
+        <NInputNumber v-model:value="gift.count" :min="1" :max="3" :precision="0" :aria-label="(gift.character||'角色')+' 赠送份数'"><template #suffix>份</template></NInputNumber>
         <NButton text type="error" @click="model.gifts.splice(i,1)">移除</NButton>
       </div>
-      <NButton size="small" :disabled="model.gifts.length>=10" @click="addGift">＋ 添加角色</NButton>
-      <p class="helper">优先喜爱礼物，没有可用喜爱礼物时按列表顺序送普通礼物；遵守游戏中每人 3 份、全账号 10 份的每日限制。</p>
+      <div class="switch-line gift-fill">
+        <div><strong>自动补足每日 10 次</strong>
+          <p>{{ model.auto_gift_recipients ? '剩余次数分给其他未满级角色。' : model.gifts.length ? '仅赠送给上方角色，剩余次数保留。' : '未指定角色且已关闭自动补足，运行时将跳过赠礼。' }}</p>
+        </div>
+        <NSwitch v-model:value="model.auto_gift_recipients" aria-label="自动补足每日 10 次"/>
+      </div>
+      <p class="helper">好感度 10 级自动跳过，每人每天最多 3 份。优先送喜爱的普通礼物，没有可用礼物时停止并说明原因。</p>
     </template>
     <label v-else-if="kind==='coffee'">领取等待上限（秒）<NInputNumber v-model:value="model.coffee_wait_seconds" :min="8" :max="180"/></label>
     <AuctionSettings v-else-if="kind==='auction'" v-model="model.auction"/>
@@ -133,6 +143,14 @@ function addGift() {
   </div>
 </template>
 <style scoped>
+.gift-heading{display:flex;gap:12px;align-items:center;margin-bottom:16px;flex-wrap:wrap}
+.gift-heading span{color:var(--muted);font-size:12px}
+.gift-heading .n-button{margin-left:auto}
+.gift-fill{padding:14px 16px;border:1px solid var(--border);border-radius:10px;background:var(--surface-muted)}
+.gift-fill strong,.gift-heading strong{font-size:14px}
+.gift-fill .n-switch{flex-shrink:0}
+.gift-fill + .helper{line-height:1.8}
+
 .module-help{border-left:3px solid var(--accent);background:var(--accent-soft);padding:14px 16px;margin-bottom:18px;border-radius:0 8px 8px 0}.module-help b{font-size:13px;color:var(--text)}.module-help p{font-size:12px;line-height:1.8;color:var(--text-secondary);margin:6px 0 0}
 .flow-banner{display:grid;gap:4px;padding:10px 14px;margin-bottom:16px;border:1px solid var(--border);background:var(--surface-muted);border-radius:8px;font-size:12px}
 .flow-banner strong{color:var(--text);font-size:12px}.flow-banner span{color:var(--text-secondary);line-height:1.6}

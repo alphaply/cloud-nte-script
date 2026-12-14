@@ -2,7 +2,7 @@
 import { computed } from 'vue'
 import { NTag } from 'naive-ui'
 import { apiPath, statusLabels, timeLabel, type RunEvent } from './api'
-import { collectCombatReports, durationLabel } from './runPresentation'
+import { collectCombatReports, durationLabel, giftReceipts } from './runPresentation'
 const props=withDefaults(defineProps<{runId:string;result:Record<string,any>;events?:RunEvent[]}>(),{events:()=>[]})
 const stamina=computed(()=>props.result.steps?.find((item:any)=>item.step==='stamina')?.details||(props.result.details?.plan?props.result.details:props.result))
 const claimReports=computed(()=>{
@@ -46,7 +46,9 @@ const evidence=computed(()=>{
   return Object.fromEntries(Object.entries({...props.result.input_evidence,...props.result.evidence} as Record<string,string>)
     .filter(([,file])=>!shown.has(file)))
 })
-const stages:Record<string,string>={before:'输入前',menu:'菜单展开',restored:'菜单收起',moved:'移动后',camera:'视角输入后',coffee_report:'收菜结果',mail_reward:'邮件奖励',activity_rewards:'活跃度奖励',battle_pass_tasks:'环期任务',battle_pass_free:'免费环期奖励',weekly_allowance:'本周领奖次数',cultivation_plan:'培养计划',game_task_failed:'停止时的游戏画面',last_game_frame:'停止时的最后画面',furniture_empty:'家具领取次数',furniture_reward:'家具奖励'}
+const stages:Record<string,string>={before:'输入前',menu:'菜单展开',restored:'菜单收起',moved:'移动后',camera:'视角输入后',coffee_report:'收菜结果',mail_reward:'邮件奖励',activity_rewards:'活跃度奖励',battle_pass_tasks:'环期任务',battle_pass_free:'免费环期奖励',weekly_allowance:'本周领奖次数',cultivation_plan:'培养计划',game_task_failed:'停止时的游戏画面',last_game_frame:'停止时的最后画面',furniture_empty:'家具领取次数',furniture_reward:'家具奖励',
+  mammon_record:'玛门本期夺金记录',mammon_payment:'玛门方斯奖励',mammon_spawn:'贪世宝库入口',
+  mammon_arena:'玛门战斗',mammon_cleared:'玛门挑战结果',gifts_result:'赠礼剩余次数',gift_rare_prompt:'稀有礼物确认框'}
 const stepNames:Record<string,string>={mail:'邮件',coffee:'咖啡与收菜',furniture:'家具收益',courier:'物流派遣',pearls:'珍珠贝',auction:'即刻落槌竞价',fountain:'许愿池',gifts:'好感赠礼',activity_rewards:'活跃度奖励',bagel:'呗果日常',stamina:'清体力',weekly:'异象巡礼',witch:'魔女之家',heist:'粉爪大劫案',overworld:'废弃演训场',overworld_v2:'锄大地 v2（警车版）',city_vitality:'店长特供'}
 function evidenceLabel(stage:string|number){
   const key=String(stage)
@@ -67,7 +69,20 @@ const rewardStages: Record<string,string> = {start:'开始寻找', search:'转�
     <h3>各项执行结果</h3>
     <div v-for="step in result.steps" :key="step.module_id||step.step" class="step-outcome">
       <div><b>{{step.name}}</b><NTag size="small" :type="step.status==='failed'?'error':step.status==='partial'?'warning':step.verified?'success':'default'">{{statusLabels[step.status]||step.status}}</NTag></div>
-      <p>{{step.message}}</p><small><span v-if="step.finished_at">结束于 {{timeLabel(step.finished_at)}} · </span><span v-if="step.elapsed_seconds!=null">耗时 {{durationLabel(step.elapsed_seconds)}} · </span>{{step.verified?'已核对游戏状态':step.details?.reward_verified?'奖励已确认，收尾未完成':'尚未确认完成'}}<span v-if="step.code"> · {{step.code}}</span></small>
+      <p>{{step.message}}</p>
+      <ul v-if="step.details?.gifts_sent?.length" class="gift-receipts" aria-label="已确认赠礼">
+        <li v-for="gift in giftReceipts(step.details.gifts_sent)" :key="gift.character">
+          {{gift.character}} · {{gift.count}} 份
+        </li>
+      </ul>
+      <small class="step-meta">
+        <span v-if="step.finished_at">结束于 {{timeLabel(step.finished_at)}}</span>
+        <span v-if="step.elapsed_seconds!=null">用时 {{durationLabel(step.elapsed_seconds)}}</span>
+        <span v-if="step.details?.reward_verified && !step.verified">奖励已确认，收尾未完成</span>
+        <span v-else-if="step.verified">{{step.status==='skipped'?'已核对跳过条件':'已核对游戏状态'}}</span>
+        <span v-else-if="step.status==='partial'">部分结果未核实</span>
+        <span v-if="step.code">{{step.code}}</span>
+      </small>
       <details v-if="step.details?.reward_trace?.length"><summary>查看领奖失败过程（{{step.details.reward_trace.length}} 张）</summary>
         <div class="evidence-grid"><a v-for="shot in step.details.reward_trace" :key="shot.file" :href="artifact(shot.file)" target="_blank" rel="noopener">
           <span>{{ rewardStages[shot.phase] ?? shot.phase }}</span><img :src="artifact(shot.file)" loading="lazy" alt="领奖过程画面"/>
@@ -153,6 +168,10 @@ const rewardStages: Record<string,string> = {start:'开始寻找', search:'转�
   <details v-if="Object.keys(result).length" class="raw-result"><summary>完整结果数据</summary><pre>{{JSON.stringify(result,null,2)}}</pre></details>
 </template>
 <style scoped>
+.gift-receipts,.step-meta { display:flex; gap:5px 12px; flex-wrap:wrap; line-height:1.65; overflow-wrap:anywhere; }
+.gift-receipts { list-style:none; padding:0; margin:0 0 10px; gap:6px; }
+.gift-receipts li { background:var(--surface-muted); border:1px solid var(--border); padding:2px 8px; border-radius:6px; font-size:12px; }
+.step-outcome p { line-height:1.7; overflow-wrap:anywhere; }
 .step-report,.plan-report{margin-top:20px}.step-outcome{padding:14px 0;border-bottom:1px solid var(--border)}.step-outcome>div{display:flex;justify-content:space-between;gap:14px}.step-outcome p{margin:7px 0}.step-outcome small,.plan-report small{color:var(--muted)}.step-shot-links{display:flex;flex-wrap:wrap;gap:12px;margin-top:6px;font-size:12.5px}.step-shot-links a{color:var(--accent);text-decoration:none}.step-shot-links a:hover{text-decoration:underline}.evidence-grid{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:16px;margin:20px 0}.evidence-grid a{color:var(--text-secondary);text-decoration:none}.evidence-grid img{display:block;width:100%;border-radius:8px;margin-top:7px}.report-table{overflow:auto;margin:12px 0}.report-table table{width:100%;border-collapse:collapse}.report-table th,.report-table td{text-align:left;padding:10px;border-bottom:1px solid var(--border)}.raw-result{margin-top:20px}.raw-result summary{cursor:pointer;color:var(--muted)}.raw-result pre{max-height:400px;overflow:auto;font-size:12px;background:var(--code-bg);color:var(--text-secondary);border:1px solid var(--border);padding:14px;border-radius:8px}
 @media(max-width:600px){.evidence-grid{grid-template-columns:1fr}}
 </style>

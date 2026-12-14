@@ -83,14 +83,15 @@ async function run(task:string){if(!accountId.value||!canRun(task))return;if(dir
         <NAlert v-if="preview" type="info" style="margin:16px 0">已保存方案：{{preview.explanation}}。游戏日期 {{preview.game_date}}（{{weekdays[preview.weekday-1]}}）。</NAlert>
         <details class="coverage secondary-options"><summary>副本验证情况</summary><p class="helper">下拉框提供目标名称，不代表全部通过验收。除以下记录外，其余目标尚未实测。</p><div v-for="item in catalog.target_coverage" :key="item.name" class="coverage-item"><b>{{item.name}}</b><NTag size="small" :type="item.status==='完整领奖已实测'?'success':'warning'">{{item.status}}</NTag><p>{{item.detail}}</p></div><p class="helper">异象追猎当前启用音霸魔王的自动战斗与收容，其余追猎目标仍跳过。</p></details>
       </section>
-      <section class="panel"><details><summary>羁遇赠礼 · {{config.gifts.length?`${config.gifts.length} 个角色`:'未配置时跳过'}}</summary>
+      <section class="panel"><details><summary>羁遇赠礼 · {{config.gifts.length?`${config.gifts.length} 个优先角色${config.auto_gift_recipients?' · 补足 10 次':''}`:config.auto_gift_recipients?'自动补足 10 次':'未配置时跳过'}}</summary>
         <div class="section-title" style="margin-top:16px"><h2>赠礼目标</h2><NButton size="small" :disabled="config.gifts.length>=10" @click="config.gifts.push({character:'',gift:'喜爱的普通礼物',selection:'liked_normal',count:1,inventory_reserve:0,skip_max_affection:true,prefer_batch:true,template_png:''})">＋ 添加角色</NButton></div>
-        <p class="helper">只需填写角色与每日份数。运行时重新读取库存，自动选择最喜爱的有限次数普通礼物；满好感度时跳过，多份时尝试批量赠送。不会赠送不限次数礼物。</p>
+        <NCheckbox v-model:checked="config.auto_gift_recipients">指定角色优先，再为其他未满级角色补足每日 10 次</NCheckbox>
+        <p class="helper">优先送喜爱的普通礼物，跳过好感度 10 级的角色。每人每天最多 3 份，全账号最多 10 份。</p>
         <div v-for="(gift,index) in config.gifts" :key="index" class="gift-row">
           <label>角色<NInput v-model:value="gift.character" placeholder="游戏内角色名称" :maxlength="40"/></label>
           <label>每日份数<NInputNumber v-model:value="gift.count" :min="1" :max="3"/></label><NButton quaternary type="error" @click="config.gifts.splice(index,1)">移除</NButton>
         </div>
-        <p class="helper">每个角色每日最多 3 份，全账号总计最多 10 份；同日再次运行只补足设置数量。库存不足或识别不明确时跳过，不使用缓存库存代替本次读取。</p>
+        <p class="helper">不赠送不限次数或需要稀有确认的礼物。没有可用普通礼物时停止，并在运行结果中说明原因。</p>
       </details></section>
       <section class="panel"><details><summary>店长特供 · 都市活力 · {{config.city.stage_name}}</summary><div class="section-title" style="margin-top:16px"><h2>店长特供挂机</h2><NButton secondary :disabled="!canRun('city_vitality')" @click="run('city_vitality')">运行挂机</NButton></div><div class="field-grid"><label>目标关卡名称<NInput v-model:value="config.city.stage_name" placeholder="1-1" :maxlength="80"/></label><label>最多轮数<NInputNumber v-model:value="config.city.max_rounds" :min="1" :max="500"/></label><label>模块累计用时上限（分钟）<NInputNumber v-model:value="config.city.max_minutes" :min="1" :max="240"/></label></div><NCheckbox v-model:checked="config.city.afk_build_ready" style="margin-top:16px">启用店长 1-1 挂机</NCheckbox><p class="helper">当前支持 1-1「新品练习 I」。助手自动前往一咖舍，核对并配置白藏、海月和早雾或娜娜莉；已有合适组合会保留。缺少完整可用组合时停止该模块。每轮重新核对关卡、等待达标并结算，活力耗尽或结果未确认时停止。运行时间包含导航与选人，开局前至少预留 3 分钟。</p></details></section>
       <section class="panel"><details><summary>自动排轴、闪避与复活</summary>

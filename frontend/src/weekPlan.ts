@@ -89,7 +89,7 @@ export function createDefaultDailyWeek(week: WeekPlan, extras: string[] = []): W
           && (!params.after_cultivation || params.after_cultivation === 'stop')) {
         params.auto_weekly_first = true
       }
-      if (kind === 'gifts' && !params.gifts?.length) params.auto_gift_recipients = true
+      if (kind === 'gifts' && (!params.gifts?.length || params.auto_gift_recipients == null)) params.auto_gift_recipients = true
       if (kind === 'volleyball') params.volleyball = {...params.volleyball, mode:'weekly'}
       return {id:instanceId(), kind, enabled:true, params}
     })
@@ -146,7 +146,10 @@ export function moduleSummary(module: ModuleInstance, definition?: ModuleDefinit
       return v?.limit === 'minutes' ? `自动闯关 · ${v.minutes} 分钟` : `自动闯关 · ${v?.matches ?? 3} 局`
     }
     case 'witch': return p.witch.choice
-    case 'gifts': return p.gifts.length ? p.gifts.map((g:{character:string;count:number})=>`${g.character} × ${g.count}`).join('、') : p.auto_gift_recipients ? '自动选择好感度低于 10 级的角色' : '尚未选择角色'
+    case 'gifts': {
+      const names = (p.gifts || []).map((g:{character:string;count:number})=>`${g.character} × ${g.count}`).join('、')
+      return [names, p.auto_gift_recipients ? '自动补足 10 次' : ''].filter(Boolean).join(' · ') || '未配置，运行时跳过'
+    }
     case 'coffee': return `最多等待 ${p.coffee_wait_seconds} 秒`
     default: return definition?.help?.summary || ''
   }

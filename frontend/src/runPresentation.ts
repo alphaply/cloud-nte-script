@@ -1,5 +1,14 @@
 import type { RunEvent } from './api'
 
+export function giftReceipts(items: {character:string; count:number; verified?:boolean}[] = []) {
+  const totals = new Map<string,number>()
+  for (const item of items) {
+    if (!item.verified || !item.character || !Number.isInteger(item.count) || item.count <= 0) continue
+    totals.set(item.character, (totals.get(item.character) || 0) + item.count)
+  }
+  return Array.from(totals, ([character,count]) => ({character,count}))
+}
+
 export function isBlankEvent(event: RunEvent): boolean {
   return !(event.message || '').trim() && !Object.keys(event.details || {}).length
 }

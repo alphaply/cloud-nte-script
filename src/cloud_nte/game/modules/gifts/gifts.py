@@ -384,7 +384,8 @@ async def decline_rare_gift(game):
 
 async def give_once(game, target, before):
     # A send is never retried until both counters confirm the previous debit.
-    await game.click_text(f"赠送{before['character']}/3", SEND, settle=0.5)
+    button = await game.wait_text(f"赠送{before['character']}/3", SEND)
+    await game.tap(button.x, button.y, hover_settle=.30, press_ms=135, settle=.8)
     if await decline_rare_gift(game):
         await game.wait_text("角色喜爱", (.6, .27, .25, .07), timeout=8)
         if (await selected_counters(game) != before
@@ -396,6 +397,7 @@ async def give_once(game, target, before):
 
 async def confirm_gift_debit(game, target, before, count):
     deadline = time.monotonic() + 12
+    after = None
     while time.monotonic() < deadline:
         try:
             after = await selected_counters(game)
@@ -431,22 +433,25 @@ async def confirm_gift_debit(game, target, before, count):
             "gift": target.gift,
             "before": before,
             "expected_count": count,
+            "last_read": after,
         },
     )
 
 
 async def gift_targets(game, config, automatic):
+    seen = set()
+    for target in config.gifts:
+        await select_character(game, target.character)
+        seen.add(normalized_text(target.character))
+        yield target
     if not automatic:
-        for target in config.gifts:
-            await select_character(game, target.character)
-            yield target
         return
 
     from cloud_nte.planning.routine import GiftTarget
 
     for _ in range(3):
         await game.drag((0.952, 0.22), (0.952, 0.8), settle=0.5)
-    seen = set()
+    reserve = max((target.inventory_reserve for target in config.gifts), default=0)
     previous_page = None
     for _ in range(22):
         page = []
@@ -459,9 +464,10 @@ async def gift_targets(game, config, automatic):
             if not name:
                 raise TaskError("gift_character_unreadable", "自动选人时未确认当前角色")
             page.append(name)
-            if name not in seen:
-                seen.add(name)
-                yield GiftTarget(character=name, count=3, prefer_batch=False)
+            key = normalized_text(name)
+            if key not in seen:
+                seen.add(key)
+                yield GiftTarget(character=name, count=3, prefer_batch=False, inventory_reserve=reserve)
         if page == previous_page:
             return
         previous_page = page
@@ -470,10 +476,13 @@ async def gift_targets(game, config, automatic):
 
 
 async def gifts(game, config):
-    automatic = not config.gifts and getattr(config, "auto_gift_recipients", False)
+    automatic = config.auto_gift_recipients
     if not config.gifts and not automatic:
         return skip("未配置赠礼目标，按配置跳过")
     receipts, skipped, goals = [], [], {}
+    remaining = None
+    stop_reason = ""
+    inventory_unconfirmed = False
     await open_gifts(game)
     try:
         async for target in gift_targets(game, config, automatic):
@@ -485,15 +494,14 @@ async def gifts(game, config):
             goals[target.character] = goals.get(target.character, 0) + target.count
             goal = goals[target.character]
             sent_for_target, goal_initialized = 0, False
-            if target.skip_max_affection and await affection_level(game) == 10:
+            if await affection_level(game) == 10:
                 skipped.append({"character": target.character, "reason": "好感度已满级"})
                 continue
             await reset_inventory(game)
-            daily_exhausted = False
             excluded_slots = set()
             reselected = False
             while sent_for_target < target.count:
-                if automatic and sent_for_target and await affection_level(game) == 10:
+                if sent_for_target and await affection_level(game) == 10:
                     skipped.append({"character": target.character, "reason": "好感度已满级"})
                     break
                 try:
@@ -505,18 +513,19 @@ async def gifts(game, config):
                     game.ctx.log(f"{exc.message}，重新定位一次")
                     reselected = True
                     await select_character(game, target.character)
-                    if target.skip_max_affection and await affection_level(game) == 10:
+                    if await affection_level(game) == 10:
                         skipped.append({"character": target.character, "reason": "好感度已满级"})
                         break
                     await reset_inventory(game)
                     continue
                 if selected is None:
-                    skipped.append(
-                        {
-                            "character": target.character,
-                            "reason": "未找到库存充足的有限次数普通礼物",
-                        }
-                    )
+                    inventory_unconfirmed = True
+                    stop_reason = "当前列表没有可确认库存的有限次数普通礼物，已停止赠送"
+                    if excluded_slots:
+                        stop_reason = "已排除稀有礼物，没有其他可用普通礼物，已停止赠送"
+                    elif target.inventory_reserve:
+                        stop_reason = f"没有可确认超过保留量（{target.inventory_reserve} 份）的普通礼物，已停止赠送"
+                    skipped.append({"character": target.character, "reason": stop_reason})
                     break
                 slot, before, quantity = selected
                 if getattr(config, "execution_style", "legacy") == "checklist" and not goal_initialized:
@@ -524,8 +533,13 @@ async def gifts(game, config):
                     goal_initialized = True
                 if before["special"]:
                     raise TaskError("gift_special_blocked", "所选物品为特殊礼物，未进行赠送")
-                daily_exhausted = before["daily"] == 0
-                if daily_exhausted or 3 - before["character"] >= goal:
+                if remaining is not None and remaining != before["daily"]:
+                    raise TaskError("gift_count_changed", "今日剩余赠礼次数变化，停止赠送")
+                remaining = before["daily"]
+                if remaining == 0:
+                    stop_reason = "今日赠礼次数已用完（10/10）"
+                    break
+                if 3 - before["character"] >= goal:
                     skipped.append(
                         {"character": target.character, "reason": "今日次数或配置目标已完成"}
                     )
@@ -542,7 +556,7 @@ async def gifts(game, config):
                 pending = min(before["daily"], goal - (3 - before["character"]))
                 try:
                     receipt = None
-                    if target.prefer_batch and pending > 1 and quantity is not None:
+                    if not automatic and target.prefer_batch and pending > 1 and quantity is not None:
                         from cloud_nte.game.modules.gifts.gift_batch import try_batch
 
                         receipt = await try_batch(game, target, before, slot, quantity, pending)
@@ -571,27 +585,29 @@ async def gifts(game, config):
                         },
                     }
                 )
-                if automatic and receipt["daily_after"] == 0:
-                    daily_exhausted = True
+                remaining = receipt["daily_after"]
+                if remaining == 0:
+                    stop_reason = "今日赠礼次数已用完（10/10）"
                     break
-            if automatic and daily_exhausted:
+            if stop_reason:
                 break
         await game.capture_evidence("gifts_result")
     except TaskError as exc:
         exc.details.update(gifts_sent=receipts, skipped_gifts=skipped)
         raise
+    if not stop_reason and automatic:
+        stop_reason = "已遍历角色，没有其他可赠送的未满级角色"
+    full = list(dict.fromkeys(item["character"] for item in skipped if item["reason"] == "好感度已满级"))
+    summary = [f"本次已确认赠送 {sum(item['count'] for item in receipts)} 份" if receipts else "未新增赠礼"]
+    if remaining:
+        summary.append(f"今日已用 {10 - remaining}/10 次")
+    if full:
+        summary.append(f"{'、'.join(full)} 已满级，跳过")
+    if stop_reason:
+        summary.append(stop_reason)
+    elif not receipts and skipped and not full:
+        summary.append(skipped[-1]["reason"])
+    details = dict(gifts_sent=receipts, skipped_gifts=skipped, daily_remaining=remaining, stop_reason=stop_reason)
     if not receipts:
-        return skip(
-            "未新增赠礼，已记录各目标的跳过原因",
-            verified=all(
-                item["reason"] in {"好感度已满级", "今日次数或配置目标已完成", "礼物库存已达保留量"}
-                for item in skipped
-            ),
-            gifts_sent=[],
-            skipped_gifts=skipped,
-        )
-    return complete(
-        f"已核对 {sum(item['count'] for item in receipts)} 份赠礼与剩余次数",
-        gifts_sent=receipts,
-        skipped_gifts=skipped,
-    )
+        return skip("，".join(summary), verified=not inventory_unconfirmed, **details)
+    return complete("，".join(summary), **details)

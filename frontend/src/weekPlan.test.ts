@@ -84,6 +84,14 @@ describe('每周计划', ()=>{
     expect(moduleSummary(mod as never)).toContain('优先双倍')
     expect(moduleSummary(off as never)).toContain('单倍领奖')
   })
+  it('summarizes priority gift recipients and respects an explicit opt-out', () => {
+    for (const enabled of [true, false]) {
+      const gifts = {gifts:[{character:'残虹',count:2}],auto_gift_recipients:enabled}
+      const preset = createDefaultDailyWeek({...week,module_defaults:{...week.module_defaults,gifts}}, ['gifts'])
+      const item = preset[0]!.modules.find(m=>m.kind==='gifts')!
+      expect(moduleSummary(item)).toBe(enabled ? '残虹 × 2 · 自动补足 10 次' : '残虹 × 2')
+    }
+  })
   it('builds the daily preset with Wednesday and Saturday claims and independent settings', () => {
     const slots = createDefaultDailyWeek(week)
     for (const slot of slots) {
@@ -100,7 +108,7 @@ describe('每周计划', ()=>{
     expect(extended[0]!.modules.find(m=>m.kind==='gifts')!.params.auto_gift_recipients).toBe(true)
     expect(extended[0]!.modules.map(m => m.kind)).toContain('bagel')
     expect(extended[0]!.modules.map(m => m.kind)).toContain('overworld_v2')
-    expect(createDefaultDailyWeek(configured,['gifts'])[0]!.modules.find(m=>m.kind==='gifts')!.params).toEqual(configured.module_defaults.gifts)
+    expect(createDefaultDailyWeek(configured,['gifts'])[0]!.modules.find(m=>m.kind==='gifts')!.params).toEqual({...configured.module_defaults.gifts,auto_gift_recipients:true})
   })
   it('keeps auction observation separate from automatic exhibition income', () => {
     const module = {...createSlot(week,1).modules[0], kind:'auction', params:{

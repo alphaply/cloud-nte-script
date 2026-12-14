@@ -97,7 +97,7 @@ async def test_send_requires_both_counter_debits_and_is_never_retried(
     monkeypatch.setattr(gifts, "current_character", AsyncMock(return_value="A"))
     monkeypatch.setattr(gifts, "time", SimpleNamespace(monotonic=iter([0, 0, 20]).__next__))
     monkeypatch.setattr(gifts, "asyncio", SimpleNamespace(sleep=AsyncMock()))
-    game = SimpleNamespace(click_text=AsyncMock(), find=AsyncMock(return_value=None))
+    game = SimpleNamespace(tap=AsyncMock(), wait_text=AsyncMock(), find=AsyncMock(return_value=None))
     target = GiftTarget(character="A", gift="B")
     before = {"special": False, "daily": 5, "character": 3}
     if confirmed:
@@ -106,12 +106,13 @@ async def test_send_requires_both_counter_debits_and_is_never_retried(
     else:
         with pytest.raises(TaskError, match="停止重复赠送"):
             await gifts.give_once(game, target, before)
-    assert game.click_text.await_count == 1
+    game.wait_text.assert_awaited_once_with("赠送3/3", gifts.SEND)
+    game.tap.assert_awaited_once()
 
 
 async def test_rare_gift_confirmation_is_cancelled_and_unspent_before_reselection(monkeypatch):
     before = {"special": False, "daily": 4, "character": 1}
-    game = SimpleNamespace(click_text=AsyncMock(), find=AsyncMock(return_value=True), wait_text=AsyncMock(),
+    game = SimpleNamespace(tap=AsyncMock(), click_text=AsyncMock(), find=AsyncMock(return_value=True), wait_text=AsyncMock(),
                            capture_evidence=AsyncMock())
     monkeypatch.setattr(gifts, "selected_counters", AsyncMock(return_value=before))
     monkeypatch.setattr(gifts, "current_character", AsyncMock(return_value="薄荷"))
@@ -120,7 +121,9 @@ async def test_rare_gift_confirmation_is_cancelled_and_unspent_before_reselectio
     with pytest.raises(TaskError) as failure:
         await gifts.give_once(game, GiftTarget(character="薄荷"), before)
     assert failure.value.code == "gift_rare_prompt"
-    assert [call.args[0] for call in game.click_text.await_args_list] == ["赠送1/3", "取消"]
+    game.wait_text.assert_any_await("赠送1/3", gifts.SEND)
+    game.tap.assert_awaited_once()
+    assert [call.args[0] for call in game.click_text.await_args_list] == ["取消"]
     confirm.assert_not_awaited()
 
 
@@ -158,7 +161,7 @@ async def test_displayed_preference_order_wins_over_larger_inventory(monkeypatch
 
 
 @pytest.mark.parametrize("skip_max", [True, False])
-async def test_auto_gifting_obeys_the_configured_max_affection_policy(monkeypatch, skip_max):
+async def test_max_affection_is_skipped_even_with_legacy_opt_out(monkeypatch, skip_max):
     from unittest.mock import Mock
 
     monkeypatch.setattr(gifts, "open_gifts", AsyncMock())
@@ -181,13 +184,9 @@ async def test_auto_gifting_obeys_the_configured_max_affection_policy(monkeypatc
             ]
         ),
     )
-    if skip_max:
-        assert result.status == "skipped" and result.verified
-        send.assert_not_awaited()
-    else:
-        assert result.status == "succeeded" and result.details["gifts_sent"][0]["gift_slot"] == 2
-        send.assert_awaited_once()
-        game.ctx.emit.assert_called_once()
+    assert result.status == "skipped" and result.verified
+    assert "早雾 已满级" in result.message
+    send.assert_not_awaited()
 
 
 async def test_repeated_auto_run_does_not_send_past_the_daily_target(monkeypatch):
@@ -293,9 +292,9 @@ async def test_drift_before_send_reselects_once(monkeypatch, second_mismatch):
     drift = TaskError("gift_character_changed", "当前读到浔")
     available = (1, {"special": False, "daily": 10, "character": 3}, 8)
     monkeypatch.setattr(gifts, "select_liked_normal", AsyncMock(side_effect=[
-        drift, drift if second_mismatch else available, available,
+        drift, drift if second_mismatch else available, (1, dict(available[1], daily=9), 7),
     ]))
-    send = AsyncMock(return_value={"count": 1})
+    send = AsyncMock(side_effect=[{"count": 1, "daily_after": n} for n in (9, 8)])
     monkeypatch.setattr(gifts, "give_once", send)
     game = SimpleNamespace(ctx=Mock(), capture_evidence=AsyncMock())
     config = RoutineConfig(gifts=[GiftTarget(character=name) for name in ("早雾", "伊洛伊")])
@@ -329,3 +328,30 @@ async def test_automatic_recipients_stop_at_level_ten_and_daily_limit(monkeypatc
     assert [call.args[1].character for call in send.await_args_list] == ["B", "C"]
     assert game.tap.await_count == 3
     assert result.verified and [row["character"] for row in result.details["skipped_gifts"]] == ["A", "B"]
+
+
+@pytest.mark.parametrize("empty", [True, False])
+async def test_priority_then_top_up_excludes_named_roles_and_stops_on_empty_stock(monkeypatch, empty):
+    from unittest.mock import Mock
+
+    game = SimpleNamespace(ctx=Mock(), frame=AsyncMock(), drag=AsyncMock(), tap=AsyncMock(),
+                           capture_evidence=AsyncMock())
+    for action in ("open_gifts", "select_character", "reset_inventory"):
+        monkeypatch.setattr(gifts, action, AsyncMock())
+    monkeypatch.setattr(gifts, "avatar_centers", lambda _: [(.95, .2), (.95, .4), (.95, .6)])
+    monkeypatch.setattr(gifts, "read_portrait", AsyncMock(side_effect=["甲", "乙", "丙"]))
+    monkeypatch.setattr(gifts, "affection_level", AsyncMock(side_effect=[10, 4, 5]))
+    available = [(1, {"special": False, "daily": n, "character": 3}, 12) for n in (2, 1)]
+    monkeypatch.setattr(gifts, "select_liked_normal", AsyncMock(side_effect=[None] if empty else available))
+    send = AsyncMock(side_effect=[{"count": 1, "daily_after": n} for n in (1, 0)])
+    monkeypatch.setattr(gifts, "give_once", send)
+    result = await gifts.gifts(game, RoutineConfig(auto_gift_recipients=True,
+        gifts=[GiftTarget(character="甲"), GiftTarget(character="乙")]))
+    assert "甲 已满级" in result.message
+    if empty:
+        assert "没有可确认库存" in result.message
+        send.assert_not_awaited()
+        game.tap.assert_not_awaited()
+    else:
+        assert [call.args[1].character for call in send.await_args_list] == ["乙", "丙"]
+        assert "10/10" in result.message and result.details["daily_remaining"] == 0

@@ -82,6 +82,10 @@ function choose(def: ModuleDefinition) {
   const initialParams =
     props.module?.params ?? props.week.module_defaults[def.kind] ?? {}
   form.value = cloneData(initialParams)
+  if (def.kind === 'gifts') {
+    form.value.gifts ??= []
+    if (!props.module && (!form.value.gifts.length || form.value.auto_gift_recipients == null)) form.value.auto_gift_recipients = true
+  }
   initialSnapshot.value = JSON.stringify(form.value)
   if (props.mode === 'add' && !def.fields.length) {
     emit('apply', def.kind, {})
@@ -100,6 +104,17 @@ function validateForm(def: ModuleDefinition, value: Record<string, any>): string
     if (gifts.some((g: { character?: string }) => !String(g.character || '').trim())) {
       return '请填写每条赠礼目标的角色名称，或移除空白行。'
     }
+    const totals = new Map<string, number>()
+    let total = 0
+    for (const gift of gifts) {
+      if (!Number.isInteger(gift.count) || gift.count < 1) return '请填写赠送份数。'
+      const name = gift.character.trim()
+      const count = (totals.get(name) || 0) + gift.count
+      if (count > 3) return `${name} 每天最多赠送 3 份。`
+      totals.set(name, count)
+      total += gift.count
+    }
+    if (total > 10) return '每天最多赠送 10 份，请减少优先赠送份数。'
   }
   if (def.kind === 'stamina') {
     if (value.stamina_budget == null || value.stamina_reserve == null) return '请填写体力上限和保留量。'
@@ -271,7 +286,7 @@ function requestClose() {
           {{ fieldError }}
         </NAlert>
 
-        <div v-if="selected.kind !== 'stamina'" class="module-instructions">
+        <div v-if="!['stamina', 'gifts'].includes(selected.kind)" class="module-instructions">
           <strong>{{ selected.help?.summary }}</strong>
           <p>{{ selected.requirement }}</p>
           <details v-if="selected.help?.description">

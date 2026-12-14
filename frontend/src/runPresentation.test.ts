@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest'
 import type { RunEvent } from './api'
-import { collectCombatReports, diagnosticEvent, durationLabel, eventContext, eventHeadline, loadRunEvents, mergeRunEvents, runtimeMetrics } from './runPresentation'
+import { collectCombatReports, diagnosticEvent, durationLabel, eventContext, eventHeadline, giftReceipts, loadRunEvents, mergeRunEvents, runtimeMetrics } from './runPresentation'
 
 function event(id:number, message='运行指标', details:Record<string,unknown>={}, level='info'): RunEvent {
   return {id,run_id:'test',created_at:id,level,message,details}
@@ -8,6 +8,13 @@ function event(id:number, message='运行指标', details:Record<string,unknown>
 const combat={elapsed_seconds:35.5,attack_clicks:24,skill_inputs:8,performance:{hud_frames:130,capture_ms:{p95:20}}}
 
 describe('run presentation',()=>{
+  it('groups confirmed gifts by character and excludes uncertain sends',()=>{
+    expect(giftReceipts([
+      {character:'早雾', count:2, verified:true},
+      {character:'浔', count:1},
+      {character:'早雾', count:1, verified:true},
+    ])).toEqual([{character:'早雾',count:3}])
+  })
   it('summarizes a blocked waypoint and keeps the entire driving trace in diagnostics',()=>{
     const samples=Array.from({length:250},(_,i)=>event(i+1,'营内 17.5，车位 0.454,0.645，车头 116°'))
     const blocked=event(252,'巡场受阻',{details:{leg_index:17,waypoint_index:5,position:[.454025,.644938],target:[.479,.651]}},'error')

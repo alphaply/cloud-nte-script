@@ -67,7 +67,7 @@ function add(e: Entry) {
           </button>
           <NButton size="small" secondary type="primary" :aria-label="'添加'+e.name"
                    :disabled="!e.runnable || legacy(e) || (selected(e)?.runs ?? 0)>=50 || (!selected(e) && props.selected.length>=20)" @click="add(e)">
-            {{ legacy(e) ? '已优先' : selected(e) ? '＋1 份' : e.category==='weekly' ? '优先加' : '＋ 添加' }}
+            {{ legacy(e) ? '已优先' : selected(e) ? '＋1 份' : e.category==='weekly' ? '优先添加' : '＋ 添加' }}
           </NButton>
         </div>
         <div class="drops">
@@ -75,7 +75,8 @@ function add(e: Entry) {
             <img :src="staminaIconUrl(m.icon)" alt="" @error="fallbackStaminaIcon"/>{{ m.name }}
           </span>
         </div>
-        <small>{{ e.entrance === e.name ? '' : e.entrance + ' · ' }}{{ e.status_note || (e.reward_verified?'已验证领奖':e.panel_verified?'已验证领奖面板':'领奖待验证') }}</small>
+        <small v-if="e.entrance && e.entrance !== e.name" class="entrance">入口 · {{ e.entrance }}</small>
+        <small v-if="e.status_note || !e.runnable" class="notice">{{ e.status_note || '暂不可用' }}</small>
       </article>
     </div>
   </section>
@@ -86,19 +87,26 @@ function add(e: Entry) {
 .picker-title,.entry-line,.filters,.drops,.drops span { display:flex; align-items:center; gap:7px; }
 .picker-title { justify-content:space-between; }
 .filters .n-select,.info { flex:1; min-width:0; }
-.choices { max-height:340px; overflow:auto; background:var(--surface); border:1px solid var(--border); padding:0 10px; border-radius:10px; }
-article { padding:12px 0; font-size:13px; overflow-wrap:anywhere; }
+.choices { max-height:clamp(300px,45vh,520px); overflow:auto; scrollbar-gutter:stable; background:var(--surface); border:1px solid var(--border); padding:0 10px; border-radius:10px; }
+article { padding:14px 2px; font-size:13px; overflow-wrap:anywhere; }
 article + article { border-top:1px solid var(--border); }
 .entry-line > img { width:34px; height:34px; object-fit:contain; }
 small,p { color:var(--muted); font-size:12px; display:block; line-height:1.55; }
 .star { background:none; border:none; cursor:pointer; padding:0; color:var(--muted); min-width:28px; min-height:34px; display:grid; place-items:center; }
 .star[aria-pressed=true] { color:var(--accent); }
-.drops { margin:6px 0; flex-wrap:wrap; gap:4px; }
-.drops span { gap:4px; font-size:12px; color:var(--text-secondary); }
+.info strong { display:block; line-height:1.45; margin-bottom:2px; }
+.entry-line { align-items:center; }
+.star:hover,.star:focus-visible { background:var(--accent-soft); border-radius:7px; color:var(--accent); }
+.entrance,.notice { margin-top:5px; margin-left:41px; }
+.notice { color:var(--text); font-weight:500; }
+.drops:empty { display:none; }
+.drops { margin:7px 0 0 41px; flex-wrap:wrap; gap:4px; }
+.drops span { background:var(--surface-muted); padding:2px 7px 2px 4px; border-radius:6px; gap:4px; font-size:12px; color:var(--text-secondary); }
 .drops img { width:18px; height:18px; object-fit:contain; }
 @container (max-width:600px) {
   .choices { max-height:248px; }
   .entry-line > img { width:25px; height:25px; }
   .entry-line { gap:4px; }
+  .drops,.notice,.entrance { margin-left:29px; }
 }
 </style>
