@@ -655,23 +655,31 @@ class Sample:
     icons: tuple[tuple[str, int, int], ...] = ()
 
 
+def animation_panel(hits):
+    """The card has a running value and one skip button, no sale or exit controls."""
+    return (
+        classify(hits).phase == "settlement"
+        and not any(
+            re.search(r"退出|分享|奖励金|确认|取消|出售|兑换|购买", normalized_text(h.text))
+            for h in hits
+        )
+        and unique_hit(hits, (0.04, 0.12, 0.12, 0.08), "竞拍结束")
+        and unique_hit(hits, (0.05, 0.42, 0.11, 0.055), "最终成交价")
+        and unique_hit(hits, (0.24, 0.42, 0.11, 0.055), "实际价值")
+        and unique_hit(hits, (0.69, 0.89, 0.13, 0.075), "跳过动画") is not None
+    )
+
+
 def can_skip_animation(pair):
     """A disabled skip label persists on the final card. Never tap it there."""
     prices = []
     for sample in pair:
-        hits = sample.hits
-        words = [normalized_text(h.text) for h in hits]
-        if (
-            classify(hits).phase != "settlement"
-            or any(re.search(r"退出|分享|奖励金|确认|取消|出售|兑换|购买", w) for w in words)
-            or not unique_hit(hits, (0.04, 0.12, 0.12, 0.08), "竞拍结束")
-            or not unique_hit(hits, (0.05, 0.42, 0.11, 0.055), "最终成交价")
-            or not unique_hit(hits, (0.24, 0.42, 0.11, 0.055), "实际价值")
-            or not unique_hit(hits, (0.69, 0.89, 0.13, 0.075), "跳过动画")
-        ):
+        price = _number(sample.hits, (0.048, 0.48, 0.15, 0.055))
+        independent = (sample.numbers or {}).get("price")
+        if not price or independent not in (None, price) or not animation_panel(sample.hits):
             return False
-        prices.append(_number(hits, (0.048, 0.48, 0.15, 0.055)))
-    return len(prices) == 2 and bool(prices[0]) and prices[0] == prices[1]
+        prices.append(price)
+    return len(prices) == 2 and prices[0] == prices[1]
 
 
 def classify_pair(first: Sample, second: Sample) -> Screen:

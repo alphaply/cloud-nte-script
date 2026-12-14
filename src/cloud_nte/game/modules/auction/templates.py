@@ -653,17 +653,25 @@ def weak_card_price(frame, vision, hits, existing, expected):
 
 def card_numbers(frame, vision, hits, numbers):
     """A detector can omit an italic value such as 999,729 from the final card."""
-    from cloud_nte.game.modules.auction.vision import amount, unique_hit
+    from cloud_nte.game.modules.auction.vision import amount, animation_panel, unique_hit
 
     timer = unique_hit(hits, (0.85, 0.89, 0.12, 0.075), r"退出\(\d+[s秒]\)", minimum=0.85)
-    if not timer:
+    # The animation can also have an inverted or missing price. Only
+    # recover that fixed number with independent glyphs. The running
+    # value and reward must never be used to settle a match.
+    if not timer and not (numbers.get("price") and animation_panel(hits)):
         return hits
     result = list(hits)
-    if timer.score < 0.90:
+    if timer and timer.score < 0.90:
         text, score = read_crop(frame, vision, (822, 488, 923, 514))
         if score >= 0.90 and normalized_text(text) == normalized_text(timer.text):
             result[result.index(timer)] = replace(timer, score=score)
-    for name, box in (("price", (49, 259, 175, 286)), ("value", (235, 259, 365, 286))):
+    fields = (
+        (("price", (49, 259, 175, 286)), ("value", (235, 259, 365, 286)))
+        if timer
+        else (("price", (53, 257, 171, 288)),)
+    )
+    for name, box in fields:
         expected = numbers.get(name)
         x, y, r, b = BOXES_NUM[name]
         existing = [h for h in hits if x <= h.x * 960 <= r and y <= h.y * 540 <= b]

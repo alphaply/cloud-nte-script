@@ -2288,3 +2288,42 @@ def test_faint_exit_timer_requires_identical_independent_crop(fault):
     else:
         assert result[0].score == 0.931 and result[0].text == timer.text
     assert vision.text_line.call_count == int(fault not in ("duplicate", "good"))
+
+
+@pytest.mark.parametrize(
+    "fault", ["", "glyph", "crop", "weak", "value", "overlay", "partial", "control"]
+)
+def test_inverted_animation_price_requires_agreement_before_skip(fault):
+    from cloud_nte.game.modules.auction.templates import card_numbers
+    from cloud_nte.game.modules.auction.vision import can_skip_animation
+
+    # WebUI game 27. The animation has no exit timer yet. OCR sees 666'666
+    # at 1080p, but the independent price glyphs read 999,999.
+    hits = [*final_card(price=999999, value=788669)[:-2], hit("跳过动画", 0.755, 0.928)]
+    price = next(h for h in hits if h.text == "999,999")
+    hits[hits.index(price)] = replace(price, text="666'666", score=0.977)
+    if fault == "overlay":
+        hits.append(hit("出售价值", 0.72, 0.81))
+    if fault == "partial":
+        hits.remove(next(h for h in hits if h.text == "实际价值"))
+    if fault == "control":
+        hits.pop()
+    vision = Mock()
+    vision.text_line.return_value = (
+        "999,990" if fault == "crop" else "999,999",
+        0.80 if fault == "weak" else 0.99,
+    )
+    numbers = {"price": 999990 if fault == "glyph" else 999999}
+    if fault == "value":
+        numbers = {"value": 999999}
+    checked = card_numbers(frame(), vision, hits, numbers)
+    pair = samples(checked, numbers=numbers)
+    assert can_skip_animation(pair) == (not fault)
+    assert classify_pair(*pair).sale_price is None
+    assert classify_pair(*pair).actual_value is None
+    if fault:
+        assert checked == hits
+    else:
+        assert sum(h.text == "999,999" for h in checked) == 1
+        assert not any(h.text == "666'666" for h in checked)
+        assert not can_skip_animation([pair[0], replace(pair[1], numbers={"price": 666666})])
