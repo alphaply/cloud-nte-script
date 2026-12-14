@@ -137,6 +137,35 @@ def report_snapshot(account, run=None):
     }
 
 
+# Some message viewers strip <style>, while older ones ignore light-dark().
+# Keep a complete light palette inline, including the background under the text.
+_REPORT_PALETTE = {
+    "report": {"color": ("#203149", "#edf2fa"), "background-color": ("#ffffff", "#18212f")},
+    "meta": {"color": ("#50617a", "#b7c6dc")},
+    "attention": {"color": ("#a63221", "#ffab96")},
+    "done": {"color": ("#12664e", "#78e1bc")},
+    "step": {"border-top-color": ("#d9e1ec", "#3a485e")},
+    "balance": {"background-color": ("#eef3f9", "#253349")},
+}
+
+
+def _report_style(role, layout):
+    colors = "".join(
+        f"{prop}:{light};{prop}:light-dark({light},{dark});"
+        for prop, (light, dark) in _REPORT_PALETTE[role].items()
+    )
+    return f'class="nte-{role}" style="{layout};{colors}"'
+
+
+def _dark_report_css():
+    rules = []
+    for role, colors in _REPORT_PALETTE.items():
+        selector = ".nte-report" if role == "report" else f".nte-report .nte-{role}"
+        overrides = "".join(f"{prop}:{dark}!important;" for prop, (_, dark) in colors.items())
+        rules.append(f"{selector}{{{overrides}}}")
+    return "<style>@media (prefers-color-scheme: dark){" + "".join(rules) + "}</style>"
+
+
 def message_fields(account=None, run=None, *, snapshot=None):
     report = snapshot or report_snapshot(account, run)
     account_name = report["account"]
@@ -172,28 +201,36 @@ def message_fields(account=None, run=None, *, snapshot=None):
         card += f" · 到期时间 {balance['membership_expires_at']}"
     lines.append("畅玩卡：" + card)
     sections = ["\n".join(header).strip()]
+    container = _report_style(
+        "report",
+        "color-scheme:light dark;max-width:600px;box-sizing:border-box;margin:auto;"
+        "padding:20px 16px;border-radius:14px;font:15px/1.7 system-ui,sans-serif;"
+        "overflow-wrap:anywhere",
+    )
+    meta_style = _report_style("meta", "font-size:14px")
     html = [
-        '<div style="max-width:600px;margin:auto;color:#24344c;font-size:15px;line-height:1.7;overflow-wrap:anywhere">',
-        f'<h3 style="margin:0">{escape(report["task"])} · {escape(label)}</h3>',
-        f"<div>{escape(account_name)}</div>",
+        f'<div {container}>',
+        _dark_report_css(),
+        '<h3 style="margin:0;color:inherit;font-size:20px;line-height:1.4">'
+        f'{escape(report["task"])} · {escape(label)}</h3>',
+        f"<div {meta_style}>{escape(account_name)}</div>",
     ]
     if report["summary"]:
-        html.append(f"<p>{escape(report['summary'])}</p>")
+        html.append(f'<div style="margin:12px 0 8px">{escape(report["summary"])}</div>')
     if times:
         sections.append("\n".join(times))
-        html.append(
-            '<div style="font-size:13px;color:#536581">'
-            + "<br>".join(map(escape, times))
-            + "</div>"
-        )
+        html.append(f"<div {meta_style}>" + "<br>".join(map(escape, times)) + "</div>")
     urgent = {"failed", "partial", "waiting_login", "interrupted", "cancelled", "unreported"}
     for heading, attention in (("需要关注", True), ("完成与跳过", False)):
         steps = [step for step in report["steps"] if (step["status"] in urgent) == attention]
         if not steps:
             continue
         sections.append(f"【{heading} · {len(steps)}】")
-        color = "#b43a25" if attention else "#196950"
-        html.append(f'<h4 style="color:{color};margin:22px 0 4px">{heading} · {len(steps)}</h4>')
+        tone = "attention" if attention else "done"
+        heading_style = _report_style(tone, "margin:22px 0 6px;font-size:16px")
+        status_style = _report_style(tone, "font-weight:600")
+        step_style = _report_style("step", "padding:12px 0;border-top:1px solid")
+        html.append(f"<h4 {heading_style}>{heading} · {len(steps)}</h4>")
         for step in steps:
             name = step["name"] or "模块"
             state = STATUS_NAMES.get(step["status"], "未知")
@@ -206,22 +243,21 @@ def message_fields(account=None, run=None, *, snapshot=None):
             message = step["message"]
             sections.append("\n".join(filter(None, (f"{name} · {state}", timing, message))))
             html.append(
-                '<div style="padding:12px 0;border-top:1px solid #dce3ed">'
-                f'<b>{escape(name)}</b> <span style="color:{color}"> · {state}</span>'
+                f'<div {step_style}><b>{escape(name)}</b>'
+                f'<span {status_style}> · {escape(state)}</span>'
             )
             if timing:
-                html.append(f'<div style="color:#62718a;font-size:13px">{escape(timing)}</div>')
+                html.append(f"<div {meta_style}>{escape(timing)}</div>")
             if message:
                 html.append(
                     f'<div style="margin-top:4px">{escape(message).replace(chr(10), "<br>")}</div>'
                 )
             html.append("</div>")
     sections.append("\n".join(lines))
-    html.append(
-        '<div style="margin-top:18px;padding:12px;background:#f1f5fa;border-radius:8px;font-size:13px">'
-        + "<br>".join(map(escape, lines))
-        + "</div></div>"
+    balance_style = _report_style(
+        "balance", "margin-top:16px;padding:12px;border-radius:10px;font-size:14px"
     )
+    html.append(f"<div {balance_style}>" + "<br>".join(map(escape, lines)) + "</div></div>")
     return {
         **report,
         **balance,

@@ -395,3 +395,41 @@ def test_pushplus_html_escapes_dynamic_text_and_prioritizes_failures(monkeypatch
         return True, {"code": 200}
     monkeypatch.setattr(transport, "request", send)
     assert transport.deliver("pushplus", {"pushplus_token": "local-test"}, fields)[0]
+
+
+def test_html_report_pairs_text_and_background_even_when_theme_css_is_filtered():
+    from cloud_nte.orchestration.run_report import _REPORT_PALETTE, message_fields, report_snapshot
+
+    report = report_snapshot(None)
+    report.update(steps=[
+        dict(name="排球", status="failed", message="等待\n发球", finished_at=None, elapsed_seconds=1),
+        dict(name="家具", status="skipped", message="已领取", finished_at=None, elapsed_seconds=0),
+    ])
+    fields = message_fields(snapshot=report)
+    html = fields["html"]
+    before, css_and_body = html.split("<style>")
+    css, body = css_and_body.split("</style>")
+    assert "color-scheme:light dark" in before
+    assert "@media (prefers-color-scheme: dark)" in css
+    assert "等待<br>发球" in body
+    assert "<style>" not in fields["content"] and "等待\n发球" in fields["content"]
+    for role, colors in _REPORT_PALETTE.items():
+        selector = ".nte-report" if role == "report" else f".nte-report .nte-{role}"
+        rule = css.split(selector + "{", 1)[1].split("}", 1)[0]
+        inline = (before + body).split(f'class="nte-{role}" style="', 1)[1].split('"', 1)[0]
+        for prop, (light, dark) in colors.items():
+            assert f"{prop}:{light};{prop}:light-dark({light},{dark})" in inline
+            assert f"{prop}:{dark}!important" in rule
+
+    def luminance(color):
+        rgb = [int(color[i:i + 2], 16) / 255 for i in (1, 3, 5)]
+        linear = [v / 12.92 if v <= 0.04045 else ((v + 0.055) / 1.055) ** 2.4 for v in rgb]
+        return sum(w * v for w, v in zip((0.2126, 0.7152, 0.0722), linear))
+
+    for theme in (0, 1):
+        for role in ("report", "meta", "attention", "done", "balance"):
+            background = "balance" if role == "balance" else "report"
+            text = "report" if role == "balance" else role
+            fg = luminance(_REPORT_PALETTE[text]["color"][theme])
+            bg = luminance(_REPORT_PALETTE[background]["background-color"][theme])
+            assert (max(fg, bg) + 0.05) / (min(fg, bg) + 0.05) >= 4.5
