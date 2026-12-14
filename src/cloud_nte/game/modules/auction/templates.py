@@ -770,7 +770,7 @@ def empty_range(frame, hits, vision):
         # twice. This path is never entered for a filled bid.
         if score < 0.90:
             return hits
-        prefix, certainty = read_crop(frame, vision, (580 + offset, 379, 659 + offset, 399))
+        prefix, certainty = read_crop(frame, vision, (580 + offset, 378, 659 + offset, 400))
         if certainty < 0.94 or normalized_text(prefix) != "可输入范围0~":
             return hits
     crop = frame.pixels[
@@ -784,7 +784,14 @@ def empty_range(frame, hits, vision):
     if weak_prefix or confidence < 0.94:
         # On a compressed stream the short hint can lose the bottom of an
         # eight. A taller crop may reinforce the same fully punctuated digits.
-        other, confidence = read_crop(frame, vision, (658 + offset, 378, 739 - offset, 400))
+        # Eight-digit balances span both separators. Preserve the rightmost
+        # digit without scaling the line down as far on the second pass.
+        box = (
+            (657 + offset, 379, 740 - offset, 399)
+            if 10_000_000 <= exact < 100_000_000
+            else (658 + offset, 378, 739 - offset, 400)
+        )
+        other, confidence = read_crop(frame, vision, box)
         if confidence < 0.94 or raw != other or other != f"{exact:,}":
             return hits
     # classify() still requires an exact match to a separate wallet read.

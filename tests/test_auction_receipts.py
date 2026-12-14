@@ -2478,3 +2478,26 @@ async def test_kit_rereads_once_without_input_and_never_ignores_conflict(miss):
     assert session.read.await_count == (1 if miss == "conflict" else 2)
     controls.tap.assert_awaited_once_with(0.732, 0.778, settle=1.1)
     controls.button.assert_not_awaited()
+
+
+def test_eight_digit_empty_range_keeps_the_last_group_and_checks_punctuation():
+    from cloud_nte.game.modules.auction.templates import empty_range
+
+    f = SimpleNamespace(width=1920, height=1080, pixels=np.zeros((1080, 1920, 3), np.uint8))
+    path = Path(__file__).parent / "fixtures/auction/keypad-compressed-range.png"
+    f.pixels[750:804, 1144:1490] = cv2.imread(str(path))
+    hits = [hit("可输入范围0~29，255275", 0.685, 0.72, 0.92757)]
+    vision = Mock()
+    vision.text_line.side_effect = [
+        ("可输入范围0~", 0.987),
+        ("29,255,275", 0.953),
+        ("29,255,275", 0.970),
+    ]
+    assert empty_range(f, hits, vision)[0].text == "可输入范围0~29,255,275"
+    assert np.array_equal(vision.text_line.call_args.args[0], f.pixels[758:798, 1318:1476])
+    vision.text_line.side_effect = [
+        ("可输入范围0~", 0.987),
+        ("29,255,275", 0.953),
+        ("29,255,215", 0.999),
+    ]
+    assert empty_range(f, hits, vision) == hits
