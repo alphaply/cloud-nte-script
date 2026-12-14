@@ -52,6 +52,10 @@ DIFFICULTIES = ("热身时间", "小展身手", "渐入佳境", "职业赛场")
 
 # Browser timings in seconds.
 SERVE_TOSS_DELAY = 2.50
+SERVE_KEY_HOLD = 0.06
+SERVE_SETTLE = 3.0
+SERVE_MAX_ATTEMPTS = 3
+SERVE_TIMEOUT = 25
 SPIKE_AIRBORNE_DELAY = 0.60
 PASS_INTERVAL = 0.50
 MOVE_HOLD = 0.60
@@ -382,6 +386,82 @@ async def ensure_ball_camera(game, frame):
     raise TaskError("volleyball_camera_unknown", "未确认排球视角，停止发送比赛按键")
 
 
+async def _serve_sample(sampler):
+    state = await _wait_state(sampler, timeout=3)
+    if state is None:
+        raise TaskError("volleyball_video_stalled", "比赛画面未更新，已停止发球")
+    return state
+
+
+async def _play_serve(game, sampler, state, inputs, receive, *, own_serve):
+    """Stay in the serve phase only while fresh HUD samples still show it."""
+    started = time.monotonic()
+    probe_at = started + SERVE_SETTLE
+    attempts = held_frames = 0
+    jump_at = None
+    receive_at = 0.0
+    while state.in_rally and state.serve_active:
+        now = time.monotonic()
+        if now - started >= SERVE_TIMEOUT:
+            raise TaskError(
+                "volleyball_serve_stalled",
+                f"发球阶段持续 {SERVE_TIMEOUT} 秒，未确认进入接传，已停止按键",
+                details={"serve_attempts": attempts},
+            )
+
+        if jump_at is not None:
+            if now >= jump_at:
+                await hit_key(game, "k", SERVE_KEY_HOLD)
+                game.ctx.log(f"排球发球：抛球后 {SERVE_TOSS_DELAY:.2f}s 发球提示仍亮，已按 K 跳发")
+                jump_at = None
+                probe_at = time.monotonic() + SERVE_SETTLE
+        elif now >= probe_at:
+            # A slow serve animation or the opponent's serve must not trigger another K.
+            frame = (await game.frame(fresh=True)).pixels
+            hud = read_rally_hud_from_frame(frame)
+            if not hud.in_rally or not hud.serve_active:
+                return hud
+            held_frames = held_frames + 1 if near_server_has_ball(frame) else 0
+            probe_at = time.monotonic() + (0.25 if held_frames else 1.0)
+            if held_frames >= 2:
+                if attempts >= SERVE_MAX_ATTEMPTS:
+                    raise TaskError(
+                        "volleyball_serve_stalled",
+                        f"尝试发球 {attempts} 次后仍确认近端持球，已停止按键",
+                        details={"serve_attempts": attempts},
+                    )
+                own_serve = True
+                held_frames = 0
+                game.ctx.log("排球发球：连续两帧确认仍在发球阶段且近端持球，准备重新抛球")
+
+        if own_serve:
+            if not inputs.auto_spike_checked:
+                inputs.auto_spike_off = await _ensure_auto_spike_off(game)
+                inputs.auto_spike_checked = True
+                if not inputs.auto_spike_off:
+                    raise TaskError(
+                        "volleyball_manual_jump_unknown", "未确认关闭自动扣球，停止发送比赛输入"
+                    )
+                state = await _serve_sample(sampler)
+                if not state.in_rally or not state.serve_active:
+                    return state
+            attempts += 1
+            await hit_key(game, "j", SERVE_KEY_HOLD)
+            jump_at = time.monotonic() + SERVE_TOSS_DELAY
+            own_serve = False
+            game.ctx.log(f"排球开球：近端持球已确认，按 J 抛球（第 {attempts} 次）")
+        elif not attempts and not held_frames and receive and now >= receive_at:
+            receive_at = await receive("j")
+
+        remaining = receive_at - time.monotonic()
+        await asyncio.sleep(min(POLL_INTERVAL, remaining) if remaining > 0 else POLL_INTERVAL)
+        state = await _serve_sample(sampler)
+
+    if state.in_rally and attempts:
+        game.ctx.log(f"排球发球：第 {attempts} 次抛球后已切至接传")
+    return state
+
+
 async def play_rally(game, repeat, inputs, sampler=None):
     """Play one point, receiving during movement and reserving the jump for a spike."""
     sampler = sampler or VolleyballSampler(game)
@@ -397,48 +477,9 @@ async def play_rally(game, repeat, inputs, sampler=None):
             report["openings"][side] = await game.capture_evidence(
                 f"weekly_group_{report['fixture']}_{side}", fresh=False, required=True
             )
-    if own_serve and not inputs.auto_spike_checked:
-        inputs.auto_spike_off = await _ensure_auto_spike_off(game)
-        inputs.auto_spike_checked = True
-        if not inputs.auto_spike_off:
-            raise TaskError(
-                "volleyball_manual_jump_unknown", "未确认关闭自动扣球，停止发送比赛输入"
-            )
-        refreshed = await _wait_state(sampler, timeout=0.4)
-        if refreshed is not None:
-            state = refreshed
-        if not state.in_rally:
-            return
-        own_serve = state.serve_active
     passes, spikes, moves = 0, 0, 0
-    if own_serve:
-        game.ctx.log("排球开球：近端持球已确认，按 J 抛球")
-        await hit_key(game, "j")
-        serve_deadline = time.monotonic() + SERVE_TOSS_DELAY
-        while time.monotonic() < serve_deadline:
-            await asyncio.sleep(POLL_INTERVAL)
-            sample = await sampler.sample()
-            if sample is None:
-                continue
-            state = sample
-            if not state.in_rally:
-                return
-            if state.rally_active:
-                break
-        latest = await sampler.sample()
-        if latest is not None:
-            state = latest
-        if latest is not None and state.serve_active and state.in_rally and time.monotonic() >= serve_deadline:
-            await hit_key(game, "k")
-            game.ctx.log(f"排球发球：抛球后 {SERVE_TOSS_DELAY:.2f}s 发球提示仍亮，已按 K 跳发")
-            await asyncio.sleep(0.05)
-            refreshed = await sampler.sample()
-            if refreshed is not None:
-                state = refreshed
-        else:
-            game.ctx.log("排球发球：已按 J，画面已切至接传")
-    elif repeat and not state.pre_spike:
-        game.ctx.log("排球接发：未确认近端持球，已按 J 接球")
+    if state.serve_active and not own_serve and repeat:
+        game.ctx.log("排球接发：未确认近端持球，按 J 接球")
 
     spike_due_at = None
     ring_consumed = False
@@ -450,7 +491,6 @@ async def play_rally(game, repeat, inputs, sampler=None):
     burst_index = 0 if state.rally_active else None
     previous_contact = None
     receive_checked = None
-    state_was_serving = state.serve_active
 
     async def receive(key, *, released_at=None):
         nonlocal passes, previous_contact, receive_checked
@@ -512,14 +552,14 @@ async def play_rally(game, repeat, inputs, sampler=None):
                     ring_consumed = True
                     game.ctx.log("排球起跳：已发送一次空格")
             elif state.serve_active:
-                burst_index = None
-                if repeat and not own_serve and now >= next_at:
-                    next_at = await receive("j")
-            elif repeat and state.rally_active:
-                if state_was_serving:
-                    burst_index = 0
-                    next_at = now
+                state = await _play_serve(
+                    game, sampler, state, inputs, receive if repeat else None, own_serve=own_serve
+                )
                 own_serve = False
+                burst_index = 0
+                next_at = 0.0
+                continue
+            elif repeat and state.rally_active:
                 if moving:
                     if move_contact is not None and now >= move_contact:
                         await receive("j")
@@ -539,7 +579,6 @@ async def play_rally(game, repeat, inputs, sampler=None):
                     move_until = move_started + MOVE_HOLD
                     move_contact = move_started + MOVE_HOLD / 2
 
-            state_was_serving = state.serve_active
             remaining = next_at - time.monotonic()
             await asyncio.sleep(min(POLL_INTERVAL, remaining) if remaining > 0 else POLL_INTERVAL)
             sample = await _wait_state(sampler)

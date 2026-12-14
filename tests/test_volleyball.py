@@ -342,6 +342,10 @@ async def test_serve_wait_hands_off_to_receive_when_hud_changes(monkeypatch):
 @pytest.mark.parametrize("near_ball", [True, False])
 async def test_only_confirmed_near_server_hits_k_after_toss(monkeypatch, near_ball):
     monkeypatch.setattr(task, "near_server_has_ball", lambda frame: near_ball)
+    monkeypatch.setattr(
+        task, "read_rally_hud_from_frame",
+        lambda _: vision.RallyHudState(True, True, False, False, False, False),
+    )
     now = 0.0
     sent = []
 
@@ -380,6 +384,92 @@ async def test_only_confirmed_near_server_hits_k_after_toss(monkeypatch, near_ba
     else:
         assert len(sent) >= 5 and all(key == "j" for key, _ in sent)
         assert sent[1][1] - sent[0][1] == pytest.approx(task.RECEIVE_INTERVAL)
+
+
+@pytest.mark.parametrize(("scenario", "keys", "error"), [
+    ("retry", "jkjkjjj", None),
+    ("retry_then_early_receive", "jkj", None),
+    ("only_one_held_frame", "jk", None),
+    ("prompt_disappears", "jk", None),
+    ("opponent", "", None),
+    ("late_detection", "jk", None),
+    ("no_ball_after_k", "jk", "volleyball_serve_stalled"),
+    ("always_held", "jkjkjk", "volleyball_serve_stalled"),
+    ("stale_video", "j", "volleyball_video_stalled"),
+])
+async def test_serve_recovery_requires_fresh_held_ball_and_has_a_limit(monkeypatch, scenario, keys, error):
+    import numpy as np
+
+    now = 0.0
+    sent = []
+    observations = []
+    held = np.zeros((1080, 1920, 3), dtype=np.uint8)
+    icon = vision.template("exit_1", 1920, 1080)
+    h, w = icon.shape[:2]
+    held[25:25+h, 22:22+w] = icon
+    held[438:451, 1819:1852] = 255
+    empty = held.copy()
+    held[460:480, 980:1028] = (0, 255, 255)
+    held[480:496, 980:1028] = (255, 0, 0)
+    serving = vision.read_rally_hud_from_frame(held)
+    assert serving.serve_active and vision.near_server_has_ball(held)
+    playing = vision.RallyHudState(True, False, True, False, False, False)
+    ended = vision.RallyHudState(False, False, False, False, False, False)
+
+    async def sleep(seconds):
+        nonlocal now
+        now += seconds
+
+    async def hold(key, duration):
+        sent.append((key, now))
+        await sleep(duration)
+
+    async def frame(*, fresh):
+        assert fresh
+        observations.append(now)
+        if (scenario == "opponent"
+                or (scenario == "late_detection" and len(observations) == 1)
+                or (scenario == "no_ball_after_k" and sent)
+                or (scenario == "only_one_held_frame" and len(observations) > 2)):
+            return SimpleNamespace(pixels=empty)
+        if scenario == "prompt_disappears" and len(observations) == 3:
+            return SimpleNamespace(pixels=np.zeros_like(held))
+        return SimpleNamespace(pixels=held)
+
+    async def sample():
+        if scenario == "stale_video" and sent:
+            return None
+        if scenario in ("always_held", "no_ball_after_k"):
+            return serving
+        handoff = 6.6 if scenario == "retry_then_early_receive" else 9.2
+        if now < handoff:
+            return serving
+        return playing if now < handoff + 0.3 else ended
+
+    monkeypatch.setattr(task, "time", SimpleNamespace(monotonic=lambda: now))
+    monkeypatch.setattr(task, "asyncio", SimpleNamespace(sleep=sleep))
+    game = SimpleNamespace(
+        frame=frame, checkpoint=AsyncMock(), ctx=SimpleNamespace(log=Mock()),
+        browser=SimpleNamespace(input=SimpleNamespace(hold=hold)),
+    )
+    rally = task.play_rally(
+        game, scenario == "retry", task.RallyInputs(auto_spike_checked=True),
+        sampler=SimpleNamespace(sample=sample, mean_latency_ms=10.0),
+    )
+    if error:
+        with pytest.raises(TaskError) as exc:
+            await rally
+        assert exc.value.code == error
+        if error == "volleyball_serve_stalled":
+            assert exc.value.details["serve_attempts"] == keys.count("j")
+        assert now < 26
+    else:
+        await rally
+    assert "".join(key for key, _ in sent) == keys
+    if scenario == "retry":
+        assert observations[1] >= sent[1][1] + task.SERVE_SETTLE
+        assert sent[2][1] >= observations[2] >= observations[1] + 0.25
+        assert any("第 2 次抛球后已切至接传" in call.args[0] for call in game.ctx.log.call_args_list)
 
 
 async def test_settlement_outcome_parses_score_and_win_flag(monkeypatch):
