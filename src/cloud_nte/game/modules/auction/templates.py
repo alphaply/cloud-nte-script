@@ -572,6 +572,16 @@ def history_numbers(frame, vision, hits):
             clocks = fixed_lines(
                 frame, vision, (), ((96, y - 9, 160, y + 9), (93, y - 10, 163, y + 10))
             )
+            if (
+                clocks
+                and 0.90 <= min(c.score for c in clocks) < 0.96
+                and all(normalized_text(c.text) == normalized_text(hit.text) for c in clocks)
+            ):
+                # Keep the complete timestamp. More vertical margin separates
+                # the small colons from the edges of the line on compressed frames.
+                clocks = fixed_lines(
+                    frame, vision, (), ((98, y - 12, 158, y + 12), (96, y - 13, 160, y + 13))
+                )
             if clocks and all(
                 c.score >= 0.96 and normalized_text(c.text) == normalized_text(hit.text)
                 for c in clocks

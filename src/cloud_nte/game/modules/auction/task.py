@@ -58,7 +58,7 @@ from cloud_nte.runtime.browser import TaskError
 
 
 async def read_reward_line(game, frame, hits):
-    """Confirm a missing zero or a colon duplicated by overlapping OCR boxes."""
+    """Confirm the complete reward line when the original read is ambiguous."""
     words = [normalized_text(h.text) for h in hits]
     if "竞拍结束" not in words or not getattr(game, "vision", None):
         return hits
@@ -87,11 +87,11 @@ async def read_reward_line(game, frame, hits):
     text, score = await asyncio.to_thread(game.vision.text_line, frame.pixels[y : y + h, x : x + w])
     if normalized_text(text) != f"奖励金获取:{expected:,}":
         return hits
-    if expected == 0 and 0.90 <= score < 0.94:
-        # A faint trailing zero can disappear after scrolling. Re-read the
-        # complete line with more vertical margin. Never infer zero from blank.
+    if 0.90 <= score < 0.94:
+        # A trailing zero or the comma in a dividend can be faint. Retry
+        # with more vertical margin only when the first crop agreed exactly.
         text, score = await asyncio.to_thread(read_crop, frame, game.vision, (402, 495, 558, 518))
-        if normalized_text(text) != "奖励金获取:0":
+        if normalized_text(text) != f"奖励金获取:{expected:,}":
             return hits
     if score < 0.94:
         return hits

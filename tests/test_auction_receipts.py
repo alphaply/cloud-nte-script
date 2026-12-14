@@ -437,6 +437,29 @@ async def test_scroll_faded_zero_needs_second_full_line(second, expected):
 
 
 @pytest.mark.parametrize(
+    "second,expected",
+    [
+        (("奖励金获取：37,761", 0.951), 37761),
+        (("奖励金获取：37,761", 0.939), None),
+        (("奖励金获取：37,161", 0.998), None),
+    ],
+)
+async def test_low_contrast_dividend_needs_same_complete_amount(second, expected):
+    hits = [
+        *final_card(assets=1237761)[:-2],
+        hit("奖励金获取：37，761", 0.50, 0.938, 0.93),
+        hit("退出(55s)", 0.91, 0.93),
+    ]
+    vision = Mock()
+    vision.text_line.side_effect = [("奖励金获取：37，761", 0.939), second]
+    assert (
+        classify(await task.read_reward_line(SimpleNamespace(vision=vision), frame(), hits)).reward
+        == expected
+    )
+    assert vision.text_line.call_count == 2
+
+
+@pytest.mark.parametrize(
     "score,file",
     [(0.857, "history-income-zero.png"), (0.724, "history-zero-low.png")],
 )
@@ -948,6 +971,19 @@ def test_history_time_needs_both_local_reads_to_match_the_original():
     assert history_numbers(frame(), vision, hits)[1].score >= 0.96
     vision.text_line.side_effect = [("23:30:40", 0.975), ("23:30:48", 0.99)]
     assert history_numbers(frame(), vision, hits) == hits
+
+
+@pytest.mark.parametrize("last", ["21:12:21", "21:12:27"])
+def test_history_clock_can_retry_with_more_vertical_margin_only_on_agreement(last):
+    from cloud_nte.game.modules.auction.templates import history_numbers
+
+    stamp = "21:12:21"
+    hits = [hit("最高出价", 0.744, 302 / 540), hit(stamp, 128 / 960, 324 / 540, 0.927)]
+    vision = Mock()
+    vision.text_line.side_effect = [(stamp, 0.948), (stamp, 0.938), (stamp, 0.975), (last, 0.971)]
+    result = history_numbers(frame(), vision, hits)
+    assert (result[1].score >= 0.96) == (last == stamp)
+    assert result[1].text == stamp
 
 
 @pytest.mark.parametrize("reader", [task.board_texts, task.keypad_texts])
