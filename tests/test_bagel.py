@@ -638,8 +638,10 @@ async def test_top_up_fifth_follow_past_twelve_screens_without_repeating_other_a
     def author():
         return "老作者" if screen < 12 else "新作者"
     async def texts(*args, **kwargs):
-        return [SimpleNamespace(text=text, x=.45, y=y, width=.09, height=.024, score=.95)
-                for text, y in [(f"随手拍第{screen}张", .55), (author(), .59)]]
+        pixels = np.random.default_rng(screen).integers(0, 255, (320, 600, 3), dtype=np.uint8)
+        game.current = SimpleNamespace(pixels=pixels, height=320, width=600)
+        return [SimpleNamespace(text=text, x=x, y=y, width=.09, height=.024, score=.95)
+                for x in (.45, .68) for text, y in [(f"随手拍第{screen}张{x}", .55), (author(), .59)]]
     async def scroll(*args, **kwargs):
         nonlocal screen
         screen += 1
@@ -787,3 +789,44 @@ async def test_submitted_comment_below_fold_is_checked_without_resubmission(monk
     assert journal.data["pending"] is None
     assert journal.counts["comment"] == int(visible_after_scroll)
     assert ("123" in journal.data["unverified_social"]) != visible_after_scroll
+
+
+def test_feed_scroll_requires_visual_progress_despite_replaced_ocr_labels():
+    from cloud_nte.game.modules.bagel.bagel_social import FeedCard, advanced
+
+    before = [FeedCard("早上好", "甲", .3, .4)]
+    after = [FeedCard("早上奸", "", .3, .41), FeedCard("风景", "乙", .5, .8)]
+    bitmap = np.random.default_rng(6).integers(0, 255, (240, 320), dtype=np.uint8)
+    changed = bitmap[:160].copy()
+    changed[:10, :70] = 0
+    assert not advanced(before, after, bitmap[:160], changed)
+    assert not advanced(before, after, bitmap[60:220], bitmap[:160])
+    assert advanced(before, after, bitmap[:160], bitmap[60:220])
+
+
+def test_numeric_title_is_distinct_from_like_counter_and_clipped_byline():
+    from cloud_nte.game.modules.bagel.bagel_social import FeedCard, feed_cards
+
+    def hit(text, x, y):
+        return SimpleNamespace(text=text, x=x, y=y, width=.05, height=.027, score=.96)
+
+    cards = feed_cards([hit("1234", .205, .4), hit("作者甲", .21, .44), hit("88", .34, .44)])
+    assert cards == [FeedCard("1234", "作者甲", .205, .4)]
+    assert cards[0].same_post(FeedCard("作者甲", "", .208, .30))
+    assert not cards[0].same_post(FeedCard("1234", "作者乙", .205, .31))
+
+
+async def test_duplicated_detail_after_a_changed_label_is_not_visited_twice(monkeypatch):
+    from cloud_nte.game.modules.bagel import bagel_social as social
+
+    rows = [SimpleNamespace(text=title, x=x, y=.45, height=.03, score=.98)
+            for title, x in [("日出", .25), ("晨光", .46), ("夕阳", .66)]]
+    game = SimpleNamespace(wait_text=AsyncMock(), texts=AsyncMock(return_value=rows),
+                           tap=AsyncMock(), find=AsyncMock(return_value=True), press=AsyncMock())
+    monkeypatch.setattr(social, "detail", AsyncMock(side_effect=[
+        ("1", "甲", "日出"), ("1", "甲", "日出"), ("2", "甲", "夕阳")
+    ]))
+    visit = AsyncMock(side_effect=[False, True])
+    assert not await social.walk_posts(game, "最新", social.SORT, (.165, .28, .827, .69),
+                                       pages=1, visit=visit)
+    assert [call.args[0][0] for call in visit.await_args_list] == ["1", "2"]

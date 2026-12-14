@@ -9,9 +9,9 @@ from pathlib import Path
 from statistics import median
 
 import cv2
+import numpy as np
 
 from cloud_nte.game.common.visual import normalized_text
-from cloud_nte.game.modules.bagel.bagel_progress import SOCIAL_ACTIONS
 from cloud_nte.game.modules.bagel.bagel import (
     AUTHOR,
     FOLLOW,
@@ -26,6 +26,7 @@ from cloud_nte.game.modules.bagel.bagel import (
     stop,
 )
 from cloud_nte.game.modules.bagel.bagel_corpus import pick_reply_content
+from cloud_nte.game.modules.bagel.bagel_progress import SOCIAL_ACTIONS
 
 _RE_PATTERN_SPAM = re.compile(r"(^[a-z\s]+$|^[0-9\s]+$|^[\W_]+$)", re.IGNORECASE)
 _RE_SPAM_CLEANER = re.compile(r"[\d\s\=\÷\+\*\/\\|\[\]\{\}\(\)\<\>\?¿¡§¶†‡■□▲△▼▽◆◇○●•★☆\-]")
@@ -121,10 +122,14 @@ def feed_cards(hits):
     columns = [[] for _ in range(4)]
     for hit in sorted(hits, key=lambda h: h.y):
         label = normalized_text(hit.text)
-        if hit.score < .65 or not label or re.fullmatch(r"[♥♡]?\d+[万wW]?", label):
+        if hit.score < .65 or not label:
             continue
         column = int((hit.x - .165) / .207)
         if 0 <= column < 4:
+            # Numeric post titles are common. Only exclude the like count
+            # at the right of the card, otherwise the byline becomes a title.
+            if hit.x - (.165 + column * .207) > .145 and re.fullmatch(r"[♥♡]?\d+[万wW]?", label):
+                continue
             columns[column].append(hit)
     cards = []
     for column in columns:
@@ -144,16 +149,48 @@ def feed_cards(hits):
     return sorted(cards, key=lambda c: (not invites_help(c.title), not is_clean_post(c.title), c.y, c.x))
 
 
-def advanced(before, after):
-    # Use card identity and screen displacement, ignoring OCR box jitter.
+def feed_view(frame, region):
+    if frame is None:
+        return None
+    x, y, w, h = region
+    body = frame.pixels[round(y * frame.height):round((y + h) * frame.height),
+                        round(x * frame.width):round((x + w) * frame.width)]
+    return cv2.resize(cv2.cvtColor(body, cv2.COLOR_BGR2GRAY), (320, 160), interpolation=cv2.INTER_AREA)
+
+
+def same_view(a, b):
+    return a is not None and b is not None and np.mean(cv2.absdiff(a, b) > 22) < .06
+
+
+def advanced(before, after, old_view=None, new_view=None):
+    if not after or same_view(old_view, new_view):
+        return False
+    # Compare several horizontal bands of the list, away from the toolbar.
+    # A changed like count, hover animation or missing OCR label is not a scroll.
+    if old_view is not None and new_view is not None:
+        offsets = []
+        for y in range(0, 145, 16):
+            band = old_view[y:y+16]
+            if band.std() < 12:
+                continue
+            _, score, _, (_, new_y) = cv2.minMaxLoc(cv2.matchTemplate(
+                new_view, band, cv2.TM_CCOEFF_NORMED))
+            if score >= .86:
+                offsets.append(y - new_y)
+        if len(offsets) >= 2:
+            return median(offsets) >= 8
     shifts = []
     for old in before:
         matches = [new for new in after if old.same_post(new) and abs(old.x - new.x) < .12]
         if len(matches) == 1:
             shifts.append(old.y - matches[0].y)
     if shifts:
-        return median(shifts) > .025
-    return bool(after)
+        return median(shifts) > .04
+    # A full page jump has no overlapping anchors. Require independent
+    # evidence from the image and multiple previously absent labels.
+    return (old_view is not None and new_view is not None
+            and np.mean(cv2.absdiff(old_view, new_view) > 22) > .25
+            and len({c.title for c in after} - {c.title for c in before}) >= 2)
 
 
 def is_clean_post(text: str) -> bool:
@@ -329,57 +366,65 @@ async def walk_posts(game, tab, tab_region, body_region, *, pages, visit, comple
                      needs_follow=None, skip_card=None):
     async def read_list():
         await game.wait_text(tab, tab_region, timeout=5)
-        return feed_cards(await game.texts(body_region))
+        cards = feed_cards(await game.texts(body_region))
+        return cards, feed_view(getattr(game, "current", None), body_region)
 
     known_labels = {(card.title, card.author) for card in completed if card.author}
     attempts = 0
-    cards = await read_list()
-    tried_here = []
-    # Some authors publish several identical cards in a row. Keep searching
-    # the same list for the missing follow while scrolling still makes progress.
+    numbers = set()
+    bylines = set()
+    cards, view = await read_list()
+    history = [view]
+    tried = []
     limit = pages + (24 if needs_follow else 0)
     page = 0
     for page in range(1, limit + 1):
         previous_attempts = attempts
         for _ in range(cards_per_page):
             card = next((c for c in cards if (c.title, c.author) not in known_labels
-                         and not any(abs(c.x-old.x) < .12 and c.same_post(old) for old in tried_here)
+                         and not (not c.author and c.title in bylines)
+                         and not any(c.same_post(old) and (abs(c.x-old.x) < .12 or
+                                     (not old.author and old.title == c.author)) for old in tried)
                          and not (skip_card and skip_card(c))), None)
             if card is None:
                 break
-            tried_here.append(card)
+            tried.append(card)
             attempts += 1
             await game.tap(card.x, card.y, settle=.7)
             if await game.find("说点什么", REPLY, contains=True, fresh=True):
                 item = await detail(game)
                 if item and card.author:
                     known_labels.add((card.title, card.author))
-                done = item and await visit(item, card)
+                done = False
+                if item:
+                    bylines.add(normalized_text(item[1]))
+                    if card.author:
+                        bylines.add(card.author)
+                if item and item[0] not in numbers:
+                    numbers.add(item[0])
+                    done = await visit(item, card)
                 await game.press("Escape")
                 if done:
                     return ""
             # Escape can restore an earlier scroll position or reorder the cards.
-            # A missed tap also invalidates the coordinates from the previous frame.
-            cards = await read_list()
+            cards, view = await read_list()
         if page == limit or (page >= pages and not (needs_follow and needs_follow())):
             break
-        distance = 1200 if attempts == previous_attempts and needs_follow and needs_follow() else 600
+        distance = 1440 if attempts == previous_attempts else 1200
         await game.scroll(distance, x=.72, y=.71, hover_settle=.15)
-        next_cards = await read_list()
-        if not advanced(cards, next_cards):
-            # The video can receive a wheel event without the in-game list moving.
-            # Drag upward between columns once, then verify again.
+        next_cards, next_view = await read_list()
+        method = "滚轮"
+        if not advanced(cards, next_cards, view, next_view):
+            method = "拖动"
             await game.drag((.578, .84), (.578, .37), settle=.65)
-            next_cards = await read_list()
-            if not advanced(cards, next_cards):
-                return f"「{tab}」列表已到底或滚动后未见新帖子"
-        game.ctx.log(f"呗果「{tab}」列表已向下翻动，本次已尝试打开 {attempts} 张卡片")
-        # A clipped byline can be deduplicated while the same card moves up
-        # this column. Its title alone must not suppress later screens.
-        tried_here = [card for card in next_cards if any(
-            card.same_post(old) and abs(card.x-old.x) < .12 and card.y < old.y-.025 for old in tried_here
-        )]
-        cards = next_cards
+            next_cards, next_view = await read_list()
+            if not advanced(cards, next_cards, view, next_view):
+                return f"「{tab}」列表已到底或滚动后未见新帖子，尝试 {attempts} 张，读到 {len(numbers)} 篇不同帖子"
+        if any(same_view(prior, next_view) for prior in history):
+            return f"「{tab}」返回已浏览的列表，停止重复打开，读到 {len(numbers)} 篇不同帖子"
+        history.append(next_view)
+        game.ctx.log(f"呗果「{tab}」{method}后确认列表上移，尝试 {attempts} 张，读到 {len(numbers)} 篇不同帖子")
+        cards, view = next_cards, next_view
     return f"已达「{tab}」本次浏览上限 {page} 屏"
 
 

@@ -115,3 +115,17 @@ def test_visible_phone_beside_player_handles_all_rotations_and_rejects_bare_patc
     rail_patch = np.full((65, 65, 3), 120, dtype=np.uint8)
     cv2.line(rail_patch, (5, 32), (60, 32), (40, 40, 230), 3)
     assert visible_phone_beside_player(rail_patch) is None
+
+
+@pytest.mark.parametrize("scale", [1, 2/3])
+def test_tracked_camp_ring_is_recognized_and_rechecked(scale):
+    from cloud_nte.game.modules.overworld.overworld_navigation import camp_map_marker
+
+    screen = np.zeros((1080, 1920, 3), np.uint8)
+    screen[371:408, 941:980] = city.landmark_template("tracked_camp")
+    screen = cv2.resize(cv2.resize(screen, None, fx=scale, fy=scale), (1920, 1080))
+    point = camp_map_marker(screen)
+    assert point == pytest.approx((960, 389), abs=1)
+    assert city.landmark_icon(screen, point, "camp") == point
+    screen[378:400, 947:973] = 0
+    assert city.landmark_icon(screen, point, "camp") is None

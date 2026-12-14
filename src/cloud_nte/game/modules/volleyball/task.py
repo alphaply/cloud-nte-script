@@ -12,7 +12,11 @@ from cloud_nte.game.common.visual import normalized_text
 from cloud_nte.game.modules.daily.leisure import open_leisure
 from cloud_nte.game.modules.daily.tycoon import observe_incentive
 from cloud_nte.game.modules.volleyball.roster import (
-    DEFAULT_NAMES, DEFAULT_PLAYERS, locate_pair, observe_players, roster_path,
+    DEFAULT_NAMES,
+    DEFAULT_PLAYERS,
+    locate_pair,
+    observe_players,
+    roster_path,
 )
 from cloud_nte.game.modules.volleyball.talent import upgrade_weekly_talents
 from cloud_nte.game.modules.volleyball.vision import (
@@ -943,11 +947,13 @@ async def volleyball(
                         completion=card_result, already_finished=True, evidence=evidence,
                     )
                 if weekly and settings.upgrade_talent:
+                    last_page = "球员档案与才能"
                     names = expected_weekly_names or (DEFAULT_NAMES if tuple(players) == DEFAULT_PLAYERS else ())
                     if names:
                         await upgrade_weekly_talents(game, players, expected_names=names)
                     else:
                         await upgrade_weekly_talents(game, players)
+                last_page = "排球入口"
                 await enter_court(game, weekly)
             if weekly:
                 if not resumed:

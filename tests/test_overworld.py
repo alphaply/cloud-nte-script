@@ -90,7 +90,8 @@ async def test_parking_map_opens_even_when_the_footer_text_is_unreadable():
 
 
 @pytest.mark.asyncio
-async def test_untrack_waits_for_visible_camp_panel_before_changing_zoom(monkeypatch):
+@pytest.mark.parametrize("pulse", [False, True])
+async def test_untrack_waits_for_visible_camp_panel_before_changing_zoom(monkeypatch, pulse):
     marker = frame("untrack_camp_marker.png")
     view = np.zeros((540, 960, 3), dtype=np.uint8)
     view[160:228, 434:527] = marker
@@ -99,6 +100,10 @@ async def test_untrack_waits_for_visible_camp_panel_before_changing_zoom(monkeyp
         tap=AsyncMock(), ensure_map=AsyncMock(),
     )
     panel_reads = 0
+    if pulse:
+        game.frame.side_effect = [SimpleNamespace(pixels=np.zeros_like(view)),
+                                  SimpleNamespace(pixels=view), SimpleNamespace(pixels=view)]
+        monkeypatch.setattr(overworld_navigation, "map_zoom_controls", lambda _: True)
 
     async def find(labels, region, *, fresh=False, contains=False):
         nonlocal panel_reads
@@ -126,7 +131,7 @@ async def test_untrack_waits_for_visible_camp_panel_before_changing_zoom(monkeyp
 
     assert [call.args for call in game.tap.await_args_list] == [(958 / 1920, 387 / 1080), (.86, .891)]
     assert panel_reads == 2
-    assert game.frame.await_count == 2
+    assert game.frame.await_count == (3 if pulse else 2)
     zoom_and_search.assert_not_awaited()
     game.ensure_map.assert_awaited_once()
 
@@ -756,3 +761,14 @@ async def test_overworld_mount_failure_captures_required_evidence_and_trigger_st
     assert exc_info.value.code == "overworld_bike_missing"
     assert exc_info.value.details["trigger_state"]["map_ready"] is True
     game.capture_evidence.assert_awaited_once_with("overworld_mount_missing", required=True)
+
+
+@pytest.mark.parametrize("zoom,presses", [([False], 1), ([True, False], 2), ([True, True], 3)])
+async def test_close_guidance_retries_only_on_visible_map_controls(monkeypatch, zoom, presses):
+    frames = iter(zoom)
+    game = SimpleNamespace(frame=AsyncMock(), press=AsyncMock(), wait_map=AsyncMock())
+    monkeypatch.setattr(overworld_navigation, "reference", lambda frame: frame)
+    monkeypatch.setattr(overworld_navigation, "map_zoom_controls", lambda _: next(frames))
+    await overworld_navigation.close_guidance_map(game)
+    assert [c.args[0] for c in game.press.await_args_list] == ["Escape"] * presses
+    game.wait_map.assert_awaited_once()

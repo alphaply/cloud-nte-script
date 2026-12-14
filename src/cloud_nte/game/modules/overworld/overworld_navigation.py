@@ -8,7 +8,12 @@ from pathlib import Path
 import cv2
 import numpy as np
 
-from cloud_nte.game.common.map_icons import cancel_pin_editor, landmark_icon, selected_camp_icon, tap_landmark
+from cloud_nte.game.common.map_icons import (
+    cancel_pin_editor,
+    landmark_icon,
+    selected_camp_icon,
+    tap_landmark,
+)
 from cloud_nte.game.common.visual import normalized_text
 from cloud_nte.runtime.browser import TaskError
 
@@ -269,6 +274,17 @@ def camp_guidance_visible(pixels):
     return sum(7 <= length <= 38 for length in runs) >= 2
 
 
+async def close_guidance_map(game):
+    # The first Escape can dismiss only the destination panel. Do not send
+    # another once the zoom controls disappear, or it can open the phone.
+    await game.press("Escape", settle=.8)
+    for _ in range(2):
+        if not map_zoom_controls(reference(await game.frame(fresh=True))):
+            break
+        await game.press("Escape", settle=.8)
+    await game.wait_map(timeout=10)
+
+
 async def track_ground(game, *, reuse_guidance=False):
     await open_map(game)
     try:
@@ -276,8 +292,7 @@ async def track_ground(game, *, reuse_guidance=False):
             if reuse_guidance:
                 for _ in range(2):
                     if camp_guidance_visible(reference(await game.frame(fresh=True))):
-                        await game.press("Escape", settle=.45)
-                        await game.wait_map()
+                        await close_guidance_map(game)
                         return True
                     await asyncio.sleep(.18)
             return False
@@ -316,9 +331,7 @@ async def track_ground(game, *, reuse_guidance=False):
         path = pixels[sy+22:min(1060, sy+196), max(0,sx-13):min(1920,sx+14)]
         if not path.size or cv2.countNonZero(route_color(path)) < 45:
             raise TaskError("overworld_guidance_missing", "演训场已选中，青蓝色导航线未确认")
-        await game.tap(.971, .052)
-        await game.tap(.955, .056)
-        await game.wait_map()
+        await close_guidance_map(game)
     except TaskError:
         await game.capture_evidence("overworld_track_failed", required=True)
         raise
@@ -353,11 +366,19 @@ async def untrack_ground(game):
     async def select_camp():
         if await game.find(title, PANEL, contains=True, fresh=True):
             return
-        pixels = reference(await game.frame(fresh=True))
-        projected = camp_map_marker(pixels)
-        visible = landmark_icon(pixels, projected, "camp") if projected is not None else None
-        if visible is not None and await select_visible_camp(visible):
-            return
+        # The tracking ring pulses over the symbol. Sample a different phase
+        # before changing zoom or panning away from the parking position.
+        for attempt in range(3):
+            pixels = reference(await game.frame(fresh=True))
+            projected = camp_map_marker(pixels)
+            visible = landmark_icon(pixels, projected, "camp") if projected is not None else None
+            if visible is not None:
+                if await select_visible_camp(visible):
+                    return
+                break
+            if not map_zoom_controls(pixels) or attempt == 2:
+                break
+            await asyncio.sleep(.24)
         for attempt in range(2):
             if await game.find(title, PANEL, contains=True, fresh=True):
                 return

@@ -3,9 +3,14 @@
 import asyncio
 import base64
 import re
+from functools import lru_cache
 from pathlib import Path
 
-from cloud_nte.game.modules.volleyball.roster import DEFAULT_PLAYERS, roster_path, selected_portraits
+from cloud_nte.game.modules.volleyball.roster import (
+    DEFAULT_PLAYERS,
+    roster_path,
+    selected_portraits,
+)
 from cloud_nte.runtime.browser import TaskError
 
 TALENT_PRIORITY = ("扣球", "发球", "接球", "传球", "救球", "拦网")
@@ -13,6 +18,7 @@ PROMPTS_ROI = (0.54, 0.42, 0.30, 0.25)
 PANEL_TITLE_ROI = (0, 0, 0.36, 0.16)
 ROSTER_BUTTON_ROI = (0.86, 0.74, 0.14, 0.22)
 ARCHIVE_TITLE_ROI = (0.02, 0.02, 0.20, 0.10)
+TALENT_TAB = (0.74, 0.195, 0.15, 0.08)
 ARCHIVE_BREAD_ROI = (0.76, 0.02, 0.16, 0.09)
 PORTRAIT_STRIP_ROI = (0.90, 0.10, 0.10, 0.80)
 UPGRADE_BUTTON_ROI = (0.68, 0.85, 0.24, 0.12)
@@ -48,6 +54,15 @@ def pick_next_talent_stat(hits):
     return None
 
 
+@lru_cache(maxsize=2)
+def canhong_template(name):
+    import cv2
+    import numpy as np
+
+    asset = Path(__file__).with_name("assets") / f"{name}_canhong.png"
+    return cv2.imdecode(np.frombuffer(asset.read_bytes(), np.uint8), cv2.IMREAD_COLOR)
+
+
 def locate_archive_player(frame, saved_roster, player_key) -> tuple[float, float] | None:
     """Locate a configured player's portrait in the right-side archive strip."""
     import cv2
@@ -56,14 +71,17 @@ def locate_archive_player(frame, saved_roster, player_key) -> tuple[float, float
     encoded = saved_roster.get(player_key)
     if not encoded or not isinstance(frame, np.ndarray) or frame.size == 0:
         return None
-    if player_key == DEFAULT_PLAYERS[1]:
-        # Canhong uses a different pose in the archive and the match picker.
-        asset = Path(__file__).with_name("assets") / "archive_canhong.png"
-        face = cv2.imdecode(np.fromfile(asset, dtype=np.uint8), cv2.IMREAD_COLOR)
-    else:
-        face = cv2.imdecode(np.frombuffer(base64.b64decode(encoded), np.uint8), cv2.IMREAD_COLOR)
+    face = cv2.imdecode(np.frombuffer(base64.b64decode(encoded), np.uint8), cv2.IMREAD_COLOR)
     if face is None:
         return None
+    # Account rosters store a content hash, including for the default pair.
+    picker = canhong_template("player")
+    if player_key == DEFAULT_PLAYERS[1] or (
+        face.shape == picker.shape
+        and cv2.matchTemplate(face, picker[5:35, 5:35], cv2.TM_CCOEFF_NORMED).max() >= .93
+    ):
+        # Canhong uses a different pose in the archive and the match picker.
+        face = canhong_template("archive")
     height, width = frame.shape[:2]
     sx, sy, sw, sh = PORTRAIT_STRIP_ROI
     left, top = round(sx * width), round(sy * height)
@@ -120,8 +138,7 @@ async def open_volleyball_star_from_court(game) -> None:
 async def open_talent_tab(game):
     import numpy as np
 
-    region = (0.74, 0.195, 0.15, 0.08)
-    tab = await game.wait_text("球员才能", region, timeout=6)
+    tab = await game.wait_text("球员才能", TALENT_TAB, timeout=6)
 
     # The selected tab has a light fill. Sample its left padding clear of the label.
     def selected(frame):
@@ -157,6 +174,29 @@ async def select_talent_row(game, stat):
     raise TaskError("volleyball_talent_unselected", f"「{stat.text}」未选中，未提交提升")
 
 
+async def open_archive(game):
+    if not await game.find("球员档案", ROSTER_BUTTON_ROI, fresh=True):
+        await open_volleyball_star_from_court(game)
+    await game.click_text("球员档案", ROSTER_BUTTON_ROI, timeout=8)
+    try:
+        await game.wait_text("角色", ARCHIVE_TITLE_ROI, contains=True, timeout=5)
+    except TaskError as error:
+        if error.code != "game_page_not_recognized":
+            raise
+        # The caption can be outside the hit area. Retry the round icon only
+        # while both lobby anchors are present on the same fresh frame.
+        if await game.find("球员才能", TALENT_TAB, fresh=True):
+            return
+        if not await game.find("排球之星", PANEL_TITLE_ROI, contains=True):
+            raise
+        button = await game.find("球员档案", ROSTER_BUTTON_ROI)
+        if not button:
+            raise
+        game.ctx.log("仍在排球之星首页，改点球员档案图标")
+        await game.tap(button.x, button.y - .06, settle=1)
+        await game.wait_text("球员才能", TALENT_TAB, timeout=8)
+
+
 async def upgrade_weekly_talents(game, selected_players, *, expected_names=(), capture_maxed=False) -> dict:
     """Upgrade non-maxed talents for configured weekly players using available bread."""
     selected = list(selected_players or ())
@@ -164,11 +204,7 @@ async def upgrade_weekly_talents(game, selected_players, *, expected_names=(), c
         game.ctx.log("周赛才能提升：未配置参赛球员，跳过才能提升")
         return {"skipped": "no_players", "upgraded": 0}
 
-    if not await game.find("球员档案", ROSTER_BUTTON_ROI, fresh=True):
-        await open_volleyball_star_from_court(game)
-    await game.click_text("球员档案", ROSTER_BUTTON_ROI, timeout=8)
-    await game.wait_text("角色", ARCHIVE_TITLE_ROI, contains=True, timeout=10)
-
+    await open_archive(game)
     await open_talent_tab(game)
     bread = parse_bread_count(await game.texts(ARCHIVE_BREAD_ROI, fresh=True))
     if bread == 0:

@@ -1060,6 +1060,7 @@ async def test_talent_upgrade_counts_confirmed_cost_once(monkeypatch, after):
 @pytest.mark.parametrize("height", [720, 1080])
 def test_talent_row_requires_its_own_selected_radio(height):
     import numpy as np
+
     from cloud_nte.game.modules.volleyball.talent import talent_row_selected
 
     width = height * 16 // 9
@@ -1068,3 +1069,37 @@ def test_talent_row_requires_its_own_selected_radio(height):
                (121, 58, 228), -1)
     assert talent_row_selected(frame, .62)
     assert not talent_row_selected(frame, .55)
+
+
+@pytest.mark.parametrize("still_home", [True, False])
+async def test_archive_only_retries_icon_on_confirmed_lobby(still_home):
+    from cloud_nte.game.modules.volleyball import talent
+
+    button = SimpleNamespace(x=.93, y=.884)
+    game = SimpleNamespace(ctx=Mock(), click_text=AsyncMock(), tap=AsyncMock(),
+                           find=AsyncMock(side_effect=[button, None, still_home, button]),
+                           wait_text=AsyncMock(side_effect=[TaskError("game_page_not_recognized", "timeout"), True]))
+    if still_home:
+        await talent.open_archive(game)
+        game.tap.assert_awaited_once_with(.93, pytest.approx(.824), settle=1)
+        assert game.wait_text.await_args.args[0] == "球员才能"
+    else:
+        with pytest.raises(TaskError):
+            await talent.open_archive(game)
+        game.tap.assert_not_awaited()
+
+
+def test_saved_canhong_picker_uses_archive_pose():
+    import hashlib
+
+    import numpy as np
+
+    from cloud_nte.game.modules.volleyball import roster, talent
+
+    encoded = roster.default_portraits()["canhong"]
+    key = hashlib.sha256(encoded.encode()).hexdigest()[:20]
+    frame = np.zeros((1080, 1920, 3), dtype=np.uint8)
+    core = talent.canhong_template("archive")[7:33, 7:33]
+    frame[420:468, 1790:1838] = cv2.resize(core, (48, 48), interpolation=cv2.INTER_AREA)
+    assert talent.locate_archive_player(frame, {key: encoded}, key) == pytest.approx((1814 / 1920, 444 / 1080))
+    assert talent.locate_archive_player(frame, {key: roster.default_portraits()["zero"]}, key) is None

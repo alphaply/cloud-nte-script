@@ -15,6 +15,7 @@ def landmark_template(kind):
     assets = Path(__file__).resolve().parents[1] / "assets"
     filename = {
         "camp": "overworld_mid_gate_mark",
+        "tracked_camp": "overworld_tracked_camp",
         "occupied_phone": "overworld_occupied_phone",
         "phone": "overworld_phone_icon",
     }[kind]
@@ -22,6 +23,12 @@ def landmark_template(kind):
 
 
 def selected_camp_icon(pixels):
+    # A tracked destination has a white ring around the tinted tank glyph.
+    tracked = landmark_template("tracked_camp")
+    match = cv2.matchTemplate(pixels, tracked, cv2.TM_CCOEFF_NORMED)
+    _, score, _, (x, y) = cv2.minMaxLoc(match)
+    if score >= .90:
+        return x + tracked.shape[1] // 2, y + tracked.shape[0] // 2
     # The white selection ring changes the pixels around the glyph.
     gray = cv2.cvtColor(pixels, cv2.COLOR_BGR2GRAY)
     icon = cv2.cvtColor(landmark_template("camp"), cv2.COLOR_BGR2GRAY)
