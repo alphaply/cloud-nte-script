@@ -570,8 +570,14 @@ def classify(hits: list[TextHit], *, seat_no=None) -> Screen:
         return Screen("locked", "已见提交或等待提示，禁止重复报价")
     good = [(h, w) for h, w in zip(hits, words) if reliable(h)]
     labels = [w for _, w in good]
+    storage = unique_hit(
+        hits,
+        (0.46, 0.48, 0.08, 0.04),
+        "当前仓库剩余空间少于200格,请及时清理以免自动出售新藏品。",
+    )
     if any(
         re.search(r"购买|补全|兑换|出售", w)
+        and h is not storage
         and not (w in EXCHANGE_NAV and _in(h, (0.35, 0.935, 0.04, 0.035)))
         for h, w in zip(hits, words)
     ):
@@ -591,6 +597,8 @@ def classify(hits: list[TextHit], *, seat_no=None) -> Screen:
     ):
         return Screen("profile", "竞拍个人信息", assets=_number(hits, (0.86, 0.62, 0.12, 0.06)))
     if screen := _lobby(hits, words):
+        if storage:
+            return Screen("storage_notice", "仓库空位少于 200 格，仓满后游戏可能自动出售新藏品")
         return screen
     if EXCHANGE_NAV.intersection(words):
         return Screen("blocked", "未确认大厅，存在兑换入口，停止操作")

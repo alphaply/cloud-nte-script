@@ -107,6 +107,16 @@ def test_lobby_is_spatial_and_cannot_mask_pending_matching_or_exchange():
     assert vision.classify(cards).phase == "venues"
 
 
+def test_storage_toast_is_not_a_sale_or_permission_to_match():
+    text = "当前仓库剩余空间少于200格，请及时清理以免自动出售新藏品。"
+    toast = hit(text, 0.496, 0.5)
+    assert vision.classify([*hall(), toast]).phase == "storage_notice"
+    for extra in ("出售", "确认出售", "一键补全", "购买"):
+        assert vision.classify([*hall(), toast, hit(extra, 0.6, 0.7)]).phase == "blocked"
+    for bad in (hit(text, 0.5, 0.8), hit(text, 0.5, 0.5, 0.80), hit("自动出售新藏品", 0.5, 0.5)):
+        assert vision.classify([*hall(), bad]).phase == "blocked"
+
+
 @pytest.mark.parametrize("fee", [0, 5000, 20000])
 def test_admission_reads_only_the_quoted_fee(fee):
     dialog = [
@@ -264,7 +274,10 @@ async def test_history_route_has_no_match_or_extra_escape_on_partial_return(tmp_
     result = await dispatch(game, {"name": "auction_history", "save_trace": True})
     assert result["lobby_restored"] and not result["submitted"] and result["matches"] == 0
     assert result["observation"] == replay_trace(tmp_path / result["trace"])
-    assert game.tap.await_args_list == [call(0.49, 0.06), call(0.87, 0.88, hover_settle=0.32, press_ms=160, settle=1.2)]
+    assert game.tap.await_args_list == [
+        call(0.49, 0.06),
+        call(0.87, 0.88, hover_settle=0.32, press_ms=160, settle=1.2),
+    ]
     assert [a.args for a in game.press.await_args_list] == [("Escape",), ("Escape",)]
 
 

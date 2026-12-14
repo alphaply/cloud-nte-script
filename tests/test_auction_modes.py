@@ -564,6 +564,18 @@ async def test_paid_confirmation_keeps_same_echo_without_a_second_click(tmp_path
     assert result.details["spent"] == 5000
 
 
+async def test_storage_toast_requires_a_new_lobby_before_any_input(tmp_path, monkeypatch):
+    from cloud_nte.game.modules.auction.session import AuctionSession
+
+    lobby = coral(1200000)
+    notice = [*lobby, hit("当前仓库剩余空间少于200格，请及时清理以免自动出售新藏品。", 0.496, 0.5)]
+    game = sea_game(tmp_path, monkeypatch, notice, lobby)
+    screen, pair = await AuctionSession(game, paid()).lobby()
+    assert screen.phase == "lobby" and screen.assets == 1200000
+    assert not any("自动出售" in h.text for sample in pair for h in sample.hits)
+    game.tap.assert_not_awaited()
+
+
 async def test_title_after_paid_loading_stops_without_reentry(tmp_path, monkeypatch):
     title = [hit("进入游戏", 0.501, 0.863)]
     game = sea_game(tmp_path, monkeypatch, coral(1200000), TICKET, title)

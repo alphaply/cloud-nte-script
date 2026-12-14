@@ -163,6 +163,10 @@ class AuctionSession:
         credit = 0
         for _ in range(attempts):
             hall, pair = await self.read()
+            if hall.phase == "storage_notice":
+                self.report(hall.reason)
+                await asyncio.sleep(0.6)
+                continue
             if hall.phase == "lobby":
                 require(
                     hall.venue in HALLS
