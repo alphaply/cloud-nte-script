@@ -1194,6 +1194,9 @@ async def bagel_feed_probe(game, command):
     from cloud_nte.game.modules.bagel import bagel_social
     from cloud_nte.game.modules.bagel.bagel import SORT, enter_feed
 
+    count = command.get("count", 2)
+    if type(count) is not int or not 2 <= count <= 10:
+        raise ValueError("只读呗果检查可指定 2 至 10 张卡片")
     social = reload(bagel_social)
     await enter_feed(game)
     await social.open_latest(game)
@@ -1205,11 +1208,11 @@ async def bagel_feed_probe(game, command):
                       "like": social.heart_state((await game.frame()).pixels),
                       "follow": await social.follow_state(game)})
         await game.capture_evidence(f"bagel_feed_detail_{len(posts)}", fresh=False, required=True)
-        return len(posts) == 2
+        return len(posts) == count
 
     reason = await social.walk_posts(game, "最新", SORT, (.165, .28, .827, .69),
-                                     pages=3, cards_per_page=1, visit=inspect)
-    different = len({post["number"] for post in posts}) == 2
+                                     pages=count+1, cards_per_page=1, visit=inspect)
+    different = len({post["number"] for post in posts}) == count
     return {"verified": different, "posts": posts, "reason": reason, "submitted": False}
 
 
@@ -1264,11 +1267,18 @@ async def volleyball_weekly_lineup(game, command):
     upgrades = None
     try:
         frame = (await game.frame(fresh=True)).pixels
-        if command.get("upgrade_talent") or not (task.markers(frame, "wc_start") and await game.find(["小组赛排名","冠军赛"], (.20,.02,.60,.12))):
+        if command.get("inspect_archive") or command.get("upgrade_talent") or not (task.markers(frame, "wc_start") and await game.find(["小组赛排名","冠军赛"], (.20,.02,.60,.12))):
             await task.volleyball_open(game)
             if completion := await task.weekly_card_completion(game):
                 return {"finished": True, "completion": completion, "match_started": False}
-            if command.get("upgrade_talent"):
+            if command.get("inspect_archive"):
+                await talent.open_archive(game)
+                await talent.open_talent_tab(game)
+                upgrades = {"archive_confirmed": True, "upgraded": 0,
+                            "evidence": await game.capture_evidence("weekly_archive", required=True)}
+                await game.press("Escape")
+                await game.wait_text("排球之星", talent.PANEL_TITLE_ROI, contains=True, timeout=8)
+            elif command.get("upgrade_talent"):
                 upgrades = await talent.upgrade_weekly_talents(game, task.lineup_players(game, command.get("players", [])),
                                                               expected_names=command.get("names", []))
                 game.ctx.log(f"周常赛前档案检查完成：{upgrades}")
@@ -1460,7 +1470,28 @@ async def volleyball_match_probe(game, command):
         await game.browser.input.release()
 
 
+async def furniture_panel(game, command):
+    from cloud_nte.game.modules.daily.house import open_furniture
+
+    location = await open_furniture(game)
+    return {**location, "submitted": False}
+
+
+async def mammon_probe(game, command):
+    from importlib import reload
+
+    from cloud_nte.game.modules.daily import mammon
+    from cloud_nte.planning.routine import RoutineConfig
+
+    reload(mammon)
+    config = RoutineConfig.model_validate(game.ctx.routine_config).combat
+    record = await mammon.inspect_entry(game, config, walk=False)
+    return {"record": record, "submitted": False}
+
+
 HANDLERS = {
+    "mammon_probe": mammon_probe,
+    "furniture_panel": furniture_panel,
     "volleyball_weekly_one": volleyball_weekly_one,
     "volleyball_weekly_group": volleyball_weekly_group,
     "volleyball_match_probe": volleyball_match_probe,

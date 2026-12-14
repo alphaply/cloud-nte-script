@@ -211,7 +211,7 @@ async def execute_steps(game, config, steps, *, modules=None, step_offset=0):
     handlers = {
         "bagel": bagel,
         "mail": daily.mail,
-        "furniture": furniture,
+        "furniture": lambda game: furniture(game, config.combat),
         "courier": courier,
         "pearls": pearls,
         "fountain": lambda game: fountain(game, config),

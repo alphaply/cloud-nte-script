@@ -719,6 +719,7 @@ async def inspect(args):
                                         ]
                                     }
                                 elif name == "furniture":
+                                    reload(import_module("cloud_nte.game.modules.daily.mammon"))
                                     from cloud_nte.game.modules.daily.house import furniture
 
                                     result = asdict(await furniture(game))

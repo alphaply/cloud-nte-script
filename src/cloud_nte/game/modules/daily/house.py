@@ -1,4 +1,4 @@
-"""Cotton furniture collection using house, allowance and reward confirmations."""
+"""Daily furniture income and the weekly Mammon vault."""
 
 import asyncio
 import re
@@ -70,12 +70,16 @@ async def pending_cotton(game):
 
 
 async def _try_claim_all(game) -> bool:
-    button = await game.find(["一键领取", "全部领取", "领取全部"], (0.0, 0.78, 1.0, 0.20), fresh=True)
+    button = await game.find(
+        ["一键领取", "全部领取", "领取全部"], (0.0, 0.78, 1.0, 0.20), fresh=True
+    )
     if not button:
         return False
     await game.tap(button.x, button.y, settle=0.5)
     try:
-        await game.wait_text(["获得物品", "获得道具", "获得奖励"], (0.2, 0.08, 0.6, 0.45), timeout=4)
+        await game.wait_text(
+            ["获得物品", "获得道具", "获得奖励"], (0.2, 0.08, 0.6, 0.45), timeout=4
+        )
     except TaskError as exc:
         if exc.code == "game_page_not_recognized":
             return False
@@ -85,7 +89,7 @@ async def _try_claim_all(game) -> bool:
     return True
 
 
-async def furniture(game):
+async def open_furniture(game):
     location = await cotton_house(game)
     await game.click_text("传送", (0.73, 0.85, 0.25, 0.08))
     await game.wait_map()
@@ -99,10 +103,12 @@ async def furniture(game):
     finally:
         await game.browser.input.key_up("Alt")
     await game.wait_text("异象家具", (0, 0, 0.22, 0.1))
-    claimed_all = await _try_claim_all(game)
+    return location
+
+
+async def collect_daily(game, location):
     await game.click_text("赋能总览", (0.86, 0.14, 0.12, 0.06))
-    if not claimed_all:
-        claimed_all = await _try_claim_all(game)
+    claimed_all = await _try_claim_all(game)
     if location["remaining"] > 0:
         await game.click_text("棉棉", (0.01, 0.2, 0.28, 0.6))
         await game.wait_text("棉棉", (0.79, 0.26, 0.07, 0.05))
@@ -114,7 +120,9 @@ async def furniture(game):
             await game.dismiss_reward()
             after = await pending_cotton(game)
             if after >= before:
-                raise TaskError("furniture_claim_unconfirmed", "奖励画面已出现，但家具可领数量未减少")
+                raise TaskError(
+                    "furniture_claim_unconfirmed", "奖励画面已出现，但家具可领数量未减少"
+                )
             return complete(
                 "已确认绒绒棉花奖励及可领数量减少",
                 **location,
@@ -126,3 +134,32 @@ async def furniture(game):
         return complete("已完成房屋内异象家具一键领取", **location, claimed_all=True)
     await game.capture_evidence("furniture_empty")
     return skip("房屋内异象家具当前无可领取奖励", verified=True, **location)
+
+
+async def furniture(game, config=None):
+    from cloud_nte.game.modules.daily.mammon import weekly_vault
+    from cloud_nte.planning.routine import CombatConfig
+
+    location = await open_furniture(game)
+    daily = await collect_daily(game, location)
+    # The overview shortcut can be disabled even with a zero weekly record.
+    # Select the physical furniture only after confirming ownership.
+    for region in ((0.01, 0.16, 0.28, 0.68), (0.74, 0.23, 0.23, 0.61)):
+        found = await game.find("玛门", region, fresh=True)
+        if found and normalized_text(found.text) == "玛门":
+            break
+    else:
+        daily.message += "。当前家具列表未识别到玛门"
+        return daily
+    try:
+        vault = await weekly_vault(game, config or CombatConfig(), location["house"])
+    except TaskError as error:
+        error.details.update(furniture_daily=daily.details, daily_message=daily.message)
+        raise
+    daily.details["mammon"] = vault
+    if vault.get("claimed"):
+        return complete(
+            f"{daily.message}。玛门挑战成功，已领取 {vault['claimed']:,} 方斯", **daily.details
+        )
+    daily.message += "。" + vault["reason"]
+    return daily
