@@ -2501,3 +2501,37 @@ def test_eight_digit_empty_range_keeps_the_last_group_and_checks_punctuation():
         ("29,255,215", 0.999),
     ]
     assert empty_range(f, hits, vision) == hits
+
+
+@pytest.mark.parametrize("issue", ["", "weak_price", "cost", "buy", "used"])
+async def test_full_kit_with_undetected_zero_can_only_exit_without_purchase(issue):
+    controls = AsyncMock()
+    lobby = samples([hit(KIT, 0.68, 0.731)])
+    full = kit([], 6000000)
+    full.pop(-2)
+    if issue == "weak_price":
+        full.append(hit("10,000", 0.24, 0.893, 0.81))
+    if issue == "cost":
+        full.append(hit("10,000", 0.24, 0.893))
+    if issue == "buy":
+        full[-1] = hit("购买并使用", 0.38, 0.893)
+    if issue == "used":
+        full.append(hit("已使用", 0.531, 0.658))
+    session = SimpleNamespace(
+        controls=controls,
+        read=AsyncMock(return_value=(None, samples(full))),
+        settings=AuctionConfig(mode="red", instruments="refill"),
+        game=SimpleNamespace(press=AsyncMock()),
+        lobby=AsyncMock(return_value=(None, [])),
+    )
+    action = prepare_kit(session, SimpleNamespace(assets=6000000, venue="真珠场"), lobby, 1)
+    if issue:
+        with pytest.raises(TaskError):
+            await action
+        session.game.press.assert_not_awaited()
+    else:
+        await action
+        assert session.refill == 0 and session.available == set(TOOLS)
+        session.game.press.assert_awaited_once_with("Escape", settle=0.55)
+        session.lobby.assert_awaited_once_with(venue="真珠场", assets=6000000)
+    controls.button.assert_not_awaited()

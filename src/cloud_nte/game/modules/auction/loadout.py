@@ -20,6 +20,7 @@ TOOL_ROWS = dict(zip(TOOLS, (0.291, 0.414, 0.536, 0.658, 0.781)))
 ASSISTANT_CARD = (0.845, 0.78, 0.11, 0.08)
 HELPER_TITLE = (0.085, 0.07, 0.18, 0.095)
 KIT_CARD = (0.62, 0.69, 0.19, 0.08)
+KIT_PRICE = (0.17, 0.858, 0.13, 0.08)
 
 
 def both(pair, region, name, *, minimum=0.94):
@@ -99,7 +100,7 @@ def kit_info(hits):
         for name, y in TOOL_ROWS.items()
         if unique_hit(hits, (0.47, y - 0.05, 0.12, 0.095), "已使用")
     )
-    price = _number(hits, (0.17, 0.858, 0.13, 0.08))
+    price = _number(hits, KIT_PRICE)
     return used, price, _number(hits, (0.14, 0.024, 0.14, 0.072))
 
 
@@ -146,8 +147,24 @@ async def read_kit(session, hall, pair):
                 "复核时仪器库存或定价变化",
             )
         label = "一键补全" if used else "使用"
-        if price == expected and both(pair, (0.30, 0.85, 0.17, 0.09), label):
-            return pair, first
+        if both(pair, (0.30, 0.85, 0.17, 0.09), label):
+            if price == expected:
+                return pair, first
+            # The isolated zero on a complete kit is often undetected.
+            # Leave price unknown. Only Escape and an unchanged lobby
+            # balance are allowed here, never a refill or a Use click.
+            x, y, w, h = KIT_PRICE
+            if (
+                not used
+                and price is None
+                and not any(
+                    (x <= hit.x <= x + w and y <= hit.y <= y + h)
+                    or re.search("已使用|购买|补全", hit.text)
+                    for sample in pair
+                    for hit in sample.hits
+                )
+            ):
+                return pair, first
         # The small used badge or footer can fade in late. Only observe
         # again before any purchase intent, never retry a conflicting quote.
         if previous or (used and price is not None and price != expected):
