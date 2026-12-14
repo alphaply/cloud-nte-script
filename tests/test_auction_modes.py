@@ -564,6 +564,25 @@ async def test_paid_confirmation_keeps_same_echo_without_a_second_click(tmp_path
     assert result.details["spent"] == 5000
 
 
+async def test_title_after_paid_loading_stops_without_reentry(tmp_path, monkeypatch):
+    title = [hit("进入游戏", 0.501, 0.863)]
+    game = sea_game(tmp_path, monkeypatch, coral(1200000), TICKET, title)
+    with pytest.raises(TaskError, match="退回标题画面"):
+        await run_session(game, paid())
+    assert len(game.tap.await_args_list) == 2  # Match and confirm the ticket once.
+    book = SessionBook(game.ctx)
+    assert book.pending_unbid()[2] == {"admission": 5000}
+    assert not book.recent()
+
+
+@pytest.mark.parametrize(
+    "second", [[], [hit("进入游戏", 0.50, 0.61)], [hit("进入游戏", 0.50, 0.86, 0.75)]]
+)
+def test_title_requires_two_reliable_button_frames(second):
+    first = Sample(1, 1.0, "first", [hit("进入游戏", 0.501, 0.863)])
+    assert classify_pair(first, Sample(2, 1.3, "second", second)).phase == "unknown"
+
+
 async def test_interruption_freezes_ticket_before_another_run(tmp_path, monkeypatch):
     game = sea_game(tmp_path, monkeypatch, coral(1200000), TICKET, board())
     with pytest.raises(TaskError, match="资产"):

@@ -580,6 +580,9 @@ def classify(hits: list[TextHit], *, seat_no=None) -> Screen:
         return _admission(hits)
     if any(re.search(r"取消匹配|匹配进行中|匹配成功|匹配中", w) for w in words):
         return Screen("matching", "正在匹配，禁止重复开局")
+    # A paid match can continue server-side after the client returns to the title.
+    if unique_hit(hits, (0.45, 0.83, 0.10, 0.06), "进入游戏"):
+        return Screen("title", "游戏退回标题画面，请核对竞拍历史和余额")
     if (
         unique_hit(hits, TITLE, "我的信息")
         and unique_hit(hits, (0.60, 0.32, 0.11, 0.07), "个人信息")
