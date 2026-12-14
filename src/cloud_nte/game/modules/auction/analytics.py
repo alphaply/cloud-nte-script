@@ -1,10 +1,12 @@
 """Read-only account statistics, derived from reconciled per-match receipts."""
 
 import json
+import math
 import sqlite3
 from collections import defaultdict
 from contextlib import closing
 from pathlib import Path
+from statistics import median
 
 from cloud_nte.game.modules.auction.ledger import storage_warning
 from cloud_nte.game.modules.auction.rules import winning_threshold
@@ -233,6 +235,33 @@ def summarize(rows, *, unassigned=0):
     }
 
 
+def _round_timing(turns):
+    """Only compare timed submissions. Report expired attempts separately."""
+    times, margins = [], []
+    unsent = 0
+    for t in turns:
+        timing = t.get("timing_ms")
+        if not isinstance(timing, dict):
+            continue
+        if not t.get("bid"):
+            unsent += int(bool(t.get("planned")))
+            continue
+        elapsed, left = timing.get("to_send"), timing.get("sent_left")
+        if type(elapsed) is int and type(left) is int and min(elapsed, left) >= 0:
+            times.append(elapsed)
+            margins.append(left)
+    if not times and not unsent:
+        return None
+    times.sort()
+    return {
+        "sent": len(times),
+        "unsent": unsent,
+        "median_ms": round(median(times)) if times else None,
+        "p95_ms": times[math.ceil(len(times) * 0.95) - 1] if times else None,
+        "min_left_ms": min(margins, default=None),
+    }
+
+
 def analysis(rows, *, unassigned=0):
     rows = [dict(row, closing=closing_review(row)) for row in rows]
     groups = defaultdict(list)
@@ -261,6 +290,7 @@ def analysis(rows, *, unassigned=0):
         detail.append(
             {
                 "round": number,
+                "timing": _round_timing(t for t, _ in items),
                 "observed": len(items),
                 "red_samples": len(seen),
                 "has_red": sum(n > 0 for n in seen),

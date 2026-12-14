@@ -118,7 +118,9 @@ async def test_late_helper_reveal_only_reprices_on_the_same_empty_keypad(tmp_pat
 
     pair = tuple(sample(i, board(number=3, seconds=38), 400_708) for i in (1, 2))
     start = replace(classify_pair(*pair), field="标准对局")
-    session.controls = SimpleNamespace(button=AsyncMock(), tap=AsyncMock(), last_sample=pair[-1])
+    session.controls = SimpleNamespace(
+        button=AsyncMock(), tap=AsyncMock(), last_sample=pair[-1], frame_rechecks=0
+    )
 
     def price(screen):
         return live.fixed_offer(
@@ -158,6 +160,8 @@ async def test_late_helper_reveal_only_reprices_on_the_same_empty_keypad(tmp_pat
 
     session.read_keypad = AsyncMock(side_effect=read)
     bids = await session.play(1, start, pair, start.assets)
+    assert turn["frame_rechecks"] == 0
+    assert bool(turn.get("input_failure")) is bool(change)
     if change:
         assert not bids
         session.controls.button.assert_awaited_once()
@@ -314,7 +318,21 @@ async def test_history_resume_only_from_verified_profile(tmp_path, monkeypatch, 
 
 @pytest.mark.parametrize(
     "problem",
-    ["", "wrong", "extra", "old", "popup", "uncertain", "moved", "lobby", "single", "changed_bid"],
+    [
+        "",
+        "wrong",
+        "extra",
+        "old",
+        "popup",
+        "uncertain",
+        "moved",
+        "lobby",
+        "single",
+        "changed_bid",
+        "duplicate",
+        "strong",
+        "foreign",
+    ],
 )
 async def test_supervised_additional_credit_checks_pending_sale_and_only_dismisses_receipt(
     tmp_path, monkeypatch, problem
@@ -324,18 +342,25 @@ async def test_supervised_additional_credit_checks_pending_sale_and_only_dismiss
 
     run = "auction_live_123456"
     popup = [
+        hit("2%.60.658", 0.734, 0.057, 0.58),
         hit("390.247", 0.171, 0.318, 0.90),
         hit("350.0", 0.157, 0.367, 0.74),
         hit("获得物品", 0.5, 0.435),
         hit("59440", 0.508, 0.581),
         hit("点击空白区域关闭", 0.50, 0.887),
     ]
+    if problem == "duplicate":
+        popup.append(popup[0])
+    if problem == "strong":
+        popup[0] = hit("29,440,638", 0.734, 0.057, 0.99)
+    if problem == "foreign":
+        popup[0] = hit("确认交易", 0.734, 0.057, 0.58)
     if problem == "extra":
         popup.append(hit("确认出售", 0.52, 0.6))
     if problem == "uncertain":
-        popup[3] = hit("59440", 0.508, 0.581, 0.93)
+        popup[4] = hit("59440", 0.508, 0.581, 0.93)
     if problem == "moved":
-        popup[3] = hit("59440", 0.408, 0.581)
+        popup[4] = hit("59440", 0.408, 0.581)
     after = hall()
     after[5] = hit("当前：真珠场", 0.71, 0.57)
     after[4] = hit("31,199,857" if problem != "lobby" else "31,140,417", 0.73, 0.06)
@@ -710,4 +735,120 @@ async def test_slow_first_read_does_not_skip_post_animation_board(tmp_path, monk
     monkeypatch.setattr(live.asyncio, "sleep", AsyncMock())
     assert await session.wait_for_intel(panel, first) == (stable, new)
     session.read.assert_awaited_once_with(scene="board")
+    session.game.tap.assert_not_awaited()
+
+
+@pytest.mark.parametrize(
+    "issue",
+    [
+        "",
+        "credit",
+        "stock",
+        "sale",
+        "round",
+        "fee",
+        "history",
+        "balance",
+        "invent",
+        "red_total",
+        "negative",
+        "fraction",
+        "instrument",
+        "stale",
+        "missing",
+    ],
+)
+def test_supervised_mixed_lot_credit_never_replays_a_sale(tmp_path, issue):
+    from cloud_nte.game.modules.auction.ledger import ExpiredLotCredit
+    from cloud_nte.game.modules.auction.vision import HistoryRow
+
+    session = supervised_session(tmp_path)
+    book = session.book
+    book.begin()
+    session.log.begin_match(1)
+    opening = 30_437_277
+    bid = 996_000
+    value = 1_122_217
+    bonus = 29_361
+    hall_balance = 29_440_638
+    stamp = time.time()
+    book.action(1, "refill", opening, 10000)
+    book.admit(1, opening - 10000, 20000)
+    book.action(1, "admission", opening - 10000, 20000 if issue != "fee" else 5000, venue="真珠场")
+    book.action(
+        1,
+        "instrument_1",
+        opening - 30000,
+        50000 if issue == "instrument" else 10000,
+        instrument="超级鉴定仪器",
+    )
+    book.reserve(1, 1, bid)
+    if issue == "sale":
+        book.action(1, "sale", opening - 30000 - bid, 806417)
+    if issue == "round":
+        book.reserve(1, 2, bid + 1)
+    session.consumed = ["超级鉴定仪器"]
+    session.refill = 10000
+    session.log.rounds = {1: dict(round_no=1, bid=bid, estimate=172498, verified=True)}
+    dt = datetime.fromtimestamp(
+        stamp - (600 if issue == "stale" else 0), timezone(timedelta(hours=8))
+    )
+    record = HistoryRow(
+        dt.strftime("%Y-%m-%d %H:%M:%S"),
+        "真珠场",
+        "竞拍成功",
+        value,
+        bid + (issue == "history"),
+        value - bid,
+    )
+    offset = {"negative": -14_000_000, "fraction": 0.5}.get(issue, 0)
+    proof = ExpiredLotCredit(
+        record,
+        bonus + (issue == "credit"),
+        hall_balance + (issue == "balance"),
+        13974736 + offset,
+        15067592 + offset + (issue == "stock"),
+    )
+    hall = SimpleNamespace(assets=hall_balance)
+    card = SimpleNamespace(assets=29411277, sale_price=bid, actual_value=value, reward=0)
+    board = SimpleNamespace(assets=30407277, lot="锈蚀的保险箱", field="标准对局")
+    sale = dict(
+        sold=bonus,
+        return_credit=bonus,
+        red_acquired=4 if issue == "invent" else None,
+        red_total=4 if issue == "red_total" else None,
+        red_value=315800,
+        sale_policy="mixed_credit",
+        history_verified=True,
+    )
+
+    def close():
+        session.close_match(
+            1,
+            opening,
+            board,
+            [dict(round_no=1, bid=bid, verified=True)],
+            (hall, [], card, 4, sale),
+            time.monotonic(),
+            recovered_at=stamp + 190,
+            recovery=None if issue == "missing" else proof,
+        )
+
+    if issue:
+        with pytest.raises(TaskError):
+            close()
+        assert not book.recent()
+    else:
+        close()
+        (receipt,) = book.recent()
+        assert receipt["cash_change"] == -996639 and receipt["net_income"] == 96217
+        assert receipt["red_acquired"] is None and receipt["inventory_value"] == 1092856
+        summary = account_analysis(book.path, "test", stamp - 1, stamp + 400)
+        assert not summary["pending"] and summary["storage_warning"]["credit"] == bonus
+        assert (
+            summary["summary"]["red_value"] == 0 and summary["summary"]["unknown_red_counts"] == 1
+        )
+        with pytest.raises(TaskError):
+            close()
+        assert book.recent() == [receipt]
     session.game.tap.assert_not_awaited()

@@ -56,6 +56,17 @@ type Group = {
   seconds: number
 }
 type Turn = {
+  timing_ms?: {
+    read: number
+    intel?: number
+    plan_left?: number
+    keypad?: number
+    tool?: number
+    scan?: number
+    to_send?: number
+    sent_left?: number
+    wait?: number
+  }
   round_no: number
   estimate: number
   visible_red?: number
@@ -67,6 +78,9 @@ type Turn = {
   bid?: number
   verified?: boolean
   confirmation_stalled?: boolean
+  input_failure?: string
+  frame_rechecks?: number
+  withdraw_sent?: boolean
   high_bid_sent?: boolean
   reason?: string
   targets?: string[]
@@ -124,6 +138,13 @@ type Data = {
   rounds: {
     round: number
     observed: number
+    timing?: {
+      sent: number
+      unsent: number
+      median_ms: number | null
+      p95_ms: number | null
+      min_left_ms: number | null
+    } | null
     red_samples: number
     has_red: number
     visible: number | null
@@ -210,6 +231,10 @@ watch(
 )
 const n = (num?: number | null, suffix = '') =>
   num == null ? '—' : num.toLocaleString('zh-CN') + suffix
+function seconds(ms: number | null) {
+  return ms == null ? '—' : (ms / 1000).toFixed(1) + ' 秒'
+}
+
 function stamp(ended: number) {
   return new Intl.DateTimeFormat('zh-CN', {
     timeZone: props.timezone,
@@ -411,13 +436,22 @@ function stamp(ended: number) {
           aria-label="可见红品的对局占比"
         />
         <small>见红 {{ r.has_red }} / {{ r.red_samples }} 局 · 平均 {{ n(r.visible) }} 件</small>
+        <small v-if="r.timing?.sent">
+          读盘至提交 {{ r.timing.sent }} 次 · 中位 {{ seconds(r.timing.median_ms) }} ·
+          P95 {{ seconds(r.timing.p95_ms) }}
+        </small>
+        <small v-if="r.timing?.sent">提交时最少余约 {{ seconds(r.timing.min_left_ms) }}</small>
+        <small v-if="r.timing?.unsent" class="loss">已计划未提交 {{ r.timing.unsent }} 次</small>
       </article>
     </div>
     <h4>最近 {{ data.recent.length }} 局</h4>
     <details v-for="r in data.recent" :key="r.ended">
       <summary>
         {{ stamp(r.ended) }} · {{ r.venue }} · {{ modes[r.mode] || '旧版竞价' }} · {{ r.field }} ·
-        {{ r.aborted ? '中途退出' : r.won ? '中标' : '未中标' }} · 余额 {{ n(r.cash_change) }} · 入库
+        {{ r.aborted ? '中途退出' : r.won ? '中标' : '未中标' }}
+        <span v-if="r.rounds.some(t => t.withdraw_sent)"> · 已发送放弃</span>
+        <span v-else-if="r.rounds.some(t => t.planned && !t.bid)" class="loss"> · 有报价未提交</span>
+        · 余额 {{ n(r.cash_change) }} · 入库
         {{ r.red_acquired == null ? '件数未核实' : (r.return_credit && r.red_acquired ? '推定 ' : '') + r.red_acquired + ' 红' }}
       </summary>
       <p>
@@ -435,6 +469,8 @@ function stamp(ended: number) {
         经济净收益 {{ n(r.net_income) }} · 保留藏品估值 {{ n(r.inventory_value)
         }}<span v-if="r.manual_sale"> · 人工核对出售</span><span v-if="r.reconciled"> · 中断后核账</span>
         <span v-if="r.sale_policy === 'sell_all'"> · 含红全卖（红品 {{ n(r.red_value) }}）</span>
+        <span v-else-if="r.sale_policy === 'mixed_credit'"> · 整仓未批售，退厅折现的品种不明</span>
+        <span v-else-if="r.sale_policy === 'unsold'"> · 整仓未出售，非红也已留仓</span>
         <span v-else-if="r.sale_policy === 'keep_red'"> · 留红 {{ n(r.red_acquired) }} 件</span>
         <span v-else-if="r.sale_policy === 'partial_red'"> · 退厅后部分留红</span>
         <span v-else-if="r.sale_policy === 'converted_all'"> · 退厅红品全额折现</span>
@@ -479,7 +515,11 @@ function stamp(ended: number) {
               <td>{{ n(t.valuation) }}</td>
               <td>{{ n(t.ceiling) }}</td>
               <td>{{ n(t.planned) }}</td>
-              <td>{{ n(t.bid) }}{{ t.bid && !t.verified ? '（未核实）' : '' }}</td>
+              <td>
+                <span v-if="t.withdraw_sent">已发送放弃</span>
+                <span v-else-if="t.planned && !t.bid" class="loss">未提交</span>
+                <template v-else>{{ n(t.bid) }}{{ t.bid && !t.verified ? '（未核实）' : '' }}</template>
+              </td>
               <td>
                 {{
                   t.rank
@@ -491,9 +531,22 @@ function stamp(ended: number) {
               </td>
               <td>
                 {{ t.reason || '观察' }}
+                <small v-if="t.input_failure">{{ t.input_failure }}</small>
+                <small v-if="t.frame_rechecks">等候新帧 {{ t.frame_rechecks }} 次</small>
                 <small v-if="t.high_bid_sent">高价提示金额一致，已再次核对</small>
                 <small v-if="t.confirmation_stalled">确认后仍显示键盘，未重复提交</small>
                 <small v-if="t.targets?.length">{{ t.targets.join('、') }}</small>
+                <small v-if="t.timing_ms?.to_send != null">
+                  读盘至提交 {{ seconds(t.timing_ms.to_send) }}
+                  <template v-if="t.timing_ms.sent_left != null"> · 余约 {{ seconds(t.timing_ms.sent_left) }}</template>
+                </small>
+                <small v-if="t.timing_ms">
+                  读盘 {{ seconds(t.timing_ms.read) }}
+                  <template v-if="t.timing_ms.intel"> · 等情报 {{ seconds(t.timing_ms.intel) }}</template>
+                  <template v-if="t.timing_ms.tool"> · 仪器 {{ seconds(t.timing_ms.tool) }}</template>
+                  <template v-if="t.timing_ms.scan && t.timing_ms.scan >= 100"> · 滚动 {{ seconds(t.timing_ms.scan) }}</template>
+                  <template v-if="t.timing_ms.keypad != null"> · 键盘 {{ seconds(t.timing_ms.keypad) }}</template>
+                </small>
               </td>
               <td>{{ n(t.rival) }}</td>
               <td>{{ n(t.target) }}</td>

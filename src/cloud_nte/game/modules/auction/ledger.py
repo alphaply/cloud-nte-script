@@ -6,11 +6,13 @@ import sqlite3
 import time
 from contextlib import closing, contextmanager
 from dataclasses import asdict, dataclass
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
 from cloud_nte.game.modules.auction.config import HALLS
 from cloud_nte.game.modules.auction.rules import MULTIPLIERS, net_result
 from cloud_nte.game.modules.auction.strategy import Decision, Funds, Match, Snapshot, money
+from cloud_nte.game.modules.auction.vision import HistoryRow
 from cloud_nte.runtime.browser import TaskError
 
 
@@ -440,6 +442,17 @@ def confirm_storage(path, account, version):
         )
 
 
+@dataclass(frozen=True)
+class ExpiredLotCredit:
+    """Supervised evidence only. Not an automatic sale or a way to resume matching."""
+
+    history: HistoryRow
+    credit: int
+    assets: int
+    stock_before: int
+    stock_after: int
+
+
 class SessionBook:
     """Local run and admission ordinals, never presented as server match IDs."""
 
@@ -792,11 +805,99 @@ class SessionBook:
         )
         return index, opening, actions, json.loads(evidence)
 
+    def _expired_lot(self, db, index, receipt, proof):
+        """Check an externally reviewed timeout. Never record a fictitious sale intent."""
+        key = (*self.key, index)
+        pending = db.execute(
+            """SELECT g.opening,g.pending,p.opening,p.phase,a.amount,a.created FROM sea_games g
+            JOIN auction_pending p USING(account,run_id,ordinal)
+            JOIN auction_actions a USING(account,run_id,ordinal)
+            WHERE g.account=? AND g.run_id=? AND g.ordinal=? AND g.receipt IS NULL
+              AND a.action='admission'""",
+            key,
+        ).fetchone()
+        require(pending, "没有对应的中断入场记录")
+        lobby, bid, opening, phase, ticket, started = pending
+        actions = dict(
+            db.execute(
+                "SELECT action,amount FROM auction_actions WHERE account=? AND run_id=? AND ordinal=?",
+                key,
+            )
+        )
+        last = db.execute(
+            """SELECT turn, amount FROM sea_turns WHERE account=? AND run_id=? AND ordinal=?
+                ORDER BY turn DESC LIMIT 1""",
+            key,
+        ).fetchone()
+        row, credit = proof.history, proof.credit
+        require(
+            isinstance(row, HistoryRow)
+            and money(
+                proof.assets,
+                proof.stock_before,
+                proof.stock_after,
+                credit,
+                row.highest_bid,
+                row.actual_value,
+            )
+            and type(row.reported_income) is int,
+            "战绩、额外回款、余额与入库价值须为完整金额",
+        )
+        hall = HALLS.get(row.venue)
+        try:
+            ended = (
+                datetime.strptime(row.record_time, "%Y-%m-%d %H:%M:%S")
+                .replace(tzinfo=timezone(timedelta(hours=8)))
+                .timestamp()
+            )
+        except (TypeError, ValueError):
+            require(False, "竞拍记录时间有误")
+        require(
+            hall
+            and ticket == hall.entry_fee > 0
+            and receipt.get("ticket") == ticket
+            and phase in ("admission", "instrument_1", "won")
+            and phase in actions
+            and actions.keys() <= {"admission", "instrument_1", "refill", "won"}
+            and actions.get("won", bid) == bid
+            and actions.get("instrument_1", 0) == receipt.get("instrument_cost")
+            and opening - lobby == actions.get("refill", 0) == receipt.get("refill")
+            and last == (receipt.get("winning_round"), bid)
+            and bid > 0
+            and row.outcome == "竞拍成功"
+            and row.venue == receipt.get("venue")
+            and row.highest_bid == bid == receipt.get("paid") == receipt.get("sale_price")
+            and row.actual_value
+            and row.actual_value == receipt.get("actual_value")
+            and row.reported_income == row.actual_value - bid
+            and started - 3 <= ended <= min(started + 420, receipt["ended"] + 3),
+            "限时退出的战绩、扣款或待核账操作不符",
+        )
+        require(
+            receipt.get("reconciled")
+            and receipt.get("history_verified")
+            and receipt.get("won")
+            and receipt.get("reward") == 0
+            and receipt.get("sale_policy") == "mixed_credit"
+            and receipt.get("red_acquired") is None
+            and receipt.get("red_total") is None
+            and 0 < credit < row.actual_value
+            and credit == receipt.get("return_credit") == receipt.get("sold")
+            and proof.assets == receipt.get("assets") == lobby - ticket - bid + credit
+            and proof.assets - opening == receipt.get("cash_change")
+            and proof.stock_after - proof.stock_before
+            == row.actual_value - credit
+            == receipt.get("inventory_value"),
+            "退厅回款、入库价值与余额不符，保留待核账记录",
+        )
+
     def close(self, index, receipt, *, recovery=None):
         with self.write() as db:
-            if credit := receipt.get("return_credit"):
+            if isinstance(recovery, ExpiredLotCredit):
+                self._expired_lot(db, index, receipt, recovery)
+            elif credit := receipt.get("return_credit"):
                 self._sale_balance(db, self.key[1], credit, index, receipt)
-            if recovery is not None:
+            if recovery is not None and not isinstance(recovery, ExpiredLotCredit):
                 require(
                     recovery[0] == index and self._unbid(db) == recovery and not receipt["paid"],
                     "核账期间出现新的报价或操作，停止结算",

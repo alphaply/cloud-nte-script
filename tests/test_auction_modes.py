@@ -515,6 +515,31 @@ async def test_paid_loss_is_not_a_win_and_rewards_never_restore_spend_limit(tmp_
     assert len(rows) == 1 and rows[0]["paid"] == 0 and rows[0]["sold"] == 0
     assert not settled(tmp_path / "auction.sqlite3", "other", 0, time.time() + 5)
     assert analysis(rows)["summary"]["reward"] == 1000
+    timing = analysis(rows)["recent"][0]["rounds"][0]["timing_ms"]
+    assert 0 <= timing["keypad"] <= timing["to_send"]
+    assert 0 <= timing["sent_left"] <= timing["plan_left"]
+    assert timing["wait"] >= 0 and timing["read"] >= 0
+
+
+def test_round_timing_separates_unsent_and_omits_legacy_records():
+    from cloud_nte.game.modules.auction.analytics import _round_timing
+
+    legacy = [{"bid": 20}, {"planned": 120, "timing_ms": None}]
+    assert _round_timing(legacy) is None
+    attempts = [
+        {"planned": 0, "timing_ms": {"read": 1000}},
+        {"planned": 300, "timing_ms": {"keypad": 30000}},
+    ]
+    assert _round_timing(attempts) == dict(
+        sent=0, unsent=1, median_ms=None, p95_ms=None, min_left_ms=None
+    )
+    sent = [
+        {"bid": 300, "timing_ms": {"to_send": i * 1000, "sent_left": 21000 - i * 1000}}
+        for i in range(20, 0, -1)
+    ]
+    assert _round_timing(legacy + attempts + sent) == dict(
+        sent=20, unsent=1, median_ms=10500, p95_ms=19000, min_left_ms=1000
+    )
 
 
 async def test_paid_confirmation_keeps_same_echo_without_a_second_click(tmp_path, monkeypatch):

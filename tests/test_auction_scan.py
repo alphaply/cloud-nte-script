@@ -175,6 +175,10 @@ async def test_scanning_cannot_start_a_full_ocr_or_accept_changed_anchors(monkey
         "board",
         "empty",
         "typed",
+        "echo",
+        "digit_mismatch",
+        "text_mismatch",
+        "echo_changed",
         "changed",
         "stale",
         "seat",
@@ -211,9 +215,10 @@ async def test_refresh_reuses_only_unchanged_fields_and_live_controls(monkeypatc
     for i, f in enumerate(fresh, 2):
         f.video_frames = f.captured_at = i
         f.data = b"same" if problem == "repeated" else bytes([i])
-    if problem == "changed":
+    if problem in ("changed", "echo_changed"):
         fresh[1].pixels[382:395, 590:723] = 245
-    if problem == "typed":
+    echo = problem in ("echo", "digit_mismatch", "text_mismatch", "echo_changed")
+    if problem == "typed" or echo:
         view = replace(view, phase="editing", entered=1_100_112)
     if problem == "round":
         fresh[1].pixels[86:96, 443:467] = 255
@@ -229,7 +234,11 @@ async def test_refresh_reuses_only_unchanged_fields_and_live_controls(monkeypatc
     controls = Controls(game)
     controls.last_input = int(problem == "empty_after_input")
     controls.last_sample = Sample(
-        1, 1, "stale" if problem == "stale" else hashlib.sha256(first.data).hexdigest(), []
+        1,
+        1,
+        "stale" if problem == "stale" else hashlib.sha256(first.data).hexdigest(),
+        [],
+        numbers={"amount": 1_100_112} if echo else None,
     )
     session = SimpleNamespace(
         game=game,
@@ -241,26 +250,42 @@ async def test_refresh_reuses_only_unchanged_fields_and_live_controls(monkeypatc
     monkeypatch.setattr(scan, "highlighted_seat", lambda f: 2 if problem == "seat" else 1)
     monkeypatch.setattr(scan.asyncio, "sleep", AsyncMock())
 
+    digits = Mock(side_effect=[1_100_112, 1_100_111 if problem == "digit_mismatch" else 1_100_112])
+    monkeypatch.setattr(scan, "read_digits", digits)
+
     def fixed(f, vision, buttons, lines):
-        assert lines == scan.BOARD_HEADER[:1]
+        assert lines == scan.BOARD_HEADER[:1] + (scan.KEYPAD_LINES[-1:] if echo else ())
         assert ("确认出价" in buttons) == empty
         if problem == "button":
             return None
         return [
             hit("00:25" if problem == "clock" else "00:19", 0.5, 0.075),
             hit("出价", 0.91, 0.93),
-        ]
+        ] + (
+            [
+                hit(
+                    "1,100.112" if f is fresh[1] and problem == "text_mismatch" else "1,100,112",
+                    0.68,
+                    0.718,
+                )
+            ]
+            if echo
+            else []
+        )
 
     monkeypatch.setattr(scan, "fixed_lines", fixed)
     result = await scan.refresh_panel(
         session, view, **({} if empty else dict(first=first, top=(8, 117)))
     )
     game.texts.assert_not_awaited()
-    if problem in ("board", "empty"):
+    if problem in ("board", "empty", "echo"):
         current, pair = result
         assert current == replace(view, seconds=19)
         assert pair[-1].video_frames == controls.last_sample.video_frames == 3
         assert all(s.cropped for s in pair)
+        if echo:
+            assert digits.call_count == 2
+            assert all(s.numbers == {"amount": 1_100_112} for s in pair)
     else:
         assert result is None
         assert controls.last_sample.video_frames == 1

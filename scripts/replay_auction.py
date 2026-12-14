@@ -332,6 +332,43 @@ def replay_receipts(rows: list[dict]) -> dict:
     }
 
 
+def _recovered_rivals(turns, panel, proof):
+    """A recovered receipt can omit a full reveal preserved by the diagnostic pair."""
+    number = panel.get("round_no")
+    turn = turns.get(number)
+    seat = panel.get("seat_no")
+    rivals = panel.get("rival_bids")
+    digits = proof.get("digits")
+    if (
+        not turn
+        or not turn.get("verified")
+        or not turn.get("bid")
+        or "rivals" in turn
+        or seat not in (1, 2, 3, 4)
+        or panel.get("event") != "panel"
+        or panel.get("phase") != "revealed"
+        or panel.get("estimate") != turn.get("estimate")
+        or panel.get("displayed_bid") != turn["bid"]
+        or proof.get("event") != "paired_read"
+        or proof.get("stage") != "reveal"
+        or proof.get("phase") != "revealed"
+        or proof.get("round_no") != number
+        or not isinstance(rivals, dict)
+        or set(rivals) != {"1", "2", "3", "4"} - {str(seat)}
+        or any(type(v) is not int or v < 0 for v in rivals.values())
+        or turns.get(number + 1, {}).get("rival") != max(rivals.values())
+        or not isinstance(digits, list)
+        or len(digits) != 2
+    ):
+        return
+    expected = {**rivals, str(seat): turn["bid"]}
+    if all(
+        isinstance(s, dict) and all(s.get(f"seat_{i}") == v for i, v in expected.items())
+        for s in digits
+    ):
+        turn["rivals"] = dict(rivals)
+
+
 def enrich_turns(row, events):
     """Use the original pre-submit cap, never infer it from a post-match wallet."""
     from cloud_nte.game.modules.auction.loadout import TOOLS
@@ -345,7 +382,7 @@ def enrich_turns(row, events):
         return
     decisions, instruments = {}, {}
     turns = {t["round_no"]: t for t in row["rounds"]}
-    for event in events:
+    for i, event in enumerate(events):
         kind = event["event"]
         if kind in {"closed", "stopped"}:
             break
@@ -353,6 +390,8 @@ def enrich_turns(row, events):
         if number not in turns:
             continue
         turn = turns[number]
+        if row.get("reconciled") and kind == "panel" and i + 1 < len(events):
+            _recovered_rivals(turns, event, events[i + 1])
         if kind == "instrument_intent" and number not in decisions:
             if event["name"] not in TOOLS:
                 return
@@ -398,7 +437,9 @@ def replay_ledger(path, uid, history=None):
             if (
                 history
                 and row["mode"] in LIVE_MODES
-                and any(t.get("available") is None for t in row["rounds"])
+                and (
+                    row.get("reconciled") or any(t.get("available") is None for t in row["rounds"])
+                )
             ):
                 key = hashlib.sha256(f"{uid}/{run}".encode()).hexdigest()[:24]
                 log = history / f"{key}-{index:04d}.jsonl"
@@ -416,7 +457,7 @@ def main():
     source.add_argument("--ledger", type=Path, help="按时间回放已核账局，报价变化后不推算后续回合")
     parser.add_argument("--uid", help="账本有多个账号时指定其中一个")
     parser.add_argument(
-        "--history", type=Path, help="可选的诊断目录，用于补读旧记录的报价前可用金额"
+        "--history", type=Path, help="可选诊断目录，补读报价前可用金额及中断后缺失的四席揭价"
     )
     args = parser.parse_args()
     if args.history and not args.ledger:

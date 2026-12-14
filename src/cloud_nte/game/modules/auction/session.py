@@ -7,7 +7,12 @@ from itertools import count
 
 from cloud_nte.game.common.results import complete, skip
 from cloud_nte.game.modules.auction.config import HALLS, LIVE_MODES, VERSION, AuctionConfig
-from cloud_nte.game.modules.auction.controls import Controls, fill_price
+from cloud_nte.game.modules.auction.controls import (
+    PAID_BID_MARGIN,
+    Controls,
+    fill_price,
+    paid_bid_budget,
+)
 from cloud_nte.game.modules.auction.evidence import (
     AuctionLog,
     confirmed_targets,
@@ -360,6 +365,7 @@ class AuctionSession:
         prompt, pair = await self.read()
         require(prompt.phase == "withdrawal", "未确认放弃本局的专用提示，不点确认")
         await self.controls.button(pair, CONFIRM, "确认", deadline=deadline)
+        self.log.rounds[board.round_no]["withdraw_sent"] = True
         self.log.write("withdraw_sent", round_no=board.round_no)
 
     async def wait_for_intel(self, board, pair):
@@ -413,6 +419,13 @@ class AuctionSession:
         board = opening
         bids = []
         while True:
+            # Use the first actionable pair, never a wall clock or a game timer
+            # tick, as the origin for per-round processing latency.
+            began = pair[0].captured_at
+            ready_at = time.monotonic()
+            timing = {"read": round(1000 * max(0, ready_at - began))}
+            if self.paid:
+                self.log.rounds[board.round_no]["timing_ms"] = timing
             reds = visible_red(pair)
             tool = self.timed_tool(board, pair, reds)
             if not tool and self.paid and board.seconds > 40:
@@ -421,6 +434,7 @@ class AuctionSession:
                     board.estimate or 0
                 ) < 1_000_000
                 ready = await self.wait_for_intel(board, pair)
+                timing["intel"] = round(1000 * (time.monotonic() - ready_at))
                 if not ready:
                     self.log.rounds[board.round_no]["reason"] = "等待情报后未核实该轮盘面"
                     break
@@ -429,7 +443,9 @@ class AuctionSession:
                 if incomplete:
                     tool = self.timed_tool(board, pair, reds)
             if tool:
+                tool_start = time.monotonic()
                 used = await use_tool(self, index, board, pair, tool)
+                timing["tool"] = round(1000 * (time.monotonic() - tool_start))
                 if not used:
                     self.log.rounds[board.round_no]["reason"] = "仪器操作后未及时确认盘面"
                     break
@@ -437,7 +453,9 @@ class AuctionSession:
                 reds = visible_red(pair)
             turn = self.log.rounds[board.round_no]
             if self.paid and not tool:
+                scan_start = time.monotonic()
                 inspected = await inspect_bid(self, board, pair)
+                timing["scan"] = round(1000 * (time.monotonic() - scan_start))
                 if inspected is None:
                     turn["reason"] = "滚动后未核实原轮次和首屏"
                     self.report("滚动后未核实原轮次和首屏，本局不再出价")
@@ -510,7 +528,12 @@ class AuctionSession:
             if self.paid:
                 r = reds if reds is not None else "?"
                 g = gold if gold is not None else "?"
-                detail = f" · 可见 {r} 红 {g} 金 · 上限 {offer.ceiling:,}"
+                board_end = pair[-1].captured_at + board.seconds
+                timing["plan_left"] = max(0, round(1000 * (board_end - time.monotonic())))
+                detail = (
+                    f" · 可见 {r} 红 {g} 金 · 上限 {offer.ceiling:,}"
+                    f" · 余约 {timing['plan_left'] / 1000:.1f} 秒"
+                )
             self.report(
                 f"第 {board.round_no} 轮 · 估价 {board.estimate:,}，计划出价 {price:,} · {offer.reason}{detail}",
                 estimate=board.estimate,
@@ -522,9 +545,14 @@ class AuctionSession:
                     price <= spendable(self.settings, board.assets, self.spent),
                     "出价超过实际可用额度",
                 )
-                if pair[-1].captured_at + board.seconds - time.monotonic() < 16:
+                now = time.monotonic()
+                needed = paid_bid_budget(board, pair, price, now)
+                left = board_end - now
+                if left < needed:
                     turn["reason"] = "剩余时间不足以核实报价"
-                    self.report("本轮剩余时间不足以回读完整报价，等结算")
+                    self.report(
+                        f"{board.field}剩余 {left:.1f} 秒，核实完整报价需预留 {needed:.1f} 秒，等待结算"
+                    )
                     break
 
             def reprice(current):
@@ -548,6 +576,7 @@ class AuctionSession:
                 return price
 
             bid_started = time.monotonic()
+            rechecks = self.controls.frame_rechecks
             try:
                 _, pair, deadline = await fill_price(
                     self.controls,
@@ -568,10 +597,18 @@ class AuctionSession:
                     raise
                 # No confirmation is possible here. Await settlement without
                 # any further keyboard events or replaying an earlier offer.
-                self.log.rounds[board.round_no].update(reason="输入未核实，未提交")
-                self.bid_timing.submit = max(self.bid_timing.submit, time.monotonic() - bid_started)
+                turn.update(
+                    reason="输入未核实，未提交",
+                    input_failure=error.message,
+                    frame_rechecks=self.controls.frame_rechecks - rechecks,
+                )
+                elapsed = time.monotonic() - bid_started
+                timing["keypad"] = round(1000 * elapsed)
+                self.bid_timing.submit = max(self.bid_timing.submit, elapsed)
                 self.log.write("unconfirmed_input", round_no=board.round_no, reason=error.message)
-                self.report("未提交报价，等待结算核对余额。" + error.message)
+                self.report(
+                    f"键盘用时 {elapsed:.1f} 秒，未提交报价，等待结算核对余额。" + error.message
+                )
                 break
             self.log.write(
                 "bid_intent",
@@ -586,8 +623,26 @@ class AuctionSession:
             await self.controls.button(
                 pair, (0.62, 0.86, 0.14, 0.065), "确认出价", deadline=deadline, deliberate=self.paid
             )
-            self.bid_timing.submit = max(self.bid_timing.submit, time.monotonic() - bid_started)
-            self.log.write("bid_sent", round_no=board.round_no, bid=price)
+            sent_at = time.monotonic()
+            turn["frame_rechecks"] = self.controls.frame_rechecks - rechecks
+            elapsed = sent_at - bid_started
+            self.bid_timing.submit = max(self.bid_timing.submit, elapsed)
+            detail = ""
+            if self.paid:
+                # Include the earliest timer observed while editing the bid.
+                left = max(0, min(board_end, deadline + PAID_BID_MARGIN) - sent_at)
+                timing.update(
+                    keypad=round(elapsed * 1000),
+                    to_send=round((sent_at - began) * 1000),
+                    sent_left=round(left * 1000),
+                )
+                detail = f" · 读盘至提交 {sent_at - began:.1f} 秒，含键盘 {elapsed:.1f} 秒，余约 {left:.1f} 秒"
+            self.log.write(
+                "bid_sent",
+                round_no=board.round_no,
+                bid=price,
+                timing_ms=dict(timing) if self.paid else None,
+            )
             self.log.rounds[board.round_no].update(bid=price, verified=False)
             bids.append(
                 {
@@ -599,8 +654,9 @@ class AuctionSession:
             )
             if self.paid:
                 bids[-1].update(visible_red=reds, targets=targets)
-            self.report(f"已发送 {price:,}，等待本方席位揭价", committed=price)
+            self.report(f"已发送 {price:,}，等待本方席位揭价{detail}", committed=price)
             follow = await self.next_board(board, bids[-1], deadline)
+            timing["wait"] = round(1000 * (time.monotonic() - sent_at))
             if follow is None:
                 break
             board, pair = follow

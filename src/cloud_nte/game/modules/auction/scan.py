@@ -15,6 +15,7 @@ from cloud_nte.game.modules.auction.templates import (
     KEYPAD_LINES,
     LOT_LINES,
     fixed_lines,
+    read_digits,
     target_icons,
 )
 from cloud_nte.game.modules.auction.vision import Sample, highlighted_seat, unique_hit
@@ -129,7 +130,7 @@ async def _peek(session, board, first):
 
 
 async def refresh_panel(session, view, *, first=None, top=None):
-    """Refresh an unchanged board or still empty keyboard using just the live controls."""
+    """Refresh stable anchors. Re-read the clock and any entered price on both frames."""
     import cv2
 
     from cloud_nte.game.modules.auction.task import unchanged
@@ -137,14 +138,18 @@ async def refresh_panel(session, view, *, first=None, top=None):
     game = session.game
     if not getattr(game, "vision", None):
         return None
-    empty = view.phase == "cleared"
-    if empty:
+    editing = view.phase == "editing"
+    keypad = editing or view.phase == "cleared"
+    if keypad:
         first = game.current
         last = session.controls.last_sample
         if (
-            view.entered is not None
-            or not first
+            not first
             or not last
+            or (
+                editing and (not view.entered or (last.numbers or {}).get("amount") != view.entered)
+            )
+            or (not editing and view.entered is not None)
             or hashlib.sha256(first.data).hexdigest() != last.digest
             or session.controls.last_input >= last.video_frames
         ):
@@ -154,7 +159,10 @@ async def refresh_panel(session, view, *, first=None, top=None):
 
     # Never reuse interactive controls, a typed amount or a prior clock.
     # A changing anchor falls back to normal recognition, without a click.
-    buttons = ("出价", "确认出价", "清空", "2", "00", "0000") if empty else ("出价", "放弃", "仪器")
+    buttons = (
+        ("出价", "确认出价", "清空", "2", "00", "0000") if keypad else ("出价", "放弃", "仪器")
+    )
+    regions = BOARD_HEADER[:1] + (KEYPAD_LINES[-1:] if editing else ())
     pair, grids = [], []
     seconds = view.seconds
     for index in range(2):
@@ -164,10 +172,10 @@ async def refresh_panel(session, view, *, first=None, top=None):
         if (
             not unchanged(frame, first, NOTICE_REGION)
             or highlighted_seat(frame) != view.seat_no
-            or not _same_anchors(frame, first, keypad=empty)
+            or not _same_anchors(frame, first, keypad=keypad)
         ):
             return None
-        if not empty:
+        if not keypad:
             marker = thumb(frame)
             grid = board_grid(frame)
             if (
@@ -178,7 +186,7 @@ async def refresh_panel(session, view, *, first=None, top=None):
             ):
                 return None
             grids.append(grid)
-        hits = await asyncio.to_thread(fixed_lines, frame, game.vision, buttons, BOARD_HEADER[:1])
+        hits = await asyncio.to_thread(fixed_lines, frame, game.vision, buttons, regions)
         timer = hits and unique_hit(hits, (0.465, 0.047, 0.08, 0.05), r"00:[0-5][0-9]")
         if not timer:
             return None
@@ -186,6 +194,20 @@ async def refresh_panel(session, view, *, first=None, top=None):
         if not 0 < left <= seconds:
             return None
         seconds = left
+        numbers = None
+        if editing:
+            # Retain the exact integer and independent digit checks even when
+            # the previous read was correct and only its timestamp expired.
+            label = unique_hit(
+                hits, (0.59, 0.695, 0.19, 0.05), rf"(?:{view.entered}|{view.entered:,})"
+            )
+            plane = cv2.cvtColor(frame.pixels, cv2.COLOR_BGR2GRAY)
+            if plane.shape != (540, 960):
+                plane = cv2.resize(plane, (960, 540), interpolation=cv2.INTER_AREA)
+            digits = read_digits(plane, "amount", frame=frame)
+            if not label or digits != view.entered:
+                return None
+            numbers = {"amount": digits}
         pair.append(
             Sample(
                 frame.video_frames,
@@ -193,13 +215,14 @@ async def refresh_panel(session, view, *, first=None, top=None):
                 hashlib.sha256(frame.data).hexdigest(),
                 hits,
                 seat_no=view.seat_no,
+                numbers=numbers,
                 cropped=True,
             )
         )
     if pair[0].digest == pair[1].digest or pair[0].captured_at >= pair[1].captured_at:
         return None
     session.controls.accept(pair)
-    if not empty:
+    if not keypad:
         session.bid_grids = tuple(grids)
         if session.grid_dir is not None:
             session.log.save_grids(session.grid_dir, view, pair, grids)

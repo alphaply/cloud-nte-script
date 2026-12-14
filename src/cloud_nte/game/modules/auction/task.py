@@ -23,6 +23,8 @@ from cloud_nte.game.modules.auction.sale import filters
 from cloud_nte.game.modules.auction.strategy import Decision, base_price
 from cloud_nte.game.modules.auction.submission import BidIO, Executor, Permission
 from cloud_nte.game.modules.auction.templates import (
+    BOARD_HEADER,
+    LOT_LINES,
     amber_rows,
     board_lines,
     card_numbers,
@@ -83,7 +85,15 @@ async def read_reward_line(game, frame, hits):
     region = (800 / 1920, 991 / 1080, 312 / 1920, 43 / 1080)
     x, y, w, h = pixel_roi(region, frame.width, frame.height)
     text, score = await asyncio.to_thread(game.vision.text_line, frame.pixels[y : y + h, x : x + w])
-    if normalized_text(text) != f"奖励金获取:{expected:,}" or score < 0.94:
+    if normalized_text(text) != f"奖励金获取:{expected:,}":
+        return hits
+    if expected == 0 and 0.90 <= score < 0.94:
+        # A faint trailing zero can disappear after scrolling. Re-read the
+        # complete line with more vertical margin. Never infer zero from blank.
+        text, score = await asyncio.to_thread(read_crop, frame, game.vision, (402, 495, 558, 518))
+        if normalized_text(text) != "奖励金获取:0":
+            return hits
+    if score < 0.94:
         return hits
     return [h for h in hits if h not in line] + [
         TextHit(text, score, 0.5, 0.9375, region[2], region[3])
@@ -251,8 +261,10 @@ def _text_hits(frame, result, x=0, y=0):
 
 async def check_notice(game, frame, first):
     """Never skip the account/transaction guard when narrowing the search area."""
-    if first is not None:
-        return True  # The region was checked and is unchanged on this frame.
+    if first is not None and unchanged(frame, first, NOTICE_REGION):
+        return True
+    # The dealer/helper animation can move under the prompt. Give a changed
+    # strip exactly the same independent guard as the first capture.
     notice = await asyncio.to_thread(notice_lines, frame, game.vision)
     await stop_if_account_in_use(game, notice)
     return not any(
@@ -265,7 +277,7 @@ def can_crop(game, frame, first):
     return (
         getattr(game, "vision", None)
         and frame.pixels is not None
-        and (first is None or unchanged(frame, first, NOTICE_REGION))
+        and (first is None or (frame.width, frame.height) == (first.width, first.height))
     )
 
 
@@ -367,6 +379,25 @@ async def _prime_reveal(game, frame):
     return frame, None
 
 
+async def _short_opening(game, frame):
+    """Discard up to two unready intro frames. Neither frame can authorize a bid."""
+    for _ in range(2):
+        field, score = await asyncio.to_thread(read_crop, frame, game.vision, LOT_LINES[0])
+        if score < 0.94 or normalized_text(field) != "紧迫危机":
+            break
+        heading, score = await asyncio.to_thread(read_crop, frame, game.vision, BOARD_HEADER[3])
+        if score < 0.94 or normalized_text(heading) != "竞拍第1回合":
+            break
+        if not await check_notice(game, frame, None):
+            break
+        await asyncio.sleep(0.22)
+        frame = await game.frame(fresh=True)
+        hits = await board_texts(game, frame, None)
+        if hits is not None:
+            return frame, hits
+    return frame, None
+
+
 async def read_pair(game, *, save_trace=False, keypad=False, scene=None, grids=None):
     """Keep each OCR result with the exact capture used by the observer and replay."""
     samples = []
@@ -390,6 +421,8 @@ async def read_pair(game, *, save_trace=False, keypad=False, scene=None, grids=N
             hits = await keypad_texts(game, frame, first_frame)
         elif scene in {"board", "instrument", "effect", "reveal", "dark"}:
             hits = await board_texts(game, frame, first_frame, scene)
+            if scene == "board" and not index and hits is None and can_crop(game, frame, None):
+                frame, hits = await _short_opening(game, frame)
         cropped = hits is not None
         if hits is None:
             if not index and second is not None:

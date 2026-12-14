@@ -9,6 +9,7 @@ from cloud_nte.game.modules.auction.vision import unique_hit
 from cloud_nte.runtime.browser import TaskError
 
 MAX_FRAME_AGE = 6
+PAID_BID_MARGIN = 3
 
 
 def paired_button(pair, region, label, *, minimum=0.94):
@@ -32,6 +33,7 @@ class Controls:
     def __init__(self, game):
         self.game = game
         self.last_input = 0
+        self.frame_rechecks = 0
         self.last_sample = None
 
     def stalled(self, pair):
@@ -71,11 +73,24 @@ class Controls:
         require(last.captured_at <= now < cutoff, "控件已过期或倒计时不足")
         try:
             async with asyncio.timeout(cutoff - now):
+                floor = max(last.video_frames, self.last_input)
                 await self.game.checkpoint()
                 video = self.game.last_video
+                # A fast control read can finish within the same video frame.
+                # Poll only an equal counter, before the single input. A reset,
+                # expired panel or failed account check must never be retried.
+                for delay in (0.06, 0.10, 0.16, 0.22):
+                    if not video or video[1] != floor:
+                        break
+                    if time.monotonic() + delay + (0.55 if deliberate else 0.2) >= cutoff:
+                        break
+                    await asyncio.sleep(delay)
+                    self.frame_rechecks += 1
+                    await self.game.checkpoint()
+                    video = self.game.last_video
                 require(
-                    video and video[1] > max(last.video_frames, self.last_input),
-                    "输入前视频未推进，停止操作",
+                    video and video[1] > floor and time.monotonic() < cutoff,
+                    "输入前视频未推进或画面已过期，停止操作",
                 )
                 self.last_input = video[1]
                 # Allow the cloud cursor to settle before a consequential click.
@@ -118,6 +133,21 @@ def _points(value, compact):
     return points
 
 
+def _typing_time(points):
+    return 0.45 * len(points) + 0.35
+
+
+def paid_bid_budget(board, pair, price, now):
+    """Short clocks can fit a compact price when both panel reads were fast."""
+    delay = now - pair[0].captured_at
+    if board.field != "紧迫危机" or not 0 < delay <= 2 or not all(s.cropped for s in pair):
+        return 16
+    # Deliberate open, two paired reads, every individual digit tap and
+    # confirmation. The final input still expires three seconds early.
+    typing = _typing_time(_points(price, True))
+    return max(11, PAID_BID_MARGIN + 1.8 + 2 * max(1.5, delay) + typing + 1)
+
+
 async def fill_price(
     controls, read, board, pair, value, *, compact=False, reprice=None, refresh=None
 ):
@@ -132,15 +162,22 @@ async def fill_price(
         and 0 < value <= board.assets,
         "未核对拍品、席位或报价",
     )
-    safety = 3 if compact else 4
+    safety = PAID_BID_MARGIN if compact else 4
     deadline = pair[-1].captured_at + board.seconds - safety
+    short = compact and board.field == "紧迫危机"
+    if short:
+        now = time.monotonic()
+        require(
+            deadline + safety - now >= paid_bid_budget(board, pair, value, now),
+            "短回合剩余时间不足，未打开键盘",
+        )
     previous = board
     repriced = False
 
-    async def check(phase, *, opening=False, refresh_empty=False):
+    async def check(phase, *, opening=False, quick_refresh=False):
         nonlocal previous, deadline, board, value, repriced
         before = controls.last_sample
-        refreshed = await refresh(previous) if refresh_empty and refresh else None
+        refreshed = await refresh(previous) if quick_refresh and refresh else None
         screen, samples = refreshed or await read()
         if (
             compact
@@ -212,19 +249,25 @@ async def fill_price(
         await open_keypad(pair)
         _, pair = await check("cleared")
     points = _points(value, compact)
+    readback = 4 if compact else 8
     if compact:
         # Each click includes cursor travel, a hold and a settle. Reserve the
         # entire sequence before the first digit, including a longer final settle.
-        typing = 0.45 * len(points) + 0.35
+        typing = _typing_time(points)
         if (
             time.monotonic() + typing >= pair[-1].captured_at + MAX_FRAME_AGE
             and time.monotonic() + typing + 7 < deadline
         ):
-            _, pair = await check("cleared", refresh_empty=True)
+            _, pair = await check("cleared", quick_refresh=True)
             points = _points(value, compact)
-            typing = 0.45 * len(points) + 0.35
+            typing = _typing_time(points)
+        now = time.monotonic()
+        if short and all(s.cropped for s in pair) and 0 < now - pair[0].captured_at <= 2:
+            # A fast empty keypad leaves room for the same double read.
+            # Reserve at least its observed duration plus the final 2s check.
+            readback = max(3, now - pair[0].captured_at + 2)
         require(
-            time.monotonic() + typing < min(deadline - 4, pair[-1].captured_at + MAX_FRAME_AGE),
+            now + typing < min(deadline - readback, pair[-1].captured_at + MAX_FRAME_AGE),
             "空键盘画面或剩余时间不足，未输入金额",
         )
     for sample in pair:
@@ -237,7 +280,7 @@ async def fill_price(
     for index, point in enumerate(points):
         await controls.tap(
             *point,
-            deadline=deadline - (4 if compact else 8),
+            deadline=deadline - readback,
             settle=0.32 if index == len(points) - 1 else 0.12,
         )
     echo, pair = await check("editing")
@@ -252,7 +295,7 @@ async def fill_price(
         and now + margin >= pair[-1].captured_at + MAX_FRAME_AGE
         and now + 6 < deadline
     ):
-        echo, pair = await check("editing")
+        echo, pair = await check("editing", quick_refresh=True)
     require(
         echo.entered == value
         and time.monotonic() + margin < min(deadline, pair[-1].captured_at + MAX_FRAME_AGE),

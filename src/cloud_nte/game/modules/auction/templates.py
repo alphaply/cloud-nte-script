@@ -153,7 +153,7 @@ def signal(plane, box):
     return cv2.resize(region, (24, 12), interpolation=cv2.INTER_AREA)
 
 
-def glyphs(plane, box, italic, *, tilt=0.22, threshold=134):
+def glyphs(plane, box, italic, *, tilt=0.22, threshold=134, scale=1):
     import cv2
     import numpy as np
 
@@ -161,35 +161,80 @@ def glyphs(plane, box, italic, *, tilt=0.22, threshold=134):
     image = plane[y:bottom, x:right]
     if italic:
         image = cv2.warpAffine(
-            image, np.float32([[1, tilt, -2], [0, 1, 0]]), (image.shape[1], image.shape[0])
+            image, np.float32([[1, tilt, -2 * scale], [0, 1, 0]]), (image.shape[1], image.shape[0])
         )
     _, mask = cv2.threshold(image, threshold, 255, cv2.THRESH_BINARY)
     _, _, stats, _ = cv2.connectedComponentsWithStats(mask, 8)
     digits = []
     for x, y, w, h, area in sorted(stats[1:].tolist()):
-        if h < (9 if italic else 7) and w <= (5 if italic else 4):
+        if h < scale * (9 if italic else 7) and w <= scale * (5 if italic else 4):
             continue  # separators only
-        if h < (10 if italic else 7) or not 0.28 <= w / h < 1.08 or h > (17 if italic else 12):
+        if (
+            h < scale * (10 if italic else 7)
+            or not 0.28 <= w / h < 1.08
+            or h > scale * (17 if italic else 12)
+        ):
             return []
         if x <= 0 or x + w >= image.shape[1] or y <= 0 or y + h >= image.shape[0]:
             return []
         digits.append(
-            cv2.resize(image[y : y + h, x : x + w], (10, 14), interpolation=cv2.INTER_LINEAR)
+            cv2.resize(
+                image[y : y + h, x : x + w],
+                (10, 14),
+                interpolation=cv2.INTER_AREA if scale > 1 else cv2.INTER_LINEAR,
+            )
         )
     return digits
 
 
-def read_digits(plane, name, *, seat_box=None, tilt=0.22, threshold=134):
+def _native_amount(frame):
+    """Separate adjacent strokes before downsampling can join them."""
+    import cv2
+
+    x, y, r, b = BOXES_NUM["amount"]
+    raw = cv2.cvtColor(frame.pixels[2 * y : 2 * b, 2 * x : 2 * r], cv2.COLOR_BGR2GRAY)
+    smooth = cv2.GaussianBlur(raw, (3, 3), 0.9)
+    readings = []
+    for tilt, threshold in ((0.22, 156), (0.24, 164)):
+        digits = glyphs(
+            smooth,
+            (0, 0, smooth.shape[1], smooth.shape[0]),
+            True,
+            tilt=tilt,
+            threshold=threshold,
+            scale=2,
+        )
+        readings.append(_match_digits(digits, True, 0.85, 0.15))
+    return readings[0] if readings[0] == readings[1] else None
+
+
+def read_digits(plane, name, *, seat_box=None, tilt=0.22, threshold=134, frame=None):
     """An independent veto. Never fill in a missing digit or authorize a price alone."""
     italic = seat_box is not None or name in ("amount", "value", "price")
     digits = glyphs(plane, seat_box or BOXES_NUM[name], italic, tilt=tilt, threshold=threshold)
     # The smaller amber seat font needs a larger gap from the runner-up.
     minimum, margin = (0.80, 0.12) if seat_box is not None else (0.84, 0.035)
     if not digits and name == "amount" and seat_box is None:
+        if frame is not None and (frame.width, frame.height) == (1920, 1080):
+            return _native_amount(frame)
         # Compressed italic pairs such as "48" can form a single component.
         # Only retry failed segmentation, never replace a conflicting number.
-        digits = glyphs(plane, BOXES_NUM[name], True, tilt=0.26, threshold=142)
-        minimum = 0.90
+        retry = glyphs(plane, BOXES_NUM[name], True, tilt=0.26, threshold=142)
+        value = _match_digits(retry, True, 0.90, margin)
+        if value is not None:
+            return value
+        # Some pairs (44, 48, 77) stay joined. Require two complete
+        # segmentations, a wide runner-up gap and no conflicting read.
+        veto = _match_digits(retry, True, minimum, margin)
+        votes = []
+        for t, v in ((0.21, 142), (0.24, 142), (0.28, 142), (0.22, 158), (0.23, 164)):
+            found = glyphs(plane, BOXES_NUM[name], True, tilt=t, threshold=v)
+            value = _match_digits(found, True, 0.85, 0.15)
+            if value is not None:
+                votes.append(value)
+        if len(votes) >= 2 and len(set(votes)) == 1 and veto in (None, votes[0]):
+            return votes[0]
+        return None
     if not digits and seat_box is not None:
         # Adjacent amber sevens can touch. Retry only failed segmentation,
         # require two complete reads, and never repair a conflicting price.
@@ -262,7 +307,7 @@ TOOL_LINES = BOARD_HEADER[1:4] + (
 )
 
 
-def read_crop(frame, vision, box, *, zoom=False):
+def read_crop(frame, vision, box, *, zoom=False, canonical=False):
     x, y, r, b = box
     crop = frame.pixels[
         y * frame.height // 540 : b * frame.height // 540,
@@ -272,7 +317,40 @@ def read_crop(frame, vision, box, *, zoom=False):
         import cv2
 
         crop = cv2.resize(crop, None, fx=2, fy=2)
+    elif canonical:
+        import cv2
+
+        crop = cv2.resize(crop, (r - x, b - y), interpolation=cv2.INTER_AREA)
     return vision.text_line(crop)
+
+
+def _keypad_box(frame, box):
+    """Keep the whole bright price and its separators. The empty hint is grey."""
+    if box != KEYPAD_LINES[-1] or (frame.width, frame.height) != (1920, 1080):
+        return box
+    import cv2
+
+    x, y, r, b = BOXES_NUM["amount"]
+    area = cv2.cvtColor(frame.pixels[2 * y : 2 * b, 2 * x : 2 * r], cv2.COLOR_BGR2GRAY)
+    left, top, width, height = cv2.boundingRect((area > 140).astype("uint8"))
+    if not width or top < 4 or top + height > 54:
+        return box
+    # Only trim blank sides. Include an extra 18 reference pixels per side.
+    return (max(x, x + left // 2 - 18), box[1], min(r, x + (left + width + 1) // 2 + 18), box[3])
+
+
+def _reread_keypad(frame, vision, text, score):
+    """Only replace malformed OCR with a new complete amount. Never edit its digits."""
+    raw = normalized_text(text)
+    if ",." in raw and re.fullmatch(r"[1-9]\d{0,2}(?:,\.?\d{3}){1,2}", raw):
+        other, confidence = read_crop(frame, vision, KEYPAD_LINES[-1], canonical=True)
+        if (
+            confidence >= 0.94
+            and re.fullmatch(r"[1-9]\d{0,2}(?:,\d{3}){1,2}", normalized_text(other))
+            and re.findall(r"\d+", raw) == re.findall(r"\d+", normalized_text(other))
+        ):
+            return other, confidence
+    return text, score
 
 
 def fixed_lines(frame, vision, buttons, lines, *, disabled=False):
@@ -302,7 +380,7 @@ def fixed_lines(frame, vision, buttons, lines, *, disabled=False):
         )
     for box in lines:
         x, y, r, b = box
-        text, score = read_crop(frame, vision, box)
+        text, score = read_crop(frame, vision, _keypad_box(frame, box))
         if box == KEYPAD_LINES[-1] and text.startswith("可输入") and score < 0.92:
             # The small empty range blurs more than a filled price. Read
             # just that line before falling back to a whole-screen pass.
@@ -316,12 +394,18 @@ def fixed_lines(frame, vision, buttons, lines, *, disabled=False):
                 text, score = hint, confidence
         if not text or score < 0.84:
             return None
+        if box == KEYPAD_LINES[-1] and frame.width > 960 and score < 0.94:
+            text, score = _reread_keypad(frame, vision, text, score)
         if box == BOARD_HEADER[5] and score < 0.94:
             # Retry a weak complete estimate with a taller crop. Never repair
             # a missing or conflicting digit. hud() still vetoes disagreement.
             other, confidence = read_crop(frame, vision, (815, 74, 911, 96), zoom=True)
             if other and normalized_text(other) == normalized_text(text):
                 score = max(score, confidence)
+            if score < 0.94 and frame.width == 1920:
+                other, confidence = read_crop(frame, vision, (814, 74, 924, 96), canonical=True)
+                if other and normalized_text(other) == normalized_text(text):
+                    score = max(score, confidence)
         if box == BOARD_HEADER[2] and score < 0.94:
             # Slightly narrower asset text on compressed streams. Keep the
             # full-width read as a veto against a clipped first or last digit.
@@ -441,8 +525,36 @@ def rotated_amount(hit):
     return re.fullmatch(r"[0-9]{1,3}(?:[′’'][0-9]{1,3}){1,2}", hit.text.strip())
 
 
+def _history_zero(frame, y):
+    """The whole income cell must contain just one centred red zero."""
+    import cv2
+
+    if frame.pixels is None or frame.width < 960 or frame.width * 9 != frame.height * 16:
+        return False
+    scale = frame.width / 960
+    area = frame.pixels[
+        round((y - 9) * scale) : round((y + 9) * scale), round(777 * scale) : round(859 * scale)
+    ]
+    blue, green, red = cv2.split(cv2.resize(area, (82, 18), interpolation=cv2.INTER_AREA))
+    contrast = cv2.subtract(red, green)
+    for threshold in (40, 60):
+        mask = (
+            (contrast > threshold) & (cv2.subtract(red, blue) > threshold) & (red > 130)
+        ).astype("uint8")
+        # Require exactly one glyph with a closed counter on both masks.
+        if cv2.connectedComponents(mask)[0] != 2 or cv2.connectedComponents(1 - mask)[0] != 3:
+            return False
+        x, top, w, h = cv2.boundingRect(mask)
+        if abs(x + w / 2 - 41) > 2 or not (8 <= w <= 11 and 11 <= h <= 15):
+            return False
+        digit = cv2.resize(contrast[top : top + h, x : x + w], (10, 14))
+        if _match_digits([digit], True, 0.88, 0.18) != 0:
+            return False
+    return True
+
+
 def history_numbers(frame, vision, hits):
-    """Double-check a marginal timestamp or a rotated unsigned amount."""
+    """Double-check a marginal timestamp, zero income or rotated unsigned amount."""
     from cloud_nte.game.modules.auction.vision import amount
 
     if not any(h.text == "最高出价" for h in hits):
@@ -464,6 +576,22 @@ def history_numbers(frame, vision, hits):
                 for c in clocks
             ):
                 result[i] = clocks[0]
+            continue
+        if (
+            hit.text == "0"
+            and 0.70 <= hit.score < 0.94
+            and abs(hit.x * 960 - 818) < 3
+            and 165 <= y <= 401
+            and any(
+                h.text == "收益"
+                and h.score >= 0.94
+                and abs(h.x * 960 - 818) < 5
+                and 14 <= y - h.y * 540 <= 22
+                for h in hits
+            )
+            and _history_zero(frame, y)
+        ):
+            result[i] = TextHit(hit.text, 0.94, hit.x, hit.y, hit.width, hit.height)
             continue
         if not rotated_amount(hit):
             continue
@@ -494,11 +622,11 @@ def weak_card_price(frame, vision, hits, existing, expected):
     """A run of nines can be detected upside down as unpunctuated sixes."""
     from cloud_nte.game.modules.auction.vision import amount, unique_hit
 
-    if (
-        existing.score >= 0.90
-        or not re.fullmatch(r"[0-9]{6,9}", existing.text.strip())
-        or not unique_hit(hits, (0.05, 0.42, 0.11, 0.055), "最终成交价")
-    ):
+    weak = existing.score < 0.90 and re.fullmatch(r"[0-9]{6,9}", existing.text.strip())
+    # A rotated price with a prime separator can score 0.98. When the
+    # first glyph pass fails, require two upright crops and both masks.
+    inverted = expected is None and rotated_amount(existing)
+    if not (weak or inverted) or not unique_hit(hits, (0.05, 0.42, 0.11, 0.055), "最终成交价"):
         return None
     crops = fixed_lines(frame, vision, (), ((53, 257, 171, 288), (53, 259, 157, 288)))
     if not crops or any(h.score < 0.97 for h in crops):
@@ -709,7 +837,7 @@ def hud(frame, hits):
             continue
         hits = [h for h in hits if h not in candidates]
         hits.append(TextHit(name, score, left, top, (r - x) / 960, (b - y) / 540))
-    read = {name: n for name in numbers if (n := read_digits(plane, name)) is not None}
+    read = {name: n for name in numbers if (n := read_digits(plane, name, frame=frame)) is not None}
     for name, value in read.items():
         left, top, right, bottom = BOXES_NUM[name]
         for i, hit in enumerate(hits):

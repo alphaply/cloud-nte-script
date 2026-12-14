@@ -1,6 +1,7 @@
 """Sell only a verified selection on the post-auction board. Never open the account warehouse."""
 
 import re
+from dataclasses import replace
 
 from cloud_nte.game.common.visual import normalized_text
 from cloud_nte.game.modules.auction.evidence import board_grid, red_corners, visible_red
@@ -68,10 +69,23 @@ def return_credit(pair):
         return None
     values = []
     for sample in pair:
+        # The defocused lobby can leak a numeric fragment from the wallet.
+        # Exclude at most one weak background line in its own fixed cell.
+        background = [
+            h
+            for h in sample.hits
+            if 0.69 < h.x < 0.77
+            and 0.04 < h.y < 0.075
+            and h.score < 0.7
+            and re.fullmatch(r"\d[\d,.%]{4,11}\d", h.text)
+        ]
+        if len(background) > 1:
+            return None
         hits = [
             h
             for h in sample.hits
-            if not (0.12 < h.x < 0.22 and 0.29 < h.y < 0.40 and re.fullmatch(r"[\d,.]+", h.text))
+            if h not in background
+            and not (0.12 < h.x < 0.22 and 0.29 < h.y < 0.40 and re.fullmatch(r"[\d,.]+", h.text))
         ]
         if not (
             len(hits) == 3
@@ -167,6 +181,15 @@ async def _next_window(session, end):
     await session.controls.leave_card()
     card, pair = await session.read()
     if card.phase in {"unknown", "settlement"} and card.sale_price is None:
+        card, pair = await session.read()
+    elif (
+        end.reward == 0
+        and card.reward is None
+        and replace(card, reward=0) == end
+        and exit_seconds(pair) >= 32
+    ):
+        # Keep the position and read a new pair once. No inferred rewards
+        # and no second scroll, selection or sale on a changing card.
         card, pair = await session.read()
     require(card == end, "滚动后结算卡发生变化")
     return pair
