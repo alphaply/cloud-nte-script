@@ -359,14 +359,14 @@ async def _prime_reveal(game, frame):
     if not seat:
         return frame, None
     first = frame
-    # The third seat can open while we are running a single full OCR pass
-    # over the first two. Discard those early samples, never their validation.
-    for _ in range(11):
+    # The fourth seat can open three seconds after the first. Wait for it
+    # only while earlier amber rows and the original round are still visible.
+    for _ in range(20 if seat == 4 else 11):
         rows = amber_rows(frame)
         if seat in rows:
             await asyncio.sleep(0.22)
             return frame, await game.frame(fresh=True)
-        if not rows or frame.captured_at - first.captured_at >= 2.6:
+        if not rows or frame.captured_at - first.captured_at >= (3.6 if seat == 4 else 2.6):
             break
         await asyncio.sleep(0.16)
         fresh = await game.frame(fresh=True)

@@ -2377,3 +2377,72 @@ def test_inverted_animation_price_requires_agreement_before_skip(fault):
         assert sum(h.text == "999,999" for h in checked) == 1
         assert not any(h.text == "666'666" for h in checked)
         assert not can_skip_animation([pair[0], replace(pair[1], numbers={"price": 666666})])
+
+
+@pytest.mark.parametrize("issue", ["", "glyph", "price", "overlay", "number", "confidence"])
+def test_long_inverted_animation_needs_two_masks_and_upright_crops(issue):
+    from cloud_nte.game.modules.auction.templates import card_numbers
+    from cloud_nte.game.modules.auction.vision import can_skip_animation
+
+    f = SimpleNamespace(width=1920, height=1080, pixels=np.zeros((1080, 1920, 3), np.uint8))
+    if issue != "glyph":
+        tile = Path(__file__).parent / "fixtures/auction/animation-long-price.png"
+        f.pixels[510:580, 92:408] = cv2.imread(str(tile))
+    hits = [*final_card(price=8899999)[:-2], hit("跳过动画", 0.755, 0.928)]
+    price = next(h for h in hits if h.text == "8,899,999")
+    hits[hits.index(price)] = replace(price, text="666668'8", score=0.878)
+    if issue == "overlay":
+        hits.append(hit("出售价值", 0.72, 0.81))
+    vision = Mock()
+    vision.text_line.side_effect = [
+        ("8,899,999", 0.999),
+        (
+            "8,899,990" if issue == "price" else "8,899,999",
+            0.95 if issue == "confidence" else 0.998,
+        ),
+    ]
+    numbers = {"price": 8899990} if issue == "number" else {}
+    checked = card_numbers(f, vision, hits, numbers)
+    pair = samples(checked, numbers=numbers)
+    assert can_skip_animation(pair) == (not issue)
+    assert classify_pair(*pair).sale_price is None
+
+
+@pytest.mark.parametrize("repeat", [("1.21M", 0.989), ("1.27M", 0.99), ("1.21M", 0.93)])
+def test_reveal_badge_needs_equal_strong_crop(repeat):
+    from cloud_nte.game.modules.auction.templates import fixed_lines
+
+    vision = Mock()
+    vision.text_line.side_effect = [("1.21M", 0.918), repeat]
+    (badge,) = fixed_lines(frame(), vision, (), ((838, 493, 902, 514),))
+    assert (badge.score >= 0.94) == (repeat == ("1.21M", 0.989))
+    assert badge.text == "1.21M"
+
+
+async def test_fourth_seat_waits_for_late_full_reveal(monkeypatch):
+    from cloud_nte.game.common.visual import GameFrame
+
+    def frame_at(i):
+        return GameFrame(
+            np.zeros((540, 960, 3), np.uint8), bytes([i]), 960, 540, i * 0.21, video_frames=i
+        )
+
+    game = SimpleNamespace(frame=AsyncMock(side_effect=[frame_at(i) for i in range(2, 20)]))
+    monkeypatch.setattr(task.asyncio, "sleep", AsyncMock())
+    monkeypatch.setattr(task, "highlighted_seat", lambda fr: 4)
+    monkeypatch.setattr(
+        task, "amber_rows", lambda fr: dict.fromkeys(range(1, 5 if fr.video_frames >= 15 else 4))
+    )
+    first, second = await task._prime_reveal(game, frame_at(1))
+    assert first.video_frames == 15 and second.video_frames == 16
+
+
+@pytest.mark.parametrize("repeat", ["29,222,379", "29,222,319"])
+def test_weak_wallet_needs_complete_identical_tall_crop(repeat):
+    from cloud_nte.game.modules.auction.templates import BOARD_HEADER, fixed_lines
+
+    vision = Mock()
+    vision.text_line.side_effect = [("29,222,379", 0.931), ("29,222,379", 0.924), (repeat, 0.972)]
+    (asset,) = fixed_lines(frame(), vision, (), (BOARD_HEADER[2],))
+    assert (asset.score >= 0.94) == (repeat == "29,222,379")
+    assert asset.text == "29,222,379"

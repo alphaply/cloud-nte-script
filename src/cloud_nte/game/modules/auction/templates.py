@@ -413,6 +413,17 @@ def fixed_lines(frame, vision, buttons, lines, *, disabled=False):
             asset, confidence = read_crop(frame, vision, (848, 24, 922, 41))
             if asset and normalized_text(asset) == normalized_text(text):
                 score = max(score, confidence)
+                if 0.90 <= score < 0.94:
+                    # Some compressed wallets need more space above commas.
+                    other, confidence = read_crop(frame, vision, (847, 20, 923, 44))
+                    if normalized_text(other) == normalized_text(text):
+                        score = max(score, confidence)
+        if box == (838, 493, 902, 514) and score < 0.94:
+            # A weak abbreviated bid can force a full OCR pass during the
+            # short reveal window. Never use a badge as the full receipt.
+            other, confidence = read_crop(frame, vision, (840, 491, 900, 516))
+            if normalized_text(other) == normalized_text(text):
+                score = max(score, confidence)
         hits.append(
             TextHit(text, score, (x + r) / 1920, (y + b) / 1080, (r - x) / 960, (b - y) / 540)
         )
@@ -629,7 +640,7 @@ def history_numbers(frame, vision, hits):
     return result
 
 
-def weak_card_price(frame, vision, hits, existing, expected):
+def weak_card_price(frame, vision, hits, existing, expected, *, animation=False):
     """A run of nines can be detected upside down as unpunctuated sixes."""
     from cloud_nte.game.modules.auction.vision import amount, unique_hit
 
@@ -641,13 +652,21 @@ def weak_card_price(frame, vision, hits, existing, expected):
     inverted = (expected is None and rotated_amount(existing)) or re.fullmatch(
         r"0[0-9]{5,8}", existing.text.strip()
     )
-    if not (weak or inverted) or not unique_hit(hits, (0.05, 0.42, 0.11, 0.055), "最终成交价"):
+    # A seven-digit price can lose the first rotated separator. This
+    # animation-only fallback may authorize Skip, never settlement.
+    long_price = animation and re.fullmatch(r"[0-9]{6}[′’'][0-9]", existing.text.strip())
+    if not (weak or inverted or long_price) or not unique_hit(
+        hits, (0.05, 0.42, 0.11, 0.055), "最终成交价"
+    ):
         return None
-    crops = fixed_lines(frame, vision, (), ((53, 257, 171, 288), (53, 259, 157, 288)))
+    second = (51, 258, 175, 288) if long_price else (53, 259, 157, 288)
+    crops = fixed_lines(frame, vision, (), ((53, 257, 171, 288), second))
     if not crops or any(h.score < 0.97 for h in crops):
         return None
     price = amount(crops[0].text, exact_digits=True)
     if not price or any(h.text != f"{price:,}" for h in crops):
+        return None
+    if long_price and not 1_000_000 <= price <= 9_999_999:
         return None
     if expected is not None:
         return crops[0] if price == expected else None
@@ -656,7 +675,8 @@ def weak_card_price(frame, vision, hits, existing, expected):
     plane = cv2.resize(
         cv2.cvtColor(frame.pixels, cv2.COLOR_BGR2GRAY), (960, 540), interpolation=cv2.INTER_AREA
     )
-    if all(read_digits(plane, "price", tilt=0.24, threshold=t) == price for t in (124, 134)):
+    masks = (96, 108) if long_price else (124, 134)
+    if all(read_digits(plane, "price", tilt=0.24, threshold=t) == price for t in masks):
         return crops[0]
     return None
 
@@ -669,7 +689,7 @@ def card_numbers(frame, vision, hits, numbers):
     # The animation can also have an inverted or missing price. Only
     # recover that fixed number with independent glyphs. The running
     # value and reward must never be used to settle a match.
-    if not timer and not (numbers.get("price") and animation_panel(hits)):
+    if not timer and not animation_panel(hits):
         return hits
     result = list(hits)
     if timer and timer.score < 0.90:
@@ -686,7 +706,9 @@ def card_numbers(frame, vision, hits, numbers):
         x, y, r, b = BOXES_NUM[name]
         existing = [h for h in hits if x <= h.x * 960 <= r and y <= h.y * 540 <= b]
         if name == "price" and len(existing) == 1:
-            upright = weak_card_price(frame, vision, hits, existing[0], expected)
+            upright = weak_card_price(
+                frame, vision, hits, existing[0], expected, animation=not timer
+            )
             if upright:
                 result[result.index(existing[0])] = upright
                 continue
