@@ -87,9 +87,14 @@ async def read_reward_line(game, frame, hits):
     text, score = await asyncio.to_thread(game.vision.text_line, frame.pixels[y : y + h, x : x + w])
     if normalized_text(text) != f"奖励金获取:{expected:,}":
         return hits
-    if 0.90 <= score < 0.94:
-        # A trailing zero or the comma in a dividend can be faint. Retry
-        # with more vertical margin only when the first crop agreed exactly.
+    if 0.90 <= score < 0.94 and 10_000 <= expected < 100_000:
+        # The dim label can drag down an otherwise clear five-digit dividend.
+        # This crop fits that width only. Both full lines must already agree.
+        digits, score = await asyncio.to_thread(read_crop, frame, game.vision, (491, 495, 553, 517))
+        if score < 0.96 or normalized_text(digits) != f"{expected:,}":
+            return hits
+    elif 0.90 <= score < 0.94:
+        # Keep the label for other widths, especially a faint trailing zero.
         text, score = await asyncio.to_thread(read_crop, frame, game.vision, (402, 495, 558, 518))
         if normalized_text(text) != f"奖励金获取:{expected:,}":
             return hits

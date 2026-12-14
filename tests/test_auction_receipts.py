@@ -439,9 +439,10 @@ async def test_scroll_faded_zero_needs_second_full_line(second, expected):
 @pytest.mark.parametrize(
     "second,expected",
     [
-        (("奖励金获取：37,761", 0.951), 37761),
-        (("奖励金获取：37,761", 0.939), None),
-        (("奖励金获取：37,161", 0.998), None),
+        (("37,761", 0.975), 37761),
+        (("37,761", 0.959), None),
+        (("37,161", 0.998), None),
+        (("7,761", 0.998), None),
     ],
 )
 async def test_low_contrast_dividend_needs_same_complete_amount(second, expected):
@@ -456,6 +457,19 @@ async def test_low_contrast_dividend_needs_same_complete_amount(second, expected
         classify(await task.read_reward_line(SimpleNamespace(vision=vision), frame(), hits)).reward
         == expected
     )
+    assert vision.text_line.call_count == 2
+
+
+async def test_faint_dividend_label_and_comma_can_be_checked_with_digits():
+    hits = [
+        *final_card(assets=29250036, price=1300000, value=1167483)[:-2],
+        hit("奖励金获取：13，251", 0.50, 0.938, 0.93977),
+        hit("退出(91s)", 0.91, 0.93),
+    ]
+    vision = Mock()
+    vision.text_line.side_effect = [("奖励金获取：13，251", 0.93723), ("13,251", 0.97031)]
+    card = classify(await task.read_reward_line(SimpleNamespace(vision=vision), frame(), hits))
+    assert card.reward == 13251 and card.assets == 29250036
     assert vision.text_line.call_count == 2
 
 
