@@ -97,6 +97,7 @@ async function sendTest() {
         </fieldset>
         <div v-for="channel in settings.channels" :key="channel" class="notice-channel">
           <strong>{{ channelNames[channel] }}</strong>
+          <p v-if="channel === 'pushplus'" class="helper">自动发送 HTML 报告，先列出需要关注的模块，再展示完成与跳过的项目。</p>
           <div v-if="channel === 'webhook'" class="notice-method">
             <label>请求方式<NSelect v-model:value="settings.webhook_method" aria-label="请求方式" :options="['POST','PUT','PATCH'].map(value => ({value, label:value}))"/></label>
             <label>请求体格式<NSelect v-model:value="settings.webhook_format" aria-label="请求体格式" :options="[{value:'json',label:'JSON'},{value:'text',label:'纯文本'}]"/></label>
@@ -112,6 +113,7 @@ async function sendTest() {
           <details v-if="channel === 'webhook'" class="helper">
             <summary>任务报告与模板变量</summary>
             <p>默认 JSON 的 <code>report</code> 包含账号余额、畅玩卡状态、任务起止时间和逐项回执。免费与付费时长以分钟计。</p>
+            <p>纯文本用 <code v-pre>{{content}}</code>，接收端支持 HTML 时可使用 <code v-pre>{{html}}</code>。</p>
             <p>完整报告 <code v-pre>{{report}}</code>，逐项结果 <code v-pre>{{steps}}</code>，余额与采集时间 <code v-pre>{{balance}}</code>。在 JSON 中把变量作为完整的字符串值，可以保留对象、数组和数字类型。</p>
             <code v-pre>{{title}} {{content}} {{account}} {{task}} {{status}} {{run_id}} {{started_at}} {{finished_at}} {{elapsed_seconds}} {{free_minutes}} {{paid_minutes}} {{membership_status}} {{membership_days}} {{membership_expires_at}}</code>
             <p>更换地址时请重新填写所需的请求头和模板。</p>

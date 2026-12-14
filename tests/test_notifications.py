@@ -372,3 +372,26 @@ async def test_restart_does_not_repeat_uncertain_or_reroute_stale_notifications(
     await notifications.dispatch_notifications(app.state.sessions)
     with app.state.sessions() as db:
         assert sorted(db.scalars(select(NotificationDelivery.status))) == ["skipped", "unknown"]
+
+
+def test_pushplus_html_escapes_dynamic_text_and_prioritizes_failures(monkeypatch):
+    from cloud_nte.orchestration.run_report import message_fields, report_snapshot
+
+    report = report_snapshot(None)
+    report.update(account="<b>账号</b>", steps=[
+        dict(name="已收菜", status="succeeded", message="完成", finished_at=None, elapsed_seconds=60),
+        dict(name="排球", status="failed", message="<script>失败</script>", finished_at=None, elapsed_seconds=10),
+    ])
+    fields = message_fields(snapshot=report)
+    assert transport.render({"body": "{{html}}"}, fields) == {"body": fields["html"]}
+    assert fields["content"].index("排球") < fields["content"].index("已收菜")
+    assert "\n\n" in fields["content"]
+    def send(url, method, headers, data, **kwargs):
+        payload = json.loads(data)
+        assert payload["template"] == "html"
+        html = payload["content"]
+        assert "<script>" not in html and "&lt;script&gt;" in html
+        assert "&lt;b&gt;账号" in html and html.index("排球") < html.index("已收菜")
+        return True, {"code": 200}
+    monkeypatch.setattr(transport, "request", send)
+    assert transport.deliver("pushplus", {"pushplus_token": "local-test"}, fields)[0]

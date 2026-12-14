@@ -10,7 +10,7 @@ from urllib.parse import urlencode, urlsplit
 
 CHANNEL_NAMES = {"serverchan": "Server 酱", "pushplus": "PushPlus", "webhook": "Webhook"}
 VARIABLE = re.compile(
-    r"\{\{(title|content|account|task|status|run_id|report|started_at|finished_at|"
+    r"\{\{(title|content|html|account|task|status|run_id|report|started_at|finished_at|"
     r"elapsed_seconds|steps|balance|free_minutes|paid_minutes|membership_status|"
     r"membership_days|membership_expires_at)\}\}"
 )
@@ -157,8 +157,8 @@ def deliver(channel, config, fields):
             payload = {
                 "token": config["pushplus_token"],
                 "title": fields["title"],
-                "content": fields["content"],
-                "template": "txt",
+                "content": fields.get("html") or fields["content"],
+                "template": "html" if fields.get("html") else "txt",
             }
             ok, reply = request(
                 "https://www.pushplus.plus/send",
