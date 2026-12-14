@@ -286,3 +286,134 @@ async def test_only_a_full_warehouse_can_sell_and_close_one_item(tmp_path, monke
     assert [c.args[2] for c in session.controls.button.await_args_list] == ["藏品仓库", "出售"] + (
         ["确认"] if answer == "confirm" else []
     )
+
+
+def test_storage_reserve_is_a_separate_explicit_setting():
+    assert enabled().warehouse_min_free == 1
+    assert enabled(warehouse_min_free=30).warehouse_min_free == 30
+    for value in (0, False, 1.1, "30", 101):
+        with pytest.raises(ValueError):
+            enabled(warehouse_min_free=value)
+    with pytest.raises(ValueError):
+        AuctionConfig(mode="red", red_policy="keep_all", warehouse_min_free=30)
+
+
+def stock_grid(empty):
+    np = pytest.importorskip("numpy")
+    g = np.full((1692, 282, 3), 110, np.uint8)
+    for i in range(empty):
+        y, x = round((59 - i // 10) * 28.2), round((9 - i % 10) * 28.2)
+        g[y + 3 : y + 25, x + 3 : x + 25] = 8
+    return g
+
+
+@pytest.mark.parametrize(
+    "free,reserve,short",
+    [(13, 1, False), (13, 30, True), (29, 30, True), (30, 30, False), (31, 30, False)],
+)
+async def test_reserve_is_checked_only_across_a_complete_aligned_grid(
+    monkeypatch, free, reserve, short
+):
+    layout = (stock_grid(free), stock_grid(free))
+    p = wh.Page(wh.Stock(9, 8, 7), (7, 54), tuple(g[:281] for g in layout))
+    final = wh.Page(p.totals, (226, 274), tuple(g[-281:] for g in layout))
+    s = SimpleNamespace(report=Mock(), settings=enabled(warehouse_min_free=reserve))
+    monkeypatch.setattr(wh, "_scroll", AsyncMock(return_value=final))
+    monkeypatch.setattr(wh, "paired_stitch", lambda *args: layout)
+    assert wh.space_range(layout) == (free, free)
+    result, last = await wh._inventory(s, p)
+    assert (result is not None) == short and last is final
+
+
+async def test_ambiguous_capacity_never_authorizes_a_sale(monkeypatch):
+    layout = (stock_grid(29), stock_grid(31))
+    s = SimpleNamespace(report=Mock(), settings=enabled(warehouse_min_free=30))
+    p = wh.Page(wh.Stock(9, 8, 7), (7, 54), tuple(g[:281] for g in layout))
+    end = wh.Page(p.totals, (226, 274), tuple(g[-281:] for g in layout))
+    monkeypatch.setattr(wh, "_scroll", AsyncMock(return_value=end))
+    monkeypatch.setattr(wh, "paired_stitch", lambda *args: layout)
+    assert wh.space_range(layout) == (29, 31)
+    with pytest.raises(TaskError, match="歧义"):
+        await wh._inventory(s, p)
+
+
+@pytest.mark.parametrize("case", ["readonly", "normal", "stale", "changed"])
+async def test_reserve_rechecks_capacity_after_each_independent_credit(tmp_path, monkeypatch, case):
+    readonly = case == "readonly"
+    amounts = [0, 51000, 133000]
+    stocks = [wh.Stock(10000000 + n, 2000000 - n, 710000) for n in amounts]
+    halls = [Screen("lobby", "", venue="真珠场", assets=x.assets) for x in stocks]
+    pages = [wh.Page(x, (7, 54), (None, None)) for x in stocks]
+    reread = (
+        wh.Page(wh.Stock(stocks[1].assets, 1, 2), (7, 54), (None, None))
+        if case == "changed"
+        else pages[1]
+    )
+    ledger = book(tmp_path)
+    ledger.begin()
+    session = SimpleNamespace(
+        settings=enabled(warehouse_min_free=30),
+        controls=AsyncMock(),
+        book=ledger,
+        report=Mock(),
+        game=SimpleNamespace(),
+        lobby=AsyncMock(
+            side_effect=[
+                (h, []) for h in ([halls[0]] if readonly else [halls[1], halls[2], halls[2]])
+            ]
+        ),
+    )
+    choices = [("泪滴", 51000), ("普通红品", 82000)]
+    monkeypatch.setattr(
+        wh,
+        "_page",
+        AsyncMock(
+            side_effect=[pages[0]] if readonly else [pages[0], pages[1], reread, pages[2], pages[2]]
+        ),
+    )
+    monkeypatch.setattr(
+        wh,
+        "_inventory",
+        AsyncMock(
+            side_effect=[
+                ((stock_grid(27),) * 2, pages[0]),
+                ((stock_grid(27 if case == "stale" else 29),) * 2, pages[1]),
+                (None, pages[2]),
+            ]
+        ),
+    )
+    cheapest = AsyncMock(side_effect=[((0.8, 0.5), d) for d in choices])
+    monkeypatch.setattr(wh, "_cheapest", cheapest)
+    monkeypatch.setattr(wh, "_open", AsyncMock(side_effect=[(d, []) for d in choices]))
+    monkeypatch.setattr(wh, "_capture", AsyncMock(return_value=([], [])))
+    if case in ("stale", "changed"):
+        with pytest.raises(TaskError, match="空位增加|资产发生变化"):
+            await wh.ensure_space(session, 2, halls[0], [])
+        assert cheapest.await_count == 1
+        result = account_analysis(ledger.path, "account", 0, time.time())
+        assert not result["pending"] and result["warehouse_sales"]["credit"] == 51000
+        return
+    assert (await wh.ensure_space(session, 2, halls[0], [], inspect_only=readonly))[0] == halls[
+        0 if readonly else 2
+    ]
+    assert cheapest.await_count == (0 if readonly else 2)
+    result = account_analysis(ledger.path, "account", 0, time.time())
+    assert not result["pending"] and result["summary"]["matches"] == 0
+    assert result["warehouse_sales"]["credit"] == (0 if readonly else 133000)
+    assert result["warehouse_sales"]["count"] == (0 if readonly else 2)
+
+
+async def test_diagnostic_check_cannot_sell_or_start_a_match(monkeypatch):
+    from cloud_nte.game.inspection import auction
+    from cloud_nte.game.modules.auction import session as sessions
+
+    hall = Screen("lobby", "", venue="真珠场", assets=10000000)
+    game = SimpleNamespace(ctx=SimpleNamespace(run_id="auction_live_audit"))
+    session = SimpleNamespace(lobby=AsyncMock(return_value=(hall, [])))
+    monkeypatch.setattr(sessions, "AuctionSession", lambda *_: session)
+    check = AsyncMock(return_value=(hall, []))
+    monkeypatch.setattr(wh, "ensure_space", check)
+    command = {"record_batch": "audit", "allow_warehouse_sale": True}
+    result = await auction.warehouse(game, command, enabled())
+    check.assert_awaited_once_with(session, 1, hall, [], inspect_only=True)
+    assert result == {"matches": 0, "warehouse_credit": 0, "inspect_only": True}

@@ -48,6 +48,11 @@ const limits: {
   { key: 'balance_goal', label: '余额高于或等于', initial: 50000000, min: 1 },
   { key: 'spend_limit', label: '累计支出上限', initial: 3000000, min: 1, paid: true },
 ]
+function toggleWarehouse(enabled: boolean) {
+  config.value.clean_full_warehouse = enabled
+  if (!enabled) config.value.warehouse_min_free = 1
+}
+
 function toggleLimit(key: LimitKey, value: number | null) {
   config.value[key] = value
 }
@@ -134,9 +139,21 @@ function toggleLimit(key: LimitKey, value: number | null) {
           <p>结算时只卖白至金色藏品，本局红品全部入库。单件出售只在藏品仓库中进行。</p>
           <NCheckbox
             :checked="config.clean_full_warehouse === true"
-            @update:checked="(enabled) => (config.clean_full_warehouse = enabled)"
-          >满仓时出售最低价红品（含旧库存）</NCheckbox>
+            @update:checked="toggleWarehouse"
+          >仓位不足时出售低价红品（含旧库存）</NCheckbox>
           <template v-if="config.clean_full_warehouse">
+            <label>预留空格
+              <NInputNumber
+                :value="config.warehouse_min_free ?? 1"
+                :min="1"
+                :max="100"
+                :precision="0"
+                :show-button="false"
+                @update:value="(value) => (config.warehouse_min_free = value ?? 1)"
+              >
+                <template #suffix>格</template>
+              </NInputNumber>
+            </label>
             <label>红品单价门槛
               <NInputNumber
                 :value="config.red_sell_below ?? defaultSellBelow"
@@ -150,7 +167,8 @@ function toggleLimit(key: LimitKey, value: number | null) {
               </NInputNumber>
             </label>
             <p class="note">
-              匹配前检查仓位。只有确认满仓才出售一件单价低于门槛的最低价红品，包括旧库存。
+              匹配前检查仓位。预留 1 格时仅在满仓后出售一件。调高后，空位不足时从最低价开始逐件出售，达到预留格数就停止。
+              只卖单价严格低于门槛的普通红品，包括旧库存。
               出售无法撤回。保护永恒之心、碧波天垂、锁定品和展柜物品。核对不清时暂停。
             </p>
             <p v-if="(config.red_sell_below ?? 0) > 1300000">为防漏识别，1×1 达 130 万、2×2 达 1,100 万的红品仍会保留。</p>
@@ -160,7 +178,7 @@ function toggleLimit(key: LimitKey, value: number | null) {
           将出售本局全部藏品，包括永恒之心和碧波天垂。红品入库目标已关闭。
         </p>
         <p v-else>
-          本局红品合计达到 50 万，或发现永恒之心、碧波天垂时，保留全部红品。其余情况含红全卖。
+          本局红品合计达到 50 万，或发现永恒之心、碧波天垂时，保留全部红品。低于门槛且核实无目标时含红全卖，时间紧或件数不明时保留红品。
         </p>
         <p v-if="config.red_policy !== 'sell_all'" class="note">
           请预留仓位。退厅时游戏可能自动折现红品。发现额外回款会暂停留红匹配。
@@ -213,6 +231,9 @@ function toggleLimit(key: LimitKey, value: number | null) {
             @update:value="(val) => toggleLimit(limit.key, val)"
           />
         </div>
+        <p v-if="paid && config.red_target && config.red_policy !== 'sell_all'">
+          未看完整仓时，停止目标只累计双帧确认的红品件数，实际入库可能更多。
+        </p>
         <p v-if="config.run_by === 'goal' && !goals" class="note">请至少选择一个可用的停止目标。</p>
         <p v-if="(config.balance_floor ?? 0) >= (config.balance_goal ?? Infinity)" class="note">
           余额上限需要高于下限。

@@ -1,6 +1,7 @@
 """Fixed CN HUD geometry at 960×540. Only small, anonymous UI descriptors are bundled."""
 
 import re
+from dataclasses import replace
 from functools import lru_cache
 from pathlib import Path
 
@@ -625,7 +626,11 @@ def weak_card_price(frame, vision, hits, existing, expected):
     weak = existing.score < 0.90 and re.fullmatch(r"[0-9]{6,9}", existing.text.strip())
     # A rotated price with a prime separator can score 0.98. When the
     # first glyph pass fails, require two upright crops and both masks.
-    inverted = expected is None and rotated_amount(existing)
+    # A compressed frame may drop the rotated comma entirely. Leading
+    # zeroes are invalid prices. Only the upright pixels may supply a value.
+    inverted = (expected is None and rotated_amount(existing)) or re.fullmatch(
+        r"0[0-9]{5,8}", existing.text.strip()
+    )
     if not (weak or inverted) or not unique_hit(hits, (0.05, 0.42, 0.11, 0.055), "最终成交价"):
         return None
     crops = fixed_lines(frame, vision, (), ((53, 257, 171, 288), (53, 259, 157, 288)))
@@ -648,11 +653,16 @@ def weak_card_price(frame, vision, hits, existing, expected):
 
 def card_numbers(frame, vision, hits, numbers):
     """A detector can omit an italic value such as 999,729 from the final card."""
-    from cloud_nte.game.modules.auction.vision import amount
+    from cloud_nte.game.modules.auction.vision import amount, unique_hit
 
-    if not any(re.fullmatch(r"退出\(\d+[s秒]\)", normalized_text(h.text)) for h in hits):
+    timer = unique_hit(hits, (0.85, 0.89, 0.12, 0.075), r"退出\(\d+[s秒]\)", minimum=0.85)
+    if not timer:
         return hits
     result = list(hits)
+    if timer.score < 0.90:
+        text, score = read_crop(frame, vision, (822, 488, 923, 514))
+        if score >= 0.90 and normalized_text(text) == normalized_text(timer.text):
+            result[result.index(timer)] = replace(timer, score=score)
     for name, box in (("price", (49, 259, 175, 286)), ("value", (235, 259, 365, 286))):
         expected = numbers.get(name)
         x, y, r, b = BOXES_NUM[name]

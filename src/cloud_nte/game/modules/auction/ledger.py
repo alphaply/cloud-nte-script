@@ -551,7 +551,7 @@ class SessionBook:
             and name
             and 0 < price < threshold
             and price <= stock,
-            "未核对满仓藏品或出售门槛",
+            "未核对仓库藏品或出售门槛",
         )
         intent = dict(
             name=name, amount=price, threshold=threshold, mode=mode, stock=stock, exhibit=exhibit
@@ -739,12 +739,18 @@ class SessionBook:
         )
         sale = json.loads(evidence)
         ticket = actions.get("admission")
+        # A known lower bound can prove multiple retained reds, never an
+        # exact count or a partial conversion of a single red.
+        known = sale.get("reds")
+        if known is None:
+            known = sale.get("red_minimum", 0)
         require(
             type(credit) is int
             and (ordinal is None or ordinal == index)
             and 0 < credit <= sale["red_value"]
-            and sale.get("reds", 0) > 0
-            and (credit == sale["red_value"] or sale["reds"] > 1)
+            and type(known) is int
+            and known > 0
+            and (credit == sale["red_value"] or known > 1)
             and sale["sale_policy"] == "keep_red"
             and not sale.get("red_sold_values")
             and sale["amount"] == actions.get("sale")
@@ -763,7 +769,8 @@ class SessionBook:
                 and receipt.get("ticket") == ticket
                 and receipt.get("refill") == actions.get("refill", 0)
                 and receipt.get("sold") == sale["amount"] + credit
-                and receipt.get("red_total") == sale["reds"]
+                and receipt.get("red_total") == sale.get("reds")
+                and receipt.get("red_minimum", 0) == 0
                 and receipt.get("red_value") == sale["red_value"]
                 and receipt.get("inventory_value") == sale["red_value"] - credit
                 and receipt.get("sale_policy") == ("partial_red" if partial else "converted_all"),

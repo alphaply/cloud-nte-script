@@ -229,3 +229,94 @@ async def test_keep_all_sells_only_nonred_without_inspecting_tiles(
         assert history["summary"]["individual_red_amount"] == sum(values)
         assert history["summary"]["sold_with_red"] == 1
         assert history["summary"]["reds"] == 0
+
+
+@pytest.mark.parametrize(
+    "policy,value,nonred,visible",
+    [
+        ("keep_all", 1_076_670, 346_019, 4),
+        ("keep_all", 1_122_217, 806_417, 1),
+        ("keep_all", 1_122_217, 806_417, None),
+        ("keep_all", 1_122_217, 806_417, 0),
+        ("protect", 1_076_670, 346_019, 2),
+        ("protect", 1_122_217, 806_417, 1),
+        ("protect", 1_122_217, 806_417, 2),
+        ("protect", 1_122_217, 806_417, None),
+        ("keep_all", 1_122_217, 1_122_217, 0),
+    ],
+)
+async def test_sell_nonred_first_on_partial_card(
+    tmp_path, monkeypatch, policy, value, nonred, visible
+):
+    # Cases 21 and 23. The timer is live even while scrolling. The five
+    # checked qualities and the quote do not depend on an exact red count.
+    price = 405400
+    wallet = 1_195_000 - price
+    if policy == "protect" and visible == 2:
+        monkeypatch.setattr(task, "target_icons", lambda grid: (("永恒之心", 1, 2),))
+
+    def card(assets, quote):
+        lines = final_card(assets=assets, price=price, value=value)
+        if policy == "protect" and visible == 1:
+            lines[-1] = hit("退出(35s)", 0.91, 0.93)
+        return [
+            *lines,
+            hit("出售价值", 0.721, 0.812),
+            hit(f"{quote:,}", 0.836, 0.812),
+            hit("一键出售", 0.896, 0.849),
+        ]
+
+    flags = iter([sale.NONRED] * 2 + [(False,) * 6] * 2)
+    monkeypatch.setattr(task, "filters", lambda f: next(flags))
+    monkeypatch.setattr(task, "empty_bottom", lambda g: False)
+    on_card = False
+    corners = None if visible is None else tuple((i, 1) for i in range(visible))
+    monkeypatch.setattr(task, "red_corners", lambda g: corners if on_card else ((0, 0), (1, 2)))
+
+    def forbidden(*args):
+        pytest.fail("no scroll or tile inspection before selling non-red qualities")
+
+    monkeypatch.setattr(sale, "count_red", forbidden)
+    game = sea_game(
+        tmp_path,
+        monkeypatch,
+        coral(1_200_000, "哈尼娅"),
+        *coral_steps(price),
+        card(wallet, nonred),
+        [
+            hit("获得物品", 0.5, 0.435),
+            hit(f"{nonred:,}", 0.508, 0.581),
+            hit("点击空白区域关闭", 0.5, 0.887),
+        ],
+        card(wallet + nonred, 0),
+        coral(wallet + nonred, "哈尼娅"),
+    )
+    game.scroll = forbidden
+    original = game.texts
+
+    async def read_screen():
+        nonlocal on_card
+        hits = await original()
+        on_card = any(h.text == "出售价值" for h in hits)
+        return hits
+
+    game.texts = read_screen
+    settings = paid(
+        mode="red", red_policy=policy, red_target=visible or None, max_matches=3 if visible else 1
+    )
+    result = await run_session(game, settings)
+    taps = [c.args for c in game.tap.await_args_list]
+    assert taps.count((860 / 960, 440 / 540)) == 1 and (918 / 960, 404 / 540) not in taps
+    rows = settled(tmp_path / "auction.sqlite3", "account", 0, time.time() + 3)
+    (row,) = rows
+    stats = analysis(rows)["summary"]
+    assert result.details["matches"] == 1 and stats["sold"] == nonred
+    assert stats["red_value"] == row["inventory_value"] == value - nonred
+    assert stats["kept_red"] == int(value > nonred)
+    if value > nonred:
+        assert row["red_acquired"] is row["red_total"] is None
+        assert row["red_minimum"] == (visible or 0)
+        assert stats["unknown_red_counts"] == 1 and stats["red_hour"] is None
+        assert stats["reds"] == result.details["red_acquired"] == (visible or 0)
+    else:
+        assert row["red_acquired"] == 0 and row["sale_policy"] == "no_red"

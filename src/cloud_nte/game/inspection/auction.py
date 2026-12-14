@@ -13,6 +13,32 @@ from cloud_nte.runtime.browser import TaskError
 MAX_PREFILL = 10_000
 
 
+async def warehouse(game, command, settings):
+    """Supervised storage check. Never clear a warning, match or refill here."""
+    from cloud_nte.game.modules.auction.session import AuctionSession
+    from cloud_nte.game.modules.auction.warehouse import ensure_space
+
+    require(
+        settings.clean_full_warehouse
+        and settings.red_policy == "keep_all"
+        and settings.mode in ("profit", "red")
+        and game.ctx.run_id.startswith("auction_live_")
+        and command.get("record_batch"),
+        "仓位检查需要独立诊断记录和明确的仓库清理设置",
+    )
+    session = AuctionSession(game, settings)
+    hall, pair = await session.lobby()
+    opening = hall.assets
+    if command.get("save_grids") is True:
+        from cloud_nte.game.inspection.actions import acceptance_directory
+
+        session.grid_dir = (
+            acceptance_directory(game, command["record_batch"]) / game.ctx.run_id / "grids"
+        )
+    hall, _ = await ensure_space(session, 1, hall, pair, inspect_only=True)
+    return {"matches": 0, "warehouse_credit": hall.assets - opening, "inspect_only": True}
+
+
 async def unbid_settlement(game, command, settings):
     """Supervised reconciliation only. No bids, purchases, refills or resales."""
     import json
@@ -41,6 +67,7 @@ async def unbid_settlement(game, command, settings):
                 "red_policy": "protect",
                 "red_sell_below": DEFAULT_RED_SELL_BELOW,
                 "clean_full_warehouse": False,
+                "warehouse_min_free": 1,
                 **starts[0]["settings"],
             }
             == settings.model_dump(),

@@ -165,7 +165,10 @@ def summarize(rows, *, unassigned=0):
     net = [r["net_income"] for r in rows]
     profit = [n for n in net if n > 0]
     loss = [-n for n in net if n < 0]
-    reds = sum(r["red_acquired"] or 0 for r in wins)
+    reds = sum(
+        r["red_acquired"] if r["red_acquired"] is not None else r.get("red_minimum", 0)
+        for r in wins
+    )
     unresolved = sum(r["red_acquired"] is None for r in wins)
     cost = sum(
         r["paid"] + r["instrument_cost"] + r["ticket"] - r["sold"]
@@ -187,7 +190,8 @@ def summarize(rows, *, unassigned=0):
         "individual_red_amount": sum(sum(r.get("red_sold_values", [])) for r in wins),
         "sold_with_red": sum(r.get("sale_policy") == "sell_all" for r in wins),
         "kept_red": sum(
-            bool(r["red_acquired"]) or r.get("sale_policy") == "partial_red" for r in wins
+            bool(r["red_acquired"]) or r.get("sale_policy") in ("keep_red", "partial_red")
+            for r in wins
         ),
         "unknown_red_counts": unresolved,
         "return_credit": sum(r.get("return_credit", 0) for r in wins),
@@ -214,7 +218,7 @@ def summarize(rows, *, unassigned=0):
             r["inventory_value"]
             for r in wins
             if r["mode"] in ("profit", "red")
-            and (r["red_acquired"] or r.get("sale_policy") == "partial_red")
+            and (r["red_acquired"] or r.get("sale_policy") in ("keep_red", "partial_red"))
             and r["sold"]
         ),
         "cash_hour": ratio(cash * 3600, seconds),
@@ -279,6 +283,7 @@ def analysis(rows, *, unassigned=0):
                 row.get("red_sell_below")
                 if row.get("red_policy") == "by_item" or row.get("clean_full_warehouse")
                 else None,
+                (row.get("warehouse_min_free") or 1) if row.get("clean_full_warehouse") else None,
             )
         ].append(row)
         if row["mode"] != "dividend":
@@ -313,6 +318,7 @@ def analysis(rows, *, unassigned=0):
                 "tools": tools,
                 "red_policy": red_policy,
                 "red_sell_below": threshold,
+                "warehouse_min_free": reserve,
                 "ruleset": ruleset,
                 **summarize(items),
             }
@@ -324,6 +330,7 @@ def analysis(rows, *, unassigned=0):
                 ruleset,
                 red_policy,
                 threshold,
+                reserve,
             ), items in groups.items()
         ],
         "rounds": detail,
@@ -347,10 +354,12 @@ def analysis(rows, *, unassigned=0):
                     "return_credit",
                     "cash_change",
                     "red_acquired",
+                    "red_minimum",
                     "visible_red",
                     "red_total",
                     "red_policy",
                     "clean_full_warehouse",
+                    "warehouse_min_free",
                     "red_sell_below",
                     "red_sold_values",
                     "red_checked_values",

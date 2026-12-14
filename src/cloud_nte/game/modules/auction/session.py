@@ -179,6 +179,7 @@ class AuctionSession:
                         sold=sale["sold"] + credit,
                         sale_policy="partial_red" if partial else "converted_all",
                         red_acquired=None if partial else 0,
+                        red_minimum=0,
                     )
                 return hall, pair
             if after_exit and hall.phase == "unknown" and (extra := return_credit(pair)):
@@ -904,7 +905,7 @@ class AuctionSession:
                         "成交扣款与本方报价或预算不一致",
                     )
                     if self.paid:
-                        self.report(f"已核对成交价 {debit:,}，正在核对本局藏品")
+                        self.report(f"已核对成交价 {debit:,}，正在核对筛选和出售报价")
                         self.book.action(
                             self.log.index,
                             "won",
@@ -973,10 +974,14 @@ class AuctionSession:
             "visible_red": final_red,
             "red_total": sale.get("red_total"),
             "clean_full_warehouse": self.settings.clean_full_warehouse,
+            "warehouse_min_free": self.settings.warehouse_min_free
+            if self.settings.clean_full_warehouse
+            else None,
             "red_sell_below": self.settings.red_sell_below
             if self.settings.clean_full_warehouse
             else None,
             "red_acquired": red,
+            "red_minimum": sale.get("red_minimum", 0),
             "sale_policy": sale.get("sale_policy"),
             "red_value": sale.get("red_value"),
             "skip_sent": self.animation_skipped,
@@ -1008,9 +1013,11 @@ class AuctionSession:
         self.log.write("closed", receipt=receipt)
         self.receipts.append({**receipt, "bids": bids})
         self.pending = 0
-        self.reds += red or 0
+        self.reds += red if red is not None else receipt["red_minimum"]
         self.spent += price
         retained = f"获得红品 {red} 件" if red is not None else "留红件数未核实"
+        if red is None and receipt["red_minimum"]:
+            retained = f"至少留红 {receipt['red_minimum']} 件，未核实总数"
         self.report(
             f"第 {index} 局 · {'中标' if price else '未中标'} · 余额 {cash:+,} · {retained}",
             **{k: v for k, v in receipt.items() if k != "rounds"},
@@ -1123,7 +1130,7 @@ class AuctionSession:
         return complete(
             f"{self.venue} · {len(self.receipts)} 局中标 {total('won')} 局，"
             f"已核实红品 {self.reds} 件，对局余额变化 {total('cash_change'):+,}"
-            + (f"，满仓出售另入账 {self.warehouse_credit:,}" if self.warehouse_credit else "")
+            + (f"，仓库出售另入账 {self.warehouse_credit:,}" if self.warehouse_credit else "")
             + f" · {reason}",
             **details,
         )

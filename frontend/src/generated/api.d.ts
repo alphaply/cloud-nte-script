@@ -1237,6 +1237,11 @@ export interface components {
              * @default false
              */
             clean_full_warehouse: boolean;
+            /**
+             * Warehouse Min Free
+             * @default 1
+             */
+            warehouse_min_free: number;
             /** Red Target */
             red_target?: number | null;
             /** Balance Floor */

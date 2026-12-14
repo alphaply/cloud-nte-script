@@ -64,6 +64,7 @@ class AuctionConfig(StrictModel):
     red_policy: Literal["protect", "keep_all", "sell_all"] = "protect"
     red_sell_below: int = Field(default=DEFAULT_RED_SELL_BELOW, strict=True, ge=1, le=MAX_AMOUNT)
     clean_full_warehouse: bool = Field(default=False, strict=True)
+    warehouse_min_free: int = Field(default=1, strict=True, ge=1, le=100)
     red_target: int | None = Field(default=None, strict=True, ge=1, le=9999)
     balance_floor: int | None = Field(default=None, strict=True, ge=0, le=MAX_AMOUNT)
     balance_goal: int | None = Field(default=None, strict=True, ge=1, le=MAX_AMOUNT)
@@ -92,10 +93,12 @@ class AuctionConfig(StrictModel):
             raise ValueError("免费分红不允许设置正数预算")
         if self.mode in LEGACY_MODES and (self.spend_limit or 0) < 1000:
             raise ValueError("本次竞价的累计支出上限至少为 1000 金贝铢")
+        if self.warehouse_min_free > 1 and not self.clean_full_warehouse:
+            raise ValueError("只有启用仓库清理才能预留仓位")
         if self.clean_full_warehouse and (
             self.mode not in LIVE_MODES or self.red_policy != "keep_all"
         ):
-            raise ValueError("满仓清理仅适用于付费场保留全部红品")
+            raise ValueError("仓位清理仅适用于付费场保留全部红品")
         if self.mode in LIVE_MODES:
             if self.red_policy == "sell_all" and self.red_target:
                 raise ValueError("全部出售（含红）不能同时设置红品入库目标")

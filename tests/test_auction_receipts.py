@@ -2143,8 +2143,9 @@ async def test_ambiguous_list_can_be_closed_safely_without_consuming(monkeypatch
     session.book.action.assert_not_called()
 
 
+@pytest.mark.parametrize("reading", ["000'966", "000966"])
 @pytest.mark.parametrize("fault", ["", "suffix", "changed", "crop", "glyph", "strong", "timer"])
-def test_tilted_final_price_can_have_a_high_confidence_inverted_comma(fault):
+def test_tilted_final_price_can_have_a_high_confidence_inverted_comma(fault, reading):
     from cloud_nte.game.modules.auction import templates
 
     f = frame()
@@ -2155,7 +2156,7 @@ def test_tilted_final_price_can_have_a_high_confidence_inverted_comma(fault):
         f.pixels[y:b, x:r] = 0
     label = hit("最终成交价", 0.095, 0.445)
     timer = hit("退出（41s）", 0.91, 0.928)
-    text = {"suffix": "000'966万", "strong": "996,001"}.get(fault, "000'966")
+    text = {"suffix": reading + "万", "strong": "996,001"}.get(fault, reading)
     card = [label, hit(text, 0.1, 0.505, 0.981)]
     if fault != "timer":
         card.append(timer)
@@ -2266,3 +2267,24 @@ def test_replay_restores_only_complete_confirmed_rivals_for_an_interrupted_win()
     assert enrich([dict(base, event="stopped"), panel, check]) is None
     assert enrich([dict(panel, displayed_bid=20), check]) is None
     assert enrich([dict(panel, seat_no=2), check]) is None
+
+
+@pytest.mark.parametrize("fault", ["", "time", "label", "score", "duplicate", "good"])
+def test_faint_exit_timer_requires_identical_independent_crop(fault):
+    from cloud_nte.game.modules.auction import templates
+
+    timer = hit("退出（24s）", 0.909, 0.929, 0.95 if fault == "good" else 0.8983)
+    card = [timer]
+    if fault == "duplicate":
+        card.append(timer)
+    vision = Mock()
+    vision.text_line.return_value = (
+        {"time": "退出（23s）", "label": "返回（24s）"}.get(fault, "退出（24s）"),
+        0.89 if fault == "score" else 0.931,
+    )
+    result = templates.card_numbers(frame(), vision, card, {})
+    if fault:
+        assert result == card
+    else:
+        assert result[0].score == 0.931 and result[0].text == timer.text
+    assert vision.text_line.call_count == int(fault not in ("duplicate", "good"))

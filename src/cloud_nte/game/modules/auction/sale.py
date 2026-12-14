@@ -220,6 +220,8 @@ async def count_red(session, end, pair):
     grid = board_grid(session.game.current)
     stagnant = False
     for _ in range(6):
+        if protected or exit_seconds(pair) < 40:
+            return None, pair, protected
         # The CN client moves about 15 px per notch, leaving half a window
         # for matching. Verify the actual overlap instead of assuming it.
         pair = await _next_window(session, end)
@@ -243,7 +245,7 @@ async def count_red(session, end, pair):
             # After a scroll the first row can be partial. Check the verified
             # joined grid on its original cell boundaries before a red sale.
             return len(known), pair, protected or bool(target_icons(grid))
-    require(False, "未确认整仓末尾")
+    return None, pair, protected
 
 
 async def verify_sold_card(session, end, sold):
@@ -277,12 +279,10 @@ async def verify_sold_card(session, end, sold):
 
 async def sell_lot(session, end, pair):
     """Only reachable from a won bid whose precise debit was reconciled."""
-    initial = selection(pair, end)
-    reds, pair, protected = await count_red(session, end, pair)
-    # In collection mode even a candidate icon vetoes a low-value red sale.
-    protected |= any(t.get("targets") for t in session.log.rounds.values())
     flags, sold = selection(pair, end)
-    require((flags, sold) == initial, "滚动期间筛选或出售金额变化，保留全部藏品")
+    protected = any(s.icons for s in pair) or any(
+        t.get("targets") for t in session.log.rounds.values()
+    )
     for i, x in enumerate(SELECTORS[:-1]):
         if flags[i]:
             continue
@@ -298,28 +298,42 @@ async def sell_lot(session, end, pair):
         )
         flags, sold = next_flags, total
     require(
-        flags == NONRED
-        and sold is not None
-        and 0 < sold <= end.actual_value
-        and (sold < end.actual_value if reds else sold == end.actual_value),
+        flags == NONRED and sold is not None and 0 < sold <= end.actual_value,
         "待出售金额与保留红品不符",
     )
     red_value = end.actual_value - sold
-    acquired = reds
-    policy = "keep_red" if reds else "no_red"
+    # Only a low-value, conditional sale can change with a hidden icon.
+    # A five-dot sale never needs the item count to set its amount.
+    visible = visible_red(pair)
+    complete = all(s.full_grid for s in pair)
+    if visible is not None:
+        require(not visible or red_value > 0, "非红报价包含可见红品，停止出售")
+        require(not complete or visible or not red_value, "整仓红品与报价不符")
+    reds = (visible if complete else None) if red_value else 0
     choice = session.settings.red_policy
-    if reds and (
-        choice == "sell_all"
-        or (choice == "protect" and red_value < RED_THRESHOLD and not protected)
-    ):
+    protected |= any(s.icons for s in pair)
+    conditional = choice == "protect" and 0 < red_value < RED_THRESHOLD and not protected
+    if conditional and reds is None and visible is not None and exit_seconds(pair) >= 40:
+        reds, pair, hidden = await count_red(session, end, pair)
+        require(selection(pair, end) == (flags, sold), "滚动期间筛选或出售金额变化，停止出售")
+        protected |= hidden
+    acquired = reds
+    policy = "keep_red" if red_value else "no_red"
+    if red_value and (choice == "sell_all" or (conditional and reds and not protected)):
         await session.controls.tap(SELECTORS[-1] / 960, 404 / 540, settle=0.35)
         card, pair = await session.read()
         require(card == end, "勾选红品后结算卡发生变化")
         flags, total = selection(pair, end, include_red=True)
         require(flags == ALL and total == end.actual_value, "含红全卖金额与整仓价值不符")
         sold, acquired, policy = total, 0, "sell_all"
+    minimum = (visible or 0) if acquired is None else 0
     evidence = dict(
-        reds=reds, red_value=red_value, red_policy=choice, sale_policy=policy, protected=protected
+        reds=reds,
+        red_minimum=minimum,
+        red_value=red_value,
+        red_policy=choice,
+        sale_policy=policy,
+        protected=protected,
     )
     session.book.action(session.log.index, "sale", end.assets, sold, **evidence)
     session.log.write("sale_intent", sold=sold, **evidence)
@@ -340,14 +354,18 @@ async def sell_lot(session, end, pair):
     pair = await verify_sold_card(session, end, sold)
     exit_seconds(pair)
     if policy == "sell_all":
-        session.report(f"出售本局整仓 +{sold:,}，含红品 {reds} 件，红品价值 {red_value:,}")
+        session.report(f"出售本局整仓 +{sold:,}，红品价值 {red_value:,}")
     else:
-        session.report(f"出售本局非红藏品 +{sold:,}，保留红品 {acquired} 件")
+        retained = f"保留红品 {acquired} 件" if acquired is not None else "红品总件数未核实"
+        if minimum:
+            retained = f"至少保留红品 {minimum} 件"
+        session.report(f"出售本局非红藏品 +{sold:,}，{retained}")
     await session.controls.button(pair, EXIT, EXIT_LABEL, minimum=0.90)
     sale = {
         "sold": sold,
         "red_total": reds,
         "red_acquired": acquired,
+        "red_minimum": minimum,
         "sale_policy": policy,
         "protected": protected,
         "red_value": red_value,

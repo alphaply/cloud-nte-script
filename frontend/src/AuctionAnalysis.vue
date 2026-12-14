@@ -8,6 +8,7 @@ type Group = {
   ruleset?: string
   red_policy?: string | null
   red_sell_below?: number | null
+  warehouse_min_free?: number | null
   venue: string
   mode: string
   assistant?: string
@@ -93,6 +94,7 @@ type Recent = {
   ruleset?: string
   red_policy?: string | null
   red_sell_below?: number | null
+  warehouse_min_free?: number | null
   ended: number
   venue: string
   mode: string
@@ -120,6 +122,7 @@ type Recent = {
   aborted?: boolean
   cash_change: number
   red_acquired: number | null
+  red_minimum?: number
   return_credit?: number
   visible_red?: number
   red_total?: number
@@ -312,7 +315,7 @@ function stamp(ended: number) {
         ><span>余额合计变化 {{ n(data.summary.cash) }} · 不含藏品估值</span>
       </article>
       <article v-if="data.summary.bidding_matches">
-        <small>红品入库</small><strong>{{ data.summary.reds }} 件{{ data.summary.unknown_red_counts ? '（另有件数未核实）' : '' }}</strong
+        <small>红品入库</small><strong>{{ data.summary.unknown_red_counts ? '至少 ' : '' }}{{ data.summary.reds }} 件</strong
         ><span>留红估值 {{ n(data.summary.red_value) }} · 每小时 {{ n(data.summary.red_hour) }} 件</span>
       </article>
       <article v-else-if="data.summary.matches">
@@ -393,7 +396,7 @@ function stamp(ended: number) {
             </td>
             <td>
               {{ g.assistant || '—' }} · {{ policy[g.tools] }}
-              <small v-if="['profit', 'red'].includes(g.mode)">{{ redPolicyLabel(g.red_policy, g.red_sell_below) }}</small>
+              <small v-if="['profit', 'red'].includes(g.mode)">{{ redPolicyLabel(g.red_policy, g.red_sell_below, g.warehouse_min_free) }}</small>
             </td>
             <td>{{ g.matches }}</td>
             <td>{{ n(g.duration_mean, ' 秒') }}</td>
@@ -405,7 +408,7 @@ function stamp(ended: number) {
             <td :class="{ loss: g.win_cash < 0 }">{{ g.wins ? n(g.win_cash) : '—' }}</td>
             <td>{{ n(g.cash_payoff) }}</td>
             <td>{{ g.bidding_matches ? n(g.red_value) : '—' }}</td>
-            <td>{{ g.reds }} / {{ n(g.red_hour) }}</td>
+            <td>{{ g.unknown_red_counts ? '至少 ' : '' }}{{ g.reds }} / {{ n(g.red_hour) }}</td>
             <td>{{ n(g.active_rate, '%') }}</td>
             <td>{{ n(g.net) }}</td>
             <td>{{ n(g.net_hour) }}</td>
@@ -452,13 +455,13 @@ function stamp(ended: number) {
         <span v-if="r.rounds.some(t => t.withdraw_sent)"> · 已发送放弃</span>
         <span v-else-if="r.rounds.some(t => t.planned && !t.bid)" class="loss"> · 有报价未提交</span>
         · 余额 {{ n(r.cash_change) }} · 入库
-        {{ r.red_acquired == null ? '件数未核实' : (r.return_credit && r.red_acquired ? '推定 ' : '') + r.red_acquired + ' 红' }}
+        {{ r.red_acquired == null ? (r.red_minimum ? '至少 ' + r.red_minimum + ' 红' : '件数未核实') : (r.return_credit && r.red_acquired ? '推定 ' : '') + r.red_acquired + ' 红' }}
       </summary>
       <p>
         {{ r.lot }} · {{ r.assistant || '未指定帮手' }} · {{ n(r.duration, ' 秒') }} ·
         {{ r.skip_sent ? '已跳过动画' : '未跳过动画' }} · {{ r.instruments?.join('、') || '未用仪器' }} ·
         耗材 {{ n(r.instrument_cost)
-        }}<span v-if="['profit', 'red'].includes(r.mode)"> · {{ strategyLabel(r.ruleset) }} · {{ redPolicyLabel(r.red_policy, r.red_sell_below) }}</span>
+        }}<span v-if="['profit', 'red'].includes(r.mode)"> · {{ strategyLabel(r.ruleset) }} · {{ redPolicyLabel(r.red_policy, r.red_sell_below, r.warehouse_min_free) }}</span>
       </p>
       <p>
         成交 {{ n(r.sale_price) }} · 仓值 {{ n(r.actual_value) }} · 结算可见红品 {{ n(r.visible_red) }} ·
@@ -471,7 +474,7 @@ function stamp(ended: number) {
         <span v-if="r.sale_policy === 'sell_all'"> · 含红全卖（红品 {{ n(r.red_value) }}）</span>
         <span v-else-if="r.sale_policy === 'mixed_credit'"> · 整仓未批售，退厅折现的品种不明</span>
         <span v-else-if="r.sale_policy === 'unsold'"> · 整仓未出售，非红也已留仓</span>
-        <span v-else-if="r.sale_policy === 'keep_red'"> · 留红 {{ n(r.red_acquired) }} 件</span>
+        <span v-else-if="r.sale_policy === 'keep_red'"> · 仅售非红，留红估值 {{ n(r.inventory_value) }}</span>
         <span v-else-if="r.sale_policy === 'partial_red'"> · 退厅后部分留红</span>
         <span v-else-if="r.sale_policy === 'converted_all'"> · 退厅红品全额折现</span>
         <span v-if="r.red_check === 'high'"> · 有红品达到门槛</span>

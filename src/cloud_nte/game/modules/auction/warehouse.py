@@ -1,4 +1,4 @@
-"""Opt-in, single-item relief for a proved full CN auction warehouse."""
+"""Opt-in, single-item relief for a capacity-checked CN auction warehouse."""
 
 import asyncio
 import hashlib
@@ -167,22 +167,33 @@ def _cells(grid):
     )
 
 
+def space_range(grids):
+    """Count known empty cells and an upper bound including every uncertain cell."""
+    a, b = map(_cells, grids)
+    require(a.shape == b.shape and a.size, "仓库格数未对齐")
+    empty = (a < 0.02) & (b < 0.02)
+    occupied = (a > 0.65) & (b > 0.65)
+    return int(empty.sum()), int(a.size - occupied.sum())
+
+
 def has_gap(grids):
     a, b = map(_cells, grids)
     return bool(a.shape == b.shape and ((a < 0.02) & (b < 0.02)).any())
 
 
+def _complete_layout(grids, marker):
+    return (
+        len(grids) == 2
+        and 271 <= marker[1] <= 275
+        and 46 <= marker[1] - marker[0] + 1 <= 50
+        and grids[0].shape == grids[1].shape
+        and grids[0].shape[1:] == (282, 3)
+        and abs(len(grids[0]) - ROWS * PITCH) <= 3
+    )
+
+
 def full_layout(grids, marker):
-    if (
-        len(grids) != 2
-        or not 271 <= marker[1] <= 275
-        or not 46 <= marker[1] - marker[0] + 1 <= 50
-        or grids[0].shape != grids[1].shape
-        or grids[0].shape[1:] != (282, 3)
-        or abs(len(grids[0]) - ROWS * PITCH) > 3
-    ):
-        return False
-    return all((_cells(grid) > 0.65).all() for grid in grids)
+    return _complete_layout(grids, marker) and space_range(grids)[1] == 0
 
 
 async def _scroll(session, page, direction):
@@ -197,12 +208,27 @@ async def _scroll(session, page, direction):
 
 async def _inventory(session, page):
     require(page.marker[0] <= 9, "仓库未在首屏，暂停匹配")
+    reserve = session.settings.warehouse_min_free
     layout = page.grids
-    for _ in range(12):
-        if has_gap(layout):
+    for step in range(12):
+        if directory := getattr(session, "grid_dir", None):
+            import cv2
+
+            directory.mkdir(parents=True, exist_ok=True)
+            for side, grid in enumerate(page.grids):
+                path = (
+                    directory
+                    / f"stock-{step:02d}-{session.controls.last_sample.video_frames}-{side}.png"
+                )
+                await asyncio.to_thread(cv2.imwrite, str(path), grid)
+        least, most = space_range(layout)
+        if least >= reserve:
+            session.report(f"已核实至少 {least} 个空格，预留 {reserve} 格，无需出售")
             return None, page
         if page.marker[1] >= 271:
-            require(full_layout(layout, page.marker), "未核实全部仓位，暂停匹配")
+            require(_complete_layout(layout, page.marker), "未核实全部仓位，暂停匹配")
+            require(most < reserve, "仓位识别存在歧义，无法核实是否需要清理")
+            session.report(f"已核实全部仓位，剩余 {least} 至 {most} 格，低于预留 {reserve} 格")
             return layout, page
         page = await _scroll(session, page, 1)
         layout = paired_stitch(layout, page.grids)
@@ -250,7 +276,7 @@ def _time_left(session):
 
 async def _cheapest(session, layout, page, threshold):
     tiles = candidate_tiles(layout)
-    require(tiles and tiles[0], "满仓但未明确识别可处理的红品，暂停匹配")
+    require(tiles and tiles[0], "仓位不足但未明确识别可处理的红品，暂停匹配")
     origins, blocked = tiles
     pending = set(origins) - blocked
     candidates = []
@@ -346,33 +372,58 @@ async def _sell(session, index, point, detail, before):
     return page
 
 
-async def ensure_space(session, index, hall, pair):
+async def ensure_space(session, index, hall, pair, *, inspect_only=False):
     settings = session.settings
     require(
         settings.clean_full_warehouse
         and settings.red_policy == "keep_all"
         and settings.mode in ("profit", "red")
         and hall.phase == "lobby",
-        "未启用付费场满仓清理",
+        "未启用付费场仓位清理",
     )
-    await session.controls.button(
-        pair, (0.22, 0.91, 0.12, 0.075), "藏品仓库", deliberate=True, settle=1.25
-    )
-    page = await _page(session)
-    require(page.totals.assets == hall.assets, "仓库与大厅余额不符")
-    layout, page = await _inventory(session, page)
-    if layout:
-        session.report("已核实仓库满仓，按单价核对仓库红品")
-        point, detail = await _cheapest(session, layout, page, settings.red_sell_below)
-        page = await _sell(session, index, point, detail, page.totals)
-    await session.controls.tap(917 / 960, 31 / 540, deliberate=True, settle=1.1)
-    lobby, fresh = await session.lobby(venue=hall.venue, assets=page.totals.assets)
-    if layout:
+    # Old settings still authorize one sale on a completely full warehouse only.
+    reserve = settings.warehouse_min_free
+    previous_totals = previous_free = None
+    for sequence in range(reserve + 1):
+        await session.controls.button(
+            pair, (0.22, 0.91, 0.12, 0.075), "藏品仓库", deliberate=True, settle=1.25
+        )
+        page = await _page(session)
+        require(page.totals.assets == hall.assets, "仓库与大厅余额不符")
+        require(
+            previous_totals is None or previous_totals == page.totals,
+            "重新进仓后资产发生变化，停止清理",
+        )
+        layout, page = await _inventory(session, page)
+        if layout and not inspect_only:
+            require(sequence < reserve and _time_left(session), "仓位仍然不足或时间不足，停止清理")
+            if reserve > 1:
+                free, _ = space_range(layout)
+                require(
+                    previous_free is None or free > previous_free, "未核实仓库空位增加，停止清理"
+                )
+                previous_free = free
+            session.report("已核实仓位不足，按单价核对仓库红品")
+            point, detail = await _cheapest(session, layout, page, settings.red_sell_below)
+            # Match indices are at most 999. Keep the first transaction's existing
+            # key and give every subsequent sale its own negative ledger ordinal.
+            require(0 < index <= 999, "仓库清理局号超出范围")
+            sale_index = index + 1000 * sequence
+            page = await _sell(session, sale_index, point, detail, page.totals)
+        await session.controls.tap(917 / 960, 31 / 540, deliberate=True, settle=1.1)
+        hall, pair = await session.lobby(venue=hall.venue, assets=page.totals.assets)
+        if not layout or inspect_only:
+            if inspect_only:
+                session.report("仓位只读检查结束，未出售库存")
+            return hall, pair
         name, price = detail
         session.book.close_item(
-            index, lobby.assets, page.totals.stock, page.totals.exhibit, name, price
+            sale_index, hall.assets, page.totals.stock, page.totals.exhibit, name, price
         )
-        session.report(f"满仓已出售 {name} +{price:,}，仓库回款单独核算")
-    else:
-        session.report("仓库有空位，未出售库存")
-    return lobby, fresh
+        session.report(f"仓库已出售 {name} +{price:,}，仓库回款单独核算")
+        if reserve == 1:
+            return hall, pair
+        previous_totals = page.totals
+        # Re-enter from the lobby and count again. The game may repack all
+        # items, so previous coordinates never authorize another sale.
+    require(False, "未核实预留仓位，暂停匹配")

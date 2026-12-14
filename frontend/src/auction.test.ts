@@ -74,6 +74,15 @@ describe('即刻落槌模式', () => {
     expect(changeAuctionMode(mode === 'red' ? 'profit' : 'red', sell).red_policy).toBe('protect')
   })
 
+  it('预留空格只在启用单件清理时生效并在切换策略时清除', () => {
+    const preset = { ...changeAuctionMode('red'), clean_full_warehouse: true, warehouse_min_free: 30 }
+    expect(auctionSummary(preset)).toContain('空位少于 30 格')
+    expect(changeAuctionMode('profit', preset).warehouse_min_free).toBe(30)
+    expect(changeRedPolicy(preset, 'protect').warehouse_min_free).toBeUndefined()
+    expect(changeAuctionMode('profit', { ...preset, clean_full_warehouse: false }).warehouse_min_free).toBe(1)
+    expect(auctionSummary({ ...preset, warehouse_min_free: 1 })).toContain('满仓时')
+  })
+
   it('清理满仓需要单独启用，退出本局留红档或付费模式后清除', () => {
     const initial = changeAuctionMode('red')
     expect(initial.clean_full_warehouse).toBeFalsy()

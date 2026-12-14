@@ -170,6 +170,9 @@ async def auction_live(game, command):
 
     task = reload_auction()
     settings = task.AuctionConfig.model_validate(command["auction"])
+    if command.get("name") == "auction_warehouse":
+        from cloud_nte.game.inspection import auction
+        return await reload(auction).warehouse(game, command, settings)
     if command.get("name") == "auction_unbid_settlement":
         from cloud_nte.game.inspection import auction
         return await reload(auction).unbid_settlement(game, command, settings)
@@ -1529,6 +1532,7 @@ HANDLERS = {
     "auction_history": auction_diagnostic,
     "auction_lobby": auction_lobby,
     "auction_live": auction_live,
+    "auction_warehouse": auction_live,
     "auction_unbid_settlement": auction_live,
     "pearls": pearls,
 }
