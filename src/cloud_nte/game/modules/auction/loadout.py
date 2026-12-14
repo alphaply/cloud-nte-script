@@ -133,19 +133,28 @@ async def read_kit(session, hall, pair):
         )
         await session.controls.button(pair, (0.03, 0.32, 0.12, 0.09), KIT)
         _, pair = await session.read()
-    first, second = [kit_info(s.hits) for s in pair]
-    require(first and first == second and first[2] == hall.assets, "无法确认当前仪器组及资产")
-    used, price, _ = first
-    require(
-        (not used and not price and both(pair, (0.30, 0.85, 0.17, 0.09), "使用"))
-        or (
-            used
-            and price == sum(TOOLS[name] for name in used)
-            and both(pair, (0.30, 0.85, 0.17, 0.09), "一键补全")
-        ),
-        "仪器组定价与库存不符",
-    )
-    return pair, first
+    previous = None
+    for _ in range(2):
+        first, second = [kit_info(s.hits) for s in pair]
+        require(first and first == second and first[2] == hall.assets, "无法确认当前仪器组及资产")
+        used, price, _ = first
+        expected = sum(TOOLS[name] for name in used)
+        if previous:
+            known, quoted, _ = previous
+            require(
+                (not known or known == used) and (quoted is None or quoted == price),
+                "复核时仪器库存或定价变化",
+            )
+        label = "一键补全" if used else "使用"
+        if price == expected and both(pair, (0.30, 0.85, 0.17, 0.09), label):
+            return pair, first
+        # The small used badge or footer can fade in late. Only observe
+        # again before any purchase intent, never retry a conflicting quote.
+        if previous or (used and price is not None and price != expected):
+            break
+        previous = first
+        _, pair = await session.read()
+    require(False, "仪器组定价与库存不符，未补购")
 
 
 def refill_prompt(pair, price):

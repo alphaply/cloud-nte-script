@@ -2446,3 +2446,35 @@ def test_weak_wallet_needs_complete_identical_tall_crop(repeat):
     (asset,) = fixed_lines(frame(), vision, (), (BOARD_HEADER[2],))
     assert (asset.score >= 0.94) == (repeat == "29,222,379")
     assert asset.text == "29,222,379"
+
+
+@pytest.mark.parametrize("miss", ["price", "stock", "button", "changed", "conflict", "missing"])
+async def test_kit_rereads_once_without_input_and_never_ignores_conflict(miss):
+    lobby = samples([hit(KIT, 0.68, 0.731)])
+    used = ["超级鉴定仪器"]
+    good = kit(used, 6000000)
+    first = list(good)
+    if miss == "price":
+        first.pop(-2)
+    elif miss in ("stock", "changed", "missing"):
+        first.pop(-3)
+    elif miss == "button":
+        first.pop()
+    else:
+        first[-2] = replace(first[-2], text="20,000")
+    controls = AsyncMock()
+    second = first if miss == "missing" else kit(used, 5990000 if miss == "changed" else 6000000)
+    session = SimpleNamespace(
+        controls=controls,
+        read=AsyncMock(side_effect=[(None, samples(first)), (None, samples(second))]),
+    )
+    action = read_kit(session, SimpleNamespace(assets=6000000), lobby)
+    if miss in ("changed", "conflict", "missing"):
+        with pytest.raises(TaskError):
+            await action
+    else:
+        _, info = await action
+        assert info == (tuple(used), 10000, 6000000)
+    assert session.read.await_count == (1 if miss == "conflict" else 2)
+    controls.tap.assert_awaited_once_with(0.732, 0.778, settle=1.1)
+    controls.button.assert_not_awaited()
