@@ -6,7 +6,13 @@ from dataclasses import asdict
 from itertools import count
 
 from cloud_nte.game.common.results import complete, skip
-from cloud_nte.game.modules.auction.config import HALLS, LIVE_MODES, VERSION, AuctionConfig
+from cloud_nte.game.modules.auction.config import (
+    HALLS,
+    LIVE_MODES,
+    STRATEGY_FIELDS,
+    VERSION,
+    AuctionConfig,
+)
 from cloud_nte.game.modules.auction.controls import (
     PAID_BID_MARGIN,
     Controls,
@@ -68,6 +74,7 @@ class AuctionSession:
         self.receipts = []
         self.spent = 0
         self.warehouse_credit = 0
+        self.storage_notice = False
         self.submitted = False
         self.pending = 0
         self.paid = settings.mode in LIVE_MODES
@@ -164,6 +171,7 @@ class AuctionSession:
         for _ in range(attempts):
             hall, pair = await self.read()
             if hall.phase == "storage_notice":
+                self.storage_notice = True
                 self.report(hall.reason)
                 await asyncio.sleep(0.6)
                 continue
@@ -967,6 +975,7 @@ class AuctionSession:
             "mode": self.settings.mode,
             "assistant": self.settings.helper if self.paid else None,
             "instrument_policy": self.settings.instruments,
+            **self.settings.model_dump(include=STRATEGY_FIELDS, exclude_none=True),
             "red_policy": self.settings.red_policy if self.paid else None,
             "protected": sale.get("protected"),
             "instruments": self.consumed,
@@ -1059,10 +1068,15 @@ class AuctionSession:
             if (
                 not reason
                 and self.settings.clean_full_warehouse
-                and (not self.receipts or self.receipts[-1]["inventory_value"] > 0)
+                and (
+                    self.storage_notice
+                    or not self.receipts
+                    or self.receipts[-1]["inventory_value"] > 0
+                )
             ):
                 previous = hall.assets
                 hall, pair = await ensure_space(self, index, hall, pair)
+                self.storage_notice = False
                 self.warehouse_credit += hall.assets - previous
                 reason = stop_before(index)
             if reason:

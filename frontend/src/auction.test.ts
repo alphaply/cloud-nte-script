@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { auctionModes, newAuctionSettings, auctionSummary, biddingHelper, changeAuctionMode, changeRedPolicy, redPolicyLabel } from './auction'
+import { auctionModes, newAuctionSettings, auctionSummary, biddingHelper, changeAuctionMode, changeRedPolicy, redPolicyLabel, strategyDefaults } from './auction'
 
 describe('即刻落槌模式', () => {
   it('新增默认免费分红，已有未启用配置不会被打开或保存操作自动启用', () => {
@@ -129,5 +129,27 @@ describe('即刻落槌模式', () => {
     expect(config.spend_limit).toBe(0)
     expect(auctionSummary(config)).toBe('无本分红 · 海贝场 · 最多 2 局 · 不出价')
     expect(auctionSummary({ mode: 'progressive', spend_limit: 1000 })).toContain('逐轮竞价')
+  })
+})
+
+describe('高级策略', () => {
+  it('未覆盖时跟随模式与会场，零加价可以单独保留', () => {
+    expect(strategyDefaults({ mode: 'red' })).toEqual({
+      defense_bid: 510000, heart_bonus: 250000, wave_bonus: 990000, protect_red_min: 500000,
+    })
+    expect(strategyDefaults({ mode: 'profit', venue: '珊瑚场' })).toMatchObject({
+      defense_bid: 180000, heart_bonus: 150000, wave_bonus: 600000,
+    })
+    const overrides = {
+      defense_bid: 800000, heart_bonus: 0, wave_bonus: 750000,
+      protect_red_min: 300000, bid_aggressiveness: 'aggressive',
+    } as const
+    const config = changeAuctionMode('red', { mode: 'profit', ...overrides })
+    expect(config).toMatchObject(overrides)
+    expect(auctionSummary(config)).toContain('激进防守')
+    expect(auctionSummary(config)).toContain('留红门槛 300,000')
+    expect(changeRedPolicy(config, 'keep_all').protect_red_min).toBeUndefined()
+    for (const key of Object.keys(overrides))
+      expect(changeAuctionMode('dividend', config)).not.toHaveProperty(key)
   })
 })

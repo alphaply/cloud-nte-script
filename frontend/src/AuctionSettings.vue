@@ -9,12 +9,19 @@ import {
   changeRedPolicy,
   defaultSellBelow,
   redPolicies,
+  strategyDefaults,
   type AuctionSettings,
 } from './auction'
 
 const config = defineModel<AuctionSettings>({ required: true })
 const paid = computed(() => biddingMode(config.value?.mode))
-const pearl = computed(() => paid.value && config.value.venue !== '珊瑚场')
+const defaults = computed(() => strategyDefaults(config.value))
+const overrides = [
+  { key: 'defense_bid', label: '防守参考额' },
+  { key: 'heart_bonus', label: '永恒之心加价' },
+  { key: 'wave_bonus', label: '碧波天垂加价' },
+  { key: 'protect_red_min', label: '结算留红门槛' },
+] as const
 const fee = computed(() => (config.value?.venue === '珊瑚场' ? 5000 : 20000))
 const legacy = computed(() => ['bargain', 'progressive'].includes(config.value?.mode || ''))
 const goals = computed(
@@ -167,7 +174,7 @@ function toggleLimit(key: LimitKey, value: number | null) {
               </NInputNumber>
             </label>
             <p class="note">
-              匹配前检查仓位。预留 1 格时仅在满仓后出售一件。调高后，空位不足时从最低价开始逐件出售，达到预留格数就停止。
+              进仓后先一键整理一次，空位足够就直接退出。预留 1 格时仅在满仓后出售一件。调高后，空位不足时在仓内从最低价开始逐件复核出售，达到预留格数就停止。
               只卖单价严格低于门槛的普通红品，包括旧库存。
               出售无法撤回。保护永恒之心、碧波天垂、锁定品和展柜物品。核对不清时暂停。
             </p>
@@ -178,7 +185,7 @@ function toggleLimit(key: LimitKey, value: number | null) {
           将出售本局全部藏品，包括永恒之心和碧波天垂。红品入库目标已关闭。
         </p>
         <p v-else>
-          本局红品合计达到 50 万，或发现永恒之心、碧波天垂时，保留全部红品。低于门槛且核实无目标时含红全卖，时间紧或件数不明时保留红品。
+          本局红品合计达到 {{ (config.protect_red_min ?? defaults.protect_red_min).toLocaleString('zh-CN') }} 金贝铢，或发现永恒之心、碧波天垂时，保留全部红品。低于门槛且核实无目标时含红全卖，时间紧或件数不明时保留红品。
         </p>
         <p v-if="config.red_policy !== 'sell_all'" class="note">
           请预留仓位。退厅时游戏可能自动折现红品。发现额外回款会暂停留红匹配。
@@ -191,15 +198,45 @@ function toggleLimit(key: LimitKey, value: number | null) {
           上轮三席对手报价都核实后才参考最高价。预算和余额下限始终生效。
         </p>
         <p v-if="paid">
-          首轮防守参考价为 {{ pearl ? (config.mode === 'red' ? 51 : 45) : (config.mode === 'red' ? 22 : 18) }} 万。
+          首轮防守参考额含门票与耗材。
           小吱第三轮、哈尼娅前两轮进入决胜。估价达 100 万时提前决胜，按估值分档出价，扣除门票和耗材。
-          第五轮对手参考价预留 4%。仅在图标与估价均核实时为永恒之心或碧波天垂加价。
+          永恒之心和碧波天垂已标定，仅在图标与估价均核实时加价。
         </p>
         <div v-if="paid" class="option-grid">
-          <label>竞拍会场<NSelect v-model:value="config.venue" :options="venues" /></label>
+          <label>竞拍会场<NSelect v-model:value="config.venue" :options="venues" @update:value="config.defense_bid = null" /></label>
           <label>竞拍帮手<NSelect v-model:value="config.assistant" :options="helpers" /></label>
           <label>仪器<NSelect v-model:value="config.instruments" :options="tools" /></label>
         </div>
+        <template v-if="paid">
+          <label>竞拍强度
+            <NRadioGroup
+              :value="config.bid_aggressiveness ?? 'standard'"
+              size="small"
+              @update:value="(value) => (config.bid_aggressiveness = value === 'aggressive' ? 'aggressive' : 'standard')"
+            >
+              <NRadioButton value="standard">标准</NRadioButton>
+              <NRadioButton value="aggressive">激进（高防秒）</NRadioButton>
+            </NRadioGroup>
+          </label>
+          <p>激进档仅在真珠场决胜时对目标或高价值拍品加强防守，第五轮对手参考加幅从 4% 提高到 8%，可能增加亏损。</p>
+          <p>金额单位为金贝铢。留空沿用当前预设，切换付费模式保留手填值，切换会场重置防守参考额。</p>
+          <div class="option-grid">
+            <label
+              v-for="item in overrides.filter(o => o.key !== 'protect_red_min' || (config.red_policy ?? 'protect') === 'protect')"
+              :key="item.key"
+            >{{ item.label }}
+              <NInputNumber
+                v-model:value="config[item.key]"
+                :placeholder="'默认 ' + defaults[item.key].toLocaleString('zh-CN')"
+                :min="item.key === 'defense_bid' ? 1 : 0"
+                :max="999999999"
+                :precision="0"
+                :show-button="false"
+                clearable
+              />
+            </label>
+          </div>
+        </template>
         <p v-if="paid && config.instruments !== 'off'">
           适用于已装备的「超级品鉴仪器组」，只在首轮按需使用一次超级鉴定仪器。{{
             config.instruments === 'refill'

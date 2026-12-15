@@ -8,7 +8,12 @@ from statistics import mean, median
 from types import SimpleNamespace
 
 from cloud_nte.game.common.visual import TextHit
-from cloud_nte.game.modules.auction.config import LIVE_MODES, VERSION, AuctionConfig
+from cloud_nte.game.modules.auction.config import (
+    LIVE_MODES,
+    STRATEGY_FIELDS,
+    VERSION,
+    AuctionConfig,
+)
 from cloud_nte.game.modules.auction.policy import fixed_offer, ruleset_for
 from cloud_nte.game.modules.auction.rules import net_result, resolve
 from cloud_nte.game.modules.auction.strategy import Funds, History, Match, Snapshot, decide
@@ -215,7 +220,12 @@ def benchmark():
 
 
 def replay_offer(row, turn, bids):
-    settings = AuctionConfig(mode=row["mode"], venue=row["venue"], assistant=row["assistant"])
+    settings = AuctionConfig(
+        mode=row["mode"],
+        venue=row["venue"],
+        assistant=row["assistant"],
+        **{key: row[key] for key in STRATEGY_FIELDS if key in row},
+    )
     board = SimpleNamespace(
         round_no=turn["round_no"],
         estimate=turn["estimate"],

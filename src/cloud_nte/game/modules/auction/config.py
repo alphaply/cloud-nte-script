@@ -52,7 +52,35 @@ LIVE_MODES = ("profit", "red")
 LEGACY_MODES = ("bargain", "progressive")
 
 
+STRATEGY_FIELDS = {
+    "defense_bid",
+    "heart_bonus",
+    "wave_bonus",
+    "protect_red_min",
+    "bid_aggressiveness",
+}
+
+
+def _unset(value):
+    return value is None
+
+
 class AuctionConfig(StrictModel):
+    defense_bid: int | None = Field(
+        default=None, exclude_if=_unset, strict=True, ge=1, le=MAX_AMOUNT
+    )
+    heart_bonus: int | None = Field(
+        default=None, exclude_if=_unset, strict=True, ge=0, le=MAX_AMOUNT
+    )
+    wave_bonus: int | None = Field(
+        default=None, exclude_if=_unset, strict=True, ge=0, le=MAX_AMOUNT
+    )
+    protect_red_min: int | None = Field(
+        default=None, exclude_if=_unset, strict=True, ge=0, le=MAX_AMOUNT
+    )
+    bid_aggressiveness: Literal["standard", "aggressive"] | None = Field(
+        default=None, exclude_if=_unset
+    )
     # A limit alone never authorizes live inputs.
     mode: Literal["observe", "dividend", "profit", "red", "bargain", "progressive"] = "observe"
     run_by: Literal["matches", "time", "goal"] = "matches"
@@ -111,6 +139,8 @@ class AuctionConfig(StrictModel):
             if self.spend_limit is not None and self.spend_limit <= HALLS[self.hall].entry_fee:
                 raise ValueError("累计支出上限需高于门票，或关闭上限")
         else:
+            if any(getattr(self, key) is not None for key in STRATEGY_FIELDS):
+                raise ValueError("仅付费模式可设置竞拍策略")
             if self.red_policy != "protect":
                 raise ValueError("仅付费模式可以选择留红方式")
             if self.hall != "海贝场" or self.instruments != "off" or self.red_target:

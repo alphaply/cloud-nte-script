@@ -289,6 +289,7 @@ async def sell_lot(session, end, pair):
         await session.controls.tap(x / 960, 404 / 540, settle=0.35)
         card, pair = await session.read()
         require(card == end, "筛选后结算卡发生变化")
+        protected |= any(s.icons for s in pair)
         next_flags, total = selection(pair, end)
         require(
             next_flags == (*flags[:i], True, *flags[i + 1 :])
@@ -311,8 +312,10 @@ async def sell_lot(session, end, pair):
         require(not complete or visible or not red_value, "整仓红品与报价不符")
     reds = (visible if complete else None) if red_value else 0
     choice = session.settings.red_policy
-    protected |= any(s.icons for s in pair)
-    conditional = choice == "protect" and 0 < red_value < RED_THRESHOLD and not protected
+    threshold = session.settings.protect_red_min
+    if threshold is None:
+        threshold = RED_THRESHOLD
+    conditional = choice == "protect" and 0 < red_value < threshold and not protected
     if conditional and reds is None and visible is not None and exit_seconds(pair) >= 40:
         reds, pair, hidden = await count_red(session, end, pair)
         require(selection(pair, end) == (flags, sold), "滚动期间筛选或出售金额变化，停止出售")
@@ -323,6 +326,10 @@ async def sell_lot(session, end, pair):
         await session.controls.tap(SELECTORS[-1] / 960, 404 / 540, settle=0.35)
         card, pair = await session.read()
         require(card == end, "勾选红品后结算卡发生变化")
+        require(
+            choice == "sell_all" or not any(s.icons for s in pair),
+            "勾选红品后发现目标藏品，停止出售",
+        )
         flags, total = selection(pair, end, include_red=True)
         require(flags == ALL and total == end.actual_value, "含红全卖金额与整仓价值不符")
         sold, acquired, policy = total, 0, "sell_all"
@@ -332,6 +339,7 @@ async def sell_lot(session, end, pair):
         red_minimum=minimum,
         red_value=red_value,
         red_policy=choice,
+        protect_red_min=threshold,
         sale_policy=policy,
         protected=protected,
     )

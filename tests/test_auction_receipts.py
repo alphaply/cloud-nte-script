@@ -2535,3 +2535,26 @@ async def test_full_kit_with_undetected_zero_can_only_exit_without_purchase(issu
         session.game.press.assert_awaited_once_with("Escape", settle=0.55)
         session.lobby.assert_awaited_once_with(venue="真珠场", assets=6000000)
     controls.button.assert_not_awaited()
+
+
+def test_showcase_dual_target_grid_and_warehouse_veto():
+    from cloud_nte.game.modules.auction.evidence import confirmed_targets
+    from cloud_nte.game.modules.auction.items import candidate_tiles
+    from cloud_nte.game.modules.auction.templates import target_icons
+
+    # Anonymous 15x8 exhibit, source [392:757,166:851] resized to 28.2 px pitch.
+    grid = cv2.imread(str(Path(__file__).parent / "fixtures/auction/showcase.png"))
+    waves = {(7, 0), (5, 1), (7, 2), (7, 4), (5, 6), (7, 6), (9, 6)}
+    covered = {(x + i, y + j) for x, y in waves for i in range(2) for j in range(2)}
+    hearts = {(x, y) for x in range(15) for y in range(8)} - covered
+    icons = target_icons(grid)
+    assert len(icons) == 99
+    assert {(x, y) for n, x, y in icons if n == "碧波天垂"} == waves
+    assert {(x, y) for n, x, y in icons if n == "永恒之心"} == hearts
+    a, b = samples(board(), icons=icons)
+    assert confirmed_targets((a, b), 11_000_000) == ("永恒之心", "碧波天垂")
+    assert confirmed_targets((a, b), 10_999_999) == ("永恒之心",)
+    # Use a standard ten-column viewport containing both kinds of icon.
+    stock = grid[:, :282]
+    _, blocked = candidate_tiles((stock, stock.copy()))
+    assert {(0, 0), (7, 0), (7, 1), (8, 0), (8, 1)} <= blocked

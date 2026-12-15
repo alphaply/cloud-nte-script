@@ -95,7 +95,10 @@ async def test_gap_no_interaction_with_inventory(monkeypatch):
     monkeypatch.setattr(wh, "_page", AsyncMock(return_value=page))
     assert await wh.ensure_space(session, 1, lobby, []) == (lobby, [])
     assert [c.args[2] for c in session.controls.button.await_args_list] == ["藏品仓库"]
-    assert [c.args for c in session.controls.tap.await_args_list] == [(917 / 960, 31 / 540)]
+    assert [c.args for c in session.controls.tap.await_args_list] == [
+        wh.ORGANIZE_ICON,
+        (917 / 960, 31 / 540),
+    ]
     session.book.reserve_item.assert_not_called()
     session.lobby.assert_awaited_once_with(venue=lobby.venue, assets=lobby.assets)
 
@@ -133,7 +136,7 @@ def test_single_active_button_only(monkeypatch, problem):
 
 
 async def test_lowest_verified_unprotected_item_and_relocation(monkeypatch):
-    page = wh.Page(wh.Stock(32980384, 12107728, 13126423), (7, 54), (None, None))
+    page = wh.Page(wh.Stock(32980384, 12107728, 13126423), (7, 54), (stock_grid(0),) * 2)
     session = SimpleNamespace(controls=AsyncMock(), game=SimpleNamespace())
     monkeypatch.setattr(
         wh, "candidate_tiles", lambda *_: ([(1, 0), (2, 0), (3, 0), (4, 0), (5, 0)], {(1, 0)})
@@ -144,7 +147,7 @@ async def test_lowest_verified_unprotected_item_and_relocation(monkeypatch):
     proposed = [("便宜", 201000), ("烟云盏", 500000), ("「永恒之心」", 921), ("霜铁交响", 80608)]
     inspect = AsyncMock(side_effect=[(q, []) for q in proposed])
     monkeypatch.setattr(wh, "_open", inspect)
-    assert await wh._cheapest(session, page.grids, page, 400000) == (
+    assert await wh._cheapest(session, page.grids, page, 400000, {}) == (
         wh._point((5, 0), 0),
         proposed[-1],
     )
@@ -251,8 +254,10 @@ async def test_only_a_full_warehouse_can_sell_and_close_one_item(tmp_path, monke
         return account_analysis(ledger.path, "account", 0, time.time())
 
     detail = ("霜铁交响", 80_608)
-    monkeypatch.setattr(wh, "_page", AsyncMock(side_effect=[page, stock]))
-    monkeypatch.setattr(wh, "_inventory", AsyncMock(return_value=((1, 2), page)))
+    monkeypatch.setattr(wh, "_page", AsyncMock(side_effect=[page, page, stock]))
+    monkeypatch.setattr(
+        wh, "_inventory", AsyncMock(side_effect=[((stock_grid(0),) * 2, page), (None, stock)])
+    )
     monkeypatch.setattr(wh, "_cheapest", AsyncMock(return_value=((0.7, 0.5), detail)))
     monkeypatch.setattr(wh, "_open", AsyncMock(return_value=(detail, [])))
     credit = pair("")
@@ -357,19 +362,13 @@ async def test_reserve_rechecks_capacity_after_each_independent_credit(tmp_path,
         book=ledger,
         report=Mock(),
         game=SimpleNamespace(),
-        lobby=AsyncMock(
-            side_effect=[
-                (h, []) for h in ([halls[0]] if readonly else [halls[1], halls[2], halls[2]])
-            ]
-        ),
+        lobby=AsyncMock(return_value=(halls[0 if readonly else 2], [])),
     )
     choices = [("泪滴", 51000), ("普通红品", 82000)]
     monkeypatch.setattr(
         wh,
         "_page",
-        AsyncMock(
-            side_effect=[pages[0]] if readonly else [pages[0], pages[1], reread, pages[2], pages[2]]
-        ),
+        AsyncMock(side_effect=[pages[0]] if readonly else [pages[0], pages[0], pages[1], pages[2]]),
     )
     monkeypatch.setattr(
         wh,
@@ -377,7 +376,7 @@ async def test_reserve_rechecks_capacity_after_each_independent_credit(tmp_path,
         AsyncMock(
             side_effect=[
                 ((stock_grid(27),) * 2, pages[0]),
-                ((stock_grid(27 if case == "stale" else 29),) * 2, pages[1]),
+                ((stock_grid(27 if case == "stale" else 29),) * 2, reread),
                 (None, pages[2]),
             ]
         ),
@@ -391,11 +390,19 @@ async def test_reserve_rechecks_capacity_after_each_independent_credit(tmp_path,
             await wh.ensure_space(session, 2, halls[0], [])
         assert cheapest.await_count == 1
         result = account_analysis(ledger.path, "account", 0, time.time())
-        assert not result["pending"] and result["warehouse_sales"]["credit"] == 51000
+        assert (
+            result["pending"]["phase"] == "warehouse_sale"
+            and result["warehouse_sales"]["credit"] == 0
+        )
         return
     assert (await wh.ensure_space(session, 2, halls[0], [], inspect_only=readonly))[0] == halls[
         0 if readonly else 2
     ]
+    session.lobby.assert_awaited_once()
+    assert [c.args[2] for c in session.controls.button.await_args_list].count("藏品仓库") == 1
+    assert [c.args for c in session.controls.tap.await_args_list].count(wh.ORGANIZE_ICON) == int(
+        not readonly
+    )
     assert cheapest.await_count == (0 if readonly else 2)
     result = account_analysis(ledger.path, "account", 0, time.time())
     assert not result["pending"] and result["summary"]["matches"] == 0
@@ -417,3 +424,58 @@ async def test_diagnostic_check_cannot_sell_or_start_a_match(monkeypatch):
     result = await auction.warehouse(game, command, enabled())
     check.assert_awaited_once_with(session, 1, hall, [], inspect_only=True)
     assert result == {"matches": 0, "warehouse_credit": 0, "inspect_only": True}
+
+
+@pytest.mark.parametrize("label,score", [("出售", 1), ("整理", 1), ("一键整理", 0.93)])
+async def test_sort_requires_exact_label_on_both_frames(monkeypatch, label, score):
+    s = SimpleNamespace(controls=AsyncMock(), game=SimpleNamespace(vision=None), settings=enabled())
+    monkeypatch.setattr(wh, "_capture", AsyncMock(return_value=([1, 2], pair(""))))
+    monkeypatch.setattr(wh, "thumb", lambda *args, **kwargs: (7, 54))
+    monkeypatch.setattr(wh, "_snapshot", lambda *_: wh.Stock(100, 90, 80))
+    monkeypatch.setattr(wh, "read_crop", Mock(side_effect=[("一键整理", 0.99), (label, score)]))
+    with pytest.raises(TaskError, match="一键整理"):
+        await wh.ensure_space(s, 1, Screen("lobby", "", assets=100), [])
+    s.controls.tap.assert_not_awaited()
+
+
+@pytest.mark.parametrize(
+    "changed", [wh.Stock(101, 90, 80), wh.Stock(100, 91, 80), wh.Stock(100, 90, 81)]
+)
+async def test_sort_totals_must_remain_unchanged(monkeypatch, changed):
+    s = SimpleNamespace(controls=AsyncMock(), game=SimpleNamespace(vision=None), settings=enabled())
+    monkeypatch.setattr(wh, "_capture", AsyncMock(return_value=([1, 2], pair(""))))
+    monkeypatch.setattr(wh, "thumb", lambda *args, **kwargs: (7, 54))
+    monkeypatch.setattr(wh, "_picture", lambda *_: stock_grid(0))
+    before = wh.Stock(100, 90, 80)
+    monkeypatch.setattr(wh, "_snapshot", Mock(side_effect=[before, before, changed, changed]))
+    monkeypatch.setattr(wh, "read_crop", Mock(return_value=("一键整理", 0.99)))
+    with pytest.raises(TaskError, match="发生变化"):
+        await wh.ensure_space(s, 1, Screen("lobby", "", assets=100), [])
+    s.controls.tap.assert_awaited_once_with(*wh.ORGANIZE_ICON, deliberate=True, settle=1.25)
+
+
+async def test_warehouse_cache_only_reuses_unchanged_two_frame_tiles(monkeypatch):
+    pytest.importorskip("cv2")
+    grid = stock_grid(0)
+    session = SimpleNamespace(game=SimpleNamespace(), controls=AsyncMock())
+    origins = [(0, 0), (1, 0), (2, 0), (3, 0)]
+    monkeypatch.setattr(wh, "candidate_tiles", lambda *_: (origins, set()))
+    monkeypatch.setattr(wh, "tile_size", lambda *_: (1, 1))
+    monkeypatch.setattr(wh, "_position", lambda *_: 0)
+    page = wh.Page(wh.Stock(100, 90, 80), (7, 54), (grid, grid))
+    monkeypatch.setattr(wh, "_page", AsyncMock(return_value=page))
+    items = [("最低价", 100), ("次低价", 200), ("普通", 300), ("高价", 600), ("新物品", 150)]
+    inspect = AsyncMock(side_effect=[(d, []) for d in items])
+    monkeypatch.setattr(wh, "_open", inspect)
+    cache = {}
+    assert (await wh._cheapest(session, page.grids, page, 400, cache))[1] == items[0]
+    assert inspect.await_count == 4 and (0, 0) not in cache
+    origins.pop(0)
+    changed = grid.copy()
+    changed[4:23, 60:79] = 200
+    # Even a change limited to the second frame invalidates the old valuation.
+    assert await wh._cheapest(session, (grid, changed), page, 400, cache) == (
+        wh._point((2, 0), 0),
+        items[-1],
+    )
+    assert inspect.await_count == 5

@@ -49,10 +49,13 @@ def target_icons(grid):
     matches = []
     # Bidding, settlement and warehouse grids extend only at verified seams.
     rows = round(grid.shape[0] / 28.2)
+    columns = round(grid.shape[1] / 28.2)
     for name, icon in target_templates().items():
+        if min(gray.shape) < icon.shape[0]:
+            continue
         scores = cv2.matchTemplate(gray, icon, cv2.TM_CCOEFF_NORMED)
         for row in range(rows + 1 - TARGETS[name][1]):
-            for col in range(11 - TARGETS[name][1]):
+            for col in range(columns + 1 - TARGETS[name][1]):
                 x, y = round(col * 28.2) + 4, round(row * 28.2) + 4
                 neighborhood = scores[y - 1 : y + 2, x - 1 : x + 2]
                 if neighborhood.size and neighborhood.max() >= 0.94:

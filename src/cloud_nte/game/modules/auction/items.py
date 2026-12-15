@@ -49,7 +49,8 @@ def tile_size(grid, origin):
     """The first dark seam on each axis bounds an item, including adjacent reds."""
     col, row = origin
     x, y = round(col * 28.2), round(row * 28.2)
-    v = grid.max(axis=2)
+    # A warehouse pass shares one value plane across all candidate origins.
+    v = grid if grid.ndim == 2 else grid.max(axis=2)
 
     def span(start, at, pixels):
         for i in range(start + 1, round(len(pixels) / 28.2)):

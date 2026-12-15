@@ -2,7 +2,7 @@
 
 from dataclasses import dataclass
 
-from cloud_nte.game.modules.auction.config import HALLS, LIVE_MODES, AuctionConfig
+from cloud_nte.game.modules.auction.config import HALLS, LIVE_MODES, MAX_AMOUNT, AuctionConfig
 from cloud_nte.game.modules.auction.rules import MULTIPLIERS, winning_threshold
 from cloud_nte.game.modules.auction.strategy import Funds, sea_price
 from cloud_nte.game.modules.auction.templates import priced_targets
@@ -199,7 +199,7 @@ def fixed_offer(
     dark = board.field == "天黑了"
     raise_pct = risk.raises[min(rd, 5) - 1]
     costs = HALLS[settings.hall].entry_fee + instruments
-    available = spendable(settings, board.assets, spent)
+    available = min(MAX_AMOUNT, spendable(settings, board.assets, spent))
     bonus = 0
     if board.field in ("金色加倍", "加倍!!!", "加倍！！！"):
         bonus = 450_000 if pearl else 250_000
@@ -210,7 +210,7 @@ def fixed_offer(
         hold = (rival * 10 + ratio - 1) // ratio
 
     if not decisive:
-        base = risk.defense[0 if pearl else 1]
+        base = settings.defense_bid or risk.defense[0 if pearl else 1]
         cap = base * (100 + raise_pct) * discount // 10_000 + bonus - costs
         safe = (650_000 if pearl else 260_000) - costs
         if hold and cap < hold <= safe:
@@ -227,9 +227,9 @@ def fixed_offer(
     ratio = risk.ratios[tier(value)]
     gross = value * ratio * (100 + raise_pct) * discount // 1_000_000
     if "永恒之心" in known:
-        bonus += risk.heart
+        bonus += risk.heart if settings.heart_bonus is None else settings.heart_bonus
     if "碧波天垂" in known:
-        bonus += risk.wave
+        bonus += risk.wave if settings.wave_bonus is None else settings.wave_bonus
     ceiling = max(0, min(available, gross + bonus - costs))
     if rd == 6:
         own = history[-1].get("bid") if history else None
@@ -241,18 +241,23 @@ def fixed_offer(
     target = None
     amount, reason = ceiling, "估价决胜"
     if rival:
-        target = winning_threshold(rd, rival * 104 // 100 if rd == 5 else rival)
+        strong = pearl and (
+            known or large or (estimate >= 500_000 and (reds or 0) + (gold or 0) >= 4)
+        )
+        aggressive = strong and settings.bid_aggressiveness == "aggressive"
+        buffer = 108 if aggressive else 104
+        target = winning_threshold(rd, rival * buffer // 100 if rd == 5 else rival)
         if target <= ceiling:
-            reserve = ceiling * (80 if rd < 4 else 90) // 100
+            reserve_pct = (90 if rd < 4 else 96) if aggressive else (80 if rd < 4 else 90)
+            reserve = ceiling * reserve_pct // 100
             amount, reason = max(target, reserve), "争取本轮落槌"
         elif hold and hold <= ceiling:
-            # A bare hold loses to even a one-unit increase. Allow 5% on a
-            # well-revealed pearl lot without raising its valuation or ceiling.
-            if pearl and (
-                known or large or (estimate >= 500_000 and (reds or 0) + (gold or 0) >= 4)
-            ):
+            # R4 has the narrowest margin before the final highest-bid round.
+            # Absorb a larger rival increase only within the original valuation.
+            if strong:
+                growth = (115 if rd == 4 else 110) if aggressive else 105
                 divisor = MULTIPLIERS[rd - 1] * 10
-                hold = min(ceiling, (rival * 105 + divisor - 1) // divisor)
+                hold = min(ceiling, (rival * growth + divisor - 1) // divisor)
             amount, reason = hold, "防绝杀留场"
     bid = price_with_tail(amount, ceiling, rd, dark)
     if target and target <= ceiling:

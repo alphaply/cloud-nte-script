@@ -26,6 +26,11 @@ export function redPolicyLabel(policy?: string | null, threshold?: number | null
 }
 
 export type AuctionSettings = {
+  defense_bid?: number | null
+  heart_bonus?: number | null
+  wave_bonus?: number | null
+  protect_red_min?: number | null
+  bid_aggressiveness?: 'standard' | 'aggressive' | null
   mode?: string
   run_by?: 'matches' | 'time' | 'goal'
   minutes?: number
@@ -41,6 +46,16 @@ export type AuctionSettings = {
   warehouse_min_free?: number
   red_target?: number | null
   spend_limit?: number | null
+}
+
+export function strategyDefaults(settings: AuctionSettings) {
+  const red = settings.mode === 'red'
+  return {
+    defense_bid: settings.venue === '珊瑚场' ? (red ? 220000 : 180000) : (red ? 510000 : 450000),
+    heart_bonus: red ? 250000 : 150000,
+    wave_bonus: red ? 990000 : 600000,
+    protect_red_min: 500000,
+  }
 }
 
 // Only newly added modules may start in a live mode. An old, inactive
@@ -62,6 +77,7 @@ export function biddingHelper(settings: AuctionSettings) {
 
 export function changeRedPolicy(previous: AuctionSettings, red_policy: RedPolicy): AuctionSettings {
   const next = { ...previous, red_policy }
+  if (red_policy !== 'protect') delete next.protect_red_min
   if (red_policy === 'keep_all') next.red_sell_below ??= defaultSellBelow
   else {
     delete next.clean_full_warehouse
@@ -94,6 +110,14 @@ export function changeAuctionMode(mode: string, previous?: AuctionSettings): Auc
   }
   if (paid) {
     const switching = biddingMode(previous?.mode)
+    if (switching && previous) {
+      settings.defense_bid = previous.defense_bid
+      settings.heart_bonus = previous.heart_bonus
+      settings.wave_bonus = previous.wave_bonus
+      settings.bid_aggressiveness = previous.bid_aggressiveness
+      if ((previous.red_policy ?? 'protect') === 'protect')
+        settings.protect_red_min = previous.protect_red_min
+    }
     Object.assign(settings, {
       venue: switching && previous?.venue === '珊瑚场' ? '珊瑚场' : '真珠场',
       assistant: switching ? (previous?.assistant ?? 'auto') : 'auto',
@@ -138,6 +162,10 @@ export function auctionSummary(settings?: AuctionSettings) {
   if (paid) parts.push('帮手 ' + biddingHelper(settings))
   if (paid) {
     const threshold = settings.clean_full_warehouse ? settings.red_sell_below ?? defaultSellBelow : null
+    if (settings.bid_aggressiveness === 'aggressive') parts.push('激进防守')
+    if (settings.defense_bid != null) parts.push('防守参考 ' + settings.defense_bid.toLocaleString('zh-CN'))
+    if ((settings.red_policy ?? 'protect') === 'protect' && settings.protect_red_min != null)
+      parts.push('留红门槛 ' + settings.protect_red_min.toLocaleString('zh-CN'))
     parts.push(redPolicyLabel(settings.red_policy ?? 'protect', threshold, settings.warehouse_min_free))
   }
   if (settings.red_target) parts.push('获得 ' + settings.red_target + ' 件红品')

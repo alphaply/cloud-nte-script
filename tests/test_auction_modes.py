@@ -570,7 +570,9 @@ async def test_storage_toast_requires_a_new_lobby_before_any_input(tmp_path, mon
     lobby = coral(1200000)
     notice = [*lobby, hit("当前仓库剩余空间少于200格，请及时清理以免自动出售新藏品。", 0.496, 0.5)]
     game = sea_game(tmp_path, monkeypatch, notice, lobby)
-    screen, pair = await AuctionSession(game, paid()).lobby()
+    session = AuctionSession(game, paid())
+    screen, pair = await session.lobby()
+    assert session.storage_notice
     assert screen.phase == "lobby" and screen.assets == 1200000
     assert not any("自动出售" in h.text for sample in pair for h in sample.hits)
     game.tap.assert_not_awaited()
@@ -618,6 +620,10 @@ async def test_interruption_freezes_ticket_before_another_run(tmp_path, monkeypa
     "red_policy,red_value,wrong,protected,sell_all",
     [
         ("protect", 500000, False, False, False),
+        ("protect", 600000, False, False, True),
+        ("protect", 600000, False, True, False),
+        ("protect", 123456, False, False, False),
+        ("protect", 123455, False, False, False),
         ("protect", 499999, False, False, True),
         ("protect", 499999, True, False, True),
         ("protect", 499999, False, True, False),
@@ -635,7 +641,8 @@ async def test_paid_red_settlement_matches_only_local_sale_and_stops(
     name = "哈尼娅" if mode == "red" else "小吱"
     price, nonred = (405400 if mode == "red" else 175000), 7000
     if protected:
-        monkeypatch.setattr(task, "target_icons", lambda grid: (("永恒之心", 1, 2),))
+        icon = "碧波天垂" if mode == "red" else "永恒之心"
+        monkeypatch.setattr(task, "target_icons", lambda grid: ((icon, 1, 2),))
     sold = nonred + red_value if sell_all else nonred
     retained = 0 if sell_all else 2
     opening = 1195000 - price
@@ -674,7 +681,10 @@ async def test_paid_red_settlement_matches_only_local_sale_and_stops(
         coral(opening + sold, name),
     )
     settings = paid(
-        mode=mode, red_policy=red_policy, red_target=None if red_policy == "sell_all" else 2
+        protect_red_min={600000: 600001, 123456: 123456, 123455: 0}.get(red_value),
+        mode=mode,
+        red_policy=red_policy,
+        red_target=None if red_policy == "sell_all" else 2,
     )
     if wrong:
         with pytest.raises(TaskError, match="含红全卖"):
@@ -930,3 +940,98 @@ def test_weekly_history_respects_settlement_time_even_after_late_reconciliation(
         )
     assert settled(book.path, "a", 10, 30) == [{"ended": 20}, {"ended": 10}]
     assert settled(book.path, "a", 30, 40) == [{"ended": 30}]
+
+
+@pytest.mark.parametrize(
+    "bad",
+    [
+        {"defense_bid": 0},
+        {"defense_bid": True},
+        {"heart_bonus": -1},
+        {"wave_bonus": 1_000_000_000},
+        {"protect_red_min": "100000"},
+        {"bid_aggressiveness": "unknown"},
+        {"mode": "dividend", "heart_bonus": 0},
+    ],
+)
+def test_invalid_strategy_overrides(bad):
+    with pytest.raises(ValidationError):
+        AuctionConfig.model_validate({"mode": "red", **bad})
+
+
+def test_optional_prices_and_replay_respect_zero_overrides():
+    from scripts.replay_auction import replay_offer
+
+    assert pearl(defense_bid=800_000).amount == 780_000
+    assert pearl(defense_bid=600_000, spend_limit=400_000).amount == 380_000
+    assert pearl(venue="珊瑚场", defense_bid=260_000).amount == 255_000
+    settings = dict(mode="red", assistant="小吱", venue="真珠场", heart_bonus=0, wave_bonus=123456)
+    targets = ("永恒之心", "碧波天垂", "碧波天垂")
+    base = pearl(estimate=11_000_000, **settings)
+    offer = pearl(estimate=11_000_000, targets=targets, **settings)
+    assert offer.ceiling == base.ceiling + 123456
+    turn = dict(round_no=1, estimate=11_000_000, targets=targets, available=40_000_000)
+    assert replay_offer(dict(settings, field="标准对局"), turn, []) == offer
+
+
+@pytest.mark.parametrize("rd, rival", [(3, 950_000), (4, 950_000), (5, 920_000)])
+def test_aggressive_only_raises_strong_verified_pearl_bids(rd, rival):
+    opts = dict(rd=rd, history=[previous(rd, rival)], estimate=1_000_000)
+    standard = pearl(**opts)
+    assert standard == pearl(**opts, bid_aggressiveness="standard")
+    stronger = pearl(**opts, bid_aggressiveness="aggressive")
+    assert standard.amount < stronger.amount <= stronger.ceiling == standard.ceiling
+    for changes in [
+        dict(estimate=229_999),
+        dict(venue="珊瑚场"),
+        dict(history=[]),
+        dict(history=[dict(previous(rd, rival), verified=False)]),
+    ]:
+        current = {**opts, **changes}
+        assert pearl(**current) == pearl(**current, bid_aggressiveness="aggressive")
+    for limit, floor in [(500_000, 0), (2_000_000, 39_250_000), (50_000, 39_999_997)]:
+        offer = pearl(
+            **opts, bid_aggressiveness="aggressive", spend_limit=limit, balance_floor=floor
+        )
+        assert 0 <= offer.amount <= offer.ceiling <= min(limit - 20_000, 40_000_000 - floor)
+
+
+async def test_storage_toast_after_loss_schedules_one_check_on_next_stable_lobby(
+    tmp_path, monkeypatch
+):
+    from cloud_nte.game.modules.auction import session
+
+    monkeypatch.setattr(task, "red_corners", lambda grid: ())
+    lobby = coral(1_200_000)
+    notice = [*lobby, hit("当前仓库剩余空间少于200格，请及时清理以免自动出售新藏品。", 0.496, 0.5)]
+    loss = final_card(assets=1_200_000, reward=5000, price=50000, value=40000)
+    game = sea_game(
+        tmp_path,
+        monkeypatch,
+        lobby,
+        *coral_steps(5000),
+        loss,
+        notice,
+        lobby,
+        *coral_steps(5000),
+        loss,
+        lobby,
+        *coral_steps(5000),
+        loss,
+        lobby,
+    )
+    checks = []
+
+    async def check_storage(current, index, hall, pair):
+        assert hall.phase == "lobby" and hall.assets == 1_200_000
+        assert not any("自动出售" in h.text for sample in pair for h in sample.hits)
+        checks.append(index)
+        return hall, pair
+
+    monkeypatch.setattr(session, "ensure_space", check_storage)
+    settings = paid(
+        max_matches=3, red_policy="keep_all", clean_full_warehouse=True, defense_bid=10000
+    )
+    result = await run_session(game, settings)
+    assert result.details["matches"] == 3
+    assert checks == [1, 2]
