@@ -1296,6 +1296,7 @@ def test_only_earlier_bids_and_settled_receipts_affect_replay():
         ended=11,
         assistant="小吱",
         mode="red",
+        defense_bid=510_000,  # Explicit old settings must still replay unchanged.
         actual_value=1362422,
         rounds=[
             {
@@ -2495,7 +2496,9 @@ def test_showcase_dual_target_grid_and_warehouse_veto():
     assert {(0, 0), (7, 0), (7, 1), (8, 0), (8, 1)} <= blocked
 
 
-@pytest.mark.parametrize("fault", ["", "low", "mismatch", "missing", "glyph", "notice"])
+@pytest.mark.parametrize(
+    "fault", ["", "low", "mismatch", "missing", "glyph", "notice", "dim", "partial"]
+)
 async def test_echo_uses_only_one_local_pair(monkeypatch, fault):
     frames = [frame(), frame()]
     for i, f in enumerate(frames, 1):
@@ -2517,12 +2520,14 @@ async def test_echo_uses_only_one_local_pair(monkeypatch, fault):
             rows[11] = replace(rows[11], score=0.87)
         for i in (6, 9, 10):
             rows[i] = replace(rows[i], score=0.85)
+        if fault == "dim" or (fault == "partial" and f is frames[1]):
+            del rows[4:6]
         return rows
 
     monkeypatch.setattr(task, "keypad_lines", lines)
     monkeypatch.setattr(task, "hud", lambda f, h: (h, {} if fault == "glyph" else {"amount": 8000}))
     view, pair, _ = await task.read_pair(game, keypad=True, scene="echo")
-    assert (view.entered == 8000) == (not fault)
+    assert (view.entered == 8000) == (fault in {"", "dim", "partial"})
     assert game.frame.await_count == 2 and all(s.cropped for s in pair)
     game.texts.assert_not_awaited()
 
@@ -2535,3 +2540,41 @@ def test_bundled_wave_template_retains_protected_identity():
     grid = np.zeros((281, 282, 3), np.uint8)
     grid[56:112, 85:141] = wave
     assert ("碧波天垂", 3, 2) in templates.target_icons(grid)
+
+
+@pytest.mark.parametrize("fault", ["", "seat", "round", "amount", "notice", "assets", "button"])
+async def test_dim_keypad_uses_verified_board_without_relaxing_input_checks(fault):
+    from cloud_nte.game.modules.auction.controls import fill_price
+
+    now = time.monotonic()
+
+    def panel(i, hits, seat=1):
+        pair = tuple(Sample(n, now - 1 + n / 100, str(n), hits, seat) for n in (i, i + 1))
+        return classify_pair(*pair), pair
+
+    start, pair = panel(1, board(number=3))
+    empty = keypad(number=3, seconds=30)
+    echo = keypad(
+        "1,040,113" if fault == "amount" else "1,040,112",
+        number=4 if fault == "round" else 3,
+        seconds=20,
+    )
+    if fault == "notice":
+        echo.append(replace(echo[0], text="网络断开"))
+    if fault == "assets":
+        echo[1] = replace(echo[1], text="1,300,000")
+    if fault == "button":
+        del echo[9]
+    del empty[4:6], echo[4:6]
+    cleared = panel(3, empty)
+    assert cleared[0].phase == "cleared" and cleared[0].estimate is None
+    read = AsyncMock(side_effect=[cleared, panel(5, echo, 2 if fault == "seat" else 1)])
+    controls = SimpleNamespace(button=AsyncMock(), tap=AsyncMock(), last_sample=pair[-1])
+    action = fill_price(controls, read, start, pair, 1_040_112, compact=True)
+    if fault:
+        with pytest.raises(TaskError):
+            await action
+    else:
+        result, _, _ = await action
+        assert result.entered == 1_040_112 and result.estimate is None
+        assert controls.tap.await_count == 7

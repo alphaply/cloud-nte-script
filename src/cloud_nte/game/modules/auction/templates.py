@@ -399,6 +399,8 @@ def fixed_lines(frame, vision, buttons, lines, *, disabled=False):
             ):
                 text, score = hint, confidence
         if not text or score < 0.84:
+            if lines == KEYPAD_LINES and box in BOARD_HEADER[4:]:
+                continue  # Only the dim background estimate is optional.
             return None
         if box == KEYPAD_LINES[-1] and frame.width > 960 and score < 0.94:
             text, score = _reread_keypad(frame, vision, text, score)

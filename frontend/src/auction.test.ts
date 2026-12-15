@@ -135,7 +135,7 @@ describe('即刻落槌模式', () => {
 describe('高级策略', () => {
   it('未覆盖时跟随模式与会场，零加价可以单独保留', () => {
     expect(strategyDefaults({ mode: 'red' })).toEqual({
-      defense_bid: 510000, heart_bonus: 250000, wave_bonus: 990000, protect_red_min: 500000,
+      defense_bid: 600000, heart_bonus: 250000, wave_bonus: 990000, protect_red_min: 500000,
     })
     expect(strategyDefaults({ mode: 'profit', venue: '珊瑚场' })).toMatchObject({
       defense_bid: 180000, heart_bonus: 150000, wave_bonus: 600000,

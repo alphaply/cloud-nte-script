@@ -26,14 +26,30 @@ class Risk:
     heart: int
     wave: int
     late_discount: int
+    heart_floor: int
+    wave_floor: int
 
 
 RISKS = {
     "profit": Risk(
-        (450_000, 180_000), (0, 2, 4, 7, 12), (95, 94, 85, 75, 50, 32), 150_000, 600_000, 200_000
+        (450_000, 180_000),
+        (0, 2, 4, 7, 12),
+        (95, 94, 85, 75, 50, 32),
+        150_000,
+        600_000,
+        200_000,
+        95,
+        60,
     ),
     "red": Risk(
-        (510_000, 220_000), (0, 2, 4, 8, 14), (108, 103, 90, 80, 55, 35), 250_000, 990_000, 0
+        (600_000, 220_000),
+        (0, 2, 4, 8, 14),
+        (108, 103, 90, 80, 55, 35),
+        250_000,
+        990_000,
+        0,
+        103,
+        70,
     ),
 }
 HALL_MARGIN = {"珊瑚场": 280_000, "真珠场": 700_000}
@@ -42,7 +58,7 @@ HALL_MARGIN = {"珊瑚场": 280_000, "真珠场": 700_000}
 def ruleset_for(settings):
     if settings.mode not in LIVE_MODES:
         return "fixed-2"
-    return "pearl-6" if settings.hall == "真珠场" else "coral-3"
+    return "pearl-7" if settings.hall == "真珠场" else "coral-4"
 
 
 def stop_reason(
@@ -176,14 +192,14 @@ def fixed_offer(
         or any((t.get("estimate") or 0) >= 1_000_000 for t in previous)
         or (settings.helper == "哈尼娅" and (rd >= 2 or reds or estimate >= 500_000))
     )
-    # Only compensate a shallow reveal. Count origins, not occupied cells.
-    value = estimate
-    if not large:
-        depth = min(10, (reds or 0) + (gold or 0)) * 50_000
-        value = HALL_MARGIN[settings.hall] + max(estimate, depth)
+    # Fade the hidden value more slowly than the observed estimate rises.
+    margin = HALL_MARGIN[settings.hall]
+    span = 1_500_000 if pearl else 600_000
+    remaining = min(span, max(0, 1_000_000 + span - estimate))
+    depth = min(10, (reds or 0) + (gold or 0)) * 50_000
+    value = max(estimate, depth) + margin * remaining // span
     rival = previous_rival(history, board.field, rd)
-    if pearl and 3 <= rd <= 5 and not large and rival is not None:
-        # Only a complete, verified previous reveal can move the compensation.
+    if pearl and 2 <= rd <= 5 and rival is not None:
         second = sorted(history[-1]["rivals"].values())[1]
         sparse = reds is not None and gold is not None and reds + gold <= 1
         if (
@@ -194,8 +210,11 @@ def fixed_offer(
             and (second == 0 or (sparse and rival < 1_000_000))
         ):
             value -= risk.late_discount
-        elif (reds or gold) and rival >= 800_000 and second >= 500_000:
-            value = max(value, 1_050_000)
+        if (reds or gold) and second >= 700_000:
+            inferred = min(3_000_000 if reds else 1_800_000, second * 115 // 100)
+            if inferred > value:
+                value = inferred
+                decisive = True
     dark = board.field == "天黑了"
     raise_pct = risk.raises[min(rd, 5) - 1]
     costs = HALLS[settings.hall].entry_fee + instruments
@@ -212,7 +231,8 @@ def fixed_offer(
     if not decisive:
         base = settings.defense_bid or risk.defense[0 if pearl else 1]
         cap = base * (100 + raise_pct) * discount // 10_000 + bonus - costs
-        safe = (650_000 if pearl else 260_000) - costs
+        safe = (750_000 if settings.mode == "red" else 650_000) if pearl else 260_000
+        safe -= costs
         if hold and cap < hold <= safe:
             cap = min(safe, hold + 111)
         ceiling = max(0, min(cap, available))
@@ -224,12 +244,19 @@ def fixed_offer(
     if dark and previous and previous[-1].get("round_no") == rd - 1:
         if previous[-1].get("rank") in (3, 4) and (known or large):
             raise_pct += 5
-    ratio = risk.ratios[tier(value)]
-    gross = value * ratio * (100 + raise_pct) * discount // 1_000_000
+    band = tier(value)
+    ratio = risk.ratios[band]
     if "永恒之心" in known:
+        ratio = max(ratio, risk.heart_floor)
         bonus += risk.heart if settings.heart_bonus is None else settings.heart_bonus
     if "碧波天垂" in known:
+        ratio = max(ratio, risk.wave_floor)
         bonus += risk.wave if settings.wave_bonus is None else settings.wave_bonus
+    # Avoid a second downward step as the tapered valuation crosses 1M/2M.
+    weighted = value * ratio
+    if band in (1, 2):
+        weighted = max(weighted, band * 1_000_000 * risk.ratios[band - 1])
+    gross = weighted * (100 + raise_pct) * discount // 1_000_000
     ceiling = max(0, min(available, gross + bonus - costs))
     if rd == 6:
         own = history[-1].get("bid") if history else None
@@ -244,7 +271,7 @@ def fixed_offer(
         strong = pearl and (
             known or large or (estimate >= 500_000 and (reds or 0) + (gold or 0) >= 4)
         )
-        aggressive = strong and settings.bid_aggressiveness == "aggressive"
+        aggressive = bool(known) or (strong and settings.bid_aggressiveness == "aggressive")
         buffer = 108 if aggressive else 104
         target = winning_threshold(rd, rival * buffer // 100 if rd == 5 else rival)
         if target <= ceiling:
@@ -254,7 +281,7 @@ def fixed_offer(
         elif hold and hold <= ceiling:
             # R4 has the narrowest margin before the final highest-bid round.
             # Absorb a larger rival increase only within the original valuation.
-            if strong:
+            if strong or known:
                 growth = (115 if rd == 4 else 110) if aggressive else 105
                 divisor = MULTIPLIERS[rd - 1] * 10
                 hold = min(ceiling, (rival * growth + divisor - 1) // divisor)

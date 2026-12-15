@@ -205,7 +205,7 @@ async def fill_price(controls, read, board, pair, value, *, compact=False, repri
             == (board.round_no, board.assets, board.seat_no),
             f"竞价键盘、席位或回合未核对。{screen.reason}",
         )
-        if screen.estimate != board.estimate:
+        if screen.estimate is not None and screen.estimate != board.estimate:
             # A helper may reveal more while opening the empty keypad. The
             # verified pair already includes the new estimate. No reopening,
             # retyping or submission is needed to update an uncommitted quote.
@@ -215,7 +215,6 @@ async def fill_price(controls, read, board, pair, value, *, compact=False, repri
                 and not repriced
                 and screen.phase == phase == "cleared"
                 and screen.entered is None
-                and screen.estimate is not None
                 and screen.estimate > board.estimate,
                 "估价在输入期间变化，未提交旧报价",
             )

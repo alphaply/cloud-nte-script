@@ -167,6 +167,8 @@ const props = defineProps<{
 }>()
 const data = ref<Data>()
 function strategyLabel(ruleset?: string) {
+  if (ruleset === 'pearl-7') return '真珠场统一 7'
+  if (ruleset === 'coral-4') return '珊瑚场统一 4'
   if (ruleset === 'pearl-6') return '真珠场统一 6'
   if (ruleset === 'pearl-5') return '真珠场统一 5'
   if (ruleset === 'pearl-4') return '真珠场统一 4'

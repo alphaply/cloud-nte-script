@@ -51,7 +51,7 @@ export type AuctionSettings = {
 export function strategyDefaults(settings: AuctionSettings) {
   const red = settings.mode === 'red'
   return {
-    defense_bid: settings.venue === '珊瑚场' ? (red ? 220000 : 180000) : (red ? 510000 : 450000),
+    defense_bid: settings.venue === '珊瑚场' ? (red ? 220000 : 180000) : (red ? 600000 : 450000),
     heart_bonus: red ? 250000 : 150000,
     wave_bonus: red ? 990000 : 600000,
     protect_red_min: 500000,

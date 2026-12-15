@@ -20,7 +20,7 @@ SETTLEMENT = re.compile(
     r"结算|竞拍结束|实际价值|出售价值|奖励金获取|成交价|流拍|跳过动画|退出\(\d+[s秒]\)"
 )
 BLOCKED = re.compile(
-    r"断开连接|连接中断|网络异常|重新连接|正在重连|已断线|确认购买|确认兑换|确认出售|确认放弃"
+    r"断开连接|连接中断|网络断开|网络异常|重新连接|正在重连|已断线|确认购买|确认兑换|确认出售|确认放弃"
 )
 ROUND = re.compile(r"第([1-6一二三四五六])(?:回合|轮)")
 TIMER = re.compile(r"(?:倒计时|剩余时间):?([0-9]{1,3})(?:s|秒)")
@@ -504,8 +504,6 @@ def _cn_board(hits, words, seat_no):
         if not seconds:
             return Screen("expired", "计时归零，禁止补交", round_no=number)
         return Screen("waiting", "右下角出价按钮不可见，不沿用输入框金额", **info)
-    if estimate is None:
-        return Screen("unknown", "估价缺失、错位或有歧义")
     if keypad_visible(hits):
         if not (
             unique_hit(hits, (0.60, 0.56, 0.17, 0.045), "请输入你愿意出的价格")
@@ -526,6 +524,8 @@ def _cn_board(hits, words, seat_no):
         if not entered or entered > assets:
             return Screen("unknown", "输入金额缺失、越界或有歧义")
         return Screen("editing", "已读到输入框金额，未确认提交", entered=entered, **info)
+    if estimate is None:
+        return Screen("unknown", "估价缺失、错位或有歧义")
     if not (
         unique_hit(hits, (0.69, 0.90, 0.13, 0.065), "放弃")
         and unique_hit(hits, (0.15, 0.90, 0.12, 0.065), "仪器")
@@ -744,10 +744,12 @@ def classify_pair(first: Sample, second: Sample) -> Screen:
         # the badge. Preserve the waiting state, never certify one visible
         # row. The fast watcher must still collect a new pair of full prices.
         current = replace(current, phase="waiting", reason=previous.reason, displayed_bid=None)
+    # The keypad also dims the estimate. Only a complete pair can reprice.
     # The short dark receipt crop deliberately excludes the estimate. A
     # matching full-screen rank can still verify that bid, never a future price.
     if (
-        current.phase == previous.phase == "ranked"
+        current.phase == previous.phase
+        and current.phase in {"ranked", "editing", "cleared"}
         and previous.estimate != current.estimate
         and None in (previous.estimate, current.estimate)
     ):
