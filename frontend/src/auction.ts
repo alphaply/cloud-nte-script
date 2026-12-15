@@ -43,6 +43,7 @@ export type AuctionSettings = {
   red_policy?: RedPolicy
   red_sell_below?: number
   clean_full_warehouse?: boolean
+  warehouse_clean_every?: number | null
   warehouse_min_free?: number
   red_target?: number | null
   spend_limit?: number | null
@@ -82,6 +83,7 @@ export function changeRedPolicy(previous: AuctionSettings, red_policy: RedPolicy
   else {
     delete next.clean_full_warehouse
     delete next.warehouse_min_free
+    delete next.warehouse_clean_every
   }
   if (red_policy === 'sell_all') {
     next.red_target = null
@@ -131,6 +133,7 @@ export function changeAuctionMode(mode: string, previous?: AuctionSettings): Auc
           : previous?.red_policy ?? 'protect',
       red_sell_below: (switching && previous?.red_sell_below) || defaultSellBelow,
       clean_full_warehouse: switching && previous?.red_policy === 'keep_all' && previous.clean_full_warehouse === true,
+      warehouse_clean_every: switching && previous?.red_policy === 'keep_all' && previous.clean_full_warehouse ? previous.warehouse_clean_every : undefined,
       warehouse_min_free: switching && previous?.red_policy === 'keep_all' && previous.clean_full_warehouse ? previous.warehouse_min_free ?? 1 : 1,
       red_target: switching ? previous?.red_target : null,
     })
@@ -168,6 +171,8 @@ export function auctionSummary(settings?: AuctionSettings) {
       parts.push('留红门槛 ' + settings.protect_red_min.toLocaleString('zh-CN'))
     parts.push(redPolicyLabel(settings.red_policy ?? 'protect', threshold, settings.warehouse_min_free))
   }
+  if (paid && settings.clean_full_warehouse && settings.warehouse_clean_every)
+    parts.push(`每 ${settings.warehouse_clean_every} 局清理全部低价红品`)
   if (settings.red_target) parts.push('获得 ' + settings.red_target + ' 件红品')
   if (settings.balance_floor != null)
     parts.push('余额 ≤ ' + settings.balance_floor.toLocaleString('zh-CN'))

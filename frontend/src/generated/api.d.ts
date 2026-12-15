@@ -1402,6 +1402,8 @@ export interface components {
              * @default false
              */
             clean_full_warehouse: boolean;
+            /** Warehouse Clean Every */
+            warehouse_clean_every?: number | null;
             /**
              * Warehouse Min Free
              * @default 1

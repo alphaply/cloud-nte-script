@@ -11,7 +11,7 @@ from cloud_nte.web.api import create_app
 
 def test_authentication_and_cross_origin_rejection(app, settings):
     with TestClient(app) as client:
-        assert client.get("/api/v1/health").status_code == 200
+        assert client.get("/api/v1/health").json()["build_sha"] == settings.build_sha
         assert client.get("/api/v1/accounts").status_code == 401
         token = (settings.data_dir / "admin-token").read_text()
         assert (

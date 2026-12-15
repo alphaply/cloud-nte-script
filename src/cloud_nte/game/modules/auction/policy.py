@@ -58,7 +58,9 @@ HALL_MARGIN = {"珊瑚场": 280_000, "真珠场": 700_000}
 def ruleset_for(settings):
     if settings.mode not in LIVE_MODES:
         return "fixed-2"
-    return "pearl-7" if settings.hall == "真珠场" else "coral-4"
+    if settings.hall == "真珠场":
+        return "pearl-8" if settings.mode == "red" else "pearl-7"
+    return "coral-4"
 
 
 def stop_reason(
@@ -219,6 +221,25 @@ def fixed_offer(
     raise_pct = risk.raises[min(rd, 5) - 1]
     costs = HALLS[settings.hall].entry_fee + instruments
     available = min(MAX_AMOUNT, spendable(settings, board.assets, spent))
+    # In the last two regular rounds a single cheap red needs sustained
+    # seven-figure competition before we risk a seven-figure payment.
+    weak_red = (
+        pearl
+        and settings.mode == "red"
+        and not known
+        and rd >= 4
+        and reds == 1
+        and estimate < 500_000
+        and previous
+        and previous[-1].get("round_no") == rd - 1
+        and previous[-1].get("visible_red") == 1
+    )
+    if weak_red and not all(
+        previous_rival(history[:end], board.field, turn)
+        and sorted(history[end - 1]["rivals"].values())[1] >= 1_000_000
+        for end, turn in ((len(history), rd), (len(history) - 1, rd - 1))
+    ):
+        available = min(available, 999_999)
     bonus = 0
     if board.field in ("金色加倍", "加倍!!!", "加倍！！！"):
         bonus = 450_000 if pearl else 250_000

@@ -140,7 +140,7 @@ def previous(rd, rival, **extra):
 
 @pytest.mark.parametrize("mode,base,coral", [("profit", 450000, 180000), ("red", 600000, 220000)])
 def test_opening_defense_and_verified_hold(mode, base, coral):
-    assert ruleset_for(AuctionConfig(mode=mode)) == "pearl-7"
+    assert ruleset_for(AuctionConfig(mode=mode)) == ("pearl-8" if mode == "red" else "pearl-7")
     assert ruleset_for(paid(mode=mode)) == "coral-4"
     options = dict(mode=mode, assistant="小吱")
     assert pearl(**options).amount == base - 20000
@@ -1007,8 +1007,9 @@ def test_aggressive_only_raises_strong_verified_pearl_bids(rd, rival):
         assert 0 <= offer.amount <= offer.ceiling <= min(limit - 20_000, 40_000_000 - floor)
 
 
+@pytest.mark.parametrize("every", [None, 1, 3])
 async def test_storage_toast_after_loss_schedules_one_check_on_next_stable_lobby(
-    tmp_path, monkeypatch
+    tmp_path, monkeypatch, every
 ):
     from cloud_nte.game.modules.auction import session
 
@@ -1033,19 +1034,48 @@ async def test_storage_toast_after_loss_schedules_one_check_on_next_stable_lobby
     )
     checks = []
 
-    async def check_storage(current, index, hall, pair):
+    async def check_storage(current, index, hall, pair, *, periodic=False):
         assert hall.phase == "lobby" and hall.assets == 1_200_000
         assert not any("自动出售" in h.text for sample in pair for h in sample.hits)
-        checks.append(index)
+        checks.append(-index if periodic else index)
         return hall, pair
 
     monkeypatch.setattr(session, "ensure_space", check_storage)
     settings = paid(
-        max_matches=3, red_policy="keep_all", clean_full_warehouse=True, defense_bid=10000
+        max_matches=3,
+        red_policy="keep_all",
+        clean_full_warehouse=True,
+        defense_bid=10000,
+        warehouse_clean_every=every,
     )
     result = await run_session(game, settings)
     assert result.details["matches"] == 3
-    assert checks == [1, 2]
+    assert checks == {None: [1, 2], 1: [1, -1, -2, -3], 3: [1, 2, -3]}[every]
+    updates = [
+        c.args[0]
+        for c in game.ctx.emit.call_args_list
+        if "阶段性汇报" in c.args[0].get("message", "")
+    ]
+    assert len(updates) == 3 and "3/3 局" in updates[-1]["message"]
+    final = updates[-1]["details"]
+    assert final["remaining_seconds"] == final["win_rate"] == final["won_matches"] == 0
+    assert final["cumulative_net_income"] == final["cumulative_cash_change"] == 0
+
+
+def test_weak_single_red_requires_two_high_consensus_rounds():
+    history = [
+        dict(round_no=n, verified=True, visible_red=1, rivals={"1": 1000000, "2": 1500000, "3": 0})
+        for n in (2, 3)
+    ]
+    opts = dict(mode="red", history=history, estimate=420539)
+    assert pearl(4, reds=1, **opts).ceiling > 1000000
+    history[0]["rivals"]["1"] -= 1
+    assert pearl(4, reds=1, **opts).ceiling == 999999
+    assert pearl(4, reds=1, balance_floor=39950000, **opts).ceiling == 50000
+    assert pearl(4, reds=2, **opts).ceiling > 1000000
+    assert pearl(4, reds=1, **dict(opts, estimate=500000)).ceiling > 1000000
+    history[-1]["visible_red"] = 0
+    assert pearl(4, reds=1, **opts).ceiling > 1000000
 
 
 @pytest.mark.parametrize("venue", ["真珠场", "珊瑚场"])

@@ -173,6 +173,19 @@ async def _scan_pair(session, *, retry=True):
     while True:
         frames, pair = await _capture(session, scan=True, floor=floor)
         counts = tuple(s.video_frames for s in pair)
+        if (
+            counts[0] == counts[1]
+            and pair[0].digest == pair[1].digest
+            and counts[0] > session.controls.last_input
+        ):
+            try:
+                session.controls.accept_static_scan(pair)
+            except TaskError as error:
+                raise _UnsafeScan(error.code, f"{error.message}，帧 {counts}") from error
+            session.report(
+                f"仓库静态只读，视频帧持平 {counts}，采样间隔 {pair[1].captured_at - pair[0].captured_at:.3f} 秒，复读 {int(bool(floor))}"
+            )
+            return frames, pair, bool(floor)
         if not session.controls.stalled(pair, floor):
             try:
                 session.controls.accept(pair)
@@ -216,7 +229,7 @@ async def _page(
         marks = [thumb(f, warehouse=True) for f in frames]
         if scan:
             reason = f"滑块 {marks}，画面重复 {pair[0].digest == pair[1].digest}"
-        if marks[0] and marks[0] == marks[1] and pair[0].digest != pair[1].digest:
+        if marks[0] and marks[0] == marks[1] and (scan or pair[0].digest != pair[1].digest):
             if check_organize:
                 label, score = await asyncio.to_thread(
                     read_crop, frames[-1], session.game.vision, ORGANIZE_LABEL, canonical=True
@@ -300,7 +313,7 @@ async def _top(session, page):
     require(False, "未能核实仓库首屏")
 
 
-async def _inventory(session, page):
+async def _inventory(session, page, *, periodic=False):
     require(page.marker[0] <= 9, "仓库未在首屏，暂停匹配")
     reserve = session.settings.warehouse_min_free
     layout = page.grids
@@ -316,11 +329,14 @@ async def _inventory(session, page):
                 )
                 await asyncio.to_thread(cv2.imwrite, str(path), grid)
         least, most = space_range(layout)
-        if least >= reserve:
+        if not periodic and least >= reserve:
             session.report(f"已核实至少 {least} 个空格，预留 {reserve} 格，无需出售")
             return None, page
         if page.marker[1] >= 268:
             require(_complete_layout(layout, page.marker), "未核实全部仓位，暂停匹配")
+            if periodic:
+                session.report(f"定期清理已核实全部仓位，剩余 {least} 至 {most} 格")
+                return layout, page
             require(most < reserve, "仓位识别存在歧义，无法核实是否需要清理")
             session.report(f"已核实全部仓位，剩余 {least} 至 {most} 格，低于预留 {reserve} 格")
             return layout, page
@@ -397,8 +413,10 @@ def _same_images(old, new):
     )
 
 
-async def _cheapest(session, layout, page, threshold, cache):
+async def _cheapest(session, layout, page, threshold, cache, *, periodic=False):
     tiles = candidate_tiles(layout)
+    if periodic and tiles and not tiles[0]:
+        return None
     require(tiles and tiles[0], "仓位不足但未明确识别可处理的红品，暂停匹配")
     origins, blocked = tiles
     # Rebuild from the current verified grid. A cache hit only saves a detail
@@ -438,6 +456,8 @@ async def _cheapest(session, layout, page, threshold, cache):
         for origin, (size, _, detail) in cache.items()
         if eligible(detail, size, threshold)
     ]
+    if periodic and not pending and not candidates:
+        return None
     require(not pending and candidates, "未核清所有候选或没有低于门槛的红品，暂停匹配")
     price, origin, name = min(candidates)
     for _ in range(12):
@@ -515,10 +535,19 @@ async def _sell(session, index, point, detail, before):
     return page
 
 
-async def ensure_space(session, index, hall, pair, *, inspect_only=False):
+async def ensure_space(session, index, hall, pair, *, inspect_only=False, periodic=False):
     settings = session.settings
     require(
         settings.clean_full_warehouse
+        and (
+            not periodic
+            or (
+                not inspect_only
+                and settings.warehouse_clean_every
+                and index > 0
+                and index % settings.warehouse_clean_every == 0
+            )
+        )
         and settings.red_policy == "keep_all"
         and settings.mode in ("profit", "red")
         and hall.phase == "lobby",
@@ -533,9 +562,9 @@ async def ensure_space(session, index, hall, pair, *, inspect_only=False):
             await session.controls.tap(*ORGANIZE_ICON, deliberate=True, settle=1.25)
             await session.controls.leave_card()
             page = await _page(session, scan=True)
-        layout, page = await _inventory(session, await _top(session, page))
+        layout, page = await _inventory(session, await _top(session, page), periodic=periodic)
     except TaskError as error:
-        if error.code != "auction_unconfirmed" or isinstance(error, _UnsafeScan):
+        if periodic or error.code != "auction_unconfirmed" or isinstance(error, _UnsafeScan):
             raise
         session.report(f"仓位扫描警告，跳过本次清理。{error.message}")
         # Never close an unknown panel or act on stale coordinates.
@@ -551,17 +580,42 @@ async def ensure_space(session, index, hall, pair, *, inspect_only=False):
     def close_sale(transaction, totals):
         ordinal, (name, price) = transaction
         session.book.close_item(ordinal, totals.assets, totals.stock, totals.exhibit, name, price)
-        session.report(f"仓库已出售 {name} +{price:,}，仓库回款单独核算")
+        session.warehouse_credit = getattr(session, "warehouse_credit", 0) + price
+        session.report(
+            f"仓库已出售 {name} +{price:,}，仓库回款单独核算",
+            warehouse_credit=price,
+            item=name,
+            periodic=periodic,
+            ordinal=-ordinal,
+        )
 
     while layout and not inspect_only:
         require(0 < index <= 999, "仓库清理局号超出范围")
         require(
-            sequence < settings.warehouse_min_free and _time_left(session),
+            sequence < (ROWS * COLUMNS if periodic else settings.warehouse_min_free)
+            and _time_left(session),
             "仓位仍然不足或时间不足，停止清理",
         )
         free, _ = space_range(layout)
-        point, detail = await _cheapest(session, layout, page, settings.red_sell_below, cache)
-        sale_index = index + 1000 * sequence
+        choice = await _cheapest(
+            session, layout, page, settings.red_sell_below, cache, periodic=periodic
+        )
+        if periodic and choice is None:
+            require(free >= settings.warehouse_min_free, "无可售低价红品且预留空格不足")
+            page = await _page(session, expected)
+            require(
+                page.totals.assets == (expected.assets if expected else hall.assets),
+                "仓库与大厅余额不符",
+            )
+            session.report(
+                f"第 {index} 局定期清理结束，共售出 {sequence} 件，回款 {page.totals.assets - hall.assets:,}",
+                warehouse_sales=sequence,
+                warehouse_credit=page.totals.assets - hall.assets,
+            )
+            break
+        point, detail = choice
+        # Disjoint from pre-match cleanup, including when the interval is one.
+        sale_index = index + 1000 * (sequence + (ROWS * COLUMNS if periodic else 0))
         # A scan never supplies accounting evidence. Read all three totals
         # immediately before opening the selected item and again after sale.
         before = (await _page(session, expected)).totals
@@ -573,7 +627,7 @@ async def ensure_space(session, index, hall, pair, *, inspect_only=False):
         sequence += 1
         expected = page.totals
         # Never re-use the previous layout, even if the scrollbar hasn't moved.
-        layout, page = await _inventory(session, await _top(session, page))
+        layout, page = await _inventory(session, await _top(session, page), periodic=periodic)
         if page.totals is None:
             page = await _page(session, expected)
         require(page.totals == expected, "清点期间资产发生变化，保留待核账")

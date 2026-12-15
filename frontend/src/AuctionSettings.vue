@@ -57,7 +57,10 @@ const limits: {
 ]
 function toggleWarehouse(enabled: boolean) {
   config.value.clean_full_warehouse = enabled
-  if (!enabled) config.value.warehouse_min_free = 1
+  if (!enabled) {
+    config.value.warehouse_min_free = 1
+    delete config.value.warehouse_clean_every
+  }
 }
 
 function toggleLimit(key: LimitKey, value: number | null) {
@@ -149,6 +152,19 @@ function toggleLimit(key: LimitKey, value: number | null) {
             @update:checked="toggleWarehouse"
           >仓位不足时出售低价红品（含旧库存）</NCheckbox>
           <template v-if="config.clean_full_warehouse">
+            <NCheckbox
+              :checked="config.warehouse_clean_every != null"
+              @update:checked="(on) => (config.warehouse_clean_every = on ? 20 : null)"
+            >定期卖出全部可售低价红品（含旧库存）</NCheckbox>
+            <label v-if="config.warehouse_clean_every != null">清理间隔
+              <NInputNumber
+                :value="config.warehouse_clean_every"
+                :min="1" :max="999" :precision="0"
+                @update:value="(value) => (config.warehouse_clean_every = value ?? 20)"
+              >
+                <template #suffix>局</template>
+              </NInputNumber>
+            </label>
             <label>预留空格
               <NInputNumber
                 :value="config.warehouse_min_free ?? 1"
@@ -174,7 +190,7 @@ function toggleLimit(key: LimitKey, value: number | null) {
               </NInputNumber>
             </label>
             <p class="note">
-              进仓后先一键整理一次，空位足够就直接退出。预留 1 格时仅在满仓后出售一件。调高后，空位不足时在仓内从最低价开始逐件复核出售，达到预留格数就停止。
+              进仓后先一键整理一次。定期清理在本次任务每满指定局数后执行，含最后一局，空位充足也会出售。其余时间空位足够就直接退出。预留 1 格时仅在满仓后出售一件。调高后，空位不足时在仓内从最低价开始逐件复核出售，达到预留格数就停止。
               只卖单价严格低于门槛的普通红品，包括旧库存。
               出售无法撤回。保护永恒之心、碧波天垂、锁定品和展柜物品。核对不清时暂停。
             </p>

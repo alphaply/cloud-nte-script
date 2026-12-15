@@ -92,6 +92,9 @@ class AuctionConfig(StrictModel):
     red_policy: Literal["protect", "keep_all", "sell_all"] = "protect"
     red_sell_below: int = Field(default=DEFAULT_RED_SELL_BELOW, strict=True, ge=1, le=MAX_AMOUNT)
     clean_full_warehouse: bool = Field(default=False, strict=True)
+    warehouse_clean_every: int | None = Field(
+        default=None, strict=True, ge=1, le=999, exclude_if=_unset
+    )
     warehouse_min_free: int = Field(default=1, strict=True, ge=1, le=100)
     red_target: int | None = Field(default=None, strict=True, ge=1, le=9999)
     balance_floor: int | None = Field(default=None, strict=True, ge=0, le=MAX_AMOUNT)
@@ -121,6 +124,8 @@ class AuctionConfig(StrictModel):
             raise ValueError("免费分红不允许设置正数预算")
         if self.mode in LEGACY_MODES and (self.spend_limit or 0) < 1000:
             raise ValueError("本次竞价的累计支出上限至少为 1000 金贝铢")
+        if self.warehouse_clean_every is not None and not self.clean_full_warehouse:
+            raise ValueError("定期清理需启用仓库清理")
         if self.warehouse_min_free > 1 and not self.clean_full_warehouse:
             raise ValueError("只有启用仓库清理才能预留仓位")
         if self.clean_full_warehouse and (

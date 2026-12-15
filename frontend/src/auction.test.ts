@@ -2,6 +2,15 @@ import { describe, expect, it } from 'vitest'
 import { auctionModes, newAuctionSettings, auctionSummary, biddingHelper, changeAuctionMode, changeRedPolicy, redPolicyLabel, strategyDefaults } from './auction'
 
 describe('即刻落槌模式', () => {
+  it('清理间隔仅在启用仓库清理的付费留红模式间保留', () => {
+    const preset = { ...changeAuctionMode('red'), clean_full_warehouse: true, warehouse_clean_every: 20 }
+    expect(auctionSummary(preset)).toContain('每 20 局清理全部低价红品')
+    expect(changeAuctionMode('profit', preset).warehouse_clean_every).toBe(20)
+    expect(changeAuctionMode('dividend', preset).warehouse_clean_every).toBeUndefined()
+    expect(changeRedPolicy(preset, 'protect').warehouse_clean_every).toBeUndefined()
+    expect(changeAuctionMode('profit', { ...preset, clean_full_warehouse: false }).warehouse_clean_every).toBeUndefined()
+  })
+
   it('新增默认免费分红，已有未启用配置不会被打开或保存操作自动启用', () => {
     expect(auctionModes.map(m => m.value)).toEqual(['dividend', 'profit', 'red'])
     const legacy = { mode: 'observe', spend_limit: 7500000 }

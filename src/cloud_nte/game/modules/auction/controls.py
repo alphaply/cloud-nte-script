@@ -36,6 +36,7 @@ class Controls:
         self.game = game
         self.last_input = 0
         self.frame_rechecks = 0
+        self.static_scan = False
         self.last_sample = None
 
     def stalled(self, pair, discarded=0):
@@ -65,6 +66,30 @@ class Controls:
             "视频未连续推进，停止操作",
         )
         self.last_sample = b
+        self.static_scan = False
+
+    def accept_static_scan(self, pair):
+        """Only for a read-only warehouse view. Inputs still need a later video frame."""
+        a, b = pair
+        previous = self.last_sample
+        require(
+            self.last_input < a.video_frames == b.video_frames
+            and a.digest == b.digest
+            and a.captured_at < b.captured_at
+            and (
+                not previous
+                or (
+                    previous.captured_at < a.captured_at
+                    and (
+                        previous.video_frames < a.video_frames
+                        or (previous.video_frames == a.video_frames and previous.digest == a.digest)
+                    )
+                )
+            ),
+            "仓库静态视频帧未核实",
+        )
+        self.last_sample = b
+        self.static_scan = True
 
     async def tap(self, x, y, *, deadline=None, settle=0.8, deliberate=False, digit=False):
         last = self.last_sample
@@ -81,7 +106,10 @@ class Controls:
                 # A fast control read can finish within the same video frame.
                 # Poll only an equal counter, before the single input. A reset,
                 # expired panel or failed account check must never be retried.
-                for delay in (0.06, 0.10, 0.16, 0.22):
+                delays = (0.06, 0.10, 0.16, 0.22)
+                if self.static_scan:
+                    delays += (0.4, 0.6, 0.8, 1.0)
+                for delay in delays:
                     if digit or not video or video[1] != floor:
                         break
                     if time.monotonic() + delay + (0.55 if deliberate else 0.2) >= cutoff:

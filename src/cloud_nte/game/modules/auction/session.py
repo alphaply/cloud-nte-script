@@ -77,6 +77,8 @@ class AuctionSession:
         self.receipts = []
         self.spent = 0
         self.warehouse_credit = 0
+        self.started = time.monotonic()
+        self.wins = self.match_cash = self.income = 0
         self.storage_notice = False
         self.submitted = False
         self.pending = 0
@@ -1066,6 +1068,7 @@ class AuctionSession:
             "visible_red": final_red,
             "red_total": sale.get("red_total"),
             "clean_full_warehouse": self.settings.clean_full_warehouse,
+            "warehouse_clean_every": self.settings.warehouse_clean_every,
             "warehouse_min_free": self.settings.warehouse_min_free
             if self.settings.clean_full_warehouse
             else None,
@@ -1110,8 +1113,35 @@ class AuctionSession:
         retained = f"获得红品 {red} 件" if red is not None else "留红件数未核实"
         if red is None and receipt["red_minimum"]:
             retained = f"至少留红 {receipt['red_minimum']} 件，未核实总数"
+        self.wins += int(bool(price))
+        self.match_cash += cash
+        self.income += receipt["net_income"]
+        matches = len(self.receipts)
+        limit = self.settings.max_matches if self.settings.run_by == "matches" else None
+        elapsed = time.monotonic() - self.started
+        average = elapsed / matches
+        remaining = max(0, limit - matches) * average if limit else None
+        progress = f"{matches}/{limit}" if limit else str(matches)
+        eta = f"，预计剩余 {remaining:.0f} 秒" if limit else ""
+        rate = self.wins / matches
+        total_cash = self.match_cash + self.warehouse_credit
+        credit = f"（含清仓 +{self.warehouse_credit:,}）" if self.warehouse_credit else ""
+        # Reuse the settlement event. No extra reads, writes or history scans.
         self.report(
-            f"第 {index} 局 · {'中标' if price else '未中标'} · 余额 {cash:+,} · {retained}",
+            f"第 {index} 局 · {'中标' if price else '未中标'} · 余额 {cash:+,} · {retained}｜"
+            f"阶段性汇报 {progress} 局，耗时 {elapsed:.0f} 秒，均局 {average:.1f} 秒{eta} · "
+            f"中标 {self.wins} 局（{rate:.1%}），核实留红 {self.reds} 件 · "
+            f"余额 {hall.assets:,}，累计现金 {total_cash:+,}{credit}，经济净收益 {self.income:+,}",
+            match_limit=limit,
+            elapsed_seconds=round(elapsed, 3),
+            average_seconds=round(average, 3),
+            remaining_seconds=round(remaining, 3) if limit else None,
+            won_matches=self.wins,
+            win_rate=rate,
+            cumulative_reds=self.reds,
+            cumulative_cash_change=total_cash,
+            warehouse_credit=self.warehouse_credit,
+            cumulative_net_income=self.income,
             **{k: v for k, v in receipt.items() if k != "rounds"},
         )
         if self.log.debug:
@@ -1120,7 +1150,7 @@ class AuctionSession:
 
     async def run(self):
         require(self.paid or self.settings.mode in SEA_RATES, "未选择竞拍模式")
-        started = time.monotonic()
+        self.started = started = time.monotonic()
         hall, pair = await self.lobby()
         original, starting = hall.venue, hall.assets
         self.book.begin(retaining=self.paid and self.settings.red_policy != "sell_all")
@@ -1141,6 +1171,7 @@ class AuctionSession:
                 remaining=deadline - asyncio.get_running_loop().time() if deadline else None,
             )
 
+        cleaned_after = None
         for index in count(1):
             reason = stop_before(index)
             # Losing a lot or selling every item cannot have filled the warehouse.
@@ -1150,13 +1181,17 @@ class AuctionSession:
                 and (
                     self.storage_notice
                     or not self.receipts
-                    or self.receipts[-1]["inventory_value"] > 0
+                    or (cleaned_after != index - 1 and self.receipts[-1]["inventory_value"] > 0)
                 )
             ):
                 previous = hall.assets
+                credited = self.warehouse_credit
                 hall, pair = await ensure_space(self, index, hall, pair)
                 self.storage_notice = False
-                self.warehouse_credit += hall.assets - previous
+                require(
+                    self.warehouse_credit - credited == hall.assets - previous,
+                    "仓库回款与大厅余额不符",
+                )
                 reason = stop_before(index)
             if reason:
                 self.report(reason)
@@ -1184,6 +1219,19 @@ class AuctionSession:
                 reason = f"退厅额外回款 {credit:,} 已核账。{STORAGE_WARNING}"
                 self.report(reason, return_credit=credit)
                 break
+            every = self.settings.warehouse_clean_every
+            if every and index % every == 0:
+                self.report(f"第 {index} 局已核账，开始定期清理低价红品")
+                previous = hall.assets
+                credited = self.warehouse_credit
+                hall, pair = await ensure_space(self, index, hall, pair, periodic=True)
+                self.storage_notice = False
+                cleaned_after = index
+                require(
+                    self.warehouse_credit - credited == hall.assets - previous,
+                    "仓库回款与大厅余额不符",
+                )
+                self.receipts[-1]["periodic_warehouse_credit"] = hall.assets - previous
         if not self.receipts:
             return skip(
                 reason,
@@ -1240,7 +1288,10 @@ async def run_session(game, settings, *, grid_dir=None, inspect_hidden=False):
 
     def failure_details():
         details = dict(
-            matches=len(session.receipts), submitted=session.submitted, committed=session.pending
+            matches=len(session.receipts),
+            submitted=session.submitted,
+            committed=session.pending,
+            warehouse_credit=session.warehouse_credit,
         )
         if session.log.debug:
             details.update(history_file=session.log.path.name, receipts=session.receipts)

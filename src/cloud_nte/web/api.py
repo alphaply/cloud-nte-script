@@ -163,7 +163,7 @@ def create_app(settings: Settings | None = None, worker_target=None) -> FastAPI:
 
     @app.get("/api/v1/health")
     def health():
-        return {"status": "ok", "version": __version__}
+        return {"status": "ok", "version": __version__, "build_sha": settings.build_sha}
 
     @app.get("/api/v1/auth/status", response_model=AuthStatus, response_model_exclude_none=True)
     def auth_status(request: Request):

@@ -344,9 +344,10 @@ async def test_ambiguous_capacity_never_authorizes_a_sale(monkeypatch):
         await wh._inventory(s, p)
 
 
-@pytest.mark.parametrize("case", ["readonly", "normal", "stale", "changed"])
+@pytest.mark.parametrize("case", ["readonly", "normal", "stale", "changed", "periodic"])
 async def test_reserve_rechecks_capacity_after_each_independent_credit(tmp_path, monkeypatch, case):
     readonly = case == "readonly"
+    periodic = case == "periodic"
     amounts = [0, 51000, 133000]
     stocks = [wh.Stock(10000000 + n, 2000000 - n, 710000) for n in amounts]
     halls = [Screen("lobby", "", venue="真珠场", assets=x.assets) for x in stocks]
@@ -359,7 +360,9 @@ async def test_reserve_rechecks_capacity_after_each_independent_credit(tmp_path,
     ledger = book(tmp_path)
     ledger.begin()
     session = SimpleNamespace(
-        settings=enabled(warehouse_min_free=30),
+        settings=enabled(
+            warehouse_min_free=1 if periodic else 30, warehouse_clean_every=2 if periodic else None
+        ),
         controls=AsyncMock(),
         book=ledger,
         report=Mock(),
@@ -374,6 +377,7 @@ async def test_reserve_rechecks_capacity_after_each_independent_credit(tmp_path,
             side_effect=[pages[0]]
             if readonly
             else [pages[0], pages[0], pages[0], pages[1], pages[1], pages[2]]
+            + ([pages[2]] if periodic else [])
         ),
     )
     monkeypatch.setattr(
@@ -383,11 +387,13 @@ async def test_reserve_rechecks_capacity_after_each_independent_credit(tmp_path,
             side_effect=[
                 ((stock_grid(27),) * 2, pages[0]),
                 ((stock_grid(27 if case == "stale" else 29),) * 2, reread),
-                (None, pages[2]),
+                ((stock_grid(32),) * 2 if periodic else None, pages[2]),
             ]
         ),
     )
-    cheapest = AsyncMock(side_effect=[((0.8, 0.5), d) for d in choices])
+    cheapest = AsyncMock(
+        side_effect=[((0.8, 0.5), d) for d in choices] + ([None] if periodic else [])
+    )
     monkeypatch.setattr(wh, "_cheapest", cheapest)
     monkeypatch.setattr(wh, "_open", AsyncMock(side_effect=[(d, []) for d in choices]))
     monkeypatch.setattr(wh, "_capture", AsyncMock(return_value=([], [])))
@@ -401,15 +407,15 @@ async def test_reserve_rechecks_capacity_after_each_independent_credit(tmp_path,
             and result["warehouse_sales"]["credit"] == 0
         )
         return
-    assert (await wh.ensure_space(session, 2, halls[0], [], inspect_only=readonly))[0] == halls[
-        0 if readonly else 2
-    ]
+    assert (
+        await wh.ensure_space(session, 2, halls[0], [], inspect_only=readonly, periodic=periodic)
+    )[0] == halls[0 if readonly else 2]
     session.lobby.assert_awaited_once()
     assert [c.args[2] for c in session.controls.button.await_args_list].count("藏品仓库") == 1
     assert [c.args for c in session.controls.tap.await_args_list].count(wh.ORGANIZE_ICON) == int(
         not readonly
     )
-    assert cheapest.await_count == (0 if readonly else 2)
+    assert cheapest.await_count == (0 if readonly else 2 + periodic)
     result = account_analysis(ledger.path, "account", 0, time.time())
     assert not result["pending"] and result["summary"]["matches"] == 0
     assert result["warehouse_sales"]["credit"] == (0 if readonly else 133000)
@@ -617,4 +623,41 @@ async def test_stitch_rechecks_only_same_position_once(monkeypatch, case):
     else:
         reread.assert_awaited_once_with(s, scan=True, retry=False)
     assert stitch.call_count == (1 if case in ("moved", "used") else 2)
+    s.controls.tap.assert_not_awaited()
+
+
+@pytest.mark.parametrize("value", [0, -1, 1000, True, "20", 2.5])
+def test_periodic_config_requires_opt_in_and_strict_integer(value):
+    with pytest.raises(ValueError):
+        enabled(warehouse_clean_every=value)
+    with pytest.raises(ValueError):
+        AuctionConfig(mode="red", red_policy="keep_all", warehouse_clean_every=20)
+    assert enabled(warehouse_clean_every=999).warehouse_clean_every == 999
+
+
+@pytest.mark.parametrize("counts", [(11, 11), (11, 12)])
+async def test_static_scan_accepts_identical_pixels_only_for_read_only_pages(monkeypatch, counts):
+    session = scan_session(counts)
+    session.game.frame.side_effect = [
+        SimpleNamespace(video_frames=n, captured_at=i + 1, data=b"stationary")
+        for i, n in enumerate(counts)
+    ]
+    monkeypatch.setattr(wh, "thumb", lambda *args, **kwargs: (7, 54))
+    monkeypatch.setattr(wh, "_picture", lambda *_: stock_grid(0))
+    page = await wh._page(session, scan=True, retry=False)
+    assert page.counters == counts and page.totals is None
+    session.controls.tap.assert_not_awaited()
+    session.book.reserve_item.assert_not_called()
+
+
+async def test_periodic_scan_ignores_reserve_and_accepts_no_eligible_items(monkeypatch):
+    layout = (stock_grid(45),) * 2
+    start = wh.Page(None, (7, 54), tuple(g[:281] for g in layout))
+    end = wh.Page(None, (226, 274), tuple(g[-281:] for g in layout))
+    s = scan_session(())
+    monkeypatch.setattr(wh, "_scroll", AsyncMock(return_value=end))
+    monkeypatch.setattr(wh, "paired_stitch", lambda *args: layout)
+    assert await wh._inventory(s, start, periodic=True) == (layout, end)
+    monkeypatch.setattr(wh, "candidate_tiles", lambda *_: ([], set()))
+    assert await wh._cheapest(s, layout, end, 500000, {}, periodic=True) is None
     s.controls.tap.assert_not_awaited()
