@@ -678,6 +678,7 @@ async def test_paid_red_settlement_matches_only_local_sale_and_stops(
         *coral_steps(price),
         *[card(nonred if i else 0) for i in range(6)],
         *([card(sold - int(wrong))] if sell_all else []),
+        *([[hit("获得物品", 0.5, 0.435)]] if mode == "red" else []),
         [
             hit("获得物品", 0.5, 0.435),
             hit(f"{sold:,}", 0.5, 0.581),
@@ -701,6 +702,7 @@ async def test_paid_red_settlement_matches_only_local_sale_and_stops(
         assert not any(c.args == (860 / 960, 440 / 540) for c in game.tap.await_args_list)
         return
     result = await run_session(game, settings)
+    assert sum(c.args == (860 / 960, 440 / 540) for c in game.tap.await_args_list) == 1
     assert result.details["matches"] == 1 and result.details["red_acquired"] == retained
     assert result.details["won_matches"] == 1
     assert result.details["inventory_value"] == (0 if sell_all else red_value)

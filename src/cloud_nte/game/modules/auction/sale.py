@@ -6,7 +6,7 @@ from cloud_nte.game.common.visual import normalized_text
 from cloud_nte.game.modules.auction.evidence import board_grid, red_corners, visible_red
 from cloud_nte.game.modules.auction.ledger import require
 from cloud_nte.game.modules.auction.templates import TARGETS, target_icons
-from cloud_nte.game.modules.auction.vision import _number, unique_hit
+from cloud_nte.game.modules.auction.vision import BLOCKED, _number, amount, unique_hit
 
 SELECTORS = (681, 728, 776, 823, 871, 918)
 SELL = (0.865, 0.822, 0.061, 0.051)
@@ -270,6 +270,47 @@ async def verify_sold_card(session, end, sold):
     require(False, "出售后未能核对本局余额和筛选，不再出售")
 
 
+async def verify_sale_popup(session, sold):
+    """Read only after the single sale click. Never combine partial pairs."""
+    box = (0.45, 0.55, 0.11, 0.066)
+    for attempt in range(2):
+        screen, pair = await session.read(retries=iter(()))
+        require(len(pair) == 2, "出售回款缺少双帧，禁止重复出售")
+        require(screen.phase != "blocked", "出售回款出现阻断提示，禁止重复出售")
+        missing = set()
+        for sample in pair:
+            for hit in sample.hits:
+                text = normalized_text(hit.text)
+                require(
+                    not BLOCKED.search(text)
+                    and not re.search(
+                        "异常|断开|断线|重连|登录|下线|确认|取消|购买|兑换|出售|补全|交易", text
+                    ),
+                    "出售回款出现异常或交易提示，禁止重复出售",
+                )
+            digits = [
+                h
+                for h in sample.hits
+                if 0.45 <= h.x <= 0.56 and 0.55 <= h.y <= 0.616 and re.search(r"\d", h.text)
+            ]
+            require(
+                not digits
+                or (len(digits) == 1 and amount(digits[0].text, exact_digits=True) == sold),
+                "出售回款金额冲突或有歧义，禁止重复出售",
+            )
+            if _number(sample.hits, box) != sold:
+                missing.add("金额")
+            if not unique_hit(sample.hits, (0.42, 0.40, 0.16, 0.07), "获得物品"):
+                missing.add("获得物品")
+            if not unique_hit(sample.hits, (0.38, 0.84, 0.24, 0.09), "点击空白区域关闭"):
+                missing.add("关闭提示")
+        if not missing:
+            return
+        reason = "、".join(sorted(missing))
+        require(not attempt, f"出售回款复读仍缺少{reason}，禁止重复出售")
+        session.report(f"出售回款缺少{reason}，仅复读一次，不重复出售")
+
+
 async def sell_lot(session, end, pair):
     """Only reachable from a won bid whose precise debit was reconciled."""
     flags, sold = selection(pair, end)
@@ -341,16 +382,7 @@ async def sell_lot(session, end, pair):
     # selection() verified the two labels below the icon. The icon itself
     # is the clickable area on the CN client.
     await session.controls.tap(860 / 960, 440 / 540, settle=1.35)
-    _, popup = await session.read()
-    require(
-        all(
-            unique_hit(s.hits, (0.42, 0.40, 0.16, 0.07), "获得物品")
-            and _number(s.hits, (0.45, 0.55, 0.11, 0.066)) == sold
-            and unique_hit(s.hits, (0.38, 0.84, 0.24, 0.09), "点击空白区域关闭")
-            for s in popup
-        ),
-        "无法核对出售回款，禁止重复出售",
-    )
+    await verify_sale_popup(session, sold)
     await session.controls.tap(0.5, 0.76)
     pair = await verify_sold_card(session, end, sold)
     exit_seconds(pair)

@@ -2608,3 +2608,40 @@ async def test_dim_keypad_uses_verified_board_without_relaxing_input_checks(faul
         result, _, _ = await action
         assert result.entered == 1_040_112 and result.estimate is None
         assert controls.tap.await_count == 7
+
+
+@pytest.mark.parametrize(
+    "fault", ["missing", "twice", "conflict", "notice", "purchase", "duplicate", "weak", "changed"]
+)
+async def test_sale_popup_only_rereads_one_missing_pair_without_clicking(fault):
+    from cloud_nte.game.modules.auction.sale import verify_sale_popup
+
+    title = hit("获得物品", 0.5, 0.435)
+    digits = hit("1047884", 0.5, 0.581)
+    close = hit("点击空白区域关闭", 0.5, 0.887)
+    a, b = samples([title, digits, close])
+    extra = {
+        "conflict": [replace(digits, text="1047885", score=0.6)],
+        "notice": [hit("网络断开", 0.2, 0.5)],
+        "purchase": [hit("确认购买", 0.3, 0.4)],
+        "duplicate": [digits, digits],
+        "weak": [replace(digits, score=0.7)],
+    }
+    first = (replace(a, hits=[title, close, *extra.get(fault, [])]), b)
+    second = (a, b)
+    if fault == "twice":
+        second = (a, replace(b, hits=[digits, close]))
+    if fault == "changed":
+        second = (a, replace(b, hits=[title, replace(digits, text="99"), close]))
+    view = SimpleNamespace(phase="unknown")
+    session = SimpleNamespace(
+        read=AsyncMock(side_effect=[(view, first), (view, second)]), report=Mock()
+    )
+    if fault in ("missing", "weak"):
+        await verify_sale_popup(session, 1047884)
+    else:
+        with pytest.raises(TaskError, match="禁止重复出售"):
+            await verify_sale_popup(session, 1047884)
+    assert session.read.await_count == (
+        2 if fault in ("missing", "weak", "twice", "changed") else 1
+    )
