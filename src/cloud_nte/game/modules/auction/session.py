@@ -48,6 +48,7 @@ from cloud_nte.game.modules.auction.strategy import SEA_RATES
 from cloud_nte.game.modules.auction.task import read_pair, watch_dark_rank, watch_reveal
 from cloud_nte.game.modules.auction.vision import (
     can_skip_animation,
+    classify,
     classify_pair,
     loss_wallet,
     matching_badge,
@@ -102,23 +103,44 @@ class AuctionSession:
             }
         )
 
-    async def read(self, *, keypad=False, settling=False, scene=None):
+    async def read(self, *, keypad=False, settling=False, scene=None, retries=None):
         started = time.monotonic()
         grids = [] if self.grid_dir is not None or self.paid else None
-        screen, pair, _ = await read_pair(self.game, keypad=keypad, scene=scene, grids=grids)
-        if scene != "echo" and screen.phase != "blocked" and self.controls.stalled(pair):
-            # Transitions can straddle an input or duplicate the last video
-            # frame. Discard both observations, never repeat the input.
+        # Lobby retries consume the same poll budget as loading screens.
+        # Other reads keep their single recheck, and amount echoes never retry.
+        if retries is None:
+            retries = iter(range(1))
+        discarded = 0
+        pause = 0.4
+        while True:
+            screen, pair, _ = await read_pair(self.game, keypad=keypad, scene=scene, grids=grids)
+            if discarded:
+                require(
+                    (pair[0].video_frames or 0) >= discarded,
+                    "视频帧计数倒退，停止操作",
+                )
+            if (
+                scene == "echo"
+                or screen.phase == "blocked"
+                or not self.controls.stalled(pair, discarded)
+            ):
+                break
+            # classify_pair reports duplicate frames as unknown even on a disconnect.
+            for sample in pair:
+                panel = classify(sample.hits)
+                require(panel.phase != "blocked", panel.reason)
+            require(next(retries, None) is not None, "视频未连续推进，停止操作")
+            discarded = pair[-1].video_frames
             self.log.write(
                 "stalled_pair",
                 stage=scene or screen.phase,
                 frames=[s.video_frames for s in pair],
                 last_input=self.controls.last_input,
             )
-            await asyncio.sleep(0.4)
+            await asyncio.sleep(pause)
+            pause = min(1.2, pause * 2)
             if grids is not None:
                 grids.clear()
-            screen, pair, _ = await read_pair(self.game, keypad=keypad, scene=scene, grids=grids)
         self.controls.accept(pair)
         if scene == "board" or screen.phase == "bidding":
             self.bid_timing.board = max(self.bid_timing.board, time.monotonic() - started)
@@ -170,8 +192,9 @@ class AuctionSession:
         transient = after_exit
         previous_card = None
         credit = 0
-        for _ in range(attempts):
-            hall, pair = await self.read()
+        polls = iter(range(attempts))
+        for _ in polls:
+            hall, pair = await self.read(retries=polls)
             if hall.phase == "storage_notice":
                 self.storage_notice = True
                 self.report(hall.reason)

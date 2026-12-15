@@ -36,11 +36,11 @@ class Controls:
         self.frame_rechecks = 0
         self.last_sample = None
 
-    def stalled(self, pair):
+    def stalled(self, pair, discarded=0):
         """A duplicated frame may be sampled again. A stream reset is a hard stop."""
         a, b = pair
         previous = self.last_sample
-        floor = max(self.last_input, previous.video_frames if previous else 0)
+        floor = max(discarded, self.last_input, previous.video_frames if previous else 0)
         return bool(
             a.video_frames
             and b.video_frames

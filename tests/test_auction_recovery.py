@@ -37,7 +37,7 @@ async def test_lingering_exact_card_waits_for_auto_exit_without_clicking(tmp_pat
         nonlocal elapsed
         elapsed += delay
 
-    async def read():
+    async def read(**kwargs):
         nonlocal elapsed
         elapsed += 3
         if elapsed >= 85:
@@ -243,6 +243,44 @@ async def test_settlement_discards_only_one_frozen_pair_and_never_replays_input(
             await session.read(settling=True)
     assert read.await_count == 2
     assert not session.controls.last_input
+    session.game.tap.assert_not_awaited()
+
+
+@pytest.mark.parametrize("case", ["resume", "frozen", "reset", "disconnect", "stale"])
+async def test_lobby_loading_shares_poll_budget(tmp_path, monkeypatch, case):
+    from cloud_nte.game.modules.auction.vision import Sample, Screen, classify_pair
+
+    session = supervised_session(tmp_path)
+    session.controls.last_input = 3
+    loading = [hit("100%", 0.9, 0.9)]
+    dead = [Sample(8, t, "load", loading) for t in (4, 5)]
+    frozen = (classify_pair(*dead), dead, None)
+    lobby = Screen("lobby", "", venue="真珠场", assets=7_000_000)
+    fresh = (lobby, [Sample(9, 7, "a", []), Sample(10, 8, "b", [])], None)
+    stream = [frozen, frozen]
+    if case == "reset":
+        stream.append((lobby, [Sample(6, 6, "c", []), Sample(7, 7, "d", [])], None))
+    elif case == "disconnect":
+        notice = [Sample(8, t, "error", [hit("网络异常", 0.5, 0.5)]) for t in (6, 7)]
+        stream.append((classify_pair(*notice), notice, None))
+    elif case == "stale":
+        stream.append((lobby, [dead[-1], fresh[1][0]], None))
+    else:
+        stream.extend([frozen] * (2 if case == "frozen" else 1))
+    read = AsyncMock(side_effect=[*stream, fresh])
+    monkeypatch.setattr(live, "read_pair", read)
+    monkeypatch.setattr(live.asyncio, "sleep", AsyncMock())
+    result = session.lobby(venue="真珠场", assets=lobby.assets, attempts=4, after_exit=True)
+    if case == "resume":
+        assert await result == fresh[:2]
+        assert session.controls.last_sample is fresh[1][-1]
+    else:
+        with pytest.raises(TaskError) as error:
+            await result
+        assert error.value.code == "auction_unconfirmed"
+        assert session.controls.last_sample is None
+    assert read.await_count == (3 if case in {"disconnect", "reset"} else 4)
+    assert session.controls.last_input == 3
     session.game.tap.assert_not_awaited()
 
 
