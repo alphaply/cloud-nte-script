@@ -1115,3 +1115,41 @@ def test_target_competition_and_opening_caps():
         final = pearl(5, **opts, history=[previous(5, 1_000_000)])
         assert final.target == 1_080_001
         assert final.ceiling * 96 // 100 <= final.amount <= final.ceiling
+
+
+@pytest.mark.parametrize(
+    "counts", [(30, 30, 40, 40, 50, 60), (30, 30) * 4, (30, None), (30, 29), (30, 30, 29, 40)]
+)
+async def test_paid_preview_waits_only_before_reservation(tmp_path, monkeypatch, counts):
+    monkeypatch.setattr(task, "red_corners", lambda grid: ())
+    game = sea_game(
+        tmp_path,
+        monkeypatch,
+        coral(1200000),
+        *([TICKET] * (len(counts) // 2 - 1)),
+        *coral_steps(5000),
+        final_card(assets=1196000, reward=1000, price=50000, value=40000),
+        coral(1196000),
+    )
+    capture = game.frame
+    frames = iter([10, 20, *counts])
+
+    async def frame(fresh):
+        current = await capture(fresh)
+        return replace(current, video_frames=next(frames, current.video_frames))
+
+    game.frame = frame
+    if counts[-1] == 60:
+        result = await run_session(game, paid(spend_limit=10000))
+        assert result.details["ticket"] == 5000
+        assert (
+            sum("仅被动复读" in c.args[0].get("message", "") for c in game.ctx.emit.call_args_list)
+            == 2
+        )
+    else:
+        with pytest.raises(TaskError, match="门票预览帧"):
+            await run_session(game, paid(spend_limit=10000))
+        assert not SessionBook(game.ctx).recent()
+    clicks = [c.args for c in game.tap.await_args_list]
+    assert clicks.count((0.86, 0.92)) == 1
+    assert clicks.count((0.6, 0.66)) == int(counts[-1] == 60)

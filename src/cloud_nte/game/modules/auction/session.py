@@ -107,7 +107,9 @@ class AuctionSession:
             }
         )
 
-    async def read(self, *, keypad=False, settling=False, scene=None, retries=None):
+    async def read(
+        self, *, keypad=False, settling=False, scene=None, retries=None, fee_preview=False
+    ):
         started = time.monotonic()
         grids = [] if self.grid_dir is not None or self.paid else None
         # Passive transitions share their outer poll budget. Settlement is
@@ -119,6 +121,21 @@ class AuctionSession:
         pause = 0.4
         while True:
             screen, pair, _ = await read_pair(self.game, keypad=keypad, scene=scene, grids=grids)
+            if fee_preview:
+                first, last = (s.video_frames for s in pair)
+                previous = self.controls.last_sample
+                floor = max(
+                    discarded, self.controls.last_input, previous.video_frames if previous else 0
+                )
+                counts = f"门票预览帧 {first} → {last}，下限 {floor}"
+                require(
+                    type(first) is int
+                    and type(last) is int
+                    and 0 < first <= last
+                    and first >= floor,
+                    f"{counts}，视频帧计数缺失或倒退，未确认扣款",
+                )
+                self.report(counts, preview_frames=[first, last], frame_floor=floor)
             if discarded:
                 require(
                     (pair[0].video_frames or 0) >= discarded,
@@ -134,7 +151,12 @@ class AuctionSession:
             for sample in pair:
                 panel = classify(sample.hits)
                 require(panel.phase != "blocked", panel.reason)
-            require(next(retries, None) is not None, "视频未连续推进，停止操作")
+            if fee_preview:
+                attempt = next(retries, None)
+                require(attempt is not None, f"{counts}，视频未连续推进，停止操作")
+                self.report(f"{counts}，计数持平，仅被动复读第 {attempt} 次")
+            else:
+                require(next(retries, None) is not None, "视频未连续推进，停止操作")
             discarded = pair[-1].video_frames
             self.log.write(
                 "stalled_pair",
@@ -351,17 +373,26 @@ class AuctionSession:
             )
         start = (0.76, 0.89, 0.21, 0.065)
         await self.controls.button(pair, start, "开始匹配", deliberate=self.paid)
-        prompt, pair = await self.read()
+        # Share a single passive budget across the paid preview, including
+        # any button-motion recheck. Never extend it past the reservation.
+        preview_retries = iter(range(1, 4))
+
+        async def read_preview():
+            if self.paid:
+                return await self.read(fee_preview=True, retries=preview_retries)
+            return await self.read()
+
+        prompt, pair = await read_preview()
         if self.paid and prompt == hall:
             # Only reopen the fee preview after two new, identical lobby pairs.
             # No admission has been reserved or confirmed at this point.
-            prompt, pair = await self.read()
+            prompt, pair = await read_preview()
             if prompt == hall:
                 self.log.write("preview_retry", venue=hall.venue, assets=hall.assets)
                 await self.controls.button(pair, start, "开始匹配", deliberate=True)
-                prompt, pair = await self.read()
+                prompt, pair = await read_preview()
         elif self.paid and prompt.phase == "unknown":
-            prompt, pair = await self.read()
+            prompt, pair = await read_preview()
         # A fee preview can still be moving. Re-read once before reserving;
         # after a reservation there is exactly one path to the confirm click.
         for retry in (False, True):
@@ -374,7 +405,7 @@ class AuctionSession:
             )
             if paired_button(pair, CONFIRM, "确认", allow_motion=self.paid and not retry):
                 break
-            prompt, pair = await self.read(retries=iter(()))
+            prompt, pair = await read_preview()
         self.book.admit(index, hall.assets, self.ticket)
         if self.paid:
             self.book.action(index, "admission", hall.assets, self.ticket, venue=self.venue)
