@@ -521,3 +521,67 @@ async def test_heist_shift_overlap_and_interrupted_cleanup(chrome, tmp_path):
         assert events[7][2] - events[6][2] >= 290
         assert sorted(e[:2] for e in events[8:]) == [["keyup", "KeyW"], ["keyup", "ShiftLeft"]]
         assert not browser.input.held
+
+
+@pytest.mark.parametrize("recover", [False, True])
+async def test_unresponsive_home_entry_is_bounded(chrome, tmp_path, monkeypatch, recover):
+    monkeypatch.setattr("cloud_nte.runtime.browser.ENTRY_RESPONSE_SECONDS", 0.05)
+    async with BrowserSession(chrome, tmp_path / "profile") as browser:
+        await browser.page.set_content("""
+          <div class="login-after-panel"><div class="uid-panel"><span>12345</span></div></div>
+          <script>window.clicks=0</script>
+          <button class="start-game-btn" onclick="if(++clicks===2 && window.recover){
+            document.querySelector('.nodelist-popup').hidden=false}">进入游戏</button>
+          <div hidden class="nodelist-popup"><div class="scroll-panel"><div class="item-panel">A</div></div>
+          <div class="btn-panel"><button class="confirm" onclick="window.ready=true">确认</button></div></div>
+          <div id="gameVideo"></div>""")
+        await browser.page.evaluate("recover => window.recover = recover", recover)
+        site = CloudSite(browser)
+
+        async def video():
+            return dict(
+                width=1920 if await browser.page.evaluate("window.ready") else 0,
+                current_time=1 if await browser.page.evaluate("window.ready") else 0,
+                frames=0,
+            )
+
+        monkeypatch.setattr(site, "video_status", video)
+        messages = []
+        if recover:
+            await site.enter_game(8, messages.append)
+        else:
+            with pytest.raises(TaskError, match="连续点击 3 次无响应") as error:
+                await site.enter_game(8, messages.append)
+            assert error.value.code == "provider_entry_blocked"
+        assert await browser.page.evaluate("clicks") == (2 if recover else 3)
+        assert sum("官网首页未响应" in m for m in messages) == (1 if recover else 2)
+
+
+@pytest.mark.parametrize(
+    "layer",
+    [
+        "queue-popup",
+        "game-loading-layer",
+        "loading-layer",
+        "game-container",
+        "enter-game-popup",
+        "consume-duration-popup",
+        "nodelist-popup",
+        "video",
+    ],
+)
+async def test_entry_never_restarts_after_transient_progress(chrome, tmp_path, monkeypatch, layer):
+    monkeypatch.setattr("cloud_nte.runtime.browser.ENTRY_RESPONSE_SECONDS", 0.05)
+    async with BrowserSession(chrome, tmp_path / "profile") as browser:
+        await browser.page.set_content("""
+          <div class="login-after-panel"><div class="uid-panel"><span>12345</span></div></div>
+          <script>window.clicks=0</script>
+          <button class="start-game-btn" onclick="clicks++;
+              setTimeout(()=>{const el=document.createElement(window.layer==='video'?'video':'div');
+              el.className=window.layer;document.querySelector('#gameVideo').append(el);
+              setTimeout(()=>el.remove(),100)},150)">进入游戏</button><div id="gameVideo"></div>""")
+        await browser.page.evaluate("layer => window.layer=layer", layer)
+        with pytest.raises(TaskError) as error:
+            await CloudSite(browser).enter_game(1.7, lambda _: None)
+        assert error.value.code == "queue_timeout"
+        assert await browser.page.evaluate("clicks") == 1

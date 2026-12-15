@@ -17,6 +17,28 @@ from cloud_nte.runtime.pointer import relative_mouse
 from cloud_nte.web.cloud_queue import QueueTracker
 
 GAME_URL = "https://yh.wanmei.com/cloud/"
+ENTRY_RESPONSE_SECONDS = 18
+ENTRY_ATTEMPTS = 3
+
+# Latch even short-lived provider transitions between queue polls. A new
+# document loses the watch, which also disallows further entry clicks.
+ENTRY_WATCH = """() => {
+    window.__cloudNteEntryWatch?.disconnect();
+    const progress = '.queue-popup,.nodelist-popup,.enter-game-popup,.consume-duration-popup,' +
+        '.remind-popup,.game-loading-layer,.loading-layer,.game-container,#gameVideo video,#gameVideo canvas';
+    const visible = el => el.getClientRects().length && getComputedStyle(el).visibility !== 'hidden';
+    const watch = new MutationObserver(check);
+    function check() {
+        if (Array.from(document.querySelectorAll(progress)).some(visible)) {
+            watch.disconnect();
+            delete window.__cloudNteEntryWatch;
+        }
+    }
+    window.__cloudNteEntryWatch = watch;
+    watch.observe(document.body, {subtree:true, childList:true, attributes:true,
+                                   attributeFilter:['class','style','hidden']});
+    check();
+}"""
 VIEWPORT = {"width": 1920, "height": 1080}
 # Match the pinned Playwright persistent-context geometry, including its 46 px
 # automation bar, when a user explicitly opts into a visible browser.
@@ -831,7 +853,9 @@ class CloudSite:
                 await award.locator(".tips-panel").click(timeout=3000)
                 await award.wait_for(state="hidden", timeout=3000)
                 log("已关闭官方每日免费时长发放提示，继续进入游戏")
-            await self.page.locator(".start-game-btn").click(timeout=min(10000, timeout * 1000))
+            await self.page.evaluate(ENTRY_WATCH)
+            start = self.page.locator(".start-game-btn")
+            await start.click(timeout=min(10000, timeout * 1000))
         except BrowserTimeoutError as exc:
             await self.raise_service_error()
             if await self.authentication_challenge():
@@ -845,6 +869,8 @@ class CloudSite:
             ) from exc
         end = time.monotonic() + timeout
         reported_queue = False
+        attempts = 1
+        retry_at = time.monotonic() + ENTRY_RESPONSE_SECONDS
         while time.monotonic() < end:
             await self.raise_service_error()
             if not await self.page.evaluate("navigator.onLine"):
@@ -857,6 +883,7 @@ class CloudSite:
                 raise TaskError("login_required", "进入游戏时登录失效", "waiting_login")
             nodes = self.page.locator(".nodelist-popup")
             if await nodes.is_visible():
+                retry_at = None
                 first = nodes.locator(".scroll-panel .item-panel").first
                 await first.wait_for(state="visible", timeout=8000)
                 await first.dispatch_event("click")
@@ -869,9 +896,11 @@ class CloudSite:
             ):
                 button = self.page.locator(selector)
                 if await button.is_visible():
+                    retry_at = None
                     await button.click()
             snapshot = await self.queue_snapshot()
             if snapshot:
+                retry_at = None
                 tracker.update(snapshot)
                 if not reported_queue:
                     log("正在等待官方云游戏队列；保持当前排队位置，取消或超时后退出")
@@ -879,6 +908,43 @@ class CloudSite:
             state = await self.video_status()
             if state["width"] > 0 and state["current_time"] > 0:
                 return
+            if state["width"] or state["current_time"] or state["frames"]:
+                retry_at = None
+            if retry_at is not None and time.monotonic() >= retry_at:
+                # Recheck the actual hit target without waiting for overlays
+                # to disappear. Never dispatch through a popup or retry in a queue.
+                status = await self.page.evaluate(
+                    """retry => {
+                    const button = document.querySelector('.start-game-btn');
+                    if (!window.__cloudNteEntryWatch || !button?.getClientRects().length ||
+                        button.matches(':disabled,.disabled,.loading,[aria-busy=true],[aria-disabled=true]'))
+                        return 'progress';
+                    const r = button.getBoundingClientRect();
+                    if (!button.contains(document.elementFromPoint(r.x+r.width/2,r.y+r.height/2)))
+                        return 'covered';
+                    if (!retry) return 'unresponsive';
+                    button.click();
+                    return 'clicked';
+                }""",
+                    attempts < ENTRY_ATTEMPTS,
+                )
+                if status == "progress":
+                    retry_at = None
+                elif status == "clicked":
+                    attempts += 1
+                    log(f"官网首页未响应，已第 {attempts} 次点击「进入游戏」")
+                    retry_at = time.monotonic() + ENTRY_RESPONSE_SECONDS
+                else:
+                    message = (
+                        f"官网首页「进入游戏」连续点击 {attempts} 次无响应，尚未进入排队"
+                        if status == "unresponsive"
+                        else "官网首页「进入游戏」被遮挡，停止点击"
+                    )
+                    raise TaskError(
+                        "provider_entry_blocked",
+                        message,
+                        details={"stage": "start_game", "attempts": attempts},
+                    )
             await asyncio.sleep(1)
         raise TaskError("queue_timeout", "排队或画面加载超时，已退出本次任务")
 
