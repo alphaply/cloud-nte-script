@@ -16,6 +16,7 @@ from cloud_nte.game.modules.stamina.availability import (
     target_key,
     unavailable_targets,
 )
+from cloud_nte.game.modules.stamina.catalog import target_labels
 from cloud_nte.game.modules.stamina.reward_trace import trace_claim
 from cloud_nte.planning.routine import FarmTarget, WeeklyConfig, resolve_plan
 from cloud_nte.runtime.browser import TaskError
@@ -111,11 +112,10 @@ async def open_entry(game, info, remaining, *, allow_zero=False):
     from cloud_nte.game.common.navigation import approach_interaction, entry_phase
 
     entry_phase(game, "weekly_entrance", "正在打开并核对周本入口", info["target_name"])
-    labels = [info["arena_name"], info["target_name"]]
+    title = target_labels(info["target_name"])
+    labels = [info["arena_name"], *title]
     if info["target_name"] == "墨菲克斯":
         labels.append("月光当铺")
-    if info["target_name"] == "永不谢幕的阿拉克涅":
-        labels.append("永不谢幕的阿拉克湿")
     await approach_interaction(game, labels, by_pointer=True, walk_seconds=10)
     try:
         await game.wait_text("异象界域", (0, 0, 0.25, 0.12))
@@ -129,7 +129,6 @@ async def open_entry(game, info, remaining, *, allow_zero=False):
             raise
         await game.press("f", settle=.5)
         await game.wait_text("异象界域", (0, 0, 0.25, 0.12))
-    title = labels[-2:] if info["target_name"] == "永不谢幕的阿拉克涅" else info["target_name"]
     await game.wait_text(title, (0.65, 0.1, 0.28, 0.1), contains=True)
     await game.wait_text("本性像素消耗", (0.68, 0.82, 0.2, 0.06))
     for attempt in range(3):

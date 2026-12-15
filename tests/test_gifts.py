@@ -1,7 +1,7 @@
 import base64
 from io import BytesIO
 from types import SimpleNamespace
-from unittest.mock import AsyncMock
+from unittest.mock import AsyncMock, Mock
 
 import pytest
 from PIL import Image
@@ -10,6 +10,74 @@ from pydantic import ValidationError
 from cloud_nte.game.modules.gifts import gifts
 from cloud_nte.planning.routine import GiftTarget, RoutineConfig
 from cloud_nte.runtime.browser import TaskError
+
+
+@pytest.mark.parametrize("case", ["reuse", "reserve", "lost", "drift", "batch", "stock", "rare"])
+async def test_three_gifts_only_rescan_on_invalid_selection(monkeypatch, case):
+    from cloud_nte.game.modules.gifts import gift_batch
+
+    game = SimpleNamespace(
+        frame=AsyncMock(),
+        ctx=Mock(),
+        capture_evidence=AsyncMock(),
+        tap=AsyncMock(),
+        wait_text=AsyncMock(),
+        find=AsyncMock(return_value=None),
+    )
+    for action in ("open_gifts", "select_character", "reset_inventory"):
+        monkeypatch.setattr(gifts, action, AsyncMock())
+    monkeypatch.setattr(gifts, "affection_level", AsyncMock(return_value=6))
+    monkeypatch.setattr(gifts, "selection_visible", Mock(side_effect=[case != "lost", True]))
+    names = ["早雾"] * 6
+    if case == "drift":
+        names[1] = "薄荷"
+    monkeypatch.setattr(gifts, "current_character", AsyncMock(side_effect=names))
+    batch = AsyncMock(return_value=None)
+    monkeypatch.setattr(gift_batch, "try_batch", batch)
+
+    def counters(sent):
+        return {"special": False, "daily": 10 - sent, "character": 3 - sent}
+
+    stock = 9 if case == "reserve" else 105
+    switch_after = 2 if case == "reserve" else 1
+    scan = AsyncMock(
+        side_effect=[
+            (2, counters(0), stock),
+            (4, counters(switch_after), 50),
+        ]
+    )
+    monkeypatch.setattr(gifts, "select_liked_normal", scan)
+    quantities = {
+        "reserve": [8],
+        "lost": [49],
+        "drift": [49],
+        "stock": [None, 49],
+        "rare": [104, 49],
+    }.get(case, [104, 103])
+    inventory = AsyncMock(side_effect=quantities)
+    monkeypatch.setattr(gifts, "inventory_quantity", inventory)
+    after = [1, 1, 2, 3] if case == "rare" else [1, 2, 3]
+    monkeypatch.setattr(gifts, "selected_counters", AsyncMock(side_effect=map(counters, after)))
+    monkeypatch.setattr(
+        gifts, "decline_rare_gift", AsyncMock(side_effect=[False, case == "rare", False, False])
+    )
+    target = GiftTarget(
+        character="早雾", count=3, inventory_reserve=7, prefer_batch=case == "batch"
+    )
+    result = await gifts.gifts(game, RoutineConfig(gifts=[target]))
+    receipts = result.details["gifts_sent"]
+    assert [r["daily_after"] for r in receipts] == [9, 8, 7]
+    assert [r["character_after"] for r in receipts] == [2, 1, 0]
+    assert scan.await_count == (1 if case in {"reuse", "batch"} else 2)
+    assert batch.await_count == int(case == "batch")
+    assert gifts.select_character.await_count == 1 + int(case == "drift")
+    assert inventory.await_count == len(quantities)
+    if scan.await_count == 1:
+        assert [r["inventory_before"] for r in receipts] == [105, 104, 103]
+    else:
+        assert [r["gift_slot"] for r in receipts] == [2] * switch_after + [4] * (3 - switch_after)
+    if case == "rare":
+        assert scan.await_args.kwargs["excluded_slots"] == {2}
 
 
 @pytest.mark.parametrize("daily,character", [(0, 3), (10, 3), (4, 1)])

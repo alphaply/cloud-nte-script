@@ -61,6 +61,19 @@ TARGET_ALIASES = {
     "hunter": {"围巢鸟": "囿巢鸟"},
 }
 
+# Recognition variants never change saved target names or the public catalogue.
+_TARGET_OCR_ALIASES = {
+    "囿巢鸟": ("圈巢鸟",),
+    "永不谢幕的阿拉克涅": ("永不谢幕的阿拉克湿",),
+}
+
+
+def target_labels(name: str) -> list[str]:
+    aliases = [alias for group in TARGET_ALIASES.values()
+               for alias, canonical in group.items() if canonical == name]
+    return [name, *aliases, *_TARGET_OCR_ALIASES.get(name, ())]
+
+
 COMMON_DROPS = {"console": ["萝卜币", "空幕强化资源"]}
 
 MATERIAL_ICONS: dict[str, str] = {

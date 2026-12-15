@@ -2,9 +2,11 @@
 
 import asyncio
 import re
+import time
+from pathlib import Path
 
 from cloud_nte.game.common.results import complete, skip
-from cloud_nte.game.common.visual import normalized_text
+from cloud_nte.game.common.visual import TextHit, normalized_text, pixel_roi
 from cloud_nte.game.modules.daily.daily import open_city
 from cloud_nte.runtime.browser import TaskError
 
@@ -89,21 +91,74 @@ async def _try_claim_all(game) -> bool:
     return True
 
 
+async def furniture_icons(game):
+    toolbar = (0.38, 0.01, 0.22, 0.10)
+    icons = await game.markers("house_furniture", toolbar, fresh=True)
+    frame = getattr(game, "current", None)
+    if icons or frame is None:
+        return icons
+
+    # The translucent toolbar changes brightness with the room. The generic
+    # squared-difference score can miss the same glyph even after it settles.
+    import cv2
+
+    path = Path(__file__).resolve().parents[2] / "assets" / "house_furniture.png"
+    template = cv2.imread(str(path))
+    scale = frame.width / 1920
+    template = cv2.resize(template, None, fx=scale, fy=scale, interpolation=cv2.INTER_AREA)
+    h, w = template.shape[:2]
+    x, y, width, height = pixel_roi(toolbar, frame.width, frame.height)
+    roi = frame.pixels[y : y + height, x : x + width]
+    if h > height or w > width:
+        return []
+    scores = cv2.matchTemplate(roi, template, cv2.TM_CCOEFF_NORMED)
+    _, score, _, (px, py) = cv2.minMaxLoc(scores)
+    if score < 0.93:
+        return []
+    scores[max(0, py - h // 2) : py + h // 2 + 1, max(0, px - w // 2) : px + w // 2 + 1] = -1
+    if cv2.minMaxLoc(scores)[1] >= 0.88:
+        return []
+    return [
+        TextHit(
+            "house_furniture",
+            score,
+            (x + px + w / 2) / frame.width,
+            (y + py + h / 2) / frame.height,
+            w / frame.width,
+            h / frame.height,
+        )
+    ]
+
+
 async def open_furniture(game):
     location = await cotton_house(game)
     await game.click_text("传送", (0.73, 0.85, 0.25, 0.08))
     await game.wait_map()
-    icons = await game.markers("house_furniture", (0.43, 0.015, 0.07, 0.09), fresh=True)
-    if len(icons) != 1:
-        raise TaskError("furniture_entry_unconfirmed", "未确认房屋内的异象家具入口")
-    await game.browser.input.key_down("Alt")
-    try:
-        await asyncio.sleep(0.2)
-        await game.tap(icons[0].x, icons[0].y)
-    finally:
-        await game.browser.input.key_up("Alt")
-    await game.wait_text("异象家具", (0, 0, 0.22, 0.1))
-    return location
+    deadline = time.monotonic() + 9
+    while True:
+        icons = await furniture_icons(game)
+        if len(icons) == 1:
+            break
+        if time.monotonic() >= deadline:
+            raise TaskError("furniture_entry_unconfirmed", "未确认房屋内的异象家具入口")
+        await asyncio.sleep(0.4)
+
+    for attempt in range(2):
+        await game.browser.input.key_down("Alt")
+        try:
+            await asyncio.sleep(0.2)
+            await game.tap(icons[0].x, icons[0].y)
+        finally:
+            await game.browser.input.key_up("Alt")
+        try:
+            await game.wait_text("异象家具", (0, 0, 0.22, 0.1))
+            return location
+        except TaskError as error:
+            if attempt or error.code != "game_page_not_recognized":
+                raise
+            icons = await furniture_icons(game)
+            if len(icons) != 1:
+                raise
 
 
 async def collect_daily(game, location):

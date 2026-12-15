@@ -15,6 +15,7 @@ from cloud_nte.game.combat.encounter_state import EncounterState
 from cloud_nte.game.common.exit_dialog import ExitDialog
 from cloud_nte.game.common.movement import DirectionHold, hold_forward_until
 from cloud_nte.game.common.visual import TextHit, normalized_text
+from cloud_nte.game.modules.stamina.catalog import target_labels
 from cloud_nte.game.modules.stamina.hunter_rewards import (
     HUNTER_RELAX_SECONDS,
     read_reward_prompt,
@@ -25,8 +26,6 @@ from cloud_nte.game.modules.stamina.treasure import interaction_key_visible
 from cloud_nte.runtime.browser import TaskError
 
 HUNTER_REGIONS = {"hunter_header": (580, 20, 760, 85)}
-NAMEPLATE_VARIANTS = {"囿巢鸟": ("围巢鸟", "圈巢鸟"),
-                      "永不谢幕的阿拉克涅": ("永不谢幕的阿拉克湿",)}
 
 
 @lru_cache(maxsize=6)
@@ -171,7 +170,7 @@ class BossPlate:
     def from_reading(cls, header, result, target_name):
         if (health_fill(header) or 0) < 0.01:
             return None
-        accepted_names = (target_name, *NAMEPLATE_VARIANTS.get(target_name, ()))
+        accepted_names = target_labels(target_name)
         matches = [
             box
             for text, score, box in zip(result["texts"], result["scores"], result["boxes"])
@@ -499,7 +498,7 @@ async def enter_hunter_portal(game, observer, info, *, diagnostic, approach_keys
 
     await game.browser.input.release()
     target_name = info["target_name"]
-    labels = [target_name, *NAMEPLATE_VARIANTS.get(target_name, ())]
+    labels = target_labels(target_name)
     lookup = labels if len(labels) > 1 else target_name
 
     async def read_portal_prompt():

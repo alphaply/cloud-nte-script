@@ -48,6 +48,12 @@ async def checklist_stamina(game, config):
     phase = "cultivation" if config.prefer_game_cultivation else "configured"
     unaffordable = set()
     weekly_decisions = []
+    weekly_skipped = []
+
+    def record_skip(target, detail):
+        skipped.append(detail)
+        if target.category == "weekly":
+            weekly_skipped.append(detail)
 
     async def allowance():
         nonlocal remaining, allowance_week
@@ -65,10 +71,10 @@ async def checklist_stamina(game, config):
         return remaining
 
     async def execute_target(target):
-        nonlocal remaining, stop_reason
+        nonlocal remaining, stop_reason, requested
         metadata = target_info(target)
         if not metadata or not metadata["runnable"]:
-            skipped.append({"target_name": target.target_name, "reason":
+            record_skip(target, {"target_name": target.target_name, "reason":
                             metadata["status_note"] if metadata else "历史配置目标待核对"})
             return False
         if ledger.spent >= ledger.limit:
@@ -91,7 +97,11 @@ async def checklist_stamina(game, config):
             count = f"{remaining}/3" if remaining is not None else "未读取"
             game.ctx.log(f"周本「{target.target_name}」剩余次数 {count}，{decision['reason']}")
             if reason:
-                skipped.append({"target_name": target.target_name, "reason": reason})
+                # Match preview: exhausted weekly runs have no executable quota.
+                if phase == "configured" and remaining == 0 and ledger.planned_portions:
+                    decision["skipped_portions"] = ledger.planned_portions
+                    requested -= ledger.planned_portions
+                record_skip(target, decision)
                 return False
             result = await weekly_round(game, target, config, ledger, remaining)
             if result:
@@ -110,8 +120,8 @@ async def checklist_stamina(game, config):
             stop_reason = (
                 "stamina_or_budget_limit" if ledger.limit != 3000 else "insufficient_stamina"
             )
-            skipped.append(
-                {"target_name": target.target_name, "reason": "可用体力或预算不足一次领奖"}
+            record_skip(
+                target, {"target_name": target.target_name, "reason": "可用体力或预算不足一次领奖"}
             )
             return False
         rounds = result.get("rounds") or [result]
@@ -127,7 +137,7 @@ async def checklist_stamina(game, config):
         except TaskError as error:
             if not can_skip(error):
                 raise
-            skipped.append(await remember_unavailable(game, target, error))
+            record_skip(target, await remember_unavailable(game, target, error))
             return False
 
     def outcome():
@@ -166,7 +176,8 @@ async def checklist_stamina(game, config):
                 "planned_count": requested or None,
                 "completed_count": completed_chain if requested else len(claims),
                 "stop_reason": stop_reason,
-                "weekly_skipped": skipped,
+                "weekly_skipped": weekly_skipped,
+                "skipped_targets": skipped,
                 "weekly_decisions": weekly_decisions,
                 "cultivation_snapshot": cultivation_snapshot,
                 "phase": phase,
@@ -256,7 +267,12 @@ async def checklist_stamina(game, config):
                         continue
                     game.ctx.log(f"自动清体力选中「{target.target_name}」")
                     for _ in range(1 + ledger.limit // cost):
-                        if ledger.spent + cost > ledger.limit or not await once(target):
+                        available = (ledger.limit - ledger.spent) // cost
+                        if not available:
+                            break
+                        ledger.planned_portions = available if target.category in NORMAL_DOMAINS else 1
+                        ledger.desired_portions = min(2, ledger.planned_portions)
+                        if not await once(target):
                             break
                     if target_key(target) not in unavailable_targets(game):
                         break
@@ -362,7 +378,8 @@ async def checklist_stamina(game, config):
             return result
         error.details.update(
             weekly_decisions=weekly_decisions,
-            weekly_skipped=skipped,
+            weekly_skipped=weekly_skipped,
+            skipped_targets=skipped,
             claims=ledger.receipts,
             stamina_spent=ledger.spent,
             materials=material_rows,

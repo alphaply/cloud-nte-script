@@ -15,7 +15,9 @@ WORKDIR /app
 COPY pyproject.toml uv.lock ./
 RUN apt-get update && apt-get install -y --no-install-recommends libatomic1 ca-certificates
 RUN --mount=type=cache,target=/root/.cache/uv uv sync --frozen --extra vision --no-dev --no-install-project && \
-    .venv/bin/playwright install-deps chromium && \
+    if [ "$(dpkg --print-architecture)" = arm64 ]; then \
+        apt-get install -y --no-install-recommends chromium fonts-liberation fonts-noto-color-emoji; \
+    else .venv/bin/playwright install-deps chromium; fi && \
     apt-get update && apt-get install -y --no-install-recommends fonts-wqy-zenhei && \
     rm -rf /var/lib/apt/lists/*
 COPY runtime-manifest.json ./

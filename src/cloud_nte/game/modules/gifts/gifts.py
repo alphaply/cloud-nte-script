@@ -123,8 +123,8 @@ def parse_counters(texts):
     return {"special": False, "daily": next(iter(daily)), "character": next(iter(character))}
 
 
-async def current_character(game):
-    names = [hit.text for hit in await game.texts(NAME, fresh=True) if hit.score >= 0.85]
+async def current_character(game, *, fresh=True):
+    names = [hit.text for hit in await game.texts(NAME, fresh=fresh) if hit.score >= 0.85]
     if len(names) != 1:
         raise TaskError("gift_character_unreadable", "未可靠识别当前羁遇角色")
     return names[0]
@@ -293,8 +293,25 @@ async def select_liked_normal(game, target, *, excluded_slots=()):
             and quantity > target.inventory_reserve
             and (not liked or await liked_gift(game, slot))
         ):
+            if getattr(game, "ctx", None):
+                preference = "喜爱" if liked else "普通备选"
+                game.ctx.log(f"{target.character}：选中槽位 {slot}（{preference}），库存 {quantity}")
             return slot, counters, quantity
     return None
+
+
+async def reuse_selection(game, target, previous):
+    slot, before, expected = previous
+    if expected <= target.inventory_reserve:
+        return None
+    frame = await game.frame(fresh=True)
+    if not selection_visible(frame, slot):
+        return None
+    if normalized_text(await current_character(game, fresh=False)) != normalized_text(target.character):
+        raise TaskError("gift_character_changed", "连续赠礼时收礼角色变化，未继续赠送")
+    if await inventory_quantity(game, slot) != expected:
+        return None
+    return slot, before, expected
 
 
 async def selected_counters(game, *, fresh=True):
@@ -500,12 +517,17 @@ async def gifts(game, config):
             await reset_inventory(game)
             excluded_slots = set()
             reselected = False
+            previous = None
+            batch_declined = set()
             while sent_for_target < target.count:
                 if sent_for_target and await affection_level(game) == 10:
                     skipped.append({"character": target.character, "reason": "好感度已满级"})
                     break
                 try:
-                    selected = await select_liked_normal(game, target, excluded_slots=excluded_slots)
+                    cached, previous = previous, None
+                    selected = await reuse_selection(game, target, cached) if cached else None
+                    if selected is None:
+                        selected = await select_liked_normal(game, target, excluded_slots=excluded_slots)
                 except TaskError as exc:
                     if exc.code != "gift_character_changed" or reselected:
                         raise
@@ -556,10 +578,13 @@ async def gifts(game, config):
                 pending = min(before["daily"], goal - (3 - before["character"]))
                 try:
                     receipt = None
-                    if not automatic and target.prefer_batch and pending > 1 and quantity is not None:
+                    if (not automatic and target.prefer_batch and slot not in batch_declined
+                            and pending > 1 and quantity is not None):
                         from cloud_nte.game.modules.gifts.gift_batch import try_batch
 
                         receipt = await try_batch(game, target, before, slot, quantity, pending)
+                        if receipt is None:
+                            batch_declined.add(slot)
                     if receipt is None:
                         receipt = await give_once(game, target, before)
                 except TaskError as error:
@@ -586,8 +611,15 @@ async def gifts(game, config):
                     }
                 )
                 remaining = receipt["daily_after"]
+                if quantity is not None and receipt.get("character_after"):
+                    # Only a confirmed debit supplies counters for the next send.
+                    counters = {"special": False, "daily": remaining,
+                                "character": receipt["character_after"]}
+                    previous = slot, counters, quantity - receipt["count"]
                 if remaining == 0:
                     stop_reason = "今日赠礼次数已用完（10/10）"
+                    break
+                if receipt.get("character_after") == 0:
                     break
             if stop_reason:
                 break

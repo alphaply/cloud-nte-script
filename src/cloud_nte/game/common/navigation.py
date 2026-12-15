@@ -7,13 +7,19 @@ from dataclasses import dataclass
 
 from cloud_nte.game.common.movement import DirectionHold, _motion_sample
 from cloud_nte.game.common.visual import GUIDE_DOMAIN_TABS, VisualGame, normalized_text
-from cloud_nte.game.modules.stamina.catalog import canonical_target_name
+from cloud_nte.game.modules.stamina.catalog import canonical_target_name, target_labels
 from cloud_nte.planning.routine import CATEGORY_LABELS, FarmTarget
 from cloud_nte.runtime.browser import TaskError
 
 EXP_TARGETS = {"character_exp": "合订本", "arc_exp": "万花筒", "coins": "硬币记"}
 DOMAIN_PANEL = (0.72, 0.04, 0.27, 0.75)
 ENTRY_TITLE_REGION = (0.65, 0.09, 0.24, 0.1)
+
+
+def matches_target(name, text, *, contains=False):
+    observed = normalized_text(text)
+    return any(label in observed if contains else label == observed
+               for label in target_labels(normalized_text(name)))
 
 
 def split_carrot_title(hits):
@@ -108,7 +114,7 @@ async def observe_domain_entry(game, target_name, *, matchmaking=False):
         confirm = await game.find("确认", (0.51, 0.62, 0.19, 0.09), score=0.85)
         return DomainEntryState("weekly_exhausted", confirm)
     if title and normalized_text(title.text) == "异象界域":
-        named = await game.find(target_name, ENTRY_TITLE_REGION, score=0.85)
+        named = await game.find(target_labels(target_name), ENTRY_TITLE_REGION, score=0.85)
         if not named and target_name == "守卫萝卜":
             named = split_carrot_title(await game.texts(ENTRY_TITLE_REGION))
         if named:
@@ -270,13 +276,15 @@ async def wait_teleport(game, name, *, timeout=8, panel_evidence=None):
             if hit.score >= 0.85 and 0.8 <= hit.x < 0.99 and 0.065 <= hit.y <= 0.115
         ]
         title = normalized_text(headings[0].text) if len(headings) == 1 else None
+        if title and matches_target(name, title):
+            title = normalized_text(name)
         if bound_title and title and title != bound_title:
             raise TaskError("domain_panel_changed", "滚动后副本地图标题改变，未继续传送")
         cost = map_reward_cost(hits)
         if title and cost is not None:
             bound_title, bound_cost = title, cost
         named = any(
-            normalized_text(name) == normalized_text(hit.text) and hit.score >= 0.85 for hit in hits
+            matches_target(name, hit.text) and hit.score >= 0.85 for hit in hits
         )
         reason = unavailable_reason([hit for hit in hits if hit.y >= 0.45]) if named else None
         if reason:
@@ -370,10 +378,7 @@ async def select_guide_target(game: VisualGame, target: FarmTarget) -> str:
     )
 
     def matches_wanted(text):
-        if (target.category == "weekly" and wanted == "永不谢幕的阿拉克涅"
-                and normalized_text(text) == "永不谢幕的阿拉克湿"):
-            return True
-        return normalized_text(canonical_target_name(target.category, text)) == normalized_text(wanted)
+        return matches_target(wanted, canonical_target_name(target.category, text))
 
     # Hunter titles are embedded in the left artwork; the middle column only
     # contains reward previews. Keep title and travel-button crops paired.
@@ -532,13 +537,13 @@ async def goto_domain(game: VisualGame, target: FarmTarget) -> dict:
     arena_name = next((hit.text for hit in headings if hit.score >= 0.85), None)
     if not arena_name:
         raise TaskError("domain_name_unreadable", "未识别副本地图标题，停止导航")
-    await game.wait_text(name, DOMAIN_PANEL, contains=True)
+    await game.wait_text(target_labels(name), DOMAIN_PANEL, contains=True)
     # Reuse the named panel's OCR. A narrow crop sometimes joins the currency
     # icon to x60 at 720p; the full row preserves context and follows wrapping.
     cost = None
     for attempt in range(3):
         hits = await game.texts(DOMAIN_PANEL, fresh=attempt > 0)
-        if any(h.score >= 0.85 and name in normalized_text(h.text) for h in hits):
+        if any(h.score >= 0.85 and matches_target(name, h.text, contains=True) for h in hits):
             cost = map_reward_cost(hits)
         if cost is not None:
             break

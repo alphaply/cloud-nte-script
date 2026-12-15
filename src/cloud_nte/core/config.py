@@ -72,6 +72,8 @@ class Settings(BaseSettings):
 
     @property
     def chrome_path(self) -> Path:
+        if sys.platform == "linux" and platform.machine().lower() in {"arm64", "aarch64"}:
+            return Path(os.getenv("CLOUD_NTE_CHROME_PATH") or "/usr/bin/chromium")
         if sys.platform == "darwin":
             target = "mac-arm64" if platform.machine().lower() in {"arm64", "aarch64"} else "mac-x64"
             return (self.runtime_dir / f"chrome-{target}" / "Google Chrome for Testing.app"

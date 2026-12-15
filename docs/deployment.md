@@ -102,7 +102,7 @@ flowchart TD
 
 ## Docker Compose
 
-单文件部署只需一份 [compose.yaml](../compose.yaml)，端口、镜像版本、环境变量与日志轮转均在同一文件维护。需要 Linux 容器及支持 `up --wait` 的 Docker Compose v2，镜像平台为 `linux/amd64`（Apple Silicon 需开启 amd64 仿真）。
+单文件部署只需一份 [compose.yaml](../compose.yaml)，端口、镜像版本、环境变量与日志轮转均在同一文件维护。需要 Linux 容器及支持 `up --wait` 的 Docker Compose v2。发行镜像默认使用 `linux/amd64`，Apple Silicon 可开启 amd64 仿真，或按下文从源码构建原生 ARM64 镜像。
 
 ### 首次启动
 
@@ -190,6 +190,52 @@ cd /volume1/docker/cloud-nte && docker compose up -d --pull always --wait app
 ### 从当前源码构建 Docker 镜像
 
 在完整仓库根目录执行 `.\start.bat docker`（Windows）或 `./start.sh docker`（macOS / Linux），启动器会从当前目录构建 `cloud-nte:0.1.0-local` 并拉起 `app` 服务。
+
+### Apple Silicon 原生 Docker 构建与验收
+
+在完整源码目录执行以下命令。ARM64 使用 Debian 的 `/usr/bin/chromium`，可通过容器环境变量 `CLOUD_NTE_CHROME_PATH` 指定其他已安装的 ARM64 浏览器。amd64 继续使用固定版本的 Chrome for Testing。下列自检使用临时容器，不挂载账号目录，不连接游戏。
+
+```sh
+docker build --platform linux/arm64 -t cloud-nte:arm64-check .
+docker run --rm --platform linux/arm64 --shm-size=2g --security-opt seccomp=unconfined \
+  cloud-nte:arm64-check .venv/bin/python -c '
+import asyncio, platform
+from pathlib import Path
+from cloud_nte.core.config import Settings
+from cloud_nte.runtime.browser import BrowserSession
+from cloud_nte.runtime.vision import Vision
+from cloud_nte.game.modules.overworld_v2.vision import yolo_vehicle_model_available
+from cloud_nte.game.modules.auction.templates import descriptors
+
+async def check():
+    settings = Settings()
+    print(platform.machine(), settings.chrome_path)
+    assert platform.machine() in {"aarch64", "arm64"}
+    async with BrowserSession(settings.chrome_path, Path("/tmp/check-profile")) as browser:
+        await browser.page.set_content("<p style=\"font-size:64px\">测试传送</p>")
+        data = await browser.page.screenshot()
+        print("BrowserSession", await browser.page.evaluate("navigator.userAgent"), len(data))
+        vision = Vision(settings.runtime_dir)
+        texts = vision.text(vision.decode(data))["texts"]
+        print("RapidOCR", texts)
+        assert "传送" in "".join(texts)
+    assert yolo_vehicle_model_available()
+    print("YOLO OK")
+    assert {"出价", "确认出价", "regular", "italic"} <= descriptors().keys()
+    print("auction OK")
+
+asyncio.run(check())
+'
+```
+
+如需启动管理页，先确认宿主机 8765 端口空闲。使用独立项目名可隔离数据卷。以下命令仅对本次启动选择本地镜像，日常拉取发行镜像的默认配置不变。
+
+```sh
+CLOUD_NTE_DOCKER_PLATFORM=linux/arm64 CLOUD_NTE_DOCKER_IMAGE=cloud-nte:arm64-check \
+  docker compose -p nte-arm64 up -d --pull never --wait
+curl -f http://127.0.0.1:8765/api/v1/health
+docker compose -p nte-arm64 down
+```
 
 ## 发版与镜像推送
 

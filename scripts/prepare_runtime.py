@@ -19,12 +19,16 @@ def platform_target(system=None, machine=None):
     system, machine = system or sys.platform, (machine or platform.machine()).lower()
     if system == "darwin":
         return "mac-arm64" if machine in {"arm64", "aarch64"} else "mac-x64"
+    if system == "linux" and machine in {"arm64", "aarch64"}:
+        return "linux-arm64"
     if machine not in {"amd64", "x86_64"}:
         raise ValueError("This Chrome bundle requires Windows/Linux x64 or macOS Apple Silicon")
     return "win64" if system == "win32" else "linux64"
 
 
 def chrome_binary(runtime, target):
+    if target == "linux-arm64":
+        return Path(os.getenv("CLOUD_NTE_CHROME_PATH") or "/usr/bin/chromium")
     name = ("Google Chrome for Testing.app/Contents/MacOS/Google Chrome for Testing"
             if target.startswith("mac-") else "chrome.exe" if target == "win64" else "chrome")
     return runtime / f"chrome-{target}" / name
@@ -73,6 +77,12 @@ def extract_browser(archive, destination):
 def browser(runtime: Path, manifest: dict):
     target = platform_target()
     executable = chrome_binary(runtime, target)
+    if target == "linux-arm64":
+        if not executable.is_file() or not os.access(executable, os.X_OK):
+            raise FileNotFoundError(f"Install Chromium or set CLOUD_NTE_CHROME_PATH: {executable}")
+        manifest.update(platform=target, system_chromium=str(executable),
+                        chrome_binary_sha256=file_sha(executable))
+        return
     if (manifest.get("platform") == target and executable.is_file()
             and manifest.get("chrome_binary_sha256") == file_sha(executable)):
         print(f"Using verified Chrome cache ({target})", flush=True)
