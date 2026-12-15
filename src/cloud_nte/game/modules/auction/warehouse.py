@@ -797,11 +797,14 @@ async def _inspect_group(session, layout, page, pending, cache, expected, thresh
     for _ in range(2 * MAX_PAGES):
         if not pending:
             return page, None
-        if all(grid.max() < 88 for grid in page.grids):
-            # Blank windows cannot locate an item. Only scroll towards the next row.
-            bottom = max(row for _, row in pending)
-            direction = -1 if (bottom + 0.5) * PITCH < (page.marker[0] - 7) * 6.42 + 140 else 1
-            page = await _scroll(session, page, direction)
+        if all(
+            grid.shape == (281, 282, 3) and (grid.std() < 14 or grid[14:267].max() < 88)
+            for grid in page.grids
+        ):
+            # A clipped edge can be bright without leaving a usable tile centre.
+            # Only scroll upward here. The next page must locate itself independently.
+            require(page.marker[0] > 9, "仓库首屏缺少可定位的藏品，停止出售")
+            page = await _scroll(session, page, -1)
             continue
         offset = _position(layout, page)
         for origin in sorted(pending, key=lambda p: (-p[1], p[0])):

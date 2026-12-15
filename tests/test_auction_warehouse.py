@@ -1287,6 +1287,7 @@ async def test_skipped_detail_is_closed_relocated_and_never_ranked(monkeypatch):
 )
 async def test_missed_initial_open_never_clicks_twice(monkeypatch, case):
     grid = stock_grid(0)[:281]
+    grid[25:80, 40:95] = 210  # textured page lets us exercise the missed tap
     totals = wh.Stock(100, 90, 80)
     page = wh.Page(totals, (7, 54), (grid, grid))
     other = grid.copy()
@@ -1469,5 +1470,39 @@ async def test_disputed_tile_reported_and_blank_pair_never_authorizes_exit(monke
     assert s.report.call_args_list[0].kwargs["warehouse_disputed"] == [(1, 3)]
     with pytest.raises(TaskError, match="空白或无效"):
         await wh._first_eligible(s, (np.zeros_like(a),) * 2, page, 700000, {}, periodic=True)
+    s.controls.tap.assert_not_awaited()
+    s.book.reserve_item.assert_not_called()
+
+
+@pytest.mark.parametrize("case", ["edge", "faint", "empty", "top", "unmatched"])
+async def test_sparse_view_only_scrolls_up_until_independently_located(monkeypatch, case):
+    np = pytest.importorskip("numpy")
+    s = scan_session(())
+    sparse = np.full((281, 282, 3), 12, np.uint8)
+    if case == "faint":
+        sparse[22:27, 145:186] = 100
+    elif case != "empty":
+        sparse[:7, 142:198] = 165
+    if case == "edge":
+        sparse[-8:] = 165
+    totals = wh.Stock(110, 100, 90)
+    low = wh.Page(totals, (7, 54) if case == "top" else (207, 255), (sparse, sparse))
+    grid = np.random.default_rng(42).integers(0, 180, (1692, 282, 3), dtype=np.uint8)
+    target = wh.Page(totals, (188, 236), (grid[1160:1441],) * 2)
+    scroll = AsyncMock(return_value=target)
+    monkeypatch.setattr(wh, "_scroll", scroll)
+    monkeypatch.setattr(wh, "_page", AsyncMock(return_value=low if case == "unmatched" else target))
+    detail = ("普通红品", 30000)
+    inspect = AsyncMock(return_value=(detail, []))
+    monkeypatch.setattr(wh, "_inspect_card", inspect)
+    action = wh._inspect_group(s, (grid, grid), low, {(1, 43): ((1, 1), ())}, {}, totals, 700000)
+    if case in ("top", "unmatched"):
+        with pytest.raises(TaskError, match="定位|打开详情前仓库资产或位置变化"):
+            await action
+        inspect.assert_not_awaited()
+    else:
+        assert await action == (target, ((1, 1), detail))
+        assert inspect.await_args.args[1] == wh._point((1, 43), 1160)
+    assert [c.args[-1] for c in scroll.await_args_list] == ([] if case == "top" else [-1])
     s.controls.tap.assert_not_awaited()
     s.book.reserve_item.assert_not_called()
