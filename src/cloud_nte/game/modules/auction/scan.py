@@ -18,7 +18,7 @@ from cloud_nte.game.modules.auction.templates import (
     read_digits,
     target_icons,
 )
-from cloud_nte.game.modules.auction.vision import Sample, highlighted_seat, unique_hit
+from cloud_nte.game.modules.auction.vision import MONEY_SCORE, Sample, highlighted_seat, unique_hit
 
 
 @dataclass
@@ -159,9 +159,7 @@ async def refresh_panel(session, view, *, first=None, top=None):
 
     # Never reuse interactive controls, a typed amount or a prior clock.
     # A changing anchor falls back to normal recognition, without a click.
-    buttons = (
-        ("出价", "确认出价", "清空", "2", "00", "0000") if keypad else ("出价", "放弃", "仪器")
-    )
+    buttons = ("出价", "确认出价", "清空") if keypad else ("出价", "放弃", "仪器")
     regions = BOARD_HEADER[:1] + (KEYPAD_LINES[-1:] if editing else ())
     pair, grids = [], []
     seconds = view.seconds
@@ -199,7 +197,10 @@ async def refresh_panel(session, view, *, first=None, top=None):
             # Retain the exact integer and independent digit checks even when
             # the previous read was correct and only its timestamp expired.
             label = unique_hit(
-                hits, (0.59, 0.695, 0.19, 0.05), rf"(?:{view.entered}|{view.entered:,})"
+                hits,
+                (0.59, 0.695, 0.19, 0.05),
+                rf"(?:{view.entered}|{view.entered:,})",
+                minimum=MONEY_SCORE,
             )
             plane = cv2.cvtColor(frame.pixels, cv2.COLOR_BGR2GRAY)
             if plane.shape != (540, 960):

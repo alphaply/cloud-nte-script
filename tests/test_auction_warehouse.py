@@ -68,6 +68,7 @@ def test_pair_must_show_every_slot_full_and_bottom():
     end = (226, 273)
     assert wh.full_layout((a, b), end)
     assert not wh.has_gap((a, b))
+    assert wh.full_layout((a[:-4], b[:-4]), (218, 269))
     assert not wh.full_layout((a, b), (217, 264))
     assert not wh.full_layout((a, b), (112, 273))
     assert not wh.full_layout((a[:1665], b[:1665]), end)
@@ -254,7 +255,7 @@ async def test_only_a_full_warehouse_can_sell_and_close_one_item(tmp_path, monke
         return account_analysis(ledger.path, "account", 0, time.time())
 
     detail = ("霜铁交响", 80_608)
-    monkeypatch.setattr(wh, "_page", AsyncMock(side_effect=[page, page, stock]))
+    monkeypatch.setattr(wh, "_page", AsyncMock(side_effect=[page, page, page, stock]))
     monkeypatch.setattr(
         wh, "_inventory", AsyncMock(side_effect=[((stock_grid(0),) * 2, page), (None, stock)])
     )
@@ -368,7 +369,11 @@ async def test_reserve_rechecks_capacity_after_each_independent_credit(tmp_path,
     monkeypatch.setattr(
         wh,
         "_page",
-        AsyncMock(side_effect=[pages[0]] if readonly else [pages[0], pages[0], pages[1], pages[2]]),
+        AsyncMock(
+            side_effect=[pages[0]]
+            if readonly
+            else [pages[0], pages[0], pages[0], pages[1], pages[1], pages[2]]
+        ),
     )
     monkeypatch.setattr(
         wh,
@@ -426,32 +431,64 @@ async def test_diagnostic_check_cannot_sell_or_start_a_match(monkeypatch):
     assert result == {"matches": 0, "warehouse_credit": 0, "inspect_only": True}
 
 
-@pytest.mark.parametrize("label,score", [("出售", 1), ("整理", 1), ("一键整理", 0.93)])
-async def test_sort_requires_exact_label_on_both_frames(monkeypatch, label, score):
-    s = SimpleNamespace(controls=AsyncMock(), game=SimpleNamespace(vision=None), settings=enabled())
-    monkeypatch.setattr(wh, "_capture", AsyncMock(return_value=([1, 2], pair(""))))
+def warehouse_pair():
+    samples = pair("")
+    for sample in samples:
+        sample.hits[:] = [hit("藏品仓库", 0.1, 0.05, 0.85), hit("我的资产", 0.7, 0.06, 0.85)]
+    return samples
+
+
+@pytest.mark.parametrize(
+    "label,score,ok",
+    [("出售", 1, False), ("整理", 1, False), ("一键整理", 0.81, False), ("一键整理", 0.82, True)],
+)
+async def test_scan_needs_only_title_assets_and_one_sort_label(monkeypatch, label, score, ok):
+    s = SimpleNamespace(game=SimpleNamespace(vision=None))
+    monkeypatch.setattr(wh, "_capture", AsyncMock(return_value=([1, 2], warehouse_pair())))
     monkeypatch.setattr(wh, "thumb", lambda *args, **kwargs: (7, 54))
-    monkeypatch.setattr(wh, "_snapshot", lambda *_: wh.Stock(100, 90, 80))
-    monkeypatch.setattr(wh, "read_crop", Mock(side_effect=[("一键整理", 0.99), (label, score)]))
-    with pytest.raises(TaskError, match="一键整理"):
-        await wh.ensure_space(s, 1, Screen("lobby", "", assets=100), [])
-    s.controls.tap.assert_not_awaited()
+    monkeypatch.setattr(wh, "_picture", lambda *_: stock_grid(0))
+    crop = Mock(return_value=(label, score))
+    monkeypatch.setattr(wh, "read_crop", crop)
+    action = wh._page(s, scan=True, check_organize=True)
+    if ok:
+        assert (await action).totals is None
+    else:
+        with pytest.raises(TaskError, match="一键整理"):
+            await action
+    crop.assert_called_once()
+    with pytest.raises(TaskError, match="仓库金额"):
+        await wh._page(s)
 
 
 @pytest.mark.parametrize(
     "changed", [wh.Stock(101, 90, 80), wh.Stock(100, 91, 80), wh.Stock(100, 90, 81)]
 )
-async def test_sort_totals_must_remain_unchanged(monkeypatch, changed):
-    s = SimpleNamespace(controls=AsyncMock(), game=SimpleNamespace(vision=None), settings=enabled())
-    monkeypatch.setattr(wh, "_capture", AsyncMock(return_value=([1, 2], pair(""))))
-    monkeypatch.setattr(wh, "thumb", lambda *args, **kwargs: (7, 54))
-    monkeypatch.setattr(wh, "_picture", lambda *_: stock_grid(0))
+async def test_accounting_still_requires_all_totals(monkeypatch, changed):
+    s = SimpleNamespace(game=SimpleNamespace(vision=None))
+    monkeypatch.setattr(wh, "_capture", AsyncMock(return_value=([1, 2], warehouse_pair())))
     before = wh.Stock(100, 90, 80)
-    monkeypatch.setattr(wh, "_snapshot", Mock(side_effect=[before, before, changed, changed]))
-    monkeypatch.setattr(wh, "read_crop", Mock(return_value=("一键整理", 0.99)))
+    monkeypatch.setattr(wh, "_totals", Mock(return_value=changed))
     with pytest.raises(TaskError, match="发生变化"):
-        await wh.ensure_space(s, 1, Screen("lobby", "", assets=100), [])
-    s.controls.tap.assert_awaited_once_with(*wh.ORGANIZE_ICON, deliberate=True, settle=1.25)
+        await wh._page(s, before)
+
+
+async def test_scan_error_skips_cleanup_and_checks_lobby(monkeypatch):
+    hall = Screen("lobby", "", venue="真珠场", assets=100)
+    session = SimpleNamespace(
+        settings=enabled(),
+        controls=AsyncMock(),
+        book=Mock(),
+        report=Mock(),
+        lobby=AsyncMock(return_value=(hall, [])),
+    )
+    monkeypatch.setattr(
+        wh, "_page", AsyncMock(side_effect=TaskError("auction_unconfirmed", "扫描失败"))
+    )
+    monkeypatch.setattr(wh, "_capture", AsyncMock(return_value=([1, 2], warehouse_pair())))
+    assert await wh.ensure_space(session, 1, hall, []) == (hall, [])
+    session.book.reserve_item.assert_not_called()
+    session.lobby.assert_awaited_once_with(venue=hall.venue, assets=hall.assets)
+    assert "跳过" in session.report.call_args.args[0]
 
 
 async def test_warehouse_cache_only_reuses_unchanged_two_frame_tiles(monkeypatch):

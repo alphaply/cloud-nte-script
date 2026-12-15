@@ -448,7 +448,7 @@ async def test_scroll_faded_zero_needs_second_full_line(second, expected):
 async def test_low_contrast_dividend_needs_same_complete_amount(second, expected):
     hits = [
         *final_card(assets=1237761)[:-2],
-        hit("奖励金获取：37，761", 0.50, 0.938, 0.93),
+        hit("奖励金获取：37，761", 0.50, 0.938, 0.87),
         hit("退出(55s)", 0.91, 0.93),
     ]
     vision = Mock()
@@ -463,7 +463,7 @@ async def test_low_contrast_dividend_needs_same_complete_amount(second, expected
 async def test_faint_dividend_label_and_comma_can_be_checked_with_digits():
     hits = [
         *final_card(assets=29250036, price=1300000, value=1167483)[:-2],
-        hit("奖励金获取：13，251", 0.50, 0.938, 0.93977),
+        hit("奖励金获取：13，251", 0.50, 0.938, 0.87),
         hit("退出(91s)", 0.91, 0.93),
     ]
     vision = Mock()
@@ -496,31 +496,34 @@ def test_history_income_zero_needs_price_heading_and_single_zero_in_cell(score, 
     assert history_numbers(f, Mock(), hits) == hits
 
 
-@pytest.mark.parametrize("problem", ["none", "price", "reward", "missing", "late"])
-async def test_scroll_missing_reward_rechecks_current_window_once(monkeypatch, problem):
+@pytest.mark.parametrize("problem", ["none", "price", "phase", "reward", "missing"])
+async def test_scroll_only_needs_settlement_and_same_price(problem):
     from cloud_nte.game.modules.auction import sale
 
     end = Screen("settlement", "", sale_price=874407, actual_value=1076670, reward=0)
     first = replace(end, reward=None)
     if problem == "price":
         first = replace(first, sale_price=874408)
+    if problem == "phase":
+        first = replace(first, phase="blocked")
     if problem == "reward":
         first = replace(first, reward=1234)
+    if problem == "missing":
+        first = replace(first, sale_price=None)
     session = SimpleNamespace(
         game=SimpleNamespace(scroll=AsyncMock()),
         controls=SimpleNamespace(leave_card=AsyncMock()),
-        read=AsyncMock(
-            side_effect=[(first, "original"), (first if problem == "missing" else end, "fresh")]
-        ),
+        read=AsyncMock(side_effect=[(first, "original"), (end, "fresh")]),
     )
-    monkeypatch.setattr(sale, "exit_seconds", lambda pair: 23 if problem == "late" else 60)
-    if problem == "none":
-        assert await sale._next_window(session, end) == "fresh"
-    else:
+    if problem in ("price", "phase"):
         with pytest.raises(TaskError, match="结算卡发生变化"):
             await sale._next_window(session, end)
+    else:
+        assert await sale._next_window(session, end) == (
+            "fresh" if problem == "missing" else "original"
+        )
     session.game.scroll.assert_awaited_once()
-    assert session.read.await_count == (2 if problem in ("none", "missing") else 1)
+    assert session.read.await_count == (2 if problem == "missing" else 1)
 
 
 async def test_overlapping_reward_colon_requires_matching_crop():
@@ -601,6 +604,12 @@ def test_sale_requires_verified_red_exclusion_and_price():
     pair = samples(hits, filters=NONRED)
     end = classify_pair(*pair)
     assert selection(pair, end) == (NONRED, 9000)
+    timed = [*hits]
+    timed[-4] = replace(timed[-4], text="退出(10s)")
+    assert selection(samples(timed, filters=NONRED), end) == (NONRED, 9000)
+    timed[-4] = replace(timed[-4], text="退出(9s)")
+    with pytest.raises(TaskError, match="剩余时间不足"):
+        selection(samples(timed, filters=NONRED), end)
     for wrong in ((True,) * 6, None, (False,) * 6):
         with pytest.raises(TaskError):
             selection((pair[0], replace(pair[1], filters=wrong)), end)
@@ -1091,7 +1100,9 @@ def test_abnormal_price_warning_requires_exact_body_and_two_independent_totals()
         assert classify_pair(a, changed).phase != "bid_warning"
 
 
-@pytest.mark.parametrize("reason", ["", "changed", "not_paid", "late", "already_seen", "budget"])
+@pytest.mark.parametrize(
+    "reason", ["", "changed", "not_paid", "late", "delayed", "sixth", "seventh", "budget"]
+)
 async def test_high_price_warning_only_for_the_reserved_bid_once(reason, tmp_path):
     from cloud_nte.game.modules.auction.session import AuctionSession
 
@@ -1112,16 +1123,19 @@ async def test_high_price_warning_only_for_the_reserved_bid_once(reason, tmp_pat
     view = classify_pair(*pair)
     if reason == "changed":
         view = replace(view, entered=value + 1)
-    waiting = [(Screen("unknown", ""), pair)] if reason == "already_seen" else []
+    waiting = [(Screen("unknown", ""), pair)] * {"delayed": 1, "sixth": 5, "seventh": 6}.get(
+        reason, 0
+    )
     # A persistent or repeated overlay can never trigger another click.
     session.read = AsyncMock(
         side_effect=[*waiting, (view, pair), (view, pair), (Screen("settlement", ""), pair)]
     )
     session.report = Mock()
     await session.next_board(current, bid, deadline)
-    assert session.controls.button.await_count == int(not reason)
-    assert session.book.action.call_count == int(not reason)
-    assert bool(session.log.rounds[3].get("high_bid_sent")) == (not reason)
+    sent = reason in {"", "delayed", "sixth"}
+    assert session.controls.button.await_count == int(sent)
+    assert session.book.action.call_count == int(sent)
+    assert bool(session.log.rounds[3].get("high_bid_sent")) == sent
     assert bid["verified"] is False
 
 
@@ -1186,12 +1200,8 @@ async def test_inspect_loss_scroll_is_bounded_to_same_live_card(
         controls=SimpleNamespace(leave_card=AsyncMock(), button=AsyncMock()),
         read=AsyncMock(return_value=(follow, last)),
     )
-    if changed:
-        with pytest.raises(TaskError, match="结算卡"):
-            await inspect_loss(session, end, pair)
-    else:
-        result = await inspect_loss(session, end, pair)
-        assert result == (last if scrolls else pair)
+    result = await inspect_loss(session, end, pair)
+    assert result == (last if scrolls else pair)
     assert session.game.scroll.await_count == scrolls
     session.controls.button.assert_not_called()
 
@@ -1580,7 +1590,7 @@ def test_weak_empty_keypad_recrops_before_full_screen_fallback(monkeypatch, hint
 def test_weak_estimate_needs_a_matching_taller_crop(monkeypatch, extra, accepted):
     from cloud_nte.game.modules.auction import templates
 
-    crop = Mock(side_effect=[("45,903", 0.928), (extra, 0.965)])
+    crop = Mock(side_effect=[("45,903", 0.87), (extra, 0.965)])
     monkeypatch.setattr(templates, "read_crop", crop)
     hits = templates.fixed_lines(frame(), Mock(), (), (templates.BOARD_HEADER[5],))
     assert hits[0].text == "45,903"
@@ -1687,45 +1697,6 @@ def test_tool_receipt_needs_full_name_and_confidence():
         assert bool(first_tool_receipt(frame(), v)) is ok
 
 
-@pytest.mark.parametrize("refresh", ["clear", "typed", "round", "slow"])
-async def test_slow_empty_keyboard_is_rechecked_before_any_digits(refresh):
-    from cloud_nte.game.modules.auction.controls import fill_price
-
-    now = time.monotonic()
-    start = classify(board(), seat_no=1)
-    pair = (Sample(1, now - 6, "1", board(), 1), Sample(2, now - 5, "2", board(), 1))
-    controls = SimpleNamespace(button=AsyncMock(), tap=AsyncMock(), last_sample=pair[-1])
-    second = keypad(seconds=19)
-    if refresh == "typed":
-        second = keypad("1,028,817", seconds=19)
-    elif refresh == "round":
-        second = keypad(number=2, seconds=19)
-    readings = [(keypad(seconds=22), 3.019), (second, 2.95 if refresh == "slow" else 0.8)]
-    if refresh == "clear":
-        readings.append((keypad("1,028,817", seconds=13), 0.1))
-
-    async def read():
-        if len(readings) >= 2:
-            controls.tap.assert_not_awaited()
-        hits, age = readings.pop(0)
-        i = controls.last_sample.video_frames + 1
-        pair = tuple(Sample(j, now - age - (i + 1 - j) / 50, str(j), hits, 1) for j in (i, i + 1))
-        controls.last_sample = pair[-1]
-        return classify_pair(*pair), pair
-
-    action = fill_price(controls, read, start, pair, 1_028_817, compact=True)
-    if refresh == "clear":
-        echo, _, _ = await action
-        assert echo.entered == 1_028_817
-        assert controls.tap.await_count == 7
-    else:
-        with pytest.raises(TaskError):
-            await action
-        controls.tap.assert_not_awaited()
-    assert not readings
-    controls.button.assert_awaited_once()
-
-
 @pytest.mark.parametrize("problem", ["none", "slow", "full", "long", "late", "short_echo"])
 async def test_short_clock_budget_includes_digits_and_both_reads(monkeypatch, problem):
     from cloud_nte.game.modules.auction import controls as keys
@@ -1810,77 +1781,41 @@ async def test_short_opening_waits_only_for_first_round_and_checks_notices(monke
     game.texts.assert_not_awaited()
 
 
-async def test_slow_pair_refreshes_just_the_empty_keyboard_once():
+@pytest.mark.parametrize(
+    "amount,age,seconds,ok",
+    [
+        ("430,000", 5.75, 8, True),
+        ("430,000", 5.75, 7, False),
+        ("430,001", 0.1, 20, False),
+        ("430,000", 10.01, 20, False),
+    ],
+)
+async def test_one_paired_echo_without_key_labels_or_refresh(amount, age, seconds, ok):
     from cloud_nte.game.modules.auction.controls import fill_price
 
     now = time.monotonic()
 
-    def state(i, hits, age):
-        pair = tuple(Sample(n, now - age + (n - i - 1) / 100, str(n), hits, 1) for n in (i, i + 1))
+    def state(i, hits, delay):
+        pair = tuple(
+            Sample(n, now - delay + (n - i - 1) / 100, str(n), hits, 1) for n in (i, i + 1)
+        )
         return classify_pair(*pair), pair
 
-    start, pair = state(1, board(number=4, seconds=34), 5)
-    slow = state(3, keypad(number=4, seconds=24), 3.811)
-    refreshed = state(5, keypad(number=4, seconds=19), 0.4)
-    echo = state(7, keypad("1,100,112", number=4, seconds=10), 0.1)
+    start, pair = state(1, board(seconds=40), 1)
+    empty = state(3, keypad(seconds=30)[:-3], 0.5)
+    echo = state(5, keypad(amount, seconds=seconds)[:-3], age)
     controls = SimpleNamespace(button=AsyncMock(), tap=AsyncMock(), last_sample=pair[-1])
-    read = AsyncMock(side_effect=[slow, echo])
-    refresh = AsyncMock(return_value=refreshed)
-    result, _, _ = await fill_price(
-        controls, read, start, pair, 1_100_112, compact=True, refresh=refresh
-    )
-    assert result.entered == 1_100_112
-    assert read.await_count == 2
-    refresh.assert_awaited_once_with(slow[0])
-    controls.button.assert_awaited_once()
-    assert controls.tap.await_count == 6
-
-
-@pytest.mark.parametrize("next_amount", [430_000, 430_001, None])
-async def test_nearly_expired_echo_requires_a_new_read_not_more_input(next_amount, monkeypatch):
-    from cloud_nte.game.modules.auction import controls as key_controls
-    from cloud_nte.game.modules.auction.controls import fill_price
-
-    now = time.monotonic()
-
-    def sample(index, age, hits):
-        return Sample(index, now - age, str(index), hits, 1)
-
-    start = classify(board(), seat_no=1)
-    pair = (sample(1, 11, board()), sample(2, 10, board()))
-    controls = SimpleNamespace(button=AsyncMock(), tap=AsyncMock(), last_sample=pair[-1])
-    readings = [(keypad(seconds=35), 8), (keypad("430,000", seconds=30), 5.75)]
-    # The clear keyboard was fresh when typing began, the echo is the slow read.
-    monkeypatch.setattr(
-        key_controls,
-        "time",
-        SimpleNamespace(monotonic=lambda: now - 7 if controls.tap.await_count == 0 else now),
-    )
-    if next_amount is not None:
-        readings.append((keypad(f"{next_amount:,}", seconds=22), 0.1))
+    read = AsyncMock(side_effect=[empty, echo])
+    action = fill_price(controls, read, start, pair, 430_000, compact=True)
+    if ok:
+        assert (await action)[0].entered == 430_000
     else:
-        readings.append((keypad("430,000", seconds=22), 4.5))
-
-    async def read():
-        hits, age = readings.pop(0)
-        index = controls.last_sample.video_frames + 1
-        samples = (sample(index, age + 0.2, hits), sample(index + 1, age, hits))
-        controls.last_sample = samples[-1]
-        return classify_pair(*samples), samples
-
-    refresh = AsyncMock(side_effect=lambda view: None)
-    action = fill_price(controls, read, start, pair, 430_000, compact=True, refresh=refresh)
-    if next_amount == 430_000:
-        echo, _, _ = await action
-        assert echo.entered == 430_000
-    else:
-        with pytest.raises(TaskError, match="剩余时间"):
+        with pytest.raises(TaskError, match="输入金额"):
             await action
-    assert not readings
-    refresh.assert_awaited_once()
-    assert refresh.await_args.args[0].entered == 430_000
+    assert read.await_count == 2
     controls.button.assert_awaited_once()
-    assert controls.tap.await_count == 3  # 4, 3, 0000
+    assert controls.tap.await_count == 3
+    assert all(call.kwargs["digit"] for call in controls.tap.await_args_list)
 
 
 @pytest.mark.parametrize(
@@ -2271,7 +2206,7 @@ def test_full_resolution_estimate_read_requires_same_value():
     f = SimpleNamespace(width=1920, height=1080, pixels=np.zeros((1080, 1920, 3), np.uint8))
     for other in ("30,170", "30,171"):
         ocr = Mock()
-        ocr.text_line.side_effect = [("30,170 ", 0.93), ("30,170 U", 0.90), (other, 0.96)]
+        ocr.text_line.side_effect = [("30,170 ", 0.87), ("30,170 U", 0.90), (other, 0.96)]
         checked = templates.fixed_lines(f, ocr, (), (templates.BOARD_HEADER[5],))
         assert (checked[0].score >= 0.94) == (other == "30,170")
 
@@ -2442,7 +2377,7 @@ def test_weak_wallet_needs_complete_identical_tall_crop(repeat):
     from cloud_nte.game.modules.auction.templates import BOARD_HEADER, fixed_lines
 
     vision = Mock()
-    vision.text_line.side_effect = [("29,222,379", 0.931), ("29,222,379", 0.924), (repeat, 0.972)]
+    vision.text_line.side_effect = [("29,222,379", 0.87), ("29,222,379", 0.86), (repeat, 0.972)]
     (asset,) = fixed_lines(frame(), vision, (), (BOARD_HEADER[2],))
     assert (asset.score >= 0.94) == (repeat == "29,222,379")
     assert asset.text == "29,222,379"
@@ -2558,3 +2493,45 @@ def test_showcase_dual_target_grid_and_warehouse_veto():
     stock = grid[:, :282]
     _, blocked = candidate_tiles((stock, stock.copy()))
     assert {(0, 0), (7, 0), (7, 1), (8, 0), (8, 1)} <= blocked
+
+
+@pytest.mark.parametrize("fault", ["", "low", "mismatch", "missing", "glyph", "notice"])
+async def test_echo_uses_only_one_local_pair(monkeypatch, fault):
+    frames = [frame(), frame()]
+    for i, f in enumerate(frames, 1):
+        f.video_frames = f.captured_at = i
+        f.data = bytes([i])
+    game = SimpleNamespace(vision=Mock(), frame=AsyncMock(side_effect=frames), texts=AsyncMock())
+    monkeypatch.setattr(task.asyncio, "sleep", AsyncMock())
+    monkeypatch.setattr(task, "check_notice", AsyncMock(return_value=fault != "notice"))
+    monkeypatch.setattr(task, "highlighted_seat", lambda _: 2)
+
+    def lines(f, vision):
+        if fault == "missing" and f is frames[1]:
+            return None
+        text = "8,001" if fault == "mismatch" and f is frames[1] else "8,000"
+        rows = keypad(text)[:-3]
+        for i in (1, 5, 11):
+            rows[i] = replace(rows[i], score=0.88)
+        if fault == "low" and f is frames[1]:
+            rows[11] = replace(rows[11], score=0.87)
+        for i in (6, 9, 10):
+            rows[i] = replace(rows[i], score=0.85)
+        return rows
+
+    monkeypatch.setattr(task, "keypad_lines", lines)
+    monkeypatch.setattr(task, "hud", lambda f, h: (h, {} if fault == "glyph" else {"amount": 8000}))
+    view, pair, _ = await task.read_pair(game, keypad=True, scene="echo")
+    assert (view.entered == 8000) == (not fault)
+    assert game.frame.await_count == 2 and all(s.cropped for s in pair)
+    game.texts.assert_not_awaited()
+
+
+def test_bundled_wave_template_retains_protected_identity():
+    from cloud_nte.game.modules.auction import templates
+
+    wave = cv2.imread(str(Path(templates.__file__).with_name("wave.png")))
+    assert wave.shape == (56, 56, 3)
+    grid = np.zeros((281, 282, 3), np.uint8)
+    grid[56:112, 85:141] = wave
+    assert ("碧波天垂", 3, 2) in templates.target_icons(grid)

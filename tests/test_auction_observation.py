@@ -11,6 +11,7 @@ from uuid import uuid4
 import pytest
 from pydantic import ValidationError
 
+from cloud_nte.core.config import Settings
 from cloud_nte.core.models import Run, RunEvent
 from cloud_nte.game.common.visual import GameFrame, TextHit, VisualGame
 from cloud_nte.game.inspection.actions import dispatch
@@ -100,7 +101,7 @@ def test_amount_rejects_unlabelled_clipped_low_score_and_misaligned_digits():
         [replace(number, y=0.48)],
         [replace(number, x=0.97)],
         [number, hit("999", 0.37, 0.4)],
-        [replace(number, score=0.88)],
+        [replace(number, score=0.879)],
         [number, hit("当前估价:1000")],
         [replace(number, text="1.20")],
     ):
@@ -329,7 +330,7 @@ def test_statistics_include_losses_and_ignore_replayed_settlements(client, accou
 
 
 async def test_project_ocr_on_exhibition_panel_is_not_auction_eligibility():
-    runtime = Path(__file__).parents[1] / ".runtime"
+    runtime = Settings().runtime_dir
     if not (runtime / "ocr-config.yaml").is_file():
         pytest.skip("Local OCR runtime not installed")
     pytest.importorskip("rapidocr")

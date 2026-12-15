@@ -42,6 +42,7 @@ from cloud_nte.game.modules.auction.templates import (
 )
 from cloud_nte.game.modules.auction.vision import (
     HIGH_BID,
+    MONEY_SCORE,
     Sample,
     amount,
     classify,
@@ -422,7 +423,13 @@ async def read_pair(game, *, save_trace=False, keypad=False, scene=None, grids=N
         if not index and scene in {"reveal", "dark"} and can_crop(game, frame, None):
             frame, second = await _prime_reveal(game, frame)
         hits = None
-        if keypad:
+        if scene == "echo" and can_crop(game, frame, first_frame):
+            # Read each amount crop once. Never replace a failed local read
+            # with a second guess from the whole screen.
+            hits = []
+            if await check_notice(game, frame, first_frame):
+                hits = await asyncio.to_thread(keypad_lines, frame, game.vision) or []
+        elif keypad:
             hits = await keypad_texts(game, frame, first_frame)
         elif scene in {"board", "instrument", "effect", "reveal", "dark"}:
             hits = await board_texts(game, frame, first_frame, scene)
@@ -443,11 +450,13 @@ async def read_pair(game, *, save_trace=False, keypad=False, scene=None, grids=N
         hits = await read_reward_line(game, frame, hits)
         hits = await read_estimate(game, frame, hits)
         hits, numbers = hud(frame, hits)
+        if scene == "echo" and cropped and not numbers.get("amount"):
+            hits = []  # Independent glyphs are required on both frames.
         if high_bid_amount(hits) and getattr(game, "vision", None):
             label, score = await asyncio.to_thread(
                 read_crop, frame, game.vision, (237, 253, 716, 289)
             )
-            if score >= 0.94 and (match := HIGH_BID.fullmatch(normalized_text(label))):
+            if score >= MONEY_SCORE and (match := HIGH_BID.fullmatch(normalized_text(label))):
                 numbers["warning"] = amount(match[1], exact_digits=True)
         on_board = any("竞拍第" in h.text for h in hits)
         card = any("竞拍结束" in h.text for h in hits)

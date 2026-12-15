@@ -45,7 +45,6 @@ def inputs(view, bid, *, confirmation=False):
     rows = [
         response(view, 1, "cleared"),
         response(view, 2, "editing", bid),
-        response(view, 3, "editing", bid),
     ]
     if confirmation:
         rows.append(response(view, 4, "confirmation", bid))
@@ -212,22 +211,22 @@ async def test_pending_survives_restart_blocks_next_round_until_own_history(tmp_
     [
         (0, {"phase": "editing", "amount": 0}),
         (1, {"amount": 1800000}),
-        (2, {"amount": 18000}),
-        (2, {"phase": "settlement"}),
-        (2, {"verified": False}),
-        (2, {"round_no": 2}),
-        (2, {"match": replace(MATCH, seat=1)}),
-        (2, {"match": replace(MATCH, lot="other")}),
-        (2, {"match": replace(MATCH, account="other")}),
-        (2, {"match": replace(MATCH, match_id="next")}),
-        (2, {"balance": 4800000}),
-        (2, {"eligible": False}),
-        (2, {"seconds": 1}),
-        (2, {"winner_fee": 500}),
-        (2, {"maximum": 5000}),
-        (2, {"frame_id": 12}),
-        (2, {"captured_at": 0}),
-        (2, {"estimate": 20000}),
+        (1, {"amount": 18000}),
+        (1, {"phase": "settlement"}),
+        (1, {"verified": False}),
+        (1, {"round_no": 2}),
+        (1, {"match": replace(MATCH, seat=1)}),
+        (1, {"match": replace(MATCH, lot="other")}),
+        (1, {"match": replace(MATCH, account="other")}),
+        (1, {"match": replace(MATCH, match_id="next")}),
+        (1, {"balance": 4800000}),
+        (1, {"eligible": False}),
+        (1, {"seconds": 1}),
+        (1, {"winner_fee": 500}),
+        (1, {"maximum": 5000}),
+        (1, {"frame_id": 11}),
+        (1, {"captured_at": 0}),
+        (1, {"estimate": 20000}),
     ],
 )
 async def test_no_submit_with_ambiguous_or_stale_echo(tmp_path, idx, change):
@@ -271,7 +270,7 @@ async def test_stop_during_input_does_not_send_confirmation(tmp_path, stop):
             raise TimeoutError
         return response(a, 3, "editing", 180000)
 
-    io.frames = iter([*inputs(a, 180000)[:2], halt])
+    io.frames = iter([*inputs(a, 180000)[:1], halt])
     with pytest.raises((TaskError, asyncio.CancelledError)):
         await runner.handle(a)
     assert io.released == 1 and "submit" not in io.actions
@@ -508,7 +507,7 @@ async def test_visualgame_inputs_require_current_anchors_and_exact_digits(tmp_pa
     for i, view in enumerate(views):
         for j in range(2):
             number = 2 * i + j + 1
-            frame_id = number - 1 if (fault == "stall" and i == 3 and j) else number
+            frame_id = number - 1 if (fault == "stall" and i == 2 and j) else number
             frame = GameFrame(
                 None,
                 bytes([number]),
@@ -524,16 +523,16 @@ async def test_visualgame_inputs_require_current_anchors_and_exact_digits(tmp_pa
             controls = {key: TextHit(key, 0.99, 0.1 * i + 0.1, 0.2, 0.04, 0.03)} if key else {}
             echo = None
             if getattr(view, "amount", None):
-                raw = "18万" if i == 3 and fault == "echo" else "180,000"
+                raw = "18万" if i == 2 and fault == "echo" else "180,000"
                 if fault == "dialogue" and phase == "confirmation":
                     raw = "1,800,000"
                 echo = TextHit(raw, 0.99, 0.5, 0.4, 0.16, 0.03)
             hits = list(controls.values())
-            if fault == "anchor" and i == 3 and j:
+            if fault == "anchor" and i == 2 and j:
                 hits = []
             if echo:
                 hits.append(echo)
-            if i == 3 and fault in ("overlay", "account"):
+            if i == 2 and fault in ("overlay", "account"):
                 text = (
                     "出售价值" if fault == "overlay" else "账号已在其他设备登录，此客户端被强制下线"
                 )
@@ -571,7 +570,7 @@ async def test_visualgame_inputs_require_current_anchors_and_exact_digits(tmp_pa
         final = await run
         assert final.verified and final.details["spent"] == 200000
         assert "".join(c.args[0] for c in game.press.await_args_list) == "180000"
-        assert [c.args[0] for c in game.tap.await_args_list] == pytest.approx([0.1, 0.4, 0.5])
+        assert [c.args[0] for c in game.tap.await_args_list] == pytest.approx([0.1, 0.3, 0.4])
     game.browser.input.release.assert_awaited()
 
 

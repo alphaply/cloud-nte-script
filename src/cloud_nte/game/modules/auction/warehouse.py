@@ -19,6 +19,7 @@ from cloud_nte.game.modules.auction.sale import paired_stitch, return_credit
 from cloud_nte.game.modules.auction.scan import thumb
 from cloud_nte.game.modules.auction.templates import TARGETS, read_crop
 from cloud_nte.game.modules.auction.vision import BLOCKED, Sample, amount, unique_hit
+from cloud_nte.runtime.browser import TaskError
 
 # The adjacent toolbar sale is bulk. Never use it for residual non-red stock
 # without independent warehouse filter, preview and receipt verification.
@@ -50,7 +51,7 @@ class Stock:
 
 @dataclass(frozen=True)
 class Page:
-    totals: Stock
+    totals: Stock | None
     marker: tuple[int, int]
     grids: tuple
 
@@ -65,12 +66,16 @@ def _picture(frame):
     return cv2.resize(frame.pixels, (960, 540), interpolation=cv2.INTER_AREA)
 
 
-def _snapshot(frame, hits, vision):
+def _snapshot(hits):
     if any(
         BLOCKED.search(h.text) or re.search("确认|取消|获得物品|离线|重连", h.text) for h in hits
     ):
-        return None
-    if not all(unique_hit(hits, region, label) for region, label in LABELS):
+        return False
+    return all(unique_hit(hits, region, label) for region, label in LABELS[:2])
+
+
+def _totals(frame, hits, vision):
+    if not all(unique_hit(hits, region, label) for region, label in LABELS[2:]):
         return None
     values = []
     for region, box in TOTALS:
@@ -98,7 +103,7 @@ def _detail(frame, hits, vision):
         for h in hits
     ):
         return None
-    if not unique_hit(hits, DETAIL_SELL, "出售"):
+    if not unique_hit(hits, DETAIL_SELL, "出售", minimum=0.94):
         return None
     if any(0.63 < h.y < 0.73 and normalized_text(h.text) != "出售" for h in hits):
         return None
@@ -115,7 +120,7 @@ def _detail(frame, hits, vision):
     if not detail or not detail[1]:
         return None
     name, price = detail
-    if not unique_hit(hits, (0.465, 0.36, 0.16, 0.06), re.escape(name)):
+    if not unique_hit(hits, (0.465, 0.36, 0.16, 0.06), re.escape(name), minimum=0.94):
         return None
     return name, price
 
@@ -137,30 +142,36 @@ async def _capture(session):
     return frames, pair
 
 
-async def _page(session, expected=None, captured=None, *, check_organize=False):
+async def _page(session, expected=None, captured=None, *, scan=False, check_organize=False):
     for _ in range(2):
         frames, pair = captured or await _capture(session)
         captured = None
-        a, b = [
-            await asyncio.to_thread(_snapshot, f, s.hits, session.game.vision)
-            for f, s in zip(frames, pair)
-        ]
+        if not all(_snapshot(s.hits) for s in pair):
+            continue
+        totals = None
+        if not scan:
+            a, b = [
+                await asyncio.to_thread(_totals, f, s.hits, session.game.vision)
+                for f, s in zip(frames, pair)
+            ]
+            if (a and b and a != b) or (expected and any(t and t != expected for t in (a, b))):
+                require(False, "仓库、展柜或余额发生变化，暂停匹配")
+            if not a or not b:
+                continue
+            totals = a
         marks = [thumb(f, warehouse=True) for f in frames]
-        if (a and b and a != b) or (expected and any(t and t != expected for t in (a, b))):
-            require(False, "仓库、展柜或余额发生变化，暂停匹配")
-        if a and a == b and marks[0] and marks[0] == marks[1] and pair[0].digest != pair[1].digest:
+        if marks[0] and marks[0] == marks[1] and pair[0].digest != pair[1].digest:
             if check_organize:
-                # Full-frame OCR often loses the leading 一 on the small toolbar label.
-                for frame in frames:
-                    label, score = await asyncio.to_thread(
-                        read_crop, frame, session.game.vision, ORGANIZE_LABEL, canonical=True
-                    )
-                    require(
-                        normalized_text(label) == "一键整理" and score >= 0.94,
-                        "未双帧确认一键整理，停止清理",
-                    )
-            return Page(a, marks[0], tuple(_picture(f)[132:413, 632:914].copy() for f in frames))
-    require(False, "未核实仓库金额、展柜或滚动位置，暂停匹配")
+                label, score = await asyncio.to_thread(
+                    read_crop, frames[-1], session.game.vision, ORGANIZE_LABEL, canonical=True
+                )
+                require(normalized_text(label) == "一键整理" and score >= 0.82, "未确认一键整理")
+            return Page(
+                totals, marks[0], tuple(_picture(f)[132:413, 632:914].copy() for f in frames)
+            )
+    require(
+        False, "未核实仓库页面或滚动位置" if scan else "未核实仓库金额、展柜或滚动位置，暂停匹配"
+    )
 
 
 def _cells(grid):
@@ -197,11 +208,12 @@ def has_gap(grids):
 def _complete_layout(grids, marker):
     return (
         len(grids) == 2
-        and 271 <= marker[1] <= 275
-        and 46 <= marker[1] - marker[0] + 1 <= 50
+        and 268 <= marker[1] <= 280
+        and 40 <= marker[1] - marker[0] + 1 <= 56
         and grids[0].shape == grids[1].shape
         and grids[0].shape[1:] == (282, 3)
-        and abs(len(grids[0]) - ROWS * PITCH) <= 3
+        and round(len(grids[0]) / PITCH) == ROWS
+        and len(grids[0]) >= round((ROWS - 1) * PITCH) + 22
     )
 
 
@@ -214,7 +226,7 @@ async def _scroll(session, page, direction):
         1320 * direction, x=0.94, y=0.52, settle=0.08, hover_settle=0.12, notch_interval=0.055
     )
     await session.controls.leave_card()
-    after = await _page(session, page.totals)
+    after = await _page(session, scan=True)
     require((after.marker[0] - page.marker[0]) * direction > 0, "未核对仓库滚动方向")
     return after
 
@@ -246,7 +258,7 @@ async def _inventory(session, page):
         if least >= reserve:
             session.report(f"已核实至少 {least} 个空格，预留 {reserve} 格，无需出售")
             return None, page
-        if page.marker[1] >= 271:
+        if page.marker[1] >= 268:
             require(_complete_layout(layout, page.marker), "未核实全部仓位，暂停匹配")
             require(most < reserve, "仓位识别存在歧义，无法核实是否需要清理")
             session.report(f"已核实全部仓位，剩余 {least} 至 {most} 格，低于预留 {reserve} 格")
@@ -346,7 +358,7 @@ async def _cheapest(session, layout, page, threshold, cache):
             detail, _ = await _open(session, point)
             cache[origin] = size, images, detail
             await session.controls.tap(0.5, 0.807, settle=0.65)
-            page = await _page(session, page.totals)
+            page = await _page(session, scan=True)
             require(_position(layout, page) == offset, "查看单品后仓库位置变化")
         if not pending or page.marker[0] <= 9:
             break
@@ -445,13 +457,23 @@ async def ensure_space(session, index, hall, pair, *, inspect_only=False):
     await session.controls.button(
         pair, (0.22, 0.91, 0.12, 0.075), "藏品仓库", deliberate=True, settle=1.25
     )
-    page = await _page(session, check_organize=not inspect_only)
-    require(page.totals.assets == hall.assets, "仓库与大厅余额不符")
-    if not inspect_only:
-        await session.controls.tap(*ORGANIZE_ICON, deliberate=True, settle=1.25)
-        await session.controls.leave_card()
-        page = await _page(session, page.totals)
-    layout, page = await _inventory(session, await _top(session, page))
+    try:
+        page = await _page(session, scan=True, check_organize=not inspect_only)
+        if not inspect_only:
+            await session.controls.tap(*ORGANIZE_ICON, deliberate=True, settle=1.25)
+            await session.controls.leave_card()
+            page = await _page(session, scan=True)
+        layout, page = await _inventory(session, await _top(session, page))
+    except TaskError as error:
+        if error.code != "auction_unconfirmed":
+            raise
+        session.report(f"仓位扫描警告，跳过本次清理。{error.message}")
+        # Never close an unknown panel or act on stale coordinates.
+        _, fresh = await _capture(session)
+        require(all(_snapshot(s.hits) for s in fresh), "无法确认仓库退出页面")
+        await session.controls.tap(917 / 960, 31 / 540, deliberate=True, settle=1.1)
+        return await session.lobby(venue=hall.venue, assets=hall.assets)
+    expected = None
     cache = {}
     sequence = 0
     pending = None
@@ -470,20 +492,30 @@ async def ensure_space(session, index, hall, pair, *, inspect_only=False):
         free, _ = space_range(layout)
         point, detail = await _cheapest(session, layout, page, settings.red_sell_below, cache)
         sale_index = index + 1000 * sequence
-        page = await _sell(session, sale_index, point, detail, page.totals)
+        # A scan never supplies accounting evidence. Read all three totals
+        # immediately before opening the selected item and again after sale.
+        before = (await _page(session, expected)).totals
+        require(
+            before.assets == (expected.assets if expected else hall.assets), "仓库与大厅余额不符"
+        )
+        page = await _sell(session, sale_index, point, detail, before)
         pending = sale_index, detail
         sequence += 1
-        after = page.totals
+        expected = page.totals
         # Never re-use the previous layout, even if the scrollbar hasn't moved.
         layout, page = await _inventory(session, await _top(session, page))
-        require(page.totals == after, "清点期间资产发生变化，保留待核账")
+        if page.totals is None:
+            page = await _page(session, expected)
+        require(page.totals == expected, "清点期间资产发生变化，保留待核账")
         if layout:
             require(space_range(layout)[0] > free, "未核实仓库空位增加，保留待核账")
             close_sale(pending, page.totals)
             pending = None
 
     await session.controls.tap(917 / 960, 31 / 540, deliberate=True, settle=1.1)
-    hall, pair = await session.lobby(venue=hall.venue, assets=page.totals.assets)
+    hall, pair = await session.lobby(
+        venue=hall.venue, assets=expected.assets if expected else hall.assets
+    )
     if pending:
         require(hall.assets == page.totals.assets, "大厅与仓库余额不符，保留待核账")
         close_sale(pending, page.totals)

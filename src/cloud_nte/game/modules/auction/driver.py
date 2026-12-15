@@ -11,9 +11,10 @@ from dataclasses import dataclass, field, replace
 
 from cloud_nte.game.common.account_guard import stop_if_account_in_use
 from cloud_nte.game.common.visual import GameFrame, TextHit, normalized_text
+from cloud_nte.game.modules.auction.controls import MAX_FRAME_AGE
 from cloud_nte.game.modules.auction.ledger import Settlement, require
 from cloud_nte.game.modules.auction.strategy import Snapshot, money
-from cloud_nte.game.modules.auction.vision import BLOCKED, SETTLEMENT, amount, reliable
+from cloud_nte.game.modules.auction.vision import BLOCKED, MONEY_SCORE, SETTLEMENT, amount, reliable
 
 
 @dataclass(frozen=True)
@@ -77,7 +78,7 @@ class VisualBidIO:
             require(
                 (item.phase != "editing" or panel.numeric_focus is True)
                 and panel.echo in hits
-                and reliable(panel.echo)
+                and reliable(panel.echo, minimum=MONEY_SCORE)
                 and money(item.amount)
                 and amount(panel.echo.text, exact_digits=True) == item.amount,
                 "本人金额不是当前输入框或回执中的完整数字",
@@ -125,7 +126,7 @@ class VisualBidIO:
 
     async def checkpoint(self):
         await self.game.checkpoint()
-        require(0 <= time.monotonic() - self.last_capture <= 2, "控件画面已过期")
+        require(0 <= time.monotonic() - self.last_capture < MAX_FRAME_AGE, "控件画面已过期")
 
     async def _tap(self, name: str, phase: str):
         panel, self.panel = self.panel, None

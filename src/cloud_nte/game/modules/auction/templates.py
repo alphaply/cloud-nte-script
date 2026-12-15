@@ -6,6 +6,7 @@ from functools import lru_cache
 from pathlib import Path
 
 from cloud_nte.game.common.visual import TextHit, normalized_text
+from cloud_nte.game.modules.auction.vision import MIN_SCORE, MONEY_SCORE
 
 # Optional calibrated full tiles from the normalized CN grid, never colour swatches.
 TARGETS = {
@@ -373,7 +374,8 @@ def fixed_lines(frame, vision, buttons, lines, *, disabled=False):
         sample, ref = signal(plane, box), descriptors()[name]
         score = float(cv2.matchTemplate(sample, ref, cv2.TM_CCOEFF_NORMED)[0, 0])
         delta = float(sample.mean() - ref.mean())
-        if score < 0.96 or not (-90 <= delta <= -60 if disabled else abs(delta) <= 19):
+        minimum = 0.96 if disabled else MIN_SCORE
+        if score < minimum or not (-90 <= delta <= -60 if disabled else abs(delta) <= 19):
             return None
         if disabled:
             continue
@@ -400,23 +402,23 @@ def fixed_lines(frame, vision, buttons, lines, *, disabled=False):
             return None
         if box == KEYPAD_LINES[-1] and frame.width > 960 and score < 0.94:
             text, score = _reread_keypad(frame, vision, text, score)
-        if box == BOARD_HEADER[5] and score < 0.94:
+        if box == BOARD_HEADER[5] and score < MONEY_SCORE:
             # Retry a weak complete estimate with a taller crop. Never repair
             # a missing or conflicting digit. hud() still vetoes disagreement.
             other, confidence = read_crop(frame, vision, (815, 74, 911, 96), zoom=True)
             if other and normalized_text(other) == normalized_text(text):
                 score = max(score, confidence)
-            if score < 0.94 and frame.width == 1920:
+            if score < MONEY_SCORE and frame.width == 1920:
                 other, confidence = read_crop(frame, vision, (814, 74, 924, 96), canonical=True)
                 if other and normalized_text(other) == normalized_text(text):
                     score = max(score, confidence)
-        if box == BOARD_HEADER[2] and score < 0.94:
+        if box == BOARD_HEADER[2] and score < MONEY_SCORE:
             # Slightly narrower asset text on compressed streams. Keep the
             # full-width read as a veto against a clipped first or last digit.
             asset, confidence = read_crop(frame, vision, (848, 24, 922, 41))
             if asset and normalized_text(asset) == normalized_text(text):
                 score = max(score, confidence)
-                if 0.90 <= score < 0.94:
+                if score < MONEY_SCORE:
                     # Some compressed wallets need more space above commas.
                     other, confidence = read_crop(frame, vision, (847, 20, 923, 44))
                     if normalized_text(other) == normalized_text(text):
@@ -434,7 +436,7 @@ def fixed_lines(frame, vision, buttons, lines, *, disabled=False):
 
 
 def keypad_lines(frame, vision):
-    return fixed_lines(frame, vision, ("出价", "确认出价", "清空", "2", "00", "0000"), KEYPAD_LINES)
+    return fixed_lines(frame, vision, ("出价", "确认出价", "清空"), KEYPAD_LINES)
 
 
 def board_lines(frame, vision, *, used=False):
@@ -877,7 +879,7 @@ def hud(frame, hits):
             continue
         score = float(cv2.matchTemplate(sample, ref, cv2.TM_CCOEFF_NORMED)[0, 0])
         portrait = name in ("小吱", "哈尼娅")
-        if score < (0.89 if portrait else 0.95 if name.isdigit() else 0.925):
+        if score < (0.89 if portrait else MIN_SCORE):
             continue
         x, y, r, b = box
         if name == "跳过动画" and sample.mean() < 160:
@@ -885,7 +887,7 @@ def hud(frame, hits):
         if portrait and any(normalized_text(h.text) == name and h.score >= 0.94 for h in hits):
             continue
         candidates = [h for h in hits if x <= h.x * 960 <= r and y <= h.y * 540 <= b]
-        if any(h.score >= 0.90 and normalized_text(h.text) != name for h in candidates):
+        if any(h.score >= MIN_SCORE and normalized_text(h.text) != name for h in candidates):
             continue
         left, top = (x + r) / 1920, (y + b) / 1080
         if portrait:
@@ -893,7 +895,7 @@ def hud(frame, hits):
             hits = [
                 h for h in hits if not (0.85 < h.x < 0.95 and 0.81 < h.y < 0.86 and h.score < 0.94)
             ]
-        elif any(normalized_text(h.text) == name and h.score >= 0.94 for h in candidates):
+        elif any(normalized_text(h.text) == name and h.score >= MIN_SCORE for h in candidates):
             continue
         hits = [h for h in hits if h not in candidates]
         hits.append(TextHit(name, score, left, top, (r - x) / 960, (b - y) / 540))
@@ -905,7 +907,10 @@ def hud(frame, hits):
                 continue
             # Only strengthen an exact full OCR candidate. A missing digit
             # or decimal-looking suffix never becomes a confirmed amount.
-            if 0.84 <= hit.score < 0.94 and normalized_text(hit.text) in (str(value), f"{value:,}"):
+            if MONEY_SCORE <= hit.score < 0.94 and normalized_text(hit.text) in (
+                str(value),
+                f"{value:,}",
+            ):
                 hits[i] = TextHit(hit.text, 0.94, hit.x, hit.y, hit.width, hit.height)
     if "estimate" in numbers and "出价" not in words and "确认出价" not in words:
         read.update(seat_numbers(frame, plane))

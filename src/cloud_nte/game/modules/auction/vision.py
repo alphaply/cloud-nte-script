@@ -24,7 +24,8 @@ BLOCKED = re.compile(
 )
 ROUND = re.compile(r"第([1-6一二三四五六])(?:回合|轮)")
 TIMER = re.compile(r"(?:倒计时|剩余时间):?([0-9]{1,3})(?:s|秒)")
-MIN_SCORE = 0.94
+MIN_SCORE = 0.85
+MONEY_SCORE = 0.88
 # In the fixed bottom navigation the game font sometimes yields 入回 for 入口.
 EXCHANGE_NAV = {"兑换入口", "兑换入回"}
 
@@ -100,8 +101,10 @@ def labelled_amount(hits: list[TextHit], label: str) -> int | None:
         and re.search(r"[\d万]", hit.text)
     ]
     if suffix:
-        return None if neighbours else amount(suffix, exact_digits=label == "输入金额")
-    if len(neighbours) != 1 or not reliable(neighbours[0]):
+        if neighbours or anchor.score < MONEY_SCORE:
+            return None
+        return amount(suffix, exact_digits=label == "输入金额")
+    if len(neighbours) != 1 or not reliable(neighbours[0], minimum=MONEY_SCORE):
         return None
     return amount(neighbours[0].text, exact_digits=label == "输入金额")
 
@@ -118,7 +121,7 @@ def unique_hit(hits, region, pattern, *, minimum=MIN_SCORE):
 
 def _number(hits, region):
     candidates = [h for h in hits if _in(h, region) and re.search(r"\d", h.text)]
-    if len(candidates) == 1 and reliable(candidates[0]):
+    if len(candidates) == 1 and reliable(candidates[0], minimum=MONEY_SCORE):
         return amount(candidates[0].text, exact_digits=True)
     return None
 
@@ -167,7 +170,7 @@ def _history(hits):
                 if any(normalized_text(h.text) != "/" for h in cells):
                     return incomplete
                 continue
-            if len(cells) != 1 or not reliable(cells[0]):
+            if len(cells) != 1 or not reliable(cells[0], minimum=MONEY_SCORE):
                 return incomplete
             raw = unicodedata.normalize("NFKC", cells[0].text).strip()
             negative = label == "收益" and raw.startswith("-")
@@ -217,7 +220,7 @@ def _lobby(hits, words):
 
 def _prompt(hits, pattern):
     """Require all four labels of the CN modal. Background labels can survive OCR."""
-    body = unique_hit(hits, (0.40, 0.46, 0.20, 0.08), pattern)
+    body = unique_hit(hits, (0.40, 0.46, 0.20, 0.08), pattern, minimum=MONEY_SCORE)
     if (
         body
         and unique_hit(hits, (0.46, 0.31, 0.08, 0.07), "提示")
@@ -279,7 +282,7 @@ def _reward(hits):
             raw = normalized_text(number.text)
             if (
                 reliable(title)
-                and reliable(number)
+                and reliable(number, minimum=MONEY_SCORE)
                 and abs(number.y - title.y) < 0.01
                 and -0.015 <= gap < 0
                 and raw.startswith(duplicate[1])
@@ -293,7 +296,7 @@ def _reward(hits):
         title, number = sorted(line, key=lambda h: h.x)
         if (
             reliable(title)
-            and reliable(number)
+            and reliable(number, minimum=MONEY_SCORE)
             and normalized_text(title.text) == "奖励金获取:"
             and abs(number.y - title.y) < 0.01
             and -0.009 <= number.x - number.width / 2 - title.x - title.width / 2 <= 0.018
@@ -395,7 +398,9 @@ def _revealed_bid(hits, seat_no):
 
 def matching_badge(hits, total):
     """Compare a badge with a known full amount, never derive one from it."""
-    badge = unique_hit(hits, (0.85, 0.90, 0.12, 0.065), r"[0-9,]+(?:\.\d{1,3})?[KM]?")
+    badge = unique_hit(
+        hits, (0.85, 0.90, 0.12, 0.065), r"[0-9,]+(?:\.\d{1,3})?[KM]?", minimum=MONEY_SCORE
+    )
     if total and badge:
         label = normalized_text(badge.text)
         if label.endswith(("K", "M")):
@@ -417,7 +422,9 @@ def _dark_rank(hits, seat_no):
     if not seat_no or not unique_hit(hits, (0.44, 0.85, 0.13, 0.055), "天黑了"):
         return None
     rank = unique_hit(hits, (0.10, 0.223 + (seat_no - 1) * 0.148, 0.125, 0.05), r"第[1-4]名")
-    badge = unique_hit(hits, (0.85, 0.90, 0.12, 0.065), r"\d+(?:\.\d{1,2})?[KM]?")
+    badge = unique_hit(
+        hits, (0.85, 0.90, 0.12, 0.065), r"\d+(?:\.\d{1,2})?[KM]?", minimum=MONEY_SCORE
+    )
     if not rank or not badge:
         return None
     raw = normalized_text(badge.text)
@@ -464,7 +471,7 @@ def _cn_board(hits, words, seat_no):
         title, value = sorted(region, key=lambda h: h.x)
         if (
             reliable(title)
-            and reliable(value)
+            and reliable(value, minimum=MONEY_SCORE)
             and normalized_text(title.text) == "当前估价:"
             and abs(title.y - value.y) < 0.01
             and -0.012 <= value.x - value.width / 2 - title.x - title.width / 2 <= 0.02
@@ -508,7 +515,7 @@ def _cn_board(hits, words, seat_no):
             return Screen("unknown", "未完整核对竞价键盘")
         # Exclude the recommendation above and the K abbreviation below.
         box = (0.59, 0.695, 0.19, 0.05)
-        hint = unique_hit(hits, box, r"可输入范围0~[0-9,]+", minimum=0.90)
+        hint = unique_hit(hits, box, r"可输入范围0~[0-9,]+", minimum=MONEY_SCORE)
         if (
             hint
             and normalized_text(hint.text) == f"可输入范围0~{assets:,}"

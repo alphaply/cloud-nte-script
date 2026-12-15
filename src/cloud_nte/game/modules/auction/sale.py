@@ -1,7 +1,6 @@
 """Sell only a verified selection on the post-auction board. Never open the account warehouse."""
 
 import re
-from dataclasses import replace
 
 from cloud_nte.game.common.visual import normalized_text
 from cloud_nte.game.modules.auction.evidence import board_grid, red_corners, visible_red
@@ -116,7 +115,7 @@ def selection(pair, end, *, include_red=False):
         )
         cells.append((flags, _number(hits, (0.766, 0.785, 0.122, 0.055))))
     require(cells[0] == cells[1], "出售筛选或报价不稳定")
-    require(exit_seconds(pair) >= 22, "结算剩余时间不足，保留本局全部藏品")
+    require(exit_seconds(pair) >= 10, "结算剩余时间不足，保留本局全部藏品")
     return cells[0]
 
 
@@ -182,16 +181,10 @@ async def _next_window(session, end):
     card, pair = await session.read()
     if card.phase in {"unknown", "settlement"} and card.sale_price is None:
         card, pair = await session.read()
-    elif (
-        end.reward == 0
-        and card.reward is None
-        and replace(card, reward=0) == end
-        and exit_seconds(pair) >= 32
-    ):
-        # Keep the position and read a new pair once. No inferred rewards
-        # and no second scroll, selection or sale on a changing card.
-        card, pair = await session.read()
-    require(card == end, "滚动后结算卡发生变化")
+    require(
+        card.phase == "settlement" and card.sale_price == end.sale_price,
+        "滚动后结算卡发生变化",
+    )
     return pair
 
 

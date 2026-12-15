@@ -319,8 +319,8 @@ async def test_prefill_reads_each_stage_and_never_taps_confirm(
         ([board()], 0, True),
         ([board(), keypad("8,000")], 1, False),
         ([board(), keypad(number=2)], 1, False),
-        ([board(), keypad()[:-1]], 1, False),
-        ([board(), keypad(seconds=10)], 1, False),
+        ([board(), keypad()[:-3], keypad("800")], 5, False),
+        ([board(), keypad(seconds=3)], 1, False),
         ([board(), keypad(), keypad("800")], 5, False),
     ],
 )
@@ -347,8 +347,8 @@ async def test_prefill_needs_explicit_limit_and_releases_on_input_timeout(tmp_pa
     game.browser.input.release.assert_awaited_once()
 
 
-async def test_no_more_digits_after_video_stalls_mid_input(tmp_path, monkeypatch):
-    game = scripted_game(tmp_path, monkeypatch, board(), keypad())
+async def test_equal_video_counter_during_digits_still_requires_correct_echo(tmp_path, monkeypatch):
+    game = scripted_game(tmp_path, monkeypatch, board(), keypad(), keypad("800"))
     original = game.checkpoint
 
     async def progress():
@@ -356,9 +356,11 @@ async def test_no_more_digits_after_video_stalls_mid_input(tmp_path, monkeypatch
             await original()
 
     game.checkpoint = progress
-    with pytest.raises(TaskError, match="视频未推进"):
+    with pytest.raises(TaskError, match="输入金额"):
         await dispatch(game, {"name": "auction_prefill", "auction": {"spend_limit": 8000}})
-    assert [a.args for a in game.tap.await_args_list] == [(0.907, 0.933), (0.327, 0.773)]
+    assert [a.args for a in game.tap.await_args_list] == [(0.907, 0.933), (0.327, 0.773)] + [
+        (0.24, 0.891)
+    ] * 3
     game.browser.input.release.assert_awaited_once()
 
 

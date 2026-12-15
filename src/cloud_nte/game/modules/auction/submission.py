@@ -6,6 +6,7 @@ from dataclasses import dataclass, replace
 from typing import Protocol
 
 from cloud_nte.game.modules.auction.config import VERSION
+from cloud_nte.game.modules.auction.controls import MAX_FRAME_AGE
 from cloud_nte.game.modules.auction.ledger import Ledger, Settlement, require
 from cloud_nte.game.modules.auction.strategy import (
     Decision,
@@ -71,7 +72,7 @@ class Executor:
             and snap.frame_id > self.last_frame
             and valid_time(snap.captured_at)
             and snap.captured_at > self.last_capture
-            and 0 <= self.clock() - snap.captured_at <= 2,
+            and 0 <= self.clock() - snap.captured_at < MAX_FRAME_AGE,
             "画面重复、过期或时钟异常",
         )
         self.last_frame = snap.frame_id
@@ -138,7 +139,7 @@ class Executor:
             require(
                 not self.paused
                 and self.clock() < plan.expires
-                and self.clock() - current.captured_at <= 2
+                and self.clock() - current.captured_at < MAX_FRAME_AGE
                 and self.clock()
                 < current.captured_at + current.seconds - self.permission.latency_p99 - 2,
                 "已暂停、画面过期或剩余时间不足，取消后续输入",
@@ -188,7 +189,6 @@ class Executor:
             await read("cleared", None)
             await guard()
             await self.io.enter(plan.bid)
-            await read("editing", plan.bid)
             await read("editing", plan.bid)
             await guard()
             self.ledger.mark(start.round_no, "reserved", "sent")

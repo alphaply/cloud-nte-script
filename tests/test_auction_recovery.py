@@ -358,7 +358,7 @@ async def test_supervised_additional_credit_checks_pending_sale_and_only_dismiss
     if problem == "extra":
         popup.append(hit("确认出售", 0.52, 0.6))
     if problem == "uncertain":
-        popup[4] = hit("59440", 0.508, 0.581, 0.93)
+        popup[4] = hit("59440", 0.508, 0.581, 0.87)
     if problem == "moved":
         popup[4] = hit("59440", 0.408, 0.581)
     after = hall()
@@ -852,3 +852,37 @@ def test_supervised_mixed_lot_credit_never_replays_a_sale(tmp_path, issue):
             close()
         assert book.recent() == [receipt]
     session.game.tap.assert_not_awaited()
+
+
+@pytest.mark.parametrize("auto_exit", [False, True])
+async def test_optional_loss_scan_failure_uses_fresh_exit_and_reconciles(
+    tmp_path, monkeypatch, auto_exit
+):
+    from cloud_nte.game.modules.auction.vision import Screen, classify_pair
+    from tests.test_auction_receipts import samples
+
+    session = supervised_session(tmp_path)
+    session.inspect_hidden = True
+    initial = samples(final_card(value=1_500_000))
+    hits = final_card(value=1_500_001)
+    if auto_exit:
+        hits[-1] = hit("退出(8s)", 0.91, 0.93)
+    fresh = samples(hits)
+    end = classify_pair(*initial)
+    session.end_panel = end, initial
+    session.read = AsyncMock(return_value=(classify_pair(*fresh), fresh))
+    session.controls = AsyncMock()
+    hall = Screen("lobby", "", venue=session.venue, assets=end.assets)
+    session.lobby = AsyncMock(return_value=(hall, []))
+    monkeypatch.setattr(
+        live, "inspect_loss", AsyncMock(side_effect=TaskError("auction_unconfirmed", "翻页失败"))
+    )
+    result = await session.settle(hall)
+    assert result[0] == hall and result[2] == end
+    if auto_exit:
+        session.controls.button.assert_not_awaited()
+    else:
+        assert session.controls.button.await_args.args[0] is fresh
+    session.lobby.assert_awaited_once_with(
+        venue=session.venue, assets=end.assets, attempts=10, after_exit=True
+    )

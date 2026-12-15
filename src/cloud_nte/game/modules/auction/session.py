@@ -43,7 +43,7 @@ from cloud_nte.game.modules.auction.sale import (
     return_credit,
     sell_lot,
 )
-from cloud_nte.game.modules.auction.scan import BidTiming, inspect_bid, refresh_panel
+from cloud_nte.game.modules.auction.scan import BidTiming, inspect_bid
 from cloud_nte.game.modules.auction.strategy import SEA_RATES
 from cloud_nte.game.modules.auction.task import read_pair, watch_dark_rank, watch_reveal
 from cloud_nte.game.modules.auction.vision import (
@@ -106,7 +106,7 @@ class AuctionSession:
         started = time.monotonic()
         grids = [] if self.grid_dir is not None or self.paid else None
         screen, pair, _ = await read_pair(self.game, keypad=keypad, scene=scene, grids=grids)
-        if screen.phase != "blocked" and self.controls.stalled(pair):
+        if scene != "echo" and screen.phase != "blocked" and self.controls.stalled(pair):
             # Transitions can straddle an input or duplicate the last video
             # frame. Discard both observations, never repeat the input.
             self.log.write(
@@ -158,7 +158,9 @@ class AuctionSession:
         return screen, pair
 
     async def read_keypad(self):
-        screen, pair = await self.read(keypad=True)
+        screen, pair = await self.read(
+            keypad=True, scene="echo" if self.last_phase == "cleared" else None
+        )
         if screen.phase == "bidding":
             left = max(0, screen.seconds + pair[-1].captured_at - time.monotonic())
             self.report(f"第 {screen.round_no} 轮 · 仍在竞拍盘面，键盘未打开，剩余约 {left:.0f} 秒")
@@ -599,7 +601,6 @@ class AuctionSession:
                     price,
                     compact=self.paid,
                     reprice=reprice if self.paid else None,
-                    refresh=lambda screen: refresh_panel(self, screen),
                 )
             except TaskError as error:
                 if (
@@ -689,10 +690,8 @@ class AuctionSession:
                 "报价后出现未知页面，停止操作",
             )
             if current.phase == "bid_warning":
-                # Only the immediate response to this freshly reserved keyboard bid.
-                # A late overlay may still be visible over a subsequent settlement.
-                if not attempt and self.paid:
-                    turn = self.log.rounds[board.round_no]
+                turn = self.log.rounds[board.round_no]
+                if self.paid and not turn.get("high_bid_sent") and attempt < 6:
                     value = current.entered
                     if (
                         board.round_no == bid["round_no"]
@@ -909,6 +908,7 @@ class AuctionSession:
                 final_red = visible_red(pair)
                 complete_grid = all(s.full_grid for s in pair)
                 debit = opening.assets - end.assets
+                auto_exit = False
                 if debit > 0:
                     require(
                         debit == self.pending == end.sale_price
@@ -933,12 +933,39 @@ class AuctionSession:
                 else:
                     require(-debit == end.reward, "结算奖励与资产变化不符")
                     if self.paid and self.inspect_hidden:
-                        pair = await inspect_loss(self, end, pair)
-                exit_seconds(pair)
+                        try:
+                            pair = await inspect_loss(self, end, pair)
+                        except TaskError as error:
+                            if error.code != "auction_unconfirmed":
+                                raise
+                            self.report(f"败局隐藏格统计已跳过。{error.message}")
+                            # Scrolling invalidates the old exit coordinates.
+                            current, pair = await self.read(settling=True)
+                            require(
+                                current.phase in {"settlement", "lobby", "unknown"},
+                                "未核实败局退出页面",
+                            )
+                            if current.phase == "lobby":
+                                require(
+                                    current.venue == self.venue and current.assets == end.assets,
+                                    "败局自动退厅后会场或余额不符",
+                                )
+                            auto_exit = current.phase != "settlement"
+                if not auto_exit:
+                    try:
+                        exit_seconds(pair)
+                    except TaskError:
+                        if not (self.paid and debit <= 0 and self.inspect_hidden):
+                            raise
+                        auto_exit = True
+                        self.report("败局退出倒计时未核实，等待自动返回大厅")
                 self.report(
                     f"本局支出 {max(0, debit):,}，奖励 {end.reward or 0:,}，正在核对大厅余额"
                 )
-                await self.controls.button(pair, EXIT, EXIT_LABEL, minimum=0.90, deliberate=True)
+                if not auto_exit:
+                    await self.controls.button(
+                        pair, EXIT, EXIT_LABEL, minimum=0.90, deliberate=True
+                    )
                 hall, pair = await self.lobby(
                     venue=self.venue, assets=end.assets, attempts=10, after_exit=True
                 )

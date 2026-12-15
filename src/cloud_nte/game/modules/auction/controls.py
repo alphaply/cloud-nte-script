@@ -5,14 +5,14 @@ import time
 from dataclasses import replace
 
 from cloud_nte.game.modules.auction.ledger import require
-from cloud_nte.game.modules.auction.vision import unique_hit
+from cloud_nte.game.modules.auction.vision import MIN_SCORE, unique_hit
 from cloud_nte.runtime.browser import TaskError
 
-MAX_FRAME_AGE = 6
-PAID_BID_MARGIN = 3
+MAX_FRAME_AGE = 10
+PAID_BID_MARGIN = 2
 
 
-def paired_button(pair, region, label, *, minimum=0.94):
+def paired_button(pair, region, label, *, minimum=MIN_SCORE):
     a, b = (unique_hit(sample.hits, region, label, minimum=minimum) for sample in pair)
     require(
         a and b and abs(a.x - b.x) < 0.01 and abs(a.y - b.y) < 0.01, f"未确认稳定的「{label}」入口"
@@ -64,7 +64,7 @@ class Controls:
         )
         self.last_sample = b
 
-    async def tap(self, x, y, *, deadline=None, settle=0.8, deliberate=False):
+    async def tap(self, x, y, *, deadline=None, settle=0.8, deliberate=False, digit=False):
         last = self.last_sample
         cutoff = last.captured_at + MAX_FRAME_AGE
         if deadline is not None:
@@ -80,7 +80,7 @@ class Controls:
                 # Poll only an equal counter, before the single input. A reset,
                 # expired panel or failed account check must never be retried.
                 for delay in (0.06, 0.10, 0.16, 0.22):
-                    if not video or video[1] != floor:
+                    if digit or not video or video[1] != floor:
                         break
                     if time.monotonic() + delay + (0.55 if deliberate else 0.2) >= cutoff:
                         break
@@ -89,7 +89,9 @@ class Controls:
                     await self.game.checkpoint()
                     video = self.game.last_video
                 require(
-                    video and video[1] > floor and time.monotonic() < cutoff,
+                    video
+                    and (video[1] >= floor if digit else video[1] > floor)
+                    and time.monotonic() < cutoff,
                     "输入前视频未推进或画面已过期，停止操作",
                 )
                 self.last_input = video[1]
@@ -103,7 +105,7 @@ class Controls:
         # instrument reveal) can finish after the clicked panel expires.
         await asyncio.sleep(settle)
 
-    async def button(self, pair, region, label, *, minimum=0.94, **options):
+    async def button(self, pair, region, label, *, minimum=MIN_SCORE, **options):
         button = paired_button(pair, region, label, minimum=minimum)
         await self.tap(button.x, button.y, **options)
 
@@ -143,14 +145,12 @@ def paid_bid_budget(board, pair, price, now):
     if board.field != "紧迫危机" or not 0 < delay <= 2 or not all(s.cropped for s in pair):
         return 16
     # Deliberate open, two paired reads, every individual digit tap and
-    # confirmation. The final input still expires three seconds early.
+    # confirmation. The final input still expires two seconds early.
     typing = _typing_time(_points(price, True))
     return max(11, PAID_BID_MARGIN + 1.8 + 2 * max(1.5, delay) + typing + 1)
 
 
-async def fill_price(
-    controls, read, board, pair, value, *, compact=False, reprice=None, refresh=None
-):
+async def fill_price(controls, read, board, pair, value, *, compact=False, reprice=None):
     """Read back the integer on a fresh pair. This function cannot submit it."""
     require(
         board.phase == "bidding"
@@ -174,13 +174,13 @@ async def fill_price(
     previous = board
     repriced = False
 
-    async def check(phase, *, opening=False, quick_refresh=False):
+    async def check(phase, *, opening=False):
         nonlocal previous, deadline, board, value, repriced
         before = controls.last_sample
-        refreshed = await refresh(previous) if quick_refresh and refresh else None
-        screen, samples = refreshed or await read()
+        screen, samples = await read()
         if (
             compact
+            and phase == "cleared"
             and (not opening or previous is board)
             and screen.phase == "unknown"
             and screen.reason
@@ -249,56 +249,21 @@ async def fill_price(
         await open_keypad(pair)
         _, pair = await check("cleared")
     points = _points(value, compact)
-    readback = 4 if compact else 8
-    if compact:
-        # Each click includes cursor travel, a hold and a settle. Reserve the
-        # entire sequence before the first digit, including a longer final settle.
-        typing = _typing_time(points)
-        if (
-            time.monotonic() + typing >= pair[-1].captured_at + MAX_FRAME_AGE
-            and time.monotonic() + typing + 7 < deadline
-        ):
-            _, pair = await check("cleared", quick_refresh=True)
-            points = _points(value, compact)
-            typing = _typing_time(points)
-        now = time.monotonic()
-        if short and all(s.cropped for s in pair) and 0 < now - pair[0].captured_at <= 2:
-            # A fast empty keypad leaves room for the same double read.
-            # Reserve at least its observed duration plus the final 2s check.
-            readback = max(3, now - pair[0].captured_at + 2)
-        require(
-            now + typing < min(deadline - readback, pair[-1].captured_at + MAX_FRAME_AGE),
-            "空键盘画面或剩余时间不足，未输入金额",
-        )
-    for sample in pair:
-        require(
-            unique_hit(sample.hits, (0.295, 0.50, 0.06, 0.08), "2")
-            and unique_hit(sample.hits, (0.295, 0.85, 0.06, 0.08), "00")
-            and unique_hit(sample.hits, (0.37, 0.85, 0.08, 0.08), "0000"),
-            "未确认数字键盘布局",
-        )
+    # Only the digit sequence may share a video frame. Account checks,
+    # stream resets and the deadline still apply to every click.
     for index, point in enumerate(points):
         await controls.tap(
             *point,
-            deadline=deadline - readback,
+            digit=True,
+            deadline=deadline,
             settle=0.32 if index == len(points) - 1 else 0.12,
         )
     echo, pair = await check("editing")
-    # A six-second sample with only a fraction of a second left is not
-    # usable for both persisting the intent and completing the confirmation.
-    # Refresh one *matching* echo before reserving. Never retype or resubmit.
-    margin = 2.0 if compact else 0
     now = time.monotonic()
-    if (
-        compact
-        and echo.entered == value
-        and now + margin >= pair[-1].captured_at + MAX_FRAME_AGE
-        and now + 6 < deadline
-    ):
-        echo, pair = await check("editing", quick_refresh=True)
     require(
         echo.entered == value
-        and time.monotonic() + margin < min(deadline, pair[-1].captured_at + MAX_FRAME_AGE),
+        and 0 <= now - pair[-1].captured_at < MAX_FRAME_AGE
+        and now < deadline,
         "输入金额或剩余时间未核对",
     )
     return echo, pair, deadline
