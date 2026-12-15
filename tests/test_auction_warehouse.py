@@ -1384,7 +1384,16 @@ def test_empty_overlap_requires_two_aligned_borders_and_scrollbar():
     layout = (grid[:281],) * 2
     window = grid[120:401]
     good = wh.Page(None, (25, 73), (window, window))
-    assert all(np.array_equal(g, grid[:401]) for g in wh._empty_overlap(layout, good))
+    joined = wh._empty_overlap(layout, good)
+    assert len(joined) == 2 and all(np.array_equal(g, grid[:401]) for g in joined)
+    # A mild brightness change and one pixel of compression jitter can
+    # otherwise suppress the normalized image peak in the empty tail.
+    shifted = grid[121:402] + 5
+    assert wh._empty_overlap(layout, wh.Page(None, (25, 73), (window, shifted)))
+    conflict = window.copy()
+    conflict[100:150, 40:180] = 200
+    assert not wh._empty_overlap(layout, wh.Page(None, (25, 73), (conflict, conflict)))
+    assert not wh._empty_overlap(layout, wh.Page(None, (35, 83), (window, window)))
     for marker, other in [
         ((25, 73), grid[123:404]),
         ((35, 83), window),

@@ -465,32 +465,65 @@ def _empty_overlap(layout, page):
     estimate = round((page.marker[0] - 7) * (ROWS * PITCH - 281) / 220)
     low, high = (
         max(len(layout[0]) - 281 + 8, estimate - 11),
-        min(len(layout[0]) - 98, estimate + 11),
+        # Eight notches normally move 120 px. Keep more than four rows
+        # in common to exclude an extra period on a repeated empty grid.
+        min(len(layout[0]) - 130, estimate + 11),
     )
-    if low > high or grid_motion(*page.grids):
+    if low > high:
         return ()
+
+    def borders(band):
+        # Use the horizontal strokes, not the stationary background gradient.
+        profile = np.median(band, axis=(1, 2))
+        contrast = profile.max() - np.median(profile)
+        if contrast < 6:
+            return np.array([])
+        bright = np.flatnonzero(profile >= np.median(profile) + 0.5 * contrast)
+        return np.array(
+            [
+                part.mean()
+                for part in np.split(bright, np.flatnonzero(np.diff(bright) > 1) + 1)
+                if 1 <= len(part) <= 4
+            ]
+        )
+
     offsets = []
     for grid, window in zip(layout, page.grids, strict=True):
         band = window[5:93, 5:-5]
-        if band.max() >= 88 or band.mean(axis=(1, 2)).std() < 2:
+        if band.max() >= 88:
             return ()
-        scores = cv2.matchTemplate(
-            grid[low + 5 : high + 93, 5:-5], band, cv2.TM_CCOEFF_NORMED
-        ).ravel()
-        offset = int(scores.argmax())
-        if scores[offset] < 0.82 or any(
-            value > scores[offset] - 0.06 and abs(i - offset) > 3 for i, value in enumerate(scores)
-        ):
+        lines = borders(band) + 5
+        if len(lines) < 3 or np.any(abs(np.diff(lines) - PITCH) > 2):
             return ()
-        pos = low + offset
-        # Check the whole overlap, including any partial item below the empty band.
-        if cv2.absdiff(grid[pos + 5 : -6, 5:-5], window[5 : len(grid) - pos - 6, 5:-5]).mean() > 4:
+        prior = borders(grid[low + 5 : high + 93, 5:-5]) + low + 5
+        if not len(prior):
             return ()
-        offsets.append(pos)
-    if offsets[0] != offsets[1]:
+        # The scrollbar interval is narrower than a row. Require each visible
+        # border to have exactly one counterpart in that interval.
+        shifts = []
+        for line in lines:
+            matches = prior[(prior >= line + low - 1) & (prior <= line + high + 1)]
+            if len(matches) != 1:
+                return ()
+            shifts.append(matches[0] - line)
+        if max(shifts) - min(shifts) > 2:
+            return ()
+        offsets.append(round(float(np.median(shifts))))
+    if abs(offsets[0] - offsets[1]) > 1:
+        return ()
+    pos = offsets[1]
+    if not low <= pos <= high:
+        return ()
+    for grid, window in zip(layout, page.grids, strict=True):
+        previous = grid[pos + 5 : -6, 5:-5]
+        current = window[5 : len(grid) - pos - 6, 5:-5]
+        # Check the whole overlap, including partial items below the empty band.
+        if previous[:88].max() >= 88 or cv2.absdiff(previous, current).mean() > 7:
+            return ()
+    if grid_motion(*page.grids) and any(w.max() >= 88 for w in page.grids):
         return ()
     return tuple(
-        np.concatenate((grid[: offsets[0] + 5], window[5:]))
+        np.concatenate((grid[: pos + 5], window[5:]))
         for grid, window in zip(layout, page.grids, strict=True)
     )
 
