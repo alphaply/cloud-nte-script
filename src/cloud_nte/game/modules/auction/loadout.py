@@ -175,8 +175,17 @@ async def read_kit(session, hall, pair):
 
 
 def refill_prompt(pair, price):
+    # Full-frame OCR can include the persistent lower-left UID watermark.
+    # Allow exactly one such extra line per frame, never arbitrary footer text.
+    def modal_only(hits):
+        return len(hits) == 4 or (
+            len(hits) == 5
+            and unique_hit(hits, (0, 0.975, 0.10, 0.025), r"UID:[0-9]{12}", minimum=0.90)
+        )
+
     return (
-        all(len(s.hits) == 4 for s in pair)
+        len(pair) == 2
+        and all(modal_only(s.hits) for s in pair)
         and both(pair, (0.44, 0.3, 0.12, 0.09), "提示")
         and both(
             pair, (0.31, 0.42, 0.38, 0.17), rf"是否消耗{price:,}金贝铢一键补全\?", minimum=0.90

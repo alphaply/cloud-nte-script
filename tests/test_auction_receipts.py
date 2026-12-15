@@ -877,6 +877,31 @@ async def test_complete_kit_uses_scrollbar_and_verifies_footer_before_selecting(
     assert controls.tap.await_args.args == (226 / 960, 426 / 540)
 
 
+def test_refill_prompt_only_allows_a_single_lower_left_uid_per_frame():
+    popup = modal("是否消耗10，000金贝铢一键补全？")
+    uid = hit("UID:123456789012", 0.048, 0.989)
+    first, second = samples([*popup, uid])
+    assert refill_prompt((first, second), 10_000)
+    assert refill_prompt((first, replace(second, hits=popup)), 10_000)
+    assert not refill_prompt((first,), 10_000)
+    for extra in (
+        replace(uid, x=0.5),
+        replace(uid, y=0.9),
+        replace(uid, score=0.8),
+        replace(uid, text="UID:123456789012确认购买"),
+        replace(uid, text="UID:123"),
+        replace(uid, text="确认出售"),
+    ):
+        assert not refill_prompt((first, replace(second, hits=[*popup, extra])), 10_000)
+    for hits in (
+        [*popup, uid, uid],
+        [*popup, uid, hit("确认购买", 0.5, 0.4)],
+        [*popup[:-1], uid],
+        [*modal("是否消耗20,000金贝铢一键补全？"), uid],
+    ):
+        assert not refill_prompt((first, replace(second, hits=hits)), 10_000)
+
+
 def test_refill_requires_same_gold_amount_and_no_extra_button():
     valid = modal("是否消耗20,000金贝铢一键补全？")
     assert refill_prompt(samples(valid), 20000)
