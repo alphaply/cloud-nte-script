@@ -253,7 +253,7 @@ async def prepare_kit(session, hall, pair, index):
         and spendable(settings, assets, session.spent) > price + ticket.entry_fee
         and assets - price >= ticket.minimum_assets
     ):
-        await session.controls.button(pair, (0.30, 0.85, 0.17, 0.09), "一键补全")
+        await session.controls.button(pair, (0.30, 0.85, 0.17, 0.09), "一键补全", settle=1.8)
         pair = await verified_refill_preview(session, price)
         session.book.action(index, "refill", assets, price, items=used)
         session.log.write("refill_intent", cost=price, items=used)

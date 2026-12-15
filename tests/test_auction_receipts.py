@@ -978,6 +978,7 @@ async def test_verified_refill_auto_returns_to_lobby_and_does_not_press_escape(f
         "一键补全",
         "确认",
     ]
+    assert session.controls.button.await_args_list[0].kwargs["settle"] == 1.8
     assert returned.assets == 5980000 and session.available == set(TOOLS)
     assert session.spent == session.refill == 20000
     session.game.press.assert_not_awaited()

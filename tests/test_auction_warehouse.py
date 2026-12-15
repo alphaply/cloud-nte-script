@@ -101,6 +101,7 @@ async def test_gap_no_interaction_with_inventory(monkeypatch):
         wh.ORGANIZE_ICON,
         (917 / 960, 31 / 540),
     ]
+    assert session.controls.tap.await_args_list[0].kwargs["settle"] == 3.0
     session.book.reserve_item.assert_not_called()
     session.lobby.assert_awaited_once_with(venue=lobby.venue, assets=lobby.assets)
 
@@ -308,6 +309,7 @@ def test_storage_reserve_is_a_separate_explicit_setting():
 def stock_grid(empty):
     np = pytest.importorskip("numpy")
     g = np.full((1692, 282, 3), 110, np.uint8)
+    g[11:26, 12:20] = 230  # unique stationary feature in the first viewport
     for i in range(empty):
         y, x = round((59 - i // 10) * 28.2), round((9 - i % 10) * 28.2)
         g[y + 3 : y + 25, x + 3 : x + 25] = 8
@@ -703,3 +705,28 @@ def test_seam_diagnostics_preserve_double_checks(case):
         assert info["reason"]
         if case in ("ambiguous", "flat"):
             assert all(side["reason"] for side in info["frames"])
+
+
+@pytest.mark.parametrize("case", ["stable", "moved", "exhausted"])
+async def test_first_page_motion_only_rechecks_in_place(monkeypatch, case):
+    a = stock_grid(0)[:281].copy()
+    a[31:53, 31:53] = 5
+    b = a.copy()
+    b[80:160] = 220
+    first = wh.Page(None, (7, 54), (a, b), (11, 12))
+    fresh = wh.Page(None, (8, 55) if case == "moved" else first.marker, (a, a), (13, 14))
+    read = AsyncMock(return_value=first if case == "exhausted" else fresh)
+    monkeypatch.setattr(wh, "_page", read)
+    monkeypatch.setattr(wh.asyncio, "sleep", AsyncMock())
+    scroll = AsyncMock()
+    monkeypatch.setattr(wh, "_scroll", scroll)
+    s = scan_session(())
+    if case == "stable":
+        assert await wh._inventory(s, first) == (None, fresh)
+    else:
+        with pytest.raises(TaskError, match="复读位置变化|复读耗尽"):
+            await wh._inventory(s, first)
+    assert read.await_count == (2 if case == "exhausted" else 1)
+    scroll.assert_not_awaited()
+    s.controls.tap.assert_not_awaited()
+    s.book.reserve_item.assert_not_called()

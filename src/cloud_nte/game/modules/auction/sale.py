@@ -157,6 +157,17 @@ def stitch(grid, window, diagnostic=None):
     return np.concatenate((grid[:-6], window[-offset - 6 :]), axis=0)
 
 
+def grid_motion(a, b):
+    """Return a rejection reason unless both views peak at zero displacement."""
+    import cv2
+
+    scores = cv2.matchTemplate(a, b[3:-3, 3:-3], cv2.TM_CCOEFF_NORMED)
+    peak = cv2.minMaxLoc(scores)[3]
+    if scores[3, 3] < 0.93 or peak != (3, 3):
+        return f"双帧不稳定，中心相关度 {scores[3, 3]:.4f}，峰位 {peak}"
+    return None
+
+
 def paired_stitch(grids, windows, diagnostics=None):
     """Both views must be stationary, with one common, unambiguous overlap."""
     import cv2
@@ -178,11 +189,8 @@ def paired_stitch(grids, windows, diagnostics=None):
     if abs(len(joined[0]) - len(joined[1])) > 1:
         return reject("双帧偏移差超过一像素")
     for label, (a, b) in zip(("前页", "当前页"), ((grids[0][-281:], grids[1][-281:]), windows)):
-        scores = cv2.matchTemplate(a, b[3:-3, 3:-3], cv2.TM_CCOEFF_NORMED)
-        if scores[3, 3] < 0.93 or cv2.minMaxLoc(scores)[3] != (3, 3):
-            return reject(
-                f"{label}双帧不稳定，中心相关度 {scores[3, 3]:.4f}，峰位 {cv2.minMaxLoc(scores)[3]}"
-            )
+        if reason := grid_motion(a, b):
+            return reject(f"{label}{reason}")
     if len(joined[0]) == len(joined[1]):
         return joined
     # Compression can move the peak by a pixel. Require both independent

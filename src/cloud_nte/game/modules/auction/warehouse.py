@@ -15,7 +15,7 @@ from cloud_nte.game.modules.auction.items import (
     viewport,
 )
 from cloud_nte.game.modules.auction.ledger import require
-from cloud_nte.game.modules.auction.sale import paired_stitch, return_credit
+from cloud_nte.game.modules.auction.sale import grid_motion, paired_stitch, return_credit
 from cloud_nte.game.modules.auction.scan import thumb
 from cloud_nte.game.modules.auction.templates import TARGETS, read_crop
 from cloud_nte.game.modules.auction.vision import BLOCKED, Sample, amount, unique_hit
@@ -333,6 +333,18 @@ def _join_page(session, layout, page):
 
 async def _inventory(session, page, *, periodic=False):
     require(page.marker[0] <= 9, "仓库未在首屏，暂停匹配")
+    # Once we scroll, re-reading the next page cannot repair a moving first page.
+    for attempt in range(3):
+        motion = grid_motion(*page.grids)
+        if not motion:
+            break
+        reason = f"仓库首屏{motion}，帧 {page.counters}，滑块 {page.marker}"
+        require(attempt < 2, f"{reason}，复读耗尽，未滚动")
+        session.report(f"{reason}，原位被动复读第 {attempt + 1} 次")
+        await asyncio.sleep(0.6)
+        fresh = await _page(session, scan=True, retry=False)
+        require(fresh.marker == page.marker, f"仓库首屏复读位置变化，帧 {fresh.counters}")
+        page = fresh
     reserve = session.settings.warehouse_min_free
     layout = page.grids
     for step in range(MAX_PAGES):
@@ -577,7 +589,7 @@ async def ensure_space(session, index, hall, pair, *, inspect_only=False, period
     try:
         page = await _page(session, scan=True, check_organize=not inspect_only)
         if not inspect_only:
-            await session.controls.tap(*ORGANIZE_ICON, deliberate=True, settle=1.25)
+            await session.controls.tap(*ORGANIZE_ICON, deliberate=True, settle=3.0)
             await session.controls.leave_card()
             page = await _page(session, scan=True)
         layout, page = await _inventory(session, await _top(session, page), periodic=periodic)
