@@ -150,7 +150,7 @@ function toggleLimit(key: LimitKey, value: number | null) {
           <NCheckbox
             :checked="config.clean_full_warehouse === true"
             @update:checked="toggleWarehouse"
-          >仓位不足时出售低价红品（含旧库存）</NCheckbox>
+          >仓位不足或收到仓位提示时清空可售低价红品（含旧库存）</NCheckbox>
           <template v-if="config.clean_full_warehouse">
             <NCheckbox
               :checked="config.warehouse_clean_every != null"
@@ -190,7 +190,7 @@ function toggleLimit(key: LimitKey, value: number | null) {
               </NInputNumber>
             </label>
             <p class="note">
-              进仓后先一键整理一次。定期清理在本次任务每满指定局数后执行，含最后一局，空位充足也会出售。其余时间空位足够就直接退出。预留 1 格时仅在满仓后出售一件。调高后，空位不足时逐件出售，达到预留格数就停止。
+              进仓后先一键整理一次。定期清理在本次任务每满指定局数后执行，含最后一局，空位充足也会出售。空位低于预留格数或收到仓位提示时也会清理。每次卖完所有符合条件的红品，中途达到预留格数仍会继续。
               只卖单价严格低于门槛的普通红品，包括旧库存。先看占格多的，同档遇到符合条件的就原位复核并出售。
               出售无法撤回。保护永恒之心、碧波天垂、古旧手提箱、烟云盏、锁定品和展柜物品。核对不清时暂停。
             </p>

@@ -156,6 +156,21 @@ async def test_game_capture_retries_transient_error_only_without_held_keys(held)
         assert frames.game_capture_retries == 1 and video.bounding_box.await_count == 2
 
 
+async def test_capture_layout_then_timeout_retries_without_input(monkeypatch):
+    bounds = {"x": 40, "y": 0, "width": 80, "height": 60}
+    video = SimpleNamespace(count=AsyncMock(return_value=1),
+                            bounding_box=AsyncMock(side_effect=[None, bounds, bounds, bounds]))
+    page = SimpleNamespace(locator=Mock(return_value=SimpleNamespace(first=video)),
+                           viewport_size={"width": 160, "height": 100},
+                           screenshot=AsyncMock(side_effect=[TimeoutError(), TimeoutError(), b"frame"]))
+    frames = FrameSource(page, input_controller=SimpleNamespace(held=set()))
+    pause = AsyncMock()
+    monkeypatch.setattr("cloud_nte.runtime.browser.asyncio.sleep", pause)
+    assert await frames.capture(game_only=True) == b"frame"
+    assert [c.args[0] for c in pause.await_args_list] == [0.3, 0.8, 1.5]
+    assert page.screenshot.await_args.kwargs["timeout"] == 8000
+
+
 async def test_step_failure_captures_required_screenshot_even_when_diagnostics_disabled(
     monkeypatch, tmp_path
 ):

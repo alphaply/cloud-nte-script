@@ -42,7 +42,7 @@ def viewport(grid, windows):
         ):
             return None
         offsets.append(offset)
-    return offsets[0] if offsets[0] == offsets[1] else None
+    return offsets[1] if abs(offsets[0] - offsets[1]) <= 1 else None
 
 
 def tile_size(grid, origin):
@@ -82,7 +82,7 @@ def item_detail(frame, vision):
         return None
     for text, box in (("展览收益", (459, 234, 510, 251)), ("价值", (460, 258, 488, 274))):
         label, confidence = read_crop(frame, vision, box)
-        if normalized_text(label) != text or confidence < 0.94:
+        if normalized_text(label) != text or confidence < 0.88:
             return None
     # A known detail card can be dismissed when the price is unclear,
     # but a sale requires two exact reads on each frame and a second inspection.
@@ -100,7 +100,7 @@ def item_detail(frame, vision):
         # on either scale vetoes the sale, regardless of confidence.
         if not value or value != amount(b, exact_digits=True) or (zoom and value != price):
             break
-        if min(sa, sb) >= 0.90 and max(sa, sb) >= 0.94:
+        if min(sa, sb) >= 0.88 and max(sa, sb) >= 0.90:
             return name, value
         price = value
     return name, None

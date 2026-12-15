@@ -583,12 +583,12 @@ async def test_delayed_post_sale_verification_is_read_only(first):
         "blocked": (Screen("blocked", ""), cleared),
         "timeout": (end, stale),
     }[first]
-    readings = [interim] * 4 if first == "timeout" else [interim, (final, cleared)]
+    readings = [interim] * 8 if first == "timeout" else [interim, (final, cleared)]
     session = SimpleNamespace(read=AsyncMock(side_effect=readings), log=Mock())
     if first in {"wrong_price", "wrong_wallet", "blocked", "timeout"}:
         with pytest.raises(TaskError, match="出售后"):
             await verify_sold_card(session, end, 523327)
-        assert session.read.await_count == (4 if first == "timeout" else 1)
+        assert session.read.await_count == (8 if first == "timeout" else 1)
     else:
         assert await verify_sold_card(session, end, 523327) == cleared
         assert session.read.await_count == 2
@@ -654,7 +654,7 @@ def test_instrument_panel_follows_compacted_row_and_selection_outline():
     [
         ([31], 5, 1, 1),
         ([30, 30, 31], 5, 1, 3),
-        ([30, 30, 30, 30, 30], 5, 0, 5),
+        ([30, 30, 30, 30, 30], 5, 1, 5),
         ([29, 31], 5, 0, 1),
         ([30, 29, 31], 5, 0, 2),
         ([30, 31], 0.30, 0, 1),
@@ -679,7 +679,7 @@ async def test_equal_frame_waits_before_one_input_and_never_after(
     action = controls.tap(0.91, 0.93, deliberate=True, deadline=now + remaining)
     if clicks:
         await action
-        assert controls.last_input == 31
+        assert controls.last_input == frames[checks - 1]
     else:
         with pytest.raises(TaskError, match="视频未推进"):
             await action
@@ -877,7 +877,7 @@ async def test_complete_kit_uses_scrollbar_and_verifies_footer_before_selecting(
     assert controls.tap.await_args.args == (226 / 960, 426 / 540)
 
 
-def test_refill_prompt_only_allows_a_single_lower_left_uid_per_frame():
+def test_refill_prompt_ignores_background_except_for_transaction_or_network_warning():
     popup = modal("是否消耗10，000金贝铢一键补全？")
     uid = hit("UID:123456789012", 0.048, 0.989)
     first, second = samples([*popup, uid])
@@ -888,13 +888,18 @@ def test_refill_prompt_only_allows_a_single_lower_left_uid_per_frame():
         replace(uid, x=0.5),
         replace(uid, y=0.9),
         replace(uid, score=0.8),
-        replace(uid, text="UID:123456789012确认购买"),
         replace(uid, text="UID:123"),
+    ):
+        assert refill_prompt((first, replace(second, hits=[*popup, extra])), 10_000)
+    assert refill_prompt((first, replace(second, hits=[*popup, uid, uid])), 10_000)
+    for extra in (
+        replace(uid, x=0.5, y=0.5),
+        replace(uid, text="UID:123456789012确认购买"),
+        replace(uid, text="网络异常"),
         replace(uid, text="确认出售"),
     ):
         assert not refill_prompt((first, replace(second, hits=[*popup, extra])), 10_000)
     for hits in (
-        [*popup, uid, uid],
         [*popup, uid, hit("确认购买", 0.5, 0.4)],
         [*popup[:-1], uid],
         [*modal("是否消耗20,000金贝铢一键补全？"), uid],
@@ -1157,7 +1162,11 @@ def test_abnormal_price_warning_requires_exact_body_and_two_independent_totals()
     stamped = replace(b, hits=[*b.hits, uid])
     assert classify_pair(a, stamped).phase == "bid_warning"
     assert classify_pair(a, replace(stamped, numbers=None)).phase != "bid_warning"
-    assert classify_pair(a, replace(b, hits=[*b.hits, replace(uid, y=0.5)])).phase != "bid_warning"
+    assert classify_pair(a, replace(b, hits=[*b.hits, replace(uid, y=0.5)])).phase == "bid_warning"
+    assert (
+        classify_pair(a, replace(b, hits=[*b.hits, replace(uid, x=0.5, y=0.5)])).phase
+        != "bid_warning"
+    )
     for hits in (
         high_warning("3,481,978"),
         high_warning("3,48,1977"),
@@ -2655,7 +2664,7 @@ async def test_dim_keypad_uses_verified_board_without_relaxing_input_checks(faul
 @pytest.mark.parametrize(
     "fault", ["missing", "twice", "conflict", "notice", "purchase", "duplicate", "weak", "changed"]
 )
-async def test_sale_popup_only_rereads_one_missing_pair_without_clicking(fault):
+async def test_sale_popup_bounded_passive_reads_without_clicking(fault):
     from cloud_nte.game.modules.auction.sale import verify_sale_popup
 
     title = hit("获得物品", 0.5, 0.435)
@@ -2677,7 +2686,7 @@ async def test_sale_popup_only_rereads_one_missing_pair_without_clicking(fault):
         second = (a, replace(b, hits=[title, replace(digits, text="99"), close]))
     view = SimpleNamespace(phase="unknown")
     session = SimpleNamespace(
-        read=AsyncMock(side_effect=[(view, first), (view, second)]), report=Mock()
+        read=AsyncMock(side_effect=[(view, first)] + [(view, second)] * 4), report=Mock()
     )
     if fault in ("missing", "weak"):
         await verify_sale_popup(session, 1047884)
@@ -2685,5 +2694,5 @@ async def test_sale_popup_only_rereads_one_missing_pair_without_clicking(fault):
         with pytest.raises(TaskError, match="禁止重复出售"):
             await verify_sale_popup(session, 1047884)
     assert session.read.await_count == (
-        2 if fault in ("missing", "weak", "twice", "changed") else 1
+        5 if fault == "twice" else 2 if fault in ("missing", "weak", "changed") else 1
     )

@@ -424,7 +424,7 @@ class FrameSource:
         target = self.page.locator("#gameVideo video, #gameVideo canvas").first
         if not await target.count():
             raise TaskError("no_video", "尚未检测到游戏画面")
-        bounds = await target.bounding_box(timeout=5000)
+        bounds = await target.bounding_box(timeout=8000)
         size = self.viewport
         if (
             not bounds
@@ -481,10 +481,11 @@ class FrameSource:
 
     async def _capture_game(self, *, include_overlay=False) -> bytes:
         self.last_game_video_frames = None
-        for attempt in (1, 2):
+        delays = (0.3, 0.8, 1.5)
+        for attempt in range(1, len(delays) + 2):
             fast = False
             try:
-                async with asyncio.timeout(8):
+                async with asyncio.timeout(12):
                     if attempt == 1 and self.fast_game_capture and not include_overlay:
                         fast = True
                         data = await self._fast_video_frame()
@@ -501,23 +502,26 @@ class FrameSource:
                     # Keep the screenshot within the game viewport and leave the page layout alone.
                     self.last_capture_source = "screenshot"
                     return await self.page.screenshot(
-                        type="png", clip=clip, timeout=5000, full_page=False,
+                        type="png", clip=clip, timeout=8000, full_page=False,
                         caret="initial", animations="allow", scale="css",
                     )
+            except TaskError as error:
+                if (error.code != "video_layout_unstable" or attempt != 1
+                        or getattr(self.input_controller, "held", None)):
+                    raise
             except (PlaywrightError, TimeoutError) as error:
                 stopped = game_session_failure(None, error)
                 if stopped is not None:
                     raise stopped from error
                 reason = browser_read_failure(error)
-                if attempt == 1 and (reason or fast) and not getattr(self.input_controller, "held", None):
-                    self.game_capture_retries += 1
-                    await asyncio.sleep(.25)
-                    continue
-                raise TaskError(
-                    "game_frame_capture_failed", "浏览器无法取得游戏画面，已停止后续输入",
-                    details={"browser_operation": browser_operation(error) or "game_frame",
-                             "browser_failure": reason or "command_error", "capture_attempts": attempt},
-                ) from error
+                if attempt > len(delays) or not (reason or fast) or getattr(self.input_controller, "held", None):
+                    raise TaskError(
+                        "game_frame_capture_failed", "浏览器无法取得游戏画面，已停止后续输入",
+                        details={"browser_operation": browser_operation(error) or "game_frame",
+                                 "browser_failure": reason or "command_error", "capture_attempts": attempt},
+                    ) from error
+            self.game_capture_retries += 1
+            await asyncio.sleep(delays[attempt - 1])
 
     async def capture(
         self, game_only: bool = False, focus_login: bool = False, freeze_region: bool = False,

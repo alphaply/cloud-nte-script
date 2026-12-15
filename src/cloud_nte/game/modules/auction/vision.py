@@ -234,12 +234,30 @@ def _prompt(hits, pattern):
 HIGH_BID = re.compile(r"检测到当前出价([0-9,]+)疑似异常过高,是否确认出价\?")
 
 
-def modal_only(hits):
-    """Allow four foreground lines and at most one fixed lower-left watermark."""
-    return len(hits) == 4 or (
-        len(hits) == 5
-        and unique_hit(hits, (0, 0.975, 0.10, 0.025), r"UID:[0-9]{12}", minimum=0.90) is not None
+def modal_conflict(hits, fields, *, withdrawal=None):
+    """Ignore background noise, never another action or a line inside the dialog."""
+    return any(
+        (h is not withdrawal and BLOCKED.search(h.text))
+        or re.search("断开|断线|重连|离线|异地登录|下线|连接失败", h.text)
+        or (
+            not any(h is field for field in fields)
+            and (
+                _in(h, (0.28, 0.28, 0.44, 0.44))
+                or re.search("确认|取消|购买|扣款|兑换|竞拍结束", h.text)
+            )
+        )
+        for h in hits
     )
+
+
+def modal_only(hits, *, withdrawal=None):
+    fields = [
+        unique_hit(hits, (0.46, 0.31, 0.08, 0.07), "提示"),
+        unique_hit(hits, (0.40, 0.46, 0.20, 0.08), r".+", minimum=MONEY_SCORE),
+        unique_hit(hits, (0.34, 0.63, 0.11, 0.06), "取消"),
+        unique_hit(hits, (0.55, 0.63, 0.11, 0.06), "确认"),
+    ]
+    return all(fields) and not modal_conflict(hits, fields, withdrawal=withdrawal)
 
 
 def high_bid_amount(hits):
@@ -557,16 +575,20 @@ def classify(hits: list[TextHit], *, seat_no=None) -> Screen:
     # Vetoes intentionally also look at low-confidence words. The result animation
     # can still show an estimate, assets and a countdown over the bidding board.
     words = [normalized_text(h.text) for h in hits]
-    if len(hits) == 4 and _prompt(hits, r"放弃后将无法出价并被视为放弃本局游戏,是否确认放弃\?"):
+    withdrawal = _prompt(hits, r"放弃后将无法出价并被视为放弃本局游戏,是否确认放弃\?")
+    if withdrawal and modal_only(hits, withdrawal=withdrawal):
         return Screen("withdrawal", "已核对放弃本局提示，尚未确认")
     if any(BLOCKED.search(w) for w in words):
         return Screen("blocked", "检测到网络提示或消费、确认弹窗，停止操作")
     if value := high_bid_amount(hits):
         return Screen("bid_warning", "已识别高价提示，尚未确认", entered=value)
     # The 福利多多 introduction mentions settlement before the first round.
-    # Match the entire two-line banner. Never weaken the settlement veto on a board.
+    # Match both banner anchors. Never weaken the settlement veto on a board.
     if (
-        len(hits) == 2
+        not any(
+            re.search(r"退出|跳过动画|竞拍结束|实际价值|成交价|出售|断线|重连|出价|放弃", w)
+            for w in words
+        )
         and unique_hit(hits, (0.43, 0.42, 0.14, 0.06), "福利多多")
         and unique_hit(hits, (0.39, 0.50, 0.22, 0.08), r"本局结算时,奖励金的获取倍率提升至30%。?")
     ):
@@ -715,11 +737,15 @@ def classify_pair(first: Sample, second: Sample) -> Screen:
     if (
         type(first.video_frames) is not int
         or type(second.video_frames) is not int
-        or not 0 < first.video_frames < second.video_frames
+        or not 0 < first.video_frames <= second.video_frames
         or not math.isfinite(first.captured_at)
         or not math.isfinite(second.captured_at)
         or second.captured_at <= first.captured_at
-        or (first.digest == second.digest and current.phase != "lobby")
+        # A change of bid, rank or timer cannot be proven by a static observation.
+        or (
+            (first.video_frames == second.video_frames or first.digest == second.digest)
+            and (previous != current or current.phase in {"ranked", "revealed"})
+        )
     ):
         return Screen("unknown", "视频帧未更新，无法交叉确认")
     if current.phase == "bid_warning" and any(

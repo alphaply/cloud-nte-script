@@ -9,13 +9,14 @@ from cloud_nte.game.modules.auction.vision import MIN_SCORE, unique_hit
 from cloud_nte.runtime.browser import TaskError
 
 MAX_FRAME_AGE = 10
+STATIC_FRAME_AGE = 18
 PAID_BID_MARGIN = 2
 
 
 def paired_button(pair, region, label, *, minimum=MIN_SCORE, allow_motion=False):
     a, b = (unique_hit(sample.hits, region, label, minimum=minimum) for sample in pair)
     require(a and b, f"未确认稳定的「{label}」入口")
-    require(0 <= time.monotonic() - pair[-1].captured_at < MAX_FRAME_AGE, "控件画面过期")
+    require(0 <= time.monotonic() - pair[-1].captured_at < STATIC_FRAME_AGE, "控件画面过期")
     stable = abs(a.x - b.x) < 0.01 and abs(a.y - b.y) < 0.01
     if allow_motion and not stable:
         return None
@@ -56,12 +57,16 @@ class Controls:
         a, b = pair
         previous = self.last_sample
         require(
-            a.video_frames
-            and b.video_frames
-            and self.last_input < a.video_frames < b.video_frames
+            type(a.video_frames) is int
+            and type(b.video_frames) is int
+            and 0 < a.video_frames <= b.video_frames
+            and self.last_input <= a.video_frames
+            and a.captured_at < b.captured_at
             and (
                 not previous
-                or (a.video_frames > previous.video_frames and a.captured_at > previous.captured_at)
+                or (
+                    a.video_frames >= previous.video_frames and a.captured_at > previous.captured_at
+                )
             ),
             "视频未连续推进，停止操作",
         )
@@ -69,7 +74,7 @@ class Controls:
         self.static_scan = False
 
     def accept_static_scan(self, pair):
-        """Only for a read-only warehouse view. Inputs still need a later video frame."""
+        """Only for a read-only warehouse view with a verified static pair."""
         a, b = pair
         previous = self.last_sample
         require(
@@ -93,7 +98,7 @@ class Controls:
 
     async def tap(self, x, y, *, deadline=None, settle=0.8, deliberate=False, digit=False):
         last = self.last_sample
-        cutoff = last.captured_at + MAX_FRAME_AGE
+        cutoff = last.captured_at + (STATIC_FRAME_AGE if deadline is None else MAX_FRAME_AGE)
         if deadline is not None:
             cutoff = min(cutoff, deadline)
         now = time.monotonic()
@@ -120,7 +125,11 @@ class Controls:
                     video = self.game.last_video
                 require(
                     video
-                    and (video[1] >= floor if digit else video[1] > floor)
+                    and video[1] >= floor > 0
+                    and (
+                        deadline is None
+                        or time.monotonic() + (0.55 if deliberate else 0.2) < cutoff
+                    )
                     and time.monotonic() < cutoff,
                     "输入前视频未推进或画面已过期，停止操作",
                 )
@@ -278,7 +287,7 @@ async def fill_price(controls, read, board, pair, value, *, compact=False, repri
         await open_keypad(pair)
         _, pair = await check("cleared")
     points = _points(value, compact)
-    # Only the digit sequence may share a video frame. Account checks,
+    # Digit taps skip passive waits. Account checks,
     # stream resets and the deadline still apply to every click.
     for index, point in enumerate(points):
         await controls.tap(

@@ -152,6 +152,17 @@ def test_cn_keypad_does_not_inherit_estimate_previous_input_or_rounded_badge():
         assert vision.classify(rows, seat_no=seat).phase == "waiting"
 
 
+def test_static_admission_allows_background_but_not_another_action():
+    hits = modal("匹配成功后将扣除入场费20,000，是否继续？")
+    hits.append(hit("UID:123", 0.05, 0.985, 0.7))
+    a, b = [vision.Sample(10, t, "same", hits) for t in (1, 2)]
+    assert vision.classify_pair(a, b).phase == "admission"
+    assert vision.modal_only(hits)
+    assert not vision.modal_only([*hits, hit("额外", 0.62, 0.45)])
+    assert not vision.modal_only([*hits, hit("网络异常", 0.05, 0.05)])
+    assert vision.classify_pair(a, replace(b, video_frames=9)).phase == "unknown"
+
+
 def test_cross_frame_disagreements_are_not_confirmations():
     before = vision.Sample(20, 1.0, "a", board(), 2)
     after = vision.Sample(32, 1.6, "b", board(seconds=39), 2)
@@ -316,7 +327,7 @@ async def test_prefill_reads_each_stage_and_never_taps_confirm(
     [
         ([board(number=2)], 0, False),
         ([board(seconds=17)], 0, False),
-        ([board()], 0, True),
+        ([board(), keypad(number=2)], 1, True),
         ([board(), keypad("8,000")], 1, False),
         ([board(), keypad(number=2)], 1, False),
         ([board(), keypad()[:-3], keypad("800")], 5, False),

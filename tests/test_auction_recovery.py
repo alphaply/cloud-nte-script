@@ -57,7 +57,7 @@ async def test_fee_preview_must_settle_before_reserving(tmp_path, monkeypatch, r
         return classify_pair(a, b), (a, b)
 
     session.read = AsyncMock(side_effect=[preview(1, "moving"), preview(3, retry), (board, [])])
-    if retry == "stable":
+    if retry in ("stable", "misplaced"):
         assert await session.join(hall, [], 1) == (board, [])
         session.book.admit.assert_called_once_with(1, hall.assets, 20_000)
         session.book.action.assert_called_once()
@@ -305,18 +305,18 @@ async def test_static_scoreboard_only_waits_longer_after_verified_bid(
     frozen = (Screen("unknown", ""), [dead, dead], None)
     fresh = [Sample(11, 2, "a", []), Sample(12, 3, "b", [])]
     end = Screen("settlement", "")
-    read = AsyncMock(side_effect=[frozen] * 3 + [(end, fresh, None)])
+    read = AsyncMock(side_effect=[frozen] * 5 + [(end, fresh, None)])
     monkeypatch.setattr(live, "read_pair", read)
     monkeypatch.setattr(live.asyncio, "sleep", AsyncMock())
     result = session.next_board(board, bid, time.monotonic() + 20)
     if verified:
         assert await result is None
         assert session.end_panel == (end, fresh)
-        assert read.await_count == 4
+        assert read.await_count == 6
     else:
         with pytest.raises(TaskError, match="视频未连续推进"):
             await result
-        assert read.await_count == 2
+        assert read.await_count == 5
     session.game.tap.assert_not_awaited()
 
 
@@ -560,7 +560,7 @@ async def test_supervised_additional_credit_checks_pending_sale_and_only_dismiss
     )
     mock = AsyncMock(return_value={"lobby_restored": True})
     monkeypatch.setattr(auction, "read_history", mock)
-    if problem:
+    if problem not in ("", "duplicate", "strong"):
         with pytest.raises(TaskError):
             await auction.history(game, command)
         mock.assert_not_awaited()
@@ -688,6 +688,21 @@ async def test_direct_lobby_after_bid_only_verifies_loss(tmp_path, monkeypatch, 
     observed.assert_awaited_once_with(session.game, confirmed=lobby)
     session.read.assert_awaited_once()
     session.controls.button.assert_not_awaited()
+    session.game.tap.assert_not_awaited()
+
+
+async def test_direct_lobby_after_sent_withdrawal_checks_loss_history(tmp_path):
+    from cloud_nte.game.modules.auction.vision import Screen
+
+    session = supervised_session(tmp_path)
+    session.log.begin_match(1)
+    session.log.rounds[1] = {"withdraw_sent": True}
+    opening = SimpleNamespace(assets=6_000_000)
+    hall = Screen("lobby", "", venue="真珠场", assets=6_000_000)
+    session.read = AsyncMock(return_value=(hall, []))
+    session.check_loss_history = AsyncMock(return_value="verified")
+    assert await session.settle(opening) == "verified"
+    session.check_loss_history.assert_awaited_once_with(opening, hall, [])
     session.game.tap.assert_not_awaited()
 
 
@@ -1076,7 +1091,7 @@ def test_supervised_mixed_lot_credit_never_replays_a_sale(tmp_path, issue):
 @pytest.mark.parametrize(
     "case", ["ok", "offset", "strong", "duplicate", "action", "changed", "other"]
 )
-def test_return_credit_rejects_unrelated_text_in_defocused_lobby(case):
+def test_return_credit_ignores_background_but_not_actions_or_conflicting_amounts(case):
     from cloud_nte.game.modules.auction.sale import return_credit
     from cloud_nte.game.modules.auction.vision import Sample
 
@@ -1100,7 +1115,7 @@ def test_return_credit_rejects_unrelated_text_in_defocused_lobby(case):
             hits.append(hit("确认出售", 0.17, 0.316, 0.65))
         return Sample(i, i, str(i), hits)
 
-    assert return_credit([frame(1), frame(2)]) == (59440 if case == "ok" else None)
+    assert return_credit([frame(1), frame(2)]) == (None if case in ("action", "changed") else 59440)
 
 
 @pytest.mark.parametrize(

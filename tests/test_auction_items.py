@@ -37,7 +37,8 @@ def test_pair_matching_and_scroll_position():
     assert items.candidate_tiles((top, top[2:])) is None
     assert items.candidate_tiles((top, np.zeros_like(top))) is None
     assert items.viewport(whole, (whole[53:334],) * 2) == 53
-    assert items.viewport(whole, (whole[53:334], whole[54:335])) is None
+    assert items.viewport(whole, (whole[53:334], whole[54:335])) == 54
+    assert items.viewport(whole, (whole[53:334], whole[55:336])) is None
     assert items.viewport(whole, (np.zeros_like(top),) * 2) is None
     assert items.tile_size(top, (1, 1)) == (1, 1)
     wide = top.copy()

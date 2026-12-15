@@ -1,5 +1,6 @@
 """Sell only a verified selection on the post-auction board. Never open the account warehouse."""
 
+import asyncio
 import re
 
 from cloud_nte.game.common.visual import normalized_text
@@ -7,6 +8,7 @@ from cloud_nte.game.modules.auction.evidence import board_grid, red_corners, vis
 from cloud_nte.game.modules.auction.ledger import require
 from cloud_nte.game.modules.auction.templates import TARGETS, target_icons
 from cloud_nte.game.modules.auction.vision import BLOCKED, _number, amount, unique_hit
+from cloud_nte.runtime.browser import TaskError
 
 SELECTORS = (681, 728, 776, 823, 871, 918)
 SELL = (0.865, 0.822, 0.061, 0.051)
@@ -62,45 +64,38 @@ def exit_seconds(pair):
     return times[1]
 
 
+def receipt_conflict(hits, expected=None):
+    for h in hits:
+        text = normalized_text(h.text)
+        if BLOCKED.search(text) or re.search(
+            "异常|断开|断线|重连|登录|下线|离线|失败|确认|取消|购买|兑换|补全|交易|锁定|批量", text
+        ):
+            return "出现异常或交易提示"
+    digits = [
+        h for h in hits if 0.45 <= h.x <= 0.56 and 0.55 <= h.y <= 0.616 and re.search(r"\d", h.text)
+    ]
+    if digits and (
+        len(digits) > 1
+        or (expected is not None and amount(digits[0].text, exact_digits=True) != expected)
+    ):
+        return "金额冲突或有歧义"
+    return None
+
+
 def return_credit(pair):
-    """An isolated lobby credit can follow a sale. It is not itself proof of inventory."""
-    if len(pair) != 2 or not all(s.digest for s in pair) or pair[0].digest == pair[1].digest:
+    """A paired receipt identifies a credit, never the retained inventory."""
+    if len(pair) != 2 or pair[0].captured_at >= pair[1].captured_at:
         return None
     values = []
     for sample in pair:
-        # The defocused lobby can leak a numeric fragment from the wallet.
-        # Exclude at most one weak background line in its own fixed cell.
-        background = [
-            h
-            for h in sample.hits
-            if 0.69 < h.x < 0.77
-            and 0.04 < h.y < 0.075
-            and h.score < 0.7
-            and re.fullmatch(r"\d[\d,.%]{4,11}\d", h.text)
-        ]
-        if len(background) > 1:
-            return None
-        # The defocused exhibition counter can read as "7WL.354". Only
-        # tolerate one weak digit fragment in that row, never dialog text.
-        counter = unique_hit(
-            sample.hits, (0.15, 0.306, 0.04, 0.025), r"[0-9]WL[.,][0-9]{3}", minimum=0
-        )
-        if counter and counter.score < 0.80 and counter.width < 0.09 and counter.height < 0.05:
-            background.append(counter)
-        hits = [
-            h
-            for h in sample.hits
-            if h not in background
-            and not (0.12 < h.x < 0.22 and 0.29 < h.y < 0.40 and re.fullmatch(r"[\d,.]+", h.text))
-        ]
-        if not (
-            len(hits) == 3
-            and unique_hit(hits, (0.42, 0.40, 0.16, 0.07), "获得物品")
+        hits = sample.hits
+        if receipt_conflict(hits) or not (
+            unique_hit(hits, (0.42, 0.40, 0.16, 0.07), "获得物品")
             and unique_hit(hits, (0.38, 0.84, 0.24, 0.09), "点击空白区域关闭")
         ):
             return None
         values.append(_number(hits, (0.45, 0.55, 0.11, 0.066)))
-    return values[0] if len(values) == 2 and values[0] and values[0] == values[1] else None
+    return values[0] if values[0] and values[0] == values[1] else None
 
 
 def selection(pair, end, *, include_red=False):
@@ -286,7 +281,9 @@ async def count_red(session, end, pair):
 async def verify_sold_card(session, end, sold):
     """Read through the receipt animation without repeating the sale or dismissal."""
     expected = end.assets + sold
-    for attempt in range(4):
+    for attempt in range(8):
+        if attempt:
+            await asyncio.sleep(0.4)
         after, pair = await session.read()
         if after.phase not in {"unknown", "settlement"} or (
             after.sale_price not in (None, end.sale_price)
@@ -315,31 +312,19 @@ async def verify_sold_card(session, end, sold):
 async def verify_sale_popup(session, sold):
     """Read only after the single sale click. Never combine partial pairs."""
     box = (0.45, 0.55, 0.11, 0.066)
-    for attempt in range(2):
-        screen, pair = await session.read(retries=iter(()))
+    for attempt in range(5):
+        if attempt:
+            await asyncio.sleep(0.5)
+        screen, pair = await session.read()
         require(len(pair) == 2, "出售回款缺少双帧，禁止重复出售")
-        require(screen.phase != "blocked", "出售回款出现阻断提示，禁止重复出售")
+        require(
+            screen.phase != "blocked" or screen.reason == "存在额外交易控件，停止操作",
+            "出售回款出现阻断提示，禁止重复出售",
+        )
         missing = set()
         for sample in pair:
-            for hit in sample.hits:
-                text = normalized_text(hit.text)
-                require(
-                    not BLOCKED.search(text)
-                    and not re.search(
-                        "异常|断开|断线|重连|登录|下线|确认|取消|购买|兑换|出售|补全|交易", text
-                    ),
-                    "出售回款出现异常或交易提示，禁止重复出售",
-                )
-            digits = [
-                h
-                for h in sample.hits
-                if 0.45 <= h.x <= 0.56 and 0.55 <= h.y <= 0.616 and re.search(r"\d", h.text)
-            ]
-            require(
-                not digits
-                or (len(digits) == 1 and amount(digits[0].text, exact_digits=True) == sold),
-                "出售回款金额冲突或有歧义，禁止重复出售",
-            )
+            conflict = receipt_conflict(sample.hits, sold)
+            require(not conflict, f"出售回款{conflict}，禁止重复出售")
             if _number(sample.hits, box) != sold:
                 missing.add("金额")
             if not unique_hit(sample.hits, (0.42, 0.40, 0.16, 0.07), "获得物品"):
@@ -349,8 +334,8 @@ async def verify_sale_popup(session, sold):
         if not missing:
             return
         reason = "、".join(sorted(missing))
-        require(not attempt, f"出售回款复读仍缺少{reason}，禁止重复出售")
-        session.report(f"出售回款缺少{reason}，仅复读一次，不重复出售")
+        require(attempt < 4, f"出售回款复读仍缺少{reason}，禁止重复出售")
+        session.report(f"出售回款缺少{reason}，被动复读第 {attempt + 1} 次，不重复出售")
 
 
 async def sell_lot(session, end, pair):
@@ -363,10 +348,15 @@ async def sell_lot(session, end, pair):
         if flags[i]:
             continue
         await session.controls.tap(x / 960, 404 / 540, settle=0.35)
-        card, pair = await session.read()
-        require(card == end, "筛选后结算卡发生变化")
-        protected |= any(s.icons for s in pair)
-        next_flags, total = selection(pair, end)
+        for attempt in range(2):
+            card, pair = await session.read()
+            protected |= any(s.icons for s in pair)
+            if card.phase != "unknown" or attempt:
+                require(card == end, "筛选后结算卡发生变化")
+                next_flags, total = selection(pair, end)
+                if next_flags != flags or attempt:
+                    break
+            await asyncio.sleep(0.4)
         require(
             next_flags == (*flags[:i], True, *flags[i + 1 :])
             and total is not None
@@ -427,7 +417,6 @@ async def sell_lot(session, end, pair):
     await verify_sale_popup(session, sold)
     await session.controls.tap(0.5, 0.76)
     pair = await verify_sold_card(session, end, sold)
-    exit_seconds(pair)
     if policy == "sell_all":
         session.report(f"出售本局整仓 +{sold:,}，红品价值 {red_value:,}")
     else:
@@ -435,7 +424,12 @@ async def sell_lot(session, end, pair):
         if minimum:
             retained = f"至少保留红品 {minimum} 件"
         session.report(f"出售本局非红藏品 +{sold:,}，{retained}")
-    await session.controls.button(pair, EXIT, EXIT_LABEL, minimum=0.90)
+    try:
+        exit_seconds(pair)
+    except TaskError:
+        session.report("出售后退出倒计时不足或未核实，等待自动返回大厅")
+    else:
+        await session.controls.button(pair, EXIT, EXIT_LABEL, minimum=0.90)
     sale = {
         "sold": sold,
         "red_total": reds,

@@ -48,6 +48,7 @@ from cloud_nte.game.modules.auction.scan import BidTiming, inspect_bid
 from cloud_nte.game.modules.auction.strategy import SEA_RATES
 from cloud_nte.game.modules.auction.task import read_pair, watch_dark_rank, watch_reveal
 from cloud_nte.game.modules.auction.vision import (
+    BLOCKED,
     can_skip_animation,
     classify,
     classify_pair,
@@ -121,9 +122,9 @@ class AuctionSession:
         grids = [] if self.grid_dir is not None or self.paid else None
         # Passive transitions share their outer poll budget. Settlement is
         # bounded by the enclosing timeout and six consecutive reads.
-        # Other reads keep their single recheck, and amount echoes never retry.
+        # Allow four passive rechecks by default. Amount echoes never retry.
         if retries is None:
-            retries = iter(range(5 if settling else 1))
+            retries = iter(range(5 if settling else 4))
         discarded = 0
         pause = 0.4
         while True:
@@ -131,6 +132,12 @@ class AuctionSession:
             if warehouse_wait is not None:
                 warehouse_wait.check_lobby(pair)
                 require(screen.phase != "blocked", screen.reason)
+            for sample in pair:
+                if any(BLOCKED.search(h.text) for h in sample.hits):
+                    require(
+                        classify(sample.hits).phase == "withdrawal",
+                        "检测到网络提示或消费、确认弹窗，停止操作",
+                    )
             if fee_preview:
                 first, last = (s.video_frames for s in pair)
                 previous = self.controls.last_sample
@@ -153,13 +160,32 @@ class AuctionSession:
                 )
             if (
                 scene == "echo"
+                or (
+                    pair[0].video_frames == pair[1].video_frames
+                    and pair[0].digest == pair[1].digest
+                    and type(pair[0].video_frames) is int
+                    and pair[0].video_frames > max(self.controls.last_input, discarded)
+                    and (
+                        not self.controls.last_sample
+                        or pair[0].video_frames > self.controls.last_sample.video_frames
+                    )
+                    and screen.phase
+                    in {
+                        "lobby",
+                        "venues",
+                        "admission",
+                        "bid_warning",
+                        "settlement",
+                        "withdrawal",
+                        "intro",
+                    }
+                )
                 or screen.phase == "blocked"
                 or not self.controls.stalled(
                     pair, warehouse_wait.floor if warehouse_wait is not None else discarded
                 )
             ):
                 break
-            # classify_pair reports duplicate frames as unknown even on a disconnect.
             for sample in pair:
                 panel = classify(sample.hits)
                 require(panel.phase != "blocked", panel.reason)
@@ -345,7 +371,12 @@ class AuctionSession:
         if hall.venue == venue:
             return hall, pair
         await self.controls.button(pair, (0.87, 0.60, 0.09, 0.07), "选择会场")
-        cards, pair = await self.read()
+        for attempt in range(3):
+            cards, pair = await self.read()
+            if cards.phase != "unknown" and cards != hall:
+                break
+            if attempt < 2:
+                await asyncio.sleep(0.4)
         require(cards.phase == "venues", "未确认三张会场卡片")
         x = {"海贝场": 0.24, "珊瑚场": 0.50, "真珠场": 0.76}[venue]
         await self.controls.button(pair, (x - 0.05, 0.71, 0.10, 0.06), venue, settle=1.3)
@@ -411,9 +442,14 @@ class AuctionSession:
         preview_retries = iter(range(1, 4))
 
         async def read_preview():
-            if self.paid:
-                return await self.read(fee_preview=True, retries=preview_retries)
-            return await self.read()
+            for attempt in range(3):
+                if self.paid:
+                    view, samples = await self.read(fee_preview=True, retries=preview_retries)
+                else:
+                    view, samples = await self.read()
+                if view.phase != "unknown" or attempt == 2:
+                    return view, samples
+                await asyncio.sleep(0.4)
 
         prompt, pair = await read_preview()
         if self.paid and prompt == hall:
@@ -424,8 +460,6 @@ class AuctionSession:
                 self.log.write("preview_retry", venue=hall.venue, assets=hall.assets)
                 await self.controls.button(pair, start, "开始匹配", deliberate=True)
                 prompt, pair = await read_preview()
-        elif self.paid and prompt.phase == "unknown":
-            prompt, pair = await read_preview()
         # A fee preview can still be moving. Re-read once before reserving;
         # after a reservation there is exactly one path to the confirm click.
         for retry in (False, True):
@@ -971,7 +1005,14 @@ class AuctionSession:
                 if end.phase == "lobby":
                     # submitted is session-wide. Only this lot's sent bids count.
                     sent = self.paid and any(t.get("bid") for t in self.log.rounds.values())
-                    if uncertain_cards or sent:
+                    if (
+                        uncertain_cards
+                        or sent
+                        or (
+                            self.paid
+                            and any(t.get("withdraw_sent") for t in self.log.rounds.values())
+                        )
+                    ):
                         return await self.check_loss_history(opening, end, pair)
                 require(
                     end.phase not in {"blocked", "lobby", "admission", "withdrawal", "venues"},
@@ -1073,7 +1114,7 @@ class AuctionSession:
                     try:
                         exit_seconds(pair)
                     except TaskError:
-                        if not (self.paid and debit <= 0 and self.inspect_hidden):
+                        if debit > 0:
                             raise
                         auto_exit = True
                         self.report("败局退出倒计时未核实，等待自动返回大厅")

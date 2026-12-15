@@ -1,5 +1,6 @@
 """Verify the equipped kit, optional refills, consumable use and assistant selection."""
 
+import asyncio
 import re
 
 from cloud_nte.game.common.visual import normalized_text
@@ -7,7 +8,7 @@ from cloud_nte.game.modules.auction.config import HALLS
 from cloud_nte.game.modules.auction.controls import paired_button
 from cloud_nte.game.modules.auction.ledger import require
 from cloud_nte.game.modules.auction.policy import spendable
-from cloud_nte.game.modules.auction.vision import _number, unique_hit
+from cloud_nte.game.modules.auction.vision import _number, modal_conflict, unique_hit
 from cloud_nte.runtime.browser import TaskError
 
 KIT = "超级品鉴仪器组"
@@ -25,7 +26,7 @@ KIT_CARD = (0.62, 0.69, 0.19, 0.08)
 KIT_PRICE = (0.17, 0.858, 0.13, 0.08)
 
 
-def both(pair, region, name, *, minimum=0.94):
+def both(pair, region, name, *, minimum=0.88):
     return all(unique_hit(s.hits, region, name, minimum=minimum) for s in pair)
 
 
@@ -39,6 +40,14 @@ def selected(pair, name):
     return both(pair, (0.635, 0.19, 0.21, 0.12), name)
 
 
+async def _read_panel(session, ready):
+    for attempt in range(3):
+        page, pair = await session.read()
+        if ready(pair) or attempt == 2 or page is None or page.phase not in {"unknown", "lobby"}:
+            return page, pair
+        await asyncio.sleep(0.4)
+
+
 async def choose_helper(session, hall, pair):
     """Use the unique skill on the detail panel when the stylized lobby name is weak."""
     name = session.settings.helper
@@ -49,7 +58,7 @@ async def choose_helper(session, hall, pair):
         "未核实帮手面板入口",
     )
     await session.controls.tap(0.901, 0.77)
-    _, pair = await session.read()
+    _, pair = await _read_panel(session, lambda p: both(p, HELPER_TITLE, "竞拍帮手列表"))
     require(both(pair, HELPER_TITLE, "竞拍帮手列表"), "未打开竞拍帮手列表")
     if not selected(pair, name):
         # Known default top scroll position. Verify neighbours before using the
@@ -61,7 +70,7 @@ async def choose_helper(session, hall, pair):
             "帮手位置与列表不符",
         )
         await session.controls.tap(*((0.179, 0.69) if name == "小吱" else (0.327, 0.38)))
-        _, pair = await session.read()
+        _, pair = await _read_panel(session, lambda p: selected(p, name))
     require(selected(pair, name), f"无法确认已选中{name}，停止匹配")
     await session.controls.button(pair, (0.64, 0.77, 0.2, 0.10), "确认")
     hall, pair = await session.lobby(venue=hall.venue, assets=hall.assets)
@@ -110,7 +119,11 @@ async def read_kit(session, hall, pair):
     """A partial kit sorts first. A complete one is near the bottom of the list."""
     require(both(pair, KIT_CARD, KIT), "未确认当前装备的仪器组")
     await session.controls.tap(0.732, 0.778, settle=1.1)
-    page, pair = await session.read()
+
+    def kit_ready(samples):
+        return both(samples, (0.02, 0.1, 0.14, 0.09), "仪器组合")
+
+    page, pair = await _read_panel(session, kit_ready)
     if page == hall and both(pair, KIT_CARD, KIT):
         # A click immediately after returning from this panel may be ignored.
         # Only the read-only kit entrance is safe to try again.
@@ -118,7 +131,7 @@ async def read_kit(session, hall, pair):
         page, pair = await session.read()
         if page == hall and both(pair, KIT_CARD, KIT):
             await session.controls.button(pair, KIT_CARD, KIT, settle=1.1)
-            _, pair = await session.read()
+            _, pair = await _read_panel(session, kit_ready)
     if (
         both(pair, (0.02, 0.1, 0.14, 0.09), "仪器组合")
         and both(pair, (0.03, 0.20, 0.12, 0.08), "初级泛用仪器组")
@@ -127,7 +140,9 @@ async def read_kit(session, hall, pair):
         # The wheel can change the selection without moving the list.
         # Jump to its bottom through the left scrollbar, then verify the tail.
         await session.controls.tap(226 / 960, 426 / 540, settle=1.1)
-        _, pair = await session.read()
+        _, pair = await _read_panel(
+            session, lambda p: both(p, (0.03, 0.64, 0.12, 0.09), "至尊仪器组")
+        )
         require(
             both(pair, (0.02, 0.1, 0.14, 0.09), "仪器组合")
             and both(pair, (0.03, 0.64, 0.12, 0.09), "至尊仪器组")
@@ -135,7 +150,7 @@ async def read_kit(session, hall, pair):
             "未能核对仪器组列表末尾",
         )
         await session.controls.button(pair, (0.03, 0.32, 0.12, 0.09), KIT)
-        _, pair = await session.read()
+        _, pair = await _read_panel(session, lambda p: all(kit_info(s.hits) for s in p))
     previous = None
     for _ in range(2):
         first, second = [kit_info(s.hits) for s in pair]
@@ -192,18 +207,18 @@ def _refill_fields(pair, price):
     conflict = len(pair) != 2
     for sample in pair:
         hits = sample.hits
-        watermark = unique_hit(hits, (0, 0.975, 0.10, 0.025), r"UID:[0-9]{12}", minimum=0.90)
-        matched = int(watermark is not None)
+        matched = []
         frame = {}
         for key, region, pattern, threshold in fields:
             hit = unique_hit(hits, region, pattern, minimum=0)
             frame[key] = round(hit.score, 3) if hit else None
-            matched += int(hit is not None)
+            if hit:
+                matched.append(hit)
             if not hit or hit.score < threshold:
                 missing.add(key)
         scores.append(frame)
         # Even a weak extra line can be a different amount or a connection alert.
-        if matched != len(hits) or matched == int(watermark is not None):
+        if not matched or modal_conflict(hits, matched):
             conflict = True
     return scores, missing, conflict
 
