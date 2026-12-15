@@ -915,11 +915,38 @@ def test_refill_requires_same_gold_amount_and_no_extra_button():
         assert not refill_prompt(samples(modal(other)), 20000)
 
 
-async def test_verified_refill_auto_returns_to_lobby_and_does_not_press_escape():
+@pytest.mark.parametrize(
+    "fault", ["", "missing", "weak", "twice", "changed", "network", "movement", "empty"]
+)
+async def test_verified_refill_auto_returns_to_lobby_and_does_not_press_escape(fault):
     used = ("超级品鉴仪器", "超级鉴定仪器")
     assert kit_info(kit(used, 6000000)) == (used, 20000, 6000000)
     pair = samples([hit(KIT, 0.68, 0.731)])
     h = Screen("lobby", "", venue="真珠场", assets=6000000)
+    prompt = modal("是否消耗20,000金贝铢一键补全？")
+    now = time.monotonic()
+    a, b = samples(prompt)
+    a, b = replace(a, captured_at=now - 0.4), replace(b, captured_at=now - 0.3)
+    altered = list(prompt)
+    if fault in ("missing", "twice"):
+        del altered[1]
+    if fault == "weak":
+        altered[1] = replace(altered[1], score=0.89)
+    if fault == "changed":
+        altered = modal("是否消耗10,000金贝铢一键补全？")
+    if fault == "network":
+        altered.append(hit("网络异常", 0.45, 0.5))
+    if fault == "movement":
+        altered[-1] = replace(altered[-1], x=0.617)
+    if fault == "empty":
+        altered = []
+    first = (a, replace(b, hits=altered))
+    second = (
+        replace(
+            a, video_frames=3, captured_at=now - 0.2, hits=altered if fault == "twice" else prompt
+        ),
+        replace(b, video_frames=4, captured_at=now - 0.1),
+    )
     session = SimpleNamespace(
         game=SimpleNamespace(press=AsyncMock()),
         log=Mock(),
@@ -927,7 +954,8 @@ async def test_verified_refill_auto_returns_to_lobby_and_does_not_press_escape()
         read=AsyncMock(
             side_effect=[
                 (None, samples(kit(used, h.assets))),
-                (None, samples(modal("是否消耗20,000金贝铢一键补全？"))),
+                (None, first),
+                (None, second),
             ]
         ),
         settings=AuctionConfig(mode="red", instruments="refill"),
@@ -936,7 +964,20 @@ async def test_verified_refill_auto_returns_to_lobby_and_does_not_press_escape()
         book=Mock(),
         report=Mock(),
     )
+    if fault in ("twice", "changed", "network", "movement", "empty"):
+        with pytest.raises(TaskError):
+            await prepare_kit(session, h, pair, 1)
+        assert session.read.await_count == (3 if fault == "twice" else 2)
+        session.book.action.assert_not_called()
+        assert [call.args[2] for call in session.controls.button.await_args_list] == ["一键补全"]
+        assert len(session.report.call_args.kwargs["refill_scores"]) == 2
+        return
     returned, _ = await prepare_kit(session, h, pair, 1)
+    assert session.read.await_count == (3 if fault else 2)
+    assert [call.args[2] for call in session.controls.button.await_args_list] == [
+        "一键补全",
+        "确认",
+    ]
     assert returned.assets == 5980000 and session.available == set(TOOLS)
     assert session.spent == session.refill == 20000
     session.game.press.assert_not_awaited()

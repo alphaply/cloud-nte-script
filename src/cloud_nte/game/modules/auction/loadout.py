@@ -4,9 +4,11 @@ import re
 
 from cloud_nte.game.common.visual import normalized_text
 from cloud_nte.game.modules.auction.config import HALLS
+from cloud_nte.game.modules.auction.controls import paired_button
 from cloud_nte.game.modules.auction.ledger import require
 from cloud_nte.game.modules.auction.policy import spendable
-from cloud_nte.game.modules.auction.vision import _number, modal_only, unique_hit
+from cloud_nte.game.modules.auction.vision import _number, unique_hit
+from cloud_nte.runtime.browser import TaskError
 
 KIT = "超级品鉴仪器组"
 TOOLS = {
@@ -174,17 +176,62 @@ async def read_kit(session, hall, pair):
     require(False, "仪器组定价与库存不符，未补购")
 
 
-def refill_prompt(pair, price):
-    return (
-        len(pair) == 2
-        and all(modal_only(s.hits) for s in pair)
-        and both(pair, (0.44, 0.3, 0.12, 0.09), "提示")
-        and both(
-            pair, (0.31, 0.42, 0.38, 0.17), rf"是否消耗{price:,}金贝铢一键补全\?", minimum=0.90
-        )
-        and both(pair, (0.34, 0.63, 0.11, 0.06), "取消")
-        and both(pair, (0.55, 0.63, 0.11, 0.06), "确认")
+REFILL_CONFIRM = (0.55, 0.63, 0.11, 0.06)
+REFILL_CANCEL = (0.34, 0.63, 0.11, 0.06)
+
+
+def _refill_fields(pair, price):
+    fields = (
+        ("标题", (0.44, 0.3, 0.12, 0.09), "提示", 0.94),
+        ("金额", (0.31, 0.42, 0.38, 0.17), rf"是否消耗{price:,}金贝铢一键补全\?", 0.90),
+        ("取消", REFILL_CANCEL, "取消", 0.94),
+        ("确认", REFILL_CONFIRM, "确认", 0.94),
     )
+    scores = []
+    missing = set()
+    conflict = len(pair) != 2
+    for sample in pair:
+        hits = sample.hits
+        watermark = unique_hit(hits, (0, 0.975, 0.10, 0.025), r"UID:[0-9]{12}", minimum=0.90)
+        matched = int(watermark is not None)
+        frame = {}
+        for key, region, pattern, threshold in fields:
+            hit = unique_hit(hits, region, pattern, minimum=0)
+            frame[key] = round(hit.score, 3) if hit else None
+            matched += int(hit is not None)
+            if not hit or hit.score < threshold:
+                missing.add(key)
+        scores.append(frame)
+        # Even a weak extra line can be a different amount or a connection alert.
+        if matched != len(hits) or matched == int(watermark is not None):
+            conflict = True
+    return scores, missing, conflict
+
+
+def refill_prompt(pair, price):
+    _, missing, conflict = _refill_fields(pair, price)
+    return not missing and not conflict
+
+
+async def verified_refill_preview(session, price):
+    for attempt in range(2):
+        _, pair = await session.read(retries=iter(()))
+        scores, missing, conflict = _refill_fields(pair, price)
+        if conflict:
+            reason = "补全金额或控件不符、存在额外文字或弹窗缺失"
+        elif missing:
+            reason = "补全预览缺读或低置信度：" + "、".join(sorted(missing))
+        else:
+            try:
+                paired_button(pair, REFILL_CANCEL, "取消", minimum=0.94)
+                paired_button(pair, REFILL_CONFIRM, "确认", minimum=0.94)
+            except TaskError as exc:
+                session.report(exc.message, refill_scores=scores)
+                raise
+            return pair
+        retry = not conflict and not attempt
+        session.report(reason + ("，仅复读一次" if retry else "，未确认扣款"), refill_scores=scores)
+        require(retry, reason)
 
 
 async def prepare_kit(session, hall, pair, index):
@@ -206,12 +253,11 @@ async def prepare_kit(session, hall, pair, index):
         and spendable(settings, assets, session.spent) > price + ticket.entry_fee
         and assets - price >= ticket.minimum_assets
     ):
+        await session.controls.button(pair, (0.30, 0.85, 0.17, 0.09), "一键补全")
+        pair = await verified_refill_preview(session, price)
         session.book.action(index, "refill", assets, price, items=used)
         session.log.write("refill_intent", cost=price, items=used)
-        await session.controls.button(pair, (0.30, 0.85, 0.17, 0.09), "一键补全")
-        _, pair = await session.read()
-        require(refill_prompt(pair, price), "补全金额无法核对")
-        await session.controls.button(pair, (0.55, 0.63, 0.11, 0.06), "确认", settle=1.3)
+        await session.controls.button(pair, REFILL_CONFIRM, "确认", minimum=0.94, settle=1.3)
         # A successful refill returns directly to the lobby. Do not press Escape.
         hall, pair = await session.lobby(venue=hall.venue, assets=assets - price, attempts=5)
         require(both(pair, KIT_CARD, KIT), "补全后装备的仪器组发生变化")
