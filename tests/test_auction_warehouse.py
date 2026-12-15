@@ -804,3 +804,58 @@ async def test_skipped_detail_is_closed_relocated_and_never_ranked(monkeypatch):
     assert all(c.kwargs["initial"] for c in read.await_args_list)
     assert s.controls.tap.await_count == 2 and position.call_count == 4
     s.book.reserve_item.assert_not_called()
+
+
+@pytest.mark.parametrize(
+    "case", ["ok", "marker", "grid", "assets", "lock", "unknown", "lost", "final"]
+)
+async def test_missed_initial_open_never_clicks_twice(monkeypatch, case):
+    grid = stock_grid(0)[:281]
+    totals = wh.Stock(100, 90, 80)
+    page = wh.Page(totals, (7, 54), (grid, grid))
+    other = grid.copy()
+    if case == "grid":
+        other[80:120] = 210
+    fresh = wh.Page(
+        wh.Stock(101, 90, 80) if case == "assets" else totals,
+        (8, 55) if case == "marker" else page.marker,
+        (other, other),
+    )
+    s = scan_session(())
+    s.game.vision = None
+    samples = warehouse_pair()
+    later = warehouse_pair()
+    if case in ("lock", "unknown"):
+        later[0].hits.append(hit("锁定" if case == "lock" else "未知", 0.5, 0.5))
+    if case == "lost":
+        later[0].hits.clear()
+    capture = AsyncMock(side_effect=[([1, 2], samples), ([3, 4], later)])
+    monkeypatch.setattr(wh, "_capture", capture)
+    monkeypatch.setattr(wh.asyncio, "sleep", AsyncMock())
+    monkeypatch.setattr(wh, "_position", lambda *_: 0)
+    monkeypatch.setattr(wh, "candidate_tiles", lambda *_: ([(1, 0)], set()))
+    monkeypatch.setattr(wh, "tile_size", lambda *_: (1, 1))
+    read = AsyncMock(side_effect=[page, fresh])
+    monkeypatch.setattr(wh, "_page", read)
+    cache = {}
+    if case == "final":
+        with pytest.raises(TaskError, match="未核对单件"):
+            await wh._open(s, (0.8, 0.5), page=page, layout=page.grids, expected=totals)
+        read.assert_not_awaited()
+    else:
+        attempt = wh._cheapest(s, page.grids, page, 500000, cache, periodic=True, expected=totals)
+        if case == "ok":
+            assert await attempt is None and cache[(1, 0)][2] is None
+            assert capture.await_count == read.await_count == 2
+            assert all(
+                c.args[1] == totals and not c.kwargs["retry"] and c.kwargs["check_organize"]
+                for c in read.await_args_list
+            )
+        else:
+            with pytest.raises(TaskError, match="初查后"):
+                await attempt
+            assert not cache
+        assert s.controls.tap.await_args.kwargs == {"deliberate": True, "settle": 1.25}
+    s.controls.tap.assert_awaited_once()
+    s.controls.button.assert_not_awaited()
+    s.book.reserve_item.assert_not_called()

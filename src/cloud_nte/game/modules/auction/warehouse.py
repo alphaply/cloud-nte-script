@@ -411,9 +411,56 @@ def _position(layout, page):
     return a
 
 
-async def _open(session, point, *, initial=False):
-    await session.controls.tap(*point, settle=0.85)
+async def _unchanged_home(session, captured, before, layout, expected):
+    """A missed inspection is never a reason to click again or dismiss a panel."""
+    require(expected is not None, "初查前未核实仓库三项资产")
+    offset = _position(layout, before)
+    for attempt in range(2):
+        if attempt:
+            await asyncio.sleep(0.6)
+            captured = await _capture(session)
+        for sample in captured[1]:
+            require(
+                _snapshot(sample.hits)
+                and all(
+                    re.fullmatch(
+                        r"藏品仓库|我的资产|仓库价值|当前展览柜收益|领取收益|展柜价值|一键整理|出售|×|[0-9,]+|UID:[0-9]{12}",
+                        normalized_text(hit.text),
+                    )
+                    for hit in sample.hits
+                ),
+                "初查后仓库主页有额外提示，停止操作",
+            )
+        current = await _page(session, expected, captured, retry=False, check_organize=True)
+        require(
+            current.totals == expected
+            and current.marker == before.marker
+            and _position(layout, current) == offset
+            and not grid_motion(*current.grids)
+            and all(
+                not grid_motion(a, b) for a, b in zip(before.grids, current.grids, strict=True)
+            ),
+            "初查后仓库主页资产或位置改变，停止操作",
+        )
+    return current
+
+
+async def _open(session, point, *, initial=False, page=None, layout=None, expected=None):
+    if initial:
+        marker = page.marker if page else None
+        session.report(
+            f"仓库初查坐标 {point}，滑块 {marker}",
+            warehouse_point=point,
+            warehouse_marker=marker,
+        )
+        await session.controls.tap(*point, deliberate=True, settle=1.25)
+    else:
+        await session.controls.tap(*point, settle=0.85)
     frames, pair = await _capture(session)
+    if initial and page and all(_snapshot(sample.hits) for sample in pair):
+        home = await _unchanged_home(session, (frames, pair), page, layout, expected)
+        session.report(f"详情未打开，原位复核仓库主页一致，帧 {home.counters}，标记不可售，不重试")
+        return home
     readings = [{}, {}]
     a, b = [
         await asyncio.to_thread(_detail, f, s.hits, session.game.vision, diagnostic)
@@ -477,7 +524,7 @@ def _same_images(old, new):
     )
 
 
-async def _cheapest(session, layout, page, threshold, cache, *, periodic=False):
+async def _cheapest(session, layout, page, threshold, cache, *, periodic=False, expected=None):
     tiles = candidate_tiles(layout)
     if periodic and tiles and not tiles[0]:
         return None
@@ -507,7 +554,14 @@ async def _cheapest(session, layout, page, threshold, cache, *, periodic=False):
                 continue
             require(_time_left(session), "云游戏剩余时间不足，停止仓库核价")
             size, images = pending.pop(origin)
-            detail, _ = await _open(session, point, initial=True)
+            result = await _open(
+                session, point, initial=True, page=page, layout=layout, expected=expected
+            )
+            if isinstance(result, Page):
+                cache[origin] = size, images, None
+                page = result
+                continue
+            detail, _ = result
             cache[origin] = size, images, detail
             await session.controls.tap(0.5, 0.807, settle=0.65)
             page = await _page(session, scan=True)
@@ -661,8 +715,19 @@ async def ensure_space(session, index, hall, pair, *, inspect_only=False, period
             "仓位仍然不足或时间不足，停止清理",
         )
         free, _ = space_range(layout)
+        if expected is None:
+            if page.totals is None:
+                page = await _page(session)
+            expected = page.totals
+            require(expected.assets == hall.assets, "初查前仓库与大厅余额不符")
         choice = await _cheapest(
-            session, layout, page, settings.red_sell_below, cache, periodic=periodic
+            session,
+            layout,
+            page,
+            settings.red_sell_below,
+            cache,
+            periodic=periodic,
+            expected=expected,
         )
         if periodic and choice is None:
             require(free >= settings.warehouse_min_free, "无可售低价红品且预留空格不足")
