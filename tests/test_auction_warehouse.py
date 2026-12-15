@@ -160,7 +160,7 @@ async def test_lowest_verified_unprotected_item_and_relocation(monkeypatch):
 
 def pair(text):
     hits = [hit(text, 0.5, 0.47), hit("确认", 0.61, 0.66), hit("取消", 0.39, 0.66)]
-    return [Sample(i, i, str(i), hits) for i in (1, 2)]
+    return [Sample(i, i, str(i), hits.copy()) for i in (1, 2)]
 
 
 def test_no_generic_bulk_or_mismatched_confirmation():
@@ -296,6 +296,107 @@ async def test_only_a_full_warehouse_can_sell_and_close_one_item(tmp_path, monke
     )
 
 
+def whale_receipt():
+    samples = pair("")
+    for s in samples:
+        s.hits[:] = [
+            hit("TIPS", 0.5005, 0.2875, 0.98761),
+            hit("获得物品", 0.5000, 0.4347, 0.99672),
+            hit("52000", 0.5076, 0.5819, 0.99852),
+            hit("点击空白区域关闭", 0.5010, 0.8870, 0.99338),
+        ]
+    return samples
+
+
+@pytest.mark.parametrize(
+    "case", ["ok", "one", "weak", "offset", "duplicate", "extra", "changed", "wrong", "same"]
+)
+def test_warehouse_tips_is_local_and_position_specific(case):
+    samples = whale_receipt()
+    if case == "one":
+        samples[1].hits.pop(0)
+    if case == "weak":
+        samples[0].hits[0] = hit("TIPS", 0.5, 0.29, 0.72)
+    if case == "offset":
+        samples[0].hits[0] = hit("TIPS", 0.5, 0.4)
+    if case == "duplicate":
+        samples[0].hits.append(hit("TIPS", 0.5, 0.29))
+    if case == "extra":
+        samples[0].hits.append(hit("领取", 0.5, 0.66))
+    if case == "changed":
+        samples[0].hits[2] = hit("52001", 0.5, 0.58)
+    if case == "wrong":
+        samples[0].hits[0] = hit("TIP", 0.5, 0.29)
+    if case == "same":
+        samples[1] = samples[0]
+    assert wh._warehouse_credit(samples) == (52000 if case in ("ok", "one") else None)
+    assert wh.return_credit(samples) is None
+
+
+@pytest.mark.parametrize(
+    "case,reads",
+    [
+        ("ok", 1),
+        ("delayed", 2),
+        ("confirm", 3),
+        ("never", 3),
+        ("other", 1),
+        ("alert", 1),
+        ("wrong", 1),
+        ("conflict", 1),
+        ("home", 1),
+    ],
+)
+async def test_wait_for_sale_receipt_never_repeats_sale(monkeypatch, case, reads):
+    s = scan_session(())
+    detail = ("鲸歌", 52000)
+    before = wh.Stock(25883747, 25496929, 15504025)
+    after = wh.Stock(25935747, 25444929, 15504025)
+    monkeypatch.setattr(wh, "_open", AsyncMock(return_value=(detail, [])))
+    receipt = whale_receipt()
+    moving = whale_receipt()
+    moving[0].hits[:] = [hit("TIPS", 0.5, 0.4)]
+    if case in ("other", "alert"):
+        receipt[1].hits.append(hit("锁定" if case == "other" else "网络异常", 0.4, 0.45))
+    if case in ("wrong", "conflict"):
+        receipt[0].hits[2] = hit("52001", 0.5, 0.58)
+        if case == "wrong":
+            receipt[1].hits[2] = hit("52001", 0.5, 0.58)
+    frames = [([], receipt)]
+    if case == "home":
+        frames = [([], warehouse_pair())]
+    if case in ("confirm", "delayed"):
+        frames.insert(0, ([], moving))
+    if case == "confirm":
+        frames.insert(0, ([], pair("确认出售鲸歌52,000")))
+    if case == "never":
+        frames = [([], moving)] * 3
+    capture = AsyncMock(side_effect=frames)
+    monkeypatch.setattr(wh, "_capture", capture)
+    page = AsyncMock()
+    monkeypatch.setattr(wh, "_page", page)
+    monkeypatch.setattr(wh.asyncio, "sleep", AsyncMock())
+    action = wh._sell(s, 1, (0.7, 0.5), detail, before)
+    if case in ("ok", "delayed", "confirm", "home"):
+        await action
+        page.assert_awaited_once_with(s, after, frames[0] if case == "home" else None)
+        if case == "home":
+            s.controls.tap.assert_not_awaited()
+        else:
+            s.controls.tap.assert_awaited_once_with(0.5, 0.88)
+    else:
+        with pytest.raises(TaskError, match="保留待核账"):
+            await action
+        page.assert_not_awaited()
+        s.controls.tap.assert_not_awaited()
+    assert capture.await_count == reads
+    assert [c.args[2] for c in s.controls.button.await_args_list] == ["出售"] + (
+        ["确认"] if case == "confirm" else []
+    )
+    s.book.reserve_item.assert_called_once()
+    s.book.close_item.assert_not_called()
+
+
 def test_storage_reserve_is_a_separate_explicit_setting():
     assert enabled().warehouse_min_free == 1
     assert enabled(warehouse_min_free=30).warehouse_min_free == 30
@@ -398,7 +499,7 @@ async def test_reserve_rechecks_capacity_after_each_independent_credit(tmp_path,
     )
     monkeypatch.setattr(wh, "_cheapest", cheapest)
     monkeypatch.setattr(wh, "_open", AsyncMock(side_effect=[(d, []) for d in choices]))
-    monkeypatch.setattr(wh, "_capture", AsyncMock(return_value=([], [])))
+    monkeypatch.setattr(wh, "_capture", AsyncMock(return_value=([], warehouse_pair())))
     if case in ("stale", "changed"):
         with pytest.raises(TaskError, match="空位增加|资产发生变化"):
             await wh.ensure_space(session, 2, halls[0], [])

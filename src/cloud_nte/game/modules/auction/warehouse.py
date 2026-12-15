@@ -3,7 +3,7 @@
 import asyncio
 import hashlib
 import re
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 
 from cloud_nte.game.common.account_guard import stop_if_account_in_use
 from cloud_nte.game.common.visual import normalized_text
@@ -736,6 +736,50 @@ def _confirm(pair, name, price):
     return True
 
 
+def _warehouse_credit(pair):
+    """Only the small heading above the warehouse receipt is decorative."""
+    samples = []
+    for sample in pair:
+        tips = unique_hit(sample.hits, (0.48, 0.27, 0.04, 0.035), "TIPS", minimum=0.90)
+        if tips and tips.width <= 0.06 and tips.height <= 0.04:
+            sample = replace(sample, hits=[h for h in sample.hits if h is not tips])
+        samples.append(sample)
+    return return_credit(samples)
+
+
+async def _sale_receipt(session, captured, price):
+    """Wait for the reward animation without ever repeating the sale or confirmation."""
+    for attempt in range(3):
+        pair = captured[1]
+        if all(_snapshot(s.hits) for s in pair):
+            return captured
+        credit = _warehouse_credit(pair)
+        if credit is not None:
+            require(credit == price, "单件出售回执金额不符，保留待核账")
+            await session.controls.tap(0.5, 0.88)
+            return None
+        # The badge moves while opening. Only the final position is accepted
+        # above. Never discard a conflicting amount, extra action or warning.
+        for sample in pair:
+            for h in sample.hits:
+                text = normalized_text(h.text)
+                if text in ("获得物品", "点击空白区域关闭"):
+                    continue
+                if text == "TIPS" and 0.48 <= h.x <= 0.52 and 0.27 <= h.y <= 0.42:
+                    continue
+                require(
+                    0.45 <= h.x <= 0.56
+                    and 0.55 <= h.y <= 0.616
+                    and amount(h.text, exact_digits=True) == price,
+                    "单件出售回执金额或提示不符，保留待核账",
+                )
+        counts = [s.video_frames for s in pair]
+        require(attempt < 2, f"单件出售回执未核实，帧 {counts}，保留待核账")
+        session.report(f"等待仓库回款动画，帧 {counts}，仅被动复读第 {attempt + 1} 次")
+        await asyncio.sleep(0.6)
+        captured = await _capture(session)
+
+
 async def _sell(session, index, point, detail, before):
     current, pair = await _open(session, point)
     require(detail == current and _time_left(session), "最低价藏品复读不符或剩余时间不足，未出售")
@@ -759,11 +803,7 @@ async def _sell(session, index, point, detail, before):
         captured = await _capture(session)
     elif any(re.search("确认|取消", h.text) for sample in captured[1] for h in sample.hits):
         require(False, "单件出售确认页不符，保留待核账")
-    credit = return_credit(captured[1])
-    require(credit is None or credit == price, "单件出售回执金额不符，保留待核账")
-    if credit == price:
-        await session.controls.tap(0.5, 0.88)
-        captured = None
+    captured = await _sale_receipt(session, captured, price)
     after = Stock(before.assets + price, before.stock - price, before.exhibit)
     page = await _page(session, after, captured)
     return page
