@@ -453,6 +453,19 @@ class ExpiredLotCredit:
     stock_after: int
 
 
+@dataclass(frozen=True)
+class ReviewedPartialCredit:
+    """Operator-reviewed return popup, history and current warehouse totals."""
+
+    history: HistoryRow
+    credits: tuple[int, int]
+    frame_hashes: tuple[str, str]
+    assets: int
+    stock: int
+    exhibit: int
+    warehouse_rowid: int
+
+
 class SessionBook:
     """Local run and admission ordinals, never presented as server match IDs."""
 
@@ -716,7 +729,7 @@ class SessionBook:
         with self.write() as db:
             return self._sale_balance(db, run, credit, ordinal)
 
-    def _sale_balance(self, db, run, credit, ordinal, receipt=None):
+    def _sale_balance(self, db, run, credit, ordinal, receipt=None, *, review=None):
         pending = db.execute(
             """SELECT g.ordinal,g.opening,g.pending,p.evidence,p.opening FROM auction_pending p
                JOIN sea_games g USING(account,run_id,ordinal)
@@ -750,7 +763,7 @@ class SessionBook:
             and 0 < credit <= sale["red_value"]
             and type(known) is int
             and known > 0
-            and (credit == sale["red_value"] or known > 1)
+            and (credit == sale["red_value"] or known > 1 or review is not None)
             and sale["sale_policy"] == "keep_red"
             and not sale.get("red_sold_values")
             and sale["amount"] == actions.get("sale")
@@ -761,6 +774,14 @@ class SessionBook:
             "原局未核实保留红品或金额不符",
         )
         balance = opening - ticket - bid + sale["amount"] + credit
+        if review is not None:
+            require(
+                isinstance(review, ReviewedPartialCredit)
+                and receipt is not None
+                and run == self.key[1],
+                "缺少部分回款核账证据",
+            )
+            self._review_partial(db, index, receipt, review, sale, actions, before_refill)
         if receipt is not None:
             partial = credit < sale["red_value"]
             require(
@@ -777,6 +798,117 @@ class SessionBook:
                 "退厅回款或本局出售记录已变化，停止核销",
             )
         return balance
+
+    def _review_partial(self, db, index, receipt, proof, sale, actions, opening):
+        """For an unknown count, require independent value evidence. Never infer a count."""
+        key = (*self.key, index)
+        row, credit = proof.history, receipt.get("return_credit")
+        require(
+            isinstance(row, HistoryRow)
+            and money(
+                credit,
+                proof.assets,
+                proof.stock,
+                proof.exhibit,
+                row.highest_bid,
+                row.actual_value,
+                proof.warehouse_rowid,
+                *proof.credits,
+            )
+            and type(row.reported_income) is int
+            and proof.credits == (credit, credit)
+            and len(proof.frame_hashes) == len(set(proof.frame_hashes)) == 2
+            and all(
+                len(h) == 64 and all(c in "0123456789abcdef" for c in h) for h in proof.frame_hashes
+            )
+            and sale.get("reds") is None
+            and sale.get("red_minimum") == 1
+            and sale.get("protected") is False
+            and receipt.get("protected") is False
+            and sale.get("red_policy") == receipt.get("red_policy") == "keep_all"
+            and 0 < credit < sale["red_value"]
+            and receipt.get("red_acquired") is None
+            and receipt.get("red_minimum") == 0
+            and receipt.get("reconciled") is True
+            and receipt.get("history_verified") is True,
+            "部分回款证据或留红记录不符",
+        )
+        (started,) = db.execute(
+            "SELECT created FROM auction_actions WHERE account=? AND run_id=? AND ordinal=? AND action='admission'",
+            key,
+        ).fetchone()
+        try:
+            when = (
+                datetime.strptime(row.record_time, "%Y-%m-%d %H:%M:%S")
+                .replace(tzinfo=timezone(timedelta(hours=8)))
+                .timestamp()
+            )
+        except (ValueError, TypeError):
+            require(False, "竞拍记录时间有误")
+        bids = db.execute(
+            "SELECT turn,amount FROM sea_turns WHERE account=? AND run_id=? AND ordinal=? ORDER BY turn",
+            key,
+        ).fetchall()
+        hall = HALLS.get(row.venue)
+        require(
+            hall
+            and hall.entry_fee == actions["admission"] > 0
+            and actions.keys() <= {"refill", "admission", "instrument_1", "won", "sale"}
+            and actions.get("instrument_1", 0) == receipt.get("instrument_cost")
+            and receipt.get("spent") == hall.entry_fee + actions["won"] + actions.get("refill", 0)
+            and started <= receipt["ended"] <= started + 420
+            and started - 3 <= when <= min(started + 420, receipt["ended"] + 3)
+            and row.outcome == "竞拍成功"
+            and row.venue == receipt.get("venue")
+            and receipt.get("won") is True
+            and receipt.get("reward") == 0
+            and receipt.get("match_index") == index
+            and bids == [(t.get("round_no"), t.get("bid")) for t in receipt.get("rounds", [])]
+            and all(t.get("verified") is True for t in receipt["rounds"])
+            and bids[-1] == (receipt.get("winning_round"), row.highest_bid)
+            and row.highest_bid == actions["won"] == receipt.get("sale_price")
+            and row.actual_value
+            == receipt.get("actual_value")
+            == sale["amount"] + sale["red_value"]
+            and row.reported_income == row.actual_value - row.highest_bid
+            and receipt.get("net_income")
+            == row.reported_income - hall.entry_fee - receipt["instrument_cost"],
+            "部分回款战绩、报价或扣款不符",
+        )
+        # Rebuild both wallet and stock from the latest verified sale. Do not
+        # accept an estimated opening inventory provided by the caller.
+        last = db.execute(
+            """SELECT rowid,created,assets,stock,exhibit FROM auction_warehouse_sales
+               WHERE account=? ORDER BY rowid DESC LIMIT 1""",
+            self.key[:1],
+        ).fetchone()
+        require(
+            last
+            and last[0] == proof.warehouse_rowid
+            and last[1] < started
+            and last[4] == proof.exhibit,
+            "缺少可核对的仓库流水或展柜价值变化",
+        )
+        _, stamp, assets, stock, _ = last
+        for (data,) in db.execute(
+            """SELECT receipt FROM sea_games WHERE account=? AND json_extract(receipt,'$.ended')>?
+               ORDER BY rowid""",
+            (self.key[0], stamp),
+        ):
+            prior = json.loads(data)
+            require(
+                prior["ended"] <= started and assets + prior["cash_change"] == prior["assets"],
+                "仓库流水后的余额不连续",
+            )
+            assets = prior["assets"]
+            stock += prior["inventory_value"]
+        require(
+            assets == opening
+            and proof.assets == receipt.get("assets")
+            and proof.assets - opening == receipt.get("cash_change")
+            and proof.stock - stock == sale["red_value"] - credit == receipt.get("inventory_value"),
+            "部分回款与实测资产或入库差额不符",
+        )
 
     def pending_unbid(self):
         """Snapshot a supervised diagnostic match. Never reissue a payment on recovery."""
@@ -902,9 +1034,16 @@ class SessionBook:
         with self.write() as db:
             if isinstance(recovery, ExpiredLotCredit):
                 self._expired_lot(db, index, receipt, recovery)
+            elif isinstance(recovery, ReviewedPartialCredit):
+                self._sale_balance(
+                    db, self.key[1], receipt.get("return_credit"), index, receipt, review=recovery
+                )
+                receipt = {**receipt, "partial_credit_review": asdict(recovery)}
             elif credit := receipt.get("return_credit"):
                 self._sale_balance(db, self.key[1], credit, index, receipt)
-            if recovery is not None and not isinstance(recovery, ExpiredLotCredit):
+            if recovery is not None and not isinstance(
+                recovery, (ExpiredLotCredit, ReviewedPartialCredit)
+            ):
                 require(
                     recovery[0] == index and self._unbid(db) == recovery and not receipt["paid"],
                     "核账期间出现新的报价或操作，停止结算",

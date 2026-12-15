@@ -80,6 +80,13 @@ def return_credit(pair):
         ]
         if len(background) > 1:
             return None
+        # The defocused exhibition counter can read as "7WL.354". Only
+        # tolerate one weak digit fragment in that row, never dialog text.
+        counter = unique_hit(
+            sample.hits, (0.15, 0.306, 0.04, 0.025), r"[0-9]WL[.,][0-9]{3}", minimum=0
+        )
+        if counter and counter.score < 0.80 and counter.width < 0.09 and counter.height < 0.05:
+            background.append(counter)
         hits = [
             h
             for h in sample.hits

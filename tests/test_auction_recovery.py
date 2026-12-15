@@ -1073,6 +1073,172 @@ def test_supervised_mixed_lot_credit_never_replays_a_sale(tmp_path, issue):
     session.game.tap.assert_not_awaited()
 
 
+@pytest.mark.parametrize(
+    "case", ["ok", "offset", "strong", "duplicate", "action", "changed", "other"]
+)
+def test_return_credit_rejects_unrelated_text_in_defocused_lobby(case):
+    from cloud_nte.game.modules.auction.sale import return_credit
+    from cloud_nte.game.modules.auction.vision import Sample
+
+    def frame(i):
+        hits = [
+            hit("24.968.706", 0.733, 0.057, 0.658),
+            hit(
+                "7WL.354" if case != "other" else "7XL.354",
+                0.171 if case != "offset" else 0.5,
+                0.318,
+                0.744 if case != "strong" else 0.95,
+            ),
+            hit("28.9", 0.161, 0.367, 0.721),
+            hit("获得物品", 0.5, 0.435),
+            hit("59441" if case == "changed" and i == 1 else "59440", 0.507, 0.581),
+            hit("点击空白区域关闭", 0.501, 0.887),
+        ]
+        if case == "duplicate":
+            hits.append(hits[1])
+        if case == "action":
+            hits.append(hit("确认出售", 0.17, 0.316, 0.65))
+        return Sample(i, i, str(i), hits)
+
+    assert return_credit([frame(1), frame(2)]) == (59440 if case == "ok" else None)
+
+
+@pytest.mark.parametrize(
+    "issue",
+    [
+        "",
+        "popup",
+        "duplicate",
+        "stock",
+        "wallet",
+        "exhibit",
+        "baseline",
+        "protected",
+        "unverified",
+        "history",
+        "stale",
+        "bid",
+        "fee",
+        "exact",
+        "amount",
+        "red_count",
+        "instrument",
+        "round",
+        "prior",
+        "auto",
+        "net",
+    ],
+)
+def test_reviewed_partial_credit_requires_independent_asset_chain(tmp_path, issue):
+    from cloud_nte.game.modules.auction.ledger import ReviewedPartialCredit
+    from cloud_nte.game.modules.auction.vision import HistoryRow
+
+    s = supervised_session(tmp_path)
+    book = s.book
+    book.begin()
+    book.reserve_item(1, "red", 25256405, 25721631, 15504025, "储钱小哼", 500001, 700000)
+    book.close_item(1, 25756406, 25221630, 15504025, "储钱小哼", 500001)
+    book.admit(1, 25756406, 20000)
+    book.close(
+        1,
+        dict(
+            assets=25057338,
+            cash_change=-699068 + (issue == "prior"),
+            inventory_value=59440,
+            ended=time.time(),
+        ),
+    )
+    book.admit(2, 25057338, 20000)
+    book.action(2, "admission", 25057338, 20000, venue="真珠场")
+    book.action(2, "instrument_1", 25037338, 10000, instrument="超级鉴定仪器")
+    book.reserve(2, 1, 570000)
+    book.reserve(2, 2, 910110)
+    book.action(2, "won", 25037338, 910110)
+    book.action(
+        2,
+        "sale",
+        24127228,
+        776038,
+        red_minimum=1,
+        reds=1 if issue == "exact" else None,
+        protected=issue == "protected",
+        red_value=159440,
+        red_policy="keep_all",
+        sale_policy="keep_red",
+    )
+    stamp = time.time()
+    dt = datetime.fromtimestamp(
+        stamp - (600 if issue == "stale" else 0), timezone(timedelta(hours=8))
+    )
+    history = HistoryRow(
+        dt.strftime("%Y-%m-%d %H:%M:%S"),
+        "真珠场",
+        "竞拍成功",
+        935478 + (issue == "history"),
+        910110 + (issue == "bid"),
+        25368,
+    )
+    proof = ReviewedPartialCredit(
+        history,
+        (59440, 59440 + (issue == "popup")),
+        ("a" * 64, ("a" if issue == "duplicate" else "b") * 64),
+        24962706 + (issue == "wallet"),
+        25381070 + (issue == "stock"),
+        15504025 + (issue == "exhibit"),
+        1 + (issue == "baseline"),
+    )
+    receipt = dict(
+        ended=stamp,
+        match_index=2,
+        reconciled=True,
+        history_verified=True,
+        won=True,
+        venue="真珠场",
+        reward=0,
+        sale_price=910110,
+        paid=910110,
+        ticket=20000 + (issue == "fee"),
+        actual_value=935478,
+        protected=False,
+        spent=930110,
+        winning_round=2,
+        instrument_cost=10000 + (issue == "instrument"),
+        refill=0,
+        return_credit=59440,
+        red_minimum=0,
+        red_acquired=1 if issue == "red_count" else None,
+        red_total=None,
+        red_policy="keep_all",
+        red_value=159440,
+        sale_policy="partial_red",
+        sold=835478 + (issue == "amount"),
+        cash_change=-94632,
+        inventory_value=100000,
+        assets=24962706,
+        net_income=-4632 + (issue == "net"),
+        rounds=[
+            dict(round_no=1, bid=570000 + (issue == "round"), verified=issue != "unverified"),
+            dict(round_no=2, bid=910110, verified=True),
+        ],
+    )
+    with pytest.raises(TaskError):
+        book.pending_sale_balance("test", 59440, ordinal=2)
+    if issue:
+        with pytest.raises(TaskError):
+            book.close(2, receipt, recovery=None if issue == "auto" else proof)
+        assert len(book.recent()) == 1
+        with pytest.raises(TaskError):
+            book.begin()
+    else:
+        book.close(2, receipt, recovery=proof)
+        assert book.recent()[0]["partial_credit_review"]["stock"] == 25381070
+        with pytest.raises(TaskError):
+            book.close(2, receipt, recovery=proof)
+        with pytest.raises(TaskError, match="疑似藏品仓库已满"):
+            book.begin(retaining=True)
+    s.game.tap.assert_not_awaited()
+
+
 @pytest.mark.parametrize("auto_exit", [False, True])
 async def test_optional_loss_scan_failure_uses_fresh_exit_and_reconciles(
     tmp_path, monkeypatch, auto_exit

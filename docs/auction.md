@@ -131,3 +131,4 @@ uv run --frozen --extra vision python scripts/replay_auction.py --ledger .data/a
 ```
 
 旧的离线演练保留了合成盘面、规则判定和输入适配器。实机入口为 `AuctionSession`，固定报价在 `policy.py`。
+若仅核实至少一件红品而退厅出现部分折现，自动流程继续暂停。仅供人工核账的 `ReviewedPartialCredit` 需要两张不同回款截图的摘要与金额、战绩、全部已核报价、最近一次仓库实售流水以来的连续收支，以及重新查看的余额、仓库和展柜价值。金额全部对应才可补记，入库件数仍记为未知，仓位警告保留。
