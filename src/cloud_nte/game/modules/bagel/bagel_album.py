@@ -23,7 +23,7 @@ def signature(image):
     return cv2.resize(image, (12, 7), interpolation=cv2.INTER_AREA).tobytes().hex()
 
 
-def matches(left, right, tolerance=6):
+def matches(left, right, tolerance=14):
     a = np.frombuffer(bytes.fromhex(left), np.uint8).astype(float)
     b = np.frombuffer(bytes.fromhex(right), np.uint8)
     return a.shape == b.shape and np.abs(a - b).mean() < tolerance
@@ -76,12 +76,13 @@ def overlap(previous, page):
 
 async def _tap_and_confirm_photo(game, x, y):
     await game.tap(x, y)
+    await asyncio.sleep(.3)
     # The game's active thumbnail has a pink frame at the left edge.
     pixels = (await game.frame(fresh=True)).pixels
     band = crop(pixels, (x - 0.12, y - 0.08, 0.028, 0.16))
     hsv = cv2.cvtColor(band, cv2.COLOR_BGR2HSV)
     pink = cv2.inRange(hsv, (150, 65, 140), (179, 255, 255)) > 0
-    if pink.mean(axis=0).max() < 0.72:
+    if pink.mean(axis=0).max() < 0.48:
         raise stop("未确认选中本次拍摄的照片")
 
 
@@ -117,7 +118,7 @@ async def album(game, select=None, *, relocated=False):
         if select and "from_end" not in select and start <= select["index"] < len(all_stamps):
             stamp, x, y = page[select["index"] - start]
             # Camera preview crops and picker thumbnails use different scales.
-            tolerance = 36 if select.get("preview") else 6
+            tolerance = 36 if select.get("preview") else 14
             if matches(stamp, select["stamp"], tolerance=tolerance):
                 await _tap_and_confirm_photo(game, x, y)
                 return all_stamps
@@ -128,7 +129,7 @@ async def album(game, select=None, *, relocated=False):
         last_page = stamps
         await game.scroll(360, x=0.5, y=0.64)
     if select:
-        tolerance = 36 if select.get("preview") else 6
+        tolerance = 36 if select.get("preview") else 14
         target = len(all_stamps) - int(select["from_end"]) if "from_end" in select else select["index"]
         candidates = [i for i, stamp in enumerate(all_stamps) if matches(stamp, select["stamp"], tolerance)]
         if target not in candidates:

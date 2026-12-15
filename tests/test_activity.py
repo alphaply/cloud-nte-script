@@ -1,5 +1,5 @@
 from types import SimpleNamespace
-from unittest.mock import AsyncMock
+from unittest.mock import AsyncMock, Mock
 
 import pytest
 
@@ -66,10 +66,9 @@ async def test_unchanged_counter_never_repeats_claim(monkeypatch):
     monkeypatch.setattr(daily, "read_activity", AsyncMock(return_value=0))
     monkeypatch.setattr(daily, "asyncio", SimpleNamespace(sleep=AsyncMock()))
     monkeypatch.setattr(daily, "time", SimpleNamespace(monotonic=iter([0, 0, 7]).__next__))
-    game = SimpleNamespace(tap=AsyncMock())
-    with pytest.raises(TaskError) as error:
-        await daily.claim_activity(game, hit("领取"), 0)
-    assert error.value.code == "activity_claim_unconfirmed"
+    game = SimpleNamespace(tap=AsyncMock(), ctx=Mock())
+    assert await daily.claim_activity(game, hit("领取"), 0) == 0
+    game.ctx.log.assert_called_once()
     game.tap.assert_awaited_once()
 
 

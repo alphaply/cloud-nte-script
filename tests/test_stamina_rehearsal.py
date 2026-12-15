@@ -108,7 +108,7 @@ async def test_weekly_uses_its_single_claim_even_if_double_text_is_visible():
 
 
 @pytest.mark.parametrize("first_cost", [None, "60"])
-async def test_domain_panel_rereads_missing_price_but_stops_on_changed_price(first_cost):
+async def test_domain_panel_uses_base_for_missing_price_but_stops_on_changed_price(first_cost):
     def hit(text):
         return TextHit(text, .98, .4, .65, .03, .03)
 
@@ -125,7 +125,7 @@ async def test_domain_panel_rereads_missing_price_but_stops_on_changed_price(fir
         assert error.value.code == "reward_cost_changed" and game.frame.await_count == 1
     else:
         panel = await reading
-        assert panel.frame_at == 2 and panel.offers[0].cost == 40
+        assert panel.frame_at == 1 and panel.offers[0].cost == 40
     game.tap.assert_not_awaited()
 
 

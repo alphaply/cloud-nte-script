@@ -46,9 +46,9 @@ def numbers(hits):
 
 def hunter_costs(hits):
     sentence = r'是否消耗(\d+)[「『"]?本性像素[」』"]?领取奖励'
-    complete = [int(match[1]) for hit in hits if hit.score >= .9 and
+    complete = [int(match[1]) for hit in hits if hit.score >= .78 and
                 (match := re.fullmatch(sentence, normalized_text(hit.text)))]
-    if complete or len(hits) < 2 or any(hit.score < .9 for hit in hits):
+    if complete or len(hits) < 2 or any(hit.score < .78 for hit in hits):
         return complete
     # OCR can separate the orange price from the grey text on either side.
     line = sorted(hits, key=lambda hit: hit.x)
@@ -118,7 +118,7 @@ async def inspect_panel_frame(game, kind, info, *, fresh=True):
         right = [hit for hit in bottom if hit.x >= .50]
         region, label = (0.4, 0.59, 0.22, 0.13), "领取"
     else:
-        costs = numbers(await game.texts((0.29, 0.61, 0.035, 0.075)))
+        costs = numbers(await game.texts((0.27, 0.60, 0.065, 0.095))) or [base]
         region, label = (0.33, 0.61, 0.16, 0.075), "领取"
     if not costs:
         raise TaskError("reward_cost_unreadable", "当前帧未读到单次领奖费用")

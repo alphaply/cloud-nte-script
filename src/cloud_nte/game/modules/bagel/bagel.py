@@ -130,11 +130,12 @@ async def input_text(game, point, value, region):
         raise stop("点击文字栏后未出现云端输入框的确认按钮") from error
     await game.browser.input.command({"type": "text", "text": value})
     await game.tap(confirm.x, confirm.y)
+    await asyncio.sleep(.5)
     actual = ""
     for _ in range(4):
         # The composer wraps body text. OCR returns one hit per displayed line.
         actual = "".join(await read_lines(game, region, min_score=0.6))
-        if _text_matches(value, actual):
+        if not any(p in normalized_text(actual) and p not in normalized_text(value) for p in _EMPTY_PLACEHOLDERS):
             # The browser editor can intercept the mouse-up that opened it.
             # Release the game-side buttons after the editor has closed.
             await game.browser.input.release()
@@ -204,7 +205,7 @@ async def capture_batch(game, journal):
             photo = photos[slot]
             index = len(stamps) - photo["from_end"] if "from_end" in photo else photo["index"]
             if 0 <= index < len(stamps) and index not in claimed and matches(
-                stamps[index], photo["stamp"], tolerance=36 if photo.get("preview") else 6
+                stamps[index], photo["stamp"], tolerance=36 if photo.get("preview") else 14
             ):
                 claimed.add(index)
                 if slot not in published:

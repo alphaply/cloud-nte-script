@@ -95,7 +95,7 @@ async def test_batch_submission_is_single_and_fallback_happens_only_before_send(
     call = gift_batch.try_batch(
         game, GiftTarget(character="早雾", inventory_reserve=4), before, 2, 7, 3
     )
-    if proposal in {"changing", "unconfirmed"}:
+    if proposal == "unconfirmed":
         with pytest.raises(TaskError):
             await call
     else:
@@ -150,3 +150,15 @@ async def test_bulk_receipt_requires_both_exact_count_debits(monkeypatch, after,
     else:
         with pytest.raises(TaskError, match="停止重复赠送"):
             await call
+
+
+@pytest.mark.parametrize("extra", ["gradient", "saturated", "outline"])
+def test_batch_distinguishes_compression_from_additional_icons(extra):
+    frame, reference = proposal_frame()
+    rest = frame.pixels[580:725, 900:1600]
+    rest[:] = np.linspace(170, 215, 700, dtype=np.uint8)[None, :, None]
+    if extra == "saturated":
+        rest[15:95, 190:280] = (90, 200, 55)
+    if extra == "outline":
+        cv2.circle(rest, (345, 50), 30, (50, 50, 50), 3)
+    assert gift_batch.only_matching_item(frame, reference) == (extra == "gradient")

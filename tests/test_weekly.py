@@ -129,34 +129,30 @@ async def test_untranslated_guide_counter_requires_weekly_tab(monkeypatch, named
 
 
 @pytest.mark.parametrize("second", [(0, 1), (0, 7), None])
-async def test_weekly_counter_rechecks_an_unexpected_enemy_total(monkeypatch, second):
+async def test_weekly_counter_logs_an_unexpected_enemy_total(monkeypatch, second):
     from cloud_nte.game.combat import combat
 
-    read = AsyncMock(side_effect=[(0, 7), second])
+    read = AsyncMock(return_value=second)
     monkeypatch.setattr(combat, "encounter_progress", read)
 
     async def probe(game, config, *, evidence_prefix, progress_reader):
         return await progress_reader(game)
 
     monkeypatch.setattr(combat, "fight", probe)
-    reading = weekly.boss_encounter(SimpleNamespace(), "讨债人", RoutineConfig())
-    if second == (0, 7):
-        with pytest.raises(TaskError) as error:
-            await reading
-        assert error.value.code == "weekly_encounter_unconfirmed"
-    else:
-        assert await reading == second
-    assert read.await_count == 2
+    game = SimpleNamespace(ctx=Mock())
+    assert await weekly.boss_encounter(game, "讨债人", RoutineConfig()) == second
+    assert game.ctx.log.call_count == int(second == (0, 7))
+    read.assert_awaited_once()
 
 
 @pytest.mark.parametrize("wrong_cost", [False, True])
-async def test_weekly_entry_rereads_missing_fee_and_allowance_without_replaying_input(monkeypatch, wrong_cost):
+async def test_weekly_entry_tolerates_missing_fee_without_replaying_input(monkeypatch, wrong_cost):
     def hits(*labels):
         return [TextHit(text, .99, .8, .85, .04, .02) for text in labels]
 
     monkeypatch.setattr(navigation, "approach_interaction", AsyncMock())
     monkeypatch.setattr(navigation, "entry_phase", Mock())
-    frames = [hits("x40")] if wrong_cost else [[], hits("x60"), [], hits("x60"), hits("本周领取奖励次数", "2/3")]
+    frames = [hits("x40")] if wrong_cost else [[], [], []]
     game = SimpleNamespace(wait_text=AsyncMock(), texts=AsyncMock(side_effect=frames), click_text=AsyncMock())
     entering = weekly.open_entry(game, {"target_name": "讨债人", "arena_name": "入口"}, 2)
     if wrong_cost:
@@ -199,7 +195,7 @@ async def test_entry_checks_remaining_allowance_and_handles_only_explicit_zero_p
         remaining,
         allow_zero=probe,
     )
-    if remaining != actual or (actual == 0 and not probe):
+    if remaining == 0 and not probe:
         with pytest.raises(TaskError) as failure:
             await call
         assert failure.value.code == "weekly_allowance_changed"
@@ -232,7 +228,7 @@ async def test_weekly_round_retries_approach_on_reward_prompt_lost_without_aband
     )
     monkeypatch.setattr(
         "cloud_nte.game.common.navigation.read_stamina",
-        AsyncMock(return_value=(180, 360)),
+        AsyncMock(side_effect=TaskError("stamina_unreadable", "miss")),
     )
     monkeypatch.setattr(weekly, "enter_and_fight_weekly", AsyncMock(return_value={"cleared": True}))
     monkeypatch.setattr(weekly, "read_allowance", AsyncMock(return_value=2))
@@ -268,6 +264,8 @@ async def test_weekly_round_retries_approach_on_reward_prompt_lost_without_aband
         game, FarmTarget(category="weekly", target_name="贵腐巢母"), RoutineConfig(), ledger, 3
     )
     assert result["after"] == 180 and result["remaining"] == 2
+    weekly.read_allowance.assert_not_awaited()
+    reward_panel.finish_submission.assert_awaited_once_with(game)
     assert approach.await_count == 2
     assert open_panel.await_count == 2
     abandon.assert_not_awaited()

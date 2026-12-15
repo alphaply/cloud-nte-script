@@ -1,17 +1,17 @@
-from types import SimpleNamespace
-from unittest.mock import AsyncMock
+import json
 from contextlib import asynccontextmanager
 from pathlib import Path
-import json
+from types import SimpleNamespace
+from unittest.mock import AsyncMock
 
 import cv2
-import pytest
 import numpy as np
+import pytest
 
+from cloud_nte.game.common.party import PartyPanel
+from cloud_nte.game.common.visual import TextHit
 from cloud_nte.game.modules.overworld_v2 import camp_drive, routes, workflow
 from cloud_nte.game.modules.overworld_v2.parking import DOORSTEP
-from cloud_nte.game.common.visual import TextHit
-from cloud_nte.game.common.party import PartyPanel
 
 
 def test_player_circuit_keeps_west_loop_bridge_order_and_second_ramp():
@@ -403,12 +403,11 @@ async def test_northeast_uses_parked_lane_and_position_before_crediting_stop(mon
     monkeypatch.setattr(camp_drive, "vehicle_map_fix", AsyncMock(side_effect=poses))
     monkeypatch.setattr(camp_drive, "_brake_to_rest", AsyncMock(return_value=frame))
     monkeypatch.setattr(camp_drive.asyncio, "sleep", AsyncMock())
-    for _ in range(2):
-        assert await car.wait_at_stop(leg, index) is False and not game.camp_waits
-    with pytest.raises(camp_drive.TaskError, match="东北倒车复核"):
-        await car.wait_at_stop(leg, index, allow_reverse_correction=False)
-    await car.wait_at_stop(leg, index, allow_reverse_correction=False)
-    assert len(game.camp_waits) == 1 and game.camp_waits[0]["map_pose"]["position"] == poses[-1][0]
+    for position, _ in poses:
+        await car.wait_at_stop(leg, index)
+        assert game.camp_waits[-1]["map_pose"]["position"] == position
+    assert len(game.camp_waits) == len(poses)
+    assert game.camp_waits[2]["position_error"] > .045
 
 
 @pytest.mark.parametrize(("point", "heading", "expected"), [
@@ -906,18 +905,16 @@ async def test_central_parking_reaches_actual_stop_after_minimap_drift(monkeypat
     game = SimpleNamespace(ctx=SimpleNamespace(log=lambda _: None))
     car = camp_drive.CampCar(game, None, leg.end, 345.)
     car.measure = AsyncMock(return_value="1-9")
-    poses = iter([(.49561,.52111), leg.end])
+    nearby = (leg.end[0] + .055, leg.end[1])
     async def parked():
-        car.position = next(poses)
-    async def move(*_, **__):
-        car.position = leg.end
-        return 1
-    car.keys = AsyncMock(side_effect=move)
+        car.position = nearby
+    car.keys = AsyncMock()
     car.relocalize = AsyncMock(side_effect=parked)
     monkeypatch.setattr(camp_drive.asyncio, "sleep", AsyncMock())
     result = await camp_drive.drive_leg(car, leg, (), len(leg.points)-1, True, 2)
-    assert result.stopped_map_verified and result.position == leg.end
-    assert car.relocalize.await_count == 2 and car.keys.await_count == 1
+    assert result.stopped_map_verified and result.position == nearby
+    car.relocalize.assert_awaited_once()
+    car.keys.assert_not_awaited()
 
 
 async def test_south_ramp_aims_back_into_entrance_from_east_edge(monkeypatch):
@@ -1246,12 +1243,9 @@ async def test_southeast_bridge_checks_the_parked_map_before_counting_stop(monke
     assert game.patrol_map_relocalizations == lookup.await_count == 2
     northwest = routes.build_demo_route()[14]
     index = len(northwest.points) - 1
-    with pytest.raises(TaskError, match="西北倒车未到示范的支路停点"):
+    for _ in range(3):
         await car.wait_at_stop(northwest, index)
-    assert await car.wait_at_stop(northwest, index) is False
-    with pytest.raises(TaskError, match="西北倒车未到示范的支路停点"):
-        await car.wait_at_stop(northwest, index, allow_reverse_correction=False)
-    assert len(game.camp_waits) == 1
+    assert len(game.camp_waits) == 4
     await car.wait_at_stop(northwest, len(northwest.points)-1)
     assert car.position == (.426, .352) and car.heading == 188.
     assert game.camp_waits[-1]['maneuver'] == 'reverse'

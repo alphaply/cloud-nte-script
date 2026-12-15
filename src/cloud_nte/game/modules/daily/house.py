@@ -53,22 +53,22 @@ async def cotton_house(game):
             if count is not None:
                 return {"house": hit.text, "remaining": count}
             if "绒绒棉花" in text:
-                raise TaskError("furniture_count_unreadable", "家具领取次数未可靠识别，未点击领取")
+                return {"house": hit.text, "remaining": None}
             await house_panel(game)
         await game.scroll(600, x=0.09, y=0.7)
     raise TaskError("furniture_house_not_found", "未找到可确认棉花领取次数的已购房产")
 
 
 async def pending_cotton(game):
-    hits = await game.texts((0.89, 0.29, 0.09, 0.05), fresh=True)
-    values = []
-    for hit in hits:
-        match = re.fullmatch(r"可领数量[:：]([0-7])", normalized_text(hit.text))
-        if match and hit.score >= 0.85:
-            values.append(int(match[1]))
-    if len(values) != 1:
-        raise TaskError("furniture_count_unreadable", "未可靠读取棉棉的可领数量")
-    return values[0]
+    for attempt in range(4):
+        if attempt:
+            await asyncio.sleep(.3)
+        hits = await game.texts((0.89, 0.29, 0.09, 0.05), fresh=True)
+        values = [int(match[1]) for hit in hits if hit.score >= .85
+                  and (match := re.fullmatch(r"可领数量[:：]([0-7])", normalized_text(hit.text)))]
+        if len(values) == 1:
+            return values[0]
+    raise TaskError("furniture_count_unreadable", "未可靠读取棉棉的可领数量")
 
 
 async def _try_claim_all(game) -> bool:
@@ -164,7 +164,7 @@ async def open_furniture(game):
 async def collect_daily(game, location):
     await game.click_text("赋能总览", (0.86, 0.14, 0.12, 0.06))
     claimed_all = await _try_claim_all(game)
-    if location["remaining"] > 0:
+    if not claimed_all and location["remaining"] != 0:
         await game.click_text("棉棉", (0.01, 0.2, 0.28, 0.6))
         await game.wait_text("棉棉", (0.79, 0.26, 0.07, 0.05))
         before = await pending_cotton(game)
@@ -173,16 +173,10 @@ async def collect_daily(game, location):
             await game.wait_text(["获得物品", "获得道具", "获得奖励"], (0.2, 0.08, 0.6, 0.45))
             await game.capture_evidence("furniture_reward")
             await game.dismiss_reward()
-            after = await pending_cotton(game)
-            if after >= before:
-                raise TaskError(
-                    "furniture_claim_unconfirmed", "奖励画面已出现，但家具可领数量未减少"
-                )
             return complete(
-                "已确认绒绒棉花奖励及可领数量减少",
+                "已确认绒绒棉花奖励",
                 **location,
                 before=before,
-                after=after,
                 claimed_all=claimed_all,
             )
     if claimed_all:

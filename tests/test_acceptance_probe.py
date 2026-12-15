@@ -80,7 +80,6 @@ def setup(monkeypatch):
                         acceptance.targets.approach_treasure)
     monkeypatch.setattr("cloud_nte.game.modules.stamina.reward_panel.panel_visible",
                         AsyncMock(return_value=False))
-    monkeypatch.setattr(acceptance.targets, "stable_domain_prompt", AsyncMock(return_value=True))
     return game, clock, calls
 
 
@@ -308,8 +307,12 @@ async def test_rehearsal_retries_lost_prompt_without_leaving_cleared_instance(
     prompt = TextHit("领取纪念品", .99, .7, .55, .1, .03)
     approach = AsyncMock(return_value=prompt)
     monkeypatch.setattr(acceptance, "record_approach", approach)
-    confirm = AsyncMock(side_effect=[None, prompt] if recovered else [None] * 3)
-    monkeypatch.setattr(acceptance.targets, "confirm_prompt", confirm)
+    original = acceptance.targets.open_reward_panel
+    async def open_panel(*args, **kwargs):
+        if not recovered or approach.await_count == 1:
+            raise TaskError("reward_prompt_lost", "未能打开领奖框")
+        return await original(*args, **kwargs)
+    monkeypatch.setattr(acceptance.targets, "open_reward_panel", open_panel)
     monkeypatch.setattr(reward_panel, "inspect_panel", AsyncMock(return_value=reward_panel.RewardPanel(
         "硬币记", 1, (reward_panel.Offer("领取", 40, 1, .4, .65),), None,
     )))
@@ -346,7 +349,6 @@ async def test_unanswered_f_only_reapproaches_in_verified_cleared_arena(
     prompt = TextHit("领取纪念品", .99, .7, .55, .1, .03)
     approach = AsyncMock(return_value=prompt)
     monkeypatch.setattr(acceptance, "record_approach", approach)
-    monkeypatch.setattr(acceptance.targets, "confirm_prompt", AsyncMock(side_effect=[prompt, prompt]))
     panel = reward_panel.RewardPanel("合订本", 1, (reward_panel.Offer("领取", 40, 1, .4, .65),), None)
     monkeypatch.setattr(reward_panel, "inspect_panel", AsyncMock(side_effect=[
         TaskError("game_page_not_recognized", "未看到弹窗"), panel,
@@ -379,7 +381,6 @@ async def test_reward_resume_opens_dialog_without_submit_or_exit(setup, monkeypa
     game, _, _ = setup
     prompt = TextHit("领取纪念品", .99, .7, .55, .1, .03)
     monkeypatch.setattr(acceptance, "record_approach", AsyncMock(return_value=prompt))
-    monkeypatch.setattr(acceptance.targets, "confirm_prompt", AsyncMock(return_value=prompt))
     game.browser.page = SimpleNamespace(evaluate=AsyncMock(side_effect=[None, F_PRESS]))
     result = await reward_probe(game, {"target": {"category": "character_exp", "target_name": "合订本"}})
     assert result["reward_dialog_verified"] and not result["claim_submitted"]

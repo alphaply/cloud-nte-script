@@ -6,7 +6,10 @@ import cv2
 import numpy as np
 import pytest
 
-from cloud_nte.game.modules.overworld_v2.vision import gate_minimap_translation, moving_gate_position
+from cloud_nte.game.modules.overworld_v2.vision import (
+    gate_minimap_translation,
+    moving_gate_position,
+)
 
 
 def test_two_icons_calibrate_high_speed_zoom_in_manual_drive():
@@ -72,7 +75,7 @@ async def test_map_fade_cannot_clear_the_left_gatepost_seen_twice_in_round_196(m
 
 
 @pytest.mark.asyncio
-async def test_gatepost_check_stops_when_the_world_map_never_closes(monkeypatch):
+async def test_gatepost_correction_is_optional_when_the_world_map_never_closes(monkeypatch):
     from cloud_nte.game.modules.overworld_v2 import south_gate
 
     fixture = Path(__file__).parent / "fixtures" / "overworld_v2" / "gate_post_196_map.webp"
@@ -80,10 +83,9 @@ async def test_gatepost_check_stops_when_the_world_map_never_closes(monkeypatch)
     abort = AsyncMock(side_effect=RuntimeError("unreadable"))
     monkeypatch.setattr(south_gate, "safe_abort", abort)
     monkeypatch.setattr(south_gate.asyncio, "sleep", AsyncMock())
-    with pytest.raises(RuntimeError, match="unreadable"):
-        await south_gate._stopped_post_correction(game, (.51018, 1.01050), 3.945)
-    assert abort.await_args.args[1] == "overworld_v2_gate_pillar_view"
-    assert all(reading == {"speed": "map"} for reading in abort.await_args.kwargs["state"]["readings"])
+    assert await south_gate._stopped_post_correction(game, (.51018, 1.01050), 3.945) is None
+    assert game.frame.await_count == 8
+    abort.assert_not_awaited()
 
 
 def test_registered_world_map_measures_only_the_straight_section_at_the_gate():
@@ -100,6 +102,7 @@ def test_registered_world_map_measures_only_the_straight_section_at_the_gate():
 async def test_final_map_zooms_until_the_camp_and_car_are_large_enough():
     import math
     from unittest.mock import Mock
+
     from cloud_nte.game.modules.overworld_v2.vehicle_control import _camp_map_view
     from cloud_nte.game.modules.overworld_v2.vision import south_gate_map_fix
 
@@ -123,7 +126,10 @@ async def test_final_map_zooms_until_the_camp_and_car_are_large_enough():
     ("west", (.50145208, 1.01936108)), ("east", (.51113262, 1.03388190)),
 ])
 def test_arrow_occlusion_does_not_snap_car_to_unseen_straight(fixture, measured):
-    from cloud_nte.game.modules.overworld_v2.vision import gate_map_road_centerline, gate_minimap_straight_x
+    from cloud_nte.game.modules.overworld_v2.vision import (
+        gate_map_road_centerline,
+        gate_minimap_straight_x,
+    )
     directory = Path(__file__).parent / "fixtures" / "overworld_v2"
     curve = gate_map_road_centerline(cv2.imread(str(directory / "gate_curve_world_map.png")))
     pixels = np.zeros((1080, 1920, 3), np.uint8)

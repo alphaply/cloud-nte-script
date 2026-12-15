@@ -5,11 +5,11 @@ from __future__ import annotations
 import asyncio
 import time
 from collections import deque
-from uuid import uuid4
 from copy import deepcopy
 from dataclasses import dataclass, replace
 from itertools import count
 from typing import Any, Literal
+from uuid import uuid4
 
 import cv2
 import numpy as np
@@ -17,7 +17,15 @@ import numpy as np
 from cloud_nte.game.combat.combat_capture import TILES
 from cloud_nte.game.combat.combat_hud import red_health_bar
 from cloud_nte.game.common.exit_dialog import ExitDialog
-from cloud_nte.game.common.party import SLOT_Y, close_party, enable_selected, focus_preset, open_party, prepare_combat_party, read_party
+from cloud_nte.game.common.party import (
+    SLOT_Y,
+    close_party,
+    enable_selected,
+    focus_preset,
+    open_party,
+    prepare_combat_party,
+    read_party,
+)
 from cloud_nte.game.common.results import StepResult, complete, skip
 from cloud_nte.game.common.visual import GameFrame, normalized_text
 from cloud_nte.game.modules.overworld.overworld_field import field_hud, minimap
@@ -83,31 +91,30 @@ from cloud_nte.game.modules.overworld_v2.vision import (
     vehicle_candidates,
     wanted_from_corner,
 )
-
 from cloud_nte.runtime.browser import TaskError, game_session_failure
 
+from . import parking
+from .camp_drive import CENTRAL_PARKING_RADIUS, WAIT_SECONDS, cruise_circuit
 from .departure import departure_mode, start_toward_camp
 from .doorstep import DOORSTEP_ROUTE, drive_to_doorstep, launch_toward_west
-from .camp_drive import WAIT_SECONDS, cruise_circuit
-from .pickups import collect_patrol_pickups
 from .driving import CruiseResult, at_calibrated_fork_start, cruise_route
+from .pickups import collect_patrol_pickups
 from .routes import (
     DEMO_CIRCUIT_REVISION,
     GATE,
     INNER_FORK,
     ROUTE_REVISION,
+    SHALLOW_WATER_EXIT,
     angle_diff_deg,
     bearing_deg,
     build_demo_route,
     build_route,
     distance,
-    SHALLOW_WATER_EXIT,
     segment_progress,
     shallow_bank_recovery,
     south_exit_leg,
 )
 from .south_gate import _parking_hud_after_map, drive_to_camp_gate
-from . import parking
 from .vehicle_control import (
     _brake_to_rest,
     _roadside_pose,
@@ -116,8 +123,8 @@ from .vehicle_control import (
     resume_segment_stop,
     safe_abort,
     set_patrol_reference,
-    vehicle_map_fix,
     stop_if_driver_in_danger,
+    vehicle_map_fix,
 )
 
 POLICE_ROUND_TARGET_SECONDS = 20 * 60
@@ -1086,6 +1093,7 @@ async def _launch_locked_cruiser(game, token, pressed_at, *, to_camp=False):
     game.police_seated_frame = frame
     if getattr(game, "manual_phone_on_seat", False):
         from importlib import import_module, reload
+
         from cloud_nte.game.inspection.pause import InspectionPause
 
         await ctl.release()
@@ -2108,7 +2116,7 @@ async def stage_drive_to_gate_and_patrol(
             final_position, final_heading = results[-1].position, results[-1].heading
         else:
             final_position, final_heading = await vehicle_map_fix(game)
-        allowed_error = .018 if demonstrated and end_leg_index is None else .035
+        allowed_error = CENTRAL_PARKING_RADIUS if demonstrated and end_leg_index is None else .035
         if distance(final_position, legs[-1].end) > allowed_error:
             await safe_abort(game, "overworld_v2_patrol_end_unconfirmed", "大地图未确认警车停在指定巡点",
                              leg=legs[-1], position=final_position, state={"speed": "zero"}, capture_map=True)

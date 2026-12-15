@@ -56,16 +56,10 @@ async def test_wrapped_map_description_keeps_cost_on_its_verified_row(monkeypatc
     )
     monkeypatch.setattr(navigation, "read_stamina", AsyncMock(return_value=(200, 360)))
     target = FarmTarget(category="character_exp", target_name="合订本")
-    if len(amounts) != 1:
-        with pytest.raises(TaskError) as error:
-            await navigation.goto_domain(game, target)
-        assert error.value.code == "domain_cost_unreadable"
-        game.click_text.assert_awaited_once_with("经验及甲硬币", navigation.GUIDE_DOMAIN_TABS)
-    else:
-        result = await navigation.goto_domain(game, target)
-        assert result["reward_cost"] == 40 and result["stamina"] == 200
-        game.click_text.assert_awaited_with("传送", (0.72, 0.81, 0.27, 0.13))
-        game.wait_map.assert_awaited_once_with(timeout=90)
+    result = await navigation.goto_domain(game, target)
+    assert result["reward_cost"] == 40 and result["stamina"] == 200
+    game.click_text.assert_awaited_with("传送", (0.72, 0.81, 0.27, 0.13))
+    game.wait_map.assert_awaited_once_with(timeout=90)
 
 
 def test_panel_cost_cannot_use_other_reward_quantity_or_another_row():

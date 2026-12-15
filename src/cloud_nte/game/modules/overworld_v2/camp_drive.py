@@ -64,7 +64,9 @@ from .vision import (
 WAIT_POINTS = {(3, 8), (4, 5), (4, 7), (4, 12), (7, 6), (7, 8), (7, 13), (9, 2),
                (10, 1), (11, 2), (12, 8), (13, 2), (13, 9), (14, 2)}
 WAIT_SECONDS = 6.
-NORTHWEST_STOP_RADIUS = .012
+REVERSE_STOP_RADIUS = .012
+CENTRAL_PARKING_RADIUS = .060
+REVERSE_STOP_TOLERANCE = .045
 # Keep the rear east of the sign at (.432, .382) until it is inside the lane.
 NORTHWEST_REVERSE_ENTRY = (.446, .375)
 # The 19:58 parked map placed the car on the grass beside the reverse bay.
@@ -377,29 +379,12 @@ class CampCar:
                         return False
                     await fail_parked_leg(self, leg, index, "东北斜桥入口停车复核未对正桥面",
                                           code="overworld_v2_bridge_off_deck")
-            if leg.points[index] == CAMP_NORTHEAST_BAY:
-                error = distance(self.position, CAMP_NORTHEAST_BAY)
-                if (error > .019 or abs(self.position[1] - CAMP_NORTHEAST_BAY[1]) > .014
-                        or abs(angle_diff_deg(CAMP_REVERSE_BAYS[CAMP_NORTHEAST_BAY], self.heading)) > 55.):
-                    if allow_reverse_correction and error <= .100:
-                        self.reset_clock()
-                        return False
-                    raise TaskError("overworld_v2_route_blocked", "东北倒车复核仍在停车路段外",
-                                    details={**stop, "position": self.position, "target": CAMP_NORTHEAST_BAY,
-                                             "leg_index": leg.index, "waypoint_index": index})
-            if leg.points[index] == CAMP_NORTHWEST_BAY:
-                x, y = self.position
-                tx, ty = CAMP_NORTHWEST_BAY
-                if in_northwest_branch(self.position):
-                    stop["nearby_stop"] = distance(self.position, CAMP_NORTHWEST_BAY) > NORTHWEST_STOP_RADIUS
-                elif allow_reverse_correction and abs(x - tx) <= .020 and ty + .020 < y <= ty + .052:
-                    self.game.ctx.log(f"西北支路还没进到停留区，从停车地图 {x:.3f},{y:.3f} 接着倒")
-                    self.reset_clock()
-                    return False
-                else:
-                    raise TaskError("overworld_v2_reverse_off_lane", "西北倒车未到示范的支路停点",
-                                    details={**stop, "position": self.position, "target": CAMP_NORTHWEST_BAY,
-                                             "leg_index": leg.index, "waypoint_index": index})
+            if leg.points[index] in (CAMP_NORTHEAST_BAY, CAMP_NORTHWEST_BAY):
+                error = distance(self.position, leg.points[index])
+                stop["position_error"] = error
+                stop["nearby_stop"] = error > REVERSE_STOP_RADIUS
+                if error > REVERSE_STOP_TOLERANCE:
+                    self.game.ctx.log(f"倒车停点 {leg.index}.{index} 偏差 {error:.3f}，按实测车位继续")
             if leg.index == 11:
                 deck = segment_progress(self.position, SOUTHEAST_BRIDGE_ENTRY, SOUTHEAST_BRIDGE_EXIT)
                 if not 0. < deck["t_raw"] < 1. or deck["deviation"] > .014:
@@ -413,7 +398,7 @@ class CampCar:
             elif self.travel > .46:
                 self.position, self.heading = await vehicle_map_fix(self.game)
                 self.game.patrol_map_relocalizations += 1
-        site = "西北支路边就近停留" if stop.get("nearby_stop") else "示范停点"
+        site = "倒车点附近停留" if stop.get("nearby_stop") else "示范停点"
         self.game.ctx.log(f"{site} {leg.index}.{index}，停稳等 {WAIT_SECONDS:.0f} 秒")
         await asyncio.sleep(max(0., WAIT_SECONDS - (time.monotonic() - started)))
         self.game.camp_waits.append({**stop, "position": self.position,
@@ -661,7 +646,7 @@ async def drive_leg(car, leg, following, first, final, retries):
         if northwest_stop and reverse_corrected:
             # Leave a little room for braking. The stopped world map still
             # decides whether the original demonstration point was reached.
-            radius = NORTHWEST_STOP_RADIUS - .002
+            radius = REVERSE_STOP_RADIUS - .002
         if southwest_rock or southwest_barracks:
             radius = .007
         if north_bend:
@@ -673,7 +658,7 @@ async def drive_leg(car, leg, following, first, final, retries):
         if south_entry and index >= 7:
             radius = .007
         if central_parking:
-            radius = .008
+            radius = CENTRAL_PARKING_RADIUS
         stopping = wait or pivot or terminal or northeast_apron or ramp_turn
         if north_return and index >= 6 and not north_checked:
             # The north loop has few landmarks at speed. Check a stopped map
@@ -843,15 +828,10 @@ async def drive_leg(car, leg, following, first, final, retries):
                 await car.relocalize()
                 parking_checks += 1
                 error = distance(car.position, target)
-                if error > .018:
-                    if parking_checks > min(2, retries) or error > .045:
-                        label = f"camp_final_parking_{time.time_ns()}"
-                        scene = await game.capture_evidence(label, fresh=True, required=True)
-                        map_scene = await game.capture_evidence(label+"_map", frame=game.last_parked_world_map[2], required=True)
-                        raise TaskError("overworld_v2_patrol_end_unconfirmed", "零速大地图未确认中央停车位",
-                                        details={"position": car.position, "target": target, "evidence": scene,
-                                                 "map_evidence": map_scene,
-                                                 "map_pose": {"position": car.position, "heading": car.heading}})
+                game.ctx.log(f"中央停车大地图偏差 {error:.3f}")
+                if error > CENTRAL_PARKING_RADIUS:
+                    if parking_checks > min(2, retries):
+                        await fail_parked_leg(car, leg, index, "中央停车区外重新靠近次数已用尽")
                     game.ctx.log(f"中央停车位尚差 {error:.3f}，按零速大地图车位重新靠近")
                     progress_at = car.position
                     active_since = last_progress = time.monotonic()
@@ -878,7 +858,7 @@ async def drive_leg(car, leg, following, first, final, retries):
             point = car.position
             at_waypoint = passed_bend(point, points[index-1], target, exit_point, radius)
             if central_parking:
-                if distance(point, target) <= .018:
+                if distance(point, target) <= CENTRAL_PARKING_RADIUS:
                     parking_checks += 1
                     break
                 at_waypoint = False

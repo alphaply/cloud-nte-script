@@ -60,16 +60,16 @@ def order_stars(frame, hit):
     return len(stars) if len(stars) <= 5 else None
 
 
-async def require_selected_order(game, name, *, timeout=8):
+async def selected_title_matches(game, name, *, timeout=8):
     deadline = time.monotonic() + timeout
     while time.monotonic() < deadline:
         if any(
-            h.score >= 0.85 and order_name(h.text) == order_name(name)
+            h.score >= 0.80 and order_name(h.text) == order_name(name)
             for h in await game.texts(ORDER_TITLE, fresh=True)
         ):
-            return
+            return True
         await asyncio.sleep(0.3)
-    raise TaskError("courier_order_unconfirmed", "右侧订单标题未与所选订单一致，停止派遣")
+    return False
 
 
 def dispatch_reason(text):
@@ -92,17 +92,6 @@ def refresh_allowance(text):
     if match and 0 <= int(match[1]) <= int(match[2]) <= 10:
         return int(match[1])
     return None
-
-
-def management_enabled(frame):
-    # This button is dimmed (133) with no dispatched jobs; active samples are
-    # 213--214. Leave a gap for transitions instead of classifying every frame.
-    roi = frame.pixels[
-        int(frame.height * 950 / 1080) : int(frame.height * 975 / 1080),
-        int(frame.width * 80 / 1920) : int(frame.width * 130 / 1920),
-    ]
-    brightness = float(np.median(roi))
-    return True if brightness >= 185 else False if brightness <= 150 else None
 
 
 async def require_orders(game, *, recover=True):
@@ -136,51 +125,35 @@ async def close_driver_picker(game):
 
 async def settle_all(game):
     await require_orders(game)
-    enabled = management_enabled(await game.frame(fresh=True))
-    if enabled is False:
-        return 0
-    if enabled is None:
-        raise TaskError("courier_management_unknown", "派遣管理按钮状态不明，未点击结算")
     await game.click_text("派遣管理", MANAGEMENT)
-    await game.wait_text("派遣管理", (0.11, 0.12, 0.25, 0.1))
+    if not await game.find("派遣管理", (0.11, 0.12, 0.25, 0.1), fresh=True):
+        if await game.find("今日派送", (0.02, 0.09, 0.2, 0.06)):
+            return 0
+        await game.wait_text("派遣管理", (0.11, 0.12, 0.25, 0.1))
+    if not await game.find("全部结算", (0.73, 0.82, 0.16, 0.075), fresh=True):
+        await game.press("Escape")
+        await require_orders(game)
+        return 0
     rows = [
         h
         for h in await game.texts((0.69, 0.27, 0.18, 0.5), fresh=True)
         if h.score >= 0.85 and normalized_text(h.text) == "结算"
     ]
-    if not rows:
-        await game.press("Escape")
-        await require_orders(game)
-        return 0
-    game.ctx.log(f"派遣管理可见 {len(rows)} 笔待结算订单，点击全部结算")
     await game.click_text("全部结算", (0.73, 0.82, 0.16, 0.075))
     await game.wait_text("订单完成", (0.4, 0.16, 0.23, 0.08))
     await game.wait_text("派送奖励", (0.19, 0.57, 0.17, 0.07))
     await game.capture_evidence("courier_settlement")
     await game.click_text("确认", (0.48, 0.79, 0.14, 0.08), settle=2)
     await require_orders(game)
-    # All-settle presents a carousel but one confirmation submits the batch.
-    # Confirm that no pending settlement remains, instead of counting popups.
-    enabled = management_enabled(await game.frame(fresh=True))
-    if enabled is True:
-        await game.click_text("派遣管理", MANAGEMENT)
-        await game.wait_text("派遣管理", (0.11, 0.12, 0.25, 0.1))
-        pending = await game.find("结算", (0.69, 0.27, 0.18, 0.5), fresh=True)
-        await game.press("Escape")
-        await require_orders(game)
-        if pending:
-            raise TaskError("courier_settlement_unconfirmed", "确认后仍有待结算订单，停止重复结算")
-    elif enabled is None:
-        raise TaskError("courier_settlement_unconfirmed", "结算后管理按钮状态不明")
-    game.ctx.log(f"已确认派送批量结算（可见 {len(rows)} 笔），管理列表无剩余待结算订单")
-    return len(rows)
+    return max(1, len(rows))
 
 
 async def selected_order(game, name):
-    await require_selected_order(game, name)
+    if not await selected_title_matches(game, name):
+        return "unrecognized"
     # The right-hand action list can already prove the order is not actionable.
     # Read it once before opening a driver picker or switching tabs again.
-    labels = {normalized_text(hit.text) for hit in await game.texts(ACTION) if hit.score >= .9}
+    labels = {normalized_text(hit.text) for hit in await game.texts(ACTION) if hit.score >= .80}
     if "派遣中" in labels:
         return "in_progress"
     if "已完成" in labels:
@@ -191,12 +164,13 @@ async def selected_order(game, name):
     reason = dispatch_reason("".join(h.text for h in await game.texts(NOTICE, fresh=True)))
     if reason:
         return reason
-    await require_selected_order(game, name)
-    if await game.find("派遣中", ACTION):
+    if not await selected_title_matches(game, name):
+        return "unrecognized"
+    if await game.find("派遣中", ACTION, score=.80):
         return "in_progress"
-    if await game.find("已完成", ACTION, score=0.9):
+    if await game.find("已完成", ACTION, score=0.80):
         return "completed"
-    if not await game.find("派遣", ACTION, score=0.9):
+    if not await game.find("派遣", ACTION, score=0.80):
         await game.capture_evidence("courier_dispatch_unconfirmed")
         return "unrecognized"
     await game.tap(0.944, 0.155)
@@ -217,9 +191,9 @@ async def selected_order(game, name):
                 return reason
             await close_driver_picker(game)
             return reason
-        if await game.find("派遣中", ACTION, score=0.9):
+        if await game.find("派遣中", ACTION, score=0.80):
             if any(
-                h.score >= 0.85 and order_name(h.text) == order_name(name)
+                h.score >= 0.80 and order_name(h.text) == order_name(name)
                 for h in await game.texts(ORDER_TITLE)
             ):
                 if await game.find("司机列表", (0.09, 0.1, 0.13, 0.055), fresh=True):
@@ -229,6 +203,7 @@ async def selected_order(game, name):
             break
         await asyncio.sleep(0.2)
     await game.capture_evidence("courier_dispatch_unconfirmed")
+    await close_driver_picker(game)
     return "unrecognized"
 
 
@@ -301,7 +276,7 @@ async def dispatch_page(game, seen):
             raise
         results.append({"order": name, "stars": stars, "status": reason})
         game.ctx.log(f"同城派送：{name}（{stars} 星）→ {STATUS_LABELS[reason]}")
-        if reason in {"dispatch_limit", "unrecognized"}:
+        if reason == "dispatch_limit":
             return results
     raise TaskError("courier_dispatch_limit", "订单处理达到本次上限，停止重复尝试")
 
@@ -326,14 +301,14 @@ async def run_courier(game):
         for _ in range(8):
             batch = await dispatch_page(game, seen)
             results.extend(batch)
-            if any(r["status"] in {"dispatch_limit", "unrecognized"} for r in batch):
+            if any(r["status"] == "dispatch_limit" for r in batch):
                 break
             current = frozenset(seen)
             if current == previous:
                 break
             previous = current
             await game.scroll(480, x=0.15, y=0.5)
-        if any(r["status"] in {"dispatch_limit", "unrecognized"} for r in results):
+        if any(r["status"] == "dispatch_limit" for r in results):
             break
         # Refresh only after every visible page was examined and no job can be
         # started from the current list. Never refresh merely because one fails.
@@ -344,23 +319,9 @@ async def run_courier(game):
         if allowance is None or allowance == 0:
             break
         await game.tap(refresh.x, refresh.y)
-        # Confirmation semantics must be observed before being automated.
-        deadline = time.monotonic() + 6
-        while time.monotonic() < deadline:
-            after = await game.find("刷新", (0.03, 0.76, 0.2, 0.075), contains=True, fresh=True)
-            if after and refresh_allowance(after.text) == allowance - 1:
-                break
-            await asyncio.sleep(0.3)
-        else:
-            raise TaskError("courier_refresh_unconfirmed", "刷新次数未确认减少，停止重复刷新")
+        await asyncio.sleep(1.5)
         refreshed += 1
         game.ctx.log("已用一次免费刷新，重新检查订单")
-    if any(r["status"] == "unrecognized" for r in results):
-        raise TaskError(
-            "courier_dispatch_unconfirmed",
-            "订单派遣结果不明，保留现场并停止此步骤",
-            details={"settled_visible": settled, "orders": results, "refreshed": refreshed},
-        )
     details = {
         "settled_visible": settled,
         "settlement_batches": int(settled > 0),

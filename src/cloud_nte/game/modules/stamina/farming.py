@@ -14,7 +14,7 @@ from cloud_nte.game.modules.stamina.availability import (
     target_key,
     unavailable_targets,
 )
-from cloud_nte.game.modules.stamina.budget import StaminaLedger, run_ledger
+from cloud_nte.game.modules.stamina.budget import StaminaLedger, run_ledger, settlement_balance
 from cloud_nte.game.modules.stamina.cultivation import CultivationRead, read_cultivation
 from cloud_nte.game.modules.stamina.hunter import hunter_round
 from cloud_nte.game.modules.stamina.hunter import supported as hunter_supported
@@ -38,7 +38,6 @@ NORMAL_DOMAINS = {"character_exp", "arc_exp", "coins", "ability", "arc", "consol
 
 
 async def claim_domain(game, info, ledger: StaminaLedger):
-    from cloud_nte.game.modules.stamina.catalog import SAFE_REWARD_PROMPTS
     from cloud_nte.game.modules.stamina.reward_panel import finish_submission, panel_visible, submit
 
     async with trace_claim(game):
@@ -54,7 +53,6 @@ async def claim_domain(game, info, ledger: StaminaLedger):
                 await open_reward_panel(
                     game,
                     interaction,
-                    allowed=SAFE_REWARD_PROMPTS.get(info["target_name"], ()),
                     retry_domain_prompt=True,
                 )
                 break
@@ -70,7 +68,9 @@ async def claim_domain(game, info, ledger: StaminaLedger):
                     game.ctx.log("领奖交互未稳定，重新定位奖励")
         offer, bonus = await submit(game, "domain", info, ledger, info["stamina"])
         await game.wait_text("获得道具", (0.36, 0.18, 0.28, 0.12), timeout=20)
-        after, capacity = await read_stamina(game, (0.56, 0.76, 0.14, 0.07))
+        after, capacity = await settlement_balance(
+            game, info, offer.cost, (0.56, 0.76, 0.14, 0.07), read_stamina
+        )
     actual_cost, portions = offer.cost, offer.portions
     ledger.confirm(info["stamina"], after, actual_cost, reward_seen=True)
     result = {

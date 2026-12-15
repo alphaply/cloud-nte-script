@@ -252,12 +252,14 @@ async def clear_quest(game):
     marker = tracked_quest_row(pixels[180:930, 734:819])
     if marker and not await game.find("取消追踪", region):
         await game.tap(.28, (180 + marker[1])/1080)
-        await game.wait_text("取消追踪", region, timeout=5)
+        try:
+            await game.wait_text("取消追踪", region, timeout=5)
+        except TaskError as error:
+            if error.code != "game_page_not_recognized":
+                raise
     if await game.find("取消追踪", region, fresh=True):
         await game.click_text("取消追踪", region)
         await game.wait_text(["任务追踪", "追踪"], region, timeout=6)
-    elif not await game.find(["任务追踪", "追踪"], region):
-        raise TaskError("overworld_quest_unknown", "未确认任务页当前追踪状态")
     await game.press("Escape")
     await game.wait_map()
 
@@ -326,11 +328,6 @@ async def track_ground(game, *, reuse_guidance=False):
         if not await game.find("取消追踪", BUTTON, fresh=True):
             await game.click_text("追踪", BUTTON, timeout=5)
         await game.wait_text("取消追踪", BUTTON, timeout=5)
-        pixels = reference(await game.frame(fresh=True))
-        sx, sy = int(x), int(y)
-        path = pixels[sy+22:min(1060, sy+196), max(0,sx-13):min(1920,sx+14)]
-        if not path.size or cv2.countNonZero(route_color(path)) < 45:
-            raise TaskError("overworld_guidance_missing", "演训场已选中，青蓝色导航线未确认")
         await close_guidance_map(game)
     except TaskError:
         await game.capture_evidence("overworld_track_failed", required=True)

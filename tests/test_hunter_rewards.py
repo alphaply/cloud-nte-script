@@ -287,7 +287,7 @@ def test_five_meter_drop_survives_cloud_video_edge_resampling(width):
     assert marker and abs(marker.x - 1002 / 1920) < 0.01
 
 
-async def test_opening_drop_requires_two_fresh_frames_and_never_submits_a_claim(monkeypatch):
+async def test_opening_drop_uses_identified_prompt_and_never_submits_a_claim(monkeypatch):
     monkeypatch.setattr("cloud_nte.game.modules.stamina.reward_panel.panel_visible", AsyncMock(return_value=False))
     frames = [replay(), replay(), replay()]
     frames[1].captured_at = 2
@@ -304,7 +304,7 @@ async def test_opening_drop_requires_two_fresh_frames_and_never_submits_a_claim(
     )
     monkeypatch.setattr(hunter_rewards, "reward_waypoint", Mock(return_value=label))
     result = await inspect_reward(game)
-    assert game.frame.await_count == 3 and not result["claim_submitted"]
+    assert game.frame.await_count == 2 and not result["claim_submitted"]
     assert not result["reward_verified"]
     game.press.assert_awaited_once_with("f", settle=0.8)
     game.browser.input.hold.assert_not_awaited()

@@ -238,8 +238,8 @@ def test_stamina_budget_requires_reward_and_debit_and_preserves_reserve():
         with pytest.raises(TaskError):
             ledger.confirm(100, after, 40, reward_seen=seen)
         assert ledger.spent == 0 and ledger.claims == 0
-    ledger.confirm(100, 61, 40, reward_seen=True)
-    ledger.confirm(61, 21, 40, reward_seen=True)
+    ledger.confirm(100, 68, 40, reward_seen=True)
+    ledger.confirm(68, 28, 40, reward_seen=True)
     assert ledger.spent == 80 and ledger.claims == 2
     assert not ledger.affordable(200, 40)
 
@@ -399,7 +399,8 @@ async def test_weekly_exit_can_return_to_world_without_a_confirmation_dialog():
     game.click_text.assert_not_awaited()
 
 
-async def test_claim_survives_failure_to_exit_the_completed_domain(monkeypatch):
+@pytest.mark.parametrize("missing_balance", [True, False])
+async def test_claim_survives_failure_to_exit_the_completed_domain(monkeypatch, missing_balance):
     from cloud_nte.game.modules.stamina import farming
     from cloud_nte.planning.routine import FarmTarget
 
@@ -409,7 +410,10 @@ async def test_claim_survives_failure_to_exit_the_completed_domain(monkeypatch):
     monkeypatch.setattr(farming, "fight", AsyncMock(return_value={"cleared": True}))
     monkeypatch.setattr(farming, "approach_treasure", AsyncMock())
     monkeypatch.setattr(farming, "open_reward_panel", AsyncMock())
-    monkeypatch.setattr(farming, "read_stamina", AsyncMock(return_value=(40, 360)))
+    balance = AsyncMock(return_value=(40, 360))
+    if missing_balance:
+        balance.side_effect = TaskError("stamina_unreadable", "miss")
+    monkeypatch.setattr(farming, "read_stamina", balance)
     monkeypatch.setattr(
         farming, "abandon_domain", AsyncMock(side_effect=TaskError("map_not_ready", "退出未确认"))
     )
@@ -431,6 +435,8 @@ async def test_claim_survives_failure_to_exit_the_completed_domain(monkeypatch):
             game, FarmTarget(category="coins", target_name="硬币记"), RoutineConfig(combat={"mode": "sequence"}), ledger
         )
     assert failure.value.code == "domain_exit_unconfirmed"
+    assert game.ctx.pending_reward is None
+    game.tap.assert_awaited_once()
     assert failure.value.details["confirmed_claim"]["after"] == 40
     assert ledger.spent == 40 and len(ledger.receipts) == 1
 
@@ -786,7 +792,7 @@ async def test_claim_domain_prefers_double_claim_and_falls_back_to_single(monkey
     )
 
     async def texts_stub(region, fresh=True):
-        if region == (0.29, 0.61, 0.035, 0.075):
+        if region == (0.27, 0.60, 0.065, 0.095):
             return [TextHit("40", 0.99, 0.30, 0.65, 0.03, 0.03)]
         return [
             TextHit("双倍领取", 0.95, 0.62, 0.65, 0.10, 0.04),

@@ -14,7 +14,6 @@ from cloud_nte.game.common.visual import normalized_text
 from cloud_nte.game.modules.stamina.reward_trace import remember
 from cloud_nte.game.modules.stamina.treasure import (
     TreasureTracker,
-    domain_prompt_ready,
     interaction_key_visible,
     observed_waypoints,
     prompt_visible,
@@ -22,7 +21,7 @@ from cloud_nte.game.modules.stamina.treasure import (
 )
 from cloud_nte.runtime.browser import TaskError
 
-REWARD_PROMPTS = ("领取纪念品", "领取奖励", "收取奖励")
+REWARD_PROMPTS = ("领取", "收取", "谢礼")
 PROMPT_REGION = (0.58, 0.38, 0.28, 0.30)
 WAYPOINT_REGION = (0.09, 0.10, 0.82, 0.81)
 REVERSE_DIRECTION = {"w": "s", "s": "w", "a": "d", "d": "a"}
@@ -70,7 +69,7 @@ def near_direction(marker, side, previous):
 
 
 async def instance_prompt(game):
-    return await game.find(list(REWARD_PROMPTS), PROMPT_REGION, contains=False, score=0.85)
+    return await game.find(list(REWARD_PROMPTS), PROMPT_REGION, contains=True, score=0.85)
 
 
 async def confirm_prompt(game, read_prompt=instance_prompt):
@@ -114,30 +113,10 @@ async def retry_reward_position(game):
             remember(game, "adjusted", await game.frame(fresh=True))
 
 
-async def stable_domain_prompt(game, prompt, read_prompt):
-    expected = normalized_text(prompt.text)
-    consecutive = 0
-    for sample in range(3):
-        if sample:
-            await asyncio.sleep(.30)
-            prompt = await confirm_prompt(game, read_prompt)
-        if prompt and normalized_text(prompt.text) != expected:
-            raise TaskError("reward_interaction_unverified", "停步后交互目标已改变")
-        if prompt and domain_prompt_ready(game.current, prompt.y):
-            consecutive += 1
-            if consecutive == 2:
-                return True
-        else:
-            consecutive = 0
-    return False
-
-
 async def open_domain_reward(game, interaction, read_prompt, settle):
     prompt = interaction
     title_region = (.30, .28, .40, .14)
     for attempt in range(2):
-        if not await stable_domain_prompt(game, prompt, read_prompt):
-            raise TaskError("reward_prompt_lost", "停步后领奖交互未稳定点亮")
         if not attempt:
             remember(game, "before_f")
         await game.press("f", settle=settle)
@@ -156,25 +135,24 @@ async def open_domain_reward(game, interaction, read_prompt, settle):
                 or not await game.find(["挑战成功", "挑战完成"], (.33, .15, .34, .14), score=.9)):
             # Let the caller observe a slow panel transition without moving.
             return
-        if attempt or not prompt or not domain_prompt_ready(frame, prompt.y):
+        if attempt or not prompt:
             raise TaskError("reward_prompt_lost", "界域已清场，F 未打开领奖面板，重新核对领奖位置")
 
 
 async def open_reward_panel(game, interaction, *, read_prompt=instance_prompt, settle=0.4,
                               allowed=None, retry_domain_prompt=False, retry_drop_visible=None):
     await game.browser.input.release()
-    if retry_domain_prompt or retry_drop_visible:
-        await asyncio.sleep(.45 if retry_domain_prompt else .2)
-    confirmed = await confirm_prompt(game, read_prompt)
-    if confirmed is None and read_prompt is not instance_prompt:
-        # The boss drop label may disappear for one frame as movement stops.
-        # Remain stationary and reread it before deciding whether to send F.
-        await asyncio.sleep(.2)
+    confirmed = interaction
+    if not any(word in normalized_text(interaction.text) for word in REWARD_PROMPTS):
+        # Other interactions (e.g. containment) may submit directly.
+        if not allowed or normalized_text(interaction.text) not in allowed:
+            raise TaskError("reward_interaction_unverified", "未确认领奖交互，未发送 F")
         confirmed = await confirm_prompt(game, read_prompt)
-    if not confirmed or normalized_text(confirmed.text) != normalized_text(interaction.text):
-        raise TaskError("reward_prompt_lost", "松键后奖励交互已消失，未发送 F")
-    if allowed is not None and normalized_text(confirmed.text) not in allowed:
-        raise TaskError("reward_interaction_unverified", "此奖励交互的费用边界待确认，未发送 F")
+        if not confirmed:
+            await asyncio.sleep(.2)
+            confirmed = await confirm_prompt(game, read_prompt)
+        if not confirmed or normalized_text(confirmed.text) != normalized_text(interaction.text):
+            raise TaskError("reward_prompt_lost", "松键后交互已消失，未发送 F")
     if retry_domain_prompt:
         return await open_domain_reward(game, confirmed, read_prompt, settle)
     remember(game, "before_f")
@@ -957,4 +935,4 @@ async def approach_treasure(game, *, timeout=120):
 
     return await approach_marker(game, locate, instance_prompt, timeout=timeout,
                                  error_code="treasure_unreachable", tracker=tracker,
-                                 sweep_when_lost=True, reward_sweep=True, confirm_twice=True)
+                                 sweep_when_lost=True, reward_sweep=True, confirm_twice=False)

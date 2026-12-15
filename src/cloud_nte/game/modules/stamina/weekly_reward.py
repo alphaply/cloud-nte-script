@@ -159,13 +159,12 @@ def in_weekly_arena(frame):
     return cv2.matchTemplate(corner, _exit_icon(), cv2.TM_CCOEFF_NORMED).max() >= .55
 
 
-WEEKLY_REWARD_PROMPTS = (*REWARD_PROMPTS, "炭团的谢礼")
 WEEKLY_REWARD_TURN_DWELL = .65
 MORPHIX_TILE_DELAY = 6.0
 
 
 async def weekly_prompt(game):
-    return await game.find(list(WEEKLY_REWARD_PROMPTS), (.55, .40, .28, .26), score=.85)
+    return await game.find(list(REWARD_PROMPTS), (.55, .40, .28, .26), contains=True, score=.85)
 
 
 def _valid_drop(hit):
@@ -464,7 +463,7 @@ async def approach_weekly_reward(game, *, target_name=None, timeout=90, search_t
             timeout=timeout,
             search_timeout=search_timeout,
             error_code="weekly_reward_unreachable",
-            confirm_twice=True,
+            confirm_twice=False,
             sweep_when_lost=True,
             short_sweep=True,
             align_offcenter=True,

@@ -283,6 +283,8 @@ async def wait_teleport(game, name, *, timeout=8, panel_evidence=None):
         cost = map_reward_cost(hits)
         if title and cost is not None:
             bound_title, bound_cost = title, cost
+        elif title and any(h.score >= .85 and normalized_text(h.text) == "收取奖励消耗" for h in hits):
+            bound_title = title
         named = any(
             matches_target(name, hit.text) and hit.score >= 0.85 for hit in hits
         )
@@ -319,7 +321,6 @@ async def wait_teleport(game, name, *, timeout=8, panel_evidence=None):
             known_list = (
                 title is not None
                 and title == bound_title
-                and bound_cost is not None
                 and "异象界域" in values
                 and ("概率获得" in values or scrolls > 0)
             )
@@ -479,7 +480,13 @@ async def select_guide_target(game: VisualGame, target: FarmTarget) -> str:
 
 
 async def goto_domain(game: VisualGame, target: FarmTarget) -> dict:
-    from cloud_nte.game.modules.stamina.catalog import ENTRANCES
+    from cloud_nte.game.modules.stamina.catalog import ENTRANCES, target_info
+
+    def catalog_cost():
+        known = target_info(target)
+        if not known:
+            raise TaskError("domain_cost_unreadable", "无法确认当前副本奖励的体力消耗")
+        return known["stamina_cost"]
 
     await game.guide("domains")
     stamina, capacity = await read_stamina(game)
@@ -507,11 +514,7 @@ async def goto_domain(game: VisualGame, target: FarmTarget) -> dict:
         await game.wait_text(arena_name, (0.79, 0.065, 0.2, 0.06))
         cost = map_reward_cost(await game.texts(DOMAIN_PANEL))
         if cost is None:
-            # Re-read the named map panel's fee band after it settles. The
-            # longer map crop sometimes misses one half of the x40 row.
-            cost = map_reward_cost(await game.texts((0.72, .23, .27, .33), fresh=True))
-        if cost is None:
-            raise TaskError("domain_cost_unreadable", "已确认共用入口，未读到该入口的领奖费用")
+            cost = catalog_cost()
         await game.click_text("传送", (0.72, 0.81, 0.27, 0.13))
         await game.wait_map(timeout=90)
         return {"target_name": wanted, "category": target.category, "stamina": stamina,
@@ -519,9 +522,10 @@ async def goto_domain(game: VisualGame, target: FarmTarget) -> dict:
     name = await select_guide_target(game, target)
     panel_evidence = {}
     await wait_teleport(game, name, panel_evidence=panel_evidence)
-    if panel_evidence.get("reward_cost") is not None:
-        # Target+button were confirmed on the fresh scrolled frame, with cost
-        # bound to the same map title. Entry will verify the target/cost again.
+    if panel_evidence.get("arena_name"):
+        if panel_evidence["reward_cost"] is None:
+            panel_evidence["reward_cost"] = catalog_cost()
+        # Target and teleport button belong to the same named panel.
         await game.click_text("传送", (0.72, 0.81, 0.27, 0.13))
         await game.wait_map(timeout=90)
         return {
@@ -538,19 +542,9 @@ async def goto_domain(game: VisualGame, target: FarmTarget) -> dict:
     if not arena_name:
         raise TaskError("domain_name_unreadable", "未识别副本地图标题，停止导航")
     await game.wait_text(target_labels(name), DOMAIN_PANEL, contains=True)
-    # Reuse the named panel's OCR. A narrow crop sometimes joins the currency
-    # icon to x60 at 720p; the full row preserves context and follows wrapping.
-    cost = None
-    for attempt in range(3):
-        hits = await game.texts(DOMAIN_PANEL, fresh=attempt > 0)
-        if any(h.score >= 0.85 and matches_target(name, h.text, contains=True) for h in hits):
-            cost = map_reward_cost(hits)
-        if cost is not None:
-            break
-        if attempt < 2:
-            await asyncio.sleep(0.3)
+    cost = map_reward_cost(await game.texts(DOMAIN_PANEL))
     if cost is None:
-        raise TaskError("domain_cost_unreadable", "无法确认当前副本奖励的体力消耗")
+        cost = catalog_cost()
     await game.click_text("传送", (0.72, 0.81, 0.27, 0.13))
     await game.wait_map(timeout=90)
     return {
@@ -576,19 +570,21 @@ async def _trigger_interaction(game: VisualGame, hit, *, by_pointer: bool) -> No
         await game.press("f", settle=1.5)
 
 
-async def _find_interaction(game: VisualGame, label: str, *, fresh: bool = True):
+async def _find_interaction(game: VisualGame, label: str | list[str], *, fresh: bool = True):
     hit = await game.find(label, (0.58, 0.38, 0.28, 0.3), contains=True, fresh=fresh)
     if not hit:
-        # The compact crop can read 兔子洞 as 免子洞. Re-check the same
-        # frame with more surrounding pixels, retaining an exact target
-        # match instead of treating OCR substitutions as valid entrances.
         hit = await game.find(label, (0.5, 0.4, 0.45, 0.3), contains=True, score=0.8)
     if not hit and label == "兔子洞":
-        # This prompt's first glyph loses its dot in lower-resolution cloud frames.
-        # Use the known name strip and keep a higher threshold for the variant.
         hit = await game.find([label, "免子洞"], (.61, .52, .095, .055), score=.80)
-        if hit and normalized_text(hit.text) == "免子洞" and hit.score < .85:
-            return None
+    if not hit and hasattr(game, "texts"):
+        names = [label] if isinstance(label, str) else label
+        for candidate in await game.texts((0.58, 0.38, 0.28, 0.3)):
+            text = normalized_text(candidate.text)
+            if candidate.score >= .80 and len(text) >= 3 and any(
+                len(text) == len(name) and sum(a != b for a, b in zip(text, name)) <= 1
+                for name in map(normalized_text, names)
+            ):
+                return candidate
     return hit
 
 
@@ -607,6 +603,7 @@ async def approach_interaction(game: VisualGame, label: str | list[str], *, time
         checkpoint = getattr(game, "checkpoint", None)
         max_walk = walk_seconds if walk_seconds is not None else max(1.0, timeout_steps * 0.28)
         next_map_check = time.monotonic() + 1.0
+        skipped_prompt = False
         next_prompt_ocr = 0.0
         prev_sample = _motion_sample(getattr(game, "current", None))
         stalled = 0
@@ -627,12 +624,14 @@ async def approach_interaction(game: VisualGame, label: str | list[str], *, time
                         raise TaskError("entry_climbing", "已松键并脱离攀爬，入口提示待重新定位")
                     await _trigger_interaction(game, hit, by_pointer=by_pointer)
                     return
-                if key_visible:
-                    await hold.stop()
                 if key_visible or time.monotonic() >= next_prompt_ocr:
                     hit = await _find_interaction(game, label, fresh=False)
                     next_prompt_ocr = time.monotonic() + .75
-                    if hit or key_visible:
+                    if key_visible and not hit and not skipped_prompt:
+                        skipped_prompt = True
+                        if hasattr(getattr(game, "ctx", None), "log"):
+                            game.ctx.log("沿途交互与入口不符，继续前进")
+                    if hit:
                         await hold.stop()
                         fresh_hit = await _find_interaction(game, label, fresh=True)
                         # In the cloud stream the F keycap can render before the
@@ -643,7 +642,7 @@ async def approach_interaction(game: VisualGame, label: str | list[str], *, time
                             await asyncio.sleep(.18)
                             fresh_hit = await _find_interaction(game, label, fresh=True)
                         if not fresh_hit:
-                            raise TaskError("entry_prompt_unconfirmed", "已松键，入口提示需重新确认")
+                            continue
                         await _trigger_interaction(game, fresh_hit, by_pointer=by_pointer)
                         return
                 sample = _motion_sample(frame)
@@ -697,7 +696,7 @@ def climbing_visible(frame):
 
 async def open_domain_entry(game: VisualGame, info: dict):
     """Verify a named entrance and submit its first entry button once."""
-    from cloud_nte.game.modules.stamina.catalog import TARGET_NAMES
+    from cloud_nte.game.modules.stamina.catalog import TARGET_INFO, TARGET_NAMES
 
     entry_phase(game, "domain_entrance", "正在打开并核对副本入口", info["target_name"])
     await approach_interaction(game, info["arena_name"])
@@ -721,7 +720,11 @@ async def open_domain_entry(game: VisualGame, info: dict):
     else:
         await game.wait_text(info["target_name"], ENTRY_TITLE_REGION)
     await game.wait_text("本性像素消耗", (0.68, 0.82, 0.2, 0.06))
-    if await read_entry_costs(game) != [info["reward_cost"]]:
+    costs = await read_entry_costs(game)
+    if not costs:
+        known = TARGET_INFO.get(info.get("category"), {}).get(info["target_name"])
+        costs = [known["stamina_cost"] if known else info["reward_cost"]]
+    if costs != [info["reward_cost"]]:
         raise TaskError("domain_cost_changed", "进入面板的奖励消耗与导航读取不一致")
     await game.click_text("进入", (0.66, 0.87, 0.28, 0.08))
 

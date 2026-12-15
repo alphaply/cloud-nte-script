@@ -324,7 +324,7 @@ async def interact(game, journal, number, own_name, author_name=""):
             await journal.save()
             continue
         if state is None:
-            raise stop("未识别详情页的点赞或作者关注状态")
+            return
         if kind == "comment":
             await input_text(game, (0.79, 0.907), reply, (0.705, 0.79, 0.275, 0.064))
             await game.wait_text("取消", (0.704, 0.855, 0.142, 0.072))

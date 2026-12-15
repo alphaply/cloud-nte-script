@@ -772,3 +772,22 @@ async def test_close_guidance_retries_only_on_visible_map_controls(monkeypatch, 
     await overworld_navigation.close_guidance_map(game)
     assert [c.args[0] for c in game.press.await_args_list] == ["Escape"] * presses
     game.wait_map.assert_awaited_once()
+
+
+async def test_empty_quest_page_returns_to_map(monkeypatch):
+    monkeypatch.setattr(overworld_navigation, "reference", lambda _: np.zeros((1080, 1920, 3), np.uint8))
+    game = SimpleNamespace(ensure_map=AsyncMock(), press=AsyncMock(), frame=AsyncMock(),
+                           find=AsyncMock(side_effect=[True, False]), wait_map=AsyncMock())
+    await overworld_navigation.clear_quest(game)
+    game.press.assert_awaited_with("Escape")
+    game.wait_map.assert_awaited_once()
+
+
+async def test_tracking_button_is_sufficient_without_route_pixels(monkeypatch):
+    for name in ("open_map", "select_map_point", "close_guidance_map"):
+        monkeypatch.setattr(overworld_navigation, name, AsyncMock())
+    monkeypatch.setattr(overworld_navigation, "find_north", AsyncMock(return_value=(900, 500)))
+    game = SimpleNamespace(find=AsyncMock(return_value=False), click_text=AsyncMock(), wait_text=AsyncMock())
+    await overworld_navigation.track_ground(game)
+    game.wait_text.assert_awaited_once_with("取消追踪", overworld_navigation.BUTTON, timeout=5)
+    overworld_navigation.close_guidance_map.assert_awaited_once_with(game)

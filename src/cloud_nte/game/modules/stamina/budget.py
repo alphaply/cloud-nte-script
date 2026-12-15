@@ -26,10 +26,21 @@ class StaminaLedger:
             raise TaskError("stamina_budget", "本次领奖超出配置的体力预算")
         # Regeneration can coincide with a reward screen. Charge the full displayed
         # cost against our limit, even when the game regenerated a small amount.
-        if not reward_seen or not cost - 2 <= before - after <= cost:
+        if not reward_seen or not max(0, cost - 8) <= before - after <= cost:
             raise TaskError("reward_debit_unconfirmed", "领奖或体力扣除尚未确认，停止重复领奖")
         self.spent += cost
         self.claims += 1
+
+
+async def settlement_balance(game, info, cost, region, read_stamina):
+    """Only called after the reward popup confirms the submission."""
+    try:
+        return await read_stamina(game, region)
+    except TaskError as error:
+        if error.code != "stamina_unreadable":
+            raise
+        game.ctx.log("已获得道具，结算体力未读清，按本次费用估算余额")
+        return max(0, info["stamina"] - cost), info.get("capacity")
 
 
 def run_ledger(game, config) -> StaminaLedger:

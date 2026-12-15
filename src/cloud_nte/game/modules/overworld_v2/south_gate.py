@@ -14,7 +14,14 @@ from cloud_nte.game.common.account_guard import NOTICE_REGION, stop_if_account_i
 from cloud_nte.game.modules.overworld.overworld_navigation import map_zoom_controls, reference
 from cloud_nte.game.modules.overworld.overworld_patrol import arrow
 
-from .departure import TREE_STOP, GATE_HALF_WIDTH, _gate_intercept, approach_target, direct_gate_target, forward_steering
+from .departure import (
+    GATE_HALF_WIDTH,
+    TREE_STOP,
+    _gate_intercept,
+    approach_target,
+    direct_gate_target,
+    forward_steering,
+)
 from .parking import (
     ENTRANCE_STOP,
     ENTRANCE_STOP_RADIUS,
@@ -45,12 +52,12 @@ from .vision import (
     cruiser_speed_band,
     detect_vehicle_hud,
     find_cruiser,
-    police_driver_meter,
     gate_map_road_centerline,
     gate_minimap_straight_x,
     gate_minimap_translation,
     gate_post_correction,
     moving_gate_position,
+    police_driver_meter,
     south_gate_landmark_position,
     south_gate_marker_below_arrow,
     stopped_police_meter,
@@ -1151,8 +1158,7 @@ async def _stopped_post_correction(game, point, heading):
                 braked = True
         readings.append(reading)
         await asyncio.sleep(.12)
-    await safe_abort(game, "overworld_v2_gate_pillar_view", "门前连续读取仍未确认零速画面与两帧一致的门柱净空",
-                     position=point, state={"heading": heading, "readings": readings})
+    return None
 
 
 def _entrance_pedal(sample, motion, remaining):

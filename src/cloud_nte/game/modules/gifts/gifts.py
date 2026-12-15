@@ -124,35 +124,26 @@ def parse_counters(texts):
 
 
 async def current_character(game, *, fresh=True):
-    names = [hit.text for hit in await game.texts(NAME, fresh=fresh) if hit.score >= 0.85]
+    names = [hit.text for hit in await game.texts(NAME, fresh=fresh) if hit.score >= 0.80]
     if len(names) != 1:
         raise TaskError("gift_character_unreadable", "未可靠识别当前羁遇角色")
     return names[0]
 
 
-async def read_portrait(game, wanted, previous=None, *, wait_for_target=False):
-    """Wait out a late portrait switch; accept a target only on two fresh reads."""
+async def read_portrait(game, wanted, previous=None):
     previous = normalized_text(previous or "")
-    matched = None
     for attempt in range(4):
         if attempt:
-            await asyncio.sleep(0.35)
+            await asyncio.sleep(.35)
         try:
             name = await current_character(game)
-        except TaskError as exc:
-            if exc.code != "gift_character_unreadable":
+        except TaskError as error:
+            if error.code != "gift_character_unreadable":
                 raise
-            matched = None
             continue
         value = normalized_text(name)
-        if not wanted or value == normalized_text(wanted):
-            if matched == value:
-                return name
-            matched = value
-        else:
-            matched = None
-            if attempt == 3 or (value != previous and not wait_for_target):
-                return name
+        if not wanted or value == normalized_text(wanted) or value != previous or attempt == 3:
+            return name
     return None
 
 
@@ -214,15 +205,15 @@ async def select_character(game, wanted):
 
 
 async def affection_level(game):
-    hits = await game.texts((0.776, 0.16, 0.069, 0.093), fresh=True)
-    levels = [
-        int(hit.text)
-        for hit in hits
-        if hit.score >= 0.85 and re.fullmatch(r"(?:[1-9]|10)", hit.text)
-    ]
-    if len(levels) != 1:
-        raise TaskError("gift_affection_unreadable", "未可靠读取好感度，停止赠送")
-    return levels[0]
+    for attempt in range(4):
+        if attempt:
+            await asyncio.sleep(.3)
+        hits = await game.texts((0.776, 0.16, 0.069, 0.093), fresh=True)
+        levels = [int(hit.text) for hit in hits
+                  if hit.score >= .85 and re.fullmatch(r"(?:[1-9]|10)", hit.text)]
+        if len(levels) == 1:
+            return levels[0]
+    return None
 
 
 async def reset_inventory(game):
@@ -241,11 +232,10 @@ async def reset_inventory(game):
     for _ in range(8):
         await game.drag((0.72, 0.49), (0.72, 0.655), settle=0.2)
         current = sample(await game.frame(fresh=True))
-        stable = stable + 1 if np.mean(np.abs(previous - current)) < 2 else 0
+        stable = stable + 1 if np.mean(np.abs(previous - current)) < 6 else 0
         if stable >= 2:
             return
         previous = current
-    raise TaskError("gift_inventory_unstable", "礼物列表尚未稳定，未进行赠送")
 
 
 async def inventory_quantity(game, slot):
@@ -283,20 +273,14 @@ async def select_liked_normal(game, target, *, excluded_slots=()):
             candidates.append((await liked_gift(game, slot), quantity, slot))
     # Preserve the game's displayed preference order. Stock determines whether
     # a gift is available; a larger stack must not outrank an earlier liked gift.
-    for liked, _, slot in sorted(candidates, key=lambda item: (not item[0], item[2])):
-        counters = await select_gift(game, slot, target.character)
+    for liked, quantity, slot in sorted(candidates, key=lambda item: (not item[0], item[2])):
+        counters = await select_gift(game, slot)
         if counters["special"]:
             continue
-        quantity = await inventory_quantity(game, slot)
-        if (
-            quantity is not None
-            and quantity > target.inventory_reserve
-            and (not liked or await liked_gift(game, slot))
-        ):
-            if getattr(game, "ctx", None):
-                preference = "喜爱" if liked else "普通备选"
-                game.ctx.log(f"{target.character}：选中槽位 {slot}（{preference}），库存 {quantity}")
-            return slot, counters, quantity
+        if getattr(game, "ctx", None):
+            preference = "喜爱" if liked else "普通备选"
+            game.ctx.log(f"{target.character}：选中槽位 {slot}（{preference}），库存 {quantity}")
+        return slot, counters, quantity
     return None
 
 
@@ -307,10 +291,6 @@ async def reuse_selection(game, target, previous):
     frame = await game.frame(fresh=True)
     if not selection_visible(frame, slot):
         return None
-    if normalized_text(await current_character(game, fresh=False)) != normalized_text(target.character):
-        raise TaskError("gift_character_changed", "连续赠礼时收礼角色变化，未继续赠送")
-    if await inventory_quantity(game, slot) != expected:
-        return None
     return slot, before, expected
 
 
@@ -320,10 +300,9 @@ async def selected_counters(game, *, fresh=True):
     return parse_counters([hit.text for hit in hits if hit.score >= 0.85])
 
 
-async def select_gift(game, slot, expected_character):
+async def select_gift(game, slot):
     x, y, width, height = gift_region(slot)
     if selection_visible(await game.frame(), slot):
-        await verify_gift_recipient(game, expected_character)
         return await selected_counters(game)
     for _ in range(2):
         await game.tap(x + width / 2, y + height / 2, settle=0.25)
@@ -336,17 +315,8 @@ async def select_gift(game, slot, expected_character):
         )
         await asyncio.sleep(0.15)
         if selection_visible(await game.frame(fresh=True), slot):
-            await verify_gift_recipient(game, expected_character)
             return await selected_counters(game)
     raise TaskError("gift_selection_unconfirmed", "所选礼物未出现选中标记，停止赠送")
-
-
-async def verify_gift_recipient(game, expected):
-    observed = await read_portrait(game, expected, wait_for_target=True)
-    if not observed or normalized_text(observed) != normalized_text(expected):
-        raise TaskError("gift_character_changed",
-                        f"赠礼目标为{expected}，当前读到{observed or '不清晰'}，未确认收礼角色",
-                        details={"expected_character": expected, "observed_character": observed})
 
 
 async def capture_gifts(game, character=""):
@@ -363,7 +333,7 @@ async def capture_gifts(game, character=""):
         picture = icon_image(frame, slot)
         if count == 0 or (count is None and slot < 5) or picture[28:70, 10:86].std() < 12:
             continue
-        counters = await select_gift(game, slot, name)
+        counters = await select_gift(game, slot)
         _, encoded = cv2.imencode(".png", picture)
         items.append(
             {
@@ -405,9 +375,8 @@ async def give_once(game, target, before):
     await game.tap(button.x, button.y, hover_settle=.30, press_ms=135, settle=.8)
     if await decline_rare_gift(game):
         await game.wait_text("角色喜爱", (.6, .27, .25, .07), timeout=8)
-        if (await selected_counters(game) != before
-                or normalized_text(await current_character(game)) != normalized_text(target.character)):
-            raise TaskError("gift_count_changed", "取消稀有礼物后次数或角色变化，已暂停赠礼")
+        if await selected_counters(game) != before:
+            raise TaskError("gift_count_changed", "取消稀有礼物后次数变化，已暂停赠礼")
         raise TaskError("gift_rare_prompt", "已取消稀有礼物，保留赠礼次数")
     return await confirm_gift_debit(game, target, before, 1)
 
@@ -427,10 +396,6 @@ async def confirm_gift_debit(game, target, before, count):
                 and after["daily"] == before["daily"] - count
                 and after["character"] == before["character"] - count
             ):
-                if normalized_text(await current_character(game)) != normalized_text(
-                    target.character
-                ):
-                    break
                 return {
                     "character": target.character,
                     "gift": target.gift,
@@ -479,7 +444,7 @@ async def gift_targets(game, config, automatic):
             await game.tap(x, y, settle=0.6)
             name = await read_portrait(game, "")
             if not name:
-                raise TaskError("gift_character_unreadable", "自动选人时未确认当前角色")
+                continue
             page.append(name)
             key = normalized_text(name)
             if key not in seen:
@@ -585,6 +550,12 @@ async def gifts(game, config):
                         receipt = await try_batch(game, target, before, slot, quantity, pending)
                         if receipt is None:
                             batch_declined.add(slot)
+                            # Closing the dialog can reset selection. Rebind the
+                            # ordinary slot and counters before any single send.
+                            restored = await select_gift(game, slot)
+                            if restored != before:
+                                skipped.append({"character": target.character, "reason": "批量关闭后赠礼状态已变化"})
+                                break
                     if receipt is None:
                         receipt = await give_once(game, target, before)
                 except TaskError as error:

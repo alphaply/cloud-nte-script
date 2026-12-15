@@ -32,14 +32,22 @@ def only_matching_item(frame, reference):
     # Support one verified ordinary kind; any other occupied/unclear slot causes
     # a return to individual giving. Never infer an unreadable slot is empty.
     rest = crop(frame, (900 / 1920, 580 / 1080, 700 / 1920, 145 / 1080))
-    if rest.size == 0 or rest.std() > 6 or int(rest.max()) - int(rest.min()) > 24:
+    if not rest.size:
+        return False
+    # Normalize to reference resolution. Gradients and codec noise are common
+    # on the empty panel, but another icon has contours or saturated areas.
+    rest = cv2.resize(rest, (700, 145), interpolation=cv2.INTER_AREA)
+    gray = cv2.GaussianBlur(cv2.cvtColor(rest, cv2.COLOR_BGR2GRAY), (5, 5), 0)
+    edges = cv2.Canny(gray, 35, 85)
+    saturated = cv2.inRange(cv2.cvtColor(rest, cv2.COLOR_BGR2HSV), (0, 70, 60), (179, 255, 255))
+    if cv2.countNonZero(edges) >= 35 or cv2.countNonZero(saturated) >= 50:
         return False
     card = cv2.resize(crop(frame, CARD), (96, 96), interpolation=cv2.INTER_AREA)
     template = cv2.cvtColor(reference[28:70, 10:86], cv2.COLOR_BGR2GRAY)
     if template.std() < 12:
         return False
     current = cv2.cvtColor(card[24:74, 6:90], cv2.COLOR_BGR2GRAY)
-    return float(cv2.matchTemplate(current, template, cv2.TM_CCOEFF_NORMED).max()) >= 0.9
+    return float(cv2.matchTemplate(current, template, cv2.TM_CCOEFF_NORMED).max()) >= 0.82
 
 
 async def proposal_count(game, reference, limit):
@@ -82,17 +90,9 @@ async def try_batch(game, target, before, slot, quantity, pending):
     if not daily_checked(await game.frame(fresh=True)):
         await game.tap(label.x - label.width / 2 - 0.012, label.y)
     count = await proposal_count(game, reference, limit)
-    if count is None:
+    if count is None or await proposal_count(game, reference, limit) != count:
         await close_batch(game)
-        restored = await select_gift(game, slot, target.character)
-        if restored != before:
-            raise TaskError("gift_count_changed", "查看批量方案后赠礼次数变化，停止发送")
-        game.ctx.log("批量方案未满足所选普通礼物、份数或保留量，改为逐份核对赠送")
         return None
-    # Re-read after the first frame; a cloud-side recalculation may still be in
-    # flight after enabling daily gifts. A changing proposal is never submitted.
-    if await proposal_count(game, reference, limit) != count:
-        raise TaskError("gift_batch_proposal_changed", "批量礼物方案仍在变化，停止发送")
     await game.click_text("赠送", (0.42, 0.81, 0.16, 0.07), settle=1)
     rare = await decline_rare_gift(game)
     # Some game versions keep this dialog after submission. Closing it only
@@ -100,7 +100,7 @@ async def try_batch(game, target, before, slot, quantity, pending):
     if await game.find("批量赠送", TITLE, fresh=True):
         await close_batch(game)
     await game.wait_text("角色喜爱", (0.6, 0.27, 0.25, 0.07), timeout=12)
-    restored = await select_gift(game, slot, target.character)
+    restored = await select_gift(game, slot)
     if rare:
         if restored != before:
             raise TaskError("gift_count_changed", "取消稀有批量礼物后次数变化，已暂停赠礼")

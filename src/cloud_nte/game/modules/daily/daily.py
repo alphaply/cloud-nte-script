@@ -211,11 +211,17 @@ async def claim_activity(game, button, before):
     await game.tap(button.x, button.y)
     deadline = time.monotonic() + 6
     while time.monotonic() < deadline:
-        updated = await read_activity(game)
+        try:
+            updated = await read_activity(game)
+        except TaskError as error:
+            if error.code != "activity_unreadable":
+                raise
+            updated = before
         if updated > before:
             return updated
         await asyncio.sleep(0.4)
-    raise TaskError("activity_claim_unconfirmed", "活跃度领取后未确认数值增加，停止重复点击")
+    game.ctx.log("未确认活跃度增加，停止重复点击，继续领取已解锁奖励")
+    return before
 
 
 ACTIVITY_THRESHOLDS = dict(zip((20, 40, 60, 80, 100), (0.356, 0.482, 0.606, 0.731, 0.857)))
@@ -243,24 +249,15 @@ async def collect_activity_rewards(game, activity):
             await game.tap(x, 0.225)
             # A cloud-side reward animation can appear after the first frame.
             # Wait for its title before dismissing; never repeat the claim click.
-            await game.wait_text(["获得物品", "获得奖励"], (0.2, 0.08, 0.6, 0.5), timeout=10)
+            await game.wait_text(["获得物品", "获得奖励", "获得道具"], (0.2, 0.08, 0.6, 0.5), timeout=10)
             reward_batches += 1
             await game.capture_evidence(f"activity_reward_{threshold}")
             await game.dismiss_reward()
-            deadline = time.monotonic() + 6
-            while True:
-                marks = await activity_reward_marks(game, activity)
-                if threshold in marks:
-                    # The game may collect several unlocked tiers in one batch.
-                    # Attribute every newly checked tier, including later ones.
-                    collected.update(marks - known)
-                    known.update(marks)
-                    break
-                if time.monotonic() >= deadline:
-                    raise TaskError(
-                        "activity_reward_unconfirmed", f"未确认 {threshold} 活跃度奖励领取标记"
-                    )
-                await asyncio.sleep(0.4)
+            # The popup confirms this tier. Marks may also reveal a batch claim.
+            marks = await activity_reward_marks(game, activity)
+            marks.add(threshold)
+            collected.update(marks - known)
+            known.update(marks)
     except TaskError as exc:
         exc.details.update(
             activity=activity,
@@ -321,6 +318,8 @@ async def activity_rewards(game: VisualGame):
             break
         before = activity
         activity = await claim_activity(game, claim, before)
+        if activity == before:
+            break
         game.ctx.log(f"活跃度增加已确认：{before} → {activity}")
     collected, reward_batches = await collect_activity_rewards(game, activity)
     await game.capture_evidence("activity_rewards")

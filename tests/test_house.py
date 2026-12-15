@@ -41,7 +41,7 @@ async def test_overview_then_cotton_then_mammon(monkeypatch, all_available):
         house, "open_furniture", AsyncMock(return_value={"house": "家", "remaining": 1})
     )
     monkeypatch.setattr(
-        house, "pending_cotton", AsyncMock(side_effect=[0] if all_available else [1, 0])
+        house, "pending_cotton", AsyncMock(side_effect=[] if all_available else [1])
     )
     weekly = AsyncMock(return_value={"reason": "本周已领取"})
     monkeypatch.setattr(mammon, "weekly_vault", weekly)
@@ -57,7 +57,7 @@ async def test_overview_then_cotton_then_mammon(monkeypatch, all_available):
     result = await house.furniture(game)
     assert result.details["claimed_all"] is all_available
     assert [c.args[0] for c in game.click_text.await_args_list] == (
-        ["赋能总览", "棉棉"] + ([] if all_available else ["领取"])
+        ["赋能总览"] + ([] if all_available else ["棉棉", "领取"])
     )
     game.dismiss_reward.assert_awaited_once()
     weekly.assert_awaited_once()
@@ -95,3 +95,11 @@ async def test_furniture_waits_for_toolbar_and_rechecks_before_retry(monkeypatch
         == controls.key_up.await_args_list
         == [call("Alt")] * game.tap.await_count
     )
+
+
+async def test_pending_cotton_recovers_after_three_fresh_retries(monkeypatch):
+    monkeypatch.setattr(house.asyncio, "sleep", AsyncMock())
+    count = SimpleNamespace(text="可领数量：2", score=.97)
+    game = SimpleNamespace(texts=AsyncMock(side_effect=[[], [], [], [count]]))
+    assert await house.pending_cotton(game) == 2
+    assert all(c.kwargs["fresh"] for c in game.texts.await_args_list)

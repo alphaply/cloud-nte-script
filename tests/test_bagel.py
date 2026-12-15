@@ -436,7 +436,7 @@ async def test_capture_batch_rotates_camera_across_five_shots(monkeypatch):
 
 
 @pytest.mark.asyncio
-async def test_input_text_tolerates_punctuation_and_captures_required_evidence_on_mismatch(monkeypatch):
+async def test_input_text_accepts_noisy_ocr_but_rejects_placeholder(monkeypatch):
     monkeypatch.setattr(module.asyncio, "sleep", AsyncMock())
     monkeypatch.setattr(module, "read_lines", AsyncMock(return_value=["晚霞落在街角"]))
     game = SimpleNamespace(
@@ -453,6 +453,9 @@ async def test_input_text_tolerates_punctuation_and_captures_required_evidence_o
     game.browser.input.release.assert_awaited_once()
 
     monkeypatch.setattr(module, "read_lines", AsyncMock(return_value=["完全不匹配"]))
+    await module.input_text(game, (0.8, 0.2), "晚霞落在街角！", (0.7, 0.19, 0.2, 0.08))
+    module.asyncio.sleep.assert_awaited_with(.5)
+    monkeypatch.setattr(module, "read_lines", AsyncMock(return_value=["请输入标题"]))
     with pytest.raises(module.TaskError, match="未能核对输入"):
         await module.input_text(game, (0.8, 0.2), "晚霞落在街角！", (0.7, 0.19, 0.2, 0.08))
     game.capture_evidence.assert_awaited_once_with("bagel_text_unconfirmed", required=True)
@@ -830,3 +833,14 @@ async def test_duplicated_detail_after_a_changed_label_is_not_visited_twice(monk
     assert not await social.walk_posts(game, "最新", social.SORT, (.165, .28, .827, .69),
                                        pages=1, visit=visit)
     assert [call.args[0][0] for call in visit.await_args_list] == ["1", "2"]
+
+
+async def test_unreadable_like_skips_post_without_submission(monkeypatch):
+    from cloud_nte.game.modules.bagel import bagel_social
+
+    monkeypatch.setattr(bagel_social, "heart_state", lambda _: None)
+    journal = SimpleNamespace(data={"posts": {}, "pending": None}, needs_social=lambda kind: kind == "like")
+    game = SimpleNamespace(frame=AsyncMock(), tap=AsyncMock())
+    await bagel_social.interact(game, journal, "42", "作者")
+    assert journal.data["pending"] is None and not journal.data["posts"]["42"]
+    game.tap.assert_not_awaited()

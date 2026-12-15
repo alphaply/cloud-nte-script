@@ -74,7 +74,6 @@ def test_only_explicit_available_refresh_counter_is_accepted(text, expected):
 
 async def test_all_settlement_confirms_a_batch_once_and_counts_orders(monkeypatch):
     monkeypatch.setattr(courier, "require_orders", AsyncMock())
-    monkeypatch.setattr(courier, "management_enabled", Mock(side_effect=[True, False]))
     game = SimpleNamespace(
         frame=AsyncMock(),
         wait_text=AsyncMock(),
@@ -89,9 +88,8 @@ async def test_all_settlement_confirms_a_batch_once_and_counts_orders(monkeypatc
     assert clicks == ["派遣管理", "全部结算", "确认"]
 
 
-async def test_pending_after_batch_confirmation_stops_without_resubmission(monkeypatch):
+async def test_batch_confirmation_does_not_reopen_management(monkeypatch):
     monkeypatch.setattr(courier, "require_orders", AsyncMock())
-    monkeypatch.setattr(courier, "management_enabled", Mock(return_value=True))
     game = SimpleNamespace(
         frame=AsyncMock(),
         wait_text=AsyncMock(),
@@ -102,15 +100,14 @@ async def test_pending_after_batch_confirmation_stops_without_resubmission(monke
         find=AsyncMock(return_value=hit("结算")),
         ctx=SimpleNamespace(log=Mock()),
     )
-    with pytest.raises(TaskError) as error:
-        await courier.settle_all(game)
-    assert error.value.code == "courier_settlement_unconfirmed"
+    assert await courier.settle_all(game) == 1
+    assert [call.args[0] for call in game.click_text.await_args_list].count("派遣管理") == 1
     assert [call.args[0] for call in game.click_text.await_args_list].count("全部结算") == 1
 
 
 @pytest.mark.parametrize("status", ["in_progress", "completed"])
 async def test_existing_order_never_submits_again(status, monkeypatch):
-    monkeypatch.setattr(courier, "require_selected_order", AsyncMock())
+    monkeypatch.setattr(courier, "selected_title_matches", AsyncMock(return_value=True))
     game = SimpleNamespace(
         wait_text=AsyncMock(),
         click_text=AsyncMock(),
@@ -187,7 +184,7 @@ def test_same_name_different_stars_from_headless_replay(scale, sample, expected)
 async def test_same_title_orders_with_different_stars_are_both_examined(monkeypatch):
     monkeypatch.setattr(courier, "require_orders", AsyncMock())
     monkeypatch.setattr(courier, "order_stars", lambda frame, h: 1 if h.y < 0.4 else 3)
-    monkeypatch.setattr(courier, "selected_order", AsyncMock(return_value="in_progress"))
+    monkeypatch.setattr(courier, "selected_order", AsyncMock(side_effect=["unrecognized", "in_progress"]))
     rows = [TextHit("建材运送", 0.99, 0.11, y, 0.1, 0.03) for y in (0.2, 0.5)]
     game = SimpleNamespace(
         texts=AsyncMock(return_value=rows),
@@ -230,7 +227,7 @@ async def test_left_list_completed_badge_skips_clicking_right_panel(monkeypatch)
 
 
 async def test_dispatch_limit_still_completes_if_escape_exits_orders_panel(monkeypatch):
-    monkeypatch.setattr(courier, "require_selected_order", AsyncMock())
+    monkeypatch.setattr(courier, "selected_title_matches", AsyncMock(return_value=True))
     monkeypatch.setattr(
         courier,
         "close_driver_picker",
@@ -292,7 +289,7 @@ async def test_left_list_in_progress_duplicate_does_not_skip_same_name_candidate
 
 async def test_dispatch_limit_returns_immediately_without_closing_picker(monkeypatch):
     close_picker = AsyncMock()
-    monkeypatch.setattr(courier, "require_selected_order", AsyncMock())
+    monkeypatch.setattr(courier, "selected_title_matches", AsyncMock(return_value=True))
     monkeypatch.setattr(courier, "close_driver_picker", close_picker)
     game = SimpleNamespace(
         wait_text=AsyncMock(),
@@ -309,7 +306,7 @@ async def test_slow_host_checks_second_fresh_frame_before_unrecognized(monkeypat
     now = {"t": 0.0}
     monkeypatch.setattr(courier.time, "monotonic", lambda: now["t"])
     monkeypatch.setattr(courier.asyncio, "sleep", AsyncMock())
-    monkeypatch.setattr(courier, "require_selected_order", AsyncMock())
+    monkeypatch.setattr(courier, "selected_title_matches", AsyncMock(return_value=True))
 
     # Simulate a slow NAS where the first post-click OCR frame alone exceeds deadline
     # before the UI updates to "派遣中", and the second fresh frame confirms dispatch.
@@ -341,3 +338,17 @@ async def test_slow_host_checks_second_fresh_frame_before_unrecognized(monkeypat
     )
     assert await courier.selected_order(game, "家具运送") == "dispatched"
     game.capture_evidence.assert_not_awaited()
+
+
+async def test_unknown_order_and_missing_refresh_counter_do_not_stop_new_page(monkeypatch):
+    for name in ("open_leisure", "require_orders"):
+        monkeypatch.setattr(courier, name, AsyncMock())
+    monkeypatch.setattr(courier, "settle_all", AsyncMock(return_value=0))
+    pages = AsyncMock(side_effect=[[{"status": "unrecognized"}], [], [{"status": "dispatch_limit"}]])
+    monkeypatch.setattr(courier, "dispatch_page", pages)
+    monkeypatch.setattr(courier.asyncio, "sleep", AsyncMock())
+    game = SimpleNamespace(find=AsyncMock(side_effect=[hit("刷新：1/1")]), scroll=AsyncMock(), tap=AsyncMock(), ctx=Mock())
+    result = await courier.run_courier(game)
+    assert result.details["refreshed"] == 1 and pages.await_count == 3
+    courier.asyncio.sleep.assert_awaited_once_with(1.5)
+    game.tap.assert_awaited_once()

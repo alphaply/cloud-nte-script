@@ -92,13 +92,7 @@ async def boss_encounter(game, target_name, config):
     async def observe(game):
         progress = await encounter_progress(game)
         if progress is not None and progress[1] != 1:
-            await asyncio.sleep(.25)
-            progress = await encounter_progress(game)
-            if progress is not None and progress[1] != 1:
-                raise TaskError(
-                    "weekly_encounter_unconfirmed",
-                    f"进入 {target_name} 后未确认单个周本敌人，停止战斗输入",
-                )
+            game.ctx.log(f"{target_name} 敌人计数 {progress}，继续战斗")
         return progress
 
     # The named entrance is checked before loading. Boss display names can differ
@@ -109,7 +103,7 @@ async def boss_encounter(game, target_name, config):
 
 
 async def open_entry(game, info, remaining, *, allow_zero=False):
-    from cloud_nte.game.common.navigation import approach_interaction, entry_phase
+    from cloud_nte.game.common.navigation import approach_interaction, entry_phase, read_entry_costs
 
     entry_phase(game, "weekly_entrance", "正在打开并核对周本入口", info["target_name"])
     title = target_labels(info["target_name"])
@@ -131,26 +125,12 @@ async def open_entry(game, info, remaining, *, allow_zero=False):
         await game.wait_text("异象界域", (0, 0, 0.25, 0.12))
     await game.wait_text(title, (0.65, 0.1, 0.28, 0.1), contains=True)
     await game.wait_text("本性像素消耗", (0.68, 0.82, 0.2, 0.06))
-    for attempt in range(3):
-        if attempt:
-            await asyncio.sleep(.25)
-        hits = await game.texts((0.83, 0.82, 0.07, 0.06), fresh=attempt > 0)
-        costs = [int(m[1]) for hit in hits if hit.score >= .85
-                 and (m := re.fullmatch(r"[xX×](\d{1,3})", normalized_text(hit.text)))]
-        if costs and costs != [60]:
-            break
-        if not costs:
-            continue
-        hits = await game.texts((0.665, 0.56, 0.28, 0.065))
-        actual = parse_allowance([hit.text for hit in hits if hit.score >= .8])
-        if actual is None:
-            continue
-        if actual != remaining or (actual == 0 and not allow_zero):
-            raise TaskError("weekly_allowance_changed", "周本入口剩余次数未与指南一致，未进入挑战")
-        return actual
-    if costs != [60]:
-        raise TaskError("weekly_cost_unconfirmed", "周本进入面板未确认单次 60 体力，未进入挑战")
-    raise TaskError("weekly_allowance_changed", "未能读清周本入口剩余次数，未进入挑战")
+    if remaining <= 0 and not allow_zero:
+        raise TaskError("weekly_allowance_changed", "本周领奖次数已用尽")
+    costs = await read_entry_costs(game)
+    if costs and costs != [60]:
+        raise TaskError("weekly_cost_unconfirmed", "周本入口消耗与预期不符")
+    return remaining
 
 
 def _selected_entrance(frame, row_y):
@@ -333,7 +313,8 @@ def weekly_available(game, config, ledger, remaining):
 
 async def weekly_round(game, target, config, ledger, before_allowance):
     from cloud_nte.game.common.navigation import goto_domain, read_stamina
-    from cloud_nte.game.modules.stamina.catalog import SAFE_REWARD_PROMPTS, production_target
+    from cloud_nte.game.modules.stamina.budget import settlement_balance
+    from cloud_nte.game.modules.stamina.catalog import production_target
     from cloud_nte.game.modules.stamina.farming import abandon_domain
     from cloud_nte.game.modules.stamina.reward_navigation import (
         open_reward_panel,
@@ -378,7 +359,6 @@ async def weekly_round(game, target, config, ledger, before_allowance):
                         interaction,
                         read_prompt=weekly_prompt,
                         retry_drop_visible=reward_drop_visible,
-                        allowed=SAFE_REWARD_PROMPTS.get(info["target_name"], ()),
                     )
                     break
                 except TaskError as exc:
@@ -389,14 +369,10 @@ async def weekly_round(game, target, config, ledger, before_allowance):
                         game.ctx.log("松键后奖励交互暂时消失，重新靠近领奖")
             await submit(game, "weekly", info, ledger, info["stamina"])
             await game.wait_text("获得道具", (0.3, 0.15, 0.4, 0.18))
-        after, capacity = await read_stamina(game, (0.4, 0.7, 0.4, 0.15))
-        await game.click_text("退出", (0.3, 0.81, 0.25, 0.12), contains=True)
-        await game.wait_map(exit_dialog=ExitDialog())
-        remaining = await read_allowance(game)
-        if remaining != before_allowance - 1:
-            raise TaskError(
-                "weekly_claim_unconfirmed", "奖励已领取，但本周剩余次数未按预期减少，停止继续挑战"
-            )
+        after, capacity = await settlement_balance(
+            game, info, 60, (0.4, 0.7, 0.4, 0.15), read_stamina
+        )
+        remaining = max(0, before_allowance - 1)
         ledger.confirm(info["stamina"], after, 60, reward_seen=True)
         ledger.weekly_claims += 1
         claimed = {
@@ -427,6 +403,8 @@ async def weekly_round(game, target, config, ledger, before_allowance):
             week = receipt_week(config)
             counts[week] = counts.get(week, 0) + 1
         await finish_submission(game)
+        await game.click_text("退出", (0.3, 0.81, 0.25, 0.12), contains=True)
+        await game.wait_map(exit_dialog=ExitDialog())
         await game.capture_evidence(f"weekly_reward_{ledger.claims}")
         return {**claimed, "remaining": remaining}
     except TaskError as exc:

@@ -28,10 +28,7 @@ async def test_three_gifts_only_rescan_on_invalid_selection(monkeypatch, case):
         monkeypatch.setattr(gifts, action, AsyncMock())
     monkeypatch.setattr(gifts, "affection_level", AsyncMock(return_value=6))
     monkeypatch.setattr(gifts, "selection_visible", Mock(side_effect=[case != "lost", True]))
-    names = ["早雾"] * 6
-    if case == "drift":
-        names[1] = "薄荷"
-    monkeypatch.setattr(gifts, "current_character", AsyncMock(side_effect=names))
+    monkeypatch.setattr(gifts, "current_character", AsyncMock(return_value="早雾"))
     batch = AsyncMock(return_value=None)
     monkeypatch.setattr(gift_batch, "try_batch", batch)
 
@@ -47,14 +44,8 @@ async def test_three_gifts_only_rescan_on_invalid_selection(monkeypatch, case):
         ]
     )
     monkeypatch.setattr(gifts, "select_liked_normal", scan)
-    quantities = {
-        "reserve": [8],
-        "lost": [49],
-        "drift": [49],
-        "stock": [None, 49],
-        "rare": [104, 49],
-    }.get(case, [104, 103])
-    inventory = AsyncMock(side_effect=quantities)
+    monkeypatch.setattr(gifts, "select_gift", AsyncMock(return_value=counters(0)))
+    inventory = AsyncMock()
     monkeypatch.setattr(gifts, "inventory_quantity", inventory)
     after = [1, 1, 2, 3] if case == "rare" else [1, 2, 3]
     monkeypatch.setattr(gifts, "selected_counters", AsyncMock(side_effect=map(counters, after)))
@@ -68,10 +59,11 @@ async def test_three_gifts_only_rescan_on_invalid_selection(monkeypatch, case):
     receipts = result.details["gifts_sent"]
     assert [r["daily_after"] for r in receipts] == [9, 8, 7]
     assert [r["character_after"] for r in receipts] == [2, 1, 0]
-    assert scan.await_count == (1 if case in {"reuse", "batch"} else 2)
+    assert scan.await_count == (1 if case in {"reuse", "batch", "drift", "stock"} else 2)
     assert batch.await_count == int(case == "batch")
-    assert gifts.select_character.await_count == 1 + int(case == "drift")
-    assert inventory.await_count == len(quantities)
+    gifts.select_character.assert_awaited_once()
+    gifts.current_character.assert_not_awaited()
+    inventory.assert_not_awaited()
     if scan.await_count == 1:
         assert [r["inventory_before"] for r in receipts] == [105, 104, 103]
     else:
@@ -201,7 +193,7 @@ async def test_automatic_choice_excludes_special_and_falls_back_to_ordinary(
 ):
     target = GiftTarget(character="早雾", selection="liked_normal", inventory_reserve=7)
     monkeypatch.setattr(
-        gifts, "inventory_quantity", AsyncMock(side_effect=[100, 80, 30, None, 0, remaining, 80])
+        gifts, "inventory_quantity", AsyncMock(side_effect=[100, 80, remaining, None, 0])
     )
     monkeypatch.setattr(
         gifts, "liked_gift", AsyncMock(side_effect=lambda game, slot: slot in {0, 2})
@@ -212,7 +204,7 @@ async def test_automatic_choice_excludes_special_and_falls_back_to_ordinary(
     game = SimpleNamespace(frame=AsyncMock(), click_text=AsyncMock())
     result = await gifts.select_liked_normal(game, target)
     assert result == ((2, counters, remaining) if accepted else (1, counters, 80))
-    assert [call.args[1] for call in select.await_args_list] == ([0, 2] if accepted else [0, 2, 1])
+    assert [call.args[1] for call in select.await_args_list] == ([0, 2] if accepted else [0, 1])
     game.click_text.assert_not_awaited()
 
 
@@ -423,3 +415,11 @@ async def test_priority_then_top_up_excludes_named_roles_and_stops_on_empty_stoc
     else:
         assert [call.args[1].character for call in send.await_args_list] == ["乙", "丙"]
         assert "10/10" in result.message and result.details["daily_remaining"] == 0
+
+
+async def test_unreadable_affection_is_optional_and_name_needs_only_one_match(monkeypatch):
+    monkeypatch.setattr(gifts.asyncio, "sleep", AsyncMock())
+    game = SimpleNamespace(texts=AsyncMock(side_effect=[[], [], [], [], [], [SimpleNamespace(text="早雾", score=.80)]]))
+    assert await gifts.affection_level(game) is None
+    assert await gifts.select_character(game, "早雾") == "早雾"
+    assert game.texts.await_count == 6
