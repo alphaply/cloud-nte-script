@@ -98,6 +98,12 @@ def driving_target(position, points, index, lookahead):
     return points[-1]
 
 
+def south_ramp_runup_pose(point, heading):
+    # The right fence stopped the car at (.5651, .6312), facing 23°.
+    return (.546 <= point[0] <= .568 and .628 <= point[1] <= .657
+            and abs(angle_diff_deg(0., heading)) <= 35.)
+
+
 def passed_bend(point, start, end, following, radius):
     # The southern ramp runs due north. Its ordinary arrival radius starts on
     # the incline, where braking can strand the front axle. Cross the crest first.
@@ -900,8 +906,7 @@ async def drive_leg(car, leg, following, first, final, retries):
             ramp_runup = (blocked and retries > 0 and not ramp_runup_used and target == CAMP_RAMP_CREST
                           and .448 <= point[0] <= .470 and .560 <= point[1] <= .590)
             south_runup = (blocked and south_climb and retries > 0 and not ramp_runup_used
-                           and .546 <= point[0] <= .557 and .628 <= point[1] <= .657
-                           and abs(angle_diff_deg(0., car.heading)) <= 35.)
+                           and south_ramp_runup_pose(point, car.heading))
             ramp_barrel = (ramp and blocked and index in (4, 5, 6) and .446 <= point[0] <= .465
                            and .589 <= point[1] <= .607 and 32. <= car.heading <= 105.)
             west_rocks = ramp and blocked and .405 <= point[0] <= .448 and .546 <= point[1] <= .598
@@ -1087,7 +1092,7 @@ async def drive_leg(car, leg, following, first, final, retries):
             elif south_runup:
                 ramp_runup_used = True
                 game.ctx.log("南坡前轮偏在坡口右边，倒回土路留出对正距离")
-                await back_to_clearance(car, car.heading, axis=1, stop_at=point[1]+.020, seconds=4.)
+                await back_to_clearance(car, car.heading, axis=1, stop_at=point[1]+(.032 if point[0] > .557 else .020), seconds=4.)
                 index = leg.points.index(CAMP_SOUTH_RAMP_STRAIGHT[0])
             elif ramp_runup:
                 # A short reverse left the front wheels hanging over the lip.
@@ -1179,15 +1184,17 @@ async def drive_leg(car, leg, following, first, final, retries):
             # travelling east. Chasing a marker behind us turns across the road.
             forward = (max(target[0], point[0] + .020), target[1])
             aim = max(58., min(140., bearing_deg(point, forward)))
-        if south_climb and abs(point[0] - CAMP_SOUTH_RAMP_CREST[0]) <= .012:
+        if south_climb and abs(point[0] - CAMP_SOUTH_RAMP_CREST[0]) <= .030:
             # Keep the nose on the lane centre as the front wheels crest. Aiming
             # at the nearly coincident waypoint swung the car across the incline.
             lane = bearing_deg(point, (CAMP_SOUTH_RAMP_CREST[0], point[1] - .027))
-            limit = 30. if point[1] > CAMP_SOUTH_RAMP_STRAIGHT[0][1] else 14.
+            limit = 30. if point[1] > CAMP_SOUTH_RAMP_STRAIGHT[0][1] or point[0] > .551 else 14.
             aim = max(-limit, min(limit, angle_diff_deg(lane, 0.)))
-        if south_bend and target in CAMP_SOUTH_RAMP_BEND[:2] and point[0] >= .467 and point[1] > .661:
+        if south_bend and target in CAMP_SOUTH_RAMP_BEND[:2] and point[0] >= .467:
             # Clear the brick corner on its north side before heading east.
-            aim = bearing_deg(point, (min(.482, point[0]+.008), CAMP_SOUTH_RAMP_BEND[0][1]))
+            # Keep the aim east of the axle even after a reverse. Chasing
+            # x=.482 from .480 turned the car north into the wall.
+            aim = max(45., min(105., bearing_deg(point, (point[0]+.016, .650))))
         if southeast_deck and index <= 2:
             aim = southeast_bridge_course(point)
         if target == CAMP_NORTHEAST_BRIDGE_STOP and distance(point, target) < .023:
@@ -1249,9 +1256,9 @@ async def drive_leg(car, leg, following, first, final, retries):
         elif rock_turn or (south_ramp and next_point == CAMP_SOUTH_ROCK_OUTSIDE):
             desired = 20.
         elif south_bend:
-            desired = 17.
+            desired = 12. if point[0] >= .517 or turn > 30. else 17.
         elif south_climb:
-            desired = 28. if target != CAMP_SOUTH_RAMP_STRAIGHT[0] or turn <= 15. else 16.
+            desired = 12. if point[1] > .625 and turn > 15. else 28.
         elif southwest_rock:
             # The three passes cleared this rock at 13–18 km/h. At 37 the
             # car ricocheted into the wall before it could finish the bend.

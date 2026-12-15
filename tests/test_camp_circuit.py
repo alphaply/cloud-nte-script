@@ -1329,3 +1329,31 @@ async def test_south_gate_turn_adjusts_only_for_westward_approach_or_inside_drif
     car.keys = drive
     with pytest.raises(RuntimeError, match="steered"):
         await camp_drive.drive_leg(car, leg, (), index, False, 2)
+
+
+@pytest.mark.parametrize(("position", "heading", "allowed"), [
+    ((.5651, .6312), 23., True),
+    ((.569, .6312), 23., False),
+    ((.5651, .6312), 60., False),
+    ((.5651, .620), 23., False),
+])
+def test_south_ramp_right_fence_runup(position, heading, allowed):
+    assert camp_drive.south_ramp_runup_pose(position, heading) is allowed
+
+
+@pytest.mark.parametrize(("index", "position", "heading", "low", "high"), [
+    (7, (.480, .684), 356., 45., 60.),
+    (7, (.481, .660), 11., 55., 70.),
+    (14, (.555, .636), 50., -30., -25.),
+])
+async def test_south_ramp_avoids_wall_and_right_fence(monkeypatch, index, position, heading, low, high):
+    leg = routes.build_demo_route()[-1]
+    car = camp_drive.CampCar(SimpleNamespace(), None, position, heading)
+    car.measure = AsyncMock(return_value="10-19")
+    car.keys = AsyncMock(side_effect=RuntimeError("captured"))
+    monkeypatch.setattr(camp_drive.asyncio, "sleep", AsyncMock())
+    with pytest.raises(RuntimeError, match="captured"):
+        await camp_drive.drive_leg(car, leg, (), index, True, 5)
+    aim, speed = car.keys.await_args.args
+    assert low <= aim <= high
+    assert speed <= 12.
