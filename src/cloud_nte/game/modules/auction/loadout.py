@@ -6,7 +6,7 @@ from cloud_nte.game.common.visual import normalized_text
 from cloud_nte.game.modules.auction.config import HALLS
 from cloud_nte.game.modules.auction.ledger import require
 from cloud_nte.game.modules.auction.policy import spendable
-from cloud_nte.game.modules.auction.vision import _number, unique_hit
+from cloud_nte.game.modules.auction.vision import _number, modal_only, unique_hit
 
 KIT = "超级品鉴仪器组"
 TOOLS = {
@@ -175,14 +175,6 @@ async def read_kit(session, hall, pair):
 
 
 def refill_prompt(pair, price):
-    # Full-frame OCR can include the persistent lower-left UID watermark.
-    # Allow exactly one such extra line per frame, never arbitrary footer text.
-    def modal_only(hits):
-        return len(hits) == 4 or (
-            len(hits) == 5
-            and unique_hit(hits, (0, 0.975, 0.10, 0.025), r"UID:[0-9]{12}", minimum=0.90)
-        )
-
     return (
         len(pair) == 2
         and all(modal_only(s.hits) for s in pair)

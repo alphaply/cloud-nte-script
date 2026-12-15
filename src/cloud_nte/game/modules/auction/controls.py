@@ -12,12 +12,14 @@ MAX_FRAME_AGE = 10
 PAID_BID_MARGIN = 2
 
 
-def paired_button(pair, region, label, *, minimum=MIN_SCORE):
+def paired_button(pair, region, label, *, minimum=MIN_SCORE, allow_motion=False):
     a, b = (unique_hit(sample.hits, region, label, minimum=minimum) for sample in pair)
-    require(
-        a and b and abs(a.x - b.x) < 0.01 and abs(a.y - b.y) < 0.01, f"未确认稳定的「{label}」入口"
-    )
+    require(a and b, f"未确认稳定的「{label}」入口")
     require(0 <= time.monotonic() - pair[-1].captured_at < MAX_FRAME_AGE, "控件画面过期")
+    stable = abs(a.x - b.x) < 0.01 and abs(a.y - b.y) < 0.01
+    if allow_motion and not stable:
+        return None
+    require(stable, f"未确认稳定的「{label}」入口")
     return b
 
 

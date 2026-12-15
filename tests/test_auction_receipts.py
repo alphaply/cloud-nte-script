@@ -1111,6 +1111,11 @@ def high_warning(label="3，481，977"):
 def test_abnormal_price_warning_requires_exact_body_and_two_independent_totals():
     a, b = samples(high_warning(), numbers={"warning": 3481977})
     assert classify_pair(a, b).phase == "bid_warning"
+    uid = hit("UID:123456789012", 0.048, 0.989)
+    stamped = replace(b, hits=[*b.hits, uid])
+    assert classify_pair(a, stamped).phase == "bid_warning"
+    assert classify_pair(a, replace(stamped, numbers=None)).phase != "bid_warning"
+    assert classify_pair(a, replace(b, hits=[*b.hits, replace(uid, y=0.5)])).phase != "bid_warning"
     for hits in (
         high_warning("3,481,978"),
         high_warning("3,48,1977"),

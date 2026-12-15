@@ -18,6 +18,7 @@ from cloud_nte.game.modules.auction.controls import (
     Controls,
     fill_price,
     paid_bid_budget,
+    paired_button,
 )
 from cloud_nte.game.modules.auction.evidence import (
     AuctionLog,
@@ -52,6 +53,7 @@ from cloud_nte.game.modules.auction.vision import (
     classify_pair,
     loss_wallet,
     matching_badge,
+    modal_only,
     revealed_rivals,
 )
 from cloud_nte.game.modules.auction.warehouse import ensure_space
@@ -309,7 +311,7 @@ class AuctionSession:
             require(
                 prompt.phase == "admission"
                 and prompt.quoted_fee == self.ticket
-                and all(len(s.hits) == 4 for s in pair),
+                and all(modal_only(s.hits) for s in pair),
                 "原入场提示未持续显示，不操作",
             )
         require(self.book.pending_unbid() == recovery, "入场操作已变化")
@@ -358,12 +360,19 @@ class AuctionSession:
                 prompt, pair = await self.read()
         elif self.paid and prompt.phase == "unknown":
             prompt, pair = await self.read()
-        require(
-            prompt.phase == "admission"
-            and prompt.quoted_fee == self.ticket
-            and all(len(sample.hits) == 4 for sample in pair),
-            "未核实入场提示和所选会场的门票，未确认扣款",
-        )
+        # A fee preview can still be moving. Re-read once before reserving;
+        # after a reservation there is exactly one path to the confirm click.
+        for retry in (False, True):
+            require(
+                prompt.phase == "admission"
+                and prompt.quoted_fee == self.ticket
+                and len(pair) == 2
+                and all(modal_only(sample.hits) for sample in pair),
+                "未核实入场提示和所选会场的门票，未确认扣款",
+            )
+            if paired_button(pair, CONFIRM, "确认", allow_motion=self.paid and not retry):
+                break
+            prompt, pair = await self.read(retries=iter(()))
         self.book.admit(index, hall.assets, self.ticket)
         if self.paid:
             self.book.action(index, "admission", hall.assets, self.ticket, venue=self.venue)

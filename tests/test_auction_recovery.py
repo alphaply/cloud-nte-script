@@ -25,6 +25,52 @@ def supervised_session(tmp_path):
     return live.AuctionSession(game, AuctionConfig(mode="red"))
 
 
+@pytest.mark.parametrize("retry", ["stable", "moving", "changed", "extra", "stale", "misplaced"])
+async def test_fee_preview_must_settle_before_reserving(tmp_path, monkeypatch, retry):
+    from dataclasses import replace
+
+    from cloud_nte.game.modules.auction.vision import Sample, Screen, classify_pair
+    from tests.test_auction_live import modal
+
+    session = supervised_session(tmp_path)
+    session.book = Mock()
+    session.controls.button = AsyncMock()
+    monkeypatch.setattr(live.asyncio, "sleep", AsyncMock())
+    hall = Screen("lobby", "", venue="真珠场", assets=6_020_000)
+    board = Screen(
+        "bidding", "", round_no=1, field="标准对局", lot="保险箱", seat_no=2, assets=6_000_000
+    )
+    uid = hit("UID:123456789012", 0.048, 0.989)
+
+    def preview(i, state):
+        fee = 10_000 if state == "changed" else 20_000
+        hits = modal(f"匹配成功后将扣除入场费{fee:,}，是否继续？")
+        stamp = time.monotonic() - (20 if state == "stale" else 1)
+        a = Sample(i, stamp, str(i), hits)
+        other = list(hits)
+        if state == "moving":
+            other[-1] = replace(other[-1], x=0.616)
+        other.append(replace(uid, x=0.5) if state == "misplaced" else uid)
+        if state == "extra":
+            other.append(hit("确认购买", 0.5, 0.45))
+        b = Sample(i + 1, stamp + 0.1, str(i + 1), other)
+        return classify_pair(a, b), (a, b)
+
+    session.read = AsyncMock(side_effect=[preview(1, "moving"), preview(3, retry), (board, [])])
+    if retry == "stable":
+        assert await session.join(hall, [], 1) == (board, [])
+        session.book.admit.assert_called_once_with(1, hall.assets, 20_000)
+        session.book.action.assert_called_once()
+        assert [c.args[2] for c in session.controls.button.await_args_list] == ["开始匹配", "确认"]
+    else:
+        with pytest.raises(TaskError):
+            await session.join(hall, [], 1)
+        session.book.admit.assert_not_called()
+        session.book.action.assert_not_called()
+        assert session.read.await_count == 2
+        assert [c.args[2] for c in session.controls.button.await_args_list] == ["开始匹配"]
+
+
 async def test_lingering_exact_card_waits_for_auto_exit_without_clicking(tmp_path, monkeypatch):
     from cloud_nte.game.modules.auction.vision import Sample, Screen
 

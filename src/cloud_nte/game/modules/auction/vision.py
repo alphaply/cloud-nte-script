@@ -234,9 +234,17 @@ def _prompt(hits, pattern):
 HIGH_BID = re.compile(r"检测到当前出价([0-9,]+)疑似异常过高,是否确认出价\?")
 
 
+def modal_only(hits):
+    """Allow four foreground lines and at most one fixed lower-left watermark."""
+    return len(hits) == 4 or (
+        len(hits) == 5
+        and unique_hit(hits, (0, 0.975, 0.10, 0.025), r"UID:[0-9]{12}", minimum=0.90) is not None
+    )
+
+
 def high_bid_amount(hits):
     """Only the four foreground labels of the CN price warning. No other prompts."""
-    if len(hits) != 4 or not (body := _prompt(hits, HIGH_BID)):
+    if not modal_only(hits) or not (body := _prompt(hits, HIGH_BID)):
         return None
     match = HIGH_BID.fullmatch(unicodedata.normalize("NFKC", body.text).strip())
     return amount(match[1], exact_digits=True) if match else None
