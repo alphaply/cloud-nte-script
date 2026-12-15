@@ -1403,6 +1403,36 @@ def test_empty_overlap_requires_two_aligned_borders_and_scrollbar():
         assert not wh._empty_overlap(layout, wh.Page(None, marker, (window, other)))
 
 
+@pytest.mark.parametrize("case", ["same", "corner", "disjoint", "phase", "marker"])
+def test_last_page_mixed_overlap_checks_both_empty_columns_and_artwork(case):
+    np = pytest.importorskip("numpy")
+    pytest.importorskip("cv2")
+    grid = np.full((1692, 282, 3), 9, np.uint8)
+    for i in range(60):
+        y = round(i * wh.PITCH)
+        grid[y : y + 2] = 32
+    grid[1496:1600, :84] = (32, 24, 125)
+    other = grid.copy()
+    marker = (226, 273)
+    if case == "disjoint":
+        grid[1496:1600, :150] = 125
+        other[1496:1600, 140:] = 125
+    elif case == "marker":
+        marker = (214, 261)
+    layout = (grid[:1603], other[:1603])
+    windows = (grid[1411:].copy(), other[1411:].copy())
+    if case == "corner":
+        for w in windows:
+            w[85:93, 5:80] = 9
+    elif case == "phase":
+        windows[1][:, 85:] = np.roll(windows[1][:, 85:], 4, axis=0)
+    joined = wh._empty_overlap(layout, wh.Page(None, marker, windows))
+    if case == "same":
+        assert len(joined) == 2 and all(np.array_equal(g, grid) for g in joined)
+    else:
+        assert not joined
+
+
 async def test_size_conflict_skips_one_without_opening(monkeypatch):
     s = scan_session(())
     grid = stock_grid(0)

@@ -487,15 +487,22 @@ def _empty_overlap(layout, page):
             ]
         )
 
+    # A sliver of artwork can enter the overlap before it has enough
+    # texture for template matching. Measure row phase only in columns
+    # that are empty in both views, then compare the entire overlap below.
+    empty = np.ones(282 - 10, dtype=bool)
+    for grid, window in zip(layout, page.grids, strict=True):
+        empty &= window[5:93, 5:-5].max(axis=(0, 2)) < 88
+        empty &= grid[high + 5 : low + 93, 5:-5].max(axis=(0, 2)) < 88
+    if empty.sum() < round(PITCH):
+        return ()
+
     offsets = []
     for grid, window in zip(layout, page.grids, strict=True):
-        band = window[5:93, 5:-5]
-        if band.max() >= 88:
-            return ()
-        lines = borders(band) + 5
+        lines = borders(window[5:93, 5:-5][:, empty]) + 5
         if len(lines) < 3 or np.any(abs(np.diff(lines) - PITCH) > 2):
             return ()
-        prior = borders(grid[low + 5 : high + 93, 5:-5]) + low + 5
+        prior = borders(grid[low + 5 : high + 93, 5:-5][:, empty]) + low + 5
         if not len(prior):
             return ()
         # The scrollbar interval is narrower than a row. Require each visible
@@ -518,7 +525,11 @@ def _empty_overlap(layout, page):
         previous = grid[pos + 5 : -6, 5:-5]
         current = window[5 : len(grid) - pos - 6, 5:-5]
         # Check the whole overlap, including partial items below the empty band.
-        if previous[:88].max() >= 88 or cv2.absdiff(previous, current).mean() > 7:
+        difference = cv2.absdiff(previous, current)
+        if difference.mean() > 7:
+            return ()
+        # A changed item corner must not disappear into a mostly dark mean.
+        if cv2.blur(difference, (11, 11)).max() > 70:
             return ()
     if grid_motion(*page.grids) and any(w.max() >= 88 for w in page.grids):
         return ()
