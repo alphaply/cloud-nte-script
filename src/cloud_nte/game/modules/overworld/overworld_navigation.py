@@ -361,9 +361,12 @@ async def untrack_ground(game):
         if choice is None:
             return False
         await game.tap(choice.x, choice.y, settle=.65)
-        return await wait_camp_panel()
+        if await wait_camp_panel():
+            return True
+        await cancel_pin_editor(game)
+        return False
 
-    async def select_camp():
+    async def select_camp(*, reopened=False):
         if await game.find(title, PANEL, contains=True, fresh=True):
             return
         # The tracking ring pulses over the symbol. Sample a different phase
@@ -379,7 +382,7 @@ async def untrack_ground(game):
             if not map_zoom_controls(pixels) or attempt == 2:
                 break
             await asyncio.sleep(.24)
-        for attempt in range(2):
+        for attempt in range(1 if reopened else 2):
             if await game.find(title, PANEL, contains=True, fresh=True):
                 return
             try:
@@ -390,13 +393,35 @@ async def untrack_ground(game):
             else:
                 if await select_visible_camp(point):
                     return
-            if attempt == 0:
+            if attempt == 0 and not reopened:
                 game.ctx.log("演训场面板尚未打开，按新画面重新查找营地图标")
         raise TaskError("overworld_map_location", "重新选择演训场后仍未打开地点面板")
 
+    reopened = False
+
+    async def confirm_panel():
+        nonlocal reopened
+        try:
+            await select_camp(reopened=reopened)
+        except TaskError as error:
+            if reopened or error.code != "overworld_map_location":
+                raise
+            await cancel_pin_editor(game)
+            if await game.find(title, PANEL, contains=True, fresh=True):
+                return
+            # Never send Escape into the field or another unrecognized page.
+            if map_zoom_controls(reference(await game.frame(fresh=True))):
+                await close_guidance_map(game)
+            elif not await game.map_ready():
+                raise
+            reopened = True
+            game.ctx.log("重新打开地图，按新图标核对演训场追踪状态")
+            await open_map(game)
+            await select_camp(reopened=True)
+
     await open_map(game)
     try:
-        await select_camp()
+        await confirm_panel()
         button = await game.wait_text(["取消追踪", "追踪"], BUTTON, timeout=5)
         if normalized_text(button.text) == "取消追踪":
             await game.tap(button.x, button.y, settle=.65)
@@ -405,7 +430,7 @@ async def untrack_ground(game):
             except TaskError as error:
                 if error.code != "game_page_not_recognized" or await game.find(title, PANEL, contains=True, fresh=True):
                     raise
-                await select_camp()
+                await confirm_panel()
                 await game.wait_text("追踪", BUTTON, timeout=5)
     except TaskError as error:
         if error.code in {"overworld_map_location", "game_page_not_recognized"}:

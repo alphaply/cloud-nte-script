@@ -18,20 +18,46 @@ from cloud_nte.runtime.browser import TaskError
 from .doorstep import METER, MINIMAP, _position_fix
 from .driving import SOUTHEAST_BRIDGE_LEFT_CLEARANCE, CruiseResult, _bridge_line, recover_from_stuck
 from .routes import (
-    BRIDGE_POINTS, CAMP_BRIDGE_MARKERS, CAMP_NORTHEAST_BAY, CAMP_NORTHEAST_BRIDGE_STOP, CAMP_NORTHWEST_APPROACH, CAMP_NORTHWEST_BAY, CAMP_NORTHWEST_PIVOT,
-    CAMP_NORTHWEST_EXIT, CAMP_RAMP_CREST, CAMP_RAMP_TURN,
-    CAMP_REVERSE_BAYS, CAMP_SOUTH_RAMP, CAMP_SOUTH_RAMP_BEND, CAMP_SOUTH_RAMP_CREST,
-    CAMP_SOUTH_RAMP_STRAIGHT, CAMP_SOUTH_ROCK_OUTSIDE, CAMP_SOUTH_ROCK_EXIT, EAST_BANK_BRIDGE_TURN, angle_diff_deg,
-    NORTHEAST_BRIDGE_DECK, NORTHEAST_BRIDGE_ENTRY, NORTHEAST_BRIDGE_EXIT,
-    SOUTHEAST_BRIDGE_APPROACH, SOUTHEAST_BRIDGE_ENTRY, SOUTHEAST_BRIDGE_EXIT,
-    bearing_deg, distance, path_progress, segment_progress,
+    BRIDGE_POINTS,
+    CAMP_BRIDGE_MARKERS,
+    CAMP_NORTHEAST_BAY,
+    CAMP_NORTHEAST_BRIDGE_STOP,
+    CAMP_NORTHWEST_APPROACH,
+    CAMP_NORTHWEST_BAY,
+    CAMP_NORTHWEST_EXIT,
+    CAMP_NORTHWEST_PIVOT,
+    CAMP_RAMP_CREST,
+    CAMP_RAMP_TURN,
+    CAMP_REVERSE_BAYS,
+    CAMP_SOUTH_RAMP,
+    CAMP_SOUTH_RAMP_BEND,
+    CAMP_SOUTH_RAMP_CREST,
+    CAMP_SOUTH_RAMP_STRAIGHT,
+    CAMP_SOUTH_ROCK_EXIT,
+    CAMP_SOUTH_ROCK_OUTSIDE,
+    EAST_BANK_BRIDGE_TURN,
+    NORTHEAST_BRIDGE_DECK,
+    NORTHEAST_BRIDGE_ENTRY,
+    NORTHEAST_BRIDGE_EXIT,
+    SOUTHEAST_BRIDGE_APPROACH,
+    SOUTHEAST_BRIDGE_ENTRY,
+    SOUTHEAST_BRIDGE_EXIT,
+    angle_diff_deg,
+    bearing_deg,
+    distance,
+    path_progress,
+    segment_progress,
 )
 from .speed_control import dashboard_kmh
 from .vehicle_control import _brake_to_rest, vehicle_map_fix
 from .vision import (
-    DRIVE_HELP_ROI, cruiser_speed_band, police_driver_hud, police_driver_meter, vehicle_minimap_fix, vehicle_minimap_step,
+    DRIVE_HELP_ROI,
+    cruiser_speed_band,
+    police_driver_hud,
+    police_driver_meter,
+    vehicle_minimap_fix,
+    vehicle_minimap_step,
 )
-
 
 # Repeated stationary HUD samples in the demonstration, snapped to its marked road.
 # A point is visited only once on the ordered route, even when two branches meet.
@@ -104,12 +130,62 @@ def beyond_bridge_entrance(point, middle):
     return 0. < deck["t_raw"] <= 1. and deck["deviation"] <= .008
 
 
+def at_northeast_stop(point, *, stalled=False):
+    # The painted point lies left of the axis. A centered car can miss the
+    # small bend radius despite already crossing its station.
+    along, lateral, _, _ = _bridge_line(point, NORTHEAST_BRIDGE_AXIS,
+                                         NORTHEAST_BRIDGE_ENTRY, NORTHEAST_BRIDGE_EXIT)
+    return along >= (-.012 if stalled else .006) and abs(lateral) <= .020
+
+
 def northeast_bridge_guidance(point, heading):
     along, lateral, yaw, _ = _bridge_line(point, heading, NORTHEAST_BRIDGE_ENTRY, NORTHEAST_BRIDGE_EXIT)
     # Completed runs tracked just left of the axis past the traffic drums.
     trim = math.degrees(math.atan2(lateral + .003, .040))
     course = NORTHEAST_BRIDGE_AXIS - max(-10., min(10., trim))
-    return along, course, abs(lateral) <= .013 and abs(yaw) <= 28.
+    centered_entry = -.003 <= along <= .026 and abs(lateral) <= .008
+    return along, course, abs(lateral) <= .013 and abs(yaw) <= (36. if centered_entry else 28.)
+
+
+def bridge_adjustment(point, heading, *, entrance):
+    """Only request a crawl if the projected short move stays inside the approach or lane."""
+    along, lateral, yaw, _ = _bridge_line(point, heading, NORTHEAST_BRIDGE_ENTRY, NORTHEAST_BRIDGE_EXIT)
+    if entrance:
+        if not (-.012 <= along <= .035 and abs(lateral) <= .013 and abs(yaw) <= 46.):
+            return None
+        if along < -.003:
+            if abs(yaw) > 20. or abs(lateral + .010 * math.sin(math.radians(yaw))) > .013:
+                return None
+            return False, northeast_bridge_guidance(point, heading)[1], .010
+        travel = min(.012, along + .009)
+        if abs(lateral - travel * math.sin(math.radians(yaw))) > .013:
+            return None
+        return True, NORTHEAST_BRIDGE_AXIS, travel
+    # Past the drums, a slight turn in reverse pulls the rear away from the rail.
+    if not (.040 <= along <= NORTHEAST_BRIDGE_LENGTH - .006 and abs(lateral) <= .016 and abs(yaw) <= 10.):
+        return None
+    if abs(lateral - .014 * math.sin(math.radians(yaw))) > .016:
+        return None
+    return True, NORTHEAST_BRIDGE_AXIS + max(-16., min(16., lateral * 1100.)), .014
+
+
+async def adjust_on_bridge(car, adjustment, *, entrance):
+    reverse, aim, travel = adjustment
+    start = car.position
+    deadline = time.monotonic() + 2.4
+    try:
+        while time.monotonic() < deadline and distance(start, car.position) < travel:
+            await car.keys(aim, 7., reverse=reverse)
+            await asyncio.sleep(.13)
+            band = await car.measure(reverse=reverse)
+            if band in (None, "unknown") or car.observed_heading is None:
+                break
+            _, lateral, yaw, _ = _bridge_line(car.position, car.observed_heading,
+                                              NORTHEAST_BRIDGE_ENTRY, NORTHEAST_BRIDGE_EXIT)
+            if abs(lateral) > (.013 if entrance else .016) or abs(yaw) > (46. if entrance else 22.):
+                break
+    finally:
+        await car.game.browser.input.release()
 
 
 def southeast_bridge_course(point, *, reverse=False):
@@ -296,6 +372,9 @@ class CampCar:
             if leg.points[index] == CAMP_NORTHEAST_BRIDGE_STOP:
                 along, _, aligned = northeast_bridge_guidance(self.position, self.heading)
                 if not aligned or not -.003 <= along <= .026:
+                    if allow_reverse_correction and bridge_adjustment(self.position, self.heading, entrance=True):
+                        self.reset_clock()
+                        return False
                     await fail_parked_leg(self, leg, index, "东北斜桥入口停车复核未对正桥面",
                                           code="overworld_v2_bridge_off_deck")
             if leg.points[index] == CAMP_NORTHEAST_BAY:
@@ -525,6 +604,8 @@ async def drive_leg(car, leg, following, first, final, retries):
     north_checked = False
     bridge_checked = False
     last_northeast_bridge_fix = None
+    last_deck_point = None
+    bridge_corrections = 0
     active_since = last_progress = last_log = time.monotonic()
     progress_at = car.position
     while index < len(leg.points):
@@ -638,6 +719,8 @@ async def drive_leg(car, leg, following, first, final, retries):
         east_stop = target == CAMP_NORTHEAST_BAY
         east_beyond_lane = east_stop and northeast_reverse_needs_runup(point, car.heading)
         reached = passed_bend(point, points[index-1], target, exit_point, radius)
+        if target == CAMP_NORTHEAST_BRIDGE_STOP:
+            reached = reached or at_northeast_stop(point, stalled=now - last_progress > 3.8)
         if northeast_deck:
             along, bridge_course, aligned = northeast_bridge_guidance(point, car.heading)
             leaving = target == NORTHEAST_BRIDGE_EXIT
@@ -649,17 +732,35 @@ async def drive_leg(car, leg, following, first, final, retries):
                 await car.relocalize()
                 point = car.position
                 along, bridge_course, aligned = northeast_bridge_guidance(point, car.heading)
-                if not aligned or along < -.003:
-                    await fail_parked_leg(car, leg, index, "东北斜桥停车复核发现车位或车头已偏离桥道",
-                                          code="overworld_v2_bridge_off_deck")
                 no_advance = last_northeast_bridge_fix is not None and along <= last_northeast_bridge_fix + .002
-                if (no_advance or (stalled and distance(progress_at, point) < .009)) and along < NORTHEAST_BRIDGE_LENGTH:
-                    await fail_parked_leg(car, leg, index, "东北斜桥行驶受阻，停车复核未见继续向东岸推进",
+                stuck = (no_advance or (stalled and distance(progress_at, point) < .009)) and along < NORTHEAST_BRIDGE_LENGTH
+                if not aligned or along < -.003 or stuck:
+                    # An isolated fix outside the lane cannot distinguish a rail
+                    # contact from being underneath the bridge. Require continuity.
+                    adjustment = bridge_adjustment(point, car.heading, entrance=False)
+                    if (adjustment and last_deck_point is not None and distance(point, last_deck_point) <= .025
+                            and recoveries < retries and bridge_corrections < 2):
+                        recoveries += 1
+                        bridge_corrections += 1
+                        game.ctx.log(f"东北斜桥受阻，沿桥道短倒后停车复核 {recoveries}/{retries}")
+                        await adjust_on_bridge(car, adjustment, entrance=False)
+                        await car.relocalize()
+                        backed, _, aligned = northeast_bridge_guidance(car.position, car.heading)
+                        if aligned and .004 <= along - backed <= .022:
+                            last_northeast_bridge_fix = backed
+                            last_deck_point = progress_at = car.position
+                            active_since = last_progress = time.monotonic()
+                            continue
+                    await fail_parked_leg(car, leg, index, "东北斜桥停车复核未确认安全通道或倒车净空",
                                           code="overworld_v2_bridge_off_deck")
                 last_northeast_bridge_fix = along
                 reached = passed_bend(point, points[index-1], target, None, radius)
                 progress_at = point
                 now = active_since = last_progress = time.monotonic()
+            if car.observed_heading is not None and abs(angle_diff_deg(car.observed_heading, car.heading)) <= 10.:
+                last_deck_point = point
+            else:
+                last_deck_point = None
             if leaving:
                 reached = along >= NORTHEAST_BRIDGE_LENGTH
         if central_parking:
@@ -668,8 +769,6 @@ async def drive_leg(car, leg, following, first, final, retries):
         if bridge_entry:
             reached = (reached or on_east_deck) and abs(angle_diff_deg(SOUTHEAST_BRIDGE_AXIS, car.heading)) <= 18.
         if ready_to_back or crossed_reverse_stop or east_beyond_lane or reached:
-            if target in CAMP_BRIDGE_MARKERS:
-                events.append({"name": CAMP_BRIDGE_MARKERS[target], "point": point, "time": time.time()})
             if pivot:
                 if leg.index == 14 or target == CAMP_NORTHWEST_PIVOT:
                     await car.relocalize()
@@ -698,6 +797,20 @@ async def drive_leg(car, leg, following, first, final, retries):
                     car.reset_clock()
             elif northeast_apron:
                 await car.relocalize()
+            elif target == CAMP_NORTHEAST_BRIDGE_STOP:
+                while True:
+                    may_correct = recoveries < retries and bridge_corrections < 2
+                    if await car.wait_at_stop(leg, index, allow_reverse_correction=may_correct) is not False:
+                        point = car.position
+                        break
+                    adjustment = bridge_adjustment(car.position, car.heading, entrance=True)
+                    if not adjustment or not may_correct:
+                        await fail_parked_leg(car, leg, index, "东北斜桥入口未确认调整空间",
+                                              code="overworld_v2_bridge_off_deck")
+                    recoveries += 1
+                    bridge_corrections += 1
+                    game.ctx.log(f"东北斜桥入口低速调整后重新核对停点 {recoveries}/{retries}")
+                    await adjust_on_bridge(car, adjustment, entrance=True)
             elif wait:
                 may_correct = reverse_recoveries < retries if east_stop else not reverse_corrected
                 try:
@@ -748,6 +861,8 @@ async def drive_leg(car, leg, following, first, final, retries):
                 # before the handoff so a diagonal approach cannot coast off the lip.
                 await game.browser.input.release()
                 await _brake_to_rest(game, "Space")
+            if target in CAMP_BRIDGE_MARKERS:
+                events.append({"name": CAMP_BRIDGE_MARKERS[target], "point": point, "time": time.time()})
             if stopping or target in CAMP_BRIDGE_MARKERS:
                 resume_floor = index + 1
             index += 1
@@ -770,6 +885,14 @@ async def drive_leg(car, leg, following, first, final, retries):
             if bridge_entry:
                 at_waypoint = ((at_waypoint or beyond_bridge_entrance(point, leg.points[2])) and
                                abs(angle_diff_deg(SOUTHEAST_BRIDGE_AXIS, car.heading)) <= 18.)
+            if target == CAMP_NORTHEAST_BRIDGE_STOP:
+                # Never use the generic steered reverse beside the entrance drums.
+                if at_waypoint or at_northeast_stop(point, stalled=blocked):
+                    continue
+                along, _, _ = northeast_bridge_guidance(point, car.heading)
+                if along >= -.012:
+                    await fail_parked_leg(car, leg, index, "东北斜桥入口受阻，无法确认桥道",
+                                          code="overworld_v2_bridge_off_deck")
             if at_waypoint:
                 continue
             if southeast_deck and index <= 2 and (blocked or unsafe_bridge_entry(point, car.heading)):
@@ -869,7 +992,19 @@ async def drive_leg(car, leg, following, first, final, retries):
             recoveries += 1
             if backing:
                 reverse_recoveries += 1
-            if blocked and west_fence and .430 <= point[0] <= .452 and .431 <= point[1] <= .455:
+            if (west_fence and index in (1, 2) and .422 <= point[0] <= .438
+                    and .374 <= point[1] <= .390 and 175. <= car.heading <= 222.):
+                # A return to the sign at (.432,.382) is upstream of the east
+                # bypass, even if rolling odometry already credited 16.1.
+                game.ctx.log(f"西排路牌前受阻，退回北侧支路再从东侧绕行 {recoveries}/{retries}")
+                await back_to_clearance(car, 205., axis=1, stop_at=.362, seconds=2.6)
+                x, y = car.position
+                if not (.420 <= x <= .457 and .342 <= y <= .391 and 145. <= car.heading <= 240.):
+                    await fail_parked_leg(car, leg, index, "西排倒车后未确认仍在北侧支路")
+                if point[1] - y < .009 or y > .370:
+                    await fail_parked_leg(car, leg, index, "西排路牌前未退够转向距离")
+                index = 1
+            elif blocked and west_fence and .430 <= point[0] <= .452 and .431 <= point[1] <= .455:
                 await back_to_clearance(car, 193., axis=1)
                 index = 2
             elif blocked and west_fence and .412 <= point[0] <= .433 and .515 <= point[1] <= .553:
@@ -1075,6 +1210,10 @@ async def drive_leg(car, leg, following, first, final, retries):
             aim = bearing_deg(point, (min(.482, point[0]+.008), CAMP_SOUTH_RAMP_BEND[0][1]))
         if southeast_deck and index <= 2:
             aim = southeast_bridge_course(point)
+        if target == CAMP_NORTHEAST_BRIDGE_STOP and distance(point, target) < .023:
+            # In 5be68219 the last aim swung to 131° chasing the painted stop.
+            # Straighten along the deck before braking, clear of the right drums.
+            aim = northeast_bridge_guidance(point, car.heading)[1]
         if northeast_deck:
             aim = bridge_course
         east_reverse_verge = target == CAMP_NORTHEAST_BAY and point[0] < .640 and point[1] >= .445
@@ -1108,7 +1247,7 @@ async def drive_leg(car, leg, following, first, final, retries):
         elif southeast_deck:
             desired = 8. if bridge_entry and abs(angle_diff_deg(SOUTHEAST_BRIDGE_AXIS, car.heading)) > 18. else 12.
         elif northeast_deck:
-            desired = 12.
+            desired = 7. if turn > 18. else 12.
         elif northeast_entry:
             desired = 16.
         elif red_wall_turn:
