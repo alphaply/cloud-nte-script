@@ -556,6 +556,56 @@ async def test_loss_history_recovery_rechecks_lobby_and_never_repeats_exit(
     session.game.tap.assert_not_awaited()
 
 
+@pytest.mark.parametrize("during_reveal", [True, False])
+async def test_direct_lobby_after_bid_only_verifies_loss(tmp_path, monkeypatch, during_reveal):
+    from cloud_nte.game.modules.auction.vision import Screen
+
+    session = supervised_session(tmp_path)
+    session.entered_at = time.time() - 375
+    session.log.begin_match(2)
+    bid = dict(round_no=5, bid=455_330, verified=False)
+    session.log.rounds[5] = dict(bid)
+    opening = Screen("bidding", "", round_no=5, assets=6_000_000, field="标准对局", lot="保险箱")
+    lobby = (Screen("lobby", "", venue="真珠场", assets=6_010_240), [])
+    session.read = AsyncMock(return_value=lobby)
+    session.lobby = AsyncMock(return_value=lobby)
+    session.controls.button = AsyncMock()
+    session.book.close = Mock()
+    observed = AsyncMock(return_value=history(time.time() - 120))
+    monkeypatch.setattr(live, "read_history", observed)
+    monkeypatch.setattr(live.asyncio, "sleep", AsyncMock())
+    if during_reveal:
+        assert await session.next_board(opening, bid, time.monotonic()) is None
+    result = await session.settle(opening)
+    session.close_match(2, 6_020_000, opening, [bid], result, time.monotonic())
+    receipt = session.receipts[-1]
+    assert receipt["history_verified"] and not receipt["won"]
+    assert receipt["reward"] == 10_240 and receipt["cash_change"] == -9_760
+    assert not receipt["rounds"][0]["verified"] and receipt["rounds"][0]["submission_unknown"]
+    observed.assert_awaited_once_with(session.game, confirmed=lobby)
+    session.read.assert_awaited_once()
+    session.controls.button.assert_not_awaited()
+    session.game.tap.assert_not_awaited()
+
+
+async def test_direct_lobby_does_not_reuse_an_earlier_match_bid(tmp_path, monkeypatch):
+    from cloud_nte.game.modules.auction.vision import Screen
+
+    session = supervised_session(tmp_path)
+    session.submitted = True
+    session.entered_at = time.time() - 60
+    session.log.begin_match(2)
+    session.log.rounds[1] = dict(planned=500_000)
+    session.read = AsyncMock(
+        return_value=(Screen("lobby", "", venue="真珠场", assets=6_000_000), [])
+    )
+    observed = AsyncMock()
+    monkeypatch.setattr(live, "read_history", observed)
+    with pytest.raises(TaskError, match="未读到本局结算"):
+        await session.settle(SimpleNamespace(assets=6_000_000))
+    observed.assert_not_awaited()
+
+
 @pytest.mark.parametrize("reason", ["debit", "expired", "venue", "won", "aborted", "tool"])
 async def test_do_not_continue_when_history_can_hide_an_unsettled_action(
     tmp_path, monkeypatch, reason

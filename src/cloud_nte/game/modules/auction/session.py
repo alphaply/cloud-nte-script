@@ -716,6 +716,10 @@ class AuctionSession:
                 scene="dark" if board.field == "天黑了" else "reveal",
                 retries=islice(polls, 5) if bid["verified"] else None,
             )
+            if self.paid and current.phase == "lobby":
+                # A missed reveal is not proof of a loss. Let settle verify history.
+                self.end_panel = current, pair
+                return None
             require(
                 current.phase not in {"blocked", "admission", "withdrawal", "lobby", "venues"},
                 "报价后出现未知页面，停止操作",
@@ -889,8 +893,11 @@ class AuctionSession:
                     self.end_panel = None
                 else:
                     end, pair = await self.read(settling=True)
-                if end.phase == "lobby" and uncertain_cards:
-                    return await self.check_loss_history(opening, end, pair)
+                if end.phase == "lobby":
+                    # submitted is session-wide. Only this lot's sent bids count.
+                    sent = self.paid and any(t.get("bid") for t in self.log.rounds.values())
+                    if uncertain_cards or sent:
+                        return await self.check_loss_history(opening, end, pair)
                 require(
                     end.phase not in {"blocked", "lobby", "admission", "withdrawal", "venues"},
                     "未读到本局结算，停止后续匹配",
