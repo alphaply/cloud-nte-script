@@ -661,3 +661,45 @@ async def test_periodic_scan_ignores_reserve_and_accepts_no_eligible_items(monke
     monkeypatch.setattr(wh, "candidate_tiles", lambda *_: ([], set()))
     assert await wh._cheapest(s, layout, end, 500000, {}, periodic=True) is None
     s.controls.tap.assert_not_awaited()
+
+
+async def test_warehouse_scroll_uses_eight_notches_and_checks_direction(monkeypatch):
+    s = scan_session(())
+    s.game.scroll = AsyncMock()
+    s.controls.leave_card = AsyncMock()
+    page = wh.Page(None, (7, 54), ())
+    moved = wh.Page(None, (26, 73), ())
+    monkeypatch.setattr(wh, "_page", AsyncMock(return_value=moved))
+    assert await wh._scroll(s, page, 1) is moved
+    s.game.scroll.assert_awaited_once_with(
+        960, x=0.94, y=0.52, settle=0.08, hover_settle=0.12, notch_interval=0.055
+    )
+    with pytest.raises(TaskError, match="滚动方向"):
+        await wh._scroll(s, moved, 1)
+
+
+@pytest.mark.parametrize("case", ["ok", "ambiguous", "motion", "different", "flat"])
+def test_seam_diagnostics_preserve_double_checks(case):
+    np = pytest.importorskip("numpy")
+    pytest.importorskip("cv2")
+    grid = np.random.default_rng(73).integers(0, 200, (420, 282, 3), dtype=np.uint8)
+    if case == "ambiguous":
+        grid = np.tile(grid[:28], (15, 1, 1))
+    if case == "flat":
+        grid[:] = 10
+    a = grid[:281]
+    b = grid[120:401]
+    c = grid[123:404] if case == "different" else b.copy()
+    if case == "motion":
+        c[120:] = 0
+    info = {}
+    result = wh.paired_stitch((a, a), (b, c), info)
+    assert bool(result) == (case == "ok")
+    assert len(info["frames"]) == 2
+    if case == "ok":
+        assert all(side["peak"] > 0.99 and side["offset"] == 120 for side in info["frames"])
+        assert np.array_equal(result[0], grid[:401])
+    else:
+        assert info["reason"]
+        if case in ("ambiguous", "flat"):
+            assert all(side["reason"] for side in info["frames"])

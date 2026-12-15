@@ -119,43 +119,70 @@ def selection(pair, end, *, include_red=False):
     return cells[0]
 
 
-def stitch(grid, window):
+def stitch(grid, window, diagnostic=None):
     """Confirm overlap by image content. Scroll position and notch size are not constant."""
     import cv2
     import numpy as np
 
-    if window is None or grid is None:
+    def reject(reason):
+        if diagnostic is not None:
+            diagnostic["reason"] = reason
         return None
+
+    if window is None or grid is None:
+        return reject("缺少网格")
     tail = grid[-281:]
     if window.shape != tail.shape:
-        return None
+        return reject("网格尺寸不符")
     # A uniform black area or a repeated row cannot anchor a seam.
     band = window[5:93, 5:-5]
     if band.std() < 14:
-        return None
+        return reject("重叠区纹理不足")
     scores = cv2.matchTemplate(tail[5:, 5:-5], band, cv2.TM_CCOEFF_NORMED).flatten()
     offset = int(scores.argmax())
-    if scores[offset] < 0.82 or offset < 8:
-        return None
+    if diagnostic is not None:
+        diagnostic.update(
+            offset=offset,
+            peak=round(float(scores[offset]), 5),
+            runner_up=round(
+                float(max(score for i, score in enumerate(scores) if abs(i - offset) > 5)), 5
+            ),
+        )
+    if scores[offset] < 0.82:
+        return reject("峰值不足")
+    if offset < 8:
+        return reject("滚动距离不足")
     if any(score > scores[offset] - 0.06 and abs(i - offset) > 5 for i, score in enumerate(scores)):
-        return None
+        return reject("峰值不唯一")
     return np.concatenate((grid[:-6], window[-offset - 6 :]), axis=0)
 
 
-def paired_stitch(grids, windows):
+def paired_stitch(grids, windows, diagnostics=None):
     """Both views must be stationary, with one common, unambiguous overlap."""
     import cv2
     import numpy as np
 
+    def reject(reason):
+        if diagnostics is not None:
+            diagnostics["reason"] = reason
+        return ()
+
     if len(grids) != 2 or len(windows) != 2 or grids[0].shape != grids[1].shape:
-        return ()
-    joined = tuple(stitch(g, w) for g, w in zip(grids, windows))
-    if any(g is None for g in joined) or abs(len(joined[0]) - len(joined[1])) > 1:
-        return ()
-    for a, b in ((grids[0][-281:], grids[1][-281:]), windows):
+        return reject("双帧网格尺寸不符")
+    sides = [{}, {}] if diagnostics is not None else [None, None]
+    if diagnostics is not None:
+        diagnostics["frames"] = sides
+    joined = tuple(stitch(g, w, side) for g, w, side in zip(grids, windows, sides))
+    if any(g is None for g in joined):
+        return reject("单帧重叠未核实")
+    if abs(len(joined[0]) - len(joined[1])) > 1:
+        return reject("双帧偏移差超过一像素")
+    for label, (a, b) in zip(("前页", "当前页"), ((grids[0][-281:], grids[1][-281:]), windows)):
         scores = cv2.matchTemplate(a, b[3:-3, 3:-3], cv2.TM_CCOEFF_NORMED)
         if scores[3, 3] < 0.93 or cv2.minMaxLoc(scores)[3] != (3, 3):
-            return ()
+            return reject(
+                f"{label}双帧不稳定，中心相关度 {scores[3, 3]:.4f}，峰位 {cv2.minMaxLoc(scores)[3]}"
+            )
     if len(joined[0]) == len(joined[1]):
         return joined
     # Compression can move the peak by a pixel. Require both independent
@@ -168,7 +195,7 @@ def paired_stitch(grids, windows):
     if any(
         abs(offset - int(s.argmax())) > 1 or s[offset] < max(0.82, s.max() - 0.02) for s in scores
     ):
-        return ()
+        return reject("双帧共同偏移未核实")
     return tuple(np.concatenate((g[:-6], w[-offset - 6 :])) for g, w in zip(grids, windows))
 
 

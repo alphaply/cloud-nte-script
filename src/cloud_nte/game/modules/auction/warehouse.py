@@ -27,6 +27,9 @@ ORGANIZE_LABEL = (814, 486, 860, 505)
 ORGANIZE_ICON = (837 / 960, 475 / 540)
 DETAIL_SELL = (0.465, 0.65, 0.075, 0.06)
 COLUMNS, ROWS, PITCH = 10, 60, 28.2
+# Eight notches leave about 161 px in common. Position still comes from the grid.
+SCROLL_DELTA = 8 * 120
+MAX_PAGES = 16
 LABELS = (
     ((0.04, 0.02, 0.12, 0.075), "藏品仓库"),
     ((0.65, 0.02, 0.10, 0.08), "我的资产"),
@@ -297,7 +300,12 @@ def full_layout(grids, marker):
 
 async def _scroll(session, page, direction):
     await session.game.scroll(
-        1320 * direction, x=0.94, y=0.52, settle=0.08, hover_settle=0.12, notch_interval=0.055
+        SCROLL_DELTA * direction,
+        x=0.94,
+        y=0.52,
+        settle=0.08,
+        hover_settle=0.12,
+        notch_interval=0.055,
     )
     await session.controls.leave_card()
     after = await _page(session, scan=True)
@@ -306,18 +314,28 @@ async def _scroll(session, page, direction):
 
 
 async def _top(session, page):
-    for _ in range(12):
+    for _ in range(MAX_PAGES):
         if page.marker[0] <= 9:
             return page
         page = await _scroll(session, page, -1)
     require(False, "未能核实仓库首屏")
 
 
+def _join_page(session, layout, page):
+    diagnostics = {}
+    joined = paired_stitch(layout, page.grids, diagnostics)
+    session.report(
+        f"仓库拼接，帧 {page.counters}，滑块 {page.marker}，{diagnostics.get('reason', '通过')}，匹配 {diagnostics.get('frames')}",
+        warehouse_stitch=diagnostics,
+    )
+    return joined
+
+
 async def _inventory(session, page, *, periodic=False):
     require(page.marker[0] <= 9, "仓库未在首屏，暂停匹配")
     reserve = session.settings.warehouse_min_free
     layout = page.grids
-    for step in range(12):
+    for step in range(MAX_PAGES):
         if directory := getattr(session, "grid_dir", None):
             import cv2
 
@@ -341,7 +359,7 @@ async def _inventory(session, page, *, periodic=False):
             session.report(f"已核实全部仓位，剩余 {least} 至 {most} 格，低于预留 {reserve} 格")
             return layout, page
         page = await _scroll(session, page, 1)
-        joined = paired_stitch(layout, page.grids)
+        joined = _join_page(session, layout, page)
         if not joined and not page.rechecked:
             session.report(
                 f"仓库拼接不一致，帧 {page.counters}，原位 {page.marker} 仅复读一次新双帧"
@@ -349,7 +367,7 @@ async def _inventory(session, page, *, periodic=False):
             fresh = await _page(session, scan=True, retry=False)
             require(fresh.marker == page.marker, f"仓库复读位置变化，帧 {fresh.counters}")
             page = fresh
-            joined = paired_stitch(layout, page.grids)
+            joined = _join_page(session, layout, page)
         require(joined, f"仓库两帧重叠区域不一致，帧 {page.counters}，暂停匹配")
         layout = joined
     require(False, "未核对仓库末页，暂停匹配")
@@ -435,7 +453,7 @@ async def _cheapest(session, layout, page, threshold, cache, *, periodic=False):
             cache[origin] = prior
         else:
             pending[origin] = size, images
-    for _ in range(12):
+    for _ in range(MAX_PAGES):
         offset = _position(layout, page)
         for origin in sorted(pending, key=lambda p: (-p[1], p[0])):
             point = _point(origin, offset)
@@ -460,7 +478,7 @@ async def _cheapest(session, layout, page, threshold, cache, *, periodic=False):
         return None
     require(not pending and candidates, "未核清所有候选或没有低于门槛的红品，暂停匹配")
     price, origin, name = min(candidates)
-    for _ in range(12):
+    for _ in range(MAX_PAGES):
         offset = _position(layout, page)
         point = _point(origin, offset)
         if point:
