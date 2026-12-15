@@ -358,6 +358,63 @@ async def test_lobby_loading_shares_poll_budget(tmp_path, monkeypatch, case):
     session.game.tap.assert_not_awaited()
 
 
+@pytest.mark.parametrize(
+    "case",
+    ["resume", "reset", "missing", "alert", "wallet", "venue", "frozen", "ordinary", "stale"],
+)
+async def test_warehouse_return_passively_waits_for_new_lobby_only(tmp_path, monkeypatch, case):
+    from cloud_nte.game.modules.auction.vision import Sample, Screen
+
+    session = supervised_session(tmp_path)
+    session.controls.last_input = 35276
+    session.controls.last_sample = Sample(35275, 1, "warehouse", [])
+    frozen = (Screen("unknown", ""), [Sample(35277, t, "same", []) for t in (3, 4)], None)
+    lobby = Screen(
+        "lobby",
+        "",
+        venue="其他" if case == "venue" else "真珠场",
+        assets=1 if case == "wallet" else 25087338,
+    )
+    fresh = (lobby, [Sample(35278, 8, "a", []), Sample(35279, 9, "b", [])], None)
+    stream = [frozen] * 4
+    if case in ("reset", "missing", "alert", "stale"):
+        count = {"reset": 35276, "missing": None}.get(case, 35277)
+        hits = [hit("网络异常", 0.5, 0.5)] if case == "alert" else []
+        stream[1] = (
+            Screen("unknown", ""),
+            [Sample(count, 5, "c", hits), Sample(35278, 6, "d", [])],
+            None,
+        )
+        if case == "stale":
+            stream = [frozen, stream[1]]
+            fresh = (lobby, [Sample(35279, 8, "a", []), Sample(35280, 9, "b", [])], None)
+    if case == "frozen":
+        stream.extend([frozen] * 2)
+    read = AsyncMock(side_effect=[*stream, fresh])
+    monkeypatch.setattr(live, "read_pair", read)
+    sleep = AsyncMock()
+    monkeypatch.setattr(live.asyncio, "sleep", sleep)
+    action = session.lobby(venue="真珠场", assets=25087338, warehouse_return=case != "ordinary")
+    if case in ("resume", "stale"):
+        assert await action == fresh[:2]
+        assert session.controls.last_sample == fresh[1][-1]
+    else:
+        with pytest.raises(TaskError, match="倒退|异常提示|资产|未连续推进"):
+            await action
+    expected = {"ordinary": 3, "frozen": 6, "alert": 2, "missing": 2, "reset": 2, "stale": 3}.get(
+        case, 5
+    )
+    assert read.await_count == expected
+    assert sleep.await_count == expected - 1
+    if case != "ordinary":
+        event = session.game.ctx.emit.call_args_list[0].args[0]
+        assert event["details"]["warehouse_frames"] == [35277, 35277]
+        assert event["details"]["frame_floor"] == 35276
+        assert "双帧计数持平" in event["message"]
+    assert session.controls.last_input == 35276
+    session.game.tap.assert_not_awaited()
+
+
 @pytest.mark.parametrize("first,second", [(3, 4), (4, 4)])
 async def test_after_exit_discard_stale_lobby_without_repeating_exit(
     tmp_path, monkeypatch, first, second

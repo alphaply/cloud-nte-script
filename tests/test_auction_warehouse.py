@@ -110,7 +110,9 @@ async def test_gap_no_interaction_with_inventory(monkeypatch):
     ]
     assert session.controls.tap.await_args_list[0].kwargs["settle"] == 3.0
     session.book.reserve_item.assert_not_called()
-    session.lobby.assert_awaited_once_with(venue=lobby.venue, assets=lobby.assets)
+    session.lobby.assert_awaited_once_with(
+        venue=lobby.venue, assets=lobby.assets, warehouse_return=True
+    )
 
 
 def test_only_right_stock_can_receive_a_detail_tap():
@@ -671,7 +673,9 @@ async def test_scan_error_skips_cleanup_and_checks_lobby(monkeypatch):
     monkeypatch.setattr(wh, "_scan_pair", AsyncMock(return_value=([1, 2], warehouse_pair(), False)))
     assert await wh.ensure_space(session, 1, hall, []) == (hall, [])
     session.book.reserve_item.assert_not_called()
-    session.lobby.assert_awaited_once_with(venue=hall.venue, assets=hall.assets)
+    session.lobby.assert_awaited_once_with(
+        venue=hall.venue, assets=hall.assets, warehouse_return=True
+    )
     assert "跳过" in session.report.call_args.args[0]
 
 
@@ -856,6 +860,95 @@ async def test_warehouse_scroll_uses_eight_notches_and_checks_direction(monkeypa
     )
     with pytest.raises(TaskError, match="滚动方向"):
         await wh._scroll(s, moved, 1)
+
+
+@pytest.mark.parametrize(
+    "case", ["resume", "new_static", "frozen", "reset", "missing", "alert", "reverse"]
+)
+async def test_same_scroll_frame_waits_without_replaying(monkeypatch, case):
+    # Batch 18: a prior read-only view, then repeated 35275 at the same marker.
+    old = 35275
+    final = {"reset": old - 1, "missing": None}.get(case, old + 2)
+    counts = [old] * 12 if case == "frozen" else [old, old, old, old, final, old + 3]
+    if case == "new_static":
+        counts[:4] = [old + 1] * 4
+    s = scan_session(counts)
+    frames = [
+        SimpleNamespace(
+            video_frames=count,
+            captured_at=i + 2,
+            data=b"same" if i < 4 or case == "frozen" else bytes([i]),
+        )
+        for i, count in enumerate(counts)
+    ]
+    if case == "alert":
+        s.game.texts.side_effect = [warehouse_pair()[0].hits] * 2 + [[hit("网络异常", 0.5, 0.5)]]
+    s.game.frame.side_effect = frames
+    s.game.scroll = AsyncMock()
+    s.controls.leave_card = AsyncMock()
+    s.controls.last_sample = Sample(old, 1, wh.hashlib.sha256(b"same").hexdigest(), [])
+    s.controls.last_input = 35200
+    page = wh.Page(None, (135, 183), (), (old, old))
+    marker = (117, 165) if case == "reverse" else (154, 202)
+    monkeypatch.setattr(wh, "thumb", lambda f, **kw: page.marker if f.data == b"same" else marker)
+    monkeypatch.setattr(wh, "_picture", lambda f: stock_grid(0))
+    sleep = AsyncMock()
+    monkeypatch.setattr(wh.asyncio, "sleep", sleep)
+    action = wh._scroll(s, page, 1)
+    if case in ("resume", "new_static"):
+        result = await action
+        assert result.marker == marker and result.counters == (35277, 35278)
+        assert sleep.await_count == 2
+    else:
+        with pytest.raises(TaskError, match="等待耗尽|倒退|异常提示|滚动方向"):
+            await action
+        assert sleep.await_count == {"frozen": 5, "alert": 1}.get(case, 2)
+    assert s.report.call_args_list[0].kwargs["warehouse_frames"] == counts[:2]
+    s.game.scroll.assert_awaited_once()
+    s.controls.leave_card.assert_awaited_once()
+    s.controls.tap.assert_not_awaited()
+    s.book.reserve_item.assert_not_called()
+
+
+async def test_scan_discards_mixed_old_and_new_frames_after_freeze(monkeypatch):
+    s = scan_session((10, 10, 10, 11, 12, 13))
+    s.game.frame.side_effect = [
+        SimpleNamespace(video_frames=count, captured_at=i + 1, data=bytes([count]))
+        for i, count in enumerate([10, 10, 10, 11, 12, 13])
+    ]
+    monkeypatch.setattr(wh.asyncio, "sleep", AsyncMock())
+    _, pair, again = await wh._scan_pair(s)
+    assert again and [p.video_frames for p in pair] == [12, 13]
+    assert s.report.call_count == 2
+    s.controls.tap.assert_not_awaited()
+
+
+@pytest.mark.parametrize("exit_check", [True, False])
+async def test_frozen_at_entry_or_before_exit_requires_fresh_page(monkeypatch, exit_check):
+    s = scan_session([10, 10, 10, 10, 11, 12])
+    s.game.frame.side_effect = [
+        SimpleNamespace(
+            video_frames=count, captured_at=i + 1, data=b"old" if count == 10 else bytes([i])
+        )
+        for i, count in enumerate([10, 10, 10, 10, 11, 12])
+    ]
+    monkeypatch.setattr(wh.asyncio, "sleep", AsyncMock())
+    monkeypatch.setattr(wh, "thumb", lambda *a, **kw: (7, 54))
+    monkeypatch.setattr(wh, "_picture", lambda f: stock_grid(0))
+    if exit_check:
+        hall = Screen("lobby", "", venue="真珠场", assets=100)
+        s.lobby = AsyncMock(return_value=(hall, []))
+        monkeypatch.setattr(
+            wh, "_page", AsyncMock(side_effect=TaskError("auction_unconfirmed", "扫描失败"))
+        )
+        assert await wh.ensure_space(s, 1, hall, []) == (hall, [])
+        s.controls.tap.assert_awaited_once_with(917 / 960, 31 / 540, deliberate=True, settle=1.1)
+        s.lobby.assert_awaited_once_with(venue="真珠场", assets=100, warehouse_return=True)
+    else:
+        assert (await wh._page(s, scan=True)).counters == (11, 12)
+        s.controls.tap.assert_not_awaited()
+    assert s.game.frame.await_count == 6
+    s.book.reserve_item.assert_not_called()
 
 
 @pytest.mark.parametrize("case", ["ok", "ambiguous", "motion", "different", "flat"])

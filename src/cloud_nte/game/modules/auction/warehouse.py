@@ -157,6 +157,50 @@ class _UnsafeScan(TaskError):
     """An unsafe video or dialog must not enter the best-effort exit path."""
 
 
+class WarehouseFrameWait:
+    """One bounded, input-free wait per scan or return to the lobby."""
+
+    def __init__(self, session, stage):
+        self.session = session
+        self.stage = stage
+        self.floor = 0
+        self.attempt = 0
+        self.delays = iter((0.4, 0.8, 1.2, 1.2, 1.2))
+
+    def minimum(self):
+        controls = self.session.controls
+        previous = controls.last_sample
+        return max(self.floor, controls.last_input, previous.video_frames if previous else 0)
+
+    def check_lobby(self, pair):
+        first, last = (s.video_frames for s in pair)
+        minimum = self.minimum()
+        require(
+            type(first) is int and type(last) is int and 0 < first <= last and first >= minimum,
+            f"仓库返厅视频帧计数缺失或倒退，帧 {first} → {last}，下限 {minimum}",
+        )
+        require(
+            not any(_unexpected(s.hits) for s in pair), f"仓库返厅出现异常提示，帧 {first} → {last}"
+        )
+
+    async def pause(self, pair, reason):
+        counts = [s.video_frames for s in pair]
+        minimum = self.minimum()
+        message = f"仓库{self.stage}，帧 {counts}，下限 {minimum}，{reason}"
+        delay = next(self.delays, None)
+        if delay is None:
+            raise _UnsafeScan("auction_unconfirmed", f"{message}，视频未连续推进，等待耗尽")
+        self.floor = counts[-1]
+        self.attempt += 1
+        self.session.report(
+            f"{message}，仅被动等帧第 {self.attempt} 次",
+            warehouse_frames=counts,
+            frame_floor=minimum,
+            frame_reason=reason,
+        )
+        await asyncio.sleep(delay)
+
+
 async def _capture(session, *, scan=False, floor=0):
     frames = []
     pair = []
@@ -175,7 +219,7 @@ async def _capture(session, *, scan=False, floor=0):
             reason = None
             if _unexpected(hits):
                 reason = "仓库出现异常提示"
-            elif not count or count < minimum:
+            elif type(count) is not int or count <= 0 or count < minimum:
                 reason = "仓库视频帧计数缺失或倒退"
             if reason:
                 raise _UnsafeScan("auction_unconfirmed", f"{reason}，帧 {minimum} → {count}")
@@ -190,35 +234,51 @@ async def _capture(session, *, scan=False, floor=0):
     return frames, pair
 
 
-async def _scan_pair(session, *, retry=True):
-    floor = 0
+async def _scan_pair(session, *, retry=True, scroll_marker=None):
+    wait = WarehouseFrameWait(session, "滚动后" if scroll_marker else "只读扫描")
+    conflicting = False
     while True:
-        frames, pair = await _capture(session, scan=True, floor=floor)
+        frames, pair = await _capture(session, scan=True, floor=wait.floor)
         counts = tuple(s.video_frames for s in pair)
-        if (
-            counts[0] == counts[1]
-            and pair[0].digest == pair[1].digest
-            and counts[0] > session.controls.last_input
-        ):
+        same = counts[0] == counts[1] and pair[0].digest == pair[1].digest
+        if conflicting and counts[0] <= wait.floor:
+            raise _UnsafeScan("auction_unconfirmed", f"仓库视频帧未越过冲突读数，帧 {counts}")
+        # A frozen pair can describe a new static page, never prove that a
+        # previous input has taken effect. Do not advance the accepted sample.
+        if same and counts[0] == wait.minimum():
+            previous = session.controls.last_sample
+            if (
+                previous
+                and previous.video_frames == counts[0]
+                and previous.digest != pair[0].digest
+            ):
+                raise _UnsafeScan("auction_unconfirmed", f"仓库同帧画面冲突，帧 {counts}")
+            await wait.pause(pair, "视频帧持平，未越过上次输入或采样")
+            continue
+        if same and scroll_marker and thumb(frames[0], warehouse=True) == scroll_marker:
+            await wait.pause(pair, f"视频帧持平且滑块未移动 {scroll_marker}")
+            continue
+        if same:
             try:
                 session.controls.accept_static_scan(pair)
             except TaskError as error:
                 raise _UnsafeScan(error.code, f"{error.message}，帧 {counts}") from error
             session.report(
-                f"仓库静态只读，视频帧持平 {counts}，采样间隔 {pair[1].captured_at - pair[0].captured_at:.3f} 秒，复读 {int(bool(floor))}"
+                f"仓库静态只读，视频帧持平 {counts}，采样间隔 {pair[1].captured_at - pair[0].captured_at:.3f} 秒，复读 {wait.attempt}"
             )
-            return frames, pair, bool(floor)
-        if not session.controls.stalled(pair, floor):
+            return frames, pair, bool(wait.attempt)
+        if not session.controls.stalled(pair, wait.floor):
             try:
                 session.controls.accept(pair)
             except TaskError as error:
                 raise _UnsafeScan(error.code, f"{error.message}，仓库帧 {counts}") from error
-            return frames, pair, bool(floor)
-        if floor or not retry:
+            return frames, pair, bool(wait.attempt)
+        # A pair with conflicting pixels at the same counter only gets
+        # the original single discard. It cannot establish a static page.
+        conflicting = counts[0] == counts[1]
+        if conflicting and (not retry or wait.attempt):
             raise _UnsafeScan("auction_unconfirmed", f"仓库视频帧未推进，帧 {counts}，停止操作")
-        session.report(f"仓库视频帧持平，帧 {counts}，仅复读一次新双帧")
-        floor = counts[-1]
-        await asyncio.sleep(0.4)
+        await wait.pause(pair, "视频帧持平，丢弃本组读数")
 
 
 async def _after_detail_pair(session):
@@ -255,6 +315,7 @@ async def _page(
     check_organize=False,
     retry=True,
     after_detail=False,
+    scroll_marker=None,
 ):
     rechecked = False
     for attempt in range(2 if retry else 1):
@@ -264,7 +325,9 @@ async def _page(
             if after_detail and not attempt:
                 frames, pair, rechecked = await _after_detail_pair(session)
             else:
-                frames, pair, rechecked = await _scan_pair(session, retry=retry and not attempt)
+                frames, pair, rechecked = await _scan_pair(
+                    session, retry=retry and not attempt, scroll_marker=scroll_marker
+                )
         else:
             frames, pair = captured or await _capture(session)
         captured = None
@@ -362,7 +425,7 @@ async def _scroll(session, page, direction):
         notch_interval=0.055,
     )
     await session.controls.leave_card()
-    after = await _page(session, scan=True)
+    after = await _page(session, scan=True, scroll_marker=page.marker)
     require((after.marker[0] - page.marker[0]) * direction > 0, "未核对仓库滚动方向")
     return after
 
@@ -928,7 +991,7 @@ async def ensure_space(session, index, hall, pair, *, inspect_only=False, period
         _, fresh, _ = await _scan_pair(session)
         require(all(_snapshot(s.hits) for s in fresh), "无法确认仓库退出页面")
         await session.controls.tap(917 / 960, 31 / 540, deliberate=True, settle=1.1)
-        return await session.lobby(venue=hall.venue, assets=hall.assets)
+        return await session.lobby(venue=hall.venue, assets=hall.assets, warehouse_return=True)
     expected = None
     cache = {}
     sequence = 0
@@ -1000,7 +1063,7 @@ async def ensure_space(session, index, hall, pair, *, inspect_only=False, period
 
     await session.controls.tap(917 / 960, 31 / 540, deliberate=True, settle=1.1)
     hall, pair = await session.lobby(
-        venue=hall.venue, assets=expected.assets if expected else hall.assets
+        venue=hall.venue, assets=expected.assets if expected else hall.assets, warehouse_return=True
     )
     if pending:
         require(hall.assets == page.totals.assets, "大厅与仓库余额不符，保留待核账")

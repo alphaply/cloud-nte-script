@@ -56,7 +56,7 @@ from cloud_nte.game.modules.auction.vision import (
     modal_only,
     revealed_rivals,
 )
-from cloud_nte.game.modules.auction.warehouse import ensure_space
+from cloud_nte.game.modules.auction.warehouse import WarehouseFrameWait, ensure_space
 from cloud_nte.runtime.browser import TaskError
 
 CONFIRM = (0.55, 0.63, 0.11, 0.06)
@@ -108,7 +108,14 @@ class AuctionSession:
         )
 
     async def read(
-        self, *, keypad=False, settling=False, scene=None, retries=None, fee_preview=False
+        self,
+        *,
+        keypad=False,
+        settling=False,
+        scene=None,
+        retries=None,
+        fee_preview=False,
+        warehouse_wait=None,
     ):
         started = time.monotonic()
         grids = [] if self.grid_dir is not None or self.paid else None
@@ -121,6 +128,9 @@ class AuctionSession:
         pause = 0.4
         while True:
             screen, pair, _ = await read_pair(self.game, keypad=keypad, scene=scene, grids=grids)
+            if warehouse_wait is not None:
+                warehouse_wait.check_lobby(pair)
+                require(screen.phase != "blocked", screen.reason)
             if fee_preview:
                 first, last = (s.video_frames for s in pair)
                 previous = self.controls.last_sample
@@ -144,13 +154,25 @@ class AuctionSession:
             if (
                 scene == "echo"
                 or screen.phase == "blocked"
-                or not self.controls.stalled(pair, discarded)
+                or not self.controls.stalled(
+                    pair, warehouse_wait.floor if warehouse_wait is not None else discarded
+                )
             ):
                 break
             # classify_pair reports duplicate frames as unknown even on a disconnect.
             for sample in pair:
                 panel = classify(sample.hits)
                 require(panel.phase != "blocked", panel.reason)
+            if warehouse_wait is not None:
+                reason = (
+                    "双帧计数持平"
+                    if pair[0].video_frames == pair[1].video_frames
+                    else "首帧与上次输入或采样持平"
+                )
+                await warehouse_wait.pause(pair, reason)
+                if grids is not None:
+                    grids.clear()
+                continue
             if fee_preview:
                 attempt = next(retries, None)
                 require(attempt is not None, f"{counts}，视频未连续推进，停止操作")
@@ -215,13 +237,24 @@ class AuctionSession:
             self.report(f"第 {screen.round_no} 轮 · 仍在竞拍盘面，键盘未打开，剩余约 {left:.0f} 秒")
         return screen, pair
 
-    async def lobby(self, *, venue=None, assets=None, attempts=3, after_exit=False, sale=None):
+    async def lobby(
+        self,
+        *,
+        venue=None,
+        assets=None,
+        attempts=3,
+        after_exit=False,
+        sale=None,
+        warehouse_return=False,
+    ):
         transient = after_exit
         previous_card = None
         credit = 0
         polls = iter(range(attempts))
+        # Stalls share a separate finite allowance only on a warehouse exit.
+        wait = WarehouseFrameWait(self, "返厅") if warehouse_return else None
         for _ in polls:
-            hall, pair = await self.read(retries=polls)
+            hall, pair = await self.read(retries=polls, warehouse_wait=wait)
             if hall.phase == "storage_notice":
                 self.storage_notice = True
                 self.report(hall.reason)
