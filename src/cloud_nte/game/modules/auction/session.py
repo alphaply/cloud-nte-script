@@ -3,7 +3,7 @@
 import asyncio
 import time
 from dataclasses import asdict
-from itertools import count
+from itertools import count, islice
 
 from cloud_nte.game.common.results import complete, skip
 from cloud_nte.game.modules.auction.config import (
@@ -106,10 +106,11 @@ class AuctionSession:
     async def read(self, *, keypad=False, settling=False, scene=None, retries=None):
         started = time.monotonic()
         grids = [] if self.grid_dir is not None or self.paid else None
-        # Lobby retries consume the same poll budget as loading screens.
+        # Passive transitions share their outer poll budget. Settlement is
+        # bounded by the enclosing timeout and six consecutive reads.
         # Other reads keep their single recheck, and amount echoes never retry.
         if retries is None:
-            retries = iter(range(1))
+            retries = iter(range(5 if settling else 1))
         discarded = 0
         pause = 0.4
         while True:
@@ -376,8 +377,9 @@ class AuctionSession:
         await self.controls.button(pair, CONFIRM, "确认", deliberate=self.paid)
         # The matched toast overlays a fully usable-looking lobby. Never match twice.
         await asyncio.sleep(4)
-        for _ in range(30):
-            board, pair = await self.read(scene="board")
+        polls = iter(range(30))
+        for _ in polls:
+            board, pair = await self.read(scene="board", retries=islice(polls, 5))
             if board.phase == "bidding":
                 require(
                     board.round_no == 1
@@ -706,15 +708,26 @@ class AuctionSession:
         previous = None
         echoes = 0
         warning_deadline = min(deadline, time.monotonic() + 7)
-        for attempt in range(45):
-            current, pair = await self.read(scene="dark" if board.field == "天黑了" else "reveal")
+        polls = iter(range(45))
+        for attempt in polls:
+            # After a verified reveal a static scoreboard can last several seconds.
+            # Only wait for fresh frames. Do not reopen the high-bid confirmation.
+            current, pair = await self.read(
+                scene="dark" if board.field == "天黑了" else "reveal",
+                retries=islice(polls, 5) if bid["verified"] else None,
+            )
             require(
                 current.phase not in {"blocked", "admission", "withdrawal", "lobby", "venues"},
                 "报价后出现未知页面，停止操作",
             )
             if current.phase == "bid_warning":
                 turn = self.log.rounds[board.round_no]
-                if self.paid and not turn.get("high_bid_sent") and attempt < 6:
+                if (
+                    self.paid
+                    and not bid["verified"]
+                    and not turn.get("high_bid_sent")
+                    and attempt < 6
+                ):
                     value = current.entered
                     if (
                         board.round_no == bid["round_no"]

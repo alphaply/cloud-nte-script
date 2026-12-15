@@ -224,7 +224,7 @@ async def test_reconsider_instrument_once_after_first_round_intel(tmp_path, monk
 
 
 @pytest.mark.parametrize("resumed", [True, False])
-async def test_settlement_discards_only_one_frozen_pair_and_never_replays_input(
+async def test_settlement_bounds_frozen_pairs_and_never_replays_input(
     tmp_path, monkeypatch, resumed
 ):
     from cloud_nte.game.modules.auction.vision import Sample, Screen
@@ -233,7 +233,7 @@ async def test_settlement_discards_only_one_frozen_pair_and_never_replays_input(
     dead = Sample(1, 1, "same", [])
     frozen = (Screen("unknown", ""), [dead, dead], None)
     good = (Screen("settlement", ""), [Sample(2, 2, "new", []), Sample(3, 3, "recent", [])], None)
-    read = AsyncMock(side_effect=[frozen, good if resumed else frozen])
+    read = AsyncMock(side_effect=[frozen] * 5 + [good if resumed else frozen])
     monkeypatch.setattr(live, "read_pair", read)
     monkeypatch.setattr(live.asyncio, "sleep", AsyncMock())
     if resumed:
@@ -241,8 +241,36 @@ async def test_settlement_discards_only_one_frozen_pair_and_never_replays_input(
     else:
         with pytest.raises(TaskError, match="视频未连续推进"):
             await session.read(settling=True)
-    assert read.await_count == 2
+    assert read.await_count == 6
     assert not session.controls.last_input
+    session.game.tap.assert_not_awaited()
+
+
+@pytest.mark.parametrize("verified", [True, False])
+async def test_static_scoreboard_only_waits_longer_after_verified_bid(
+    tmp_path, monkeypatch, verified
+):
+    from cloud_nte.game.modules.auction.vision import Sample, Screen
+
+    session = supervised_session(tmp_path)
+    board = Screen("bidding", "", round_no=3, field="标准对局")
+    bid = {"round_no": 3, "bid": 682331, "verified": verified}
+    dead = Sample(10, 1, "score", [])
+    frozen = (Screen("unknown", ""), [dead, dead], None)
+    fresh = [Sample(11, 2, "a", []), Sample(12, 3, "b", [])]
+    end = Screen("settlement", "")
+    read = AsyncMock(side_effect=[frozen] * 3 + [(end, fresh, None)])
+    monkeypatch.setattr(live, "read_pair", read)
+    monkeypatch.setattr(live.asyncio, "sleep", AsyncMock())
+    result = session.next_board(board, bid, time.monotonic() + 20)
+    if verified:
+        assert await result is None
+        assert session.end_panel == (end, fresh)
+        assert read.await_count == 4
+    else:
+        with pytest.raises(TaskError, match="视频未连续推进"):
+            await result
+        assert read.await_count == 2
     session.game.tap.assert_not_awaited()
 
 
