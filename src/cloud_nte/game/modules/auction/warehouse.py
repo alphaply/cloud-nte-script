@@ -819,12 +819,17 @@ async def _inspect_group(session, layout, page, pending, cache, expected, thresh
 async def _first_eligible(
     session, layout, page, threshold, cache, *, periodic=False, expected=None
 ):
-    tiles = candidate_tiles(layout)
-    if periodic and (
-        (tiles and not tiles[0]) or (tiles is None and space_range(layout)[0] == ROWS * COLUMNS)
-    ):
+    disputed = set()
+    tiles = candidate_tiles(layout, disputed)
+    require(tiles is not None, "仓库双帧空白或无效，停止出售")
+    if disputed:
+        session.report(
+            f"跳过仅单帧识别的红品候选 {sorted(disputed)}",
+            warehouse_disputed=sorted(disputed),
+        )
+    if periodic and not tiles[0]:
         return None
-    require(tiles and tiles[0], "仓位不足但未明确识别可处理的红品，暂停匹配")
+    require(tiles[0], "仓位不足但未明确识别可处理的红品，暂停匹配")
     origins, blocked = tiles
     blocked = blocked | _keepsake_cells(layout)
     # Only unsellable items are cached. No cache hit can authorize a sale.

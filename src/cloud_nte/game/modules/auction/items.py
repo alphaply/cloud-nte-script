@@ -8,13 +8,21 @@ from cloud_nte.game.modules.auction.templates import TARGETS, read_crop, target_
 from cloud_nte.game.modules.auction.vision import amount
 
 
-def candidate_tiles(grids):
+def candidate_tiles(grids, disputed=None):
     """Use either icon as a veto, but require both red origins before clicking."""
-    if len(grids) != 2 or grids[0].shape != grids[1].shape:
+    if (
+        len(grids) != 2
+        or any(g is None or not g.size or g.ndim != 3 or g.shape[2] != 3 for g in grids)
+        or grids[0].shape != grids[1].shape
+    ):
         return None
-    origins = red_corners(grids[0])
-    if origins is None or origins != red_corners(grids[1]):
+    first, second = map(red_corners, grids)
+    if first is None or second is None:
         return None
+    common = set(first).intersection(second)
+    if disputed is not None:
+        disputed.update(set(first).symmetric_difference(second))
+    origins = tuple(point for point in first if point in common)
     blocked = set()
     for grid in grids:
         for name, x, y in target_icons(grid):

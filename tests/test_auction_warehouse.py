@@ -1443,3 +1443,22 @@ async def test_full_trigger_sells_thirty_even_when_first_sale_meets_reserve(tmp_
     assert summary["pending"] is None
     assert summary["warehouse_sales"]["count"] == 30
     assert summary["warehouse_sales"]["credit"] == 30 * 52000 == session.warehouse_credit
+
+
+async def test_disputed_tile_reported_and_blank_pair_never_authorizes_exit(monkeypatch):
+    np = pytest.importorskip("numpy")
+    from tests.test_auction_items import board
+
+    s = scan_session(())
+    a, b = board(), board()
+    b[85:112, 30:54] = 10
+    page = wh.Page(wh.Stock(100, 90, 80), (7, 54), (a, b))
+    inspect = AsyncMock(return_value=(page, None))
+    monkeypatch.setattr(wh, "_inspect_group", inspect)
+    assert await wh._first_eligible(s, (a, b), page, 700000, {}, periodic=True) is None
+    assert set(inspect.await_args.args[3]) == {(1, 1)}
+    assert s.report.call_args_list[0].kwargs["warehouse_disputed"] == [(1, 3)]
+    with pytest.raises(TaskError, match="空白或无效"):
+        await wh._first_eligible(s, (np.zeros_like(a),) * 2, page, 700000, {}, periodic=True)
+    s.controls.tap.assert_not_awaited()
+    s.book.reserve_item.assert_not_called()

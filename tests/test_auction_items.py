@@ -321,3 +321,21 @@ async def test_sell_nonred_first_on_partial_card(
         assert stats["reds"] == result.details["red_acquired"] == (visible or 0)
     else:
         assert row["red_acquired"] == 0 and row["sale_policy"] == "no_red"
+
+
+@pytest.mark.parametrize("reverse", [False, True])
+def test_candidate_intersection_keeps_vetoes_from_either_frame(monkeypatch, reverse):
+    a, b = board(), board()
+    b[85:112, 30:54] = 10
+    b[143:167, 30:54] = (37, 25, 143)
+    grids = (b, a) if reverse else (a, b)
+    monkeypatch.setattr(
+        items, "target_icons", lambda g: [("永恒之心", 1, 1)] if g is a else [("碧波天垂", 3, 4)]
+    )
+    disputed = set()
+    origins, blocked = items.candidate_tiles(grids, disputed)
+    assert origins == ((1, 1),)
+    assert disputed == {(1, 3), (1, 5)}
+    assert blocked == {(1, 1), (3, 4), (4, 4), (3, 5), (4, 5)}
+    assert items.candidate_tiles((a, None)) is None
+    assert items.candidate_tiles((a[:0], b[:0])) is None
