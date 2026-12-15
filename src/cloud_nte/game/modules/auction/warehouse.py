@@ -104,18 +104,24 @@ def _totals(frame, hits, vision):
     return Stock(*values)
 
 
-def _detail(frame, hits, vision):
+def _detail(frame, hits, vision, diagnostic=None):
     """Double-read the exact red detail, excluding locks, other actions and grey buttons."""
-    if any(
+
+    def reject(field):
+        if diagnostic is not None:
+            diagnostic["rejected"] = field
+        return None
+
+    if _unexpected(hits) or any(
         BLOCKED.search(h.text)
         or re.search("锁|解锁|展柜|上架|取下|移出|取消|确认|批量|已售", h.text)
         for h in hits
     ):
-        return None
+        return reject("异常、锁定或展柜提示")
     if not unique_hit(hits, DETAIL_SELL, "出售", minimum=0.94):
-        return None
+        return reject("出售按钮")
     if any(0.63 < h.y < 0.73 and normalized_text(h.text) != "出售" for h in hits):
-        return None
+        return reject("按钮区域额外文字")
     button, confidence = read_crop(frame, vision, (461, 355, 500, 379))
     image = _picture(frame)
     if (
@@ -124,13 +130,19 @@ def _detail(frame, hits, vision):
         or (image[356:376, 421:453].min(axis=2) > 175).mean() < 0.9
         or (image[356:376, 507:539].min(axis=2) > 175).mean() < 0.9
     ):
-        return None
+        return reject("按钮复读或底色")
     detail = item_detail(frame, vision)
     if not detail or not detail[1]:
-        return None
+        return reject("红品详情、名称或价格")
     name, price = detail
-    if not unique_hit(hits, (0.465, 0.36, 0.16, 0.06), re.escape(name), minimum=0.94):
-        return None
+    region = (0.465, 0.36, 0.16, 0.06)
+    title = unique_hit(hits, region, re.escape(name), minimum=0)
+    if not title:
+        return reject("名称缺失或冲突")
+    if diagnostic is not None:
+        diagnostic.update(name=name, price=price, name_score=title.score)
+    if not unique_hit(hits, region, re.escape(name), minimum=0.94):
+        return reject("名称置信度")
     return name, price
 
 
@@ -399,18 +411,40 @@ def _position(layout, page):
     return a
 
 
-async def _open(session, point):
+async def _open(session, point, *, initial=False):
     await session.controls.tap(*point, settle=0.85)
     frames, pair = await _capture(session)
+    readings = [{}, {}]
     a, b = [
-        await asyncio.to_thread(_detail, f, s.hits, session.game.vision)
-        for f, s in zip(frames, pair)
+        await asyncio.to_thread(_detail, f, s.hits, session.game.vision, diagnostic)
+        for f, s, diagnostic in zip(frames, pair, readings, strict=True)
     ]
-    require(
-        a and a == b and pair[0].digest != pair[1].digest,
-        "未核对单件名称、价值或可出售状态，暂停匹配",
+    distinct = pair[0].digest != pair[1].digest
+    if a and a == b and distinct:
+        return a, pair
+    # The observed name and price may only identify a card to dismiss.
+    # Never pass a low-confidence tuple to the ranking or sale path.
+    skip = (
+        initial
+        and distinct
+        and any(d.get("rejected") == "名称置信度" for d in readings)
+        and all(d.get("rejected") in (None, "名称置信度") for d in readings)
+        and readings[0]["name"] == readings[1]["name"]
+        and readings[0]["price"] == readings[1]["price"]
     )
-    return a, pair
+    counts = [s.video_frames for s in pair]
+    reason = (
+        "初查名称置信度不足，标记不可售" if skip else "未核对单件名称、价值或可出售状态，暂停匹配"
+    )
+    session.report(
+        f"{reason}，帧 {counts}，重复画面 {not distinct}，读数 {readings}",
+        item_readings=readings,
+        item_frames=counts,
+        initial=initial,
+        skipped=skip,
+    )
+    require(skip, reason)
+    return None, pair
 
 
 def eligible(detail, size, threshold):
@@ -473,7 +507,7 @@ async def _cheapest(session, layout, page, threshold, cache, *, periodic=False):
                 continue
             require(_time_left(session), "云游戏剩余时间不足，停止仓库核价")
             size, images = pending.pop(origin)
-            detail, _ = await _open(session, point)
+            detail, _ = await _open(session, point, initial=True)
             cache[origin] = size, images, detail
             await session.controls.tap(0.5, 0.807, settle=0.65)
             page = await _page(session, scan=True)
@@ -484,7 +518,7 @@ async def _cheapest(session, layout, page, threshold, cache, *, periodic=False):
     candidates = [
         (detail[1], origin, detail[0])
         for origin, (size, _, detail) in cache.items()
-        if eligible(detail, size, threshold)
+        if detail is not None and eligible(detail, size, threshold)
     ]
     if periodic and not pending and not candidates:
         return None

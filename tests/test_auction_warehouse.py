@@ -730,3 +730,77 @@ async def test_first_page_motion_only_rechecks_in_place(monkeypatch, case):
     scroll.assert_not_awaited()
     s.controls.tap.assert_not_awaited()
     s.book.reserve_item.assert_not_called()
+
+
+@pytest.mark.parametrize(
+    "case",
+    [
+        "weak",
+        "both",
+        "final",
+        "conflict",
+        "lock",
+        "exhibit",
+        "notice",
+        "button",
+        "price",
+        "duplicate",
+        "missing",
+    ],
+)
+async def test_initial_weak_name_only_can_be_dismissed(monkeypatch, case):
+    np = pytest.importorskip("numpy")
+    pytest.importorskip("cv2")
+    frame = SimpleNamespace(pixels=np.full((540, 960, 3), 211, np.uint8), width=960, height=540)
+    monkeypatch.setattr(wh, "read_crop", lambda *a: ("出售", 0.99))
+    name = "曜目权柄"
+    other = "另一件" if case == "conflict" else name
+    monkeypatch.setattr(
+        wh,
+        "item_detail",
+        Mock(side_effect=[(name, 288888), (other, 288889 if case == "price" else 288888)]),
+    )
+    first = [hit("出售", 0.5, 0.68), hit(name, 0.5, 0.39, 0.902)]
+    second = [hit("出售", 0.5, 0.68), hit(other, 0.5, 0.39, 0.91 if case == "both" else 0.99)]
+    if case in ("lock", "exhibit", "notice"):
+        second.append(
+            hit({"lock": "锁定", "exhibit": "移出展柜", "notice": "重连"}[case], 0.45, 0.42)
+        )
+    if case == "button":
+        second.pop(0)
+    if case == "missing":
+        second.pop()
+    pair = [Sample(1, 1, "a", first), Sample(2, 2, "a" if case == "duplicate" else "b", second)]
+    monkeypatch.setattr(wh, "_capture", AsyncMock(return_value=([frame, frame], pair)))
+    s = scan_session(())
+    s.game.vision = None
+    action = wh._open(s, (0.8, 0.5), initial=case != "final")
+    if case in ("weak", "both"):
+        assert await action == (None, pair)
+    else:
+        with pytest.raises(TaskError, match="未核对单件"):
+            await action
+    assert s.report.call_args.kwargs["item_frames"] == [1, 2]
+    s.controls.tap.assert_awaited_once()
+    s.controls.button.assert_not_awaited()
+    s.book.reserve_item.assert_not_called()
+
+
+async def test_skipped_detail_is_closed_relocated_and_never_ranked(monkeypatch):
+    grid = stock_grid(0)
+    page = wh.Page(None, (7, 54), (grid, grid))
+    s = scan_session(())
+    monkeypatch.setattr(wh, "candidate_tiles", lambda *_: ([(0, 0), (1, 0)], set()))
+    monkeypatch.setattr(wh, "tile_size", lambda *_: (1, 1))
+    position = Mock(return_value=0)
+    monkeypatch.setattr(wh, "_position", position)
+    monkeypatch.setattr(wh, "_page", AsyncMock(return_value=page))
+    good = ("普通红品", 320000)
+    read = AsyncMock(side_effect=[(None, []), (good, [])])
+    monkeypatch.setattr(wh, "_open", read)
+    cache = {}
+    assert await wh._cheapest(s, page.grids, page, 500000, cache) == (wh._point((1, 0), 0), good)
+    assert cache[(0, 0)][2] is None
+    assert all(c.kwargs["initial"] for c in read.await_args_list)
+    assert s.controls.tap.await_count == 2 and position.call_count == 4
+    s.book.reserve_item.assert_not_called()
