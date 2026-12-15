@@ -9,6 +9,7 @@ import pytest
 from cloud_nte.game.modules.auction import warehouse as wh
 from cloud_nte.game.modules.auction.analytics import account_analysis
 from cloud_nte.game.modules.auction.config import AuctionConfig
+from cloud_nte.game.modules.auction.controls import Controls
 from cloud_nte.game.modules.auction.ledger import SessionBook
 from cloud_nte.game.modules.auction.vision import Sample, Screen
 from cloud_nte.runtime.browser import TaskError
@@ -445,6 +446,7 @@ def warehouse_pair():
 async def test_scan_needs_only_title_assets_and_one_sort_label(monkeypatch, label, score, ok):
     s = SimpleNamespace(game=SimpleNamespace(vision=None))
     monkeypatch.setattr(wh, "_capture", AsyncMock(return_value=([1, 2], warehouse_pair())))
+    monkeypatch.setattr(wh, "_scan_pair", AsyncMock(return_value=([1, 2], warehouse_pair(), False)))
     monkeypatch.setattr(wh, "thumb", lambda *args, **kwargs: (7, 54))
     monkeypatch.setattr(wh, "_picture", lambda *_: stock_grid(0))
     crop = Mock(return_value=(label, score))
@@ -484,7 +486,7 @@ async def test_scan_error_skips_cleanup_and_checks_lobby(monkeypatch):
     monkeypatch.setattr(
         wh, "_page", AsyncMock(side_effect=TaskError("auction_unconfirmed", "扫描失败"))
     )
-    monkeypatch.setattr(wh, "_capture", AsyncMock(return_value=([1, 2], warehouse_pair())))
+    monkeypatch.setattr(wh, "_scan_pair", AsyncMock(return_value=([1, 2], warehouse_pair(), False)))
     assert await wh.ensure_space(session, 1, hall, []) == (hall, [])
     session.book.reserve_item.assert_not_called()
     session.lobby.assert_awaited_once_with(venue=hall.venue, assets=hall.assets)
@@ -516,3 +518,103 @@ async def test_warehouse_cache_only_reuses_unchanged_two_frame_tiles(monkeypatch
         items[-1],
     )
     assert inspect.await_count == 5
+
+
+def scan_session(counts, notice=None):
+    frames = [
+        SimpleNamespace(video_frames=count, captured_at=i + 1, data=bytes([i]))
+        for i, count in enumerate(counts)
+    ]
+    hits = [warehouse_pair()[0].hits for _ in counts]
+    if notice:
+        hits[0].append(hit(notice, 0.5, 0.5))
+    game = SimpleNamespace(frame=AsyncMock(side_effect=frames), texts=AsyncMock(side_effect=hits))
+    controls = Controls(game)
+    controls.last_input = 10
+    controls.tap = AsyncMock()
+    controls.button = AsyncMock()
+    return SimpleNamespace(
+        game=game, controls=controls, report=Mock(), settings=enabled(), book=Mock()
+    )
+
+
+@pytest.mark.parametrize("counts", [(10, 11, 12, 13), (11, 11, 12, 13)])
+async def test_scan_equal_counter_discards_one_pair(monkeypatch, counts):
+    monkeypatch.setattr(wh.asyncio, "sleep", AsyncMock())
+    s = scan_session(counts)
+    _, pair, again = await wh._scan_pair(s)
+    assert again and [p.video_frames for p in pair] == [12, 13]
+    assert s.controls.last_sample is pair[-1]
+    s.controls.tap.assert_not_awaited()
+    assert "持平" in s.report.call_args.args[0]
+
+
+@pytest.mark.parametrize(
+    "counts,notice,n",
+    [
+        ((None, 12), None, 1),
+        ((9, 11), None, 1),
+        ((11, 10), None, 2),
+        ((11, 11, 10, 12), None, 3),
+        ((11, 11, 11, 13), None, 4),
+        ((11, 11, 12, 12), None, 4),
+        ((11, 11), "确认出售", 1),
+        ((11, 12), "网络断开", 1),
+    ],
+)
+async def test_scan_unsafe_video_or_dialog_does_not_attempt_exit(monkeypatch, counts, notice, n):
+    monkeypatch.setattr(wh.asyncio, "sleep", AsyncMock())
+    s = scan_session(counts, notice)
+    with pytest.raises(TaskError, match="视频帧|异常提示"):
+        await wh.ensure_space(s, 1, Screen("lobby", "", venue="真珠场", assets=100), [])
+    assert s.game.frame.await_count == n
+    s.controls.tap.assert_not_awaited()
+    s.book.reserve_item.assert_not_called()
+
+
+async def test_exit_recheck_never_replays_sort_or_warehouse_entry(monkeypatch):
+    monkeypatch.setattr(wh.asyncio, "sleep", AsyncMock())
+    monkeypatch.setattr(
+        wh, "_page", AsyncMock(side_effect=TaskError("auction_unconfirmed", "滚动位置不明"))
+    )
+    s = scan_session((11, 11, 12, 13))
+    hall = Screen("lobby", "", venue="真珠场", assets=100)
+    s.lobby = AsyncMock(return_value=(hall, []))
+    assert await wh.ensure_space(s, 1, hall, []) == (hall, [])
+    s.controls.button.assert_awaited_once()
+    s.controls.tap.assert_awaited_once_with(917 / 960, 31 / 540, deliberate=True, settle=1.1)
+    s.book.reserve_item.assert_not_called()
+
+
+async def test_transaction_capture_never_retries_stalled_video():
+    s = scan_session((11, 11, 12, 13))
+    with pytest.raises(TaskError, match="未连续推进"):
+        await wh._capture(s)
+    assert s.game.frame.await_count == 2
+
+
+@pytest.mark.parametrize("case", ["ok", "moved", "bad", "used"])
+async def test_stitch_rechecks_only_same_position_once(monkeypatch, case):
+    layout = (stock_grid(45),) * 2
+    start = wh.Page(None, (7, 54), tuple(g[:281] for g in layout))
+    end = wh.Page(None, (226, 274), tuple(g[-281:] for g in layout), (11, 12), case == "used")
+    fresh = wh.Page(None, (225, 273) if case == "moved" else end.marker, end.grids, (13, 14))
+    s = scan_session(())
+    scroll = AsyncMock(return_value=end)
+    reread = AsyncMock(return_value=fresh)
+    stitch = Mock(side_effect=[(), layout if case == "ok" else ()])
+    monkeypatch.setattr(wh, "_scroll", scroll)
+    monkeypatch.setattr(wh, "_page", reread)
+    monkeypatch.setattr(wh, "paired_stitch", stitch)
+    if case == "ok":
+        assert await wh._inventory(s, start) == (None, fresh)
+    else:
+        with pytest.raises(TaskError, match="重叠区域|位置变化"):
+            await wh._inventory(s, start)
+    scroll.assert_awaited_once_with(s, start, 1)
+    if case == "used":
+        reread.assert_not_awaited()
+    else:
+        reread.assert_awaited_once_with(s, scan=True, retry=False)
+    assert stitch.call_count == (1 if case in ("moved", "used") else 2)
+    s.controls.tap.assert_not_awaited()

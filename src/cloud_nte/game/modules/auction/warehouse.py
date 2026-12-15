@@ -54,6 +54,8 @@ class Page:
     totals: Stock | None
     marker: tuple[int, int]
     grids: tuple
+    counters: tuple = ()
+    rechecked: bool = False
 
 
 def _picture(frame):
@@ -66,12 +68,16 @@ def _picture(frame):
     return cv2.resize(frame.pixels, (960, 540), interpolation=cv2.INTER_AREA)
 
 
-def _snapshot(hits):
-    if any(
+def _unexpected(hits):
+    return any(
         BLOCKED.search(h.text) or re.search("确认|取消|获得物品|离线|重连", h.text) for h in hits
-    ):
-        return False
-    return all(unique_hit(hits, region, label) for region, label in LABELS[:2])
+    )
+
+
+def _snapshot(hits):
+    return not _unexpected(hits) and all(
+        unique_hit(hits, region, label) for region, label in LABELS[:2]
+    )
 
 
 def _totals(frame, hits, vision):
@@ -125,28 +131,76 @@ def _detail(frame, hits, vision):
     return name, price
 
 
-async def _capture(session):
+class _UnsafeScan(TaskError):
+    """An unsafe video or dialog must not enter the best-effort exit path."""
+
+
+async def _capture(session, *, scan=False, floor=0):
     frames = []
     pair = []
     for _ in range(2):
         frame = await session.game.frame(fresh=True)
         hits = await session.game.texts()
         await stop_if_account_in_use(session.game, hits)
+        if scan:
+            count = frame.video_frames
+            previous = session.controls.last_sample
+            minimum = max(
+                floor, session.controls.last_input, previous.video_frames if previous else 0
+            )
+            if frames:
+                minimum = frames[0].video_frames
+            reason = None
+            if _unexpected(hits):
+                reason = "仓库出现异常提示"
+            elif not count or count < minimum:
+                reason = "仓库视频帧计数缺失或倒退"
+            if reason:
+                raise _UnsafeScan("auction_unconfirmed", f"{reason}，帧 {minimum} → {count}")
         frames.append(frame)
         pair.append(
             Sample(
                 frame.video_frames, frame.captured_at, hashlib.sha256(frame.data).hexdigest(), hits
             )
         )
-    session.controls.accept(pair)
+    if not scan:
+        session.controls.accept(pair)
     return frames, pair
 
 
-async def _page(session, expected=None, captured=None, *, scan=False, check_organize=False):
-    for _ in range(2):
-        frames, pair = captured or await _capture(session)
+async def _scan_pair(session, *, retry=True):
+    floor = 0
+    while True:
+        frames, pair = await _capture(session, scan=True, floor=floor)
+        counts = tuple(s.video_frames for s in pair)
+        if not session.controls.stalled(pair, floor):
+            try:
+                session.controls.accept(pair)
+            except TaskError as error:
+                raise _UnsafeScan(error.code, f"{error.message}，仓库帧 {counts}") from error
+            return frames, pair, bool(floor)
+        if floor or not retry:
+            raise _UnsafeScan("auction_unconfirmed", f"仓库视频帧未推进，帧 {counts}，停止操作")
+        session.report(f"仓库视频帧持平，帧 {counts}，仅复读一次新双帧")
+        floor = counts[-1]
+        await asyncio.sleep(0.4)
+
+
+async def _page(
+    session, expected=None, captured=None, *, scan=False, check_organize=False, retry=True
+):
+    rechecked = False
+    for attempt in range(2 if retry else 1):
+        if scan:
+            if rechecked:
+                break
+            frames, pair, rechecked = await _scan_pair(session, retry=retry and not attempt)
+        else:
+            frames, pair = captured or await _capture(session)
         captured = None
         if not all(_snapshot(s.hits) for s in pair):
+            if scan:
+                reason = "页面标题或资产标签缺失"
             continue
         totals = None
         if not scan:
@@ -160,6 +214,8 @@ async def _page(session, expected=None, captured=None, *, scan=False, check_orga
                 continue
             totals = a
         marks = [thumb(f, warehouse=True) for f in frames]
+        if scan:
+            reason = f"滑块 {marks}，画面重复 {pair[0].digest == pair[1].digest}"
         if marks[0] and marks[0] == marks[1] and pair[0].digest != pair[1].digest:
             if check_organize:
                 label, score = await asyncio.to_thread(
@@ -167,11 +223,16 @@ async def _page(session, expected=None, captured=None, *, scan=False, check_orga
                 )
                 require(normalized_text(label) == "一键整理" and score >= 0.82, "未确认一键整理")
             return Page(
-                totals, marks[0], tuple(_picture(f)[132:413, 632:914].copy() for f in frames)
+                totals,
+                marks[0],
+                tuple(_picture(f)[132:413, 632:914].copy() for f in frames),
+                tuple(s.video_frames for s in pair),
+                rechecked or bool(attempt),
             )
-    require(
-        False, "未核实仓库页面或滚动位置" if scan else "未核实仓库金额、展柜或滚动位置，暂停匹配"
-    )
+    if scan:
+        counts = tuple(s.video_frames for s in pair)
+        require(False, f"未核实仓库页面或滚动位置，帧 {counts}，{reason}")
+    require(False, "未核实仓库金额、展柜或滚动位置，暂停匹配")
 
 
 def _cells(grid):
@@ -264,8 +325,17 @@ async def _inventory(session, page):
             session.report(f"已核实全部仓位，剩余 {least} 至 {most} 格，低于预留 {reserve} 格")
             return layout, page
         page = await _scroll(session, page, 1)
-        layout = paired_stitch(layout, page.grids)
-        require(layout, "仓库两帧重叠区域不一致，暂停匹配")
+        joined = paired_stitch(layout, page.grids)
+        if not joined and not page.rechecked:
+            session.report(
+                f"仓库拼接不一致，帧 {page.counters}，原位 {page.marker} 仅复读一次新双帧"
+            )
+            fresh = await _page(session, scan=True, retry=False)
+            require(fresh.marker == page.marker, f"仓库复读位置变化，帧 {fresh.counters}")
+            page = fresh
+            joined = paired_stitch(layout, page.grids)
+        require(joined, f"仓库两帧重叠区域不一致，帧 {page.counters}，暂停匹配")
+        layout = joined
     require(False, "未核对仓库末页，暂停匹配")
 
 
@@ -465,11 +535,11 @@ async def ensure_space(session, index, hall, pair, *, inspect_only=False):
             page = await _page(session, scan=True)
         layout, page = await _inventory(session, await _top(session, page))
     except TaskError as error:
-        if error.code != "auction_unconfirmed":
+        if error.code != "auction_unconfirmed" or isinstance(error, _UnsafeScan):
             raise
         session.report(f"仓位扫描警告，跳过本次清理。{error.message}")
         # Never close an unknown panel or act on stale coordinates.
-        _, fresh = await _capture(session)
+        _, fresh, _ = await _scan_pair(session)
         require(all(_snapshot(s.hits) for s in fresh), "无法确认仓库退出页面")
         await session.controls.tap(917 / 960, 31 / 540, deliberate=True, settle=1.1)
         return await session.lobby(venue=hall.venue, assets=hall.assets)
