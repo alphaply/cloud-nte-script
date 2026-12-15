@@ -214,15 +214,50 @@ async def _scan_pair(session, *, retry=True):
         await asyncio.sleep(0.4)
 
 
+async def _after_detail_pair(session):
+    """Wait only for missing home labels after the single dismissal click."""
+    for attempt in range(3):
+        frames, pair, rechecked = await _scan_pair(session, retry=not attempt)
+        labels = []
+        for sample in pair:
+            require(not _unexpected(sample.hits), "关闭详情后仓库出现异常提示")
+            labels.append(
+                {
+                    "frame": sample.video_frames,
+                    "missing": [
+                        label
+                        for region, label in LABELS[:2]
+                        if not unique_hit(sample.hits, region, label)
+                    ],
+                }
+            )
+        if not any(item["missing"] for item in labels):
+            return frames, pair, rechecked or bool(attempt)
+        reason = f"关闭详情后仓库标签缺读，{labels}"
+        require(attempt < 2, f"{reason}，原位复读耗尽")
+        session.report(f"{reason}，原位被动复读第 {attempt + 1} 次", warehouse_labels=labels)
+        await asyncio.sleep(0.6)
+
+
 async def _page(
-    session, expected=None, captured=None, *, scan=False, check_organize=False, retry=True
+    session,
+    expected=None,
+    captured=None,
+    *,
+    scan=False,
+    check_organize=False,
+    retry=True,
+    after_detail=False,
 ):
     rechecked = False
     for attempt in range(2 if retry else 1):
         if scan:
             if rechecked:
                 break
-            frames, pair, rechecked = await _scan_pair(session, retry=retry and not attempt)
+            if after_detail and not attempt:
+                frames, pair, rechecked = await _after_detail_pair(session)
+            else:
+                frames, pair, rechecked = await _scan_pair(session, retry=retry and not attempt)
         else:
             frames, pair = captured or await _capture(session)
         captured = None
@@ -563,8 +598,8 @@ async def _cheapest(session, layout, page, threshold, cache, *, periodic=False, 
                 continue
             detail, _ = result
             cache[origin] = size, images, detail
-            await session.controls.tap(0.5, 0.807, settle=0.65)
-            page = await _page(session, scan=True)
+            await session.controls.tap(0.5, 0.807, deliberate=True, settle=1.25)
+            page = await _page(session, scan=True, after_detail=True)
             require(_position(layout, page) == offset, "查看单品后仓库位置变化")
         if not pending or page.marker[0] <= 9:
             break

@@ -803,6 +803,10 @@ async def test_skipped_detail_is_closed_relocated_and_never_ranked(monkeypatch):
     assert cache[(0, 0)][2] is None
     assert all(c.kwargs["initial"] for c in read.await_args_list)
     assert s.controls.tap.await_count == 2 and position.call_count == 4
+    assert all(
+        call.args == (0.5, 0.807) and call.kwargs == {"deliberate": True, "settle": 1.25}
+        for call in s.controls.tap.await_args_list
+    )
     s.book.reserve_item.assert_not_called()
 
 
@@ -858,4 +862,39 @@ async def test_missed_initial_open_never_clicks_twice(monkeypatch, case):
         assert s.controls.tap.await_args.kwargs == {"deliberate": True, "settle": 1.25}
     s.controls.tap.assert_awaited_once()
     s.controls.button.assert_not_awaited()
+    s.book.reserve_item.assert_not_called()
+
+
+@pytest.mark.parametrize(
+    "case,reads",
+    [("normal", 1), ("one", 2), ("two", 3), ("missing", 3), ("alert", 1), ("slider", 2)],
+)
+async def test_detail_return_waits_for_labels_without_extra_clicks(monkeypatch, case, reads):
+    s = scan_session(())
+    samples = []
+    for i in range(3):
+        pair = warehouse_pair()
+        if case == "alert":
+            pair[1].hits.append(hit("网络异常", 0.5, 0.5))
+        if case == "missing" or case == "one" and i == 0 or case == "two" and i < 2:
+            pair[i % 2].hits.pop(i % 2)
+        samples.append(([1, 2], pair, False))
+    read = AsyncMock(side_effect=samples)
+    wait = AsyncMock()
+    monkeypatch.setattr(wh, "_scan_pair", read)
+    monkeypatch.setattr(wh.asyncio, "sleep", wait)
+    monkeypatch.setattr(wh, "thumb", lambda f, **kwargs: (7 + f if case == "slider" else 7, 54))
+    monkeypatch.setattr(wh, "_picture", lambda *_: stock_grid(0))
+    action = wh._page(s, scan=True, after_detail=True)
+    if case in ("missing", "alert", "slider"):
+        with pytest.raises(TaskError, match="复读耗尽|异常提示|滚动位置"):
+            await action
+    else:
+        assert (await action).marker == (7, 54)
+    assert read.await_count == reads
+    assert wait.await_count == (0 if case == "slider" else reads - 1)
+    assert all(call.args == (0.6,) for call in wait.await_args_list)
+    if wait.await_count:
+        assert s.report.call_args_list[0].kwargs["warehouse_labels"][0]["missing"] == ["藏品仓库"]
+    s.controls.tap.assert_not_awaited()
     s.book.reserve_item.assert_not_called()
