@@ -163,3 +163,39 @@ class OverworldPeriod(Base):
     game_uid: Mapped[str] = mapped_column(String(64), primary_key=True)
     period: Mapped[str] = mapped_column(String(20), primary_key=True)
     progress: Mapped[dict] = mapped_column(JSON, default=dict)
+
+
+class TaygedoAccount(Base):
+    __tablename__ = "taygedo_accounts"
+    id: Mapped[str] = mapped_column(String(32), primary_key=True, default=uid)
+    name: Mapped[str] = mapped_column(String(80))
+    note: Mapped[str] = mapped_column(String(200), default="")
+    phone: Mapped[str] = mapped_column(String(16), default="")
+    credentials: Mapped[str] = mapped_column(Text, default="")
+    device: Mapped[dict] = mapped_column(JSON)
+    auth_status: Mapped[str] = mapped_column(String(16), default="unknown")
+    tasks: Mapped[dict] = mapped_column(JSON)
+    enabled: Mapped[bool] = mapped_column(Boolean, default=False)
+    daily_time: Mapped[str] = mapped_column(String(5), default="09:00")
+    scheduled_day: Mapped[str] = mapped_column(String(10), default="")
+    result_day: Mapped[str] = mapped_column(String(10), default="")
+    results: Mapped[dict] = mapped_column(JSON, default=dict)
+    last_results: Mapped[dict] = mapped_column(JSON, default=dict)
+    last_status: Mapped[str] = mapped_column(String(16), default="")
+    last_run_at: Mapped[float | None] = mapped_column(Float)
+    created_at: Mapped[float] = mapped_column(Float, default=time.time)
+
+
+class TaygedoCheckinLog(Base):
+    __tablename__ = "taygedo_checkin_logs"
+    id: Mapped[str] = mapped_column(String(32), primary_key=True, default=uid)
+    taygedo_account_id: Mapped[str] = mapped_column(
+        String(32), ForeignKey("taygedo_accounts.id", ondelete="CASCADE")
+    )
+    source: Mapped[str] = mapped_column(String(16))
+    day: Mapped[str] = mapped_column(String(10))
+    status: Mapped[str] = mapped_column(String(16))
+    details: Mapped[dict] = mapped_column(JSON)
+    error: Mapped[str] = mapped_column(Text, default="")
+    started_at: Mapped[float] = mapped_column(Float)
+    finished_at: Mapped[float] = mapped_column(Float)

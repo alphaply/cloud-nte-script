@@ -61,3 +61,43 @@ export function normalizedPoint(rect: {left:number;top:number;width:number;heigh
 export function browserPoint(point: {x:number;y:number}, region: {x:number;y:number;width:number;height:number}, viewport: {width:number;height:number}) {
   return {x:(region.x+point.x*region.width)/viewport.width,y:(region.y+point.y*region.height)/viewport.height}
 }
+
+export const taygedoTasks = {
+  app_signin: 'APP 签到', game_signin: '异环签到', coin_tasks: '金币任务', cloud_duration: '云时长',
+}
+export type TaygedoTask = keyof typeof taygedoTasks
+export type TaygedoConfig = {
+  name: string
+  note: string
+  enabled: boolean
+  daily_time: string
+  tasks: Record<TaygedoTask, boolean>
+}
+type TaygedoResults = Partial<Record<TaygedoTask, {status: string, message: string}>>
+export type TaygedoAccount = TaygedoConfig & {
+  id: string
+  phone: string
+  auth_status: 'ready' | 'unknown' | 'required'
+  last_status: string
+  today_status: string
+  today: TaygedoResults
+  last_run_at: number | null
+  next_run_at: number | null
+}
+export type TaygedoLog = {
+  id: string
+  source: string
+  started_at: number
+  status: string
+  details: TaygedoResults
+  error: string
+}
+export function taygedoConfig(row?: TaygedoAccount): TaygedoConfig {
+  return {
+    name: row?.name ?? '', note: row?.note ?? '', enabled: row?.enabled ?? true,
+    daily_time: row?.daily_time ?? '09:00',
+    tasks: row ? { ...row.tasks } : {
+      app_signin: true, game_signin: true, coin_tasks: false, cloud_duration: true,
+    },
+  }
+}

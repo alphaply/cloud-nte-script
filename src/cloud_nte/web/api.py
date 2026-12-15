@@ -63,6 +63,7 @@ from cloud_nte.web.run_history import (
 )
 from cloud_nte.web.sharing import SHARED_TASKS, account_scope, authorized, install_sharing
 from cloud_nte.web.system_settings import install_system_routes, read_execution
+from cloud_nte.web.taygedo import router as taygedo_router
 
 
 def create_app(settings: Settings | None = None, worker_target=None) -> FastAPI:
@@ -124,6 +125,7 @@ def create_app(settings: Settings | None = None, worker_target=None) -> FastAPI:
     install_run_file_routes(app)
     install_history_routes(app)
     install_sharing(app)
+    app.include_router(taygedo_router)
     from cloud_nte.web.cloud_management import install_cloud_routes
 
     install_cloud_routes(app)

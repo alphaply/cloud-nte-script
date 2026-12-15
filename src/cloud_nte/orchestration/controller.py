@@ -28,6 +28,7 @@ from cloud_nte.orchestration.progress import recover_progress
 from cloud_nte.orchestration.recording_cleanup import expire_inspection_recordings
 from cloud_nte.orchestration.tasks import TASKS, validate_task
 from cloud_nte.orchestration.worker import worker_main
+from cloud_nte.taygedo.service import Service as TaygedoService
 from cloud_nte.web.cloud_queue import QUEUE_EVENT
 
 ACTIVE = ("queued", "running")
@@ -78,6 +79,7 @@ class Controller:
     def __init__(self, settings, sessions, target=worker_main):
         self.settings, self.sessions, self.target = settings, sessions, target
         self.scheduler = AsyncIOScheduler(timezone=settings.timezone)
+        self.taygedo = TaygedoService(sessions, settings.data_dir)
         self.workers = {}
         self.tick_lock = asyncio.Lock()
         self.maintenance_lock = asyncio.Lock()
@@ -170,6 +172,8 @@ class Controller:
             misfire_grace_time=10,
         )
         self.scheduler.add_job(dispatch_notifications, "interval", args=[self.sessions], seconds=2,
+                               max_instances=1, coalesce=True)
+        self.scheduler.add_job(self.taygedo.tick, "interval", seconds=30, id="taygedo",
                                max_instances=1, coalesce=True)
         self.scheduler.start()
 

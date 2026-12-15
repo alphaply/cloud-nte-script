@@ -31,6 +31,7 @@ import { guides } from './guides'
 import { dashboardReads, pollDue, type UpdatedAt } from './dashboardPolling'
 import { fallbackStaminaIcon, staminaIconUrl, type CatalogEntry } from './staminaIcons'
 
+const TaygedoPanel = defineAsyncComponent(() => import('./TaygedoPanel.vue'))
 const WeekPlanner = defineAsyncComponent(() => import('./WeekPlanner.vue'))
 const message = useMessage(), dialog = useDialog()
 const authenticated = ref(false), booting = ref(true), token = ref(''), busy = ref(false)
@@ -562,6 +563,7 @@ onBeforeUnmount(() => {
               </div>
             </article>
           </div>
+          <TaygedoPanel v-if="!shareId" />
           <AccountShare v-if="shareTarget && !shareId" :account-id="shareTarget.id" :name="shareTarget.name" @close="shareTarget = null"/>
           <NModal :show="!!notifyAccount" preset="card" class="account-notice-modal" :title="'通知设置 · ' + (notifyAccount?.name || '')" @update:show="v => { if (!v) notifyAccount = undefined }">
             <NotificationSettings v-if="notifyAccount" :key="notifyAccount.id" :account-id="notifyAccount.id" :account-name="notifyAccount.name"/>
