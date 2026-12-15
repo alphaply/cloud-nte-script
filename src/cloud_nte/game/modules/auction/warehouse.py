@@ -4,6 +4,8 @@ import asyncio
 import hashlib
 import re
 from dataclasses import dataclass, replace
+from functools import lru_cache
+from pathlib import Path
 
 from cloud_nte.game.common.account_guard import stop_if_account_in_use
 from cloud_nte.game.common.visual import normalized_text
@@ -27,6 +29,12 @@ ORGANIZE_LABEL = (814, 486, 860, 505)
 ORGANIZE_ICON = (837 / 960, 475 / 540)
 DETAIL_SELL = (0.465, 0.65, 0.075, 0.06)
 COLUMNS, ROWS, PITCH = 10, 60, 28.2
+# Warehouse-only vetoes. These do not affect bidding or settlement.
+KEEPSAKES = {
+    "古旧手提箱": ("suitcase.png", 3, 2, 577777),
+    "烟云盏": ("bowl.png", 1, 1, 500000),
+}
+PROTECTED = (*TARGETS, *KEEPSAKES)
 # Eight notches leave about 161 px in common. Position still comes from the grid.
 SCROLL_DELTA = 8 * 120
 MAX_PAGES = 16
@@ -503,7 +511,8 @@ async def _read_details(session, frames, pair):
     return a, b, readings
 
 
-async def _open(session, point, *, initial=False, page=None, layout=None, expected=None):
+async def _inspect_card(session, point=None, *, page=None, layout=None, expected=None):
+    initial = point is not None
     if initial:
         marker = page.marker if page else None
         session.report(
@@ -512,8 +521,6 @@ async def _open(session, point, *, initial=False, page=None, layout=None, expect
             warehouse_marker=marker,
         )
         await session.controls.tap(*point, deliberate=True, settle=1.25)
-    else:
-        await session.controls.tap(*point, settle=0.85)
     frames, pair = await _capture(session)
     if initial and page and all(_snapshot(sample.hits) for sample in pair):
         home = await _unchanged_home(session, (frames, pair), page, layout, expected)
@@ -527,7 +534,7 @@ async def _open(session, point, *, initial=False, page=None, layout=None, expect
         and distinct
         and a is None
         and b
-        and not any(name in b[0] for name in TARGETS)
+        and not any(name in b[0] for name in PROTECTED)
         and await asyncio.to_thread(
             _opening_home, frames[0], pair[0].hits, session.game.vision, page, expected
         )
@@ -555,7 +562,7 @@ async def _open(session, point, *, initial=False, page=None, layout=None, expect
     if a and a == b and distinct:
         return a, pair
     # The observed name and price may only identify a card to dismiss.
-    # Never pass a low-confidence tuple to the ranking or sale path.
+    # Never pass a low-confidence tuple to the sale path.
     skip = (
         initial
         and distinct
@@ -581,7 +588,47 @@ async def _open(session, point, *, initial=False, page=None, layout=None, expect
 
 def eligible(detail, size, threshold):
     name, price = detail
-    return bool(name) and not any(t in name for t in TARGETS) and low_price(price, threshold, size)
+    return (
+        bool(name)
+        and not any(t in name for t in PROTECTED)
+        and not any((size, price) == ((w, h), value) for _, w, h, value in KEEPSAKES.values())
+        and low_price(price, threshold, size)
+    )
+
+
+@lru_cache(maxsize=1)
+def _keepsake_templates():
+    import cv2
+
+    result = {}
+    for name, (filename, width, height, _) in KEEPSAKES.items():
+        icon = cv2.imread(str(Path(__file__).with_name(filename)), cv2.IMREAD_GRAYSCALE)
+        require(
+            icon is not None
+            and icon.shape == (height * 28 - 8, width * 28 - 8)
+            and icon.std() >= 18,
+            f"仓库保护模板缺失或异常，停止出售 {name}",
+        )
+        result[name] = icon
+    return result
+
+
+def _keepsake_cells(layout):
+    """Veto the full footprint in either frame, independent of red seams and inferred size."""
+    import cv2
+    import numpy as np
+
+    blocked = set()
+    for grid in layout:
+        gray = cv2.cvtColor(grid, cv2.COLOR_BGR2GRAY)
+        for name, icon in _keepsake_templates().items():
+            _, width, height, _ = KEEPSAKES[name]
+            scores = cv2.matchTemplate(gray, icon, cv2.TM_CCOEFF_NORMED)
+            for y, x in zip(*np.where(scores >= 0.88), strict=True):
+                col, row = round((int(x) - 4) / PITCH), round((int(y) - 4) / PITCH)
+                if abs(x - 4 - round(col * PITCH)) <= 2 and abs(y - 4 - round(row * PITCH)) <= 2:
+                    blocked.update((col + i, row + j) for i in range(width) for j in range(height))
+    return blocked
 
 
 def _time_left(session):
@@ -609,12 +656,12 @@ def _same_images(old, new):
     )
 
 
-async def _inspect_group(session, layout, page, pending, cache, expected):
+async def _inspect_group(session, layout, page, pending, cache, expected, threshold):
     # A new size group can begin in the middle of the stock. Visit visible
     # items, then work from the deepest pending row towards the top.
     for _ in range(2 * MAX_PAGES):
         if not pending:
-            return page
+            return page, None
         offset = _position(layout, page)
         for origin in sorted(pending, key=lambda p: (-p[1], p[0])):
             point = _point(origin, offset)
@@ -622,34 +669,55 @@ async def _inspect_group(session, layout, page, pending, cache, expected):
                 continue
             require(_time_left(session), "云游戏剩余时间不足，停止仓库核价")
             size, images = pending.pop(origin)
-            result = await _open(
-                session, point, initial=True, page=page, layout=layout, expected=expected
+            # A scan cannot supply accounting evidence. Recheck before opening
+            # so a verified item can be sold without closing and relocating it.
+            before = await _page(session, expected)
+            require(
+                expected is not None
+                and before.totals == expected
+                and before.marker == page.marker
+                and _position(layout, before) == offset,
+                "打开详情前仓库资产或位置变化",
+            )
+            page = before
+            result = await _inspect_card(
+                session, point, page=page, layout=layout, expected=expected
             )
             if isinstance(result, Page):
                 cache[origin] = size, images, None
                 page = result
                 continue
             detail, _ = result
+            if detail and eligible(detail, size, threshold):
+                session.report(
+                    f"仓库 {size[0] * size[1]} 格档找到 {detail[0]}，单价 {detail[1]:,}，原位独立复核",
+                    warehouse_area=size[0] * size[1],
+                    warehouse_size=size,
+                    warehouse_origin=origin,
+                )
+                return page, (size, detail)
             cache[origin] = size, images, detail
             await session.controls.tap(0.5, 0.807, deliberate=True, settle=1.25)
             page = await _page(session, scan=True, after_detail=True)
             require(_position(layout, page) == offset, "查看单品后仓库位置变化")
         if not pending:
-            return page
+            return page, None
         bottom = max(row for _, row in pending)
         direction = -1 if (bottom + 0.5) * PITCH < offset + 14 else 1
         page = await _scroll(session, page, direction)
     require(False, "未核清本档全部候选，停止出售")
 
 
-async def _cheapest(session, layout, page, threshold, cache, *, periodic=False, expected=None):
+async def _first_eligible(
+    session, layout, page, threshold, cache, *, periodic=False, expected=None
+):
     tiles = candidate_tiles(layout)
     if periodic and tiles and not tiles[0]:
         return None
     require(tiles and tiles[0], "仓位不足但未明确识别可处理的红品，暂停匹配")
     origins, blocked = tiles
-    # Rebuild from the current verified grid. A cache hit only saves a detail
-    # inspection. It can never replace the final independent read in _sell.
+    blocked = blocked | _keepsake_cells(layout)
+    # Only unsellable items are cached. No cache hit can authorize a sale.
     groups = {}
     unchecked = {}
     previous = cache.copy()
@@ -675,33 +743,19 @@ async def _cheapest(session, layout, page, threshold, cache, *, periodic=False, 
             warehouse_candidates=len(group),
             warehouse_unchecked=len(pending),
         )
-        page = await _inspect_group(session, layout, page, pending, cache, expected)
-        candidates = []
-        for origin in group:
-            size, _, detail = cache[origin]
-            if detail is not None and eligible(detail, size, threshold):
-                candidates.append((detail[1], origin, detail[0]))
-        if candidates:
-            price, origin, name = min(candidates)
-            session.report(
-                f"仓库 {area} 格档最低可售价 {price:,}，准备独立复核 {name}",
-                warehouse_area=area,
-                warehouse_size=cache[origin][0],
-                warehouse_origin=origin,
-            )
-            break
-    else:
-        if periodic:
-            return None
-        require(False, "未核清所有候选或没有低于门槛的红品，暂停匹配")
-    for _ in range(MAX_PAGES):
-        offset = _position(layout, page)
-        point = _point(origin, offset)
-        if point:
-            cache.pop(origin)
-            return point, (name, price)
-        page = await _scroll(session, page, -1 if (origin[1] + 0.5) * PITCH < offset + 14 else 1)
-    require(False, "未重新定位最低价藏品，停止出售")
+        page, choice = await _inspect_group(
+            session, layout, page, pending, cache, expected, threshold
+        )
+        if choice:
+            return choice
+    if periodic:
+        return None
+    require(False, "未核清所有候选或没有低于门槛的红品，暂停匹配")
+
+
+def _without_watermark(hits):
+    watermark = unique_hit(hits, (0, 0.975, 0.10, 0.025), r"UID:[0-9]{12}", minimum=0.90)
+    return [h for h in hits if h is not watermark]
 
 
 def _confirm(pair, name, price):
@@ -715,7 +769,7 @@ def _confirm(pair, name, price):
     )
     previous = None
     for sample in pair:
-        hits = sample.hits
+        hits = _without_watermark(sample.hits)
         if not (
             unique_hit(hits, (0.34, 0.62, 0.12, 0.09), "取消")
             and unique_hit(hits, (0.54, 0.62, 0.12, 0.09), "确认")
@@ -737,14 +791,34 @@ def _confirm(pair, name, price):
 
 
 def _warehouse_credit(pair):
-    """Only the small heading above the warehouse receipt is decorative."""
+    """Only ignore the fixed UID and heading on a warehouse receipt."""
     samples = []
     for sample in pair:
-        tips = unique_hit(sample.hits, (0.48, 0.27, 0.04, 0.035), "TIPS", minimum=0.90)
+        hits = _without_watermark(sample.hits)
+        tips = unique_hit(hits, (0.48, 0.27, 0.04, 0.035), "TIPS", minimum=0.90)
         if tips and tips.width <= 0.06 and tips.height <= 0.04:
-            sample = replace(sample, hits=[h for h in sample.hits if h is not tips])
-        samples.append(sample)
+            hits = [h for h in hits if h is not tips]
+        samples.append(replace(sample, hits=hits))
     return return_credit(samples)
+
+
+def _log_receipt(session, pair, reason):
+    raw = [
+        {
+            "frame": s.video_frames,
+            "hits": [
+                (
+                    re.sub(r"[0-9]{12}", "***", h.text),
+                    round(h.x, 4),
+                    round(h.y, 4),
+                    round(h.score, 3),
+                )
+                for h in s.hits
+            ],
+        }
+        for s in pair
+    ]
+    session.report(f"仓库回执{reason}，OCR {raw}", warehouse_receipt=raw)
 
 
 async def _sale_receipt(session, captured, price):
@@ -755,13 +829,16 @@ async def _sale_receipt(session, captured, price):
             return captured
         credit = _warehouse_credit(pair)
         if credit is not None:
+            if credit != price:
+                _log_receipt(session, pair, "金额不符")
             require(credit == price, "单件出售回执金额不符，保留待核账")
             await session.controls.tap(0.5, 0.88)
             return None
+        _log_receipt(session, pair, "未匹配")
         # The badge moves while opening. Only the final position is accepted
         # above. Never discard a conflicting amount, extra action or warning.
         for sample in pair:
-            for h in sample.hits:
+            for h in _without_watermark(sample.hits):
                 text = normalized_text(h.text)
                 if text in ("获得物品", "点击空白区域关闭"):
                     continue
@@ -780,9 +857,14 @@ async def _sale_receipt(session, captured, price):
         captured = await _capture(session)
 
 
-async def _sell(session, index, point, detail, before):
-    current, pair = await _open(session, point)
-    require(detail == current and _time_left(session), "最低价藏品复读不符或剩余时间不足，未出售")
+async def _sell(session, index, size, detail, before):
+    # Fresh independent verification on the card still open. Never reopen it.
+    current, pair = await _inspect_card(session)
+    require(current == detail, "原位出售复读不符，未出售")
+    require(
+        eligible(detail, size, session.settings.red_sell_below) and _time_left(session),
+        "藏品不符合出售条件或剩余时间不足，未出售",
+    )
     name, price = detail
     session.book.reserve_item(
         index,
@@ -794,14 +876,15 @@ async def _sell(session, index, point, detail, before):
         price,
         session.settings.red_sell_below,
     )
-    await session.controls.button(pair, DETAIL_SELL, "出售", deliberate=True, settle=1.25)
+    await session.controls.button(pair, DETAIL_SELL, "出售", deliberate=True, settle=3.0)
     captured = await _capture(session)
     if _confirm(captured[1], name, price):
         await session.controls.button(
-            captured[1], (0.54, 0.62, 0.12, 0.09), "确认", deliberate=True, settle=1.25
+            captured[1], (0.54, 0.62, 0.12, 0.09), "确认", deliberate=True, settle=3.0
         )
         captured = await _capture(session)
     elif any(re.search("确认|取消", h.text) for sample in captured[1] for h in sample.hits):
+        _log_receipt(session, captured[1], "确认页不符")
         require(False, "单件出售确认页不符，保留待核账")
     captured = await _sale_receipt(session, captured, price)
     after = Stock(before.assets + price, before.stock - price, before.exhibit)
@@ -876,7 +959,7 @@ async def ensure_space(session, index, hall, pair, *, inspect_only=False, period
                 page = await _page(session)
             expected = page.totals
             require(expected.assets == hall.assets, "初查前仓库与大厅余额不符")
-        choice = await _cheapest(
+        choice = await _first_eligible(
             session,
             layout,
             page,
@@ -898,16 +981,10 @@ async def ensure_space(session, index, hall, pair, *, inspect_only=False, period
                 warehouse_credit=page.totals.assets - hall.assets,
             )
             break
-        point, detail = choice
+        size, detail = choice
         # Disjoint from pre-match cleanup, including when the interval is one.
         sale_index = index + 1000 * (sequence + (ROWS * COLUMNS if periodic else 0))
-        # A scan never supplies accounting evidence. Read all three totals
-        # immediately before opening the selected item and again after sale.
-        before = (await _page(session, expected)).totals
-        require(
-            before.assets == (expected.assets if expected else hall.assets), "仓库与大厅余额不符"
-        )
-        page = await _sell(session, sale_index, point, detail, before)
+        page = await _sell(session, sale_index, size, detail, expected)
         pending = sale_index, detail
         sequence += 1
         expected = page.totals
