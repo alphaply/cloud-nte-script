@@ -19,8 +19,8 @@ export function redPolicyLabel(policy?: string | null, threshold?: number | null
   if (policy === 'keep_all' && threshold) {
     const limit = threshold.toLocaleString('zh-CN')
     if (reserve && reserve > 1)
-      return `本局保留全部红品 · 空位少于 ${reserve} 格时按低价优先售出单价低于 ${limit} 的红品（含旧库存）`
-    return `本局保留全部红品 · 满仓时售出低于 ${limit} 的最低价红品（含旧库存）`
+      return `本局保留全部红品 · 空位少于 ${reserve} 格时优先售出占格多、单价低于 ${limit} 的红品（含旧库存）`
+    return `本局保留全部红品 · 满仓时优先售出占格多、单价低于 ${limit} 的红品（含旧库存）`
   }
   return redPolicies.find((p) => p.value === policy)?.label ?? '旧版未记录'
 }

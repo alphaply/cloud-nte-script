@@ -67,7 +67,7 @@ describe('即刻落槌模式', () => {
     expect(auctionSummary(selected)).not.toContain('400,000')
     expect(redPolicyLabel('by_item', 400000)).toBe('旧版结算逐件核价（400,000）')
     const custom = changeAuctionMode(mode === 'red' ? 'profit' : 'red', { ...selected, red_sell_below: 320000, clean_full_warehouse: true })
-    expect(auctionSummary(custom)).toContain('满仓时售出低于 320,000 的最低价红品')
+    expect(auctionSummary(custom)).toContain('满仓时优先售出占格多、单价低于 320,000 的红品')
     expect(changeRedPolicy({mode, red_target: 5}, 'keep_all')).toMatchObject({red_sell_below: 400000, red_target: 5})
     expect(auctionSummary({ mode })).toContain('保留高价或毕业红')
     expect(redPolicyLabel(null)).toBe('旧版未记录')

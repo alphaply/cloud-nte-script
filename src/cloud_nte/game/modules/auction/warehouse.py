@@ -112,12 +112,11 @@ def _detail(frame, hits, vision, diagnostic=None):
             diagnostic["rejected"] = field
         return None
 
-    if _unexpected(hits) or any(
-        BLOCKED.search(h.text)
-        or re.search("锁|解锁|展柜|上架|取下|移出|取消|确认|批量|已售", h.text)
-        for h in hits
-    ):
-        return reject("异常、锁定或展柜提示")
+    if _unexpected(hits):
+        return reject("异常或确认提示")
+    for hit in hits:
+        if match := re.search("锁|解锁|展柜|上架|取下|移出|批量|已售", hit.text):
+            return reject(f"详情含{match[0]}，位置 ({hit.x:.3f}, {hit.y:.3f})")
     if not unique_hit(hits, DETAIL_SELL, "出售", minimum=0.94):
         return reject("出售按钮")
     if any(0.63 < h.y < 0.73 and normalized_text(h.text) != "出售" for h in hits):
@@ -446,6 +445,28 @@ def _position(layout, page):
     return a
 
 
+def _plain_home(hits):
+    return _snapshot(hits) and all(
+        re.fullmatch(
+            r"藏品仓库|我的资产|仓库价值|当前展览柜收益|领取收益|展柜价值|一键整理|出售|×|[0-9,]+|UID:[0-9]{12}",
+            normalized_text(hit.text),
+        )
+        for hit in hits
+    )
+
+
+def _opening_home(frame, hits, vision, page, expected):
+    """Only the unchanged stock page can precede an opening animation."""
+    if not _plain_home(hits) or expected is None:
+        return False
+    if any(sum(normalized_text(h.text) == label for h in hits) != 1 for _, label in LABELS):
+        return False
+    if thumb(frame, warehouse=True) != page.marker or _totals(frame, hits, vision) != expected:
+        return False
+    grid = _picture(frame)[132:413, 632:914]
+    return all(not grid_motion(before, grid) for before in page.grids)
+
+
 async def _unchanged_home(session, captured, before, layout, expected):
     """A missed inspection is never a reason to click again or dismiss a panel."""
     require(expected is not None, "初查前未核实仓库三项资产")
@@ -456,14 +477,7 @@ async def _unchanged_home(session, captured, before, layout, expected):
             captured = await _capture(session)
         for sample in captured[1]:
             require(
-                _snapshot(sample.hits)
-                and all(
-                    re.fullmatch(
-                        r"藏品仓库|我的资产|仓库价值|当前展览柜收益|领取收益|展柜价值|一键整理|出售|×|[0-9,]+|UID:[0-9]{12}",
-                        normalized_text(hit.text),
-                    )
-                    for hit in sample.hits
-                ),
+                _plain_home(sample.hits),
                 "初查后仓库主页有额外提示，停止操作",
             )
         current = await _page(session, expected, captured, retry=False, check_organize=True)
@@ -478,6 +492,15 @@ async def _unchanged_home(session, captured, before, layout, expected):
             "初查后仓库主页资产或位置改变，停止操作",
         )
     return current
+
+
+async def _read_details(session, frames, pair):
+    readings = [{}, {}]
+    a, b = [
+        await asyncio.to_thread(_detail, f, s.hits, session.game.vision, diagnostic)
+        for f, s, diagnostic in zip(frames, pair, readings, strict=True)
+    ]
+    return a, b, readings
 
 
 async def _open(session, point, *, initial=False, page=None, layout=None, expected=None):
@@ -496,12 +519,39 @@ async def _open(session, point, *, initial=False, page=None, layout=None, expect
         home = await _unchanged_home(session, (frames, pair), page, layout, expected)
         session.report(f"详情未打开，原位复核仓库主页一致，帧 {home.counters}，标记不可售，不重试")
         return home
-    readings = [{}, {}]
-    a, b = [
-        await asyncio.to_thread(_detail, f, s.hits, session.game.vision, diagnostic)
-        for f, s, diagnostic in zip(frames, pair, readings, strict=True)
-    ]
+    a, b, readings = await _read_details(session, frames, pair)
     distinct = pair[0].digest != pair[1].digest
+    if (
+        initial
+        and page
+        and distinct
+        and a is None
+        and b
+        and not any(name in b[0] for name in TARGETS)
+        and await asyncio.to_thread(
+            _opening_home, frames[0], pair[0].hits, session.game.vision, page, expected
+        )
+    ):
+        opening = b
+        counts = [s.video_frames for s in pair]
+        session.report(
+            f"初查从仓库主页切至红品详情，帧 {counts}，仅被动复读一次新双帧，读数 {readings}",
+            item_frames=counts,
+            item_readings=readings,
+            initial=True,
+        )
+        await asyncio.sleep(0.6)
+        frames, pair = await _capture(session)
+        a, b, readings = await _read_details(session, frames, pair)
+        distinct = pair[0].digest != pair[1].digest
+        if not (distinct and a == b == opening):
+            session.report(
+                f"初查过渡复读未核实同一藏品，原详情 {opening}，读数 {readings}",
+                item_frames=[s.video_frames for s in pair],
+                item_readings=readings,
+                initial=True,
+            )
+            require(False, "初查过渡复读未核实同一藏品，暂停匹配")
     if a and a == b and distinct:
         return a, pair
     # The observed name and price may only identify a card to dismiss.
@@ -559,29 +609,12 @@ def _same_images(old, new):
     )
 
 
-async def _cheapest(session, layout, page, threshold, cache, *, periodic=False, expected=None):
-    tiles = candidate_tiles(layout)
-    if periodic and tiles and not tiles[0]:
-        return None
-    require(tiles and tiles[0], "仓位不足但未明确识别可处理的红品，暂停匹配")
-    origins, blocked = tiles
-    # Rebuild from the current verified grid. A cache hit only saves a detail
-    # inspection. It can never replace the final independent read in _sell.
-    pending = {}
-    previous = cache.copy()
-    cache.clear()
-    first, second = (grid.max(axis=2) for grid in layout)
-    for origin in set(origins) - blocked:
-        size = tile_size(first, origin)
-        require(size == tile_size(second, origin), "两帧仓库藏品尺寸不一致")
-        images = _tile_images(layout, origin, size)
-        prior = previous.get(origin)
-        if prior and prior[0] == size and _same_images(prior[1], images):
-            # Compare future frames to the original inspected tile to avoid drift.
-            cache[origin] = prior
-        else:
-            pending[origin] = size, images
-    for _ in range(MAX_PAGES):
+async def _inspect_group(session, layout, page, pending, cache, expected):
+    # A new size group can begin in the middle of the stock. Visit visible
+    # items, then work from the deepest pending row towards the top.
+    for _ in range(2 * MAX_PAGES):
+        if not pending:
+            return page
         offset = _position(layout, page)
         for origin in sorted(pending, key=lambda p: (-p[1], p[0])):
             point = _point(origin, offset)
@@ -601,18 +634,66 @@ async def _cheapest(session, layout, page, threshold, cache, *, periodic=False, 
             await session.controls.tap(0.5, 0.807, deliberate=True, settle=1.25)
             page = await _page(session, scan=True, after_detail=True)
             require(_position(layout, page) == offset, "查看单品后仓库位置变化")
-        if not pending or page.marker[0] <= 9:
-            break
-        page = await _scroll(session, page, -1)
-    candidates = [
-        (detail[1], origin, detail[0])
-        for origin, (size, _, detail) in cache.items()
-        if detail is not None and eligible(detail, size, threshold)
-    ]
-    if periodic and not pending and not candidates:
+        if not pending:
+            return page
+        bottom = max(row for _, row in pending)
+        direction = -1 if (bottom + 0.5) * PITCH < offset + 14 else 1
+        page = await _scroll(session, page, direction)
+    require(False, "未核清本档全部候选，停止出售")
+
+
+async def _cheapest(session, layout, page, threshold, cache, *, periodic=False, expected=None):
+    tiles = candidate_tiles(layout)
+    if periodic and tiles and not tiles[0]:
         return None
-    require(not pending and candidates, "未核清所有候选或没有低于门槛的红品，暂停匹配")
-    price, origin, name = min(candidates)
+    require(tiles and tiles[0], "仓位不足但未明确识别可处理的红品，暂停匹配")
+    origins, blocked = tiles
+    # Rebuild from the current verified grid. A cache hit only saves a detail
+    # inspection. It can never replace the final independent read in _sell.
+    groups = {}
+    unchecked = {}
+    previous = cache.copy()
+    cache.clear()
+    first, second = (grid.max(axis=2) for grid in layout)
+    for origin in set(origins) - blocked:
+        size = tile_size(first, origin)
+        require(size == tile_size(second, origin), "两帧仓库藏品尺寸不一致")
+        groups.setdefault(size[0] * size[1], []).append(origin)
+        images = _tile_images(layout, origin, size)
+        prior = previous.get(origin)
+        if prior and prior[0] == size and _same_images(prior[1], images):
+            # Compare future frames to the original inspected tile to avoid drift.
+            cache[origin] = prior
+        else:
+            unchecked[origin] = size, images
+    for area in sorted(groups, reverse=True):
+        group = groups[area]
+        pending = {p: unchecked[p] for p in group if p in unchecked}
+        session.report(
+            f"仓库按占位核价，{area} 格档共 {len(group)} 件，需初查 {len(pending)} 件",
+            warehouse_area=area,
+            warehouse_candidates=len(group),
+            warehouse_unchecked=len(pending),
+        )
+        page = await _inspect_group(session, layout, page, pending, cache, expected)
+        candidates = []
+        for origin in group:
+            size, _, detail = cache[origin]
+            if detail is not None and eligible(detail, size, threshold):
+                candidates.append((detail[1], origin, detail[0]))
+        if candidates:
+            price, origin, name = min(candidates)
+            session.report(
+                f"仓库 {area} 格档最低可售价 {price:,}，准备独立复核 {name}",
+                warehouse_area=area,
+                warehouse_size=cache[origin][0],
+                warehouse_origin=origin,
+            )
+            break
+    else:
+        if periodic:
+            return None
+        require(False, "未核清所有候选或没有低于门槛的红品，暂停匹配")
     for _ in range(MAX_PAGES):
         offset = _position(layout, page)
         point = _point(origin, offset)
