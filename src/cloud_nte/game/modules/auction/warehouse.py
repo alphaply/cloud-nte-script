@@ -210,7 +210,47 @@ class WarehouseFrameWait:
         await asyncio.sleep(delay)
 
 
-async def _capture(session, *, scan=False, floor=0):
+def _entry_reward_panel(hits):
+    return (
+        unique_hit(hits, (0.42, 0.40, 0.16, 0.07), "获得物品")
+        and unique_hit(hits, (0.38, 0.84, 0.24, 0.09), "点击空白区域关闭")
+        and not any(
+            BLOCKED.search(h.text)
+            or re.search(
+                "异常|断开|断线|掉线|离线|重连|登录|下线|失败|确认|取消|确定|购买|兑换|补全|"
+                "交易|出售|售出|卖出|回款|支付|扣款|金贝铢|成交|批量|锁定|出价",
+                normalized_text(h.text),
+            )
+            for h in hits
+        )
+    )
+
+
+def _entry_rewards(frame, hits, vision):
+    # A warehouse entry bonus has two reward cards. A sale receipt has
+    # one centred price and must never be dismissed by the entry path.
+    if not _entry_reward_panel(hits):
+        return None
+    values = []
+    for left, right in ((0.44, 0.50), (0.51, 0.57)):
+        reward = unique_hit(hits, (left, 0.55, right - left, 0.066), r"[0-9,]+")
+        if not reward:
+            return None
+        value = amount(reward.text, exact_digits=True)
+        if value is None and re.fullmatch(r"0[0-9]+", reward.text):
+            # The full-frame recognizer can read an upside-down number.
+            # Read the original card crop; never reverse or repair digits.
+            x = round(960 * (reward.x - reward.width / 2))
+            end = round(960 * (reward.x + reward.width / 2))
+            text, score = read_crop(frame, vision, (x - 4, 304, end + 4, 322))
+            value = amount(text, exact_digits=True) if score >= 0.90 else None
+        if not value:
+            return None
+        values.append(value)
+    return values
+
+
+async def _capture(session, *, scan=False, floor=0, entry=False):
     frames = []
     pair = []
     for _ in range(2):
@@ -226,7 +266,7 @@ async def _capture(session, *, scan=False, floor=0):
             if frames:
                 minimum = frames[0].video_frames
             reason = None
-            if _unexpected(hits):
+            if _unexpected(hits) and not (entry and _entry_reward_panel(hits)):
                 reason = "仓库出现异常提示"
             elif type(count) is not int or count <= 0 or count < minimum:
                 reason = "仓库视频帧计数缺失或倒退"
@@ -243,11 +283,11 @@ async def _capture(session, *, scan=False, floor=0):
     return frames, pair
 
 
-async def _scan_pair(session, *, retry=True, scroll_marker=None):
+async def _scan_pair(session, *, retry=True, scroll_marker=None, entry=False):
     wait = WarehouseFrameWait(session, "滚动后" if scroll_marker else "只读扫描")
     conflicting = False
     while True:
-        frames, pair = await _capture(session, scan=True, floor=wait.floor)
+        frames, pair = await _capture(session, scan=True, floor=wait.floor, entry=entry)
         counts = tuple(s.video_frames for s in pair)
         same = counts[0] == counts[1] and pair[0].digest == pair[1].digest
         if conflicting and counts[0] <= wait.floor:
@@ -325,6 +365,7 @@ async def _page(
     retry=True,
     after_detail=False,
     scroll_marker=None,
+    entry_assets=None,
 ):
     rechecked = False
     for attempt in range(2 if retry else 1):
@@ -335,8 +376,32 @@ async def _page(
                 frames, pair, rechecked = await _after_detail_pair(session)
             else:
                 frames, pair, rechecked = await _scan_pair(
-                    session, retry=retry and not attempt, scroll_marker=scroll_marker
+                    session,
+                    retry=retry and not attempt,
+                    scroll_marker=scroll_marker,
+                    entry=entry_assets is not None,
                 )
+                if entry_assets is not None and any(_unexpected(s.hits) for s in pair):
+                    rewards = [
+                        await asyncio.to_thread(_entry_rewards, f, s.hits, session.game.vision)
+                        for f, s in zip(frames, pair, strict=True)
+                    ]
+                    if not rewards[0] or rewards[0] != rewards[1]:
+                        raise _UnsafeScan("auction_unconfirmed", "未核实进仓奖励，停止操作")
+                    try:
+                        await session.controls.tap(0.5, 0.88, deliberate=True, settle=1.25)
+                        fresh, samples, _ = await _scan_pair(session)
+                        home = await _page(
+                            session,
+                            captured=(fresh, samples),
+                            check_organize=check_organize,
+                            retry=False,
+                        )
+                        require(home.totals.assets == entry_assets, "进仓奖励关闭后与大厅余额不符")
+                    except TaskError as error:
+                        raise _UnsafeScan(error.code, error.message) from error
+                    session.report(f"已关闭进仓奖励 {rewards[0]}，仓库与大厅余额一致")
+                    return home
         else:
             frames, pair = captured or await _capture(session)
         captured = None
@@ -1054,7 +1119,12 @@ async def ensure_space(session, index, hall, pair, *, inspect_only=False, period
     )
     notice = not inspect_only and getattr(session, "storage_notice", False)
     try:
-        page = await _page(session, scan=True, check_organize=not inspect_only)
+        page = await _page(
+            session,
+            scan=True,
+            check_organize=not inspect_only,
+            entry_assets=None if inspect_only else hall.assets,
+        )
         if not inspect_only:
             await session.controls.tap(*ORGANIZE_ICON, deliberate=True, settle=3.0)
             await session.controls.leave_card()

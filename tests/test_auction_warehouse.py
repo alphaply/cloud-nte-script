@@ -1536,3 +1536,78 @@ async def test_sparse_view_only_scrolls_up_until_independently_located(monkeypat
     assert [c.args[-1] for c in scroll.await_args_list] == ([] if case == "top" else [-1])
     s.controls.tap.assert_not_awaited()
     s.book.reserve_item.assert_not_called()
+
+
+@pytest.mark.parametrize(
+    "case",
+    [
+        "ok",
+        "crop",
+        "single",
+        "changed",
+        "one_frame",
+        "zero",
+        "cancel",
+        "sale",
+        "wrong_title",
+        "no_close",
+        "after_sort",
+        "repeat",
+        "balance",
+        "offline",
+    ],
+)
+async def test_entry_reward_only_before_organize_and_once(monkeypatch, case):
+    s = scan_session((11, 12, 13, 14))
+    s.game.vision = None
+
+    def rewards():
+        return [
+            hit("获得物品", 0.5, 0.435),
+            hit("点击空白区域关闭", 0.5, 0.887),
+            hit("06" if case == "crop" else "72", 0.484, 0.58),
+            hit("18235", 0.538, 0.58),
+            hit("背景", 0.1, 0.1),
+        ]
+
+    first, second = rewards(), rewards()
+    if case == "single":
+        first[2:4] = [hit("59440", 0.507, 0.58)]
+    if case in ("changed", "zero"):
+        second[2] = hit("71" if case == "changed" else "0", 0.484, 0.58)
+    if case == "one_frame":
+        second = warehouse_pair()[0].hits
+    if case in ("cancel", "sale", "offline"):
+        second.append(
+            hit({"cancel": "取消", "sale": "交易出售", "offline": "网络断开"}[case], 0.6, 0.65)
+        )
+    if case == "wrong_title":
+        second[0] = hit("获得物品", 0.7, 0.1)
+    if case == "no_close":
+        second.pop(1)
+    home = [sample.hits for sample in warehouse_pair()]
+    s.game.texts = AsyncMock(
+        side_effect=[first, second, *(home if case != "repeat" else [first, second])]
+    )
+    monkeypatch.setattr(wh, "_picture", lambda *_: stock_grid(0))
+    monkeypatch.setattr(wh, "thumb", lambda *a, **kw: (7, 54))
+    monkeypatch.setattr(
+        wh, "read_crop", lambda *a, **kw: ("一键整理", 1) if kw.get("canonical") else ("62", 0.95)
+    )
+    totals = wh.Stock(101 if case == "balance" else 100, 90, 80)
+    monkeypatch.setattr(wh, "_totals", lambda *_: totals)
+    action = wh._page(
+        s, scan=True, check_organize=True, entry_assets=None if case == "after_sort" else 100
+    )
+    if case in ("ok", "crop"):
+        assert (await action).totals == totals
+        assert str([62 if case == "crop" else 72, 18235]) in s.report.call_args.args[0]
+    else:
+        with pytest.raises(wh._UnsafeScan):
+            await action
+    if case in ("ok", "crop", "repeat", "balance"):
+        s.controls.tap.assert_awaited_once_with(0.5, 0.88, deliberate=True, settle=1.25)
+    else:
+        s.controls.tap.assert_not_awaited()
+    s.controls.button.assert_not_awaited()
+    s.book.reserve_item.assert_not_called()
