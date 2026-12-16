@@ -61,6 +61,7 @@ from cloud_nte.game.modules.auction.warehouse import WarehouseFrameWait, ensure_
 from cloud_nte.runtime.browser import TaskError
 
 CONFIRM = (0.55, 0.63, 0.11, 0.06)
+WAREHOUSE_CHECK_WINS = 3
 
 
 class AuctionSession:
@@ -1276,23 +1277,23 @@ class AuctionSession:
                 remaining=deadline - asyncio.get_running_loop().time() if deadline else None,
             )
 
-        cleaned_after = None
+        retained_wins = 0
         for index in count(1):
             reason = stop_before(index)
-            # Losing a lot or selling every item cannot have filled the warehouse.
             if (
                 not reason
                 and self.settings.clean_full_warehouse
                 and (
-                    self.storage_notice
-                    or not self.receipts
-                    or (cleaned_after != index - 1 and self.receipts[-1]["inventory_value"] > 0)
+                    not self.receipts
+                    or self.storage_notice
+                    or retained_wins >= WAREHOUSE_CHECK_WINS
                 )
             ):
                 previous = hall.assets
                 credited = self.warehouse_credit
                 hall, pair = await ensure_space(self, index, hall, pair)
                 self.storage_notice = False
+                retained_wins = 0
                 require(
                     self.warehouse_credit - credited == hall.assets - previous,
                     "仓库回款与大厅余额不符",
@@ -1324,6 +1325,8 @@ class AuctionSession:
                 reason = f"退厅额外回款 {credit:,} 已核账。{STORAGE_WARNING}"
                 self.report(reason, return_credit=credit)
                 break
+            if self.receipts[-1]["inventory_value"] > 0:
+                retained_wins += 1
             every = self.settings.warehouse_clean_every
             if every and index % every == 0:
                 self.report(f"第 {index} 局已核账，开始定期清理低价红品")
@@ -1331,7 +1334,7 @@ class AuctionSession:
                 credited = self.warehouse_credit
                 hall, pair = await ensure_space(self, index, hall, pair, periodic=True)
                 self.storage_notice = False
-                cleaned_after = index
+                retained_wins = 0
                 require(
                     self.warehouse_credit - credited == hall.assets - previous,
                     "仓库回款与大厅余额不符",

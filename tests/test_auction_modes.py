@@ -1007,6 +1007,54 @@ def test_aggressive_only_raises_strong_verified_pearl_bids(rd, rival):
         assert 0 <= offer.amount <= offer.ceiling <= min(limit - 20_000, 40_000_000 - floor)
 
 
+@pytest.mark.parametrize("every,expected", [(None, [1, 5]), (3, [1, -3]), (4, [1, -4])])
+async def test_storage_batches_three_retaining_wins_and_resets_after_cleanup(
+    tmp_path, monkeypatch, every, expected
+):
+    from cloud_nte.game.modules.auction import session
+
+    lobby = coral(1_200_000)
+    loss = final_card(assets=1_200_000, reward=5000, price=50000, value=40000)
+    price, sold = 175_000, 180_000  # Sale covers the ticket and winning bid.
+    win = [
+        *coral_steps(price),
+        [
+            *final_card(assets=1_020_000, price=price, value=230_000),
+            hit("出售价值", 0.721, 0.812),
+            hit("180,000", 0.836, 0.812),
+            hit("一键出售", 0.896, 0.849),
+        ],
+        [
+            hit("获得物品", 0.5, 0.435),
+            hit(f"{sold:,}", 0.5, 0.581),
+            hit("点击空白区域关闭", 0.5, 0.887),
+        ],
+        [
+            *final_card(assets=1_200_000, price=price, value=230_000),
+            hit("出售价值", 0.721, 0.812),
+        ],
+        lobby,
+    ]
+    flags = ([(True,) * 5 + (False,)] * 2 + [(False,) * 6] * 2) * 4
+    monkeypatch.setattr(task, "filters", lambda frame: flags.pop(0))
+    monkeypatch.setattr(task, "empty_bottom", lambda grid: True)
+    monkeypatch.setattr(task, "red_corners", lambda grid: ((0, 0), (1, 2)))
+    game = sea_game(tmp_path, monkeypatch, lobby, *win, *coral_steps(price), loss, lobby, *win * 3)
+    checks = []
+
+    async def check_storage(current, index, hall, pair, *, periodic=False):
+        checks.append(-index if periodic else index)
+        return hall, pair
+
+    monkeypatch.setattr(session, "ensure_space", check_storage)
+    settings = paid(
+        max_matches=5, red_policy="keep_all", clean_full_warehouse=True, warehouse_clean_every=every
+    )
+    result = await run_session(game, settings)
+    assert result.details["won_matches"] == 4
+    assert checks == expected
+
+
 @pytest.mark.parametrize("every", [None, 1, 3])
 async def test_storage_toast_after_loss_schedules_one_check_on_next_stable_lobby(
     tmp_path, monkeypatch, every
