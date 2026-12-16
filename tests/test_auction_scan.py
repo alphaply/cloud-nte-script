@@ -9,7 +9,7 @@ from unittest.mock import AsyncMock, Mock
 import pytest
 
 from cloud_nte.game.modules.auction.evidence import confirmed_targets, visible_red
-from cloud_nte.game.modules.auction.scan import BidTiming, inspect_bid, thumb
+from cloud_nte.game.modules.auction.scan import BidTiming, inspect_bid, reset_grid, thumb
 from cloud_nte.game.modules.auction.vision import Sample, Screen
 
 np = pytest.importorskip("numpy")
@@ -35,6 +35,7 @@ def frame(y):
         "different",
         "shift",
         "post_tool",
+        "fast_tool",
         "nas",
         "lag",
         "stale",
@@ -63,14 +64,19 @@ async def test_scroll_only_uses_verified_extensions(problem, monkeypatch):
         board = replace(board, seconds=21)
     if problem == "post_tool":
         board = replace(board, seconds=27)
+    if problem == "fast_tool":
+        board = replace(board, seconds=31, estimate=260000)
     top = (grid[:281], grid[:281])
     session = SimpleNamespace(
         game=game,
         settings=settings,
         bid_grids=top,
-        bid_timing=BidTiming(
+        bid_timing=BidTiming()
+        if problem in ("fast_tool", "post_tool")
+        else BidTiming(
             board=14 if problem == "nas" else 8.5, submit=23 if problem == "lag" else 15
         ),
+        bid_scroll=0,
         controls=AsyncMock(),
         log=Mock(rounds={2: {}}),
         report=Mock(),
@@ -85,14 +91,14 @@ async def test_scroll_only_uses_verified_extensions(problem, monkeypatch):
 
     async def peek(*args):
         game.current = frame(29 if problem == "shift" else 72)
-        session.bid_timing.step = 8
+        session.bid_timing.step = 14
         return (grid[164:], grid[163:444] if problem == "conflict" else grid[164:])
 
     async def read(*, scene):
         assert scene == "board"
         new = replace(board, seconds=20)
-        game.current = frame(72 if problem == "reset" else 8)
-        session.bid_grids = top
+        game.current = frame(8 if problem in ("reset", "conflict", "shift") else 72)
+        session.bid_grids = top if thumb(game.current)[0] == 8 else (grid[164:],) * 2
         if problem == "round":
             new = replace(new, round_no=3)
         if problem == "different":
@@ -109,16 +115,119 @@ async def test_scroll_only_uses_verified_extensions(problem, monkeypatch):
     elif problem in ("reset", "round"):
         assert result is None
     else:
-        assert [r.args[0] for r in game.scroll.await_args_list] == [1320, -1440]
+        fallback = problem in ("conflict", "shift")
+        assert [r.args[0] for r in game.scroll.await_args_list] == (
+            [1320, -1440] if fallback else [1320]
+        )
+        assert session.bid_scroll == int(not fallback)
         view, pair = result
         assert view.seconds == 20
-        if problem:
+        if problem == "fast_tool":
+            assert visible_red(pair) == 1 and not confirmed_targets(pair, view.estimate)
+            assert session.log.rounds[2]["scanned_rows"] == 15
+        elif problem:
             assert not confirmed_targets(pair, view.estimate)
         else:
             assert visible_red(pair) == 1 and confirmed_targets(pair, view.estimate) == (
                 "永恒之心",
             )
             assert session.log.rounds[2]["scanned_rows"] == 15
+
+
+async def test_recheck_buttons_at_bottom_after_three_verified_scrolls(monkeypatch):
+    from cloud_nte.game.modules.auction import scan
+    from tests.test_auction_live import hit
+
+    grid = np.random.default_rng(37).integers(5, 64, (674, 282, 3), dtype=np.uint8)
+    heart = cv2.imread(str(Path(__file__).parent / "fixtures/auction/heart-reveal.png"))
+    grid[336:368, 251:282] = heart[64:96]
+    first = frame(8)
+    first.pixels[106:387, 657:939] = grid[:281]
+    game = SimpleNamespace(current=first, scroll=AsyncMock(), vision=Mock())
+    session = SimpleNamespace(
+        game=game,
+        controls=Mock(leave_card=AsyncMock()),
+        log=Mock(rounds={2: {}}),
+        bid_timing=BidTiming(),
+        bid_grids=(grid[:281],) * 2,
+        grid_dir=None,
+        report=Mock(),
+        read=AsyncMock(),
+        bid_scroll=0,
+    )
+    board = Screen(
+        "bidding", "", round_no=2, seconds=36, seat_no=2, field="标准对局", estimate=1314520
+    )
+    now = time.monotonic()
+    pair = [Sample(i, now - 0.1 * (2 - i), str(i), [], seat_no=2) for i in (1, 2)]
+    windows = iter([(72, 164), (136, 328), (162, 393)])
+
+    async def peek(*args):
+        y, offset = next(windows)
+        game.current = frame(y)
+        game.current.pixels[106:387, 657:939] = grid[offset : offset + 281]
+        return (grid[offset : offset + 281],) * 2
+
+    async def capture(*, fresh):
+        assert fresh and thumb(game.current)[0] == 162
+        f = frame(162)
+        f.pixels[106:387, 657:939] = grid[-281:]
+        f.video_frames = game.frame.await_count + 2
+        f.captured_at, f.data = time.monotonic(), bytes([f.video_frames])
+        game.current = f
+        return f
+
+    def buttons(f, vision, names, lines):
+        assert names == ("出价", "放弃")
+        return [hit("00:26", 0.5, 0.075), hit("出价", 0.91, 0.93), hit("放弃", 0.75, 0.93)]
+
+    game.frame = AsyncMock(side_effect=capture)
+    monkeypatch.setattr(scan, "_peek", peek)
+    monkeypatch.setattr(scan, "fixed_lines", buttons)
+    monkeypatch.setattr(scan, "highlighted_seat", lambda _: 2)
+    monkeypatch.setattr(scan.asyncio, "sleep", AsyncMock())
+    view, verified = await inspect_bid(session, board, pair)
+    assert view.seconds == 26 and verified[-1].video_frames == 4
+    assert [v.args[0] for v in game.scroll.await_args_list] == [1320] * 3
+    assert confirmed_targets(verified, view.estimate) == ("永恒之心",)
+    assert session.log.rounds[2] == {"scanned_rows": 24, "in_place": True}
+    session.read.assert_not_awaited()
+
+
+@pytest.mark.parametrize(
+    "case", ["top", "new_round", "different_round", "settlement", "different_price"]
+)
+async def test_realign_only_an_inherited_offset_on_the_next_panel(case):
+    card = case in ("settlement", "different_price")
+    view = (
+        Screen("settlement", "", sale_price=520000)
+        if card
+        else Screen("bidding", "", round_no=2, seconds=46, assets=15000000)
+    )
+    game = SimpleNamespace(current=frame(8 if case == "top" else 72), scroll=AsyncMock())
+
+    async def reread(**kwargs):
+        assert kwargs == ({"settling": True} if card else {"scene": "board"})
+        game.current = frame(8)
+        if case == "different_round":
+            return replace(view, round_no=3), []
+        if case == "different_price":
+            return replace(view, sale_price=510000), []
+        return view, []
+
+    session = SimpleNamespace(
+        game=game,
+        controls=AsyncMock(),
+        log=Mock(),
+        report=Mock(),
+        bid_scroll=1,
+        read=AsyncMock(side_effect=reread),
+    )
+    result = await reset_grid(session, view, [])
+    assert result == (None if case.startswith("different") else (view, []))
+    assert session.bid_scroll == 0
+    assert game.scroll.await_count == session.read.await_count == int(case != "top")
+    session.controls.button.assert_not_awaited()
 
 
 def test_one_pixel_compression_jitter_requires_both_views_to_be_stationary():

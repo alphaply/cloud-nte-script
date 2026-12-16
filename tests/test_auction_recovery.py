@@ -999,6 +999,53 @@ def test_second_instrument_requires_verified_first_use_and_bid(tmp_path, problem
     )
 
 
+@pytest.mark.parametrize("rd,instrument", [(1, "超级鉴定仪器"), (2, "超级品鉴仪器")])
+async def test_scan_after_low_value_instrument_uses_new_grid_for_bidding(
+    tmp_path, monkeypatch, rd, instrument
+):
+    from dataclasses import replace
+
+    from cloud_nte.game.modules.auction.vision import Sample, Screen
+
+    session = supervised_session(tmp_path)
+    session.settings = AuctionConfig(mode="red", red_scout=True)
+    session.log.rounds[rd] = {"round_no": rd}
+    session.timed_tool = Mock(return_value=instrument)
+    session.book = Mock()
+    session.controls.button = AsyncMock()
+    session.next_board = AsyncMock(return_value=None)
+    board = Screen(
+        "bidding",
+        "",
+        round_no=rd,
+        seconds=43,
+        estimate=120000,
+        assets=35000000,
+        field="标准对局",
+        lot="精工的保险箱",
+        seat_no=2,
+    )
+    now = time.monotonic()
+    pair = [Sample(i, now - 0.1 * (2 - i), str(i), [], red_origins=((0, 0),)) for i in (1, 2)]
+    effect = replace(board, seconds=31, estimate=298632)
+    found = [replace(s, red_origins=((0, 0), (1, 11))) for s in pair]
+    current = replace(effect, seconds=25)
+    used = AsyncMock(return_value=(effect, pair))
+    scan = AsyncMock(return_value=(current, found))
+    keys = AsyncMock(return_value=(None, found, now + 20))
+    monkeypatch.setattr(live, "use_tool", used)
+    monkeypatch.setattr(live, "inspect_bid", scan)
+    monkeypatch.setattr(live, "fill_price", keys)
+    bids = await session.play(1, board, pair, board.assets)
+    used.assert_awaited_once_with(session, 1, board, pair, instrument)
+    scan.assert_awaited_once_with(session, effect, pair)
+    assert keys.await_args.args[2:4] == (current, found)
+    assert session.log.rounds[rd]["after_tool_red"] == 1
+    assert bids[0]["visible_red"] == 2
+    session.book.reserve.assert_called_once()
+    session.controls.button.assert_awaited_once()
+
+
 async def test_slow_first_read_does_not_skip_post_animation_board(tmp_path, monkeypatch):
     from dataclasses import replace
 

@@ -1,4 +1,4 @@
-"""Bounded read-only scrolling before a paid bid. Always re-read the original view."""
+"""Bounded read-only scrolling with fresh bid controls at the verified position."""
 
 import asyncio
 import hashlib
@@ -24,17 +24,16 @@ from cloud_nte.game.modules.auction.vision import MONEY_SCORE, Sample, highlight
 @dataclass
 class BidTiming:
     # Per session high-water marks, including uncropped OCR and slow NAS hosts.
-    board: float = 8.5
+    board: float = 4
     submit: float = 15
     step: float = 3.5
 
     def reserve(self, delay):
         return max(self.submit + 5, 11 + 3 * delay)
 
-    def need(self, delay, steps):
-        # One more descent, return every wheel step, then verify the original
-        # panel (possibly via full OCR) before even opening the keypad.
-        return self.reserve(delay) + max(self.board, 2 * delay) + self.step + 1.6 * (steps + 1)
+    def need(self, delay):
+        # One descent and a fresh panel at that position. Keep the full bid reserve.
+        return self.reserve(delay) + max(self.board, 2 * delay) + max(self.step, 2 * delay)
 
 
 def thumb(frame, *, warehouse=False):
@@ -78,6 +77,29 @@ async def _move(session, steps):
             notch_interval=0.055,
         )
     await session.controls.leave_card()
+
+
+async def reset_grid(session, view, pair):
+    """Only a new round or settlement that inherited the old offset needs a rewind."""
+    steps = session.bid_scroll
+    session.bid_scroll = 0
+    if not steps:
+        return view, pair
+    marker = thumb(session.game.current)
+    if not marker or marker[0] <= 10:
+        return view, pair
+    await _move(session, -steps)
+    session.report("新盘面沿用上轮滚动位置，已上滚，重新核对首屏")
+    if view.phase == "settlement":
+        current, fresh = await session.read(settling=True)
+        same = current == view
+    else:
+        current, fresh = await session.read(scene="board")
+        same = _same_turn(current, view)
+    marker = thumb(session.game.current)
+    if not same or not marker or marker[0] > 10:
+        return None
+    return current, fresh
 
 
 def _same_anchors(frame, first, *, keypad=False):
@@ -159,8 +181,12 @@ async def refresh_panel(session, view, *, first=None, top=None):
 
     # Never reuse interactive controls, a typed amount or a prior clock.
     # A changing anchor falls back to normal recognition, without a click.
-    buttons = ("出价", "确认出价", "清空") if keypad else ("出价", "放弃", "仪器")
+    # The instrument button is disabled after use. Only these controls can follow a scan.
+    buttons = ("出价", "确认出价", "清空") if keypad else ("出价", "放弃")
     regions = BOARD_HEADER[:1] + (KEYPAD_LINES[-1:] if editing else ())
+    # The notice strip overlaps the scrolling grid. _peek checked that strip
+    # on the last window. Keep the original reference for all fixed controls.
+    notice = game.current if not keypad and top[0] > 10 else first
     pair, grids = [], []
     seconds = view.seconds
     for index in range(2):
@@ -168,7 +194,7 @@ async def refresh_panel(session, view, *, first=None, top=None):
             await asyncio.sleep(0.22)
         frame = await game.frame(fresh=True)
         if (
-            not unchanged(frame, first, NOTICE_REGION)
+            not unchanged(frame, notice, NOTICE_REGION)
             or highlighted_seat(frame) != view.seat_no
             or not _same_anchors(frame, first, keypad=keypad)
         ):
@@ -257,10 +283,12 @@ async def inspect_bid(session, board, pair):
     delay = start - pair[0].captured_at
     timing = session.bid_timing
     steps = 0
-    row = top[0]
+    reference = original
+    position = top
+    verified = 0
     for _ in range(3):
         now = time.monotonic()
-        need = timing.need(delay, steps)
+        need = timing.need(delay)
         if delay >= 3 or deadline - now < need:
             if not steps:
                 session.log.write(
@@ -281,25 +309,31 @@ async def inspect_bid(session, board, pair):
         if grids is None:
             return None
         marker = thumb(session.game.current)
-        if not grids or not marker or marker[0] <= row:
+        if not grids or not marker or marker[0] <= position[0]:
             break
         joined = paired_stitch(extent, grids)
         if not joined:
             break
         # Do not infer a seam from the scroll position; use it only as a veto.
-        expected = (marker[0] - row) * 281 / (marker[1] - marker[0] + 1)
+        expected = (marker[0] - position[0]) * 281 / (marker[1] - marker[0] + 1)
         if abs(len(joined[0]) - len(extent[0]) - expected) > 12:
             break
         extent = joined
-        row = marker[0]
+        reference, position, verified = grids, marker, steps
         if marker[1] >= 270:
             break
     if not steps:
         return board, pair
-    await _move(session, -steps)
-    restored = await refresh_panel(session, board, first=first, top=top)
-    view, fresh = restored or await session.read(scene="board")
-    if restored:
+    if verified != steps:
+        # An unverified seam cannot establish the current grid's cell boundaries.
+        await _move(session, -steps)
+        reference, position = original, top
+    else:
+        session.bid_scroll = steps
+        session.bid_grids = reference
+    refreshed = await refresh_panel(session, board, first=first, top=position)
+    view, fresh = refreshed or await session.read(scene="board")
+    if refreshed:
         view = replace(view, seconds=min(view.seconds, int(deadline - fresh[-1].captured_at)))
     if (
         view.phase == "unknown"
@@ -308,20 +342,21 @@ async def inspect_bid(session, board, pair):
         view, fresh = await session.read(scene="board")
     session.log.write(
         "bid_scroll_timing",
-        fast_return=bool(restored),
+        fast_return=bool(refreshed),
+        in_place=verified == steps,
         round_no=board.round_no,
         steps=steps,
         elapsed_ms=round((time.monotonic() - start) * 1000),
         left=round(deadline - time.monotonic(), 2),
     )
     marker = thumb(session.game.current)
-    if not _same_turn(view, board) or marker is None or abs(marker[0] - top[0]) > 2:
+    if not _same_turn(view, board) or marker is None or abs(marker[0] - position[0]) > 2:
         return None
     if (
         extent is original
         or len(session.bid_grids) != 2
         or view.estimate != board.estimate
-        or any(cv2.absdiff(a, b).mean() > 6 for a, b in zip(original, session.bid_grids))
+        or any(cv2.absdiff(a, b).mean() > 6 for a, b in zip(reference, session.bid_grids))
     ):
         session.log.write("bid_scroll_discarded", round_no=view.round_no, steps=steps)
         return view, fresh
@@ -337,5 +372,7 @@ async def inspect_bid(session, board, pair):
     rows = int((len(extent[0]) + 5) / 28.2)
     session.log.write("bid_scroll", round_no=view.round_no, steps=steps, rows=rows)
     session.log.rounds[view.round_no]["scanned_rows"] = rows
-    session.report(f"第 {view.round_no} 轮 · 已滚动核对 {rows} 行并返回首屏")
+    session.log.rounds[view.round_no]["in_place"] = verified == steps
+    action = "原位报价" if verified == steps else "已返回首屏"
+    session.report(f"第 {view.round_no} 轮 · 已滚动核对 {rows} 行，{action}")
     return view, checked

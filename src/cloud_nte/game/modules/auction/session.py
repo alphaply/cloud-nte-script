@@ -44,7 +44,7 @@ from cloud_nte.game.modules.auction.sale import (
     return_credit,
     sell_lot,
 )
-from cloud_nte.game.modules.auction.scan import BidTiming, inspect_bid
+from cloud_nte.game.modules.auction.scan import BidTiming, inspect_bid, reset_grid
 from cloud_nte.game.modules.auction.strategy import SEA_RATES
 from cloud_nte.game.modules.auction.task import read_pair, watch_dark_rank, watch_reveal
 from cloud_nte.game.modules.auction.vision import (
@@ -72,6 +72,7 @@ class AuctionSession:
         self.log = AuctionLog(game.ctx, settings)
         self.grid_dir = None
         self.bid_grids = ()
+        self.bid_scroll = 0
         self.bid_timing = BidTiming()
         self.inspect_hidden = False
         self.end_panel = None
@@ -482,6 +483,7 @@ class AuctionSession:
         )
         self.end_panel = None
         self.animation_skipped = False
+        self.bid_scroll = 0
         self.entered_at = time.time()
         self.report(f"{self.venue} · 第 {index} 局 · 入场费 {self.ticket:,}")
         await self.controls.button(pair, CONFIRM, "确认", deliberate=self.paid)
@@ -612,15 +614,15 @@ class AuctionSession:
                 board, pair = used
                 reds = visible_red(pair)
             turn = self.log.rounds[board.round_no]
-            if self.paid and (
-                not tool or (self.settings.red_scout and (board.estimate or 0) >= 1_300_000)
-            ):
+            if self.paid:
+                if tool:
+                    turn["after_tool_red"] = reds
                 scan_start = time.monotonic()
                 inspected = await inspect_bid(self, board, pair)
                 timing["scan"] = round(1000 * (time.monotonic() - scan_start))
                 if inspected is None:
-                    turn["reason"] = "滚动后未核实原轮次和首屏"
-                    self.report("滚动后未核实原轮次和首屏，本局不再出价")
+                    turn["reason"] = "滚动后未核实原轮次和盘面位置"
+                    self.report("滚动后未核实原轮次和盘面位置，本局不再出价")
                     break
                 board, pair = inspected
                 reds = visible_red(pair)
@@ -978,7 +980,7 @@ class AuctionSession:
                         self.report("新回合与原局不符，本局不再出价，等待结算")
                     return None
                 self.pending = 0
-                return current, pair
+                return await reset_grid(self, current, pair)
             if current.phase == "unknown":
                 await asyncio.sleep(0.6)
         return None
@@ -1081,6 +1083,9 @@ class AuctionSession:
                     else:
                         await asyncio.sleep(0.5)
                     continue
+                aligned = await reset_grid(self, end, pair)
+                require(aligned is not None, "未核实结算首屏，停止操作")
+                end, pair = aligned
                 final_red = visible_red(pair)
                 # Never feed evidence from the final card back into bids.
                 if self.settings.red_scout and self.log.rounds:
