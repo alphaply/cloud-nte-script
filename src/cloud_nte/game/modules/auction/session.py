@@ -52,6 +52,7 @@ from cloud_nte.game.modules.auction.vision import (
     can_skip_animation,
     classify,
     classify_pair,
+    high_bid_amount,
     loss_wallet,
     matching_badge,
     modal_only,
@@ -831,7 +832,11 @@ class AuctionSession:
         await asyncio.sleep(0.25)
         previous = None
         echoes = 0
-        warning_deadline = min(deadline, time.monotonic() + 7)
+        # Two full OCR passes on low_cpu can consume the old five-second window.
+        # Keep the original round cutoff, including its keypad safety margin.
+        warning_deadline = min(deadline, time.monotonic() + 12)
+        stalled_warning = 0
+        warning_conflict = False
         polls = iter(range(45))
         for attempt in polls:
             # After a verified reveal a static scoreboard can last several seconds.
@@ -848,35 +853,54 @@ class AuctionSession:
                 current.phase not in {"blocked", "admission", "withdrawal", "lobby", "venues"},
                 "报价后出现未知页面，停止操作",
             )
-            if current.phase == "bid_warning":
+            if current.phase == "bid_warning" or (
+                current.phase == "unknown"
+                and any("疑似异常过高" in h.text for sample in pair for h in sample.hits)
+            ):
                 turn = self.log.rounds[board.round_no]
-                if (
-                    self.paid
-                    and not bid["verified"]
-                    and not turn.get("high_bid_sent")
-                    and attempt < 6
-                ):
-                    value = current.entered
-                    if (
-                        board.round_no == bid["round_no"]
-                        and value == self.pending == turn["planned"] == bid["bid"]
-                        and 0 < value <= turn["ceiling"]
-                        and value <= spendable(self.settings, board.assets, self.spent)
-                        and time.monotonic() + 2 < warning_deadline
-                    ):
-                        self.book.action(
-                            self.log.index, f"high_bid_{board.round_no}", board.assets, value
-                        )
-                        self.log.write("high_bid_intent", round_no=board.round_no, bid=value)
-                        await self.controls.button(
-                            pair, CONFIRM, "确认", deadline=warning_deadline, deliberate=True
-                        )
-                        turn["high_bid_sent"] = True
-                        self.report(f"核对高价提示 {value:,}，已单次确认，等待揭价")
-                    else:
-                        self.log.write("high_bid_skipped", round_no=board.round_no)
                 previous = None
+                value = current.entered
+                warning_conflict |= any(
+                    n is not None and n != bid["bid"]
+                    for s in pair
+                    for n in (high_bid_amount(s.hits), (s.numbers or {}).get("warning"))
+                )
+                if turn.get("high_bid_sent") or bid["verified"]:
+                    reason = "已确认或已揭价，不重复点击"
+                elif warning_conflict:
+                    reason = "高价提示金额与预留冲突，不确认"
+                elif attempt >= 6 or time.monotonic() + 2 >= warning_deadline:
+                    reason = "已过本轮确认时限，不补点"
+                elif current.phase == "unknown":
+                    if not turn.get("warning_recheck"):
+                        turn["warning_recheck"] = True
+                        self.report(f"高价提示待复读，{current.reason}，仅重新采样")
+                    continue
+                elif not (
+                    self.paid
+                    and board.round_no == bid["round_no"]
+                    and value == self.pending == turn["planned"] == bid["bid"]
+                    and 0 < value <= turn["ceiling"]
+                    and value <= spendable(self.settings, board.assets, self.spent)
+                ):
+                    reason = "金额、轮次或预算不符，不确认"
+                else:
+                    self.book.action(
+                        self.log.index, f"high_bid_{board.round_no}", board.assets, value
+                    )
+                    self.log.write("high_bid_intent", round_no=board.round_no, bid=value)
+                    await self.controls.button(
+                        pair, CONFIRM, "确认", deadline=warning_deadline, deliberate=True
+                    )
+                    turn["high_bid_sent"] = True
+                    self.report(f"核对高价提示 {value:,}，已单次确认，等待揭价")
+                    continue
+                stalled_warning += 1
+                if stalled_warning == 1:
+                    self.report(f"第 {board.round_no} 轮高价提示仍在，{reason}")
+                require(stalled_warning < 3, f"高价提示未退出，{reason}，保留原局待核账")
                 continue
+            stalled_warning = 0
             if (
                 self.paid
                 and current.phase == "editing"

@@ -1222,6 +1222,25 @@ def high_warning(label="3，481，977"):
     return modal(f"检测到当前出价{label}疑似异常过高，是否确认出价？")
 
 
+@pytest.mark.parametrize(
+    "first,score,result,reads",
+    [
+        ("2,077，,671", 0.95, 2077671, 2),
+        ("2,077,671", 0.82, 2077671, 2),
+        ("2,077,672", 0.80, 2077672, 1),
+        ("2,077,671", 0.99, 2077671, 1),
+    ],
+)
+def test_high_warning_crop_never_overwrites_a_conflict(monkeypatch, first, score, result, reads):
+    def line(value):
+        return f"检测到当前出价{value}疑似异常过高，是否确认出价？"
+
+    crop = Mock(side_effect=[(line(first), score), (line("2,077,671"), 0.96)])
+    monkeypatch.setattr(task, "read_crop", crop)
+    assert task.warning_number(frame(), Mock(), 2077671) == result
+    assert crop.call_count == reads
+
+
 def test_abnormal_price_warning_requires_exact_body_and_two_independent_totals():
     a, b = samples(high_warning(), numbers={"warning": 3481977})
     assert classify_pair(a, b).phase == "bid_warning"
@@ -1285,6 +1304,54 @@ async def test_high_price_warning_only_for_the_reserved_bid_once(reason, tmp_pat
     assert session.book.action.call_count == int(sent)
     assert bool(session.log.rounds[3].get("high_bid_sent")) == sent
     assert bid["verified"] is False
+
+
+@pytest.mark.parametrize("case", ["slow", "expired", "conflict", "stuck", "unclear"])
+async def test_round_five_high_warning_with_slow_ocr(monkeypatch, tmp_path, case):
+    from cloud_nte.game.modules.auction import session as module
+
+    now = time.monotonic()
+    clock = SimpleNamespace(monotonic=Mock(side_effect=lambda: now))
+    monkeypatch.setattr(module, "time", clock)
+    value = 2_077_671
+    ctx = SimpleNamespace(expected_uid="a", run_id="test", artifact_dir=tmp_path)
+    session = module.AuctionSession(SimpleNamespace(ctx=ctx), AuctionConfig(mode="red"))
+    session.controls, session.book, session.report = AsyncMock(), Mock(), Mock()
+    session.log = Mock(index=4, rounds={5: {"planned": value, "ceiling": 2_308_400}})
+    session.pending = value
+    bid = {"round_no": 5, "bid": value, "verified": False}
+    board = Screen("bidding", "", round_no=5, assets=20_323_693)
+    pair = samples(high_warning("2,077,671"), numbers={"warning": value})
+    good = classify_pair(*pair), pair
+    bad = (
+        pair[0],
+        replace(pair[1], numbers={"warning": value + 1 if case == "conflict" else None}),
+    )
+    uncertain = classify_pair(*bad), bad
+    views = [uncertain, good, (Screen("settlement", ""), pair)]
+    if case == "stuck":
+        views = [good] * 4
+    if case == "unclear":
+        views = [uncertain] * 9
+
+    async def read(**kwargs):
+        nonlocal now
+        now += 3.1
+        return views.pop(0)
+
+    session.read = read
+    deadline = now + (7 if case == "expired" else 16)
+    if case in {"stuck", "unclear"}:
+        with pytest.raises(TaskError, match="高价提示未退出"):
+            await session.next_board(board, bid, deadline)
+    else:
+        await session.next_board(board, bid, deadline)
+    sent = case in {"slow", "stuck"}
+    assert session.controls.button.await_count == session.book.action.call_count == int(sent)
+    if sent:
+        session.book.action.assert_called_once_with(4, "high_bid_5", board.assets, value)
+        assert session.controls.button.await_args.kwargs["deadline"] <= deadline
+    assert not bid["verified"]
 
 
 async def test_missing_amber_own_number_falls_back_to_full_ocr(monkeypatch):

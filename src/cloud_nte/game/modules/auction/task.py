@@ -410,6 +410,18 @@ async def _short_opening(game, frame):
     return frame, None
 
 
+def warning_number(frame, vision, expected):
+    """Reread the full question with less padding only if the first crop is unclear."""
+    for box in ((237, 253, 716, 289), (254, 257, 705, 284)):
+        label, score = read_crop(frame, vision, box)
+        if match := HIGH_BID.fullmatch(normalized_text(label)):
+            value = amount(match[1], exact_digits=True)
+            if value is not None and (value != expected or score >= MONEY_SCORE):
+                # Keep a conflict even at low confidence. Never edit its digits.
+                return value
+    return None
+
+
 async def read_pair(game, *, save_trace=False, keypad=False, scene=None, grids=None):
     """Keep each OCR result with the exact capture used by the observer and replay."""
     samples = []
@@ -458,12 +470,8 @@ async def read_pair(game, *, save_trace=False, keypad=False, scene=None, grids=N
         hits, numbers = hud(frame, hits)
         if scene == "echo" and cropped and not numbers.get("amount"):
             hits = []  # Independent glyphs are required on both frames.
-        if high_bid_amount(hits) and getattr(game, "vision", None):
-            label, score = await asyncio.to_thread(
-                read_crop, frame, game.vision, (237, 253, 716, 289)
-            )
-            if score >= MONEY_SCORE and (match := HIGH_BID.fullmatch(normalized_text(label))):
-                numbers["warning"] = amount(match[1], exact_digits=True)
+        if (warned := high_bid_amount(hits)) and getattr(game, "vision", None):
+            numbers["warning"] = await asyncio.to_thread(warning_number, frame, game.vision, warned)
         on_board = any("竞拍第" in h.text for h in hits)
         card = any("竞拍结束" in h.text for h in hits)
         if card and getattr(game, "vision", None):
