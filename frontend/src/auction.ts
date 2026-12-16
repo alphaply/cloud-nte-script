@@ -44,6 +44,7 @@ export type AuctionSettings = {
   red_policy?: RedPolicy
   red_sell_below?: number
   clean_full_warehouse?: boolean
+  warehouse_nonred_first?: boolean | null
   warehouse_clean_every?: number | null
   warehouse_min_free?: number
   red_target?: number | null
@@ -83,6 +84,7 @@ export function changeRedPolicy(previous: AuctionSettings, red_policy: RedPolicy
   if (red_policy === 'keep_all') next.red_sell_below ??= defaultSellBelow
   else {
     delete next.clean_full_warehouse
+    delete next.warehouse_nonred_first
     delete next.warehouse_min_free
     delete next.warehouse_clean_every
   }
@@ -134,6 +136,7 @@ export function changeAuctionMode(mode: string, previous?: AuctionSettings): Auc
           : previous?.red_policy ?? 'protect',
       red_sell_below: (switching && previous?.red_sell_below) || defaultSellBelow,
       clean_full_warehouse: switching && previous?.red_policy === 'keep_all' && previous.clean_full_warehouse === true,
+      warehouse_nonred_first: switching && previous?.red_policy === 'keep_all' && previous.clean_full_warehouse ? previous.warehouse_nonred_first : undefined,
       warehouse_clean_every: switching && previous?.red_policy === 'keep_all' && previous.clean_full_warehouse ? previous.warehouse_clean_every : undefined,
       warehouse_min_free: switching && previous?.red_policy === 'keep_all' && previous.clean_full_warehouse ? previous.warehouse_min_free ?? 1 : 1,
       red_target: switching ? previous?.red_target : null,
@@ -172,6 +175,8 @@ export function auctionSummary(settings?: AuctionSettings) {
       parts.push('留红门槛 ' + settings.protect_red_min.toLocaleString('zh-CN'))
     parts.push(redPolicyLabel(settings.red_policy ?? 'protect', threshold, settings.warehouse_min_free))
   }
+  if (paid && settings.clean_full_warehouse && settings.warehouse_nonred_first)
+    parts.push('开局即清仓，先非红后低价红品')
   if (paid && settings.clean_full_warehouse && settings.warehouse_clean_every)
     parts.push(`每 ${settings.warehouse_clean_every} 局清理全部低价红品`)
   if (settings.red_target) parts.push('获得 ' + settings.red_target + ' 件红品')

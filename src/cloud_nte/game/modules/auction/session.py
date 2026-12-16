@@ -1034,7 +1034,7 @@ class AuctionSession:
                     "未读到本局结算，停止后续匹配",
                 )
                 if end.phase != "settlement":
-                    await asyncio.sleep(2)
+                    await asyncio.sleep(0.75)
                     continue
                 if end.sale_price is None or (
                     end.reward is None and end.assets is not None and end.assets >= opening.assets
@@ -1084,8 +1084,8 @@ class AuctionSession:
                 final_red = visible_red(pair)
                 # Never feed evidence from the final card back into bids.
                 if self.settings.red_scout and self.log.rounds:
-                    self.log.rounds[max(self.log.rounds)]["settlement_targets"] = (
-                        confirmed_targets(pair, end.actual_value)
+                    self.log.rounds[max(self.log.rounds)]["settlement_targets"] = confirmed_targets(
+                        pair, end.actual_value
                     )
                 complete_grid = all(s.full_grid for s in pair)
                 debit = opening.assets - end.assets
@@ -1195,6 +1195,7 @@ class AuctionSession:
             "visible_red": final_red,
             "red_total": sale.get("red_total"),
             "clean_full_warehouse": self.settings.clean_full_warehouse,
+            "warehouse_nonred_first": self.settings.warehouse_nonred_first,
             "warehouse_clean_every": self.settings.warehouse_clean_every,
             "warehouse_min_free": self.settings.warehouse_min_free
             if self.settings.clean_full_warehouse

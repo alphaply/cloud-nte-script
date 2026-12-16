@@ -60,7 +60,7 @@ def ruleset_for(settings):
         return "fixed-2"
     if settings.hall == "真珠场":
         if settings.red_scout:
-            return "pearl-9"
+            return "pearl-10"
         return "pearl-8" if settings.mode == "red" else "pearl-7"
     return "coral-4"
 
@@ -162,6 +162,38 @@ def price_with_tail(amount, ceiling, rd, dark):
     return amount
 
 
+def _weak_lot(board, reds, previous):
+    """Avoid paying the full hidden-value premium without corroborating signals."""
+    rd, estimate = board.round_no, board.estimate
+    if (
+        not 3 <= rd <= 5
+        or estimate >= 500_000
+        or board.field in ("金色加倍", "加倍!!!", "加倍！！！")
+        or [p.get("round_no") for p in previous] != list(range(1, rd))
+        or any((p.get("estimate") or 0) >= 1_000_000 for p in previous)
+    ):
+        return False
+    prices = (previous[-1].get("rivals") or {}).values()
+    revealed = (
+        board.field != "天黑了"
+        and len(prices) == 3
+        and all(type(x) is int and x >= 0 for x in prices)
+    )
+    if revealed and sorted(prices)[1] >= 700_000:
+        return False
+    if reds == 0 and all(p.get("visible_red") == 0 for p in previous):
+        return True
+    earlier = previous[-2].get("estimate")
+    return (
+        revealed
+        and rd >= 4
+        and reds in (1, 2)
+        and estimate < 250_000
+        and earlier is not None
+        and 0 <= estimate - earlier < 50_000
+    )
+
+
 def fixed_offer(
     settings, board, *, starting, spent, history, reds, gold, instruments=0, targets=()
 ):
@@ -242,6 +274,9 @@ def fixed_offer(
         for end, turn in ((len(history), rd), (len(history) - 1, rd - 1))
     ):
         available = min(available, 999_999)
+    weak = settings.red_scout and not known and _weak_lot(board, reds, previous)
+    if weak:
+        available = min(available, 800_000)
     bonus = 0
     if board.field in ("金色加倍", "加倍!!!", "加倍！！！"):
         bonus = 450_000 if pearl else 250_000
@@ -265,7 +300,10 @@ def fixed_offer(
         return Offer(bid, ceiling, value, "试探防守", rival)
 
     if dark and previous and previous[-1].get("round_no") == rd - 1:
-        if previous[-1].get("rank") in (3, 4) and (known or large):
+        rank = previous[-1].get("rank")
+        if (rank in (3, 4) and (known or large)) or (
+            settings.red_scout and rank == 2 and "碧波天垂" in known
+        ):
             raise_pct += 5
     band = tier(value)
     ratio = risk.ratios[band]
@@ -312,6 +350,8 @@ def fixed_offer(
     if settings.red_scout and known:
         # A high rival offer should not reduce a verified target to a defensive bid.
         amount, reason = ceiling, "已确认目标，按上限争取"
+    elif weak:
+        reason = "弱盘限价 · " + reason
     bid = price_with_tail(amount, ceiling, rd, dark)
     if target and target <= ceiling:
         bid = max(bid, target)

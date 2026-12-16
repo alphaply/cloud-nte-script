@@ -94,6 +94,7 @@ class AuctionConfig(StrictModel):
     red_policy: Literal["protect", "keep_all", "sell_all"] = "protect"
     red_sell_below: int = Field(default=DEFAULT_RED_SELL_BELOW, strict=True, ge=1, le=MAX_AMOUNT)
     clean_full_warehouse: bool = Field(default=False, strict=True)
+    warehouse_nonred_first: bool | None = Field(default=None, strict=True, exclude_if=_unset)
     warehouse_clean_every: int | None = Field(
         default=None, strict=True, ge=1, le=999, exclude_if=_unset
     )
@@ -128,6 +129,8 @@ class AuctionConfig(StrictModel):
             raise ValueError("本次竞价的累计支出上限至少为 1000 金贝铢")
         if self.warehouse_clean_every is not None and not self.clean_full_warehouse:
             raise ValueError("定期清理需启用仓库清理")
+        if self.warehouse_nonred_first and not self.clean_full_warehouse:
+            raise ValueError("先清理非红品需启用仓库清理")
         if self.warehouse_min_free > 1 and not self.clean_full_warehouse:
             raise ValueError("只有启用仓库清理才能预留仓位")
         if self.clean_full_warehouse and (

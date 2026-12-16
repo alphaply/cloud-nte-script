@@ -65,6 +65,7 @@ function toggleWarehouse(enabled: boolean) {
   config.value.clean_full_warehouse = enabled
   if (!enabled) {
     config.value.warehouse_min_free = 1
+    delete config.value.warehouse_nonred_first
     delete config.value.warehouse_clean_every
   }
 }
@@ -159,6 +160,10 @@ function toggleLimit(key: LimitKey, value: number | null) {
           >仓位不足或收到仓位提示时清空可售低价红品（含旧库存）</NCheckbox>
           <template v-if="config.clean_full_warehouse">
             <NCheckbox
+              :checked="config.warehouse_nonred_first === true"
+              @update:checked="on => config.warehouse_nonred_first = on || undefined"
+            >开局立即清仓，每次先卖非红再卖低价红品（含旧库存）</NCheckbox>
+            <NCheckbox
               :checked="config.warehouse_clean_every != null"
               @update:checked="(on) => (config.warehouse_clean_every = on ? 20 : null)"
             >定期卖出全部可售低价红品（含旧库存）</NCheckbox>
@@ -183,7 +188,7 @@ function toggleLimit(key: LimitKey, value: number | null) {
                 <template #suffix>格</template>
               </NInputNumber>
             </label>
-            <label>红品单价门槛
+            <label>仓库单价门槛
               <NInputNumber
                 :value="config.red_sell_below ?? defaultSellBelow"
                 :min="1"
@@ -197,7 +202,7 @@ function toggleLimit(key: LimitKey, value: number | null) {
             </label>
             <p class="note">
               进仓后先一键整理一次。定期清理在本次任务每满指定局数后执行，含最后一局，空位充足也会出售。空位低于预留格数或收到仓位提示时也会清理。每次卖完所有符合条件的红品，中途达到预留格数仍会继续。
-              只卖单价严格低于门槛的普通红品，包括旧库存。先看占格多的，同档遇到符合条件的就原位复核并出售。
+              只卖单价严格低于门槛的普通藏品，包括旧库存。默认仅清理红品。开启开局清仓后，白至金色也逐件核价，确认可售的非红品处理完再核价红品。各组先看占格多的，同档原位复核并出售。
               出售无法撤回。保护永恒之心、碧波天垂、古旧手提箱、烟云盏、锁定品和展柜物品。核对不清时暂停。
             </p>
             <p v-if="(config.red_sell_below ?? 0) > 1300000">为防漏识别，1×1 达 130 万、2×2 达 1,100 万的红品仍会保留。</p>
@@ -265,7 +270,7 @@ function toggleLimit(key: LimitKey, value: number | null) {
         </NCheckbox>
         <p v-if="canScout && config.red_scout">
           首轮鉴定和报价已核实，次轮见红、估价低于百万且时间充足时再用超级品鉴仪器，额外消耗 10,000。
-          确认永恒之心或碧波天垂后按原预算上限争取，可能买贵。
+          连续未见红或低估价停滞时限制弱盘报价。确认永恒之心或碧波天垂后按预算上限争取，暗场已确认碧波且落后时提高加价，可能买贵。
         </p>
         <p v-if="paid && config.instruments !== 'off'">
           适用于已装备的「超级品鉴仪器组」，首轮按需使用一次超级鉴定仪器。{{

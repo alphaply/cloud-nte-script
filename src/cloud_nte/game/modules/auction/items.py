@@ -3,20 +3,20 @@
 import re
 
 from cloud_nte.game.common.visual import normalized_text
-from cloud_nte.game.modules.auction.evidence import red_corners
+from cloud_nte.game.modules.auction.evidence import nonred_background, quality_corners
 from cloud_nte.game.modules.auction.templates import TARGETS, read_crop, target_icons
 from cloud_nte.game.modules.auction.vision import amount
 
 
-def candidate_tiles(grids, disputed=None):
-    """Use either icon as a veto, but require both red origins before clicking."""
+def candidate_tiles(grids, disputed=None, nonred=False):
+    """Use either icon as a veto, but require both origins of the selected quality."""
     if (
         len(grids) != 2
         or any(g is None or not g.size or g.ndim != 3 or g.shape[2] != 3 for g in grids)
         or grids[0].shape != grids[1].shape
     ):
         return None
-    first, second = map(red_corners, grids)
+    first, second = (quality_corners(g, "非红" if nonred else "红") for g in grids)
     if first is None or second is None:
         return None
     common = set(first).intersection(second)
@@ -77,8 +77,8 @@ def low_price(price, threshold, size):
     )
 
 
-def item_detail(frame, vision):
-    """Identify a red detail popup before reading its name and exact selling value."""
+def item_detail(frame, vision, nonred=False):
+    """Confirm the requested quality on the card independently of the grid."""
     import cv2
 
     if frame.width < 960 or frame.width * 9 != frame.height * 16 or frame.pixels is None:
@@ -86,7 +86,14 @@ def item_detail(frame, vision):
     picture = cv2.resize(frame.pixels, (960, 540), interpolation=cv2.INTER_AREA)
     hue, sat, val = cv2.split(cv2.cvtColor(picture, cv2.COLOR_BGR2HSV))
     red = ((hue >= 166) | (hue <= 6)) & (sat > 140) & (val > 60)
-    if red[195:284, 353:608].mean() < 0.20 or (val[341:382, 360:600] > 175).mean() < 0.85:
+    if (val[341:382, 360:600] > 175).mean() < 0.85:
+        return None
+    if nonred:
+        # Inspect the bare gradient at the right edge, away from the item artwork.
+        background = nonred_background(hue, sat, val)
+        if red[195:284, 353:608].mean() >= 0.20 or background[262:282, 589:605].mean() < 0.70:
+            return None
+    elif red[195:284, 353:608].mean() < 0.20:
         return None
     for text, box in (("展览收益", (459, 234, 510, 251)), ("价值", (460, 258, 488, 274))):
         label, confidence = read_crop(frame, vision, box)

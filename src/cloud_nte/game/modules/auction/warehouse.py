@@ -119,8 +119,8 @@ def _totals(frame, hits, vision):
     return Stock(*values)
 
 
-def _detail(frame, hits, vision, diagnostic=None):
-    """Double-read the exact red detail, excluding locks, other actions and grey buttons."""
+def _detail(frame, hits, vision, diagnostic=None, nonred=False):
+    """Double-read the exact detail, excluding locks, other actions and grey buttons."""
 
     def reject(field):
         if diagnostic is not None:
@@ -147,9 +147,9 @@ def _detail(frame, hits, vision, diagnostic=None):
         or (image[356:376, 507:539].min(axis=2) > 175).mean() < 0.9
     ):
         return reject("按钮复读或底色")
-    detail = item_detail(frame, vision)
+    detail = item_detail(frame, vision, nonred)
     if not detail or not detail[1]:
-        return reject("红品详情、名称或价格")
+        return reject("藏品品质、名称或价格")
     name, price = detail
     region = (0.465, 0.36, 0.16, 0.06)
     title = unique_hit(hits, region, re.escape(name), minimum=0)
@@ -529,7 +529,10 @@ async def _top(session, page):
     for _ in range(MAX_PAGES):
         if page.marker[0] <= 9:
             return page
-        page = await _scroll(session, page, -1)
+        # Return-only travel has no seams to stitch. Use the client's 12-notch
+        # limit until the last screen, then verify the top as usual.
+        delta = 12 * 120 if page.marker[0] > 35 else SCROLL_DELTA
+        page = await _scroll(session, page, -1, delta=delta)
     require(False, "未能核实仓库首屏")
 
 
@@ -760,16 +763,18 @@ async def _unchanged_home(session, captured, before, layout, expected):
     return current
 
 
-async def _read_details(session, frames, pair):
+async def _read_details(session, frames, pair, nonred=False):
     readings = [{}, {}]
     a, b = [
-        await asyncio.to_thread(_detail, f, s.hits, session.game.vision, diagnostic)
+        await asyncio.to_thread(_detail, f, s.hits, session.game.vision, diagnostic, nonred)
         for f, s, diagnostic in zip(frames, pair, readings, strict=True)
     ]
     return a, b, readings
 
 
-async def _inspect_card(session, point=None, *, page=None, layout=None, expected=None):
+async def _inspect_card(
+    session, point=None, *, page=None, layout=None, expected=None, nonred=False
+):
     initial = point is not None
     if initial:
         marker = page.marker if page else None
@@ -784,7 +789,7 @@ async def _inspect_card(session, point=None, *, page=None, layout=None, expected
         home = await _unchanged_home(session, (frames, pair), page, layout, expected)
         session.report(f"详情未打开，原位复核仓库主页一致，帧 {home.counters}，标记不可售，不重试")
         return home
-    a, b, readings = await _read_details(session, frames, pair)
+    a, b, readings = await _read_details(session, frames, pair, nonred)
     if (
         initial
         and page
@@ -798,14 +803,14 @@ async def _inspect_card(session, point=None, *, page=None, layout=None, expected
         opening = b
         counts = [s.video_frames for s in pair]
         session.report(
-            f"初查从仓库主页切至红品详情，帧 {counts}，仅被动复读一次新双帧，读数 {readings}",
+            f"初查从仓库主页切至藏品详情，帧 {counts}，仅被动复读一次新双帧，读数 {readings}",
             item_frames=counts,
             item_readings=readings,
             initial=True,
         )
         await asyncio.sleep(0.6)
         frames, pair = await _capture(session)
-        a, b, readings = await _read_details(session, frames, pair)
+        a, b, readings = await _read_details(session, frames, pair, nonred)
         if a != opening or b != opening:
             session.report(f"初查过渡复读未核实同一藏品，原详情 {opening}，读数 {readings}")
             a = None
@@ -895,7 +900,7 @@ def _same_images(old, new):
     )
 
 
-async def _inspect_group(session, layout, page, pending, cache, expected, threshold):
+async def _inspect_group(session, layout, page, pending, cache, expected, threshold, nonred=False):
     # A new size group can begin in the middle of the stock. Visit visible
     # items, then work from the deepest pending row towards the top.
     for _ in range(2 * MAX_PAGES):
@@ -929,7 +934,7 @@ async def _inspect_group(session, layout, page, pending, cache, expected, thresh
             )
             page = before
             result = await _inspect_card(
-                session, point, page=page, layout=layout, expected=expected
+                session, point, page=page, layout=layout, expected=expected, nonred=nonred
             )
             if isinstance(result, Page):
                 cache[origin] = size, images, None
@@ -957,14 +962,14 @@ async def _inspect_group(session, layout, page, pending, cache, expected, thresh
 
 
 async def _first_eligible(
-    session, layout, page, threshold, cache, *, periodic=False, expected=None
+    session, layout, page, threshold, cache, *, periodic=False, expected=None, nonred=False
 ):
     disputed = set()
-    tiles = candidate_tiles(layout, disputed)
+    tiles = candidate_tiles(layout, disputed, nonred)
     require(tiles is not None, "仓库双帧空白或无效，停止出售")
     if disputed:
         session.report(
-            f"跳过仅单帧识别的红品候选 {sorted(disputed)}",
+            f"跳过仅单帧识别的藏品候选 {sorted(disputed)}",
             warehouse_disputed=sorted(disputed),
         )
     if periodic and not tiles[0]:
@@ -1001,7 +1006,7 @@ async def _first_eligible(
             warehouse_unchecked=len(pending),
         )
         page, choice = await _inspect_group(
-            session, layout, page, pending, cache, expected, threshold
+            session, layout, page, pending, cache, expected, threshold, nonred
         )
         if choice:
             return choice
@@ -1099,9 +1104,9 @@ async def _sale_receipt(session, captured, price):
         captured = await _capture(session)
 
 
-async def _sell(session, index, size, detail, before):
+async def _sell(session, index, size, detail, before, *, nonred=False):
     # Fresh independent verification on the card still open. Never reopen it.
-    current, pair = await _inspect_card(session)
+    current, pair = await _inspect_card(session, nonred=nonred)
     require(current == detail, "原位出售复读不符，未出售")
     require(
         eligible(detail, size, session.settings.red_sell_below) and _time_left(session),
@@ -1156,6 +1161,8 @@ async def ensure_space(session, index, hall, pair, *, inspect_only=False, period
         pair, (0.22, 0.91, 0.12, 0.075), "藏品仓库", deliberate=True, settle=1.25
     )
     notice = not inspect_only and getattr(session, "storage_notice", False)
+    nonred = bool(settings.warehouse_nonred_first) and not inspect_only
+    opening_cleanup = nonred and index == 1 and not periodic
     try:
         page = await _page(
             session,
@@ -1168,7 +1175,7 @@ async def ensure_space(session, index, hall, pair, *, inspect_only=False, period
             await session.controls.leave_card()
             page = await _page(session, scan=True)
         layout, page = await _inventory(
-            session, await _top(session, page), periodic=periodic or notice
+            session, await _top(session, page), periodic=periodic or notice or opening_cleanup
         )
     except TaskError as error:
         if notice or error.code != "auction_unconfirmed" or isinstance(error, _UnsafeScan):
@@ -1189,6 +1196,7 @@ async def ensure_space(session, index, hall, pair, *, inspect_only=False, period
         session.warehouse_credit = getattr(session, "warehouse_credit", 0) + price
         session.report(
             f"仓库已出售 {name} +{price:,}，仓库回款单独核算",
+            nonred=nonred,
             warehouse_credit=price,
             item=name,
             periodic=periodic,
@@ -1215,15 +1223,23 @@ async def ensure_space(session, index, hall, pair, *, inspect_only=False, period
             cache,
             periodic=True,
             expected=expected,
+            nonred=nonred,
         )
         if choice is None:
+            if nonred:
+                session.report(f"仓库非红品核价结束，已售 {sequence} 件，开始核价低价红品")
+                nonred = False
+                cache.clear()
+                # Inspecting ineligible items may have moved the viewport.
+                page = await _page(session, expected)
+                continue
             require(free >= settings.warehouse_min_free, "无可售低价红品且预留空格不足")
             page = await _page(session, expected)
             require(
                 page.totals.assets == (expected.assets if expected else hall.assets),
                 "仓库与大厅余额不符",
             )
-            trigger = "定期" if periodic else "仓位"
+            trigger = "定期" if periodic else "开局" if opening_cleanup else "仓位"
             session.report(
                 f"第 {index} 局{trigger}清理结束，共售出 {sequence} 件，回款 {page.totals.assets - hall.assets:,}",
                 warehouse_sales=sequence,
@@ -1234,7 +1250,7 @@ async def ensure_space(session, index, hall, pair, *, inspect_only=False, period
         size, detail = choice
         # Disjoint from pre-match cleanup, including when the interval is one.
         sale_index = index + 1000 * (sequence + (ROWS * COLUMNS if periodic else 0))
-        page = await _sell(session, sale_index, size, detail, expected)
+        page = await _sell(session, sale_index, size, detail, expected, nonred=nonred)
         sequence += 1
         expected = page.totals
         # Never re-use the previous layout, even if the scrollbar hasn't moved.

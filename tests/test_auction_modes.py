@@ -391,7 +391,7 @@ def test_red_scout_requires_compatible_explicit_settings(override):
 
 @pytest.mark.parametrize("name,value", [("永恒之心", 1_314_520), ("碧波天垂", 11_235_813)])
 def test_red_scout_stays_within_original_budget_and_needs_a_verified_item(name, value):
-    assert ruleset_for(AuctionConfig(mode="red", red_scout=True)) == "pearl-9"
+    assert ruleset_for(AuctionConfig(mode="red", red_scout=True)) == "pearl-10"
     opts = dict(rd=2, mode="red", reds=2, estimate=value, history=[previous(2, value)])
     assert pearl(**opts, red_scout=True) == pearl(**opts)
     ordinary = pearl(**opts, targets=[name])
@@ -406,6 +406,53 @@ def test_numeric_template_conflict_cannot_submit():
     a = Sample(1, 1, "a", keypad("1,100,000"), 2, numbers={"amount": 110000})
     other = replace(a, digest="b", video_frames=2, captured_at=2)
     assert classify_pair(a, other).phase == "unknown"
+
+
+def test_scout_weak_lots_and_dark_wave_replay():
+    history = [
+        previous(2, 710520, visible_red=0, estimate=366655),
+        previous(3, 852222, visible_red=0, estimate=376605),
+    ]
+    ordinary = dict(rd=3, mode="red", reds=0, gold=7, estimate=379586, history=history)
+    assert pearl(**ordinary).amount > 800_000
+    assert pearl(**ordinary, red_scout=True).ceiling == 800_000
+    assert pearl(**ordinary, red_scout=True, field="天黑了").ceiling == 800_000
+    assert pearl(**ordinary, red_scout=True, field="加倍!!!").ceiling > 800_000
+    history[-1]["rivals"]["3"] = 710_000
+    assert pearl(**ordinary, red_scout=True).ceiling > 800_000
+    history[-1]["rivals"]["3"] = 0
+    history[-1]["visible_red"] = None
+    assert pearl(**ordinary, red_scout=True).ceiling > 800_000
+
+    wave = dict(
+        rd=3,
+        mode="red",
+        field="天黑了",
+        estimate=11730267,
+        targets=["碧波天垂"],
+        instruments=10000,
+        history=[previous(3, 0, rank=2)],
+    )
+    assert pearl(**wave).amount == 9490000
+    assert pearl(**wave, red_scout=True).amount >= 9600000
+    assert pearl(**wave, red_scout=True, balance_floor=30824254).amount == 9170000
+    wave["history"][0]["rank"] = 1
+    assert pearl(**wave, red_scout=True).amount == 9490000
+
+
+def test_scout_stalled_low_reds_require_complete_rivals():
+    history = [
+        previous(i + 2, 980000, estimate=e, visible_red=2)
+        for i, e in enumerate((104045, 172044, 180264))
+    ]
+    opts = dict(rd=4, mode="red", reds=2, gold=3, history=history, estimate=187227)
+    assert pearl(**opts, red_scout=True).ceiling == 800_000
+    assert pearl(**opts).ceiling > 800_000
+    opts["estimate"] = 240000
+    assert pearl(**opts, red_scout=True).ceiling > 800_000
+    opts["estimate"] = 187227
+    history[-1]["rivals"].pop("4")
+    assert pearl(**opts, red_scout=True).ceiling > 800_000
 
 
 def test_live_third_round_clue_does_not_replace_round_heading():

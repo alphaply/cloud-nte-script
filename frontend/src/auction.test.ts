@@ -2,6 +2,16 @@ import { describe, expect, it } from 'vitest'
 import { auctionModes, newAuctionSettings, auctionSummary, biddingHelper, changeAuctionMode, changeRedPolicy, redPolicyLabel, strategyDefaults } from './auction'
 
 describe('即刻落槌模式', () => {
+  it('旧清仓设置不扩大出售范围，开局清仓依赖付费留红模式', () => {
+    const old = { ...changeAuctionMode('red'), clean_full_warehouse: true }
+    expect(auctionSummary(old)).not.toContain('开局即清仓')
+    const preset = { ...old, warehouse_nonred_first: true }
+    expect(auctionSummary(preset)).toContain('先非红后低价红品')
+    expect(changeAuctionMode('profit', preset).warehouse_nonred_first).toBe(true)
+    expect(changeRedPolicy(preset, 'protect').warehouse_nonred_first).toBeUndefined()
+    expect(changeAuctionMode('dividend', preset).warehouse_nonred_first).toBeUndefined()
+  })
+
   it('二轮品鉴须主动启用且不带入盈利模式', () => {
     const red = changeAuctionMode('red')
     expect(red.red_scout).toBeUndefined()

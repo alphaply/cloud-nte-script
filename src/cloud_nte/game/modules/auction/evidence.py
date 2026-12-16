@@ -57,6 +57,10 @@ def quality_corners(grid, quality):
         mask = ((hue >= 167) | (hue <= 5)) & (saturation > 140) & (value >= 88) & (value <= 192)
     elif quality == "金":
         mask = (hue > 6) & (hue <= 25) & (saturation > 105) & (value >= 62) & (value < 236)
+    elif quality == "非红":
+        # Warehouse backgrounds run from grey through gold. Exclude the
+        # dark empty grid and the red/pink boundary even on compressed video.
+        mask = nonred_background(hue, saturation, value) & (value < 200)
     else:
         raise ValueError("未标定的品质")
     origins = []
@@ -76,6 +80,12 @@ def quality_corners(grid, quality):
             if top < 88 and left < 88:
                 origins.append((col, row))
     return tuple(origins)
+
+
+def nonred_background(hue, saturation, value):
+    grey = (saturation < 45) & (value >= 75)
+    coloured = (hue >= 9) & (hue <= 155) & (saturation > 85) & (value >= 60)
+    return grey | coloured
 
 
 def confirmed_targets(pair, estimate):

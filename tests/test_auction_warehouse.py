@@ -27,6 +27,9 @@ def enabled(**kw):
 
 
 def test_warehouse_explicit_opt_in():
+    assert not enabled().warehouse_nonred_first
+    with pytest.raises(ValueError):
+        AuctionConfig(mode="red", red_policy="keep_all", warehouse_nonred_first=True)
     assert not AuctionConfig(mode="profit").clean_full_warehouse
     assert not AuctionConfig(mode="red", red_policy="keep_all").clean_full_warehouse
     assert enabled().red_sell_below == 400000
@@ -475,7 +478,7 @@ async def test_wait_for_sale_receipt_never_repeats_sale(monkeypatch, case, reads
         s.controls.tap.assert_not_awaited()
     assert capture.await_count == reads
     assert all(c.kwargs["settle"] == 3.0 for c in s.controls.button.await_args_list)
-    wh._inspect_card.assert_awaited_once_with(s)
+    wh._inspect_card.assert_awaited_once_with(s, nonred=False)
     assert [c.args[2] for c in s.controls.button.await_args_list] == ["出售"] + (
         ["确认"] if case == "confirm" else []
     )
@@ -1535,6 +1538,72 @@ async def test_size_conflict_skips_one_without_opening(monkeypatch):
     monkeypatch.setattr(wh, "candidate_tiles", lambda *_: ([(0, 0)], set()))
     monkeypatch.setattr(wh, "tile_size", Mock(side_effect=[(2, 2), (2, 3)]))
     assert await wh._first_eligible(s, page.grids, page, 700000, {}, periodic=True) is None
+    s.controls.tap.assert_not_awaited()
+
+
+async def test_opening_cleanup_nonred_before_red_with_independent_receipts(tmp_path, monkeypatch):
+    s = scan_session(())
+    s.controls.leave_card = AsyncMock()
+    s.book = book(tmp_path)
+    s.book.begin()
+    s.settings = enabled(warehouse_nonred_first=True, red_sell_below=700000)
+    pages = [
+        wh.Page(wh.Stock(20000000 + n * 52000, 3000000 - n * 52000, 1000000), (7, 54), ())
+        for n in range(3)
+    ]
+    hall = Screen("lobby", "", venue="真珠场", assets=pages[0].totals.assets)
+    final = Screen("lobby", "", venue="真珠场", assets=pages[-1].totals.assets)
+    s.lobby = AsyncMock(return_value=(final, []))
+    monkeypatch.setattr(
+        wh,
+        "_page",
+        AsyncMock(side_effect=[pages[0], pages[0], pages[1], pages[1], pages[2], pages[2]]),
+    )
+    monkeypatch.setattr(
+        wh,
+        "_inventory",
+        AsyncMock(
+            side_effect=[((stock_grid(200 + n * 6),) * 2, page) for n, page in enumerate(pages)]
+        ),
+    )
+    first, second = ("普通藏品", 52000), ("鲸歌", 52000)
+    monkeypatch.setattr(
+        wh,
+        "_first_eligible",
+        AsyncMock(side_effect=[((2, 3), first), None, ((2, 3), second), None]),
+    )
+    monkeypatch.setattr(wh, "_inspect_card", AsyncMock(side_effect=[(first, []), (second, [])]))
+    monkeypatch.setattr(
+        wh, "_capture", AsyncMock(side_effect=[([], whale_receipt()), ([], warehouse_pair())] * 2)
+    )
+    assert await wh.ensure_space(s, 1, hall, []) == (final, [])
+    assert wh._inventory.await_args_list[0].kwargs["periodic"]
+    assert [c.kwargs["nonred"] for c in wh._first_eligible.await_args_list] == [
+        True,
+        True,
+        False,
+        False,
+    ]
+    assert [c.kwargs["nonred"] for c in wh._inspect_card.await_args_list] == [True, False]
+    assert [c.args[2] for c in s.controls.button.await_args_list] == ["藏品仓库", "出售", "出售"]
+    assert s.warehouse_credit == 104000
+    assert account_analysis(s.book.path, "account", 0, time.time())["pending"] is None
+
+
+async def test_fast_return_only_moves_up_to_verified_top(monkeypatch):
+    s = scan_session(())
+    s.game.scroll = AsyncMock()
+    s.controls.leave_card = AsyncMock()
+    start = wh.Page(None, (48, 95), ())
+    near = wh.Page(None, (20, 67), ())
+    top = wh.Page(None, (7, 54), ())
+    monkeypatch.setattr(wh, "_page", AsyncMock(side_effect=[near, top]))
+    assert await wh._top(s, start) == top
+    assert [c.args[0] for c in s.game.scroll.await_args_list] == [-1440, -960]
+    assert [c.kwargs["scroll_marker"] for c in wh._page.await_args_list] == [
+        start.marker,
+        near.marker,
+    ]
     s.controls.tap.assert_not_awaited()
 
 

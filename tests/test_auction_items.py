@@ -27,6 +27,32 @@ def test_target_price_fallback_never_raises_the_user_threshold():
     assert not items.low_price(400_000, 400_000, (2, 2))
 
 
+@pytest.mark.parametrize(
+    "color", [(91, 91, 91), (13, 89, 41), (92, 54, 10), (83, 25, 66), (25, 63, 99)]
+)
+def test_nonred_needs_two_grid_origins_and_its_own_card(monkeypatch, color):
+    from types import SimpleNamespace
+
+    import numpy as np
+
+    a = board()
+    a[30:54, 30:54] = color
+    assert items.candidate_tiles((a, a), nonred=True)[0] == ((1, 1),)
+    assert items.candidate_tiles((a, a))[0] == ((1, 3),)
+    assert not items.candidate_tiles((a, board()), nonred=True)[0]
+    frame = SimpleNamespace(width=960, height=540, pixels=np.zeros((540, 960, 3), np.uint8))
+    frame.pixels[195:284, 353:608] = color
+    frame.pixels[341:382, 360:600] = 210
+    lines = iter(["展览收益", "价值", "普通藏品", "39,970", "39,970"])
+    monkeypatch.setattr(items, "read_crop", lambda *args, **kwargs: (next(lines), 0.99))
+    assert items.item_detail(frame, None) is None
+    assert items.item_detail(frame, None, nonred=True) == ("普通藏品", 39970)
+    frame.pixels[195:284, 353:608] = (25, 15, 155)
+    assert items.item_detail(frame, None, nonred=True) is None
+    frame.pixels[195:284, 353:608] = 10
+    assert items.item_detail(frame, None, nonred=True) is None
+
+
 def test_pair_matching_and_scroll_position():
     np = pytest.importorskip("numpy")
     top = board()
