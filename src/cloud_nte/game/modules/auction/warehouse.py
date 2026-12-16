@@ -489,10 +489,10 @@ def full_layout(grids, marker):
     return _complete_layout(grids, marker) and space_range(grids)[1] == 0
 
 
-async def _scroll(session, page, direction):
-    for _ in range(2):
+async def _scroll(session, page, direction, *, delta=SCROLL_DELTA):
+    for _ in range(2 if delta == SCROLL_DELTA else 1):
         await session.game.scroll(
-            SCROLL_DELTA * direction,
+            delta * direction,
             x=0.94,
             y=0.52,
             settle=0.08,
@@ -655,8 +655,18 @@ async def _inventory(session, page, *, periodic=False):
             require(most < reserve, "仓位识别存在歧义，无法核实是否需要清理")
             session.report(f"已核实全部仓位，剩余 {least} 至 {most} 格，低于预留 {reserve} 格")
             return layout, page
+        previous = page.marker[0]
         page = await _scroll(session, page, 1)
         joined = _join_page(session, layout, page)
+        # Eight notches normally move the thumb 19 px. A delayed wheel burst
+        # can double that distance, leaving too little overlap to stitch.
+        for _ in range(2):
+            if joined or page.marker[0] - previous < 24:
+                break
+            session.report(f"仓库跨页 {previous} → {page.marker[0]}，回退四格滚轮重核拼接")
+            page = await _scroll(session, page, -1, delta=SCROLL_DELTA // 2)
+            require(page.marker[0] > previous, "仓库回退越过上一页，暂停匹配")
+            joined = _join_page(session, layout, page)
         for attempt in range(2):
             if joined:
                 break

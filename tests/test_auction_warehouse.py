@@ -854,8 +854,8 @@ async def test_transaction_capture_allows_static_counter_at_later_time():
 async def test_stitch_rechecks_only_same_position_twice(monkeypatch, case):
     layout = (stock_grid(45),) * 2
     start = wh.Page(None, (7, 54), tuple(g[:281] for g in layout))
-    end = wh.Page(None, (226, 274), tuple(g[-281:] for g in layout), (11, 12), case == "used")
-    fresh = wh.Page(None, (225, 273) if case == "moved" else end.marker, end.grids, (13, 14))
+    end = wh.Page(None, (26, 73), tuple(g[-281:] for g in layout), (11, 12), case == "used")
+    fresh = wh.Page(None, (25, 72) if case == "moved" else end.marker, end.grids, (13, 14))
     s = scan_session(())
     scroll = AsyncMock(return_value=end)
     reread = AsyncMock(return_value=fresh)
@@ -874,6 +874,38 @@ async def test_stitch_rechecks_only_same_position_twice(monkeypatch, case):
     assert reread.await_count == (1 if case in ("ok", "moved") else 2)
     assert stitch.call_count == {"moved": 1, "ok": 2}.get(case, 3)
     s.controls.tap.assert_not_awaited()
+
+
+@pytest.mark.parametrize("case", ["one", "two", "overshoot", "stuck", "unmatched"])
+async def test_inventory_recovers_only_verified_overlap_after_double_scroll(monkeypatch, case):
+    s = scan_session(())
+    s.game.scroll = AsyncMock()
+    s.controls.leave_card = AsyncMock()
+    monkeypatch.setattr(wh.asyncio, "sleep", AsyncMock())
+    layout = (stock_grid(45),) * 2
+    start = wh.Page(None, (7, 54), tuple(g[:281] for g in layout))
+    jump = wh.Page(None, (44, 91), start.grids)
+    half = wh.Page(None, (35, 82), start.grids)
+    back = wh.Page(None, (26, 73), start.grids)
+    pages = [jump, half, back, back, back]
+    if case == "overshoot":
+        pages[1] = start
+    if case == "stuck":
+        pages[1] = jump
+    monkeypatch.setattr(wh, "_page", AsyncMock(side_effect=pages))
+    joins = [(), layout if case == "one" else (), layout if case == "two" else (), (), ()]
+    monkeypatch.setattr(wh, "_join_page", Mock(side_effect=joins))
+    if case in ("one", "two"):
+        _, last = await wh._inventory(s, start)
+        assert last is (half if case == "one" else back)
+    else:
+        with pytest.raises(TaskError, match="越过上一页|滚动方向|重叠区域"):
+            await wh._inventory(s, start)
+    steps = 2 if case in ("two", "unmatched") else 1
+    assert [c.args[0] for c in s.game.scroll.await_args_list] == [960] + [-480] * steps
+    s.controls.tap.assert_not_awaited()
+    s.controls.button.assert_not_awaited()
+    s.book.reserve_item.assert_not_called()
 
 
 @pytest.mark.parametrize("value", [0, -1, 1000, True, "20", 2.5])
