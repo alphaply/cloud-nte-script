@@ -60,7 +60,7 @@ def ruleset_for(settings):
         return "fixed-2"
     if settings.hall == "真珠场":
         if settings.red_scout:
-            return "pearl-10"
+            return "pearl-11"
         return "pearl-8" if settings.mode == "red" else "pearl-7"
     return "coral-4"
 
@@ -194,6 +194,54 @@ def _weak_lot(board, reds, previous):
     )
 
 
+def _scout_bid(board, previous, reds, gold, bid, reason, *, doubled_hold):
+    """Ease off only on a consistently small board, by at most 10%."""
+    rd = board.round_no
+    if (
+        rd not in (3, 4)
+        or board.estimate >= 500_000
+        or reds not in (0, 1)
+        or [p.get("round_no") for p in previous] != list(range(1, rd))
+        or any(
+            p.get("visible_red") not in (0, 1)
+            or p.get("estimate") is None
+            or p["estimate"] >= 1_000_000
+            or p.get("targets")
+            for p in previous
+        )
+    ):
+        return bid, reason
+    last = previous[-1]
+    floor = (bid * 9 + 9) // 10
+    if (
+        board.field == "天黑了"
+        and last.get("rank") == 1
+        and last.get("bid")
+        and 0 <= board.estimate - last["estimate"] < 150_000
+    ):
+        cap = last["bid"] + 50_000
+        if cap < bid:
+            step = 10_000 if bid >= 1_000_000 else 10
+            floor = (floor + step - 1) // step * step
+            if step == 10 and floor % 1000 == 0:
+                floor += step
+            reduced = max(floor, price_with_tail(cap, cap, rd, True))
+            if reduced < bid:
+                return reduced, "暗场领先，限制加价"
+    elif (
+        doubled_hold
+        and reds == 0
+        and gold in (0, 1)
+        and not any(p["visible_red"] for p in previous)
+    ):
+        if floor < 1_000_000 and floor % 10 == 5:
+            floor += 1
+        reduced = max(floor, price_with_tail(doubled_hold, bid, rd, False))
+        if reduced < bid:
+            return reduced, "加倍场少货，限制跟价"
+    return bid, reason
+
+
 def fixed_offer(
     settings, board, *, starting, spent, history, reds, gold, instruments=0, targets=()
 ):
@@ -234,6 +282,7 @@ def fixed_offer(
     remaining = min(span, max(0, 1_000_000 + span - estimate))
     depth = min(10, (reds or 0) + (gold or 0)) * 50_000
     value = max(estimate, depth) + margin * remaining // span
+    board_value = value
     rival = previous_rival(history, board.field, rd)
     if pearl and 2 <= rd <= 5 and rival is not None:
         second = sorted(history[-1]["rivals"].values())[1]
@@ -357,4 +406,9 @@ def fixed_offer(
         bid = max(bid, target)
     elif hold and hold <= ceiling:
         bid = max(bid, hold)
+    if settings.red_scout and not known and not targets:
+        doubled = bonus and value > board_value and target and target <= ceiling
+        bid, reason = _scout_bid(
+            board, previous, reds, gold, bid, reason, doubled_hold=hold if doubled else None
+        )
     return Offer(bid, ceiling, value, reason, rival, target)

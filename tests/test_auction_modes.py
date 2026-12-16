@@ -391,7 +391,7 @@ def test_red_scout_requires_compatible_explicit_settings(override):
 
 @pytest.mark.parametrize("name,value", [("永恒之心", 1_314_520), ("碧波天垂", 11_235_813)])
 def test_red_scout_stays_within_original_budget_and_needs_a_verified_item(name, value):
-    assert ruleset_for(AuctionConfig(mode="red", red_scout=True)) == "pearl-10"
+    assert ruleset_for(AuctionConfig(mode="red", red_scout=True)) == "pearl-11"
     opts = dict(rd=2, mode="red", reds=2, estimate=value, history=[previous(2, value)])
     assert pearl(**opts, red_scout=True) == pearl(**opts)
     ordinary = pearl(**opts, targets=[name])
@@ -438,6 +438,70 @@ def test_scout_weak_lots_and_dark_wave_replay():
     assert pearl(**wave, red_scout=True, balance_floor=30824254).amount == 9170000
     wave["history"][0]["rank"] = 1
     assert pearl(**wave, red_scout=True).amount == 9490000
+
+
+def test_scout_dark_leader_slows_only_on_verified_small_boards():
+    history = [
+        previous(2, 0, visible_red=0, estimate=321183),
+        previous(3, 0, visible_red=0, estimate=328146),
+        previous(4, 0, visible_red=0, estimate=335717, rank=1, bid=799990),
+    ]
+    opts = dict(
+        rd=4,
+        mode="red",
+        field="天黑了",
+        reds=1,
+        gold=3,
+        estimate=387705,
+        instruments=10000,
+        history=history,
+    )
+    baseline = pearl(**opts)
+    limited = pearl(**opts, red_scout=True)
+    assert baseline.amount == 1_170_000 and limited.amount == 1_060_000
+    assert limited.ceiling == baseline.ceiling
+    assert limited.reason == "暗场领先，限制加价"
+    assert pearl(**opts, red_scout=True, balance_floor=39_090_000).amount == 849990
+    for index, change in [
+        (0, dict(visible_red=2)),
+        (0, dict(visible_red=None)),
+        (0, dict(estimate=1_000_000)),
+        (1, dict(verified=False)),
+        (2, dict(rank=2)),
+        (2, dict(estimate=237705)),
+    ]:
+        changed = history.copy()
+        changed[index] = dict(history[index], **change)
+        args = dict(opts, history=changed)
+        assert pearl(**args, red_scout=True) == pearl(**args)
+
+
+def test_scout_doubled_round_only_slows_inferred_sparse_winning_bid():
+    history = [
+        previous(2, 1888888, visible_red=0, estimate=11369),
+        previous(3, 1780000, visible_red=0, estimate=16840),
+    ]
+    history[-1]["rivals"]["4"] = 1666666
+    opts = dict(rd=3, mode="red", field="加倍!!!", gold=1, estimate=17832, history=history)
+    baseline = pearl(**opts)
+    limited = pearl(**opts, red_scout=True)
+    assert baseline.amount == 2_314_112 and limited.amount == 2_082_701
+    assert limited.ceiling == baseline.ceiling and limited.amount * 10 >= baseline.amount * 9
+    assert limited.reason == "加倍场少货，限制跟价"
+    for change in [
+        dict(reds=1),
+        dict(gold=2),
+        dict(estimate=500000),
+        dict(field="标准对局"),
+        dict(balance_floor=38_000_000),
+    ]:
+        args = dict(opts, **change)
+        assert pearl(**args, red_scout=True) == pearl(**args)
+    history[0]["visible_red"] = 1
+    assert pearl(**opts, red_scout=True) == baseline
+    history[0]["visible_red"] = 0
+    history[-1]["rivals"]["4"] = 1
+    assert pearl(**opts, red_scout=True) == pearl(**opts)
 
 
 def test_scout_stalled_low_reds_require_complete_rivals():
