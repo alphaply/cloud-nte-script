@@ -98,12 +98,37 @@ def _snapshot(hits):
     )
 
 
+def _stock_zero(frame, vision):
+    """The detector can miss a lone zero. Require one closed glyph in the full value cell."""
+    import cv2
+
+    cell = _picture(frame)[94:117, 778:877]
+    mask = (cell[:, :, 2] > 85).astype("uint8")
+    x, y, w, h = cv2.boundingRect(mask)
+    if not (7 <= x <= 9 and 3 <= y <= 5 and 7 <= w <= 9 and 10 <= h <= 12):
+        return False
+    if cv2.connectedComponents(mask)[0] != 2 or cv2.connectedComponents(1 - mask)[0] != 3:
+        return False
+    digit = cv2.resize(cell[4:15, 8:16], (45, 62), interpolation=cv2.INTER_CUBIC)
+    text, score = vision.text_line(digit)
+    return text == "0" and score >= 0.92
+
+
 def _totals(frame, hits, vision):
     if not all(unique_hit(hits, region, label) for region, label in LABELS[2:]):
         return None
     values = []
     for region, box in TOTALS:
         hit = unique_hit(hits, region, r"[0-9,]+", minimum=0.90)
+        if box == TOTALS[1][1] and (not hit or hit.text == "0"):
+            x, y, w, h = region
+            if any(s is not hit and x <= s.x <= x + w and y <= s.y <= y + h for s in hits):
+                return None
+            text, _ = read_crop(frame, vision, box)
+            if re.search(r"[1-9]", text) or not _stock_zero(frame, vision):
+                return None
+            values.append(0)
+            continue
         if not hit:
             return None
         value = amount(hit.text, exact_digits=True)
@@ -484,6 +509,12 @@ def space_range(grids):
     empty = (a < 0.02) & (b < 0.02)
     occupied = (a > 0.65) & (b > 0.65)
     return int(empty.sum()), int(a.size - occupied.sum())
+
+
+def _verified_free(layout, totals):
+    free, _ = space_range(layout)
+    require((free == ROWS * COLUMNS) == (totals.stock == 0), "仓库价值与空仓格数不符")
+    return free
 
 
 def has_gap(grids):
@@ -1209,12 +1240,17 @@ async def ensure_space(session, index, hall, pair, *, inspect_only=False, period
             _time_left(session),
             "仓位仍然不足或时间不足，停止清理",
         )
-        free, _ = space_range(layout)
         if expected is None:
             if page.totals is None:
                 page = await _page(session)
             expected = page.totals
             require(expected.assets == hall.assets, "初查前仓库与大厅余额不符")
+            free = _verified_free(layout, expected)
+        if free == ROWS * COLUMNS:
+            session.report(
+                f"仓库价值为零，已核实全部 {free} 格为空，清理结束，共售出 {sequence} 件"
+            )
+            break
         choice = await _first_eligible(
             session,
             layout,
@@ -1258,7 +1294,9 @@ async def ensure_space(session, index, hall, pair, *, inspect_only=False, period
         if page.totals is None:
             page = await _page(session, expected)
         require(page.totals == expected, "清点期间资产发生变化，保留待核账")
-        require(layout and space_range(layout)[0] > free, "未核实仓库空位增加，保留待核账")
+        remaining = _verified_free(layout, expected) if layout else 0
+        require(remaining > free, "未核实仓库空位增加，保留待核账")
+        free = remaining
         close_sale(sale_index, detail, page.totals)
 
     await session.controls.tap(917 / 960, 31 / 540, deliberate=True, settle=1.1)

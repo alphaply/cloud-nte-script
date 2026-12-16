@@ -1541,6 +1541,61 @@ async def test_size_conflict_skips_one_without_opening(monkeypatch):
     s.controls.tap.assert_not_awaited()
 
 
+def test_isolated_stock_zero_requires_one_closed_digit_and_no_conflict(monkeypatch):
+    np = pytest.importorskip("numpy")
+    pixels = np.zeros((540, 960, 3), np.uint8)
+    frame = SimpleNamespace(pixels=pixels, width=960, height=540)
+    vision = Mock()
+    vision.text_line.return_value = ("0", 0.97)
+    hits = [hit(label, x + w / 2, y + h / 2) for (x, y, w, h), label in wh.LABELS]
+    hits.extend([hit("37,965,394", 0.85, 0.065), hit("27,742,916", 0.25, 0.88)])
+    crops = dict(zip([box for _, box in wh.TOTALS], ["37,965,394", "：", "27,742,916"]))
+    monkeypatch.setattr(wh, "read_crop", lambda f, v, box: (crops[box], 0.99))
+    assert wh._totals(frame, hits, vision) is None
+    pixels[98:109, 786:794] = (40, 165, 249)
+    pixels[100:107, 788:792] = 0
+    assert wh._totals(frame, hits, vision) == wh.Stock(37965394, 0, 27742916)
+    assert wh._totals(frame, hits + [hit("9", 0.83, 0.191)], vision) is None
+    vision.text_line.return_value = ("8", 0.99)
+    assert wh._totals(frame, hits, vision) is None
+    vision.text_line.return_value = ("0", 0.97)
+    pixels[98:109, 796:801] = 180
+    assert wh._totals(frame, hits, vision) is None
+
+
+@pytest.mark.parametrize(
+    "sell_last,free,stock", [(False, 600, 0), (True, 600, 0), (True, 599, 0), (False, 600, 52000)]
+)
+async def test_empty_warehouse_must_agree_with_stock_before_exit(
+    monkeypatch, sell_last, free, stock
+):
+    s = scan_session(())
+    s.controls.leave_card = AsyncMock()
+    s.settings = enabled(warehouse_nonred_first=True)
+    last = wh.Page(wh.Stock(20052000, stock, 1000000), (7, 54), ())
+    start = wh.Page(wh.Stock(20000000, 52000, 1000000), (7, 54), ()) if sell_last else last
+    hall = Screen("lobby", "", venue="真珠场", assets=start.totals.assets)
+    final = Screen("lobby", "", venue="真珠场", assets=last.totals.assets)
+    s.lobby = AsyncMock(return_value=(final, []))
+    inventories = [((stock_grid(free),) * 2, last)]
+    if sell_last:
+        inventories.insert(0, ((stock_grid(594),) * 2, start))
+    monkeypatch.setattr(wh, "_page", AsyncMock(return_value=start))
+    monkeypatch.setattr(wh, "_inventory", AsyncMock(side_effect=inventories))
+    monkeypatch.setattr(wh, "_first_eligible", AsyncMock(return_value=((2, 3), ("鲸歌", 52000))))
+    monkeypatch.setattr(wh, "_sell", AsyncMock(return_value=last))
+    if free != 600 or stock:
+        with pytest.raises(TaskError, match="空仓格数不符"):
+            await wh.ensure_space(s, 1, hall, [])
+        s.book.close_item.assert_not_called()
+        s.lobby.assert_not_awaited()
+    else:
+        assert await wh.ensure_space(s, 1, hall, []) == (final, [])
+        assert s.book.close_item.call_count == int(sell_last)
+        s.lobby.assert_awaited_once_with(venue="真珠场", assets=20052000, warehouse_return=True)
+    assert wh._first_eligible.await_count == wh._sell.await_count == int(sell_last)
+
+
 async def test_opening_cleanup_nonred_before_red_with_independent_receipts(tmp_path, monkeypatch):
     s = scan_session(())
     s.controls.leave_card = AsyncMock()
