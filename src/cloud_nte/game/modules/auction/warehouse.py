@@ -12,6 +12,7 @@ from cloud_nte.game.common.visual import normalized_text
 from cloud_nte.game.modules.auction.items import (
     candidate_tiles,
     item_detail,
+    item_name,
     low_price,
     tile_size,
     viewport,
@@ -184,18 +185,23 @@ def _detail(frame, hits, vision, diagnostic=None, nonred=False):
         or (image[356:376, 507:539].min(axis=2) > 175).mean() < 0.9
     ):
         return reject("按钮复读或底色")
-    detail = item_detail(frame, vision, nonred)
+    title = unique_hit(hits, (0.465, 0.36, 0.16, 0.06), ".+", minimum=0)
+    if not title:
+        return reject("名称缺失或冲突")
+    label = item_name(title.text)
+    if diagnostic is not None:
+        diagnostic.update(name=title.text, name_score=title.score)
+    weak = title.score < 0.88
+    if weak and label == normalized_text(title.text):
+        return reject("名称置信度")
+    detail = item_detail(frame, vision, nonred, weak)
     if not detail or not detail[1]:
         return reject("藏品品质、名称或价格")
     name, price = detail
-    region = (0.465, 0.36, 0.16, 0.06)
-    title = unique_hit(hits, region, re.escape(name), minimum=0)
-    if not title:
-        return reject("名称缺失或冲突")
     if diagnostic is not None:
-        diagnostic.update(name=name, price=price, name_score=title.score)
-    if not unique_hit(hits, region, re.escape(name), minimum=0.88):
-        return reject("名称置信度")
+        diagnostic.update(card_name=name, price=price)
+    if label != name:
+        return reject("名称缺失或冲突")
     return name, price
 
 
@@ -893,6 +899,7 @@ async def _inspect_card(
 
 def eligible(detail, size, threshold):
     name, price = detail
+    name = item_name(name)
     return (
         bool(name)
         and not any(t in name for t in PROTECTED)

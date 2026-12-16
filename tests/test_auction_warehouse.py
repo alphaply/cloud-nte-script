@@ -56,6 +56,7 @@ def test_warehouse_explicit_opt_in():
         ("烟云盏", 500000, (1, 1), 700000, False),
         ("古旧手提箱", 577777, (3, 2), 700000, False),
         ("「古旧手提箱」", 123, (3, 3), 700000, False),
+        ("「古旧」手提箱", 123, (3, 3), 700000, False),
         ("「烟云盏」", 111, (1, 2), 700000, False),
         ("未知", 577777, (3, 2), 700000, False),
         ("未知", 500000, (1, 1), 700000, False),
@@ -148,6 +149,48 @@ def test_single_active_button_only(monkeypatch, problem):
     if problem == "disabled":
         image[356:376, 421:453] = 124
     assert wh._detail(f, hits, None) == (None if problem else ("霜铁交响", 80608))
+
+
+@pytest.mark.parametrize(
+    "title,local,inner,score,expected",
+    [
+        ("「摇星」", "「摇星」", "摇星", 0.999, "摇星"),
+        ("泪滴]", "「泪滴", "泪滴", 0.99, "泪滴"),
+        ("「几何」摆件", "几何摆件", "几何摆件", 0.99, "几何摆件"),
+        ("「几何」摆件", "几何摆件", "几何", 0.99, None),
+        ("「摇星」", "「摇星」", "摇星", 0.87, None),
+        ("「摇星」", "「摇星」", "摇光", 0.99, None),
+        ("「摇光」", "「摇星」", "摇星", 0.99, None),
+        ("「烟云盏」", "烟云盏", "烟云盏", 0.99, "烟云盏"),
+    ],
+)
+def test_quoted_card_rechecks_all_characters(monkeypatch, title, local, inner, score, expected):
+    np = pytest.importorskip("numpy")
+    pytest.importorskip("cv2")
+    pixels = np.full((540, 960, 3), 211, np.uint8)
+    pixels[195:284, 353:608] = (25, 15, 155)
+    frame = SimpleNamespace(pixels=pixels, width=960, height=540)
+    hits = [hit("出售", 0.5, 0.68), hit(title, 0.5, 0.39, 0.72409)]
+    monkeypatch.setattr(wh, "read_crop", lambda *args: ("出售", 0.99))
+    vision = SimpleNamespace(
+        text_line=Mock(
+            side_effect=[
+                ("展览收益", 0.99),
+                ("价值", 0.99),
+                (local, 0.86),
+                (inner, score),
+                ("31,618", 0.99),
+                ("31,618", 0.99),
+            ]
+        )
+    )
+    detail = wh._detail(frame, hits, vision)
+    if expected is None:
+        assert detail is None
+        return
+    assert detail == (expected, 31618)
+    assert wh.eligible(detail, (2, 2), 700000) == (expected != "烟云盏")
+    assert not wh.eligible(detail, (2, 2), 31618)
 
 
 async def test_first_verified_unprotected_item_stays_open(monkeypatch):

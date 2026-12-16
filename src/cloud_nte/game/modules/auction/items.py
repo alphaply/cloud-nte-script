@@ -77,7 +77,22 @@ def low_price(price, threshold, size):
     )
 
 
-def item_detail(frame, vision, nonred=False):
+def item_name(text):
+    """OCR may drop the brackets in 「摇星」 or 「几何」摆件. Keep every character."""
+    return re.sub(r"[「」【】\[\]]", "", normalized_text(text))
+
+
+def _check_quoted_name(frame, vision, name):
+    if len(name) == 2:
+        # Isolate the two characters between the corner quotes.
+        text, score = read_crop(frame, vision, (468, 201, 493, 219))
+    else:
+        # A suffix outside the quotes must also agree.
+        text, score = read_crop(frame, vision, (455, 201, 554, 220), zoom=True)
+    return score >= 0.88 and item_name(text) == name
+
+
+def item_detail(frame, vision, nonred=False, weak_title=False):
     """Confirm the requested quality on the card independently of the grid."""
     import cv2
 
@@ -102,9 +117,13 @@ def item_detail(frame, vision, nonred=False):
     # A known detail card can be dismissed when the price is unclear,
     # but a sale requires two exact reads on each frame and a second inspection.
     name, confidence = read_crop(frame, vision, (454, 200, 547, 221))
-    name = normalized_text(name) if confidence >= 0.85 else ""
-    if not re.fullmatch(r"[\w·【】「」-]{2,24}", name):
+    raw = normalized_text(name)
+    name = item_name(raw)
+    if not re.fullmatch(r"[\w·-]{2,24}", name):
         return name, None
+    if weak_title or confidence < 0.85:
+        if (not weak_title and name == raw) or not _check_quoted_name(frame, vision, name):
+            return name, None
     wide, narrow = (490, 257, 581, 276), (490, 258, 568, 274)
     price = None
     for zoom in (False, True):
