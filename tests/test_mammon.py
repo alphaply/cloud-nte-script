@@ -1,6 +1,6 @@
 from pathlib import Path
 from types import SimpleNamespace
-from unittest.mock import AsyncMock
+from unittest.mock import AsyncMock, Mock
 
 import cv2
 import numpy as np
@@ -159,3 +159,36 @@ async def test_room_alignment_only_corrects_at_tv_and_never_uses_wrong_prompt(mo
             await mammon.room_entry(game, walk=True)
         game.press.assert_not_awaited()
         assert [c.args[0] for c in move.await_args_list] == ["w", "a"]
+
+
+@pytest.mark.parametrize("case", ["chair", "blocked", "stationary"])
+async def test_chair_detour_once_before_tv_alignment(monkeypatch, case):
+    switch = SimpleNamespace(text="开关", score=0.97, x=0.65, y=0.52)
+    vault = SimpleNamespace(text="进入贪世宝库", score=0.97, x=0.68, y=0.577)
+    reads = [[], [switch], [switch, vault], [vault]] if case == "chair" else [[], []]
+    move = AsyncMock()
+    game = SimpleNamespace(
+        browser=SimpleNamespace(input=SimpleNamespace(hold=move)),
+        ctx=Mock(),
+        texts=AsyncMock(side_effect=reads),
+        press=AsyncMock(),
+        scroll=AsyncMock(),
+        current=None,
+        wait_text=AsyncMock(),
+    )
+    monkeypatch.setattr(
+        mammon, "highlighted", lambda _, y: y == reads[game.texts.await_count - 1][0].y
+    )
+    monkeypatch.setattr(mammon, "asyncio", SimpleNamespace(sleep=AsyncMock()))
+    action = mammon.room_entry(game, walk=case != "stationary")
+    if case == "chair":
+        await action
+        assert [c.args[0] for c in move.await_args_list] == ["w", "a", "w", "a", "s"]
+        game.scroll.assert_awaited_once_with(120, x=0.5, y=0.5)
+        game.press.assert_awaited_once_with("f")
+        game.wait_text.assert_awaited_once_with("玛门", mammon.TITLE, timeout=6)
+    else:
+        with pytest.raises(TaskError, match="进入贪世宝库"):
+            await action
+        assert move.await_count == (0 if case == "stationary" else 4)
+        game.press.assert_not_awaited()

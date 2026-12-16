@@ -39,6 +39,13 @@ async def room_entry(game, *, walk):
         await asyncio.sleep(0.65)
     for attempt in range(3):
         hits = await game.texts(PROMPTS, fresh=True)
+        if walk and attempt == 0 and not hits:
+            # Clear the dining chair towards the window before moving left.
+            game.ctx.log("未见玛门交互，向窗边绕过餐椅后贴近电视柜")
+            await game.browser.input.hold("w", 0.26)
+            await game.browser.input.hold("a", 0.42)
+            await asyncio.sleep(0.65)
+            hits = await game.texts(PROMPTS, fresh=True)
         target = next(
             (h for h in hits if h.score >= 0.85 and normalized_text(h.text) == "进入贪世宝库"), None
         )
