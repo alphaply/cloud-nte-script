@@ -380,6 +380,28 @@ def test_stock_policy_obeys_coverage_time_and_explicit_mode():
     assert choose_tool(paid(instruments="stock"), b, 0, kit) is None
 
 
+@pytest.mark.parametrize(
+    "override",
+    [dict(mode="profit"), dict(assistant="小吱"), dict(venue="珊瑚场"), dict(instruments="off")],
+)
+def test_red_scout_requires_compatible_explicit_settings(override):
+    with pytest.raises(ValueError, match="二轮品鉴"):
+        AuctionConfig(**{"mode": "red", "red_scout": True, **override})
+
+
+@pytest.mark.parametrize("name,value", [("永恒之心", 1_314_520), ("碧波天垂", 11_235_813)])
+def test_red_scout_stays_within_original_budget_and_needs_a_verified_item(name, value):
+    assert ruleset_for(AuctionConfig(mode="red", red_scout=True)) == "pearl-9"
+    opts = dict(rd=2, mode="red", reds=2, estimate=value, history=[previous(2, value)])
+    assert pearl(**opts, red_scout=True) == pearl(**opts)
+    ordinary = pearl(**opts, targets=[name])
+    target = pearl(**opts, targets=[name], red_scout=True)
+    assert ordinary.amount < target.amount == target.ceiling == ordinary.ceiling
+    limited = pearl(**opts, targets=[name], red_scout=True, balance_floor=39_000_000)
+    assert limited.amount == limited.ceiling == 1_000_000
+    assert pearl(**opts, red_scout=True, targets=["未知"]) == pearl(**opts)
+
+
 def test_numeric_template_conflict_cannot_submit():
     a = Sample(1, 1, "a", keypad("1,100,000"), 2, numbers={"amount": 110000})
     other = replace(a, digest="b", video_frames=2, captured_at=2)

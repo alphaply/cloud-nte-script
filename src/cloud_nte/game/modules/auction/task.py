@@ -349,7 +349,13 @@ async def board_texts(game, frame, first, scene="board"):
     if scene == "effect":
         # The post-use receipt is in the central list. Never infer consumption
         # from a changed estimate or from the click itself.
-        receipt = await asyncio.to_thread(first_tool_receipt, frame, game.vision)
+        # On R2 the old receipt can still occupy that slot. Read the central
+        # list so use_tool can verify the new instrument by name.
+        receipt = (
+            await asyncio.to_thread(first_tool_receipt, frame, game.vision)
+            if screen.round_no == 1
+            else None
+        )
         lines += receipt or await game.texts((0.335, 0.218, 0.322, 0.604))
     return lines
 

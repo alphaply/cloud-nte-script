@@ -53,6 +53,7 @@ LEGACY_MODES = ("bargain", "progressive")
 
 
 STRATEGY_FIELDS = {
+    "red_scout",
     "defense_bid",
     "heart_bonus",
     "wave_bonus",
@@ -66,6 +67,7 @@ def _unset(value):
 
 
 class AuctionConfig(StrictModel):
+    red_scout: bool | None = Field(default=None, strict=True, exclude_if=_unset)
     defense_bid: int | None = Field(
         default=None, exclude_if=_unset, strict=True, ge=1, le=MAX_AMOUNT
     )
@@ -137,6 +139,13 @@ class AuctionConfig(StrictModel):
                 raise ValueError("全部出售（含红）不能同时设置红品入库目标")
             if self.mode == "red" and "instruments" not in self.model_fields_set:
                 self.instruments = "stock"
+            if self.red_scout and (
+                self.mode != "red"
+                or self.hall != "真珠场"
+                or self.helper != "哈尼娅"
+                or self.instruments == "off"
+            ):
+                raise ValueError("二轮品鉴仅适用于真珠场红品优先、哈尼娅且已启用仪器")
             if self.hall == "海贝场":
                 raise ValueError("盈利和红品模式请选择珊瑚场或真珠场")
             if "spend_limit" not in self.model_fields_set:

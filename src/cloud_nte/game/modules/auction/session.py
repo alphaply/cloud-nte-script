@@ -549,7 +549,13 @@ class AuctionSession:
         return None
 
     def timed_tool(self, board, pair, reds):
-        tool = choose_tool(self.settings, board, reds, self.available)
+        if self.pending_tool:
+            return None
+        if board.round_no == 2 and self.settings.red_scout:
+            first = self.log.rounds.get(1, {})
+            if not first.get("verified") or not first.get("bid") or first.get("targets"):
+                return None
+        tool = choose_tool(self.settings, board, reds, self.available, consumed=self.consumed)
         if tool:
             # Allow time for selection, effect and both keyboard reads at
             # this connection's observed OCR speed, even after waiting.
@@ -593,6 +599,10 @@ class AuctionSession:
                 if incomplete:
                     tool = self.timed_tool(board, pair, reds)
             if tool:
+                if self.settings.red_scout:
+                    self.log.rounds[board.round_no].update(
+                        before_tool_red=reds, before_tool_estimate=board.estimate
+                    )
                 tool_start = time.monotonic()
                 used = await use_tool(self, index, board, pair, tool)
                 timing["tool"] = round(1000 * (time.monotonic() - tool_start))
@@ -602,7 +612,9 @@ class AuctionSession:
                 board, pair = used
                 reds = visible_red(pair)
             turn = self.log.rounds[board.round_no]
-            if self.paid and not tool:
+            if self.paid and (
+                not tool or (self.settings.red_scout and (board.estimate or 0) >= 1_300_000)
+            ):
                 scan_start = time.monotonic()
                 inspected = await inspect_bid(self, board, pair)
                 timing["scan"] = round(1000 * (time.monotonic() - scan_start))
@@ -620,7 +632,7 @@ class AuctionSession:
             if self.paid:
                 turn["available"] = spendable(self.settings, board.assets, self.spent)
             gold = visible_gold(pair)
-            if turn.get("scanned_rows"):
+            if turn.get("scanned_rows") or self.settings.red_scout:
                 turn.update(visible_red=reds, visible_gold=gold)
             targets = confirmed_targets(pair, board.estimate) if self.paid else ()
             if targets:
@@ -1070,6 +1082,11 @@ class AuctionSession:
                         await asyncio.sleep(0.5)
                     continue
                 final_red = visible_red(pair)
+                # Never feed evidence from the final card back into bids.
+                if self.settings.red_scout and self.log.rounds:
+                    self.log.rounds[max(self.log.rounds)]["settlement_targets"] = (
+                        confirmed_targets(pair, end.actual_value)
+                    )
                 complete_grid = all(s.full_grid for s in pair)
                 debit = opening.assets - end.assets
                 auto_exit = False

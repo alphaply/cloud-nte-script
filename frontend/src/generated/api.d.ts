@@ -1340,6 +1340,8 @@ export interface components {
         };
         /** AuctionConfig */
         AuctionConfig: {
+            /** Red Scout */
+            red_scout?: boolean | null;
             /** Defense Bid */
             defense_bid?: number | null;
             /** Heart Bonus */

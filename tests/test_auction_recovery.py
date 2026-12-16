@@ -965,6 +965,40 @@ def test_optional_tool_yields_to_local_keyboard_budget(
     assert bool(session.timed_tool(board, pair, 1)) is expected
 
 
+@pytest.mark.parametrize(
+    "problem",
+    ["", "pending", "unverified", "empty", "target", "late", "repeat", "no_red", "valuable", "off"],
+)
+def test_second_instrument_requires_verified_first_use_and_bid(tmp_path, problem):
+    from cloud_nte.game.modules.auction.vision import Sample, Screen
+
+    s = supervised_session(tmp_path)
+    s.settings = AuctionConfig(mode="red", red_scout=problem != "off")
+    s.available = set() if problem == "empty" else {"超级品鉴仪器"}
+    s.consumed = ["超级鉴定仪器"]
+    if problem == "pending":
+        s.pending_tool = ("超级鉴定仪器", 1)
+    if problem == "repeat":
+        s.consumed.append("超级品鉴仪器")
+    s.log.rounds[1] = dict(
+        bid=580_000,
+        verified=problem != "unverified",
+        targets=["永恒之心"] if problem == "target" else [],
+    )
+    board = Screen(
+        "bidding",
+        "",
+        round_no=2,
+        seconds=35 if problem == "late" else 46,
+        estimate=1_000_000 if problem == "valuable" else 280_000,
+    )
+    now = time.monotonic()
+    pair = [Sample(1, now - 0.5, "a", []), Sample(2, now, "b", [])]
+    assert s.timed_tool(board, pair, 0 if problem == "no_red" else 1) == (
+        None if problem else "超级品鉴仪器"
+    )
+
+
 async def test_slow_first_read_does_not_skip_post_animation_board(tmp_path, monkeypatch):
     from dataclasses import replace
 

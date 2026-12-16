@@ -59,6 +59,8 @@ def ruleset_for(settings):
     if settings.mode not in LIVE_MODES:
         return "fixed-2"
     if settings.hall == "真珠场":
+        if settings.red_scout:
+            return "pearl-9"
         return "pearl-8" if settings.mode == "red" else "pearl-7"
     return "coral-4"
 
@@ -307,6 +309,9 @@ def fixed_offer(
                 divisor = MULTIPLIERS[rd - 1] * 10
                 hold = min(ceiling, (rival * growth + divisor - 1) // divisor)
             amount, reason = hold, "防绝杀留场"
+    if settings.red_scout and known:
+        # A high rival offer should not reduce a verified target to a defensive bid.
+        amount, reason = ceiling, "已确认目标，按上限争取"
     bid = price_with_tail(amount, ceiling, rd, dark)
     if target and target <= ceiling:
         bid = max(bid, target)

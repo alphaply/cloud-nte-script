@@ -774,6 +774,42 @@ async def test_instrument_hover_must_clear_before_use(problem):
     assert session.consumed == ([] if problem else [name])
 
 
+@pytest.mark.parametrize("stale", [True, False])
+async def test_second_instrument_needs_its_own_receipt(stale):
+    from cloud_nte.game.modules.auction.loadout import use_tool
+
+    first, name = "超级鉴定仪器", "超级品鉴仪器"
+    panel = Screen("bidding", "", round_no=2, assets=1_200_000, seconds=44)
+    hits = [
+        *board(number=2),
+        hit("仪器列表", 0.07, 0.151),
+        hit("使用", 0.20, 0.89),
+        hit(name, 0.16, 206 / 540),
+    ]
+    origin = replace(samples(hits)[0], captured_at=time.monotonic())
+    effect = [hit(first, 0.45, 0.54)]
+    if not stale:
+        effect.append(hit(name, 0.45, 0.64))
+    session = SimpleNamespace(
+        controls=AsyncMock(),
+        book=Mock(),
+        log=Mock(rounds={1: {"instrument": first}}),
+        available={name},
+        consumed=[first],
+        pending_tool=None,
+        report=Mock(),
+        read=AsyncMock(side_effect=[(None, samples(hits, tool_row=1)), (panel, samples(effect))]),
+    )
+    await use_tool(session, 1, panel, (origin, origin), name)
+    session.book.action.assert_called_once_with(
+        1, "instrument_2", 1_200_000, 10_000, instrument=name
+    )
+    assert session.controls.button.await_count == 2
+    assert session.pending_tool == ((name, 2) if stale else None)
+    assert session.consumed == ([first] if stale else [first, name])
+    assert sum(TOOLS[n] for n in session.consumed) == (10_000 if stale else 20_000)
+
+
 @pytest.mark.parametrize("problem", ["", "same", "short", "seat", "wallet", "timer"])
 async def test_instrument_effect_rechecks_moving_grid_without_reuse(problem):
     from cloud_nte.game.modules.auction.loadout import use_tool

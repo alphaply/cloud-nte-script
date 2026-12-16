@@ -26,6 +26,7 @@ export function redPolicyLabel(policy?: string | null, threshold?: number | null
 }
 
 export type AuctionSettings = {
+  red_scout?: boolean | null
   defense_bid?: number | null
   heart_bonus?: number | null
   wave_bonus?: number | null
@@ -182,6 +183,7 @@ export function auctionSummary(settings?: AuctionSettings) {
     parts.push('累计上限 ' + settings.spend_limit.toLocaleString('zh-CN') + ' 金贝铢')
   else parts.push(paid ? '按策略出价，未设累计支出上限' : '待设置支出上限')
   if (settings.instruments === 'stock') parts.push('仅用库存鉴定')
+  if (settings.red_scout) parts.push('二轮品鉴 · 确认目标后按上限出价')
   if (settings.instruments === 'refill') parts.push('自动补充仪器')
   return parts.join(' · ')
 }

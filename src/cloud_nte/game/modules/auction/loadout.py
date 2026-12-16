@@ -78,17 +78,21 @@ async def choose_helper(session, hall, pair):
     return hall, pair
 
 
-def choose_tool(settings, board, reds, available):
-    # Spend at most one verified tool per lot. No second-round retries.
+def choose_tool(settings, board, reds, available, *, consumed=()):
     if (
         settings.instruments == "off"
         or board.field == "紧迫危机"
         or board.seconds < 32
-        or board.round_no != 1
         or reds is None
         or not board.estimate
         or board.estimate >= 1_000_000
     ):
+        return None
+    if board.round_no == 2 and settings.red_scout:
+        if reds and tuple(consumed) == ("超级鉴定仪器",) and "超级品鉴仪器" in available:
+            return "超级品鉴仪器"
+        return None
+    if board.round_no != 1 or consumed:
         return None
     if settings.mode == "profit" and (reds or board.estimate >= 600_000):
         return None

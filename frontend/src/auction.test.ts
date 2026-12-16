@@ -2,6 +2,14 @@ import { describe, expect, it } from 'vitest'
 import { auctionModes, newAuctionSettings, auctionSummary, biddingHelper, changeAuctionMode, changeRedPolicy, redPolicyLabel, strategyDefaults } from './auction'
 
 describe('即刻落槌模式', () => {
+  it('二轮品鉴须主动启用且不带入盈利模式', () => {
+    const red = changeAuctionMode('red')
+    expect(red.red_scout).toBeUndefined()
+    red.red_scout = true
+    expect(auctionSummary(red)).toContain('二轮品鉴')
+    expect(changeAuctionMode('profit', red).red_scout).toBeUndefined()
+  })
+
   it('清理间隔仅在启用仓库清理的付费留红模式间保留', () => {
     const preset = { ...changeAuctionMode('red'), clean_full_warehouse: true, warehouse_clean_every: 20 }
     expect(auctionSummary(preset)).toContain('每 20 局清理全部低价红品')

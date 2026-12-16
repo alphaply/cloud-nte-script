@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed } from 'vue'
+import { computed, watch } from 'vue'
 import { NCheckbox, NInputNumber, NRadioButton, NRadioGroup, NSelect } from 'naive-ui'
 import {
   auctionModes,
@@ -15,6 +15,12 @@ import {
 
 const config = defineModel<AuctionSettings>({ required: true })
 const paid = computed(() => biddingMode(config.value?.mode))
+const canScout = computed(() => config.value?.mode === 'red'
+  && config.value.venue !== '珊瑚场' && biddingHelper(config.value) === '哈尼娅'
+  && config.value.instruments !== 'off')
+watch(canScout, enabled => {
+  if (!enabled) delete config.value.red_scout
+})
 const defaults = computed(() => strategyDefaults(config.value))
 const overrides = [
   { key: 'defense_bid', label: '防守参考额' },
@@ -253,8 +259,16 @@ function toggleLimit(key: LimitKey, value: number | null) {
             </label>
           </div>
         </template>
+        <NCheckbox v-if="canScout" :checked="!!config.red_scout"
+          @update:checked="value => config.red_scout = value || undefined">
+          二轮品鉴 · 确认目标后按上限出价
+        </NCheckbox>
+        <p v-if="canScout && config.red_scout">
+          首轮鉴定和报价已核实，次轮见红、估价低于百万且时间充足时再用超级品鉴仪器，额外消耗 10,000。
+          确认永恒之心或碧波天垂后按原预算上限争取，可能买贵。
+        </p>
         <p v-if="paid && config.instruments !== 'off'">
-          适用于已装备的「超级品鉴仪器组」，只在首轮按需使用一次超级鉴定仪器。{{
+          适用于已装备的「超级品鉴仪器组」，首轮按需使用一次超级鉴定仪器。{{
             config.instruments === 'refill'
               ? '缺少所需仪器时会用金贝铢补全整组。'
               : '库存用完后继续无仪器竞拍。'
