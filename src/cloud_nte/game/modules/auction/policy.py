@@ -60,7 +60,7 @@ def ruleset_for(settings):
         return "fixed-2"
     if settings.hall == "真珠场":
         if settings.red_scout:
-            return "pearl-11"
+            return "pearl-12"
         return "pearl-8" if settings.mode == "red" else "pearl-7"
     return "coral-4"
 
@@ -194,16 +194,18 @@ def _weak_lot(board, reds, previous):
     )
 
 
-def _scout_bid(board, previous, reds, gold, bid, reason, *, doubled_hold):
-    """Ease off only on a consistently small board, by at most 10%."""
+def _scout_bid(board, previous, reds, gold, bid, reason, *, hold, bonus, inferred):
+    """Trim one bid on a weak board without stacking discounts or raising the ceiling."""
     rd = board.round_no
+    dark = board.field == "天黑了"
+    small = (0, 1, 2) if dark else (0, 1)
     if (
-        rd not in (3, 4)
+        rd not in (3, 4, 5)
         or board.estimate >= 500_000
-        or reds not in (0, 1)
+        or reds not in small
         or [p.get("round_no") for p in previous] != list(range(1, rd))
         or any(
-            p.get("visible_red") not in (0, 1)
+            p.get("visible_red") not in small
             or p.get("estimate") is None
             or p["estimate"] >= 1_000_000
             or p.get("targets")
@@ -211,35 +213,44 @@ def _scout_bid(board, previous, reds, gold, bid, reason, *, doubled_hold):
         )
     ):
         return bid, reason
+
     last = previous[-1]
-    floor = (bid * 9 + 9) // 10
-    if (
-        board.field == "天黑了"
-        and last.get("rank") == 1
-        and last.get("bid")
-        and 0 <= board.estimate - last["estimate"] < 150_000
-    ):
-        cap = last["bid"] + 50_000
-        if cap < bid:
-            step = 10_000 if bid >= 1_000_000 else 10
-            floor = (floor + step - 1) // step * step
-            if step == 10 and floor % 1000 == 0:
-                floor += step
-            reduced = max(floor, price_with_tail(cap, cap, rd, True))
-            if reduced < bid:
-                return reduced, "暗场领先，限制加价"
-    elif (
-        doubled_hold
-        and reds == 0
-        and gold in (0, 1)
-        and not any(p["visible_red"] for p in previous)
-    ):
+    growth = board.estimate - last["estimate"]
+    flat = 0 <= growth < 50_000
+    peak = max(reds, *(p["visible_red"] for p in previous))
+    if dark and last.get("bid"):
+        leading = last.get("rank") == 1
+        slipped = rd == 5 and last.get("rank") == 2 and previous[-2].get("rank") == 1
+        if rd >= 4 and flat and reds <= last["visible_red"] and (leading or slipped):
+            cap = last["bid"] * 95 // 100
+            why = "暗场估价停涨，收紧报价"
+        elif rd <= 4 and peak <= 1 and leading and 0 <= growth < 150_000:
+            cap = last["bid"] + 50_000
+            why = "暗场领先，限制加价"
+        else:
+            return bid, reason
+        floor = (bid * 9 + 9) // 10
+        step = 10_000 if floor >= 1_000_000 else 10
+        floor = (floor + step - 1) // step * step
+        if step == 10 and floor % 1000 == 0:
+            floor += step
+        reduced = max(floor, price_with_tail(cap, cap, rd, True))
+    elif hold:
+        if bonus and board.estimate < 250_000:
+            pct, why = 85, "加倍场低估少红，限制跟价"
+        elif bonus and rd <= 4 and inferred and not peak and gold in (0, 1):
+            pct, why = 90, "加倍场少货，限制跟价"
+        elif not bonus and flat:
+            pct, why = 92, "少红估价停涨，限制跟价"
+        else:
+            return bid, reason
+        floor = (bid * pct + 99) // 100
         if floor < 1_000_000 and floor % 10 == 5:
             floor += 1
-        reduced = max(floor, price_with_tail(doubled_hold, bid, rd, False))
-        if reduced < bid:
-            return reduced, "加倍场少货，限制跟价"
-    return bid, reason
+        reduced = max(floor, price_with_tail(hold, bid, rd, False))
+    else:
+        return bid, reason
+    return (reduced, why) if reduced < bid else (bid, reason)
 
 
 def fixed_offer(
@@ -407,8 +418,18 @@ def fixed_offer(
     elif hold and hold <= ceiling:
         bid = max(bid, hold)
     if settings.red_scout and not known and not targets:
-        doubled = bonus and value > board_value and target and target <= ceiling
-        bid, reason = _scout_bid(
-            board, previous, reds, gold, bid, reason, doubled_hold=hold if doubled else None
-        )
+        # Only trim a winning attempt. Keep the defensive bid if the previous
+        # leader already prices the target above the available ceiling.
+        if dark or (target and target <= ceiling):
+            bid, reason = _scout_bid(
+                board,
+                previous,
+                reds,
+                gold,
+                bid,
+                reason,
+                hold=rival if rd == 5 else hold,
+                bonus=bonus,
+                inferred=value > board_value,
+            )
     return Offer(bid, ceiling, value, reason, rival, target)
