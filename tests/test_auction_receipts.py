@@ -2631,6 +2631,48 @@ async def test_kit_rereads_once_without_input_and_never_ignores_conflict(miss):
     controls.button.assert_not_awaited()
 
 
+@pytest.mark.parametrize(
+    "issue", ["row", "wallet", "weak", "price", "repeat", "change", "extra", "stock", "quote"]
+)
+async def test_incomplete_kit_needs_one_new_full_pair_before_any_refill(issue):
+    lobby = samples([hit(KIT, 0.68, 0.731)])
+    used = ("超级鉴定仪器",)
+    good = kit(used, 19554601)
+    partial = good.copy()
+    if issue == "wallet":
+        partial.pop(2)
+    elif issue == "price":
+        partial.pop(-2)
+    elif issue == "weak":
+        partial[2] = replace(partial[2], score=0.82)
+    else:
+        partial.pop(3)
+    if issue == "extra":
+        partial.append(hit("19,544,601", 0.20, 0.06, 0.82))
+    if issue == "stock":
+        partial.pop(-3)
+    if issue == "quote":
+        partial[-2] = replace(partial[-2], text="20,000")
+    a, b = samples(good)
+    first = (a, replace(b, hits=partial))
+    second = samples(kit(("超级品鉴仪器",), 19554601)) if issue == "change" else (a, b)
+    controls = AsyncMock()
+    session = SimpleNamespace(
+        controls=controls,
+        report=Mock(),
+        read=AsyncMock(side_effect=[(None, first), (None, first if issue == "repeat" else second)]),
+    )
+    action = read_kit(session, SimpleNamespace(assets=19554601), lobby)
+    if issue in ("row", "wallet", "weak", "price"):
+        assert await action == (second, (used, 10000, 19554601))
+    else:
+        with pytest.raises(TaskError):
+            await action
+    assert session.read.await_count == (1 if issue in ("extra", "stock", "quote") else 2)
+    controls.tap.assert_awaited_once_with(0.732, 0.778, settle=1.1)
+    controls.button.assert_not_awaited()
+
+
 def test_eight_digit_empty_range_keeps_the_last_group_and_checks_punctuation():
     from cloud_nte.game.modules.auction.templates import empty_range
 

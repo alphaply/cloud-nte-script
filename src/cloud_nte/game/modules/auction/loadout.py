@@ -8,7 +8,7 @@ from cloud_nte.game.modules.auction.config import HALLS
 from cloud_nte.game.modules.auction.controls import paired_button
 from cloud_nte.game.modules.auction.ledger import require
 from cloud_nte.game.modules.auction.policy import spendable
-from cloud_nte.game.modules.auction.vision import _number, modal_conflict, unique_hit
+from cloud_nte.game.modules.auction.vision import _in, _number, amount, modal_conflict, unique_hit
 from cloud_nte.runtime.browser import TaskError
 
 KIT = "超级品鉴仪器组"
@@ -24,6 +24,7 @@ ASSISTANT_CARD = (0.845, 0.78, 0.11, 0.08)
 HELPER_TITLE = (0.085, 0.07, 0.18, 0.095)
 KIT_CARD = (0.62, 0.69, 0.19, 0.08)
 KIT_PRICE = (0.17, 0.858, 0.13, 0.08)
+KIT_ASSETS = (0.14, 0.024, 0.14, 0.072)
 
 
 def both(pair, region, name, *, minimum=0.88):
@@ -101,6 +102,14 @@ def choose_tool(settings, board, reds, available, *, consumed=()):
     return None
 
 
+def _used_tools(hits):
+    return tuple(
+        name
+        for name, y in TOOL_ROWS.items()
+        if unique_hit(hits, (0.47, y - 0.05, 0.12, 0.095), "已使用")
+    )
+
+
 def kit_info(hits):
     if not (
         unique_hit(hits, (0.02, 0.1, 0.14, 0.09), "仪器组合")
@@ -110,13 +119,31 @@ def kit_info(hits):
         )
     ):
         return None
-    used = tuple(
-        name
-        for name, y in TOOL_ROWS.items()
-        if unique_hit(hits, (0.47, y - 0.05, 0.12, 0.095), "已使用")
+    return _used_tools(hits), _number(hits, KIT_PRICE), _number(hits, KIT_ASSETS)
+
+
+def _partial_kit(pair, assets):
+    """Carry incomplete evidence forward only as a veto, never as a purchase quote."""
+
+    def amounts(region):
+        return {
+            amount(h.text, exact_digits=True)
+            for s in pair
+            for h in s.hits
+            if _in(h, region) and re.search(r"\d", h.text)
+        }
+
+    used, other = (_used_tools(s.hits) for s in pair)
+    prices = amounts(KIT_PRICE)
+    require(
+        used == other
+        and amounts(KIT_ASSETS) <= {assets}
+        and None not in prices
+        and len(prices) <= 1
+        and (not used or prices <= {sum(TOOLS[t] for t in used)}),
+        "仪器库存、报价或资产冲突，停止复读",
     )
-    price = _number(hits, KIT_PRICE)
-    return used, price, _number(hits, (0.14, 0.024, 0.14, 0.072))
+    return used, next(iter(prices), None), assets
 
 
 async def read_kit(session, hall, pair):
@@ -139,7 +166,7 @@ async def read_kit(session, hall, pair):
     if (
         both(pair, (0.02, 0.1, 0.14, 0.09), "仪器组合")
         and both(pair, (0.03, 0.20, 0.12, 0.08), "初级泛用仪器组")
-        and all(_number(s.hits, (0.14, 0.024, 0.14, 0.072)) == hall.assets for s in pair)
+        and all(_number(s.hits, KIT_ASSETS) == hall.assets for s in pair)
     ):
         # The wheel can change the selection without moving the list.
         # Jump to its bottom through the left scrollbar, then verify the tail.
@@ -150,7 +177,7 @@ async def read_kit(session, hall, pair):
         require(
             both(pair, (0.02, 0.1, 0.14, 0.09), "仪器组合")
             and both(pair, (0.03, 0.64, 0.12, 0.09), "至尊仪器组")
-            and all(_number(s.hits, (0.14, 0.024, 0.14, 0.072)) == hall.assets for s in pair),
+            and all(_number(s.hits, KIT_ASSETS) == hall.assets for s in pair),
             "未能核对仪器组列表末尾",
         )
         await session.controls.button(pair, (0.03, 0.32, 0.12, 0.09), KIT)
@@ -158,6 +185,15 @@ async def read_kit(session, hall, pair):
     previous = None
     for _ in range(2):
         first, second = [kit_info(s.hits) for s in pair]
+        if (
+            previous is None
+            and kit_ready(pair)
+            and (not first or first != second or first[2] is None)
+        ):
+            previous = _partial_kit(pair, hall.assets)
+            session.report("仪器组或资产缺读，原位复读一次", kit_reads=[first, second])
+            _, pair = await session.read()
+            continue
         require(first and first == second and first[2] == hall.assets, "无法确认当前仪器组及资产")
         used, price, _ = first
         expected = sum(TOOLS[name] for name in used)
