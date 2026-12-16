@@ -192,11 +192,11 @@ def glyphs(plane, box, italic, *, tilt=0.22, threshold=134, scale=1):
     return digits
 
 
-def _native_amount(frame):
+def _native_amount(frame, name):
     """Separate adjacent strokes before downsampling can join them."""
     import cv2
 
-    x, y, r, b = BOXES_NUM["amount"]
+    x, y, r, b = BOXES_NUM[name]
     raw = cv2.cvtColor(frame.pixels[2 * y : 2 * b, 2 * x : 2 * r], cv2.COLOR_BGR2GRAY)
     smooth = cv2.GaussianBlur(raw, (3, 3), 0.9)
     readings = []
@@ -221,7 +221,7 @@ def read_digits(plane, name, *, seat_box=None, tilt=0.22, threshold=134, frame=N
     minimum, margin = (0.80, 0.12) if seat_box is not None else (0.84, 0.035)
     if not digits and name == "amount" and seat_box is None:
         if frame is not None and (frame.width, frame.height) == (1920, 1080):
-            return _native_amount(frame)
+            return _native_amount(frame, name)
         # Compressed italic pairs such as "48" can form a single component.
         # Only retry failed segmentation, never replace a conflicting number.
         retry = glyphs(plane, BOXES_NUM[name], True, tilt=0.26, threshold=142)
@@ -248,7 +248,17 @@ def read_digits(plane, name, *, seat_box=None, tilt=0.22, threshold=134, frame=N
             for t, v in ((0.20, 149), (0.24, 155))
         ]
         return values[0] if values[0] == values[1] else None
-    return _match_digits(digits, italic, minimum, margin)
+    value = _match_digits(digits, italic, minimum, margin)
+    # Adjacent sevens can merge on both the animation and the timed card.
+    # Keep a conflicting read as a veto. Only retry a missing price.
+    if (
+        value is None
+        and name == "price"
+        and frame is not None
+        and (frame.width, frame.height) == (1920, 1080)
+    ):
+        return _native_amount(frame, name)
+    return value
 
 
 def _match_digits(digits, italic, minimum, margin):

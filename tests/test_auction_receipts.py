@@ -1023,6 +1023,37 @@ def test_descriptors_require_matching_layout_and_fresh_notice_region():
     assert keypad_lines(frame(), Mock()) is None
 
 
+@pytest.mark.parametrize("animation", [True, False])
+@pytest.mark.parametrize("conflict", ["", "crop", "detector", "missing"])
+def test_joined_sevens_on_1080p_card_require_independent_price(animation, conflict):
+    from cloud_nte.game.modules.auction.templates import card_numbers, hud
+    from cloud_nte.game.modules.auction.vision import can_skip_animation
+
+    # Game 40. The detector omitted the price, and downsampling merged 77.
+    f = SimpleNamespace(width=1920, height=1080, pixels=np.zeros((1080, 1920, 3), np.uint8))
+    if conflict != "missing":
+        tile = Path(__file__).parent / "fixtures/auction/settlement-977999.png"
+        f.pixels[514:570, 96:404] = cv2.imread(str(tile))
+    hits = final_card(assets=26286382, price=977999, value=630526)
+    hits = [h for h in hits if h.text != "977,999"]
+    if animation:
+        hits = hits[:-2]
+    hits.append(hit("跳过动画", 0.755, 0.928))
+    if conflict == "detector":
+        hits.append(hit("977,998", 0.11, 0.51))
+    vision = Mock()
+    vision.text_line.return_value = ("977,998" if conflict == "crop" else "977,999", 0.995)
+    hits, numbers = hud(f, hits)
+    assert numbers.get("price") == (None if conflict == "missing" else 977999)
+    pair = samples(card_numbers(f, vision, hits, numbers), numbers=numbers)
+    assert can_skip_animation(pair) == (animation and not conflict)
+    end = classify_pair(*pair)
+    if not animation and not conflict:
+        assert (end.sale_price, end.actual_value, end.assets) == (977999, 630526, 26286382)
+    else:
+        assert end.sale_price is None
+
+
 def test_missing_italic_final_value_needs_both_numeric_readings_and_timed_card():
     from cloud_nte.game.modules.auction.templates import card_numbers
 

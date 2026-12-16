@@ -982,7 +982,9 @@ class AuctionSession:
             and hall.assets is not None
             and hall.assets >= opening.assets
             and not self.pending_tool,
-            "未确认未中标的大厅余额，保留原局待核账",
+            "结算卡未核实且大厅余额已扣款，保留原局待核账"
+            if hall.assets is not None and hall.assets < opening.assets
+            else "未核实本局退厅状态，保留原局待核账",
         )
         self.report("结算卡缺少完整数字，核对本局竞拍历史")
         details = await read_history(self.game, confirmed=(hall, pair))
@@ -1058,7 +1060,9 @@ class AuctionSession:
                                 opening, hall, fresh, visible_red(pair)
                             )
                     if not self.animation_skipped and can_skip_animation(pair):
-                        await self.controls.button(pair, (0.69, 0.89, 0.13, 0.075), "跳过动画")
+                        await self.controls.button(
+                            pair, (0.69, 0.89, 0.13, 0.075), "跳过动画", deliberate=True
+                        )
                         self.animation_skipped = True
                         self.log.write("skip_sent")
                         self.report("已点击跳过动画，等待最终结算")

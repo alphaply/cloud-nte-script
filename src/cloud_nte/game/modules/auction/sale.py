@@ -429,7 +429,8 @@ async def sell_lot(session, end, pair):
     except TaskError:
         session.report("出售后退出倒计时不足或未核实，等待自动返回大厅")
     else:
-        await session.controls.button(pair, EXIT, EXIT_LABEL, minimum=0.90)
+        await session.controls.button(pair, EXIT, EXIT_LABEL, minimum=0.90, deliberate=True)
+        session.report("已核对出售回款并点击退出，正在核对大厅余额")
     sale = {
         "sold": sold,
         "red_total": reds,

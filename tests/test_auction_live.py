@@ -639,6 +639,7 @@ async def test_skip_only_once_and_record_final_numbers(tmp_path, monkeypatch):
     result = await run_sea(game)
     assert result.details["receipts"][0]["actual_value"] == 159767
     assert [a.args for a in game.tap.await_args_list][-2:] == [(0.755, 0.928), (0.91, 0.93)]
+    assert all(a.kwargs["press_ms"] == 160 for a in game.tap.await_args_list[-2:])
     log = tmp_path / "auction-history" / result.details["history_file"]
     rows = [json.loads(line) for line in log.read_text().splitlines()]
     assert [r["event"] for r in rows].count("skip_sent") == 1
