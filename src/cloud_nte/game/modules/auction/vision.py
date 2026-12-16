@@ -336,11 +336,25 @@ def loss_wallet(pair, opening):
     balances = []
     for sample in pair:
         hits = sample.hits
-        if not _final_card(hits) or any("出售" in h.text for h in hits):
+        if not _final_card(hits):
             return None
         assets = _board_assets(hits)
         reward = _reward(hits)
         if assets is None or reward is None or opening + reward != assets:
+            return None
+        # A loss can still show the passive sale-value label. A positive
+        # dividend and all six unchecked filters distinguish it from a win.
+        label = unique_hit(hits, (0.67, 0.78, 0.14, 0.07), "出售价值")
+        if any("出售" in h.text and h is not label for h in hits):
+            return None
+        if label and (
+            not reward
+            or sample.filters != (False,) * 6
+            or any(
+                _in(h, (0.766, 0.785, 0.122, 0.055)) and normalized_text(h.text) != "0"
+                for h in hits
+            )
+        ):
             return None
         if (sample.numbers or {}).get("wallet", assets) != assets:
             return None

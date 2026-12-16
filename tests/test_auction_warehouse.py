@@ -917,6 +917,33 @@ def test_periodic_config_requires_opt_in_and_strict_integer(value):
     assert enabled(warehouse_clean_every=999).warehouse_clean_every == 999
 
 
+@pytest.mark.parametrize("fault", ["", "again", "moved", "top", "large", "middle"])
+async def test_bottom_thumb_rechecks_once_without_accepting_jitter(monkeypatch, fault):
+    monkeypatch.setattr(wh.asyncio, "sleep", AsyncMock())
+    monkeypatch.setattr(wh, "_picture", lambda *_: stock_grid(0))
+    s = scan_session(range(11, 17))
+    a, b = (226, 274), (226, 273)
+    if fault == "top":
+        b = (225, 273)
+    elif fault == "large":
+        b = (226, 272)
+    elif fault == "middle":
+        a, b = (119, 166), (119, 167)
+    fresh = [a, b] if fault == "again" else [(225, 273)] * 2 if fault == "moved" else [b, b]
+    marks = Mock(side_effect=[a, b, a, b, *fresh])
+    monkeypatch.setattr(wh, "thumb", marks)
+    action = wh._page(s, scan=True, scroll_marker=(213, 260))
+    if fault:
+        with pytest.raises(TaskError, match="滚动位置|复读位置"):
+            await action
+    else:
+        page = await action
+        assert page.counters == (15, 16) and page.marker == b and page.rechecked
+    assert marks.call_count == (4 if fault in {"top", "large", "middle"} else 6)
+    s.controls.tap.assert_not_awaited()
+    s.book.reserve_item.assert_not_called()
+
+
 @pytest.mark.parametrize("counts", [(11, 11), (11, 12)])
 async def test_static_scan_accepts_identical_pixels_only_for_read_only_pages(monkeypatch, counts):
     session = scan_session(counts)

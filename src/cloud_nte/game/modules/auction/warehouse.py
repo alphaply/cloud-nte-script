@@ -3,7 +3,7 @@
 import asyncio
 import hashlib
 import re
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from functools import lru_cache
 from pathlib import Path
 
@@ -423,6 +423,24 @@ async def _page(
         marks = [thumb(f, warehouse=True) for f in frames]
         if scan:
             reason = f"滑块 {marks}，画面重复 {pair[0].digest == pair[1].digest}"
+            # At the bottom the last antialiased pixel can flicker. Discard
+            # this pair and require one exact pair without another scroll.
+            a, b = marks
+            if (
+                scroll_marker
+                and retry
+                and (attempt or rechecked)
+                and a
+                and b
+                and a[0] == b[0]
+                and min(a[1], b[1]) >= 268
+                and abs(a[1] - b[1]) == 1
+            ):
+                session.report(f"仓库末页滑块底边轻抖 {marks}，原位复读一次")
+                await asyncio.sleep(0.5)
+                fresh = await _page(session, scan=True, scroll_marker=scroll_marker, retry=False)
+                require(fresh.marker in marks, "仓库末页复读位置变化，暂停匹配")
+                return replace(fresh, rechecked=True)
         if marks[0] and marks[0] == marks[1]:
             if check_organize:
                 label, score = await asyncio.to_thread(

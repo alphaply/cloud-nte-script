@@ -634,6 +634,28 @@ def test_partial_card_only_allows_exit_after_confirmed_nonnegative_reward(reward
     assert loss_wallet((a, sale), 6_000_000) is None
 
 
+@pytest.mark.parametrize("fault", ["", "selected", "unknown", "sell", "price", "reward", "wallet"])
+def test_loss_card_with_passive_sale_label_requires_verified_dividend(fault):
+    from dataclasses import replace
+
+    opening = 26_235_189
+    reward = 0 if fault == "reward" else 17_947
+    a, b = missed_price(opening + reward, reward)
+    label = hit("出售价值", 0.722, 0.812)
+    a, b = [replace(s, hits=[*s.hits, label], filters=(False,) * 6) for s in (a, b)]
+    if fault == "selected":
+        b = replace(b, filters=(True,) + (False,) * 5)
+    elif fault == "unknown":
+        b = replace(b, filters=None)
+    elif fault == "sell":
+        b.hits.append(hit("一键出售", 0.89, 0.84))
+    elif fault == "price":
+        b.hits.append(hit("1,000", 0.837, 0.813))
+    elif fault == "wallet":
+        b = replace(b, numbers={"wallet": 26_253_135})
+    assert loss_wallet((a, b), opening) == (None if fault else 26_253_136)
+
+
 @pytest.mark.parametrize("expired", [True, False])
 async def test_loss_history_recovery_rechecks_lobby_and_never_repeats_exit(
     tmp_path, monkeypatch, expired
