@@ -1036,14 +1036,22 @@ async def _inspect_group(session, layout, page, pending, cache, expected, thresh
                 continue
             require(_time_left(session), "云游戏剩余时间不足，停止仓库核价")
             size, images = pending.pop(origin)
-            # A scan cannot supply accounting evidence. Recheck before opening
-            # so a verified item can be sold without closing and relocating it.
-            before = await _page(session, expected)
+            # A just-verified sale receipt already supplied this page's totals.
+            # Scrolls and intervening inputs still need a fresh pair.
+            last = session.controls.last_sample
+            current = (
+                page.totals is not None
+                and page.counters
+                and last
+                and page.counters[-1] == last.video_frames
+                and page.counters[0] > session.controls.last_input
+            )
+            before = page if current else await _page(session, expected)
             require(
                 expected is not None
                 and before.totals == expected
                 and before.marker == page.marker
-                and _position(layout, before) == offset,
+                and (current or _position(layout, before) == offset),
                 "打开详情前仓库资产或位置变化",
             )
             page = before

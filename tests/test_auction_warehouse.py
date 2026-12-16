@@ -2068,6 +2068,38 @@ def test_empty_first_view_after_sale_goes_back_to_inventory():
     assert wh._sold_in_place((grid, grid), sold, after) is None
 
 
+@pytest.mark.parametrize("case", ["current", "scan", "input", "newer", "conflict"])
+async def test_reuse_only_latest_verified_warehouse_pair(monkeypatch, case):
+    s = scan_session(())
+    grid = stock_grid(600)
+    totals = wh.Stock(110, 100, 90)
+    s.controls.last_sample = Sample(13 if case == "newer" else 12, 2, "b", [])
+    if case == "input":
+        s.controls.last_input = 12
+    current = wh.Page(totals, (7, 54), (grid[:281],) * 2, (11, 12))
+    page = (
+        wh.Page(None, current.marker, current.grids, current.counters)
+        if case == "scan"
+        else current
+    )
+    read = AsyncMock(return_value=current)
+    inspect = AsyncMock(return_value=(("普通", 80000), []))
+    monkeypatch.setattr(wh, "_page", read)
+    monkeypatch.setattr(wh, "_inspect_card", inspect)
+    monkeypatch.setattr(wh, "_position", lambda *_: 0)
+    expected = wh.Stock(109, 101, 90) if case == "conflict" else totals
+    action = wh._inspect_group(s, (grid, grid), page, {(1, 3): ((1, 1), ())}, {}, expected, 700000)
+    if case == "conflict":
+        with pytest.raises(TaskError, match="打开详情前"):
+            await action
+        inspect.assert_not_awaited()
+        return
+    _, choice = await action
+    assert choice.before is current
+    assert read.await_count == int(case != "current")
+    inspect.assert_awaited_once()
+
+
 async def test_same_area_full_tile_before_clipped_tile(monkeypatch):
     s = scan_session(())
     grid = stock_grid(600)
