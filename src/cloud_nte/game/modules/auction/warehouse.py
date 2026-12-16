@@ -1038,7 +1038,9 @@ def _log_receipt(session, pair, reason):
 
 async def _sale_receipt(session, captured, price):
     """Wait for the reward animation without ever repeating the sale or confirmation."""
-    for attempt in range(5):
+    closes = 0
+    rereads = 0
+    while True:
         pair = captured[1]
         if all(_snapshot(s.hits) for s in pair):
             return captured
@@ -1047,16 +1049,24 @@ async def _sale_receipt(session, captured, price):
             if credit != price:
                 _log_receipt(session, pair, "金额不符")
             require(credit == price, "单件出售回执金额不符，保留待核账")
-            await session.controls.tap(0.5, 0.88)
-            return None
+            require(closes < 3, "单件出售回执仍未关闭，保留待核账")
+            if closes:
+                session.report(f"仓库回款 {price:,} 弹窗仍在，第 {closes} 次补点空白关闭")
+            await session.controls.tap(0.5, 0.88, deliberate=True, settle=1.0)
+            closes += 1
+            captured = await _capture(session)
+            continue
         _log_receipt(session, pair, "未匹配")
         for sample in pair:
             require(
                 not receipt_conflict(sample.hits, price), "单件出售回执金额或提示不符，保留待核账"
             )
+        if closes:
+            return captured  # No paired receipt remains. Only _page can verify the assets.
         counts = [s.video_frames for s in pair]
-        require(attempt < 4, f"单件出售回执未核实，帧 {counts}，保留待核账")
-        session.report(f"等待仓库回款动画，帧 {counts}，仅被动复读第 {attempt + 1} 次")
+        require(rereads < 4, f"单件出售回执未核实，帧 {counts}，保留待核账")
+        rereads += 1
+        session.report(f"等待仓库回款动画，帧 {counts}，仅被动复读第 {rereads} 次")
         await asyncio.sleep(0.6)
         captured = await _capture(session)
 

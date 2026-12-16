@@ -2,7 +2,7 @@
 
 import time
 from types import SimpleNamespace
-from unittest.mock import AsyncMock, Mock
+from unittest.mock import AsyncMock, Mock, call
 
 import pytest
 
@@ -284,7 +284,7 @@ async def test_only_a_full_warehouse_can_sell_and_close_one_item(tmp_path, monke
             hit("80,609" if answer == "wrong" else "80,608", 0.5, 0.57),
             hit("点击空白区域关闭", 0.5, 0.89),
         ]
-    frames = [([], credit)]
+    frames = [([], credit), ([], warehouse_pair())]
     if answer == "confirm":
         frames.insert(0, ([], pair("是否确认出售「霜铁交响」，将获得80,608金贝铢？")))
     monkeypatch.setattr(wh, "_capture", AsyncMock(side_effect=frames))
@@ -414,9 +414,9 @@ def test_receipt_ignores_heading_noise_but_checks_amount_and_capture_time(case):
 @pytest.mark.parametrize(
     "case,reads",
     [
-        ("ok", 1),
-        ("delayed", 2),
-        ("confirm", 3),
+        ("ok", 2),
+        ("delayed", 3),
+        ("confirm", 4),
         ("never", 5),
         ("other", 1),
         ("alert", 1),
@@ -449,6 +449,8 @@ async def test_wait_for_sale_receipt_never_repeats_sale(monkeypatch, case, reads
         frames.insert(0, ([], pair("确认出售鲸歌52,000")))
     if case == "never":
         frames = [([], moving)] * 5
+    if case in ("ok", "delayed", "confirm"):
+        frames.append(([], warehouse_pair()))
     capture = AsyncMock(side_effect=frames)
     monkeypatch.setattr(wh, "_capture", capture)
     page = AsyncMock()
@@ -457,11 +459,11 @@ async def test_wait_for_sale_receipt_never_repeats_sale(monkeypatch, case, reads
     action = wh._sell(s, 1, (2, 3), detail, before)
     if case in ("ok", "delayed", "confirm", "home"):
         await action
-        page.assert_awaited_once_with(s, after, frames[0] if case == "home" else None)
+        page.assert_awaited_once_with(s, after, frames[-1])
         if case == "home":
             s.controls.tap.assert_not_awaited()
         else:
-            s.controls.tap.assert_awaited_once_with(0.5, 0.88)
+            s.controls.tap.assert_awaited_once_with(0.5, 0.88, deliberate=True, settle=1.0)
     else:
         with pytest.raises(TaskError, match="保留待核账"):
             await action
@@ -477,6 +479,40 @@ async def test_wait_for_sale_receipt_never_repeats_sale(monkeypatch, case, reads
     assert [c.args[2] for c in s.controls.button.await_args_list] == ["出售"] + (
         ["确认"] if case == "confirm" else []
     )
+    s.book.reserve_item.assert_called_once()
+    s.book.close_item.assert_not_called()
+
+
+@pytest.mark.parametrize("case", ["closed", "stuck", "conflict", "确认", "取消", "网络异常"])
+async def test_only_dismiss_same_sale_receipt_twice_more(monkeypatch, case):
+    s = scan_session(())
+    detail = ("鲸歌", 52000)
+    monkeypatch.setattr(wh, "_inspect_card", AsyncMock(return_value=(detail, [])))
+    next_pair = whale_receipt()
+    if case == "conflict":
+        next_pair[1].hits[2] = hit("52001", 0.5, 0.58)
+    elif case not in ("closed", "stuck"):
+        next_pair[1].hits.append(hit(case, 0.5, 0.65))
+    frames = [([], whale_receipt()), ([], next_pair)]
+    if case == "closed":
+        frames.append(([], warehouse_pair()))
+    elif case == "stuck":
+        frames.extend([([], whale_receipt()), ([], whale_receipt())])
+    monkeypatch.setattr(wh, "_capture", AsyncMock(side_effect=frames))
+    page = AsyncMock()
+    monkeypatch.setattr(wh, "_page", page)
+    action = wh._sell(s, 1, (2, 3), detail, wh.Stock(100, 60000, 80))
+    if case == "closed":
+        await action
+        page.assert_awaited_once_with(s, wh.Stock(52100, 8000, 80), frames[-1])
+    else:
+        with pytest.raises(TaskError, match="保留待核账"):
+            await action
+        page.assert_not_awaited()
+    assert s.controls.tap.await_args_list == [call(0.5, 0.88, deliberate=True, settle=1.0)] * (
+        len(frames) - 1
+    )
+    s.controls.button.assert_awaited_once()
     s.book.reserve_item.assert_called_once()
     s.book.close_item.assert_not_called()
 
@@ -1471,7 +1507,8 @@ async def test_full_trigger_sells_thirty_even_when_first_sale_meets_reserve(tmp_
         wh, "_first_eligible", AsyncMock(side_effect=[((2, 3), detail)] * 30 + [None])
     )
     monkeypatch.setattr(wh, "_inspect_card", AsyncMock(return_value=(detail, [])))
-    monkeypatch.setattr(wh, "_capture", AsyncMock(return_value=([], whale_receipt())))
+    frames = [([], whale_receipt()), ([], warehouse_pair())] * 30
+    monkeypatch.setattr(wh, "_capture", AsyncMock(side_effect=frames))
     assert await wh.ensure_space(session, 1, entry, []) == (final, [])
     assert wh._inspect_card.await_count == 30
     assert wh._inventory.await_count == 31
