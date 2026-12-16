@@ -151,8 +151,32 @@ def test_item_low_confidence_reports_the_actual_price_reads(monkeypatch, conflic
     diag = {}
     assert items.item_detail(frame, None, diagnostic=diag) == ("几何摆件", None)
     assert diag["card_name"] == "几何摆件" and diag["price_reads"][0] == ("61,803", 0.84)
-    assert diag["rejected"] == ("单价缺失或冲突" if conflict else "单价置信度")
+    assert diag["rejected"] == ("单价冲突或格式错误" if conflict else "单价置信度")
     assert diag.get("price") == (None if conflict else 61803)
+
+
+@pytest.mark.parametrize("value", ["", "61,803", "61,804", "61,8O3"])
+def test_empty_crop_keeps_prior_price_and_never_masks_conflict(monkeypatch, value):
+    from types import SimpleNamespace
+
+    import numpy as np
+
+    frame = SimpleNamespace(width=960, height=540, pixels=np.zeros((540, 960, 3), dtype=np.uint8))
+    frame.pixels[195:284, 353:608] = (25, 15, 155)
+    frame.pixels[341:382, 360:600] = 210
+    texts = iter(["展览收益", "价值", "「几何」摆件", "61,803", "61,803", "", value])
+
+    def read(*args, **kwargs):
+        text = next(texts)
+        return text, 0.81 if text == "61,803" else 0.99
+
+    monkeypatch.setattr(items, "read_crop", read)
+    diag = {}
+    assert items.item_detail(frame, None, diagnostic=diag) == ("几何摆件", None)
+    if value in ("", "61,803"):
+        assert diag["rejected"] == "单价缺读" and diag["price"] == 61803
+    else:
+        assert diag["rejected"] == "单价冲突或格式错误"
 
 
 @pytest.mark.parametrize("mode", ["profit", "red"])

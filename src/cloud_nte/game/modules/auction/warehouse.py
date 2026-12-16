@@ -848,7 +848,8 @@ def _faint_detail(readings):
     if not name or any(t in name for t in PROTECTED):
         return None
     if any(
-        r.get("rejected") not in (None, "详情名称复读", "单价置信度") or r.get("card_name") != name
+        r.get("rejected") not in (None, "详情名称复读", "单价置信度", "单价缺读")
+        or r.get("card_name") != name
         for r in readings
     ):
         return None

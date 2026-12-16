@@ -138,11 +138,20 @@ def item_detail(frame, vision, nonred=False, weak_title=False, diagnostic=None):
         b, sb = read_crop(frame, vision, narrow, zoom=zoom)
         if diagnostic is not None:
             diagnostic["price_reads"] = [(a, sa), (b, sb)]
+        if not a or not b:
+            # Keep every observed digit as a veto on a fresh pair. An empty
+            # crop alone is not evidence for or against the other crop.
+            partial = amount(a or b, exact_digits=True) if a or b else price
+            if (a or b) and (not partial or (price and partial != price)):
+                return reject("单价冲突或格式错误", name)
+            if diagnostic is not None:
+                diagnostic["price"] = partial
+            return reject("单价缺读", name)
         value = amount(a, exact_digits=True)
         # A second scale can reinforce weak but agreeing digits. A conflict
         # on either scale vetoes the sale, regardless of confidence.
         if not value or value != amount(b, exact_digits=True) or (zoom and value != price):
-            return reject("单价缺失或冲突", name)
+            return reject("单价冲突或格式错误", name)
         if min(sa, sb) >= 0.88 and max(sa, sb) >= 0.90:
             return name, value
         price = value

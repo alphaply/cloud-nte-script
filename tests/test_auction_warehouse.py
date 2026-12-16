@@ -193,7 +193,9 @@ def test_quoted_card_rechecks_all_characters(monkeypatch, title, local, inner, s
     assert not wh.eligible(detail, (2, 2), 31618)
 
 
-@pytest.mark.parametrize("case", ["ok", "weak", "price", "name", "conflict", "protected", "lock"])
+@pytest.mark.parametrize(
+    "case", ["ok", "empty", "partial", "weak", "price", "name", "conflict", "protected", "lock"]
+)
 async def test_faint_item_rechecks_only_same_card_without_input(monkeypatch, case):
     from cloud_nte.game.common.visual import GameFrame
 
@@ -204,6 +206,9 @@ async def test_faint_item_rechecks_only_same_card_without_input(monkeypatch, cas
     name = "烟云盏" if case == "protected" else "几何摆件"
     prices = [61803, 61804 if case == "conflict" else 61803]
     readings = [dict(name=name, card_name=name, price=p, rejected="单价置信度") for p in prices]
+    if case in ("empty", "partial"):
+        readings[0].update(price=None, rejected="单价缺读")
+        readings[1].update(price=None if case == "empty" else 61804, rejected="单价缺读")
     if case == "lock":
         readings[1]["rejected"] = "详情含锁"
     first = [Sample(i, i, "a", []) for i in (1, 2)]
@@ -216,10 +221,10 @@ async def test_faint_item_rechecks_only_same_card_without_input(monkeypatch, cas
     read = AsyncMock(side_effect=[(None, None, readings), (fresh, fresh, readings)])
     monkeypatch.setattr(wh, "_read_details", read)
     result, pair = await wh._inspect_card(s, (0.8, 0.5))
-    retry = case in ("ok", "weak", "price", "name")
+    retry = case in ("ok", "empty", "partial", "weak", "price", "name")
     assert capture.await_count == 1 + int(retry)
     assert pair == (second if retry else first)
-    assert result == (detail if case == "ok" else None)
+    assert result == (detail if case in ("ok", "empty") else None)
     if retry:
         assert all(f.width == 960 for f in read.await_args.args[1])
     s.controls.tap.assert_awaited_once()
