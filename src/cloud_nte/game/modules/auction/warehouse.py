@@ -74,6 +74,15 @@ class Page:
     rechecked: bool = False
 
 
+@dataclass(frozen=True)
+class Selection:
+    origin: tuple[int, int]
+    size: tuple[int, int]
+    detail: tuple[str, int]
+    before: Page
+    offset: int
+
+
 def _picture(frame):
     import cv2
 
@@ -133,12 +142,15 @@ def _totals(frame, hits, vision):
             return None
         value = amount(hit.text, exact_digits=True)
         text, score = read_crop(frame, vision, box)
-        if (
-            value is None
-            or amount(text, exact_digits=True) != value
-            or score < 0.89
-            or max(hit.score, score) < 0.92
-        ):
+        if value is None or amount(text, exact_digits=True) != value:
+            return None
+        # The blank baseline can lower stock OCR confidence even when both
+        # reads agree. Trim it once on this frame, never resolve a disagreement.
+        if box == TOTALS[1][1] and score < 0.89:
+            text, score = read_crop(frame, vision, (*box[:3], box[3] - 3))
+            if amount(text, exact_digits=True) != value:
+                return None
+        if score < 0.89 or max(hit.score, score) < 0.92:
             return None
         values.append(value)
     return Stock(*values)
@@ -949,23 +961,69 @@ def _same_images(old, new):
     )
 
 
+def _sparse(page):
+    return all(
+        grid.shape == (281, 282, 3) and (grid.std() < 14 or grid[14:267].max() < 88)
+        for grid in page.grids
+    )
+
+
+def _sold_in_place(layout, choice, page):
+    """Patch only the sold footprint from the receipt's verified warehouse views."""
+    import cv2
+
+    before = choice.before
+    if before.marker != page.marker or not page.totals.stock:
+        return None
+    col, row = choice.origin
+    width, height = choice.size
+    left, right = round(col * PITCH), round((col + width) * PITCH)
+    start, end = round(row * PITCH), round((row + height) * PITCH)
+    top, bottom = start - choice.offset, end - choice.offset
+    if top < 0 or bottom > 281 or end > len(layout[0]):
+        return None
+
+    cells = slice(col, col + width)
+    # There is no earlier screen to scroll back to if the top loses its last landmark.
+    if page.marker[0] <= 9 and _sparse(page):
+        return None
+    updated = []
+    for grid, old, new in zip(layout, before.grids, page.grids, strict=True):
+        # The item must disappear in full, without another tile moving into its place.
+        if not (_cells(old[top:bottom])[:, cells] > 0.65).all():
+            return None
+        if not (_cells(new[top:bottom])[:, cells] < 0.02).all():
+            return None
+        change = cv2.absdiff(old, new)
+        change[max(0, top - 4) : bottom + 4, max(0, left - 4) : right + 4] = 0
+        if cv2.blur(change, (11, 11)).max() > 40:
+            return None
+        copy = grid.copy()
+        copy[start:end, left:right] = new[top:bottom, left:right]
+        updated.append(copy)
+    return tuple(updated)
+
+
 async def _inspect_group(session, layout, page, pending, cache, expected, threshold, nonred=False):
     # A new size group can begin in the middle of the stock. Visit visible
     # items, then work from the deepest pending row towards the top.
     for _ in range(2 * MAX_PAGES):
         if not pending:
             return page, None
-        if all(
-            grid.shape == (281, 282, 3) and (grid.std() < 14 or grid[14:267].max() < 88)
-            for grid in page.grids
-        ):
+        if _sparse(page):
             # A clipped edge can be bright without leaving a usable tile centre.
             # Only scroll upward here. The next page must locate itself independently.
             require(page.marker[0] > 9, "仓库首屏缺少可定位的藏品，停止出售")
             page = await _scroll(session, page, -1)
             continue
         offset = _position(layout, page)
-        for origin in sorted(pending, key=lambda p: (-p[1], p[0])):
+
+        def priority(p):
+            height = pending[p][0][1]
+            clipped = round((p[1] + height) * PITCH) - offset > 281
+            return clipped, -p[1], p[0]
+
+        for origin in sorted(pending, key=priority):
             point = _point(origin, offset)
             if not point:
                 continue
@@ -997,7 +1055,7 @@ async def _inspect_group(session, layout, page, pending, cache, expected, thresh
                     warehouse_size=size,
                     warehouse_origin=origin,
                 )
-                return page, (size, detail)
+                return page, Selection(origin, size, detail, before, offset)
             cache[origin] = size, images, detail
             await session.controls.tap(0.5, 0.807, deliberate=True, settle=1.25)
             page = await _page(session, scan=True, after_detail=True)
@@ -1242,12 +1300,14 @@ async def ensure_space(session, index, hall, pair, *, inspect_only=False, period
     cache = {}
     sequence = 0
 
-    def close_sale(ordinal, detail, totals):
+    def close_sale(ordinal, detail, totals, freed=0):
         name, price = detail
         session.book.close_item(ordinal, totals.assets, totals.stock, totals.exhibit, name, price)
         session.warehouse_credit = getattr(session, "warehouse_credit", 0) + price
+        result = f"原位腾出 {freed} 格" if freed else "已重新清点仓位"
         session.report(
-            f"仓库已出售 {name} +{price:,}，仓库回款单独核算",
+            f"仓库已出售 {name} +{price:,}，{result}",
+            warehouse_freed_in_place=freed,
             nonred=nonred,
             warehouse_credit=price,
             item=name,
@@ -1304,12 +1364,20 @@ async def ensure_space(session, index, hall, pair, *, inspect_only=False, period
             )
             break
         require(sequence < ROWS * COLUMNS, "超过仓库格数，停止清理")
-        size, detail = choice
         # Disjoint from pre-match cleanup, including when the interval is one.
         sale_index = index + 1000 * (sequence + (ROWS * COLUMNS if periodic else 0))
-        page = await _sell(session, sale_index, size, detail, expected, nonred=nonred)
+        page = await _sell(session, sale_index, choice.size, choice.detail, expected, nonred=nonred)
         sequence += 1
         expected = page.totals
+        updated = _sold_in_place(layout, choice, page)
+        area = choice.size[0] * choice.size[1]
+        if updated and _verified_free(updated, expected) == free + area:
+            layout = updated
+            free += area
+            close_sale(sale_index, choice.detail, expected, area)
+            continue
+
+        session.report("原位未能核清整件，重新清点仓位")
         # A longer scan must not turn newly observed empty rows into a sale receipt.
         rows = len(_cells(layout[0]))
         layout, page = await _inventory(
@@ -1323,7 +1391,7 @@ async def ensure_space(session, index, hall, pair, *, inspect_only=False, period
             "未核实仓库空位增加，保留待核账",
         )
         free = _verified_free(layout, expected)
-        close_sale(sale_index, detail, page.totals)
+        close_sale(sale_index, choice.detail, page.totals)
 
     await session.controls.tap(917 / 960, 31 / 540, deliberate=True, settle=1.1)
     hall, pair = await session.lobby(

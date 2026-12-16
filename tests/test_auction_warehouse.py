@@ -164,10 +164,7 @@ async def test_first_verified_unprotected_item_stays_open(monkeypatch):
     monkeypatch.setattr(wh, "_inspect_card", inspect)
     assert await wh._first_eligible(
         session, page.grids, page, 700000, {}, expected=page.totals
-    ) == (
-        (1, 1),
-        proposed[2],
-    )
+    ) == wh.Selection((4, 0), (1, 1), proposed[2], page, 0)
     assert inspect.await_count == 3 and session.controls.tap.await_count == 2
     assert inspect.await_args.args[1] == wh._point((4, 0), 0)
     session.controls.button.assert_not_awaited()
@@ -278,7 +275,7 @@ async def test_only_a_full_warehouse_can_sell_and_close_one_item(tmp_path, monke
         "_inventory",
         AsyncMock(side_effect=[((stock_grid(0),) * 2, page), ((stock_grid(6),) * 2, stock)]),
     )
-    monkeypatch.setattr(wh, "_first_eligible", AsyncMock(side_effect=[((2, 3), detail), None]))
+    monkeypatch.setattr(wh, "_first_eligible", AsyncMock(side_effect=[clipped(page, detail), None]))
     monkeypatch.setattr(wh, "_inspect_card", AsyncMock(return_value=(detail, [])))
     credit = pair("")
     for s in credit:
@@ -530,6 +527,11 @@ def test_storage_reserve_is_a_separate_explicit_setting():
         AuctionConfig(mode="red", red_policy="keep_all", warehouse_min_free=30)
 
 
+def clipped(page, detail, size=(2, 3)):
+    # Only the top row is visible, so this sale needs a new inventory pass.
+    return wh.Selection((0, 9), size, detail, page, 0)
+
+
 def stock_grid(empty):
     np = pytest.importorskip("numpy")
     g = np.full((1692, 282, 3), 110, np.uint8)
@@ -624,7 +626,9 @@ async def test_reserve_rechecks_capacity_after_each_independent_credit(tmp_path,
             ]
         ),
     )
-    choose = AsyncMock(side_effect=[((1, 2), d) for d in choices] + [None])
+    choose = AsyncMock(
+        side_effect=[clipped(pages[i], d, (1, 2)) for i, d in enumerate(choices)] + [None]
+    )
     monkeypatch.setattr(wh, "_first_eligible", choose)
     monkeypatch.setattr(wh, "_inspect_card", AsyncMock(side_effect=[(d, []) for d in choices]))
     monkeypatch.setattr(wh, "_capture", AsyncMock(return_value=([], warehouse_pair())))
@@ -763,9 +767,8 @@ async def test_warehouse_cache_only_reuses_unchanged_two_frame_tiles(monkeypatch
     inspect = AsyncMock(side_effect=[(d, []) for d in items])
     monkeypatch.setattr(wh, "_inspect_card", inspect)
     cache = {}
-    assert (await wh._first_eligible(session, page.grids, page, 400, cache, expected=page.totals))[
-        1
-    ] == items[3]
+    choice = await wh._first_eligible(session, page.grids, page, 400, cache, expected=page.totals)
+    assert choice.detail == items[3]
     assert inspect.await_count == 4 and (3, 0) not in cache
     origins.pop()
     changed = grid.copy()
@@ -773,10 +776,7 @@ async def test_warehouse_cache_only_reuses_unchanged_two_frame_tiles(monkeypatch
     # Even a change limited to the second frame invalidates the old valuation.
     assert await wh._first_eligible(
         session, (grid, changed), page, 400, cache, expected=page.totals
-    ) == (
-        (1, 1),
-        items[-1],
-    )
+    ) == wh.Selection((2, 0), (1, 1), items[-1], page, 0)
     assert inspect.await_count == 5
 
 
@@ -1316,7 +1316,7 @@ async def test_largest_area_first_eligible_defers_smaller_checks_and_reuses_cach
         choice = await wh._first_eligible(
             s, page.grids, page, 500000, cache, periodic=periodic, expected=page.totals
         )
-        assert choice == (sizes[origin], items[index])
+        assert choice == wh.Selection(origin, sizes[origin], items[index], page, 0)
         assert inspect.await_args.args[1] == wh._point(origin, 0)
         assert inspect.await_count == checks and not cache.keys() & blocked
         del sizes[origin]
@@ -1345,10 +1345,9 @@ async def test_next_area_can_scroll_back_down_to_unseen_items(monkeypatch):
     monkeypatch.setattr(
         wh, "_inspect_card", AsyncMock(side_effect=[(("高价", 500000), []), (cheap, [])])
     )
-    assert await wh._first_eligible(s, top.grids, lower, 500000, {}, expected=top.totals) == (
-        (1, 1),
-        cheap,
-    )
+    assert await wh._first_eligible(
+        s, top.grids, lower, 500000, {}, expected=top.totals
+    ) == wh.Selection((1, 12), (1, 1), cheap, lower, 120)
     assert wh._inspect_card.await_args.args[1] == wh._point((1, 12), 120)
     assert [c.args[-1] for c in scroll.await_args_list] == [-1, 1]
 
@@ -1366,10 +1365,9 @@ async def test_skipped_detail_is_closed_relocated_and_never_ranked(monkeypatch):
     read = AsyncMock(side_effect=[(None, []), (good, [])])
     monkeypatch.setattr(wh, "_inspect_card", read)
     cache = {}
-    assert await wh._first_eligible(s, page.grids, page, 500000, cache, expected=page.totals) == (
-        (1, 1),
-        good,
-    )
+    assert await wh._first_eligible(
+        s, page.grids, page, 500000, cache, expected=page.totals
+    ) == wh.Selection((1, 0), (1, 1), good, page, 0)
     assert cache[(0, 0)][2] is None
     assert all(c.args[1] is not None for c in read.await_args_list)
     assert s.controls.tap.await_count == 1 and position.call_count == 4
@@ -1582,7 +1580,9 @@ async def test_empty_warehouse_must_agree_with_stock_before_exit(
         inventories.insert(0, ((stock_grid(594),) * 2, start))
     monkeypatch.setattr(wh, "_page", AsyncMock(return_value=start))
     monkeypatch.setattr(wh, "_inventory", AsyncMock(side_effect=inventories))
-    monkeypatch.setattr(wh, "_first_eligible", AsyncMock(return_value=((2, 3), ("鲸歌", 52000))))
+    monkeypatch.setattr(
+        wh, "_first_eligible", AsyncMock(return_value=clipped(start, ("鲸歌", 52000)))
+    )
     monkeypatch.setattr(wh, "_sell", AsyncMock(return_value=last))
     if free != 600 or stock:
         with pytest.raises(TaskError, match="空仓格数不符"):
@@ -1625,7 +1625,7 @@ async def test_opening_cleanup_nonred_before_red_with_independent_receipts(tmp_p
     monkeypatch.setattr(
         wh,
         "_first_eligible",
-        AsyncMock(side_effect=[((2, 3), first), None, ((2, 3), second), None]),
+        AsyncMock(side_effect=[clipped(pages[0], first), None, clipped(pages[1], second), None]),
     )
     monkeypatch.setattr(wh, "_inspect_card", AsyncMock(side_effect=[(first, []), (second, [])]))
     monkeypatch.setattr(
@@ -1687,7 +1687,9 @@ async def test_full_trigger_sells_thirty_even_when_first_sale_meets_reserve(tmp_
         AsyncMock(side_effect=[((stock_grid(n * 6),) * 2, page) for n, page in enumerate(pages)]),
     )
     monkeypatch.setattr(
-        wh, "_first_eligible", AsyncMock(side_effect=[((2, 3), detail)] * 30 + [None])
+        wh,
+        "_first_eligible",
+        AsyncMock(side_effect=[clipped(p, detail) for p in pages[:-1]] + [None]),
     )
     monkeypatch.setattr(wh, "_inspect_card", AsyncMock(return_value=(detail, [])))
     frames = [([], whale_receipt()), ([], warehouse_pair())] * 30
@@ -1751,7 +1753,7 @@ async def test_sparse_view_only_scrolls_up_until_independently_located(monkeypat
             await action
         inspect.assert_not_awaited()
     else:
-        assert await action == (target, ((1, 1), detail))
+        assert await action == (target, wh.Selection((1, 43), (1, 1), detail, target, 1160))
         assert inspect.await_args.args[1] == wh._point((1, 43), 1160)
     assert [c.args[-1] for c in scroll.await_args_list] == ([] if case == "top" else [-1])
     s.controls.tap.assert_not_awaited()
@@ -1885,7 +1887,9 @@ async def test_extra_empty_rows_cannot_close_a_sale(monkeypatch):
         "_inventory",
         AsyncMock(side_effect=[((grid[:401],) * 2, before), ((grid[:521],) * 2, after)]),
     )
-    monkeypatch.setattr(wh, "_first_eligible", AsyncMock(return_value=((2, 3), ("鲸歌", 52000))))
+    monkeypatch.setattr(
+        wh, "_first_eligible", AsyncMock(return_value=clipped(before, ("鲸歌", 52000)))
+    )
     monkeypatch.setattr(wh, "_sell", AsyncMock(return_value=after))
     with pytest.raises(TaskError, match="空位增加"):
         await wh.ensure_space(s, 1, entry, [])
@@ -1893,3 +1897,144 @@ async def test_extra_empty_rows_cannot_close_a_sale(monkeypatch):
     assert any("已点击一键整理" in c.args[0] for c in s.report.call_args_list)
     wh._sell.assert_awaited_once()
     s.book.close_item.assert_not_called()
+
+
+@pytest.mark.parametrize(
+    "wide,tight,ok",
+    [
+        (("9,615,019 ", 0.88669), ("9,615,019 ", 0.95643), True),
+        (("9,615,019", 0.88), ("9,615,019", 0.88), False),
+        (("9,615,019", 0.88), ("9,615,010", 0.99), False),
+        (("9,615,010", 0.88), None, False),
+        (("9,615,019", 0.96), None, True),
+    ],
+)
+def test_stock_crop_only_retries_agreeing_digits(monkeypatch, wide, tight, ok):
+    hits = [hit(label, x + w / 2, y + h / 2) for (x, y, w, h), label in wh.LABELS]
+    values = ("28,666,679", "9,615,019", "27,742,916")
+    for ((x, y, w, h), _), value in zip(wh.TOTALS, values):
+        hits.append(hit(value, x + w / 2, y + h / 2))
+    reads = {box: (value, 0.99) for (_, box), value in zip(wh.TOTALS, values)}
+    reads[wh.TOTALS[1][1]] = wide
+    narrow = (778, 94, 877, 114)
+    if tight:
+        reads[narrow] = tight
+    crop = Mock(side_effect=lambda f, v, box: reads[box])
+    monkeypatch.setattr(wh, "read_crop", crop)
+    assert wh._totals(None, hits, None) == (wh.Stock(28666679, 9615019, 27742916) if ok else None)
+    assert crop.call_args_list.count(call(None, None, narrow)) == int(tight is not None)
+
+
+@pytest.mark.parametrize("change", ["none", "other", "shift", "one_frame", "partial", "zero"])
+def test_in_place_requires_same_view_and_exact_vacated_tile(change):
+    np = pytest.importorskip("numpy")
+    pytest.importorskip("cv2")
+    grid = np.full((760, 282, 3), 10, np.uint8)
+    grid[284:365, 58:83] = (30, 20, 155)
+    grid[290:316, 117:140] = (50, 40, 178)
+    offset = 240
+    view = grid[offset : offset + 281].copy()
+    before = wh.Page(wh.Stock(100, 200, 80), (44, 91), (view, view))
+    choice = wh.Selection((2, 10), (1, 3), ("细颈莲纹瓶", 101860), before, offset)
+    a, b = view.copy(), view.copy()
+    a[44:125, 58:83] = 10
+    if change != "one_frame":
+        b[44:125, 58:83] = 10
+    if change == "other":
+        b[50:76, 117:140] = 10
+    if change == "partial":
+        a[50:66, 58:83] = 152
+    after = wh.Page(
+        wh.Stock(120, 0 if change == "zero" else 180, 80),
+        (45, 92) if change == "shift" else before.marker,
+        (a, b),
+    )
+    result = wh._sold_in_place((grid, grid), choice, after)
+    if change != "none":
+        assert result is None
+        return
+    assert wh.space_range(result)[0] == wh.space_range((grid, grid))[0] + 3
+    assert grid[300, 68, 2] == 155 and all(g[300, 68, 2] == 10 for g in result)
+    assert all(g[300, 121, 2] == 178 for g in result)
+
+
+@pytest.mark.parametrize("reordered", [False, True])
+async def test_two_sales_scan_once_unless_slots_move(tmp_path, monkeypatch, reordered):
+    from tests.test_auction_items import board
+
+    pytest.importorskip("cv2")
+    s = scan_session(())
+    s.controls.leave_card = AsyncMock()
+    s.settings = enabled(warehouse_clean_every=20)
+    s.book = book(tmp_path)
+    s.book.begin()
+    grid = board()
+    grid[145:190, 120:166] = 240  # stable non-red landmark
+    second = grid.copy()
+    second[85:112, 30:54] = 10
+    if reordered:
+        second[145:190, 120:166] = 11
+        second[175:220, 170:220] = 240
+    last = second.copy()
+    last[30:54, 30:54] = 10
+    pages = [
+        wh.Page(wh.Stock(20000000 + n * 52000, 3000000 - n * 52000, 1000000), (7, 54), (g, g))
+        for n, g in enumerate((grid, second, last))
+    ]
+    hall = Screen("lobby", "", venue="真珠场", assets=pages[0].totals.assets)
+    final = Screen("lobby", "", venue="真珠场", assets=pages[-1].totals.assets)
+    s.lobby = AsyncMock(return_value=(final, []))
+    monkeypatch.setattr(wh, "_inventory", AsyncMock(side_effect=[(p.grids, p) for p in pages[:2]]))
+    monkeypatch.setattr(
+        wh,
+        "_page",
+        AsyncMock(
+            side_effect=[pages[0], pages[0], pages[0], pages[1], pages[1], pages[2], pages[2]]
+        ),
+    )
+    monkeypatch.setattr(wh, "_scroll", AsyncMock(side_effect=AssertionError("不应滚动")))
+    monkeypatch.setattr(wh, "_inspect_card", AsyncMock(return_value=(("普通红品", 52000), [])))
+    monkeypatch.setattr(
+        wh, "_capture", AsyncMock(side_effect=[([], whale_receipt()), ([], warehouse_pair())] * 2)
+    )
+    assert await wh.ensure_space(s, 20, hall, [], periodic=True) == (final, [])
+    assert wh._inventory.await_count == 1 + reordered
+    assert [c.args[2] for c in s.controls.button.await_args_list] == ["藏品仓库", "出售", "出售"]
+    assert [c.args[1] for c in wh._inspect_card.await_args_list if len(c.args) > 1] == [
+        wh._point((1, 3), 0),
+        wh._point((1, 1), 0),
+    ]
+    report = account_analysis(s.book.path, "account", 0, time.time())
+    assert report["pending"] is None and report["warehouse_sales"]["credit"] == 104000
+    assert (
+        sum(bool(c.kwargs.get("warehouse_freed_in_place")) for c in s.report.call_args_list)
+        == 2 - reordered
+    )
+
+
+def test_empty_first_view_after_sale_goes_back_to_inventory():
+    np = pytest.importorskip("numpy")
+    pytest.importorskip("cv2")
+    grid = np.full((560, 282, 3), 10, np.uint8)
+    grid[30:54, 30:54] = (37, 25, 143)
+    grid[350:420, 125:197] = (37, 25, 143)
+    before = wh.Page(wh.Stock(100, 200, 80), (7, 54), (grid[:281],) * 2)
+    sold = wh.Selection((1, 1), (1, 1), ("普通", 20), before, 0)
+    empty = np.full_like(grid[:281], 10)
+    after = wh.Page(wh.Stock(120, 180, 80), before.marker, (empty,) * 2)
+    assert wh._sold_in_place((grid, grid), sold, after) is None
+
+
+async def test_same_area_full_tile_before_clipped_tile(monkeypatch):
+    s = scan_session(())
+    grid = stock_grid(600)
+    grid[115:195, 88:109] = (30, 20, 155)
+    grid[256:335, 59:80] = (30, 20, 155)
+    page = wh.Page(wh.Stock(100, 200, 80), (7, 54), (grid[:281],) * 2)
+    monkeypatch.setattr(wh, "_position", lambda *_: 0)
+    monkeypatch.setattr(wh, "_page", AsyncMock(return_value=page))
+    monkeypatch.setattr(wh, "_inspect_card", AsyncMock(return_value=(("普通", 20), [])))
+    pending = {(2, 9): ((1, 3), ()), (3, 4): ((1, 3), ())}
+    _, choice = await wh._inspect_group(s, (grid, grid), page, pending, {}, page.totals, 700000)
+    assert choice.origin == (3, 4) and set(pending) == {(2, 9)}
+    wh._inspect_card.assert_awaited_once()
