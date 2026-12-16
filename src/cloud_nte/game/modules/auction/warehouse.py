@@ -502,9 +502,9 @@ def _cells(grid):
     )
 
 
-def space_range(grids):
+def space_range(grids, *, rows=ROWS):
     """Count known empty cells and an upper bound including every uncertain cell."""
-    a, b = map(_cells, grids)
+    a, b = (_cells(grid)[:rows] for grid in grids)
     require(a.shape == b.shape and a.size, "仓库格数未对齐")
     empty = (a < 0.02) & (b < 0.02)
     occupied = (a > 0.65) & (b > 0.65)
@@ -661,14 +661,15 @@ def _join_page(session, layout, page):
     joined = paired_stitch(layout, page.grids, diagnostics)
     if not joined and (joined := _empty_overlap(layout, page)):
         diagnostics["reason"] = "空格边线和滑块双帧核实"
+    detail = "" if joined else f"，匹配 {diagnostics.get('frames')}"
     session.report(
-        f"仓库拼接，帧 {page.counters}，滑块 {page.marker}，{diagnostics.get('reason', '通过')}，匹配 {diagnostics.get('frames')}",
+        f"仓库拼接，帧 {page.counters}，滑块 {page.marker}，{diagnostics.get('reason', '通过')}{detail}",
         warehouse_stitch=diagnostics,
     )
     return joined
 
 
-async def _inventory(session, page, *, periodic=False):
+async def _inventory(session, page, *, periodic=False, min_rows=0):
     require(page.marker[0] <= 9, "仓库未在首屏，暂停匹配")
     # Once we scroll, re-reading the next page cannot repair a moving first page.
     for attempt in range(3):
@@ -707,6 +708,23 @@ async def _inventory(session, page, *, periodic=False):
             require(most < reserve, "仓位识别存在歧义，无法核实是否需要清理")
             session.report(f"已核实全部仓位，剩余 {least} 至 {most} 格，低于预留 {reserve} 格")
             return layout, page
+        # After organizing, a whole empty window behind verified items ends
+        # the search. Never count unseen rows or stop inside a gap left by a sale.
+        if (
+            periodic
+            and step
+            and least >= reserve
+            and all(g.max() < 80 for g in page.grids)
+            and space_range(page.grids)[0] == 10 * COLUMNS
+        ):
+            rows = len(_cells(layout[0]))
+            if rows >= min_rows and most < rows * COLUMNS:
+                session.report(
+                    f"已核对前 {rows} 行，藏品下方整屏双帧为空，至少 {least} 个空格，结束下滚",
+                    warehouse_rows=rows,
+                    warehouse_free_min=least,
+                )
+                return layout, page
         previous = page.marker[0]
         page = await _scroll(session, page, 1)
         joined = _join_page(session, layout, page)
@@ -1205,8 +1223,11 @@ async def ensure_space(session, index, hall, pair, *, inspect_only=False, period
             await session.controls.tap(*ORGANIZE_ICON, deliberate=True, settle=3.0)
             await session.controls.leave_card()
             page = await _page(session, scan=True)
+        page = await _top(session, page)
+        if not inspect_only:
+            session.report(f"已点击一键整理并核对仓库首屏，滑块 {page.marker}")
         layout, page = await _inventory(
-            session, await _top(session, page), periodic=periodic or notice or opening_cleanup
+            session, page, periodic=periodic or notice or opening_cleanup
         )
     except TaskError as error:
         if notice or error.code != "auction_unconfirmed" or isinstance(error, _UnsafeScan):
@@ -1289,14 +1310,19 @@ async def ensure_space(session, index, hall, pair, *, inspect_only=False, period
         page = await _sell(session, sale_index, size, detail, expected, nonred=nonred)
         sequence += 1
         expected = page.totals
-        # Never re-use the previous layout, even if the scrollbar hasn't moved.
-        layout, page = await _inventory(session, await _top(session, page), periodic=True)
+        # A longer scan must not turn newly observed empty rows into a sale receipt.
+        rows = len(_cells(layout[0]))
+        layout, page = await _inventory(
+            session, await _top(session, page), periodic=True, min_rows=rows
+        )
         if page.totals is None:
             page = await _page(session, expected)
         require(page.totals == expected, "清点期间资产发生变化，保留待核账")
-        remaining = _verified_free(layout, expected) if layout else 0
-        require(remaining > free, "未核实仓库空位增加，保留待核账")
-        free = remaining
+        require(
+            layout and len(_cells(layout[0])) >= rows and space_range(layout, rows=rows)[0] > free,
+            "未核实仓库空位增加，保留待核账",
+        )
+        free = _verified_free(layout, expected)
         close_sale(sale_index, detail, page.totals)
 
     await session.controls.tap(917 / 960, 31 / 540, deliberate=True, settle=1.1)

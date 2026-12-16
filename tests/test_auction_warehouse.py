@@ -1831,3 +1831,65 @@ async def test_entry_reward_only_before_organize_and_once(monkeypatch, case):
         s.controls.tap.assert_not_awaited()
     s.controls.button.assert_not_awaited()
     s.book.reserve_item.assert_not_called()
+
+
+@pytest.mark.parametrize("case", ["sorted", "one_frame", "dim_item", "gap", "empty"])
+async def test_inventory_stops_only_at_verified_empty_tail(monkeypatch, case):
+    np = pytest.importorskip("numpy")
+    grid = np.full((1692, 282, 3), 10, np.uint8)
+    for i in range(60):
+        y = round(i * wh.PITCH)
+        grid[y : y + 2] = 30
+    if case != "empty":
+        grid[5:50, 6:53] = (23, 30, 159)
+    else:
+        grid[5:50, 6:53] = 21
+    window = grid[120:401].copy()
+    other = window.copy()
+    if case == "one_frame":
+        other[220:241, 5:24] = 82
+    if case == "dim_item":
+        window[220:241, 5:24] = other[220:241, 5:24] = 71
+    top = wh.Page(None, (7, 54), (grid[:281],) * 2)
+    page = wh.Page(None, (25, 73), (window, other))
+    s = scan_session(())
+    s.settings = enabled(warehouse_min_free=40)
+    scroll = AsyncMock(side_effect=[page, RuntimeError("扫描下一页")])
+    monkeypatch.setattr(wh, "_scroll", scroll)
+    action = wh._inventory(s, top, periodic=True, min_rows=21 if case == "gap" else 0)
+    if case == "sorted":
+        layout, last = await action
+        assert last is page and len(layout[0]) == 401
+        assert wh.space_range(layout) == (136, 136)
+        assert scroll.await_count == 1
+        assert "整屏双帧为空" in s.report.call_args.args[0]
+        assert all("纹理不足" not in c.args[0] for c in s.report.call_args_list)
+    else:
+        with pytest.raises(RuntimeError, match="扫描下一页"):
+            await action
+    s.controls.tap.assert_not_awaited()
+    s.book.reserve_item.assert_not_called()
+
+
+async def test_extra_empty_rows_cannot_close_a_sale(monkeypatch):
+    s = scan_session(())
+    s.controls.leave_card = AsyncMock()
+    s.settings = enabled(warehouse_nonred_first=True)
+    before = wh.Page(wh.Stock(20000000, 152000, 1000000), (7, 54), ())
+    after = wh.Page(wh.Stock(20052000, 100000, 1000000), (7, 54), ())
+    grid = stock_grid(550)
+    entry = Screen("lobby", "", venue="真珠场", assets=before.totals.assets)
+    monkeypatch.setattr(wh, "_page", AsyncMock(return_value=before))
+    monkeypatch.setattr(
+        wh,
+        "_inventory",
+        AsyncMock(side_effect=[((grid[:401],) * 2, before), ((grid[:521],) * 2, after)]),
+    )
+    monkeypatch.setattr(wh, "_first_eligible", AsyncMock(return_value=((2, 3), ("鲸歌", 52000))))
+    monkeypatch.setattr(wh, "_sell", AsyncMock(return_value=after))
+    with pytest.raises(TaskError, match="空位增加"):
+        await wh.ensure_space(s, 1, entry, [])
+    assert wh._inventory.await_args.kwargs["min_rows"] == 14
+    assert any("已点击一键整理" in c.args[0] for c in s.report.call_args_list)
+    wh._sell.assert_awaited_once()
+    s.book.close_item.assert_not_called()
