@@ -70,6 +70,33 @@ async def test_overview_uses_only_mammon_row(label):
     assert np.all(game.vision.text_line.call_args.args[0][:, :, 2] == 94)
 
 
+@pytest.mark.parametrize("drags", [0, 1, 2, None])
+async def test_overview_selects_tile_then_drags_list_only_if_needed(monkeypatch, drags):
+    tile = SimpleNamespace(x=0.24, y=0.36)
+    game = SimpleNamespace(
+        ctx=Mock(),
+        tap=AsyncMock(),
+        click_text=AsyncMock(),
+        wait_text=AsyncMock(),
+        capture_evidence=AsyncMock(),
+        find=AsyncMock(side_effect=[tile, True, True]),
+        drag=AsyncMock(),
+    )
+    reads = [None] * 4 if drags is None else [None] * (1 + drags) + [(0.49, True)]
+    monkeypatch.setattr(mammon, "overview_button", AsyncMock(side_effect=reads))
+    if drags is None:
+        with pytest.raises(TaskError, match="未定位"):
+            await mammon.overview_entry(game)
+        game.tap.assert_awaited_once()
+        game.wait_text.assert_not_awaited()
+    else:
+        assert await mammon.overview_entry(game)
+        assert game.tap.await_count == 2
+        game.tap.assert_awaited_with(0.937, 0.49)
+    assert game.tap.await_args_list[0].args == (tile.x, tile.y - 0.075)
+    assert game.drag.await_count == (2 if drags is None else drags)
+
+
 @pytest.mark.parametrize("case", ["direct", "dim", "changed", "bright", "unreadable"])
 async def test_overview_once_and_walk_only_after_confirmed_disabled(monkeypatch, case):
     dim = case != "bright"

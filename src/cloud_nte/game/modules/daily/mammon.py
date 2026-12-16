@@ -142,13 +142,21 @@ async def overview_button(game):
 
 
 async def overview_entry(game):
-    for attempt in range(3):
-        button = await overview_button(game)
-        if button:
+    button = await overview_button(game)
+    if not button:
+        tile = await game.find("玛门", (0.01, 0.16, 0.28, 0.68), fresh=True, score=0.85)
+        if tile:
+            await game.tap(tile.x, tile.y - 0.075)
+            await game.click_text("赋能总览", (0.86, 0.14, 0.12, 0.06), timeout=4)
+            button = await overview_button(game)
+    # The list may open at the bottom and ignore wheel events in the cloud client.
+    for _ in range(2):
+        if button or not await game.find("一键领取", (0.75, 0.88, 0.22, 0.10)):
             break
-        if attempt == 2:
-            raise TaskError("mammon_entry_missing", "未定位赋能总览中玛门的挑战按钮")
-        await game.scroll(-960 if not attempt else 360, x=0.84, y=0.6)
+        await game.drag((0.83, 0.32), (0.83, 0.83))
+        button = await overview_button(game)
+    if not button:
+        raise TaskError("mammon_entry_missing", "未定位赋能总览中玛门的挑战按钮")
     y, dim = button
     await game.capture_evidence("mammon_overview", fresh=False)
     await game.tap(0.937, y)
