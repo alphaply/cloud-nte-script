@@ -40,6 +40,7 @@ def test_reward_requires_matching_new_reward_and_run_amount():
 @pytest.mark.parametrize("previous", [56500, 0])
 async def test_weekly_record_guards_challenge_and_collection(monkeypatch, previous):
     game = SimpleNamespace(press=AsyncMock(), wait_map=AsyncMock(), click_text=AsyncMock())
+    monkeypatch.setattr(mammon, "overview_entry", AsyncMock(return_value=False))
     monkeypatch.setattr(mammon, "inspect_entry", AsyncMock(return_value=previous))
     monkeypatch.setattr(mammon, "challenge", AsyncMock(return_value={"cleared": True}))
     monkeypatch.setattr(mammon, "collect", AsyncMock(return_value={"claimed": 56500}))
@@ -53,6 +54,61 @@ async def test_weekly_record_guards_challenge_and_collection(monkeypatch, previo
         assert result["claimed"] == 56500
         mammon.challenge.assert_awaited_once()
         mammon.collect.assert_awaited_once()
+
+
+@pytest.mark.parametrize("label", ["挑战", "领取", "前往修理"])
+async def test_overview_uses_only_mammon_row(label):
+    frame = SimpleNamespace(pixels=np.zeros((1080, 1920, 3), np.uint8))
+    frame.pixels[518:545, 1772:1826] = (34, 74, 94)
+    game = SimpleNamespace(
+        current=frame,
+        find=AsyncMock(return_value=SimpleNamespace(y=531 / 1080)),
+        vision=SimpleNamespace(text_line=Mock(return_value=(label, 0.99))),
+    )
+    button = await mammon.overview_button(game)
+    assert button == ((531 / 1080, True) if label == "挑战" else None)
+    assert np.all(game.vision.text_line.call_args.args[0][:, :, 2] == 94)
+
+
+@pytest.mark.parametrize("case", ["direct", "dim", "changed", "bright", "unreadable"])
+async def test_overview_once_and_walk_only_after_confirmed_disabled(monkeypatch, case):
+    dim = case != "bright"
+    button = (0.49, dim)
+    timeout = TaskError("game_page_not_recognized", "未进入")
+    game = SimpleNamespace(
+        ctx=Mock(),
+        tap=AsyncMock(),
+        press=AsyncMock(),
+        wait_map=AsyncMock(),
+        click_text=AsyncMock(),
+        wait_text=AsyncMock(side_effect=None if case in ("direct", "unreadable") else timeout),
+        capture_evidence=AsyncMock(),
+        find=AsyncMock(return_value=True),
+    )
+    monkeypatch.setattr(
+        mammon,
+        "overview_button",
+        AsyncMock(side_effect=[button, button, None if case == "changed" else button]),
+    )
+    monkeypatch.setattr(mammon, "inspect_entry", AsyncMock(return_value=56500))
+    monkeypatch.setattr(mammon, "challenge", AsyncMock())
+    record = AsyncMock(return_value=56500)
+    if case == "unreadable":
+        record.side_effect = TaskError("mammon_record_unreadable", "未读清")
+    monkeypatch.setattr(mammon, "read_record", record)
+    action = mammon.weekly_vault(game, object(), "维纳公寓")
+    if case in ("direct", "dim"):
+        assert (await action)["previous"] == 56500
+        game.click_text.assert_awaited_once_with("取消", mammon.CANCEL, timeout=5)
+    else:
+        with pytest.raises(TaskError):
+            await action
+        game.press.assert_not_awaited()
+        game.click_text.assert_not_awaited()
+    game.tap.assert_awaited_once_with(0.937, 0.49)
+    assert mammon.inspect_entry.await_count == int(case == "dim")
+    assert record.await_count == int(case in ("direct", "unreadable"))
+    mammon.challenge.assert_not_awaited()
 
 
 async def test_unknown_or_changed_weekly_record_never_starts(monkeypatch):

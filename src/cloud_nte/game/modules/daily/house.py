@@ -130,7 +130,7 @@ async def furniture_icons(game):
     ]
 
 
-async def open_furniture(game):
+async def open_furniture(game, config=None):
     location = await cotton_house(game)
     await game.click_text("传送", (0.73, 0.85, 0.25, 0.08))
     await game.wait_map()
@@ -143,6 +143,11 @@ async def open_furniture(game):
             raise TaskError("furniture_entry_unconfirmed", "未确认房屋内的异象家具入口")
         await asyncio.sleep(0.4)
 
+    if config and location["house"] == "维纳公寓":
+        # The overview shortcut opens the vault without returning to the room.
+        from cloud_nte.game.combat.automatic_combat import prepare
+
+        await prepare(game, config, force=True)
     for attempt in range(2):
         await game.browser.input.key_down("Alt")
         try:
@@ -189,10 +194,9 @@ async def furniture(game, config=None):
     from cloud_nte.game.modules.daily.mammon import weekly_vault
     from cloud_nte.planning.routine import CombatConfig
 
-    location = await open_furniture(game)
+    config = config or CombatConfig()
+    location = await open_furniture(game, config)
     daily = await collect_daily(game, location)
-    # The overview shortcut can be disabled even with a zero weekly record.
-    # Select the physical furniture only after confirming ownership.
     for region in ((0.01, 0.16, 0.28, 0.68), (0.74, 0.23, 0.23, 0.61)):
         found = await game.find("玛门", region, fresh=True)
         if found and normalized_text(found.text) == "玛门":
@@ -201,7 +205,7 @@ async def furniture(game, config=None):
         daily.message += "。当前家具列表未识别到玛门"
         return daily
     try:
-        vault = await weekly_vault(game, config or CombatConfig(), location["house"])
+        vault = await weekly_vault(game, config, location["house"])
     except TaskError as error:
         error.details.update(furniture_daily=daily.details, daily_message=daily.message)
         raise

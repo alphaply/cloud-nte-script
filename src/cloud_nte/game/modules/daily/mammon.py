@@ -1,4 +1,4 @@
-"""Weekly treasure vault. A disabled overview shortcut is not a claim receipt."""
+"""Weekly treasure vault. Check the record inside the challenge panel."""
 
 import asyncio
 from functools import lru_cache
@@ -118,10 +118,56 @@ async def read_record(game):
 async def inspect_entry(game, config, *, walk):
     await prepare(game, config, force=True)
     await room_entry(game, walk=walk)
+    return await panel_record(game)
+
+
+async def panel_record(game):
     record = await read_record(game)
     await game.capture_evidence("mammon_record", fresh=False)
     game.ctx.log(f"玛门本期最高夺金记录 {record:,} 方斯")
     return record
+
+
+async def overview_button(game):
+    card = await game.find("玛门", (0.74, 0.24, 0.15, 0.58), fresh=True, score=0.85)
+    if not card:
+        return None
+    # The detector often misses the dim label. Read the button on this row only.
+    row = round(card.y * 1080)
+    crop = reference(game.current)[row - 13 : row + 14, 1772:1826]
+    label, score = await asyncio.to_thread(game.vision.text_line, crop)
+    if score >= 0.85 and normalized_text(label) == "挑战":
+        return card.y, np.median(crop[:, :, 2]) < 140
+    return None
+
+
+async def overview_entry(game):
+    for attempt in range(3):
+        button = await overview_button(game)
+        if button:
+            break
+        if attempt == 2:
+            raise TaskError("mammon_entry_missing", "未定位赋能总览中玛门的挑战按钮")
+        await game.scroll(-960 if not attempt else 360, x=0.84, y=0.6)
+    y, dim = button
+    await game.capture_evidence("mammon_overview", fresh=False)
+    await game.tap(0.937, y)
+    try:
+        await game.wait_text("玛门", TITLE, timeout=6)
+    except TaskError as error:
+        if error.code != "game_page_not_recognized" or not dim:
+            raise
+        # Never treat a failed transition or an unreadable panel as permission to retry.
+        for _ in range(2):
+            current = await overview_button(game)
+            if not current or not current[1] or abs(current[0] - y) > 0.01:
+                raise
+            if not await game.find("赋能总览", (0.86, 0.14, 0.12, 0.06)):
+                raise
+        game.ctx.log("挑战按钮仍置灰且未离开赋能总览，改从电视柜进入")
+        return False
+    game.ctx.log("已从赋能总览直接打开玛门挑战框")
+    return True
 
 
 async def fight_vault(game, config):
@@ -225,11 +271,17 @@ async def collect(game):
 async def weekly_vault(game, config, house):
     if house != "维纳公寓":
         return {"reason": f"{house} 暂无已验证的玛门室内路线"}
-    await game.press("Escape")
-    await game.wait_map()
-    previous = await inspect_entry(game, config, walk=True)
+    direct = await overview_entry(game)
+    if direct:
+        previous = await panel_record(game)
+    else:
+        await game.press("Escape")
+        await game.wait_map()
+        previous = await inspect_entry(game, config, walk=True)
     if previous:
         await game.click_text("取消", CANCEL, timeout=5)
+        if direct and await game.find("异象家具", (0, 0, 0.22, 0.1), fresh=True):
+            await game.press("Escape")
         await game.wait_map()
         return {"previous": previous, "reason": f"玛门本期已有 {previous:,} 方斯记录，跳过挑战"}
     combat = await challenge(game, config)
