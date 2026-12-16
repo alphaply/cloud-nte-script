@@ -66,7 +66,10 @@ async def test_log_pages_filter_and_resume_from_last_event_id(client, account):
         db.add(inserted)
         db.flush()
         after = inserted.id
-    endpoint = next(route.endpoint for route in client.app.routes if route.path.endswith("/stream"))
+    endpoint = next(
+        route.endpoint for route in client.app.routes
+        if getattr(route, "path", None) == "/api/v1/runs/{run_id}/stream"
+    )
     request = SimpleNamespace(headers={"last-event-id": str(latest["head_id"])}, cookies=client.cookies,
                               is_disconnected=AsyncMock(side_effect=[False, True]))
     response = await endpoint(run_id, request, after=0, **filters)

@@ -532,8 +532,11 @@ def test_pass_low_confidence_one_requires_neighbors_and_clipped_digits_are_ignor
 
 @pytest.mark.parametrize("claim_all_visible", [True, False])
 async def test_empty_cotton_still_enters_house_and_tries_claim_all(monkeypatch, claim_all_visible):
+    from cloud_nte.game.combat import automatic_combat
     from cloud_nte.game.modules.daily import house
 
+    prepare = AsyncMock()
+    monkeypatch.setattr(automatic_combat, "prepare", prepare)
     monkeypatch.setattr(
         house, "cotton_house", AsyncMock(return_value={"house": "维纳公寓", "remaining": 0})
     )
@@ -553,6 +556,8 @@ async def test_empty_cotton_still_enters_house_and_tries_claim_all(monkeypatch, 
         dismiss_reward=AsyncMock(),
     )
     result = await house.furniture(game)
+    prepare.assert_awaited_once()
+    assert prepare.await_args.args[0] is game and prepare.await_args.kwargs["force"]
     clicked = [c.args[0] for c in game.click_text.await_args_list]
     assert clicked == ["传送", "赋能总览"]
     if claim_all_visible:
