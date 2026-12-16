@@ -193,6 +193,40 @@ def test_quoted_card_rechecks_all_characters(monkeypatch, title, local, inner, s
     assert not wh.eligible(detail, (2, 2), 31618)
 
 
+@pytest.mark.parametrize("case", ["ok", "weak", "price", "name", "conflict", "protected", "lock"])
+async def test_faint_item_rechecks_only_same_card_without_input(monkeypatch, case):
+    from cloud_nte.game.common.visual import GameFrame
+
+    np = pytest.importorskip("numpy")
+    pytest.importorskip("cv2")
+    s = scan_session(())
+    s.game.vision = None
+    name = "烟云盏" if case == "protected" else "几何摆件"
+    prices = [61803, 61804 if case == "conflict" else 61803]
+    readings = [dict(name=name, card_name=name, price=p, rejected="单价置信度") for p in prices]
+    if case == "lock":
+        readings[1]["rejected"] = "详情含锁"
+    first = [Sample(i, i, "a", []) for i in (1, 2)]
+    second = [Sample(i, i, "a", []) for i in (3, 4)]
+    frame = GameFrame(np.zeros((1080, 1920, 3), np.uint8), b"", 1920, 1080, 1)
+    capture = AsyncMock(side_effect=[([frame] * 2, pair) for pair in (first, second)])
+    monkeypatch.setattr(wh, "_capture", capture)
+    detail = ("别的藏品" if case == "name" else name, 61804 if case == "price" else 61803)
+    fresh = None if case == "weak" else detail
+    read = AsyncMock(side_effect=[(None, None, readings), (fresh, fresh, readings)])
+    monkeypatch.setattr(wh, "_read_details", read)
+    result, pair = await wh._inspect_card(s, (0.8, 0.5))
+    retry = case in ("ok", "weak", "price", "name")
+    assert capture.await_count == 1 + int(retry)
+    assert pair == (second if retry else first)
+    assert result == (detail if case == "ok" else None)
+    if retry:
+        assert all(f.width == 960 for f in read.await_args.args[1])
+    s.controls.tap.assert_awaited_once()
+    s.controls.button.assert_not_awaited()
+    s.book.reserve_item.assert_not_called()
+
+
 async def test_first_verified_unprotected_item_stays_open(monkeypatch):
     page = wh.Page(wh.Stock(32980384, 12107728, 13126423), (7, 54), (stock_grid(0),) * 2)
     session = scan_session(())
@@ -2066,6 +2100,34 @@ def test_empty_first_view_after_sale_goes_back_to_inventory():
     empty = np.full_like(grid[:281], 10)
     after = wh.Page(wh.Stock(120, 180, 80), before.marker, (empty,) * 2)
     assert wh._sold_in_place((grid, grid), sold, after) is None
+
+
+@pytest.mark.parametrize("case", ["dark", "empty", "unchanged", "partial", "neighbour"])
+def test_dark_item_must_disappear_across_cell_interiors(case):
+    np = pytest.importorskip("numpy")
+    pytest.importorskip("cv2")
+    grid = np.full((560, 282, 3), 10, np.uint8)
+    grid[30:110, 30:110] = (35, 20, 147)
+    grid[62:78, 62:70] = 50
+    if case == "empty":
+        grid[62:78, 62:78] = 10
+    if case == "unchanged":
+        grid[62:78, 62:70] = 24
+    view = grid[:281]
+    before = wh.Page(wh.Stock(100, 200, 80), (44, 91), (view, view))
+    choice = wh.Selection((1, 1), (3, 3), ("普通", 20), before, 0)
+    a = np.full_like(view, 10)
+    b = a.copy()
+    if case == "partial":
+        b[62:78, 62:78] = 100
+    if case == "neighbour":
+        b[121:142, 121:142] = 120
+    after = wh.Page(wh.Stock(120, 180, 80), before.marker, (a, b))
+    result = wh._sold_in_place((grid, grid), choice, after)
+    if case == "dark":
+        assert wh.space_range(result)[0] == wh.space_range((grid, grid))[0] + 9
+    else:
+        assert result is None
 
 
 @pytest.mark.parametrize("case", ["current", "scan", "input", "newer", "conflict"])

@@ -194,9 +194,9 @@ def _detail(frame, hits, vision, diagnostic=None, nonred=False):
     weak = title.score < 0.88
     if weak and label == normalized_text(title.text):
         return reject("名称置信度")
-    detail = item_detail(frame, vision, nonred, weak)
+    detail = item_detail(frame, vision, nonred, weak, diagnostic)
     if not detail or not detail[1]:
-        return reject("藏品品质、名称或价格")
+        return None
     name, price = detail
     if diagnostic is not None:
         diagnostic.update(card_name=name, price=price)
@@ -503,7 +503,7 @@ async def _page(
     require(False, "未核实仓库金额、展柜或滚动位置，暂停匹配")
 
 
-def _cells(grid):
+def _cells(grid, *, threshold=55):
     # Only count interiors of complete cells aligned to the verified top edge.
     import numpy as np
 
@@ -511,7 +511,7 @@ def _cells(grid):
     return np.asarray(
         [
             [
-                (v[y + 6 : y + 22, x + 6 : x + 22] > 55).mean()
+                (v[y + 6 : y + 22, x + 6 : x + 22] > threshold).mean()
                 for x in (round(i * PITCH) for i in range(COLUMNS))
             ]
             for y in (round(i * PITCH) for i in range(ROWS))
@@ -839,6 +839,25 @@ async def _read_details(session, frames, pair, nonred=False):
     return a, b, readings
 
 
+def _faint_detail(readings):
+    """Retry only an agreed title with an uncertain local read and no conflicting price."""
+    names = {item_name(r.get("name", "")) for r in readings}
+    if len(names) != 1:
+        return None
+    name = names.pop()
+    if not name or any(t in name for t in PROTECTED):
+        return None
+    if any(
+        r.get("rejected") not in (None, "详情名称复读", "单价置信度") or r.get("card_name") != name
+        for r in readings
+    ):
+        return None
+    prices = {r["price"] for r in readings if r.get("price")}
+    if len(prices) < 2:
+        return name, next(iter(prices), None)
+    return None
+
+
 async def _inspect_card(
     session, point=None, *, page=None, layout=None, expected=None, nonred=False
 ):
@@ -880,6 +899,18 @@ async def _inspect_card(
         a, b, readings = await _read_details(session, frames, pair, nonred)
         if a != opening or b != opening:
             session.report(f"初查过渡复读未核实同一藏品，原详情 {opening}，读数 {readings}")
+            a = None
+    elif (not a or not b) and (faint := _faint_detail(readings)):
+        name, price = faint
+        session.report(
+            f"{name} 详情读数偏弱，原位复读一次，读数 {readings}", item_readings=readings
+        )
+        frames, pair = await _capture(session)
+        # The full-frame titles stay native. Recheck only the card crops at
+        # their reference resolution instead of repeating the same scaling.
+        frames = [replace(f, pixels=_picture(f), width=960, height=540) for f in frames]
+        a, b, readings = await _read_details(session, frames, pair, nonred)
+        if a and (a[0] != name or (price is not None and a[1] != price)):
             a = None
     if a and a == b:
         return a, pair
@@ -997,11 +1028,17 @@ def _sold_in_place(layout, choice, page):
     updated = []
     for grid, old, new in zip(layout, before.grids, page.grids, strict=True):
         # The item must disappear in full, without another tile moving into its place.
-        if not (_cells(old[top:bottom])[:, cells] > 0.65).all():
-            return None
         if not (_cells(new[top:bottom])[:, cells] < 0.02).all():
             return None
         change = cv2.absdiff(old, new)
+        # A dark console can cover the middle of one cell. For that cell
+        # require a change across its interior, not just a disappearing edge.
+        occupied = _cells(old[top:bottom])[:, cells]
+        dim = occupied <= 0.65
+        if dim.any():
+            changed = _cells(change[top:bottom], threshold=32)[:, cells]
+            if (occupied[dim] <= 0.35).any() or (changed[dim] < 0.90).any():
+                return None
         change[max(0, top - 4) : bottom + 4, max(0, left - 4) : right + 4] = 0
         if cv2.blur(change, (11, 11)).max() > 40:
             return None

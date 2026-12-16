@@ -127,6 +127,34 @@ def test_item_detail_exact_clipping_and_duplicate_price_reads(monkeypatch):
     assert items.item_detail(frame, None) is None
 
 
+@pytest.mark.parametrize("conflict", [False, True])
+def test_item_low_confidence_reports_the_actual_price_reads(monkeypatch, conflict):
+    from types import SimpleNamespace
+
+    import numpy as np
+
+    frame = SimpleNamespace(width=960, height=540, pixels=np.zeros((540, 960, 3), dtype=np.uint8))
+    frame.pixels[195:284, 353:608] = (25, 15, 155)
+    frame.pixels[341:382, 360:600] = 210
+    reads = iter(
+        [
+            ("展览收益", 0.99),
+            ("价值", 0.99),
+            ("「几何」摆件", 0.98),
+            ("61,803", 0.86),
+            ("61,803", 0.95),
+            ("61,803", 0.84),
+            ("61,804" if conflict else "61,803", 0.97),
+        ]
+    )
+    monkeypatch.setattr(items, "read_crop", lambda *args, **kwargs: next(reads))
+    diag = {}
+    assert items.item_detail(frame, None, diagnostic=diag) == ("几何摆件", None)
+    assert diag["card_name"] == "几何摆件" and diag["price_reads"][0] == ("61,803", 0.84)
+    assert diag["rejected"] == ("单价缺失或冲突" if conflict else "单价置信度")
+    assert diag.get("price") == (None if conflict else 61803)
+
+
 @pytest.mark.parametrize("mode", ["profit", "red"])
 @pytest.mark.parametrize(
     "policy,clean,threshold,values",
