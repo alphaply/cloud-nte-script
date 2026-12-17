@@ -60,7 +60,7 @@ def ruleset_for(settings):
         return "fixed-2"
     if settings.hall == "真珠场":
         if settings.red_scout:
-            return "pearl-13"
+            return "pearl-14"
         return "pearl-8" if settings.mode == "red" else "pearl-7"
     return "coral-4"
 
@@ -312,6 +312,26 @@ def fixed_offer(
     value = max(estimate, depth) + margin * remaining // span
     board_value = value
     rival = previous_rival(history, board.field, rd)
+    # Require repeated thin observations. Missing colour counts are not zero.
+    thin = (
+        settings.red_scout
+        and board.field == "标准对局"
+        and 3 <= rd <= 5
+        and not known
+        and not targets
+        and estimate < 500_000
+        and reds == 0
+        and gold in range(4)
+        and [p["round_no"] for p in previous] == list(range(1, rd))
+        and all(
+            p.get("visible_red") in (0, 1)
+            and p.get("visible_gold") in range(4)
+            and p.get("estimate") is not None
+            and p["estimate"] < 500_000
+            and not p.get("targets")
+            for p in previous
+        )
+    )
     if pearl and 2 <= rd <= 5 and rival is not None:
         second = sorted(history[-1]["rivals"].values())[1]
         sparse = reds is not None and gold is not None and reds + gold <= 1
@@ -323,7 +343,8 @@ def fixed_offer(
             and (second == 0 or (sparse and rival < 1_000_000))
         ):
             value -= risk.late_discount
-        if (reds or gold) and second >= 700_000:
+        flat = thin and rd >= 4 and 0 <= estimate - previous[-1]["estimate"] < 50_000
+        if (reds or gold) and second >= 700_000 and not flat:
             inferred = min(3_000_000 if reds else 1_800_000, second * 115 // 100)
             if inferred > value:
                 value = inferred
@@ -354,6 +375,8 @@ def fixed_offer(
     weak = settings.red_scout and not known and _weak_lot(board, reds, previous)
     if weak:
         available = min(available, 800_000)
+        if thin:
+            available = min(available, max(600_000, estimate + margin // 2))
     bonus = 0
     if board.field in ("金色加倍", "加倍!!!", "加倍！！！"):
         bonus = 450_000 if pearl else 250_000
@@ -438,6 +461,8 @@ def fixed_offer(
         if (
             target
             and target <= ceiling
+            # Do not pay for the same rivalry in both valuation and projection.
+            and value <= board_value
             and (projected := _closing_rival(board, history, reds, gold, rival))
         ):
             # Limit the extra competition premium to one valuation step and

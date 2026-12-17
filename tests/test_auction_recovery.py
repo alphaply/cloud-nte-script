@@ -943,12 +943,16 @@ async def test_confirm_still_on_screen_only_cancels_a_proven_unpaid_prompt(
     "delay,age,seconds,prior,expected",
     [
         (3.5, 2.454, 39, 15, False),  # match 94: effect and keypad needed full OCR
-        (1.5, 0.31, 38, 15, False),  # match 95: no spare time for an ambiguous list
-        (1.9, 0.35, 38, 15, False),
+        (1.5, 0.31, 38, 15, True),
+        (1.9, 0.35, 38, 15, True),
         (1.9, 0.35, 40, 15, True),
         (1.7, 0.6, 42, 22, False),
-        (1.5, 0.4, 37, 15, False),
-        (2.8, 0.3, 40, 15, False),
+        (1.5, 0.4, 37, 15, True),
+        (1.5, 0.4, 35, 15, False),
+        (2.147, 0.622, 40, 15, True),  # 15:29:09, previously missed by 0.21s
+        (2.8, 0.3, 40, 15, True),
+        (3.2, 0.8, 43, 15, True),
+        (3.2, 0.8, 40, 15, False),
     ],
 )
 def test_optional_tool_yields_to_local_keyboard_budget(

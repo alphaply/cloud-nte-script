@@ -560,16 +560,17 @@ class AuctionSession:
                 return None
         tool = choose_tool(self.settings, board, reds, self.available, consumed=self.consumed)
         if tool:
-            # Allow time for selection, effect and both keyboard reads at
-            # this connection's observed OCR speed, even after waiting.
             now = time.monotonic()
             elapsed = now - pair[0].captured_at
             left = board.seconds - (now - pair[1].captured_at)
-            # Allow two list reads, selection, effect and a full keyboard
-            # cycle. A slow initial OCR is sufficient to skip this optional UI.
-            need = self.bid_timing.reserve(elapsed) + max(19, 11 + 4 * elapsed)
-            if elapsed >= 3 or left < need:
-                self.report("本轮识别耗时较长，保留仪器，优先核对报价")
+            # Two list reads and the resulting board. use_tool rechecks the
+            # actual clock before consuming anything. Never borrow bid time.
+            need = self.bid_timing.reserve(elapsed) + max(15, 9 + 3 * elapsed)
+            if left < need:
+                self.report(
+                    f"第 {board.round_no} 轮 · 剩余 {left:.1f} 秒，仪器和报价需 {need:.1f} 秒，"
+                    "保留仪器，优先报价"
+                )
                 return None
         return tool
 
@@ -818,7 +819,7 @@ class AuctionSession:
                 }
             )
             if self.paid:
-                bids[-1].update(visible_red=reds, targets=targets)
+                bids[-1].update(visible_red=reds, visible_gold=gold, targets=targets)
             self.report(f"已发送 {price:,}，等待本方席位揭价{detail}", committed=price)
             follow = await self.next_board(board, bids[-1], deadline)
             timing["wait"] = round(1000 * (time.monotonic() - sent_at))

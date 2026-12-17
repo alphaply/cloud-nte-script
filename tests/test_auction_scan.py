@@ -267,7 +267,7 @@ def test_one_pixel_compression_jitter_requires_both_views_to_be_stationary():
     assert not paired_stitch((a, b), (u, np.zeros_like(v)))
 
 
-@pytest.mark.parametrize("failure", ["", "anchor", "same", "account", "seat"])
+@pytest.mark.parametrize("failure", ["", "anchor", "same", "frozen", "account", "seat"])
 async def test_scanning_cannot_start_a_full_ocr_or_accept_changed_anchors(monkeypatch, failure):
     from cloud_nte.game.modules.auction import scan, task
 
@@ -277,6 +277,8 @@ async def test_scanning_cannot_start_a_full_ocr_or_accept_changed_anchors(monkey
         f.video_frames = i
         f.captured_at = i
         f.data = b"same" if failure == "same" else bytes([i])
+    if failure == "frozen":
+        frames[1].video_frames = frames[0].video_frames
     if failure == "anchor":
         frames[-1].pixels[78:90, 845:859] = 255
     if failure == "account":
@@ -294,7 +296,7 @@ async def test_scanning_cannot_start_a_full_ocr_or_accept_changed_anchors(monkey
         session.controls.accept.assert_not_called()
         if failure == "account":
             notice.assert_awaited_once()
-    elif failure:
+    elif failure in ("anchor", "frozen"):
         assert result == ()
     else:
         assert len(result) == 2
@@ -322,6 +324,7 @@ async def test_scanning_cannot_start_a_full_ocr_or_accept_changed_anchors(monkey
         "notice",
         "empty_after_input",
         "repeated",
+        "frozen",
     ],
 )
 async def test_refresh_reuses_only_unchanged_fields_and_live_controls(monkeypatch, problem):
@@ -347,6 +350,8 @@ async def test_refresh_reuses_only_unchanged_fields_and_live_controls(monkeypatc
     for i, f in enumerate(fresh, 2):
         f.video_frames = f.captured_at = i
         f.data = b"same" if problem == "repeated" else bytes([i])
+    if problem == "frozen":
+        fresh[1].video_frames = fresh[0].video_frames
     if problem in ("changed", "echo_changed"):
         fresh[1].pixels[382:395, 590:723] = 245
     echo = problem in ("echo", "digit_mismatch", "text_mismatch", "echo_changed")
@@ -410,7 +415,7 @@ async def test_refresh_reuses_only_unchanged_fields_and_live_controls(monkeypatc
         session, view, **({} if empty else dict(first=first, top=(8, 117)))
     )
     game.texts.assert_not_awaited()
-    if problem in ("board", "empty", "echo"):
+    if problem in ("board", "empty", "echo", "repeated"):
         current, pair = result
         assert current == replace(view, seconds=19)
         assert pair[-1].video_frames == controls.last_sample.video_frames == 3

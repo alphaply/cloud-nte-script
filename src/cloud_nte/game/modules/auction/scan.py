@@ -154,10 +154,10 @@ async def _peek(session, board, first):
             )
         )
     session.controls.accept(samples)
+    # A stationary grid can be pixel-identical on successive video frames.
     if (
         not anchored
-        or samples[0].digest == samples[1].digest
-        or samples[0].captured_at >= samples[1].captured_at
+        or samples[0].video_frames == samples[1].video_frames
         or any(g is None for g in grids)
     ):
         return ()
@@ -261,7 +261,7 @@ async def refresh_panel(session, view, *, first=None, top=None):
                 cropped=True,
             )
         )
-    if pair[0].digest == pair[1].digest or pair[0].captured_at >= pair[1].captured_at:
+    if pair[0].video_frames == pair[1].video_frames:
         return None
     session.controls.accept(pair)
     if not keypad:
@@ -304,7 +304,7 @@ async def inspect_bid(session, board, pair):
     for _ in range(3):
         now = time.monotonic()
         need = timing.need(delay)
-        if delay >= 3 or deadline - now < need:
+        if deadline - now < need:
             if not steps:
                 session.log.write(
                     "bid_scroll_skipped",
@@ -313,10 +313,9 @@ async def inspect_bid(session, board, pair):
                     need=round(need, 2),
                     delay=round(delay, 2),
                 )
-                reason = f"双帧用时 {delay:.1f} 秒" if delay >= 3 else f"滚动和报价需 {need:.1f} 秒"
                 session.report(
                     f"第 {board.round_no} 轮 · 剩余 {max(0, deadline - now):.1f} 秒，"
-                    f"{reason}，跳过滚动，优先报价"
+                    f"滚动和报价需 {need:.1f} 秒，跳过滚动，优先报价"
                 )
             break
         await _move(session, 1)
@@ -327,13 +326,17 @@ async def inspect_bid(session, board, pair):
             return None
         marker = thumb(session.game.current)
         if not grids or not marker or marker[0] <= position[0]:
+            reason = "画面或滚动位置未确认"
             break
-        joined = paired_stitch(extent, grids)
+        details = {}
+        joined = paired_stitch(extent, grids, details)
         if not joined:
+            reason = details["reason"]
             break
         # Do not infer a seam from the scroll position; use it only as a veto.
         expected = (marker[0] - position[0]) * 281 / (marker[1] - marker[0] + 1)
         if abs(len(joined[0]) - len(extent[0]) - expected) > 12:
+            reason = "拼接距离和滑块不符"
             break
         extent = joined
         reference, position, verified = grids, marker, steps
@@ -343,6 +346,7 @@ async def inspect_bid(session, board, pair):
         return board, pair
     if verified != steps:
         # An unverified seam cannot establish the current grid's cell boundaries.
+        session.log.write("bid_scroll_rewind", round_no=board.round_no, steps=steps, reason=reason)
         await _move(session, -steps)
         reference, position = original, top
     else:
