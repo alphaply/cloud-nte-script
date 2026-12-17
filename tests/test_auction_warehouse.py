@@ -692,13 +692,17 @@ async def test_wait_for_sale_receipt_never_repeats_sale(monkeypatch, case, reads
     s.book.close_item.assert_not_called()
 
 
-@pytest.mark.parametrize("case", ["closed", "stuck", "conflict", "确认", "取消", "网络异常"])
-async def test_only_dismiss_same_sale_receipt_twice_more(monkeypatch, case):
+@pytest.mark.parametrize("case", ["closed", "stuck", "conflict", "wrong", "确认", "取消", "网络异常"])
+async def test_escape_only_once_on_same_sale_receipt_after_blank_click(monkeypatch, case):
     s = scan_session(())
+    s.game.press = AsyncMock()
     detail = ("鲸歌", 52000)
     monkeypatch.setattr(wh, "_inspect_card", AsyncMock(return_value=(detail, [])))
     next_pair = whale_receipt()
-    if case == "conflict":
+    if case == "wrong":
+        for sample in next_pair:
+            sample.hits[2] = hit("52001", 0.5, 0.58)
+    elif case == "conflict":
         next_pair[1].hits[2] = hit("52001", 0.5, 0.58)
     elif case not in ("closed", "stuck"):
         next_pair[1].hits.append(hit(case, 0.5, 0.65))
@@ -706,7 +710,7 @@ async def test_only_dismiss_same_sale_receipt_twice_more(monkeypatch, case):
     if case == "closed":
         frames.append(([], warehouse_pair()))
     elif case == "stuck":
-        frames.extend([([], whale_receipt()), ([], whale_receipt())])
+        frames.append(([], whale_receipt()))
     monkeypatch.setattr(wh, "_capture", AsyncMock(side_effect=frames))
     page = AsyncMock()
     monkeypatch.setattr(wh, "_page", page)
@@ -718,9 +722,11 @@ async def test_only_dismiss_same_sale_receipt_twice_more(monkeypatch, case):
         with pytest.raises(TaskError, match="保留待核账"):
             await action
         page.assert_not_awaited()
-    assert s.controls.tap.await_args_list == [call(0.5, 0.88, deliberate=True, settle=1.0)] * (
-        len(frames) - 1
-    )
+    s.controls.tap.assert_awaited_once_with(0.5, 0.88, deliberate=True, settle=1.0)
+    if case in ("closed", "stuck"):
+        s.game.press.assert_awaited_once_with("Escape", settle=1.0)
+    else:
+        s.game.press.assert_not_awaited()
     s.controls.button.assert_awaited_once()
     s.book.reserve_item.assert_called_once()
     s.book.close_item.assert_not_called()

@@ -1247,10 +1247,14 @@ async def _sale_receipt(session, captured, price):
             if credit != price:
                 _log_receipt(session, pair, "金额不符")
             require(credit == price, "单件出售回执金额不符，保留待核账")
-            require(closes < 3, "单件出售回执仍未关闭，保留待核账")
+            require(closes < 2, "单件出售回执仍未关闭，保留待核账")
             if closes:
-                session.report(f"仓库回款 {price:,} 弹窗仍在，第 {closes} 次补点空白关闭")
-            await session.controls.tap(0.5, 0.88, deliberate=True, settle=1.0)
+                # A receipt may ignore clicks even in a different blank area.
+                # Escape is only for a fresh pair showing the same exact credit.
+                session.report(f"仓库回款 {price:,} 弹窗仍在，按一次 Esc 关闭")
+                await session.game.press("Escape", settle=1.0)
+            else:
+                await session.controls.tap(0.5, 0.88, deliberate=True, settle=1.0)
             closes += 1
             captured = await _capture(session)
             continue
