@@ -428,7 +428,7 @@ async def use_tool(session, index, board, pair, name):
     # Account for the effect animation, another board read and the measured
     # keyboard cycle even if a list read falls back to full-frame OCR.
     timing = getattr(session, "bid_timing", None)
-    reserve = max(20, timing.submit + 5) if timing else 20
+    reserve = timing.reserve() if timing else 20
     started = time.monotonic()
     await session.controls.button(
         pair, (0.15, 0.90, 0.12, 0.065), "仪器", settle=0.75, deadline=deadline - 21

@@ -565,7 +565,7 @@ class AuctionSession:
             left = board.seconds - (now - pair[1].captured_at)
             # Two list reads and the resulting board. use_tool rechecks the
             # actual clock before consuming anything. Never borrow bid time.
-            need = self.bid_timing.reserve(elapsed) + max(15, 9 + 3 * elapsed)
+            need = self.bid_timing.tool_need(elapsed)
             if left < need:
                 if board.seconds <= 40:  # Earlier panels will be updated after the reveal.
                     self.report(
@@ -613,6 +613,8 @@ class AuctionSession:
                     self.report("仪器操作后未核实原轮盘面，停止本局出价，等待结算核对库存")
                     break
                 board, pair = used
+                if tool in self.consumed:
+                    self.bid_timing.tools.append(timing["tool"] / 1000)
                 reds = visible_red(pair)
             turn = self.log.rounds[board.round_no]
             if self.paid:

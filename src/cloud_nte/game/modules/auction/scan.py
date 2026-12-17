@@ -29,9 +29,10 @@ class BidTiming:
     # Keep the slowest submission for the whole session. A transient reveal
     # delay must not price every future scroll as another full-screen read.
     board: float = 4
-    submit: float = 15
+    submit: float = 0
     step: float = 3.5
     recent: deque[tuple[float, float]] = field(default_factory=lambda: deque(maxlen=4))
+    tools: deque[float] = field(default_factory=lambda: deque(maxlen=4))
 
     def observe_board(self, elapsed):
         self.recent.append((elapsed, 0.0))
@@ -45,11 +46,25 @@ class BidTiming:
             board, previous = self.recent[-1]
             self.recent[-1] = board, max(previous, elapsed)
 
-    def reserve(self, delay):
-        return max(self.submit + 5, 11 + 3 * delay)
+    def expected_read(self, delay):
+        # A single full-frame fallback has already used the clock. Budget
+        # another slow read for every step only when it repeats.
+        if len(self.recent) < self.recent.maxlen:
+            return delay
+        return min(delay, sorted(b for b, _ in self.recent)[-2])
+
+    def reserve(self, delay=0):
+        # Lower only the default, never the observed slowest submission.
+        warmed = len(self.tools) >= 2 and self.submit and len(self.recent) == self.recent.maxlen
+        return max(18 if warmed else 20, self.submit + 5, 11 + 3 * delay)
+
+    def tool_need(self, delay):
+        delay = self.expected_read(delay)
+        return self.reserve(delay) + max(15, max(self.tools, default=0) + 2, 9 + 3 * delay)
 
     def need(self, delay):
         # One descent and a fresh panel at that position. Keep the full bid reserve.
+        delay = self.expected_read(delay)
         return self.reserve(delay) + max(self.board, 2 * delay) + max(self.step, 2 * delay)
 
 

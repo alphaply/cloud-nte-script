@@ -391,7 +391,7 @@ def test_red_scout_requires_compatible_explicit_settings(override):
 
 @pytest.mark.parametrize("name,value", [("永恒之心", 1_314_520), ("碧波天垂", 11_235_813)])
 def test_red_scout_stays_within_original_budget_and_needs_a_verified_item(name, value):
-    assert ruleset_for(AuctionConfig(mode="red", red_scout=True)) == "pearl-15"
+    assert ruleset_for(AuctionConfig(mode="red", red_scout=True)) == "pearl-16"
     opts = dict(rd=2, mode="red", reds=2, estimate=value, history=[previous(2, value)])
     assert pearl(**opts, red_scout=True) == pearl(**opts)
     ordinary = pearl(**opts, targets=[name])
@@ -400,6 +400,77 @@ def test_red_scout_stays_within_original_budget_and_needs_a_verified_item(name, 
     limited = pearl(**opts, targets=[name], red_scout=True, balance_floor=39_000_000)
     assert limited.amount == limited.ceiling == 1_000_000
     assert pearl(**opts, red_scout=True, targets=["未知"]) == pearl(**opts)
+
+
+def test_scout_keeps_three_red_lots_alive_without_increasing_valuation():
+    opts = dict(
+        rd=2,
+        mode="red",
+        reds=3,
+        gold=2,
+        estimate=217_745,
+        instruments=20_000,
+        history=[previous(2, 950_000, bid=891_052, estimate=152_826, visible_red=2)],
+    )
+    ordinary = pearl(**opts)
+    scout = pearl(**opts, red_scout=True)
+    assert ordinary.amount == 593_750
+    assert scout.ceiling == ordinary.ceiling
+    assert scout.amount == 623_438 and scout.amount * 16 > 959_000 * 10
+    assert pearl(**opts, red_scout=True, balance_floor=39_400_000).amount == 600_000
+    for change in (dict(reds=2), dict(reds=None), dict(field="天黑了")):
+        other = {**opts, **change}
+        assert pearl(**other, red_scout=True) == pearl(**other)
+
+
+def test_scout_defends_rich_board_against_two_independent_high_offers():
+    prior = previous(2, 1_500_009, bid=570_000, estimate=342_578, visible_red=0)
+    prior["rivals"]["3"] = 985_555
+    opts = dict(
+        rd=2,
+        mode="red",
+        reds=1,
+        gold=6,
+        estimate=459_483,
+        instruments=20_000,
+        history=[prior],
+    )
+    scout = pearl(**opts, red_scout=True)
+    assert pearl(**opts).amount == 937_506
+    assert scout.amount == 1_078_132 and scout.amount * 16 > 1_700_009 * 10
+    assert scout.ceiling == pearl(**opts).ceiling == 1_178_152
+    for change in (dict(gold=None), dict(gold=2), dict(reds=0)):
+        other = {**opts, **change}
+        assert pearl(**other, red_scout=True) == pearl(**other)
+    prior["rivals"]["3"] = 0
+    assert pearl(**opts, red_scout=True) == pearl(**opts)
+
+
+def test_scout_trims_two_red_lots_only_after_price_and_rivals_stall():
+    first = previous(2, 696_969, bid=954_817, estimate=211_868, visible_red=2)
+    second = previous(3, 696_969, bid=435_606, estimate=215_844, visible_red=2)
+    opts = dict(
+        rd=3,
+        mode="red",
+        reds=2,
+        gold=3,
+        estimate=222_807,
+        instruments=10_000,
+        history=[first, second],
+    )
+    assert pearl(**opts).amount == 906_171
+    reduced = pearl(**opts, red_scout=True)
+    assert reduced.amount == 833_678 and reduced.ceiling == pearl(**opts).ceiling
+    for change in (
+        dict(reds=3),
+        dict(estimate=320_000),
+        dict(history=[first, dict(second, visible_red=1)]),
+        dict(history=[dict(first, verified=False), second]),
+        dict(history=[dict(first, rivals={"2": 696_969}), second]),
+        dict(history=[dict(first, rivals={"2": 660_000, "3": 100_000, "4": 1}), second]),
+    ):
+        other = {**opts, **change}
+        assert pearl(**other, red_scout=True) == pearl(**other)
 
 
 def test_scout_chases_verified_heart_without_the_trial_reserve():

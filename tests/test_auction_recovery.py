@@ -997,6 +997,32 @@ def test_optional_tool_yields_to_local_keyboard_budget(
     assert bool(session.timed_tool(board, pair, 1)) is expected
 
 
+def test_verified_tool_and_keypad_timings_can_use_a_slow_opening(tmp_path):
+    from cloud_nte.game.modules.auction.vision import Sample, Screen
+
+    session = supervised_session(tmp_path)
+    session.available = {"超级鉴定仪器"}
+    board = Screen("bidding", "", estimate=6581, round_no=1, seconds=36)
+    now = time.monotonic()
+    pair = [Sample(1, now - 5.019, "a", []), Sample(2, now - 2.317, "b", [])]
+    timing = session.bid_timing
+    for delay in (0.885, 1.013, 2.076, 5.065):
+        timing.observe_board(delay)
+    timing.submit = 7.591
+    timing.tools.append(10.07)
+    assert session.timed_tool(board, pair, 1) is None
+    timing.tools.append(12.021)
+    assert session.timed_tool(board, pair, 1) == "超级鉴定仪器"
+    assert timing.tool_need(5.019) == pytest.approx(33.228)
+    timing.submit = 15
+    assert session.timed_tool(board, pair, 1) is None
+    timing.submit = 7.591
+    timing.tools.append(15)
+    assert session.timed_tool(board, pair, 1) is None
+    timing.observe_board(5.1)
+    assert timing.tool_need(5.1) > 49
+
+
 @pytest.mark.parametrize(
     "problem",
     ["", "pending", "unverified", "empty", "target", "late", "repeat", "no_red", "valuable", "off"],

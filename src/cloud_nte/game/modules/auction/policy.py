@@ -60,7 +60,7 @@ def ruleset_for(settings):
         return "fixed-2"
     if settings.hall == "真珠场":
         if settings.red_scout:
-            return "pearl-15"
+            return "pearl-16"
         return "pearl-8" if settings.mode == "red" else "pearl-7"
     return "coral-4"
 
@@ -194,11 +194,18 @@ def _weak_lot(board, reds, previous):
     )
 
 
-def _scout_bid(board, previous, reds, gold, bid, reason, *, hold, bonus, inferred):
+def _scout_bid(board, previous, reds, gold, bid, reason, *, rival, hold, bonus, inferred):
     """Trim one bid on a weak board without stacking discounts or raising the ceiling."""
     rd = board.round_no
     dark = board.field == "天黑了"
-    small = (0, 1, 2) if dark else (0, 1)
+    stable_pair = (
+        board.field == "标准对局"
+        and reds == 2
+        and rival
+        and previous[-1].get("visible_red") == 2
+        and rival <= (previous_rival(previous[:-1], board.field, rd - 1) or 0)
+    )
+    small = (0, 1, 2) if dark or stable_pair else (0, 1)
     if (
         rd not in (3, 4, 5)
         or board.estimate >= 500_000
@@ -344,6 +351,7 @@ def fixed_offer(
             for p in previous
         )
     )
+    second = 0
     if pearl and 2 <= rd <= 5 and rival is not None:
         second = sorted(history[-1]["rivals"].values())[1]
         sparse = reds is not None and gold is not None and reds + gold <= 1
@@ -453,8 +461,20 @@ def fixed_offer(
         elif hold and hold <= ceiling:
             # R4 has the narrowest margin before the final highest-bid round.
             # Absorb a larger rival increase only within the original valuation.
-            if strong or known:
-                growth = (115 if rd == 4 else 110) if aggressive else 105
+            growth = 105 if strong else 100
+            if aggressive:
+                growth = 115 if rd == 4 else 110
+            if settings.red_scout and board.field == "标准对局" and reds:
+                if (
+                    rival >= 1_000_000
+                    and second >= 700_000
+                    and gold is not None
+                    and reds + gold >= 4
+                ):
+                    growth = 115
+                elif reds >= 3:
+                    growth = max(growth, 105)
+            if growth > 100:
                 divisor = MULTIPLIERS[rd - 1] * 10
                 hold = min(ceiling, (rival * growth + divisor - 1) // divisor)
             amount, reason = hold, "防绝杀留场"
@@ -497,6 +517,7 @@ def fixed_offer(
                 gold,
                 bid,
                 reason,
+                rival=rival,
                 hold=rival if rd == 5 else hold,
                 bonus=bonus,
                 inferred=value > board_value,

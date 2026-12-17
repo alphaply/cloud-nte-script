@@ -22,6 +22,27 @@ def frame(y):
     return SimpleNamespace(width=960, height=540, pixels=image)
 
 
+def test_full_read_is_budgeted_once_until_it_repeats():
+    timing = BidTiming()
+    for delay in (0.97, 1.1, 1.2, 5.065):
+        timing.observe_board(delay)
+    # Keep the slow read for the board refresh, not for the swipe and keyboard.
+    assert timing.need(5.019) == pytest.approx(28.565)
+    timing.observe_board(5.4)
+    assert timing.need(5.4) > 45
+
+
+def test_scroll_after_two_tools_keeps_time_for_the_longest_submission():
+    timing = BidTiming(submit=7.591)
+    for delay in (0.858, 3.203, 1.658, 1.854):
+        timing.observe_board(delay)
+    assert timing.need(1.81) > 27.18
+    timing.tools.extend((10.07, 12.021))
+    assert timing.need(1.81) == pytest.approx(25.24)
+    timing.submit = 19
+    assert timing.need(1.81) == pytest.approx(31.24)
+
+
 def test_scroll_recovers_after_transient_slow_reveal_but_retains_slow_submit():
     timing = BidTiming()
     timing.observe_board(7.52)
