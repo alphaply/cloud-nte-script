@@ -69,6 +69,17 @@ def navigation(monkeypatch):
                     "scores": [0.99, 0.99],
                     "latency_ms": 1,
                 }
+            elif getattr(state, "restart_frames", 0) > state.clicks:
+                return {
+                    "texts": ["需要重启应用", getattr(state, "restart_button", "重启"), "进入游戏"],
+                    "boxes": [
+                        [[370, 180], [590, 180], [590, 220], [370, 220]],
+                        [[440, 370], [520, 370], [520, 400], [440, 400]],
+                        [[420, 590], [540, 590], [540, 630], [420, 630]],
+                    ],
+                    "scores": [0.99, 0.99, 0.99],
+                    "latency_ms": 1,
+                }
             elif getattr(state, "update_failures", 0) > state.clicks:
                 return {
                     "texts": ["更新失败，请重新尝试", "重试"],
@@ -214,6 +225,27 @@ async def test_cloud_update_retries_are_bounded(navigation):
         await tasks.enter_world(ctx)
     assert error.value.code == "cloud_update_failed"
     assert state.clicks == 2
+
+
+async def test_completed_update_restarts_once_then_rechecks_title(navigation):
+    state, ctx = navigation
+    state.restart_frames = 1
+    await tasks.enter_world(ctx)
+    assert state.clicks == 2
+    assert ctx.browser.page.mouse.click.await_args_list[0].args[:2] == pytest.approx((960, 709))
+    assert any("重启应用" in call.args[0] for call in ctx.log.call_args_list)
+
+
+@pytest.mark.parametrize("button, clicks, code", [
+    ("重启", 1, "cloud_restart_failed"), ("确认", 0, "title_not_found"),
+])
+async def test_stuck_or_unclear_restart_never_clicks_background(navigation, button, clicks, code):
+    state, ctx = navigation
+    state.restart_frames, state.restart_button = 3, button
+    with pytest.raises(TaskError) as error:
+        await tasks.enter_world(ctx)
+    assert error.value.code == code
+    assert state.clicks == clicks
 
 
 async def test_title_click_is_bounded_and_never_reports_unconfirmed_map(navigation):

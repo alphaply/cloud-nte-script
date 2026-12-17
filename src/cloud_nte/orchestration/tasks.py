@@ -235,6 +235,7 @@ async def enter_world(ctx: TaskContext, *, allow_cleared_weekly=False, allow_det
     deadline = entry_started + ctx.title_timeout_seconds
     title_limit = overlay_limit = deadline + 30
     attempts, update_attempts, next_click = 0, 0, 0.0
+    restarted = False
     first_click_at = None
     title_visible_after_click = False
     loading_percent = None
@@ -307,6 +308,26 @@ async def enter_world(ctx: TaskContext, *, allow_cleared_weekly=False, allow_det
         for hit in hits:
             if hit.score >= .9 and "服务器维护中" in normalized_text(hit.text):
                 raise TaskError("server_maintenance", hit.text)
+        if first_click_at is None and any(
+            hit.score >= .9 and normalized_text(hit.text) == "需要重启应用" for hit in hits
+        ):
+            restart = next(
+                (hit for hit in hits if hit.score >= .9 and normalized_text(hit.text) == "重启"),
+                None,
+            )
+            if restarted:
+                raise TaskError("cloud_restart_failed", "更新后已点击重启，仍显示重启提示")
+            if restart and time.monotonic() >= next_click:
+                await ctx.browser.page.bring_to_front()
+                await game.tap(restart.x, restart.y, settle=0)
+                restarted = True
+                ctx.log("资源更新完成，已点击重启应用，等待标题画面")
+                deadline = time.monotonic() + ctx.title_timeout_seconds
+                title_limit = overlay_limit = deadline + 30
+                await asyncio.sleep(5)
+            else:
+                await asyncio.sleep(1)
+            continue
         update_failed = any(
             hit.score >= .9 and "更新失败" in normalized_text(hit.text) for hit in hits
         )
