@@ -791,6 +791,16 @@ async def test_interruption_freezes_ticket_before_another_run(tmp_path, monkeypa
         ("protect", 499999, False, False, True),
         ("protect", 499999, True, False, True),
         ("protect", 499999, False, True, False),
+        ("sell_loss", 50000, False, False, True),
+        ("sell_loss", 50000, True, False, True),
+        ("sell_loss", 50000, False, True, False),
+        ("sell_loss", 65000, False, False, False),  # Stricter user warehouse threshold.
+        ("sell_loss", 398400, False, False, False),  # Break-even for 哈尼娅, gain for 小吱.
+        ("sell_loss", 450000, False, False, False),
+        ("sell_loss", 499999, False, False, True),
+        ("sell_loss", 500000, False, False, False),
+        ("sell_loss", 577777, False, False, False),
+        ("sell_loss", 700000, False, False, False),
         ("keep_all", 50000, False, False, False),
         ("keep_all", 900_000, False, True, False),
         ("sell_all", 900_000, False, True, True),
@@ -804,6 +814,15 @@ async def test_paid_red_settlement_matches_only_local_sale_and_stops(
 ):
     name = "哈尼娅" if mode == "red" else "小吱"
     price, nonred = (405400 if mode == "red" else 175000), 7000
+    if red_policy == "sell_loss" and red_value >= 499999:
+        # Simulate a losing bid even above the keepsake and high-price cutoffs.
+        from cloud_nte.game.modules.auction import session
+        from cloud_nte.game.modules.auction.policy import Offer
+
+        price = 900000
+        monkeypatch.setattr(
+            session, "fixed_offer", lambda *a, **kw: Offer(price, price, price, "测试")
+        )
     if protected:
         icon = "碧波天垂" if mode == "red" else "永恒之心"
         monkeypatch.setattr(task, "target_icons", lambda grid: ((icon, 1, 2),))
@@ -824,7 +843,8 @@ async def test_paid_red_settlement_matches_only_local_sale_and_stops(
         flags.extend([(True,) * 6] * 2)
     flags.extend([(False,) * 6] * 2)
     monkeypatch.setattr(task, "filters", lambda frame: flags.pop(0))
-    monkeypatch.setattr(task, "empty_bottom", lambda grid: True)
+    incomplete = red_policy == "sell_loss" and sell_all
+    monkeypatch.setattr(task, "empty_bottom", lambda grid: not incomplete)
     monkeypatch.setattr(task, "red_corners", lambda grid: ((0, 0), (1, 2)))
     game = sea_game(
         tmp_path,
@@ -850,6 +870,9 @@ async def test_paid_red_settlement_matches_only_local_sale_and_stops(
         mode=mode,
         red_policy=red_policy,
         red_target=None if red_policy == "sell_all" else 2,
+        clean_full_warehouse=red_policy == "sell_loss",
+        warehouse_on_demand=red_policy == "sell_loss",
+        red_sell_below=65000 if red_value == 65000 else 700000,
     )
     if wrong:
         with pytest.raises(TaskError, match="含红全卖"):
@@ -874,7 +897,7 @@ async def test_paid_red_settlement_matches_only_local_sale_and_stops(
     assert stats["recent"][0]["red_policy"] == red_policy
     assert stats["recent"][0]["protected"] is protected
     assert stats["groups"][0]["red_policy"] == red_policy
-    assert stats["recent"][0]["red_total"] == 2
+    assert stats["recent"][0]["red_total"] == (None if incomplete else 2)
     assert stats["summary"]["active_win_rate"] == 100
     assert (
         account_analysis(

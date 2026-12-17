@@ -224,6 +224,7 @@ const values: Record<string, string> = {
   profit: '盈利优先',
   by_item: '旧版结算逐件核价',
   keep_all: '本局保留全部红品',
+  sell_loss: '买贵时卖普通红品',
   protect: '保留高价或毕业红',
   sell_all: '含红全卖',
   keep_red: '留红',

@@ -382,15 +382,23 @@ async def sell_lot(session, end, pair):
     threshold = session.settings.protect_red_min
     if threshold is None:
         threshold = RED_THRESHOLD
-    conditional = choice == "protect" and 0 < red_value < threshold and not protected
+    # A verified sum below the cheapest keepsake (烟云盏) also excludes
+    # 古旧手提箱, both targets and every item worth 700,000 or more.
+    if choice == "sell_loss":
+        threshold = min(threshold, RED_THRESHOLD)
+        if session.settings.clean_full_warehouse:
+            threshold = min(threshold, session.settings.red_sell_below)
+    ordinary = 0 < red_value < threshold and not protected
+    sell_loss = choice == "sell_loss" and end.sale_price > end.actual_value and ordinary
+    conditional = choice == "protect" and ordinary
     if conditional and reds is None and visible is not None and exit_seconds(pair) >= 40:
         reds, pair, hidden = await count_red(session, end, pair)
         require(selection(pair, end) == (flags, sold), "滚动期间筛选或出售金额变化，停止出售")
         protected |= hidden
     acquired = reds
     policy = "keep_red" if red_value else "no_red"
-    if red_value and (choice == "sell_all" or (conditional and reds and not protected)):
-        await session.controls.tap(SELECTORS[-1] / 960, 404 / 540, settle=0.35)
+    if red_value and (choice == "sell_all" or sell_loss or (conditional and reds and not protected)):
+        await session.controls.tap(SELECTORS[-1] / 960, 404 / 540, deliberate=True, settle=0.5)
         card, pair = await session.read()
         require(card == end, "勾选红品后结算卡发生变化")
         require(
@@ -420,7 +428,8 @@ async def sell_lot(session, end, pair):
     pair = await verify_sold_card(session, end, sold)
     exit_card = None
     if policy == "sell_all":
-        session.report(f"出售本局整仓 +{sold:,}，红品价值 {red_value:,}")
+        reason = "买贵且红品合计低于保护门槛，" if sell_loss else ""
+        session.report(f"{reason}出售本局整仓 +{sold:,}，红品价值 {red_value:,}")
     else:
         retained = f"保留红品 {acquired} 件" if acquired is not None else "红品总件数未核实"
         if minimum:

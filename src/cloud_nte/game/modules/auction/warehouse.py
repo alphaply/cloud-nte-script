@@ -1356,7 +1356,7 @@ async def ensure_space(session, index, hall, pair, *, inspect_only=False, period
                 and index % settings.warehouse_clean_every == 0
             )
         )
-        and settings.red_policy == "keep_all"
+        and settings.red_policy in ("keep_all", "sell_loss")
         and settings.mode in ("profit", "red")
         and hall.phase == "lobby",
         "未启用付费场仓位清理",

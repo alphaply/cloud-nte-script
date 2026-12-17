@@ -8,20 +8,29 @@ const oldModes: Record<string, string> = { bargain: '首轮捡漏', progressive:
 export const defaultSellBelow = 400_000
 export const redPolicies = [
   { value: 'keep_all', label: '本局保留全部红品（推荐）' },
+  { value: 'sell_loss', label: '买贵时卖普通红品' },
   { value: 'protect', label: '按红品合计保留高价或毕业红' },
   { value: 'sell_all', label: '全部出售（含红）' },
 ] as const
 export type RedPolicy = (typeof redPolicies)[number]['value']
 
+export function allowsWarehouse(policy?: string | null) {
+  return policy === 'keep_all' || policy === 'sell_loss'
+}
+
 export function redPolicyLabel(policy?: string | null, threshold?: number | null, reserve?: number | null, onDemand?: boolean | null) {
   if (policy === 'by_item')
     return '旧版结算逐件核价（' + (threshold ?? defaultSellBelow).toLocaleString('zh-CN') + '）'
-  if (policy === 'keep_all' && threshold) {
+  const title = policy === 'sell_loss'
+    ? '买贵时卖普通红品（红品合计低于 ' + Math.min(threshold ?? 500000, 500000).toLocaleString('zh-CN') + '）'
+    : '本局保留全部红品'
+  if (policy === 'sell_loss' && !threshold) return title
+  if (allowsWarehouse(policy) && threshold) {
     const limit = threshold.toLocaleString('zh-CN')
-    if (onDemand) return `本局保留全部红品 · 仓位告警或现金不足才卖，单价低于 ${limit}，达标即停`
+    if (onDemand) return `${title} · 仓位告警或现金不足才卖，单价低于 ${limit}，达标即停`
     if (reserve && reserve > 1)
-      return `本局保留全部红品 · 空位少于 ${reserve} 格时或收到仓位提示后，从大到小售出全部单价低于 ${limit} 的可售红品（含旧库存）`
-    return `本局保留全部红品 · 满仓时或收到仓位提示后，从大到小售出全部单价低于 ${limit} 的可售红品（含旧库存）`
+      return `${title} · 空位少于 ${reserve} 格时或收到仓位提示后，从大到小售出全部单价低于 ${limit} 的可售红品（含旧库存）`
+    return `${title} · 满仓时或收到仓位提示后，从大到小售出全部单价低于 ${limit} 的可售红品（含旧库存）`
   }
   return redPolicies.find((p) => p.value === policy)?.label ?? '旧版未记录'
 }
@@ -83,7 +92,7 @@ export function biddingHelper(settings: AuctionSettings) {
 export function changeRedPolicy(previous: AuctionSettings, red_policy: RedPolicy): AuctionSettings {
   const next = { ...previous, red_policy }
   if (red_policy !== 'protect') delete next.protect_red_min
-  if (red_policy === 'keep_all') next.red_sell_below ??= defaultSellBelow
+  if (allowsWarehouse(red_policy)) next.red_sell_below ??= defaultSellBelow
   else {
     delete next.clean_full_warehouse
     delete next.warehouse_on_demand
@@ -118,6 +127,7 @@ export function changeAuctionMode(mode: string, previous?: AuctionSettings): Auc
   }
   if (paid) {
     const switching = biddingMode(previous?.mode)
+    const warehouse = switching && allowsWarehouse(previous?.red_policy) && previous?.clean_full_warehouse === true
     if (switching && previous) {
       settings.defense_bid = previous.defense_bid
       settings.heart_bonus = previous.heart_bonus
@@ -138,11 +148,11 @@ export function changeAuctionMode(mode: string, previous?: AuctionSettings): Auc
           ? 'protect'
           : previous?.red_policy ?? 'protect',
       red_sell_below: (switching && previous?.red_sell_below) || defaultSellBelow,
-      clean_full_warehouse: switching && previous?.red_policy === 'keep_all' && previous.clean_full_warehouse === true,
-      warehouse_on_demand: switching && previous?.red_policy === 'keep_all' && previous.clean_full_warehouse ? previous.warehouse_on_demand : undefined,
-      warehouse_nonred_first: switching && previous?.red_policy === 'keep_all' && previous.clean_full_warehouse ? previous.warehouse_nonred_first : undefined,
-      warehouse_clean_every: switching && previous?.red_policy === 'keep_all' && previous.clean_full_warehouse ? previous.warehouse_clean_every : undefined,
-      warehouse_min_free: switching && previous?.red_policy === 'keep_all' && previous.clean_full_warehouse ? previous.warehouse_min_free ?? 1 : 1,
+      clean_full_warehouse: warehouse,
+      warehouse_on_demand: warehouse ? previous.warehouse_on_demand : undefined,
+      warehouse_nonred_first: warehouse ? previous.warehouse_nonred_first : undefined,
+      warehouse_clean_every: warehouse ? previous.warehouse_clean_every : undefined,
+      warehouse_min_free: warehouse ? previous.warehouse_min_free ?? 1 : 1,
       red_target: switching ? previous?.red_target : null,
     })
   }

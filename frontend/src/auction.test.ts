@@ -2,6 +2,17 @@ import { describe, expect, it } from 'vitest'
 import { auctionModes, newAuctionSettings, auctionSummary, biddingHelper, changeAuctionMode, changeRedPolicy, redPolicyLabel, strategyDefaults } from './auction'
 
 describe('即刻落槌模式', () => {
+  it('买贵时卖普通红品保留仓库设置，结算门槛取更低一项', () => {
+    const on = { ...changeAuctionMode('red'), clean_full_warehouse: true, red_sell_below: 700000, warehouse_on_demand: true }
+    const next = changeRedPolicy(on, 'sell_loss')
+    expect(next.warehouse_on_demand).toBe(true)
+    expect(auctionSummary(next)).toContain('买贵时卖普通红品（红品合计低于 500,000）')
+    expect(auctionSummary(next)).toContain('仓位告警或现金不足才卖')
+    expect(redPolicyLabel('sell_loss', 320000)).toContain('合计低于 320,000')
+    expect(changeAuctionMode('profit', next).warehouse_on_demand).toBe(true)
+    expect(changeRedPolicy(next, 'protect').warehouse_on_demand).toBeUndefined()
+  })
+
   it('按需清理保留在付费留红模式，摘要正确区分开局清仓', () => {
     const on = { ...changeAuctionMode('red'), clean_full_warehouse: true, warehouse_on_demand: true, warehouse_nonred_first: true }
     expect(auctionSummary(on)).toContain('仓位告警或现金不足才卖')

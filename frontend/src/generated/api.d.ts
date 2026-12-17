@@ -1393,7 +1393,7 @@ export interface components {
              * @default protect
              * @enum {string}
              */
-            red_policy: "protect" | "keep_all" | "sell_all";
+            red_policy: "protect" | "keep_all" | "sell_loss" | "sell_all";
             /**
              * Red Sell Below
              * @default 400000

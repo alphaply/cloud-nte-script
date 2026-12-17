@@ -2,6 +2,7 @@
 import { computed, watch } from 'vue'
 import { NCheckbox, NInputNumber, NRadioButton, NRadioGroup, NSelect } from 'naive-ui'
 import {
+  allowsWarehouse,
   auctionModes,
   biddingHelper,
   biddingMode,
@@ -161,8 +162,12 @@ function toggleLimit(key: LimitKey, value: number | null) {
             @update:value="(value) => (config = changeRedPolicy(config, value))"
           />
         </label>
-        <template v-if="config.red_policy === 'keep_all'">
-          <p>结算时只卖白至金色藏品，本局红品全部入库。单件出售只在藏品仓库中进行。</p>
+        <template v-if="allowsWarehouse(config.red_policy)">
+          <p v-if="config.red_policy === 'sell_loss'">
+            仅当成交价高于实际货值、红品合计严格低于 50 万且未见保护品时，随非红品一起卖出。
+            如开启仓库清理，还须低于仓库单价门槛。其余情况仅卖非红品。回款会增加现金，不改变本局盈亏。
+          </p>
+          <p v-else>结算时只卖白至金色藏品，本局红品全部入库。单件出售只在藏品仓库中进行。</p>
           <NCheckbox
             :checked="config.clean_full_warehouse === true"
             @update:checked="toggleWarehouse"

@@ -20,7 +20,7 @@ async def warehouse(game, command, settings):
 
     require(
         settings.clean_full_warehouse
-        and settings.red_policy == "keep_all"
+        and settings.red_policy in ("keep_all", "sell_loss")
         and settings.mode in ("profit", "red")
         and game.ctx.run_id.startswith("auction_live_")
         and command.get("record_batch"),

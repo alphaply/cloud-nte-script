@@ -91,7 +91,7 @@ class AuctionConfig(StrictModel):
     venue: Venue | None = None
     assistant: Literal["auto", "小吱", "哈尼娅"] = "auto"
     instruments: Literal["off", "stock", "refill"] = "off"
-    red_policy: Literal["protect", "keep_all", "sell_all"] = "protect"
+    red_policy: Literal["protect", "keep_all", "sell_loss", "sell_all"] = "protect"
     red_sell_below: int = Field(default=DEFAULT_RED_SELL_BELOW, strict=True, ge=1, le=MAX_AMOUNT)
     clean_full_warehouse: bool = Field(default=False, strict=True)
     warehouse_on_demand: bool | None = Field(default=None, strict=True, exclude_if=_unset)
@@ -146,9 +146,9 @@ class AuctionConfig(StrictModel):
         if self.warehouse_min_free > 1 and not self.clean_full_warehouse:
             raise ValueError("只有启用仓库清理才能预留仓位")
         if self.clean_full_warehouse and (
-            self.mode not in LIVE_MODES or self.red_policy != "keep_all"
+            self.mode not in LIVE_MODES or self.red_policy not in ("keep_all", "sell_loss")
         ):
-            raise ValueError("仓位清理仅适用于付费场保留全部红品")
+            raise ValueError("仓位清理仅适用于付费场保留全部红品或买贵时出售普通红品")
         if self.mode in LIVE_MODES:
             if self.red_policy == "sell_all" and self.red_target:
                 raise ValueError("全部出售（含红）不能同时设置红品入库目标")
