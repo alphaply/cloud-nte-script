@@ -103,6 +103,57 @@ async def test_lingering_exact_card_waits_for_auto_exit_without_clicking(tmp_pat
     assert elapsed < 110
 
 
+@pytest.mark.parametrize(
+    "case", ["miss", "still", "changed", "short", "unclear", "transition", "balance", "blocked"]
+)
+async def test_exit_retries_only_the_original_complete_card(tmp_path, monkeypatch, case):
+    from dataclasses import replace
+
+    from cloud_nte.game.modules.auction.vision import Sample, Screen
+
+    session = supervised_session(tmp_path)
+    card = Screen(
+        "settlement", "", assets=17227512, sale_price=2222223, actual_value=2897282, reward=0
+    )
+    lobby = Screen("lobby", "", venue="真珠场", assets=card.assets)
+    other = {
+        "changed": replace(card, sale_price=2222222),
+        "balance": replace(card, assets=card.assets + 1),
+        "transition": Screen("unknown", ""),
+        "blocked": Screen("blocked", "网络异常"),
+    }.get(case, card)
+
+    def shown(view, i):
+        seconds = 7 if case == "short" else 60 - i
+        hits = [] if case == "unclear" else [hit(f"退出({seconds}s)", 0.91, 0.93)]
+        return view, [Sample(j, j, str(j), hits) for j in (2 * i, 2 * i + 1)]
+
+    latest = shown(other, 2)
+    reads = [shown(card, 1), latest]
+    if case != "miss":
+        reads.extend([shown(card, 3), shown(card, 4)])
+    reads.append((lobby, []))
+    session.read = AsyncMock(side_effect=reads)
+    session.controls = AsyncMock()
+    monkeypatch.setattr(live.asyncio, "sleep", AsyncMock())
+    result = session.lobby(
+        venue="真珠场", assets=card.assets, attempts=10, after_exit=True, exit_card=card
+    )
+    if case == "blocked":
+        with pytest.raises(TaskError, match="网络异常"):
+            await result
+    else:
+        assert await result == (lobby, [])
+    if case in ("miss", "still"):
+        session.controls.button.assert_awaited_once_with(
+            latest[1], live.EXIT, live.EXIT_LABEL, minimum=0.90, deliberate=True
+        )
+        session.controls.leave_card.assert_awaited_once()
+    else:
+        session.controls.button.assert_not_awaited()
+    session.controls.tap.assert_not_awaited()
+
+
 async def test_wait_for_updated_estimate_checks_every_identity_field(tmp_path, monkeypatch):
     from dataclasses import replace
 
@@ -1476,5 +1527,9 @@ async def test_optional_loss_scan_failure_uses_fresh_exit_and_reconciles(
     else:
         assert session.controls.button.await_args.args[0] is fresh
     session.lobby.assert_awaited_once_with(
-        venue=session.venue, assets=end.assets, attempts=10, after_exit=True
+        venue=session.venue,
+        assets=end.assets,
+        attempts=10,
+        after_exit=True,
+        exit_card=None if auto_exit else end,
     )

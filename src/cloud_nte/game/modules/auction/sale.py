@@ -2,6 +2,7 @@
 
 import asyncio
 import re
+from dataclasses import replace
 
 from cloud_nte.game.common.visual import normalized_text
 from cloud_nte.game.modules.auction.evidence import board_grid, red_corners, visible_red
@@ -417,6 +418,7 @@ async def sell_lot(session, end, pair):
     await verify_sale_popup(session, sold)
     await session.controls.tap(0.5, 0.76)
     pair = await verify_sold_card(session, end, sold)
+    exit_card = None
     if policy == "sell_all":
         session.report(f"出售本局整仓 +{sold:,}，红品价值 {red_value:,}")
     else:
@@ -430,6 +432,7 @@ async def sell_lot(session, end, pair):
         session.report("出售后退出倒计时不足或未核实，等待自动返回大厅")
     else:
         await session.controls.button(pair, EXIT, EXIT_LABEL, minimum=0.90, deliberate=True)
+        exit_card = replace(end, assets=end.assets + sold)
         session.report("已核对出售回款并点击退出，正在核对大厅余额")
     sale = {
         "sold": sold,
@@ -441,6 +444,11 @@ async def sell_lot(session, end, pair):
         "red_value": red_value,
     }
     hall, pair = await session.lobby(
-        venue=session.venue, assets=end.assets + sold, attempts=10, after_exit=True, sale=sale
+        venue=session.venue,
+        assets=end.assets + sold,
+        attempts=10,
+        after_exit=True,
+        exit_card=exit_card,
+        sale=sale,
     )
     return hall, pair, sale

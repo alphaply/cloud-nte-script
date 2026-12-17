@@ -273,17 +273,22 @@ class AuctionSession:
         assets=None,
         attempts=3,
         after_exit=False,
+        exit_card=None,
         sale=None,
         warehouse_return=False,
     ):
         transient = after_exit
         previous_card = None
         credit = 0
-        polls = iter(range(attempts))
+        # Reserve two checks for the explicit Exit without consuming the
+        # passive budget for a slow lobby transition.
+        polls = iter(range(attempts + (2 if exit_card else 0)))
         # Stalls share a separate finite allowance only on a warehouse exit.
         wait = WarehouseFrameWait(self, "返厅") if warehouse_return else None
         for _ in polls:
             hall, pair = await self.read(retries=polls, warehouse_wait=wait)
+            if hall != exit_card:
+                exit_card = None
             if hall.phase == "storage_notice":
                 self.storage_notice = True
                 self.report(hall.reason)
@@ -348,8 +353,8 @@ class AuctionSession:
                 or hall.reason == "未确认大厅，存在兑换入口，停止操作",
                 f"未返回安全大厅。{hall.reason}",
             )
-            # An exit click can leave the original timed card on screen.
-            # Passive waits reserve the final reads for the automatic return.
+            # Exit can miss. Only two consecutive fresh reads of the exact
+            # card that was clicked may authorize a second timed Exit.
             pause = 0.38
             if (
                 after_exit
@@ -365,10 +370,19 @@ class AuctionSession:
                 except TaskError:
                     pass  # Missing/short timer gives no authority for extra input.
                 else:
+                    if exit_card is not None:
+                        exit_card = None
+                        await self.controls.leave_card()
+                        await self.controls.button(
+                            pair, EXIT, EXIT_LABEL, minimum=0.90, deliberate=True
+                        )
+                        self.report(f"原结算卡仍在，剩余 {remaining} 秒，已补点一次退出")
+                        previous_card = None
+                        continue
                     pause = min(15, remaining - 3)
             previous_card = hall if hall.phase == "settlement" else None
             await asyncio.sleep(pause)
-        raise TaskError("auction_state_unknown", "等待大厅超时，不重复退出或匹配")
+        raise TaskError("auction_state_unknown", "等待大厅超时，停止操作，不重新匹配")
 
     async def select(self, hall, pair, venue):
         if hall.venue == venue:
@@ -1183,7 +1197,11 @@ class AuctionSession:
                         pair, EXIT, EXIT_LABEL, minimum=0.90, deliberate=True
                     )
                 hall, pair = await self.lobby(
-                    venue=self.venue, assets=end.assets, attempts=10, after_exit=True
+                    venue=self.venue,
+                    assets=end.assets,
+                    attempts=10,
+                    after_exit=True,
+                    exit_card=None if auto_exit else end,
                 )
                 return (
                     hall,
