@@ -4,6 +4,7 @@ import asyncio
 import re
 import time
 
+from cloud_nte.game.common.account_guard import NOTICE_REGION, stop_if_account_in_use
 from cloud_nte.game.common.parsing import integer_amount
 from cloud_nte.game.common.results import complete, skip
 from cloud_nte.game.common.visual import VisualGame, normalized_text
@@ -17,7 +18,18 @@ async def open_city(game: VisualGame, *, reuse_map=False):
         await game.ensure_map()
     transition = {"after_frame": game.current} if reuse_map else {}
     await game.press("F5", settle=2)
-    await game.wait_text("都市大亨", (0, 0, 0.3, 0.15), timeout=25, **transition)
+    title = (0, 0, 0.3, 0.15)
+    try:
+        await game.wait_text("都市大亨", title, timeout=8, **transition)
+    except TaskError as exc:
+        if exc.code != "game_page_not_recognized":
+            raise
+        # A login reward can swallow F5 while the HUD is already visible.
+        await stop_if_account_in_use(game, await game.texts(NOTICE_REGION, fresh=True))
+        if await game.map_ready():
+            game.ctx.log("仍在地图，重新按一次 F5 打开都市大亨")
+            await game.press("F5", settle=2)
+        await game.wait_text("都市大亨", title, timeout=17, **transition)
     return await game.wait_text(["一咖舍", "都市闲趣"], timeout=20, contains=True)
 
 

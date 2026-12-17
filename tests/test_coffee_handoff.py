@@ -1,6 +1,6 @@
 import asyncio
 from types import SimpleNamespace
-from unittest.mock import AsyncMock
+from unittest.mock import AsyncMock, Mock
 
 import numpy as np
 import pytest
@@ -147,3 +147,25 @@ async def test_city_title_missed_on_first_new_frame_is_read_again(monkeypatch):
     assert sum(shade == 1 and roi == (0, 0, 30, 15) for shade, roi in replay.ocr) == 2
     counts = next(e["details"] for e in replay.events if "transition_ocr_misses" in e["details"])
     assert counts["transition_unchanged_captures"] == counts["transition_ocr_misses"] == 1
+
+
+@pytest.mark.parametrize("screen, presses", [("world", 2), ("city", 1), ("logout", 1)])
+async def test_city_retry_only_from_fresh_world_hud(monkeypatch, screen, presses):
+    replay = CityReplay()
+    replay.clock(monkeypatch)
+    game = replay.game
+    game.ctx.log = Mock()
+    wait = game.wait_text
+
+    async def delayed_title(*args, **kwargs):
+        replay.screen = screen
+        game.wait_text = wait
+        raise TaskError("game_page_not_recognized", "未读到标题")
+
+    game.wait_text = delayed_title
+    if screen == "logout":
+        with pytest.raises(TaskError, match="强制下线"):
+            await daily.open_city(game)
+    else:
+        assert (await daily.open_city(game)).text == "一咖舍"
+    assert replay.inputs == ["F5"] * presses
