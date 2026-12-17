@@ -30,6 +30,7 @@ ASSISTANTS = (
     "哈索尔",
     "黑羽",
     "曳尔沐",
+    "绘莉",
 )
 DEFAULT_RED_SELL_BELOW = 400_000
 MAX_AMOUNT = 999_999_999  # Local parsing guard, not a claimed in-game limit.
