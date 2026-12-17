@@ -1552,8 +1552,6 @@ async def dispatch(game, command):
         volleyball_experience_probe: "volleyball_experience",
     }.get(handler)
     if recording_prefix and command.get("record_batch"):
-        from record_game_video import record_game_round
-
         name = f"{recording_prefix}_{time.time_ns()}"
         archive = acceptance_directory(game, command["record_batch"])
         previous_id, game.ctx.run_id = game.ctx.run_id, name
@@ -1565,6 +1563,8 @@ async def dispatch(game, command):
                 game.ctx.log(f"竞拍逐场记录 · {name}")
                 result = await handler(game, command)
                 return result
+            from record_game_video import record_game_round
+
             async with record_game_round(game, name, "game", output_root=archive,
                                          viewer=getattr(game.browser, "inspection_viewer", None), required=False):
                 result = await handler(game, command)
