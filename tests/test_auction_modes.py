@@ -391,7 +391,7 @@ def test_red_scout_requires_compatible_explicit_settings(override):
 
 @pytest.mark.parametrize("name,value", [("永恒之心", 1_314_520), ("碧波天垂", 11_235_813)])
 def test_red_scout_stays_within_original_budget_and_needs_a_verified_item(name, value):
-    assert ruleset_for(AuctionConfig(mode="red", red_scout=True)) == "pearl-12"
+    assert ruleset_for(AuctionConfig(mode="red", red_scout=True)) == "pearl-13"
     opts = dict(rd=2, mode="red", reds=2, estimate=value, history=[previous(2, value)])
     assert pearl(**opts, red_scout=True) == pearl(**opts)
     ordinary = pearl(**opts, targets=[name])
@@ -400,6 +400,72 @@ def test_red_scout_stays_within_original_budget_and_needs_a_verified_item(name, 
     limited = pearl(**opts, targets=[name], red_scout=True, balance_floor=39_000_000)
     assert limited.amount == limited.ceiling == 1_000_000
     assert pearl(**opts, red_scout=True, targets=["未知"]) == pearl(**opts)
+
+
+def test_scout_contested_final_round_limits_premium_and_respects_wallet():
+    # Live match 97. The fourth round is the last observable rival bid.
+    opts = dict(
+        rd=5,
+        mode="red",
+        reds=4,
+        gold=9,
+        estimate=660_892,
+        instruments=20_000,
+        history=[
+            previous(4, 1_232_000, visible_red=4, estimate=650_948),
+            previous(5, 1_460_000, visible_red=4, estimate=653_929),
+        ],
+    )
+    before = pearl(**opts)
+    offer = pearl(**opts, red_scout=True)
+    assert before.amount == 1_518_512
+    assert offer.amount == before.ceiling + 50_000 == offer.ceiling == 1_607_959
+    assert offer.target == 1_688_001 and offer.rival == 1_460_000
+    for limit in (dict(balance_floor=38_420_000), dict(spend_limit=1_600_000)):
+        constrained = pearl(**opts, red_scout=True, **limit)
+        assert before.amount < constrained.amount <= constrained.ceiling <= 1_580_000
+
+    # A lower opponent price can bind the relative increase instead.
+    opts.update(estimate=411_415, reds=3, gold=6, instruments=10_000)
+    opts["history"] = [
+        previous(4, 900_000, visible_red=3, estimate=403_958),
+        previous(5, 1_145_144, visible_red=3, estimate=409_926),
+    ]
+    assert pearl(**opts, red_scout=True).amount == pearl(**opts).amount * 106 // 100
+
+
+def test_scout_final_round_requires_multi_red_and_two_full_rising_reveals():
+    third = previous(4, 1_232_000)
+    fourth = previous(5, 1_460_000, visible_red=4, estimate=653_929)
+    opts = dict(
+        rd=5,
+        mode="red",
+        reds=4,
+        gold=9,
+        estimate=660_892,
+        instruments=20_000,
+        history=[third, fourth],
+    )
+    for change in (
+        dict(reds=2),
+        dict(gold=3),
+        dict(gold=None),
+        dict(estimate=650_000),
+        dict(estimate=1_000_000),
+        dict(field="金色加倍"),
+        dict(targets=["未知"]),
+        dict(history=[fourth]),
+        dict(history=[dict(third, verified=False), fourth]),
+        dict(history=[dict(third, rivals={"1": 1_232_000}), fourth]),
+        dict(history=[previous(4, 1_460_000), fourth]),
+        dict(history=[previous(4, 1_459_000), fourth]),
+        dict(history=[third, dict(fourth, visible_red=2)]),
+        dict(history=[third, dict(fourth, estimate=None)]),
+        dict(history=[third, dict(fourth, rivals={"1": 1_460_000})]),
+        dict(balance_floor=38_500_000),
+    ):
+        args = dict(opts, **change)
+        assert pearl(**args, red_scout=True) == pearl(**args), change
 
 
 def test_numeric_template_conflict_cannot_submit():

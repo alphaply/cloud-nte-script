@@ -60,7 +60,7 @@ def ruleset_for(settings):
         return "fixed-2"
     if settings.hall == "真珠场":
         if settings.red_scout:
-            return "pearl-12"
+            return "pearl-13"
         return "pearl-8" if settings.mode == "red" else "pearl-7"
     return "coral-4"
 
@@ -253,6 +253,23 @@ def _scout_bid(board, previous, reds, gold, bid, reason, *, hold, bonus, inferre
     return (reduced, why) if reduced < bid else (bid, reason)
 
 
+def _closing_rival(board, history, reds, gold, rival) -> int | None:
+    """Project at most one observed increase of the public high bid."""
+    if (
+        board.round_no != 5
+        or board.field != "标准对局"
+        or not rival
+        or (reds or 0) < 3
+        or gold is None
+        or reds + gold < 8
+        or (history[-1].get("visible_red") or 0) < 3
+        or not 0 < (history[-1].get("estimate") or 0) <= board.estimate < 1_000_000
+    ):
+        return None
+    earlier = previous_rival(history[:-1], board.field, 4)
+    return rival + (rival - earlier) if earlier and rival > earlier else None
+
+
 def fixed_offer(
     settings, board, *, starting, spent, history, reds, gold, instruments=0, targets=()
 ):
@@ -418,6 +435,21 @@ def fixed_offer(
     elif hold and hold <= ceiling:
         bid = max(bid, hold)
     if settings.red_scout and not known and not targets:
+        if (
+            target
+            and target <= ceiling
+            and (projected := _closing_rival(board, history, reds, gold, rival))
+        ):
+            # Limit the extra competition premium to one valuation step and
+            # one fifth-round increase. Wallet and gross spend still bind.
+            increment = risk.raises[rd - 1] - risk.raises[rd - 2]
+            limit = min(available, ceiling + 50_000, bid * (100 + increment) // 100)
+            aim = winning_threshold(5, projected)
+            extra = price_with_tail(min(aim, limit), limit, rd, False)
+            if aim > bid and extra > bid:
+                return Offer(
+                    extra, max(ceiling, extra), value, "末轮多红，按对手涨幅跟价", rival, aim
+                )
         # Only trim a winning attempt. Keep the defensive bid if the previous
         # leader already prices the target above the available ceiling.
         if dark or (target and target <= ceiling):
