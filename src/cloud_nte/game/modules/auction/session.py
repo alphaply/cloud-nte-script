@@ -220,8 +220,8 @@ class AuctionSession:
             if grids is not None:
                 grids.clear()
         self.controls.accept(pair)
-        if scene == "board" or screen.phase == "bidding":
-            self.bid_timing.board = max(self.bid_timing.board, time.monotonic() - started)
+        if screen.phase == "bidding":
+            self.bid_timing.observe_board(time.monotonic() - started)
         self.bid_grids = tuple(grids) if self.paid and screen.phase == "bidding" else ()
         if self.grid_dir is not None:
             self.log.save_grids(self.grid_dir, screen, pair, grids)

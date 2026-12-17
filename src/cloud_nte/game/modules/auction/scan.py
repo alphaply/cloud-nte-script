@@ -3,7 +3,8 @@
 import asyncio
 import hashlib
 import time
-from dataclasses import dataclass, replace
+from collections import deque
+from dataclasses import dataclass, field, replace
 
 from cloud_nte.game.common.account_guard import NOTICE_REGION
 from cloud_nte.game.common.visual import normalized_text
@@ -23,10 +24,24 @@ from cloud_nte.game.modules.auction.vision import MONEY_SCORE, Sample, highlight
 
 @dataclass
 class BidTiming:
-    # Per session high-water marks, including uncropped OCR and slow NAS hosts.
+    # Keep the slowest submission for the whole session. A transient reveal
+    # delay must not price every future scroll as another full-screen read.
     board: float = 4
     submit: float = 15
     step: float = 3.5
+    recent: deque[tuple[float, float]] = field(default_factory=lambda: deque(maxlen=4))
+
+    def observe_board(self, elapsed):
+        self.recent.append((elapsed, 0.0))
+        warmed = len(self.recent) == self.recent.maxlen
+        self.board = max(3 if warmed else 4, max(b for b, _ in self.recent))
+        self.step = max(3.5, max(s for _, s in self.recent))
+
+    def observe_step(self, elapsed):
+        self.step = max(self.step, elapsed)
+        if self.recent:
+            board, previous = self.recent[-1]
+            self.recent[-1] = board, max(previous, elapsed)
 
     def reserve(self, delay):
         return max(self.submit + 5, 11 + 3 * delay)
@@ -298,14 +313,16 @@ async def inspect_bid(session, board, pair):
                     need=round(need, 2),
                     delay=round(delay, 2),
                 )
+                reason = f"双帧用时 {delay:.1f} 秒" if delay >= 3 else f"滚动和报价需 {need:.1f} 秒"
                 session.report(
-                    f"第 {board.round_no} 轮 · 剩余 {max(0, deadline - now):.0f} 秒，跳过滚动，优先报价"
+                    f"第 {board.round_no} 轮 · 剩余 {max(0, deadline - now):.1f} 秒，"
+                    f"{reason}，跳过滚动，优先报价"
                 )
             break
         await _move(session, 1)
         steps += 1
         grids = await _peek(session, board, first)
-        timing.step = max(timing.step, time.monotonic() - now)
+        timing.observe_step(time.monotonic() - now)
         if grids is None:
             return None
         marker = thumb(session.game.current)

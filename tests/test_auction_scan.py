@@ -22,6 +22,22 @@ def frame(y):
     return SimpleNamespace(width=960, height=540, pixels=image)
 
 
+def test_scroll_recovers_after_transient_slow_reveal_but_retains_slow_submit():
+    timing = BidTiming()
+    timing.observe_board(7.52)
+    assert timing.need(.81) == pytest.approx(31.02)
+    timing.observe_step(5)
+    for delay in (1.2, 1.6, .8):
+        timing.observe_board(delay)
+    assert timing.need(.81) > 29.75
+    timing.observe_board(.85)
+    assert timing.need(.81) == 26.5
+    timing.submit = 23
+    for _ in range(5):
+        timing.observe_board(.85)
+    assert timing.need(.81) == 34.5
+
+
 @pytest.mark.parametrize(
     "problem",
     [
@@ -36,6 +52,7 @@ def frame(y):
         "shift",
         "post_tool",
         "fast_tool",
+        "recovered_tool",
         "nas",
         "lag",
         "stale",
@@ -66,6 +83,8 @@ async def test_scroll_only_uses_verified_extensions(problem, monkeypatch):
         board = replace(board, seconds=27)
     if problem == "fast_tool":
         board = replace(board, seconds=31, estimate=260000)
+    if problem == "recovered_tool":
+        board = replace(board, seconds=30, estimate=178743)
     top = (grid[:281], grid[:281])
     session = SimpleNamespace(
         game=game,
@@ -85,6 +104,10 @@ async def test_scroll_only_uses_verified_extensions(problem, monkeypatch):
     samples = [
         Sample(i, now - (8 if problem == "slow" else 0), str(i), [], seat_no=2) for i in (1, 2)
     ]
+    if problem == "recovered_tool":
+        for elapsed in (7.52, .96, .86, 1.38, .85):
+            session.bid_timing.observe_board(elapsed)
+        samples = [replace(s, captured_at=now - age) for s, age in zip(samples, (.81, .25))]
     if problem == "stale":
         samples = [replace(s, captured_at=now - 2.9) for s in samples]
         board = replace(board, seconds=36)
@@ -122,7 +145,7 @@ async def test_scroll_only_uses_verified_extensions(problem, monkeypatch):
         assert session.bid_scroll == int(not fallback)
         view, pair = result
         assert view.seconds == 20
-        if problem == "fast_tool":
+        if problem in ("fast_tool", "recovered_tool"):
             assert visible_red(pair) == 1 and not confirmed_targets(pair, view.estimate)
             assert session.log.rounds[2]["scanned_rows"] == 15
         elif problem:
