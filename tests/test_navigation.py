@@ -227,21 +227,34 @@ async def test_cloud_update_retries_are_bounded(navigation):
     assert state.clicks == 2
 
 
-async def test_completed_update_restarts_once_then_rechecks_title(navigation):
+@pytest.mark.parametrize("restarts", [1, 2])
+async def test_completed_update_rechecks_restart_prompt_then_title(navigation, restarts):
     state, ctx = navigation
-    state.restart_frames = 1
+    state.restart_frames = restarts
+    state.ready_after = restarts + 1
     await tasks.enter_world(ctx)
-    assert state.clicks == 2
-    assert ctx.browser.page.mouse.click.await_args_list[0].args[:2] == pytest.approx((960, 709))
-    assert any("重启应用" in call.args[0] for call in ctx.log.call_args_list)
+    assert state.clicks == restarts + 1
+    for click in ctx.browser.page.mouse.click.await_args_list[:restarts]:
+        assert click.args[:2] == pytest.approx((960, 709))
+        assert click.kwargs["delay"] == 160
+    assert sum("重启应用" in call.args[0] for call in ctx.log.call_args_list) == restarts
+
+
+async def test_maintenance_after_restart_stops_before_second_input(navigation):
+    state, ctx = navigation
+    state.restart_frames, state.maintenance_after = 2, 1
+    with pytest.raises(TaskError) as error:
+        await tasks.enter_world(ctx)
+    assert error.value.code == "server_maintenance"
+    assert state.clicks == 1
 
 
 @pytest.mark.parametrize("button, clicks, code", [
-    ("重启", 1, "cloud_restart_failed"), ("确认", 0, "title_not_found"),
+    ("重启", 2, "cloud_restart_failed"), ("确认", 0, "title_not_found"),
 ])
 async def test_stuck_or_unclear_restart_never_clicks_background(navigation, button, clicks, code):
     state, ctx = navigation
-    state.restart_frames, state.restart_button = 3, button
+    state.restart_frames, state.restart_button, state.ready_after = 3, button, 4
     with pytest.raises(TaskError) as error:
         await tasks.enter_world(ctx)
     assert error.value.code == code

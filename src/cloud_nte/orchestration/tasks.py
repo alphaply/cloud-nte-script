@@ -235,7 +235,7 @@ async def enter_world(ctx: TaskContext, *, allow_cleared_weekly=False, allow_det
     deadline = entry_started + ctx.title_timeout_seconds
     title_limit = overlay_limit = deadline + 30
     attempts, update_attempts, next_click = 0, 0, 0.0
-    restarted = False
+    restarts = 0
     first_click_at = None
     title_visible_after_click = False
     loading_percent = None
@@ -315,16 +315,16 @@ async def enter_world(ctx: TaskContext, *, allow_cleared_weekly=False, allow_det
                 (hit for hit in hits if hit.score >= .9 and normalized_text(hit.text) == "重启"),
                 None,
             )
-            if restarted:
-                raise TaskError("cloud_restart_failed", "更新后已点击重启，仍显示重启提示")
             if restart and time.monotonic() >= next_click:
+                if restarts >= 2:
+                    raise TaskError("cloud_restart_failed", "更新后已点击重启两次，仍显示重启提示")
                 await ctx.browser.page.bring_to_front()
-                await game.tap(restart.x, restart.y, settle=0)
-                restarted = True
-                ctx.log("资源更新完成，已点击重启应用，等待标题画面")
+                await game.tap(restart.x, restart.y, hover_settle=.32, press_ms=160, settle=0)
+                restarts += 1
+                ctx.log(f"资源更新完成，已点击重启应用（第 {restarts} 次），等待标题画面")
                 deadline = time.monotonic() + ctx.title_timeout_seconds
                 title_limit = overlay_limit = deadline + 30
-                await asyncio.sleep(5)
+                await asyncio.sleep(10)
             else:
                 await asyncio.sleep(1)
             continue
