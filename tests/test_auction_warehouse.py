@@ -153,8 +153,19 @@ def test_single_active_button_only(monkeypatch, problem, compact):
     assert wh._detail(f, hits, None) == (None if problem else ("霜铁交响", 80608))
 
 
-@pytest.mark.parametrize("price", ["61,803", "61,808"])
-def test_compact_card_separates_button_from_price_and_keeps_both_reads(monkeypatch, price):
+@pytest.mark.parametrize(
+    "local,price,expected",
+    [
+        ("「几何」摆件", "61,803", ("几何摆件", 61803)),
+        ("‘几何摆件", "61,803", ("几何摆件", 61803)),
+        ("‘几何摆件", "61,808", None),
+        ("‘几何摆设", "61,803", None),
+        ("几‘何摆件", "61,803", None),
+    ],
+)
+def test_compact_card_separates_button_from_price_and_keeps_both_reads(
+    monkeypatch, local, price, expected
+):
     from cloud_nte.game.modules.auction import items
 
     np = pytest.importorskip("numpy")
@@ -166,17 +177,16 @@ def test_compact_card_separates_button_from_price_and_keeps_both_reads(monkeypat
         (451, 337, 490, 361): "出售",
         (459, 224, 510, 241): "展览收益",
         (460, 248, 488, 264): "价值",
-        (454, 190, 547, 211): "「几何」摆件",
+        (454, 190, 547, 211): local,
         (490, 247, 581, 266): "61,803",
         (490, 248, 568, 264): price,
     }
 
     def read(frame, vision, box, **kwargs):
-        return fields[box], 0.99
+        return fields[box], 0.85778 if fields[box] == local else 0.99
 
     monkeypatch.setattr(wh, "read_crop", read)
     monkeypatch.setattr(items, "read_crop", read)
-    expected = ("几何摆件", 61803) if price == "61,803" else None
     assert wh._detail(frame, hits, None) == expected
 
 

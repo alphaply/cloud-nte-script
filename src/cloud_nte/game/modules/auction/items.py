@@ -78,8 +78,8 @@ def low_price(price, threshold, size):
 
 
 def item_name(text):
-    """OCR may drop the brackets in 「摇星」 or 「几何」摆件. Keep every character."""
-    return re.sub(r"[「」【】\[\]]", "", normalized_text(text))
+    """OCR may drop a corner quote or read the opening 「 as ‘ on compact cards."""
+    return re.sub(r"[「」【】\[\]]", "", normalized_text(text)).removeprefix("‘")
 
 
 def _check_quoted_name(crop, name):
