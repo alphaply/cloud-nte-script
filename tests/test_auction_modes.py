@@ -391,7 +391,7 @@ def test_red_scout_requires_compatible_explicit_settings(override):
 
 @pytest.mark.parametrize("name,value", [("永恒之心", 1_314_520), ("碧波天垂", 11_235_813)])
 def test_red_scout_stays_within_original_budget_and_needs_a_verified_item(name, value):
-    assert ruleset_for(AuctionConfig(mode="red", red_scout=True)) == "pearl-14"
+    assert ruleset_for(AuctionConfig(mode="red", red_scout=True)) == "pearl-15"
     opts = dict(rd=2, mode="red", reds=2, estimate=value, history=[previous(2, value)])
     assert pearl(**opts, red_scout=True) == pearl(**opts)
     ordinary = pearl(**opts, targets=[name])
@@ -400,6 +400,58 @@ def test_red_scout_stays_within_original_budget_and_needs_a_verified_item(name, 
     limited = pearl(**opts, targets=[name], red_scout=True, balance_floor=39_000_000)
     assert limited.amount == limited.ceiling == 1_000_000
     assert pearl(**opts, red_scout=True, targets=["未知"]) == pearl(**opts)
+
+
+def test_scout_chases_verified_heart_without_the_trial_reserve():
+    # Dark lot, R5. The heart was confirmed on an earlier scroll. R4 was
+    # fourth. Neither the final settlement nor this turn's rank is known.
+    prior = previous(5, 0, estimate=2_204_804, targets=["永恒之心"], rank=4, bid=2_350_000)
+    opts = dict(
+        rd=5,
+        field="天黑了",
+        mode="red",
+        red_scout=True,
+        estimate=2_256_792,
+        history=[prior],
+        reds=None,
+        gold=5,
+        instruments=10_000,
+    )
+    offer = pearl(**opts)
+    assert offer.value == 2_956_792 and offer.amount == 3_840_000
+    assert "永恒之心" in offer.reason
+    assert pearl(**opts, heart_bonus=250_000).amount == 3_120_000
+    assert pearl(**opts, heart_bonus=0).amount == 2_870_000
+    assert pearl(**opts, balance_floor=37_159_274).amount == 2_840_000
+    assert pearl(**opts, spend_limit=2_020_000).amount == 2_000_000
+    assert spendable(AuctionConfig(mode="red", red_scout=True), 17_840_726, 20_000) == 17_840_726
+    for change in [dict(rank=1), dict(rank=None), dict(bid=0), dict(round_no=3)]:
+        assert pearl(**{**opts, "history": [dict(prior, **change)]}).value == 2_370_289
+    for change in [dict(verified=False), dict(estimate=1_299_999), dict(targets=[])]:
+        current = dict(opts, history=[dict(prior, **change)])
+        assert pearl(**current) == pearl(**current, heart_bonus=0)
+        assert "永恒之心" not in pearl(**current).reason
+
+
+def test_open_heart_chase_needs_three_rival_prices_and_a_verified_deficit():
+    prior = previous(3, 2_400_000, bid=2_100_000)
+    opts = dict(rd=3, estimate=2_100_000, mode="red", red_scout=True, targets=["永恒之心"])
+    assert pearl(**opts, history=[prior]).value == 2_800_000
+    for change in [dict(bid=2_400_000), dict(rivals={"1": 2_400_000}), dict(verified=False)]:
+        offer = pearl(**opts, history=[dict(prior, **change)])
+        assert offer.value == 2_286_666
+    assert pearl(**opts, history=[prior], heart_bonus=0).value == 2_286_666
+    assert pearl(**dict(opts, red_scout=False), history=[prior]).value == 2_286_666
+
+
+def test_first_scout_can_identify_during_a_colour_reveal():
+    settings = AuctionConfig(mode="red", red_scout=True, instruments="stock")
+    board = SimpleNamespace(field="标准对局", round_no=1, seconds=42, estimate=88104)
+    kit = {"超级品鉴仪器", "超级鉴定仪器"}
+    assert choose_tool(settings, board, None, kit) == "超级鉴定仪器"
+    assert choose_tool(AuctionConfig(mode="profit", instruments="stock"), board, None, kit) is None
+    board.round_no = 2
+    assert choose_tool(settings, board, None, kit, consumed=["超级鉴定仪器"]) is None
 
 
 def test_scout_thin_board_uses_half_margin_only_with_repeated_colour_reads():
@@ -414,7 +466,9 @@ def test_scout_thin_board_uses_half_margin_only_with_repeated_colour_reads():
     for change in (dict(gold=4), dict(gold=None), dict(field="天黑了")):
         assert pearl(**dict(opts, **change)).ceiling == 800000
     for change in (dict(visible_gold=None), dict(visible_gold=5), dict(estimate=None)):
-        assert pearl(**dict(opts, history=[dict(history[0], **change), history[1]])).ceiling == 800000
+        assert (
+            pearl(**dict(opts, history=[dict(history[0], **change), history[1]])).ceiling == 800000
+        )
 
 
 def test_scout_flat_thin_board_keeps_rival_for_hold_without_repricing_the_lot():
@@ -439,7 +493,9 @@ def test_scout_does_not_count_the_same_competition_twice():
         previous(5, 2000000, visible_red=6, estimate=679804),
     ]
     history[-1]["rivals"]["3"] = 1848885
-    opts = dict(rd=5, mode="red", reds=6, gold=7, estimate=684878, instruments=20000, history=history)
+    opts = dict(
+        rd=5, mode="red", reds=6, gold=7, estimate=684878, instruments=20000, history=history
+    )
     offer = pearl(**opts, red_scout=True)
     assert offer.value > 684878 + 700000
     assert offer == pearl(**opts) and offer.amount == 2080112

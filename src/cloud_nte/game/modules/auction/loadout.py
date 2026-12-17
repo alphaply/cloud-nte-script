@@ -84,7 +84,8 @@ def choose_tool(settings, board, reds, available, *, consumed=()):
         settings.instruments == "off"
         or board.field == "紧迫危机"
         or board.seconds < 32
-        or reds is None
+        # First-round scouting uses identification regardless of colour.
+        or (reds is None and not (settings.red_scout and board.round_no == 1))
         or not board.estimate
         or board.estimate >= 1_000_000
     ):

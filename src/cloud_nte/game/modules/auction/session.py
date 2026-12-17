@@ -567,10 +567,11 @@ class AuctionSession:
             # actual clock before consuming anything. Never borrow bid time.
             need = self.bid_timing.reserve(elapsed) + max(15, 9 + 3 * elapsed)
             if left < need:
-                self.report(
-                    f"第 {board.round_no} 轮 · 剩余 {left:.1f} 秒，仪器和报价需 {need:.1f} 秒，"
-                    "保留仪器，优先报价"
-                )
+                if board.seconds <= 40:  # Earlier panels will be updated after the reveal.
+                    self.report(
+                        f"第 {board.round_no} 轮 · 剩余 {left:.1f} 秒，仪器和报价需 {need:.1f} 秒，"
+                        "保留仪器，优先报价"
+                    )
                 return None
         return tool
 
@@ -589,10 +590,6 @@ class AuctionSession:
             reds = visible_red(pair)
             tool = self.timed_tool(board, pair, reds)
             if not tool and self.paid and board.seconds > 40:
-                # Reconsider an incomplete reveal only before opening a tool menu.
-                incomplete = (reds is None or not board.estimate) and (
-                    board.estimate or 0
-                ) < 1_000_000
                 ready = await self.wait_for_intel(board, pair)
                 timing["intel"] = round(1000 * (time.monotonic() - ready_at))
                 if not ready:
@@ -600,8 +597,9 @@ class AuctionSession:
                     break
                 board, pair = ready
                 reds = visible_red(pair)
-                if incomplete:
-                    tool = self.timed_tool(board, pair, reds)
+                # The assistant may have uncovered the first red since the
+                # initial zero count. No list was opened on this path.
+                tool = self.timed_tool(board, pair, reds)
             if tool:
                 if self.settings.red_scout:
                     self.log.rounds[board.round_no].update(
@@ -701,6 +699,8 @@ class AuctionSession:
                     f" · 可见 {r} 红 {g} 金 · 上限 {offer.ceiling:,}"
                     f" · 余约 {timing['plan_left'] / 1000:.1f} 秒"
                 )
+                if targets:
+                    detail += f" · 双帧确认{'、'.join(targets)}"
             self.report(
                 f"第 {board.round_no} 轮 · 估价 {board.estimate:,}，计划出价 {price:,} · {offer.reason}{detail}",
                 estimate=board.estimate,

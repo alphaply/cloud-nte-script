@@ -9,13 +9,15 @@ from dataclasses import dataclass, field, replace
 from cloud_nte.game.common.account_guard import NOTICE_REGION
 from cloud_nte.game.common.visual import normalized_text
 from cloud_nte.game.modules.auction.evidence import board_grid, quality_corners, red_corners
-from cloud_nte.game.modules.auction.sale import paired_stitch
+from cloud_nte.game.modules.auction.sale import grid_motion, paired_stitch
 from cloud_nte.game.modules.auction.templates import (
     BOARD_HEADER,
     BOXES,
     KEYPAD_LINES,
     LOT_LINES,
+    TARGETS,
     fixed_lines,
+    priced_targets,
     read_digits,
     target_icons,
 )
@@ -268,15 +270,6 @@ async def refresh_panel(session, view, *, first=None, top=None):
         session.bid_grids = tuple(grids)
         if session.grid_dir is not None:
             session.log.save_grids(session.grid_dir, view, pair, grids)
-        pair = [
-            replace(
-                s,
-                red_origins=red_corners(g),
-                gold_origins=quality_corners(g, "金"),
-                icons=target_icons(g),
-            )
-            for s, g in zip(pair, grids)
-        ]
     session.log.write("refresh_panel", phase=view.phase, round_no=view.round_no, seconds=seconds)
     return replace(view, seconds=seconds), pair
 
@@ -300,7 +293,9 @@ async def inspect_bid(session, board, pair):
     steps = 0
     reference = original
     position = top
-    verified = 0
+    positioned = 0
+    reread = False
+    overlap_icons = set()
     for _ in range(3):
         now = time.monotonic()
         need = timing.need(delay)
@@ -321,6 +316,21 @@ async def inspect_bid(session, board, pair):
         await _move(session, 1)
         steps += 1
         grids = await _peek(session, board, first)
+        details = {}
+        joined = paired_stitch(extent, grids, details) if grids else ()
+        # A reveal may still animate on the first lower window. Retry only
+        # the read at that offset, once per turn, never the scroll or use.
+        if (
+            grids
+            and not joined
+            and not reread
+            and deadline - time.monotonic() >= timing.need(delay)
+            and grid_motion(*grids)
+        ):
+            reread = True
+            session.log.write("bid_scroll_reread", round_no=board.round_no, steps=steps)
+            grids = await _peek(session, board, first)
+            joined = paired_stitch(extent, grids, details) if grids else ()
         timing.observe_step(time.monotonic() - now)
         if grids is None:
             return None
@@ -328,24 +338,33 @@ async def inspect_bid(session, board, pair):
         if not grids or not marker or marker[0] <= position[0]:
             reason = "画面或滚动位置未确认"
             break
-        details = {}
-        joined = paired_stitch(extent, grids, details)
         if not joined:
             reason = details["reason"]
+            # A stationary trailing window can anchor controls without
+            # contributing any cells to the already verified extension.
+            if positioned and reason == "单帧重叠未核实" and not grid_motion(*grids):
+                reference, position, positioned = grids, marker, steps
+                session.log.write("bid_scroll_partial", round_no=board.round_no, reason=reason)
             break
         # Do not infer a seam from the scroll position; use it only as a veto.
         expected = (marker[0] - position[0]) * 281 / (marker[1] - marker[0] + 1)
         if abs(len(joined[0]) - len(extent[0]) - expected) > 12:
             reason = "拼接距离和滑块不符"
             break
+        # Stitch keeps the earlier copy of an overlap. A sharper icon in
+        # the later copy must independently agree on both frames and cell.
+        if priced_targets(TARGETS, board.estimate):
+            offset = len(joined[0]) - len(grids[0])
+            a, b = (set(target_icons(g, offset_y=offset)) for g in grids)
+            overlap_icons.update(a & b)
         extent = joined
-        reference, position, verified = grids, marker, steps
+        reference, position, positioned = grids, marker, steps
         if marker[1] >= 270:
             break
     if not steps:
         return board, pair
-    if verified != steps:
-        # An unverified seam cannot establish the current grid's cell boundaries.
+    if positioned != steps:
+        # Without a stationary, validated viewport, recheck from the top.
         session.log.write("bid_scroll_rewind", round_no=board.round_no, steps=steps, reason=reason)
         await _move(session, -steps)
         reference, position = original, top
@@ -364,7 +383,7 @@ async def inspect_bid(session, board, pair):
     session.log.write(
         "bid_scroll_timing",
         fast_return=bool(refreshed),
-        in_place=verified == steps,
+        in_place=positioned == steps,
         round_no=board.round_no,
         steps=steps,
         elapsed_ms=round((time.monotonic() - start) * 1000),
@@ -374,26 +393,40 @@ async def inspect_bid(session, board, pair):
     if not _same_turn(view, board) or marker is None or abs(marker[0] - position[0]) > 2:
         return None
     if (
-        extent is original
-        or len(session.bid_grids) != 2
+        len(session.bid_grids) != 2
         or view.estimate != board.estimate
-        or any(cv2.absdiff(a, b).mean() > 6 for a, b in zip(reference, session.bid_grids))
+        or (
+            not refreshed
+            and any(cv2.absdiff(a, b).mean() > 6 for a, b in zip(reference, session.bid_grids))
+        )
     ):
         session.log.write("bid_scroll_discarded", round_no=view.round_no, steps=steps)
+        if position[0] > 10:
+            # A partial bottom view is not aligned to cell (0, 0).
+            fresh = [replace(s, red_origins=None, gold_origins=None, icons=()) for s in fresh]
         return view, fresh
+    grids = session.bid_grids if extent is original else extent
+    stitched_icons = [set(target_icons(g)) for g in grids]
+    recovered = overlap_icons - set.intersection(*stitched_icons)
+    if recovered:
+        session.log.write("bid_overlap_target", round_no=view.round_no, cells=sorted(recovered))
     checked = [
         replace(
             s,
             red_origins=red_corners(g),
             gold_origins=quality_corners(g, "金"),
-            icons=target_icons(g),
+            icons=tuple(sorted(overlap_icons | icons)),
         )
-        for s, g in zip(fresh, extent)
+        for s, g, icons in zip(fresh, grids, stitched_icons)
     ]
+    if extent is original:
+        session.log.write("bid_scroll_discarded", round_no=view.round_no, steps=steps)
+        session.report(f"第 {view.round_no} 轮 · 下方网格未拼接，按已核实首屏报价")
+        return view, checked
     rows = int((len(extent[0]) + 5) / 28.2)
     session.log.write("bid_scroll", round_no=view.round_no, steps=steps, rows=rows)
     session.log.rounds[view.round_no]["scanned_rows"] = rows
-    session.log.rounds[view.round_no]["in_place"] = verified == steps
-    action = "原位报价" if verified == steps else "已返回首屏"
+    session.log.rounds[view.round_no]["in_place"] = positioned == steps
+    action = "原位报价" if positioned == steps else "已返回首屏"
     session.report(f"第 {view.round_no} 轮 · 已滚动核对 {rows} 行，{action}")
     return view, checked

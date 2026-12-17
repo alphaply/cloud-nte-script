@@ -25,17 +25,17 @@ def frame(y):
 def test_scroll_recovers_after_transient_slow_reveal_but_retains_slow_submit():
     timing = BidTiming()
     timing.observe_board(7.52)
-    assert timing.need(.81) == pytest.approx(31.02)
+    assert timing.need(0.81) == pytest.approx(31.02)
     timing.observe_step(5)
-    for delay in (1.2, 1.6, .8):
+    for delay in (1.2, 1.6, 0.8):
         timing.observe_board(delay)
-    assert timing.need(.81) > 29.75
-    timing.observe_board(.85)
-    assert timing.need(.81) == 26.5
+    assert timing.need(0.81) > 29.75
+    timing.observe_board(0.85)
+    assert timing.need(0.81) == 26.5
     timing.submit = 23
     for _ in range(5):
-        timing.observe_board(.85)
-    assert timing.need(.81) == 34.5
+        timing.observe_board(0.85)
+    assert timing.need(0.81) == 34.5
 
 
 @pytest.mark.parametrize(
@@ -52,6 +52,9 @@ def test_scroll_recovers_after_transient_slow_reveal_but_retains_slow_submit():
         "shift",
         "post_tool",
         "fast_tool",
+        "settles",
+        "still_moving",
+        "account_on_reread",
         "recovered_tool",
         "nas",
         "lag",
@@ -105,22 +108,31 @@ async def test_scroll_only_uses_verified_extensions(problem, monkeypatch):
         Sample(i, now - (8 if problem == "slow" else 0), str(i), [], seat_no=2) for i in (1, 2)
     ]
     if problem == "recovered_tool":
-        for elapsed in (7.52, .96, .86, 1.38, .85):
+        for elapsed in (7.52, 0.96, 0.86, 1.38, 0.85):
             session.bid_timing.observe_board(elapsed)
-        samples = [replace(s, captured_at=now - age) for s, age in zip(samples, (.81, .25))]
+        samples = [replace(s, captured_at=now - age) for s, age in zip(samples, (0.81, 0.25))]
     if problem == "stale":
         samples = [replace(s, captured_at=now - 2.9) for s in samples]
         board = replace(board, seconds=36)
 
+    reads = 0
+
     async def peek(*args):
+        nonlocal reads
+        reads += 1
         game.current = frame(29 if problem == "shift" else 72)
+        if problem in ("settles", "still_moving", "account_on_reread"):
+            if reads == 1 or problem == "still_moving":
+                return grid[164:], grid[163:444]
+            if problem == "account_on_reread":
+                return None
         session.bid_timing.step = 14
         return (grid[164:], grid[163:444] if problem == "conflict" else grid[164:])
 
     async def read(*, scene):
         assert scene == "board"
         new = replace(board, seconds=20)
-        game.current = frame(8 if problem in ("reset", "conflict", "shift") else 72)
+        game.current = frame(8 if problem in ("reset", "conflict", "shift", "still_moving") else 72)
         session.bid_grids = top if thumb(game.current)[0] == 8 else (grid[164:],) * 2
         if problem == "round":
             new = replace(new, round_no=3)
@@ -132,13 +144,17 @@ async def test_scroll_only_uses_verified_extensions(problem, monkeypatch):
     session.read = read
     assert thumb(game.current) == (8, 117)
     result = await inspect_bid(session, board, samples)
+    if problem in ("settles", "still_moving", "account_on_reread"):
+        assert reads == 2
+    elif problem == "conflict":
+        assert reads == 1
     if problem in ("late", "slow", "short", "post_tool", "nas", "lag", "stale"):
         game.scroll.assert_not_awaited()
         assert result == (board, samples)
-    elif problem in ("reset", "round"):
+    elif problem in ("reset", "round", "account_on_reread"):
         assert result is None
     else:
-        fallback = problem in ("conflict", "shift")
+        fallback = problem in ("conflict", "shift", "still_moving")
         assert [r.args[0] for r in game.scroll.await_args_list] == (
             [1320, -1440] if fallback else [1320]
         )
@@ -148,7 +164,7 @@ async def test_scroll_only_uses_verified_extensions(problem, monkeypatch):
         if problem in ("fast_tool", "recovered_tool"):
             assert visible_red(pair) == 1 and not confirmed_targets(pair, view.estimate)
             assert session.log.rounds[2]["scanned_rows"] == 15
-        elif problem:
+        elif problem and problem != "settles":
             assert not confirmed_targets(pair, view.estimate)
         else:
             assert visible_red(pair) == 1 and confirmed_targets(pair, view.estimate) == (
@@ -157,7 +173,8 @@ async def test_scroll_only_uses_verified_extensions(problem, monkeypatch):
             assert session.log.rounds[2]["scanned_rows"] == 15
 
 
-async def test_recheck_buttons_at_bottom_after_three_verified_scrolls(monkeypatch):
+@pytest.mark.parametrize("scenario", ["normal", "partial", "sharper", "one_clear", "split"])
+async def test_recheck_bottom_controls_uses_only_verified_cells(monkeypatch, scenario):
     from cloud_nte.game.modules.auction import scan
     from tests.test_auction_live import hit
 
@@ -184,17 +201,36 @@ async def test_recheck_buttons_at_bottom_after_three_verified_scrolls(monkeypatc
     now = time.monotonic()
     pair = [Sample(i, now - 0.1 * (2 - i), str(i), [], seat_no=2) for i in (1, 2)]
     windows = iter([(72, 164), (136, 328), (162, 393)])
+    partial = scenario == "partial"
+    tail = grid[-281:].copy()
+    if partial:
+        # A stationary, mostly empty window has no usable overlap.
+        # Its extra heart must not be counted as verified evidence.
+        tail[:] = 12
+        tail[::28, :] = 36
+        tail[:, ::28] = 36
+        tail[168:200, 167:198] = heart[64:96]
 
     async def peek(*args):
         y, offset = next(windows)
         game.current = frame(y)
-        game.current.pixels[106:387, 657:939] = grid[offset : offset + 281]
-        return (grid[offset : offset + 281],) * 2
+        window = tail if y == 162 else grid[offset : offset + 281]
+        game.current.pixels[106:387, 657:939] = window
+        if scenario in ("sharper", "one_clear", "split") and offset in (164, 328):
+            # Same heart in the overlap. The earlier frame is below the
+            # template threshold and the stitch discards the later copy.
+            soft = window.copy()
+            soft[336 - offset : 368 - offset, 251:282] = cv2.GaussianBlur(heart[64:96], (9, 9), 1.4)
+            if offset == 164:
+                return (soft, window) if scenario == "split" else (soft, soft)
+            if scenario != "sharper":
+                return window, soft
+        return (window,) * 2
 
     async def capture(*, fresh):
         assert fresh and thumb(game.current)[0] == 162
         f = frame(162)
-        f.pixels[106:387, 657:939] = grid[-281:]
+        f.pixels[106:387, 657:939] = tail
         f.video_frames = game.frame.await_count + 2
         f.captured_at, f.data = time.monotonic(), bytes([f.video_frames])
         game.current = f
@@ -212,8 +248,18 @@ async def test_recheck_buttons_at_bottom_after_three_verified_scrolls(monkeypatc
     view, verified = await inspect_bid(session, board, pair)
     assert view.seconds == 26 and verified[-1].video_frames == 4
     assert [v.args[0] for v in game.scroll.await_args_list] == [1320] * 3
-    assert confirmed_targets(verified, view.estimate) == ("永恒之心",)
-    assert session.log.rounds[2] == {"scanned_rows": 24, "in_place": True}
+    expected = () if scenario in ("one_clear", "split") else ("永恒之心",)
+    assert confirmed_targets(verified, view.estimate) == expected
+    recovered = [
+        c.kwargs["cells"]
+        for c in session.log.write.call_args_list
+        if c.args[0] == "bid_overlap_target"
+    ]
+    assert recovered == ([[("永恒之心", 9, 12)]] if scenario == "sharper" else [])
+    assert session.log.rounds[2] == {"scanned_rows": 21 if partial else 24, "in_place": True}
+    if expected:
+        assert all(s.icons == (("永恒之心", 9, 12),) for s in verified)
+    assert session.bid_scroll == 3
     session.read.assert_not_awaited()
 
 

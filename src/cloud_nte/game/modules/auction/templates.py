@@ -40,7 +40,7 @@ def target_templates():
     return result
 
 
-def target_icons(grid):
+def target_icons(grid, *, offset_y=0):
     """Ignore tile borders. Keep positions so adjacent frames must agree on the icon."""
     if grid is None or not target_templates():
         return ()
@@ -49,15 +49,18 @@ def target_icons(grid):
     gray = cv2.cvtColor(grid, cv2.COLOR_BGR2GRAY)
     matches = []
     # Bidding, settlement and warehouse grids extend only at verified seams.
-    rows = round(grid.shape[0] / 28.2)
+    rows = round((offset_y + grid.shape[0]) / 28.2)
     columns = round(grid.shape[1] / 28.2)
     for name, icon in target_templates().items():
         if min(gray.shape) < icon.shape[0]:
             continue
         scores = cv2.matchTemplate(gray, icon, cv2.TM_CCOEFF_NORMED)
         for row in range(rows + 1 - TARGETS[name][1]):
+            y = round(row * 28.2) + 4 - offset_y
+            if y < 1 or y >= scores.shape[0]:
+                continue
             for col in range(columns + 1 - TARGETS[name][1]):
-                x, y = round(col * 28.2) + 4, round(row * 28.2) + 4
+                x = round(col * 28.2) + 4
                 neighborhood = scores[y - 1 : y + 2, x - 1 : x + 2]
                 if neighborhood.size and neighborhood.max() >= 0.94:
                     matches.append((name, col, row))

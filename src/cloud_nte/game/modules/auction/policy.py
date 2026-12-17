@@ -5,7 +5,7 @@ from dataclasses import dataclass
 from cloud_nte.game.modules.auction.config import HALLS, LIVE_MODES, MAX_AMOUNT, AuctionConfig
 from cloud_nte.game.modules.auction.rules import MULTIPLIERS, winning_threshold
 from cloud_nte.game.modules.auction.strategy import Funds, sea_price
-from cloud_nte.game.modules.auction.templates import priced_targets
+from cloud_nte.game.modules.auction.templates import TARGETS, priced_targets
 
 
 @dataclass(frozen=True)
@@ -60,7 +60,7 @@ def ruleset_for(settings):
         return "fixed-2"
     if settings.hall == "真珠场":
         if settings.red_scout:
-            return "pearl-14"
+            return "pearl-15"
         return "pearl-8" if settings.mode == "red" else "pearl-7"
     return "coral-4"
 
@@ -304,14 +304,26 @@ def fixed_offer(
         or any((t.get("estimate") or 0) >= 1_000_000 for t in previous)
         or (settings.helper == "哈尼娅" and (rd >= 2 or reds or estimate >= 500_000))
     )
-    # Fade the hidden value more slowly than the observed estimate rises.
+    rival = previous_rival(history, board.field, rd)
+    dark = board.field == "天黑了"
+    last = previous[-1] if previous and previous[-1].get("round_no") == rd - 1 else {}
+    # When behind on a confirmed heart, fade the allowance for the rest of
+    # the lot against its own estimate. The heart itself is still counted once.
+    chase_heart = (
+        settings.red_scout
+        and known == {"永恒之心"}
+        and settings.heart_bonus is None
+        and 2 <= rd <= 5
+        and (last.get("bid") or 0) > 0
+        and (last.get("rank") in (2, 3, 4) if dark else (rival or 0) > last["bid"])
+    )
+    revealed = estimate - TARGETS["永恒之心"][2] if chase_heart else estimate
     margin = HALL_MARGIN[settings.hall]
     span = 1_500_000 if pearl else 600_000
-    remaining = min(span, max(0, 1_000_000 + span - estimate))
+    remaining = min(span, max(0, 1_000_000 + span - revealed))
     depth = min(10, (reds or 0) + (gold or 0)) * 50_000
     value = max(estimate, depth) + margin * remaining // span
     board_value = value
-    rival = previous_rival(history, board.field, rd)
     # Require repeated thin observations. Missing colour counts are not zero.
     thin = (
         settings.red_scout
@@ -349,7 +361,6 @@ def fixed_offer(
             if inferred > value:
                 value = inferred
                 decisive = True
-    dark = board.field == "天黑了"
     raise_pct = risk.raises[min(rd, 5) - 1]
     costs = HALLS[settings.hall].entry_fee + instruments
     available = min(MAX_AMOUNT, spendable(settings, board.assets, spent))
@@ -399,8 +410,8 @@ def fixed_offer(
             bid = max(bid, hold)
         return Offer(bid, ceiling, value, "试探防守", rival)
 
-    if dark and previous and previous[-1].get("round_no") == rd - 1:
-        rank = previous[-1].get("rank")
+    if dark and last:
+        rank = last.get("rank")
         if (rank in (3, 4) and (known or large)) or (
             settings.red_scout and rank == 2 and "碧波天垂" in known
         ):
@@ -449,7 +460,8 @@ def fixed_offer(
             amount, reason = hold, "防绝杀留场"
     if settings.red_scout and known:
         # A high rival offer should not reduce a verified target to a defensive bid.
-        amount, reason = ceiling, "已确认目标，按上限争取"
+        amount = ceiling
+        reason = "永恒之心落后，按其余藏品估值追价" if chase_heart else "已确认目标，按上限争取"
     elif weak:
         reason = "弱盘限价 · " + reason
     bid = price_with_tail(amount, ceiling, rd, dark)

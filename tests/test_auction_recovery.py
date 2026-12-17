@@ -269,6 +269,34 @@ async def test_reconsider_instrument_once_after_first_round_intel(tmp_path, monk
     session.game.tap.assert_not_awaited()
 
 
+@pytest.mark.parametrize("seconds,ready", [(38, True), (35, False)])
+async def test_second_scout_rechecks_zero_red_after_assistant_reveal(tmp_path, monkeypatch, seconds, ready):
+    from dataclasses import replace
+
+    from cloud_nte.game.modules.auction.vision import Sample, Screen
+
+    session = supervised_session(tmp_path)
+    session.settings = AuctionConfig(mode="red", red_scout=True)
+    session.available = {"超级品鉴仪器"}
+    session.consumed = ["超级鉴定仪器"]
+    session.log.rounds = {1: dict(bid=570000, verified=True), 2: {}}
+    board = Screen("bidding", "", round_no=2, seconds=47, assets=3000000, estimate=160000)
+    updated = replace(board, seconds=seconds, estimate=210000)
+    now = time.monotonic()
+    pair = [Sample(i, now - (3 - i) * 0.3, str(i), [], red_origins=()) for i in (1, 2)]
+    fresh = [replace(s, video_frames=s.video_frames + 2, red_origins=((0, 2),)) for s in pair]
+    session.wait_for_intel = AsyncMock(return_value=(updated, fresh))
+    used = AsyncMock(return_value=None)
+    monkeypatch.setattr(live, "use_tool", used)
+    monkeypatch.setattr(live, "inspect_bid", AsyncMock(return_value=None))
+    await session.play(1, board, pair, board.assets)
+    if ready:
+        used.assert_awaited_once_with(session, 1, updated, fresh, "超级品鉴仪器")
+    else:
+        used.assert_not_awaited()
+    session.game.tap.assert_not_awaited()
+
+
 @pytest.mark.parametrize("resumed", [True, False])
 async def test_settlement_bounds_frozen_pairs_and_never_replays_input(
     tmp_path, monkeypatch, resumed
