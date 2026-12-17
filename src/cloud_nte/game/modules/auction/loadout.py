@@ -479,12 +479,18 @@ async def use_tool(session, index, board, pair, name):
         # the list before requiring one and only one selected row on both frames.
         await session.controls.leave_card()
         _, panel = await session.read(scene="instrument")
-    if (
-        row is None
-        or tool_choice(panel, board, name) != row
-        or not all(s.tool_row == row for s in panel)
-        or time.monotonic() + reserve + (13 if time.monotonic() - started > 8 else 10) >= deadline
-    ):
+    selected = (
+        row is not None
+        and tool_choice(panel, board, name) == row
+        and all(s.tool_row == row for s in panel)
+    )
+    now = time.monotonic()
+    # The list has already been read. Reserve only the remaining effect
+    # time here, in addition to the full measured keypad allowance.
+    effect = 9 if timing and len(timing.tools) >= 2 else 10
+    if now - started > 8:
+        effect = 13
+    if not selected or now + reserve + effect >= deadline:
         # A transition may lose an anchor on just one frame. Re-read the
         # list to close it, never to spend or change the selection.
         if not _same_list(panel, board) and time.monotonic() + reserve + 5 < deadline:
@@ -495,7 +501,12 @@ async def use_tool(session, index, board, pair, name):
         if not _same_list(panel, board) or time.monotonic() + 17 >= deadline:
             session.report("未核实仪器列表与回合，未使用仪器，停止本局输入")
             return None
-        session.report("仪器核验时间不足，保留仪器，关闭列表后核对报价")
+        reason = (
+            f"仪器核验时间不足，余 {deadline - now:.1f} 秒，需要 {reserve + effect:.1f} 秒"
+            if selected
+            else "仪器选中行未核实"
+        )
+        session.report(f"{reason}，保留仪器，关闭列表后核对报价")
         await session.controls.tap(
             347 / 960, 79 / 540, settle=0.6, deliberate=True, deadline=deadline - 16
         )

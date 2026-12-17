@@ -1137,6 +1137,11 @@ def test_second_instrument_requires_verified_first_use_and_bid(tmp_path, problem
     assert s.timed_tool(board, pair, 0 if problem == "no_red" else 1) == (
         None if problem else "超级品鉴仪器"
     )
+    s.log.rounds[1].update(visible_red=2, scanned_rows=25)
+    assert s.timed_tool(board, pair, 0) == ("超级品鉴仪器" if problem in ("", "no_red") else None)
+    assert s.timed_tool(board, pair, None) is None
+    s.log.rounds[1].pop("scanned_rows")
+    assert s.timed_tool(board, pair, 0) is None
 
 
 @pytest.mark.parametrize("rd,instrument", [(1, "超级鉴定仪器"), (2, "超级品鉴仪器")])

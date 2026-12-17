@@ -118,6 +118,7 @@ def pearl(
     field="标准对局",
     targets=(),
     instruments=0,
+    scanned_rows=None,
     venue="真珠场",
     **limits,
 ):
@@ -131,6 +132,7 @@ def pearl(
         reds=reds,
         gold=gold,
         instruments=instruments,
+        scanned_rows=scanned_rows,
         targets=targets,
     )
 
@@ -141,7 +143,7 @@ def previous(rd, rival, **extra):
 
 @pytest.mark.parametrize("mode,base,coral", [("profit", 450000, 180000), ("red", 600000, 220000)])
 def test_opening_defense_ignores_previous_prices(mode, base, coral):
-    assert ruleset_for(AuctionConfig(mode=mode)) == "pearl-17"
+    assert ruleset_for(AuctionConfig(mode=mode)) == ("pearl-18" if mode == "red" else "pearl-17")
     assert ruleset_for(paid(mode=mode)) == "coral-5"
     options = dict(mode=mode, assistant="小吱")
     assert pearl(**options).amount == base - 20000
@@ -218,7 +220,8 @@ def test_compensation_and_visibility_do_not_replace_evidence():
 @pytest.mark.parametrize("mode,scout", [("profit", False), ("red", False), ("red", True)])
 @pytest.mark.parametrize("field", ["标准对局", "天黑了", "金色加倍", "福利多多"])
 @pytest.mark.parametrize("rd", [2, 3, 4, 5])
-def test_ordinary_offer_ignores_all_rival_prices_and_ranks(mode, scout, field, rd):
+@pytest.mark.parametrize("rows", [None, 15, 21, 25])
+def test_ordinary_offer_ignores_all_rival_prices_and_ranks(mode, scout, field, rd, rows):
     for estimate, reds, gold in [
         (100_259, 1, 0),
         (202_628, 0, 5),
@@ -234,6 +237,7 @@ def test_ordinary_offer_ignores_all_rival_prices_and_ranks(mode, scout, field, r
                 estimate=estimate - 100,
                 visible_red=reds,
                 visible_gold=gold,
+                scanned_rows=rows,
                 bid=900_000,
             )
             for n in range(1, rd)
@@ -247,6 +251,7 @@ def test_ordinary_offer_ignores_all_rival_prices_and_ranks(mode, scout, field, r
             reds=reds,
             gold=gold,
             history=turns,
+            scanned_rows=rows,
             instruments=10000,
         )
         expected = pearl(**opts)
@@ -368,7 +373,7 @@ def test_red_scout_requires_compatible_explicit_settings(override):
 
 @pytest.mark.parametrize("name,value", [("永恒之心", 1_314_520), ("碧波天垂", 11_235_813)])
 def test_red_scout_stays_within_original_budget_and_needs_a_verified_item(name, value):
-    assert ruleset_for(AuctionConfig(mode="red", red_scout=True)) == "pearl-17"
+    assert ruleset_for(AuctionConfig(mode="red", red_scout=True)) == "pearl-18"
     opts = dict(rd=2, mode="red", reds=2, estimate=value, history=[previous(2, value // 3)])
     assert pearl(**opts, red_scout=True) == pearl(**opts)
     ordinary = pearl(**opts, targets=[name])
@@ -1382,6 +1387,96 @@ async def test_paid_preview_waits_only_before_reservation(tmp_path, monkeypatch,
     clicks = [c.args for c in game.tap.await_args_list]
     assert clicks.count((0.86, 0.92)) == 1
     assert clicks.count((0.6, 0.66)) == int(counts[-1] == 60)
+
+
+def test_partial_scroll_must_repeat_and_never_overrules_a_deeper_read():
+    prior = previous(3, 0, estimate=309_075, visible_red=1, scanned_rows=15)
+    opts = dict(rd=3, mode="red", estimate=315_539, reds=1, gold=3)
+    old = pearl(**opts, history=[prior])
+    now = pearl(**opts, scanned_rows=16, history=[prior])
+    assert now.value == old.value - 180_000 and now.amount < old.amount
+    first = previous(2, 0, estimate=296_545, visible_red=1, scanned_rows=21)
+    assert pearl(**opts, scanned_rows=16, history=[first, prior]) == old
+    assert pearl(**opts, scanned_rows=16, history=[dict(prior, scanned_rows=None)]) == old
+    unverified = [dict(prior, verified=False)]
+    assert pearl(**opts, scanned_rows=16, history=unverified) == pearl(**opts, history=unverified)
+    strong = dict(opts, estimate=1_000_000)
+    assert pearl(**strong, scanned_rows=16, history=[prior]) == pearl(**strong, history=[prior])
+
+
+@pytest.mark.parametrize(
+    "rows,reds,gold,bonus",
+    [(21, 3, 5, 200_000), (21, 3, 4, 0), (25, 2, 7, 200_000), (25, 1, 7, 0)],
+)
+def test_supported_red_lot_has_a_single_allowance(rows, reds, gold, bonus):
+    prior = previous(2, 8_000_000, estimate=430_000, visible_red=2, scanned_rows=21)
+    opts = dict(rd=2, mode="red", history=[prior], estimate=600_000, reds=reds, gold=gold)
+    base = pearl(**opts)
+    priced = pearl(**opts, scanned_rows=rows)
+    assert priced.value == base.value + bonus
+    assert priced.rival is None and priced.target is None
+    assert pearl(**opts, scanned_rows=rows, spend_limit=500_000).ceiling == 480_000
+    many = dict(opts, history=[dict(prior, visible_red=6)], reds=6, gold=4)
+    assert pearl(**many, scanned_rows=25).value == pearl(**many).value == 1_600_000
+    assert pearl(**dict(many, gold=8), scanned_rows=25).value == 1_700_000
+    assert pearl(**dict(many, gold=12), scanned_rows=25).value == 1_750_000
+
+
+def test_late_stalled_red_premium_fades_without_raising_the_small_lot_discount():
+    prior = previous(5, 1, estimate=662_000, visible_red=5, scanned_rows=21)
+    opts = dict(rd=5, mode="red", history=[prior], estimate=717_000, reds=6, gold=2)
+    assert pearl(**opts, scanned_rows=21).value == pearl(**opts).value
+    opts.update(reds=5)
+    assert pearl(**opts, scanned_rows=21).value == 1_417_000
+    assert pearl(**opts).value == 1_617_000
+    assert pearl(**dict(opts, estimate=1_000_000), scanned_rows=21).value == 1_900_000
+
+
+@pytest.mark.parametrize("rows", [15, 25])
+def test_scan_adjustment_is_exclusive_to_ordinary_pearl_red_lots(rows):
+    prior = previous(4, 9_000_000, estimate=665_000, visible_red=4, scanned_rows=rows)
+    opts = dict(rd=4, mode="red", history=[prior], estimate=710_000, reds=4, gold=5)
+    for extra in (
+        dict(mode="profit"),
+        dict(venue="珊瑚场"),
+        dict(estimate=1_350_000, targets=["永恒之心"]),
+        dict(estimate=11_700_000, targets=["碧波天垂"]),
+        dict(reds=None),
+        dict(gold=None),
+    ):
+        args = {**opts, **extra}
+        assert pearl(**args, scanned_rows=rows) == pearl(**args)
+
+
+def test_named_wave_bidding_preserves_explicit_bonus_and_actual_funds():
+    prior = previous(3, 0, bid=9_170_000, rank=2)
+    params = dict(
+        rd=3,
+        mode="red",
+        red_scout=True,
+        field="天黑了",
+        estimate=11_730_267,
+        targets=["碧波天垂"],
+        instruments=10_000,
+        history=[prior],
+    )
+    confirmed = pearl(**params)
+    assert confirmed.ceiling == 11_730_267 * 95 // 100 - 30_000
+    assert confirmed.amount == 11_110_000
+    for updates in (dict(verified=False), dict(rank=1), dict(rank=None), dict(bid=0)):
+        assert pearl(**dict(params, history=[dict(prior, **updates)])).ceiling < confirmed.ceiling
+    standard = dict(params, field="标准对局")
+    for rival in (9_170_001, 50_000_000):
+        prev = previous(3, rival, bid=9_170_000)
+        assert pearl(**dict(standard, history=[prev])).ceiling == confirmed.ceiling
+    assert (
+        pearl(**dict(standard, history=[dict(prior, rivals={"1": 99_000_000})])).ceiling
+        < confirmed.ceiling
+    )
+    assert pearl(**params, wave_bonus=0).ceiling < confirmed.ceiling
+    assert pearl(**params, balance_floor=30_824_254).amount == 9_170_000
+    assert pearl(**dict(params, targets=[])).ceiling < confirmed.ceiling
+    assert pearl(**dict(params, estimate=10_999_999)).ceiling < confirmed.ceiling
 
 
 @pytest.mark.parametrize("after", [990_000, 1_200_000])

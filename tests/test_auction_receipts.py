@@ -774,6 +774,49 @@ async def test_instrument_hover_must_clear_before_use(problem):
     assert session.consumed == ([] if problem else [name])
 
 
+@pytest.mark.parametrize(
+    "remaining,warm,use", [(28.55, True, True), (28, True, False), (28.55, False, False)]
+)
+async def test_selected_tool_keeps_slowest_keypad_budget(remaining, warm, use):
+    from cloud_nte.game.modules.auction.loadout import use_tool
+    from cloud_nte.game.modules.auction.scan import BidTiming
+
+    name = "超级鉴定仪器"
+    timing = BidTiming(submit=14.05)
+    for _ in range(4):
+        timing.observe_board(1.0)
+    if warm:
+        timing.tools.extend([10.5, 11.2])
+    panel = Screen("bidding", "", round_no=1, assets=1_200_000, seconds=40)
+    hits = [
+        *board(),
+        hit("仪器列表", 0.07, 0.151),
+        hit("使用", 0.20, 0.89),
+        hit(name, 0.16, 338 / 540),
+    ]
+    session = SimpleNamespace(
+        controls=AsyncMock(),
+        book=Mock(),
+        log=Mock(rounds={}),
+        available={name},
+        consumed=[],
+        pending_tool=None,
+        report=Mock(),
+        bid_timing=timing,
+        read=AsyncMock(
+            side_effect=[
+                (None, samples(hits, tool_row=3)),
+                (replace(panel, seconds=21), samples([hit(name, 0.45, 0.54)])),
+            ]
+        ),
+    )
+    origin = replace(samples(board())[0], captured_at=time.monotonic() - 40 + remaining)
+    await use_tool(session, 1, panel, (origin, origin), name)
+    assert session.controls.button.await_count == 1 + int(use)
+    assert session.book.action.call_count == int(use)
+    assert session.consumed == ([name] if use else [])
+
+
 @pytest.mark.parametrize("case", ["open", "miss", "short", "same", "round", "wallet", "seat"])
 async def test_missed_instrument_opening_uses_the_live_board_at_most_once(case):
     from cloud_nte.game.modules.auction.loadout import use_tool

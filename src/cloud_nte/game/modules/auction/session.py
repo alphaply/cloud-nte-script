@@ -572,6 +572,10 @@ class AuctionSession:
             first = self.log.rounds.get(1, {})
             if not first.get("verified") or not first.get("bid") or first.get("targets"):
                 return None
+            # Round two starts at the top. A verified red lower down can
+            # justify scouting, but never add it to the new round's count.
+            if reds == 0 and first.get("scanned_rows") and first.get("visible_red"):
+                reds = first["visible_red"]
         tool = choose_tool(self.settings, board, reds, self.available, consumed=self.consumed)
         if tool:
             now = time.monotonic()
@@ -616,6 +620,8 @@ class AuctionSession:
                 tool = self.timed_tool(board, pair, reds)
             if tool:
                 if self.settings.red_scout:
+                    if board.round_no == 2 and reds == 0:
+                        self.report("第 2 轮 · 首屏未见红品，依据首轮滚动结果选择品鉴仪")
                     self.log.rounds[board.round_no].update(
                         before_tool_red=reds, before_tool_estimate=board.estimate
                     )
@@ -664,6 +670,7 @@ class AuctionSession:
                     reds=reds,
                     gold=gold,
                     targets=targets,
+                    scanned_rows=turn.get("scanned_rows"),
                     history=bids,
                     instruments=instrument_cost,
                     starting=starting,
@@ -835,7 +842,12 @@ class AuctionSession:
                 }
             )
             if self.paid:
-                bids[-1].update(visible_red=reds, visible_gold=gold, targets=targets)
+                bids[-1].update(
+                    visible_red=reds,
+                    visible_gold=gold,
+                    targets=targets,
+                    scanned_rows=turn.get("scanned_rows"),
+                )
             self.report(f"已发送 {price:,}，等待本方席位揭价{detail}", committed=price)
             follow = await self.next_board(board, bids[-1], deadline)
             timing["wait"] = round(1000 * (time.monotonic() - sent_at))

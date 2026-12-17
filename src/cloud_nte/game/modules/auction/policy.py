@@ -55,7 +55,9 @@ HALL_MARGIN = {"珊瑚场": 280_000, "真珠场": 700_000}
 def ruleset_for(settings):
     if settings.mode not in LIVE_MODES:
         return "fixed-2"
-    return "pearl-17" if settings.hall == "真珠场" else "coral-5"
+    if settings.hall == "真珠场":
+        return "pearl-18" if settings.mode == "red" else "pearl-17"
+    return "coral-5"
 
 
 def stop_reason(
@@ -179,8 +181,43 @@ def _pearl_margin(mode, board, last, reds, gold):
     return min(margin, max(board.estimate, support)), flat and board.estimate < 500_000
 
 
+def _red_scan_margin(board, previous, rows, reds, gold, margin):
+    # Stitched rows measure confirmed coverage, not the warehouse capacity.
+    # A single failed overlap cannot establish that the lot is small.
+    prior = max((t.get("scanned_rows") or 0 for t in previous), default=0)
+    depth = max(prior, rows)
+    fade = max(0, 1_000_000 - board.estimate)
+    if prior and depth <= 16 and fade:
+        return margin - min(180_000, fade), "两次读盘均不超过 16 行，收紧估值"
+    if (depth >= 21 and reds >= 3 and gold >= 5) or (depth >= 23 and reds >= 2):
+        # The base count stops at ten. Value only the next five colours here.
+        extra = min(5, max(0, reds + gold - 10))
+        return max(900_000 + extra * 50_000, margin), "已核实多行且多红，按盘面争取"
+    last = previous[-1]
+    if (
+        board.round_no >= 4
+        and margin > 700_000
+        and fade
+        and last.get("estimate") is not None
+        and 0 <= board.estimate - last["estimate"] < 100_000
+        and reds <= (last.get("visible_red") or 0)
+    ):
+        return margin - min(margin - 700_000, fade), "未增红且估价趋稳，收回额外加价"
+    return margin, None
+
+
 def fixed_offer(
-    settings, board, *, starting, spent, history, reds, gold, instruments=0, targets=()
+    settings,
+    board,
+    *,
+    starting,
+    spent,
+    history,
+    reds,
+    gold,
+    instruments=0,
+    targets=(),
+    scanned_rows=None,
 ):
     """Use only paired observations and verified earlier turns of this lot."""
     rd, estimate = board.round_no, board.estimate
@@ -218,21 +255,27 @@ def fixed_offer(
     rival = previous_rival(history, board.field, rd) if known or rd == 6 else None
     dark = board.field == "天黑了"
     last = previous[-1] if previous and previous[-1].get("round_no") == rd - 1 else {}
-    # When behind on a confirmed heart, fade the allowance for the rest of
-    # the lot against its own estimate. The heart itself is still counted once.
-    chase_heart = (
+    behind = (
         settings.red_scout
-        and known == {"永恒之心"}
-        and settings.heart_bonus is None
+        and bool(known)
         and 2 <= rd <= 5
         and (last.get("bid") or 0) > 0
         and (last.get("rank") in (2, 3, 4) if dark else (rival or 0) > last["bid"])
     )
+    # Fade the allowance for the rest of a confirmed heart lot against its
+    # own estimate. The heart itself is still counted once.
+    chase_heart = behind and known == {"永恒之心"} and settings.heart_bonus is None
+    chase_wave = behind and known == {"碧波天垂"} and settings.wave_bonus is None
     revealed = estimate - TARGETS["永恒之心"][2] if chase_heart else estimate
     margin = HALL_MARGIN[settings.hall]
     flat = False
+    scan_reason = None
     if pearl and not known and 2 <= rd <= 5:
         margin, flat = _pearl_margin(settings.mode, board, last, reds, gold)
+        if settings.mode == "red" and scanned_rows and last and None not in (reds, gold):
+            margin, scan_reason = _red_scan_margin(
+                board, previous, scanned_rows, reds, gold, margin
+            )
     span = 1_500_000 if pearl else 600_000
     remaining = min(span, max(0, 1_000_000 + span - revealed))
     depth = min(10, (reds or 0) + (gold or 0)) * 50_000
@@ -269,6 +312,10 @@ def fixed_offer(
         weighted = max(weighted, band * 1_000_000 * risk.ratios[band - 1])
     gross = weighted * (100 + raise_pct) * discount // 1_000_000
     cap = max(0, gross + bonus - costs)
+    # The ordinary high-value discount would undershoot a confirmed wave.
+    # Retain 5% of the revealed value before any wallet limits.
+    if chase_wave:
+        cap = max(cap, estimate * 95 // 100 - costs)
     ceiling = min(available, cap)
     if rd == 6:
         own = history[-1].get("bid") if history else None
@@ -284,6 +331,8 @@ def fixed_offer(
         amount, reason = ceiling, "已确认目标，按上限争取"
         if chase_heart:
             reason = "永恒之心落后，按其余藏品估值追价"
+        elif chase_wave:
+            reason = "碧波天垂落后，按已揭价值争取"
         elif not settings.red_scout and target and target <= ceiling:
             amount = max(target, ceiling * (90 if rd < 4 else 96) // 100)
             reason = "已确认目标，争取本轮落槌"
@@ -306,4 +355,4 @@ def fixed_offer(
         else:
             pct = 92 if rd < 4 else 96 if rd == 4 else 100
     amount = min(ceiling, cap * pct // 100)
-    return Offer(price_with_tail(amount, ceiling, rd, dark), ceiling, value, reason)
+    return Offer(price_with_tail(amount, ceiling, rd, dark), ceiling, value, scan_reason or reason)

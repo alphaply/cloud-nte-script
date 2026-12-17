@@ -260,6 +260,9 @@ function toggleLimit(key: LimitKey, value: number | null) {
           <label>仪器<NSelect v-model:value="config.instruments" :options="tools" /></label>
         </div>
         <template v-if="paid">
+          <p v-if="config.mode === 'red' && config.venue !== '珊瑚场'">
+            反复只读到前 16 行且估价偏低时减少加价。核实更多行并见到多件红品时提高竞争力。普通仓不跟随对手出价。
+          </p>
           <label>竞拍强度
             <NRadioGroup
               :value="config.bid_aggressiveness ?? 'standard'"
@@ -294,8 +297,8 @@ function toggleLimit(key: LimitKey, value: number | null) {
           二轮品鉴 · 确认目标后按上限出价
         </NCheckbox>
         <p v-if="canScout && config.red_scout">
-          首轮鉴定和报价已核实，次轮见红、估价低于百万且时间充足时再用超级品鉴仪器，额外消耗 10,000。
-          连续两轮至少 4 红时增加估值，低估价停滞且红数未增加时收紧报价。确认永恒之心或碧波天垂后按预算上限争取，暗场已确认碧波且落后时提高加价，可能买贵。
+          首轮鉴定和报价已核实，首轮滚动或次轮首屏见红、次轮估价低于百万且时间充足时，再用超级品鉴仪器，额外消耗 10,000。
+          确认永恒之心或碧波天垂后按预算上限争取。仅确认碧波、落后且未自定义加价时，至少按已揭估价的 95% 计算预算，再扣成本并应用资金限制，可能买贵。
         </p>
         <p v-if="paid && config.instruments !== 'off'">
           适用于已装备的「超级品鉴仪器组」，首轮按需使用一次超级鉴定仪器。{{
