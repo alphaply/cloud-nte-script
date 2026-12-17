@@ -723,8 +723,10 @@ async def test_instrument_click_uses_fresh_frame_but_animation_can_outlive_it(mo
     assert game.tap.await_count == 1
 
 
-@pytest.mark.parametrize("problem", ["", "ambiguous", "wallet", "other_row"])
-async def test_instrument_hover_must_clear_before_use(problem):
+@pytest.mark.parametrize(
+    "problem", ["", "transient", "ambiguous", "wrong", "short", "wallet", "other_row"]
+)
+async def test_instrument_hover_must_clear_before_use(problem, monkeypatch):
     from cloud_nte.game.modules.auction.loadout import use_tool
 
     name = "超级鉴定仪器"
@@ -762,16 +764,29 @@ async def test_instrument_hover_must_clear_before_use(problem):
         picked = 4 if problem == "other_row" else 3
         pair = samples(after, tool_row=picked)
         # Two rows were outlined during the real cursor transition.
+        if problem in ("transient", "short", "wrong") and reads == 2:
+            return None, (replace(pair[0], tool_row=None), pair[1])
+        if problem == "wrong":
+            return None, samples(after, tool_row=1)
         if not session.controls.leave_card.await_count or problem == "ambiguous":
             return None, (pair[0], replace(pair[1], tool_row=None))
         return None, pair
 
     session.read = read
+    if problem == "short":
+        # Enough time to select, too little to spend another pair on a fade.
+        now = origin.captured_at
+        monkeypatch.setattr(time, "monotonic", lambda: now + (9 if reads >= 2 else 0))
     await use_tool(session, 1, panel, (origin, origin), name)
     session.controls.leave_card.assert_awaited_once()
-    assert session.controls.button.await_count == (1 if problem else 2)
-    assert session.book.action.call_count == (0 if problem else 1)
-    assert session.consumed == ([] if problem else [name])
+    use = problem in ("", "transient")
+    assert session.controls.button.await_count == 1 + int(use)
+    assert session.book.action.call_count == int(use)
+    assert session.consumed == ([name] if use else [])
+    if problem in ("transient", "wrong", "ambiguous"):
+        assert reads == 3
+    if problem in ("other_row", "short"):
+        assert reads == 2
 
 
 @pytest.mark.parametrize(

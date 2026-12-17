@@ -479,6 +479,15 @@ async def use_tool(session, index, board, pair, name):
         # the list before requiring one and only one selected row on both frames.
         await session.controls.leave_card()
         _, panel = await session.read(scene="instrument")
+        # The former outline can fade between the two captures. Read once
+        # more before reserving a use, never click the row again.
+        if (
+            {s.tool_row for s in panel} == {None, row}
+            and tool_choice(panel, board, name) == row
+            and time.monotonic() + reserve + 12 < deadline
+        ):
+            session.report("仪器选中边框尚未稳定，原位复读一次")
+            _, panel = await session.read(scene="instrument")
     selected = (
         row is not None
         and tool_choice(panel, board, name) == row
