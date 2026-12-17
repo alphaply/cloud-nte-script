@@ -303,6 +303,10 @@ async def enter_world(ctx: TaskContext, *, allow_cleared_weekly=False, allow_det
         # Read the title button and the central update dialog from one crop.
         # Only look for login overlays when this frame has no entry button.
         hits = await game.texts((.25, .30, .50, .65))
+        # The title button remains visible underneath the maintenance notice.
+        for hit in hits:
+            if hit.score >= .9 and "服务器维护中" in normalized_text(hit.text):
+                raise TaskError("server_maintenance", hit.text)
         update_failed = any(
             hit.score >= .9 and "更新失败" in normalized_text(hit.text) for hit in hits
         )

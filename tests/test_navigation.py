@@ -59,6 +59,16 @@ def navigation(monkeypatch):
                 texts = ["20000/20000"] if ready else []
             elif roi[0] == 1756:
                 texts = ["0%"] if state.loading and state.clicks and not ready else []
+            elif getattr(state, "maintenance_after", None) == state.clicks:
+                return {
+                    "texts": ["服务器维护中，预计11点开启！", "进入游戏"],
+                    "boxes": [
+                        [[270, 180], [690, 180], [690, 220], [270, 220]],
+                        [[420, 590], [540, 590], [540, 630], [420, 630]],
+                    ],
+                    "scores": [0.99, 0.99],
+                    "latency_ms": 1,
+                }
             elif getattr(state, "update_failures", 0) > state.clicks:
                 return {
                     "texts": ["更新失败，请重新尝试", "重试"],
@@ -184,6 +194,17 @@ async def test_known_cloud_update_dialog_retries_then_enters(navigation):
     await tasks.enter_world(ctx)
     assert state.clicks == 2
     assert any("更新失败，已重试" in call.args[0] for call in ctx.log.call_args_list)
+
+
+@pytest.mark.parametrize("clicks", [0, 1])
+async def test_maintenance_notice_takes_priority_over_visible_title(navigation, clicks):
+    state, ctx = navigation
+    state.maintenance_after = clicks
+    with pytest.raises(TaskError) as error:
+        await tasks.enter_world(ctx)
+    assert error.value.code == "server_maintenance"
+    assert "预计11点开启" in error.value.message
+    assert state.clicks == clicks
 
 
 async def test_cloud_update_retries_are_bounded(navigation):
