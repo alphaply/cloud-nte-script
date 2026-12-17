@@ -148,8 +148,7 @@ def metrics(runs):
     }
 
 
-def simulate_live(estimates, ratios, mode):
-    settings = AuctionConfig(mode=mode, assistant="小吱", instruments="off", spend_limit=2_000_000)
+def simulate_live(estimates, ratios, settings):
     history, rounds = [], []
     previous = None
     for rd, estimate in enumerate((*estimates, estimates[-1]), 1):
@@ -194,6 +193,10 @@ def simulate_live(estimates, ratios, mode):
 
 def benchmark():
     report = {}
+    settings = [
+        AuctionConfig(mode=mode, assistant=helper, instruments="off", spend_limit=2_000_000)
+        for mode, helper in (("profit", "小吱"), ("red", "哈尼娅"), ("red", "小吱"))
+    ]
     for label, path in PATHS.items():
         results = {
             policy: [simulate(path, ratios, policy) for ratios in scenarios()]
@@ -204,10 +207,6 @@ def benchmark():
             "synthetic": True,
             "paths": len(delta),
             "policies": {str(p): metrics(runs) for p, runs in results.items()},
-            ruleset_for(AuctionConfig(mode="profit")): {
-                mode: metrics([simulate_live(path, ratios, mode) for ratios in scenarios()])
-                for mode in LIVE_MODES
-            },
             "shadow_vs_90": {
                 "better": sum(d > 0 for d in delta),
                 "equal": delta.count(0),
@@ -216,6 +215,10 @@ def benchmark():
                 "decreasing_opponents": round(mean(delta[2::5])),
             },
         }
+        for config in settings:
+            report[label][ruleset_for(config)] = {
+                config.mode: metrics([simulate_live(path, ratios, config) for ratios in scenarios()])
+            }
     return report
 
 

@@ -7,6 +7,9 @@ describe('即刻落槌模式', () => {
     expect(biddingHelper(original)).toBe('哈尼娅')
     const red = { ...original, assistant: '小吱' }
     expect(xiaozhiRed(red)).toBe(true)
+    expect(strategyDefaults(red).defense_bid).toBe(450000)
+    expect(strategyDefaults(original).defense_bid).toBe(600000)
+    expect(strategyDefaults({ ...red, venue: '珊瑚场' }).defense_bid).toBe(220000)
     expect(auctionSummary(red)).toContain('小吱 · 稳健争红')
     expect(auctionSummary(red)).not.toContain('二轮品鉴')
     expect(auctionSummary(red)).not.toContain('自动补充')

@@ -141,11 +141,12 @@ def previous(rd, rival, **extra):
     return dict(round_no=rd - 1, verified=True, rivals={"1": rival, "3": 0, "4": 1}, **extra)
 
 
-@pytest.mark.parametrize("mode,base,coral", [("profit", 450000, 180000), ("red", 600000, 220000)])
+@pytest.mark.parametrize("mode,base,coral", [("profit", 450000, 180000), ("red", 462000, 220000)])
 def test_opening_defense_ignores_previous_prices(mode, base, coral):
     assert ruleset_for(AuctionConfig(mode=mode)) == ("pearl-18" if mode == "red" else "pearl-17")
     assert ruleset_for(paid(mode=mode)) == "coral-5"
     options = dict(mode=mode, assistant="小吱")
+    # With just 12,000 revealed, 小吱 adds it to the 450,000 base only in red mode.
     assert pearl(**options).amount == base - 20000
     assert pearl(**options, venue="珊瑚场").amount == coral - 5000
     expected = base * 102 // 100 - 20000
@@ -1339,7 +1340,10 @@ def test_hidden_value_and_decisive_price_do_not_drop_at_million(venue, mode):
 def test_target_competition_and_opening_caps():
     assert pearl(mode="red", defense_bid=510_000).amount == 490_000
     assert pearl(mode="red", balance_floor=39_900_000).amount == 100_000
-    assert pearl(2, mode="red", assistant="小吱", history=[previous(2, 1_100_000)]).amount == 592000
+    assert pearl(mode="red").amount == 580_000
+    options = dict(mode="red", assistant="小吱", history=[previous(2, 1_100_000)])
+    assert pearl(2, **options).amount == 451_240
+    assert pearl(2, **options, defense_bid=600_000).amount == 592_000
     for name, estimate, minimum in [
         ("永恒之心", 1_300_000, 2_000_000),
         ("碧波天垂", 12_000_000, 9_000_000),

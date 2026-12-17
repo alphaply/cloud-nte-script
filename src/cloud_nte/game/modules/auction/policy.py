@@ -221,9 +221,12 @@ def _xiaozhi_offer(settings, board, last, reds, gold, rows, reference, costs, av
     lower = min(900_000, reference["lower"]) if reference else prior
     value = shown + (reference["median"] if reference else prior)
     if rd <= 2 and max(shown, last.get("estimate") or 0) < 1_000_000:
-        base = settings.defense_bid or RISKS["red"].defense[0]
-        if settings.defense_bid is None:
-            base = max(base, min(base + shown, 1_100_000, (shown + lower) * 85 // 100))
+        base = settings.defense_bid
+        if base is None:
+            # Before the reveal, don't pay the red premium for a shallow or unread board.
+            profile = "red" if (rows or 0) >= 21 and (reds or 0) >= 1 else "profit"
+            floor = RISKS[profile].defense[0]
+            base = max(floor, min(floor + shown, 1_100_000, (shown + lower) * 85 // 100))
         gross = base * (100 + RISKS["red"].raises[rd - 1]) // 100
         reason = "小吱守到第三轮揭示"
     else:

@@ -143,6 +143,23 @@ def test_ordinary_xiaozhi_has_no_rival_or_rank_input_and_respects_costs(rd, fiel
     assert 0 < limited.amount <= limited.ceiling == 210_000
 
 
+@pytest.mark.parametrize("rd", [1, 2])
+def test_xiaozhi_defends_from_profit_floor_until_a_deep_scan_shows_red(rd):
+    ref = {"count": 12, "median": 1_000_000, "lower": 900_000}
+    factor = 100 if rd == 1 else 102
+    for rows, reds in ((None, 1), (15, 2), (20, 1), (21, 0), (25, None)):
+        assert bid(rd, 100_000, rows=rows, reds=reds, reference=ref).amount == (
+            550_000 * factor // 100 - 30_000
+        )
+    assert bid(rd, 100_000, rows=21, reds=1, reference=ref).amount == (
+        700_000 * factor // 100 - 30_000
+    )
+    for rows in (15, 25):
+        assert bid(rd, 100_000, rows=rows, reds=1, defense_bid=500_000).amount == (
+            500_000 * factor // 100 - 30_000
+        )
+
+
 def test_defend_then_reprice_and_do_not_turn_a_multiplier_into_cash():
     assert bid(1, 650_000).amount > 950_000
     assert bid(2, 650_000, defense_bid=510_000).amount == 490_200

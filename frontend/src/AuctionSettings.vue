@@ -290,7 +290,7 @@ function toggleLimit(key: LimitKey, value: number | null) {
               <NRadioButton value="aggressive">激进（按上限争取）</NRadioButton>
             </NRadioGroup>
           </label>
-          <p v-if="xiaozhiRed(config)">普通仓决胜时，标准档预留 4% 余量，激进档用足估算预算。手填防守参考额会替代前两轮自动防守。</p>
+          <p v-if="xiaozhiRed(config)">前两轮按盘面从 45 万起算，读到至少 21 行且见红时从 60 万起算。手填防守额会替代自动防守。普通仓决胜时，标准档预留 4% 余量，激进档用足估算预算。</p>
           <p v-else>真珠场第 2–4 轮决胜时，估价达到 100 万，或至少 50 万且可见 3 红及以上，激进档可按本轮上限报价，可能买贵。</p>
           <p>金额单位为金贝铢。留空沿用当前预设，切换付费模式保留手填值，切换会场重置防守参考额。</p>
           <div class="option-grid">
