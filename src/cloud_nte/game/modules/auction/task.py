@@ -18,7 +18,7 @@ from cloud_nte.game.modules.auction.evidence import (
     red_corners,
 )
 from cloud_nte.game.modules.auction.ledger import Entry, Ledger, require
-from cloud_nte.game.modules.auction.loadout import TOOLS, selected_tool_row
+from cloud_nte.game.modules.auction.loadout import KIT_ASSETS, TOOLS, kit_info, selected_tool_row
 from cloud_nte.game.modules.auction.sale import filters
 from cloud_nte.game.modules.auction.strategy import Decision, base_price
 from cloud_nte.game.modules.auction.submission import BidIO, Executor, Permission
@@ -44,6 +44,7 @@ from cloud_nte.game.modules.auction.vision import (
     HIGH_BID,
     MONEY_SCORE,
     Sample,
+    _in,
     amount,
     classify,
     classify_pair,
@@ -56,6 +57,16 @@ from cloud_nte.game.modules.auction.vision import (
 from cloud_nte.game.modules.daily.leisure import open_leisure
 from cloud_nte.game.modules.daily.pearls import TITLE
 from cloud_nte.runtime.browser import TaskError
+
+
+def kit_assets_line(frame, vision, hits):
+    """The full-frame detector can miss the entire balance on the kit page."""
+    if any(_in(h, KIT_ASSETS) for h in hits) or not kit_info(hits):
+        return hits
+    text, score = read_crop(frame, vision, (147, 20, 248, 43))
+    if score < 0.94 or amount(text, exact_digits=True) is None:
+        return hits
+    return [*hits, TextHit(text, score, 197.5 / 960, 31.5 / 540, 101 / 960, 23 / 540)]
 
 
 async def read_reward_line(game, frame, hits):
@@ -474,6 +485,8 @@ async def read_pair(game, *, save_trace=False, keypad=False, scene=None, grids=N
                 hits = await asyncio.to_thread(empty_range, frame, hits, game.vision)
         await stop_if_account_in_use(game, hits)
         hits = history_slashes(frame, hits)
+        if getattr(game, "vision", None) and any(h.text == "仪器组合" for h in hits):
+            hits = await asyncio.to_thread(kit_assets_line, frame, game.vision, hits)
         if getattr(game, "vision", None) and any(h.text == "最高出价" for h in hits):
             hits = await asyncio.to_thread(history_numbers, frame, game.vision, hits)
         hits = await read_reward_line(game, frame, hits)

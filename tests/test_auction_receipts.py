@@ -1001,6 +1001,33 @@ def kit(used, assets):
     ]
 
 
+@pytest.mark.parametrize("case", ["missing", "present", "conflict", "low", "short", "other"])
+def test_kit_assets_crop_only_fills_a_missing_line(case):
+    used = ("超级鉴定仪器",)
+    hits = kit(used, 11999979)
+    if case == "conflict":
+        hits[2] = hit("11,999,979", 0.201, 0.06, 0.70)
+    elif case != "present":
+        hits.pop(2)
+    if case == "other":
+        hits.pop(0)
+    vision = Mock()
+    vision.text_line.return_value = (
+        "11,99,979" if case == "short" else "11,999,979",
+        0.91 if case == "low" else 0.98,
+    )
+    actual = task.kit_assets_line(frame(), vision, hits)
+    if case in ("missing", "short", "low"):
+        vision.text_line.assert_called_once()
+        assert vision.text_line.call_args.args[0].shape == (23, 101, 3)
+    else:
+        vision.text_line.assert_not_called()
+    if case == "missing":
+        assert kit_info(actual) == (used, 10000, 11999979)
+    else:
+        assert actual is hits
+
+
 @pytest.mark.parametrize("valid", [True, False])
 async def test_complete_kit_uses_scrollbar_and_verifies_footer_before_selecting(valid):
     controls = AsyncMock()
