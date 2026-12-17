@@ -100,6 +100,7 @@ const rewardStages: Record<string,string> = {start:'开始寻找', search:'转�
       </div>
     </div>
   </section>
+  <p v-else-if="result.status==='failed' && result.message">{{ result.message }}</p>
   <section v-for="(step,index) in patrolReports" :key="'patrol-'+index" class="plan-report">
     <h3>{{step.details.route}} · {{step.details.game_day}}</h3>
     <p v-if="step.details.party_selection">第 {{step.details.party_selection.team_slot}} 队 · 操控 {{step.details.party_selection.slot}} 号{{step.details.party_selection.name}} · {{step.details.party_selection.canhong_slot ? '残虹在 '+step.details.party_selection.canhong_slot+' 号位' : step.details.party_selection.roster_complete ? '队内无残虹' : '未读到残虹'}} · {{step.details.party_selection.stealth ? '隐身取车' : '直接取车'}}</p>
