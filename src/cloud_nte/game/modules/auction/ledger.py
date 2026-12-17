@@ -580,20 +580,45 @@ class SessionBook:
                 (*key, "warehouse_sale", assets, json.dumps(intent, ensure_ascii=False)),
             )
 
+    @staticmethod
+    def _reserved_item(db, key, name, price):
+        row = db.execute(
+            """SELECT opening, evidence FROM auction_pending p
+               JOIN auction_actions a USING(account, run_id, ordinal)
+               WHERE account=? AND run_id=? AND ordinal=? AND p.phase='warehouse_sale'
+               AND a.action=p.phase AND a.amount=?""",
+            (*key, price),
+        ).fetchone()
+        require(key[-1] < 0 and row, "没有匹配的单件出售预留")
+        intent = json.loads(row[1])
+        require(
+            (name, price) == (intent["name"], intent["amount"]), "藏品名称或出售金额与预留不符"
+        )
+        return row[0], intent
+
+    def cancel_item(self, index, assets, stock, exhibit, name, price):
+        """Keep the original attempt and record a zero-credit, verified non-sale."""
+        with self.write() as db:
+            key = (*self.key, -index)
+            opening, intent = self._reserved_item(db, key, name, price)
+            require(
+                (assets, stock, exhibit) == (opening, intent["stock"], intent["exhibit"]),
+                "单件出售后三项资产有变化，保留待核账",
+            )
+            db.execute(
+                "INSERT INTO auction_actions VALUES (?,?,?,?,?,?)",
+                (*key, "warehouse_unsold", 0, time.time()),
+            )
+            db.execute(
+                "DELETE FROM auction_pending WHERE account=? AND run_id=? AND ordinal=?", key
+            )
+
     def close_item(self, index, assets, stock, exhibit, name, price):
         with self.write() as db:
             key = (*self.key, -index)
-            row = db.execute(
-                """SELECT opening, evidence FROM auction_pending WHERE account=? AND run_id=?
-                AND ordinal=? AND phase='warehouse_sale'""",
-                key,
-            ).fetchone()
-            require(index > 0 and row, "没有待核对的单件出售")
-            intent = json.loads(row[1])
+            opening, intent = self._reserved_item(db, key, name, price)
             require(
-                price == intent["amount"] == assets - row[0] == intent["stock"] - stock
-                and name == intent["name"]
-                and exhibit == intent["exhibit"],
+                price == assets - opening == intent["stock"] - stock and exhibit == intent["exhibit"],
                 "余额、仓库或展柜价值与单件出售不符，停止匹配",
             )
             db.execute("""CREATE TABLE IF NOT EXISTS auction_warehouse_sales (

@@ -367,6 +367,94 @@ def test_warehouse_pending_and_separate_verified_accounting(tmp_path):
     book(tmp_path, "b").begin()
 
 
+def test_unsold_requires_original_attempt_and_three_unchanged_assets(tmp_path):
+    ledger = book(tmp_path)
+    ledger.begin()
+    item = (1001, 17_959_937, 29_350_078, 27_742_916, "古旧摆钟", 150_933)
+    args = (item[0], "red", *item[1:], 700_000)
+    ledger.reserve_item(*args)
+    for index, conflict in enumerate((1, 17_959_938, 29_350_077, 27_742_915, "别的藏品", 150_932)):
+        other = list(item)
+        other[index] = conflict
+        with pytest.raises(TaskError):
+            ledger.cancel_item(*other)
+    with pytest.raises(TaskError):
+        book(tmp_path, "b").cancel_item(*item)
+    ledger.cancel_item(*item)
+    info = account_analysis(ledger.path, "account", 0, time.time())
+    assert info["pending"] is None and info["warehouse_sales"]["count"] == 0
+    with ledger.write() as db:
+        assert db.execute(
+            "SELECT action,amount FROM auction_actions ORDER BY rowid"
+        ).fetchall() == [("warehouse_sale", 150_933), ("warehouse_unsold", 0)]
+    with pytest.raises(TaskError):
+        ledger.reserve_item(*args)
+    with pytest.raises(TaskError):
+        ledger.cancel_item(*item)
+    book(tmp_path, "b").begin()
+
+
+@pytest.mark.parametrize("case", ["unsold", "late", "changed", "marker", "price", "alert", "full"])
+async def test_missed_sell_closes_only_the_same_card_and_never_retries(tmp_path, monkeypatch, case):
+    detail = ("古旧摆钟", 150_933)
+    ledger = book(tmp_path)
+    ledger.begin()
+    stock = wh.Stock(17_959_937, 29_350_078, 27_742_916)
+    hall = Screen("lobby", "", venue="真珠场", assets=stock.assets)
+    session = scan_session(())
+    session.book, session.game.vision = ledger, None
+    session.controls.leave_card = AsyncMock()
+    session.lobby = AsyncMock(return_value=(hall, []))
+    layout = (stock_grid(0 if case == "full" else 10),) * 2
+    page = wh.Page(stock, (7, 54), tuple(g[:281] for g in layout))
+    last = page
+    if case == "changed":
+        last = wh.replace(page, totals=wh.replace(stock, stock=stock.stock - 1))
+    if case == "marker":
+        last = wh.replace(page, marker=(25, 73))
+    choice = wh.Selection((8, 1), (2, 5), detail, page, 0)
+    monkeypatch.setattr(wh, "_first_eligible", AsyncMock(return_value=choice))
+    monkeypatch.setattr(wh, "_inventory", AsyncMock(return_value=(layout, page)))
+    monkeypatch.setattr(wh, "_inspect_card", AsyncMock(return_value=(detail, [])))
+    monkeypatch.setattr(wh, "_page", AsyncMock(side_effect=[page, page, page, last]))
+    monkeypatch.setattr(wh, "_position", lambda *_: 0)
+    monkeypatch.setattr(wh.asyncio, "sleep", AsyncMock())
+    still = []
+    for k in range(2):
+        same = [Sample(i, i, "a", [hit("出售", 0.49, 0.646)]) for i in (2 * k + 1, 2 * k + 2)]
+        still.append(([1, 2], same))
+    if case == "alert":
+        still[-1][1][1].hits.append(hit("异常", 0.5, 0.5))
+    next_item = (detail[0], detail[1] + 1) if case == "price" else detail
+    monkeypatch.setattr(wh, "item_detail", Mock(side_effect=[detail, detail, detail, next_item]))
+    if case == "late":
+        credit = whale_receipt()
+        for sample in credit:
+            sample.hits[2] = hit("150,933", 0.5, 0.58)
+        still[-1] = ([], credit)
+    monkeypatch.setattr(wh, "_capture", AsyncMock(side_effect=still + [([], warehouse_pair())] * 2))
+    if case == "late":
+        await wh._sell(session, 1, choice.size, detail, stock)
+        session.controls.tap.assert_awaited_once_with(0.5, 0.88, deliberate=True, settle=1.0)
+        wh._page.assert_awaited_once()
+        assert wh._page.await_args.args[1] == wh.Stock(18_110_870, 29_199_145, stock.exhibit)
+    else:
+        work = wh.ensure_space(session, 1, hall, [])
+        if case == "unsold":
+            assert (await work)[0] == hall
+        else:
+            with pytest.raises(TaskError):
+                await work
+            session.lobby.assert_not_awaited()
+        wh._first_eligible.assert_awaited_once()
+        closed = [a for a in session.controls.tap.await_args_list if a.args == (0.5, 0.807)]
+        assert len(closed) == int(case not in ("price", "alert"))
+    assert sum(c.args[2] == "出售" for c in session.controls.button.await_args_list) == 1
+    info = account_analysis(ledger.path, "account", 0, time.time())
+    assert (info["pending"] is None) == (case in ("unsold", "full"))
+    assert info["warehouse_sales"]["credit"] == 0
+
+
 @pytest.mark.parametrize("answer", ["instant", "confirm", "wrong", "hall"])
 async def test_only_a_full_warehouse_can_sell_and_close_one_item(tmp_path, monkeypatch, answer):
     before = wh.Stock(32_980_384, 12_107_728, 13_126_423)

@@ -1269,6 +1269,23 @@ async def _sale_receipt(session, captured, price):
         captured = await _capture(session)
 
 
+async def _unsold_card(session, captured, detail, nonred):
+    """The hovered button can be pink. This check can only dismiss the card."""
+    frames, pair = captured
+    if len(frames) != 2 or len(pair) != 2:
+        return False
+    for frame, sample in zip(frames, pair, strict=True):
+        sell = unique_hit(sample.hits, DETAIL_SELL, "出售", minimum=0.88)
+        if not sell or _unexpected(sample.hits) or receipt_conflict(sample.hits, detail[1]):
+            return False
+        current = await asyncio.to_thread(
+            item_detail, frame, session.game.vision, nonred, compact=sell.y < 0.663
+        )
+        if current != detail:
+            return False
+    return True
+
+
 async def _sell(session, index, size, detail, before, *, nonred=False):
     # Fresh independent verification on the card still open. Never reopen it.
     current, pair = await _inspect_card(session, nonred=nonred)
@@ -1298,6 +1315,14 @@ async def _sell(session, index, size, detail, before, *, nonred=False):
     elif any(re.search("确认|取消", h.text) for sample in captured[1] for h in sample.hits):
         _log_receipt(session, captured[1], "确认页不符")
         require(False, "单件出售确认页不符，保留待核账")
+    elif await _unsold_card(session, captured, detail, nonred):
+        # One passive reread, then only close the unchanged detail. A late
+        # credit still follows the normal receipt path.
+        await asyncio.sleep(0.6)
+        captured = await _capture(session)
+        if await _unsold_card(session, captured, detail, nonred):
+            await session.controls.tap(0.5, 0.807, deliberate=True, settle=1.25)
+            return None
     captured = await _sale_receipt(session, captured, price)
     after = Stock(before.assets + price, before.stock - price, before.exhibit)
     page = await _page(session, after, captured)
@@ -1425,6 +1450,20 @@ async def ensure_space(session, index, hall, pair, *, inspect_only=False, period
         # Disjoint from pre-match cleanup, including when the interval is one.
         sale_index = index + 1000 * (sequence + (ROWS * COLUMNS if periodic else 0))
         page = await _sell(session, sale_index, choice.size, choice.detail, expected, nonred=nonred)
+        if page is None:
+            page = await _unchanged_home(
+                session, await _capture(session), choice.before, layout, expected
+            )
+            name, price = choice.detail
+            session.book.cancel_item(
+                sale_index, expected.assets, expected.stock, expected.exhibit, name, price
+            )
+            session.report(
+                f"{name} 出售未生效，原位和三项资产未变，结束本次清理，不重试",
+                warehouse_unsold=name, ordinal=-sale_index, warehouse_credit=0,
+            )
+            require(free >= settings.warehouse_min_free, "未售出且预留空格不足，暂停匹配")
+            break
         sequence += 1
         expected = page.totals
         updated = _sold_in_place(layout, choice, page)
