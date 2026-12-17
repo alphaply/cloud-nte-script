@@ -149,8 +149,8 @@ async def test_city_title_missed_on_first_new_frame_is_read_again(monkeypatch):
     assert counts["transition_unchanged_captures"] == counts["transition_ocr_misses"] == 1
 
 
-@pytest.mark.parametrize("screen, presses", [("world", 2), ("city", 1), ("logout", 1)])
-async def test_city_retry_only_from_fresh_world_hud(monkeypatch, screen, presses):
+@pytest.mark.parametrize("screen", ["world", "city", "logout", "missing"])
+async def test_city_phone_fallback_only_from_fresh_world_hud(monkeypatch, screen):
     replay = CityReplay()
     replay.clock(monkeypatch)
     game = replay.game
@@ -158,14 +158,36 @@ async def test_city_retry_only_from_fresh_world_hud(monkeypatch, screen, presses
     wait = game.wait_text
 
     async def delayed_title(*args, **kwargs):
-        replay.screen = screen
+        replay.screen = "world" if screen == "missing" else screen
         game.wait_text = wait
         raise TaskError("game_page_not_recognized", "未读到标题")
 
+    async def phone():
+        replay.inputs.append("Escape")
+        find = game.find
+
+        async def phone_icon(label, region, **kwargs):
+            assert label == "都市大亨" and region == (0.7, 0.2, 0.28, 0.5)
+            game.find = find
+            if screen != "missing":
+                return visual.TextHit(label, .99, .862, .482, .05, .02)
+
+        game.find = phone_icon
+
+    async def tap(x, y):
+        assert (x, y) == pytest.approx((.862, .415))
+        replay.inputs.append("city")
+        replay.screen = "city"
+
+    game.phone, game.tap = phone, tap
     game.wait_text = delayed_title
     if screen == "logout":
         with pytest.raises(TaskError, match="强制下线"):
             await daily.open_city(game)
+    elif screen == "missing":
+        with pytest.raises(TaskError, match="手机菜单未找到"):
+            await daily.open_city(game)
     else:
         assert (await daily.open_city(game)).text == "一咖舍"
-    assert replay.inputs == ["F5"] * presses
+    expected = {"world": ["Escape", "city"], "missing": ["Escape"]}
+    assert replay.inputs == ["F5", *expected.get(screen, [])]

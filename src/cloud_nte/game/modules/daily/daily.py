@@ -24,11 +24,15 @@ async def open_city(game: VisualGame, *, reuse_map=False):
     except TaskError as exc:
         if exc.code != "game_page_not_recognized":
             raise
-        # A login reward can swallow F5 while the HUD is already visible.
+        # In the apartment F5 can reach the video element without opening the city.
         await stop_if_account_in_use(game, await game.texts(NOTICE_REGION, fresh=True))
         if await game.map_ready():
-            game.ctx.log("仍在地图，重新按一次 F5 打开都市大亨")
-            await game.press("F5", settle=2)
+            game.ctx.log("F5 后仍在地图，改从手机菜单打开都市大亨")
+            await game.phone()
+            city = await game.find("都市大亨", (0.7, 0.2, 0.28, 0.5), score=0.9)
+            if not city:
+                raise TaskError("game_page_not_recognized", "手机菜单未找到都市大亨") from exc
+            await game.tap(city.x, city.y - 0.067)
         await game.wait_text("都市大亨", title, timeout=17, **transition)
     return await game.wait_text(["一咖舍", "都市闲趣"], timeout=20, contains=True)
 

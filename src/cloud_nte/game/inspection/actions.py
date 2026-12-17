@@ -138,6 +138,8 @@ def reload_auction():
     """Reload dependencies before their consumers in the resident inspector."""
     from importlib import import_module, reload
 
+    # leisure binds open_city at import time, after the inspector reloads daily.
+    reload(import_module("cloud_nte.game.modules.daily.leisure"))
     prefix = "cloud_nte.game.modules.auction."
     for name in (
         "config", "vision", "templates", "strategy", "ledger", "controls",
