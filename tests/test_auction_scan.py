@@ -285,7 +285,17 @@ async def test_recheck_bottom_controls_uses_only_verified_cells(monkeypatch, sce
 
 
 @pytest.mark.parametrize(
-    "case", ["top", "new_round", "different_round", "settlement", "different_price"]
+    "case",
+    [
+        "top",
+        "new_round",
+        "different_round",
+        "settlement",
+        "different_price",
+        "moving",
+        "unclear",
+        "wallet",
+    ],
 )
 async def test_realign_only_an_inherited_offset_on_the_next_panel(case):
     card = case in ("settlement", "different_price")
@@ -295,15 +305,21 @@ async def test_realign_only_an_inherited_offset_on_the_next_panel(case):
         else Screen("bidding", "", round_no=2, seconds=46, assets=15000000)
     )
     game = SimpleNamespace(current=frame(8 if case == "top" else 72), scroll=AsyncMock())
+    moving = case in ("moving", "unclear", "wallet")
+    stable = replace(view, estimate=611188, seconds=41) if moving else view
 
     async def reread(**kwargs):
         assert kwargs == ({"settling": True} if card else {"scene": "board"})
         game.current = frame(8)
+        if moving and (session.read.await_count == 1 or case == "unclear"):
+            return Screen("unknown", "数字模板与文字识别读数不一致"), []
+        if case == "wallet":
+            return replace(stable, assets=1), []
         if case == "different_round":
             return replace(view, round_no=3), []
         if case == "different_price":
             return replace(view, sale_price=510000), []
-        return view, []
+        return stable, []
 
     session = SimpleNamespace(
         game=game,
@@ -314,9 +330,11 @@ async def test_realign_only_an_inherited_offset_on_the_next_panel(case):
         read=AsyncMock(side_effect=reread),
     )
     result = await reset_grid(session, view, [])
-    assert result == (None if case.startswith("different") else (view, []))
+    failed = case.startswith("different") or case in ("unclear", "wallet")
+    assert result == (None if failed else (stable, []))
     assert session.bid_scroll == 0
-    assert game.scroll.await_count == session.read.await_count == int(case != "top")
+    assert game.scroll.await_count == int(case != "top")
+    assert session.read.await_count == game.scroll.await_count + int(moving)
     session.controls.button.assert_not_awaited()
 
 
