@@ -774,6 +774,57 @@ async def test_instrument_hover_must_clear_before_use(problem):
     assert session.consumed == ([] if problem else [name])
 
 
+@pytest.mark.parametrize("case", ["open", "miss", "short", "same", "round", "wallet", "seat"])
+async def test_missed_instrument_opening_uses_the_live_board_at_most_once(case):
+    from cloud_nte.game.modules.auction.loadout import use_tool
+
+    name = "超级品鉴仪器"
+    opening = Screen("bidding", "", round_no=2, seat_no=2, assets=1_200_000, seconds=39)
+    seconds = {"short": 27, "same": 39}.get(case, 36)
+    changed = {"round": dict(round_no=3), "wallet": dict(assets=1), "seat": dict(seat_no=3)}
+    current = replace(opening, seconds=seconds, **changed.get(case, {}))
+    now = time.monotonic()
+    origin = replace(samples(board())[0], captured_at=now - 3)
+    a, b = samples(board(number=2, seconds=seconds))
+    fresh = replace(a, captured_at=now - 0.2), replace(b, captured_at=now)
+    reads = [(current, fresh)]
+    latest = (replace(opening, seconds=23), samples(board(number=2, seconds=23)))
+    if case == "open":
+        hits = [
+            *board(number=2, seconds=34),
+            hit("仪器列表", 0.07, 0.151),
+            hit("使用", 0.20, 0.89),
+            hit(name, 0.16, 206 / 540),
+        ]
+        reads.append((None, samples(hits, tool_row=1)))
+        latest = (latest[0], samples([hit(name, 0.45, 0.54)]))
+    if case in ("open", "miss"):
+        reads.append(latest)
+    session = SimpleNamespace(
+        controls=AsyncMock(),
+        book=Mock(),
+        log=Mock(rounds={}),
+        available={name},
+        consumed=[],
+        pending_tool=None,
+        report=Mock(),
+        read=AsyncMock(side_effect=reads),
+    )
+    result = await use_tool(session, 4, opening, (origin, origin), name)
+    clicks = session.controls.button.await_args_list
+    labels = [call.args[2] for call in clicks]
+    if case in ("open", "miss"):
+        assert result == latest
+        assert clicks[1].args[0] is fresh and clicks[1].kwargs["deliberate"]
+        assert labels == (["仪器", "仪器", "使用"] if case == "open" else ["仪器", "仪器"])
+    else:
+        assert result == (None if case in changed else (current, fresh))
+        assert labels == ["仪器"]
+    assert session.read.await_count == len(reads)
+    assert session.book.action.call_count == int(case == "open")
+    assert session.consumed == ([name] if case == "open" else [])
+
+
 @pytest.mark.parametrize(
     "case", ["retry", "stuck", "short", "round", "wallet", "row", "receipt", "stale", "prompt"]
 )

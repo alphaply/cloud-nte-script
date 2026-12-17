@@ -8,7 +8,14 @@ from cloud_nte.game.modules.auction.config import HALLS
 from cloud_nte.game.modules.auction.controls import paired_button
 from cloud_nte.game.modules.auction.ledger import require
 from cloud_nte.game.modules.auction.policy import spendable
-from cloud_nte.game.modules.auction.vision import _in, _number, amount, modal_conflict, unique_hit
+from cloud_nte.game.modules.auction.vision import (
+    _in,
+    _number,
+    amount,
+    modal_conflict,
+    same_turn,
+    unique_hit,
+)
 from cloud_nte.runtime.browser import TaskError
 
 KIT = "超级品鉴仪器组"
@@ -326,6 +333,7 @@ async def prepare_kit(session, hall, pair, index):
     return await session.lobby(venue=hall.venue, assets=assets - session.refill)
 
 
+TOOL_BUTTON = (0.15, 0.90, 0.12, 0.065)
 PANEL_TITLE = (0.025, 0.115, 0.1, 0.07)
 USE_BUTTON = (0.13, 0.85, 0.15, 0.09)
 
@@ -430,14 +438,31 @@ async def use_tool(session, index, board, pair, name):
     timing = getattr(session, "bid_timing", None)
     reserve = timing.reserve() if timing else 20
     started = time.monotonic()
-    await session.controls.button(
-        pair, (0.15, 0.90, 0.12, 0.065), "仪器", settle=0.75, deadline=deadline - 21
-    )
-    _, panel = await session.read(scene="instrument")
-    row = tool_choice(panel, board, name)
-    if row is None and time.monotonic() + reserve + 14 < deadline:
-        _, panel = await session.read(scene="instrument")
+    await session.controls.button(pair, TOOL_BUTTON, "仪器", settle=0.75, deadline=deadline - 21)
+    for attempt in range(2):
+        current, panel = await session.read(scene="instrument")
         row = tool_choice(panel, board, name)
+        if row is not None:
+            break
+        if current and current.phase == "bidding":
+            # A missed opening tap leaves the full bidding bar visible. Reopen
+            # only here, before reserving or using any instrument.
+            if not same_turn(current, board):
+                return None
+            deadline = min(deadline, panel[-1].captured_at + current.seconds)
+            if (
+                attempt
+                or current.seconds == board.seconds
+                or time.monotonic() + reserve + 14 >= deadline
+            ):
+                session.report("仪器列表未打开，按原轮最新盘面报价")
+                return current, panel
+            session.report("仍在原轮竞价页，补开一次仪器列表")
+            await session.controls.button(
+                panel, TOOL_BUTTON, "仪器", deliberate=True, settle=0.75, deadline=deadline - 21
+            )
+        elif time.monotonic() + reserve + 14 >= deadline:
+            break
     if (
         row is not None
         and time.monotonic() + reserve + 12 < deadline
@@ -464,13 +489,7 @@ async def use_tool(session, index, board, pair, name):
         # list to close it, never to spend or change the selection.
         if not _same_list(panel, board) and time.monotonic() + reserve + 5 < deadline:
             current, panel = await session.read(scene="instrument")
-            if (
-                current
-                and current.phase == "bidding"
-                and (current.round_no, current.assets, current.seat_no, current.lot, current.field)
-                == (board.round_no, board.assets, board.seat_no, board.lot, board.field)
-                and 0 < current.seconds <= board.seconds
-            ):
+            if current and same_turn(current, board):
                 session.report("仪器列表未打开，按原轮最新盘面报价")
                 return current, panel
         if not _same_list(panel, board) or time.monotonic() + 17 >= deadline:
@@ -521,9 +540,7 @@ async def use_tool(session, index, board, pair, name):
                 continue
         if after.phase == "bidding":
             require(
-                (after.round_no, after.assets, after.seat_no, after.lot, after.field)
-                == (board.round_no, board.assets, board.seat_no, board.lot, board.field)
-                and after.seconds <= previous_seconds,
+                same_turn(after, board) and after.seconds <= previous_seconds,
                 "仪器操作后局面改变，不再出价",
             )
             if session.pending_tool:

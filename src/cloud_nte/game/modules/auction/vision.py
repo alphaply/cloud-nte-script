@@ -63,6 +63,16 @@ class Screen:
     records: tuple[HistoryRow, ...] | None = None
 
 
+def same_turn(view: Screen, board: Screen) -> bool:
+    return (
+        view.phase == "bidding"
+        and (view.seat_no, view.assets, view.round_no, view.field, view.lot)
+        == (board.seat_no, board.assets, board.round_no, board.field, board.lot)
+        and view.seconds is not None
+        and 0 < view.seconds <= board.seconds
+    )
+
+
 def amount(text: str, *, exact_digits=False) -> int | None:
     """Accept exact integers only. Never silently join digits or guess a lost unit."""
     raw = unicodedata.normalize("NFKC", text).strip()

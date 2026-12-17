@@ -21,7 +21,13 @@ from cloud_nte.game.modules.auction.templates import (
     read_digits,
     target_icons,
 )
-from cloud_nte.game.modules.auction.vision import MONEY_SCORE, Sample, highlighted_seat, unique_hit
+from cloud_nte.game.modules.auction.vision import (
+    MONEY_SCORE,
+    Sample,
+    highlighted_seat,
+    same_turn,
+    unique_hit,
+)
 
 
 @dataclass
@@ -89,15 +95,6 @@ def thumb(frame, *, warehouse=False):
     return int(marks[0]), int(marks[-1])
 
 
-def _same_turn(view, board):
-    return (
-        view.phase == "bidding"
-        and (view.seat_no, view.assets, view.round_no, view.field, view.lot)
-        == (board.seat_no, board.assets, board.round_no, board.field, board.lot)
-        and 0 < view.seconds <= board.seconds
-    )
-
-
 async def _move(session, steps):
     for _ in range(abs(steps)):
         await session.game.scroll(
@@ -127,7 +124,7 @@ async def reset_grid(session, view, pair):
         same = current == view
     else:
         current, fresh = await session.read(scene="board")
-        same = _same_turn(current, view)
+        same = same_turn(current, view)
     marker = thumb(session.game.current)
     if not same or not marker or marker[0] > 10:
         return None
@@ -405,7 +402,7 @@ async def inspect_bid(session, board, pair):
         left=round(deadline - time.monotonic(), 2),
     )
     marker = thumb(session.game.current)
-    if not _same_turn(view, board) or marker is None or abs(marker[0] - position[0]) > 2:
+    if not same_turn(view, board) or marker is None or abs(marker[0] - position[0]) > 2:
         return None
     if (
         len(session.bid_grids) != 2
