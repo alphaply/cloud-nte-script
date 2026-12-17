@@ -983,6 +983,8 @@ class AuctionSession:
                 and current.phase == "revealed"
                 and current.round_no == board.round_no
                 and board.field != "天黑了"
+                # Do not wait on three other seats for ordinary pricing.
+                and (board.round_no == 5 or any(t.get("targets") for t in self.log.rounds.values()))
                 and len(bid.get("rivals", {})) < 3
             ):
                 prices = await watch_reveal(self.game, board.seat_no, bid["bid"])

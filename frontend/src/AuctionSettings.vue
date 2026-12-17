@@ -222,7 +222,7 @@ function toggleLimit(key: LimitKey, value: number | null) {
         <summary>高级设置与提前停止</summary>
         <p v-if="paid">
           前四轮需超过第二高价的 2、1.6、1.3、1.1 倍，第五轮价高者得。
-          上轮三席对手报价都核实后才参考最高价。预算和余额下限始终生效。
+          普通仓按自己的盘面出价，只有确认永恒之心或碧波天垂后才参考对手。预算和余额下限始终生效。
         </p>
         <p v-if="paid">
           首轮防守参考额含门票与耗材。
@@ -242,10 +242,10 @@ function toggleLimit(key: LimitKey, value: number | null) {
               @update:value="(value) => (config.bid_aggressiveness = value === 'aggressive' ? 'aggressive' : 'standard')"
             >
               <NRadioButton value="standard">标准</NRadioButton>
-              <NRadioButton value="aggressive">激进（高防秒）</NRadioButton>
+              <NRadioButton value="aggressive">激进（按上限争取）</NRadioButton>
             </NRadioGroup>
           </label>
-          <p>激进档仅在真珠场决胜时对目标或高价值拍品加强防守，第五轮对手参考加幅从 4% 提高到 8%，可能增加亏损。</p>
+          <p>真珠场第 2–4 轮决胜时，估价达到 100 万，或至少 50 万且可见 3 红及以上，激进档可按本轮上限报价，可能买贵。</p>
           <p>金额单位为金贝铢。留空沿用当前预设，切换付费模式保留手填值，切换会场重置防守参考额。</p>
           <div class="option-grid">
             <label
@@ -270,7 +270,7 @@ function toggleLimit(key: LimitKey, value: number | null) {
         </NCheckbox>
         <p v-if="canScout && config.red_scout">
           首轮鉴定和报价已核实，次轮见红、估价低于百万且时间充足时再用超级品鉴仪器，额外消耗 10,000。
-          连续未见红或低估价停滞时限制弱盘报价。确认永恒之心或碧波天垂后按预算上限争取，暗场已确认碧波且落后时提高加价，可能买贵。
+          连续两轮至少 4 红时增加估值，低估价停滞且红数未增加时收紧报价。确认永恒之心或碧波天垂后按预算上限争取，暗场已确认碧波且落后时提高加价，可能买贵。
         </p>
         <p v-if="paid && config.instruments !== 'off'">
           适用于已装备的「超级品鉴仪器组」，首轮按需使用一次超级鉴定仪器。{{

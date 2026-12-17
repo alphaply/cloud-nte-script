@@ -270,7 +270,9 @@ async def test_reconsider_instrument_once_after_first_round_intel(tmp_path, monk
 
 
 @pytest.mark.parametrize("seconds,ready", [(38, True), (35, False)])
-async def test_second_scout_rechecks_zero_red_after_assistant_reveal(tmp_path, monkeypatch, seconds, ready):
+async def test_second_scout_rechecks_zero_red_after_assistant_reveal(
+    tmp_path, monkeypatch, seconds, ready
+):
     from dataclasses import replace
 
     from cloud_nte.game.modules.auction.vision import Sample, Screen
@@ -738,6 +740,35 @@ async def test_direct_lobby_after_bid_only_verifies_loss(tmp_path, monkeypatch, 
     observed.assert_awaited_once_with(session.game, confirmed=lobby)
     session.read.assert_awaited_once()
     session.controls.button.assert_not_awaited()
+    session.game.tap.assert_not_awaited()
+
+
+@pytest.mark.parametrize(
+    "rd, known, extra_read", [(2, False, False), (2, True, True), (5, False, True)]
+)
+async def test_verified_offer_only_waits_for_other_seats_for_targets_or_ties(
+    tmp_path, monkeypatch, rd, known, extra_read
+):
+    from cloud_nte.game.modules.auction.vision import Screen
+
+    session = supervised_session(tmp_path)
+    session.log.begin_match(1)
+    if known:
+        session.log.rounds[1] = dict(verified=True, targets=["永恒之心"], estimate=1_500_000)
+    bid = dict(round_no=rd, bid=800_000, verified=False)
+    session.log.rounds[rd] = dict(bid)
+    common = dict(round_no=rd, seat_no=2, assets=6_000_000, field="标准对局")
+    opening = Screen("bidding", "", **common)
+    reveal = Screen("revealed", "", displayed_bid=bid["bid"], **common)
+    lobby = Screen("lobby", "", venue="真珠场", assets=6_000_000)
+    session.read = AsyncMock(side_effect=[(reveal, [None, None]), (lobby, [])])
+    monkeypatch.setattr(live.asyncio, "sleep", AsyncMock())
+    monkeypatch.setattr(live, "revealed_rivals", lambda *_: {"1": 650_000})
+    watch = AsyncMock(return_value={"1": 650_000, "3": 0, "4": 0})
+    monkeypatch.setattr(live, "watch_reveal", watch)
+    assert await session.next_board(opening, bid, time.monotonic()) is None
+    assert bid["verified"] and bid["rivals"]["1"] == 650_000
+    assert watch.await_count == int(extra_read)
     session.game.tap.assert_not_awaited()
 
 

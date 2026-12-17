@@ -1586,7 +1586,7 @@ def test_explanation_and_descriptive_card_text_do_not_change_fixed_offer():
     assert decide([]).reason != "红品优先"
 
 
-def test_only_earlier_bids_and_settled_receipts_affect_replay():
+def test_ordinary_replay_ignores_rival_prices_and_future_settlement():
     row = dict(
         version=VERSION,
         venue="真珠场",
@@ -1636,7 +1636,7 @@ def test_only_earlier_bids_and_settled_receipts_affect_replay():
     )
     turns = replay_receipts([modified, row])["rounds"]
     assert turns[:2] == report["rounds"] and turns[2]["replay_plan"] == 480000
-    assert turns[3]["replay_plan"] == 562612
+    assert turns[3]["replay_plan"] == 480200
     changed = dict(row, rounds=[dict(row["rounds"][0], available=50000), row["rounds"][1]])
     report = replay_receipts([changed])
     assert report["changed_matches"] == report["evaluated_rounds"] == 1
