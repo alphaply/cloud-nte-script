@@ -33,7 +33,7 @@ from cloud_nte.runtime.browser import TaskError
 # without independent warehouse filter, preview and receipt verification.
 ORGANIZE_LABEL = (814, 486, 860, 505)
 ORGANIZE_ICON = (837 / 960, 475 / 540)
-DETAIL_SELL = (0.465, 0.65, 0.075, 0.06)
+DETAIL_SELL = (0.465, 0.63, 0.075, 0.07)
 COLUMNS, ROWS, PITCH = 10, 60, 28.2
 # Warehouse-only vetoes. These do not affect bidding or settlement.
 KEEPSAKES = {
@@ -170,22 +170,27 @@ def _detail(frame, hits, vision, diagnostic=None, nonred=False):
     for hit in hits:
         if match := re.search("锁|解锁|展柜|上架|取下|移出|批量|已售", hit.text):
             return reject(f"详情含{match[0]}，位置 ({hit.x:.3f}, {hit.y:.3f})")
-    if not unique_hit(hits, DETAIL_SELL, "出售", minimum=0.88):
+    sell = unique_hit(hits, DETAIL_SELL, "出售", minimum=0.88)
+    if not sell:
         return reject("出售按钮")
     if any(
         0.35 < h.x < 0.65 and 0.63 < h.y < 0.73 and normalized_text(h.text) != "出售" for h in hits
     ):
         return reject("按钮区域额外文字")
-    button, confidence = read_crop(frame, vision, (461, 355, 500, 379))
+    # The 1.6 card moved the button further than the title and price.
+    compact = sell.y < 0.663
+    x, y = (470, 349) if compact else (480, 367)
+    button, confidence = read_crop(frame, vision, (x - 19, y - 12, x + 20, y + 12))
     image = _picture(frame)
+    strip = image[y - 11 : y + 9]
     if (
         confidence < 0.88
         or normalized_text(button) != "出售"
-        or (image[356:376, 421:453].min(axis=2) > 175).mean() < 0.9
-        or (image[356:376, 507:539].min(axis=2) > 175).mean() < 0.9
+        or (strip[:, x - 59 : x - 27].min(axis=2) > 175).mean() < 0.9
+        or (strip[:, x + 27 : x + 59].min(axis=2) > 175).mean() < 0.9
     ):
         return reject("按钮复读或底色")
-    title = unique_hit(hits, (0.465, 0.36, 0.16, 0.06), ".+", minimum=0)
+    title = unique_hit(hits, (0.465, 0.34 if compact else 0.36, 0.16, 0.06), ".+", minimum=0)
     if not title:
         return reject("名称缺失或冲突")
     label = item_name(title.text)
@@ -194,7 +199,7 @@ def _detail(frame, hits, vision, diagnostic=None, nonred=False):
     weak = title.score < 0.88
     if weak and label == normalized_text(title.text):
         return reject("名称置信度")
-    detail = item_detail(frame, vision, nonred, weak, diagnostic)
+    detail = item_detail(frame, vision, nonred, weak, diagnostic, compact)
     if not detail or not detail[1]:
         return None
     name, price = detail

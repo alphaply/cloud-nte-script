@@ -82,17 +82,17 @@ def item_name(text):
     return re.sub(r"[「」【】\[\]]", "", normalized_text(text))
 
 
-def _check_quoted_name(frame, vision, name):
+def _check_quoted_name(crop, name):
     if len(name) == 2:
         # Isolate the two characters between the corner quotes.
-        text, score = read_crop(frame, vision, (468, 201, 493, 219))
+        text, score = crop((468, 201, 493, 219))
     else:
         # A suffix outside the quotes must also agree.
-        text, score = read_crop(frame, vision, (455, 201, 554, 220), zoom=True)
+        text, score = crop((455, 201, 554, 220), zoom=True)
     return score >= 0.88 and item_name(text) == name
 
 
-def item_detail(frame, vision, nonred=False, weak_title=False, diagnostic=None):
+def item_detail(frame, vision, nonred=False, weak_title=False, diagnostic=None, compact=False):
     """Confirm the requested quality on the card independently of the grid."""
     import cv2
 
@@ -103,25 +103,33 @@ def item_detail(frame, vision, nonred=False, weak_title=False, diagnostic=None):
 
     if frame.width < 960 or frame.width * 9 != frame.height * 16 or frame.pixels is None:
         return reject("详情画幅")
+    shift = 10 if compact else 0
+
+    def crop(box, *, zoom=False):
+        x, y, right, bottom = box
+        return read_crop(frame, vision, (x, y - shift, right, bottom - shift), zoom=zoom)
+
     picture = cv2.resize(frame.pixels, (960, 540), interpolation=cv2.INTER_AREA)
     hue, sat, val = cv2.split(cv2.cvtColor(picture, cv2.COLOR_BGR2HSV))
     red = ((hue >= 166) | (hue <= 6)) & (sat > 140) & (val > 60)
-    if (val[341:382, 360:600] > 175).mean() < 0.85:
+    button_top = 323 if compact else 341
+    if (val[button_top : button_top + 41, 360:600] > 175).mean() < 0.85:
         return reject("出售按钮底色")
+    red_ratio = red[195 - shift : 284 - shift, 353:608].mean()
     if nonred:
         # Inspect the bare gradient at the right edge, away from the item artwork.
         background = nonred_background(hue, sat, val)
-        if red[195:284, 353:608].mean() >= 0.20 or background[262:282, 589:605].mean() < 0.70:
+        if red_ratio >= 0.20 or background[262 - shift : 282 - shift, 589:605].mean() < 0.70:
             return reject("非红品质底色")
-    elif red[195:284, 353:608].mean() < 0.20:
+    elif red_ratio < 0.20:
         return reject("红品底色")
     for text, box in (("展览收益", (459, 234, 510, 251)), ("价值", (460, 258, 488, 274))):
-        label, confidence = read_crop(frame, vision, box)
+        label, confidence = crop(box)
         if normalized_text(label) != text or confidence < 0.88:
             return reject(f"{text}标签复读 {label!r} ({confidence:.3f})")
     # A known detail card can be dismissed when the price is unclear,
     # but a sale requires two exact reads on each frame and a second inspection.
-    name, confidence = read_crop(frame, vision, (454, 200, 547, 221))
+    name, confidence = crop((454, 200, 547, 221))
     raw = normalized_text(name)
     name = item_name(raw)
     if diagnostic is not None:
@@ -129,13 +137,13 @@ def item_detail(frame, vision, nonred=False, weak_title=False, diagnostic=None):
     if not re.fullmatch(r"[\w·-]{2,24}", name):
         return reject("详情名称格式", name)
     if weak_title or confidence < 0.85:
-        if (not weak_title and name == raw) or not _check_quoted_name(frame, vision, name):
+        if (not weak_title and name == raw) or not _check_quoted_name(crop, name):
             return reject("详情名称复读", name)
     wide, narrow = (490, 257, 581, 276), (490, 258, 568, 274)
     price = None
     for zoom in (False, True):
-        a, sa = read_crop(frame, vision, wide, zoom=zoom)
-        b, sb = read_crop(frame, vision, narrow, zoom=zoom)
+        a, sa = crop(wide, zoom=zoom)
+        b, sb = crop(narrow, zoom=zoom)
         if diagnostic is not None:
             diagnostic["price_reads"] = [(a, sa), (b, sb)]
         if not a or not b:

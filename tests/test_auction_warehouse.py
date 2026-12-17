@@ -129,13 +129,15 @@ def test_only_right_stock_can_receive_a_detail_tap():
     assert wh._point((3, 10), 0) is None
 
 
+@pytest.mark.parametrize("compact", [False, True])
 @pytest.mark.parametrize("problem", ["", "lock", "exhibit", "toolbar", "faint", "name", "disabled"])
-def test_single_active_button_only(monkeypatch, problem):
+def test_single_active_button_only(monkeypatch, problem, compact):
     np = pytest.importorskip("numpy")
     pytest.importorskip("cv2")
     image = np.full((540, 960, 3), 211, np.uint8)
     f = SimpleNamespace(pixels=image, width=960, height=540)
-    hits = [hit("出售", 0.5, 0.68), hit("霜铁交响", 0.5, 0.39)]
+    x, y = (470, 349) if compact else (480, 367)
+    hits = [hit("出售", x / 960, y / 540), hit("霜铁交响", 0.5, 0.372 if compact else 0.39)]
     monkeypatch.setattr(wh, "read_crop", lambda *a: ("出售", 0.85 if problem == "faint" else 0.99))
     monkeypatch.setattr(wh, "item_detail", lambda *a: ("霜铁交响", 80608))
     if problem == "lock":
@@ -147,8 +149,35 @@ def test_single_active_button_only(monkeypatch, problem):
     if problem == "name":
         hits[1] = hit("别的名字", 0.5, 0.39)
     if problem == "disabled":
-        image[356:376, 421:453] = 124
+        image[y - 11 : y + 9, x - 59 : x - 27] = 124
     assert wh._detail(f, hits, None) == (None if problem else ("霜铁交响", 80608))
+
+
+@pytest.mark.parametrize("price", ["61,803", "61,808"])
+def test_compact_card_separates_button_from_price_and_keeps_both_reads(monkeypatch, price):
+    from cloud_nte.game.modules.auction import items
+
+    np = pytest.importorskip("numpy")
+    pixels = np.full((540, 960, 3), 211, np.uint8)
+    pixels[185:274, 353:608] = (25, 15, 155)
+    frame = SimpleNamespace(pixels=pixels, width=960, height=540)
+    hits = [hit("出售", 470 / 960, 349 / 540), hit("几何摆件", 495 / 960, 201 / 540)]
+    fields = {
+        (451, 337, 490, 361): "出售",
+        (459, 224, 510, 241): "展览收益",
+        (460, 248, 488, 264): "价值",
+        (454, 190, 547, 211): "「几何」摆件",
+        (490, 247, 581, 266): "61,803",
+        (490, 248, 568, 264): price,
+    }
+
+    def read(frame, vision, box, **kwargs):
+        return fields[box], 0.99
+
+    monkeypatch.setattr(wh, "read_crop", read)
+    monkeypatch.setattr(items, "read_crop", read)
+    expected = ("几何摆件", 61803) if price == "61,803" else None
+    assert wh._detail(frame, hits, None) == expected
 
 
 @pytest.mark.parametrize(
