@@ -123,6 +123,10 @@ class AuctionConfig(StrictModel):
             return "哈尼娅" if self.mode == "red" else "小吱"
         return self.assistant
 
+    @property
+    def xiaozhi_red(self) -> bool:
+        return self.mode == "red" and self.hall == "真珠场" and self.helper == "小吱"
+
     def warehouse_cash_goal(self, assets: int) -> int:
         """Recover working cash below 120% of the venue minimum, up to 150%."""
         minimum = HALLS[self.hall].minimum_assets
@@ -158,10 +162,9 @@ class AuctionConfig(StrictModel):
             if self.red_scout and (
                 self.mode != "red"
                 or self.hall != "真珠场"
-                or self.helper != "哈尼娅"
                 or self.instruments == "off"
             ):
-                raise ValueError("二轮品鉴仅适用于真珠场红品优先、哈尼娅且已启用仪器")
+                raise ValueError("二轮品鉴仅适用于真珠场红品优先且已启用仪器")
             if self.hall == "海贝场":
                 raise ValueError("盈利和红品模式请选择珊瑚场或真珠场")
             if "spend_limit" not in self.model_fields_set:

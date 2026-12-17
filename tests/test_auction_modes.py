@@ -364,7 +364,7 @@ def test_stock_policy_obeys_coverage_time_and_explicit_mode():
 
 @pytest.mark.parametrize(
     "override",
-    [dict(mode="profit"), dict(assistant="小吱"), dict(venue="珊瑚场"), dict(instruments="off")],
+    [dict(mode="profit"), dict(venue="珊瑚场"), dict(instruments="off")],
 )
 def test_red_scout_requires_compatible_explicit_settings(override):
     with pytest.raises(ValueError, match="二轮品鉴"):

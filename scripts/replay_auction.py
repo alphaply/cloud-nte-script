@@ -238,6 +238,7 @@ def replay_offer(row, turn, bids):
         reds=turn.get("visible_red"),
         gold=turn.get("visible_gold"),
         scanned_rows=turn.get("scanned_rows"),
+        reference=turn.get("unseen_reference"),
         history=bids,
         instruments=turn.get("instrument_cost", 0),
         starting=board.assets,

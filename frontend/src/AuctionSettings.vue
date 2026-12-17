@@ -11,14 +11,14 @@ import {
   defaultSellBelow,
   redPolicies,
   strategyDefaults,
+  xiaozhiRed,
   type AuctionSettings,
 } from './auction'
 
 const config = defineModel<AuctionSettings>({ required: true })
 const paid = computed(() => biddingMode(config.value?.mode))
-const canScout = computed(() => config.value?.mode === 'red'
-  && config.value.venue !== '珊瑚场' && biddingHelper(config.value) === '哈尼娅'
-  && config.value.instruments !== 'off')
+const pearlRed = computed(() => config.value?.mode === 'red' && config.value.venue !== '珊瑚场')
+const canScout = computed(() => pearlRed.value && config.value.instruments !== 'off')
 watch(canScout, enabled => {
   if (!enabled) delete config.value.red_scout
 })
@@ -110,6 +110,20 @@ function toggleLimit(key: LimitKey, value: number | null) {
       /></label>
     </template>
     <template v-else>
+      <template v-if="pearlRed">
+        <label>真珠场竞拍帮手
+          <NRadioGroup :value="config.assistant ?? 'auto'" size="small"
+            @update:value="value => config.assistant = String(value)">
+            <NRadioButton value="auto">自动</NRadioButton>
+            <NRadioButton value="小吱">小吱 · 稳健争红</NRadioButton>
+            <NRadioButton value="哈尼娅">哈尼娅</NRadioButton>
+          </NRadioGroup>
+        </label>
+        <p v-if="xiaozhiRed(config)">
+          前两轮防守，第三轮揭示 8 件后重新估价。普通仓参考本账号的相似对局，已揭大仓和确认的目标单独估价。
+        </p>
+        <p v-else>自动档使用哈尼娅，开局看 5 件品质和轮廓。多红深仓会提高出价，也可能买贵。</p>
+      </template>
       <div class="how-long">
         <NRadioGroup v-model:value="config.run_by" size="small">
           <NRadioButton value="matches">按局数</NRadioButton>
@@ -256,11 +270,14 @@ function toggleLimit(key: LimitKey, value: number | null) {
         </p>
         <div v-if="paid" class="option-grid">
           <label>竞拍会场<NSelect v-model:value="config.venue" :options="venues" @update:value="config.defense_bid = null" /></label>
-          <label>竞拍帮手<NSelect v-model:value="config.assistant" :options="helpers" /></label>
+          <label v-if="!pearlRed">竞拍帮手<NSelect v-model:value="config.assistant" :options="helpers" /></label>
           <label>仪器<NSelect v-model:value="config.instruments" :options="tools" /></label>
         </div>
         <template v-if="paid">
-          <p v-if="config.mode === 'red' && config.venue !== '珊瑚场'">
+          <p v-if="xiaozhiRed(config)">
+            相似盘只取本账号已结算的小吱真珠场对局，样本不足时按本局估价。普通仓不跟价，第四、五轮估价停涨时减少未揭部分的预算。
+          </p>
+          <p v-else-if="pearlRed">
             反复只读到前 16 行且估价偏低时减少加价。核实更多行并见到多件红品时提高竞争力。普通仓不跟随对手出价。
           </p>
           <label>竞拍强度
@@ -273,7 +290,8 @@ function toggleLimit(key: LimitKey, value: number | null) {
               <NRadioButton value="aggressive">激进（按上限争取）</NRadioButton>
             </NRadioGroup>
           </label>
-          <p>真珠场第 2–4 轮决胜时，估价达到 100 万，或至少 50 万且可见 3 红及以上，激进档可按本轮上限报价，可能买贵。</p>
+          <p v-if="xiaozhiRed(config)">普通仓决胜时，标准档预留 4% 余量，激进档用足估算预算。手填防守参考额会替代前两轮自动防守。</p>
+          <p v-else>真珠场第 2–4 轮决胜时，估价达到 100 万，或至少 50 万且可见 3 红及以上，激进档可按本轮上限报价，可能买贵。</p>
           <p>金额单位为金贝铢。留空沿用当前预设，切换付费模式保留手填值，切换会场重置防守参考额。</p>
           <div class="option-grid">
             <label

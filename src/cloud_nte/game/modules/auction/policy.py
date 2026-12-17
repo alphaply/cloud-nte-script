@@ -6,6 +6,7 @@ from cloud_nte.game.modules.auction.config import HALLS, LIVE_MODES, MAX_AMOUNT,
 from cloud_nte.game.modules.auction.rules import winning_threshold
 from cloud_nte.game.modules.auction.strategy import Funds, sea_price
 from cloud_nte.game.modules.auction.templates import TARGETS, priced_targets
+from cloud_nte.game.modules.auction.xiaozhi import deep_lot
 
 
 @dataclass(frozen=True)
@@ -56,6 +57,8 @@ def ruleset_for(settings):
     if settings.mode not in LIVE_MODES:
         return "fixed-2"
     if settings.hall == "真珠场":
+        if settings.xiaozhi_red:
+            return "pearl-19"
         return "pearl-18" if settings.mode == "red" else "pearl-17"
     return "coral-5"
 
@@ -206,6 +209,48 @@ def _red_scan_margin(board, previous, rows, reds, gold, margin):
     return margin, None
 
 
+def _xiaozhi_offer(settings, board, last, reds, gold, rows, reference, costs, available):
+    """Defend the eight-item reveal, then buy against the lower end of comparable lots."""
+    rd, shown = board.round_no, board.estimate
+    strong = deep_lot(shown, reds, gold, rows)
+    # The R3 estimate incorporates the eight-item reveal. Replace the
+    # opening allowance instead of adding it to the revealed value.
+    prior = 600_000 if rd < 3 else (800_000 if strong else 500_000)
+    # A single jackpot must not set the next bid. Use the median for the
+    # displayed estimate, the lower quartile for the actual risk allowance.
+    lower = min(900_000, reference["lower"]) if reference else prior
+    value = shown + (reference["median"] if reference else prior)
+    if rd <= 2 and max(shown, last.get("estimate") or 0) < 1_000_000:
+        base = settings.defense_bid or RISKS["red"].defense[0]
+        if settings.defense_bid is None:
+            base = max(base, min(base + shown, 1_100_000, (shown + lower) * 85 // 100))
+        gross = base * (100 + RISKS["red"].raises[rd - 1]) // 100
+        reason = "小吱守到第三轮揭示"
+    else:
+        # A field multiplier is not a cash amount. Reprice from the actual
+        # reveal each round, without a flat bonus or a ratchet on our last bid.
+        allowance = min(prior, lower)
+        stalled = (
+            rd >= 4 and not strong and last.get("estimate") is not None
+            and 0 <= shown - last["estimate"] < 100_000
+        )
+        if stalled:
+            allowance = min(allowance, 400_000)
+        # Phase out uncertain stock as the revealed value approaches 2M.
+        allowance = allowance * min(1_000_000, max(0, 2_000_000 - shown)) // 1_000_000
+        gross = shown + allowance
+        reason = "小吱揭示后重估" if rd == 3 else "估价决胜"
+        if stalled and allowance:
+            reason = "小吱后轮收紧未揭估值"
+        if shown >= 2_000_000:
+            reason = "已揭大仓，按货值争取"
+        if settings.bid_aggressiveness != "aggressive":
+            gross = gross * 96 // 100
+    ceiling = max(0, min(available, gross - costs))
+    bid = price_with_tail(ceiling, ceiling, rd, board.field == "天黑了")
+    return Offer(bid, ceiling, value, reason)
+
+
 def fixed_offer(
     settings,
     board,
@@ -218,6 +263,7 @@ def fixed_offer(
     instruments=0,
     targets=(),
     scanned_rows=None,
+    reference=None,
 ):
     """Use only paired observations and verified earlier turns of this lot."""
     rd, estimate = board.round_no, board.estimate
@@ -255,6 +301,12 @@ def fixed_offer(
     rival = previous_rival(history, board.field, rd) if known or rd == 6 else None
     dark = board.field == "天黑了"
     last = previous[-1] if previous and previous[-1].get("round_no") == rd - 1 else {}
+    costs = HALLS[settings.hall].entry_fee + instruments
+    available = min(MAX_AMOUNT, spendable(settings, board.assets, spent))
+    if settings.xiaozhi_red and rd <= 5 and not known:
+        return _xiaozhi_offer(
+            settings, board, last, reds, gold, scanned_rows, reference, costs, available
+        )
     behind = (
         settings.red_scout
         and bool(known)
@@ -281,8 +333,6 @@ def fixed_offer(
     depth = min(10, (reds or 0) + (gold or 0)) * 50_000
     value = max(estimate, depth) + margin * remaining // span
     raise_pct = risk.raises[min(rd, 5) - 1]
-    costs = HALLS[settings.hall].entry_fee + instruments
-    available = min(MAX_AMOUNT, spendable(settings, board.assets, spent))
     bonus = 0
     if board.field in ("金色加倍", "加倍!!!", "加倍！！！"):
         bonus = 450_000 if pearl else 250_000
@@ -312,9 +362,14 @@ def fixed_offer(
         weighted = max(weighted, band * 1_000_000 * risk.ratios[band - 1])
     gross = weighted * (100 + raise_pct) * discount // 1_000_000
     cap = max(0, gross + bonus - costs)
-    # The ordinary high-value discount would undershoot a confirmed wave.
-    # Retain 5% of the revealed value before any wallet limits.
-    if chase_wave:
+    # Don't discount confirmed valuables below 95% of the revealed value
+    # on the 小吱 route unless the user supplied their own premium.
+    if chase_wave or (
+        settings.xiaozhi_red
+        and known
+        and ("碧波天垂" not in known or settings.wave_bonus is None)
+        and ("永恒之心" not in known or settings.heart_bonus is None)
+    ):
         cap = max(cap, estimate * 95 // 100 - costs)
     ceiling = min(available, cap)
     if rd == 6:

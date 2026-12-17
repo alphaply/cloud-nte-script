@@ -89,6 +89,10 @@ export function biddingHelper(settings: AuctionSettings) {
   return settings.mode === 'red' ? '哈尼娅' : '小吱'
 }
 
+export function xiaozhiRed(settings: AuctionSettings) {
+  return settings.mode === 'red' && settings.venue !== '珊瑚场' && biddingHelper(settings) === '小吱'
+}
+
 export function changeRedPolicy(previous: AuctionSettings, red_policy: RedPolicy): AuctionSettings {
   const next = { ...previous, red_policy }
   if (red_policy !== 'protect') delete next.protect_red_min
@@ -180,7 +184,7 @@ export function auctionSummary(settings?: AuctionSettings) {
         ? '按目标停止'
         : '最多 ' + (settings.max_matches ?? 1) + ' 局'
   const parts = [name, venue, time]
-  if (paid) parts.push('帮手 ' + biddingHelper(settings))
+  if (paid) parts.push('帮手 ' + biddingHelper(settings) + (xiaozhiRed(settings) ? ' · 稳健争红' : ''))
   if (paid) {
     const threshold = settings.clean_full_warehouse ? settings.red_sell_below ?? defaultSellBelow : null
     if (settings.bid_aggressiveness === 'aggressive') parts.push('激进防守')
@@ -201,7 +205,7 @@ export function auctionSummary(settings?: AuctionSettings) {
   else if (settings.spend_limit)
     parts.push('累计上限 ' + settings.spend_limit.toLocaleString('zh-CN') + ' 金贝铢')
   else parts.push(paid ? '按策略出价，未设累计支出上限' : '待设置支出上限')
-  if (settings.instruments === 'stock') parts.push('仅用库存鉴定')
+  if (settings.instruments === 'stock') parts.push('仅用库存仪器')
   if (settings.red_scout) parts.push('二轮品鉴 · 确认目标后按上限出价')
   if (settings.instruments === 'refill') parts.push('自动补充仪器')
   return parts.join(' · ')

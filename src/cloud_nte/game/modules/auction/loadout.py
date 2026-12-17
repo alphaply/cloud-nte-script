@@ -92,7 +92,7 @@ def choose_tool(settings, board, reds, available, *, consumed=()):
         or board.field == "紧迫危机"
         or board.seconds < 32
         # First-round scouting uses identification regardless of colour.
-        or (reds is None and not (settings.red_scout and board.round_no == 1))
+        or (reds is None and not (board.round_no == 1 and (settings.red_scout or settings.xiaozhi_red)))
         or not board.estimate
         or board.estimate >= 1_000_000
     ):

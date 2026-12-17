@@ -59,6 +59,7 @@ from cloud_nte.game.modules.auction.vision import (
     revealed_rivals,
 )
 from cloud_nte.game.modules.auction.warehouse import WarehouseFrameWait, ensure_space
+from cloud_nte.game.modules.auction.xiaozhi import XiaozhiMarket
 from cloud_nte.runtime.browser import TaskError
 
 CONFIRM = (0.55, 0.63, 0.11, 0.06)
@@ -70,6 +71,7 @@ class AuctionSession:
         self.game, self.settings = game, settings
         self.controls = Controls(game)
         self.book = SessionBook(game.ctx)
+        self.market = None
         self.log = AuctionLog(game.ctx, settings)
         self.grid_dir = None
         self.bid_grids = ()
@@ -657,13 +659,19 @@ class AuctionSession:
             if self.paid:
                 turn["available"] = spendable(self.settings, board.assets, self.spent)
             gold = visible_gold(pair)
-            if turn.get("scanned_rows") or self.settings.red_scout:
+            if turn.get("scanned_rows") or self.settings.red_scout or self.market is not None:
                 turn.update(visible_red=reds, visible_gold=gold)
             targets = confirmed_targets(pair, board.estimate) if self.paid else ()
             if targets:
                 turn["targets"] = targets
 
             def quote(board):
+                reference = None
+                if self.market is not None:
+                    turn["estimate"] = board.estimate
+                    previous = bids[-1] if bids and bids[-1]["round_no"] == board.round_no - 1 else {}
+                    reference = self.market.reference(turn, previous)
+                    turn["unseen_reference"] = reference
                 offer = fixed_offer(
                     self.settings,
                     board,
@@ -671,6 +679,7 @@ class AuctionSession:
                     gold=gold,
                     targets=targets,
                     scanned_rows=turn.get("scanned_rows"),
+                    reference=reference,
                     history=bids,
                     instruments=instrument_cost,
                     starting=starting,
@@ -724,6 +733,12 @@ class AuctionSession:
                 )
                 if targets:
                     detail += f" · 双帧确认{'、'.join(targets)}"
+                if self.market is not None and not offer.rival and not targets:
+                    ref = turn["unseen_reference"]
+                    detail += (
+                        f" · 相似盘 {ref['count']} 局，未揭货值下四分位 {ref['lower']:,}"
+                        if ref else " · 相似盘不足，按当前盘面估算"
+                    )
             self.report(
                 f"第 {board.round_no} 轮 · 估价 {board.estimate:,}，计划出价 {price:,} · {offer.reason}{detail}",
                 estimate=board.estimate,
@@ -1299,6 +1314,8 @@ class AuctionSession:
         if sale.get("history_verified"):
             receipt["history_verified"] = True
         self.book.close(index, receipt, recovery=recovery)
+        if self.market is not None:
+            self.market.observe(receipt)
         self.log.write("closed", receipt=receipt)
         self.receipts.append({**receipt, "bids": bids})
         self.pending = 0
@@ -1348,6 +1365,8 @@ class AuctionSession:
         hall, pair = await self.lobby()
         original, starting = hall.venue, hall.assets
         self.book.begin(retaining=self.paid and self.settings.red_policy != "sell_all")
+        if self.settings.xiaozhi_red:
+            self.market = XiaozhiMarket(reversed(self.book.recent(limit=1000)))
         self.log.write(
             "start", venue=original, assets=starting, settings=self.settings.model_dump()
         )
