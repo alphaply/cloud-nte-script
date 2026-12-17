@@ -1404,6 +1404,8 @@ export interface components {
              * @default false
              */
             clean_full_warehouse: boolean;
+            /** Warehouse On Demand */
+            warehouse_on_demand?: boolean | null;
             /** Warehouse Nonred First */
             warehouse_nonred_first?: boolean | null;
             /** Warehouse Clean Every */

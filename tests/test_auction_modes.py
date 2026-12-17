@@ -3,6 +3,7 @@
 import time
 from dataclasses import replace
 from types import SimpleNamespace
+from unittest.mock import AsyncMock
 
 import pytest
 from pydantic import ValidationError
@@ -715,6 +716,18 @@ async def test_paid_confirmation_keeps_same_echo_without_a_second_click(tmp_path
     assert result.details["spent"] == 5000
 
 
+@pytest.mark.parametrize("fades", [False, True])
+def test_brief_storage_toast_carries_no_lobby_permission(fades):
+    lobby = coral(1_200_000)
+    toast = hit("当前仓库剩余空间少于200格，请及时清理以免自动出售新藏品。", 0.496, 0.5)
+    notice = [*lobby, toast]
+    a, b = (notice, lobby) if fades else (lobby, notice)
+    panel = classify_pair(Sample(1, 1, "a", a), Sample(2, 2, "b", b))
+    assert panel.phase == "storage_notice" and panel.assets is None and panel.venue is None
+    conflict = [*notice, hit("确认出售", 0.6, 0.7)]
+    assert classify_pair(Sample(1, 1, "a", lobby), Sample(2, 2, "b", conflict)).phase == "blocked"
+
+
 async def test_storage_toast_requires_a_new_lobby_before_any_input(tmp_path, monkeypatch):
     from cloud_nte.game.modules.auction.session import AuctionSession
 
@@ -1154,7 +1167,9 @@ def test_aggressive_only_raises_strong_verified_pearl_bids(rd, rival):
         assert 0 <= offer.amount <= offer.ceiling <= min(limit - 20_000, 40_000_000 - floor)
 
 
-@pytest.mark.parametrize("every,expected", [(None, [1, 5]), (3, [1, -3]), (4, [1, -4])])
+@pytest.mark.parametrize(
+    "every,expected", [(None, [1, 5]), (3, [1, -3]), (4, [1, -4]), (0, [])]
+)
 async def test_storage_batches_three_retaining_wins_and_resets_after_cleanup(
     tmp_path, monkeypatch, every, expected
 ):
@@ -1195,14 +1210,18 @@ async def test_storage_batches_three_retaining_wins_and_resets_after_cleanup(
 
     monkeypatch.setattr(session, "ensure_space", check_storage)
     settings = paid(
-        max_matches=5, red_policy="keep_all", clean_full_warehouse=True, warehouse_clean_every=every
+        max_matches=5,
+        red_policy="keep_all",
+        clean_full_warehouse=True,
+        warehouse_clean_every=every or None,
+        warehouse_on_demand=every == 0,
     )
     result = await run_session(game, settings)
     assert result.details["won_matches"] == 4
     assert checks == expected
 
 
-@pytest.mark.parametrize("every", [None, 1, 3])
+@pytest.mark.parametrize("every", [None, 1, 3, 0])
 async def test_storage_toast_after_loss_schedules_one_check_on_next_stable_lobby(
     tmp_path, monkeypatch, every
 ):
@@ -1241,11 +1260,12 @@ async def test_storage_toast_after_loss_schedules_one_check_on_next_stable_lobby
         red_policy="keep_all",
         clean_full_warehouse=True,
         defense_bid=10000,
-        warehouse_clean_every=every,
+        warehouse_clean_every=every or None,
+        warehouse_on_demand=every == 0,
     )
     result = await run_session(game, settings)
     assert result.details["matches"] == 3
-    assert checks == {None: [1, 2], 1: [1, -1, -2, -3], 3: [1, 2, -3]}[every]
+    assert checks == {None: [1, 2], 1: [1, -1, -2, -3], 3: [1, 2, -3], 0: [2]}[every]
     updates = [
         c.args[0]
         for c in game.ctx.emit.call_args_list
@@ -1339,3 +1359,64 @@ async def test_paid_preview_waits_only_before_reservation(tmp_path, monkeypatch,
     clicks = [c.args for c in game.tap.await_args_list]
     assert clicks.count((0.86, 0.92)) == 1
     assert clicks.count((0.6, 0.66)) == int(counts[-1] == 60)
+
+
+@pytest.mark.parametrize("after", [990_000, 1_200_000])
+async def test_cash_recovery_below_venue_rechecks_assets_before_ticket(tmp_path, monkeypatch, after):
+    from cloud_nte.game.modules.auction import session
+
+    monkeypatch.setattr(task, "red_corners", lambda grid: ())
+    loss = final_card(assets=1_200_000, reward=5000, price=50000, value=40000)
+    lobby = coral(after)
+    game = sea_game(tmp_path, monkeypatch, coral(990_000), lobby, *coral_steps(5000), loss, lobby)
+
+    async def recover(current, index, hall, pair):
+        assert hall.assets == 990_000 and index == 1
+        current.warehouse_credit += after - hall.assets
+        return await current.lobby()
+
+    cleanup = AsyncMock(side_effect=recover)
+    monkeypatch.setattr(session, "ensure_space", cleanup)
+    result = await run_session(
+        game,
+        paid(
+            max_matches=1,
+            red_policy="keep_all",
+            clean_full_warehouse=True,
+            defense_bid=10000,
+            warehouse_on_demand=True,
+        ),
+    )
+    cleanup.assert_awaited_once()
+    assert result.details["matches"] == int(after == 1_200_000)
+
+
+async def test_low_cash_does_not_rescan_unchanged_stock_after_losses(tmp_path, monkeypatch):
+    from cloud_nte.game.modules.auction import session
+
+    monkeypatch.setattr(task, "red_corners", lambda grid: ())
+    lobby = coral(1_190_000)
+    step = [
+        TICKET,
+        wallet(board(), 1_185_000),
+        wallet(keypad("可输入范围0~1,185,000", seconds=33), 1_185_000),
+        wallet(keypad("5,000", seconds=26), 1_185_000),
+        final_card(assets=1_190_000, reward=5000, price=50000, value=40000),
+        lobby,
+    ]
+    game = sea_game(tmp_path, monkeypatch, lobby, *step * 3)
+    cleanup = AsyncMock(side_effect=lambda current, i, hall, pair: (hall, pair))
+    monkeypatch.setattr(session, "ensure_space", cleanup)
+    result = await run_session(
+        game,
+        paid(
+            max_matches=3,
+            red_policy="keep_all",
+            clean_full_warehouse=True,
+            defense_bid=10000,
+            warehouse_on_demand=True,
+        ),
+    )
+    assert result.details["matches"] == 3
+    cleanup.assert_awaited_once()
+    assert cleanup.await_args.args[1] == 1

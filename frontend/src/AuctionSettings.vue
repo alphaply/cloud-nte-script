@@ -63,11 +63,20 @@ const limits: {
 ]
 function toggleWarehouse(enabled: boolean) {
   config.value.clean_full_warehouse = enabled
-  if (!enabled) {
+  if (enabled) {
+    config.value.warehouse_on_demand = true
+    config.value.warehouse_min_free = 40
+  } else {
+    delete config.value.warehouse_on_demand
     config.value.warehouse_min_free = 1
     delete config.value.warehouse_nonred_first
     delete config.value.warehouse_clean_every
   }
+}
+
+function toggleDemand(enabled: boolean) {
+  config.value.warehouse_on_demand = enabled || undefined
+  if (enabled) delete config.value.warehouse_clean_every
 }
 
 function toggleLimit(key: LimitKey, value: number | null) {
@@ -157,13 +166,21 @@ function toggleLimit(key: LimitKey, value: number | null) {
           <NCheckbox
             :checked="config.clean_full_warehouse === true"
             @update:checked="toggleWarehouse"
-          >仓位不足或收到仓位提示时清空可售低价红品（含旧库存）</NCheckbox>
+          >允许出售仓库中可售的低价藏品（含旧库存）</NCheckbox>
           <template v-if="config.clean_full_warehouse">
+            <NCheckbox :checked="!!config.warehouse_on_demand" @update:checked="toggleDemand">
+              按需清理 · 仓位告警或现金不足才进仓，达标即停
+            </NCheckbox>
+            <p v-if="config.warehouse_on_demand" class="note">
+              收到少于 200 格提示时，腾至 200 格加预留空格。
+              {{ config.venue === '珊瑚场' ? '现金低于 120 万时回补到 150 万。' : '现金低于 600 万时回补到 750 万。' }}
+              仅决定什么时候卖货，不限制出价。若没有可售藏品，留仓内容变化后才再检查。
+            </p>
             <NCheckbox
               :checked="config.warehouse_nonred_first === true"
               @update:checked="on => config.warehouse_nonred_first = on || undefined"
-            >开局立即清仓，每次先卖非红再卖低价红品（含旧库存）</NCheckbox>
-            <NCheckbox
+            >{{ config.warehouse_on_demand ? '清理时先卖非红，再卖低价红品' : '开局立即清仓，每次先卖非红再卖低价红品（含旧库存）' }}</NCheckbox>
+            <NCheckbox v-if="!config.warehouse_on_demand"
               :checked="config.warehouse_clean_every != null"
               @update:checked="(on) => (config.warehouse_clean_every = on ? 20 : null)"
             >定期卖出全部可售低价红品（含旧库存）</NCheckbox>
@@ -201,8 +218,11 @@ function toggleLimit(key: LimitKey, value: number | null) {
               </NInputNumber>
             </label>
             <p class="note">
-              进仓后先一键整理一次。定期清理在本次任务每满指定局数后执行，含最后一局，空位充足也会出售。空位低于预留格数或收到仓位提示时也会清理。每次卖完所有符合条件的红品，中途达到预留格数仍会继续。
-              只卖单价严格低于门槛的普通藏品，包括旧库存。默认仅清理红品。开启开局清仓后，白至金色也逐件核价，确认可售的非红品处理完再核价红品。各组先看占格多的，同档原位复核并出售。
+              进仓后先一键整理一次。
+              <template v-if="!config.warehouse_on_demand">
+                开局及每累计 3 次中标留仓检查一次。仓位不足、收到仓位提示或达到定期间隔时，卖完全部可售品，定期清理包含最后一局。
+              </template>
+              只卖单价严格低于门槛的普通藏品，包括旧库存。默认仅清理红品。勾选先卖非红后，白至金色也逐件核价。各组先看占格多的，同档原位复核并出售。
               出售无法撤回。保护永恒之心、碧波天垂、古旧手提箱、烟云盏、锁定品和展柜物品。核对不清时暂停。
             </p>
             <p v-if="(config.red_sell_below ?? 0) > 1300000">为防漏识别，1×1 达 130 万、2×2 达 1,100 万的红品仍会保留。</p>

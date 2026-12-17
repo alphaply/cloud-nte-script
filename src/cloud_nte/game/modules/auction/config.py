@@ -94,6 +94,7 @@ class AuctionConfig(StrictModel):
     red_policy: Literal["protect", "keep_all", "sell_all"] = "protect"
     red_sell_below: int = Field(default=DEFAULT_RED_SELL_BELOW, strict=True, ge=1, le=MAX_AMOUNT)
     clean_full_warehouse: bool = Field(default=False, strict=True)
+    warehouse_on_demand: bool | None = Field(default=None, strict=True, exclude_if=_unset)
     warehouse_nonred_first: bool | None = Field(default=None, strict=True, exclude_if=_unset)
     warehouse_clean_every: int | None = Field(
         default=None, strict=True, ge=1, le=999, exclude_if=_unset
@@ -121,12 +122,23 @@ class AuctionConfig(StrictModel):
             return "哈尼娅" if self.mode == "red" else "小吱"
         return self.assistant
 
+    def warehouse_cash_goal(self, assets: int) -> int:
+        """Recover working cash below 120% of the venue minimum, up to 150%."""
+        minimum = HALLS[self.hall].minimum_assets
+        if self.warehouse_on_demand and assets < minimum * 6 // 5:
+            return minimum * 3 // 2
+        return 0
+
     @model_validator(mode="after")
     def validate_budget(self):
         if self.mode == "dividend" and self.spend_limit:
             raise ValueError("免费分红不允许设置正数预算")
         if self.mode in LEGACY_MODES and (self.spend_limit or 0) < 1000:
             raise ValueError("本次竞价的累计支出上限至少为 1000 金贝铢")
+        if self.warehouse_on_demand and (
+            not self.clean_full_warehouse or self.warehouse_clean_every is not None
+        ):
+            raise ValueError("按需清理需启用仓库清理，并关闭定期清理")
         if self.warehouse_clean_every is not None and not self.clean_full_warehouse:
             raise ValueError("定期清理需启用仓库清理")
         if self.warehouse_nonred_first and not self.clean_full_warehouse:

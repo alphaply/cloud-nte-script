@@ -13,11 +13,12 @@ export const redPolicies = [
 ] as const
 export type RedPolicy = (typeof redPolicies)[number]['value']
 
-export function redPolicyLabel(policy?: string | null, threshold?: number | null, reserve?: number | null) {
+export function redPolicyLabel(policy?: string | null, threshold?: number | null, reserve?: number | null, onDemand?: boolean | null) {
   if (policy === 'by_item')
     return '旧版结算逐件核价（' + (threshold ?? defaultSellBelow).toLocaleString('zh-CN') + '）'
   if (policy === 'keep_all' && threshold) {
     const limit = threshold.toLocaleString('zh-CN')
+    if (onDemand) return `本局保留全部红品 · 仓位告警或现金不足才卖，单价低于 ${limit}，达标即停`
     if (reserve && reserve > 1)
       return `本局保留全部红品 · 空位少于 ${reserve} 格时或收到仓位提示后，从大到小售出全部单价低于 ${limit} 的可售红品（含旧库存）`
     return `本局保留全部红品 · 满仓时或收到仓位提示后，从大到小售出全部单价低于 ${limit} 的可售红品（含旧库存）`
@@ -44,6 +45,7 @@ export type AuctionSettings = {
   red_policy?: RedPolicy
   red_sell_below?: number
   clean_full_warehouse?: boolean
+  warehouse_on_demand?: boolean | null
   warehouse_nonred_first?: boolean | null
   warehouse_clean_every?: number | null
   warehouse_min_free?: number
@@ -84,6 +86,7 @@ export function changeRedPolicy(previous: AuctionSettings, red_policy: RedPolicy
   if (red_policy === 'keep_all') next.red_sell_below ??= defaultSellBelow
   else {
     delete next.clean_full_warehouse
+    delete next.warehouse_on_demand
     delete next.warehouse_nonred_first
     delete next.warehouse_min_free
     delete next.warehouse_clean_every
@@ -136,6 +139,7 @@ export function changeAuctionMode(mode: string, previous?: AuctionSettings): Auc
           : previous?.red_policy ?? 'protect',
       red_sell_below: (switching && previous?.red_sell_below) || defaultSellBelow,
       clean_full_warehouse: switching && previous?.red_policy === 'keep_all' && previous.clean_full_warehouse === true,
+      warehouse_on_demand: switching && previous?.red_policy === 'keep_all' && previous.clean_full_warehouse ? previous.warehouse_on_demand : undefined,
       warehouse_nonred_first: switching && previous?.red_policy === 'keep_all' && previous.clean_full_warehouse ? previous.warehouse_nonred_first : undefined,
       warehouse_clean_every: switching && previous?.red_policy === 'keep_all' && previous.clean_full_warehouse ? previous.warehouse_clean_every : undefined,
       warehouse_min_free: switching && previous?.red_policy === 'keep_all' && previous.clean_full_warehouse ? previous.warehouse_min_free ?? 1 : 1,
@@ -173,10 +177,10 @@ export function auctionSummary(settings?: AuctionSettings) {
     if (settings.defense_bid != null) parts.push('防守参考 ' + settings.defense_bid.toLocaleString('zh-CN'))
     if ((settings.red_policy ?? 'protect') === 'protect' && settings.protect_red_min != null)
       parts.push('留红门槛 ' + settings.protect_red_min.toLocaleString('zh-CN'))
-    parts.push(redPolicyLabel(settings.red_policy ?? 'protect', threshold, settings.warehouse_min_free))
+    parts.push(redPolicyLabel(settings.red_policy ?? 'protect', threshold, settings.warehouse_min_free, settings.warehouse_on_demand))
   }
   if (paid && settings.clean_full_warehouse && settings.warehouse_nonred_first)
-    parts.push('开局即清仓，先非红后低价红品')
+    parts.push(settings.warehouse_on_demand ? '按需清理，先非红后低价红品' : '开局即清仓，先非红后低价红品')
   if (paid && settings.clean_full_warehouse && settings.warehouse_clean_every)
     parts.push(`每 ${settings.warehouse_clean_every} 局清理全部低价红品`)
   if (settings.red_target) parts.push('获得 ' + settings.red_target + ' 件红品')

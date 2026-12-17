@@ -284,6 +284,7 @@ def analysis(rows, *, unassigned=0):
                 if row.get("red_policy") == "by_item" or row.get("clean_full_warehouse")
                 else None,
                 (row.get("warehouse_min_free") or 1) if row.get("clean_full_warehouse") else None,
+                bool(row.get("warehouse_on_demand")),
             )
         ].append(row)
         if row["mode"] != "dividend":
@@ -319,6 +320,7 @@ def analysis(rows, *, unassigned=0):
                 "red_policy": red_policy,
                 "red_sell_below": threshold,
                 "warehouse_min_free": reserve,
+                "warehouse_on_demand": on_demand,
                 "ruleset": ruleset,
                 **summarize(items),
             }
@@ -331,6 +333,7 @@ def analysis(rows, *, unassigned=0):
                 red_policy,
                 threshold,
                 reserve,
+                on_demand,
             ), items in groups.items()
         ],
         "rounds": detail,
@@ -360,6 +363,7 @@ def analysis(rows, *, unassigned=0):
                     "red_policy",
                     "clean_full_warehouse",
                     "warehouse_min_free",
+                    "warehouse_on_demand",
                     "red_sell_below",
                     "red_sold_values",
                     "red_checked_values",

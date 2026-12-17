@@ -1361,12 +1361,22 @@ async def ensure_space(session, index, hall, pair, *, inspect_only=False, period
         and hall.phase == "lobby",
         "未启用付费场仓位清理",
     )
+    notice = not inspect_only and getattr(session, "storage_notice", False)
+    demand = settings.warehouse_on_demand and not inspect_only
+    cash_goal = settings.warehouse_cash_goal(hall.assets) if demand else 0
+    free_goal = settings.warehouse_min_free + (200 if notice and demand else 0)
+    if demand:
+        if not notice and not cash_goal:
+            return hall, pair
+        reason = "仓位少于 200 格" if notice else "现金不足"
+        session.report(
+            f"{reason}，按需腾至 {free_goal} 格" + (f"，回补至 {cash_goal:,}" if cash_goal else "")
+        )
     await session.controls.button(
         pair, (0.22, 0.91, 0.12, 0.075), "藏品仓库", deliberate=True, settle=1.25
     )
-    notice = not inspect_only and getattr(session, "storage_notice", False)
     nonred = bool(settings.warehouse_nonred_first) and not inspect_only
-    opening_cleanup = nonred and index == 1 and not periodic
+    opening_cleanup = nonred and index == 1 and not periodic and not demand
     try:
         page = await _page(
             session,
@@ -1382,7 +1392,7 @@ async def ensure_space(session, index, hall, pair, *, inspect_only=False, period
         if not inspect_only:
             session.report(f"已点击一键整理并核对仓库首屏，滑块 {page.marker}")
         layout, page = await _inventory(
-            session, page, periodic=periodic or notice or opening_cleanup
+            session, page, periodic=periodic or notice or opening_cleanup or bool(cash_goal)
         )
     except TaskError as error:
         if notice or error.code != "auction_unconfirmed" or isinstance(error, _UnsafeScan):
@@ -1427,6 +1437,11 @@ async def ensure_space(session, index, hall, pair, *, inspect_only=False, period
         if free == ROWS * COLUMNS:
             session.report(
                 f"仓库价值为零，已核实全部 {free} 格为空，清理结束，共售出 {sequence} 件"
+            )
+            break
+        if demand and free >= free_goal and expected.assets >= cash_goal:
+            session.report(
+                f"按需清理达标，至少 {free} 个空格，余额 {expected.assets:,}，已售 {sequence} 件，返厅"
             )
             break
         choice = await _first_eligible(

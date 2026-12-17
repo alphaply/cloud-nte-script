@@ -772,6 +772,10 @@ def classify_pair(first: Sample, second: Sample) -> Screen:
         )
     ):
         return Screen("unknown", "视频帧未更新，无法交叉确认")
+    # A short-lived capacity toast may appear or fade between two lobby
+    # frames. Keep only the warning, never a balance or permission to click.
+    if {previous.phase, current.phase} == {"storage_notice", "lobby"}:
+        return previous if previous.phase == "storage_notice" else current
     if current.phase == "bid_warning" and any(
         (s.numbers or {}).get("warning") != current.entered for s in (first, second)
     ):

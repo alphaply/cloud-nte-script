@@ -67,6 +67,7 @@ def stop_reason(
     assets: int,
     spent: int,
     remaining: float | None = None,
+    recover_cash: bool = False,
 ) -> str | None:
     if settings.red_policy == "sell_all" and settings.red_target:
         return "含红全卖无法保留红品，请取消红品目标或改选留红方式"
@@ -83,10 +84,10 @@ def stop_reason(
     if remaining is not None and remaining < 360:
         return "任务剩余时间不足以安全完成下一局"
     hall = HALLS[settings.hall]
-    if assets < hall.minimum_assets:
+    if not recover_cash and assets < hall.minimum_assets:
         return "资产低于所选会场门槛"
     minimum = hall.entry_fee + (1 if settings.mode in LIVE_MODES else 0)
-    if assets - (settings.balance_floor or 0) < minimum:
+    if not recover_cash and assets - (settings.balance_floor or 0) < minimum:
         return "进场后无法保留设置的余额"
     if settings.spend_limit and settings.spend_limit - spent < max(minimum, 1000):
         return "剩余支出额度不足"

@@ -1248,6 +1248,7 @@ class AuctionSession:
             "visible_red": final_red,
             "red_total": sale.get("red_total"),
             "clean_full_warehouse": self.settings.clean_full_warehouse,
+            "warehouse_on_demand": self.settings.warehouse_on_demand,
             "warehouse_nonred_first": self.settings.warehouse_nonred_first,
             "warehouse_clean_every": self.settings.warehouse_clean_every,
             "warehouse_min_free": self.settings.warehouse_min_free
@@ -1339,7 +1340,7 @@ class AuctionSession:
             "start", venue=original, assets=starting, settings=self.settings.model_dump()
         )
 
-        def stop_before(index):
+        def stop_before(index, *, recover_cash=False):
             now = time.monotonic()
             deadline = getattr(self.game, "session_deadline", None)
             return stop_reason(
@@ -1350,23 +1351,28 @@ class AuctionSession:
                 assets=hall.assets,
                 spent=self.spent,
                 remaining=deadline - asyncio.get_running_loop().time() if deadline else None,
+                recover_cash=recover_cash,
             )
 
         retained_wins = 0
+        notice_checked = cash_exhausted = False
         for index in count(1):
-            reason = stop_before(index)
-            if (
-                not reason
-                and self.settings.clean_full_warehouse
-                and (
-                    not self.receipts
-                    or self.storage_notice
-                    or retained_wins >= WAREHOUSE_CHECK_WINS
+            # A loss cannot add sellable stock. Do not rescan an exhausted
+            # warehouse after every low-cash round or repeated storage notice.
+            recover = not cash_exhausted and bool(self.settings.warehouse_cash_goal(hall.assets))
+            reason = stop_before(index, recover_cash=recover)
+            if self.settings.warehouse_on_demand:
+                due = recover or (self.storage_notice and not notice_checked)
+            else:
+                due = (
+                    not self.receipts or self.storage_notice or retained_wins >= WAREHOUSE_CHECK_WINS
                 )
-            ):
+            if not reason and self.settings.clean_full_warehouse and due:
                 previous = hall.assets
                 credited = self.warehouse_credit
                 hall, pair = await ensure_space(self, index, hall, pair)
+                notice_checked |= self.storage_notice
+                cash_exhausted = bool(self.settings.warehouse_cash_goal(hall.assets))
                 self.storage_notice = False
                 retained_wins = 0
                 require(
@@ -1402,6 +1408,7 @@ class AuctionSession:
                 break
             if self.receipts[-1]["inventory_value"] > 0:
                 retained_wins += 1
+                notice_checked = cash_exhausted = False
             every = self.settings.warehouse_clean_every
             if every and index % every == 0:
                 self.report(f"第 {index} 局已核账，开始定期清理低价红品")

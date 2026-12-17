@@ -9,6 +9,7 @@ type Group = {
   red_policy?: string | null
   red_sell_below?: number | null
   warehouse_min_free?: number | null
+  warehouse_on_demand?: boolean | null
   venue: string
   mode: string
   assistant?: string
@@ -95,6 +96,7 @@ type Recent = {
   red_policy?: string | null
   red_sell_below?: number | null
   warehouse_min_free?: number | null
+  warehouse_on_demand?: boolean | null
   ended: number
   venue: string
   mode: string
@@ -401,7 +403,7 @@ function stamp(ended: number) {
             </td>
             <td>
               {{ g.assistant || '—' }} · {{ policy[g.tools] }}
-              <small v-if="['profit', 'red'].includes(g.mode)">{{ redPolicyLabel(g.red_policy, g.red_sell_below, g.warehouse_min_free) }}</small>
+              <small v-if="['profit', 'red'].includes(g.mode)">{{ redPolicyLabel(g.red_policy, g.red_sell_below, g.warehouse_min_free, g.warehouse_on_demand) }}</small>
             </td>
             <td>{{ g.matches }}</td>
             <td>{{ n(g.duration_mean, ' 秒') }}</td>
@@ -466,7 +468,7 @@ function stamp(ended: number) {
         {{ r.lot }} · {{ r.assistant || '未指定帮手' }} · {{ n(r.duration, ' 秒') }} ·
         {{ r.skip_sent ? '已跳过动画' : '未跳过动画' }} · {{ r.instruments?.join('、') || '未用仪器' }} ·
         耗材 {{ n(r.instrument_cost)
-        }}<span v-if="['profit', 'red'].includes(r.mode)"> · {{ strategyLabel(r.ruleset) }} · {{ redPolicyLabel(r.red_policy, r.red_sell_below, r.warehouse_min_free) }}</span>
+        }}<span v-if="['profit', 'red'].includes(r.mode)"> · {{ strategyLabel(r.ruleset) }} · {{ redPolicyLabel(r.red_policy, r.red_sell_below, r.warehouse_min_free, r.warehouse_on_demand) }}</span>
       </p>
       <p>
         成交 {{ n(r.sale_price) }} · 仓值 {{ n(r.actual_value) }} · 结算可见红品 {{ n(r.visible_red) }} ·

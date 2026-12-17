@@ -2341,3 +2341,62 @@ async def test_same_area_full_tile_before_clipped_tile(monkeypatch):
     _, choice = await wh._inspect_group(s, (grid, grid), page, pending, {}, page.totals, 700000)
     assert choice.origin == (3, 4) and set(pending) == {(2, 9)}
     wh._inspect_card.assert_awaited_once()
+
+
+def test_on_demand_requires_warehouse_and_replaces_periodic_cleaning():
+    with pytest.raises(ValueError):
+        AuctionConfig(mode="red", red_policy="keep_all", warehouse_on_demand=True)
+    with pytest.raises(ValueError):
+        enabled(warehouse_on_demand=True, warehouse_clean_every=20)
+    assert not enabled().warehouse_cash_goal(1)
+    assert enabled(warehouse_on_demand=True).warehouse_cash_goal(5_999_999) == 7_500_000
+    assert enabled(warehouse_on_demand=True).warehouse_cash_goal(6_000_000) == 0
+    coral = enabled(warehouse_on_demand=True, venue="珊瑚场")
+    assert coral.warehouse_cash_goal(1_199_999) == 1_500_000
+    assert coral.warehouse_cash_goal(1_200_000) == 0
+
+
+async def test_on_demand_no_trigger_does_not_even_open_warehouse():
+    s = scan_session(())
+    s.settings = enabled(warehouse_on_demand=True, warehouse_nonred_first=True)
+    hall = Screen("lobby", "", venue="真珠场", assets=6_000_000)
+    assert await wh.ensure_space(s, 1, hall, []) == (hall, [])
+    s.controls.button.assert_not_awaited()
+
+
+@pytest.mark.parametrize("cash,notice", [(True, False), (False, True), (True, True)])
+async def test_demand_stops_on_first_verified_sale_meeting_goals(tmp_path, monkeypatch, cash, notice):
+    s = scan_session(())
+    s.controls.leave_card = AsyncMock()
+    s.book = book(tmp_path)
+    s.book.begin()
+    s.settings = enabled(venue="珊瑚场", warehouse_on_demand=True, warehouse_min_free=40)
+    s.storage_notice = notice
+    opening = 1_190_000 if cash else 2_000_000
+    price = 320_000
+    detail = ("普通红品", price)
+    pages = [
+        wh.Page(wh.Stock(opening + n * price, 3000000 - n * price, 1000000), (7, 54), ())
+        for n in range(2)
+    ]
+    hall = Screen("lobby", "", venue="珊瑚场", assets=opening)
+    final = Screen("lobby", "", venue="珊瑚场", assets=opening + price)
+    s.lobby = AsyncMock(return_value=(final, []))
+    monkeypatch.setattr(wh, "_page", AsyncMock(side_effect=[pages[0], pages[0], pages[1]]))
+    monkeypatch.setattr(
+        wh, "_inventory", AsyncMock(return_value=((stock_grid(234),) * 2, pages[0]))
+    )
+    monkeypatch.setattr(wh, "_first_eligible", AsyncMock(side_effect=[clipped(pages[0], detail)]))
+    monkeypatch.setattr(wh, "_inspect_card", AsyncMock(return_value=(detail, [])))
+    monkeypatch.setattr(wh, "_sold_in_place", Mock(return_value=(stock_grid(240),) * 2))
+    receipt = whale_receipt()
+    for sample in receipt:
+        sample.hits[2] = hit(str(price), 0.5076, 0.5819, 0.99852)
+    monkeypatch.setattr(
+        wh, "_capture", AsyncMock(side_effect=[([], receipt), ([], warehouse_pair())])
+    )
+    assert await wh.ensure_space(s, 2, hall, []) == (final, [])
+    wh._first_eligible.assert_awaited_once()
+    assert [c.args[2] for c in s.controls.button.await_args_list] == ["藏品仓库", "出售"]
+    assert s.warehouse_credit == price
+    assert account_analysis(s.book.path, "account", 0, time.time())["pending"] is None

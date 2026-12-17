@@ -2,6 +2,15 @@ import { describe, expect, it } from 'vitest'
 import { auctionModes, newAuctionSettings, auctionSummary, biddingHelper, changeAuctionMode, changeRedPolicy, redPolicyLabel, strategyDefaults } from './auction'
 
 describe('即刻落槌模式', () => {
+  it('按需清理保留在付费留红模式，摘要正确区分开局清仓', () => {
+    const on = { ...changeAuctionMode('red'), clean_full_warehouse: true, warehouse_on_demand: true, warehouse_nonred_first: true }
+    expect(auctionSummary(on)).toContain('仓位告警或现金不足才卖')
+    expect(auctionSummary(on)).not.toContain('开局即清仓')
+    expect(changeAuctionMode('profit', on).warehouse_on_demand).toBe(true)
+    expect(changeRedPolicy(on, 'protect').warehouse_on_demand).toBeUndefined()
+    expect(changeAuctionMode('dividend', on).warehouse_on_demand).toBeUndefined()
+  })
+
   it('旧清仓设置不扩大出售范围，开局清仓依赖付费留红模式', () => {
     const old = { ...changeAuctionMode('red'), clean_full_warehouse: true }
     expect(auctionSummary(old)).not.toContain('开局即清仓')
