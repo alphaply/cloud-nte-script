@@ -774,6 +774,68 @@ async def test_instrument_hover_must_clear_before_use(problem):
     assert session.consumed == ([] if problem else [name])
 
 
+@pytest.mark.parametrize(
+    "case", ["retry", "stuck", "short", "round", "wallet", "row", "receipt", "stale", "prompt"]
+)
+async def test_selected_instrument_retry_is_bound_to_one_slot_and_round(case):
+    from cloud_nte.game.modules.auction.loadout import use_tool
+
+    name = "超级鉴定仪器"
+    opening = Screen("bidding", "", round_no=1, assets=1_200_000, seconds=43)
+    panel = [
+        hit("仪器列表", 0.07, 0.151),
+        hit("使用", 0.20, 0.89),
+        hit(name, 0.16, 338 / 540),
+    ]
+    original = samples(board() + panel, tool_row=3)
+    now = time.monotonic()
+    origin = replace(original[0], captured_at=now)
+    hits = board(seconds=23 if case == "short" else 34, number=2 if case == "round" else 1)
+    if case == "wallet":
+        hits[1] = hit("1,190,000", 0.92, 0.06)
+    if case == "prompt":
+        hits.append(hit("确认", 0.55, 0.65))
+    if case == "receipt":
+        hits.append(hit(name, 0.45, 0.54))
+    a, b = samples(hits + panel, tool_row=3)
+    stuck = (
+        replace(a, video_frames=4 if case == "stale" else 3, captured_at=now - 0.3),
+        replace(b, video_frames=4, captured_at=now, tool_row=None if case == "row" else 3),
+    )
+    unknown = Screen("unknown", "仪器列表")
+    current = replace(opening, seconds=22)
+    back = samples([hit(name, 0.45, 0.54)] if case == "retry" else board(seconds=22))
+    reads = [(unknown, original), (unknown, stuck)]
+    if case == "stuck":
+        reads.append((unknown, stuck))
+    reads.append((current, back))
+    session = SimpleNamespace(
+        controls=AsyncMock(),
+        book=Mock(),
+        log=Mock(rounds={}),
+        report=Mock(),
+        available={name},
+        pending_tool=None,
+        consumed=[],
+        read=AsyncMock(side_effect=reads),
+    )
+    assert await use_tool(session, 10, opening, (origin, origin), name) == (current, back)
+    uses = [c for c in session.controls.button.await_args_list if c.args[-1] == "使用"]
+    assert len(uses) == (2 if case in ("retry", "stuck") else 1)
+    assert all(c.kwargs["deliberate"] for c in uses)
+    if len(uses) == 2:
+        assert uses[1].args[0] is stuck
+    if case in ("short", "stuck"):
+        assert session.controls.tap.await_args.args == (347 / 960, 79 / 540)
+    else:
+        session.controls.tap.assert_not_awaited()
+    session.book.action.assert_called_once_with(
+        10, "instrument_1", 1_200_000, 10000, instrument=name
+    )
+    assert session.consumed == ([name] if case == "retry" else [])
+    assert session.pending_tool == (None if case == "retry" else (name, 1))
+
+
 @pytest.mark.parametrize("stale", [True, False])
 async def test_second_instrument_needs_its_own_receipt(stale):
     from cloud_nte.game.modules.auction.loadout import use_tool
@@ -1088,6 +1150,28 @@ def test_joined_sevens_on_1080p_card_require_independent_price(animation, confli
         assert (end.sale_price, end.actual_value, end.assets) == (977999, 630526, 26286382)
     else:
         assert end.sale_price is None
+
+
+@pytest.mark.parametrize("price", ["1", "7"])
+@pytest.mark.parametrize("reward", ["0", "9"])
+async def test_single_digit_price_and_weak_zero_need_independent_matches(price, reward):
+    from cloud_nte.game.modules.auction.templates import card_numbers
+    from cloud_nte.game.modules.auction.vision import can_skip_animation
+
+    vision = Mock()
+    hits = [h for h in final_card(price=1, value=4548597) if h.text != "1"]
+    hits[-2:-1] = [hit("奖励金获取：", 0.48, 0.937), hit("0", 0.545, 0.937, 0.754)]
+    vision.text_line.return_value = (f"奖励金获取：{reward}", 0.99)
+    card = await task.read_reward_line(SimpleNamespace(vision=vision), frame(), hits)
+    vision.text_line.return_value = (price, 0.98)
+    numbers = {"price": 1}
+    end = classify_pair(*samples(card_numbers(frame(), vision, card, numbers), numbers=numbers))
+    assert end.sale_price == (1 if price == "1" else None)
+    assert end.reward == (0 if price == "1" and reward == "0" else None)
+    animation = hits[:-3] + [hit("跳过动画", 0.755, 0.928)]
+    pair = samples(card_numbers(frame(), vision, animation, numbers), numbers=numbers)
+    assert can_skip_animation(pair) == (price == "1")
+    assert classify_pair(*pair).sale_price is None
 
 
 def test_missing_italic_final_value_needs_both_numeric_readings_and_timed_card():

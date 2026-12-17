@@ -316,7 +316,7 @@ KEYPAD_LINES = BOARD_HEADER + (
     (576, 376, 743, 401),  # full amount or input range
 )
 LOT_LINES = ((425, 467, 537, 488), (390, 495, 570, 514))
-TOOL_LINES = BOARD_HEADER[1:4] + (
+TOOL_LINES = BOARD_HEADER[:4] + (
     (40, 70, 103, 90),  # 仪器列表
     (173, 473, 216, 493),  # 使用
 )
@@ -733,6 +733,10 @@ def card_numbers(frame, vision, hits, numbers):
             continue
         if existing and not rotated_amount(existing[0]):
             continue
+        # A lone digit is lost in the whitespace of the normal price box.
+        # Only narrow it when the independent, full-width glyph read agrees.
+        if name == "price" and 0 < expected < 10:
+            box = (54, 256, 75, 288)
         reading = fixed_lines(frame, vision, (), (box,))
         if (
             reading

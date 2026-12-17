@@ -377,6 +377,23 @@ def tool_choice(pair, board, name):
     return indices[0] if indices[0] == indices[1] else None
 
 
+def _selected_seconds(pair, board, name, row):
+    """Only an advancing, actionable list can prove the same kit slot is still available."""
+    if tool_choice(pair, board, name) != row or not all(s.tool_row == row for s in pair):
+        return None
+    seconds = []
+    for sample in pair:
+        clock = unique_hit(sample.hits, (0.465, 0.047, 0.08, 0.05), r"00:[0-5][0-9]")
+        if not clock or any(
+            0.33 < h.x < 0.65 and name in normalized_text(h.text) for h in sample.hits
+        ):
+            return None
+        seconds.append(int(normalized_text(clock.text)[-2:]))
+    if pair[0].video_frames < pair[1].video_frames and 0 < seconds[1] <= seconds[0] < board.seconds:
+        return seconds[1]
+    return None
+
+
 def consumed(session, name):
     session.consumed.append(name)
     session.available.discard(name)
@@ -468,11 +485,39 @@ async def use_tool(session, index, board, pair, name):
         )
         session.pending_tool = (name, board.round_no)
         session.log.write("instrument_intent", name=name, round_no=board.round_no)
-        await session.controls.button(panel, USE_BUTTON, "使用", settle=4.5, deadline=deadline - 17)
-        session.report(f"已点击使用{name}，等待盘面更新")
+        session.report(f"第 {board.round_no} 轮 · 尝试使用{name}，核对列表与盘面")
+        await session.controls.button(
+            panel, USE_BUTTON, "使用", deliberate=True, settle=3.8, deadline=deadline - 17
+        )
     previous_seconds = board.seconds
+    closed = False
     for attempt in range(3):
         after, samples = await session.read(scene="effect" if session.pending_tool else "board")
+        if (
+            session.pending_tool
+            and after.phase == "unknown"
+            and not closed
+            and attempt < 2
+            and (left := _selected_seconds(samples, board, name, row))
+        ):
+            deadline = min(deadline, samples[-1].captured_at + left)
+            # Used slots disappear. Only retry a still-selected slot in the
+            # same round, once, against the original reservation.
+            if not attempt and time.monotonic() + reserve + 6 < deadline:
+                session.report(f"{name}仍在原轮选中，补点一次使用")
+                session.log.write("instrument_retry", name=name, round_no=board.round_no)
+                await session.controls.leave_card()
+                await session.controls.button(
+                    samples, USE_BUTTON, "使用", deliberate=True, settle=3.8, deadline=deadline - 17
+                )
+                continue
+            if time.monotonic() + 17 < deadline:
+                session.report("仪器仍未生效，关闭列表，优先按原轮盘面报价")
+                await session.controls.tap(
+                    347 / 960, 79 / 540, settle=0.6, deliberate=True, deadline=deadline - 16
+                )
+                closed = True
+                continue
         if after.phase == "bidding":
             require(
                 (after.round_no, after.assets, after.seat_no, after.lot, after.field)
@@ -496,7 +541,7 @@ async def use_tool(session, index, board, pair, name):
                     session.available.clear()
                     session.report("仪器效果待回大厅核对，不再使用")
             # The value can settle a frame before the actual icon. Only read
-            # another pair on the same panel, never press Use a second time.
+            # another pair on the same board once the list has closed.
             a, b = samples
             if (
                 not attempt

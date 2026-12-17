@@ -611,6 +611,7 @@ class AuctionSession:
                 timing["tool"] = round(1000 * (time.monotonic() - tool_start))
                 if not used:
                     self.log.rounds[board.round_no]["reason"] = "仪器操作后未及时确认盘面"
+                    self.report("仪器操作后未核实原轮盘面，停止本局出价，等待结算核对库存")
                     break
                 board, pair = used
                 reds = visible_red(pair)

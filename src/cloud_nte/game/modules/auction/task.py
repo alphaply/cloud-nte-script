@@ -78,7 +78,15 @@ async def read_reward_line(game, frame, hits):
     original = re.fullmatch(
         r"奖励金获取::?([0-9,]*)", "".join(normalized_text(h.text) for h in line)
     )
-    if not original or min(h.score for h in line) < 0.85:
+    # A lone zero is often weak. Re-read the *whole* line, including the
+    # label, and still require the exact same amount on both frames.
+    weak_zero = (
+        len(line) == 2
+        and normalized_text(line[0].text) == "奖励金获取:"
+        and line[0].score >= 0.94
+        and line[1].text == "0"
+    )
+    if not original or (min(h.score for h in line) < 0.85 and not weak_zero):
         return hits
     expected = amount(original[1] or "0", exact_digits=True)
     if expected is None:
@@ -310,11 +318,14 @@ async def board_texts(game, frame, first, scene="board"):
     """Limit recognition to controls and state needed at this step of the round."""
     if not can_crop(game, frame, first):
         return None
+    if scene == "effect" and selected_tool_row(frame) is not None:
+        # A missed Use leaves the selected row visible over the bidding HUD.
+        scene = "instrument"
     if scene == "instrument":
         if selected_tool_row(frame) is None:
             return None
         lines = await asyncio.to_thread(tool_lines, frame, game.vision)
-        if not lines or any(h.text not in TOOLS for h in lines[6:]):
+        if not lines or any(h.text not in TOOLS for h in lines[7:]):
             return None
     else:
         if scene == "effect":
