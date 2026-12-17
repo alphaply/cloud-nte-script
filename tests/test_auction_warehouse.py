@@ -1544,6 +1544,34 @@ async def test_largest_area_first_eligible_defers_smaller_checks_and_reuses_cach
     s.book.reserve_item.assert_not_called()
 
 
+@pytest.mark.parametrize(
+    "origin,size,offset,marker",
+    [((4, 13), (4, 4), 120, (25, 73)), ((0, 16), (3, 3), 240, (44, 91))],
+)
+async def test_open_clipped_stock_item_only_after_positioning_whole_footprint(
+    monkeypatch, origin, size, offset, marker
+):
+    s = scan_session(())
+    grid = stock_grid(0)
+    page = wh.Page(wh.Stock(110, 100, 90), marker, (grid, grid))
+    lower = wh.Page(page.totals, (marker[0] + 19, marker[1] + 19), page.grids)
+    monkeypatch.setattr(wh, "_position", lambda _, p: offset if p is page else offset + 120)
+    monkeypatch.setattr(wh, "_page", AsyncMock(return_value=lower))
+    monkeypatch.setattr(wh, "_scroll", AsyncMock(return_value=lower))
+    cheap = ("普通红品", 30000)
+    monkeypatch.setattr(wh, "_inspect_card", AsyncMock(return_value=(cheap, [])))
+    assert wh._point(origin, offset) is not None
+    assert round((origin[1] + size[1]) * wh.PITCH) - offset > 281
+    _, choice = await wh._inspect_group(
+        s, page.grids, page, {origin: (size, None)}, {}, page.totals, 700000
+    )
+    assert choice == wh.Selection(origin, size, cheap, lower, offset + 120)
+    wh._scroll.assert_awaited_once_with(s, page, 1)
+    assert wh._inspect_card.await_count == 1
+    assert wh._inspect_card.await_args.args[1] == wh._point(origin, offset + 120)
+    s.book.reserve_item.assert_not_called()
+
+
 async def test_next_area_can_scroll_back_down_to_unseen_items(monkeypatch):
     s = scan_session(())
     grid = stock_grid(0)

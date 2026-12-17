@@ -1057,6 +1057,7 @@ def _sold_in_place(layout, choice, page):
 async def _inspect_group(session, layout, page, pending, cache, expected, threshold, nonred=False):
     # A new size group can begin in the middle of the stock. Visit visible
     # items, then work from the deepest pending row towards the top.
+    deferred = set()
     for _ in range(2 * MAX_PAGES):
         if not pending:
             return page, None
@@ -1068,14 +1069,23 @@ async def _inspect_group(session, layout, page, pending, cache, expected, thresh
             continue
         offset = _position(layout, page)
 
-        def priority(p):
+        def clipped(p):
             height = pending[p][0][1]
-            clipped = round((p[1] + height) * PITCH) - offset > 281
-            return clipped, -p[1], p[0]
+            return round((p[1] + height) * PITCH) - offset > 281
 
-        for origin in sorted(pending, key=priority):
+        for origin in sorted(pending, key=lambda p: (clipped(p), -p[1], p[0])):
             point = _point(origin, offset)
             if not point:
+                continue
+            # If the lower edge is clipped, the receipt cannot prove all
+            # freed cells in place. Try the next viewport once before opening.
+            if (
+                clipped(origin)
+                and round(pending[origin][0][1] * PITCH) <= 281
+                and page.marker[1] < 268
+                and origin not in deferred
+            ):
+                deferred.add(origin)
                 continue
             require(_time_left(session), "云游戏剩余时间不足，停止仓库核价")
             size, images = pending.pop(origin)
