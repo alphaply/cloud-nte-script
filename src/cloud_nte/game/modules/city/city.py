@@ -6,6 +6,7 @@ import time
 from dataclasses import asdict
 from uuid import uuid4
 
+from cloud_nte.game.common.minimap import map_legacy_minimap_bounds, map_legacy_minimap_point
 from cloud_nte.game.common.parsing import integer_amount
 from cloud_nte.game.common.results import complete, skip
 from cloud_nte.game.common.visual import normalized_text
@@ -155,7 +156,7 @@ async def navigate_owner_cafe(game, *, stop_at_door=False):
     await walk_to(
         game,
         "minimap_tower",
-        (93, 157, 99, 163),
+        map_legacy_minimap_bounds(93, 157, 99, 163),
         "a",
         motion_limit=15,
         missing_limit=4,
@@ -165,7 +166,7 @@ async def navigate_owner_cafe(game, *, stop_at_door=False):
     await recenter(game)
     from cloud_nte.game.common.movement import align_landmark
 
-    await align_landmark(game, "minimap_tower", (88, 142.5))
+    await align_landmark(game, "minimap_tower", map_legacy_minimap_point(88, 142.5))
     if stop_at_door:
         await game.browser.input.release()
         await game.capture_evidence("owner_door_approach")
@@ -204,7 +205,7 @@ async def open_owner_selection(game):
             await walk_to(
                 game,
                 "minimap_tower",
-                bounds,
+                map_legacy_minimap_bounds(*bounds),
                 key,
                 motion_limit=3,
                 arrival_tolerance=0.5,

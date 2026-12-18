@@ -17,6 +17,7 @@ import numpy as np
 from cloud_nte.game.combat.combat_capture import TILES
 from cloud_nte.game.combat.combat_hud import red_health_bar
 from cloud_nte.game.common.exit_dialog import ExitDialog
+from cloud_nte.game.common.minimap import WANTED_CORNER
 from cloud_nte.game.common.party import (
     SLOT_Y,
     close_party,
@@ -750,7 +751,7 @@ async def stage_trigger_wanted(game, *, method="npc_attack", from_parking=True, 
         from cloud_nte.game.combat.combat_capture import VideoTileSource
 
         source = VideoTileSource(game, capture_key="__ntePoliceJump")
-        source.set_extra_regions({"corner": (0, 0, 275, 290)}, include_combat=False)
+        source.set_extra_regions({"corner": WANTED_CORNER}, include_combat=False)
         origin = melee_minimap(pixels)
         start_offset = melee_flag_offset(pixels, attack_side=direct) or (0, 0)
         if direct:

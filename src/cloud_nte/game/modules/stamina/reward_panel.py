@@ -118,7 +118,7 @@ async def inspect_panel_frame(game, kind, info, *, fresh=True):
         right = [hit for hit in bottom if hit.x >= .50]
         region, label = (0.4, 0.59, 0.22, 0.13), "领取"
     else:
-        costs = numbers(await game.texts((0.27, 0.60, 0.065, 0.095))) or [base]
+        costs = numbers(await game.texts((0.27, 0.60, 0.065, 0.095)))
         region, label = (0.33, 0.61, 0.16, 0.075), "领取"
     if not costs:
         raise TaskError("reward_cost_unreadable", "当前帧未读到单次领奖费用")
@@ -158,6 +158,9 @@ async def submit(game, kind, info, ledger, balance):
     if getattr(game.ctx, "pending_reward", None) or (getattr(game.ctx, "account_state", None) or {}).get("pending_reward"):
         raise TaskError("reward_pending", "上一笔领奖结果尚未核对")
     panel = await inspect_panel(game, kind, info)
+    expected = 60 if kind in {"weekly", "hunter"} else 40
+    if any(item.cost != expected * item.portions for item in panel.offers):
+        raise TaskError("reward_cost_changed", "领奖单次费用与配置不符，停止提交")
     offer = choose(panel, ledger, balance, prefer_double=ledger.prefer_double_claim,
                    portions=ledger.desired_portions)
     if not offer:

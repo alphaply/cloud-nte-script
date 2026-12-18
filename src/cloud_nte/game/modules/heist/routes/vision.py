@@ -10,6 +10,7 @@ import numpy as np
 
 from cloud_nte.game.combat.combat_hud import portrait_tiles, reference_frame
 from cloud_nte.game.combat.combat_signals import switch_available
+from cloud_nte.game.common.minimap import HEIST_EXIT_BOUNDS, heist_minimap_box, minimap_tile
 
 ROOT = Path(__file__).with_name("assets")
 EXIT1_PROMPT_REGION = (1184, 463, 200, 248)
@@ -103,8 +104,8 @@ def nearby_exit1_marker(pixels):
     # Coordinates use the 960x540 reference minimap, north up in the collection hall.
     frame = cv2.resize(pixels, (960, 540), interpolation=cv2.INTER_AREA)
     patch = exit1_map_marker()
-    xmin, ymin = 48, 32
-    vicinity = frame[ymin:98, xmin:124]
+    xmin, ymin = HEIST_EXIT_BOUNDS[:2]
+    vicinity = minimap_tile(frame, heist_minimap_box())
     # A stationary exit icon spans either 15 or 16 pixels in recorded previews.
     for size, threshold in ((15, .76), (16, .78)):
         icon = patch if size == 15 else cv2.resize(patch, (size, size))
@@ -125,7 +126,8 @@ def small_room_map_offset(pixels, *, stairs=False):
     patch = small_room_map_patch(stairs)
     h, w = patch.shape
     frame = cv2.resize(pixels, (960, 540), interpolation=cv2.INTER_AREA)
-    vicinity = cv2.cvtColor(frame[y-my:y+h+my, x-mx:x+w+mx], cv2.COLOR_BGR2GRAY)
+    box = heist_minimap_box((x-mx, y-my, x+w+mx, y+h+my))
+    vicinity = cv2.cvtColor(minimap_tile(frame, box), cv2.COLOR_BGR2GRAY)
     _, score, _, (left, top) = cv2.minMaxLoc(cv2.matchTemplate(vicinity, patch, cv2.TM_CCOEFF_NORMED))
     if score >= .85:
         return left - mx, top - my

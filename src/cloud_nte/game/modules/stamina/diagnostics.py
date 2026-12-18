@@ -196,7 +196,7 @@ async def probe(
                     receipt = {k: retained_receipt[k] for k in ("entry", "combat")}
                     from cloud_nte.game.modules.stamina.hunter_combat import hunter_arena_visible
 
-                    if not hunter_arena_visible(await game.frame(fresh=True)):
+                    if not receipt["entry"].get("hunter_arena_entered") and not hunter_arena_visible(await game.frame(fresh=True)):
                         await game.ensure_map()
                 else:
                     receipt = await combat_probe(game, target, config.combat, open_reward=False,
@@ -228,7 +228,7 @@ async def probe(
                     result["reward_navigation"] = getattr(game, "treasure_navigation_performance", None)
                     read_prompt = read_reward_prompt
             else:
-                result["interaction"] = await inspect_reward(game)
+                result["interaction"] = await inspect_reward(game, in_arena=receipt.get("entry", {}).get("hunter_arena_entered", False))
         else:
             await automatic_combat.prepare(game, config.combat, team_slot=config.combat_team_slot)
             remaining = await weekly.read_allowance(game) if target.category == "weekly" else None

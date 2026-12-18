@@ -72,7 +72,7 @@ def test_real_background_and_minimap_are_not_reward_waypoints(width, kind):
     assert waypoints(replay(kind, width), REGION) == []
 
 
-@pytest.mark.parametrize("position", [(240, 120), (1500, 110)])
+@pytest.mark.parametrize("position", [(240, 120), (180, 268), (1500, 110)])
 def test_top_hud_regions_cannot_supply_a_waypoint_even_for_a_perfect_shape(position):
     frame = replay("background")
     marker = cv2.imread("src/cloud_nte/game/modules/stamina/assets/treasure_far.png")

@@ -103,7 +103,8 @@ async def test_volleyball_waits_for_late_exit_dialog_and_world(monkeypatch):
 
 @pytest.mark.asyncio
 async def test_hunter_direct_return_during_loading_does_not_send_escape(monkeypatch):
-    game = replay(monkeypatch, [(1, ""), (2, ""), (3, "world")])
+    game = replay(monkeypatch, [(1, "arena"), (2, ""), (3, "world")])
+    monkeypatch.setattr(hunter_combat, "_switch_for_exit", AsyncMock(return_value=False))
     monkeypatch.setattr(hunter_combat, "hunter_arena_visible", lambda frame: frame.pixels == "arena")
     monkeypatch.setattr(hunter_combat, "time", visual.time)
     monkeypatch.setattr(hunter_combat, "asyncio", visual.asyncio)

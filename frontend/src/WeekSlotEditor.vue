@@ -11,18 +11,18 @@ import {
   NTag,
   NTimePicker,
 } from 'naive-ui'
-import CombatProfiles from './CombatProfiles.vue'
+import { shareId } from './api'
 import SlotModuleList from './SlotModuleList.vue'
 import { cloneData, type ModuleCatalog } from './plans'
 import { dayLabels } from './schedule'
 import type { WeekSlot, WeekPlan } from './weekPlan'
 
-const QUICK_TIMES = [
-  { value: '04:10', label: '04:10 刷新后' },
+const QUICK_TIMES = computed(() => [
+  { value: refresh.value, label: refresh.value + ' 刷新后' },
   { value: '08:00', label: '08:00 早间' },
   { value: '12:30', label: '12:30 午间' },
   { value: '20:00', label: '20:00 晚间' },
-]
+])
 
 const props = defineProps<{
   slot: WeekSlot
@@ -38,6 +38,7 @@ const emit = defineEmits<{
   common: [kind: string, params: Record<string, any>]
 }>()
 const form = ref(cloneData(props.slot))
+const refresh = computed(()=>String(form.value.inherit_advanced ? props.week.base.refresh_hour : form.value.defaults.refresh_hour).padStart(2,'0')+':10')
 const selected = ref<number[]>(props.creating ? [1, 2, 3, 4, 5, 6, 7] : [form.value.weekday])
 const conflicts = computed(() =>
   form.value.automatic && form.value.time
@@ -145,39 +146,18 @@ function setTime(value: string | null) {
       @common="(kind, p) => emit('common', kind, p)"
     />
 
-    <details class="advanced">
-      <summary>高级设置（超时、刷新时间与战斗策略）</summary>
-      <div class="week-form">
-        <label>
-          <span>整个时段最长用时（分钟）</span>
-          <NInputNumber
-            :value="form.timeout_seconds / 60"
-            :min="1"
-            :max="420"
-            @update:value="v => (form.timeout_seconds = (v || 65) * 60)"
-          />
-        </label>
-        <NCheckbox v-model:checked="form.defaults.continue_on_step_failure">单个模块失败后继续</NCheckbox>
-        <label>
-          <span>游戏日刷新小时</span>
-          <NInputNumber v-model:value="form.defaults.refresh_hour" :min="0" :max="23" />
-        </label>
-        <label>
-          <span>单场战斗上限（秒）</span>
-          <NInputNumber v-model:value="form.defaults.combat.timeout_seconds" :min="30" :max="1800" />
-        </label>
-        <NCheckbox v-model:checked="form.defaults.combat.auto_dodge">声音闪避与反击</NCheckbox>
-        <details>
-          <summary>角色战斗档案</summary>
-          <CombatProfiles
-            scope="时段"
-            v-model="form.defaults.combat.character_profiles"
-            :builtin="targets.combat_profiles"
-            :defaults="targets.default_combat_profile"
-          />
-        </details>
-      </div>
-    </details>
+    <div class="week-form">
+      <label>单时段超时（分钟，可选）
+        <NInputNumber :value="form.inherit_timeout ? null : form.timeout_seconds / 60" clearable
+          :placeholder="'继承默认 · '+(week.default_timeout_minutes ?? 65)+' 分钟'" :min="1" :max="420" :precision="0"
+          @update:value="v => { form.inherit_timeout = v === null; form.timeout_seconds = (v ?? week.default_timeout_minutes ?? 65) * 60 }"/>
+      </label>
+      <p class="helper">战斗策略与刷新时间请到
+        <template v-if="!shareId"><a href="#/system/strategy">系统设置 → 战斗与执行策略</a> 或 </template>
+        <a href="#/workspace">工作台 → 账号设置</a> 调整。
+      </p>
+      <NCheckbox v-if="!slot.inherit_advanced" v-model:checked="form.inherit_advanced">将历史时段改为继承账号高级参数</NCheckbox>
+    </div>
 
     <footer class="week-modal-actions">
       <NButton @click="emit('close')">取消</NButton>

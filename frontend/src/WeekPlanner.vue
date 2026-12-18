@@ -69,7 +69,13 @@ async function navigate(target?:WeekTarget|null) {
       return ref?.plan_id===target.planId && (!target.timingId || ref.timing_id===target.timingId)
     })
     const slot=matches.find(s=>s.weekday===day.value)||matches[0]
-    if(slot){day.value=slot.weekday;focusId.value=slot.id;await nextTick();document.getElementById('slot-'+slot.id)?.scrollIntoView({block:'nearest'})}
+    if(slot){
+      day.value=slot.weekday
+      focusId.value=slot.id
+      slotEditor.value=slot
+      await nextTick()
+      document.querySelector('.slot-form')?.scrollIntoView({block:'nearest'})
+    }
     else {legacyId.value=target.planId;moreOpen.value=true}
   }
   if(target?.settings)panel.value={mode:'account',initialKind:'cloud_check'}
@@ -248,7 +254,7 @@ async function estimate(){
         <NButton size="small" :disabled="!week||busy||!!slotEditor" @click="extras=[];presetOpen=true">套用默认日常</NButton>
         <NButton size="small" :disabled="!week||busy" @click="panel={mode:'account'}">常用配置</NButton>
         <NButton size="small" :disabled="!week||busy" @click="openArchiveManager">方案存档<template v-if="archives.length"> ({{archives.length}})</template></NButton>
-        <NButton size="small" type="primary" secondary :disabled="!activeAccount" @click="emit('compose',accountId)">编排并运行</NButton>
+        <NButton size="small" type="primary" secondary :disabled="!activeAccount" @click="emit('compose',accountId)">运行任务</NButton>
       </div>
     </div>
     <p v-if="error" role="alert">{{error}} <NButton @click="load(accountId)">重新加载</NButton></p>
@@ -317,7 +323,7 @@ async function estimate(){
         <NButton :disabled="busy" @click="load(accountId)">放弃修改</NButton>
         <NButton type="primary" :loading="busy" :disabled="!!slotEditor" @click="save">保存周计划</NButton>
       </div>
-      <WeekModules v-if="panel" :mode="panel.mode" :initial-kind="panel.initialKind" :account-name="accountName" :week="week" :catalog="catalog" :targets="targets" @close="panel=undefined" @common="saveCommon" @timezone="v=>week!.timezone=v"/>
+      <WeekModules v-if="panel" :mode="panel.mode" :initial-kind="panel.initialKind" :account-name="accountName" :week="week" :catalog="catalog" :targets="targets" @close="panel=undefined" @common="saveCommon"/>
       <NModal :show="copyTargets!==null" preset="card" class="week-modal" title="复制当天安排到其他天" @update:show="v=>{if(!v)copyTargets=null}">
         <p class="run-site-note" style="margin-top:0">将{{dayLabels[day-1]}}的全部时段、模块顺序和参数复制到所选日期（覆盖目标日原有安排）。</p>
         <div class="copy-presets">

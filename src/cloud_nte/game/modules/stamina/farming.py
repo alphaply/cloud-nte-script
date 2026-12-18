@@ -72,7 +72,7 @@ async def claim_domain(game, info, ledger: StaminaLedger):
             game, info, offer.cost, (0.56, 0.76, 0.14, 0.07), read_stamina
         )
     actual_cost, portions = offer.cost, offer.portions
-    ledger.confirm(info["stamina"], after, actual_cost, reward_seen=True)
+    ledger.record_reward(game, info["stamina"], actual_cost, capacity, after=after)
     result = {
         "activity_bonus": bonus,
         "expected_cost": actual_cost,
@@ -83,7 +83,8 @@ async def claim_domain(game, info, ledger: StaminaLedger):
         "double_claimed": portions == 2,
         "before": info["stamina"],
         "after": after,
-        "capacity": capacity,
+        "capacity": ledger.capacity,
+        "observed_at": ledger.observed_at,
         "reward_verified": True,
     }
     info["confirmed_claim"] = result
@@ -135,12 +136,22 @@ async def domain_round(game, target, config, ledger):
     if not production_target(target):
         raise TaskError("domain_unavailable", "该目标尚未开放生产执行",
                         details={"safe_to_skip": True})
+    if not ledger.portions(40):
+        return None
     # Opening the party screen can rotate the world camera on return. Do this
     # before teleporting, so the entrance approach uses the portal's spawn view.
     await prepare(game, config.combat, team_slot=config.combat_team_slot)
-    info = await goto_domain(game, target)
-    if not ledger.affordable(info["stamina"], info["reward_cost"]):
+    info = await goto_domain(game, target, ledger=ledger)
+    if info is None:
         return None
+    if info["reward_cost"] != 40:
+        raise TaskError("domain_cost_changed", "界域入口未确认单次 40 体力，未进入挑战")
+    if ledger.current_stamina is None:
+        ledger.observe(info["stamina"], info.get("capacity"))
+    if not ledger.portions(40):
+        return None
+    planned = min(ledger.planned_portions or ledger.desired_portions, ledger.portions(40))
+    ledger.desired_portions = min(ledger.desired_portions, planned)
     entered = False
     combat = None
     try:
@@ -170,7 +181,7 @@ async def domain_round(game, target, config, ledger):
                         "stamina_budget", "恢复后体力预算不足，未再次进入挑战"
                     ) from error
                 game.ctx.log(f"全队已恢复，准备第 {attempt + 1} 次重新挑战")
-        info["planned_portions"] = getattr(ledger, "planned_portions", 0)
+        info["planned_portions"] = planned if ledger.planned_portions else 0
         rounds = []
         while True:
             try:
@@ -233,13 +244,18 @@ async def stamina(game, config: RoutineConfig):
     ledger = run_ledger(game, config)
     initial_spent, initial_claims = ledger.spent, len(ledger.receipts)
     try:
-        return await _stamina(game, config)
+        result = await _stamina(game, config)
+        summary, balance = ledger.summary(config)
+        result.message += summary
+        result.details.update(balance)
+        return result
     except TaskError as exc:
         # Also preserve rewards when a later cultivation read/navigation fails,
         # outside the individual challenge's error handler.
         if ledger.receipts[initial_claims:]:
             exc.details["claims"] = ledger.receipts[initial_claims:]
         exc.details.setdefault("stamina_spent", ledger.spent - initial_spent)
+        exc.details.update(ledger.summary(config)[1])
         exc.details["run_stamina_spent"] = ledger.spent
         raise
 
@@ -371,12 +387,12 @@ async def _stamina(game, config: RoutineConfig):
             if not plan.automatic_runs:
                 ledger.planned_portions = max(1, target.runs - consumed.get(count_key, 0))
                 ledger.desired_portions = min(2, ledger.planned_portions)
-            elif target.category in NORMAL_DOMAINS:
+            elif target.category in NORMAL_DOMAINS | {"hunter"}:
                 from cloud_nte.game.modules.stamina.catalog import target_info
 
                 metadata = target_info(target)
                 if metadata and metadata["stamina_cost"] > 0:
-                    ledger.planned_portions = (ledger.limit - ledger.spent) // metadata["stamina_cost"]
+                    ledger.planned_portions = ledger.portions(metadata["stamina_cost"])
         try:
             if target.category == "weekly":
                 result = await weekly_round(game, target, config, ledger, weekly_remaining)
@@ -415,6 +431,8 @@ async def _stamina(game, config: RoutineConfig):
         if target.category == "weekly":
             weekly_remaining = result["remaining"]
         consumed[count_key] = consumed.get(count_key, 0) + sum(int(item.get("portions", 1)) for item in rounds)
+        if result.get("stop_reason") == "hunter_respawn_timeout":
+            break
         if ledger.spent >= ledger.limit:
             break
     details = {

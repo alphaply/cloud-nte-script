@@ -7,6 +7,7 @@ from unittest.mock import AsyncMock, Mock
 import pytest
 
 from cloud_nte.game.common import movement
+from cloud_nte.game.common.minimap import map_legacy_minimap_bounds, map_legacy_minimap_point
 from cloud_nte.game.common.visual import TextHit, VisualGame
 from cloud_nte.game.modules.city import city
 from cloud_nte.game.modules.daily import fountain
@@ -82,7 +83,8 @@ async def test_only_owner_two_legs_opt_in_without_extending_motion_limits(monkey
     walk.assert_awaited_once()
     assert walk.await_args.kwargs['arrival_tolerance'] == 1
     assert walk.await_args.kwargs['motion_limit'] == 15
-    alignment.assert_awaited_once_with(game, 'minimap_tower', (88, 142.5))
+    assert walk.await_args.args[2] == map_legacy_minimap_bounds(*BOUNDS)
+    alignment.assert_awaited_once_with(game, 'minimap_tower', map_legacy_minimap_point(88, 142.5))
 
 
 async def test_door_probe_releases_input_before_any_forward_entry(monkeypatch):

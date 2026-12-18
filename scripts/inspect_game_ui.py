@@ -753,7 +753,7 @@ async def inspect(args):
                                     await fountain.walk_to(
                                         game,
                                         "minimap_fountain",
-                                        (80, 155, 175, 232),
+                                        fountain.FOUNTAIN_APPROACH,
                                         "w",
                                         motion_limit=30,
                                         arrival_radius=108,

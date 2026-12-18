@@ -65,6 +65,11 @@ function artifact(file:string, runId=props.runId){return apiPath(`/runs/${encode
 const rewardStages: Record<string,string> = {start:'开始寻找', search:'转镜寻找', target:'发现目标', before_f:'交互前', after_f:'按 F 后', adjusted:'微调后', last:'失败现场'}
 </script>
 <template>
+  <section v-if="result.stamina_summary" class="settlement">
+    <div>消耗体力<b>{{result.stamina_summary.spent ?? '未确认'}}</b></div>
+    <div>结算余额<b>{{result.stamina_summary.value!=null ? result.stamina_summary.value+' / '+result.stamina_summary.capacity : '待读取'}}</b></div>
+    <div>预计回满时间<b>{{result.stamina_summary.full_at ? (result.stamina_summary.recovery_seconds ? new Date(result.stamina_summary.full_at).toLocaleString() : '已回满') : '待读取'}}</b></div>
+  </section>
   <section v-if="result.steps?.length" class="step-report">
     <h3>各项执行结果</h3>
     <div v-for="step in result.steps" :key="step.module_id||step.step" class="step-outcome">
@@ -175,4 +180,9 @@ const rewardStages: Record<string,string> = {start:'开始寻找', search:'转�
 .step-outcome p { line-height:1.7; overflow-wrap:anywhere; }
 .step-report,.plan-report{margin-top:20px}.step-outcome{padding:14px 0;border-bottom:1px solid var(--border)}.step-outcome>div{display:flex;justify-content:space-between;gap:14px}.step-outcome p{margin:7px 0}.step-outcome small,.plan-report small{color:var(--muted)}.step-shot-links{display:flex;flex-wrap:wrap;gap:12px;margin-top:6px;font-size:12.5px}.step-shot-links a{color:var(--accent);text-decoration:none}.step-shot-links a:hover{text-decoration:underline}.evidence-grid{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:16px;margin:20px 0}.evidence-grid a{color:var(--text-secondary);text-decoration:none}.evidence-grid img{display:block;width:100%;border-radius:8px;margin-top:7px}.report-table{overflow:auto;margin:12px 0}.report-table table{width:100%;border-collapse:collapse}.report-table th,.report-table td{text-align:left;padding:10px;border-bottom:1px solid var(--border)}.raw-result{margin-top:20px}.raw-result summary{cursor:pointer;color:var(--muted)}.raw-result pre{max-height:400px;overflow:auto;font-size:12px;background:var(--code-bg);color:var(--text-secondary);border:1px solid var(--border);padding:14px;border-radius:8px}
 @media(max-width:600px){.evidence-grid{grid-template-columns:1fr}}
+</style>
+
+<style scoped>
+.settlement{display:flex;gap:16px;flex-wrap:wrap;background:var(--accent-soft);border-radius:12px;padding:16px;color:var(--text-secondary)}
+.settlement div{flex:1;min-width:115px}.settlement b{display:block;margin-top:6px;color:var(--accent);font-size:16px}
 </style>

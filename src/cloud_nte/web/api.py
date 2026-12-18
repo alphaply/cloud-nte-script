@@ -117,7 +117,8 @@ def create_app(settings: Settings | None = None, worker_target=None) -> FastAPI:
     app.state.settings = settings
     from cloud_nte.planning.plan_api import install_plan_routes
     from cloud_nte.planning.week_plan import install_week_routes
-
+    from cloud_nte.web.advanced_settings import install_advanced_routes
+    install_advanced_routes(app)
     install_plan_routes(app)
     install_week_routes(app)
     install_system_routes(app)
@@ -204,7 +205,9 @@ def create_app(settings: Settings | None = None, worker_target=None) -> FastAPI:
     @app.get("/api/v1/accounts", response_model=list[AccountView])
     def accounts():
         with app.state.sessions() as db:
-            return list(db.scalars(select(Account).order_by(Account.created_at)))
+            from cloud_nte.web.account_activity import latest_stamina
+            return [AccountView.model_validate(a).model_copy(update={"stamina": latest_stamina(db, a)})
+                    for a in db.scalars(select(Account).order_by(Account.created_at))]
 
     @app.post("/api/v1/accounts", response_model=AccountView, status_code=201)
     def add_account(body: AccountInput):
@@ -262,7 +265,8 @@ def create_app(settings: Settings | None = None, worker_target=None) -> FastAPI:
             account = db.get(Account, account_id)
             if not account:
                 raise HTTPException(404, "账号不存在")
-            return RoutineConfig.model_validate(account.routine_config or {})
+            from cloud_nte.planning.advanced import effective_routine
+            return effective_routine(account)
 
     @app.get("/api/v1/accounts/{account_id}/activity", response_model=AccountActivity)
     def account_activity(account_id: str):

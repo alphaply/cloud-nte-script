@@ -107,6 +107,12 @@ async def test_webhook_report_keeps_this_runs_balance_and_individual_receipt_tim
     with ctrl.sessions.begin() as db:
         run = ctrl.enqueue(db, account["id"], "cloud_time", {})
         run.started_at = now - 3700
+        for at, value, uid in [(now - 45, 159, account["expected_uid"]),
+                               (now - 20, 321, "other"), (now + 100, 350, account["expected_uid"])]:
+            ctrl.event(db, run.id, "体力", details={"account_uid": uid, "account_observation": {
+                "resource": "stamina", "observed_at": at, "value": value, "capacity": 360,
+                "source": "stamina_screen",
+            }})
         for index, step in enumerate(steps):
             ctrl.event(db, run.id, step["message"], details={**step, "recorded_at": now - 40 + index * 8})
         ctrl.finish(db, run, {"status": "partial", "message": "完成两项核对", "steps": steps,
@@ -130,6 +136,8 @@ async def test_webhook_report_keeps_this_runs_balance_and_individual_receipt_tim
     assert [datetime.fromisoformat(s["finished_at"]).timestamp() for s in report["steps"]] == [now - 40, now - 32]
     assert report["started_at"].endswith("+08:00") and report["finished_at"] and report["elapsed_seconds"] >= 60
     assert report["summary"] in fields["content"]
+    assert report["stamina"]["value"] == 159
+    assert "距离回满：约 20 小时 6 分" in fields["html"]
     assert "耗时：1 小时 1 分" in fields["content"]
     assert "10 分 22 秒" in fields["content"] and report["steps"][0]["elapsed_seconds"] == 621.76
     assert all(t in fields["content"] for t in ("2 小时 32 分钟", "0 小时 0 分钟", "剩余 6 天", "再次收菜"))

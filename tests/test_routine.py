@@ -99,6 +99,7 @@ def test_presets_preserve_gifts_and_combat_settings():
     assert configured.gifts == config.gifts
     assert configured.combat == config.combat
     assert len(configured.weekday_targets) == 7 and configured.prefer_game_cultivation
+    assert all(target.target_name for targets in configured.weekday_targets.values() for target in targets)
     with pytest.raises(ValueError):
         apply_preset(config, "unknown")
 

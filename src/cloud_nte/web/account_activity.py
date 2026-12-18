@@ -13,7 +13,7 @@ from sqlalchemy import or_, select
 from cloud_nte.core.models import OverworldPeriod, Run, RunEvent
 from cloud_nte.core.schemas import ResourceObservation
 from cloud_nte.orchestration.progress import KINDS, verified_receipt
-from cloud_nte.planning.routine import RoutineConfig
+from cloud_nte.planning.advanced import effective_routine
 
 RESOURCE_LABELS = {
     "stamina": "体力",
@@ -107,7 +107,7 @@ def patrol_round_summary(record, police):
 
 def activity_summary(db, account, *, now=None, weeks=8):
     now = time.time() if now is None else now
-    config = RoutineConfig.model_validate(account.routine_config or {})
+    config = effective_routine(account)
     today = game_day(now, config)
     monday = today - timedelta(days=today.weekday())
     oldest = monday - timedelta(weeks=weeks - 1)
@@ -271,3 +271,18 @@ def activity_summary(db, account, *, now=None, weeks=8):
         "resources": resources,
         "weeks": history,
     }
+
+def latest_stamina(db, account):
+    from cloud_nte.core.stamina import stamina_recovery_info
+
+    observation = RunEvent.details["account_observation"]
+    row = db.scalar(select(observation).join(Run).where(
+        Run.account_id == account.id,
+        or_(RunEvent.details["account_uid"].as_string().is_(None),
+            RunEvent.details["account_uid"].as_string() == account.expected_uid),
+        observation["resource"].as_string() == "stamina",
+        observation["observed_at"].as_float() <= time.time(),
+    ).order_by(observation["observed_at"].as_float().desc(), RunEvent.id.desc()).limit(1))
+    if row:
+        return stamina_recovery_info(row.get("value"), row.get("capacity"), row.get("observed_at"),
+                                     effective_routine(account).timezone)

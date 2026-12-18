@@ -4,6 +4,42 @@
  */
 
 export interface paths {
+    "/api/v1/settings/advanced": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Get Advanced */
+        get: operations["get_advanced_api_v1_settings_advanced_get"];
+        /** Put Advanced */
+        put: operations["put_advanced_api_v1_settings_advanced_put"];
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/accounts/{account_id}/advanced-settings": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Get Overrides */
+        get: operations["get_overrides_api_v1_accounts__account_id__advanced_settings_get"];
+        /** Put Overrides */
+        put: operations["put_overrides_api_v1_accounts__account_id__advanced_settings_put"];
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/modules": {
         parameters: {
             query?: never;
@@ -1282,6 +1318,10 @@ export interface components {
              * @default true
              */
             enabled: boolean;
+            /** Stamina */
+            stamina?: {
+                [key: string]: unknown;
+            } | null;
             /** Id */
             id: string;
             /** Auth Status */
@@ -1337,6 +1377,14 @@ export interface components {
             totals: components["schemas"]["ActivityTotals"];
             /** Days */
             days: components["schemas"]["ActivityDay"][];
+        };
+        /** Advanced */
+        Advanced: {
+            execution?: components["schemas"]["Execution"];
+            combat?: components["schemas"]["Combat"];
+            stamina?: components["schemas"]["Stamina"];
+            overworld_v2?: components["schemas"]["Driving"];
+            misc?: components["schemas"]["Misc"];
         };
         /** AuctionConfig */
         AuctionConfig: {
@@ -1644,6 +1692,48 @@ export interface components {
             /** History */
             history: components["schemas"]["CloudQueueEntry"][];
         };
+        /** Combat */
+        Combat: {
+            /**
+             * Mode
+             * @default automatic
+             * @enum {string}
+             */
+            mode: "automatic" | "sequence";
+            /**
+             * Timeout Seconds
+             * @default 300
+             */
+            timeout_seconds: number;
+            /**
+             * Max Retries
+             * @default 1
+             */
+            max_retries: number;
+            /**
+             * Auto Dodge
+             * @default true
+             */
+            auto_dodge: boolean;
+            /**
+             * Dodge Interval Seconds
+             * @default 2.5
+             */
+            dodge_interval_seconds: number;
+            /**
+             * Switch Health Ratio
+             * @default 0.35
+             */
+            switch_health_ratio: number;
+            /**
+             * Revive By Teleport
+             * @default true
+             */
+            revive_by_teleport: boolean;
+            character_profiles?: components["schemas"]["ProfilePack"];
+            /** Actions */
+            actions?: components["schemas"]["CombatAction"][];
+        };
         /** CombatAction */
         CombatAction: {
             /**
@@ -1768,6 +1858,36 @@ export interface components {
              */
             result_retention_days: number;
         };
+        /** Driving */
+        Driving: {
+            /**
+             * Max Pickup Retries
+             * @default 2
+             */
+            max_pickup_retries: number;
+            /**
+             * Target Camp Hour
+             * @default 10
+             */
+            target_camp_hour: number;
+            /**
+             * Cruise Throttle Sec
+             * @default 0.28
+             */
+            cruise_throttle_sec: number;
+            /**
+             * Cruise Coast Sec
+             * @default 0.22
+             */
+            cruise_coast_sec: number;
+            /**
+             * Max Stuck Retries
+             * @default 5
+             */
+            max_stuck_retries: number;
+            /** Field Member Slot */
+            field_member_slot?: number | null;
+        };
         /** EventPage */
         EventPage: {
             /** Items */
@@ -1798,6 +1918,29 @@ export interface components {
             details: {
                 [key: string]: unknown;
             };
+        };
+        /** Execution */
+        Execution: {
+            /**
+             * Default Timeout Minutes
+             * @default 65
+             */
+            default_timeout_minutes: number;
+            /**
+             * Continue On Step Failure
+             * @default false
+             */
+            continue_on_step_failure: boolean;
+            /**
+             * Refresh Hour
+             * @default 4
+             */
+            refresh_hour: number;
+            /**
+             * Timezone
+             * @default Asia/Shanghai
+             */
+            timezone: string;
         };
         /** ExecutionSettings */
         ExecutionSettings: {
@@ -1959,6 +2102,19 @@ export interface components {
             /** Token */
             token: string;
         };
+        /** Misc */
+        Misc: {
+            /**
+             * Coffee Wait Seconds
+             * @default 30
+             */
+            coffee_wait_seconds: number;
+            /**
+             * Overworld Max Minutes
+             * @default 60
+             */
+            overworld_max_minutes: number;
+        };
         /** ModuleDefaultEdit */
         ModuleDefaultEdit: {
             /** Revision */
@@ -2051,6 +2207,64 @@ export interface components {
             };
             /** Global Channels */
             global_channels: ("serverchan" | "pushplus" | "webhook")[];
+        };
+        /** Override[Combat] */
+        Override_Combat_: {
+            /**
+             * Mode
+             * @default inherit
+             * @enum {string}
+             */
+            mode: "inherit" | "custom";
+            values?: components["schemas"]["Combat"] | null;
+        };
+        /** Override[Driving] */
+        Override_Driving_: {
+            /**
+             * Mode
+             * @default inherit
+             * @enum {string}
+             */
+            mode: "inherit" | "custom";
+            values?: components["schemas"]["Driving"] | null;
+        };
+        /** Override[Execution] */
+        Override_Execution_: {
+            /**
+             * Mode
+             * @default inherit
+             * @enum {string}
+             */
+            mode: "inherit" | "custom";
+            values?: components["schemas"]["Execution"] | null;
+        };
+        /** Override[Misc] */
+        Override_Misc_: {
+            /**
+             * Mode
+             * @default inherit
+             * @enum {string}
+             */
+            mode: "inherit" | "custom";
+            values?: components["schemas"]["Misc"] | null;
+        };
+        /** Override[Stamina] */
+        Override_Stamina_: {
+            /**
+             * Mode
+             * @default inherit
+             * @enum {string}
+             */
+            mode: "inherit" | "custom";
+            values?: components["schemas"]["Stamina"] | null;
+        };
+        /** Overrides */
+        Overrides: {
+            execution?: components["schemas"]["Override_Execution_"];
+            combat?: components["schemas"]["Override_Combat_"];
+            stamina?: components["schemas"]["Override_Stamina_"];
+            overworld_v2?: components["schemas"]["Override_Driving_"];
+            misc?: components["schemas"]["Override_Misc_"];
         };
         /** OverworldConfig */
         OverworldConfig: {
@@ -2158,6 +2372,16 @@ export interface components {
         };
         /** PlanInput */
         PlanInput: {
+            /**
+             * Inherit Advanced
+             * @default false
+             */
+            inherit_advanced: boolean;
+            /**
+             * Inherit Timeout
+             * @default false
+             */
+            inherit_timeout: boolean;
             /**
              * Version
              * @default 2
@@ -2316,6 +2540,11 @@ export interface components {
              * @enum {string}
              */
             unavailable_target_policy: "skip" | "configured_fallback";
+            /**
+             * Hunter Respawn Timeout Seconds
+             * @default 35
+             */
+            hunter_respawn_timeout_seconds: number;
             /**
              * Stamina Budget
              * @default 200
@@ -2583,6 +2812,31 @@ export interface components {
             /** Timing Id */
             timing_id: string | null;
         };
+        /** Stamina */
+        Stamina: {
+            /**
+             * Hunter Respawn Timeout Seconds
+             * @default 35
+             */
+            hunter_respawn_timeout_seconds: number;
+            /**
+             * Weekly Mode
+             * @default solo
+             * @enum {string}
+             */
+            weekly_mode: "solo" | "matchmaking";
+            /**
+             * Matchmaking Timeout Seconds
+             * @default 120
+             */
+            matchmaking_timeout_seconds: number;
+            /**
+             * Unavailable Target Policy
+             * @default configured_fallback
+             * @enum {string}
+             */
+            unavailable_target_policy: "configured_fallback" | "skip";
+        };
         /** Tasks */
         Tasks: {
             /**
@@ -2763,6 +3017,16 @@ export interface components {
         };
         /** WeekSlot */
         WeekSlot: {
+            /**
+             * Inherit Advanced
+             * @default true
+             */
+            inherit_advanced: boolean;
+            /**
+             * Inherit Timeout
+             * @default false
+             */
+            inherit_timeout: boolean;
             /** Id */
             id: string;
             /** Weekday */
@@ -2804,6 +3068,8 @@ export interface components {
             };
             /** Slots */
             slots: components["schemas"]["WeekSlot"][];
+            /** Default Timeout Minutes */
+            default_timeout_minutes: number;
             base: components["schemas"]["RoutineConfig"];
             /** Sources */
             sources: {
@@ -2867,6 +3133,125 @@ export interface components {
 }
 export type $defs = Record<string, never>;
 export interface operations {
+    get_advanced_api_v1_settings_advanced_get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": unknown;
+                };
+            };
+        };
+    };
+    put_advanced_api_v1_settings_advanced_put: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["Advanced"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": unknown;
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    get_overrides_api_v1_accounts__account_id__advanced_settings_get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                account_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": unknown;
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    put_overrides_api_v1_accounts__account_id__advanced_settings_put: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                account_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["Overrides"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": unknown;
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
     modules_api_v1_modules_get: {
         parameters: {
             query?: never;

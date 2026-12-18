@@ -6,7 +6,6 @@ import re
 from cloud_nte.game.common.visual import normalized_text
 from cloud_nte.web.account_activity import observe_resource
 
-
 # Bounds on the 1920 x 1080 reference captures. The volleyball hub card is tilted.
 COUNTERS = {
     "volleyball_hub": (820, 320, 1177, 377),

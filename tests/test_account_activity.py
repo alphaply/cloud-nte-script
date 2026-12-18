@@ -60,6 +60,10 @@ def summary(client, account_id, now):
 
 
 def test_monday_reset_does_not_manufacture_three_weekly_rewards(client, account):
+    # Explicit legacy clock. New installations refresh at 04:00.
+    assert client.put(f"/api/v1/accounts/{account['id']}/advanced-settings", json={
+        "execution": {"mode": "custom", "values": {"refresh_hour": 5}}
+    }).is_success
     before, after = ts("2026-11-16T04:59:59"), ts("2026-11-16T05:00:00")
     seed(
         client,
@@ -85,6 +89,10 @@ def test_monday_reset_does_not_manufacture_three_weekly_rewards(client, account)
 
 
 def test_actual_confirmation_time_separates_a_run_across_week_boundary(client, account):
+    # Explicit legacy clock. New installations refresh at 04:00.
+    assert client.put(f"/api/v1/accounts/{account['id']}/advanced-settings", json={
+        "execution": {"mode": "custom", "values": {"refresh_hour": 5}}
+    }).is_success
     before, after = ts("2026-11-16T04:59:59"), ts("2026-11-16T05:00:01")
     seed(
         client,

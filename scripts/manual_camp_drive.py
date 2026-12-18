@@ -3,12 +3,12 @@ import io
 import json
 import subprocess
 import sys
-import time
-from datetime import datetime
-from pathlib import Path
 import threading
+import time
 import tkinter as tk
 import urllib.request
+from datetime import datetime
+from pathlib import Path
 
 from PIL import Image, ImageTk
 

@@ -767,6 +767,11 @@ def test_small_room_minimap_distinguishes_the_inner_door_from_the_stair_landing(
         patch = vision.small_room_map_patch(stairs)
         h, w = patch.shape
         canvas[y:y + h, x:x + w] = cv2.cvtColor(patch, cv2.COLOR_GRAY2BGR)
+        # Replay the recorded wall geometry in the enlarged 540p preview.
+        if stairs:
+            canvas[24:82, 40:125] = cv2.resize(canvas[16:69, 37:115], (85, 58))
+        else:
+            canvas[22:87, 33:120] = cv2.resize(canvas[14:74, 30:110], (87, 65))
         assert vision.small_room_map_offset(canvas, stairs=stairs) == (0, expected_y)
         assert vision.small_room_map_offset(canvas, stairs=not stairs) is None
 
@@ -820,7 +825,7 @@ def test_exit_marker_uses_nearby_minimap_area_across_viewport_sizes():
     scene = np.zeros((540, 960, 3), dtype=np.uint8)
     patch = vision.exit1_map_marker()
     height, width = patch.shape[:2]
-    scene[56:56 + height, 86:86 + width] = patch
+    scene[67:84, 93:110] = cv2.resize(patch, (17, 17))
     assert vision.nearby_exit1_marker(scene) == (93, 63)
     assert vision.nearby_exit1_marker(cv2.resize(scene, (1920, 1080))) == (93, 63)
     scene.fill(0)
@@ -833,7 +838,7 @@ def test_exit_marker_after_closing_real_preview_at_the_sofa():
 
     scene = np.zeros((540, 960, 3), dtype=np.uint8)
     crop = cv2.imread(str(Path(__file__).parent / "fixtures" / "heist_exit1_minimap.png"))
-    scene[32:98, 48:124] = crop
+    scene[41:113, 52:135] = cv2.resize(crop, (83, 72))
     assert vision.nearby_exit1_marker(scene) == (93, 59)
 
 

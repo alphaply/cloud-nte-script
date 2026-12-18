@@ -60,7 +60,7 @@ def entry_phase(game, phase, message, target_name, elapsed=0):
     )
 
 
-async def observe_domain_entry(game, target_name, *, matchmaking=False):
+async def observe_domain_entry(game, target_name, *, matchmaking=False, weekly=False):
     """Classify entry pages from one frame, before sending any further input.
 
     Regions are from our official browser captures. In particular, a normal
@@ -71,13 +71,14 @@ async def observe_domain_entry(game, target_name, *, matchmaking=False):
     from cloud_nte.game.modules.stamina.catalog import TARGET_INFO
 
     frame = getattr(game, "current", None)
-    if target_name not in TARGET_INFO["weekly"] and getattr(frame, "pixels", None) is not None:
+    weekly = weekly or matchmaking or target_name in TARGET_INFO["weekly"]
+    if not weekly and getattr(frame, "pixels", None) is not None:
         from cloud_nte.game.combat.combat import domain_counter_tile
         from cloud_nte.game.combat.combat_observer import domain_heading_visible
 
         if domain_heading_visible(domain_counter_tile(frame)):
             return DomainEntryState("battle")
-    if target_name in TARGET_INFO["weekly"] and getattr(getattr(game, "current", None), "pixels", None) is not None:
+    if weekly and getattr(frame, "pixels", None) is not None:
         from cloud_nte.game.modules.stamina.hunter_combat import identify_boss_plate
 
         plate = await identify_boss_plate(game, game.current, target_name)
@@ -124,7 +125,7 @@ async def observe_domain_entry(game, target_name, *, matchmaking=False):
     return DomainEntryState("unknown")
 
 
-async def wait_domain_entry(game, target_name, *, timeout=90, allow_zero=False, matchmaking=False):
+async def wait_domain_entry(game, target_name, *, timeout=90, allow_zero=False, matchmaking=False, weekly=False):
     """Confirm every intermediate page; entry clicks alone never mean combat.
 
     Retry only an observed button on its known page, at most once after the
@@ -160,7 +161,7 @@ async def wait_domain_entry(game, target_name, *, timeout=90, allow_zero=False, 
     code, reason = "domain_entry_timeout", "副本进入超时"
     while time.monotonic() - started < timeout:
         try:
-            state = await observe_domain_entry(game, target_name, matchmaking=matchmaking)
+            state = await observe_domain_entry(game, target_name, matchmaking=matchmaking, weekly=weekly)
         except TypeError:
             state = await observe_domain_entry(game, target_name)
         now = time.monotonic()
@@ -458,6 +459,9 @@ async def select_guide_target(game: VisualGame, target: FarmTarget) -> str:
             unchanged += 1
             if unchanged >= 3:
                 break
+            if unchanged == 2 and signature and target.category == "weekly":
+                await game.drag((.54, .69), (.54, .31))
+                continue
             if unchanged == 2 and signature:
                 # The guide can intercept wheel events over its travel buttons.
                 # Retry once over the named rows after the cloud frame settles.
@@ -479,17 +483,27 @@ async def select_guide_target(game: VisualGame, target: FarmTarget) -> str:
     )
 
 
-async def goto_domain(game: VisualGame, target: FarmTarget) -> dict:
+async def goto_domain(game: VisualGame, target: FarmTarget, *, ledger=None) -> dict | None:
     from cloud_nte.game.modules.stamina.catalog import ENTRANCES, target_info
 
     def catalog_cost():
         known = target_info(target)
-        if not known:
+        if not known or known.get("dynamic"):
             raise TaskError("domain_cost_unreadable", "无法确认当前副本奖励的体力消耗")
         return known["stamina_cost"]
 
     await game.guide("domains")
-    stamina, capacity = await read_stamina(game)
+    if ledger is None or ledger.current_stamina is None:
+        stamina, capacity = await read_stamina(game)
+        if ledger is not None:
+            ledger.observe(stamina, capacity)
+    else:
+        stamina, capacity = ledger.current_stamina, ledger.capacity
+    if ledger is not None:
+        metadata = target_info(target)
+        if not metadata or not ledger.portions(metadata["stamina_cost"]):
+            await game.ensure_map()
+            return None
     wanted = canonical_target_name(target.category, target.target_name) or EXP_TARGETS.get(target.category)
     if wanted and target.category in ENTRANCES:
         # The ordinary domains share a portal per tab. The specific challenge

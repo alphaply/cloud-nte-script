@@ -58,6 +58,7 @@ class StaminaConfig(StrictModel):
     weekday_targets: dict[int, list[FarmTarget]] = Field(default_factory=dict)
     default_targets: list[FarmTarget] = Field(default_factory=list, max_length=20)
     unavailable_target_policy: Literal["skip", "configured_fallback"] = "configured_fallback"
+    hunter_respawn_timeout_seconds: int = Field(default=35, ge=10, le=120)
     stamina_budget: int = Field(default=200, ge=0, le=3000)
     stamina_reserve: int = Field(default=0, ge=0, le=3000)
     weekly: WeeklyConfig = Field(default_factory=WeeklyConfig)

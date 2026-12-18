@@ -1,6 +1,7 @@
 """Approach a visible reward with continuous, distance-aware WASD movement."""
 
 import asyncio
+import math
 import time
 from contextlib import AsyncExitStack, suppress
 
@@ -8,6 +9,7 @@ import cv2
 import numpy as np
 
 from cloud_nte.game.common.latency import StageLatencyTracker
+from cloud_nte.game.common.minimap import MINIMAP_BOTTOM, MINIMAP_RIGHT
 from cloud_nte.game.common.movement import DirectionHold, _motion_sample
 from cloud_nte.game.common.targets import turn
 from cloud_nte.game.common.visual import normalized_text
@@ -258,6 +260,9 @@ def _arena_features(pixels):
     small = cv2.resize(pixels, (480, 270), interpolation=cv2.INTER_AREA)
     band = cv2.cvtColor(small[50:153, 65:420], cv2.COLOR_BGR2GRAY)
     mask = np.full(band.shape, 255, dtype=np.uint8)
+    map_bottom = max(0, math.ceil(MINIMAP_BOTTOM * 270) - 50)
+    map_right = max(0, math.ceil(MINIMAP_RIGHT * 480) - 65)
+    mask[:map_bottom, :map_right] = 0
     mask[:24, 95:255] = 0
     mask[40:, 131:217] = 0
     return cv2.ORB_create(nfeatures=500, fastThreshold=10).detectAndCompute(band, mask)

@@ -7,7 +7,11 @@ import cv2
 
 from cloud_nte.game.combat.basic_attack import basic_attack
 from cloud_nte.game.combat.combat_capture import TILES
-from cloud_nte.game.combat.combat_observer import counter_progress, domain_heading_visible, read_counter_pixels
+from cloud_nte.game.combat.combat_observer import (
+    counter_progress,
+    domain_heading_visible,
+    read_counter_pixels,
+)
 from cloud_nte.game.common.targets import engage_visible_enemy
 from cloud_nte.game.common.visual import VisualGame
 from cloud_nte.planning.routine import CombatConfig

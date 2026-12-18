@@ -3,7 +3,7 @@ import { newAuctionSettings } from './auction'
 
 export type ModuleInstance = { id:string; kind:string; enabled:boolean; weekdays?:number[]; params:Record<string,any> }
 export type PlanTiming = { id:string; cron:string; timezone:string; enabled:boolean }
-export type Plan = { id?:string; account_id?:string; revision?:number; expected_revision?:number; is_default?:boolean; version:2; name:string; enabled:boolean; timeout_seconds?:number; defaults:Routine; modules:ModuleInstance[]; timings:PlanTiming[] }
+export type Plan = { inherit_advanced?:boolean; inherit_timeout?:boolean; id?:string; account_id?:string; revision?:number; expected_revision?:number; is_default?:boolean; version:2; name:string; enabled:boolean; timeout_seconds?:number; defaults:Routine; modules:ModuleInstance[]; timings:PlanTiming[] }
 export type ModuleDefinition = {kind:string;name:string;fields:string[];available?:boolean;notice?:string;requirement?:string;help?:{summary:string;description:string}}
 export type ModuleCatalog = { modules:ModuleDefinition[]; defaults:Routine }
 export const cloneData = <T>(value:T):T => JSON.parse(JSON.stringify(value))
@@ -26,7 +26,7 @@ export function hydratePlan(plan:Plan,catalog:ModuleCatalog):Plan {
   return next
 }
 export function planBody(plan:Plan) {
-  return {version:2,name:plan.name,enabled:plan.enabled,timeout_seconds:plan.timeout_seconds??3900,defaults:plan.defaults,modules:plan.modules,timings:plan.timings,expected_revision:plan.revision??null}
+  return {version:2,inherit_advanced:plan.inherit_advanced,inherit_timeout:plan.inherit_timeout,name:plan.name,enabled:plan.enabled,timeout_seconds:plan.timeout_seconds??3900,defaults:plan.defaults,modules:plan.modules,timings:plan.timings,expected_revision:plan.revision??null}
 }
 export function clonePlan(plan:Plan):Plan {
   const next=cloneData(plan)

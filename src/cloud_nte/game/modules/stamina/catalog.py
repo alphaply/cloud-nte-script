@@ -44,6 +44,7 @@ DESTINATIONS = {
         "arachne": ("永不谢幕的阿拉克涅", ["名为炫耀的裙袂"]),
         "debt": ("讨债人", ["记忆的永恒"]),
         "brood": ("贵腐巢母", ["空心花籽"]),
+        "inquisitor": ("审判官", ["未熄的燃枝"]),
     },
 }
 
@@ -64,6 +65,7 @@ TARGET_ALIASES = {
 # Recognition variants never change saved target names or the public catalogue.
 _TARGET_OCR_ALIASES = {
     "囿巢鸟": ("圈巢鸟",),
+    "名为炫耀的裙袂": ("名为炫耀的裙诀",),
     "永不谢幕的阿拉克涅": ("永不谢幕的阿拉克湿",),
 }
 
@@ -145,6 +147,7 @@ MATERIAL_ICONS: dict[str, str] = {
     "名为炫耀的裙袂": "items/Weekly2.webp",
     "记忆的永恒": "items/Weekly3.webp",
     "空心花籽": "items/Weekly4.webp",
+    "未熄的燃枝": "items/Weekly4.webp",  # Placeholder until the fifth weekly icon ships.
 }
 
 TARGET_ICONS: dict[str, str] = {
@@ -178,6 +181,7 @@ TARGET_ICONS: dict[str, str] = {
     "永不谢幕的阿拉克涅": "items/Mapicon_wboss2.png",
     "讨债人": "items/Mapicon_wboss3.png",
     "贵腐巢母": "items/Weekly4.webp",
+    "审判官": MATERIAL_ICONS["未熄的燃枝"],
 }
 
 
@@ -220,20 +224,14 @@ PANELS = RECEIPTS | {"合订本", "万花筒", "泡影罐头·苹果核"}
 # OK-NTE AnomalyTask.do_combat_and_claim uses the same F-to-open sequence
 # for all four ordinary categories. A separate panel click spends stamina.
 # https://github.com/BnanZ0/ok-nte/blob/c78d58d52b4398715eddfb23eb1e6446f8e464a9/src/tasks/AnomalyTask.py#L353-L375
+CATEGORY_REWARD_PROMPTS = {
+    **{category: ("领取纪念品", "领取奖励", "收取奖励") for category in ENTRANCES},
+    "weekly": ("炭团的谢礼", "领取纪念品", "领取奖励", "收取奖励"),
+    "hunter": ("炭团的谢礼", "收容"),
+}
 SAFE_REWARD_PROMPTS = {
-    **{
-        name: ("领取纪念品", "领取奖励", "收取奖励")
-        for category in ENTRANCES
-        for name, _ in DESTINATIONS[category].values()
-    },
-    **{
-        name: ("炭团的谢礼", "领取纪念品", "领取奖励", "收取奖励")
-        for name, _ in DESTINATIONS["weekly"].values()
-    },
-    **{
-        name: ("炭团的谢礼", "收容")
-        for name, _ in DESTINATIONS["hunter"].values()
-    },
+    name: CATEGORY_REWARD_PROMPTS[category]
+    for category, names in TARGET_NAMES.items() for name in names
 }
 ROUTE_NOTES: dict[str, str] = {}
 
@@ -256,7 +254,7 @@ def describe_target(category, key, name, drops):
         ],
         "drops": "、".join(drops), "icon": TARGET_ICONS.get(name, category), "status_note": "",
         "panel_verified": name in PANELS, "reward_verified": name in RECEIPTS, "runnable": True,
-        "safe_reward_prompts": SAFE_REWARD_PROMPTS.get(name, ()),
+        "safe_reward_prompts": CATEGORY_REWARD_PROMPTS[category],
     }
 
 
@@ -268,10 +266,18 @@ TARGET_INFO = {
 
 def target_info(target):
     name = canonical_target_name(target.category, target.target_name or "")
-    # These three guide tabs have a unique named target in the navigation layer.
-    if not name and target.category in {"coins", "arc_exp", "character_exp"}:
-        name = TARGET_NAMES[target.category][0]
-    return TARGET_INFO.get(target.category, {}).get(name)
+    group = TARGET_INFO.get(target.category)
+    if not name or not group:
+        return None
+    if name in group:
+        return group[name]
+    # Never inherit verification or interaction permissions from another
+    # category, even if a new stage happens to share an existing name.
+    return {
+        **describe_target(target.category, f"dynamic.{name}", name, []),
+        "dynamic": True, "support_state": "dynamic",
+        "panel_verified": False, "reward_verified": False,
+    }
 
 
 def production_target(target):
@@ -283,7 +289,7 @@ def material_sources(name):
     name = name.strip().strip("「」『』")
     return [
         info for group in TARGET_INFO.values() for info in group.values()
-        if any(item["name"] == name for item in info["materials"])
+        if any(name in target_labels(item["name"]) for item in info["materials"])
     ]
 
 

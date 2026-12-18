@@ -9,6 +9,7 @@ from pathlib import Path
 import cv2
 import numpy as np
 
+from cloud_nte.game.common.minimap import MINIMAP_BOTTOM, MINIMAP_RIGHT
 from cloud_nte.game.common.visual import TextHit
 from cloud_nte.game.modules.stamina.reward_navigation import (
     REWARD_PROMPTS,
@@ -94,7 +95,8 @@ def _candidate(frame, *, full_view=False, region=None, clipped_edge=False):
         if r1 > r0 and c1 > c0:
             crop[r0:r1, c0:c1] = 114
 
-    _mask_hud(0.0, 0.0, 0.22, 0.28)  # Top-left minimap & exit icon
+    # Preserve the exit icon margin even when only a side crop is being searched.
+    _mask_hud(0.0, 0.0, max(.22, MINIMAP_RIGHT), max(.28, MINIMAP_BOTTOM))
     _mask_hud(0.85, 0.0, 1.0, 0.16)  # Top-right bag & ESC buttons
     _mask_hud(0.87, 0.0, 1.0, 0.72)  # Right party avatars
     _mask_hud(0.74, 0.75, 1.0, 1.0)  # Bottom-right skill icons (G/E/Q)

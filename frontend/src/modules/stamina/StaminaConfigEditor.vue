@@ -17,6 +17,7 @@ import { addTarget, matchesTarget, type Entry } from './targets'
 type Gap = { name: string; owned: number; needed: number; source?: FarmTarget; acquisition_text?: string[]; source_reason?: string }
 type Reading = { value: number | null; observed_at: number | null }
 type Preview = {
+  estimate?: {upper_bound:boolean;spent:number;remaining:{value:number;capacity:number;label:string}}
   weekday: number
   confirmed_weekly: number
   weekly_pending?: boolean
@@ -135,22 +136,29 @@ watch(
       <GuideLink :href="guides.stamina">清体力教程</GuideLink>
       <GuideLink :href="guides.team">查看配队教程</GuideLink>
     </div>
+    <h3>① 选择刷取方式</h3>
     <div class="modes" aria-label="执行模式">
-      <button v-for="(text, i) in ['跟随培养', '指定材料与关卡', '周本优先 · 随机']" :key="text" type="button" :aria-pressed="i === (model.auto_weekly_first ? 2 : cultivation ? 0 : 1)" @click="model.auto_weekly_first = i === 2; model.prefer_game_cultivation = i === 0">
+      <button v-for="(text, i) in ['跟随游戏内培养', '指定材料与关卡', '周本优先 · 随机']" :key="text" type="button" :aria-pressed="i === (model.auto_weekly_first ? 2 : cultivation ? 0 : 1)" @click="model.auto_weekly_first = i === 2; model.prefer_game_cultivation = i === 0">
         {{ text }}
       </button>
     </div>
 
+    <h3>② 设定体力预算与保留量</h3>
     <div class="budget">
       <div class="field-grid">
         <label>本次最多用<NInputNumber v-model:value="model.stamina_budget" :min="0" :max="3000" :precision="0" :input-props="{ 'aria-label':'本次最多用' }"/></label>
         <label>至少保留体力<NInputNumber v-model:value="model.stamina_reserve" :min="0" :max="3000" :precision="0" :input-props="{ 'aria-label':'至少保留体力' }"/></label>
       </div>
       <div class="budget-result" aria-live="polite">
-        <strong>{{ summary || (forecast?.resources?.stamina?.value != null ? '最近体力 ' + forecast.resources.stamina.value : '按实际体力核对') }}</strong>
+        <template v-if="forecast?.estimate">
+          <strong>本性像素 {{forecast.resources?.stamina?.value}} / {{forecast.estimate.remaining.capacity}} · {{forecast.estimate.upper_bound?'最多消耗':'预计消耗'}} {{forecast.estimate.spent}} · {{forecast.estimate.upper_bound?'至少剩余':'剩余'}} {{forecast.estimate.remaining.value}}</strong>
+          <small>按最近余额{{forecast.estimate.upper_bound?'用足预算后':'执行后'}}，{{forecast.estimate.remaining.label}}</small>
+        </template>
+        <strong v-else>{{ summary || (forecast?.resources?.stamina?.value != null ? '最近体力 ' + forecast.resources.stamina.value : '按实际体力核对') }}</strong>
         <small>{{ forecast?.resources?.stamina?.observed_at ? dateLabel(forecast.resources.stamina.observed_at) : '周本与普通本共用预算' }}</small>
       </div>
     </div>
+    <h3>③ 目标与执行预览</h3>
     <div v-if="model.auto_weekly_first || (weeklyFocus && cultivation)" class="mode-info">
       <p>{{ model.auto_weekly_first ? '运行时优先刷随机周本，剩余体力刷随机界域。' : '按培养缺口选择关卡，巡礼使用下方的星期和限额。' }}</p>
       <NButton size="small" secondary type="primary" @click="pickWeekly">改为指定周本和后续关卡</NButton>
@@ -207,7 +215,7 @@ watch(
                   <span v-if="find(t)" class="cost-badge">{{ find(t)?.stamina_cost }} 体力</span>
                 </div>
                 <small v-if="find(t) && find(t)?.entrance !== find(t)?.name">{{ find(t)?.entrance }}</small>
-                <small v-else-if="!find(t)">历史配置，对应目标待核对</small>
+                <small v-else-if="!find(t)">执行时按关卡名称查找</small>
               </div>
               <button type="button" class="mobile-edit" :aria-expanded="expanded === i" @click="expanded = expanded === i ? -1 : i">
                 {{ t.runs }} 份 · {{ expanded === i ? '收起' : '编辑' }}
@@ -288,10 +296,10 @@ watch(
     </section>
 
     <details class="sub-details">
-      <summary>高级设置</summary>
+      <summary>本次高级参数 · 默认沿用系统或账号设置</summary>
       <div class="advanced-stack">
         <CombatTeamSelect v-model="model.combat_team_slot" />
-        <small>队伍编号对应游戏里的编队。需要调整出招时，在时段的「高级设置 → 角色战斗档案」中配置。</small>
+        <small>队伍编号对应游戏里的编队。需要调整出招时，请在系统设置或账号设置中调整战斗策略。</small>
         <label>清单额外上限<NInputNumber v-model:value="model.manual_stamina_limit" clearable :min="0" :max="3000" /></label>
         <NCheckbox v-model:checked="model.clear_remaining">完成份数后使用剩余额度</NCheckbox>
         <label v-if="model.clear_remaining">
@@ -299,8 +307,14 @@ watch(
           <NSelect clearable :value="model.remaining_target ? find(model.remaining_target)?.id : null" placeholder="沿用清单末项" :options="remainingOptions" @update:value="setRemaining" />
         </label>
         <label>
+          追猎连刷等待上限（秒）<NInputNumber v-model:value="model.hunter_respawn_timeout_seconds" :min="10" :max="120"/>
+        </label>
+        <label>
           巡礼挑战方式
           <NSelect :value="weekly.mode || 'solo'" :options="[{ label: '单人', value: 'solo' }, { label: '匹配', value: 'matchmaking' }]" @update:value="v => setWeekly({ mode: v })" />
+        </label>
+        <label v-if="weekly.mode==='matchmaking'">匹配超时（秒）
+          <NInputNumber :value="weekly.matchmaking_timeout_seconds" :min="15" :max="600" @update:value="v=>setWeekly({matchmaking_timeout_seconds:v??120})"/>
         </label>
       </div>
     </details>

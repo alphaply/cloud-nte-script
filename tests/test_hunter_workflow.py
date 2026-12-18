@@ -94,7 +94,7 @@ async def test_scan_arena_drop_observes_every_turn_including_the_last(monkeypatc
 @pytest.fixture
 def workflow(monkeypatch):
     game = SimpleNamespace(
-        ctx=SimpleNamespace(), browser=SimpleNamespace(input=SimpleNamespace(release=AsyncMock()))
+        ctx=SimpleNamespace(), frame=AsyncMock(return_value=None), browser=SimpleNamespace(input=SimpleNamespace(release=AsyncMock()))
     )
     target = FarmTarget(category="hunter", target_name="音霸魔王")
     config, ledger = RoutineConfig(), StaminaLedger(60, 0)
@@ -196,18 +196,18 @@ async def test_unavailable_target_or_disconnected_video_does_not_send_retreat_in
     hunter.teleport_nearby_tower.assert_not_awaited()
 
 
-async def test_unverified_target_never_navigates_or_spends(workflow):
+async def test_blank_target_never_navigates_or_spends(workflow):
     game, _, config, ledger = workflow
     assert hunter.supported(FarmTarget(category="hunter", target_name="黑之书"))
     with pytest.raises(TaskError) as error:
         await hunter.hunter_round(
-            game, FarmTarget(category="hunter", target_name="未知追猎目标"), config, ledger
+            game, FarmTarget(category="hunter", target_name="  "), config, ledger
         )
     assert error.value.code == "hunter_unverified_target"
     hunter.combat_probe.assert_not_awaited()
 
 
-async def test_farming_dispatches_verified_hunter_and_keeps_others_unexecuted(monkeypatch):
+async def test_farming_dispatches_dynamic_named_hunter_in_plan_order(monkeypatch):
     from cloud_nte.game.modules.stamina import farming
 
     game = SimpleNamespace(ctx=SimpleNamespace(log=Mock(), emit=Mock()))
@@ -221,7 +221,7 @@ async def test_farming_dispatches_verified_hunter_and_keeps_others_unexecuted(mo
     )
 
     async def claim(game, target, config, ledger):
-        assert target.target_name == "音霸魔王"
+        assert target.target_name == "未知追猎目标"
         ledger.confirm(251, 191, 60, reward_seen=True)
         return {"target_name": target.target_name, "cost": 60, "reward_verified": True}
 
@@ -229,7 +229,7 @@ async def test_farming_dispatches_verified_hunter_and_keeps_others_unexecuted(mo
     monkeypatch.setattr(farming, "domain_round", AsyncMock())
     result = await farming.stamina(game, config)
     assert result.details["stamina_spent"] == 60
-    assert result.details["unsupported_targets"] == ["未知追猎目标"]
+    assert result.details["unsupported_targets"] == []
     farming.hunter_round.assert_awaited_once()
     farming.domain_round.assert_not_awaited()
 

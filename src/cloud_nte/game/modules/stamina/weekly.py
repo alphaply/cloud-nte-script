@@ -194,7 +194,7 @@ async def enter_weekly(game, info, remaining, *, allow_zero=False, settings=None
         )
         return {"mode": settings.mode, "wait_seconds": waited}
     await game.click_text("进入", (0.8, 0.87, 0.14, 0.08))
-    entry = await wait_domain_entry(game, info["target_name"], allow_zero=actual == 0 and allow_zero)
+    entry = await wait_domain_entry(game, info["target_name"], weekly=True, allow_zero=actual == 0 and allow_zero)
     return {"mode": settings.mode, **entry}
 
 
@@ -329,9 +329,13 @@ async def weekly_round(game, target, config, ledger, before_allowance):
 
     if not production_target(target):
         raise TaskError("domain_unavailable", "该巡礼尚未开放生产执行", details={"safe_to_skip": True})
-    if not weekly_available(game, config, ledger, before_allowance):
+    if not ledger.portions(60) or not weekly_available(game, config, ledger, before_allowance):
         return None
-    info = await goto_domain(game, target)
+    info = await goto_domain(game, target, ledger=ledger)
+    if info is None:
+        return None
+    if ledger.current_stamina is None:
+        ledger.observe(info["stamina"], info.get("capacity"))
     if info["reward_cost"] != 60:
         raise TaskError("weekly_cost_unconfirmed", "周本奖励消耗不是已适配的 60 体力，未进入挑战")
     if (
@@ -373,14 +377,15 @@ async def weekly_round(game, target, config, ledger, before_allowance):
             game, info, 60, (0.4, 0.7, 0.4, 0.15), read_stamina
         )
         remaining = max(0, before_allowance - 1)
-        ledger.confirm(info["stamina"], after, 60, reward_seen=True)
+        ledger.record_reward(game, info["stamina"], 60, capacity, after=after)
         ledger.weekly_claims += 1
         claimed = {
             "target_name": target.target_name,
             "cost": 60,
             "before": info["stamina"],
             "after": after,
-            "capacity": capacity,
+            "capacity": ledger.capacity,
+            "observed_at": ledger.observed_at,
             "reward_verified": True,
             "combat": combat,
         }
@@ -505,7 +510,9 @@ async def weekly(game, config):
         claims.append(result)
         remaining = result["remaining"]
         index += 1
+    summary, balance = ledger.summary(config)
     details = {
+        **balance,
         "remaining": remaining,
         "unavailable_targets": list(relevant.values()),
         "fallbacks": fallbacks,
@@ -519,7 +526,7 @@ async def weekly(game, config):
         )
         return skip(message, verified=True, **details)
     return complete(
-        "周本奖励、体力扣除和剩余次数已确认",
+        "周本奖励、体力扣除和剩余次数已确认" + summary,
         claims=claims,
         stamina_spent=ledger.spent - initial_spent,
         run_stamina_spent=ledger.spent,

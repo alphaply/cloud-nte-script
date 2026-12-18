@@ -7,7 +7,7 @@ from pathlib import Path
 
 import cv2
 
-from cloud_nte.game.common.exit_dialog import ExitDialog
+from cloud_nte.game.common.exit_dialog import EXIT_REGION
 from cloud_nte.game.common.visual import TextHit, normalized_text
 from cloud_nte.game.modules.stamina.reward_navigation import approach_marker, drop_pointer
 from cloud_nte.runtime.browser import TaskError
@@ -364,14 +364,27 @@ async def read_reward_prompt(game):
     return reward_interaction(await game.texts(INTERACTION))
 
 
-async def inspect_reward(game):
+async def inspect_reward(game, *, in_arena=False):
     """Open one observed interaction for diagnostics; never submit a resource claim."""
+    from cloud_nte.game.modules.stamina.hunter_combat import hunter_arena_visible
     from cloud_nte.game.modules.stamina.reward_navigation import open_reward_panel
     from cloud_nte.game.modules.stamina.reward_panel import panel_visible
 
     if await panel_visible(game):
         return {"interaction": "领取奖励", "claim_submitted": False, "reward_verified": False}
-    await game.ensure_map()
+    hits = await game.texts(EXIT_REGION)
+    if any(h.score >= .75 and .25 < h.x < .75 and .22 < h.y < .58
+           and "退出异象空间" in normalized_text(h.text) for h in hits):
+        cancels = [h for h in hits if h.score >= .85 and normalized_text(h.text) == "取消"
+                   and .29 < h.x < .48 and .58 < h.y < .75]
+        if len(cancels) != 1:
+            raise TaskError("hunter_cancel_missing", "未确认异象空间退出框的取消按钮")
+        await game.tap(cancels[0].x, cancels[0].y)
+        in_arena = True
+        if await game.find("退出异象空间", EXIT_REGION, contains=True, fresh=True):
+            raise TaskError("hunter_dialog_still_open", "取消后仍显示异象空间退出框")
+    if not in_arena and not hunter_arena_visible(getattr(game, "current", None) or await game.frame(fresh=True)):
+        await game.ensure_map()
     interaction = await approach_reward(game)
     if normalized_text(interaction.text) != "炭团的谢礼":
         raise TaskError("hunter_interaction_unverified", "未确认收容交互只打开面板，未发送 F")
@@ -413,8 +426,14 @@ async def claim_reward(game, info, ledger, *, dialog_open=False):
     if pending:
         raise TaskError("hunter_claim_pending", "本会话已提交收容，先核对结果，不重复点击")
     if not dialog_open:
-        await inspect_reward(game)
-    before, capacity = await read_stamina(game, (0.81, 0.015, 0.09, 0.06))
+        await inspect_reward(game, in_arena=info.get("hunter_arena_entered", False))
+    try:
+        before, capacity = await read_stamina(game, (.75, 0, .22, .10))
+    except TaskError as error:
+        if error.code != "stamina_unreadable":
+            raise
+        before, capacity = await read_stamina(game, (.81, .015, .09, .06))
+    ledger.observe(before, capacity)
     if not ledger.affordable(before, 60):
         raise TaskError("stamina_budget", "体力或本轮预算不足，未提交收容")
     receipt = {
@@ -431,17 +450,9 @@ async def claim_reward(game, info, ledger, *, dialog_open=False):
     await submit(game, "hunter", info, ledger, before)
     game.ctx.hunter_claim_submission = receipt
     await wait_claim_feedback(game)
-    await game.capture_evidence("hunter_claim_reward")
     receipt["reward_observed"] = True
-    # World drops do not promise the ordinary instance's reward footer. The
-    # world map has the same verified top-right balance as the claim dialog.
-    await game.dismiss_reward()
-    await game.press("m")
-    await game.wait_text("都市闲趣", (0, 0.8, 0.2, 0.18))
-    await game.wait_text("异象委托", (0.85, 0.8, 0.15, 0.18))
-    after, capacity = await read_stamina(game, (0.81, 0.015, 0.09, 0.06))
-    ledger.confirm(before, after, 60, reward_seen=True)
-    receipt.update(after=after, capacity=capacity, reward_verified=True)
+    after = ledger.record_reward(game, before, 60, capacity)
+    receipt.update(after=after, capacity=capacity, observed_at=ledger.observed_at, reward_verified=True)
     ledger.receipts.append(receipt)
     info["confirmed_claim"] = receipt
     game.ctx.emit(
@@ -458,7 +469,7 @@ async def claim_reward(game, info, ledger, *, dialog_open=False):
     )
     await finish_submission(game)
     game.ctx.hunter_claim_submission = None
-    await game.capture_evidence("hunter_claim_balance")
-    await game.press("Escape")
-    await game.wait_map(exit_dialog=ExitDialog())
+    await game.capture_evidence("hunter_claim_reward")
+    if not await game.dismiss_reward():
+        raise TaskError("hunter_reward_not_closed", "收容已确认，未确认奖励弹窗已关闭")
     return receipt

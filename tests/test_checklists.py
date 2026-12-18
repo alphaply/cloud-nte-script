@@ -242,7 +242,7 @@ async def test_cultivation_weekly_exhaustion_and_zero_cache(farming_sim, monkeyp
     allowance.assert_not_awaited()
     game.ctx.account_state["weekly_remaining"]["observed_at"] -= 8 * 86400
     await checklist_stamina(game, RoutineConfig(cultivation_fallback="keep"))
-    allowance.assert_not_awaited()  # Unadapted weekly routes never open the game guide.
+    allowance.assert_awaited_once()  # A dynamic weekly target must refresh a stale allowance.
     fallback_result = await checklist_stamina(
         game,
         RoutineConfig(

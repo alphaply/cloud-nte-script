@@ -33,15 +33,17 @@ def source_target(source: str, row_title: str) -> FarmTarget | None:
         for name, _ in entries.values():
             if text in {name, f"{ENTRANCES.get(category, '')}·{name}"}:
                 return FarmTarget(category=category, target_name=name)
+    # Newly added variants can still identify their shared portal exactly.
+    for category in ("ability", "arc", "console"):
+        prefix = ENTRANCES[category] + "·"
+        if text.startswith(prefix):
+            name = text[len(prefix):].strip('「」『』“”" ')
+            return FarmTarget(category=category, target_name=name) if name else None
     if "空幕" in row_title and "·" in text:
         # The tooltip names the arena and the guide variant (e.g. 兔子洞·钟表把戏).
         # Navigation still verifies the exact variant in the 空幕 guide tab.
         name = text.rsplit("·", 1)[1].strip('「」『』“”" ')
         return FarmTarget(category="console", target_name=name) if name else None
-    # This material tooltip names the arena, while the guide lists its variant.
-    # Both the source and “小心鸽子” guide row were verified in browser frames.
-    if text.startswith("胡迪尼的诡计舞台·") and "异能" in row_title:
-        return FarmTarget(category="ability", target_name=text.split("·", 1)[1], runs=1)
     for prefix, category in (
         ("异象巡礼", "weekly"),
         ("异象追猎", "hunter"),
@@ -56,7 +58,9 @@ def source_target(source: str, row_title: str) -> FarmTarget | None:
             if "空幕" in row_title:
                 category = "console"
             elif "弧盘" in row_title:
-                category = "arc"
+                category = "arc_exp" if "经验" in row_title else "arc"
+            elif "硬币" in row_title:
+                category = "coins"
             elif "经验" in row_title:
                 category = "character_exp"
         return FarmTarget(category=category, target_name=name, runs=1)

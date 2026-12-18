@@ -7,7 +7,6 @@ import re
 import time
 
 from cloud_nte.game.modules.overworld.overworld_navigation import reference
-
 from cloud_nte.runtime.browser import TaskError
 
 from .parking import DOORSTEP, ParkingTarget, align_parking, entrance_parked

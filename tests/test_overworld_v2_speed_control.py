@@ -1,7 +1,8 @@
+from pathlib import Path
+
 import cv2
 import numpy as np
 import pytest
-from pathlib import Path
 
 from cloud_nte.game.modules.overworld_v2.speed_control import (
     LongitudinalMotion,

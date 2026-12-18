@@ -108,7 +108,7 @@ async def test_weekly_uses_its_single_claim_even_if_double_text_is_visible():
 
 
 @pytest.mark.parametrize("first_cost", [None, "60"])
-async def test_domain_panel_uses_base_for_missing_price_but_stops_on_changed_price(first_cost):
+async def test_domain_panel_rechecks_missing_price_but_stops_on_changed_price(first_cost):
     def hit(text):
         return TextHit(text, .98, .4, .65, .03, .03)
 
@@ -125,7 +125,7 @@ async def test_domain_panel_uses_base_for_missing_price_but_stops_on_changed_pri
         assert error.value.code == "reward_cost_changed" and game.frame.await_count == 1
     else:
         panel = await reading
-        assert panel.frame_at == 1 and panel.offers[0].cost == 40
+        assert panel.frame_at == 2 and panel.offers[0].cost == 40
     game.tap.assert_not_awaited()
 
 
@@ -199,15 +199,15 @@ async def test_submission_persists_before_browser_can_send_a_click(monkeypatch):
     game.tap.assert_not_awaited()
 
 
-def test_draft_preview_retains_unsupported_rows_and_uses_remaining_budget():
+def test_draft_preview_budgets_for_dynamic_rows():
     config = RoutineConfig(prefer_game_cultivation=False, stamina_budget=120, default_targets=[
         {"category": "hunter", "target_name": "未知历史目标", "runs": 1},
         {"category": "coins", "target_name": "硬币记", "runs": 4},
     ])
     plan = preview(config, None)
-    disabled, coins = plan["items"]
-    assert disabled["name"] == "未知历史目标" and disabled["planned_portions"] == 0 and disabled["status"]
-    assert coins["planned_portions"] == 3 and coins["cost"] == 120
+    dynamic, coins = plan["items"]
+    assert dynamic["name"] == "未知历史目标" and dynamic["planned_portions"] == 1 and not dynamic["status"]
+    assert coins["planned_portions"] == 1 and coins["cost"] == 40
 
 
 def test_draft_preview_distinguishes_unknown_weekly_allowance_and_known_zero():

@@ -4,6 +4,7 @@ import { cloneData, instanceId, type ModuleInstance, type ModuleDefinition } fro
 import { days } from './schedule'
 
 export type WeekSlot = {
+  inherit_advanced?:boolean; inherit_timeout?:boolean
   id: string; weekday: number; name: string; time: string | null; automatic: boolean
   enabled: boolean; timeout_seconds: number; defaults: Routine; modules: ModuleInstance[]
 }
@@ -12,6 +13,7 @@ export type WeekArchive = {
   module_defaults: Record<string, Record<string, any>>; slots: WeekSlot[]
 }
 export type WeekPlan = {
+  default_timeout_minutes?:number
   revision: string; timezone: string; module_defaults: Record<string, Record<string, any>>
   slots: WeekSlot[]; base: Routine; sources: Record<string, { plan_id: string; timing_id: string | null }>
   more: {id:string;name:string;manual:boolean}[]; cloud_checked_today: boolean
@@ -24,7 +26,7 @@ export function weekdayIn(zone: string, at = new Date()): number {
 }
 export function createSlot(week: WeekPlan, day: number): WeekSlot {
   return {id:instanceId(), weekday:day, name:'新时段', time:null, automatic:false, enabled:true,
-    timeout_seconds:3900, defaults:cloneData(week.base), modules:[{id:instanceId(), kind:'cloud_check',
+    inherit_advanced:true, inherit_timeout:true, timeout_seconds:(week.default_timeout_minutes??65)*60, defaults:cloneData(week.base), modules:[{id:instanceId(), kind:'cloud_check',
       enabled:true, params:cloneData(week.module_defaults.cloud_check)}]}
 }
 export function slotsForDays(slot: WeekSlot, days: number[]): WeekSlot[] {
@@ -64,7 +66,7 @@ export function createUniformWeekSlots(week: WeekPlan, name = '每日日常'): W
     time: null,
     automatic: false,
     enabled: true,
-    timeout_seconds: 3900,
+    inherit_advanced:true, inherit_timeout:true, timeout_seconds:(week.default_timeout_minutes??65)*60,
     defaults: cloneData(week.base),
     modules: baseModules,
   }
@@ -102,7 +104,7 @@ export function weekBody(week: WeekPlan) {
 }
 export function planForPreview(slot: WeekSlot, zone: string) {
   const [hour, minute] = (slot.time || '00:00').split(':').map(Number)
-  return {version:2,name:slot.name, weekday:slot.weekday, enabled:slot.enabled,
+  return {version:2,inherit_advanced:slot.inherit_advanced,inherit_timeout:slot.inherit_timeout,name:slot.name, weekday:slot.weekday, enabled:slot.enabled,
     defaults:{...slot.defaults,timezone:zone},modules:slot.modules,timeout_seconds:slot.timeout_seconds,
     timings:slot.automatic?[{id:slot.id,enabled:true,timezone:zone,cron:`${minute} ${hour} * * ${days[slot.weekday-1]}`}]:[]}
 }

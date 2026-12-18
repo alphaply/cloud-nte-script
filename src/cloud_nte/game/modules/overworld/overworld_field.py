@@ -6,12 +6,13 @@ import cv2
 import numpy as np
 
 from cloud_nte.game.combat.combat_hud import bar_health, portrait_state
+from cloud_nte.game.common.minimap import MINIMAP_CONE_CENTER, WALK_MINIMAP, minimap_tile
 from cloud_nte.game.modules.overworld.overworld_navigation import reference, template
 from cloud_nte.runtime.browser import TaskError
 from cloud_nte.runtime.pointer import relative_mouse
 
 CONTROLS = (1616, 912, 252, 140, 126, 70)
-MINIMAP = (80, 62, 152, 152, 76, 76)
+MINIMAP = WALK_MINIMAP
 
 
 def controls(pixels):
@@ -117,14 +118,18 @@ class WalkMotion:
         return self.unchanged >= 3
 
 
-_Y, _X = np.ogrid[-38:38, -38:38]
-_RADIUS = np.hypot(_Y, _X)
-_CONE_RING = (_RADIUS >= 10) & (_RADIUS <= 24)
+# Convert the observed cone origin to tile pixel centres, including half-pixel resampling.
+_left, _top, _width, _height, _w, _h = MINIMAP
+_Y, _X = np.ogrid[:_h, :_w]
+_X = _X + .5 - (MINIMAP_CONE_CENTER[0] - _left) * _w / _width
+_Y = _Y + .5 - (MINIMAP_CONE_CENTER[1] - _top) * _h / _height
+_RADIUS = np.hypot(_Y, _X) * _width / _w  # 1080p pixels
+_CONE_RING = (_RADIUS >= 20) & (_RADIUS <= 48)
 _CONE_DIRECTIONS = np.exp(1j*np.arctan2(_X, -_Y))[_CONE_RING]
 
 
 def minimap(pixels):
-    return cv2.resize(pixels[62:214, 80:232], (76, 76), interpolation=cv2.INTER_AREA)
+    return minimap_tile(pixels, MINIMAP)
 
 
 def cone_ring(mini):
@@ -159,6 +164,7 @@ class CameraSweep:
         self.rings = [cone_ring(mini)]
         self.direction = direction
         self.degrees = 0.
+        self._swept_area = 0.
         self.stalled = self.attempts = 0
         self.complete = self.trusted = False
         self.next_read = 0.
@@ -173,20 +179,33 @@ class CameraSweep:
             return 0.
         ring = cone_ring(mini)
         motion = np.abs(ring-self.rings[-1])
-        self.stalled = self.stalled+1 if np.percentile(motion, 85) < 5 else 0
+        # On a small turn only two thin wedges change (one lights up, one
+        # goes dark). The former 15% motion test missed both for ~12° steps.
+        change = float(np.mean(motion >= 10)) * 180
+        self.stalled = self.stalled + 1 if change < 4 else 0
+        self._swept_area += change
         self.rings.append(ring)
         rings = np.asarray(self.rings)
         # A single dark transition at the end of an ultimate would poison a
         # per-pixel minimum for the entire sweep. Roads/pins are stationary
         # throughout most samples, whereas the bright cone passes over them.
-        background = np.partition(rings, len(rings)//3, axis=0)[len(rings)//3]
+        # Interpolate the lower quantile so a newly added frame doesn't jump
+        # the background by an entire sample during a short partial sweep.
+        background = np.percentile(rings, 30, axis=0)
         bearings = [(i,a) for i,old in enumerate(rings) if (a:=cone_bearing(old, background)) is not None]
         segments = [((b-a+180) % 360-180)*self.direction for (i,a),(j,b) in zip(bearings,bearings[1:])
                     if j-i <= 5]
         self.degrees = sum(d for d in segments if abs(d) <= 110)
+        delta = segments[-1] if segments else None
+        # Before the first half turn, most of the cone can still be in the
+        # background. Its exposed edges are a cone width apart even for a
+        # tiny turn. Bound that provisional angle by the area that changed.
+        if self._swept_area < 180 and delta is not None:
+            self.degrees = max(-self._swept_area, min(self.degrees, self._swept_area))
+            delta = max(-change, min(delta, change))
         self.complete = bool(segments and self.degrees >= 356)
-        self._last_delta = segments[-1] if segments else 0.0
-        return segments[-1] if segments else None
+        self._last_delta = delta or 0.
+        return delta
 
     async def step(self, game, still_searching=None, *, short=False, mouse_fraction=None):
         if self.stalled >= 2:

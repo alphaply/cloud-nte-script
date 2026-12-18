@@ -14,8 +14,16 @@ import cv2
 import numpy as np
 
 from cloud_nte.game.combat.combat_hud import SLOT_Y, bar_health, portrait_state, red_health_bar
+from cloud_nte.game.common.minimap import (
+    MINIMAP_ARROW_CENTER,
+    centered_minimap,
+    minimap_patch,
+    vehicle_minimap_gray,
+    wanted_minimap_pixels,
+)
 from cloud_nte.game.common.visual import Region, TextHit, normalized_text
 from cloud_nte.game.modules.overworld.overworld_navigation import reference
+
 from .routes import GATE, GATE_STRAIGHT_CENTERS
 
 # Normalized (x, y, width, height) ROIs on the 1920x1080 reference frame.
@@ -42,7 +50,7 @@ F1_TUTORIAL_LIST_ROI: Region = (0.40, 0.173, 0.54, 0.735)
 
 # Pixel ROIs on 1920x1080 reference frame.
 # Bottom-right rim of the circular minimap where the blue wanted badge and stars glow.
-WANTED_MINIMAP_PIXELS = (141, 244, 231, 283)  # x1, y1, x2, y2
+WANTED_MINIMAP_PIXELS = wanted_minimap_pixels()
 FIELD_VIEW_PIXELS = (96, 260, 1650, 860)  # x1, y1, x2, y2 (excludes sky/treetops, HUD & party portraits)
 CLOCK_CENTER_NORM = (0.50, 0.44)
 CLOCK_RX_NORM = 0.115
@@ -157,38 +165,11 @@ def detect_race_flag_candidates(
 
 def minimap_arrow_heading(pixels: np.ndarray) -> float | None:
     """Return player compass bearing (0=North, 90=East) from the minimap yellow arrow (head - tail)."""
-    from cloud_nte.game.modules.overworld.overworld_field import cone_bearing, cone_ring, minimap
+    from cloud_nte.game.modules.overworld.overworld_patrol import arrow
 
     ref = pixels if pixels.shape[:2] == (1080, 1920) else cv2.resize(pixels, (1920, 1080))
-    mini = minimap(ref)
-    cy, cx = mini.shape[0] // 2, mini.shape[1] // 2
-    patch = mini[max(0, cy - 18) : cy + 19, max(0, cx - 18) : cx + 19]
-    hsv_p = cv2.cvtColor(patch, cv2.COLOR_BGR2HSV)
-    yellow = cv2.inRange(hsv_p, (12, 55, 150), (45, 255, 255))
-    n, _, stats, centroids = cv2.connectedComponentsWithStats(yellow, connectivity=4)
-    comps = sorted(
-        [(int(stats[i, cv2.CC_STAT_AREA]), centroids[i]) for i in range(1, n) if stats[i, cv2.CC_STAT_AREA] >= 4],
-        reverse=True,
-    )
-    if len(comps) >= 2 and comps[0][0] >= 15:
-        hx, hy = float(comps[0][1][0]), float(comps[0][1][1])
-        tx, ty = float(comps[1][1][0]), float(comps[1][1][1])
-        if math.hypot(hx - tx, hy - ty) >= 2.0:
-            return (math.degrees(math.atan2(hx - tx, -(hy - ty))) + 360.0) % 360.0
-    ys, xs = np.nonzero(yellow)
-    if xs.size >= 12:
-        mx, my = float(xs.mean()), float(ys.mean())
-        tip_idx = int(np.argmax((xs - mx) ** 2 + (ys - my) ** 2))
-        tx, ty = float(xs[tip_idx]) - mx, float(ys[tip_idx]) - my
-        if math.hypot(tx, ty) >= 2.0:
-            return (math.degrees(math.atan2(tx, -ty)) + 360.0) % 360.0
-    ring = cone_ring(mini)
-    if ring.size:
-        heading = cone_bearing(ring, float(ring.min() + 12))
-        if heading is not None:
-            return heading
-        return cone_bearing(ring, float(np.percentile(ring, 70)))
-    return None
+    yaw = arrow(ref, MINIMAP_ARROW_CENTER)
+    return math.degrees(yaw) % 360 if yaw is not None else None
 
 
 def clock_target_point(
@@ -323,7 +304,7 @@ def driver_damage_number(pixels):
 
 
 def melee_minimap(corner):
-    return cv2.cvtColor(corner[53:223, 71:241], cv2.COLOR_BGR2GRAY)
+    return cv2.cvtColor(centered_minimap(corner, 85), cv2.COLOR_BGR2GRAY)
 
 
 @lru_cache(maxsize=1)
@@ -347,7 +328,7 @@ def melee_offset(origin, corner):
 def wanted_from_corner(ref, banner_hits=()):
     """Read a 1920-reference top-left HUD crop including the badge and first star."""
     x1, y1, x2, y2 = WANTED_MINIMAP_PIXELS
-    patch = ref[y1:y2, x1:x2]
+    patch = cv2.resize(ref[y1:y2, x1:x2], (90, 39), interpolation=cv2.INTER_AREA)
     hsv = cv2.cvtColor(patch, cv2.COLOR_BGR2HSV)
     # Lit stars and police badge glow vivid neon cyan (H in [85, 99], S >= 165, V >= 165);
     # daytime blue sky (H >= 100, lower S) and unlit gray stars (S < 60) are excluded.
@@ -360,7 +341,7 @@ def wanted_from_corner(ref, banner_hits=()):
     tpl = _load_wanted_badge_template()
     tpl_match = False
     if tpl is not None:
-        roi = ref[236:288, 132:192]
+        roi = minimap_patch(ref, 132, 236, 192, 288)
         if roi.shape[0] >= tpl.shape[0] and roi.shape[1] >= tpl.shape[1]:
             corr = float(cv2.matchTemplate(roi, tpl, cv2.TM_CCOEFF_NORMED).max())
             tpl_match = corr >= 0.72
@@ -733,7 +714,7 @@ def feiniao_standing_offset(pixels):
 
 def melee_flag_offset(pixels, *, attack_side=False):
     """Offset to the flag, or to the road-facing side used for direct jump attacks."""
-    hsv = cv2.cvtColor(pixels[88:189,106:207], cv2.COLOR_BGR2HSV)
+    hsv = cv2.cvtColor(minimap_patch(pixels, 106, 88, 207, 189), cv2.COLOR_BGR2HSV)
     yy, xx = np.ogrid[-50:51,-50:51]
     arrow = cv2.inRange(hsv, (13,60,160), (45,255,255))
     ay, ax = np.nonzero((arrow > 0) & (xx*xx + yy*yy <= 17**2))
@@ -1477,7 +1458,7 @@ def gate_post_correction(pixels):
 
 def gate_minimap_straight_x(pixels, point, centerline):
     """Cross-check lateral position on the observed gate straight, outside the arrow overlay."""
-    tile = cv2.cvtColor(pixels[50:226, 68:244], cv2.COLOR_BGR2GRAY)
+    tile = vehicle_minimap_gray(pixels)
     world_x, world_y = np.asarray(centerline)[::-1].T
     deviations = []
     for dy in range(-28, 32):
@@ -1592,7 +1573,7 @@ def _vehicle_landmark_offset(mini, name, *, scale=1.):
 
 def moving_gate_position(pixels):
     """Measure the live driving zoom from the two landmarks while both are off the rim."""
-    mini = cv2.cvtColor(pixels[50:226, 68:244], cv2.COLOR_BGR2GRAY)
+    mini = vehicle_minimap_gray(pixels)
     flag = _vehicle_landmark_offset(mini, "road_race_flag.png")
     if flag is None:
         return None
@@ -1613,7 +1594,7 @@ def moving_gate_position(pixels):
 
 def south_gate_landmark_position(pixels):
     """Read absolute driving position from a complete south gate minimap icon."""
-    mini = cv2.cvtColor(pixels[50:226, 68:244], cv2.COLOR_BGR2GRAY)
+    mini = vehicle_minimap_gray(pixels)
     offset = _vehicle_landmark_offset(mini, SOUTH_GATE_LANDMARK)
     if offset is None:
         return None
@@ -1623,7 +1604,7 @@ def south_gate_landmark_position(pixels):
 
 
 def vehicle_landmark_fix(pixels, *, with_name=False):
-    mini = cv2.cvtColor(pixels[50:226,68:244], cv2.COLOR_BGR2GRAY)
+    mini = vehicle_minimap_gray(pixels)
     anchors = ((SOUTH_GATE_LANDMARK, (.5194, .9854)), ("road_race_flag.png", (.273,1.54)))
     for name, world in anchors:
         offset = _vehicle_landmark_offset(mini, name)
@@ -1639,7 +1620,7 @@ def south_gate_marker_below_arrow(pixels):
     icon = _scene_template("south_gate_icon.png")
     lower = icon[icon.shape[0] // 2:]
     # At the gate the arrow overlays the top of the marker; search just below it.
-    roi = pixels[143:174, 137:176]
+    roi = minimap_patch(pixels, 137, 143, 176, 174)
     gray = cv2.cvtColor(roi, cv2.COLOR_BGR2GRAY)
     _, score, _, (x, y) = cv2.minMaxLoc(cv2.matchTemplate(gray, lower, cv2.TM_CCOEFF_NORMED))
     if score < .60:
@@ -1648,8 +1629,8 @@ def south_gate_marker_below_arrow(pixels):
     violet = (b > g + 9) & (r > g + 6) & (b > 47) & (r > 37)
     if np.count_nonzero(violet) < 7:
         return None
-    dx = x + 137 + icon.shape[1] / 2 - 156
-    dy = y + 143 - 138
+    dx = x + icon.shape[1] / 2 - 19
+    dy = y + 5
     return GATE[0] - dx / 230, GATE[1] - dy / 230
 
 
@@ -1698,7 +1679,7 @@ def vehicle_minimap_fix(pixels, prior, *, radius=.14, allow_low_contrast=False):
 
 def road_cross_section(pixels):
     """Eastbound road axis, signed centerline offset, and half-width at the player."""
-    mini = cv2.cvtColor(pixels[55:221,73:239], cv2.COLOR_BGR2HSV)
+    mini = cv2.cvtColor(centered_minimap(pixels, 83), cv2.COLOR_BGR2HSV)
     centers = []
     for x in (34, 39, 44, 49, 112, 117, 122, 127):
         mask = (mini[:, x, 1] < 65) & (mini[:, x, 2] > 44) & (mini[:, x, 2] < 150)
@@ -1763,7 +1744,7 @@ def _bike_marker():
 
 
 def bike_offset(pixels):
-    return bike_tile_offset(pixels[51:225,69:243])
+    return bike_tile_offset(centered_minimap(pixels, 87))
 
 
 def bike_tile_offset(tile):

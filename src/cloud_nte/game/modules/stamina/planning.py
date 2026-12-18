@@ -3,6 +3,7 @@
 import time
 from types import SimpleNamespace
 
+from cloud_nte.core.stamina import stamina_recovery_info
 from cloud_nte.game.modules.stamina.catalog import production_target, target_info
 from cloud_nte.game.modules.stamina.config import FarmTarget
 from cloud_nte.web.account_activity import game_day
@@ -40,6 +41,27 @@ def weekly_stop(config, weekday, remaining, confirmed, run_claims=0):
 
 def preview(config, snapshot, *, resources=None, confirmed_weekly=0, now=None, weekday=None):
     now = time.time() if now is None else now
+    result = _preview(config, snapshot, resources=resources, confirmed_weekly=confirmed_weekly,
+                      now=now, weekday=weekday)
+    reading = result["resources"].get("stamina") or {}
+    balance = reading.get("value")
+    if balance is not None:
+        limit = config.stamina_budget
+        if config.manual_stamina_limit is not None:
+            limit = min(limit, config.manual_stamina_limit)
+        ceiling = min(limit, max(0, balance - config.stamina_reserve))
+        uncertain = bool(config.auto_weekly_first or config.prefer_game_cultivation
+                         or config.clear_remaining or result.get("weekly_pending"))
+        spent = ceiling if uncertain else sum(item["cost"] or 0 for item in result["items"])
+        result["estimate"] = {
+            "upper_bound": uncertain,
+            "spent": spent,
+            "remaining": stamina_recovery_info(balance - spent, reading.get("capacity"), now, config.timezone),
+        }
+    return result
+
+
+def _preview(config, snapshot, *, resources, confirmed_weekly, now, weekday):
     resources = resources or {}
     weekday = weekday or game_day(now, config).isoweekday()
     context = {"weekday": weekday, "confirmed_weekly": confirmed_weekly}

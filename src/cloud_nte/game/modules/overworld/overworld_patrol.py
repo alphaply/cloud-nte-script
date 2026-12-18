@@ -9,6 +9,7 @@ from itertools import permutations
 import cv2
 import numpy as np
 
+from cloud_nte.game.common.minimap import MINIMAP_ARROW_CENTER
 from cloud_nte.game.modules.overworld.overworld_field import (
     climbing,
     cone_bearing,
@@ -376,7 +377,7 @@ async def heading(game):
     await game.browser.input.hold("w", .20)
     for _ in range(3):
         await asyncio.sleep(.22)
-        angle = arrow(reference(await game.frame(fresh=True)), (156, 138))
+        angle = arrow(reference(await game.frame(fresh=True)), MINIMAP_ARROW_CENTER)
         if angle is not None:
             return angle
     # At the south gate the purple location icon can overlap the minimap

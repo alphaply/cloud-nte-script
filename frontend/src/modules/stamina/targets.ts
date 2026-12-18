@@ -37,3 +37,10 @@ export function addTarget(list: FarmTarget[], entry: Entry): FarmTarget[] {
   next.splice(at, 0, { category: entry.category, target_name: entry.name, stage: 1, runs: 1 })
   return next
 }
+
+export function manualTarget(category: Entry['category'], name:string):Entry {
+  name=name.trim()
+  const boss=category==='weekly'||category==='hunter'
+  return {id:category+'.dynamic.'+name,category,name,aliases:[],materials:[],icon:category,entrance:name,
+    stamina_cost:boss?60:40,supports_double:!boss,runnable:!!name && name.length<=80,status_note:'执行时按名称查找'}
+}

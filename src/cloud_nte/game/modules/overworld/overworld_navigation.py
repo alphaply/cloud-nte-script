@@ -14,6 +14,7 @@ from cloud_nte.game.common.map_icons import (
     selected_camp_icon,
     tap_landmark,
 )
+from cloud_nte.game.common.minimap import minimap_patch
 from cloud_nte.game.common.visual import normalized_text
 from cloud_nte.runtime.browser import TaskError
 
@@ -72,11 +73,10 @@ def north_booth(pixels):
 def road_arrival(pixels):
     # At the verified parking spot the solid guide line gives way to the dashed
     # northbound footpath. The race flag lies west of the rider on the same road.
-    mini = pixels[:230, :244]
-    strip = route_color(mini)[63:126, 143:177]
+    strip = route_color(minimap_patch(pixels, 143, 63, 177, 126))
     rows = np.any(strip > 0, axis=1)
     runs = np.count_nonzero(rows[1:] & ~rows[:-1])
-    west = cv2.cvtColor(mini[97:167, 56:137], cv2.COLOR_BGR2HSV)
+    west = cv2.cvtColor(minimap_patch(pixels, 56, 97, 137, 167), cv2.COLOR_BGR2HSV)
     flag = cv2.inRange(west, (145, 145, 140), (174, 255, 255))
     return runs >= 1 and rows.sum() > 9 and cv2.countNonZero(flag) > 22
 
@@ -578,14 +578,14 @@ async def autodrive(game, *, retry=True, on_arrival=None):
     previous, still, off_route, travelled = None, 0, 0, False
     for _ in range(70):
         frame = reference(await game.frame(fresh=True))
-        mini = cv2.cvtColor(frame[46:212, 58:234], cv2.COLOR_BGR2GRAY)
+        mini = cv2.cvtColor(minimap_patch(frame, 58, 46, 234, 212), cv2.COLOR_BGR2GRAY)
         if previous is not None:
             delta = cv2.absdiff(mini, previous)
             changed = np.mean(delta > 22) > .045
             travelled |= changed
             still = 0 if changed else still + 1
         previous = mini
-        guidance = route_color(frame[43:221, 60:244])
+        guidance = route_color(minimap_patch(frame, 60, 43, 244, 221))
         off_route = 0 if cv2.countNonZero(guidance) >= 24 else off_route + 1
         if travelled and road_arrival(frame) and await game.find("开启智能驾驶", DRIVE_HELP, contains=True):
             if on_arrival:
@@ -686,8 +686,8 @@ async def scout(game, command):
         from importlib import import_module, reload
         await game.ensure_map()
         await game.wait_text("驾驶", INTERACT, timeout=5)
-        mini = route_color(reference(await game.frame(fresh=True))[:139, 142:174])
-        rows = np.any(mini[56:127], axis=1)
+        pixels = reference(await game.frame(fresh=True))
+        rows = np.any(route_color(minimap_patch(pixels, 142, 56, 174, 127)), axis=1)
         if rows.sum() < 9 or np.count_nonzero(rows[1:] & ~rows[:-1]) < 1:
             raise TaskError("overworld_parking_unknown", "尚未在摩托车旁确认北向虚线")
         await walk_to_gate(game)

@@ -35,7 +35,7 @@ def claim(monkeypatch):
     return game, {"reward_cost": 60, "target_name": "音霸魔王"}, StaminaLedger(60, 0)
 
 
-async def test_claim_requires_both_reward_feedback_and_fresh_debit(claim, monkeypatch):
+async def test_claim_requires_feedback_and_deducts_without_map(claim, monkeypatch):
     game, info, ledger = claim
     monkeypatch.setattr(hunter_rewards, "wait_claim_feedback", AsyncMock())
     receipt = await hunter_rewards.claim_reward(*claim, dialog_open=True)
@@ -44,17 +44,23 @@ async def test_claim_requires_both_reward_feedback_and_fresh_debit(claim, monkey
     assert info["confirmed_claim"] == receipt
     game.tap.assert_awaited_once()
     game.guide.assert_not_awaited()
-    game.press.assert_any_await("m")
+    game.press.assert_not_awaited()
+    navigation.read_stamina.assert_awaited_once_with(game, (.75, 0, .22, .10))
+    game.dismiss_reward.assert_awaited_once()
+    assert ledger.current_stamina == 183
+    readings = [c.args[0]["details"] for c in game.ctx.emit.call_args_list
+                if c.args[0]["type"] == "account_observation"]
+    assert [(r["value"], r["capacity"], r["source"]) for r in readings] == [
+        (183, 360, "stamina_claim_deducted")
+    ]
     assert game.ctx.hunter_claim_submission is None
 
 
-@pytest.mark.parametrize("feedback", ["expired", "unknown", "no_debit"])
+@pytest.mark.parametrize("feedback", ["expired", "unknown"])
 async def test_failed_or_ambiguous_submit_is_not_replayed(claim, monkeypatch, feedback):
     game, _, ledger = claim
-    error = None if feedback == "no_debit" else TaskError("hunter_claim_" + feedback, feedback)
+    error = TaskError("hunter_claim_" + feedback, feedback)
     monkeypatch.setattr(hunter_rewards, "wait_claim_feedback", AsyncMock(side_effect=error))
-    if feedback == "no_debit":
-        navigation.read_stamina.side_effect = [(243, 360), (243, 360)]
     with pytest.raises(TaskError):
         await hunter_rewards.claim_reward(*claim, dialog_open=True)
     with pytest.raises(TaskError) as exc:
@@ -73,6 +79,31 @@ async def test_cost_or_budget_mismatch_never_submits(claim, cost, budget):
         await hunter_rewards.claim_reward(*claim, dialog_open=True)
     game.tap.assert_not_awaited()
     assert getattr(game.ctx, "hunter_claim_submission", None) is None
+
+
+@pytest.mark.parametrize("label", ["获得道具", "获得奖励", "获得物品", "奖励获得"])
+async def test_real_feedback_gate_and_legacy_balance_crop(claim, label):
+    game, _, ledger = claim
+    navigation.read_stamina.side_effect = [TaskError("stamina_unreadable", "miss"), (120, 300)]
+    game.texts.side_effect = [
+        [hit("是否消耗60「本性像素」领取奖励")], [hit("确认")], [hit(label)]
+    ]
+    await hunter_rewards.claim_reward(*claim, dialog_open=True)
+    assert ledger.current_stamina == 60 and ledger.capacity == 300
+    assert navigation.read_stamina.await_count == 2
+    navigation.read_stamina.assert_awaited_with(game, (.81, .015, .09, .06))
+    game.press.assert_not_awaited()
+
+
+async def test_closed_popup_required_even_when_debit_already_confirmed(claim, monkeypatch):
+    game, info, ledger = claim
+    monkeypatch.setattr(hunter_rewards, "wait_claim_feedback", AsyncMock())
+    game.dismiss_reward.return_value = False
+    with pytest.raises(TaskError, match="弹窗已关闭"):
+        await hunter_rewards.claim_reward(*claim, dialog_open=True)
+    assert ledger.spent == 60 and info["confirmed_claim"]["reward_verified"]
+    assert game.ctx.pending_reward is None
+    game.tap.assert_awaited_once()
 
 
 async def test_expired_toast_ends_wait_immediately():

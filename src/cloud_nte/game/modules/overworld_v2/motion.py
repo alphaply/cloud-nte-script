@@ -10,7 +10,10 @@ import numpy as np
 from cloud_nte.game.modules.overworld.overworld_field import cone_bearing, cone_ring, minimap
 from cloud_nte.game.modules.overworld.overworld_navigation import reference
 from cloud_nte.game.modules.overworld_v2.vision import (
-    detect_wanted_state, read_party_vitality, road_geometry, scenery_shift,
+    detect_wanted_state,
+    read_party_vitality,
+    road_geometry,
+    scenery_shift,
 )
 from cloud_nte.runtime.browser import TaskError
 

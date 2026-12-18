@@ -7,10 +7,10 @@ import math
 import time
 from collections.abc import Callable
 
-import cv2
 import numpy as np
 
 from cloud_nte.game.common.account_guard import NOTICE_REGION, stop_if_account_in_use
+from cloud_nte.game.common.minimap import MINIMAP_ARROW_CENTER, vehicle_minimap_gray
 from cloud_nte.game.modules.overworld.overworld_navigation import map_zoom_controls, reference
 from cloud_nte.game.modules.overworld.overworld_patrol import arrow
 
@@ -155,7 +155,7 @@ async def _anchor_gate_pose(game, point, heading):
     game.gate_north_heading_bias = None
     for _ in range(5):
         pixels = reference(await game.frame(fresh=True))
-        bearing = arrow(pixels, (156, 138), refine_north=True)
+        bearing = arrow(pixels, MINIMAP_ARROW_CENTER, refine_north=True)
         if bearing is not None:
             game.gate_north_heading_bias = angle_diff_deg(heading, math.degrees(bearing))
             _, game.gate_previous_mini, game.gate_heading_bias = launch_reference(pixels, (point, heading))
@@ -229,7 +229,7 @@ async def _read_gate_pose(game, point, *, use_drive_help=False, motion_only=Fals
     await stop_if_driver_in_danger(game, frame, point)
     north_bias = getattr(game, "gate_north_heading_bias", None)
     if anchored and north_bias is not None and yaw is not None and abs(angle_diff_deg(0., yaw)) < 22.:
-        refined = arrow(pixels, (156, 138), refine_north=True)
+        refined = arrow(pixels, MINIMAP_ARROW_CENTER, refine_north=True)
         if refined is not None:
             yaw = (math.degrees(refined) + north_bias) % 360
     estimated = getattr(game, "gate_pose_estimated", False)
@@ -441,7 +441,7 @@ async def _recover_stopped_road_pose(game, previous):
     candidate = None
     for _ in range(4):
         pixels = reference(await game.frame(fresh=True))
-        yaw = arrow(pixels, (156, 138))
+        yaw = arrow(pixels, MINIMAP_ARROW_CENTER)
         landmark = vehicle_landmark_fix(pixels)
         road = vehicle_minimap_fix(pixels, previous, radius=.14, allow_low_contrast=True)
         cross_checked = landmark is not None and road is not None and distance(landmark, road) <= .020
@@ -1638,7 +1638,7 @@ async def drive_to_camp_gate(
         pose = _roadside_pose(initial)
     else:
         (origin, heading), parked_mini, game.gate_heading_bias = anchor
-        mini = cv2.cvtColor(initial[50:226,68:244], cv2.COLOR_BGR2GRAY)
+        mini = vehicle_minimap_gray(initial)
         step = _checkpoint_motion(parked_mini, mini)
         driver_yaw = math.radians(heading)
         if (step is not None
@@ -1653,7 +1653,7 @@ async def drive_to_camp_gate(
         game.gate_previous_mini = parked_mini if point is None else mini
         if point is None:
             point = origin
-        yaw = arrow(initial, (156, 138))
+        yaw = arrow(initial, MINIMAP_ARROW_CENTER)
         if yaw is not None:
             heading = (math.degrees(yaw) + game.gate_heading_bias) % 360
         pose = point, heading

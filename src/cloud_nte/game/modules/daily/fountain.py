@@ -5,13 +5,19 @@ import math
 import re
 import time
 
+from cloud_nte.game.common.minimap import (
+    MINIMAP_CENTER,
+    MINIMAP_ROI,
+    MINIMAP_SCALE,
+    map_legacy_minimap_bounds,
+)
 from cloud_nte.game.common.navigation import goto_domain
 from cloud_nte.game.common.results import complete, skip
 from cloud_nte.game.common.visual import normalized_text
 from cloud_nte.planning.routine import FarmTarget
 from cloud_nte.runtime.browser import TaskError
 
-MINIMAP = (0.022, 0.025, 0.112, 0.205)
+MINIMAP = MINIMAP_ROI
 # Exclude the fountain glyph: OCR can prepend a spurious Chinese character to
 # the name when the icon is included, hiding an otherwise readable 0/1 count.
 INTERACTION = (0.625, 0.48, 0.175, 0.17)
@@ -103,7 +109,8 @@ async def walk_to(
         hit = max(hits, key=lambda item: item.score) if hits else None
         reached = hit and in_box(hit, bounds, tolerance=arrival_tolerance)
         if reached and marker == "minimap_fountain":
-            reached = math.dist((hit.x * 1920, hit.y * 1080), (156, 139)) <= arrival_radius
+            distance = math.dist((hit.x * 1920, hit.y * 1080), MINIMAP_CENTER)
+            reached = distance <= arrival_radius * MINIMAP_SCALE
         if reached:
             game.ctx.log(f"{route_label}：已到达路段目标，累计移动 {moved:.1f} 秒")
             prefix = "owner" if marker == "minimap_tower" else "fountain"
@@ -163,20 +170,23 @@ async def walk_to(
 # A 1920x1080 reference frame. The original search windows enclose the
 # whole icon. Account for the native glyph dimensions and subpixel rounding
 # when testing centers from our independently captured cloud templates.
-BOOKSHOP_FIRST = (188, 196, 196, 204)
-STREET_START = (163, 205, 175, 216)
-STREET_END = (101, 65, 113, 76)
-PARK_FRONT = (124, 191, 133, 205)
-PARK_AFTER_BENCH = (123, 177, 134, 203)
+FOUNTAIN_APPROACH = map_legacy_minimap_bounds(80, 155, 175, 232)
+BOOKSHOP_FIRST = map_legacy_minimap_bounds(188, 196, 196, 204)
+STREET_START = map_legacy_minimap_bounds(163, 205, 175, 216)
+STREET_END = map_legacy_minimap_bounds(101, 65, 113, 76)
+PARK_FRONT = map_legacy_minimap_bounds(124, 191, 133, 205)
+PARK_AFTER_BENCH = map_legacy_minimap_bounds(123, 177, 134, 203)
+BOOKSHOP_OCCLUSION = map_legacy_minimap_bounds(130, 115, 182, 172)
 # At the pool a final W changes the minimap icon by about (+9, -4.5)
 # reference pixels per second. The lane may start at different distances
 # along that line after passing the park furniture.
-PARK_LEFT = (99, 156, 122, 181)
+PARK_LEFT = map_legacy_minimap_bounds(99, 156, 122, 181)
 
 
 def on_pool_lane(position):
     x, y = position
-    return 3 <= (y - 139) + .5 * (x - 156) <= 9
+    cx, cy = MINIMAP_CENTER
+    return 4 * MINIMAP_SCALE <= (y - cy) + .5 * (x - cx) <= 10 * MINIMAP_SCALE
 
 
 async def route_checkpoint(game, marker, bounds, key, *, sprint=False, limit, label):
@@ -217,7 +227,7 @@ async def route_checkpoint(game, marker, bounds, key, *, sprint=False, limit, la
                         await controls.hold("a", 1)
                         await controls.key_down(key)
                         anchor, passed_bench = None, True
-                    elif math.dist(last, (156, 139)) < 94 or passed_bench:
+                    elif math.dist(last, MINIMAP_CENTER) < 94 * MINIMAP_SCALE or passed_bench:
                         raise TaskError("route_stalled", "公园入口移动受阻，已停步",
                                         details={"last_seen": last, "bench_prompt": bool(bench)})
                     else:
@@ -240,7 +250,8 @@ async def run_bookshop_street(game):
         raise TaskError("fountain_street_start", "书店直路起点未确认，已停止移动")
     controls = game.browser.input
     started = time.monotonic()
-    last = (hits[0].x * 1920, hits[0].y * 1080)
+    hit = hits[0]
+    last = (hit.x * 1920, hit.y * 1080)
     progress_y = last[1]
     progress_at = last_seen_at = started
     code, reason = "route_timeout", "在时限内未到达书店转弯点"
@@ -276,7 +287,7 @@ async def run_bookshop_street(game):
                 last_seen_at = now
             # On the cloud client the bookshop passes behind the arrow and
             # nearby overlapping icons for several seconds at walking speed.
-            elif now - last_seen_at > 7 or not (130 <= last[0] <= 182 and 115 <= last[1] <= 172):
+            elif now - last_seen_at > 7 or not in_box(hit, BOOKSHOP_OCCLUSION):
                 code, reason = "route_landmark_missing", "书店地标丢失，未能确认处于箭头短暂遮挡范围"
                 break
             await asyncio.sleep(.25)
@@ -375,7 +386,7 @@ async def fountain_position(game):
 
 
 def direction_for(position, vectors, *, exclude_axis=None):
-    delta = (156 - position[0], 139 - position[1])
+    delta = (MINIMAP_CENTER[0] - position[0], MINIMAP_CENTER[1] - position[1])
     blocked = {"a", "d"} if exclude_axis in {"a", "d"} else {"w", "s"} if exclude_axis else set()
     return max(
         (key for key in vectors if key not in blocked),
@@ -452,7 +463,7 @@ async def approach_fountain(game):
             # measured approach; never reacquire an arbitrary distant icon.
             if exc.code != "route_landmark_missing" or previous is None or last_key is None:
                 raise
-            if math.dist(previous, (156, 139)) >= 35 or occluded >= 3:
+            if math.dist(previous, MINIMAP_CENTER) >= 35 * MINIMAP_SCALE or occluded >= 3:
                 raise
             last_key = direction_for(predicted, vectors)
             await game.browser.input.hold(last_key, 0.5)
@@ -474,8 +485,8 @@ async def approach_fountain(game):
                 game.current = None
                 continue
             raise TaskError("route_stalled", "接近喷泉时位置停止变化，已释放按键")
-        distance = math.dist(position, (156, 139))
-        duration = 0.5 if distance < 30 else 1
+        distance = math.dist(position, MINIMAP_CENTER)
+        duration = 0.5 if distance < 30 * MINIMAP_SCALE else 1
         last_key = direction_for(position, vectors)
         await game.browser.input.hold(last_key, duration)
         predicted = tuple(p + d * duration for p, d in zip(position, displacements[last_key]))

@@ -11,15 +11,37 @@ from zipfile import BadZipFile
 import cv2
 import numpy as np
 
+from cloud_nte.game.common.minimap import MINIMAP_ARROW_CENTER, vehicle_minimap_gray
 from cloud_nte.game.modules.overworld.overworld_navigation import map_zoom_controls, reference
 from cloud_nte.runtime.browser import TaskError
-from .routes import GATE, INNER_FORK, ROUTE_REVISION, Point, RouteLeg, angle_diff_deg, bearing_deg, distance, segment_progress
+
+from .routes import (
+    GATE,
+    INNER_FORK,
+    ROUTE_REVISION,
+    Point,
+    RouteLeg,
+    angle_diff_deg,
+    bearing_deg,
+    distance,
+    segment_progress,
+)
 from .speed_control import dashboard_kmh
 from .vision import (
-    centered_road_map_fix, cruiser_speed_band, detect_vehicle_hud, detect_wanted_state, driver_damage_number,
-    large_cruiser_hit, patrol_speed_kmh, police_driver_meter,
-    south_gate_map_fix, south_gate_marker_below_arrow, stopped_police_meter, vehicle_landmark_fix,
-    vehicle_minimap_fix, vehicle_minimap_step,
+    centered_road_map_fix,
+    cruiser_speed_band,
+    detect_vehicle_hud,
+    detect_wanted_state,
+    driver_damage_number,
+    large_cruiser_hit,
+    patrol_speed_kmh,
+    police_driver_meter,
+    south_gate_map_fix,
+    south_gate_marker_below_arrow,
+    stopped_police_meter,
+    vehicle_landmark_fix,
+    vehicle_minimap_fix,
+    vehicle_minimap_step,
 )
 
 CHECKPOINT_REANCHOR_RADIUS = .030
@@ -315,14 +337,14 @@ async def vehicle_map_fix(game):
 
 
 def _driving_minimap(pixels):
-    return cv2.cvtColor(pixels[50:226, 68:244], cv2.COLOR_BGR2GRAY)
+    return vehicle_minimap_gray(pixels)
 
 
 def launch_reference(pixels, pose):
     """Pair the stationary world-map pose with the minimap before the first W."""
     from cloud_nte.game.modules.overworld.overworld_patrol import arrow
     mini = _driving_minimap(pixels)
-    yaw = arrow(pixels, (156, 138))
+    yaw = arrow(pixels, MINIMAP_ARROW_CENTER)
     bias = angle_diff_deg(pose[1], math.degrees(yaw)) if yaw is not None else 0.
     return pose, mini, bias
 
@@ -338,7 +360,7 @@ async def set_patrol_reference(game, position, heading):
     game.patrol_last_pose_at = None
     for _ in range(8):
         pixels = reference(await game.frame(fresh=True))
-        if stopped_police_meter(pixels) and arrow(pixels, (156, 138)) is not None:
+        if stopped_police_meter(pixels) and arrow(pixels, MINIMAP_ARROW_CENTER) is not None:
             _, game.gate_previous_mini, game.gate_heading_bias = launch_reference(pixels, (position, heading))
             game.patrol_map_anchor = position, game.gate_previous_mini
             game.gate_last_fix_at = time.monotonic()
@@ -401,7 +423,7 @@ async def record_segment_stop(game, next_leg, position, heading, *, target=None)
     game.browser.police_segment_stop = None
     for _ in range(4):
         pixels = reference(await game.frame(fresh=True))
-        yaw = arrow(pixels, (156, 138))
+        yaw = arrow(pixels, MINIMAP_ARROW_CENTER)
         if yaw is not None and stopped_police_meter(pixels):
             checkpoint = (next_leg, target) if target is not None else next_leg
             game.browser.police_segment_stop = (ROUTE_REVISION, checkpoint, time.monotonic(),
@@ -428,7 +450,7 @@ async def resume_segment_stop(game, leg_index, *, target=None, leg_start=True):
     pixels = reference(await game.frame(fresh=True))
     if not stopped_police_meter(pixels):
         return None
-    current = arrow(pixels, (156, 138))
+    current = arrow(pixels, MINIMAP_ARROW_CENTER)
     if current is None or abs(angle_diff_deg(math.degrees(current), math.degrees(yaw))) > 8.:
         return None
     movement = _checkpoint_motion(before, _driving_minimap(pixels))
@@ -464,7 +486,7 @@ async def reanchor_patrol_checkpoint(game, position, checkpoint, heading, stoppe
     if not stopped_police_meter(pixels):
         return None
     point = _checkpoint_vision_match(pixels, checkpoint, saved_reference)
-    yaw = arrow(pixels, (156, 138))
+    yaw = arrow(pixels, MINIMAP_ARROW_CENTER)
     if (point is None or yaw is None or distance(point, first) > .007
             or distance(point, checkpoint) > CHECKPOINT_REANCHOR_RADIUS or distance(point, position) > .015):
         return None
@@ -561,7 +583,7 @@ async def read_vehicle_pose(
             point = vehicle_minimap_fix(pixels, last_position, allow_low_contrast=True)
         else:
             point = vehicle_minimap_fix(pixels, last_position)
-    bearing = arrow(pixels, (156,138))
+    bearing = arrow(pixels, MINIMAP_ARROW_CENTER)
     heading = (math.degrees(bearing) + getattr(game, "gate_heading_bias", 0.)) % 360 if bearing is not None else None
     max_pose_change = .06 if patrol else .17
     if pose_change_limit is not None:
@@ -677,7 +699,7 @@ def _roadside_pose(pixels):
     point = (vehicle_landmark_fix(pixels)
              or vehicle_minimap_fix(pixels, (.28, 1.56), radius=.19)
              or vehicle_minimap_fix(pixels, (.573, 1.520), radius=.16))
-    chassis = arrow(pixels, (156, 138))
+    chassis = arrow(pixels, MINIMAP_ARROW_CENTER)
     if point is not None and chassis is not None:
         return point, math.degrees(chassis) % 360
     return None

@@ -5,11 +5,18 @@ import time
 
 import cv2
 
+from cloud_nte.game.common.minimap import minimap_patch
+from cloud_nte.game.inspection.control import InspectionControl
 from cloud_nte.game.modules.overworld.overworld_navigation import reference
 from cloud_nte.runtime.browser import TaskError
-from cloud_nte.game.inspection.control import InspectionControl
-from .routes import PATROL_BRAKE_RELEASE_SEC, angle_diff_deg, bearing_deg, distance
-from .vehicle_control import _brake_to_rest, patrol_start_taps, set_patrol_reference, vehicle_map_fix
+
+from .routes import PATROL_BRAKE_RELEASE_SEC, distance
+from .vehicle_control import (
+    _brake_to_rest,
+    patrol_start_taps,
+    set_patrol_reference,
+    vehicle_map_fix,
+)
 
 
 class PatrolSamplingControl(InspectionControl):
@@ -25,6 +32,7 @@ class PatrolSamplingControl(InspectionControl):
 async def supervised_lane(game, cmd):
     """Allow takeover during a live survey and end the step on handback."""
     from cloud_nte.game.inspection.viewer import InspectionViewer
+
     from .routes import build_route
     viewer = InspectionViewer(game.browser, game.ctx.artifact_dir, control=True)
     continuous = cmd["stage"] == "manual_handoff" and cmd.get("continuous") is True
@@ -78,6 +86,7 @@ async def record_handback(game, cmd, checkpoint):
               "evidence": await game.capture_evidence(f"police_manual_handoff_{time.time_ns()}", fresh=True)}
     if cmd.get("sample_stop") is True:
         from cloud_nte.game.inspection.pause import PHONE_REGION
+
         from .vision import police_driver_meter
         result["checkpoint"] = checkpoint
         try:
@@ -102,7 +111,12 @@ async def sample_drive(game, gear, steer, seconds, waypoint=None, taps=1, groups
     ctl = game.browser.input
     if gear not in ("w", "s") or steer not in (None, "a", "d") or not 0 <= seconds <= 4:
         raise ValueError("手动挪车需要 W/S、可选 A/D 及 0–4 秒时长")
-    from .vision import cruiser_speed_band, detect_vehicle_hud, police_driver_meter, stopped_police_meter
+    from .vision import (
+        cruiser_speed_band,
+        detect_vehicle_hud,
+        police_driver_meter,
+        stopped_police_meter,
+    )
     for _ in range(10):
         frame = reference(await game.frame(fresh=True))
         if police_driver_meter(frame) or stopped_police_meter(frame) or detect_vehicle_hud(frame):
@@ -113,7 +127,11 @@ async def sample_drive(game, gear, steer, seconds, waypoint=None, taps=1, groups
     samples = game.ctx.artifact_dir / "patrol-road-samples"
     samples.mkdir(exist_ok=True)
     stamp = time.time_ns()
-    (samples / f"{stamp}-before.png").write_bytes(cv2.imencode(".png", frame[45:235,60:253])[1].tobytes())
+    def save_minimap(pixels, label):
+        tile = minimap_patch(pixels, 60, 45, 253, 235)
+        (samples / f"{stamp}-{label}.png").write_bytes(cv2.imencode(".png", tile)[1].tobytes())
+
+    save_minimap(frame, "before")
     bands = []
     for _ in range(groups):
         try:
@@ -136,7 +154,7 @@ async def sample_drive(game, gear, steer, seconds, waypoint=None, taps=1, groups
             break
     (samples / f"{stamp}-meter.png").write_bytes(cv2.imencode(".png", rolling[920:1020,750:1120])[1].tobytes())
     stopped = reference(await game.frame(fresh=True))
-    (samples / f"{stamp}-after.png").write_bytes(cv2.imencode(".png", stopped[45:235,60:253])[1].tobytes())
+    save_minimap(stopped, "after")
     pos, heading = await vehicle_map_fix(game)
     with (samples / "samples.jsonl").open("a", encoding="utf-8") as out:
         print(json.dumps(dict(stamp=stamp, gear=gear, steer=steer, seconds=seconds,
@@ -199,6 +217,7 @@ async def survey_lane(game, leg, first, last):
     game.patrol_odometry_distance = 0.
     await set_patrol_reference(game, pos, heading)
     from dataclasses import replace
+
     from .driving import cruise_leg
     road = replace(leg, points=leg.points[:last + 1])
     result = await cruise_leg(game, road, first_waypoint=first, start_position=pos,

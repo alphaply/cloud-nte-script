@@ -3,9 +3,15 @@ from unittest.mock import AsyncMock, Mock, call
 
 import pytest
 
+from cloud_nte.game.common.minimap import map_legacy_minimap_bounds, map_legacy_minimap_point
 from cloud_nte.game.common.visual import TextHit
 from cloud_nte.game.modules.daily import fountain
 from cloud_nte.runtime.browser import TaskError
+
+
+def landmark(x, y):
+    x, y = map_legacy_minimap_point(x, y)
+    return hit(x / 1920, y / 1080)
 
 
 def hit(x=0.1, y=0.2, text="纳库佩达之池（1/1）"):
@@ -21,7 +27,7 @@ async def test_bookshop_street_only_crosses_occlusion_from_verified_route(monkey
     controls = SimpleNamespace(key_down=AsyncMock(), key_up=AsyncMock(), hold=AsyncMock())
     game = SimpleNamespace(browser=SimpleNamespace(input=controls), ctx=SimpleNamespace(log=Mock()),
                            markers=AsyncMock(side_effect=[
-                               [hit(xy[0]/1920, xy[1]/1080)] if xy else [] for xy in route]))
+                               [landmark(xy[0], xy[1])] if xy else [] for xy in route]))
     monkeypatch.setattr(fountain.asyncio, "sleep", AsyncMock())
     if success:
         await fountain.run_bookshop_street(game)
@@ -43,7 +49,7 @@ async def test_bookshop_occlusion_expires_and_releases_forward(monkeypatch):
         now += seconds
 
     game = game_stub()
-    observations = iter([[hit(173 / 1920, 210 / 1080)], [hit(157 / 1920, 166 / 1080)]])
+    observations = iter([[landmark(173, 210)], [landmark(157, 166)]])
     game.markers = AsyncMock(side_effect=lambda *args, **kwargs: next(observations, []))
     monkeypatch.setattr(fountain, "time", SimpleNamespace(monotonic=lambda: now))
     monkeypatch.setattr(fountain.asyncio, "sleep", sleep)
@@ -57,8 +63,8 @@ async def test_bookshop_occlusion_expires_and_releases_forward(monkeypatch):
 async def test_crossing_keeps_moving_past_the_lamp_post(monkeypatch):
     game = game_stub()
     game.markers = AsyncMock(side_effect=[
-        [hit(184 / 1920, 220.5 / 1080)], [hit(177 / 1920, 205.5 / 1080)],
-        [hit(170 / 1920, 212 / 1080)],
+        [landmark(184, 220.5)], [landmark(177, 205.5)],
+        [landmark(170, 212)],
     ])
     monkeypatch.setattr(fountain.asyncio, "sleep", AsyncMock())
     await fountain.route_checkpoint(game, "minimap_bookshop", fountain.STREET_START, "a",
@@ -72,7 +78,7 @@ async def test_crossing_keeps_moving_past_the_lamp_post(monkeypatch):
 async def test_pool_lane_uses_cloud_margin_and_stops_after_passing(monkeypatch, last, arrives):
     game = game_stub()
     game.markers = AsyncMock(side_effect=[
-        [hit(125 / 1920, 199.5 / 1080)], [hit(last[0] / 1920, last[1] / 1080)],
+        [landmark(125, 199.5)], [landmark(last[0], last[1])],
     ])
     monkeypatch.setattr(fountain.asyncio, "sleep", AsyncMock())
     move = fountain.route_checkpoint(game, "minimap_fountain", fountain.PARK_LEFT, "a",
@@ -90,8 +96,8 @@ async def test_pool_lane_uses_cloud_margin_and_stops_after_passing(monkeypatch, 
 async def test_park_obstruction_only_detours_once_on_sit_prompt(monkeypatch, bench, clears):
     game = game_stub()
     game.find = AsyncMock(return_value=hit() if bench else None)
-    obstructed = hit(111 / 1920, 209 / 1080)
-    target = hit(125 / 1920, 187.5 / 1080)
+    obstructed = landmark(111, 209)
+    target = landmark(125, 187.5)
     game.markers = AsyncMock(side_effect=[[obstructed]] * 2 + [[target if clears else obstructed]] * 3)
     now = 0.0
 
@@ -319,8 +325,8 @@ async def test_unclear_hud_waits_stationary_for_fresh_confirmation(recovers):
 
 def test_approach_direction_uses_measured_camera_axes():
     vectors = {"w": (-1, 0), "s": (1, 0), "a": (0, -1), "d": (0, 1)}
-    assert fountain.direction_for((140, 150), vectors) == "s"
-    assert fountain.direction_for((150, 170), vectors) == "a"
+    assert fountain.direction_for(map_legacy_minimap_point(140, 150), vectors) == "s"
+    assert fountain.direction_for(map_legacy_minimap_point(150, 170), vectors) == "a"
 
 
 async def test_covered_nearby_icon_does_not_allow_unbounded_movement(monkeypatch):
@@ -399,19 +405,19 @@ async def test_fountain_calibration_waits_until_icon_is_inside_minimap(monkeypat
     game = game_stub()
     game.markers = AsyncMock(
         side_effect=[
-            [hit(x=100 / 1920, y=205 / 1080)],
-            [hit(x=130 / 1920, y=195 / 1080)],
+            [landmark(100, 205)],
+            [landmark(130, 195)],
         ]
     )
-    await fountain.walk_to(game, "minimap_fountain", (100, 155, 175, 205), "w")
+    await fountain.walk_to(game, "minimap_fountain", map_legacy_minimap_bounds(100, 155, 175, 205), "w")
     game.browser.input.key_down.assert_awaited_once_with("w")
     game.browser.input.key_up.assert_awaited_once_with("w")
 
 
 async def test_visible_rim_switches_to_measured_approach_before_pushing_into_curbs():
     game = game_stub()
-    game.markers = AsyncMock(return_value=[hit(x=100 / 1920, y=223.5 / 1080)])
-    await fountain.walk_to(game, "minimap_fountain", (80, 155, 175, 232), "w", arrival_radius=108)
+    game.markers = AsyncMock(return_value=[landmark(100, 223.5)])
+    await fountain.walk_to(game, "minimap_fountain", fountain.FOUNTAIN_APPROACH, "w", arrival_radius=108)
     game.browser.input.hold.assert_not_awaited()
 
 
@@ -419,7 +425,7 @@ async def test_visible_rim_switches_to_measured_approach_before_pushing_into_cur
 async def test_blocked_approach_allows_only_one_measured_side_step(monkeypatch, recovers):
     game = game_stub()
     monkeypatch.setattr(fountain, "measure_axis", AsyncMock(side_effect=[(4, 0), (0, 4)]))
-    monkeypatch.setattr(fountain, "fountain_position", AsyncMock(return_value=(130, 200)))
+    monkeypatch.setattr(fountain, "fountain_position", AsyncMock(return_value=map_legacy_minimap_point(130, 200)))
 
     async def allowance(_):
         return (0, hit()) if recovers and game.browser.input.hold.await_count >= 4 else None

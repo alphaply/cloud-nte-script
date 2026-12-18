@@ -72,6 +72,10 @@ def detail_run_view(db, run, preferences, now):
     if run.status in ACTIVE or view.result_expired or view.result is None:
         return view
     result = dict(view.result)
+    from cloud_nte.orchestration.run_report import report_snapshot
+    stamina = report_snapshot(None, run)["stamina"]
+    if stamina.get("spent") or stamina.get("value") is not None:
+        result["stamina_summary"] = stamina
     if "combat_reports" not in result:
         combat = db.execute(select(RunEvent.id, RunEvent.details["combat_summary"].label("combat"))
                             .where(RunEvent.run_id == run.id,

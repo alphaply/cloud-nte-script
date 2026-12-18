@@ -123,13 +123,14 @@ function addGift() {
       </div>
       <p v-if="model.overworld_v2.has_canhong !== false" class="helper">{{ model.overworld_v2.team_slot ? '在所选队伍核对残虹号位后，使用隐身取车。' : '先核对当前队伍，再从其他预设中查找该号位的残虹。' }}</p>
       <p v-else class="helper">使用 {{ model.overworld_v2.field_member_slot || 1 }} 号位直接取车。可在高级设置更换号位。</p>
+<label>每游戏日最多巡场次数<NInputNumber v-model:value="model.overworld_v2.max_rounds" clearable placeholder="沿用锄大地设置" :min="1" :max="50" :precision="0"/></label>
+      <p class="helper">驾驶微调默认沿用系统或账号高级设置。</p>
       <details class="secondary-options">
-        <summary>高级设置</summary>
+        <summary>本次临时覆盖 · 驾驶参数</summary>
         <div class="field-grid">
           <label v-if="model.overworld_v2.has_canhong === false">直接取车号位<NSelect v-model:value="model.overworld_v2.field_member_slot" clearable placeholder="默认 1 号位" :options="policeSlots"/></label>
           <label>取车失败重试次数<NInputNumber v-model:value="model.overworld_v2.max_pickup_retries" :min="0" :max="2" :precision="0"/></label>
           <label>营地调时目标（小时）<NInputNumber v-model:value="model.overworld_v2.target_camp_hour" :min="0" :max="23"/></label>
-          <label>每游戏日最多巡场次数<NInputNumber v-model:value="model.overworld_v2.max_rounds" clearable placeholder="沿用锄大地设置" :min="1" :max="50" :precision="0"/></label>
           <label>低速油门脉宽（秒）<NInputNumber v-model:value="model.overworld_v2.cruise_throttle_sec" :min="0.05" :max="2.0" :step="0.02"/></label>
           <label>滑行间隔（秒）<NInputNumber v-model:value="model.overworld_v2.cruise_coast_sec" :min="0.05" :max="2.0" :step="0.02"/></label>
           <label>卡石倒车重试上限<NInputNumber v-model:value="model.overworld_v2.max_stuck_retries" :min="1" :max="10"/></label>

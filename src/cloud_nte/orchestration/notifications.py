@@ -127,7 +127,18 @@ def enqueue_notifications(db, run):
     config = effective_settings(db, account)
     if config.get("mode") != "custom" or run.status not in config.get("events", ()):
         return
-    report = report_snapshot(account, run)
+    # Resource observations live in RunEvent, not in the Account row. Freeze
+    # the reading here so a delayed notification cannot pick up a later run.
+    observation = RunEvent.details["account_observation"]
+    uid = RunEvent.details["account_uid"].as_string()
+    at = observation["observed_at"].as_float()
+    latest = db.scalar(
+        select(observation).join(Run, Run.id == RunEvent.run_id)
+        .where(Run.account_id == account.id, observation["resource"].as_string() == "stamina",
+               at <= run.finished_at, uid.is_(None) | (uid == account.expected_uid))
+        .order_by(at.desc(), RunEvent.id.desc()).limit(1)
+    )
+    report = report_snapshot(account, run, account_state={"stamina": latest})
     for channel in config["channels"]:
         if db.get(NotificationDelivery, (run.id, channel)) is None:
             db.add(

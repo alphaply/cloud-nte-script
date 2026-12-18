@@ -204,7 +204,7 @@ async def test_entry_checks_remaining_allowance_and_handles_only_explicit_zero_p
     else:
         assert (await call)["cleared"]
         assert [c.args[0] for c in game.click_text.await_args_list] == ["进入"]
-        confirm_entry.assert_awaited_once_with(game, "贵腐巢母", allow_zero=probe)
+        confirm_entry.assert_awaited_once_with(game, "贵腐巢母", weekly=True, allow_zero=probe)
         fight.assert_awaited_once()
 
 

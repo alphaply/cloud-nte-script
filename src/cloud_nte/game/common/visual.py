@@ -12,6 +12,12 @@ from typing import TYPE_CHECKING
 
 from playwright.async_api import Error as PlaywrightError
 
+from cloud_nte.game.common.minimap import (
+    LEGACY_MINIMAP_CENTER,
+    MINIMAP_CENTER,
+    MINIMAP_ICON_SCALE,
+    MINIMAP_SCALE,
+)
 from cloud_nte.runtime.browser import (
     CloudSite,
     TaskError,
@@ -250,6 +256,7 @@ class VisualGame:
         if template is None:
             raise TaskError("resource_missing", "游戏识别素材缺失")
         scale = frame.width / 1920
+        native_template = template
         template = cv2.resize(template, None, fx=scale, fy=scale, interpolation=cv2.INTER_AREA)
         x, y, width, height = region
         left, top = int(x * frame.width), int(y * frame.height)
@@ -322,13 +329,28 @@ class VisualGame:
                 "treasure": (0.95, 1, 1.05, 1.1, 1.15),
                 "map_tower": (0.95, 1, 1.05),
             }.get(name, (1,))
+            if name.startswith("minimap_"):
+                factors = (1, MINIMAP_ICON_SCALE)
+            variants = []
             for factor in factors:
-                variant = cv2.resize(template, None, fx=factor, fy=factor)
+                if name.startswith("minimap_") and factor != 1:
+                    # Enlarge at 1080p first. At 720p scaling the already rounded
+                    # template loses a row of the tower and drops below .88.
+                    icon = cv2.cvtColor(native_template, cv2.COLOR_BGR2GRAY)
+                    ih, iw = icon.shape
+                    icon = cv2.resize(icon, (round(iw * factor), round(ih * factor)))
+                    # An odd glyph height at 540p otherwise rounds differently
+                    # across OpenCV backends. Explicitly keep the last half row.
+                    size = tuple(int(n * scale + .5) for n in icon.shape[::-1])
+                    variant = cv2.resize(icon, size, interpolation=cv2.INTER_AREA)
+                else:
+                    variant = cv2.resize(template, None, fx=factor, fy=factor)
                 if name == "map_tower":
                     variant = cv2.GaussianBlur(variant, (3, 3), 0.5)
                 vh, vw = variant.shape[:2]
                 if vh > roi.shape[0] or vw > roi.shape[1]:
                     continue
+                variants.append((factor, variant))
                 scores = cv2.matchTemplate(roi, variant, cv2.TM_CCOEFF_NORMED)
                 limit = {"map_tower": 12, "map_phone": 2, "minimap_bookshop": 2}.get(name, 1)
                 for _ in range(limit):
@@ -350,65 +372,71 @@ class VisualGame:
                         max(0, py - vh // 2) : py + vh // 2 + 1,
                         max(0, px - vw // 2) : px + vw // 2 + 1,
                     ] = -1
-            if not hits and name == "minimap_bookshop" and min(roi.shape) >= max(w, h):
-                # The player arrow covers opposite ends of the bookshop on
-                # entry and exit. These fragments only identify the overlap.
-                for offset, end in ((0, h // 2), (h // 2, h)):
-                    scores = cv2.matchTemplate(roi, template[offset:end], cv2.TM_CCOEFF_NORMED)
-                    _, peak, _, (px, py) = cv2.minMaxLoc(scores)
-                    cx, cy = left + px + w / 2, top + py - offset + h / 2
-                    if peak < .95 or math.dist((cx / scale, cy / scale), (156, 139)) > 27:
-                        continue
-                    scores[max(0, py - h//2):py + h//2 + 1, max(0, px - w//2):px + w//2 + 1] = -1
-                    if peak - cv2.minMaxLoc(scores)[1] >= .12:
-                        hits.append(TextHit(name, peak, cx / frame.width, cy / frame.height,
-                                            w / frame.width, h / frame.height))
-            if not hits and name == "minimap_fountain":
-                # Nearby character portraits can cover the left of this glyph.
-                # Its complete right edge remains distinctive; require a higher
-                # score, a unique location and the observed gold foreground.
-                offset = round(w * 12 / 22)
-                for part_height, required, gap, rim_only in (
-                    (h, 0.94, 0.06, False),
-                    (round(h * 12 / 23), 0.95, 0.1, True),
-                ):
-                    # The minimap rim also clips the bottom of the glyph. Its
-                    # top-right fragment needs stricter matching and must lie
-                    # at that rim; it cannot identify a general interior icon.
-                    part = template[:part_height, offset:]
-                    scores = cv2.matchTemplate(roi, part, cv2.TM_CCOEFF_NORMED)
-                    _, maximum, _, (px, py) = cv2.minMaxLoc(scores)
-                    scores[max(0, py - h) : py + h + 1, max(0, px - w) : px + w + 1] = -1
-                    second = cv2.minMaxLoc(scores)[1]
-                    patch = color_roi[py : py + part_height, px : px + part.shape[1]]
-                    hsv = cv2.cvtColor(patch, cv2.COLOR_BGR2HSV)
-                    gold = cv2.inRange(hsv, (15, 60, 100), (40, 255, 255))
-                    cx, cy = left + px - offset + w / 2, top + py + h / 2
-                    if (
-                        rim_only
-                        and not 88 <= math.dist((cx / scale, cy / scale), (156, 139)) <= 112
+            if hits or name not in {"minimap_bookshop", "minimap_fountain"}:
+                return merge_marker_scales(hits)
+            for factor, template in variants:
+                h, w = template.shape
+                center = LEGACY_MINIMAP_CENTER if factor == 1 else MINIMAP_CENTER
+                radius_scale = 1 if factor == 1 else MINIMAP_SCALE
+                if name == "minimap_bookshop":
+                    # The player arrow covers opposite ends of the bookshop on
+                    # entry and exit. These fragments only identify the overlap.
+                    for offset, end in ((0, h // 2), (h // 2, h)):
+                        scores = cv2.matchTemplate(roi, template[offset:end], cv2.TM_CCOEFF_NORMED)
+                        _, peak, _, (px, py) = cv2.minMaxLoc(scores)
+                        cx, cy = left + px + w / 2, top + py - offset + h / 2
+                        if peak < .95 or math.dist((cx / scale, cy / scale), center) > 27 * radius_scale:
+                            continue
+                        scores[max(0, py - h//2):py + h//2 + 1, max(0, px - w//2):px + w//2 + 1] = -1
+                        if peak - cv2.minMaxLoc(scores)[1] >= .12:
+                            hits.append(TextHit(name, peak, cx / frame.width, cy / frame.height,
+                                                w / frame.width, h / frame.height))
+                if name == "minimap_fountain":
+                    # Nearby character portraits can cover the left of this glyph.
+                    # Its complete right edge remains distinctive; require a higher
+                    # score, a unique location and the observed gold foreground.
+                    offset = round(w * 12 / 22)
+                    for part_height, required, gap, rim_only in (
+                        (h, 0.94, 0.06, False),
+                        (round(h * 12 / 23), 0.95, 0.1, True),
                     ):
-                        continue
-                    if (
-                        maximum >= required
-                        and maximum - second >= gap
-                        # The circular boundary can clip the gold foreground
-                        # as well as the glyph outline (16/120 pixels in a live
-                        # frame). Keep the stricter shape, uniqueness and rim
-                        # constraints when allowing this smaller colored area.
-                        and (gold > 0).mean() >= (0.12 if rim_only else 0.15)
-                    ):
-                        hits.append(
-                            TextHit(
-                                name,
-                                maximum,
-                                cx / frame.width,
-                                cy / frame.height,
-                                w / frame.width,
-                                h / frame.height,
+                        # The minimap rim also clips the bottom of the glyph. Its
+                        # top-right fragment needs stricter matching and must lie
+                        # at that rim; it cannot identify a general interior icon.
+                        part = template[:part_height, offset:]
+                        scores = cv2.matchTemplate(roi, part, cv2.TM_CCOEFF_NORMED)
+                        _, maximum, _, (px, py) = cv2.minMaxLoc(scores)
+                        scores[max(0, py - h) : py + h + 1, max(0, px - w) : px + w + 1] = -1
+                        second = cv2.minMaxLoc(scores)[1]
+                        patch = color_roi[py : py + part_height, px : px + part.shape[1]]
+                        hsv = cv2.cvtColor(patch, cv2.COLOR_BGR2HSV)
+                        gold = cv2.inRange(hsv, (15, 60, 100), (40, 255, 255))
+                        cx, cy = left + px - offset + w / 2, top + py + h / 2
+                        if (
+                            rim_only
+                            and not 88 <= math.dist((cx / scale, cy / scale), center) / radius_scale <= 112
+                        ):
+                            continue
+                        if (
+                            maximum >= required
+                            and maximum - second >= gap
+                            # The circular boundary can clip the gold foreground
+                            # as well as the glyph outline (16/120 pixels in a live
+                            # frame). Keep the stricter shape, uniqueness and rim
+                            # constraints when allowing this smaller colored area.
+                            and (gold > 0).mean() >= (0.12 if rim_only else 0.15)
+                        ):
+                            hits.append(
+                                TextHit(
+                                    name,
+                                    maximum,
+                                    cx / frame.width,
+                                    cy / frame.height,
+                                    w / frame.width,
+                                    h / frame.height,
+                                )
                             )
-                        )
-                        break
+                            break
             return merge_marker_scales(hits)
         # The free reward's selected card changes the badge background. Match
         # its colored check shape, retaining a strict threshold and row bounds.

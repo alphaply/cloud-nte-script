@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { addTarget, matchesTarget, searchTargets, type Entry } from './targets'
+import { manualTarget, addTarget, matchesTarget, searchTargets, type Entry } from './targets'
 
 const normal: Entry = {
   id:'coin', category:'coins', name:'硬币记', aliases:['钱本'], materials:[{id:'1',name:'甲硬币',icon:''}],
@@ -34,4 +34,14 @@ describe('按材料选择关卡', () => {
     expect(addTarget(full,weekly)).toEqual(full)
     expect(addTarget(full,normal)).toEqual(full)
   })
+})
+
+it('审判官可按材料搜索，手填新追猎和周本共用份数限制与排序',()=>{
+  const judge={...weekly,name:'审判官',materials:[{id:'5',name:'未熄的燃枝',icon:'items/Weekly4.webp'}]}
+  expect(searchTargets([judge],'未熄的燃枝','all',[])).toEqual([judge])
+  const hunter=manualTarget('hunter','  新追猎  ')
+  const extra=manualTarget('weekly','新周本')
+  const chosen=addTarget(addTarget(addTarget([],hunter),extra),hunter)
+  expect(chosen.map(t=>[t.target_name,t.runs])).toEqual([['新周本',1],['新追猎',2]])
+  expect(addTarget(chosen,manualTarget('weekly','   '))).toEqual(chosen)
 })

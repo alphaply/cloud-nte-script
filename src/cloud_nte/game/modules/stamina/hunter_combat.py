@@ -302,6 +302,7 @@ class HunterObserver(CombatObserver):
                 }
             )
         self.plate = plate
+        self.current_health = health_fill(header)
         return True
 
     async def read_encounter(self, game):
@@ -681,7 +682,7 @@ async def existing_drop(game, info, *, open_reward):
                 if open_reward:
                     from cloud_nte.game.modules.stamina.hunter_rewards import inspect_reward
 
-                    receipt["interaction"] = await inspect_reward(game)
+                    receipt["interaction"] = await inspect_reward(game, in_arena=info.get("hunter_arena_entered", False))
                 return receipt
         else:
             consecutive = 0
@@ -751,29 +752,60 @@ async def approach_arena_boss(game, observer):
         raise TaskError("hunter_arena_boss_unconfirmed", "已进入场地，未确认目标 Boss 血条")
 
 
+async def _switch_for_exit(game, frame, attempted):
+    from cloud_nte.game.combat.combat_hud import (
+        BOTTOM,
+        parse_health,
+        portrait_state,
+        reference_frame,
+    )
+
+    hp, _ = parse_health(await game.texts(BOTTOM))
+    blocked = await game.find("暂时无法使用该功能", (.2, .1, .6, .6), contains=True)
+    if hp != 0 and not blocked:
+        return False
+    active, usable, _ = portrait_state(reference_frame(frame.pixels))
+    for slot, alive in enumerate(usable, 1):
+        if alive is True and slot != active and slot not in attempted:
+            attempted.add(slot)
+            await game.press(str(slot), settle=.65)
+            return True
+    return False
+
+
 async def leave_hunter_arena(game):
-    """Exit a verified hunter arena through its dedicated HUD button."""
-    if not hunter_arena_visible(await game.frame(fresh=True)):
-        raise TaskError("hunter_arena_exit_unconfirmed", "未核对到追猎场地退出图标")
+    """Only confirm the dedicated exit, never navigate the map from an arena."""
     controls = game.browser.input
     await controls.release()
-    await controls.key_down("Alt")
-    try:
-        await game.tap(74 / 1920, 49 / 1080)
-    finally:
-        await controls.key_up("Alt")
     dialog = ExitDialog()
-    started = time.monotonic()
-    allow_escape = True
-    while time.monotonic() - started < 90.:
+    deadline = time.monotonic() + 55
+    attempted = set()
+    clicked_at = None
+    escaped = False
+    while time.monotonic() < deadline:
         if await dialog.observe(game):
-            allow_escape = False
-        elif hunter_arena_visible(game.current):
-            if allow_escape and time.monotonic() - started >= 5.:
+            await asyncio.sleep(.45)
+            continue
+        frame = game.current
+        if not hunter_arena_visible(frame):
+            if await game.map_ready():
+                return
+        elif not dialog.clicks:
+            if await _switch_for_exit(game, frame, attempted):
+                escaped = False
+                # Recheck the HUD after switching before sending Escape.
+                clicked_at = time.monotonic() - 5
+                continue
+            if clicked_at is None:
+                await controls.key_down("Alt")
+                try:
+                    await game.tap(74 / 1920, 49 / 1080)
+                finally:
+                    await controls.key_up("Alt")
+                clicked_at = time.monotonic()
+            elif not escaped and time.monotonic() - clicked_at >= 5:
                 await game.press("Escape", settle=.45)
-                allow_escape = False
-        elif await game.map_ready():
-            return
+                escaped = True
         await asyncio.sleep(.45)
     raise TaskError("hunter_arena_exit_unconfirmed", "未确认已离开追猎场地")
 
@@ -790,9 +822,13 @@ async def combat_probe(game, target, config, *, open_reward=False, ledger=None, 
     if config.mode != "automatic":
         raise ValueError("The hunter diagnostic currently requires automatic combat")
     await prepare(game, config, force=True, team_slot=team_slot)
-    info = await goto_domain(game, target)
+    info = await goto_domain(game, target, ledger=ledger)
+    if info is None:
+        raise TaskError("stamina_budget", "体力或预算不足，未前往追猎", details={"before_travel": True})
     if info["reward_cost"] != 60:
         raise TaskError("hunter_cost_unconfirmed", "追猎入口未确认单次 60 体力，未进入战斗")
+    if ledger is not None and ledger.current_stamina is None:
+        ledger.observe(info["stamina"], info.get("capacity"))
     if ledger is not None and not ledger.affordable(info["stamina"], 60):
         raise TaskError("stamina_budget", "体力或预算不足，未开始追猎战斗")
     await recover_before_combat(game, target, info, config)
@@ -831,7 +867,9 @@ async def combat_probe(game, target, config, *, open_reward=False, ledger=None, 
             mark_stamina_probe(game, "combat_started")
             result = await fight_hunter(game, info["target_name"], config, observer=observer)
         except TaskError as error:
-            if error.code in RECOVERABLE and config.revive_by_teleport:
+            if (error.code in RECOVERABLE and config.revive_by_teleport
+                    and not info.get("hunter_arena_entered")
+                    and not hunter_arena_visible(await game.frame(fresh=True))):
                 try:
                     error.details["recovery"] = await revive_party(game, target, info)
                 except TaskError as recovery_error:
@@ -850,7 +888,7 @@ async def combat_probe(game, target, config, *, open_reward=False, ledger=None, 
         if open_reward:
             from cloud_nte.game.modules.stamina.hunter_rewards import inspect_reward
 
-            receipt["interaction"] = await inspect_reward(game)
+            receipt["interaction"] = await inspect_reward(game, in_arena=info.get("hunter_arena_entered", False))
         return receipt
     except TaskError as error:
         if info.get("hunter_arena_entered"):

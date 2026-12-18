@@ -5,8 +5,8 @@ import time
 from sqlalchemy import or_, select
 
 from cloud_nte.core.models import BagelDay, Run, RunEvent
+from cloud_nte.planning.advanced import effective_routine
 from cloud_nte.planning.plans import MODULE_LABELS, module_config
-from cloud_nte.planning.routine import RoutineConfig
 from cloud_nte.web.account_activity import activity_summary, day_start, game_day
 
 
@@ -173,7 +173,7 @@ def module_activity(db, account, summary, config):
 
 def statistics_summary(db, account):
     summary = activity_summary(db, account)
-    config = RoutineConfig.model_validate(account.routine_config or {})
+    config = effective_routine(account)
     module_activity(db, account, summary, config)
     today = day_start(game_day(time.time(), config), config)
     cultivation = None

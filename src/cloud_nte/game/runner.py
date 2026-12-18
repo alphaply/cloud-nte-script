@@ -39,7 +39,7 @@ from cloud_nte.runtime.browser import (
 
 
 class RoutineParams(StrictModel):
-    timeout_seconds: int = Field(default=7200, ge=120, le=25200)
+    timeout_seconds: int = Field(default=7200, ge=60, le=25200)
     queue_timeout_seconds: int = Field(default=3600, ge=10, le=21600)
     allow_paid_time: bool = False
 

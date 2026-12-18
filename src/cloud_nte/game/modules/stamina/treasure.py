@@ -12,6 +12,7 @@ from types import SimpleNamespace
 import cv2
 import numpy as np
 
+from cloud_nte.game.common.minimap import MINIMAP_BOTTOM
 from cloud_nte.game.common.visual import TextHit, merge_marker_scales, normalized_text
 from cloud_nte.runtime.browser import TaskError
 
@@ -72,7 +73,7 @@ def _mask_hud(scores, frame, left, top, center_x, center_y):
     # template and scale. Coordinates describe the complete glyph's centre.
     h, w = scores.shape
     map_x = max(0, min(w, math.ceil(0.18 * frame.width - left - center_x)))
-    map_y = max(0, min(h, math.ceil(0.25 * frame.height - top - center_y)))
+    map_y = max(0, min(h, math.ceil(MINIMAP_BOTTOM * frame.height - top - center_y)))
     scores[:map_y, :map_x] = -1
     key_x = max(0, min(w, math.ceil(0.67 * frame.width - left - center_x)))
     key_y = max(0, min(h, math.ceil(0.12 * frame.height - top - center_y)))

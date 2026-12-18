@@ -1,22 +1,19 @@
 <script setup lang="ts">
 import { computed, defineAsyncComponent, onBeforeUnmount, onMounted, ref, watch } from 'vue'
-import { NAlert, NButton, NEmpty, NForm, NFormItem, NInput, NInputNumber, NModal, NSelect, NSwitch, NTag, useMessage, useDialog } from 'naive-ui'
+import { NAlert, NButton, NEmpty, NForm, NFormItem, NInput, NModal, NSelect, NSwitch, NTag, useMessage, useDialog } from 'naive-ui'
 import { api, bootstrapShare, shareId, defaults, statusLabels, timeLabel, type Account, type AuthStatus, type Run, type RunPage, type RunSummary, type Schedule, type Task, type QueueStats } from './api'
 import ReadOnlyPreview from './ReadOnlyPreview.vue'
 import LiveSession from './LiveSession.vue'
-import OverviewStats from './OverviewStats.vue'
+import StaminaBalance from './StaminaBalance.vue'
 import TaskParameters from './TaskParameters.vue'
 import ScheduleEditor, { type ScheduleBody } from './ScheduleEditor.vue'
 import { commonTasks } from './taskOptions'
 import { scheduleLabel } from './schedule'
 import CloudQueue from './QueueStats.vue'
-import RunComposer from './RunComposer.vue'
 import type { WeekPlan, WeekTarget } from './weekPlan'
 import type { ModuleCatalog } from './plans'
-import WeekModules from './WeekModules.vue'
 import AccountBalance from './AccountBalance.vue'
 import NotificationSettings from './NotificationSettings.vue'
-import SystemSettingsView from './SystemSettingsView.vue'
 import RunPerformance from './RunPerformance.vue'
 import RunReport from './RunReport.vue'
 import RunFiles from './RunFiles.vue'
@@ -28,9 +25,13 @@ import AccountShare from './AccountShare.vue'
 import ThemePicker from './ThemePicker.vue'
 import GuideLink from './GuideLink.vue'
 import { guides } from './guides'
+import { panelFor, paths } from './workspaceRoutes'
 import { dashboardReads, pollDue, type UpdatedAt } from './dashboardPolling'
-import { fallbackStaminaIcon, staminaIconUrl, type CatalogEntry } from './staminaIcons'
 
+const AdvancedSettings = defineAsyncComponent(() => import('./AdvancedSettings.vue'))
+const RunComposer = defineAsyncComponent(() => import('./RunComposer.vue'))
+const WeekModules = defineAsyncComponent(() => import('./WeekModules.vue'))
+const SystemSettingsView = defineAsyncComponent(() => import('./SystemSettingsView.vue'))
 const TaygedoPanel = defineAsyncComponent(() => import('./TaygedoPanel.vue'))
 const WeekPlanner = defineAsyncComponent(() => import('./WeekPlanner.vue'))
 const message = useMessage(), dialog = useDialog()
@@ -40,18 +41,14 @@ const tab = ref('accounts'), accounts = ref<Account[]>([]), runs = ref<RunSummar
 const recent = ref<RunSummary[]>([]), lastByAccount = ref<RunSummary[]>([]), historyRevision = ref(0)
 const dailyTotal = ref(0), dailyCompleted = ref(0)
 const accountModal = ref(false), accountEdit = ref<string | null>(null), accountForm = ref({ name: '', note: '', login_phone: '', enabled: true })
-const taskModal = ref(false), developerTask = ref(false), quickDaily = ref(false), selectedAccount = ref<string | null>(null), selectedTask = ref('daily_routine'), params = ref<Record<string, any>>({})
+const taskModal = ref(false), selectedAccount = ref<string | null>(null), selectedTask = ref('daily_routine'), params = ref<Record<string, any>>({})
 const scheduleModal = ref(false), scheduleEdit = ref<Schedule | null>(null), scheduleAccount = ref<string | null>(null)
 const planTarget = ref<WeekTarget | null>(null), weekDirty = ref(false)
-const defaultsEditor = ref<{ account: Account; week: WeekPlan; catalog: ModuleCatalog }>()
+const defaultsEditor = ref<{ account: Account; week: WeekPlan; catalog: ModuleCatalog; kind?:string }>()
 const navOpen = ref(false)
-const notifyAccount = ref<Account>()
+const accountSection=ref('基本信息')
+const editing=computed(()=>accounts.value.find(a=>a.id===accountEdit.value))
 const composer = ref<{ accountId: string; previous?: Run }>()
-const quickLauncher = ref<Account | null>(null)
-const quickMode = ref<'stamina' | 'bagel' | 'overworld' | 'overworld_v2' | 'mail'>('stamina')
-const quickTarget = ref({ category: 'coins', target_name: '硬币记', runs: 2 })
-const quickDoubleClaim = ref(true)
-const quickCultivation = ref(false)
 const routineCatalog = ref<any>(null)
 const keepWeek = ref(false)
 const detail = ref<Run | null>(null), logPhase = ref('')
@@ -66,52 +63,25 @@ let detailRequest = 0
 let refreshRequest = 0
 let refreshing = false
 const lastRead: UpdatedAt = {}
-const navGroups = [
-  { name: '账号与计划', items: [
-    { id: 'accounts', label: '账号控制台', icon: '◎' },
-    { id: 'routine', label: '每周计划', icon: '☷' },
-    { id: 'schedules', label: '自动运行', icon: '◷' },
-  ] },
-  { name: '运行记录', items: [
-    { id: 'overview', label: '运行总览', icon: '◈' },
-    { id: 'runs', label: '任务与日志', icon: '≡' },
-    { id: 'queue', label: '云端排队', icon: '⋯' },
-    { id: 'activity', label: '执行统计', icon: '▤' },
-  ] },
-  ...(!shareId ? [{ name: '管理', items: [{ id: 'system', label: '系统设置', icon: '⚙' }] }] : []),
-]
-const tabs = navGroups.flatMap(group => group.items)
-const title = computed(() => tab.value === 'run_detail' ? '执行详情' : tabs.find(t => t.id === tab.value)?.label)
-const visibleSchedules = computed(() => schedules.value.filter(s => !['cloud_time', 'cloud_management'].includes(s.task_id)).sort((a, b) => (a.next_run_at ?? Infinity) - (b.next_run_at ?? Infinity)))
-const upcoming = computed(() => visibleSchedules.value.filter(s => s.enabled && s.next_run_at).slice(0, 3))
+const navGroups = [{name:'工作空间',items:[
+  {id:'workspace',label:'工作台',icon:'◎'},
+  {id:'plans',label:'执行计划',icon:'☷'},
+  {id:'records',label:'运行与统计',icon:'▤'},
+  ...(!shareId?[{id:'system',label:'系统设置',icon:'⚙'}]:[]),
+]}]
+const area=computed(()=>tab.value==='run_detail'?'records':paths[tab.value]?.split('/')[0])
+const title=computed(()=>tab.value==='run_detail'?'执行详情':navGroups[0].items.find(t=>t.id===area.value)?.label)
+const sections=computed(()=>area.value==='plans'?[['routine','每周排班'],['schedules','定时总览']]:
+  area.value==='records' && tab.value!=='run_detail'?[['runs','任务记录'],['activity','执行统计'],['queue','排队监测']]:[])
+const visibleSchedules = computed(() => [...schedules.value].sort((a, b) => (a.next_run_at ?? Infinity) - (b.next_run_at ?? Infinity)))
 const activeRuns = computed(() => runs.value.filter(r => r.status === 'running'))
 const active = computed(() => activeRuns.value[0])
 function metricsFor(id?: string) { return diagnostics.value?.workers?.find((w: any) => w.run_id === id)?.metrics }
 async function settingsSaved() { const status = await api<AuthStatus>('/auth/status'); authRequired.value = status.auth_required; await refresh() }
 const waiting = computed(() => runs.value.filter(r => r.status === 'queued'))
 const accountOptions = computed(() => accounts.value.filter(a => a.enabled).map(a => ({ label: a.name, value: a.id })))
-const taskOptions = computed(() => (developerTask.value ? tasks.value.filter(t => !commonTasks(tasks.value).includes(t) && t.id !== 'login' && t.id !== 'routine_plan') : commonTasks(tasks.value)).map(t => ({ label: t.name, value: t.id })))
+const taskOptions = computed(() => tasks.value.filter(t => !commonTasks(tasks.value).includes(t) && t.id !== 'login' && t.id !== 'routine_plan').map(t => ({ label: t.name, value: t.id })))
 const task = computed(() => tasks.value.find(t => t.id === selectedTask.value))
-const verifiedTargetOptions = computed(() => {
-  const info = routineCatalog.value?.target_info || {}
-  const items: { label: string; value: string }[] = []
-  for (const [cat, entries] of Object.entries<any>(info)) {
-    for (const [name, meta] of Object.entries<any>(entries)) {
-      if (meta.support_state === 'verified') {
-        items.push({
-          value: `${cat}::${name}`,
-          label: `${name}（${routineCatalog.value?.categories?.[cat] || cat} · ${meta.stamina_cost}体力${meta.supports_double ? '/支持双倍' : ''}）`,
-        })
-      }
-    }
-  }
-  return items.length ? items : [{ value: 'coins::硬币记', label: '硬币记（40体力/支持双倍）' }]
-})
-const quickTargetMeta = computed<CatalogEntry | null>(() => {
-  const info = routineCatalog.value?.target_info
-  return info?.[quickTarget.value.category]?.[quickTarget.value.target_name] || null
-})
-
 function name(id: string) { return accounts.value.find(a => a.id === id)?.name || '账号' }
 function taskName(id: string) { return tasks.value.find(t => t.id === id)?.name || id }
 function nextTime(schedule: Schedule) {
@@ -156,8 +126,7 @@ async function readDashboard(request: number, now: number, polling: boolean) {
     reads.schedules ? api<Schedule[]>('/schedules') : null,
     reads.diagnostics ? api<any>('/diagnostics') : null,
     reads.queue ? api<QueueStats>('/queue/stats') : null,
-    !reads.history ? null : view === 'overview' ? api<RunPage>(`/runs/history?limit=6&today_from=${today}`) : view === 'accounts'
-      ? api<RunPage>('/runs/history?latest_per_account=true&limit=100') : null,
+    reads.history ? api<RunPage>(`/runs/history?latest_per_account=true&limit=100&today_from=${today}`) : null,
   ])
   if (request !== refreshRequest || !authenticated.value) return
   if (activeKey(runs.value) !== activeKey(nextRuns)) historyRevision.value++
@@ -169,12 +138,9 @@ async function readDashboard(request: number, now: number, polling: boolean) {
   if (queue) queueStats.value = queue
   if (page && view === tab.value) {
     lastRead.history = now
-    if (view === 'overview') {
-      recent.value = page.items
-      dailyTotal.value = page.daily_total ?? 0
-      dailyCompleted.value = page.daily_completed ?? 0
-    }
-    if (view === 'accounts') lastByAccount.value = page.items
+    dailyTotal.value = page.daily_total ?? 0
+    dailyCompleted.value = page.daily_completed ?? 0
+    lastByAccount.value = page.items
   }
   const current = detail.value
   if (current && ['queued', 'running'].includes(current.status)) {
@@ -192,11 +158,12 @@ async function signIn() {
     token.value = ''; authenticated.value = status.authenticated; authRequired.value = status.auth_required
     ;[tasks.value, routineCatalog.value] = await Promise.all([api<Task[]>('/tasks'), api('/routine/catalog')])
     await refresh()
+    await readRoute()
   })
 }
 async function signOut() { await api('/auth/logout', 'POST'); expire() }
-function expire() { authenticated.value = false; authRequired.value = true; detail.value = null; defaultsEditor.value = undefined; notifyAccount.value = undefined; navOpen.value = false; ++detailRequest }
-function editAccount(account?: Account) { accountEdit.value = account?.id || null; accountForm.value = { name: account?.name || '', note: account?.note || '', login_phone: account?.login_phone || '', enabled: account?.enabled ?? true }; accountModal.value = true }
+function expire() { authenticated.value = false; authRequired.value = true; detail.value = null; defaultsEditor.value = undefined; accountModal.value=false; composer.value=undefined; shareTarget.value=null; navOpen.value = false; ++detailRequest }
+function editAccount(account?: Account) { shareTarget.value=null; accountSection.value='基本信息'; accountEdit.value = account?.id || null; accountForm.value = { name: account?.name || '', note: account?.note || '', login_phone: account?.login_phone || '', enabled: account?.enabled ?? true }; accountModal.value = true }
 async function saveAccount(startLogin = false) {
   await perform(async () => {
     const saved = await api<Account>('/accounts' + (accountEdit.value ? '/' + accountEdit.value : ''), accountEdit.value ? 'PUT' : 'POST', {
@@ -207,15 +174,15 @@ async function saveAccount(startLogin = false) {
     else if (!accountEdit.value) openWeek({ accountId: saved.id, settings: true })
   })
 }
-function openTask(account?: Account, kind = 'daily_routine', developer = false) {
-  selectedAccount.value = account?.id || accountOptions.value[0]?.value || null
-  selectedTask.value = kind; developerTask.value = developer; quickDaily.value = false
+function openTask(kind:string) {
+  selectedAccount.value = accountOptions.value[0]?.value || null
+  selectedTask.value = kind
   params.value = defaults(tasks.value.find(t => t.id === kind)); taskModal.value = true
 }
 function changeTask(kind: string) { selectedTask.value = kind; params.value = defaults(task.value) }
 async function startRun(accountId: string, kind: string, runParams = defaults(tasks.value.find(t => t.id === kind))) {
   const run = await api<Run>('/runs', 'POST', { account_id: accountId, task_id: kind, params: runParams })
-  taskModal.value = false; quickLauncher.value = null; message.success('任务已加入队列'); await refresh(); await openDetail(run)
+  taskModal.value = false; message.success('任务已加入队列'); await refresh(); await openDetail(run)
 }
 function openWeek(target: WeekTarget | null = null) {
   planTarget.value = target
@@ -230,7 +197,6 @@ function chooseTab(id: string) {
   } else go()
 }
 function compose(accountId = accountOptions.value[0]?.value || '', previous?: Run) {
-  quickLauncher.value = null
   composer.value = { accountId, previous }
 }
 async function composed(run: Run) {
@@ -251,10 +217,10 @@ function refreshBalance(account: Account) {
     message.success('已提交账户数据更新')
   })
 }
-function openAccountDefaults(account: Account) {
+function openAccountDefaults(account: Account, kind?:string) {
   return perform(async () => {
     const [week, catalog] = await Promise.all([api<WeekPlan>('/accounts/' + account.id + '/week-plan'), api<ModuleCatalog>('/modules')])
-    defaultsEditor.value = { account, week, catalog }
+    if(accountModal.value && accountEdit.value===account.id) defaultsEditor.value = { account, week, catalog, kind }
   })
 }
 async function saveAccountDefault(kind: string, params: Record<string, any>) {
@@ -275,47 +241,6 @@ function openManual(account: Account) {
   const live = manualRun(account)
   if (live?.task_id === 'manual_play') return openDetail(live)
   return perform(() => startRun(account.id, 'manual_play', {}))
-}
-function openQuickLauncher(account: Account) {
-  quickLauncher.value = account
-  quickMode.value = 'stamina'
-}
-function openQuickWeek(runToday: boolean) {
-  const id = quickLauncher.value?.id
-  quickLauncher.value = null
-  if (id) openWeek({ accountId: id, ...(runToday ? { runToday: true } : {}) })
-}
-function quickTargetKey(): string {
-  return `${quickTarget.value.category}::${quickTarget.value.target_name}`
-}
-function setQuickTargetKey(value: string) {
-  const [category = 'coins', target_name = '硬币记'] = value.split('::')
-  quickTarget.value = { ...quickTarget.value, category, target_name }
-}
-async function runQuickOnce() {
-  if (!quickLauncher.value) return
-  const accountId = quickLauncher.value.id
-  const modulePayload =
-    quickMode.value === 'stamina'
-      ? {
-          kind: 'stamina',
-          enabled: true,
-          params: {
-            prefer_game_cultivation: quickCultivation.value,
-            prefer_double_claim: quickDoubleClaim.value,
-            default_targets: [
-              { category: quickTarget.value.category, target_name: quickTarget.value.target_name, stage: 1, runs: quickTarget.value.runs }
-            ],
-          },
-        }
-      : { kind: quickMode.value, enabled: true, params: {} }
-  await perform(() => startRun(accountId, 'routine_plan', { modules: [modulePayload] }))
-}
-function runDaily(account?: Account) {
-  const id = account?.id || (accountOptions.value.length === 1 ? accountOptions.value[0]!.value : null)
-  if (id) { openWeek({ accountId: id, runToday: true }); return }
-  if (!accountOptions.value.length) { editAccount(); return }
-  openTask(); quickDaily.value = true
 }
 async function submitTask() {
   await perform(async () => {
@@ -371,7 +296,7 @@ async function deleteQueuedRun(run: RunSummary) {
 }
 async function openQueueRun(id: string) { await perform(async () => openDetail(await api<Run>('/runs/' + id))) }
 function openRoutineTask(accountId: string, kind: string) {
-  if (kind === 'daily_routine') { openWeek({ accountId, runToday: true }); return }
+  if (kind === 'daily_routine') { compose(accountId); return }
   if (!busy.value) void perform(() => startRun(accountId, kind))
 }
 async function readRoute() {
@@ -379,15 +304,20 @@ async function readRoute() {
   const match = path.match(/^\/runs\/([0-9a-f]{32})$/)
   if (match) { if (detail.value?.id !== match[1]) await openDetail(await api<Run>('/runs/' + match[1])); return }
   const page = path.replace(/^\//, '')
+  if(page==='system/strategy' && !shareId){chooseTab('system');return}
   if (page === 'cloud') { openWeek({ settings: true }); return }
-  if (tabs.some(t => t.id === page)) chooseTab(page)
+  const target=panelFor(page,!!shareId)
+  if(target){
+    if(paths[target]!==page)history.replaceState(null,'','#/'+paths[target])
+    chooseTab(target)
+  }
 }
 function routeChanged() { void readRoute().catch(e => message.error((e as Error).message)) }
 watch(tab, value => {
   if (value !== 'run_detail') {
     ++detailRequest
     detail.value = null
-    window.location.hash = '/' + value
+    if(value!=='system' || window.location.hash!=='#/system/strategy')window.location.hash = '/' + paths[value]
   }
   if (['accounts','overview','schedules','queue','system','run_detail'].includes(value)) void refresh().catch(() => {})
 })
@@ -452,8 +382,8 @@ onBeforeUnmount(() => {
       <nav id="workspace-nav" aria-label="工作空间导航">
         <div v-for="group in navGroups" :key="group.name" class="nav-group">
           <div class="nav-label">{{ group.name }}</div>
-          <button v-for="item in group.items" :key="item.id" :class="{ selected: tab === item.id || (tab === 'run_detail' && item.id === 'runs') }" :aria-current="tab === item.id ? 'page' : undefined" @click="chooseTab(item.id)">
-            <span aria-hidden="true">{{ item.icon }}</span>{{ item.label }}<i v-if="item.id === 'runs' && waiting.length">{{ waiting.length }}</i>
+          <button v-for="item in group.items" :key="item.id" :class="{ selected: area === item.id }" :aria-current="area === item.id ? 'page' : undefined" @click="chooseTab(panelFor(item.id)!)">
+            <span aria-hidden="true">{{ item.icon }}</span>{{ item.label }}<i v-if="item.id === 'records' && waiting.length">{{ waiting.length }}</i>
           </button>
         </div>
       </nav>
@@ -478,22 +408,37 @@ onBeforeUnmount(() => {
           <div>
             <h1>{{ title }}</h1>
           </div>
-          <div v-if="!['runs', 'routine', 'cloud', 'system'].includes(tab)" class="heading-actions">
-            <NButton v-if="tab === 'overview' || tab === 'accounts'" secondary :disabled="!accountOptions.length" @click="compose()">多模块编排</NButton>
-            <NButton v-if="!['accounts', 'schedules'].includes(tab)" :disabled="busy" @click="openTask()">其他任务</NButton>
-            <NButton type="primary" :disabled="busy" @click="tab === 'accounts' ? editAccount(shareId ? accounts[0] : undefined) : tab === 'schedules' ? openSchedule() : runDaily()">
-              {{ tab === 'accounts' ? (shareId ? '编辑账号' : '＋ 添加账号') : tab === 'schedules' ? '＋ 添加计划' : '运行日常' }}
-            </NButton>
-          </div>
+          <NButton v-if="tab==='accounts' && !shareId" type="primary" :disabled="busy" @click="editAccount()">＋ 添加账号</NButton>
+          <NButton v-if="tab==='schedules'" type="primary" @click="openSchedule()">＋ 添加计划</NButton>
         </div>
+        <nav v-if="sections.length" class="section-nav">
+          <NButton v-for="[key,label] in sections" :key="key" :type="tab===key?'primary':'default'" :secondary="tab!==key" @click="chooseTab(key)">{{ label }}</NButton>
+        </nav>
 
         <NAlert v-if="diagnostics && !diagnostics.browser_installed" type="warning" style="margin-bottom:16px">浏览器运行时尚未就绪，请先完成运行时安装再启动登录。</NAlert>
-        <NAlert v-if="queueStats?.current" type="info" style="margin-bottom:16px">
+        <NAlert v-if="queueStats?.current && tab!=='accounts'" type="info" style="margin-bottom:16px">
           {{ queueStats.current.node }} 官方队列：第 {{ queueStats.current.position ?? '—' }} / {{ queueStats.current.total ?? '—' }} 名，已等待 {{ Math.floor(queueStats.current.wait_seconds / 60) }} 分钟。
-          <NButton text type="primary" @click="tab = 'queue'">查看排队统计 →</NButton>
+          <NButton text type="primary" @click="chooseTab('queue')">查看排队统计 →</NButton>
         </NAlert>
 
         <section v-if="tab === 'accounts'" class="account-workspace">
+          <div class="status-strip">
+            <span>启用账号 <b>{{accountOptions.length}} / {{accounts.length}}</b></span>
+            <span>正在运行 <b>{{activeRuns.length}}</b></span>
+            <span>今日日常完成 <b>{{dailyCompleted}} / {{dailyTotal}}</b></span>
+            <NButton :type="queueStats?.current?'warning':'default'" secondary size="small" @click="chooseTab('queue')">
+              {{queueStats?.current?'云端排队 · 第 '+(queueStats.current.position??'—')+' / '+(queueStats.current.total??'—')+' 名':'云端暂无排队'}} →
+            </NButton>
+          </div>
+          <section v-if="activeRuns.length" class="panel parallel-runs">
+            <h2>正在运行</h2>
+            <div v-for="run in activeRuns" :key="run.id" class="parallel-run">
+              <div><b>{{name(run.account_id)}} · {{run.plan_name || taskName(run.task_id)}}</b>
+                <p>{{metricsFor(run.id)?.task_phase?.message || '正在准备执行'}}</p></div>
+              <NButton secondary type="primary" size="small" @click="openDetail(run)">查看实时画面</NButton>
+              <NButton secondary type="error" size="small" :disabled="busy" @click="runAction(run,'cancel')">停止</NButton>
+            </div>
+          </section>
           <div class="section-title">
             <h2>账号列表 <span class="count">{{ accounts.length }}</span></h2>
           </div>
@@ -516,6 +461,7 @@ onBeforeUnmount(() => {
               <AccountBalance :balance="account.cloud_balance" :refreshing="activeRunFor(account)?.task_id === 'cloud_balance'"
                 :disabled="busy || !account.enabled || !account.expected_uid || account.auth_status === 'required' || !!activeRunFor(account)" @refresh="refreshBalance(account)"/>
 
+              <StaminaBalance :reading="account.stamina"/>
               <div v-if="activeRunFor(account)" class="account-live-box running">
                 <div class="account-live-head">
                   <strong>{{ activeRunFor(account)!.plan_name || taskName(activeRunFor(account)!.task_id) }}</strong>
@@ -526,11 +472,7 @@ onBeforeUnmount(() => {
                 <p>开始于 {{ timeLabel(activeRunFor(account)!.started_at || activeRunFor(account)!.created_at) }}
                   <span v-if="metricsFor(activeRunFor(account)!.id)?.tree_rss_mb"> · {{ Math.round(metricsFor(activeRunFor(account)!.id).tree_rss_mb) }} MB</span>
                 </p>
-                <div class="account-actions" style="margin-top:4px">
-                  <NButton size="small" type="primary" @click="openDetail(activeRunFor(account)!)">查看运行</NButton>
-                  <NButton v-if="activeRunFor(account)!.status === 'queued'" size="small" type="error" secondary :disabled="busy" @click="deleteQueuedRun(activeRunFor(account)!)">删除排队</NButton>
-                  <NButton v-else size="small" type="error" secondary :disabled="busy" @click="runAction(activeRunFor(account)!, 'cancel')">停止任务</NButton>
-                </div>
+                <NButton v-if="activeRunFor(account)!.status==='queued'" size="small" text @click="openDetail(activeRunFor(account)!)">查看排队详情</NButton>
               </div>
 
               <div v-else class="account-live-box">
@@ -547,74 +489,27 @@ onBeforeUnmount(() => {
               </div>
 
               <div class="account-actions">
-                <NButton size="small" type="primary" :disabled="!account.enabled || busy || !!activeRunFor(account)" @click="openQuickLauncher(account)">运行任务</NButton>
+                <NButton v-if="account.auth_status!=='ready'" type="primary" size="small" :disabled="!account.enabled || busy || !!activeRunFor(account)" @click="openRoutineTask(account.id, 'login')">登录</NButton>
+                <NButton size="small" :type="account.auth_status==='ready'?'primary':'default'" :disabled="!account.enabled || busy || !!activeRunFor(account)" @click="compose(account.id)">运行</NButton>
                 <NButton v-if="!shareId && tasks.some(t => t.id === 'manual_play')" size="small" secondary :disabled="busy || !account.enabled || account.auth_status !== 'ready' || (!!manualRun(account) && manualRun(account)?.task_id !== 'manual_play')" @click="openManual(account)">
                   {{ manualRun(account)?.task_id === 'manual_play' ? '回到手动游玩' : '手动游玩' }}
                 </NButton>
-                <NButton size="small" :disabled="!account.enabled || busy" @click="openRoutineTask(account.id, 'login')">登录</NButton>
               </div>
-
               <div class="account-links">
-                <NButton text size="small" type="primary" :disabled="busy" @click="openAccountDefaults(account)">常用配置</NButton>
-                <NButton text size="small" @click="notifyAccount = account">通知设置</NButton>
-                <NButton text size="small" @click="openWeek({ accountId: account.id })">每周计划</NButton>
-                <NButton text size="small" @click="editAccount(account)">编辑账号</NButton>
-                <NButton v-if="!shareId" text size="tiny" type="primary" @click="shareTarget = account">分享链接</NButton>
+                <NButton text size="small" type="primary" @click="openWeek({accountId:account.id})">执行计划</NButton>
+                <NButton text size="small" @click="editAccount(account)">账号设置</NButton>
               </div>
             </article>
           </div>
-          <TaygedoPanel v-if="!shareId" />
-          <AccountShare v-if="shareTarget && !shareId" :account-id="shareTarget.id" :name="shareTarget.name" @close="shareTarget = null"/>
-          <NModal :show="!!notifyAccount" preset="card" class="account-notice-modal" :title="'通知设置 · ' + (notifyAccount?.name || '')" @update:show="v => { if (!v) notifyAccount = undefined }">
-            <NotificationSettings v-if="notifyAccount" :key="notifyAccount.id" :account-id="notifyAccount.id" :account-name="notifyAccount.name"/>
-          </NModal>
-          <WeekModules v-if="defaultsEditor" mode="account" :account-name="defaultsEditor.account.name" :week="defaultsEditor.week"
-            :catalog="defaultsEditor.catalog" :targets="{ ...routineCatalog, accountId: defaultsEditor.account.id }" :save-default="saveAccountDefault" @close="defaultsEditor = undefined"/>
+          <details v-if="!shareId" class="panel tools"><summary>辅助工具 · Taygedo</summary><TaygedoPanel/></details>
         </section>
-
-        <template v-if="tab === 'overview'">
-          <section v-if="activeRuns.length" class="panel parallel-runs">
-            <div class="section-title"><h2>正在运行 · {{ activeRuns.length }} 个账号</h2></div>
-            <div v-for="run in activeRuns" :key="run.id" class="parallel-run">
-              <div><b>{{ name(run.account_id) }}</b><p>{{ run.plan_name || taskName(run.task_id) }}</p></div>
-              <span v-if="metricsFor(run.id)?.tree_rss_mb">{{ Math.round(metricsFor(run.id).tree_rss_mb) }} MB</span>
-              <NButton secondary type="primary" @click="openDetail(run)">查看运行</NButton>
-            </div>
-          </section>
-          <OverviewStats :accounts="accounts" :runs="runs" :schedules="schedules" :tasks="tasks"
-                         :daily-total="dailyTotal" :daily-completed="dailyCompleted" @schedules="tab = 'schedules'"/>
-          <div class="overview-grid">
-            <section class="panel current-run">
-              <div class="section-title"><h2>实时活动</h2></div>
-              <template v-if="active">
-                <div class="run-orbit running">◈</div>
-                <h3>{{ active.plan_name || taskName(active.task_id) }}</h3>
-                <p>{{ name(active.account_id) }} · 开始于 {{ timeLabel(active.started_at) }}</p>
-                <NButton type="primary" @click="openDetail(active)">进入详情与实时画面</NButton>
-              </template>
-              <template v-else>
-                <div class="run-orbit">◈</div>
-                <h3>所有账号当前空闲</h3>
-                <p>去账号控制台发起任务，或管理每周计划与整周存档。</p>
-                <NButton @click="tab = 'accounts'">返回账号控制台 →</NButton>
-              </template>
-            </section>
-            <section class="panel">
-              <div class="section-title"><h2>即将运行</h2><NButton text @click="chooseTab('schedules')">查看时间表 →</NButton></div>
-              <NEmpty v-if="!upcoming.length" description="暂无已启用的定时任务"/>
-              <button v-for="s in upcoming" :key="s.id" class="upcoming-run" @click="openSchedule(s)">
-                <strong>{{ s.plan_name || taskName(s.task_id) }}</strong><span>{{ name(s.account_id) }} · {{ nextTime(s) }} ({{ s.timezone }})</span>
-              </button>
-            </section>
-          </div>
-        </template>
 
         <CloudQueue v-if="tab === 'queue'" :stats="queueStats" @open="openQueueRun"/>
         <AccountActivityPanel v-if="tab === 'activity'" :accounts="accounts" :runs="runs" :catalog="routineCatalog" @run="openRoutineTask" @open="openQueueRun"/>
         <div v-if="tab === 'routine' || keepWeek" v-show="tab === 'routine'">
           <WeekPlanner :accounts="accounts" :target="planTarget" @dirty="v => weekDirty = v" @compose="compose" @open="openDetail" @saved="refresh"/>
         </div>
-        <RunComposer v-if="composer" :accounts="accounts" :account-id="composer.accountId" :previous="composer.previous" @close="composer = undefined" @open="composed"/>
+        <RunComposer v-if="composer" :accounts="accounts" :account-id="composer.accountId" :previous="composer.previous" @plan="id=>{composer=undefined;openWeek({accountId:id})}" @close="composer = undefined" @open="composed"/>
 
         <section v-if="tab === 'schedules'" class="panel">
           <div class="section-title"><h2>自动运行时间表</h2></div>
@@ -628,32 +523,32 @@ onBeforeUnmount(() => {
                   <td>{{ scheduleLabel(s.cron) }}<small>{{ s.timezone }}</small></td>
                   <td>{{ nextTime(s) }}</td>
                   <td>{{ s.enabled ? '已开启' : '已停用' }}</td>
-                  <td><NButton text type="primary" @click="openSchedule(s)">{{ s.task_id === 'routine_plan' ? '查看时段' : '查看规则' }}</NButton></td>
+                  <td><NButton text type="primary" @click="openSchedule(s)">{{ s.task_id === 'routine_plan' ? '编辑时段' : '查看规则' }}</NButton></td>
                 </tr>
               </tbody>
             </table>
           </div>
         </section>
 
-        <RunHistoryTable v-if="tab === 'overview' || tab === 'runs'" :accounts="accounts" :tasks="tasks"
-                         :overview="tab === 'overview'" :recent="recent" :busy="busy" :revision="historyRevision"
+        <RunHistoryTable v-if="tab === 'runs'" :accounts="accounts" :tasks="tasks"
+                         :overview="false" :recent="recent" :busy="busy" :revision="historyRevision"
                          @all="tab = 'runs'" @open="openDetail" @remove="deleteQueuedRun"/>
 
         <SystemSettingsView
           v-if="tab === 'system'"
-          :diagnostics="diagnostics"
+          :catalog="routineCatalog" :diagnostics="diagnostics"
           :active-run-id="active?.id"
           :active-metrics="metricsFor(active?.id)"
           :tasks="tasks"
           :busy="busy"
           :share-mode="!!shareId"
           @saved="settingsSaved"
-          @open-task="id => openTask(undefined, id, true)"
+          @open-task="openTask"
         />
 
         <section v-if="tab === 'run_detail' && detail" class="panel run-detail-page">
           <div style="display:flex;gap:12px;margin-bottom:14px">
-            <NButton text type="primary" @click="tab = 'accounts'">← 返回账号控制台</NButton>
+            <NButton text type="primary" @click="tab = 'accounts'">← 返回工作台</NButton>
             <NButton text @click="tab = 'runs'">查看任务列表</NButton>
           </div>
           <div class="detail-stack">
@@ -674,7 +569,7 @@ onBeforeUnmount(() => {
               </div>
             </div>
 
-            <NAlert v-if="detail.status === 'waiting_login'" type="warning">登录状态已过期，请回账号控制台点击「登录」，完成后重新运行。</NAlert>
+            <NAlert v-if="detail.status === 'waiting_login'" type="warning">登录状态已过期，请回工作台点击「登录」，完成后重新运行。</NAlert>
 
             <div class="detail-stage">
               <template v-if="detail.status === 'running'">
@@ -708,7 +603,11 @@ onBeforeUnmount(() => {
     </main>
   </div>
 
-  <NModal v-model:show="accountModal" preset="card" :title="accountEdit ? '编辑账号' : '添加账号'" style="width:460px;max-width:94vw">
+  <NModal v-model:show="accountModal" preset="card" :title="editing ? '账号设置 · '+editing.name : '添加账号'" :content-style="{maxHeight:'76dvh',overflowY:'auto'}" :style="{width:editing?'850px':'460px',maxWidth:'94vw'}">
+    <nav v-if="editing" class="section-nav">
+      <NButton v-for="item in ['基本信息','常用模块默认','高级参数覆盖','通知与分享']" :key="item" size="small" :type="accountSection===item?'primary':'default'" @click="accountSection=item">{{item}}</NButton>
+    </nav>
+    <template v-if="accountSection==='基本信息'">
     <NForm>
       <NFormItem label="账号名称"><NInput v-model:value="accountForm.name" placeholder="例如：主账号" maxlength="80"/></NFormItem>
       <NFormItem label="备注（可选）"><NInput v-model:value="accountForm.note" :maxlength="200" placeholder="例如常用角色或账号用途"/></NFormItem>
@@ -716,93 +615,47 @@ onBeforeUnmount(() => {
       <NFormItem label="启用账号"><NSwitch v-model:value="accountForm.enabled"/></NFormItem>
     </NForm>
     <NButton type="primary" block :loading="busy" :disabled="!accountForm.name.trim()" @click="saveAccount()">保存账号</NButton>
-    <NButton block secondary type="primary" style="margin-top:10px" :loading="busy" :disabled="!accountForm.name.trim()" @click="saveAccount(true)">保存并登录</NButton>
-  </NModal>
-
-  <NModal :show="!!quickLauncher" preset="card" :title="`运行任务 · ${quickLauncher?.name || ''}`" style="width:520px;max-width:94vw" @update:show="v => { if (!v) quickLauncher = null }">
-    <template v-if="quickLauncher">
-      <div class="quick-launcher-section">
-        <div class="quick-launcher-head">
-          <div>
-            <b>按每周计划运行</b>
-            <p class="helper" style="margin:2px 0 0">使用已保存为默认的今日时段顺序与长期设置。</p>
-          </div>
-          <NButton type="primary" secondary @click="openQuickWeek(true)">查看 / 执行今日时段</NButton>
+    <NButton block secondary type="primary" style="margin-top:10px" :loading="busy" :disabled="!accountForm.name.trim()" @click="saveAccount(true)">{{editing?'保存并重新登录':'保存并登录'}}</NButton>
+    </template>
+    <template v-else-if="editing">
+      <div v-if="accountSection==='常用模块默认'">
+        <p class="helper">设置新增时段和临时运行的默认参数。已保存的时段保留原有模块配置。</p>
+        <div class="section-nav">
+          <NButton v-for="[kind,label] in [['stamina','清体力'],['overworld_v2','锄大地 v2'],['cloud_check','云游戏检查'],['gifts','赠礼']]" :key="kind" :disabled="busy" @click="openAccountDefaults(editing!,kind)">{{label}}</NButton>
+          <NButton secondary type="primary" :loading="busy" @click="openAccountDefaults(editing)">全部模块 →</NButton>
         </div>
       </div>
-
-      <div class="quick-launcher-section">
-        <div class="quick-launcher-head" style="margin-bottom:10px">
-          <b>单次运行</b>
-          <NButton text size="small" type="primary" @click="openQuickWeek(false)">编辑每周计划 →</NButton>
-        </div>
-        <div class="quick-mode-row">
-          <NButton size="small" :type="quickMode === 'stamina' ? 'primary' : 'default'" @click="quickMode = 'stamina'">清体力</NButton>
-          <NButton size="small" :type="quickMode === 'bagel' ? 'primary' : 'default'" @click="quickMode = 'bagel'">呗果日常</NButton>
-          <NButton size="small" :type="quickMode === 'overworld' ? 'primary' : 'default'" @click="quickMode = 'overworld'">锄大地</NButton>
-          <NButton size="small" :type="quickMode === 'overworld_v2' ? 'primary' : 'default'" @click="quickMode = 'overworld_v2'">锄大地 v2（警车版）</NButton>
-          <NButton size="small" :type="quickMode === 'mail' ? 'primary' : 'default'" @click="quickMode = 'mail'">仅领邮件</NButton>
-          <NButton size="small" secondary @click="compose(quickLauncher.id)">多模块自由组合…</NButton>
-        </div>
-        <div v-if="quickMode === 'stamina'" class="quick-stamina-box">
-          <label>选择已验证副本
-            <NSelect :value="quickTargetKey()" :options="verifiedTargetOptions" filterable @update:value="setQuickTargetKey"/>
-          </label>
-          <div v-if="quickTargetMeta" class="quick-target-preview">
-            <img class="quick-target-thumb" :src="staminaIconUrl(quickTargetMeta.icon)" :alt="quickTargetMeta.name" @error="fallbackStaminaIcon"/>
-            <div class="quick-target-info">
-              <div class="quick-target-head">
-                <b>{{ quickTargetMeta.name }}</b>
-                <span>{{ quickTargetMeta.entrance }} · {{ quickTargetMeta.stamina_cost }} 体力</span>
-              </div>
-              <div class="quick-drops">
-                <span v-for="item in quickTargetMeta.materials" :key="item.id" class="quick-drop-pill" :class="{ common: item.common }">
-                  <img :src="staminaIconUrl(item.icon)" :alt="item.name" @error="fallbackStaminaIcon"/>
-                  {{ item.name }}
-                </span>
-              </div>
-            </div>
-          </div>
-          <div class="quick-inline-grid">
-            <label>领奖份数<NInputNumber v-model:value="quickTarget.runs" :min="1" :max="20"/></label>
-            <label class="quick-switch"><span>优先双倍领奖</span><NSwitch v-model:value="quickDoubleClaim"/></label>
-            <label class="quick-switch"><span>先看培养计划</span><NSwitch v-model:value="quickCultivation"/></label>
-          </div>
-        </div>
-        <p v-else class="helper" style="margin:8px 0 0">使用账号常用默认参数单独执行一次「{{ quickMode === 'bagel' ? '呗果日常' : quickMode === 'overworld' ? '锄大地' : quickMode === 'overworld_v2' ? '锄大地 v2（警车版）' : '领取邮件' }}」。</p>
-        <NButton type="primary" block style="margin-top:14px" :loading="busy" @click="runQuickOnce">立即执行本次任务</NButton>
-      </div>
+      <AdvancedSettings v-else-if="accountSection==='高级参数覆盖'" :account-id="editing.id" :catalog="routineCatalog" @saved="refresh()"/>
+      <template v-else>
+        <NButton v-if="!shareId && !shareTarget" secondary type="primary" @click="shareTarget=editing">管理账号专属分享链接</NButton>
+        <AccountShare v-if="shareTarget && !shareId" :account-id="editing.id" :name="editing.name" @close="shareTarget = null"/>
+        <NotificationSettings :key="editing.id" :account-id="editing.id" :account-name="editing.name"/>
+      </template>
     </template>
   </NModal>
+  <WeekModules v-if="defaultsEditor" mode="account" :initial-kind="defaultsEditor.kind" :account-name="defaultsEditor.account.name" :week="defaultsEditor.week"
+    :catalog="defaultsEditor.catalog" :targets="{ ...routineCatalog, accountId: defaultsEditor.account.id }" :save-default="saveAccountDefault" @close="defaultsEditor = undefined"/>
 
-  <NModal v-model:show="taskModal" preset="card" :title="quickDaily ? '选择账号运行日常' : developerTask ? '开发与诊断工具' : '选择要运行的任务'" style="width:540px;max-width:94vw">
+  <NModal v-model:show="taskModal" preset="card" title="开发与诊断工具" style="width:540px;max-width:94vw">
     <NForm :disabled="busy">
       <NFormItem label="账号"><NSelect v-model:value="selectedAccount" :options="accountOptions" placeholder="选择账号"/></NFormItem>
-      <NFormItem v-if="!quickDaily" label="任务"><NSelect :value="selectedTask" :options="taskOptions" @update:value="changeTask"/></NFormItem>
-      <p class="helper">{{ quickDaily ? '选择账号后查看今天的时段和模块。' : task?.description }}</p>
-      <TaskParameters v-if="!quickDaily && !['daily_routine', 'cloud_management'].includes(selectedTask)" v-model="params" :task="task"/>
+      <NFormItem label="任务"><NSelect :value="selectedTask" :options="taskOptions" @update:value="changeTask"/></NFormItem>
+      <p class="helper">{{task?.description}}</p>
+      <TaskParameters v-model="params" :task="task"/>
       <NAlert v-if="selectedTask === 'browser_probe'" type="warning" style="margin-bottom:16px">探针会进入云游戏并使用时长。输入测试会移动角色，请先将角色置于安全场景。</NAlert>
     </NForm>
-    <NButton type="primary" block style="margin-top:20px" :loading="busy" :disabled="!selectedAccount" @click="submitTask">{{ selectedTask === 'daily_routine' ? '选择今天的时段' : '立即运行' }}</NButton>
+    <NButton type="primary" block style="margin-top:20px" :loading="busy" :disabled="!selectedAccount" @click="submitTask">立即运行</NButton>
   </NModal>
   <ScheduleEditor v-if="scheduleModal" :schedule="scheduleEdit" :account-id="scheduleAccount" :accounts="accounts" :tasks="tasks" :busy="busy" @close="scheduleModal = false" @save="saveSchedule"/>
 </template>
 
 <style scoped>
 .parallel-runs{margin-bottom:20px}.parallel-run{display:flex;align-items:center;gap:18px;padding:14px 0;border-bottom:1px solid var(--border)}.parallel-run>div{flex:1}.parallel-run p{font-size:12px;color:var(--muted);margin-top:4px}.parallel-run>span{font-size:12px;color:var(--text-secondary)}.heading-actions{display:flex;align-items:center;gap:10px;flex-wrap:wrap}
-.quick-launcher-section{padding:14px;border:1px solid var(--border);border-radius:10px;background:var(--surface-muted);margin-bottom:14px}.quick-launcher-head{display:flex;align-items:center;justify-content:space-between;gap:12px;flex-wrap:wrap}
-.quick-mode-row{display:flex;flex-wrap:wrap;gap:8px;margin-bottom:12px}.quick-stamina-box{display:grid;gap:12px;padding:12px;background:var(--surface);border:1px solid var(--border);border-radius:8px}
-.quick-stamina-box label{display:grid;gap:6px;font-size:12px;color:var(--text-secondary)}
-.quick-inline-grid{display:grid;grid-template-columns:120px 1fr 1fr;gap:12px;align-items:end}
-.quick-target-preview{display:flex;align-items:flex-start;gap:10px;padding:10px;border:1px solid var(--border);border-radius:8px;background:var(--surface-muted)}
-.quick-target-thumb{width:36px;height:36px;border-radius:7px;object-fit:contain;background:var(--surface);border:1px solid var(--border);padding:2px;flex:none}
-.quick-target-info{flex:1;min-width:0;display:grid;gap:6px}
-.quick-target-head{display:flex;align-items:baseline;gap:8px;flex-wrap:wrap;font-size:12px;color:var(--muted)}
-.quick-target-head b{font-size:13px;color:var(--text)}
-.quick-drops{display:flex;flex-wrap:wrap;gap:5px}
-.quick-drop-pill{display:inline-flex;align-items:center;gap:4px;padding:2px 7px 2px 4px;border-radius:999px;background:var(--surface);border:1px solid var(--border);font-size:11.5px;color:var(--text-secondary)}
-.quick-drop-pill.common{opacity:.78;border-style:dashed}
-.quick-drop-pill img{width:16px;height:16px;object-fit:contain;flex:none}
-.quick-switch{display:grid;gap:6px;justify-items:start}
-@media(max-width:600px){.quick-inline-grid{grid-template-columns:1fr}}
+.tools{margin-top:20px}.tools summary{cursor:pointer;color:var(--text-secondary)}
+.section-nav,.status-strip{display:flex;gap:10px;flex-wrap:wrap;margin-bottom:18px}
+.status-strip{padding:16px 20px;background:var(--surface);border:1px solid var(--border);border-radius:14px;align-items:center;justify-content:space-between;color:var(--text-secondary);font-size:13px}
+.status-strip b{font-size:18px;color:var(--text);margin-left:6px}
+.parallel-run{flex-wrap:wrap;overflow-wrap:anywhere}
+.parallel-run>div{min-width:min(220px,100%)}
+@media(max-width:600px){.status-strip{display:grid;grid-template-columns:1fr 1fr;padding:12px}.status-strip span{display:grid}.status-strip b{margin:0}.parallel-run>div{min-width:100%}.section-nav{gap:5px}}
 </style>

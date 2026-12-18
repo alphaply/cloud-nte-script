@@ -174,7 +174,10 @@ class InspectionControl:
                 finally:
                     self.heartbeat = time.monotonic()
             elif self.recording:
-                from cloud_nte.game.modules.overworld_v2.recording import driving_event, send_driving_input
+                from cloud_nte.game.modules.overworld_v2.recording import (
+                    driving_event,
+                    send_driving_input,
+                )
 
                 command = driving_event(event)
                 if command is not None:

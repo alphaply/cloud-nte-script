@@ -4,7 +4,7 @@ import { NButton, NInput, NSelect } from 'naive-ui'
 import { Star } from 'lucide-vue-next'
 import type { FarmTarget } from '../../api'
 import { fallbackStaminaIcon, staminaIconUrl } from '../../staminaIcons'
-import { matchesTarget, purposes, searchTargets, type Entry } from './targets'
+import { manualTarget, matchesTarget, purposes, searchTargets, type Entry } from './targets'
 
 const props = defineProps<{
   entries: Entry[]; selected: FarmTarget[]; legacy: string[]; accountId?: string
@@ -12,6 +12,13 @@ const props = defineProps<{
 const emit = defineEmits<{ add: [entry: Entry] }>()
 const group = defineModel<string>('group', { required: true })
 const search = ref('')
+const manualName=ref('')
+const category=ref<Entry['category']>('weekly')
+const categories=Object.entries(purposes).map(([value,label])=>({value,label}))
+const candidate=computed(()=>{
+  const name=manualName.value.trim()
+  return props.entries.find(e=>e.category===category.value && (e.name===name||e.aliases.includes(name))) || manualTarget(category.value,name)
+})
 const cacheKey = (name: string) => 'cloud-nte:stamina:' + (props.accountId || 'local') + ':' + name
 function read(name: string) {
   try {
@@ -53,6 +60,16 @@ function add(e: Entry) {
       <NButton size="small" secondary :type="!search && group==='weekly'?'primary':'default'" @click="search='';group='weekly'">周本</NButton>
       <NButton size="small" secondary :type="!search && group==='saved'?'primary':'default'" @click="search='';group='saved'">收藏</NButton>
     </div>
+    <details>
+      <summary>手动输入新关卡名称</summary>
+      <div class="manual">
+        <NSelect v-model:value="category" :options="categories" aria-label="新关卡分类"/>
+        <NInput v-model:value="manualName" maxlength="80" placeholder="输入游戏内完整关卡名"/>
+        <small>请核对分类和名称，执行时会在游戏内查找。</small>
+        <NButton secondary type="primary" :disabled="!candidate.runnable || legacy(candidate) || (selected(candidate)?.runs??0)>=50 || (!selected(candidate)&&props.selected.length>=20)"
+          @click="emit('add',candidate);manualName=''">加入清单</NButton>
+      </div>
+    </details>
     <div class="choices" :key="group+search">
       <p v-if="!results.length">{{ search ? '没有匹配的材料或关卡' : group==='saved' ? '点击关卡旁的星标即可收藏' : '暂无记录' }}</p>
       <article v-for="e in results" :key="e.id">
@@ -83,6 +100,7 @@ function add(e: Entry) {
 </template>
 
 <style scoped>
+summary{cursor:pointer;color:var(--accent)}.manual{display:grid;gap:8px;padding:10px 0}
 .target-picker { display:grid; min-width:0; gap:9px; align-content:start; }
 .picker-title,.entry-line,.filters,.drops,.drops span { display:flex; align-items:center; gap:7px; }
 .picker-title { justify-content:space-between; }

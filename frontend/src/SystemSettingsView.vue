@@ -1,15 +1,17 @@
 <script setup lang="ts">
 import { computed, ref } from 'vue'
 import { NButton } from 'naive-ui'
+import AdvancedSettings from './AdvancedSettings.vue'
 import AccessSettings from './AccessSettings.vue'
 import NotificationSettings from './NotificationSettings.vue'
 import SystemPerformance from './SystemPerformance.vue'
 import { commonTasks } from './taskOptions'
 import type { Task } from './api'
 
-type SectionId = 'general' | 'notifications' | 'storage_ai' | 'runtime'
+type SectionId = 'strategy' | 'modules' | 'general' | 'notifications' | 'storage_ai' | 'runtime'
 
 const props = defineProps<{
+  catalog: any
   diagnostics: any
   activeRunId?: string | null
   activeMetrics?: Record<string, any>
@@ -23,17 +25,19 @@ const emit = defineEmits<{
   openTask: [taskId: string]
 }>()
 
-const section = ref<SectionId>(props.shareMode ? 'runtime' : 'general')
+const section = ref<SectionId>(props.shareMode ? 'runtime' : window.location.hash==='#/system/strategy' ? 'strategy' : 'general')
 
 const sections = computed<{ id: SectionId; label: string; hint: string }[]>(() => {
   if (props.shareMode) {
     return [{ id: 'runtime', label: '诊断工具', hint: '链路与输入探针' }]
   }
   return [
-    { id: 'general', label: '常规与安全', hint: '访问口令、并发与域名' },
+    { id: 'general', label: '常规与安全', hint: '口令、并发、域名与刷新时间' },
+    { id: 'strategy', label: '战斗与执行策略', hint: '任务超时、战斗与角色档案' },
+    { id: 'modules', label: '模块高级参数', hint: '追猎、周本、驾驶与等待' },
     { id: 'notifications', label: '消息通知', hint: '全局渠道与推送测试' },
     { id: 'storage_ai', label: '存储与 AI', hint: '保留期、录像与视觉模型' },
-    { id: 'runtime', label: '环境与监控', hint: '运行版本、性能与探针' },
+    { id: 'runtime', label: '环境与诊断', hint: '运行版本、性能与探针' },
   ]
 })
 
@@ -63,12 +67,14 @@ const developerTasks = computed(() =>
       <AccessSettings section="general" @saved="emit('saved')" />
     </div>
 
+    <AdvancedSettings v-if="!shareMode && ['general','strategy','modules'].includes(section)" :section="section" :catalog="catalog" @saved="emit('saved')"/>
     <div v-else-if="section === 'notifications' && !shareMode" class="settings-pane single-col">
       <section class="panel">
         <div class="section-title">
           <h2>全局通知</h2>
           <span class="subtle">适用于所有选择「继承全局通知」的账号</span>
         </div>
+        <p class="helper">读取到体力后，执行通知会附带本性像素余额与预计回满时间。</p>
         <NotificationSettings />
       </section>
     </div>

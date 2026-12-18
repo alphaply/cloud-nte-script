@@ -6,11 +6,11 @@ import time
 from collections import Counter
 from dataclasses import replace
 
-import cv2
 import numpy as np
 
 from cloud_nte.game.combat.combat_capture import VideoTileSource
 from cloud_nte.game.common.account_guard import NOTICE_REGION, stop_if_account_in_use
+from cloud_nte.game.common.minimap import MINIMAP_ARROW_CENTER, vehicle_minimap_gray
 from cloud_nte.game.modules.overworld.overworld_navigation import reference
 from cloud_nte.game.modules.overworld.overworld_patrol import arrow
 from cloud_nte.runtime.browser import TaskError
@@ -314,14 +314,14 @@ class CampCar:
             evidence = await self.game.capture_evidence(f"camp_driver_hud_lost_{time.time_ns()}", fresh=False, required=True)
             raise TaskError("overworld_v2_driver_hud_lost", "营内未能恢复驾驶仪表", details={"position": self.position, "evidence": evidence})
         dt = min(1.2, now - self.previous)
-        yaw = arrow(sample.tile("map"), (88, 88), refine_north=True)
+        yaw = arrow(self.pixels, MINIMAP_ARROW_CENTER, refine_north=True)
         heading = None if yaw is None else math.degrees(yaw) % 360.
         change = self.observe_heading(heading, dt, now)
         self.yaw_rate = .5 * self.yaw_rate + .5 * change / max(.08, dt)
         radians = math.radians(self.heading - .5 * change + (180. if reverse else 0.))
         forward = self.speed * CAMP_UNITS_PER_KMH_SECOND * dt
         dx, dy = forward * math.sin(radians), -forward * math.cos(radians)
-        gray = cv2.cvtColor(sample.tile("map"), cv2.COLOR_BGR2GRAY)
+        gray = vehicle_minimap_gray(self.pixels)
         if self.gray is not None and forward > .0004:
             motion = vehicle_minimap_step(self.gray, gray, patrol=True, allow_sparse=True)
             if motion is not None:
@@ -359,7 +359,7 @@ class CampCar:
         stop = {"leg": leg.index, "waypoint": index, "stopped_utc_epoch": time.time()}
         if leg.points[index] in CAMP_REVERSE_BAYS:
             stop["maneuver"] = "reverse"
-        gray = cv2.cvtColor(parked[50:226, 68:244], cv2.COLOR_BGR2GRAY)
+        gray = vehicle_minimap_gray(parked)
         step = vehicle_minimap_step(self.gray, gray, patrol=True, allow_sparse=True) if self.gray is not None else None
         if step is not None and math.hypot(*step) < .026:
             self.position = tuple(float(a + b) for a, b in zip(self.position, step))

@@ -77,7 +77,7 @@ async def checklist_stamina(game, config):
             record_skip(target, {"target_name": target.target_name, "reason":
                             metadata["status_note"] if metadata else "历史配置目标待核对"})
             return False
-        if ledger.spent >= ledger.limit:
+        if not ledger.portions(metadata["stamina_cost"]):
             stop_reason = "stamina_or_budget_limit"
             return False
         if target.category == "weekly":
@@ -125,6 +125,9 @@ async def checklist_stamina(game, config):
             )
             return False
         rounds = result.get("rounds") or [result]
+        if result.get("stop_reason"):
+            stop_reason = result["stop_reason"]
+            unaffordable.add(target_key(target))
         claims.extend(rounds)
         targets_used.extend(target.model_dump() for _ in rounds)
         return True
@@ -145,7 +148,9 @@ async def checklist_stamina(game, config):
         status = "partial" if partial else "succeeded" if claims else "skipped"
         message = f"配置链路完成 {completed_chain}/{requested} 次；" if requested else ""
         message += f"本轮确认 {len(claims)} 次领奖，消耗 {ledger.spent} 体力"
-        if stop_reason == "insufficient_stamina":
+        if stop_reason == "hunter_respawn_timeout":
+            message += "，未确认追猎目标刷新，已停止连刷"
+        elif stop_reason == "insufficient_stamina":
             message += "，体力不足已正常结束"
         elif stop_reason == "stamina_or_budget_limit":
             message += "，达到可用体力或预算限制，已正常结束"
@@ -165,13 +170,15 @@ async def checklist_stamina(game, config):
             source, explanation = "cultivation", "培养优先，再按配置处理剩余体力"
         else:
             source, explanation = "default", "按本轮配置次数执行"
+        summary, balance = ledger.summary(config)
         return StepResult(
             status,
-            message,
+            message + summary,
             True,
             {
                 "claims": claims,
                 "stamina_spent": ledger.spent,
+                **balance,
                 "materials": material_rows,
                 "planned_count": requested or None,
                 "completed_count": completed_chain if requested else len(claims),
@@ -267,7 +274,7 @@ async def checklist_stamina(game, config):
                         continue
                     game.ctx.log(f"自动清体力选中「{target.target_name}」")
                     for _ in range(1 + ledger.limit // cost):
-                        available = (ledger.limit - ledger.spent) // cost
+                        available = ledger.portions(cost)
                         if not available:
                             break
                         ledger.planned_portions = available if target.category in NORMAL_DOMAINS else 1
@@ -357,6 +364,8 @@ async def checklist_stamina(game, config):
         ledger.desired_portions = 2
         extra = remaining_target(config)
         if extra:
+            if extra.category == "hunter":
+                ledger.planned_portions = ledger.portions(60)
             for _ in range(150):
                 if not await once(extra):
                     break
@@ -376,6 +385,7 @@ async def checklist_stamina(game, config):
             result.verified = False
             result.message += "，周本次数未读清，已保留体力"
             return result
+        error.details.update(ledger.summary(config)[1])
         error.details.update(
             weekly_decisions=weekly_decisions,
             weekly_skipped=weekly_skipped,

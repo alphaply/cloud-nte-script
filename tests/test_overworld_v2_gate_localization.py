@@ -14,11 +14,11 @@ from cloud_nte.game.modules.overworld_v2.vision import (
 
 def test_two_icons_calibrate_high_speed_zoom_in_manual_drive():
     mini = cv2.imread(str(Path(__file__).parent / "fixtures/overworld_v2/gate_moving_minimap.png"))
-    frame = np.zeros((226, 244, 3), np.uint8)
-    frame[50:226, 68:244] = mini
+    frame = np.zeros((260, 266, 3), np.uint8)
+    frame[68:260, 74:266] = cv2.resize(mini, (192, 192))
     # Flag at (-33, +52), gate at (+12, -43), equivalent to about 177 px per map unit.
     assert moving_gate_position(frame) == pytest.approx((.459, 1.249), abs=.005)
-    frame[50:226, 68:244] = cv2.flip(mini, 1)
+    frame[68:260, 74:266] = cv2.resize(cv2.flip(mini, 1), (192, 192))
     assert moving_gate_position(frame) is None
 
 
@@ -133,7 +133,8 @@ def test_arrow_occlusion_does_not_snap_car_to_unseen_straight(fixture, measured)
     directory = Path(__file__).parent / "fixtures" / "overworld_v2"
     curve = gate_map_road_centerline(cv2.imread(str(directory / "gate_curve_world_map.png")))
     pixels = np.zeros((1080, 1920, 3), np.uint8)
-    pixels[50:226, 68:244] = cv2.imread(str(directory / f"gate_road_texture_{fixture}.png"))
+    mini = cv2.imread(str(directory / f"gate_road_texture_{fixture}.png"))
+    pixels[68:260, 74:266] = cv2.resize(mini, (192, 192))
     assert gate_minimap_straight_x(pixels, (measured[0]+.010, measured[1]), curve) is None
 
 
@@ -143,7 +144,7 @@ def test_visible_straight_recovers_lateral_error_outside_arrow_overlay():
     pixels = np.full((1080, 1920, 3), 16, np.uint8)
     # The road is eight minimap pixels east of the arrow. A prior puts it
     # three more pixels to the east. Only the visible part below the arrow counts.
-    pixels[138:166, 162:167] = 36
+    pixels[164:194, 177:182] = 36
     actual = .520 - 8/230.
     assert gate_minimap_straight_x(pixels, (actual-3/230., .993), curve) == pytest.approx(actual, abs=.0045)
     pixels[:] = 16

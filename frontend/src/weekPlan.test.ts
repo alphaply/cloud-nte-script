@@ -134,3 +134,10 @@ describe('每周计划', ()=>{
     expect(moduleSummary(make({has_canhong:false,team_slot:1,field_member_slot:4}))).toContain('第 1 队 · 4 号位直接取车')
   })
 })
+
+it('新时段、跨天复制和预览使用账号的有效超时',()=>{
+  const [slot]=createDefaultDailyWeek({...week,default_timeout_minutes:93})
+  expect(slot).toMatchObject({inherit_advanced:true,inherit_timeout:true,timeout_seconds:5580})
+  const copied=slotsForDays({...slot,inherit_timeout:false,timeout_seconds:600},[2])[0]
+  expect(planForPreview(copied,'Asia/Tokyo')).toMatchObject({inherit_advanced:true,inherit_timeout:false,timeout_seconds:600})
+})

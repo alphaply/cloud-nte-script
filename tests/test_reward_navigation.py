@@ -600,9 +600,10 @@ async def test_domain_rechecks_panel_before_reversing(monkeypatch, late_panel, p
     monkeypatch.setattr(reward_panel, "submit", submit)
     monkeypatch.setattr(reward_panel, "finish_submission", AsyncMock())
     monkeypatch.setattr(farming, "read_stamina", AsyncMock(return_value=(160, 360)))
-    ledger = SimpleNamespace(confirm=Mock(), receipts=[], claims=1)
+    ledger = farming.StaminaLedger(200, 0)
     claim = farming.claim_domain(game, {"target_name": "硬币记", "stamina": 200}, ledger)
     await claim
+    assert ledger.current_stamina == 160 and ledger.spent == 40
     submit.assert_awaited_once()
     if late_panel:
         controls.hold.assert_not_awaited()

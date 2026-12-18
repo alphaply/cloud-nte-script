@@ -15,6 +15,7 @@ from sqlalchemy import select
 
 from cloud_nte.core.models import Account, CloudReceipt, RoutinePlan, Schedule
 from cloud_nte.core.schemas import ScheduleInput, StrictModel
+from cloud_nte.planning.advanced import effective_plan, effective_settings, merge_fields, unpin
 from cloud_nte.planning.plans import (
     MODULE_FIELDS,
     ModuleInstance,
@@ -32,6 +33,8 @@ DAYS = ("mon", "tue", "wed", "thu", "fri", "sat", "sun")
 
 
 class WeekSlot(StrictModel):
+    inherit_advanced: bool = True
+    inherit_timeout: bool = False
     id: str = Field(pattern=r"^[a-f0-9]{32}$")
     weekday: int = Field(ge=1, le=7)
     name: str = Field(min_length=1, max_length=80)
@@ -41,6 +44,13 @@ class WeekSlot(StrictModel):
     timeout_seconds: int = Field(default=3900, ge=60, le=25200)
     defaults: RoutineConfig
     modules: list[ModuleInstance] = Field(max_length=50)
+
+    @model_validator(mode="before")
+    @classmethod
+    def optional_timeout(cls, value):
+        if isinstance(value, dict) and "timeout_seconds" not in value:
+            return {"inherit_timeout": True, **value}
+        return value
 
     def as_plan(self, zone):
         timings = []
@@ -64,6 +74,7 @@ class WeekSlot(StrictModel):
                 raise ValueError("云游戏检查应放在游戏内模块之前")
             game_seen |= module.kind != "cloud_check"
         return PlanInput(
+            inherit_advanced=self.inherit_advanced, inherit_timeout=self.inherit_timeout,
             name=self.name,
             weekday=self.weekday,
             enabled=self.enabled,
@@ -118,6 +129,15 @@ class WeekArchive(StrictModel):
     module_defaults: dict[ModuleKind, dict]
     slots: list[WeekSlot]
 
+    @field_validator("slots", mode="before")
+    @classmethod
+    def preserve_legacy_slots(cls, slots):
+        # Archives predate inheritance. Their saved defaults belong to each slot.
+        return [
+            {"inherit_advanced": False, "inherit_timeout": False, **slot}
+            if isinstance(slot, dict) else slot for slot in slots
+        ]
+
 
 class WeekArchiveInput(StrictModel):
     archive_id: str | None = Field(default=None, pattern=r"^[a-f0-9]{32}$")
@@ -149,6 +169,7 @@ class WeekArchiveInput(StrictModel):
 
 
 class WeekView(WeekEdit):
+    default_timeout_minutes: int
     base: RoutineConfig
     sources: dict[str, SlotSource]
     more: list[ExtraPlan]
@@ -199,6 +220,7 @@ def project_plan(plan, body, zone, advanced=frozenset()):
                 time=clock,
                 automatic=bool(timing and timing.enabled),
                 enabled=body.enabled,
+                inherit_advanced=body.inherit_advanced, inherit_timeout=body.inherit_timeout,
                 timeout_seconds=body.timeout_seconds,
                 defaults=body.defaults,
                 modules=body.modules,
@@ -236,6 +258,7 @@ def project_plan(plan, body, zone, advanced=frozenset()):
                     automatic=timing.enabled,
                     enabled=body.enabled,
                     modules=modules,
+                    inherit_advanced=body.inherit_advanced, inherit_timeout=body.inherit_timeout,
                     timeout_seconds=body.timeout_seconds,
                     defaults=body.defaults,
                 ),
@@ -263,6 +286,7 @@ class AccountWeek:
         self.account = account
         base, self.zone, configured = account_defaults(account)
         self.base = base
+        self.advanced = effective_settings(account)
         marker = db.get(CloudReceipt, (account.id, day_receipt(account.expected_uid, self.zone)))
         self.cloud_checked = bool(marker and marker.state == "confirmed")
         self.defaults = {
@@ -292,7 +316,7 @@ class AccountWeek:
             if p.get("allow_paid_time") or p.get("queue_timeout_seconds", 3600) != 3600
         }
         for plan in self.plans:
-            body = PlanInput.from_stored(plan.content)
+            body = effective_plan(account, PlanInput.from_stored(plan.content), self.advanced)
             used = set()
             for slot, timing in project_plan(plan, body, self.zone, advanced):
                 self.slots[slot.id] = slot
@@ -312,7 +336,7 @@ class AccountWeek:
             k: v for k, v in (account.week_settings or {}).items() if k != "archives"
         }
         revision_data = [
-            account.routine_config,
+            account.routine_config, self.advanced.model_dump(mode="json"),
             week_settings_for_revision,
             [(p.id, p.revision) for p in self.plans],
         ]
@@ -326,6 +350,7 @@ class AccountWeek:
             "timezone": self.zone,
             "module_defaults": self.defaults,
             "base": self.base,
+            "default_timeout_minutes": self.advanced.execution.default_timeout_minutes,
             "slots": list(self.slots.values()),
             "sources": self.sources,
             "more": self.more,
@@ -376,13 +401,15 @@ class AccountWeek:
             if slot.id in preserved:
                 continue
             document = slot.as_plan(edit.timezone)
+            if slot.inherit_timeout:
+                document.timeout_seconds = self.advanced.execution.default_timeout_minutes * 60
             old_slot = self.slots.get(slot.id)
             previous = {(m.id, m.kind): m.params for m in old_slot.modules} if old_slot else {}
             for module in document.modules:
                 initial = previous.get(
                     (module.id, module.kind), edit.module_defaults.get(module.kind, {})
                 )
-                module.params = {**initial, **module.params}
+                module.params = merge_fields(initial, module.params)
                 module.params = effective_params(document.defaults, module)
             content = document.model_dump(mode="json")
             plan = native.get(slot.id)
@@ -401,7 +428,9 @@ class AccountWeek:
         self.account.week_settings = {
             **(self.account.week_settings or {}),
             "timezone": edit.timezone,
-            "module_defaults": deepcopy(edit.module_defaults),
+            "inherit_timezone": edit.timezone == self.zone and (self.account.week_settings or {}).get(
+                "inherit_timezone", "timezone" not in (self.account.week_settings or {})),
+            "module_defaults": {k: unpin(v, self.advanced.routine_fields()) for k,v in edit.module_defaults.items()},
             "archives": [a.model_dump(mode="json") for a in self.archives],
         }
         db.flush()
@@ -449,7 +478,7 @@ def install_week_routes(app):
                 **settings,
                 "module_defaults": {
                     **settings.get("module_defaults", {}),
-                    body.module.kind: effective_params(week.base, body.module),
+                    body.module.kind: unpin(effective_params(week.base, body.module), week.advanced.routine_fields()),
                 },
             }
             db.flush()

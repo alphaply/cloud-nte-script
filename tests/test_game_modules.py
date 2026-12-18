@@ -486,6 +486,10 @@ async def test_confirmed_claim_is_reported_before_a_failing_screenshot(monkeypat
     assert receipt["step"] == f"{kind}_claim" and receipt["verified"]
     assert receipt["details"]["reward_verified"] and receipt["details"]["cost"] == cost
     assert ledger.spent == cost and len(ledger.receipts) == 1
+    observation, = [e["details"] for e in emitted if e["type"] == "account_observation"]
+    assert observation["resource"] == "stamina" and observation["value"] == 100 - cost
+    assert observation["capacity"] == 360 and observation["source"] == "stamina_claim_deducted"
+    game.press.assert_not_awaited()
     game.tap.assert_awaited_once_with(.4, .65, settle=.5)
 
 

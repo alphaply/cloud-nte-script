@@ -5,7 +5,7 @@ import json
 import time
 from datetime import datetime
 from pathlib import Path
-from urllib.error import HTTPError, URLError
+from urllib.error import HTTPError
 from urllib.request import urlopen
 
 import cv2
@@ -19,7 +19,8 @@ def record(url, directory, fps=12, *, stages=False, seconds=None):
     previous = None
     last_contact = time.monotonic()
     deadline = None if seconds is None else last_contact + seconds
-    phase = "取车"
+    phase = segment_phase = "取车"
+    pending = path = None
     cursor = None
     poll_at = 0.
     try:

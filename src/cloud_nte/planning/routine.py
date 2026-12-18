@@ -393,8 +393,10 @@ def apply_preset(config: RoutineConfig, preset_id: str) -> RoutineConfig:
             "arc_exp",
             "character_exp",
         ]
+        from cloud_nte.game.modules.stamina.catalog import TARGET_NAMES
+
         data["weekday_targets"] = {
-            day: [FarmTarget(category=category, runs=5).model_dump()]
+            day: [FarmTarget(category=category, target_name=TARGET_NAMES[category][0], runs=5).model_dump()]
             for day, category in enumerate(categories, 1)
         }
     else:

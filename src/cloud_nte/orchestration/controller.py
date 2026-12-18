@@ -222,9 +222,12 @@ class Controller:
             from cloud_nte.planning.week_plan import AccountWeek
 
             AccountWeek(db, account).check_revision(expected)
-        from copy import deepcopy
-
         from cloud_nte.core.models import RoutinePlan
+        from cloud_nte.planning.advanced import (
+            effective_plan,
+            effective_routine,
+            effective_settings,
+        )
         from cloud_nte.planning.plans import PlanInput, ensure_default_plan
 
         if dedupe_key:
@@ -233,8 +236,11 @@ class Controller:
                 if request_signature and duplicate.config_snapshot.get("request_signature") != request_signature:
                     raise ValueError("本次提交标识已用于不同的编排")
                 return duplicate
+        advanced = effective_settings(account)
+        if not explicit_timeout and task_id in {"stamina_farm", "city_vitality", "weekly_boss", "cultivation_plan"}:
+            params["timeout_seconds"] = advanced.execution.default_timeout_minutes * 60
         snapshot = {
-            "routine": deepcopy(account.routine_config or {}),
+            "routine": effective_routine(account, advanced).model_dump(mode="json"),
             "diagnostics": read_preferences(db).model_dump(),
         }
         if task_id == "cloud_management":
@@ -246,7 +252,8 @@ class Controller:
 
             if source == "schedule":
                 raise ValueError("临时编排仅供手动运行")
-            body = run_once_plan(account, params["modules"], params["timeout_seconds"] if explicit_timeout else 3900)
+            timeout = params["timeout_seconds"] if explicit_timeout else advanced.execution.default_timeout_minutes * 60
+            body = run_once_plan(account, params["modules"], timeout)
             params.update(modules=[m.model_dump(mode="json") for m in body.modules],
                           timeout_seconds=body.timeout_seconds)
             snapshot.update(plan=body.model_dump(mode="json"), routine=body.defaults.model_dump(mode="json"),
@@ -266,7 +273,7 @@ class Controller:
                     params["plan_id"] = detached.id
             from cloud_nte.planning.week_plan import resolve_slot
 
-            body = resolve_slot(account, plan, PlanInput.from_stored(plan.content),
+            body = resolve_slot(account, plan, effective_plan(account, PlanInput.from_stored(plan.content), advanced),
                                 slot_id=params.get("slot_id"), timing_id=params.get("timing_id"), due=due)
             if not body.enabled:
                 raise ValueError("清单已停用")
@@ -729,7 +736,7 @@ class Controller:
         spec["account_state"]["witch_claims"] = witch_claims(
             db, account, RoutineConfig.model_validate(spec["routine_config"])
         )
-        account_config = RoutineConfig.model_validate(account.routine_config or {})
+        account_config = RoutineConfig.model_validate(spec["routine_config"])
         day = game_day(time.time(), account_config).isoformat()
         bagel_day = db.get(BagelDay, (account.id, account.expected_uid, day)) if account.expected_uid else None
         spec["account_state"]["bagel"] = {day: bagel_day.progress} if bagel_day else {}

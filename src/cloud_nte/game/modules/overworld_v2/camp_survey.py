@@ -26,7 +26,11 @@ class CircuitReceipt:
 
 
 async def record_circuit(game, settings):
-    from .workflow import _wanted_driver, stage_clear_wanted_via_tutorial, stage_drive_to_gate_and_patrol
+    from .workflow import (
+        _wanted_driver,
+        stage_clear_wanted_via_tutorial,
+        stage_drive_to_gate_and_patrol,
+    )
 
     name = f"camp-circuit-{time.time_ns()}"
     recorder = import_module("record_game_video")

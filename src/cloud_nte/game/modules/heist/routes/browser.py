@@ -10,6 +10,7 @@ from types import SimpleNamespace
 
 from cloud_nte.game.combat.combat_capture import TILES, VideoTileSource
 from cloud_nte.game.common.account_guard import NOTICE_REGION, stop_if_account_in_use
+from cloud_nte.game.common.minimap import LEGACY_MINIMAP_CENTER
 from cloud_nte.game.common.parsing import integer_amount
 from cloud_nte.game.common.visual import normalized_text
 from cloud_nte.game.modules.heist.routes import vision
@@ -386,7 +387,8 @@ class BrowserHeist:
 
         # At rest after a successful preview, this marker is 15 px east and 6 px
         # north of the player. The recorded table walk starts at that position.
-        target_x, target_y = 93, 63
+        cx, cy = LEGACY_MINIMAP_CENTER
+        target_x, target_y = cx / 2 + 15, cy / 2 - 6
         point = await marker()
         for attempt in range(4):
             if point is None:

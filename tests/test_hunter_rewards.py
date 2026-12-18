@@ -304,7 +304,8 @@ async def test_opening_drop_uses_identified_prompt_and_never_submits_a_claim(mon
     )
     monkeypatch.setattr(hunter_rewards, "reward_waypoint", Mock(return_value=label))
     result = await inspect_reward(game)
-    assert game.frame.await_count == 2 and not result["claim_submitted"]
+    game.ensure_map.assert_awaited_once()
+    assert game.frame.await_count == 3 and not result["claim_submitted"]
     assert not result["reward_verified"]
     game.press.assert_awaited_once_with("f", settle=0.8)
     game.browser.input.hold.assert_not_awaited()

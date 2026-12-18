@@ -15,6 +15,7 @@ from cloud_nte.core.models import (
     RunEvent,
 )
 from cloud_nte.orchestration.preferences import DiagnosticPreferences, read_preferences
+from cloud_nte.planning.advanced import effective_plan, effective_settings, merge_fields
 from cloud_nte.planning.plans import (
     MODULE_FIELDS,
     MODULE_LABELS,
@@ -42,6 +43,18 @@ def install_plan_routes(app):
         if plan is None or plan.account_id != account_id:
             raise HTTPException(404, "清单不存在")
         return plan
+
+    def prepare_plan(account, body):
+        # Absence of a defaults document means this plan follows the account.
+        # Older clients sending their own document keep its explicit values.
+        if "defaults" not in body.model_fields_set and "inherit_advanced" not in body.model_fields_set:
+            body.inherit_advanced = True
+            body.defaults = account_defaults(account)[0]
+        if "timeout_seconds" not in body.model_fields_set and "inherit_timeout" not in body.model_fields_set:
+            body.inherit_timeout = True
+        if body.inherit_timeout:
+            body.timeout_seconds = effective_settings(account).execution.default_timeout_minutes * 60
+        return body
 
     @app.get("/api/v1/modules")
     def modules():
@@ -122,9 +135,9 @@ def install_plan_routes(app):
     @app.get("/api/v1/accounts/{account_id}/plans")
     def plans(account_id: str):
         with app.state.sessions() as db:
-            account_or_404(db, account_id)
+            account = account_or_404(db, account_id)
             return [
-                plan_view(p)
+                plan_view(p, account)
                 for p in db.scalars(
                     select(RoutinePlan)
                     .where(RoutinePlan.account_id == account_id)
@@ -138,14 +151,15 @@ def install_plan_routes(app):
             raise HTTPException(404, "方案不存在")
         with app.state.sessions() as db:
             account = account_or_404(db, account_id)
-            return preset(name, account.routine_config).model_dump(mode="json")
+            return preset(name, account_defaults(account)[0]).model_dump(mode="json")
 
     @app.post("/api/v1/accounts/{account_id}/plans", status_code=201)
     def add_plan(account_id: str, body: PlanInput):
         if body.weekday is not None:
             raise HTTPException(422, "请在每周计划中创建时段")
         with app.state.sessions.begin() as db:
-            account_or_404(db, account_id)
+            account = account_or_404(db, account_id)
+            body = prepare_plan(account, body)
             plan = RoutinePlan(account_id=account_id, content=body.model_dump(mode="json"))
             db.add(plan)
             db.flush()
@@ -160,6 +174,7 @@ def install_plan_routes(app):
                 raise HTTPException(409, "请在每周计划中修改此时段")
             if body.expected_revision is not None and body.expected_revision != plan.revision:
                 raise HTTPException(409, "清单已在其他页面修改，请刷新后编辑")
+            body = prepare_plan(account_or_404(db, account_id), body)
             revision = plan.revision
             updated = db.execute(
                 update(RoutinePlan)
@@ -194,7 +209,8 @@ def install_plan_routes(app):
         from cloud_nte.planning.plan_reporting import forecast
 
         with app.state.sessions() as db:
-            return forecast(db, account_or_404(db, account_id), body)
+            account = account_or_404(db, account_id)
+            return forecast(db, account, effective_plan(account, prepare_plan(account, body)))
 
     @app.post("/api/v1/accounts/{account_id}/stamina-preview")
     def stamina_preview(
@@ -205,13 +221,9 @@ def install_plan_routes(app):
 
         with app.state.sessions() as db:
             account = account_or_404(db, account_id)
-            defaults, zone, _ = account_defaults(account)
-            updates = {}
-            if "timezone" not in body.model_fields_set:
-                updates["timezone"] = zone
-            if "refresh_hour" not in body.model_fields_set:
-                updates["refresh_hour"] = defaults.refresh_hour
-            body = body.model_copy(update=updates)
+            defaults, _, common = account_defaults(account)
+            fields = merge_fields(defaults.model_dump(), common.get("stamina", {}))
+            body = RoutineConfig.model_validate(merge_fields(fields, body.model_dump(exclude_unset=True)))
             latest = db.scalar(select(RunEvent).join(Run).where(
                 Run.account_id == account_id,
                 RunEvent.details["account_uid"].as_string() == account.expected_uid,
@@ -220,7 +232,7 @@ def install_plan_routes(app):
             snapshot = latest.details["cultivation_snapshot"] if latest else None
             activity = activity_summary(db, account, weeks=1)
             resources = {
-                row["resource"]: {"value": row["value"], "observed_at": row["observed_at"]}
+                row["resource"]: {"value": row["value"], "observed_at": row["observed_at"], "capacity": row["capacity"]}
                 for row in activity["resources"] if row["resource"] in {"stamina", "weekly_remaining"}
             }
             return preview(body, snapshot, resources=resources, weekday=weekday,

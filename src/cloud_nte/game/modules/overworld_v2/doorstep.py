@@ -4,10 +4,14 @@ import asyncio
 import math
 import time
 
-import cv2
 import numpy as np
 
 from cloud_nte.game.combat.combat_capture import VideoTileSource
+from cloud_nte.game.common.minimap import (
+    MINIMAP_ARROW_CENTER,
+    VEHICLE_MINIMAP,
+    vehicle_minimap_gray,
+)
 from cloud_nte.game.modules.overworld.overworld_patrol import arrow
 from cloud_nte.runtime.browser import TaskError
 
@@ -16,7 +20,14 @@ from .parking import DOORSTEP, align_parking
 from .routes import angle_diff_deg, bearing_deg, distance, segment_progress
 from .south_gate import _parking_hud_after_map
 from .speed_control import dashboard_kmh
-from .vehicle_control import _brake_to_rest, _roadside_pose, limit_gate_map_reads, patrol_start_taps, pulse_throttle, vehicle_map_fix
+from .vehicle_control import (
+    _brake_to_rest,
+    _roadside_pose,
+    limit_gate_map_reads,
+    patrol_start_taps,
+    pulse_throttle,
+    vehicle_map_fix,
+)
 from .vision import (
     SOUTH_GATE_LANDMARK,
     _vehicle_landmark_offset,
@@ -37,7 +48,7 @@ MAP_UNITS_PER_KMH_SECOND = .00084
 # The arrow covers the gate icon on the final straight. At a .013 margin the
 # third drive's stopped world map still placed the car .0078 inside the target.
 DOORSTEP_BRAKE_MARGIN = .019
-MINIMAP = (68, 50, 176, 176)
+MINIMAP = VEHICLE_MINIMAP
 METER = (830, 940, 214, 72)
 
 
@@ -81,7 +92,7 @@ def _position_fix(pixels, speed):
     paired = moving_gate_position(pixels)
     if paired is not None:
         return paired
-    mini = cv2.cvtColor(pixels[50:226, 68:244], cv2.COLOR_BGR2GRAY)
+    mini = vehicle_minimap_gray(pixels)
     # The moving map zooms out. The manual run measured 177 px/unit at 72 km/h.
     scale = max(177., 230. - max(0., speed - 20.) * 1.02)
     for name, center in ((SOUTH_GATE_LANDMARK, (.5240, 1.0033)), ("road_race_flag.png", (.273, 1.54))):
@@ -180,7 +191,7 @@ async def _drive_slope(game, launch):
                 pixels[y:y+h, x:x+w] = sample.tile(name)
             dt = min(now - previous, 1.)
             previous = now
-            measured_yaw = arrow(sample.tile("map"), (88, 88), refine_north=True)
+            measured_yaw = arrow(pixels, MINIMAP_ARROW_CENTER, refine_north=True)
             old_heading = heading
             if measured_yaw is not None:
                 heading = math.degrees(measured_yaw) % 360.

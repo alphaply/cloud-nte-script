@@ -9,7 +9,6 @@ from pathlib import Path
 
 from cloud_nte.runtime.browser import TaskError
 
-
 DEFAULT_PLAYERS = ("zero", "canhong")
 DEFAULT_NAMES = ("「零」", "残虹")
 

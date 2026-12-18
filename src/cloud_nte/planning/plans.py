@@ -10,6 +10,7 @@ from sqlalchemy import select
 
 from cloud_nte.core.models import Account, RoutinePlan, Schedule
 from cloud_nte.core.schemas import ScheduleInput, StrictModel
+from cloud_nte.planning.advanced import effective_routine, effective_settings, merge_fields
 from cloud_nte.planning.routine import STEP_LABELS, RoutineConfig
 
 ModuleKind = Literal[
@@ -59,6 +60,8 @@ MODULE_FIELDS = {
         "stamina_reserve",
         "manual_stamina_limit",
         "stamina_budget",
+        "hunter_respawn_timeout_seconds",
+        "unavailable_target_policy",
         "after_cultivation",
         "cultivation_fallback",
         "clear_remaining",
@@ -79,9 +82,10 @@ PENDING_MODULES: dict[str, str] = {}
 
 
 def account_defaults(account):
-    base = RoutineConfig.model_validate(account.routine_config or {})
+    advanced = effective_settings(account)
+    base = effective_routine(account, advanced)
     settings = account.week_settings or {}
-    return base, settings.get("timezone", base.timezone), settings.get("module_defaults", {})
+    return base, base.timezone, settings.get("module_defaults", {})
 
 
 class ModuleInstance(StrictModel):
@@ -118,6 +122,8 @@ class PlanTiming(StrictModel):
 
 
 class PlanInput(StrictModel):
+    inherit_advanced: bool = False
+    inherit_timeout: bool = False
     version: Literal[2] = 2
     weekday: int | None = Field(default=None, ge=1, le=7)
     name: str = Field(min_length=1, max_length=80)
@@ -156,7 +162,7 @@ def current_modules(modules):
 
 def module_config(defaults, module):
     data = defaults.model_dump() if isinstance(defaults, RoutineConfig) else deepcopy(defaults)
-    data.update(module.params)
+    data = merge_fields(data, module.params)
     data.update(execution_style="checklist", use_weekday_plan=False)
     return RoutineConfig.model_validate(data)
 
@@ -167,7 +173,7 @@ def run_once_plan(account, modules, timeout_seconds):
     instances = []
     for data in modules:
         module = ModuleInstance.model_validate(data)
-        params = {**common.get(module.kind, {}), **module.params}
+        params = merge_fields(common.get(module.kind, {}), module.params)
         module = module.model_copy(update={"params": params})
         effective = module_config(defaults, module).model_dump(
             mode="json", include=MODULE_FIELDS.get(module.kind, set())
@@ -178,13 +184,17 @@ def run_once_plan(account, modules, timeout_seconds):
                      timeout_seconds=timeout_seconds)
 
 
-def plan_view(plan):
+def plan_view(plan, account=None):
+    body = PlanInput.from_stored(plan.content)
+    if account is not None:
+        from cloud_nte.planning.advanced import effective_plan
+        body = effective_plan(account, body)
     return {
         "id": plan.id,
         "account_id": plan.account_id,
         "revision": plan.revision,
         "is_default": plan.is_default,
-        **PlanInput.from_stored(plan.content).model_dump(mode="json"),
+        **body.model_dump(mode="json"),
     }
 
 
@@ -270,7 +280,7 @@ def ensure_default_plan(db, account):
     config = RoutineConfig.model_validate(account.routine_config or {})
     # Keep the old document as an upgrade backup; live runs carry their own snapshot.
     modules = legacy_modules(config)
-    body = PlanInput(name="默认日常", defaults=config, modules=modules)
+    body = PlanInput(name="默认日常", defaults=config, modules=modules, inherit_advanced=True, inherit_timeout=True)
     plan = RoutinePlan(account_id=account.id, is_default=True, content=body.model_dump(mode="json"))
     db.add(plan)
     db.flush()
@@ -322,7 +332,7 @@ def migrate_plans(db):
                 db.add(target)
                 db.flush()
             if "timeout_seconds" in schedule.params:
-                target.content = {**target.content, "timeout_seconds": schedule.params["timeout_seconds"]}
+                target.content = {**target.content, "inherit_timeout": False, "timeout_seconds": schedule.params["timeout_seconds"]}
             timing = PlanTiming(
                 id=schedule.id,
                 cron=schedule.cron,

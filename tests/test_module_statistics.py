@@ -1,20 +1,21 @@
 import time
 
 from cloud_nte.core.models import Account, BagelDay, OverworldPeriod, Run, RunEvent
-from cloud_nte.game.modules.overworld.overworld_progress import loot_rows
 from cloud_nte.game.common.visual import TextHit
-from cloud_nte.planning.routine import RoutineConfig
+from cloud_nte.game.modules.overworld.overworld_progress import loot_rows
+from cloud_nte.planning.advanced import effective_routine
 from cloud_nte.web.account_activity import game_day
 
 
 def test_incentive_is_latest_observation_in_selected_account_and_week(client, account):
-    from cloud_nte.web.account_activity import day_start
     from datetime import timedelta
+
+    from cloud_nte.web.account_activity import day_start
 
     now = time.time()
     with client.app.state.sessions.begin() as db:
         owner = db.get(Account, account["id"])
-        config = RoutineConfig.model_validate(owner.routine_config or {})
+        config = effective_routine(owner)
         today = game_day(now, config)
         monday = day_start(today - timedelta(days=today.weekday()), config)
         run = Run(account_id=owner.id, task_id="daily_routine", params={}, status="partial")
@@ -40,7 +41,7 @@ def test_daily_statistics_use_account_journals_and_deduplicate_final_steps(clien
     with client.app.state.sessions.begin() as db:
         owner = db.get(Account, account["id"])
         uid = owner.expected_uid
-        date = game_day(at, RoutineConfig.model_validate(owner.routine_config or {})).isoformat()
+        date = game_day(at, effective_routine(owner)).isoformat()
         run = Run(account_id=owner.id, task_id="daily_routine", params={}, status="partial")
         db.add(run)
         db.flush()
@@ -79,7 +80,7 @@ def test_partial_patrol_uses_the_saved_route_length_and_counts_its_drops_once(cl
     now = time.time()
     with client.app.state.sessions.begin() as db:
         owner = db.get(Account, account["id"])
-        date = game_day(now, RoutineConfig.model_validate(owner.routine_config or {})).isoformat()
+        date = game_day(now, effective_routine(owner)).isoformat()
         run = Run(account_id=owner.id, task_id="routine_plan", params={}, status="partial")
         db.add(run)
         db.flush()

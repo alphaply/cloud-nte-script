@@ -9,6 +9,7 @@ from dataclasses import dataclass
 import cv2
 import numpy as np
 
+from cloud_nte.game.common.minimap import MINIMAP_CENTER, MINIMAP_ROI, MINIMAP_SCALE
 from cloud_nte.runtime.browser import TaskError
 
 
@@ -185,7 +186,7 @@ async def walk_landmark(
     fine_distance=0,
     fine_step_seconds=0.2,
 ):
-    from cloud_nte.game.modules.daily.fountain import MINIMAP, in_box
+    from cloud_nte.game.modules.daily.fountain import in_box
 
     game.ctx.log(f"{route_label}：持续前进并核对地标")
     deadline = time.monotonic() + max(60, motion_limit * 5)
@@ -198,7 +199,7 @@ async def walk_landmark(
         while hold.moved < motion_limit and time.monotonic() < deadline:
             try:
                 async with asyncio.timeout(1.5):
-                    hits = await game.markers(marker, MINIMAP, fresh=True)
+                    hits = await game.markers(marker, MINIMAP_ROI, fresh=True)
             except TimeoutError as exc:
                 raise TaskError("route_frame_timeout", "移动画面读取超时，已释放方向键") from exc
             moved = hold.moved
@@ -210,7 +211,7 @@ async def walk_landmark(
                 position = (hit.x * 1920, hit.y * 1080)
                 reached = in_box(hit, bounds, tolerance=arrival_tolerance)
                 if reached and marker == "minimap_fountain":
-                    reached = math.dist(position, (156, 139)) <= arrival_radius
+                    reached = math.dist(position, MINIMAP_CENTER) <= arrival_radius * MINIMAP_SCALE
                 if reached:
                     await hold.stop()
                     game.ctx.log(f"{route_label}：到达地标，移动 {hold.moved:.1f} 秒")
@@ -264,10 +265,9 @@ async def walk_landmark(
 
 async def align_landmark(game, marker, target, *, tolerance=1.5, motion_limit=10):
     """Two measured axes correct lateral drift at a door; no fixed character speed."""
-    from cloud_nte.game.modules.daily.fountain import MINIMAP
 
     async def position():
-        hits = await game.markers(marker, MINIMAP, fresh=True)
+        hits = await game.markers(marker, MINIMAP_ROI, fresh=True)
         if len(hits) != 1:
             raise TaskError("route_landmark_missing", "精细对位时地标不唯一，停止移动")
         return hits[0].x * 1920, hits[0].y * 1080

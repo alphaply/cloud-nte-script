@@ -8,6 +8,7 @@ from pathlib import Path
 import cv2
 
 from cloud_nte.game.combat.combat_hud import portrait_state
+from cloud_nte.game.common.minimap import detention_minimap_slice
 from cloud_nte.game.common.visual import normalized_text
 from cloud_nte.game.modules.overworld.overworld_navigation import phone_gate, reference
 from cloud_nte.game.modules.overworld_v2.vehicle_control import safe_abort
@@ -41,7 +42,8 @@ async def detention_portraits(game, *, allow_courtyard=False):
     template = minimap_stripes()
     if template is None:
         raise TaskError("resource_missing", "缺少拘留所小地图识别素材")
-    score = cv2.matchTemplate(pixels[44:114, 62:206], template, cv2.TM_CCOEFF_NORMED).max()
+    stripes = cv2.resize(pixels[detention_minimap_slice()], (144, 70), interpolation=cv2.INTER_AREA)
+    score = cv2.matchTemplate(stripes, template, cv2.TM_CCOEFF_NORMED).max()
     if not (allow_courtyard and count >= 2) and score < .44:
         if not await game.find("管教", CELL_INTERACTION, score=.90):
             return 0

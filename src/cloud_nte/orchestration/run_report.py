@@ -4,6 +4,8 @@ from datetime import datetime
 from html import escape
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
+from cloud_nte.core.stamina import STAMINA_REGEN_SECONDS as STAMINA_REGEN_SECONDS
+from cloud_nte.core.stamina import stamina_recovery_info
 from cloud_nte.orchestration.tasks import TASKS
 from cloud_nte.planning.plans import MODULE_LABELS
 
@@ -38,7 +40,58 @@ def elapsed_label(value):
     return " ".join(parts)
 
 
-def report_snapshot(account, run=None):
+def _stamina_snapshot(account_state, result, finished, zone):
+    latest = None
+
+    def consider(value, capacity, at):
+        nonlocal latest
+        if not isinstance(at, (float, int)) or (finished is not None and at > finished):
+            return
+        if latest and at < latest["observed_at"]:
+            return
+        info = stamina_recovery_info(value, capacity, at, zone)
+        if info and info["full_at"]:
+            latest = info
+
+    for state in (account_state, result.get("account_state")):
+        if not isinstance(state, dict):
+            continue
+        resources = state.get("resources", state)
+        if isinstance(resources, list):
+            resources = {r.get("resource"): r for r in resources if isinstance(r, dict)}
+        reading = resources.get("stamina") if isinstance(resources, dict) else None
+        if isinstance(reading, dict):
+            consider(reading.get("value"), reading.get("capacity"), reading.get("observed_at"))
+    spent = 0
+    for step in result.get("steps") or ():
+        if not isinstance(step, dict) or step.get("step") not in {"stamina", "weekly", "recovered_stamina"}:
+            continue
+        details = step.get("details") or {}
+        if not isinstance(details, dict):
+            continue
+        claims = [item for item in details.get("claims") or ()
+                  if isinstance(item, dict) and item.get("reward_verified") is True]
+        last = claims[-1] if claims else {}
+        cost = details.get("stamina_spent")
+        spent += cost if type(cost) is int else sum(
+            item["cost"] for item in claims if type(item.get("cost")) is int
+        )
+        consider(details.get("stamina_after", last.get("after")),
+                 details.get("stamina_capacity", last.get("capacity")),
+                 details.get("stamina_observed_at") or last.get("observed_at")
+                 or step.get("finished_at") or step.get("recorded_at") or finished)
+    # Top-level error details may duplicate the same step receipts.
+    for source in (result, result.get("details") or {}):
+        if not isinstance(source, dict):
+            continue
+        if type(source.get("stamina_spent")) is int:
+            spent = max(spent, source["stamina_spent"])
+        consider(source.get("stamina_after"), source.get("stamina_capacity"),
+                 source.get("stamina_observed_at") or finished)
+    return {**(latest or {}), "spent": spent}
+
+
+def report_snapshot(account, run=None, *, account_state=None):
     config = (
         ((run.config_snapshot or {}).get("routine") if run else None)
         or (account.routine_config if account else {})
@@ -133,6 +186,7 @@ def report_snapshot(account, run=None):
         if None not in (started, finished)
         else None,
         "balance": balance,
+        "stamina": _stamina_snapshot(account_state or getattr(account, "account_state", None), result, finished, zone),
         "steps": steps,
     }
 
@@ -253,6 +307,18 @@ def message_fields(account=None, run=None, *, snapshot=None):
                     f'<div style="margin-top:4px">{escape(message).replace(chr(10), "<br>")}</div>'
                 )
             html.append("</div>")
+    stamina = report.get("stamina") or {}
+    values = []
+    if stamina.get("value") is not None:
+        values.append(f"本性像素：{stamina['value']} / {stamina['capacity']}（本轮消耗 {stamina['spent']}）")
+        values.append(f"距离回满：{stamina['label']}")
+        observed = datetime.fromtimestamp(stamina["observed_at"], ZoneInfo(report["timezone"]))
+        values.append(f"体力估算基准：{observed:%m-%d %H:%M}")
+    elif stamina.get("spent"):
+        values.append(f"本性像素：余额未读取（本轮消耗 {stamina['spent']}）")
+    if values:
+        sections.append("\n".join(values))
+        html.append("<div>" + "<br>".join(map(escape, values)) + "</div>")
     sections.append("\n".join(lines))
     balance_style = _report_style(
         "balance", "margin-top:16px;padding:12px;border-radius:10px;font-size:14px"

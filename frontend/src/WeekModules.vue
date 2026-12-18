@@ -1,10 +1,10 @@
 <script setup lang="ts">
 import { computed, ref, watch } from 'vue'
-import { NAlert, NButton, NModal, NSelect, useDialog, useMessage } from 'naive-ui'
+import { NAlert, NButton, NModal, useDialog, useMessage } from 'naive-ui'
 import ModuleFilter from './ModuleFilter.vue'
 import { filterModules, frequencyHint, type ModuleFrequency } from './moduleFrequency'
 import { cloneData, newModuleParams, type ModuleCatalog, type ModuleDefinition, type ModuleInstance } from './plans'
-import { TIMEZONE_OPTIONS } from './theme'
+
 import type { WeekPlan } from './weekPlan'
 import ModuleParameters from './ModuleParameters.vue'
 import ModuleIcon from './ModuleIcon.vue'
@@ -28,15 +28,12 @@ const emit = defineEmits<{
   close: []
   apply: [kind: string, params: Record<string, any>]
   common: [kind: string, params: Record<string, any>]
-  timezone: [value: string]
 }>()
 
 const message = useMessage()
 const dialog = useDialog()
 const search = ref('')
 const group = ref<ModuleFrequency>(props.initialGroup ?? 'all')
-const zone = ref(props.week.timezone)
-const zoneError = ref('')
 const fieldError = ref('')
 const saving = ref(false)
 const selected = ref<ModuleDefinition>()
@@ -169,18 +166,6 @@ async function apply(asDefault = false) {
   }
 }
 
-function applyZone() {
-  try {
-    new Intl.DateTimeFormat('zh-CN', { timeZone: zone.value }).format()
-  } catch {
-    zoneError.value = '请输入有效的 IANA 时区，例如 Asia/Shanghai'
-    return
-  }
-  zoneError.value = ''
-  emit('timezone', zone.value)
-  message.success(`时区已更新为 ${zone.value}，保存周计划后生效`)
-}
-
 function backToCatalog() {
   if (isFormDirty.value) {
     dialog.warning({
@@ -238,23 +223,6 @@ function requestClose() {
 
       <template v-if="!selected">
         <template v-if="common">
-          <div v-if="!saveDefault" class="zone-field">
-            <label>账号时区</label>
-            <div class="zone-row">
-              <NSelect
-                v-model:value="zone"
-                filterable
-                tag
-                :options="TIMEZONE_OPTIONS"
-                aria-label="账号时区"
-                @update:value="zoneError = ''"
-              />
-              <NButton :disabled="zone === week.timezone" @click="applyZone">应用</NButton>
-            </div>
-            <NAlert v-if="zoneError" type="error" :show-icon="true" style="margin-top: 8px">
-              {{ zoneError }}
-            </NAlert>
-          </div>
           <p class="common-note">新增模块会使用此账号的默认参数。已有时段可在每周计划里单独编辑。</p>
         </template>
 

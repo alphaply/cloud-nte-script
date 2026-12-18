@@ -2,13 +2,14 @@
 
 from __future__ import annotations
 
-import asyncio
 import math
 import time
 
-from cloud_nte.runtime.browser import TaskError
+from cloud_nte.game.common.minimap import MINIMAP_ARROW_CENTER
 from cloud_nte.game.modules.overworld.overworld_navigation import reference
 from cloud_nte.game.modules.overworld.overworld_patrol import arrow
+from cloud_nte.runtime.browser import TaskError
+
 from .routes import GATE, angle_diff_deg, bearing_deg, distance, path_progress, segment_progress
 from .vehicle_control import _roadside_pose, pulse_throttle
 
@@ -105,7 +106,7 @@ async def start_toward_camp(game, pixels, *, initial_pose=None):
     finally:
         await ctl.key_up("s")
     live = reference(await game.frame(fresh=True))
-    yaw = arrow(live, (156, 138))
+    yaw = arrow(live, MINIMAP_ARROW_CENTER)
     target = APPROACH_POINTS[1]
     # On a missing arrow use the demonstrated forward-right pulse, then
     # acquire a fresh pose before the corridor controller makes another turn.
