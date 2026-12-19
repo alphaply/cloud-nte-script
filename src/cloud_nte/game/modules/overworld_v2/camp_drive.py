@@ -452,6 +452,8 @@ class CampCar:
         prefix = stop_labels.get(leg.points[index]) or {
             # The western treeline is only .022 from the estimated road.
             (3, 8): "camp_west_road",
+            # Check the position before the long run past the tower and raised platform.
+            (4, 7): "camp_north_road",
             (9, 2): "camp_bridge_stop", (11, 2): "camp_bridge_stop", (14, 2): "camp_northbound_lane",
         }.get((leg.index, index))
         if prefix:
@@ -1053,7 +1055,8 @@ async def drive_leg(car, leg, following, first, final, retries):
             active_since = last_progress = time.monotonic()
             progress_at = point
             continue
-        if distance(progress_at, point) >= .009:
+        # A minimap correction can move the estimate even with the wheels pinned.
+        if car.speed > 0. and distance(progress_at, point) >= .009:
             progress_at, last_progress = point, now
         deviation = segment_progress(point, points[index-1], target)["deviation"]
         blocked = now - last_progress > 3.8

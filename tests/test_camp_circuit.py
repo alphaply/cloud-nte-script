@@ -343,6 +343,38 @@ async def test_stationary_progress_clock_excludes_only_completed_relocalization(
     ctl.key_down.assert_any_await("w")
 
 
+async def test_stationary_minimap_drift_does_not_extend_throttle_at_north_platform(monkeypatch):
+    # 573c8885, immediately after 4.12. The wheels were pinned at zero
+    # while repeated minimap fixes pulled x from .496 towards .521.
+    leg = routes.build_demo_route()[3]
+    car = stalled_car()
+    car.position, car.heading = (.496, .089), 92.
+    now = 100.
+
+    async def advance(seconds):
+        nonlocal now
+        now += seconds
+
+    monkeypatch.setattr(camp_drive, "time", SimpleNamespace(monotonic=lambda: now))
+    monkeypatch.setattr(camp_drive.asyncio, "sleep", advance)
+    car.reset_clock()
+    ctl = car.game.browser.input
+    ctl.held = set()
+    ctl.key_down.side_effect = ctl.held.add
+    tiles = {name: np.zeros((h, w, 3), np.uint8)
+             for name, (_, _, w, h) in [("map", camp_drive.MINIMAP), ("speed", camp_drive.METER)]}
+    monkeypatch.setattr(camp_drive, "driving_sample", AsyncMock(return_value=(SimpleNamespace(tile=tiles.get), False)))
+    monkeypatch.setattr(camp_drive, "cruiser_speed_band", lambda _: "zero")
+    monkeypatch.setattr(camp_drive, "dashboard_kmh", lambda *_: 0)
+    monkeypatch.setattr(camp_drive, "vehicle_minimap_fix", lambda *_args, **_kwargs: (.521, .091))
+    monkeypatch.setattr(camp_drive, "_brake_to_rest", AsyncMock(side_effect=RuntimeError("stopped")))
+    with pytest.raises(RuntimeError, match="stopped"):
+        await camp_drive.drive_leg(car, leg, (), 13, False, 5)
+    ctl.key_down.assert_any_await("w")
+    assert car.travel == 0. and car.position[0] > .510
+    assert 3.8 < now - 100. <= 3.8 + camp_drive.CONTROL_PERIOD
+
+
 @pytest.mark.parametrize(("notice","code"), [
     ("账号已在其他设备登陆，此客户端被强制下线","account_in_use"),
     ("此客户端被强制下线","overworld_v2_driver_hud_lost"),
@@ -1503,26 +1535,27 @@ async def test_central_corners_reverse_with_correct_nose_and_clear_the_rock():
     assert held == {"s", "d"}
 
 
-async def test_marked_stop_waits_the_same_time_with_and_without_red_screen_objects(monkeypatch):
+@pytest.mark.parametrize(("leg", "index", "position"), [(3, 8, (.068, .579)), (4, 7, (.185, .161))])
+async def test_marked_stop_waits_the_same_time_with_and_without_red_screen_objects(monkeypatch, leg, index, position):
     road = np.zeros((1080, 1920, 3), np.uint8)
     with_red = road.copy()
     with_red[312:320, 500:580] = (22, 30, 225)
     brake = AsyncMock(side_effect=[road, with_red])
     monkeypatch.setattr(camp_drive, "_brake_to_rest", brake)
-    monkeypatch.setattr(camp_drive, "vehicle_minimap_fix", lambda *_args, **_kwargs: None)
+    monkeypatch.setattr(camp_drive, "vehicle_minimap_fix", lambda *_args, **_kwargs: (.185, .146))
     sleep = AsyncMock()
     monkeypatch.setattr(camp_drive.asyncio, "sleep", sleep)
     game = SimpleNamespace(browser=SimpleNamespace(input=AsyncMock()), ctx=SimpleNamespace(log=lambda *_: None),
                            camp_waits=[], capture_evidence=AsyncMock(return_value=None),
                            last_parked_world_map=(0, None, road), patrol_map_relocalizations=0)
-    monkeypatch.setattr(camp_drive, "vehicle_map_fix", AsyncMock(return_value=((.068, .579), 19.)))
+    monkeypatch.setattr(camp_drive, "vehicle_map_fix", AsyncMock(return_value=(position, 19.)))
     car = camp_drive.CampCar(game, None, (.4, .4), 60.)
     for _ in range(2):
-        await car.wait_at_stop(routes.build_demo_route()[2], 8)
+        await car.wait_at_stop(routes.build_demo_route()[leg-1], index)
     assert brake.await_count == 2
     assert [args.args[0] for args in sleep.await_args_list] == pytest.approx([6., 6.], abs=.06)
-    assert [(w["leg"], w["waypoint"]) for w in game.camp_waits] == [(3, 8), (3, 8)]
-    assert game.patrol_map_relocalizations == 2 and car.position == (.068, .579)
+    assert [(w["leg"], w["waypoint"]) for w in game.camp_waits] == [(leg, index)] * 2
+    assert game.patrol_map_relocalizations == 2 and car.position == position
 
 
 async def test_northeast_bridge_uses_crawl_speed_until_measured_east_bank(monkeypatch):
