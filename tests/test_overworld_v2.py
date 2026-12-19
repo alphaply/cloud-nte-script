@@ -9,7 +9,7 @@ import numpy as np
 import pytest
 
 from cloud_nte.game.common.results import StepResult
-from cloud_nte.game.common.visual import TextHit
+from cloud_nte.game.common.visual import TextHit, VisualGame
 from cloud_nte.game.modules import overworld_v2
 from cloud_nte.game.modules.overworld_v2 import (
     departure,
@@ -3470,39 +3470,84 @@ async def test_camp_launch_waits_for_position_if_minimap_fix_missing(monkeypatch
     game.browser.input.key_down.assert_not_awaited()
 
 
+def _tutorial_game(*scenes, pixels=None):
+    game = _make_fake_game(pixels)
+    game.texts.side_effect = [
+        [TextHit("角色教学", .96, .50, .18, .10, .03)],
+        [TextHit("前往", .96, .68, .28, .06, .03)],
+        *scenes,
+    ]
+    game.wait_map = VisualGame.wait_map.__get__(game)
+    game.map_ready = AsyncMock(return_value=True)
+    return game
+
+
+_TUTORIAL_CONFIRM = [
+    TextHit("是否退出异象空间？", .92, .5, .4, .2, .03),
+    TextHit("确定", .96, .58, .62, .06, .03),
+]
+
+
+@pytest.mark.parametrize("loading_frames", [0, 14])
+async def test_tutorial_escape_only_after_single_character_hud(monkeypatch, loading_frames):
+    monkeypatch.setattr(workflow.asyncio, "sleep", AsyncMock())
+    loading = [TextHit("100%", .95, .95, .95, .05, .03)]
+    game = _tutorial_game(*([loading] * loading_frames), [], [], _TUTORIAL_CONFIRM, [], [])
+    observed = []
+
+    def vitality(_pixels):
+        count = game.texts.await_count - 2
+        # The guide also highlights slot 1, but lacks a live health bar.
+        return SimpleNamespace(active_slot=1, alive_count=1, hp_fraction=None if count <= loading_frames else .993)
+
+    monkeypatch.setattr(workflow, "read_party_vitality", vitality)
+    game.press.side_effect = lambda key, **kw: observed.append((key, game.texts.await_count))
+    result = await workflow.stage_clear_wanted_via_tutorial(game)
+    assert observed == [("F1", 0), ("Escape", loading_frames + 3)]
+    assert game.tap.await_args_list == [call(.50, .18, settle=.6), call(.68, .28, settle=1.5),
+                                       call(.58, .62, settle=.6)]
+    assert result["wanted_cleared"] and result["hud_restored"]
+    game.map_ready.assert_awaited_once()
+
+
+@pytest.mark.parametrize(("scene", "code"), [
+    ([TextHit("进入游戏", .95, .5, .86, .15, .05)], "tutorial_title_screen"),
+    ([TextHit("账号已在其他设备登录，此客户端被强制下线", .97, .5, .5, .4, .04)], "account_in_use"),
+    (TaskError("no_video", "视频断流"), "no_video"),
+])
+async def test_tutorial_stops_without_input_on_interruption(monkeypatch, scene, code):
+    monkeypatch.setattr(workflow.asyncio, "sleep", AsyncMock())
+    game = _tutorial_game([], scene, _TUTORIAL_CONFIRM)
+    # A normal multi-character HUD must not trigger Escape, even with full HP.
+    monkeypatch.setattr(workflow, "read_party_vitality",
+                        lambda _: SimpleNamespace(active_slot=1, alive_count=4, hp_fraction=1.))
+    with pytest.raises(TaskError) as problem:
+        await workflow.stage_clear_wanted_via_tutorial(game)
+    assert problem.value.code == code
+    assert [c.args[0] for c in game.press.await_args_list] == ["F1"]
+    assert game.tap.await_count == 2 and game.texts.await_count == 4
+    game.map_ready.assert_not_awaited()
+    if code != "no_video":
+        assert game.capture_evidence.await_args.kwargs["frame"] is game.frame.return_value
+
+
 @pytest.mark.asyncio
 async def test_f1_tutorial_star_clear_and_failure_check(monkeypatch):
     monkeypatch.setattr(workflow.asyncio, "sleep", AsyncMock())
     clear_frame = _blank_frame()
-    game = _make_fake_game(clear_frame)
-    game.texts = AsyncMock(
-        side_effect=[
-            [TextHit("角色教学", 0.96, 0.50, 0.18, 0.10, 0.03)],
-            [TextHit("前往", 0.96, 0.68, 0.28, 0.06, 0.03)],
-            [TextHit("确认退出教学", 0.92, 0.5, 0.4, 0.2, 0.03), TextHit("确认", 0.96, 0.58, 0.62, 0.06, 0.03)],
-            [],  # banner_hits after return (0 stars)
-        ]
-    )
+    game = _tutorial_game(_TUTORIAL_CONFIRM, [], [], pixels=clear_frame)
     res = await workflow.stage_clear_wanted_via_tutorial(game)
     assert res["wanted_cleared"] is True
     assert res["stars"] == 0
     assert res["zero_star_evidence"] == game.capture_evidence.return_value
     assert game.capture_evidence.await_args.kwargs["frame"].pixels is clear_frame
-    assert [c.args[0] for c in game.press.await_args_list] == ["F1", "Escape"]
+    assert [c.args[0] for c in game.press.await_args_list] == ["F1"]
 
     # Still 1 star after exiting -> must raise TaskError.
     dirty_frame = _blank_frame()
     dirty_frame[285:314, 161:191] = (225, 190, 25)
     dirty_frame[284:305, 219:248] = (225, 190, 25)
-    game_dirty = _make_fake_game(dirty_frame)
-    game_dirty.texts = AsyncMock(
-        side_effect=[
-            [TextHit("角色教学", 0.96, 0.50, 0.18, 0.10, 0.03)],
-            [TextHit("前往", 0.96, 0.68, 0.28, 0.06, 0.03)],
-            [TextHit("是否退出异象空间？", 0.92, 0.5, 0.4, 0.2, 0.03), TextHit("确认", 0.96, 0.58, 0.62, 0.06, 0.03)],
-            [],
-        ]
-    )
+    game_dirty = _tutorial_game(_TUTORIAL_CONFIRM, [], [], pixels=dirty_frame)
     with pytest.raises(TaskError) as exc_info:
         await workflow.stage_clear_wanted_via_tutorial(game_dirty)
     assert exc_info.value.code == "overworld_v2_wanted_not_cleared"

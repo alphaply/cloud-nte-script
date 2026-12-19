@@ -16,7 +16,8 @@ import numpy as np
 
 from cloud_nte.game.combat.combat_capture import TILES
 from cloud_nte.game.combat.combat_hud import red_health_bar
-from cloud_nte.game.common.exit_dialog import ExitDialog
+from cloud_nte.game.common.account_guard import stop_if_account_in_use
+from cloud_nte.game.common.exit_dialog import exit_controls
 from cloud_nte.game.common.minimap import WANTED_CORNER
 from cloud_nte.game.common.party import (
     SLOT_Y,
@@ -2223,6 +2224,45 @@ async def stage_drive_to_gate_and_patrol(
     }
 
 
+@dataclass
+class _TutorialExit:
+    """Observe one confirmed 前往 through the trial, its exit dialog and the return to the world."""
+
+    requested: bool = False
+    confirmed: bool = False
+
+    async def observe(self, game):
+        frame = await game.frame(fresh=True)
+        # One crop includes the exit dialog, forced-logout notice and title button.
+        hits = await game.texts((.20, .22, .60, .73))
+        try:
+            await stop_if_account_in_use(game, hits)
+            if any(h.score >= .85 and normalized_text(h.text) == "进入游戏" for h in hits):
+                raise TaskError("tutorial_title_screen", "角色教学期间返回标题画面，已停止输入")
+        except TaskError as error:
+            error.details["scene"] = await game.capture_evidence(
+                f"police_tutorial_{time.time_ns()}", frame=frame, required=True)
+            raise
+
+        recognized, button = exit_controls(hits)
+        if self.confirmed:
+            return recognized
+        if recognized:
+            self.requested = True
+            if button is not None:
+                await _log(game, "已核对教学退出弹窗，点击右侧确认")
+                await game.tap(button.x, button.y, settle=.6)
+                self.confirmed = True
+        elif not self.requested:
+            # Slot 1 also lights up on the guide list. Only the loaded trial has live, solo HP.
+            party = read_party_vitality(frame.pixels)
+            if party.active_slot == 1 and party.alive_count == 1 and (party.hp_fraction or 0) > 0:
+                await _log(game, "已确认角色教学单人血条，按 Escape 请求退出")
+                await game.press("Escape", settle=.9)
+                self.requested = True
+        return True  # Suppress world controls until the trial exit is confirmed.
+
+
 async def stage_clear_wanted_via_tutorial(game, *, from_driver=False, from_wanted_road=False) -> dict:
     """Stage 7: F1 `角色教学 -> 前往 -> Esc -> 确认退出`, verify HUD & 0 wanted stars."""
     await _log(game, "打开 F1 角色教学并退出，核对大世界 HUD 和零星")
@@ -2253,20 +2293,13 @@ async def stage_clear_wanted_via_tutorial(game, *, from_driver=False, from_wante
     else:
         await game.click_text("前往", F1_TUTORIAL_LIST_ROI, timeout=8, settle=1.5)
 
-    # Wait for tutorial trial to finish loading, then press Esc until the exit confirmation appears.
-    await asyncio.sleep(1.2)
-    dialog = ExitDialog()
-    seen = False
-    for attempt in range(9):
-        if not seen and attempt % 3 == 0:
-            await game.press("Escape", settle=.9)
-        seen = await dialog.observe(game) or seen
-        if dialog.clicks:
-            break
-        await asyncio.sleep(.6)
-    if not dialog.clicks:
-        raise TaskError("tutorial_exit_missing", "未确认角色教学的退出弹窗")
-    await game.wait_map(timeout=90, exit_dialog=dialog)
+    dialog = _TutorialExit()
+    try:
+        await game.wait_map(timeout=90, exit_dialog=dialog)
+    except TaskError as error:
+        if error.code == "map_not_ready" and not dialog.confirmed:
+            raise TaskError("tutorial_exit_missing", "未确认角色教学的退出弹窗") from error
+        raise
     frame = await game.frame(fresh=True)
     pixels = reference(frame)
     banner_hits = await game.texts(WANTED_BANNER_ROI, fresh=False)
