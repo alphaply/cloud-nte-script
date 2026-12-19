@@ -205,7 +205,7 @@ async def test_visual_frame_reuses_a_recent_capture_as_stale_and_blocks_movement
     assert stale.stale and stale.data == b"trusted"
     assert browser.stale_game_frame is True
     browser.input.release.assert_not_awaited()
-    browser.frames.capture.assert_awaited_once_with(game_only=True, include_overlay=False)
+    browser.frames.capture.assert_awaited_once_with(game_only=True)
     page = SimpleNamespace(keyboard=SimpleNamespace(down=AsyncMock()))
     controller = InputController(page, browser=browser)
     with pytest.raises(TaskError, match="尚未刷新"):

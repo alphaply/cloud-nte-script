@@ -148,7 +148,7 @@ def south_ramp_runup_pose(point, heading):
     return (-.022 <= along <= .007 and .006 <= lateral <= .028 and abs(yaw) <= 35. and projected > .016)
 
 
-def passed_bend(point, start, end, following, radius):
+def passed_bend(point, start, end, following, radius, *, axis_radius=None):
     # The southern ramp runs due north. Its ordinary arrival radius starts on
     # the incline, where braking can strand the front axle. Cross the crest first.
     if end == CAMP_SOUTH_RAMP_CREST and point[1] > end[1]:
@@ -172,16 +172,19 @@ def passed_bend(point, start, end, following, radius):
         if point[0] >= end[0] and .653 <= point[1] <= .682:
             # The eastbound car has passed this marker on the clear side.
             return True
+    def on_axis():
+        return axis_radius is None or segment_progress(point, start, end)["deviation"] <= axis_radius
+
     if distance(point, end) <= radius:
-        return True
+        return on_axis()
     here = segment_progress(point, start, end)
     if here["t_raw"] >= 1. and here["deviation"] <= radius * 1.5:
-        return True
+        return on_axis()
     if following is None:
         return False
     ahead = segment_progress(point, end, following)
     return (here["t_raw"] > .65 and ahead["t_raw"] > .08 and
-            ahead["deviation"] < min(radius * 1.5, here["deviation"]))
+            ahead["deviation"] < min(radius * 1.5, here["deviation"]) and on_axis())
 
 
 def northeast_reverse_needs_runup(point, heading):
@@ -705,6 +708,27 @@ async def pull_forward_from_reverse(car, aim, *, travel, seconds):
     await car.relocalize()
 
 
+async def rejoin_route_axis_after_map_fix(car, leg, axis_radius):
+    """Use one bounded forward correction when a handoff map lands beside its road."""
+    location = path_progress(car.position, leg.points)
+    if location["deviation"] <= axis_radius or location["segment_index"] != len(leg.points) - 2:
+        return False
+    segment = location["segment_index"]
+    closest = segment_progress(car.position, leg.points[segment], leg.points[segment + 1])["closest"]
+    gap = distance(car.position, closest)
+    if not .006 <= gap <= .030:
+        return False
+    aim = bearing_deg(car.position, closest)
+    car.game.ctx.log(f"营内段交接偏离路轴 {location['deviation']:.3f}，前进回到路心后复核")
+    await pull_forward_from_reverse(car, aim, travel=min(.020, gap), seconds=4.)
+    fixed = path_progress(car.position, leg.points)
+    if fixed["deviation"] > axis_radius:
+        car.game.ctx.log(f"营内段交接前进后仍偏离路轴 {fixed['deviation']:.3f}")
+        return False
+    car.game.ctx.log(f"营内段交接已回到路轴，偏差 {fixed['deviation']:.3f}")
+    return True
+
+
 async def return_to_northeast_runup(car):
     # Rejoin the exit lane before reversing. At x=.633 the car was still
     # facing 233 degrees, so immediately backing up sent it into the wall.
@@ -753,6 +777,7 @@ async def drive_leg(car, leg, following, first, final, retries):
     last_northeast_bridge_fix = None
     last_deck_point = None
     bridge_corrections = 0
+    handoff_fix_used = False
     active_since = last_progress = last_log = time.monotonic()
     progress_at = car.position
     while index < len(leg.points):
@@ -887,7 +912,10 @@ async def drive_leg(car, leg, following, first, final, retries):
         )
         east_stop = target == CAMP_NORTHEAST_BAY
         east_beyond_lane = east_stop and northeast_reverse_needs_runup(point, car.heading)
-        reached = passed_bend(point, points[index-1], target, exit_point, radius)
+        handoff_axis_radius = (.010 if leg.index == 1 and index == len(leg.points) - 1 and following
+                               else None)
+        reached = passed_bend(point, points[index-1], target, exit_point, radius,
+                              axis_radius=handoff_axis_radius)
         if east_apron:
             # Stop at the mouth for the map check instead of steering back
             # towards the approach marker after passing its perpendicular.
@@ -1065,7 +1093,8 @@ async def drive_leg(car, leg, following, first, final, retries):
         if not northeast_deck and (check_apron or blocked or deviation > .075 or now - active_since > 14.):
             await car.relocalize()
             point = car.position
-            at_waypoint = passed_bend(point, points[index-1], target, exit_point, radius)
+            at_waypoint = passed_bend(point, points[index-1], target, exit_point, radius,
+                                      axis_radius=handoff_axis_radius)
             if central_parking:
                 if distance(point, target) <= CENTRAL_PARKING_RADIUS:
                     parking_checks += 1
@@ -1094,6 +1123,12 @@ async def drive_leg(car, leg, following, first, final, retries):
                 progress_at = car.position
                 active_since = last_progress = time.monotonic()
                 continue
+            if handoff_axis_radius is not None and not at_waypoint and not handoff_fix_used:
+                handoff_fix_used = True
+                if await rejoin_route_axis_after_map_fix(car, leg, handoff_axis_radius):
+                    progress_at = car.position
+                    active_since = last_progress = time.monotonic()
+                    continue
             if at_waypoint:
                 continue
             if southeast_deck and index <= 2 and (blocked or unsafe_bridge_entry(point, car.heading)):

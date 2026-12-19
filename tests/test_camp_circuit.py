@@ -635,6 +635,101 @@ async def test_reverse_that_clears_first_time_stops_at_short_clearance(monkeypat
     tap.assert_awaited_once_with(car, 90., 0, stop_at=.39, seconds=1.6, rock=False)
 
 
+def test_southwest_handoff_requires_the_endpoint_to_remain_on_its_route_axis():
+    leg = routes.build_demo_route()[0]
+    following = routes.build_demo_route()[1].points[1]
+    start, end = leg.points[-2:]
+
+    assert camp_drive.passed_bend(
+        (.32390, .75148), start, end, following, .021, axis_radius=.010)
+    assert not camp_drive.passed_bend(
+        (.32164, .73457), start, end, following, .021, axis_radius=.010)
+
+
+async def test_off_axis_handoff_can_move_forward_back_to_the_route_axis(monkeypatch):
+    leg = routes.build_demo_route()[0]
+    ctl = SimpleNamespace(held=set(), release=AsyncMock(), key_down=AsyncMock(), key_up=AsyncMock())
+    game = SimpleNamespace(ctx=SimpleNamespace(log=Mock()), browser=SimpleNamespace(input=ctl))
+    car = camp_drive.CampCar(game, None, (.32164, .73457), 293.)
+    moved = False
+
+    async def measure(*, reverse=False):
+        nonlocal moved
+        assert not reverse
+        if not moved:
+            moved = True
+            car.position = (.3140, .7485)
+        return "zero"
+
+    car.measure = measure
+    car.relocalize = AsyncMock()
+    monkeypatch.setattr(camp_drive.asyncio, "sleep", AsyncMock())
+
+    assert await camp_drive.rejoin_route_axis_after_map_fix(car, leg, .010)
+    assert moved and routes.path_progress(car.position, leg.points)["deviation"] <= .010
+    assert car.relocalize.await_count == 1
+    assert ctl.release.await_count == 1
+
+
+async def test_off_axis_handoff_is_rejoined_before_the_next_leg_starts(monkeypatch):
+    leg = routes.build_demo_route()[0]
+    held = set()
+    ctl = SimpleNamespace(held=held, release=AsyncMock(side_effect=held.clear),
+                          key_down=AsyncMock(side_effect=held.add), key_up=AsyncMock(side_effect=held.discard))
+    game = SimpleNamespace(ctx=SimpleNamespace(log=Mock()), browser=SimpleNamespace(input=ctl),
+                           patrol_map_relocalizations=0)
+    car = camp_drive.CampCar(game, None, (.376, .778), 297.)
+    now = 0.
+    relocations = 0
+    moved = False
+
+    async def tick(seconds):
+        nonlocal now
+        now += seconds
+
+    async def measure(*, reverse=False):
+        nonlocal moved
+        assert not reverse
+        if relocations >= 1 and not moved:
+            moved = True
+            car.position = (.314, .7485)
+        return "zero"
+
+    async def relocalize():
+        nonlocal relocations
+        relocations += 1
+        if relocations == 1:
+            car.position, car.heading = (.32164, .73457), 293.
+        car.reset_clock()
+
+    car.measure = measure
+    car.relocalize = relocalize
+    car.previous = now
+    monkeypatch.setattr(camp_drive.time, "monotonic", lambda: now)
+    monkeypatch.setattr(camp_drive.asyncio, "sleep", tick)
+    monkeypatch.setattr(camp_drive, "_brake_to_rest", AsyncMock())
+
+    result = await camp_drive.drive_leg(car, leg, routes.build_demo_route()[1].points[1:4], 9, False, 5)
+    assert result.completed and moved and relocations == 2
+    assert any(call.args == ("w",) for call in ctl.key_down.await_args_list)
+
+
+async def test_off_axis_handoff_leaves_a_normal_route_pose_untouched(monkeypatch):
+    leg = routes.build_demo_route()[0]
+    car = camp_drive.CampCar(SimpleNamespace(ctx=SimpleNamespace(log=Mock())), None,
+                             (.32390, .75148), 300.)
+    car.keys = AsyncMock(side_effect=AssertionError("normal handoff moved"))
+    assert not await camp_drive.rejoin_route_axis_after_map_fix(car, leg, .010)
+
+
+async def test_off_axis_handoff_refuses_a_pose_without_a_safe_route_projection(monkeypatch):
+    leg = routes.build_demo_route()[0]
+    car = camp_drive.CampCar(SimpleNamespace(ctx=SimpleNamespace(log=Mock())), None,
+                             (.350, .700), 293.)
+    car.keys = AsyncMock(side_effect=AssertionError("unsafe handoff moved"))
+    assert not await camp_drive.rejoin_route_axis_after_map_fix(car, leg, .010)
+
+
 @pytest.mark.parametrize(("point", "heading", "speed", "wide"), [
     ((.615, .458), 11., 18., True),   # NAS4, stopped on the outside grass
     ((.613, .453), 11., 15., True),   # Local17, same stopped map

@@ -199,7 +199,9 @@ class VisualGame:
         await self.checkpoint()
         if fresh or include_overlay or self.current is None:
             previous = self.current
-            capture_args = {"game_only": True, "include_overlay": include_overlay}
+            capture_args = {"game_only": True}
+            if include_overlay:
+                capture_args["include_overlay"] = True
             # A single serialized capture is enough for the task path. The
             # FrameSource keeps its larger retry budget for callers that do not
             # have a trusted frame to reuse.
