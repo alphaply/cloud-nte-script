@@ -3486,6 +3486,44 @@ _TUTORIAL_CONFIRM = [
     TextHit("是否退出异象空间？", .92, .5, .4, .2, .03),
     TextHit("确定", .96, .58, .62, .06, .03),
 ]
+_TUTORIAL_INTRO = TextHit("角色教学·", .95, .346, .650, .1, .03)
+_INTRO_OK = TextHit("确定", .99, .833, .738, .04, .03)
+
+
+async def test_tutorial_closes_optional_intro_once_before_escape(monkeypatch):
+    monkeypatch.setattr(workflow.asyncio, "sleep", AsyncMock())
+    card = [_TUTORIAL_INTRO, _INTRO_OK]
+    game = _tutorial_game([_TUTORIAL_INTRO], card, card, [], _TUTORIAL_CONFIRM, [], [])
+    monkeypatch.setattr(workflow, "read_party_vitality",
+                        lambda _: SimpleNamespace(active_slot=1, alive_count=1, hp_fraction=.99))
+    keys = []
+    game.press.side_effect = lambda k, **kw: keys.append((k, game.texts.await_count))
+    assert (await workflow.stage_clear_wanted_via_tutorial(game))["wanted_cleared"]
+    assert keys == [("F1", 0), ("Escape", 6)]
+    assert [c.args for c in game.tap.await_args_list[2:]] == [(.833, .738), (.58, .62)]
+    x, y, w, h = game.texts.await_args_list[2].args[0]
+    assert x < _INTRO_OK.x < x + w and y < _INTRO_OK.y < y + h
+
+
+@pytest.mark.parametrize(("scene", "taps", "reason"), [
+    ([_TUTORIAL_INTRO, _INTRO_OK], 1, "已点击角色教学说明"),
+    ([_TUTORIAL_INTRO], 0, "未识别到唯一"),
+    ([_TUTORIAL_INTRO, _INTRO_OK, _INTRO_OK], 0, "未识别到唯一"),
+    ([_TUTORIAL_INTRO, _TUTORIAL_CONFIRM[1]], 0, "未识别到唯一"),
+    ([TextHit("其他说明", .98, .346, .65, .1, .03), _INTRO_OK], 0, "未确认进入角色教学"),
+    ([TextHit("角色教学", .96, .5, .18, .1, .03), _INTRO_OK], 0, "未确认进入角色教学"),
+])
+async def test_tutorial_intro_timeout_reports_actual_step_without_blind_clicks(monkeypatch, scene, taps, reason):
+    game = _tutorial_game(scene, scene)
+    async def timeout(*, timeout, exit_dialog):
+        for _ in range(2):
+            assert await exit_dialog.observe(game)
+        raise TaskError("map_not_ready", "等待地图超时")
+    game.wait_map = timeout
+    with pytest.raises(TaskError, match=reason):
+        await workflow.stage_clear_wanted_via_tutorial(game)
+    assert game.tap.await_count == 2 + taps
+    assert [c.args[0] for c in game.press.await_args_list] == ["F1"]
 
 
 @pytest.mark.parametrize("loading_frames", [0, 14])

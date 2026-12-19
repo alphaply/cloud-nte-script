@@ -2228,13 +2228,23 @@ async def stage_drive_to_gate_and_patrol(
 class _TutorialExit:
     """Observe one confirmed 前往 through the trial, its exit dialog and the return to the world."""
 
+    intro_clicked: bool | None = None  # None until the optional character guide is seen.
     requested: bool = False
     confirmed: bool = False
 
+    def timeout_reason(self):
+        if self.requested:
+            return "未确认角色教学的退出弹窗"
+        if self.intro_clicked is None:
+            return "已点击前往，未确认进入角色教学"
+        if self.intro_clicked:
+            return "已点击角色教学说明卡的「确定」，未确认进入单人教学画面"
+        return "角色教学说明卡未识别到唯一的「确定」按钮"
+
     async def observe(self, game):
         frame = await game.frame(fresh=True)
-        # One crop includes the exit dialog, forced-logout notice and title button.
-        hits = await game.texts((.20, .22, .60, .73))
+        # Include the guide's lower-right button without widening the exit dialog's controls.
+        hits = await game.texts((.20, .22, .70, .73))
         try:
             await stop_if_account_in_use(game, hits)
             if any(h.score >= .85 and normalized_text(h.text) == "进入游戏" for h in hits):
@@ -2254,6 +2264,16 @@ class _TutorialExit:
                 await game.tap(button.x, button.y, settle=.6)
                 self.confirmed = True
         elif not self.requested:
+            if any(h.score >= .8 and .20 < h.x < .50 and .58 < h.y < .72
+                   and "角色教学" in normalized_text(h.text) for h in hits):
+                if not self.intro_clicked:
+                    buttons = [h for h in hits if h.score >= .8 and .72 < h.x < .90 and .66 < h.y < .81
+                               and normalized_text(h.text) == "确定"]
+                    self.intro_clicked = len(buttons) == 1
+                    if self.intro_clicked:
+                        await _log(game, "已识别角色教学说明卡，点击右下角「确定」")
+                        await game.tap(buttons[0].x, buttons[0].y, settle=.6)
+                return True
             # Slot 1 also lights up on the guide list. Only the loaded trial has live, solo HP.
             party = read_party_vitality(frame.pixels)
             if party.active_slot == 1 and party.alive_count == 1 and (party.hp_fraction or 0) > 0:
@@ -2298,7 +2318,7 @@ async def stage_clear_wanted_via_tutorial(game, *, from_driver=False, from_wante
         await game.wait_map(timeout=90, exit_dialog=dialog)
     except TaskError as error:
         if error.code == "map_not_ready" and not dialog.confirmed:
-            raise TaskError("tutorial_exit_missing", "未确认角色教学的退出弹窗") from error
+            raise TaskError("tutorial_exit_missing", dialog.timeout_reason()) from error
         raise
     frame = await game.frame(fresh=True)
     pixels = reference(frame)
