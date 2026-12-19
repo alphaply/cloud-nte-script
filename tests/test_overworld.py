@@ -841,6 +841,47 @@ async def test_empty_quest_page_returns_to_map(monkeypatch):
     game.wait_map.assert_awaited_once()
 
 
+@pytest.mark.asyncio
+async def test_clear_quest_reopens_a_loaded_menu_after_unconfirmed_cancel():
+    title = TextHit("全部", .99, .08, .05, .06, .03)
+    button = TextHit("取消追踪", .99, .85, .92, .08, .03)
+    clear = TextHit("追踪", .99, .85, .92, .05, .03)
+    timeout = TaskError("game_page_not_recognized", "取消追踪未确认")
+    game = SimpleNamespace(
+        ensure_map=AsyncMock(), press=AsyncMock(), frame=AsyncMock(), wait_map=AsyncMock(),
+        find=AsyncMock(side_effect=[title, button, title, button]),
+        click_text=AsyncMock(), wait_text=AsyncMock(side_effect=[timeout, title, clear]),
+    )
+    game.frame.return_value = SimpleNamespace(pixels=np.zeros((1080, 1920, 3), np.uint8))
+
+    await overworld_navigation.clear_quest(game)
+
+    assert [call.args[0] for call in game.press.await_args_list] == ["j", "Escape", "j", "Escape"]
+    assert game.wait_map.await_count == 2
+    assert game.click_text.await_count == 2
+    game.click_text.assert_awaited_with("取消追踪", (.75, .86, .205, .12))
+
+
+@pytest.mark.asyncio
+async def test_clear_quest_does_not_escape_when_menu_is_not_confirmed():
+    timeout = TaskError("game_page_not_recognized", "取消追踪未确认")
+    game = SimpleNamespace(
+        ensure_map=AsyncMock(), press=AsyncMock(), frame=AsyncMock(), wait_map=AsyncMock(),
+        find=AsyncMock(side_effect=[TextHit("全部", .99, .08, .05, .06, .03),
+                                    TextHit("取消追踪", .99, .85, .92, .08, .03),
+                                    TextHit("全部", .99, .08, .05, .06, .03), None]),
+        click_text=AsyncMock(), wait_text=AsyncMock(side_effect=[timeout]),
+    )
+    game.frame.return_value = SimpleNamespace(pixels=np.zeros((1080, 1920, 3), np.uint8))
+
+    with pytest.raises(TaskError) as failed:
+        await overworld_navigation.clear_quest(game)
+
+    assert failed.value is timeout
+    assert [call.args[0] for call in game.press.await_args_list] == ["j"]
+    game.wait_map.assert_not_awaited()
+
+
 async def test_tracking_button_is_sufficient_without_route_pixels(monkeypatch):
     for name in ("open_map", "select_map_point", "close_guidance_map"):
         monkeypatch.setattr(overworld_navigation, name, AsyncMock())

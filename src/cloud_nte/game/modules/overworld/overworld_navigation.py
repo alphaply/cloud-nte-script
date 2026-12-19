@@ -259,7 +259,23 @@ async def clear_quest(game):
                 raise
     if await game.find("取消追踪", region, fresh=True):
         await game.click_text("取消追踪", region)
-        await game.wait_text(["任务追踪", "追踪"], region, timeout=6)
+        try:
+            await game.wait_text(["任务追踪", "追踪"], region, timeout=6)
+        except TaskError as error:
+            if error.code != "game_page_not_recognized":
+                raise
+            # A loaded quest page can keep the old button after a dropped click.
+            # Only close and reopen it when both page markers are freshly visible.
+            menu = await game.find("全部", title, fresh=True)
+            active = await game.find("取消追踪", region, fresh=True)
+            if not (menu and active):
+                raise
+            await game.press("Escape")
+            await game.wait_map()
+            await game.press("j", settle=1.2)
+            await game.wait_text("全部", title, timeout=7)
+            await game.click_text("取消追踪", region)
+            await game.wait_text(["任务追踪", "追踪"], region, timeout=6)
     await game.press("Escape")
     await game.wait_map()
 
