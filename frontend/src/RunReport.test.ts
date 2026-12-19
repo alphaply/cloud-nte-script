@@ -20,25 +20,75 @@ it('显示清体力结算和回满时间',async()=>{
   expect(html).toContain('预计回满时间')
 })
 
-it('警车巡场只展开最新一圈，历史回执保留原序号并过滤通缉提示', async () => {
-  const rounds = [
-    { visited_legs:['首圈'], receipts:[{ name:'甲硬币', quantity:48, run_id:'first', evidence:'coin.png' }] },
-    { visited_legs:['次圈'], unread:['通缉状态', '部分行为被限制'] },
-    { visited_legs:['末圈'], unread:[...Array(211).fill('按下查看通缉教学'), '查看通', '按下查看通教学', '星石', '星石'] },
-  ]
-  const result = { steps:[{ step:'overworld_v2', details:{ route:'废弃演训场（警车版 v2）', total_legs:17, rounds } }] }
-  const html = await renderToString(h(RunReport, { runId:'latest', result }))
-  const report = html.split('完整结果数据')[0]!
-  const [latest, history] = report.split('<details class="patrol-rounds"')
-  expect(latest).toContain('第 3 圈 · 已巡 1 / 17 段')
-  expect(latest).not.toContain('首圈')
-  expect(history).toContain('本游戏日此前 2 圈')
-  expect(history).toContain('第 2 圈')
-  expect(history).toContain('第 1 圈')
-  expect(history).toContain('/runs/first/artifact?name=coin.png')
-  expect(report).not.toMatch(/按下查看|查看通|通缉状态|部分行为被限制/)
-  expect(report.match(/星石/g)).toHaveLength(1)
-  expect(rounds[2]!.unread).toHaveLength(215)
+const route = '废弃演训场（警车版 v2）'
+function patrol(details: Record<string, unknown>, status='failed') {
+  const step = { step:'overworld_v2', name:'警车版', status, message:'未确认角色教学的退出弹窗',
+    elapsed_seconds:891.5, details:{ route, total_legs:17, ...details } }
+  return renderToString(h(RunReport, { runId:'latest', result:{ steps:[step] } }))
+}
+
+it('警车失败只显示本次进度，历史、路线、回执和原始数据按需加载', async () => {
+  const legs = Array.from({length:17}, (_,i) => '演训场->路点'+i)
+  const previous = { visited_legs:legs, finished:'route', unread:Array(28).fill('按下查看通教学'),
+    receipts:Array(211).fill({ name:'甲硬币', quantity:48, run_id:'first', evidence:'coin.png' }) }
+  const rounds = [previous, ...Array(15).fill({visited_legs:legs, finished:'route'}), {visited_legs:legs, finished:false}]
+  const html = await patrol({ rounds, run_visited_legs:legs, stop_reason:'tutorial_exit_missing',
+    run_materials:{}, materials:{甲硬币:5616}, screenshot:'error.png' })
+  expect(html.match(/未确认角色教学的退出弹窗/g)).toHaveLength(1)
+  expect(html.match(/14 分 52 秒/g)).toHaveLength(1)
+  expect(html).toContain('/runs/latest/artifact?name=error.png')
+  expect(html).toContain('第 17 圈')
+  expect(html).toContain('本次已巡 17 / 17 段')
+  expect(html).toContain('无新增拾取记录')
+  expect(html).toContain('已完成 16 圈')
+  expect(html).toContain('完整结果数据')
+  expect(html).not.toMatch(/第 1 圈|按下查看|路点|coin.png|甲硬币|<pre/)
+  expect(previous.receipts).toHaveLength(211)
+})
+
+it('同圈重试以本次通过的路段和实收为准，保留真实待核对项', async () => {
+  const rounds = [{ visited_legs:Array(17).fill('旧路段'), receipts:[{ name:'旧材料', run_id:'other' }],
+    unread:['通缉状态', '部分行为被限制', '按下查看通缉教学', '查看 通', '按下查看通教学', '星石', '星石'] }]
+  const html = await patrol({ rounds, run_visited_legs:['起点->东岸'], run_materials:{甲硬币:48}, materials:{旧材料:7, 甲硬币:96} })
+  expect(html).toContain('本次已巡 1 / 17 段')
+  expect(html).toContain('甲硬币 × 48')
+  expect(html).not.toMatch(/待核对.*按下查看|查看通|通缉状态|部分行为被限制|旧材料|旧路段/)
+  expect(html.match(/星石/g)).toHaveLength(1)
+  expect(rounds[0]!.unread).toHaveLength(7)
+})
+
+it('游戏日已完成时不把上一次的路线当成本次进度', async () => {
+  const html = await patrol({ stop_reason:'already_done', run_visited_legs:[], run_materials:{},
+    rounds:[{visited_legs:['此前路线'], finished:'route'}] }, 'skipped')
+  expect(html).toContain('已完成 1 圈')
+  expect(html).not.toMatch(/本次已巡|此前路线|无新增拾取记录|第 1 圈/)
+})
+
+it('警车截图只在展开时加载，其他模块仍可直接看图', async () => {
+  const result = { evidence:{ mail_reward:'mail.png', police_doorstep_1797688862634694177:'gate.png',
+    overworld_v2_failed:'failed.png' } }
+  const html = await renderToString(h(RunReport, { runId:'mixed', result }))
+  expect(html).toContain('警车现场截图（2 张）')
+  expect(html).toContain('/runs/mixed/artifact?name=mail.png')
+  expect(html).not.toMatch(/gate.png|failed.png/)
+})
+
+it('大量实收和待核对材料在首屏只汇总种类数', async () => {
+  const items = Array.from({length:20}, (_,i) => '材料'+i)
+  const html = await patrol({ rounds:[{unread:items}], run_visited_legs:[],
+    run_materials:Object.fromEntries(items.map(name=>[name, 1])) })
+  expect(html).toContain('本次实收 20 种材料')
+  expect(html).toContain('本圈数量待核对 20 种')
+  expect(html).not.toContain('材料19')
+})
+
+it('旧版单项回执不虚构本次进度，仍保留圈次和失败原因', async () => {
+  const result = { status:'failed', message:'入桥偏航', details:{ route, total_legs:17, rounds:[{visited_legs:['东岸']}] } }
+  const html = await renderToString(h(RunReport, { runId:'older', result }))
+  expect(html).toContain('第 1 圈')
+  expect(html).toContain('已巡 1 / 17 段')
+  expect(html).not.toContain('本次已巡')
+  expect(html.match(/入桥偏航/g)).toHaveLength(1)
 })
 
 it('只有一圈时不显示折叠入口，保留普通巡场的到访和材料目标', async () => {

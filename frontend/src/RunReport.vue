@@ -3,6 +3,7 @@ import { computed } from 'vue'
 import { NTag } from 'naive-ui'
 import { apiPath, statusLabels, timeLabel, type RunEvent } from './api'
 import { collectCombatReports, durationLabel, giftReceipts } from './runPresentation'
+import ReportDetails from './ReportDetails.vue'
 const props=withDefaults(defineProps<{runId:string;result:Record<string,any>;events?:RunEvent[]}>(),{events:()=>[]})
 const stamina=computed(()=>props.result.steps?.find((item:any)=>item.step==='stamina')?.details||(props.result.details?.plan?props.result.details:props.result))
 const claimReports=computed(()=>{
@@ -23,13 +24,23 @@ const patrolReports=computed(()=>{
   return reports.map((step:any) => {
     const d=step.details
     const selected = [...new Set<string>([...(d.material_filter || []), ...Object.keys(d.material_targets || {})])]
-    const names = selected.length ? selected : Object.keys(d.materials || {})
-    const rounds = (d.rounds || []).map((round:any, index:number) => ({
-      ...round, number:index + 1, visited:round.visited || round.visited_legs || [],
-      unread:unreadMaterials(round.unread),
-    }))
-    return {...step, police:step.step==='overworld_v2' || d.total_legs!=null,
-      roundGroups:[rounds.slice(-1), rounds.slice(0,-1).reverse()].filter(group => group.length),
+    const names = selected.length ? selected : Object.keys({...d.materials, ...d.run_materials})
+    const police = step.step==='overworld_v2' || d.total_legs!=null
+    const rounds = (d.rounds || []).map((round:any, index:number) => {
+      const visited = round.visited || round.visited_legs || []
+      const total = round.total_points ?? round.total_legs ?? d.total_points ?? d.total_legs
+      return {...round, visited, number:index+1, unread:unreadMaterials(round.unread),
+        title:`第 ${index+1} 圈 · 已巡 ${visited.length} / ${total} ${police?'段':'点'}`}
+    }).reverse()
+    const latest = d.stop_reason==='already_done' ? null : rounds[0]
+    const received = Object.entries(d.run_materials || {}).map(([name,count])=>`${name} × ${count}`)
+    const pending = latest?.unread || []
+    const completed = rounds.filter((round:any)=>round.finished).length
+    return {...step, police, latest,
+      dayLabel:police ? `游戏日记录 · 已完成 ${completed} 圈` : undefined,
+      roundGroups:police ? [rounds] : [rounds.slice(0,1), rounds.slice(1)].filter(group=>group.length),
+      received:received.length>3 ? `${received.length} 种材料` : received.join('、'),
+      pending:pending.length>3 ? `${pending.length} 种` : pending.join('、'),
       displayMaterials:names.map(name=>({name, quantity:d.materials?.[name] ?? 0}))}
   })
 })
@@ -48,19 +59,34 @@ const availabilityReports=computed(()=>{
 const planLabels:Record<string,string>={cultivation:'游戏内培养计划',cultivation_console:'培养推荐空幕',weekday:'星期安排',default:'默认副本',weekly:'日常周本优先'}
 const combatReports=computed(()=>collectCombatReports(props.result,props.events))
 const categories:Record<string,string>={character_exp:'角色经验',arc_exp:'弧盘经验',coins:'甲硬币',ability:'异能升级材料',arc:'弧盘突破材料',console:'空幕',weekly:'异象巡礼',hunter:'异象追猎'}
-const evidence=computed(()=>{
+const evidenceGroups=computed(()=>{
   const shown=new Set((props.result.steps || []).flatMap((step:any)=>
     (step.details?.reward_trace || []).map((shot:any)=>shot.file)))
-  return Object.fromEntries(Object.entries({...props.result.input_evidence,...props.result.evidence} as Record<string,string>)
-    .filter(([,file])=>!shown.has(file)))
+  const general:Record<string,string> = {}
+  const police:Record<string,string> = {}
+  for (const [stage,file] of Object.entries({...props.result.input_evidence,...props.result.evidence} as Record<string,string>)) {
+    if (shown.has(file)) continue
+    const group = /^(police_|overworld_v2_)/.test(stage) ? police : general
+    group[stage] = file
+  }
+  return [general,police].filter(files=>Object.keys(files).length).map(files=>({
+    files, label:files===police ? `警车现场截图（${Object.keys(files).length} 张）` : undefined,
+  }))
 })
 const stages:Record<string,string>={before:'输入前',menu:'菜单展开',restored:'菜单收起',moved:'移动后',camera:'视角输入后',coffee_report:'收菜结果',mail_reward:'邮件奖励',activity_rewards:'活跃度奖励',battle_pass_tasks:'环期任务',battle_pass_free:'免费环期奖励',weekly_allowance:'本周领奖次数',cultivation_plan:'培养计划',game_task_failed:'停止时的游戏画面',last_game_frame:'停止时的最后画面',furniture_empty:'家具领取次数',furniture_reward:'家具奖励',
+  police_parking:'取车地点',police_one_star:'触发通缉',police_lock:'锁定警车',police_boarded:'进入驾驶位',police_moving:'起步',
+  police_doorstep:'演训场门口',police_doorstep_map:'门口定位',police_patrol_end:'中央停车位',police_patrol_end_map:'终点定位',
+  police_final_hold:'终点停留',police_zero_star:'消星返回',police_drive_failure:'驾驶中断',police_failure:'失败现场',
   mammon_record:'玛门本期夺金记录',mammon_payment:'玛门方斯奖励',mammon_spawn:'贪世宝库入口',
   mammon_arena:'玛门战斗',mammon_cleared:'玛门挑战结果',gifts_result:'赠礼剩余次数',gift_rare_prompt:'稀有礼物确认框'}
 const stepNames:Record<string,string>={mail:'邮件',coffee:'咖啡与收菜',furniture:'家具收益',courier:'物流派遣',pearls:'珍珠贝',auction:'即刻落槌竞价',fountain:'许愿池',gifts:'好感赠礼',activity_rewards:'活跃度奖励',bagel:'呗果日常',stamina:'清体力',weekly:'异象巡礼',witch:'魔女之家',heist:'粉爪大劫案',overworld:'废弃演训场',overworld_v2:'锄大地 v2（警车版）',city_vitality:'店长特供'}
 function evidenceLabel(stage:string|number){
   const key=String(stage)
   if(stages[key])return stages[key]
+  if(key.startsWith('police_')){
+    const phase = key.replace(/_\d{10,}/, '')
+    return stages[phase] || (phase.startsWith('police_drive_row_') ? '驾驶提示' : '巡场画面')
+  }
   if(key.startsWith('domain_reward_'))return '副本领奖 '+key.slice(14)
   if(key.startsWith('weekly_reward_'))return '周本领奖 '+key.slice(14)
   const recoveryMatch=key.match(/^([a-z0-9_]+)_recovery_failed(?:_(\d+))?$/)
@@ -114,33 +140,67 @@ const rewardStages: Record<string,string> = {start:'开始寻找', search:'转�
     </div>
   </section>
   <p v-else-if="result.status==='failed' && result.message">{{ result.message }}</p>
-  <section v-for="(step,index) in patrolReports" :key="'patrol-'+index" class="plan-report">
-    <h3>{{step.details.route}} · {{step.details.game_day}}</h3>
-    <p v-if="step.details.party_selection">第 {{step.details.party_selection.team_slot}} 队 · 操控 {{step.details.party_selection.slot}} 号{{step.details.party_selection.name}} · {{step.details.party_selection.canhong_slot ? '残虹在 '+step.details.party_selection.canhong_slot+' 号位' : step.details.party_selection.roster_complete ? '队内无残虹' : '未读到残虹'}} · {{step.details.party_selection.stealth ? '隐身取车' : '直接取车'}}</p>
-    <p>{{patrolReasons[step.details.stop_reason] || step.message}}<span v-if="step.police"> · 本次已巡 {{step.details.run_visited_legs?.length ?? 0}} / {{step.details.total_legs}} 段</span><span v-else> · 本次确认 {{step.details.run_battles ?? step.details.battles}} 场战斗</span><span v-if="step.elapsed_seconds != null"> · 本次用时 {{durationLabel(step.elapsed_seconds)}}</span></p>
-    <p v-if="step.details.run_visited?.length">本次到访　{{step.details.run_visited.join(' → ')}}</p>
-    <component v-for="(group, groupIndex) in step.roundGroups" :key="groupIndex"
-               :is="groupIndex ? 'details' : 'div'" class="patrol-rounds">
-      <summary v-if="groupIndex">本游戏日此前 {{group.length}} 圈</summary>
-      <div v-for="round in group" :key="round.number">
-        <b>第 {{round.number}} 圈 · 已巡 {{round.visited.length}} / {{round.total_points ?? step.details.total_points ?? step.details.total_legs}} {{step.police?'段':'点'}}</b>
-        <p v-if="round.visited.length">{{round.visited.join(' → ')}}</p>
-        <p v-if="round.minimap_fixes || round.world_map_fixes">场内定位　小地图 {{round.minimap_fixes}} 次 · 大地图 {{round.world_map_fixes}} 次</p>
-        <p v-if="round.point_battles"><span v-for="(count,point) in round.point_battles" :key="point">{{point}} {{encounterCount(round,String(point),Number(count))}}　</span></p>
-        <p v-if="round.unread.length">数量待核对　{{round.unread.join('、')}}</p>
-        <details v-if="round.receipts?.length"><summary>逐条拾取记录（{{round.receipts.length}}）</summary>
-          <p v-for="(pickup,i) in round.receipts" :key="i">{{pickup.point || (pickup.completed_legs!=null ? '完成 '+pickup.completed_legs+' 段后' : '')}}　{{pickup.name}} × {{pickup.quantity}}
-            <a v-if="pickup.evidence && pickup.run_id && pickup.run_id!=='inspection'" :href="apiPath('/runs/'+encodeURIComponent(pickup.run_id)+'/artifact?name='+encodeURIComponent(pickup.evidence))" target="_blank" rel="noopener">提示画面</a>
-          </p>
-        </details>
-        <p v-for="(target,name) in step.details.material_targets" :key="name">{{name}} 本轮 {{round.materials?.[name]??0}} / {{target}}</p>
+  <section v-for="(step,index) in patrolReports" :key="runId+'-patrol-'+index" class="plan-report">
+    <template v-if="step.police">
+      <template v-if="!step.step">
+        <h3>{{step.details.route}} · {{step.details.game_day}}</h3>
+        <p v-if="result.status!=='failed'">{{step.message || patrolReasons[step.details.stop_reason]}}</p>
+        <small v-if="step.elapsed_seconds!=null">用时 {{durationLabel(step.elapsed_seconds)}}</small>
+      </template>
+      <div v-if="step.details.stop_reason!=='already_done'" class="patrol-summary">
+        <b v-if="step.latest">警车巡场 · 第 {{step.latest.number}} 圈</b>
+        <span v-if="step.details.run_visited_legs">本次已巡 {{step.details.run_visited_legs.length}} / {{step.details.total_legs}} 段</span>
+        <span v-else-if="step.latest">已巡 {{step.latest.visited.length}} / {{step.details.total_legs}} 段</span>
+        <span v-if="step.received">本次实收 {{step.received}}</span>
+        <span v-else-if="step.details.run_materials">无新增拾取记录</span>
+        <span v-if="step.pending">本圈数量待核对 {{step.pending}}</span>
       </div>
-    </component>
-    <div v-if="step.displayMaterials.length" class="report-table"><table>
-      <thead><tr><th>材料</th><th>本次实收</th><th>本游戏日累计</th></tr></thead>
-      <tbody><tr v-for="item in step.displayMaterials" :key="item.name"><td>{{item.name}}</td><td>{{step.details.run_materials?.[item.name]??0}}</td><td>{{item.quantity}}</td></tr></tbody>
-    </table></div>
-    <p v-else>尚无已确认数量的材料。</p>
+      <ReportDetails v-if="step.details.run_visited_legs?.length || step.details.party_selection" label="本次巡场详情" class="patrol-rounds">
+        <p v-if="step.details.party_selection">
+          第 {{step.details.party_selection.team_slot}} 队 · 操控 {{step.details.party_selection.slot}} 号{{step.details.party_selection.name}}
+          <template v-if="step.details.party_selection.canhong_slot !== step.details.party_selection.slot">
+            · {{step.details.party_selection.canhong_slot ? '残虹在 '+step.details.party_selection.canhong_slot+' 号位' : step.details.party_selection.roster_complete ? '队内无残虹' : '未读到残虹'}}
+          </template>
+          · {{step.details.party_selection.stealth ? '隐身取车' : '直接取车'}}
+        </p>
+        <ol v-if="step.details.run_visited_legs?.length" class="patrol-route">
+          <li v-for="(leg,i) in step.details.run_visited_legs" :key="i">{{leg.replace('->',' → ')}}</li>
+        </ol>
+      </ReportDetails>
+    </template>
+    <template v-else>
+      <h3>{{step.details.route}} · {{step.details.game_day}}</h3>
+      <p>{{patrolReasons[step.details.stop_reason] || step.message}} · 本次确认 {{step.details.run_battles ?? step.details.battles}} 场战斗<span v-if="step.elapsed_seconds != null"> · 本次用时 {{durationLabel(step.elapsed_seconds)}}</span></p>
+      <p v-if="step.details.run_visited?.length">本次到访　{{step.details.run_visited.join(' → ')}}</p>
+    </template>
+    <ReportDetails v-if="!step.police || step.details.rounds?.length || step.displayMaterials.length" :label="step.dayLabel" class="patrol-day">
+      <p v-if="step.police">{{step.details.route}} · {{step.details.game_day}}</p>
+      <ReportDetails v-for="(group, groupIndex) in step.roundGroups" :key="groupIndex" class="patrol-rounds"
+                     :label="groupIndex ? '本游戏日此前 '+group.length+' 圈' : undefined">
+        <ReportDetails v-for="round in group" :key="round.number" class="patrol-round"
+                       :label="step.police ? round.title + (round.finished ? ' · 已完成' : ' · 未完成') : undefined">
+          <b v-if="!step.police">{{round.title}}</b>
+          <ol v-if="step.police && round.visited.length" class="patrol-route">
+            <li v-for="(leg,i) in round.visited" :key="i">{{leg.replace('->',' → ')}}</li>
+          </ol>
+          <p v-else-if="round.visited.length">{{round.visited.join(' → ')}}</p>
+          <p v-if="round.minimap_fixes || round.world_map_fixes">场内定位　小地图 {{round.minimap_fixes}} 次 · 大地图 {{round.world_map_fixes}} 次</p>
+          <p v-if="round.point_battles"><span v-for="(count,point) in round.point_battles" :key="point">{{point}} {{encounterCount(round,String(point),Number(count))}}　</span></p>
+          <p v-if="round.unread.length">数量待核对　{{round.unread.join('、')}}</p>
+          <ReportDetails v-if="round.receipts?.length" :label="'逐条拾取记录（'+round.receipts.length+'）'">
+            <p v-for="(pickup,i) in round.receipts" :key="i">{{pickup.point || (pickup.completed_legs!=null ? '完成 '+pickup.completed_legs+' 段后' : '')}}　{{pickup.name}} × {{pickup.quantity}}
+              <a v-if="pickup.evidence && pickup.run_id && pickup.run_id!=='inspection'" :href="artifact(pickup.evidence,pickup.run_id)" target="_blank" rel="noopener">提示画面</a>
+            </p>
+          </ReportDetails>
+          <p v-for="(target,name) in step.details.material_targets" :key="name">{{name}} 本轮 {{round.materials?.[name]??0}} / {{target}}</p>
+        </ReportDetails>
+      </ReportDetails>
+      <div v-if="step.displayMaterials.length" class="report-table"><table>
+        <thead><tr><th>材料</th><th>本次实收</th><th>本游戏日累计</th></tr></thead>
+        <tbody><tr v-for="item in step.displayMaterials" :key="item.name"><td>{{item.name}}</td><td>{{step.details.run_materials?.[item.name]??0}}</td><td>{{item.quantity}}</td></tr></tbody>
+      </table></div>
+      <p v-else-if="!step.police">尚无已确认数量的材料。</p>
+    </ReportDetails>
   </section>
   <section v-if="stamina.plan" class="plan-report">
     <h3>本次体力安排</h3><p>{{stamina.plan.explanation}}</p>
@@ -181,18 +241,30 @@ const rewardStages: Record<string,string> = {start:'开始寻找', search:'转�
     </details>
     <p v-if="report.combat.hud_artifact"><a :href="artifact(report.combat.hud_artifact)" target="_blank" rel="noopener">查看停止时的战斗区域</a></p>
   </section>
-    <div v-if="Object.keys(evidence).length" class="evidence-grid"><a v-for="(file,stage) in evidence" :key="stage" :href="artifact(file)" target="_blank" rel="noopener"><span>{{evidenceLabel(stage)}}</span><img :src="artifact(file)" alt="游戏任务结果画面" loading="lazy"/></a></div>
+  <ReportDetails v-for="group in evidenceGroups" :key="runId+(group.label || 'images')" :label="group.label" class="report-images">
+    <div class="evidence-grid">
+      <a v-for="(file,stage) in group.files" :key="stage" :href="artifact(file)" :title="file" target="_blank" rel="noopener">
+        <span>{{evidenceLabel(stage)}}</span><img :src="artifact(file)" alt="游戏任务结果画面" loading="lazy"/>
+      </a>
+    </div>
+  </ReportDetails>
   <a v-if="result.artifact" :href="artifact(result.artifact)" target="_blank" rel="noopener">查看失败时的游戏画面 →</a>
-  <details v-if="Object.keys(result).length" class="raw-result"><summary>完整结果数据</summary><pre>{{JSON.stringify(result,null,2)}}</pre></details>
+  <ReportDetails v-if="Object.keys(result).length" :key="runId" class="raw-result" label="完整结果数据"><pre>{{JSON.stringify(result,null,2)}}</pre></ReportDetails>
 </template>
 <style scoped>
-.patrol-rounds summary { cursor:pointer; color:var(--accent); }
-.patrol-rounds > div { margin:12px 0; overflow-wrap:anywhere; }
+.patrol-summary { display:flex; flex-wrap:wrap; gap:4px 16px; align-items:baseline; margin-bottom:8px; overflow-wrap:anywhere; }
+.patrol-summary b { color:var(--text); }
+.patrol-summary span,.patrol-rounds,.patrol-day,details.report-images { color:var(--text-secondary); font-size:14px; }
+.patrol-rounds,.patrol-day,details.report-images { line-height:1.9; overflow-wrap:anywhere; }
+.patrol-round { margin:6px 0; }
+details.patrol-round { padding-left:14px; }
+.patrol-route { padding-left:2em; margin:6px 0; }
+.patrol-route li::marker { color:var(--muted); }
 .gift-receipts,.step-meta { display:flex; gap:5px 12px; flex-wrap:wrap; line-height:1.65; overflow-wrap:anywhere; }
 .gift-receipts { list-style:none; padding:0; margin:0 0 10px; gap:6px; }
 .gift-receipts li { background:var(--surface-muted); border:1px solid var(--border); padding:2px 8px; border-radius:6px; font-size:12px; }
 .step-outcome p { line-height:1.7; overflow-wrap:anywhere; }
-.step-report,.plan-report{margin-top:20px}.step-outcome{padding:14px 0;border-bottom:1px solid var(--border)}.step-outcome>div{display:flex;justify-content:space-between;gap:14px}.step-outcome p{margin:7px 0}.step-outcome small,.plan-report small{color:var(--muted)}.step-shot-links{display:flex;flex-wrap:wrap;gap:12px;margin-top:6px;font-size:12.5px}.step-shot-links a{color:var(--accent);text-decoration:none}.step-shot-links a:hover{text-decoration:underline}.evidence-grid{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:16px;margin:20px 0}.evidence-grid a{color:var(--text-secondary);text-decoration:none}.evidence-grid img{display:block;width:100%;border-radius:8px;margin-top:7px}.report-table{overflow:auto;margin:12px 0}.report-table table{width:100%;border-collapse:collapse}.report-table th,.report-table td{text-align:left;padding:10px;border-bottom:1px solid var(--border)}.raw-result{margin-top:20px}.raw-result summary{cursor:pointer;color:var(--muted)}.raw-result pre{max-height:400px;overflow:auto;font-size:12px;background:var(--code-bg);color:var(--text-secondary);border:1px solid var(--border);padding:14px;border-radius:8px}
+.step-report,.plan-report{margin-top:20px}.step-outcome{padding:14px 0;border-bottom:1px solid var(--border)}.step-outcome>div:first-child{display:flex;justify-content:space-between;gap:14px}.step-outcome p{margin:7px 0}.step-outcome small,.plan-report small{color:var(--muted)}.step-shot-links{display:flex;flex-wrap:wrap;gap:12px;margin-top:6px;font-size:12.5px}.step-shot-links a{color:var(--accent);text-decoration:none}.step-shot-links a:hover{text-decoration:underline}.evidence-grid{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:16px;margin:20px 0}.evidence-grid a{color:var(--text-secondary);text-decoration:none}.evidence-grid img{display:block;width:100%;border-radius:8px;margin-top:7px}.report-table{overflow:auto;margin:12px 0}.report-table table{width:100%;border-collapse:collapse}.report-table th,.report-table td{text-align:left;padding:10px;border-bottom:1px solid var(--border)}.raw-result{margin-top:20px}.raw-result :deep(summary){cursor:pointer;color:var(--muted)}.raw-result pre{max-height:400px;overflow:auto;font-size:12px;background:var(--code-bg);color:var(--text-secondary);border:1px solid var(--border);padding:14px;border-radius:8px}
 @media(max-width:600px){.evidence-grid{grid-template-columns:1fr}}
 </style>
 
