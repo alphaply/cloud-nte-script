@@ -1180,6 +1180,8 @@ async def drive_leg(car, leg, following, first, final, retries):
                     reason = "第 5 段北路折返受阻，停车复核未能接回土路"
                 elif northwest_stop:
                     reason = "西北支路倒车受阻，停车地图复核仍未到示范停点"
+                elif east_stop and blocked:
+                    reason = f"东北角倒车仍受阻，停车地图距示范停点 {distance(point, target):.3f}"
                 await fail_parked_leg(car, leg, index, reason)
             recoveries += 1
             if (west_fence and index in (1, 2) and .422 <= point[0] <= .438
@@ -1213,15 +1215,21 @@ async def drive_leg(car, leg, following, first, final, retries):
                 lane = BAY_LANES[target]
                 start = car.position
                 while True:
-                    # Pull straight off the obstacle first. A single turn
-                    # towards the open mouth is enough to change the line.
                     aim = car.heading
-                    if recoveries == 2:
+                    along, lateral, _, _ = _bridge_line(car.position, aim, lane.stop, lane.mouth)
+                    # On the right shoulder a straight pull put the rear wheel
+                    # back on the rock. Swing north, alternating with a straight
+                    # pull if pinned. Leave the opposite wall and first reverse alone.
+                    if east_stop and lateral > 0. and along > 2 * REVERSE_STOP_RADIUS:
+                        if recoveries % 2:
+                            aim += min(29., max(0., angle_diff_deg(0., aim)))
+                    elif recoveries == 2:
                         turn = angle_diff_deg(bearing_deg(car.position, lane.mouth), aim)
                         aim += max(-30., min(30., turn))
                     await pull_forward_from_reverse(car, aim, travel=.022, seconds=5.)
                     moved = distance(start, car.position)
-                    game.ctx.log(f"倒车受阻，前移实测 {moved:.3f}，尝试 {recoveries}/{retries}")
+                    outcome = "已腾位，重新倒车" if moved >= .010 else "腾位不足"
+                    game.ctx.log(f"倒车受阻，前移目标 {aim:.0f}°，实测 {moved:.3f}，{outcome} {recoveries}/{retries}")
                     if moved >= .010:
                         break
                     if recoveries >= retries:

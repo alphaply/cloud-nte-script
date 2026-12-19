@@ -675,6 +675,63 @@ async def test_northeast_reverses_toward_dirt_before_picking_up_speed(monkeypatc
     assert 238. < aim < 270.  # Rear travels east and north, away from the brick wall.
 
 
+@pytest.mark.parametrize(("blocked", "clear", "attempts"), [
+    (((.619, .430), 326.), ((.617, .402), 358.), 1),
+    (((.619, .432), 293.), ((.613, .399), 348.), 3),
+    (((.620, .430), 287.), ((.613, .404), 333.), 3),
+    (((.617, .432), 295.), None, 5), (None, None, 0),
+])
+async def test_northeast_rock_changes_the_reverse_line_only_after_a_parked_fix(monkeypatch, blocked, clear, attempts):
+    leg = routes.build_demo_route()[13]
+    held = set()
+    ctl = SimpleNamespace(held=held, key_down=AsyncMock(side_effect=held.add), key_up=AsyncMock(side_effect=held.remove),
+                          release=AsyncMock(side_effect=held.clear))
+    game = SimpleNamespace(ctx=SimpleNamespace(log=Mock()), browser=SimpleNamespace(input=ctl),
+                           patrol_map_relocalizations=0, camp_waits=[], last_parked_world_map=(0, None, "map"),
+                           capture_evidence=AsyncMock(return_value="scene"))
+    # Almost identical pivots in 0aeeb59d and f5ea56d4. The former reversed in one go.
+    car = camp_drive.CampCar(game, None, (.607, .426), 309.)
+    elapsed = 0.
+    pulls = []
+
+    async def measure(*, reverse=False):
+        nonlocal elapsed
+        if reverse and "s" in held:
+            if len(pulls) == attempts and (clear or not blocked):
+                car.position, car.heading = (.6576, .4538), 286.5
+            else:
+                car.position, car.heading = blocked if len(pulls) < attempts else ((.613, .429), 278.)
+                elapsed += 4.
+        elif not reverse:
+            pulls.append(held.copy())
+            if not clear:
+                # f5ea56d4 moved well clear, then reversed back onto the rock.
+                car.position, car.heading = (.594, .422), 290.
+            elif len(pulls) == attempts:
+                car.position, car.heading = clear
+            else:
+                elapsed += 5.  # Still pinned. Recheck the map before moving again.
+        return "zero"
+
+    car.measure = measure
+    monkeypatch.setattr(camp_drive, "time", SimpleNamespace(monotonic=lambda: elapsed, time=lambda: 0., time_ns=lambda: 1))
+    monkeypatch.setattr(camp_drive.asyncio, "sleep", AsyncMock())
+    monkeypatch.setattr(camp_drive, "_brake_to_rest", AsyncMock(return_value=np.zeros((1080, 1920, 3), np.uint8)))
+    monkeypatch.setattr(camp_drive, "vehicle_map_fix", AsyncMock(side_effect=lambda _: (car.position, car.heading)))
+    run = camp_drive.drive_leg(car, leg, (), len(leg.points)-1, False, 5)
+    if blocked and not clear:
+        with pytest.raises(camp_drive.TaskError, match="东北角倒车仍受阻，停车地图距示范停点 0.051"):
+            await run
+        assert not game.camp_waits
+    else:
+        result = await run
+        assert result.completed and result.stuck_recoveries == attempts
+        assert game.camp_waits[0]["map_pose"]["position"] == (.6576, .4538)
+    assert ctl.key_down.await_args_list[0].args == ("s",)
+    assert pulls == [{"d", "w"} if i % 2 == 0 else {"w"} for i in range(attempts)]
+    assert not held
+
+
 @pytest.mark.parametrize("escapes", [False, True])
 async def test_stalled_reverse_at_yellow_wall_uses_physical_moves_for_each_retry(monkeypatch, escapes):
     leg = routes.build_demo_route()[13]
