@@ -73,6 +73,53 @@ def test_west_inner_low_entrance_stays_west_of_the_six_eight_rock():
         assert target[0] < point[0]
 
 
+@pytest.mark.parametrize("point", [(.259273324, .438230324)])
+def test_parked_map_jump_rejoins_only_the_recent_road_window(point):
+    leg = routes.build_demo_route()[6]
+    # NAS4-8f read this stopped pose after the live frame was still near .288,.394.
+    assert camp_drive.recent_route_rejoin_index(point, leg.points, 7, 7) == 5
+
+    # The successful NAS4-5f pose is already on the current segment, so the
+    # recovery branch is not entered. A genuinely distant pose remains rejected.
+    assert camp_drive.recent_route_rejoin_index((.306, .376), leg.points, 7, 7) is None
+    assert camp_drive.recent_route_rejoin_index((.400, .500), leg.points, 7, 7) is None
+
+
+async def test_parked_map_jump_rejoins_before_declaring_the_road_lost(monkeypatch):
+    leg = routes.build_demo_route()[6]
+    game = SimpleNamespace(
+        ctx=SimpleNamespace(log=Mock()),
+        browser=SimpleNamespace(input=SimpleNamespace(held=set(), release=AsyncMock())),
+        last_parked_world_map=(0., (.2959, .3636), "before"),
+    )
+    car = camp_drive.CampCar(game, None, leg.points[6], 14.)
+    calls = 0
+
+    async def measure(*, reverse=False):
+        nonlocal calls
+        assert not reverse
+        calls += 1
+        if calls == 1:
+            return "zero"
+        if calls == 2:
+            car.position = (.259273324, .438230324)
+            return "zero"
+        raise RuntimeError("rejoined")
+
+    car.measure = measure
+    async def parked_stop(*_args, **_kwargs):
+        game.last_parked_world_map = (1., (.259273324, .438230324), "jumped")
+        car.position = (.259273324, .438230324)
+
+    car.wait_at_stop = parked_stop
+    car.relocalize = AsyncMock()
+    monkeypatch.setattr(camp_drive.asyncio, "sleep", AsyncMock())
+    with pytest.raises(RuntimeError, match="rejoined"):
+        await camp_drive.drive_leg(car, leg, (), 6, False, 5)
+    assert car.waypoint == (leg, 5)
+    car.relocalize.assert_awaited_once()
+
+
 def test_north_loop_reacquires_a_real_turn_without_following_one_bad_arrow():
     car = camp_drive.CampCar(None, None, (.40,.219), 287.)
     car.observe_heading(43., .15, 10.)

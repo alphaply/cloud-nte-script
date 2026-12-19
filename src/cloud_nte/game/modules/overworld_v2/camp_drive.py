@@ -729,6 +729,36 @@ async def rejoin_route_axis_after_map_fix(car, leg, axis_radius):
     return True
 
 
+def recent_route_rejoin_index(point, waypoints, index, resume_floor, *, max_deviation=.055):
+    """Return a nearby route waypoint after a stopped map moved behind a handoff.
+
+    A parking-map fix can land on the last two road segments even though the
+    live minimap had already crossed the stop. Only a short route window is
+    considered, and the current target must already be outside its own lane.
+    This keeps a genuine off-road pose from being hidden by a broad reroute.
+    """
+    if index <= 0 or resume_floor > index or index >= len(waypoints):
+        return None
+    current = segment_progress(point, waypoints[index - 1], waypoints[index])
+    if current["deviation"] <= .075:
+        return None
+    # Include the two segments immediately before the last confirmed stop.
+    # When the map moved behind that stop, allow the next waypoint after the
+    # nearest segment. Earlier confirmed stops remain the lower bound.
+    start = max(0, min(index - 1, resume_floor - 3))
+    local = waypoints[start:index + 1]
+    if len(local) < 2:
+        return None
+    progress = path_progress(point, local)
+    if progress["deviation"] > max_deviation:
+        return None
+    candidate = start + progress["segment_index"] + 1
+    lower_bound = resume_floor if resume_floor < index else start + 1
+    if lower_bound <= candidate < index:
+        return candidate
+    return None
+
+
 async def return_to_northeast_runup(car):
     # Rejoin the exit lane before reversing. At x=.633 the car was still
     # facing 233 degrees, so immediately backing up sent it into the wall.
@@ -778,6 +808,7 @@ async def drive_leg(car, leg, following, first, final, retries):
     last_deck_point = None
     bridge_corrections = 0
     handoff_fix_used = False
+    parked_map_handoff = None
     active_since = last_progress = last_log = time.monotonic()
     progress_at = car.position
     while index < len(leg.points):
@@ -1032,6 +1063,7 @@ async def drive_leg(car, leg, following, first, final, retries):
                     game.ctx.log(f"东北斜桥入口低速调整后重新核对停点 {recoveries}/{retries}")
                     await adjust_on_bridge(car, adjustment, entrance=True)
             elif wait:
+                parked_map_before = getattr(game, "last_parked_world_map", None)
                 may_correct = recoveries < retries and (east_stop or not reverse_corrected)
                 try:
                     parked = await car.wait_at_stop(leg, index, allow_reverse_correction=may_correct)
@@ -1058,6 +1090,12 @@ async def drive_leg(car, leg, following, first, final, retries):
                     progress_at = car.position
                     active_since = last_progress = time.monotonic()
                     continue
+                parked_map_after = getattr(game, "last_parked_world_map", None)
+                before_at = parked_map_before[0] if parked_map_before else -math.inf
+                if parked_map_after and parked_map_after[0] > before_at:
+                    # The next segment may use the bounded parked-map
+                    # rejoin, never a live movement estimate.
+                    parked_map_handoff = index
             elif central_parking:
                 await car.relocalize()
                 parking_checks += 1
@@ -1087,7 +1125,8 @@ async def drive_leg(car, leg, following, first, final, retries):
         if car.speed > 0. and distance(progress_at, point) >= .009:
             progress_at, last_progress = point, now
         deviation = segment_progress(point, points[index-1], target)["deviation"]
-        blocked = now - last_progress > 3.8
+        parked_map_recheck = parked_map_handoff == index - 1 and deviation > .075
+        blocked = now - last_progress > 3.8 or parked_map_recheck
         check_apron = (south_climb and not ramp_runup_used and recoveries < retries
                        and south_ramp_runup_pose(point, car.heading))
         if not northeast_deck and (check_apron or blocked or deviation > .075 or now - active_since > 14.):
@@ -1145,14 +1184,16 @@ async def drive_leg(car, leg, following, first, final, retries):
                 progress_at = point
                 active_since = last_progress = time.monotonic()
                 continue
-            if outside and leg.terrain == "road" and not backing and resume_floor < index and not (north_return and blocked):
-                # The stopped map outranks accumulated motion. Only retrace the
-                # current road, after its last confirmed stop or bridge marker.
-                previous = path_progress(point, leg.points[resume_floor-1:index+1])
-                earlier = resume_floor + previous["segment_index"]
-                if earlier < index and previous["deviation"] <= .055:
+            if (outside and leg.terrain == "road" and not backing and blocked
+                    and parked_map_handoff == index - 1 and not (north_return and blocked)):
+                # A stopped map can move behind the most recent handoff. Only
+                # rejoin a short, measured road window after that parked-map
+                # recheck, never an arbitrary map point or a stale frame.
+                earlier = recent_route_rejoin_index(point, leg.points, index, resume_floor)
+                if earlier is not None:
                     index, target, outside, blocked = earlier, points[earlier], False, False
-                    game.ctx.log(f"营内实测车位接回第 {leg.index} 段折点 {index}")
+                    parked_map_handoff = None
+                    game.ctx.log(f"营内停车地图回到近端路段，接回第 {leg.index} 段折点 {index}")
             ramp_runup = (blocked and retries > 0 and not ramp_runup_used and target == CAMP_RAMP_CREST
                           and .448 <= point[0] <= .470 and .560 <= point[1] <= .590)
             ramp_barrel = (ramp and blocked and index in (4, 5, 6) and .446 <= point[0] <= .465
