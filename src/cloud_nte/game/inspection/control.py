@@ -25,6 +25,8 @@ class InspectionControl:
         self.on_take = lambda: None
         self.recorder = None
         self.recording = False
+        self.agent_provider = None
+        self.agent_request = None
 
     def start_step(self, coroutine, label):
         if self.active or self.returned or self.task is not None:
@@ -36,6 +38,7 @@ class InspectionControl:
 
     async def interrupt(self):
         self.running = False
+        self.agent_request = None
         task = self.task
         if task and not task.done():
             task.cancel()
@@ -117,13 +120,33 @@ class InspectionControl:
             if kind == "status":
                 if self.active and event.get("id") == self.generation:
                     self.heartbeat = time.monotonic()
-                return {"ready": self.ready and not self.returned, "active": self.active,
+                state = {"ready": self.ready and not self.returned, "active": self.active,
                         "running": self.running or self.task is not None, "step": self.index,
                         "label": self.label, "message": self.message, "recording": self.recording}
-            if kind == "schedule":
+                if self.agent_provider:
+                    state["agent"] = {**self.agent_provider.public(),
+                                      "running": self.agent_request is not None}
+                return state
+            if kind == "agent_stop" and self.agent_request:
+                await self.interrupt()
+                self.message = "Agent 已停止，请核对现场"
+                return True
+            if kind in {"schedule", "agent_start"}:
                 if not self.ready or self.active or self.returned or self.running or self.task:
                     raise ValueError("请先交还控制并等当前步骤结束")
-                self.schedule(event)
+                if kind == "agent_start":
+                    if not self.agent_provider:
+                        raise ValueError("请使用 --agent 启动本机控制窗口")
+                    from cloud_nte.game.agent.model import Request
+
+                    try:
+                        self.agent_request = Request.model_validate(event.get("request"))
+                    except ValueError:
+                        raise ValueError("请填写 1 至 300 字的目标和 1 至 30 步的上限") from None
+                    self.running = True
+                    self.message = "正在准备 Agent"
+                else:
+                    self.schedule(event)
                 return True
             if kind == "quit" and (self.ready or self.active):
                 self.quit_requested = True

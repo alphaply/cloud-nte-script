@@ -164,6 +164,9 @@ async def checklist_stamina(game, config):
                 message += f"；培养缺口目标暂不可刷：{reasons}"
         elif stop_reason == "cultivation_console_unreadable":
             message += "；未读到培养计划推荐空幕"
+        for item in weekly_skipped:
+            if item.get("observed_text") == "追踪" and item["reason"] not in message:
+                message += f"。{item['reason']}"
         if config.auto_weekly_first:
             source, explanation = "auto_weekly_first", "周本优先，剩余体力刷随机界域"
         elif config.prefer_game_cultivation:

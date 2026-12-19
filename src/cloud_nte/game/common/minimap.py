@@ -43,7 +43,10 @@ MINIMAP_ROI = minimap_norm_roi()
 MINIMAP_RIGHT = MINIMAP_ROI[0] + MINIMAP_ROI[2]
 MINIMAP_BOTTOM = MINIMAP_ROI[1] + MINIMAP_ROI[3]
 WALK_MINIMAP = (*minimap_box(76), 76, 76)
-VEHICLE_MINIMAP = minimap_box(88)
+# The driving arrow rotates around (170, 160), four pixels above the
+# rounded bezel centre. Measured in the original 1920×1080 stream.
+VEHICLE_CENTER = (170, 160)
+VEHICLE_MINIMAP = (VEHICLE_CENTER[0] - 96, VEHICLE_CENTER[1] - 96, 192, 192)
 
 
 def minimap_tile(pixels, box=WALK_MINIMAP):

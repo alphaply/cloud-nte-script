@@ -1562,7 +1562,8 @@ async def _parking_hud_after_map(game):
         zeros = zeros + 1 if band == "zero" else 0
         if zeros == 2:
             return scene, "zero"
-        await asyncio.sleep(.12)
+        # Cover the map fade without slowing the second zero-speed reading.
+        await asyncio.sleep(.24 if band == "unknown" else .12)
     return scene, "unknown"
 
 

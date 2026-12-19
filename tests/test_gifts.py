@@ -423,3 +423,32 @@ async def test_unreadable_affection_is_optional_and_name_needs_only_one_match(mo
     assert await gifts.affection_level(game) is None
     assert await gifts.select_character(game, "早雾") == "早雾"
     assert game.texts.await_count == 6
+
+
+@pytest.mark.parametrize("known", [False, True])
+async def test_gift_transition_requires_exact_title_and_passive_hint(known):
+    game = SimpleNamespace(find=AsyncMock(side_effect=[SimpleNamespace(y=.84), known, None]),
+                           tap=AsyncMock(), wait_text=AsyncMock())
+    if known:
+        await gifts.settle_gift_transition(game)
+        game.tap.assert_awaited_once_with(.36, .84 - .06, settle=.65)
+        game.wait_text.assert_awaited_once()
+    else:
+        with pytest.raises(TaskError, match="未知弹窗"):
+            await gifts.settle_gift_transition(game)
+        game.tap.assert_not_awaited()
+
+
+async def test_gift_unchanged_preserves_screenshot_without_replaying(monkeypatch):
+    before = {"special": False, "daily": 6, "character": 2}
+    monkeypatch.setattr(gifts, "selected_counters", AsyncMock(return_value=before))
+    monkeypatch.setattr(gifts, "time", SimpleNamespace(monotonic=iter([0, 0, 20]).__next__))
+    monkeypatch.setattr(gifts, "asyncio", SimpleNamespace(sleep=AsyncMock()))
+    game = SimpleNamespace(tap=AsyncMock(), wait_text=AsyncMock(), find=AsyncMock(return_value=None),
+                           capture_evidence=AsyncMock(return_value="debit.png"))
+    with pytest.raises(TaskError) as exc:
+        await gifts.give_once(game, GiftTarget(character="浔"), before)
+    assert exc.value.code == "gift_debit_unconfirmed"
+    assert exc.value.details["unchanged"] and exc.value.details["debit_screenshot"] == "debit.png"
+    game.tap.assert_awaited_once()
+    assert game.tap.await_args.kwargs["press_ms"] >= 140

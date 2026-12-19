@@ -617,6 +617,18 @@ def test_pickups_require_a_loot_heading():
     assert pickup_text({**remaining, "texts":["返回伊波恩"]}, continuation=True) is None
 
 
+@pytest.mark.parametrize("notice", [
+    "通缉教学", "按下查看通教学", "查看通", "按下查看", "通缉状态", "部分行为被限制", "按下 查看通缉教学×2",
+])
+def test_pickups_ignore_wanted_banner_next_to_real_materials(notice):
+    texts = ["获得道具", notice, "甲硬币×48", "待核对材料"]
+    boxes = [[[x, y], [x+64, y], [x+64, y+20], [x, y+20]]
+             for x, y in [(3, 10), (65, 65), (65, 100), (65, 140)]]
+    assert pickup_text({"texts": texts, "scores": [.98]*4, "boxes": boxes}) == [
+        ("甲硬币", 48), ("待核对材料", None),
+    ]
+
+
 def test_short_enemy_bar_occlusion_requires_a_new_quiet_interval():
     observer = FieldObserver.__new__(FieldObserver)
     observer.last_hp = {}

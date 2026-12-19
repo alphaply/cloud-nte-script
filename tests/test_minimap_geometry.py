@@ -38,7 +38,7 @@ def test_geometry_preserves_atlas_resolution_and_waypoint_offsets():
     assert x * 1920 <= 45 and (x + w) * 1920 >= 296
     assert y * 1080 <= 38 and (y + h) * 1080 >= 289
     assert field.MINIMAP == (87, 81, 166, 166, 76, 76)
-    assert geometry.VEHICLE_MINIMAP == (74, 68, 192, 192)
+    assert geometry.VEHICLE_MINIMAP == (74, 64, 192, 192)
     pixels = next(rotation_frames())
     assert field.minimap(pixels).shape == (76, 76, 3)
     assert geometry.vehicle_minimap_gray(pixels).shape == (176, 176)

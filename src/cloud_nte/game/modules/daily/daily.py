@@ -51,7 +51,8 @@ async def coffee_pending(game):
 
 async def claim_coffee(game, button, before, *, timeout=30):
     for attempt in range(2):
-        await game.tap(button.x, button.y, settle=0.3)
+        # On the streamed shop page a short tap can only highlight the button.
+        await game.tap(button.x, button.y, hover_settle=0.3, press_ms=150, settle=0.3)
         try:
             feedback = await game.wait_text(
                 ["营收报告", "获得物品"], (0.2, 0.12, 0.6, 0.5), timeout=timeout
@@ -83,7 +84,8 @@ async def coffee(game: VisualGame, config=None, *, reuse_map=False):
     # only while the city and shop name are both present.
     if "一咖舍" not in normalized_text(hit.text):
         hit = await game.wait_text("一咖舍", contains=True)
-    await game.tap(hit.x, min(0.9, hit.y + 0.04), settle=2)
+    # Shift .10 s of the transition wait to the pre-click hover.
+    await game.tap(hit.x, min(0.9, hit.y + 0.04), settle=1.9)
     await game.wait_text("商铺管理", (0, 0, 0.35, 0.15))
     button = await game.wait_text("提取收益", (0.05, 0.75, 0.3, 0.2))
     before = await coffee_pending(game)
@@ -206,7 +208,7 @@ async def read_activity(game: VisualGame) -> int:
             break
         if len(labels) == 1:
             # low_cpu can omit the isolated zero when it resizes the whole header.
-            digits = await game.texts((.196, .188, .055, .064), fresh=False)
+            digits = await game.texts((.190, .190, .060, .062), fresh=False)
             crop_values = [int(s) for hit in digits if hit.score >= .65
                            and (s := normalized_text(hit.text)).isdecimal() and len(s) <= 3
                            and int(s) <= 100 and abs(hit.x-labels[0].x) < .03
@@ -357,8 +359,12 @@ async def activity_rewards(game: VisualGame):
         parts.append(f"活跃度 {activity} 已领取 {'、'.join(map(str, collected))} 档奖励")
     else:
         parts.append(f"活跃度 {activity}（活跃度档位已领）")
-    if bp_claimed:
+    if bp["mission_claims"] and bp["reward_claimed"]:
         parts.append("已领取 F2 环期通行证任务及等级奖励")
+    elif bp["mission_claims"]:
+        parts.append("已领取 F2 环期通行证任务奖励")
+    elif bp["reward_claimed"]:
+        parts.append("已领取 F2 环期通行证等级奖励")
     return complete(
         "，".join(parts),
         activity=activity,

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import math
+from collections import deque
 from dataclasses import dataclass
 
 import cv2
@@ -10,6 +11,35 @@ import numpy as np
 
 from .routes import Point, angle_diff_deg, distance
 from .vision import _scene_template, patrol_speed_kmh
+
+
+def control_lead(speed, period, frame_age, units_per_kmh_second):
+    """Travel during frame latency and the average half-cycle to the next sample."""
+    return min(.008, speed * units_per_kmh_second * (.5 * period + max(0., frame_age)))
+
+
+class ImpactPause:
+    """Coast through a sudden impact instead of pushing under a falling trunk."""
+
+    def __init__(self):
+        self.samples = deque()
+        self.until = 0.
+
+    def coasting(self, now, kmh, *, braking):
+        if braking:
+            self.samples.clear()
+        if now < self.until:
+            return True
+        if braking or kmh is None:
+            return False
+        while self.samples and now - self.samples[0][0] > 1.:
+            self.samples.popleft()
+        if any(speed - kmh >= 15 for _, speed in self.samples):
+            self.samples.clear()
+            self.until = now + 1.2
+            return True
+        self.samples.append((now, kmh))
+        return False
 
 
 def dashboard_kmh(pixels, band: str) -> int | None:
@@ -34,7 +64,8 @@ def dashboard_kmh(pixels, band: str) -> int | None:
     if sorted(values) not in ([1, 2], [0, 1, 2]):
         return None
     speed = sum(value * 10 ** (2 - column) for column, value in values.items())
-    return speed if speed >= 20 else None
+    # Sunlit ground can hide the unit while both lit digits are clear.
+    return speed if speed >= (10 if band == "unknown" else 20) else None
 
 
 @dataclass(frozen=True, slots=True)

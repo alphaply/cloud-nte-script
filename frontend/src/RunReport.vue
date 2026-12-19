@@ -12,6 +12,10 @@ const claimReports=computed(()=>{
   return reports
 })
 const cityReport=computed(()=>props.result.details?.city_rounds?props.result.details:props.result.steps?.find((item:any)=>item.details?.city_rounds)?.details)
+// Saved reports can predate the wanted-banner filter in the pickup reader.
+function unreadMaterials(names: string[] = []) {
+  return [...new Set(names.filter(name => !/通缉教学|查看通|按下查看|通缉状态|部分行为被限制/.test(name.replace(/\s/g, ''))))]
+}
 const patrolReports=computed(()=>{
   const steps=(props.result.steps || []).filter((step:any)=>['overworld','overworld_v2'].includes(step.step) && step.details?.route)
   const reports = steps.length ? steps : ['废弃演训场','废弃演训场（警车版 v2）'].includes(props.result.details?.route)
@@ -20,8 +24,12 @@ const patrolReports=computed(()=>{
     const d=step.details
     const selected = [...new Set<string>([...(d.material_filter || []), ...Object.keys(d.material_targets || {})])]
     const names = selected.length ? selected : Object.keys(d.materials || {})
+    const rounds = (d.rounds || []).map((round:any, index:number) => ({
+      ...round, number:index + 1, visited:round.visited || round.visited_legs || [],
+      unread:unreadMaterials(round.unread),
+    }))
     return {...step, police:step.step==='overworld_v2' || d.total_legs!=null,
-      rounds:(d.rounds||[]).map((round:any)=>({...round,visited:round.visited||round.visited_legs||[]})),
+      roundGroups:[rounds.slice(-1), rounds.slice(0,-1).reverse()].filter(group => group.length),
       displayMaterials:names.map(name=>({name, quantity:d.materials?.[name] ?? 0}))}
   })
 })
@@ -111,19 +119,23 @@ const rewardStages: Record<string,string> = {start:'开始寻找', search:'转�
     <p v-if="step.details.party_selection">第 {{step.details.party_selection.team_slot}} 队 · 操控 {{step.details.party_selection.slot}} 号{{step.details.party_selection.name}} · {{step.details.party_selection.canhong_slot ? '残虹在 '+step.details.party_selection.canhong_slot+' 号位' : step.details.party_selection.roster_complete ? '队内无残虹' : '未读到残虹'}} · {{step.details.party_selection.stealth ? '隐身取车' : '直接取车'}}</p>
     <p>{{patrolReasons[step.details.stop_reason] || step.message}}<span v-if="step.police"> · 本次已巡 {{step.details.run_visited_legs?.length ?? 0}} / {{step.details.total_legs}} 段</span><span v-else> · 本次确认 {{step.details.run_battles ?? step.details.battles}} 场战斗</span><span v-if="step.elapsed_seconds != null"> · 本次用时 {{durationLabel(step.elapsed_seconds)}}</span></p>
     <p v-if="step.details.run_visited?.length">本次到访　{{step.details.run_visited.join(' → ')}}</p>
-    <div v-for="(round,roundIndex) in step.rounds" :key="Number(roundIndex)">
-      <b>第 {{Number(roundIndex)+1}} 圈 · 已巡 {{round.visited.length}} / {{round.total_points ?? step.details.total_points ?? step.details.total_legs}} {{step.police?'段':'点'}}</b>
-      <p v-if="round.visited.length">{{round.visited.join(' → ')}}</p>
-      <p v-if="round.minimap_fixes || round.world_map_fixes">场内定位　小地图 {{round.minimap_fixes}} 次 · 大地图 {{round.world_map_fixes}} 次</p>
-      <p v-if="round.point_battles"><span v-for="(count,point) in round.point_battles" :key="point">{{point}} {{encounterCount(round,String(point),Number(count))}}　</span></p>
-      <p v-if="round.unread?.length">数量待核对　{{round.unread.join('、')}}</p>
-      <details v-if="round.receipts?.length"><summary>逐条拾取记录（{{round.receipts.length}}）</summary>
-        <p v-for="(pickup,i) in round.receipts" :key="i">{{pickup.point || (pickup.completed_legs!=null ? '完成 '+pickup.completed_legs+' 段后' : '')}}　{{pickup.name}} × {{pickup.quantity}}
-          <a v-if="pickup.evidence && pickup.run_id && pickup.run_id!=='inspection'" :href="apiPath('/runs/'+encodeURIComponent(pickup.run_id)+'/artifact?name='+encodeURIComponent(pickup.evidence))" target="_blank" rel="noopener">提示画面</a>
-        </p>
-      </details>
-      <p v-for="(target,name) in step.details.material_targets" :key="name">{{name}} 本轮 {{round.materials[name]??0}} / {{target}}</p>
-    </div>
+    <component v-for="(group, groupIndex) in step.roundGroups" :key="groupIndex"
+               :is="groupIndex ? 'details' : 'div'" class="patrol-rounds">
+      <summary v-if="groupIndex">本游戏日此前 {{group.length}} 圈</summary>
+      <div v-for="round in group" :key="round.number">
+        <b>第 {{round.number}} 圈 · 已巡 {{round.visited.length}} / {{round.total_points ?? step.details.total_points ?? step.details.total_legs}} {{step.police?'段':'点'}}</b>
+        <p v-if="round.visited.length">{{round.visited.join(' → ')}}</p>
+        <p v-if="round.minimap_fixes || round.world_map_fixes">场内定位　小地图 {{round.minimap_fixes}} 次 · 大地图 {{round.world_map_fixes}} 次</p>
+        <p v-if="round.point_battles"><span v-for="(count,point) in round.point_battles" :key="point">{{point}} {{encounterCount(round,String(point),Number(count))}}　</span></p>
+        <p v-if="round.unread.length">数量待核对　{{round.unread.join('、')}}</p>
+        <details v-if="round.receipts?.length"><summary>逐条拾取记录（{{round.receipts.length}}）</summary>
+          <p v-for="(pickup,i) in round.receipts" :key="i">{{pickup.point || (pickup.completed_legs!=null ? '完成 '+pickup.completed_legs+' 段后' : '')}}　{{pickup.name}} × {{pickup.quantity}}
+            <a v-if="pickup.evidence && pickup.run_id && pickup.run_id!=='inspection'" :href="apiPath('/runs/'+encodeURIComponent(pickup.run_id)+'/artifact?name='+encodeURIComponent(pickup.evidence))" target="_blank" rel="noopener">提示画面</a>
+          </p>
+        </details>
+        <p v-for="(target,name) in step.details.material_targets" :key="name">{{name}} 本轮 {{round.materials?.[name]??0}} / {{target}}</p>
+      </div>
+    </component>
     <div v-if="step.displayMaterials.length" class="report-table"><table>
       <thead><tr><th>材料</th><th>本次实收</th><th>本游戏日累计</th></tr></thead>
       <tbody><tr v-for="item in step.displayMaterials" :key="item.name"><td>{{item.name}}</td><td>{{step.details.run_materials?.[item.name]??0}}</td><td>{{item.quantity}}</td></tr></tbody>
@@ -174,6 +186,8 @@ const rewardStages: Record<string,string> = {start:'开始寻找', search:'转�
   <details v-if="Object.keys(result).length" class="raw-result"><summary>完整结果数据</summary><pre>{{JSON.stringify(result,null,2)}}</pre></details>
 </template>
 <style scoped>
+.patrol-rounds summary { cursor:pointer; color:var(--accent); }
+.patrol-rounds > div { margin:12px 0; overflow-wrap:anywhere; }
 .gift-receipts,.step-meta { display:flex; gap:5px 12px; flex-wrap:wrap; line-height:1.65; overflow-wrap:anywhere; }
 .gift-receipts { list-style:none; padding:0; margin:0 0 10px; gap:6px; }
 .gift-receipts li { background:var(--surface-muted); border:1px solid var(--border); padding:2px 8px; border-radius:6px; font-size:12px; }

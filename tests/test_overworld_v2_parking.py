@@ -24,6 +24,8 @@ async def test_parking_uses_fresh_hud_after_closing_map(monkeypatch, bands, expe
     monkeypatch.setattr(south_gate.asyncio, "sleep", AsyncMock())
     assert await south_gate._parking_hud_after_map(game) == (bands[-1], expected)
     assert all(call.kwargs == {"fresh": True} for call in game.frame.await_args_list)
+    if expected == "zero":
+        assert [c.args[0] for c in south_gate.asyncio.sleep.await_args_list] == [.24, .12]
 
 
 def test_red_box_and_heading_are_separate_parking_requirements():

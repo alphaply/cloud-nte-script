@@ -75,8 +75,7 @@ def overlap(previous, page):
 
 
 async def _tap_and_confirm_photo(game, x, y):
-    await game.tap(x, y)
-    await asyncio.sleep(.3)
+    await game.tap(x, y, settle=.65)
     # The game's active thumbnail has a pink frame at the left edge.
     pixels = (await game.frame(fresh=True)).pixels
     band = crop(pixels, (x - 0.12, y - 0.08, 0.028, 0.16))

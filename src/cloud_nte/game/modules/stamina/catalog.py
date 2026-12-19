@@ -147,7 +147,7 @@ MATERIAL_ICONS: dict[str, str] = {
     "名为炫耀的裙袂": "items/Weekly2.webp",
     "记忆的永恒": "items/Weekly3.webp",
     "空心花籽": "items/Weekly4.webp",
-    "未熄的燃枝": "items/Weekly4.webp",  # Placeholder until the fifth weekly icon ships.
+    "未熄的燃枝": "items/Weekly5.webp",
 }
 
 TARGET_ICONS: dict[str, str] = {
@@ -181,7 +181,7 @@ TARGET_ICONS: dict[str, str] = {
     "永不谢幕的阿拉克涅": "items/Mapicon_wboss2.png",
     "讨债人": "items/Mapicon_wboss3.png",
     "贵腐巢母": "items/Weekly4.webp",
-    "审判官": MATERIAL_ICONS["未熄的燃枝"],
+    "审判官": "items/Mapicon_wboss5.webp",
 }
 
 

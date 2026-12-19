@@ -8,7 +8,7 @@ import numpy as np
 
 from cloud_nte.game.combat.combat_capture import VideoTileSource
 from cloud_nte.game.common.minimap import (
-    MINIMAP_ARROW_CENTER,
+    VEHICLE_CENTER,
     VEHICLE_MINIMAP,
     vehicle_minimap_gray,
 )
@@ -19,19 +19,22 @@ from .departure import westbound_pickup
 from .parking import DOORSTEP, align_parking
 from .routes import angle_diff_deg, bearing_deg, distance, segment_progress
 from .south_gate import _parking_hud_after_map
-from .speed_control import dashboard_kmh
+from .speed_control import ImpactPause, control_lead, dashboard_kmh
 from .vehicle_control import (
     _brake_to_rest,
     _roadside_pose,
+    driving_sample,
     limit_gate_map_reads,
     patrol_start_taps,
     pulse_throttle,
     vehicle_map_fix,
 )
 from .vision import (
+    CAMP_MINIMAP_PIXELS_PER_UNIT,
     SOUTH_GATE_LANDMARK,
     _vehicle_landmark_offset,
     cruiser_speed_band,
+    driving_gate_offset,
     moving_gate_position,
     police_driver_meter,
 )
@@ -40,9 +43,15 @@ DOORSTEP_ROUTE = "south-gate-doorstep-west-8"
 # The third drive turned from the yellow centre line here. Its approach leaves
 # a lane of turning room before the right shoulder, even from an angled pickup.
 ROAD_TURN = (.150, 1.646)
+FENCE_SHOULDER = 8. / CAMP_MINIMAP_PIXELS_PER_UNIT
+FENCE_EDGE_Y = ROAD_TURN[1] - FENCE_SHOULDER
+# A loose panel can still ride up against the car 1.3 minimap pixels past the
+# shoulder. Allow one measured straight backoff (about two pixels) to clear it.
+FENCE_CLEAR_Y = FENCE_EDGE_Y - 2. / CAMP_MINIMAP_PIXELS_PER_UNIT
 # The successful approaches passed north of the first tree, then east of the
 # second trunk at (.501, 1.087) before straightening on the gate's dirt road.
-SLOPE = ((.102, 1.466), (.302, 1.217), (.355, 1.191), (.426, 1.143), (.461, 1.123),
+# Pass west of the trunks seen at (.213, 1.358) and (.237, 1.317).
+SLOPE = ((.102, 1.466), (.173, 1.347), (.302, 1.217), (.355, 1.191), (.426, 1.143), (.461, 1.123),
          (.485, 1.106), (.505, 1.092), (.519, 1.080), (.5237, 1.059), DOORSTEP.point)
 MAP_UNITS_PER_KMH_SECOND = .00084
 # The arrow covers the gate icon on the final straight. At a .013 margin the
@@ -88,24 +97,24 @@ def _slope_aim(point):
     return DOORSTEP.point
 
 
-def _position_fix(pixels, speed):
+def _position_fix(pixels):
     paired = moving_gate_position(pixels)
     if paired is not None:
         return paired
     mini = vehicle_minimap_gray(pixels)
-    # The moving map zooms out. The manual run measured 177 px/unit at 72 km/h.
-    scale = max(177., 230. - max(0., speed - 20.) * 1.02)
+    # Use the same icon centres and measured zoom as the paired fix.
+    scale = CAMP_MINIMAP_PIXELS_PER_UNIT
     for name, center in ((SOUTH_GATE_LANDMARK, (.5240, 1.0033)), ("road_race_flag.png", (.273, 1.54))):
         offset = _vehicle_landmark_offset(mini, name)
         if offset is None and name == SOUTH_GATE_LANDMARK:
-            offset = _vehicle_landmark_offset(mini, name, scale=1.1)
+            offset = driving_gate_offset(mini)
         if offset is not None:
             return center[0] - offset[0] / scale, center[1] - offset[1] / scale
     return None
 
 
-def _course(stage, point, heading):
-    if stage == "公路直行" and point[0] <= ROAD_TURN[0] + .005:
+def _course(stage, point, heading, advance=0.):
+    if stage == "公路直行" and point[0] <= ROAD_TURN[0] + .005 + advance:
         stage = "帐篷西端右转"
     if stage == "帐篷西端右转" and abs(angle_diff_deg(0., heading)) < 14.:
         stage = "帐篷西侧向北"
@@ -129,6 +138,56 @@ def _slope_obstacle(point):
     if .445 < point[0] < .53 and 1.08 < point[1] < 1.17:
         return "upper_bend"
     return None
+
+
+def _at_fence(stage, point, heading):
+    # Only back into the lane we just crossed, never out of the woods.
+    return (stage in ("帐篷西端右转", "帐篷西侧向北")
+            and abs(angle_diff_deg(0., heading)) <= 20.
+            and abs(point[0] - SLOPE[0][0]) <= FENCE_SHOULDER
+            and FENCE_CLEAR_Y <= point[1] <= ROAD_TURN[1])
+
+
+def _past_fence(stage, point, heading):
+    # Keep power through the panel. A car already turning into the trees
+    # still needs the impact pause as soon as it leaves the shoulder.
+    return stage in ("上坡", "门前") or (
+        stage == "帐篷西侧向北" and point[1] < FENCE_EDGE_Y and not _at_fence(stage, point, heading)
+    )
+
+
+async def _fence_pose(game):
+    parked = await _brake_to_rest(game, "Space")
+    point = _position_fix(parked)
+    yaw = arrow(parked, VEHICLE_CENTER, refine_north=True)
+    if point is not None and yaw is not None:
+        return point, math.degrees(yaw) % 360.
+    # At the rail the police badge can cover the race flag completely.
+    return await _road_map_pose(game)
+
+
+async def _road_map_pose(game):
+    game.gate_map_phase = "road"
+    try:
+        return await vehicle_map_fix(game)
+    finally:
+        game.gate_map_phase = "driving"
+
+
+async def _back_from_fence(game, stage):
+    ctl = game.browser.input
+    await ctl.release()
+    before, yaw = await _fence_pose(game)
+    if not _at_fence(stage, before, yaw):
+        return None
+    game.ctx.log("铁网口持续给油无位移，沿车身直退一次，停车核对路肩位置")
+    await ctl.hold("s", 1.)
+    after, heading = await _fence_pose(game)
+    game.gate_obstacle_recoveries.append({"obstacle": "fence", "before": before, "after": after,
+                                         "heading_before": yaw, "heading_after": heading})
+    if after[1] - before[1] < .006 or abs(angle_diff_deg(0., heading)) > 20.:
+        return None
+    return after, heading
 
 
 async def _back_from_slope_tree(game):
@@ -173,25 +232,34 @@ async def _drive_slope(game, launch):
     peak = 0
     stage = "公路直行"
     started = previous = last_yaw = last_speed = last_log = time.monotonic()
-    last_moving = started
+    impact = ImpactPause()
+    period = .12
+    stalled_power = 0.
     last_driver = started
     recovered_obstacles = set()
     launch_retries = 0
     trace = game.gate_approach_fixes
     try:
-        while time.monotonic() - started < 65.:
-            sample = await source.capture()
+        deadline = started + 65.
+        while time.monotonic() < deadline:
+            sample, resumed = await driving_sample(game, source, previous, point)
+            if resumed:
+                await _brake_to_rest(game, "Space")
+                point, heading = await _road_map_pose(game)
+                deadline += time.monotonic() - previous
+                previous = last_driver = last_yaw = last_speed = time.monotonic()
+                speed = stalled_power = 0.
+                impact = ImpactPause()
+                continue
             now = time.monotonic()
             if sample is None:
-                if now - previous > 2.:
-                    raise TaskError("no_video", "警车驾驶画面停止更新", details={"position": point})
                 await asyncio.sleep(.05)
                 continue
             for name, (x, y, w, h) in (("map", MINIMAP), ("speed", METER)):
                 pixels[y:y+h, x:x+w] = sample.tile(name)
             dt = min(now - previous, 1.)
             previous = now
-            measured_yaw = arrow(pixels, MINIMAP_ARROW_CENTER, refine_north=True)
+            measured_yaw = arrow(pixels, VEHICLE_CENTER, refine_north=True)
             old_heading = heading
             if measured_yaw is not None:
                 heading = math.degrees(measured_yaw) % 360.
@@ -211,17 +279,22 @@ async def _drive_slope(game, launch):
             yaw = math.radians(old_heading + yaw_change * .5)
             step = speed * MAP_UNITS_PER_KMH_SECOND * dt
             point = point[0] + math.sin(yaw) * step, point[1] - math.cos(yaw) * step
-            fix = _position_fix(pixels, speed)
+            fix = _position_fix(pixels)
             if fix is not None and distance(point, fix) <= .14:
                 # Smooth single-pixel icon quantization across steering samples.
                 point = tuple(a + .35 * (b - a) for a, b in zip(point, fix))
-            stage, aim, desired_speed = _course(stage, point, heading)
+            period += .25 * (dt - period)
+            advance = control_lead(speed, period, time.monotonic() - sample.captured_at, MAP_UNITS_PER_KMH_SECOND)
+            stage, aim, desired_speed = _course(stage, point, heading, advance)
             game.gate_drive_stage = stage
             if stage == "门前" and point[1] <= DOORSTEP.point[1] + DOORSTEP_BRAKE_MARGIN + max(.003, speed * .00038):
                 break
             if speed > 5.:
-                last_moving = now
-            if now - last_moving > 3.2 and "w" in ctl.held:
+                stalled_power = 0.
+            elif "w" in ctl.held:
+                # Count the command held over the preceding frame, excluding ImpactPause.
+                stalled_power += dt
+            if stalled_power > 3.2:
                 if (stage == "公路直行" and distance(point, launch["point"]) < .045
                         and launch_retries < 2 and westbound_pickup(point, heading)):
                     launch_retries += 1
@@ -238,20 +311,23 @@ async def _drive_slope(game, launch):
                         if pose and distance(point, pose[0]) < .09:
                             point, heading = pose
                         await pulse_throttle(game, .9, 0., steer_key="d", steer_seconds=.45)
-                    previous = last_moving = last_yaw = last_speed = time.monotonic()
+                    stalled_power = 0.
+                    previous = last_driver = last_yaw = last_speed = time.monotonic()
                     continue
-                obstacle = _slope_obstacle(point)
+                obstacle = "fence" if _at_fence(stage, point, heading) else _slope_obstacle(point)
                 if obstacle and obstacle not in recovered_obstacles:
                     recovered_obstacles.add(obstacle)
-                    settled = await _back_from_slope_tree(game)
+                    settled = (await _back_from_fence(game, stage) if obstacle == "fence"
+                               else await _back_from_slope_tree(game))
                     if settled is not None:
                         point, heading = settled
                         speed = 0.
-                        previous = last_moving = last_driver = last_yaw = last_speed = time.monotonic()
+                        stalled_power = 0.
+                        previous = last_driver = last_yaw = last_speed = time.monotonic()
                         continue
                     if game.gate_obstacle_recoveries and game.gate_obstacle_recoveries[-1]["obstacle"] == obstacle:
                         fix = game.gate_obstacle_recoveries[-1]
-                        raise TaskError("overworld_v2_road_stalled", "上坡树旁倒车后未取得足够间距",
+                        raise TaskError("overworld_v2_road_stalled", "倒车后未确认足够的起步空间或朝向",
                                         details={"position": fix["after"], "map_pose": {
                                             "position": fix["after"], "heading": fix["heading_after"]}})
                 raise TaskError("overworld_v2_road_stalled", "持续给油仍停在原地", details={"position": point})
@@ -266,8 +342,10 @@ async def _drive_slope(game, launch):
             keys = set()
             if steer is not None:
                 keys.add(steer)
+            coast = _past_fence(stage, point, heading) and impact.coasting(now, kmh, braking="Space" in ctl.held)
             if speed < desired_speed or ("w" in ctl.held and speed < desired_speed + 3.):
-                keys.add("w")
+                if not coast:
+                    keys.add("w")
             elif speed >= desired_speed + 13.:
                 keys.add("Space")
             for key in sorted(ctl.held - keys):
@@ -318,7 +396,7 @@ async def drive_to_doorstep(game, launch):
     parked_map = game.last_parked_world_map
     if band != "zero" or not parked_map or parked_map[0] < started or parked_map[1] != point:
         raise TaskError("overworld_v2_gate_stop_unconfirmed", "门口停车缺少本轮零速仪表或对应的放大地图",
-                        details={"position": point, "heading": heading})
+                        details={"position": point, "heading": heading, "speed_band": band})
     stamp = time.time_ns()
     scene = await game.capture_evidence(f"police_doorstep_{stamp}", frame=frame, required=True)
     map_scene = await game.capture_evidence(f"police_doorstep_map_{stamp}", frame=parked_map[2], required=True)

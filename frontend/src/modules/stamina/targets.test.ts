@@ -1,4 +1,5 @@
 import { describe, expect, it } from 'vitest'
+import { WIKI_ITEM_ICONS } from '../../wikiItemIcons'
 import { manualTarget, addTarget, matchesTarget, searchTargets, type Entry } from './targets'
 
 const normal: Entry = {
@@ -37,7 +38,12 @@ describe('按材料选择关卡', () => {
 })
 
 it('审判官可按材料搜索，手填新追猎和周本共用份数限制与排序',()=>{
-  const judge={...weekly,name:'审判官',materials:[{id:'5',name:'未熄的燃枝',icon:'items/Weekly4.webp'}]}
+  const icon = WIKI_ITEM_ICONS['审判官']
+  const materialIcon = WIKI_ITEM_ICONS['未熄的燃枝']
+  expect(icon).toBe('items/Mapicon_wboss5.webp')
+  expect(materialIcon).toBe('items/Weekly5.webp')
+  const judge={...weekly,name:'审判官',icon,materials:[{id:'5',name:'未熄的燃枝',icon:materialIcon}]}
+  expect(searchTargets([judge],'审判官','all',[])).toEqual([judge])
   expect(searchTargets([judge],'未熄的燃枝','all',[])).toEqual([judge])
   const hunter=manualTarget('hunter','  新追猎  ')
   const extra=manualTarget('weekly','新周本')

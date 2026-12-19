@@ -261,11 +261,26 @@ async def raise_unavailable(game, name, reason):
     )
 
 
+def weekly_tracking_allowance(hits, name):
+    """Accept only the named weekly map panel with a single tracking action."""
+    from cloud_nte.game.modules.stamina.weekly import parse_allowance
+
+    strong = [hit for hit in hits if hit.score >= .9]
+    titles = [normalized_text(h.text) for h in strong if h.x >= .8 and .065 <= h.y <= .115]
+    actions = [normalized_text(h.text) for h in hits if h.y >= .81 and h.score >= .75]
+    if (titles != [normalized_text(name)] or actions != ["追踪"]
+            or not any(h.y >= .81 and normalized_text(h.text) == "追踪" for h in strong)
+            or not any(normalized_text(h.text) == "异象巡礼" for h in strong)):
+        return None
+    return parse_allowance([h.text for h in strong if .335 <= h.y <= .40])
+
+
 async def wait_teleport(game, name, *, timeout=8, panel_evidence=None):
     """Read the named panel, including disabled-button explanations, before travel."""
     started = time.monotonic()
     deadline, previous = started + timeout, None
     bound_title, bound_cost = None, None
+    previous_tracking = None
     scrolls = 0
     if panel_evidence is not None:
         panel_evidence.clear()
@@ -289,6 +304,16 @@ async def wait_teleport(game, name, *, timeout=8, panel_evidence=None):
         named = any(
             matches_target(name, hit.text) and hit.score >= 0.85 for hit in hits
         )
+        tracking = weekly_tracking_allowance(hits, name) if named and cost == 60 else None
+        if tracking is not None and tracking == previous_tracking:
+            evidence = await game.capture_evidence("weekly_tracking_only", fresh=False)
+            raise TaskError(
+                "domain_unavailable",
+                f"「{name}」地图仅有「追踪」，已跳过。请先手动通关一次以开启传送",
+                details={"target_name": name, "observed_text": "追踪", "safe_to_skip": True,
+                         "map_allowance": tracking, "map_cost": cost, "map_evidence": evidence},
+            )
+        previous_tracking = tracking
         reason = unavailable_reason([hit for hit in hits if hit.y >= 0.45]) if named else None
         if reason:
             if reason == previous:

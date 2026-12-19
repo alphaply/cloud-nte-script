@@ -7,18 +7,25 @@ from contextlib import asynccontextmanager, suppress
 import cv2
 
 from cloud_nte.game.combat.combat_capture import VideoTileSource
-from cloud_nte.game.modules.overworld.overworld_combat import PICKUPS, read_pickup_rows
+from cloud_nte.game.modules.overworld.overworld_combat import (
+    PICKUPS,
+    read_pickup_rows,
+    wanted_banner,
+)
 from cloud_nte.game.modules.overworld.overworld_progress import LootFeed
 
 
 class PatrolPickups:
     def __init__(self, current, read_pixels):
         self.read_pixels = read_pixels
-        current.setdefault("materials", {})
-        current.setdefault("unread", [])
+        self.current = current
+        pending = [name for name in current.get("unread", []) if not wanted_banner(name)]
+        current["unread"] = list(dict.fromkeys(pending))
         # A new departure cannot be a continuation of the previous HUD.
         current["feed"] = []
-        self.feed = LootFeed(current)
+        # Keep unresolved rows separate until their quantities become readable.
+        # Only the report groups repeated names, never the actual item stacks.
+        self.feed = LootFeed({"materials": current.setdefault("materials", {}), "unread": pending})
         self.last_receipt_at = float("-inf")
         self.previous_names = set()
         self.map_hidden_since = None
@@ -48,7 +55,9 @@ class PatrolPickups:
             rows = confirmed
         else:
             self.previous_names.clear()
-        self.feed.observe(rows, verified=bool(rows), starts_at_top=starts_at_top)
+        if self.feed.observe(rows, verified=bool(rows), starts_at_top=starts_at_top):
+            self.current["feed"] = self.feed.current["feed"]
+            self.current["unread"] = list(dict.fromkeys(self.feed.current["unread"]))
         return self.feed.added
 
 

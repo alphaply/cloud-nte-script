@@ -1551,6 +1551,8 @@ async def dispatch(game, command):
         gifts_acceptance: "gifts_full",
         volleyball_experience_probe: "volleyball_experience",
     }.get(handler)
+    if handler is overworld_v2_survey and command.get("stage") == "driving":
+        recording_prefix = "camp_segment"
     if recording_prefix and command.get("record_batch"):
         name = f"{recording_prefix}_{time.time_ns()}"
         archive = acceptance_directory(game, command["record_batch"])
@@ -1565,6 +1567,8 @@ async def dispatch(game, command):
                 return result
             from record_game_video import record_game_round
 
+            if recording_prefix == "camp_segment":
+                game.camp_drive_trace = []
             async with record_game_round(game, name, "game", output_root=archive,
                                          viewer=getattr(game.browser, "inspection_viewer", None), required=False):
                 result = await handler(game, command)
@@ -1577,6 +1581,10 @@ async def dispatch(game, command):
         finally:
             game.ctx.run_id = previous_id
             folder = archive / name
+            if recording_prefix == "camp_segment":
+                trace, game.camp_drive_trace = game.camp_drive_trace, None
+                if folder.is_dir():
+                    (folder / "driving.json").write_text(json.dumps(trace, ensure_ascii=False), encoding="utf-8")
             if folder.is_dir():
                 body = json.dumps(result, ensure_ascii=False, default=str)
                 (folder / "receipt.json").write_text(body, encoding="utf-8")

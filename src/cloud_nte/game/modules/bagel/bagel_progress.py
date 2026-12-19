@@ -98,6 +98,11 @@ class BagelJournal:
         reserved = sum(item["kind"] == kind for item in self.data.get("unverified_social", {}).values())
         return self.counts[kind] + reserved < LIMIT
 
+    @property
+    def social_reserved(self):
+        """Pending submissions occupy slots but never count as confirmed."""
+        return not any(self.needs_social(kind) for kind in SOCIAL_ACTIONS)
+
     async def defer_social(self):
         pending = self.data["pending"]
         if pending and pending["kind"] in SOCIAL_ACTIONS:

@@ -7,7 +7,13 @@ import time
 
 from cloud_nte.game.common.parsing import integer_amount
 from cloud_nte.game.common.results import complete, skip
-from cloud_nte.game.common.visual import normalized_text
+from cloud_nte.game.common.visual import (
+    REWARD_CLOSE_REGION,
+    REWARD_TITLE_REGION,
+    REWARD_TITLES,
+    focus_details,
+    normalized_text,
+)
 from cloud_nte.runtime.browser import TaskError
 
 NAME = (0.51, 0.13, 0.27, 0.105)
@@ -296,7 +302,7 @@ async def reuse_selection(game, target, previous):
 
 async def selected_counters(game, *, fresh=True):
     hits = await game.texts(SELECTED_INFO, fresh=fresh)
-    hits += await game.texts(SEND)
+    hits = hits + await game.texts(SEND)
     return parse_counters([hit.text for hit in hits if hit.score >= 0.85])
 
 
@@ -369,10 +375,26 @@ async def decline_rare_gift(game):
     return True
 
 
+async def settle_gift_transition(game):
+    # Only dismiss a passive acknowledgement with both anchors. Do not
+    # invoke generic reward handling (it may claim a mining pass).
+    if not hasattr(game, "find"):
+        return
+    hint = await game.find("点击空白区域关闭", REWARD_CLOSE_REGION, contains=True, fresh=True)
+    if hint:
+        title = await game.find([*REWARD_TITLES, "好感度提升", "好感度升级"], REWARD_TITLE_REGION)
+        if not title:
+            raise TaskError("gift_overlay_unknown", "赠礼后出现未知弹窗，已停止赠送")
+        await game.tap(.36, hint.y - .06, settle=.65)
+        if await game.find("点击空白区域关闭", REWARD_CLOSE_REGION, contains=True, fresh=True):
+            raise TaskError("gift_overlay_unknown", "赠礼后弹窗尚未关闭，已停止赠送")
+        await game.wait_text("角色喜爱", (.6, .27, .25, .07), timeout=6)
+
+
 async def give_once(game, target, before):
     # A send is never retried until both counters confirm the previous debit.
     button = await game.wait_text(f"赠送{before['character']}/3", SEND)
-    await game.tap(button.x, button.y, hover_settle=.30, press_ms=135, settle=.8)
+    await game.tap(button.x, button.y, hover_settle=.30, press_ms=150, settle=1.0)
     if await decline_rare_gift(game):
         await game.wait_text("角色喜爱", (.6, .27, .25, .07), timeout=8)
         if await selected_counters(game) != before:
@@ -384,6 +406,7 @@ async def give_once(game, target, before):
 async def confirm_gift_debit(game, target, before, count):
     deadline = time.monotonic() + 12
     after = None
+    checked_overlay = False
     while time.monotonic() < deadline:
         try:
             after = await selected_counters(game)
@@ -406,7 +429,12 @@ async def confirm_gift_debit(game, target, before, count):
                     "character_after": after["character"],
                     "verified": True,
                 }
+        if not checked_overlay:
+            await settle_gift_transition(game)
+            checked_overlay = True
         await asyncio.sleep(0.5)
+    capture = getattr(game, "capture_evidence", None)
+    shot = await capture("gift_debit_unconfirmed", fresh=False, required=True) if capture else None
     raise TaskError(
         "gift_debit_unconfirmed",
         "赠送后的次数变化未确认，停止重复赠送",
@@ -416,6 +444,9 @@ async def confirm_gift_debit(game, target, before, count):
             "before": before,
             "expected_count": count,
             "last_read": after,
+            "unchanged": after == before,
+            "focus": await focus_details(game),
+            "debit_screenshot": shot,
         },
     )
 
@@ -485,6 +516,8 @@ async def gifts(game, config):
             previous = None
             batch_declined = set()
             while sent_for_target < target.count:
+                if sent_for_target:
+                    await settle_gift_transition(game)
                 if sent_for_target and await affection_level(game) == 10:
                     skipped.append({"character": target.character, "reason": "好感度已满级"})
                     break

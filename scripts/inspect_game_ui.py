@@ -7,6 +7,7 @@ login challenges. Commands are JSON lines in the ignored data directory, not arb
 import argparse
 import asyncio
 import json
+import os
 import re
 import sqlite3
 import time
@@ -29,6 +30,7 @@ from cloud_nte.runtime.vision import Vision
 
 async def inspect(args):
     control_window = getattr(args, "control", False)
+    agent_provider = None
     settings = Settings(data_dir=args.data_dir)
     output = args.data_dir / "game-inspection"
     output.mkdir(parents=True, exist_ok=True)
@@ -37,6 +39,13 @@ async def inspect(args):
         with sqlite3.connect(
             f"file:{(args.data_dir / 'cloud-nte.db').as_posix()}?mode=ro", uri=True
         ) as db:
+            if getattr(args, "agent", None):
+                from cloud_nte.game.agent.model import AgentError, Provider
+
+                try:
+                    agent_provider = Provider.load(args.agent, db)
+                except AgentError as exc:
+                    raise SystemExit(str(exc)) from None
             accounts = db.execute(
                 "SELECT id, expected_uid, routine_config, week_settings FROM accounts "
                 "WHERE enabled=1 AND auth_status='ready' AND (? IS NULL OR id=?)",
@@ -906,11 +915,38 @@ async def inspect(args):
                             parking.disarm()
                             viewer.log("自动编排已暂停，正在释放键鼠")
                         control.on_take = discard_file_queue
+                        control.agent_provider = agent_provider
+                        if agent_provider:
+                            async def stop_on_close(_):
+                                control.quit_requested = True
+                                await control.stop()
+                            viewer.window.page.on("close", stop_on_close)
                         control.ready = True
+
+                    def discard_agent_queue():
+                        nonlocal consumed
+                        lines = command_file.read_text(encoding="utf-8-sig").splitlines()
+                        for line in lines[consumed:]:
+                            try:
+                                event = json.loads(line)
+                            except ValueError:
+                                continue
+                            if isinstance(event, dict) and event.get("type") == "quit":
+                                control.quit_requested = True
+                        consumed = len(lines)
 
                     async def controlled(coro, label):
                         task = control.start_step(coro, label)
                         try:
+                            if control.agent_request:
+                                # The harness may stop a run, but cannot queue extra inputs
+                                # behind a model call or a human handover.
+                                while not task.done():
+                                    discard_agent_queue()
+                                    if control.quit_requested:
+                                        task.cancel()
+                                        break
+                                    await asyncio.wait({task}, timeout=.25)
                             return await task
                         except asyncio.CancelledError:
                             # Cancellation of the command is expected during handover.
@@ -918,6 +954,9 @@ async def inspect(args):
                                 raise
                             return False
                         finally:
+                            if not task.done():
+                                task.cancel()
+                                await asyncio.gather(task, return_exceptions=True)
                             control.complete(task)
 
                     while time.monotonic() < deadline:
@@ -939,6 +978,26 @@ async def inspect(args):
                             control.returned = False
                             control.ready = True
                             viewer.log("已交还控制，已保存当前画面，可选择步骤续跑")
+                        if control and control.agent_request:
+                            from cloud_nte.game.agent.runtime import run_agent
+
+                            request = control.agent_request
+                            try:
+                                if parking.paused:
+                                    reason = "请先接管并回到大世界或对白，交还后再启动"
+                                else:
+                                    reason = await controlled(
+                                        run_agent(parking.game, agent_provider, request, viewer.log),
+                                        "剧情与跑图 Agent",
+                                    )
+                                if reason:
+                                    control.message = f"Agent 停止 · {reason}"
+                                    viewer.log(control.message)
+                            finally:
+                                control.agent_request = None
+                                control.running = False
+                                discard_agent_queue()
+                            continue
                         scheduled = control and control.running
                         if scheduled:
                             command = control.steps[control.index]
@@ -1021,7 +1080,14 @@ if __name__ == "__main__":
     parser.add_argument("--interactive", action="store_true")
     parser.add_argument("--skip-basics", action="store_true")
     parser.add_argument("--no-pointer-lock", action="store_true")
+    parser.add_argument("--agent", nargs="?", const="env", choices=("env", "settings"),
+                        help="Enable local visual agent controls using environment or saved vision settings")
     args = parser.parse_args()
+    if args.agent:
+        if (args.headed or args.view_only or args.viewer_url_only or args.control_url_only
+                or os.environ.get("CLOUD_NTE_CONTROL_PORT", "0") != "0"):
+            parser.error("--agent 仅支持本机 --control 窗口及自动分配的回环端口")
+        args.control = args.interactive = args.skip_basics = args.pause_on_ready = True
     if args.control_url_only:
         args.control = args.viewer_url_only = True
     if args.seconds is None:

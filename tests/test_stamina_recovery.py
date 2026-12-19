@@ -75,6 +75,8 @@ def test_weekly_catalog_and_material_ocr():
     assert catalog.TARGET_NAMES["weekly"][-1] == "审判官"
     info, = catalog.material_sources("未熄的燃枝")
     assert info["id"] == "weekly.inquisitor" and info["name"] == "审判官"
+    assert info["icon"] == "items/Mapicon_wboss5.webp"
+    assert info["materials"][0]["icon"] == "items/Weekly5.webp"
     for item in [info, *info["materials"]]:
         assert (Path("frontend/public/stamina-icons") / item["icon"]).is_file()
     assert catalog.material_sources("名为炫耀的裙诀") == catalog.material_sources("名为炫耀的裙袂")

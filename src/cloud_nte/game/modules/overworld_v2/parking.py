@@ -5,7 +5,7 @@ import math
 import time
 from dataclasses import dataclass
 
-from cloud_nte.game.common.minimap import MINIMAP_ARROW_CENTER
+from cloud_nte.game.common.minimap import VEHICLE_CENTER
 from cloud_nte.game.modules.overworld.overworld_navigation import reference
 from cloud_nte.game.modules.overworld.overworld_patrol import arrow
 
@@ -164,7 +164,7 @@ def steering_move(point, heading, curvature, target, target_heading, inside, arr
 
 
 def _parking_minimap(pixels):
-    bearing = arrow(pixels, MINIMAP_ARROW_CENTER, refine_north=True)
+    bearing = arrow(pixels, VEHICLE_CENTER, refine_north=True)
     if bearing is None:
         return None
     gate_position = south_gate_landmark_position(pixels)
@@ -186,7 +186,8 @@ async def _parked_minimap(game, pixels=None):
             result = _parking_minimap(pixels)
             if result is not None:
                 return result
-        await asyncio.sleep(.12)
+        # Spread the same four samples across the map-close fade.
+        await asyncio.sleep(.24)
     return None
 
 

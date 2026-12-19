@@ -11,8 +11,13 @@ from zipfile import BadZipFile
 import cv2
 import numpy as np
 
+from cloud_nte.game.common.account_guard import NOTICE_REGION, stop_if_account_in_use
 from cloud_nte.game.common.minimap import MINIMAP_ARROW_CENTER, vehicle_minimap_gray
-from cloud_nte.game.modules.overworld.overworld_navigation import map_zoom_controls, reference
+from cloud_nte.game.modules.overworld.overworld_navigation import (
+    MAP_LABEL,
+    map_zoom_controls,
+    reference,
+)
 from cloud_nte.runtime.browser import TaskError
 
 from .routes import (
@@ -45,10 +50,49 @@ from .vision import (
 )
 
 CHECKPOINT_REANCHOR_RADIUS = .030
+DRIVE_VIDEO_WAIT_SECONDS = 30.
 SEGMENT_STOP_REUSE_SECONDS = 5 * 60
 ROAD_SPEED_RATES = {"zero": 0., "1-9": .009, "10-19": .020, "20+": .035}
 ROAD_FIX_LIMITS = {"zero": .012, "1-9": .024, "10-19": .034, "20+": .046, "unknown": .028}
 ROAD_BRIDGE_SECONDS = 1.25
+
+
+async def driving_sample(game, source, previous, position):
+    """Return a tile sample, or signal that a resumed stream needs a stopped map."""
+    try:
+        sample = await source.capture()
+    except TaskError as error:
+        if error.code != "no_video":
+            raise
+    else:
+        if sample is not None or time.monotonic() - previous < .5:
+            return sample, False
+
+    await game.browser.input.release()
+    started = time.monotonic()
+    game.ctx.log(f"驾驶画面中断，已松键，在原会话等待视频恢复，最多 {DRIVE_VIDEO_WAIT_SECONDS:g} 秒")
+    try:
+        async with asyncio.timeout(DRIVE_VIDEO_WAIT_SECONDS):
+            last = await game.site.video_status()
+            while True:
+                await asyncio.sleep(.5)
+                await game.site.raise_service_error()
+                video = await game.site.video_status()
+                advanced = (video["current_time"] > last["current_time"] and
+                            video["frames"] - video["dropped_frames"] > last["frames"] - last["dropped_frames"])
+                last = video
+                if not advanced or video["paused"]:
+                    continue
+                # A stalled canvas and the first dark frame after a map fade
+                # cannot authorize input. frame() also verifies the bound UID.
+                pixels = reference(await game.frame(fresh=True))
+                await stop_if_account_in_use(game, await game.texts(NOTICE_REGION, fresh=False))
+                if police_driver_meter(pixels) or stopped_police_meter(pixels):
+                    game.ctx.log(f"等待 {time.monotonic()-started:.1f} 秒后已确认驾驶位，停稳复核车位")
+                    return None, True
+    except TimeoutError as error:
+        raise TaskError("no_video", "等待超时，未确认驾驶画面恢复",
+                        details={"position": position, "wait_seconds": DRIVE_VIDEO_WAIT_SECONDS}) from error
 
 
 def limit_gate_map_reads(drive):
@@ -122,7 +166,7 @@ async def _capture_parked_failure_map(game, label: str, position: Point | None):
                 opened = True
                 return await _capture_failure_evidence(game, label, frame=frame), frame
             await asyncio.sleep(.15)
-        if await game.find("都市闲趣", (.03, .84, .18, .15), contains=True, fresh=True):
+        if await game.find("都市闲趣", MAP_LABEL, contains=True, fresh=True):
             opened = True
             frame = await game.frame(fresh=True)
             return await _capture_failure_evidence(game, label, frame=frame), frame
@@ -262,6 +306,28 @@ async def _camp_map_view(game, frame):
                      evidence_label="overworld_v2_camp_map_unknown")
 
 
+async def _wait_for_parked_map(game):
+    """Allow the map fade to finish without toggling M or OCRing a dark frame."""
+    for _ in range(3):
+        await asyncio.sleep(.2)
+        frame = await game.frame(fresh=True)
+        if map_zoom_controls(reference(frame)):
+            return frame
+    try:
+        await game.wait_text("都市闲趣", MAP_LABEL, contains=True, timeout=7)
+    except TaskError as error:
+        if error.code != "game_page_not_recognized":
+            raise
+        # One slow OCR call can outlast the whole wait. Check the new image
+        # before treating a miss on the transition frame as a failed opening.
+        frame = await game.frame(fresh=True)
+        if not map_zoom_controls(reference(frame)):
+            raise
+        game.ctx.log("地图文字识别超时，新画面已确认缩放控件，继续核对车位")
+        return frame
+    return await game.frame(fresh=True)
+
+
 async def vehicle_map_fix(game):
     """Read the north-up map with the vehicle stationary. Close only the verified map."""
     phase = getattr(game, "gate_map_phase", None)
@@ -284,8 +350,7 @@ async def vehicle_map_fix(game):
             first_frame = await game.frame(fresh=True)
             first = reference(first_frame)
     if not map_zoom_controls(first):
-        await game.wait_text("都市闲趣", (.03,.84,.18,.15), contains=True, timeout=3)
-        first_frame = await game.frame(fresh=True)
+        first_frame = await _wait_for_parked_map(game)
         first = reference(first_frame)
     game.vehicle_map_opens = getattr(game, "vehicle_map_opens", 0) + 1
     game.vehicle_map_visible = True
@@ -546,8 +611,8 @@ async def read_vehicle_pose(
     pixels = reference(frame)
     speed = cruiser_speed_band(pixels)
     # Sunlight can obscure the km/h label while both speed digits remain legible.
-    if speed == "unknown" and dashboard_kmh(pixels, speed) is not None:
-        speed = "20+"
+    if speed == "unknown" and (kmh := dashboard_kmh(pixels, speed)) is not None:
+        speed = "20+" if kmh >= 20 else "10-19"
     if speed not in ("zero", "unknown"):
         game.last_parked_world_map = None
     in_vehicle = speed != "unknown" or police_driver_meter(pixels) or detect_vehicle_hud(pixels)

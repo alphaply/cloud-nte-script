@@ -15,10 +15,10 @@ from cloud_nte.game.modules.overworld_v2.vision import (
 def test_two_icons_calibrate_high_speed_zoom_in_manual_drive():
     mini = cv2.imread(str(Path(__file__).parent / "fixtures/overworld_v2/gate_moving_minimap.png"))
     frame = np.zeros((260, 266, 3), np.uint8)
-    frame[68:260, 74:266] = cv2.resize(mini, (192, 192))
+    frame[64:256, 74:266] = cv2.resize(mini, (192, 192))
     # Flag at (-33, +52), gate at (+12, -43), equivalent to about 177 px per map unit.
     assert moving_gate_position(frame) == pytest.approx((.459, 1.249), abs=.005)
-    frame[68:260, 74:266] = cv2.resize(cv2.flip(mini, 1), (192, 192))
+    frame[64:256, 74:266] = cv2.resize(cv2.flip(mini, 1), (192, 192))
     assert moving_gate_position(frame) is None
 
 
@@ -134,7 +134,7 @@ def test_arrow_occlusion_does_not_snap_car_to_unseen_straight(fixture, measured)
     curve = gate_map_road_centerline(cv2.imread(str(directory / "gate_curve_world_map.png")))
     pixels = np.zeros((1080, 1920, 3), np.uint8)
     mini = cv2.imread(str(directory / f"gate_road_texture_{fixture}.png"))
-    pixels[68:260, 74:266] = cv2.resize(mini, (192, 192))
+    pixels[64:256, 74:266] = cv2.resize(mini, (192, 192))
     assert gate_minimap_straight_x(pixels, (measured[0]+.010, measured[1]), curve) is None
 
 
@@ -189,3 +189,60 @@ def test_gate_axis_aim_remains_ahead_and_continuous_as_car_reaches_straight():
         targets = [direct_gate_target((x, GATE[1]+depth)) for depth in depths]
         assert all(px == GATE[0] and GATE[1] <= py < GATE[1]+depth for (px, py), depth in zip(targets, depths))
         assert all(0 <= p[1]-q[1] <= a-b+1e-10 for p, q, a, b in zip(targets, targets[1:], depths, depths[1:]))
+
+
+def test_current_camp_gate_distance_agrees_with_parked_world_map():
+    from cloud_nte.game.modules.overworld_v2.doorstep import _position_fix
+
+    frame = np.zeros((260, 266, 3), np.uint8)
+    frame[64:256, 74:266] = cv2.imread(str(Path(__file__).parent / "fixtures/overworld_v2/camp_gate_offset.png"))
+    # Zero-speed map opened immediately after the stop near the southwest junction.
+    assert _position_fix(frame) == pytest.approx((.26901, .65566), abs=.007)
+
+
+def test_current_camp_road_texture_agrees_with_gate_landmark():
+    from cloud_nte.game.modules.overworld_v2.doorstep import _position_fix
+    from cloud_nte.game.modules.overworld_v2.vision import vehicle_minimap_fix
+
+    frame = np.zeros((260, 266, 3), np.uint8)
+    frame[64:256, 74:266] = cv2.imread(str(Path(__file__).parent / "fixtures/overworld_v2/camp_gate_road.png"))
+    point = _position_fix(frame)
+    assert point is not None
+    road = vehicle_minimap_fix(frame, point, radius=.06, allow_low_contrast=True, camp=True)
+    assert road == pytest.approx(point, abs=.015)
+
+
+def test_gate_top_recovers_the_same_offset_as_the_full_icon():
+    from cloud_nte.game.modules.overworld_v2.doorstep import _position_fix
+
+    frame = np.zeros((260, 266, 3), np.uint8)
+    frame[64:256, 74:266] = cv2.imread(str(Path(__file__).parent / "fixtures/overworld_v2/approaching_gate.png"))
+    # The icon centre is 16px right and 19.5px above the player on this tile.
+    assert _position_fix(frame) == pytest.approx((.524 - 16 / 168, 1.0033 + 19.5 / 168), abs=.001)
+
+
+def test_gate_position_stays_continuous_when_the_race_flag_leaves_view():
+    from cloud_nte.game.modules.overworld_v2.doorstep import _position_fix
+
+    frames = cv2.imread(str(Path(__file__).parent / "fixtures/overworld_v2/gate_flag_exit.png"))
+    positions = []
+    for mini in np.hsplit(frames, 2):
+        frame = np.zeros((260, 266, 3), np.uint8)
+        frame[64:256, 74:266] = mini
+        positions.append(_position_fix(frame))
+    # Half a second at the last bend. Different single/dual origins previously
+    # produced a 0.027 northward jump as the flag reached the minimap rim.
+    assert 0 < positions[0][1] - positions[1][1] < .015
+    assert 0 < positions[1][0] - positions[0][0] < .024
+
+
+def test_camp_flow_tracks_the_road_when_a_bright_pin_moves_independently():
+    from cloud_nte.game.modules.overworld_v2.vision import vehicle_minimap_step
+
+    rng = np.random.default_rng(93)
+    before = cv2.GaussianBlur(rng.integers(18, 37, (176, 176), dtype=np.uint8), (3, 3), .6)
+    after = cv2.warpAffine(before, np.float32([[1, 0, 2], [0, 1, -3]]), (176, 176), borderMode=cv2.BORDER_REFLECT)
+    for tile, x in ((before, 120), (after, 111)):
+        cv2.drawMarker(tile, (x, 122), 230, cv2.MARKER_DIAMOND, 19, 2)
+    motion = vehicle_minimap_step(before, after, patrol=True, allow_sparse=True, camp=True)
+    assert motion == pytest.approx((-2 / 168, 3 / 168), abs=.001)

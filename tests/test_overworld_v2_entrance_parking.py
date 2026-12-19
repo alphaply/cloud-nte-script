@@ -26,6 +26,26 @@ async def test_west_launch_steers_from_actual_pose_to_the_road_turn(monkeypatch,
     assert aim == pytest.approx(doorstep.bearing_deg(point, doorstep.ROAD_TURN) % 360.)
 
 
+def test_west_road_turn_accounts_for_frame_delay_at_cruising_speed():
+    from cloud_nte.game.modules.overworld_v2 import doorstep
+
+    point = (.159, 1.638)
+    lead = doorstep.control_lead(42., .20, .05, doorstep.MAP_UNITS_PER_KMH_SECOND)
+    assert doorstep._course("公路直行", point, 243.)[0] == "公路直行"
+    assert doorstep._course("公路直行", point, 243., lead) == ("帐篷西端右转", 0., 43.)
+
+
+def test_fence_impact_does_not_pause_throttle_before_reaching_the_trees():
+    from cloud_nte.game.modules.overworld_v2 import doorstep
+
+    assert not doorstep._past_fence("帐篷西端右转", (.108, 1.645), 324.)
+    assert not doorstep._past_fence("帐篷西侧向北", (.100, 1.630), 0.)
+    assert not doorstep._past_fence("帐篷西侧向北", (.118, 1.590), 4.)
+    assert doorstep._past_fence("帐篷西侧向北", (.139, 1.590), 34.)
+    assert doorstep._past_fence("帐篷西侧向北", (.118, 1.580), 4.)
+    assert doorstep._past_fence("上坡", (.124, 1.414), 12.)
+
+
 def test_upper_hill_turns_north_before_the_tree_seen_in_round_16():
     from cloud_nte.game.modules.overworld_v2 import doorstep
 
@@ -33,6 +53,60 @@ def test_upper_hill_turns_north_before_the_tree_seen_in_round_16():
     assert aim < 65. and speed == 43.
     _, _, lower_speed = doorstep._course("上坡", (.352, 1.183), 65.)
     assert lower_speed == 54.
+
+
+@pytest.mark.parametrize(("start", "heading", "after", "attempt", "clear"), [
+    ((.106, 1.626), 347., (.109, 1.637), True, True),
+    ((.11824, 1.59059), 6., (.117, 1.602), True, True),
+    ((.11824, 1.59059), 34., None, False, False),
+    ((.160, 1.59059), 6., None, False, False),
+    ((.106, 1.626), 347., (.116, 1.626), True, False),
+    ((.106, 1.626), 280., None, False, False),
+    ((.106, 1.580), 355., None, False, False),
+    (None, 355., None, False, False),
+])
+async def test_fence_stall_backs_into_road_only_from_verified_shoulder(monkeypatch, start, heading, after, attempt, clear):
+    from cloud_nte.game.modules.overworld_v2 import doorstep
+
+    ctl = AsyncMock()
+    game = SimpleNamespace(browser=SimpleNamespace(input=ctl), gate_obstacle_recoveries=[],
+                           ctx=SimpleNamespace(log=lambda _: None))
+    poses = iter([start, after])
+    # A missing icon still cannot authorize a reverse off the shoulder.
+    parked_map = AsyncMock(return_value=((.106, 1.580), heading))
+    monkeypatch.setattr(doorstep, "vehicle_map_fix", parked_map)
+    monkeypatch.setattr(doorstep, "_brake_to_rest", AsyncMock())
+    monkeypatch.setattr(doorstep, "_position_fix", lambda _: next(poses))
+    monkeypatch.setattr(doorstep, "arrow", lambda *a, **kw: math.radians(heading))
+    result = await doorstep._back_from_fence(game, "帐篷西侧向北")
+    assert (result is not None) == clear
+    if attempt:
+        ctl.hold.assert_awaited_once_with("s", 1.)
+        assert game.gate_obstacle_recoveries[0]["after"] == after
+    else:
+        ctl.hold.assert_not_awaited()
+    assert parked_map.await_count == int(start is None)
+
+
+async def test_fence_badge_hides_flag_on_both_stopped_views(monkeypatch):
+    from cloud_nte.game.modules.overworld_v2 import doorstep
+
+    ctl = AsyncMock()
+    game = SimpleNamespace(browser=SimpleNamespace(input=ctl), gate_obstacle_recoveries=[],
+                           ctx=SimpleNamespace(log=lambda _: None), gate_map_phase="driving")
+    poses = iter([((.120, 1.633), 343.), ((.125, 1.647), 343.)])
+
+    async def parked_map(game):
+        assert game.gate_map_phase == "road"
+        return next(poses)
+
+    monkeypatch.setattr(doorstep, "_brake_to_rest", AsyncMock())
+    monkeypatch.setattr(doorstep, "_position_fix", lambda _: None)
+    monkeypatch.setattr(doorstep, "arrow", lambda *a, **kw: math.radians(343.))
+    monkeypatch.setattr(doorstep, "vehicle_map_fix", parked_map)
+    assert await doorstep._back_from_fence(game, "帐篷西端右转") == ((.125, 1.647), 343.)
+    ctl.hold.assert_awaited_once_with("s", 1.)
+    assert game.gate_map_phase == "driving"
 
 
 def test_gate_bend_leaves_room_on_both_sides_of_the_successful_line():

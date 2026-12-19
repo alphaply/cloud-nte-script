@@ -476,3 +476,45 @@ async def test_hunter_rehearsal_keeps_arena_on_reward_timeout(setup, monkeypatch
     leave.assert_not_awaited()
     retreat.assert_not_awaited()
     game.press.assert_not_awaited()
+
+
+@pytest.mark.parametrize("remaining", [0, 2])
+@pytest.mark.parametrize("second", ["追踪", "传送", ""])
+async def test_weekly_map_requires_two_tracking_only_frames(setup, second, remaining):
+    from cloud_nte.game.modules.stamina.availability import can_skip
+
+    game, _, _ = setup
+    game.ctx.log = lambda _: None
+    game.capture_evidence = AsyncMock(return_value="map.png")
+    acceptance.weekly.read_allowance.return_value = remaining
+
+    def panel(button):
+        return [TextHit(text, .99, x, y, .07, .03) for text, x, y in [
+            ("审判官", .83, .093), ("异象巡礼", .83, .15), ("收取奖励消耗", .79, .315), ("x60", .967, .315),
+            ("本周领取奖励次数：", .79, .36), (f"{remaining}/3", .968, .36), (button, .86, .89)
+        ]]
+
+    async def goto(game, target):
+        try:
+            button = await acceptance.navigation.wait_teleport(game, target.target_name)
+        except TaskError as exc:
+            assert can_skip(exc)
+            raise
+        assert button.text == "传送"
+        raise TaskError("teleport_available", "已找到传送")
+
+    acceptance.navigation.goto_domain.side_effect = goto
+    game.texts = AsyncMock(side_effect=[panel("追踪"), panel(second), panel("传送")])
+    probe = acceptance.probe(game, FarmTarget(category="weekly", target_name="审判官"), RoutineConfig(),
+                             rehearse=True, inspect_weekly_reward=True)
+    if second == "追踪":
+        result = await probe
+        assert result["status"] == "skipped" and result["map_allowance"] == remaining
+        assert result["last_safe_phase"] == "weekly_map" and result["map_action"] == "追踪"
+        assert "手动通关" in result["message"]
+        assert not result["claim_submitted"] and not result["reward_dialog_verified"]
+    else:
+        with pytest.raises(TaskError, match="已找到传送"):
+            await probe
+    acceptance.weekly.enter_weekly.assert_not_awaited()
+    game.click_text.assert_not_awaited()

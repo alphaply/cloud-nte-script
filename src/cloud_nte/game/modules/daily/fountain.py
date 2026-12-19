@@ -6,6 +6,7 @@ import re
 import time
 
 from cloud_nte.game.common.minimap import (
+    LEGACY_MINIMAP_CENTER,
     MINIMAP_CENTER,
     MINIMAP_ROI,
     MINIMAP_SCALE,
@@ -171,22 +172,36 @@ async def walk_to(
 # whole icon. Account for the native glyph dimensions and subpixel rounding
 # when testing centers from our independently captured cloud templates.
 FOUNTAIN_APPROACH = map_legacy_minimap_bounds(80, 155, 175, 232)
-BOOKSHOP_FIRST = map_legacy_minimap_bounds(188, 196, 196, 204)
-STREET_START = map_legacy_minimap_bounds(163, 205, 175, 216)
-STREET_END = map_legacy_minimap_bounds(101, 65, 113, 76)
-PARK_FRONT = map_legacy_minimap_bounds(124, 191, 133, 205)
-PARK_AFTER_BENCH = map_legacy_minimap_bounds(123, 177, 134, 203)
+# The circular border and the streets inside it use different scales.
+# A sprint moves the bookshop by about 7.5px/s on the current 1080p HUD.
+STREET_SCALE = .80
+
+
+def street_bounds(left, top, right, bottom):
+    cx, cy = MINIMAP_CENTER
+    ox, oy = LEGACY_MINIMAP_CENTER
+    return (cx + (left - ox) * STREET_SCALE, cy + (top - oy) * STREET_SCALE,
+            cx + (right - ox) * STREET_SCALE, cy + (bottom - oy) * STREET_SCALE)
+
+
+BOOKSHOP_FIRST = street_bounds(188, 196, 196, 204)
+STREET_START = street_bounds(163, 205, 175, 216)
+STREET_END = street_bounds(101, 65, 113, 76)
+# In the clear lawn lane the first in-range y can coincide with x=154
+# (legacy 136). Keep the independent diagonal pool-lane check on the next leg.
+PARK_FRONT = street_bounds(124, 191, 137, 205)
+PARK_AFTER_BENCH = street_bounds(123, 177, 134, 203)
 BOOKSHOP_OCCLUSION = map_legacy_minimap_bounds(130, 115, 182, 172)
 # At the pool a final W changes the minimap icon by about (+9, -4.5)
 # reference pixels per second. The lane may start at different distances
 # along that line after passing the park furniture.
-PARK_LEFT = map_legacy_minimap_bounds(99, 156, 122, 181)
+PARK_LEFT = street_bounds(99, 156, 122, 181)
 
 
 def on_pool_lane(position):
     x, y = position
     cx, cy = MINIMAP_CENTER
-    return 4 * MINIMAP_SCALE <= (y - cy) + .5 * (x - cx) <= 10 * MINIMAP_SCALE
+    return 4 * STREET_SCALE <= (y - cy) + .5 * (x - cx) <= 10 * STREET_SCALE
 
 
 async def route_checkpoint(game, marker, bounds, key, *, sprint=False, limit, label):
@@ -260,9 +275,10 @@ async def run_bookshop_street(game):
         await controls.key_down("w")
         await asyncio.sleep(.4)
         await controls.hold("Shift", .08)
-        # The center of the minimap is covered by the player arrow on this leg.
-        # The bookshop is required at the turn, not underneath that arrow.
-        await asyncio.sleep(5)
+        # At sprint speed the bookshop can already be behind the arrow by
+        # 5.5 s. Observe its approach first, without releasing W. Keep the
+        # original 12.5 s outer limit for crossing the initial occlusion.
+        await asyncio.sleep(3.25)
         while time.monotonic() - started < 26:
             async with asyncio.timeout(1.5):
                 hits = await game.markers("minimap_bookshop", MINIMAP, fresh=True)
@@ -287,7 +303,7 @@ async def run_bookshop_street(game):
                 last_seen_at = now
             # On the cloud client the bookshop passes behind the arrow and
             # nearby overlapping icons for several seconds at walking speed.
-            elif now - last_seen_at > 7 or not in_box(hit, BOOKSHOP_OCCLUSION):
+            elif not in_box(hit, BOOKSHOP_OCCLUSION) or now > max(started + 12.5, last_seen_at + 7):
                 code, reason = "route_landmark_missing", "书店地标丢失，未能确认处于箭头短暂遮挡范围"
                 break
             await asyncio.sleep(.25)
@@ -566,6 +582,21 @@ async def signed_result(game):
     if current and current[0] == 0 and await game.map_ready():
         await game.capture_evidence("fountain_signed")
         return complete("喷泉签到已确认，剩余次数由 1/1 变为 0/1", before=1, after=0)
+    # After the cinematic the actor can stand outside the prompt radius.
+    # Require the named blessing and matching inventory credit on one HUD
+    # frame. Never infer the remaining counter from a missing prompt alone.
+    if current is None and getattr(game, "current", None) is not None:
+        banner = [normalized_text(h.text) for h in await game.texts((.425, .21, .15, .10)) if h.score >= .85]
+        if "纳库佩达的眷顾" in banner:
+            def coins(lines):
+                return [int(m[1]) for text in lines if (m := re.fullmatch(r"甲硬币[xX×]([1-9]\d*)", text))]
+
+            amounts = coins(banner)
+            inventory = [normalized_text(h.text) for h in await game.texts((0, .4, .17, .14)) if h.score >= .85]
+            if len(amounts) == 1 and coins(inventory) == amounts and await game.map_ready():
+                await game.capture_evidence("fountain_signed", fresh=False, required=True)
+                return complete("喷泉许愿已确认，眷顾奖励与到账金额一致", before=1,
+                                blessing="纳库佩达的眷顾", coins=amounts[0])
     return None
 
 

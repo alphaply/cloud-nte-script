@@ -153,3 +153,21 @@ async def test_a_lost_rail_click_retries_only_after_seeing_the_original_party(mo
     await prepare(game, CombatConfig(), team_slot=5)
     assert game.actions == ["l", "missed", "activate", 5, "activate", "Escape"]
     assert game.active == 5 and game.roster_reads == 1
+
+
+async def test_stuck_phone_preserves_focus_and_tap_evidence(monkeypatch):
+    tile = SimpleNamespace(x=.87, y=.77)
+    focus = {"has_focus": False, "active_tag": "BODY", "active_class": "", "active_id": ""}
+    page = SimpleNamespace(evaluate=AsyncMock(return_value=focus), bring_to_front=AsyncMock())
+    game = SimpleNamespace(ctx=SimpleNamespace(), browser=SimpleNamespace(page=page),
+                           press=AsyncMock(), phone=AsyncMock(), tap=AsyncMock(),
+                           wait_text=AsyncMock(return_value=tile), find=AsyncMock(return_value=tile),
+                           capture_evidence=AsyncMock(return_value="party.png"))
+    monkeypatch.setattr(party, "wait_panel", AsyncMock(return_value=None))
+    with pytest.raises(TaskError) as exc:
+        await party.open_party(game)
+    page.bring_to_front.assert_awaited_once()
+    assert exc.value.details["focus"] == focus
+    assert exc.value.details["tap_point"] == pytest.approx((.87, .71))
+    assert game.tap.await_count == 2
+    assert all(c.kwargs["press_ms"] >= 140 and c.kwargs["hover_settle"] >= .25 for c in game.tap.await_args_list)

@@ -82,6 +82,9 @@ async def test_probe_checks_unchanged_allowance_and_no_stamina_debit(monkeypatch
 @pytest.mark.parametrize(
     "texts,expected",
     [
+        (["本周可领取奖励次数：0/3"], 0),
+        (["本周可领取奖励次数：", "2", "/", "3"], 2),
+        (["本周可领取奖励次数：0/3", "1/3"], None),
         (["本周领取奖励次数：0", "0/3"], 0),
         (["本周领取奖励次数：", "3/3"], 3),
         (["本周领取奖励次数：", "1", "/", "3"], 1),

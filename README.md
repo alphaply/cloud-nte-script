@@ -72,6 +72,7 @@ flowchart LR
 | [模块参数说明](docs/simple-task-settings.md) | 各游戏模块参数含义与培养优先逻辑 |
 | [游戏模块适配记录](docs/browser-game-modules.md) | 各模块实机适配细节与已知边界 |
 | [实机诊断说明](docs/live-debugging.md) | `inspect_game_ui.py` 常驻诊断台与联调流程 |
+| [本机剧情与跑图 Agent（实验）](docs/game-agent.md) | 视觉模型接入、无账号回放、诊断台操作和实测延迟 |
 | [实机验收记录](docs/acceptance.md) | 各版本与模块的实机验收记录 |
 
 <details>

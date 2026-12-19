@@ -234,7 +234,22 @@ async def probe(
             remaining = await weekly.read_allowance(game) if target.category == "weekly" else None
             if target.category == "weekly":
                 result["weekly_remaining"] = remaining
-            info = await navigation.goto_domain(game, target)
+            try:
+                info = await navigation.goto_domain(game, target)
+            except TaskError as error:
+                if not (target.category == "weekly" and error.code == "domain_unavailable"
+                        and error.details.get("observed_text") == "追踪"
+                        and error.details.get("map_allowance") == remaining
+                        and error.details.get("safe_to_skip") is True):
+                    raise
+                result.update(status="skipped", message=error.message,
+                              reason="weekly_zero_tracking_only" if remaining == 0 else "weekly_tracking_only",
+                              last_safe_phase="weekly_map", map_allowance=remaining, map_cost=60,
+                              map_action="追踪", map_target=target.target_name,
+                              map_evidence=error.details["map_evidence"],
+                              total_seconds=round(time.monotonic() - started, 2))
+                game.ctx.log(error.message)
+                return result
             result["entry"] = info
             entered = True
             if target.category == "weekly":

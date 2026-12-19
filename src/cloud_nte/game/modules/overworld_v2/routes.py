@@ -9,7 +9,7 @@ from typing import Literal, Sequence
 Point = tuple[float, float]
 Terrain = Literal["road", "water_crossing", "courtyard"]
 ROUTE_REVISION = "camp-red-20261130-13"
-DEMO_CIRCUIT_REVISION = "camp-doorstep-20261212-41"
+DEMO_CIRCUIT_REVISION = "camp-doorstep-20261212-42"
 CAMP_SOUTHEAST_BAY = (.609, .659)
 CAMP_NORTHEAST_BAY = (.661, .447)
 # The manual replay stopped on the approach at 05:45, selected R at the
@@ -281,7 +281,8 @@ def build_demo_route(*, cruise_throttle_sec=.28, cruise_coast_sec=.22) -> list[R
         # Actual gray road inside the 561 px camp square of police_camp_road_map.png.
         add(label, [(x / 561., y / 561.) for x, y in pixels])
 
-    add("西南岔口", original[0].points[1:])
+    # Follow the centre of the left fork before the line of poles.
+    add("西南岔口", [(.505, .935), (.468, .916), (.445, .892), *original[0].points[4:]])
     road("西南营房外侧", ((148, 444), (140, 462), (125, 482), (99, 480), (87, 477),
                         (80, 471), (75, 451), (72, 427)))
     road("西侧外环路口", ((57, 420), (33, 419), (35, 395), (23, 378), (23, 370), (32, 361),
@@ -289,13 +290,14 @@ def build_demo_route(*, cruise_throttle_sec=.28, cruise_coast_sec=.22) -> list[R
     road("北侧外环顶端", ((40, 198), (37, 164), (44, 146), (59, 130), (60, 100), (67, 86),
                         (98, 86), (124, 72), (167, 68), (198, 56), (241, 51), (282, 50),
                         (308, 50), (322, 56), (332, 66)))
-    road("北路向西折返", ((332, 81), (304, 109), (276, 105), (266, 110), (248, 110),
+    # Take the northern dirt lane around the mound at (.500, .207).
+    road("北路向西折返", ((332, 81), (304, 109), (286, 104), (272, 105), (248, 109),
                         (236, 103), (213, 108), (198, 99), (175, 99), (127, 112)))
-    # On the southbound ridge the dirt is to the driver's right (west).
-    # The previous straight grazed the grass and tree at (.18,.30).
-    road("西侧内环低口", ((118, 111), (107, 118), (98, 127), (87, 144), (82, 160), (80, 175), (79, 192), (73, 234),
+    # Follow the grey centreline east of the maples on the west shoulder.
+    road("西侧内环低口", ((118, 111), (107, 118), (98, 127), (89, 144), (83, 160), (83, 175), (86, 192), (76, 234),
                         (79, 244), (75, 279), (100, 304), (106, 322), (106, 336)))
-    road("北侧浅滩入口", ((127, 316), (145, 309), (153, 282), (156, 252), (165, 224), (166, 204),
+    # Stay on the west half of the dirt road past the arrow sign and raised east verge.
+    road("北侧浅滩入口", ((127, 316), (145, 309), (150, 282), (153, 252), (162, 224), (166, 204),
                         (166, 191), (191, 167), (221, 157), (252, 154), (288, 129), (322, 152), (328, 160)))
     # The 03:21–03:58 video crosses the shallows eastward, then bends southeast
     # on the high bank. The northern tip of the sketch is above the filmed turn.

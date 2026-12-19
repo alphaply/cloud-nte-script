@@ -7,7 +7,7 @@ from pathlib import Path
 from typing import NamedTuple
 
 from cloud_nte.game.combat.automatic_combat import PARTY_COLUMNS, party_name_slots, party_names
-from cloud_nte.game.common.visual import TextHit, normalized_text
+from cloud_nte.game.common.visual import TextHit, ensure_game_focus, focus_details, normalized_text
 from cloud_nte.runtime.browser import TaskError
 
 SLOT_Y = tuple((277 + 90 * index) / 1080 for index in range(6))
@@ -102,6 +102,7 @@ async def wait_panel(game, *, slot=None, active=None, timeout=2.5, reuse=False, 
 
 
 async def open_party(game):
+    await ensure_game_focus(game)
     game.ctx.heist_party = None
     game.ctx.heist_health = None
     game.ctx.combat_party = game.ctx.combat_party_slot = None
@@ -114,7 +115,7 @@ async def open_party(game):
     point = (label.x, label.y - .06)
     last_page = "手机菜单"
     for attempt in range(2):
-        await game.tap(*point, settle=.12)
+        await game.tap(*point, settle=.35, hover_settle=.30, press_ms=150)
         if state := await wait_panel(game):
             return state
         # A second tap is meaningful only while the same phone tile is still visible.
@@ -131,7 +132,7 @@ async def open_party(game):
     shot = await game.capture_evidence("party_open_failed", required=True)
     raise TaskError("party_open_failed", f"未打开编队页面，最后识别为{last_page}",
                     details={"tap_point": point, "last_page": last_page, "screenshot": shot,
-                             "screenshot_source": "party_open_failed"})
+                             "focus": await focus_details(game), "screenshot_source": "party_open_failed"})
 
 
 async def _read_party(game, *, require_active, require_full, require_slot, slot, reuse, member_slot=None):

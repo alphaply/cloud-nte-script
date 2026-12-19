@@ -156,8 +156,9 @@ async def finish_camp_reference(game, name):
     return {**result, "manual_reference": name, "events": len(route["events"]), "seconds": route["duration_ms"] / 1000.}
 
 
-async def confirm_zero(game):
-    for _ in range(4):
+async def confirm_zero(game, *, after_map=False):
+    # After closing the map the car comes back before the speed digits.
+    for _ in range(8 if after_map else 4):
         if stopped_police_meter(reference(await game.frame(fresh=True))):
             return
         await asyncio.sleep(.12)
@@ -175,7 +176,7 @@ async def parked_pose(game, *, camp_start=False):
     finally:
         if camp_start:
             game.gate_map_phase, game.gate_map_reads = phase, reads
-    await confirm_zero(game)
+    await confirm_zero(game, after_map=True)
     return [*position, heading]
 
 

@@ -1,6 +1,7 @@
 """Observed game frames and bounded actions, independent of desktop automation APIs."""
 
 import asyncio
+import inspect
 import math
 import re
 import time
@@ -112,6 +113,40 @@ class GameFrame:
             crop = (slice(y, y + height), slice(x, x + width))
             if (self.pixels[crop] == previous.pixels[crop]).all():
                 self.regions[region] = hits
+
+
+async def focus_details(game):
+    """Read only DOM metadata, never editor contents."""
+    page = getattr(getattr(game, "browser", None), "page", None)
+    if not callable(getattr(page, "evaluate", None)):
+        return {}
+    try:
+        info = await page.evaluate("""() => {
+            const a = document.activeElement;
+            return {has_focus: document.hasFocus(), active_tag: a?.tagName || "",
+                    active_id: a?.id || "", active_class: String(a?.className || "").slice(0, 120)};
+        }""")
+        return info if isinstance(info, dict) else {}
+    except (PlaywrightError, TypeError, TimeoutError):
+        return {}
+
+
+async def ensure_game_focus(game):
+    page = getattr(getattr(game, "browser", None), "page", None)
+    if inspect.iscoroutinefunction(getattr(page, "bring_to_front", None)):
+        await page.bring_to_front()
+    if inspect.iscoroutinefunction(getattr(page, "evaluate", None)):
+        await page.evaluate("""() => {
+            const root = document.getElementById("gameVideo");
+            if (root && !root.contains(document.activeElement)) {
+                if (!root.hasAttribute("tabindex")) root.tabIndex = -1;
+                root.focus({preventScroll: true});
+            }
+        }""")
+
+
+def low_cpu(game):
+    return getattr(getattr(game, "ctx", None), "ocr_profile", None) == "low_cpu"
 
 
 class VisualGame:
@@ -504,22 +539,35 @@ class VisualGame:
             "game_page_not_recognized",
             "未识别到预期的游戏页面或按钮，已停止该步骤",
             details={"expected_text": labels, "region": region, "timeout_seconds": timeout,
-                     "ocr_misses": misses, "unchanged_captures": unchanged},
+                     "focus": await focus_details(self), "ocr_misses": misses, "unchanged_captures": unchanged},
         )
 
     async def tap(
-        self, x: float, y: float, *, settle=0.8, button="left", hover_settle=0.15, press_ms=80
+        self, x: float, y: float, *, settle=0.8, button="left", hover_settle=None, press_ms=None,
+        focus_game=True,
     ):
         if not 0 <= x <= 1 or not 0 <= y <= 1:
             raise ValueError("Input lies outside game frame")
         if button not in {"left", "right", "middle"}:
             raise ValueError("Unsupported mouse button")
         await self.checkpoint()
+        if focus_game:
+            await ensure_game_focus(self)
+        if hover_settle is None:
+            hover_settle = .30 if low_cpu(self) else .25
+        if press_ms is None:
+            press_ms = 150 if low_cpu(self) else 140
         bounds = await self.browser.page.locator("#gameVideo video").bounding_box()
         if not bounds:
             raise TaskError("no_video", "游戏画面不可见，已停止输入")
         px, py = bounds["x"] + x * bounds["width"], bounds["y"] + y * bounds["height"]
+        last = getattr(self, "_mouse_point", None)
+        if last is not None and math.dist(last, (px, py)) <= 2:
+            dx = 4 if px + 4 < bounds["x"] + bounds["width"] else -4
+            await self.browser.page.mouse.move(px + dx, py)
+            await asyncio.sleep(.04)
         await self.browser.page.mouse.move(px, py)
+        self._mouse_point = (px, py)
         # Allow the cloud-side cursor to reach the target before button-down.
         await asyncio.sleep(hover_settle)
         await self.browser.page.mouse.click(px, py, delay=press_ms, button=button)
@@ -564,12 +612,16 @@ class VisualGame:
             await asyncio.sleep(0.3)
         finally:
             await mouse.up()
+        self._mouse_point = (bounds["x"] + bounds["width"] * end[0], bounds["y"] + bounds["height"] * end[1])
         self.current = None
         await asyncio.sleep(settle)
 
-    async def press(self, key: str, *, settle=0.8):
+    async def press(self, key: str, *, settle=0.8, delay=None):
         await self.checkpoint()
-        await self.browser.page.keyboard.press(key, delay=80)
+        await ensure_game_focus(self)
+        if delay is None:
+            delay = 140 if low_cpu(self) else 120
+        await self.browser.page.keyboard.press(key, delay=delay)
         self.current = None
         await asyncio.sleep(settle)
 
@@ -580,16 +632,20 @@ class VisualGame:
         y=0.65,
         *,
         settle=0.7,
-        hover_settle=0.0,
-        notch_interval=0.08,
+        hover_settle=None,
+        notch_interval=None,
     ):
         await self.checkpoint()
+        await ensure_game_focus(self)
+        if hover_settle is None:
+            hover_settle = .20 if low_cpu(self) else .15
+        if notch_interval is None:
+            notch_interval = .12 if low_cpu(self) else .10
         bounds = await self.browser.page.locator("#gameVideo video").bounding_box()
         if not bounds:
             raise TaskError("no_video", "游戏画面不可见")
-        await self.browser.page.mouse.move(
-            bounds["x"] + x * bounds["width"], bounds["y"] + y * bounds["height"]
-        )
+        self._mouse_point = (bounds["x"] + x * bounds["width"], bounds["y"] + y * bounds["height"])
+        await self.browser.page.mouse.move(*self._mouse_point)
         if hover_settle:
             await asyncio.sleep(hover_settle)
         # Welink reduces each wheel event to one notch regardless of delta size.

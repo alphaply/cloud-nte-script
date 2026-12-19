@@ -18,6 +18,15 @@ def hit(x=0.1, y=0.2, text="纳库佩达之池（1/1）"):
     return TextHit(text, 0.99, x, y, 0.02, 0.03)
 
 
+def street_marker(x, y):
+    # Recorded street offsets scale independently of the HUD circle.
+    return hit((170 + (x - 156) * .80) / 1920, (163.5 + (y - 138) * .80) / 1080)
+
+
+def test_bookshop_turn_rejects_the_glass_wall_before_the_crossing():
+    assert not fountain.in_box(hit(211 / 1920, 234.5 / 1080), fountain.BOOKSHOP_FIRST)
+
+
 @pytest.mark.parametrize("route,success", [
     ([(173, 210), (154, 161), None, (137, 117), (108, 71)], True),
     ([(173, 210), (170, 185), None], False),
@@ -27,7 +36,7 @@ async def test_bookshop_street_only_crosses_occlusion_from_verified_route(monkey
     controls = SimpleNamespace(key_down=AsyncMock(), key_up=AsyncMock(), hold=AsyncMock())
     game = SimpleNamespace(browser=SimpleNamespace(input=controls), ctx=SimpleNamespace(log=Mock()),
                            markers=AsyncMock(side_effect=[
-                               [landmark(xy[0], xy[1])] if xy else [] for xy in route]))
+                               [street_marker(xy[0], xy[1])] if xy else [] for xy in route]))
     monkeypatch.setattr(fountain.asyncio, "sleep", AsyncMock())
     if success:
         await fountain.run_bookshop_street(game)
@@ -49,7 +58,7 @@ async def test_bookshop_occlusion_expires_and_releases_forward(monkeypatch):
         now += seconds
 
     game = game_stub()
-    observations = iter([[landmark(173, 210)], [landmark(157, 166)]])
+    observations = iter([[street_marker(173, 210)], [street_marker(157, 166)]])
     game.markers = AsyncMock(side_effect=lambda *args, **kwargs: next(observations, []))
     monkeypatch.setattr(fountain, "time", SimpleNamespace(monotonic=lambda: now))
     monkeypatch.setattr(fountain.asyncio, "sleep", sleep)
@@ -63,8 +72,8 @@ async def test_bookshop_occlusion_expires_and_releases_forward(monkeypatch):
 async def test_crossing_keeps_moving_past_the_lamp_post(monkeypatch):
     game = game_stub()
     game.markers = AsyncMock(side_effect=[
-        [landmark(184, 220.5)], [landmark(177, 205.5)],
-        [landmark(170, 212)],
+        [street_marker(184, 220.5)], [street_marker(177, 205.5)],
+        [street_marker(170, 212)],
     ])
     monkeypatch.setattr(fountain.asyncio, "sleep", AsyncMock())
     await fountain.route_checkpoint(game, "minimap_bookshop", fountain.STREET_START, "a",
@@ -78,7 +87,7 @@ async def test_crossing_keeps_moving_past_the_lamp_post(monkeypatch):
 async def test_pool_lane_uses_cloud_margin_and_stops_after_passing(monkeypatch, last, arrives):
     game = game_stub()
     game.markers = AsyncMock(side_effect=[
-        [landmark(125, 199.5)], [landmark(last[0], last[1])],
+        [street_marker(125, 199.5)], [street_marker(last[0], last[1])],
     ])
     monkeypatch.setattr(fountain.asyncio, "sleep", AsyncMock())
     move = fountain.route_checkpoint(game, "minimap_fountain", fountain.PARK_LEFT, "a",
@@ -96,8 +105,8 @@ async def test_pool_lane_uses_cloud_margin_and_stops_after_passing(monkeypatch, 
 async def test_park_obstruction_only_detours_once_on_sit_prompt(monkeypatch, bench, clears):
     game = game_stub()
     game.find = AsyncMock(return_value=hit() if bench else None)
-    obstructed = landmark(111, 209)
-    target = landmark(125, 187.5)
+    obstructed = street_marker(111, 209)
+    target = street_marker(125, 187.5)
     game.markers = AsyncMock(side_effect=[[obstructed]] * 2 + [[target if clears else obstructed]] * 3)
     now = 0.0
 
@@ -471,3 +480,53 @@ async def test_landmark_reread_is_bounded_and_sends_no_movement(
         assert error.value.code == "route_landmark_missing"
     assert game.markers.await_count == len(observations)
     game.browser.input.hold.assert_not_awaited()
+
+
+async def test_sprint_observes_bookshop_before_player_arrow_covers_it(monkeypatch):
+    now = 0.
+
+    async def sleep(seconds):
+        nonlocal now
+        now += seconds
+
+    def markers(*args, **kwargs):
+        if now == 0:
+            return [hit(184 / 1920, 219.5 / 1080)]
+        if now < 5:
+            return [hit(170 / 1920, 191 / 1080)]
+        if now < 9:
+            return []
+        return [street_marker(108, 71)]
+
+    game = game_stub()
+    game.markers = AsyncMock(side_effect=markers)
+    monkeypatch.setattr(fountain, "time", SimpleNamespace(monotonic=lambda: now))
+    monkeypatch.setattr(fountain.asyncio, "sleep", sleep)
+    await fountain.run_bookshop_street(game)
+    assert 9 <= now < 10
+    game.browser.input.key_up.assert_awaited_once_with("w")
+
+
+async def test_park_lawn_entry_accepts_observed_right_edge_only_at_target_depth(monkeypatch):
+    game = game_stub()
+    game.markers = AsyncMock(side_effect=[[hit(152 / 1920, 219 / 1080)], [hit(154 / 1920, 215.5 / 1080)]])
+    monkeypatch.setattr(fountain.asyncio, "sleep", AsyncMock())
+    await fountain.route_checkpoint(game, "minimap_fountain", fountain.PARK_FRONT,
+                                    "w", sprint=True, limit=35, label="公园入口")
+    assert game.markers.await_count == 2
+    game.browser.input.key_up.assert_awaited_once_with("w")
+
+
+@pytest.mark.parametrize("title,amount,ok", [("纳库佩达的眷顾", "400", True), ("纳库佩达的眷顾", "40", False),
+                                               ("获得物品", "400", False)])
+async def test_fountain_outside_prompt_requires_named_blessing_and_matching_credit(monkeypatch, title, amount, ok):
+    game = game_stub()
+    game.current = object()
+    game.texts = AsyncMock(side_effect=[[hit(text=title), hit(text="甲硬币×400")], [hit(text="甲硬币x" + amount)]])
+    monkeypatch.setattr(fountain, "allowance", AsyncMock(return_value=None))
+    result = await fountain.signed_result(game)
+    assert bool(result) == ok
+    if ok:
+        assert result.verified and result.details["coins"] == 400 and "after" not in result.details
+        game.capture_evidence.assert_awaited_once_with("fountain_signed", fresh=False, required=True)
+    game.tap.assert_not_awaited()

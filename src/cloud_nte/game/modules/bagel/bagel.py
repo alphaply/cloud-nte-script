@@ -76,7 +76,6 @@ async def open_compose(game):
 async def open_picker(game):
     await game.click_text("请选择发布内容", PHOTO_PROMPT)
     await game.wait_text("图片", PICKER)
-    await game.wait_text("确认", (0.80, 0.85, 0.18, 0.11))
 
 
 async def feed_to_phone(game):
@@ -120,7 +119,7 @@ def _text_matches(expected: str, actual: str) -> bool:
 
 async def input_text(game, point, value, region):
     # The cloud client opens a text editor across the top of the video.
-    await game.tap(*point)
+    await game.tap(*point, settle=.35)
     # The editor belongs to the cloud webpage, above the decoded game video.
     try:
         confirm = await game.wait_text("确认", (0.81, 0, 0.11, 0.065), timeout=15, include_overlay=True)
@@ -129,7 +128,8 @@ async def input_text(game, point, value, region):
             raise
         raise stop("点击文字栏后未出现云端输入框的确认按钮") from error
     await game.browser.input.command({"type": "text", "text": value})
-    await game.tap(confirm.x, confirm.y)
+    # This button belongs to the browser editor. Refocusing the video would blur it.
+    await game.tap(confirm.x, confirm.y, focus_game=False, settle=.35)
     await asyncio.sleep(.5)
     actual = ""
     for _ in range(4):
@@ -166,6 +166,14 @@ async def close_picker(game):
     await game.wait_text("创作中心", SIDEBAR)
 
 
+def exhausted_quota(journal):
+    # A different device can finish the day without sharing our per-post
+    # journal. An exhausted publishing counter cannot prove social progress.
+    if not journal.data["published"] and not journal.data["posts"] and not journal.data.get("unverified_social"):
+        raise TaskError("bagel_external_quota", "游戏内今日已发帖 5/5，本地无互动记录，停止以免重复提交")
+    return "游戏内今日发布次数已用完"
+
+
 async def capture_batch(game, journal):
     from cloud_nte.game.modules.bagel.bagel_album import album, matches, signature
 
@@ -182,7 +190,7 @@ async def capture_batch(game, journal):
         if quota >= LIMIT and not pending:
             await game.press("Escape")
             await game.wait_text("创作中心", SIDEBAR)
-            return [], "游戏内今日发布次数已用完"
+            return [], exhausted_quota(journal)
         await open_picker(game)
         stamps = await album(game)
         await close_picker(game)
@@ -258,7 +266,7 @@ async def capture_batch(game, journal):
         await journal.confirm(photo=photo_record)
         stamps.append(stamp)
         ready.append(slot)
-        await game.press("Escape")
+        await game.press("Escape", settle=.45)
         await game.wait_text("拍照", CAMERA, contains=True)
     if count > 0:
         await game.press("Escape")
@@ -272,7 +280,7 @@ async def capture_batch(game, journal):
 async def my_profile(game):
     await game.click_text("我的", SIDEBAR)
     await game.wait_text("帖子", (0.16, 0.265, 0.105, 0.08))
-    names = await read_lines(game, (0.241, 0.133, 0.36, 0.076))
+    names = await read_lines(game, (0.241, 0.133, 0.36, 0.076), fresh=False)
     if not names:
         raise stop("未确认呗果当前作者名称")
     return names[0]
@@ -280,6 +288,15 @@ async def my_profile(game):
 
 async def verify_publication(game, journal, *, just_submitted=False):
     pending = journal.data["pending"]
+    # For a live submission the exact +1 counter is sufficient proof. On
+    # restart a player may also have posted, so reconcile the title first.
+    if just_submitted:
+        quota = await open_compose(game)
+        await game.press("Escape", settle=.45)
+        await game.wait_text("创作中心", SIDEBAR)
+        if quota == pending["before"] + 1:
+            await journal.confirm()
+            return
     await my_profile(game)
     for _ in range(3):
         if await game.find(pending["title"], (0.162, 0.35, 0.82, 0.64), fresh=True):
@@ -315,7 +332,7 @@ async def publish_photo(game, journal, slot):
     if quota >= LIMIT:
         await game.press("Escape")
         await game.wait_text("创作中心", SIDEBAR)
-        return "游戏内今日发布次数已用完"
+        return exhausted_quota(journal)
     await open_picker(game)
     try:
         await album(game, select=photo)
@@ -327,7 +344,7 @@ async def publish_photo(game, journal, slot):
         raise
     await game.click_text("确认", (0.8, 0.85, 0.18, 0.11))
     await game.wait_text("发布帖子", COMPOSE)
-    if await game.find("请选择发布内容", PHOTO_PROMPT, fresh=True):
+    if await game.find("请选择发布内容", PHOTO_PROMPT):
         raise stop("照片尚未附到帖子")
     shot_images = getattr(game, "_bagel_shot_images", None) or {}
     used_titles = set(journal.data.setdefault("used_titles", []))
@@ -422,6 +439,13 @@ async def bagel(game):
         if not journal.complete and not reason:
             reason = "本日发布额度、相册空间或符合条件的帖子不足"
     except TaskError as exc:
+        if exc.code == "bagel_external_quota":
+            await game.browser.input.release()
+            await game.ensure_map()
+            result = journal.result("partial", exc.message)
+            result.message = f"本地照片 {journal.counts['photos']}/5。{exc.message}"
+            result.details["observed_publish_quota"] = LIMIT
+            return result
         if exc.code not in recoverable:
             raise
         reason = "。".join(filter(None, (reason, exc.message)))

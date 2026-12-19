@@ -74,6 +74,45 @@ function initInspectionControl() {
   };
   area.value = JSON.stringify([{name:"reload"},{name:"session_status"}],null,2);
   document.querySelector(".rail").prepend(editor);
+  let agentPanel;
+  function renderAgent(state) {
+    if (!state.agent) return;
+    if (!agentPanel) {
+      agentPanel = document.createElement("details");
+      agentPanel.open = true;
+      agentPanel.innerHTML = `<summary>剧情与跑图 Agent · 实验</summary>
+        <div class="coord" style="margin-top:8px;overflow-wrap:anywhere"></div>
+        <label>本轮目标<textarea maxlength="300" style="height:56px;font:inherit">朝当前追踪标记步行，接近目标后停下。</textarea></label>
+        <label>接管并关闭手机菜单，交还后再开始。建议和执行都会向上方服务发送目标及游戏画面，可能计费。</label>
+        <div class="actions">
+          <label>最多 <input aria-label="Agent 最多步数" type="number" min="1" max="30" value="8"> 步</label>
+          <button type="button" data-agent="preview">只建议一步</button>
+          <button type="button" data-agent="run">执行本轮</button>
+          <button type="button" class="primary" data-agent="stop" hidden>停止 Agent</button>
+        </div><output aria-live="polite"></output>`;
+      agentPanel.querySelector(".coord").textContent = state.agent.model + " · " + state.agent.host;
+      const goal = agentPanel.querySelector("textarea"), steps = agentPanel.querySelector("input");
+      const output = agentPanel.querySelector("output");
+      for (const button of agentPanel.querySelectorAll("button")) {
+        button.onclick = async () => {
+          const mode = button.dataset.agent;
+          const request = {goal:goal.value.trim(), steps:steps.valueAsNumber, execute:mode === "run"};
+          button.disabled = true;
+          try {
+            await window.inspectionControl(mode === "stop" ? {type:"agent_stop"} : {type:"agent_start", request});
+            output.textContent = "";
+          } catch (e) { output.textContent = e.message; }
+        };
+      }
+      document.querySelector(".rail").prepend(agentPanel);
+    }
+    const stop = agentPanel.querySelector('[data-agent="stop"]');
+    for (const field of agentPanel.querySelectorAll("button,textarea,input")) {
+      field.disabled = !state.ready || state.active || state.running;
+    }
+    stop.hidden = !state.agent.running;
+    stop.disabled = !state.agent.running;
+  }
   let planStep = -1, picking = false;
   pick.onclick = () => {
     picking = !picking;
@@ -129,6 +168,7 @@ function initInspectionControl() {
       const state = await window.inspectionControl({type:"status", id});
       if (!state.active && id && !acquiring) reset();
       render(state.ready);
+      renderAgent(state);
       run.disabled = !state.ready || state.active || state.running;
       if (state.step !== planStep) {
         planStep = state.step;

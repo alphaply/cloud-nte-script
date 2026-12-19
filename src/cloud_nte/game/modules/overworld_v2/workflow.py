@@ -96,7 +96,7 @@ from cloud_nte.runtime.browser import TaskError, game_session_failure
 
 from . import parking
 from .camp_drive import CENTRAL_PARKING_RADIUS, WAIT_SECONDS, cruise_circuit
-from .departure import departure_mode, start_toward_camp
+from .departure import departure_mode, start_toward_camp, westbound_pickup
 from .doorstep import DOORSTEP_ROUTE, drive_to_doorstep, launch_toward_west
 from .driving import CruiseResult, at_calibrated_fork_start, cruise_route
 from .pickups import collect_patrol_pickups
@@ -410,10 +410,16 @@ async def stage_prepare(game, *, trial_slot=None, settings=None) -> dict:
         detention_info = await leave_detention(game, teleport=True)
 
     inherited_wanted = None
+    # A disconnected drive can leave one star even when the quest page
+    # opens normally. Clear it before the next attempt to summon a bike.
+    active, _, _ = await _read_wanted_frame(game)
+    if active:
+        await _log(game, "进场 HUD 仍有通缉，先通过角色教学消星，再传送电话亭")
+        inherited_wanted = await stage_clear_wanted_via_tutorial(game, from_wanted_road=True)
     try:
         await clear_quest(game)
     except TaskError as error:
-        if (error.code != "overworld_quest_unknown" or not await game.find(
+        if (inherited_wanted is not None or error.code != "overworld_quest_unknown" or not await game.find(
                 "通缉状态", (.46, .87, .51, .11), contains=True, fresh=True)):
             raise
         await _log(game, "任务页显示上次留下的通缉，先通过角色教学消星，再传送电话亭")
@@ -529,10 +535,10 @@ async def stage_set_camp_time(game, *, target_hour: int = 10, weather: str | Non
             if daylight and step_hours == cw_hours:
                 # The dial center falls between pixels. Select the first pixel of noon.
                 end_pt = (end_pt[0] + 1 / 1920, end_pt[1])
-            await game.drag(start_pt, end_pt, settle=0.55)
+            await game.drag(start_pt, end_pt, settle=.25)
         else:
             target_pt = clock_target_point(target_hour, center=dial_center, rx=dial_rx, ry=dial_ry)
-            await game.tap(target_pt[0], target_pt[1], settle=0.55)
+            await game.tap(target_pt[0], target_pt[1], settle=.25)
         time_hits = await game.texts(TIME_DIAL_OCR_ROI, fresh=True)
         observed_time = parse_time_display(time_hits)
         if _within_target(observed_time):
@@ -548,8 +554,9 @@ async def stage_set_camp_time(game, *, target_hour: int = 10, weather: str | Non
         )
 
     confirmed = False
-    if await game.find("确认", TIME_CONFIRM_ROI, contains=True, fresh=True):
-        await game.click_text("确认", TIME_CONFIRM_ROI, contains=True, timeout=6, settle=1.0)
+    confirm = await game.find("确认", TIME_CONFIRM_ROI, contains=True, fresh=True)
+    if confirm:
+        await game.tap(confirm.x, confirm.y, settle=1.0)
         confirmed = True
     # The clock can ignore close inputs throughout its time-change animation.
     close_deadline = time.monotonic() + (30 if confirmed else 8)
@@ -645,10 +652,11 @@ async def _turn_camera_deg(game, delta_deg: float) -> None:
 
 
 STAR_TO_STEALTH_SECONDS = 17.0
-# Calibrated at the fixed pickup approach: feet immediately right of the dashed stripe.
-PICKUP_ROAD_OFFSET = 3.5
-PICKUP_ROAD_TOLERANCE = 1.
-CAMP_WALK = (("w", 16.4), ("d", .43), ("w", .51))
+# With the normalized half-width of 8 px, +4.89 and +5.53 put the feet on
+# the shoulder stripe. At +4.48 the cruiser still stopped against the camera.
+PICKUP_ROAD_OFFSET = 5.7
+PICKUP_ROAD_TOLERANCE = .6
+CAMP_WALK = (("w", 8.5), ("w", 3.1))
 
 
 def jump_direction(offset, previous):
@@ -669,13 +677,23 @@ async def _wanted_banner(game, pixels):
 async def walk_from_parking(game):
     ctl = game.browser.input
     key, seconds = CAMP_WALK[0]
-    await _log(game, f"从停车点去飞鸟，W 直行 {seconds:.1f} 秒，途中跳三次，再向右微调、短步上前")
+    await _log(game, f"从停车点去飞鸟，W + Shift 冲刺 {seconds:.1f} 秒，向右斜跳越过护栏，绕开路牌")
     await ctl.key_down(key)
     try:
         start = time.monotonic()
-        for jump_at in (5., 11., 16.):
-            await asyncio.sleep(max(0., start + jump_at - time.monotonic()))
+        await asyncio.sleep(.4)
+        await ctl.hold("Shift", .08)
+        # Move across the rail before the chevron. A sideways step after
+        # landing left the character running into the post for three seconds.
+        await asyncio.sleep(max(0., start + 5.9 - time.monotonic()))
+        await ctl.hold("Space", .08)
+        await asyncio.sleep(max(0., start + 7.55 - time.monotonic()))
+        await ctl.key_down("d")
+        try:
             await ctl.hold("Space", .08)
+            await asyncio.sleep(.36)
+        finally:
+            await ctl.key_up("d")
         await asyncio.sleep(max(0., start + seconds - time.monotonic()))
     finally:
         await ctl.key_up(key)
@@ -738,7 +756,7 @@ async def stage_trigger_wanted(game, *, method="npc_attack", from_parking=True, 
                 offset = approach["flag_at_walk_end"]
                 if not near_prompt and offset is not None and max(map(abs, offset)) > 14:
                     key = jump_direction(offset, "s")
-                    seconds = min(.40, (max(map(abs, offset)) - 10) * .04)
+                    seconds = min(1.6, (max(map(abs, offset)) - 10) / 6.)
                     await ctl.hold(key, seconds)
                     corrections.append((key, round(seconds, 2)))
                     pixels = reference(await game.frame(fresh=True))
@@ -853,8 +871,9 @@ async def _return_from_feiniao(game, token, method, npc, count, stars):
     await _log(game, "回路肩 A 已松开，核对公路位置")
     road_at = time.monotonic()
     star = await game.capture_evidence(f"police_{token}_one_star", frame=star_frame, required=True)
-    await asyncio.sleep(.18)
+    await asyncio.sleep(.72)
     previous_video = None
+    candidate = None
     corrections = 0
     road = None
     aligned = False
@@ -870,8 +889,15 @@ async def _return_from_feiniao(game, token, method, npc, count, stars):
             grass = cv2.inRange(ground, (30, 50, 35), (90, 255, 255)).mean() > 110
             error = road[1] - PICKUP_ROAD_OFFSET
             if abs(error) <= PICKUP_ROAD_TOLERANCE and not grass:
-                aligned = True
-                break
+                # The foot can still be moving when the arrow rounds to its
+                # final pixel. Require a second, settled view before waiting.
+                if candidate is not None and abs(road[1] - candidate) <= .25:
+                    aligned = True
+                    break
+                candidate = road[1]
+                await asyncio.sleep(.32)
+                continue
+        candidate = None
         if observation == 7 or time.monotonic() - getattr(game, "police_star_at", road_at) >= 12.5:
             break
         if road is not None:
@@ -888,15 +914,15 @@ async def _return_from_feiniao(game, token, method, npc, count, stars):
                 await ctl.key_up(key)
             corrections += 1
             road_at = time.monotonic()
-        await asyncio.sleep(.18)
+        await asyncio.sleep(.72)
     scene = await game.capture_evidence(f"police_{token}_road_position", frame=frame, required=not aligned)
     if not aligned:
         await ctl.release()
-        await _log(game, "未确认白线偏右站位，已松键并保存现场，进入试用消星")
+        await _log(game, "未确认护栏侧实白线站位，已松键并保存现场，进入试用消星")
         recovery = await stage_clear_wanted_via_tutorial(game, from_wanted_road=True)
-        raise TaskError("overworld_v2_return_road_missing", "未确认白线偏右站位",
+        raise TaskError("overworld_v2_return_road_missing", "未确认护栏侧实白线站位",
                         details={"road": road, "scene": scene, "star": star, "recovery": recovery})
-    await _log(game, f"白线偏右站位已确认，小地图距中心线 {road[1]:+.1f} 像素")
+    await _log(game, f"护栏侧实白线站位已确认，小地图距中心线 {road[1]:+.1f} 像素")
     game.police_road_at = road_at
     return {"method": method, "endpoint_corrections": [], "npc": npc, "star": star, "jump_attacks": count, "stars": stars,
             "at_road": True, "road_axis": road[0], "road_offset": road[1], "road_scene": scene,
@@ -1118,14 +1144,15 @@ async def _launch_locked_cruiser(game, token, pressed_at, *, to_camp=False):
     rolling = None
     if to_camp:
         game.police_first_gas_at = None
+        doorstep_run = getattr(game, "police_doorstep_run", False)
         for _ in range(5):
             launch_pixels = reference(await game.frame(fresh=True))
             pose = _roadside_pose(launch_pixels)
-            if pose is not None:
+            if pose is not None and (not doorstep_run or westbound_pickup(*pose)):
                 break
             await asyncio.sleep(.12)
         else:
-            await _log(game, "已确认驾驶位，小地图暂缺车位或车头，停稳用地图核对起点")
+            await _log(game, "已确认驾驶位，小地图未确认起点，停稳用地图核对")
             await _brake_to_rest(game, "Space")
             previous_phase = getattr(game, "gate_map_phase", None)
             game.gate_map_phase, game.gate_map_reads = "road", {}
@@ -1135,7 +1162,7 @@ async def _launch_locked_cruiser(game, token, pressed_at, *, to_camp=False):
                 game.gate_map_phase = previous_phase
             launch_pixels = reference(await game.frame(fresh=True))
         point, heading = pose
-        mode = "west_road" if getattr(game, "police_doorstep_run", False) else departure_mode(*pose)
+        mode = "west_road" if doorstep_run else departure_mode(*pose)
         game.gate_launch_anchor = launch_reference(launch_pixels, pose)
         await _log(game, f"公路小地图定位完成，车位 {point}，车头 {heading:.1f}°，南门方位 {bearing_deg(point, GATE):.1f}°，起步选择 {mode}")
         if mode == "west_road":
@@ -1333,6 +1360,7 @@ async def _approach_police_car(game, *, attempts=None, to_camp=False):
     front_step = 0
     front_side = last_side
     front_watch_until = 0.
+    can_back_along_road = g_at is not None
     first_walk = True
     close_steps = 0
     last_at_front = False
@@ -1695,6 +1723,19 @@ async def _approach_police_car(game, *, attempts=None, to_camp=False):
                     sector_samples.append(pixels)
                     await asyncio.sleep(.12)
                     continue
+                # Only the original, west-facing view makes S parallel to the
+                # road. A close cruiser can be behind the camera even after G.
+                if can_back_along_road and (front_step == 4 or (scout_lock is None and last_box is None)):
+                    can_back_along_road = False
+                    if not at_bike and not any("turn" in d and "return_to_front" not in d for d in decisions):
+                        section = road_cross_section(pixels)
+                        if section and 0. < section[1] < section[2]:
+                            decision["moves"] = [("s", .55)]
+                            await _log(game, "正面仍未见警车，沿路肩按 S 0.55 秒拉开视角再找车")
+                            await ctl.hold("s", .55)
+                            await asyncio.sleep(.28)
+                            sector_samples.clear()
+                            continue
                 if scout_lock is not None or last_box is not None:
                     if front_step == 4:
                         if observed_at < front_watch_until:
@@ -1709,9 +1750,12 @@ async def _approach_police_car(game, *, attempts=None, to_camp=False):
                     side = (front_side, -front_side, -front_side, front_side)[front_step]
                     returning = front_step in (1, 3)
                     front_step += 1
-                    decision.update(turn=side * 15, return_to_front=returning)
-                    await _log(game, "向原先正面回看" if returning else "原地小幅扫视 15°，复核刚才的警车")
-                    next_frame = await _scan_road_sector(game, pixels, side, 15, check_health=check_health,
+                    # A clipped hood at the screen edge can be entirely
+                    # behind the camera. Scan farther on its side and retrace.
+                    degrees = 45 if clipped_side and front_step <= 2 else 15
+                    decision.update(turn=side * degrees, return_to_front=returning)
+                    await _log(game, "向原先正面回看" if returning else f"原地扫视 {degrees}°，复核刚才的警车")
+                    next_frame = await _scan_road_sector(game, pixels, side, degrees, check_health=check_health,
                                                          return_view=front_view if returning else None)
                     if front_step == 4 and last_box is not None:
                         front_watch_until = time.monotonic() + 2.
@@ -2033,9 +2077,10 @@ async def stage_drive_to_gate_and_patrol(
 
     leg_started = patrol_started
     maps_at_leg_start = 0
+    pending_save = None
 
     async def on_leg_done(result: CruiseResult) -> None:
-        nonlocal leg_started, maps_at_leg_start
+        nonlocal leg_started, maps_at_leg_start, pending_save
         reached = time.monotonic()
         leg_seconds = round(reached - leg_started, 1)
         map_checks = game.patrol_map_relocalizations - maps_at_leg_start
@@ -2056,7 +2101,11 @@ async def stage_drive_to_gate_and_patrol(
             )
             current_round["position"] = list(result.position)
         if journal is not None:
-            await journal.commit()
+            # The queue acknowledges writes on its next tick. Keep driving
+            # during that wait, with only one ordered checkpoint in flight.
+            if pending_save is not None:
+                await pending_save
+            pending_save = asyncio.create_task(journal.commit())
         if on_checkpoint is not None:
             on_checkpoint(label)
         await _log(game, f"巡场 {result.leg_index}/{route_size} 已到{result.to_name}，用时 {leg_seconds:.1f} 秒，"
@@ -2091,14 +2140,18 @@ async def stage_drive_to_gate_and_patrol(
             remaining.insert(0, INNER_FORK)
         legs[0] = replace(first, from_name="门内第一岔口", points=(pos, *remaining))
     drive = cruise_circuit if demonstrated else cruise_route
-    results = await drive(
-        game,
-        legs,
-        max_stuck_retries=settings.max_stuck_retries,
-        on_leg_done=on_leg_done,
-        initial_heading=gate.get("heading"),
-        first_waypoint=first_waypoint, start_position=tuple(gate["gate"]),
-    )
+    try:
+        results = await drive(
+            game,
+            legs,
+            max_stuck_retries=settings.max_stuck_retries,
+            on_leg_done=on_leg_done,
+            initial_heading=gate.get("heading"),
+            first_waypoint=first_waypoint, start_position=tuple(gate["gate"]),
+        )
+    finally:
+        if pending_save is not None:
+            await pending_save
     await _brake_to_rest(game, "Space")
     parked = await game.capture_evidence(f"police_patrol_end_{time.time_ns()}", fresh=True, required=True)
     exited = bool(results and results[-1].leg_index == patrol_count + 1 and results[-1].completed)
@@ -2259,7 +2312,6 @@ async def _clear_driver_danger(game, exc):
 async def drive_gate_with_recovery(game, *, doorstep_launch=None, stop_at_doorstep=False, **kwargs):
     try:
         if stop_at_doorstep and doorstep_launch is None:
-            from .departure import westbound_pickup
             from .recording import parked_pose
 
             pose = _roadside_pose(reference(await game.frame(fresh=True)))
@@ -2417,7 +2469,7 @@ async def run(game, config) -> StepResult:
                         exc.details.get(key) is not None for key in ("leg_name", "leg_index", "waypoint_index")
                     ):
                         leg = exc.details["leg_name"].split("->")[-1]
-                        await _log(game, f"巡场停在 {exc.details['leg_index']}.{exc.details['waypoint_index']} {leg}，脱困后仍未接回路线")
+                        await _log(game, f"巡场停在 {exc.details['leg_index']}.{exc.details['waypoint_index']} {leg}，{exc.message}")
                     exc.details["recovery"] = await stage_clear_wanted_via_tutorial(game, from_driver=True)
             except TaskError as recovery_error:
                 exc.details["recovery_error"] = recovery_error.message

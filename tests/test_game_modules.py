@@ -730,6 +730,9 @@ async def test_coffee_retry_requires_unchanged_page_and_no_balance_debit(
     else:
         assert await daily.claim_coffee(game, button, 100) == (reward, 100)
     assert game.tap.await_count == clicks
+    for tap in game.tap.await_args_list:
+        assert tap.args == (button.x, button.y)
+        assert tap.kwargs["hover_settle"] == 0.3 and tap.kwargs["press_ms"] == 150
 
 
 @pytest.mark.parametrize("feedback_label,verified", [("获得物品", True), ("营收报告", False)])

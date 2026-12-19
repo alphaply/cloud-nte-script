@@ -324,7 +324,8 @@ async def enter_world(ctx: TaskContext, *, allow_cleared_weekly=False, allow_det
                 ctx.log(f"资源更新完成，已点击重启应用（第 {restarts} 次），等待标题画面")
                 deadline = time.monotonic() + ctx.title_timeout_seconds
                 title_limit = overlay_limit = deadline + 30
-                await asyncio.sleep(10)
+                # Cold restarts can leave the old prompt frozen for 13 s.
+                await asyncio.sleep(18)
             else:
                 await asyncio.sleep(1)
             continue

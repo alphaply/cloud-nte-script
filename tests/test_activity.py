@@ -52,6 +52,7 @@ async def test_isolated_zero_requires_two_labelled_frames_when_header_ocr_misses
     game = SimpleNamespace(texts=AsyncMock(side_effect=[header, digit, header, digit]))
     assert await daily.read_activity(game) == 0
     assert [call.kwargs["fresh"] for call in game.texts.await_args_list] == [True, False, True, False]
+    assert game.texts.await_args.args == ((.190, .190, .060, .062),)
 
 
 async def test_claim_waits_for_counter_animation_without_second_click(monkeypatch):
@@ -179,3 +180,19 @@ async def test_activity_rewards_also_claims_f2_battle_pass_missions_and_level_re
     assert result.details["battle_pass"] == {"mission_claims": 1, "reward_claimed": True}
     game.press.assert_awaited_once_with("F2")
     assert game.dismiss_reward.await_count == 2
+
+
+@pytest.mark.parametrize(
+    ("missions", "level", "label"),
+    [(1, False, "任务奖励"), (0, True, "等级奖励"), (1, True, "任务及等级奖励")],
+)
+async def test_activity_summary_only_names_collected_rewards(monkeypatch, missions, level, label):
+    game = SimpleNamespace(
+        guide=AsyncMock(), capture_evidence=AsyncMock(), ensure_map=AsyncMock(), press=AsyncMock()
+    )
+    monkeypatch.setattr(daily, "read_activity", AsyncMock(return_value=100))
+    monkeypatch.setattr(daily, "collect_activity_rewards", AsyncMock(return_value=([80, 100], 1)))
+    bp = {"mission_claims": missions, "reward_claimed": level}
+    monkeypatch.setattr(daily, "claim_battle_pass_f2", AsyncMock(return_value=bp))
+    result = await daily.activity_rewards(game)
+    assert result.message.endswith(f"已领取 F2 环期通行证{label}")

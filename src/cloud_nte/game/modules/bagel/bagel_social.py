@@ -337,14 +337,14 @@ async def interact(game, journal, number, own_name, author_name=""):
         else:
             await game.tap(button.x, button.y)
         deadline = time.monotonic() + 12.
-        for _ in range(8 if kind == "comment" else 3):
+        for _ in range(3):
             if kind == "like":
                 ok = heart_state((await game.frame(fresh=True)).pixels) == "already"
             elif kind == "follow":
                 ok = await follow_state(game) == "already"
             else:
                 ok = await game.find(
-                    ["评论成功", "发布评论成功"], (0.25, 0.1, 0.50, 0.6), fresh=True
+                    ["评论成功", "发布评论成功"], (0.35, 0.12, 0.30, 0.48), fresh=True
                 ) or await own_comment(game, own_name, reply, fresh=False)
             if ok:
                 await journal.confirm()
@@ -364,8 +364,12 @@ async def interact(game, journal, number, own_name, author_name=""):
 
 async def walk_posts(game, tab, tab_region, body_region, *, pages, visit, completed=(), cards_per_page=8,
                      needs_follow=None, skip_card=None):
-    async def read_list():
+    async def read_list(previous=None):
         await game.wait_text(tab, tab_region, timeout=5)
+        view = feed_view(getattr(game, "current", None), body_region) if previous else None
+        # Reuse only after rechecking the tab and matching the full list.
+        if previous and same_view(previous[1], view):
+            return previous
         cards = feed_cards(await game.texts(body_region))
         return cards, feed_view(getattr(game, "current", None), body_region)
 
@@ -407,11 +411,11 @@ async def walk_posts(game, tab, tab_region, body_region, *, pages, visit, comple
                 if done:
                     return ""
             # Escape can restore an earlier scroll position or reorder the cards.
-            cards, view = await read_list()
+            cards, view = await read_list((cards, view))
         if page == limit or (page >= pages and not (needs_follow and needs_follow())):
             break
         distance = 1440 if attempts == previous_attempts else 1200
-        await game.scroll(distance, x=.72, y=.71, hover_settle=.15)
+        await game.scroll(distance, x=.72, y=.71)
         next_cards, next_view = await read_list()
         method = "滚轮"
         if not advanced(cards, next_cards, view, next_view):
@@ -472,7 +476,14 @@ async def resume_liked_post(game, journal, own_name):
 
     liked_tab = (.35, .26, .16, .10)
     await game.click_text("点赞", liked_tab)
-    await walk_posts(game, "点赞", liked_tab, (.165, .36, .827, .61), pages=3, visit=resume)
+    labels = journal.data.get("feed_labels", {})
+    targets = [FeedCard(labels[n]["title"], labels[n]["author"], 0, 0) for n in wanted if n in labels]
+
+    def skip_unrelated(card):
+        return len(targets) == len(wanted) and not any(card.same_post(t) for t in targets)
+
+    await walk_posts(game, "点赞", liked_tab, (.165, .36, .827, .61), pages=3, visit=resume,
+                     skip_card=skip_unrelated)
 
 
 async def open_latest(game):
@@ -487,6 +498,8 @@ async def browse(game, journal, own_name):
     await resume_liked_post(game, journal, own_name)
     if journal.social_complete:
         return
+    if journal.social_reserved:
+        raise stop("已核对点赞列表，仍有待确认的互动，保留当天进度")
     await open_latest(game)
 
     seen = set()
@@ -538,7 +551,7 @@ async def browse(game, journal, own_name):
             await interact(game, journal, number, own_name, author_name=author)
             if journal.data["posts"].get(number, {}).get("follow") in ("already", "confirmed"):
                 followed_authors.add(author)
-        return journal.social_complete
+        return journal.social_reserved
 
     reason = await walk_posts(game, "最新", SORT, (.165, .28, .827, .69), pages=12,
                               visit=visit, completed=completed, needs_follow=lambda: journal.needs_social("follow"),
@@ -546,6 +559,13 @@ async def browse(game, journal, own_name):
     if reason and journal.needs_social("follow"):
         reason += (f"。本次读到 {len(seen)} 篇不同帖子，遇到 {len(skipped_followed)} 位已关注作者，"
                    f"{unreadable_follows} 帖未读清关注状态")
+    if journal.social_reserved and journal.data.get("unverified_social"):
+        # Reopen the liked post after the server has refreshed comments.
+        await game.click_text("我的", SIDEBAR)
+        await game.wait_text("帖子", (0.16, 0.265, 0.105, 0.08))
+        await resume_liked_post(game, journal, own_name)
+        if journal.social_complete:
+            return
     if journal.data.get("unverified_social"):
         reason = "。".join(filter(None, (reason, "有已提交的互动仍待游戏画面确认，已保留当天进度")))
     if reason:

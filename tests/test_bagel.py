@@ -844,3 +844,50 @@ async def test_unreadable_like_skips_post_without_submission(monkeypatch):
     await bagel_social.interact(game, journal, "42", "作者")
     assert journal.data["pending"] is None and not journal.data["posts"]["42"]
     game.tap.assert_not_awaited()
+
+
+async def test_live_publication_uses_increment_without_profile_ocr(monkeypatch):
+    journal = BagelJournal(SimpleNamespace(account_state={}, persist_state=AsyncMock()))
+    await journal.begin("publish", slot=2, title="测试", before=2)
+    game = SimpleNamespace(press=AsyncMock(), wait_text=AsyncMock())
+    monkeypatch.setattr(module, "open_compose", AsyncMock(return_value=3))
+    monkeypatch.setattr(module, "my_profile", AsyncMock())
+    await module.verify_publication(game, journal, just_submitted=True)
+    assert journal.data["published"] == [2]
+    module.my_profile.assert_not_awaited()
+
+
+async def test_fifth_comment_reserved_checks_liked_post_without_latest_scroll(monkeypatch):
+    from cloud_nte.game.modules.bagel import bagel_social as social
+
+    journal = BagelJournal(SimpleNamespace(account_state={}, persist_state=AsyncMock()))
+    journal.data["posts"] = {str(i): dict.fromkeys(("like", "follow", "comment"), "confirmed") for i in range(4)}
+    journal.data["posts"]["5"] = dict(like="confirmed", follow="confirmed")
+    await journal.begin("comment", post="5", text="好看")
+    await journal.defer_social()
+    monkeypatch.setattr(social, "resume_liked_post", AsyncMock())
+    monkeypatch.setattr(social, "open_latest", AsyncMock())
+    with pytest.raises(TaskError, match="待确认"):
+        await social.browse(SimpleNamespace(), journal, "自己")
+    social.resume_liked_post.assert_awaited_once()
+    social.open_latest.assert_not_awaited()
+    assert journal.social_reserved and not journal.social_complete and journal.counts["comment"] == 4
+
+
+async def test_full_external_quota_does_not_replay_social_actions(monkeypatch):
+    from cloud_nte.game.modules.bagel import bagel_social
+
+    ctx = SimpleNamespace(account_state={}, persist_state=AsyncMock())
+    journal = BagelJournal(ctx)
+    journal.data["photos"] = [{"index": 0, "stamp": "aa"}]
+    await journal.save()
+    game = SimpleNamespace(ctx=ctx, wait_text=AsyncMock(), press=AsyncMock(), ensure_map=AsyncMock(),
+                           browser=SimpleNamespace(input=SimpleNamespace(release=AsyncMock())))
+    monkeypatch.setattr(module, "enter_feed", AsyncMock())
+    monkeypatch.setattr(module, "open_compose", AsyncMock(return_value=5))
+    monkeypatch.setattr(bagel_social, "browse", AsyncMock())
+    result = await bagel(game)
+    assert result.status == "partial" and result.details["observed_publish_quota"] == 5
+    assert "已发帖 5/5" in result.message and "发帖 0/5" not in result.message
+    assert result.details["this_run"]["published"] == 0
+    bagel_social.browse.assert_not_awaited()

@@ -69,7 +69,8 @@ def navigation(monkeypatch):
                     "scores": [0.99, 0.99],
                     "latency_ms": 1,
                 }
-            elif getattr(state, "restart_frames", 0) > state.clicks:
+            elif (getattr(state, "restart_frames", 0) > state.clicks
+                  or state.now < getattr(state, "restart_visible_until", 0)):
                 return {
                     "texts": ["需要重启应用", getattr(state, "restart_button", "重启"), "进入游戏"],
                     "boxes": [
@@ -238,6 +239,14 @@ async def test_completed_update_rechecks_restart_prompt_then_title(navigation, r
         assert click.args[:2] == pytest.approx((960, 709))
         assert click.kwargs["delay"] == 160
     assert sum("重启应用" in call.args[0] for call in ctx.log.call_args_list) == restarts
+
+
+async def test_update_does_not_click_a_frozen_pre_restart_frame(navigation):
+    state, ctx = navigation
+    state.restart_visible_until = 14
+    await tasks.enter_world(ctx)
+    assert state.clicks == 2
+    assert [call.kwargs["delay"] for call in ctx.browser.page.mouse.click.await_args_list] == [160, 140]
 
 
 async def test_maintenance_after_restart_stops_before_second_input(navigation):

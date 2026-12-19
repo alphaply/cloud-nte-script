@@ -235,6 +235,12 @@ async def calm_field(game):
         await source.close()
 
 
+def wanted_banner(text):
+    # The wanted tutorial overlaps the left edge of the pickup panel.
+    label = "".join(text.split())
+    return any(part in label for part in ("通缉教学", "查看通", "按下查看", "通缉状态", "部分行为被限制"))
+
+
 def pickup_text(result, *, continuation=False, crop=None):
     header_y = None
     lines = []
@@ -259,6 +265,8 @@ def pickup_text(result, *, continuation=False, crop=None):
     if header_y is None and not continuation:
         return None
     rows = loot_rows([h for h in lines if h.y*1080 > (header_y or 0) + 12])
+    # Filter after joining fragments so split OCR boxes cannot bypass the check.
+    rows = [row for row in rows if not wanted_banner(row[0])]
     # The title fades earlier than the remaining item rows. A continuation
     # still needs an explicit quantity, so unrelated HUD captions cannot extend it.
     if header_y is None and not any(count is not None for _, count in rows):

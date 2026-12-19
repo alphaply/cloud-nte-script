@@ -19,6 +19,19 @@ def setup_game(tmp_path):
     return SimpleNamespace(browser=browser, ctx=SimpleNamespace(log=Mock()), capture_evidence=AsyncMock())
 
 
+async def test_parked_pose_requires_fresh_zero_after_map_fade(monkeypatch):
+    game = SimpleNamespace(frame=AsyncMock())
+    monkeypatch.setattr(recording, "reference", lambda frame: frame)
+    monkeypatch.setattr(recording.asyncio, "sleep", AsyncMock())
+    monkeypatch.setattr(recording, "vehicle_map_fix", AsyncMock(return_value=(DOORSTEP.point, 0.)))
+    meter = Mock(side_effect=[True, *([False] * 5), True])
+    monkeypatch.setattr(recording, "stopped_police_meter", meter)
+    assert await recording.parked_pose(game) == [*DOORSTEP.point, 0.]
+    meter.side_effect = [True, *([False] * 8)]
+    with pytest.raises(ValueError, match="零速"):
+        await recording.parked_pose(game)
+
+
 async def test_record_drive_and_replay_overlapping_inputs(tmp_path, monkeypatch):
     from cloud_nte.game.inspection import control
 

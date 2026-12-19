@@ -16,6 +16,9 @@ import numpy as np
 from cloud_nte.game.combat.combat_hud import SLOT_Y, bar_health, portrait_state, red_health_bar
 from cloud_nte.game.common.minimap import (
     MINIMAP_ARROW_CENTER,
+    MINIMAP_CENTER,
+    VEHICLE_CENTER,
+    VEHICLE_MINIMAP,
     centered_minimap,
     minimap_patch,
     vehicle_minimap_gray,
@@ -345,6 +348,14 @@ def wanted_from_corner(ref, banner_hits=()):
         if roi.shape[0] >= tpl.shape[0] and roi.shape[1] >= tpl.shape[1]:
             corr = float(cv2.matchTemplate(roi, tpl, cv2.TM_CCOEFF_NORMED).max())
             tpl_match = corr >= 0.72
+
+    # During the fade-in the badge is translucent. Require both cyan
+    # regions and the shape of the badge and star together at native size.
+    if not tpl_match and badge >= 55 and star >= 70:
+        strip = cv2.cvtColor(ref[y1-9:y2, x1-9:x2], cv2.COLOR_BGR2GRAY)
+        lit = _scene_template("wanted_first_star.png")
+        if lit is not None and all(a >= b for a, b in zip(strip.shape, lit.shape)):
+            tpl_match = cv2.matchTemplate(strip, lit, cv2.TM_CCOEFF_NORMED).max() >= .78
 
     banner_detected = False
     if banner_hits:
@@ -771,7 +782,7 @@ def stopped_police_meter(pixels):
     if score < .83:
         # Bright ground shows through the dashboard. Match all three glyphs at
         # the same offset without the translucent km/h and distance labels.
-        if score < .60:
+        if score < .50:
             return False
         digit_scores = []
         for left in (5, 33, 61):
@@ -781,11 +792,9 @@ def stopped_police_meter(pixels):
         # Flowers behind the translucent unit label can lower the full match
         # to .67 while the three zeros still score .92, .94 and .88.
         mean_required = .90 if score >= .65 and min(digit_scores) >= .86 else .92
-        if min(digit_scores) < .84 or (score < .70 and sum(digit_scores) < 3 * mean_required):
-            if score < .70:
-                return False
-            # On the ridge, the tilted number plate covers the tops of all three
-            # digits. The neutral N and the three lower zero shapes remain visible.
+        if score < .60 or min(digit_scores) < .84 or (score < .70 and sum(digit_scores) < 3 * mean_required):
+            # Both the plate and the ridge flowers can obscure the upper digits
+            # and unit label. Still require N and each of the three zero bases.
             gear = cv2.cvtColor(pixels[950:998,837:890], cv2.COLOR_BGR2GRAY)
             ink = (gear > 223).astype(np.uint8) * 255
             neutral = _scene_template("police_neutral_gear.png")
@@ -1515,11 +1524,19 @@ def gate_minimap_translation(before, after, radius=40):
     return (radius-x)/230., (radius-y)/230.
 
 
-def vehicle_minimap_step(before, after, *, patrol=False, allow_sparse=False):
+# On the current 176px tile the flag and south gate are 43px east and
+# 90px north of one another over a (.251, -.5367) map displacement.
+CAMP_MINIMAP_PIXELS_PER_UNIT = 168.
+
+
+def vehicle_minimap_step(before, after, *, patrol=False, allow_sparse=False, camp=False):
     """Measure translation of fixed map details across two north-up driving frames."""
     mask = np.zeros(before.shape, np.uint8)
     cv2.circle(mask, (88,88), 71, 255, -1)
     cv2.circle(mask, (88,88), 21, 0, -1)
+    if camp:
+        # UI markers can move along the rim independently of the road.
+        mask[cv2.dilate(np.maximum(before, after), np.ones((13, 13), np.uint8)) >= 60] = 0
     if patrol and all(12 <= np.median(frame[mask != 0]) <= 47 for frame in (before, after)):
         # Bring out low-contrast roads before finding corners. Icons and HUD
         # highlights then contribute less than the road that actually moves.
@@ -1552,10 +1569,12 @@ def vehicle_minimap_step(before, after, *, patrol=False, allow_sparse=False):
         if np.count_nonzero(round_trip & (reverse_status.ravel() == 1)) < 6:
             return None
         median = np.median(shifts[inliers], axis=0)
-    return -median/230
+    return -median / (CAMP_MINIMAP_PIXELS_PER_UNIT if camp else 230.)
 
 
 SOUTH_GATE_LANDMARK = "south_gate_icon.png"
+# Icon clamping is relative to the bezel, not the rotating player marker.
+VEHICLE_RIM_Y = (MINIMAP_CENTER[1] - VEHICLE_CENTER[1]) * 176 / VEHICLE_MINIMAP[2]
 
 
 def _vehicle_landmark_offset(mini, name, *, scale=1.):
@@ -1566,7 +1585,19 @@ def _vehicle_landmark_offset(mini, name, *, scale=1.):
     _, score, _, (x, y) = cv2.minMaxLoc(scores)
     dx, dy = x + icon.shape[1] / 2 - 88, y + icon.shape[0] / 2 - 88
     # Tracked icons on the rim are clamped and cannot supply a world offset.
-    if score >= .79 and math.hypot(dx, dy) < 71:
+    if score >= .79 and math.hypot(dx, dy - VEHICLE_RIM_Y) < 71:
+        return dx, dy
+    return None
+
+
+def driving_gate_offset(mini):
+    # The arrow covers the icon from below on the final straight.
+    # Match the exposed top, retaining the full 22×19 icon centre.
+    icon = _scene_template("south_gate_driving.png")
+    scores = cv2.matchTemplate(mini, icon[:10], cv2.TM_CCOEFF_NORMED)
+    _, score, _, (x, y) = cv2.minMaxLoc(scores)
+    dx, dy = x + icon.shape[1] / 2 - 88, y + icon.shape[0] / 2 - 88
+    if score >= .80 and math.hypot(dx, dy - VEHICLE_RIM_Y) < 71:
         return dx, dy
     return None
 
@@ -1634,17 +1665,24 @@ def south_gate_marker_below_arrow(pixels):
     return GATE[0] - dx / 230, GATE[1] - dy / 230
 
 
-def vehicle_minimap_fix(pixels, prior, *, radius=.14, allow_low_contrast=False):
+def vehicle_minimap_fix(pixels, prior, *, radius=.14, allow_low_contrast=False, camp=False):
     """Register roads on the vehicle-zoom minimap near the last known world position."""
-    from cloud_nte.game.modules.overworld.overworld_field import minimap
+    from cloud_nte.game.common.minimap import minimap_tile
     from cloud_nte.game.modules.overworld.overworld_minimap import street_detail
-    tile = minimap(pixels)
+    # 184 raw road pixels per world unit. A 122 px crop downsampled to
+    # 76 px restores the original road atlas scale of 114 px/unit.
+    cx, cy = VEHICLE_CENTER
+    tile = minimap_tile(pixels, (cx-61, cy-61, 122, 122, 76, 76)) if camp else minimap_tile(pixels)
     yy,xx = np.ogrid[-38:38,-38:38]
     rr = xx*xx + yy*yy
     mask = ((rr>14**2) & (rr<34**2) & (tile.max(axis=2)<144) & (np.ptp(tile,axis=2)<28)).astype("uint8")
+    gray = cv2.cvtColor(tile, cv2.COLOR_BGR2GRAY)
+    if camp:
+        # Exclude the arrow cone and the halos of bright HUD icons and map pins.
+        mask &= ((rr > 18**2) & (cv2.dilate(gray, np.ones((11, 11), np.uint8)) < 50)).astype(np.uint8)
+        gray = np.minimum(gray, 43)
     if mask.sum() < 800:
         return None
-    gray = cv2.cvtColor(tile, cv2.COLOR_BGR2GRAY)
     detail = street_detail(gray)
     low_contrast = allow_low_contrast and 12 <= np.median(gray[mask != 0]) <= 35
     matches = []

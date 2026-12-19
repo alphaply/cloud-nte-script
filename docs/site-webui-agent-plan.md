@@ -1,5 +1,9 @@
 # Cloud NTE 下一阶段计划
 
+## 2026-12-19 游戏 Agent 调整
+
+剧情和跑图方向转为[主仓库内的本机实验](game-agent.md)。模型在诊断进程内通过受限工具操作同一个后台浏览器，复用现有接管与视频通道。下文的拆仓、NAS 适配和只读计划工具是另一条历史规划，当前游戏原型不依赖它们。
+
 ## 2026-12-12 进度更新
 
 助手已发布 [v0.1.4.29](https://github.com/alphaply/cloud-nte-script/tree/v0.1.4.29)，文档站对应 [a327234](https://github.com/alphaply/cloud-nte-docs/commit/a3272348bd485985abe30bf3728bf0505bb8fba8)。下方保留最初规划，判断进度以上面的版本和本节记录为准。

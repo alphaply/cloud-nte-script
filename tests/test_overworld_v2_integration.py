@@ -111,6 +111,27 @@ async def test_patrol_pickups_count_a_stable_unlisted_name_once(monkeypatch):
     assert current["materials"] == {"此前拾取": 2, "新素材": 3}
 
 
+async def test_patrol_groups_unread_names_without_merging_distinct_pickups(monkeypatch):
+    from cloud_nte.game.modules.overworld_v2 import pickups
+
+    current = {"unread": ["按下查看通缉教学"] * 211 + ["按下查看通教学", "旧材料", "旧材料"]}
+    reader = pickups.PatrolPickups(current, AsyncMock())
+    assert current["unread"] == ["旧材料"]
+    unknown = ("新材料", None)
+    partial = [("新材料", 3), unknown]
+    complete = [("新材料", 3), ("新材料", 2)]
+    readings = [[unknown, unknown], [unknown, unknown], partial, complete, complete]
+    monkeypatch.setattr(pickups, "read_pickup_rows", AsyncMock(side_effect=readings))
+    for index in range(3):
+        await reader.observe(None, index)
+    assert current["unread"] == ["旧材料", "新材料"]
+    assert current["materials"] == {"新材料": 3}
+    for index in (3, 4):
+        await reader.observe(None, index)
+    assert current["materials"] == {"新材料": 5}
+    assert current["unread"] == ["旧材料"]
+
+
 async def test_pickup_tail_survives_map_without_recounting_old_rows(monkeypatch):
     from cloud_nte.game.modules.overworld_v2 import pickups
 

@@ -24,7 +24,8 @@ from cloud_nte.runtime.browser import TaskError
 
 def parse_allowance(text: str | list[str]) -> int | None:
     texts = [normalized_text(item) for item in ([text] if isinstance(text, str) else text)]
-    if "本周领取奖励次数" not in "".join(texts):
+    heading = "".join(texts).replace("本周可领取奖励次数", "本周领取奖励次数")
+    if "本周领取奖励次数" not in heading:
         return None
     # OCR can return a label ending in a duplicated 0 next to a complete 0/3.
     # Keep detections separate instead of concatenating those into an invalid 00/3.
@@ -33,7 +34,7 @@ def parse_allowance(text: str | list[str]) -> int | None:
     ]
     if not matches:
         # OCR sometimes splits the numerator, slash and denominator into separate boxes.
-        split = re.fullmatch(r".*本周领取奖励次数[:：]?([0-3])/3", "".join(texts))
+        split = re.fullmatch(r".*本周领取奖励次数[:：]?([0-3])/3", heading)
         return int(split[1]) if split else None
     return int(matches[0]) if len(matches) == 1 else None
 

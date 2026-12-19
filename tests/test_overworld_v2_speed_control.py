@@ -5,12 +5,49 @@ import numpy as np
 import pytest
 
 from cloud_nte.game.modules.overworld_v2.speed_control import (
+    ImpactPause,
     LongitudinalMotion,
     SpeedSample,
     dashboard_kmh,
     road_action,
 )
 from cloud_nte.game.modules.overworld_v2.vision import _scene_template, stopped_police_meter
+
+
+def test_tree_impact_releases_throttle_during_fall():
+    pause = ImpactPause()
+    assert not pause.coasting(0., 28, braking=False)
+    assert not pause.coasting(.3, 20, braking=False)
+    assert pause.coasting(.7, 9, braking=False)
+    assert pause.coasting(1.8, None, braking=False)
+    assert not pause.coasting(2., 0, braking=False)
+
+
+def test_impact_uses_elapsed_time_across_missing_frames():
+    pause = ImpactPause()
+    assert not pause.coasting(0., 32, braking=False)
+    assert not pause.coasting(.65, None, braking=False)
+    assert pause.coasting(.99, 17, braking=False)
+    assert pause.coasting(2.1, 9, braking=False)
+    assert not pause.coasting(2.2, 9, braking=False)
+
+
+def test_braking_and_old_readings_do_not_trigger_impact():
+    pause = ImpactPause()
+    assert not pause.coasting(0., 40, braking=False)
+    assert not pause.coasting(.1, 31, braking=True)
+    assert not pause.coasting(.5, 19, braking=False)
+    assert not pause.coasting(1.6, 3, braking=False)
+
+
+def test_two_lit_digits_remain_readable_over_a_sunlit_road():
+    crop = Path(__file__).parent / "fixtures/overworld_v2/sunlit_018.png"
+    frame = np.zeros((1080, 1920, 3), dtype=np.uint8)
+    frame[944:998, 900:1040] = cv2.imdecode(np.frombuffer(crop.read_bytes(), np.uint8), cv2.IMREAD_COLOR)
+    assert dashboard_kmh(frame, "unknown") == 18
+    assert dashboard_kmh(frame, "20+") is None
+    frame[944:998, 964:997] = 0
+    assert dashboard_kmh(frame, "unknown") is None
 
 
 def test_stopped_meter_reads_three_zeros_over_the_west_road_flowers():
@@ -20,8 +57,9 @@ def test_stopped_meter_reads_three_zeros_over_the_west_road_flowers():
     assert stopped_police_meter(frame)
 
 
-def test_plate_over_the_digits_requires_neutral_and_three_visible_zero_bases():
-    crop = Path(__file__).parent / "fixtures/overworld_v2/plate_over_zero_meter.png"
+@pytest.mark.parametrize("fixture", ["plate_over_zero_meter.png", "ridge_flowers_zero_meter.png"])
+def test_obscured_digits_require_neutral_and_three_visible_zero_bases(fixture):
+    crop = Path(__file__).parent / "fixtures/overworld_v2" / fixture
     frame = np.zeros((1080,1920,3), dtype=np.uint8)
     frame[940:1005,836:1040] = cv2.imdecode(np.frombuffer(crop.read_bytes(),np.uint8),cv2.IMREAD_COLOR)
     assert stopped_police_meter(frame)
