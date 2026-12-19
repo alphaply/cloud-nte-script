@@ -46,6 +46,17 @@ def test_fence_impact_does_not_pause_throttle_before_reaching_the_trees():
     assert doorstep._past_fence("上坡", (.124, 1.414), 12.)
 
 
+def test_northbound_fence_approach_uses_the_existing_slope_axis():
+    from cloud_nte.game.modules.overworld_v2 import doorstep
+
+    # nas4-2f stopped here while the successful nas4-1f run was about five
+    # minimap pixels farther west on the same northbound leg.
+    _, blocked_aim, speed = doorstep._course("帐篷西侧向北", (.118238, 1.590596), 1.3)
+    _, clear_aim, _ = doorstep._course("帐篷西侧向北", (.109, 1.589), 1.0)
+    assert blocked_aim < -5.0 and speed == 46.
+    assert abs(clear_aim) < 5.0
+
+
 def test_upper_hill_turns_north_before_the_tree_seen_in_round_16():
     from cloud_nte.game.modules.overworld_v2 import doorstep
 

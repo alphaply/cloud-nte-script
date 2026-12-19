@@ -125,7 +125,10 @@ def _course(stage, point, heading, advance=0.):
     if stage == "帐篷西端右转":
         return stage, 0., 43.
     if stage == "帐篷西侧向北":
-        return stage, 0., 46.
+        # Keep the northbound leg on the existing slope axis.  A car that
+        # reaches the fence a few pixels too far east can otherwise hold a
+        # due-north heading and remain pressed against the panel.
+        return stage, bearing_deg(point, SLOPE[0]), 46.
     if point[1] > 1.125:
         return stage, bearing_deg(point, _slope_aim(point)), 43. if point[0] >= .405 else 54.
     ahead = point[1] - DOORSTEP.point[1]
