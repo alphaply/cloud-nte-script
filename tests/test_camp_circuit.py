@@ -1588,6 +1588,106 @@ async def test_offset_bridge_entry_returns_to_bank_before_forward_throttle(monke
     assert car.keys.await_args.kwargs["reverse"] is False
 
 
+@pytest.mark.parametrize("start, heading, stopped", [
+    ((.818, .734), 278., ((.848, .735), 72.)),   # NAS8 overturned beside the bridge
+    ((.853, .665), 287., ((.871, .670), 350.)),  # no room to back up or turn onto the road
+])
+async def test_bridge_recovery_stops_on_last_map_without_reversing_west_or_reopening(
+        monkeypatch, start, heading, stopped):
+    held = set()
+    ctl = SimpleNamespace(held=held, key_down=AsyncMock(side_effect=held.add), key_up=AsyncMock(side_effect=held.remove),
+                          release=AsyncMock(side_effect=held.clear))
+    game = SimpleNamespace(ctx=SimpleNamespace(log=Mock()), browser=SimpleNamespace(input=ctl),
+                           patrol_map_relocalizations=0, last_parked_world_map=(None, stopped[0], "stopped map"),
+                           capture_evidence=AsyncMock(side_effect=["scene.png", "map.png"]))
+    car = camp_drive.CampCar(game, None, start, heading)
+    async def measure(*, reverse):
+        assert reverse and "s" in held
+        car.position = (.872, stopped[0][1])
+    car.measure = measure
+    monkeypatch.setattr(camp_drive.asyncio, "sleep", AsyncMock())
+    monkeypatch.setattr(camp_drive, "_brake_to_rest", AsyncMock())
+    monkeypatch.setattr(camp_drive, "vehicle_map_fix", AsyncMock(return_value=stopped))
+    with pytest.raises(camp_drive.TaskError) as failed:
+        await camp_drive.back_to_east_apron(car, 0, 5)
+    assert not held and failed.value.details["map_pose"] == {"position": stopped[0], "heading": stopped[1]}
+    assert failed.value.details["map_evidence"] == "map.png"
+    assert [cmd.args[0] for cmd in ctl.key_down.await_args_list].count("s") == 1
+    assert game.patrol_map_relocalizations == 1
+    assert sum("东南桥口调位" in c.args[0] for c in game.ctx.log.call_args_list) == 1
+
+
+@pytest.mark.parametrize("moved", [True, False])
+async def test_bridge_east_limit_rejoins_bend_once_and_requires_new_parked_fix(monkeypatch, moved):
+    held = set()
+    ctl = SimpleNamespace(held=held, key_down=AsyncMock(side_effect=held.add), key_up=AsyncMock(side_effect=held.remove),
+                          release=AsyncMock(side_effect=held.clear))
+    bank = ((.8705, .6699), 287.)
+    returned = ((.847, .705), 257.)
+    game = SimpleNamespace(ctx=SimpleNamespace(log=Mock()), browser=SimpleNamespace(input=ctl),
+                           patrol_map_relocalizations=0, last_parked_world_map=(None, bank[0], "bank map"),
+                           capture_evidence=AsyncMock(side_effect=["scene.png", "map.png"]))
+    car = camp_drive.CampCar(game, None, *bank)
+    poses = iter([((.862, .679), 216.), ((.857, .692), 213.), ((.849, .701), 243.), ((.846, .704), 254.)])
+    async def measure(*, reverse=False):
+        assert not reverse and "w" in held
+        car.position, car.heading = next(poses)
+        return "1-9"
+    car.measure = measure
+    monkeypatch.setattr(camp_drive.asyncio, "sleep", AsyncMock())
+    monkeypatch.setattr(camp_drive, "_brake_to_rest", AsyncMock())
+    monkeypatch.setattr(camp_drive, "vehicle_map_fix", AsyncMock(return_value=returned if moved else bank))
+    if moved:
+        assert await camp_drive.back_to_east_apron(car, 3, 5) == 4
+        assert (car.position, car.heading) == returned
+    else:
+        with pytest.raises(camp_drive.TaskError) as failed:
+            await camp_drive.back_to_east_apron(car, 3, 5)
+        assert failed.value.details["map_pose"]["position"] == bank[0]
+    keys = [cmd.args[0] for cmd in ctl.key_down.await_args_list]
+    assert keys[:2] == ["a", "w"] and "d" in keys and "s" not in keys
+    assert not held and game.patrol_map_relocalizations == 1
+
+
+@pytest.mark.parametrize("entry,heading,returned", [
+    ((.834, .702), 252., ((.859, .705), 290.)),
+    ((.835, .696), 313., ((.851, .706), 287.)),
+])
+async def test_bridge_normal_realignments_still_use_reverse_and_reenter(monkeypatch, entry, heading, returned):
+    game = SimpleNamespace(ctx=SimpleNamespace(log=Mock()), browser=SimpleNamespace(input=AsyncMock()),
+                           patrol_map_relocalizations=0)
+    game.browser.input.held = set()
+    car = camp_drive.CampCar(game, None, entry, heading)
+    async def measure(*, reverse):
+        assert reverse
+        car.position = returned[0]
+    car.measure = measure
+    monkeypatch.setattr(camp_drive.asyncio, "sleep", AsyncMock())
+    monkeypatch.setattr(camp_drive, "_brake_to_rest", AsyncMock())
+    monkeypatch.setattr(camp_drive, "vehicle_map_fix", AsyncMock(return_value=returned))
+    assert await camp_drive.back_to_east_apron(car, 0, 5) == 1
+    game.browser.input.key_down.assert_any_await("s")
+    assert (car.position, car.heading) == returned and game.patrol_map_relocalizations == 1
+
+
+@pytest.mark.parametrize("pose,heading", [((.832, .714), 156.), ((.830, .695), 154.)])
+async def test_south_facing_bridge_start_does_not_back_west_into_the_rail(monkeypatch, pose, heading):
+    game = SimpleNamespace(ctx=SimpleNamespace(log=Mock()), browser=SimpleNamespace(input=AsyncMock()),
+                           last_parked_world_map=(None, pose, "entry map"), patrol_map_relocalizations=0,
+                           capture_evidence=AsyncMock(side_effect=["scene.png", "map.png"]))
+    car = camp_drive.CampCar(game, None, pose, heading)
+    car.measure = AsyncMock(return_value="zero")
+    monkeypatch.setattr(camp_drive.asyncio, "sleep", AsyncMock())
+    monkeypatch.setattr(camp_drive, "_brake_to_rest", AsyncMock())
+    monkeypatch.setattr(camp_drive, "vehicle_map_fix", AsyncMock(return_value=(pose, heading)))
+    game.browser.input.held = set()
+    game.browser.input.key_down.side_effect = AssertionError("reverse would lead away from the bank")
+    with pytest.raises(camp_drive.TaskError, match="未确认倒回东岸"):
+        await camp_drive.drive_leg(car, routes.build_demo_route()[10], (), 1, False, 5)
+    assert game.patrol_map_relocalizations == 1
+    game.browser.input.key_down.assert_not_awaited()
+
+
 @pytest.mark.parametrize("limit", [1, 2])
 async def test_bridge_retreat_requires_east_bank_stopped_fix(monkeypatch, limit):
     poses = iter([((.816, .733), 325.), ((.847, .713), 268.)])

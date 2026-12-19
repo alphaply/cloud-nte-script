@@ -37,6 +37,7 @@ from .routes import (
     CAMP_SOUTH_ROCK_OUTSIDE,
     CAMP_SOUTHEAST_BAY,
     EAST_BANK_BRIDGE_TURN,
+    EAST_BANK_GUIDE,
     NORTHEAST_BRIDGE_DECK,
     NORTHEAST_BRIDGE_ENTRY,
     NORTHEAST_BRIDGE_EXIT,
@@ -81,6 +82,7 @@ NORTH_RETURN_REVERSE_SECONDS = (1.0, 1.5, 2.6, 3.8)
 CAMP_REVERSE_SECONDS = (1.6, 2.5, 3.5, 4.5)
 CAMP_REVERSE_DISTANCES = (.010, .017, .024, .032, .040)
 SOUTHEAST_BRIDGE_AXIS = bearing_deg(SOUTHEAST_BRIDGE_ENTRY, SOUTHEAST_BRIDGE_EXIT)
+TURN_CHECK_RADIUS = .030
 NORTHEAST_BRIDGE_AXIS = bearing_deg(NORTHEAST_BRIDGE_ENTRY, NORTHEAST_BRIDGE_EXIT)
 NORTHEAST_BRIDGE_LENGTH = distance(NORTHEAST_BRIDGE_ENTRY, NORTHEAST_BRIDGE_EXIT)
 
@@ -556,19 +558,47 @@ async def back_to_clearance(car, nose_heading, axis, *, stop_at=None, seconds=No
 
 async def back_to_east_apron(car, used, limit):
     """Re-enter from the east bank only after a stopped map confirms usable road."""
+    def can_reverse_east():
+        return abs(angle_diff_deg(car.heading, SOUTHEAST_BRIDGE_AXIS)) < 90.
+
+    rejoined = False
+    bend = (EAST_BANK_BRIDGE_TURN, EAST_BANK_GUIDE, SOUTHEAST_BRIDGE_APPROACH)
+    staging_x = SOUTHEAST_BRIDGE_APPROACH[0] + .010
     while used < limit:
-        used += 1
         # Leave turning room on the east bank. A later attempt may start there
         # but still need a little more room to correct its lateral position.
-        east = max(SOUTHEAST_BRIDGE_APPROACH[0] + .010, car.position[0] + .012)
+        east = max(staging_x, car.position[0] + .012)
         east = min(east, EAST_BANK_BRIDGE_TURN[0] - .010)
-        deadline = time.monotonic() + min(8., 2. + .9 * used + max(0., east - car.position[0]) * 95.)
-        car.game.ctx.log(f"东南桥口调位 {used}/{limit}，沿桥向倒回东岸，停车核对上桥位置")
+        forward = car.position[0] >= east
+        # At the east limit a west-facing car on the original bend can
+        # rejoin it once. A spun car must not reverse back into the rail.
+        if not can_reverse_east() or forward and (
+            rejoined or distance(car.position, EAST_BANK_BRIDGE_TURN) > TURN_CHECK_RADIUS
+            or abs(angle_diff_deg(car.heading, SOUTHEAST_BRIDGE_AXIS)) > 35.
+            or abs(angle_diff_deg(bearing_deg(car.position, EAST_BANK_GUIDE), car.heading)) >= 90.
+        ):
+            car.game.ctx.log("东南桥口已无向东倒车空间，保留本次停车地图")
+            break
+        used += 1
+        action = "前进接回东岸弯道" if forward else "沿桥向倒回东岸"
+        car.game.ctx.log(f"东南桥口调位 {used}/{limit}，{action}，停车核对上桥位置")
         try:
-            while car.position[0] < east and time.monotonic() < deadline:
-                await car.keys(southeast_bridge_course(car.position, reverse=True), 10., reverse=True)
-                await asyncio.sleep(.13)
-                await car.measure(reverse=True)
+            if forward:
+                rejoined = True
+                deadline = time.monotonic() + 6.
+                while car.position[0] > staging_x + car.advance and time.monotonic() < deadline:
+                    aim = southeast_bridge_course(car.position)
+                    if car.position[1] < EAST_BANK_GUIDE[1] and not passed_bend(car.position, *bend, .016):
+                        aim = bearing_deg(car.position, driving_target(car.position, bend, 1, .029 + car.advance))
+                    await car.keys(aim, 10.)
+                    await asyncio.sleep(CONTROL_PERIOD)
+                    await car.measure()
+            else:
+                deadline = time.monotonic() + min(8., 2. + .9 * used + (east - car.position[0]) * 95.)
+                while car.position[0] < east and can_reverse_east() and time.monotonic() < deadline:
+                    await car.keys(southeast_bridge_course(car.position, reverse=True), 10., reverse=True)
+                    await asyncio.sleep(CONTROL_PERIOD)
+                    await car.measure(reverse=True)
         finally:
             await car.game.browser.input.release()
         await car.relocalize()
@@ -823,7 +853,7 @@ async def drive_leg(car, leg, following, first, final, retries):
             progress_at = car.position
             active_since = last_progress = time.monotonic()
             continue
-        if target in (EAST_BANK_BRIDGE_TURN, CAMP_NORTHWEST_APPROACH) and not turn_checked and distance(point, target) <= .030:
+        if target in (EAST_BANK_BRIDGE_TURN, CAMP_NORTHWEST_APPROACH) and not turn_checked and distance(point, target) <= TURN_CHECK_RADIUS:
             await car.relocalize()
             turn_checked = True
             progress_at = car.position

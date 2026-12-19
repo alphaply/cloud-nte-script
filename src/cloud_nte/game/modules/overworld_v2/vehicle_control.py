@@ -321,10 +321,16 @@ async def _wait_for_parked_map(game):
         # One slow OCR call can outlast the whole wait. Check the new image
         # before treating a miss on the transition frame as a failed opening.
         frame = await game.frame(fresh=True)
-        if not map_zoom_controls(reference(frame)):
+        await stop_if_account_in_use(game, await game.texts(NOTICE_REGION, fresh=False))
+        if map_zoom_controls(reference(frame)):
+            game.ctx.log("地图文字识别超时，新画面已确认缩放控件，继续核对车位")
+            return frame
+        if error.details.get("ocr_misses") != 1 or not await game.find(
+                "都市闲趣", MAP_LABEL, contains=True, fresh=True):
             raise
-        game.ctx.log("地图文字识别超时，新画面已确认缩放控件，继续核对车位")
-        return frame
+        await stop_if_account_in_use(game, await game.texts(NOTICE_REGION, fresh=False))
+        game.ctx.log("首次识别超时，已在新画面确认地图文字")
+        return await game.frame(fresh=False)
     return await game.frame(fresh=True)
 
 

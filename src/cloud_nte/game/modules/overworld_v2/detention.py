@@ -1,6 +1,7 @@
 """Identify the detention scene and recover from it."""
 
 import asyncio
+import os
 import re
 from functools import lru_cache
 from pathlib import Path
@@ -245,8 +246,15 @@ async def pay_fine(game, body):
     return amount
 
 
+async def stop_if_fines_disabled(game):
+    if os.environ.get("CLOUD_NTE_POLICE_NO_FINES") == "1":
+        await safe_abort(game, "overworld_v2_detention", "已确认拘留，当前禁止缴费，停止巡场",
+                         evidence_label="overworld_v2_detention_scene", state={"detention_confirmed": True})
+
+
 async def leave_detention(game, *, teleport=False):
     """Verify and pay the current detention fine once, then confirm release."""
+    await stop_if_fines_disabled(game)
     await game.browser.input.release()
     try:
         await game.frame(fresh=True)

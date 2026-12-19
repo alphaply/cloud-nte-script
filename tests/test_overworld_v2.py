@@ -1279,6 +1279,52 @@ async def test_vehicle_map_fade_or_slow_ocr_rechecks_controls_in_same_opening(mo
     game.tap.assert_awaited_once_with(.05, .369, settle=.35)
 
 
+@pytest.mark.parametrize(("profile", "delay"), [("balanced", 14.2), ("low_cpu", 24.)])
+async def test_parked_map_waits_for_late_label_without_toggling_map(monkeypatch, profile, delay):
+    from cloud_nte.game.common import visual
+
+    game = _make_fake_game()
+    game.ctx.ocr_profile = profile
+    game.wait_text = visual.VisualGame.wait_text.__get__(game)
+    clock = SimpleNamespace(now=0.)
+    monkeypatch.setattr(visual, "time", SimpleNamespace(monotonic=lambda: clock.now))
+    monkeypatch.setattr(vehicle_control, "map_zoom_controls", lambda _: False)
+
+    async def tick(seconds):
+        clock.now += seconds
+
+    async def delayed_label(label, region, *, fresh, contains):
+        assert label == "都市闲趣" and region == vehicle_control.MAP_LABEL and fresh and contains
+        if game.find.await_count == 1:
+            clock.now += delay
+            return None
+        return TextHit(label, .99, .05, .9, .05, .05)
+
+    monkeypatch.setattr(vehicle_control.asyncio, "sleep", tick)
+    game.find.side_effect = delayed_label
+    assert await vehicle_control._wait_for_parked_map(game) is game.frame.return_value
+    assert game.find.await_count == 2
+    game.press.assert_not_awaited()
+    game.tap.assert_not_awaited()
+
+
+async def test_late_map_controls_behind_forced_logout_do_not_authorize_zoom(monkeypatch):
+    game = _make_fake_game()
+    game.wait_text.side_effect = TaskError("game_page_not_recognized", "地图确认失败")
+    game.texts.return_value = [TextHit("账号已在其他设备登录，此客户端被强制下线", .99, .5, .5, .4, .04)]
+    monkeypatch.setattr(vehicle_control.asyncio, "sleep", AsyncMock())
+    monkeypatch.setattr(vehicle_control, "map_zoom_controls", Mock(side_effect=[False] * 5 + [True]))
+    monkeypatch.setattr(vehicle_control, "stopped_police_meter", lambda _: False)
+
+    with pytest.raises(TaskError) as failure:
+        await vehicle_control.vehicle_map_fix(game)
+
+    assert failure.value.code == "account_in_use"
+    assert game.browser.input.releases
+    game.press.assert_awaited_once_with("m", settle=.5)
+    game.tap.assert_not_awaited()
+
+
 @pytest.mark.parametrize("code", ["game_page_not_recognized", "account_in_use", "no_video"])
 async def test_vehicle_map_unconfirmed_or_interrupted_does_not_send_more_inputs(monkeypatch, code):
     game = _make_fake_game()
@@ -3649,6 +3695,32 @@ async def test_configured_police_party_verifies_only_its_preset_and_member(monke
             await workflow.verify_canhong_party(game, settings)
         enable.assert_not_awaited()
     focus.assert_awaited_once_with(game, 5)
+
+
+@pytest.mark.parametrize("stage", ["prepare", "boarding", "recovery"])
+async def test_police_no_fines_stops_on_confirmed_detention_without_more_input(monkeypatch, stage):
+    from cloud_nte.game.modules.overworld_v2 import detention
+
+    game = _make_fake_game()
+    monkeypatch.setenv("CLOUD_NTE_POLICE_NO_FINES", "1")
+    monkeypatch.setattr(detention, "detention_entry", AsyncMock(return_value=True))
+    monkeypatch.setattr(detention, "pay_fine", AsyncMock(side_effect=AssertionError("no payment")))
+    monkeypatch.setattr(detention, "_confirm_fine_modal", AsyncMock(side_effect=AssertionError("no payment")))
+    code = "overworld_v2_detention" if stage == "boarding" else "overworld_v2_boarding_failed"
+    monkeypatch.setattr(workflow, "_approach_police_car", AsyncMock(side_effect=TaskError(code, "取车失败")))
+    tutorial = AsyncMock(side_effect=TaskError("tutorial_exit_missing", "未能消星"))
+    monkeypatch.setattr(workflow, "stage_clear_wanted_via_tutorial", tutorial)
+    with pytest.raises(TaskError) as exc:
+        if stage == "prepare":
+            await workflow.stage_prepare(game)
+        else:
+            await workflow.stage_board_police_car(game)
+    assert exc.value.code == "overworld_v2_detention" and exc.value.details["evidence"] == "evidence.png"
+    assert tutorial.await_count == int(stage == "recovery")
+    assert game.browser.input.releases
+    game.press.assert_not_awaited()
+    game.tap.assert_not_awaited()
+    game.click_text.assert_not_awaited()
 
 
 @pytest.mark.asyncio

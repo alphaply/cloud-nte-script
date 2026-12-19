@@ -406,7 +406,7 @@ async def stage_prepare(game, *, trial_slot=None, settings=None) -> dict:
     from cloud_nte.game.modules.overworld_v2.detention import detention_entry, leave_detention
 
     if await detention_entry(game):
-        await _log(game, "v2 准备阶段：检测到当前位于拘留所，执行交罚款出狱并传送电话亭")
+        await _log(game, "v2 准备阶段：检测到当前位于拘留所")
         detention_info = await leave_detention(game, teleport=True)
 
     inherited_wanted = None
@@ -1270,6 +1270,9 @@ async def stage_board_police_car(game, *, to_camp=False):
     except TaskError as exc:
         if exc.code in {"account_in_use", "no_video"}:
             raise
+        if exc.code == "overworld_v2_detention":
+            from .detention import stop_if_fines_disabled
+            await stop_if_fines_disabled(game)
         if exc.code == "overworld_v2_driver_danger":
             await _clear_driver_danger(game, exc)
             raise
@@ -1299,7 +1302,7 @@ async def stage_board_police_car(game, *, to_camp=False):
             from .detention import detention_entry, leave_detention
             exc.details["recovery_error"] = recovery_error.message
             if await detention_entry(game):
-                await _log(game, "已进入拘留所，执行交罚款返回电话亭")
+                await _log(game, "已进入拘留所")
                 exc.details["detention"] = await leave_detention(game, teleport=True)
             else:
                 await _log(game, f"试用消星未完成，{recovery_error.message}")
