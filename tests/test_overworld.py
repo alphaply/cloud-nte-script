@@ -96,6 +96,7 @@ async def test_untrack_waits_for_visible_camp_panel_before_changing_zoom(monkeyp
     view = np.zeros((540, 960, 3), dtype=np.uint8)
     view[160:228, 434:527] = marker
     game = SimpleNamespace(
+        ctx=SimpleNamespace(ocr_profile="balanced"),
         frame=AsyncMock(return_value=SimpleNamespace(pixels=view)),
         tap=AsyncMock(), ensure_map=AsyncMock(),
     )
@@ -153,6 +154,51 @@ async def test_untrack_reuses_an_already_open_camp_panel(monkeypatch):
     game.tap.assert_awaited_once_with(.86, .891, settle=.65)
     assert game.wait_text.await_args.args == ("追踪", overworld_navigation.BUTTON)
     game.ensure_map.assert_awaited_once()
+
+
+async def test_untrack_waits_for_delayed_confirmation_without_pressing_again(monkeypatch):
+    title = TextHit("废弃演训场", .99, .846, .094, .08, .025)
+    button = TextHit("取消追踪", .99, .86, .891, .1, .03)
+    clear = TextHit("追踪", .99, .86, .891, .06, .03)
+    game = SimpleNamespace(
+        tap=AsyncMock(), ensure_map=AsyncMock(), capture_evidence=AsyncMock(),
+        find=AsyncMock(return_value=title),
+        wait_text=AsyncMock(side_effect=[button, TaskError("game_page_not_recognized", "过渡中"), clear]),
+    )
+    monkeypatch.setattr(overworld_navigation, "open_map", AsyncMock())
+
+    await overworld_navigation.untrack_ground(game)
+
+    game.tap.assert_awaited_once_with(.86, .891, settle=.65)
+    game.wait_text.assert_awaited_with("追踪", overworld_navigation.BUTTON)
+    game.capture_evidence.assert_not_awaited()
+    game.ensure_map.assert_awaited_once()
+
+
+@pytest.mark.parametrize("code", ["account_in_use", "no_video", "game_page_not_recognized"])
+async def test_untrack_never_repeats_the_toggle_on_interruption_or_timeout(monkeypatch, code):
+    title = TextHit("废弃演训场", .99, .846, .094, .08, .025)
+    button = TextHit("取消追踪", .99, .86, .891, .1, .03)
+    error = TaskError(code, "未能确认追踪状态")
+    game = SimpleNamespace(
+        tap=AsyncMock(), ensure_map=AsyncMock(), capture_evidence=AsyncMock(return_value="failed.png"),
+        find=AsyncMock(return_value=title), wait_text=AsyncMock(side_effect=[button, error, error]),
+    )
+    monkeypatch.setattr(overworld_navigation, "open_map", AsyncMock())
+
+    with pytest.raises(TaskError) as failed:
+        await overworld_navigation.untrack_ground(game)
+
+    assert failed.value is error
+    game.tap.assert_awaited_once_with(.86, .891, settle=.65)
+    game.ensure_map.assert_not_awaited()
+    if code == "game_page_not_recognized":
+        assert game.wait_text.await_count == 3
+        assert error.details["untrack_evidence"] == "failed.png"
+    else:
+        assert game.wait_text.await_count == 2
+        game.find.assert_awaited_once()
+        game.capture_evidence.assert_not_awaited()
 
 
 @pytest.mark.asyncio
@@ -801,5 +847,6 @@ async def test_tracking_button_is_sufficient_without_route_pixels(monkeypatch):
     monkeypatch.setattr(overworld_navigation, "find_north", AsyncMock(return_value=(900, 500)))
     game = SimpleNamespace(find=AsyncMock(return_value=False), click_text=AsyncMock(), wait_text=AsyncMock())
     await overworld_navigation.track_ground(game)
-    game.wait_text.assert_awaited_once_with("取消追踪", overworld_navigation.BUTTON, timeout=5)
+    game.click_text.assert_awaited_once_with("追踪", overworld_navigation.BUTTON)
+    game.wait_text.assert_awaited_once_with("取消追踪", overworld_navigation.BUTTON)
     overworld_navigation.close_guidance_map.assert_awaited_once_with(game)

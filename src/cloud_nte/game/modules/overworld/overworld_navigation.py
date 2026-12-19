@@ -326,8 +326,8 @@ async def track_ground(game, *, reuse_guidance=False):
             x, y = await find_north(game, booth=False)
             await select_map_point(game, x, y, "废弃演训场")
         if not await game.find("取消追踪", BUTTON, fresh=True):
-            await game.click_text("追踪", BUTTON, timeout=5)
-        await game.wait_text("取消追踪", BUTTON, timeout=5)
+            await game.click_text("追踪", BUTTON)
+        await game.wait_text("取消追踪", BUTTON)
         await close_guidance_map(game)
     except TaskError:
         await game.capture_evidence("overworld_track_failed", required=True)
@@ -419,16 +419,18 @@ async def untrack_ground(game):
     await open_map(game)
     try:
         await confirm_panel()
-        button = await game.wait_text(["取消追踪", "追踪"], BUTTON, timeout=5)
+        button = await game.wait_text(["取消追踪", "追踪"], BUTTON)
         if normalized_text(button.text) == "取消追踪":
             await game.tap(button.x, button.y, settle=.65)
             try:
                 await game.wait_text("追踪", BUTTON, timeout=3)
             except TaskError as error:
-                if error.code != "game_page_not_recognized" or await game.find(title, PANEL, contains=True, fresh=True):
+                if error.code != "game_page_not_recognized":
                     raise
+                # The title can stay visible while the button is still changing.
+                # Reuse the panel when present and only reread the result.
                 await confirm_panel()
-                await game.wait_text("追踪", BUTTON, timeout=5)
+                await game.wait_text("追踪", BUTTON)
     except TaskError as error:
         if error.code in {"overworld_map_location", "game_page_not_recognized"}:
             evidence = await game.capture_evidence("overworld_untrack_failed", fresh=False, required=True)
