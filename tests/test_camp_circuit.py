@@ -57,6 +57,22 @@ def test_full_route_clears_bridge_drums_and_central_red_wall():
     assert not any(leg == 17 for leg, vertex in camp_drive.WAIT_POINTS)
 
 
+def test_west_inner_low_entrance_stays_west_of_the_six_eight_rock():
+    leg = routes.build_demo_route()[5]
+    bend = leg.points[7]
+    assert bend == pytest.approx((82 / 561, 192 / 561))
+    rock = (.161, .355)
+    assert min(routes.segment_progress(rock, a, b)["deviation"]
+               for a, b in zip(leg.points[6:9], leg.points[7:9])) >= .015
+
+    # Both the normal successful pose and the observed off-axis pose remain
+    # on the route, while the next aim stays west of the obstacle.
+    for point in ((.149, .334), (.152, .345)):
+        assert routes.path_progress(point, leg.points[6:9])["deviation"] <= .010
+        target = camp_drive.driving_target(point, leg.points, 8, .025)
+        assert target[0] < point[0]
+
+
 def test_north_loop_reacquires_a_real_turn_without_following_one_bad_arrow():
     car = camp_drive.CampCar(None, None, (.40,.219), 287.)
     car.observe_heading(43., .15, 10.)

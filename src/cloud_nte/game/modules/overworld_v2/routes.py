@@ -295,7 +295,10 @@ def build_demo_route(*, cruise_throttle_sec=.28, cruise_coast_sec=.22) -> list[R
     road("北路向西折返", ((332, 81), (304, 109), (286, 104), (272, 105), (248, 109),
                         (236, 103), (213, 108), (198, 99), (175, 99), (127, 112)))
     # Follow the grey centreline east of the maples on the west shoulder.
-    road("西侧内环低口", ((118, 111), (107, 118), (98, 127), (89, 144), (83, 160), (83, 175), (86, 192), (76, 234),
+    # The old 86 px guide put the right wheels onto the rock at (.161,.355)
+    # when the stopped map was a few pixels east of the centreline.  Keep this
+    # bend on the west side before continuing to the low entrance.
+    road("西侧内环低口", ((118, 111), (107, 118), (98, 127), (89, 144), (83, 160), (83, 175), (82, 192), (76, 234),
                         (79, 244), (75, 279), (100, 304), (106, 322), (106, 336)))
     # Stay on the west half of the dirt road past the arrow sign and raised east verge.
     road("北侧浅滩入口", ((127, 316), (145, 309), (150, 282), (153, 252), (162, 224), (166, 204),
