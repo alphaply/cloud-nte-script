@@ -254,7 +254,7 @@ async def test_video_gap_releases_then_reanchors_after_live_driver_frame(monkeyp
 
     game.site.raise_service_error.side_effect = check_stopped
     assert await car.measure() is None
-    assert game.frame.await_count == 2 and car.video_resumes == 1
+    assert game.frame.await_count == 2 and game.patrol_map_relocalizations == 1
     brake.assert_awaited_once_with(game, "Space")
     fix.assert_awaited_once_with(game)
     assert car.position == (.470, .710) and car.heading == 16. and car.speed == 0.
@@ -272,7 +272,7 @@ async def test_video_gap_times_out_without_game_input(monkeypatch):
     assert failure.value.code == "no_video" and failure.value.details["position"] == car.position
     car.game.browser.input.release.assert_awaited_once()
     car.game.browser.input.key_down.assert_not_awaited()
-    assert car.video_resumes == 0
+    assert car.game.patrol_map_relocalizations == 0
 
 
 async def test_video_recovery_stops_at_forced_logout(monkeypatch):
@@ -284,7 +284,63 @@ async def test_video_recovery_stops_at_forced_logout(monkeypatch):
         await car.measure()
     assert failure.value.code == "account_in_use"
     car.game.browser.input.key_down.assert_not_awaited()
-    assert car.video_resumes == 0
+    assert car.game.patrol_map_relocalizations == 0
+
+
+@pytest.mark.parametrize("source, delay", [
+    ("meter", 1.), ("meter", 4.5), ("meter", 8.), ("video", 8.), ("dropped", 4.5), ("stalled", 4.5),
+])
+async def test_stationary_progress_clock_excludes_only_completed_relocalization(monkeypatch, source, delay):
+    leg = routes.build_demo_route()[0]
+    car = stalled_car()
+    car.position, car.heading = leg.start, 340.
+    now = 100.
+
+    async def advance(seconds):
+        nonlocal now
+        now += seconds
+
+    monkeypatch.setattr(camp_drive, "time", SimpleNamespace(monotonic=lambda: now))
+    monkeypatch.setattr(camp_drive.asyncio, "sleep", advance)
+    car.reset_clock()
+    car.last_hud -= 2.1
+    ctl = car.game.browser.input
+    ctl.held = set()
+    ctl.key_down.side_effect = ctl.held.add
+    ctl.release.side_effect = ctl.held.clear
+    tiles = {name: np.zeros((h, w, 3), np.uint8)
+             for name, (_, _, w, h) in [("map", camp_drive.MINIMAP), ("speed", camp_drive.METER)]}
+    sample = SimpleNamespace(tile=tiles.get)
+    recovering = source in ("video", "meter")
+    delayed = False
+
+    async def observe(*_):
+        nonlocal delayed
+        if "w" in ctl.held and not delayed:
+            if recovering:
+                raise RuntimeError("forward")
+            delayed = True
+            await advance(delay)
+            if source == "dropped":
+                return None, False
+        return sample, source == "video" and not car.game.patrol_map_relocalizations
+
+    async def stopped_fix(_):
+        await advance(delay)
+        return leg.start, 340.
+
+    monkeypatch.setattr(camp_drive, "driving_sample", observe)
+    bands = (["unknown"] if source == "meter" else []) + ["zero"] * 3
+    monkeypatch.setattr(camp_drive, "cruiser_speed_band", Mock(side_effect=bands))
+    monkeypatch.setattr(camp_drive, "dashboard_kmh", lambda *_: None)
+    monkeypatch.setattr(camp_drive, "police_driver_meter", lambda *_: False)
+    monkeypatch.setattr(camp_drive, "_brake_to_rest", AsyncMock())
+    monkeypatch.setattr(camp_drive, "vehicle_map_fix", stopped_fix)
+    monkeypatch.setattr(camp_drive, "reverse_past_obstacle", AsyncMock(side_effect=RuntimeError("blocked")))
+    with pytest.raises(RuntimeError, match="forward" if recovering else "blocked"):
+        await camp_drive.drive_leg(car, leg, (), 1, False, 5)
+    assert car.game.patrol_map_relocalizations == 1
+    ctl.key_down.assert_any_await("w")
 
 
 @pytest.mark.parametrize(("notice","code"), [

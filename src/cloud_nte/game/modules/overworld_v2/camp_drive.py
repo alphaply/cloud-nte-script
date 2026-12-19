@@ -297,7 +297,6 @@ class CampCar:
         self.last_road = 0.
         self.last_rejected = -math.inf
         self.peak = 0
-        self.video_resumes = 0
         self.meter_relocalized = False
         self.reset_clock()
 
@@ -346,7 +345,6 @@ class CampCar:
         sample, resumed = await driving_sample(self.game, self.source, self.previous, self.position)
         if resumed:
             await self.relocalize()
-            self.video_resumes += 1
             return None
         now = time.monotonic()
         if sample is None:
@@ -760,11 +758,13 @@ async def drive_leg(car, leg, following, first, final, retries):
         target = points[index]
         backing = target in BAY_LANES
         pivot = index+1 < len(leg.points) and points[index+1] in CAMP_REVERSE_BAYS
-        await asyncio.sleep(max(.03, CONTROL_PERIOD - (time.monotonic() - car.previous)))
-        resumes = car.video_resumes
+        previous = car.previous
+        await asyncio.sleep(max(.03, CONTROL_PERIOD - (time.monotonic() - previous)))
         band = await car.measure(reverse=backing)
         if band is None:
-            if car.video_resumes != resumes:
+            # Both video and meter recovery reset the clock after the parked
+            # fix. A dropped sample leaves it unchanged and still costs time.
+            if car.previous != previous:
                 progress_at = car.position
                 active_since = last_progress = time.monotonic()
             continue
