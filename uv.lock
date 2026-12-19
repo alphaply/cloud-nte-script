@@ -152,7 +152,7 @@ wheels = [
 
 [[package]]
 name = "cloud-nte"
-version = "0.1.4.40"
+version = "0.1.4.41"
 source = { editable = "." }
 dependencies = [
     { name = "alembic" },
