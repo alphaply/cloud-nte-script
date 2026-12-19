@@ -73,6 +73,19 @@ it('警车截图只在展开时加载，其他模块仍可直接看图', async (
   expect(html).not.toMatch(/gate.png|failed.png/)
 })
 
+it('警车受阻时可直接查看现场和地图，首屏不下载两张图片', async () => {
+  const details = { route, total_legs:17, run_visited_legs:Array(13).fill('路段'), evidence:'blocked.png', map_evidence:'map.png' }
+  const result = { steps:[{ step:'overworld_v2', status:'partial', message:'已巡 13/17，第 14 段受阻，已消星返回', details }],
+    evidence:{ camp_circuit_blocked_1797693044145794168:details.evidence, camp_circuit_blocked_1797693044145794168_map:details.map_evidence } }
+  const html = await renderToString(h(RunReport, { runId:'partial', result }))
+  expect(html.match(/已巡/g)).toHaveLength(1)
+  expect(html).toContain('第 14 段受阻，已消星返回')
+  expect(html).toContain('警车现场截图（2 张）')
+  expect(html).toContain('/runs/partial/artifact?name=blocked.png')
+  expect(html).toContain('/runs/partial/artifact?name=map.png')
+  expect(html).not.toMatch(/<img|camp_circuit_blocked/)
+})
+
 it('大量实收和待核对材料在首屏只汇总种类数', async () => {
   const items = Array.from({length:20}, (_,i) => '材料'+i)
   const html = await patrol({ rounds:[{unread:items}], run_visited_legs:[],

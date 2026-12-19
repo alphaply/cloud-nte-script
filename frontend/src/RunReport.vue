@@ -66,7 +66,7 @@ const evidenceGroups=computed(()=>{
   const police:Record<string,string> = {}
   for (const [stage,file] of Object.entries({...props.result.input_evidence,...props.result.evidence} as Record<string,string>)) {
     if (shown.has(file)) continue
-    const group = /^(police_|overworld_v2_)/.test(stage) ? police : general
+    const group = /^(police_|overworld_v2_|camp_circuit_blocked_)/.test(stage) ? police : general
     group[stage] = file
   }
   return [general,police].filter(files=>Object.keys(files).length).map(files=>({
@@ -83,6 +83,7 @@ const stepNames:Record<string,string>={mail:'邮件',coffee:'咖啡与收菜',fu
 function evidenceLabel(stage:string|number){
   const key=String(stage)
   if(stages[key])return stages[key]
+  if(key.startsWith('camp_circuit_blocked_'))return key.endsWith('_map') ? '受阻停车地图' : '受阻现场'
   if(key.startsWith('police_')){
     const phase = key.replace(/_\d{10,}/, '')
     return stages[phase] || (phase.startsWith('police_drive_row_') ? '驾驶提示' : '巡场画面')
@@ -96,6 +97,12 @@ function evidenceLabel(stage:string|number){
   return key
 }
 function artifact(file:string, runId=props.runId){return apiPath(`/runs/${encodeURIComponent(runId)}/artifact?name=${encodeURIComponent(file)}`)}
+function outcomeMessage(step:any) {
+  const d=step.details
+  if(step.step!=='overworld_v2' || !d?.route || !d.run_visited_legs) return step.message
+  const progress=`已巡 ${d.run_visited_legs.length}/${d.total_legs}，`
+  return step.message?.startsWith(progress) ? step.message.slice(progress.length) : step.message
+}
 const rewardStages: Record<string,string> = {start:'开始寻找', search:'转镜寻找', target:'发现目标', before_f:'交互前', after_f:'按 F 后', adjusted:'微调后', last:'失败现场'}
 </script>
 <template>
@@ -108,7 +115,7 @@ const rewardStages: Record<string,string> = {start:'开始寻找', search:'转�
     <h3>各项执行结果</h3>
     <div v-for="step in result.steps" :key="step.module_id||step.step" class="step-outcome">
       <div><b>{{step.name}}</b><NTag size="small" :type="step.status==='failed'?'error':step.status==='partial'?'warning':step.verified?'success':'default'">{{statusLabels[step.status]||step.status}}</NTag></div>
-      <p>{{step.message}}</p>
+      <p>{{outcomeMessage(step)}}</p>
       <ul v-if="step.details?.gifts_sent?.length" class="gift-receipts" aria-label="已确认赠礼">
         <li v-for="gift in giftReceipts(step.details.gifts_sent)" :key="gift.character">
           {{gift.character}} · {{gift.count}} 份
@@ -136,6 +143,10 @@ const rewardStages: Record<string,string> = {start:'开始寻找', search:'转�
           <a :href="artifact(step.details.recovery_screenshot)" target="_blank" rel="noopener">查看恢复失败截图</a>
           <a :href="artifact(step.details.recovery_screenshot)" :download="step.details.recovery_screenshot">下载恢复截图</a>
         </template>
+      </div>
+      <div v-else-if="step.step==='overworld_v2' && step.details?.map_evidence" class="step-shot-links">
+        <a v-if="step.details.evidence" :href="artifact(step.details.evidence)" target="_blank" rel="noopener">查看受阻现场</a>
+        <a :href="artifact(step.details.map_evidence)" target="_blank" rel="noopener">查看停车地图</a>
       </div>
     </div>
   </section>
