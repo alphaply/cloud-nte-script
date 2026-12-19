@@ -653,6 +653,8 @@ async def _turn_camera_deg(game, delta_deg: float) -> None:
 
 
 STAR_TO_STEALTH_SECONDS = 17.0
+JUMP_ATTACK_MAX_COUNT = 60
+JUMP_ATTACK_MAX_SECONDS = 60.0
 # With the normalized half-width of 8 px, +4.89 and +5.53 put the feet on
 # the shoulder stripe. At +4.48 the cruiser still stopped against the camera.
 PICKUP_ROAD_OFFSET = 5.7
@@ -765,6 +767,36 @@ async def stage_trigger_wanted(game, *, method="npc_attack", from_parking=True, 
                         flag_at_attack=melee_flag_offset(pixels))
         if direct:
             approach["scene"] = await game.capture_evidence(f"police_{token}_attack_position", fresh=False)
+        try:
+            reward_closed = await game.dismiss_reward(fresh=True)
+        except TaskError as error:
+            await safe_abort(
+                game,
+                "overworld_v2_reward_overlay_unclosed",
+                "攻击前奖励弹窗未确认关闭，已停止攻击",
+                state={"reward_error": error.code, "reward_details": error.details},
+            )
+        if reward_closed:
+            frame = await game.frame(fresh=True)
+            pixels = reference(frame)
+            party = read_party_vitality(pixels)
+            if not field_hud(pixels) or party.active_slot != pickup_member(game)[0]:
+                await safe_abort(
+                    game,
+                    "overworld_v2_reward_overlay_state_unconfirmed",
+                    "奖励弹窗关闭后未确认大世界 HUD 和角色状态，已停止攻击",
+                    state={"reward_closed": True, "active_slot": party.active_slot},
+                )
+            refreshed_offset = melee_flag_offset(pixels, attack_side=direct)
+            if refreshed_offset is None:
+                await safe_abort(
+                    game,
+                    "overworld_v2_reward_overlay_flag_unconfirmed",
+                    "奖励弹窗关闭后未重新确认飞鸟旗标，已停止攻击",
+                    state={"reward_closed": True, "active_slot": party.active_slot},
+                )
+            approach["flag_at_attack"] = refreshed_offset
+            await _log(game, "已确认奖励弹窗关闭并刷新大世界 HUD，允许开始攻击")
         await _log(game, f"近旗补步 {len(corrections)} 次，" + ("已看到飞鸟交互" if near_prompt else "按小地图旗标就位"))
         from cloud_nte.game.combat.basic_attack import basic_attack
         from cloud_nte.game.combat.combat_capture import VideoTileSource
@@ -801,10 +833,15 @@ async def stage_trigger_wanted(game, *, method="npc_attack", from_parking=True, 
         direction = "s"
         count = 0
         attack_started = time.monotonic()
+        attack_limit_seconds = 50.0 if direct else JUMP_ATTACK_MAX_SECONDS
         try:
             next_progress = time.monotonic() + 5
             last_correction_at = -3
-            while not monitor.done() and (not direct or time.monotonic() - attack_started < 50):
+            while (
+                not monitor.done()
+                and count < JUMP_ATTACK_MAX_COUNT
+                and time.monotonic() - attack_started < attack_limit_seconds
+            ):
                 if time.monotonic() >= next_progress:
                     await _log(game, f"{name}已跳攻 {count} 次，尚未确认一星，继续攻击")
                     next_progress = time.monotonic() + 5
@@ -834,6 +871,18 @@ async def stage_trigger_wanted(game, *, method="npc_attack", from_parking=True, 
                 finally:
                     await ctl.key_up(direction)
                 await asyncio.wait({monitor}, timeout=.28)
+            limit_reached = (
+                not monitor.done()
+                and (
+                    count >= JUMP_ATTACK_MAX_COUNT
+                    or time.monotonic() - attack_started >= attack_limit_seconds
+                )
+            )
+            if limit_reached:
+                await _log(
+                    game,
+                    f"飞鸟跳攻达到安全上限 {count} 次/{time.monotonic() - attack_started:.1f} 秒，已停止攻击",
+                )
             if not monitor.done():
                 await asyncio.wait({monitor}, timeout=.45)
             active = monitor.done()
@@ -851,7 +900,17 @@ async def stage_trigger_wanted(game, *, method="npc_attack", from_parking=True, 
                 game.police_star_at = time.monotonic()
         if not active:
             await safe_abort(game, "overworld_v2_wanted_unconfirmed", "飞鸟跳攻后未确认一星，已停止攻击",
-                             state={"npc": npc, "jump_attacks": count, "approach": approach, "last_offset": offset})
+                             state={
+                                 "npc": npc,
+                                 "jump_attacks": count,
+                                 "approach": approach,
+                                 "last_offset": offset,
+                                 "attack_limit": {
+                                     "max_count": JUMP_ATTACK_MAX_COUNT,
+                                     "max_seconds": attack_limit_seconds,
+                                     "reached": limit_reached,
+                                 },
+                             })
         attack_seconds = round(time.monotonic() - attack_started, 2)
         result = await _return_from_feiniao(game, token, method, npc, count, stars)
         result["endpoint_corrections"] = corrections

@@ -2778,6 +2778,115 @@ async def test_continuous_jump_corrects_drift_until_star(monkeypatch, lose_targe
     assert bool(result["endpoint_corrections"]) == lose_target
     assert game.browser.input.held_log[-1][0] == "a"
     assert game.browser.input.key_downs == game.browser.input.key_ups
+    game.dismiss_reward.assert_awaited_once_with(fresh=True)
+    source.close.assert_awaited_once()
+
+
+@pytest.mark.asyncio
+async def test_reward_overlay_is_closed_before_attack_and_refreshed(monkeypatch):
+    from cloud_nte.game.combat import basic_attack, combat_capture
+
+    game = _make_fake_game()
+    game.texts.return_value = [TextHit("飞鸟", .98, .62, .55, .06, .03)]
+    monkeypatch.setattr(workflow, "select_pickup_member", AsyncMock())
+    monkeypatch.setattr(workflow, "field_hud", lambda _: True)
+    monkeypatch.setattr(workflow, "read_party_vitality",
+                        lambda _: SimpleNamespace(active_slot=1, alive_count=1, hp_fraction=.99))
+    monkeypatch.setattr(workflow, "melee_flag_offset", lambda *args, **kwargs: (0., 0.))
+    monkeypatch.setattr(workflow, "_read_wanted_frame",
+                        AsyncMock(return_value=(False, 0, _blank_frame())))
+    monkeypatch.setattr(workflow, "road_geometry", lambda _: (75., 5.7))
+    events = []
+    game.dismiss_reward.side_effect = lambda **kwargs: events.append("dismiss_reward") or True
+    attack = AsyncMock(side_effect=lambda *args, **kwargs: events.append("attack"))
+    monkeypatch.setattr(basic_attack, "basic_attack", attack)
+    source = SimpleNamespace(capture=AsyncMock(return_value=SimpleNamespace(tile=lambda _: _blank_frame(300, 330))),
+                             close=AsyncMock(), set_extra_regions=lambda *a, **kw: None)
+    monkeypatch.setattr(combat_capture, "VideoTileSource", lambda *a, **kw: source)
+    monkeypatch.setattr(workflow, "wanted_from_corner",
+                        lambda *args, **kwargs: SimpleNamespace(stars=1, active=attack.await_count >= 1))
+
+    result = await workflow.stage_trigger_wanted(game, from_parking=False)
+
+    assert result["stars"] == 1
+    assert events.index("dismiss_reward") < events.index("attack")
+    game.dismiss_reward.assert_awaited_once_with(fresh=True)
+    source.close.assert_awaited_once()
+
+
+@pytest.mark.asyncio
+async def test_reward_overlay_close_failure_releases_and_returns_structured_failure(monkeypatch):
+    game = _make_fake_game()
+    game.texts.return_value = [TextHit("飞鸟", .98, .62, .55, .06, .03)]
+    monkeypatch.setattr(workflow, "select_pickup_member", AsyncMock())
+    monkeypatch.setattr(workflow, "_read_wanted_frame",
+                        AsyncMock(return_value=(False, 0, _blank_frame())))
+    game.dismiss_reward.side_effect = TaskError("reward_popup_not_closed", "奖励弹窗仍未关闭")
+
+    with pytest.raises(TaskError) as error:
+        await workflow.stage_trigger_wanted(game, from_parking=False)
+
+    assert error.value.code == "overworld_v2_reward_overlay_unclosed"
+    assert error.value.details["state"]["reward_error"] == "reward_popup_not_closed"
+    assert game.browser.input.releases
+    game.capture_evidence.assert_awaited()
+
+
+@pytest.mark.asyncio
+async def test_reward_overlay_requires_a_fresh_flag_before_any_attack(monkeypatch):
+    from cloud_nte.game.combat import basic_attack
+
+    game = _make_fake_game()
+    game.texts.return_value = [TextHit("飞鸟", .98, .62, .55, .06, .03)]
+    monkeypatch.setattr(workflow, "select_pickup_member", AsyncMock())
+    monkeypatch.setattr(workflow, "field_hud", lambda _: True)
+    monkeypatch.setattr(workflow, "read_party_vitality",
+                        lambda _: SimpleNamespace(active_slot=1, alive_count=1, hp_fraction=.99))
+    monkeypatch.setattr(workflow, "melee_flag_offset", lambda *args, **kwargs: None)
+    monkeypatch.setattr(workflow, "_read_wanted_frame",
+                        AsyncMock(return_value=(False, 0, _blank_frame())))
+    game.dismiss_reward.return_value = True
+    attack = AsyncMock()
+    monkeypatch.setattr(basic_attack, "basic_attack", attack)
+
+    with pytest.raises(TaskError) as error:
+        await workflow.stage_trigger_wanted(game, from_parking=False)
+
+    assert error.value.code == "overworld_v2_reward_overlay_flag_unconfirmed"
+    assert error.value.details["state"] == {"reward_closed": True, "active_slot": 1}
+    assert attack.await_count == 0
+    game.dismiss_reward.assert_awaited_once_with(fresh=True)
+    assert game.browser.input.releases
+    game.capture_evidence.assert_awaited()
+
+
+@pytest.mark.asyncio
+async def test_jump_attack_safety_limit_releases_without_star(monkeypatch):
+    from cloud_nte.game.combat import basic_attack, combat_capture
+
+    game = _make_fake_game()
+    game.texts.return_value = [TextHit("飞鸟", .98, .62, .55, .06, .03)]
+    monkeypatch.setattr(workflow, "select_pickup_member", AsyncMock())
+    monkeypatch.setattr(workflow, "JUMP_ATTACK_MAX_COUNT", 2)
+    attack = AsyncMock()
+    monkeypatch.setattr(basic_attack, "basic_attack", attack)
+    source = SimpleNamespace(capture=AsyncMock(return_value=SimpleNamespace(tile=lambda _: _blank_frame(300, 330))),
+                             close=AsyncMock(), set_extra_regions=lambda *a, **kw: None)
+    monkeypatch.setattr(combat_capture, "VideoTileSource", lambda *a, **kw: source)
+    monkeypatch.setattr(workflow, "wanted_from_corner",
+                        lambda *args, **kwargs: SimpleNamespace(stars=0, active=False))
+    monkeypatch.setattr(workflow, "_read_wanted_frame",
+                        AsyncMock(return_value=(False, 0, _blank_frame())))
+
+    with pytest.raises(TaskError) as error:
+        await workflow.stage_trigger_wanted(game, from_parking=False)
+
+    assert error.value.code == "overworld_v2_wanted_unconfirmed"
+    state = error.value.details["state"]
+    assert state["jump_attacks"] == 2
+    assert state["attack_limit"] == {"max_count": 2, "max_seconds": 60.0, "reached": True}
+    assert game.browser.input.key_downs == game.browser.input.key_ups
+    assert game.browser.input.releases
     source.close.assert_awaited_once()
 
 
