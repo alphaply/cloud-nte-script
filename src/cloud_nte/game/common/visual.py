@@ -7,7 +7,7 @@ import re
 import time
 import unicodedata
 from asyncio import timeout
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from pathlib import Path
 from typing import TYPE_CHECKING
 
@@ -104,6 +104,7 @@ class GameFrame:
     captured_at: float
     regions: dict[Region, list[TextHit]] = field(default_factory=dict)
     video_frames: int | None = None
+    stale: bool = False
 
     def reuse_regions(self, previous: "GameFrame"):
         if (self.width, self.height) != (previous.width, previous.height):
@@ -149,6 +150,12 @@ def low_cpu(game):
     return getattr(getattr(game, "ctx", None), "ocr_profile", None) == "low_cpu"
 
 
+# A transient browser read may leave the last decoded frame usable for a short
+# status check. It must never be used as a movement target after this window.
+STALE_FRAME_MAX_AGE_SECONDS = 2.5
+STALE_FRAME_BACKOFF_SECONDS = .25
+
+
 class VisualGame:
     def __init__(self, ctx: "TaskContext"):
         self.ctx, self.browser = ctx, ctx.browser
@@ -191,16 +198,45 @@ class VisualGame:
     async def frame(self, fresh=False, *, include_overlay=False) -> GameFrame:
         await self.checkpoint()
         if fresh or include_overlay or self.current is None:
-            if include_overlay:
-                data = await self.browser.frames.capture(game_only=True, include_overlay=True)
-            else:
-                data = await self.browser.frames.capture(game_only=True)
+            previous = self.current
+            capture_args = {"game_only": True, "include_overlay": include_overlay}
+            # A single serialized capture is enough for the task path. The
+            # FrameSource keeps its larger retry budget for callers that do not
+            # have a trusted frame to reuse.
+            if hasattr(self.browser.frames, "_capture_game"):
+                capture_args["max_game_capture_attempts"] = 1
+            try:
+                data = await self.browser.frames.capture(**capture_args)
+            except TaskError as error:
+                controller = getattr(self.browser, "input", None)
+                failure = (error.details or {}).get("browser_failure") if hasattr(error, "details") else None
+                reusable = (
+                    previous is not None
+                    and not getattr(controller, "held", None)
+                    and time.monotonic() - previous.captured_at <= STALE_FRAME_MAX_AGE_SECONDS
+                    and error.code == "game_frame_capture_failed"
+                    and failure in {"timeout", "screenshot_unavailable", "frame_context_changed"}
+                )
+                if not reusable:
+                    raise
+                self.current = replace(previous, stale=True)
+                setattr(self.browser, "stale_game_frame", True)
+                emit = getattr(self.ctx, "emit", None)
+                if callable(emit):
+                    emit({"type": "metric", "details": {
+                        "stale_frame_reused": True,
+                        "stale_frame_age_ms": round((time.monotonic() - previous.captured_at) * 1000, 1),
+                        "stale_frame_backoff_ms": round(STALE_FRAME_BACKOFF_SECONDS * 1000),
+                    }})
+                await asyncio.sleep(STALE_FRAME_BACKOFF_SECONDS)
+                return self.current
             pixels = self.vision.decode(data)
             height, width = pixels.shape[:2]
             video_frames = getattr(self.browser.frames, "last_game_video_frames", None)
             if video_frames is None and self.last_video:
                 video_frames = self.last_video[1]
             self.current = GameFrame(pixels, data, width, height, time.monotonic(), video_frames=video_frames)
+            setattr(self.browser, "stale_game_frame", False)
             self.ctx._last_game_frame = data
         return self.current
 

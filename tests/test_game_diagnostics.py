@@ -1,12 +1,16 @@
+import asyncio
+import queue
+import time
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, Mock
 
+import numpy as np
 import pytest
 from playwright.async_api import Error as PlaywrightError
 
 from cloud_nte.game import runner
 from cloud_nte.game.common import navigation
-from cloud_nte.game.common.visual import VisualGame
+from cloud_nte.game.common.visual import GameFrame, VisualGame
 from cloud_nte.orchestration import tasks
 from cloud_nte.planning.plans import ModuleInstance, PlanInput
 from cloud_nte.planning.routine import RoutineConfig
@@ -154,6 +158,81 @@ async def test_game_capture_retries_transient_error_only_without_held_keys(held)
     else:
         assert await frames.capture(game_only=True) == b"new game frame"
         assert frames.game_capture_retries == 1 and video.bounding_box.await_count == 2
+
+
+async def test_single_sample_capture_does_not_stack_transient_retries():
+    video = SimpleNamespace(count=AsyncMock(return_value=1), bounding_box=AsyncMock(
+        return_value={"x": 40, "y": 0, "width": 80, "height": 60},
+    ))
+    page = SimpleNamespace(
+        locator=Mock(return_value=SimpleNamespace(first=video)),
+        viewport_size={"width": 160, "height": 100},
+        screenshot=AsyncMock(side_effect=PlaywrightError(
+            "Page.screenshot: Protocol error: Unable to capture screenshot"
+        )),
+    )
+    frames = FrameSource(page, input_controller=SimpleNamespace(held=set()))
+    with pytest.raises(TaskError) as raised:
+        await frames.capture(game_only=True, max_game_capture_attempts=1)
+    assert raised.value.details["capture_attempts"] == 1
+    assert frames.game_capture_retries == 0
+    page.screenshot.assert_awaited_once()
+
+
+async def test_visual_frame_reuses_a_recent_capture_as_stale_and_blocks_movement():
+    pixels = np.zeros((20, 30, 3), dtype="uint8")
+    browser = SimpleNamespace(
+        input=SimpleNamespace(held=set(), release=AsyncMock()),
+        frames=SimpleNamespace(
+            capture=AsyncMock(side_effect=TaskError(
+                "game_frame_capture_failed", "capture failed",
+                details={"browser_failure": "timeout"}
+            )),
+            last_game_video_frames=None,
+        ),
+    )
+    ctx = SimpleNamespace(
+        emit=Mock(), _last_game_frame=b"trusted", ocr_profile="low_cpu",
+    )
+    game = object.__new__(VisualGame)
+    game.ctx, game.browser = ctx, browser
+    game.vision = SimpleNamespace(decode=Mock())
+    game.current = GameFrame(pixels, b"trusted", 30, 20, time.monotonic() - .2)
+    game.checkpoint = AsyncMock()
+
+    stale = await game.frame(fresh=True)
+
+    assert stale.stale and stale.data == b"trusted"
+    assert browser.stale_game_frame is True
+    browser.input.release.assert_not_awaited()
+    browser.frames.capture.assert_awaited_once_with(game_only=True, include_overlay=False)
+    page = SimpleNamespace(keyboard=SimpleNamespace(down=AsyncMock()))
+    controller = InputController(page, browser=browser)
+    with pytest.raises(TaskError, match="尚未刷新"):
+        await controller.key_down("w")
+    page.keyboard.down.assert_not_awaited()
+
+
+async def test_visual_frame_does_not_reuse_an_old_capture_as_stale():
+    pixels = np.zeros((20, 30, 3), dtype="uint8")
+    browser = SimpleNamespace(
+        input=SimpleNamespace(held=set()),
+        frames=SimpleNamespace(
+            capture=AsyncMock(side_effect=TaskError(
+                "game_frame_capture_failed", "capture failed",
+                details={"browser_failure": "timeout"}
+            )),
+        ),
+    )
+    game = object.__new__(VisualGame)
+    game.ctx = SimpleNamespace(emit=Mock(), _last_game_frame=b"trusted")
+    game.browser = browser
+    game.vision = SimpleNamespace(decode=Mock())
+    game.current = GameFrame(pixels, b"trusted", 30, 20, time.monotonic() - 10)
+    game.checkpoint = AsyncMock()
+
+    with pytest.raises(TaskError, match="capture failed"):
+        await game.frame(fresh=True)
 
 
 async def test_capture_layout_then_timeout_retries_without_input(monkeypatch):
@@ -494,3 +573,29 @@ async def test_preview_capture_uses_video_canvas_without_cdp_screencast():
     fallback = await _capture_preview_bytes(browser, width=960, height=540, quality=60)
     assert fallback == b"fallback-jpg"
     context.new_cdp_session.assert_not_awaited()
+
+
+async def test_preview_reuses_last_frame_after_a_slow_capture(monkeypatch):
+    from cloud_nte.runtime import preview
+
+    requests, replies = queue.Queue(1), queue.Queue(1)
+    replies.cancel_join_thread = lambda: None
+    captures = iter((b"first-preview", RuntimeError("screenshot delayed")))
+
+    async def capture(*_, **__):
+        value = next(captures)
+        if isinstance(value, Exception):
+            raise value
+        return value
+
+    monkeypatch.setattr(preview, "_capture_preview_bytes", capture)
+    task = asyncio.create_task(preview.serve_frames(SimpleNamespace(page=None), requests, replies, low_cpu=True))
+    try:
+        requests.put("first")
+        assert await asyncio.to_thread(replies.get, True, 2) == ("first", b"first-preview")
+        await asyncio.sleep(.5)
+        requests.put("delayed")
+        assert await asyncio.to_thread(replies.get, True, 2) == ("delayed", b"first-preview")
+    finally:
+        task.cancel()
+        await asyncio.gather(task, return_exceptions=True)

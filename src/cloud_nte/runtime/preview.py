@@ -63,6 +63,8 @@ async def _capture_preview_bytes(browser, *, width: int, height: int, quality: i
 async def serve_frames(browser, requests, replies, *, low_cpu=False):
     latest = None
     last_at = 0.0
+    next_capture_at = 0.0
+    capture_failures = 0
     width, height, quality, min_interval = (
         (960, 540, 60, 0.45) if low_cpu else (1280, 720, 70, 0.25)
     )
@@ -72,11 +74,10 @@ async def serve_frames(browser, requests, replies, *, low_cpu=False):
         try:
             token = await asyncio.to_thread(requests.get, True, 1.0)
         except queue.Empty:
-            latest = None
             continue
         data = None
         now = time.monotonic()
-        if latest is not None and now - last_at < min_interval:
+        if latest is not None and (now < next_capture_at or now - last_at < min_interval):
             data = latest
         else:
             try:
@@ -87,8 +88,15 @@ async def serve_frames(browser, requests, replies, *, low_cpu=False):
                 if data is not None:
                     latest = data
                     last_at = time.monotonic()
+                    next_capture_at = last_at
+                    capture_failures = 0
             except Exception:
-                latest = None
+                # Keep the last complete preview during a slow screenshot or
+                # OCR-heavy browser turn. Exponential backoff prevents a
+                # viewer retry from adding another capture to the same task.
+                data = latest
+                capture_failures += 1
+                next_capture_at = now + min(.8, .2 * (2 ** min(capture_failures - 1, 2)))
         try:
             replies.put_nowait((token, data))
         except queue.Full:

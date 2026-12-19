@@ -244,12 +244,17 @@ class InputController:
         if self.disconnected:
             raise BrowserDisconnected()
 
+    def require_fresh_frame(self):
+        if getattr(self.browser, "stale_game_frame", False):
+            raise TaskError("stale_game_frame", "最近游戏画面尚未刷新，已禁止继续移动")
+
     def mark_disconnected(self, *_):
         self.disconnected = True
         self.held.clear()
 
     async def key_down(self, key: str):
         self.require_page()
+        self.require_fresh_frame()
         self.held.add(key)
         await self.page.keyboard.down(key)
 
@@ -283,6 +288,7 @@ class InputController:
 
     async def move_relative(self, dx: float, dy: float):
         self.require_page()
+        self.require_fresh_frame()
         # Welink's DOM listener consumes movementX/Y. This is a page input adapter,
         # not a claim that the server camera moved; real-game validation is separate.
         return await relative_mouse(self.page, dx, dy)
@@ -291,6 +297,8 @@ class InputController:
         kind = command["type"]
         if kind != "release":
             self.require_page()
+        if kind not in {"release", "key_up", "pointer_up"}:
+            self.require_fresh_frame()
         if kind == "click":
             size = self.page.viewport_size or VIEWPORT
             await self.page.mouse.click(command["x"] * size["width"], command["y"] * size["height"])
@@ -479,10 +487,11 @@ class FrameSource:
             return data
         return None
 
-    async def _capture_game(self, *, include_overlay=False) -> bytes:
+    async def _capture_game(self, *, include_overlay=False, max_attempts=None) -> bytes:
         self.last_game_video_frames = None
         delays = (0.3, 0.8, 1.5)
-        for attempt in range(1, len(delays) + 2):
+        attempt_limit = len(delays) + 1 if max_attempts is None else max(1, int(max_attempts))
+        for attempt in range(1, attempt_limit + 1):
             fast = False
             try:
                 async with asyncio.timeout(12):
@@ -507,30 +516,32 @@ class FrameSource:
                     )
             except TaskError as error:
                 if (error.code != "video_layout_unstable" or attempt != 1
-                        or getattr(self.input_controller, "held", None)):
+                        or attempt >= attempt_limit or getattr(self.input_controller, "held", None)):
                     raise
             except (PlaywrightError, TimeoutError) as error:
                 stopped = game_session_failure(None, error)
                 if stopped is not None:
                     raise stopped from error
                 reason = browser_read_failure(error)
-                if attempt > len(delays) or not (reason or fast) or getattr(self.input_controller, "held", None):
+                if attempt >= attempt_limit or not (reason or fast) or getattr(self.input_controller, "held", None):
                     raise TaskError(
                         "game_frame_capture_failed", "浏览器无法取得游戏画面，已停止后续输入",
                         details={"browser_operation": browser_operation(error) or "game_frame",
                                  "browser_failure": reason or "command_error", "capture_attempts": attempt},
                     ) from error
             self.game_capture_retries += 1
-            await asyncio.sleep(delays[attempt - 1])
+            await asyncio.sleep(delays[min(attempt - 1, len(delays) - 1)])
 
     async def capture(
         self, game_only: bool = False, focus_login: bool = False, freeze_region: bool = False,
-        *, include_overlay: bool = False,
+        *, include_overlay: bool = False, max_game_capture_attempts=None,
     ) -> bytes:
         start = time.perf_counter()
         if game_only:
             async with self._game_capture_lock:
-                data = await self._capture_game(include_overlay=include_overlay)
+                data = await self._capture_game(
+                    include_overlay=include_overlay, max_attempts=max_game_capture_attempts
+                )
         else:
             if not freeze_region:
                 self.last_region = (

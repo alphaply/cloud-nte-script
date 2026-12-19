@@ -29,7 +29,7 @@ from cloud_nte.game.common.party import (
     read_party,
 )
 from cloud_nte.game.common.results import StepResult, complete, skip
-from cloud_nte.game.common.visual import GameFrame, normalized_text
+from cloud_nte.game.common.visual import STALE_FRAME_BACKOFF_SECONDS, GameFrame, normalized_text
 from cloud_nte.game.modules.overworld.overworld_field import field_hud, minimap
 from cloud_nte.game.modules.overworld.overworld_minimap import minimap_position
 from cloud_nte.game.modules.overworld.overworld_navigation import (
@@ -965,6 +965,10 @@ async def _scan_road_sector(game, before, side, degrees=45, *, cruiser=None, ret
         if attempt:
             await asyncio.sleep(.15 if attempt >= 4 else .10)
         frame = await game.frame(fresh=True)
+        if getattr(frame, "stale", False):
+            await game.browser.input.release()
+            await asyncio.sleep(STALE_FRAME_BACKOFF_SECONDS)
+            continue
         number = getattr(frame, "video_frames", None)
         if number is not None and number == last_video_frame:
             continue
@@ -1465,6 +1469,10 @@ async def _approach_police_car(game, *, attempts=None, to_camp=False):
             read_started = time.monotonic()
             frame = next_frame if next_frame is not None else await game.frame(fresh=True)
             next_frame = None
+            if getattr(frame, "stale", False):
+                await ctl.release()
+                await asyncio.sleep(STALE_FRAME_BACKOFF_SECONDS)
+                continue
             pixels = reference(frame)
             observed_at = time.monotonic()
             elapsed = observed_at - started
@@ -1885,7 +1893,9 @@ async def _approach_police_car(game, *, attempts=None, to_camp=False):
             # here lost the cruiser when its rear crossed the right screen edge.
             near_screen_edge = (side_visible and car.area_fraction >= .075 and y+height >= .69
                                 and (x <= .035 or x+width >= .965))
-            if not walk_after_scan and not clipped_side and not near_screen_edge and rear_move is None and abs(offset) > (.29 if car.area_fraction >= .04 else .16):
+            if (not walk_after_scan and body_match != "scout" and not clipped_side
+                    and not near_screen_edge and rear_move is None
+                    and abs(offset) > (.29 if car.area_fraction >= .04 else .16)):
                 decision["turn"] = last_side * min(30, abs(offset)*76)
                 next_frame = await _scan_road_sector(game, pixels, last_side, abs(decision["turn"]), cruiser=car, check_health=check_health)
                 continue

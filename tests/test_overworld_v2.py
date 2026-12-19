@@ -2781,7 +2781,7 @@ async def test_continuous_jump_corrects_drift_until_star(monkeypatch, lose_targe
     source.close.assert_awaited_once()
 
 
-@pytest.mark.parametrize(("offset", "expected"), [(7.1, ["a"]), (-1., ["d"]), (3.6, ["d"]), (4.48, ["d"]), (4.89, ["d"]), (5.0, ["d"]), (5.53, []), (6.2, [])])
+@pytest.mark.parametrize(("offset", "expected"), [(7.1, ["a"]), (7.7, ["a"]), (-1., ["d"]), (3.6, ["d"]), (4.48, ["d"]), (4.89, ["d"]), (5.0, ["d"]), (5.53, []), (6.2, [])])
 async def test_return_stops_at_calibrated_offset_on_the_right_of_white_line(monkeypatch, offset, expected):
     game = _make_fake_game()
     monkeypatch.setattr(workflow, "road_geometry", Mock(side_effect=[None, (75., offset), (75., 5.7 if expected else offset), (75., 5.7)]))
@@ -3275,6 +3275,32 @@ async def test_close_cruiser_at_right_edge_is_approached_without_another_pan(mon
     workflow._scan_road_sector.assert_not_awaited()
     assert game.browser.input.held_log == [("d", .24)]
     game.press.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_scouted_offcenter_cruiser_walks_before_camera_scan(monkeypatch):
+    game = _make_fake_game()
+    import time
+    car = vision.PoliceCarDetection((.192, .600), (.071, .4663, .2415, .2668),
+                                    0., .0644, .95, 0, 0, 0)
+    now = time.monotonic()
+    game.frame.return_value.captured_at = now
+    game.police_scout_lock = (car, game.frame.return_value.pixels, now)
+    monkeypatch.setattr(workflow, "find_cruiser", lambda *_: car)
+    monkeypatch.setattr(workflow, "vehicle_candidates", lambda _: [car])
+    monkeypatch.setattr(workflow, "match_scouted_body", lambda *_: car)
+    monkeypatch.setattr(workflow, "front_door_landmark", lambda *_: None)
+    monkeypatch.setattr(workflow, "bike_offset", lambda _: None)
+    monkeypatch.setattr(workflow, "read_party_vitality",
+                        lambda _: SimpleNamespace(active_slot=1, hp_fraction=1., is_wiped=False))
+    walk = AsyncMock(return_value=game.frame.return_value)
+    monkeypatch.setattr(workflow, "_walk_to_locked_door", walk)
+    scan = AsyncMock()
+    monkeypatch.setattr(workflow, "_scan_road_sector", scan)
+    with pytest.raises(TaskError):
+        await workflow._approach_police_car(game, attempts=range(1, 2))
+    scan.assert_not_awaited()
+    assert walk.await_args.args[1] == [("a", .24)]
 
 
 async def test_stalled_camera_keeps_the_locked_car_when_its_roof_flashes(monkeypatch):
