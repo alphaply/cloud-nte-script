@@ -3519,16 +3519,54 @@ _INTRO_OK = TextHit("确定", .99, .833, .738, .04, .03)
 async def test_tutorial_closes_optional_intro_once_before_escape(monkeypatch):
     monkeypatch.setattr(workflow.asyncio, "sleep", AsyncMock())
     card = [_TUTORIAL_INTRO, _INTRO_OK]
-    game = _tutorial_game([_TUTORIAL_INTRO], card, card, [], _TUTORIAL_CONFIRM, [], [])
+    game = _tutorial_game([_TUTORIAL_INTRO], card, card, [], [], _TUTORIAL_CONFIRM, [], [])
     monkeypatch.setattr(workflow, "read_party_vitality",
                         lambda _: SimpleNamespace(active_slot=1, alive_count=1, hp_fraction=.99))
     keys = []
     game.press.side_effect = lambda k, **kw: keys.append((k, game.texts.await_count))
     assert (await workflow.stage_clear_wanted_via_tutorial(game))["wanted_cleared"]
-    assert keys == [("F1", 0), ("Escape", 6)]
+    assert keys == [("F1", 0), ("Escape", 7)]
     assert [c.args for c in game.tap.await_args_list[2:]] == [(.833, .738), (.58, .62)]
     x, y, w, h = game.texts.await_args_list[2].args[0]
     assert x < _INTRO_OK.x < x + w and y < _INTRO_OK.y < y + h
+
+
+async def test_tutorial_waits_for_stable_hud_after_transition_before_escape(monkeypatch):
+    monkeypatch.setattr(workflow.asyncio, "sleep", AsyncMock())
+    card = [_TUTORIAL_INTRO, _INTRO_OK]
+    # The first solo-HUD reading is followed by a transition frame. The card,
+    # Escape and exit confirmation must each happen once, in that order.
+    game = _tutorial_game([_TUTORIAL_INTRO], card, card, [], [], [], [], _TUTORIAL_CONFIRM, [], [])
+    base = game.frame.return_value
+    game.frame.side_effect = [
+        SimpleNamespace(pixels=base.pixels, stale=False, video_frames=3518, captured_at=1.0),
+        SimpleNamespace(pixels=base.pixels, stale=False, video_frames=3519, captured_at=1.1),
+        SimpleNamespace(pixels=base.pixels, stale=False, video_frames=3519, captured_at=1.2),
+        SimpleNamespace(pixels=base.pixels, stale=False, video_frames=3520, captured_at=1.3),
+        # This is the frame3522 white/gray transition from nas4-9f.
+        SimpleNamespace(pixels=base.pixels, stale=False, video_frames=3522, captured_at=1.4),
+        SimpleNamespace(pixels=base.pixels, stale=False, video_frames=3524, captured_at=1.5),
+        SimpleNamespace(pixels=base.pixels, stale=False, video_frames=3525, captured_at=1.6),
+        SimpleNamespace(pixels=base.pixels, stale=False, video_frames=3526, captured_at=1.7),
+        SimpleNamespace(pixels=base.pixels, stale=False, video_frames=3527, captured_at=1.8),
+        SimpleNamespace(pixels=base.pixels, stale=False, video_frames=3528, captured_at=1.9),
+    ]
+    readings = iter([
+        SimpleNamespace(active_slot=1, alive_count=1, hp_fraction=.99),
+        SimpleNamespace(active_slot=1, alive_count=1, hp_fraction=None),
+        SimpleNamespace(active_slot=1, alive_count=1, hp_fraction=.99),
+        SimpleNamespace(active_slot=1, alive_count=1, hp_fraction=.99),
+    ])
+    monkeypatch.setattr(workflow, "read_party_vitality",
+                        lambda _: next(readings, SimpleNamespace(active_slot=1, alive_count=1, hp_fraction=.99)))
+    keys = []
+    game.press.side_effect = lambda key, **kw: keys.append((key, game.texts.await_count))
+
+    result = await workflow.stage_clear_wanted_via_tutorial(game)
+
+    assert result["wanted_cleared"]
+    assert keys == [("F1", 0), ("Escape", 9)]
+    assert [c.args for c in game.tap.await_args_list[2:]] == [(.833, .738), (.58, .62)]
 
 
 @pytest.mark.parametrize(("scene", "taps", "reason"), [
@@ -3567,7 +3605,7 @@ async def test_tutorial_escape_only_after_single_character_hud(monkeypatch, load
     monkeypatch.setattr(workflow, "read_party_vitality", vitality)
     game.press.side_effect = lambda key, **kw: observed.append((key, game.texts.await_count))
     result = await workflow.stage_clear_wanted_via_tutorial(game)
-    assert observed == [("F1", 0), ("Escape", loading_frames + 3)]
+    assert observed == [("F1", 0), ("Escape", loading_frames + 4)]
     assert game.tap.await_args_list == [call(.50, .18, settle=.6), call(.68, .28, settle=1.5),
                                        call(.58, .62, settle=.6)]
     assert result["wanted_cleared"] and result["hud_restored"]

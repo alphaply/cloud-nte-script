@@ -2239,6 +2239,9 @@ class _TutorialExit:
     """Observe one confirmed 前往 through the trial, its exit dialog and the return to the world."""
 
     intro_clicked: bool | None = None  # None until the optional character guide is seen.
+    solo_hud_frames: int = 0
+    solo_hud_video_frame: int | None = None
+    solo_hud_captured_at: float | None = None
     requested: bool = False
     confirmed: bool = False
 
@@ -2286,8 +2289,39 @@ class _TutorialExit:
                 return True
             # Slot 1 also lights up on the guide list. Only the loaded trial has live, solo HP.
             party = read_party_vitality(frame.pixels)
-            if party.active_slot == 1 and party.alive_count == 1 and (party.hp_fraction or 0) > 0:
-                await _log(game, "已确认角色教学单人血条，按 Escape 请求退出")
+            solo_hud = (
+                not getattr(frame, "stale", False)
+                and party.active_slot == 1
+                and party.alive_count == 1
+                and (party.hp_fraction or 0) > 0
+            )
+            if solo_hud:
+                video_frame = getattr(frame, "video_frames", None)
+                captured_at = getattr(frame, "captured_at", None)
+                if self.solo_hud_frames:
+                    if (
+                        video_frame is not None
+                        and self.solo_hud_video_frame is not None
+                        and video_frame <= self.solo_hud_video_frame
+                    ) or (
+                        video_frame is None
+                        and captured_at is not None
+                        and self.solo_hud_captured_at is not None
+                        and captured_at <= self.solo_hud_captured_at
+                    ):
+                        return True
+                self.solo_hud_frames += 1
+                self.solo_hud_video_frame = video_frame
+                self.solo_hud_captured_at = captured_at
+            else:
+                self.solo_hud_frames = 0
+                self.solo_hud_video_frame = None
+                self.solo_hud_captured_at = None
+            # The first solo-health-bar frame can still be the game's transition
+            # overlay. Require two fresh confirmations before the one allowed
+            # Escape, so a loading frame cannot consume the exit request.
+            if self.solo_hud_frames >= 2:
+                await _log(game, "已连续确认角色教学单人血条，按 Escape 请求退出")
                 await game.press("Escape", settle=.9)
                 self.requested = True
         return True  # Suppress world controls until the trial exit is confirmed.
