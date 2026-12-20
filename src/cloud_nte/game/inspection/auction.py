@@ -39,6 +39,156 @@ async def warehouse(game, command, settings):
     return {"matches": 0, "warehouse_credit": hall.assets - opening, "inspect_only": True}
 
 
+async def kit(game, command, settings=None):
+    """Read the equipped instrument kit without buying or matching."""
+    settings = settings or AuctionConfig.model_validate(command.get("auction", {}))
+    from cloud_nte.game.modules.auction.loadout import TOOLS, read_kit
+    from cloud_nte.game.modules.auction.session import AuctionSession
+
+    session = AuctionSession(game, settings)
+    hall, pair = await session.lobby(venue=settings.hall)
+    pair, info = await read_kit(session, hall, pair)
+    used, price, assets = info
+    await game.press("Escape", settle=1.2)
+    await session.lobby(venue=hall.venue, assets=hall.assets)
+    return {
+        "venue": hall.venue,
+        "assets": assets,
+        "used": list(used),
+        "price": price,
+        "available": [name for name in TOOLS if name not in used],
+    }
+
+
+def _normal_run_evidence(game, run_id, settings, ordinal):
+    """Load immutable control-plane evidence for a cancelled WebUI run."""
+    import json
+    import sqlite3
+
+    path = game.ctx.artifact_dir.parent / "cloud-nte.db"
+    require(path.is_file(), "未找到原 WebUI 运行记录")
+    with sqlite3.connect(path) as db:
+        row = db.execute(
+            """SELECT r.status,r.params,r.started_at,r.finished_at,a.expected_uid
+               FROM runs r JOIN accounts a ON a.id=r.account_id
+               WHERE r.id=?""",
+            (run_id,),
+        ).fetchone()
+        events = db.execute(
+            """SELECT created_at,message,details FROM run_events
+               WHERE run_id=? ORDER BY id""",
+            (run_id,),
+        ).fetchall()
+    require(row and row[4] == game.ctx.expected_uid, "原运行不属于当前账号")
+    require(row[0] == "cancelled", "原 WebUI 运行尚未核实为取消状态")
+    try:
+        params = json.loads(row[1]) if isinstance(row[1], str) else row[1]
+        auction = next(
+            module["params"]["auction"]
+            for module in params.get("modules", [])
+            if module.get("kind") == "auction"
+        )
+        persisted = AuctionConfig.model_validate(auction)
+    except (KeyError, TypeError, ValueError, StopIteration, json.JSONDecodeError) as exc:
+        raise TaskError("auction_unconfirmed", "原 WebUI 运行缺少可核对的竞拍设置") from exc
+    require(persisted.model_dump() == settings.model_dump(), "诊断设置与原局不符")
+
+    def decode(details):
+        if isinstance(details, str):
+            try:
+                return json.loads(details)
+            except json.JSONDecodeError:
+                return {}
+        return details or {}
+
+    admission_marker = f" · 第 {ordinal} 局 · 入场费 "
+    admission = [event for event in events if admission_marker in event[1]]
+    planned = []
+    for created, message, details in events:
+        if not message.startswith("第 1 轮 · 估价 "):
+            continue
+        phase = decode(details).get("task_phase", {})
+        if (
+            phase.get("matches") == ordinal - 1
+            and phase.get("round_no") == 1
+            and phase.get("estimate")
+            and phase.get("suggested_bid")
+        ):
+            planned.append((created, phase))
+    cancelled = [event for event in events if event[1] == "已请求取消任务"]
+    require(len(admission) == 1 and len(planned) == 1 and len(cancelled) == 1, "原局缺少唯一入场或首轮计划证据")
+    require(row[2] and row[3] and row[2] <= admission[0][0] <= row[3], "原局运行时间不连续")
+    require(admission[0][0] < planned[0][0] < cancelled[0][0], "原局首轮计划时序不符")
+    return {
+        "started": admission[0][0],
+        "stopped": cancelled[0][0],
+        "estimate": planned[0][1]["estimate"],
+        "planned": planned[0][1]["suggested_bid"],
+    }
+
+
+async def _normal_unsubmitted_settlement(game, command, settings):
+    """Reconcile a regular WebUI run cancelled after admission, before bid send."""
+    import time
+    from types import SimpleNamespace
+
+    from cloud_nte.game.modules.auction.session import AuctionSession
+
+    run_id = command["previous_run"]
+    previous, game.ctx.run_id = game.ctx.run_id, run_id
+    try:
+        session = AuctionSession(game, settings)
+        index, opening, actions, pending, planned = session.book.pending_unsubmitted()
+        evidence = _normal_run_evidence(game, run_id, settings, index)
+        session.refill = actions.get("refill", 0)
+        require(
+            pending["venue"] == session.venue
+            and actions.get("admission") == session.ticket
+            and planned > 0,
+            "原局入场证据与账本不符",
+        )
+        source = SimpleNamespace(
+            phase="bidding",
+            round_no=1,
+            estimate=evidence["estimate"],
+            assets=opening - session.refill - session.ticket,
+            field=None,
+            lot=None,
+        )
+        require(source.assets > 0, "原局首轮资产不符")
+        session.log.begin_match(index)
+        session.log.field = source.field
+        session.log.rounds[1] = {
+            "round_no": 1,
+            "estimate": source.estimate,
+            "visible_red": None,
+            "visible_gold": None,
+            "planned": planned,
+            "reason": "未报价，中断后核账",
+        }
+        session.spent = session.ticket + session.refill
+        details = await history(game, command)
+        end, ended, aborted = history_result(
+            details,
+            session.venue,
+            evidence["started"],
+            evidence["stopped"],
+            source.assets,
+            allow_late=True,
+        )
+        require(aborted, "原局历史不是退出竞拍，不能按未提交局恢复")
+        hall, pair = await session.lobby(venue=session.venue, assets=end.assets)
+        result = (hall, pair, end, None, {"red_total": None, "aborted": True})
+        now = time.monotonic() - (ended - evidence["started"])
+        session.close_match(
+            index, opening, source, [], result, now, recovered_at=ended, recovery=None
+        )
+        return session.receipts[0]
+    finally:
+        game.ctx.run_id = previous
+        await game.browser.input.release()
+
+
 async def unbid_settlement(game, command, settings):
     """Supervised reconciliation only. No bids, purchases, refills or resales."""
     import json
@@ -49,7 +199,8 @@ async def unbid_settlement(game, command, settings):
     from cloud_nte.game.modules.auction.session import AuctionSession
 
     run_id = command["previous_run"]
-    require(run_id.startswith("auction_live_") and run_id[13:].isdigit(), "未指定诊断局")
+    if not (run_id.startswith("auction_live_") and run_id[13:].isdigit()):
+        return await _normal_unsubmitted_settlement(game, command, settings)
     previous, game.ctx.run_id = game.ctx.run_id, run_id
     try:
         session = AuctionSession(game, settings)

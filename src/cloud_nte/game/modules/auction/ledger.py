@@ -940,6 +940,49 @@ class SessionBook:
         with self.write() as db:
             return self._unbid(db)
 
+    def pending_unsubmitted(self):
+        """Return an admission whose first bid was reserved but never sent.
+
+        Cancellation can arrive after ``reserve`` persisted the planned amount
+        and before the keyboard submission. This state needs a separate
+        recovery path from an untouched admission.
+        """
+        with self.write() as db:
+            pending = db.execute(
+                """SELECT p.ordinal,p.opening,p.phase,p.evidence,g.opening,g.pending
+                   FROM auction_pending p
+                   JOIN sea_games g USING(account,run_id,ordinal)
+                   JOIN sea_turns t USING(account,run_id,ordinal)
+                   WHERE p.account=? AND p.run_id=? AND p.phase='admission'
+                     AND g.receipt IS NULL AND g.pending>0
+                     AND NOT EXISTS(
+                       SELECT 1 FROM auction_actions a
+                       WHERE a.account=p.account AND a.run_id=p.run_id
+                         AND a.ordinal=p.ordinal
+                         AND a.action IN ('bid_intent','bid_sent','won','sale')
+                     )
+                   ORDER BY t.turn LIMIT 1""",
+                self.key,
+            ).fetchone()
+            require(pending, "没有对应的未提交入场记录")
+            index, opening, phase, raw_evidence, lobby, amount = pending
+            evidence = json.loads(raw_evidence)
+            actions = dict(
+                db.execute(
+                    """SELECT action, amount FROM auction_actions
+                       WHERE account=? AND run_id=? AND ordinal=?""",
+                    (*self.key, index),
+                )
+            )
+            require(
+                actions.keys() <= {"refill", "admission"}
+                and actions.get("admission") == HALLS[evidence["venue"]].entry_fee
+                and opening - actions.get("refill", 0) == lobby
+                and amount > 0,
+                "待核账记录包含已提交报价或余额不符",
+            )
+            return index, opening, actions, evidence, amount
+
     def _unbid(self, db):
         pending = db.execute(
             """SELECT p.ordinal,p.opening,p.phase,p.evidence,g.opening FROM auction_pending p

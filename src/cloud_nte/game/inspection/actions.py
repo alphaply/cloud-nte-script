@@ -161,7 +161,11 @@ async def auction_diagnostic(game, command):
     from cloud_nte.game.inspection import auction
     reload_auction()
     module = reload(auction)
-    handlers = {"auction_history": module.history, "auction_prefill": module.prefill}
+    handlers = {
+        "auction_history": module.history,
+        "auction_prefill": module.prefill,
+        "auction_kit": module.kit,
+    }
     return await handlers[command["name"]](game, command)
 
 
@@ -1532,6 +1536,7 @@ HANDLERS = {
     "auction_observe": auction_observe,
     "auction_prefill": auction_diagnostic,
     "auction_history": auction_diagnostic,
+    "auction_kit": auction_diagnostic,
     "auction_lobby": auction_lobby,
     "auction_live": auction_live,
     "auction_warehouse": auction_live,

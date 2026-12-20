@@ -70,6 +70,7 @@ class TaskContext:
     heist_health: dict | None = None
     runtime_dir: Path | None = None
     persist_state: Callable | None = None
+    cancel_requested: Callable[[], bool] | None = None
     heist_handoff: object | None = None
     manual_session: dict | None = None
     ocr_profile: str = "balanced"

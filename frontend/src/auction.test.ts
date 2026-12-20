@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { auctionModes, newAuctionSettings, auctionSummary, biddingHelper, changeAuctionMode, changeRedPolicy, redPolicyLabel, strategyDefaults, xiaozhiRed } from './auction'
+import { auctionModes, newAuctionSettings, auctionSummary, biddingHelper, changeAuctionAssistant, changeAuctionMode, changeRedPolicy, redPolicyLabel, strategyDefaults, xiaozhiRed } from './auction'
 
 describe('即刻落槌模式', () => {
   it('真珠场可指定小吱稳健争红，保留原自动帮手和仪器授权', () => {
@@ -17,6 +17,15 @@ describe('即刻落槌模式', () => {
     const profit = changeAuctionMode('profit', { ...red, red_scout: true })
     expect(xiaozhiRed(profit)).toBe(false)
     expect(profit.red_scout).toBeUndefined()
+  })
+
+  it('选择小吱红品策略时把红品默认仪器切到补全', () => {
+    const red = changeAuctionMode('red')
+    expect(red.instruments).toBe('stock')
+    const xiaozhi = changeAuctionAssistant(red, '小吱')
+    expect(xiaozhi.instruments).toBe('refill')
+    expect(changeAuctionAssistant({ ...xiaozhi, instruments: 'refill' }, '哈尼娅').instruments).toBe('refill')
+    expect(changeAuctionAssistant({ ...red, instruments: 'off' }, '小吱').instruments).toBe('off')
   })
   it('买贵时卖普通红品保留仓库设置，结算门槛取更低一项', () => {
     const on = { ...changeAuctionMode('red'), clean_full_warehouse: true, red_sell_below: 700000, warehouse_on_demand: true }

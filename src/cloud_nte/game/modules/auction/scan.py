@@ -315,7 +315,8 @@ async def inspect_bid(session, board, pair):
     positioned = 0
     reread = False
     overlap_icons = set()
-    for _ in range(3):
+    retryable_seam = False
+    for attempt in range(3):
         now = time.monotonic()
         need = timing.need(delay)
         if deadline - now < need:
@@ -358,12 +359,27 @@ async def inspect_bid(session, board, pair):
             reason = "画面或滚动位置未确认"
             break
         if not joined:
-            reason = details["reason"]
+            reason = details.get("reason", "下方网格未拼接")
             # A stationary trailing window can anchor controls without
             # contributing any cells to the already verified extension.
             if positioned and reason == "单帧重叠未核实" and not grid_motion(*grids):
                 reference, position, positioned = grids, marker, steps
                 session.log.write("bid_scroll_partial", round_no=board.round_no, reason=reason)
+                break
+            # A clean seam can be lost for one compressed-video pair. Try the
+            # next bounded window while keeping the verified extension as the
+            # only source for pricing. We never infer the skipped cells.
+            if (
+                reason == "单帧重叠未核实"
+                and marker[1] < 270
+                and attempt < 2
+                and deadline - time.monotonic() >= timing.need(delay)
+            ):
+                retryable_seam = True
+                session.log.write(
+                    "bid_scroll_retry", round_no=board.round_no, steps=steps, reason=reason
+                )
+                continue
             break
         # Do not infer a seam from the scroll position; use it only as a veto.
         expected = (marker[0] - position[0]) * 281 / (marker[1] - marker[0] + 1)
@@ -407,6 +423,7 @@ async def inspect_bid(session, board, pair):
         steps=steps,
         elapsed_ms=round((time.monotonic() - start) * 1000),
         left=round(deadline - time.monotonic(), 2),
+        retryable_seam=retryable_seam,
     )
     marker = thumb(session.game.current)
     if not same_turn(view, board) or marker is None or abs(marker[0] - position[0]) > 2:

@@ -210,6 +210,7 @@ def worker_main(spec: dict, events, commands, cancel):
                 account_state=spec.get("account_state"),
                 runtime_dir=Path(spec["runtime"]) if spec.get("runtime") else None,
                 persist_state=persist_state,
+                cancel_requested=cancel.is_set,
                 heist_handoff=handoff,
                 manual_session=manual,
                 **spec.get("vision_settings", {}),
@@ -276,10 +277,25 @@ def worker_main(spec: dict, events, commands, cancel):
         timeout = spec["params"].get("timeout_seconds", 600)
         deadline = time.monotonic() + timeout
         reason = None
+        cooperative_cancel = spec["task_id"] == "routine_plan" and any(
+            module.get("kind") == "auction"
+            for module in (spec["params"].get("modules") or [])
+        )
+        cancel_seen = None
         while not task.done():
             if cancel.is_set():
-                reason = "cancelled"
-                break
+                if not cooperative_cancel:
+                    reason = "cancelled"
+                    break
+                if cancel_seen is None:
+                    cancel_seen = time.monotonic()
+                    emit({"type": "cleanup", "message": "收到取消请求，等待当前竞拍结算后停止"})
+                # AuctionSession checks this flag at the boundary before the
+                # next paid admission. Let the current match settle, with a
+                # hard upper bound for a stalled browser.
+                if time.monotonic() - cancel_seen > 360:
+                    reason = "cancelled"
+                    break
             if time.monotonic() >= deadline and not collecting_balance:
                 reason = "timeout"
                 break

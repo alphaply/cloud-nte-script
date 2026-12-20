@@ -636,6 +636,15 @@ class Controller:
                     if run.cancel_requested or now > active["deadline"]:
                         active["cancel"].set()
                         active["stop_at"] = active["stop_at"] or now
+                        if run.task_id == "routine_plan" and any(
+                            module.get("kind") == "auction"
+                            for module in (run.params.get("modules") or [])
+                        ):
+                            # A paid auction may be between admission and
+                            # settlement when cancellation arrives. Keep the
+                            # worker alive long enough for its cooperative
+                            # boundary check to close the ledger safely.
+                            active["cleanup_grace"] = max(active.get("cleanup_grace", 10), 360)
                     grace = active.get("cleanup_grace", 10)
                     if active["stop_at"] and now - active["stop_at"] > grace:
                         self.kill_tree(active["process"])

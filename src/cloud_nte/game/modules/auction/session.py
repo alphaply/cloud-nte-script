@@ -1388,6 +1388,11 @@ class AuctionSession:
         retained_wins = 0
         notice_checked = cash_exhausted = False
         for index in count(1):
+            cancel_requested = getattr(self.game.ctx, "cancel_requested", None)
+            if callable(cancel_requested) and cancel_requested():
+                reason = "收到取消请求，已在当前竞拍结算后停止"
+                self.report(reason)
+                break
             # A loss cannot add sellable stock. Do not rescan an exhausted
             # warehouse after every low-cash round or repeated storage notice.
             recover = not cash_exhausted and bool(self.settings.warehouse_cash_goal(hall.assets))

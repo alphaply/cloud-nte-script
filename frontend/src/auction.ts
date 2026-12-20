@@ -89,6 +89,20 @@ export function biddingHelper(settings: AuctionSettings) {
   return settings.mode === 'red' ? '哈尼娅' : '小吱'
 }
 
+export function changeAuctionAssistant(previous: AuctionSettings, assistant: string): AuctionSettings {
+  const next = { ...previous, assistant }
+  // Xiaozhi's red strategy is item-first. A newly selected Xiaozhi strategy
+  // must not keep the red-mode stock-only default that belongs to Haniya.
+  if (
+    previous.mode === 'red' &&
+    previous.venue !== '珊瑚场' &&
+    assistant === '小吱' &&
+    previous.instruments === 'stock'
+  )
+    next.instruments = 'refill'
+  return next
+}
+
 export function xiaozhiRed(settings: AuctionSettings) {
   return settings.mode === 'red' && settings.venue !== '珊瑚场' && biddingHelper(settings) === '小吱'
 }

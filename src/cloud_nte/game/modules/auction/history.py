@@ -9,7 +9,7 @@ from cloud_nte.game.modules.auction.task import observe, read_pair
 from cloud_nte.runtime.browser import TaskError
 
 
-def history_result(details, venue, started, stopped, balance):
+def history_result(details, venue, started, stopped, balance, *, allow_late=False):
     """Only reconcile the newest row of this venue on the CN server clock."""
     from datetime import datetime, timedelta, timezone
     from types import SimpleNamespace
@@ -23,9 +23,10 @@ def history_result(details, venue, started, stopped, balance):
 
     match = records[0]
     when = timestamp(match)
+    upper = stopped + 3 if allow_late else min(started + 420, stopped + 3)
     require(
         match["venue"] == venue
-        and started - 3 <= when <= min(started + 420, stopped + 3)
+        and started - 3 <= when <= upper
         and all(timestamp(r) < started - 3 for r in records[1:]),
         "最新竞拍历史无法唯一对应中断的对局",
     )

@@ -1,4 +1,4 @@
-"""Red 小吱 is deliberately opt-in. All examples use synthetic sealed turns."""
+"""Red 小吱 uses the item-first loadout. All examples use synthetic sealed turns."""
 
 from types import SimpleNamespace
 
@@ -65,6 +65,10 @@ def receipt(missing, **extra):
 
 def test_xiaozhi_red_is_explicit_and_second_instrument_is_optional():
     settings = AuctionConfig(mode="red", assistant="小吱")
+    assert settings.instruments == "refill"
+    assert AuctionConfig(mode="red").instruments == "stock"
+    assert AuctionConfig(mode="red", assistant="小吱", instruments="stock").instruments == "stock"
+    assert AuctionConfig(mode="red", assistant="小吱", instruments="off").instruments == "off"
     assert ruleset_for(settings) == "pearl-19"
     assert ruleset_for(AuctionConfig(mode="profit", assistant="小吱")) == "pearl-17"
     assert ruleset_for(AuctionConfig(mode="red", assistant="auto")) == "pearl-18"

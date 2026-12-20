@@ -158,7 +158,11 @@ class AuctionConfig(StrictModel):
             if self.red_policy == "sell_all" and self.red_target:
                 raise ValueError("全部出售（含红）不能同时设置红品入库目标")
             if self.mode == "red" and "instruments" not in self.model_fields_set:
-                self.instruments = "stock"
+                # The explicit 小吱 red strategy is item-first. Keep the
+                # equipped kit usable across a long batch by refilling the
+                # verified missing units before the first match. Haniya keeps
+                # the historical stock-only default.
+                self.instruments = "refill" if self.helper == "小吱" else "stock"
             if self.red_scout and (
                 self.mode != "red"
                 or self.hall != "真珠场"

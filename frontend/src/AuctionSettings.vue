@@ -7,6 +7,7 @@ import {
   biddingHelper,
   biddingMode,
   changeAuctionMode,
+  changeAuctionAssistant,
   changeRedPolicy,
   defaultSellBelow,
   redPolicies,
@@ -113,14 +114,14 @@ function toggleLimit(key: LimitKey, value: number | null) {
       <template v-if="pearlRed">
         <label>真珠场竞拍帮手
           <NRadioGroup :value="config.assistant ?? 'auto'" size="small"
-            @update:value="value => config.assistant = String(value)">
+            @update:value="value => config = changeAuctionAssistant(config, String(value))">
             <NRadioButton value="auto">自动</NRadioButton>
             <NRadioButton value="小吱">小吱 · 稳健争红</NRadioButton>
             <NRadioButton value="哈尼娅">哈尼娅</NRadioButton>
           </NRadioGroup>
         </label>
         <p v-if="xiaozhiRed(config)">
-          前两轮防守，第三轮揭示 8 件后重新估价。普通仓参考本账号的相似对局，已揭大仓和确认的目标单独估价。
+          前两轮防守，第三轮揭示 8 件后重新估价。默认补全并优先使用超级鉴定仪器确认藏品，再按相似对局的低位参考报价。普通仓参考本账号的相似对局，已揭大仓和确认的目标单独估价。
         </p>
         <p v-else>自动档使用哈尼娅，开局看 5 件品质和轮廓。多红深仓会提高出价，也可能买贵。</p>
       </template>
