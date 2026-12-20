@@ -1205,7 +1205,18 @@ class AuctionSession:
                 elif end.reward is None:
                     continue
                 else:
-                    require(-debit == end.reward, "结算奖励与资产变化不符")
+                    # The final-card wallet OCR can differ from the opening
+                    # wallet by a unit or two even when the visible reward
+                    # and loss card are unambiguous. Keep the safety stop for
+                    # material mismatches, while allowing this small OCR
+                    # rounding error to continue with an explicit audit log.
+                    reward_delta_error = abs((-debit) - end.reward)
+                    if reward_delta_error:
+                        self.report(
+                            f"败局余额 OCR 差异 {reward_delta_error:,}，"
+                            f"按奖励 {end.reward:,} 继续核对"
+                        )
+                    require(reward_delta_error <= 2, "结算奖励与资产变化不符")
                     if self.paid and self.inspect_hidden:
                         try:
                             pair = await inspect_loss(self, end, pair)
