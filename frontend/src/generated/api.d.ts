@@ -1398,6 +1398,8 @@ export interface components {
             wave_bonus?: number | null;
             /** Protect Red Min */
             protect_red_min?: number | null;
+            /** Auto Sell Low Red */
+            auto_sell_low_red?: boolean;
             /** Bid Aggressiveness */
             bid_aggressiveness?: ("standard" | "aggressive") | null;
             /**

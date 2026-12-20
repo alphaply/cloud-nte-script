@@ -53,6 +53,7 @@ export type AuctionSettings = {
   balance_goal?: number | null
   red_policy?: RedPolicy
   red_sell_below?: number
+  auto_sell_low_red?: boolean
   clean_full_warehouse?: boolean
   warehouse_on_demand?: boolean | null
   warehouse_nonred_first?: boolean | null
@@ -166,6 +167,7 @@ export function changeAuctionMode(mode: string, previous?: AuctionSettings): Auc
           ? 'protect'
           : previous?.red_policy ?? 'protect',
       red_sell_below: (switching && previous?.red_sell_below) || defaultSellBelow,
+      auto_sell_low_red: switching ? previous?.auto_sell_low_red : undefined,
       clean_full_warehouse: warehouse,
       warehouse_on_demand: warehouse ? previous.warehouse_on_demand : undefined,
       warehouse_nonred_first: warehouse ? previous.warehouse_nonred_first : undefined,
@@ -206,6 +208,7 @@ export function auctionSummary(settings?: AuctionSettings) {
     if ((settings.red_policy ?? 'protect') === 'protect' && settings.protect_red_min != null)
       parts.push('留红门槛 ' + settings.protect_red_min.toLocaleString('zh-CN'))
     parts.push(redPolicyLabel(settings.red_policy ?? 'protect', threshold, settings.warehouse_min_free, settings.warehouse_on_demand))
+    if (settings.auto_sell_low_red) parts.push('低价普通红品自动整批出售')
   }
   if (paid && settings.clean_full_warehouse && settings.warehouse_nonred_first)
     parts.push(settings.warehouse_on_demand ? '按需清理，先非红后低价红品' : '开局即清仓，先非红后低价红品')

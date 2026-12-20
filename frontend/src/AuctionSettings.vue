@@ -121,7 +121,7 @@ function toggleLimit(key: LimitKey, value: number | null) {
           </NRadioGroup>
         </label>
         <p v-if="xiaozhiRed(config)">
-          前两轮防守，第三轮揭示 8 件后重新估价。默认补全并优先使用超级鉴定仪器确认藏品，再按相似对局的低位参考报价。普通仓参考本账号的相似对局，已揭大仓和确认的目标单独估价。
+          前两轮防守，第三轮揭示 8 件后重新估价。默认补全并优先使用超级鉴定仪器确认藏品，按当前盘面品质、红品数量和仓位深度估价，不依赖相似对局报价。
         </p>
         <p v-else>自动档使用哈尼娅，开局看 5 件品质和轮廓。多红深仓会提高出价，也可能买贵。</p>
       </template>
@@ -183,6 +183,13 @@ function toggleLimit(key: LimitKey, value: number | null) {
             如开启仓库清理，还须低于仓库单价门槛。其余情况仅卖非红品。回款会增加现金，不改变本局盈亏。
           </p>
           <p v-else>结算时只卖白至金色藏品，本局红品全部入库。单件出售只在藏品仓库中进行。</p>
+          <NCheckbox
+            :checked="config.auto_sell_low_red === true"
+            @update:checked="on => (config.auto_sell_low_red = on || undefined)"
+          >低价普通红品自动整批出售</NCheckbox>
+          <p v-if="config.auto_sell_low_red" class="note">
+            本局红品合计低于 1,000,000，且未识别到烟云盏、碧波天垂或永恒之心时，结算直接出售全部本局藏品。识别不完整时保留红品。
+          </p>
           <NCheckbox
             :checked="config.clean_full_warehouse === true"
             @update:checked="toggleWarehouse"

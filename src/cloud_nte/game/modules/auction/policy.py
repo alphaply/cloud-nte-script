@@ -210,44 +210,61 @@ def _red_scan_margin(board, previous, rows, reds, gold, margin):
 
 
 def _xiaozhi_offer(settings, board, last, reds, gold, rows, reference, costs, available):
-    """Defend the eight-item reveal, then buy against the lower end of comparable lots."""
+    """Defend the reveal, then price from this lot's own evidence only."""
     rd, shown = board.round_no, board.estimate
+    rows = rows or 0
+    reds = reds or 0
+    gold = gold or 0
     strong = deep_lot(shown, reds, gold, rows)
-    # The R3 estimate incorporates the eight-item reveal. Replace the
-    # opening allowance instead of adding it to the revealed value.
-    prior = 600_000 if rd < 3 else (800_000 if strong else 500_000)
-    # A single jackpot must not set the next bid. Use the median for the
-    # displayed estimate, the lower quartile for the actual risk allowance.
-    lower = min(900_000, reference["lower"]) if reference else prior
-    value = shown + (reference["median"] if reference else prior)
+    # The estimate after R3 already includes the revealed items. The
+    # remaining allowance comes from this lot's own confirmed depth and
+    # red/gold count. Closed-lot references stay out of the live quote.
+    if shown >= 1_500_000:
+        allowance = 800_000
+    elif shown >= 1_000_000:
+        allowance = 1_100_000 if rows >= 15 and reds >= 2 else 700_000
+    elif shown >= 700_000:
+        allowance = 900_000 if rows >= 21 and reds >= 2 else 550_000
+    elif shown >= 500_000:
+        allowance = 900_000 if strong else 650_000 if rows >= 21 and reds >= 2 else 450_000
+    else:
+        allowance = 450_000 if rows >= 21 and reds >= 2 else 350_000
+    value = shown + allowance
     if rd <= 2 and max(shown, last.get("estimate") or 0) < 1_000_000:
         base = settings.defense_bid
         if base is None:
             # Before the reveal, don't pay the red premium for a shallow or unread board.
-            profile = "red" if (rows or 0) >= 21 and (reds or 0) >= 1 else "profit"
+            profile = "red" if rows >= 21 and reds >= 1 else "profit"
             floor = RISKS[profile].defense[0]
-            base = max(floor, min(floor + shown, 1_100_000, (shown + lower) * 85 // 100))
+            # In red mode the currently revealed amount is part of the
+            # opening defense floor. This keeps the first two rounds
+            # competitive while remaining independent of past-lot prices.
+            opening_floor = floor + shown if profile == "red" else floor
+            base = max(opening_floor, min(floor + shown, 1_100_000, (shown + allowance) * 85 // 100))
         gross = base * (100 + RISKS["red"].raises[rd - 1]) // 100
         reason = "小吱守到第三轮揭示"
     else:
         # A field multiplier is not a cash amount. Reprice from the actual
         # reveal each round, without a flat bonus or a ratchet on our last bid.
-        allowance = min(prior, lower)
         stalled = (
             rd >= 4 and not strong and last.get("estimate") is not None
             and 0 <= shown - last["estimate"] < 100_000
         )
         if stalled:
             allowance = min(allowance, 400_000)
-        # Phase out uncertain stock as the revealed value approaches 2M.
-        allowance = allowance * min(1_000_000, max(0, 2_000_000 - shown)) // 1_000_000
         gross = shown + allowance
         reason = "小吱揭示后重估" if rd == 3 else "估价决胜"
         if stalled and allowance:
             reason = "小吱后轮收紧未揭估值"
         if shown >= 2_000_000:
             reason = "已揭大仓，按货值争取"
-        if settings.bid_aggressiveness != "aggressive":
+        if settings.bid_aggressiveness == "aggressive":
+            gross = gross
+        elif shown >= 1_000_000 or strong:
+            gross = gross * 98 // 100
+        elif shown >= 700_000:
+            gross = gross * 97 // 100
+        else:
             gross = gross * 96 // 100
     ceiling = max(0, min(available, gross - costs))
     bid = price_with_tail(ceiling, ceiling, rd, board.field == "天黑了")

@@ -296,7 +296,28 @@ async def fill_price(controls, read, board, pair, value, *, compact=False, repri
             deadline=deadline,
             settle=0.32 if index == len(points) - 1 else 0.12,
         )
-    echo, pair = await check("editing")
+    # OCR can catch the keypad while its final digit is still animating. A
+    # passive re-read is safe here because no input is sent again. This closes
+    # the ambiguity window without ever duplicating a bid amount.
+    last_error = None
+    for attempt in range(3):
+        try:
+            echo, pair = await check("editing")
+            break
+        except TaskError as exc:
+            last_error = exc
+            # A seat, round, wallet or notice mismatch is a hard veto. Only
+            # the known transient amount-read ambiguity may be re-read.
+            if not any(
+                marker in str(exc)
+                for marker in ("输入金额缺失", "金额未核对", "数字模板与文字识别读数不一致")
+            ):
+                raise
+            if attempt == 2 or time.monotonic() + 1.2 >= deadline:
+                raise
+            await asyncio.sleep(0.18)
+    else:  # pragma: no cover - the final attempt always raises or breaks
+        raise last_error or TaskError("auction_unconfirmed", "输入金额未核对")
     now = time.monotonic()
     require(
         echo.entered == value

@@ -13,6 +13,10 @@ TARGETS = {
     "永恒之心": ("heart.png", 1, 1_300_000),
     "碧波天垂": ("wave.png", 2, 11_000_000),
 }
+KEEPSAKE_TARGETS = {
+    "烟云盏": ("bowl.png", 1, 500_000),
+    "古旧手提箱": ("suitcase.png", (3, 2), 577_777),
+}
 
 
 def priced_targets(names, estimate):
@@ -40,9 +44,33 @@ def target_templates():
     return result
 
 
-def target_icons(grid, *, offset_y=0):
-    """Ignore tile borders. Keep positions so adjacent frames must agree on the icon."""
-    if grid is None or not target_templates():
+@lru_cache(maxsize=1)
+def keepsake_templates():
+    import cv2
+
+    result = {}
+    for name, (filename, cells, _) in KEEPSAKE_TARGETS.items():
+        path = Path(__file__).with_name(filename)
+        tile = cv2.imread(str(path), cv2.IMREAD_GRAYSCALE)
+        width, height = cells if isinstance(cells, tuple) else (cells, cells)
+        shape = (height * 28, width * 28)
+        # Keepsake crops are intentionally tighter than the 28 px tile grid
+        # (the bowl is 20 px and the suitcase is 76×48). Accept any calibrated
+        # crop that fits its declared cell footprint.
+        if (
+            tile is not None
+            and tile.ndim == 2
+            and tile.shape[0] <= shape[0]
+            and tile.shape[1] <= shape[1]
+            and min(tile.shape) >= 12
+            and tile.std() >= 8
+        ):
+            result[name] = tile[4:-4, 4:-4]
+    return result
+
+
+def _icons(grid, templates, catalog, *, offset_y=0):
+    if grid is None or not templates:
         return ()
     import cv2
 
@@ -51,20 +79,35 @@ def target_icons(grid, *, offset_y=0):
     # Bidding, settlement and warehouse grids extend only at verified seams.
     rows = round((offset_y + grid.shape[0]) / 28.2)
     columns = round(grid.shape[1] / 28.2)
-    for name, icon in target_templates().items():
+    for name, icon in templates.items():
         if min(gray.shape) < icon.shape[0]:
             continue
+        cells = catalog[name][1]
+        width, height = cells if isinstance(cells, tuple) else (cells, cells)
         scores = cv2.matchTemplate(gray, icon, cv2.TM_CCOEFF_NORMED)
-        for row in range(rows + 1 - TARGETS[name][1]):
+        for row in range(rows + 1 - height):
             y = round(row * 28.2) + 4 - offset_y
             if y < 1 or y >= scores.shape[0]:
                 continue
-            for col in range(columns + 1 - TARGETS[name][1]):
+            for col in range(columns + 1 - width):
                 x = round(col * 28.2) + 4
                 neighborhood = scores[y - 1 : y + 2, x - 1 : x + 2]
                 if neighborhood.size and neighborhood.max() >= 0.94:
                     matches.append((name, col, row))
     return tuple(matches)
+
+
+def target_icons(grid, *, offset_y=0):
+    """Find only the two bidding targets. Keep positions across paired frames."""
+    return _icons(grid, target_templates(), TARGETS, offset_y=offset_y)
+
+
+def protected_icons(grid, *, offset_y=0):
+    """Find bidding targets and keepsakes that must never enter automatic sale."""
+    return (
+        *_icons(grid, target_templates(), TARGETS, offset_y=offset_y),
+        *_icons(grid, keepsake_templates(), KEEPSAKE_TARGETS, offset_y=offset_y),
+    )
 
 
 # Compare text *and* the luminance of the surrounding control. A disabled

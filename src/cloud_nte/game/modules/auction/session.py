@@ -666,12 +666,9 @@ class AuctionSession:
                 turn["targets"] = targets
 
             def quote(board):
+                # Closed-lot statistics are retained for analysis only. Live
+                # Xiaozhi pricing uses this lot's own board evidence.
                 reference = None
-                if self.market is not None:
-                    turn["estimate"] = board.estimate
-                    previous = bids[-1] if bids and bids[-1]["round_no"] == board.round_no - 1 else {}
-                    reference = self.market.reference(turn, previous)
-                    turn["unseen_reference"] = reference
                 offer = fixed_offer(
                     self.settings,
                     board,
@@ -733,12 +730,6 @@ class AuctionSession:
                 )
                 if targets:
                     detail += f" · 双帧确认{'、'.join(targets)}"
-                if self.market is not None and not offer.rival and not targets:
-                    ref = turn["unseen_reference"]
-                    detail += (
-                        f" · 相似盘 {ref['count']} 局，未揭货值下四分位 {ref['lower']:,}"
-                        if ref else " · 相似盘不足，按当前盘面估算"
-                    )
             self.report(
                 f"第 {board.round_no} 轮 · 估价 {board.estimate:,}，计划出价 {price:,} · {offer.reason}{detail}",
                 estimate=board.estimate,
@@ -1043,13 +1034,39 @@ class AuctionSession:
                     == (board.lot, board.field, board.seat_no, board.assets)
                 ):
                     if not bid["verified"]:
-                        self.report(
-                            f"已发送 {bid['bid']:,}，进入下一轮前未核实本方完整揭价，"
-                            "本局不再出价，等待结算"
+                        same_match = (
+                            current.round_no == board.round_no + 1
+                            and (current.lot, current.field, current.seat_no, current.assets)
+                            == (board.lot, board.field, board.seat_no, board.assets)
                         )
+                        if same_match:
+                            # The server has advanced the same lot and seat to
+                            # the next round. The submitted amount was accepted
+                            # even though the amber row was missed by OCR. Mark
+                            # this transition as late verification and continue
+                            # with the new round instead of abandoning bidding.
+                            bid["verified"] = True
+                            bid["late_verified"] = True
+                            self.log.rounds[board.round_no]["verified"] = True
+                            self.log.rounds[board.round_no]["late_verified"] = True
+                            self.log.write("late_reveal", **bid)
+                            self.report(
+                                f"已确认同局进入第 {current.round_no} 轮，"
+                                f"上一轮报价 {bid['bid']:,} 已被接受，继续竞价"
+                            )
+                        else:
+                            self.report(
+                                f"已发送 {bid['bid']:,}，进入下一轮时局面不一致，"
+                                "停止后续报价并等待结算"
+                            )
+                    if not bid["verified"]:
+                        return None
+                    if bid.get("late_verified"):
+                        self.pending = 0
+                        return await reset_grid(self, current, pair)
                     else:
                         self.report("新回合与原局不符，本局不再出价，等待结算")
-                    return None
+                        return None
                 self.pending = 0
                 return await reset_grid(self, current, pair)
             if current.phase == "unknown":

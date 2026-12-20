@@ -7,7 +7,7 @@ from dataclasses import replace
 from cloud_nte.game.common.visual import normalized_text
 from cloud_nte.game.modules.auction.evidence import board_grid, red_corners, visible_red
 from cloud_nte.game.modules.auction.ledger import require
-from cloud_nte.game.modules.auction.templates import TARGETS, target_icons
+from cloud_nte.game.modules.auction.templates import TARGETS, protected_icons, target_icons
 from cloud_nte.game.modules.auction.vision import BLOCKED, _number, amount, unique_hit
 from cloud_nte.runtime.browser import TaskError
 
@@ -18,6 +18,7 @@ EXIT_LABEL = r"退出\((\d+)[s秒]\)"
 NONRED = (True, True, True, True, True, False)
 ALL = (True,) * 6
 RED_THRESHOLD = 500_000
+AUTO_SELL_LIMIT = 1_000_000
 
 
 def filters(frame):
@@ -275,7 +276,7 @@ async def count_red(session, end, pair):
             require(known is not None and len(known) >= reds, "跨屏红品识别冲突")
             # After a scroll the first row can be partial. Check the verified
             # joined grid on its original cell boundaries before a red sale.
-            return len(known), pair, protected or bool(target_icons(grid))
+            return len(known), pair, protected or bool(protected_icons(grid))
     return None, pair, protected
 
 
@@ -342,8 +343,13 @@ async def verify_sale_popup(session, sold):
 async def sell_lot(session, end, pair):
     """Only reachable from a won bid whose precise debit was reconciled."""
     flags, sold = selection(pair, end)
-    protected = any(s.icons for s in pair) or any(
-        t.get("targets") for t in session.log.rounds.values()
+    # ``Sample.icons`` is the paired-frame target evidence collected by the
+    # reader. Reuse it before attempting optional pixel-template matching so
+    # compressed or synthetic frames remain safe to sell.
+    protected = (
+        any(s.icons for s in pair)
+        or any(protected_icons(board_grid(s)) for s in pair)
+        or any(t.get("targets") for t in session.log.rounds.values())
     )
     for i, x in enumerate(SELECTORS[:-1]):
         if flags[i]:
@@ -351,7 +357,7 @@ async def sell_lot(session, end, pair):
         await session.controls.tap(x / 960, 404 / 540, settle=0.35)
         for attempt in range(2):
             card, pair = await session.read()
-            protected |= any(s.icons for s in pair)
+            protected |= any(protected_icons(board_grid(s)) for s in pair)
             if card.phase != "unknown" or attempt:
                 require(card == end, "筛选后结算卡发生变化")
                 next_flags, total = selection(pair, end)
@@ -389,15 +395,32 @@ async def sell_lot(session, end, pair):
         if session.settings.clean_full_warehouse:
             threshold = min(threshold, session.settings.red_sell_below)
     ordinary = 0 < red_value < threshold and not protected
+    # The bulk-sale switch uses the lot-value ceiling and the protected-item
+    # evidence independently of the 500,000 red-retention threshold. A 900k
+    # ordinary red lot is still eligible when no protected icon is present.
+    automatic_candidate = (
+        bool(session.settings.auto_sell_low_red)
+        and 0 < (end.actual_value or 0) < AUTO_SELL_LIMIT
+        and red_value > 0
+        and not protected
+    )
+    automatic = automatic_candidate
     sell_loss = choice == "sell_loss" and end.sale_price > end.actual_value and ordinary
-    conditional = choice == "protect" and ordinary
+    conditional = (choice == "protect" and ordinary) or automatic_candidate
     if conditional and reds is None and visible is not None and exit_seconds(pair) >= 40:
         reds, pair, hidden = await count_red(session, end, pair)
         require(selection(pair, end) == (flags, sold), "滚动期间筛选或出售金额变化，停止出售")
         protected |= hidden
+        automatic = automatic_candidate and not protected and reds is not None
+    automatic = automatic and reds is not None and not protected
     acquired = reds
     policy = "keep_red" if red_value else "no_red"
-    if red_value and (choice == "sell_all" or sell_loss or (conditional and reds and not protected)):
+    if red_value and (
+        choice == "sell_all"
+        or sell_loss
+        or (automatic and reds and not protected)
+        or (choice == "protect" and conditional and reds and not protected)
+    ):
         await session.controls.tap(SELECTORS[-1] / 960, 404 / 540, deliberate=True, settle=0.5)
         card, pair = await session.read()
         require(card == end, "勾选红品后结算卡发生变化")
@@ -428,7 +451,13 @@ async def sell_lot(session, end, pair):
     pair = await verify_sold_card(session, end, sold)
     exit_card = None
     if policy == "sell_all":
-        reason = "买贵且红品合计低于保护门槛，" if sell_loss else ""
+        reason = (
+            "低价普通红品自动出售，"
+            if automatic
+            else "买贵且红品合计低于保护门槛，"
+            if sell_loss
+            else ""
+        )
         session.report(f"{reason}出售本局整仓 +{sold:,}，红品价值 {red_value:,}")
     else:
         retained = f"保留红品 {acquired} 件" if acquired is not None else "红品总件数未核实"

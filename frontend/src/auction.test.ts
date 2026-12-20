@@ -38,6 +38,13 @@ describe('即刻落槌模式', () => {
     expect(changeRedPolicy(next, 'protect').warehouse_on_demand).toBeUndefined()
   })
 
+  it('低价普通红品自动整批出售开关会随付费模式保留', () => {
+    const red = { ...changeAuctionMode('red'), auto_sell_low_red: true }
+    expect(auctionSummary(red)).toContain('低价普通红品自动整批出售')
+    expect(changeAuctionMode('profit', red).auto_sell_low_red).toBe(true)
+    expect(changeAuctionMode('dividend', red).auto_sell_low_red).toBeUndefined()
+  })
+
   it('按需清理保留在付费留红模式，摘要正确区分开局清仓', () => {
     const on = { ...changeAuctionMode('red'), clean_full_warehouse: true, warehouse_on_demand: true, warehouse_nonred_first: true }
     expect(auctionSummary(on)).toContain('仓位告警或现金不足才卖')

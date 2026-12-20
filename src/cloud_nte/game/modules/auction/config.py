@@ -60,6 +60,7 @@ STRATEGY_FIELDS = {
     "wave_bonus",
     "protect_red_min",
     "bid_aggressiveness",
+    "auto_sell_low_red",
 }
 
 
@@ -81,6 +82,7 @@ class AuctionConfig(StrictModel):
     protect_red_min: int | None = Field(
         default=None, exclude_if=_unset, strict=True, ge=0, le=MAX_AMOUNT
     )
+    auto_sell_low_red: bool | None = Field(default=None, strict=True, exclude_if=_unset)
     bid_aggressiveness: Literal["standard", "aggressive"] | None = Field(
         default=None, exclude_if=_unset
     )

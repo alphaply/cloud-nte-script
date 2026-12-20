@@ -16,7 +16,10 @@ from cloud_nte.runtime.browser import TaskError
 
 def visible_red_origins(frame):
     """Count red top-left corners in the visible 10x10 window, never red pixels in icons."""
-    if frame.pixels is None or frame.width < 960 or frame.width * 9 != frame.height * 16:
+    pixels = getattr(frame, "pixels", None)
+    width = getattr(frame, "width", 0)
+    height = getattr(frame, "height", 0)
+    if pixels is None or width < 960 or width * 9 != height * 16:
         return None
     # Normalize the observed CN grid. Only use it on confirmed boards and final cards.
     grid = board_grid(frame)
@@ -26,12 +29,15 @@ def visible_red_origins(frame):
 
 
 def board_grid(frame):
-    if frame.pixels is None or frame.width < 960 or frame.width * 9 != frame.height * 16:
+    pixels = getattr(frame, "pixels", None)
+    width = getattr(frame, "width", 0)
+    height = getattr(frame, "height", 0)
+    if pixels is None or width < 960 or width * 9 != height * 16:
         return None
     import cv2
 
-    scale = frame.width / 960
-    pixels = frame.pixels[
+    scale = width / 960
+    pixels = pixels[
         round(106 * scale) : round(387 * scale), round(657 * scale) : round(939 * scale)
     ]
     return cv2.resize(pixels, (282, 281), interpolation=cv2.INTER_AREA) if pixels.size else None
