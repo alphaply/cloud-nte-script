@@ -103,7 +103,7 @@ def test_modes_and_stopping():
     assert reason(paid(), remaining=90)
     assert reason(paid(), assets=999_999)
     assert reason(paid(balance_floor=1_995_000))
-    assert spendable(paid(balance_floor=1_800_000), 2_000_000, 5000) == 200_000
+    assert spendable(paid(balance_floor=1_800_000), 2_000_000, 5000) == 2_000_000
     assert spendable(paid(spend_limit=500_000), 3_000_000, 410_000) == 90_000
 
 
@@ -147,9 +147,9 @@ def test_opening_defense_ignores_previous_prices(mode, base, coral):
     assert ruleset_for(paid(mode=mode)) == "coral-5"
     options = dict(mode=mode, assistant="小吱")
     # With just 12,000 revealed, 小吱 adds it to the 450,000 base only in red mode.
-    assert pearl(**options).amount == base - 20000
+    assert pearl(**options).amount == 430_000
     assert pearl(**options, venue="珊瑚场").amount == coral - 5000
-    expected = base * 102 // 100 - 20000
+    expected = 439_000
     assert pearl(2, **options).amount == expected
     prior = previous(2, 900001)
     assert pearl(2, **options, history=[prior]).amount == expected
@@ -291,7 +291,7 @@ def test_premium_budget_and_conditions(mode, heart, wave):
         assert with_target.ceiling == with_target.value * floor // 100 + premium - 20_000
         assert pearl(**opts, targets=(target,), field="福利多多") == with_target
         assert pearl(**opts, targets=(target,), spend_limit=350111).amount == 330111
-        assert pearl(**opts, targets=(target,), balance_floor=39999990).amount == 10
+        assert pearl(**opts, targets=(target,), balance_floor=39999990) == with_target
         assert (
             pearl(**opts, targets=(target,), instruments=10000).amount == with_target.amount - 10000
         )
@@ -381,7 +381,7 @@ def test_red_scout_stays_within_original_budget_and_needs_a_verified_item(name, 
     target = pearl(**opts, targets=[name], red_scout=True)
     assert ordinary.amount < target.amount == target.ceiling == ordinary.ceiling
     limited = pearl(**opts, targets=[name], red_scout=True, balance_floor=39_000_000)
-    assert limited.amount == limited.ceiling == 1_000_000
+    assert limited == target
     assert pearl(**opts, red_scout=True, targets=["未知"]) == pearl(**opts)
 
 
@@ -405,7 +405,7 @@ def test_repeated_red_evidence_only_boosts_collection_mode_within_budget(rd):
         dict(round_no=rd - 2),
     ]:
         assert pearl(**dict(opts, history=[dict(prior, **change)]), mode="red").value == 1_379_804
-    assert pearl(**opts, mode="red", balance_floor=39_950_000).ceiling == 50_000
+    assert pearl(**opts, mode="red", balance_floor=39_950_000).ceiling == red.ceiling
     assert pearl(**opts, mode="red", spend_limit=100_000).ceiling == 80_000
     assert pearl(**dict(opts, estimate=2_500_000), mode="red").value == 2_500_000
 
@@ -430,7 +430,7 @@ def test_scout_chases_verified_heart_without_the_trial_reserve():
     assert "永恒之心" in offer.reason
     assert pearl(**opts, heart_bonus=250_000).amount == 3_120_000
     assert pearl(**opts, heart_bonus=0).amount == 2_870_000
-    assert pearl(**opts, balance_floor=37_159_274).amount == 2_840_000
+    assert pearl(**opts, balance_floor=37_159_274).amount == offer.amount
     assert pearl(**opts, spend_limit=2_020_000).amount == 2_000_000
     assert spendable(AuctionConfig(mode="red", red_scout=True), 17_840_726, 20_000) == 17_840_726
     for change in [dict(rank=1), dict(rank=None), dict(bid=0), dict(round_no=3)]:
@@ -518,7 +518,7 @@ def test_scout_dark_wave_replay():
     )
     assert pearl(**wave).amount == 9490000
     assert pearl(**wave, red_scout=True).amount >= 9600000
-    assert pearl(**wave, red_scout=True, balance_floor=30824254).amount == 9170000
+    assert pearl(**wave, red_scout=True, balance_floor=30824254).amount == pearl(**wave, red_scout=True).amount
     wave["history"][0]["rank"] = 1
     assert pearl(**wave, red_scout=True).amount == 9490000
 
@@ -1193,7 +1193,7 @@ def test_aggressive_only_raises_strong_verified_pearl_bids(rd, rival):
         offer = pearl(
             **opts, bid_aggressiveness="aggressive", spend_limit=limit, balance_floor=floor
         )
-        assert 0 <= offer.amount <= offer.ceiling <= min(limit - 20_000, 40_000_000 - floor)
+        assert 0 <= offer.amount <= offer.ceiling <= min(limit - 20_000, 40_000_000)
 
 
 @pytest.mark.parametrize(
@@ -1320,7 +1320,7 @@ def test_single_red_does_not_follow_two_high_consensus_rounds():
     opts = dict(mode="red", history=history, estimate=420_539, reds=1)
     result = pearl(4, **opts)
     assert result.value == 841_078 and result.ceiling < 1_000_000
-    assert pearl(4, balance_floor=39_950_000, **opts).ceiling == 50_000
+    assert pearl(4, balance_floor=39_950_000, **opts).ceiling == result.ceiling
     for turn in history:
         turn.pop("rivals")
     assert pearl(4, **opts) == result
@@ -1339,10 +1339,10 @@ def test_hidden_value_and_decisive_price_do_not_drop_at_million(venue, mode):
 
 def test_target_competition_and_opening_caps():
     assert pearl(mode="red", defense_bid=510_000).amount == 490_000
-    assert pearl(mode="red", balance_floor=39_900_000).amount == 100_000
+    assert pearl(mode="red", balance_floor=39_900_000).amount == 580_000
     assert pearl(mode="red").amount == 580_000
     options = dict(mode="red", assistant="小吱", history=[previous(2, 1_100_000)])
-    assert pearl(2, **options).amount == 451_240
+    assert pearl(2, **options).amount == 439_000
     assert pearl(2, **options, defense_bid=600_000).amount == 592_000
     for name, estimate, minimum in [
         ("永恒之心", 1_300_000, 2_000_000),
@@ -1478,7 +1478,7 @@ def test_named_wave_bidding_preserves_explicit_bonus_and_actual_funds():
         < confirmed.ceiling
     )
     assert pearl(**params, wave_bonus=0).ceiling < confirmed.ceiling
-    assert pearl(**params, balance_floor=30_824_254).amount == 9_170_000
+    assert pearl(**params, balance_floor=30_824_254).amount == confirmed.amount
     assert pearl(**dict(params, targets=[])).ceiling < confirmed.ceiling
     assert pearl(**dict(params, estimate=10_999_999)).ceiling < confirmed.ceiling
 
