@@ -100,8 +100,12 @@ def stop_reason(
 
 
 def spendable(settings: AuctionConfig, assets: int, spent: int) -> int:
-    # A user-set limit is on gross charges. Resales/rewards never replenish it.
-    wallet = assets - (settings.balance_floor or 0)
+    # The balance floor is a stop target checked before the next match. It is
+    # deliberately not reserved during a live bid, so a high-value lot can be
+    # pursued with the actual wallet and the run can stop after settlement.
+    # A user-set spend limit remains a gross-charge cap. Resales and rewards
+    # never replenish it.
+    wallet = assets
     if settings.spend_limit is not None:
         wallet = min(wallet, settings.spend_limit - spent)
     return max(0, wallet)
