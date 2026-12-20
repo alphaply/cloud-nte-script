@@ -741,6 +741,9 @@ def create_app(settings: Settings | None = None, worker_target=None) -> FastAPI:
                     await asyncio.sleep(max(.001, 1 / 30 - (time.monotonic() - started)))
                 await websocket.close(code=1000)
                 return
+            from cloud_nte.runtime.preview import preview_capture_interval
+
+            frame_interval = preview_capture_interval(settings.ocr_profile == "low_cpu")
             sequence = connected_sequence
             while controller.workers.get(run_id) is worker:
                 if not authorized(app, websocket):
@@ -749,7 +752,7 @@ def create_app(settings: Settings | None = None, worker_target=None) -> FastAPI:
                 if worker.get("latest_frame") and sequence != worker.get("frame_sequence", 0):
                     sequence = worker.get("frame_sequence", 0)
                     await websocket.send_json(worker["latest_frame"])
-                await asyncio.sleep(0.5)
+                await asyncio.sleep(frame_interval)
             await websocket.close(code=1000)
 
         sender = asyncio.create_task(send_frames())

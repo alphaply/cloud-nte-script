@@ -475,7 +475,13 @@ async def test_faint_dividend_label_and_comma_can_be_checked_with_digits():
 
 @pytest.mark.parametrize(
     "score,file",
-    [(0.857, "history-income-zero.png"), (0.724, "history-zero-low.png")],
+    [
+        (0.857, "history-income-zero.png"),
+        (0.724, "history-zero-low.png"),
+        # A real 1080p history capture where the zero passes the 40 threshold
+        # after resize but loses its anti-aliased edge at threshold 60.
+        (0.78469, "history-income-zero-live.png"),
+    ],
 )
 def test_history_income_zero_needs_price_heading_and_single_zero_in_cell(score, file):
     from cloud_nte.game.modules.auction.templates import history_numbers

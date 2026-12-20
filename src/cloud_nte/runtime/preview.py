@@ -60,14 +60,24 @@ async def _capture_preview_bytes(browser, *, width: int, height: int, quality: i
     )
 
 
+def preview_capture_interval(low_cpu: bool) -> float:
+    """Return the maximum preview cadence interval for the selected profile."""
+    return .45 if low_cpu else .1
+
+
+def preview_capture_limits(low_cpu: bool) -> tuple[int, int, int, float]:
+    """Return preview dimensions and cadence for the selected runtime profile."""
+    return (960, 540, 60, preview_capture_interval(low_cpu)) if low_cpu else (
+        1280, 720, 70, preview_capture_interval(low_cpu)
+    )
+
+
 async def serve_frames(browser, requests, replies, *, low_cpu=False):
     latest = None
     last_at = 0.0
     next_capture_at = 0.0
     capture_failures = 0
-    width, height, quality, min_interval = (
-        (960, 540, 60, 0.45) if low_cpu else (1280, 720, 70, 0.25)
-    )
+    width, height, quality, min_interval = preview_capture_limits(low_cpu)
     replies.cancel_join_thread()
 
     while True:

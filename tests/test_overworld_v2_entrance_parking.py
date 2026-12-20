@@ -53,8 +53,45 @@ def test_northbound_fence_approach_uses_the_existing_slope_axis():
     # minimap pixels farther west on the same northbound leg.
     _, blocked_aim, speed = doorstep._course("帐篷西侧向北", (.118238, 1.590596), 1.3)
     _, clear_aim, _ = doorstep._course("帐篷西侧向北", (.109, 1.589), 1.0)
-    assert blocked_aim < -5.0 and speed == 46.
+    assert blocked_aim < -5.0 and speed == 32.
     assert abs(clear_aim) < 5.0
+
+
+def test_northbound_lane_correction_turns_back_before_the_fence():
+    from cloud_nte.game.modules.overworld_v2 import doorstep
+
+    centered = doorstep._northbound_aim((.102, 1.560))
+    east_of_lane = doorstep._northbound_aim((.112, 1.560))
+    west_of_lane = doorstep._northbound_aim((.094, 1.560))
+    assert east_of_lane < centered < west_of_lane
+    assert centered == pytest.approx(0., abs=2.)
+
+
+@pytest.mark.parametrize(("stage", "point", "desired", "error", "expected"), [
+    ("上坡", (.352, 1.183), 54., 8., 30.),
+    ("上坡", (.439, 1.132), 43., 8., 31.),
+    ("上坡", (.404, 1.179), 54., 70., 18.),
+    ("门前", (.519, 1.066), 35., -52., 18.),
+])
+def test_gate_slope_speed_limit_precedes_steering(stage, point, desired, error, expected):
+    from cloud_nte.game.modules.overworld_v2 import doorstep
+
+    assert doorstep._slope_speed_limit(stage, point, desired, error) == expected
+
+
+def test_gate_slope_turn_guard_brakes_before_large_steering_error():
+    from cloud_nte.game.modules.overworld_v2 import doorstep
+
+    assert doorstep._slope_turn_guard("上坡", 70., 19.) is True
+    assert doorstep._slope_turn_guard("上坡", -70., 18.) is False
+    assert doorstep._slope_turn_guard("帐篷西侧向北", 70., 48.) is True
+
+
+def test_lower_slope_off_lane_is_classified_before_the_car_reaches_the_trees():
+    from cloud_nte.game.modules.overworld_v2 import doorstep
+
+    assert doorstep._slope_obstacle((.3335237202804915, 1.220561891816048)) == "lower_slope_off_lane"
+    assert doorstep._slope_obstacle((.333, 1.210)) is None
 
 
 def test_upper_hill_turns_north_before_the_tree_seen_in_round_16():
@@ -144,6 +181,12 @@ async def test_upper_tree_backoff_confirms_location_and_actual_motion(monkeypatc
     assert await doorstep._back_from_slope_tree(game) == ((.461, 1.128), 48.)
     assert maps.await_count == 2 and retreat.await_count == 1
     assert game.gate_map_phase == "driving" and game.gate_obstacle_recoveries[0]["before"] == (.484, 1.123)
+
+
+def test_upper_approach_stall_is_classified_as_a_measured_slope_obstacle():
+    from cloud_nte.game.modules.overworld_v2 import doorstep
+
+    assert doorstep._slope_obstacle((.404, 1.179)) == "upper_approach"
 
 
 @pytest.mark.parametrize(("start", "cleared", "turn", "seconds"), [

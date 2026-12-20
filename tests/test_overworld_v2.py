@@ -308,6 +308,7 @@ def test_waypoint_geometry_and_stall_helpers():
     prog = routes.path_progress((0.6, 0.4), [(0.5, 0.5), (0.5, 0.4), (0.7, 0.4)])
     assert prog["segment_index"] == 1
     assert prog["fraction"] == pytest.approx(2 / 3, abs=1e-4)
+    assert prog["closest"] == pytest.approx((0.6, 0.4), abs=1e-6)
 
     assert routes.is_stalled([(0.5, 0.5), (0.5005, 0.5002), (0.5002, 0.5004), (0.5004, 0.5003)])
     assert not routes.is_stalled([(0.5, 0.5), (0.502, 0.5), (0.505, 0.5), (0.508, 0.5)])

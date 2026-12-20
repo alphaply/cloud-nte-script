@@ -569,20 +569,25 @@ def _history_zero(frame, y):
     ]
     blue, green, red = cv2.split(cv2.resize(area, (82, 18), interpolation=cv2.INTER_AREA))
     contrast = cv2.subtract(red, green)
+    # Low-contrast captures can retain a valid red zero at the first threshold
+    # while the second threshold removes its anti-aliased edge.  Each threshold
+    # still has to pass the shape and colour checks.  A single valid threshold
+    # is sufficient because the caller requires the same result on both frames.
+    matched = False
     for threshold in (40, 60):
         mask = (
             (contrast > threshold) & (cv2.subtract(red, blue) > threshold) & (red > 130)
         ).astype("uint8")
         # Require exactly one glyph with a closed counter on both masks.
         if cv2.connectedComponents(mask)[0] != 2 or cv2.connectedComponents(1 - mask)[0] != 3:
-            return False
+            continue
         x, top, w, h = cv2.boundingRect(mask)
         if abs(x + w / 2 - 41) > 2 or not (8 <= w <= 11 and 11 <= h <= 15):
-            return False
+            continue
         digit = cv2.resize(contrast[top : top + h, x : x + w], (10, 14))
-        if _match_digits([digit], True, 0.88, 0.18) != 0:
-            return False
-    return True
+        if _match_digits([digit], True, 0.88, 0.18) == 0:
+            matched = True
+    return matched
 
 
 def history_numbers(frame, vision, hits):

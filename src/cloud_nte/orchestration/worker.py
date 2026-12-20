@@ -18,6 +18,7 @@ from cloud_nte.runtime.browser import (
     ensure_png_bytes,
     game_session_failure,
 )
+from cloud_nte.runtime.preview import preview_capture_interval
 
 
 def worker_main(spec: dict, events, commands, cancel):
@@ -73,6 +74,9 @@ def worker_main(spec: dict, events, commands, cancel):
 
             handoff = HeistHandoff(emit)
             manual = {"ready": False, "seen": 0.}
+            frame_interval = preview_capture_interval(
+                spec.get("vision_settings", {}).get("ocr_profile") == "low_cpu"
+            )
 
             async def monitor():
                 last_frame, last_metric = 0.0, 0.0
@@ -119,7 +123,7 @@ def worker_main(spec: dict, events, commands, cancel):
                         try:
                             if command["type"] == "frame":
                                 focus_login = command["focus_login"]
-                                if now - last_frame >= 0.45:
+                                if now - last_frame >= frame_interval:
                                     data = await browser.frames.capture(
                                         focus_login=spec["task_id"] == "login" and focus_login,
                                         freeze_region=dragging,

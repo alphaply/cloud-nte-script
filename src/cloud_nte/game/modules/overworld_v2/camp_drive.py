@@ -645,6 +645,15 @@ async def reverse_past_obstacle(car, target, used, limit, strikes, *, south_rock
         # Compare adjacent stops, keeping the original clearance target.
         rock = stationary == 2 and not rocked and not south_rock
         if rock:
+            waypoint = getattr(car, "waypoint", None)
+            is_northeast_turn = (waypoint and getattr(waypoint[0], "index", None) == 14
+                                 and waypoint[1] >= 5)
+            if is_northeast_turn:
+                if await rejoin_northeast_staging_after_stall(car):
+                    return used, strikes
+                leg, index = waypoint
+                await fail_parked_leg(car, leg, index, "中央东北角零速调位未确认回到安全路段")
+        if rock:
             rocked = True
             car.game.ctx.log("连续两次倒车无位移，本次倒挡短摆左右方向，移动后回正")
         previous = car.position
@@ -706,6 +715,54 @@ async def pull_forward_from_reverse(car, aim, *, travel, seconds):
     finally:
         await car.game.browser.input.release()
     await car.relocalize()
+
+
+async def rejoin_northeast_staging_after_stall(car):
+    """Use a measured forward change of direction when the northeast turn is pinned.
+
+    The central northeast bend has a short, recorded dirt approach before the
+    final pivot. Repeating reverse input from a zero-speed pose can leave the
+    same wheel against the verge, so move toward that approach only after a
+    fresh stopped-map pair proves that the reverse made no progress. A route
+    index is returned through the car object only when the final map is close
+    to the recorded staging point.
+    """
+    waypoint = getattr(car, "waypoint", None)
+    if not waypoint:
+        return False
+    leg, index = waypoint
+    if getattr(leg, "index", None) != 14 or index < 5:
+        return False
+    # For the observed waypoint 7 this is point 5, (.6165, .443), the last
+    # approach point before the short westward bend. Earlier entry points use
+    # the same two-point retreat without crossing the obstacle.
+    staging_index = max(1, index - 2)
+    staging = leg.points[staging_index]
+    start = car.position
+    control = getattr(getattr(car.game, "browser", None), "input", None)
+    if control is None:
+        return False
+    await control.release()
+    await _brake_to_rest(car.game, "Space")
+    base_aim = bearing_deg(start, staging)
+    # The first heading follows the measured staging point. One bounded
+    # alternate turn is enough to distinguish a pinned wheel from a stale map.
+    for attempt, offset in enumerate((0., 28.), 1):
+        aim = (base_aim + offset) % 360.
+        car.game.ctx.log(f"中央东北角零速无位移，释放后前进调位 {attempt}/2，目标路段 {staging_index}")
+        before = car.position
+        await pull_forward_from_reverse(car, aim, travel=.018, seconds=4.)
+        moved = distance(before, car.position)
+        location = path_progress(car.position, leg.points)
+        if (moved >= .010 and distance(car.position, staging) <= .024
+                and location["deviation"] <= .016):
+            car._camp_route_rejoin_index = staging_index + 1
+            car._camp_route_rejoin_attempts = attempt
+            car.game.ctx.log(f"中央东北角已从安全回退点接回，停车地图位移 {moved:.3f}")
+            return True
+        car.game.ctx.log(f"中央东北角前进调位 {attempt}/2 未确认位移 {moved:.3f}，保留停车地图")
+    car._camp_route_rejoin_attempts = 2
+    return False
 
 
 async def rejoin_route_axis_after_map_fix(car, leg, axis_radius):
@@ -1372,6 +1429,12 @@ async def drive_leg(car, leg, following, first, final, retries):
                 last_generic_block = point
                 recoveries, same_spot_strikes = await reverse_past_obstacle(
                     car, target, recoveries, retries, same_spot_strikes, south_rock=at_south_rock)
+                rejoin_index = getattr(car, "_camp_route_rejoin_index", None)
+                if rejoin_index is not None:
+                    index = rejoin_index
+                    recoveries += getattr(car, "_camp_route_rejoin_attempts", 1)
+                    car._camp_route_rejoin_index = None
+                    car.game.ctx.log(f"中央东北角脱困后接回第 {leg.index} 段折点 {index}")
                 if at_south_rock and car.position[0] < .451:
                     outside_point = CAMP_SOUTH_ROCK_OUTSIDE if car.position[0] < .444 else CAMP_SOUTH_ROCK_EXIT
                     if outside_point in leg.points:

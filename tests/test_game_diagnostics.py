@@ -544,6 +544,13 @@ async def test_fast_video_canvas_capture_and_png_normalization():
     assert frames.last_capture_source == "screenshot"
 
 
+def test_preview_capture_interval_follows_ocr_profile():
+    from cloud_nte.runtime.preview import preview_capture_interval
+
+    assert preview_capture_interval(False) == pytest.approx(.1)
+    assert preview_capture_interval(True) == pytest.approx(.45)
+
+
 async def test_preview_capture_uses_video_canvas_without_cdp_screencast():
     import base64
 

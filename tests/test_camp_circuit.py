@@ -698,6 +698,67 @@ async def test_reverse_that_clears_first_time_stops_at_short_clearance(monkeypat
     tap.assert_awaited_once_with(car, 90., 0, stop_at=.39, seconds=1.6, rock=False)
 
 
+async def test_northeast_zero_reverse_rejoins_measured_staging_after_direction_change(monkeypatch):
+    leg = routes.build_demo_route()[13]
+    index = leg.points.index((.603, .430))
+    frame = np.zeros((1080, 1920, 3), np.uint8)
+    control = SimpleNamespace(held=set(), release=AsyncMock())
+    game = SimpleNamespace(ctx=SimpleNamespace(log=Mock()),
+                           browser=SimpleNamespace(input=control),
+                           last_parked_world_map=(0, None, frame),
+                           capture_evidence=AsyncMock(return_value="scene"))
+    car = camp_drive.CampCar(game, None, (.6173, .4315), 329.)
+    car.waypoint = (leg, index)
+    car.relocalize = AsyncMock()
+
+    async def pinned_reverse(*_args, **_kwargs):
+        # The old recovery repeats this same no-displacement map pose.
+        return None
+
+    async def forward_to_staging(_car, aim, *, travel, seconds):
+        assert not (travel <= 0 or seconds <= 0)
+        assert 0. <= aim <= 360.
+        car.position = leg.points[5]
+        car.heading = 4.
+
+    monkeypatch.setattr(camp_drive, "back_to_clearance", pinned_reverse)
+    monkeypatch.setattr(camp_drive, "pull_forward_from_reverse", forward_to_staging)
+    monkeypatch.setattr(camp_drive, "_brake_to_rest", AsyncMock())
+
+    used, strikes = await camp_drive.reverse_past_obstacle(
+        car, leg.points[index], 0, 5, 1)
+
+    assert (used, strikes) == (2, 3)
+    assert car._camp_route_rejoin_index == 6
+    assert car.position == leg.points[5]
+    assert control.release.await_count == 1
+    assert any("零速无位移" in call.args[0] for call in game.ctx.log.call_args_list)
+
+
+async def test_northeast_zero_reverse_stops_after_bounded_direction_change(monkeypatch):
+    leg = routes.build_demo_route()[13]
+    index = leg.points.index((.603, .430))
+    frame = np.zeros((1080, 1920, 3), np.uint8)
+    control = SimpleNamespace(held=set(), release=AsyncMock())
+    game = SimpleNamespace(ctx=SimpleNamespace(log=Mock()),
+                           browser=SimpleNamespace(input=control),
+                           last_parked_world_map=(0, None, frame),
+                           capture_evidence=AsyncMock(return_value="scene"))
+    car = camp_drive.CampCar(game, None, (.6173, .4315), 329.)
+    car.waypoint = (leg, index)
+    monkeypatch.setattr(camp_drive, "back_to_clearance", AsyncMock())
+    forward = AsyncMock()
+    monkeypatch.setattr(camp_drive, "pull_forward_from_reverse", forward)
+    monkeypatch.setattr(camp_drive, "_brake_to_rest", AsyncMock())
+
+    with pytest.raises(camp_drive.TaskError, match="零速调位未确认"):
+        await camp_drive.reverse_past_obstacle(car, leg.points[index], 0, 5, 1)
+
+    assert forward.await_count == 2
+    assert control.release.await_count == 1
+    assert game.capture_evidence.await_count == 2
+
+
 def test_southwest_handoff_requires_the_endpoint_to_remain_on_its_route_axis():
     leg = routes.build_demo_route()[0]
     following = routes.build_demo_route()[1].points[1]
