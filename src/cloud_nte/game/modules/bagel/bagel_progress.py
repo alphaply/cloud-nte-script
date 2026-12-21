@@ -8,7 +8,19 @@ from cloud_nte.runtime.browser import TaskError
 from cloud_nte.web.account_activity import game_day
 
 LIMIT = 5
-SOCIAL_ACTIONS = ("like", "follow", "comment")
+SOCIAL_ACTIONS = ("like", "favorite")
+LEGACY_SOCIAL_ACTIONS = ("like", "favorite", "follow", "comment")
+
+
+def _confirmed(value):
+    return value in {"confirmed", "already"}
+
+
+def _favorite_confirmed(post):
+    # Older journals called the second interaction "follow".  Treat an
+    # already verified legacy action as a completed favorite so upgrading the
+    # module never repeats an interaction on the same post.
+    return _confirmed(post.get("favorite")) or _confirmed(post.get("follow"))
 
 
 def confirmed_bagel_counts(data):
@@ -16,15 +28,21 @@ def confirmed_bagel_counts(data):
     return {
         "photos": len(data.get("photos", [])),
         "published": len(data.get("published", [])),
-        "interacted": sum("confirmed" in post.values() for post in posts),
-        **{action: sum(post.get(action) == "confirmed" for post in posts)
-           for action in ("like", "follow", "comment")},
+        "interacted": sum(any(_confirmed(post.get(action)) for action in SOCIAL_ACTIONS)
+                           or _confirmed(post.get("follow")) for post in posts),
+        "like": sum(_confirmed(post.get("like")) for post in posts),
+        "favorite": sum(_favorite_confirmed(post) for post in posts),
+        # Keep legacy counters in reports for journals created before the
+        # favorite action was introduced.
+        "follow": sum(_confirmed(post.get("follow")) for post in posts),
+        "comment": sum(_confirmed(post.get("comment")) for post in posts),
     }
 
 
 class BagelJournal:
-    def __init__(self, ctx, progress=None):
+    def __init__(self, ctx, progress=None, actions=SOCIAL_ACTIONS):
         self.ctx = ctx
+        self.actions = tuple(dict.fromkeys(actions))
         account = ctx.account_state or {}
         self.clock = RoutineConfig.model_validate(account.get("bagel_clock", {}))
         self.day = game_day(time.time(), self.clock).isoformat()
@@ -50,7 +68,7 @@ class BagelJournal:
     def social_complete(self):
         counts = self.counts
         return (not self.data.get("unverified_social") and self.data["pending"] is None
-                and all(counts[k] >= LIMIT for k in SOCIAL_ACTIONS))
+                and all(counts[k] >= LIMIT for k in self.actions))
 
     @property
     def complete(self):
@@ -75,10 +93,15 @@ class BagelJournal:
 
         counts = self.counts
         added = {k: count - self.started[k] for k, count in counts.items()}
+        action_labels = [("like", "点赞"), ("favorite", "收藏")]
+        action_labels += [("follow", "关注"), ("comment", "评论")]
+        action_text = "、".join(f"{label} {counts[key]}/5" for key, label in action_labels if key in self.actions)
+        added_text = "、".join(f"{label} {added[key]}" for key, label in action_labels if key in self.actions)
+        action_text = action_text or "未启用互动"
+        added_text = added_text or "无"
         message = (
             f"今日照片 {counts['photos']}/5，发帖 {counts['published']}/5，已互动 {counts['interacted']} 帖"
-            f"，点赞 {counts['like']}/5、关注 {counts['follow']}/5、评论 {counts['comment']}/5"
-            f"。本次新增赞 {added['like']}、关注 {added['follow']}、评论 {added['comment']}"
+            f"，{action_text}。本次新增{added_text}"
         )
         return StepResult(
             status,
@@ -95,17 +118,24 @@ class BagelJournal:
         )
 
     def needs_social(self, kind):
+        if kind not in self.actions:
+            # Compatibility for callers recovering an old pending follow or
+            # comment.  New runs never schedule these actions.
+            if kind not in LEGACY_SOCIAL_ACTIONS:
+                return False
+            key = "like" if kind == "like" else kind
+            return self.counts.get(key, 0) < LIMIT
         reserved = sum(item["kind"] == kind for item in self.data.get("unverified_social", {}).values())
         return self.counts[kind] + reserved < LIMIT
 
     @property
     def social_reserved(self):
         """Pending submissions occupy slots but never count as confirmed."""
-        return not any(self.needs_social(kind) for kind in SOCIAL_ACTIONS)
+        return not any(self.needs_social(kind) for kind in self.actions)
 
     async def defer_social(self):
         pending = self.data["pending"]
-        if pending and pending["kind"] in SOCIAL_ACTIONS:
+        if pending and pending["kind"] in LEGACY_SOCIAL_ACTIONS:
             self.data.setdefault("unverified_social", {})[pending["post"]] = pending
             self.data["pending"] = None
             await self.save()

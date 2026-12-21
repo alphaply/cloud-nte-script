@@ -209,7 +209,7 @@ async def execute_steps(game, config, steps, *, modules=None, step_offset=0):
 
     defaults = config
     handlers = {
-        "bagel": bagel,
+        "bagel": lambda game: bagel(game, config.bagel),
         "mail": daily.mail,
         "furniture": lambda game: furniture(game, config.combat),
         "courier": courier,

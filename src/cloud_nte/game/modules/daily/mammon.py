@@ -280,15 +280,19 @@ async def weekly_vault(game, config, house):
     if house != "维纳公寓":
         return {"reason": f"{house} 暂无已验证的玛门室内路线"}
     direct = await overview_entry(game)
-    if direct:
-        previous = await panel_record(game)
-    else:
-        await game.press("Escape")
-        await game.wait_map()
-        previous = await inspect_entry(game, config, walk=True)
+    if not direct:
+        # The overview row is the authoritative entry.  A dim challenge
+        # button means the weekly record cannot be challenged, so do not walk
+        # to the TV interaction as a fallback and risk leaving the furniture
+        # panel in an unexpected state.
+        return {
+            "previous": None,
+            "reason": "赋能总览中的玛门挑战按钮不可用，跳过本周挑战",
+        }
+    previous = await panel_record(game)
     if previous:
         await game.click_text("取消", CANCEL, timeout=5)
-        if direct and await game.find("异象家具", (0, 0, 0.22, 0.1), fresh=True):
+        if await game.find("异象家具", (0, 0, 0.22, 0.1), fresh=True):
             await game.press("Escape")
         await game.wait_map()
         return {"previous": previous, "reason": f"玛门本期已有 {previous:,} 方斯记录，跳过挑战"}

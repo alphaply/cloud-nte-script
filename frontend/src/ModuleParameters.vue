@@ -70,6 +70,15 @@ function addGift() {
       </div>
       <p class="helper">好感度 10 级自动跳过，每人每天最多 3 份。优先送喜爱的普通礼物，没有可用礼物时停止并说明原因。</p>
     </template>
+    <template v-else-if="kind==='bagel'">
+      <p class="helper">发帖始终保留。互动默认只做点赞和收藏，关注与评论会增加运行时间，可按需打开。</p>
+      <div class="bagel-options">
+        <NCheckbox v-model:checked="model.bagel.like">点赞</NCheckbox>
+        <NCheckbox v-model:checked="model.bagel.favorite">收藏</NCheckbox>
+        <NCheckbox v-model:checked="model.bagel.follow">关注</NCheckbox>
+        <NCheckbox v-model:checked="model.bagel.comment">评论</NCheckbox>
+      </div>
+    </template>
     <label v-else-if="kind==='coffee'">领取等待上限（秒）<NInputNumber v-model:value="model.coffee_wait_seconds" :min="8" :max="180"/></label>
     <AuctionSettings v-else-if="kind==='auction'" v-model="model.auction"/>
     <template v-else-if="kind==='city_vitality'">
@@ -145,6 +154,7 @@ function addGift() {
 </template>
 <style scoped>
 .gift-heading{display:flex;gap:12px;align-items:center;margin-bottom:16px;flex-wrap:wrap}
+.bagel-options{display:flex;gap:18px;flex-wrap:wrap;padding:14px 16px;border:1px solid var(--border);border-radius:10px;background:var(--surface-muted)}
 .gift-heading span{color:var(--muted);font-size:12px}
 .gift-heading .n-button{margin-left:auto}
 .gift-fill{padding:14px 16px;border:1px solid var(--border);border-radius:10px;background:var(--surface-muted)}

@@ -304,13 +304,16 @@ async def _wait_state(sampler, timeout=0.6) -> RallyHudState | None:
 async def _read_auto_spike_toast(game) -> str:
     if not hasattr(game, "texts"):
         return ""
-    hits = await game.texts((0.20, 0.44, 0.60, 0.22), fresh=True)
+    # The game can place this toast over either the center court or the right
+    # control legend.  The old narrow crop missed the latter on the weekly
+    # court, leaving a valid toggle looking unconfirmed.
+    hits = await game.texts((0.05, 0.28, 0.90, 0.47), fresh=True)
     return " ".join(hit.text.strip() for hit in hits if hit.text.strip())
 
 
-async def _poll_auto_spike_toast(game, expect_words=("关闭", "打开", "开启"), attempts=5) -> str:
+async def _poll_auto_spike_toast(game, expect_words=("关闭", "打开", "开启"), attempts=8) -> str:
     for _ in range(attempts):
-        await asyncio.sleep(0.20)
+        await asyncio.sleep(0.16)
         toast = await _read_auto_spike_toast(game)
         if "自动扣球" in toast and any(word in toast for word in expect_words):
             return toast
@@ -327,7 +330,7 @@ async def _ensure_auto_spike_off(game) -> bool:
         return True
     if "打开" in toast or "开启" in toast:
         await hit_key(game, "r")
-        confirm = await _poll_auto_spike_toast(game, expect_words=("关闭",), attempts=6)
+        confirm = await _poll_auto_spike_toast(game, expect_words=("关闭",), attempts=8)
         if confirm:
             game.ctx.log(f"排球设置：再次按 R 提示「{confirm}」")
         return "关闭" in confirm

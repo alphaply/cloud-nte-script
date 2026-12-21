@@ -385,8 +385,14 @@ async def photo_posts(game, journal):
     return reason
 
 
-async def bagel(game):
+async def bagel(game, config=None):
     from cloud_nte.game.modules.bagel.bagel_social import browse
+
+    action_names = ("like", "favorite", "follow", "comment")
+    actions = tuple(
+        kind for kind in action_names
+        if getattr(config, kind, kind in {"like", "favorite"})
+    )
 
     def remember(journal):
         result = journal.result("partial", "当前已保存的呗果进度")
@@ -399,7 +405,7 @@ async def bagel(game):
             }
         ]
 
-    journal = BagelJournal(game.ctx, remember)
+    journal = BagelJournal(game.ctx, remember, actions=actions)
     if journal.complete:
         return journal.result("skipped", "今天的呗果日常已完成")
     remember(journal)

@@ -73,6 +73,7 @@ MODULE_FIELDS = {
     "city_vitality": {"city"},
     "witch": {"witch"},
     "volleyball": {"volleyball"},
+    "bagel": {"bagel"},
     "heist": {"heist"},
     "overworld": {"overworld"},
     "overworld_v2": {"overworld_v2"},

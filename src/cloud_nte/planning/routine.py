@@ -141,6 +141,15 @@ class CityConfig(StrictModel):
     prefer_fast_team: bool = True
 
 
+class BagelConfig(StrictModel):
+    """呗果互动开关，默认只做耗时较低的点赞和收藏。"""
+
+    like: bool = True
+    favorite: bool = True
+    follow: bool = False
+    comment: bool = False
+
+
 class VolleyballConfig(StrictModel):
     mode: Literal["challenge", "experience", "weekly"] = "weekly"
     limit: Literal["matches", "minutes"] = "matches"
@@ -202,6 +211,7 @@ class RoutineConfig(StaminaConfig):
     auction: AuctionConfig = Field(default_factory=AuctionConfig)
     volleyball: VolleyballConfig = Field(default_factory=VolleyballConfig)
     city: CityConfig = Field(default_factory=CityConfig)
+    bagel: BagelConfig = Field(default_factory=BagelConfig)
     witch: WitchConfig = Field(default_factory=WitchConfig)
     heist: HeistConfig = Field(default_factory=HeistConfig)
     overworld: OverworldConfig = Field(default_factory=OverworldConfig)

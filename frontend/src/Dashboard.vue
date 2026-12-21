@@ -652,10 +652,12 @@ onBeforeUnmount(() => {
 <style scoped>
 .parallel-runs{margin-bottom:20px}.parallel-run{display:flex;align-items:center;gap:18px;padding:14px 0;border-bottom:1px solid var(--border)}.parallel-run>div{flex:1}.parallel-run p{font-size:12px;color:var(--muted);margin-top:4px}.parallel-run>span{font-size:12px;color:var(--text-secondary)}.heading-actions{display:flex;align-items:center;gap:10px;flex-wrap:wrap}
 .tools{margin-top:20px}.tools summary{cursor:pointer;color:var(--text-secondary)}
-.section-nav,.status-strip{display:flex;gap:10px;flex-wrap:wrap;margin-bottom:18px}
+.section-nav{display:flex;flex-direction:row;align-items:center;gap:10px;flex-wrap:wrap;margin-bottom:18px;padding:5px;background:var(--surface-muted);border:1px solid var(--border);border-radius:14px;width:max-content;max-width:100%}
+.section-nav .n-button{min-width:112px}
+.status-strip{display:flex;gap:10px;flex-wrap:wrap;margin-bottom:18px}
 .status-strip{padding:16px 20px;background:var(--surface);border:1px solid var(--border);border-radius:14px;align-items:center;justify-content:space-between;color:var(--text-secondary);font-size:13px}
 .status-strip b{font-size:18px;color:var(--text);margin-left:6px}
 .parallel-run{flex-wrap:wrap;overflow-wrap:anywhere}
 .parallel-run>div{min-width:min(220px,100%)}
-@media(max-width:600px){.status-strip{display:grid;grid-template-columns:1fr 1fr;padding:12px}.status-strip span{display:grid}.status-strip b{margin:0}.parallel-run>div{min-width:100%}.section-nav{gap:5px}}
+@media(max-width:600px){.status-strip{display:grid;grid-template-columns:1fr 1fr;padding:12px}.status-strip span{display:grid}.status-strip b{margin:0}.parallel-run>div{min-width:100%}.section-nav{gap:5px;width:100%;overflow-x:auto;flex-wrap:nowrap}.section-nav .n-button{min-width:0;flex:1;white-space:nowrap}}
 </style>

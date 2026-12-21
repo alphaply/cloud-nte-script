@@ -273,7 +273,7 @@ async function estimate(){
           <b>可选 · 加入每天的安排</b>
           <NCheckboxGroup v-model:value="extras">
             <NCheckbox value="gifts">羁遇赠礼（优先指定角色，满级跳过）</NCheckbox>
-            <NCheckbox value="bagel">呗果日常（包含发帖与互动）</NCheckbox>
+            <NCheckbox value="bagel">呗果日常（发帖、点赞与收藏）</NCheckbox>
             <NCheckbox value="overworld_v2">锄大地 v2（警车版）</NCheckbox>
           </NCheckboxGroup>
         </div>

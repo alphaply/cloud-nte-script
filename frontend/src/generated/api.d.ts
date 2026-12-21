@@ -1399,7 +1399,7 @@ export interface components {
             /** Protect Red Min */
             protect_red_min?: number | null;
             /** Auto Sell Low Red */
-            auto_sell_low_red?: boolean;
+            auto_sell_low_red?: boolean | null;
             /** Bid Aggressiveness */
             bid_aggressiveness?: ("standard" | "aggressive") | null;
             /**
@@ -1485,6 +1485,32 @@ export interface components {
             auth_required: boolean;
             /** Account Id */
             account_id?: string | null;
+        };
+        /**
+         * BagelConfig
+         * @description 呗果互动开关，默认只做耗时较低的点赞和收藏。
+         */
+        BagelConfig: {
+            /**
+             * Like
+             * @default true
+             */
+            like: boolean;
+            /**
+             * Favorite
+             * @default true
+             */
+            favorite: boolean;
+            /**
+             * Follow
+             * @default false
+             */
+            follow: boolean;
+            /**
+             * Comment
+             * @default false
+             */
+            comment: boolean;
         };
         /** Body_auction_storage_cleared_api_v1_accounts__account_id__auction_analysis_storage_cleared_post */
         Body_auction_storage_cleared_api_v1_accounts__account_id__auction_analysis_storage_cleared_post: {
@@ -2601,6 +2627,7 @@ export interface components {
             auction?: components["schemas"]["AuctionConfig"];
             volleyball?: components["schemas"]["VolleyballConfig"];
             city?: components["schemas"]["CityConfig"];
+            bagel?: components["schemas"]["BagelConfig"];
             witch?: components["schemas"]["WitchConfig"];
             heist?: components["schemas"]["HeistConfig"];
             overworld?: components["schemas"]["OverworldConfig"];
