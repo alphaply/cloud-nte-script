@@ -108,7 +108,7 @@ button:focus-visible {
 }
 
 .brand-mark {
-  width: 34px;
+  flex: 0 0 36px;
   height: 36px;
   background: var(--accent);
   color: #ffffff;
@@ -149,12 +149,13 @@ button:focus-visible {
   transition: background-color 0.14s ease, color 0.14s ease;
 }
 
-.sidebar nav button > span {
-  font-size: 16px;
-  line-height: 16px;
-  width: 20px;
-  text-align: center;
-  opacity: 0.85;
+.sidebar nav button > svg {
+  flex: none;
+  opacity: 0.88;
+}
+
+.sidebar nav button.selected > svg {
+  opacity: 1;
 }
 
 .sidebar nav button:hover {
@@ -895,10 +896,6 @@ footer {
     font-size: 14px;
     padding: 8px 10px;
     white-space: nowrap;
-  }
-
-  .sidebar nav button > span {
-    display: none;
   }
 
   main {

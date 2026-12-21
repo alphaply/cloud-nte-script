@@ -1,5 +1,8 @@
 <script setup lang="ts">
 import { computed, defineAsyncComponent, onBeforeUnmount, onMounted, ref, watch } from 'vue'
+import {
+  CalendarDays, CalendarRange, ChartColumn, Clock3, History, LayoutDashboard, ListOrdered, Settings,
+} from 'lucide-vue-next'
 import { NAlert, NButton, NEmpty, NForm, NFormItem, NInput, NModal, NSelect, NSwitch, NTag, useMessage, useDialog } from 'naive-ui'
 import { api, bootstrapShare, shareId, defaults, statusLabels, timeLabel, type Account, type AuthStatus, type Run, type RunPage, type RunSummary, type Schedule, type Task, type QueueStats } from './api'
 import ReadOnlyPreview from './ReadOnlyPreview.vue'
@@ -63,16 +66,28 @@ let detailRequest = 0
 let refreshRequest = 0
 let refreshing = false
 const lastRead: UpdatedAt = {}
-const navGroups = [{name:'工作空间',items:[
-  {id:'workspace',label:'工作台',icon:'◎'},
-  {id:'plans',label:'执行计划',icon:'☷'},
-  {id:'records',label:'运行与统计',icon:'▤'},
-  ...(!shareId?[{id:'system',label:'系统设置',icon:'⚙'}]:[]),
-]}]
+const navGroups = [{ name: '工作空间', items: [
+  { id: 'workspace', label: '工作台', icon: LayoutDashboard },
+  { id: 'plans', label: '执行计划', icon: CalendarRange },
+  { id: 'records', label: '运行与统计', icon: ChartColumn },
+  ...(!shareId ? [{ id: 'system', label: '系统设置', icon: Settings }] : []),
+] }]
 const area=computed(()=>tab.value==='run_detail'?'records':paths[tab.value]?.split('/')[0])
 const title=computed(()=>tab.value==='run_detail'?'执行详情':navGroups[0].items.find(t=>t.id===area.value)?.label)
-const sections=computed(()=>area.value==='plans'?[['routine','每周排班'],['schedules','定时总览']]:
-  area.value==='records' && tab.value!=='run_detail'?[['runs','任务记录'],['activity','执行统计'],['queue','排队监测']]:[])
+const planSections = [
+  { id: 'routine', label: '每周排班', icon: CalendarDays },
+  { id: 'schedules', label: '定时总览', icon: Clock3 },
+]
+const recordSections = [
+  { id: 'runs', label: '任务记录', icon: History },
+  { id: 'activity', label: '执行统计', icon: ChartColumn },
+  { id: 'queue', label: '排队监测', icon: ListOrdered },
+]
+const sections = computed(() => {
+  if (area.value === 'plans') return planSections
+  if (area.value === 'records' && tab.value !== 'run_detail') return recordSections
+  return []
+})
 const visibleSchedules = computed(() => [...schedules.value].sort((a, b) => (a.next_run_at ?? Infinity) - (b.next_run_at ?? Infinity)))
 const activeRuns = computed(() => runs.value.filter(r => r.status === 'running'))
 const active = computed(() => activeRuns.value[0])
@@ -383,7 +398,8 @@ onBeforeUnmount(() => {
         <div v-for="group in navGroups" :key="group.name" class="nav-group">
           <div class="nav-label">{{ group.name }}</div>
           <button v-for="item in group.items" :key="item.id" :class="{ selected: area === item.id }" :aria-current="area === item.id ? 'page' : undefined" @click="chooseTab(panelFor(item.id)!)">
-            <span aria-hidden="true">{{ item.icon }}</span>{{ item.label }}<i v-if="item.id === 'records' && waiting.length">{{ waiting.length }}</i>
+            <component :is="item.icon" :size="18" :stroke-width="1.8" aria-hidden="true"/>
+            {{ item.label }}<i v-if="item.id === 'records' && waiting.length">{{ waiting.length }}</i>
           </button>
         </div>
       </nav>
@@ -404,16 +420,21 @@ onBeforeUnmount(() => {
         </div>
       </header>
       <div class="page-content">
-        <div v-if="tab !== 'run_detail'" class="page-heading">
-          <div>
-            <h1>{{ title }}</h1>
-          </div>
+        <div v-if="tab !== 'run_detail'" class="page-heading" :class="{ 'has-views': sections.length }">
+          <h1>{{ title }}</h1>
+          <nav v-if="sections.length" class="view-switcher" :aria-label="title + '视图'">
+            <button
+              v-for="view in sections" :key="view.id" type="button"
+              :aria-current="tab === view.id ? 'page' : undefined"
+              @click="chooseTab(view.id)"
+            >
+              <component :is="view.icon" :size="16" aria-hidden="true"/>
+              {{ view.label }}
+            </button>
+          </nav>
           <NButton v-if="tab==='accounts' && !shareId" type="primary" :disabled="busy" @click="editAccount()">＋ 添加账号</NButton>
           <NButton v-if="tab==='schedules'" type="primary" @click="openSchedule()">＋ 添加计划</NButton>
         </div>
-        <nav v-if="sections.length" class="section-nav">
-          <NButton v-for="[key,label] in sections" :key="key" :type="tab===key?'primary':'default'" :secondary="tab!==key" @click="chooseTab(key)">{{ label }}</NButton>
-        </nav>
 
         <NAlert v-if="diagnostics && !diagnostics.browser_installed" type="warning" style="margin-bottom:16px">浏览器运行时尚未就绪，请先完成运行时安装再启动登录。</NAlert>
         <NAlert v-if="queueStats?.current && tab!=='accounts'" type="info" style="margin-bottom:16px">
@@ -650,6 +671,88 @@ onBeforeUnmount(() => {
 </template>
 
 <style scoped>
+.page-heading.has-views {
+  display: grid;
+  grid-template-columns: max-content minmax(0, 1fr) max-content;
+  align-items: center;
+  gap: 20px;
+  margin-bottom: 20px;
+}
+.has-views h1 {
+  margin: 0;
+  line-height: 1.3;
+}
+.view-switcher {
+  justify-self: start;
+  display: grid;
+  grid-auto-flow: column;
+  grid-auto-columns: minmax(0, 1fr);
+  width: max-content;
+  max-width: 100%;
+  padding: 4px;
+  gap: 4px;
+  border-radius: 12px;
+  background: var(--border);
+  background: color-mix(in srgb, var(--border) 68%, var(--surface-muted));
+}
+.view-switcher button {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 7px;
+  padding: 0 16px;
+  min-width: 0;
+  min-height: 36px;
+  border: 0;
+  border-radius: 8px;
+  background: transparent;
+  color: var(--text-secondary);
+  font-size: 14px;
+  font-weight: 500;
+  line-height: 1.4;
+  white-space: nowrap;
+}
+.view-switcher button:hover {
+  background: var(--surface-muted);
+  color: var(--text);
+}
+.view-switcher button[aria-current] {
+  color: white;
+  color: light-dark(var(--accent), white);
+  font-weight: 600;
+  background: var(--accent);
+  background: light-dark(var(--surface), var(--accent));
+  box-shadow: 0 1px 3px rgb(15 23 42 / 14%), 0 1px 1px rgb(15 23 42 / 6%);
+}
+.view-switcher button:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 1px;
+}
+@media (min-width: 721px) and (max-width: 820px) {
+  .page-heading.has-views { gap: 12px; }
+  .view-switcher button { padding: 0 8px; }
+}
+@media (max-width: 600px) {
+  .page-heading.has-views {
+    grid-template-columns: 1fr auto;
+    grid-template-rows: minmax(34px, auto) auto;
+    gap: 12px;
+    margin-bottom: 14px;
+  }
+  .has-views h1 { font-size: 22px; }
+  .view-switcher {
+    grid-area: 2 / 1 / 3 / -1;
+    width: 100%;
+  }
+  .view-switcher button {
+    padding: 0 4px;
+    gap: 5px;
+    min-height: 40px;
+  }
+}
+@media (max-width: 359px) {
+  .view-switcher svg { display: none; }
+}
 .parallel-runs{margin-bottom:20px}.parallel-run{display:flex;align-items:center;gap:18px;padding:14px 0;border-bottom:1px solid var(--border)}.parallel-run>div{flex:1}.parallel-run p{font-size:12px;color:var(--muted);margin-top:4px}.parallel-run>span{font-size:12px;color:var(--text-secondary)}.heading-actions{display:flex;align-items:center;gap:10px;flex-wrap:wrap}
 .tools{margin-top:20px}.tools summary{cursor:pointer;color:var(--text-secondary)}
 .section-nav{display:flex;flex-direction:row;align-items:center;gap:10px;flex-wrap:wrap;margin-bottom:18px;padding:5px;background:var(--surface-muted);border:1px solid var(--border);border-radius:14px;width:max-content;max-width:100%}
