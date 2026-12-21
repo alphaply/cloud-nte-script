@@ -172,7 +172,7 @@ async def overview_entry(game):
                 raise
             if not await game.find("赋能总览", (0.86, 0.14, 0.12, 0.06)):
                 raise
-        game.ctx.log("挑战按钮仍置灰且未离开赋能总览，改从电视柜进入")
+        game.ctx.log("赋能总览中的玛门挑战按钮置灰，保持在总览并跳过本周挑战")
         return False
     game.ctx.log("已从赋能总览直接打开玛门挑战框")
     return True
