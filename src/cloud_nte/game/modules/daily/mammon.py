@@ -96,7 +96,7 @@ async def read_record(game):
     for _ in range(2):
         if not (
             await game.find("玛门", TITLE, fresh=True)
-            and await game.find("本期最高夺金记录", RECORD)
+            and await game.find(["本期最高夺金记录", "本周最高夺金记录"], RECORD, fresh=True, contains=True)
             and await game.find("开始挑战", START)
         ):
             raise TaskError("mammon_panel_unknown", "未确认玛门挑战框和本期最高夺金记录")
@@ -141,39 +141,150 @@ async def overview_button(game):
     return None
 
 
+async def _select_neutral_furniture(game):
+    """Keep the list on a non-Mammon tile before opening its challenge dialog.
+
+    Selecting Mammon changes the row button to a dim selected-state pill. The
+    game still displays the word "挑战", but that selected-state control does
+    not open the challenge dialog on the cloud client. The normal furniture
+    tile is only a display reset and does not change any reward state.
+    """
+    await _tap_furniture_tile(game, 0.068, 0.356, settle=1.5)
+    game.ctx.log("已点击左侧咕咕警报卡片，保持玛门挑战按钮可交互")
+
+
+async def _tap_furniture_tile(game, x, y, *, settle=1.5):
+    """Click a left furniture card without refocusing the cloud video."""
+    bounds = await game.browser.page.locator("#gameVideo video").bounding_box()
+    if not bounds:
+        raise TaskError("no_video", "游戏画面不可见，已停止输入")
+    px = bounds["x"] + x * bounds["width"]
+    py = bounds["y"] + y * bounds["height"]
+    await game.browser.page.mouse.move(px, py)
+    await asyncio.sleep(0.10)
+    await game.browser.page.mouse.click(px, py, delay=80, button="left")
+    game.current = None
+    await asyncio.sleep(settle)
+
+
+async def _refresh_mammon_selection(game):
+    """Toggle Mammon and a neutral card until the challenge pill refreshes.
+
+    After reopening the overview, the cloud client can keep the previous
+    selection state in the right-hand list.  In that state the Mammon pill is
+    rendered gray and ignores clicks.  Selecting Mammon and then an ordinary
+    activated furniture card forces the client to rebuild the row, after which
+    the same challenge control is rendered yellow and accepts the click.
+    """
+    button = None
+    for cycle in range(1, 4):
+        await _tap_furniture_tile(game, 0.242, 0.356, settle=1.8)
+        game.ctx.log(f"玛门家具切换第 {cycle} 轮：已点击左侧玛门卡片")
+        button = await overview_button(game)
+        if button and not button[1]:
+            return button
+        await _tap_furniture_tile(game, 0.068, 0.356, settle=2.0)
+        game.ctx.log(f"玛门家具切换第 {cycle} 轮：已点击左侧咕咕警报卡片")
+        button = await overview_button(game)
+        game.ctx.log(
+            f"玛门家具切换第 {cycle} 轮：切回咕咕警报后按钮为"
+            f"{'灰态' if button and button[1] else '黄色或未读'}"
+        )
+        if button and not button[1]:
+            return button
+    return button
+
+
+async def _tap_challenge(game, x, y):
+    """Send the same short browser click as the diagnostic console.
+
+    Focusing the video immediately before this particular overlay click can
+    consume the first cloud-side pointer event. The page is already focused by
+    the preceding OCR read, so move, settle briefly, and click directly.
+    """
+    bounds = await game.browser.page.locator("#gameVideo video").bounding_box()
+    if not bounds:
+        raise TaskError("no_video", "游戏画面不可见，已停止输入")
+    px = bounds["x"] + x * bounds["width"]
+    py = bounds["y"] + y * bounds["height"]
+    await game.browser.page.mouse.move(px, py)
+    await asyncio.sleep(0.10)
+    await game.browser.page.mouse.click(px, py, delay=80, button="left")
+    game.current = None
+    await asyncio.sleep(0.40)
+
+
+async def _locate_overview_button(game):
+    """Read the visible Mammon row after a left-card selection."""
+    return await overview_button(game)
+
+
 async def overview_entry(game):
     button = await overview_button(game)
     if not button:
-        tile = await game.find("玛门", (0.01, 0.16, 0.28, 0.68), fresh=True, score=0.85)
-        if tile:
-            await game.tap(tile.x, tile.y - 0.075)
-            await game.click_text("赋能总览", (0.86, 0.14, 0.12, 0.06), timeout=4)
-            button = await overview_button(game)
-    # The list may open at the bottom and ignore wheel events in the cloud client.
-    for _ in range(2):
-        if button or not await game.find("一键领取", (0.75, 0.88, 0.22, 0.10)):
-            break
-        await game.drag((0.83, 0.32), (0.83, 0.83))
+        await _tap_furniture_tile(game, 0.242, 0.356, settle=1.8)
         button = await overview_button(game)
+    await _select_neutral_furniture(game)
+    # The previous lookup may have described the selected Mammon row. Read the
+    # row again after resetting the left tile so its current button state and
+    # y-coordinate drive the click.
+    button = await overview_button(game)
+    # A freshly reopened overview can expose a gray selected-state pill.  It
+    # is not a reliable disabled signal.  Toggle the left cards once, then
+    # locate the row again because selecting a card resets the list scroll.
+    # Always perform the explicit left-card toggle.  The right-hand row can be
+    # outside the visible list after reopening, so a missing OCR hit cannot
+    # skip the refresh cycle.
+    button = await _refresh_mammon_selection(game)
     if not button:
         raise TaskError("mammon_entry_missing", "未定位赋能总览中玛门的挑战按钮")
-    y, dim = button
+    y, _dim = button
     await game.capture_evidence("mammon_overview", fresh=False)
-    await game.tap(0.937, y)
-    try:
-        await game.wait_text("玛门", TITLE, timeout=6)
-    except TaskError as error:
-        if error.code != "game_page_not_recognized" or not dim:
-            raise
-        # Never treat a failed transition or an unreadable panel as permission to retry.
-        for _ in range(2):
-            current = await overview_button(game)
-            if not current or not current[1] or abs(current[0] - y) > 0.01:
+    # The challenge label remains clickable when its pill is rendered gray.
+    # Prefer the OCR hit over a fixed x coordinate so the click lands on the
+    # text control at every client scale.
+    challenge_hit = await game.find(
+        "挑战",
+        (0.84, max(0, y - 0.07), 0.16, 0.14),
+        fresh=True,
+        contains=True,
+    )
+    game.ctx.log(
+        f"玛门挑战按钮点击：OCR={'已定位' if challenge_hit else '未定位'}，"
+        f"坐标 {challenge_hit.x if challenge_hit else 0.937:.3f},"
+        f"{challenge_hit.y if challenge_hit else y:.3f}"
+    )
+    points = [(challenge_hit.x, challenge_hit.y)] if challenge_hit else []
+    points.extend(((0.937, y), (0.937, min(1, y + 0.018)), (0.937, max(0, y - 0.018))))
+    opened = False
+    for index, (x, point_y) in enumerate(points):
+        # Match the diagnostic console's short click. A long hover/press can
+        # leave the cloud-side pill in its dim hover state without opening the
+        # dialog even though the same coordinate works with a short click.
+        await _tap_challenge(game, x, point_y)
+        try:
+            await game.wait_text("玛门", TITLE, timeout=18)
+        except TaskError as error:
+            if error.code != "game_page_not_recognized":
                 raise
-            if not await game.find("赋能总览", (0.86, 0.14, 0.12, 0.06)):
-                raise
-        game.ctx.log("赋能总览中的玛门挑战按钮置灰，保持在总览并跳过本周挑战")
-        return False
+            try:
+                # The challenge row can remain gray while still accepting the
+                # click. The popup record is the only source of truth.
+                await game.wait_text(
+                    ["本期最高夺金记录", "本周最高夺金记录"],
+                    RECORD,
+                    timeout=12,
+                    contains=True,
+                )
+            except TaskError:
+                if index == len(points) - 1:
+                    raise
+                game.ctx.log(f"玛门挑战点击后仍在总览，尝试第 {index + 2} 个按钮落点")
+                continue
+        opened = True
+        break
+    if not opened:
+        raise TaskError("mammon_panel_unknown", "点击玛门挑战后未打开挑战弹窗")
     game.ctx.log("已从赋能总览直接打开玛门挑战框")
     return True
 
@@ -214,9 +325,14 @@ async def challenge(game, config):
     await game.click_text("开始挑战", START, timeout=3)
     game.ctx.log("已提交一次玛门挑战，等待贪世宝库")
     arena = (0.017, 0.18, 0.19, 0.21)
+    # The two record labels animate independently when the arena opens.  The
+    # current-record label is enough to prove that the challenge panel has
+    # transitioned into the arena.  The weekly label can be missed by OCR on
+    # the first burst frame even though it is visibly present, so do not turn a
+    # successful challenge into a failure on that transient read.
     await game.wait_text("本次夺金记录", arena, timeout=45)
-    if not await game.find("本期最高夺金记录", arena):
-        raise TaskError("mammon_arena_unknown", "未同时识别两项夺金记录，未继续移动")
+    if not await game.find(["本期最高夺金记录", "本周最高夺金记录"], arena, contains=True):
+        game.ctx.log("已进入贪世宝库，最高夺金记录标签暂未被 OCR 复核，继续确认玛门战斗")
     await game.capture_evidence("mammon_spawn", fresh=False)
     await game.browser.input.hold("w", 2.35)
     return await fight_vault(game, config)
@@ -279,16 +395,9 @@ async def collect(game):
 async def weekly_vault(game, config, house):
     if house != "维纳公寓":
         return {"reason": f"{house} 暂无已验证的玛门室内路线"}
-    direct = await overview_entry(game)
-    if not direct:
-        # The overview row is the authoritative entry.  A dim challenge
-        # button means the weekly record cannot be challenged, so do not walk
-        # to the TV interaction as a fallback and risk leaving the furniture
-        # panel in an unexpected state.
-        return {
-            "previous": None,
-            "reason": "赋能总览中的玛门挑战按钮不可用，跳过本周挑战",
-        }
+    # collect_daily leaves the furniture overview open.  Switch the fixed
+    # left-side cards directly instead of closing and reopening the overlay.
+    await overview_entry(game)
     previous = await panel_record(game)
     if previous:
         await game.click_text("取消", CANCEL, timeout=5)

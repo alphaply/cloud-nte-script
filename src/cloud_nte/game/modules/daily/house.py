@@ -95,7 +95,10 @@ async def furniture_icons(game):
     toolbar = (0.38, 0.01, 0.22, 0.10)
     icons = await game.markers("house_furniture", toolbar, fresh=True)
     frame = getattr(game, "current", None)
-    if icons or frame is None:
+    # Prefer the dedicated couch template whenever a frame is available.  The
+    # generic marker detector can return a single false match when the room
+    # toolbar is bright, which sends Alt-click to the wrong icon.
+    if frame is None:
         return icons
 
     # The translucent toolbar changes brightness with the room. The generic
@@ -113,21 +116,22 @@ async def furniture_icons(game):
         return []
     scores = cv2.matchTemplate(roi, template, cv2.TM_CCOEFF_NORMED)
     _, score, _, (px, py) = cv2.minMaxLoc(scores)
-    if score < 0.93:
-        return []
-    scores[max(0, py - h // 2) : py + h // 2 + 1, max(0, px - w // 2) : px + w // 2 + 1] = -1
-    if cv2.minMaxLoc(scores)[1] >= 0.88:
-        return []
-    return [
-        TextHit(
-            "house_furniture",
-            score,
-            (x + px + w / 2) / frame.width,
-            (y + py + h / 2) / frame.height,
-            w / frame.width,
-            h / frame.height,
-        )
-    ]
+    if score >= 0.93:
+        scores[max(0, py - h // 2) : py + h // 2 + 1, max(0, px - w // 2) : px + w // 2 + 1] = -1
+        if cv2.minMaxLoc(scores)[1] < 0.88:
+            return [
+                TextHit(
+                    "house_furniture",
+                    score,
+                    (x + px + w / 2) / frame.width,
+                    (y + py + h / 2) / frame.height,
+                    w / frame.width,
+                    h / frame.height,
+                )
+            ]
+    if len(icons) == 1:
+        return icons
+    return []
 
 
 async def open_furniture(game, config=None):
@@ -140,7 +144,7 @@ async def open_furniture(game, config=None):
         if len(icons) == 1:
             break
         if time.monotonic() >= deadline:
-            raise TaskError("furniture_entry_unconfirmed", "未确认房屋内的异象家具入口")
+            break
         await asyncio.sleep(0.4)
 
     if config and location["house"] == "维纳公寓":
@@ -148,22 +152,46 @@ async def open_furniture(game, config=None):
         from cloud_nte.game.combat.automatic_combat import prepare
 
         await prepare(game, config, force=True)
-    for attempt in range(2):
+    from cloud_nte.game.common.visual import TextHit
+
+    # The apartment toolbar is fixed across the verified route. If OCR or
+    # template matching misses the couch icon, use that known coordinate for a
+    # bounded retry instead of abandoning the task in a safe room.
+    fallback = TextHit("house_furniture", 1.0, 0.465, 0.06, 0.03, 0.05)
+    targets = [icons[0]] if len(icons) == 1 else []
+    targets.append(fallback)
+    for attempt, target in enumerate(targets, 1):
+        game.ctx.log(f"尝试打开异象家具入口（第 {attempt} 次，坐标 {target.x:.3f},{target.y:.3f}）")
         await game.browser.input.key_down("Alt")
         try:
             await asyncio.sleep(0.2)
-            await game.tap(icons[0].x, icons[0].y)
+            bounds = await game.browser.page.locator("#gameVideo video").bounding_box()
+            if not bounds:
+                raise TaskError("no_video", "游戏画面不可见，已停止输入")
+            px = bounds["x"] + target.x * bounds["width"]
+            py = bounds["y"] + target.y * bounds["height"]
+            await game.browser.page.mouse.move(px, py)
+            await asyncio.sleep(0.10)
+            await game.browser.page.mouse.click(px, py, delay=80, button="left")
+            game.current = None
+            await asyncio.sleep(0.8)
         finally:
             await game.browser.input.key_up("Alt")
         try:
-            await game.wait_text("异象家具", (0, 0, 0.22, 0.1))
+            await game.wait_text("异象家具", (0, 0, 0.22, 0.1), timeout=6)
             return location
-        except TaskError as error:
-            if attempt or error.code != "game_page_not_recognized":
+        except Exception as error:
+            code = getattr(error, "code", type(error).__name__)
+            if code in {
+                "no_video",
+                "browser_page_crashed",
+                "browser_disconnected",
+                "video_stalled",
+                "provider_network_error",
+            }:
                 raise
-            icons = await furniture_icons(game)
-            if len(icons) != 1:
-                raise
+            game.ctx.log(f"异象家具入口第 {attempt} 次未打开（{code}），继续固定坐标重试")
+    raise TaskError("furniture_entry_unconfirmed", "未确认房屋内的异象家具入口")
 
 
 async def collect_daily(game, location):
