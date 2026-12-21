@@ -7,7 +7,6 @@ from dataclasses import dataclass
 from functools import lru_cache
 from pathlib import Path
 from statistics import median
-from types import SimpleNamespace
 
 import cv2
 import numpy as np
@@ -26,7 +25,7 @@ from cloud_nte.game.modules.bagel.bagel import (
     read_lines,
     stop,
 )
-from cloud_nte.game.modules.bagel.bagel_progress import SOCIAL_ACTIONS
+from cloud_nte.game.modules.bagel.bagel_progress import ACTION_LABELS, SOCIAL_ACTIONS
 
 _RE_PATTERN_SPAM = re.compile(r"(^[a-z\s]+$|^[0-9\s]+$|^[\W_]+$)", re.IGNORECASE)
 _RE_SPAM_CLEANER = re.compile(r"[\d\s\=\÷\+\*\/\\|\[\]\{\}\(\)\<\>\?¿¡§¶†‡■□▲△▼▽◆◇○●•★☆\-]")
@@ -242,28 +241,46 @@ def heart_state(pixels):
     return None
 
 
-# The favorite star sits beside the heart in the post action row.  Unlike the
-# heart, it is rendered as a text-labelled control on some client scales, so
-# prefer OCR for both state and click confirmation.
-FAVORITE_LABEL = (0.54, 0.79, 0.16, 0.13)
-FAVORITE_BUTTON = (0.574, 0.849)
+# The action row is anchored to the picture. The number beside the star
+# changes with the post and does not indicate the current user's selection.
+FAVORITE_BUTTON = (1159 / 1920, 917 / 1080)
+
+
+def star_state(pixels):
+    area = crop(pixels, (1139 / 1920, 897 / 1080, 40 / 1920, 40 / 1080))
+    icon = cv2.resize(area, (40, 40))
+    star = np.zeros((40, 40), np.uint8)
+    points = np.array([
+        [20, 5], [25, 14], [35, 17], [28, 24], [29, 34],
+        [20, 30], [10, 34], [12, 24], [4, 17], [15, 14],
+    ], dtype=np.int32)
+    cv2.fillPoly(star, [points], 1)
+    white = cv2.inRange(icon, (165, 165, 165), (255, 255, 255))
+    hsv = cv2.cvtColor(icon, cv2.COLOR_BGR2HSV)
+    gold = cv2.inRange(hsv, (12, 65, 160), (39, 255, 255))
+    pink = cv2.inRange(hsv, (155, 65, 160), (179, 255, 255))
+    for mask in (white | gold | pink, white):
+        closed = cv2.morphologyEx(mask, cv2.MORPH_CLOSE, np.ones((3, 3), np.uint8))
+        contours, _ = cv2.findContours(closed, cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_SIMPLE)
+        shape = np.zeros_like(star)
+        cv2.drawContours(shape, contours, -1, 1, -1)
+        # Compare the silhouette before using the centre to distinguish an
+        # outline from a filled star. Unknown frames must never toggle a star.
+        # A half-size frame can round both crop edges by a reference pixel.
+        padded = cv2.copyMakeBorder(shape, 1, 1, 1, 1, cv2.BORDER_CONSTANT)
+        overlap = cv2.matchTemplate(padded, star, cv2.TM_CCORR).max()
+        if overlap / (shape.sum() + star.sum() - overlap) < .73:
+            continue
+        centre = np.mean(mask[16:24, 16:24] > 0)
+        if centre >= .85:
+            return "already"
+        if centre < .12 and np.mean(white[star != 0] > 0) > .24:
+            return "available"
+    return None
 
 
 async def favorite_state(game):
-    if not hasattr(game, "texts"):
-        return None
-    labels = await read_lines(game, FAVORITE_LABEL, fresh=True, min_score=0.65)
-    if any(label in {"已收藏", "取消收藏", "已保存"} for label in labels):
-        return "already"
-    if any(label in {"收藏", "保存"} for label in labels):
-        return "available"
-    # A few builds expose the action through the accessibility text finder
-    # rather than the OCR stream.
-    for label in ("已收藏", "收藏"):
-        hit = await game.find(label, FAVORITE_LABEL, fresh=True)
-        if hit:
-            return "already" if label == "已收藏" else "available"
-    return None
+    return star_state((await game.frame(fresh=True)).pixels)
 
 
 def content_bottom(pixels):
@@ -319,36 +336,33 @@ async def own_comment(game, name, text, *, fresh=True):
 
 async def interact(game, journal, number, own_name, author_name=""):
     post = journal.data["posts"].setdefault(number, {})
-    pending = journal.data["pending"]
+    if journal.data["pending"]:
+        await journal.defer_social()
+    if number in journal.data.get("unverified_social", {}):
+        # A previous submission reserves this post. Never replay a pending
+        # toggle or overwrite it with a different action after a config change.
+        if number in journal.active_intents:
+            await reconcile_social(game, journal, number, own_name)
+        return
     for kind in getattr(journal, "actions", SOCIAL_ACTIONS):
-        if kind in post or (not journal.needs_social(kind) and not (pending and pending["kind"] == kind)):
+        if kind in post or not journal.needs_social(kind):
             continue
-        recovering = pending is not None and pending["kind"] == kind
-        if pending and not recovering:
-            raise stop("此帖仍有其他待核对操作")
         if kind == "like":
             state = heart_state((await game.frame(fresh=True)).pixels)
-        else:
+        elif kind == "favorite":
             state = await favorite_state(game)
-        if recovering:
-            if state != "already":
-                raise stop("上次互动的提交结果尚未确认")
-            await journal.confirm()
-            pending = None
-            continue
+        elif kind == "follow":
+            state = await follow_state(game)
+        else:
+            state = "available"
         if state == "already":
             post[kind] = "already"
             await journal.save()
             continue
-        if state is None:
-            return
-        button = None
+        if state != "available":
+            continue
         reply = None
-        if kind == "favorite":
-            button = await game.find("收藏", FAVORITE_LABEL, fresh=True)
-            if not button:
-                button = SimpleNamespace(x=FAVORITE_BUTTON[0], y=FAVORITE_BUTTON[1])
-        elif kind == "follow":
+        if kind == "follow":
             button = await game.wait_text("关注", FOLLOW)
         elif kind == "comment":
             from cloud_nte.game.modules.bagel.bagel_corpus import pick_reply_content
@@ -360,6 +374,8 @@ async def interact(game, journal, number, own_name, author_name=""):
         await journal.begin(kind, post=number, **({"text": reply} if reply else {}))
         if kind == "like":
             await game.tap(0.533, 0.849)
+        elif kind == "favorite":
+            await game.tap(*FAVORITE_BUTTON)
         else:
             await game.tap(button.x, button.y)
         deadline = time.monotonic() + 12.
@@ -385,7 +401,7 @@ async def interact(game, journal, number, own_name, author_name=""):
             await journal.defer_social()
             await reconcile_social(game, journal, number, own_name)
             if number in journal.data["unverified_social"]:
-                action = {"like": "点赞", "favorite": "收藏", "follow": "关注", "comment": "评论"}[kind]
+                action = ACTION_LABELS[kind]
                 game.ctx.log(f"呗果帖子 {number} 的{action}已提交待核对，继续浏览")
                 return
 
@@ -485,10 +501,11 @@ async def reconcile_social(game, journal, number, own_name):
 
 async def resume_liked_post(game, journal, own_name):
     await journal.defer_social()
-    unverified = journal.data.get("unverified_social", {})
+    unverified = journal.active_intents
     wanted = set(unverified) | {
         number for number, post in journal.data["posts"].items()
-        if "confirmed" in post.values() and any(k not in post and journal.needs_social(k) for k in journal.actions)
+        if post.get("like") == "confirmed" and number not in journal.data.get("unverified_social", {})
+        and any(k not in post and journal.needs_social(k) for k in journal.actions)
     }
     if not wanted:
         return
@@ -539,42 +556,58 @@ async def browse(game, journal, own_name):
     completed = [FeedCard(label["title"], label["author"], 0, 0)
                  for number, label in labels.items()
                  if all(journal.data["posts"].get(number, {}).get(kind) in ("already", "confirmed")
-                        or (kind == "favorite" and journal.data["posts"].get(number, {}).get("follow") in ("already", "confirmed"))
                         for kind in journal.actions)]
+
+    followed_authors = {
+        label["detail_author"] for number, label in labels.items()
+        if label.get("detail_author")
+        and journal.data["posts"].get(number, {}).get("follow") in ("already", "confirmed")
+    }
+
+    def skip_card(card):
+        return (card.author in followed_authors and journal.needs_social("follow")
+                and not any(journal.needs_social(k) for k in journal.actions if k != "follow")
+                and not journal.active_intents)
 
     async def visit(item, card):
         number, author, content = item
         if number in seen:
             return False
         seen.add(number)
-        if number in journal.data.get("unverified_social", {}) and author != own_name:
-            await reconcile_social(game, journal, number, own_name)
+        if number in journal.data.get("unverified_social", {}):
+            if number in journal.active_intents and author != own_name:
+                await reconcile_social(game, journal, number, own_name)
             return journal.social_complete
         pending = journal.data["pending"]
         prior = journal.data["posts"].get(number, {})
         if (
-            any(kind not in prior for kind in journal.actions)
-            and author != own_name
+            author != own_name
             and (invites_help(content) or is_clean_post(content))
             and (not pending or pending.get("post") == number)
             and any(kind not in prior and journal.needs_social(kind) for kind in journal.actions)
         ):
             labels[number] = {"title": card.title, "author": card.author, "detail_author": author}
             await interact(game, journal, number, own_name, author_name=author)
+            if journal.data["posts"].get(number, {}).get("follow") in ("already", "confirmed"):
+                followed_authors.add(author)
         return journal.social_reserved
 
     reason = await walk_posts(game, "最新", SORT, (.165, .28, .827, .69), pages=12,
-                              visit=visit, completed=completed)
+                              visit=visit, completed=completed, skip_card=skip_card,
+                              needs_follow=lambda: journal.needs_social("follow"))
     if reason and not journal.social_complete:
-        reason += "。本次读到 %d 篇不同帖子，仍需完成点赞或收藏" % len(seen)
-    if journal.social_reserved and journal.data.get("unverified_social"):
+        remaining = "、".join(ACTION_LABELS[k] for k in journal.actions if journal.needs_social(k))
+        reason += f"。本次读到 {len(seen)} 篇不同帖子"
+        if remaining:
+            reason += f"，仍需完成{remaining}"
+    if journal.social_reserved and journal.active_intents:
         # Reopen the liked post after the server has refreshed comments.
         await game.click_text("我的", SIDEBAR)
         await game.wait_text("帖子", (0.16, 0.265, 0.105, 0.08))
         await resume_liked_post(game, journal, own_name)
         if journal.social_complete:
             return
-    if journal.data.get("unverified_social"):
+    if journal.active_intents:
         reason = "。".join(filter(None, (reason, "有已提交的互动仍待游戏画面确认，已保留当天进度")))
     if reason:
         raise stop(reason)

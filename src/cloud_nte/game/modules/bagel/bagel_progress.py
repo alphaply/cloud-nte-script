@@ -3,39 +3,31 @@
 import time
 from copy import deepcopy
 
-from cloud_nte.planning.routine import RoutineConfig
+from cloud_nte.planning.routine import BagelConfig, RoutineConfig
 from cloud_nte.runtime.browser import TaskError
 from cloud_nte.web.account_activity import game_day
 
 LIMIT = 5
-SOCIAL_ACTIONS = ("like", "favorite")
-LEGACY_SOCIAL_ACTIONS = ("like", "favorite", "follow", "comment")
+ACTION_LABELS = {"like": "点赞", "favorite": "收藏", "follow": "关注", "comment": "评论"}
 
 
-def _confirmed(value):
-    return value in {"confirmed", "already"}
+def configured_actions(config=None):
+    config = config or BagelConfig()
+    return tuple(kind for kind in ACTION_LABELS if getattr(config, kind))
 
 
-def _favorite_confirmed(post):
-    # Older journals called the second interaction "follow".  Treat an
-    # already verified legacy action as a completed favorite so upgrading the
-    # module never repeats an interaction on the same post.
-    return _confirmed(post.get("favorite")) or _confirmed(post.get("follow"))
+SOCIAL_ACTIONS = configured_actions()
 
 
 def confirmed_bagel_counts(data):
+    # A previously filled heart or star is skipped, but does not prove we
+    # submitted it today. Old follow entries never represent favorites.
     posts = data.get("posts", {}).values()
     return {
         "photos": len(data.get("photos", [])),
         "published": len(data.get("published", [])),
-        "interacted": sum(any(_confirmed(post.get(action)) for action in SOCIAL_ACTIONS)
-                           or _confirmed(post.get("follow")) for post in posts),
-        "like": sum(_confirmed(post.get("like")) for post in posts),
-        "favorite": sum(_favorite_confirmed(post) for post in posts),
-        # Keep legacy counters in reports for journals created before the
-        # favorite action was introduced.
-        "follow": sum(_confirmed(post.get("follow")) for post in posts),
-        "comment": sum(_confirmed(post.get("comment")) for post in posts),
+        "interacted": sum("confirmed" in post.values() for post in posts),
+        **{kind: sum(post.get(kind) == "confirmed" for post in posts) for kind in ACTION_LABELS},
     }
 
 
@@ -65,10 +57,19 @@ class BagelJournal:
         return confirmed_bagel_counts(self.data)
 
     @property
+    def active_intents(self):
+        return {
+            number: intent for number, intent in self.data.get("unverified_social", {}).items()
+            if intent["kind"] in self.actions
+        }
+
+    @property
     def social_complete(self):
+        pending = self.data["pending"]
+        if pending and (pending["kind"] not in ACTION_LABELS or pending["kind"] in self.actions):
+            return False
         counts = self.counts
-        return (not self.data.get("unverified_social") and self.data["pending"] is None
-                and all(counts[k] >= LIMIT for k in self.actions))
+        return not self.active_intents and all(counts[k] >= LIMIT for k in self.actions)
 
     @property
     def complete(self):
@@ -93,8 +94,7 @@ class BagelJournal:
 
         counts = self.counts
         added = {k: count - self.started[k] for k, count in counts.items()}
-        action_labels = [("like", "点赞"), ("favorite", "收藏")]
-        action_labels += [("follow", "关注"), ("comment", "评论")]
+        action_labels = ACTION_LABELS.items()
         action_text = "、".join(f"{label} {counts[key]}/5" for key, label in action_labels if key in self.actions)
         added_text = "、".join(f"{label} {added[key]}" for key, label in action_labels if key in self.actions)
         action_text = action_text or "未启用互动"
@@ -119,12 +119,7 @@ class BagelJournal:
 
     def needs_social(self, kind):
         if kind not in self.actions:
-            # Compatibility for callers recovering an old pending follow or
-            # comment.  New runs never schedule these actions.
-            if kind not in LEGACY_SOCIAL_ACTIONS:
-                return False
-            key = "like" if kind == "like" else kind
-            return self.counts.get(key, 0) < LIMIT
+            return False
         reserved = sum(item["kind"] == kind for item in self.data.get("unverified_social", {}).values())
         return self.counts[kind] + reserved < LIMIT
 
@@ -135,7 +130,7 @@ class BagelJournal:
 
     async def defer_social(self):
         pending = self.data["pending"]
-        if pending and pending["kind"] in LEGACY_SOCIAL_ACTIONS:
+        if pending and pending["kind"] in ACTION_LABELS:
             self.data.setdefault("unverified_social", {})[pending["post"]] = pending
             self.data["pending"] = None
             await self.save()

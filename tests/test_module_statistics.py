@@ -65,7 +65,7 @@ def test_daily_statistics_use_account_journals_and_deduplicate_final_steps(clien
     day = next(d for d in result.json()["weeks"][0]["days"] if d["game_date"] == date)
     assert day["modules"]["courier"]["outcomes"] == {"succeeded": 1, "partial": 1}
     assert day["modules"]["courier"]["confirmed"] == {"dispatched": 2}
-    assert day["bagel"] == {"photos": 2, "published": 1, "interacted": 1, "like": 1, "follow": 0, "comment": 0}
+    assert day["bagel"] == {"photos": 2, "published": 1, "interacted": 1, "like": 1, "favorite": 0, "follow": 0, "comment": 0}
     assert day["material_drops"] == {"甲硬币": 168, "晦暗掠影": 2}
     assert day["patrols"]["v1"]["materials"]["甲硬币"] == 48
     assert day["patrols"]["v2"]["audited_rows"] == day["patrols"]["v2"]["completed"] == 1

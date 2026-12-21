@@ -7,7 +7,8 @@ from pathlib import Path
 import pytest
 
 
-def test_standalone_compose_single_file_config(tmp_path):
+@pytest.mark.parametrize("platform", [None, "linux/arm64", "linux/amd64"])
+def test_standalone_compose_single_file_config(tmp_path, platform):
     docker = shutil.which("docker")
     if not docker or subprocess.run([docker, "compose", "version"], capture_output=True).returncode:
         pytest.skip("Docker Compose is not installed")
@@ -15,6 +16,9 @@ def test_standalone_compose_single_file_config(tmp_path):
     shutil.copyfile(root / "compose.yaml", tmp_path / "compose.yaml")
     env = {k: v for k, v in os.environ.items() if not k.startswith("COMPOSE_")}
     env.pop("CLOUD_NTE_OCR_PROFILE", None)
+    env.pop("CLOUD_NTE_DOCKER_PLATFORM", None)
+    if platform:
+        env["CLOUD_NTE_DOCKER_PLATFORM"] = platform
     # Historical host settings must not silently replace the values in the deployment file.
     env.update(CLOUD_NTE_PORT="19321", CLOUD_NTE_AUTH_ENABLED="false")
     result = subprocess.run(
@@ -24,6 +28,7 @@ def test_standalone_compose_single_file_config(tmp_path):
     services = json.loads(result.stdout)["services"]
     assert set(services) == {"app"}
     app = services["app"]
+    assert app.get("platform") == platform
     assert "build" not in app and not app.get("profiles")
     assert "cpus" not in app and "mem_limit" not in app
     assert app["image"] == "ghcr.io/alphaply/cloud-nte-script:latest"

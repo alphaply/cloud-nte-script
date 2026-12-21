@@ -39,9 +39,10 @@ def test_reward_requires_matching_new_reward_and_run_amount():
 
 @pytest.mark.parametrize("previous", [56500, 0])
 async def test_weekly_record_guards_challenge_and_collection(monkeypatch, previous):
-    game = SimpleNamespace(press=AsyncMock(), wait_map=AsyncMock(), click_text=AsyncMock())
+    game = SimpleNamespace(press=AsyncMock(), wait_map=AsyncMock(), click_text=AsyncMock(),
+                           find=AsyncMock(return_value=True))
     monkeypatch.setattr(mammon, "overview_entry", AsyncMock(return_value=False))
-    monkeypatch.setattr(mammon, "inspect_entry", AsyncMock(return_value=previous))
+    monkeypatch.setattr(mammon, "panel_record", AsyncMock(return_value=previous))
     monkeypatch.setattr(mammon, "challenge", AsyncMock(return_value={"cleared": True}))
     monkeypatch.setattr(mammon, "collect", AsyncMock(return_value={"claimed": 56500}))
     result = await mammon.weekly_vault(game, object(), "维纳公寓")
@@ -70,71 +71,70 @@ async def test_overview_uses_only_mammon_row(label):
     assert np.all(game.vision.text_line.call_args.args[0][:, :, 2] == 94)
 
 
-@pytest.mark.parametrize("drags", [0, 1, 2, None])
-async def test_overview_selects_tile_then_drags_list_only_if_needed(monkeypatch, drags):
-    tile = SimpleNamespace(x=0.24, y=0.36)
+@pytest.mark.parametrize("misses", [0, 1, 2, 3])
+@pytest.mark.parametrize("dim", [True, False])
+async def test_overview_toggles_left_cards_only_and_clicks_matching_row(monkeypatch, misses, dim):
+    button = SimpleNamespace(x=.938, y=.301)
+
+    async def find(label, region, **kwargs):
+        if label == "挑战":
+            assert region[1] < button.y < region[1] + region[3]
+            return button
+        return label == "赋能总览"
+
     game = SimpleNamespace(
-        ctx=Mock(),
-        tap=AsyncMock(),
-        click_text=AsyncMock(),
-        wait_text=AsyncMock(),
-        capture_evidence=AsyncMock(),
-        find=AsyncMock(side_effect=[tile, True, True]),
-        drag=AsyncMock(),
+        ctx=Mock(), tap=AsyncMock(), wait_text=AsyncMock(), capture_evidence=AsyncMock(),
+        find=find, drag=AsyncMock(), scroll=AsyncMock(), press=AsyncMock(),
     )
-    reads = [None] * 4 if drags is None else [None] * (1 + drags) + [(0.49, True)]
+    reads = [None] * misses + [(.30, dim)]
     monkeypatch.setattr(mammon, "overview_button", AsyncMock(side_effect=reads))
-    if drags is None:
+    clicks = [(.068, .356), (.242, .356)] * min(misses + 1, 3)
+    if misses == 3:
         with pytest.raises(TaskError, match="未定位"):
             await mammon.overview_entry(game)
-        game.tap.assert_awaited_once()
         game.wait_text.assert_not_awaited()
     else:
-        assert await mammon.overview_entry(game)
-        assert game.tap.await_count == 2
-        game.tap.assert_awaited_with(0.937, 0.49)
-    assert game.tap.await_args_list[0].args == (tile.x, tile.y - 0.075)
-    assert game.drag.await_count == (2 if drags is None else drags)
+        await mammon.overview_entry(game)
+        clicks.append((button.x, button.y))
+        game.wait_text.assert_awaited_once_with("玛门", mammon.TITLE, timeout=18)
+        game.capture_evidence.assert_awaited_once_with("mammon_overview", fresh=False, required=True)
+    assert [c.args for c in game.tap.await_args_list] == clicks
+    assert all(not c.kwargs["focus_game"] and c.kwargs["press_ms"] == 80 for c in game.tap.await_args_list)
+    game.drag.assert_not_awaited()
+    game.scroll.assert_not_awaited()
+    game.press.assert_not_awaited()
 
 
-@pytest.mark.parametrize("case", ["direct", "dim", "changed", "bright", "unreadable"])
-async def test_overview_once_and_walk_only_after_confirmed_disabled(monkeypatch, case):
-    dim = case != "bright"
-    button = (0.49, dim)
-    timeout = TaskError("game_page_not_recognized", "未进入")
+@pytest.mark.parametrize("case", ["late_record", "still_overview", "unknown", "disconnected"])
+async def test_mammon_panel_delay_rechecks_before_any_retry(monkeypatch, case):
+    async def find(label, *args, **kwargs):
+        if isinstance(label, list):
+            return case == "late_record"
+        return label == "一键领取" and case == "still_overview"
+
+    code = "browser_disconnected" if case == "disconnected" else "game_page_not_recognized"
     game = SimpleNamespace(
-        ctx=Mock(),
-        tap=AsyncMock(),
-        press=AsyncMock(),
-        wait_map=AsyncMock(),
-        click_text=AsyncMock(),
-        wait_text=AsyncMock(side_effect=None if case in ("direct", "unreadable") else timeout),
-        capture_evidence=AsyncMock(),
-        find=AsyncMock(return_value=True),
+        ctx=Mock(), tap=AsyncMock(), press=AsyncMock(), find=find,
+        wait_text=AsyncMock(side_effect=[TaskError(code, "未进入"), None]),
+        capture_evidence=AsyncMock(), click_text=AsyncMock(), wait_map=AsyncMock(),
     )
-    monkeypatch.setattr(
-        mammon,
-        "overview_button",
-        AsyncMock(side_effect=[button, button, None if case == "changed" else button]),
-    )
-    monkeypatch.setattr(mammon, "inspect_entry", AsyncMock(return_value=56500))
+    monkeypatch.setattr(mammon, "overview_button", AsyncMock(return_value=(.49, True)))
     monkeypatch.setattr(mammon, "challenge", AsyncMock())
-    record = AsyncMock(return_value=56500)
-    if case == "unreadable":
-        record.side_effect = TaskError("mammon_record_unreadable", "未读清")
-    monkeypatch.setattr(mammon, "read_record", record)
+    monkeypatch.setattr(mammon, "read_record", AsyncMock(return_value=56500))
     action = mammon.weekly_vault(game, object(), "维纳公寓")
-    if case in ("direct", "dim"):
+    if case in ("late_record", "still_overview"):
         assert (await action)["previous"] == 56500
         game.click_text.assert_awaited_once_with("取消", mammon.CANCEL, timeout=5)
+        mammon.read_record.assert_awaited_once()
     else:
-        with pytest.raises(TaskError):
+        with pytest.raises(TaskError) as exc:
             await action
-        game.press.assert_not_awaited()
+        assert exc.value.code == ("mammon_panel_unknown" if case == "unknown" else code)
         game.click_text.assert_not_awaited()
-    game.tap.assert_awaited_once_with(0.937, 0.49)
-    assert mammon.inspect_entry.await_count == int(case == "dim")
-    assert record.await_count == int(case in ("direct", "unreadable"))
+        mammon.read_record.assert_not_awaited()
+    assert [c.args for c in game.tap.await_args_list] == [
+        (.068, .356), (.242, .356), (.937, .49)
+    ] * (2 if case == "still_overview" else 1)
     mammon.challenge.assert_not_awaited()
 
 
@@ -176,19 +176,30 @@ async def test_daily_empty_still_checks_weekly_from_overview(monkeypatch, paid):
     assert ("56,500 方斯" if paid else "已有记录") in result.message
 
 
-async def test_challenge_waits_for_both_arena_counters_before_walking(monkeypatch):
+@pytest.mark.parametrize("entered", [False, True])
+async def test_challenge_requires_current_counter_and_tolerates_late_weekly_label(monkeypatch, entered):
     game = SimpleNamespace(
         ctx=SimpleNamespace(combat_party=("角色",), log=lambda _: None),
         click_text=AsyncMock(),
         wait_text=AsyncMock(),
         find=AsyncMock(return_value=None),
+        capture_evidence=AsyncMock(),
         browser=SimpleNamespace(input=SimpleNamespace(hold=AsyncMock())),
     )
     monkeypatch.setattr(mammon, "read_record", AsyncMock(return_value=0))
-    with pytest.raises(TaskError, match="两项夺金记录"):
-        await mammon.challenge(game, object())
+    monkeypatch.setattr(mammon, "fight_vault", AsyncMock(return_value={"cleared": True}))
+    if entered:
+        assert (await mammon.challenge(game, object()))["cleared"]
+        game.browser.input.hold.assert_awaited_once_with("w", 2.35)
+        region = game.find.await_args.args[1]
+        assert region[1] < 429 / 1080 < region[1] + region[3]
+    else:
+        game.wait_text.side_effect = TaskError("game_page_not_recognized", "未进入宝库")
+        with pytest.raises(TaskError, match="未进入宝库"):
+            await mammon.challenge(game, object())
+        game.browser.input.hold.assert_not_awaited()
+        mammon.fight_vault.assert_not_awaited()
     game.click_text.assert_awaited_once()
-    game.browser.input.hold.assert_not_awaited()
 
 
 @pytest.mark.parametrize(
@@ -218,60 +229,23 @@ async def test_receipt_interaction_once_only_after_clear(monkeypatch, prompt, cl
         game.press.assert_not_awaited()
 
 
-@pytest.mark.parametrize("visible", ["开关", "其他"])
-async def test_room_alignment_only_corrects_at_tv_and_never_uses_wrong_prompt(monkeypatch, visible):
-    first = [SimpleNamespace(text=visible, score=0.97, y=0.52)]
-    vault = [SimpleNamespace(text="进入贪世宝库", score=0.96, y=0.57)]
-    move = AsyncMock()
-    game = SimpleNamespace(
-        browser=SimpleNamespace(input=SimpleNamespace(hold=move)),
-        texts=AsyncMock(side_effect=[first, vault]),
-        press=AsyncMock(),
-        current=None,
-        wait_text=AsyncMock(),
-    )
-    monkeypatch.setattr(mammon, "highlighted", lambda frame, y: True)
-    monkeypatch.setattr(mammon, "asyncio", SimpleNamespace(sleep=AsyncMock()))
-    if visible == "开关":
-        await mammon.room_entry(game, walk=True)
-        assert [c.args[0] for c in move.await_args_list] == ["w", "a", "s"]
-        game.press.assert_awaited_once_with("f")
-        game.wait_text.assert_awaited_once_with("玛门", mammon.TITLE, timeout=6)
-    else:
-        with pytest.raises(TaskError, match="进入贪世宝库"):
-            await mammon.room_entry(game, walk=True)
-        game.press.assert_not_awaited()
-        assert [c.args[0] for c in move.await_args_list] == ["w", "a"]
+@pytest.mark.parametrize("panel", [True, False])
+async def test_diagnostic_only_reads_record_and_never_walks_or_claims(monkeypatch, panel):
+    from cloud_nte.game.inspection.actions import mammon_probe
 
-
-@pytest.mark.parametrize("case", ["chair", "blocked", "stationary"])
-async def test_chair_detour_once_before_tv_alignment(monkeypatch, case):
-    switch = SimpleNamespace(text="开关", score=0.97, x=0.65, y=0.52)
-    vault = SimpleNamespace(text="进入贪世宝库", score=0.97, x=0.68, y=0.577)
-    reads = [[], [switch], [switch, vault], [vault]] if case == "chair" else [[], []]
-    move = AsyncMock()
-    game = SimpleNamespace(
-        browser=SimpleNamespace(input=SimpleNamespace(hold=move)),
-        ctx=Mock(),
-        texts=AsyncMock(side_effect=reads),
-        press=AsyncMock(),
-        scroll=AsyncMock(),
-        current=None,
-        wait_text=AsyncMock(),
-    )
-    monkeypatch.setattr(
-        mammon, "highlighted", lambda _, y: y == reads[game.texts.await_count - 1][0].y
-    )
-    monkeypatch.setattr(mammon, "asyncio", SimpleNamespace(sleep=AsyncMock()))
-    action = mammon.room_entry(game, walk=case != "stationary")
-    if case == "chair":
-        await action
-        assert [c.args[0] for c in move.await_args_list] == ["w", "a", "w", "a", "s"]
-        game.scroll.assert_awaited_once_with(120, x=0.5, y=0.5)
-        game.press.assert_awaited_once_with("f")
-        game.wait_text.assert_awaited_once_with("玛门", mammon.TITLE, timeout=6)
+    monkeypatch.setattr("importlib.reload", lambda module: module)
+    monkeypatch.setattr(mammon, "overview_entry", AsyncMock())
+    monkeypatch.setattr(mammon, "panel_record", AsyncMock(return_value=0))
+    monkeypatch.setattr(mammon, "challenge", AsyncMock())
+    game = SimpleNamespace(find=AsyncMock(side_effect=[panel, False]), wait_text=AsyncMock(),
+                           click_text=AsyncMock(), press=AsyncMock(), scroll=AsyncMock())
+    assert await mammon_probe(game, {}) == {"record": 0, "submitted": False}
+    if panel:
+        game.click_text.assert_not_awaited()
+        mammon.overview_entry.assert_not_awaited()
     else:
-        with pytest.raises(TaskError, match="进入贪世宝库"):
-            await action
-        assert move.await_count == (0 if case == "stationary" else 4)
-        game.press.assert_not_awaited()
+        assert [c.args[0] for c in game.click_text.await_args_list] == ["赋能总览"]
+        mammon.overview_entry.assert_awaited_once_with(game)
+    game.press.assert_not_awaited()
+    game.scroll.assert_not_awaited()
+    mammon.challenge.assert_not_awaited()

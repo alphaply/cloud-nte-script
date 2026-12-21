@@ -26,7 +26,7 @@
 | **后端控制面** | Python 3.12 · FastAPI · SQLite (WAL) · Alembic · APScheduler | 任务调度、账号/计划存储、鉴权会话与 SSE/WebSocket 推送 |
 | **前端 WebUI** | Vue 3.5 · TypeScript · Naive UI · Vite 6 | 构建为静态产物由控制服务直接托管，运行时无需 Node.js |
 | **浏览器与视觉** | Playwright · Chrome for Testing `159.0.8154.6` · OpenCV · RapidOCR (ONNX CPU) | 固定版本完整浏览器、视频帧裁剪取样、CPU OCR 识别与键鼠控制 |
-| **环境与部署** | Docker Compose v2 (`linux/amd64`) · `uv 0.8.14` | 容器开箱即用；源码运行自动引导 `uv`/Python/Node/Chrome/OCR，无需预装 |
+| **环境与部署** | Docker Compose v2 (`linux/amd64`、`linux/arm64`) · `uv 0.8.14` | 容器开箱即用；源码运行自动引导 `uv`/Python/Node/Chrome/OCR，无需预装 |
 
 ```mermaid
 flowchart LR

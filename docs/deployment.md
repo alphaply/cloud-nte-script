@@ -6,7 +6,7 @@
 
 | 部署方式 | 宿主机依赖 | 环境准备位置 | 适合场景 |
 | --- | --- | --- | --- |
-| **Docker 发行镜像** | Docker + Compose v2 | 容器内预打包（Python 3.12 + WebUI + Chrome `159.0.8154.6` + RapidOCR） | 生产常驻、服务器、NAS、免配环境 |
+| **Docker 发行镜像** | Docker + Compose v2 | 容器内预打包（Python 3.12 + WebUI + Chrome 或 Chromium + RapidOCR） | 生产常驻、服务器、NAS、免配环境 |
 | **本机源码一键启动** | 网络连通（Linux 首次可能需要 `sudo` 装 Chrome 系统库） | 自动引导至仓库 `.bootstrap/`、`.venv/`、`.runtime/` 与 `frontend/dist/` | 本地日常使用、开发调试 |
 | **源码构建 Docker 镜像** | Docker + Compose v2 | 从完整源码目录构建 `linux/amd64` 镜像 `cloud-nte:0.1.0-local` | 本机验收容器改动 |
 
@@ -102,7 +102,9 @@ flowchart TD
 
 ## Docker Compose
 
-单文件部署只需一份 [compose.yaml](../compose.yaml)，端口、镜像版本、环境变量与日志轮转均在同一文件维护。需要 Linux 容器及支持 `up --wait` 的 Docker Compose v2。发行镜像默认使用 `linux/amd64`，Apple Silicon 可开启 amd64 仿真，或按下文从源码构建原生 ARM64 镜像。
+单文件部署只需一份 [compose.yaml](../compose.yaml)，端口、镜像版本、环境变量与日志轮转均在同一文件维护。需要 Linux 容器及支持 `up --wait` 的 Docker Compose v2。从 `v0.1.4.46` 起，同一发行标签提供 `linux/amd64` 和 `linux/arm64`。新版单文件 Compose 由 Docker 根据宿主机选择架构。Intel 和 AMD 使用固定版本 Chrome，ARM64 NAS 与 Apple Silicon 使用 Debian Chromium。
+
+如果旧版 Compose 固定了 AMD64，在 ARM64 设备上可在同目录的 `.env` 写入 `CLOUD_NTE_DOCKER_PLATFORM=linux/arm64`。若旧文件直接写了 `platform: linux/amd64`，请改成 `platform: linux/arm64` 或删掉该行。保留原目录、项目名和数据卷，执行 `docker compose pull app && docker compose up -d --wait app`。
 
 ### 首次启动
 
@@ -241,7 +243,7 @@ docker compose -p nte-arm64 down
 
 本项目默认在功能或修复通过验收后直接发版。维护者递增版本号，将提交和版本标签推送到 GitHub，并在同一次发布中更新 GHCR 的版本标签和 `latest`。用户明确指定仅做本地验证或暂缓发布时，按当次要求执行。
 
-发布维护者从 Git 标签指向的提交构建 `linux/amd64` 镜像，将完整提交 SHA 作为 `BUILD_SHA` 写入镜像。以同名版本标签推送至 `ghcr.io/alphaply/cloud-nte-script`，同时将 `latest` 标签更新到同一摘要。发版时核对远端镜像摘要与管理页的构建提交。单文件 [compose.yaml](../compose.yaml) 默认追踪 `latest`。
+发布维护者从 Git 标签指向的提交同时构建 `linux/amd64` 和 `linux/arm64` 镜像，将完整提交 SHA 作为 `BUILD_SHA` 写入镜像。以同名版本标签推送至 `ghcr.io/alphaply/cloud-nte-script`，同时将 `latest` 标签更新到同一摘要。发版时核对两个标签的清单摘要、两个架构的版本与提交，以及管理页的构建提交。单文件 [compose.yaml](../compose.yaml) 默认追踪 `latest`。
 
 手动推送前，执行 `docker login ghcr.io -u <GitHub 用户名>`，在密码提示中输入带 `write:packages` 权限的 GitHub Personal Access Token (classic)。[GHCR 认证说明](https://docs.github.com/en/packages/working-with-a-github-packages-registry/working-with-the-container-registry#authenticating-to-the-container-registry)
 

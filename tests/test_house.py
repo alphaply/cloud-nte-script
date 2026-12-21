@@ -1,6 +1,6 @@
 from pathlib import Path
 from types import SimpleNamespace
-from unittest.mock import AsyncMock, call
+from unittest.mock import AsyncMock, Mock, call
 
 import pytest
 
@@ -73,6 +73,7 @@ async def test_furniture_waits_for_toolbar_and_rechecks_before_retry(monkeypatch
     controls = SimpleNamespace(key_down=AsyncMock(), key_up=AsyncMock())
     timeout = TaskError("game_page_not_recognized", "面板未出现")
     game = SimpleNamespace(
+        ctx=Mock(),
         browser=SimpleNamespace(input=controls),
         tap=AsyncMock(),
         click_text=AsyncMock(),
@@ -87,8 +88,9 @@ async def test_furniture_waits_for_toolbar_and_rechecks_before_retry(monkeypatch
         assert await house.open_furniture(game) == location
     assert game.markers.await_count == (3 if retry is False else 4)
     assert all(c.kwargs["fresh"] for c in game.markers.await_args_list)
-    assert game.tap.await_args_list == [call(icon.x, icon.y)] + (
-        [call(moved.x, moved.y)] if retry else []
+    click = dict(focus_game=False, hover_settle=.10, press_ms=80)
+    assert game.tap.await_args_list == [call(icon.x, icon.y, **click)] + (
+        [call(moved.x, moved.y, **click)] if retry else []
     )
     assert (
         controls.key_down.await_args_list

@@ -30,7 +30,7 @@ const day = computed(() => dates.value.find(d => d.game_date === selected.value)
 const modules = computed(() =>
   Object.entries(day.value?.modules ?? {}).sort(([, a], [, b]) => a.name.localeCompare(b.name, 'zh-CN')),
 )
-const bagelMetrics = { photos: '拍照', published: '发帖', interacted: '互动帖子', like: '点赞', favorite: '收藏' }
+const bagelMetrics = { photos: '拍照', published: '发帖', interacted: '互动帖子', like: '点赞', favorite: '收藏', follow: '关注', comment: '评论' }
 const metricLabels: Record<string, string> = {
   pearls_claimed: '领取珠数',
   dispatched: '派遣订单',

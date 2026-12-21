@@ -2,4 +2,5 @@
 services:
   app:
     image: cloud-nte:0.1.0-local
+    platform: ${CLOUD_NTE_DOCKER_PLATFORM:-linux/amd64}
     build: .

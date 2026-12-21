@@ -10,7 +10,7 @@ from cloud_nte.game.modules.bagel.bagel_corpus import (
     OKNTE_PRESET_REPLIES,
     generate_bagel_caption,
 )
-from cloud_nte.game.modules.bagel.bagel_progress import LIMIT, BagelJournal
+from cloud_nte.game.modules.bagel.bagel_progress import LIMIT, BagelJournal, configured_actions
 from cloud_nte.runtime.browser import TaskError
 
 SIDEBAR = (0, 0.10, 0.155, 0.32)
@@ -388,12 +388,6 @@ async def photo_posts(game, journal):
 async def bagel(game, config=None):
     from cloud_nte.game.modules.bagel.bagel_social import browse
 
-    action_names = ("like", "favorite", "follow", "comment")
-    actions = tuple(
-        kind for kind in action_names
-        if getattr(config, kind, kind in {"like", "favorite"})
-    )
-
     def remember(journal):
         result = journal.result("partial", "当前已保存的呗果进度")
         game.pending_step_results = [
@@ -405,7 +399,7 @@ async def bagel(game, config=None):
             }
         ]
 
-    journal = BagelJournal(game.ctx, remember, actions=actions)
+    journal = BagelJournal(game.ctx, remember, actions=configured_actions(config))
     if journal.complete:
         return journal.result("skipped", "今天的呗果日常已完成")
     remember(journal)

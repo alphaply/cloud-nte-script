@@ -659,5 +659,5 @@ onBeforeUnmount(() => {
 .status-strip b{font-size:18px;color:var(--text);margin-left:6px}
 .parallel-run{flex-wrap:wrap;overflow-wrap:anywhere}
 .parallel-run>div{min-width:min(220px,100%)}
-@media(max-width:600px){.status-strip{display:grid;grid-template-columns:1fr 1fr;padding:12px}.status-strip span{display:grid}.status-strip b{margin:0}.parallel-run>div{min-width:100%}.section-nav{gap:5px;width:100%;overflow-x:auto;flex-wrap:nowrap}.section-nav .n-button{min-width:0;flex:1;white-space:nowrap}}
+@media(max-width:600px){.status-strip{display:grid;grid-template-columns:1fr 1fr;padding:12px}.status-strip span{display:grid}.status-strip b{margin:0}.parallel-run>div{min-width:100%}.section-nav{gap:5px;width:100%;overflow-x:auto;flex-wrap:nowrap}.section-nav .n-button{min-width:0;flex:1;padding-inline:6px;white-space:nowrap}}
 </style>

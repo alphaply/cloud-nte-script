@@ -4,7 +4,8 @@
 services:
   app:
     image: ${CLOUD_NTE_DOCKER_IMAGE:-ghcr.io/alphaply/cloud-nte-script:latest}
-    platform: ${CLOUD_NTE_DOCKER_PLATFORM:-linux/amd64}
+    # 按宿主机架构拉取镜像。如需指定，在 .env 设置 CLOUD_NTE_DOCKER_PLATFORM=linux/arm64 或 linux/amd64
+    platform: ${CLOUD_NTE_DOCKER_PLATFORM:-}
     init: true
     restart: unless-stopped
     ports:

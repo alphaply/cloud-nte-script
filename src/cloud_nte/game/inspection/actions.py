@@ -1490,11 +1490,15 @@ async def mammon_probe(game, command):
     from importlib import reload
 
     from cloud_nte.game.modules.daily import mammon
-    from cloud_nte.planning.routine import RoutineConfig
 
     reload(mammon)
-    config = RoutineConfig.model_validate(game.ctx.routine_config).combat
-    record = await mammon.inspect_entry(game, config, walk=False)
+    if not await game.find("玛门", mammon.TITLE, fresh=True):
+        await game.wait_text("异象家具", (0, 0, .22, .1), timeout=5)
+        if not await game.find("一键领取", (.74, .88, .25, .11)):
+            await game.click_text("赋能总览", (.85, .13, .14, .09))
+            await game.wait_text("一键领取", (.74, .88, .25, .11), timeout=6)
+        await mammon.overview_entry(game)
+    record = await mammon.panel_record(game)
     return {"record": record, "submitted": False}
 
 

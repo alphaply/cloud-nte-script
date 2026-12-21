@@ -600,14 +600,15 @@ async def daily_task(ctx, params):
     local_skips = {m.id: asdict(skip("未配置赠礼目标，按配置跳过")) for m in game_modules
                    if m.id in enabled_ids and m.kind == "gifts" and not (cfg := module_config(plan.defaults, m)).gifts
                    and not cfg.auto_gift_recipients}
-    bagel_ids = [m.id for m in game_modules if m.id in enabled_ids and m.kind == "bagel"]
-    if bagel_ids and (set(bagel_ids) | local_skips.keys()) == enabled_ids:
-        from cloud_nte.game.modules.bagel.bagel_progress import BagelJournal
+    bagel_modules = [m for m in game_modules if m.id in enabled_ids and m.kind == "bagel"]
+    if bagel_modules and ({m.id for m in bagel_modules} | local_skips.keys()) == enabled_ids:
+        from cloud_nte.game.modules.bagel.bagel_progress import BagelJournal, configured_actions
 
-        journal = BagelJournal(ctx)
-        if journal.complete:
-            result = asdict(journal.result("skipped", "今天的呗果日常已完成"))
-            local_skips.update({module_id: result for module_id in bagel_ids})
+        for module in bagel_modules:
+            actions = configured_actions(module_config(plan.defaults, module).bagel)
+            journal = BagelJournal(ctx, actions=actions)
+            if journal.complete:
+                local_skips[module.id] = asdict(journal.result("skipped", "今天的呗果日常已完成"))
     if enabled_ids == local_skips.keys():
         skipped = [{"step": m.kind, "name": MODULE_LABELS[m.kind], "module_id": m.id,
                     "status": "skipped", "verified": True, "message": "本次未启用此模块"}

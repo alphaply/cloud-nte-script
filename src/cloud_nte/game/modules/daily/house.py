@@ -138,60 +138,43 @@ async def open_furniture(game, config=None):
     location = await cotton_house(game)
     await game.click_text("传送", (0.73, 0.85, 0.25, 0.08))
     await game.wait_map()
-    deadline = time.monotonic() + 9
-    while True:
-        icons = await furniture_icons(game)
-        if len(icons) == 1:
-            break
-        if time.monotonic() >= deadline:
-            break
-        await asyncio.sleep(0.4)
-
     if config and location["house"] == "维纳公寓":
         # The overview shortcut opens the vault without returning to the room.
         from cloud_nte.game.combat.automatic_combat import prepare
 
         await prepare(game, config, force=True)
-    from cloud_nte.game.common.visual import TextHit
-
-    # The apartment toolbar is fixed across the verified route. If OCR or
-    # template matching misses the couch icon, use that known coordinate for a
-    # bounded retry instead of abandoning the task in a safe room.
-    fallback = TextHit("house_furniture", 1.0, 0.465, 0.06, 0.03, 0.05)
-    targets = [icons[0]] if len(icons) == 1 else []
-    targets.append(fallback)
-    for attempt, target in enumerate(targets, 1):
-        game.ctx.log(f"尝试打开异象家具入口（第 {attempt} 次，坐标 {target.x:.3f},{target.y:.3f}）")
+    # Preparing a party may change the visible HUD. Locate the toolbar only
+    # after returning to the room and refresh the target on a missed click.
+    deadline = time.monotonic() + 9
+    while True:
+        icons = await furniture_icons(game)
+        if len(icons) == 1 or time.monotonic() >= deadline:
+            break
+        await asyncio.sleep(.4)
+    for attempt in (1, 2):
+        if len(icons) == 1:
+            x, y = icons[0].x, icons[0].y
+        elif not icons and location["house"] == "维纳公寓":
+            x, y = .465, .06
+        else:
+            raise TaskError("furniture_entry_unconfirmed", "未确认房屋内唯一的异象家具入口")
+        game.ctx.log(f"尝试打开异象家具入口（第 {attempt} 次，坐标 {x:.3f},{y:.3f}）")
         await game.browser.input.key_down("Alt")
         try:
-            await asyncio.sleep(0.2)
-            bounds = await game.browser.page.locator("#gameVideo video").bounding_box()
-            if not bounds:
-                raise TaskError("no_video", "游戏画面不可见，已停止输入")
-            px = bounds["x"] + target.x * bounds["width"]
-            py = bounds["y"] + target.y * bounds["height"]
-            await game.browser.page.mouse.move(px, py)
-            await asyncio.sleep(0.10)
-            await game.browser.page.mouse.click(px, py, delay=80, button="left")
-            game.current = None
-            await asyncio.sleep(0.8)
+            await asyncio.sleep(.2)
+            await game.tap(x, y, focus_game=False, hover_settle=.10, press_ms=80)
         finally:
             await game.browser.input.key_up("Alt")
         try:
-            await game.wait_text("异象家具", (0, 0, 0.22, 0.1), timeout=6)
+            await game.wait_text("异象家具", (0, 0, .22, .1), timeout=6)
             return location
-        except Exception as error:
-            code = getattr(error, "code", type(error).__name__)
-            if code in {
-                "no_video",
-                "browser_page_crashed",
-                "browser_disconnected",
-                "video_stalled",
-                "provider_network_error",
-            }:
+        except TaskError as error:
+            if error.code != "game_page_not_recognized" or attempt == 2:
                 raise
-            game.ctx.log(f"异象家具入口第 {attempt} 次未打开（{code}），继续固定坐标重试")
-    raise TaskError("furniture_entry_unconfirmed", "未确认房屋内的异象家具入口")
+            icons = await furniture_icons(game)
+            if not icons and location["house"] != "维纳公寓":
+                raise
+            game.ctx.log("首次未确认异象家具页面，已重新检查房屋工具栏")
 
 
 async def collect_daily(game, location):

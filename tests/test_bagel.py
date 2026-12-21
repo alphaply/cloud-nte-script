@@ -21,11 +21,12 @@ from cloud_nte.game.modules.bagel.bagel_social import heart_state, heart_templat
 from cloud_nte.runtime.browser import TaskError
 
 
-def test_module_is_available_without_parameters(client, account):
+@pytest.mark.parametrize("overrides", [{}, {"follow": True, "comment": True, "like": False}])
+def test_bagel_allows_default_or_custom_interactions(client, account, overrides):
     catalog = client.get("/api/v1/modules").json()["modules"]
     entry = next(m for m in catalog if m["kind"] == "bagel")
-    assert entry["available"] and entry["fields"] == []
-    params = {"modules": [{"kind": "bagel"}]}
+    assert entry["available"] and entry["fields"] == ["bagel"]
+    params = {"modules": [{"kind": "bagel", "params": {"bagel": overrides} if overrides else {}}]}
     run = client.post(
         "/api/v1/runs",
         json={
@@ -36,7 +37,10 @@ def test_module_is_available_without_parameters(client, account):
     )
     assert run.status_code == 202
     saved = client.get(f"/api/v1/runs/{run.json()['id']}/modules").json()
-    assert saved[0]["params"] == {} and saved[0]["kind"] == "bagel"
+    assert saved[0]["kind"] == "bagel"
+    assert saved[0]["params"] == {
+        "bagel": {"like": True, "favorite": True, "follow": False, "comment": False, **overrides}
+    }
 
 
 @pytest.mark.parametrize(
@@ -114,9 +118,12 @@ async def test_pending_survives_restart_and_completed_day_skips_all_input():
             for i in range(5)
         },
     )
-    assert not restarted.social_complete
+    assert not restarted.social_complete and restarted.counts["follow"] == 0
     for post in restarted.data["posts"].values():
         post["follow"] = "confirmed"
+    assert not restarted.social_complete and restarted.counts["favorite"] == 0
+    for post in restarted.data["posts"].values():
+        post["favorite"] = "confirmed"
     await restarted.save()
     game = SimpleNamespace(ctx=restarted.ctx, phone=AsyncMock())
     result = await bagel(game)
@@ -342,7 +349,7 @@ async def test_completed_bagel_only_plan_skips_stream(monkeypatch):
     journal.data.update(
         photos=[{}] * 5,
         published=list(range(5)),
-        posts={str(i): dict.fromkeys(("like", "follow", "comment"), "confirmed") for i in range(5)},
+        posts={str(i): dict.fromkeys(("like", "favorite"), "confirmed") for i in range(5)},
     )
     await journal.save()
     enter = AsyncMock()
@@ -539,7 +546,7 @@ async def test_browse_uses_latest_feed_directly_without_search_input(monkeypatch
     async def fake_interact(g, j, number, own_name, author_name=""):
         await interact_spy(number, own_name, author_name)
         j.data["posts"] = {
-            str(i): {"like": "confirmed", "follow": "confirmed", "comment": "confirmed"}
+            str(i): {"like": "confirmed", "favorite": "confirmed"}
             for i in range(5)
         }
 
@@ -603,7 +610,7 @@ async def test_latest_feed_skips_completed_card_on_restart_but_visits_another_au
     from cloud_nte.game.modules.bagel import bagel_social as social
 
     journal = BagelJournal(SimpleNamespace(account_state={}, persist_state=AsyncMock()))
-    journal.data["posts"] = {str(i): dict.fromkeys(("like", "follow", "comment"), "confirmed")
+    journal.data["posts"] = {str(i): dict.fromkeys(("like", "favorite"), "confirmed")
                              for i in range(4)}
     journal.data["feed_labels"] = {"1": {"title": "每日打卡", "author": "作者甲"}}
     rows = [SimpleNamespace(text=text, x=x, y=y, width=.08, height=.025, score=.98)
@@ -615,7 +622,7 @@ async def test_latest_feed_skips_completed_card_on_restart_but_visits_another_au
     monkeypatch.setattr(social, "follow_state", AsyncMock(return_value="available"))
 
     async def interact(game, journal, number, own_name, author_name):
-        journal.data["posts"][number] = dict.fromkeys(("like", "follow", "comment"), "confirmed")
+        journal.data["posts"][number] = dict.fromkeys(("like", "favorite"), "confirmed")
 
     monkeypatch.setattr(social, "interact", interact)
     await social.browse(game, journal, "自己")
@@ -628,13 +635,13 @@ async def test_top_up_fifth_follow_past_twelve_screens_without_repeating_other_a
     from cloud_nte.game.modules.bagel import bagel_social as social
 
     ctx = SimpleNamespace(account_state={}, persist_state=AsyncMock(), log=Mock())
-    journal = BagelJournal(ctx)
+    journal = BagelJournal(ctx, actions=("like", "follow", "comment"))
     journal.data.update(photos=list(range(5)), published=list(range(5)), posts={
         str(i): dict(like="confirmed", comment="confirmed", follow="confirmed" if i < 4 else "already")
         for i in range(5)
     })
     await journal.save()
-    journal = BagelJournal(ctx)
+    journal = BagelJournal(ctx, actions=("like", "follow", "comment"))
     screen = 0
     opened = []
     followed = []
@@ -662,7 +669,7 @@ async def test_top_up_fifth_follow_past_twelve_screens_without_repeating_other_a
     assert opened == ["老作者", "新作者"] and followed == ["新作者"]
     assert journal.complete and journal.data["posts"]["22"] == {"follow": "confirmed"}
     assert journal.result("succeeded").details["this_run"] == dict(photos=0, published=0, interacted=1,
-                                                                  like=0, follow=1, comment=0)
+                                                                  like=0, favorite=0, follow=1, comment=0)
 
 
 @pytest.mark.asyncio
@@ -694,7 +701,7 @@ async def test_fresh_bagel_opens_camera_before_entering_feed(monkeypatch):
 
     async def finish_browse(g, j, own):
         j.data["posts"] = {
-            str(i): {"like": "confirmed", "follow": "confirmed", "comment": "confirmed"}
+            str(i): {"like": "confirmed", "favorite": "confirmed"}
             for i in range(5)
         }
 
@@ -747,12 +754,12 @@ async def test_resume_pending_comment_and_top_up_actions_independently(monkeypat
     from cloud_nte.game.modules.bagel import bagel_social as social
 
     ctx = SimpleNamespace(account_state={}, persist_state=AsyncMock())
-    journal = BagelJournal(ctx)
+    journal = BagelJournal(ctx, actions=("like", "follow", "comment"))
     journal.data["posts"] = {str(i): dict.fromkeys(("like", "follow", "comment"), "confirmed") for i in range(3)}
     journal.data["posts"]["3"] = {"like": "confirmed", "follow": "confirmed"}
     await journal.begin("comment", post="3", text="好看")
     await journal.defer_social()
-    journal = BagelJournal(ctx)
+    journal = BagelJournal(ctx, actions=("like", "follow", "comment"))
     game = SimpleNamespace(scroll=AsyncMock(), tap=AsyncMock())
     monkeypatch.setattr(social, "own_comment", AsyncMock(side_effect=[False, True]))
     await social.reconcile_social(game, journal, "3", "自己")
@@ -774,7 +781,7 @@ async def test_submitted_comment_below_fold_is_checked_without_resubmission(monk
     from cloud_nte.game.modules.bagel import bagel_social as social
 
     ctx = SimpleNamespace(account_state={}, persist_state=AsyncMock(), log=Mock())
-    journal = BagelJournal(ctx)
+    journal = BagelJournal(ctx, actions=("like", "follow", "comment"))
     journal.data["posts"]["123"] = {"like": "confirmed", "follow": "confirmed"}
     game = SimpleNamespace(
         find=AsyncMock(return_value=None), scroll=AsyncMock(), tap=AsyncMock(),
@@ -860,7 +867,8 @@ async def test_live_publication_uses_increment_without_profile_ocr(monkeypatch):
 async def test_fifth_comment_reserved_checks_liked_post_without_latest_scroll(monkeypatch):
     from cloud_nte.game.modules.bagel import bagel_social as social
 
-    journal = BagelJournal(SimpleNamespace(account_state={}, persist_state=AsyncMock()))
+    journal = BagelJournal(SimpleNamespace(account_state={}, persist_state=AsyncMock()),
+                           actions=("like", "follow", "comment"))
     journal.data["posts"] = {str(i): dict.fromkeys(("like", "follow", "comment"), "confirmed") for i in range(4)}
     journal.data["posts"]["5"] = dict(like="confirmed", follow="confirmed")
     await journal.begin("comment", post="5", text="好看")
@@ -891,3 +899,76 @@ async def test_full_external_quota_does_not_replay_social_actions(monkeypatch):
     assert "已发帖 5/5" in result.message and "发帖 0/5" not in result.message
     assert result.details["this_run"]["published"] == 0
     bagel_social.browse.assert_not_awaited()
+
+
+@pytest.mark.parametrize("scale", [1, 2 / 3, .5])
+@pytest.mark.parametrize("selected", [False, True, None])
+def test_star_requires_correct_silhouette_and_fill(scale, selected):
+    from cloud_nte.game.modules.bagel.bagel_social import star_state
+
+    image = np.zeros((1080, 1920, 3), np.uint8)
+    angles = np.pi * np.arange(10) / 5 - np.pi / 2
+    radius = np.array([15, 8] * 5)
+    points = np.column_stack((1159 + radius * np.cos(angles), 918 + radius * np.sin(angles)))
+    points = np.rint(points).astype(np.int32)
+    if selected is True:
+        cv2.fillPoly(image, [points], (75, 200, 250))
+    elif selected is False:
+        cv2.polylines(image, [points], True, (245, 245, 245), 2)
+    else:
+        cv2.rectangle(image, (1144, 903), (1174, 933), (255, 255, 255), 2)
+    pixels = cv2.resize(image, None, fx=scale, fy=scale, interpolation=cv2.INTER_AREA)
+    assert star_state(pixels) == {True: "already", False: "available", None: None}[selected]
+
+
+async def test_default_social_only_taps_unselected_heart_and_star(monkeypatch):
+    from cloud_nte.game.modules.bagel import bagel_social as social
+
+    ctx = SimpleNamespace(account_state={}, persist_state=AsyncMock())
+    journal = BagelJournal(ctx)
+    game = SimpleNamespace(frame=AsyncMock(), tap=AsyncMock())
+    monkeypatch.setattr(social, "heart_state", Mock(side_effect=["available", "already"]))
+    monkeypatch.setattr(social, "favorite_state", AsyncMock(side_effect=["available", "already"]))
+    monkeypatch.setattr(social, "follow_state", AsyncMock())
+    monkeypatch.setattr(social, "input_text", AsyncMock())
+    for _ in range(2):
+        await social.interact(game, journal, "42", "本人")
+    assert [c.args for c in game.tap.await_args_list] == [(.533, .849), social.FAVORITE_BUTTON]
+    assert journal.data["posts"]["42"] == {"like": "confirmed", "favorite": "confirmed"}
+    social.follow_state.assert_not_awaited()
+    social.input_text.assert_not_awaited()
+
+
+async def test_preexisting_star_does_not_count_or_toggle(monkeypatch):
+    from cloud_nte.game.modules.bagel import bagel_social as social
+
+    journal = BagelJournal(SimpleNamespace(account_state={}, persist_state=AsyncMock()), actions=("favorite",))
+    game = SimpleNamespace(tap=AsyncMock())
+    monkeypatch.setattr(social, "favorite_state", AsyncMock(side_effect=["already", None]))
+    for number in ("42", "43"):
+        await social.interact(game, journal, number, "本人")
+    assert journal.counts["favorite"] == 0
+    game.tap.assert_not_awaited()
+
+
+async def test_disabled_unverified_comment_preserved_without_replay(monkeypatch):
+    from cloud_nte.game.modules.bagel import bagel_social as social
+    from cloud_nte.game.modules.bagel.bagel_progress import configured_actions
+    from cloud_nte.planning.routine import BagelConfig
+
+    ctx = SimpleNamespace(account_state={}, persist_state=AsyncMock())
+    journal = BagelJournal(ctx, actions=("comment",))
+    await journal.begin("comment", post="42", text="你好")
+    actions = configured_actions(BagelConfig(like=False, favorite=False))
+    assert actions == ()
+    journal = BagelJournal(ctx, actions=actions)
+    assert not journal.complete
+    journal.data.update(photos=[{}] * 5, published=list(range(5)))
+    assert journal.complete and not journal.needs_social("comment")
+    await journal.defer_social()
+    game = SimpleNamespace(click_text=AsyncMock(), tap=AsyncMock())
+    await social.resume_liked_post(game, journal, "本人")
+    game.click_text.assert_not_awaited()
+    game.tap.assert_not_awaited()
+    resumed = BagelJournal(ctx, actions=("comment",))
+    assert not resumed.complete and resumed.active_intents["42"]["text"] == "你好"

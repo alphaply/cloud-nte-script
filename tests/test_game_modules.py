@@ -545,6 +545,7 @@ async def test_empty_cotton_still_enters_house_and_tries_claim_all(monkeypatch, 
         house, "cotton_house", AsyncMock(return_value={"house": "维纳公寓", "remaining": 0})
     )
     game = SimpleNamespace(
+        ctx=Mock(),
         click_text=AsyncMock(),
         wait_map=AsyncMock(),
         markers=AsyncMock(return_value=[TextHit("house_furniture", 0.99, 0.46, 0.05, 0.02, 0.02)]),

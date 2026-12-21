@@ -164,6 +164,8 @@ const labels: Record<string, string> = {
   interacted: '互动数',
   like: '点赞',
   favorite: '收藏',
+  follow: '关注',
+  comment: '评论',
   this_run: '本轮新增',
   pending: '待核对项',
   activity: '活跃度',

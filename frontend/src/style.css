@@ -128,13 +128,13 @@ button:focus-visible {
   text-transform: uppercase;
 }
 
-nav {
+.sidebar nav {
   display: flex;
   flex-direction: column;
   gap: 4px;
 }
 
-nav button {
+.sidebar nav button {
   display: flex;
   align-items: center;
   gap: 10px;
@@ -149,7 +149,7 @@ nav button {
   transition: background-color 0.14s ease, color 0.14s ease;
 }
 
-nav button > span {
+.sidebar nav button > span {
   font-size: 16px;
   line-height: 16px;
   width: 20px;
@@ -157,18 +157,18 @@ nav button > span {
   opacity: 0.85;
 }
 
-nav button:hover {
+.sidebar nav button:hover {
   background: var(--sidebar-surface);
   color: #ffffff;
 }
 
-nav button.selected {
+.sidebar nav button.selected {
   background: var(--accent);
   color: #ffffff;
   font-weight: 600;
 }
 
-nav i {
+.sidebar nav i {
   font-style: normal;
   margin-left: auto;
   font-size: 11px;
