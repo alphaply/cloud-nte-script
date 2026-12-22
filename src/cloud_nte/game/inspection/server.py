@@ -29,6 +29,11 @@ AGENT_WS = {
     "agent_resume",
     "agent_clear",
     "agent_tools_list",
+    "agent_ledger",
+    "agent_playbooks_list",
+    "agent_playbook_save",
+    "agent_playbook_delete",
+    "agent_playbook_distill",
 }
 HEADERS = {
     "Cache-Control": "no-store",
@@ -63,6 +68,7 @@ class InspectionServer:
         if viewer.control:
             viewer.control.notify = self.notify
             viewer.control.data_dir = viewer.output.parent
+            viewer.control.agent_session.profile_store = viewer.profile_store
             self._routes(viewer.control_prefix, readonly=False)
 
     def start(self):
@@ -357,6 +363,31 @@ class InspectionServer:
         except Exception as exc:
             return {"ok": False, "rid": rid, "error": str(exc) or "无效请求"}
 
+    def _playbook(self, event):
+        ctl, kind = self.viewer.control, event["type"]
+        agent = ctl.agent_session
+        store = agent.playbooks
+        if kind == "agent_playbooks_list":
+            return agent.sanitize([book.model_dump() for book in store.list()])
+        ctl.require_idle()
+        fields = [event.get(k) for k in ("playbook", "name", "title", "linked_demo")]
+        if agent.sanitize(fields) != fields:
+            raise ValueError("请勿在经验中填写敏感内容")
+        if kind == "agent_playbook_save":
+            return store.save(event["playbook"]).model_dump()
+        if kind == "agent_playbook_delete":
+            store.delete(event["name"])
+            return True
+        if kind != "agent_playbook_distill" or ctl.paused_agent or not agent.ledger.goal:
+            raise ValueError("请先完成当前目标")
+        return store.distill_from_session(
+            event["name"],
+            event["title"],
+            agent.ledger.goal,
+            agent.messages,
+            linked_demo=event.get("linked_demo"),
+        ).model_dump()
+
     async def _dispatch(self, event):
         viewer, kind = self.viewer, event["type"]
         ctl = viewer.control
@@ -374,6 +405,14 @@ class InspectionServer:
                     raise ValueError("模型档案操作失败，请检查配置") from None
             if kind == "agent_tools_list":
                 return ctl.agent_session.registry.describe()
+            if kind == "agent_ledger":
+                return ctl.agent_session.ledger.summary()
+            if kind.startswith("agent_playbook"):
+                try:
+                    return self._playbook(event)
+                except Exception:
+                    # Never echo validation input, credentials or local paths to sockets.
+                    raise ValueError("经验操作失败，请检查名称、内容、容量及本轮成功回执") from None
         if kind == "presets":
             return presets.load_presets(viewer.output)
         if kind == "paused_workflow":

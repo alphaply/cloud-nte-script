@@ -374,9 +374,8 @@ class ControlArbiter:
         text = event.get("text", "")
         if not isinstance(text, str) or len(text) > 300:
             raise ValueError("请填写 300 字以内的文本")
-        key = getattr(self.agent_provider, "api_key", None)
-        if isinstance(key, str) and key and key in text:
-            raise ValueError("请勿在对话中填写模型密钥")
+        if self.agent_session.sanitize(text) != text:
+            raise ValueError("请勿在对话中填写模型密钥或其他敏感内容")
         return text.strip()
 
     def _chat(self, event):

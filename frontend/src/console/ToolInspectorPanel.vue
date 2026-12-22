@@ -1,5 +1,6 @@
 <script setup lang="ts">
 import { computed, ref, watch } from 'vue'
+import AgentMemory from './AgentMemory.vue'
 import { notice, request, session, type AgentTool } from './wsClient'
 
 const tools = ref<AgentTool[]>([])
@@ -17,6 +18,7 @@ watch([() => session.connected, () => session.status.agent?.running, () => sessi
 </script>
 
 <template>
+  <AgentMemory />
   <div class="row"><strong class="flex">Agent 工具</strong><button @click="refresh" :disabled="!session.connected">刷新统计</button></div>
   <p>建议模式不发送输入。单步逐次审批，协作可自动导航和推进普通对白，托管仍须确认敏感操作。耗时含等待批准。</p>
   <div class="tool-list">

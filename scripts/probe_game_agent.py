@@ -239,6 +239,11 @@ if __name__ == "__main__":
     )
     mode = parser.add_mutually_exclusive_group()
     mode.add_argument(
+        "--offline-eval",
+        action="store_true",
+        help="Run six deterministic agent scenarios without a browser, account or model service",
+    )
+    mode.add_argument(
         "--dialogue",
         action="store_true",
         help="Try a single real decision on two offline dialogue cards and a choice",
@@ -249,6 +254,14 @@ if __name__ == "__main__":
         help="Check left/right/absent on three synthetic cards (3 API calls)",
     )
     args = parser.parse_args()
+    if args.offline_eval:
+        if args.send_sample or args.show or args.samples != 1:
+            parser.error("--offline-eval runs alone without samples, Chrome or a real model")
+        from cloud_nte.game.agent.eval_harness import run_offline_eval
+
+        report = asyncio.run(run_offline_eval())
+        print(json.dumps(report, ensure_ascii=False, indent=2))
+        raise SystemExit(0 if report["passed"] == report["total"] else 1)
     if args.show and not args.dialogue:
         parser.error("--show requires --dialogue")
     if (args.dialogue or args.directions) and (not args.send_sample or args.samples != 1):

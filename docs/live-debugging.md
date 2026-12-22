@@ -4,25 +4,25 @@
 
 优先使用项目 Compose 环境（`linux/amd64`），沿用账号数据卷，挂载当前仓库的 `src`、`scripts`。无桌面时指定 `CLOUD_NTE_CONTROL_PORT` 并且只向宿主回环地址映射端口，例如 `-e CLOUD_NTE_CONTROL_PORT=18769 -p 127.0.0.1:18769:18769`。容器内运行 `cloud-nte console --data-dir /data --no-open`。**指定端口后服务会在容器内监听所有接口，不要直接暴露到局域网或公网。**
 
-源码环境可用以下任一入口，默认 `.data`，正式安装通常是 `%LOCALAPPDATA%\CloudNTE`，请传实际目录。有多个已登录账号时加 `--account-id`。默认时限 24 小时，仍受剩余云时长限制，按需用 `--seconds` 缩短。
+源码默认数据目录为 `.data`，正式安装通常是 `%LOCALAPPDATA%\CloudNTE`，请传实际目录。多账号加 `--account-id`；默认时限 24 小时，按剩余云时长用 `--seconds` 缩短。首次运行 `uv sync --extra vision` 安装视觉依赖，之后任选其一：
 
 ```powershell
-uv run --extra vision cloud-nte console --data-dir .data
+uv run cloud-nte console --data-dir .data
 .\scripts\start_console.ps1 --data-dir .data
-uv run --extra vision python scripts/inspect_game_ui.py --no-open
+uv run python scripts/inspect_game_ui.py --data-dir .data --no-open
 ```
 
 默认启用常驻交互、跳过基础按键探测、入场后在可确认的安全场景停留并打开诊断台。旧 `--interactive --skip-basics --pause-on-ready --control` 仍可用。`--no-open` 等同 `--control-url-only`，`--view-only` 不创建控制入口，`--viewer-url-only` 等同 `--view-only --no-open`（使用 `CLOUD_NTE_VIEWER_PORT`）。仅用户明确要求操作原始游戏窗口时用 `--headed`。
 
 ## 观看与手动接管
 
-启动后立即查看本次 `<数据目录>/game-inspection/viewer.json` 并把观看和操控地址告知当前操作者。核对新画面、账号和启动日志，勿以旧链接或容器健康标识判断连接。
+启动后立即读取本次 `<数据目录>/game-inspection/viewer.json`，只向当前操作者提供 `console_url`。核对新画面、账号和启动日志，勿以旧链接或容器健康标识判断连接。
 
 - `console_url`（兼容 `control_url`）是独享的 `/c/<token>/` 主入口。本机窗口与日常浏览器走相同协议，默认安全观看，点击、拖拽或按键不会操作游戏。**不要转发主入口或整个元数据文件。**
 - 仅分享「复制旁观链接」取得的 `readonly_url`（兼容 `url`，`read_only:true` 描述此链接）。`/ro/<token>/` 只能看画面、标注和执行日志，服务端拒绝操作请求。实时预览不是脱敏样本。`control_window` 仅表示是否自动打开控制窗口。
 - 画面使用独立 `/frames` 二进制 WebSocket，目标 24 FPS，顶栏显示本页实际解码帧率。状态、日志、标注和指令使用同一入口下的 `/ws`；兼容 `frame.jpg?after=<序号>` 和主入口 `POST api`（例如 `{"type":"status"}`）。重连不会自动重放指令或恢复控制权。
 
-## 协同开发
+## 协同开发工具箱
 
 右栏「协同开发」→「步骤编排」选择分组预设，或直接填写 JSON 数组。可在步骤视图排序、删除和设置断点，选定起始步后点「重载并执行」。断点停在该步执行前；人工选定为起始步时放行本步。自定义预设保存在 `game-inspection/custom-presets.json`。默认 `reload` 与 `session_status` 可核对源码修订号及浏览器进程。顶栏「热加载」仅排入一次 `reload`；「工具」可只检查源码，语法问题在日志中显示文件名和行号。清体力演练可使用以下编排。
 
@@ -40,7 +40,17 @@ uv run --extra vision python scripts/inspect_game_ui.py --no-open
 - **ROI / OCR**：安全观看时在左侧拖框，识别下一张原始游戏帧的归一化 `(x,y,w,h)` 区域，点击命中项复制 `await game.find(...)`。模板以 1920×1080 基准裁剪至 `game-inspection/draft-templates/<name>.png`，可同时对同一帧多尺度测分，最多显示五个候选。自身命中不代表跨场景匹配可靠。
 - **示范录制**：先填名称、接管，再点「录制示范」。可标记检查点，松开键鼠后点「停止并导出」，即可复制编排 JSON、Python 骨架，或填入步骤列表。技能文件在 `agent-skills/macros/<name>.json`，不自动执行。拖动按起终点还原，转向合并短时位移。交还会放弃未保存录制。警车专用「录制营地路线」仍单独校验停车和地图。
 - **脱敏 Fixture**：导出到 `game-inspection/fixtures/<主题>_<时间戳>/`，先遮挡底栏 UID 和左下聊天区，再写 `frame.png`、`meta.json` 和可选 `ocr.json`。分享前人工复查其他区域。普通预览、草稿模板不自动遮挡。
-- **游戏 Agent**：可在会话中切换系统视觉设置、环境变量或停用，也可 `--agent settings` / `--agent env` 预选。模型密钥不返回页面。建议先做[无账号回放](game-agent.md)。配置不触发模型请求；「只建议一步」和「执行本轮」都会向选定服务发送目标和遮挡后的画面，可能计费。先接管回到大世界或普通对白并交还。接管中断后保留上下文，不自动续跑。
+
+## 右栏「游戏 Agent」
+
+1. **先离线自检**。安装视觉依赖后，在仓库根目录运行 `uv run python scripts/probe_game_agent.py --offline-eval`。无需账号、Chrome、API Key 或 `--send-sample`。合成帧和模拟模型覆盖编号与高清遮挡、对白分支、微批急停、战斗交接、审批纠偏与 F8 恢复、记忆折叠与经验召回。JSON 列出各场景步数、耗时和安全断言；`passed: 6` 且退出码 0 表示全通过，不代表实机验收。
+2. **选模型**。空闲时打开「模型配置」，选 OpenAI 兼容网关、DeepSeek 官方或本机服务，填写支持图片和工具调用的模型 ID，点「保存并选用」。可从下拉框热切多个本机档案、管理页设置或环境变量，也可用 `--agent settings` / `--agent env` 预选。保存和切换不调用模型；「测试连通」发送合成图。**测试、发送目标和继续执行可能计费**。实际决策会发送遮挡后的游戏画面、对话摘要、工具回执和命中的经验。不要在对话或经验中填写凭据。
+3. **选等级、步数和目标**。建议只观察、不输入；单步每次输入前审批；协作可自动导航、推进普通对白，中风险操作通常需审批；托管也可自动执行中风险操作。敏感操作仍需确认。审批只对当前目标和本次参数有效，可拒绝并说明原因。
+4. **读回执**。默认开启视觉编号（SoM），`click_mark` 只使用本轮编号。小字可用 `zoom_inspect` 从原生遮挡帧裁图，局部图只随下一次决策发送。`run_action_batch` 连做 2–5 个原语，逐步复核；看已执行数和中止原因，勿重放整批。L2 技能可交给本地 10 Hz 战斗、逐句对白、日常模块或已录示范；后两者始终需审批。工具列表及耗时在「工具」。
+5. **纠偏或接管**。运行中发送「中途纠偏」，下一次决策前读取。紧急时按 **F8**，或点「接管键鼠」自行处理。暂停保留原目标、对话和部分回执，交还不会自动续跑。核对新画面和已发送动作后，补充现场变化，点「继续执行」沿用原等级重新观察。「停止 Agent」结束本轮，不保留暂停目标。
+6. **复用成功经验**。在「工具 → 经验与记忆」查看完成步数、失败禁忌和人工纠偏。长对话只带工作摘要和最近 10 条精简记录。核实本轮成功后，填写可选标题，点「沉淀当前对话为经验」。本机 Playbook 位于 `<数据目录>/agent-skills/<名称>.json`，保存目标、成功工具链和人工提示，不是可执行宏。新目标按关键词和标签最多召回 3 份，仅作参考，不代替审批。展开可查看、删除；清空对话只清工作记忆和暂停目标。只读链接看不到对话、记忆和经验库。
+
+## 诊断台开发与现场记录
 
 前端开发：在 `frontend` 运行 `npm ci` 和 `npm run build:console`，产物随源码提交到 `src/cloud_nte/game/inspection/static/`，日常运行不用 Node。开发时可运行 `npm run dev -- --config vite.console.config.ts`，启动诊断前将 `CLOUD_NTE_STUDIO_DEV_URL` 指向可信的本机 Vite 地址（如 `http://127.0.0.1:5173`），再打开原诊断链接。
 

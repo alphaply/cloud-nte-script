@@ -2,6 +2,7 @@
 
 import asyncio
 import itertools
+import json
 import time
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, Mock
@@ -117,6 +118,7 @@ async def test_multiturn_masked_frame_suggestions_and_clear():
     ]
     await ctl.dispatch(dict(type="agent_clear"))
     assert not ctl.agent_session.messages and not ctl.overlay
+    assert ctl.agent_session.ledger == runtime.TaskLedger()
     with pytest.raises(ValueError):
         await ctl.dispatch(dict(type="agent_resume"))
 
@@ -228,6 +230,49 @@ async def test_approval_is_bound_to_ocr_target_not_confidence(change):
     else:
         assert "旧建议已丢弃" in reason
         game.browser.page.mouse.down.assert_not_awaited()
+
+
+async def test_ledger_keeps_denial_but_does_not_allow_retry_with_explicit_defaults():
+    game, ctl = fake_game()
+    provider = fake_provider(
+        Decision(tool_name="press_key", tool_args=dict(key="q")),
+        Decision(tool_name="press_key", tool_args=dict(key="q", hold_ms=80)),
+    )
+    task = await launch(game, ctl, provider, mode="step")
+    request_id = await pending(ctl)
+    await ctl.dispatch(
+        dict(type="agent_approval", approval_id=request_id, approved=False, text="不要按")
+    )
+    assert "停止重复尝试" in await asyncio.wait_for(task, 2)
+    assert not ctl.approval_id
+    game.browser.input.hold.assert_not_awaited()
+    ledger = ctl.agent_session.ledger
+    assert ledger.completed_count == 0 and ledger.human_notes == ["已拒绝：不要按"]
+    assert len(ledger.attempted_failures) == 1 and ledger.attempted_failures[0][0] == "press_key"
+
+
+async def test_session_key_image_filter_and_explicit_clear_preserves_only_saved_playbooks(tmp_path):
+    game, ctl = fake_game()
+    ctl.data_dir = tmp_path
+    key = "opaque-test-value"
+    ctl.agent_provider = AgentProfile("http://localhost:8123/v1", "fake", key)
+    agent = ctl.agent_session
+    agent.append("assistant", "summary", key, jpeg=b"raw pixels", details={"api_key": key})
+    agent.append("user", "steer", "data:image/jpeg;base64,AAAA")
+    assert key not in json.dumps(agent.messages) and "base64" not in str(agent.messages)
+    agent.playbooks.save(dict(name="road", title="路口", description="经过路口", notes=["右转"]))
+    task = await launch(game, ctl, fake_provider(Decision("已核对")), goal="路口")
+    await task
+    complete(ctl, task)
+    await ctl.dispatch(dict(type="agent_clear"))
+    provider = fake_provider(Decision("已观察"))
+    await (await launch(game, ctl, provider, goal="在路口观察"))
+    prompt = provider.decide.await_args.kwargs["prompt"]
+    data = json.loads(prompt.rsplit("\n", 1)[1])
+    assert "非强制指令" in prompt and "已核对" not in prompt and key not in prompt
+    assert data["playbooks"][0]["notes"] == ["右转"]
+    assert data["ledger"]["turns"] == 0 and data["ledger"]["facts"]["hud"]["scene"] == "world"
+    assert len(data["recent_history"]) == 1 and not data["ledger"]["human_notes"]
 
 
 async def test_agent_stop_while_model_is_pending():

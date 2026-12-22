@@ -93,6 +93,11 @@ async def test_console_legacy_http_frame_stream_and_readonly_isolation(tmp_path)
                     "agent_resume",
                     "agent_clear",
                     "agent_tools_list",
+                    "agent_ledger",
+                    "agent_playbooks_list",
+                    "agent_playbook_save",
+                    "agent_playbook_delete",
+                    "agent_playbook_distill",
                     "agent_approval",
                     "agent_steer",
                     "save_preset",
@@ -199,6 +204,61 @@ async def test_agent_ws_private_profiles_chat_deltas_and_explicit_probe(tmp_path
                 assert not ctl.agent_session.messages
                 assert (await call(ws, "agent_profile_delete", id=pid))["ok"]
                 assert not ctl.agent_provider and not viewer.profile_store.public()
+
+
+async def test_only_control_ws_can_read_memory_and_change_local_playbooks(tmp_path):
+    output = tmp_path / "game-inspection"
+    output.mkdir()
+    async with InspectionViewer(browser(), output, control=True, open_window=False) as viewer:
+        ctl = viewer.control
+        ctl.ready = True
+        agent = ctl.agent_session
+        key = "opaque-saved-value"
+        viewer.profile_store.save(
+            dict(name="本机", base_url="http://localhost:8123", model="mock", api_key=key)
+        )
+        book = dict(name="manual", title="私有路线", description="在车站观察", notes=["看路标"])
+        async with channel(viewer.console_url) as ws, channel(viewer.readonly_url) as watcher:
+            await read(ws, "hello")
+            await read(watcher, "hello")
+            assert (await call(ws, "agent_ledger"))["result"]["turns"] == 0
+            for patch in (dict(notes=[key]), dict(name="../unsafe"), dict(code="bad")):
+                invalid = await call(ws, "agent_playbook_save", playbook=book | patch)
+                assert not invalid["ok"] and key not in str(invalid)
+            saved = await call(ws, "agent_playbook_save", playbook=book)
+            assert saved["ok"] and saved["result"]["title"] == "私有路线"
+            assert not (await call(watcher, "agent_playbook_delete", name="manual"))["ok"]
+            assert not (await call(ws, "agent_playbook_distill", name="station", title="车站"))[
+                "ok"
+            ]
+            agent.append("user", "goal", "私有目标：到车站")
+            agent.append("user", "steer", "先走左侧")
+            agent.append("assistant", "summary", key)
+            agent.append(
+                "tool",
+                "tool_result",
+                "已按 m",
+                tool_name="press_key",
+                tool_level="L0",
+                tool_args={"key": "m"},
+                tool_result={"ok": True, "data": {}},
+            )
+            ledger = (await call(ws, "agent_ledger"))["result"]
+            assert ledger["completed_count"] == 1 and ledger["human_notes"] == ["先走左侧"]
+            result = await call(
+                ws, "agent_playbook_distill", name="station", title="车站", linked_demo="demo"
+            )
+            assert result["ok"] and "先走左侧" in str(result["result"]["notes"])
+            assert key not in (tmp_path / "agent-skills" / "station.json").read_text()
+            assert (await call(ws, "agent_clear"))["ok"]
+            assert not (await call(ws, "agent_ledger"))["result"]["goal"]
+            books = (await call(ws, "agent_playbooks_list"))["result"]
+            assert {b["name"] for b in books} == {"station", "manual"}
+            assert (await call(ws, "agent_playbook_delete", name="manual"))["ok"]
+            assert not (tmp_path / "agent-skills" / "manual.json").exists()
+            for kind in ("agent_ledger", "agent_playbooks_list"):
+                response = await call(watcher, kind)
+                assert not response["ok"] and "私有" not in str(response)
 
 
 async def test_real_websocket_lease_spoof_rejection_and_disconnect(tmp_path):
