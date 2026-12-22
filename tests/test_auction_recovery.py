@@ -754,11 +754,23 @@ async def test_loss_history_recovery_rechecks_lobby_and_never_repeats_exit(
     monkeypatch.setattr(live, "read_history", observed)
     monkeypatch.setattr(live.asyncio, "sleep", AsyncMock())
     result = await session.settle(SimpleNamespace(assets=6_000_000))
-    assert result[:2] == lobby and result[-1]["history_verified"]
-    assert result[2].sale_price == 502_400 and result[2].reward == 10_240
-    assert session.lobby.await_count == (1 if expired else 2)
-    observed.assert_awaited_once_with(session.game, confirmed=lobby)
-    assert session.controls.button.await_count == (0 if expired else 1)
+    assert result[:2] == lobby
+    if expired:
+        assert result[-1]["history_verified"]
+        assert result[2].sale_price == 502_400 and result[2].reward == 10_240
+        assert session.lobby.await_count == 1
+        observed.assert_awaited_once_with(session.game, confirmed=lobby)
+        assert session.controls.button.await_count == 0
+    else:
+        # When loss_wallet already verified the exact dividend on the final card
+        # and the lobby balance matches after Exit, settle directly without
+        # navigating into the auction history screen.
+        assert not result[-1].get("history_verified")
+        assert result[2].sale_price is None and result[2].actual_value is None
+        assert result[2].reward == 10_240 and result[2].assets == 6_010_240
+        assert session.lobby.await_count == 1
+        observed.assert_not_awaited()
+        assert session.controls.button.await_count == 1
     session.game.tap.assert_not_awaited()
 
 

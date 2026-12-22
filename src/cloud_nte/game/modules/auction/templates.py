@@ -366,6 +366,101 @@ TOOL_LINES = BOARD_HEADER[:4] + (
     (40, 70, 103, 90),  # 仪器列表
     (173, 473, 216, 493),  # 使用
 )
+# Pure static literal headers that never carry a clock, balance, estimate, lot,
+# field, tool name or bid amount. Frame 1 of a cropped pair may reuse Frame 0's
+# hit only when the exact crop pixels remain virtually identical.
+STATIC_LABEL_BOXES = frozenset({
+    BOARD_HEADER[1],  # 我的资产
+    BOARD_HEADER[4],  # 当前估价:
+    KEYPAD_LINES[6],  # 请输入你愿意出的价格
+    TOOL_LINES[4],    # 仪器列表
+    TOOL_LINES[5],    # 使用
+})
+
+
+def _gray_960(frame):
+    """Return a 960x540 grayscale view, cached only on immutable live captures."""
+    if frame is None or frame.pixels is None or frame.width < 960 or frame.width * 9 != frame.height * 16:
+        return None
+    if getattr(frame, "_immutable_pixels", False):
+        cached = getattr(frame, "_gray_960", None)
+        if cached is not None:
+            return cached
+    import cv2
+
+    plane = cv2.cvtColor(frame.pixels, cv2.COLOR_BGR2GRAY)
+    if plane.shape != (540, 960):
+        plane = cv2.resize(plane, (960, 540), interpolation=cv2.INTER_AREA)
+    if getattr(frame, "_immutable_pixels", False):
+        try:
+            frame._gray_960 = plane
+        except (AttributeError, TypeError):
+            pass
+    return plane
+
+
+def _control_present(plane, name, *, disabled=False):
+    import cv2
+
+    box = BOXES[name]
+    sample, ref = signal(plane, box), descriptors()[name]
+    score = float(cv2.matchTemplate(sample, ref, cv2.TM_CCOEFF_NORMED)[0, 0])
+    delta = float(sample.mean() - ref.mean())
+    minimum = 0.96 if disabled else MIN_SCORE
+    if score < minimum or not (-90 <= delta <= -60 if disabled else abs(delta) <= 19):
+        return False
+    if name == "跳过动画" and not disabled and sample.mean() < 160:
+        return False
+    return True
+
+
+def board_controls_visible(frame) -> bool:
+    """Fast template-only probe for the live bidding action bar."""
+    plane = _gray_960(frame)
+    return plane is not None and all(_control_present(plane, name) for name in ("出价", "放弃", "仪器"))
+
+
+def skip_animation_visible(frame) -> bool:
+    """Fast template-only probe for an active settlement skip button."""
+    plane = _gray_960(frame)
+    return plane is not None and _control_present(plane, "跳过动画")
+
+
+def _reusable_static_hit(frame, box):
+    if box not in STATIC_LABEL_BOXES:
+        return None
+    prior = getattr(frame, "_prior_cropped", None)
+    if not prior:
+        return None
+    prev_frame, prev_hits = prior
+    if (
+        prev_frame is None
+        or prev_frame.pixels is None
+        or (frame.width, frame.height) != (prev_frame.width, prev_frame.height)
+    ):
+        return None
+    x, y, r, b = box
+    cx, cy, cw, ch = (x + r) / 1920, (y + b) / 1080, (r - x) / 960, (b - y) / 540
+    matched = None
+    for hit in prev_hits:
+        if (
+            abs(hit.x - cx) < 1e-6
+            and abs(hit.y - cy) < 1e-6
+            and abs(hit.width - cw) < 1e-6
+            and abs(hit.height - ch) < 1e-6
+        ):
+            matched = hit
+            break
+    if matched is None:
+        return None
+    import cv2
+
+    ys = slice(y * frame.height // 540, b * frame.height // 540)
+    xs = slice(x * frame.width // 960, r * frame.width // 960)
+    diff = cv2.absdiff(frame.pixels[ys, xs], prev_frame.pixels[ys, xs])
+    if diff.size and diff.mean() <= 2.5 and (diff.max(axis=2) > 24).mean() <= 0.005:
+        return matched
+    return None
 
 
 def read_crop(frame, vision, box, *, zoom=False, canonical=False):
@@ -421,9 +516,9 @@ def fixed_lines(frame, vision, buttons, lines, *, disabled=False):
     import cv2
 
     if buttons:
-        plane = cv2.cvtColor(frame.pixels, cv2.COLOR_BGR2GRAY)
-        if plane.shape != (540, 960):
-            plane = cv2.resize(plane, (960, 540), interpolation=cv2.INTER_AREA)
+        plane = _gray_960(frame)
+        if plane is None:
+            return None
     hits = []
     for name in buttons:
         x, y, r, b = box = BOXES[name]
@@ -441,6 +536,9 @@ def fixed_lines(frame, vision, buttons, lines, *, disabled=False):
             )
         )
     for box in lines:
+        if (reused := _reusable_static_hit(frame, box)) is not None:
+            hits.append(reused)
+            continue
         x, y, r, b = box
         text, score = read_crop(frame, vision, _keypad_box(frame, box))
         if box == KEYPAD_LINES[-1] and text.startswith("可输入") and score < 0.92:
@@ -460,7 +558,7 @@ def fixed_lines(frame, vision, buttons, lines, *, disabled=False):
             return None
         if box == KEYPAD_LINES[-1] and frame.width > 960 and score < 0.94:
             text, score = _reread_keypad(frame, vision, text, score)
-        if box == BOARD_HEADER[5] and score < MONEY_SCORE:
+        if box == BOARD_HEADER[5] and lines != KEYPAD_LINES and score < MONEY_SCORE:
             # Retry a weak complete estimate with a taller crop. Never repair
             # a missing or conflicting digit. hud() still vetoes disagreement.
             other, confidence = read_crop(frame, vision, (815, 74, 911, 96), zoom=True)
@@ -514,7 +612,6 @@ def board_lines(frame, vision, *, used=False):
 
 def reveal_lines(frame, vision, *, dark_seat=None):
     """After submission, read the badge and only full-size amber seat amounts."""
-    import cv2
 
     # A rank is a receipt, never a new bid. A weak estimate must not
     # obscure the short-lived rank, clock, round, wallet or exact badge.
@@ -528,9 +625,9 @@ def reveal_lines(frame, vision, *, dark_seat=None):
         or not re.fullmatch(r"[0-9,]+(?:\.\d{1,3})?[KM]?", normalized_text(hits[-1].text))
     ):
         return None
-    plane = cv2.resize(
-        cv2.cvtColor(frame.pixels, cv2.COLOR_BGR2GRAY), (960, 540), interpolation=cv2.INTER_AREA
-    )
+    plane = _gray_960(frame)
+    if plane is None:
+        return None
     if dark_seat is not None:
         if dark_seat not in (1, 2, 3, 4):
             return None
@@ -705,6 +802,34 @@ def history_numbers(frame, vision, hits):
             if reads and min(r.score for r in reads) >= 0.96 and reads[0].text == reads[1].text:
                 if amount(reads[0].text, exact_digits=True):
                     result[i] = reads[0]
+    # Full-frame DBNet can drop a narrow isolated red '0' in the income cell on
+    # a lost row. Recover it only when the row is a verified loss with an empty
+    # income cell and _history_zero() independently passes shape/color/template checks.
+    for label in hits:
+        label_y = label.y * 540
+        if not (
+            label.text == "收益"
+            and label.score >= 0.94
+            and abs(label.x * 960 - 818) < 5
+            and 145 <= label_y <= 385
+        ):
+            continue
+        if not any(
+            normalized_text(h.text) == "竞拍失败"
+            and h.score >= 0.94
+            and abs(h.x * 960 - 432) < 40
+            and abs(h.y * 540 - (label_y + 11)) <= 10
+            for h in hits
+        ):
+            continue
+        if any(
+            abs(h.x * 960 - 818) < 48 and 10 <= h.y * 540 - label_y <= 26
+            for h in result
+        ):
+            continue
+        cell_y = round(label_y + 17.5)
+        if _history_zero(frame, cell_y):
+            result.append(TextHit("0", 0.94, 818 / 960, cell_y / 540, 10 / 960, 14 / 540))
     return result
 
 
@@ -738,11 +863,10 @@ def weak_card_price(frame, vision, hits, existing, expected, *, animation=False)
         return None
     if expected is not None:
         return crops[0] if price == expected else None
-    import cv2
 
-    plane = cv2.resize(
-        cv2.cvtColor(frame.pixels, cv2.COLOR_BGR2GRAY), (960, 540), interpolation=cv2.INTER_AREA
-    )
+    plane = _gray_960(frame)
+    if plane is None:
+        return None
     masks = (96, 108) if long_price else (124, 134)
     if all(read_digits(plane, "price", tilt=0.24, threshold=t) == price for t in masks):
         return crops[0]
@@ -893,9 +1017,9 @@ def hud(frame, hits):
         buttons, numbers = ["小吱", "哈尼娅", "开始匹配", "选择会场"], ["hall"]
     else:
         return hits, {}
-    plane = cv2.cvtColor(frame.pixels, cv2.COLOR_BGR2GRAY)
-    if plane.shape != (540, 960):
-        plane = cv2.resize(plane, (960, 540), interpolation=cv2.INTER_AREA)
+    plane = _gray_960(frame)
+    if plane is None:
+        return hits, {}
     templates = descriptors()
     hits = list(hits)
     if "estimate" in numbers:

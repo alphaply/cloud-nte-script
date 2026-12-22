@@ -254,8 +254,12 @@ def notice_lines(frame, vision):
     """Keep the original pixels. Avoid scaling a narrow prompt to ~4000px wide."""
     import cv2
 
+    from cloud_nte.runtime.vision import Vision
+
     x, y, w, h = pixel_roi(NOTICE_REGION, frame.width, frame.height)
     strip = frame.pixels[y : y + h, x : x + w]
+    if isinstance(vision, Vision):
+        return _text_hits(frame, vision.text_strip(strip), x, y)
     # RapidOCR scales the short edge up to the detector limit. Pad only the
     # bottom so coordinates remain identical to the original notice crop.
     padded = cv2.copyMakeBorder(strip, 0, max(0, min(736, w) - h), 0, 0, cv2.BORDER_CONSTANT)
@@ -284,18 +288,39 @@ def _text_hits(frame, result, x=0, y=0):
     return lines
 
 
+NOTICE_ANCHOR_TTL = 6.0
+
+
 async def check_notice(game, frame, first):
     """Never skip the account/transaction guard when narrowing the search area."""
     if first is not None and unchanged(frame, first, NOTICE_REGION):
+        return True
+    # Only anchor on a real frame that directly passed notice_lines within a
+    # short TTL. Never chain anchors across frames to avoid gradual drift.
+    anchor = getattr(game, "_notice_clean_frame", None) if first is None else None
+    if (
+        anchor is not None
+        and frame is not anchor
+        and type(getattr(frame, "video_frames", None)) is int
+        and type(getattr(anchor, "video_frames", None)) is int
+        and frame.video_frames > anchor.video_frames
+        and 0 < frame.captured_at - anchor.captured_at <= NOTICE_ANCHOR_TTL
+        and unchanged(frame, anchor, NOTICE_REGION)
+    ):
         return True
     # The dealer/helper animation can move under the prompt. Give a changed
     # strip exactly the same independent guard as the first capture.
     notice = await asyncio.to_thread(notice_lines, frame, game.vision)
     await stop_if_account_in_use(game, notice)
-    return not any(
+    clean = not any(
         re.search("断开|重连|网络|登录|下线|取消|确认|购买|兑换|出售|结算|超时|放弃", h.text)
         for h in notice
     )
+    try:
+        game._notice_clean_frame = frame if clean else None
+    except (AttributeError, TypeError):
+        pass
+    return clean
 
 
 def can_crop(game, frame, first):
@@ -317,12 +342,19 @@ async def keypad_texts(game, frame, first):
         return await board_texts(game, frame, first)
     lines = await asyncio.to_thread(empty_range, frame, lines, game.vision)
     candidates, numbers = hud(frame, lines)
-    screen = classify(candidates, seat_no=highlighted_seat(frame))
+    seat = highlighted_seat(frame)
+    screen = classify(candidates, seat_no=seat)
     if screen.phase != "cleared" and not (
         screen.phase == "editing" and numbers.get("amount") == screen.entered
     ):
         return None
-    return candidates if await check_notice(game, frame, first) else None
+    if not await check_notice(game, frame, first):
+        return None
+    try:
+        frame._hud_cache = (candidates, numbers, seat)
+    except (AttributeError, TypeError):
+        pass
+    return candidates
 
 
 async def board_texts(game, frame, first, scene="board"):
@@ -353,7 +385,8 @@ async def board_texts(game, frame, first, scene="board"):
         if not lines:
             return None
         lines, numbers = hud(frame, lines)
-        screen = classify(lines, seat_no=highlighted_seat(frame))
+        seat = highlighted_seat(frame)
+        screen = classify(lines, seat_no=seat)
         # A waiting row with no full amount cannot verify a bid. If the
         # highlighted row is already amber, try full OCR for the receipt.
         if screen.phase == "waiting" and (
@@ -379,6 +412,11 @@ async def board_texts(game, frame, first, scene="board"):
             else None
         )
         lines += receipt or await game.texts((0.335, 0.218, 0.322, 0.604))
+    elif scene != "instrument":
+        try:
+            frame._hud_cache = (lines, numbers, seat)
+        except (AttributeError, TypeError):
+            pass
     return lines
 
 
@@ -463,20 +501,37 @@ async def read_pair(game, *, save_trace=False, keypad=False, scene=None, grids=N
         if not index and scene in {"reveal", "dark"} and can_crop(game, frame, None):
             frame, second = await _prime_reveal(game, frame)
         hits = None
-        if scene == "echo" and can_crop(game, frame, first_frame):
-            # Read each amount crop once. Never replace a failed local read
-            # with a second guess from the whole screen.
-            hits = []
-            if await check_notice(game, frame, first_frame):
-                hits = await asyncio.to_thread(keypad_lines, frame, game.vision) or []
-        elif keypad:
-            hits = await keypad_texts(game, frame, first_frame)
-        elif scene in {"board", "instrument", "effect", "reveal", "dark"}:
-            hits = await board_texts(game, frame, first_frame, scene)
-            if scene == "board" and not index and hits is None and can_crop(game, frame, None):
-                frame, hits = await _short_opening(game, frame)
+        set_prior = index == 1 and first_frame is not None and samples and samples[0].cropped
+        if set_prior:
+            try:
+                frame._prior_cropped = (first_frame, samples[0].hits)
+            except (AttributeError, TypeError):
+                set_prior = False
+        try:
+            if scene == "echo" and can_crop(game, frame, first_frame):
+                # Read each amount crop once. Never replace a failed local read
+                # with a second guess from the whole screen.
+                hits = []
+                if await check_notice(game, frame, first_frame):
+                    hits = await asyncio.to_thread(keypad_lines, frame, game.vision) or []
+            elif keypad:
+                hits = await keypad_texts(game, frame, first_frame)
+            elif scene in {"board", "instrument", "effect", "reveal", "dark"}:
+                hits = await board_texts(game, frame, first_frame, scene)
+                if scene == "board" and not index and hits is None and can_crop(game, frame, None):
+                    frame, hits = await _short_opening(game, frame)
+        finally:
+            if set_prior:
+                try:
+                    delattr(frame, "_prior_cropped")
+                except AttributeError:
+                    pass
         cropped = hits is not None
         if hits is None:
+            try:
+                game._notice_clean_frame = None
+            except (AttributeError, TypeError):
+                pass
             if not index and second is not None:
                 hits = await asyncio.to_thread(captured_lines, frame, game.vision)
             else:
@@ -491,7 +546,17 @@ async def read_pair(game, *, save_trace=False, keypad=False, scene=None, grids=N
             hits = await asyncio.to_thread(history_numbers, frame, game.vision, hits)
         hits = await read_reward_line(game, frame, hits)
         hits = await read_estimate(game, frame, hits)
-        hits, numbers = hud(frame, hits)
+        hud_cache = getattr(frame, "_hud_cache", None)
+        cached_seat = None
+        if hud_cache is not None and hud_cache[0] is hits:
+            numbers, cached_seat = hud_cache[1], hud_cache[2]
+        else:
+            hits, numbers = hud(frame, hits)
+        if hud_cache is not None:
+            try:
+                delattr(frame, "_hud_cache")
+            except AttributeError:
+                pass
         if scene == "echo" and cropped and not numbers.get("amount"):
             hits = []  # Independent glyphs are required on both frames.
         if (warned := high_bid_amount(hits)) and getattr(game, "vision", None):
@@ -509,7 +574,7 @@ async def read_pair(game, *, save_trace=False, keypad=False, scene=None, grids=N
             frame.captured_at,
             hashlib.sha256(frame.data).hexdigest(),
             hits,
-            highlighted_seat(frame) if on_board else None,
+            (cached_seat if cached_seat is not None else highlighted_seat(frame)) if on_board else None,
             red_corners(grid),
             numbers,
             filters(frame) if any("出售价值" in h.text for h in hits) else None,

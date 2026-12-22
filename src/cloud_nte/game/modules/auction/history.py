@@ -1,5 +1,6 @@
 """Read-only CN auction history, shared by live recovery and diagnostics."""
 
+import asyncio
 from dataclasses import asdict
 
 from cloud_nte.game.modules.auction.config import AuctionConfig
@@ -64,7 +65,12 @@ async def read_history(game, *, confirmed=None, save_trace=False):
     require(profile.phase == "profile" and profile.assets == lobby.assets, "个人信息或资产不一致")
     button = paired_button(pair, (0.81, 0.84, 0.13, 0.075), "竞拍历史")
     await game.tap(button.x, button.y, hover_settle=0.32, press_ms=160, settle=1.2)
-    details = await observe(game, AuctionConfig(), save_trace=save_trace)
+    details = None
+    for attempt in range(3):
+        details = await observe(game, AuctionConfig(), save_trace=save_trace)
+        if details["observation"]["phase"] != "unknown" or attempt == 2:
+            break
+        await asyncio.sleep(0.5)
     require(details["observation"]["phase"] == "history", "未读到完整历史，停在当前页")
     await game.press("Escape", settle=1.2)
     profile_after, _, _ = await read_pair(game)

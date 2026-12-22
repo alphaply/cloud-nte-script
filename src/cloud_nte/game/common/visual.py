@@ -238,6 +238,7 @@ class VisualGame:
             if video_frames is None and self.last_video:
                 video_frames = self.last_video[1]
             self.current = GameFrame(pixels, data, width, height, time.monotonic(), video_frames=video_frames)
+            self.current._immutable_pixels = True
             setattr(self.browser, "stale_game_frame", False)
             self.ctx._last_game_frame = data
         return self.current
@@ -582,13 +583,14 @@ class VisualGame:
 
     async def tap(
         self, x: float, y: float, *, settle=0.8, button="left", hover_settle=None, press_ms=None,
-        focus_game=True,
+        focus_game=True, checked=False,
     ):
         if not 0 <= x <= 1 or not 0 <= y <= 1:
             raise ValueError("Input lies outside game frame")
         if button not in {"left", "right", "middle"}:
             raise ValueError("Unsupported mouse button")
-        await self.checkpoint()
+        if not checked:
+            await self.checkpoint()
         if focus_game:
             await ensure_game_focus(self)
         if hover_settle is None:

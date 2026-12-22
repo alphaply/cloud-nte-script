@@ -48,7 +48,7 @@ class Vision:
         confidence = 1.0 - minimum
         return {"matched": confidence >= threshold, "confidence": confidence, "point": point}
 
-    def text(self, frame, roi: tuple[int, int, int, int] | None = None) -> dict:
+    def text(self, frame, roi: tuple[int, int, int, int] | None = None, *, keep_scale: bool = False) -> dict:
         if roi:
             x, y, w, h = roi
             if min(x, y) < 0 or min(w, h) <= 0 or x + w > frame.shape[1] or y + h > frame.shape[0]:
@@ -56,14 +56,31 @@ class Vision:
             frame = frame[y : y + h, x : x + w]
         start = time.perf_counter()
         pixels = frame if frame.flags.c_contiguous else frame.tobytes()
-        key = (frame.shape, frame.dtype.str, hashlib.blake2b(pixels, digest_size=16).digest())
+        key = (
+            frame.shape,
+            frame.dtype.str,
+            keep_scale,
+            hashlib.blake2b(pixels, digest_size=16).digest(),
+        )
         with self._ocr_lock:
             reading = self._text_cache.get(key)
             cache_hit = reading is not None
             if reading is None:
                 if self._ocr is None:
                     self._ocr = self._load_ocr()
-                result = self._ocr(frame)
+                text_det = getattr(self._ocr, "text_det", None) if keep_scale else None
+                if text_det is not None:
+                    # Keep native 1:1 pixels on narrow horizontal strips instead of
+                    # upscaling the short edge or padding black rows to the det limit.
+                    limit_side_len, limit_type = text_det.limit_side_len, text_det.limit_type
+                    text_det.limit_side_len = max(frame.shape[:2])
+                    text_det.limit_type = "max"
+                    try:
+                        result = self._ocr(frame)
+                    finally:
+                        text_det.limit_side_len, text_det.limit_type = limit_side_len, limit_type
+                else:
+                    result = self._ocr(frame)
                 reading = {
                     "texts": list(result.txts or []),
                     "boxes": result.boxes.tolist() if result.boxes is not None else [],
@@ -79,6 +96,10 @@ class Vision:
             "latency_ms": (time.perf_counter() - start) * 1000,
             "cache_hit": cache_hit,
         }
+
+    def text_strip(self, frame, roi: tuple[int, int, int, int] | None = None) -> dict:
+        """Detect and recognize a narrow strip at 1:1 scale without black-border padding."""
+        return self.text(frame, roi, keep_scale=True)
 
     def text_line(self, crop):
         """Recognize an already located line without running the text detector."""

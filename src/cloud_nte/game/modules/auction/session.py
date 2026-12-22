@@ -4,8 +4,11 @@ import asyncio
 import time
 from dataclasses import asdict
 from itertools import count, islice
+from types import SimpleNamespace
 
+from cloud_nte.game.common.account_guard import NOTICE_REGION
 from cloud_nte.game.common.results import complete, skip
+from cloud_nte.game.common.visual import normalized_text
 from cloud_nte.game.modules.auction.config import (
     HALLS,
     LIVE_MODES,
@@ -46,7 +49,18 @@ from cloud_nte.game.modules.auction.sale import (
 )
 from cloud_nte.game.modules.auction.scan import BidTiming, inspect_bid, reset_grid
 from cloud_nte.game.modules.auction.strategy import SEA_RATES
-from cloud_nte.game.modules.auction.task import read_pair, watch_dark_rank, watch_reveal
+from cloud_nte.game.modules.auction.task import (
+    check_notice,
+    read_pair,
+    unchanged,
+    watch_dark_rank,
+    watch_reveal,
+)
+from cloud_nte.game.modules.auction.templates import (
+    board_controls_visible,
+    read_crop,
+    skip_animation_visible,
+)
 from cloud_nte.game.modules.auction.vision import (
     BLOCKED,
     can_skip_animation,
@@ -57,10 +71,12 @@ from cloud_nte.game.modules.auction.vision import (
     matching_badge,
     modal_only,
     revealed_rivals,
+    unique_hit,
 )
 from cloud_nte.game.modules.auction.warehouse import WarehouseFrameWait, ensure_space
 from cloud_nte.game.modules.auction.xiaozhi import XiaozhiMarket
 from cloud_nte.runtime.browser import TaskError
+from cloud_nte.runtime.vision import Vision
 
 CONFIRM = (0.55, 0.63, 0.11, 0.06)
 WAREHOUSE_CHECK_WINS = 3
@@ -444,6 +460,73 @@ class AuctionSession:
         self.log.write("admission_cancelled", assets=wallet, latest=records[0]["record_time"])
         return {"cancelled": True, "assets": wallet, "ordinal": index}
 
+    async def _probe_opening_board(self):
+        """Watch lightweight template probes until Round 1 controls render.
+
+        Avoids stalling low-CPU hosts in 8-14s full-screen OCR loops during
+        matching and opening animations. Never authorizes an input directly;
+        join() still performs the full paired board read afterward.
+        """
+        if not isinstance(getattr(self.game, "vision", None), Vision):
+            return
+        started = time.monotonic()
+        last_notice = None
+        last_title_check = started
+        last_vf = None
+        last_vf_at = started
+        while time.monotonic() - started < 20:
+            frame = await self.game.frame(fresh=True)
+            if frame.pixels is None:
+                return
+            if board_controls_visible(frame):
+                return
+            now = time.monotonic()
+            if frame.video_frames != last_vf:
+                last_vf, last_vf_at = frame.video_frames, now
+            elif now - last_vf_at >= 6:
+                return
+            if last_notice is None or not unchanged(frame, last_notice, NOTICE_REGION):
+                if not await check_notice(self.game, frame, None):
+                    return
+                last_notice = frame
+            if now - last_title_check >= 3:
+                last_title_check = now
+                text, score = await asyncio.to_thread(
+                    read_crop, frame, self.game.vision, (432, 448, 528, 482)
+                )
+                if score >= 0.85 and normalized_text(text) == "进入游戏":
+                    return
+            await asyncio.sleep(0.35)
+
+    async def _probe_post_reveal(self, round_no):
+        """After our own reveal is verified, wait lightly for the next board or skip button."""
+        if not (self.paid and isinstance(getattr(self.game, "vision", None), Vision)):
+            return None
+        limit = 3.5 if round_no >= 5 else 5.0
+        started = time.monotonic()
+        last_notice = None
+        last_vf = None
+        last_vf_at = started
+        while time.monotonic() - started < limit:
+            frame = await self.game.frame(fresh=True)
+            if frame.pixels is None:
+                return None
+            if board_controls_visible(frame):
+                return "board"
+            if skip_animation_visible(frame):
+                return "reveal"
+            now = time.monotonic()
+            if frame.video_frames != last_vf:
+                last_vf, last_vf_at = frame.video_frames, now
+            elif now - last_vf_at >= 3:
+                return None
+            if last_notice is None or not unchanged(frame, last_notice, NOTICE_REGION):
+                if not await check_notice(self.game, frame, None):
+                    return "reveal"
+                last_notice = frame
+            await asyncio.sleep(0.35)
+        return None
+
     async def join(self, hall, pair, index):
         require(
             hall.venue == self.venue and hall.assets >= HALLS[self.venue].minimum_assets,
@@ -505,7 +588,8 @@ class AuctionSession:
         self.report(f"{self.venue} · 第 {index} 局 · 入场费 {self.ticket:,}")
         await self.controls.button(pair, CONFIRM, "确认", deliberate=self.paid)
         # The matched toast overlays a fully usable-looking lobby. Never match twice.
-        await asyncio.sleep(4)
+        await asyncio.sleep(3.5 if self.paid else 4)
+        await self._probe_opening_board()
         polls = iter(range(30))
         for _ in polls:
             board, pair = await self.read(scene="board", retries=islice(polls, 5))
@@ -816,7 +900,12 @@ class AuctionSession:
             self.pending = price
             self.submitted = True
             await self.controls.button(
-                pair, (0.62, 0.86, 0.14, 0.065), "确认出价", deadline=deadline, deliberate=self.paid
+                pair,
+                (0.62, 0.86, 0.14, 0.065),
+                "确认出价",
+                deadline=deadline,
+                settle=0.55 if self.paid else 0.8,
+                deliberate=self.paid,
             )
             sent_at = time.monotonic()
             turn["frame_rechecks"] = self.controls.frame_rechecks - rechecks
@@ -877,8 +966,19 @@ class AuctionSession:
         for attempt in polls:
             # After a verified reveal a static scoreboard can last several seconds.
             # Only wait for fresh frames. Do not reopen the high-bid confirmation.
+            scene = "dark" if board.field == "天黑了" else "reveal"
+            need_rivals = (
+                self.paid
+                and board.field != "天黑了"
+                and (board.round_no == 5 or any(t.get("targets") for t in self.log.rounds.values()))
+                and len(bid.get("rivals", {})) < 3
+            )
+            if bid["verified"] and not need_rivals:
+                probed = await self._probe_post_reveal(board.round_no)
+                if probed:
+                    scene = probed
             current, pair = await self.read(
-                scene="dark" if board.field == "天黑了" else "reveal",
+                scene=scene,
                 retries=islice(polls, 5) if bid["verified"] else None,
             )
             if self.paid and current.phase == "lobby":
@@ -901,6 +1001,15 @@ class AuctionSession:
                     for s in pair
                     for n in (high_bid_amount(s.hits), (s.numbers or {}).get("warning"))
                 )
+                confirm_hits = [unique_hit(s.hits, CONFIRM, "确认") for s in pair]
+                moving_confirm = (
+                    len(confirm_hits) == 2
+                    and all(confirm_hits)
+                    and (
+                        abs(confirm_hits[0].x - confirm_hits[1].x) >= 0.01
+                        or abs(confirm_hits[0].y - confirm_hits[1].y) >= 0.01
+                    )
+                )
                 if turn.get("high_bid_sent") or bid["verified"]:
                     reason = "已确认或已揭价，不重复点击"
                 elif warning_conflict:
@@ -920,6 +1029,12 @@ class AuctionSession:
                     and value <= spendable(self.settings, board.assets, self.spent)
                 ):
                     reason = "金额、轮次或预算不符，不确认"
+                elif moving_confirm:
+                    if not turn.get("warning_motion_recheck"):
+                        turn["warning_motion_recheck"] = True
+                        self.report("高价提示弹窗动画尚未稳定，仅重新采样")
+                    await asyncio.sleep(0.2)
+                    continue
                 else:
                     self.book.action(
                         self.log.index, f"high_bid_{board.round_no}", board.assets, value
@@ -1152,15 +1267,23 @@ class AuctionSession:
                         wallet = loss_wallet(pair, opening.assets)
                         if wallet is not None:
                             exit_seconds(pair)
+                            reward = wallet - opening.assets
                             await self.controls.button(
                                 pair, EXIT, EXIT_LABEL, minimum=0.90, deliberate=True
                             )
                             hall, fresh = await self.lobby(
                                 venue=self.venue, assets=wallet, attempts=10, after_exit=True
                             )
-                            return await self.check_loss_history(
-                                opening, hall, fresh, visible_red(pair)
+                            settled = SimpleNamespace(
+                                assets=hall.assets,
+                                reward=reward,
+                                actual_value=None,
+                                sale_price=None,
                             )
+                            self.report(
+                                f"结算卡已核对败局分红 {reward:,} 与大厅余额 {hall.assets:,}，跳过竞拍历史核对"
+                            )
+                            return hall, fresh, settled, visible_red(pair), {"red_total": None}
                     if not self.animation_skipped and can_skip_animation(pair):
                         await self.controls.button(
                             pair, (0.69, 0.89, 0.13, 0.075), "跳过动画", deliberate=True

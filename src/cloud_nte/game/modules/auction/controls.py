@@ -4,6 +4,7 @@ import asyncio
 import time
 from dataclasses import replace
 
+from cloud_nte.game.common.visual import VisualGame
 from cloud_nte.game.modules.auction.ledger import require
 from cloud_nte.game.modules.auction.vision import MIN_SCORE, unique_hit
 from cloud_nte.runtime.browser import TaskError
@@ -136,7 +137,16 @@ class Controls:
                 self.last_input = video[1]
                 # Allow the cloud cursor to settle before a consequential click.
                 # Never repeat an uncertain charge or price confirmation.
-                options = {"hover_settle": 0.32, "press_ms": 160} if deliberate else {}
+                # Virtual keypad digits sit on an already focused modal and are
+                # independently verified by a fresh paired echo + glyph read.
+                if deliberate:
+                    options = {"hover_settle": 0.32, "press_ms": 160}
+                elif digit:
+                    options = {"hover_settle": 0.12, "press_ms": 90, "focus_game": False}
+                else:
+                    options = {}
+                if isinstance(self.game, VisualGame):
+                    options["checked"] = True
                 await self.game.tap(x, y, settle=0, **options)
         except TimeoutError as exc:
             raise TaskError("auction_unconfirmed", "输入超时，不重试") from exc
@@ -271,7 +281,7 @@ async def fill_price(controls, read, board, pair, value, *, compact=False, repri
             (0.85, 0.90, 0.12, 0.065),
             "出价",
             deadline=deadline - (7 if compact else 16),
-            settle=1.05 if compact else 0.7,
+            settle=0.75 if compact else 0.7,
             deliberate=compact,
         )
 
@@ -294,7 +304,7 @@ async def fill_price(controls, read, board, pair, value, *, compact=False, repri
             *point,
             digit=True,
             deadline=deadline,
-            settle=0.32 if index == len(points) - 1 else 0.12,
+            settle=0.28 if index == len(points) - 1 else 0.10,
         )
     # OCR can catch the keypad while its final digit is still animating. A
     # passive re-read is safe here because no input is sent again. This closes
