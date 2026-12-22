@@ -474,6 +474,23 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/accounts/{account_id}/redeem-codes/run": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Run Codes */
+        post: operations["run_codes_api_v1_accounts__account_id__redeem_codes_run_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/accounts/{account_id}/redeem-codes/mark": {
         parameters: {
             query?: never;
@@ -2341,7 +2358,7 @@ export interface components {
              * Kind
              * @enum {string}
              */
-            kind: "cloud_check" | "mail" | "stamina" | "coffee" | "furniture" | "courier" | "pearls" | "auction" | "fountain" | "gifts" | "activity_rewards" | "city_vitality" | "witch" | "heist" | "overworld" | "overworld_v2" | "bagel" | "volleyball";
+            kind: "cloud_check" | "mail" | "redeem" | "stamina" | "coffee" | "furniture" | "courier" | "pearls" | "auction" | "fountain" | "gifts" | "activity_rewards" | "city_vitality" | "witch" | "heist" | "overworld" | "overworld_v2" | "bagel" | "volleyball";
             /**
              * Enabled
              * @default true
@@ -2814,7 +2831,7 @@ export interface components {
              */
             execution_style: "legacy" | "checklist";
             /** Steps */
-            steps?: ("mail" | "stamina" | "coffee" | "furniture" | "courier" | "pearls" | "fountain" | "gifts" | "activity_rewards" | "weekly")[];
+            steps?: ("mail" | "redeem" | "stamina" | "coffee" | "furniture" | "courier" | "pearls" | "fountain" | "gifts" | "activity_rewards" | "weekly")[];
             /**
              * Coffee Wait Seconds
              * @default 30
@@ -4628,6 +4645,37 @@ export interface operations {
                 };
                 content: {
                     "application/json": unknown;
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    run_codes_api_v1_accounts__account_id__redeem_codes_run_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                account_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            202: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["RunView"];
                 };
             };
             /** @description Validation Error */

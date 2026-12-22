@@ -19,6 +19,7 @@ from cloud_nte.game.modules.daily.courier import courier
 from cloud_nte.game.modules.daily.fountain import fountain
 from cloud_nte.game.modules.daily.house import furniture
 from cloud_nte.game.modules.daily.pearls import pearls
+from cloud_nte.game.modules.daily.redeem import NO_CODES, eligible_codes, redeem_codes
 from cloud_nte.game.modules.gifts.gifts import capture_gifts, gifts
 from cloud_nte.game.modules.stamina.cultivation import (
     read_cultivation,
@@ -74,6 +75,10 @@ class PlanRunParams(RoutineParams):
 
 class StatusParams(RoutineParams):
     timeout_seconds: int = Field(default=1200, ge=120, le=3600)
+
+
+class RedeemParams(StatusParams):
+    retry_failed: bool = Field(default=False, strict=True)
 
 
 FATAL_CODES = {
@@ -211,6 +216,7 @@ async def execute_steps(game, config, steps, *, modules=None, step_offset=0):
     handlers = {
         "bagel": lambda game: bagel(game, config.bagel),
         "mail": daily.mail,
+        "redeem": redeem_codes,
         "furniture": lambda game: furniture(game, config.combat),
         "courier": courier,
         "pearls": pearls,
@@ -295,8 +301,8 @@ async def execute_steps(game, config, steps, *, modules=None, step_offset=0):
             pending_owner = step == "city_vitality" and (getattr(game.ctx, "account_state", None) or {}).get(
                 "pending_owner_reward"
             )
-            # A blind return-to-map sequence can dismiss a bid or a sale dialogue.
-            if step == "auction" or exc.status == "waiting_login" or exc.code in FATAL_CODES or getattr(game.ctx, "pending_reward", None) or pending_owner:
+            # Never blindly recover through a bid, sale or redemption dialog.
+            if step in {"auction", "redeem"} or exc.status == "waiting_login" or exc.code in FATAL_CODES or getattr(game.ctx, "pending_reward", None) or pending_owner:
                 failed = {**position, "status": exc.status, "code": exc.code, "message": str(exc),
                           "details": details, "verified": False,
                           "elapsed_seconds": round(time.monotonic() - started, 2)}
@@ -552,6 +558,18 @@ async def run_game(ctx, params, operation, *, recover_detention=False, sample_st
             await site.exit_game()
 
 
+async def redeem_task(ctx, params):
+    from cloud_nte.game.common.results import skip
+
+    if not eligible_codes(ctx.pending_redeem_codes, retry_failed=params.retry_failed):
+        return asdict(skip(NO_CODES, verified=True))
+
+    async def operation(game, config):
+        return asdict(await redeem_codes(game, params))
+
+    return await run_game(ctx, params, operation)
+
+
 async def daily_task(ctx, params):
     from cloud_nte.game.common.results import skip
     from cloud_nte.planning.plans import MODULE_LABELS, PlanInput, module_config
@@ -560,6 +578,8 @@ async def daily_task(ctx, params):
     plan = PlanInput.from_stored(ctx.plan_config) if getattr(ctx, "plan_config", None) else None
     if not plan:
         config = RoutineConfig.model_validate(ctx.routine_config or {})
+        if config.steps == ["redeem"] and not eligible_codes(getattr(ctx, "pending_redeem_codes", None)):
+            return asdict(skip(NO_CODES, verified=True))
         if "overworld_v2" in config.steps:
             return await run_game(
                 ctx, params, lambda game, config: execute_steps(game, config, config.steps),
@@ -600,6 +620,9 @@ async def daily_task(ctx, params):
     local_skips = {m.id: asdict(skip("未配置赠礼目标，按配置跳过")) for m in game_modules
                    if m.id in enabled_ids and m.kind == "gifts" and not (cfg := module_config(plan.defaults, m)).gifts
                    and not cfg.auto_gift_recipients}
+    if not eligible_codes(getattr(ctx, "pending_redeem_codes", None)):
+        local_skips.update({m.id: asdict(skip(NO_CODES, verified=True)) for m in game_modules
+                            if m.id in enabled_ids and m.kind == "redeem"})
     bagel_modules = [m for m in game_modules if m.id in enabled_ids and m.kind == "bagel"]
     if bagel_modules and ({m.id for m in bagel_modules} | local_skips.keys()) == enabled_ids:
         from cloud_nte.game.modules.bagel.bagel_progress import BagelJournal, configured_actions

@@ -1,6 +1,15 @@
+from queue import Queue
+from threading import Event
+from types import SimpleNamespace
+from unittest.mock import AsyncMock, MagicMock, Mock
+
+import pytest
 from sqlalchemy import select
 
-from cloud_nte.core.models import AccountRedeemCodeState, RemoteRedeemCode
+from cloud_nte.core.models import Account, AccountRedeemCodeState, RemoteRedeemCode, Run, RunEvent
+from cloud_nte.game import runner
+from cloud_nte.orchestration import controller, worker
+from cloud_nte.web.redeem import pending_redeem_codes
 from tests.test_catalog_schema import CODE
 from tests.test_remote_catalog import mock_http, snapshot
 from tests.test_sharing import share
@@ -81,3 +90,155 @@ def test_game_feedback_retained_and_invalid_marks_denied(client, app, account, m
     shared = prefix + path.removeprefix("/api/v1")
     assert client.get(shared).status_code == 403
     assert client.post(shared + "/mark", json=body).status_code == 403
+    assert client.post(shared + "/run").status_code == 403
+
+
+def test_run_preflight_busy_and_share_isolation(client, app, account):
+    path = ledger(account) + "/run"
+    assert client.post(ledger({"id": "gone"}) + "/run").status_code == 404
+    assert client.post(path).status_code == 409
+    with app.state.sessions.begin() as db:
+        for fields in [dict(region="国际服"), dict(code="Past", expires_at="2021-01-01T00:00:00Z"),
+                       dict(code="Old", status="expired"), dict(code="Retry")]:
+            db.add(RemoteRedeemCode(**{**CODE, **fields}))
+        db.add(AccountRedeemCodeState(account_id=account["id"], region="国服", code="RETRY", status="failed"))
+    denied = client.post(path)
+    assert denied.status_code == 409 and denied.json()["detail"] == "没有可领取的国服兑换码"
+    with app.state.sessions.begin() as db:
+        assert [r["code"] for r in pending_redeem_codes(db, account["id"], retry_failed=True)] == ["Retry"]
+        db.add(RemoteRedeemCode(**CODE))
+    modules = client.get("/api/v1/modules").json()
+    definition = next(m for m in modules["modules"] if m["kind"] == "redeem")
+    assert definition["available"] and definition["name"] == "自动领兑换码" and definition["requirement"]
+    assert "redeem" not in modules["defaults"]["steps"]
+    _, prefix = share(client, account["id"])
+    assert client.post(prefix + path.removeprefix("/api/v1")).status_code == 403
+    assert client.post(prefix + "/runs", json={"account_id": account["id"], "task_id": "redeem_codes"}).status_code == 403
+    draft = {"modules": [{"kind": "redeem"}]}
+    assert client.post(prefix + "/runs", json={
+        "account_id": account["id"], "task_id": "routine_plan", "params": draft,
+    }).status_code == 403
+    assert client.post(prefix + f"/accounts/{account['id']}/plans", json={**draft, "name": "代领"}).status_code == 403
+    created = client.post(path)
+    assert created.status_code == 202
+    run = created.json()
+    assert run["account_id"] == account["id"] and run["task_id"] == "redeem_codes" and run["status"] == "queued"
+    assert not run["params"]["retry_failed"] and "pending_redeem_codes" not in run["params"]
+    busy = client.post(path)
+    assert busy.status_code == 409 and busy.json()["run_id"] == run["id"]
+
+
+def dispatch_receipt(app, account, run_id, details, *, pending=False, uid=None):
+    active = {"events": Queue(), "commands": Queue(), "expected_uid": account["expected_uid"]}
+    event = {"type": "automation_state" if pending else "redeem_outcome", "id": "receipt",
+             "kind": "redeem_pending" if pending else "redeem_outcome", "details": details,
+             "account_uid": uid or account["expected_uid"]}
+    active["events"].put(event)
+    with app.state.sessions.begin() as db:
+        app.state.controller.drain_events(db, db.get(Run, run_id), active)
+        assert active["commands"].empty()  # Never allow submission before SQLite COMMIT.
+    ack = active["commands"].get_nowait()
+    assert ack["type"] == "state_ack" and ack["id"] == "receipt"
+    return ack.get("accepted", True)
+
+
+@pytest.mark.parametrize("status", ["redeemed", "already_used", "expired", "failed"])
+def test_durable_per_code_receipts_and_no_replay_after_interruption(client, account, app, status):
+    path = ledger(account)
+    with app.state.sessions.begin() as db:
+        db.add(RemoteRedeemCode(**CODE))
+        db.add(AccountRedeemCodeState(account_id=account["id"], region="国服", code=CODE["code"].lower()))
+    other = client.post("/api/v1/accounts", json={"name": "另一个账号"}).json()
+    run_id = client.post(path + "/run").json()["id"]
+    receipt = {"region": "国服", "code": CODE["code"], "status": status, "game_feedback": "本次游戏反馈"}
+    assert not dispatch_receipt(app, account, run_id, receipt, uid="other")
+    assert not dispatch_receipt(app, account, run_id, {**receipt, "region": "国际服"})
+    assert dispatch_receipt(app, account, run_id, receipt, pending=True)
+    assert not dispatch_receipt(app, account, run_id, receipt, pending=True)
+    with app.state.sessions() as db:
+        assert not pending_redeem_codes(db, account["id"])
+        assert db.scalar(select(AccountRedeemCodeState)).status == "failed"
+    assert dispatch_receipt(app, account, run_id, receipt)
+    with app.state.sessions() as db:
+        (state,) = db.scalars(select(AccountRedeemCodeState)).all()
+        assert state.status == status and state.source == "auto_game"
+        assert state.game_feedback == "本次游戏反馈" and state.last_attempt_at
+        assert bool(state.redeemed_at) == (status == "redeemed")
+        assert db.get(Run, run_id).result is None  # No terminal worker result required.
+        assert not pending_redeem_codes(db, account["id"])
+        assert len(pending_redeem_codes(db, other["id"])) == 1
+    assert client.get(path).json()["codes"][0]["status"] == status
+
+
+def test_ignore_after_dispatch_blocks_submit_and_wins_over_late_receipt(client, account, app, monkeypatch):
+    path = ledger(account)
+    with app.state.sessions.begin() as db:
+        db.add(RemoteRedeemCode(**CODE))
+    run_id = client.post(path + "/run").json()["id"]
+    body = {"region": "国服", "code": CODE["code"], "status": "ignored"}
+    assert client.post(path + "/mark", json=body).status_code == 200
+    receipt = {**body, "status": "redeemed", "game_feedback": "兑换成功"}
+    assert not dispatch_receipt(app, account, run_id, receipt, pending=True)
+    dispatch_receipt(app, account, run_id, receipt)
+    marked = client.get(path).json()["codes"][0]
+    assert marked["status"] == "ignored" and marked["source"] == "manual_mark"
+    assert marked["last_attempt_at"] is None and not marked["game_feedback"]
+    monkeypatch.setattr(controller, "mp", Mock(get_context=Mock(side_effect=AssertionError("worker started"))))
+    with app.state.sessions.begin() as db:
+        run = db.get(Run, run_id)
+        app.state.controller._start_worker(db, run, db.get(Account, account["id"]), 0)
+        assert run.status == "skipped" and run.result["verified"]
+
+
+@pytest.mark.parametrize("checklist", [False, True])
+def test_offline_run_from_web_to_worker_and_committed_ledger(client, account, app, monkeypatch, checklist):
+    from tests.test_redeem_module import ENTRY, mock_game, pending, typed
+
+    path = ledger(account)
+    with app.state.sessions.begin() as db:
+        db.add_all([RemoteRedeemCode(**CODE), RemoteRedeemCode(**{**CODE, "region": "国际服"})])
+    if checklist:
+        run_id = client.post("/api/v1/runs", json={"account_id": account["id"], "task_id": "routine_plan",
+            "params": {"modules": [{"kind": "redeem"}]}}).json()["id"]
+    else:
+        run_id = client.post(path + "/run").json()["id"]
+
+    # Build the real dispatch spec, but use in-memory channels and no child process.
+    ctrl = app.state.controller
+    context = Mock(Queue=Queue, Event=Event)
+    monkeypatch.setattr(controller, "mp", Mock(get_context=Mock(return_value=context)))
+    monkeypatch.setattr(controller, "ProcessGuard", Mock())
+    with app.state.sessions.begin() as db:
+        ctrl._start_worker(db, db.get(Run, run_id), db.get(Account, account["id"]), 0)
+    active = ctrl.workers.pop(run_id)
+    spec = context.Process.call_args.kwargs["args"][3]
+    spec.pop("preview_channels")
+    assert spec["pending_redeem_codes"] == [pending()]
+    game = mock_game(monkeypatch, [*ENTRY, typed(CODE["code"]), typed(CODE["code"]), []], ["兑换成功，请前往邮件"])
+
+    async def offline_game(ctx, params, operation, **kwargs):
+        game.ctx = ctx
+        return await operation(game, None)
+
+    monkeypatch.setattr(runner, "run_game", offline_game)
+    session = MagicMock()
+    session.__aenter__ = AsyncMock(return_value=SimpleNamespace(
+        page=SimpleNamespace(url="about:blank"), frames=SimpleNamespace(last_latency_ms=0),
+    ))
+    monkeypatch.setattr(worker, "BrowserSession", lambda *a, **kw: session)
+    monkeypatch.setattr(worker, "CloudSite", Mock(return_value=SimpleNamespace(
+        open=AsyncMock(), account_balance=AsyncMock(return_value={"uid": account["expected_uid"]}),
+    )))
+
+    def deliver(event, timeout):
+        active["events"].put(event)
+        with app.state.sessions.begin() as db:
+            ctrl.drain_events(db, db.get(Run, run_id), active)
+
+    worker.worker_main(spec, SimpleNamespace(put=deliver), active["commands"], active["cancel"])
+    assert active["result"]["status"] == "succeeded", active["result"]
+    with app.state.sessions() as db:
+        receipts = [e.details["redeem_outcome"] for e in db.scalars(select(RunEvent)) if "redeem_outcome" in e.details]
+        assert len(receipts) == 1 and receipts[0]["code"] == CODE["code"]
+    rows = client.get(path).json()["codes"]
+    assert {r["region"]: r["status"] for r in rows} == {"国服": "redeemed", "国际服": "unredeemed"}

@@ -29,8 +29,11 @@ def worker_main(spec: dict, events, commands, cancel):
     def emit(event):
         if event.get("type") == "combat_summary" and (name := event["details"].get("protagonist_suggestion")):
             suggestions.add(name)
-        critical = event.get("type") in {"step_result", "account_observation", "cultivation_snapshot", "result", "combat_summary", "automation_state", "cleanup", "heist_round"}
-        if event.get("type") in {"step_result", "account_observation", "cultivation_snapshot", "combat_summary"}:
+        receipt = event.get("type") in {
+            "step_result", "account_observation", "cultivation_snapshot", "combat_summary", "redeem_outcome",
+        }
+        critical = receipt or event.get("type") in {"result", "automation_state", "cleanup", "heist_round"}
+        if receipt:
             event = {
                 **event,
                 "recorded_at": time.time(),
@@ -119,8 +122,8 @@ def worker_main(spec: dict, events, commands, cancel):
                         command = None
                     if command and command.get("type") == "state_ack":
                         signal = acknowledgements.get(command.get("id"))
-                        if signal:
-                            signal.set()
+                        if signal and not signal.done():
+                            signal.set_result(command.get("accepted", True))
                         command = None
                     if command:
                         command = ControlInput.model_validate(command).model_dump()
@@ -188,12 +191,14 @@ def worker_main(spec: dict, events, commands, cancel):
 
             async def persist_state(kind, identity, details):
                 nonce = uuid.uuid4().hex
-                signal = asyncio.Event()
+                signal = asyncio.get_running_loop().create_future()
                 acknowledgements[nonce] = signal
                 try:
-                    emit({"type": "automation_state", "id": nonce, "kind": kind,
+                    event_type = "redeem_outcome" if kind == "redeem_outcome" else "automation_state"
+                    emit({"type": event_type, "id": nonce, "kind": kind,
                           "identity": identity, "details": details})
-                    await asyncio.wait_for(signal.wait(), 12)
+                    if not await asyncio.wait_for(signal, 12):
+                        raise TaskError("redeem_selection_changed", "账号或兑换码状态已变化，已停止后续兑换")
                 except TimeoutError as exc:
                     raise TaskError("state_unconfirmed", "状态保存未确认，已停止后续操作") from exc
                 finally:
@@ -209,6 +214,7 @@ def worker_main(spec: dict, events, commands, cancel):
                 run_id=spec["run_id"],
                 routine_config=spec.get("routine_config"),
                 plan_config=spec.get("plan_config"),
+                pending_redeem_codes=spec.get("pending_redeem_codes"),
                 diagnostics=spec.get("diagnostics"),
                 vision_llm=spec.get("vision_llm"),
                 account_state=spec.get("account_state"),

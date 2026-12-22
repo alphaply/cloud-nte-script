@@ -1,7 +1,7 @@
 import type { Component } from 'vue'
 import {
   Armchair, Camera, CarFront, CloudDownload, Coffee, Droplets, Gavel, Gift, HandCoins, Layers,
-  ListChecks, Mail, MapPinned, PawPrint, Store, Truck, Volleyball, WandSparkles, Zap,
+  ListChecks, Mail, MapPinned, PawPrint, Store, Ticket, Truck, Volleyball, WandSparkles, Zap,
 } from 'lucide-vue-next'
 import type { components } from './generated/api'
 
@@ -12,6 +12,7 @@ type ModuleIcon = { glyph: Component; tone: Tone }
 const catalog = {
   cloud_check:      { glyph: CloudDownload, tone: 'blue' },
   mail:             { glyph: Mail,          tone: 'blue' },
+  redeem:           { glyph: Ticket,        tone: 'amber' },
   stamina:          { glyph: Zap,           tone: 'amber' },
   coffee:           { glyph: Coffee,        tone: 'amber' },
   furniture:        { glyph: Armchair,      tone: 'violet' },

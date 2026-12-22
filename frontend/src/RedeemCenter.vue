@@ -1,7 +1,7 @@
 <script setup lang="ts">
-import { computed, onMounted, ref } from 'vue'
-import { NButton, NEmpty, NModal, NSelect, NTag, useMessage } from 'naive-ui'
-import { api, timeLabel, type Account } from './api'
+import { computed, onMounted, onUnmounted, ref } from 'vue'
+import { NButton, NEmpty, NModal, NSelect, NTag, useDialog, useMessage } from 'naive-ui'
+import { api, statusLabels, timeLabel, type Account, type Run } from './api'
 
 const labels = { unredeemed: '未兑换', redeemed: '已兑换', already_used: '已用过', expired: '已过期', failed: '失败', ignored: '已忽略' }
 type Code = {
@@ -12,8 +12,10 @@ type Code = {
 type Ledger = { codes: Code[]; redeemable_count: number }
 const props = defineProps<{ account: Account }>()
 const emit = defineEmits<{ close: []; changed: [] }>()
-const path = `/accounts/${props.account.id}/redeem-codes`, message = useMessage()
+const path = `/accounts/${props.account.id}/redeem-codes`, message = useMessage(), dialog = useDialog()
 const ledger = ref<Ledger>(), region = ref(''), status = ref(''), busy = ref(false), error = ref('')
+const pendingCount = computed(() => ledger.value?.codes.filter(row =>
+  row.region === '国服' && row.status === 'unredeemed' && row.redeemable).length ?? 0)
 const statuses = [{ label: '全部状态', value: '' }, { label: '可兑换', value: 'available' },
   ...Object.entries(labels).map(([value, label]) => ({ label, value }))]
 const regions = [{ label: '全部区服', value: '' }, ...['国服','国际服'].map(value => ({ label: value, value }))]
@@ -35,6 +37,29 @@ async function refresh(sync = false) {
   finally { busy.value = false }
 }
 onMounted(() => refresh())
+let closed = false
+onUnmounted(() => { closed = true })
+function confirmRun() {
+  if (busy.value || !pendingCount.value) return
+  dialog.warning({
+    title: '一键去游戏领取',
+    content: `将为「${props.account.name}」启动一次云游戏任务并占用云时长。仅提交未兑换、未过期的国服码（当前共 ${pendingCount.value} 条），不重试失败项。奖励请到游戏邮箱查收。`,
+    positiveText: '启动领取', negativeText: '取消',
+    onPositiveClick: async () => {
+      if (busy.value || closed) return
+      busy.value = true
+      try {
+        const run = await api<Run>(path + '/run', 'POST')
+        if (closed) return
+        message.success(`兑换任务${statusLabels[run.status] || run.status}，正在打开运行监控。`)
+        emit('changed')
+        emit('close')
+        window.location.hash = '/runs/' + run.id
+      } catch (e) { message.error((e as Error).message) }
+      finally { busy.value = false }
+    },
+  })
+}
 async function mark(item: Code, status: 'redeemed' | 'ignored' | 'unredeemed') {
   if (busy.value) return
   busy.value = true
@@ -56,8 +81,9 @@ async function copy(code: string) {
       <NSelect v-model:value="region" :options="regions" aria-label="区服筛选"/>
       <NSelect v-model:value="status" :options="statuses" aria-label="状态筛选"/>
       <NButton :loading="busy" @click="refresh(true)">同步最新兑换码</NButton>
+      <NButton type="primary" :disabled="busy || !pendingCount || !account.enabled" @click="confirmRun">一键去游戏领取</NButton>
     </div>
-    <p class="helper">复制后请到游戏内兑换，再标记已领。标记只影响这个账号的本地记录，不会操作游戏。</p>
+    <p class="helper">自动领取仅提交未兑换的国服码（{{ pendingCount }} 条），不受筛选影响。失败项请先核对游戏邮件，再按需恢复未领。复制后也可手动兑换；标记只影响此账号的本地记录。</p>
     <p v-if="error" role="alert">{{ error }}</p>
     <NEmpty v-if="!busy && !list.length" :description="ledger?.codes.length ? '没有符合筛选条件的兑换码' : '暂无兑换码，请先同步目录'"/>
     <article v-for="row in list" :key="row.region+':'+row.code">

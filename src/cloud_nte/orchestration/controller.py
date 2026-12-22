@@ -15,8 +15,16 @@ from pydantic import ValidationError
 from sqlalchemy import delete, select
 from sqlalchemy import event as db_event
 
-from cloud_nte.core.models import Account, Run, RunEvent, Schedule
+from cloud_nte.core.models import (
+    Account,
+    AccountRedeemCodeState,
+    RemoteRedeemCode,
+    Run,
+    RunEvent,
+    Schedule,
+)
 from cloud_nte.core.process_guard import ProcessGuard, isolated_worker
+from cloud_nte.core.remote_catalog import code_expired
 from cloud_nte.core.schemas import CloudBalanceView
 from cloud_nte.orchestration.notifications import (
     dispatch_notifications,
@@ -30,6 +38,7 @@ from cloud_nte.orchestration.tasks import TASKS, validate_task
 from cloud_nte.orchestration.worker import worker_main
 from cloud_nte.taygedo.service import Service as TaygedoService
 from cloud_nte.web.cloud_queue import QUEUE_EVENT
+from cloud_nte.web.redeem import code_state, pending_redeem_codes
 
 ACTIVE = ("queued", "running")
 TERMINAL = {
@@ -437,6 +446,41 @@ class Controller:
 
         enqueue_notifications(db, run)
 
+    def _save_redeem(self, db, run, active, event):
+        pending = event["type"] == "automation_state"
+        details = event["details"]
+        code = details["code"]
+        status = "failed" if pending else details["status"]
+        if details["region"] != "国服" or status not in {"redeemed", "already_used", "expired", "failed"}:
+            return False
+        account = db.get(Account, run.account_id)
+        uid = active.get("expected_uid", account.expected_uid)
+        if not uid or uid != account.expected_uid or event.get("account_uid", uid) != uid:
+            return False
+        # Flush the run event first to serialize the read/modify/write with manual marks.
+        self.event(db, run.id, "核对兑换码状态" if pending else "收到游戏兑换回执",
+                   details={"redeem_pending" if pending else "redeem_outcome": details, "account_uid": uid})
+        db.flush()
+        now = time.time()
+        state = code_state(db, run.account_id, "国服", code)
+        if state and state.status not in {"unredeemed", "failed"}:
+            return not pending  # A concurrent manual mark wins even over a late receipt.
+        if pending:
+            remote = db.get(RemoteRedeemCode, ("国服", code))
+            if (run.cancel_requested or not remote or code_expired(remote, now)
+                    or (state and state.status == "failed" and not run.params.get("retry_failed"))):
+                return False
+        if not state:
+            state = AccountRedeemCodeState(account_id=run.account_id, region="国服", code=code)
+            db.add(state)
+        # 0017 and the v2 ledger contract name the in-game source auto_game.
+        state.source = "auto_game"
+        state.status = status
+        state.last_attempt_at = now
+        state.redeemed_at = now if status == "redeemed" else None
+        state.game_feedback = "提交结果待核对，请先检查游戏邮件" if pending else details["game_feedback"]
+        return True
+
     def drain_events(self, db, run, active):
         preferences = (run.config_snapshot or {}).get("diagnostics", {})
         save_logs = preferences.get("save_logs", True)
@@ -447,10 +491,15 @@ class Controller:
                 event = active["events"].get_nowait()
             except queue.Empty:
                 break
-            if event["type"] == "automation_state":
+            if event["type"] in {"automation_state", "redeem_outcome"}:
                 from cloud_nte.core.models import AccountAutomation, BagelDay, CloudReceipt
 
-                if event["kind"] == "cloud_receipt":
+                accepted = True
+                if event["type"] == "redeem_outcome" or event["kind"] == "redeem_pending":
+                    accepted = self._save_redeem(db, run, active, event)
+                    if not event.get("id"):
+                        continue
+                elif event["kind"] == "cloud_receipt":
                     db.merge(CloudReceipt(account_id=run.account_id,
                         receipt_id=event["identity"], state=event["details"]["state"],
                         details=event["details"], updated_at=time.time()))
@@ -506,9 +555,9 @@ class Controller:
                 else:
                     continue
                 # Acknowledgement is sent only after SQLite COMMIT, never after flush.
-                def acknowledge(_session, channel=active["commands"], nonce=event["id"]):
+                def acknowledge(_session, channel=active["commands"], nonce=event["id"], ok=accepted):
                     try:
-                        channel.put_nowait({"type": "state_ack", "id": nonce})
+                        channel.put_nowait({"type": "state_ack", "id": nonce, "accepted": ok})
                     except queue.Full:
                         pass
                 db_event.listen(db, "after_commit", acknowledge, once=True)
@@ -701,6 +750,17 @@ class Controller:
 
     def _start_worker(self, db, run, account, now):
         now = time.time()
+        plan = (run.config_snapshot or {}).get("plan")
+        pending = None
+        if run.task_id == "redeem_codes" or any(
+            m["kind"] == "redeem" and m.get("enabled", True) for m in (plan or {}).get("modules", [])
+        ):
+            pending = pending_redeem_codes(db, account.id, retry_failed=run.params.get("retry_failed", False))
+            if not pending and run.task_id == "redeem_codes":
+                from cloud_nte.game.modules.daily.redeem import NO_CODES
+
+                self.finish(db, run, {"status": "skipped", "message": NO_CODES, "verified": True})
+                return
         context = mp.get_context("spawn")
         events, commands, cancel = context.Queue(64), context.Queue(64), context.Event()
         preview_channels = (context.Queue(1), context.Queue(1))
@@ -717,7 +777,8 @@ class Controller:
             "routine_config": (run.config_snapshot or {}).get(
                 "routine", account.routine_config or {}
             ),
-            "plan_config": (run.config_snapshot or {}).get("plan"),
+            "plan_config": plan,
+            "pending_redeem_codes": pending,
             "chrome": str(self.settings.chrome_path),
             "runtime": str(self.settings.runtime_dir),
             "vision_settings": {

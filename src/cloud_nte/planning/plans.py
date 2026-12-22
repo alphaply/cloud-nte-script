@@ -16,6 +16,7 @@ from cloud_nte.planning.routine import STEP_LABELS, RoutineConfig
 ModuleKind = Literal[
     "cloud_check",
     "mail",
+    "redeem",
     "stamina",
     "coffee",
     "furniture",

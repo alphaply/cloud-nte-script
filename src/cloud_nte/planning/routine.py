@@ -18,6 +18,7 @@ from cloud_nte.planning.combat_profiles import ProfilePack
 
 StepId = Literal[
     "mail",
+    "redeem",
     "stamina",
     "coffee",
     "furniture",
@@ -30,6 +31,7 @@ StepId = Literal[
 ]
 STEP_LABELS = {
     "mail": "领取邮件",
+    "redeem": "自动领兑换码",
     "stamina": "体力与周本安排",
     "coffee": "一咖舍收菜",
     "furniture": "异象家具收菜",

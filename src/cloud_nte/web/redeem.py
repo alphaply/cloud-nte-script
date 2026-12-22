@@ -5,11 +5,42 @@ from typing import Literal
 
 from fastapi import HTTPException
 from pydantic import Field
-from sqlalchemy import and_, func, select
+from sqlalchemy import and_, event, func, select
+from sqlalchemy.orm import Session
 
-from cloud_nte.core.models import Account, AccountRedeemCodeState, RemoteRedeemCode
+from cloud_nte.core.models import (
+    Account,
+    AccountRedeemCodeState,
+    RemoteRedeemCode,
+    RoutinePlan,
+    Run,
+    Schedule,
+)
 from cloud_nte.core.remote_catalog import code_expired, read_settings, sync_now
-from cloud_nte.core.schemas import StrictModel
+from cloud_nte.core.schemas import RunView, StrictModel
+from cloud_nte.game.modules.daily.redeem import eligible_codes
+from cloud_nte.web.sharing import account_scope
+
+
+@event.listens_for(Session, "before_flush")
+def prevent_shared_redemption(db, *_):
+    # Shared links may edit plans and start routine_plan, but they may not
+    # bypass the owner-only ledger by embedding redemption in a checklist.
+    if not account_scope.get():
+        return
+    for obj in db.new | db.dirty:
+        if isinstance(obj, RoutinePlan):
+            plan = obj.content
+        elif isinstance(obj, Run) and obj in db.new:
+            plan = (obj.config_snapshot or {}).get("plan")
+        elif isinstance(obj, Schedule) and obj.enabled and obj.task_id == "daily_routine":
+            plan = db.scalar(select(RoutinePlan.content).where(
+                RoutinePlan.account_id == obj.account_id, RoutinePlan.is_default.is_(True),
+            ))
+        else:
+            continue
+        if any(m["kind"] == "redeem" and m.get("enabled", True) for m in (plan or {}).get("modules", [])):
+            raise HTTPException(403, "分享链接不能安排或启动自动领兑换码")
 
 
 class ManualMark(StrictModel):
@@ -86,6 +117,18 @@ def account_codes(db, account_id):
     return {"codes": items, "redeemable_count": sum(row["redeemable"] for row in items)}
 
 
+def pending_redeem_codes(db, account_id, *, retry_failed=False):
+    rows = eligible_codes(account_codes(db, account_id)["codes"], retry_failed=retry_failed)
+    return [{key: row[key] for key in ("region", "code", "status", "expires_at")} for row in rows]
+
+
+def code_state(db, account_id, region, code):
+    state = AccountRedeemCodeState
+    return db.scalar(select(state).where(
+        state.account_id == account_id, state.region == region, func.lower(state.code) == code.lower(),
+    ))
+
+
 def install_redeem_routes(app):
     base = "/api/v1/accounts/{account_id}/redeem-codes"
 
@@ -94,9 +137,19 @@ def install_redeem_routes(app):
         with app.state.sessions() as db:
             return account_codes(db, account_id)
 
+    @app.post(base + "/run", response_model=RunView, status_code=202)
+    def run_codes(account_id: str):
+        with app.state.sessions.begin() as db:
+            db.connection().exec_driver_sql("BEGIN IMMEDIATE")
+            if not pending_redeem_codes(db, account_id):
+                raise HTTPException(409, "没有可领取的国服兑换码")
+            run = app.state.controller.enqueue(db, account_id, "redeem_codes", {})
+            return RunView.model_validate(run)
+
     @app.post(base + "/mark")
     def mark_code(account_id: str, body: ManualMark):
         with app.state.sessions.begin() as db:
+            db.connection().exec_driver_sql("BEGIN IMMEDIATE")
             _account(db, account_id)
             item = db.scalar(
                 select(RemoteRedeemCode).where(
@@ -106,16 +159,9 @@ def install_redeem_routes(app):
             )
             if item is None:
                 raise HTTPException(404, "当前目录中没有此兑换码")
-            model = AccountRedeemCodeState
-            state = db.scalar(
-                select(model).where(
-                    model.account_id == account_id,
-                    model.region == body.region,
-                    func.lower(model.code) == body.code.lower(),
-                )
-            )
+            state = code_state(db, account_id, body.region, body.code)
             if not state:
-                state = model(account_id=account_id, region=item.region, code=item.code)
+                state = AccountRedeemCodeState(account_id=account_id, region=item.region, code=item.code)
                 db.add(state)
             state.status = body.status
             state.source = "manual_mark"

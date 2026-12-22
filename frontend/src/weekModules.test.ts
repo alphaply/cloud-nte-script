@@ -36,6 +36,16 @@ describe('按模块排一周', () => {
     expect(keys('all')).toHaveLength(defs.length)
   })
 
+  it('自动领兑换码只在按需模块中提供，不加入默认日常', () => {
+    const defs = [{ kind: 'redeem', name: '自动领兑换码', fields: [] }]
+    expect(filterModules(defs, 'optional', '')).toEqual(defs)
+    expect(filterModules(defs, 'daily', '')).toEqual([])
+    expect(createUniformWeekSlots(week).flatMap(s => s.modules.map(m => m.kind))).not.toContain('redeem')
+    const choices = moduleDays([], 'redeem')
+    choices[0].selected = true
+    expect(mergeWeekModule(week, 'redeem', choices)[0].modules[0]).toMatchObject({ kind: 'redeem', params: {} })
+  })
+
   it('只创建手动时段，重复应用不会增项，各天的参数独立', () => {
     const choices = moduleDays([], 'stamina')
     choices[2].selected = choices[5].selected = true

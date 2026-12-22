@@ -12,12 +12,14 @@ from cloud_nte.core.schemas import StrictModel
 from cloud_nte.game.runner import (
     GiftScanParams,
     PlanRunParams,
+    RedeemParams,
     RoutineParams,
     StatusParams,
     city_task,
     daily_task,
     gift_scan_task,
     plan_task,
+    redeem_task,
     stamina_task,
     status_task,
     weekly_task,
@@ -61,6 +63,7 @@ class TaskContext:
     run_id: str = ""
     routine_config: dict | None = None
     plan_config: dict | None = None
+    pending_redeem_codes: list[dict] | None = None
     diagnostics: dict | None = None
     vision_llm: dict | None = None
     account_state: dict | None = None
@@ -582,6 +585,10 @@ TASKS = {
     "routine_plan": {
         "name": "任务清单", "description": "按清单中各模块的独立参数依次执行",
         "params": PlanRunParams, "run": daily_task, "schedulable": True,
+    },
+    "redeem_codes": {
+        "name": "自动领兑换码", "description": "进入游戏逐条兑换本账号未领取的国服码，奖励请前往邮箱查收。",
+        "params": RedeemParams, "run": redeem_task, "schedulable": False,
     },
     "account_status": {
         "name": "读取账户状态",

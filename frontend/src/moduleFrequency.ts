@@ -8,6 +8,7 @@ const groups: Record<string, ModuleFrequency[]> = {
   stamina: ['daily', 'weekly'],
   pearls: ['weekly'],
   auction: ['optional'],
+  redeem: ['optional'],
   volleyball: ['weekly', 'optional'],
   city_vitality: ['optional'],
   heist: ['optional'],
