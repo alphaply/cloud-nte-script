@@ -2448,14 +2448,34 @@ async def stage_clear_wanted_via_tutorial(game, *, from_driver=False, from_wante
     }
 
 
+async def _driver_pixels(game):
+    frame = await game.frame(fresh=True)
+    if getattr(frame, "stale", False):
+        return None
+    pixels = reference(frame)
+    if stopped_police_meter(pixels) or police_driver_meter(pixels) or police_driver_hud(
+            await game.texts(DRIVE_HELP, fresh=False)):
+        return pixels
+    return None
+
+
 async def _wanted_driver(game):
-    pixels = reference(await game.frame(fresh=True))
-    if not (stopped_police_meter(pixels) or police_driver_meter(pixels)
-            or police_driver_hud(await game.texts(DRIVE_HELP, fresh=False))):
+    pixels = await _driver_pixels(game)
+    if pixels is None:
         return False
     if detect_wanted_state(pixels).active or (await _wanted_banner(game, pixels)).active:
         return True
     return bool(await game.find("通缉状态", WANTED_BANNER_ROI, contains=True, fresh=True))
+
+
+async def _wanted_after_drive_failure(game, details):
+    if await _wanted_driver(game):
+        return True
+    # The stopped map can still be fading when the failure screenshot is saved.
+    if details.get("map_pose") and details.get("map_evidence"):
+        await asyncio.sleep(.5)
+        return await _wanted_driver(game)
+    return False
 
 
 async def _clear_driver_danger(game, exc):
@@ -2617,13 +2637,7 @@ async def run(game, config) -> StepResult:
                 and not any(key in exc.details for key in ("recovery", "recovery_error", "recovery_attempted"))):
             await game.browser.input.release()
             try:
-                wanted_driver = await _wanted_driver(game)
-                if not wanted_driver and exc.details.get("map_pose") and exc.details.get("map_evidence"):
-                    # The parked map can still be fading. On the next scene the
-                    # stopped meter and the wanted banner were both visible.
-                    await asyncio.sleep(.5)
-                    wanted_driver = await _wanted_driver(game)
-                if wanted_driver:
+                if await _wanted_after_drive_failure(game, exc.details):
                     if exc.code == "overworld_v2_route_blocked" and all(
                         exc.details.get(key) is not None for key in ("leg_name", "leg_index", "waypoint_index")
                     ):
@@ -2986,7 +3000,7 @@ async def acceptance_round(game, cmd):
                       and stopped_police_meter(reference(await game.frame(fresh=True)))):
                     result["retained_patrol_scene"] = True
                     await _log(game, "巡场已停车，保留驾驶现场供同一会话接续")
-                elif exc.code != "no_video" and await _wanted_driver(game):
+                elif exc.code != "no_video" and await _wanted_after_drive_failure(game, exc.details):
                     result["recovery"] = await stage_clear_wanted_via_tutorial(game, from_driver=True)
                 elif exc.code != "no_video" and await detention_entry(game):
                     result["detention"] = {"released": False}
@@ -3466,8 +3480,7 @@ async def survey(game, command: dict | None) -> dict:
             return {"stage": "driving", **driven,
                     "vehicle_world_map_opens": getattr(game, "vehicle_map_opens", 0) - vehicle_maps_at_start}
         if stage in {"tutorial", "returned"}:
-            driver = cmd.get("confirmed_driver") is True or police_driver_meter(reference(await game.frame(fresh=True))) or police_driver_hud(
-                await game.texts(DRIVE_HELP, fresh=True))
+            driver = cmd.get("confirmed_driver") is True or await _driver_pixels(game) is not None
             return {"stage": stage, **(await stage_clear_wanted_via_tutorial(game, from_driver=driver))}
 
     evidence = await game.capture_evidence(f"overworld_v2_{stage}_{time.time_ns()}", fresh=True, required=True)

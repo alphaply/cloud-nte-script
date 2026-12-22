@@ -176,6 +176,26 @@ async def mail(game: VisualGame):
     return skip("邮件附件已经领取，已确认全局无附件提示", verified=True)
 
 
+def _isolated_activity_zero(vision, pixels):
+    """Recognize the single centred digit that low_cpu text detection can omit."""
+    import cv2
+
+    height, width = pixels.shape[:2]
+    counter = pixels[round(.190 * height):round(.252 * height),
+                     round(.190 * width):round(.250 * width)]
+    # Bound *all* bright ink so the trailing zero of 20, 30 or 100 cannot
+    # become a separate candidate. The reset glyph is 40 x 51 at 1080p.
+    ink = cv2.inRange(cv2.cvtColor(counter, cv2.COLOR_BGR2GRAY), 162, 255)
+    x, y, w, h = cv2.boundingRect(ink)
+    if not (.018 * width <= w <= .024 * width and .042 * height <= h <= .052 * height
+            and abs(x + w / 2 - .028 * width) <= .003 * width):
+        return None
+    pad = round(.005 * height)
+    crop = counter[max(0, y - pad):y + h + pad, x - pad:x + w + pad]
+    text, score = vision.text_line(crop)
+    return 0 if normalized_text(text) == "0" and score >= .85 else None
+
+
 async def read_activity(game: VisualGame) -> int:
     from cloud_nte.web.account_activity import observe_resource
 
@@ -185,6 +205,10 @@ async def read_activity(game: VisualGame) -> int:
     previous_crop = None
     for attempt in range(3):
         hits = await game.texts((250 / 1920, 180 / 1080, 1520 / 1920, 125 / 1080), fresh=True)
+        frame = getattr(game, "current", None)
+        if getattr(frame, "stale", False):
+            previous_crop = None
+            continue
         labels = [
             hit
             for hit in hits
@@ -214,6 +238,9 @@ async def read_activity(game: VisualGame) -> int:
                            and int(s) <= 100 and abs(hit.x-labels[0].x) < .03
                            and .01 < labels[0].y-hit.y < .075]
             current = crop_values[0] if len(crop_values) == 1 else None
+            if (not digits and frame is not None and abs(labels[0].x - .216) < .01
+                    and abs(labels[0].y - .261) < .01):
+                current = await asyncio.to_thread(_isolated_activity_zero, game.vision, frame.pixels)
             if current is not None and current == previous_crop:
                 observe_resource(game, "activity", current, 100, "activity_guide")
                 return current
@@ -289,6 +316,26 @@ async def collect_activity_rewards(game, activity):
     return sorted(collected), reward_batches
 
 
+async def _dismiss_pass_reward(game: VisualGame, page: str) -> bool:
+    if await game.dismiss_reward():
+        return True
+    # F2 level rewards can use the much shorter title “获得”. Require both
+    # anchors on the same frame before touching the blank footer area.
+    for attempt in range(3):
+        if attempt:
+            await asyncio.sleep(.35)
+        if not await game.find("获得", (.40, .20, .20, .12), fresh=True, score=.9):
+            continue
+        hint = await game.find("点击空白区域关闭", (.31, .83, .38, .10), score=.9)
+        if not hint:
+            continue
+        await game.capture_evidence("battle_pass_reward_popup")
+        await game.tap(.36, hint.y - .06, settle=.45)
+        await game.wait_text(page, (0, 0, .25, .12), timeout=6)
+        return True
+    return False
+
+
 async def claim_battle_pass_f2(game: VisualGame) -> dict:
     """Open F2 battle pass, claim completed mission groups and level rewards."""
     await game.ensure_map()
@@ -306,8 +353,15 @@ async def claim_battle_pass_f2(game: VisualGame) -> dict:
         ) or await game.find("领取", (0.76, 0.24, 0.20, 0.52), fresh=True)
         if button:
             await game.tap(button.x, button.y, settle=0.8)
-            await game.dismiss_reward()
-            mission_claims += 1
+            received = await _dismiss_pass_reward(game, "环期任务")
+            if not received:
+                await game.wait_text("环期任务", (0, 0, .25, .12), timeout=6)
+                received = not await game.find(
+                    ["全部领取", "领取全部", "一键领取", "领取"],
+                    (button.x - .065, button.y - .035, .13, .07),
+                )
+            if received:
+                mission_claims += 1
     await game.tap(0.057, 0.233)
     await game.wait_text("历练奖赏", (0, 0, 0.25, 0.12))
     reward_claimed = False
@@ -319,9 +373,9 @@ async def claim_battle_pass_f2(game: VisualGame) -> dict:
     )
     if claim_btn:
         await game.tap(claim_btn.x, claim_btn.y, settle=0.8)
-        await game.dismiss_reward()
-        reward_claimed = True
+        reward_claimed = await _dismiss_pass_reward(game, "历练奖赏")
     await game.capture_evidence("battle_pass_rewards")
+    await game.ensure_map()
     return {"mission_claims": mission_claims, "reward_claimed": reward_claimed}
 
 

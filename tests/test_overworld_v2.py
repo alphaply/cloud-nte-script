@@ -3804,6 +3804,25 @@ async def test_pickup_retry_requires_recovered_unseated_character(code, details)
     assert attempt.await_count == 1
 
 
+async def test_tutorial_recognizes_stopped_driver_when_controls_are_unreadable(monkeypatch):
+    game = _make_fake_game()
+    monkeypatch.setattr(workflow, "stopped_police_meter", lambda _: True)
+    monkeypatch.setattr(workflow, "police_driver_meter", lambda _: False)
+    clear = AsyncMock(return_value={"stars": 0, "wanted_cleared": True})
+    monkeypatch.setattr(workflow, "stage_clear_wanted_via_tutorial", clear)
+    await workflow.survey(game, {"stage": "tutorial", "execute": True})
+    clear.assert_awaited_once_with(game, from_driver=True)
+    game.texts.assert_not_awaited()
+
+
+async def test_stale_driver_frame_cannot_authorize_tutorial(monkeypatch):
+    game = _make_fake_game()
+    game.frame.return_value.stale = True
+    monkeypatch.setattr(workflow, "stopped_police_meter", lambda _: True)
+    monkeypatch.setattr(workflow, "detect_wanted_state", lambda _: SimpleNamespace(active=True))
+    assert not await workflow._wanted_driver(game)
+
+
 @pytest.mark.parametrize("wanted", [True, False])
 async def test_patrol_cleanup_rechecks_the_driver_after_closing_a_failed_stop_map(monkeypatch, wanted):
     game = _make_fake_game()

@@ -1,6 +1,6 @@
 import math
 from types import SimpleNamespace
-from unittest.mock import AsyncMock
+from unittest.mock import AsyncMock, call
 
 import pytest
 
@@ -67,6 +67,30 @@ def test_northbound_lane_correction_turns_back_before_the_fence():
     assert centered == pytest.approx(0., abs=2.)
 
 
+def test_northbound_aim_does_not_swing_west_immediately_before_climbing():
+    from cloud_nte.game.modules.overworld_v2 import doorstep
+
+    for y in (1.480, 1.470, 1.4661):
+        assert -5. < doorstep._northbound_aim((.1057, y)) < 0.
+
+
+def test_nas_slope_deviation_rejoins_ahead_on_either_side_of_the_lane():
+    from cloud_nte.game.modules.overworld_v2 import doorstep
+
+    # Actual points on the first bend. A perpendicular correction previously
+    # commanded 120.8 degrees then -59.2 as the car crossed the centreline.
+    positions = [
+        (.0999, 1.4565), (.0950, 1.4436), (.0967, 1.4359), (.1070, 1.4227),
+        (.1134, 1.4172), (.1364, 1.4230), (.1432, 1.4282), (.1598, 1.4306),
+    ]
+    courses = [doorstep._course("上坡", point, 0.) for point in positions]
+    aims = [aim for _, aim, _ in courses]
+    assert all(0. < aim < 55. for aim in aims)
+    assert all(abs(b - a) < 20. for a, b in zip(aims, aims[1:]))
+    assert courses[1][2] == courses[-1][2] == 18.
+    assert doorstep._slope_speed_limit("上坡", positions[0], 54., 5.) == 34.
+
+
 @pytest.mark.parametrize(("stage", "point", "desired", "error", "expected"), [
     ("上坡", (.352, 1.183), 54., 8., 30.),
     ("上坡", (.439, 1.132), 43., 8., 31.),
@@ -85,6 +109,32 @@ def test_gate_slope_turn_guard_brakes_before_large_steering_error():
     assert doorstep._slope_turn_guard("上坡", 70., 19.) is True
     assert doorstep._slope_turn_guard("上坡", -70., 18.) is False
     assert doorstep._slope_turn_guard("帐篷西侧向北", 70., 48.) is True
+
+
+@pytest.mark.parametrize(("heading", "speed"), [(350., 19), (10., 35)])
+async def test_slope_braking_releases_throttle_and_steering_before_space(monkeypatch, heading, speed):
+    from cloud_nte.game.modules.overworld_v2 import doorstep
+
+    # Same off-lane fix, first with excessive yaw, then over the lowered speed limit.
+    ctl = AsyncMock(held={"a", "w"})
+    game = SimpleNamespace(browser=SimpleNamespace(input=ctl), gate_approach_fixes=[])
+    source = SimpleNamespace(set_extra_regions=lambda *a, **kw: None, close=AsyncMock())
+    sample = SimpleNamespace(tile=lambda name: 0, captured_at=0.)
+    monkeypatch.setattr(doorstep, "VideoTileSource", lambda *a, **kw: source)
+    monkeypatch.setattr(doorstep, "time", SimpleNamespace(monotonic=lambda: 0.))
+    monkeypatch.setattr(doorstep, "asyncio", SimpleNamespace(sleep=AsyncMock()))
+    monkeypatch.setattr(doorstep, "driving_sample", AsyncMock(side_effect=[(sample, False), InterruptedError()]))
+    monkeypatch.setattr(doorstep, "arrow", lambda *a, **kw: math.radians(heading))
+    monkeypatch.setattr(doorstep, "cruiser_speed_band", lambda pixels: "10-19" if speed < 20 else "20+")
+    monkeypatch.setattr(doorstep, "dashboard_kmh", lambda pixels, band: speed)
+    monkeypatch.setattr(doorstep, "_position_fix", lambda pixels: None)
+    with pytest.raises(InterruptedError):
+        await doorstep._drive_slope(game, {"point": (.095, 1.4436), "heading": heading})
+    assert game.gate_drive_stage == "上坡"
+    assert ctl.mock_calls == [
+        call.key_up("a"), call.key_up("w"), call.key_down("Space"), call.release(),
+    ]
+    source.close.assert_awaited_once()
 
 
 def test_lower_slope_off_lane_is_classified_before_the_car_reaches_the_trees():

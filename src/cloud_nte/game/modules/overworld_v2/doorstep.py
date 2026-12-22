@@ -17,7 +17,7 @@ from cloud_nte.runtime.browser import TaskError
 
 from .departure import westbound_pickup
 from .parking import DOORSTEP, align_parking
-from .routes import angle_diff_deg, bearing_deg, distance, path_progress, segment_progress
+from .routes import angle_diff_deg, bearing_deg, distance, path_progress
 from .south_gate import _parking_hud_after_map
 from .speed_control import ImpactPause, control_lead, dashboard_kmh
 from .vehicle_control import (
@@ -39,7 +39,7 @@ from .vision import (
     police_driver_meter,
 )
 
-DOORSTEP_ROUTE = "south-gate-doorstep-west-8"
+DOORSTEP_ROUTE = "south-gate-doorstep-west-9"
 # The third drive turned from the yellow centre line here. Its approach leaves
 # a lane of turning room before the right shoulder, even from an angled pickup.
 ROAD_TURN = (.150, 1.646)
@@ -83,18 +83,19 @@ async def launch_toward_west(game, pose):
 
 
 def _slope_aim(point):
-    # Look through the bend early enough to finish turning before the gate.
-    projections = [segment_progress(point, a, b) for a, b in zip(SLOPE, SLOPE[1:])]
-    index = min(range(len(projections)), key=lambda i: projections[i]["deviation"])
-    start = projections[index]["closest"]
+    # Keep a forward target even when off the line. Steering directly to the
+    # projection reverses the correction by 180 degrees when crossing it.
+    lane = path_progress(point, SLOPE)
+    start = lane["closest"]
     lead = .075 if point[0] < .45 else .030
-    for end in SLOPE[index + 1:]:
+    for end in SLOPE[lane["segment_index"] + 1:]:
         length = distance(start, end)
         if lead < length:
-            return tuple(a + lead / length * (b - a) for a, b in zip(start, end))
+            target = tuple(a + lead / length * (b - a) for a, b in zip(start, end))
+            return target, lane["deviation"]
         lead -= length
         start = end
-    return DOORSTEP.point
+    return DOORSTEP.point, lane["deviation"]
 
 
 def _northbound_aim(point):
@@ -104,7 +105,9 @@ def _northbound_aim(point):
     pixels east of the recorded centerline while still reporting a small yaw
     error, so apply a bounded lateral correction from the measured position.
     """
-    aim = bearing_deg(point, SLOPE[0])
+    # As we reach the bend, a few pixels of lateral error must not demand
+    # a sharp turn away from the climb just before turning right.
+    aim = bearing_deg(point, (SLOPE[0][0], min(SLOPE[0][1], point[1] - .065)))
     lateral = point[0] - SLOPE[0][0]
     if abs(lateral) > .0075:
         correction = min(12., (abs(lateral) - .0075) * 1800.)
@@ -121,7 +124,9 @@ def _slope_speed_limit(stage, point, desired_speed, error):
         # small heading error can throw the car onto the shoulder. Keep this
         # whole transition below the speed that allowed the second WebUI
         # run to leave the recorded lane.
-        if .30 <= point[0] < .405 and 1.18 <= point[1] <= 1.25:
+        if point[0] < .30:
+            desired_speed = min(desired_speed, 34.)
+        elif .30 <= point[0] < .405 and 1.18 <= point[1] <= 1.25:
             desired_speed = min(desired_speed, 30.)
         elif point[0] >= .405:
             desired_speed = min(desired_speed, 31.)
@@ -169,10 +174,15 @@ def _course(stage, point, heading, advance=0.):
         # reaches the fence a few pixels too far east can otherwise hold a
         # due-north heading and remain pressed against the panel.
         return stage, _northbound_aim(point), 32.
-    if point[1] > 1.125:
-        return stage, bearing_deg(point, _slope_aim(point)), 43. if point[0] >= .405 else 54.
-    ahead = point[1] - DOORSTEP.point[1]
-    return "门前", bearing_deg(point, _slope_aim(point)), min(35., max(9., ahead * 300.))
+    target, deviation = _slope_aim(point)
+    desired_speed = 43. if point[0] >= .405 else 54.
+    if point[1] <= 1.125:
+        stage = "门前"
+        ahead = point[1] - DOORSTEP.point[1]
+        desired_speed = min(35., max(9., ahead * 300.))
+    if deviation > .010:
+        desired_speed = min(desired_speed, 18. if deviation > .014 else 24.)
+    return stage, bearing_deg(point, target), desired_speed
 
 
 def _slope_obstacle(point):
@@ -346,16 +356,6 @@ async def _drive_slope(game, launch):
             advance = control_lead(speed, period, time.monotonic() - sample.captured_at, MAP_UNITS_PER_KMH_SECOND)
             stage, aim, desired_speed = _course(stage, point, heading, advance)
             game.gate_drive_stage = stage
-            if stage in ("上坡", "门前"):
-                lane = path_progress(point, SLOPE)
-                if lane["deviation"] > .010:
-                    # Rejoin the measured centerline before steering toward
-                    # the next waypoint. This catches a lateral jump while
-                    # the car still has enough room to recover.
-                    aim = bearing_deg(point, lane["closest"])
-                    desired_speed = min(desired_speed, 18. if lane["deviation"] > .014 else 24.)
-                    if now - last_log >= .8:
-                        game.ctx.log(f"{stage}偏离记录坡线 {lane['deviation']:.3f}，回指安全点，限速 {desired_speed:.0f}")
             if stage == "门前" and point[1] <= DOORSTEP.point[1] + DOORSTEP_BRAKE_MARGIN + max(.003, speed * .00038):
                 break
             if speed > 5.:
@@ -412,22 +412,17 @@ async def _drive_slope(game, launch):
             steer = ("d" if error > 0 else "a") if (
                 not turn_guard and abs(error) > 4.5 and now - last_yaw < .65
             ) else None
-            keys = set()
-            if turn_guard:
-                # Steering while braking at speed is what sent the car onto
-                # the grass in the overturned live frame. Release A/D until
-                # the speed is below the bounded turning threshold.
-                keys.add("Space")
-                if now - last_log >= .8:
-                    game.ctx.log(f"{stage}大角度偏航 {error:.0f}°，先刹车降速再转向")
-            elif steer is not None:
-                keys.add(steer)
             coast = _past_fence(stage, point, heading) and impact.coasting(now, kmh, braking="Space" in ctl.held)
-            if speed < desired_speed or ("w" in ctl.held and speed < desired_speed + 3.):
-                if not coast:
+            if turn_guard or speed >= desired_speed + 13.:
+                # Brake on a straight wheel, including when the speed cap drops
+                # after a lateral deviation. Never hold throttle against the brake.
+                keys = {"Space"}
+                if turn_guard and now - last_log >= .8:
+                    game.ctx.log(f"{stage}大角度偏航 {error:.0f}°，先刹车降速再转向")
+            else:
+                keys = {steer} if steer else set()
+                if not coast and (speed < desired_speed or ("w" in ctl.held and speed < desired_speed + 3.)):
                     keys.add("w")
-            elif speed >= desired_speed + 13.:
-                keys.add("Space")
             for key in sorted(ctl.held - keys):
                 await ctl.key_up(key)
             for key in sorted(keys - ctl.held):

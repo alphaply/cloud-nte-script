@@ -204,6 +204,13 @@ def beyond_bridge_entrance(point, middle):
     return 0. < deck["t_raw"] <= 1. and deck["deviation"] <= .008
 
 
+def on_east_bridge_mouth(point, heading):
+    # A late turn can miss both east-bank guides and still join the painted
+    # lane. Only accept the start of the deck, well before the drum stop.
+    along, lateral, yaw, _ = _bridge_line(point, heading, SOUTHEAST_BRIDGE_ENTRY, SOUTHEAST_BRIDGE_EXIT)
+    return 0. < along <= .021 and abs(lateral) <= .008 and abs(yaw) <= 18.
+
+
 def at_northeast_stop(point, *, stalled=False):
     # The painted point lies left of the axis. A centered car can miss the
     # small bend radius despite already crossing its station.
@@ -1186,9 +1193,16 @@ async def drive_leg(car, leg, following, first, final, retries):
         blocked = now - last_progress > 3.8 or parked_map_recheck
         check_apron = (south_climb and not ramp_runup_used and recoveries < retries
                        and south_ramp_runup_pose(point, car.heading))
-        if not northeast_deck and (check_apron or blocked or deviation > .075 or now - active_since > 14.):
+        east_guide = leg.index == 10 and target in (EAST_BANK_BRIDGE_TURN, EAST_BANK_GUIDE)
+        check_mouth = east_guide and on_east_bridge_mouth(point, car.heading)
+        if not northeast_deck and (check_apron or check_mouth or blocked or deviation > .075 or now - active_since > 14.):
             await car.relocalize()
             point = car.position
+            if east_guide and on_east_bridge_mouth(point, car.heading):
+                # The stopped map supersedes the missed through points. Leg 11
+                # still checks the entrance, heading and mandatory mid-deck stop.
+                game.ctx.log("停车地图确认车头已沿东南桥入口朝西，结束东岸引导并交给入桥检查")
+                break
             at_waypoint = passed_bend(point, points[index-1], target, exit_point, radius,
                                       axis_radius=handoff_axis_radius)
             if central_parking:

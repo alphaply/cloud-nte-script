@@ -1899,6 +1899,50 @@ async def test_east_bank_uses_the_stopped_turn_fix_before_aiming_at_the_bridge(
     assert low <= aim % 360. <= high and speed <= 13.
 
 
+@pytest.mark.parametrize(("guide", "point", "heading"), [
+    (6, (.815, .719), 280.),
+    (6, (.808319, .718885), 267.99),
+    (7, (.808319, .718885), 267.99),
+])
+async def test_late_east_turn_stops_on_verified_bridge_mouth_without_crediting_the_crossing(
+        monkeypatch, guide, point, heading):
+    east, bridge = routes.build_demo_route()[9:11]
+    game = SimpleNamespace(ctx=SimpleNamespace(log=Mock()))
+    car = camp_drive.CampCar(game, None, point, heading)
+    car.measure = AsyncMock(return_value="10-19")
+    car.relocalize = AsyncMock()
+    car.keys = AsyncMock(side_effect=AssertionError("do not chase the missed turn"))
+    monkeypatch.setattr(camp_drive.asyncio, "sleep", AsyncMock())
+    result = await camp_drive.drive_leg(car, east, bridge.points[1:3], guide, False, 5)
+    car.relocalize.assert_awaited_once()
+    assert result.completed and not result.bridge_events
+    assert (bridge.index, 2) in camp_drive.WAIT_POINTS
+
+
+@pytest.mark.parametrize(("point", "heading"), [
+    ((.834, .714), 270.),  # still on shore
+    ((.812, .728), 270.),  # outside the lane
+    ((.812, .719), 239.),  # crossing the axis at an angle
+    ((.812, .719), 90.),   # facing east
+    ((.770, .715), 270.),  # near the mandatory stop
+])
+def test_east_guide_recovery_requires_the_westbound_mouth(point, heading):
+    assert not camp_drive.on_east_bridge_mouth(point, heading)
+
+
+async def test_rolling_estimate_cannot_override_stopped_east_bank_map(monkeypatch):
+    east, bridge = routes.build_demo_route()[9:11]
+    game = SimpleNamespace(ctx=SimpleNamespace(log=Mock()))
+    car = camp_drive.CampCar(game, None, (.815, .719), 280.)
+    car.measure = AsyncMock(return_value="zero")
+    car.relocalize = AsyncMock(side_effect=lambda: setattr(car, "position", (.852, .727)))
+    car.keys = AsyncMock(side_effect=RuntimeError("continue on shore"))
+    monkeypatch.setattr(camp_drive.asyncio, "sleep", AsyncMock())
+    with pytest.raises(RuntimeError, match="continue on shore"):
+        await camp_drive.drive_leg(car, east, bridge.points[1:3], 6, False, 5)
+    car.relocalize.assert_awaited_once()
+
+
 async def test_east_apron_stops_for_a_map_instead_of_turning_back_to_a_missed_marker(monkeypatch):
     leg = routes.build_demo_route()[9]
     game = SimpleNamespace(browser=SimpleNamespace(input=AsyncMock()))

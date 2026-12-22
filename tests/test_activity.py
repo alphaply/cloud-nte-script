@@ -1,3 +1,4 @@
+from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, Mock
 
@@ -53,6 +54,59 @@ async def test_isolated_zero_requires_two_labelled_frames_when_header_ocr_misses
     assert await daily.read_activity(game) == 0
     assert [call.kwargs["fresh"] for call in game.texts.await_args_list] == [True, False, True, False]
     assert game.texts.await_args.args == ((.190, .190, .060, .062),)
+
+
+def reset_frame(width):
+    import cv2
+    import numpy as np
+
+    pixels = np.zeros((1080, 1920, 3), dtype=np.uint8)
+    pixels[180:305, 350:490] = cv2.imread(str(Path(__file__).parent / "fixtures/activity/reset.png"))
+    return cv2.resize(pixels, (width, width * 9 // 16), interpolation=cv2.INTER_AREA)
+
+
+@pytest.mark.parametrize("width", [1280, 1600, 1920])
+async def test_nas_reset_zero_when_both_detectors_miss_the_number(width):
+    header = [hit("活跃度", y=.261), hit("20", x=.356, y=.265)]
+    game = SimpleNamespace(
+        texts=AsyncMock(side_effect=[header, [], header, []]),
+        current=SimpleNamespace(pixels=reset_frame(width)),
+        vision=SimpleNamespace(text_line=Mock(return_value=("0", .94))),
+    )
+    assert await daily.read_activity(game) == 0
+    assert game.vision.text_line.call_count == 2
+    assert game.texts.await_count == 4
+
+
+@pytest.mark.parametrize("reading", [("0", .70), ("O", .99), ("10", .99)])
+def test_uncertain_reset_glyph_does_not_mean_zero(reading):
+    vision = SimpleNamespace(text_line=Mock(return_value=reading))
+    assert daily._isolated_activity_zero(vision, reset_frame(1920)) is None
+    vision.text_line.assert_called_once()
+
+
+def test_isolated_zero_rejects_blank_and_multiple_digits_before_recognition():
+    vision = SimpleNamespace(text_line=Mock(return_value=("0", .99)))
+    pixels = reset_frame(1920)
+    pixels[217:265, 372:383] = 255
+    assert daily._isolated_activity_zero(vision, pixels) is None
+    pixels[:] = 0
+    assert daily._isolated_activity_zero(vision, pixels) is None
+    vision.text_line.assert_not_called()
+
+
+async def test_stale_reset_frame_cannot_confirm_an_earlier_zero():
+    header = [hit("活跃度", y=.261)]
+    frame = SimpleNamespace(stale=False)
+
+    async def read(region, *, fresh):
+        if not fresh:
+            frame.stale = True
+            return [hit("0", score=.72)]
+        return header
+
+    with pytest.raises(TaskError, match="未可靠读取"):
+        await daily.read_activity(SimpleNamespace(current=frame, texts=read))
 
 
 async def test_claim_waits_for_counter_animation_without_second_click(monkeypatch):
@@ -149,6 +203,28 @@ async def test_already_claimed_activity_never_clicks_reward(monkeypatch):
     game.tap.assert_not_awaited()
 
 
+async def test_f2_short_reward_title_requires_footer_and_returns_to_track():
+    game = reward_game()
+    game.dismiss_reward.return_value = False
+    game.find = AsyncMock(side_effect=[hit("获得"), hit("点击空白区域关闭", y=.885)])
+    assert await daily._dismiss_pass_reward(game, "历练奖赏")
+    assert game.find.await_args_list[0].kwargs["fresh"]
+    assert not game.find.await_args_list[1].kwargs.get("fresh")
+    game.tap.assert_awaited_once_with(.36, .825, settle=.45)
+    game.wait_text.assert_awaited_once_with("历练奖赏", (0, 0, .25, .12), timeout=6)
+
+
+@pytest.mark.parametrize("hits", [[None], [hit("获得"), None]])
+async def test_f2_incomplete_popup_does_not_click_or_report_a_reward(monkeypatch, hits):
+    monkeypatch.setattr(daily, "asyncio", SimpleNamespace(sleep=AsyncMock()))
+    game = reward_game()
+    game.dismiss_reward.return_value = False
+    game.find = AsyncMock(side_effect=hits * 3)
+    assert not await daily._dismiss_pass_reward(game, "历练奖赏")
+    game.tap.assert_not_awaited()
+    game.wait_text.assert_not_awaited()
+
+
 async def test_activity_rewards_also_claims_f2_battle_pass_missions_and_level_rewards(monkeypatch):
     async def fake_find(labels, region=None, **kwargs):
         if labels in ("每日任务", "每周任务", "每期任务"):
@@ -180,6 +256,7 @@ async def test_activity_rewards_also_claims_f2_battle_pass_missions_and_level_re
     assert result.details["battle_pass"] == {"mission_claims": 1, "reward_claimed": True}
     game.press.assert_awaited_once_with("F2")
     assert game.dismiss_reward.await_count == 2
+    assert game.ensure_map.await_count == 2
 
 
 @pytest.mark.parametrize(
