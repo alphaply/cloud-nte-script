@@ -175,7 +175,21 @@ class Controller:
                                max_instances=1, coalesce=True)
         self.scheduler.add_job(self.taygedo.tick, "interval", seconds=30, id="taygedo",
                                max_instances=1, coalesce=True)
+        self.scheduler.add_job(
+            self.sync_catalog, "cron", hour=5, minute=15, id="remote_catalog",
+            next_run_time=datetime.now(ZoneInfo(self.settings.timezone)),
+            max_instances=1, coalesce=True, misfire_grace_time=300,
+        )
         self.scheduler.start()
+
+    def sync_catalog(self):
+        from cloud_nte.core.remote_catalog import read_settings, sync_now
+
+        with self.sessions() as db:
+            settings = read_settings(db)
+        if settings.auto_sync:
+            with self.sessions() as db:
+                sync_now(db, self.settings.data_dir, settings)
 
     async def cleanup_expired(self):
         async with self.maintenance_lock:
@@ -697,6 +711,8 @@ class Controller:
             "task_id": run.task_id,
             "params": run.params,
             "expected_uid": account.expected_uid,
+            "protagonist_name": account.protagonist_name,
+            "remote_catalog": str(self.settings.data_dir / "remote-catalog"),
             "login_phone": account.login_phone,
             "routine_config": (run.config_snapshot or {}).get(
                 "routine", account.routine_config or {}

@@ -38,7 +38,7 @@ def party_name_slots(hits):
         name = normalized_text(hit.text)
         # The protagonist uses the player's name, which may contain Latin
         # letters/digits. Keep level labels and preset numbers out of the slots.
-        if hit.score < 0.85 or not re.fullmatch(r"[A-Za-z0-9_\-\u4e00-\u9fff·]{1,20}", name):
+        if hit.score < 0.85 or not re.fullmatch(r"[A-Za-z0-9_\-\u4e00-\u9fff·]{1,40}", name):
             continue
         if not re.search(r"[A-Za-z\u4e00-\u9fff]", name) or re.fullmatch(r"lv[·.]?\d+", name, re.I):
             continue
@@ -57,24 +57,27 @@ def party_name_slots(hits):
     return slots
 
 
-def party_names(hits):
+def party_names(hits, *, strict_party_read=False):
     slots = party_name_slots(hits)
-    if not slots or any(len(names) != 1 for names in slots.values()):
-        raise TaskError("combat_party_unreadable", "无法准确读取当前编队名称，未启动自动排轴")
-    if sorted(slots) != list(range(1, len(slots) + 1)):
-        raise TaskError("combat_party_unreadable", "编队位置读取不完整，未启动自动排轴")
-    return tuple(next(iter(slots[index])) for index in sorted(slots))
+    if strict_party_read:
+        if not slots or any(len(group) != 1 for group in slots.values()):
+            raise TaskError("combat_party_unreadable", "无法准确读取当前编队名称，未启动自动排轴")
+        if sorted(slots) != list(range(1, len(slots) + 1)):
+            raise TaskError("combat_party_unreadable", "编队位置读取不完整，未启动自动排轴")
+    return tuple(next(iter(slots[i])) if len(slots.get(i, ())) == 1 else f"未知槽位{i}"
+                 for i in range(1, max(slots, default=4) + 1))
 
 
-async def prepare(game, config, *, force=False, team_slot=None):
+async def prepare(game, config, *, force=False, team_slot=None, strict_party_read=False):
     from cloud_nte.game.common.party import prepare_combat_party
 
     if config.mode != "automatic" and not force and team_slot is None:
         return
-    if (getattr(game.ctx, "combat_party", None) and
-            (team_slot is None or team_slot == getattr(game.ctx, "combat_party_slot", None))):
+    cached = getattr(game.ctx, "combat_party", None)
+    if (cached and (not strict_party_read or all(n and not n.startswith("未知槽位") for n in cached))
+            and (team_slot is None or team_slot == getattr(game.ctx, "combat_party_slot", None))):
         return
-    party = await prepare_combat_party(game, team_slot)
+    party = await prepare_combat_party(game, team_slot, strict_party_read=strict_party_read)
     names = tuple(party["members"])
     game.ctx.combat_party = names
     game.ctx.combat_party_slot = party["slot"]
@@ -85,13 +88,13 @@ async def prepare(game, config, *, force=False, team_slot=None):
 async def execute_input(game, decision):
     control = game.browser.input
     interrupt = getattr(game, "audio_interrupt", None)
-    if decision.kind in {"attack", "jump_attack", "counter"}:
+    if decision.kind in {"attack", "heavy_attack", "jump_attack", "counter"}:
         ignore_interrupt = decision.kind == "counter"
         if decision.kind == "jump_attack":
             if interrupt is not None and interrupt.is_set():
                 return False
             await control.hold("Space", .08)
-        if await basic_attack(game, .06, asyncio.sleep, ignore_interrupt=ignore_interrupt) is False:
+        if await basic_attack(game, decision.hold_seconds, asyncio.sleep, ignore_interrupt=ignore_interrupt) is False:
             return False
         await asyncio.sleep(0.02)
     elif decision.kind == "dodge":
@@ -119,7 +122,7 @@ async def execute_input(game, decision):
     game.current = None
 
 
-async def fight(game, config, *, evidence_prefix, progress_reader=None, advance=True):
+async def fight(game, config, *, evidence_prefix, progress_reader=None, advance=True, strict_party_read=False):
     from cloud_nte.game.combat.continuous_combat import fight as run
 
     return await run(
@@ -128,4 +131,5 @@ async def fight(game, config, *, evidence_prefix, progress_reader=None, advance=
         evidence_prefix=evidence_prefix,
         progress_reader=progress_reader,
         advance=advance,
+        strict_party_read=strict_party_read,
     )

@@ -109,7 +109,7 @@ async function run(task:string){if(!accountId.value||!canRun(task))return;if(dir
             <label>低血量换人比例（0–1）<NInputNumber v-model:value="config.combat.switch_health_ratio" :min="0.1" :max="0.8" :step="0.05"/></label>
           </div>
           <p class="helper">闪避依据受击掉血和配置间隔触发，尚不识别精准闪避提示。队友倒下或生命值过低时退出挑战，传送后确认全队可用，再按重试上限重新进入。即使重试次数用完，也会先尝试传送恢复。</p>
-          <CombatProfiles v-model="config.combat.character_profiles" :builtin="catalog.combat_profiles" :defaults="catalog.default_combat_profile"/>
+          <CombatProfiles :account-id="accountId || undefined" v-model:preferred-main-dps="config.combat.preferred_main_dps" v-model="config.combat.character_profiles" :builtin="catalog.combat_profiles" :defaults="catalog.default_combat_profile"/>
           </details>
         </template>
         <template v-else>

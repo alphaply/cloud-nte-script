@@ -416,7 +416,7 @@ def test_party_names_reject_ambiguous_slot_without_changing_the_team():
     ]
     assert automatic_combat.party_names(hits) == ("黑羽", "明音凛", "伊洛伊", "安魂曲")
     with pytest.raises(TaskError, match="编队"):
-        automatic_combat.party_names(hits + [TextHit("另一角色", 0.99, 0.2, 0.7, 0.1, 0.02)])
+        automatic_combat.party_names(hits + [TextHit("另一角色", 0.99, 0.2, 0.7, 0.1, 0.02)], strict_party_read=True)
 
 
 @pytest.mark.parametrize("protagonist", ["Ethan", "Ethan01", "主角Ethan"])
@@ -431,7 +431,7 @@ def test_party_names_accept_custom_protagonist_name_without_reading_levels(prota
     ]
     assert automatic_combat.party_names(hits) == ("翳", "薄荷", protagonist, "早雾")
     with pytest.raises(TaskError, match="编队"):
-        automatic_combat.party_names(hits + [TextHit("OtherPlayer", 0.99, 0.6, 0.7, 0.1, 0.02)])
+        automatic_combat.party_names(hits + [TextHit("OtherPlayer", 0.99, 0.6, 0.7, 0.1, 0.02)], strict_party_read=True)
 
 
 async def test_guide_waits_for_delayed_frame_after_scroll_without_extra_scrolling(monkeypatch):
@@ -602,3 +602,85 @@ async def test_stalled_domain_counter_reacquires_enemy(monkeypatch):
         game, CombatConfig(auto_dodge=False), observer=observer, evidence_prefix="test",
     )
     assert result["cleared"] and result["target_searches"] == 1
+
+
+@pytest.mark.parametrize("names", [None, (), ("黑羽",), ("黑羽", "", "明音凛", "新伙伴")])
+async def test_missing_names_preserve_combat_loop_and_receipt(names, monkeypatch):
+    observer = fake_observer(hud=replace(hud(slot=2), elements=("红", "蓝", "紫", "白")))
+    game = SimpleNamespace(
+        ctx=SimpleNamespace(combat_party=names, emit=Mock(), log=Mock()),
+        browser=SimpleNamespace(input=SimpleNamespace(release=AsyncMock())),
+        capture_evidence=AsyncMock(),
+    )
+
+    async def send(game, decision):
+        assert decision.kind == "skill" and decision.slot == 2
+        observer.outcome = "cleared"
+
+    monkeypatch.setattr(automatic_combat, "execute_input", send)
+    options = dict(evidence_prefix="test", progress_reader=AsyncMock(return_value=(0, 1)),
+                   advance=False, observer=observer)
+    if not names or not all(names):
+        with pytest.raises(TaskError, match="编队"):
+            await continuous_combat.fight(game, CombatConfig(), strict_party_read=True, **options)
+    result = await continuous_combat.fight(game, CombatConfig(auto_dodge=False), **options)
+    assert result["cleared"] and result["skill_inputs"] == 1
+    slots = result["profiles"]["resolved_profiles"]
+    assert slots[1]["character"] == "未知槽位2" and slots[1]["source"] == "generic"
+    if names and len(names) == 1:
+        assert slots[0]["source"] == "builtin" and slots[3]["character"] == "未知槽位4"
+    elif names:
+        assert slots[0]["source"] == slots[2]["source"] == "builtin"
+        assert result["protagonist_suggestion"] == "新伙伴"
+    else:
+        assert all(s["source"] == "generic" for s in slots)
+        assert "protagonist_suggestion" not in result
+    game.browser.input.release.assert_awaited_once()
+
+
+def test_party_name_holes_and_ambiguous_names_do_not_shift_slots():
+    hits = [TextHit(name, .95, x, .7, .1, .02) for x, name in
+            ((.2, "甲"), (.2, "乙"), (.6, "黑羽"), (.8, "甲"))]
+    assert automatic_combat.party_names(hits) == ("未知槽位1", "未知槽位2", "黑羽", "甲")
+    assert automatic_combat.party_names([]) == tuple(f"未知槽位{i}" for i in range(1, 5))
+    with pytest.raises(TaskError):
+        automatic_combat.party_names([], strict_party_read=True)
+
+
+async def test_heavy_attack_uses_registered_interruptible_input(monkeypatch):
+    attack = AsyncMock()
+    monkeypatch.setattr(automatic_combat, "basic_attack", attack)
+    game = SimpleNamespace(browser=SimpleNamespace(input=Mock()))
+    await automatic_combat.execute_input(game, Decision("heavy_attack", "attack", "蓄力", 1, .85))
+    attack.assert_awaited_once_with(game, .85, asyncio.sleep, ignore_interrupt=False)
+
+
+async def test_fight_uses_cached_party_alias_and_nickname(client, settings, monkeypatch):
+    from tests.test_catalog_schema import CHARACTER
+    from tests.test_remote_catalog import SETTINGS, mock_http, snapshot
+
+    protagonist = {**CHARACTER, "id": "zero", "character": "零", "is_protagonist": True,
+                   "aliases": [], "ocr_fixes": [], "role": "main_dps"}
+    ally = {**CHARACTER, "q_hold_seconds": .41, "skill_order": ["q", "e"]}
+    mock_http(monkeypatch, snapshot(profiles=[protagonist, ally]))
+    assert client.post(SETTINGS + "/sync").json()["ok"]
+    ctx = SimpleNamespace(combat_party=("未耒角色", "本机昵称", "未知槽位3", "黑羽"), emit=Mock(),
+                          log=Mock(), protagonist_name="本机昵称",
+                          remote_catalog=settings.data_dir / "remote-catalog")
+    game = SimpleNamespace(ctx=ctx, browser=SimpleNamespace(input=SimpleNamespace(release=AsyncMock())),
+                           capture_evidence=AsyncMock())
+    observer = fake_observer(hud=hud(e=True, q=True))
+
+    async def send(game, decision):
+        assert decision.key == "q" and decision.hold_seconds == .41
+        observer.outcome = "cleared"
+
+    monkeypatch.setattr(automatic_combat, "execute_input", send)
+    result = await continuous_combat.fight(
+        game, CombatConfig(auto_dodge=False), evidence_prefix="test", observer=observer,
+        progress_reader=AsyncMock(return_value=(0, 1)), advance=False,
+    )
+    slots = result["profiles"]["resolved_profiles"]
+    assert [s["source"] for s in slots] == ["remote", "remote", "generic", "builtin"]
+    assert slots[0]["character"] == "未来角色" and slots[1]["character"] == "零"
+    assert "protagonist_suggestion" not in result

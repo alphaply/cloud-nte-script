@@ -34,6 +34,8 @@ import { dashboardReads, pollDue, type UpdatedAt } from './dashboardPolling'
 const AdvancedSettings = defineAsyncComponent(() => import('./AdvancedSettings.vue'))
 const RunComposer = defineAsyncComponent(() => import('./RunComposer.vue'))
 const WeekModules = defineAsyncComponent(() => import('./WeekModules.vue'))
+const RedeemCenter = defineAsyncComponent(() => import('./RedeemCenter.vue'))
+const redeemAccount = ref<Account | null>(null)
 const SystemSettingsView = defineAsyncComponent(() => import('./SystemSettingsView.vue'))
 const TaygedoPanel = defineAsyncComponent(() => import('./TaygedoPanel.vue'))
 const WeekPlanner = defineAsyncComponent(() => import('./WeekPlanner.vue'))
@@ -43,7 +45,7 @@ const authRequired = ref(true), shareTarget = ref<Account | null>(null), bootErr
 const tab = ref('accounts'), accounts = ref<Account[]>([]), runs = ref<RunSummary[]>([]), schedules = ref<Schedule[]>([]), tasks = ref<Task[]>([]), diagnostics = ref<any>(null)
 const recent = ref<RunSummary[]>([]), lastByAccount = ref<RunSummary[]>([]), historyRevision = ref(0)
 const dailyTotal = ref(0), dailyCompleted = ref(0)
-const accountModal = ref(false), accountEdit = ref<string | null>(null), accountForm = ref({ name: '', note: '', login_phone: '', enabled: true })
+const accountModal = ref(false), accountEdit = ref<string | null>(null), accountForm = ref({ name: '', note: '', protagonist_name: '', login_phone: '', enabled: true })
 const taskModal = ref(false), selectedAccount = ref<string | null>(null), selectedTask = ref('daily_routine'), params = ref<Record<string, any>>({})
 const scheduleModal = ref(false), scheduleEdit = ref<Schedule | null>(null), scheduleAccount = ref<string | null>(null)
 const planTarget = ref<WeekTarget | null>(null), weekDirty = ref(false)
@@ -177,8 +179,15 @@ async function signIn() {
   })
 }
 async function signOut() { await api('/auth/logout', 'POST'); expire() }
-function expire() { authenticated.value = false; authRequired.value = true; detail.value = null; defaultsEditor.value = undefined; accountModal.value=false; composer.value=undefined; shareTarget.value=null; navOpen.value = false; ++detailRequest }
-function editAccount(account?: Account) { shareTarget.value=null; accountSection.value='基本信息'; accountEdit.value = account?.id || null; accountForm.value = { name: account?.name || '', note: account?.note || '', login_phone: account?.login_phone || '', enabled: account?.enabled ?? true }; accountModal.value = true }
+function expire() { authenticated.value = false; authRequired.value = true; detail.value = null; defaultsEditor.value = undefined; accountModal.value=false; redeemAccount.value=null; composer.value=undefined; shareTarget.value=null; navOpen.value = false; ++detailRequest }
+function editAccount(account?: Account) { shareTarget.value=null; accountSection.value='基本信息'; accountEdit.value = account?.id || null; accountForm.value = { name: account?.name || '', note: account?.note || '', protagonist_name: account?.protagonist_name || '', login_phone: account?.login_phone || '', enabled: account?.enabled ?? true }; accountModal.value = true }
+async function bindProtagonist(account: Account) {
+  await perform(async () => {
+    await api(`/accounts/${account.id}`, 'PUT', { name: account.name, protagonist_name: account.protagonist_suggestion })
+    await refresh()
+    message.success('主角昵称已绑定，下次战斗生效')
+  })
+}
 async function saveAccount(startLogin = false) {
   await perform(async () => {
     const saved = await api<Account>('/accounts' + (accountEdit.value ? '/' + accountEdit.value : ''), accountEdit.value ? 'PUT' : 'POST', {
@@ -509,6 +518,10 @@ onBeforeUnmount(() => {
                 </p>
               </div>
 
+              <NAlert v-if="account.protagonist_suggestion && !account.protagonist_name" type="info">
+                识别到光属性队员「{{ account.protagonist_suggestion }}」，是你的主角吗？
+                <NButton text type="primary" :disabled="busy || !!activeRunFor(account)" @click="bindProtagonist(account)">一键绑定为主角</NButton>
+              </NAlert>
               <div class="account-actions">
                 <NButton v-if="account.auth_status!=='ready'" type="primary" size="small" :disabled="!account.enabled || busy || !!activeRunFor(account)" @click="openRoutineTask(account.id, 'login')">登录</NButton>
                 <NButton size="small" :type="account.auth_status==='ready'?'primary':'default'" :disabled="!account.enabled || busy || !!activeRunFor(account)" @click="compose(account.id)">运行</NButton>
@@ -518,6 +531,7 @@ onBeforeUnmount(() => {
               </div>
               <div class="account-links">
                 <NButton text size="small" type="primary" @click="openWeek({accountId:account.id})">执行计划</NButton>
+                <NButton v-if="!shareId" text size="small" @click="redeemAccount=account">兑换码中心 <NTag size="tiny" type="success" :bordered="false">可兑换 {{account.redeemable_count ?? 0}}</NTag></NButton>
                 <NButton text size="small" @click="editAccount(account)">账号设置</NButton>
               </div>
             </article>
@@ -624,6 +638,7 @@ onBeforeUnmount(() => {
     </main>
   </div>
 
+  <RedeemCenter v-if="redeemAccount && !shareId" :account="redeemAccount" @close="redeemAccount=null" @changed="refresh()"/>
   <NModal v-model:show="accountModal" preset="card" :title="editing ? '账号设置 · '+editing.name : '添加账号'" :content-style="{maxHeight:'76dvh',overflowY:'auto'}" :style="{width:editing?'850px':'460px',maxWidth:'94vw'}">
     <nav v-if="editing" class="section-nav">
       <NButton v-for="item in ['基本信息','常用模块默认','高级参数覆盖','通知与分享']" :key="item" size="small" :type="accountSection===item?'primary':'default'" @click="accountSection=item">{{item}}</NButton>
@@ -631,6 +646,7 @@ onBeforeUnmount(() => {
     <template v-if="accountSection==='基本信息'">
     <NForm>
       <NFormItem label="账号名称"><NInput v-model:value="accountForm.name" placeholder="例如：主账号" maxlength="80"/></NFormItem>
+      <NFormItem label="主角（零）游戏昵称（可选）"><NInput v-model:value="accountForm.protagonist_name" :maxlength="40" placeholder="填游戏内显示的名字，自动匹配零的战斗档案"/></NFormItem>
       <NFormItem label="备注（可选）"><NInput v-model:value="accountForm.note" :maxlength="200" placeholder="例如常用角色或账号用途"/></NFormItem>
       <NFormItem label="登录手机号（可选，自动填入官方登录框）"><NInput v-model:value="accountForm.login_phone" placeholder="11 位手机号" :maxlength="11" :input-props="{ inputmode: 'tel', autocomplete: 'tel' }"/></NFormItem>
       <NFormItem label="启用账号"><NSwitch v-model:value="accountForm.enabled"/></NFormItem>

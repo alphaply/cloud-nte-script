@@ -114,7 +114,7 @@ const numeric:Partial<Record<Group,NumericField[]>>={
         </div>
         <template v-if="key==='combat' && catalog">
           <p v-if="inherited(key)" class="helper">继承全局角色档案 · {{form.combat.character_profiles.profiles.map((p:any)=>p.character).join('、') || '使用内置策略'}}</p>
-          <CombatProfiles v-else v-model="form.combat.character_profiles" :scope="accountId?'账号':'全局'" :builtin="catalog.combat_profiles" :defaults="catalog.default_combat_profile"/>
+          <CombatProfiles :account-id="accountId || undefined" v-model:preferred-main-dps="form.combat.preferred_main_dps" v-else v-model="form.combat.character_profiles" :scope="accountId?'账号':'全局'" :builtin="catalog.combat_profiles" :defaults="catalog.default_combat_profile"/>
         </template>
       </section>
       <div class="save"><NButton type="primary" :loading="saving" @click="save">{{accountId?'保存账号高级参数':'保存全局默认'}}</NButton></div>

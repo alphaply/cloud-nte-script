@@ -8,7 +8,9 @@ export const guides = {
   profiles: handbook + 'strategies/settings.html',
 }
 
-export function characterGuide(name: string) {
+export function characterGuide(name: string, paths?: Map<string, string>) {
+  const path = paths?.get(name.trim())
+  if (path && /^[a-zA-Z0-9_-]+(?:\/[a-zA-Z0-9_-]+)*(?:\.html|\/)?$/.test(path)) return handbook + path
   const slug = new Map([
     ['伊洛伊', 'yiluoyi'], ['安魂曲', 'anhunqu'], ['明音凛', 'mingyinlin'],
     ['明音', 'mingyinlin'], ['黑羽', 'heiyu'],

@@ -11,6 +11,15 @@ from pydantic import Field, field_validator
 
 from cloud_nte.core.auth import COOKIE
 from cloud_nte.core.models import AppPreference
+from cloud_nte.core.remote_catalog import (
+    DEFAULT_SOURCES,
+    PREFERENCE,
+    RemoteCatalogSettings,
+    load_sync_status,
+    probe_sources,
+    read_settings,
+    sync_now,
+)
 from cloud_nte.core.schemas import StrictModel
 
 
@@ -126,6 +135,33 @@ def resources(worker_memory_mb=0):
 
 
 def install_system_routes(app):
+    catalog = "/api/v1/settings/remote-catalog"
+
+    def current_settings():
+        with app.state.sessions() as db:
+            return read_settings(db)
+
+    @app.get(catalog)
+    def get_catalog_settings():
+        return {**current_settings().model_dump(), "presets": DEFAULT_SOURCES,
+                "status": load_sync_status(app.state.settings.data_dir)}
+
+    @app.put(catalog)
+    def save_catalog_settings(body: RemoteCatalogSettings):
+        with app.state.sessions.begin() as db:
+            db.merge(AppPreference(key=PREFERENCE, value=body.model_dump()))
+        return get_catalog_settings()
+
+    @app.post(catalog + "/probe")
+    def check_catalog_sources(body: RemoteCatalogSettings | None = None, check_codes: bool = False):
+        return probe_sources(body or current_settings(), check_codes=check_codes)
+
+    @app.post(catalog + "/sync")
+    def sync_catalog():
+        settings = current_settings()
+        with app.state.sessions() as db:
+            return sync_now(db, app.state.settings.data_dir, settings)
+
     @app.get("/api/v1/settings/execution", response_model=ExecutionSettings)
     def execution():
         with app.state.sessions() as db:

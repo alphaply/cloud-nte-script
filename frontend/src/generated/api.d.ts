@@ -334,6 +334,58 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/settings/remote-catalog": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Get Catalog Settings */
+        get: operations["get_catalog_settings_api_v1_settings_remote_catalog_get"];
+        /** Save Catalog Settings */
+        put: operations["save_catalog_settings_api_v1_settings_remote_catalog_put"];
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/settings/remote-catalog/probe": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Check Catalog Sources */
+        post: operations["check_catalog_sources_api_v1_settings_remote_catalog_probe_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/settings/remote-catalog/sync": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Sync Catalog */
+        post: operations["sync_catalog_api_v1_settings_remote_catalog_sync_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/settings/execution": {
         parameters: {
             query?: never;
@@ -399,6 +451,57 @@ export interface paths {
         /** Save Vision Llm */
         put: operations["save_vision_llm_api_v1_settings_vision_llm_put"];
         post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/accounts/{account_id}/redeem-codes": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** List Codes */
+        get: operations["list_codes_api_v1_accounts__account_id__redeem_codes_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/accounts/{account_id}/redeem-codes/mark": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Mark Code */
+        post: operations["mark_code_api_v1_accounts__account_id__redeem_codes_mark_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/accounts/{account_id}/redeem-codes/sync": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Sync Codes */
+        post: operations["sync_codes_api_v1_accounts__account_id__redeem_codes_sync_post"];
         delete?: never;
         options?: never;
         head?: never;
@@ -923,6 +1026,40 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/catalog/profiles": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Catalog Profiles */
+        get: operations["catalog_profiles_api_v1_catalog_profiles_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/catalog/plan-preview": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Plan Preview */
+        post: operations["plan_preview_api_v1_catalog_plan_preview_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/routine/combat-profiles/validate": {
         parameters: {
             query?: never;
@@ -1290,6 +1427,8 @@ export interface components {
              * @default
              */
             note: string;
+            /** Protagonist Name */
+            protagonist_name?: string | null;
             /** Expected Uid */
             expected_uid?: string | null;
             /** Login Phone */
@@ -1309,6 +1448,8 @@ export interface components {
              * @default
              */
             note: string;
+            /** Protagonist Name */
+            protagonist_name?: string | null;
             /** Expected Uid */
             expected_uid?: string | null;
             /** Login Phone */
@@ -1318,6 +1459,13 @@ export interface components {
              * @default true
              */
             enabled: boolean;
+            /** Protagonist Suggestion */
+            protagonist_suggestion?: string | null;
+            /**
+             * Redeemable Count
+             * @default 0
+             */
+            redeemable_count: number;
             /** Stamina */
             stamina?: {
                 [key: string]: unknown;
@@ -1516,6 +1664,16 @@ export interface components {
         Body_auction_storage_cleared_api_v1_accounts__account_id__auction_analysis_storage_cleared_post: {
             /** Version */
             version: string;
+        };
+        /** CatalogSource */
+        CatalogSource: {
+            /**
+             * Label
+             * @default 自定义源
+             */
+            label: string;
+            /** Url */
+            url: string;
         };
         /** CharacterProfile */
         CharacterProfile: {
@@ -1758,6 +1916,8 @@ export interface components {
              * @default true
              */
             revive_by_teleport: boolean;
+            /** Preferred Main Dps */
+            preferred_main_dps?: string | null;
             character_profiles?: components["schemas"]["ProfilePack"];
             /** Actions */
             actions?: components["schemas"]["CombatAction"][];
@@ -1818,6 +1978,8 @@ export interface components {
              * @default true
              */
             revive_by_teleport: boolean;
+            /** Preferred Main Dps */
+            preferred_main_dps?: string | null;
             character_profiles?: components["schemas"]["ProfilePack"];
             /** Actions */
             actions?: components["schemas"]["CombatAction"][];
@@ -2062,6 +2224,13 @@ export interface components {
             /** Detail */
             detail?: components["schemas"]["ValidationError"][];
         };
+        /** HeavyAttackSpec */
+        HeavyAttackSpec: {
+            /** After Attacks */
+            after_attacks: number;
+            /** Hold Seconds */
+            hold_seconds: number;
+        };
         /** HeistConfig */
         HeistConfig: {
             /** Team Slot */
@@ -2129,6 +2298,21 @@ export interface components {
         LoginInput: {
             /** Token */
             token: string;
+        };
+        /** ManualMark */
+        ManualMark: {
+            /**
+             * Region
+             * @enum {string}
+             */
+            region: "国服" | "国际服";
+            /** Code */
+            code: string;
+            /**
+             * Status
+             * @enum {string}
+             */
+            status: "redeemed" | "ignored" | "unredeemed";
         };
         /** Misc */
         Misc: {
@@ -2438,6 +2622,18 @@ export interface components {
             /** Expected Revision */
             expected_revision?: number | null;
         };
+        /** PlanPreview */
+        PlanPreview: {
+            /** Names */
+            names: string[];
+            /** Account Id */
+            account_id?: string | null;
+            /** Preferred Main Dps */
+            preferred_main_dps?: string | null;
+            /** Protagonist Name */
+            protagonist_name?: string | null;
+            custom_overrides?: components["schemas"]["ProfilePack"] | null;
+        };
         /** PlanResolution */
         PlanResolution: {
             /**
@@ -2493,6 +2689,26 @@ export interface components {
             version: string;
             /** Profiles */
             profiles?: components["schemas"]["CharacterProfile"][];
+        };
+        /** RemoteCatalogSettings */
+        RemoteCatalogSettings: {
+            /** Sources */
+            sources?: components["schemas"]["CatalogSource"][];
+            /**
+             * Proxy Enabled
+             * @default false
+             */
+            proxy_enabled: boolean;
+            /**
+             * Proxy Url
+             * @default
+             */
+            proxy_url: string;
+            /**
+             * Auto Sync
+             * @default false
+             */
+            auto_sync: boolean;
         };
         /** ResourceSnapshot */
         ResourceSnapshot: {
@@ -2834,6 +3050,114 @@ export interface components {
             /** Preferred Slots */
             preferred_slots?: number[];
         };
+        /** SlotPlan */
+        SlotPlan: {
+            /**
+             * Role
+             * @default balanced
+             * @enum {string}
+             */
+            role: "sustain" | "buffer" | "support" | "sub_dps" | "main_dps" | "balanced";
+            /** Skill Order */
+            skill_order?: ("e" | "q")[];
+            /**
+             * Priority
+             * @default 10
+             */
+            priority: number;
+            /**
+             * Field Seconds
+             * @default 4
+             */
+            field_seconds: number;
+            /**
+             * Burst Seconds
+             * @default 0
+             */
+            burst_seconds: number;
+            /**
+             * Ultimate Lock Seconds
+             * @default 3
+             */
+            ultimate_lock_seconds: number;
+            /**
+             * Cooldown Recheck Seconds
+             * @default 4
+             */
+            cooldown_recheck_seconds: number;
+            /**
+             * Enhanced E After Q
+             * @default false
+             */
+            enhanced_e_after_q: boolean;
+            /**
+             * Repeat E During Burst
+             * @default false
+             */
+            repeat_e_during_burst: boolean;
+            /**
+             * E Settle Seconds
+             * @default 0.35
+             */
+            e_settle_seconds: number;
+            /**
+             * Q Settle Seconds
+             * @default 0.7
+             */
+            q_settle_seconds: number;
+            /**
+             * E Hold Seconds
+             * @default 0.06
+             */
+            e_hold_seconds: number;
+            /**
+             * Q Hold Seconds
+             * @default 0.06
+             */
+            q_hold_seconds: number;
+            /** Mechanics */
+            mechanics?: {
+                [key: string]: components["schemas"]["SkillMechanic"];
+            };
+            /** Character */
+            character: string;
+            /** Slot */
+            slot: number;
+            /**
+             * Source
+             * @enum {string}
+             */
+            source: "generic" | "builtin" | "remote" | "account";
+            /** Variant */
+            variant?: string | null;
+            /** Element */
+            element?: string | null;
+            /** Color */
+            color?: string | null;
+            /** Tags */
+            tags?: string[];
+            heavy_attack?: components["schemas"]["HeavyAttackSpec"] | null;
+            /**
+             * Jump Attack
+             * @default false
+             */
+            jump_attack: boolean;
+            /**
+             * Quick Swap After Skills
+             * @default false
+             */
+            quick_swap_after_skills: boolean;
+            /**
+             * Prefer Reaction Entry
+             * @default false
+             */
+            prefer_reaction_entry: boolean;
+            /**
+             * Reaction Weight
+             * @default 0
+             */
+            reaction_weight: number;
+        };
         /** SlotSource */
         SlotSource: {
             /** Plan Id */
@@ -2888,6 +3212,17 @@ export interface components {
              * @default true
              */
             cloud_duration: boolean;
+        };
+        /** TeamPlan */
+        TeamPlan: {
+            /** Slot Plans */
+            slot_plans: components["schemas"]["SlotPlan"][];
+            /** Opening Order */
+            opening_order: number[];
+            /** Active Reactions */
+            active_reactions: string[];
+            /** Summary Lines */
+            summary_lines: string[];
         };
         /** ValidationError */
         ValidationError: {
@@ -3988,6 +4323,114 @@ export interface operations {
             };
         };
     };
+    get_catalog_settings_api_v1_settings_remote_catalog_get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": unknown;
+                };
+            };
+        };
+    };
+    save_catalog_settings_api_v1_settings_remote_catalog_put: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["RemoteCatalogSettings"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": unknown;
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    check_catalog_sources_api_v1_settings_remote_catalog_probe_post: {
+        parameters: {
+            query?: {
+                check_codes?: boolean;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: {
+            content: {
+                "application/json": components["schemas"]["RemoteCatalogSettings"] | null;
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": unknown;
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    sync_catalog_api_v1_settings_remote_catalog_sync_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": unknown;
+                };
+            };
+        };
+    };
     execution_api_v1_settings_execution_get: {
         parameters: {
             query?: never;
@@ -4154,6 +4597,103 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["VisionLLMView"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    list_codes_api_v1_accounts__account_id__redeem_codes_get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                account_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": unknown;
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    mark_code_api_v1_accounts__account_id__redeem_codes_mark_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                account_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["ManualMark"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": unknown;
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    sync_codes_api_v1_accounts__account_id__redeem_codes_sync_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                account_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": unknown;
                 };
             };
             /** @description Validation Error */
@@ -5303,6 +5843,59 @@ export interface operations {
                 };
                 content: {
                     "application/json": unknown;
+                };
+            };
+        };
+    };
+    catalog_profiles_api_v1_catalog_profiles_get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": unknown;
+                };
+            };
+        };
+    };
+    plan_preview_api_v1_catalog_plan_preview_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["PlanPreview"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["TeamPlan"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
                 };
             };
         };

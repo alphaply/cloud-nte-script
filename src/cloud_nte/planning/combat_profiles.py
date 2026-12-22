@@ -8,6 +8,8 @@ from pydantic import Field, field_validator
 
 from cloud_nte.core.schemas import StrictModel
 
+LEGACY_ALIASES = {"明音": "明音凛"}
+
 
 class SkillMechanic(StrictModel):
     """Data declares a protocol; only a registered, visually verified adapter can operate it."""
@@ -61,7 +63,7 @@ class CharacterProfile(RoleTuning):
         value = value.strip()
         if not value:
             raise ValueError("角色名不能为空")
-        return "明音凛" if value == "明音" else value
+        return LEGACY_ALIASES.get(value, value)
 
 
 class ProfilePack(StrictModel):
@@ -81,26 +83,22 @@ def builtin_profiles():
     return ProfilePack.model_validate(json.loads(path.read_text(encoding="utf-8")))
 
 
-def resolve_profiles(names, custom):
-    pack = builtin_profiles()
-    builtins = {profile.character: profile for profile in pack.profiles}
-    overrides = {profile.character: profile for profile in custom.profiles}
-    result, sources = {}, {}
-    for slot, name in enumerate(names, 1):
-        result[slot] = overrides.get(name) or builtins.get(name) or CharacterProfile(character=name)
-        if name in overrides and name in builtins and builtins[name].mechanics:
-            result[slot] = result[slot].model_copy(
-                update={"mechanics": {**result[slot].mechanics, **builtins[name].mechanics}}
-            )
-        sources[slot] = (
-            "account" if name in overrides else "builtin" if name in builtins else "generic"
-        )
-    return result, {
-        "builtin_version": pack.version,
+def resolve_profiles(names, custom, *, v2_profiles=None, synergies=None, protagonist_name=None,
+                     preferred_main_dps=None):
+    # catalog_schema imports the legacy models above.
+    from cloud_nte.planning.auto_rotation import AutoTeamScheduler
+
+    plan = AutoTeamScheduler.plan_team(
+        names, v2_profiles=v2_profiles, synergies=synergies, custom_overrides=custom,
+        protagonist_name=protagonist_name, preferred_main_dps=preferred_main_dps,
+    )
+    return {p.slot: p for p in plan.slot_plans}, {
+        "builtin_version": builtin_profiles().version,
         "account_version": custom.version,
-        "sources": sources,
-        "resolved_profiles": [
-            {"slot": slot, "source": sources[slot], **profile.model_dump(mode="json")}
-            for slot, profile in result.items()
-        ],
+        "remote_version": getattr(v2_profiles, "version", None),
+        "sources": {p.slot: p.source for p in plan.slot_plans},
+        "resolved_profiles": [p.model_dump(mode="json") for p in plan.slot_plans],
+        "opening_order": plan.opening_order,
+        "summary_lines": plan.summary_lines,
+        "active_reactions": plan.active_reactions,
     }

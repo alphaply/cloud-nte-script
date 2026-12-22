@@ -12,6 +12,7 @@ import {
   NTimePicker,
 } from 'naive-ui'
 import { shareId } from './api'
+import CombatProfiles from './CombatProfiles.vue'
 import SlotModuleList from './SlotModuleList.vue'
 import { cloneData, type ModuleCatalog } from './plans'
 import { dayLabels } from './schedule'
@@ -156,7 +157,13 @@ function setTime(value: string | null) {
         <template v-if="!shareId"><a href="#/system/strategy">系统设置 → 战斗与执行策略</a> 或 </template>
         <a href="#/workspace">工作台 → 账号设置</a> 调整。
       </p>
-      <NCheckbox v-if="!slot.inherit_advanced" v-model:checked="form.inherit_advanced">将历史时段改为继承账号高级参数</NCheckbox>
+      <NCheckbox v-model:checked="form.inherit_advanced">继承账号高级参数（取消勾选可单独设置本时段的角色档案）</NCheckbox>
+    </div>
+    <div v-if="!form.inherit_advanced && targets?.combat_profiles">
+      <p class="helper">此时段将固定当前高级参数，包括刷新时间，不再跟随账号更新。没有自定义的角色仍会使用最新同步档案。</p>
+      <CombatProfiles v-model="form.defaults.combat.character_profiles" scope="时段"
+        v-model:preferred-main-dps="form.defaults.combat.preferred_main_dps" :account-id="targets.accountId"
+        :builtin="targets.combat_profiles" :defaults="targets.default_combat_profile"/>
     </div>
 
     <footer class="week-modal-actions">

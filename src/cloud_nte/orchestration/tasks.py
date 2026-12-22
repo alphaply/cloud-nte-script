@@ -64,6 +64,8 @@ class TaskContext:
     diagnostics: dict | None = None
     vision_llm: dict | None = None
     account_state: dict | None = None
+    protagonist_name: str | None = None
+    remote_catalog: Path | None = None
     combat_party: tuple[str, ...] | None = None
     combat_party_slot: int | None = None
     heist_party: dict | None = None

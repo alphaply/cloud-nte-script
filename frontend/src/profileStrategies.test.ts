@@ -1,7 +1,7 @@
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { characterGuide } from './guides'
 import {
-  catalogUrl, fetchTeams, localTeams, parseCatalog, planProfiles, teamPack, type Pack, type Profile,
+  editablePack, fetchCatalog, localTeams, parseCatalog, planProfiles, teamPack, type Pack, type Profile,
 } from './profileStrategies'
 import snapshot from './strategyCatalog.json'
 
@@ -66,13 +66,14 @@ describe('文档站目录',()=>{
         {'黑羽':{character:'x'}},{'明音凛':{burst_seconds:-1}}].map(changes=>({...snapshot,teams:[{...template,changes}]})),
     ]) expect(()=>parseCatalog(input,builtins)).toThrow()
   })
-  it('只从固定地址更新，不附加账号、引用页和凭据，限制响应体积',async()=>{
-    const get=vi.fn().mockResolvedValueOnce(new Response(JSON.stringify(snapshot)))
-      .mockResolvedValueOnce(new Response(' '.repeat(32*1024+1)))
+  it('从助手后端读取 v2 档案，不受旧版教学包版本限制，也不把元数据写入账号覆盖',async()=>{
+    const catalog={version:'v2-33',source:'remote',profiles:[{...profile('新角色'),role:'buffer',element:'光',jump_attack:true}]}
+    const get=vi.fn().mockResolvedValueOnce(new Response(JSON.stringify(catalog)))
     vi.stubGlobal('fetch',get)
-    const signal=new AbortController().signal
-    expect(await fetchTeams(builtins,signal)).toEqual(snapshot.teams)
-    expect(get).toHaveBeenCalledWith(catalogUrl,{signal,credentials:'omit',redirect:'error',referrerPolicy:'no-referrer',cache:'no-store'})
-    await expect(fetchTeams(builtins,signal)).rejects.toThrow('32 KiB')
+    const loaded=await fetchCatalog()
+    expect(get).toHaveBeenCalledWith('/api/v1/catalog/profiles',expect.objectContaining({credentials:'same-origin'}))
+    expect(editablePack(loaded)).toEqual({version:'v2-33',profiles:[{...profile('新角色'),role:'support'}]})
+    expect(characterGuide('新角色',new Map([['新角色','strategies/new.html']]))).toContain('/strategies/new.html')
+    expect(characterGuide('新角色',new Map([['新角色','//unsafe.com']]))).toBeUndefined()
   })
 })

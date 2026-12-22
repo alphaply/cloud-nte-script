@@ -135,7 +135,8 @@ async def open_party(game):
                              "focus": await focus_details(game), "screenshot_source": "party_open_failed"})
 
 
-async def _read_party(game, *, require_active, require_full, require_slot, slot, reuse, member_slot=None):
+async def _read_party(game, *, require_active, require_full, require_slot, slot, reuse,
+                      member_slot=None, strict_party_read=True):
     state = await wait_panel(game, slot=slot, active=True if require_active else None, reuse=reuse,
                              require_slot=require_slot or require_full)
     if not state or (require_full and state.slot is None):
@@ -167,7 +168,7 @@ async def _read_party(game, *, require_active, require_full, require_slot, slot,
             if index == member_slot and index not in party_name_slots(local):
                 local = await game.texts((left, .59, right - left, .19))
             hits = [*hits, *(hit for hit in local if left < hit.x < right)]
-    names = party_names(hits)
+    names = party_names(hits, strict_party_read=strict_party_read or require_full or bool(member_slot))
     if member_slot and len(names) < member_slot:
         raise TaskError("party_members_unreadable", f"未读清 {member_slot} 号位角色")
     if require_full and len(names) != 4:
@@ -175,11 +176,13 @@ async def _read_party(game, *, require_active, require_full, require_slot, slot,
     return {"slot": state.slot, "members": list(names)}
 
 
-async def read_party(game, *, require_active=False, require_full=True, require_slot=False, slot=None, member_slot=None):
+async def read_party(game, *, require_active=False, require_full=True, require_slot=False,
+                     slot=None, member_slot=None, strict_party_read=True):
     for attempt in range(3):
         try:
             return await _read_party(game, require_active=require_active, require_full=require_full, require_slot=require_slot,
-                                     slot=slot, reuse=attempt == 0, member_slot=member_slot)
+                                     slot=slot, reuse=attempt == 0, member_slot=member_slot,
+                                     strict_party_read=strict_party_read)
         except TaskError as error:
             if attempt == 2 or error.code not in {"party_members_unreadable", "combat_party_unreadable"}:
                 await game.capture_evidence("party_read_failed")
@@ -245,7 +248,7 @@ async def activate(game, expected, *, previewed=False):
     await close_party(game)
 
 
-async def prepare_combat_party(game, slot, *, member_slot=None):
+async def prepare_combat_party(game, slot, *, member_slot=None, strict_party_read=False):
     if slot is not None and not 1 <= slot <= len(SLOT_Y):
         raise TaskError("party_preset_unsupported", "当前已适配可见的第 1–6 个预设")
     state = await open_party(game)
@@ -260,7 +263,8 @@ async def prepare_combat_party(game, slot, *, member_slot=None):
             state = await focus_preset(game, slot)
             await enable_selected(game, state)
         options = {"member_slot": member_slot} if member_slot else {}
-        party = await read_party(game, require_active=True, require_full=False, slot=state.slot, **options)
+        party = await read_party(game, require_active=True, require_full=False, slot=state.slot,
+                                 strict_party_read=strict_party_read, **options)
         await game.capture_evidence("combat_party", fresh=False)
     except TaskError as error:
         if error.code.startswith(("party_", "combat_party_")):

@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import { computed, ref } from 'vue'
 import { NButton } from 'naive-ui'
+import OnlineCatalogSettings from './OnlineCatalogSettings.vue'
 import AdvancedSettings from './AdvancedSettings.vue'
 import AccessSettings from './AccessSettings.vue'
 import NotificationSettings from './NotificationSettings.vue'
@@ -8,7 +9,7 @@ import SystemPerformance from './SystemPerformance.vue'
 import { commonTasks } from './taskOptions'
 import type { Task } from './api'
 
-type SectionId = 'strategy' | 'modules' | 'general' | 'notifications' | 'storage_ai' | 'runtime'
+type SectionId = 'online' | 'strategy' | 'modules' | 'general' | 'notifications' | 'storage_ai' | 'runtime'
 
 const props = defineProps<{
   catalog: any
@@ -33,6 +34,7 @@ const sections = computed<{ id: SectionId; label: string; hint: string }[]>(() =
   }
   return [
     { id: 'general', label: '常规与安全', hint: '口令、并发、域名与刷新时间' },
+    { id: 'online', label: '在线资源', hint: '角色策略、兑换码与同步源' },
     { id: 'strategy', label: '战斗与执行策略', hint: '任务超时、战斗与角色档案' },
     { id: 'modules', label: '模块高级参数', hint: '追猎、周本、驾驶与等待' },
     { id: 'notifications', label: '消息通知', hint: '全局渠道与推送测试' },
@@ -67,6 +69,7 @@ const developerTasks = computed(() =>
       <AccessSettings section="general" @saved="emit('saved')" />
     </div>
 
+    <OnlineCatalogSettings v-if="section === 'online' && !shareMode" @saved="emit('saved')"/>
     <AdvancedSettings v-if="!shareMode && ['general','strategy','modules'].includes(section)" :section="section" :catalog="catalog" @saved="emit('saved')"/>
     <div v-else-if="section === 'notifications' && !shareMode" class="settings-pane single-col">
       <section class="panel">

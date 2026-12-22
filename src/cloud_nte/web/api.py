@@ -8,12 +8,13 @@ import time
 import uuid
 from contextlib import asynccontextmanager
 from datetime import datetime, timezone
+from typing import Annotated
 from urllib.parse import urlparse
 
 from fastapi import FastAPI, HTTPException, Query, Request, Response, WebSocket, WebSocketDisconnect
 from fastapi.responses import FileResponse, JSONResponse, StreamingResponse
 from filelock import FileLock
-from pydantic import ValidationError
+from pydantic import Field, ValidationError
 from sqlalchemy import select
 from sqlalchemy.exc import IntegrityError
 
@@ -22,6 +23,7 @@ from cloud_nte.core.auth import COOKIE, Auth
 from cloud_nte.core.config import Settings
 from cloud_nte.core.db import make_database
 from cloud_nte.core.models import Account, Run, RunEvent, Schedule
+from cloud_nte.core.remote_catalog import load_cached_catalog
 from cloud_nte.core.schemas import (
     AccountActivity,
     AccountInput,
@@ -35,10 +37,18 @@ from cloud_nte.core.schemas import (
     RunView,
     ScheduleInput,
     ScheduleView,
+    StrictModel,
 )
 from cloud_nte.orchestration.controller import ACTIVE, BusyError, Controller, next_occurrence
 from cloud_nte.orchestration.preferences import read_preferences, result_expiration
 from cloud_nte.orchestration.tasks import TASKS, task_catalog, validate_task
+from cloud_nte.planning.auto_rotation import (
+    AutoTeamScheduler,
+    TeamPlan,
+    merged_profiles,
+    team_aliases,
+)
+from cloud_nte.planning.combat_profiles import ProfilePack, builtin_profiles
 from cloud_nte.planning.routine import (
     CATEGORY_LABELS,
     PRESETS,
@@ -51,6 +61,7 @@ from cloud_nte.planning.routine import (
 from cloud_nte.web.account_activity import activity_summary
 from cloud_nte.web.cloud_queue import queue_statistics
 from cloud_nte.web.notifications import install_notification_routes
+from cloud_nte.web.redeem import install_redeem_routes, redeem_counts
 from cloud_nte.web.run_files import install_run_file_routes
 from cloud_nte.web.run_history import (
     Channel,
@@ -64,6 +75,14 @@ from cloud_nte.web.run_history import (
 from cloud_nte.web.sharing import SHARED_TASKS, account_scope, authorized, install_sharing
 from cloud_nte.web.system_settings import install_system_routes, read_execution
 from cloud_nte.web.taygedo import router as taygedo_router
+
+
+class PlanPreview(StrictModel):
+    names: list[Annotated[str, Field(max_length=40)]] = Field(min_length=1, max_length=4)
+    account_id: str | None = None
+    preferred_main_dps: str | None = Field(default=None, max_length=40)
+    protagonist_name: str | None = Field(default=None, max_length=40)
+    custom_overrides: ProfilePack | None = None
 
 
 def create_app(settings: Settings | None = None, worker_target=None) -> FastAPI:
@@ -122,6 +141,7 @@ def create_app(settings: Settings | None = None, worker_target=None) -> FastAPI:
     install_plan_routes(app)
     install_week_routes(app)
     install_system_routes(app)
+    install_redeem_routes(app)
     install_notification_routes(app)
     install_run_file_routes(app)
     install_history_routes(app)
@@ -206,8 +226,20 @@ def create_app(settings: Settings | None = None, worker_target=None) -> FastAPI:
     def accounts():
         with app.state.sessions() as db:
             from cloud_nte.web.account_activity import latest_stamina
-            return [AccountView.model_validate(a).model_copy(update={"stamina": latest_stamina(db, a)})
-                    for a in db.scalars(select(Account).order_by(Account.created_at))]
+            rows = list(db.scalars(select(Account).order_by(Account.created_at)))
+            counts = {} if account_scope.get() else redeem_counts(db, [a.id for a in rows])
+            result = []
+            for account in rows:
+                suggestion = None
+                if not account.protagonist_name:
+                    suggestion = db.scalar(select(Run.result["protagonist_suggestion"].as_string()).where(
+                        Run.account_id == account.id, Run.finished_at.is_not(None)
+                    ).order_by(Run.finished_at.desc()).limit(1))
+                result.append(AccountView.model_validate(account).model_copy(update={
+                    "stamina": latest_stamina(db, account), "redeemable_count": counts.get(account.id, 0),
+                    "protagonist_suggestion": suggestion,
+                }))
+            return result
 
     @app.post("/api/v1/accounts", response_model=AccountView, status_code=201)
     def add_account(body: AccountInput):
@@ -242,7 +274,7 @@ def create_app(settings: Settings | None = None, worker_target=None) -> FastAPI:
     @app.get("/api/v1/routine/catalog")
     def routine_catalog():
         from cloud_nte.game.modules.stamina.catalog import target_catalog
-        from cloud_nte.planning.combat_profiles import RoleTuning, builtin_profiles
+        from cloud_nte.planning.combat_profiles import RoleTuning
 
         return {
             **target_catalog(),
@@ -253,7 +285,33 @@ def create_app(settings: Settings | None = None, worker_target=None) -> FastAPI:
             "default_combat_profile": RoleTuning().model_dump(mode="json"),
         }
 
-    from cloud_nte.planning.combat_profiles import ProfilePack
+    @app.get("/api/v1/catalog/profiles")
+    def catalog_profiles():
+        pack, rules = load_cached_catalog(settings.data_dir)
+        return {"version": pack.version if pack else builtin_profiles().version,
+                "source": "remote" if pack else "builtin", "profiles": merged_profiles(pack),
+                "aliases": team_aliases(pack.profiles if pack else []), "synergies": rules}
+
+    @app.post("/api/v1/catalog/plan-preview", response_model=TeamPlan)
+    def plan_preview(body: PlanPreview):
+        from cloud_nte.planning.advanced import effective_settings, global_defaults
+
+        with app.state.sessions() as db:
+            advanced = global_defaults(db)
+            nickname = body.protagonist_name
+            if body.account_id:
+                account = db.get(Account, body.account_id)
+                if not account:
+                    raise HTTPException(404, "账号不存在")
+                advanced = effective_settings(account, advanced)
+                nickname = nickname or account.protagonist_name
+        pack, rules = load_cached_catalog(settings.data_dir)
+        return AutoTeamScheduler.plan_team(
+            body.names, v2_profiles=pack, synergies=rules, protagonist_name=nickname,
+            custom_overrides=body.custom_overrides or advanced.combat.character_profiles,
+            preferred_main_dps=(body.preferred_main_dps if "preferred_main_dps" in body.model_fields_set
+                                else advanced.combat.preferred_main_dps),
+        )
 
     @app.post("/api/v1/routine/combat-profiles/validate", response_model=ProfilePack)
     def validate_combat_profiles(body: ProfilePack):

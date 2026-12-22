@@ -67,21 +67,32 @@ class DepletionWatch:
 
 
 async def fight(
-    game, config, *, evidence_prefix, progress_reader=None, advance=True, observer=None, planner=None
+    game, config, *, evidence_prefix, progress_reader=None, advance=True, observer=None, planner=None,
+    strict_party_read=False,
 ):
+    from cloud_nte.core.remote_catalog import load_cached_catalog
     from cloud_nte.game.combat.automatic_combat import DODGE_KEYS, dodge_key_receipt, execute_input
     from cloud_nte.game.combat.combat import battle_active, encounter_progress
     from cloud_nte.game.common.targets import engage_visible_enemy
 
-    names = game.ctx.combat_party
-    if not names:
-        raise TaskError("combat_party_unreadable", "进入挑战前尚未读取编队，未启动自动排轴")
+    names = getattr(game.ctx, "combat_party", None)
+    if strict_party_read and (not names or any(not n or n.startswith("未知槽位") for n in names)):
+        raise TaskError("combat_party_unreadable", "进入挑战前尚未读清编队，未启动自动排轴")
+    names = tuple(name or f"未知槽位{i}" for i, name in enumerate(names or [None] * 4, 1))
     read = progress_reader or encounter_progress
     observer = observer or CombatObserver(game)
-    planner = planner or RotationPlanner(names, config)
+    catalog = getattr(game.ctx, "remote_catalog", None)
+    pack, rules = load_cached_catalog(catalog.parent if catalog else None)
+    nickname = getattr(game.ctx, "protagonist_name", None)
+    if planner is None:
+        planner = RotationPlanner(names, config, v2_profiles=pack, synergies=rules, protagonist_name=nickname)
+    elif pack and isinstance(planner, RotationPlanner) and not planner.v2_profiles:
+        planner.apply_catalog(pack, rules, nickname)
+    if isinstance(planner, RotationPlanner):
+        names = planner.names
     for slot, source in planner.profile_metadata["sources"].items():
         if source == "generic":
-            game.ctx.log(f"{names[slot - 1]} 未配置角色档案，使用通用策略；特殊连招尚未验证")
+            game.ctx.log(f"{names[slot - 1]} 暂未匹配档案，继续使用通用策略，按血量、技能和环合换人")
     start = time.monotonic()
     last_progress = None
     next_search = start + 20
@@ -130,6 +141,8 @@ async def fight(
         return {
             **stats,
             "profiles": planner.profile_metadata,
+            **({"protagonist_suggestion": planner.protagonist_suggestion}
+               if getattr(planner, "protagonist_suggestion", None) else {}),
             "unconfirmed_skill_inputs": stats["unconfirmed_skill_inputs"]
             + int(pending_skill is not None),
             "elapsed_seconds": round(elapsed, 1),
@@ -456,6 +469,12 @@ async def fight(
             ):
                 await asyncio.sleep(0.02)
                 continue
+            if (not strict_party_read and len(names) < 4 and hud.active_slot is not None
+                    and hud.health_ratio is not None and isinstance(planner, RotationPlanner)):
+                for slot, name in planner.include_visible_slots(hud):
+                    stats["attack_clicks_by_slot"][slot] = 0
+                    game.ctx.log(f"战斗画面已确认 {slot} 号位，{name} 使用通用策略继续战斗")
+                names = planner.names
             if hud.active_slot not in planner.slots or hud.health_ratio is None:
                 missing_since = missing_since or now
                 if now - missing_since > 12:
@@ -544,14 +563,17 @@ async def fight(
             t_detect = float(getattr(observer, "last_detected_at", None) or time.monotonic())
             if t_detect < t_frame:
                 t_detect = time.monotonic()
-            if hud.elements != seen_elements and any(hud.elements):
-                seen_elements = hud.elements
+            if isinstance(planner, RotationPlanner):
+                planner.observe_elements(hud.elements)
+            elements = getattr(planner, "elements", hud.elements)
+            if elements != seen_elements and any(elements):
+                seen_elements = elements
                 roster = "，".join(f"{i}号{name}（{element or '待识别'}）"
-                                  for i, (name, element) in enumerate(zip(names, hud.elements), 1))
-                partners = {i: reaction_neighbors(hud.elements, i) for i in planner.slots}
+                                  for i, (name, element) in enumerate(zip(names, elements), 1))
+                partners = {i: reaction_neighbors(elements, i) for i in planner.slots}
                 pairs = "、".join(f"{i}↔{j}" for i, targets in partners.items() for j in targets if i < j)
                 event("reaction_roster", f"环合队伍　{roster}；预计可配对　{pairs or '暂未识别'}",
-                      elements=list(hud.elements), partners=partners)
+                      elements=list(elements), partners=partners)
             decision = planner.decide(hud, now)
             t_decide = time.monotonic()
             if decision.kind == "switch_failed":
@@ -580,7 +602,7 @@ async def fight(
                     event("switch_deferred", decision.reason, active_slot=decision.slot)
                 input_at = time.monotonic()
                 input_ages.append((input_at - tiles.captured_at) * 1000)
-                if decision.kind in {"attack", "jump_attack"}:
+                if decision.kind in {"attack", "jump_attack", "heavy_attack"}:
                     if last_attack is not None:
                         attack_intervals.append((input_at - last_attack) * 1000)
                     last_attack = input_at
@@ -624,6 +646,7 @@ async def fight(
                     "attack": "attack_clicks",
                     "counter": "audio_counters",
                     "jump_attack": "attack_clicks",
+                    "heavy_attack": "attack_clicks",
                 }.get(decision.kind)
                 if counter:
                     stats[counter] += 1

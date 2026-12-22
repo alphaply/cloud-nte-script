@@ -3,7 +3,9 @@
 from dataclasses import dataclass, field
 from functools import lru_cache
 
-from cloud_nte.planning.combat_profiles import CharacterProfile, resolve_profiles
+from cloud_nte.core.catalog_schema import ProfilesV2Pack, SynergiesCatalog
+from cloud_nte.planning.auto_rotation import SlotPlan, detect_protagonist_candidate, team_aliases
+from cloud_nte.planning.combat_profiles import resolve_profiles
 
 E_SETTLE_SECONDS = .55
 E_REPEAT_SECONDS = .95
@@ -23,7 +25,7 @@ def reaction_neighbors(elements, source):
 @dataclass
 class SlotState:
     name: str
-    profile: CharacterProfile
+    profile: SlotPlan
     last_seen: float = -1
     health: float = 1
     next_e: float = 0
@@ -81,17 +83,68 @@ class RotationPlanner:
     handoffs: dict[tuple[int, int], int] = field(default_factory=dict)
     last_skill: tuple[int, str, float] | None = None
 
+    v2_profiles: ProfilesV2Pack | None = None
+    synergies: SynergiesCatalog | None = None
+    protagonist_name: str | None = None
+    basic_count: int = 0
+    jumped: bool = False
+    opening_checked: bool = False
+    elements: tuple = field(init=False)
+    protagonist_suggestion: str | None = None
+    observed_elements: tuple = ()
+
     def __post_init__(self):
+        self.apply_catalog(self.v2_profiles, self.synergies, self.protagonist_name)
+
+    def apply_catalog(self, pack, rules, nickname):
+        self.v2_profiles, self.synergies, self.protagonist_name = pack, rules, nickname
         profiles, self.profile_metadata = resolve_profiles(
-            self.names, self.config.character_profiles
+            self.names, self.config.character_profiles, v2_profiles=pack, synergies=rules,
+            protagonist_name=nickname, preferred_main_dps=getattr(self.config, "preferred_main_dps", None),
         )
         self.slots = {
             index: SlotState(name, profiles[index]) for index, name in enumerate(self.names, 1)
         }
+        roster = getattr(pack, "profiles", pack) or []
+        self.aliases = team_aliases(roster, self.config.character_profiles.profiles)
+        self.has_protagonist = any(p.is_protagonist and any(
+            profile.character == p.character for profile in profiles.values()) for p in roster)
+        self.elements = tuple(p.color for p in profiles.values())
+
+    def include_visible_slots(self, hud):
+        # A perfectly contiguous OCR result can still be missing the last nameplate.
+        # Only extend it once a fresh HUD actually shows that teammate.
+        for slot in range(len(self.names) + 1, min(4, len(hud.party_usable)) + 1):
+            if slot != hud.active_slot and hud.party_usable[slot - 1] is not True:
+                continue
+            while len(self.names) < slot:
+                index = len(self.names) + 1
+                name = f"未知槽位{index}"
+                profile = SlotPlan(character=name, slot=index, source="generic")
+                self.slots[index] = SlotState(name, profile)
+                self.names = (*self.names, name)
+                self.elements = (*self.elements, None)
+                self.observed_elements = ()
+                self.profile_metadata["sources"][index] = "generic"
+                self.profile_metadata["opening_order"].append(index)
+                self.profile_metadata["resolved_profiles"].append(profile.model_dump(mode="json"))
+                yield index, name
+
+    def observe_elements(self, observed):
+        if not observed or observed == self.observed_elements:
+            return
+        self.observed_elements = observed
+        if not self.protagonist_name and not self.has_protagonist:
+            candidate = detect_protagonist_candidate(self.names, observed, self.aliases)
+            if candidate:
+                self.protagonist_suggestion = candidate
+        self.elements = tuple(observed[i] if i < len(observed) and observed[i] else previous
+                              for i, previous in enumerate(self.elements))
 
     def decide(self, hud, now):
         if hud.active_slot not in self.slots or hud.health_ratio is None:
             return Decision("wait", "", "等待清晰的角色与生命值画面")
+        self.observe_elements(hud.elements)
         current = hud.active_slot
         state = self.slots[current]
         if hud.cycle_full is False:
@@ -102,7 +155,8 @@ class RotationPlanner:
             if self.active in self.slots:
                 self.slots[self.active].last_left = now
             self.active, self.entered_at = current, now
-            self.field_attacks = 0
+            self.field_attacks = self.basic_count = 0
+            self.jumped = False
             self.served.clear()
             self.enhanced_used = False
             self.reaction_handoff = None
@@ -248,6 +302,12 @@ class RotationPlanner:
             )
         if partners and not reaction_candidates and any(hud.party_usable[s - 1] is True for s in partners):
             return Decision("attack", "attack", "环合已满，等待可配对队友恢复切换", current)
+        if not self.opening_checked:
+            self.opening_checked = True
+            first = self.profile_metadata["opening_order"][0]
+            if (self.v2_profiles and first != current and first in usable
+                    and self.slots[first].profile.role in {"sustain", "buffer"}):
+                return Decision("switch", str(first), "优先让生存或增益角色开场", first, cause="opening")
         # This guard precedes another E. Neither E refreshes nor attacks extend
         # entered_at. Only an explicitly bounded Q burst can defer this handoff.
         if not in_burst and now - self.entered_at >= state.profile.field_seconds:
@@ -271,7 +331,8 @@ class RotationPlanner:
                     key=lambda slot: (
                         self.slots[slot].last_seen < 0,
                         self.expected_skills(slot, now),
-                        slot in reaction_neighbors(hud.elements, current),
+                        -self.profile_metadata["opening_order"].index(slot) if self.v2_profiles else 0,
+                        slot in reaction_neighbors(self.elements, current),
                         now - self.slots[slot].last_seen,
                     ),
                 )
@@ -308,6 +369,17 @@ class RotationPlanner:
                     current,
                     state.profile.e_hold_seconds if key == "e" else state.profile.q_hold_seconds,
                 )
+        if state.profile.quick_swap_after_skills and self.served:
+            # Do not bounce between two quick-swap supports while the DPS has not entered.
+            order = sorted(self.profile_metadata["opening_order"], key=lambda s: self.slots[s].last_seen)
+            for target in order:
+                if target != current and target in usable and now - self.slots[target].last_left >= 1:
+                    return Decision("switch", str(target), "本轮可用技能已放完，立即换人", target, cause="quick_swap")
+        heavy = state.profile.heavy_attack
+        if heavy and self.basic_count >= heavy.after_attacks:
+            return Decision("heavy_attack", "attack", "普攻后蓄力重击", current, heavy.hold_seconds)
+        if state.profile.jump_attack and not self.jumped:
+            return Decision("jump_attack", "Space", "跳起接普攻", current)
         return Decision("attack", "attack", "短促普攻，等待技能或换人时机", current)
 
     def confirm_handoff(self, current):
@@ -322,9 +394,9 @@ class RotationPlanner:
     def reaction_partners(self, hud):
         if getattr(hud, "cycle_full", None) is not True or self.reaction_latched:
             return ()
-        elements = dict(enumerate(hud.elements, 1))
+        elements = dict(enumerate(self.elements, 1))
         source = hud.active_slot
-        known = reaction_neighbors(hud.elements, source)
+        known = reaction_neighbors(self.elements, source)
         return tuple(
             slot for slot in self.slots if slot != source and (
                 slot in known or (
@@ -339,9 +411,9 @@ class RotationPlanner:
 
     def rank_reaction(self, hud, candidates, now):
         source = hud.active_slot
-        neighbors = reaction_neighbors(hud.elements, source)
+        neighbors = reaction_neighbors(self.elements, source)
         return max(candidates, key=lambda s: (
-            s in neighbors, -self.handoffs.get((source, s), 0),
+            s in neighbors, self.slots[s].profile.reaction_weight - self.handoffs.get((source, s), 0),
             self.expected_skills(s, now), -self.slots[s].last_seen, -s,
         ))
 
@@ -350,8 +422,14 @@ class RotationPlanner:
         return int(state.next_e <= now) + int(max(state.next_q, state.q_lock) <= now)
 
     def sent(self, decision, now):
-        if decision.kind in {"attack", "jump_attack"} and decision.slot == self.active:
+        if decision.kind in {"attack", "jump_attack", "heavy_attack"} and decision.slot == self.active:
             self.field_attacks += 1
+            if decision.kind == "heavy_attack":
+                self.basic_count = 0
+            elif decision.kind == "jump_attack":
+                self.jumped = True
+            else:
+                self.basic_count += 1
         if decision.kind == "switch":
             if self.pending_switch != decision.slot:
                 self.pending_switch_cause = decision.cause

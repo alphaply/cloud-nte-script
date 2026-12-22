@@ -26,9 +26,15 @@ class AuthStatus(StrictModel):
 class AccountInput(StrictModel):
     name: str = Field(min_length=1, max_length=80)
     note: str = Field(default="", max_length=200)
+    protagonist_name: str | None = Field(default=None, max_length=40)
     expected_uid: str | None = Field(default=None, pattern=r"^\d{1,40}$")
     login_phone: str | None = Field(default=None, pattern=r"^1\d{10}$")
     enabled: bool = True
+
+    @field_validator("protagonist_name")
+    @classmethod
+    def trim_nickname(cls, value):
+        return (value or "").strip() or None
 
 
 class CloudBalanceView(StrictModel):
@@ -43,6 +49,8 @@ class CloudBalanceView(StrictModel):
 
 
 class AccountView(AccountInput):
+    protagonist_suggestion: str | None = None
+    redeemable_count: int = 0
     stamina: dict | None = None
     model_config = ConfigDict(from_attributes=True)
     id: str

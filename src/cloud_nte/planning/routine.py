@@ -111,6 +111,7 @@ class CombatConfig(StrictModel):
     dodge_interval_seconds: float = Field(default=2.5, ge=1, le=10)
     switch_health_ratio: float = Field(default=0.35, ge=0.1, le=0.8)
     revive_by_teleport: bool = True
+    preferred_main_dps: str | None = Field(default=None, min_length=1, max_length=40)
     character_profiles: ProfilePack = Field(default_factory=ProfilePack)
     actions: list[CombatAction] = Field(
         default_factory=lambda: [

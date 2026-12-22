@@ -1,5 +1,5 @@
-import type { Routine } from './api'
-import { handbook } from './guides'
+import { api, type Routine } from './api'
+import type { components } from './generated/api'
 import offline from './strategyCatalog.json'
 
 export type Pack = Routine['combat']['character_profiles']
@@ -7,8 +7,11 @@ export type Profile = Pack['profiles'][number]
 type Tuning = Omit<Profile, 'mechanics' | 'character'>
 export type Team = { id: string; name: string; intro: string; changes: Record<string, Partial<Tuning>> }
 export const profileLimit = 128 * 1024
-const catalogLimit = 32 * 1024
-export const catalogUrl = handbook + 'downloads/strategies.json'
+export type TeamPlan = components['schemas']['TeamPlan']
+type CatalogProfile = Omit<Profile, 'role'> & {
+  role: Profile['role'] | 'sustain' | 'buffer'; guide_path?: string; summary?: string; element?: string
+}
+export type Catalog = { version: string; source: 'remote' | 'builtin'; profiles: CatalogProfile[]; aliases?: Record<string,string> }
 export const roleNames = { balanced:'通用', support:'辅助', sub_dps:'副输出', main_dps:'主输出' }
 const fields: Record<keyof Profile, string> = {
   character: '角色', role: '定位', skill_order: '技能顺序', priority: '开场优先级',
@@ -55,28 +58,20 @@ export function parseCatalog(data: unknown, builtin: Pack): Team[] {
   return data.teams as Team[]
 }
 
+// The v1 compatibility check applies only to the bundled teaching examples.
 export const localTeams = (builtin: Pack) => parseCatalog(offline, builtin)
+export const fetchCatalog = () => api<Catalog>('/catalog/profiles')
 
-// A user-initiated, fixed public GET. Only the catalog is read, never the operator's draft.
-export async function fetchTeams(builtin: Pack, signal: AbortSignal): Promise<Team[]> {
-  const response = await fetch(catalogUrl, {
-    signal, credentials: 'omit', redirect: 'error', referrerPolicy: 'no-referrer', cache: 'no-store',
-  })
-  if (!response.ok || !response.body) throw new Error('文档站未返回策略目录')
-  const stream = response.body.getReader()
-  const decoder = new TextDecoder('utf-8', { fatal: true })
-  let size = 0, text = ''
-  try {
-    while (true) {
-      const {value, done} = await stream.read()
-      if (done) break
-      size += value.byteLength
-      if (size > catalogLimit) throw new Error('策略目录超过 32 KiB')
-      text += decoder.decode(value, { stream: true })
-    }
-    return parseCatalog(JSON.parse(text + decoder.decode()), builtin)
-  } finally {
-    await stream.cancel().catch(() => {})
+// The editable account pack accepts tuning only. Keep the v2 extensions in the
+// live catalog instead of pinning a stale copy of metadata in every account.
+export function editablePack(catalog: Catalog): Pack {
+  return {
+    version: catalog.version,
+    profiles: catalog.profiles.map(row => {
+      const tuning = Object.fromEntries(Object.keys(fields).map(k => [k, row[k as keyof Profile]]))
+      if (row.role === 'sustain' || row.role === 'buffer') tuning.role = 'support'
+      return tuning as Profile
+    }),
   }
 }
 

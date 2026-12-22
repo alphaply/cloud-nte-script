@@ -24,7 +24,11 @@ from cloud_nte.runtime.preview import preview_capture_interval
 def worker_main(spec: dict, events, commands, cancel):
     """Spawn-safe worker entry point. Only the controller writes SQLite."""
 
+    suggestions = set()
+
     def emit(event):
+        if event.get("type") == "combat_summary" and (name := event["details"].get("protagonist_suggestion")):
+            suggestions.add(name)
         critical = event.get("type") in {"step_result", "account_observation", "cultivation_snapshot", "result", "combat_summary", "automation_state", "cleanup", "heist_round"}
         if event.get("type") in {"step_result", "account_observation", "cultivation_snapshot", "combat_summary"}:
             event = {
@@ -208,6 +212,8 @@ def worker_main(spec: dict, events, commands, cancel):
                 diagnostics=spec.get("diagnostics"),
                 vision_llm=spec.get("vision_llm"),
                 account_state=spec.get("account_state"),
+                protagonist_name=spec.get("protagonist_name"),
+                remote_catalog=Path(spec["remote_catalog"]) if spec.get("remote_catalog") else None,
                 runtime_dir=Path(spec["runtime"]) if spec.get("runtime") else None,
                 persist_state=persist_state,
                 cancel_requested=cancel.is_set,
@@ -323,6 +329,8 @@ def worker_main(spec: dict, events, commands, cancel):
             "code": type(exc).__name__,
             "message": "浏览器执行异常；请检查运行时、网络和系统诊断",
         }
+    if len(suggestions) == 1 and not spec.get("protagonist_name"):
+        result["protagonist_suggestion"] = suggestions.pop()
     if artifact:
         result["artifact"] = artifact
     if recording is not None:

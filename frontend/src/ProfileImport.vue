@@ -5,17 +5,17 @@ import { api } from './api'
 import GuideLink from './GuideLink.vue'
 import { characterGuide, guides } from './guides'
 import {
-  differences, fetchTeams, localTeams, planProfiles, roleNames, teamPack,
+  differences, localTeams, planProfiles, roleNames, teamPack,
   type Pack, type Team,
 } from './profileStrategies'
 
-const props = defineProps<{ current: Pack; builtin: Pack; imported?: Pack; filename?: string; scope: string }>()
+const props = defineProps<{ current: Pack; builtin: Pack; teaching: Pack; paths: Map<string,string>; imported?: Pack; filename?: string; scope: string }>()
 const emit = defineEmits<{ close: []; backup: []; apply: [pack: Pack] }>()
 const teams = ref<Team[]>([]), teamId = ref(''), selected = ref<string[]>([])
-const restore = ref(false), loading = ref(false), applying = ref(false)
-const source = ref('随助手提供'), loadError = ref(''), error = ref('')
+const restore = ref(false), applying = ref(false)
+const loadError = ref(''), error = ref('')
 const team = computed(() => teams.value.find(t => t.id === teamId.value))
-const incoming = computed(() => props.imported || (team.value ? teamPack(team.value, props.builtin) : undefined))
+const incoming = computed(() => props.imported || (team.value ? teamPack(team.value, props.builtin) : props.builtin))
 const review = computed(() => incoming.value && planProfiles(props.current, incoming.value, selected.value, restore.value))
 const options = computed(() => teams.value.map(t => ({label:t.name, value:t.id})))
 const adjusted = computed(() => team.value ? Object.keys(team.value.changes) : [])
@@ -28,8 +28,7 @@ const visibleRows = computed(() => {
 })
 const keptCustom = computed(() => referenceRows.value.filter(r => r.action === '替换' && !r.include).map(r => r.profile.character))
 const blocked = computed(() => review.value?.rows.filter(r => !r.include && r.action !== '已相同' && adjusted.value.includes(r.profile.character)) || [])
-const busy = computed(() => loading.value || applying.value)
-let request: AbortController | undefined
+const busy = computed(() => applying.value)
 let closed = false
 
 function choose(name: string, yes: boolean) {
@@ -41,7 +40,7 @@ function selectTeams(items: Team[]) {
   if (!items.some(t => t.id === teamId.value)) teamId.value = items[0].id
 }
 if (!props.imported) {
-  try { selectTeams(localTeams(props.builtin)) }
+  try { selectTeams(localTeams(props.teaching)) }
   catch (e) { loadError.value = (e as Error).message }
 }
 watch([incoming, restore], () => {
@@ -54,25 +53,6 @@ watch([incoming, restore], () => {
   error.value = ''
 }, {immediate:true})
 
-async function updateTeams() {
-  if (busy.value) return
-  loading.value = true
-  loadError.value = ''
-  const controller = new AbortController()
-  request = controller
-  const timeout = setTimeout(() => controller.abort(), 8000)
-  try {
-    const list = await fetchTeams(props.builtin, controller.signal)
-    if (closed) return
-    selectTeams(list)
-    source.value = '文档站 · 本次读取'
-  } catch (e) {
-    loadError.value = e instanceof Error && e.name === 'Error' ? e.message : '未能读取文档站，仍可使用已有方案。'
-  } finally {
-    clearTimeout(timeout)
-    loading.value = false
-  }
-}
 async function apply() {
   const draft = review.value
   if (busy.value || !draft?.dirty || draft.error) return
@@ -89,7 +69,7 @@ async function apply() {
   } catch (e) { error.value = (e as Error).message }
   finally { applying.value = false }
 }
-onBeforeUnmount(() => { closed = true; request?.abort() })
+onBeforeUnmount(() => { closed = true })
 </script>
 
 <template>
@@ -108,14 +88,13 @@ onBeforeUnmount(() => { closed = true; request?.abort() })
     </template>
     <template v-else>
       <div class="source-line">
-        <span>{{ source }} · {{ teams.length }} 套</span>
-        <NButton size="small" :loading="loading" :disabled="applying" @click="updateTeams">从文档站更新</NButton>
+        <span>当前目录 {{ builtin.version }} · {{ builtin.profiles.length }} 位角色 · {{ teams.length }} 套本地教学方案</span>
       </div>
       <p v-if="loadError" role="alert">{{ loadError }}</p>
       <NSelect v-if="teams.length" v-model:value="teamId" :disabled="busy" :options="options" aria-label="选择配队方案"/>
       <template v-if="team">
         <p>{{ team.intro }}</p>
-        <small>{{ adjusted.length ? '教学示例，未实测伤害。仅预选调整过且尚未自定义的角色。' : '内置参数已自动生效。需要固定参数或恢复某个角色时再勾选。' }}</small>
+        <small>{{ adjusted.length ? '教学示例，未实测伤害。仅预选调整过且尚未自定义的角色。' : '目录参数已自动生效。需要固定参数或恢复某个角色时再勾选。' }}</small>
       </template>
       <GuideLink :href="guides.builder">在文档站生成档案</GuideLink>
     </template>
@@ -126,7 +105,7 @@ onBeforeUnmount(() => { closed = true; request?.abort() })
           <NCheckbox v-if="!restore && row.action !== '已相同'" :checked="row.include" :disabled="busy"
             @update:checked="yes => choose(row.profile.character,yes)">{{ row.action }}{{ row.profile.character }}</NCheckbox>
           <b v-else>{{ row.profile.character }} · {{ row.action }}</b>
-          <GuideLink v-if="characterGuide(row.profile.character)" :href="characterGuide(row.profile.character)!">出招说明</GuideLink>
+          <GuideLink v-if="characterGuide(row.profile.character, paths)" :href="characterGuide(row.profile.character, paths)!">出招说明</GuideLink>
         </div>
         <small>{{ roleNames[row.profile.role] }} · {{ row.profile.skill_order.join(' → ').toUpperCase() }} · 普通驻场 {{ row.profile.field_seconds }} 秒 · Q 后 {{ row.profile.burst_seconds }} 秒</small>
         <div v-for="d in row.action === '新增' ? differences(builtin.profiles.find(p => p.character === row.profile.character), row.profile) : row.diff"
@@ -142,7 +121,7 @@ onBeforeUnmount(() => { closed = true; request?.abort() })
       <p v-if="review.error || error" role="alert">{{ review.error || error }}</p>
       <div class="review-actions">
         <NButton size="small" @click="emit('backup')">备份原档案</NButton>
-        <NButton type="primary" :loading="applying" :disabled="loading || !!review.error || !review.dirty" @click="apply">
+        <NButton type="primary" :loading="applying" :disabled="!!review.error || !review.dirty" @click="apply">
           {{ restore ? '确认整份恢复' : '应用到' + scope + '草稿' }}
         </NButton>
       </div>
