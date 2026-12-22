@@ -1,17 +1,30 @@
-"""Exclusive keyboard and mouse ownership for a local diagnostic window."""
+"""One input lease per inspection session, shared by the WS and legacy API."""
 
 import asyncio
 import math
 import time
+from enum import StrEnum
+
+from .demo_recorder import DEMO_TYPES, MAX_EVENTS, DemoRecorder
 
 
-class InspectionControl:
+class ControlState(StrEnum):
+    WATCH_IDLE = "WATCH_IDLE"
+    HUMAN_CONTROL = "HUMAN_CONTROL"
+    RECORDING = "RECORDING"
+    WORKFLOW_RUNNING = "WORKFLOW_RUNNING"
+    AGENT_RUNNING = "AGENT_RUNNING"
+    AGENT_WAITING_APPROVAL = "AGENT_WAITING_APPROVAL"
+    HUMAN_PAUSED_AGENT = "HUMAN_PAUSED_AGENT"
+    STOPPING = "STOPPING"
+
+
+class ControlArbiter:
     def __init__(self, browser):
         self.browser = browser
-        self.ready = False
-        self.active = False
-        self.returned = False
-        self.quit_requested = False
+        self.notify = lambda: None
+        self.ready = self.active = self.returned = self.quit_requested = False
+        self.owner = self.take_request = None
         self.generation = 0
         self.heartbeat = 0.0
         self.bounds = None
@@ -19,36 +32,117 @@ class InspectionControl:
         self.task = None
         self.steps = []
         self.index = 0
+        self.paused_step = None
         self.running = False
         self.message = "等待编排"
         self.label = ""
         self.on_take = lambda: None
-        self.recorder = None
+        self.recorder = self.demo = self.data_dir = None
         self.recording = False
-        self.agent_provider = None
-        self.agent_request = None
+        self.agent_provider = self.agent_request = self.paused_agent = None
+        self.on_pause_agent = lambda request: request
+        self.steer_queue = asyncio.Queue(maxsize=32)
+        self.approval = None
+        self.overlay = []
+
+    @property
+    def ready(self):
+        return self._ready
+
+    @ready.setter
+    def ready(self, value):
+        self._ready = value
+        self.notify()
+
+    @property
+    def state(self):
+        # Project legacy command-loop flags onto a single mutually exclusive state.
+        if self.quit_requested:
+            return ControlState.STOPPING
+        if self.recording:
+            return ControlState.RECORDING
+        if self.active:
+            if self.paused_agent is not None:
+                return ControlState.HUMAN_PAUSED_AGENT
+            return ControlState.HUMAN_CONTROL
+        if self.agent_request is not None:
+            if self.approval and not self.approval.done():
+                return ControlState.AGENT_WAITING_APPROVAL
+            return ControlState.AGENT_RUNNING
+        if self.running or (self.task is not None and not self.task.done()):
+            return ControlState.WORKFLOW_RUNNING
+        if self.paused_agent is not None:
+            return ControlState.HUMAN_PAUSED_AGENT
+        return ControlState.WATCH_IDLE
+
+    def status(self):
+        state = dict(
+            state=self.state,
+            ready=self.ready and not self.returned,
+            active=self.active,
+            owner=self.owner,
+            take_request=self.take_request,
+            running=self.running or self.task is not None,
+            step=self.index,
+            paused_step=self.paused_step,
+            label=self.label,
+            message=self.message,
+            recording=self.recording,
+            demo=self.demo is not None,
+            agent_paused=self.paused_agent is not None,
+        )
+        if self.agent_provider:
+            state["agent"] = {
+                **self.agent_provider.public(),
+                "running": self.agent_request is not None,
+            }
+        return state
+
+    def set_overlay(self, shapes):
+        self.overlay = list(shapes)
+        self.notify()
+
+    async def wait_for_approval(self):
+        if not self.agent_request or self.approval is not None:
+            raise ValueError("当前无法等待审批")
+        self.approval = asyncio.get_running_loop().create_future()
+        self.notify()
+        try:
+            return await self.approval
+        finally:
+            self.approval = None
+            self.notify()
 
     def start_step(self, coroutine, label):
-        if self.active or self.returned or self.task is not None:
+        if self.active or self.returned or self.task is not None or self.quit_requested:
             coroutine.close()
             raise RuntimeError("当前控制权不允许执行步骤")
         self.label = label
         self.task = asyncio.create_task(coroutine)
+        self.notify()
         return self.task
 
-    async def interrupt(self):
+    async def interrupt(self, *, pause=False):
+        if pause and self.agent_request is not None:
+            self.paused_agent = self.on_pause_agent(self.agent_request)
+        elif pause and self.running:
+            self.paused_step = self.index
         self.running = False
         self.agent_request = None
-        task = self.task
+        if self.approval and not self.approval.done():
+            self.approval.cancel()
+        task, label = self.task, self.label
         if task and not task.done():
             task.cancel()
             await asyncio.gather(task, return_exceptions=True)
-            self.message = f"已中断 {self.label}，请核对现场并选择续跑步骤"
+            self.message = f"已中断 {label}，请核对现场并选择续跑步骤"
+        self.notify()
 
     def complete(self, task):
         if self.task is task:
             self.task = None
             self.label = ""
+            self.notify()
 
     ALLOWED_STEP_TYPES = {
         "action",
@@ -79,164 +173,266 @@ class InspectionControl:
             if depth >= 2:
                 raise ValueError("sequence 嵌套层数过深")
             sub_steps = step.get("steps")
+            if step.get("demo") is True:
+                if (
+                    not isinstance(sub_steps, list)
+                    or not 1 <= len(sub_steps) <= MAX_EVENTS
+                    or not all(
+                        isinstance(s, dict)
+                        and s.get("type") in DEMO_TYPES
+                        and type(s.get("at_ms")) is int
+                        and 0 <= s["at_ms"] <= 3600000
+                        for s in sub_steps
+                    )
+                ):
+                    raise ValueError("示范步骤或时间戳无效")
+                return dict(step)
             if not isinstance(sub_steps, list) or not 1 <= len(sub_steps) <= 64:
                 raise ValueError("sequence 需要 1 至 64 个子步骤")
-            return {**step, "type": "sequence", "steps": [self._validate_step(s, depth=depth + 1) for s in sub_steps]}
+            return {
+                **step,
+                "type": "sequence",
+                "steps": [self._validate_step(s, depth=depth + 1) for s in sub_steps],
+            }
         return dict(step, type=kind)
 
-    def schedule(self, event):
-        steps = event.get("steps")
-        index = event.get("index", 0)
+    def validate_steps(self, steps):
         if not isinstance(steps, list) or not 1 <= len(steps) <= 64:
             raise ValueError("编排需要 1 至 64 个步骤")
-        validated = [self._validate_step(step) for step in steps]
+        return [self._validate_step(step) for step in steps]
+
+    def schedule(self, event):
+        validated = self.validate_steps(event.get("steps"))
+        index = event.get("index", 0)
         if type(index) is not int or not 0 <= index < len(validated):
             raise ValueError("请选择有效的起始步骤")
         self.steps = validated
         self.index = index
+        self.paused_step = None
         self.running = True
         self.message = "编排已就绪"
+        self.notify()
+
+    async def _release(self):
+        self.active = self.recording = False
+        self.owner = self.take_request = self.demo = None
+        self.returned = True
+        self.notify()
+        await self.browser.input.release()
+
+    async def _stop(self):
+        self.quit_requested = True
+        self.ready = False
+        # A queued plan that never started could not have pressed any keys.
+        busy = self.active or self.task is not None
+        await self.interrupt()
+        if busy:
+            await self._release()
 
     async def stop(self):
         async with self.lock:
-            self.recording = False
-            self.ready = False
-            await self.interrupt()
-            if self.active:
-                self.active = False
-                self.returned = True
-                await self.browser.input.release()
+            await self._stop()
+
+    async def disconnect(self, client_id):
+        async with self.lock:
+            if self.take_request == client_id:
+                self.take_request = None
+                self.notify()
+            if self.active and self.owner == client_id:
+                await self._release()
 
     async def expire(self):
         async with self.lock:
             if self.active and time.monotonic() - self.heartbeat > 3:
-                self.active = self.recording = False
-                self.returned = True
-                await self.browser.input.release()
+                await self._release()
 
-    async def dispatch(self, event):
+    def require_idle(self):
+        if (
+            not self.ready
+            or self.returned
+            or self.active
+            or self.task
+            or self.state not in (ControlState.WATCH_IDLE, ControlState.HUMAN_PAUSED_AGENT)
+        ):
+            raise ValueError("请先交还控制并等当前步骤结束")
+
+    async def dispatch(self, event, *, client_id=None):
+        # PatrolSamplingControl overrides dispatch(event). The gateway always overwrites
+        # the client id before calling that same one-argument method.
+        client = client_id or event.get("client_id", "legacy")
         async with self.lock:
             kind = event["type"]
+            owns = (
+                self.active
+                and (self.owner or "legacy") == client
+                and event.get("id") == self.generation
+            )
             if kind == "status":
-                if self.active and event.get("id") == self.generation:
+                if owns:
                     self.heartbeat = time.monotonic()
-                state = {"ready": self.ready and not self.returned, "active": self.active,
-                        "running": self.running or self.task is not None, "step": self.index,
-                        "label": self.label, "message": self.message, "recording": self.recording}
-                if self.agent_provider:
-                    state["agent"] = {**self.agent_provider.public(),
-                                      "running": self.agent_request is not None}
-                return state
-            if kind == "agent_stop" and self.agent_request:
-                await self.interrupt()
-                self.message = "Agent 已停止，请核对现场"
-                return True
-            if kind in {"schedule", "agent_start"}:
-                if not self.ready or self.active or self.returned or self.running or self.task:
-                    raise ValueError("请先交还控制并等当前步骤结束")
-                if kind == "agent_start":
-                    if not self.agent_provider:
-                        raise ValueError("请使用 --agent 启动本机控制窗口")
-                    from cloud_nte.game.agent.model import Request
-
-                    try:
-                        self.agent_request = Request.model_validate(event.get("request"))
-                    except ValueError:
-                        raise ValueError("请填写 1 至 300 字的目标和 1 至 30 步的上限") from None
-                    self.running = True
-                    self.message = "正在准备 Agent"
-                else:
-                    self.schedule(event)
-                return True
-            if kind == "quit" and (self.ready or self.active):
-                self.quit_requested = True
-                self.ready = False
-                await self.interrupt()
-                return True
-            if kind == "take":
-                if not self.ready or self.active or self.returned:
-                    return None
-                # Claim synchronously, before yielding to the inspection command loop.
-                self.active = True
-                self.on_take()
-                try:
+                return self.status()
+            try:
+                if kind == "quit":
+                    await self._stop()
+                    return True
+                if self.quit_requested:
+                    return False
+                if kind == "request_take" and self.active and self.owner != client:
+                    self.take_request = client
+                    return True
+                if kind == "emergency":
+                    if self.active:
+                        await self._release()
+                    elif self.running or self.task:
+                        self.returned = True
+                        self.on_take()
+                        await self.interrupt(pause=True)
+                        await self._release()
+                    return True
+                if kind == "agent_stop" and self.agent_request:
                     await self.interrupt()
-                    self.bounds = await self.browser.page.locator("#gameVideo video").first.bounding_box(timeout=1500)
-                    if not self.bounds:
-                        raise ValueError("尚未取得游戏画面")
-                    await self.browser.input.release()
-                except BaseException:
-                    self.active = False
-                    raise
-                self.generation += 1
-                self.heartbeat = time.monotonic()
-                return self.generation
-            if not self.active or event.get("id") != self.generation:
-                return False
-            io = self.browser.input
-            mouse = self.browser.page.mouse
-            if kind == "return":
-                self.recording = False
-                self.active = False
-                self.returned = True
-                await io.release()
-            elif kind in {"record_begin", "record_save"}:
-                if self.recorder is None or (kind == "record_save") != self.recording:
-                    raise ValueError("当前无法执行录制操作")
-                if io.held:
-                    raise ValueError("请先松开驾驶键")
+                    self.message = "Agent 已停止，请核对现场"
+                    return True
+                if kind == "agent_steer" and self.agent_request:
+                    self.steer_queue.put_nowait(str(event["text"])[:300])
+                    return True
+                if kind == "agent_approval" and self.approval and not self.approval.done():
+                    self.approval.set_result(event.get("approved") is True)
+                    return True
+                if kind in {"schedule", "agent_start"}:
+                    self.require_idle()
+                    if kind == "schedule":
+                        self.schedule(event)
+                    else:
+                        self._start_agent(event)
+                    return True
+                if kind == "take":
+                    if not self.ready or self.active or self.returned:
+                        return None
+                    # Claim before yielding so the command loop cannot start another step.
+                    self.active = True
+                    self.owner = client
+                    try:
+                        self.on_take()
+                        await self.interrupt(pause=True)
+                        await self.browser.input.release()
+                        video = self.browser.page.locator("#gameVideo video").first
+                        self.bounds = await video.bounding_box(timeout=1500)
+                        if not self.bounds:
+                            raise ValueError("尚未取得游戏画面")
+                    except BaseException:
+                        self.active = False
+                        self.owner = None
+                        raise
+                    self.generation += 1
+                    self.heartbeat = time.monotonic()
+                    return self.generation
+                if not owns:
+                    return False
+                if kind == "return":
+                    await self._release()
+                    return True
+                if kind in {"record_begin", "record_save", "demo_begin", "demo_save", "checkpoint"}:
+                    return await self._record(event)
                 try:
-                    if kind == "record_begin":
-                        await io.release()
-                        await self.recorder.begin()
-                        self.recording = True
-                        return "正在录制营地驾驶"
+                    await self._input(event)
+                    return True
+                except BaseException:
+                    await self._release()
+                    raise
+            finally:
+                self.notify()
+
+    def _start_agent(self, event):
+        if not self.agent_provider:
+            raise ValueError("请先在游戏 Agent 面板配置服务或使用 --agent")
+        from cloud_nte.game.agent.model import Request
+
+        try:
+            self.agent_request = Request.model_validate(event.get("request"))
+        except ValueError:
+            raise ValueError("请填写 1 至 300 字的目标和 1 至 30 步的上限") from None
+        self.paused_agent = None
+        self.steer_queue = asyncio.Queue(maxsize=32)
+        self.running = True
+        self.message = "正在准备 Agent"
+
+    async def _record(self, event):
+        kind = event["type"]
+        if kind == "checkpoint" and self.demo:
+            return self.demo.checkpoint(event.get("label"))
+        if self.browser.input.held or (self.demo and self.demo.pressed):
+            raise ValueError("请先松开全部按键和鼠标")
+        try:
+            if kind == "demo_begin" and not self.recording and self.data_dir:
+                await self.browser.input.release()
+                self.demo = DemoRecorder(self.data_dir)
+                self.recording = True
+                return True
+            if kind == "demo_save" and self.demo:
+                result = self.demo.export(event["name"])
+                self.recording = False
+                self.demo = None
+                return result
+            if self.recorder is not None and not self.demo:
+                if kind == "record_begin" and not self.recording:
+                    await self.browser.input.release()
+                    await self.recorder.begin()
+                    self.recording = True
+                    return "正在录制营地驾驶"
+                if kind == "record_save" and self.recording:
                     message = await self.recorder.save()
                     self.recording = False
                     return message
-                finally:
-                    self.heartbeat = time.monotonic()
-            elif self.recording:
-                from cloud_nte.game.modules.overworld_v2.recording import (
-                    driving_event,
-                    send_driving_input,
-                )
+            raise ValueError("当前无法执行录制操作")
+        finally:
+            self.heartbeat = time.monotonic()
 
-                command = driving_event(event)
-                if command is not None:
-                    try:
-                        stamp = time.monotonic()
-                        await send_driving_input(io, command)
-                        self.recorder.append(command, stamp)
-                    except BaseException:
-                        self.recording = self.active = False
-                        self.returned = True
-                        await io.release()
-                        raise
-            elif kind == "key_down":
-                await io.key_down(event["key"])
-            elif kind == "key_up":
-                await io.key_up(event["key"])
-            elif kind in {"down", "up", "point"}:
-                if "x" in event:
-                    x, y = event["x"], event["y"]
-                    if not (0 <= x <= 1 and 0 <= y <= 1):
-                        raise ValueError("鼠标位置超出游戏画面")
-                    box = self.bounds
-                    await mouse.move(box["x"] + x * (box["width"] - 1),
-                                     box["y"] + y * (box["height"] - 1))
-                if kind == "down":
-                    await mouse.down(button=event["button"])
-                elif kind == "up":
-                    await mouse.up(button=event["button"])
-            elif kind in {"move", "wheel"}:
-                dx, dy = event["dx"], event["dy"]
-                if not (math.isfinite(dx) and math.isfinite(dy)):
-                    raise ValueError("无效鼠标位移")
-                if kind == "move":
-                    await io.move_relative(dx, dy)
-                else:
-                    await mouse.wheel(dx, dy)
+    async def _input(self, event):
+        io = self.browser.input
+        mouse = self.browser.page.mouse
+        kind = event["type"]
+        stamp = time.monotonic()
+        if self.recording and not self.demo:
+            from cloud_nte.game.modules.overworld_v2.recording import (
+                driving_event,
+                send_driving_input,
+            )
+
+            command = driving_event(event)
+            if command is not None:
+                await send_driving_input(io, command)
+                self.recorder.append(command, stamp)
+            return
+        if kind == "key_down":
+            await io.key_down(event["key"])
+        elif kind == "key_up":
+            await io.key_up(event["key"])
+        elif kind in {"down", "up", "point"}:
+            if "x" in event:
+                x, y = event["x"], event["y"]
+                if not (0 <= x <= 1 and 0 <= y <= 1):
+                    raise ValueError("鼠标位置超出游戏画面")
+                box = self.bounds
+                await mouse.move(
+                    box["x"] + x * (box["width"] - 1), box["y"] + y * (box["height"] - 1)
+                )
+            if kind == "down":
+                await mouse.down(button=event["button"])
+            elif kind == "up":
+                await mouse.up(button=event["button"])
+        elif kind in {"move", "wheel"}:
+            dx, dy = event["dx"], event["dy"]
+            if not (math.isfinite(dx) and math.isfinite(dy)):
+                raise ValueError("无效鼠标位移")
+            if kind == "move":
+                await io.move_relative(dx, dy)
             else:
-                raise ValueError("未知手动输入")
-            return True
+                await mouse.wheel(dx, dy)
+        else:
+            raise ValueError("未知手动输入")
+        if self.demo:
+            self.demo.append(event, stamp)
+
+
+InspectionControl = ControlArbiter

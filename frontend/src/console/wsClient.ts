@@ -1,0 +1,119 @@
+import { computed, reactive } from 'vue'
+
+export type Region = [number, number, number, number]
+export type Shape = { box: Region; label?: string; score?: number; text?: string; code?: string }
+export type Entry = { id: number; time: string; message: string; level: 'info'|'warning'|'error' }
+export type Step = { type?: string; name?: string; breakpoint?: boolean; [key: string]: unknown }
+export type Presets = Record<string, Record<string, Step[]>>
+export type Source = { ok: boolean; source_revision?: string; file?: string; line?: number; scope?: string; error?: string }
+interface Status {
+  state: string; ready?: boolean; running?: boolean; active?: boolean; owner?: string; take_request?: string
+  label?: string; message?: string; step?: number; paused_step?: number; recording?: boolean; demo?: boolean
+  agent?: { host: string; model: string; running: boolean }; agent_paused?: boolean; source?: Source
+}
+const base = new URL((import.meta.env.DEV && new URLSearchParams(location.hash.slice(1)).get('base')) || location.href)
+export const readonly = !base.pathname.startsWith('/c/')
+export const session = reactive({
+  connected: false, client: '', share: '', status: {} as Status, lease: null as number|null,
+  logs: [] as Entry[], shapes: [] as Shape[], hits: [] as Shape[], roi: null as Region|null,
+  offer: null as { x: number; y: number; label: string; cost: number }|null,
+  fps: 0, live: false, feedback: '', error: false, acquiring: false, picking: false, recordingBusy: false,
+})
+export const mine = computed(() => !readonly && session.connected && session.lease !== null)
+export const idle = computed(() => session.connected && session.status.ready && !session.status.running && !session.status.active)
+export function notice(value: unknown, error = false) {
+  session.feedback = value instanceof Error ? value.message : String(value)
+  session.error = error || value instanceof Error
+}
+export async function copy(text: string) {
+  try { await navigator.clipboard.writeText(text); notice('已复制到剪贴板') }
+  catch { notice('剪贴板不可用，请在本机回环地址打开诊断台', true) }
+}
+export function endpoint(path: string) {
+  const url = new URL(path, base)
+  url.protocol = base.protocol === 'https:' ? 'wss:' : 'ws:'
+  return url
+}
+
+let socket: WebSocket | undefined
+let serial = 0
+const pending = new Map<number, { resolve: (value: any) => void; reject: (e: Error) => void }>()
+export function request<T = boolean>(type: string, fields: Record<string, unknown> = {}): Promise<T> {
+  const ws = socket
+  if (readonly || !ws || ws.readyState !== WebSocket.OPEN) return Promise.reject(new Error('无操控连接'))
+  const rid = ++serial
+  return new Promise((resolve, reject) => {
+    ws.send(JSON.stringify({ ...fields, type, rid }))
+    pending.set(rid, { resolve, reject })
+  })
+}
+
+export function connect() {
+  let retry = 0, closed = false
+  function open() {
+    const ws = socket = new WebSocket(endpoint('ws'))
+    ws.onmessage = ({ data }) => {
+      const msg = JSON.parse(data)
+      switch (msg.type) {
+        case 'hello':
+          session.client = msg.client_id
+          session.logs = []
+          session.share = msg.readonly_url || ''
+          session.status = msg.state
+          session.connected = true
+          break
+        case 'state':
+          session.status = msg.state
+          if (msg.state.owner !== session.client || !msg.state.active) session.lease = null
+          break
+        case 'logs': session.logs = session.logs.concat(msg.events).slice(-200); break
+        case 'overlay': session.offer = msg.offer; session.shapes = msg.shapes; break
+        case 'reply': {
+          const p = pending.get(msg.rid)
+          pending.delete(msg.rid)
+          if (msg.ok) p?.resolve(msg.result)
+          else p?.reject(new Error(msg.error))
+        }
+      }
+    }
+    ws.onclose = () => {
+      session.lease = null
+      session.connected = false
+      for (const p of pending.values()) p.reject(new Error('连接中断，不会自动重发'))
+      pending.clear()
+      if (!closed) retry = window.setTimeout(open, 1500)
+    }
+  }
+  open()
+  const beat = window.setInterval(() => {
+    if (mine.value) request<Status>('status', { id: session.lease }).then(s => {
+      if (!s.active || s.owner !== session.client) session.lease = null
+    }).catch(() => socket?.close())
+  }, 800)
+  return () => { closed = true; clearTimeout(retry); clearInterval(beat); socket?.close() }
+}
+
+export async function take() {
+  if (mine.value) return release()
+  if (session.status.active) {
+    await request('request_take').then(() => notice('已通知操作者，待其交还后再接管')).catch(notice)
+    return
+  }
+  session.acquiring = true
+  session.picking = false
+  try {
+    const id = await request<number|null>('take')
+    if (!id) return notice('当前未能接管，请核对控制权状态', true)
+    session.lease = id
+    if (!document.hasFocus()) release()
+    else (document.activeElement as HTMLElement)?.blur()
+  } catch (error) { notice(error) }
+  finally { session.acquiring = false }
+}
+
+export function release(emergency = false) {
+  const id = session.lease
+  session.lease = null
+  if (document.pointerLockElement) document.exitPointerLock()
+  if ((id || emergency) && !readonly) request(emergency ? 'emergency' : 'return', { id }).catch(notice)
+}

@@ -1,7 +1,10 @@
 import argparse
 import multiprocessing
+import runpy
+import sys
 import threading
 import webbrowser
+from pathlib import Path
 
 import uvicorn
 
@@ -83,7 +86,22 @@ def serve(args):
         raise SystemExit(3)
 
 
+def console(argv):
+    scripts = Path(__file__).resolve().parents[2] / 'scripts'
+    entry = scripts / 'inspect_game_ui.py'
+    if not entry.is_file():
+        raise SystemExit('诊断台需要源码目录，请在项目源码中运行 uv run --extra vision cloud-nte console')
+    # Match direct script execution, including record_game_video imports in route modules.
+    sys.path.insert(0, str(scripts))
+    try:
+        runpy.run_path(str(entry))['main'](argv)
+    finally:
+        sys.path.remove(str(scripts))
+
+
 def main():
+    if sys.argv[1:2] == ['console']:
+        return console(sys.argv[2:])
     serve(argument_parser().parse_args())
 
 

@@ -7,7 +7,6 @@ login challenges. Commands are JSON lines in the ignored data directory, not arb
 import argparse
 import asyncio
 import json
-import os
 import re
 import sqlite3
 import time
@@ -16,7 +15,7 @@ from importlib import import_module, reload
 from pathlib import Path
 from urllib.parse import urlparse
 
-from filelock import FileLock
+from filelock import FileLock, Timeout
 
 from cloud_nte.core.config import Settings
 from cloud_nte.game.inspection.actions import preflight_reload
@@ -68,8 +67,7 @@ async def inspect(args):
             settings.chrome_path, args.data_dir / "profiles" / account_id, headless=not args.headed,
             fast_game_capture=not args.headed and settings.ocr_profile == "low_cpu",
         ) as browser, InspectionViewer(
-            browser, output, enabled=args.view_only or control_window or args.viewer_url_only,
-            control=control_window, open_window=not args.viewer_url_only,
+            browser, output, control=control_window, open_window=args.open,
         ) as viewer:
             browser.inspection_viewer = viewer if viewer.enabled else None
             if args.no_pointer_lock:
@@ -288,13 +286,14 @@ async def inspect(args):
                         kind = command["type"]
                         if kind not in {"quit", "action", "key", "text", "click", "hover",
                                         "wheel", "drag", "alt_click", "relative", "hold",
-                                        "inspect_input", "record", "capture"}:
+                                        "inspect_input", "record", "capture", "wait", "sequence"}:
                             print(json.dumps({"command_rejected": kind,
                                               "reason": "unsupported_type"}), flush=True)
                             return False
                         if kind == "action":
                             try:
-                                source_checked = preflight_reload()
+                                source_checked = await asyncio.to_thread(preflight_reload)
+                                viewer.source = {"ok": True, **source_checked}
                             except (SyntaxError, UnicodeError, OSError) as exc:
                                 # A half-saved edit must leave the old modules,
                                 # browser and safety watchdog intact. Repair
@@ -315,7 +314,10 @@ async def inspect(args):
                                     ),
                                     flush=True,
                                 )
-                                viewer.log("源码未通过语法检查，修正后可重新运行")
+                                file = Path(getattr(exc, "filename", "") or "").name
+                                line = getattr(exc, "lineno", None)
+                                viewer.source = {"ok": False, "file": file, "line": line}
+                                viewer.log(f"语法检查失败 {file}:{line} · {getattr(exc, 'msg', exc)}", "error")
                                 return False
                         readonly_action = kind == "action" and command.get("name") in {
                             "reload",
@@ -440,6 +442,10 @@ async def inspect(args):
                         }
                         if kind in primitive_kinds:
                             await run_primitive(command)
+                        elif kind == "sequence" and command.get("demo") is True:
+                            from cloud_nte.game.inspection.demo_recorder import replay_demo
+
+                            await replay_demo(parking.game, command["steps"])
                         elif kind == "sequence":
                             sub_steps = command.get("steps")
                             if not isinstance(sub_steps, list) or not 1 <= len(sub_steps) <= 64:
@@ -532,6 +538,7 @@ async def inspect(args):
                             )
                             previous_parking = parking
                             parking = pause_module.InspectionPause(game)
+                            viewer.game = visual.VisualGame(ctx)
                             if readonly_action:
                                 parking.paused = previous_parking.paused
                                 parking.world_reward = previous_parking.world_reward
@@ -916,9 +923,10 @@ async def inspect(args):
                             viewer.log("自动编排已暂停，正在释放键鼠")
                         control.on_take = discard_file_queue
                         control.agent_provider = agent_provider
-                        if agent_provider:
+                        # Analysis owns its frame cache and cannot replace the task's current frame.
+                        viewer.game = VisualGame(ctx)
+                        if viewer.window:
                             async def stop_on_close(_):
-                                control.quit_requested = True
                                 await control.stop()
                             viewer.window.page.on("close", stop_on_close)
                         control.ready = True
@@ -961,7 +969,7 @@ async def inspect(args):
 
                     while time.monotonic() < deadline:
                         lines = command_file.read_text(encoding="utf-8-sig").splitlines()
-                        if control and (control.quit_requested or (viewer.window and viewer.window.page.is_closed())):
+                        if (control and control.quit_requested) or (viewer.window and viewer.window.page.is_closed()):
                             return
                         if control and control.active:
                             if any(json.loads(line).get("type") == "quit" for line in lines[consumed:]):
@@ -987,7 +995,8 @@ async def inspect(args):
                                     reason = "请先接管并回到大世界或对白，交还后再启动"
                                 else:
                                     reason = await controlled(
-                                        run_agent(parking.game, agent_provider, request, viewer.log),
+                                        run_agent(parking.game, control.agent_provider, request,
+                                                  lambda message: viewer.log(f"Agent · {message}")),
                                         "剧情与跑图 Agent",
                                     )
                                 if reason:
@@ -996,6 +1005,7 @@ async def inspect(args):
                             finally:
                                 control.agent_request = None
                                 control.running = False
+                                control.notify()
                                 discard_agent_queue()
                             continue
                         scheduled = control and control.running
@@ -1034,9 +1044,15 @@ async def inspect(args):
                                 if ok:
                                     control.index += 1
                                 control.running = bool(ok and control.running and control.index < len(control.steps))
-                                if not control.running and not control.active:
-                                    control.message = "编排已完成" if ok else f"已停在 {label}"
+                                if control.running and control.steps[control.index].get('breakpoint'):
+                                    control.running = False
+                                    control.paused_step = control.index
+                                    control.message = f"断点 · 已停在第 {control.index + 1} 步之前"
                                     viewer.log(control.message)
+                                elif not control.running and not control.active:
+                                    control.message = "编排已完成" if ok else f"已停在 {label}"
+                                    viewer.log(control.message, 'info' if ok else 'warning')
+                                control.notify()
                         else:
                             await execute(command)
             except TimeoutError:
@@ -1061,35 +1077,40 @@ async def inspect(args):
                 await site.exit_game()
 
 
-if __name__ == "__main__":
-    parser = argparse.ArgumentParser()
+def parse_args(argv=None):
+    parser = argparse.ArgumentParser(description="异环本机诊断台 · 默认安全观看，按需接管")
     parser.add_argument("--data-dir", type=Path, default=Path(".data"))
-    parser.add_argument("--account-id", help="Select the ready account for this diagnostic session")
-    parser.add_argument("--seconds", type=int, help="Session duration in seconds (interactive default: 24 hours)")
-    parser.add_argument("--pause-on-ready", action="store_true")
-    display = parser.add_mutually_exclusive_group()
-    display.add_argument("--headed", action="store_true")
-    display.add_argument("--view-only", action="store_true",
-                         help="Run the game headless and open a separate read-only video window")
-    display.add_argument("--viewer-url-only", action="store_true",
-                         help="Serve the read-only diagnostic URL without opening a window")
-    display.add_argument("--control", action="store_true",
-                         help="Open the diagnostic window with exclusive manual keyboard/mouse takeover")
-    display.add_argument("--control-url-only", action="store_true",
-                         help="Serve private control and read-only URLs without opening a diagnostic window")
-    parser.add_argument("--interactive", action="store_true")
-    parser.add_argument("--skip-basics", action="store_true")
+    parser.add_argument("--account-id", help="选择已登录且启用的账号")
+    parser.add_argument("--seconds", type=int, default=86400, help="会话上限（秒），仍受云时长限制")
+    parser.add_argument("--open", action=argparse.BooleanOptionalAction, default=True,
+                        help="自动打开诊断窗口；无桌面或 Compose 请加 --no-open")
+    parser.add_argument("--pause-on-ready", action=argparse.BooleanOptionalAction, default=True)
+    parser.add_argument("--skip-basics", action=argparse.BooleanOptionalAction, default=True)
+    parser.add_argument("--interactive", action="store_true", default=True, help="兼容参数，已默认启用")
+    parser.add_argument("--headed", action="store_true", help="同时显示原始游戏浏览器")
+    parser.add_argument("--view-only", action="store_true", help="仅创建旁观链接，禁用控制服务")
+    parser.add_argument("--viewer-url-only", action="store_true", help="等同 --view-only --no-open")
+    parser.add_argument("--control", action="store_true", help="兼容参数，已默认启用")
+    parser.add_argument("--control-url-only", action="store_true", help="等同 --no-open")
     parser.add_argument("--no-pointer-lock", action="store_true")
     parser.add_argument("--agent", nargs="?", const="env", choices=("env", "settings"),
-                        help="Enable local visual agent controls using environment or saved vision settings")
-    args = parser.parse_args()
-    if args.agent:
-        if (args.headed or args.view_only or args.viewer_url_only or args.control_url_only
-                or os.environ.get("CLOUD_NTE_CONTROL_PORT", "0") != "0"):
-            parser.error("--agent 仅支持本机 --control 窗口及自动分配的回环端口")
-        args.control = args.interactive = args.skip_basics = args.pause_on_ready = True
-    if args.control_url_only:
-        args.control = args.viewer_url_only = True
-    if args.seconds is None:
-        args.seconds = 24 * 60 * 60 if args.interactive or args.control else 900
-    asyncio.run(inspect(args))
+                        help="预选模型配置来源，亦可在诊断台内启用")
+    args = parser.parse_args(argv)
+    args.view_only |= args.viewer_url_only
+    if args.view_only and (args.control or args.control_url_only or args.agent):
+        parser.error("只读模式不可启用手动控制或 Agent")
+    args.control = not args.view_only
+    args.open = args.open and not (args.viewer_url_only or args.control_url_only)
+    return args
+
+
+def main(argv=None):
+    args = parse_args(argv)
+    try:
+        asyncio.run(inspect(args))
+    except Timeout as exc:
+        raise SystemExit(f"数据目录正在使用（{exc.lock_file}）。请先核对任务，停止管理服务或已有诊断台；不要删除锁文件。") from None
+
+
+if __name__ == "__main__":
+    main()

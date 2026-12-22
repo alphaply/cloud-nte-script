@@ -1,28 +1,30 @@
-# 保留浏览器逐步调试
+# 异环本机诊断台：同页观看、接管与协同开发
 
-开发诊断使用 `scripts/inspect_game_ui.py`。浏览器、账号目录和游戏连接在一次会话里保留；每条 `action` 在开始前重新加载任务模块。任务代码修改可以在下一步生效，保存文件本身不会改变正在执行的动作。
+先确认管理服务没有排队或运行中的任务，再停止该服务。诊断台复用同一账号目录和 `.controller.lock`，遇到占用提示不要删锁。不要同时从 Windows 和 Docker 登录同一账号。账号可能有人在玩时仅做离线工作。
 
-普通电脑可用 `--agent` 显式启用[剧情与跑图 Agent 实验](game-agent.md)。建议先运行无账号回放，检查视觉模型和响应时间。常规诊断不会启动模型请求。
+优先使用项目 Compose 环境（`linux/amd64`），沿用账号数据卷，挂载当前仓库的 `src`、`scripts`。无桌面时指定 `CLOUD_NTE_CONTROL_PORT` 并且只向宿主回环地址映射端口，例如 `-e CLOUD_NTE_CONTROL_PORT=18769 -p 127.0.0.1:18769:18769`。容器内运行 `cloud-nte console --data-dir /data --no-open`。**指定端口后服务会在容器内监听所有接口，不要直接暴露到局域网或公网。**
 
-先确认对应控制服务没有排队或运行中的任务，再停止该控制服务。使用同一数据目录启动诊断；控制进程锁和账号目录锁仍然生效。不要同时从 Windows 和 Docker 登录同一游戏账号。
+源码环境可用以下任一入口，默认 `.data`，正式安装通常是 `%LOCALAPPDATA%\CloudNTE`，请传实际目录。有多个已登录账号时加 `--account-id`。默认时限 24 小时，仍受剩余云时长限制，按需用 `--seconds` 缩短。
 
 ```powershell
-uv run python scripts/inspect_game_ui.py --data-dir .data --interactive --skip-basics --pause-on-ready --seconds 86400
+uv run --extra vision cloud-nte console --data-dir .data
+.\scripts\start_console.ps1 --data-dir .data
+uv run --extra vision python scripts/inspect_game_ui.py --no-open
 ```
 
-`.data` 是本项目当前本机验收目录。正式安装通常使用 `%LOCALAPPDATA%\CloudNTE`，应传入实际服务的数据目录。只需旁观时加 `--view-only`，游戏仍以无头模式运行，另开本地只读页面显示实时画面和执行日志。页面地址由本次会话写入 `game-inspection/viewer.json`。用户明确要求操作游戏窗口时才使用 `--headed`。Linux 代码需要通过源码挂载提供给诊断容器。
+默认启用常驻交互、跳过基础按键探测、入场后在可确认的安全场景停留并打开诊断台。旧 `--interactive --skip-basics --pause-on-ready --control` 仍可用。`--no-open` 等同 `--control-url-only`，`--view-only` 不创建控制入口，`--viewer-url-only` 等同 `--view-only --no-open`（使用 `CLOUD_NTE_VIEWER_PORT`）。仅用户明确要求操作原始游戏窗口时用 `--headed`。
 
 ## 观看与手动接管
 
-只读观看页和手动诊断窗口都按最新帧刷新，预览目标为 24 帧/秒。右上角显示页面实际解码的预览帧率。原始云视频与本地预览的帧率可以不同。
+启动后立即查看本次 `<数据目录>/game-inspection/viewer.json` 并把观看和操控地址告知当前操作者。核对新画面、账号和启动日志，勿以旧链接或容器健康标识判断连接。
 
-需要在诊断画面里亲手操作时，启动：
+- `console_url`（兼容 `control_url`）是独享的 `/c/<token>/` 主入口。本机窗口与日常浏览器走相同协议，默认安全观看，点击、拖拽或按键不会操作游戏。**不要转发主入口或整个元数据文件。**
+- 仅分享「复制旁观链接」取得的 `readonly_url`（兼容 `url`，`read_only:true` 描述此链接）。`/ro/<token>/` 只能看画面、标注和执行日志，服务端拒绝操作请求。实时预览不是脱敏样本。`control_window` 仅表示是否自动打开控制窗口。
+- 画面使用独立 `/frames` 二进制 WebSocket，目标 24 FPS，顶栏显示本页实际解码帧率。状态、日志、标注和指令使用同一入口下的 `/ws`；兼容 `frame.jpg?after=<序号>` 和主入口 `POST api`（例如 `{"type":"status"}`）。重连不会自动重放指令或恢复控制权。
 
-```powershell
-uv run --extra vision python scripts/inspect_game_ui.py --data-dir .data --control --skip-basics --pause-on-ready --seconds 86400
-```
+## 协同开发
 
-宽屏诊断台左侧显示游戏，右侧显示步骤编排和日志；窄屏时日志位于画面下方。展开「步骤编排」，从「动作模板」选择流程，或直接填写 JSON 动作数组。核对起始步后点「重载并执行」。默认的 `reload` 与 `session_status` 可核对同一会话中的源码版本及浏览器进程。每个动作都会预检当前源码。清体力演练可使用以下编排。
+右栏「协同开发」→「步骤编排」选择分组预设，或直接填写 JSON 数组。可在步骤视图排序、删除和设置断点，选定起始步后点「重载并执行」。断点停在该步执行前；人工选定为起始步时放行本步。自定义预设保存在 `game-inspection/custom-presets.json`。默认 `reload` 与 `session_status` 可核对源码修订号及浏览器进程。顶栏「热加载」仅排入一次 `reload`；「工具」可只检查源码，语法问题在日志中显示文件名和行号。清体力演练可使用以下编排。
 
 ```json
 [
@@ -31,9 +33,16 @@ uv run --extra vision python scripts/inspect_game_ui.py --data-dir .data --contr
 ]
 ```
 
-执行期间点击「接管键鼠」会取消当前动作并停止编排。窗口显示「交还控制」后可使用 WASD、长按、点击、拖动和滚轮。「鼠标转向」开启相对位移，Esc 退出转向。F8、交还按钮或切出窗口会释放输入。交还后会话保存新截图，操作者根据现场决定从哪一步恢复。未知领奖结果须先核对回执。修改模块、修正编排后可在原窗口反复运行。
+点击「接管键鼠」会中断当前动作、释放输入并记下暂停步骤。显示「交还控制」后可用 WASD、长按、点击、拖动和滚轮。「鼠标转向」开启相对位移，Esc 退出转向。同一时刻只允许一个页面操控，其他页可请求接管；原操作者交还后再点击接管，不会自动转移。
 
-「结束诊断」会关闭会话，云时长或账号连接也可能结束会话。实际可接管的入口是本机控制窗口或本次 `viewer.json` 的 `control_url`。旁观者只使用 `url`。
+**F8、双击 Esc 或顶栏急停**会中断编排、Agent 或人工输入。交还、切出操控窗口、断开控制连接或心跳超时都会释放键鼠。交还后会话保存新截图，核对现场后手动选择续跑位置。已发出的领奖、赠礼、扣费、扣次数操作先读回执，切勿直接重放。「结束诊断」关闭会话；暂停脚本不会暂停联网游戏。
+
+- **ROI / OCR**：安全观看时在左侧拖框，识别下一张原始游戏帧的归一化 `(x,y,w,h)` 区域，点击命中项复制 `await game.find(...)`。模板以 1920×1080 基准裁剪至 `game-inspection/draft-templates/<name>.png`，可同时对同一帧多尺度测分，最多显示五个候选。自身命中不代表跨场景匹配可靠。
+- **示范录制**：先填名称、接管，再点「录制示范」。可标记检查点，松开键鼠后点「停止并导出」，即可复制编排 JSON、Python 骨架，或填入步骤列表。技能文件在 `agent-skills/macros/<name>.json`，不自动执行。拖动按起终点还原，转向合并短时位移。交还会放弃未保存录制。警车专用「录制营地路线」仍单独校验停车和地图。
+- **脱敏 Fixture**：导出到 `game-inspection/fixtures/<主题>_<时间戳>/`，先遮挡底栏 UID 和左下聊天区，再写 `frame.png`、`meta.json` 和可选 `ocr.json`。分享前人工复查其他区域。普通预览、草稿模板不自动遮挡。
+- **游戏 Agent**：可在会话中切换系统视觉设置、环境变量或停用，也可 `--agent settings` / `--agent env` 预选。模型密钥不返回页面。建议先做[无账号回放](game-agent.md)。配置不触发模型请求；「只建议一步」和「执行本轮」都会向选定服务发送目标和遮挡后的画面，可能计费。先接管回到大世界或普通对白并交还。接管中断后保留上下文，不自动续跑。
+
+前端开发：在 `frontend` 运行 `npm ci` 和 `npm run build:console`，产物随源码提交到 `src/cloud_nte/game/inspection/static/`，日常运行不用 Node。开发时可运行 `npm run dev -- --config vite.console.config.ts`，启动诊断前将 `CLOUD_NTE_STUDIO_DEV_URL` 指向可信的本机 Vite 地址（如 `http://127.0.0.1:5173`），再打开原诊断链接。
 
 `stream-*.jsonl` 记录游戏页崩溃事件 `page_crash`，以及断线前云游戏弹窗的 `conflict_notice`、`duration_notice` 和 `network_notice`。需要判断是否顶号时，可核对同一会话最后几个样本。游戏页崩溃会停止本轮输入，回执记 `browser_page_crashed`。警车自动实测复用诊断台的最新画面，由 Python 进程以 12 帧/秒编码 WebM，时长沿用单调时钟；时间线首行标记 `viewer_cfr_12`。游戏页面记录实际按键和视频帧时间。手动示范录制仍使用云视频轨副本，结束后释放。录像中断会标记 `recording_interrupted`，已保存的部分可以单独回看。
 
