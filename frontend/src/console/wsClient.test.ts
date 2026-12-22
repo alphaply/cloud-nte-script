@@ -48,7 +48,7 @@ describe('诊断台控制权', () => {
         ws.receive({ type: 'state', state: { agent: { running: type === 'agent_steer' } } })
         const result = client.sendGoal(' 核对 ', 'step', 3, type === 'agent_resume')
         const { rid, ...event } = JSON.parse(ws.send.mock.calls.at(-1)![0])
-        expect(event).toEqual({ type, text: '核对', ...(type === 'agent_chat' && { mode: 'step', max_steps: 3 }) })
+        expect(event).toEqual({ type, text: '核对', ...(type === 'agent_chat' && { mode: 'step', max_steps: 3, use_som: true }) })
         ws.receive({ type: 'reply', rid, ok: true, result: true })
         expect(await result).toBe(true)
       }

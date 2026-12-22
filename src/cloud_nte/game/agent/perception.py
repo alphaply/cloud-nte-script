@@ -36,17 +36,31 @@ class Observation:
     recognize_ms: int = 0
 
 
-def model_image(pixels) -> bytes:
-    # Mask before scaling so resampling cannot leak the bottom UID / chat strip.
+def mask_private(pixels):
+    """Always mask native pixels *before* OCR, cropping, drawing or resampling."""
     height, width = pixels.shape[:2]
     masked = pixels.copy()
     masked[round(height * 0.95) :] = 0
     masked[round(height * 0.79) :, : round(width * 0.23)] = 0
+    return masked
+
+
+def model_pixels(pixels):
+    masked = mask_private(pixels)
+    height, width = masked.shape[:2]
     if width > 1280:
-        masked = cv2.resize(
+        return cv2.resize(
             masked, (1280, round(height * 1280 / width)), interpolation=cv2.INTER_AREA
         )
-    ok, data = cv2.imencode(".jpg", masked, [cv2.IMWRITE_JPEG_QUALITY, 82])
+    return masked
+
+
+def model_image(pixels) -> bytes:
+    return encode_jpeg(model_pixels(pixels))
+
+
+def encode_jpeg(pixels, quality=82):
+    ok, data = cv2.imencode(".jpg", pixels, [cv2.IMWRITE_JPEG_QUALITY, quality])
     if not ok:
         raise AgentError("无法编码游戏画面")
     return data.tobytes()
@@ -148,6 +162,107 @@ class Observer:
             round(((captured - start) + (time.monotonic() - recognized)) * 1000),
             round((recognized - captured) * 1000),
         )
+
+
+class WatchdogTrip(AgentError):
+    """A local interruption, never a request to repeat an input."""
+
+    def __init__(self, reason):
+        super().__init__(reason)
+        self.reason = reason
+
+
+def cancel_requested(game, control):
+    cancel = getattr(getattr(game, "ctx", None), "cancel_requested", None)
+    return (
+        getattr(control, "quit_requested", False) is True
+        or getattr(control, "active", False) is True
+        or (callable(cancel) and cancel() is True)
+    )
+
+
+class FrameWatchdog:
+    """Check boundaries synchronously; monitor long holds without extending their duration."""
+
+    def __init__(self, ctx, *, stop_on_scene_change=True):
+        self.ctx = ctx
+        self.stop_on_scene_change = stop_on_scene_change
+
+    def check_control(self):
+        ctl = self.ctx.control
+        queue = getattr(ctl, "steer_queue", None)
+        if queue is not None and queue.empty() is False:
+            raise WatchdogTrip("收到人工纠偏，已中止剩余动作")
+        if cancel_requested(self.ctx.game, ctl):
+            raise WatchdogTrip("已取消或人工接管")
+
+    async def check(self, *, monitoring=False):
+        from .tools.vision_tools import scan_hud
+
+        ctx = self.ctx
+        try:
+            self.check_control()
+            before = ctx.hud
+            frame = await ctx.next_frame()
+            if frame.stale or frame.pixels.shape != before.frame.pixels.shape:
+                raise WatchdogTrip("视频帧失效或尺寸变化")
+            if visual_delta(before.frame, frame) > 42:
+                raise WatchdogTrip("画面突变，可能正在转场")
+            if frame.pixels[::12, ::12].mean() < 5 and before.frame.pixels[::12, ::12].mean() >= 5:
+                raise WatchdogTrip("画面变黑，可能正在加载")
+            current = await scan_hud(ctx.game, frame)
+            self.check_control()
+            if current.risk:
+                raise WatchdogTrip(current.risk)
+            if current.scene == "unknown" or (
+                current.scene != before.scene
+                and (self.stop_on_scene_change or current.scene in {"combat", "dialogue", "input"})
+            ):
+                raise WatchdogTrip(f"场景变化：{before.scene} → {current.scene}")
+            return current
+        except (TaskError, AgentError, TimeoutError) as exc:
+            # The parallel monitor must cancel the active sender before releasing keys.
+            if not monitoring:
+                await ctx.game.browser.input.release()
+            if isinstance(exc, WatchdogTrip):
+                raise
+            raise WatchdogTrip("账号或云服务异常，或无法确认新画面") from exc
+
+    async def guard(self, operation, *, frames=False):
+        """Mature modules own frame capture; only poll control while they are active."""
+
+        async def monitor():
+            while True:
+                await asyncio.sleep(0.25)
+                await self.check(monitoring=True)
+
+        tasks = []
+        tripped = False
+        try:
+            self.check_control()
+            task = asyncio.create_task(operation())
+            tasks.append(task)
+            if frames:
+                tasks.append(asyncio.create_task(monitor()))
+            # Steering must also interrupt a slow capture/OCR or an approval wait.
+            while True:
+                done, _ = await asyncio.wait(
+                    tasks, timeout=0.05, return_when=asyncio.FIRST_COMPLETED
+                )
+                if done:
+                    for watcher in done - {task}:
+                        await watcher
+                    return await task
+                self.check_control()
+        except WatchdogTrip:
+            tripped = True
+            raise
+        finally:
+            for pending in tasks:
+                pending.cancel()
+            await asyncio.gather(*tasks, return_exceptions=True)
+            if tripped:
+                await self.ctx.game.browser.input.release()
 
 
 def changed(observation, latest):

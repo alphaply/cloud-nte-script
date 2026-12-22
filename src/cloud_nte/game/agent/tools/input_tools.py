@@ -1,11 +1,11 @@
 """Bounded L0 actions. Browser coordinates always come from the game video."""
 
 import asyncio
-import math
 from typing import Annotated, Literal
 
 from pydantic import Field, field_validator
 
+from cloud_nte.game.agent.calibration import CameraCalibration, angle_to_deltas, split_deltas
 from cloud_nte.game.agent.model import AgentError, Parameters
 from cloud_nte.game.agent.perception import RISK, text
 
@@ -30,6 +30,11 @@ class Move(Parameters):
 class Camera(Parameters):
     dx: int = Field(ge=-500, le=500)
     dy: int = Field(ge=-180, le=180)
+
+
+class CameraAngle(Parameters):
+    yaw_deg: float = Field(ge=-180, le=180)
+    pitch_deg: float = Field(default=0, ge=-45, le=45)
 
 
 class Key(Parameters):
@@ -99,16 +104,24 @@ async def move_direction(ctx, args, preview):
     return ToolResult(True, "已结束连续移动并释放按键")
 
 
-async def turn_camera(ctx, args, preview):
-    count = max(1, math.ceil(max(abs(args.dx), abs(args.dy)) / 60))
+async def _turn(ctx, deltas):
     x = y = 0
-    for step in range(1, count + 1):
-        nx, ny = round(args.dx * step / count), round(args.dy * step / count)
-        await ctx.game.browser.input.move_relative(nx - x, ny - y)
-        x, y = nx, ny
-        if step < count:
+    for i, (dx, dy) in enumerate(deltas):
+        if i:
             await asyncio.sleep(0.024)
-    return ToolResult(True, "镜头位移已发送", {"segments": count})
+        await ctx.game.browser.input.move_relative(dx, dy)
+        x += dx
+        y += dy
+    return ToolResult(True, "镜头位移已发送，请核对朝向", dict(segments=len(deltas), dx=x, dy=y))
+
+
+async def turn_camera(ctx, args, preview):
+    return await _turn(ctx, split_deltas(args.dx, args.dy, 60))
+
+
+async def turn_camera_angle(ctx, args, preview):
+    calibration = CameraCalibration.load(getattr(ctx.control, "data_dir", None))
+    return await _turn(ctx, angle_to_deltas(args.yaw_deg, args.pitch_deg, calibration))
 
 
 async def key_preview(ctx, args):
@@ -165,6 +178,17 @@ def register(registry):
             "分段转镜头，右下为正",
             Camera,
             turn_camera,
+            mutated=True,
+            scenes=navigation,
+        )
+    )
+    registry.register(
+        ToolSpec(
+            "turn_camera_angle",
+            "L0",
+            "按本机校准分段转镜头，右转、下俯为正，角度需复核",
+            CameraAngle,
+            turn_camera_angle,
             mutated=True,
             scenes=navigation,
         )

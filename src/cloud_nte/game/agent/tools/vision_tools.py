@@ -1,7 +1,10 @@
 """Frame-local L1 observations; click_text is a gated mutation, not an OCR read."""
 
+import asyncio
 import re
+from typing import Literal
 
+import cv2
 from pydantic import Field, field_validator
 
 from cloud_nte.game.agent.model import Parameters
@@ -10,14 +13,27 @@ from cloud_nte.game.agent.perception import (
     DIALOGUE_OPTIONS,
     INTERACTION,
     RISK,
+    encode_jpeg,
+    mask_private,
     text,
     visual_delta,
 )
+from cloud_nte.game.agent.som import MAX_MARKS, build_som_map, public_ocr
 from cloud_nte.game.common.account_guard import NOTICE_REGION, stop_if_account_in_use
 from cloud_nte.game.common.visual import normalized_text
 
+from .collab_tools import Highlight
 from .input_tools import Click, Unit, click_point, crosshair
 from .registry import Hud, Preview, RiskLevel, ToolResult, ToolSpec
+
+
+def combat_visible(frame, center):
+    from cloud_nte.game.combat.combat import domain_counter_tile
+    from cloud_nte.game.combat.combat_observer import domain_heading_visible
+
+    return bool(
+        re.search(r"剩余敌人数|战斗中|[Ll][Vv][.·:]?\d{1,3}", center)
+    ) or domain_heading_visible(domain_counter_tile(frame))
 
 
 async def scan_hud(game, frame):
@@ -38,6 +54,8 @@ async def scan_hud(game, frame):
         scene = "dialogue" if len(markers) == 1 and speaker and body and not choices else "unknown"
         if choices:
             risk = "存在对白分支，请人工选择"
+    elif combat_visible(frame, center):
+        scene = "combat"
     elif await game.map_ready():
         scene = "talk" if re.fullmatch(r"[Ff](?:对话|交谈)", prompt) else "world"
     else:
@@ -112,6 +130,85 @@ async def click_text(ctx, args, preview):
     return await click_point(ctx, Click(x=x, y=y), preview)
 
 
+class ClickMark(Parameters):
+    mark_id: int = Field(ge=1, le=MAX_MARKS)
+    button: Literal["left", "right"] = "left"
+
+
+async def mark_preview(ctx, args):
+    original = ctx.som and ctx.som.lookup(args.mark_id)
+    if not original:
+        return Preview(error="当前帧没有该视觉编号，未点击")
+    target = original
+    if ctx.hud.frame is not ctx.som_frame:
+        # Never resolve an old id against a different menu after approval or a batch step.
+        latest = await asyncio.to_thread(
+            build_som_map, ctx.hud.frame.pixels, getattr(ctx.game, "vision", None)
+        )
+        target = latest.lookup(args.mark_id)
+        if (
+            not target
+            or target.text != original.text
+            or target.kind != original.kind
+            or any(abs(a - b) > 0.002 for a, b in zip(target.center, original.center))
+        ):
+            return Preview(error="视觉编号目标已变化，未点击")
+    sensitive = RISK.search(target.text) or RISK.search(normalized_text(target.text))
+    risk = "编号目标涉及敏感操作" if sensitive else ""
+    return Preview(
+        [
+            dict(box=list(target.box), label=f"[{target.id}] {target.text}"),
+            crosshair(*target.center),
+        ],
+        risk,
+        target.center,
+        target=target.text,
+    )
+
+
+async def click_mark(ctx, args, preview):
+    x, y = preview.point
+    return await click_point(ctx, Click(x=x, y=y, button=args.button), preview)
+
+
+class Zoom(Highlight):
+    label: str = Field(default="", max_length=60)
+
+
+def _inspect(pixels, vision, args):
+    masked = mask_private(pixels)
+    height, width = masked.shape[:2]
+    x, y = round(args.x * width), round(args.y * height)
+    w, h = round(args.w * width), round(args.h * height)
+    crop = masked[y : y + h, x : x + w].copy()
+    if not crop.size:
+        return None
+    h, w = crop.shape[:2]
+    reading = vision.text(crop, keep_scale=True)
+    texts = [s[:100] for s, _, _ in public_ocr(reading, width, height, left=x, top=y)][:32]
+    if max(w, h) > 768:
+        scale = 768 / max(w, h)
+        crop = cv2.resize(
+            crop, (max(1, round(w * scale)), max(1, round(h * scale))), interpolation=cv2.INTER_AREA
+        )
+    return encode_jpeg(crop, quality=94), texts, [w, h]
+
+
+async def zoom_inspect(ctx, args, preview):
+    inspected = await asyncio.to_thread(_inspect, ctx.hud.frame.pixels, ctx.game.vision, args)
+    if not inspected:
+        return ToolResult(False, "放大区域小于一个像素")
+    jpeg, texts, size = inspected
+    ctx.extra_images.append(jpeg)
+    box = [args.x, args.y, args.w, args.h]
+    return ToolResult(
+        True,
+        f"局部高清图供下一步参考，识别 {len(texts)} 处文字",
+        dict(box=box, texts=texts, native_size=size),
+        [dict(box=box, label=args.label or "高清局部")],
+    )
+
+
 async def read_hud_state(ctx, args, preview):
     return ToolResult(True, "当前场景：" + ctx.hud.scene, ctx.hud.public())
 
@@ -125,6 +222,27 @@ async def check_frame_delta(ctx, args, preview):
 
 
 def register(registry):
+    registry.register(
+        ToolSpec(
+            "click_mark",
+            "L1",
+            "点击当前画面中唯一的 [编号] 中心，不沿用旧编号",
+            ClickMark,
+            click_mark,
+            RiskLevel.MODERATE,
+            True,
+            preview=mark_preview,
+        )
+    )
+    registry.register(
+        ToolSpec(
+            "zoom_inspect",
+            "L1",
+            "归一化 x,y,w,h 裁取原生像素做 OCR，下一步附加高清局部图",
+            Zoom,
+            zoom_inspect,
+        )
+    )
     registry.register(
         ToolSpec("find_text", "L1", "定位文字并高亮，返回中心坐标与置信度", Query, find_text)
     )

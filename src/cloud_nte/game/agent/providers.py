@@ -216,7 +216,14 @@ class Decision:
 class LLMProvider(Protocol):
     kind: ProviderKind
 
-    async def decide(self, *, prompt: str, jpeg: bytes, tools: list[dict]) -> Decision: ...
+    async def decide(
+        self,
+        *,
+        prompt: str,
+        jpeg: bytes,
+        tools: list[dict],
+        extra_images: tuple[bytes, ...] | list[bytes] = (),
+    ) -> Decision: ...
 
 
 class _HTTPProvider:
@@ -224,9 +231,9 @@ class _HTTPProvider:
         self.profile = profile
         self.transport = transport
 
-    async def decide(self, *, prompt, jpeg, tools):
-        image = base64.b64encode(jpeg).decode("ascii")
-        path, headers, body = self.request(prompt, image, tools)
+    async def decide(self, *, prompt, jpeg, tools, extra_images=()):
+        images = [base64.b64encode(data).decode("ascii") for data in (jpeg, *extra_images)]
+        path, headers, body = self.request(prompt, images, tools)
         try:
             async with (
                 asyncio.timeout(self.profile.timeout),
@@ -269,11 +276,12 @@ class _HTTPProvider:
 class OpenAICompatibleProvider(_HTTPProvider):
     kind = "openai"
 
-    def request(self, prompt, image, tools):
-        content = [
-            {"type": "text", "text": prompt},
-            {"type": "image_url", "image_url": {"url": "data:image/jpeg;base64," + image}},
-        ]
+    def request(self, prompt, images, tools):
+        content = [{"type": "text", "text": prompt}]
+        content.extend(
+            {"type": "image_url", "image_url": {"url": "data:image/jpeg;base64," + image}}
+            for image in images
+        )
         body = dict(
             model=self.profile.model, messages=[dict(role="user", content=content)], tools=tools
         )
@@ -300,10 +308,13 @@ class OpenAICompatibleProvider(_HTTPProvider):
 class AnthropicProvider(_HTTPProvider):
     kind = "anthropic"
 
-    def request(self, prompt, image, tools):
+    def request(self, prompt, images, tools):
         headers = {"x-api-key": self.profile.api_key, "anthropic-version": "2023-06-01"}
-        source = dict(type="base64", media_type="image/jpeg", data=image)
-        content = [dict(type="text", text=prompt), dict(type="image", source=source)]
+        content = [dict(type="text", text=prompt)]
+        content.extend(
+            dict(type="image", source=dict(type="base64", media_type="image/jpeg", data=image))
+            for image in images
+        )
         path = "/messages" if self.profile.base_url.rstrip("/").endswith("/v1") else "/v1/messages"
         return (
             path,
@@ -331,8 +342,9 @@ class AnthropicProvider(_HTTPProvider):
 class GeminiProvider(_HTTPProvider):
     kind = "gemini"
 
-    def request(self, prompt, image, tools):
-        parts = [dict(text=prompt), dict(inlineData=dict(mimeType="image/jpeg", data=image))]
+    def request(self, prompt, images, tools):
+        parts = [dict(text=prompt)]
+        parts.extend(dict(inlineData=dict(mimeType="image/jpeg", data=image)) for image in images)
         path = "/models/" + quote(self.profile.model, safe="") + ":generateContent"
         return (
             path,

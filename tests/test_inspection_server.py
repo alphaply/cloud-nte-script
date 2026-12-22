@@ -155,10 +155,16 @@ async def test_agent_ws_private_profiles_chat_deltas_and_explicit_probe(tmp_path
             probe.assert_not_called()
             assert (await call(ws, "agent_profile_probe", id=pid))["ok"]
             probe.assert_awaited_once()
-            assert len((await call(ws, "agent_tools_list"))["result"]) == 13
+            assert len((await call(ws, "agent_tools_list"))["result"]) == 21
+            assert not (await call(ws, "agent_chat", text="x", use_som="false"))["ok"]
             assert not (await call(ws, "agent_chat", text="x", mode="invalid"))["ok"]
             assert not (await call(ws, "agent_chat", text=key))["ok"]
-            assert (await call(ws, "agent_chat", text="私有目标", mode="step", max_steps=2))["ok"]
+            assert (
+                await call(
+                    ws, "agent_chat", text="私有目标", mode="step", max_steps=2, use_som=False
+                )
+            )["ok"]
+            assert ctl.status()["agent_use_som"] is False
             assert ctl.agent_request.max_steps == 2 and ctl.agent_request.mode == "step"
             assert not (await call(ws, "agent_profile_delete", id=pid))["ok"]
             assert not (await call(ws, "agent_clear"))["ok"]

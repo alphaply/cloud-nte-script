@@ -84,6 +84,12 @@ time { color: var(--muted); flex-shrink: 0 }
 .bubble.system { color: var(--muted); background: transparent; align-self: center; padding: 2px; font-size: 12px }
 .receipt summary { padding: 7px 10px; font-size: 12px; font-weight: 500 }
 .receipt pre { margin: 7px 12px; white-space: pre-wrap; font-size: 12px }
+.receipt .batch { margin: 0 12px 8px }
+.receipt .batch li { align-items: baseline }
+.receipt .batch li small { white-space: nowrap }
+.skill-tag { color: var(--accent); font-size: 12px; margin-right: 6px }
+.composer input[type=checkbox] { accent-color: var(--accent); vertical-align: middle }
+.tool-list h3 { font-size: 14px; color: var(--accent); margin: 12px 0 6px }
 .decision { display: grid; gap: 8px; background: var(--base) }
 .decision.waiting { border: 1px solid #a67e47 }
 .decision.waiting strong { color: #ffd08a }

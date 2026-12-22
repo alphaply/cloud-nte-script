@@ -7,8 +7,10 @@ from enum import StrEnum
 from typing import Any
 
 from cloud_nte.game.agent.model import AgentError, Parameters
-from cloud_nte.game.agent.perception import RISK, Observation
+from cloud_nte.game.agent.perception import RISK, FrameWatchdog, Observation, Observer
+from cloud_nte.game.agent.som import SomMap
 from cloud_nte.game.common.visual import GameFrame
+from cloud_nte.runtime.browser import TaskError
 
 
 class AutonomyTier(StrEnum):
@@ -29,6 +31,7 @@ class Hud(Observation):
     risk: str = ""
     prompt: str = ""
     input_ready: bool = False
+    som: SomMap | None = field(default=None, repr=False)
 
     def public(self):
         return dict(
@@ -49,6 +52,27 @@ class ToolContext:
     verify: Callable[[], Awaitable[Hud]] | None = None
     ask: Callable[..., Awaitable[tuple[bool, str]]] | None = None
     valid_until: float = float("inf")
+    read_frame: Callable[[], Awaitable[GameFrame]] | None = None
+    observe: Callable[[], Awaitable[Hud]] | None = None
+    som: SomMap | None = None
+    som_frame: GameFrame = field(init=False, repr=False)
+    extra_images: list[bytes] = field(default_factory=list, repr=False)
+    input_started: bool = field(default=False, init=False)
+    mode: AutonomyTier = AutonomyTier.SUGGEST
+    batch_watchdog: FrameWatchdog | None = field(default=None, repr=False)
+    fatal_error: TaskError | None = field(default=None, repr=False)
+    interrupted_result: "ToolResult | None" = field(default=None, repr=False)
+
+    def __post_init__(self):
+        self.som = self.som or self.hud.som
+        self.som_frame = self.hud.frame
+
+    async def next_frame(self):
+        if not self.read_frame:
+            observer = Observer(self.game)
+            observer.last_id = self.hud.frame.video_frames or 0
+            self.read_frame = observer.read
+        return await self.read_frame()
 
     def check_age(self):
         if time.monotonic() > self.valid_until:
@@ -98,6 +122,7 @@ class ToolSpec:
     mutated: bool = False
     scenes: tuple[str, ...] = ()
     preview: Callable[[ToolContext, Any], Awaitable[Preview]] | None = None
+    delegates: bool = False  # Composite only: each subcall goes through execute independently.
 
     def allows(self, scene):
         return not self.scenes or scene in self.scenes
@@ -173,7 +198,8 @@ class ToolRegistry:
             raise AgentError("工具参数不符合约束，未执行") from None
 
     async def execute(self, name, args, context: ToolContext, mode: AutonomyTier):
-        mode = AutonomyTier(mode)
+        context.input_started = False
+        mode = context.mode = AutonomyTier(mode)
         spec, params = self.validate(name, args, context.hud.scene)
         start = time.monotonic()
         preview = await spec.preview(context, params) if spec.preview else Preview()
@@ -192,17 +218,27 @@ class ToolRegistry:
     async def _invoke(self, spec, params, ctx, preview, mode):
         if preview.error:
             return ToolResult(False, preview.error)
+        batch = ctx.batch_watchdog
         if not spec.mutated:
+            if batch:
+                return await batch.guard(lambda: spec.handler(ctx, params, preview), frames=True)
             return await spec.handler(ctx, params, preview)
         if mode == AutonomyTier.SUGGEST:
             return ToolResult(True, "仅建议，未发送输入", {"suggestion": True})
         ctx.check_age()
+        if spec.delegates:
+            return await spec.handler(ctx, params, preview)
+        if batch and approval_reason(spec, params, ctx.hud, preview, AutonomyTier.AUTO_PLAY):
+            return ToolResult(False, "微批禁止执行需确认的动作")
         reason = approval_reason(spec, params, ctx.hud, preview, mode)
         if reason:
-            if ctx.ask:
-                approved, note = await ctx.ask(reason, spec.name, params.model_dump())
-            else:
-                approved, note = await ctx.control.wait_for_approval(), ""
+
+            async def ask():
+                if ctx.ask:
+                    return await ctx.ask(reason, spec.name, params.model_dump())
+                return await ctx.control.wait_for_approval(), ""
+
+            approved, note = await batch.guard(ask) if batch else await ask()
             if not approved:
                 return ToolResult(False, "操作已拒绝，禁止重放", {"reason": note})
         # Never apply permission granted to one scene/target to its replacement.
@@ -214,6 +250,17 @@ class ToolRegistry:
                     raise AgentError("目标或风险提示变化，旧建议已丢弃")
                 preview = latest
         ctx.check_age()
-        result = await spec.handler(ctx, params, preview)
-        result.mutated = result.ok
+        if batch and approval_reason(spec, params, ctx.hud, preview, AutonomyTier.AUTO_PLAY):
+            return ToolResult(False, "微批复核发现敏感操作")
+
+        async def dispatch():
+            ctx.input_started = True
+            return await spec.handler(ctx, params, preview)
+
+        watchdog = batch or FrameWatchdog(ctx)
+        result = await watchdog.guard(
+            dispatch,
+            frames=spec.level == "L0" or spec.name == "replay_recorded_skill",
+        )
+        result.mutated = result.mutated or result.ok
         return result

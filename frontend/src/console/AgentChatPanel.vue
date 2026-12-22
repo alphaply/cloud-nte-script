@@ -5,7 +5,7 @@ import AgentProfiles from './AgentProfiles.vue'
 import { idle, modes, notice, request, sendGoal, session, type Mode } from './wsClient'
 
 const mode = ref<Mode>('suggest'), steps = ref(8), text = ref(''), note = ref('')
-const transcript = ref<HTMLElement>(), pending = ref(false)
+const transcript = ref<HTMLElement>(), pending = ref(false), useSom = ref(true)
 const agent = computed(() => session.status.agent)
 const running = computed(() => !!agent.value?.running)
 const paused = computed(() => session.status.agent_paused)
@@ -18,6 +18,7 @@ watch(() => session.status.approval_id, () => { note.value = '' })
 watch(() => session.status, s => {
   if (s.agent_mode) mode.value = s.agent_mode
   if (s.agent_max_steps) steps.value = s.agent_max_steps
+  if (typeof s.agent_use_som === 'boolean') useSom.value = s.agent_use_som
 }, { immediate: true })
 watch(() => session.messages, async () => {
   await nextTick()
@@ -28,7 +29,7 @@ async function send(resume = false) {
   pending.value = true
   try {
     const steer = running.value
-    await sendGoal(text.value, mode.value, steps.value, resume)
+    await sendGoal(text.value, mode.value, steps.value, resume, useSom.value)
     if (steer) notice('纠偏已排队，将在下次决策前读取')
     text.value = ''
   } catch (e) { notice(e) }
@@ -60,7 +61,7 @@ function clear() {
       </div>
       <template v-for="(m, i) in session.messages" :key="m.id">
         <article v-if="m.kind === 'approval_request' || m.kind === 'question'" class="decision" :class="{waiting:m.pending_approval}">
-          <strong>{{ m.kind === 'question' ? '需要你回答' : `请求批准 · ${m.tool_name}` }}</strong>
+          <strong><span v-if="m.tool_level === 'L2'" class="skill-tag">L2 本地技能</span>{{ m.kind === 'question' ? '需要你回答' : `请求批准 · ${m.tool_name}` }}</strong>
           <p>{{ m.text }}</p>
           <code v-if="m.kind !== 'question'">{{ JSON.stringify(m.tool_args) }}</code>
           <template v-if="m.pending_approval && session.status.approval_id === m.id">
@@ -71,12 +72,23 @@ function clear() {
             </div>
           </template>
         </article>
-        <details v-else-if="m.tool_result || (m.kind === 'tool_call' && i === session.messages.length - 1)" class="receipt" :open="m.kind === 'suggestion'">
-          <summary><code>{{ m.tool_name }}</code> · {{ m.tool_result ? m.duration_ms + ' ms' : '处理中…' }}
+        <details v-else-if="m.tool_result || (m.kind === 'tool_call' && i === session.messages.length - 1)" class="receipt"
+          :open="m.kind === 'suggestion' || !!m.tool_result?.data.steps">
+          <summary><strong v-if="m.tool_level === 'L2'" class="skill-tag">L2 本地技能</strong>
+            <code>{{ m.tool_name }}</code> · {{ m.tool_result ? m.duration_ms + ' ms' : '处理中…' }}
             <p :class="{warning: m.tool_result?.ok === false}">{{ m.text }}</p>
           </summary>
-          <pre>{{ JSON.stringify(m.tool_args, null, 2) }}</pre>
-          <pre v-if="m.tool_result">{{ JSON.stringify(m.tool_result.data, null, 2) }}</pre>
+          <ol v-if="m.tool_result?.data.steps" class="batch" aria-label="微批子步骤">
+            <li v-for="(step, n) in m.tool_result.data.steps" :key="n" :class="{warning: !step.ok}">
+              <span>{{ n + 1 }}. {{ step.ok ? '完成' : step.mutated ? '待核实' : '停止' }}</span>
+              <span class="flex"><code>{{ step.tool }}</code><br>{{ step.summary }}</span>
+              <small>{{ step.duration_ms }} ms</small>
+            </li>
+          </ol>
+          <template v-else>
+            <pre>{{ JSON.stringify(m.tool_args, null, 2) }}</pre>
+            <pre v-if="m.tool_result">{{ JSON.stringify(m.tool_result.data, null, 2) }}</pre>
+          </template>
         </details>
         <div v-else-if="m.kind !== 'tool_call'" class="bubble" :class="[m.role, m.kind]">
           <small v-if="m.role === 'assistant'">{{ m.kind === 'summary' ? '观察摘要' : 'Agent' }}</small>
@@ -95,6 +107,9 @@ function clear() {
       <div class="row">
         <button v-if="running" class="danger" :disabled="!session.connected" @click="request('agent_stop').catch(notice)">停止 Agent</button>
         <label v-else>上限 <input type="number" v-model.number="steps" min="1" max="30"> 步</label>
+        <label title="为新目标的每帧标出可点击编号；继续执行沿用原设置">
+          <input type="checkbox" v-model="useSom" :disabled="running">视觉编号
+        </label>
         <span class="spacer" />
         <button class="primary" :disabled="!text.trim() || !canSend" @click="send()"><Send :size="14" />{{ running ? '中途纠偏' : '发送目标' }}</button>
       </div>

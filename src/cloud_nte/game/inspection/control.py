@@ -97,6 +97,7 @@ class ControlArbiter:
             approval_id=self.approval_id,
             agent_mode=getattr(self.agent_request or self.paused_agent, "mode", None),
             agent_max_steps=getattr(self.agent_request or self.paused_agent, "max_steps", None),
+            agent_use_som=getattr(self.agent_request or self.paused_agent, "use_som", None),
         )
         if self.agent_provider:
             state["agent"] = {
@@ -401,6 +402,7 @@ class ControlArbiter:
                     goal=text,
                     mode=event.get("mode", "suggest"),
                     max_steps=event.get("max_steps", 8),
+                    use_som=event.get("use_som", True),
                 )
             except ValueError:
                 raise ValueError("请检查目标、自主等级和 1 至 30 步的上限") from None

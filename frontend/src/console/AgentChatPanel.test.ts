@@ -22,6 +22,22 @@ it('空闲态显示当前模型、计费提示、四档自主等级及新目标�
   expect(html).not.toContain('停止 Agent')
 })
 
+it('默认打开视觉编号，按序显示微批回执与本地技能标签', async () => {
+  const { session, render } = await panel()
+  const steps = [{ tool: 'turn_camera_angle', ok: true, summary: '已转向', duration_ms: 56, mutated: true }]
+  session.messages = [
+    { id: 1, role: 'tool', kind: 'tool_result', timestamp: 1, text: '微批执行 1/2 步，已停止：转场', tool_name: 'run_action_batch',
+      tool_result: { ok: false, data: { steps }, summary: '转场', mutated: true } },
+    { id: 2, role: 'tool', kind: 'tool_result', timestamp: 2, text: '战斗结束', tool_name: 'run_auto_combat', tool_level: 'L2',
+      tool_result: { ok: true, data: {}, summary: '战斗结束', mutated: true } },
+  ]
+  const html = await render()
+  expect(html).toMatch(/type="checkbox"[^>]*checked[^>]*>视觉编号/)
+  for (const label of ['微批子步骤', 'turn_camera_angle', '已转向', '56 ms', '已停止：转场', 'L2 本地技能']) {
+    expect(html).toContain(label)
+  }
+})
+
 it('运行中仅当前待审批卡可用，模型文本和工具参数按纯文本渲染', async () => {
   const { session, render } = await panel()
   session.status.state = 'AGENT_WAITING_APPROVAL'

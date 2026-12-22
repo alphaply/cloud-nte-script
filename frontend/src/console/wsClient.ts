@@ -4,13 +4,18 @@ export type Region = [number, number, number, number]
 export type Shape = { box: Region; label?: string; score?: number; text?: string; code?: string; crosshair?: boolean }
 export const modes = { suggest: '建议', step: '单步', copilot: '协作', auto_play: '托管' }
 export type Mode = keyof typeof modes
+export type AgentLevel = 'L0'|'L1'|'L2'|'L3'
+export type BatchReceipt = { tool: string; ok: boolean; summary: string; duration_ms: number; mutated: boolean }
+export type ResultData = Record<string, unknown> & {
+  steps?: BatchReceipt[]; executed_count?: number; total_count?: number; stopped_reason?: string
+}
 export type AgentMessage = {
   id: number; timestamp: number; role: 'user'|'assistant'|'tool'|'system'; kind: string; text: string
-  tool_name?: string; tool_args?: Record<string, unknown>; duration_ms?: number; pending_approval?: boolean
-  tool_result?: { ok: boolean; summary: string; data: Record<string, unknown>; mutated: boolean }
+  tool_name?: string; tool_level?: AgentLevel; tool_args?: Record<string, unknown>; duration_ms?: number; pending_approval?: boolean
+  tool_result?: { ok: boolean; summary: string; data: ResultData; mutated: boolean }
 }
 export type AgentTool = {
-  name: string; level: string; description: string; risk: 'safe'|'moderate'|'confirm'; scenes: string[]
+  name: string; level: AgentLevel; description: string; risk: 'safe'|'moderate'|'confirm'; scenes: string[]
   mutated: boolean; count: number; duration_ms: number
 }
 export type Preset = { name: string; kind: 'openai'|'anthropic'|'gemini'; base_url: string; model: string }
@@ -24,7 +29,7 @@ interface Status {
   state: string; ready?: boolean; running?: boolean; active?: boolean; owner?: string; take_request?: string
   label?: string; message?: string; step?: number; paused_step?: number; recording?: boolean; demo?: boolean
   agent?: { id?: string; host: string; model: string; running: boolean }; agent_paused?: boolean; source?: Source
-  approval_id?: number; agent_mode?: Mode; agent_max_steps?: number
+  approval_id?: number; agent_mode?: Mode; agent_max_steps?: number; agent_use_som?: boolean | null
 }
 const base = new URL((import.meta.env.DEV && new URLSearchParams(location.hash.slice(1)).get('base')) || location.href)
 export const readonly = !base.pathname.startsWith('/c/')
@@ -63,11 +68,11 @@ export function request<T = boolean>(type: string, fields: Record<string, unknow
   })
 }
 
-export function sendGoal(text: string, mode: Mode, max_steps: number, resume = false) {
+export function sendGoal(text: string, mode: Mode, max_steps: number, resume = false, use_som = true) {
   text = text.trim()
   if (session.status.agent?.running) return request('agent_steer', { text })
   if (resume) return request('agent_resume', { text })
-  return request('agent_chat', { text, mode, max_steps })
+  return request('agent_chat', { text, mode, max_steps, use_som })
 }
 
 export function connect() {
