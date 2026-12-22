@@ -5,7 +5,7 @@ from __future__ import annotations
 import asyncio
 import math
 import time
-from functools import wraps
+from functools import cache, wraps
 from zipfile import BadZipFile
 
 import cv2
@@ -334,15 +334,7 @@ async def _wait_for_parked_map(game):
     return await game.frame(fresh=True)
 
 
-async def vehicle_map_fix(game):
-    """Read the north-up map with the vehicle stationary. Close only the verified map."""
-    phase = getattr(game, "gate_map_phase", None)
-    if phase:
-        reads = game.gate_map_reads
-        if phase == "driving":
-            await safe_abort(game, "overworld_v2_gate_map_limit", "南门行驶中禁止再次开图",
-                             state={"phase": phase, "map_reads": dict(reads)})
-        reads[phase] = reads.get(phase, 0) + 1
+async def _open_stopped_map(game):
     await game.press("m", settle=.5)
     first_frame = await game.frame(fresh=True)
     first = reference(first_frame)
@@ -357,17 +349,59 @@ async def vehicle_map_fix(game):
             first = reference(first_frame)
     if not map_zoom_controls(first):
         first_frame = await _wait_for_parked_map(game)
-        first = reference(first_frame)
     game.vehicle_map_opens = getattr(game, "vehicle_map_opens", 0) + 1
     game.vehicle_map_visible = True
+    return first_frame
+
+
+async def _recenter_stopped_map(game):
+    # Zooming sometimes keeps the last motorcycle at the center. Reopening
+    # once at the saved zoom centers on the stationary cruiser, without a
+    # long drag whose inertia varies with the frame rate.
+    await game.press("Escape", settle=.7)
+    game.vehicle_map_visible = False
+    for _ in range(4):
+        frame = await game.frame(fresh=True)
+        if not getattr(frame, "stale", False) and stopped_police_meter(reference(frame)):
+            game.ctx.log("放大后车位箭头在视野外，已核实零速，按当前缩放重新居中一次")
+            return await _open_stopped_map(game)
+        await asyncio.sleep(.2)
+    await safe_abort(game, "overworld_v2_vehicle_map_unknown", "地图关闭后未确认零速驾驶画面",
+                     evidence_label="overworld_v2_vehicle_map_return")
+
+
+async def vehicle_map_fix(game):
+    """Read the north-up map with the vehicle stationary. Close only the verified map."""
+    from cloud_nte.game.modules.overworld.overworld_patrol import direction_marker
+
+    phase = getattr(game, "gate_map_phase", None)
+    if phase:
+        reads = game.gate_map_reads
+        if phase == "driving":
+            await safe_abort(game, "overworld_v2_gate_map_limit", "南门行驶中禁止再次开图",
+                             state={"phase": phase, "map_reads": dict(reads)})
+        reads[phase] = reads.get(phase, 0) + 1
+    first_frame = await _open_stopped_map(game)
+    first = reference(first_frame)
     try:
         if phase in {"entry", "runup", "doorway", "alignment", "recovery", "final", "final_verify"}:
             return await _camp_map_view(game, first_frame)
-        registered = _world_map_vehicle_fix(first) if phase == "road" else centered_road_map_fix(first)
+        # Register the wide view only if the zoomed fix fails. The first
+        # frame remains available for the same fallback after zooming.
+        @cache
+        def initial_map_fix():
+            return _world_map_vehicle_fix(first) if phase == "road" else centered_road_map_fix(first)
+
         await game.tap(.05, .369, settle=.35)
         previous = None
-        for attempt in range(7):
+        recentered = False
+        remaining = 7
+        while remaining:
+            remaining -= 1
             frame = await game.frame(fresh=True)
+            if getattr(frame, "stale", False):
+                previous = None
+                continue
             pixels = reference(frame)
             sample = pixels[100:975:8,180:1730:8]
             stable = previous is not None and cv2.norm(sample, previous, cv2.NORM_L1) / sample.size < .65
@@ -380,9 +414,20 @@ async def vehicle_map_fix(game):
                 game.last_parked_world_map = time.monotonic(), fix[0], frame
                 game.ctx.log("放大地图视野已稳定，已重新读取车位和车头")
                 return fix[0], math.degrees(fix[1]) % 360
-            if registered is not None:
+            if recentered:
                 break
-            if phase == "road" and attempt >= 2:
+            # The edge indicator is not the vehicle. A wide map placed the
+            # same stopped car .034 off the zoomed position on the north road.
+            if (phase is None and map_zoom_controls(pixels)
+                    and (direction_marker(pixels, (960, 150)) or direction_marker(pixels, (960, 930)))):
+                centered = await _recenter_stopped_map(game)
+                previous = reference(centered)[100:975:8,180:1730:8].copy()
+                recentered = True
+                remaining = 7
+                continue
+            if initial_map_fix() is not None:
+                break
+            if phase == "road" and remaining <= 4:
                 # A saved, zoomed map can place both the road and camp beyond
                 # the viewport. Recover from the same opening at a wider scale.
                 await game.tap(.05, .53, settle=.55)
@@ -394,6 +439,7 @@ async def vehicle_map_fix(game):
                 break
             await game.drag((.47, .30), (.47, .42), settle=.35)
             previous = None
+        registered = None if recentered else initial_map_fix()
         if registered is not None:
             game.last_parked_world_map = time.monotonic(), registered[0], first_frame
             game.ctx.log("放大图未能配准，沿用本次停车时的全图定位")
@@ -402,7 +448,8 @@ async def vehicle_map_fix(game):
                          evidence_label="overworld_v2_vehicle_map_unknown")
     finally:
         try:
-            await game.press("Escape", settle=.40)
+            if game.vehicle_map_visible:
+                await game.press("Escape", settle=.40)
         finally:
             game.vehicle_map_visible = False
 

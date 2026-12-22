@@ -17,7 +17,7 @@ from cloud_nte.runtime.browser import TaskError
 
 from .departure import westbound_pickup
 from .parking import DOORSTEP, align_parking
-from .routes import angle_diff_deg, bearing_deg, distance, path_progress
+from .routes import SOUTH_APPROACH, angle_diff_deg, bearing_deg, distance, path_progress
 from .south_gate import _parking_hud_after_map
 from .speed_control import ImpactPause, control_lead, dashboard_kmh
 from .vehicle_control import (
@@ -39,20 +39,28 @@ from .vision import (
     police_driver_meter,
 )
 
-DOORSTEP_ROUTE = "south-gate-doorstep-west-9"
+DOORSTEP_ROUTE = "south-gate-doorstep-dirt-2"
 # The third drive turned from the yellow centre line here. Its approach leaves
 # a lane of turning room before the right shoulder, even from an angled pickup.
 ROAD_TURN = (.150, 1.646)
+# Start the right turn one minimap pixel earlier. The gap just east of
+# the chevron cleared the rail on both approaches. Hitting the sign head-on
+# left the cruiser pinned under a broken fence panel.
+FENCE_TURN_X = ROAD_TURN[0] + .005 + 1. / CAMP_MINIMAP_PIXELS_PER_UNIT
+FENCE_RETRIES = 2
 FENCE_SHOULDER = 8. / CAMP_MINIMAP_PIXELS_PER_UNIT
 FENCE_EDGE_Y = ROAD_TURN[1] - FENCE_SHOULDER
 # A loose panel can still ride up against the car 1.3 minimap pixels past the
-# shoulder. Allow one measured straight backoff (about two pixels) to clear it.
+# shoulder. Measure each straight backoff before committing to another approach.
 FENCE_CLEAR_Y = FENCE_EDGE_Y - 2. / CAMP_MINIMAP_PIXELS_PER_UNIT
-# The successful approaches passed north of the first tree, then east of the
-# second trunk at (.501, 1.087) before straightening on the gate's dirt road.
-# Pass west of the trunks seen at (.213, 1.358) and (.237, 1.317).
-SLOPE = ((.102, 1.466), (.173, 1.347), (.302, 1.217), (.355, 1.191), (.426, 1.143), (.461, 1.123),
-         (.485, 1.106), (.505, 1.092), (.519, 1.080), (.5237, 1.059), DOORSTEP.point)
+# Turn east below the trees, then pass between the last pine and the
+# tent rope. Join the south road west of the tower and follow its bend north.
+SLOPE = (
+    (.102, 1.496), (.132, 1.462), (.168, 1.456), (.192, 1.448),
+    (.230, 1.423), (.266, 1.409), (.302, 1.399), *SOUTH_APPROACH[2:4],
+    (.504, 1.300), (.539, 1.265), (.553, 1.210), (.546, 1.145),
+    (.531, 1.075), (.5237, 1.040), DOORSTEP.point,
+)
 MAP_UNITS_PER_KMH_SECOND = .00084
 # The arrow covers the gate icon on the final straight. At a .013 margin the
 # third drive's stopped world map still placed the car .0078 inside the target.
@@ -87,7 +95,7 @@ def _slope_aim(point):
     # projection reverses the correction by 180 degrees when crossing it.
     lane = path_progress(point, SLOPE)
     start = lane["closest"]
-    lead = .075 if point[0] < .45 else .030
+    lead = .052 if point[1] > 1.195 else .035
     for end in SLOPE[lane["segment_index"] + 1:]:
         length = distance(start, end)
         if lead < length:
@@ -118,20 +126,9 @@ def _northbound_aim(point):
 def _slope_speed_limit(stage, point, desired_speed, error):
     """Keep the gate approach below the rollover speed at its two bends."""
     if stage == "帐篷西侧向北":
-        return min(desired_speed, 32.)
+        return min(desired_speed, 24. if point[1] <= 1.54 else 32.)
     if stage == "上坡":
-        # The lower slope crosses a tree line at the same point where a
-        # small heading error can throw the car onto the shoulder. Keep this
-        # whole transition below the speed that allowed the second WebUI
-        # run to leave the recorded lane.
-        if point[0] < .30:
-            desired_speed = min(desired_speed, 34.)
-        elif .30 <= point[0] < .405 and 1.18 <= point[1] <= 1.25:
-            desired_speed = min(desired_speed, 30.)
-        elif point[0] >= .405:
-            desired_speed = min(desired_speed, 31.)
-        elif point[0] >= .34:
-            desired_speed = min(desired_speed, 38.)
+        desired_speed = min(desired_speed, 23. if point[0] < .26 else 32.)
     if stage in ("上坡", "门前") and abs(error) >= 45.:
         return min(desired_speed, 18.)
     return desired_speed
@@ -159,7 +156,7 @@ def _position_fix(pixels):
 
 
 def _course(stage, point, heading, advance=0.):
-    if stage == "公路直行" and point[0] <= ROAD_TURN[0] + .005 + advance:
+    if stage == "公路直行" and point[0] <= FENCE_TURN_X + advance:
         stage = "帐篷西端右转"
     if stage == "帐篷西端右转" and abs(angle_diff_deg(0., heading)) < 14.:
         stage = "帐篷西侧向北"
@@ -240,11 +237,15 @@ async def _back_from_fence(game, stage):
     if not _at_fence(stage, before, yaw):
         return None
     game.ctx.log("铁网口持续给油无位移，沿车身直退一次，停车核对路肩位置")
-    await ctl.hold("s", 1.)
+    # One second from rest moved only .0024 at the broken panel. Use
+    # the extra run-up only when there is room before the road center.
+    reverse_seconds = 1.6 if ROAD_TURN[1] - before[1] >= .024 else 1.
+    await ctl.hold("s", reverse_seconds)
     after, heading = await _fence_pose(game)
     game.gate_obstacle_recoveries.append({"obstacle": "fence", "before": before, "after": after,
                                          "heading_before": yaw, "heading_after": heading})
-    if after[1] - before[1] < .006 or abs(angle_diff_deg(0., heading)) > 20.:
+    if (after[1] - before[1] < .006 or after[1] > ROAD_TURN[1] + .015
+            or abs(after[0] - SLOPE[0][0]) > FENCE_SHOULDER or abs(angle_diff_deg(0., heading)) > 20.):
         return None
     return after, heading
 
@@ -291,6 +292,62 @@ async def _back_from_slope_tree(game):
         game.gate_map_phase = "driving"
 
 
+def _turn_seconds(error, speed):
+    # Allow the measured 1.6 s road turn and 1.7 s uphill bend, but don't
+    # hold a small correction through a second of delayed steering feedback.
+    return min(1.85, .42 + abs(error) / 55. + (.4 if speed < 20. else 0.))
+
+
+class _ApproachSteering:
+    """Bound one continuous turn independently of the next video sample."""
+
+    def __init__(self, ctl):
+        self.ctl = ctl
+        self.task = None
+        self.resume_at = 0.
+        self.limits = 0
+
+    async def _release(self, side, seconds):
+        expired = False
+        try:
+            async with asyncio.timeout(seconds):
+                await self.done.wait()
+        except TimeoutError:
+            expired = True
+            self.done.set()
+            self.limits += 1
+            self.resume_at = time.monotonic() + .45
+        if side in self.ctl.held:
+            await self.ctl.key_up(side)
+        if expired and "w" in self.ctl.held:
+            await self.ctl.key_up("w")
+
+    async def stop(self):
+        if self.task is not None:
+            self.done.set()
+            await self.task
+            self.task = None
+
+    async def apply(self, keys, error, speed, captured_at):
+        side = next(iter(keys & {"a", "d"}), None)
+        if self.task is not None and (side != self.side or self.done.is_set() or self.side not in self.ctl.held):
+            await self.stop()
+        if captured_at < self.resume_at:
+            # A late frame can still show the pre-turn heading. Coast until
+            # fresh feedback arrives, always allowing an immediate brake.
+            keys = keys - {"a", "d", "w"}
+            side = None
+        for key in sorted(self.ctl.held - keys):
+            await self.ctl.key_up(key)
+        for key in sorted(keys - self.ctl.held):
+            await self.ctl.key_down(key)
+            if key == side:
+                self.side = side
+                self.done = asyncio.Event()
+                self.task = asyncio.create_task(self._release(side, _turn_seconds(error, speed)))
+        return keys
+
+
 async def _drive_slope(game, launch):
     ctl = game.browser.input
     source = VideoTileSource(game, capture_key="__ntePoliceSlope")
@@ -305,14 +362,16 @@ async def _drive_slope(game, launch):
     period = .12
     stalled_power = 0.
     last_driver = started
-    recovered_obstacles = set()
+    recovery_counts = {}
     launch_retries = 0
     trace = game.gate_approach_fixes
+    steering = _ApproachSteering(ctl)
     try:
         deadline = started + 65.
         while time.monotonic() < deadline:
             sample, resumed = await driving_sample(game, source, previous, point)
             if resumed:
+                await steering.stop()
                 await _brake_to_rest(game, "Space")
                 point, heading = await _road_map_pose(game)
                 deadline += time.monotonic() - previous
@@ -364,6 +423,7 @@ async def _drive_slope(game, launch):
                 # Count the command held over the preceding frame, excluding ImpactPause.
                 stalled_power += dt
             if stalled_power > 3.2:
+                await steering.stop()
                 if (stage == "公路直行" and distance(point, launch["point"]) < .045
                         and launch_retries < 2 and westbound_pickup(point, heading)):
                     launch_retries += 1
@@ -384,11 +444,15 @@ async def _drive_slope(game, launch):
                     previous = last_driver = last_yaw = last_speed = time.monotonic()
                     continue
                 obstacle = "fence" if _at_fence(stage, point, heading) else _slope_obstacle(point)
-                if obstacle and obstacle not in recovered_obstacles:
-                    recovered_obstacles.add(obstacle)
+                attempts = recovery_counts.get(obstacle, 0)
+                if obstacle and attempts < (FENCE_RETRIES if obstacle == "fence" else 1):
+                    recovery_counts[obstacle] = attempts + 1
                     settled = (await _back_from_fence(game, stage) if obstacle == "fence"
                                else await _back_from_slope_tree(game))
                     if settled is not None:
+                        if obstacle == "fence":
+                            # Keep the driving budget separate from the two stationary map reads.
+                            deadline += min(12., time.monotonic() - now)
                         point, heading = settled
                         speed = 0.
                         stalled_power = 0.
@@ -413,7 +477,7 @@ async def _drive_slope(game, launch):
                 not turn_guard and abs(error) > 4.5 and now - last_yaw < .65
             ) else None
             coast = _past_fence(stage, point, heading) and impact.coasting(now, kmh, braking="Space" in ctl.held)
-            if turn_guard or speed >= desired_speed + 13.:
+            if turn_guard or speed >= desired_speed + (7. if stage == "上坡" else 13.):
                 # Brake on a straight wheel, including when the speed cap drops
                 # after a lateral deviation. Never hold throttle against the brake.
                 keys = {"Space"}
@@ -423,13 +487,12 @@ async def _drive_slope(game, launch):
                 keys = {steer} if steer else set()
                 if not coast and (speed < desired_speed or ("w" in ctl.held and speed < desired_speed + 3.)):
                     keys.add("w")
-            for key in sorted(ctl.held - keys):
-                await ctl.key_up(key)
-            for key in sorted(keys - ctl.held):
-                await ctl.key_down(key)
+            keys = await steering.apply(keys, error, speed, sample.captured_at)
             if now - last_log >= .8:
                 trace.append({"point": point, "heading": heading, "speed_kmh": kmh, "band": band, "stage": stage,
-                              "target_heading": aim, "keys": sorted(keys), "seconds": round(now - started, 2)})
+                              "target_heading": aim, "keys": sorted(keys), "seconds": round(now - started, 2),
+                              "steering_limits": steering.limits, "period": round(period, 3),
+                              "frame_age": round(now - sample.captured_at, 3)})
                 game.ctx.log(f"{stage}，车位 {point[0]:.3f},{point[1]:.3f}，车头 {heading:.0f}°，"
                              f"目标 {aim:.0f}°，仪表 {kmh if kmh is not None else band}")
                 last_log = now
@@ -440,8 +503,11 @@ async def _drive_slope(game, launch):
         exc.details.update(peak_speed_kmh=peak, drive_trace=trace.copy())
         raise
     finally:
-        await ctl.release()
-        await source.close()
+        try:
+            await steering.stop()
+        finally:
+            await ctl.release()
+            await source.close()
     return peak
 
 

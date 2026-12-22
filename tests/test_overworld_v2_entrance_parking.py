@@ -26,13 +26,60 @@ async def test_west_launch_steers_from_actual_pose_to_the_road_turn(monkeypatch,
     assert aim == pytest.approx(doorstep.bearing_deg(point, doorstep.ROAD_TURN) % 360.)
 
 
+async def test_near_and_far_pickups_do_not_replay_the_same_steering(monkeypatch):
+    from cloud_nte.game.modules.overworld_v2 import doorstep
+
+    game = SimpleNamespace(ctx=SimpleNamespace(log=lambda _: None))
+    pulse = AsyncMock()
+    monkeypatch.setattr(doorstep, "pulse_throttle", pulse)
+    near = await doorstep.launch_toward_west(game, ((.25654, 1.58017), 255.7))
+    far = await doorstep.launch_toward_west(game, ((.32135, 1.59472), 254.6))
+    assert near["target_heading"] == 241. and near["steer_key"] == "a"
+    assert .30 < near["steer_seconds"] < .35
+    assert 253. < far["target_heading"] < 254. and far["steer_key"] is None
+    assert far["steer_seconds"] == 0.
+    assert game.police_pickup_position == far["point"]
+
+
+@pytest.mark.parametrize("pose", [((.25, 1.58), 90.), ((.15, 1.59), 257.)])
+async def test_doorstep_does_not_launch_from_an_unverified_shoulder(monkeypatch, pose):
+    from cloud_nte.game.modules.overworld_v2 import doorstep
+
+    pulse = AsyncMock()
+    monkeypatch.setattr(doorstep, "pulse_throttle", pulse)
+    with pytest.raises(doorstep.TaskError) as err:
+        await doorstep.launch_toward_west(SimpleNamespace(), pose)
+    assert err.value.code == "overworld_v2_reference_spawn"
+    pulse.assert_not_awaited()
+
+
 def test_west_road_turn_accounts_for_frame_delay_at_cruising_speed():
     from cloud_nte.game.modules.overworld_v2 import doorstep
 
-    point = (.159, 1.638)
+    point = (.165, 1.638)
     lead = doorstep.control_lead(42., .20, .05, doorstep.MAP_UNITS_PER_KMH_SECOND)
+    assert doorstep._course("公路直行", (.159, 1.638), 243.)[0] == "帐篷西端右转"
     assert doorstep._course("公路直行", point, 243.)[0] == "公路直行"
     assert doorstep._course("公路直行", point, 243., lead) == ("帐篷西端右转", 0., 43.)
+
+
+@pytest.mark.parametrize("period, age", [(.13, .01), (.22, .06), (.32, .13), (.45, .20)])
+def test_road_turn_window_accounts_for_capture_delay_and_sample_phase(period, age):
+    from cloud_nte.game.modules.overworld_v2 import doorstep
+
+    # Replay a westbound approach with the input delay and sampling phase varied.
+    speed = 40.
+    distance_per_second = speed * doorstep.MAP_UNITS_PER_KMH_SECOND
+    lead = doorstep.control_lead(speed, period, age, doorstep.MAP_UNITS_PER_KMH_SECOND)
+    for phase in (0., .25, .5, .75):
+        x = .25 - phase * period * distance_per_second
+        while doorstep._course("公路直行", (x, 1.644), 260., lead)[0] == "公路直行":
+            x -= period * distance_per_second
+            assert x > .13
+        # Allow for motion since capture. At the longest period the lead
+        # cap and a full missed sample can cost just over two minimap pixels.
+        actual = x - age * distance_per_second
+        assert .144 < actual < .170
 
 
 def test_fence_impact_does_not_pause_throttle_before_reaching_the_trees():
@@ -74,7 +121,7 @@ def test_northbound_aim_does_not_swing_west_immediately_before_climbing():
         assert -5. < doorstep._northbound_aim((.1057, y)) < 0.
 
 
-def test_nas_slope_deviation_rejoins_ahead_on_either_side_of_the_lane():
+def test_nas_slope_deviation_rejoins_ahead_toward_the_eastbound_lane():
     from cloud_nte.game.modules.overworld_v2 import doorstep
 
     # Actual points on the first bend. A perpendicular correction previously
@@ -85,15 +132,16 @@ def test_nas_slope_deviation_rejoins_ahead_on_either_side_of_the_lane():
     ]
     courses = [doorstep._course("上坡", point, 0.) for point in positions]
     aims = [aim for _, aim, _ in courses]
-    assert all(0. < aim < 55. for aim in aims)
+    assert all(75. < aim < 120. for aim in aims)
     assert all(abs(b - a) < 20. for a, b in zip(aims, aims[1:]))
     assert courses[1][2] == courses[-1][2] == 18.
-    assert doorstep._slope_speed_limit("上坡", positions[0], 54., 5.) == 34.
+    assert doorstep._slope_speed_limit("上坡", positions[0], 54., 5.) == 23.
 
 
 @pytest.mark.parametrize(("stage", "point", "desired", "error", "expected"), [
-    ("上坡", (.352, 1.183), 54., 8., 30.),
-    ("上坡", (.439, 1.132), 43., 8., 31.),
+    ("上坡", (.192, 1.448), 54., 8., 23.),
+    ("上坡", (.352, 1.380), 54., 8., 32.),
+    ("上坡", (.550, 1.220), 43., 8., 32.),
     ("上坡", (.404, 1.179), 54., 70., 18.),
     ("门前", (.519, 1.066), 35., -52., 18.),
 ])
@@ -141,24 +189,46 @@ def test_lower_slope_off_lane_is_classified_before_the_car_reaches_the_trees():
     from cloud_nte.game.modules.overworld_v2 import doorstep
 
     assert doorstep._slope_obstacle((.3335237202804915, 1.220561891816048)) == "lower_slope_off_lane"
-    assert doorstep._slope_obstacle((.333, 1.210)) is None
+    assert doorstep._slope_obstacle((.333, 1.210)) == "lower_slope_off_lane"
+    assert doorstep._slope_obstacle((.333, 1.389)) is None
 
 
 def test_upper_hill_turns_north_before_the_tree_seen_in_round_16():
     from cloud_nte.game.modules.overworld_v2 import doorstep
 
-    _, aim, speed = doorstep._course("上坡", (.439, 1.132), 72.)
-    assert aim < 65. and speed == 43.
-    _, _, lower_speed = doorstep._course("上坡", (.352, 1.183), 65.)
+    _, aim, speed = doorstep._course("上坡", (.550, 1.220), 20.)
+    assert abs(aim) < 5. and speed == 43.
+    _, _, lower_speed = doorstep._course("上坡", (.352, 1.380), 65.)
     assert lower_speed == 54.
+    for old_line in ((.439, 1.132), (.352, 1.183)):
+        assert doorstep._course("上坡", old_line, 65.)[2] == 18.
+
+
+def test_doorstep_route_passes_between_the_tent_and_pine_then_avoids_the_woods():
+    from cloud_nte.game.modules.overworld_v2 import departure, doorstep, routes
+
+    path = doorstep.SLOPE
+    assert path[-1] == parking.DOORSTEP.point
+    # The rope stopped the first car. The second car struck the pine north of it.
+    for point in ((.228, 1.449), (.184, 1.430)):
+        assert routes.path_progress(point, path)["deviation"] > .017
+    for point in ((.202, 1.388), (.184, 1.353), (.237, 1.317), (.312, 1.215),
+                  (.280, 1.250), departure.TOWER_STOP, departure.TREE_STOP):
+        assert routes.path_progress(point, path)["deviation"] > .040
+    assert routes.path_progress((.352, 1.380), path)["deviation"] < .005
+    assert routes.path_progress((.449, 1.340), path)["deviation"] < .005
 
 
 @pytest.mark.parametrize(("start", "heading", "after", "attempt", "clear"), [
     ((.106, 1.626), 347., (.109, 1.637), True, True),
     ((.11824, 1.59059), 6., (.117, 1.602), True, True),
+    ((.09778, 1.61793), 0., (.09875, 1.62035), True, False),
+    ((.09778, 1.61793), 0., (.09875, 1.630), True, True),
     ((.11824, 1.59059), 34., None, False, False),
     ((.160, 1.59059), 6., None, False, False),
     ((.106, 1.626), 347., (.116, 1.626), True, False),
+    ((.106, 1.626), 347., (.116, 1.673), True, False),
+    ((.106, 1.626), 347., (.167, 1.636), True, False),
     ((.106, 1.626), 280., None, False, False),
     ((.106, 1.580), 355., None, False, False),
     (None, 355., None, False, False),
@@ -179,11 +249,45 @@ async def test_fence_stall_backs_into_road_only_from_verified_shoulder(monkeypat
     result = await doorstep._back_from_fence(game, "帐篷西侧向北")
     assert (result is not None) == clear
     if attempt:
-        ctl.hold.assert_awaited_once_with("s", 1.)
+        ctl.hold.assert_awaited_once_with("s", 1.6 if start[1] < 1.626 else 1.)
         assert game.gate_obstacle_recoveries[0]["after"] == after
     else:
         ctl.hold.assert_not_awaited()
     assert parked_map.await_count == int(start is None)
+
+
+async def test_fence_gives_up_after_two_measured_retries(monkeypatch):
+    from cloud_nte.game.modules.overworld_v2 import doorstep
+    from cloud_nte.runtime.browser import TaskError
+
+    ctl = AsyncMock(held={"w"})
+    game = SimpleNamespace(browser=SimpleNamespace(input=ctl), gate_approach_fixes=[], gate_obstacle_recoveries=[],
+                           ctx=SimpleNamespace(log=lambda _: None))
+    source = SimpleNamespace(set_extra_regions=lambda *a, **kw: None, close=AsyncMock())
+    now = 0.
+
+    async def stuck_sample(*_):
+        nonlocal now
+        now += .5
+        return SimpleNamespace(tile=lambda _: 0, captured_at=now), False
+
+    backoff = AsyncMock(return_value=((.102, 1.627), 0.))
+    monkeypatch.setattr(doorstep, "VideoTileSource", lambda *a, **kw: source)
+    monkeypatch.setattr(doorstep, "time", SimpleNamespace(monotonic=lambda: now))
+    monkeypatch.setattr(doorstep, "asyncio", SimpleNamespace(sleep=AsyncMock()))
+    monkeypatch.setattr(doorstep, "driving_sample", stuck_sample)
+    monkeypatch.setattr(doorstep, "arrow", lambda *a, **kw: 0.)
+    monkeypatch.setattr(doorstep, "cruiser_speed_band", lambda _: "zero")
+    monkeypatch.setattr(doorstep, "dashboard_kmh", lambda *_: 0)
+    monkeypatch.setattr(doorstep, "_position_fix", lambda _: (.102, 1.617))
+    monkeypatch.setattr(doorstep, "_back_from_fence", backoff)
+
+    with pytest.raises(TaskError) as error:
+        await doorstep._drive_slope(game, {"point": (.102, 1.617), "heading": 0.})
+    assert error.value.code == "overworld_v2_road_stalled"
+    assert backoff.await_args_list == [call(game, "帐篷西侧向北")] * 2
+    ctl.release.assert_awaited_once()
+    source.close.assert_awaited_once()
 
 
 async def test_fence_badge_hides_flag_on_both_stopped_views(monkeypatch):
@@ -210,11 +314,11 @@ async def test_fence_badge_hides_flag_on_both_stopped_views(monkeypatch):
 def test_gate_bend_leaves_room_on_both_sides_of_the_successful_line():
     from cloud_nte.game.modules.overworld_v2 import doorstep
 
-    _, inside_aim, _ = doorstep._course("门前", (.475, 1.106), 34.)
-    _, outside_aim, _ = doorstep._course("门前", (.484, 1.123), 74.)
+    _, inside_aim, _ = doorstep._course("上坡", (.531, 1.180), 5.)
+    _, outside_aim, _ = doorstep._course("上坡", (.562, 1.180), 355.)
     _, straight_aim, _ = doorstep._course("门前", (.519, 1.066), 17.)
-    assert 60. < inside_aim < 82.
-    assert 20. < outside_aim < 44.
+    assert 15. < inside_aim < 30.
+    assert -30. < outside_aim < -15.
     assert abs(straight_aim) < 14.
 
 
@@ -344,3 +448,70 @@ async def test_entrance_correction_brakes_and_uses_a_new_map_for_the_final_pose(
     assert trace[0]["gear"] == "s"
     assert game.last_parked_world_map[2] == "fresh-map-frame"
     assert game.gate_map_phase == "driving"
+
+
+class _SteeringKeys:
+    def __init__(self):
+        self.held = set()
+        self.events = []
+
+    async def key_down(self, key):
+        assert key not in self.held
+        assert not (key == "Space" and self.held & {"a", "w", "d"})
+        self.events.append(("down", key))
+        self.held.add(key)
+
+    async def key_up(self, key):
+        self.events.append(("up", key))
+        self.held.remove(key)
+
+
+async def test_delayed_video_cannot_extend_a_turn_or_immediately_restart_it(monkeypatch):
+    from cloud_nte.game.modules.overworld_v2 import doorstep
+
+    ctl = _SteeringKeys()
+    steering = doorstep._ApproachSteering(ctl)
+    monkeypatch.setattr(doorstep, "_turn_seconds", lambda error, speed: .01)
+    await steering.apply({"w", "d"}, 94., 38., 1.)
+    job = steering.task
+    await steering.apply({"w", "d"}, 80., 40., 1.)
+    assert steering.task is job
+    await job  # no further frames arrive before the time limit
+    assert not ctl.held
+    await steering.apply({"w", "d"}, 57., 25., 1.)
+    assert not ctl.held
+    assert steering.limits == 1
+    steering.resume_at = 0.
+    await steering.apply({"w", "a"}, -24., 18., 1.)
+    assert ctl.held == {"w", "a"}
+    await steering.stop()
+    assert ctl.held == {"w"}
+    assert steering.task is None
+
+
+async def test_fresh_correction_or_braking_cancels_old_turn_before_new_input():
+    from cloud_nte.game.modules.overworld_v2 import doorstep
+
+    ctl = _SteeringKeys()
+    steering = doorstep._ApproachSteering(ctl)
+    await steering.apply({"d", "w"}, 84., 37., 1.)
+    first = steering.task
+    await steering.apply({"a", "w"}, -13., 28., 1.)
+    assert first.done() and ctl.held == {"w", "a"}
+    await steering.apply({"Space"}, -77., 37., 1.)
+    assert ctl.held == {"Space"}
+    assert ctl.events.count(("up", "d")) == ctl.events.count(("up", "a")) == 1
+    assert steering.task is None
+    assert not steering.limits
+
+
+def test_turn_budget_preserves_recorded_bends_but_caps_delayed_steering():
+    from cloud_nte.game.modules.overworld_v2.doorstep import _turn_seconds
+
+    # Observed road turn 1.63s, uphill bend 1.73s. A delayed cloud session
+    # kept the previous correction for 4.23s and steered back over the line.
+    assert 1.63 < _turn_seconds(114., 42.) < 2.
+    assert 1.73 < _turn_seconds(61., 14.) < 2.
+    assert _turn_seconds(-18., 42.) < .8
+    assert _turn_seconds(18., 9.) > _turn_seconds(18., 42.)
+    assert _turn_seconds(165., 10.) < 2.

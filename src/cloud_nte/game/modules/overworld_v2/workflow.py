@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import math
 import time
 from collections import deque
 from copy import deepcopy
@@ -16,7 +17,7 @@ import numpy as np
 
 from cloud_nte.game.combat.combat_capture import TILES
 from cloud_nte.game.combat.combat_hud import red_health_bar
-from cloud_nte.game.common.account_guard import stop_if_account_in_use
+from cloud_nte.game.common.account_guard import NOTICE_REGION, stop_if_account_in_use
 from cloud_nte.game.common.exit_dialog import exit_controls
 from cloud_nte.game.common.minimap import WANTED_CORNER
 from cloud_nte.game.common.party import (
@@ -129,6 +130,7 @@ from .vehicle_control import (
     vehicle_map_fix,
 )
 
+POLICE_FULL_ROUND_GOAL_SECONDS = 15 * 60
 POLICE_ROUND_TARGET_SECONDS = 20 * 60
 POLICE_ACCEPTANCE_LIMIT_SECONDS = 30 * 60
 POLICE_NO_CAR_SECONDS = 60.
@@ -486,19 +488,91 @@ async def stage_flag_and_camp(game) -> dict:
     return {"parking": "废弃演训场公路停车点", "evidence": parking}
 
 
+def _dial_point(hour, *, noon=False):
+    x, y = clock_target_point(hour, center=(.50, .47), rx=.125, ry=.125 * 16 / 9)
+    # The dial center falls between pixels. Select the first pixel of noon.
+    return (x + 1 / 1920 if noon else x), y
+
+
+async def _drag_clock_to_noon(game, current_hour):
+    """Sweep a long clockwise interval once, keeping the pointer on the rim."""
+    await game.checkpoint()
+    page = game.browser.page
+    bounds = await page.locator("#gameVideo video").bounding_box()
+    if not bounds:
+        raise TaskError("no_video", "调时前未找到游戏画面")
+    hours = (12. - current_hour) % 24.
+    steps = math.ceil(hours * 2)
+    mouse = page.mouse
+
+    async def move(hour, *, noon=False):
+        x, y = _dial_point(hour, noon=noon)
+        position = bounds["x"] + x * bounds["width"], bounds["y"] + y * bounds["height"]
+        await mouse.move(*position)
+        game._mouse_point = position
+
+    await move(current_hour)
+    await mouse.down()
+    try:
+        for i in range(1, steps + 1):
+            await move(current_hour + hours * i / steps, noon=i == steps)
+            await asyncio.sleep(.035)
+        await asyncio.sleep(.25)
+    finally:
+        await mouse.up()
+        game.current = None
+    await asyncio.sleep(.25)
+
+
+async def _open_camp_clock(game, app):
+    # The stream can show the icon hover even when it lost the click.
+    # Retry only the app launch, never a time or weather confirmation.
+    before = getattr(game.current, "video_frames", None)
+    await game.tap(app.x, app.y - .06, settle=.9)
+    try:
+        await game.wait_text("时间系统", TIME_TITLE_ROI, contains=True, timeout=8)
+    except TaskError as error:
+        if error.code != "game_page_not_recognized":
+            raise
+        frame = await game.frame(fresh=True)
+        if frame.stale or (before is not None and (frame.video_frames is None or frame.video_frames <= before)):
+            raise
+        await stop_if_account_in_use(game, await game.texts(NOTICE_REGION))
+        menu = await game.texts(PHONE_MENU_ROI)
+        clocks = [h for h in menu if h.score >= .85 and normalized_text(h.text) == "时间系统"]
+        if (len(clocks) != 1 or math.hypot(clocks[0].x - app.x, clocks[0].y - app.y) > .015
+                or not any(h.score >= .9 and normalized_text(h.text) == "环期赏令" for h in menu)):
+            raise
+        await _log(game, "新画面仍停留在手机菜单，重新打开一次时间系统")
+        await game.tap(clocks[0].x, clocks[0].y - .06, settle=.9)
+        await game.wait_text("时间系统", TIME_TITLE_ROI, contains=True, timeout=8)
+
+
 async def stage_set_camp_time(game, *, target_hour: int = 10, weather: str | None = None, daylight=False) -> dict:
     """Stage 3: open phone `时间系统`, drag clock clockwise to `target_hour`:00, optional weather, confirm."""
     if daylight:
         target_hour = 12
         weather = "晴"
     await _log(game, f"v2 时间同步：打开手机时间系统，调整至 {target_hour:02d}:00" + (f"（{weather}）" if weather else ""))
-    if not await game.find("时间系统", TIME_TITLE_ROI, contains=True, fresh=True):
-        clock_app = await game.find("时间系统", PHONE_MENU_ROI, contains=True, fresh=False)
+    # A normal daylight run just returned from a verified destination map.
+    # Recheck the field HUD before opening the phone, then confirm the app.
+    field = getattr(game, "current", None)
+    from_field = False
+    if daylight and field is not None and not field.stale and field_hud(reference(field)):
+        fresh = await game.frame(fresh=True)
+        from_field = not fresh.stale and field_hud(reference(fresh))
+    if from_field or not await game.find("时间系统", TIME_TITLE_ROI, contains=True, fresh=True):
+        clock_app = None
+        if from_field:
+            await game.press("Escape", settle=.5)
+            # The standard phone layout puts the clock in the rightmost column.
+            clock_app = await game.find("时间系统", (.865, .56, .12, .14), fresh=True)
+        if not clock_app:
+            clock_app = await game.find("时间系统", PHONE_MENU_ROI, contains=True, fresh=False)
         if not clock_app:
             await game.phone()
             clock_app = await game.wait_text("时间系统", PHONE_MENU_ROI, contains=True, timeout=8)
-        await game.tap(clock_app.x, clock_app.y - .06, settle=.9)
-        await game.wait_text("时间系统", TIME_TITLE_ROI, contains=True, timeout=8)
+        await _open_camp_clock(game, clock_app)
 
     if weather:
         weather_hit = await game.find(weather, (0.15, 0.82, 0.56, 0.14), contains=True, fresh=True)
@@ -506,10 +580,6 @@ async def stage_set_camp_time(game, *, target_hour: int = 10, weather: str | Non
             weather_hit = await game.wait_text(weather, (0.15, 0.82, 0.56, 0.14), contains=True, timeout=6)
         if weather_hit is not None:
             await game.tap(weather_hit.x, weather_hit.y, settle=0.45)
-
-    dial_center = (0.50, 0.47)
-    dial_rx = 0.125
-    dial_ry = dial_rx * 16.0 / 9.0
 
     def _within_target(obs: tuple[int, int] | None) -> bool:
         if obs is None:
@@ -522,6 +592,12 @@ async def stage_set_camp_time(game, *, target_hour: int = 10, weather: str | Non
         return min(diff, 1440 - diff) <= 30
 
     observed_time = parse_time_display(await game.texts(TIME_DIAL_OCR_ROI, fresh=True))
+    if daylight and observed_time is not None and not getattr(game.current, "stale", False):
+        current_hour = observed_time[0] + observed_time[1] / 60.
+        if (target_hour - current_hour) % 24. > 5.:
+            await _drag_clock_to_noon(game, current_hour)
+            # A missed grab or inaccurate dial still uses the short corrections below.
+            observed_time = parse_time_display(await game.texts(TIME_DIAL_OCR_ROI, fresh=True))
     for _ in range(10):
         if _within_target(observed_time):
             break
@@ -529,16 +605,11 @@ async def stage_set_camp_time(game, *, target_hour: int = 10, weather: str | Non
             current_hour = observed_time[0] + observed_time[1] / 60.0
             cw_hours = (target_hour - current_hour) % 24.0
             step_hours = min(5.0, cw_hours)
-            start_pt = clock_target_point(current_hour, center=dial_center, rx=dial_rx, ry=dial_ry)
-            end_pt = clock_target_point(
-                (current_hour + step_hours) % 24.0, center=dial_center, rx=dial_rx, ry=dial_ry
-            )
-            if daylight and step_hours == cw_hours:
-                # The dial center falls between pixels. Select the first pixel of noon.
-                end_pt = (end_pt[0] + 1 / 1920, end_pt[1])
+            start_pt = _dial_point(current_hour)
+            end_pt = _dial_point((current_hour + step_hours) % 24., noon=daylight and step_hours == cw_hours)
             await game.drag(start_pt, end_pt, settle=.25)
         else:
-            target_pt = clock_target_point(target_hour, center=dial_center, rx=dial_rx, ry=dial_ry)
+            target_pt = _dial_point(target_hour)
             await game.tap(target_pt[0], target_pt[1], settle=.25)
         time_hits = await game.texts(TIME_DIAL_OCR_ROI, fresh=True)
         observed_time = parse_time_display(time_hits)
@@ -2297,7 +2368,11 @@ async def stage_drive_to_gate_and_patrol(
 class _TutorialExit:
     """Observe one confirmed 前往 through the trial, its exit dialog and the return to the world."""
 
-    intro_clicked: bool | None = None  # None until the optional character guide is seen.
+    intro_seen: bool = False
+    intro_title: str | None = None
+    intro_captured_at: float | None = None
+    intro_video_frame: int | None = None
+    intro_retried: bool = False
     solo_hud_frames: int = 0
     solo_hud_video_frame: int | None = None
     solo_hud_captured_at: float | None = None
@@ -2307,9 +2382,9 @@ class _TutorialExit:
     def timeout_reason(self):
         if self.requested:
             return "未确认角色教学的退出弹窗"
-        if self.intro_clicked is None:
+        if not self.intro_seen:
             return "已点击前往，未确认进入角色教学"
-        if self.intro_clicked:
+        if self.intro_title:
             return "已点击角色教学说明卡的「确定」，未确认进入单人教学画面"
         return "角色教学说明卡未识别到唯一的「确定」按钮"
 
@@ -2326,6 +2401,8 @@ class _TutorialExit:
                 f"police_tutorial_{time.time_ns()}", frame=frame, required=True)
             raise
 
+        if getattr(frame, "stale", False):
+            return True
         recognized, button = exit_controls(hits)
         if self.confirmed:
             return recognized
@@ -2336,15 +2413,34 @@ class _TutorialExit:
                 await game.tap(button.x, button.y, settle=.6)
                 self.confirmed = True
         elif not self.requested:
-            if any(h.score >= .8 and .20 < h.x < .50 and .58 < h.y < .72
-                   and "角色教学" in normalized_text(h.text) for h in hits):
-                if not self.intro_clicked:
-                    buttons = [h for h in hits if h.score >= .8 and .72 < h.x < .90 and .66 < h.y < .81
-                               and normalized_text(h.text) == "确定"]
-                    self.intro_clicked = len(buttons) == 1
-                    if self.intro_clicked:
-                        await _log(game, "已识别角色教学说明卡，点击右下角「确定」")
-                        await game.tap(buttons[0].x, buttons[0].y, settle=.6)
+            titles = [normalized_text(h.text) for h in hits if h.score >= .8 and .20 < h.x < .50
+                      and .58 < h.y < .72 and "角色教学" in normalized_text(h.text)]
+            if titles:
+                self.intro_seen = True
+                self.solo_hud_frames = 0
+                buttons = [h for h in hits if h.score >= .8 and .72 < h.x < .90 and .66 < h.y < .81
+                           and normalized_text(h.text) == "确定"]
+                if len(titles) != 1 or len(buttons) != 1:
+                    return True
+                captured = getattr(frame, "captured_at", None)
+                video = getattr(frame, "video_frames", None)
+                if self.intro_title is not None:
+                    # The card can appear before it accepts input. Retry only
+                    # this guide, once, on a later frame with the same title.
+                    if (self.intro_retried or self.intro_title != titles[0]
+                            or captured is None or self.intro_captured_at is None
+                            or captured - self.intro_captured_at < 4.
+                            or (self.intro_video_frame is not None
+                                and (video is None or video <= self.intro_video_frame))):
+                        return True
+                    self.intro_retried = True
+                    await _log(game, "新画面仍为同一角色教学说明卡，补点一次「确定」")
+                else:
+                    self.intro_title = titles[0]
+                    self.intro_captured_at = captured
+                    self.intro_video_frame = video
+                    await _log(game, "已识别角色教学说明卡，点击右下角「确定」")
+                await game.tap(buttons[0].x, buttons[0].y, settle=.6)
                 return True
             # Slot 1 also lights up on the guide list. Only the loaded trial has live, solo HP.
             party = read_party_vitality(frame.pixels)
@@ -2408,9 +2504,12 @@ async def stage_clear_wanted_via_tutorial(game, *, from_driver=False, from_wante
     else:
         await game.click_text("角色教学", F1_TUTORIAL_TAB_ROI, contains=True, timeout=6, settle=0.6)
 
-    # Click first `前往` button in character tutorial list.
-    list_hits = await game.texts(F1_TUTORIAL_LIST_ROI, fresh=True)
-    go_button = detect_tutorial_screen(list_hits)["go_button"]
+    # Confirm the first row before scanning all cards on a different layout.
+    first_row = await game.texts((.745, .205, .18, .125), fresh=True)
+    go_button = detect_tutorial_screen(first_row)["go_button"]
+    if go_button is None:
+        list_hits = await game.texts(F1_TUTORIAL_LIST_ROI, fresh=True)
+        go_button = detect_tutorial_screen(list_hits)["go_button"]
     if go_button is not None:
         await game.tap(go_button.x, go_button.y, settle=1.5)
     else:
@@ -2468,11 +2567,12 @@ async def _wanted_driver(game):
     return bool(await game.find("通缉状态", WANTED_BANNER_ROI, contains=True, fresh=True))
 
 
-async def _wanted_after_drive_failure(game, details):
+async def _wanted_after_drive_failure(game, error):
     if await _wanted_driver(game):
         return True
     # The stopped map can still be fading when the failure screenshot is saved.
-    if details.get("map_pose") and details.get("map_evidence"):
+    if (error.code in {"overworld_v2_vehicle_map_unknown", "overworld_v2_camp_map_unknown"}
+            or (error.details.get("map_pose") and error.details.get("map_evidence"))):
         await asyncio.sleep(.5)
         return await _wanted_driver(game)
     return False
@@ -2606,6 +2706,7 @@ async def run(game, config) -> StepResult:
             current["telemetry"]["tutorial"] = tutorial_info
             round_elapsed = time.monotonic() - started
             current["telemetry"]["round_seconds"] = round(round_elapsed, 1)
+            current["telemetry"]["round_within_fifteen_minutes"] = round_elapsed <= POLICE_FULL_ROUND_GOAL_SECONDS
             current["telemetry"]["round_within_twenty_minutes"] = round_elapsed <= POLICE_ROUND_TARGET_SECONDS
             current["telemetry"]["vehicle_world_map_opens"] = getattr(game, "vehicle_map_opens", 0) - vehicle_maps_at_start
             await journal.commit()
@@ -2637,7 +2738,7 @@ async def run(game, config) -> StepResult:
                 and not any(key in exc.details for key in ("recovery", "recovery_error", "recovery_attempted"))):
             await game.browser.input.release()
             try:
-                if await _wanted_after_drive_failure(game, exc.details):
+                if await _wanted_after_drive_failure(game, exc):
                     if exc.code == "overworld_v2_route_blocked" and all(
                         exc.details.get(key) is not None for key in ("leg_name", "leg_index", "waypoint_index")
                     ):
@@ -2748,6 +2849,7 @@ async def acceptance_round(game, cmd):
         result["vehicle_world_map_opens"] = getattr(game, "vehicle_map_opens", 0) - vehicle_maps_at_start
         if (stage == "complete" and result.get("patrol_route", {}).get("within_twenty_minutes") is not None
                 and result["tutorial"].get("wanted_cleared")):
+            result["round_within_fifteen_minutes"] = elapsed <= POLICE_FULL_ROUND_GOAL_SECONDS
             result["round_within_twenty_minutes"] = elapsed <= POLICE_ROUND_TARGET_SECONDS
             phone_elapsed = time.monotonic() - phone_at
             result["phone_to_zero_star_seconds"] = round(phone_elapsed, 1)
@@ -3000,7 +3102,7 @@ async def acceptance_round(game, cmd):
                       and stopped_police_meter(reference(await game.frame(fresh=True)))):
                     result["retained_patrol_scene"] = True
                     await _log(game, "巡场已停车，保留驾驶现场供同一会话接续")
-                elif exc.code != "no_video" and await _wanted_after_drive_failure(game, exc.details):
+                elif exc.code != "no_video" and await _wanted_after_drive_failure(game, exc):
                     result["recovery"] = await stage_clear_wanted_via_tutorial(game, from_driver=True)
                 elif exc.code != "no_video" and await detention_entry(game):
                     result["detention"] = {"released": False}
@@ -3309,6 +3411,9 @@ async def survey(game, command: dict | None) -> dict:
                     "patrol_within_twenty_minutes_count": sum(
                         bool(r.get("patrol_route", {}).get("within_twenty_minutes"))
                         and bool(r.get("tutorial", {}).get("wanted_cleared")) for r in results
+                    ),
+                    "full_round_within_fifteen_minutes_count": sum(
+                        result.get("round_within_fifteen_minutes") is True for result in results
                     ),
                     "full_round_within_twenty_minutes_count": sum(
                         result.get("round_within_twenty_minutes") is True for result in results

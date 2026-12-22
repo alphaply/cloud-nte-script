@@ -3626,6 +3626,30 @@ _TUTORIAL_INTRO = TextHit("角色教学·", .95, .346, .650, .1, .03)
 _INTRO_OK = TextHit("确定", .99, .833, .738, .04, .03)
 
 
+async def test_tutorial_retries_only_a_fresh_matching_intro_once():
+    card = [_TUTORIAL_INTRO, _INTRO_OK]
+    shifted = [TextHit("角色教学·其他", .98, .346, .65, .1, .03), _INTRO_OK]
+    game = _make_fake_game()
+    dialog = workflow._TutorialExit()
+    for captured, seq, stale, scene, expected in [
+        (1., 10, True, card, 0),
+        (2., 14, False, card, 1),
+        (3., 20, False, card, 1),
+        (7., 14, False, card, 1),
+        (8., 29, True, card, 1),
+        (9., 32, False, card + [_INTRO_OK], 1),
+        (10., 36, False, shifted, 1),
+        (11., 42, False, card, 2),
+        (20., 84, False, card, 2),
+    ]:
+        game.frame.return_value = SimpleNamespace(pixels=None, captured_at=captured, video_frames=seq, stale=stale)
+        game.texts.return_value = scene
+        assert await dialog.observe(game)
+        assert game.tap.await_count == expected
+    assert [c.args for c in game.tap.await_args_list] == [(.833, .738)] * 2
+    game.press.assert_not_awaited()
+
+
 async def test_tutorial_closes_optional_intro_once_before_escape(monkeypatch):
     monkeypatch.setattr(workflow.asyncio, "sleep", AsyncMock())
     card = [_TUTORIAL_INTRO, _INTRO_OK]
@@ -3824,11 +3848,14 @@ async def test_stale_driver_frame_cannot_authorize_tutorial(monkeypatch):
 
 
 @pytest.mark.parametrize("wanted", [True, False])
-async def test_patrol_cleanup_rechecks_the_driver_after_closing_a_failed_stop_map(monkeypatch, wanted):
+@pytest.mark.parametrize("unknown", [True, False])
+async def test_patrol_cleanup_rechecks_the_driver_after_closing_a_failed_stop_map(monkeypatch, wanted, unknown):
     game = _make_fake_game()
     config = SimpleNamespace(timezone="Asia/Shanghai", refresh_hour=5, overworld_v2=SimpleNamespace())
     failure = TaskError("overworld_v2_reverse_off_lane", "西北倒车未到示范的支路停点", details={
         "map_pose": {"position": (.43953, .35356)}, "map_evidence": "parked.png"})
+    if unknown:
+        failure = TaskError("overworld_v2_vehicle_map_unknown", "未确认车位", details={"evidence": "unknown.png"})
     monkeypatch.setattr(workflow, "pickup_with_retries", AsyncMock(return_value={"boarding": {"boarded": True}}))
     monkeypatch.setattr(workflow, "stage_drive_to_gate_and_patrol", AsyncMock(side_effect=failure))
     driver = AsyncMock(side_effect=[False, wanted])
@@ -4351,6 +4378,7 @@ async def test_acceptance_preserves_boarding_proof_and_resets_streak_on_failure(
     first = await workflow.acceptance_round(game, {"clear_wanted":True})
     trial.assert_awaited_once_with(game, from_driver=True)
     assert first["zero_star_evidence"] and first["tutorial"]["stars"] == 0
+    assert "round_within_fifteen_minutes" not in first
     assert "round_within_twenty_minutes" not in first
     assert first["consecutive"] == 1 and first["evidence"] == "driver.png"
     workflow.stage_board_police_car.side_effect = TaskError("door_lost", "没找到车门")
@@ -4450,8 +4478,8 @@ async def test_acceptance_preserves_boarding_proof_and_resets_streak_on_failure(
 
     async def patrol(*_args, **_kwargs):
         nonlocal now
-        now += 1050.
-        return {"legs_completed": 13, "within_twenty_minutes": True, "patrol_seconds": 1050.}
+        now += patrol_time
+        return {"legs_completed": 13, "within_twenty_minutes": True, "patrol_seconds": patrol_time}
 
     park.side_effect = None
     monkeypatch.setattr(workflow, "time", SimpleNamespace(monotonic=lambda: now, time=workflow.time.time,
@@ -4459,8 +4487,14 @@ async def test_acceptance_preserves_boarding_proof_and_resets_streak_on_failure(
     monkeypatch.setattr(workflow, "stage_prepare", prepare)
     monkeypatch.setattr(workflow, "stage_drive_to_gate_and_patrol", patrol)
     monkeypatch.setattr(workflow, "stage_clear_wanted_via_tutorial", trial)
+    for patrol_time, within_goal in ((660., True), (660.01, False)):
+        full = await workflow.acceptance_round(game, {"patrol": True})
+        assert full["round_within_fifteen_minutes"] is within_goal
+        assert full["round_within_twenty_minutes"] is True
+    patrol_time = 1050.
     full = await workflow.acceptance_round(game, {"patrol": True})
     assert full["round_seconds"] == 1290.
+    assert full["round_within_fifteen_minutes"] is False
     assert full["round_within_twenty_minutes"] is False
     assert full["phone_to_zero_star_seconds"] == 1050.
     assert full["phone_to_zero_star_within_thirty_minutes"] is True
@@ -6437,3 +6471,175 @@ async def test_visible_cruiser_after_scan_continues_without_background_motion(mo
     assert await workflow._scan_road_sector(game, _blank_frame(), -1) is game.frame.return_value
     assert game.police_car_after_scan.center == (.3711, .5745)
     game.browser.input.release.assert_not_awaited()
+
+
+@pytest.mark.parametrize("result", ["fixed", "still_clipped", "no_meter", "stale"])
+async def test_patrol_reopens_clipped_map_only_after_a_fresh_zero_meter(monkeypatch, result):
+    from cloud_nte.game.modules.overworld import overworld_patrol
+
+    game = _make_fake_game()
+    wide = game.current
+    clipped = SimpleNamespace(pixels=np.full_like(wide.pixels, 17))
+    meter = SimpleNamespace(pixels=np.full_like(wide.pixels, 23), stale=result == "stale")
+    parked = SimpleNamespace(pixels=np.full_like(wide.pixels, 38))
+    reopened = parked if result == "fixed" else clipped
+    confirmed = result in ("fixed", "still_clipped")
+    game.frame.side_effect = [wide, clipped, clipped] + ([meter, reopened, reopened] if confirmed else [meter] * 4)
+    monkeypatch.setattr(vehicle_control.asyncio, "sleep", AsyncMock())
+    monkeypatch.setattr(vehicle_control, "map_zoom_controls", lambda pixels: pixels is not meter.pixels)
+    monkeypatch.setattr(vehicle_control, "stopped_police_meter",
+                        lambda pixels: pixels is meter.pixels and result != "no_meter")
+    # The stationary field test yielded this plausible but biased wide-map fix.
+    fallback = Mock(return_value=((.502, .216), 0.))
+    monkeypatch.setattr(vehicle_control, "centered_road_map_fix", fallback)
+    monkeypatch.setattr(overworld_patrol, "direction_marker",
+                        lambda pixels, center: pixels is clipped.pixels and center == (960, 150))
+    monkeypatch.setattr(vehicle_control, "_world_map_vehicle_fix",
+                        lambda pixels: ((.542, .181), math.radians(242.)) if pixels is parked.pixels else None)
+    if result == "fixed":
+        fix = await vehicle_control.vehicle_map_fix(game)
+        assert fix[0] == (.542, .181) and fix[1] == pytest.approx(242.)
+        assert game.last_parked_world_map[2] is parked
+    else:
+        with pytest.raises(TaskError) as error:
+            await vehicle_control.vehicle_map_fix(game)
+        assert error.value.code == "overworld_v2_vehicle_map_unknown"
+    fallback.assert_not_called()
+    game.drag.assert_not_awaited()
+    assert [c.args[0] for c in game.press.await_args_list] == ["m", "Escape"] * (2 if confirmed else 1)
+    assert game.vehicle_map_opens == (2 if confirmed else 1) and not game.vehicle_map_visible
+
+
+@pytest.mark.parametrize("zoomed_ok", [True, False])
+async def test_patrol_defers_wide_registration_until_zoom_fails(monkeypatch, zoomed_ok):
+    game = _make_fake_game()
+    wide = game.current
+    zoom = SimpleNamespace(pixels=_blank_frame())
+    game.frame.side_effect = [wide, zoom, zoom]
+    monkeypatch.setattr(vehicle_control.asyncio, "sleep", AsyncMock())
+    monkeypatch.setattr(vehicle_control, "map_zoom_controls", lambda _: True)
+    fallback = Mock(return_value=((.3, .6), math.pi / 2))
+    monkeypatch.setattr(vehicle_control, "centered_road_map_fix", fallback)
+    zoom_fix = Mock(return_value=((.305, .61), 0.) if zoomed_ok else None)
+    monkeypatch.setattr(vehicle_control, "_world_map_vehicle_fix", zoom_fix)
+
+    fix = await vehicle_control.vehicle_map_fix(game)
+    assert fix == (((.305, .61), 0.) if zoomed_ok else ((.3, .6), 90.))
+    zoom_fix.assert_called_once_with(zoom.pixels)
+    if zoomed_ok:
+        fallback.assert_not_called()
+    else:
+        fallback.assert_called_once_with(wide.pixels)
+    assert game.last_parked_world_map[2] is (zoom if zoomed_ok else wide)
+    assert game.vehicle_map_opens == 1 and game.vehicle_map_visible is False
+
+
+@pytest.mark.parametrize("condition", ["phone", "stale", "same_frame", "changed", "ambiguous", "account", "no_video"])
+async def test_clock_retries_only_an_unchanged_phone_after_a_lost_click(condition):
+    game = _make_fake_game()
+    app = TextHit("时间系统", .99, .929, .631, .06, .03)
+    menu = [app, TextHit("环期赏令", .97, .93, .49, .06, .03)]
+    game.current.video_frames = 70
+    game.frame.return_value = SimpleNamespace(stale=condition == "stale", video_frames=70 if condition == "same_frame" else 144)
+    missed = TaskError("game_page_not_recognized", "未打开")
+    lost = TaskError("no_video", "断流")
+    game.wait_text.side_effect = [lost if condition == "no_video" else missed, missed]
+    if condition == "changed":
+        menu = [app]
+    if condition == "ambiguous":
+        menu.append(app)
+    notice = [TextHit("账号已在其他设备登录，此客户端被强制下线", .97, .5, .5, .4, .04)]
+    game.texts.side_effect = lambda region, **kw: menu if region == workflow.PHONE_MENU_ROI else (
+        notice if condition == "account" else [])
+    with pytest.raises(TaskError) as error:
+        await workflow._open_camp_clock(game, app)
+    assert error.value.code == {"account": "account_in_use", "no_video": "no_video"}.get(
+        condition, "game_page_not_recognized")
+    assert game.tap.await_count == game.wait_text.await_count == (2 if condition == "phone" else 1)
+    game.press.assert_not_awaited()
+
+
+@pytest.mark.parametrize("stale", [False, True])
+async def test_daylight_phone_shortcut_requires_a_fresh_field_before_escape(monkeypatch, stale):
+    game = _make_fake_game()
+    game.current.stale = False
+    fresh = SimpleNamespace(pixels=_blank_frame(), stale=stale)
+    game.frame.return_value = fresh
+    monkeypatch.setattr(workflow, "field_hud", lambda _: True)
+    monkeypatch.setattr(workflow.asyncio, "sleep", AsyncMock())
+    clock = TextHit("时间系统", .99, .93, .631, .06, .03)
+    game.texts.return_value = [TextHit("12:00", .99, .5, .44, .1, .03)]
+
+    async def find(label, region, **kwargs):
+        if label == "时间系统" and region == (.865, .56, .12, .14) and kwargs["fresh"]:
+            return clock
+        if label in ("确认", "晴"):
+            return TextHit(label, .99, .85, .90, .08, .03)
+        return None
+
+    game.find.side_effect = find
+    game.wait_text.return_value = clock
+    result = await workflow.stage_set_camp_time(game, daylight=True)
+    assert result["observed_time"] == [12, 0] and result["confirmed"]
+    if stale:
+        game.press.assert_not_awaited()
+        game.phone.assert_awaited_once()
+    else:
+        game.press.assert_awaited_once_with("Escape", settle=.5)
+        game.phone.assert_not_awaited()
+    assert game.tap.await_args_list[0].args == pytest.approx((.93, .571))
+
+
+@pytest.mark.parametrize("after_sweep", ["12:00", "11:59", "15:00"])
+async def test_daylight_reads_the_result_of_one_sweep_before_correcting(monkeypatch, after_sweep):
+    game = _make_fake_game()
+    game.current.stale = False
+    game.frame.return_value.stale = False
+    monkeypatch.setattr(workflow, "field_hud", lambda _: True)
+    monkeypatch.setattr(workflow.asyncio, "sleep", AsyncMock())
+    sweep = AsyncMock()
+    monkeypatch.setattr(workflow, "_drag_clock_to_noon", sweep)
+    game.find.side_effect = lambda label, *a, **kw: TextHit(label, .99, .9, .63, .06, .03)
+    game.texts.side_effect = [[TextHit(value, .99, .5, .44, .1, .03)]
+                              for value in ("15:00", after_sweep, "12:00")]
+    result = await workflow.stage_set_camp_time(game, daylight=True)
+    sweep.assert_awaited_once_with(game, 15.)
+    assert game.drag.await_count == int(after_sweep != "12:00")
+    assert result["observed_time"] == [12, 0] and result["confirmed"]
+
+
+@pytest.mark.parametrize("interrupt", [False, True])
+async def test_long_clock_sweep_stays_on_rim_and_releases_the_mouse(monkeypatch, interrupt):
+    game = _make_fake_game()
+    game.checkpoint = AsyncMock()
+    mouse = AsyncMock()
+    bounds = {"x": 10., "y": 20., "width": 1920., "height": 1080.}
+    video = SimpleNamespace(bounding_box=AsyncMock(return_value=bounds))
+    game.browser.page = SimpleNamespace(locator=Mock(return_value=video), mouse=mouse)
+    monkeypatch.setattr(workflow.asyncio, "sleep", AsyncMock())
+    if interrupt:
+        mouse.move.side_effect = [None, asyncio.CancelledError()]
+        with pytest.raises(asyncio.CancelledError):
+            await workflow._drag_clock_to_noon(game, 15.)
+    else:
+        await workflow._drag_clock_to_noon(game, 15.)
+        points = [call.args for call in mouse.move.await_args_list]
+        center = (970., 527.6)
+        assert all(abs(math.dist(p, center) - 240.) < .01 for p in points)
+        assert points[-1] == pytest.approx((971., 287.6))
+        assert all(0. < routes.angle_diff_deg(routes.bearing_deg(center, b), routes.bearing_deg(center, a)) < 9.
+                   for a, b in zip(points, points[1:]))
+    mouse.down.assert_awaited_once()
+    mouse.up.assert_awaited_once()
+    assert game.current is None
+
+
+async def test_tutorial_falls_back_to_the_full_list_if_first_row_is_missing(monkeypatch):
+    monkeypatch.setattr(workflow.asyncio, "sleep", AsyncMock())
+    game = _tutorial_game(_TUTORIAL_CONFIRM, [], [])
+    tab, go, *scenes = list(game.texts.side_effect)
+    game.texts.side_effect = [tab, [], go, *scenes]
+    result = await workflow.stage_clear_wanted_via_tutorial(game)
+    assert result["wanted_cleared"]
+    assert game.texts.await_args_list[2] == call(workflow.F1_TUTORIAL_LIST_ROI, fresh=True)
+    assert game.tap.await_args_list[1].args == (go[0].x, go[0].y)

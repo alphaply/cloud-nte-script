@@ -453,7 +453,13 @@ async def untrack_ground(game):
             if evidence:
                 error.details.setdefault("untrack_evidence", evidence)
         raise
-    await game.ensure_map()
+    # Closing the verified destination panel only needs the same two-stage
+    # Escape as tracking. Keep generic recovery for an unrecognized screen.
+    frame = getattr(game, "current", None)
+    if frame is not None and not frame.stale and map_zoom_controls(reference(frame)):
+        await close_guidance_map(game)
+    else:
+        await game.ensure_map()
 
 
 async def select_first(game):

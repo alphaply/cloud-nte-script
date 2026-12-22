@@ -891,3 +891,25 @@ async def test_tracking_button_is_sufficient_without_route_pixels(monkeypatch):
     game.click_text.assert_awaited_once_with("追踪", overworld_navigation.BUTTON)
     game.wait_text.assert_awaited_once_with("取消追踪", overworld_navigation.BUTTON)
     overworld_navigation.close_guidance_map.assert_awaited_once_with(game)
+
+
+@pytest.mark.parametrize("stale, controls", [(False, True), (True, True), (False, False)])
+async def test_untrack_closes_only_a_verified_map_panel_directly(monkeypatch, stale, controls):
+    game = SimpleNamespace(
+        current=SimpleNamespace(stale=stale, pixels=np.zeros((1080, 1920, 3), dtype=np.uint8)),
+        find=AsyncMock(return_value=TextHit("废弃演训场", .99, .84, .09, .08, .025)),
+        wait_text=AsyncMock(return_value=TextHit("追踪", .99, .86, .89, .06, .03)),
+        ensure_map=AsyncMock(),
+    )
+    close = AsyncMock()
+    monkeypatch.setattr(overworld_navigation, "open_map", AsyncMock())
+    monkeypatch.setattr(overworld_navigation, "map_zoom_controls", lambda _: controls)
+    monkeypatch.setattr(overworld_navigation, "close_guidance_map", close)
+
+    await overworld_navigation.untrack_ground(game)
+    if controls and not stale:
+        close.assert_awaited_once_with(game)
+        game.ensure_map.assert_not_awaited()
+    else:
+        close.assert_not_awaited()
+        game.ensure_map.assert_awaited_once()
