@@ -84,6 +84,15 @@ async def test_console_legacy_http_frame_stream_and_readonly_isolation(tmp_path)
                     "demo_begin",
                     "agent_start",
                     "agent_config",
+                    "agent_profiles_list",
+                    "agent_profile_save",
+                    "agent_profile_delete",
+                    "agent_profile_select",
+                    "agent_profile_probe",
+                    "agent_chat",
+                    "agent_resume",
+                    "agent_clear",
+                    "agent_tools_list",
                     "agent_approval",
                     "agent_steer",
                     "save_preset",
@@ -109,6 +118,81 @@ async def test_console_legacy_http_frame_stream_and_readonly_isolation(tmp_path)
         with pytest.raises(InvalidStatus):
             async with channel(viewer.console_url, origin="https://example.org"):
                 pytest.fail("跨站请求不得获得连接")
+
+
+async def test_agent_ws_private_profiles_chat_deltas_and_explicit_probe(tmp_path, monkeypatch):
+    from cloud_nte.game.agent import providers
+    from cloud_nte.game.inspection.server import AGENT_WS
+
+    probe = AsyncMock(return_value={"ok": True})
+    monkeypatch.setattr(providers, "probe_provider", probe)
+    key = "private-agent-test-key"
+    profile = dict(
+        name="本机测试", base_url="https://example.invalid/v1", model="test", api_key=key
+    )
+    output = tmp_path / "game-inspection"
+    output.mkdir()
+    async with InspectionViewer(browser(), output, control=True, open_window=False) as viewer:
+        ctl = viewer.control
+        ctl.ready = True
+        async with httpx.AsyncClient(trust_env=False) as client:
+            for kind in AGENT_WS:
+                reply = await client.post(viewer.console_url + "api", json={"type": kind})
+                assert reply.status_code == 400
+        async with channel(viewer.console_url) as ws:
+            await read(ws, "hello")
+            assert not (await call(ws, "agent_profiles_list"))["result"]["profiles"]
+            invalid = await call(ws, "agent_profile_save", profile=dict(profile, timeout=key))
+            assert not invalid["ok"] and key not in str(invalid)
+            saved = await call(ws, "agent_profile_save", profile=profile)
+            assert saved["ok"] and key not in str(saved) + str(ctl.status()) + str(viewer.events)
+            pid = saved["result"]["selected"]
+            assert saved["result"]["profiles"][0]["has_api_key"]
+            assert key not in (tmp_path / "agent_profiles.json").read_text()
+            await call(ws, "agent_profile_select", id="")
+            assert ctl.agent_provider is None
+            assert (await call(ws, "agent_profile_select", id=pid))["ok"]
+            probe.assert_not_called()
+            assert (await call(ws, "agent_profile_probe", id=pid))["ok"]
+            probe.assert_awaited_once()
+            assert len((await call(ws, "agent_tools_list"))["result"]) == 13
+            assert not (await call(ws, "agent_chat", text="x", mode="invalid"))["ok"]
+            assert not (await call(ws, "agent_chat", text=key))["ok"]
+            assert (await call(ws, "agent_chat", text="私有目标", mode="step", max_steps=2))["ok"]
+            assert ctl.agent_request.max_steps == 2 and ctl.agent_request.mode == "step"
+            assert not (await call(ws, "agent_profile_delete", id=pid))["ok"]
+            assert not (await call(ws, "agent_clear"))["ok"]
+            async with channel(viewer.console_url) as peer, channel(viewer.url) as watcher:
+                hello = await read(peer, "hello")
+                assert key not in str(hello)
+                batch = await read(peer, "agent_messages")
+                assert [m["text"] for m in batch["messages"]] == ["私有目标"]
+                ctl.agent_session.append("assistant", "reply", "私有回复")
+                delta = await read(peer, "agent_messages")
+                assert [m["text"] for m in delta["messages"]] == ["私有回复"]
+                await watcher.send(json.dumps({"type": "status"}))
+                async with asyncio.timeout(2):
+                    while True:
+                        item = json.loads(await watcher.recv())
+                        assert (
+                            item["type"] != "agent_messages"
+                            and "私有" not in str(item)
+                            and key not in str(item)
+                        )
+                        if item["type"] == "reply":
+                            break
+                assert (await call(ws, "emergency"))["result"] and ctl.paused_agent
+                ctl.returned = False
+                assert (await call(ws, "agent_resume", text="已回到地图"))["ok"]
+                assert ctl.agent_request.goal == "私有目标"
+                assert (await call(ws, "agent_stop"))["ok"]
+                assert (await call(ws, "agent_clear"))["ok"]
+                async with asyncio.timeout(2):
+                    while not (await read(peer, "agent_messages"))["reset"]:
+                        pass
+                assert not ctl.agent_session.messages
+                assert (await call(ws, "agent_profile_delete", id=pid))["ok"]
+                assert not ctl.agent_provider and not viewer.profile_store.public()
 
 
 async def test_real_websocket_lease_spoof_rejection_and_disconnect(tmp_path):

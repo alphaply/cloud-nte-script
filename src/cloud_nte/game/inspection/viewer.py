@@ -4,7 +4,6 @@ import asyncio
 import base64
 import json
 import secrets
-import sqlite3
 import threading
 import time
 from collections import deque
@@ -79,22 +78,46 @@ class InspectionViewer:
             self.loop.call_soon_threadsafe(self.server.notify)
 
     def configure_agent(self, source):
-        from cloud_nte.game.agent.model import Provider
-
-        if source == "settings":
-            path = Path(self.output).parent / "cloud-nte.db"
-            with sqlite3.connect(f"{path.resolve().as_uri()}?mode=ro", uri=True) as db:
-                provider = Provider.load(source, db)
-        elif source == "env":
-            provider = Provider.load(source)
-        elif source == "off":
-            provider = None
-        else:
+        if source not in ("settings", "env", "off"):
             raise ValueError("无效的 Agent 配置来源")
-        self.control.agent_provider = provider
+        self.control.agent_provider = None if source == "off" else self.profile_store.get(source)
+
+    async def agent_profiles(self, event):
+        from cloud_nte.game.agent.providers import PROVIDER_PRESETS, probe_provider
+
+        kind = event["type"]
+        store, ctl = self.profile_store, self.control
+        profile_id = event.get("id")
+        if kind != "agent_profiles_list":
+            ctl.require_idle()
+            if kind == "agent_profile_probe":
+                profile = (
+                    store.draft(event["profile"]) if "profile" in event else store.get(profile_id)
+                )
+                return await probe_provider(profile)
+            if kind == "agent_profile_save":
+                ctl.agent_provider = store.save(event.get("profile"))
+            elif kind == "agent_profile_delete":
+                store.delete(profile_id)
+                if getattr(ctl.agent_provider, "id", None) == profile_id:
+                    ctl.agent_provider = None
+            elif kind == "agent_profile_select":
+                ctl.agent_provider = store.select(profile_id)
+            ctl.notify()
+        return dict(
+            profiles=store.public(),
+            presets=PROVIDER_PRESETS,
+            selected=getattr(ctl.agent_provider, "id", ""),
+        )
 
     def start_server(self):
         self.loop = asyncio.get_running_loop()
+        if self.control:
+            from cloud_nte.game.agent.providers import AgentProfileStore
+
+            self.profile_store = AgentProfileStore(Path(self.output).parent)
+            if self.profile_store.selected:
+                self.control.agent_provider = self.profile_store.get(self.profile_store.selected)
         gateway = InspectionServer(self)
         origin = gateway.start()
         self.server = gateway

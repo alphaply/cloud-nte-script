@@ -11,6 +11,7 @@ import httpx
 from pydantic import BaseModel, ConfigDict, Field
 
 DEEPSEEK = "https://api.deepseek.com"
+MAX_RESPONSE_BYTES = 256 * 1024
 
 
 class AgentError(Exception):
@@ -47,15 +48,20 @@ class Provider:
         try:
             url = urlsplit(self.base_url)
             port = url.port
-        except ValueError:
+            endpoint = httpx.URL(self.base_url)
+        except (ValueError, httpx.InvalidURL):
             raise AgentError("Agent 接口地址无效") from None
         local = url.hostname in ("127.0.0.1", "localhost", "::1")
         if (
             not url.hostname
+            or endpoint.userinfo
+            or (url.scheme == "http" and endpoint.host != url.hostname)
             or url.username is not None
             or url.password is not None
-            or url.query
-            or url.fragment
+            or "?" in self.base_url
+            or "#" in self.base_url
+            or any(c.isspace() or not c.isprintable() for c in self.base_url)
+            or "%" in url.netloc
             or "\\" in self.base_url
             or port == 0
             or not (url.scheme == "https" or (local and url.scheme == "http"))
@@ -91,6 +97,12 @@ class Request(Parameters):
     goal: str = Field(min_length=1, max_length=300, pattern=r"\S")
     execute: bool = False
     steps: int = Field(default=8, ge=1, le=30)
+
+
+class ChatRequest(Parameters):
+    goal: str = Field(min_length=1, max_length=300, pattern=r"\S")
+    mode: Literal["suggest", "step", "copilot", "auto_play"] = "suggest"
+    max_steps: int = Field(default=8, ge=1, le=30)
 
 
 class Walk(Parameters):
@@ -202,10 +214,16 @@ async def decide(client, provider, goal, scene, jpeg, history):
     if provider.deepseek:
         body["thinking"] = {"type": "disabled"}
     headers = {"Authorization": "Bearer " + provider.api_key} if provider.api_key else {}
+    result = await post_model(client, provider, "/chat/completions", headers, body)
+    return parse_call(result, names)
+
+
+async def post_model(client, provider, path, headers, body):
+    """Shared transport policy for legacy and multi-turn calls; never echo a response."""
     try:
         async with client.stream(
             "POST",
-            provider.base_url + "/chat/completions",
+            provider.base_url.rstrip("/") + path,
             json=body,
             headers=headers,
             follow_redirects=False,
@@ -214,10 +232,11 @@ async def decide(client, provider, goal, scene, jpeg, history):
                 raise AgentError(f"模型请求失败，HTTP {response.status_code}，未重试")
             data = bytearray()
             async for chunk in response.aiter_bytes():
-                data.extend(chunk)
-                if len(data) > 65536:
+                if len(data) + len(chunk) > MAX_RESPONSE_BYTES:
                     raise AgentError("模型响应过大")
-        result = json.loads(data)
-    except (ValueError, RecursionError, httpx.HTTPError):
+                data.extend(chunk)
+        return json.loads(data)
+    except httpx.TimeoutException:
+        raise AgentError("等待模型超时，未重试") from None
+    except (ValueError, RecursionError, httpx.HTTPError, httpx.InvalidURL):
         raise AgentError("模型连接或响应异常，未重试") from None
-    return parse_call(result, names)

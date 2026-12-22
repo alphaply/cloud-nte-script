@@ -27,12 +27,42 @@ async function open(path: string) {
 afterEach(() => { vi.unstubAllGlobals(); vi.resetModules() })
 
 describe('诊断台控制权', () => {
+  it('增量合并审批状态，重连和清空时移除旧会话', async () => {
+    const { client, cleanup, ws } = await open('c')
+    try {
+      const card = { id: 1, kind: 'approval_request', pending_approval: true }
+      ws.receive({ type: 'agent_messages', messages: [card] })
+      ws.receive({ type: 'agent_messages', messages: [{ ...card, pending_approval: false }, { id: 2 }] })
+      expect(client.session.messages.map(m => m.id)).toEqual([1, 2])
+      expect(client.session.messages[0].pending_approval).toBe(false)
+      ws.receive({ type: 'agent_messages', messages: [{ id: 3 }], reset: true })
+      expect(client.session.messages.map(m => m.id)).toEqual([3])
+      ws.receive({ type: 'hello', state: { ready: true } })
+      expect(client.session.messages).toHaveLength(0)
+    } finally { cleanup() }
+  })
+  it('空闲发送目标，运行中发送纠偏，手动继续仅传补充说明', async () => {
+    const { client, cleanup, ws } = await open('c')
+    try {
+      for (const type of ['agent_chat', 'agent_steer', 'agent_resume']) {
+        ws.receive({ type: 'state', state: { agent: { running: type === 'agent_steer' } } })
+        const result = client.sendGoal(' 核对 ', 'step', 3, type === 'agent_resume')
+        const { rid, ...event } = JSON.parse(ws.send.mock.calls.at(-1)![0])
+        expect(event).toEqual({ type, text: '核对', ...(type === 'agent_chat' && { mode: 'step', max_steps: 3 }) })
+        ws.receive({ type: 'reply', rid, ok: true, result: true })
+        expect(await result).toBe(true)
+      }
+    } finally { cleanup() }
+  })
   it('旁观页面即使调用控制方法也不发送操作', async () => {
     const { client, cleanup, ws } = await open('ro')
     try {
       expect(client.readonly).toBe(true)
       expect(client.endpoint('frames').href).toBe('ws://127.0.0.1:9876/ro/token/frames')
       await expect(client.request('key_down')).rejects.toThrow('无操控连接')
+      await expect(client.sendGoal('移动', 'auto_play', 2)).rejects.toThrow('无操控连接')
+      ws.receive({ type: 'agent_messages', messages: [{ id: 1, text: '私有' }] })
+      expect(client.session.messages).toHaveLength(0)
       client.release(true)
       expect(ws.send).not.toHaveBeenCalled()
     } finally { cleanup() }

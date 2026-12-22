@@ -1,0 +1,55 @@
+import { afterEach, expect, it, vi } from 'vitest'
+import { h } from 'vue'
+import { renderToString } from 'vue/server-renderer'
+
+async function panel() {
+  vi.stubGlobal('location', new URL('http://localhost:9876/c/token/'))
+  const { session } = await import('./wsClient')
+  const { default: Panel } = await import('./AgentChatPanel.vue')
+  session.connected = true
+  session.status = { state: 'WATCH_IDLE', ready: true, agent: { host: 'local', model: 'test-vlm', running: false } }
+  return { session, render: () => renderToString(h(Panel)) }
+}
+
+afterEach(() => { vi.unstubAllGlobals(); vi.resetModules() })
+
+it('空闲态显示当前模型、计费提示、四档自主等级及新目标输入', async () => {
+  const { render } = await panel()
+  const html = await render()
+  for (const label of ['模型配置', 'test-vlm', '可能计费', '建议', '单步', '协作', '托管', '发送目标']) {
+    expect(html).toContain(label)
+  }
+  expect(html).not.toContain('停止 Agent')
+})
+
+it('运行中仅当前待审批卡可用，模型文本和工具参数按纯文本渲染', async () => {
+  const { session, render } = await panel()
+  session.status.state = 'AGENT_WAITING_APPROVAL'
+  session.status.agent!.running = true
+  session.status.approval_id = 3
+  session.messages = [
+    { id: 1, role: 'assistant', kind: 'summary', timestamp: 1, text: '<script>unsafe</script>' },
+    { id: 2, role: 'tool', kind: 'tool_result', timestamp: 2, text: '找到目标', duration_ms: 42, tool_name: 'find_text',
+      tool_result: { ok: true, data: {}, summary: '找到目标', mutated: false } },
+    { id: 3, role: 'assistant', timestamp: 3, kind: 'approval_request', pending_approval: true,
+      tool_name: 'click_text', tool_args: { query: '<b>领取</b>' }, text: '含敏感操作' },
+  ]
+  const html = await render()
+  for (const label of ['允许此次', '拒绝并说明', '中途纠偏', '停止 Agent', 'click_text', '42 ms', '找到目标']) {
+    expect(html).toContain(label)
+  }
+  expect(html).not.toContain('<script>unsafe')
+  expect(html).toContain('&lt;b&gt;领取')
+  session.status.approval_id = 4
+  expect(await render()).not.toContain('允许此次')
+})
+
+it('接管期间禁用继续按钮，交还后显示原等级并等待手动继续', async () => {
+  const { session, render } = await panel()
+  Object.assign(session.status, { state: 'HUMAN_PAUSED_AGENT', active: true, agent_paused: true, agent_mode: 'step' })
+  expect(await render()).toMatch(/<button disabled>继续执行/)
+  session.status.active = false
+  const html = await render()
+  expect(html).toContain('原等级（单步）')
+  expect(html).toContain('<button>继续执行')
+})

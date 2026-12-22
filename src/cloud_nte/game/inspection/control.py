@@ -42,8 +42,12 @@ class ControlArbiter:
         self.agent_provider = self.agent_request = self.paused_agent = None
         self.on_pause_agent = lambda request: request
         self.steer_queue = asyncio.Queue(maxsize=32)
-        self.approval = None
+        self.approval = self.approval_id = None
+        self.approval_text = ""
         self.overlay = []
+        from cloud_nte.game.agent.runtime import GameAgentSession
+
+        self.agent_session = GameAgentSession(self)
 
     @property
     def ready(self):
@@ -90,6 +94,9 @@ class ControlArbiter:
             recording=self.recording,
             demo=self.demo is not None,
             agent_paused=self.paused_agent is not None,
+            approval_id=self.approval_id,
+            agent_mode=getattr(self.agent_request or self.paused_agent, "mode", None),
+            agent_max_steps=getattr(self.agent_request or self.paused_agent, "max_steps", None),
         )
         if self.agent_provider:
             state["agent"] = {
@@ -292,12 +299,31 @@ class ControlArbiter:
                 if kind == "agent_stop" and self.agent_request:
                     await self.interrupt()
                     self.message = "Agent 已停止，请核对现场"
+                    self.agent_session.append("system", "stop", self.message)
+                    self.set_overlay([])
                     return True
-                if kind == "agent_steer" and self.agent_request:
-                    self.steer_queue.put_nowait(str(event["text"])[:300])
+                if kind == "agent_steer":
+                    text = self._agent_text(event)
+                    if not self.agent_request or not text or self.steer_queue.full():
+                        raise ValueError("当前无法追加纠偏，请检查运行状态及内容")
+                    self.steer_queue.put_nowait(text)
                     return True
-                if kind == "agent_approval" and self.approval and not self.approval.done():
+                if kind == "agent_approval":
+                    if (
+                        not self.approval
+                        or self.approval.done()
+                        or self.approval_id != event.get("approval_id")
+                    ):
+                        raise ValueError("审批已过期，请核对当前请求")
+                    self.approval_text = self._agent_text(event)
                     self.approval.set_result(event.get("approved") is True)
+                    return True
+                if kind in {"agent_chat", "agent_resume", "agent_clear"}:
+                    self.require_idle()
+                    if kind == "agent_clear":
+                        self.agent_session.clear()
+                    else:
+                        self._chat(event)
                     return True
                 if kind in {"schedule", "agent_start"}:
                     self.require_idle()
@@ -342,6 +368,48 @@ class ControlArbiter:
                     raise
             finally:
                 self.notify()
+
+    def _agent_text(self, event):
+        text = event.get("text", "")
+        if not isinstance(text, str) or len(text) > 300:
+            raise ValueError("请填写 300 字以内的文本")
+        key = getattr(self.agent_provider, "api_key", None)
+        if isinstance(key, str) and key and key in text:
+            raise ValueError("请勿在对话中填写模型密钥")
+        return text.strip()
+
+    def _chat(self, event):
+        from cloud_nte.game.agent.model import ChatRequest, Request
+
+        if not self.agent_provider:
+            raise ValueError("请先选择模型档案")
+        resume = event["type"] == "agent_resume"
+        text = self._agent_text(event)
+        if resume:
+            request = self.paused_agent
+            if isinstance(request, Request):
+                request = ChatRequest(
+                    goal=request.goal,
+                    mode="step" if request.execute else "suggest",
+                    max_steps=request.steps,
+                )
+            if not isinstance(request, ChatRequest):
+                raise ValueError("当前没有暂停的 Agent 目标")
+        else:
+            try:
+                request = ChatRequest(
+                    goal=text,
+                    mode=event.get("mode", "suggest"),
+                    max_steps=event.get("max_steps", 8),
+                )
+            except ValueError:
+                raise ValueError("请检查目标、自主等级和 1 至 30 步的上限") from None
+        self.paused_agent = None
+        self.agent_request = request
+        self.steer_queue = asyncio.Queue(maxsize=32)
+        self.agent_session.begin(request, resume=resume, note=text)
+        self.running = True
+        self.message = "正在准备游戏 Agent"
 
     def _start_agent(self, event):
         if not self.agent_provider:

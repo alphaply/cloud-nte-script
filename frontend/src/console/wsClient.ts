@@ -1,7 +1,21 @@
 import { computed, reactive } from 'vue'
 
 export type Region = [number, number, number, number]
-export type Shape = { box: Region; label?: string; score?: number; text?: string; code?: string }
+export type Shape = { box: Region; label?: string; score?: number; text?: string; code?: string; crosshair?: boolean }
+export const modes = { suggest: '建议', step: '单步', copilot: '协作', auto_play: '托管' }
+export type Mode = keyof typeof modes
+export type AgentMessage = {
+  id: number; timestamp: number; role: 'user'|'assistant'|'tool'|'system'; kind: string; text: string
+  tool_name?: string; tool_args?: Record<string, unknown>; duration_ms?: number; pending_approval?: boolean
+  tool_result?: { ok: boolean; summary: string; data: Record<string, unknown>; mutated: boolean }
+}
+export type AgentTool = {
+  name: string; level: string; description: string; risk: 'safe'|'moderate'|'confirm'; scenes: string[]
+  mutated: boolean; count: number; duration_ms: number
+}
+export type Preset = { name: string; kind: 'openai'|'anthropic'|'gemini'; base_url: string; model: string }
+export type AgentProfile = Preset & { id: string; timeout: number; has_api_key: boolean }
+export type Profiles = { profiles: AgentProfile[]; presets: Preset[]; selected: string }
 export type Entry = { id: number; time: string; message: string; level: 'info'|'warning'|'error' }
 export type Step = { type?: string; name?: string; breakpoint?: boolean; [key: string]: unknown }
 export type Presets = Record<string, Record<string, Step[]>>
@@ -9,13 +23,14 @@ export type Source = { ok: boolean; source_revision?: string; file?: string; lin
 interface Status {
   state: string; ready?: boolean; running?: boolean; active?: boolean; owner?: string; take_request?: string
   label?: string; message?: string; step?: number; paused_step?: number; recording?: boolean; demo?: boolean
-  agent?: { host: string; model: string; running: boolean }; agent_paused?: boolean; source?: Source
+  agent?: { id?: string; host: string; model: string; running: boolean }; agent_paused?: boolean; source?: Source
+  approval_id?: number; agent_mode?: Mode; agent_max_steps?: number
 }
 const base = new URL((import.meta.env.DEV && new URLSearchParams(location.hash.slice(1)).get('base')) || location.href)
 export const readonly = !base.pathname.startsWith('/c/')
 export const session = reactive({
   connected: false, client: '', share: '', status: {} as Status, lease: null as number|null,
-  logs: [] as Entry[], shapes: [] as Shape[], hits: [] as Shape[], roi: null as Region|null,
+  messages: [] as AgentMessage[], logs: [] as Entry[], shapes: [] as Shape[], hits: [] as Shape[], roi: null as Region|null,
   offer: null as { x: number; y: number; label: string; cost: number }|null,
   fps: 0, live: false, feedback: '', error: false, acquiring: false, picking: false, recordingBusy: false,
 })
@@ -48,6 +63,13 @@ export function request<T = boolean>(type: string, fields: Record<string, unknow
   })
 }
 
+export function sendGoal(text: string, mode: Mode, max_steps: number, resume = false) {
+  text = text.trim()
+  if (session.status.agent?.running) return request('agent_steer', { text })
+  if (resume) return request('agent_resume', { text })
+  return request('agent_chat', { text, mode, max_steps })
+}
+
 export function connect() {
   let retry = 0, closed = false
   function open() {
@@ -58,6 +80,7 @@ export function connect() {
         case 'hello':
           session.client = msg.client_id
           session.logs = []
+          session.messages = []
           session.share = msg.readonly_url || ''
           session.status = msg.state
           session.connected = true
@@ -66,6 +89,13 @@ export function connect() {
           session.status = msg.state
           if (msg.state.owner !== session.client || !msg.state.active) session.lease = null
           break
+        case 'agent_messages': {
+          if (readonly) break
+          const byId = new Map((msg.reset ? [] : session.messages).map(m => [m.id, m] as const))
+          for (const entry of msg.messages as AgentMessage[]) byId.set(entry.id, entry)
+          session.messages = [...byId.values()]
+          break
+        }
         case 'logs': session.logs = session.logs.concat(msg.events).slice(-200); break
         case 'overlay': session.offer = msg.offer; session.shapes = msg.shapes; break
         case 'reply': {

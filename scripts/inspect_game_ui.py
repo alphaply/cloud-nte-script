@@ -39,10 +39,10 @@ async def inspect(args):
             f"file:{(args.data_dir / 'cloud-nte.db').as_posix()}?mode=ro", uri=True
         ) as db:
             if getattr(args, "agent", None):
-                from cloud_nte.game.agent.model import AgentError, Provider
+                from cloud_nte.game.agent.providers import AgentError, AgentProfileStore
 
                 try:
-                    agent_provider = Provider.load(args.agent, db)
+                    agent_provider = AgentProfileStore(args.data_dir).get(args.agent)
                 except AgentError as exc:
                     raise SystemExit(str(exc)) from None
             accounts = db.execute(
@@ -922,7 +922,8 @@ async def inspect(args):
                             parking.disarm()
                             viewer.log("自动编排已暂停，正在释放键鼠")
                         control.on_take = discard_file_queue
-                        control.agent_provider = agent_provider
+                        if agent_provider:
+                            control.agent_provider = agent_provider
                         # Analysis owns its frame cache and cannot replace the task's current frame.
                         viewer.game = VisualGame(ctx)
                         if viewer.window:
@@ -987,11 +988,18 @@ async def inspect(args):
                             control.ready = True
                             viewer.log("已交还控制，已保存当前画面，可选择步骤续跑")
                         if control and control.agent_request:
+                            from cloud_nte.game.agent.model import ChatRequest
                             from cloud_nte.game.agent.runtime import run_agent
 
                             request = control.agent_request
                             try:
-                                if parking.paused:
+                                if isinstance(request, ChatRequest):
+                                    if request.mode != 'suggest':
+                                        parking.disarm()
+                                    reason = await controlled(
+                                        control.agent_session.run(parking.game, request), '游戏 Agent',
+                                    )
+                                elif parking.paused:
                                     reason = "请先接管并回到大世界或对白，交还后再启动"
                                 else:
                                     reason = await controlled(

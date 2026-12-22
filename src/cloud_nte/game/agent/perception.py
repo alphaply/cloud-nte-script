@@ -19,7 +19,10 @@ DIALOGUE_OPTIONS = (0.68, 0.48, 0.30, 0.32)
 INTERACTION = (0.56, 0.46, 0.28, 0.17)
 RISK = re.compile(
     "是否|支付|缴纳|购买|充值|确认|确定|取消|领取|赠送|赠礼|消耗|扣除|剩余次数|"
-    "退出|重连|登录|登陆|验证码|罚款|创建图钉|放弃|抽取|兑换|订购|方斯"
+    "退出|重连|登录|登陆|验证码|罚款|创建图钉|放弃|抽取|兑换|订购|方斯|"
+    "付费|付款|抽卡|抽奖|招募|十连|删除|销毁|丢弃|分解|使用道具|覆盖|确认框|"
+    r"\b(?:confirm|buy|purchase|delete|spend|pay|redeem|discard)\b",
+    re.I,
 )
 SCENE_LABELS = {"world": "大世界", "talk": "对话提示", "dialogue": "普通对白"}
 
@@ -114,6 +117,8 @@ class Observer:
                 if (
                     source.last_capture_source != "video_canvas"
                     or source.last_game_video_frames is None
+                    or frame.stale
+                    or frame.video_frames is None
                     or frame.width < 640
                     or abs(frame.width / frame.height - 16 / 9) > 0.04
                 ):

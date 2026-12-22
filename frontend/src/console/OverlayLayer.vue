@@ -10,8 +10,12 @@ const marks = computed(() => [...session.shapes, ...session.hits])
     <rect v-if="session.roi" :x="session.roi[0]*1920" :y="session.roi[1]*1080"
       :width="session.roi[2]*1920" :height="session.roi[3]*1080" fill="#419af01a"
       stroke="#419af0" stroke-dasharray="6 3" stroke-width="2" vector-effect="non-scaling-stroke" />
-    <g v-for="({box, label, text, score}, i) in marks" :key="i">
-      <rect :x="box[0]*1920" :y="box[1]*1080" :width="box[2]*1920" :height="box[3]*1080"
+    <g v-for="({box, label, text, score, crosshair}, i) in marks" :key="i">
+      <g v-if="crosshair" :transform="`translate(${(box[0]+box[2]/2)*1920} ${(box[1]+box[3]/2)*1080})`"
+        stroke="#7dddc8" stroke-width="3" fill="none">
+        <circle r="18" /><path d="M-30 0H30M0 -30V30" />
+      </g>
+      <rect v-else :x="box[0]*1920" :y="box[1]*1080" :width="box[2]*1920" :height="box[3]*1080"
         stroke="#dd7e32" stroke-width="2" vector-effect="non-scaling-stroke" fill="none" />
       <text :x="Math.min(1640, box[0]*1920)" :y="Math.max(28, box[1]*1080-7)">
         {{ label || text || `匹配 ${i+1}` }} {{ score?.toFixed(3) }}

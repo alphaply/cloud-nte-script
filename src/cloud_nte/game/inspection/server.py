@@ -19,6 +19,17 @@ from . import presets, studio_tools
 
 STATIC = Path(__file__).with_name("static")
 MAX_MESSAGE = 1024 * 1024
+AGENT_WS = {
+    "agent_profiles_list",
+    "agent_profile_save",
+    "agent_profile_delete",
+    "agent_profile_select",
+    "agent_profile_probe",
+    "agent_chat",
+    "agent_resume",
+    "agent_clear",
+    "agent_tools_list",
+}
 HEADERS = {
     "Cache-Control": "no-store",
     "Referrer-Policy": "no-referrer",
@@ -245,7 +256,7 @@ class InspectionServer:
         changed.set()
 
         async def publish():
-            cursor = 0
+            cursor = agent_cursor = agent_epoch = 0
             last_state = last_overlay = None
             while not self.viewer.closed:
                 await changed.wait()
@@ -259,6 +270,15 @@ class InspectionServer:
                     await ws.send_json({"type": "logs", "events": logs})
                     cursor = logs[-1]["id"]
                 ctl = self.viewer.control
+                if not readonly:
+                    agent = ctl.agent_session
+                    if agent_cursor != agent.revision or agent_epoch != agent.epoch:
+                        messages = [m for m in agent.messages if m["revision"] > agent_cursor]
+                        reset = agent_epoch != agent.epoch
+                        agent_cursor, agent_epoch = agent.revision, agent.epoch
+                        await ws.send_json(
+                            {"type": "agent_messages", "messages": messages, "reset": reset}
+                        )
                 overlay = {
                     "type": "overlay",
                     "offer": self.viewer.offer,
@@ -287,6 +307,7 @@ class InspectionServer:
                     "capture_template",
                     "export_fixture",
                     "reload_status",
+                    "agent_profile_probe",
                 ):
                     if analysis and not analysis.done():
                         await ws.send_json(
@@ -339,6 +360,20 @@ class InspectionServer:
     async def _dispatch(self, event):
         viewer, kind = self.viewer, event["type"]
         ctl = viewer.control
+        if kind in AGENT_WS:
+            if event["client_id"].startswith("http:"):
+                raise ValueError("请使用诊断台控制连接")
+            if kind.startswith("agent_profile"):
+                from cloud_nte.game.agent.model import AgentError
+
+                try:
+                    return await viewer.agent_profiles(event)
+                except AgentError:
+                    raise
+                except Exception:
+                    raise ValueError("模型档案操作失败，请检查配置") from None
+            if kind == "agent_tools_list":
+                return ctl.agent_session.registry.describe()
         if kind == "presets":
             return presets.load_presets(viewer.output)
         if kind == "paused_workflow":

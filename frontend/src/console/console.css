@@ -64,7 +64,35 @@ code, .hit, p { overflow-wrap: anywhere }
 ol { list-style: none; overflow: auto; margin-top: 10px; padding: 0 }
 li { display: flex; gap: 8px; padding: 8px 0; border-top: 1px solid var(--edge); font-size: 13px; overflow-wrap: anywhere }
 time { color: var(--muted); flex-shrink: 0 }
-.turns { max-height: 32vh; overflow: auto }
+.chat-panel { position: relative; padding: 0; min-height: 0 }
+.agent-chat { height: 100%; min-height: 435px; display: flex; flex-direction: column; padding: 12px; gap: 9px }
+.profile-drawer { position: absolute; inset: 0; padding: 14px; background: var(--panel); overflow: auto; z-index: 1 }
+.profile-drawer label { display: grid; grid-template-columns: 90px 1fr; align-items: center }
+.templates { gap: 5px }
+.templates button { padding: 5px 7px; font-size: 12px }
+.autonomy { display: flex; background: var(--base); padding: 3px; border-radius: 8px }
+.autonomy button { background: transparent; border: 0; flex: 1; color: var(--muted); padding: 5px 2px }
+.autonomy button[aria-pressed=true] { background: #20433e; color: var(--accent); opacity: 1 }
+.model-warning, .composer small { font-size: 12px; overflow-wrap: anywhere }
+.conversation { display: flex; flex-direction: column; flex: 1; min-height: 90px; gap: 9px; overflow: auto; padding-block: 12px; border-block: 1px solid var(--edge); overflow-wrap: anywhere }
+.conversation > * { flex-shrink: 0 }
+.empty-chat { margin: auto; text-align: center; padding-inline: 16px }
+.empty-chat p { margin-top: 5px }
+.bubble, .decision { padding: 8px 11px; border-radius: 9px; background: var(--raised); white-space: pre-wrap; font-size: 13px }
+.bubble.user { align-self: flex-end; max-width: 90%; background: #20433e }
+.bubble small { display: block; font-size: 11px; color: var(--accent) }
+.bubble.system { color: var(--muted); background: transparent; align-self: center; padding: 2px; font-size: 12px }
+.receipt summary { padding: 7px 10px; font-size: 12px; font-weight: 500 }
+.receipt pre { margin: 7px 12px; white-space: pre-wrap; font-size: 12px }
+.decision { display: grid; gap: 8px; background: var(--base) }
+.decision.waiting { border: 1px solid #a67e47 }
+.decision.waiting strong { color: #ffd08a }
+.composer textarea { font: inherit; margin: 5px 0; display: block; max-height: 110px }
+.paused-agent { font-size: 12px }
+.tool-list article { border-top: 1px solid var(--edge); padding-block: 12px }
+.tool-list p { margin-block: 5px }
+.tool-list small { font-size: 12px }
+@media(max-width: 900px) { .chat-panel { height: 64vh } }
 @media(max-width: 900px) {
   .console { height: auto; min-height: 100dvh; display: flex; flex-direction: column }
   main { display: flex; flex-direction: column; padding: 8px; flex: 1 }
