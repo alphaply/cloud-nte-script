@@ -6,6 +6,7 @@ import httpx
 import pytest
 from alembic import command
 from alembic.config import Config
+from alembic.script import ScriptDirectory
 from sqlalchemy import create_engine, inspect, text
 
 from cloud_nte.core import db
@@ -50,7 +51,8 @@ def test_upgrade_from_0015(tmp_path):
     engine.dispose()
     engine, _ = db.make_database(url)
     with engine.connect() as connection:
-        assert connection.scalar(text("select version_num from alembic_version")) == "0016"
+        head = ScriptDirectory.from_config(config).get_current_head()
+        assert connection.scalar(text("select version_num from alembic_version")) == head
         assert {"taygedo_accounts", "taygedo_checkin_logs"} <= set(
             inspect(connection).get_table_names()
         )

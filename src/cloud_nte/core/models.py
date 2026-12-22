@@ -3,7 +3,7 @@ import uuid
 from typing import Literal
 
 from pydantic import Field
-from sqlalchemy import JSON, Boolean, Float, ForeignKey, Integer, String, Text
+from sqlalchemy import JSON, Boolean, CheckConstraint, Float, ForeignKey, Integer, String, Text
 from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column
 
 from cloud_nte.core.schemas import StrictModel
@@ -40,6 +40,7 @@ class Account(Base):
     name: Mapped[str] = mapped_column(String(80))
     note: Mapped[str] = mapped_column(String(200), default="", server_default="")
     expected_uid: Mapped[str | None] = mapped_column(String(80), nullable=True)
+    protagonist_name: Mapped[str | None] = mapped_column(String(40), nullable=True)
     login_phone: Mapped[str | None] = mapped_column(String(11), nullable=True)
     routine_config: Mapped[dict] = mapped_column(JSON, default=dict)
     week_settings: Mapped[dict] = mapped_column(JSON, default=dict)
@@ -48,6 +49,51 @@ class Account(Base):
     cloud_balance: Mapped[dict | None] = mapped_column(JSON, nullable=True)
     notification_settings: Mapped[dict | None] = mapped_column(JSON, nullable=True)
     created_at: Mapped[float] = mapped_column(Float, default=time.time)
+
+
+class RemoteRedeemCode(Base):
+    __tablename__ = "remote_redeem_codes"
+    __table_args__ = (
+        CheckConstraint(
+            "status IN ('checked', 'unconfirmed', 'expired')", name="ck_remote_code_status"
+        ),
+    )
+    region: Mapped[str] = mapped_column(String(16), primary_key=True)
+    code: Mapped[str] = mapped_column(String(64), primary_key=True)
+    event: Mapped[str] = mapped_column(String(120))
+    rewards: Mapped[str] = mapped_column(Text)
+    expires_at: Mapped[str | None] = mapped_column(String(40), nullable=True)
+    verified_at: Mapped[str] = mapped_column(String(32))
+    status: Mapped[str] = mapped_column(String(24))
+    sources: Mapped[list[dict[str, str]]] = mapped_column(JSON, default=list)
+    first_seen_at: Mapped[float] = mapped_column(Float, default=time.time)
+    updated_at: Mapped[float] = mapped_column(Float, default=time.time, onupdate=time.time)
+
+
+class AccountRedeemCodeState(Base):
+    """Keep account history even when a code disappears from the remote catalog."""
+
+    __tablename__ = "account_redeem_code_states"
+    __table_args__ = (
+        CheckConstraint(
+            "status IN ('unredeemed', 'redeemed', 'already_used', 'expired', 'failed', 'ignored')",
+            name="ck_account_code_status",
+        ),
+        CheckConstraint(
+            "source IN ('auto_game', 'manual_mark', 'sync')", name="ck_account_code_source"
+        ),
+    )
+    account_id: Mapped[str] = mapped_column(
+        String(32), ForeignKey("accounts.id", ondelete="CASCADE"), primary_key=True
+    )
+    region: Mapped[str] = mapped_column(String(16), primary_key=True)
+    code: Mapped[str] = mapped_column(String(64), primary_key=True)
+    status: Mapped[str] = mapped_column(String(24), default="unredeemed")
+    source: Mapped[str] = mapped_column(String(24), default="sync")
+    game_feedback: Mapped[str] = mapped_column(Text, default="")
+    redeemed_at: Mapped[float | None] = mapped_column(Float, nullable=True)
+    last_attempt_at: Mapped[float | None] = mapped_column(Float, nullable=True)
+    updated_at: Mapped[float] = mapped_column(Float, default=time.time, onupdate=time.time)
 
 
 class Schedule(Base):
