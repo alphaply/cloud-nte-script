@@ -329,8 +329,13 @@ async def inspect(args, *, hosted=None):
                         await browser.page.keyboard.press("Escape", delay=80)
                         await asyncio.sleep(1)
                     if args.pause_on_ready and entry_scene not in {"cleared_weekly", "detention"}:
-                        await parking.standby()
-                        await snapshot("inspection_paused")
+                        result = await parking.interactive_start() if viewer.control else await parking.standby()
+                        if result.get("scene") == "unconfirmed":
+                            viewer.control.message = "未确认手机菜单，已释放键鼠。游戏仍在运行，请核对画面"
+                            viewer.log(viewer.control.message, "warning")
+                            await snapshot("inspection_unconfirmed")
+                        else:
+                            await snapshot("inspection_paused")
                     if not (args.interactive or control_window):
                         return
                     print("Inspection commands ready", flush=True)

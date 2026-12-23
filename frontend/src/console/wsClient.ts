@@ -14,7 +14,7 @@ export const phases: Record<AgentProgress['phase'], string> = {
   verify: '检查新画面', execute: '本地执行', holding: '持续按键中', loading: '等待转场画面',
 }
 export const toolLabels: Record<string, string> = {
-  move_direction: '连续移动', turn_camera: '转动镜头', turn_camera_angle: '按角度转向',
+  move_direction: '连续移动', walk_to_point: '走向落脚点', turn_camera: '转动镜头', turn_camera_angle: '按角度转向',
   run_input_sequence: '连续键鼠操作', follow_route: '沿路线跑', hold_keys: '持续按住',
   click_point: '点击画面', click_mark: '点击编号', press_key: '按键', wait_ms: '等待画面',
   scroll: '滚动列表', drag: '鼠标拖拽', scroll_to_text: '滚动查找',
@@ -57,7 +57,7 @@ interface Status {
   storage?: { root_bytes: number; tracked_bytes: number; days: number; limit_bytes: number } | null
   state: string; ready?: boolean; running?: boolean; checking_idle?: boolean; active?: boolean; owner?: string; take_request?: string
   label?: string; message?: string; step?: number; paused_step?: number; recording?: boolean; demo?: boolean
-  agent?: { id?: string; host: string; model: string; running: boolean; progress?: AgentProgress | null }
+  agent?: { id?: string; host: string; model: string; effort?: Effort; running: boolean; progress?: AgentProgress | null }
   agent_paused?: boolean; source?: Source; parked_in_menu?: boolean
   approval_id?: number; agent_mode?: Mode; agent_max_steps?: number | null; agent_use_som?: boolean | null
   agent_compact_vision?: boolean | null

@@ -220,8 +220,11 @@ class AgentProfileStore:
         # policy as a real request, before the user has chosen a model ID.
         return self.draft(dict(data, model="catalog", name="catalog", effort="auto"))
 
-    def save(self, data):
+    def save(self, data, *, duplicate=False):
         profile = self.draft(data)
+        if duplicate:
+            # draft() first binds the retained key to the original endpoint.
+            profile = replace(profile, id=secrets.token_hex(8))
         if profile.id not in self.profiles and len(self.profiles) >= 32:
             raise AgentError("最多可保存 32 个模型档案")
         self._commit({**self.profiles, profile.id: profile}, profile.id)

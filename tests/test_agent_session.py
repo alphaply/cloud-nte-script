@@ -93,6 +93,33 @@ async def pending(ctl):
     return ctl.approval_id
 
 
+async def test_change_model_during_request_uses_next_decision_without_replay(monkeypatch):
+    game, ctl = fake_game()
+    started, resume = asyncio.Event(), asyncio.Event()
+    sent = []
+
+    def make(profile, *, on_first):
+        async def decide(**payload):
+            sent.append(profile.model)
+            if profile.model == "fake":
+                started.set()
+                await resume.wait()
+                return Decision("等待一次", "wait_ms", {"ms": 250})
+            assert "等待一次" in payload["prompt"] or "wait_ms" in payload["prompt"]
+            return Decision("收到新现场")
+        return SimpleNamespace(kind="openai", decide=decide)
+
+    monkeypatch.setattr(runtime, "make_provider", make)
+    task = await launch(game, ctl, None, mode="auto_play", use_som=False)
+    await asyncio.wait_for(started.wait(), 2)
+    ctl.agent_provider = AgentProfile("http://localhost:8123/v1", "second", "")
+    resume.set()
+    assert await task == "模型已回复"
+    assert sent == ["fake", "second"]
+    assert not ctl.agent_session._request_profile
+    assert len([m for m in ctl.agent_session.messages if m["kind"] == "tool_result"]) == 1
+
+
 async def test_multiturn_masked_frame_suggestions_and_clear():
     game, ctl = fake_game()
     provider = fake_provider(
@@ -148,7 +175,7 @@ async def test_direct_visual_question_only_reads_account_notice_and_masked_frame
     assert not names & {
         "click_mark", "zoom_inspect", "read_hud_state", "click_text", "find_text", "check_frame_delta",
     }
-    assert len(names) == 21 and "turn_camera" in names
+    assert len(names) == 22 and {"turn_camera", "walk_to_point"} <= set(names)
     assert ctl.agent_session.progress["step"] == 1
     assert ctl.agent_session.progress["model_ms"] >= 0
 

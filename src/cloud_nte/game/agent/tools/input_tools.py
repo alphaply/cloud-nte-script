@@ -66,6 +66,61 @@ class Move(MovePart):
         return self
 
 
+class WalkPoint(Parameters):
+    x: Unit = Field(description="最近一处可走落脚点的全图横坐标，左0右1")
+    y: Unit = Field(description="落脚点在地面上的全图纵坐标，上0下1。楼梯选最低一级中间")
+
+
+def point_path(point: WalkPoint, aspect: float) -> Move | None:
+    """Approximate one short ground displacement from the default third-person view.
+
+    Keys are camera-relative. Keep that camera fixed so another observation can
+    correct the estimate. Never extrapolate a distant ground plane through a wall.
+    """
+    feet, horizon = 0.84, 0.36
+    dx = (point.x - 0.5) * aspect
+    dz = (feet - point.y) / (feet - horizon)
+    if math.hypot(dx, dz) < 0.065:
+        return None
+    # Foreshortening grows near the horizon. Cap the stride and re-observe.
+    scale = 770 * (feet - horizon) / max(point.y - horizon, 0.29)
+    lateral = abs(dx) * scale
+    depth = min(abs(dz), 1.4) * scale
+    side, forward = "a" if dx < 0 else "d", "s" if dz < 0 else "w"
+    # Step clear of the side of a door or railing before advancing. Blend
+    # through the diagonal so each key is pressed and released only once.
+    shared = min(lateral, depth) * (0.6 if point.y >= 0.58 else 1)
+    slices = [
+        (side, lateral - shared),
+        (forward + side, shared * math.sqrt(2)),
+        (forward, depth - shared),
+    ]
+    keep = [(k, ms) for k, ms in slices if ms >= 125] or [max(slices, key=lambda p: p[1])]
+    parts = [MovePart(direction=k, duration_ms=max(150, round(ms))) for k, ms in keep]
+    return Move(**parts[0].model_dump(), follow=parts[1:])
+
+
+async def walk_preview(ctx, args):
+    target = crosshair(args.x, args.y)
+    target["label"] = "落脚点"
+    frame = ctx.hud.frame
+    path = point_path(args, frame.width / frame.height)
+    if not path:
+        return Preview([target], error="落脚点就在脚下，未按键。请选下一处地面或台阶")
+    return Preview([target], point=(args.x, args.y))
+
+
+async def walk_to_point(ctx, args, preview):
+    frame = ctx.hud.frame
+    path = point_path(args, frame.width / frame.height)
+    if not path:
+        return ToolResult(False, "落脚点就在脚下，未按键")
+    result = await move_direction(ctx, path, preview)
+    result.data.update(x=args.x, y=args.y)
+    result.summary += "。按新画面核对落脚位置"
+    return result
+
+
 class Camera(Parameters):
     dx: int = Field(ge=-500, le=500)
     dy: int = Field(ge=-180, le=180)
@@ -314,6 +369,18 @@ def register(registry):
             True,
             ("menu", "unknown", "visual"),
             preview=drag_preview,
+        )
+    )
+    registry.register(
+        ToolSpec(
+            "walk_to_point",
+            "L0",
+            "室内走位首选。指向可见的地面、门口或最低一级台阶，自动横移与斜走一小段。保持镜头，不点鼠标。走完看新图",
+            WalkPoint,
+            walk_to_point,
+            mutated=True,
+            scenes=navigation,
+            preview=walk_preview,
         )
     )
     registry.register(

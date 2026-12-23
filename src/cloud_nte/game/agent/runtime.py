@@ -58,7 +58,7 @@ REASONS = {
     "stuck": "未能推进",
     "unclear": "画面不明确",
 }
-NAVIGATION = {"move_direction", "turn_camera", "turn_camera_angle", "follow_route", "run_input_sequence"}
+NAVIGATION = {"move_direction", "walk_to_point", "turn_camera", "turn_camera_angle", "follow_route", "run_input_sequence"}
 # The model already saw the video. Only tools that need structured scene data
 # should pay for local HUD classification. Keep this allowlist explicit.
 VISUAL_TOOLS = NAVIGATION | {
@@ -257,7 +257,7 @@ STORY_INSTRUCTIONS = """
 剧情任务以玩家的目标和限制为准，只观察时不操作。手机菜单用 Escape 返回，先看左侧任务栏。已显示下一步就照目标推进。若明确显示 V 查看任务消息，按 v 读游戏任务消息。目标不清楚时按 j 看任务，核对剧情任务名和当前步骤。不要将聊天、周本或日常当剧情。
 跟随当前任务的指引，勿随意切换任务。看清任务名时用「任务名」简报当前步骤和进展。区分追踪、到达、交互和完成。接近后核对 NPC 或任务交互提示，吻合才按 f。不要重复交互。
 任务上百米以外先看 m 地图找终点附近的免费传送点。箭头是当前角色，黄线尽头金色空心圆是任务目标。圆圈贴边带箭头时目标还在图外，按黄线反方向 drag 拖地图。红圈电话亭或塔是传送点，金色房子是房产。核实名称再传送。
-左侧距离前的三角提示楼层差。楼梯侧墙不通，退到开阔处横移绕到最低一级，转向看到正面连续台阶才按 W。绕行时暂时远离目标很正常，别对墙反复前进。
+左侧距离前的三角提示楼层差。上楼先找连续平行的台阶。看到楼梯入口就用 walk_to_point 指向最下一级两侧扶手中间，走上楼梯再指向下一平台。不要穿过扶手、侧墙或直奔悬空的金色任务标记。贴墙时先退到开阔处，绕行时暂时远离目标很正常。
 普通对白可用 advance_dialogue 连续推进，不跳过剧情。游戏自动播放时用 wait_ms 等待。出现选项先看清题目和玩家要求，未授权的分支用 finish_task 停下说明。遇到未获授权的消费或战斗也停下。依据任务文字更新或完成提示核实进度，不把过场或对白结束当成已完成。
 """
 
@@ -282,6 +282,7 @@ DIRECT_VISION = """
 本轮只看一张最新的游戏全图，没有编号或局部附图。直接根据图片判断位置、界面和目标。
 只观察时直接回答问题。执行目标时根据画面直接选工具，不必先读 HUD 或等待玩家再次发令。
 用 move_direction 沿可见路线连续走，可同时转镜头。小弯用 follow 接续，例如 w→wd→w 不松开 w。路口、接近目标或前方不清楚时停下看新画面。
+狭窄处优先 walk_to_point(x,y)，用和点击相同的全图坐标指向下一处能走的地面。它只按方向键。台阶偏在一侧要先横移到入口，别对着侧墙按 W。
 接近目标区域时，前方可走且小地图有黄线或蓝线，优先 follow_route 沿线跑。传送成功后不要再开地图找同一个传送点。没有线改用 move_direction，空旷直路持续 4–6 秒。低矮障碍用 jump=true 边走边跳，单独按 Space 是原地跳。不能只凭路线结束报告到达。
 目标接近画面中央就边走边用 camera_dx 微调，不连续原地小转。需要按住、等待、转向、松开的组合用 run_input_sequence，原地等用 wait_ms。
 每次决策用简短中文说明可见进展和接下来要做的事。以 goal 为准，不要重复历史目标或已发送的输入。
@@ -312,6 +313,7 @@ class GameAgentSession:
         self.ledger = TaskLedger()
         self.usage = {}
         self.profile_store = None
+        self._request_profile = None
         self.on_input = None
         self.revision = self.epoch = 0
         control.on_pause_agent = self.pause
@@ -327,7 +329,7 @@ class GameAgentSession:
     def _api_keys(self):
         # A saved but inactive profile's key is just as private as the selected one.
         current = getattr(self.control, "agent_provider", None)
-        keys = [getattr(current, "api_key", None)]
+        keys = [getattr(current, "api_key", None), getattr(self._request_profile, "api_key", None)]
         if self.profile_store:
             keys.extend(p.api_key for p in self.profile_store.profiles.values())
         return {key for key in keys if isinstance(key, str) and key}
@@ -617,6 +619,16 @@ class GameAgentSession:
         if not request.use_som and request.mode in {"copilot", "step"}:
             scan = asyncio.create_task(check_scene())
         try:
+            if provider is None:
+                # Snapshot only after capture, immediately before dispatch. A
+                # profile edit cannot reroute or replay an in-flight decision.
+                self._request_profile = self.control.agent_provider
+                if not self._request_profile:
+                    raise AgentError("请先选择模型档案")
+                provider = make_provider(
+                    self._request_profile,
+                    on_first=lambda ms: self.report("receiving", first_ms=ms),
+                )
             self.usage["calls"] = self.usage.get("calls", 0) + 1
             self.usage["pictures"] = self.usage.get("pictures", 0) + 1 + len(extra_images)
             decision = await provider.decide(
@@ -669,7 +681,7 @@ class GameAgentSession:
             return await asyncio.to_thread(render_som_image, hud.frame.pixels, hud.som)
         return await asyncio.to_thread(model_image, hud.frame.pixels)
 
-    async def _loop(self, game, request: ChatRequest, provider: LLMProvider):
+    async def _loop(self, game, request: ChatRequest, provider: LLMProvider | None):
         observer = Observer(game)
         previous = None
         motion_from = None
@@ -890,11 +902,6 @@ class GameAgentSession:
                 self.append("system", "status", reason)
                 return reason
             async with asyncio.timeout(None if request.max_steps is None else 300):
-                if provider is None:
-                    provider = make_provider(
-                        self.control.agent_provider,
-                        on_first=lambda ms: self.report("receiving", first_ms=ms),
-                    )
                 reason = await self._loop(game, request, provider)
         except AgentError as exc:
             reason = str(exc)
@@ -907,6 +914,7 @@ class GameAgentSession:
             # A transport/browser exception can contain headers, URLs or page text.
             reason = "Agent 请求或工具异常，已停止，请核对现场"
         finally:
+            self._request_profile = None
             self.drain_steering()
             source.fast_game_capture = previous
             game.current = None

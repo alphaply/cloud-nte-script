@@ -9,6 +9,7 @@ from cloud_nte.game.common.visual import normalized_text
 from cloud_nte.runtime.browser import TaskError
 
 PHONE_REGION = (0.7, 0.2, 0.28, 0.5)
+PHONE_LABEL = (0.7, 488 / 1080, 0.28, 84 / 1080)
 HEADER_REGION = (580 / 1920, 20 / 1080, 760 / 1920, 85 / 1080)
 
 
@@ -43,7 +44,18 @@ class InspectionPause:
         )
 
     async def phone_visible(self):
-        if not await self.game.find("环期赏令", PHONE_REGION, fresh=True, score=0.9):
+        # The menu is animated. Check just the fixed first row at native
+        # resolution, then fall back to the full panel on other layouts.
+        strip = getattr(self.game, "strip_texts", None)
+        if strip:
+            frame = await self.game.frame(fresh=True)
+            if frame.stale:
+                return False
+        match = strip and any(
+            hit.score >= 0.9 and normalized_text(hit.text) == "环期赏令"
+            for hit in await strip(PHONE_LABEL)
+        )
+        if not match and not await self.game.find("环期赏令", PHONE_REGION, fresh=not strip, score=0.9):
             return False
         # A real Boss encounter exposed the phone on top of an active battlefield.
         # Menu text alone is not a pause. A red/amber pixel bar alone also matches
@@ -157,7 +169,9 @@ class InspectionPause:
             await self.game.press("Escape")
         # A sent Escape or a transient menu frame is not a parked session.
         deadline, confirmed = monotonic() + 5, 0
-        while monotonic() < deadline:
+        # A slow first OCR pass can consume the entire discovery window.
+        # Once it has found the menu, always verify it on one more fresh frame.
+        while confirmed == 1 or monotonic() < deadline:
             confirmed = confirmed + 1 if await self.phone_visible() else 0
             if confirmed >= 2:
                 self.paused = True
@@ -218,6 +232,18 @@ class InspectionPause:
                 }
             result = await self.pause()
         return {**result, "retreated_to_tower": True, "waiting_for_command": True}
+
+    async def interactive_start(self):
+        """Keep a connected player visible when startup could not prove a pause."""
+        try:
+            return await self.standby()
+        except TaskError as error:
+            if error.code != "inspection_pause_unconfirmed":
+                raise
+        self.disarm()
+        await self.game.browser.input.release()
+        await stop_if_account_in_use(self.game, await self.game.texts(NOTICE_REGION, fresh=True))
+        return {"paused_in_menu": False, "scene": "unconfirmed"}
 
     async def check_idle(self):
         if not self.paused or monotonic() < self.next_check:

@@ -71,6 +71,42 @@ def ready(client, account, target=local_console):
     return dict(account_id=account["id"], minutes=10)
 
 
+def test_offline_model_switch_before_start_is_owner_only_and_inherited(client, account):
+    url = "/api/v1/inspection/profiles"
+    key = "not-a-real-model-key"
+    first = dict(name="原档案", base_url="https://model.invalid/v1", api_key=key, model="flash")
+    action = {"type": "agent_profile_save", "profile": first}
+    guest = TestClient(client.app)
+    assert guest.post(url, json=action).status_code == 401
+    assert client.post(url, json=action, headers={"origin": "https://invalid.test"}).status_code == 403
+    _, prefix = share(client, account["id"])
+    assert client.post(prefix + "/inspection/profiles", json=action).status_code == 403
+    saved = client.post(url, json=action)
+    assert saved.status_code == 200 and key not in saved.text and saved.headers["cache-control"] == "no-store"
+    original = saved.json()["selected"]
+    second = dict(first, id=original, model="group/deepseek", api_key="", effort="medium")
+    duplicate = dict(action, profile=second, duplicate=True)
+    denied = client.post(url, json=dict(duplicate, profile=dict(second, base_url="https://other.invalid")))
+    assert denied.status_code == 400 and key not in denied.text
+    saved = client.post(url, json=duplicate)
+    assert saved.status_code == 200 and key not in saved.text
+    assert [p["model"] for p in saved.json()["profiles"]] == ["flash", "group/deepseek"]
+    assert saved.json()["profiles"][1]["has_api_key"]
+    current = saved.json()["selected"]
+    assert current != original
+    for which in (original, current):
+        switched = client.post(url, json={"type": "agent_profile_select", "id": which})
+        assert switched.json()["selected"] == which
+    assert client.post("/api/v1/inspection", json=ready(client, account)).status_code == 202
+    assert client.post(url, json=action).status_code == 409
+    info = wait_for(client, "ready")
+    with client.websocket_connect(info["console_url"] + "ws") as ws:
+        active = ws.receive_json()["state"]["agent"]
+        assert active["id"] == current and active["effort"] == "medium" and key not in str(active)
+    client.delete("/api/v1/inspection/" + info["id"])
+    wait_for(client, "idle")
+
+
 @pytest.mark.parametrize("timer", [{}, {"minutes": None}])
 def test_unlimited_console_keeps_its_lease_until_stopped(client, account, timer):
     payload = ready(client, account)

@@ -125,6 +125,35 @@ async def test_console_legacy_http_frame_stream_and_readonly_isolation(tmp_path)
                 pytest.fail("跨站请求不得获得连接")
 
 
+async def test_model_picker_is_independent_of_startup_parking_and_running_goal(tmp_path):
+    out = tmp_path / "game-inspection"
+    out.mkdir()
+    async with InspectionViewer(browser(), out, control=True, open_window=False) as viewer:
+        ctl = viewer.control
+        async with channel(viewer.console_url) as ws:
+            await read(ws, "hello")
+            profile = dict(name="一", base_url="http://localhost:1234/v1", model="first")
+            first = (await call(ws, "agent_profile_save", profile=profile))["result"]["selected"]
+            profile.update(name="二", model="second")
+            second = (await call(ws, "agent_profile_save", profile=profile))["result"]["selected"]
+            ctl.ready = True
+            parked = ctl.start_step(asyncio.sleep(20), "检查停留画面", checking_idle=True)
+            try:
+                assert (await call(ws, "agent_profile_select", id=first))["ok"]
+                assert ctl.agent_provider.model == "first" and not parked.done()
+                assert (await call(ws, "agent_chat", text="看一眼当前现场", mode="auto_play"))["ok"]
+                goal = ctl.agent_request
+                assert (await call(ws, "agent_profile_select", id=second))["ok"]
+                assert ctl.agent_provider.model == "second" and ctl.agent_request is goal
+                assert not (await call(ws, "agent_profile_select", id=""))["ok"]
+                assert not (await call(ws, "agent_profile_delete", id=second))["ok"]
+                assert ctl.agent_provider.model == "second"
+            finally:
+                parked.cancel()
+                await asyncio.gather(parked, return_exceptions=True)
+                ctl.complete(parked)
+
+
 async def test_agent_ws_private_profiles_chat_deltas_and_explicit_probe(tmp_path, monkeypatch):
     from cloud_nte.game.agent import providers
     from cloud_nte.game.inspection.server import AGENT_WS

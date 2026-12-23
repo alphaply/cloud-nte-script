@@ -62,6 +62,26 @@ async def test_console_from_dashboard_separate_tab_and_stop(settings):
                 assert await launcher.get_by_label("游戏账号").input_value() == account
                 assert await launcher.get_by_role("radio", name="不限时").is_checked()
                 assert app.state.controller.inspection.active is None
+                await launcher.get_by_role("button", name="模型配置").click()
+                await launcher.get_by_label("服务商").select_option(label="自定义")
+                await launcher.get_by_label("Base URL").fill("https://gateway.invalid/v1")
+                await launcher.get_by_label("API Key").fill("fake-local-test-key")
+                await launcher.get_by_label("模型 ID", exact=True).fill("flash")
+                await launcher.get_by_label("档案名称").fill("原配置")
+                await launcher.get_by_role("button", name="保存并选用").click()
+                await launcher.locator(".description", has_text="flash").wait_for()
+                picker = launcher.get_by_label("当前模型档案")
+                original = await picker.input_value()
+                assert original and "fake-local-test-key" not in await launcher.content()
+                await launcher.get_by_role("button", name="模型配置").click()
+                await launcher.get_by_label("模型 ID", exact=True).fill("group/deepseek")
+                await launcher.get_by_role("button", name="另存并选用").click()
+                await launcher.locator(".description", has_text="group/deepseek").wait_for()
+                saved = await picker.input_value()
+                assert saved and saved != original
+                await picker.select_option(original)
+                await launcher.locator(".description", has_text="flash").wait_for()
+                assert app.state.controller.inspection.active is None
                 for width in (1440, 1024, 768, 720, 375, 320):
                     await launcher.set_viewport_size({"width": width, "height": 750})
                     assert await launcher.evaluate("document.body.scrollWidth <= innerWidth")
@@ -75,6 +95,10 @@ async def test_console_from_dashboard_separate_tab_and_stop(settings):
                 await launcher.get_by_role("button", name="启动诊断").click()
                 await launcher.wait_for_url(re.compile(r".*/c/[^/]+/$"))
                 await launcher.get_by_role("button", name="游戏 Agent").wait_for()
+                await launcher.get_by_role("button", name="游戏 Agent").click()
+                await launcher.get_by_text("flash · gateway.invalid").wait_for()
+                await picker.select_option(saved)
+                await launcher.get_by_text("group/deepseek · gateway.invalid").wait_for()
                 await launcher.get_by_role("link", name="工作台").wait_for()
                 await launcher.get_by_text("会话剩余", exact=False).wait_for()
                 await page.get_by_role("button", name="结束诊断").wait_for()

@@ -250,6 +250,9 @@ class InspectionManager:
                 "insufficient_time": "云游戏可用时长不足，请先核对余额",
                 "account_in_use": "账号在其他设备使用，诊断已停止",
                 "provider_notice": "云游戏出现服务提示，请核对账号与节点",
+                "inspection_pause_unconfirmed": "未能确认手机菜单，诊断已结束，请核对游戏画面",
+                "inspection_pause_lost": "等待期间手机菜单已关闭，诊断已结束",
+                "inspection_pause_unsafe": "仍在战斗，无法确认安全停留位置",
                 "startup_failed": "诊断启动失败，请检查浏览器、识别资源和诊断组件",
             }.get(code, "诊断中断，请核对云游戏连接、可用时长及账号状态")
             if login:

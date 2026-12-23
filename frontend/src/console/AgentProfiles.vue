@@ -3,18 +3,23 @@ import { computed, nextTick, ref, watch } from 'vue'
 import { Check, Cpu, LoaderCircle, Plus, Settings2, X } from 'lucide-vue-next'
 import ModelPicker from './ModelPicker.vue'
 import { useModelCatalog } from './useModelCatalog'
-import { idle, notice, request, session, type AgentProfile, type Effort, type Preset, type Profiles } from './wsClient'
+import { notice, request, session, type AgentProfile, type Effort, type Preset, type Profiles } from './wsClient'
 
+const props = defineProps<{ launcher?: typeof request; disabled?: boolean }>()
+const emit = defineEmits<{ saving: [pending: boolean] }>()
+const send = props.launcher || request
+const connected = computed(() => !!props.launcher || session.connected)
+const running = computed(() => !props.launcher && session.status.agent?.running)
+const feedback = ref('')
 const profiles = ref<Profiles>({ profiles: [], presets: [], selected: '' })
-const selected = computed(() => session.status.agent?.id || '')
+const selected = computed(() => props.launcher ? profiles.value.selected : session.status.agent?.id || '')
 const active = computed(() => profiles.value.profiles.find(p => p.id === selected.value))
 const dialog = ref<HTMLDialogElement>()
 const opened = ref(false), busy = ref(''), probe = ref(''), failure = ref('')
 const key = ref(''), allowTailnet = ref(false)
 const draft = ref({ id: '', name: '', kind: 'openai' as Preset['kind'], base_url: '', model: '', timeout: 20, effort: 'auto' as Effort })
 const existing = computed(() => profiles.value.profiles.find(p => p.id === draft.value.id))
-const enabled = computed(() => idle.value && !busy.value)
-const editing = computed(() => session.connected && session.status.ready && !session.status.active && (idle.value || session.status.checking_idle))
+const enabled = computed(() => connected.value && !props.disabled && !busy.value)
 const tailnetHttp = computed(() => /^http:\/\/100\.(?:6[4-9]|[7-9]\d|1[01]\d|12[0-7])\.\d{1,3}\.\d{1,3}:\d+(?:\/|$)/i.test(draft.value.base_url))
 const retained = computed(() => existing.value?.has_api_key && existing.value.kind === draft.value.kind
   && existing.value.base_url === draft.value.base_url.replace(/\/+$/, ''))
@@ -29,7 +34,7 @@ const endpoint = computed(() => {
   } catch { return null }
   return { id, kind, base_url, api_key: key.value.trim(), allow_tailnet_http: allowTailnet.value }
 })
-const { models, loading, truncated, capable, error, refresh } = useModelCatalog(() => endpoint.value)
+const { models, loading, truncated, capable, error, refresh } = useModelCatalog(() => endpoint.value, send)
 const picked = computed(() => models.value.find(row => row.id === draft.value.model))
 const effortLabels: Record<Effort, string> = {
   auto: '默认', none: '关闭', minimal: '极低', low: '低', medium: '中', high: '高', xhigh: '超高', max: '最高',
@@ -100,36 +105,50 @@ function close() {
   dialog.value?.close()
 }
 async function list() {
-  try { profiles.value = await request<Profiles>('agent_profiles_list') }
-  catch (e) { notice(e) }
+  try { profiles.value = await send<Profiles>('agent_profiles_list') }
+  catch (e) { report(e) }
 }
-watch([() => session.connected, selected], ([connected]) => {
+function report(value: unknown) {
+  if (!props.launcher) notice(value)
+  else feedback.value = value instanceof Error ? value.message : ''
+}
+watch([connected, () => props.launcher ? '' : selected.value], ([online]) => {
   close()
-  if (connected) void list()
+  if (online && !busy.value) void list()
 }, { immediate: true })
-watch(() => session.status, s => {
-  if (s.active || (s.running && !s.checking_idle)) close()
-})
-async function update(action: 'select'|'probe'|'save'|'delete', id = '') {
+async function update(action: 'select'|'probe'|'save'|'duplicate'|'delete', id = '') {
   if (!enabled.value || (action === 'select' && !id)) return
   if (action === 'delete' && !window.confirm('删除这套本机模型档案及密钥？')) return
   busy.value = action
+  emit('saving', true)
   probe.value = failure.value = ''
   try {
     const profile = { ...draft.value, api_key: key.value, allow_tailnet_http: allowTailnet.value, effort_format: effortFormat.value }
     if (action === 'probe') {
-      const result = await request<{message: string}>('agent_profile_probe', id ? { id } : { profile })
+      const result = await send<{message: string}>('agent_profile_probe', id ? { id } : { profile })
       if (opened.value) probe.value = result.message
-      else notice(result.message)
+      else report(result.message)
     } else {
-      profiles.value = await request<Profiles>('agent_profile_' + action, action === 'save' ? { profile } : { id })
+      if (action === 'duplicate' && profile.name === existing.value?.name) {
+        profile.name = (profile.model + ' · ' + effortLabels[profile.effort]).slice(0, 60)
+      }
+      profiles.value = action === 'save' || action === 'duplicate'
+        ? await send<Profiles>('agent_profile_save', { profile, duplicate: action === 'duplicate' })
+        : await send<Profiles>('agent_profile_' + action, { id })
       close()
-      notice(action === 'delete' ? '档案已删除' : '模型档案已更新')
+      report(action === 'delete' ? '档案已删除' : running.value ? '已切换，下一次模型请求生效' : '模型档案已更新')
     }
   } catch (e) {
     if (opened.value) failure.value = e instanceof Error ? e.message : String(e)
-    else notice(e)
-  } finally { busy.value = '' }
+    else report(e)
+  } finally { busy.value = ''; emit('saving', false) }
+}
+function switchProfile(event: Event) {
+  const selector = event.target as HTMLSelectElement
+  const target = selector.value
+  // Keep showing the server selection if the new profile is invalid.
+  selector.value = selected.value
+  void update('select', target)
 }
 </script>
 
@@ -137,14 +156,17 @@ async function update(action: 'select'|'probe'|'save'|'delete', id = '') {
   <div class="row profiles">
     <div class="model-choice flex"><Cpu :size="16"/>
       <select aria-label="当前模型档案" :value="selected" :disabled="!enabled"
-        @change="update('select', ($event.target as HTMLSelectElement).value)">
+        :title="running ? '切换后从下一次模型请求生效' : active?.model" @change="switchProfile">
         <option value="" disabled>{{ !selected && session.status.agent ? session.status.agent.model : '选择视觉模型' }}</option>
-        <option v-for="p in profiles.profiles" :key="p.id" :value="p.id">{{ p.name }}</option>
-        <option value="settings">管理页 · 视觉大模型</option><option value="env">环境变量</option>
+        <option v-for="p in profiles.profiles" :key="p.id" :value="p.id">{{ p.name }}{{ p.effort !== 'auto' ? ' · ' + effortLabels[p.effort] : '' }}</option>
+        <template v-if="!launcher"><option value="settings">管理页 · 视觉大模型</option><option value="env">环境变量</option></template>
       </select>
     </div>
-    <button :disabled="!editing || !!busy" @click="open"><Settings2 :size="15"/>模型配置</button>
+    <button type="button" :disabled="!enabled" @click="open"><Settings2 :size="15"/>模型配置</button>
   </div>
+  <small v-if="launcher" class="description" aria-live="polite" :class="{error: feedback}">
+    {{ feedback || active?.model || '可提前配置，启动游戏后也能切换。' }}
+  </small>
   <dialog ref="dialog" aria-labelledby="profile-title" @cancel.prevent="close" @click.self="close">
     <form v-if="opened" aria-label="模型配置" @submit.prevent="update('save')">
       <div class="row sheet-head">
@@ -186,13 +208,14 @@ async function update(action: 'select'|'probe'|'save'|'delete', id = '') {
       </fieldset>
       <div class="sheet-end">
         <small v-if="failure" class="error" role="alert">{{ failure }}</small>
-        <small v-else-if="session.status.checking_idle">正在检查停留画面，稍后可测试或保存。</small>
         <small v-else-if="probe" class="live row" role="status"><Check :size="14"/>{{ probe }}</small>
+        <small v-else-if="running">切换后从下一次模型请求生效。测试仅发送合成图片，可能计费。</small>
         <small v-else>测试会发送一张合成色块图，可能产生模型费用。</small>
         <div class="row">
-          <button v-if="existing" type="button" class="quiet remove" :disabled="!enabled" @click="update('delete', draft.id)">删除</button>
+          <button v-if="existing && !running" type="button" class="quiet remove" :disabled="!enabled" @click="update('delete', draft.id)">删除</button>
           <span class="spacer"/>
           <button type="button" :disabled="!canSubmit" @click="update('probe')"><LoaderCircle v-if="busy === 'probe'" :size="14" class="spin"/>测试连通</button>
+          <button v-if="existing" type="button" :disabled="!canSubmit" @click="update('duplicate')">另存并选用</button>
           <button class="primary" :disabled="!canSubmit">保存并选用</button>
         </div>
       </div>
@@ -221,6 +244,9 @@ label input, label select { width: 100%; font-weight: 400; height: 36px }
 small { font-size: 12px; font-weight: 400 }
 .sheet-end { display: grid; gap: 11px; padding: 13px 22px 17px; border-top: 1px solid var(--edge) }
 .sheet-end .remove { color: var(--danger) }
+.sheet-end .row { flex-wrap: wrap }
+.description { color: var(--muted); overflow-wrap: anywhere; display: block; margin-top: 7px }
+.description.error { color: var(--danger) }
 @media (max-width: 480px) {
   .sheet-head, fieldset, .sheet-end { padding: 12px 14px }
   .sheet-end button { padding-inline: 8px }

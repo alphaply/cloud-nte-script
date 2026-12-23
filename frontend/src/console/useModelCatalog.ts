@@ -9,9 +9,9 @@ type Endpoint = {
   allow_tailnet_http: boolean
 }
 
-// One request at a time. Credentials only travel over the controller websocket.
+// One request at a time over the owner connection or authenticated launcher.
 // Invalidate results immediately on edits, even during the debounce interval.
-export function useModelCatalog(endpoint: () => Endpoint | null) {
+export function useModelCatalog(endpoint: () => Endpoint | null, send = request) {
   const models = ref<ModelEntry[]>([])
   const truncated = ref(false)
   const loading = ref(false)
@@ -36,7 +36,7 @@ export function useModelCatalog(endpoint: () => Endpoint | null) {
     inFlight = true
     const turn = revision
     try {
-      const response = await request<ModelList>('agent_profile_models', { profile: endpoint() })
+      const response = await send<ModelList>('agent_profile_models', { profile: endpoint() })
       if (turn !== revision) return
       models.value = response.models
       truncated.value = response.truncated

@@ -35,14 +35,14 @@ def context(scene="world", *, risk=""):
 def test_all_layers_have_strict_provider_schemas():
     registry = build_registry()
     assert {s.level for s in registry.specs.values()} == {"L0", "L1", "L2", "L3"}
-    assert len(registry.specs) == 27
+    assert len(registry.specs) == 28
     numbered_only = {t["name"] for t in registry.describe() if t["numbered_only"]}
     assert numbered_only == {
         "read_hud_state", "click_mark", "zoom_inspect", "click_text", "find_text", "check_frame_delta",
     }
     for vendor in ("gemini", "anthropic", "openai"):
         direct = registry.schemas(vendor, None)
-        assert len(direct) == 21
+        assert len(direct) == 22
         assert not any(name in str(direct) for name in numbered_only)
         assert {
             t.get("function", t)["name"] for t in direct
@@ -71,6 +71,8 @@ def test_all_layers_have_strict_provider_schemas():
         ("move_direction", {"direction": "w", "duration_ms": 6001}),
         ("move_direction", {"direction": "w", "duration_ms": "500"}),
         ("move_direction", {"direction": "w", "duration_ms": 1000, "camera_dx": 241}),
+        ("walk_to_point", {"x": -0.01, "y": 0.6}),
+        ("walk_to_point", {"x": 0.45, "y": True}),
         ("wait_ms", {"ms": 199}),
         ("wait_ms", {"ms": 120001}),
         ("read_hud_state", {"extra": 1}),
@@ -164,6 +166,40 @@ async def test_turn_camera_preserves_exact_totals_and_bounds():
     assert len(calls) > 1
     assert all(max(abs(v) for v in c.args) <= 60 for c in calls)
     assert (sum(c.args[0] for c in calls), sum(c.args[1] for c in calls)) == (-497, 178)
+
+
+@pytest.mark.parametrize("x,y,side", [(0.23, 0.65, "a"), (0.29, 0.68, "a"), (0.77, 0.65, "d")])
+async def test_walk_to_oblique_stair_entrance_blends_side_and_forward(x, y, side):
+    from tests.test_agent_session import fake_game
+
+    game, ctl = fake_game()
+    ctl.wait_for_approval = AsyncMock()
+    ctx = ToolContext(game, ctl, Hud("visual", await game.frame(fresh=True)))
+    result = await build_registry().execute("walk_to_point", dict(x=x, y=y), ctx, "auto_play")
+    io = ctx.game.browser.input
+    assert result.ok and 300 < result.data["duration_ms"] < 1500
+    assert result.overlay_shapes[0]["label"] == "落脚点"
+    assert io.mock_calls == [call.key_down(side), call.key_down("w"), call.key_up(side), call.release()]
+    assert not ctx.game.browser.page.mouse.mock_calls
+    ctx.control.wait_for_approval.assert_not_awaited()
+
+
+async def test_walk_to_point_dead_zone_and_cancel_while_sidestepping():
+    ctx = context("visual")
+    registry = build_registry()
+    result = await registry.execute("walk_to_point", dict(x=0.5, y=0.84), ctx, "auto_play")
+    assert not result.ok and not ctx.game.browser.input.mock_calls
+    started = asyncio.Event()
+    io = ctx.game.browser.input
+    io.key_down.side_effect = lambda _: started.set()
+    task = asyncio.create_task(
+        registry.execute("walk_to_point", dict(x=0.23, y=0.65), ctx, "auto_play")
+    )
+    await asyncio.wait_for(started.wait(), 1)
+    task.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await task
+    assert io.mock_calls == [call.key_down("a"), call.release()]
 
 
 async def test_camera_and_movement_share_one_continuous_hold():

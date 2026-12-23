@@ -86,11 +86,10 @@ async def test_local_agent_panel_and_real_key_delivery(tmp_path, monkeypatch):
             await key.fill("test-draft")
             parked = control.start_step(asyncio.sleep(30), "检查停留画面", checking_idle=True)
             try:
-                await page.get_by_text("正在检查停留画面，稍后可测试或保存。").wait_for(
-                    timeout=3000
-                )
+                await page.get_by_text("检查停留画面", exact=False).first.wait_for(timeout=3000)
                 assert await key.input_value() == "test-draft"
-                assert await page.get_by_role("button", name="保存并选用").is_disabled()
+                assert await page.get_by_role("button", name="模型配置", exact=True).is_enabled()
+                assert await page.get_by_label("当前模型档案").is_enabled()
             finally:
                 parked.cancel()
                 await asyncio.gather(parked, return_exceptions=True)

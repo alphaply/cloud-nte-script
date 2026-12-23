@@ -4,6 +4,12 @@ import { ArrowLeft, ArrowRight, ChevronDown, CircleAlert, CircleCheck, Clock3, E
 import { api, statusLabels, timeLabel, type Account, type Run, type RunSummary } from './api'
 import { cloudDuration, passLabel } from './accountBalance'
 import { consolePath, inspectionLabels, samePlayer, type InspectionStatus } from './inspection'
+import AgentProfiles from './console/AgentProfiles.vue'
+
+const savingModel = ref(false)
+function profileRequest<T = boolean>(type: string, fields: Record<string, unknown> = {}) {
+  return api<T>('/inspection/profiles', 'POST', { ...fields, type })
+}
 
 const accounts = ref<Account[]>([]), runs = ref<RunSummary[]>([])
 const requested = new URLSearchParams(location.search).get('account') || ''
@@ -81,7 +87,7 @@ async function refresh() {
   }
 }
 async function start() {
-  if (!selected.value?.enabled || busy.value || state.value.id || occupied.value) return
+  if (!selected.value?.enabled || busy.value || savingModel.value || state.value.id || occupied.value) return
   ++request
   busy.value = true
   error.value = ''
@@ -149,6 +155,10 @@ onBeforeUnmount(() => {
             <div v-if="state.phase === 'failed' && state.account_id === accountId" class="problem" role="alert">
               <CircleAlert :size="16"/><span>{{ state.message }}</span>
             </div>
+            <div class="profile-setup">
+              <div class="label-line">游戏 Agent<span>可选</span></div>
+              <AgentProfiles :launcher="profileRequest" :disabled="busy" @saving="savingModel = $event"/>
+            </div>
             <form v-if="accounts.length" @submit.prevent="start">
               <div>
                 <div class="label-line">
@@ -189,7 +199,7 @@ onBeforeUnmount(() => {
                   </div>
                   <p id="timer-hint" aria-live="polite">{{ timerHint }}</p>
                 </fieldset>
-                <button class="action" :disabled="busy">
+                <button class="action" :disabled="busy || savingModel">
                   <LoaderCircle v-if="busy" class="spin" :size="16"/>{{ busy ? '正在启动' : '启动诊断' }}<ArrowRight v-if="!busy" :size="16"/>
                 </button>
               </template>
@@ -247,6 +257,37 @@ section {
   box-shadow: var(--shadow-card), 0 12px 40px #10182b06;
 }
 .settings { padding: clamp(26px, 3.6vw, 44px); min-width: 0 }
+.profile-setup {
+  margin-top: 24px; --panel: var(--surface); --ink: var(--text); --edge: var(--border);
+  --raised: var(--surface); --line: var(--border-strong); --hover: var(--surface-hover);
+  --warn: var(--warning-text); --danger: light-dark(#b32624, #ffabab);
+}
+.profile-setup + form { margin-top: 20px }
+.profile-setup :deep(.row), .profile-setup :deep(button) { display: flex; gap: 8px; align-items: center }
+.profile-setup :deep(.flex), .profile-setup :deep(.spacer) { flex: 1; min-width: 0 }
+.profile-setup :deep(button), .profile-setup :deep(input), .profile-setup :deep(select) {
+  border-radius: 8px; border: 1px solid var(--border-strong); padding: 0 10px;
+  background: var(--surface); font: inherit; font-size: 13px; color: var(--text);
+  min-width: 0; height: 36px;
+}
+.profile-setup :deep(.model-choice) { position: relative; display: flex; align-items: center }
+.profile-setup :deep(.model-choice > svg) { position: absolute; left: 14px; pointer-events: none; color: var(--muted) }
+.profile-setup :deep(.profiles select) { height: 44px; width: 100%; padding-left: 40px; font-size: 14px; text-overflow: ellipsis }
+.profile-setup :deep(.profiles button) { height: 44px }
+.profile-setup :deep(button), .profile-setup :deep(select) { cursor: pointer; white-space: nowrap }
+.profile-setup :deep(button:hover) { background: var(--surface-hover) }
+.profile-setup :deep(button:disabled) { opacity: .6; cursor: default }
+.profile-setup :deep(.primary) { background: var(--accent); color: white }
+.profile-setup :deep(.primary:hover) { background: var(--accent-hover) }
+.profile-setup :deep(.quiet) { border-color: transparent }
+.profile-setup :deep(.error), .profile-setup :deep(.remove) { color: var(--danger) }
+.profile-setup :deep(.warning) { color: var(--warn) }
+.profile-setup :deep(.trust input) { height: 14px }
+.profile-setup :deep(.icon) { justify-content: center; padding: 0; width: 30px; height: 30px }
+.profile-setup :deep(.model-input input) { padding-right: 36px }
+.profile-setup :deep(.model-menu li) { cursor: pointer }
+.profile-setup :deep(dialog small) { color: var(--muted) }
+.profile-setup :deep(dialog small.error) { color: var(--danger) }
 h1 { font-size: 25px; line-height: 1.3; font-weight: 650; gap: 12px; margin-bottom: 9px; color: var(--text) }
 h1 svg, .spin { color: var(--tint) }
 p { margin: 0; font-size: 14px; color: var(--muted); line-height: 1.65; text-wrap: pretty }

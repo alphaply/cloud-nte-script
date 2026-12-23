@@ -49,6 +49,50 @@ async def test_already_parked_session_does_not_press_escape_and_resume_by_accide
     game.map_ready.assert_not_awaited()
 
 
+async def test_menu_strip_reuses_one_fresh_frame_and_keeps_combat_checks():
+    game, pause = session([])
+    game.frame = AsyncMock(return_value=SimpleNamespace(stale=False))
+    game.strip_texts = AsyncMock(return_value=[TextHit("环期赏令", 0.99, 0.9, 0.5, 0.1, 0.1)])
+    assert await pause.phone_visible()
+    game.frame.assert_awaited_once_with(fresh=True)
+    game.texts.assert_awaited_once_with(inspection_pause.HEADER_REGION)
+    assert game.find.await_args.args[0] == "剩余敌人数"
+    game.frame.return_value.stale = True
+    assert not await pause.phone_visible()
+    game.frame.return_value.stale = False
+    game.strip_texts.return_value = []
+    game.find.side_effect = lambda label, *a, **kw: label == "环期赏令" and not kw["fresh"]
+    assert await pause.phone_visible()
+
+
+async def test_interactive_start_can_stay_connected_only_for_an_unconfirmed_menu():
+    game, pause = session([])
+    pause.standby = AsyncMock(side_effect=TaskError("inspection_pause_unconfirmed", "slow"))
+    assert await pause.interactive_start() == {"scene": "unconfirmed", "paused_in_menu": False}
+    assert not pause.paused
+    game.browser.input.release.assert_awaited_once()
+    game.press.assert_not_awaited()
+    for code in ("video_stalled", "account_in_use", "inspection_pause_unsafe"):
+        pause.standby.side_effect = TaskError(code, "stop")
+        with pytest.raises(TaskError) as exc:
+            await pause.interactive_start()
+        assert exc.value.code == code
+
+
+@pytest.mark.parametrize("second", [True, False])
+async def test_slow_first_menu_match_still_needs_one_fresh_confirmation(monkeypatch, second):
+    game, pause = session([False, True, second])
+    monkeypatch.setattr(inspection_pause, "monotonic", iter([0, 1, 7]).__next__)
+    if second:
+        assert await pause.pause() == {"paused_in_menu": True}
+    else:
+        with pytest.raises(TaskError, match="未连续确认"):
+            await pause.pause()
+        assert not pause.paused
+    game.press.assert_awaited_once_with("Escape")
+    assert sum(c.args[0] == "环期赏令" for c in game.find.await_args_list) == 3
+
+
 async def test_unknown_or_defeat_screen_never_reports_a_successful_pause():
     game, pause = session([False], hud=False)
     with pytest.raises(TaskError, match="无法确认") as error:

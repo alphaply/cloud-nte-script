@@ -1,6 +1,7 @@
 """Owner-only session management and same-origin transport for the developer console."""
 
 import asyncio
+import json
 import re
 from urllib.parse import urlsplit
 
@@ -73,6 +74,35 @@ def install_inspection_routes(app):
     @app.get("/api/v1/inspection")
     async def status():
         return app.state.controller.inspection.status()
+
+    @app.post("/api/v1/inspection/profiles")
+    async def profiles(request: Request):
+        """Edit saved models before spending any cloud play time."""
+        from cloud_nte.game.agent.model import AgentError
+        from cloud_nte.game.agent.profile_actions import profile_action
+        from cloud_nte.game.agent.providers import AgentProfileStore
+
+        if account_scope.get() or not authorized(app, request) or not _same_origin(request):
+            raise HTTPException(403, "请从管理页面配置模型")
+        if request.headers.get("content-type", "").split(";")[0] != "application/json":
+            raise HTTPException(415)
+        body = bytearray()
+        async for chunk in request.stream():
+            if len(body) + len(chunk) > 32 * 1024:
+                raise HTTPException(413)
+            body.extend(chunk)
+        ctl = app.state.controller
+        if ctl.inspection.active or ctl.inspection.closing:
+            raise ConsoleConflict("诊断会话已启动，请在游戏 Agent 面板切换模型")
+        try:
+            # Parse privately. Form validation errors must not echo API keys.
+            event = json.loads(body)
+            result = await profile_action(AgentProfileStore(ctl.settings.data_dir), event)
+        except AgentError as exc:
+            raise HTTPException(400, str(exc)) from None
+        except Exception:
+            raise HTTPException(400, "模型档案操作失败，请检查配置") from None
+        return JSONResponse(result, headers={"Cache-Control": "no-store"})
 
     @app.post("/api/v1/inspection", status_code=202)
     async def start(body: StartInspection, request: Request):

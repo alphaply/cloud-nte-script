@@ -29,6 +29,7 @@ const approval = computed(() => session.messages.find(m => m.pending_approval &&
 const movement = computed(() => {
   const { tool_name, tool_args: args } = approval.value ?? {}
   if (!args) return ''
+  if (tool_name === 'walk_to_point') return '用方向键走向画面中的落脚点 (' + args.x + ', ' + args.y + ')'
   if (tool_name === 'move_direction') {
     if (Array.isArray(args.follow) && args.follow.length) {
       return [args, ...args.follow].map(p => String(p.direction).toUpperCase() + ' ' + p.duration_ms + ' ms' +
@@ -117,7 +118,7 @@ function stop() { request('agent_stop').catch(notice) }
   <section class="agent-chat">
     <AgentProfiles />
     <div v-if="agent" class="model-warning">
-      <span class="ellipsis" :title="agent.model + ' · ' + agent.host">{{ agent.model }} · {{ agent.host }}</span>
+      <span class="ellipsis" :title="agent.model + ' · ' + agent.host">{{ agent.model }}{{ agent.effort && agent.effort !== 'auto' ? ' · ' + agent.effort : '' }} · {{ agent.host }}</span>
       <small title="目标、对话、工具结果及遮挡后的游戏画面将发送给所选服务">发送画面可能计费</small>
     </div>
     <div v-if="session.messages.length" class="row conversation-head">
