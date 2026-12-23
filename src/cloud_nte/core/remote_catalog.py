@@ -28,7 +28,7 @@ PREFERENCE = "remote_catalog"
 DEFAULT_SOURCES = (
     {
         "label": "CNB 国内直连",
-        "url": "https://cnb.cool/alphaply/cloud-nte-docs/-/git/raw/docs-dist/",
+        "url": "https://cnb.cool/alpha.ply/cloud-nte-docs/-/git/raw/docs-dist/",
     },
     {"label": "GitHub Pages", "url": "https://alphaply.github.io/cloud-nte-docs/"},
 )

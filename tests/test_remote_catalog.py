@@ -74,7 +74,8 @@ def test_concurrent_probe_and_priority_fallback(client, settings, monkeypatch):
     mock_http(monkeypatch, respond)
     defaults = client.get(SETTINGS).json()
     assert (
-        "cnb.cool" in defaults["sources"][0]["url"] and "github.io" in defaults["sources"][1]["url"]
+        defaults["sources"][0]["url"] == "https://cnb.cool/alpha.ply/cloud-nte-docs/-/git/raw/docs-dist/"
+        and "github.io" in defaults["sources"][1]["url"]
     )
     config = {
         "sources": SOURCES,
