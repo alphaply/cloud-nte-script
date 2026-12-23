@@ -1,6 +1,8 @@
 """Bounded L0 actions. Browser coordinates always come from the game video."""
 
 import asyncio
+import math
+import time
 from typing import Annotated, Literal
 
 from pydantic import Field, field_validator
@@ -25,6 +27,7 @@ class Move(Parameters):
     direction: Literal["w", "a", "s", "d", "wa", "wd", "sa", "sd"]
     duration_ms: int = Field(ge=150, le=3000)
     sprint: bool = False
+    camera_dx: int = Field(default=0, ge=-240, le=240, description="行进中水平转镜头，向右为正")
 
 
 class Camera(Parameters):
@@ -77,7 +80,6 @@ async def click_point(ctx, args, preview):
     bounds = await video.bounding_box(timeout=1500)
     if not bounds or bounds["width"] < 2 or bounds["height"] < 2:
         raise AgentError("游戏画面位置无效，未点击")
-    ctx.check_age()
     browser.input.require_fresh_frame()
     x = bounds["x"] + args.x * (bounds["width"] - 1)
     y = bounds["y"] + args.y * (bounds["height"] - 1)
@@ -93,15 +95,35 @@ async def click_point(ctx, args, preview):
 
 async def move_direction(ctx, args, preview):
     io = ctx.game.browser.input
+    sent = 0
     try:
         if args.sprint:
             await io.key_down("Shift")
         for key in args.direction:
             await io.key_down(key)
-        await asyncio.sleep(args.duration_ms / 1000)
+        duration = args.duration_ms / 1000
+        if args.camera_dx:
+            # Keep the movement keys down across the turn. Use absolute time
+            # so page latency cannot add a full delay to every mouse event.
+            start = time.monotonic()
+            count = min(abs(args.camera_dx), math.ceil(duration * 40))
+            for i in range(1, count + 1):
+                if time.monotonic() >= start + duration:
+                    break
+                target = round(i * args.camera_dx / count)
+                await io.move_relative(target - sent, 0)
+                sent = target
+                await asyncio.sleep(max(0, start + duration * i / count - time.monotonic()))
+        else:
+            await asyncio.sleep(duration)
     finally:
         await io.release()
-    return ToolResult(True, "已结束连续移动并释放按键")
+    turn = f"，镜头水平位移 {sent:+d}" if sent else ""
+    return ToolResult(
+        True,
+        f"已按 {args.direction.upper()} {args.duration_ms} ms{turn}，按键已释放",
+        dict(direction=args.direction, duration_ms=args.duration_ms, camera_dx=sent),
+    )
 
 
 async def _turn(ctx, deltas):
@@ -112,16 +134,21 @@ async def _turn(ctx, deltas):
         await ctx.game.browser.input.move_relative(dx, dy)
         x += dx
         y += dy
-    return ToolResult(True, "镜头位移已发送，请核对朝向", dict(segments=len(deltas), dx=x, dy=y))
+    return ToolResult(
+        True,
+        f"已发送镜头位移（水平 {x:+d}，垂直 {y:+d}），请核对朝向",
+        dict(segments=len(deltas), dx=x, dy=y),
+    )
 
 
 async def turn_camera(ctx, args, preview):
-    return await _turn(ctx, split_deltas(args.dx, args.dy, 60))
+    return await _turn(ctx, split_deltas(args.dx, args.dy, 15))
 
 
 async def turn_camera_angle(ctx, args, preview):
     calibration = CameraCalibration.load(getattr(ctx.control, "data_dir", None))
-    return await _turn(ctx, angle_to_deltas(args.yaw_deg, args.pitch_deg, calibration))
+    deltas = angle_to_deltas(args.yaw_deg, args.pitch_deg, calibration, max_step_px=24)
+    return await _turn(ctx, deltas)
 
 
 async def key_preview(ctx, args):
@@ -164,7 +191,7 @@ def register(registry):
         ToolSpec(
             "move_direction",
             "L0",
-            "按方向连续移动一段，可疾跑",
+            "一次连续移动 150–3000 毫秒，可同时用 camera_dx 微调方向。直路优先走完整一段",
             Move,
             move_direction,
             mutated=True,
@@ -175,7 +202,7 @@ def register(registry):
         ToolSpec(
             "turn_camera",
             "L0",
-            "分段转镜头，右下为正",
+            "微调镜头。dx、dy 为鼠标相对位移，右下为正。没有标注角度时用此工具",
             Camera,
             turn_camera,
             mutated=True,
@@ -186,7 +213,7 @@ def register(registry):
         ToolSpec(
             "turn_camera_angle",
             "L0",
-            "按本机校准分段转镜头，右转、下俯为正，角度需复核",
+            "仅用于指定角度（度、°）的转向。按本机校准分段转动，右转、下俯为正",
             CameraAngle,
             turn_camera_angle,
             mutated=True,

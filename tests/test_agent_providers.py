@@ -94,6 +94,56 @@ def test_reject_unsafe_url_without_echo(tmp_path, url):
     assert KEY not in str(error.value) and url not in str(error.value)
 
 
+def test_tailnet_http_is_opt_in_per_profile(tmp_path):
+    store = AgentProfileStore(tmp_path)
+    draft = dict(DRAFT, base_url="http://100.64.1.2:8080/v1")
+    with pytest.raises(AgentError):
+        store.save(draft)
+    with pytest.raises(AgentError):
+        store.save(dict(draft, allow_tailnet_http="true"))
+    with pytest.raises(AgentError):
+        store.save(dict(draft, allow_tailnet_http=True, api_key=""))
+    profile = store.save(dict(draft, allow_tailnet_http=True))
+    restored = AgentProfileStore(tmp_path)
+    assert restored.get(profile.id) == profile
+    assert restored.public()[0]["allow_tailnet_http"] is True
+    assert KEY not in str(restored.public()) + store.path.read_text()
+    with pytest.raises(AgentError, match="重新填写"):
+        restored.draft(
+            dict(
+                draft,
+                id=profile.id,
+                allow_tailnet_http=True,
+                api_key="",
+                base_url="http://100.64.1.2:8888/v1",
+            )
+        )
+
+
+@pytest.mark.parametrize(
+    "url",
+    [
+        "http://100.63.255.255:8080",
+        "http://100.128.0.0:8080",
+        "http://100.64.1.2/v1",
+        "http://100.64.1.2:0",
+        "http://100.64.1.2:8080?param",
+        "http://100.64.1.2:8080#part",
+        "http://100.64.1.2.example.org:8080",
+        "http://100.64.1.2@else.invalid:8080",
+        "http://key@100.64.1.2:8080",
+        "http://[::ffff:100.64.1.2]:8080",
+        "http://192.168.0.1:8080",
+        "http://example.invalid:8080",
+        "ftp://100.64.1.2:8080",
+    ],
+)
+def test_tailnet_permission_cannot_allow_other_urls(tmp_path, url):
+    with pytest.raises(AgentError) as error:
+        AgentProfileStore(tmp_path).draft(dict(DRAFT, base_url=url, allow_tailnet_http=True))
+    assert KEY not in str(error.value) and url not in str(error.value)
+
+
 def response(name, args, text="可见对话提示"):
     call = dict(type="function", function=dict(name=name, arguments=json.dumps(args)))
     return dict(
@@ -141,6 +191,7 @@ async def test_native_vision_and_tool_response(kind):
             else:
                 assert request.headers["authorization"] == "Bearer " + KEY
             assert (body.get("thinking") == {"type": "disabled"}) == (kind == "deepseek")
+            assert body["parallel_tool_calls"] is False
             assert request.url.path.endswith("/chat/completions")
             assert (
                 body["messages"][0]["content"][1]["image_url"]["url"]
@@ -178,6 +229,8 @@ async def test_fail_closed_no_retry_no_key(case):
     with pytest.raises(AgentError) as exc:
         await probe_provider(AgentProfile(**DRAFT), transport=httpx.MockTransport(handler))
     assert KEY not in str(exc.value)
+    if case == "multiple":
+        assert "多个工具" in str(exc.value) and "全部丢弃" in str(exc.value)
     handler.assert_called_once()
 
 

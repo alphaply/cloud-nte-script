@@ -2,9 +2,25 @@ import { computed, reactive } from 'vue'
 
 export type Region = [number, number, number, number]
 export type Shape = { box: Region; label?: string; score?: number; text?: string; code?: string; crosshair?: boolean }
-export const modes = { suggest: '建议', step: '单步', copilot: '协作', auto_play: '托管' }
+export const modes = { suggest: '建议', step: '单步', copilot: '协作', auto_play: 'YOLO' }
 export type Mode = keyof typeof modes
 export type AgentLevel = 'L0'|'L1'|'L2'|'L3'
+export type AgentProgress = {
+  phase: 'observe'|'model'|'review'|'approval'|'verify'|'execute'
+  step: number; tool?: string; model_ms?: number | null
+}
+export const phases: Record<AgentProgress['phase'], string> = {
+  observe: '读取新画面', model: '模型看图中', review: '核对动作', approval: '等待你的确认',
+  verify: '复核现场', execute: '执行操作',
+}
+export const toolLabels: Record<string, string> = {
+  move_direction: '连续移动', turn_camera: '转动镜头', turn_camera_angle: '按角度转向',
+  click_point: '点击画面', click_mark: '点击编号', press_key: '按键', wait_ms: '等待画面',
+  type_text: '输入文字', find_text: '查找文字', click_text: '点击文字', zoom_inspect: '放大查看',
+  read_hud_state: '检查场景', check_frame_delta: '对比画面', run_action_batch: '连续动作',
+  open_weekly_list: '异象巡礼', run_auto_combat: '自动战斗', advance_dialogue: '推进对白', run_daily_module: '日常任务',
+  replay_recorded_skill: '回放示范', ask_human: '询问玩家', highlight_region: '标记目标', finish_task: '汇报结果',
+}
 export type BatchReceipt = { tool: string; ok: boolean; summary: string; duration_ms: number; mutated: boolean }
 export type ResultData = Record<string, unknown> & {
   steps?: BatchReceipt[]; executed_count?: number; total_count?: number; stopped_reason?: string
@@ -19,22 +35,33 @@ export type AgentTool = {
   mutated: boolean; count: number; duration_ms: number
 }
 export type Preset = { name: string; kind: 'openai'|'anthropic'|'gemini'; base_url: string; model: string }
-export type AgentProfile = Preset & { id: string; timeout: number; has_api_key: boolean }
+export type Effort = 'auto'|'none'|'minimal'|'low'|'medium'|'high'|'xhigh'|'max'
+export type EffortFormat = 'reasoning_effort'|'reasoning'
+export type ModelEntry = {
+  id: string; image: boolean|null; tools: boolean|null; efforts: Effort[]; effort_format: EffortFormat
+}
+export type ModelList = { models: ModelEntry[]; truncated: boolean }
+export type AgentProfile = Preset & {
+  id: string; timeout: number; has_api_key: boolean; allow_tailnet_http: boolean; effort: Effort; effort_format: EffortFormat
+}
 export type Profiles = { profiles: AgentProfile[]; presets: Preset[]; selected: string }
 export type Entry = { id: number; time: string; message: string; level: 'info'|'warning'|'error' }
 export type Step = { type?: string; name?: string; breakpoint?: boolean; [key: string]: unknown }
 export type Presets = Record<string, Record<string, Step[]>>
 export type Source = { ok: boolean; source_revision?: string; file?: string; line?: number; scope?: string; error?: string }
 interface Status {
-  state: string; ready?: boolean; running?: boolean; active?: boolean; owner?: string; take_request?: string
+  remaining_seconds?: number
+  storage?: { root_bytes: number; tracked_bytes: number; days: number; limit_bytes: number } | null
+  state: string; ready?: boolean; running?: boolean; checking_idle?: boolean; active?: boolean; owner?: string; take_request?: string
   label?: string; message?: string; step?: number; paused_step?: number; recording?: boolean; demo?: boolean
-  agent?: { id?: string; host: string; model: string; running: boolean }; agent_paused?: boolean; source?: Source
+  agent?: { id?: string; host: string; model: string; running: boolean; progress?: AgentProgress | null }
+  agent_paused?: boolean; source?: Source; parked_in_menu?: boolean
   approval_id?: number; agent_mode?: Mode; agent_max_steps?: number; agent_use_som?: boolean | null
 }
 const base = new URL((import.meta.env.DEV && new URLSearchParams(location.hash.slice(1)).get('base')) || location.href)
 export const readonly = !base.pathname.startsWith('/c/')
 export const session = reactive({
-  connected: false, client: '', share: '', status: {} as Status, lease: null as number|null,
+  connected: false, hosted: false, client: '', share: '', status: {} as Status, lease: null as number|null,
   messages: [] as AgentMessage[], logs: [] as Entry[], shapes: [] as Shape[], hits: [] as Shape[], roi: null as Region|null,
   offer: null as { x: number; y: number; label: string; cost: number }|null,
   fps: 0, live: false, feedback: '', error: false, acquiring: false, picking: false, recordingBusy: false,
@@ -68,7 +95,7 @@ export function request<T = boolean>(type: string, fields: Record<string, unknow
   })
 }
 
-export function sendGoal(text: string, mode: Mode, max_steps: number, resume = false, use_som = true) {
+export function sendGoal(text: string, mode: Mode, max_steps: number, resume = false, use_som = false) {
   text = text.trim()
   if (session.status.agent?.running) return request('agent_steer', { text })
   if (resume) return request('agent_resume', { text })
@@ -77,12 +104,26 @@ export function sendGoal(text: string, mode: Mode, max_steps: number, resume = f
 
 export function connect() {
   let retry = 0, closed = false
+  async function reconnect() {
+    if (session.hosted) {
+      try {
+        const response = await fetch('/api/v1/inspection', { cache: 'no-store', signal: AbortSignal.timeout(3000) })
+        if (closed) return
+        if (response.status === 401 || (response.ok && (await response.json()).console_url !== base.pathname)) {
+          if (!closed) location.replace('/console')
+          return
+        }
+      } catch { /* Reconnect after a temporary network failure. */ }
+    }
+    if (!closed) open()
+  }
   function open() {
     const ws = socket = new WebSocket(endpoint('ws'))
     ws.onmessage = ({ data }) => {
       const msg = JSON.parse(data)
       switch (msg.type) {
         case 'hello':
+          session.hosted = !readonly && Boolean(msg.hosted)
           session.client = msg.client_id
           session.logs = []
           session.messages = []
@@ -116,7 +157,7 @@ export function connect() {
       session.connected = false
       for (const p of pending.values()) p.reject(new Error('连接中断，不会自动重发'))
       pending.clear()
-      if (!closed) retry = window.setTimeout(open, 1500)
+      if (!closed) retry = window.setTimeout(reconnect, 1500)
     }
   }
   open()

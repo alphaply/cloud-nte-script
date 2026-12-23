@@ -4,6 +4,7 @@ import base64
 import json
 import os
 from dataclasses import dataclass, field
+from ipaddress import IPv4Address, IPv4Network
 from typing import Literal
 from urllib.parse import urlsplit
 
@@ -12,6 +13,15 @@ from pydantic import BaseModel, ConfigDict, Field
 
 DEEPSEEK = "https://api.deepseek.com"
 MAX_RESPONSE_BYTES = 256 * 1024
+TAILNET_RANGE = IPv4Network("100.64.0.0/10")
+
+
+def _tailnet_endpoint(host, port):
+    # This range is shared with CGNAT. An IP alone is never proof of a tunnel.
+    try:
+        return bool(port) and IPv4Address(host) in TAILNET_RANGE
+    except ValueError:
+        return False
 
 
 class AgentError(Exception):
@@ -24,6 +34,7 @@ class Provider:
     model: str
     api_key: str = field(repr=False)
     timeout: float = 6.0
+    allow_tailnet_http: bool = field(default=False, kw_only=True)
 
     @classmethod
     def load(cls, source, db=None):
@@ -52,6 +63,10 @@ class Provider:
         except (ValueError, httpx.InvalidURL):
             raise AgentError("Agent 接口地址无效") from None
         local = url.hostname in ("127.0.0.1", "localhost", "::1")
+        if self.allow_tailnet_http and not (
+            url.scheme == "http" and _tailnet_endpoint(url.hostname, port)
+        ):
+            raise AgentError("仅可为已确认的 Tailscale IPv4 地址和指定端口启用 HTTP")
         if (
             not url.hostname
             or endpoint.userinfo
@@ -64,9 +79,13 @@ class Provider:
             or "%" in url.netloc
             or "\\" in self.base_url
             or port == 0
-            or not (url.scheme == "https" or (local and url.scheme == "http"))
+            or not (
+                url.scheme == "https" or (local and url.scheme == "http") or self.allow_tailnet_http
+            )
         ):
-            raise AgentError("Agent 只接受 HTTPS 或本机回环 HTTP 地址，不含凭据或查询参数")
+            raise AgentError(
+                "请使用 HTTPS、本机回环 HTTP 或明确授权的 Tailscale 接口，不含凭据或查询参数"
+            )
         if not self.api_key and not local:
             raise AgentError(
                 "缺少 Agent 密钥，请设置 CLOUD_NTE_AGENT_API_KEY 或使用 --agent settings"
@@ -103,7 +122,7 @@ class ChatRequest(Parameters):
     goal: str = Field(min_length=1, max_length=300, pattern=r"\S")
     mode: Literal["suggest", "step", "copilot", "auto_play"] = "suggest"
     max_steps: int = Field(default=8, ge=1, le=30)
-    use_som: bool = True
+    use_som: bool = False
 
 
 class Walk(Parameters):

@@ -60,7 +60,6 @@ async def run_action_batch(registry, ctx, args):
         await _preflight(registry, ctx, args)
         for step in args.actions:
             watchdog.check_control()
-            ctx.check_age()
             active = (step.tool, time.monotonic())
             result = await registry.execute(step.tool, step.args, ctx, ctx.mode)
             active = None
@@ -77,7 +76,7 @@ async def run_action_batch(registry, ctx, args):
             if not result.ok:
                 stopped = result.summary
                 break
-            # Bind the next verification to this new observation, never extend valid_until.
+            # Bind the next verification to this newly confirmed observation.
             ctx.hud = await watchdog.check()
     except asyncio.CancelledError as exc:
         # Retain a partial receipt on F8 without turning cancellation into success.

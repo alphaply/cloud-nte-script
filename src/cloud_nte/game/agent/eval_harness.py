@@ -125,6 +125,7 @@ class Scenario:
                 type="agent_resume" if resume else "agent_chat",
                 text=goal,
                 mode="auto_play",
+                use_som=True,
                 max_steps=len(decisions),
             )
         )

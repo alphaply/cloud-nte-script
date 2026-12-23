@@ -39,10 +39,12 @@ def parse_allowance(text: str | list[str]) -> int | None:
     return int(matches[0]) if len(matches) == 1 else None
 
 
-async def read_allowance(game) -> int:
+async def read_allowance(game, *, on_progress=None) -> int:
     from cloud_nte.web.account_activity import observe_resource
 
     await game.guide("domains")
+    if on_progress:
+        on_progress("已打开探索指南的副本页，正在核对「异象巡礼」和本周剩余次数。")
     await game.click_text("异象巡礼", GUIDE_DOMAIN_TABS)
     region = (.41, .195, .3, .065)
     for attempt in range(4):

@@ -13,16 +13,25 @@ async function panel() {
 
 afterEach(() => { vi.unstubAllGlobals(); vi.resetModules() })
 
+it('模型回复只渲染加粗，不执行标签或链接', async () => {
+  const { session, render } = await panel()
+  session.messages = [{ id: 1, role: 'assistant', kind: 'reply', timestamp: 1, text: '**异象巡礼** **<b>0/3</b>** [打开](javascript:x)' }]
+  const html = await render()
+  expect(html).toContain('<strong>异象巡礼</strong>')
+  expect(html).toContain('&lt;b&gt;0/3&lt;/b&gt;')
+  expect(html).not.toContain('href="javascript:')
+})
+
 it('空闲态显示当前模型、计费提示、四档自主等级及新目标输入', async () => {
   const { render } = await panel()
   const html = await render()
-  for (const label of ['模型配置', 'test-vlm', '可能计费', '建议', '单步', '协作', '托管', '发送目标']) {
+  for (const label of ['模型配置', 'test-vlm', '可能计费', '建议', '单步', '协作', 'YOLO', '发送目标']) {
     expect(html).toContain(label)
   }
   expect(html).not.toContain('停止 Agent')
 })
 
-it('默认打开视觉编号，按序显示微批回执与本地技能标签', async () => {
+it('默认直接看图，按序显示微批回执与本地技能标签', async () => {
   const { session, render } = await panel()
   const steps = [{ tool: 'turn_camera_angle', ok: true, summary: '已转向', duration_ms: 56, mutated: true }]
   session.messages = [
@@ -32,7 +41,8 @@ it('默认打开视觉编号，按序显示微批回执与本地技能标签', a
       tool_result: { ok: true, data: {}, summary: '战斗结束', mutated: true } },
   ]
   const html = await render()
-  expect(html).toMatch(/type="checkbox"[^>]*checked[^>]*>视觉编号/)
+  expect(html).toContain('直接看图')
+  expect(html).toContain('自动托管移动、对话和战斗')
   for (const label of ['微批子步骤', 'turn_camera_angle', '已转向', '56 ms', '已停止：转场', 'L2 本地技能']) {
     expect(html).toContain(label)
   }

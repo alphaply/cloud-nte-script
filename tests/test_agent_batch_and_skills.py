@@ -2,7 +2,6 @@
 
 import asyncio
 import json
-import time
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, call
 
@@ -56,11 +55,11 @@ async def test_calibrated_angle_smooth_exact_totals_and_bad_file_defaults(tmp_pa
     result = await build_registry().execute(
         "turn_camera_angle", dict(yaw_deg=-75, pitch_deg=35), ctx, "copilot"
     )
-    deltas = angle_to_deltas(-75, 35, cal)
+    deltas = angle_to_deltas(-75, 35, cal, max_step_px=24)
     assert ctx.game.browser.input.move_relative.await_args_list == [call(*step) for step in deltas]
-    assert all(max(abs(x), abs(y)) <= 120 for x, y in deltas)
+    assert all(max(abs(x), abs(y)) <= 24 for x, y in deltas)
     assert [sum(axis) for axis in zip(*deltas)] == [-562, 140]
-    assert result.data == dict(dx=-562, dy=140, segments=5)
+    assert result.data == dict(dx=-562, dy=140, segments=24)
     assert not ctx.ask.await_count
     for bad in ["broken", '{"px_per_deg_pitch":1e999}', '{"px_per_deg_yaw":-1}']:
         (tmp_path / "agent_calibration.json").write_text(bad)
@@ -79,7 +78,7 @@ async def test_batch_reuses_registry_for_every_step_no_blanket_approval():
     assert [c.args[1] for c in ctx.ask.await_args_list] == [KEY["tool"], TURN["tool"]]
     assert ctx.verify.await_count == 2 and ctx.hud.frame.video_frames == 3
     ctx.game.browser.input.hold.assert_awaited_once_with("q", 0.08)
-    ctx.game.browser.input.move_relative.assert_awaited_once_with(60, 0)
+    assert ctx.game.browser.input.move_relative.await_args_list == [call(20, 0)] * 3
     ctx.game.browser.input.release.assert_awaited()
 
 
@@ -178,7 +177,7 @@ async def test_batch_preflight_rejects_late_bad_arguments_and_sensitive_preview(
     ctx.ask.assert_not_awaited()
 
 
-async def test_batch_rechecks_dynamic_sensitivity_age_and_denial_before_next_input():
+async def test_batch_rechecks_dynamic_sensitivity_and_denial_before_next_input():
     ctx = await context()
 
     def become_risky(*args):
@@ -196,12 +195,10 @@ async def test_batch_rechecks_dynamic_sensitivity_age_and_denial_before_next_inp
     assert not result.ok and "拒绝" in result.summary and result.data["executed_count"] == 1
     ctx.game.browser.input.hold.assert_awaited_once()
     ctx = await context()
-    ctx.game.browser.input.hold.side_effect = lambda *_: setattr(
-        ctx, "valid_until", time.monotonic() - 1
-    )
+    ctx.hud.frame.captured_at -= 12
     result = await batch(ctx, KEY, TURN)
-    assert "旧建议" in result.data["stopped_reason"]
-    ctx.game.browser.input.move_relative.assert_not_awaited()
+    assert result.ok and result.data["executed_count"] == 2
+    ctx.game.browser.input.move_relative.assert_awaited()
 
 
 async def test_interrupted_hold_is_not_reported_as_approved_but_unsent():
@@ -287,7 +284,7 @@ async def test_session_batch_receipt_and_steering_reach_next_decision():
 
 
 @pytest.mark.parametrize(
-    "slot,cached,prepare", [(None, True, False), (None, False, True), (2, True, True)]
+    "slot,cached,prepare", [(None, True, False), (None, False, False), (2, True, True)]
 )
 async def test_combat_handoff_to_local_loop_with_v2_catalog(
     tmp_path, monkeypatch, slot, cached, prepare

@@ -17,6 +17,7 @@ import httpx
 from cryptography.fernet import Fernet, InvalidToken
 from pydantic import Field
 
+from .catalog import Effort, apply_effort, supported_efforts
 from .model import DEEPSEEK, AgentError, Parameters, Provider, post_model
 
 ProviderKind = Literal["openai", "anthropic", "gemini"]
@@ -46,16 +47,29 @@ class AgentProfile(Provider):
     kind: ProviderKind = "openai"
     name: str = ""
     id: str = ""
+    effort: Effort = "auto"
+    effort_format: Literal["reasoning_effort", "reasoning"] = "reasoning_effort"
 
     def __post_init__(self):
         super().__post_init__()
+        if self.effort != "auto" and self.effort not in supported_efforts(
+            self.kind, self.model, deepseek=self.deepseek
+        ):
+            raise AgentError("当前模型不支持这个推理强度，请选择默认或更换档位")
         if self.api_key and any(
             self.api_key in value for value in (self.name, self.model, self.base_url)
         ):
             raise AgentError("密钥不能出现在公开档案字段中")
 
     def public(self):
-        return dict(super().public(), id=self.id, kind=self.kind, has_api_key=bool(self.api_key))
+        return dict(
+            super().public(),
+            id=self.id,
+            kind=self.kind,
+            has_api_key=bool(self.api_key),
+            effort=self.effort,
+            effort_format=self.effort_format,
+        )
 
 
 class ProfileDraft(Parameters):
@@ -66,6 +80,9 @@ class ProfileDraft(Parameters):
     model: str = Field(min_length=1, max_length=128, pattern=r"\S")
     timeout: float = Field(default=12, ge=2, le=20)
     api_key: str = Field(default="", max_length=4096, repr=False)
+    allow_tailnet_http: bool = False
+    effort: Effort = "auto"
+    effort_format: Literal["reasoning_effort", "reasoning"] = "reasoning_effort"
 
     def build(self, previous=None):
         url = self.base_url.rstrip("/")
@@ -83,6 +100,9 @@ class ProfileDraft(Parameters):
             self.kind,
             self.name.strip(),
             self.id or secrets.token_hex(8),
+            allow_tailnet_http=self.allow_tailnet_http,
+            effort=self.effort,
+            effort_format=self.effort_format,
         )
 
 
@@ -135,6 +155,9 @@ class AgentProfileStore:
                     base_url=p.base_url,
                     model=p.model,
                     timeout=p.timeout,
+                    allow_tailnet_http=p.allow_tailnet_http,
+                    effort=p.effort,
+                    effort_format=p.effort_format,
                     encrypted_key=cipher.encrypt(p.api_key.encode()).decode(),
                 )
                 for p in profiles.values()
@@ -155,7 +178,13 @@ class AgentProfileStore:
     def public(self):
         # Only custom drafts are editable. State broadcasts and legacy sources omit paths.
         return [
-            dict(p.public(), name=p.name, timeout=p.timeout, base_url=p.base_url)
+            dict(
+                p.public(),
+                name=p.name,
+                timeout=p.timeout,
+                base_url=p.base_url,
+                allow_tailnet_http=p.allow_tailnet_http,
+            )
             for p in self.profiles.values()
         ]
 
@@ -183,6 +212,13 @@ class AgentProfileStore:
         except ValueError:
             raise AgentError("请检查档案名称、协议、模型、密钥与超时（2 至 20 秒）") from None
         return draft.build(self.get(draft.id) if draft.id else None)
+
+    def discovery_profile(self, data):
+        if not isinstance(data, dict):
+            raise AgentError("请填写接口地址")
+        # Validate the endpoint and any saved credential against the same
+        # policy as a real request, before the user has chosen a model ID.
+        return self.draft(dict(data, model="catalog", name="catalog", effort="auto"))
 
     def save(self, data):
         profile = self.draft(data)
@@ -282,11 +318,15 @@ class OpenAICompatibleProvider(_HTTPProvider):
             {"type": "image_url", "image_url": {"url": "data:image/jpeg;base64," + image}}
             for image in images
         )
+        # One camera frame grants at most one decision. Some compatible
+        # gateways otherwise issue several independent zooms or inputs at once.
         body = dict(
-            model=self.profile.model, messages=[dict(role="user", content=content)], tools=tools
+            model=self.profile.model,
+            messages=[dict(role="user", content=content)],
+            tools=tools,
+            parallel_tool_calls=False,
         )
-        if self.profile.deepseek:
-            body["thinking"] = {"type": "disabled"}
+        apply_effort(body, self.profile)
         headers = (
             {"Authorization": "Bearer " + self.profile.api_key} if self.profile.api_key else {}
         )
@@ -298,7 +338,10 @@ class OpenAICompatibleProvider(_HTTPProvider):
         text = msg.get("content") or ""
         if choice["finish_reason"] == "stop" and not msg.get("tool_calls"):
             return Decision(text)
-        (call,) = msg["tool_calls"]
+        calls = msg["tool_calls"]
+        if isinstance(calls, list) and len(calls) > 1:
+            raise AgentError("模型一次返回多个工具，本步全部丢弃，未重试")
+        (call,) = calls
         if choice["finish_reason"] != "tool_calls" or call["type"] != "function":
             raise ValueError
         fn = call["function"]
@@ -316,16 +359,14 @@ class AnthropicProvider(_HTTPProvider):
             for image in images
         )
         path = "/messages" if self.profile.base_url.rstrip("/").endswith("/v1") else "/v1/messages"
-        return (
-            path,
-            headers,
-            dict(
-                model=self.profile.model,
-                max_tokens=2048,
-                tools=tools,
-                messages=[dict(role="user", content=content)],
-            ),
+        body = dict(
+            model=self.profile.model,
+            max_tokens=2048,
+            tools=tools,
+            messages=[dict(role="user", content=content)],
         )
+        apply_effort(body, self.profile)
+        return path, headers, body
 
     def parse(self, result):
         content = result["content"]
@@ -346,13 +387,11 @@ class GeminiProvider(_HTTPProvider):
         parts = [dict(text=prompt)]
         parts.extend(dict(inlineData=dict(mimeType="image/jpeg", data=image)) for image in images)
         path = "/models/" + quote(self.profile.model, safe="") + ":generateContent"
-        return (
-            path,
-            {"x-goog-api-key": self.profile.api_key},
-            dict(
-                contents=[dict(role="user", parts=parts)], tools=[dict(functionDeclarations=tools)]
-            ),
+        body = dict(
+            contents=[dict(role="user", parts=parts)], tools=[dict(functionDeclarations=tools)]
         )
+        apply_effort(body, self.profile)
+        return path, {"x-goog-api-key": self.profile.api_key}, body
 
     def parse(self, result):
         (candidate,) = result["candidates"]

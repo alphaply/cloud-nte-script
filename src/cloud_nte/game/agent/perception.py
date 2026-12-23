@@ -59,6 +59,11 @@ def model_image(pixels) -> bytes:
     return encode_jpeg(model_pixels(pixels))
 
 
+def full_frame_image(pixels) -> bytes:
+    """One native game frame for direct vision, retaining small menu labels."""
+    return encode_jpeg(mask_private(pixels), quality=88)
+
+
 def encode_jpeg(pixels, quality=82):
     ok, data = cv2.imencode(".jpg", pixels, [cv2.IMWRITE_JPEG_QUALITY, quality])
     if not ok:
@@ -73,16 +78,52 @@ def visual_delta(left, right):
     return float(np.mean(cv2.absdiff(sample(left.pixels), sample(right.pixels))))
 
 
+def background_motion(left, right):
+    """Use only the two decision frames. Do not treat flow as arrival or distance."""
+    if left.pixels.shape != right.pixels.shape:
+        return ""
+
+    def sample(frame):
+        pixels = cv2.resize(frame.pixels, (640, 360), interpolation=cv2.INTER_AREA)
+        return cv2.cvtColor(pixels, cv2.COLOR_BGR2GRAY)
+
+    a, b = sample(left), sample(right)
+    # Exclude the character, mini-map, quest tracker, party and bottom HUD.
+    mask = np.zeros_like(a)
+    mask[82:275, 108:228] = mask[82:275, 397:540] = 255
+    points = cv2.goodFeaturesToTrack(a, 180, 0.015, 8, mask=mask)
+    if points is None or len(points) < 24:
+        return ""
+    still = "两侧背景基本没动，暂未确认位移。"
+    # A changing avatar can leak into coarse flow pyramids even when the
+    # backgrounds themselves are identical.
+    if cv2.mean(cv2.absdiff(a, b), mask=mask)[0] < 0.5:
+        return still
+    end, found, error = cv2.calcOpticalFlowPyrLK(a, b, points, None)
+    back, tracked, _ = cv2.calcOpticalFlowPyrLK(b, a, end, None)
+    valid = (found & tracked).ravel().astype(bool) & (error.ravel() < 18)
+    valid &= np.linalg.norm((back - points).reshape(-1, 2), axis=1) < 1.5
+    x = points[valid, 0, 0]
+    if len(x) < max(24, 0.35 * len(points)) or min(sum(x < 320), sum(x > 320)) < 8:
+        return ""
+    shifts = np.linalg.norm((end - points)[valid, 0], axis=1)
+    if len(x) >= 0.70 * len(points) and np.mean(shifts < 0.65) > 0.85:
+        return still
+    if all(np.mean(shifts[side] > 2) > 0.65 for side in (x < 320, x > 320)):
+        return "两侧背景已变化，位置和方向以新画面为准。"
+    return ""
+
+
 def text(hits):
     return "".join(normalized_text(hit.text) for hit in hits if hit.score >= 0.8)
 
 
 def world_hud(vision, frame):
-    # Read the same two regions as VisualGame.map_ready in a single OCR pass.
-    # Packing the much larger centre of the screen here loses small F-key labels.
+    # Pack just the two label strips. Including the icons shrinks the F-key
+    # labels during detection. Callers fall back to map_ready on a miss.
     w, h = frame.width, frame.height
-    top = frame.pixels[: h // 6, 2 * w // 3 : 2 * w // 3 + w // 3]
-    bottom = frame.pixels[int(0.9 * h) : int(0.9 * h) + int(0.08 * h), w // 3 : 2 * (w // 3)]
+    top = frame.pixels[round(0.045 * h) : round(0.115 * h), 2 * w // 3 : 2 * w // 3 + w // 3]
+    bottom = frame.pixels[round(0.9 * h) : round(0.98 * h), w // 3 : 2 * (w // 3)]
     gap = np.zeros((10, w // 3, 3), dtype=top.dtype)
     reading = vision.text(np.vstack((top, gap, bottom)))
     hotkeys, health = [], []
@@ -263,6 +304,35 @@ class FrameWatchdog:
             await asyncio.gather(*tasks, return_exceptions=True)
             if tripped:
                 await self.ctx.game.browser.input.release()
+
+
+def avatar_motion_only(hud, latest):
+    """Narrow candidate for a second notice check, never authority to click."""
+    frame = hud.frame
+    if (
+        hud.scene != "world"
+        or hud.risk
+        or hud.prompt
+        or hud.input_ready
+        or frame.pixels.shape != latest.pixels.shape
+        or visual_delta(frame, latest) > 8
+    ):
+        return False
+    h, w = frame.height, frame.width
+    delta = cv2.absdiff(frame.pixels, latest.pixels)
+    # The camera-facing character extends above and below the notice strip.
+    # A change confined to a small central dialog is not an idle animation.
+    left, right = round(0.38 * w), round(0.60 * w)
+    for y1, y2 in ((0.28, 0.41), (0.42, 0.57), (0.63, 0.80)):
+        if np.mean(delta[round(y1 * h) : round(y2 * h), left:right] > 48) < 0.025:
+            return False
+    # The interaction area and shortcut bar must remain independently stable.
+    for x, y, width, height in (INTERACTION, (0.68, 0.01, 0.31, 0.10)):
+        area = delta[int(y * h) : int((y + height) * h), int(x * w) : int((x + width) * w)]
+        if np.mean(area > 48) > 0.075:
+            return False
+    delta[round(0.20 * h) : round(0.88 * h), left:right] = 0
+    return np.mean(delta > 48) < 0.002
 
 
 def changed(observation, latest):

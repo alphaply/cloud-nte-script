@@ -1,13 +1,45 @@
 <script setup lang="ts">
-import { onBeforeUnmount, onMounted, ref, watch } from 'vue'
-import { Crosshair, MousePointer2, Scan, VideoOff } from 'lucide-vue-next'
+import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
+import { Activity, Crosshair, Gamepad2, Maximize2, Minimize2, MonitorPlay, Scan, Smartphone, VideoOff } from 'lucide-vue-next'
 import OverlayLayer from './OverlayLayer.vue'
-import { endpoint, mine, notice, readonly, release, request, session, take } from './wsClient'
+import { endpoint, idle, mine, notice, phases, readonly, release, request, session, take, toolLabels } from './wsClient'
 
 const emit = defineEmits<{ pick: [x: number, y: number] }>()
 const picture = ref<HTMLCanvasElement>()
 const coord = ref('—')
 const locked = ref(false)
+const stage = ref<HTMLElement>(), large = ref(false)
+const status = computed(() => session.status)
+const progress = computed(() => status.value.agent?.progress)
+const action = computed(() => progress.value?.tool || '')
+const lastResult = computed(() => [...session.messages].reverse().find(m => m.tool_result || m.kind === 'reply'))
+const activity = computed(() => {
+  if (!session.connected) return '连接中断，等待重连'
+  if (mine.value) return '键鼠已接管，按 F8 交还控制'
+  if (status.value.active) return '其他页面正在操控游戏'
+  if (!status.value.ready) return session.logs.at(-1)?.message || '等待游戏连接'
+  if (status.value.agent?.running && progress.value) return [
+    phases[progress.value.phase],
+    toolLabels[action.value] || action.value,
+  ].filter(Boolean).join(' · ')
+  if (status.value.agent_paused) return 'Agent 已暂停，核对现场后可继续'
+  if (status.value.parked_in_menu) return '手机菜单已打开，收起后可让 Agent 帮你探索'
+  if (status.value.running) return session.logs.at(-1)?.message || status.value.label
+  if (status.value.message?.startsWith('Agent')) return status.value.message
+  return lastResult.value?.text || '安全观看中，点击画面不会向游戏发送输入'
+})
+function unpark() {
+  if (!idle.value || !status.value.parked_in_menu) return
+  request('schedule', { steps: [{ name: 'map', snapshot: false, wait: .2 }] }).catch(notice)
+}
+function screenChange() { large.value = document.fullscreenElement === stage.value }
+async function toggleScreen() {
+  try {
+    if (large.value) await document.exitFullscreen()
+    else await stage.value?.requestFullscreen()
+  } catch { notice('当前浏览器无法切换全屏', true) }
+}
+watch(() => status.value.approval_id, id => { if (id && large.value) void toggleScreen() })
 let frames: WebSocket | undefined, next: Blob | undefined
 let retry = 0, tick = 0, count = 0, last = 0, disposed = false, decoding = false
 async function paint() {
@@ -142,6 +174,7 @@ watch(mine, active => {
 })
 onMounted(() => {
   stream()
+  document.addEventListener('fullscreenchange', screenChange)
   tick = window.setInterval(() => {
     session.fps = count; count = 0
     if (last && performance.now() - last > 1800) { session.live = false; if (mine.value) release() }
@@ -152,6 +185,7 @@ onMounted(() => {
   window.addEventListener('blur', blur); window.addEventListener('pagehide', blur)
 })
 onBeforeUnmount(() => {
+  document.removeEventListener('fullscreenchange', screenChange)
   disposed = true; clearTimeout(retry); clearInterval(tick); clearTimeout(escapeTimer); cancelAnimationFrame(raf)
   frames?.close(); document.removeEventListener('pointerlockchange', lockChange)
   window.removeEventListener('keydown', keyboard, true); window.removeEventListener('keyup', keyboard, true)
@@ -160,7 +194,16 @@ onBeforeUnmount(() => {
 </script>
 
 <template>
-  <section class="stage" :class="{ controlling: mine }">
+  <section ref="stage" class="stage" :class="{ controlling: mine }">
+    <div class="stage-heading row">
+      <MonitorPlay :size="17" /><strong>游戏画面</strong>
+      <span id="status" :class="{live:session.live}"><i class="dot" :class="{online:session.live}" />{{ session.live ? (session.fps ? `实时 · ${session.fps} FPS` : '实时') : '等待视频' }}</span>
+      <span class="spacer"/>
+      <code class="coords"><Crosshair :size="13" />{{ coord }}</code>
+      <button v-if="!readonly" class="icon quiet" :aria-label="large ? '退出全屏' : '画面全屏'" @click="toggleScreen">
+        <Minimize2 v-if="large" :size="16"/><Maximize2 v-else :size="16"/>
+      </button>
+    </div>
     <div class="viewport">
       <div class="picture-wrap">
         <canvas id="picture" ref="picture" aria-label="游戏实时画面" @contextmenu.prevent
@@ -172,15 +215,23 @@ onBeforeUnmount(() => {
     </div>
     <footer>
       <template v-if="!readonly">
+        <div class="activity flex" aria-live="polite">
+          <span class="progress-step">
+            <Activity :size="15"/>
+            {{ progress ? '第 ' + progress.step + ' / ' + status.agent_max_steps + ' 步' : '当前状态' }}
+            <small v-if="progress?.model_ms != null">模型 {{ (progress.model_ms/1000).toFixed(1) }} 秒</small>
+          </span>
+          <span class="ellipsis" :title="activity">{{ session.picking ? '点击画面追加坐标' : activity }}</span>
+        </div>
+        <button v-if="status.parked_in_menu" :disabled="!idle" @click="unpark"><Smartphone :size="15"/>收起手机</button>
         <button class="primary" :disabled="!session.connected || session.acquiring || (!mine && (!session.status.ready || !session.live))" @click="take">
-          <MousePointer2 :size="16" />{{ mine ? '交还控制 (F8)' : session.status.active ? '请求接管' : '接管键鼠' }}
+          <Gamepad2 :size="16" />{{ mine ? '交还控制 (F8)' : session.status.active ? '请求接管' : '接管键鼠' }}
         </button>
         <button v-if="mine" @click="lock"><Crosshair :size="16" />{{ locked ? 'Esc 退出转向' : '鼠标转向' }}</button>
         <span v-if="mine && session.status.take_request" class="warn">{{ session.status.take_request.slice(0, 6) }} 请求接管</span>
-        <span v-else class="hint">{{ mine ? '切出窗口将交还控制' : session.picking ? '点击画面追加坐标' : '拖动框选 ROI · 不发送输入' }}</span>
+        <button v-if="large" class="danger" @click="release(true)">急停 F8</button>
       </template>
       <span v-else>只读观看 · 键鼠不会传给游戏</span>
-      <code class="coords"><Scan :size="15" />{{ coord }}</code>
     </footer>
   </section>
 </template>

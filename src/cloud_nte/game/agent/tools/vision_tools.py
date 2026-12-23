@@ -17,10 +17,11 @@ from cloud_nte.game.agent.perception import (
     mask_private,
     text,
     visual_delta,
+    world_hud,
 )
 from cloud_nte.game.agent.som import MAX_MARKS, build_som_map, public_ocr
 from cloud_nte.game.common.account_guard import NOTICE_REGION, stop_if_account_in_use
-from cloud_nte.game.common.visual import normalized_text
+from cloud_nte.game.common.visual import low_cpu, normalized_text
 
 from .collab_tools import Highlight
 from .input_tools import Click, Unit, click_point, crosshair
@@ -56,7 +57,9 @@ async def scan_hud(game, frame):
             risk = "存在对白分支，请人工选择"
     elif combat_visible(frame, center):
         scene = "combat"
-    elif await game.map_ready():
+    elif (low_cpu(game) and await asyncio.to_thread(world_hud, game.vision, frame)) or (
+        await game.map_ready()
+    ):
         scene = "talk" if re.fullmatch(r"[Ff](?:对话|交谈)", prompt) else "world"
     else:
         menu = text(await game.texts((0.7, 0.2, 0.28, 0.5)))

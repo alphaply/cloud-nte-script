@@ -42,6 +42,7 @@ _REPORT = (
     "module",
     "status",
     "verified",
+    "weekly_remaining",
 )
 
 

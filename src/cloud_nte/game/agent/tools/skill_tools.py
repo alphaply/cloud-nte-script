@@ -8,11 +8,40 @@ from pydantic import Field
 
 from cloud_nte.game.agent.model import Parameters
 from cloud_nte.game.agent.perception import RISK, FrameWatchdog
+from cloud_nte.game.common.visual import GUIDE_TITLE
 from cloud_nte.runtime.browser import TaskError
 
 from .recorded import RecordedSkill, recording_preview, replay_recorded_skill
 from .registry import RiskLevel, ToolResult, ToolSpec
 from .vision_tools import scan_hud
+
+
+async def open_weekly_list(ctx, args, preview):
+    from cloud_nte.game.modules.stamina.weekly import read_allowance
+
+    game = ctx.game
+    if ctx.hud.scene == "menu" and not (
+        await game.find("环期赏令", (0.7, 0.2, 0.28, 0.5), fresh=True, score=0.9)
+        or await game.find("探索指南", GUIDE_TITLE, score=0.9)
+    ):
+        return ToolResult(False, "当前菜单未确认是手机或探索指南，未发送输入")
+    FrameWatchdog(ctx).check_control()
+    try:
+        remaining = await read_allowance(game, on_progress=ctx.on_progress)
+    except TaskError as exc:
+        errors = {
+            "weekly_allowance_unreadable": "未读清本周领奖次数，请核对当前列表",
+            "map_not_ready": "尚未回到大世界，请核对当前页面",
+            "game_page_not_recognized": "未找到探索指南或异象巡礼，请核对当前页面",
+        }
+        if exc.code not in errors:
+            raise
+        return ToolResult(False, errors[exc.code], {"verified": False}, mutated=True)
+    return ToolResult(
+        True,
+        f"已打开《异环》「异象巡礼」列表，本周剩余领奖次数 {remaining}/3。未进入挑战或领奖。",
+        dict(weekly_remaining=remaining, verified=True),
+    )
 
 
 class AutoCombat(Parameters):
@@ -34,22 +63,17 @@ async def run_auto_combat(ctx, args, preview):
         game.ctx.remote_catalog = Path(data_dir) / "remote-catalog"
     failure = ""
     try:
-        if args.team_slot or not getattr(game.ctx, "combat_party", None) or args.strict_party_read:
-            try:
-                await automatic_combat.prepare(
-                    game, config, team_slot=args.team_slot, strict_party_read=args.strict_party_read
-                )
-            except TaskError as exc:
-                # Inside a confirmed encounter, opening the party menu may be impossible.
-                # The combat loop can resolve missing slots, but never ignore a requested team.
-                if (
-                    args.team_slot
-                    or args.strict_party_read
-                    or ctx.hud.scene != "combat"
-                    or exc.code not in {"party_open_failed", "party_members_unreadable"}
-                ):
-                    raise
+        # The party screen is locked during combat. The local controller can
+        # resolve unknown slots, unless the player requested an exact team.
+        if args.team_slot or args.strict_party_read or (
+            ctx.hud.scene != "combat" and not getattr(game.ctx, "combat_party", None)
+        ):
+            await automatic_combat.prepare(
+                game, config, team_slot=args.team_slot, strict_party_read=args.strict_party_read
+            )
         FrameWatchdog(ctx).check_control()
+        if ctx.on_progress:
+            ctx.on_progress("本地战斗已接手，结束后会汇报结果。")
         report = await automatic_combat.fight(
             game, config, evidence_prefix="agent_combat", strict_party_read=args.strict_party_read
         )
@@ -106,6 +130,8 @@ async def advance_dialogue(ctx, args, preview):
         if following.line == current.line:
             stopped = "对白未变化，不重复点击"
             break
+        if ctx.on_progress:
+            ctx.on_progress(f"已推进 {count} 句，当前仍是普通对白。")
         current = following
     summary = f"已发送 {count} 次对白点击" + (f"，{stopped}" if stopped else "")
     return ToolResult(bool(count), summary, dict(executed_count=count, stopped_reason=stopped))
@@ -144,6 +170,17 @@ async def run_daily_module(ctx, args, preview):
 
 
 def register(registry):
+    registry.register(
+        ToolSpec(
+            "open_weekly_list",
+            "L2",
+            "打开异环探索指南的周本「异象巡礼」列表并读取本周剩余次数，到列表即停",
+            Parameters,
+            open_weekly_list,
+            mutated=True,
+            scenes=("world", "talk", "menu"),
+        )
+    )
     registry.register(
         ToolSpec(
             "run_auto_combat",

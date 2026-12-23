@@ -87,7 +87,7 @@ async def test_mark_uses_moderate_policy_and_rechecks_exact_label_after_approval
     provider = fake_provider(
         Decision(tool_name="click_mark", tool_args=dict(mark_id=1, button="right"))
     )
-    task = await launch(game, ctl, provider, mode="copilot", steps=1)
+    task = await launch(game, ctl, provider, mode="copilot", steps=1, use_som=True)
     approval = await pending(ctl)
     assert ctl.overlay[1]["crosshair"] and ctl.overlay[0]["label"] == "[1] 地图"
     assert '"som": [{"id": 1, "text": "地图"' in provider.decide.await_args.kwargs["prompt"]
@@ -110,7 +110,7 @@ async def test_mark_risk_escalates_in_auto_and_bad_id_never_clicks():
     game.vision = Mock()
     game.vision.text.return_value = reading(("立 即 领 取", 0.99, 150, 30))
     provider = fake_provider(Decision(tool_name="click_mark", tool_args={"mark_id": 1}))
-    task = await launch(game, ctl, provider, mode="auto_play", steps=1)
+    task = await launch(game, ctl, provider, mode="auto_play", steps=1, use_som=True)
     approval = await pending(ctl)
     assert "敏感" in ctl.agent_session.messages[-1]["text"]
     await ctl.dispatch(dict(type="agent_approval", approval_id=approval, approved=False))
@@ -142,8 +142,7 @@ async def test_zoom_masks_before_native_crop_ocr_then_caps_jpeg_only():
     assert not game.browser.input.mock_calls
 
 
-@pytest.mark.parametrize("use_som", [False, True])
-async def test_crop_sent_once_not_serialized_or_reused(use_som):
+async def test_numbered_crop_sent_once_not_serialized_or_reused():
     game, ctl = fake_game()
     game.vision = Mock()
     game.vision.text.return_value = reading(("地图", 0.99, 60, 20))
@@ -152,11 +151,11 @@ async def test_crop_sent_once_not_serialized_or_reused(use_som):
         Decision(tool_name="read_hud_state"),
         Decision("完成"),
     )
-    request = ChatRequest(goal="核对", use_som=use_som)
+    request = ChatRequest(goal="核对", use_som=True)
     assert "回复" in await ctl.agent_session.run(game, request, provider=provider)
     first, second, third = [c.kwargs for c in provider.decide.await_args_list]
-    assert ("地图" in first["prompt"]) is use_som
-    assert game.vision.text.call_count == (4 if use_som else 1)
+    assert "地图" in first["prompt"]
+    assert game.vision.text.call_count == 4
     assert "extra_images" not in first and "extra_images" not in third
     (crop,) = second["extra_images"]
     assert decode(crop).shape == (180, 160, 3)

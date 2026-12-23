@@ -160,7 +160,7 @@ async def test_agent_ws_private_profiles_chat_deltas_and_explicit_probe(tmp_path
             probe.assert_not_called()
             assert (await call(ws, "agent_profile_probe", id=pid))["ok"]
             probe.assert_awaited_once()
-            assert len((await call(ws, "agent_tools_list"))["result"]) == 21
+            assert len((await call(ws, "agent_tools_list"))["result"]) == 22
             assert not (await call(ws, "agent_chat", text="x", use_som="false"))["ok"]
             assert not (await call(ws, "agent_chat", text="x", mode="invalid"))["ok"]
             assert not (await call(ws, "agent_chat", text=key))["ok"]

@@ -35,7 +35,7 @@ def context(scene="world", *, risk=""):
 def test_all_layers_have_strict_provider_schemas():
     registry = build_registry()
     assert {s.level for s in registry.specs.values()} == {"L0", "L1", "L2", "L3"}
-    assert len(registry.specs) == 21
+    assert len(registry.specs) == 22
     for spec in registry.specs.values():
         assert spec.params.model_config["strict"]
         assert spec.params.model_config["extra"] == "forbid"
@@ -59,6 +59,7 @@ def test_all_layers_have_strict_provider_schemas():
         ("move_direction", {"direction": "w", "duration_ms": 149}),
         ("move_direction", {"direction": "w", "duration_ms": 3001}),
         ("move_direction", {"direction": "w", "duration_ms": "500"}),
+        ("move_direction", {"direction": "w", "duration_ms": 1000, "camera_dx": 241}),
         ("wait_ms", {"ms": 199}),
         ("wait_ms", {"ms": 5001}),
         ("read_hud_state", {"extra": 1}),
@@ -142,12 +143,29 @@ async def test_release_movement_on_cancel_or_error(fail):
 
 
 async def test_turn_camera_preserves_exact_totals_and_bounds():
-    ctx = context()
+    from tests.test_agent_session import fake_game
+
+    game, ctl = fake_game()
+    ctx = ToolContext(game, ctl, Hud("world", await game.frame(fresh=True)))
     await build_registry().execute("turn_camera", {"dx": -497, "dy": 178}, ctx, "copilot")
     calls = ctx.game.browser.input.move_relative.await_args_list
     assert len(calls) > 1
     assert all(max(abs(v) for v in c.args) <= 60 for c in calls)
     assert (sum(c.args[0] for c in calls), sum(c.args[1] for c in calls)) == (-497, 178)
+
+
+async def test_camera_and_movement_share_one_continuous_hold():
+    ctx = context()
+    result = await build_registry().execute(
+        "move_direction", dict(direction="w", duration_ms=180, camera_dx=-39), ctx, "copilot"
+    )
+    io = ctx.game.browser.input
+    assert io.mock_calls[0] == call.key_down("w") and io.mock_calls[-1] == call.release()
+    assert io.key_down.await_count == io.release.await_count == 1
+    assert io.move_relative.await_count > 1
+    assert (
+        sum(c.args[0] for c in io.move_relative.await_args_list) == result.data["camera_dx"] == -39
+    )
 
 
 @pytest.mark.parametrize("word", ["支付", "抽卡", "确认", "消耗", "删除", "领取", "方斯"])

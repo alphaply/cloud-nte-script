@@ -21,6 +21,7 @@ STATIC = Path(__file__).with_name("static")
 MAX_MESSAGE = 1024 * 1024
 AGENT_WS = {
     "agent_profiles_list",
+    "agent_profile_models",
     "agent_profile_save",
     "agent_profile_delete",
     "agent_profile_select",
@@ -55,7 +56,9 @@ class InspectionServer:
         self.listeners = set()
         self.tool_lock = asyncio.Lock()
         self.app = FastAPI(openapi_url=None, docs_url=None, redoc_url=None)
-        self.dev = os.getenv("CLOUD_NTE_STUDIO_DEV_URL", "").rstrip("/")
+        self.dev = (
+            "" if viewer.web_origin else os.getenv("CLOUD_NTE_STUDIO_DEV_URL", "").rstrip("/")
+        )
         if self.dev:
             url = urlsplit(self.dev)
             if url.scheme not in ("http", "https") or url.hostname not in (
@@ -73,7 +76,7 @@ class InspectionServer:
 
     def start(self):
         variable = "CLOUD_NTE_CONTROL_PORT" if self.viewer.control else "CLOUD_NTE_VIEWER_PORT"
-        port = int(os.environ.get(variable, "0"))
+        port = 0 if self.viewer.web_origin else int(os.environ.get(variable, "0"))
         # Prebind for synchronous callers (notably the standalone road survey).
         self.sock = socket.create_server(("0.0.0.0" if port else "127.0.0.1", port))
         self.sock.setblocking(False)
@@ -248,7 +251,10 @@ class InspectionServer:
         ctl = self.viewer.control
         if readonly:
             return {"state": ctl.state if ctl else "WATCH_IDLE", "readonly": True}
-        return {**ctl.status(), "source": self.viewer.source}
+        state = {**ctl.status(), "source": self.viewer.source}
+        if self.viewer.deadline is not None:
+            state["remaining_seconds"] = max(0, int(self.viewer.deadline - time.monotonic()))
+        return state
 
     async def _channel(self, ws, readonly):
         await ws.accept()
@@ -256,6 +262,8 @@ class InspectionServer:
         hello = dict(type="hello", client_id=client, readonly=readonly, state=self._state(readonly))
         if not readonly:
             hello["readonly_url"] = self.viewer.readonly_url
+            if self.viewer.web_origin:
+                hello["hosted"] = True
         await ws.send_json(hello)
         changed = asyncio.Event()
         self.listeners.add(changed)
@@ -300,7 +308,7 @@ class InspectionServer:
 
         # Never queue F8, handback or a heartbeat behind a full-frame OCR or compilation.
         # Keep all state-changing commands, especially key down/up pairs, in wire order.
-        analysis = None
+        analysis = discovery = None
         sender = asyncio.create_task(publish())
         try:
             while not self.viewer.closed:
@@ -308,7 +316,19 @@ class InspectionServer:
                 if message["type"] == "websocket.disconnect":
                     break
                 event = self._decode(message.get("text"))
-                if not readonly and event.get("type") in (
+                if not readonly and event.get("type") == "agent_profile_models":
+                    if discovery and not discovery.done():
+                        await ws.send_json(
+                            {
+                                "type": "reply",
+                                "rid": event.get("rid"),
+                                "ok": False,
+                                "error": "正在读取模型列表，请稍后刷新",
+                            }
+                        )
+                    else:
+                        discovery = asyncio.create_task(reply(event))
+                elif not readonly and event.get("type") in (
                     "roi_ocr",
                     "capture_template",
                     "export_fixture",
@@ -332,7 +352,7 @@ class InspectionServer:
             pass
         finally:
             self.listeners.discard(changed)
-            tasks = [sender, analysis] if analysis else [sender]
+            tasks = [task for task in (sender, analysis, discovery) if task]
             for task in tasks:
                 task.cancel()
             await asyncio.gather(*tasks, return_exceptions=True)

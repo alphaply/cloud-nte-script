@@ -35,10 +35,14 @@ CAPTURE = """() => {
 
 
 class InspectionViewer:
-    def __init__(self, browser, output, *, enabled=True, control=False, open_window=True):
+    def __init__(
+        self, browser, output, *, enabled=True, control=False, open_window=True, web_origin=None
+    ):
         self.browser, self.output, self.enabled = browser, output, enabled
         self.control = InspectionControl(browser) if control else None
         self.open_window = open_window
+        self.web_origin = web_origin
+        self.deadline = None
         self.frames_changed = threading.Condition()
         self.closed = False
         self.frame = None
@@ -88,6 +92,10 @@ class InspectionViewer:
         kind = event["type"]
         store, ctl = self.profile_store, self.control
         profile_id = event.get("id")
+        if kind == "agent_profile_models":
+            from cloud_nte.game.agent.catalog import discover_models
+
+            return await discover_models(store.discovery_profile(event.get("profile")))
         if kind != "agent_profiles_list":
             ctl.require_idle()
             if kind == "agent_profile_probe":
@@ -121,6 +129,7 @@ class InspectionViewer:
         gateway = InspectionServer(self)
         origin = gateway.start()
         self.server = gateway
+        origin = self.web_origin or origin
         self.url = self.readonly_url = origin + self.prefix
         if self.control:
             self.control_url = self.console_url = origin + self.control_prefix
@@ -151,7 +160,8 @@ class InspectionViewer:
                 control_window=bool(self.control and self.window),
             )
             (self.output / "viewer.json").write_text(json.dumps(meta), encoding="utf-8")
-            print(json.dumps({"viewer": self.url, **meta}), flush=True)
+            if not self.web_origin:
+                print(json.dumps({"viewer": self.url, **meta}), flush=True)
             return self
         except BaseException:
             await self.__aexit__(None, None, None)

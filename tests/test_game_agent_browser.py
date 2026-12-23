@@ -2,6 +2,7 @@
 
 import asyncio
 import json
+from unittest.mock import AsyncMock
 
 import httpx
 import pytest
@@ -9,6 +10,7 @@ import pytest
 from cloud_nte.core.config import Settings
 from cloud_nte.game.agent.model import AgentError, Provider, Request
 from cloud_nte.game.agent.perception import Observer
+from cloud_nte.game.agent.providers import Decision
 from cloud_nte.game.agent.runtime import run_loop
 from cloud_nte.game.common.visual import VisualGame
 from cloud_nte.game.inspection.viewer import InspectionViewer
@@ -18,7 +20,7 @@ from scripts.probe_game_agent import load_dialogue, load_fixture
 
 
 @pytest.mark.browser
-async def test_local_agent_panel_and_real_key_delivery(tmp_path):
+async def test_local_agent_panel_and_real_key_delivery(tmp_path, monkeypatch):
     settings = Settings()
     if not settings.chrome_path.exists() or not (settings.runtime_dir / "ocr-config.yaml").exists():
         pytest.skip("Prepare pinned Chrome and OCR assets first")
@@ -33,7 +35,9 @@ async def test_local_agent_panel_and_real_key_delivery(tmp_path):
                 document.addEventListener(type, e => events.push([type, e.code]));
             }
         }""")
-        viewer = InspectionViewer(browser, tmp_path, control=True, open_window=False)
+        viewer = InspectionViewer(
+            browser, tmp_path / "game-inspection", control=True, open_window=False
+        )
         viewer.loop = asyncio.get_running_loop()
         viewer.start_server()
         viewer.task = asyncio.create_task(viewer.capture())
@@ -71,20 +75,146 @@ async def test_local_agent_panel_and_real_key_delivery(tmp_path):
             await page.get_by_text("offline · model.invalid").wait_for(timeout=5000)
             await page.wait_for_function("picture.naturalWidth === 960")
             assert "private-key" not in await page.content()
-            await page.get_by_role("button", name="只建议一步").click()
+            await page.get_by_role("button", name="模型配置").click()
+            url = page.get_by_label("Base URL")
+            await url.fill("http://100.64.1.2:8020/v1")
+            trust = page.get_by_role("checkbox", name="我已核实")
+            await trust.check()
+            await url.fill("http://100.64.1.3:8020/v1")
+            assert not await trust.is_checked()
+            key = page.get_by_label("API Key")
+            await key.fill("test-draft")
+            parked = control.start_step(asyncio.sleep(30), "检查停留画面", checking_idle=True)
+            try:
+                await page.get_by_text("正在检查停留画面，稍后可测试或保存。").wait_for(
+                    timeout=3000
+                )
+                assert await key.input_value() == "test-draft"
+                assert await page.get_by_role("button", name="保存并选用").is_disabled()
+            finally:
+                parked.cancel()
+                await asyncio.gather(parked, return_exceptions=True)
+                control.complete(parked)
+            # Delayed results from a previous endpoint must not replace a
+            # manually entered model. Catalog queries are read-only.
+            requests = []
+            first, release = asyncio.Event(), asyncio.Event()
+
+            async def catalog(profile):
+                requests.append(profile)
+                if len(requests) == 1:
+                    first.set()
+                    await release.wait()
+                    return dict(models=[dict(id="stale")], truncated=False)
+                if len(requests) == 3:
+                    raise AgentError("无法读取模型列表，请手填模型 ID")
+                return dict(
+                    models=[
+                        dict(
+                            id="only-text",
+                            image=False,
+                            tools=None,
+                            efforts=[],
+                            effort_format="reasoning_effort",
+                        ),
+                        dict(
+                            id="vendor/vision~1",
+                            image=True,
+                            tools=True,
+                            efforts=["none", "high"],
+                            effort_format="reasoning",
+                        ),
+                        dict(
+                            id="vendor/vision~2",
+                            image=True,
+                            tools=True,
+                            efforts=["low"],
+                            effort_format="reasoning",
+                        ),
+                    ],
+                    truncated=False,
+                )
+
+            monkeypatch.setattr("cloud_nte.game.agent.catalog.discover_models", catalog)
+            await trust.check()
+            await asyncio.wait_for(first.wait(), 3)
+            assert requests[0].api_key == "test-draft" and requests[0].allow_tailnet_http
+            await url.fill("https://next.invalid/v1")
+            assert await key.input_value() == ""
+            await key.fill("test-draft-2")
+            model_id = page.get_by_role("combobox", name="模型 ID")
+            await model_id.fill("manual")
+            await asyncio.sleep(0.72)
+            release.set()
+            await page.get_by_text("已读取 3 个模型", exact=False).wait_for(timeout=3500)
+            assert await model_id.input_value() == "manual" and len(requests) == 2
+            await model_id.fill("vision~1")
+            await page.get_by_role("option", name="vendor/vision~1").wait_for(timeout=2000)
+            assert await page.get_by_role("listbox").get_by_role("option").count() == 1
+            await model_id.press("ArrowDown")
+            await model_id.press("Enter")
+            assert await model_id.input_value() == "vendor/vision~1"
+            effort = page.get_by_role("combobox", name="推理强度")
+            assert await effort.locator("option").all_text_contents() == [
+                "默认",
+                "关闭 · none",
+                "高 · high",
+            ]
+            await effort.select_option("high")
+            await page.get_by_role("button", name="刷新模型列表").click()
+            await page.get_by_text("无法读取模型列表", exact=False).wait_for(timeout=3000)
+            assert await model_id.input_value() == "vendor/vision~1"
+            assert await page.get_by_role("button", name="保存并选用").is_enabled()
+            await page.get_by_role("button", name="关闭模型配置").click()
+            assert len(requests) == 3 and not viewer.profile_store.path.exists()
+
+            goal = page.get_by_placeholder("输入本轮目标")
+            yolo = page.get_by_role("button", name="YOLO", exact=True)
+            assert await yolo.get_attribute("aria-pressed") == "true"
+            await page.get_by_role("button", name="打开周本").click()
+            assert await goal.input_value() == "帮我打开周本的那个列表"
+            assert not control.agent_request
+            await page.get_by_role("button", name="建议", exact=True).click()
+            await goal.fill("观察前方")
+            await page.get_by_role("button", name="发送目标").click()
             await page.get_by_role("button", name="停止 Agent").wait_for(timeout=5000)
-            assert not control.agent_request.execute
+            assert control.agent_request.mode == "suggest" and not control.agent_request.use_som
             await page.get_by_role("button", name="停止 Agent").click()
-            await page.get_by_role("button", name="执行本轮").click()
+            await page.get_by_role("button", name="单步", exact=True).click()
+            await page.get_by_role("spinbutton").fill("1")
+            await goal.fill("前进一小步")
+            await page.get_by_role("button", name="发送目标").click()
             await page.get_by_role("button", name="停止 Agent").wait_for(timeout=5000)
-            assert control.agent_request.execute
+            assert control.agent_request.mode == "step"
+            model = AsyncMock(kind="openai")
+            model.decide.return_value = Decision(
+                tool_name="move_direction", tool_args=dict(direction="w", duration_ms=300)
+            )
+            task = control.start_step(
+                control.agent_session.run(game, control.agent_request, provider=model), "游戏 Agent"
+            )
+            approve = page.get_by_role("button", name="允许此次")
+            await approve.wait_for(timeout=10000)
+            detail = await page.get_by_role("group", name="待确认的操作").inner_text()
+            assert "秒后过期" not in detail and "前进 · W · 300 ms" in detail
+            assert await browser.page.evaluate("events") == []
+            await approve.click()
+            assert "步数上限" in await asyncio.wait_for(task, 10)
+            control.complete(task)
+            control.agent_request = None
+            control.running = False
+            control.notify()
+            assert await browser.page.evaluate("events") == [["keydown", "KeyW"], ["keyup", "KeyW"]]
+            assert not browser.input.held
+            await browser.page.evaluate("events.length = 0")
+            # The legacy CLI still uses the original one-tool loop.
             async with httpx.AsyncClient(transport=httpx.MockTransport(provider)) as client:
                 task = control.start_step(
                     run_loop(
                         Observer(game),
                         client,
                         control.agent_provider,
-                        control.agent_request,
+                        Request(goal="向前走", execute=True, steps=2),
                         viewer.log,
                     ),
                     "Agent",
@@ -144,3 +274,110 @@ async def test_dialogue_clicks_stop_at_a_new_choice(tmp_path):
                 )
         assert len(calls) == 1
         assert await browser.page.evaluate("clicks") == [[640, 605], [640, 605]]
+
+
+@pytest.mark.browser
+async def test_model_catalog_add_pick_reopen_and_probe_without_game(tmp_path, monkeypatch):
+    from types import SimpleNamespace
+    from unittest.mock import Mock
+
+    from playwright.async_api import async_playwright
+
+    from cloud_nte.game.agent.providers import AgentProfileStore
+
+    chrome = Settings().chrome_path
+    if not chrome.exists():
+        pytest.skip("Prepare pinned Chrome")
+    key = "fake-test-key-000"
+    reads, probes = [], []
+
+    async def discover(profile):
+        assert profile.api_key == key
+        reads.append(profile.base_url)
+        return dict(
+            models=[
+                dict(
+                    id="not-visual",
+                    image=False,
+                    tools=False,
+                    efforts=[],
+                    effort_format="reasoning_effort",
+                ),
+                dict(
+                    id="company/deepseek-flash",
+                    image=True,
+                    tools=True,
+                    efforts=["none", "low", "high", "max"],
+                    effort_format="reasoning",
+                ),
+            ],
+            truncated=False,
+        )
+
+    async def probe(profile):
+        probes.append(profile)
+        return {"message": "合成图测试成功"}
+
+    monkeypatch.setattr("cloud_nte.game.agent.catalog.discover_models", discover)
+    monkeypatch.setattr("cloud_nte.game.agent.providers.probe_provider", probe)
+    folder = tmp_path / "game-inspection"
+    folder.mkdir()
+    viewer = InspectionViewer(
+        SimpleNamespace(input=Mock()), folder, control=True, open_window=False
+    )
+    viewer.start_server()
+    viewer.control.ready = True
+    viewer.task = asyncio.create_task(asyncio.sleep(60))
+    try:
+        async with async_playwright() as p:
+            browser = await p.chromium.launch(executable_path=str(chrome))
+            page = await browser.new_page(viewport={"width": 390, "height": 844})
+            page.set_default_timeout(6000)
+            await page.goto(viewer.control_url)
+            await page.get_by_role("button", name="游戏 Agent").click()
+            settings = page.get_by_role("button", name="模型配置", exact=True)
+            await settings.click()
+            await page.get_by_label("服务商").select_option(label="自定义")
+            url = "https://service.invalid/v1"
+            await page.get_by_label("Base URL").fill(url)
+            await page.get_by_label("API Key").fill(key)
+            await page.get_by_text("已读取 2 个模型", exact=False).wait_for()
+            model = page.get_by_role("combobox", name="模型 ID")
+            assert await model.input_value() == ""
+            await model.click()
+            await page.get_by_role("option", name="company/deepseek-flash").click()
+            assert not probes
+            await page.get_by_label("推理强度").select_option("none")
+            await page.get_by_label("档案名称").fill("视觉网关")
+            await page.get_by_role("button", name="测试连通").click()
+            await page.get_by_text("合成图测试成功").wait_for()
+            assert (
+                len(probes) == 1
+                and probes[0].effort == "none"
+                and probes[0].effort_format == "reasoning"
+            )
+            assert not viewer.profile_store.path.exists()
+            await page.get_by_role("button", name="保存并选用").click()
+            await page.get_by_text("模型档案已更新").wait_for()
+            store = AgentProfileStore(tmp_path)
+            chosen = store.get(store.selected)
+            assert chosen.name == "视觉网关" and chosen.api_key == key and chosen.effort == "none"
+            assert chosen.effort_format == "reasoning" and key not in store.path.read_text()
+            assert key not in await page.content()
+            await page.reload()
+            await settings.click()
+            await page.get_by_text("已读取 2 个模型", exact=False).wait_for()
+            assert await page.get_by_label("API Key").input_value() == ""
+            assert await model.input_value() == chosen.model
+            assert await page.get_by_label("推理强度").input_value() == "none"
+            assert reads == [url, url] and len(probes) == 1
+            assert await page.evaluate(
+                "document.querySelector('dialog').scrollWidth <= document.querySelector('dialog').clientWidth"
+            )
+            await page.get_by_label("接口协议").select_option("anthropic")
+            assert await page.get_by_role("button", name="保存并选用").is_disabled()
+            await page.keyboard.press("Escape")
+            await page.get_by_role("dialog").wait_for(state="hidden")
+            await browser.close()
+    finally:
+        await viewer.__aexit__(None, None, None)

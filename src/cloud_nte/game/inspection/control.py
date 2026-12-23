@@ -30,6 +30,8 @@ class ControlArbiter:
         self.bounds = None
         self.lock = asyncio.Lock()
         self.task = None
+        self.checking_idle = False
+        self.parked_in_menu = lambda: False
         self.steps = []
         self.index = 0
         self.paused_step = None
@@ -39,6 +41,7 @@ class ControlArbiter:
         self.on_take = lambda: None
         self.recorder = self.demo = self.data_dir = None
         self.recording = False
+        self.storage = None
         self.agent_provider = self.agent_request = self.paused_agent = None
         self.on_pause_agent = lambda request: request
         self.steer_queue = asyncio.Queue(maxsize=32)
@@ -87,12 +90,15 @@ class ControlArbiter:
             owner=self.owner,
             take_request=self.take_request,
             running=self.running or self.task is not None,
+            checking_idle=self.checking_idle,
+            parked_in_menu=self.parked_in_menu() and not self.active,
             step=self.index,
             paused_step=self.paused_step,
             label=self.label,
             message=self.message,
             recording=self.recording,
             demo=self.demo is not None,
+            storage=self.storage,
             agent_paused=self.paused_agent is not None,
             approval_id=self.approval_id,
             agent_mode=getattr(self.agent_request or self.paused_agent, "mode", None),
@@ -103,6 +109,7 @@ class ControlArbiter:
             state["agent"] = {
                 **self.agent_provider.public(),
                 "running": self.agent_request is not None,
+                "progress": self.agent_session.progress if self.agent_request else None,
             }
         return state
 
@@ -121,11 +128,12 @@ class ControlArbiter:
             self.approval = None
             self.notify()
 
-    def start_step(self, coroutine, label):
+    def start_step(self, coroutine, label, *, checking_idle=False):
         if self.active or self.returned or self.task is not None or self.quit_requested:
             coroutine.close()
             raise RuntimeError("当前控制权不允许执行步骤")
         self.label = label
+        self.checking_idle = checking_idle
         self.task = asyncio.create_task(coroutine)
         self.notify()
         return self.task
@@ -149,6 +157,7 @@ class ControlArbiter:
     def complete(self, task):
         if self.task is task:
             self.task = None
+            self.checking_idle = False
             self.label = ""
             self.notify()
 
@@ -401,7 +410,7 @@ class ControlArbiter:
                     goal=text,
                     mode=event.get("mode", "suggest"),
                     max_steps=event.get("max_steps", 8),
-                    use_som=event.get("use_som", True),
+                    use_som=event.get("use_som", False),
                 )
             except ValueError:
                 raise ValueError("请检查目标、自主等级和 1 至 30 步的上限") from None

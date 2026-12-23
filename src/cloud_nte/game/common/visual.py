@@ -824,6 +824,8 @@ class VisualGame:
             ensure_png_bytes(frame.data, getattr(frame, "pixels", None))
         )
         self.evidence[label] = filename
+        if on_evidence := getattr(self.ctx, "on_evidence", None):
+            on_evidence(filename)
         return filename
 
     async def dismiss_reward(self, *, fresh=True) -> bool:

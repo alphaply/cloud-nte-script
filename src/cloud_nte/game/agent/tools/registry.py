@@ -51,7 +51,6 @@ class ToolContext:
     previous: GameFrame | None = None
     verify: Callable[[], Awaitable[Hud]] | None = None
     ask: Callable[..., Awaitable[tuple[bool, str]]] | None = None
-    valid_until: float = float("inf")
     read_frame: Callable[[], Awaitable[GameFrame]] | None = None
     observe: Callable[[], Awaitable[Hud]] | None = None
     som: SomMap | None = None
@@ -62,6 +61,11 @@ class ToolContext:
     batch_watchdog: FrameWatchdog | None = field(default=None, repr=False)
     fatal_error: TaskError | None = field(default=None, repr=False)
     interrupted_result: "ToolResult | None" = field(default=None, repr=False)
+    on_dispatch: Callable[[], None] | None = None
+    on_progress: Callable[[str], None] | None = None
+    # A full second scan may overlap model or operator latency. Verification
+    # always consumes a new frame after the decision, even with a prepared HUD.
+    prepared_hud: Hud | None = None
 
     def __post_init__(self):
         self.som = self.som or self.hud.som
@@ -73,10 +77,6 @@ class ToolContext:
             observer.last_id = self.hud.frame.video_frames or 0
             self.read_frame = observer.read
         return await self.read_frame()
-
-    def check_age(self):
-        if time.monotonic() > self.valid_until:
-            raise AgentError("旧建议已丢弃，请重新核对现场")
 
 
 @dataclass
@@ -167,11 +167,13 @@ class ToolRegistry:
         self.specs[spec.name] = spec
         self.stats[spec.name] = dict(count=0, duration_ms=0)
 
-    def schemas(self, provider_kind, scene):
+    def schemas(self, provider_kind, scene: str | None):
+        # Direct vision starts before local scene recognition finishes. Offer
+        # unnumbered tools, then validate against the actual scene before use.
         return [
             tool_schema(provider_kind, s.name, s.description, s.params)
             for s in self.specs.values()
-            if s.allows(scene)
+            if (s.name not in {"click_mark", "zoom_inspect"} if scene is None else s.allows(scene))
         ]
 
     def describe(self):
@@ -225,7 +227,6 @@ class ToolRegistry:
             return await spec.handler(ctx, params, preview)
         if mode == AutonomyTier.SUGGEST:
             return ToolResult(True, "仅建议，未发送输入", {"suggestion": True})
-        ctx.check_age()
         if spec.delegates:
             return await spec.handler(ctx, params, preview)
         if batch and approval_reason(spec, params, ctx.hud, preview, AutonomyTier.AUTO_PLAY):
@@ -249,11 +250,12 @@ class ToolRegistry:
                 if not preview.matches(latest):
                     raise AgentError("目标或风险提示变化，旧建议已丢弃")
                 preview = latest
-        ctx.check_age()
         if batch and approval_reason(spec, params, ctx.hud, preview, AutonomyTier.AUTO_PLAY):
             return ToolResult(False, "微批复核发现敏感操作")
 
         async def dispatch():
+            if ctx.on_dispatch:
+                ctx.on_dispatch()
             ctx.input_started = True
             return await spec.handler(ctx, params, preview)
 

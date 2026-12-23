@@ -231,13 +231,11 @@ async def test_never_send_page_or_frozen_frame(monkeypatch):
     game.browser.input.hold.assert_not_awaited()
 
 
-@pytest.mark.parametrize("scenario", ["preview", "expired", "switched", "changed", "line", "stop"])
+@pytest.mark.parametrize("scenario", ["preview", "switched", "changed", "line", "stop"])
 async def test_suggestions_and_stale_calls_have_no_effect(monkeypatch, scenario):
     game, first = fake_game(), observed()
     second = first
     action = Walk(key="w", ms=400)
-    if scenario == "expired":
-        first.frame.captured_at -= 12
     if scenario == "switched":
         second = observed("talk")
     if scenario == "changed":
@@ -266,8 +264,10 @@ async def test_suggestions_and_stale_calls_have_no_effect(monkeypatch, scenario)
 async def test_uses_local_input_and_checks_again_after_last_step(monkeypatch, action):
     game = fake_game()
     before = observed("talk" if isinstance(action, Talk) else "world")
+    current = observed(before.scene)
+    before.frame.captured_at -= 12  # Slow decisions can execute after a successful fresh check.
     after = observed("dialogue" if isinstance(action, Talk) else "world", value=100)
-    monkeypatch.setattr(Observer, "observe", AsyncMock(side_effect=[before, before, after]))
+    monkeypatch.setattr(Observer, "observe", AsyncMock(side_effect=[before, current, after]))
     monkeypatch.setattr(runtime, "decide", AsyncMock(return_value=action))
     log = Mock()
     reason = await runtime.run_agent(
