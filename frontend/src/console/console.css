@@ -78,6 +78,10 @@ main { min-width: 0; min-height: 0; padding: 12px 14px 0; display: grid; grid-te
 .picture-wrap { position: relative; aspect-ratio: 16/9; width: min(100cqw,177.7778cqh); max-height: 100cqh }
 canvas { display: block; width: 100%; height: 100%; cursor: crosshair; touch-action: none }
 .controlling canvas { cursor: default }
+.editor-cover { position: absolute; inset: 0; display: grid; align-items: start; justify-items: center; padding: 10px; background: #08090a55; z-index: 2 }
+.editor-cover > div { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 12px; padding: 10px 14px; border: 1px solid var(--edge); border-radius: 8px; background: #191b1e; box-shadow: 0 4px 12px #0004; font-size: 13px }
+.editor-cover span { color: var(--muted); font-size: 12px }
+.editor-cover button { color: var(--accent); min-height: 30px }
 .picture-wrap > .waiting { position: absolute; inset: 0; display: grid; place-content: center; justify-items: center; gap: 10px; color: var(--muted); background: #08090ab8; pointer-events: none }
 footer { min-width: 0; padding: 14px 16px; gap: 10px; border-top: 1px solid var(--edge); font-size: 13px; color: var(--muted) }
 .activity { display: grid; grid-template-columns: minmax(0,1fr); gap: 3px; color: #d9dee2 }
@@ -157,12 +161,6 @@ li.warning { color: var(--warn) }
 .empty-chat { width: 100%; padding: 5px 0; text-align: left }
 .empty-chat strong { font-size: 12px; font-weight: 500; color: var(--muted) }
 .empty-chat p { font-size: 13px; margin: 6px 0 }
-.examples { display: grid; gap: 2px; margin-top: 7px }
-.examples button { background: transparent; text-align: left; padding: 10px 8px; border-color: transparent; gap: 10px }
-.examples button:hover:enabled { background: var(--raised); border-color: transparent }
-.examples button svg, .examples small { color: var(--muted); font-size: 11px }
-.examples button svg:last-child { opacity: 0; transform: translate(-2px,2px); transition: opacity .14s, transform .14s }
-.examples button:hover svg:last-child, .examples button:focus-visible svg:last-child { opacity: 1; transform: none }
 .bubble { padding: 9px 12px; border-radius: 8px; background: var(--raised); white-space: pre-wrap; font-size: 13px; line-height: 1.68 }
 .bubble.user { align-self: flex-end; max-width: 92%; background: var(--active); color: #e8f4ff; border-bottom-right-radius: 3px }
 .bubble.assistant { align-self: flex-start; background: transparent; padding: 4px 3px }
@@ -219,7 +217,6 @@ select.vision-toggle { cursor: pointer; min-width: 88px }
   .agent-chat { padding: 11px; gap: 7px }
   .empty-chat p { margin-bottom: 8px }
   .empty-chat { padding-block: 0 }
-  .examples button { padding-block: 7px }
   .stage-heading { min-height: 42px; padding-block: 7px }
   footer { padding-block: 10px }
 }
@@ -248,17 +245,7 @@ select.vision-toggle { cursor: pointer; min-width: 88px }
   footer { padding: 9px 10px; gap: 6px; flex-wrap: wrap }
   footer button { padding-inline: 8px }
   footer .activity { min-width: 120px }
-  .examples button { padding-block: 7px }
   .empty-chat p { margin-bottom: 10px }
-}
-@media (max-width: 900px), (max-height: 695px) {
-  .examples { grid-template-columns: repeat(2, minmax(0, 1fr)) }
-  .examples button { padding: 9px 8px; gap: 5px }
-  .examples button svg:last-child { display: none }
-  .examples small { font-size: 10px }
-}
-@media (max-width: 355px) {
-  .examples small { display: none }
 }
 @media (max-width: 480px) {
   h1 { margin-right: 3px; font-size: 16px }

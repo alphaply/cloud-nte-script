@@ -5,6 +5,8 @@ import math
 import time
 from enum import StrEnum
 
+from cloud_nte.game.common.cloud_editor import dismiss_editor, editor_state
+
 from .demo_recorder import DEMO_TYPES, MAX_EVENTS, DemoRecorder
 
 
@@ -28,6 +30,7 @@ class ControlArbiter:
         self.generation = 0
         self.heartbeat = 0.0
         self.bounds = None
+        self.cloud_editor = ""
         self.lock = asyncio.Lock()
         self.task = None
         self.checking_idle = False
@@ -97,6 +100,7 @@ class ControlArbiter:
             label=self.label,
             message=self.message,
             recording=self.recording,
+            cloud_editor=self.cloud_editor,
             demo=self.demo is not None,
             storage=self.storage,
             agent_paused=self.paused_agent is not None,
@@ -293,6 +297,12 @@ class ControlArbiter:
         ):
             raise ValueError("请先交还控制并等当前步骤结束")
 
+    async def refresh_editor(self):
+        state = await editor_state(self.browser.page)
+        if state != self.cloud_editor:
+            self.cloud_editor = state
+            self.notify()
+
     async def dispatch(self, event, *, client_id=None):
         # PatrolSamplingControl overrides dispatch(event). The gateway always overwrites
         # the client id before calling that same one-argument method.
@@ -314,6 +324,14 @@ class ControlArbiter:
                     return True
                 if self.quit_requested:
                     return False
+                if kind == "cancel_cloud_editor":
+                    if not owns:
+                        self.require_idle()
+                    if self.recording or not self.cloud_editor or event.get("expected") != self.cloud_editor:
+                        return False
+                    closed = await dismiss_editor(self.browser, expected=self.cloud_editor)
+                    await self.refresh_editor()
+                    return closed
                 if kind == "request_take" and self.active and self.owner != client:
                     self.take_request = client
                     return True
@@ -401,6 +419,10 @@ class ControlArbiter:
                     return True
                 if kind in {"record_begin", "record_save", "demo_begin", "demo_save", "checkpoint"}:
                     return await self._record(event)
+                if self.cloud_editor and kind not in {"key_up", "up"}:
+                    # Even an apparently empty part of the video may be the
+                    # browser editor's submit button. Always allow releases.
+                    return False
                 try:
                     await self._input(event)
                     return True
@@ -521,7 +543,7 @@ class ControlArbiter:
         elif kind == "key_up":
             await io.key_up(event["key"])
         elif kind in {"down", "up", "point"}:
-            if "x" in event:
+            if "x" in event and not self.cloud_editor:
                 x, y = event["x"], event["y"]
                 if not (0 <= x <= 1 and 0 <= y <= 1):
                     raise ValueError("鼠标位置超出游戏画面")

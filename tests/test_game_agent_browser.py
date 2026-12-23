@@ -182,8 +182,11 @@ async def test_local_agent_panel_and_real_key_delivery(tmp_path, monkeypatch):
             await search.fill("拖拽")
             await page.get_by_text("drag", exact=True).wait_for()
             await page.get_by_role("button", name="游戏 Agent").click()
-            await page.get_by_role("button", name="翻找周本").click()
-            assert await goal.input_value() == "打开周本，找到「审判官」，停在列表"
+            assert await goal.input_value() == ""
+            assert not await page.get_by_role("log").get_by_role("button").count()
+            for preset in ("推进剧情", "观察周围", "试转镜头", "打开周本", "翻找周本", "向前探索", "按住 W", "沿路线跑"):
+                assert not await page.get_by_role("button", name=preset, exact=True).count()
+            await goal.fill("拖动地图让金色任务点居中，停在地图")
             await page.get_by_role("button", name="单步", exact=True).click()
             await continuous.click()
             await continuous.click()
@@ -193,12 +196,12 @@ async def test_local_agent_panel_and_real_key_delivery(tmp_path, monkeypatch):
             vision = page.get_by_role("combobox", name="看图方式")
             assert await vision.input_value() == "native"
             await vision.select_option("compact")
-            await page.get_by_role("button", name="打开周本").click()
-            assert await goal.input_value() == "帮我打开周本的那个列表"
+            assert await goal.input_value() == "拖动地图让金色任务点居中，停在地图"
             assert not control.agent_request
             await page.get_by_role("button", name="发送目标").click()
             await page.get_by_role("button", name="停止 Agent").wait_for()
             assert control.agent_request.max_steps is None and control.agent_request.compact_vision
+            assert control.agent_request.goal == "拖动地图让金色任务点居中，停在地图"
             await page.get_by_role("button", name="停止 Agent").click()
             await vision.select_option("native")
             await page.get_by_role("button", name="建议", exact=True).click()

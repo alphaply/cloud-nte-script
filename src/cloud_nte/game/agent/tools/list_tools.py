@@ -9,17 +9,19 @@ from pydantic import Field, field_validator
 
 from cloud_nte.game.agent.model import Parameters
 from cloud_nte.game.agent.perception import RISK, FrameWatchdog, check_notice, strip_texts, text
+from cloud_nte.game.agent.world_map import map_surface
 from cloud_nte.game.common.visual import GUIDE_TITLE, normalized_text, pixel_roi
 from cloud_nte.game.modules.stamina.catalog import DESTINATIONS, target_labels
 
 from .input_tools import Unit, pointer
-from .registry import RiskLevel, ToolResult, ToolSpec
+from .registry import Preview, RiskLevel, ToolResult, ToolSpec
 from .vision_tools import Query, guide_body, locate, mark, scan_hud
 
 WEEKLY_NAMES = tuple(label for label, _ in DESTINATIONS["weekly"].values())
 WEEKLY_TAB = (0.10, 0.724, 0.28, 0.083)
 WEEKLY_NAMES_AREA = (0.415, 0.25, 0.19, 0.54)
 WEEKLY_BUTTONS = (0.86, 0.25, 0.13, 0.54)
+MAP_HINT = "当前是大地图，滚轮只缩放。请用 drag 拖动空白区域，再选电话亭或塔查看传送详情"
 
 
 class WeeklyList(Parameters):
@@ -100,6 +102,8 @@ async def search_list(ctx, args, *, weekly=False):
     while True:
         watch.check_control()
         frame = await ctx.next_frame()
+        if not weekly and map_surface(frame.pixels):
+            return stopped(MAP_HINT)
         if weekly:
             if reason := await check_weekly_page(game):
                 return stopped(reason)
@@ -168,16 +172,23 @@ async def scroll_to_text(ctx, args, preview):
     return await search_list(ctx, args)
 
 
+async def list_preview(ctx, args):
+    if ctx.hud.menu == "map" or map_surface(ctx.hud.frame.pixels):
+        return Preview(error=MAP_HINT)
+    return Preview()
+
+
 def register(registry):
     registry.register(
         ToolSpec(
             "scroll_to_text",
             "L2",
-            "在当前列表中滚动查找文字，找到后标出位置，不点击。x,y 为滚轮落点",
+            "限可翻页列表，滚动查找文字并标出，不点击。不可用于大地图找传送点",
             ScrollToText,
             scroll_to_text,
             RiskLevel.MODERATE,
             True,
             ("menu", "unknown"),
+            preview=list_preview,
         )
     )

@@ -9,7 +9,9 @@ from pydantic import Field, field_validator, model_validator
 
 from cloud_nte.game.agent.calibration import CameraCalibration, angle_to_deltas, split_deltas
 from cloud_nte.game.agent.model import AgentError, Parameters
-from cloud_nte.game.agent.perception import RISK, check_notice, text, visual_delta
+from cloud_nte.game.agent.perception import RISK, FrameWatchdog, check_notice, text, visual_delta
+from cloud_nte.game.agent.world_map import is_new_pin, map_shift, map_surface
+from cloud_nte.game.common.cloud_editor import dismiss_editor, editor_state
 
 from .registry import AutonomyTier, Preview, RiskLevel, ToolResult, ToolSpec
 from .sequence import sweep
@@ -167,6 +169,12 @@ def crosshair(x, y):
 async def click_preview(ctx, args):
     x, y = args.x, args.y
     if ctx.mode == AutonomyTier.AUTO_PLAY and (not ctx.batch_watchdog or ctx.hud.scene == "visual"):
+        if map_surface(ctx.hud.frame.pixels) == "pin":
+            cancel = .28 <= x <= .45 and .665 <= y <= .72
+            close = .73 <= x <= .76 and .21 <= y <= .26
+            if not (cancel or close) or args.button != "left":
+                return Preview(error="创建图钉请点左下取消 (0.365, 0.69)，不要点备注框或确认")
+            return Preview([crosshair(x, y)], point=(x, y), cancel_pin=True)
         return Preview([crosshair(x, y)], point=(x, y))
     roi = (min(0.76, max(0, x - 0.12)), min(0.90, max(0, y - 0.05)), 0.24, 0.10)
     target = text(await ctx.game.texts(roi))
@@ -176,11 +184,29 @@ async def click_preview(ctx, args):
 
 async def click_point(ctx, args, preview):
     browser = ctx.game.browser
+    if preview.cancel_pin and not await asyncio.to_thread(
+        is_new_pin, ctx.game.vision, ctx.hud.frame.pixels
+    ):
+        return ToolResult(False, "未核实「创建图钉」标题，已保留现有图钉，未点击")
+    editor = await editor_state(browser.page)
+    if editor:
+        if editor != "empty" or not preview.cancel_pin or not await dismiss_editor(browser):
+            return ToolResult(False, "云端输入框挡住了游戏，请在画面上方处理，未点击游戏")
+        if ctx.on_progress:
+            ctx.on_progress("已关闭挡住地图的云端空输入框，正在核对图钉窗口。")
+        current = await ctx.next_frame()
+        await check_notice(ctx.game)
+        FrameWatchdog(ctx).check_control()
+        if map_surface(current.pixels) != "pin":
+            return ToolResult(True, "已关闭空输入框，图钉窗口已消失，未追加点击", mutated=True)
+        if not await asyncio.to_thread(is_new_pin, ctx.game.vision, current.pixels):
+            return ToolResult(False, "图钉窗口已变化，未追加点击", mutated=True)
     video = browser.page.locator("#gameVideo video").first
     bounds = await video.bounding_box(timeout=1500)
     if not bounds or bounds["width"] < 2 or bounds["height"] < 2:
         raise AgentError("游戏画面位置无效，未点击")
     browser.input.require_fresh_frame()
+    FrameWatchdog(ctx).check_control()
     x = bounds["x"] + args.x * (bounds["width"] - 1)
     y = bounds["y"] + args.y * (bounds["height"] - 1)
     mouse = browser.page.mouse
@@ -190,7 +216,18 @@ async def click_point(ctx, args, preview):
         await asyncio.sleep(args.hold_ms / 1000)
     finally:
         await mouse.up(button=args.button)
-    return ToolResult(True, "已发送点击，请核对新画面", {"x": args.x, "y": args.y})
+    data = {"x": args.x, "y": args.y}
+    if preview.cancel_pin:
+        await asyncio.sleep(.4)
+        after = await ctx.next_frame()
+        await check_notice(ctx.game)
+        data["verified"] = map_surface(after.pixels) == "map"
+        if not data["verified"]:
+            return ToolResult(False, "已点取消，尚未核实返回地图，勿重复点击", data, mutated=True)
+        return ToolResult(True, "已取消创建图钉，已返回大地图。请拖动地图，不要再点原处", data)
+    if map_surface(ctx.hud.frame.pixels) == "map":
+        data.update(map_click=True, verified=False)
+    return ToolResult(True, "已发送点击，请核对新画面", data)
 
 
 async def scroll_preview(ctx, args):
@@ -202,6 +239,8 @@ async def scroll_preview(ctx, args):
 async def drag_preview(ctx, args):
     start = await click_preview(ctx, Click(x=args.start_x, y=args.start_y))
     end = await click_preview(ctx, Click(x=args.end_x, y=args.end_y))
+    if start.error or end.error or start.cancel_pin:
+        return Preview(error=start.error or end.error or "请先取消创建图钉，再拖动地图")
     start.shapes[0]["label"] = "拖动起点"
     end.shapes[0]["label"] = "拖动终点"
     return Preview(
@@ -212,12 +251,28 @@ async def drag_preview(ctx, args):
     )
 
 
-async def gesture_result(ctx, summary):
+async def gesture_result(ctx, summary, *, panning=False):
     # Scroll and drag intentionally change the list under the pointer. Do not
     # classify that as a surprise transition halfway through a gesture.
     after = await ctx.next_frame()
     await check_notice(ctx.game)
     delta = round(visual_delta(ctx.hud.frame, after), 3)
+    if panning and map_surface(after.pixels) == "map":
+        shift = await asyncio.to_thread(map_shift, ctx.hud.frame.pixels, after.pixels)
+        if shift is not None:
+            dx, dy = shift
+            moved = max(abs(dx), abs(dy)) >= .008
+            hint = (
+                f"地图内容横移 {dx:+.1%}，纵移 {dy:+.1%}（右、下为正），请按新图定位"
+                if moved else "地图基本未动，请换到空白处起拖或检查地图边界"
+            )
+            return ToolResult(
+                True, hint, dict(visual_delta=delta, map_shift=shift, verified=moved)
+            )
+        return ToolResult(
+            True, "已拖动地图，未找到足够的共同地标，按新图核对位置",
+            dict(visual_delta=delta, verified=False),
+        )
     hint = "画面已变化，请核对新图" if delta >= 1 else "画面变化很小，请检查是否到达边界或换用拖动"
     return ToolResult(True, f"{summary}，{hint}", {"visual_delta": delta})
 
@@ -239,7 +294,9 @@ async def drag(ctx, args, preview):
     start = pointer(ctx, args.start_x, args.start_y)
     end = pointer(ctx, args.end_x, args.end_y)
     await ctx.game.drag(start, end, settle=0.42)
-    return await gesture_result(ctx, "已拖动并松开鼠标")
+    return await gesture_result(
+        ctx, "已拖动并松开鼠标", panning=map_surface(ctx.hud.frame.pixels) == "map"
+    )
 
 
 async def move_direction(ctx, args, preview):
@@ -327,8 +384,6 @@ async def press_key(ctx, args, preview):
 
 
 async def wait_ms(ctx, args, preview):
-    from cloud_nte.game.agent.perception import FrameWatchdog
-
     await FrameWatchdog(ctx).guard(lambda: asyncio.sleep(args.ms / 1000))
     return ToolResult(True, "等待结束")
 
@@ -358,7 +413,7 @@ def register(registry):
         ToolSpec(
             "scroll",
             "L0",
-            "在列表内容区或地图上滚动鼠标滚轮。down 向下翻页，up 向上。不要点击滚动条",
+            "列表 down 下翻、up 上翻。大地图滚轮只缩放，平移请用 drag",
             Scroll,
             scroll,
             RiskLevel.MODERATE,
@@ -371,7 +426,7 @@ def register(registry):
         ToolSpec(
             "drag",
             "L0",
-            "在列表或地图空白处按住左键连续拖动。向上拖看下方内容，避开按钮",
+            "大地图平移首选，按住左键从空白处拖动，看右上方就向左下拖。也可拖列表翻页",
             Drag,
             drag,
             RiskLevel.MODERATE,

@@ -114,6 +114,7 @@ def _receipt(entry):
         for key in (
             "scene",
             "visual_delta",
+            "map_shift",
             "native_size",
             "box",
             "x",
@@ -177,6 +178,9 @@ class TaskLedger:
 
     def _failure(self, name, args, reason):
         _remember(self.attempted_failures, (name, _args_digest(args), _short(reason, 80)), 12)
+
+    def note_map_miss(self, args):
+        self._failure("click_point", args, "此处打开了图钉窗口，换位置或拖动后重新定位")
 
     def update_from_message(self, entry):
         entry = public_data(entry)

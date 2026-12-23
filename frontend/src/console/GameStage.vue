@@ -10,6 +10,17 @@ const coord = ref('—')
 const locked = ref(false)
 const stage = ref<HTMLElement>(), large = ref(false)
 const status = computed(() => session.status)
+const editor = computed(() => !readonly && status.value.cloud_editor)
+const closingEditor = ref(false)
+async function cancelEditor() {
+  if (closingEditor.value || !editor.value) return
+  closingEditor.value = true
+  try {
+    const ok = await request('cancel_cloud_editor', { id: session.lease, expected: editor.value })
+    notice(ok ? '已关闭云端输入框，请核对游戏画面' : '输入框状态已变，请核对当前画面', !ok)
+  } catch (e) { notice(e) }
+  finally { closingEditor.value = false }
+}
 const progress = computed(() => status.value.agent?.progress)
 const action = computed(() => progress.value?.tool || '')
 const lastResult = computed(() => [...session.messages].reverse().find(m => m.tool_result || m.kind === 'reply'))
@@ -83,7 +94,7 @@ function point(e: PointerEvent): [number, number] {
   return [unit((e.clientX - rect.left) / rect.width), unit((e.clientY - rect.top) / rect.height)]
 }
 function input(type: string, fields: Record<string, unknown>) {
-  if (!mine.value || (session.recordingBusy && type !== 'key_up' && type !== 'up')) return
+  if (!mine.value || ((session.recordingBusy || editor.value) && type !== 'key_up' && type !== 'up')) return
   const id = session.lease, start = performance.now()
   const driving = session.status.recording && !session.status.demo
   if (driving && type !== 'move' && !/^(Key[WASD]|Space|ShiftLeft|ShiftRight)$/.test(String(fields.key))) return
@@ -145,7 +156,7 @@ function keyboard(e: KeyboardEvent) {
       e.preventDefault(); clearTimeout(escapeTimer); escapeAt = -Infinity; release(true); return
     }
     escapeAt = performance.now()
-    if (mine.value && !locked.value) {
+    if (mine.value && !locked.value && !editor.value) {
       e.preventDefault()
       escapeTimer = window.setTimeout(() => {
         input('key_down', { key: 'Escape' }); input('key_up', { key: 'Escape' })
@@ -155,7 +166,7 @@ function keyboard(e: KeyboardEvent) {
   }
   if (!mine.value) return
   // A key already sent to the game must be released even if a text field gained focus.
-  if (!keys.has(e.code) && (session.recordingBusy || (e.target instanceof HTMLElement && e.target.matches('input,textarea,select')))) return
+  if (!keys.has(e.code) && (editor.value || session.recordingBusy || (e.target instanceof HTMLElement && e.target.matches('input,textarea,select')))) return
   if (!/^(Key[A-Z]|Digit\d|(Shift|Control|Alt)(Left|Right)|Space|Tab|Enter|Arrow(Left|Right|Up|Down)|F([1-9]|1[0-2])|Backspace)$/.test(e.code)) return
   e.preventDefault()
   if (e.type === 'keydown') {
@@ -165,6 +176,11 @@ function keyboard(e: KeyboardEvent) {
 function blur() { if (mine.value || session.acquiring) release(session.acquiring) }
 function lockChange() { locked.value = document.pointerLockElement === picture.value }
 function lock() { picture.value?.requestPointerLock().catch(() => notice('鼠标锁定失败，请再次点击', true)) }
+watch(editor, visible => {
+  if (!visible) return
+  clearTimeout(escapeTimer)
+  if (locked.value) document.exitPointerLock()
+})
 watch(mine, active => {
   origin = undefined
   if (!active) {
@@ -210,6 +226,17 @@ onBeforeUnmount(() => {
           @pointerdown="flush(); down($event)" @pointerup="flush(); up($event)" @pointermove="move"
           @pointercancel="blur" @wheel="wheel" />
         <OverlayLayer />
+        <div v-if="editor" class="editor-cover" role="status">
+          <div>
+            <strong>云端输入框挡住了游戏</strong>
+            <span>{{ editor === 'filled' ? '有未提交的文字，取消后会丢失。' : '输入框为空，关闭后可继续操作游戏。' }}</span>
+            <span v-if="status.recording">请先停止录制</span>
+            <button v-else-if="mine || idle" :disabled="closingEditor" @click="cancelEditor">
+              {{ editor === 'filled' ? '放弃文字并关闭' : '关闭云端输入框' }}
+            </button>
+            <span v-else>{{ status.active ? '请由接管页面关闭' : '等待当前操作结束' }}</span>
+          </div>
+        </div>
         <div v-if="!session.live" class="waiting"><VideoOff :size="22" />等待新画面</div>
       </div>
     </div>

@@ -129,19 +129,18 @@ class Marker:
         return self.radius >= 99
 
 
-def task_marker(tile) -> Marker | None:
+def gold_discs(tile, *, world_map=False):
     """A tracked objective has a gold disc, dark gap and gold rim. Ignore the pulsing halo."""
     hsv = cv2.cvtColor(tile, cv2.COLOR_BGR2HSV)
-    discs = cv2.inRange(hsv, (14, 36, 217), (37, 180, 255))
+    lower = (14, 32, 195) if world_map else (14, 36, 217)
+    max_area, max_radius = (190, 8.6) if world_map else (145, 8)
+    discs = cv2.inRange(hsv, lower, (37, 180, 255))
     contours, _ = cv2.findContours(discs, cv2.RETR_LIST, cv2.CHAIN_APPROX_SIMPLE)
-    marker = None
     for contour in contours:
-        if not 42 <= cv2.contourArea(contour) <= 145:
+        if not 42 <= cv2.contourArea(contour) <= max_area:
             continue
         (x, y), radius = cv2.minEnclosingCircle(contour)
-        dx, dy = x - RADIUS, y - RADIUS
-        distance = math.hypot(dx, dy)
-        if not (4.2 <= radius <= 8 and 15 <= distance <= 111):
+        if not 4.2 <= radius <= max_radius:
             continue
         samples = cv2.remap(tile, x + _RING[0], y + _RING[1], cv2.INTER_LINEAR)
         red = samples[:, :, 2].astype(np.int16)
@@ -151,6 +150,16 @@ def task_marker(tile) -> Marker | None:
             & (red[:, 2] > red[:, 1] + 38) & (gold[:, 2] > 18)
         )
         if clear.mean() < 0.6:
+            continue
+        yield x, y
+
+
+def task_marker(tile) -> Marker | None:
+    marker = None
+    for x, y in gold_discs(tile):
+        dx, dy = x - RADIUS, y - RADIUS
+        distance = math.hypot(dx, dy)
+        if not 15 <= distance <= 111:
             continue
         if marker is not None:
             return None

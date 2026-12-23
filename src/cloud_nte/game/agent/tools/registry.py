@@ -15,6 +15,8 @@ from cloud_nte.runtime.browser import TaskError
 NUMBERED_TOOLS = frozenset({
     "click_mark", "zoom_inspect", "read_hud_state", "click_text", "find_text", "check_frame_delta",
 })
+PIN_TOOLS = frozenset({"click_point", "finish_task", "wait_ms", "ask_human"})
+MAP_TOOLS = PIN_TOOLS | NUMBERED_TOOLS | {"drag", "scroll", "press_key", "highlight_region"}
 
 
 class AutonomyTier(StrEnum):
@@ -103,13 +105,15 @@ class Preview:
     error: str = ""
     safe: bool = False
     target: str = ""
+    cancel_pin: bool = False
 
     def matches(self, other):
         # OCR confidence and rectangle edges can jitter without changing the label.
-        if (self.risk, self.safe, self.target) != (
+        if (self.risk, self.safe, self.target, self.cancel_pin) != (
             other.risk,
             other.safe,
             other.target,
+            other.cancel_pin,
         ) or other.error:
             return False
         if not self.point or not other.point:
@@ -183,9 +187,10 @@ class ToolRegistry:
         self.specs[spec.name] = spec
         self.stats[spec.name] = dict(count=0, duration_ms=0)
 
-    def schemas(self, provider_kind, scene: str | None):
+    def schemas(self, provider_kind, scene: str | None, *, map_view=""):
         # In direct mode the model judges the picture itself. No scene query
         # or numbered targets are advertised, regardless of provider.
+        allowed = {"map": MAP_TOOLS, "pin": PIN_TOOLS}.get(map_view)
         return [
             tool_schema(
                 provider_kind, s.name, s.description,
@@ -193,6 +198,7 @@ class ToolRegistry:
             )
             for s in self.specs.values()
             if (s.name not in NUMBERED_TOOLS if scene is None else s.allows(scene))
+            and (allowed is None or s.name in allowed)
         ]
 
     def describe(self):
@@ -282,11 +288,11 @@ class ToolRegistry:
             return await spec.handler(ctx, params, preview)
 
         watchdog = batch or FrameWatchdog(ctx)
-        # Gestures use the game's checked pointer primitives and read their own
-        # result frame. A competing scan would race the intentional page motion.
+        # Gestures and pin cancellation read their own result frame.
+        # A competing scan would race the intentional page motion.
         result = await watchdog.guard(
             dispatch,
-            frames=(spec.level == "L0" and spec.name not in {"scroll", "drag"})
+            frames=(spec.level == "L0" and spec.name not in {"scroll", "drag"} and not preview.cancel_pin)
             or spec.name == "replay_recorded_skill",
         )
         result.mutated = result.mutated or result.ok

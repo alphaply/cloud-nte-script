@@ -150,6 +150,7 @@ class InspectionViewer:
         return not self.closed and self.frame is not None and self.capture_count != sequence
 
     async def capture(self):
+        next_editor_check = 0.0
         while True:
             started = time.monotonic()
             if started - self.last_request < 5:
@@ -165,6 +166,11 @@ class InspectionViewer:
                         self.frame_ready.set()
                         self.frame_ready.clear()
                         self.capture_ms += (time.monotonic() - started) * 1000
+                    if self.control and self.control.ready and started >= next_editor_check:
+                        # DOM changes (e.g. the cloud text editor) need not
+                        # advance video.currentTime. Never composite page text.
+                        next_editor_check = started + 0.25
+                        await self.control.refresh_editor()
                 except Exception:
                     # A preview failure never takes over or interrupts game input.
                     pass

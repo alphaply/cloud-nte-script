@@ -1,8 +1,8 @@
 <script setup lang="ts">
 import { computed, nextTick, ref, watch } from 'vue'
 import {
-  ArrowUp, ArrowUpRight, BookOpen, Camera, Check, ChevronRight, CircleAlert, Eye, Footprints, Infinity as Unlimited, List,
-  LoaderCircle, MessageSquare, Search, Square, Trash2, X,
+  ArrowUp, Check, ChevronRight, CircleAlert, Infinity as Unlimited,
+  LoaderCircle, MessageSquare, Square, Trash2, X,
 } from 'lucide-vue-next'
 import AgentProfiles from './AgentProfiles.vue'
 import AgentText from './AgentText.vue'
@@ -60,18 +60,8 @@ const descriptions = {
   suggest: '只看画面并回答，不发送键鼠输入。',
   step: '每次操作前都先问你。',
   copilot: '自动移动、转向和推进普通对白，其余操作先问你。',
-  auto_play: '自动托管移动、对话和战斗。推进剧情优先跳过，不弹审批，可能消耗游戏资源。',
+  auto_play: '自动托管移动、对话和战斗。不弹审批，可能消耗游戏资源。',
 }
-const examples = [
-  { label: '推进剧情', icon: BookOpen, mode: 'auto_play', goal: '帮我玩《异环》，自动推进当前剧情任务，有跳过按钮就直接跳过并确认。完成一个任务后汇报，遇到分支、战斗或消费就停下。' },
-  { label: '观察周围', icon: Eye, mode: 'suggest', goal: '看看我前面有什么，可以往哪里走？只描述画面。' },
-  { label: '试转镜头', icon: Camera, mode: 'auto_play', goal: '在安全的大世界原地向右小幅转一次镜头，查看新画面后告诉我看到了什么。不要走动或点击。' },
-  { label: '打开周本', icon: List, mode: 'auto_play', goal: '帮我打开周本的那个列表' },
-  { label: '翻找周本', icon: Search, mode: 'auto_play', goal: '打开周本，找到「审判官」，停在列表' },
-  { label: '向前探索', icon: Footprints, mode: 'auto_play', goal: '沿眼前安全的道路向前探索几步，一边走一边汇报。遇到路口、战斗或交互提示就停下，不点击或领取。' },
-  { label: '按住 W', icon: ArrowUp, mode: 'auto_play', goal: '按住 W，直到我说停' },
-  { label: '沿路线跑', icon: Footprints, mode: 'auto_play', goal: '面向通路，使用 follow_route 沿小地图黄线或蓝线持续跑动，核对新画面后继续。到达、受阻、转场或路线消失就停止并报告，不交互、不战斗、不消耗。' },
-] as const
 watch(() => session.status.approval_id, () => { note.value = '' })
 // A target started in another tab must not overwrite this composer's defaults.
 watch(() => session.status.agent_paused, paused => {
@@ -132,14 +122,9 @@ function stop() { request('agent_stop').catch(notice) }
       <button v-else class="danger small-stop" :disabled="!session.connected" @click="stop"><Square :size="12" fill="currentColor"/>停止 Agent</button>
     </div>
     <div class="conversation" ref="transcript" role="log" aria-label="游戏 Agent 对话">
-      <div v-if="!session.messages.length" class="empty-chat">
-        <strong>{{ agent ? '常用目标' : '还没有选择模型' }}</strong>
-        <p v-if="!agent">打开模型配置，测试连通后保存并选用。</p>
-        <div v-if="agent" class="examples">
-          <button v-for="item in examples" :key="item.label" :title="item.goal" @click="text=item.goal; mode=item.mode">
-            <component :is="item.icon" :size="15"/><span class="flex">{{ item.label }}</span><small>{{ modes[item.mode] }}</small><ArrowUpRight :size="14"/>
-          </button>
-        </div>
+      <div v-if="!agent && !session.messages.length" class="empty-chat">
+        <strong>还没有选择模型</strong>
+        <p>打开模型配置，测试连通后保存并选用。</p>
       </div>
       <template v-for="(m, i) in session.messages" :key="m.id">
         <div v-if="m.kind === 'plan' && m.plan" class="plan-receipt">

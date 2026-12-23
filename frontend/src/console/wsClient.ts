@@ -59,6 +59,7 @@ export type Step = { type?: string; name?: string; breakpoint?: boolean; [key: s
 export type Presets = Record<string, Record<string, Step[]>>
 export type Source = { ok: boolean; source_revision?: string; file?: string; line?: number; scope?: string; error?: string }
 interface Status {
+  cloud_editor?: ''|'empty'|'filled'
   remaining_seconds?: number
   storage?: { root_bytes: number; tracked_bytes: number; days: number; limit_bytes: number } | null
   state: string; ready?: boolean; running?: boolean; checking_idle?: boolean; active?: boolean; owner?: string; take_request?: string
