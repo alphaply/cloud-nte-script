@@ -173,6 +173,23 @@ async def test_local_agent_panel_and_real_key_delivery(tmp_path, monkeypatch):
             assert await yolo.get_attribute("aria-pressed") == "true"
             continuous = page.get_by_role("button", name="持续执行", exact=True)
             assert await continuous.get_attribute("aria-pressed") == "true"
+            await page.get_by_role("button", name="工具", exact=True).click()
+            search = page.get_by_role("searchbox", name="搜索工具")
+            await search.fill("滚动")
+            await page.get_by_text("scroll_to_text", exact=True).wait_for()
+            await page.get_by_text("scroll", exact=True).wait_for()
+            assert not await page.get_by_text("click_point", exact=True).count()
+            await search.fill("拖拽")
+            await page.get_by_text("drag", exact=True).wait_for()
+            await page.get_by_role("button", name="游戏 Agent").click()
+            await page.get_by_role("button", name="翻找周本").click()
+            assert await goal.input_value() == "打开周本，找到「审判官」，停在列表"
+            await page.get_by_role("button", name="单步", exact=True).click()
+            await continuous.click()
+            await continuous.click()
+            await yolo.click()
+            assert await continuous.get_attribute("aria-pressed") == "true"
+            assert not await page.get_by_role("spinbutton", name="步数上限").count()
             vision = page.get_by_role("combobox", name="看图方式")
             assert await vision.input_value() == "native"
             await vision.select_option("compact")

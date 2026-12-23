@@ -12,6 +12,7 @@ from cloud_nte.game.common.visual import GUIDE_TITLE
 from cloud_nte.game.inspection.pause import PHONE_REGION
 from cloud_nte.runtime.browser import TaskError
 
+from .list_tools import WEEKLY_TAB, ScrollToText, WeeklyList, search_list
 from .recorded import RecordedSkill, recording_preview, replay_recorded_skill
 from .registry import RiskLevel, ToolResult, ToolSpec
 from .vision_tools import scan_hud
@@ -27,6 +28,8 @@ async def open_weekly_list(ctx, args, preview):
     ):
         return ToolResult(False, "当前菜单未确认是手机或探索指南，未发送输入")
     FrameWatchdog(ctx).check_control()
+    if args.target and ctx.hud.menu == "guide" and await game.find("异象巡礼", WEEKLY_TAB, score=0.85):
+        return await search_list(ctx, ScrollToText(query=args.target), weekly=True)
     try:
         remaining = await read_allowance(game, on_progress=ctx.on_progress)
     except TaskError as exc:
@@ -38,6 +41,11 @@ async def open_weekly_list(ctx, args, preview):
         if exc.code not in errors:
             raise
         return ToolResult(False, errors[exc.code], {"verified": False}, mutated=True)
+    if args.target:
+        result = await search_list(ctx, ScrollToText(query=args.target), weekly=True)
+        result.mutated = True
+        result.data["weekly_remaining"] = remaining
+        return result
     return ToolResult(
         True,
         f"已打开《异环》「异象巡礼」列表，本周剩余领奖次数 {remaining}/3。未进入挑战或领奖。",
@@ -175,8 +183,8 @@ def register(registry):
         ToolSpec(
             "open_weekly_list",
             "L2",
-            "打开异环探索指南的周本「异象巡礼」列表并读取本周剩余次数，到列表即停",
-            Parameters,
+            "打开周本「异象巡礼」。传 target 可自动翻找指定 Boss 并标出同一行的前往按钮。停在列表，不进入挑战",
+            WeeklyList,
             open_weekly_list,
             mutated=True,
             scenes=("world", "talk", "menu"),
@@ -209,7 +217,7 @@ def register(registry):
         ToolSpec(
             "run_daily_module",
             "L2",
-            "审批后执行一次日常模块，可能领奖、消耗或占次数，禁止重放",
+            "确认后执行邮件、咖啡、家具、派遣、展览柜、喷泉、活跃奖励或兑换码一次，禁止重放",
             DailyModule,
             run_daily_module,
             RiskLevel.CONFIRM,

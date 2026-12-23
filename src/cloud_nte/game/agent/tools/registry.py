@@ -145,9 +145,11 @@ def tool_schema(kind, name, description, params):
 def approval_reason(spec, args, hud, preview, mode):
     if hud.risk or preview.risk:
         return hud.risk or preview.risk
-    if hud.scene == "unknown":
+    if hud.scene == "unknown" and not (
+        mode == AutonomyTier.AUTO_PLAY and spec.name in {"scroll", "scroll_to_text"}
+    ):
         return "场景或弹窗未确认"
-    if RISK.search(str(args.model_dump())):
+    if spec.name != "scroll_to_text" and RISK.search(str(args.model_dump())):
         return "参数命中敏感操作"
     if spec.risk == RiskLevel.CONFIRM:
         return "此工具始终需要人工确认"
@@ -262,9 +264,12 @@ class ToolRegistry:
             return await spec.handler(ctx, params, preview)
 
         watchdog = batch or FrameWatchdog(ctx)
+        # Gestures use the game's checked pointer primitives and read their own
+        # result frame. A competing scan would race the intentional page motion.
         result = await watchdog.guard(
             dispatch,
-            frames=spec.level == "L0" or spec.name == "replay_recorded_skill",
+            frames=(spec.level == "L0" and spec.name not in {"scroll", "drag"})
+            or spec.name == "replay_recorded_skill",
         )
         result.mutated = result.mutated or result.ok
         return result

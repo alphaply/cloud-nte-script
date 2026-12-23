@@ -107,7 +107,17 @@ def _receipt(entry):
         data = result.get("data", {})
         receipt = _report(data)
         # Keep the actionable part of recent perception, never old overlays or image payloads.
-        for key in ("scene", "visual_delta", "native_size", "box", "x", "y"):
+        for key in (
+            "scene",
+            "visual_delta",
+            "native_size",
+            "box",
+            "x",
+            "y",
+            "target",
+            "travel_button",
+            "gestures",
+        ):
             if key in data:
                 receipt[key] = data[key]
         if hits := data.get("hits"):

@@ -30,6 +30,7 @@ SCENE_LABELS = {
     "dialogue": "普通对白",
     "phone": "手机菜单",
     "guide": "探索指南",
+    "map": "地图追踪",
     "input": "输入框",
     "unknown": "未识别界面",
     "menu": "菜单",

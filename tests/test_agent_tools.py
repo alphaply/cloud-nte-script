@@ -35,7 +35,7 @@ def context(scene="world", *, risk=""):
 def test_all_layers_have_strict_provider_schemas():
     registry = build_registry()
     assert {s.level for s in registry.specs.values()} == {"L0", "L1", "L2", "L3"}
-    assert len(registry.specs) == 22
+    assert len(registry.specs) == 25
     for spec in registry.specs.values():
         assert spec.params.model_config["strict"]
         assert spec.params.model_config["extra"] == "forbid"

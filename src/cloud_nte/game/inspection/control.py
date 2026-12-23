@@ -412,7 +412,7 @@ class ControlArbiter:
                 request = ChatRequest(
                     goal=text,
                     mode=event.get("mode", "suggest"),
-                    max_steps=event.get("max_steps", 8),
+                    **({"max_steps": event["max_steps"]} if "max_steps" in event else {}),
                     use_som=event.get("use_som", False),
                     compact_vision=event.get("compact_vision", False),
                 )

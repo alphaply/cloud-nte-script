@@ -21,6 +21,7 @@ from cloud_nte.game.agent.perception import (
 )
 from cloud_nte.game.agent.som import MAX_MARKS, build_som_map, public_ocr
 from cloud_nte.game.common.account_guard import NOTICE_REGION, stop_if_account_in_use
+from cloud_nte.game.common.navigation import map_reward_cost, weekly_tracking_allowance
 from cloud_nte.game.common.visual import GUIDE_TITLE, low_cpu, normalized_text
 from cloud_nte.game.inspection.pause import PHONE_REGION
 
@@ -38,10 +39,58 @@ def combat_visible(frame, center):
     ) or domain_heading_visible(domain_counter_tile(frame))
 
 
+def guide_body(hits):
+    """The weekly allowance is a status line, not a claim button.
+
+    Match only that line in the guide's counter band. OCR sometimes splits the
+    heading and the number. Keep all other text, including adjacent dialogs.
+    """
+    band = [h for h in hits if 0.405 <= h.x <= 0.69 and 0.205 <= h.y <= 0.255]
+    label = text(sorted(band, key=lambda h: h.x))
+    if re.fullmatch(r"本周可?领取奖励次数:?(?:[0-3Oo]/3)?", label):
+        return text(h for h in hits if h not in band)
+    return text(hits)
+
+
+MAP_DETAIL = (0.72, 0.04, 0.27, 0.91)
+
+
+def tracking_panel(hits):
+    """A named weekly pin with just 追踪 is not the reward confirmation."""
+    titles = [
+        normalized_text(h.text)
+        for h in hits
+        if h.score >= 0.9 and h.x >= 0.8 and 0.065 <= h.y <= 0.115
+    ]
+    if (
+        len(titles) == 1
+        and map_reward_cost(hits) == 60
+        and weekly_tracking_allowance(hits, titles[0]) is not None
+    ):
+        return titles[0]
+    return ""
+
+
+def map_body(hits):
+    # Only the two informational labels on the verified right-hand panel.
+    return text(
+        h
+        for h in hits
+        if not (
+            h.x >= 0.72
+            and 0.23 <= h.y <= 0.41
+            and re.fullmatch(
+                r"收取奖励消耗|本周可?领取奖励次数:?(?:[0-3]/3)?", normalized_text(h.text)
+            )
+        )
+    )
+
+
 async def scan_hud(game, frame):
     notices = await game.texts(NOTICE_REGION)
     await stop_if_account_in_use(game, notices)
-    center = text(await game.texts((0.20, 0.22, 0.60, 0.56)))
+    center_hits = await game.texts((0.20, 0.22, 0.60, 0.56))
+    center = text(center_hits)
     prompt_hits = await game.texts(INTERACTION)
     prompt = text(prompt_hits)
     menu = ""
@@ -73,11 +122,22 @@ async def scan_hud(game, frame):
             prompt = text(h for h in prompt_hits if h.x < PHONE_REGION[0])
         elif "探索指南" in text(await game.texts(GUIDE_TITLE)):
             scene, menu = "menu", "guide"
+            center = guide_body(center_hits)
+        elif re.search("收取奖励消耗|本周可?领取奖励次数|异象巡礼", labels) and (
+            title := tracking_panel(await game.texts(MAP_DETAIL))
+        ):
+            scene, menu = "menu", "map"
+            center = map_body(center_hits)
+            prompt = title + map_body(prompt_hits)
         else:
             scene = "menu" if re.search("环期赏令|设置|背包|探索指南|菜单", labels) else "unknown"
     match = RISK.search(center + line + prompt + text(notices))
     if match:
         risk = "画面含敏感操作：" + match.group()
+    if menu == "guide":
+        # Reward quantities and artwork in this strip fluctuate with hover.
+        # They still participate in the risk check above.
+        prompt = ""
     return Hud(
         scene, frame, line, risk=risk, prompt=prompt[:80], input_ready=input_ready, menu=menu
     )
