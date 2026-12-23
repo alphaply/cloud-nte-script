@@ -23,7 +23,9 @@ def supported_efforts(kind, model, *, deepseek=False):
         if name.startswith("gemini-3"):
             return ("minimal", "low", "medium", "high") if "flash" in name else ("low", "high")
         return ("low", "medium", "high") if name.startswith("gemini-4") else ()
-    if deepseek or "deepseek" in name:
+    # A compatible gateway can route names containing "deepseek" to a group
+    # with its own effort levels. Only the native host has a fixed contract.
+    if deepseek:
         return ("none", "low", "high", "max")
     return EFFORTS
 

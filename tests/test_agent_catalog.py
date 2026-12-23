@@ -86,6 +86,27 @@ async def test_gateway_catalog_selected_before_inference(tmp_path):
 
 
 @pytest.mark.asyncio
+async def test_gateway_uses_actual_effort_levels_for_group_and_individual_models(tmp_path):
+    def gateway(req):
+        return httpx.Response(200, json={"data": [
+            dict(id="group/deepseek", reasoning_levels=["none", "low", "medium", "high", "max"],
+                 supported_parameters=["reasoning", "tools"]),
+            dict(id="vendor/deepseek-flash", reasoning_levels=["none", "low", "high", "max"]),
+            dict(id="vendor/deepseek-pro", reasoning_levels=["none", "high", "xhigh"]),
+        ]})
+
+    store = AgentProfileStore(tmp_path)
+    result = await discover_models(PROFILE, transport=httpx.MockTransport(gateway))
+    group, flash, pro = result["models"]
+    assert "medium" in group["efforts"] and "medium" not in flash["efforts"]
+    assert pro["efforts"] == ("none", "high", "xhigh")
+    profile = store.save(dict(name="网关", base_url=URL, model=group["id"], api_key=KEY,
+                              effort="medium", effort_format=group["effort_format"]))
+    saved = AgentProfileStore(tmp_path).get(profile.id)
+    assert make_provider(saved).request("test", [], [])[2]["reasoning"] == {"effort": "medium"}
+
+
+@pytest.mark.asyncio
 @pytest.mark.parametrize("kind", ["anthropic", "gemini"])
 async def test_provider_pagination(kind):
     calls = []

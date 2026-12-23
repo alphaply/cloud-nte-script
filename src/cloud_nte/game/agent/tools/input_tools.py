@@ -2,6 +2,7 @@
 
 import asyncio
 import math
+import time
 from typing import Annotated, Literal
 
 from pydantic import Field, field_validator, model_validator
@@ -45,8 +46,9 @@ class Drag(Parameters):
 
 class MovePart(Parameters):
     direction: Literal["w", "a", "s", "d", "wa", "wd", "sa", "sd"]
-    duration_ms: int = Field(ge=150, le=3000)
+    duration_ms: int = Field(ge=150, le=6000)
     sprint: bool = False
+    jump: bool = Field(default=False, description="按住移动键起跑后短按空格一次，落地前保持移动")
     camera_dx: int = Field(default=0, ge=-240, le=240, description="水平鼠标位移，单位像素，向右为正")
 
 
@@ -183,6 +185,7 @@ async def move_direction(ctx, args, preview):
     parts = [args, *args.follow]
     held = []
     total_dx = 0
+    jumps = 0
     try:
         for part in parts:
             # Keep shared keys down across bends. Changing W→WD→W sends
@@ -196,30 +199,39 @@ async def move_direction(ctx, args, preview):
                     await io.key_down(key)
             held = wanted
             duration = part.duration_ms / 1000
+            if part.jump:
+                start = time.monotonic()
+                await asyncio.sleep(min(0.13, duration / 3))
+                await io.hold("Space", 0.06)
+                jumps += 1
+                duration = max(0, duration - (time.monotonic() - start))
             if not part.camera_dx:
                 await asyncio.sleep(duration)
                 continue
-            sent, _ = await sweep(io, part.camera_dx, 0, duration)
+            sent, _ = await sweep(io, part.camera_dx, 0, max(duration, 0.01))
             total_dx += sent
     finally:
         await io.release()
     turn = f"，鼠标水平位移 {total_dx:+d} 像素" if total_dx else ""
+    jumped = f"，移动中按空格 {jumps} 次" if jumps else ""
     route = " → ".join(p.direction.upper() for p in parts)
     elapsed = sum(p.duration_ms for p in parts)
     return ToolResult(
         True,
-        f"已按 {route} {elapsed} ms{turn}，按键已释放",
+        f"已按 {route} {elapsed} ms{jumped}{turn}，按键已释放",
         dict(
-            direction=args.direction, duration_ms=elapsed, camera_dx=total_dx, segments=len(parts)
+            direction=args.direction, duration_ms=elapsed, camera_dx=total_dx, segments=len(parts),
+            **({"jumps": jumps} if jumps else {}),
         ),
     )
 
 
 async def _turn(ctx, deltas):
     x = y = 0
+    start = time.monotonic()
     for i, (dx, dy) in enumerate(deltas):
         if i:
-            await asyncio.sleep(0.024)
+            await asyncio.sleep(max(0, start + i * 0.024 - time.monotonic()))
         await ctx.game.browser.input.move_relative(dx, dy)
         x += dx
         y += dy
@@ -308,7 +320,7 @@ def register(registry):
         ToolSpec(
             "move_direction",
             "L0",
-            "每段移动 150–3000 毫秒，可同时转镜头、冲刺。用 follow 连贯经过小弯道，到路口停下看图",
+            "移动 150–6000 毫秒，可同时转镜头、冲刺，jump=true 边走边按空格跳跃。用 follow 接续过弯，总长最多6秒",
             Move,
             move_direction,
             mutated=True,
@@ -330,7 +342,7 @@ def register(registry):
         ToolSpec(
             "turn_camera_angle",
             "L0",
-            "仅用于指定角度（度、°）的转向。按本机校准分段转动，右转、下俯为正",
+            "按角度（度）大幅转向、转身。按本机校准分段转动，右转、下俯为正",
             CameraAngle,
             turn_camera_angle,
             mutated=True,

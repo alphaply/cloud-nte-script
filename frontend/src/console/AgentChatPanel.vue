@@ -32,12 +32,12 @@ const movement = computed(() => {
   if (tool_name === 'move_direction') {
     if (Array.isArray(args.follow) && args.follow.length) {
       return [args, ...args.follow].map(p => String(p.direction).toUpperCase() + ' ' + p.duration_ms + ' ms' +
-        (p.sprint ? ' 冲刺' : '') + (p.camera_dx ? ' 转向 ' + p.camera_dx : '')).join(' → ')
+        (p.sprint ? ' 冲刺' : '') + (p.jump ? ' 跳跃' : '') + (p.camera_dx ? ' 转向 ' + p.camera_dx : '')).join(' → ')
     }
     const turn = Number(args.camera_dx)
     const labels: Record<string, string> = { w: '前进', s: '后退', a: '左移', d: '右移', wa: '左前', wd: '右前', sa: '左后', sd: '右后' }
     const key = String(args.direction)
-    return [labels[key], key.toUpperCase(), args.duration_ms + ' ms', args.sprint ? '冲刺' : '',
+    return [labels[key], key.toUpperCase(), args.duration_ms + ' ms', args.sprint ? '冲刺' : '', args.jump ? '跳跃' : '',
       turn ? '同时' + (turn > 0 ? '右转 ' : '左转 ') + Math.abs(turn) : ''].filter(Boolean).join(' · ')
   }
   if (tool_name === 'turn_camera') return '鼠标位移 · 水平 ' + args.dx + ' · 垂直 ' + args.dy + '（右、下为正）'
@@ -66,7 +66,7 @@ const examples = [
   { label: '翻找周本', icon: Search, mode: 'auto_play', goal: '打开周本，找到「审判官」，停在列表' },
   { label: '向前探索', icon: Footprints, mode: 'auto_play', goal: '沿眼前安全的道路向前探索几步，一边走一边汇报。遇到路口、战斗或交互提示就停下，不点击或领取。' },
   { label: '按住 W', icon: ArrowUp, mode: 'auto_play', goal: '按住 W，直到我说停' },
-  { label: '沿蓝线跑', icon: Footprints, mode: 'auto_play', goal: '使用 follow_route 沿小地图已有的蓝线持续步行，核对新画面后继续。到达、受阻、转场或蓝线消失就停止并报告，不交互、不战斗、不消耗。' },
+  { label: '沿路线跑', icon: Footprints, mode: 'auto_play', goal: '使用 follow_route 沿小地图已有的黄线或蓝线持续步行，核对新画面后继续。到达、受阻、转场或路线消失就停止并报告，不交互、不战斗、不消耗。' },
 ] as const
 watch(() => session.status.approval_id, () => { note.value = '' })
 // A target started in another tab must not overwrite this composer's defaults.

@@ -16,7 +16,7 @@ from .registry import RiskLevel, ToolResult, ToolSpec
 
 class KeyChange(Parameters):
     action: Literal["key_down", "key_up"]
-    key: Literal["w", "a", "s", "d", "Shift"]
+    key: Literal["w", "a", "s", "d", "Shift", "Space"]
 
 
 class Sleep(Parameters):
@@ -120,7 +120,7 @@ def register(registry):
     registry.register(
         ToolSpec(
             "run_input_sequence", "L0",
-            "本地按顺序执行 key_down、sleep 或 wait、turn_camera、key_up。等待或转向时保持按键，合计最多12秒，结束自动松键",
+            "本地执行 key_down、sleep 或 wait、turn_camera、key_up。方向键可和 Shift、Space 组合，等待与转向时保持按键，最多12秒，结束松键",
             Sequence, run_sequence, RiskLevel.MODERATE, True, ("world", "visual"),
         )
     )

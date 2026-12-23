@@ -184,6 +184,10 @@ class TaskLedger:
         if kind == "goal":
             self.goal = text
             self.facts.pop("story_progress", None)
+            self.facts.pop("last_teleport_report", None)
+            self.human_notes.clear()
+        if kind == "summary" and re.search("已传送到|传送完成|传送成功", text):
+            self.facts["last_teleport_report"] = text[:100]
         if (
             kind == "summary" and entry.get("role") == "assistant"
             and STORY_GOAL.search(self.goal)

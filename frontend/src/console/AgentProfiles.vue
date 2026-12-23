@@ -42,7 +42,7 @@ const efforts = computed<Effort[]>(() => {
     if (/^gemini-3/i.test(model)) return /flash/i.test(model) ? ['minimal', 'low', 'medium', 'high'] : ['low', 'high']
     return /^gemini-4/i.test(model) ? ['low', 'medium', 'high'] : []
   }
-  if (/deepseek/i.test(model) || /^https:\/\/api\.deepseek\.com(\/|$)/i.test(base_url)) return ['none', 'low', 'high', 'max']
+  if (/^https:\/\/api\.deepseek\.com(\/|$)/i.test(base_url)) return ['none', 'low', 'high', 'max']
   return ['none', 'minimal', 'low', 'medium', 'high', 'xhigh', 'max']
 })
 const effortFormat = computed(() => picked.value?.effort_format ||

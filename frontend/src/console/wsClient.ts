@@ -15,7 +15,7 @@ export const phases: Record<AgentProgress['phase'], string> = {
 }
 export const toolLabels: Record<string, string> = {
   move_direction: '连续移动', turn_camera: '转动镜头', turn_camera_angle: '按角度转向',
-  run_input_sequence: '连续键鼠操作', follow_route: '沿蓝线跑', hold_keys: '持续按住',
+  run_input_sequence: '连续键鼠操作', follow_route: '沿路线跑', hold_keys: '持续按住',
   click_point: '点击画面', click_mark: '点击编号', press_key: '按键', wait_ms: '等待画面',
   scroll: '滚动列表', drag: '鼠标拖拽', scroll_to_text: '滚动查找',
   type_text: '输入文字', find_text: '查找文字', click_text: '点击文字', zoom_inspect: '放大查看',

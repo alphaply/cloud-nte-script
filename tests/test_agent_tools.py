@@ -68,7 +68,7 @@ def test_all_layers_have_strict_provider_schemas():
         ("turn_camera", {"dx": 0, "dy": -181}),
         ("move_direction", {"direction": "ws", "duration_ms": 200}),
         ("move_direction", {"direction": "w", "duration_ms": 149}),
-        ("move_direction", {"direction": "w", "duration_ms": 3001}),
+        ("move_direction", {"direction": "w", "duration_ms": 6001}),
         ("move_direction", {"direction": "w", "duration_ms": "500"}),
         ("move_direction", {"direction": "w", "duration_ms": 1000, "camera_dx": 241}),
         ("wait_ms", {"ms": 199}),

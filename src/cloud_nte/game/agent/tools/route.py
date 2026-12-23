@@ -1,4 +1,4 @@
-"""Follow the visible cyan route on foot. The model chooses the route and checks arrival."""
+"""Follow a visible navigation line on foot. The model chooses the route and checks arrival."""
 
 import asyncio
 import math
@@ -32,6 +32,7 @@ class Track:
     tile: np.ndarray
     heading: float
     course: float
+    color: str
 
 
 def track(pixels) -> Track | None:
@@ -50,20 +51,44 @@ def track(pixels) -> Track | None:
         return None
 
     b, g, r = cv2.split(tile.astype(np.int16))
-    mask = (
+    blue = (
         (b > 150) & (g > 112) & (b - r > 78) & (g - r > 66) & (b - g < 110)
-        & (b >= g - 4) & (_DISTANCE > 15) & (_DISTANCE < 112)
+        & (b >= g - 4)
     )
+    yellow = (
+        (r > 158) & (g > 134) & (r - b > 95) & (g - b > 86)
+        & (r - g < 62) & (g - r < 22)
+    )
+    candidates = [
+        (course, name)
+        for name, mask in (("蓝线", blue), ("黄线", yellow))
+        for course in courses(mask)
+    ]
+    if not candidates:
+        return None
+    course, color = candidates[0]
+    # A compass glyph may split a straight road in two. Only join aligned
+    # fragments of one color. Two distinct directions require a new decision.
+    if any(
+        other != color or math.cos(angle - course) < math.cos(math.radians(9))
+        for angle, other in candidates[1:]
+    ):
+        return None
+    return Track(tile, heading, course, color)
+
+
+def courses(mask):
+    # A map icon, compass or route glow can interrupt the line briefly.
+    mask = mask & (_DISTANCE > 15) & (_DISTANCE < 112)
     count, labels, stats, _ = cv2.connectedComponentsWithStats(mask.astype(np.uint8))
-    candidates = []
     for label in range(1, count):
         _, _, w, h, area = stats[label]
-        if max(w, h) < 30 or area < 125:
+        if max(w, h) < 22 or area < 125:
             continue
         rows, cols = np.where(labels == label)
         distance = _DISTANCE[rows, cols]
         nearest = distance.min()
-        if nearest > 58 or distance.max() - nearest < 24:
+        if nearest > 58 or distance.max() - nearest < 20:
             continue
         # Aim a little past the nearest point, so that we turn into a bend
         # without following every edge pixel or racing across the next block.
@@ -80,10 +105,7 @@ def track(pixels) -> Track | None:
             dx, dy = cols[join] - _RADIUS, rows[join] - _RADIUS
             if len(dx) < 12 or math.hypot(dx.std(), dy.std()) > 14:
                 continue
-        candidates.append(math.atan2(float(dx.mean()), -float(dy.mean())))
-    if len(candidates) != 1:
-        return None
-    return Track(tile, heading, candidates[0])
+        yield math.atan2(float(dx.mean()), -float(dy.mean()))
 
 
 def motion(old, new):
@@ -103,7 +125,7 @@ def steering(sample, calibration):
 
 async def preview_route(ctx, args):
     if not track(ctx.hud.frame.pixels):
-        return Preview(error="没有清晰连续的小地图蓝线与角色箭头，未移动")
+        return Preview(error="小地图没有唯一清晰的黄线或蓝线与角色箭头，未移动。请看全图，改用短距离移动或地图")
     return Preview()
 
 
@@ -114,7 +136,8 @@ async def follow_route(ctx, args, preview):
     calibration = CameraCalibration.load(getattr(ctx.control, "data_dir", None))
     sample = track(ctx.hud.frame.pixels)
     if sample is None:
-        return ToolResult(False, "小地图蓝线不明确，未移动")
+        return ToolResult(False, "小地图路线不明确，未移动")
+    color = sample.color
     baseline = sample.tile
     reads = turns = 0
     reason = "路段时间已到"
@@ -139,8 +162,8 @@ async def follow_route(ctx, args, preview):
                         break
                     sample = track(frame.pixels)
                     reads += 1
-                    if sample is None:
-                        reason = "蓝线结束或箭头不清晰"
+                    if sample is None or sample.color != color:
+                        reason = f"{color}结束或箭头不清晰"
                         break
                     if tick - last_notice > 1:
                         await check_notice(ctx.game)
@@ -159,7 +182,7 @@ async def follow_route(ctx, args, preview):
                     await io.move_relative(turn, 0)
                     turns += 1
                 if tick - last_progress >= 4 and ctx.on_progress:
-                    ctx.on_progress(f"正在沿蓝线跑，已持续 {tick - start:.1f} 秒，转向 {turns} 次。")
+                    ctx.on_progress(f"正在沿{color}跑，已持续 {tick - start:.1f} 秒，转向 {turns} 次。")
                     last_progress = tick
                 await asyncio.sleep(max(0, tick + 0.16 - time.monotonic()))
     except TimeoutError:
@@ -170,7 +193,7 @@ async def follow_route(ctx, args, preview):
     elapsed = round((time.monotonic() - start) * 1000)
     return ToolResult(
         True,
-        f"沿蓝线按住前进 {elapsed / 1000:.1f} 秒，转向 {turns} 次。{reason}，已松键。请核对新画面和距离。",
+        f"沿{color}按住前进 {elapsed / 1000:.1f} 秒，转向 {turns} 次。{reason}，已松键。请核对新画面和距离。",
         dict(duration_ms=elapsed, reads=reads, turns=turns, stopped_reason=reason),
         mutated=True,
     )
@@ -180,7 +203,7 @@ def register(registry):
     registry.register(
         ToolSpec(
             "follow_route", "L2",
-            "步行沿小地图蓝线连续跑并自动转弯。先面对可走路面。蓝线消失或受阻会松键。不会交互",
+            "沿小地图剧情黄线或追踪蓝线跑步并自动转弯。先面对可走道路。丢线或受阻会松键，不会交互",
             Route, follow_route, RiskLevel.MODERATE, True, ("world", "visual"), preview_route,
         )
     )

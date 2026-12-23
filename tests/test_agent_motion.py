@@ -78,6 +78,23 @@ async def test_sequence_holds_w_through_wait_and_turn_and_releases_at_the_end():
     ctx.ask.assert_not_awaited()
 
 
+async def test_forward_jump_keeps_w_held_across_space_and_follow_up():
+    ctx = await context("visual")
+    registry = build_registry()
+    registry.validate("move_direction", dict(direction="w", duration_ms=6000), "visual")
+    result = await registry.execute(
+        "move_direction",
+        dict(direction="w", duration_ms=250, jump=True,
+             follow=[dict(direction="wd", duration_ms=150)]),
+        ctx, "auto_play",
+    )
+    assert ctx.game.browser.input.mock_calls == [
+        call.key_down("w"), call.hold("Space", 0.06), call.key_down("d"), call.release(),
+    ]
+    assert result.ok and result.data["jumps"] == 1 and "空格" in result.summary
+    ctx.ask.assert_not_awaited()
+
+
 async def test_invalid_sequence_rejected_before_input_and_long_sleep_cancellable():
     ctx = await context("visual")
     registry = build_registry()
@@ -135,6 +152,16 @@ def test_route_joins_near_side_of_bend_when_starting_off_road():
     cv2.polylines(pixels, [bend], False, (231, 192, 38), 8)
     sample = track(pixels)
     assert sample and -135 < math.degrees(sample.course) < -105
+
+
+def test_yellow_story_line_can_be_interrupted_by_a_map_icon():
+    pixels = route_frame(False)
+    for y in (187, 221):
+        cv2.line(pixels, (170, y), (170, y + 14), (25, 219, 239), 8)
+    sample = track(pixels)
+    assert sample and sample.color == "黄线" and abs(math.degrees(sample.course)) > 175
+    cv2.line(pixels, (185, 143), (255, 90), (231, 192, 38), 7)
+    assert not track(pixels)
 
 
 async def test_route_holds_forward_and_steers_until_the_line_ends():

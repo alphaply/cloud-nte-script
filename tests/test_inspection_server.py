@@ -346,8 +346,8 @@ async def test_workflow_and_agent_interrupt_context_and_approval():
     waiting = ctl.start_step(ctl.wait_for_approval(), "approval")
     await asyncio.sleep(0)
     assert ctl.state == "AGENT_WAITING_APPROVAL"
-    await ctl.dispatch({"type": "agent_steer", "text": "停止"})
-    assert ctl.steer_queue.get_nowait() == "停止"
+    await ctl.dispatch({"type": "agent_steer", "text": "沿右侧道路继续"})
+    assert ctl.steer_queue.get_nowait() == "沿右侧道路继续"
     await ctl.dispatch({"type": "agent_approval", "approved": False})
     assert await waiting is False
     ctl.complete(waiting)
@@ -358,6 +358,19 @@ async def test_workflow_and_agent_interrupt_context_and_approval():
     assert ctl.agent_request is None and not ctl.running and ctl.paused_agent["goal"] == "原地观察"
     await ctl.stop()
     assert ctl.state == "STOPPING"
+
+
+async def test_explicit_stop_interrupts_an_approval_instead_of_queuing_steering():
+    ctl = ControlArbiter(browser())
+    ctl.ready = True
+    ctl.agent_provider = Mock(public=lambda: {"model": "offline", "host": "local"})
+    await ctl.dispatch({"type": "agent_start", "request": {"goal": "原地观察"}})
+    waiting = ctl.start_step(ctl.wait_for_approval(), "approval")
+    await asyncio.sleep(0)
+    assert ctl.state == "AGENT_WAITING_APPROVAL"
+    await ctl.dispatch({"type": "agent_steer", "text": "停止"})
+    assert waiting.cancelled() and ctl.steer_queue.empty()
+    assert not ctl.agent_request and not ctl.running
 
 
 async def test_legacy_sampling_and_runtime_provider(tmp_path, monkeypatch):
