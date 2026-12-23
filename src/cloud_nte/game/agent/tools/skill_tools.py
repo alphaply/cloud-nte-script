@@ -10,20 +10,21 @@ from cloud_nte.game.agent.model import Parameters
 from cloud_nte.game.agent.perception import (
     DIALOGUE_BODY,
     DIALOGUE_OPTIONS,
+    DIALOGUE_SKIP,
     RISK,
     FrameWatchdog,
     check_notice,
     strip_texts,
     text,
-    visual_transition,
+    video_issue,
 )
-from cloud_nte.game.common.visual import GUIDE_TITLE
+from cloud_nte.game.common.visual import GUIDE_TITLE, normalized_text
 from cloud_nte.game.inspection.pause import PHONE_REGION
 from cloud_nte.runtime.browser import TaskError
 
 from .list_tools import ScrollToText, WeeklyList, on_weekly_tab, search_list
 from .recorded import RecordedSkill, recording_preview, replay_recorded_skill
-from .registry import Hud, RiskLevel, ToolResult, ToolSpec
+from .registry import AutonomyTier, Hud, RiskLevel, ToolResult, ToolSpec
 from .vision_tools import scan_hud
 
 
@@ -122,29 +123,76 @@ async def run_auto_combat(ctx, args, preview):
 
 class Dialogue(Parameters):
     max_lines: int = Field(default=4, ge=1, le=4)
+    skip: bool = Field(
+        default=True, description="YOLO 优先点跳过。玩家要求保留剧情或逐句推进时设为 false"
+    )
+
+
+async def skip_story(ctx):
+    """Use the game's skip icon and its own confirmation, never a generic OK."""
+    game = ctx.game
+    watch = FrameWatchdog(ctx)
+    icons = await game.markers("dialog_skip", DIALOGUE_SKIP)
+    if len(icons) != 1:
+        return ToolResult(False, "未定位到跳过图标，未点击。新图可见跳过时可直接按坐标点击")
+    icon = icons[0]
+    watch.check_control()
+    await game.tap(icon.x, icon.y, settle=0.35, hover_settle=0.08, press_ms=80)
+    result = ToolResult(
+        True, "已点剧情跳过，请核对新画面", dict(executed_count=1, skip_clicked=True), mutated=True
+    )
+    ctx.interrupted_result = ToolResult(
+        False, "已点剧情跳过，确认步骤中断，请核对新画面", result.data, mutated=True
+    )
+    if ctx.on_progress:
+        ctx.on_progress("已点剧情跳过，正在查看是否需要确认。")
+    frame = await ctx.next_frame()
+    await check_notice(game)
+    if video_issue(ctx.hud.frame, frame):
+        return result
+    question = await strip_texts(game, (0.30, 0.32, 0.42, 0.22))
+    if not any(
+        h.score >= 0.85 and normalized_text(h.text).rstrip("?") == "是否跳过剧情"
+        for h in question
+    ):
+        return result
+    buttons = [
+        hit for hit in await strip_texts(game, (0.52, 0.55, 0.22, 0.14))
+        if hit.score >= 0.85 and normalized_text(hit.text) in {"确认", "确定"}
+    ]
+    if len(buttons) != 1:
+        return result
+    watch.check_control()
+    await game.tap(buttons[0].x, buttons[0].y, settle=0.1, hover_settle=0.08, press_ms=80)
+    return ToolResult(
+        True, "已点跳过并确认「是否跳过剧情」，请核对新任务或对白",
+        dict(executed_count=2, skip_clicked=True, confirm_clicked=True),
+    )
 
 
 async def dialogue_frame(ctx, frame):
     """Only inspect dialogue regions for the local multi-line action."""
     game = ctx.game
-    if len(await game.markers("dialog_skip", (0.93, 0.02, 0.06, 0.075))) != 1:
+    if len(await game.markers("dialog_skip", DIALOGUE_SKIP)) != 1:
         return Hud("unknown", frame)
     if text(await strip_texts(game, DIALOGUE_OPTIONS)):
-        return Hud("unknown", frame, risk="可能出现对白选项，请核对新画面")
+        return Hud("unknown", frame, risk="可能出现对白选项或分支，请核对新画面")
     speaker = text(await strip_texts(game, (0.42, 0.70, 0.16, 0.10)))
     body = text(await strip_texts(game, DIALOGUE_BODY))
     if not speaker or not body:
         return Hud("unknown", frame)
     latest = await ctx.next_frame()
     await check_notice(game)
-    if visual_transition(frame, latest, (0.50, 0.84)):
-        return Hud("unknown", latest, risk="对白已切换，请核对新画面")
-    if len(await game.markers("dialog_skip", (0.93, 0.02, 0.06, 0.075))) != 1:
+    if problem := video_issue(frame, latest):
+        return Hud("unknown", latest, risk=problem)
+    if len(await game.markers("dialog_skip", DIALOGUE_SKIP)) != 1:
         return Hud("unknown", latest)
     return Hud("dialogue", latest, speaker + "\n" + body)
 
 
 async def advance_dialogue(ctx, args, preview):
+    if ctx.mode == AutonomyTier.AUTO_PLAY and args.skip:
+        return await skip_story(ctx)
     current = ctx.hud
     direct = current.scene == "visual"
     if direct:
@@ -164,6 +212,10 @@ async def advance_dialogue(ctx, args, preview):
         watchdog.check_control()
         await ctx.game.tap(0.50, 0.84, settle=0.65)
         count += 1
+        ctx.interrupted_result = ToolResult(
+            False, f"已发送 {count} 次对白点击，剩余操作已停止，请按新画面继续",
+            dict(executed_count=count), mutated=True,
+        )
         if direct:
             following = await dialogue_frame(ctx, await ctx.next_frame())
         elif ctx.observe:
@@ -243,7 +295,7 @@ def register(registry):
         ToolSpec(
             "advance_dialogue",
             "L2",
-            "逐句核对并推进普通对白，出现分支、敏感提示或转场即停",
+            "YOLO 默认点右上角跳过并确认跳过剧情。skip=false 或其他模式逐句推进普通对白，出现分支即停",
             Dialogue,
             advance_dialogue,
             mutated=True,

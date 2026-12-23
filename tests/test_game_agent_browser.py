@@ -13,6 +13,7 @@ from cloud_nte.game.agent.perception import Observer
 from cloud_nte.game.agent.providers import Decision
 from cloud_nte.game.agent.runtime import run_loop
 from cloud_nte.game.common.visual import VisualGame
+from cloud_nte.game.inspection.control import ControlArbiter
 from cloud_nte.game.inspection.viewer import InspectionViewer
 from cloud_nte.orchestration.tasks import TaskContext
 from cloud_nte.runtime.browser import BrowserSession
@@ -303,6 +304,54 @@ async def test_dialogue_clicks_stop_at_a_new_choice(tmp_path):
 
 
 @pytest.mark.browser
+@pytest.mark.parametrize("skill", [False, True])
+async def test_yolo_dialogue_skip_delivered_across_camera_cut(tmp_path, skill):
+    """Run the real video, marker, OCR, mouse and YOLO loop without a cloud account."""
+    settings = Settings()
+    if not settings.chrome_path.exists() or not (settings.runtime_dir / "ocr-config.yaml").exists():
+        pytest.skip("Prepare pinned Chrome and OCR assets first")
+    async with BrowserSession(
+        settings.chrome_path, tmp_path / "skip", fast_game_capture=True
+    ) as browser:
+        await browser.context.set_offline(True)
+        page = browser.page
+        await load_dialogue(page)
+        game = VisualGame(
+            TaskContext(browser, "1", print, lambda event: None, runtime_dir=settings.runtime_dir)
+        )
+        ctl = ControlArbiter(browser)
+        ctl.ready = True
+        ctl.agent_provider = Provider("http://localhost", "offline", "")
+        await ctl.dispatch(dict(type="agent_chat", text="自动推进剧情，有跳过就跳过", mode="auto_play"))
+        model = AsyncMock(kind="openai")
+
+        async def choose(**kwargs):
+            if model.decide.await_count == 1:
+                await page.evaluate("cutShot()")
+                await asyncio.sleep(0.25)
+                if skill:
+                    return Decision("可跳过", "advance_dialogue", {})
+                return Decision("点跳过", "click_point", dict(x=0.965, y=0.063))
+            return Decision("查看新画面")
+
+        model.decide.side_effect = choose
+        result = await ctl.agent_session.run(game, ctl.agent_request, provider=model)
+        assert result == "模型已回复", ctl.agent_session.messages
+        clicks = await page.evaluate("clicks")
+        assert model.decide.await_count == 2
+        assert not any(
+            m["kind"] in {"approval_request", "interrupted", "notice"}
+            for m in ctl.agent_session.messages
+        )
+        if skill:
+            assert len(clicks) == 2, ctl.agent_session.messages
+            assert 1215 <= clicks[0][0] <= 1250 and 25 <= clicks[0][1] <= 65
+            assert 760 <= clicks[1][0] <= 820 and 410 <= clicks[1][1] <= 470
+        else:
+            assert clicks == [[1234, 45]]
+
+
+@pytest.mark.browser
 async def test_model_catalog_add_pick_reopen_and_probe_without_game(tmp_path, monkeypatch):
     from types import SimpleNamespace
     from unittest.mock import Mock
@@ -407,3 +456,104 @@ async def test_model_catalog_add_pick_reopen_and_probe_without_game(tmp_path, mo
             await browser.close()
     finally:
         await viewer.__aexit__(None, None, None)
+
+
+@pytest.mark.browser
+async def test_yolo_holds_w_through_a_bend_and_steers_on_video_tiles(tmp_path):
+    """Exercise real key events and a moving canvas stream. No network or game account."""
+    settings = Settings()
+    if not settings.chrome_path.exists() or not (settings.runtime_dir / "ocr-config.yaml").exists():
+        pytest.skip("Prepare pinned Chrome and OCR assets first")
+    async with BrowserSession(
+        settings.chrome_path, tmp_path / "navigation", fast_game_capture=True
+    ) as browser:
+        await browser.context.set_offline(True)
+        page = browser.page
+        await page.set_content("""
+            <style>body{margin:0}</style>
+            <div class="login-after-panel" hidden><div class="uid-panel"><span>1</span></div></div>
+            <div id="gameVideo"><video id="gamePlayLayer" autoplay muted></video></div>
+        """)
+        await page.evaluate("""async () => {
+            const canvas = document.createElement('canvas')
+            canvas.width = 1920
+            canvas.height = 1080
+            const c = canvas.getContext('2d'), video = document.querySelector('video')
+            window.keys = []
+            window.turns = [[], [], []]
+            let holds = 0, start = 0
+            for (const type of ['keydown', 'keyup']) {
+                document.addEventListener(type, e => {
+                    if (type === 'keydown' && e.code === 'KeyW') {
+                        holds++
+                        start = performance.now()
+                    }
+                    window.keys.push([type, e.code, Math.round(performance.now())])
+                })
+            }
+            video.addEventListener('mousemove', e => {
+                if (e.movementX) window.turns[holds].push(e.movementX)
+            })
+            function draw() {
+                c.fillStyle = '#2b2b2b'
+                c.fillRect(0, 0, 1920, 1080)
+                if (holds < 2 || performance.now() - start < 1300) {
+                    c.beginPath()
+                    c.moveTo(184, 138)
+                    c.lineTo(213, 75)
+                    c.lineWidth = 9
+                    c.strokeStyle = '#fad920'
+                    c.stroke()
+                }
+                c.fillStyle = '#ffdf8c'
+                c.beginPath()
+                c.moveTo(170, 141)
+                c.lineTo(160, 163)
+                c.lineTo(180, 163)
+                c.fill()
+                c.beginPath()
+                c.arc(170, 171, 4, 0, Math.PI * 2)
+                c.fill()
+            }
+            draw()
+            setInterval(draw, 40)
+            video.srcObject = canvas.captureStream(25)
+            await video.play()
+        }""")
+        game = VisualGame(
+            TaskContext(browser, "1", print, lambda event: None, runtime_dir=settings.runtime_dir)
+        )
+        ctl = ControlArbiter(browser)
+        ctl.ready = True
+        ctl.agent_provider = Provider("http://localhost", "offline", "")
+        await ctl.dispatch(dict(type="agent_chat", text="走过路口后沿黄线跑", mode="auto_play"))
+        model = AsyncMock(kind="openai")
+        model.decide.side_effect = [
+            Decision("斜走进走廊再直行", "move_direction", dict(
+                direction="wa", duration_ms=600, turn_deg=-15,
+                follow=[dict(direction="w", duration_ms=2500)],
+            )),
+            Decision("沿路走", "follow_route", dict(sprint=False, duration_ms=4000)),
+            Decision("路段已结束"),
+        ]
+        assert await ctl.agent_session.run(game, ctl.agent_request, provider=model) == "模型已回复"
+        keys, turns, active = await page.evaluate(
+            "[keys, turns, Boolean(window.__cloudNteAgentRoute)]"
+        )
+        assert not active and not browser.input.held
+        assert [(kind, code) for kind, code, _ in keys] == [
+            ("keydown", "KeyW"), ("keydown", "KeyA"), ("keyup", "KeyA"), ("keyup", "KeyW"),
+            ("keydown", "KeyW"), ("keyup", "KeyW"),
+        ]
+        assert keys[2][2] - keys[1][2] >= 550
+        assert keys[3][2] - keys[0][2] >= 3000
+        assert keys[5][2] - keys[4][2] >= 1100
+        assert len(turns[1]) > 1 and sum(turns[1]) == round(-15 * 12.75)
+        assert len(turns[2]) > 1 and min(turns[2]) > 0
+        receipts = [m["tool_result"] for m in ctl.agent_session.messages if m["kind"] == "tool_result"]
+        result = receipts[1]
+        assert result["data"]["tile_reads"] >= 2 and "黄线结束" in result["summary"]
+        assert model.decide.await_count == 3
+        assert not ctl.agent_session.ledger.attempted_failures
+        assert "黄线" in json.loads(model.decide.await_args_list[1].kwargs["prompt"].splitlines()[-1])["minimap"]
+        print("键盘事件", keys, "转向事件", [len(seq) for seq in turns], result["data"])

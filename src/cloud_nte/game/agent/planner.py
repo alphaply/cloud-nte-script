@@ -31,6 +31,10 @@ PLANNER_PROMPT = """你是《异环》游戏的规划员 Planner。只调用 gui
 目标在楼上时，先绕开侧墙或花坛，找一排平行台阶最下一级的正面，再走向平台。金色任务图标不一定可以直达。
 需要停止的边界用 stop。只有目标证据充分才用 verified。收尾复核时，若 Worker 误把追踪当到达、对白当完结且有可见可行的下一步，用 reroute，否则保留停止。"""
 
+YOLO_DIALOGUE = """
+YOLO 推进剧情时，看到右上角跳过按钮就优先跳过，出现「是否跳过剧情」就直接确认。不要在能跳过时逐句推进或等待。
+玩家的最新要求优先。要求保留剧情、只观察或遇到未授权的分支时不跳过。跳过后看新图核对任务。"""
+
 
 def eligible(request):
     return request.mode in {"auto_play", "copilot"} and request.max_steps != 1
@@ -95,7 +99,7 @@ class GamePlanner:
         if name == "advance_dialogue" and result.ok:
             self.due = "对白后核对任务"
 
-    def _brief(self, reason, step, proposed):
+    def _brief(self, request, reason, step, proposed):
         s = self.session
         recent = []
         for m in reversed(s.messages):
@@ -114,7 +118,10 @@ class GamePlanner:
             recent=list(reversed(recent)),
             proposed=proposed,
         )
-        return PLANNER_PROMPT + "\n" + json.dumps(s.sanitize(info), ensure_ascii=False)
+        instructions = PLANNER_PROMPT
+        if request.mode == "auto_play":
+            instructions += YOLO_DIALOGUE
+        return instructions + "\n" + json.dumps(s.sanitize(info), ensure_ascii=False)
 
     async def _review(self, profile, frame, reason, step, prompt):
         s = self.session
@@ -173,12 +180,12 @@ class GamePlanner:
                 self.reason = ""
                 s.control.notify()
 
-    def start(self, frame, reason, step, proposed=None):
+    def start(self, request, frame, reason, step, proposed=None):
         self.cancel()
         self.last_review = self.actions
         self.due = ""
         self.reason = reason
-        prompt = self._brief(reason, step, proposed)
+        prompt = self._brief(request, reason, step, proposed)
         self.job = asyncio.create_task(
             self._review(self.profile, frame, reason, step, prompt), name="game-planner"
         )
@@ -196,18 +203,18 @@ class GamePlanner:
             self.still = self.turns = 0
             self.recover = False
             self.session.report("planning")
-            task = self.start(frame, "受阻改道", step)
+            task = self.start(request, frame, "受阻改道", step)
             # A manual correction or disabling Planner cancels only this review.
             await asyncio.gather(task, return_exceptions=True)
             return True
         if not self.job and (self.due or self.actions - self.last_review >= 6):
-            self.start(frame, self.due or "阶段复查", step)
+            self.start(request, frame, self.due or "阶段复查", step)
         return False
 
     async def review_finish(self, request, frame, step, proposed):
         """Question a premature success once. Never override an explicit stop."""
         self.session.report("verifying")
-        task = self.start(frame, "收尾核对", step, proposed)
+        task = self.start(request, frame, "收尾核对", step, proposed)
         (advice,) = await asyncio.gather(task, return_exceptions=True)
         if (
             isinstance(advice, Guidance)

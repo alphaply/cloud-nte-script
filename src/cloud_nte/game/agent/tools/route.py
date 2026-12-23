@@ -4,20 +4,34 @@ import asyncio
 import math
 import time
 from dataclasses import dataclass
+from typing import Literal
 
 import cv2
 import numpy as np
 from pydantic import Field
 
 from cloud_nte.game.agent.calibration import CameraCalibration
+from cloud_nte.game.agent.minimap import (
+    RADIUS,
+    TILE_REGION,
+    Marker,
+    camera_heading,
+    clock_label,
+    facing_hint,
+    player_heading,
+    relative,
+    task_marker,
+    tile_for,
+)
 from cloud_nte.game.agent.model import Parameters
 from cloud_nte.game.agent.perception import FrameWatchdog, check_notice
-from cloud_nte.game.common.minimap import MINIMAP_ARROW_CENTER
+from cloud_nte.game.combat.combat_capture import VideoTileSource
+from cloud_nte.game.common.visual import VisualGame
 
 from .registry import Preview, RiskLevel, ToolResult, ToolSpec
+from .sequence import sweep
 
-_RADIUS = 120
-_Y, _X = np.ogrid[-_RADIUS:_RADIUS, -_RADIUS:_RADIUS]
+_Y, _X = np.ogrid[-RADIUS:RADIUS, -RADIUS:RADIUS]
 _DISTANCE = np.hypot(_X, _Y)
 _ROADS = (_DISTANCE > 50) & (_DISTANCE < 107)
 
@@ -25,6 +39,10 @@ _ROADS = (_DISTANCE > 50) & (_DISTANCE < 107)
 class Route(Parameters):
     duration_ms: int = Field(default=12000, ge=1000, le=20000)
     sprint: bool = True
+    guide: Literal["line", "marker"] = Field(
+        default="line",
+        description="line 沿黄蓝路线。marker 仅用于同层、直通、没有路线的开阔地，跟随金色任务圆点",
+    )
 
 
 @dataclass
@@ -33,23 +51,28 @@ class Track:
     heading: float
     course: float
     color: str
+    camera: float | None = None
+    marker: Marker | None = None
 
 
-def track(pixels) -> Track | None:
-    """Read the arrow and a short lookahead on the nearest connected navigation line."""
-    from cloud_nte.game.modules.overworld.overworld_patrol import arrow
+def track(pixels, guide="line") -> Track | None:
+    """Only turn towards a marker on explicit request, never when a line ends."""
+    return track_tile(tile_for(pixels), guide)
 
-    height, width = pixels.shape[:2]
-    x, y = MINIMAP_ARROW_CENTER
-    left, right = (round(v * width / 1920) for v in (x - _RADIUS, x + _RADIUS))
-    top, bottom = (round(v * height / 1080) for v in (y - _RADIUS, y + _RADIUS))
-    tile = pixels[top:bottom, left:right]
-    if tile.shape[:2] != (240, 240):
-        tile = cv2.resize(tile, (240, 240))
-    heading = arrow(tile, (_RADIUS, _RADIUS))
+
+def track_tile(tile, guide):
+    heading = player_heading(tile)
     if heading is None:
         return None
+    if guide == "marker":
+        marker = task_marker(tile)
+        if not marker or marker.above or marker.rim:
+            return None
+        return Track(tile, heading, marker.bearing, "金色圆点", camera_heading(tile), marker)
+    return line_track(tile, heading)
 
+
+def line_track(tile, heading):
     b, g, r = cv2.split(tile.astype(np.int16))
     blue = (
         (b > 150) & (g > 112) & (b - r > 78) & (g - r > 66) & (b - g < 110)
@@ -74,7 +97,7 @@ def track(pixels) -> Track | None:
         for angle, other in candidates[1:]
     ):
         return None
-    return Track(tile, heading, course, color)
+    return Track(tile, heading, course, color, camera_heading(tile))
 
 
 def courses(mask):
@@ -95,17 +118,53 @@ def courses(mask):
         ahead = (distance >= nearest + 12) & (distance <= nearest + 25)
         if ahead.sum() < 22:
             continue
-        dx, dy = cols[ahead] - _RADIUS, rows[ahead] - _RADIUS
+        dx, dy = cols[ahead] - RADIUS, rows[ahead] - RADIUS
         if math.hypot(dx.std(), dy.std()) > 14:
             # From a plaza both sides of the same bend can fall at the
             # lookahead radius. Join the road first, not their midpoint.
             if nearest < 24:
                 continue
             join = distance <= nearest + 6
-            dx, dy = cols[join] - _RADIUS, rows[join] - _RADIUS
+            dx, dy = cols[join] - RADIUS, rows[join] - RADIUS
             if len(dx) < 12 or math.hypot(dx.std(), dy.std()) > 14:
                 continue
         yield math.atan2(float(dx.mean()), -float(dy.mean()))
+
+
+def navigation_brief(pixels, previous=None):
+    """One current-frame readout. Do not accumulate bearings across turns or new goals."""
+    if pixels.shape[1] < 640 or abs(pixels.shape[1] / pixels.shape[0] - 16 / 9) > 0.04:
+        return ""
+    tile = tile_for(pixels)
+    heading = player_heading(tile)
+    if heading is None:
+        return ""
+    line = line_track(tile, heading)
+    camera = line.camera if line else camera_heading(tile)
+    marker = task_marker(tile)
+    labels = ["角色三角 " + clock_label(heading)]
+    if camera is not None:
+        labels.append("镜头 " + clock_label(camera))
+    if line:
+        labels.append(line.color + " " + clock_label(line.course))
+    if marker:
+        labels.append("任务圆点 " + clock_label(marker.bearing))
+        if marker.above:
+            labels.append("上方有白色提示，核对楼层")
+        if marker.rim:
+            labels.append("圆点贴边")
+        elif previous is not None and previous.shape == pixels.shape:
+            before = tile_for(previous)
+            old = task_marker(before) if player_heading(before) is not None else None
+            if old and not old.rim and old.above == marker.above:
+                change = marker.radius - old.radius
+                if 2 <= abs(change) < 60:
+                    labels.append("圆点比上步更远" if change > 0 else "圆点比上步更近")
+    # The first leg of a route can lead away from the final objective.
+    if camera is not None and (line or marker):
+        label, bearing = (line.color, line.course) if line else ("圆点", marker.bearing)
+        labels.append(label + "在" + facing_hint(bearing, camera))
+    return " · ".join(labels)
 
 
 def motion(old, new):
@@ -114,8 +173,8 @@ def motion(old, new):
 
 
 def steering(sample, calibration):
-    error = math.degrees(sample.course - sample.heading)
-    error = (error + 180) % 360 - 180
+    facing = sample.camera if sample.camera is not None else sample.heading
+    error = relative(sample.course, facing)
     if abs(error) > 100:
         return None
     if abs(error) < 6:
@@ -124,77 +183,163 @@ def steering(sample, calibration):
 
 
 async def preview_route(ctx, args):
-    if not track(ctx.hud.frame.pixels):
-        return Preview(error="小地图没有唯一清晰的黄线或蓝线与角色箭头，未移动。请看全图，改用短距离移动或地图")
+    sample = track(ctx.hud.frame.pixels, args.guide)
+    if not sample:
+        reason = (
+            "只在同层、金色圆点清晰且未贴边时直行，先看任务距离和通路"
+            if args.guide == "marker" else "小地图没有清晰路线，按可见地面改用 move_direction"
+        )
+        return Preview(error=reason + "，未移动")
+    if sample.marker and sample.marker.radius <= 18:
+        return Preview(error="圆点已靠近，请看交互提示或微调位置，未移动")
     return Preview()
 
 
+class RouteReader:
+    """Use native video tiles between fresh, checked game frames on the live browser."""
+
+    def __init__(self, ctx):
+        self.ctx = ctx
+        self.source = None
+        self.checked = time.monotonic()
+        self.reads = self.tile_reads = 0
+        if isinstance(ctx.game, VisualGame):
+            self.source = VideoTileSource(ctx.game, capture_key="__cloudNteAgentRoute")
+            self.source.set_extra_regions({"map": TILE_REGION}, include_combat=False)
+
+    async def read(self, guide, *, full=False):
+        async with asyncio.timeout(1.5):
+            source = self.source
+            if not full and source and not source.fallback and time.monotonic() - self.checked < 0.8:
+                async with asyncio.timeout(0.45):
+                    while True:
+                        capture = await source.capture()
+                        if source.fallback:
+                            break
+                        if capture and time.monotonic() - capture.captured_at < 0.35:
+                            self.tile_reads += 1
+                            return track_tile(capture.tile("map"), guide)
+                        await asyncio.sleep(0.025)
+            frame = await self.ctx.next_frame()
+            if frame.stale or frame.pixels.shape != self.ctx.hud.frame.pixels.shape:
+                return None
+            self.reads += 1
+            if full or time.monotonic() - self.checked >= 0.8:
+                await check_notice(self.ctx.game)
+                self.checked = time.monotonic()
+            return track(frame.pixels, guide)
+
+    async def close(self):
+        if self.source:
+            await self.source.close()
+
+
 async def follow_route(ctx, args, preview):
-    """Keep forward held while adjusting yaw. Never interact or declare arrival."""
+    """One key hold for a whole segment. Neither interact nor declare arrival."""
     io = ctx.game.browser.input
     guard = FrameWatchdog(ctx)
     calibration = CameraCalibration.load(getattr(ctx.control, "data_dir", None))
-    sample = track(ctx.hud.frame.pixels)
+    sample = track(ctx.hud.frame.pixels, args.guide)
     if sample is None:
         return ToolResult(False, "小地图路线不明确，未移动")
     color = sample.color
-    baseline = sample.tile
-    reads = turns = 0
+    reader = RouteReader(ctx)
+    turns = 0
     reason = "路段时间已到"
+    interrupted = False
     start = time.monotonic()
-    last_move = last_notice = last_progress = start
+    walking = None
     try:
-        if args.sprint:
-            await io.key_down("Shift")
-        await io.key_down("w")
-        start = time.monotonic()
-        # A stationary arrow may face away from the camera after a turn.
-        # Only use it for steering after the first forward stride.
         async with asyncio.timeout(args.duration_ms / 1000):
-            await asyncio.sleep(0.32)
+            # A stationary avatar can face away from the camera. If the line
+            # starts behind us, align by the visible cone before touching W.
+            if sample.camera is not None and abs(offset := relative(sample.course, sample.camera)) > 60:
+                await sweep(io, round(offset * calibration.px_per_deg_yaw), 0, abs(offset) / 130)
+                turns += 1
+                await asyncio.sleep(0.15)
+                sample = await reader.read(args.guide, full=True)
+                guard.check_control()
+                if (
+                    not sample or sample.color != color or sample.camera is None
+                    or abs(relative(sample.course, sample.camera)) > 60
+                    or sample.marker and sample.marker.radius <= 18
+                ):
+                    return ToolResult(
+                        True, "已转镜头，未按 W，请看新图核对方向和通路",
+                        dict(turns=turns, stopped_reason="转向后需核对通路"), mutated=True,
+                    )
+            baseline = sample
+            closest = sample.marker.radius if sample.marker else None
+            sprint = args.sprint and (closest is None or closest > 40)
+            if sprint:
+                await io.key_down("Shift")
+            await io.key_down("w")
+            last_move = last_progress = walking = time.monotonic()
+            # Use the body heading only after the first forward stride.
+            await asyncio.sleep(0.28)
             while True:
                 guard.check_control()
                 tick = time.monotonic()
-                async with asyncio.timeout(1.5):
-                    frame = await ctx.next_frame()
-                    if frame.stale or frame.pixels.shape != ctx.hud.frame.pixels.shape:
-                        reason = "画面失效或尺寸改变"
-                        break
-                    sample = track(frame.pixels)
-                    reads += 1
-                    if sample is None or sample.color != color:
-                        reason = f"{color}结束或箭头不清晰"
-                        break
-                    if tick - last_notice > 1:
-                        await check_notice(ctx.game)
-                        last_notice = time.monotonic()
+                sample = await reader.read(args.guide)
                 guard.check_control()
+                if sample is None or sample.color != color:
+                    reason = f"{color}结束或引导不清晰"
+                    break
+                if sample.marker:
+                    radius = sample.marker.radius
+                    if radius <= 18:
+                        reason = "已接近圆点，请核对实际距离、楼层和交互提示"
+                        break
+                    if radius > closest + 3:
+                        interrupted = True
+                        reason = "圆点正在远离，请检查通路"
+                        break
+                    closest = min(closest, radius)
+                    if sprint and radius < 35:
+                        await io.key_up("Shift")
+                        sprint = False
                 if tick - last_move >= 1.6:
-                    if not motion(baseline, sample.tile):
+                    blocked = (
+                        baseline.marker.radius - radius < 1.5
+                        if sample.marker else not motion(baseline.tile, sample.tile)
+                    )
+                    if blocked:
+                        interrupted = True
                         reason = "小地图没有明显位移，可能被挡住"
                         break
-                    baseline, last_move = sample.tile, tick
+                    baseline, last_move = sample, tick
                 turn = steering(sample, calibration)
                 if turn is None:
+                    interrupted = True
                     reason = "路线转到身后，需要看图调整方向"
                     break
                 if turn:
-                    await io.move_relative(turn, 0)
+                    # Spread each correction over several input events instead
+                    # of jumping the camera once per observation.
+                    await sweep(io, turn, 0, 0.09)
                     turns += 1
                 if tick - last_progress >= 4 and ctx.on_progress:
-                    ctx.on_progress(f"正在沿{color}跑，已持续 {tick - start:.1f} 秒，转向 {turns} 次。")
+                    ctx.on_progress(f"正在沿{color}跑，已持续 {tick - walking:.1f} 秒，转向 {turns} 次。")
                     last_progress = tick
-                await asyncio.sleep(max(0, tick + 0.16 - time.monotonic()))
+                await asyncio.sleep(max(0, tick + 0.12 - time.monotonic()))
     except TimeoutError:
         if time.monotonic() - start + 0.01 < args.duration_ms / 1000:
+            interrupted = True
             reason = "新画面未及时返回"
     finally:
         await io.release()
-    elapsed = round((time.monotonic() - start) * 1000)
+        end = time.monotonic()
+        await reader.close()
+    elapsed = round((end - walking) * 1000) if walking else 0
+    # A normal segment end is a checkpoint. Recording it as a failed call
+    # discourages the model from using the same tool on the next stretch.
+    data = dict(duration_ms=elapsed, reads=reader.reads + reader.tile_reads,
+                tile_reads=reader.tile_reads, turns=turns)
+    data["stopped_reason" if interrupted else "status"] = reason
     return ToolResult(
         True,
         f"沿{color}按住前进 {elapsed / 1000:.1f} 秒，转向 {turns} 次。{reason}，已松键。请核对新画面和距离。",
-        dict(duration_ms=elapsed, reads=reads, turns=turns, stopped_reason=reason),
+        data,
         mutated=True,
     )
 
@@ -203,7 +348,7 @@ def register(registry):
     registry.register(
         ToolSpec(
             "follow_route", "L2",
-            "沿小地图剧情黄线或追踪蓝线跑步并自动转弯。先面对可走道路。丢线或受阻会松键，不会交互",
+            "连续跑步首选，按住 W 并按小地图转弯。默认跟黄线或蓝线，直通空地可选 marker 跟任务圆点。接近、受阻或失去引导就松键，不交互",
             Route, follow_route, RiskLevel.MODERATE, True, ("world", "visual"), preview_route,
         )
     )

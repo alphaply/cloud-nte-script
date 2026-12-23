@@ -15,7 +15,7 @@ from cloud_nte.runtime.browser import BrowserSession
 PROBE = Path(__file__).parents[1] / "scripts/probe_game_agent.py"
 
 
-async def test_offline_eval_runs_all_six_real_session_paths_without_network(monkeypatch):
+async def test_offline_eval_runs_all_real_session_paths_without_network(monkeypatch):
     network = Mock(side_effect=AssertionError("no network"))
     chrome = AsyncMock(side_effect=AssertionError("no Chrome"))
     monkeypatch.setattr(socket.socket, "connect", network)
@@ -25,11 +25,12 @@ async def test_offline_eval_runs_all_six_real_session_paths_without_network(monk
     report = await eval_harness.run_offline_eval()
     network.assert_not_called()
     chrome.assert_not_awaited()
-    assert report["passed"] == report["total"] == 6, report
+    assert report["passed"] == report["total"] == 7, report
     scenarios = {row["name"]: row for row in report["scenarios"]}
     assert set(scenarios) == {
         "som_and_zoom",
         "dialogue_choice_guard",
+        "yolo_click_across_cut",
         "batch_watchdog_abort",
         "combat_handoff",
         "approval_steer_and_f8_resume",

@@ -118,14 +118,14 @@ class Scenario:
         reason = "tool_calls" if decision.tool_name else "stop"
         return httpx.Response(200, json=dict(choices=[dict(finish_reason=reason, message=message)]))
 
-    async def start(self, goal, *decisions, resume=False, mode="auto_play"):
+    async def start(self, goal, *decisions, resume=False, mode="auto_play", use_som=True):
         self.decisions = iter(decisions)
         await self.ctl.dispatch(
             dict(
                 type="agent_resume" if resume else "agent_chat",
                 text=goal,
                 mode=mode,
-                use_som=True,
+                use_som=use_som,
                 max_steps=len(decisions),
             )
         )
@@ -136,8 +136,8 @@ class Scenario:
             self.session.run(self.game, self.ctl.agent_request, provider=provider), "离线评测"
         )
 
-    async def run(self, goal, *decisions, resume=False):
-        task = await self.start(goal, *decisions, resume=resume)
+    async def run(self, goal, *decisions, resume=False, use_som=True):
+        task = await self.start(goal, *decisions, resume=resume, use_som=use_som)
         try:
             return await task
         finally:
@@ -233,11 +233,36 @@ async def som_and_zoom(case):
 
 async def dialogue_choice_guard(case):
     case.game.dialogue = True
-    await case.run("对白只推进到选项", _call("advance_dialogue", max_lines=4))
+    await case.run("对白只推进到选项", _call("advance_dialogue", max_lines=4, skip=False))
     data = case.receipt("advance_dialogue")["data"]
     case.check("dialogue_body_only", case.game.taps == [(0.5, 0.84)] * 2)
     case.check(
         "choice_not_selected", data["executed_count"] == 2 and "分支" in data["stopped_reason"]
+    )
+
+
+async def yolo_click_across_cut(case):
+    """Reproduce a changing shot while the worker targets the skip button."""
+    respond = case.respond
+
+    def cut(request):
+        case.game.pixels = np.full_like(case.game.pixels, 35)
+        return respond(request)
+
+    case.respond = cut
+    await case.run(
+        "继续剧情，能跳过就跳过",
+        _call("click_point", x=0.965, y=0.063),
+        Decision("查看跳过结果"),
+        use_som=False,
+    )
+    mouse = case.game.browser.page.mouse
+    case.check("one_click", mouse.down.await_count == mouse.up.await_count == 1)
+    case.check("requested_point", np.allclose(mouse.move.await_args.args, [0.965 * 639, 0.063 * 359]))
+    case.check("new_observation", case.context()["frame_id"] > case.context(0)["frame_id"])
+    case.check(
+        "no_rejection_or_approval",
+        not any(m["kind"] in {"approval_request", "interrupted", "notice"} for m in case.session.messages),
     )
 
 
@@ -421,6 +446,7 @@ async def memory_folding_and_playbook(case):
 SCENARIOS = (
     som_and_zoom,
     dialogue_choice_guard,
+    yolo_click_across_cut,
     batch_watchdog_abort,
     combat_handoff,
     approval_steer_and_f8_resume,

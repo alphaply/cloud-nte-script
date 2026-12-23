@@ -16,6 +16,7 @@ from cloud_nte.runtime.browser import TaskError
 
 DIALOGUE_BODY = (0.10, 0.78, 0.80, 0.11)
 DIALOGUE_OPTIONS = (0.68, 0.48, 0.30, 0.32)
+DIALOGUE_SKIP = (0.93, 0.02, 0.06, 0.075)
 INTERACTION = (0.56, 0.46, 0.28, 0.17)
 RISK = re.compile(
     "是否|支付|缴纳|购买|充值|确认|确定|取消|领取|赠送|赠礼|消耗|扣除|剩余次数|"
@@ -89,27 +90,18 @@ def visual_delta(left, right):
     return float(np.mean(cv2.absdiff(sample(left.pixels), sample(right.pixels))))
 
 
-def visual_transition(before, latest, point=None):
-    """A full scene cut or replaced pointer target needs a new decision.
+def blank_video(frame):
+    # A dark cutscene with a bright skip button is still playable.
+    sample = frame.pixels[::8, ::8]
+    return bool(sample.mean() < 5 and sample.max() < 55)
 
-    Animated characters, timers and moving HUD artwork are ordinary video.
-    Compare the intended click locally instead of matching unrelated text.
-    """
+
+def video_issue(before, latest):
+    """Check the video itself, never pixel similarity across two game frames."""
     if before.pixels.shape != latest.pixels.shape:
         return "视频尺寸已改变"
-    if latest.pixels[::12, ::12].mean() < 5:
+    if blank_video(latest):
         return "画面正在加载"
-    if visual_delta(before, latest) > 42:
-        return "画面已切换"
-    if point:
-        x, y = point
-        area = np.s_[
-            max(0, round((y - 0.026) * before.height)) : round((y + 0.026) * before.height),
-            max(0, round((x - 0.035) * before.width)) : round((x + 0.035) * before.width),
-        ]
-        diff = cv2.absdiff(before.pixels[area], latest.pixels[area])
-        if np.mean(diff > 64) > 0.50:
-            return "点击位置的内容已切换"
     return ""
 
 
@@ -192,7 +184,7 @@ async def recognize(game, frame):
     center = text(await game.texts((0.24, 0.31, 0.55, 0.4)))
     if RISK.search(center):
         raise AgentError("发现确认框或敏感操作，请人工核对")
-    if len(await game.markers("dialog_skip", (0.93, 0.02, 0.06, 0.075))) == 1:
+    if len(await game.markers("dialog_skip", DIALOGUE_SKIP)) == 1:
         if text(await game.texts(DIALOGUE_OPTIONS)):
             raise AgentError("可能出现对话选项，请人工选择")
         speaker = text(await game.texts((0.42, 0.70, 0.16, 0.10)))
@@ -299,13 +291,11 @@ class FrameWatchdog:
             frame = await ctx.next_frame()
             if frame.stale or frame.pixels.shape != before.frame.pixels.shape:
                 raise WatchdogTrip("视频帧失效或尺寸变化")
-            # Walking and turning can replace the entire background. The live
-            # video, account, cancellation and blackout checks still apply.
-            if (
-                before.scene != "visual" or (not monitoring and self.stop_on_scene_change)
-            ) and visual_delta(before.frame, frame) > 42:
+            # A visual YOLO action may span a cut, including between batch
+            # steps. Only structured scene tools use the scene-change guard.
+            if before.scene != "visual" and visual_delta(before.frame, frame) > 42:
                 raise WatchdogTrip("画面突变，可能正在转场")
-            if frame.pixels[::12, ::12].mean() < 5 and before.frame.pixels[::12, ::12].mean() >= 5:
+            if blank_video(frame) and not blank_video(before.frame):
                 raise WatchdogTrip("画面变黑，可能正在加载")
             if before.scene == "visual":
                 await check_notice(ctx.game)
@@ -434,7 +424,7 @@ def change_reason(observation, latest):
             [
                 (DIALOGUE_BODY, "对白"),
                 (DIALOGUE_OPTIONS, "对话选项"),
-                ((0.93, 0.02, 0.06, 0.075), "剧情按钮"),
+                (DIALOGUE_SKIP, "剧情按钮"),
             ]
         )
     else:

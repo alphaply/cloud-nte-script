@@ -130,7 +130,7 @@ async def test_copilot_checks_changed_phone_or_notice_before_input(change, reaso
     ctl.agent_session.on_input.assert_not_called()
 
 
-async def test_continuous_yolo_replans_after_real_menu_change_without_replaying_escape():
+async def test_continuous_yolo_sends_key_once_across_a_cut_then_observes():
     game, ctl = phone_game("guide")
     capture = game.frame
 
@@ -148,10 +148,10 @@ async def test_continuous_yolo_replans_after_real_menu_change_without_replaying_
     assert "已结束本轮" in await direct(game, ctl, provider, "auto_play", steps=None)
     assert provider.decide.await_count == 2
     sent = provider.decide.await_args.kwargs
-    assert "画面已切换" in sent["prompt"] and "未发送输入" in sent["prompt"]
+    assert "已短按 Escape" in sent["prompt"] and "旧建议已丢弃" not in sent["prompt"]
     assert json.loads(sent["prompt"].splitlines()[-1])["frame_id"] > 2
-    game.browser.input.hold.assert_not_awaited()
-    ctl.agent_session.on_input.assert_not_called()
+    game.browser.input.hold.assert_awaited_once_with("Escape", 0.08)
+    ctl.agent_session.on_input.assert_called_once()
 
 
 async def test_continuous_goal_bounds_messages_and_images_while_preserving_progress():
@@ -259,8 +259,8 @@ async def test_yolo_travel_uses_direct_frames_without_hud_or_approval(compact, m
     assert not any(m["kind"] == "approval_request" for m in ctl.agent_session.messages)
 
 
-@pytest.mark.parametrize("change", ["account", "stale", "target", "motion"])
-async def test_yolo_capture_before_dispatch_is_fresh_and_bound_to_pointer(change):
+@pytest.mark.parametrize("change", ["account", "stale", "target", "motion", "cut", "blackout"])
+async def test_yolo_requires_live_video_but_never_a_pixel_match(change):
     game, ctl = fake_game()
     capture = game.frame
 
@@ -273,6 +273,8 @@ async def test_yolo_capture_before_dispatch_is_fresh_and_bound_to_pointer(change
                 frame.stale = True
             elif change == "target":
                 frame.pixels[300:340, 515:590] = 20
+            elif change in {"cut", "blackout"}:
+                frame.pixels[:] = 50 if change == "cut" else 0
             else:
                 frame.pixels[48:314, 260:338] = 28
         return frame
@@ -284,11 +286,11 @@ async def test_yolo_capture_before_dispatch_is_fresh_and_bound_to_pointer(change
             await direct(game, ctl, p, "auto_play")
     else:
         reason = await direct(game, ctl, p, "auto_play")
-        if change == "target":
-            assert "点击位置" in reason
+        if change == "blackout":
+            assert "正在加载" in reason
         if change == "stale":
             assert "视频帧" in reason
-    assert game.browser.page.mouse.down.await_count == int(change == "motion")
+    assert game.browser.page.mouse.down.await_count == int(change in {"motion", "target", "cut"})
 
 
 async def test_yolo_model_question_is_a_terminal_report_without_modal():

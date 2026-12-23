@@ -7,7 +7,7 @@ export type Mode = keyof typeof modes
 export type AgentLevel = 'L0'|'L1'|'L2'|'L3'
 export type AgentProgress = {
   phase: 'observe'|'model'|'receiving'|'review'|'approval'|'verify'|'execute'|'holding'|'loading'|'planning'|'verifying'
-  step: number; tool?: string; model_ms?: number | null; first_ms?: number | null
+  step: number; tool?: string; minimap?: string; model_ms?: number | null; first_ms?: number | null
 }
 export const phases: Record<AgentProgress['phase'], string> = {
   observe: '读取新画面', model: '等待模型首段', receiving: '正在接收模型响应', review: '核对动作', approval: '等待你的确认',

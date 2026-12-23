@@ -11,6 +11,7 @@ from cloud_nte.game.agent.model import Parameters
 from cloud_nte.game.agent.perception import (
     DIALOGUE_BODY,
     DIALOGUE_OPTIONS,
+    DIALOGUE_SKIP,
     INTERACTION,
     RISK,
     check_notice,
@@ -107,7 +108,7 @@ async def scan_hud(game, frame):
     input_ready = bool(re.search("请输入|输入内容|输入文字|输入框", center))
     if input_ready:
         scene = "input"
-    elif markers := await game.markers("dialog_skip", (0.93, 0.02, 0.06, 0.075)):
+    elif markers := await game.markers("dialog_skip", DIALOGUE_SKIP):
         speaker = text(await game.texts((0.42, 0.70, 0.16, 0.10)))
         body = text(await game.texts(DIALOGUE_BODY))
         line = speaker + "\n" + body

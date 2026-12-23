@@ -204,11 +204,11 @@ async def test_story_goal_uses_visible_shortcuts_and_continues_to_a_verified_bra
     provider = fake_provider(
         Decision("核对任务「相遇」", "press_key", {"key": "j"}, first_ms=123, reasoning_tokens=0),
         Decision("查看任务消息", "press_key", {"key": "v"}),
-        Decision("推进普通对白", "advance_dialogue", {}),
+        Decision("推进普通对白", "advance_dialogue", {"skip": False}),
         Decision("", "finish_task", dict(reason="分支", summary="看到选项，停在这里。")),
     )
     task = await launch(
-        game, ctl, provider, goal="帮我玩异环自动做剧情任务，遇到选项停下",
+        game, ctl, provider, goal="帮我玩异环自动做剧情任务，逐句推进，遇到选项停下",
         mode="auto_play", steps=None, use_som=False,
     )
     assert "已结束" in await task
@@ -301,7 +301,7 @@ async def test_navigation_prepares_while_waiting_but_checks_again_before_input(
 
 @pytest.mark.parametrize("mode", ["auto_play", "step"])
 @pytest.mark.parametrize("scene_changed", [False, True])
-async def test_slow_model_or_approval_depends_on_new_scene_not_elapsed_time(mode, scene_changed):
+async def test_slow_decision_only_revalidates_approved_scene_in_step_mode(mode, scene_changed):
     game, ctl = fake_game()
     images = []
     capture = game.frame
@@ -315,7 +315,7 @@ async def test_slow_model_or_approval_depends_on_new_scene_not_elapsed_time(mode
         for old in images:
             old.captured_at -= 12
         if scene_changed:
-            game.color = 5
+            game.color = 55
 
     async def decide(**kwargs):
         if mode == "auto_play":
@@ -333,8 +333,9 @@ async def test_slow_model_or_approval_depends_on_new_scene_not_elapsed_time(mode
         await ctl.dispatch(dict(type="agent_approval", approved=True, approval_id=request_id))
     result = await asyncio.wait_for(task, 2)
     assert images[-1].captured_at > images[0].captured_at + 11
-    assert game.browser.input.move_relative.await_count == int(not scene_changed)
-    if scene_changed:
+    discard = mode == "step" and scene_changed
+    assert game.browser.input.move_relative.await_count == int(not discard)
+    if discard:
         assert "旧建议已丢弃" in result
 
 
@@ -639,7 +640,7 @@ async def test_agent_stop_while_model_is_pending():
 
 
 @pytest.mark.parametrize("change", ["scene", "pixels", "risk"])
-async def test_revalidate_after_provider_before_input(change):
+async def test_numbered_structured_skill_revalidates_after_provider_before_input(change):
     game, ctl = fake_game()
 
     async def decide(**kwargs):
@@ -649,11 +650,12 @@ async def test_revalidate_after_provider_before_input(change):
             game.texts.return_value = [hit("确认")]
         if change == "scene":
             game.map_ready.return_value = False
-        return Decision(tool_name="move_direction", tool_args=dict(direction="w", duration_ms=300))
+        return Decision(tool_name="open_weekly_list", tool_args={})
 
+    game.guide = AsyncMock()
     task = await launch(game, ctl, SimpleNamespace(kind="openai", decide=decide), mode="auto_play")
     assert "已丢弃" in await task
-    game.browser.input.key_down.assert_not_awaited()
+    game.guide.assert_not_awaited()
 
 
 async def test_scan_scene_hints_and_refuse_account_displacement():

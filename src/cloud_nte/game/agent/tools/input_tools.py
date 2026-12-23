@@ -49,7 +49,14 @@ class MovePart(Parameters):
     duration_ms: int = Field(ge=150, le=6000)
     sprint: bool = False
     jump: bool = Field(default=False, description="按住移动键起跑后短按空格一次，落地前保持移动")
-    camera_dx: int = Field(default=0, ge=-240, le=240, description="水平鼠标位移，单位像素，向右为正")
+    camera_dx: int = Field(default=0, ge=-240, le=240, description="水平微调像素，与 turn_deg 二选一")
+    turn_deg: float = Field(default=0, ge=-90, le=90, description="边走边水平转弯，左负右正，单位度")
+
+    @model_validator(mode="after")
+    def one_turn_unit(self):
+        if self.camera_dx and self.turn_deg:
+            raise ValueError("转弯请只选角度或像素")
+        return self
 
 
 class Move(MovePart):
@@ -241,6 +248,7 @@ async def move_direction(ctx, args, preview):
     held = []
     total_dx = 0
     jumps = 0
+    calibration = CameraCalibration.load(getattr(ctx.control, "data_dir", None))
     try:
         for part in parts:
             # Keep shared keys down across bends. Changing W→WD→W sends
@@ -260,10 +268,11 @@ async def move_direction(ctx, args, preview):
                 await io.hold("Space", 0.06)
                 jumps += 1
                 duration = max(0, duration - (time.monotonic() - start))
-            if not part.camera_dx:
+            dx = part.camera_dx or round(part.turn_deg * calibration.px_per_deg_yaw)
+            if not dx:
                 await asyncio.sleep(duration)
                 continue
-            sent, _ = await sweep(io, part.camera_dx, 0, max(duration, 0.01))
+            sent, _ = await sweep(io, dx, 0, max(duration, 0.01))
             total_dx += sent
     finally:
         await io.release()
@@ -375,7 +384,7 @@ def register(registry):
         ToolSpec(
             "walk_to_point",
             "L0",
-            "室内走位首选。指向可见的地面、门口或最低一级台阶，自动横移与斜走一小段。保持镜头，不点鼠标。走完看新图",
+            "仅近距离最后一步微调。用全图地面坐标估算短按方向键，不点击。连续行走用 move_direction 或 follow_route",
             WalkPoint,
             walk_to_point,
             mutated=True,
@@ -387,7 +396,7 @@ def register(registry):
         ToolSpec(
             "move_direction",
             "L0",
-            "移动 150–6000 毫秒，可同时转镜头、冲刺，jump=true 边走边按空格跳跃。用 follow 接续过弯，总长最多6秒",
+            "连续走完可见路段，直路通常 3000–6000 毫秒。turn_deg 边走边转，jump 边走边跳。follow 连走多段保持共同按键，总长最多6秒",
             Move,
             move_direction,
             mutated=True,

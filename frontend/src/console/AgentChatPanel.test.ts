@@ -33,6 +33,19 @@ it('双模型执行中保持两套档案可切换，标出建议和依据，规�
   }
 })
 
+it('单模型只显示执行档案，运行中标出本步给模型的方向，停止即清除', async () => {
+  const { session, render } = await panel()
+  const minimap = '角色三角 12点 · 任务圆点 5点半 · 圆点在镜头正后方'
+  session.status.agent!.running = true
+  session.status.agent!.progress = { step: 2, phase: 'model', minimap }
+  const html = await render()
+  expect(html).not.toContain('规划模型档案')
+  expect(html).toContain('显示规划模型设置')
+  expect(html).toContain(minimap)
+  session.status.agent!.running = false
+  expect(await render()).not.toContain(minimap)
+})
+
 it('模型回复只渲染加粗，不执行标签或链接', async () => {
   const { session, render } = await panel()
   session.messages = [{ id: 1, role: 'assistant', kind: 'reply', timestamp: 1, text: '**异象巡礼** **<b>0/3</b>** [打开](javascript:x)' }]
@@ -53,6 +66,7 @@ it('空闲态显示当前模型、计费提示、四档自主等级及新目标�
   expect(html).toContain('省流 720p')
   expect(html).toContain('推进剧情')
   expect(html).toContain('自动推进当前剧情任务')
+  expect(html).toContain('有跳过按钮就直接跳过并确认')
   expect(html).toContain('不弹审批')
   expect(html).toContain('消耗游戏资源')
   expect(html).not.toContain('敏感操作需确认')

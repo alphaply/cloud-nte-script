@@ -54,8 +54,8 @@ async def load_dialogue(page):
         <div class="login-after-panel" hidden><div class="uid-panel"><span>1</span></div></div>
         <div id="gameVideo"><video width="1280" height="720" autoplay muted></video></div>
     """)
-    # Static test cards use the repository's real skip indicator. The agent
-    # should click only the dialogue body, never that indicator or a choice.
+    # Test both the legacy body-only path and YOLO's skip button on the
+    # same offline video, with an optional shot change during inference.
     await page.evaluate(
         """async icon => {
         const image = new Image();
@@ -65,13 +65,28 @@ async def load_dialogue(page):
         canvas.width = 1920; canvas.height = 1080;
         const ctx = canvas.getContext("2d");
         window.clicks = [];
+        let reverse = false;
+        window.cutShot = () => { reverse = !reverse; draw(); };
         function draw() {
             const n = Math.min(2, clicks.length);
             const background = ctx.createLinearGradient(0,0,0,1080);
-            background.addColorStop(0, "#1b3a46");
-            background.addColorStop(1, "#0a141c");
+            background.addColorStop(0, reverse ? "#b6a190" : "#1b3a46");
+            background.addColorStop(1, reverse ? "#96816b" : "#0a141c");
             ctx.fillStyle = background;
             ctx.fillRect(0, 0, 1920, 1080);
+            if (clicks[0]?.[0] > 1190 && clicks[0]?.[1] < 72) {
+                ctx.fillStyle = "#172934";
+                ctx.fillRect(560, 320, 800, 470);
+                ctx.textAlign = "center";
+                ctx.fillStyle = "white";
+                ctx.font = "44px sans-serif";
+                ctx.fillText(n === 1 ? "是否跳过剧情？" : "已离开对白", 960, 465);
+                if (n === 1) {
+                    ctx.fillText("取消", 735, 680);
+                    ctx.fillText("确认", 1185, 680);
+                }
+                return;
+            }
             ctx.drawImage(image, 1830, 38);
             ctx.textAlign = "left";
             ctx.fillStyle = "#a4c7ce";

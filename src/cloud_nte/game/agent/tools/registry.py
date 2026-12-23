@@ -230,6 +230,8 @@ class ToolRegistry:
             result = await self._invoke(spec, params, context, preview, mode)
         finally:
             duration = round((time.monotonic() - start) * 1000)
+            if context.interrupted_result is not None:
+                context.interrupted_result.duration_ms = duration
             self.stats[name]["count"] += 1
             self.stats[name]["duration_ms"] += duration
         result.duration_ms = duration

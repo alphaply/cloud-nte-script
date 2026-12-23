@@ -16,6 +16,8 @@ type ModelRole = 'worker'|'planner'
 const role = ref<ModelRole>('worker')
 const selected = computed(() => props.launcher ? profiles.value.selected : session.status.agent?.id || '')
 const plannerId = computed(() => props.launcher ? profiles.value.planner || '' : session.status.planner?.id || '')
+const showPlanner = ref(false)
+watch(plannerId, () => { showPlanner.value = false })
 const active = computed(() => profiles.value.profiles.find(p => p.id === selected.value))
 const planner = computed(() => profiles.value.profiles.find(p => p.id === plannerId.value))
 const dialog = ref<HTMLDialogElement>()
@@ -169,7 +171,7 @@ function switchProfile(event: Event, targetRole: ModelRole) {
 
 <template>
   <div class="row profiles">
-    <span class="role-name" title="看图并操作键鼠">Worker<small v-if="active">{{ active.effort }}</small></span>
+    <span class="role-name" title="看图并操作键鼠">{{ plannerId ? 'Worker' : 'Agent' }}<small v-if="active">{{ active.effort }}</small></span>
     <div class="model-choice flex">
       <select aria-label="当前模型档案" :value="selected" :disabled="!enabled"
         :title="running ? '切换后从下一次模型请求生效' : active?.model" @change="switchProfile($event, 'worker')">
@@ -179,8 +181,11 @@ function switchProfile(event: Event, targetRole: ModelRole) {
       </select>
     </div>
     <button type="button" :disabled="!enabled" @click="open('worker')"><Settings2 :size="15"/>模型配置</button>
+    <button v-if="!plannerId" type="button" :disabled="!enabled" class="planner-toggle"
+      aria-label="显示规划模型设置" :aria-expanded="showPlanner" title="可选的第二个模型，只提供规划建议，可能额外计费"
+      @click="showPlanner = !showPlanner"><X v-if="showPlanner" :size="15"/><Plus v-else :size="15"/></button>
   </div>
-  <div class="row profiles">
+  <div v-if="plannerId || showPlanner" class="row profiles">
     <span class="role-name" title="规划、纠偏与核对进度，不操控键鼠">Planner<small v-if="planner">{{ planner.effort }}</small></span>
     <div class="model-choice flex">
       <select aria-label="规划模型档案" :value="plannerId" :disabled="!enabled"
@@ -254,6 +259,7 @@ function switchProfile(event: Event, targetRole: ModelRole) {
 </template>
 
 <style scoped>
+.planner-toggle { padding-inline: 8px }
 .role-name { flex: 0 0 48px; font-size: 12px; font-weight: 550; line-height: 1.35; color: var(--ink) }
 .role-name small { display: block; font-size: 11px; font-weight: 400; color: var(--muted) }
 .profiles + .profiles { margin-top: 0 }

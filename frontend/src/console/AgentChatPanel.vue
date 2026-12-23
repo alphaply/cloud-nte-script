@@ -32,16 +32,17 @@ const movement = computed(() => {
   const { tool_name, tool_args: args } = approval.value ?? {}
   if (!args) return ''
   if (tool_name === 'walk_to_point') return '用方向键走向画面中的落脚点 (' + args.x + ', ' + args.y + ')'
+  if (tool_name === 'follow_route') return (args.guide === 'marker' ? '跟随金色圆点' : '跟随黄线或蓝线') + ' · 持续至多 ' + Number(args.duration_ms ?? 12000) / 1000 + ' 秒'
   if (tool_name === 'move_direction') {
     if (Array.isArray(args.follow) && args.follow.length) {
       return [args, ...args.follow].map(p => String(p.direction).toUpperCase() + ' ' + p.duration_ms + ' ms' +
-        (p.sprint ? ' 冲刺' : '') + (p.jump ? ' 跳跃' : '') + (p.camera_dx ? ' 转向 ' + p.camera_dx : '')).join(' → ')
+        (p.sprint ? ' 冲刺' : '') + (p.jump ? ' 跳跃' : '') + (p.turn_deg ? ' 转向 ' + p.turn_deg + '°' : p.camera_dx ? ' 转向 ' + p.camera_dx + ' px' : '')).join(' → ')
     }
     const turn = Number(args.camera_dx)
     const labels: Record<string, string> = { w: '前进', s: '后退', a: '左移', d: '右移', wa: '左前', wd: '右前', sa: '左后', sd: '右后' }
     const key = String(args.direction)
     return [labels[key], key.toUpperCase(), args.duration_ms + ' ms', args.sprint ? '冲刺' : '', args.jump ? '跳跃' : '',
-      turn ? '同时' + (turn > 0 ? '右转 ' : '左转 ') + Math.abs(turn) : ''].filter(Boolean).join(' · ')
+      args.turn_deg ? '转向 ' + args.turn_deg + '°' : turn ? '同时' + (turn > 0 ? '右转 ' : '左转 ') + Math.abs(turn) + ' px' : ''].filter(Boolean).join(' · ')
   }
   if (tool_name === 'turn_camera') return '鼠标位移 · 水平 ' + args.dx + ' · 垂直 ' + args.dy + '（右、下为正）'
   if (tool_name === 'turn_camera_angle') return '按角度转向 · 水平 ' + args.yaw_deg + '° · 垂直 ' + (args.pitch_deg ?? 0) + '°'
@@ -59,17 +60,17 @@ const descriptions = {
   suggest: '只看画面并回答，不发送键鼠输入。',
   step: '每次操作前都先问你。',
   copilot: '自动移动、转向和推进普通对白，其余操作先问你。',
-  auto_play: '自动托管移动、对话和战斗。不弹审批，可能消耗游戏资源。',
+  auto_play: '自动托管移动、对话和战斗。推进剧情优先跳过，不弹审批，可能消耗游戏资源。',
 }
 const examples = [
-  { label: '推进剧情', icon: BookOpen, mode: 'auto_play', goal: '帮我玩《异环》，自动推进当前剧情任务，完成一个任务后汇报，遇到分支、战斗或消费就停下。' },
+  { label: '推进剧情', icon: BookOpen, mode: 'auto_play', goal: '帮我玩《异环》，自动推进当前剧情任务，有跳过按钮就直接跳过并确认。完成一个任务后汇报，遇到分支、战斗或消费就停下。' },
   { label: '观察周围', icon: Eye, mode: 'suggest', goal: '看看我前面有什么，可以往哪里走？只描述画面。' },
   { label: '试转镜头', icon: Camera, mode: 'auto_play', goal: '在安全的大世界原地向右小幅转一次镜头，查看新画面后告诉我看到了什么。不要走动或点击。' },
   { label: '打开周本', icon: List, mode: 'auto_play', goal: '帮我打开周本的那个列表' },
   { label: '翻找周本', icon: Search, mode: 'auto_play', goal: '打开周本，找到「审判官」，停在列表' },
   { label: '向前探索', icon: Footprints, mode: 'auto_play', goal: '沿眼前安全的道路向前探索几步，一边走一边汇报。遇到路口、战斗或交互提示就停下，不点击或领取。' },
   { label: '按住 W', icon: ArrowUp, mode: 'auto_play', goal: '按住 W，直到我说停' },
-  { label: '沿路线跑', icon: Footprints, mode: 'auto_play', goal: '使用 follow_route 沿小地图已有的黄线或蓝线持续步行，核对新画面后继续。到达、受阻、转场或路线消失就停止并报告，不交互、不战斗、不消耗。' },
+  { label: '沿路线跑', icon: Footprints, mode: 'auto_play', goal: '面向通路，使用 follow_route 沿小地图黄线或蓝线持续跑动，核对新画面后继续。到达、受阻、转场或路线消失就停止并报告，不交互、不战斗、不消耗。' },
 ] as const
 watch(() => session.status.approval_id, () => { note.value = '' })
 // A target started in another tab must not overwrite this composer's defaults.
@@ -218,6 +219,9 @@ function stop() { request('agent_stop').catch(notice) }
       <span class="flex">Agent 已暂停。{{ session.status.active ? '交还后不会自动续跑。' : `核对画面后按原等级（${modes[session.status.agent_mode || 'suggest']}）继续。` }}</span>
       <button :disabled="!canStart || !agent || pending" @click="send(true)">继续执行</button>
     </div>
+    <small v-if="running && !approval && progress?.minimap" class="mode-note" aria-label="本步发给模型的小地图估读">
+      本步估读 · {{ progress.minimap }}
+    </small>
     <div v-if="running && !approval" class="run-phase" role="status">
       <LoaderCircle :size="14" class="spin"/>{{ session.status.checking_idle ? '目标已收到，等当前画面检查完成' : progress ? phases[progress.phase] : '准备中' }}<span v-if="phaseTime > 0">{{ phaseTime }} 秒</span>
       <span class="spacer"/><span v-if="progress">{{ session.status.agent_max_steps == null ? '不限步数 · 第 ' + progress.step : '第 ' + progress.step + ' / ' + session.status.agent_max_steps }} 步</span>
