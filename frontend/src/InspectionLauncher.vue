@@ -275,7 +275,7 @@ section {
 .profile-setup :deep(.profiles select) { height: 40px; width: 100%; font-size: 14px; text-overflow: ellipsis }
 .profile-setup :deep(.profiles button) { height: 40px }
 @media (max-width: 480px) {
-  .profile-setup :deep(.profiles button svg) { display: none }
+  .profile-setup :deep(.profiles button:not(.planner-toggle) svg) { display: none }
   .profile-setup :deep(.profiles button) { padding: 0 7px }
   .profile-setup :deep(.profiles select) { padding: 0 5px }
 }

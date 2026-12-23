@@ -274,7 +274,7 @@ select.vision-toggle { cursor: pointer; min-width: 88px }
   .composer-actions .primary svg { display: none }
   .vision-toggle, .step-limit { padding-inline: 5px; gap: 4px }
   .model-choice select, .composer textarea, dialog input, dialog select { font-size: 16px }
-  .profiles button svg { display: none }
+  .profiles button:not(.planner-toggle) svg { display: none }
 }
 @media (max-width: 355px) {
   .composer-actions .spacer, .vision-toggle[aria-pressed=false] svg { display: none }

@@ -83,7 +83,12 @@ async def test_console_from_dashboard_separate_tab_and_stop(settings):
                 await launcher.locator(".description", has_text="flash").wait_for()
                 plan_picker = launcher.get_by_label("规划模型档案")
                 assert await plan_picker.count() == 0
-                await launcher.get_by_role("button", name="显示规划模型设置").click()
+                toggle = launcher.get_by_role("button", name="显示规划模型设置")
+                await launcher.set_viewport_size({"width": 320, "height": 750})
+                assert await toggle.locator("svg").is_visible()
+                await toggle.click()
+                assert await toggle.locator("svg").is_visible()
+                await launcher.set_viewport_size({"width": 1280, "height": 800})
                 assert await plan_picker.input_value() == ""
                 await launcher.get_by_role("button", name="规划配置").click()
                 assert await launcher.get_by_label("API Key").input_value() == ""
@@ -117,7 +122,10 @@ async def test_console_from_dashboard_separate_tab_and_stop(settings):
                 await launcher.get_by_text("已关闭 Planner").wait_for()
                 assert await picker.input_value() == saved
                 assert await plan_picker.count() == 0
-                await launcher.get_by_role("button", name="显示规划模型设置").click()
+                await launcher.set_viewport_size({"width": 375, "height": 812})
+                assert await toggle.locator("svg").is_visible()
+                await toggle.click()
+                await launcher.set_viewport_size({"width": 1280, "height": 800})
                 await plan_picker.select_option(planner)
                 await launcher.get_by_text("双模型可能分别计费").wait_for()
                 await launcher.get_by_role("link", name="工作台").wait_for()
