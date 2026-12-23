@@ -14,6 +14,8 @@ const vision = ref<'native'|'compact'|'som'>('native')
 const unlimited = ref<Record<Mode, boolean>>({ suggest: false, step: false, copilot: false, auto_play: true })
 const continuous = computed(() => unlimited.value[mode.value])
 const agent = computed(() => session.status.agent)
+const planner = computed(() => session.status.planner)
+const verdicts = { guide: '路线', reroute: '改道', stop: '建议停止', verified: '已核对' }
 const running = computed(() => !!agent.value?.running)
 const paused = computed(() => session.status.agent_paused)
 const progress = computed(() => agent.value?.progress)
@@ -118,8 +120,10 @@ function stop() { request('agent_stop').catch(notice) }
   <section class="agent-chat">
     <AgentProfiles />
     <div v-if="agent" class="model-warning">
-      <span class="ellipsis" :title="agent.model + ' · ' + agent.host">{{ agent.model }}{{ agent.effort && agent.effort !== 'auto' ? ' · ' + agent.effort : '' }} · {{ agent.host }}</span>
-      <small title="目标、对话、工具结果及遮挡后的游戏画面将发送给所选服务">发送画面可能计费</small>
+      <span class="ellipsis" :title="agent.model + ' · ' + agent.host">{{ agent.model }} · {{ agent.host }}</span>
+      <small v-if="planner?.busy" class="planning"><LoaderCircle :size="12" class="spin"/>Planner · {{ planner.reason }}</small>
+      <small v-else-if="planner?.failed && running" class="warning">Worker 独立执行</small>
+      <small v-else title="目标、对话、工具结果及遮挡后的游戏画面将发送给所选服务">{{ planner ? '双模型可能分别计费' : '发送画面可能计费' }}</small>
     </div>
     <div v-if="session.messages.length" class="row conversation-head">
       <strong class="ellipsis flex" :title="goal">{{ goal || '本轮记录' }}</strong>
@@ -137,7 +141,21 @@ function stop() { request('agent_stop').catch(notice) }
         </div>
       </div>
       <template v-for="(m, i) in session.messages" :key="m.id">
-        <template v-if="m.kind === 'approval_request' || m.kind === 'question'">
+        <div v-if="m.kind === 'plan' && m.plan" class="plan-receipt">
+          <div class="row">
+            <strong>Planner · {{ m.review }}</strong>
+            <span class="spacer"/>
+            <small>第 {{ m.plan.based_on_step }} 步<template v-if="m.duration_ms"> · {{ (m.duration_ms / 1000).toFixed(1) }} 秒</template></small>
+          </div>
+          <p><span>{{ verdicts[m.plan.verdict] }}</span>{{ m.plan.stage }}</p>
+          <ol v-if="m.plan.route.length"><li v-for="(part, n) in m.plan.route" :key="n">{{ part }}</li></ol>
+          <details>
+            <summary>依据与验收条件</summary>
+            <p>现场 · {{ m.plan.evidence }}</p>
+            <p>验收 · {{ m.plan.checkpoint }}</p>
+          </details>
+        </div>
+        <template v-else-if="m.kind === 'approval_request' || m.kind === 'question'">
           <div v-if="!m.pending_approval" class="bubble system">{{ m.kind === 'question' ? m.text : '已询问 · ' + (toolLabels[m.tool_name || ''] || m.tool_name) }}</div>
         </template>
         <div v-else-if="m.tool_name === 'finish_task' && m.tool_result?.ok" class="bubble assistant final-report">
@@ -148,7 +166,7 @@ function stop() { request('agent_stop').catch(notice) }
           {{ m.text }}
         </div>
         <template v-else-if="m.kind === 'status' && session.messages[i-1]?.kind === 'interrupted' && session.messages[i-1]?.text.endsWith(m.text)" />
-        <details v-else-if="m.tool_result || (m.kind === 'tool_call' && i === session.messages.length - 1)" class="receipt"
+        <details v-else-if="m.tool_result || (m.kind === 'tool_call' && running && session.messages.slice(i+1).every(n => ['plan','planner_notice','progress'].includes(n.kind)))" class="receipt"
           :open="m.kind === 'suggestion' || !!m.tool_result?.data.steps">
           <summary>
             <span class="row receipt-head">
@@ -180,7 +198,7 @@ function stop() { request('agent_stop').catch(notice) }
           </template>
         </details>
         <div v-else-if="m.kind !== 'tool_call'" class="bubble" :class="[m.role, m.kind]">
-          <small v-if="m.role === 'assistant'">Agent <span v-if="m.duration_ms"><template v-if="m.first_ms != null">首段 {{ (m.first_ms/1000).toFixed(1) }} 秒 · </template>模型 {{ (m.duration_ms/1000).toFixed(1) }} 秒</span></small>
+          <small v-if="m.role === 'assistant'">{{ planner ? 'Worker' : 'Agent' }} <span v-if="m.duration_ms"><template v-if="m.first_ms != null">首段 {{ (m.first_ms/1000).toFixed(1) }} 秒 · </template>模型 {{ (m.duration_ms/1000).toFixed(1) }} 秒</span></small>
           <small v-if="m.kind === 'steer'">中途纠偏</small><AgentText v-if="m.role === 'assistant'" :text="m.text"/><template v-else>{{ m.text }}</template>
         </div>
       </template>

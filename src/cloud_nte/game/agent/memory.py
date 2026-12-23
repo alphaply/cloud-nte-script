@@ -31,7 +31,7 @@ _CODE = re.compile(
     re.I,
 )
 _REDACTED = "[已脱敏]"
-STORY_GOAL = re.compile("剧情|主线|支线|任务消息|委托任务")
+STORY_GOAL = re.compile("剧情|主线|支线|正篇|任务消息|委托任务")
 _REPORT = (
     "executed_count",
     "total_count",

@@ -81,6 +81,17 @@ async def test_console_from_dashboard_separate_tab_and_stop(settings):
                 assert saved and saved != original
                 await picker.select_option(original)
                 await launcher.locator(".description", has_text="flash").wait_for()
+                plan_picker = launcher.get_by_label("规划模型档案")
+                assert await plan_picker.input_value() == ""
+                await launcher.get_by_role("button", name="规划配置").click()
+                assert await launcher.get_by_label("API Key").input_value() == ""
+                assert await launcher.get_by_label("推理强度").input_value() == "high"
+                await launcher.get_by_label("档案名称").fill("监督测试")
+                await launcher.get_by_role("button", name="保存并选用").click()
+                await launcher.locator(".description", has_text="规划会额外发送").wait_for()
+                planner = await plan_picker.input_value()
+                assert planner and planner not in (original, saved)
+                assert await picker.input_value() == original
                 assert app.state.controller.inspection.active is None
                 for width in (1440, 1024, 768, 720, 375, 320):
                     await launcher.set_viewport_size({"width": width, "height": 750})
@@ -99,6 +110,12 @@ async def test_console_from_dashboard_separate_tab_and_stop(settings):
                 await launcher.get_by_text("flash · gateway.invalid").wait_for()
                 await picker.select_option(saved)
                 await launcher.get_by_text("group/deepseek · gateway.invalid").wait_for()
+                assert await plan_picker.input_value() == planner
+                await plan_picker.select_option("")
+                await launcher.get_by_text("已关闭 Planner").wait_for()
+                assert await picker.input_value() == saved
+                await plan_picker.select_option(planner)
+                await launcher.get_by_text("双模型可能分别计费").wait_for()
                 await launcher.get_by_role("link", name="工作台").wait_for()
                 await launcher.get_by_text("会话剩余", exact=False).wait_for()
                 await page.get_by_role("button", name="结束诊断").wait_for()

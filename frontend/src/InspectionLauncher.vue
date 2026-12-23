@@ -271,9 +271,14 @@ section {
   min-width: 0; height: 36px;
 }
 .profile-setup :deep(.model-choice) { position: relative; display: flex; align-items: center }
-.profile-setup :deep(.model-choice > svg) { position: absolute; left: 14px; pointer-events: none; color: var(--muted) }
-.profile-setup :deep(.profiles select) { height: 44px; width: 100%; padding-left: 40px; font-size: 14px; text-overflow: ellipsis }
-.profile-setup :deep(.profiles button) { height: 44px }
+.profile-setup :deep(.profiles + .profiles) { margin-top: 8px }
+.profile-setup :deep(.profiles select) { height: 40px; width: 100%; font-size: 14px; text-overflow: ellipsis }
+.profile-setup :deep(.profiles button) { height: 40px }
+@media (max-width: 480px) {
+  .profile-setup :deep(.profiles button svg) { display: none }
+  .profile-setup :deep(.profiles button) { padding: 0 7px }
+  .profile-setup :deep(.profiles select) { padding: 0 5px }
+}
 .profile-setup :deep(button), .profile-setup :deep(select) { cursor: pointer; white-space: nowrap }
 .profile-setup :deep(button:hover) { background: var(--surface-hover) }
 .profile-setup :deep(button:disabled) { opacity: .6; cursor: default }

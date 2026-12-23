@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { computed, nextTick, ref, watch } from 'vue'
-import { Check, Cpu, LoaderCircle, Plus, Settings2, X } from 'lucide-vue-next'
+import { Check, LoaderCircle, Plus, Settings2, X } from 'lucide-vue-next'
 import ModelPicker from './ModelPicker.vue'
 import { useModelCatalog } from './useModelCatalog'
 import { notice, request, session, type AgentProfile, type Effort, type Preset, type Profiles } from './wsClient'
@@ -12,13 +12,22 @@ const connected = computed(() => !!props.launcher || session.connected)
 const running = computed(() => !props.launcher && session.status.agent?.running)
 const feedback = ref('')
 const profiles = ref<Profiles>({ profiles: [], presets: [], selected: '' })
+type ModelRole = 'worker'|'planner'
+const role = ref<ModelRole>('worker')
 const selected = computed(() => props.launcher ? profiles.value.selected : session.status.agent?.id || '')
+const plannerId = computed(() => props.launcher ? profiles.value.planner || '' : session.status.planner?.id || '')
 const active = computed(() => profiles.value.profiles.find(p => p.id === selected.value))
+const planner = computed(() => profiles.value.profiles.find(p => p.id === plannerId.value))
 const dialog = ref<HTMLDialogElement>()
 const opened = ref(false), busy = ref(''), probe = ref(''), failure = ref('')
 const key = ref(''), allowTailnet = ref(false)
 const draft = ref({ id: '', name: '', kind: 'openai' as Preset['kind'], base_url: '', model: '', timeout: 20, effort: 'auto' as Effort })
 const existing = computed(() => profiles.value.profiles.find(p => p.id === draft.value.id))
+const borrowed = computed(() => role.value === 'planner' && !planner.value && !!existing.value)
+function optionLabel(p: AgentProfile) {
+  return p.effort === 'auto' || p.name.toLowerCase().endsWith(p.effort)
+    ? p.name : p.name + ' · ' + p.effort
+}
 const enabled = computed(() => connected.value && !props.disabled && !busy.value)
 const tailnetHttp = computed(() => /^http:\/\/100\.(?:6[4-9]|[7-9]\d|1[01]\d|12[0-7])\.\d{1,3}\.\d{1,3}:\d+(?:\/|$)/i.test(draft.value.base_url))
 const retained = computed(() => existing.value?.has_api_key && existing.value.kind === draft.value.kind
@@ -93,8 +102,13 @@ function choosePreset(name: string) {
   if (item) edit(item)
   else edit({ name: '自定义网关', kind: 'openai', base_url: '', model: '' })
 }
-async function open() {
-  edit(active.value || profiles.value.presets[0])
+async function open(target: ModelRole) {
+  role.value = target
+  edit((target === 'planner' && planner.value) || active.value || profiles.value.presets[0])
+  if (borrowed.value) {
+    draft.value.name = (draft.value.model + ' · Planner').slice(0, 60)
+    draft.value.effort = 'high'
+  }
   opened.value = true
   await nextTick()
   dialog.value?.showModal()
@@ -112,12 +126,12 @@ function report(value: unknown) {
   if (!props.launcher) notice(value)
   else feedback.value = value instanceof Error ? value.message : ''
 }
-watch([connected, () => props.launcher ? '' : selected.value], ([online]) => {
+watch([connected, () => props.launcher ? '' : selected.value + '/' + plannerId.value], ([online]) => {
   close()
   if (online && !busy.value) void list()
 }, { immediate: true })
-async function update(action: 'select'|'probe'|'save'|'duplicate'|'delete', id = '') {
-  if (!enabled.value || (action === 'select' && !id)) return
+async function update(action: 'select'|'probe'|'save'|'duplicate'|'delete', id = '', target = role.value) {
+  if (!enabled.value || (action === 'select' && !id && target !== 'planner')) return
   if (action === 'delete' && !window.confirm('删除这套本机模型档案及密钥？')) return
   busy.value = action
   emit('saving', true)
@@ -133,49 +147,65 @@ async function update(action: 'select'|'probe'|'save'|'duplicate'|'delete', id =
         profile.name = (profile.model + ' · ' + effortLabels[profile.effort]).slice(0, 60)
       }
       profiles.value = action === 'save' || action === 'duplicate'
-        ? await send<Profiles>('agent_profile_save', { profile, duplicate: action === 'duplicate' })
-        : await send<Profiles>('agent_profile_' + action, { id })
+        ? await send<Profiles>('agent_profile_save', { profile, role: target, duplicate: borrowed.value || action === 'duplicate' })
+        : await send<Profiles>('agent_profile_' + action, { id, role: target })
       close()
-      report(action === 'delete' ? '档案已删除' : running.value ? '已切换，下一次模型请求生效' : '模型档案已更新')
+      report(action === 'delete' ? '档案已删除' : target === 'planner' && !profiles.value.planner
+        ? '已关闭 Planner' : running.value ? '已切换，下一次模型请求生效' : '模型档案已更新')
     }
   } catch (e) {
     if (opened.value) failure.value = e instanceof Error ? e.message : String(e)
     else report(e)
   } finally { busy.value = ''; emit('saving', false) }
 }
-function switchProfile(event: Event) {
+function switchProfile(event: Event, targetRole: ModelRole) {
   const selector = event.target as HTMLSelectElement
   const target = selector.value
   // Keep showing the server selection if the new profile is invalid.
-  selector.value = selected.value
-  void update('select', target)
+  selector.value = targetRole === 'planner' ? plannerId.value : selected.value
+  void update('select', target, targetRole)
 }
 </script>
 
 <template>
   <div class="row profiles">
-    <div class="model-choice flex"><Cpu :size="16"/>
+    <span class="role-name" title="看图并操作键鼠">Worker<small v-if="active">{{ active.effort }}</small></span>
+    <div class="model-choice flex">
       <select aria-label="当前模型档案" :value="selected" :disabled="!enabled"
-        :title="running ? '切换后从下一次模型请求生效' : active?.model" @change="switchProfile">
+        :title="running ? '切换后从下一次模型请求生效' : active?.model" @change="switchProfile($event, 'worker')">
         <option value="" disabled>{{ !selected && session.status.agent ? session.status.agent.model : '选择视觉模型' }}</option>
-        <option v-for="p in profiles.profiles" :key="p.id" :value="p.id">{{ p.name }}{{ p.effort !== 'auto' ? ' · ' + effortLabels[p.effort] : '' }}</option>
+        <option v-for="p in profiles.profiles" :key="p.id" :value="p.id">{{ optionLabel(p) }}</option>
         <template v-if="!launcher"><option value="settings">管理页 · 视觉大模型</option><option value="env">环境变量</option></template>
       </select>
     </div>
-    <button type="button" :disabled="!enabled" @click="open"><Settings2 :size="15"/>模型配置</button>
+    <button type="button" :disabled="!enabled" @click="open('worker')"><Settings2 :size="15"/>模型配置</button>
+  </div>
+  <div class="row profiles">
+    <span class="role-name" title="规划、纠偏与核对进度，不操控键鼠">Planner<small v-if="planner">{{ planner.effort }}</small></span>
+    <div class="model-choice flex">
+      <select aria-label="规划模型档案" :value="plannerId" :disabled="!enabled"
+        :title="planner ? planner.model + ' · 只给建议，不操控键鼠' : '开启后会额外发送脱敏画面，可能计费'"
+        @change="switchProfile($event, 'planner')">
+        <option value="">关闭规划</option>
+        <option v-for="p in profiles.profiles" :key="p.id" :value="p.id">{{ optionLabel(p) }}</option>
+      </select>
+    </div>
+    <button type="button" :disabled="!enabled" @click="open('planner')"><Settings2 :size="15"/>规划配置</button>
   </div>
   <small v-if="launcher" class="description" aria-live="polite" :class="{error: feedback}">
     {{ feedback || active?.model || '可提前配置，启动游戏后也能切换。' }}
+    <template v-if="!feedback && planner"> · 规划会额外发送脱敏全图，可能计费。</template>
   </small>
   <dialog ref="dialog" aria-labelledby="profile-title" @cancel.prevent="close" @click.self="close">
     <form v-if="opened" aria-label="模型配置" @submit.prevent="update('save')">
       <div class="row sheet-head">
-        <strong class="flex" id="profile-title">{{ existing ? '编辑模型' : '添加模型' }}</strong>
+        <strong class="flex" id="profile-title">{{ role === 'planner' ? '配置 Planner' : existing ? '编辑模型' : '添加模型' }}</strong>
         <button v-if="existing" :disabled="!!busy" class="quiet" type="button" @click="choosePreset('')"><Plus :size="14"/>新建档案</button>
         <button type="button" class="quiet icon" @click="close" aria-label="关闭模型配置"><X :size="17"/></button>
       </div>
       <fieldset :disabled="!!busy">
-        <button v-if="selected && !active" type="button" :disabled="!enabled" @click="update('probe', selected)">测试当前{{ selected === 'env' ? '环境变量' : '管理页' }}配置</button>
+        <small v-if="role === 'planner'">规划模型只给出路线建议和验收依据。{{ borrowed ? '已沿用执行模型的地址和密钥，将单独保存规划档案。' : '' }}会额外发送脱敏全图，可能计费。</small>
+        <button v-if="role === 'worker' && selected && !active" type="button" :disabled="!enabled" @click="update('probe', selected)">测试当前{{ selected === 'env' ? '环境变量' : '管理页' }}配置</button>
         <div class="pair">
           <label v-if="!existing">服务商<select :value="preset" @change="choosePreset(($event.target as HTMLSelectElement).value)">
             <option value="">自定义</option>
@@ -212,10 +242,10 @@ function switchProfile(event: Event) {
         <small v-else-if="running">切换后从下一次模型请求生效。测试仅发送合成图片，可能计费。</small>
         <small v-else>测试会发送一张合成色块图，可能产生模型费用。</small>
         <div class="row">
-          <button v-if="existing && !running" type="button" class="quiet remove" :disabled="!enabled" @click="update('delete', draft.id)">删除</button>
+          <button v-if="existing && !borrowed && !running" type="button" class="quiet remove" :disabled="!enabled" @click="update('delete', draft.id)">删除</button>
           <span class="spacer"/>
           <button type="button" :disabled="!canSubmit" @click="update('probe')"><LoaderCircle v-if="busy === 'probe'" :size="14" class="spin"/>测试连通</button>
-          <button v-if="existing" type="button" :disabled="!canSubmit" @click="update('duplicate')">另存并选用</button>
+          <button v-if="existing && !borrowed" type="button" :disabled="!canSubmit" @click="update('duplicate')">另存并选用</button>
           <button class="primary" :disabled="!canSubmit">保存并选用</button>
         </div>
       </div>
@@ -224,6 +254,10 @@ function switchProfile(event: Event) {
 </template>
 
 <style scoped>
+.role-name { flex: 0 0 48px; font-size: 12px; font-weight: 550; line-height: 1.35; color: var(--ink) }
+.role-name small { display: block; font-size: 11px; font-weight: 400; color: var(--muted) }
+.profiles + .profiles { margin-top: 0 }
+.model-choice select { width: 100%; min-width: 0; text-overflow: ellipsis }
 dialog {
   background: var(--panel); color: var(--ink); padding: 0; width: min(478px, calc(100vw - 24px));
   max-width: none; max-height: calc(100dvh - 32px); border-radius: 12px; border: 1px solid var(--line);

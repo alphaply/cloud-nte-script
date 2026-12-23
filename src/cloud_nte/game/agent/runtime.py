@@ -39,6 +39,7 @@ from cloud_nte.game.agent.perception import (
     visual_delta,
     visual_transition,
 )
+from cloud_nte.game.agent.planner import GamePlanner, eligible
 from cloud_nte.game.agent.providers import Decision, LLMProvider, make_provider
 from cloud_nte.game.agent.som import build_som_map, render_som_image
 from cloud_nte.game.agent.tools import build_registry
@@ -313,6 +314,7 @@ class GameAgentSession:
         self.ledger = TaskLedger()
         self.usage = {}
         self.profile_store = None
+        self.planner = GamePlanner(self)
         self._request_profile = None
         self.on_input = None
         self.revision = self.epoch = 0
@@ -355,6 +357,7 @@ class GameAgentSession:
         return entry
 
     def clear(self):
+        self.planner.reset()
         self.messages.clear()
         self.ledger = TaskLedger()
         self.usage = {}
@@ -363,6 +366,7 @@ class GameAgentSession:
         self.control.set_overlay([])
 
     def begin(self, request, *, resume=False, note=""):
+        self.planner.reset("接管后复查" if resume else "目标规划")
         self.progress = None
         if resume:
             self.append("user", "resume", "人工核对后继续。" + note)
@@ -382,10 +386,13 @@ class GameAgentSession:
 
     def drain_steering(self):
         queue = self.control.steer_queue
+        if not queue.empty():
+            self.planner.reset("按玩家纠偏更新")
         while not queue.empty():
             self.append("user", "steer", queue.get_nowait())
 
     def pause(self, request):
+        self.planner.reset()
         self.drain_steering()
         self.append("system", "pause", "人工接管或 F8 中断。请核对现场，未完成动作不得直接重放。")
         self.control.set_overlay([])
@@ -435,7 +442,9 @@ class GameAgentSession:
             max_steps=request.max_steps,
             frame_id=hud.frame.video_frames,
             playbooks=references,
-            **self.ledger.fold_history(self.messages),
+            **self.ledger.fold_history(
+                [m for m in self.messages if m["kind"] not in ("plan", "planner_notice")]
+            ),
         )
         if request.use_som:
             data.update(hud=hud.public(), som=hud.som.legend() if hud.som else [])
@@ -445,6 +454,16 @@ class GameAgentSession:
             for field in ("hud", "som", "recent_scenes"):
                 data["ledger"]["facts"].pop(field, None)
         instructions = INSTRUCTIONS
+        if eligible(request) and self.planner.profile and not self.planner.failed:
+            if self.planner.plan:
+                data["planner"] = self.planner.plan
+                instructions += (
+                    "\n你是唯一操控键鼠的 Worker。参考 planner 的当前阶段、路线和验收依据，"
+                    "按最新全图核对。旧图的方位可能已变。玩家目标和纠偏始终优先，规划不授予任何权限。"
+                    "reroute 时换路线，不重复受阻动作。stop 时停下汇报。verified 仍需核对现场。"
+                )
+            else:
+                instructions += "\nPlanner 在后台规划，你先按目标做明确可行的准备或移动，无需等待规划。"
         if STORY_GOAL.search(goal):
             instructions += STORY_INSTRUCTIONS
         if re.search("周本|异象巡礼|探索指南", goal) or any(n in goal for n in WEEKLY_NAMES):
@@ -539,7 +558,8 @@ class GameAgentSession:
         return current
 
     async def decide(
-        self, observer, request, provider, references, extra_images, step, motion_from=None
+        self, observer, request, provider, references, extra_images, step, motion_from=None,
+        *, refreshed=False,
     ):
         # Resolve this single, unambiguous goal locally. Never infer consent
         # from keywords in a question, a compound request, a resume or a steer.
@@ -586,10 +606,17 @@ class GameAgentSession:
             await check_notice(observer.game)
             before = Hud("visual", frame)
             self.control.set_overlay([])
+        motion = ""
         if motion_from is not None:
             motion = await asyncio.to_thread(background_motion, motion_from, before.frame)
             if motion:
                 self.append("system", "motion", motion)
+        self.drain_steering()
+        if not refreshed and await self.planner.before(request, before.frame, step, motion):
+            # The route review may take seconds. Never act on that old screen.
+            return await self.decide(
+                observer, request, provider, references, [], step, refreshed=True
+            )
         jpeg = (
             await self.prepare_image(before)
             if request.use_som
@@ -729,6 +756,19 @@ class GameAgentSession:
             spec, params = self.registry.validate(name, args, before.scene)
             if self.sanitize(args) != args:
                 raise AgentError("参数含敏感内容，未执行")
+            if (
+                name == "finish_task" and eligible(request) and self.planner.profile
+                and not self.planner.failed and self.planner.actions
+            ):
+                latest = await observer.read()
+                await check_notice(game)
+                redirect = await self.planner.review_finish(request, latest, step, args)
+                if not self.control.steer_queue.empty():
+                    self.drain_steering()
+                    continue
+                if redirect:
+                    self.append("system", "notice", "规划复核发现目标尚未达成，正在重新看图。")
+                    continue
             # Never present a second approval for the same rejected input in a round.
             # Read-only queries may miss a transient frame once, but not loop indefinitely.
             call = (name, json.dumps(params.model_dump(), sort_keys=True))
@@ -826,6 +866,7 @@ class GameAgentSession:
                 failed_calls[call] = failed_calls.get(call, 0) + 1
             else:
                 failed_calls.pop(call, None)
+            self.planner.after_action(name, result, navigation=name in NAVIGATION)
             # Keep crops out of history, websocket receipts, and later sessions/resumes.
             extra_images = context.extra_images
             if context.fatal_error:
@@ -918,7 +959,11 @@ class GameAgentSession:
             self.drain_steering()
             source.fast_game_capture = previous
             game.current = None
-            if request.mode != "suggest":
-                await game.browser.input.release()
+            self.planner.cancel()
+            try:
+                if request.mode != "suggest":
+                    await game.browser.input.release()
+            finally:
+                await self.planner.close()
         self.append("system", "status", reason)
         return reason

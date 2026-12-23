@@ -5,7 +5,7 @@ import { idle, notice, request, session } from './wsClient'
 type Ledger = {
   goal: string; turns: number; completed_count: number; completed_steps: string[]
   attempted_failures: [string, string, string][]; human_notes: string[]
-  usage?: { calls: number; pictures: number; input_tokens: number; reported: number }
+  usage?: { calls: number; pictures: number; input_tokens: number; reported: number; planner_calls?: number; planner_input_tokens?: number }
 }
 type Playbook = {
   name: string; title: string; description: string; tags: string[]; notes: string[]
@@ -54,6 +54,9 @@ async function update(book?: Playbook) {
         <p>当前目标 · {{ ledger.goal }}</p>
         <p v-if="ledger.usage">本轮请求 {{ ledger.usage.calls || 0 }} 次 · 发送 {{ ledger.usage.pictures || 0 }} 张图
           <template v-if="ledger.usage.reported"> · {{ ledger.usage.reported }} 次返回共 {{ ledger.usage.input_tokens.toLocaleString() }} 输入 token（含文字）</template>
+        </p>
+        <p v-if="ledger.usage?.planner_calls">其中 Planner {{ ledger.usage.planner_calls }} 次 · Worker {{ ledger.usage.calls - ledger.usage.planner_calls }} 次
+          <template v-if="ledger.usage.planner_input_tokens != null"> · 规划已报告 {{ ledger.usage.planner_input_tokens.toLocaleString() }} 输入 token</template>
         </p>
         <small>直接看图每次只发最新全图，文字带最近 10 条记录和摘要。完整记录只在本次会话保留最近 240 条。</small>
         <p v-for="(step, i) in ledger.completed_steps" :key="i">{{ step }}</p>

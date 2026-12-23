@@ -114,6 +114,8 @@ class ControlArbiter:
                 "running": self.agent_request is not None,
                 "progress": self.agent_session.progress if self.agent_request else None,
             }
+        if planner := self.agent_session.planner.status():
+            state["planner"] = planner
         return state
 
     def set_overlay(self, shapes):
@@ -345,6 +347,7 @@ class ControlArbiter:
                     if not self.agent_request or not text or self.steer_queue.full():
                         raise ValueError("当前无法追加纠偏，请检查运行状态及内容")
                     self.steer_queue.put_nowait(text)
+                    self.agent_session.planner.reset("按玩家纠偏更新")
                     return True
                 if kind == "agent_approval":
                     if (

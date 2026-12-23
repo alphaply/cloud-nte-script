@@ -115,6 +115,7 @@ class AgentProfileStore:
         self.secret = self.directory / ".agent-secret"
         self.profiles: dict[str, AgentProfile] = {}
         self.selected = ""
+        self.planner_id = ""
         if self.path.exists():
             try:
                 cipher = self._cipher(create=False)
@@ -124,6 +125,8 @@ class AgentProfileStore:
                     profile = ProfileDraft(**record, api_key=key).build()
                     self.profiles[profile.id] = profile
                 self.selected = state["selected"] if state["selected"] in self.profiles else ""
+                if state.get("planner") in self.profiles:
+                    self.planner_id = state["planner"]
             except (
                 OSError,
                 ValueError,
@@ -143,7 +146,11 @@ class AgentProfileStore:
                 f.write(Fernet.generate_key())
         return Fernet(self.secret.read_bytes())
 
-    def _commit(self, profiles, selected):
+    @property
+    def planner(self):
+        return self.profiles.get(self.planner_id)
+
+    def _commit(self, profiles, selected, planner_id):
         try:
             self.directory.mkdir(parents=True, exist_ok=True)
             cipher = self._cipher(create=True)
@@ -167,13 +174,13 @@ class AgentProfileStore:
             tmp = Path(name)
             try:
                 with os.fdopen(fd, "w", encoding="utf-8") as f:
-                    json.dump(dict(profiles=rows, selected=selected), f)
+                    json.dump(dict(profiles=rows, selected=selected, planner=planner_id), f)
                 tmp.replace(self.path)
             finally:
                 tmp.unlink(missing_ok=True)
         except (OSError, ValueError, TypeError):
             raise AgentError("模型档案保存失败，请检查目录权限与本机密钥") from None
-        self.profiles, self.selected = profiles, selected
+        self.profiles, self.selected, self.planner_id = profiles, selected, planner_id
 
     def public(self):
         # Only custom drafts are editable. State broadcasts and legacy sources omit paths.
@@ -220,21 +227,32 @@ class AgentProfileStore:
         # policy as a real request, before the user has chosen a model ID.
         return self.draft(dict(data, model="catalog", name="catalog", effort="auto"))
 
-    def save(self, data, *, duplicate=False):
+    def save(self, data, *, duplicate=False, planner=False):
         profile = self.draft(data)
-        if duplicate:
+        # Editing one role must never silently change the other role's endpoint
+        # or effort, even if both were initially using the same saved profile.
+        if duplicate or profile.id == (self.selected if planner else self.planner_id):
             # draft() first binds the retained key to the original endpoint.
             profile = replace(profile, id=secrets.token_hex(8))
         if profile.id not in self.profiles and len(self.profiles) >= 32:
             raise AgentError("最多可保存 32 个模型档案")
-        self._commit({**self.profiles, profile.id: profile}, profile.id)
+        self._commit(
+            {**self.profiles, profile.id: profile},
+            self.selected if planner else profile.id,
+            profile.id if planner else self.planner_id,
+        )
         return profile
 
-    def select(self, profile_id):
+    def select(self, profile_id, *, planner=False):
+        if planner and profile_id in ("env", "settings"):
+            raise AgentError("Planner 请选择已保存的模型档案")
         profile = self.get(profile_id) if profile_id else None
         selected = profile_id if profile_id in self.profiles else ""
-        if self.selected != selected:
-            self._commit(self.profiles, selected)
+        if planner:
+            if self.planner_id != selected:
+                self._commit(self.profiles, self.selected, selected)
+        elif self.selected != selected:
+            self._commit(self.profiles, selected, self.planner_id)
         return profile
 
     def delete(self, profile_id):
@@ -242,7 +260,11 @@ class AgentProfileStore:
             raise AgentError("只能删除已保存的自定义档案")
         remaining = self.profiles.copy()
         del remaining[profile_id]
-        self._commit(remaining, self.selected if self.selected != profile_id else "")
+        self._commit(
+            remaining,
+            self.selected if self.selected != profile_id else "",
+            self.planner_id if self.planner_id != profile_id else "",
+        )
 
 
 @dataclass(frozen=True)

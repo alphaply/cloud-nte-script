@@ -6,12 +6,13 @@ export const modes = { suggest: '建议', step: '单步', copilot: '协作', aut
 export type Mode = keyof typeof modes
 export type AgentLevel = 'L0'|'L1'|'L2'|'L3'
 export type AgentProgress = {
-  phase: 'observe'|'model'|'receiving'|'review'|'approval'|'verify'|'execute'|'holding'|'loading'
+  phase: 'observe'|'model'|'receiving'|'review'|'approval'|'verify'|'execute'|'holding'|'loading'|'planning'|'verifying'
   step: number; tool?: string; model_ms?: number | null; first_ms?: number | null
 }
 export const phases: Record<AgentProgress['phase'], string> = {
   observe: '读取新画面', model: '等待模型首段', receiving: '正在接收模型响应', review: '核对动作', approval: '等待你的确认',
   verify: '检查新画面', execute: '本地执行', holding: '持续按键中', loading: '等待转场画面',
+  planning: 'Planner 正在改道', verifying: 'Planner 正在核对结果',
 }
 export const toolLabels: Record<string, string> = {
   move_direction: '连续移动', walk_to_point: '走向落脚点', turn_camera: '转动镜头', turn_camera_angle: '按角度转向',
@@ -31,6 +32,11 @@ export type AgentMessage = {
   id: number; timestamp: number; role: 'user'|'assistant'|'tool'|'system'; kind: string; text: string
   tool_name?: string; tool_level?: AgentLevel; tool_args?: Record<string, unknown>; duration_ms?: number; pending_approval?: boolean
   first_ms?: number; model_ms?: number; reasoning_tokens?: number
+  review?: string
+  plan?: {
+    verdict: 'guide'|'reroute'|'stop'|'verified'; stage: string; evidence: string
+    route: string[]; checkpoint: string; based_on_step: number
+  }
   tool_result?: { ok: boolean; summary: string; data: ResultData; mutated: boolean }
 }
 export type AgentTool = {
@@ -47,7 +53,7 @@ export type ModelList = { models: ModelEntry[]; truncated: boolean }
 export type AgentProfile = Preset & {
   id: string; timeout: number; has_api_key: boolean; allow_tailnet_http: boolean; effort: Effort; effort_format: EffortFormat
 }
-export type Profiles = { profiles: AgentProfile[]; presets: Preset[]; selected: string }
+export type Profiles = { profiles: AgentProfile[]; presets: Preset[]; selected: string; planner?: string }
 export type Entry = { id: number; time: string; message: string; level: 'info'|'warning'|'error' }
 export type Step = { type?: string; name?: string; breakpoint?: boolean; [key: string]: unknown }
 export type Presets = Record<string, Record<string, Step[]>>
@@ -58,6 +64,7 @@ interface Status {
   state: string; ready?: boolean; running?: boolean; checking_idle?: boolean; active?: boolean; owner?: string; take_request?: string
   label?: string; message?: string; step?: number; paused_step?: number; recording?: boolean; demo?: boolean
   agent?: { id?: string; host: string; model: string; effort?: Effort; running: boolean; progress?: AgentProgress | null }
+  planner?: { id: string; model: string; effort: Effort; busy: boolean; reason: string; failed: boolean }
   agent_paused?: boolean; source?: Source; parked_in_menu?: boolean
   approval_id?: number; agent_mode?: Mode; agent_max_steps?: number | null; agent_use_som?: boolean | null
   agent_compact_vision?: boolean | null

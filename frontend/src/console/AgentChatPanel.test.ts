@@ -13,6 +13,26 @@ async function panel() {
 
 afterEach(() => { vi.unstubAllGlobals(); vi.resetModules() })
 
+it('双模型执行中保持两套档案可切换，标出建议和依据，规划内容只作文本', async () => {
+  const { session, render } = await panel()
+  session.status.running = true
+  session.status.agent!.running = true
+  session.status.planner = { id: 'two', model: 'group/deepseek', effort: 'high', busy: true, reason: '受阻改道', failed: false }
+  session.messages = [{
+    id: 1, timestamp: 1, role: 'assistant', kind: 'plan', text: '找楼梯', review: '受阻改道',
+    plan: { verdict: 'reroute', stage: '找楼梯', evidence: '有侧墙', route: ['先退后', '<b>再横移</b>'], checkpoint: '到平台', based_on_step: 4 },
+  }]
+  const html = await render()
+  expect(html).toContain('Planner · 受阻改道')
+  expect(html).toContain('验收 · 到平台')
+  expect(html).toContain('&lt;b&gt;再横移&lt;/b&gt;')
+  for (const name of ['当前模型档案', '规划模型档案']) {
+    const tag = html.match(new RegExp('<select aria-label="' + name + '"[^>]*>'))?.[0]
+    expect(tag).toBeTruthy()
+    expect(tag).not.toContain('disabled')
+  }
+})
+
 it('模型回复只渲染加粗，不执行标签或链接', async () => {
   const { session, render } = await panel()
   session.messages = [{ id: 1, role: 'assistant', kind: 'reply', timestamp: 1, text: '**异象巡礼** **<b>0/3</b>** [打开](javascript:x)' }]

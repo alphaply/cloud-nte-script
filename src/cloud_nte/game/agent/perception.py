@@ -126,14 +126,16 @@ def background_motion(left, right):
     # Exclude the character, mini-map, quest tracker, party and bottom HUD.
     mask = np.zeros_like(a)
     mask[82:275, 108:228] = mask[82:275, 397:540] = 255
-    points = cv2.goodFeaturesToTrack(a, 180, 0.015, 8, mask=mask)
-    if points is None or len(points) < 24:
-        return ""
     still = "两侧背景基本没动，暂未确认位移。"
     # A changing avatar can leak into coarse flow pyramids even when the
     # backgrounds themselves are identical.
     if cv2.mean(cv2.absdiff(a, b), mask=mask)[0] < 0.5:
-        return still
+        # Flat fades carry no usable geometry. A stationary wall can have
+        # clear edges without enough trackable corners for optical flow.
+        return still if cv2.meanStdDev(a, mask=mask)[1][0, 0] > 6 else ""
+    points = cv2.goodFeaturesToTrack(a, 180, 0.015, 8, mask=mask)
+    if points is None or len(points) < 24:
+        return ""
     end, found, error = cv2.calcOpticalFlowPyrLK(a, b, points, None)
     back, tracked, _ = cv2.calcOpticalFlowPyrLK(b, a, end, None)
     valid = (found & tracked).ravel().astype(bool) & (error.ravel() < 18)

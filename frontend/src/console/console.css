@@ -129,8 +129,20 @@ li.warning { color: var(--warn) }
 .agent-chat > :not(.conversation,dialog) { flex-shrink: 0 }
 .profiles { flex-wrap: nowrap }
 .model-choice { position: relative }
-.model-choice > svg { position: absolute; left: 11px; color: var(--accent); pointer-events: none }
-.model-choice select { padding-left: 34px; text-overflow: ellipsis }
+.model-choice select { padding-left: 9px; text-overflow: ellipsis }
+.planning { display: inline-flex; align-items: center; gap: 5px; color: var(--live) }
+.plan-receipt { border-left: 2px solid #67ba9b; padding: 2px 0 2px 11px; line-height: 1.6; font-size: 13px }
+.plan-receipt strong { font-weight: 550; color: var(--live); font-size: 12px }
+.plan-receipt p { margin: 5px 0 0; color: var(--ink) }
+.plan-receipt ol { margin: 5px 0 4px; padding: 0 0 0 20px; list-style: decimal; overflow: visible }
+.plan-receipt li { display: list-item; border: none; padding: 1px 0 }
+.plan-receipt li::marker { color: var(--muted) }
+.plan-receipt p > span { font-size: 12px; color: var(--live); margin-right: 8px }
+.plan-receipt details, .plan-receipt summary {
+  background: none; border: 0; padding: 0; color: var(--muted); font-weight: 400; font-size: 12px
+}
+.plan-receipt summary { padding-block: 3px; cursor: pointer }
+.plan-receipt details p { color: var(--muted) }
 .model-warning { color: var(--muted); gap: 10px; justify-content: space-between; font-size: 11px; margin-top: -3px }
 .model-warning small { font-size: 11px; white-space: nowrap }
 .profiles button { font-size: 12px; min-height: 36px }
@@ -262,6 +274,7 @@ select.vision-toggle { cursor: pointer; min-width: 88px }
   .composer-actions .primary svg { display: none }
   .vision-toggle, .step-limit { padding-inline: 5px; gap: 4px }
   .model-choice select, .composer textarea, dialog input, dialog select { font-size: 16px }
+  .profiles button svg { display: none }
 }
 @media (max-width: 355px) {
   .composer-actions .spacer, .vision-toggle[aria-pressed=false] svg { display: none }
