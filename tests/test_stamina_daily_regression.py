@@ -1,17 +1,67 @@
 import time
 from types import SimpleNamespace
-from unittest.mock import AsyncMock, Mock
+from unittest.mock import AsyncMock, Mock, call
 
 import pytest
 
+from cloud_nte.game.combat import automatic_combat
 from cloud_nte.game.common import navigation
 from cloud_nte.game.common.visual import TextHit
 from cloud_nte.game.modules.stamina import farming, hunter, weekly
+from cloud_nte.game.modules.stamina.budget import StaminaLedger
 from cloud_nte.game.modules.stamina.planning import preview
 from cloud_nte.game.modules.stamina.task import checklist_stamina
 from cloud_nte.planning.routine import FarmTarget, RoutineConfig
+from cloud_nte.runtime.browser import TaskError
 
 ARACHNE = "永不谢幕的阿拉克涅"
+
+
+@pytest.mark.parametrize("slot", [None, 4])
+async def test_domain_teleports_out_of_world_combat_before_party_and_entry(monkeypatch, slot):
+    game = SimpleNamespace(ctx=SimpleNamespace(log=Mock()))
+    target = FarmTarget(category="character_exp", target_name="合订本", runs=4)
+    config = RoutineConfig(combat_team_slot=slot)
+    ledger = StaminaLedger(160, 0, planned_portions=4)
+    info = {"target_name": target.target_name, "reward_cost": 40, "stamina": 212}
+    order = Mock()
+    for module, name, result in (
+        (farming, "goto_domain", info),
+        (automatic_combat, "prepare", None),
+        (farming, "enter_domain", None),
+        (farming, "fight", {"cleared": True}),
+        (farming, "claim_domain", {"portions": 2}),
+    ):
+        action = AsyncMock(return_value=result)
+        order.attach_mock(action, name)
+        monkeypatch.setattr(module, name, action)
+
+    await farming.domain_round(game, target, config, ledger)
+
+    assert order.mock_calls == [
+        call.goto_domain(game, target, ledger=ledger),
+        call.prepare(game, config.combat, team_slot=slot),
+        call.enter_domain(game, info),
+        call.fight(game, config.combat),
+        call.claim_domain(game, info, ledger),
+    ]
+
+
+@pytest.mark.parametrize("stamina,cost", [(39, 40), (160, 60), (None, None)])
+async def test_domain_preflight_stops_without_opening_party(monkeypatch, stamina, cost):
+    info = {"stamina": stamina, "reward_cost": cost} if stamina is not None else None
+    monkeypatch.setattr(farming, "goto_domain", AsyncMock(return_value=info))
+    monkeypatch.setattr(automatic_combat, "prepare", AsyncMock())
+    monkeypatch.setattr(farming, "enter_domain", AsyncMock())
+    target = FarmTarget(category="character_exp", target_name="合订本")
+    run = farming.domain_round(SimpleNamespace(), target, RoutineConfig(), StaminaLedger(160, 0))
+    if cost == 60:
+        with pytest.raises(TaskError, match="40 体力"):
+            await run
+    else:
+        assert await run is None
+    automatic_combat.prepare.assert_not_awaited()
+    farming.enter_domain.assert_not_awaited()
 
 
 async def test_arachne_ocr_map_panel():

@@ -657,18 +657,13 @@ async def inspect(args):
 
                                     for module in (targets, navigation, combat):
                                         reload(module)
-                                    await prepare(
-                                        game,
-                                        CombatConfig.model_validate(command.get("config", {})),
-                                    )
+                                    config = CombatConfig.model_validate(command.get("config", {}))
                                     info = await navigation.goto_domain(
                                         game, FarmTarget.model_validate(command["target"])
                                     )
+                                    await prepare(game, config)
                                     await navigation.enter_domain(game, info)
-                                    result = await combat.fight(
-                                        game,
-                                        CombatConfig.model_validate(command.get("config", {})),
-                                    )
+                                    result = await combat.fight(game, config)
                                     await targets.approach_treasure(game)
                                     await game.press("f", settle=0.3)
                                     result["domain"] = info

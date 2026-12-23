@@ -138,9 +138,6 @@ async def domain_round(game, target, config, ledger):
                         details={"safe_to_skip": True})
     if not ledger.portions(40):
         return None
-    # Opening the party screen can rotate the world camera on return. Do this
-    # before teleporting, so the entrance approach uses the portal's spawn view.
-    await prepare(game, config.combat, team_slot=config.combat_team_slot)
     info = await goto_domain(game, target, ledger=ledger)
     if info is None:
         return None
@@ -150,6 +147,9 @@ async def domain_round(game, target, config, ledger):
         ledger.observe(info["stamina"], info.get("capacity"))
     if not ledger.portions(40):
         return None
+    # World combat can leave the phone usable while blocking the party panel.
+    # Only read/switch the team at the verified portal, before any entry input.
+    await prepare(game, config.combat, team_slot=config.combat_team_slot)
     planned = min(ledger.planned_portions or ledger.desired_portions, ledger.portions(40))
     ledger.desired_portions = min(ledger.desired_portions, planned)
     entered = False

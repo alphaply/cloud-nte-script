@@ -230,7 +230,6 @@ async def probe(
             else:
                 result["interaction"] = await inspect_reward(game, in_arena=receipt.get("entry", {}).get("hunter_arena_entered", False))
         else:
-            await automatic_combat.prepare(game, config.combat, team_slot=config.combat_team_slot)
             remaining = await weekly.read_allowance(game) if target.category == "weekly" else None
             if target.category == "weekly":
                 result["weekly_remaining"] = remaining
@@ -251,10 +250,13 @@ async def probe(
                 game.ctx.log(error.message)
                 return result
             result["entry"] = info
+            if target.category == "weekly" and info["reward_cost"] != 60:
+                raise TaskError("weekly_cost_unconfirmed", "验收入口未确认周本奖励消耗")
+            if target.category in farming.NORMAL_DOMAINS and info["reward_cost"] != 40:
+                raise TaskError("domain_cost_changed", "验收入口未确认单次 40 体力，未进入挑战")
+            await automatic_combat.prepare(game, config.combat, team_slot=config.combat_team_slot)
             entered = True
             if target.category == "weekly":
-                if info["reward_cost"] != 60:
-                    raise TaskError("weekly_cost_unconfirmed", "验收入口未确认周本奖励消耗")
                 inspect_match = inspect_weekly_reward and config.weekly.mode == "matchmaking"
                 if rehearse and (entry_only or (not inspect_match and (remaining != 0 or config.weekly.mode != "solo"))):
                     await weekly.open_entry(game, info, remaining, allow_zero=True)

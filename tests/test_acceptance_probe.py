@@ -83,6 +83,29 @@ def setup(monkeypatch):
     return game, clock, calls
 
 
+@pytest.mark.parametrize("category,name", [("character_exp", "合订本"), ("weekly", "墨菲克斯")])
+async def test_probe_checks_party_only_after_travel_and_stops_before_entry(setup, category, name):
+    game, _, _ = setup
+    target = FarmTarget(category=category, target_name=name)
+    config = RoutineConfig(combat_team_slot=4)
+
+    async def blocked(_game, combat, *, team_slot):
+        acceptance.navigation.goto_domain.assert_awaited_once_with(game, target)
+        assert team_slot == 4 and combat == config.combat
+        raise TaskError("party_open_failed", "未打开编队页面")
+
+    acceptance.automatic_combat.prepare.side_effect = blocked
+    with pytest.raises(TaskError, match="未打开编队") as error:
+        await acceptance.probe(game, target, config, rehearse=True)
+    assert error.value.details["acceptance"]["claim_submitted"] is False
+    acceptance.automatic_combat.prepare.assert_awaited_once()
+    acceptance.navigation.enter_domain.assert_not_awaited()
+    acceptance.weekly.open_entry.assert_not_awaited()
+    acceptance.weekly.enter_weekly.assert_not_awaited()
+    acceptance.farming.abandon_domain.assert_not_awaited()
+    game.click_text.assert_not_awaited()
+
+
 @pytest.mark.parametrize("category", sorted(acceptance.farming.NORMAL_DOMAINS | {"weekly"}))
 async def test_all_domain_categories_stop_at_verified_reward_dialog(setup, category):
     game, _, calls = setup
