@@ -67,11 +67,17 @@ def phone_game(change=""):
 
 
 @pytest.mark.parametrize("key", ["Escape", "F1"])
-async def test_confirmed_phone_ignores_animated_character_and_icon_text(key):
+@pytest.mark.parametrize("mode", ["auto_play", "copilot"])
+async def test_confirmed_phone_ignores_animated_character_and_icon_text(key, mode):
     game, ctl = phone_game()
-    await direct(game, ctl, fake_provider(Decision("打开", "press_key", {"key": key})), "auto_play")
+    ctl.wait_for_approval = AsyncMock(return_value=True)
+    await direct(game, ctl, fake_provider(Decision("打开", "press_key", {"key": key})), mode)
     game.browser.input.hold.assert_awaited_once_with(key, 0.08)
     ctl.agent_session.on_input.assert_called_once()
+    if mode == "auto_play":
+        ctl.wait_for_approval.assert_not_awaited()
+        assert all(c.args == (NOTICE_REGION,) for c in game.texts.await_args_list)
+        return
     assert ctl.agent_session.ledger.facts["recent_scenes"] == ["phone"]
     assert ctl.agent_session.ledger.facts["hud"] == {"scene": "menu", "menu": "phone"}
 
@@ -109,14 +115,15 @@ async def test_phone_to_weekly_list_is_local_for_single_goal_and_resumes_compoun
         ("account", "其他设备"),
     ],
 )
-async def test_animation_never_authorizes_a_changed_phone_or_notice(change, reason):
+async def test_copilot_checks_changed_phone_or_notice_before_input(change, reason):
     game, ctl = phone_game(change)
+    ctl.wait_for_approval = AsyncMock(return_value=True)
     provider = fake_provider(Decision("打开", "press_key", {"key": "Escape"}))
     if change == "account":
         with pytest.raises(TaskError, match=reason):
-            await direct(game, ctl, provider, "auto_play")
+            await direct(game, ctl, provider, "copilot")
     else:
-        assert reason in await direct(game, ctl, provider, "auto_play")
+        assert reason in await direct(game, ctl, provider, "copilot")
         event = next(m for m in ctl.agent_session.messages if m["kind"] == "interrupted")
         assert "未发送输入" in event["text"] and reason in event["text"]
     game.browser.input.hold.assert_not_awaited()
@@ -125,6 +132,15 @@ async def test_animation_never_authorizes_a_changed_phone_or_notice(change, reas
 
 async def test_continuous_yolo_replans_after_real_menu_change_without_replaying_escape():
     game, ctl = phone_game("guide")
+    capture = game.frame
+
+    async def change_menu(fresh=False):
+        current = await capture(fresh=fresh)
+        if current.video_frames >= 2:
+            current.pixels[:] = 45
+        return current
+
+    game.frame = change_menu
     provider = fake_provider(
         Decision("收起手机", "press_key", {"key": "Escape"}),
         Decision("看到探索指南", "finish_task", {"reason": "done", "summary": "探索指南已打开"}),
@@ -132,8 +148,8 @@ async def test_continuous_yolo_replans_after_real_menu_change_without_replaying_
     assert "已结束本轮" in await direct(game, ctl, provider, "auto_play", steps=None)
     assert provider.decide.await_count == 2
     sent = provider.decide.await_args.kwargs
-    assert "切换到探索指南" in sent["prompt"] and "未发送输入" in sent["prompt"]
-    assert json.loads(sent["prompt"].splitlines()[-1])["hud"]["frame_id"] > 2
+    assert "画面已切换" in sent["prompt"] and "未发送输入" in sent["prompt"]
+    assert json.loads(sent["prompt"].splitlines()[-1])["frame_id"] > 2
     game.browser.input.hold.assert_not_awaited()
     ctl.agent_session.on_input.assert_not_called()
 
@@ -202,3 +218,101 @@ async def test_continuous_goal_stops_on_takeover_and_keeps_vision_settings():
     assert ctl.status()["agent_compact_vision"] and ctl.status()["agent_max_steps"] is None
     game.browser.input.hold.assert_not_awaited()
     game.browser.input.release.assert_awaited()
+
+
+@pytest.mark.parametrize("compact", [False, True])
+async def test_yolo_travel_uses_direct_frames_without_hud_or_approval(compact, monkeypatch):
+    game, ctl = fake_game()
+    ctl.wait_for_approval = AsyncMock(side_effect=AssertionError("YOLO 不等待审批"))
+    game.scroll = AsyncMock()
+    game.drag = AsyncMock()
+    scan = AsyncMock(side_effect=AssertionError("普通输入不应串行识别 HUD"))
+    monkeypatch.setattr(runtime, "scan_hud", scan)
+    # The map panel and the center crop return different parts of the label.
+    game.texts.side_effect = lambda region: [hit("本周领取奖")] if region != NOTICE_REGION else []
+    provider = fake_provider(
+        Decision("前往", "click_point", {"x": 0.909, "y": 0.726}),
+        Decision("追踪", "click_point", {"x": 0.861, "y": 0.888}),
+        Decision("地图", "scroll", {"direction": "up", "x": 0.45, "y": 0.5}),
+        Decision("平移", "drag", {"start_x": 0.5, "start_y": 0.6, "end_x": 0.5, "end_y": 0.4}),
+        Decision("返回", "press_key", {"key": "Escape"}),
+        Decision("走路", "move_direction", {"direction": "w", "duration_ms": 350}),
+        Decision("结束", "finish_task", {"reason": "done", "summary": "已确认"}),
+    )
+    await ctl.dispatch(
+        dict(type="agent_chat", text="找到审判官并前往", compact_vision=compact, mode="auto_play")
+    )
+    result = await ctl.agent_session.run(game, ctl.agent_request, provider=provider)
+    assert "已结束本轮" in result
+    assert game.browser.page.mouse.down.await_count == 2
+    assert game.scroll.await_count == game.drag.await_count == 1
+    for request in provider.decide.await_args_list:
+        payload = json.loads(request.kwargs["prompt"].splitlines()[-1])
+        assert "hud" not in payload and "som" not in payload
+        assert not {"hud", "recent_scenes", "som"} & payload["ledger"]["facts"].keys()
+        assert request.kwargs["jpeg"] and not request.kwargs.get("extra_images")
+        assert "read_hud_state" not in str(request.kwargs["tools"])
+    assert game.browser.input.hold.await_count == game.browser.input.key_down.await_count == 1
+    assert all(call.args == (NOTICE_REGION,) for call in game.texts.await_args_list)
+    scan.assert_not_awaited()
+    ctl.wait_for_approval.assert_not_awaited()
+    assert not any(m["kind"] == "approval_request" for m in ctl.agent_session.messages)
+
+
+@pytest.mark.parametrize("change", ["account", "stale", "target", "motion"])
+async def test_yolo_capture_before_dispatch_is_fresh_and_bound_to_pointer(change):
+    game, ctl = fake_game()
+    capture = game.frame
+
+    async def fresh(fresh=False):
+        frame = await capture(fresh=fresh)
+        if frame.video_frames == 2:
+            if change == "account":
+                game.texts.return_value = [hit("账号已在其他设备登录，此客户端被强制下线")]
+            elif change == "stale":
+                frame.stale = True
+            elif change == "target":
+                frame.pixels[300:340, 515:590] = 20
+            else:
+                frame.pixels[48:314, 260:338] = 28
+        return frame
+
+    game.frame = fresh
+    p = fake_provider(Decision("追踪", "click_point", {"x": 0.861, "y": 0.888}))
+    if change == "account":
+        with pytest.raises(TaskError, match="其他设备"):
+            await direct(game, ctl, p, "auto_play")
+    else:
+        reason = await direct(game, ctl, p, "auto_play")
+        if change == "target":
+            assert "点击位置" in reason
+        if change == "stale":
+            assert "视频帧" in reason
+    assert game.browser.page.mouse.down.await_count == int(change == "motion")
+
+
+async def test_yolo_model_question_is_a_terminal_report_without_modal():
+    game, ctl = fake_game()
+    provider = fake_provider(Decision("", "ask_human", {"question": "允许点击追踪吗？"}))
+    async with asyncio.timeout(1):
+        reason = await direct(game, ctl, provider, "auto_play", steps=None)
+    assert "本轮已结束" in reason
+    assert ctl.agent_session.messages[-2]["text"].endswith("允许点击追踪吗？")
+    assert not ctl.approval and not ctl.approval_id
+    assert not any(m.get("pending_approval") for m in ctl.agent_session.messages)
+
+
+async def test_yolo_manual_stop_cancels_continuous_move_and_releases():
+    game, ctl = fake_game()
+    pressed = asyncio.Event()
+    game.browser.input.key_down.side_effect = lambda _: pressed.set()
+    provider = fake_provider(
+        Decision("前进", "move_direction", {"direction": "w", "duration_ms": 3000})
+    )
+    task = await launch(game, ctl, provider, mode="auto_play", use_som=False, steps=None)
+    await asyncio.wait_for(pressed.wait(), 1)
+    await ctl.dispatch({"type": "emergency"})
+    await asyncio.gather(task, return_exceptions=True)
+    assert task.cancelled() and ctl.paused_agent and not ctl.approval
+    game.browser.input.release.assert_awaited()
+    assert provider.decide.await_count == 1

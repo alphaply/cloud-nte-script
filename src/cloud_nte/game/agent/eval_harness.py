@@ -118,13 +118,13 @@ class Scenario:
         reason = "tool_calls" if decision.tool_name else "stop"
         return httpx.Response(200, json=dict(choices=[dict(finish_reason=reason, message=message)]))
 
-    async def start(self, goal, *decisions, resume=False):
+    async def start(self, goal, *decisions, resume=False, mode="auto_play"):
         self.decisions = iter(decisions)
         await self.ctl.dispatch(
             dict(
                 type="agent_resume" if resume else "agent_chat",
                 text=goal,
-                mode="auto_play",
+                mode=mode,
                 use_som=True,
                 max_steps=len(decisions),
             )
@@ -316,6 +316,7 @@ async def approval_steer_and_f8_resume(case):
         "检查路口",
         _call("type_text", text="向导"),
         _call("move_direction", direction="a", duration_ms=3000),
+        mode="copilot",
     )
     approval = await case.pending()
     case.check(

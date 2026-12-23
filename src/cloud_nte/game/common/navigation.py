@@ -261,15 +261,16 @@ async def raise_unavailable(game, name, reason):
     )
 
 
-def weekly_tracking_allowance(hits, name):
+def weekly_tracking_allowance(hits, name, *, allow_tracked=False):
     """Accept only the named weekly map panel with a single tracking action."""
     from cloud_nte.game.modules.stamina.weekly import parse_allowance
 
     strong = [hit for hit in hits if hit.score >= .9]
     titles = [normalized_text(h.text) for h in strong if h.x >= .8 and .065 <= h.y <= .115]
     actions = [normalized_text(h.text) for h in hits if h.y >= .81 and h.score >= .75]
-    if (titles != [normalized_text(name)] or actions != ["追踪"]
-            or not any(h.y >= .81 and normalized_text(h.text) == "追踪" for h in strong)
+    allowed = {"追踪", "取消追踪"} if allow_tracked else {"追踪"}
+    if (titles != [normalized_text(name)] or len(actions) != 1 or actions[0] not in allowed
+            or not any(h.y >= .81 and normalized_text(h.text) == actions[0] for h in strong)
             or not any(normalized_text(h.text) == "异象巡礼" for h in strong)):
         return None
     return parse_allowance([h.text for h in strong if .335 <= h.y <= .40])

@@ -1,19 +1,20 @@
 """Local list traversal. Finding a row never activates its button."""
 
 import asyncio
+import re
 from typing import Literal
 
 import cv2
 from pydantic import Field, field_validator
 
 from cloud_nte.game.agent.model import Parameters
-from cloud_nte.game.agent.perception import FrameWatchdog
-from cloud_nte.game.common.visual import normalized_text, pixel_roi
+from cloud_nte.game.agent.perception import RISK, FrameWatchdog, check_notice, strip_texts, text
+from cloud_nte.game.common.visual import GUIDE_TITLE, normalized_text, pixel_roi
 from cloud_nte.game.modules.stamina.catalog import DESTINATIONS, target_labels
 
 from .input_tools import Unit, pointer
 from .registry import RiskLevel, ToolResult, ToolSpec
-from .vision_tools import Query, locate, mark, scan_hud
+from .vision_tools import Query, guide_body, locate, mark, scan_hud
 
 WEEKLY_NAMES = tuple(label for label, _ in DESTINATIONS["weekly"].values())
 WEEKLY_TAB = (0.10, 0.724, 0.28, 0.083)
@@ -39,7 +40,7 @@ class ScrollToText(Query):
 
 
 async def weekly_rows(game, query):
-    names = await game.texts(WEEKLY_NAMES_AREA)
+    names = await strip_texts(game, WEEKLY_NAMES_AREA)
     labels = target_labels(query)
     hits = [h for h in names if h.score >= 0.85 and normalized_text(h.text) in labels]
     button = None
@@ -47,7 +48,7 @@ async def weekly_rows(game, query):
         # Never attach the next row's action to a half-visible name.
         candidates = [
             h
-            for h in await game.texts(WEEKLY_BUTTONS)
+            for h in await strip_texts(game, WEEKLY_BUTTONS)
             if h.score >= 0.85
             and normalized_text(h.text) == "前往"
             and abs(h.y - hits[0].y) < 0.055
@@ -55,6 +56,28 @@ async def weekly_rows(game, query):
         if len(candidates) == 1:
             button = candidates[0]
     return hits, button
+
+
+async def on_weekly_tab(game):
+    hits = await strip_texts(game, WEEKLY_TAB)
+    if any(h.score >= 0.85 and normalized_text(h.text) == "异象巡礼" for h in hits):
+        return True
+    return bool(await game.find("异象巡礼", WEEKLY_TAB, score=0.85))
+
+
+async def check_weekly_page(game):
+    """The guide is already open. Verify its anchors and dialogs, not the world HUD."""
+    notices = await check_notice(game)
+    center = guide_body(await game.texts((0.20, 0.22, 0.60, 0.56)))
+    if match := RISK.search(center + text(notices)):
+        return "画面含敏感操作：" + match.group()
+    if re.search("请输入|输入内容|输入文字|输入框", center):
+        return "出现输入框，停止翻页"
+    if "探索指南" not in text(await strip_texts(game, GUIDE_TITLE)) or not await on_weekly_tab(
+        game
+    ):
+        return "未确认异象巡礼列表，已停止翻页"
+    return ""
 
 
 async def search_list(ctx, args, *, weekly=False):
@@ -77,14 +100,14 @@ async def search_list(ctx, args, *, weekly=False):
     while True:
         watch.check_control()
         frame = await ctx.next_frame()
-        hud = await scan_hud(game, frame)
-        if hud.risk or hud.input_ready:
-            return stopped(hud.risk or "出现输入框，停止翻页")
         if weekly:
-            if hud.menu != "guide" or not await game.find("异象巡礼", WEEKLY_TAB, score=0.85):
-                return stopped("未确认异象巡礼列表，已停止翻页")
+            if reason := await check_weekly_page(game):
+                return stopped(reason)
             hits, button = await weekly_rows(game, args.query)
         else:
+            hud = await scan_hud(game, frame)
+            if hud.risk or hud.input_ready:
+                return stopped(hud.risk or "出现输入框，停止翻页")
             if (hud.scene, hud.menu) != (ctx.hud.scene, ctx.hud.menu):
                 return stopped("列表已切换，已停止翻页")
             hits, button = await locate(ctx, args), None

@@ -10,7 +10,7 @@ from cloud_nte.game.agent.model import AgentError, Parameters
 from cloud_nte.game.agent.perception import FrameWatchdog, WatchdogTrip
 from cloud_nte.runtime.browser import TaskError
 
-from .registry import AutonomyTier, Preview, RiskLevel, ToolResult, ToolSpec, approval_reason
+from .registry import Preview, RiskLevel, ToolResult, ToolSpec, input_risk
 
 
 class BatchStep(Parameters):
@@ -41,7 +41,7 @@ async def _preflight(registry, ctx, args):
         preview = await spec.preview(ctx, params) if spec.preview else Preview()
         if preview.error:
             raise AgentError(preview.error)
-        if approval_reason(spec, params, ctx.hud, preview, AutonomyTier.AUTO_PLAY):
+        if input_risk(spec, params, ctx.hud, preview):
             raise AgentError("微批禁止执行需确认的动作")
 
 

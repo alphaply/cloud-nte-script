@@ -13,6 +13,7 @@ from cloud_nte.game.agent.perception import (
     DIALOGUE_OPTIONS,
     INTERACTION,
     RISK,
+    check_notice,
     encode_jpeg,
     mask_private,
     text,
@@ -20,7 +21,6 @@ from cloud_nte.game.agent.perception import (
     world_hud,
 )
 from cloud_nte.game.agent.som import MAX_MARKS, build_som_map, public_ocr
-from cloud_nte.game.common.account_guard import NOTICE_REGION, stop_if_account_in_use
 from cloud_nte.game.common.navigation import map_reward_cost, weekly_tracking_allowance
 from cloud_nte.game.common.visual import GUIDE_TITLE, low_cpu, normalized_text
 from cloud_nte.game.inspection.pause import PHONE_REGION
@@ -56,7 +56,7 @@ MAP_DETAIL = (0.72, 0.04, 0.27, 0.91)
 
 
 def tracking_panel(hits):
-    """A named weekly pin with just 追踪 is not the reward confirmation."""
+    """Identify the selected map pin on both sides of a tracking action."""
     titles = [
         normalized_text(h.text)
         for h in hits
@@ -65,30 +65,38 @@ def tracking_panel(hits):
     if (
         len(titles) == 1
         and map_reward_cost(hits) == 60
-        and weekly_tracking_allowance(hits, titles[0]) is not None
+        and weekly_tracking_allowance(hits, titles[0], allow_tracked=True) is not None
     ):
-        return titles[0]
+        tracked = any(h.y >= 0.81 and normalized_text(h.text) == "取消追踪" for h in hits)
+        return titles[0] + (" · 已追踪" if tracked else " · 可追踪")
     return ""
 
 
-def map_body(hits):
-    # Only the two informational labels on the verified right-hand panel.
-    return text(
-        h
-        for h in hits
-        if not (
-            h.x >= 0.72
-            and 0.23 <= h.y <= 0.41
-            and re.fullmatch(
-                r"收取奖励消耗|本周可?领取奖励次数:?(?:[0-3]/3)?", normalized_text(h.text)
+def map_status_label(hit):
+    value = normalized_text(hit.text)
+    # Crops can cut right through either row. A standalone 领取 still matters.
+    return (
+        hit.x >= 0.72
+        and 0.23 <= hit.y <= 0.41
+        and (
+            len(value) >= 4
+            and any(
+                full.startswith(value)
+                for full in ("收取奖励消耗", "本周领取奖励次数:", "本周可领取奖励次数:")
             )
+            or re.fullmatch(r"本周可?领取奖励次数:?[0-3]/3", value)
         )
     )
 
 
+def map_body(hits):
+    # The center scan ends at x=.80. It can return a clipped prefix such as
+    # 本周领取奖. This exemption only runs after reading the entire side panel.
+    return text(h for h in hits if not map_status_label(h))
+
+
 async def scan_hud(game, frame):
-    notices = await game.texts(NOTICE_REGION)
-    await stop_if_account_in_use(game, notices)
+    notices = await check_notice(game)
     center_hits = await game.texts((0.20, 0.22, 0.60, 0.56))
     center = text(center_hits)
     prompt_hits = await game.texts(INTERACTION)
@@ -127,8 +135,8 @@ async def scan_hud(game, frame):
             title := tracking_panel(await game.texts(MAP_DETAIL))
         ):
             scene, menu = "menu", "map"
-            center = map_body(center_hits)
-            prompt = title + map_body(prompt_hits)
+            center = map_body(center_hits) + map_body(prompt_hits)
+            prompt = title
         else:
             scene = "menu" if re.search("环期赏令|设置|背包|探索指南|菜单", labels) else "unknown"
     match = RISK.search(center + line + prompt + text(notices))
@@ -286,6 +294,10 @@ async def zoom_inspect(ctx, args, preview):
 
 
 async def read_hud_state(ctx, args, preview):
+    if ctx.hud.menu == "map":
+        return ToolResult(True, "当前场景：地图 · " + ctx.hud.prompt, ctx.hud.public())
+    if ctx.hud.scene == "unknown":
+        return ToolResult(True, "本地未识别场景，请以当前画面为准", ctx.hud.public())
     return ToolResult(True, "当前场景：" + ctx.hud.scene, ctx.hud.public())
 
 

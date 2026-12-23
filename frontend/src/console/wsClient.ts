@@ -11,7 +11,7 @@ export type AgentProgress = {
 }
 export const phases: Record<AgentProgress['phase'], string> = {
   observe: '读取新画面', model: '模型看图中', review: '核对动作', approval: '等待你的确认',
-  verify: '复核现场', execute: '执行操作',
+  verify: '检查新画面', execute: '本地执行',
 }
 export const toolLabels: Record<string, string> = {
   move_direction: '连续移动', turn_camera: '转动镜头', turn_camera_angle: '按角度转向',
@@ -33,7 +33,7 @@ export type AgentMessage = {
 }
 export type AgentTool = {
   name: string; level: AgentLevel; description: string; risk: 'safe'|'moderate'|'confirm'; scenes: string[]
-  mutated: boolean; count: number; duration_ms: number
+  mutated: boolean; numbered_only?: boolean; count: number; duration_ms: number
 }
 export type Preset = { name: string; kind: 'openai'|'anthropic'|'gemini'; base_url: string; model: string }
 export type Effort = 'auto'|'none'|'minimal'|'low'|'medium'|'high'|'xhigh'|'max'

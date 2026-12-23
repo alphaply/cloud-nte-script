@@ -9,10 +9,9 @@ from pydantic import Field, field_validator, model_validator
 
 from cloud_nte.game.agent.calibration import CameraCalibration, angle_to_deltas, split_deltas
 from cloud_nte.game.agent.model import AgentError, Parameters
-from cloud_nte.game.agent.perception import RISK, text, visual_delta
-from cloud_nte.game.common.account_guard import NOTICE_REGION, stop_if_account_in_use
+from cloud_nte.game.agent.perception import RISK, check_notice, text, visual_delta
 
-from .registry import Preview, RiskLevel, ToolResult, ToolSpec
+from .registry import AutonomyTier, Preview, RiskLevel, ToolResult, ToolSpec
 
 Unit = Annotated[float, Field(ge=0, le=1)]
 
@@ -103,6 +102,8 @@ def crosshair(x, y):
 
 async def click_preview(ctx, args):
     x, y = args.x, args.y
+    if ctx.mode == AutonomyTier.AUTO_PLAY and (not ctx.batch_watchdog or ctx.hud.scene == "visual"):
+        return Preview([crosshair(x, y)], point=(x, y))
     roi = (min(0.76, max(0, x - 0.12)), min(0.90, max(0, y - 0.05)), 0.24, 0.10)
     target = text(await ctx.game.texts(roi))
     risk = "目标附近检测到敏感操作" if RISK.search(target) else ""
@@ -151,7 +152,7 @@ async def gesture_result(ctx, summary):
     # Scroll and drag intentionally change the list under the pointer. Do not
     # classify that as a surprise transition halfway through a gesture.
     after = await ctx.next_frame()
-    await stop_if_account_in_use(ctx.game, await ctx.game.texts(NOTICE_REGION))
+    await check_notice(ctx.game)
     delta = round(visual_delta(ctx.hud.frame, after), 3)
     hint = "画面已变化，请核对新图" if delta >= 1 else "画面变化很小，请检查是否到达边界或换用拖动"
     return ToolResult(True, f"{summary}，{hint}", {"visual_delta": delta})
@@ -273,7 +274,7 @@ async def type_text(ctx, args, preview):
 
 
 def register(registry):
-    navigation = ("world", "talk")
+    navigation = ("world", "talk", "visual")
     registry.register(
         ToolSpec(
             "click_point",
@@ -295,7 +296,7 @@ def register(registry):
             scroll,
             RiskLevel.MODERATE,
             True,
-            ("menu", "unknown", "world"),
+            ("menu", "unknown", "world", "visual"),
             preview=scroll_preview,
         )
     )
@@ -308,7 +309,7 @@ def register(registry):
             drag,
             RiskLevel.MODERATE,
             True,
-            ("menu", "unknown"),
+            ("menu", "unknown", "visual"),
             preview=drag_preview,
         )
     )
@@ -362,7 +363,7 @@ def register(registry):
         ToolSpec(
             "type_text",
             "L0",
-            "经批准在明确的输入框插入单行文字",
+            "在明确的输入框插入单行文字，不提交",
             TypeText,
             type_text,
             RiskLevel.CONFIRM,

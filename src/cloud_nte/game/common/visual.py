@@ -250,33 +250,38 @@ class VisualGame:
         if frame is None:
             frame = await self.frame(fresh=fresh)
         if region not in frame.regions:
-            roi = pixel_roi(region, frame.width, frame.height)
-            recognized = await asyncio.to_thread(self.vision.text, frame.pixels, roi)
-            frame.regions[region] = [
-                TextHit(
-                    text,
-                    score,
-                    (sum(point[0] for point in box) / len(box) + roi[0]) / frame.width,
-                    (sum(point[1] for point in box) / len(box) + roi[1]) / frame.height,
-                    (max(point[0] for point in box) - min(point[0] for point in box)) / frame.width,
-                    (max(point[1] for point in box) - min(point[1] for point in box))
-                    / frame.height,
-                )
-                for text, score, box in zip(
-                    recognized["texts"], recognized["scores"], recognized["boxes"]
-                )
-            ]
-            self.ctx.emit(
-                {
-                    "type": "metric",
-                    "details": {
-                        "ocr_ms": round(recognized["latency_ms"], 1),
-                        "ocr_cache_hit": recognized.get("cache_hit", False),
-                        "screenshot_ms": round(self.browser.frames.last_latency_ms, 1),
-                    },
-                }
-            )
+            frame.regions[region] = await self._region_hits(frame, region, self.vision.text)
         return frame.regions[region]
+
+    async def strip_texts(self, region: Region) -> list[TextHit]:
+        """Keep a narrow crop at native size. Vision caches it separately from scaled OCR."""
+        frame = self.current or await self.frame()
+        return await self._region_hits(frame, region, self.vision.text_strip)
+
+    async def _region_hits(self, frame, region, reader):
+        roi = pixel_roi(region, frame.width, frame.height)
+        recognized = await asyncio.to_thread(reader, frame.pixels, roi)
+        self.ctx.emit({
+            "type": "metric",
+            "details": {
+                "ocr_ms": round(recognized["latency_ms"], 1),
+                "ocr_cache_hit": recognized.get("cache_hit", False),
+                "screenshot_ms": round(self.browser.frames.last_latency_ms, 1),
+            },
+        })
+        return [
+            TextHit(
+                text,
+                score,
+                (sum(point[0] for point in box) / len(box) + roi[0]) / frame.width,
+                (sum(point[1] for point in box) / len(box) + roi[1]) / frame.height,
+                (max(point[0] for point in box) - min(point[0] for point in box)) / frame.width,
+                (max(point[1] for point in box) - min(point[1] for point in box)) / frame.height,
+            )
+            for text, score, box in zip(
+                recognized["texts"], recognized["scores"], recognized["boxes"]
+            )
+        ]
 
     async def find(
         self,

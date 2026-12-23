@@ -363,8 +363,38 @@ async def test_only_verified_map_tracking_ignores_reward_information(alert):
     assert view.menu == "map" and bool(view.risk) == bool(alert)
     provider = fake_provider(Decision("追踪", "click_point", dict(x=0.91, y=0.87)))
     await direct(game, ctl, provider, "auto_play")
-    assert ctl.wait_for_approval.await_count == int(bool(alert))
-    assert game.browser.page.mouse.down.await_count == int(not alert)
+    ctl.wait_for_approval.assert_not_awaited()
+    game.browser.page.mouse.down.assert_awaited_once()
     game.labels[MAP_DETAIL][-1] = label("领取", 0.91, 0.87)
     unverified = await scan_hud(game, await game.frame(fresh=True))
     assert unverified.menu != "map" and unverified.risk
+
+
+@pytest.mark.parametrize("action,expected", [("追踪", "可追踪"), ("取消追踪", "已追踪")])
+async def test_clipped_center_uses_selected_weekly_pin_but_not_an_unrelated_dialog(
+    action, expected
+):
+    from cloud_nte.game.agent.tools.vision_tools import MAP_DETAIL
+    from cloud_nte.game.common.navigation import weekly_tracking_allowance
+    from cloud_nte.game.inspection.pause import PHONE_REGION
+
+    game, _ = guide()
+    game.labels[GUIDE_TITLE] = []
+    # The center crop ends at 80% width. Real 1080p OCR gives these two fragments.
+    game.labels[CENTER] = [label("收取奖励消", 0.771, 0.317), label("本周领取奖", 0.771, 0.362)]
+    game.labels[PHONE_REGION] = [label("本周领取奖励次数：", 0.789, 0.362)]
+    panel = game.labels[MAP_DETAIL] = [
+        label("审判官", 0.830, 0.095),
+        label("异象巡礼", 0.835, 0.149),
+        label("收取奖励消耗", 0.781, 0.316),
+        label("x60", 0.971, 0.317),
+        label("本周领取奖励次数：", 0.790, 0.362),
+        label("0/3", 0.973, 0.362),
+        label(action, 0.859, 0.890),
+    ]
+    hud = await scan_hud(game, await game.frame(fresh=True))
+    assert hud.menu == "map" and not hud.risk and hud.prompt == "审判官 · " + expected
+    # The production travel check still requires 追踪, never 取消追踪.
+    assert weekly_tracking_allowance(panel, "审判官") == (0 if action == "追踪" else None)
+    game.labels[CENTER].append(hit("确认领取"))
+    assert (await scan_hud(game, await game.frame(fresh=True))).risk

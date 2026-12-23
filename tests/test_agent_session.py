@@ -145,7 +145,8 @@ async def test_direct_visual_question_only_reads_account_notice_and_masked_frame
     image = cv2.imdecode(np.frombuffer(sent["jpeg"], np.uint8), cv2.IMREAD_COLOR)
     assert image[25, 25].mean() > 200 and image[-5:].max() < 8 and image[-40, 20].max() < 8
     names = {entry["function"]["name"] for entry in sent["tools"]}
-    assert not names & {"click_mark", "zoom_inspect"} and "turn_camera" in names
+    assert not names & {"click_mark", "zoom_inspect", "read_hud_state"}
+    assert len(names) == 22 and "turn_camera" in names
     assert ctl.agent_session.progress["step"] == 1
     assert ctl.agent_session.progress["model_ms"] >= 0
 
@@ -292,7 +293,7 @@ async def test_direct_goal_turns_once_then_observes_and_reports_without_replay(f
         json.loads(call.kwargs["prompt"].splitlines()[-1])
         for call in provider.decide.await_args_list
     ]
-    assert after["hud"]["frame_id"] > before["hud"]["frame_id"]
+    assert after["frame_id"] > before["frame_id"]
     assert before["step"] == 1 and after["step"] == 2 and after["max_steps"] == 3
     assert "水平 +15" in after["ledger"]["completed_steps"][-1]
     if failure:
@@ -316,8 +317,9 @@ async def test_only_initial_numbered_observation_can_retry_an_idle_animation(mon
 @pytest.mark.parametrize(
     "case", ["idle", "slow_ocr", "small_dialog", "background", "prompt", "notice", "click"]
 )
-async def test_only_plain_navigation_rechecks_isolated_avatar_motion(case):
+async def test_copilot_only_plain_navigation_rechecks_isolated_avatar_motion(case):
     game, ctl = fake_game()
+    ctl.wait_for_approval = AsyncMock(return_value=True)
     capture = game.frame
 
     async def frame(fresh=False):
@@ -346,7 +348,7 @@ async def test_only_plain_navigation_rechecks_isolated_avatar_motion(case):
     else:
         decision = Decision(tool_name="turn_camera", tool_args=dict(dx=15, dy=0))
     provider = fake_provider(decision)
-    reason = await direct(game, ctl, provider, "auto_play")
+    reason = await direct(game, ctl, provider, "copilot")
     assert provider.decide.await_count == 1
     game.browser.page.mouse.down.assert_not_awaited()
     if case in {"idle", "slow_ocr"}:
@@ -382,13 +384,13 @@ async def test_steering_queued_during_decision_and_ask_human():
 
 
 @pytest.mark.parametrize("approved", [False, True])
-async def test_sensitive_auto_play_asks_and_binds_one_approval(approved):
+async def test_sensitive_copilot_asks_and_binds_one_approval(approved):
     game, ctl = fake_game()
     game.texts.side_effect = lambda roi: [hit("确认购买")] if roi == (0.2, 0.22, 0.6, 0.56) else []
     provider = fake_provider(
         Decision(tool_name="press_key", tool_args=dict(key="q")), Decision("停止")
     )
-    task = await launch(game, ctl, provider, mode="auto_play")
+    task = await launch(game, ctl, provider, mode="copilot")
     request_id = await pending(ctl)
     card = ctl.agent_session.messages[-1]
     assert (

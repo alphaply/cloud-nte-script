@@ -52,9 +52,12 @@ def local_vision():
     return Vision(runtime)
 
 
-@pytest.mark.parametrize("width", [1920, 1280])
+@pytest.mark.parametrize("width,reader", [
+    (1920, "text"), (1280, "text"),
+    (1920, "text_strip"), (1280, "text_strip"), (960, "text_strip"),
+])
 @pytest.mark.parametrize("name,expected", [("forced_logout", True), ("exit_cancel", False)])
-def test_real_notice_crop_through_local_ocr(local_vision, width, name, expected):
+def test_real_notice_crop_through_local_ocr(local_vision, width, reader, name, expected):
     data = json.loads((FIXTURES / f"{name}.json").read_text(encoding="utf-8"))
     pixels = np.zeros((1080, 1920, 3), dtype=np.uint8)
     left, top, right, bottom = data["crop"]
@@ -63,7 +66,7 @@ def test_real_notice_crop_through_local_ocr(local_vision, width, name, expected)
     height = pixels.shape[0]
     x, y, w, h = NOTICE_REGION
     roi = (int(x * width), int(y * height), int(w * width), int(h * height))
-    result = local_vision.text(pixels, roi)
+    result = getattr(local_vision, reader)(pixels, roi)
     hits = [
         TextHit(
             text,

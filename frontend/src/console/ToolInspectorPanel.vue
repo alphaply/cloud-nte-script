@@ -9,8 +9,7 @@ const query = ref('')
 const storage = computed(() => session.status.storage)
 const mib = (bytes: number) => (bytes / 1024 ** 2).toFixed(1)
 const levels = { L0: '键鼠与等待', L1: '视觉与连续动作', L2: '本地技能', L3: '协作与结束' }
-const numbered = (name: string) => name === 'zoom_inspect' || name === 'click_mark'
-const direct = computed(() => tools.value.filter(t => !numbered(t.name)).length)
+const direct = computed(() => tools.value.filter(t => !t.numbered_only).length)
 const groups = computed(() => {
   const term = query.value.trim().toLowerCase()
   return Object.entries(levels).map(([level, title]) => ({
@@ -19,8 +18,8 @@ const groups = computed(() => {
   })).filter(group => group.items.length)
 })
 function policy(tool: AgentTool) {
-  if (tool.name === 'ask_human') return '等待回复'
-  if (tool.risk === 'confirm') return '始终确认'
+  if (tool.name === 'ask_human') return 'YOLO 汇报后停止'
+  if (tool.risk === 'confirm') return '仅 YOLO 自动'
   if (!tool.mutated) return '无游戏输入'
   return 'YOLO 自动'
 }
@@ -35,7 +34,7 @@ watch([() => session.connected, () => session.status.agent?.running, () => sessi
 <template>
   <AgentMemory />
   <div class="row"><strong class="flex">Agent 工具 · {{ tools.length }}</strong><button @click="refresh" :disabled="!session.connected">刷新统计</button></div>
-  <p class="tool-note">直接看图可用 {{ direct }} 项，视觉编号可用 {{ tools.length }} 项。YOLO 自动操作普通界面，敏感目标和不明弹窗仍需确认。</p>
+  <p class="tool-note">直接看图可用 {{ direct }} 项，视觉编号可用 {{ tools.length }} 项。YOLO 自动执行，不弹审批。单步和协作模式保留确认。</p>
   <label class="tool-search">
     <Search :size="16" />
     <input type="search" v-model="query" aria-label="搜索工具" placeholder="搜索动作、用途或工具名" />
@@ -51,7 +50,7 @@ watch([() => session.connected, () => session.status.agent?.running, () => sessi
           <small :class="{ warning: tool.risk === 'confirm' }">{{ policy(tool) }}</small>
         </div>
         <p>{{ tool.description }}</p>
-        <small v-if="numbered(tool.name)">仅视觉编号 · </small>
+        <small v-if="tool.numbered_only">仅视觉编号 · </small>
         <small>{{ tool.count }} 次<span v-if="tool.count"> · 合计 {{ (tool.duration_ms / 1000).toFixed(1) }} 秒，含等待</span></small>
       </article>
     </section>

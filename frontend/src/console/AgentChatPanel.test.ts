@@ -31,6 +31,9 @@ it('空闲态显示当前模型、计费提示、四档自主等级及新目标�
   expect(html).not.toContain('停止 Agent')
   expect(html).toContain('aria-label="持续执行" aria-pressed="true"')
   expect(html).toContain('省流 720p')
+  expect(html).toContain('不弹审批')
+  expect(html).toContain('消耗游戏资源')
+  expect(html).not.toContain('敏感操作需确认')
 })
 
 it('未发送的动作显示具体原因，状态行不重复相同原因', async () => {

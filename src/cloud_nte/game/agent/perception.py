@@ -3,7 +3,7 @@
 import asyncio
 import re
 import time
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 
 import cv2
 import numpy as np
@@ -89,6 +89,30 @@ def visual_delta(left, right):
     return float(np.mean(cv2.absdiff(sample(left.pixels), sample(right.pixels))))
 
 
+def visual_transition(before, latest, point=None):
+    """A full scene cut or replaced pointer target needs a new decision.
+
+    Animated characters, timers and moving HUD artwork are ordinary video.
+    Compare the intended click locally instead of matching unrelated text.
+    """
+    if before.pixels.shape != latest.pixels.shape:
+        return "视频尺寸已改变"
+    if latest.pixels[::12, ::12].mean() < 5:
+        return "画面正在加载"
+    if visual_delta(before, latest) > 42:
+        return "画面已切换"
+    if point:
+        x, y = point
+        area = np.s_[
+            max(0, round((y - 0.026) * before.height)) : round((y + 0.026) * before.height),
+            max(0, round((x - 0.035) * before.width)) : round((x + 0.035) * before.width),
+        ]
+        diff = cv2.absdiff(before.pixels[area], latest.pixels[area])
+        if np.mean(diff > 64) > 0.50:
+            return "点击位置的内容已切换"
+    return ""
+
+
 def background_motion(left, right):
     """Use only the two decision frames. Do not treat flow as arrival or distance."""
     if left.pixels.shape != right.pixels.shape:
@@ -127,6 +151,21 @@ def background_motion(left, right):
 
 def text(hits):
     return "".join(normalized_text(hit.text) for hit in hits if hit.score >= 0.8)
+
+
+async def strip_texts(game, region):
+    """Only use native-size OCR for strips with legible native text."""
+    if callable(getattr(getattr(game, "vision", None), "text_strip", None)) and hasattr(
+        game, "strip_texts"
+    ):
+        return await game.strip_texts(region)
+    return await game.texts(region)
+
+
+async def check_notice(game):
+    hits = await strip_texts(game, NOTICE_REGION)
+    await stop_if_account_in_use(game, hits)
+    return hits
 
 
 def world_hud(vision, frame):
@@ -258,10 +297,18 @@ class FrameWatchdog:
             frame = await ctx.next_frame()
             if frame.stale or frame.pixels.shape != before.frame.pixels.shape:
                 raise WatchdogTrip("视频帧失效或尺寸变化")
-            if visual_delta(before.frame, frame) > 42:
+            # Walking and turning can replace the entire background. The live
+            # video, account, cancellation and blackout checks still apply.
+            if (
+                before.scene != "visual" or (not monitoring and self.stop_on_scene_change)
+            ) and visual_delta(before.frame, frame) > 42:
                 raise WatchdogTrip("画面突变，可能正在转场")
             if frame.pixels[::12, ::12].mean() < 5 and before.frame.pixels[::12, ::12].mean() >= 5:
                 raise WatchdogTrip("画面变黑，可能正在加载")
+            if before.scene == "visual":
+                await check_notice(ctx.game)
+                self.check_control()
+                return replace(before, frame=frame)
             current = await scan_hud(ctx.game, frame)
             self.check_control()
             if current.risk:

@@ -17,6 +17,14 @@ const agent = computed(() => session.status.agent)
 const running = computed(() => !!agent.value?.running)
 const paused = computed(() => session.status.agent_paused)
 const progress = computed(() => agent.value?.progress)
+const phaseTime = ref(0)
+watch(() => running.value && progress.value && [progress.value.step, progress.value.phase].join('/'), (phase, _, onCleanup) => {
+  phaseTime.value = 0
+  if (!phase || typeof window === 'undefined') return
+  const start = performance.now()
+  const timer = window.setInterval(() => { phaseTime.value = Math.floor((performance.now() - start) / 1000) }, 500)
+  onCleanup(() => window.clearInterval(timer))
+}, { immediate: true })
 const approval = computed(() => session.messages.find(m => m.pending_approval && m.id === session.status.approval_id))
 const movement = computed(() => {
   const { tool_name, tool_args: args } = approval.value ?? {}
@@ -45,7 +53,7 @@ const descriptions = {
   suggest: '只看画面并回答，不发送键鼠输入。',
   step: '每次操作前都先问你。',
   copilot: '自动移动、转向和推进普通对白，其余操作先问你。',
-  auto_play: '自动托管移动、对话和战斗。消费和分支需确认。',
+  auto_play: '自动托管移动、对话和战斗。不弹审批，可能消耗游戏资源。',
 }
 const examples = [
   { label: '观察周围', icon: Eye, mode: 'suggest', goal: '看看我前面有什么，可以往哪里走？只描述画面。' },
@@ -142,8 +150,8 @@ function stop() { request('agent_stop').catch(notice) }
               <CircleAlert v-else class="warning" :size="14"/>
               <span class="flex">{{ toolLabels[m.tool_name || ''] || m.tool_name }}</span>
               <span v-if="m.tool_level === 'L2'" class="skill-tag">L2 本地技能</span>
-              <small v-if="!m.tool_result">处理中…</small>
-              <small v-else-if="m.duration_ms != null">{{ m.duration_ms >= 1000 ? (m.duration_ms / 1000).toFixed(1) + ' 秒' : m.duration_ms + ' ms' }}</small>
+              <small v-if="!m.tool_result">{{ progress ? phases[progress.phase] : '准备中' }}</small>
+              <small v-else-if="m.duration_ms != null" title="从工具开始到返回，含等待">工具 {{ m.duration_ms >= 1000 ? (m.duration_ms / 1000).toFixed(1) + ' 秒' : m.duration_ms + ' ms' }}</small>
               <ChevronRight class="chevron" :size="14"/>
             </span>
             <p v-if="m.text" :class="{warning: m.tool_result?.ok === false}">{{ m.text }}</p>
@@ -161,7 +169,7 @@ function stop() { request('agent_stop').catch(notice) }
           </template>
         </details>
         <div v-else-if="m.kind !== 'tool_call'" class="bubble" :class="[m.role, m.kind]">
-          <small v-if="m.role === 'assistant'">Agent <span v-if="m.duration_ms">{{ (m.duration_ms/1000).toFixed(1) }} 秒</span></small>
+          <small v-if="m.role === 'assistant'">Agent <span v-if="m.duration_ms">模型 {{ (m.duration_ms/1000).toFixed(1) }} 秒</span></small>
           <small v-if="m.kind === 'steer'">中途纠偏</small><AgentText v-if="m.role === 'assistant'" :text="m.text"/><template v-else>{{ m.text }}</template>
         </div>
       </template>
@@ -182,13 +190,13 @@ function stop() { request('agent_stop').catch(notice) }
       <button :disabled="!idle || !agent || pending" @click="send(true)">继续执行</button>
     </div>
     <div v-if="running && !approval" class="run-phase" role="status">
-      <LoaderCircle :size="14" class="spin"/>{{ progress ? phases[progress.phase] : '准备中' }}
+      <LoaderCircle :size="14" class="spin"/>{{ progress ? phases[progress.phase] : '准备中' }}<span v-if="phaseTime > 0">{{ phaseTime }} 秒</span>
       <span class="spacer"/><span v-if="progress">{{ session.status.agent_max_steps == null ? '不限步数 · 第 ' + progress.step : '第 ' + progress.step + ' / ' + session.status.agent_max_steps }} 步</span>
     </div>
     <div v-if="!running" class="autonomy" aria-label="自主等级">
       <button v-for="(title, key) in modes" :key="key" :aria-pressed="mode === key" :title="descriptions[key]" @click="mode = key">{{ title }}</button>
     </div>
-    <small v-if="!running" class="mode-note">{{ continuous && mode === 'auto_play' ? '自动执行至完成或停止。敏感操作需确认。' : descriptions[mode] }}</small>
+    <small v-if="!running" class="mode-note">{{ mode === 'auto_play' ? '不弹审批，工具可直接消耗游戏资源。F8 急停。' : descriptions[mode] }}</small>
     <div class="composer" :class="{compact:approval}">
       <textarea v-model="text" :placeholder="running ? '中途纠偏，补充方向或要求…' : paused ? '补充说明后继续，或发送新目标…' : '输入本轮目标…'"
         :rows="running ? 1 : 2" maxlength="300" :disabled="!agent || !session.connected || session.status.active" @keydown.ctrl.enter.prevent="send()" @keydown.meta.enter.prevent="send()" />

@@ -36,6 +36,14 @@ def test_all_layers_have_strict_provider_schemas():
     registry = build_registry()
     assert {s.level for s in registry.specs.values()} == {"L0", "L1", "L2", "L3"}
     assert len(registry.specs) == 25
+    numbered_only = {t["name"] for t in registry.describe() if t["numbered_only"]}
+    assert numbered_only == {"read_hud_state", "click_mark", "zoom_inspect"}
+    for vendor in ("gemini", "anthropic", "openai"):
+        direct = registry.schemas(vendor, None)
+        assert len(direct) == 22
+        assert {
+            t.get("function", t)["name"] for t in direct
+        } == registry.specs.keys() - numbered_only
     for spec in registry.specs.values():
         assert spec.params.model_config["strict"]
         assert spec.params.model_config["extra"] == "forbid"
@@ -86,7 +94,8 @@ async def test_inputs_rejected_before_actions(name, args):
         ("auto_play", "q", "world", False, True),
         ("copilot", "Space", "dialogue", False, True),
         ("copilot", "f", "talk", False, True),
-        ("auto_play", "Escape", "unknown", True, True),
+        ("auto_play", "Escape", "unknown", False, True),
+        ("copilot", "Escape", "unknown", True, True),
     ],
 )
 async def test_autonomy_modes(mode, key, scene, wait, mutated):
@@ -169,16 +178,16 @@ async def test_camera_and_movement_share_one_continuous_hold():
 
 
 @pytest.mark.parametrize("word", ["支付", "抽卡", "确认", "消耗", "删除", "领取", "方斯"])
-async def test_auto_play_never_bypasses_sensitive_target_or_popup(word):
+async def test_copilot_never_bypasses_sensitive_target_or_popup(word):
     registry = build_registry()
     ctx = context()
     ctx.control.wait_for_approval.return_value = False
     ctx.game.texts.return_value = [TextHit("立即" + word, 0.99, 0.5, 0.4, 0.10, 0.05)]
     for name, args in [("click_text", dict(query="立即")), ("click_point", dict(x=0.5, y=0.4))]:
-        result = await registry.execute(name, args, ctx, "auto_play")
+        result = await registry.execute(name, args, ctx, "copilot")
         assert not result.ok and not result.mutated
     ctx.hud = Hud("world", frame(), risk=word)
-    await registry.execute("move_direction", dict(direction="w", duration_ms=150), ctx, "auto_play")
+    await registry.execute("move_direction", dict(direction="w", duration_ms=150), ctx, "copilot")
     assert ctx.control.wait_for_approval.await_count == 3
     assert not ctx.game.browser.page.mouse.mock_calls and not ctx.game.browser.input.mock_calls
 
@@ -202,15 +211,16 @@ async def test_ocr_overlay_and_unique_click_guard():
     assert registry.stats["click_text"]["count"] == 2
 
 
-async def test_text_requires_positive_scene_and_one_approval():
+@pytest.mark.parametrize("mode, approvals", [("auto_play", 0), ("copilot", 1)])
+async def test_text_requires_positive_scene_and_obeys_mode(mode, approvals):
     registry = build_registry()
     with pytest.raises(AgentError):
         await registry.execute("type_text", dict(text="hello"), context(), "auto_play")
     ctx = context("input")
     with pytest.raises(AgentError):
         await registry.execute("type_text", dict(text="line\n2"), ctx, "auto_play")
-    assert (await registry.execute("type_text", dict(text="测试 123"), ctx, "auto_play")).mutated
-    ctx.control.wait_for_approval.assert_awaited_once()
+    assert (await registry.execute("type_text", dict(text="测试 123"), ctx, mode)).mutated
+    assert ctx.control.wait_for_approval.await_count == approvals
     ctx.game.browser.input.command.assert_awaited_once_with(dict(type="text", text="测试 123"))
 
 

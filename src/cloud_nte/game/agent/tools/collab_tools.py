@@ -5,7 +5,7 @@ from pydantic import Field, model_validator
 from cloud_nte.game.agent.model import Parameters
 
 from .input_tools import Unit
-from .registry import ToolResult, ToolSpec
+from .registry import AutonomyTier, ToolResult, ToolSpec
 
 
 class Highlight(Parameters):
@@ -37,6 +37,8 @@ async def highlight_region(ctx, args, preview):
 
 
 async def ask_human(ctx, args, preview):
+    if ctx.mode == AutonomyTier.AUTO_PLAY:
+        return ToolResult(False, "缺少信息，已停止。" + args.question)
     approved, note = await ctx.ask(args.question, "ask_human", args.model_dump())
     return ToolResult(approved, "已收到人工回复" if approved else "人工拒绝", {"answer": note})
 
@@ -50,7 +52,9 @@ def register(registry):
         ToolSpec("highlight_region", "L3", "在诊断台标注归一化矩形", Highlight, highlight_region)
     )
     registry.register(
-        ToolSpec("ask_human", "L3", "暂停，询问操作者并等待回复", Question, ask_human)
+        ToolSpec(
+            "ask_human", "L3", "缺少必要信息时询问操作者。YOLO 直接汇报并结束", Question, ask_human
+        )
     )
     registry.register(
         ToolSpec("finish_task", "L3", "结束本轮，汇报完成或终止原因", Finish, finish_task)

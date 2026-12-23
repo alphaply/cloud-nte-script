@@ -105,12 +105,12 @@ async def test_mark_uses_moderate_policy_and_rechecks_exact_label_after_approval
         mouse.up.assert_awaited_once_with(button="right")
 
 
-async def test_mark_risk_escalates_in_auto_and_bad_id_never_clicks():
+async def test_mark_risk_escalates_in_copilot_and_bad_id_never_clicks():
     game, ctl = fake_game()
     game.vision = Mock()
     game.vision.text.return_value = reading(("立 即 领 取", 0.99, 150, 30))
     provider = fake_provider(Decision(tool_name="click_mark", tool_args={"mark_id": 1}))
-    task = await launch(game, ctl, provider, mode="auto_play", steps=1, use_som=True)
+    task = await launch(game, ctl, provider, mode="copilot", steps=1, use_som=True)
     approval = await pending(ctl)
     assert "敏感" in ctl.agent_session.messages[-1]["text"]
     await ctl.dispatch(dict(type="agent_approval", approval_id=approval, approved=False))

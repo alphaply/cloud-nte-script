@@ -12,6 +12,8 @@ from cloud_nte.game.agent.som import SomMap
 from cloud_nte.game.common.visual import GameFrame
 from cloud_nte.runtime.browser import TaskError
 
+NUMBERED_TOOLS = frozenset({"click_mark", "zoom_inspect", "read_hud_state"})
+
 
 class AutonomyTier(StrEnum):
     SUGGEST = "suggest"
@@ -142,17 +144,24 @@ def tool_schema(kind, name, description, params):
     return dict(type="function", function=dict(**fn, parameters=schema))
 
 
-def approval_reason(spec, args, hud, preview, mode):
+def input_risk(spec, args, hud, preview):
+    """Guard a multi-action plan independently of the user's approval mode."""
     if hud.risk or preview.risk:
         return hud.risk or preview.risk
-    if hud.scene == "unknown" and not (
-        mode == AutonomyTier.AUTO_PLAY and spec.name in {"scroll", "scroll_to_text"}
-    ):
+    if hud.scene == "unknown":
         return "场景或弹窗未确认"
     if spec.name != "scroll_to_text" and RISK.search(str(args.model_dump())):
         return "参数命中敏感操作"
     if spec.risk == RiskLevel.CONFIRM:
-        return "此工具始终需要人工确认"
+        return "此工具在当前模式需要人工确认"
+    return ""
+
+
+def approval_reason(spec, args, hud, preview, mode):
+    if mode == AutonomyTier.AUTO_PLAY:
+        return ""
+    if risk := input_risk(spec, args, hud, preview):
+        return risk
     if mode == AutonomyTier.STEP:
         return "单步模式：每次输入需批准"
     if mode == AutonomyTier.COPILOT and spec.risk != RiskLevel.SAFE and not preview.safe:
@@ -172,12 +181,12 @@ class ToolRegistry:
         self.stats[spec.name] = dict(count=0, duration_ms=0)
 
     def schemas(self, provider_kind, scene: str | None):
-        # Direct vision starts before local scene recognition finishes. Offer
-        # unnumbered tools, then validate against the actual scene before use.
+        # In direct mode the model judges the picture itself. No scene query
+        # or numbered targets are advertised, regardless of provider.
         return [
             tool_schema(provider_kind, s.name, s.description, s.params)
             for s in self.specs.values()
-            if (s.name not in {"click_mark", "zoom_inspect"} if scene is None else s.allows(scene))
+            if (s.name not in NUMBERED_TOOLS if scene is None else s.allows(scene))
         ]
 
     def describe(self):
@@ -188,6 +197,7 @@ class ToolRegistry:
                 description=s.description,
                 risk=s.risk,
                 mutated=s.mutated,
+                numbered_only=s.name in NUMBERED_TOOLS,
                 scenes=s.scenes,
                 **self.stats[s.name],
             )
@@ -233,7 +243,7 @@ class ToolRegistry:
             return ToolResult(True, "仅建议，未发送输入", {"suggestion": True})
         if spec.delegates:
             return await spec.handler(ctx, params, preview)
-        if batch and approval_reason(spec, params, ctx.hud, preview, AutonomyTier.AUTO_PLAY):
+        if batch and input_risk(spec, params, ctx.hud, preview):
             return ToolResult(False, "微批禁止执行需确认的动作")
         reason = approval_reason(spec, params, ctx.hud, preview, mode)
         if reason:
@@ -254,7 +264,7 @@ class ToolRegistry:
                 if not preview.matches(latest):
                     raise AgentError("目标或风险提示变化，旧建议已丢弃")
                 preview = latest
-        if batch and approval_reason(spec, params, ctx.hud, preview, AutonomyTier.AUTO_PLAY):
+        if batch and input_risk(spec, params, ctx.hud, preview):
             return ToolResult(False, "微批复核发现敏感操作")
 
         async def dispatch():

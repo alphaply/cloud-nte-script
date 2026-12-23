@@ -218,7 +218,7 @@ onBeforeUnmount(() => {
         <div class="activity flex" aria-live="polite">
           <span class="progress-step">
             <Activity :size="15"/>
-            {{ progress ? '第 ' + progress.step + ' / ' + status.agent_max_steps + ' 步' : '当前状态' }}
+            {{ progress ? '第 ' + progress.step + (status.agent_max_steps == null ? '' : ' / ' + status.agent_max_steps) + ' 步' : '当前状态' }}
             <small v-if="progress?.model_ms != null">模型 {{ (progress.model_ms/1000).toFixed(1) }} 秒</small>
           </span>
           <span class="ellipsis" :title="activity">{{ session.picking ? '点击画面追加坐标' : activity }}</span>

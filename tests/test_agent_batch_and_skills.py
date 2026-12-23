@@ -390,14 +390,28 @@ async def test_dialogue_only_clicks_body_and_stops_on_first_boundary(event):
     ctx.ask.assert_not_awaited()
 
 
+async def test_yolo_daily_runs_once_without_waiting_for_an_approval(monkeypatch):
+    game, ctl = fake_game()
+    action = AsyncMock(return_value=complete("已检查邮件"))
+    monkeypatch.setattr(daily, "mail", action)
+    ctl.wait_for_approval = AsyncMock(side_effect=AssertionError("不应弹出审批"))
+    call = Decision(tool_name="run_daily_module", tool_args=dict(module="mail"))
+    provider = fake_provider(call, call)
+    reason = await (await launch(game, ctl, provider, mode="auto_play", goal="收邮件"))
+    assert "禁止自动重放" in reason and provider.decide.await_count == 1
+    action.assert_awaited_once()
+    ctl.wait_for_approval.assert_not_awaited()
+    assert not any(m["kind"] == "approval_request" for m in ctl.agent_session.messages)
+
+
 @pytest.mark.parametrize("approved", [True, False])
-async def test_daily_requires_approval_and_ends_turn_without_replay(monkeypatch, approved):
+async def test_copilot_daily_requires_approval_and_ends_turn_without_replay(monkeypatch, approved):
     game, ctl = fake_game()
     action = AsyncMock(return_value=complete("已检查邮件", private="not-for-model"))
     monkeypatch.setattr(daily, "mail", action)
     call_mail = Decision(tool_name="run_daily_module", tool_args=dict(module="mail"))
     provider = fake_provider(call_mail, call_mail)
-    task = await launch(game, ctl, provider, mode="auto_play")
+    task = await launch(game, ctl, provider, mode="copilot")
     approval = await pending(ctl)
     action.assert_not_awaited()
     await ctl.dispatch(dict(type="agent_approval", approved=approved, approval_id=approval))
@@ -439,7 +453,7 @@ async def test_replay_validated_data_only_and_releases(tmp_path, source):
         "replay_recorded_skill", dict(name="前进"), ctx, "auto_play"
     )
     assert result.ok and result.data["executed_count"] == 2
-    ctx.ask.assert_awaited_once()
+    ctx.ask.assert_not_awaited()
     ctx.game.browser.input.hold.assert_awaited_once_with("w", 0.02)
     ctx.game.browser.input.move_relative.assert_awaited_once_with(10, -5)
     ctx.game.browser.input.release.assert_awaited()
@@ -482,7 +496,7 @@ async def test_replay_rejects_symlinks_late_unsafe_actions_and_edits_after_appro
 
     async def run():
         return await build_registry().execute(
-            "replay_recorded_skill", dict(name="a"), ctx, "auto_play"
+            "replay_recorded_skill", dict(name="a"), ctx, "copilot"
         )
 
     assert not (await run()).ok

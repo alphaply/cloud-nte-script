@@ -12,7 +12,7 @@ from cloud_nte.game.common.visual import GUIDE_TITLE
 from cloud_nte.game.inspection.pause import PHONE_REGION
 from cloud_nte.runtime.browser import TaskError
 
-from .list_tools import WEEKLY_TAB, ScrollToText, WeeklyList, search_list
+from .list_tools import ScrollToText, WeeklyList, on_weekly_tab, search_list
 from .recorded import RecordedSkill, recording_preview, replay_recorded_skill
 from .registry import RiskLevel, ToolResult, ToolSpec
 from .vision_tools import scan_hud
@@ -28,7 +28,7 @@ async def open_weekly_list(ctx, args, preview):
     ):
         return ToolResult(False, "当前菜单未确认是手机或探索指南，未发送输入")
     FrameWatchdog(ctx).check_control()
-    if args.target and ctx.hud.menu == "guide" and await game.find("异象巡礼", WEEKLY_TAB, score=0.85):
+    if args.target and ctx.hud.menu == "guide" and await on_weekly_tab(game):
         return await search_list(ctx, ScrollToText(query=args.target), weekly=True)
     try:
         remaining = await read_allowance(game, on_progress=ctx.on_progress)
@@ -74,8 +74,10 @@ async def run_auto_combat(ctx, args, preview):
     try:
         # The party screen is locked during combat. The local controller can
         # resolve unknown slots, unless the player requested an exact team.
-        if args.team_slot or args.strict_party_read or (
-            ctx.hud.scene != "combat" and not getattr(game.ctx, "combat_party", None)
+        if (
+            args.team_slot
+            or args.strict_party_read
+            or (ctx.hud.scene != "combat" and not getattr(game.ctx, "combat_party", None))
         ):
             await automatic_combat.prepare(
                 game, config, team_slot=args.team_slot, strict_party_read=args.strict_party_read
@@ -217,7 +219,7 @@ def register(registry):
         ToolSpec(
             "run_daily_module",
             "L2",
-            "确认后执行邮件、咖啡、家具、派遣、展览柜、喷泉、活跃奖励或兑换码一次，禁止重放",
+            "按玩家明确目标执行邮件、咖啡、家具、派遣、展览柜、喷泉、活跃奖励或兑换码一次，禁止重放",
             DailyModule,
             run_daily_module,
             RiskLevel.CONFIRM,
@@ -228,7 +230,7 @@ def register(registry):
         ToolSpec(
             "replay_recorded_skill",
             "L2",
-            "审批后按名称回放本地示范或原语预设一次，可随时接管",
+            "按名称回放本地示范或原语预设一次，可随时接管",
             RecordedSkill,
             replay_recorded_skill,
             RiskLevel.CONFIRM,
