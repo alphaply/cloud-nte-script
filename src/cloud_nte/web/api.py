@@ -145,6 +145,9 @@ def create_app(settings: Settings | None = None, worker_target=None) -> FastAPI:
     install_notification_routes(app)
     install_run_file_routes(app)
     install_history_routes(app)
+    from cloud_nte.web.inspection import install_inspection_routes
+
+    install_inspection_routes(app)
     install_sharing(app)
     app.include_router(taygedo_router)
     from cloud_nte.web.cloud_management import install_cloud_routes
@@ -258,6 +261,8 @@ def create_app(settings: Settings | None = None, worker_target=None) -> FastAPI:
             account = db.get(Account, account_id)
             if not account:
                 raise HTTPException(404, "账号不存在")
+            if app.state.controller.inspection.owns(account):
+                raise HTTPException(409, "请先结束该账号的诊断")
             if db.scalar(select(Run).where(Run.account_id == account_id, Run.status.in_(ACTIVE))):
                 raise HTTPException(409, "请先取消该账号的活动任务")
             if "expected_uid" in body.model_fields_set and body.expected_uid != account.expected_uid:
@@ -653,6 +658,7 @@ def create_app(settings: Settings | None = None, worker_target=None) -> FastAPI:
             "concurrency": concurrency,
             "timezone": settings.timezone,
             "active_run_id": controller.active["run_id"] if controller.active else None,
+            "inspection": controller.inspection.status(include_link=False),
             "control_protocol": 2,
             "active_run_ids": list(controller.workers),
             "workers": [{"run_id": run_id, "account_id": worker.get("account_id"),

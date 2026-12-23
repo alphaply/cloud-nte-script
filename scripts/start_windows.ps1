@@ -74,6 +74,10 @@ try {
         Write-Host "Cloud NTE: http://$binding"
         exit 0
     }
+    if (-not $args.Count -and (Test-Path -LiteralPath '.venv\Scripts\python.exe' -PathType Leaf)) {
+        & .\.venv\Scripts\python.exe scripts\open_running.py
+        if ($LASTEXITCODE -eq 0) { exit 0 }
+    }
     $arch = if ($env:PROCESSOR_ARCHITEW6432) { $env:PROCESSOR_ARCHITEW6432 } else { $env:PROCESSOR_ARCHITECTURE }
     if ($arch -ne 'AMD64') { throw 'Native Windows requires x64. Use start.bat docker with linux/amd64 support.' }
     $uv = Get-LocalUv

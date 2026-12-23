@@ -108,3 +108,57 @@ def test_zip_updates_prepare_before_activation_and_keep_data_path(launcher, tmp_
     lookup.side_effect = OSError("offline")
     assert updater.run_archive_update(tmp_path, args, paths) == 0
     assert launch.call_args.args == (tree, sha, [*args, *paths], tmp_path)
+
+
+def test_double_click_reuses_local_cloud_nte_only(launcher, monkeypatch):
+    import open_running
+
+    opened = []
+    monkeypatch.delenv("CLOUD_NTE_RELEASE_CHILD", raising=False)
+    monkeypatch.delenv("CLOUD_NTE_DATA_DIR", raising=False)
+    monkeypatch.delenv("CLOUD_NTE_HOST", raising=False)
+    monkeypatch.setenv("CLOUD_NTE_PORT", "18766")
+    monkeypatch.setattr(open_running, "desktop_available", lambda: True)
+    monkeypatch.setattr(open_running.webbrowser, "open", opened.append)
+    monkeypatch.setattr(open_running, "probe", lambda port: port == 18766)
+    monkeypatch.setattr(sys, "argv", ["start_source.py"])
+    monkeypatch.setattr(launcher, "platform_target", lambda: pytest.fail("tried to prepare twice"))
+    launcher.main()
+    assert opened == ["http://127.0.0.1:18766/"]
+    for key, value in [
+        ("CLOUD_NTE_PORT", "0"),
+        ("CLOUD_NTE_PORT", "not-a-port"),
+        ("CLOUD_NTE_DATA_DIR", "/other"),
+        ("CLOUD_NTE_HOST", "elsewhere.invalid"),
+    ]:
+        with monkeypatch.context() as patch:
+            patch.setenv(key, value)
+            assert not open_running.open_running()
+    assert len(opened) == 1
+
+
+def test_double_click_probe_expects_management_api(launcher, monkeypatch):
+    from email.message import Message
+    from unittest.mock import Mock
+
+    import open_running
+
+    headers = Message()
+    headers["Content-Type"] = "application/json"
+    replies = []
+    connection = Mock()
+    connection.getresponse.side_effect = lambda: replies.pop(0)
+    monkeypatch.setattr(open_running.http.client, "HTTPConnection", lambda *a, **k: connection)
+
+    def response(data, status=200):
+        return Mock(status=status, headers=headers, read=Mock(return_value=json.dumps(data).encode()))
+
+    health = response(dict(status="ok",version="0.1.5.1",build_sha="test"))
+    replies.extend([health, response(dict(auth_required=True,authenticated=False))])
+    assert open_running.probe(8765)
+    replies.extend([response(dict(status="ok")), health, response({})])
+    assert not open_running.probe(8765)
+    assert not open_running.probe(8765)
+    replies.append(response({}, 302))
+    with pytest.raises(ValueError):
+        open_running.probe(8765)

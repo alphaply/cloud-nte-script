@@ -25,6 +25,7 @@ COPY scripts/prepare_runtime.py ./scripts/prepare_runtime.py
 RUN .venv/bin/python scripts/prepare_runtime.py && \
     groupadd -g 10001 cloudnte && useradd -u 10001 -g cloudnte -m cloudnte && \
     mkdir /data && chown cloudnte:cloudnte /data
+COPY scripts/inspect_game_ui.py scripts/record_game_video.py ./scripts/
 COPY src ./src
 COPY README.md ./
 RUN --mount=type=cache,target=/root/.cache/uv uv sync --frozen --extra vision --no-dev

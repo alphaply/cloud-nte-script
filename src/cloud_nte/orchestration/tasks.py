@@ -83,6 +83,7 @@ class TaskContext:
     world_load_timeout_seconds: int = WORLD_LOAD_TIMEOUT_SECONDS
     _vision: Vision | None = field(default=None, repr=False)
     _last_game_frame: bytes | None = field(default=None, repr=False)
+    on_evidence: Callable[[str], None] | None = field(default=None, repr=False)
 
     def vision(self) -> Vision:
         if self._vision is None:

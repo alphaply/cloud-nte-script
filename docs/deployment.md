@@ -39,7 +39,7 @@ flowchart TD
 .\start.bat
 ```
 
-从旧版继续使用 `Start-CloudNTE.cmd` 也可以：存在 `dist\CloudNTE\CloudNTE.exe` 时启动打包版，纯源码目录会转发到 `start.bat`。需要沿用已有账号数据时，显式传入原数据目录：
+`Start-CloudNTE.cmd` 在有源码时优先调用 `start.bat`，旧安装仅有 `dist\CloudNTE\CloudNTE.exe` 时继续使用该程序。需要沿用已有账号数据时，可显式传入原数据目录。
 
 ```powershell
 .\start.bat --data-dir "D:\Cloud NTE\data" --port 8876 --no-open
@@ -57,7 +57,7 @@ flowchart TD
 
 ## Linux 源码运行
 
-适用于 x86_64、glibc 系统。请使用普通用户执行，有桌面环境会自动打开浏览器，无桌面时直接访问终端打印的地址：
+适用于 x86_64、glibc 系统。桌面环境可双击 `Start-CloudNTE.desktop`，首次解压后可在文件属性中允许执行，按桌面环境提示允许启动。此文件通过 [Desktop Entry 的 `%k`](https://specifications.freedesktop.org/desktop-entry/latest/exec-variables.html) 定位同目录下的 `start.sh`，请勿单独移动。也可以用普通用户在终端执行以下命令。无桌面时直接访问终端打印的地址。
 
 ```sh
 ./start.sh
@@ -91,9 +91,17 @@ flowchart TD
 
 只有直接运行 `cloud-nte` 命令且未指定数据目录时才使用操作系统默认用户目录；源码启动器默认使用仓库内的 `.data/`。
 
+## 打开云诊断台
+
+Windows 双击 `Start-CloudNTE.cmd`，macOS 双击 `Start.command`，Linux 双击 `Start-CloudNTE.desktop`。这些入口先打开 WebUI。无参数启动时，会检查本机回环地址上 Cloud NTE 的健康和管理接口，已在运行时直接打开浏览器。指定数据目录、命令行参数或其他主机时仍走相应的启动流程。升级前请先正常退出旧服务。
+
+在工作台完成管理登录和游戏账号登录，点击「云诊断台」打开同一站点下的 `/console`。管理服务继续运行。Docker 版已内置诊断程序，无需映射额外端口。反向代理应将 `/console`、`/api/`、`/c/` 和 `/ro/` 转给同一个服务，保留原 Host 并支持 WebSocket 升级。控制链接与旁观链接包含临时令牌，应避免将完整路径写入代理日志。仅在可信网络或 HTTPS 中使用，远程访问前请设管理口令。
+
+使用默认启动器时诊断台沿用主服务的数据目录。需要在容器里热加载正在修改的源码时，把当前仓库的 `src` 和 `scripts` 分别只读挂载到 `/app/src` 和 `/app/scripts`。前端源码更新后运行 `npm --prefix frontend run build:console`，再刷新诊断台页面。修改启动脚本或浏览器参数后结束并重开诊断。详见[实机诊断说明](live-debugging.md)。
+
 ## 源码 ZIP 更新
 
-从 v0.1.4.19 起，每次从同一个解压目录运行 `start.bat` 或 `sh start.sh`，启动器都会在启动服务前检查 GitHub 正式版本标签。它按版本号选择新版，将该提交的源码和依赖准备在原目录的 `.bootstrap/releases/`，准备成功后才记为启用。下载或准备失败会提示并继续启动上次可用版本。需要更新正在运行的服务时，等任务结束后关闭启动窗口，再从原入口启动。服务运行期间不会自行重启。
+从 v0.1.4.19 起，使用同一个解压目录中的 `start.bat` 或 `sh start.sh` 新启动服务前，启动器会检查 GitHub 正式版本标签。复用正在运行的 WebUI 时跳过更新。它按版本号选择新版，将该提交的源码和依赖准备在原目录的 `.bootstrap/releases/`，准备成功后才记为启用。下载或准备失败会提示并继续启动上次可用版本。需要更新正在运行的服务时，等任务结束后关闭启动窗口，再从原入口启动。服务运行期间不会自行重启。
 
 - **账号和端口**：默认继续使用原解压目录的 `.data/` 和 `.runtime/`。自定义的 `--data-dir`、`--runtime-dir`、`--port` 等启动参数也会传给新版。后续一直从原目录启动，无需进入缓存目录。
 - **固定当前版本**：在启动前设置环境变量 `CLOUD_NTE_AUTO_UPDATE=0`。已成功启用的版本仍会运行；清除此变量后恢复检查。Git 工作副本沿用开发者自己的更新流程。

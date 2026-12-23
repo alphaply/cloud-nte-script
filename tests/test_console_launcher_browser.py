@@ -1,0 +1,89 @@
+"""Real WebUI tabs, owner auth, and a disposable console process with no game inputs."""
+
+import asyncio
+import re
+import socket
+
+import pytest
+import uvicorn
+from playwright.async_api import async_playwright
+
+from cloud_nte.core.config import Settings
+from cloud_nte.core.models import Account
+from cloud_nte.web.api import create_app
+from tests.test_web_inspection import local_console
+
+
+@pytest.mark.browser
+async def test_console_from_dashboard_separate_tab_and_stop(settings):
+    desktop = Settings()
+    if not desktop.chrome_path.exists() or not (desktop.frontend_dir / "index.html").is_file():
+        pytest.skip("Prepare pinned Chrome and build the WebUI")
+    settings.frontend_dir = desktop.frontend_dir
+    app = create_app(settings)
+    server = uvicorn.Server(uvicorn.Config(app, log_level="error", access_log=False))
+    with socket.socket() as sock:
+        sock.bind(("127.0.0.1", 0))
+        url = "http://127.0.0.1:" + str(sock.getsockname()[1])
+        worker = asyncio.create_task(server.serve(sockets=[sock]))
+        try:
+            async with asyncio.timeout(12):
+                while not server.started:
+                    if worker.done():
+                        await worker
+                        pytest.fail("test server stopped")
+                    await asyncio.sleep(0.04)
+            app.state.controller.inspection.target = local_console
+            async with async_playwright() as playwright:
+                browser = await playwright.chromium.launch(executable_path=str(desktop.chrome_path))
+                ctx = await browser.new_context(viewport={"width": 1280, "height": 800})
+                ctx.set_default_timeout(8000)
+                page = await ctx.new_page()
+                await page.goto(url + "/console")
+                await page.get_by_placeholder("输入口令或令牌").fill(
+                    (settings.data_dir / "admin-token").read_text()
+                )
+                await page.get_by_role("button", name="登录进入").click()
+                await page.get_by_role("link", name="前往工作台").wait_for()
+                response = await ctx.request.post(
+                    url + "/api/v1/accounts", data={"name": "本机测试", "expected_uid": "12001"}
+                )
+                assert response.ok
+                account = (await response.json())["id"]
+                await page.reload()
+                await page.get_by_role("button", name="登录游戏账号").wait_for()
+                with app.state.sessions.begin() as db:
+                    db.get(Account, account).auth_status = "ready"
+                await page.goto(url)
+                async with ctx.expect_page() as popup:
+                    await page.get_by_role("link", name="诊断", exact=True).click()
+                launcher = await popup.value
+                await launcher.get_by_role("button", name="启动诊断").wait_for()
+                assert await launcher.get_by_label("游戏账号").input_value() == account
+                assert app.state.controller.inspection.active is None
+                await launcher.set_viewport_size({"width": 375, "height": 750})
+                assert await launcher.evaluate("document.body.scrollWidth <= innerWidth")
+                await launcher.get_by_label("会话上限").select_option("15")
+                await launcher.get_by_role("button", name="启动诊断").click()
+                await launcher.wait_for_url(re.compile(r".*/c/[^/]+/$"))
+                await launcher.get_by_role("button", name="游戏 Agent").wait_for()
+                await launcher.get_by_role("link", name="工作台").wait_for()
+                await launcher.get_by_text("会话剩余", exact=False).wait_for()
+                await page.get_by_role("button", name="结束诊断").wait_for()
+                assert await page.get_by_role("button", name="运行", exact=True).is_disabled()
+                check = await ctx.request.get(url + "/api/v1/inspection")
+                first = await check.json()
+                assert first["phase"] == "ready"
+                # Reopen the page, without creating another child or reentering credentials.
+                await launcher.goto(url + "/console")
+                await launcher.wait_for_url(url + first["console_url"])
+                await launcher.get_by_role("link", name="工作台").wait_for()
+                page.on("dialog", lambda d: d.accept())
+                await page.get_by_role("button", name="结束诊断").click()
+                await launcher.wait_for_url(url + "/console")
+                await launcher.get_by_role("button", name="启动诊断").wait_for()
+                assert app.state.controller.inspection.active is None
+                await browser.close()
+        finally:
+            server.should_exit = True
+            await worker

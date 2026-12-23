@@ -45,14 +45,16 @@ flowchart LR
 
 | 你的设备 | 在解压目录中操作 |
 | --- | --- |
-| Windows 64 位 | 双击 `start.bat`。如果 Windows 提示下载的脚本被阻止，在 ZIP 的属性中选择「解除锁定」后重新解压。 |
-| Apple Silicon Mac，macOS 14 或以上 | 在终端进入解压目录，运行 `sh start.sh`。 |
-| Linux x86_64，glibc | 在终端进入解压目录，运行 `sh start.sh`。首次缺少浏览器系统库时按终端提示安装。 |
+| Windows 64 位 | 双击 `Start-CloudNTE.cmd` 或 `start.bat`。如果 Windows 提示下载的脚本被阻止，在 ZIP 的属性中选择「解除锁定」后重新解压。 |
+| Apple Silicon Mac，macOS 14 或以上 | 双击 `Start.command`。也可以在终端运行 `sh start.sh`。 |
+| Linux x86_64，glibc | 在桌面环境中允许启动后双击 `Start-CloudNTE.desktop`，或运行 `sh start.sh`。首次缺少浏览器系统库时按提示安装。 |
 | 使用 Docker 的电脑或 NAS | 安装 Docker 和 Compose v2。下载单个 [compose.yaml](compose.yaml) 到固定目录，在该目录运行 `docker compose up -d --pull always --wait app`。已有完整源码时，Windows 也可用 `start.bat image`，macOS / Linux 可用 `sh start.sh image`。 |
 
 服务就绪后打开 [本机控制台](http://127.0.0.1:8765)。NAS 默认只监听宿主机回环地址，局域网访问见[部署指南](docs/deployment.md#访问配置与-nas-性能)。
 
-**以后怎么更新？** 从 v0.1.4.19 开始，ZIP 用户每次用原目录的启动入口打开服务，都会自动检查正式版本。有新版时另存源码、准备依赖，沿用原有账号和计划。Docker 用户在任务空闲时再次执行上表的命令，就会拉取镜像并更新同一个服务。旧版 ZIP 的迁移、固定版本和 NAS 定时更新见[更新说明](docs/deployment.md#源码-zip-更新)。
+**启动云诊断台**  先在工作台登录游戏账号，再点右上角「云诊断台」或账号卡片的「诊断」。[独立页面](http://127.0.0.1:8765/console)会复用管理登录。选择账号和时长后点「启动诊断」，就能看画面、接管键鼠、录制示范、热加载步骤或使用[视觉游戏 Agent](docs/game-agent.md#配置模型)。关标签页会保留会话，使用完请点「结束诊断」。详细操作见[实机诊断说明](docs/live-debugging.md)。
+
+**以后怎么更新？** 从 v0.1.4.19 开始，ZIP 用户用原目录的启动入口新开服务时会自动检查正式版本。无参数双击会优先打开本机已运行的 WebUI。有新版时另存源码、准备依赖，沿用原有账号和计划。Docker 用户在任务空闲时再次执行上表的命令，就会拉取镜像并更新同一个服务。旧版 ZIP 的迁移、固定版本和 NAS 定时更新见[更新说明](docs/deployment.md#源码-zip-更新)。
 
 ## 上手四步
 

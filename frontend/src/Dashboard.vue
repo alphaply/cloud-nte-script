@@ -1,10 +1,11 @@
 <script setup lang="ts">
 import { computed, defineAsyncComponent, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import {
-  CalendarDays, CalendarRange, ChartColumn, Clock3, History, LayoutDashboard, ListOrdered, Settings,
+  ArrowUpRight, CalendarDays, CalendarRange, ChartColumn, Clock3, History, LayoutDashboard, ListOrdered, Settings,
 } from 'lucide-vue-next'
 import { NAlert, NButton, NEmpty, NForm, NFormItem, NInput, NModal, NSelect, NSwitch, NTag, useMessage, useDialog } from 'naive-ui'
 import { api, bootstrapShare, shareId, defaults, statusLabels, timeLabel, type Account, type AuthStatus, type Run, type RunPage, type RunSummary, type Schedule, type Task, type QueueStats } from './api'
+import { inspectionLabels, samePlayer, type InspectionStatus } from './inspection'
 import ReadOnlyPreview from './ReadOnlyPreview.vue'
 import LiveSession from './LiveSession.vue'
 import StaminaBalance from './StaminaBalance.vue'
@@ -39,6 +40,8 @@ const redeemAccount = ref<Account | null>(null)
 const SystemSettingsView = defineAsyncComponent(() => import('./SystemSettingsView.vue'))
 const TaygedoPanel = defineAsyncComponent(() => import('./TaygedoPanel.vue'))
 const WeekPlanner = defineAsyncComponent(() => import('./WeekPlanner.vue'))
+const InspectionLauncher = defineAsyncComponent(() => import('./InspectionLauncher.vue'))
+const isLauncher = typeof location !== 'undefined' && /^\/console\/?$/.test(location.pathname)
 const message = useMessage(), dialog = useDialog()
 const authenticated = ref(false), booting = ref(true), token = ref(''), busy = ref(false)
 const authRequired = ref(true), shareTarget = ref<Account | null>(null), bootError = ref('')
@@ -50,6 +53,19 @@ const taskModal = ref(false), selectedAccount = ref<string | null>(null), select
 const scheduleModal = ref(false), scheduleEdit = ref<Schedule | null>(null), scheduleAccount = ref<string | null>(null)
 const planTarget = ref<WeekTarget | null>(null), weekDirty = ref(false)
 const defaultsEditor = ref<{ account: Account; week: WeekPlan; catalog: ModuleCatalog; kind?:string }>()
+const inspection = computed<InspectionStatus | undefined>(() => diagnostics.value?.inspection)
+const inspecting = computed(() => !!inspection.value?.id)
+const inspected = computed(() => inspecting.value ? accounts.value.find(a => a.id === inspection.value?.account_id) : undefined)
+function inConsole(account: Account) { return samePlayer(account, inspected.value) }
+function stopInspection() {
+  const id = inspection.value?.id
+  if (!id || !window.confirm('结束当前诊断并退出该账号的云游戏会话？')) return
+  void perform(async () => {
+    await api('/inspection/' + id, 'DELETE')
+    await refresh()
+  })
+}
+let consoleChannel: BroadcastChannel | undefined
 const navOpen = ref(false)
 const accountSection=ref('基本信息')
 const editing=computed(()=>accounts.value.find(a=>a.id===accountEdit.value))
@@ -120,7 +136,7 @@ function resumeDashboard() {
 async function refresh(polling = false) {
   if (!authenticated.value) return
   const now = performance.now()
-  const live = !!(runs.value.length || queueStats.value?.current || (detail.value && ['queued','running'].includes(detail.value.status)))
+  const live = !!(inspecting.value || runs.value.length || queueStats.value?.current || (detail.value && ['queued','running'].includes(detail.value.status)))
   if (polling && (refreshing || !pollDue(now, lastRead, live, document.hidden))) return
   const request = ++refreshRequest
   refreshing = true
@@ -135,7 +151,7 @@ async function readDashboard(request: number, now: number, polling: boolean) {
   const activePage = polling ? await activeRequest : null
   if (request !== refreshRequest || !authenticated.value) return
   const force = !activePage || activeKey(runs.value) !== activeKey(activePage)
-  const live = !!(activePage?.length || queueStats.value?.current)
+  const live = !!(inspecting.value || activePage?.length || queueStats.value?.current)
   const reads = dashboardReads(view, now, lastRead, live, force)
   const [nextRuns, accountList, scheduleList, system, queue, page] = await Promise.all([
     activeRequest,
@@ -173,6 +189,7 @@ async function signIn() {
   await perform(async () => {
     const status = await api<AuthStatus>('/auth/login', 'POST', { token: token.value })
     token.value = ''; authenticated.value = status.authenticated; authRequired.value = status.auth_required
+    if (isLauncher) return
     ;[tasks.value, routineCatalog.value] = await Promise.all([api<Task[]>('/tasks'), api('/routine/catalog')])
     await refresh()
     await readRoute()
@@ -353,7 +370,7 @@ onMounted(async () => {
     const status = await api<AuthStatus>('/auth/status')
     authenticated.value = status.authenticated
     authRequired.value = status.auth_required
-    if (authenticated.value) {
+    if (!isLauncher && authenticated.value) {
       ;[tasks.value, routineCatalog.value] = await Promise.all([api<Task[]>('/tasks'), api('/routine/catalog')])
       await refresh()
       await readRoute()
@@ -364,11 +381,17 @@ onMounted(async () => {
   } finally {
     booting.value = false
   }
+  if (isLauncher) return
+  if (!shareId && typeof BroadcastChannel !== 'undefined') {
+    consoleChannel = new BroadcastChannel('cloud-nte-inspection')
+    consoleChannel.onmessage = () => { void refresh().catch(() => {}) }
+  }
   document.addEventListener('visibilitychange', resumeDashboard)
   poll = setInterval(() => refresh(true).catch(() => {}), 2500)
 })
 onBeforeUnmount(() => {
   ++detailRequest; ++refreshRequest; clearInterval(poll)
+  consoleChannel?.close()
   document.removeEventListener('visibilitychange', resumeDashboard)
   window.removeEventListener('auth-expired', expire)
   window.removeEventListener('hashchange', routeChanged)
@@ -397,6 +420,7 @@ onBeforeUnmount(() => {
       <div class="login-note">如果通过启动参数开启口令，可在数据目录的 <code>admin-token</code> 文件中查看初始口令。</div>
     </div>
   </div>
+  <InspectionLauncher v-else-if="isLauncher" />
   <div v-else class="app-shell">
     <aside class="sidebar" :class="{ expanded: navOpen }" @keydown.esc="navOpen = false">
       <div class="sidebar-head">
@@ -423,6 +447,9 @@ onBeforeUnmount(() => {
       <header class="topbar">
         <div class="breadcrumb">工作空间 <span>/</span> {{ title }}</div>
         <div class="topbar-right">
+          <a v-if="!shareId" class="diagnostic-link" href="/console" target="_blank" rel="noopener noreferrer">
+            {{ inspecting ? '返回诊断台' : '云诊断台' }}<ArrowUpRight :size="14"/>
+          </a>
           <GuideLink :href="tab === 'routine' ? guides.week : guides.home">{{ tab === 'routine' ? '每周计划教程' : '使用手册' }}</GuideLink>
           <span class="local-badge">● {{ shareId ? '账号专属视图' : '主控台' }}</span>
           <ThemePicker />
@@ -445,6 +472,12 @@ onBeforeUnmount(() => {
           <NButton v-if="tab==='schedules'" type="primary" @click="openSchedule()">＋ 添加计划</NButton>
         </div>
 
+        <div v-if="!shareId && inspection?.id" class="diagnostic-bar" role="status">
+          <b>{{ inspected?.name || '游戏账号' }} · {{ inspectionLabels[inspection.phase] }}</b>
+          <span>同一账号的定时任务会排队，其他账号可正常运行。</span>
+          <a class="diagnostic-link" href="/console" target="_blank" rel="noopener noreferrer">打开诊断台<ArrowUpRight :size="14"/></a>
+          <NButton size="small" :disabled="busy || inspection.phase === 'stopping'" @click="stopInspection">结束诊断</NButton>
+        </div>
         <NAlert v-if="diagnostics && !diagnostics.browser_installed" type="warning" style="margin-bottom:16px">浏览器运行时尚未就绪，请先完成运行时安装再启动登录。</NAlert>
         <NAlert v-if="queueStats?.current && tab!=='accounts'" type="info" style="margin-bottom:16px">
           {{ queueStats.current.node }} 官方队列：第 {{ queueStats.current.position ?? '—' }} / {{ queueStats.current.total ?? '—' }} 名，已等待 {{ Math.floor(queueStats.current.wait_seconds / 60) }} 分钟。
@@ -474,7 +507,7 @@ onBeforeUnmount(() => {
           </div>
           <NEmpty v-if="!accounts.length" description="还没有账号，先添加一个" style="padding:56px"/>
           <div v-else class="account-grid">
-            <article v-for="account in accounts" :key="account.id" class="account-card" :class="{ active: !!activeRunFor(account) }">
+            <article v-for="account in accounts" :key="account.id" class="account-card" :class="{ active: !!activeRunFor(account) || inConsole(account) }">
               <div class="account-top">
                 <div class="account-identity">
                   <div class="avatar">{{ account.name.slice(0, 1) }}</div>
@@ -489,10 +522,14 @@ onBeforeUnmount(() => {
               </div>
 
               <AccountBalance :balance="account.cloud_balance" :refreshing="activeRunFor(account)?.task_id === 'cloud_balance'"
-                :disabled="busy || !account.enabled || !account.expected_uid || account.auth_status === 'required' || !!activeRunFor(account)" @refresh="refreshBalance(account)"/>
+                :disabled="busy || !account.enabled || !account.expected_uid || account.auth_status === 'required' || inConsole(account) || !!activeRunFor(account)" @refresh="refreshBalance(account)"/>
 
               <StaminaBalance :reading="account.stamina"/>
-              <div v-if="activeRunFor(account)" class="account-live-box running">
+              <div v-if="inConsole(account) && inspection" class="account-live-box running">
+                <strong>云诊断台 · {{ inspectionLabels[inspection.phase] }}</strong>
+                <p>预计结束于 {{ timeLabel(inspection.expires_at) }}</p>
+              </div>
+              <div v-else-if="activeRunFor(account)" class="account-live-box running">
                 <div class="account-live-head">
                   <strong>{{ activeRunFor(account)!.plan_name || taskName(activeRunFor(account)!.task_id) }}</strong>
                   <NTag size="tiny" :type="statusType(activeRunFor(account)!.status)" :bordered="false">
@@ -520,16 +557,17 @@ onBeforeUnmount(() => {
 
               <NAlert v-if="account.protagonist_suggestion && !account.protagonist_name" type="info">
                 识别到光属性队员「{{ account.protagonist_suggestion }}」，是你的主角吗？
-                <NButton text type="primary" :disabled="busy || !!activeRunFor(account)" @click="bindProtagonist(account)">一键绑定为主角</NButton>
+                <NButton text type="primary" :disabled="busy || inConsole(account) || !!activeRunFor(account)" @click="bindProtagonist(account)">一键绑定为主角</NButton>
               </NAlert>
               <div class="account-actions">
-                <NButton v-if="account.auth_status!=='ready'" type="primary" size="small" :disabled="!account.enabled || busy || !!activeRunFor(account)" @click="openRoutineTask(account.id, 'login')">登录</NButton>
-                <NButton size="small" :type="account.auth_status==='ready'?'primary':'default'" :disabled="!account.enabled || busy || !!activeRunFor(account)" @click="compose(account.id)">运行</NButton>
-                <NButton v-if="!shareId && tasks.some(t => t.id === 'manual_play')" size="small" secondary :disabled="busy || !account.enabled || account.auth_status !== 'ready' || (!!manualRun(account) && manualRun(account)?.task_id !== 'manual_play')" @click="openManual(account)">
+                <NButton v-if="account.auth_status!=='ready'" type="primary" size="small" :disabled="!account.enabled || busy || inConsole(account) || !!activeRunFor(account)" @click="openRoutineTask(account.id, 'login')">登录</NButton>
+                <NButton size="small" :type="account.auth_status==='ready'?'primary':'default'" :disabled="!account.enabled || busy || inConsole(account) || !!activeRunFor(account)" @click="compose(account.id)">运行</NButton>
+                <NButton v-if="!shareId && tasks.some(t => t.id === 'manual_play')" size="small" secondary :disabled="busy || !account.enabled || inConsole(account) || account.auth_status !== 'ready' || (!!manualRun(account) && manualRun(account)?.task_id !== 'manual_play')" @click="openManual(account)">
                   {{ manualRun(account)?.task_id === 'manual_play' ? '回到手动游玩' : '手动游玩' }}
                 </NButton>
               </div>
               <div class="account-links">
+                <a v-if="!shareId && (!inspecting || inConsole(account))" class="diagnostic-link" :href="'/console?account=' + account.id" target="_blank" rel="noopener noreferrer">{{ inConsole(account) ? '返回诊断' : '诊断' }}<ArrowUpRight :size="13"/></a>
                 <NButton text size="small" type="primary" @click="openWeek({accountId:account.id})">执行计划</NButton>
                 <NButton v-if="!shareId" text size="small" @click="redeemAccount=account">兑换码中心 <NTag size="tiny" type="success" :bordered="false">可兑换 {{account.redeemable_count ?? 0}}</NTag></NButton>
                 <NButton text size="small" @click="editAccount(account)">账号设置</NButton>
@@ -779,4 +817,11 @@ onBeforeUnmount(() => {
 .parallel-run{flex-wrap:wrap;overflow-wrap:anywhere}
 .parallel-run>div{min-width:min(220px,100%)}
 @media(max-width:600px){.status-strip{display:grid;grid-template-columns:1fr 1fr;padding:12px}.status-strip span{display:grid}.status-strip b{margin:0}.parallel-run>div{min-width:100%}.section-nav{gap:5px;width:100%;overflow-x:auto;flex-wrap:nowrap}.section-nav .n-button{min-width:0;flex:1;padding-inline:6px;white-space:nowrap}}
+.diagnostic-link { display: inline-flex; align-items: center; gap: 3px; color: var(--text-secondary); text-decoration: none; font-size: 13px; white-space: nowrap }
+.diagnostic-link:hover { color: var(--accent); text-decoration: underline }
+.topbar .diagnostic-link { padding: 6px 9px; border: 1px solid var(--border); border-radius: 6px; background: var(--surface) }
+.diagnostic-bar { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; background: var(--surface); border: 1px solid var(--border); border-left: 3px solid var(--accent); border-radius: 8px; padding: 12px 16px; margin-bottom: 16px; font-size: 13px }
+.diagnostic-bar span { color: var(--muted); flex: 1 0 min(100%, 245px) }
+.diagnostic-bar b { overflow-wrap: anywhere }
+@media(max-width: 650px) { .topbar-right .local-badge { display: none } }
 </style>

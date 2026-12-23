@@ -62,7 +62,7 @@ def serve(args):
         port=settings.port,
         workers=1,
         access_log=False,
-        ws_max_size=4096,
+        ws_max_size=1024 * 1024,  # Developer console presets. Run controls still enforce 2 KiB.
         ws_max_queue=16,
     ))
     stopped = threading.Event()

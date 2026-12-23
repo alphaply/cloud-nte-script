@@ -26,6 +26,8 @@ from cloud_nte.core.models import (
 from cloud_nte.core.process_guard import ProcessGuard, isolated_worker
 from cloud_nte.core.remote_catalog import code_expired
 from cloud_nte.core.schemas import CloudBalanceView
+from cloud_nte.orchestration.inspection import ConsoleConflict, InspectionManager
+from cloud_nte.orchestration.inspection_cache import InspectionCache
 from cloud_nte.orchestration.notifications import (
     dispatch_notifications,
     enqueue_notifications,
@@ -91,6 +93,7 @@ class Controller:
         self.taygedo = TaygedoService(sessions, settings.data_dir)
         self.workers = {}
         self.tick_lock = asyncio.Lock()
+        self.inspection = InspectionManager(self)
         self.maintenance_lock = asyncio.Lock()
         self.last_cleanup = 0.0
         self.metrics = {}
@@ -212,10 +215,14 @@ class Controller:
     def _cleanup_expired(self):
         now = time.time()
         with self.sessions.begin() as db:
-            days = read_preferences(db).recording_retention_days
+            prefs = read_preferences(db)
             clean_diagnostics(db, self.settings.data_dir / "artifacts", now, self.settings.log_retention_days)
+        if self.inspection.active:
+            return
+        directory = self.settings.data_dir / "game-inspection"
+        InspectionCache(directory, prefs.retention_days).trim(now=now)
         for _ in expire_inspection_recordings(
-            self.settings.data_dir / "game-inspection", now - days * DAY, remove=True
+            directory, now - prefs.recording_retention_days * DAY, remove=True
         ):
             pass
 
@@ -225,6 +232,8 @@ class Controller:
             raise ValueError("账号不存在")
         if not account.enabled:
             raise ValueError("账号已停用")
+        if source != "schedule" and self.inspection.owns(account):
+            raise ConsoleConflict("该账号正在诊断台使用，请先结束诊断")
         explicit_timeout = "timeout_seconds" in params
         if task_id == "cloud_management":
             from cloud_nte.web.cloud_management import cloud_defaults
@@ -727,6 +736,8 @@ class Controller:
                     if len(self.workers) >= limit:
                         break
                     account = db.get(Account, run.account_id)
+                    if self.inspection.owns(account):
+                        continue
                     if any(w.get("account_id") == account.id or (
                         account.expected_uid and w.get("expected_uid") == account.expected_uid
                     ) for w in self.workers.values()):
@@ -920,6 +931,7 @@ class Controller:
     async def stop(self):
         if self.scheduler.running:
             self.scheduler.shutdown(wait=False)
+        await self.inspection.shutdown()
         async with self.maintenance_lock:
             pass
         async with self.tick_lock:

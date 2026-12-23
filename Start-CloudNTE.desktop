@@ -1,0 +1,11 @@
+[Desktop Entry]
+Type=Application
+Version=1.0
+Name=Cloud NTE
+Name[zh_CN]=云异环
+Comment=Open the Cloud NTE workspace
+Comment[zh_CN]=打开 WebUI，在工作台启动云诊断台
+Exec=sh -c "exec sh \\"\\$(dirname -- \\"\\$1\\")/start.sh\\"" cloud-nte %k
+Terminal=true
+Icon=applications-games
+Categories=Game;

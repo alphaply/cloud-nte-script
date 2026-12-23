@@ -25,6 +25,11 @@ case "${1:-}" in
         exit 0 ;;
 esac
 
+# Double-clicking again should not start a second controller or install tools.
+if [ "$#" -eq 0 ] && [ -x .venv/bin/python ] && .venv/bin/python scripts/open_running.py; then
+    exit 0
+fi
+
 case "$(uname -s)-$(uname -m)" in
     Darwin-arm64)
         mac_version=$(sw_vers -productVersion)

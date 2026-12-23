@@ -1,0 +1,177 @@
+"""Exercise the real manager, process guard and same-origin relay without an account."""
+
+import asyncio
+import time
+from pathlib import Path
+from types import SimpleNamespace
+from unittest.mock import Mock
+from urllib.parse import urlsplit
+
+import pytest
+from fastapi import WebSocketDisconnect
+from fastapi.testclient import TestClient
+from filelock import FileLock, Timeout
+
+from cloud_nte.core.models import Account, Run
+from cloud_nte.game.inspection.viewer import InspectionViewer
+from cloud_nte.orchestration.inspection import HostedSession
+from tests.test_sharing import share
+
+
+def local_console(spec, pipe, stop):
+    async def run():
+        hosted = HostedSession(spec, pipe)
+        folder = Path(spec["data_dir"]) / "game-inspection"
+        folder.mkdir(exist_ok=True)
+        browser = SimpleNamespace(input=Mock())
+        viewer = InspectionViewer(
+            browser, folder, control=True, open_window=False, web_origin=hosted.origin
+        )
+        viewer.start_server()
+        viewer.control.ready = True
+        viewer.frame = (b"public-frame", time.monotonic())
+        viewer.capture_count = 1
+        viewer.task = asyncio.create_task(asyncio.sleep(60))
+        try:
+            hosted.attached(viewer)
+            viewer.deadline = time.monotonic() + 312
+            hosted.budget(312)
+            hosted.ready()
+            while not stop.is_set() and not viewer.control.quit_requested:
+                await asyncio.sleep(0.04)
+        finally:
+            await viewer.__aexit__(None, None, None)
+
+    asyncio.run(run())
+
+
+def login_failure(spec, pipe, stop):
+    pipe.send(("error", "login_required", True))
+
+
+def slow_start(spec, pipe, stop):
+    stop.wait(10)
+
+
+def wait_for(client, phase):
+    until = time.monotonic() + 12
+    while time.monotonic() < until:
+        data = client.get("/api/v1/inspection").json()
+        if data["phase"] == phase:
+            return data
+        time.sleep(0.075)
+    pytest.fail(str(data))
+
+
+def ready(client, account, target=local_console):
+    with client.app.state.sessions.begin() as db:
+        db.get(Account, account["id"]).auth_status = "ready"
+    client.app.state.controller.inspection.target = target
+    return dict(account_id=account["id"], minutes=10)
+
+
+def test_hosted_transport_reuses_owner_login_with_separate_readonly_view(client, account, settings):
+    payload = ready(client, account)
+    start = client.post("/api/v1/inspection", json=payload)
+    assert start.status_code == 202 and start.json()["phase"] == "starting"
+    data = wait_for(client, "ready")
+    control = data["console_url"]
+    assert control.startswith("/c/") and data["expires_at"] - time.time() < 313
+    assert client.get(control).status_code == 200
+    assert client.get(control + "control.js").status_code == 200
+    assert client.post(control + "api", json=dict(type="status")).json()["result"]["ready"]
+    assert client.get("/api/v1/health").status_code == 200
+    assert client.get("/api/v1/diagnostics").json()["inspection"].get("console_url") is None
+    with pytest.raises(Timeout), FileLock(settings.data_dir / ".controller.lock", timeout=0):
+        pass
+    with client.websocket_connect(control + "ws") as ws:
+        hello = ws.receive_json()
+        assert hello["type"] == "hello" and hello["hosted"] and not hello["readonly"]
+        assert 280 < hello["state"]["remaining_seconds"] <= 312
+        ro = urlsplit(hello["readonly_url"])
+        assert ro.netloc == "testserver" and ro.path.startswith("/ro/")
+        assert control not in ro.path
+        ws.send_json({"type": "agent_tools_list", "rid": 10})
+        while True:
+            event = ws.receive_json()
+            if event.get("rid") == 10:
+                assert event["ok"] and len(event["result"]) >= 22
+                break
+    with client.websocket_connect(control + "frames") as ws:
+        assert ws.receive_bytes() == b"public-frame"
+    guest = TestClient(client.app)
+    assert guest.get(control).status_code == 404
+    assert guest.get("/api/v1/inspection").status_code == 401
+    assert guest.get(ro.path).status_code == 200
+    assert guest.get(ro.path + "frame.jpg").content == b"public-frame"
+    assert guest.get(ro.path + "control.js").status_code == 404
+    assert guest.post(ro.path + "api", json={"type": "quit"}).status_code == 404
+    with guest.websocket_connect(ro.path + "ws") as ws:
+        event = ws.receive_json()
+        assert event["readonly"] and "readonly_url" not in event and "agent" not in event["state"]
+        assert "remaining_seconds" not in event["state"]
+        ws.send_json({"type": "quit", "rid": 8})
+        while True:
+            event = ws.receive_json()
+            if event.get("rid") == 8:
+                assert not event["ok"]
+                break
+    with pytest.raises(WebSocketDisconnect), guest.websocket_connect(control + "ws"):
+        pass
+    with (
+        pytest.raises(WebSocketDisconnect),
+        client.websocket_connect(control + "ws", headers={"origin": "https://invalid.test"}),
+    ):
+        pass
+    assert client.delete("/api/v1/inspection/another").status_code == 409
+    assert client.delete("/api/v1/inspection/" + data["id"]).status_code == 202
+    wait_for(client, "idle")
+    assert client.get(control).status_code == guest.get(ro.path).status_code == 404
+
+
+def test_inspection_login_share_and_reservations(client, account):
+    api = "/api/v1/inspection"
+    body = dict(account_id=account["id"])
+    assert client.post(api, json=body).status_code == 409
+    _, prefix = share(client, account["id"])
+    assert client.get(prefix + "/inspection").status_code == 403
+    assert client.post(prefix + "/inspection", json=body).status_code == 403
+    payload = ready(client, account, slow_start)
+    for data in [
+        dict(minutes=0),
+        dict(minutes=1441),
+        dict(allow_paid_time=True),
+        dict(command="x"),
+    ]:
+        assert client.post(api, json={**payload, **data}).status_code == 422
+    twin = client.post(
+        "/api/v1/accounts", json=dict(name="另一个档案", expected_uid=account["expected_uid"])
+    ).json()
+    ready(client, twin, slow_start)
+    data = client.post(api, json=payload).json()
+    assert client.post(api, json=payload).status_code == 409
+    for a in (account, twin):
+        assert (
+            client.post("/api/v1/runs", json=dict(account_id=a["id"], task_id="login")).status_code
+            == 409
+        )
+    ctl = client.app.state.controller
+    with client.app.state.sessions.begin() as db:
+        queued = ctl.enqueue(db, twin["id"], "cloud_time", {}, source="schedule")
+        run_id = queued.id
+    client.portal.call(ctl.tick)
+    with client.app.state.sessions() as db:
+        assert db.get(Run, run_id).status == "queued" and not ctl.workers
+    assert client.delete(api + "/" + data["id"]).status_code == 202
+    wait_for(client, "idle")
+    assert client.post(api, json=payload).status_code == 409
+
+
+def test_expired_game_login_goes_back_to_account_login(client, account):
+    assert (
+        client.post("/api/v1/inspection", json=ready(client, account, login_failure)).status_code
+        == 202
+    )
+    assert "重新登录" in wait_for(client, "failed")["message"]
+    assert client.get("/api/v1/accounts").json()[0]["auth_status"] == "required"
+    assert not client.app.state.controller.inspection.active

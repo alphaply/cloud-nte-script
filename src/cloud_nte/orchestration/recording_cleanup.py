@@ -27,7 +27,7 @@ def inspection_folders(root):
         yield path, set(names)
 
 
-def reported_videos(root, folders):
+def reported_files(root, folders, suffixes):
     protected = set()
     for folder, names in folders:
         for name in names:
@@ -43,7 +43,7 @@ def reported_videos(root, folders):
                 continue
             for match in REPORT_LINK.finditer(body):
                 target = Path(unquote(match[1] or match[2]))
-                if target.suffix.lower() in VIDEO_SUFFIXES:
+                if target.suffix.lower() in suffixes:
                     reference = (folder / target).resolve()
                     if reference.is_relative_to(root):
                         protected.add(reference)
@@ -54,7 +54,7 @@ def expire_inspection_recordings(directory: Path, cutoff: float, *, remove: bool
     if directory.is_symlink() or directory.is_junction() or not directory.is_dir():
         return
     root = directory.resolve(strict=True)
-    protected = reported_videos(root, inspection_folders(root))
+    protected = reported_files(root, inspection_folders(root), VIDEO_SUFFIXES)
     for path, names in inspection_folders(root):
         for name in sorted(names):
             candidate = path / name

@@ -10,6 +10,7 @@ import json
 import re
 import sqlite3
 import time
+from contextlib import ExitStack
 from dataclasses import asdict
 from importlib import import_module, reload
 from pathlib import Path
@@ -22,19 +23,28 @@ from cloud_nte.game.inspection.actions import preflight_reload
 from cloud_nte.game.inspection.pause import InspectionPause
 from cloud_nte.game.inspection.stream import MonitorTiming
 from cloud_nte.game.inspection.viewer import InspectionViewer
+from cloud_nte.orchestration.inspection_cache import InspectionCache
+from cloud_nte.orchestration.preferences import DiagnosticPreferences
 from cloud_nte.orchestration.tasks import TaskContext, available_budget, enter_world
 from cloud_nte.runtime.browser import BrowserSession, CloudSite, TaskError
 from cloud_nte.runtime.vision import Vision
 
 
-async def inspect(args):
+async def inspect(args, *, hosted=None):
     control_window = getattr(args, "control", False)
     agent_provider = None
-    settings = Settings(data_dir=args.data_dir)
+    settings = Settings(data_dir=args.data_dir, **({
+        key: hosted.spec[key] for key in (
+            "runtime_dir", "ocr_profile", "title_timeout_seconds", "world_load_timeout_seconds"
+        )
+    } if hosted else {}))
     output = args.data_dir / "game-inspection"
     output.mkdir(parents=True, exist_ok=True)
     command_file = output / "commands.jsonl"
-    with FileLock(str(args.data_dir / ".controller.lock"), timeout=0):
+    # A hosted child inherits the WebUI's reservation. The owner process keeps
+    # .controller.lock throughout the session, including browser shutdown.
+    lock_name = ".inspection.lock" if hosted else ".controller.lock"
+    with FileLock(str(args.data_dir / lock_name), timeout=0), ExitStack() as resources:
         with sqlite3.connect(
             f"file:{(args.data_dir / 'cloud-nte.db').as_posix()}?mode=ro", uri=True
         ) as db:
@@ -63,13 +73,23 @@ async def inspect(args):
             pending = db.execute(
                 "SELECT recovery FROM account_automation WHERE account_id=?", (account_id,)
             ).fetchone()
+            stored = db.execute("SELECT value FROM app_preferences WHERE key='diagnostics'").fetchone()
+            prefs = DiagnosticPreferences.model_validate_json(stored[0]) if stored else DiagnosticPreferences()
+        cache = InspectionCache(output, prefs.retention_days)
+        await asyncio.to_thread(cache.trim)
+        resources.callback(cache.close)
         async with BrowserSession(
             settings.chrome_path, args.data_dir / "profiles" / account_id, headless=not args.headed,
             fast_game_capture=not args.headed and settings.ocr_profile == "low_cpu",
         ) as browser, InspectionViewer(
             browser, output, control=control_window, open_window=args.open,
+            web_origin=hosted.origin if hosted else None,
         ) as viewer:
+            if hosted:
+                hosted.attached(viewer)
             browser.inspection_viewer = viewer if viewer.enabled else None
+            if viewer.control:
+                viewer.control.storage = await asyncio.to_thread(cache.summary)
             if args.no_pointer_lock:
                 await browser.context.add_init_script("""(() => {
                     const original = Element.prototype.requestPointerLock;
@@ -80,7 +100,7 @@ async def inspect(args):
                 })()""")
             site = CloudSite(browser)
             vision = Vision(settings.runtime_dir, profile=settings.ocr_profile)
-            stream_file = output / f"stream-{time.time_ns()}.jsonl"
+            stream_file = cache.log_path("stream")
             stream_start = time.monotonic()
 
             def stream_event(kind, **details):
@@ -147,13 +167,15 @@ async def inspect(args):
             await site.require_identity(identity)
             balance = await site.ready_balance()
             budget = available_budget(balance, args.seconds, False)
+            if hosted:
+                hosted.budget(budget)
             print(json.dumps({"balance": balance, "budget_seconds": budget}), flush=True)
 
             def emit(message):
                 viewer.log(message)
                 print(json.dumps({"message": message}, ensure_ascii=True), flush=True)
 
-            progress_file = output / f"progress-{time.time_ns()}.jsonl"
+            progress_file = cache.log_path("progress")
             recording = None
             timing.start()
             monitoring = asyncio.create_task(monitor_stream())
@@ -192,6 +214,7 @@ async def inspect(args):
                 record_progress,
                 artifact_dir=output,
                 run_id="inspection",
+                on_evidence=cache.remember,
                 routine_config=routine,
                 account_state={
                     "party_recovery": json.loads(pending[0]) if pending else {},
@@ -203,12 +226,14 @@ async def inspect(args):
                 _vision=vision,
             )
 
-            async def snapshot(label, *, ocr=False):
+            async def snapshot(label, *, ocr=False, automatic=True):
                 if not re.fullmatch(r"[a-z0-9_]{1,60}", label):
                     raise ValueError("Invalid capture label")
                 await site.require_identity(identity)
                 data = await browser.frames.capture(game_only=True)
                 (output / f"{label}.png").write_bytes(data)
+                if automatic:
+                    cache.remember(f"{label}.png")
                 frame = vision.decode(data)
                 text_file = output / f"{label}.json"
                 if ocr:
@@ -216,6 +241,8 @@ async def inspect(args):
                     text_file.write_text(
                         json.dumps(recognized, ensure_ascii=False, indent=2), encoding="utf-8"
                     )
+                    if automatic:
+                        cache.remember(text_file.name)
                 else:
                     text_file.unlink(missing_ok=True)
                 print(
@@ -231,6 +258,7 @@ async def inspect(args):
                 )
 
             try:
+                viewer.deadline = time.monotonic() + budget
                 async with asyncio.timeout(budget):
                     await site.enter_game(max(10, budget - 90), emit)
                     entry_scene = await enter_world(
@@ -900,6 +928,7 @@ async def inspect(args):
                             await snapshot(
                                 command.get("label", f"command_{consumed}"),
                                 ocr=command.get("ocr", False) is True,
+                                automatic="label" not in command,
                             )
                         if park_after:
                             await snapshot("inspection_paused")
@@ -917,6 +946,7 @@ async def inspect(args):
                             parking.disarm()
                             viewer.log("自动编排已暂停，正在释放键鼠")
                         control.on_take = discard_file_queue
+                        control.parked_in_menu = lambda: parking.paused and not parking.world_reward
                         if agent_provider:
                             control.agent_provider = agent_provider
                         # Analysis owns its frame cache and cannot replace the task's current frame.
@@ -926,6 +956,8 @@ async def inspect(args):
                                 await control.stop()
                             viewer.window.page.on("close", stop_on_close)
                         control.ready = True
+                        if hosted:
+                            hosted.ready()
 
                     def discard_agent_queue():
                         nonlocal consumed
@@ -939,8 +971,8 @@ async def inspect(args):
                                 control.quit_requested = True
                         consumed = len(lines)
 
-                    async def controlled(coro, label):
-                        task = control.start_step(coro, label)
+                    async def controlled(coro, label, *, checking_idle=False):
+                        task = control.start_step(coro, label, checking_idle=checking_idle)
                         try:
                             if control.agent_request:
                                 # The harness may stop a run, but cannot queue extra inputs
@@ -1027,7 +1059,7 @@ async def inspect(args):
                         else:
                             if control:
                                 if parking.paused and time.monotonic() >= parking.next_check:
-                                    await controlled(parking.check_idle(), "检查停留画面")
+                                    await controlled(parking.check_idle(), "检查停留画面", checking_idle=True)
                             else:
                                 await parking.check_idle()
                             await asyncio.sleep(.1 if control else .5)
@@ -1063,10 +1095,13 @@ async def inspect(args):
             except Exception:
                 try:
                     await browser.page.screenshot(path=str(output / "inspection_browser_error.png"))
+                    cache.remember("inspection_browser_error.png")
                 except Exception:
                     pass
                 raise
             finally:
+                if hosted:
+                    hosted.finishing = True
                 if viewer.control:
                     await viewer.control.stop()
                 stream_event("inspection_cleanup")

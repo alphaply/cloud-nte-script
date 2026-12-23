@@ -13,6 +13,7 @@ import zipfile
 from pathlib import Path
 
 from filelock import FileLock
+from open_running import desktop_available, open_running
 from prepare_runtime import chrome_binary, file_sha, move_prepared_directory, platform_target
 
 from cloud_nte import cli
@@ -149,9 +150,11 @@ def linux_libraries(chrome):
 def main():
     parser = cli.argument_parser()
     parser.add_argument("--prepare-only", action="store_true", help="Prepare dependencies without starting the service")
-    desktop = sys.platform in {"win32", "darwin"} or bool(os.getenv("DISPLAY") or os.getenv("WAYLAND_DISPLAY"))
+    desktop = desktop_available()
     parser.set_defaults(open=desktop, data_dir=os.getenv("CLOUD_NTE_DATA_DIR") or str(ROOT / ".data"))
     args = parser.parse_args()
+    if not sys.argv[1:] and open_running():
+        return
     from source_updates import run_archive_update
 
     paths = ["--data-dir", str(Path(args.data_dir).resolve()), "--runtime-dir",
