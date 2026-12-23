@@ -1,6 +1,5 @@
 """Provider-neutral single-turn decisions and local, encrypted model profiles."""
 
-import asyncio
 import base64
 import json
 import os
@@ -19,6 +18,7 @@ from pydantic import Field
 
 from .catalog import Effort, apply_effort, supported_efforts
 from .model import DEEPSEEK, AgentError, Parameters, Provider, post_model
+from .streaming import ReplyStream
 
 ProviderKind = Literal["openai", "anthropic", "gemini"]
 PROVIDER_PRESETS = [
@@ -78,7 +78,7 @@ class ProfileDraft(Parameters):
     kind: ProviderKind = "openai"
     base_url: str = Field(min_length=1, max_length=512)
     model: str = Field(min_length=1, max_length=128, pattern=r"\S")
-    timeout: float = Field(default=12, ge=2, le=20)
+    timeout: float = Field(default=20, ge=2, le=180)
     api_key: str = Field(default="", max_length=4096, repr=False)
     allow_tailnet_http: bool = False
     effort: Effort = "auto"
@@ -210,7 +210,7 @@ class AgentProfileStore:
         try:
             draft = ProfileDraft.model_validate(data)
         except ValueError:
-            raise AgentError("请检查档案名称、协议、模型、密钥与超时（2 至 20 秒）") from None
+            raise AgentError("请检查档案名称、协议、模型、密钥与首段超时（2 至 180 秒）") from None
         return draft.build(self.get(draft.id) if draft.id else None)
 
     def discovery_profile(self, data):
@@ -248,6 +248,8 @@ class Decision:
     tool_name: str = ""
     tool_args: dict = field(default_factory=dict)
     input_tokens: int | None = None
+    first_ms: int | None = field(default=None, compare=False)
+    reasoning_tokens: int | None = None
 
 
 class LLMProvider(Protocol):
@@ -264,22 +266,27 @@ class LLMProvider(Protocol):
 
 
 class _HTTPProvider:
-    def __init__(self, profile: Provider, *, transport=None):
+    def __init__(self, profile: Provider, *, transport=None, on_first=None):
         self.profile = profile
         self.transport = transport
+        self.on_first = on_first
 
     async def decide(self, *, prompt, jpeg, tools, extra_images=()):
         images = [base64.b64encode(data).decode("ascii") for data in (jpeg, *extra_images)]
         path, headers, body = self.request(prompt, images, tools)
+        stream = ReplyStream(self.kind, self.profile.timeout, self.on_first)
         try:
             async with (
-                asyncio.timeout(self.profile.timeout),
+                stream.deadline,
                 httpx.AsyncClient(
-                    trust_env=False, transport=self.transport, timeout=self.profile.timeout
+                    trust_env=False, transport=self.transport,
+                    timeout=httpx.Timeout(self.profile.timeout, read=None),
                 ) as client,
             ):
-                result = await post_model(client, self.profile, path, headers, body)
-            decision = self.parse(result)
+                result = await post_model(
+                    client, self.profile, path, headers, body, reader=stream.read
+                )
+            decision = replace(self.parse(result), first_ms=stream.first_ms)
             name, args, text = decision.tool_name, decision.tool_args, decision.text
             if (
                 not isinstance(name, str)
@@ -299,13 +306,20 @@ class _HTTPProvider:
             # pricing and tokenization vary even among compatible gateways.
             usage = result.get("usage") or result.get("usageMetadata")
             if isinstance(usage, dict):
+                details = usage.get("completion_tokens_details")
+                reasoning = (
+                    details.get("reasoning_tokens") if isinstance(details, dict)
+                    else usage.get("thoughtsTokenCount")
+                )
+                if type(reasoning) is int and reasoning >= 0:
+                    decision = replace(decision, reasoning_tokens=reasoning)
                 for key in ("prompt_tokens", "input_tokens", "promptTokenCount"):
                     tokens = usage.get(key)
                     if type(tokens) is int and tokens >= 0:
                         return replace(decision, input_tokens=tokens)
             return decision
         except (TimeoutError, httpx.TimeoutException):
-            raise AgentError("等待模型超时，未重试") from None
+            raise stream.timeout_error() from None
         except (
             httpx.HTTPError,
             ValueError,
@@ -334,6 +348,8 @@ class OpenAICompatibleProvider(_HTTPProvider):
             messages=[dict(role="user", content=content)],
             tools=tools,
             parallel_tool_calls=False,
+            stream=True,
+            stream_options={"include_usage": True},
         )
         apply_effort(body, self.profile)
         headers = (
@@ -371,6 +387,7 @@ class AnthropicProvider(_HTTPProvider):
         body = dict(
             model=self.profile.model,
             max_tokens=2048,
+            stream=True,
             tools=tools,
             messages=[dict(role="user", content=content)],
         )
@@ -395,7 +412,7 @@ class GeminiProvider(_HTTPProvider):
     def request(self, prompt, images, tools):
         parts = [dict(text=prompt)]
         parts.extend(dict(inlineData=dict(mimeType="image/jpeg", data=image)) for image in images)
-        path = "/models/" + quote(self.profile.model, safe="") + ":generateContent"
+        path = "/models/" + quote(self.profile.model, safe="") + ":streamGenerateContent?alt=sse"
         body = dict(
             contents=[dict(role="user", parts=parts)], tools=[dict(functionDeclarations=tools)]
         )
@@ -415,11 +432,13 @@ class GeminiProvider(_HTTPProvider):
         return Decision(text, call["name"], call.get("args", {}))
 
 
-def make_provider(profile, *, transport=None) -> LLMProvider:
+def make_provider(profile, *, transport=None, on_first=None) -> LLMProvider:
     adapters = dict(
         openai=OpenAICompatibleProvider, anthropic=AnthropicProvider, gemini=GeminiProvider
     )
-    return adapters[getattr(profile, "kind", "openai")](profile, transport=transport)
+    return adapters[getattr(profile, "kind", "openai")](
+        profile, transport=transport, on_first=on_first
+    )
 
 
 async def probe_provider(profile, *, transport=None):

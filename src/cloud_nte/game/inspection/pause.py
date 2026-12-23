@@ -222,7 +222,13 @@ class InspectionPause:
     async def check_idle(self):
         if not self.paused or monotonic() < self.next_check:
             return
-        self.next_check = monotonic() + 5
+        try:
+            await self._verify_parking()
+        finally:
+            # Leave time for interactive commands even on slow OCR backends.
+            self.next_check = monotonic() + 5
+
+    async def _verify_parking(self):
         if self.world_reward:
             if await self.reward_visible():
                 return

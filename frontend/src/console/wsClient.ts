@@ -6,15 +6,16 @@ export const modes = { suggest: '建议', step: '单步', copilot: '协作', aut
 export type Mode = keyof typeof modes
 export type AgentLevel = 'L0'|'L1'|'L2'|'L3'
 export type AgentProgress = {
-  phase: 'observe'|'model'|'review'|'approval'|'verify'|'execute'
-  step: number; tool?: string; model_ms?: number | null
+  phase: 'observe'|'model'|'receiving'|'review'|'approval'|'verify'|'execute'|'holding'|'loading'
+  step: number; tool?: string; model_ms?: number | null; first_ms?: number | null
 }
 export const phases: Record<AgentProgress['phase'], string> = {
-  observe: '读取新画面', model: '模型看图中', review: '核对动作', approval: '等待你的确认',
-  verify: '检查新画面', execute: '本地执行',
+  observe: '读取新画面', model: '等待模型首段', receiving: '正在接收模型响应', review: '核对动作', approval: '等待你的确认',
+  verify: '检查新画面', execute: '本地执行', holding: '持续按键中', loading: '等待转场画面',
 }
 export const toolLabels: Record<string, string> = {
   move_direction: '连续移动', turn_camera: '转动镜头', turn_camera_angle: '按角度转向',
+  run_input_sequence: '连续键鼠操作', follow_route: '沿蓝线跑', hold_keys: '持续按住',
   click_point: '点击画面', click_mark: '点击编号', press_key: '按键', wait_ms: '等待画面',
   scroll: '滚动列表', drag: '鼠标拖拽', scroll_to_text: '滚动查找',
   type_text: '输入文字', find_text: '查找文字', click_text: '点击文字', zoom_inspect: '放大查看',
@@ -29,6 +30,7 @@ export type ResultData = Record<string, unknown> & {
 export type AgentMessage = {
   id: number; timestamp: number; role: 'user'|'assistant'|'tool'|'system'; kind: string; text: string
   tool_name?: string; tool_level?: AgentLevel; tool_args?: Record<string, unknown>; duration_ms?: number; pending_approval?: boolean
+  first_ms?: number; model_ms?: number; reasoning_tokens?: number
   tool_result?: { ok: boolean; summary: string; data: ResultData; mutated: boolean }
 }
 export type AgentTool = {

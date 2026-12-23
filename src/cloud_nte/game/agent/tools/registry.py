@@ -12,7 +12,9 @@ from cloud_nte.game.agent.som import SomMap
 from cloud_nte.game.common.visual import GameFrame
 from cloud_nte.runtime.browser import TaskError
 
-NUMBERED_TOOLS = frozenset({"click_mark", "zoom_inspect", "read_hud_state"})
+NUMBERED_TOOLS = frozenset({
+    "click_mark", "zoom_inspect", "read_hud_state", "click_text", "find_text", "check_frame_delta",
+})
 
 
 class AutonomyTier(StrEnum):
@@ -127,6 +129,7 @@ class ToolSpec:
     scenes: tuple[str, ...] = ()
     preview: Callable[[ToolContext, Any], Awaitable[Preview]] | None = None
     delegates: bool = False  # Composite only: each subcall goes through execute independently.
+    direct_params: type[Parameters] | None = None
 
     def allows(self, scene):
         return not self.scenes or scene in self.scenes
@@ -184,7 +187,10 @@ class ToolRegistry:
         # In direct mode the model judges the picture itself. No scene query
         # or numbered targets are advertised, regardless of provider.
         return [
-            tool_schema(provider_kind, s.name, s.description, s.params)
+            tool_schema(
+                provider_kind, s.name, s.description,
+                s.direct_params if scene is None and s.direct_params else s.params,
+            )
             for s in self.specs.values()
             if (s.name not in NUMBERED_TOOLS if scene is None else s.allows(scene))
         ]

@@ -35,12 +35,15 @@ def context(scene="world", *, risk=""):
 def test_all_layers_have_strict_provider_schemas():
     registry = build_registry()
     assert {s.level for s in registry.specs.values()} == {"L0", "L1", "L2", "L3"}
-    assert len(registry.specs) == 25
+    assert len(registry.specs) == 27
     numbered_only = {t["name"] for t in registry.describe() if t["numbered_only"]}
-    assert numbered_only == {"read_hud_state", "click_mark", "zoom_inspect"}
+    assert numbered_only == {
+        "read_hud_state", "click_mark", "zoom_inspect", "click_text", "find_text", "check_frame_delta",
+    }
     for vendor in ("gemini", "anthropic", "openai"):
         direct = registry.schemas(vendor, None)
-        assert len(direct) == 22
+        assert len(direct) == 21
+        assert not any(name in str(direct) for name in numbered_only)
         assert {
             t.get("function", t)["name"] for t in direct
         } == registry.specs.keys() - numbered_only
@@ -69,7 +72,7 @@ def test_all_layers_have_strict_provider_schemas():
         ("move_direction", {"direction": "w", "duration_ms": "500"}),
         ("move_direction", {"direction": "w", "duration_ms": 1000, "camera_dx": 241}),
         ("wait_ms", {"ms": 199}),
-        ("wait_ms", {"ms": 5001}),
+        ("wait_ms", {"ms": 120001}),
         ("read_hud_state", {"extra": 1}),
         ("find_text", {"query": "X", "region": [0.8, 0.2, 0.3, 0.2]}),
         ("click_text", {"query": " "}),

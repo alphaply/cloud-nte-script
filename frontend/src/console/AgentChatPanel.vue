@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { computed, nextTick, ref, watch } from 'vue'
 import {
-  ArrowUp, ArrowUpRight, Camera, Check, ChevronRight, CircleAlert, Eye, Footprints, Infinity as Unlimited, List,
+  ArrowUp, ArrowUpRight, BookOpen, Camera, Check, ChevronRight, CircleAlert, Eye, Footprints, Infinity as Unlimited, List,
   LoaderCircle, MessageSquare, Search, Square, Trash2, X,
 } from 'lucide-vue-next'
 import AgentProfiles from './AgentProfiles.vue'
@@ -48,7 +48,10 @@ const movement = computed(() => {
   return ''
 })
 const goal = computed(() => session.goal || [...session.messages].reverse().find(m => m.kind === 'goal')?.text)
-const canSend = computed(() => session.connected && agent.value && (running.value || idle.value) && !pending.value)
+const canStart = computed(() => idle.value || (
+  session.connected && session.status.ready && session.status.checking_idle && !session.status.active && !running.value
+))
+const canSend = computed(() => session.connected && agent.value && (running.value || canStart.value) && !pending.value)
 const descriptions = {
   suggest: '只看画面并回答，不发送键鼠输入。',
   step: '每次操作前都先问你。',
@@ -56,11 +59,14 @@ const descriptions = {
   auto_play: '自动托管移动、对话和战斗。不弹审批，可能消耗游戏资源。',
 }
 const examples = [
+  { label: '推进剧情', icon: BookOpen, mode: 'auto_play', goal: '帮我玩《异环》，自动推进当前剧情任务，完成一个任务后汇报，遇到分支、战斗或消费就停下。' },
   { label: '观察周围', icon: Eye, mode: 'suggest', goal: '看看我前面有什么，可以往哪里走？只描述画面。' },
   { label: '试转镜头', icon: Camera, mode: 'auto_play', goal: '在安全的大世界原地向右小幅转一次镜头，查看新画面后告诉我看到了什么。不要走动或点击。' },
   { label: '打开周本', icon: List, mode: 'auto_play', goal: '帮我打开周本的那个列表' },
   { label: '翻找周本', icon: Search, mode: 'auto_play', goal: '打开周本，找到「审判官」，停在列表' },
   { label: '向前探索', icon: Footprints, mode: 'auto_play', goal: '沿眼前安全的道路向前探索几步，一边走一边汇报。遇到路口、战斗或交互提示就停下，不点击或领取。' },
+  { label: '按住 W', icon: ArrowUp, mode: 'auto_play', goal: '按住 W，直到我说停' },
+  { label: '沿蓝线跑', icon: Footprints, mode: 'auto_play', goal: '使用 follow_route 沿小地图已有的蓝线持续步行，核对新画面后继续。到达、受阻、转场或蓝线消失就停止并报告，不交互、不战斗、不消耗。' },
 ] as const
 watch(() => session.status.approval_id, () => { note.value = '' })
 // A target started in another tab must not overwrite this composer's defaults.
@@ -89,7 +95,7 @@ async function send(resume = false) {
   try {
     const steer = running.value
     await sendGoal(submitted, mode.value, continuous.value ? null : steps.value, resume, vision.value === 'som', vision.value === 'compact')
-    if (steer) notice('已收到，下一步将按补充要求观察')
+    if (steer && running.value && progress.value?.phase !== 'holding') notice('已收到，下一步将按补充要求观察')
     if (text.value === submitted) text.value = ''
   } catch (e) { notice(e) }
   finally { pending.value = false }
@@ -156,6 +162,10 @@ function stop() { request('agent_stop').catch(notice) }
             </span>
             <p v-if="m.text" :class="{warning: m.tool_result?.ok === false}">{{ m.text }}</p>
           </summary>
+          <small v-if="m.first_ms != null && m.model_ms != null" class="timings">
+            首段 {{ (m.first_ms / 1000).toFixed(1) }} 秒 · 模型共 {{ (m.model_ms / 1000).toFixed(1) }} 秒
+            <template v-if="m.reasoning_tokens != null"> · 推理 {{ m.reasoning_tokens }} token</template>
+          </small>
           <ol v-if="m.tool_result?.data.steps" class="batch" aria-label="微批子步骤">
             <li v-for="(step, n) in m.tool_result.data.steps" :key="n" :class="{warning: !step.ok}">
               <span>{{ n + 1 }}. {{ step.ok ? '完成' : step.mutated ? '待核实' : '停止' }}</span>
@@ -169,7 +179,7 @@ function stop() { request('agent_stop').catch(notice) }
           </template>
         </details>
         <div v-else-if="m.kind !== 'tool_call'" class="bubble" :class="[m.role, m.kind]">
-          <small v-if="m.role === 'assistant'">Agent <span v-if="m.duration_ms">模型 {{ (m.duration_ms/1000).toFixed(1) }} 秒</span></small>
+          <small v-if="m.role === 'assistant'">Agent <span v-if="m.duration_ms"><template v-if="m.first_ms != null">首段 {{ (m.first_ms/1000).toFixed(1) }} 秒 · </template>模型 {{ (m.duration_ms/1000).toFixed(1) }} 秒</span></small>
           <small v-if="m.kind === 'steer'">中途纠偏</small><AgentText v-if="m.role === 'assistant'" :text="m.text"/><template v-else>{{ m.text }}</template>
         </div>
       </template>
@@ -187,10 +197,10 @@ function stop() { request('agent_stop').catch(notice) }
     </div>
     <div v-if="paused" class="row warning paused-agent">
       <span class="flex">Agent 已暂停。{{ session.status.active ? '交还后不会自动续跑。' : `核对画面后按原等级（${modes[session.status.agent_mode || 'suggest']}）继续。` }}</span>
-      <button :disabled="!idle || !agent || pending" @click="send(true)">继续执行</button>
+      <button :disabled="!canStart || !agent || pending" @click="send(true)">继续执行</button>
     </div>
     <div v-if="running && !approval" class="run-phase" role="status">
-      <LoaderCircle :size="14" class="spin"/>{{ progress ? phases[progress.phase] : '准备中' }}<span v-if="phaseTime > 0">{{ phaseTime }} 秒</span>
+      <LoaderCircle :size="14" class="spin"/>{{ session.status.checking_idle ? '目标已收到，等当前画面检查完成' : progress ? phases[progress.phase] : '准备中' }}<span v-if="phaseTime > 0">{{ phaseTime }} 秒</span>
       <span class="spacer"/><span v-if="progress">{{ session.status.agent_max_steps == null ? '不限步数 · 第 ' + progress.step : '第 ' + progress.step + ' / ' + session.status.agent_max_steps }} 步</span>
     </div>
     <div v-if="!running" class="autonomy" aria-label="自主等级">
@@ -198,7 +208,7 @@ function stop() { request('agent_stop').catch(notice) }
     </div>
     <small v-if="!running" class="mode-note">{{ mode === 'auto_play' ? '不弹审批，工具可直接消耗游戏资源。F8 急停。' : descriptions[mode] }}</small>
     <div class="composer" :class="{compact:approval}">
-      <textarea v-model="text" :placeholder="running ? '中途纠偏，补充方向或要求…' : paused ? '补充说明后继续，或发送新目标…' : '输入本轮目标…'"
+      <textarea v-model="text" :placeholder="progress?.phase === 'holding' ? '发送「停」或按 F8 立即松键' : running ? '中途纠偏，补充方向或要求…' : paused ? '补充说明后继续，或发送新目标…' : '输入本轮目标…'"
         :rows="running ? 1 : 2" maxlength="300" :disabled="!agent || !session.connected || session.status.active" @keydown.ctrl.enter.prevent="send()" @keydown.meta.enter.prevent="send()" />
       <div class="row composer-actions">
         <template v-if="!running">

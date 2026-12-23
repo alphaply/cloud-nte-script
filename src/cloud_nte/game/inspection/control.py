@@ -266,7 +266,22 @@ class ControlArbiter:
             if self.active and time.monotonic() - self.heartbeat > 3:
                 await self._release()
 
-    def require_idle(self):
+    def require_idle(self, *, accept_goal=False):
+        # The command loop awaits the current parking check before it can
+        # start the agent. Reserve just one goal without interrupting that
+        # check or sending input from this request handler.
+        if (
+            accept_goal
+            and self.ready
+            and not self.returned
+            and self.checking_idle
+            and not self.active
+            and not self.running
+            and self.agent_request is None
+            and not self.recording
+            and not self.quit_requested
+        ):
+            return
         if (
             not self.ready
             or self.returned
@@ -309,8 +324,18 @@ class ControlArbiter:
                         await self.interrupt(pause=True)
                         await self._release()
                     return True
+                if kind == "agent_steer" and self.agent_request:
+                    from cloud_nte.game.agent.tools.sequence import stop_command
+
+                    if stop_command(self._agent_text(event)):
+                        kind = "agent_stop"
                 if kind == "agent_stop" and self.agent_request:
-                    await self.interrupt()
+                    if self.checking_idle:
+                        # No agent task has started. Leave the parking check intact.
+                        self.agent_request = None
+                        self.running = False
+                    else:
+                        await self.interrupt()
                     self.message = "Agent 已停止，请核对现场"
                     self.agent_session.append("system", "stop", self.message)
                     self.set_overlay([])
@@ -332,7 +357,7 @@ class ControlArbiter:
                     self.approval.set_result(event.get("approved") is True)
                     return True
                 if kind in {"agent_chat", "agent_resume", "agent_clear"}:
-                    self.require_idle()
+                    self.require_idle(accept_goal=kind != "agent_clear")
                     if kind == "agent_clear":
                         self.agent_session.clear()
                     else:

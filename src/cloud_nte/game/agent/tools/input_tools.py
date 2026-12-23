@@ -2,7 +2,6 @@
 
 import asyncio
 import math
-import time
 from typing import Annotated, Literal
 
 from pydantic import Field, field_validator, model_validator
@@ -12,6 +11,7 @@ from cloud_nte.game.agent.model import AgentError, Parameters
 from cloud_nte.game.agent.perception import RISK, check_notice, text, visual_delta
 
 from .registry import AutonomyTier, Preview, RiskLevel, ToolResult, ToolSpec
+from .sequence import sweep
 
 Unit = Annotated[float, Field(ge=0, le=1)]
 
@@ -47,7 +47,7 @@ class MovePart(Parameters):
     direction: Literal["w", "a", "s", "d", "wa", "wd", "sa", "sd"]
     duration_ms: int = Field(ge=150, le=3000)
     sprint: bool = False
-    camera_dx: int = Field(default=0, ge=-240, le=240, description="行进中水平转镜头，向右为正")
+    camera_dx: int = Field(default=0, ge=-240, le=240, description="水平鼠标位移，单位像素，向右为正")
 
 
 class Move(MovePart):
@@ -76,13 +76,13 @@ class CameraAngle(Parameters):
 
 class Key(Parameters):
     key: Literal[
-        "f", "e", "q", "r", "Space", "Tab", "m", "Escape", "F1", "1", "2", "3", "4", "Shift", "Alt"
+        "f", "e", "q", "r", "Space", "Tab", "m", "j", "v", "Escape", "F1", "1", "2", "3", "4", "Shift", "Alt"
     ]
     hold_ms: int = Field(default=80, ge=20, le=500)
 
 
 class Wait(Parameters):
-    ms: int = Field(ge=200, le=5000)
+    ms: int = Field(ge=200, le=120000)
 
 
 class TypeText(Parameters):
@@ -199,22 +199,11 @@ async def move_direction(ctx, args, preview):
             if not part.camera_dx:
                 await asyncio.sleep(duration)
                 continue
-            # Keep the movement keys down across the turn. Use absolute time
-            # so page latency cannot add a full delay to every mouse event.
-            start = time.monotonic()
-            sent = 0
-            count = min(abs(part.camera_dx), math.ceil(duration * 40))
-            for i in range(1, count + 1):
-                if time.monotonic() >= start + duration:
-                    break
-                target = round(i * part.camera_dx / count)
-                await io.move_relative(target - sent, 0)
-                sent = target
-                await asyncio.sleep(max(0, start + duration * i / count - time.monotonic()))
+            sent, _ = await sweep(io, part.camera_dx, 0, duration)
             total_dx += sent
     finally:
         await io.release()
-    turn = f"，镜头水平位移 {total_dx:+d}" if total_dx else ""
+    turn = f"，鼠标水平位移 {total_dx:+d} 像素" if total_dx else ""
     route = " → ".join(p.direction.upper() for p in parts)
     elapsed = sum(p.duration_ms for p in parts)
     return ToolResult(
@@ -236,7 +225,7 @@ async def _turn(ctx, deltas):
         y += dy
     return ToolResult(
         True,
-        f"已发送镜头位移（水平 {x:+d}，垂直 {y:+d}），请核对朝向",
+        f"已移动鼠标（水平 {x:+d} 像素，垂直 {y:+d} 像素），实际朝向请看新画面",
         dict(segments=len(deltas), dx=x, dy=y),
     )
 
@@ -262,7 +251,9 @@ async def press_key(ctx, args, preview):
 
 
 async def wait_ms(ctx, args, preview):
-    await asyncio.sleep(args.ms / 1000)
+    from cloud_nte.game.agent.perception import FrameWatchdog
+
+    await FrameWatchdog(ctx).guard(lambda: asyncio.sleep(args.ms / 1000))
     return ToolResult(True, "等待结束")
 
 
@@ -328,7 +319,7 @@ def register(registry):
         ToolSpec(
             "turn_camera",
             "L0",
-            "微调镜头。dx、dy 为鼠标相对位移，右下为正。没有标注角度时用此工具",
+            "微调镜头。dx、dy 单位为像素，向右、向下为正。按新画面判断实际转角",
             Camera,
             turn_camera,
             mutated=True,
@@ -350,7 +341,7 @@ def register(registry):
         ToolSpec(
             "press_key",
             "L0",
-            "短按游戏键。F1 探索指南、Escape 手机、m 地图、f 交互、Space 跳跃或对白，支持 1–4、e/q/r、Shift、Tab、Alt",
+            "短按游戏键。F1 探索指南、Escape 手机、m 地图、j 任务、v 按任务提示、f 交互、Space 跳跃或对白，支持 1–4、e/q/r、Shift、Tab、Alt",
             Key,
             press_key,
             RiskLevel.MODERATE,
@@ -358,7 +349,7 @@ def register(registry):
             preview=key_preview,
         )
     )
-    registry.register(ToolSpec("wait_ms", "L0", "原地等待，不发送输入", Wait, wait_ms))
+    registry.register(ToolSpec("wait_ms", "L0", "原地等待 200–120000 毫秒，等待期间不调用模型", Wait, wait_ms))
     registry.register(
         ToolSpec(
             "type_text",

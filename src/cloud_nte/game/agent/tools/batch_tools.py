@@ -12,19 +12,24 @@ from cloud_nte.runtime.browser import TaskError
 
 from .registry import Preview, RiskLevel, ToolResult, ToolSpec, input_risk
 
+DirectAction = Literal[
+    "move_direction", "turn_camera", "turn_camera_angle", "press_key", "click_point", "wait_ms"
+]
+
+
+class DirectStep(Parameters):
+    tool: DirectAction
+    args: dict
+
 
 class BatchStep(Parameters):
-    tool: Literal[
-        "move_direction",
-        "turn_camera",
-        "turn_camera_angle",
-        "press_key",
-        "click_point",
-        "click_mark",
-        "click_text",
-        "wait_ms",
-    ]
+    tool: Literal[DirectAction, "click_mark", "click_text"]
     args: dict
+
+
+class DirectBatch(Parameters):
+    actions: list[DirectStep] = Field(min_length=2, max_length=5)
+    stop_on_scene_change: bool = True
 
 
 class ActionBatch(Parameters):
@@ -141,5 +146,6 @@ def register(registry):
             RiskLevel.MODERATE,
             mutated=True,
             delegates=True,
+            direct_params=DirectBatch,
         )
     )

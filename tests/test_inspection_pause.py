@@ -163,6 +163,24 @@ async def test_one_missed_menu_read_gets_only_a_readonly_recheck():
     assert game.find.await_count == 3
 
 
+async def test_slow_idle_check_leaves_an_interactive_window(monkeypatch):
+    _, pause = session([])
+    pause.paused = True
+    now = 10
+    monkeypatch.setattr(inspection_pause, "monotonic", lambda: now)
+
+    async def slow_read():
+        nonlocal now
+        now += 6
+        return True
+
+    pause.phone_visible = slow_read
+    await pause.check_idle()
+    assert pause.next_check == 21
+    await pause.check_idle()
+    assert now == 16
+
+
 async def test_disconnected_video_propagates_to_session_cleanup():
     game, pause = session([])
     game.find.side_effect = TaskError("no_video", "没有云画面")

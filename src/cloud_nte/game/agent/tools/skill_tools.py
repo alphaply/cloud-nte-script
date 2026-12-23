@@ -7,14 +7,23 @@ from typing import Literal
 from pydantic import Field
 
 from cloud_nte.game.agent.model import Parameters
-from cloud_nte.game.agent.perception import RISK, FrameWatchdog
+from cloud_nte.game.agent.perception import (
+    DIALOGUE_BODY,
+    DIALOGUE_OPTIONS,
+    RISK,
+    FrameWatchdog,
+    check_notice,
+    strip_texts,
+    text,
+    visual_transition,
+)
 from cloud_nte.game.common.visual import GUIDE_TITLE
 from cloud_nte.game.inspection.pause import PHONE_REGION
 from cloud_nte.runtime.browser import TaskError
 
 from .list_tools import ScrollToText, WeeklyList, on_weekly_tab, search_list
 from .recorded import RecordedSkill, recording_preview, replay_recorded_skill
-from .registry import RiskLevel, ToolResult, ToolSpec
+from .registry import Hud, RiskLevel, ToolResult, ToolSpec
 from .vision_tools import scan_hud
 
 
@@ -115,8 +124,31 @@ class Dialogue(Parameters):
     max_lines: int = Field(default=4, ge=1, le=4)
 
 
+async def dialogue_frame(ctx, frame):
+    """Only inspect dialogue regions for the local multi-line action."""
+    game = ctx.game
+    if len(await game.markers("dialog_skip", (0.93, 0.02, 0.06, 0.075))) != 1:
+        return Hud("unknown", frame)
+    if text(await strip_texts(game, DIALOGUE_OPTIONS)):
+        return Hud("unknown", frame, risk="可能出现对白选项，请核对新画面")
+    speaker = text(await strip_texts(game, (0.42, 0.70, 0.16, 0.10)))
+    body = text(await strip_texts(game, DIALOGUE_BODY))
+    if not speaker or not body:
+        return Hud("unknown", frame)
+    latest = await ctx.next_frame()
+    await check_notice(game)
+    if visual_transition(frame, latest, (0.50, 0.84)):
+        return Hud("unknown", latest, risk="对白已切换，请核对新画面")
+    if len(await game.markers("dialog_skip", (0.93, 0.02, 0.06, 0.075))) != 1:
+        return Hud("unknown", latest)
+    return Hud("dialogue", latest, speaker + "\n" + body)
+
+
 async def advance_dialogue(ctx, args, preview):
     current = ctx.hud
+    direct = current.scene == "visual"
+    if direct:
+        current = await dialogue_frame(ctx, current.frame)
     count = 0
     stopped = ""
     watchdog = FrameWatchdog(ctx)
@@ -132,9 +164,12 @@ async def advance_dialogue(ctx, args, preview):
         watchdog.check_control()
         await ctx.game.tap(0.50, 0.84, settle=0.65)
         count += 1
-        following = (
-            await ctx.observe() if ctx.observe else await scan_hud(ctx.game, await ctx.next_frame())
-        )
+        if direct:
+            following = await dialogue_frame(ctx, await ctx.next_frame())
+        elif ctx.observe:
+            following = await ctx.observe()
+        else:
+            following = await scan_hud(ctx.game, await ctx.next_frame())
         if following.risk or following.scene != "dialogue":
             stopped = following.risk or "已退出普通对白"
             break
@@ -212,7 +247,7 @@ def register(registry):
             Dialogue,
             advance_dialogue,
             mutated=True,
-            scenes=("dialogue",),
+            scenes=("dialogue", "visual"),
         )
     )
     registry.register(

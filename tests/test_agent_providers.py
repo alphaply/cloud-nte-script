@@ -176,7 +176,8 @@ async def test_native_vision_and_tool_response(kind):
             )
         elif kind == "gemini":
             assert request.headers["x-goog-api-key"] == KEY
-            assert request.url.path == "/v1/models/vision:generateContent"
+            assert request.url.path == "/v1/models/vision:streamGenerateContent"
+            assert request.url.params["alt"] == "sse"
             assert body["contents"][0]["parts"][1]["inlineData"]["data"] == "YWJj"
             assert body["tools"][0]["functionDeclarations"][0]["parametersJsonSchema"]
             parts = [

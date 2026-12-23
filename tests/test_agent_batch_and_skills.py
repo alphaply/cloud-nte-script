@@ -47,7 +47,7 @@ async def batch(ctx, *steps, mode="auto_play", stop=True):
 
 
 async def test_calibrated_angle_smooth_exact_totals_and_bad_file_defaults(tmp_path):
-    assert CameraCalibration.load(tmp_path) == CameraCalibration(6, 5)
+    assert CameraCalibration.load(tmp_path) == CameraCalibration(12.75, 5)
     cal = CameraCalibration(7.5, 4)
     cal.save(tmp_path)
     assert CameraCalibration.load(tmp_path) == cal
@@ -78,7 +78,8 @@ async def test_batch_reuses_registry_for_every_step_no_blanket_approval():
     assert [c.args[1] for c in ctx.ask.await_args_list] == [KEY["tool"], TURN["tool"]]
     assert ctx.verify.await_count == 2 and ctx.hud.frame.video_frames == 3
     ctx.game.browser.input.hold.assert_awaited_once_with("q", 0.08)
-    assert ctx.game.browser.input.move_relative.await_args_list == [call(20, 0)] * 3
+    deltas = angle_to_deltas(10, 0, CameraCalibration(), max_step_px=24)
+    assert ctx.game.browser.input.move_relative.await_args_list == [call(*step) for step in deltas]
     ctx.game.browser.input.release.assert_awaited()
 
 

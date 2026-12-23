@@ -11,7 +11,7 @@ const active = computed(() => profiles.value.profiles.find(p => p.id === selecte
 const dialog = ref<HTMLDialogElement>()
 const opened = ref(false), busy = ref(''), probe = ref(''), failure = ref('')
 const key = ref(''), allowTailnet = ref(false)
-const draft = ref({ id: '', name: '', kind: 'openai' as Preset['kind'], base_url: '', model: '', timeout: 12, effort: 'auto' as Effort })
+const draft = ref({ id: '', name: '', kind: 'openai' as Preset['kind'], base_url: '', model: '', timeout: 20, effort: 'auto' as Effort })
 const existing = computed(() => profiles.value.profiles.find(p => p.id === draft.value.id))
 const enabled = computed(() => idle.value && !busy.value)
 const editing = computed(() => session.connected && session.status.ready && !session.status.active && (idle.value || session.status.checking_idle))
@@ -78,7 +78,7 @@ function edit(p?: Preset | AgentProfile) {
   if (!p) return
   const { name, kind, base_url, model } = p
   draft.value = {
-    name, kind, base_url, model, id: 'id' in p ? p.id : '', timeout: 'timeout' in p ? p.timeout : 12,
+    name, kind, base_url, model, id: 'id' in p ? p.id : '', timeout: 'timeout' in p ? p.timeout : 20,
     effort: 'effort' in p ? p.effort : 'auto',
   }
   allowTailnet.value = 'allow_tailnet_http' in p && p.allow_tailnet_http
@@ -179,8 +179,9 @@ async function update(action: 'select'|'probe'|'save'|'delete', id = '') {
             <option value="auto">默认</option>
             <option v-for="level in efforts" :key="level" :value="level">{{ effortLabels[level] }} · {{ level }}</option>
           </select></label>
-          <label>超时（秒）<input v-model.number="draft.timeout" type="number" min="2" max="20" step="0.1" required /></label>
+          <label>首段超时（秒）<input v-model.number="draft.timeout" type="number" min="2" max="180" step="0.1" required /></label>
         </div>
+        <small>收到首段后，连续 {{ Math.max(30, Number(draft.timeout) || 0) }} 秒没有新内容才中止。持续返回时可超过首段时限。</small>
         <label v-if="!existing">档案名称<input v-model.trim="draft.name" maxlength="60" required /></label>
       </fieldset>
       <div class="sheet-end">

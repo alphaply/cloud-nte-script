@@ -12,7 +12,7 @@ import numpy as np
 import pytest
 
 from cloud_nte.game.agent import runtime
-from cloud_nte.game.agent.perception import DIALOGUE_BODY, INTERACTION
+from cloud_nte.game.agent.perception import DIALOGUE_BODY, DIALOGUE_OPTIONS, INTERACTION
 from cloud_nte.game.agent.providers import AgentProfile, Decision
 from cloud_nte.game.agent.tools.vision_tools import scan_hud
 from cloud_nte.game.common.account_guard import NOTICE_REGION
@@ -145,8 +145,10 @@ async def test_direct_visual_question_only_reads_account_notice_and_masked_frame
     image = cv2.imdecode(np.frombuffer(sent["jpeg"], np.uint8), cv2.IMREAD_COLOR)
     assert image[25, 25].mean() > 200 and image[-5:].max() < 8 and image[-40, 20].max() < 8
     names = {entry["function"]["name"] for entry in sent["tools"]}
-    assert not names & {"click_mark", "zoom_inspect", "read_hud_state"}
-    assert len(names) == 22 and "turn_camera" in names
+    assert not names & {
+        "click_mark", "zoom_inspect", "read_hud_state", "click_text", "find_text", "check_frame_delta",
+    }
+    assert len(names) == 21 and "turn_camera" in names
     assert ctl.agent_session.progress["step"] == 1
     assert ctl.agent_session.progress["model_ms"] >= 0
 
@@ -158,6 +160,53 @@ async def test_direct_identifies_account_displacement_before_upload():
     with pytest.raises(TaskError, match="其他设备"):
         await direct(game, ctl, provider)
     provider.decide.assert_not_awaited()
+
+
+async def test_story_goal_uses_visible_shortcuts_and_continues_to_a_verified_branch():
+    game, ctl = fake_game()
+    game.tap = AsyncMock()
+    game.markers.return_value = [hit("skip")]
+    labels = {(0.42, 0.70, 0.16, 0.10): [hit("向导")], DIALOGUE_BODY: [hit("你好")]}
+
+    def read(roi):
+        if roi == DIALOGUE_OPTIONS and game.tap.await_count:
+            return [hit("选择去向")]
+        return labels.get(roi, [])
+
+    game.texts.side_effect = read
+    provider = fake_provider(
+        Decision("核对任务「相遇」", "press_key", {"key": "j"}, first_ms=123, reasoning_tokens=0),
+        Decision("查看任务消息", "press_key", {"key": "v"}),
+        Decision("推进普通对白", "advance_dialogue", {}),
+        Decision("", "finish_task", dict(reason="分支", summary="看到选项，停在这里。")),
+    )
+    task = await launch(
+        game, ctl, provider, goal="帮我玩异环自动做剧情任务，遇到选项停下",
+        mode="auto_play", steps=None, use_som=False,
+    )
+    assert "已结束" in await task
+    assert [c.args[0] for c in game.browser.input.hold.await_args_list] == ["j", "v"]
+    game.tap.assert_awaited_once_with(0.50, 0.84, settle=0.65)
+    game.map_ready.assert_not_awaited()
+    prompt = provider.decide.await_args.kwargs["prompt"]
+    assert "按 j" in prompt and "按 v" in prompt and "周本是" not in prompt
+    assert "可能出现对白选项" in prompt
+    assert "核对任务「相遇」" in json.loads(prompt.splitlines()[-1])["ledger"]["facts"]["story_progress"]
+    messages = ctl.agent_session.messages
+    assert not any(m.get("pending_approval") for m in messages)
+    assert next(m for m in messages if m["kind"] == "summary")["reasoning_tokens"] == 0
+    assert not runtime.public_data({"reasoning_tokens": "fake-secret", "token": "fake"})
+    ctl.agent_session.append("user", "goal", "新目标")
+    assert "story_progress" not in ctl.agent_session.ledger.facts
+
+
+async def test_direct_dialogue_without_a_dialogue_marker_never_clicks_the_scene():
+    game, ctl = fake_game()
+    game.tap = AsyncMock()
+    provider = fake_provider(Decision("", "advance_dialogue", {}), Decision("尚未进入对白"))
+    assert "已回复" in await direct(game, ctl, provider, mode="auto_play", steps=2)
+    game.tap.assert_not_awaited()
+    game.map_ready.assert_not_awaited()
 
 
 async def test_direct_overlaps_scene_check_and_rejects_disallowed_tool():
@@ -509,6 +558,40 @@ async def test_session_key_image_filter_and_explicit_clear_preserves_only_saved_
     assert data["playbooks"][0]["notes"] == ["右转"]
     assert data["ledger"]["turns"] == 0 and data["ledger"]["facts"]["hud"]["scene"] == "world"
     assert len(data["recent_history"]) == 1 and not data["ledger"]["human_notes"]
+
+
+async def test_accept_one_goal_during_idle_check_then_run_only_after_completion():
+    game, ctl = fake_game()
+    parked = ctl.start_step(asyncio.sleep(0), "检查停留画面", checking_idle=True)
+    goal = dict(type="agent_chat", text="看前方", mode="auto_play")
+    assert await ctl.dispatch(goal)
+    assert ctl.task is parked and ctl.agent_request.goal == "看前方"
+    for op in [goal, dict(type="agent_clear"), dict(type="schedule")]:
+        with pytest.raises(ValueError):
+            await ctl.dispatch(op)
+    assert await parked is None
+    ctl.complete(parked)
+    provider = fake_provider(Decision("前方是道路"))
+    assert "回复" in await ctl.start_step(
+        ctl.agent_session.run(game, ctl.agent_request, provider=provider), "Agent"
+    )
+    provider.decide.assert_awaited_once()
+
+
+async def test_stop_reserved_goal_does_not_cancel_parking_or_admit_normal_workflows():
+    _, ctl = fake_game()
+    parked = ctl.start_step(asyncio.sleep(0), "检查停留画面", checking_idle=True)
+    goal = dict(type="agent_chat", text="看前方", mode="auto_play")
+    assert await ctl.dispatch(goal)
+    assert await ctl.dispatch(dict(type="agent_stop"))
+    assert not ctl.agent_request and not ctl.running
+    assert await parked is None
+    ctl.complete(parked)
+    actual_step = ctl.start_step(asyncio.sleep(0), "运行编排")
+    with pytest.raises(ValueError):
+        await ctl.dispatch(goal)
+    await actual_step
+    ctl.complete(actual_step)
 
 
 async def test_agent_stop_while_model_is_pending():

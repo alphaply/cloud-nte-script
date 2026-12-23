@@ -8,7 +8,8 @@ from pathlib import Path
 
 @dataclass(frozen=True)
 class CameraCalibration:
-    px_per_deg_yaw: float = 6.0
+    # At 1920 px, CameraSweep measured 0.016 viewport widths per 2.41°.
+    px_per_deg_yaw: float = 12.75
     px_per_deg_pitch: float = 5.0
 
     def __post_init__(self):

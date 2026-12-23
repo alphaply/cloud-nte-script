@@ -31,6 +31,7 @@ _CODE = re.compile(
     re.I,
 )
 _REDACTED = "[已脱敏]"
+STORY_GOAL = re.compile("剧情|主线|支线|任务消息|委托任务")
 _REPORT = (
     "executed_count",
     "total_count",
@@ -58,7 +59,10 @@ def public_data(value, keys=()):
             for k, v in value.items()
             if isinstance(k, (str, int))
             and k not in keys
-            and not re.search(r"image|jpeg|pixels|secret|token|private|credential", str(k), re.I)
+            and (
+                (k == "reasoning_tokens" and type(v) is int and v >= 0)
+                or not re.search(r"image|jpeg|pixels|secret|token|private|credential", str(k), re.I)
+            )
             and not _PRIVATE.search(str(k))
             and not isinstance(v, (bytes, bytearray))
         }
@@ -179,6 +183,14 @@ class TaskLedger:
         kind, text = entry.get("kind"), _short(entry.get("text"), 300)
         if kind == "goal":
             self.goal = text
+            self.facts.pop("story_progress", None)
+        if (
+            kind == "summary" and entry.get("role") == "assistant"
+            and STORY_GOAL.search(self.goal)
+            and re.search("任务|目标|对话|对白|「.+?」", text)
+        ):
+            # Keep a few model observations through long walks, never old images.
+            _remember(self.facts.setdefault("story_progress", []), text[:96], 3)
         if kind in {"steer", "approval_reply", "resume"} and text:
             _remember(self.human_notes, text[:160], 8)
         if kind in {"reply", "suggestion", "tool_result", "interrupted"}:

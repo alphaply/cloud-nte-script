@@ -31,6 +31,8 @@ it('空闲态显示当前模型、计费提示、四档自主等级及新目标�
   expect(html).not.toContain('停止 Agent')
   expect(html).toContain('aria-label="持续执行" aria-pressed="true"')
   expect(html).toContain('省流 720p')
+  expect(html).toContain('推进剧情')
+  expect(html).toContain('自动推进当前剧情任务')
   expect(html).toContain('不弹审批')
   expect(html).toContain('消耗游戏资源')
   expect(html).not.toContain('敏感操作需确认')
@@ -87,6 +89,18 @@ it('运行中仅当前待审批卡可用，模型文本和工具参数按纯文�
   expect(html).toContain('&lt;b&gt;领取')
   session.status.approval_id = 4
   expect(await render()).not.toContain('允许此次')
+})
+
+it('停留检查不阻塞新目标或手动继续，保持模型与工具计时独立', async () => {
+  const { session, render } = await panel()
+  Object.assign(session.status, { running: true, checking_idle: true, agent_paused: true, agent_mode: 'auto_play' })
+  session.messages = [{ id: 3, role: 'assistant', kind: 'summary', text: '已选择', timestamp: 3, first_ms: 1500, duration_ms: 22100 }]
+  const html = await render()
+  expect(html).toContain('<button>继续执行')
+  expect(html).toContain('首段 1.5 秒')
+  expect(html).toContain('模型 22.1 秒')
+  session.status.checking_idle = false
+  expect(await render()).toMatch(/<button disabled>继续执行/)
 })
 
 it('接管期间禁用继续按钮，交还后显示原等级并等待手动继续', async () => {

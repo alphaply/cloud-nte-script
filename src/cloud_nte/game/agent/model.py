@@ -93,7 +93,7 @@ class Provider:
         if (
             not self.model
             or len(self.model) > 128
-            or not 2 <= self.timeout <= 20
+            or not 2 <= self.timeout <= 180
             or (self.api_key and (not self.api_key.isascii() or not self.api_key.isprintable()))
         ):
             raise AgentError("请检查模型名称、密钥及超时设置")
@@ -243,7 +243,7 @@ async def decide(client, provider, goal, scene, jpeg, history):
     return parse_call(result, names)
 
 
-async def post_model(client, provider, path, headers, body):
+async def post_model(client, provider, path, headers, body, *, reader=None):
     """Shared transport policy for legacy and multi-turn calls; never echo a response."""
     try:
         async with client.stream(
@@ -255,6 +255,8 @@ async def post_model(client, provider, path, headers, body):
         ) as response:
             if response.status_code != 200:
                 raise AgentError(f"模型请求失败，HTTP {response.status_code}，未重试")
+            if reader is not None:
+                return await reader(response)
             data = bytearray()
             async for chunk in response.aiter_bytes():
                 if len(data) + len(chunk) > MAX_RESPONSE_BYTES:
@@ -262,6 +264,8 @@ async def post_model(client, provider, path, headers, body):
                 data.extend(chunk)
         return json.loads(data)
     except httpx.TimeoutException:
+        if reader is not None:
+            raise
         raise AgentError("等待模型超时，未重试") from None
     except (ValueError, RecursionError, httpx.HTTPError, httpx.InvalidURL):
         raise AgentError("模型连接或响应异常，未重试") from None
