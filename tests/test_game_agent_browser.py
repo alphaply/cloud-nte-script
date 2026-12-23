@@ -171,9 +171,19 @@ async def test_local_agent_panel_and_real_key_delivery(tmp_path, monkeypatch):
             goal = page.get_by_placeholder("输入本轮目标")
             yolo = page.get_by_role("button", name="YOLO", exact=True)
             assert await yolo.get_attribute("aria-pressed") == "true"
+            continuous = page.get_by_role("button", name="持续执行", exact=True)
+            assert await continuous.get_attribute("aria-pressed") == "true"
+            vision = page.get_by_role("combobox", name="看图方式")
+            assert await vision.input_value() == "native"
+            await vision.select_option("compact")
             await page.get_by_role("button", name="打开周本").click()
             assert await goal.input_value() == "帮我打开周本的那个列表"
             assert not control.agent_request
+            await page.get_by_role("button", name="发送目标").click()
+            await page.get_by_role("button", name="停止 Agent").wait_for()
+            assert control.agent_request.max_steps is None and control.agent_request.compact_vision
+            await page.get_by_role("button", name="停止 Agent").click()
+            await vision.select_option("native")
             await page.get_by_role("button", name="建议", exact=True).click()
             await goal.fill("观察前方")
             await page.get_by_role("button", name="发送目标").click()

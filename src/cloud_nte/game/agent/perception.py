@@ -24,7 +24,17 @@ RISK = re.compile(
     r"\b(?:confirm|buy|purchase|delete|spend|pay|redeem|discard)\b",
     re.I,
 )
-SCENE_LABELS = {"world": "大世界", "talk": "对话提示", "dialogue": "普通对白"}
+SCENE_LABELS = {
+    "world": "大世界",
+    "talk": "对话提示",
+    "dialogue": "普通对白",
+    "phone": "手机菜单",
+    "guide": "探索指南",
+    "input": "输入框",
+    "unknown": "未识别界面",
+    "menu": "菜单",
+    "combat": "战斗",
+}
 
 
 @dataclass(frozen=True)
@@ -306,26 +316,49 @@ class FrameWatchdog:
                 await self.ctx.game.browser.input.release()
 
 
+def phone_panel_changed(frame, latest):
+    """Compare each icon cell, excluding the clock and animated character."""
+    h, w = frame.height, frame.width
+    for row in range(3):
+        for col in range(4):
+            roi = np.s_[
+                round((0.38 + 0.14 * row) * h) : round((0.51 + 0.14 * row) * h),
+                round((0.72 + 0.06 * col) * w) : round((0.78 + 0.06 * col) * w),
+            ]
+            diff = cv2.absdiff(frame.pixels[roi], latest.pixels[roi])
+            if np.mean(diff) > 10 or np.mean(diff > 48) > 0.075:
+                return True
+    return False
+
+
 def avatar_motion_only(hud, latest):
-    """Narrow candidate for a second notice check, never authority to click."""
+    """Candidate for a fresh notice check, never authority to click."""
     frame = hud.frame
+    phone = hud.menu == "phone" and hud.scene == "menu"
     if (
-        hud.scene != "world"
+        (hud.scene != "world" and not phone)
         or hud.risk
         or hud.prompt
         or hud.input_ready
         or frame.pixels.shape != latest.pixels.shape
-        or visual_delta(frame, latest) > 8
+        or visual_delta(frame, latest) > (14 if phone else 8)
     ):
         return False
     h, w = frame.height, frame.width
     delta = cv2.absdiff(frame.pixels, latest.pixels)
     # The camera-facing character extends above and below the notice strip.
     # A change confined to a small central dialog is not an idle animation.
-    left, right = round(0.38 * w), round(0.60 * w)
-    for y1, y2 in ((0.28, 0.41), (0.42, 0.57), (0.63, 0.80)):
-        if np.mean(delta[round(y1 * h) : round(y2 * h), left:right] > 48) < 0.025:
-            return False
+    left, right = (
+        (round(0.15 * w), round(0.70 * w)) if phone else (round(0.38 * w), round(0.60 * w))
+    )
+    outside_notice = max(
+        np.mean(delta[round(y1 * h) : round(y2 * h), left:right] > 48)
+        for y1, y2 in ((0.22, 0.40), (0.63, 0.84))
+    )
+    if outside_notice < 0.015:
+        return False
+    if phone:
+        return not phone_panel_changed(frame, latest)
     # The interaction area and shortcut bar must remain independently stable.
     for x, y, width, height in (INTERACTION, (0.68, 0.01, 0.31, 0.10)):
         area = delta[int(y * h) : int((y + height) * h), int(x * w) : int((x + width) * w)]
@@ -335,23 +368,37 @@ def avatar_motion_only(hud, latest):
     return np.mean(delta > 48) < 0.002
 
 
-def changed(observation, latest):
+def change_reason(observation, latest):
     frame = observation.frame
-    if frame.pixels.shape != latest.pixels.shape or visual_delta(frame, latest) > 14:
-        return True
+    if frame.pixels.shape != latest.pixels.shape:
+        return "视频尺寸已改变"
+    if getattr(observation, "menu", "") == "phone" and phone_panel_changed(frame, latest):
+        return "手机菜单已关闭或图标发生变化"
+    if visual_delta(frame, latest) > 14:
+        return "画面整体变化较大，可能正在转场"
     # A small confirmation dialog, new line, or choice may barely affect
     # the whole-frame average. Also check the relevant UI regions locally.
-    regions = [NOTICE_REGION, INTERACTION]
+    regions = [(NOTICE_REGION, "中央提示区"), (INTERACTION, "交互提示区")]
     if observation.scene == "dialogue":
-        regions.extend([DIALOGUE_BODY, DIALOGUE_OPTIONS, (0.93, 0.02, 0.06, 0.075)])
+        regions.extend(
+            [
+                (DIALOGUE_BODY, "对白"),
+                (DIALOGUE_OPTIONS, "对话选项"),
+                ((0.93, 0.02, 0.06, 0.075), "剧情按钮"),
+            ]
+        )
     else:
-        regions.append((0.68, 0.01, 0.31, 0.10))
-    for x, y, w, h in regions:
+        regions.append(((0.68, 0.01, 0.31, 0.10), "快捷栏"))
+    for (x, y, w, h), label in regions:
         roi = np.s_[
             int(y * frame.height) : int((y + h) * frame.height),
             int(x * frame.width) : int((x + w) * frame.width),
         ]
         diff = cv2.absdiff(frame.pixels[roi], latest.pixels[roi])
         if np.mean(diff > 48) > 0.075:
-            return True
-    return False
+            return f"{label}发生变化"
+    return ""
+
+
+def changed(observation, latest):
+    return bool(change_reason(observation, latest))

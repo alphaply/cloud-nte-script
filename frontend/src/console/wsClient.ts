@@ -56,13 +56,14 @@ interface Status {
   label?: string; message?: string; step?: number; paused_step?: number; recording?: boolean; demo?: boolean
   agent?: { id?: string; host: string; model: string; running: boolean; progress?: AgentProgress | null }
   agent_paused?: boolean; source?: Source; parked_in_menu?: boolean
-  approval_id?: number; agent_mode?: Mode; agent_max_steps?: number; agent_use_som?: boolean | null
+  approval_id?: number; agent_mode?: Mode; agent_max_steps?: number | null; agent_use_som?: boolean | null
+  agent_compact_vision?: boolean | null
 }
 const base = new URL((import.meta.env.DEV && new URLSearchParams(location.hash.slice(1)).get('base')) || location.href)
 export const readonly = !base.pathname.startsWith('/c/')
 export const session = reactive({
   connected: false, hosted: false, client: '', share: '', status: {} as Status, lease: null as number|null,
-  messages: [] as AgentMessage[], logs: [] as Entry[], shapes: [] as Shape[], hits: [] as Shape[], roi: null as Region|null,
+  messages: [] as AgentMessage[], goal: '', logs: [] as Entry[], shapes: [] as Shape[], hits: [] as Shape[], roi: null as Region|null,
   offer: null as { x: number; y: number; label: string; cost: number }|null,
   fps: 0, live: false, feedback: '', error: false, acquiring: false, picking: false, recordingBusy: false,
 })
@@ -95,11 +96,11 @@ export function request<T = boolean>(type: string, fields: Record<string, unknow
   })
 }
 
-export function sendGoal(text: string, mode: Mode, max_steps: number, resume = false, use_som = false) {
+export function sendGoal(text: string, mode: Mode, max_steps: number | null, resume = false, use_som = false, compact_vision = false) {
   text = text.trim()
   if (session.status.agent?.running) return request('agent_steer', { text })
   if (resume) return request('agent_resume', { text })
-  return request('agent_chat', { text, mode, max_steps, use_som })
+  return request('agent_chat', { text, mode, max_steps, use_som, compact_vision })
 }
 
 export function connect() {
@@ -127,6 +128,7 @@ export function connect() {
           session.client = msg.client_id
           session.logs = []
           session.messages = []
+          session.goal = ''
           session.share = msg.readonly_url || ''
           session.status = msg.state
           session.connected = true
@@ -139,7 +141,8 @@ export function connect() {
           if (readonly) break
           const byId = new Map((msg.reset ? [] : session.messages).map(m => [m.id, m] as const))
           for (const entry of msg.messages as AgentMessage[]) byId.set(entry.id, entry)
-          session.messages = [...byId.values()]
+          session.goal = msg.goal || ''
+          session.messages = [...byId.values()].filter(m => m.id >= (msg.first_id || 0))
           break
         }
         case 'logs': session.logs = session.logs.concat(msg.events).slice(-200); break

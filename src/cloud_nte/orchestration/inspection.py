@@ -38,7 +38,7 @@ class HostedSession:
         )
 
     def budget(self, seconds):
-        self.events.send(("budget", time.time() + seconds))
+        self.events.send(("budget", None if seconds is None else time.time() + seconds))
 
     def ready(self):
         self.events.send(("ready",))
@@ -59,8 +59,7 @@ def inspection_worker(spec, events, cancel):
                 spec["data_dir"],
                 "--account-id",
                 spec["account_id"],
-                "--seconds",
-                str(spec["seconds"]),
+                *(["--seconds", str(spec["seconds"])] if spec["seconds"] is not None else []),
                 "--control-url-only",
             ]
         )
@@ -105,7 +104,7 @@ class Reservation:
     account_id: str
     uid: str
     started_at: float
-    expires_at: float
+    expires_at: float | None
     phase: str = "starting"
     port: int = 0
     control: str = ""
@@ -172,15 +171,20 @@ class InspectionManager:
                 ):
                     raise ConsoleConflict("该账号或相同 UID 正在排队或运行任务，请等待完成")
                 now = time.time()
+                seconds = None if minutes is None else minutes * 60
                 session = Reservation(
-                    secrets.token_hex(12), account.id, account.expected_uid, now, now + minutes * 60
+                    secrets.token_hex(12),
+                    account.id,
+                    account.expected_uid,
+                    now,
+                    None if seconds is None else now + seconds,
                 )
             settings = ctl.settings
             spec = dict(
                 account_id=account_id,
                 data_dir=str(settings.data_dir.resolve()),
                 runtime_dir=str(settings.runtime_dir.resolve()),
-                seconds=minutes * 60,
+                seconds=seconds,
                 ocr_profile=settings.ocr_profile,
                 title_timeout_seconds=settings.title_timeout_seconds,
                 world_load_timeout_seconds=settings.world_load_timeout_seconds,

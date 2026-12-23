@@ -9,6 +9,7 @@ from pydantic import Field
 from cloud_nte.game.agent.model import Parameters
 from cloud_nte.game.agent.perception import RISK, FrameWatchdog
 from cloud_nte.game.common.visual import GUIDE_TITLE
+from cloud_nte.game.inspection.pause import PHONE_REGION
 from cloud_nte.runtime.browser import TaskError
 
 from .recorded import RecordedSkill, recording_preview, replay_recorded_skill
@@ -21,7 +22,7 @@ async def open_weekly_list(ctx, args, preview):
 
     game = ctx.game
     if ctx.hud.scene == "menu" and not (
-        await game.find("环期赏令", (0.7, 0.2, 0.28, 0.5), fresh=True, score=0.9)
+        await game.find("环期赏令", PHONE_REGION, fresh=True, score=0.9)
         or await game.find("探索指南", GUIDE_TITLE, score=0.9)
     ):
         return ToolResult(False, "当前菜单未确认是手机或探索指南，未发送输入")

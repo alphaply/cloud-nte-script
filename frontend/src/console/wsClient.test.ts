@@ -35,6 +35,9 @@ describe('诊断台控制权', () => {
       ws.receive({ type: 'agent_messages', messages: [{ ...card, pending_approval: false }, { id: 2 }] })
       expect(client.session.messages.map(m => m.id)).toEqual([1, 2])
       expect(client.session.messages[0].pending_approval).toBe(false)
+      ws.receive({ type: 'agent_messages', messages: [{ id: 3 }], first_id: 2, goal: '持续探索' })
+      expect(client.session.messages.map(m => m.id)).toEqual([2, 3])
+      expect(client.session.goal).toBe('持续探索')
       ws.receive({ type: 'agent_messages', messages: [{ id: 3 }], reset: true })
       expect(client.session.messages.map(m => m.id)).toEqual([3])
       ws.receive({ type: 'hello', state: { ready: true } })
@@ -48,10 +51,20 @@ describe('诊断台控制权', () => {
         ws.receive({ type: 'state', state: { agent: { running: type === 'agent_steer' } } })
         const result = client.sendGoal(' 核对 ', 'step', 3, type === 'agent_resume')
         const { rid, ...event } = JSON.parse(ws.send.mock.calls.at(-1)![0])
-        expect(event).toEqual({ type, text: '核对', ...(type === 'agent_chat' && { mode: 'step', max_steps: 3, use_som: false }) })
+        expect(event).toEqual({ type, text: '核对', ...(type === 'agent_chat' && { mode: 'step', max_steps: 3, use_som: false, compact_vision: false }) })
         ws.receive({ type: 'reply', rid, ok: true, result: true })
         expect(await result).toBe(true)
       }
+    } finally { cleanup() }
+  })
+  it('持续执行与省流只用于新目标', async () => {
+    const { client, cleanup, ws } = await open('c')
+    try {
+      const result = client.sendGoal('探索', 'auto_play', null, false, false, true)
+      const { rid, ...event } = JSON.parse(ws.send.mock.calls.at(-1)![0])
+      ws.receive({ type: 'reply', rid, ok: true, result: true })
+      expect(await result).toBe(true)
+      expect(event).toEqual({ type: 'agent_chat', text: '探索', mode: 'auto_play', max_steps: null, use_som: false, compact_vision: true })
     } finally { cleanup() }
   })
   it('旁观页面即使调用控制方法也不发送操作', async () => {

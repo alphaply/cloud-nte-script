@@ -21,7 +21,8 @@ from cloud_nte.game.agent.perception import (
 )
 from cloud_nte.game.agent.som import MAX_MARKS, build_som_map, public_ocr
 from cloud_nte.game.common.account_guard import NOTICE_REGION, stop_if_account_in_use
-from cloud_nte.game.common.visual import low_cpu, normalized_text
+from cloud_nte.game.common.visual import GUIDE_TITLE, low_cpu, normalized_text
+from cloud_nte.game.inspection.pause import PHONE_REGION
 
 from .collab_tools import Highlight
 from .input_tools import Click, Unit, click_point, crosshair
@@ -41,7 +42,9 @@ async def scan_hud(game, frame):
     notices = await game.texts(NOTICE_REGION)
     await stop_if_account_in_use(game, notices)
     center = text(await game.texts((0.20, 0.22, 0.60, 0.56)))
-    prompt = text(await game.texts(INTERACTION))
+    prompt_hits = await game.texts(INTERACTION)
+    prompt = text(prompt_hits)
+    menu = ""
     line = ""
     risk = ""
     input_ready = bool(re.search("请输入|输入内容|输入文字|输入框", center))
@@ -62,12 +65,22 @@ async def scan_hud(game, frame):
     ):
         scene = "talk" if re.fullmatch(r"[Ff](?:对话|交谈)", prompt) else "world"
     else:
-        menu = text(await game.texts((0.7, 0.2, 0.28, 0.5)))
-        scene = "menu" if re.search("环期赏令|设置|背包|探索指南|菜单", menu) else "unknown"
+        panel = await game.texts(PHONE_REGION)
+        labels = text(panel)
+        if any(h.score >= 0.9 and normalized_text(h.text) == "环期赏令" for h in panel):
+            scene, menu = "menu", "phone"
+            # The right edge of INTERACTION overlaps the phone's 商城 and 活动 icons.
+            prompt = text(h for h in prompt_hits if h.x < PHONE_REGION[0])
+        elif "探索指南" in text(await game.texts(GUIDE_TITLE)):
+            scene, menu = "menu", "guide"
+        else:
+            scene = "menu" if re.search("环期赏令|设置|背包|探索指南|菜单", labels) else "unknown"
     match = RISK.search(center + line + prompt + text(notices))
     if match:
         risk = "画面含敏感操作：" + match.group()
-    return Hud(scene, frame, line, risk=risk, prompt=prompt[:80], input_ready=input_ready)
+    return Hud(
+        scene, frame, line, risk=risk, prompt=prompt[:80], input_ready=input_ready, menu=menu
+    )
 
 
 class Query(Parameters):

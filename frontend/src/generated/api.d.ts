@@ -3246,11 +3246,8 @@ export interface components {
         StartInspection: {
             /** Account Id */
             account_id: string;
-            /**
-             * Minutes
-             * @default 30
-             */
-            minutes: number;
+            /** Minutes */
+            minutes?: number | null;
         };
         /** Tasks */
         Tasks: {

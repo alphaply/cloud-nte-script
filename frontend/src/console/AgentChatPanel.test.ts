@@ -29,6 +29,21 @@ it('空闲态显示当前模型、计费提示、四档自主等级及新目标�
     expect(html).toContain(label)
   }
   expect(html).not.toContain('停止 Agent')
+  expect(html).toContain('aria-label="持续执行" aria-pressed="true"')
+  expect(html).toContain('省流 720p')
+})
+
+it('未发送的动作显示具体原因，状态行不重复相同原因', async () => {
+  const { session, render } = await panel()
+  const reason = '手机菜单已关闭或图标发生变化'
+  session.messages = [
+    { id: 1, role: 'tool', kind: 'interrupted', timestamp: 1, text: '未发送输入 · ' + reason, tool_name: 'open_weekly_list' },
+    { id: 2, role: 'system', kind: 'status', timestamp: 2, text: reason },
+  ]
+  const html = await render()
+  expect(html).toContain('异象巡礼 · 操作中断')
+  expect(html).toContain('未发送输入 · ' + reason)
+  expect(html.split(reason)).toHaveLength(2)
 })
 
 it('默认直接看图，按序显示微批回执与本地技能标签', async () => {
@@ -42,6 +57,7 @@ it('默认直接看图，按序显示微批回执与本地技能标签', async (
   ]
   const html = await render()
   expect(html).toContain('直接看图')
+  expect(html).not.toContain('undefined ms')
   expect(html).toContain('自动托管移动、对话和战斗')
   for (const label of ['微批子步骤', 'turn_camera_angle', '已转向', '56 ms', '已停止：转场', 'L2 本地技能']) {
     expect(html).toContain(label)

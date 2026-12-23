@@ -95,3 +95,24 @@ def test_controller_runs_console_cleanup_with_diagnostic_retention(client, setti
     assert file.exists()
     client.app.state.controller._cleanup_expired()
     assert not file.exists()
+
+
+def test_long_inspection_rotates_logs_and_uses_existing_protections(tmp_path, monkeypatch):
+    monkeypatch.setattr("cloud_nte.orchestration.inspection_cache.LOG_CHUNK", 40)
+    cache = InspectionCache(tmp_path, 3)
+    old = put(tmp_path / "inspection_old.png", 5)
+    cache.remember(old.name)
+    write = cache.log_writer("stream")
+    records = [dict(n=n, label="画面") for n in range(4)]
+    for row in records:
+        write(row)
+    paths = sorted(tmp_path.glob("stream-*.jsonl"))
+    assert not old.exists() and len(paths) == 4
+    assert [json.loads(p.read_text()) for p in paths] == records
+    assert cache.logs == [paths[-1].name]
+    assert paths[-1].name not in cache.entries
+    paths[1].with_suffix(".jsonl.keep").touch()
+    cache.trim(limit=0)
+    assert [p.exists() for p in paths] == [False, True, False, True]
+    cache.close()
+    assert paths[-1].name in InspectionCache(tmp_path, 3).entries

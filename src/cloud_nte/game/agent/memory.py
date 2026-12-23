@@ -136,8 +136,21 @@ class TaskLedger:
         # No frame, dialogue contents, old mark ids or coordinates. SomMap only exposes
         # OCR boxes which passed public_ocr's mask checks on the native video.
         info = hud.public()
+        # Direct vision sends the current screenshot while its local HUD
+        # scan runs. Keep only confirmed scene changes across decisions.
+        if hud.scene not in {"visual", "unknown"}:
+            scene = hud.menu or hud.scene
+            recent = self.facts.setdefault("recent_scenes", [])
+            if not recent or recent[-1] != scene:
+                recent.append(scene)
+                del recent[:-6]
         self.facts["hud"] = public_data(
-            {k: info[k] for k in ("scene", "prompt", "risk", "input_ready") if info.get(k)}, keys
+            {
+                k: info[k]
+                for k in ("scene", "menu", "prompt", "risk", "text_field_visible")
+                if info.get(k)
+            },
+            keys,
         )
         self.facts.pop("som", None)
         if som_map and (marks := som_map.legend()):

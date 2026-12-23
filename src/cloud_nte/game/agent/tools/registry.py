@@ -32,6 +32,7 @@ class Hud(Observation):
     prompt: str = ""
     input_ready: bool = False
     som: SomMap | None = field(default=None, repr=False)
+    menu: str = ""
 
     def public(self):
         return dict(
@@ -39,7 +40,8 @@ class Hud(Observation):
             risk=self.risk,
             prompt=self.prompt,
             frame_id=self.frame.video_frames,
-            input_ready=self.input_ready,
+            text_field_visible=self.input_ready,
+            **({"menu": self.menu} if self.menu else {}),
         )
 
 

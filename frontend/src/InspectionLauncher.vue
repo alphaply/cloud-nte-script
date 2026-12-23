@@ -1,12 +1,14 @@
 <script setup lang="ts">
 import { computed, onBeforeUnmount, onMounted, ref } from 'vue'
-import { ArrowLeft, ArrowRight, CircleAlert, LoaderCircle, RefreshCw } from 'lucide-vue-next'
-import { api, statusLabels, type Account, type Run, type RunSummary } from './api'
+import { ArrowLeft, ArrowRight, ChevronDown, CircleAlert, CircleCheck, Clock3, Eye, Infinity as Unlimited, LoaderCircle, Power, RefreshCw, Scan, UserRound } from 'lucide-vue-next'
+import { api, statusLabels, timeLabel, type Account, type Run, type RunSummary } from './api'
+import { cloudDuration, passLabel } from './accountBalance'
 import { consolePath, inspectionLabels, samePlayer, type InspectionStatus } from './inspection'
 
 const accounts = ref<Account[]>([]), runs = ref<RunSummary[]>([])
 const requested = new URLSearchParams(location.search).get('account') || ''
-const accountId = ref(requested), minutes = ref(30)
+const durations = [null, 15, 30, 60, 120, 240]
+const accountId = ref(requested), minutes = ref<number | null>(null)
 const state = ref<InspectionStatus>({ phase: 'idle' })
 const busy = ref(false), loaded = ref(false), error = ref('')
 const selected = computed(() => accounts.value.find(a => a.id === accountId.value))
@@ -15,11 +17,20 @@ const occupied = computed(() => {
   const selectedAccount = selected.value
   return selectedAccount && runs.value.find(run => samePlayer(selectedAccount, accounts.value.find(a => a.id === run.account_id)))
 })
-const budget = computed(() => {
-  const balance = selected.value?.cloud_balance
-  if (balance?.membership_status === 'active') return '最近查询时会员有效'
-  return balance?.free_minutes != null ? '最近查询的免费时长为 ' + balance.free_minutes + ' 分钟' : ''
+const balance = computed(() => selected.value?.cloud_balance)
+const available = computed(() => selected.value?.enabled && !login.value && !occupied.value)
+const timerHint = computed(() => {
+  const b = balance.value
+  if (b?.free_minutes != null && !(b.membership_days && b.membership_days > 0)) {
+    const safe = Math.max(0, b.free_minutes - 2)
+    if (!safe) return '上次查询时免费时长不足，启动时会重新核对。'
+    if (!minutes.value || minutes.value > safe) return '按上次余额预计可用 ' + safe + ' 分钟，已预留 2 分钟退出。'
+  }
+  return minutes.value === null ? '手动结束会话，仍受可用云时长限制。' : '到时自动退出游戏，也可提前结束。'
 })
+function durationLabel(m: number | null) {
+  return m === null ? '不限时' : m < 60 ? m + ' 分钟' : m / 60 + ' 小时'
+}
 let timer = 0, request = 0, mounted = false
 function changed() {
   if (typeof BroadcastChannel === 'undefined') return
@@ -70,7 +81,7 @@ async function refresh() {
   }
 }
 async function start() {
-  if (!selected.value || busy.value || state.value.id || occupied.value) return
+  if (!selected.value?.enabled || busy.value || state.value.id || occupied.value) return
   ++request
   busy.value = true
   error.value = ''
@@ -114,88 +125,186 @@ onBeforeUnmount(() => {
 <template>
   <main class="launcher">
     <div class="launch-body">
-      <a class="back" href="/"><ArrowLeft :size="15"/>工作台</a>
+      <nav aria-label="导航">
+        <a href="/"><ArrowLeft :size="16"/>返回工作台</a>
+        <button v-if="loaded && !state.id" type="button" :disabled="busy" @click="refresh">
+          <RefreshCw :size="14"/>刷新账号
+        </button>
+      </nav>
       <section aria-labelledby="launch-title">
-        <h1 id="launch-title">云诊断台</h1>
-        <p>在同一画面里调试步骤、接管键鼠、录制示范或让 Agent 操作游戏。</p>
-        <div v-if="error" class="problem" role="alert">{{ error }}<button @click="refresh"><RefreshCw :size="14"/>刷新</button></div>
-        <div v-if="state.id || (!loaded && !error)" class="pending" role="status">
-          <LoaderCircle class="spin" :size="17"/>{{ state.id ? inspectionLabels[state.phase] : '正在核对账号' }}
-          <button v-if="state.phase === 'starting'" :disabled="busy" @click="stop">取消启动</button>
+        <div class="settings">
+          <header>
+            <h1 id="launch-title"><Scan :size="25" aria-hidden="true"/>云诊断台</h1>
+            <p>调试步骤、录制示范或让 Agent 操作游戏。</p>
+          </header>
+          <div v-if="error" class="problem" role="alert">
+            <CircleAlert :size="16"/><span>{{ error }}</span>
+            <button type="button" @click="refresh">重试</button>
+          </div>
+          <div v-if="state.id || (!loaded && !error)" class="pending" role="status">
+            <LoaderCircle class="spin" :size="18"/>{{ state.id ? inspectionLabels[state.phase] : '正在核对账号' }}
+            <button v-if="state.phase === 'starting'" :disabled="busy" @click="stop">取消启动</button>
+          </div>
+          <template v-else-if="loaded">
+            <div v-if="state.phase === 'failed' && state.account_id === accountId" class="problem" role="alert">
+              <CircleAlert :size="16"/><span>{{ state.message }}</span>
+            </div>
+            <form v-if="accounts.length" @submit.prevent="start">
+              <div>
+                <div class="label-line">
+                  <label for="game-account">游戏账号</label>
+                  <span v-if="available" class="ready"><CircleCheck :size="14"/>已登录</span>
+                  <span v-else>{{ !selected?.enabled ? '已停用' : occupied ? '任务进行中' : '需登录' }}</span>
+                </div>
+                <div class="account">
+                  <UserRound :size="17"/>
+                  <select id="game-account" v-model="accountId" :disabled="busy" required @change="error = ''">
+                    <option v-for="a in accounts" :key="a.id" :value="a.id">
+                      {{ a.name }}{{ a.enabled && a.auth_status === 'ready' && a.expected_uid ? '' : ' · ' + (a.enabled ? statusLabels[a.auth_status] || '待登录' : '已停用') }}
+                    </option>
+                  </select>
+                  <ChevronDown :size="17"/>
+                </div>
+              </div>
+              <template v-if="!selected?.enabled">
+                <p>此账号已停用，请在工作台启用或选择其他账号。</p>
+                <a class="action" href="/">管理账号<ArrowRight :size="16"/></a>
+              </template>
+              <template v-else-if="occupied">
+                <p>此账号正在排队或执行任务，结束后即可启动诊断。</p>
+                <a class="action" :href="'/#/runs/' + occupied.id">查看任务<ArrowRight :size="16"/></a>
+              </template>
+              <template v-else-if="login">
+                <p>请先登录云游戏，完成后从工作台重新打开云诊断台。</p>
+                <button class="action" :disabled="busy">登录游戏账号<ArrowRight :size="16"/></button>
+              </template>
+              <template v-else>
+                <fieldset :disabled="busy" aria-describedby="timer-hint">
+                  <legend>会话时长</legend>
+                  <div class="durations">
+                    <label v-for="m in durations" :key="m ?? 'unlimited'" :class="{chosen: minutes === m}">
+                      <input v-model="minutes" type="radio" name="minutes" :value="m"/>
+                      <Unlimited v-if="m === null" :size="17" aria-hidden="true"/>{{ durationLabel(m) }}
+                    </label>
+                  </div>
+                  <p id="timer-hint" aria-live="polite">{{ timerHint }}</p>
+                </fieldset>
+                <button class="action" :disabled="busy">
+                  <LoaderCircle v-if="busy" class="spin" :size="16"/>{{ busy ? '正在启动' : '启动诊断' }}<ArrowRight v-if="!busy" :size="16"/>
+                </button>
+              </template>
+            </form>
+            <div v-else class="missing">
+              <p>在工作台添加游戏账号并登录，即可开始诊断。</p>
+              <a class="action" href="/">前往工作台<ArrowRight :size="16"/></a>
+            </div>
+          </template>
         </div>
-        <template v-else-if="loaded">
-          <div v-if="state.phase === 'failed' && state.account_id === accountId" class="problem" role="alert">
-            <CircleAlert :size="16"/>{{ state.message }}
+        <aside aria-label="会话说明">
+          <div v-if="selected && !state.id" class="balance">
+            <h2><Clock3 :size="17"/>云游戏时长</h2>
+            <dl>
+              <div><dt>畅玩卡</dt><dd>{{ passLabel(balance) }}</dd></div>
+              <div><dt>免费时长</dt><dd>{{ cloudDuration(balance?.free_minutes) }}</dd></div>
+            </dl>
+            <p v-if="balance?.observed_at">上次查询 {{ timeLabel(balance.observed_at) }}</p>
+            <p>连接时核对余额，仅用会员或免费时长。</p>
           </div>
-          <form v-if="accounts.length" @submit.prevent="start">
-            <label>游戏账号
-              <select v-model="accountId" :disabled="busy" required @change="error = ''">
-                <option v-for="a in accounts" :key="a.id" :value="a.id">
-                  {{ a.name }} · {{ a.enabled ? statusLabels[a.auth_status] || '待登录' : '已停用' }}
-                </option>
-              </select>
-            </label>
-            <template v-if="!selected?.enabled">
-              <p>此账号已停用，请在工作台启用或选择其他账号。</p>
-              <a class="action" href="/">管理账号<ArrowRight :size="15"/></a>
-            </template>
-            <template v-else-if="occupied">
-              <p>同一游戏账号正在排队或执行任务。结束后可以启动诊断。</p>
-              <div class="actions">
-                <button type="button" @click="refresh"><RefreshCw :size="14"/>刷新</button>
-                <a class="action" :href="'/#/runs/'+occupied.id">查看任务<ArrowRight :size="15"/></a>
-              </div>
-            </template>
-            <template v-else-if="login">
-              <p>需要先登录云游戏。完成登录后，从工作台重新打开云诊断台。</p>
-              <button class="action" :disabled="busy">登录游戏账号<ArrowRight :size="15"/></button>
-            </template>
-            <template v-else>
-              <label>会话上限
-                <select v-model="minutes" :disabled="busy">
-                  <option v-for="m in [15,30,60,120,240]" :key="m" :value="m">{{ m < 60 ? m+' 分钟' : (m/60)+' 小时' }}</option>
-                </select>
-              </label>
-              <p class="budget">{{ budget ? budget + '。' : '' }}启动时重新核对余额，仅使用免费或会员时长。</p>
-              <div class="launch-end">
-                <p>默认仅观看。关掉标签页后会话仍会继续，回到工作台可重新打开或结束诊断。</p>
-                <button class="action" :disabled="busy">{{ busy ? '正在启动' : '启动诊断' }}<ArrowRight :size="15"/></button>
-              </div>
-            </template>
-          </form>
-          <div v-else class="missing">
-            <p>先在工作台添加一个游戏账号并完成登录。</p>
-            <a class="action" href="/">前往工作台<ArrowRight :size="15"/></a>
+          <div>
+            <h2><Eye :size="17"/>默认仅观看</h2>
+            <p>接管后按 <kbd>F8</kbd> 急停并交还键鼠。</p>
           </div>
-        </template>
+          <div>
+            <h2><Power :size="17"/>结束诊断</h2>
+            <p>关闭标签页后会话仍会继续。<br/>可从工作台重新打开或结束。</p>
+          </div>
+        </aside>
       </section>
     </div>
   </main>
 </template>
 
 <style scoped>
-.launcher { display: flex; padding: clamp(28px, 10vh, 110px) 16px 32px; justify-content: center; min-height: 100dvh }
-.launch-body { width: min(100%, 484px) }
-section { margin-top: 18px; padding: clamp(20px, 4vw, 32px); border: 1px solid var(--border); border-radius: 12px; background: var(--surface); box-shadow: var(--shadow-card) }
-h1 { font-size: 23px; line-height: 1.4; margin-bottom: 8px }
-p, .back { color: var(--muted); font-size: 14px; line-height: 1.65 }
-a, button { color: var(--text-secondary); display: inline-flex; align-items: center; justify-content: center; gap: 6px; font-size: 14px; cursor: pointer; border: 0; background: none; text-decoration: none; white-space: nowrap }
-a:hover, button:hover { color: var(--accent) }
-form, .missing { display: grid; grid-template-columns: minmax(0, 1fr); gap: 19px; margin-top: 28px }
-label { display: grid; font-size: 14px; color: var(--text); gap: 6px; font-weight: 500; min-width: 0 }
-select { min-width: 0; width: 100%; background: var(--surface); border: 1px solid var(--border-strong); font: inherit; font-weight: 400; color: var(--text); padding: 0 12px; height: 40px; border-radius: 6px }
-.budget { margin-top: -11px; font-size: 13px }
-.pending, .problem, .actions { display: flex; align-items: center; gap: 10px; margin-top: 22px; font-size: 14px }
-.pending button, .problem button { margin-left: auto }
-.actions { justify-content: flex-end; margin: 0 }
-.problem { padding: 12px 14px; background: var(--warning-surface); color: var(--warning-text); border-radius: 6px; overflow-wrap: anywhere }
+.launcher {
+  display: grid; grid-template-columns: minmax(0, 1fr); place-items: center; margin: 0;
+  min-height: 100dvh; padding: 32px 24px max(32px, 10vh);
+  --tint: light-dark(var(--accent), #b9d9ff);
+}
+.launch-body { width: min(100%, 888px); min-width: 0 }
+nav, .label-line, dl div, h1, h2, button, a, .pending, .problem, .durations label, .label-line span {
+  display: flex; align-items: center; gap: 8px;
+}
+nav, .label-line, dl div { justify-content: space-between }
+nav { margin-bottom: 14px }
+a, button {
+  font: inherit; color: var(--muted); font-size: 13px; border: 0; padding: 4px 0; background: none;
+  cursor: pointer; text-decoration: none; white-space: nowrap; justify-content: center;
+}
+a:hover, button:hover { color: var(--tint) }
+section {
+  display: grid; grid-template-columns: minmax(0, 1.7fr) minmax(272px, 1fr);
+  overflow: hidden; background: var(--surface); border: 1px solid var(--border); border-radius: 16px;
+  box-shadow: var(--shadow-card), 0 12px 40px #10182b06;
+}
+.settings { padding: clamp(26px, 3.6vw, 44px); min-width: 0 }
+h1 { font-size: 25px; line-height: 1.3; font-weight: 650; gap: 12px; margin-bottom: 9px; color: var(--text) }
+h1 svg, .spin { color: var(--tint) }
+p { margin: 0; font-size: 14px; color: var(--muted); line-height: 1.65; text-wrap: pretty }
+form, .missing { display: grid; grid-template-columns: minmax(0, 1fr); gap: 25px; margin-top: 30px }
+.label-line, legend { font-size: 14px; font-weight: 600; margin-bottom: 9px; color: var(--text) }
+.label-line span { color: var(--muted); font-weight: 400; gap: 5px; font-size: 13px }
+.label-line .ready { color: light-dark(#16734d, #7cdbad) }
+.account { display: flex; align-items: center; position: relative; color: var(--muted) }
+.account svg { position: absolute; left: 14px; pointer-events: none }
+.account svg:last-child { left: auto; right: 14px }
+select, .durations label {
+  border-radius: 8px; border: 1px solid var(--border-strong); font: inherit; font-size: 14px;
+  color: var(--text-secondary); cursor: pointer; background: var(--surface); min-width: 0;
+}
+select { width: 100%; padding: 0 40px; height: 44px; appearance: none; text-overflow: ellipsis; color: var(--text) }
+fieldset, legend { border: 0; padding: 0; margin-inline: 0; min-width: 0 }
+.durations { display: grid; grid-template-columns: repeat(3,minmax(0,1fr)); gap: 8px }
+.durations label { height: 40px; justify-content: center; position: relative; gap: 6px; white-space: nowrap; border-color: var(--border) }
+.durations input { appearance: none; opacity: 0; position: absolute; margin: 0; inset: 0; width: 100%; height: 100%; cursor: pointer }
+select:hover, .durations label:hover { border-color: var(--accent-border); background: var(--surface-hover) }
+.durations label.chosen { color: var(--tint); font-weight: 600; background: var(--accent-soft); border-color: var(--tint); box-shadow: inset 0 0 0 .5px var(--tint) }
+select:focus-visible, .durations label:has(:focus-visible), a:focus-visible { outline: 3px solid var(--accent-focus-ring); outline-offset: 2px }
+#timer-hint { margin-top: 10px; font-size: 13px }
+.action { border-radius: 8px; background: var(--accent); color: white; font-size: 15px; font-weight: 550; min-height: 44px; gap: 9px }
+.action:hover { color: white; background: var(--accent-hover) }
+.action .spin { color: inherit }
+button:disabled, select:disabled, fieldset:disabled { opacity: .65; cursor: wait }
+.pending, .problem { font-size: 14px; margin-top: 26px; color: var(--muted); min-height: 38px }
+.pending button, .problem button { margin-left: auto; color: inherit; text-decoration: underline }
+.problem { background: var(--warning-surface); color: var(--warning-text); padding: 12px 14px; border-radius: 8px; overflow-wrap: anywhere }
 .problem svg { flex-shrink: 0 }
-.launch-end { display: grid; gap: 19px; border-top: 1px solid var(--border); padding-top: 16px }
-.action { justify-self: end; background: var(--accent); color: white; padding: 9px 16px; border-radius: 6px; font-weight: 500 }
-.action:hover { background: var(--accent-hover); color: white }
-button:disabled { opacity: .6; cursor: wait }
+aside {
+  background: var(--surface-muted); border-left: 1px solid var(--border); padding: 36px 32px;
+  display: flex; flex-direction: column; justify-content: center; gap: 24px; min-width: 0;
+}
+h2 { margin: 0 0 8px; font-size: 14px; font-weight: 600; color: var(--text) }
+h2 svg { color: var(--text-secondary) }
+aside p, dl { font-size: 13px; color: var(--muted) }
+aside p + p { margin-top: 4px }
+.balance { border-bottom: 1px solid var(--border); padding-bottom: 22px }
+dl { margin: 14px 0 10px; display: grid; gap: 7px }
+dd { font-weight: 550; color: var(--text); margin: 0; font-variant-numeric: tabular-nums }
+kbd { font: 12px ui-monospace,monospace; padding: 1px 4px; color: var(--text-secondary); background: var(--surface); border: 1px solid var(--border-strong); border-bottom-width: 2px; border-radius: 4px }
+@media (max-width: 720px) {
+  .launcher { padding: 18px 14px 32px; align-items: start }
+  .launch-body { max-width: 520px }
+  section { grid-template-columns: minmax(0,1fr) }
+  .settings, aside { padding: 24px 20px }
+  aside { gap: 18px; border-top: 1px solid var(--border); border-left: 0 }
+  form, .missing { gap: 21px; margin-top: 24px }
+  h1 { font-size: 22px }
+  .balance { padding-bottom: 16px }
+  .durations label { font-size: 13px; gap: 3px; height: 42px }
+  nav { margin-bottom: 10px }
+}
 @media (prefers-reduced-motion: no-preference) {
-  section { animation: show .16s ease-out }
+  section { animation: show .17s ease-out }
+  button, a, .durations label, select { transition: background-color .14s, border-color .14s, color .14s }
   .spin { animation: spin 1.2s linear infinite }
   @keyframes spin { to { transform: rotate(360deg) } }
   @keyframes show { from { opacity: 0; transform: translateY(4px) } }

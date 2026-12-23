@@ -527,7 +527,9 @@ onBeforeUnmount(() => {
               <StaminaBalance :reading="account.stamina"/>
               <div v-if="inConsole(account) && inspection" class="account-live-box running">
                 <strong>云诊断台 · {{ inspectionLabels[inspection.phase] }}</strong>
-                <p>预计结束于 {{ timeLabel(inspection.expires_at) }}</p>
+                <p v-if="inspection.expires_at">预计结束于 {{ timeLabel(inspection.expires_at) }}</p>
+                <p v-else-if="inspection.phase === 'ready'">会话不限时 · {{ timeLabel(inspection.started_at) }} 启动</p>
+                <p v-else>{{ inspection.phase === 'stopping' ? '正在释放账号' : '正在核对可用云时长' }}</p>
               </div>
               <div v-else-if="activeRunFor(account)" class="account-live-box running">
                 <div class="account-live-head">

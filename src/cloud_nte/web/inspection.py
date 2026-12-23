@@ -19,7 +19,7 @@ from cloud_nte.web.sharing import account_scope, authorized
 
 class StartInspection(StrictModel):
     account_id: str = Field(min_length=1, max_length=64)
-    minutes: int = Field(default=30, ge=1, le=1440, strict=True)
+    minutes: int | None = Field(default=None, ge=1, le=1440, strict=True)
 
 
 def _same_origin(connection):

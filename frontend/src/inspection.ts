@@ -5,7 +5,7 @@ export type InspectionStatus = {
   id?: string
   account_id?: string
   started_at?: number
-  expires_at?: number
+  expires_at?: number | null
   console_url?: string
   message?: string
 }

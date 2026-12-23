@@ -8,7 +8,7 @@ import secrets
 import sqlite3
 import tempfile
 from contextlib import closing
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from pathlib import Path
 from typing import Literal, Protocol
 from urllib.parse import quote
@@ -247,6 +247,7 @@ class Decision:
     text: str = ""
     tool_name: str = ""
     tool_args: dict = field(default_factory=dict)
+    input_tokens: int | None = None
 
 
 class LLMProvider(Protocol):
@@ -294,6 +295,14 @@ class _HTTPProvider:
             payload = json.dumps([text, name, args], ensure_ascii=False, allow_nan=False)
             if key and json.dumps(key)[1:-1] in payload:
                 raise AgentError("模型返回包含凭据，已丢弃")
+            # Only count usage actually reported by this endpoint. Image
+            # pricing and tokenization vary even among compatible gateways.
+            usage = result.get("usage") or result.get("usageMetadata")
+            if isinstance(usage, dict):
+                for key in ("prompt_tokens", "input_tokens", "promptTokenCount"):
+                    tokens = usage.get(key)
+                    if type(tokens) is int and tokens >= 0:
+                        return replace(decision, input_tokens=tokens)
             return decision
         except (TimeoutError, httpx.TimeoutException):
             raise AgentError("等待模型超时，未重试") from None

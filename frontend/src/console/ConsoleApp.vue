@@ -113,6 +113,8 @@ function pick(x: number,y: number) { selected.value = 1; tools.value?.pick(x,y) 
       <span class="spacer" />
       <span v-if="deadline && !readonly" class="time-left" :class="{ warning: left <= 120 }"
         title="本次诊断会话到时自动退出。关标签页不会停止计时。">会话剩余 {{ clock }}</span>
+      <span v-else-if="!readonly && status.ready && session.connected" class="time-left"
+        title="仍受可用云时长限制。关闭标签页后会话继续，需要退出时请点结束诊断。">会话不限时</span>
       <span v-if="!readonly && status.source?.source_revision" class="revision">源码 <code>{{ status.source.source_revision.slice(0,8) }}</code></span>
     </div>
     <output v-if="session.feedback" :class="{error:session.error}" @click="session.feedback=''">

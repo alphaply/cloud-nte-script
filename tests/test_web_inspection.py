@@ -34,8 +34,9 @@ def local_console(spec, pipe, stop):
         viewer.task = asyncio.create_task(asyncio.sleep(60))
         try:
             hosted.attached(viewer)
-            viewer.deadline = time.monotonic() + 312
-            hosted.budget(312)
+            timer = 312 if spec["seconds"] is not None else None
+            viewer.deadline = time.monotonic() + timer if timer is not None else None
+            hosted.budget(timer)
             hosted.ready()
             while not stop.is_set() and not viewer.control.quit_requested:
                 await asyncio.sleep(0.04)
@@ -68,6 +69,23 @@ def ready(client, account, target=local_console):
         db.get(Account, account["id"]).auth_status = "ready"
     client.app.state.controller.inspection.target = target
     return dict(account_id=account["id"], minutes=10)
+
+
+@pytest.mark.parametrize("timer", [{}, {"minutes": None}])
+def test_unlimited_console_keeps_its_lease_until_stopped(client, account, timer):
+    payload = ready(client, account)
+    payload.pop("minutes")
+    api = "/api/v1/inspection"
+    start = client.post(api, json={**payload, **timer})
+    assert start.status_code == 202 and start.json()["expires_at"] is None
+    current = wait_for(client, "ready")
+    assert current["expires_at"] is None
+    with client.websocket_connect(current["console_url"] + "ws") as ws:
+        state = ws.receive_json()["state"]
+        assert state["ready"] and "remaining_seconds" not in state
+    assert client.post(api, json=payload).status_code == 409
+    assert client.delete(api + "/" + current["id"]).status_code == 202
+    wait_for(client, "idle")
 
 
 def test_hosted_transport_reuses_owner_login_with_separate_readonly_view(client, account, settings):

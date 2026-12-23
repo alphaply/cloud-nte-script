@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { computed, nextTick, ref, watch } from 'vue'
 import {
-  ArrowUp, ArrowUpRight, Camera, Check, ChevronRight, CircleAlert, Eye, Focus, Footprints, List,
+  ArrowUp, ArrowUpRight, Camera, Check, ChevronRight, CircleAlert, Eye, Footprints, Infinity as Unlimited, List,
   LoaderCircle, MessageSquare, Square, Trash2, X,
 } from 'lucide-vue-next'
 import AgentProfiles from './AgentProfiles.vue'
@@ -9,7 +9,10 @@ import AgentText from './AgentText.vue'
 import { idle, modes, notice, phases, request, sendGoal, session, toolLabels, type Mode } from './wsClient'
 
 const mode = ref<Mode>('auto_play'), steps = ref(8), text = ref(''), note = ref('')
-const transcript = ref<HTMLElement>(), pending = ref(false), useSom = ref(false)
+const transcript = ref<HTMLElement>(), pending = ref(false)
+const vision = ref<'native'|'compact'|'som'>('native')
+const unlimited = ref<boolean>()
+const continuous = computed(() => mode.value !== 'suggest' && (unlimited.value ?? mode.value === 'auto_play'))
 const agent = computed(() => session.status.agent)
 const running = computed(() => !!agent.value?.running)
 const paused = computed(() => session.status.agent_paused)
@@ -29,13 +32,13 @@ const movement = computed(() => {
   if (tool_name === 'turn_camera_angle') return '按角度转向 · 水平 ' + args.yaw_deg + '° · 垂直 ' + (args.pitch_deg ?? 0) + '°'
   return ''
 })
-const goal = computed(() => [...session.messages].reverse().find(m => m.kind === 'goal')?.text)
+const goal = computed(() => session.goal || [...session.messages].reverse().find(m => m.kind === 'goal')?.text)
 const canSend = computed(() => session.connected && agent.value && (running.value || idle.value) && !pending.value)
 const descriptions = {
   suggest: '只看画面并回答，不发送键鼠输入。',
   step: '每次操作前都先问你。',
   copilot: '自动移动、转向和推进普通对白，其余操作先问你。',
-  auto_play: '自动托管移动、对话和战斗。消费、分支和敏感操作仍需确认。',
+  auto_play: '自动托管移动、对话和战斗。消费和分支需确认。',
 }
 const examples = [
   { label: '观察周围', icon: Eye, mode: 'suggest', goal: '看看我前面有什么，可以往哪里走？只描述画面。' },
@@ -48,8 +51,9 @@ watch(() => session.status.approval_id, () => { note.value = '' })
 watch(() => session.status, s => {
   if (!s.agent_paused) return
   if (s.agent_mode) mode.value = s.agent_mode
+  unlimited.value = s.agent_max_steps === null
   if (s.agent_max_steps) steps.value = s.agent_max_steps
-  if (typeof s.agent_use_som === 'boolean') useSom.value = s.agent_use_som
+  vision.value = s.agent_use_som ? 'som' : s.agent_compact_vision ? 'compact' : 'native'
 }, { immediate: true })
 watch(() => session.messages, async (messages, previous) => {
   const el = transcript.value
@@ -60,14 +64,14 @@ watch(() => session.messages, async (messages, previous) => {
 })
 async function send(resume = false) {
   if (!canSend.value || (!resume && !text.value.trim())) return
-  if (!running.value && !resume && (!Number.isInteger(steps.value) || steps.value < 1 || steps.value > 30)) {
+  if (!continuous.value && !running.value && !resume && (!Number.isInteger(steps.value) || steps.value < 1 || steps.value > 30)) {
     notice('请输入 1 到 30 之间的整数步数', true); return
   }
   pending.value = true
   const submitted = text.value
   try {
     const steer = running.value
-    await sendGoal(submitted, mode.value, steps.value, resume, useSom.value)
+    await sendGoal(submitted, mode.value, continuous.value ? null : steps.value, resume, vision.value === 'som', vision.value === 'compact')
     if (steer) notice('已收到，下一步将按补充要求观察')
     if (text.value === submitted) text.value = ''
   } catch (e) { notice(e) }
@@ -115,6 +119,11 @@ function stop() { request('agent_stop').catch(notice) }
         <div v-else-if="m.tool_name === 'finish_task' && m.tool_result?.ok" class="bubble assistant final-report">
           <small><Check :size="14"/>Agent 汇报</small><AgentText :text="m.text"/>
         </div>
+        <div v-else-if="m.kind === 'interrupted' && !m.tool_result" class="bubble interruption" role="status">
+          <small><CircleAlert :size="14"/>{{ toolLabels[m.tool_name || ''] || m.tool_name }} · 操作中断</small>
+          {{ m.text }}
+        </div>
+        <template v-else-if="m.kind === 'status' && session.messages[i-1]?.kind === 'interrupted' && session.messages[i-1]?.text.endsWith(m.text)" />
         <details v-else-if="m.tool_result || (m.kind === 'tool_call' && i === session.messages.length - 1)" class="receipt"
           :open="m.kind === 'suggestion' || !!m.tool_result?.data.steps">
           <summary>
@@ -124,7 +133,9 @@ function stop() { request('agent_stop').catch(notice) }
               <CircleAlert v-else class="warning" :size="14"/>
               <span class="flex">{{ toolLabels[m.tool_name || ''] || m.tool_name }}</span>
               <span v-if="m.tool_level === 'L2'" class="skill-tag">L2 本地技能</span>
-              <small>{{ m.tool_result ? m.duration_ms + ' ms' : '处理中…' }}</small><ChevronRight class="chevron" :size="14"/>
+              <small v-if="!m.tool_result">处理中…</small>
+              <small v-else-if="m.duration_ms != null">{{ m.duration_ms }} ms</small>
+              <ChevronRight class="chevron" :size="14"/>
             </span>
             <p v-if="m.text" :class="{warning: m.tool_result?.ok === false}">{{ m.text }}</p>
           </summary>
@@ -163,21 +174,28 @@ function stop() { request('agent_stop').catch(notice) }
     </div>
     <div v-if="running && !approval" class="run-phase" role="status">
       <LoaderCircle :size="14" class="spin"/>{{ progress ? phases[progress.phase] : '准备中' }}
-      <span class="spacer"/><span v-if="progress">第 {{ progress.step }} / {{ session.status.agent_max_steps || steps }} 步</span>
+      <span class="spacer"/><span v-if="progress">{{ session.status.agent_max_steps == null ? '持续执行 · 第 ' + progress.step : '第 ' + progress.step + ' / ' + session.status.agent_max_steps }} 步</span>
     </div>
     <div v-if="!running" class="autonomy" aria-label="自主等级">
       <button v-for="(title, key) in modes" :key="key" :aria-pressed="mode === key" :title="descriptions[key]" @click="mode = key">{{ title }}</button>
     </div>
-    <small v-if="!running" class="mode-note">{{ descriptions[mode] }}</small>
+    <small v-if="!running" class="mode-note">{{ continuous && mode === 'auto_play' ? '持续执行至完成或停止，可能计费。敏感操作需确认。' : descriptions[mode] }}</small>
     <div class="composer" :class="{compact:approval}">
       <textarea v-model="text" :placeholder="running ? '中途纠偏，补充方向或要求…' : paused ? '补充说明后继续，或发送新目标…' : '输入本轮目标…'"
         :rows="running ? 1 : 2" maxlength="300" :disabled="!agent || !session.connected || session.status.active" @keydown.ctrl.enter.prevent="send()" @keydown.meta.enter.prevent="send()" />
       <div class="row composer-actions">
         <template v-if="!running">
-          <button class="vision-toggle" :aria-pressed="useSom" :title="useSom ? '识别文字并标注编号，可请求放大局部' : '每轮只发送一张脱敏原分辨率全图，不自动放大'" @click="useSom=!useSom">
-            <Focus v-if="useSom" :size="15"/><Eye v-else :size="15"/>{{ useSom ? '视觉编号' : '直接看图' }}
+          <select v-model="vision" aria-label="看图方式" class="compact vision-toggle"
+            title="直接看图每步仅发送一张脱敏全图。省流模式将宽度缩至最多 1280 像素。视觉编号支持按需放大。">
+            <option value="native">直接看图</option>
+            <option value="compact">省流 720p</option>
+            <option value="som">视觉编号</option>
+          </select>
+          <button v-if="mode !== 'suggest'" class="vision-toggle" title="持续执行取消每轮步数和五分钟时限，可随时停止或按 F8" aria-label="持续执行"
+            :aria-pressed="continuous" @click="unlimited = !continuous">
+            <Unlimited :size="15"/>{{ continuous ? '持续执行' : '持续' }}
           </button>
-          <label class="step-limit"><input type="number" v-model.number="steps" aria-label="步数上限" min="1" max="30"> 步</label>
+          <label v-if="!continuous" class="step-limit"><input type="number" v-model.number="steps" aria-label="步数上限" min="1" max="30"> 步</label>
         </template>
         <small v-else-if="!session.messages.length"><button class="danger" @click="stop">停止 Agent</button></small>
         <small v-else>急停请按 F8</small>

@@ -42,7 +42,7 @@ class CameraAngle(Parameters):
 
 class Key(Parameters):
     key: Literal[
-        "f", "e", "q", "r", "Space", "Tab", "m", "Escape", "1", "2", "3", "4", "Shift", "Alt"
+        "f", "e", "q", "r", "Space", "Tab", "m", "Escape", "F1", "1", "2", "3", "4", "Shift", "Alt"
     ]
     hold_ms: int = Field(default=80, ge=20, le=500)
 

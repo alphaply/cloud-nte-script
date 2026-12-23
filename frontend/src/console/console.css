@@ -158,6 +158,8 @@ li.warning { color: var(--warn) }
 .bubble small span { color: var(--muted); font-weight: 400; font-size: 11px }
 .bubble.system { color: #abb1ba; background: transparent; padding: 3px; font-size: 12px; text-align: center }
 .bubble.error { color: var(--danger) }
+.bubble.interruption { background: #30291f; color: #eddac0; border-left: 2px solid var(--warn) }
+.bubble.interruption small { color: var(--warn) }
 .receipt summary { list-style: none; background: transparent; padding: 8px 11px; font-size: 13px; font-weight: 500 }
 .receipt summary::-webkit-details-marker { display: none }
 .receipt-head { flex-wrap: nowrap }
@@ -187,12 +189,14 @@ li.warning { color: var(--warn) }
   display: block; resize: vertical; min-height: 30px; max-height: 110px; padding: 1px 2px; border: 0;
   font: inherit; line-height: 1.6; outline: none; margin: 0 0 10px; background: transparent;
 }
-.composer .row { flex-wrap: nowrap; gap: 6px }
+.composer .row { flex-wrap: nowrap; gap: 5px }
+.composer-actions button { flex-shrink: 0 }
 .composer-actions small { font-size: 12px }
 .composer-actions .primary { font-size: 13px; padding: 6px 11px }
 .composer-actions .primary:disabled { opacity: .64 }
 .vision-toggle, .step-limit { padding: 4px 7px; background: #23262a; color: #bdc4cc; border: 1px solid var(--edge); font-size: 12px; border-radius: 7px; gap: 5px; height: 30px }
 .vision-toggle svg { color: var(--accent) }
+select.vision-toggle { cursor: pointer; min-width: 88px }
 .vision-toggle[aria-pressed=true] { background: var(--active); color: #cce7ff }
 .step-limit input { border: 0; background: transparent; font-size: 12px; text-align: center; width: 36px; padding: 0; height: 22px }
 @media (max-height: 780px) {
@@ -258,6 +262,13 @@ li.warning { color: var(--warn) }
   .composer-actions .primary svg { display: none }
   .vision-toggle, .step-limit { padding-inline: 5px; gap: 4px }
   .model-choice select, .composer textarea, dialog input, dialog select { font-size: 16px }
+}
+@media (max-width: 355px) {
+  .composer-actions .spacer, .vision-toggle[aria-pressed=false] svg { display: none }
+  .composer-actions .primary { margin-left: auto; font-size: 12px; padding-inline: 6px }
+  .step-limit { gap: 1px }
+  .step-limit input { width: 24px; appearance: textfield }
+  .step-limit input::-webkit-inner-spin-button { appearance: none }
 }
 
 .workspace-link { color: var(--muted); text-decoration: none; font-size: 13px; padding: 6px 10px }

@@ -291,7 +291,13 @@ class InspectionServer:
                         reset = agent_epoch != agent.epoch
                         agent_cursor, agent_epoch = agent.revision, agent.epoch
                         await ws.send_json(
-                            {"type": "agent_messages", "messages": messages, "reset": reset}
+                            {
+                                "type": "agent_messages",
+                                "messages": messages,
+                                "reset": reset,
+                                "first_id": agent.messages[0]["id"] if agent.messages else 0,
+                                "goal": agent.ledger.goal,
+                            }
                         )
                 overlay = {
                     "type": "overlay",
@@ -426,7 +432,8 @@ class InspectionServer:
             if kind == "agent_tools_list":
                 return ctl.agent_session.registry.describe()
             if kind == "agent_ledger":
-                return ctl.agent_session.ledger.summary()
+                agent = ctl.agent_session
+                return {**agent.ledger.summary(), "usage": agent.usage}
             if kind.startswith("agent_playbook"):
                 try:
                     return self._playbook(event)

@@ -60,10 +60,18 @@ async def test_console_from_dashboard_separate_tab_and_stop(settings):
                 launcher = await popup.value
                 await launcher.get_by_role("button", name="启动诊断").wait_for()
                 assert await launcher.get_by_label("游戏账号").input_value() == account
+                assert await launcher.get_by_role("radio", name="不限时").is_checked()
                 assert app.state.controller.inspection.active is None
-                await launcher.set_viewport_size({"width": 375, "height": 750})
-                assert await launcher.evaluate("document.body.scrollWidth <= innerWidth")
-                await launcher.get_by_label("会话上限").select_option("15")
+                for width in (1440, 1024, 768, 720, 375, 320):
+                    await launcher.set_viewport_size({"width": width, "height": 750})
+                    assert await launcher.evaluate("document.body.scrollWidth <= innerWidth")
+                    bounds = await launcher.get_by_role("region", name="云诊断台").bounding_box()
+                    assert abs(2 * bounds["x"] + bounds["width"] - width) < 2
+                    assert await launcher.locator(".durations label").evaluate_all(
+                        "labels => labels.every(el => el.scrollWidth <= el.clientWidth)"
+                    )
+                await launcher.get_by_role("radio", name="15 分钟").check()
+                await launcher.get_by_text("到时自动退出游戏", exact=False).wait_for()
                 await launcher.get_by_role("button", name="启动诊断").click()
                 await launcher.wait_for_url(re.compile(r".*/c/[^/]+/$"))
                 await launcher.get_by_role("button", name="游戏 Agent").wait_for()
@@ -83,6 +91,14 @@ async def test_console_from_dashboard_separate_tab_and_stop(settings):
                 await launcher.wait_for_url(url + "/console")
                 await launcher.get_by_role("button", name="启动诊断").wait_for()
                 assert app.state.controller.inspection.active is None
+                assert await launcher.get_by_role("radio", name="不限时").is_checked()
+                await launcher.get_by_role("button", name="启动诊断").click()
+                await launcher.get_by_text("会话不限时", exact=True).wait_for()
+                await page.get_by_text("会话不限时", exact=False).wait_for()
+                check = await ctx.request.get(url + "/api/v1/inspection")
+                assert (await check.json())["expires_at"] is None
+                await page.get_by_role("button", name="结束诊断").click()
+                await launcher.wait_for_url(url + "/console")
                 await browser.close()
         finally:
             server.should_exit = True

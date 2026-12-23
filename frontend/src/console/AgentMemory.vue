@@ -5,6 +5,7 @@ import { idle, notice, request, session } from './wsClient'
 type Ledger = {
   goal: string; turns: number; completed_count: number; completed_steps: string[]
   attempted_failures: [string, string, string][]; human_notes: string[]
+  usage?: { calls: number; pictures: number; input_tokens: number; reported: number }
 }
 type Playbook = {
   name: string; title: string; description: string; tags: string[]; notes: string[]
@@ -47,10 +48,14 @@ async function update(book?: Playbook) {
 
 <template>
   <details class="memory" @toggle="open = ($event.target as HTMLDetailsElement).open">
-    <summary>经验与记忆 · 已完成 {{ ledger?.completed_count || 0 }} 步 · 禁忌 {{ ledger?.attempted_failures.length || 0 }} 项</summary>
+    <summary>经验与记忆 · 已完成 {{ ledger?.completed_count || 0 }} 步 · 失败 {{ ledger?.attempted_failures.length || 0 }} 项</summary>
     <div class="stack">
       <template v-if="ledger?.goal">
-        <p>目标：{{ ledger.goal }} · 决策 {{ ledger.turns }} 步</p>
+        <p>当前目标 · {{ ledger.goal }}</p>
+        <p v-if="ledger.usage">本轮请求 {{ ledger.usage.calls || 0 }} 次 · 发送 {{ ledger.usage.pictures || 0 }} 张图
+          <template v-if="ledger.usage.reported"> · {{ ledger.usage.reported }} 次返回共 {{ ledger.usage.input_tokens.toLocaleString() }} 输入 token（含文字）</template>
+        </p>
+        <small>直接看图每次只发最新全图，文字带最近 10 条记录和摘要。完整记录只在本次会话保留最近 240 条。</small>
         <p v-for="(step, i) in ledger.completed_steps" :key="i">{{ step }}</p>
         <p v-for="([tool, args, reason], i) in ledger.attempted_failures" :key="i" class="warning">
           避免重试：<code>{{ tool }} {{ args }}</code> · {{ reason }}

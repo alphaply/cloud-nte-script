@@ -200,13 +200,22 @@ async def test_native_vision_and_tool_response(kind):
             assert body["tools"][0]["function"]["parameters"]
             result = response(name, args)
             result["choices"][0]["message"]["reasoning_content"] = "x" * 70000
+        if kind == "anthropic":
+            result["usage"] = {"input_tokens": 128}
+        elif kind == "gemini":
+            result["usageMetadata"] = {"promptTokenCount": 128}
+        elif kind == "openai":
+            result["usage"] = {"prompt_tokens": 128}
+        elif kind == "local":
+            result["usage"] = {"prompt_tokens": "private data"}
         return httpx.Response(200, json=result)
 
     provider = make_provider(profile, transport=httpx.MockTransport(receive))
     result = await provider.decide(
         prompt="test", jpeg=b"abc", tools=build_registry().schemas(provider.kind, "talk")
     )
-    assert result == Decision("可见对话提示", name, args)
+    expected = 128 if kind in {"openai", "anthropic", "gemini"} else None
+    assert result == Decision("可见对话提示", name, args, input_tokens=expected)
 
 
 @pytest.mark.parametrize(

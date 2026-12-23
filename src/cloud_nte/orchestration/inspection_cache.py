@@ -15,6 +15,7 @@ from pathlib import Path
 from cloud_nte.orchestration.recording_cleanup import inspection_folders, reported_files
 
 LIMIT = 512 * 1024**2
+LOG_CHUNK = 8 * 1024**2
 MANIFEST = ".inspection-cache.json"
 AUTOMATIC = re.compile(
     r"(?:stream|progress)-[0-9]{16,20}\.jsonl|"
@@ -66,6 +67,25 @@ class InspectionCache:
         path = self.root / f"{kind}-{time.time_ns()}.jsonl"
         self.logs.append(path.name)
         return path
+
+    def log_writer(self, kind):
+        """Roll at a record boundary so long sessions also run normal retention."""
+        path = self.log_path(kind)
+        size = 0
+
+        def write(event):
+            nonlocal path, size
+            line = (json.dumps(event, ensure_ascii=False) + "\n").encode("utf-8")
+            if size and size + len(line) > LOG_CHUNK:
+                self.remember(path.name)
+                self.logs.remove(path.name)
+                self.trim()
+                path = self.log_path(kind)
+                size = 0
+            with path.open("ab") as stream:
+                size += stream.write(line)
+
+        return write
 
     def _save(self):
         if not self.entries and not self.manifest.exists():

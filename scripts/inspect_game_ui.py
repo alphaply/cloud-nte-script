@@ -1,4 +1,4 @@
-"""Bounded developer inspection of an authenticated game, with exclusive local ownership.
+"""Developer inspection of an authenticated game, with exclusive local ownership.
 
 Stop the native controller first. This helper shares its account profile and never handles
 login challenges. Commands are JSON lines in the ignored data directory, not arbitrary code.
@@ -12,9 +12,11 @@ import sqlite3
 import time
 from contextlib import ExitStack
 from dataclasses import asdict
+from datetime import datetime, timedelta
 from importlib import import_module, reload
 from pathlib import Path
 from urllib.parse import urlparse
+from zoneinfo import ZoneInfo
 
 from filelock import FileLock, Timeout
 
@@ -28,6 +30,37 @@ from cloud_nte.orchestration.preferences import DiagnosticPreferences
 from cloud_nte.orchestration.tasks import TaskContext, available_budget, enter_world
 from cloud_nte.runtime.browser import BrowserSession, CloudSite, TaskError
 from cloud_nte.runtime.vision import Vision
+
+
+def inspection_budget(balance, requested, *, now=None):
+    """Return the visible session timer and a separate non-paid cloud cutoff."""
+    days = balance.get("membership_days") or 0
+    if days > 0:
+        # The lobby sometimes shows only “N 天后到期”. Do not let an
+        # unattended session cross into paid time on the expiry date.
+        zone = ZoneInfo("Asia/Shanghai")
+        now = datetime.now(zone) if now is None else now
+        expiry = now.replace(hour=0, minute=0, second=0, microsecond=0) + timedelta(days=days)
+        raw = balance.get("membership_expires_at") or ""
+        if raw:
+            value = re.sub(r"[年/月.]", "-", raw).replace("日", "").replace("T", " ")
+            for fmt in ("%Y-%m-%d %H:%M:%S", "%Y-%m-%d %H:%M", "%Y-%m-%d"):
+                try:
+                    expiry = datetime.strptime(value, fmt).replace(tzinfo=zone)
+                    break
+                except ValueError:
+                    continue
+        safe = int((expiry - now).total_seconds()) - 120
+        if safe >= 30:
+            if requested is None:
+                return None, safe
+            timer = min(requested, safe)
+            return timer, timer
+    # No reliable membership coverage. Always reserve two minutes, even for
+    # a user who has selected no software timer. Never count paid minutes.
+    ceiling = requested if requested is not None else (balance.get("free_minutes") or 0) * 60
+    timer = available_budget({**balance, "membership_days": 0}, ceiling, False)
+    return timer, timer
 
 
 async def inspect(args, *, hosted=None):
@@ -100,21 +133,15 @@ async def inspect(args, *, hosted=None):
                 })()""")
             site = CloudSite(browser)
             vision = Vision(settings.runtime_dir, profile=settings.ocr_profile)
-            stream_file = cache.log_path("stream")
+            write_stream = cache.log_writer("stream")
             stream_start = time.monotonic()
 
             def stream_event(kind, **details):
-                with stream_file.open("a", encoding="utf-8") as handle:
-                    handle.write(
-                        json.dumps(
-                            {
-                                "seconds": round(time.monotonic() - stream_start, 2),
-                                "kind": kind,
-                                **details,
-                            }
-                        )
-                        + "\n"
-                    )
+                write_stream({
+                    "seconds": round(time.monotonic() - stream_start, 2),
+                    "kind": kind,
+                    **details,
+                })
 
             def websocket_open(socket):
                 # Transport lifecycle only: never save URL queries, headers,
@@ -166,16 +193,18 @@ async def inspect(args, *, hosted=None):
             await site.open()
             await site.require_identity(identity)
             balance = await site.ready_balance()
-            budget = available_budget(balance, args.seconds, False)
+            timer, budget = inspection_budget(balance, args.seconds)
+            deadline = time.monotonic() + budget
+            viewer.deadline = None if timer is None else deadline
             if hosted:
-                hosted.budget(budget)
-            print(json.dumps({"balance": balance, "budget_seconds": budget}), flush=True)
+                hosted.budget(timer)
+            print(json.dumps({"balance": balance, "budget_seconds": timer, "cloud_cutoff_seconds": budget}), flush=True)
 
             def emit(message):
                 viewer.log(message)
                 print(json.dumps({"message": message}, ensure_ascii=True), flush=True)
 
-            progress_file = cache.log_path("progress")
+            write_progress = cache.log_writer("progress")
             recording = None
             timing.start()
             monitoring = asyncio.create_task(monitor_stream())
@@ -203,8 +232,7 @@ async def inspect(args, *, hosted=None):
                     "task_phase",
                 }:
                     return
-                with progress_file.open("a", encoding="utf-8") as handle:
-                    handle.write(json.dumps(event, ensure_ascii=False) + "\n")
+                write_progress(event)
                 print(json.dumps({"progress": event}, ensure_ascii=True), flush=True)
 
             ctx = TaskContext(
@@ -258,8 +286,7 @@ async def inspect(args, *, hosted=None):
                 )
 
             try:
-                viewer.deadline = time.monotonic() + budget
-                async with asyncio.timeout(budget):
+                async with asyncio.timeout(max(0, deadline - time.monotonic())):
                     await site.enter_game(max(10, budget - 90), emit)
                     entry_scene = await enter_world(
                         ctx,
@@ -308,7 +335,6 @@ async def inspect(args, *, hosted=None):
                         return
                     print("Inspection commands ready", flush=True)
                     consumed = 0
-                    deadline = time.monotonic() + budget
                     async def execute(command):
                         nonlocal parking, recording
                         kind = command["type"]
@@ -947,6 +973,7 @@ async def inspect(args, *, hosted=None):
                             viewer.log("自动编排已暂停，正在释放键鼠")
                         control.on_take = discard_file_queue
                         control.parked_in_menu = lambda: parking.paused and not parking.world_reward
+                        control.agent_session.on_input = lambda: parking.disarm()
                         if agent_provider:
                             control.agent_provider = agent_provider
                         # Analysis owns its frame cache and cannot replace the task's current frame.
@@ -1021,8 +1048,6 @@ async def inspect(args, *, hosted=None):
                             request = control.agent_request
                             try:
                                 if isinstance(request, ChatRequest):
-                                    if request.mode != 'suggest':
-                                        parking.disarm()
                                     reason = await controlled(
                                         control.agent_session.run(parking.game, request), '游戏 Agent',
                                     )
@@ -1119,7 +1144,7 @@ def parse_args(argv=None):
     parser = argparse.ArgumentParser(description="异环本机诊断台 · 默认安全观看，按需接管")
     parser.add_argument("--data-dir", type=Path, default=Path(".data"))
     parser.add_argument("--account-id", help="选择已登录且启用的账号")
-    parser.add_argument("--seconds", type=int, default=86400, help="会话上限（秒），仍受云时长限制")
+    parser.add_argument("--seconds", type=int, help="会话上限（秒），默认不限时，仍受可用云时长限制")
     parser.add_argument("--open", action=argparse.BooleanOptionalAction, default=True,
                         help="自动打开诊断窗口；无桌面或 Compose 请加 --no-open")
     parser.add_argument("--pause-on-ready", action=argparse.BooleanOptionalAction, default=True)
@@ -1134,6 +1159,8 @@ def parse_args(argv=None):
     parser.add_argument("--agent", nargs="?", const="env", choices=("env", "settings"),
                         help="预选模型配置来源，亦可在诊断台内启用")
     args = parser.parse_args(argv)
+    if args.seconds is not None and args.seconds < 1:
+        parser.error("--seconds 需为正整数，不限时请省略该选项")
     args.view_only |= args.viewer_url_only
     if args.view_only and (args.control or args.control_url_only or args.agent):
         parser.error("只读模式不可启用手动控制或 Agent")

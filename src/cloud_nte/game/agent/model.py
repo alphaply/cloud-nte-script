@@ -121,8 +121,9 @@ class Request(Parameters):
 class ChatRequest(Parameters):
     goal: str = Field(min_length=1, max_length=300, pattern=r"\S")
     mode: Literal["suggest", "step", "copilot", "auto_play"] = "suggest"
-    max_steps: int = Field(default=8, ge=1, le=30)
+    max_steps: int | None = Field(default=8, ge=1, le=30)
     use_som: bool = False
+    compact_vision: bool = False
 
 
 class Walk(Parameters):

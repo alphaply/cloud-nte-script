@@ -104,6 +104,9 @@ class ControlArbiter:
             agent_mode=getattr(self.agent_request or self.paused_agent, "mode", None),
             agent_max_steps=getattr(self.agent_request or self.paused_agent, "max_steps", None),
             agent_use_som=getattr(self.agent_request or self.paused_agent, "use_som", None),
+            agent_compact_vision=getattr(
+                self.agent_request or self.paused_agent, "compact_vision", None
+            ),
         )
         if self.agent_provider:
             state["agent"] = {
@@ -411,9 +414,12 @@ class ControlArbiter:
                     mode=event.get("mode", "suggest"),
                     max_steps=event.get("max_steps", 8),
                     use_som=event.get("use_som", False),
+                    compact_vision=event.get("compact_vision", False),
                 )
             except ValueError:
-                raise ValueError("请检查目标、自主等级和 1 至 30 步的上限") from None
+                raise ValueError(
+                    "请检查目标、看图方式、自主等级和步数（持续执行或 1 至 30 步）"
+                ) from None
         self.paused_agent = None
         self.agent_request = request
         self.steer_queue = asyncio.Queue(maxsize=32)
