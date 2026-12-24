@@ -1237,8 +1237,10 @@ async def test_space_probe_keeps_w_held_while_releasing_and_reapplying_brake(mon
 async def test_vehicle_map_retries_m_only_if_still_in_stopped_car(monkeypatch, first_m_missed):
     game = _make_fake_game()
     parked = game.frame.return_value
-    world_map = SimpleNamespace(pixels=np.full_like(parked.pixels, 32), width=1920, height=1080)
-    frames = [parked, parked, world_map] if first_m_missed else [parked, world_map]
+    parked.video_frames = 10
+    next_parked = SimpleNamespace(pixels=parked.pixels, video_frames=11)
+    world_map = SimpleNamespace(pixels=np.full_like(parked.pixels, 32), width=1920, height=1080, video_frames=12)
+    frames = [parked, next_parked, world_map] if first_m_missed else [parked, world_map]
     game.frame.side_effect = [*frames, world_map, world_map]
     monkeypatch.setattr(vehicle_control.asyncio, "sleep", AsyncMock())
     monkeypatch.setattr(vehicle_control, "map_zoom_controls", lambda pixels: pixels is world_map.pixels)
@@ -1280,8 +1282,10 @@ async def test_vehicle_map_fade_or_slow_ocr_rechecks_controls_in_same_opening(mo
     game.tap.assert_awaited_once_with(.05, .369, settle=.35)
 
 
-@pytest.mark.parametrize(("profile", "delay"), [("balanced", 14.2), ("low_cpu", 24.)])
-async def test_parked_map_waits_for_late_label_without_toggling_map(monkeypatch, profile, delay):
+@pytest.mark.parametrize(("profile", "delay", "misses"), [
+    ("balanced", 14.2, 1), ("low_cpu", 24., 1), ("balanced", .9, 5),
+])
+async def test_parked_map_waits_for_late_label_without_toggling_map(monkeypatch, profile, delay, misses):
     from cloud_nte.game.common import visual
 
     game = _make_fake_game()
@@ -1295,18 +1299,164 @@ async def test_parked_map_waits_for_late_label_without_toggling_map(monkeypatch,
         clock.now += seconds
 
     async def delayed_label(label, region, *, fresh, contains):
-        assert label == "都市闲趣" and region == vehicle_control.MAP_LABEL and fresh and contains
-        if game.find.await_count == 1:
+        assert label == "都市闲趣" and region == vehicle_control.MAP_LABEL and contains
+        if game.find.await_count <= misses:
+            assert fresh
             clock.now += delay
             return None
+        assert not fresh  # Check the exact frame already cleared by the account guard.
         return TextHit(label, .99, .05, .9, .05, .05)
 
     monkeypatch.setattr(vehicle_control.asyncio, "sleep", tick)
     game.find.side_effect = delayed_label
     assert await vehicle_control._wait_for_parked_map(game) is game.frame.return_value
-    assert game.find.await_count == 2
+    assert game.find.await_count == misses + 1
     game.press.assert_not_awaited()
     game.tap.assert_not_awaited()
+
+
+def _bridge_map_game(monkeypatch):
+    from pathlib import Path
+
+    import cv2
+
+    game = _make_fake_game()
+    parked = game.current.pixels
+    parked[944:998, 900:1040] = cv2.imread(str(
+        Path(__file__).parent / "fixtures/overworld_v2/north_slope_zero_meter.png"
+    ))
+    assert vehicle_control.stopped_police_meter(parked)
+    game.patrol_map_relocalizations = 0
+    game.camp_waits = []
+    game.wait_text.side_effect = TaskError("game_page_not_recognized", "未看到地图", details={
+        "expected_text": "都市闲趣", "region": vehicle_control.MAP_LABEL, "ocr_misses": 5,
+        "timeout_seconds": 7, "focus": {"has_focus": True, "active_tag": "VIDEO"},
+    })
+    game.texts.side_effect = lambda region, **_: (
+        [TextHit("Enter", .98, .1, .9, .1, .05)] if region == vehicle_control.MAP_LABEL else []
+    )
+    game.find = VisualGame.find.__get__(game)
+    monkeypatch.setattr(vehicle_control.asyncio, "sleep", AsyncMock())
+    return game
+
+
+async def test_bridge_stop_recovers_two_missed_presses_without_using_the_driving_estimate(monkeypatch):
+    from cloud_nte.game.modules.overworld_v2 import camp_drive
+
+    game = _bridge_map_game(monkeypatch)
+    parked = game.current.pixels
+    world = _blank_frame()
+
+    async def capture(*, fresh):
+        assert fresh
+        pixels = world if game.press.await_count == 3 else parked
+        game.current = SimpleNamespace(pixels=pixels, video_frames=game.frame.await_count)
+        return game.current
+
+    game.frame.side_effect = capture
+    monkeypatch.setattr(vehicle_control, "map_zoom_controls", lambda pixels: pixels is world)
+    monkeypatch.setattr(vehicle_control, "_world_map_vehicle_fix",
+                        lambda _: (routes.CAMP_NORTHEAST_BRIDGE_STOP, math.radians(155.)))
+    car = camp_drive.CampCar(game, None, (.862243, .295684), 212.609)
+    await car.wait_at_stop(routes.build_demo_route()[8], 2)
+
+    assert [c.args[0] for c in game.press.await_args_list] == ["m", "m", "m", "Escape"]
+    assert game.wait_text.await_count == 1
+    assert game.vehicle_map_opens == game.patrol_map_relocalizations == 1
+    assert not game.vehicle_map_visible
+    assert game.camp_waits[0]["map_pose"] == {
+        "position": routes.CAMP_NORTHEAST_BRIDGE_STOP, "heading": pytest.approx(155.),
+    }
+
+
+@pytest.mark.parametrize("last", ["stale", "unchanged", "unknown", "map", "logout", "no_video", "conflicting"])
+async def test_parked_map_retry_requires_two_fresh_stopped_frames(monkeypatch, last):
+    game = _bridge_map_game(monkeypatch)
+    stopped = SimpleNamespace(pixels=game.current.pixels, video_frames=101)
+    hidden = SimpleNamespace(pixels=_blank_frame(), video_frames=100)
+    final = SimpleNamespace(pixels=stopped.pixels, video_frames=102, stale=last == "stale")
+    if last == "unchanged":
+        final.video_frames = stopped.video_frames
+    if last in {"unknown", "map"}:
+        final.pixels = _blank_frame()
+    if last == "map":
+        monkeypatch.setattr(vehicle_control, "map_zoom_controls", lambda pixels: pixels is final.pixels)
+    if last == "logout":
+        game.texts.side_effect = [[], [TextHit("账号已在其他设备登录，此客户端被强制下线", .99, .5, .5, .4, .04)]]
+    if last == "conflicting":
+        game.texts.side_effect = lambda region, **_: (
+            [TextHit("都市闲趣", .98, .1, .9, .1, .05)] if region == vehicle_control.MAP_LABEL else []
+        )
+    if last == "no_video":
+        final = TaskError("no_video", "断流")
+    game.frame.side_effect = [hidden] * 4 + [stopped, final]
+
+    if last == "map":
+        assert await vehicle_control._open_stopped_map(game) is final
+    else:
+        with pytest.raises(TaskError) as raised:
+            await vehicle_control._open_stopped_map(game)
+        if last in {"stale", "unchanged", "unknown", "conflicting"}:
+            assert raised.value.details["map_open_state"] == last
+        else:
+            assert raised.value.code == ("account_in_use" if last == "logout" else "no_video")
+        assert not getattr(game, "vehicle_map_opens", 0)
+    game.press.assert_awaited_once_with("m", settle=.5)
+    game.tap.assert_not_awaited()
+
+
+async def test_step_keeps_map_timeout_pixels_and_raw_ocr_before_f1(monkeypatch, tmp_path):
+    from contextlib import nullcontext
+
+    import cv2
+
+    from cloud_nte.game.runner import execute_steps
+    from cloud_nte.planning.routine import RoutineConfig
+
+    game = _bridge_map_game(monkeypatch)
+    game.ctx.emit = Mock()
+    game.ctx.run_id = "fixture"
+    game.ctx.artifact_dir = tmp_path
+    game.ctx.diagnostics = {"screenshots": False}
+    game.evidence = {}
+    game.capture_evidence = VisualGame.capture_evidence.__get__(game)
+    parked = game.current.pixels
+
+    async def capture(*, fresh):
+        game.current = SimpleNamespace(pixels=parked, data=b"", video_frames=game.frame.await_count)
+        return game.current
+
+    async def drive(game, *args, **kwargs):
+        await vehicle_control.vehicle_map_fix(game)
+
+    async def clear(game, *, from_driver):
+        assert from_driver and len(game.evidence) == 1
+        game.current = SimpleNamespace(pixels=_blank_frame(), data=b"")
+        game.frame.side_effect = None
+        game.frame.return_value = game.current
+        return {"wanted_cleared": True, "stars": 0}
+
+    game.frame.side_effect = capture
+    monkeypatch.setattr(workflow, "pickup_with_retries", AsyncMock(return_value={"boarding": {}}))
+    monkeypatch.setattr(workflow, "collect_patrol_pickups", lambda *_: nullcontext())
+    monkeypatch.setattr(workflow, "stage_drive_to_gate_and_patrol", drive)
+    monkeypatch.setattr(workflow, "_wanted_driver", AsyncMock(return_value=True))
+    monkeypatch.setattr(workflow, "stage_clear_wanted_via_tutorial", clear)
+    result = await execute_steps(game, RoutineConfig(), ["overworld_v2"])
+
+    step = result["steps"][0]
+    assert step["code"] == "game_page_not_recognized"
+    details = step["details"]
+    assert details["recovery"]["wanted_cleared"]
+    assert details["map_open_presses"] == 3 and details["map_open_state"] == "stopped"
+    assert details["map_ocr"] == [{"text": "Enter", "score": .98}]
+    assert details["ocr_misses"] == 5 and details["focus"]["active_tag"] == "VIDEO"
+    assert details["screenshot_source"] == "before_wanted_recovery"
+    assert list(game.evidence.values()) == [details["screenshot"]]
+    assert np.array_equal(cv2.imread(str(tmp_path / details["screenshot"])), parked)
+    assert [c.args[0] for c in game.press.await_args_list] == ["m", "m", "m"]
+    game.tap.assert_not_awaited()
+    game.drag.assert_not_awaited()
 
 
 async def test_late_map_controls_behind_forced_logout_do_not_authorize_zoom(monkeypatch):

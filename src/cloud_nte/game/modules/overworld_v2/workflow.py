@@ -122,6 +122,7 @@ from .vehicle_control import (
     _brake_to_rest,
     _roadside_pose,
     launch_reference,
+    preserve_drive_failure,
     record_segment_stop,
     resume_segment_stop,
     safe_abort,
@@ -2610,10 +2611,9 @@ async def drive_gate_with_recovery(game, *, doorstep_launch=None, stop_at_doorst
         return {**gate, "doorstep": doorstep}
     except TaskError as exc:
         await game.browser.input.release()
-        if exc.code in {"account_in_use", "no_video"}:
+        if exc.code in {"account_in_use", "no_video", "video_stalled"}:
             raise
-        if doorstep_launch is not None and not exc.details.get("scene"):
-            exc.details["scene"] = await game.capture_evidence(f"police_drive_failure_{time.time_ns()}", fresh=True, required=True)
+        await preserve_drive_failure(game, exc)
         if exc.code == "overworld_v2_driver_danger":
             await _clear_driver_danger(game, exc)
             raise
@@ -2734,9 +2734,10 @@ async def run(game, config) -> StepResult:
         if not isinstance(problem, TaskError):
             raise
         exc = problem
-        if (current.get("stage") == "driving" and exc.code not in {"account_in_use", "no_video"}
+        if (current.get("stage") == "driving" and exc.code not in {"account_in_use", "no_video", "video_stalled"}
                 and not any(key in exc.details for key in ("recovery", "recovery_error", "recovery_attempted"))):
             await game.browser.input.release()
+            await preserve_drive_failure(game, exc)
             try:
                 if await _wanted_after_drive_failure(game, exc):
                     if exc.code == "overworld_v2_route_blocked" and all(

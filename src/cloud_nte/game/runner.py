@@ -293,8 +293,10 @@ async def execute_steps(game, config, steps, *, modules=None, step_offset=0):
                 if release is not None:
                     await release()
                     inputs_released = True
-                if not (details.get("screenshot_source") in {"before_domain_exit", "party_open_failed"}
-                        and details.get("screenshot")):
+                preserved = details.get("screenshot_source") in {
+                    "before_domain_exit", "party_open_failed", "before_wanted_recovery",
+                }
+                if not (preserved and details.get("screenshot")):
                     shot = await _capture_failure_evidence(game, f"{step}_failed", details=details)
                     if shot:
                         details["screenshot"] = shot

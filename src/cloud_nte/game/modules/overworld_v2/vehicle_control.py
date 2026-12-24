@@ -141,6 +141,18 @@ async def _capture_failure_evidence(game, label: str, *, frame=None) -> str | No
         return None
 
 
+async def preserve_drive_failure(game, error, *, frame=None):
+    """Keep the failing scene as the step screenshot before F1 changes the HUD."""
+    details = error.details
+    if details.get("screenshot"):
+        return
+    scene = details.get("scene") or details.get("evidence")
+    if not scene:
+        scene = await _capture_failure_evidence(game, f"police_drive_failure_{time.time_ns()}", frame=frame)
+    if scene:
+        details.update(scene=scene, screenshot=scene, screenshot_source="before_wanted_recovery")
+
+
 async def _capture_parked_failure_map(game, label: str, position: Point | None):
     opened = False
     try:
@@ -306,49 +318,102 @@ async def _camp_map_view(game, frame):
                      evidence_label="overworld_v2_camp_map_unknown")
 
 
-async def _wait_for_parked_map(game):
-    """Allow the map fade to finish without toggling M or OCRing a dark frame."""
-    for _ in range(3):
-        await asyncio.sleep(.2)
+def _parked_map_state(frame, previous=None):
+    """Only advancing video can confirm that a map toggle was missed."""
+    if getattr(frame, "stale", False):
+        return "stale"
+    before = getattr(previous, "video_frames", None)
+    now = getattr(frame, "video_frames", None)
+    if previous is not None and (before is None or now is None or now <= before):
+        return "unchanged"
+    pixels = reference(frame)
+    if map_zoom_controls(pixels):
+        return "map"
+    return "stopped" if stopped_police_meter(pixels) else "unknown"
+
+
+async def _recheck_stopped_car(game, previous):
+    # M is a toggle. Give the stream time to leave the dashboard, then check
+    # for a forced logout even if the zero-speed digits are still visible.
+    await stop_if_account_in_use(game, await game.texts(NOTICE_REGION, fresh=False))
+    await asyncio.sleep(.4)
+    frame = await game.frame(fresh=True)
+    state = _parked_map_state(frame, previous)
+    await stop_if_account_in_use(game, await game.texts(NOTICE_REGION, fresh=False))
+    if state == "stopped" and await game.find("都市闲趣", MAP_LABEL, contains=True, fresh=False):
+        state = "conflicting"
+    return frame, state
+
+
+async def _wait_for_parked_map(game, *, presses=1):
+    """Wait out a fade. Allow one delayed retry only from a verified parked car."""
+    for attempt in range(2):
+        for _ in range(3):
+            await asyncio.sleep(.2)
+            frame = await game.frame(fresh=True)
+            if _parked_map_state(frame) == "map":
+                if attempt:
+                    await stop_if_account_in_use(game, await game.texts(NOTICE_REGION, fresh=False))
+                return frame
+        try:
+            await game.wait_text("都市闲趣", MAP_LABEL, contains=True, timeout=7)
+        except TaskError as error:
+            if error.code != "game_page_not_recognized":
+                raise
+            failure = error
+        else:
+            # Do not replace the OCR-confirmed frame with an unchecked capture.
+            frame = await game.frame(fresh=False)
+            await stop_if_account_in_use(game, await game.texts(NOTICE_REGION, fresh=False))
+            if _parked_map_state(frame) in {"map", "unknown"}:
+                return frame
+            failure = TaskError("game_page_not_recognized", "地图文字与驾驶画面不一致",
+                                details={"expected_text": "都市闲趣", "region": MAP_LABEL})
+
+        # A delayed transition can outlast one slow OCR call or several
+        # normal ones. Check both signals on the same new frame either way.
         frame = await game.frame(fresh=True)
-        if map_zoom_controls(reference(frame)):
-            return frame
-    try:
-        await game.wait_text("都市闲趣", MAP_LABEL, contains=True, timeout=7)
-    except TaskError as error:
-        if error.code != "game_page_not_recognized":
-            raise
-        # One slow OCR call can outlast the whole wait. Check the new image
-        # before treating a miss on the transition frame as a failed opening.
-        frame = await game.frame(fresh=True)
-        await stop_if_account_in_use(game, await game.texts(NOTICE_REGION, fresh=False))
-        if map_zoom_controls(reference(frame)):
+        state = _parked_map_state(frame)
+        if not attempt and state == "stopped":
+            frame, state = await _recheck_stopped_car(game, frame)
+        else:
+            await stop_if_account_in_use(game, await game.texts(NOTICE_REGION, fresh=False))
+        if state == "map":
             game.ctx.log("地图文字识别超时，新画面已确认缩放控件，继续核对车位")
             return frame
-        if error.details.get("ocr_misses") != 1 or not await game.find(
-                "都市闲趣", MAP_LABEL, contains=True, fresh=True):
-            raise
-        await stop_if_account_in_use(game, await game.texts(NOTICE_REGION, fresh=False))
-        game.ctx.log("首次识别超时，已在新画面确认地图文字")
-        return await game.frame(fresh=False)
-    return await game.frame(fresh=True)
+        if state == "unknown" and await game.find("都市闲趣", MAP_LABEL, contains=True, fresh=False):
+            game.ctx.log("已在新画面确认地图文字，继续核对车位")
+            return frame
+        if not attempt and state == "stopped":
+            game.ctx.log("等待开图超时，新画面仍为零速驾驶位，最后补按一次 M")
+            await game.press("m", delay=200, settle=.8)
+            presses += 1
+            continue
+        hits = await game.texts(MAP_LABEL, fresh=False)
+        failure.details.update(
+            map_open_presses=presses, map_open_state=state,
+            map_video_frame=getattr(frame, "video_frames", None),
+            map_ocr=[{"text": hit.text, "score": round(hit.score, 4)} for hit in hits],
+        )
+        await preserve_drive_failure(game, failure, frame=frame)
+        raise failure
 
 
 async def _open_stopped_map(game):
     await game.press("m", settle=.5)
+    presses = 1
     first_frame = await game.frame(fresh=True)
-    first = reference(first_frame)
-    if not map_zoom_controls(first) and stopped_police_meter(first):
-        await asyncio.sleep(.18)
-        first_frame = await game.frame(fresh=True)
-        first = reference(first_frame)
-        if not map_zoom_controls(first) and stopped_police_meter(first):
+    state = _parked_map_state(first_frame)
+    if state == "stopped":
+        first_frame, state = await _recheck_stopped_car(game, first_frame)
+        if state == "stopped":
             game.ctx.log("大地图未打开，仪表仍为零速，重发一次 M")
             await game.press("m", settle=.65)
+            presses += 1
             first_frame = await game.frame(fresh=True)
-            first = reference(first_frame)
-    if not map_zoom_controls(first):
-        first_frame = await _wait_for_parked_map(game)
+            state = _parked_map_state(first_frame)
+    if state != "map":
+        first_frame = await _wait_for_parked_map(game, presses=presses)
     game.vehicle_map_opens = getattr(game, "vehicle_map_opens", 0) + 1
     game.vehicle_map_visible = True
     return first_frame
