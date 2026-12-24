@@ -109,23 +109,27 @@ class Vision:
             return self._ocr(frame)
         short, long = sorted(frame.shape[:2])
         limit, mode = detector.limit_side_len, detector.limit_type
-        detector.limit_side_len = min(long, self._strip_limit)
-        detector.limit_type = "max"
+        if not keep_scale and short < 256 and long > 0:
+            # Tiny HUD glyphs (e.g. F1/B hotkeys on 640x180, HP on 640x86, 3m on 111x44)
+            # drop out at 1:1 on busy backgrounds. Floor the short edge at 256 while
+            # capping the long edge at 1920 instead of blowing narrow strips up to 512/736.
+            target = min(256, short * 4, max(short, round(short * 1920 / long)))
+            detector.limit_side_len = target
+            detector.limit_type = "min"
+        else:
+            detector.limit_side_len = min(long, self._strip_limit)
+            detector.limit_type = "max"
         try:
             result = self._ocr(frame)
-            # DBNet misses tiny distance labels (e.g. 3m on a 111x44 crop) at native
-            # scale. Retry only empty micro-crops; RapidOCR maps boxes back for us.
+            # Resampling tiny distance crops from 720p softens the strokes.
+            # Retry empty micro-crops once with mild sharpening when edge energy is low.
             if not keep_scale and short < 48 and long <= 160 and not result.txts:
                 import cv2
 
-                detector.limit_side_len = min(160, short * 4)
-                detector.limit_type = "min"
-                # Resampling from 720p softens the strokes. Sharpen only when edge
-                # energy is low relative to contrast; native 1080p glyphs need none.
                 if cv2.Laplacian(frame, cv2.CV_32F).var() < 0.5 * frame.var():
                     blurred = cv2.GaussianBlur(frame, (5, 5), 1.5)
                     frame = cv2.addWeighted(frame, 3, blurred, -2, 0)
-                result = self._ocr(frame)
+                    result = self._ocr(frame)
             return result
         finally:
             detector.limit_side_len, detector.limit_type = limit, mode

@@ -80,20 +80,26 @@ def test_lazy_detector_scaling_on_first_crop_and_later_frames(tmp_path, profile,
     engine.side_effect = recognize
     frame = np.zeros((1080, 1920, 3), dtype=np.uint8)
     vision.text(frame, (580, 20, 760, 85), keep_scale=keep_scale)
+    vision.text(frame, (1113, 410, 537, 324))
     vision.text(frame, (0, 0, 1920, limit))
     vision.text(frame, (0, 0, 1920, limit + 1))
     vision.text_strip(frame)
     vision.text(frame)
     engine._load_det_model.assert_called_once_with()
-    assert settings == [(760, "max"), (cap, "max"), (limit, "min"), (cap, "max"), (limit, "min")]
+    first = (760, "max") if keep_scale else (215, "min")
+    assert settings == [first, (537, "max"), (cap, "max"), (limit, "min"), (cap, "max"), (limit, "min")]
     assert (engine.text_det.limit_side_len, engine.text_det.limit_type) == (limit, "min")
 
 
-@pytest.mark.parametrize(("width", "height", "keep_scale", "retry"), [
-    (111, 44, False, 160), (160, 30, False, 120), (111, 44, True, None),
-    (161, 44, False, None), (111, 48, False, None), (760, 85, False, None),
+@pytest.mark.parametrize(("width", "height", "keep_scale", "first_setting", "retries"), [
+    (111, 44, False, (176, "min"), True),
+    (160, 30, False, (120, "min"), True),
+    (111, 44, True, (111, "max"), False),
+    (161, 44, False, (176, "min"), False),
+    (111, 48, False, (192, "min"), False),
+    (760, 85, False, (215, "min"), False),
 ])
-def test_empty_micro_crop_retries_only_once_with_bounded_scale(tmp_path, width, height, keep_scale, retry):
+def test_empty_micro_crop_retries_only_once_with_bounded_scale(tmp_path, width, height, keep_scale, first_setting, retries):
     import numpy as np
 
     vision = Vision(tmp_path, profile="low_cpu")
@@ -105,10 +111,10 @@ def test_empty_micro_crop_retries_only_once_with_bounded_scale(tmp_path, width, 
         return SimpleNamespace(txts=(), scores=None, boxes=None)
 
     vision._ocr = Mock(text_det=detector, side_effect=recognize)
-    vision.text(np.zeros((height, width, 3), dtype=np.uint8), keep_scale=keep_scale)
-    expected = [(width, "max")]
-    if retry:
-        expected.append((retry, "min"))
+    # Give the synthetic image non-zero contrast with low edge energy so the sharpen retry triggers.
+    crop = np.linspace(0, 200, height * width * 3, dtype=np.uint8).reshape(height, width, 3)
+    vision.text(crop, keep_scale=keep_scale)
+    expected = [first_setting, first_setting] if retries else [first_setting]
     assert settings == expected
     assert (detector.limit_side_len, detector.limit_type) == (512, "min")
 
