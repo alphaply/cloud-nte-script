@@ -2778,7 +2778,7 @@ export interface components {
             proxy_url: string;
             /**
              * Auto Sync
-             * @default false
+             * @default true
              */
             auto_sync: boolean;
         };

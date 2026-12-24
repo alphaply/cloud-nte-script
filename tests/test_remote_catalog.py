@@ -73,10 +73,12 @@ def test_concurrent_probe_and_priority_fallback(client, settings, monkeypatch):
 
     mock_http(monkeypatch, respond)
     defaults = client.get(SETTINGS).json()
-    assert (
-        defaults["sources"][0]["url"] == "https://cnb.cool/alpha.ply/cloud-nte-docs/-/git/raw/docs-dist/"
-        and "github.io" in defaults["sources"][1]["url"]
-    )
+    assert defaults["auto_sync"] is True
+    assert [source["url"] for source in defaults["sources"]] == [
+        "https://cloudnte.netlify.app/",
+        "https://cnb.cool/alpha.ply/cloud-nte-docs/-/git/raw/docs-dist/",
+        "https://alphaply.github.io/cloud-nte-docs/",
+    ]
     config = {
         "sources": SOURCES,
         "auto_sync": True,
@@ -181,13 +183,73 @@ def test_settings_only_allow_http_sources(client, bad):
     assert client.put(SETTINGS, json={"proxy_enabled": True}).status_code == 422
 
 
-def test_daily_sync_is_opt_in_and_share_cannot_mutate(client, account, app, monkeypatch):
+async def test_inspection_combat_loads_synced_catalog(client, settings, monkeypatch):
+    from types import SimpleNamespace
+
+    from cloud_nte.game.combat import continuous_combat
+    from scripts.inspect_game_ui import inspection_context
+
+    mock_http(monkeypatch, snapshot())
+    assert client.post(SETTINGS + "/sync").json()["ok"]
+    ctx = inspection_context(settings, None, None, Mock(), Mock())
+    assert ctx.remote_catalog == settings.data_dir / "remote-catalog"
+    planner = Mock(side_effect=RuntimeError("stop before input"))
+    monkeypatch.setattr(continuous_combat, "RotationPlanner", planner)
+    with pytest.raises(RuntimeError, match="stop before input"):
+        await continuous_combat.fight(
+            SimpleNamespace(ctx=ctx), None, evidence_prefix="offline", observer=Mock(),
+        )
+    assert planner.call_args.kwargs["v2_profiles"].profiles[0].character == CHARACTER["character"]
+    assert planner.call_args.kwargs["synergies"].version == HEADER["version"]
+
+
+def test_catalog_scheduled_at_startup_then_daily(client, app, monkeypatch):
+    from datetime import datetime, timedelta
+
+    controller = app.state.controller
+    monkeypatch.setattr(controller.scheduler, "start", Mock())
+    monkeypatch.setattr(controller, "recover", Mock())
+    controller.start()
+    job = controller.scheduler.get_job("remote_catalog")
+    assert job.func == controller.sync_catalog and job.max_instances == 1
+    assert abs(datetime.now(job.trigger.timezone) - job.next_run_time) < timedelta(seconds=5)
+    first = job.trigger.get_next_fire_time(job.next_run_time, job.next_run_time)
+    assert (first.hour, first.minute) == (5, 15)
+    assert job.trigger.get_next_fire_time(first, first) == first + timedelta(days=1)
+
+
+def test_automatic_failover_and_offline_cache(client, app, settings, monkeypatch, caplog):
+    docs = snapshot()
+    hosts = []
+
+    def respond(request):
+        hosts.append(request.url.host)
+        if request.url.host == "cloudnte.netlify.app":
+            raise httpx.ReadTimeout("timeout")
+        if request.url.host == "cnb.cool":
+            raise httpx.ProxyError("private proxy")
+        return httpx.Response(200, content=docs[request.url.path.split("/")[-1]])
+
+    mock_http(monkeypatch, respond)
     job = app.state.controller.sync_catalog
-    sync = Mock()
+    job()
+    assert hosts[:3] == ["cloudnte.netlify.app", "cnb.cool", "alphaply.github.io"]
+    mock_http(monkeypatch, Mock(side_effect=httpx.ConnectError("offline")))
+    job()
+    monkeypatch.setattr(catalog, "sync_now", Mock(side_effect=httpx.ProxyError("private proxy")))
+    job()
+    assert caplog.text.count("在线资源自动同步失败") == 2
+    assert "private proxy" not in caplog.text
+    assert catalog.load_cached_profiles_v2(settings.data_dir).version == HEADER["version"]
+
+
+def test_daily_sync_defaults_on_and_share_cannot_mutate(client, account, app, monkeypatch):
+    job = app.state.controller.sync_catalog
+    sync = Mock(return_value={"ok": True})
     monkeypatch.setattr(catalog, "sync_now", sync)
     job()
-    sync.assert_not_called()
-    assert client.put(SETTINGS, json={"sources": SOURCES, "auto_sync": True}).status_code == 200
+    sync.assert_called_once()
+    assert client.put(SETTINGS, json={"sources": SOURCES, "auto_sync": False}).status_code == 200
     job()
     sync.assert_called_once()
     _, prefix = share(client, account["id"])

@@ -207,7 +207,7 @@ async def test_blank_target_never_navigates_or_spends(workflow):
     hunter.combat_probe.assert_not_awaited()
 
 
-async def test_farming_dispatches_dynamic_named_hunter_in_plan_order(monkeypatch):
+async def test_farming_dispatches_dynamic_named_hunter_in_plan_order(monkeypatch, mock_opening_heal):
     from cloud_nte.game.modules.stamina import farming
 
     game = SimpleNamespace(ctx=SimpleNamespace(log=Mock(), emit=Mock()))

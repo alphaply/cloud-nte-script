@@ -161,7 +161,7 @@ function setTime(value: string | null) {
     </div>
     <div v-if="!form.inherit_advanced && targets?.combat_profiles">
       <p class="helper">此时段将固定当前高级参数，包括刷新时间，不再跟随账号更新。没有自定义的角色仍会使用最新同步档案。</p>
-      <CombatProfiles v-model="form.defaults.combat.character_profiles" scope="时段"
+      <CombatProfiles v-model="form.defaults.combat.character_profiles" scope="时段" :sequence="form.defaults.combat.mode === 'sequence'"
         v-model:preferred-main-dps="form.defaults.combat.preferred_main_dps" :account-id="targets.accountId"
         :builtin="targets.combat_profiles" :defaults="targets.default_combat_profile"/>
     </div>

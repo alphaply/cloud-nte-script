@@ -1,4 +1,4 @@
-export const handbook = 'https://alphaply.github.io/cloud-nte-docs/'
+export const handbook = 'https://cloudnte.netlify.app/'
 export const guides = {
   home: handbook,
   week: handbook + 'guide/week.html',

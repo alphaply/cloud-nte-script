@@ -81,7 +81,7 @@ async def test_arachne_ocr_map_panel():
 
 
 @pytest.mark.parametrize("automatic", [True, False])
-async def test_exhausted_weekly_continues_with_remaining_budget(monkeypatch, automatic):
+async def test_exhausted_weekly_continues_with_remaining_budget(monkeypatch, automatic, mock_opening_heal):
     zero = {"value": 0, "observed_at": time.time()}
     ctx = SimpleNamespace(account_state={"weekly_remaining": zero}, log=Mock())
     game = SimpleNamespace(ctx=ctx)
@@ -108,6 +108,8 @@ async def test_exhausted_weekly_continues_with_remaining_budget(monkeypatch, aut
     )
     result = await checklist_stamina(game, config)
     fight.assert_not_awaited()
+    mock_opening_heal.assert_awaited_once()
+    assert mock_opening_heal.await_args.args[1].category == order[0][0]
     assert result.details["weekly_skipped"][0]["remaining"] == 0
     assert result.details["stamina_spent"] == config.stamina_budget
     assert result.status == "succeeded"

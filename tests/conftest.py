@@ -6,6 +6,18 @@ from cloud_nte.web.api import create_app
 
 
 @pytest.fixture
+def mock_opening_heal(monkeypatch):
+    """Planning simulations provide their own balance and replace all game navigation."""
+    from unittest.mock import AsyncMock
+
+    from cloud_nte.game.modules.stamina import farming
+
+    attempt = AsyncMock(return_value=True)
+    monkeypatch.setattr(farming, "try_opening_heal", attempt)
+    return attempt
+
+
+@pytest.fixture
 def settings(tmp_path):
     return Settings(
         data_dir=tmp_path / "data",

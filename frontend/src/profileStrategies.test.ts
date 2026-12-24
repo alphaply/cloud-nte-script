@@ -52,7 +52,7 @@ describe('配队与本地草稿',()=>{
   })
   it('仅为已知角色生成固定地址，未知输入不会进入外部链接',()=>{
     expect(characterGuide('明音')).toBe(characterGuide('明音凛'))
-    expect(characterGuide('黑羽')).toBe('https://alphaply.github.io/cloud-nte-docs/strategies/heiyu.html')
+    expect(characterGuide('黑羽')).toBe('https://cloudnte.netlify.app/strategies/heiyu.html')
     expect(characterGuide('x?account=123')).toBeUndefined()
   })
 })

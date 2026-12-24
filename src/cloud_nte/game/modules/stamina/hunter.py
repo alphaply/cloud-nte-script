@@ -90,7 +90,7 @@ def batch_result(rounds, planned, reason=None):
     return {"rounds": rounds, "planned_rounds": planned, "stop_reason": reason}
 
 
-async def hunter_round(game, target, config, ledger):
+def check_hunter_ready(game, target, config):
     if not supported(target):
         raise TaskError("hunter_unverified_target", "追猎目标名称为空或分类不符，本次不执行")
     if config.combat.mode != "automatic":
@@ -98,6 +98,10 @@ async def hunter_round(game, target, config, ledger):
     if (getattr(game.ctx, "hunter_claim_submission", None) or getattr(game.ctx, "pending_reward", None)
             or (getattr(game.ctx, "account_state", None) or {}).get("pending_reward")):
         raise TaskError("hunter_claim_pending", "已有收容结果待核对，停止新的体力消费")
+
+
+async def hunter_round(game, target, config, ledger):
+    check_hunter_ready(game, target, config)
     if not ledger.portions(60):
         return None
     rounds = []

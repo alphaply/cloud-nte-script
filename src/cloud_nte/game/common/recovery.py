@@ -37,6 +37,33 @@ async def teleport_nearby_tower(game):
     raise TaskError("recovery_tower_missing", "当前地图未确认海默塔，停止传送")
 
 
+async def heal_party_at_tower(game) -> bool:
+    """Try the known tower first; only a missing/unconfirmed route is optional."""
+    from cloud_nte.game.modules.city.city import teleport_owner_tower
+
+    try:
+        await teleport_owner_tower(game)
+    except TaskError as error:
+        if error.status == "waiting_login" or error.code not in {
+            "owner_teleport_missing", "owner_teleport_unconfirmed", "game_page_not_recognized",
+        }:
+            raise
+        game.ctx.log(f"一咖舍附近的海默塔未确认（{error}），改找当前地图的海默塔")
+        try:
+            await teleport_nearby_tower(game)
+        except TaskError as fallback:
+            if fallback.status == "waiting_login" or fallback.code not in {
+                "recovery_tower_missing", "owner_teleport_unconfirmed", "game_page_not_recognized",
+                "domain_navigation_unconfirmed", "domain_locked",
+            }:
+                raise
+            game.ctx.emit({"type": "log", "level": "warning",
+                           "message": f"未找到可传送的维特海默塔（{fallback}），跳过恢复并继续清体力"})
+            return False
+    game.ctx.log("清体力开局已传送维特海默塔恢复全队状态")
+    return True
+
+
 async def recover_before_combat(game, target, info, config):
     """Do not start a new encounter with teammates already confirmed unavailable."""
     from cloud_nte.game.combat.combat_hud import observe

@@ -21,7 +21,7 @@ async def test_unconfigured_gifts_skip_before_starting_browser_game(monkeypatch)
 
 
 @pytest.fixture
-def simulation(monkeypatch):
+def simulation(monkeypatch, mock_opening_heal):
     game = SimpleNamespace(ctx=SimpleNamespace(log=Mock(), emit=Mock()))
     events = []
     state = SimpleNamespace(stamina=220, remaining=3)

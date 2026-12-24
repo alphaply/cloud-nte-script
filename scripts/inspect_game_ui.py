@@ -63,6 +63,19 @@ def inspection_budget(balance, requested, *, now=None):
     return timer, timer
 
 
+def inspection_context(settings, browser, identity, log, emit, **state):
+    return TaskContext(
+        browser, identity, log, emit,
+        artifact_dir=settings.data_dir / "game-inspection",
+        remote_catalog=settings.data_dir / "remote-catalog",
+        run_id="inspection",
+        ocr_profile=settings.ocr_profile,
+        title_timeout_seconds=settings.title_timeout_seconds,
+        world_load_timeout_seconds=settings.world_load_timeout_seconds,
+        **state,
+    )
+
+
 async def inspect(args, *, hosted=None):
     control_window = getattr(args, "control", False)
     agent_provider = None
@@ -235,22 +248,18 @@ async def inspect(args, *, hosted=None):
                 write_progress(event)
                 print(json.dumps({"progress": event}, ensure_ascii=True), flush=True)
 
-            ctx = TaskContext(
+            ctx = inspection_context(
+                settings,
                 browser,
                 identity,
                 emit,
                 record_progress,
-                artifact_dir=output,
-                run_id="inspection",
                 on_evidence=cache.remember,
                 routine_config=routine,
                 account_state={
                     "party_recovery": json.loads(pending[0]) if pending else {},
                     "volleyball_players": common.get("volleyball", {}).get("volleyball", {}).get("players", []),
                 },
-                ocr_profile=settings.ocr_profile,
-                title_timeout_seconds=settings.title_timeout_seconds,
-                world_load_timeout_seconds=settings.world_load_timeout_seconds,
                 _vision=vision,
             )
 

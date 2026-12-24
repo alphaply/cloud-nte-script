@@ -849,7 +849,9 @@ async def test_claim_domain_prefers_double_claim_and_falls_back_to_single(monkey
 
 
 @pytest.mark.asyncio
-async def test_checklist_stamina_three_runs_completes_in_two_rounds_via_double_claim(monkeypatch):
+async def test_checklist_stamina_three_runs_completes_in_two_rounds_via_double_claim(
+    monkeypatch, mock_opening_heal,
+):
     from cloud_nte.game.modules.stamina import cultivation, farming
     from cloud_nte.game.modules.stamina import task as checklist_farming
     from cloud_nte.planning.routine import FarmTarget, RoutineConfig

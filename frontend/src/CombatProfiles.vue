@@ -1,24 +1,40 @@
 <script setup lang="ts">
-import { computed, ref, watch } from 'vue'
+import { computed, onMounted, ref, watch } from 'vue'
+import CombatCatalogStatus from './CombatCatalogStatus.vue'
 import { NButton, NInput, NInputNumber, NSelect, NSwitch, useMessage } from 'naive-ui'
 import { api, shareId } from './api'
 import { editablePack, fetchCatalog, profileLimit, roleNames, type Catalog, type Pack, type Profile, type TeamPlan } from './profileStrategies'
 import { characterGuide, guides } from './guides'
 import GuideLink from './GuideLink.vue'
 import ProfileImport from './ProfileImport.vue'
-const props=withDefaults(defineProps<{modelValue:Pack;builtin:Pack;defaults:Omit<Profile,'character'>;scope?:string;accountId?:string;preferredMainDps?:string|null}>(),{scope:'当前表单'})
-const emit=defineEmits<{(e:'update:modelValue',value:Pack):void;(e:'update:preferredMainDps',value:string|null):void}>()
+const props = withDefaults(defineProps<{
+  modelValue: Pack
+  builtin: Pack
+  defaults: Omit<Profile, 'character'>
+  scope?: string
+  accountId?: string
+  preferredMainDps?: string | null
+  inherited?: boolean
+  sequence?: boolean
+}>(), { scope: '当前表单' })
+const emit=defineEmits<{
+  'update:modelValue': [value: Pack]
+  'update:preferredMainDps': [value: string | null]
+  catalogLoaded: [value: Catalog]
+}>()
 const catalog = ref<Catalog>(), catalogError = ref(''), previewError = ref('')
 const roster = computed(() => catalog.value ? editablePack(catalog.value) : props.builtin)
 const paths = computed(() => new Map((catalog.value?.profiles || []).map(p => [p.character, p.guide_path || ''])))
 const choices = computed(() => Array.from(new Set([...roster.value.profiles, ...props.modelValue.profiles].map(p => p.character)))
   .map(value => ({label: value, value})))
 const team = ref<string[]>([]), plan = ref<TeamPlan>()
-async function loadCatalog(event: Event) {
-  if (shareId || !(event.target as HTMLDetailsElement).open) return
-  try { catalog.value = await fetchCatalog(); catalogError.value = '' }
-  catch (e) { catalogError.value = (e as Error).message + '，仍可使用已有方案。' }
-}
+onMounted(async () => {
+  if (shareId) return
+  try {
+    catalog.value = await fetchCatalog()
+    emit('catalogLoaded', catalog.value)
+  } catch (e) { catalogError.value = (e as Error).message + '，仍可使用已有方案。' }
+})
 watch([team, catalog, () => props.modelValue, () => props.preferredMainDps, () => props.accountId], (_, __, invalidate) => {
   plan.value = undefined
   previewError.value = ''
@@ -84,9 +100,10 @@ function exportPack(){
 }
 </script>
 <template>
-  <details class="profiles" @toggle="loadCatalog"><summary>队伍适配与角色档案</summary>
+  <CombatCatalogStatus v-if="!shareId" :catalog="catalog" :overrides="modelValue" :inherited="inherited" :sequence="sequence" :error="catalogError"/>
+  <p v-else-if="inherited" class="helper">继承全局角色档案</p>
+  <details v-if="!inherited" class="profiles"><summary>队伍适配与角色档案 · 自定义覆盖 {{ modelValue.profiles.length }} 位</summary>
     <p class="helper">优先用当前自定义参数，再匹配已同步档案、内置档案。未识别的槽位继续使用通用策略。</p>
-    <p v-if="catalogError" role="alert">{{catalogError}}</p>
     <section v-if="!shareId && !review" class="team-preview">
       <b>自动配队排轴预览</b>
       <span class="helper">按槽位顺序选择 1–4 人，可输入未收录的名字。预览队伍不会改变游戏编队。</span>
@@ -112,7 +129,7 @@ function exportPack(){
       <NButton :loading="importing" @click="file?.click()">导入 JSON</NButton><NButton @click="exportPack">导出 JSON</NButton>
       <input ref="file" type="file" accept="application/json,.json" hidden @change="importPack"/>
     </div>
-    <p class="helper">{{catalog?.source==='remote' ? '同步目录' : '内置资源'}} {{roster.version}} · {{roster.profiles.length}} 位角色 · {{scope}}自定义 {{modelValue.profiles.length}} 位角色。保存后下次任务生效。</p>
+    <p class="helper">{{scope}}自定义覆盖 {{modelValue.profiles.length}} 位角色。保存后下次任务生效。</p>
     <template v-if="!review">
       <NButton v-if="canUndo" size="small" @click="undo">撤销本次导入</NButton>
       <label class="version">档案版本<NInput v-model:value="modelValue.version" :maxlength="80"/></label>

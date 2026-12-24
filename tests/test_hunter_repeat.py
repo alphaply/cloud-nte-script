@@ -125,7 +125,7 @@ async def test_respawn_requires_new_named_healthy_bar(monkeypatch, health, expec
 
 
 @pytest.mark.parametrize("mode", ["success", "timeout", "reserve", "budget", "unconfirmed"])
-async def test_checklist_one_entry_and_one_exit(monkeypatch, mode):
+async def test_checklist_one_entry_and_one_exit(monkeypatch, mode, mock_opening_heal):
     order = []
     game = SimpleNamespace(ctx=SimpleNamespace(log=Mock(), emit=Mock(), account_state={}),
                            browser=SimpleNamespace(input=SimpleNamespace(release=AsyncMock())))

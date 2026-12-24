@@ -37,6 +37,34 @@ from cloud_nte.runtime.browser import TaskError
 NORMAL_DOMAINS = {"character_exp", "arc_exp", "coins", "ability", "arc", "console"}
 
 
+async def try_opening_heal(game, target, config, ledger: StaminaLedger, remaining) -> bool:
+    """Return whether the one opening attempt was used, even if no tower was found."""
+    from cloud_nte.game.common.recovery import heal_party_at_tower
+    from cloud_nte.game.modules.stamina.catalog import target_info
+    from cloud_nte.game.modules.stamina.hunter import check_hunter_ready
+    from cloud_nte.game.modules.stamina.weekly import weekly_available
+
+    metadata = target_info(target)
+    if not metadata or not metadata["runnable"]:
+        return False
+    if target.category == "weekly" and not weekly_available(game, config, ledger, remaining):
+        return False
+    if target.category == "hunter":
+        check_hunter_ready(game, target, config)
+    cost = metadata["stamina_cost"]
+    if not ledger.portions(cost):
+        return False
+    # Move the first guide balance check ahead of travel. goto_domain reuses it.
+    if ledger.current_stamina is None:
+        await game.guide("domains")
+        ledger.observe(*await read_stamina(game))
+        if not ledger.portions(cost):
+            await game.ensure_map()
+            return False
+    await heal_party_at_tower(game)
+    return True
+
+
 async def claim_domain(game, info, ledger: StaminaLedger):
     from cloud_nte.game.modules.stamina.reward_panel import finish_submission, panel_visible, submit
 
@@ -272,6 +300,7 @@ async def _stamina(game, config: RoutineConfig):
     materials = []
     recommendations = []
     weekly_priority_done = False
+    opening_heal_pending = config.combat.revive_by_teleport
     unaffordable = {}
     blocked, relevant, fallbacks = unavailable_targets(game), {}, []
     for _ in range(75):
@@ -394,6 +423,8 @@ async def _stamina(game, config: RoutineConfig):
                 if metadata and metadata["stamina_cost"] > 0:
                     ledger.planned_portions = ledger.portions(metadata["stamina_cost"])
         try:
+            if opening_heal_pending and await try_opening_heal(game, target, config, ledger, weekly_remaining):
+                opening_heal_pending = False
             if target.category == "weekly":
                 result = await weekly_round(game, target, config, ledger, weekly_remaining)
             elif target.category == "hunter":

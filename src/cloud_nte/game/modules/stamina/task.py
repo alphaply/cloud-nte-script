@@ -30,7 +30,11 @@ async def checklist_stamina(game, config):
         read_cultivation,
         read_recommended_console,
     )
-    from cloud_nte.game.modules.stamina.farming import NORMAL_DOMAINS, domain_round
+    from cloud_nte.game.modules.stamina.farming import (
+        NORMAL_DOMAINS,
+        domain_round,
+        try_opening_heal,
+    )
     from cloud_nte.game.modules.stamina.hunter import hunter_round, supported
     from cloud_nte.game.modules.stamina.weekly import read_allowance, receipt_week, weekly_round
 
@@ -47,6 +51,7 @@ async def checklist_stamina(game, config):
     completed_chain = 0
     phase = "cultivation" if config.prefer_game_cultivation else "configured"
     unaffordable = set()
+    opening_heal_pending = config.combat.revive_by_teleport
     weekly_decisions = []
     weekly_skipped = []
 
@@ -71,7 +76,7 @@ async def checklist_stamina(game, config):
         return remaining
 
     async def execute_target(target):
-        nonlocal remaining, stop_reason, requested
+        nonlocal remaining, stop_reason, requested, opening_heal_pending
         metadata = target_info(target)
         if not metadata or not metadata["runnable"]:
             record_skip(target, {"target_name": target.target_name, "reason":
@@ -103,6 +108,9 @@ async def checklist_stamina(game, config):
                     requested -= ledger.planned_portions
                 record_skip(target, decision)
                 return False
+        if opening_heal_pending and await try_opening_heal(game, target, config, ledger, remaining):
+            opening_heal_pending = False
+        if target.category == "weekly":
             result = await weekly_round(game, target, config, ledger, remaining)
             if result:
                 remaining = result["remaining"]

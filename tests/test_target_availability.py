@@ -19,7 +19,7 @@ def hit(text, y=0.88, score=0.99):
 
 
 @pytest.fixture
-def game():
+def game(mock_opening_heal):
     return SimpleNamespace(
         ensure_map=AsyncMock(),
         capture_evidence=AsyncMock(),

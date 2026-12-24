@@ -21,7 +21,7 @@ RECOMMENDED = {
 
 
 @pytest.fixture
-def setup(monkeypatch):
+def setup(monkeypatch, mock_opening_heal):
     game = SimpleNamespace(ctx=SimpleNamespace(log=Mock(), emit=Mock()))
     read = AsyncMock(return_value=CultivationRead("configured", [WEEKLY]))
     allowance = AsyncMock(return_value=0)
@@ -190,7 +190,9 @@ async def test_unreadable_recommendation_stops_without_guessing_a_set():
     game.capture_evidence.assert_awaited_once_with("cultivation_console_unreadable", required=True)
 
 
-async def test_checklist_reports_warning_and_summary_when_console_unreadable_after_weekly(monkeypatch):
+async def test_checklist_reports_warning_and_summary_when_console_unreadable_after_weekly(
+    monkeypatch, mock_opening_heal,
+):
     from cloud_nte.game.modules.stamina import weekly
     from cloud_nte.game.modules.stamina.task import checklist_stamina
 

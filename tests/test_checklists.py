@@ -130,7 +130,7 @@ def test_weekday_migration_preserves_rest_days_and_weekly_only(app, client, acco
 
 
 @pytest.fixture
-def farming_sim(monkeypatch):
+def farming_sim(monkeypatch, mock_opening_heal):
     from cloud_nte.game.modules.stamina import cultivation, farming, weekly
 
     state = SimpleNamespace(stamina=120, remaining=3, cultivation=0, order=[])

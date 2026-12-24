@@ -26,6 +26,7 @@ from cloud_nte.core.schemas import StrictModel
 
 PREFERENCE = "remote_catalog"
 DEFAULT_SOURCES = (
+    {"label": "Netlify 镜像", "url": "https://cloudnte.netlify.app/"},
     {
         "label": "CNB 国内直连",
         "url": "https://cnb.cool/alpha.ply/cloud-nte-docs/-/git/raw/docs-dist/",
@@ -72,7 +73,7 @@ class RemoteCatalogSettings(StrictModel):
     )
     proxy_enabled: bool = False
     proxy_url: str = Field(default="", max_length=2048)
-    auto_sync: bool = False
+    auto_sync: bool = True
 
     @field_validator("sources", mode="before")
     @classmethod

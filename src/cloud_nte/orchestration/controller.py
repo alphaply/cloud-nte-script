@@ -1,4 +1,5 @@
 import asyncio
+import logging
 import math
 import multiprocessing as mp
 import os
@@ -197,11 +198,21 @@ class Controller:
     def sync_catalog(self):
         from cloud_nte.core.remote_catalog import read_settings, sync_now
 
-        with self.sessions() as db:
-            settings = read_settings(db)
-        if settings.auto_sync:
+        # A synchronous job runs in AsyncIOScheduler's executor, not on the web event loop.
+        try:
             with self.sessions() as db:
-                sync_now(db, self.settings.data_dir, settings)
+                settings = read_settings(db)
+            if not settings.auto_sync:
+                return
+            with self.sessions() as db:
+                result = sync_now(db, self.settings.data_dir, settings)
+            if result["ok"]:
+                return
+            reason = result["error"]
+        except Exception as exc:
+            # Never log raw proxy URLs or credentials.
+            reason = type(exc).__name__
+        logging.getLogger(__name__).warning("在线资源自动同步失败，保留本地缓存：%s", reason)
 
     async def cleanup_expired(self):
         async with self.maintenance_lock:

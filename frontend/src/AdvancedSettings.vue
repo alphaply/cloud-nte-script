@@ -2,6 +2,7 @@
 import { computed, onMounted, ref } from 'vue'
 import { NAlert, NButton, NInputNumber, NSelect, NSwitch, NTag, useMessage } from 'naive-ui'
 import CombatProfiles from './CombatProfiles.vue'
+import type { Catalog } from './profileStrategies'
 import { api } from './api'
 import { TIMEZONE_OPTIONS } from './theme'
 import { cloneData } from './plans'
@@ -25,6 +26,7 @@ const groups = computed<Group[]>(()=> {
 })
 const form=ref<Settings>(), global=ref<Settings>(), overrides=ref<View['override']>()
 const original=ref<Settings>()
+const combatCatalog = ref<Catalog>()
 const saving=ref(false), error=ref('')
 const inherited=(key:Group)=>overrides.value?.[key].mode==='inherit'
 function toggle(key:Group, custom:boolean) {
@@ -81,6 +83,9 @@ const numeric:Partial<Record<Group,NumericField[]>>={
       <section v-for="key in groups" :key="key" class="panel" :class="{custom:accountId && !inherited(key)}">
         <div class="header">
           <h3>{{key==='execution' && !accountId ? (section==='general'?'时区与游戏日':'任务执行') : names[key]}}</h3>
+          <NTag v-if="key === 'combat' && combatCatalog" size="small">
+            {{ combatCatalog.source === 'remote' ? '同步目录' : '内置档案' }} · {{ combatCatalog.profiles.length }} 位角色
+          </NTag>
           <template v-if="accountId">
             <NTag v-if="!inherited(key)" type="warning" size="small">已覆盖</NTag>
             <NButton size="small" :type="inherited(key)?'primary':'default'" secondary @click="toggle(key,false)">继承全局默认</NButton>
@@ -101,7 +106,7 @@ const numeric:Partial<Record<Group,NumericField[]>>={
           <template v-if="key==='combat'">
             <label>战斗模式<NSelect v-model:value="form.combat.mode" :disabled="inherited(key)" :options="[{label:'自动',value:'automatic'},{label:'固定出招序列',value:'sequence'}]"/></label>
             <label>自动闪避<NSwitch v-model:value="form.combat.auto_dodge" :disabled="inherited(key)"/></label>
-            <label>倒下后传送恢复<NSwitch v-model:value="form.combat.revive_by_teleport" :disabled="inherited(key)"/></label>
+            <label>清体力开局及倒下后传送恢复<NSwitch v-model:value="form.combat.revive_by_teleport" :disabled="inherited(key)"/></label>
           </template>
           <template v-if="key==='stamina'">
             <label>周本挑战方式<NSelect v-model:value="form.stamina.weekly_mode" :disabled="inherited(key)" :options="[{label:'单人',value:'solo'},{label:'匹配',value:'matchmaking'}]"/></label>
@@ -113,8 +118,10 @@ const numeric:Partial<Record<Group,NumericField[]>>={
           </label>
         </div>
         <template v-if="key==='combat' && catalog">
-          <p v-if="inherited(key)" class="helper">继承全局角色档案 · {{form.combat.character_profiles.profiles.map((p:any)=>p.character).join('、') || '使用内置策略'}}</p>
-          <CombatProfiles :account-id="accountId || undefined" v-model:preferred-main-dps="form.combat.preferred_main_dps" v-else v-model="form.combat.character_profiles" :scope="accountId?'账号':'全局'" :builtin="catalog.combat_profiles" :defaults="catalog.default_combat_profile"/>
+          <CombatProfiles :account-id="accountId || undefined" :inherited="inherited(key)" :sequence="form.combat.mode === 'sequence'"
+            v-model:preferred-main-dps="form.combat.preferred_main_dps" v-model="form.combat.character_profiles"
+            :scope="accountId?'账号':'全局'" :builtin="catalog.combat_profiles" :defaults="catalog.default_combat_profile"
+            @catalog-loaded="combatCatalog = $event"/>
         </template>
       </section>
       <div class="save"><NButton type="primary" :loading="saving" @click="save">{{accountId?'保存账号高级参数':'保存全局默认'}}</NButton></div>

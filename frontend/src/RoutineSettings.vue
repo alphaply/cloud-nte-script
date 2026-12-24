@@ -100,7 +100,7 @@ async function run(task:string){if(!accountId.value||!canRun(task))return;if(dir
           <CombatTeamSelect v-model="config.combat_team_slot"/>
           <label>战斗模式<NSelect v-model:value="config.combat.mode" :options="combatModes"/></label>
           <label>单场战斗超时（秒）<NInputNumber v-model:value="config.combat.timeout_seconds" :min="30" :max="1800"/></label>
-          <label>倒下后传送恢复<NSwitch v-model:value="config.combat.revive_by_teleport"/></label>
+          <label>清体力开局及倒下后传送恢复<NSwitch v-model:value="config.combat.revive_by_teleport"/></label>
           <label v-if="config.combat.mode==='automatic'">声音闪避与反击<NSwitch v-model:value="config.combat.auto_dodge"/></label>
         </div>
         <template v-if="config.combat.mode==='automatic'">
