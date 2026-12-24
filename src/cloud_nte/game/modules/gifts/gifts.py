@@ -12,6 +12,7 @@ from cloud_nte.game.common.visual import (
     REWARD_TITLE_REGION,
     REWARD_TITLES,
     focus_details,
+    low_cpu,
     normalized_text,
 )
 from cloud_nte.runtime.browser import TaskError
@@ -302,6 +303,8 @@ async def reuse_selection(game, target, previous):
 
 async def selected_counters(game, *, fresh=True):
     hits = await game.texts(SELECTED_INFO, fresh=fresh)
+    if getattr(getattr(game, "current", None), "stale", False):
+        raise TaskError("gift_count_unreadable", "取帧回退到了旧画面，等待新赠礼次数")
     hits = hits + await game.texts(SEND)
     return parse_counters([hit.text for hit in hits if hit.score >= 0.85])
 
@@ -367,52 +370,78 @@ async def gift_scan(game, config):
     return await capture_gifts(game, config.gifts[0].character if config.gifts else "")
 
 
-async def decline_rare_gift(game):
-    if not await game.find("是否赠送稀有礼物", (.34, .45, .32, .10), contains=True, fresh=True, score=.85):
+async def decline_rare_gift(game, *, fresh=True):
+    if not await game.find("是否赠送稀有礼物", (.34, .45, .32, .10), contains=True, fresh=fresh, score=.85):
         return False
     await game.capture_evidence("gift_rare_prompt")
     await game.click_text("取消", (.28, .61, .22, .10), timeout=5)
     return True
 
 
-async def settle_gift_transition(game):
+async def settle_gift_transition(game, *, fresh=True):
     # Only dismiss a passive acknowledgement with both anchors. Do not
     # invoke generic reward handling (it may claim a mining pass).
     if not hasattr(game, "find"):
         return
-    hint = await game.find("点击空白区域关闭", REWARD_CLOSE_REGION, contains=True, fresh=True)
+    hint = await game.find("点击空白区域关闭", REWARD_CLOSE_REGION, contains=True, fresh=fresh)
     if hint:
         title = await game.find([*REWARD_TITLES, "好感度提升", "好感度升级"], REWARD_TITLE_REGION)
         if not title:
             raise TaskError("gift_overlay_unknown", "赠礼后出现未知弹窗，已停止赠送")
         await game.tap(.36, hint.y - .06, settle=.65)
-        if await game.find("点击空白区域关闭", REWARD_CLOSE_REGION, contains=True, fresh=True):
+        for delay in (0., .4, .8):
+            if delay:
+                await asyncio.sleep(delay)
+            if not await game.find("点击空白区域关闭", REWARD_CLOSE_REGION, contains=True, fresh=True):
+                break
+        else:
             raise TaskError("gift_overlay_unknown", "赠礼后弹窗尚未关闭，已停止赠送")
         await game.wait_text("角色喜爱", (.6, .27, .25, .07), timeout=6)
 
 
-async def give_once(game, target, before):
-    # A send is never retried until both counters confirm the previous debit.
-    button = await game.wait_text(f"赠送{before['character']}/3", SEND)
-    await game.tap(button.x, button.y, hover_settle=.30, press_ms=150, settle=1.0)
-    if await decline_rare_gift(game):
+async def check_rare_prompt(game, before, *, fresh=True):
+    if await decline_rare_gift(game, fresh=fresh):
         await game.wait_text("角色喜爱", (.6, .27, .25, .07), timeout=8)
         if await selected_counters(game) != before:
             raise TaskError("gift_count_changed", "取消稀有礼物后次数变化，已暂停赠礼")
         raise TaskError("gift_rare_prompt", "已取消稀有礼物，保留赠礼次数")
+
+
+async def give_once(game, target, before, *, slot=None):
+    # Selection glow can precede the new item's caption. Recheck the daily
+    # label and exact button on the same fresh frame after the animation.
+    for attempt in range(3):
+        await asyncio.sleep(.35)
+        button = await game.wait_text(f"赠送{before['character']}/3", SEND)
+        try:
+            current = await selected_counters(game, fresh=False)
+        except TaskError as exc:
+            if exc.code != "gift_count_unreadable" or attempt == 2:
+                raise
+            continue
+        if current != before:
+            raise TaskError("gift_count_changed", "赠送前次数或礼物类型已变化，已停止赠送")
+        if slot is None or selection_visible(game.current, slot):
+            break
+    else:
+        raise TaskError("gift_selection_unconfirmed", "赠送前未确认原槽位选中，已停止赠送")
+    await game.tap(button.x, button.y, hover_settle=.5, press_ms=220, settle=1.0)
+    await check_rare_prompt(game, before)
     return await confirm_gift_debit(game, target, before, 1)
 
 
 async def confirm_gift_debit(game, target, before, count):
-    deadline = time.monotonic() + 12
+    deadline = time.monotonic() + (25 if low_cpu(game) else 18)
     after = None
-    checked_overlay = False
+    reads = unreadable = 0
     while time.monotonic() < deadline:
+        reads += 1
         try:
             after = await selected_counters(game)
         except TaskError as exc:
             if exc.code != "gift_count_unreadable":
                 raise
+            unreadable += 1
         else:
             if (
                 not after["special"]
@@ -429,9 +458,13 @@ async def confirm_gift_debit(game, target, before, count):
                     "character_after": after["character"],
                     "verified": True,
                 }
-        if not checked_overlay:
-            await settle_gift_transition(game)
-            checked_overlay = True
+        # A prompt may arrive several frames after the click. Inspect this
+        # capture again at bounded intervals, without sending another gift.
+        frame = getattr(game, "current", None)
+        if reads % 2 and not getattr(frame, "stale", False):
+            if reads > 1 and count == 1 and hasattr(game, "find"):
+                await check_rare_prompt(game, before, fresh=False)
+            await settle_gift_transition(game, fresh=False)
         await asyncio.sleep(0.5)
     capture = getattr(game, "capture_evidence", None)
     shot = await capture("gift_debit_unconfirmed", fresh=False, required=True) if capture else None
@@ -445,6 +478,8 @@ async def confirm_gift_debit(game, target, before, count):
             "expected_count": count,
             "last_read": after,
             "unchanged": after == before,
+            "counter_reads": reads,
+            "unreadable_reads": unreadable,
             "focus": await focus_details(game),
             "debit_screenshot": shot,
         },
@@ -590,7 +625,7 @@ async def gifts(game, config):
                                 skipped.append({"character": target.character, "reason": "批量关闭后赠礼状态已变化"})
                                 break
                     if receipt is None:
-                        receipt = await give_once(game, target, before)
+                        receipt = await give_once(game, target, before, slot=slot)
                 except TaskError as error:
                     if error.code != "gift_rare_prompt":
                         raise

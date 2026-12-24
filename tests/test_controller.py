@@ -195,10 +195,12 @@ def test_metric_samples_are_aggregated_and_final_snapshot_is_durable(controller,
         assert len(snapshots) == 1
         assert snapshots[0].details["runtime_metrics"]["sample_count"] == 1
         stamp[0] = 21.0
-        controller.record_metrics(db, run.id, {"tree_rss_mb": 1000})
+        controller.record_metrics(db, run.id, {"tree_rss_mb": 1000, "cgroup_memory_mb": 820, "cgroup_limit_mb": 3072})
         controller.finish(db, run, {"status": "failed", "code": "worker_exit"})
         assert run.result["runtime_metrics"]["sample_count"] == 601
         assert run.result["runtime_metrics"]["latest"]["ocr_ms"] == 599
+        assert run.result["runtime_metrics"]["latest"]["cgroup_limit_mb"] == 3072
+        assert run.result["runtime_metrics"]["summary"]["cgroup_memory_mb"]["max"] == 820
         assert run.result["runtime_metrics"]["summary"]["ocr_ms"] == {
             "count": 600,
             "mean": 299.5,

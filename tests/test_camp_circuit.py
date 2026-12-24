@@ -1,5 +1,6 @@
 import asyncio
 import json
+import math
 from contextlib import asynccontextmanager
 from pathlib import Path
 from types import SimpleNamespace
@@ -572,6 +573,15 @@ async def test_camp_hud_loss_reads_the_notice_once_and_keeps_the_same_frame(noti
         ]
         assert failure.value.details["evidence"] == "scene.png"
     assert game.capture_evidence.await_args.kwargs == {"fresh": False, "required": True}
+
+
+def test_existing_driver_can_confirm_both_braking_hotkeys_without_obscured_exit():
+    hits = [TextHit(label, .96, .95, y, .06, .02) for label, y in
+            (("切换视角", .56), ("刹车 SPACE", .63), ("手刹 LShift", .66))]
+    assert camp_drive.camp_driver_controls(hits)
+    for missing in range(3):
+        assert not camp_drive.camp_driver_controls(hits[:missing] + hits[missing+1:])
+    assert not camp_drive.camp_driver_controls([TextHit(h.text, h.score, .5, h.y, .1, .02) for h in hits])
 
 
 @pytest.mark.parametrize("digits_visible", [True, False])
@@ -1455,7 +1465,7 @@ async def test_departing_northeast_bay_aims_outside_the_stone_before_acceleratin
     aim, speed = car.keys.await_args.args
     # Keep the nose right of the stone without cutting across the lamp post.
     assert 283. < aim % 360. < 305.
-    assert speed <= 19. and not car.keys.await_args.kwargs["reverse"]
+    assert speed <= 13. and not car.keys.await_args.kwargs["reverse"]
 
 
 async def test_westbound_car_reverses_east_to_measured_clearance(monkeypatch):
@@ -1690,6 +1700,41 @@ async def test_north_outer_rock_turns_right_only_after_verified_clearance(monkey
         forward.assert_not_awaited()
 
 
+@pytest.mark.parametrize("heading,after", [
+    (267., (.482, .798)), (267., (.466, .792)), (267., (.482, .831)),
+    (287., None), (302., None),
+])
+async def test_south_entrance_checks_runup_before_hitting_the_inside_rock(monkeypatch, heading, after):
+    leg = routes.build_demo_route()[11]
+    game = SimpleNamespace(ctx=SimpleNamespace(log=Mock()))
+    car = camp_drive.CampCar(game, None, leg.points[8], 252.)
+    car.measure = AsyncMock(return_value="zero")
+    car.keys = AsyncMock(side_effect=RuntimeError("north turn"))
+
+    async def parked(*_, **kwargs):
+        car.position, car.heading = (.466, .792), heading
+
+    async def retreat(*_, **kwargs):
+        car.position, car.heading = after, 294.
+
+    car.wait_at_stop = AsyncMock(side_effect=parked)
+    back = AsyncMock(side_effect=retreat)
+    monkeypatch.setattr(camp_drive, "back_to_clearance", back)
+    monkeypatch.setattr(camp_drive, "fail_parked_leg", AsyncMock(side_effect=RuntimeError("no clearance")))
+    monkeypatch.setattr(camp_drive.asyncio, "sleep", AsyncMock())
+    clear = after is None or after == (.482, .798)
+    with pytest.raises(RuntimeError, match="north turn" if clear else "no clearance"):
+        await camp_drive.drive_leg(car, leg, (), 8, False, 1)
+    if after is None:
+        back.assert_not_awaited()
+    else:
+        back.assert_awaited_once_with(car, 297., axis=0, stop_at=.481, seconds=3.)
+    if clear:
+        assert car.waypoint == (leg, 9) and car.keys.await_args.args[1] <= 9.
+    else:
+        car.keys.assert_not_awaited()
+
+
 @pytest.mark.parametrize("after,clear", [((.452,.798), True), ((.448,.777), False)])
 async def test_south_entry_straight_reverse_requires_measured_clearance(monkeypatch, after, clear):
     leg = routes.build_demo_route()[11]
@@ -1737,6 +1782,65 @@ async def test_barracks_exit_stays_west_until_clear_of_the_rock(monkeypatch):
     with pytest.raises(RuntimeError, match="captured driving command"):
         await camp_drive.drive_leg(car, leg, (), 2, False, 5)
     assert 255. < car.keys.await_args.args[0] % 360. < 270.
+
+
+async def test_west_tower_reanchors_before_the_grass_and_keeps_the_marked_stop(monkeypatch):
+    leg = routes.build_demo_route()[2]
+    game = SimpleNamespace(ctx=SimpleNamespace(log=Mock()))
+    car = camp_drive.CampCar(game, None, (.053, .650), 358.)
+    car.measure = AsyncMock(return_value="zero")
+    car.keys = AsyncMock(side_effect=RuntimeError("steer onto dirt"))
+
+    async def parked():
+        car.position = (.034, .633)
+
+    car.relocalize = AsyncMock(side_effect=parked)
+    monkeypatch.setattr(camp_drive.asyncio, "sleep", AsyncMock())
+    with pytest.raises(RuntimeError, match="steer onto dirt"):
+        await camp_drive.drive_leg(car, leg, (), 6, False, 5)
+    car.relocalize.assert_awaited_once()
+    assert car.waypoint == (leg, 7)
+    assert 30. < car.keys.await_args.args[0] < 40.
+
+
+async def test_west_tower_departure_uses_stopped_fix_and_turns_east_before_forward_progress(monkeypatch):
+    leg = routes.build_demo_route()[2]
+    game = SimpleNamespace(ctx=SimpleNamespace(log=Mock()))
+    car = camp_drive.CampCar(game, None, leg.points[8], 4.)
+    car.measure = AsyncMock(return_value="zero")
+    car.keys = AsyncMock(side_effect=RuntimeError("first command"))
+
+    async def parked(*_, **kwargs):
+        car.position, car.heading = (.045, .585), 8.
+
+    async def reverse(*_, **kwargs):
+        car.position, car.heading = (.041, .612), 17.
+
+    car.wait_at_stop = AsyncMock(side_effect=parked)
+    back = AsyncMock(side_effect=reverse)
+    monkeypatch.setattr(camp_drive, "back_to_clearance", back)
+    monkeypatch.setattr(camp_drive.asyncio, "sleep", AsyncMock())
+    with pytest.raises(RuntimeError, match="first command"):
+        await camp_drive.drive_leg(car, leg, (), 8, False, 5)
+    back.assert_awaited_once_with(car, 0., axis=1, stop_at=.616, seconds=4.)
+    aim, speed = car.keys.await_args.args
+    assert 35. < aim < 49. and speed <= 13. and car.waypoint == (leg, 9)
+
+
+@pytest.mark.parametrize("point,heading", [((.058, .575), 358.), ((.052, .564), 16.), ((.047, .586), 180.)])
+def test_west_tower_does_not_back_across_the_post_or_from_the_clear_lane(point, heading):
+    assert not camp_drive.at_west_tower(point, heading)
+
+
+async def test_west_tower_requires_confirmed_clearance_and_honours_budget(monkeypatch):
+    leg = routes.build_demo_route()[2]
+    car = camp_drive.CampCar(SimpleNamespace(ctx=SimpleNamespace(log=Mock())), None, (.047, .586), 10.)
+    back = AsyncMock()
+    monkeypatch.setattr(camp_drive, "back_to_clearance", back)
+    monkeypatch.setattr(camp_drive, "fail_parked_leg", AsyncMock(side_effect=RuntimeError("blocked")))
+    with pytest.raises(RuntimeError, match="blocked"):
+        await camp_drive.back_from_west_tower(car, leg, 9, 4, 5)
+    back.assert_awaited_once()
 
 
 async def test_southwest_barracks_rejoins_the_dirt_after_a_measured_retreat(monkeypatch):
@@ -1963,15 +2067,17 @@ async def test_police_party_uses_existing_lead_canhong_and_verifies_activation(m
     close.assert_awaited_once_with(game)
 
 
-async def test_east_bank_does_not_hold_old_steering_while_saving_bridge_photo(monkeypatch):
+@pytest.mark.parametrize("pressed", [{"a", "w"}, {"w"}, {"s"}])
+async def test_east_bank_releases_motion_while_saving_bridge_photo(monkeypatch, pressed):
     legs = routes.build_demo_route()[9:11]
-    held = {"a", "w"}
+    held = set()
     ctl = SimpleNamespace(held=held, release=AsyncMock(side_effect=held.clear))
     game = SimpleNamespace(browser=SimpleNamespace(input=ctl))
     source = SimpleNamespace(set_extra_regions=lambda *_args, **_kw: None, close=AsyncMock())
     monkeypatch.setattr(camp_drive, "VideoTileSource", lambda *_args, **_kw: source)
     turns = []
     async def drive(car, leg, following, first, final, retries):
+        held.update(pressed)
         turns.append(following)
         return leg
     async def checkpoint(_leg):
@@ -2152,6 +2258,203 @@ async def test_southeast_bridge_holds_its_axis_after_the_drum_stop(monkeypatch, 
         await camp_drive.drive_leg(car, leg, (), 3, False, 5)
     aim, speed = car.keys.await_args.args
     assert aim == camp_drive.SOUTHEAST_BRIDGE_AXIS and speed <= 12.
+
+
+async def test_southeast_exit_corrects_south_drift_without_braking_while_steering():
+    controls = SimpleNamespace(held={"w"}, key_down=AsyncMock(), key_up=AsyncMock())
+    game = SimpleNamespace(browser=SimpleNamespace(input=controls))
+    car = camp_drive.CampCar(game, None, (.762, .720), 258.)
+    car.waypoint = (routes.build_demo_route()[10], 3)
+    course = camp_drive.southeast_exit_course(car.position)
+    assert 4. < routes.angle_diff_deg(course, camp_drive.SOUTHEAST_BRIDGE_AXIS) <= 9.
+    car.heading, car.speed, car.yaw_rate = 267., 22., -36.
+    await car.keys(camp_drive.SOUTHEAST_BRIDGE_AXIS, 12.)
+    controls.key_up.assert_awaited_once_with("w")
+    controls.key_down.assert_awaited_once_with("d")
+    controls.key_down.reset_mock()
+    car.heading, car.speed, car.yaw_rate = 269., 8., 0.
+    car.slow_until = float("inf")
+    await car.keys(camp_drive.SOUTHEAST_BRIDGE_AXIS, 12.)
+    controls.key_down.assert_not_awaited()
+    assert controls.key_up.await_count == 2
+
+
+async def test_east_bank_slows_before_the_fork_and_brakes_without_steering(monkeypatch):
+    controls = SimpleNamespace(held={"w", "d"}, key_down=AsyncMock(), key_up=AsyncMock())
+    game = SimpleNamespace(browser=SimpleNamespace(input=controls))
+    leg = routes.build_demo_route()[9]
+    car = camp_drive.CampCar(game, None, (.915, .537), 175.)
+    car.waypoint = (leg, 4)
+    car.speed = 28.
+    await car.keys(186., 18.)
+    assert {args.args[0] for args in controls.key_up.await_args_list} == {"d", "w"}
+    controls.key_down.assert_awaited_once_with("Space")
+    car.measure = AsyncMock(return_value="20+")
+    car.keys = AsyncMock(side_effect=RuntimeError("approach"))
+    monkeypatch.setattr(camp_drive.asyncio, "sleep", AsyncMock())
+    with pytest.raises(RuntimeError, match="approach"):
+        await camp_drive.drive_leg(car, leg, (), 4, False, 5)
+    assert car.keys.await_args.args[1] <= 18.
+
+
+@pytest.mark.parametrize("on_road", [True, False])
+async def test_east_bank_rechecks_reversed_heading_before_throttle(monkeypatch, on_road):
+    leg = routes.build_demo_route()[9]
+    game = SimpleNamespace(ctx=SimpleNamespace(log=Mock()), last_parked_world_map=(0., 0., "map"),
+                           capture_evidence=AsyncMock(side_effect=["stop.png", "map.png"]))
+    car = camp_drive.CampCar(game, None, (.886, .617), 342.)
+    car.measure = AsyncMock(return_value="zero")
+    car.keys = AsyncMock(side_effect=RuntimeError("continue south"))
+
+    async def parked():
+        car.position, car.heading = ((.897, .615), 199.) if on_road else ((.862, .538), 155.)
+
+    car.relocalize = AsyncMock(side_effect=parked)
+    monkeypatch.setattr(camp_drive.asyncio, "sleep", AsyncMock())
+    if on_road:
+        with pytest.raises(RuntimeError, match="continue south"):
+            await camp_drive.drive_leg(car, leg, (), 6, False, 5)
+        assert car.keys.await_args.args[1] <= 13.
+    else:
+        with pytest.raises(camp_drive.TaskError, match="南行道路"):
+            await camp_drive.drive_leg(car, leg, (), 6, False, 5)
+        car.keys.assert_not_awaited()
+    car.relocalize.assert_awaited_once()
+
+
+@pytest.mark.parametrize("leg_number", [3, 10, 11, 12, 15])
+async def test_narrow_road_inputs_are_released_while_the_next_sample_is_still_pending(monkeypatch, leg_number):
+    released = asyncio.Event()
+    ctl = SimpleNamespace(held={"w", "d"}, release=AsyncMock(side_effect=released.set))
+    game = SimpleNamespace(browser=SimpleNamespace(input=ctl), ctx=SimpleNamespace(log=Mock()))
+    car = camp_drive.CampCar(game, None, (.902, .634), 212.)
+    car.waypoint = routes.build_demo_route()[leg_number-1], 3
+    car.previous -= .38
+
+    async def slow_sample(*_):
+        await asyncio.wait_for(released.wait(), timeout=1.)
+        return "fresh", False
+
+    monkeypatch.setattr(camp_drive, "driving_sample", slow_sample)
+    assert await car.driving_feedback() == ("fresh", False)
+    ctl.release.assert_awaited_once()
+    assert car.straight_until > car.previous and car.slow_until > car.straight_until
+
+
+async def test_prompt_bridge_sample_does_not_release_or_replace_a_video_error(monkeypatch):
+    ctl = SimpleNamespace(held={"w"}, release=AsyncMock())
+    car = camp_drive.CampCar(SimpleNamespace(browser=SimpleNamespace(input=ctl)), None, (.902, .634), 212.)
+    car.waypoint = routes.build_demo_route()[9], 5
+    read = AsyncMock(return_value=("fresh", False))
+    monkeypatch.setattr(camp_drive, "driving_sample", read)
+    assert await car.driving_feedback() == ("fresh", False)
+    read.side_effect = camp_drive.TaskError("no_video", "no video")
+    with pytest.raises(camp_drive.TaskError, match="no video"):
+        await car.driving_feedback()
+    ctl.release.assert_not_awaited()
+
+
+async def test_east_bank_does_not_accelerate_into_a_sharp_turn_at_speed():
+    ctl = SimpleNamespace(held={"w"}, key_down=AsyncMock(), key_up=AsyncMock())
+    car = camp_drive.CampCar(SimpleNamespace(browser=SimpleNamespace(input=ctl)), None, (.886, .617), 342.)
+    car.waypoint = routes.build_demo_route()[9], 6
+    car.speed = 9.
+    await car.keys(187., 13.)
+    ctl.key_up.assert_awaited_once_with("w")
+    ctl.key_down.assert_awaited_once_with("a")
+
+
+@pytest.mark.parametrize(("pose", "ok"), [
+    (((.898, .578), 245.), True),
+    (((.862, .538), 29.), False),    # unchanged stopped map
+    (((.875, .578), 245.), False),   # still on the spur
+    (((.898, .578), 10.), False),    # nose faces back north
+])
+async def test_stopped_east_fork_recovers_only_via_verified_clearance_and_heading(monkeypatch, pose, ok):
+    leg = routes.build_demo_route()[9]
+    ctl = SimpleNamespace(release=AsyncMock())
+    game = SimpleNamespace(ctx=SimpleNamespace(log=Mock()), browser=SimpleNamespace(input=ctl),
+                           last_parked_world_map=(0., 0., "map"),
+                           capture_evidence=AsyncMock(side_effect=["stop.png", "map.png"]))
+    car = camp_drive.CampCar(game, None, (.886, .617), 342.)
+    fixes = iter([((.862, .538), 29.), pose])
+
+    async def stopped():
+        car.position, car.heading = next(fixes)
+
+    async def sample(*, reverse=False):
+        if reverse:
+            car.position = (.897, .578)  # rolling estimate never authorizes the rejoin
+        return "zero"
+
+    async def command(aim, speed, *, reverse=False):
+        if not reverse:
+            raise RuntimeError("resume")
+        assert aim == 248. and speed <= 8.
+
+    car.keys = AsyncMock(side_effect=command)
+    car.measure = sample
+    car.relocalize = AsyncMock(side_effect=stopped)
+    monkeypatch.setattr(camp_drive.asyncio, "sleep", AsyncMock())
+    if ok:
+        with pytest.raises(RuntimeError, match="resume"):
+            await camp_drive.drive_leg(car, leg, (), 5, False, 5)
+        assert car.waypoint == (leg, 5)
+        assert car.keys.await_count == 2
+    else:
+        with pytest.raises(camp_drive.TaskError, match="停车地图"):
+            await camp_drive.drive_leg(car, leg, (), 5, False, 5)
+        car.keys.assert_awaited_once()
+    assert car.relocalize.await_count == 2
+    ctl.release.assert_awaited_once()
+
+
+@pytest.mark.parametrize("moved", [False, True])
+async def test_southeast_exit_rechecks_yaw_before_gas_and_requires_stopped_retreat(monkeypatch, moved):
+    leg = routes.build_demo_route()[10]
+    game = SimpleNamespace(ctx=SimpleNamespace(log=Mock()), last_parked_world_map=(0., 0., "map"),
+                           capture_evidence=AsyncMock(side_effect=["stop.png", "map.png"]))
+    car = camp_drive.CampCar(game, None, (.731, .718), 245.)
+    car.measure = AsyncMock(return_value="zero")
+    car.keys = AsyncMock(side_effect=RuntimeError("forward"))
+
+    async def stopped():
+        car.position, car.heading = (.732, .727), 239.
+
+    async def reverse(car, aim, axis, *, stop_at, seconds):
+        assert aim == camp_drive.SOUTHEAST_BRIDGE_AXIS and axis == 0
+        assert stop_at == pytest.approx(.746, abs=.001) and seconds <= 2.5
+        car.position, car.heading = ((.746, .721) if moved else (.7325, .7273)), 254.
+
+    car.relocalize = AsyncMock(side_effect=stopped)
+    back = AsyncMock(side_effect=reverse)
+    monkeypatch.setattr(camp_drive.asyncio, "sleep", AsyncMock())
+    monkeypatch.setattr(camp_drive, "back_to_clearance", back)
+    monkeypatch.setattr(camp_drive, "reverse_past_obstacle", AsyncMock(side_effect=AssertionError))
+    if moved:
+        with pytest.raises(RuntimeError, match="forward"):
+            await camp_drive.drive_leg(car, leg, (), 3, False, 5)
+        assert back.await_count == 1 and car.waypoint == (leg, 3)
+    else:
+        with pytest.raises(camp_drive.TaskError) as failure:
+            await camp_drive.drive_leg(car, leg, (), 3, False, 5)
+        assert failure.value.code == "overworld_v2_bridge_off_deck"
+        assert failure.value.details["map_evidence"] == "map.png"
+        assert back.await_count == 2
+        car.keys.assert_not_awaited()
+    car.relocalize.assert_awaited_once()
+
+
+@pytest.mark.parametrize("pose", [((.732, .727), 300.), ((.732, .734), 245.), ((.732, .727), 190.)])
+async def test_southeast_exit_never_backs_across_the_rail(monkeypatch, pose):
+    leg = routes.build_demo_route()[10]
+    game = SimpleNamespace(last_parked_world_map=(0., 0., "map"), capture_evidence=AsyncMock())
+    car = camp_drive.CampCar(game, None, *pose)
+    back = AsyncMock()
+    monkeypatch.setattr(camp_drive, "back_to_clearance", back)
+    with pytest.raises(camp_drive.TaskError, match="桥面净空"):
+        await camp_drive.realign_southeast_exit(car, leg, 3, 1, 5)
+    back.assert_not_awaited()
 
 
 async def test_southeast_bridge_advances_past_offset_guide_to_west_bank(monkeypatch):
@@ -2692,6 +2995,46 @@ async def test_south_ramp_partial_retreat_keeps_the_original_stop(monkeypatch):
     assert [call.kwargs["stop_at"] for call in reverse.await_args_list] == pytest.approx([.6462, .6462])
 
 
+async def test_south_ramp_two_collisions_do_not_count_four_reverse_attempts_as_impacts(monkeypatch):
+    # 123305c3: wall at y=.658, .024 of clear lane behind the second impact.
+    leg = routes.build_demo_route()[-1]
+    game = SimpleNamespace(ctx=SimpleNamespace(log=Mock()), browser=SimpleNamespace(input=SimpleNamespace(held=set())))
+    elapsed = 0.
+    monkeypatch.setattr(camp_drive, "time", SimpleNamespace(monotonic=lambda: elapsed))
+    monkeypatch.setattr(camp_drive.asyncio, "sleep", AsyncMock())
+    car = camp_drive.CampCar(game, None, (.541, .630), 20.)
+    car.relocalize = AsyncMock()
+    intervals = iter([4., .1, 4., .1])
+    stops = iter([((.541, .630), 23.), ((.541, .630), 23.), ((.536, .642), 23.), ((.538, .658), 356.)])
+    aims = []
+
+    async def measure(**_kwargs):
+        nonlocal elapsed
+        elapsed += next(intervals)
+        return "zero"
+
+    async def reverse(*_args, **_kwargs):
+        car.position, car.heading = next(stops)
+
+    async def forward(aim, *_args, **_kwargs):
+        aims.append(aim)
+        if len(aims) == 2:
+            raise RuntimeError("rejoined")
+        car.position, car.heading = (.536, .633), 354.
+        return 1
+
+    retry = AsyncMock(side_effect=reverse)
+    monkeypatch.setattr(camp_drive, "back_to_clearance", retry)
+    car.measure, car.keys = measure, forward
+    with pytest.raises(RuntimeError, match="rejoined"):
+        await camp_drive.drive_leg(car, leg, (), leg.points.index(routes.CAMP_SOUTH_RAMP_CREST), True, 5)
+    assert 17. <= aims[0] <= 21. and 12. <= aims[1] <= 17.
+    assert [call.kwargs["rock"] for call in retry.await_args_list] == [False, False, True, False]
+    assert [call.kwargs["seconds"] for call in retry.await_args_list] == [1.6, 2.5, 3.5, 2.5]
+    assert [call.kwargs["stop_at"] for call in retry.await_args_list] == pytest.approx(
+        [.630 + .010 * math.cos(math.radians(20.))] * 3 + [.633 + .017 * math.cos(math.radians(354.))])
+
+
 @pytest.mark.parametrize(("index", "position", "heading", "low", "high"), [
     (7, (.480, .684), 356., 45., 60.),
     (7, (.481, .660), 11., 45., 55.),
@@ -2814,6 +3157,23 @@ async def test_partial_retreat_does_not_move_clearance_goal(monkeypatch):
     monkeypatch.setattr(camp_drive, "back_to_clearance", reverse)
     assert await camp_drive.reverse_past_obstacle(car, (.175, .153), 1, 5, 1) == (2, 2)
     assert stops[0] == stops[1]
+
+
+@pytest.mark.parametrize("leg_number", range(12, 18))
+async def test_diagonal_skid_cannot_turn_reverse_guide_back_toward_obstacle(monkeypatch, leg_number):
+    leg = routes.build_demo_route()[leg_number-1]
+    car = camp_drive.CampCar(SimpleNamespace(ctx=SimpleNamespace(log=Mock())), None, (.500, .500), 35.)
+    car.waypoint = leg, 1
+    # The first stop is beyond the Y guide but has only .003 of actual
+    # clearance along the original heading. A second reverse is necessary.
+    poses = iter([(.508, .509), (.501, .512)])
+
+    async def reverse(car, heading, axis, *, stop_at, seconds, rock):
+        assert axis == 1 and stop_at > car.position[1]
+        car.position = next(poses)
+
+    monkeypatch.setattr(camp_drive, "back_to_clearance", reverse)
+    assert await camp_drive.reverse_past_obstacle(car, leg.points[1], 1, 5, 1) == (2, 2)
 
 
 async def test_stationary_reverses_use_one_existing_attempt_to_rock(monkeypatch):

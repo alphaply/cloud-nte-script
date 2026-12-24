@@ -28,7 +28,7 @@ def test_ocr_reuses_only_identical_pixels_and_keeps_boxes_in_crop_coordinates(tm
 
 
 @pytest.mark.parametrize(("cores", "low", "balanced"), [
-    (1, 1, 2), (2, 1, 2), (3, 1, 2), (4, 2, 3), (5, 2, 4), (16, 2, 4),
+    (1, 1, 1), (2, 1, 2), (3, 1, 2), (4, 1, 3), (5, 1, 4), (16, 1, 4),
 ])
 def test_ocr_threads(cores, low, balanced):
     assert _ocr_threads("low_cpu", cores) == low
@@ -37,16 +37,46 @@ def test_ocr_threads(cores, low, balanced):
 
 def test_ocr_threads_unknown_cpu_count(monkeypatch):
     monkeypatch.setattr("os.cpu_count", lambda: None)
+    monkeypatch.setattr("cloud_nte.runtime.vision.available_cpus", lambda n: n)
     assert _ocr_threads("low_cpu") == 1
     assert _ocr_threads("balanced") == 2
 
 
-@pytest.mark.parametrize(("profile", "limit", "threads"), [("low_cpu", 512, 2), ("balanced", 736, 3)])
+@pytest.mark.parametrize(("files", "expected"), [
+    ({"cpu.max": "200000 100000"}, 2),
+    ({"cpu.max": "50000 100000"}, .5),
+    ({"cpu.max": "max 100000"}, 6),
+    ({"cpu.max": "0 100000"}, 6),
+    ({"cpu.cfs_period_us": "100000", "cpu.cfs_quota_us": "300000"}, 3),
+])
+def test_native_pools_respect_quota_and_affinity(monkeypatch, files, expected):
+    import cv2
+
+    from cloud_nte.core.resources import available_cpus
+    from cloud_nte.runtime.vision import configure_vision_worker
+
+    monkeypatch.setattr("os.sched_getaffinity", lambda _: set(range(6)), raising=False)
+    monkeypatch.setattr("os.cpu_count", lambda: 10)
+    def read(path):
+        return files.get(Path(path).name, "")
+
+    assert available_cpus(10, read) == expected
+    monkeypatch.setattr("cloud_nte.runtime.vision.available_cpus", lambda n: available_cpus(n, read))
+    assert _ocr_threads("low_cpu") == 1
+    assert _ocr_threads("balanced") <= max(1, int(expected))
+    set_threads = Mock()
+    monkeypatch.setattr(cv2, "setNumThreads", set_threads)
+    configure_vision_worker("low_cpu")
+    set_threads.assert_called_once_with(1)
+
+
+@pytest.mark.parametrize(("profile", "limit", "threads"), [("low_cpu", 512, 1), ("balanced", 736, 3)])
 def test_ocr_profile_on_four_cores(tmp_path, monkeypatch, profile, limit, threads):
     import rapidocr
 
     (tmp_path / "ocr-config.yaml").write_text("{}", encoding="utf-8")
     monkeypatch.setattr("os.cpu_count", lambda: 4)
+    monkeypatch.setattr("cloud_nte.runtime.vision.available_cpus", lambda n: n)
     factory = Mock()
     monkeypatch.setattr(rapidocr, "RapidOCR", factory)
     Vision(tmp_path, profile=profile)._load_ocr()

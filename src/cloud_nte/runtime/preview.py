@@ -6,7 +6,7 @@ import queue
 import time
 import uuid
 
-PREVIEW_VIDEO_CAPTURE = """({maxWidth, maxHeight, quality}) => {
+PREVIEW_VIDEO_CAPTURE = """async ({maxWidth, maxHeight, quality}) => {
     const video = document.querySelector('#gameVideo video');
     if (!video || video.readyState < 2 || !video.videoWidth || !video.videoHeight) return null;
     const scale = Math.min(1, maxWidth / video.videoWidth, maxHeight / video.videoHeight);
@@ -26,7 +26,8 @@ PREVIEW_VIDEO_CAPTURE = """({maxWidth, maxHeight, quality}) => {
         state.canvas.height = height;
     }
     try {
-        state.ctx.drawImage(video, 0, 0, width, height);
+        const source = window.__cloudNteVideoSource ? await window.__cloudNteVideoSource(video, state) : video;
+        state.ctx.drawImage(source, 0, 0, width, height);
         const url = state.canvas.toDataURL('image/jpeg', quality / 100);
         const comma = url.indexOf(',');
         return comma < 0 ? null : url.slice(comma + 1);

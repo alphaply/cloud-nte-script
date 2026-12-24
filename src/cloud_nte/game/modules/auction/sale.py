@@ -7,7 +7,7 @@ from dataclasses import replace
 from cloud_nte.game.common.visual import normalized_text
 from cloud_nte.game.modules.auction.evidence import board_grid, red_corners, visible_red
 from cloud_nte.game.modules.auction.ledger import require
-from cloud_nte.game.modules.auction.templates import TARGETS, protected_icons, target_icons
+from cloud_nte.game.modules.auction.templates import TARGETS, protected_icons
 from cloud_nte.game.modules.auction.vision import BLOCKED, _number, amount, unique_hit
 from cloud_nte.runtime.browser import TaskError
 

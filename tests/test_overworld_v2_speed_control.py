@@ -70,6 +70,20 @@ def test_obscured_digits_require_neutral_and_three_visible_zero_bases(fixture):
     assert not stopped_police_meter(frame)
 
 
+def test_first_gear_stop_over_plate_needs_gear_and_three_unlit_zeroes():
+    root = Path(__file__).parent / "fixtures/overworld_v2"
+    frame = np.zeros((1080, 1920, 3), np.uint8)
+    frame[940:1005,836:1040] = cv2.imread(str(root / "north_yard_first_gear_zero_meter.png"))
+    assert stopped_police_meter(frame)
+    for left in (837, 909, 937, 965):
+        partial = frame.copy()
+        partial[950:998, left:left+27] = 0
+        assert not stopped_police_meter(partial)
+    for name in ("speed_003", "sunlit_018", "speed_203_046", "speed_203_049"):
+        frame[944:998,900:1040] = cv2.imread(str(root / f"{name}.png"))
+        assert not stopped_police_meter(frame)
+
+
 @pytest.mark.parametrize("digits", [(7, 1), (2, 7), (1, 0, 6)])
 def test_dashboard_distinguishes_exact_speeds_in_the_high_band(digits):
     frame = np.zeros((1080, 1920, 3), dtype=np.uint8)

@@ -331,6 +331,37 @@ async def test_waiting_login_step_error_does_not_capture_screenshot(monkeypatch,
     assert list(tmp_path.glob("*.png")) == []
 
 
+async def test_failed_gift_records_unstarted_activity_without_claiming(monkeypatch):
+    events = []
+    game = SimpleNamespace(ctx=SimpleNamespace(emit=events.append), capture_evidence=AsyncMock(return_value=None))
+    monkeypatch.setattr(runner, "gifts", AsyncMock(side_effect=TaskError("gift_debit_unconfirmed", "扣次未确认")))
+    activity = AsyncMock()
+    monkeypatch.setattr(runner.daily, "activity_rewards", activity)
+    modules = [ModuleInstance(kind="gifts"), ModuleInstance(kind="activity_rewards")]
+    outcome = await runner.execute_steps(
+        game, RoutineConfig(continue_on_step_failure=False),
+        ["gifts", "activity_rewards"], modules=modules, step_offset=1,
+    )
+    assert outcome["status"] == "failed"
+    failed, pending = outcome["steps"]
+    assert failed["code"] == "gift_debit_unconfirmed"
+    assert pending["module_id"] == modules[1].id and pending["index"] == pending["total"] == 3
+    assert pending["status"] == "skipped" and not pending["verified"]
+    assert pending["code"] == "previous_step_failed" and pending["details"]["blocked_by"] == "gifts"
+    assert [e["details"] for e in events if e["type"] == "step_result"] == [failed, pending]
+    activity.assert_not_awaited()
+
+
+def test_low_cpu_raster_limit_is_only_for_headless_linux():
+    from cloud_nte.runtime.browser import chromium_launch_args
+
+    flag = "--num-raster-threads=1"
+    assert flag in chromium_launch_args(headless=True, platform_name="linux", low_cpu=True)
+    assert flag not in chromium_launch_args(headless=True, platform_name="linux")
+    assert flag not in chromium_launch_args(headless=False, platform_name="linux", low_cpu=True)
+    assert flag not in chromium_launch_args(headless=True, platform_name="darwin", low_cpu=True)
+
+
 async def test_crashed_page_keeps_cached_evidence_and_stops_the_plan(monkeypatch, tmp_path):
     browser = SimpleNamespace(page=None, input=SimpleNamespace(page_crashed=True))
     game = SimpleNamespace(

@@ -7,13 +7,24 @@ from copy import deepcopy
 from pathlib import Path
 from threading import Lock
 
+from cloud_nte.core.resources import available_cpus
+
 
 def _ocr_threads(profile: str, cpu_count: int | None = None) -> int:
-    if cpu_count is None:
-        cpu_count = os.cpu_count() or 2
+    # Keep the low-power profile single-threaded even on a four-core NAS.
+    # The video decoder, browser and OpenCV share that same CPU budget.
     if profile == "low_cpu":
-        return 2 if cpu_count >= 4 else 1
-    return min(4, max(2, cpu_count - 1))
+        return 1
+    if cpu_count is None:
+        cpu_count = max(1, int(available_cpus(os.cpu_count() or 2)))
+    return min(4, cpu_count, max(2, cpu_count - 1))
+
+
+def configure_vision_worker(profile):
+    """Limit OpenCV once in the isolated game worker, before starting OCR."""
+    import cv2
+
+    cv2.setNumThreads(1 if profile == "low_cpu" else min(2, _ocr_threads(profile)))
 
 
 def release_unused_working_memory():

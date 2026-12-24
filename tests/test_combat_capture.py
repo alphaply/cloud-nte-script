@@ -15,6 +15,76 @@ from cloud_nte.runtime.browser import BrowserSession
 
 
 @pytest.mark.browser
+async def test_software_video_readback_reuses_pixels_and_falls_back_on_copy_failure(tmp_path):
+    from cloud_nte.runtime.browser import SOFTWARE_VIDEO_INIT
+    from cloud_nte.runtime.preview import _capture_preview_bytes
+
+    chrome = Settings().chrome_path
+    if not chrome.exists():
+        pytest.skip("Chrome runtime not prepared")
+    async with BrowserSession(chrome, tmp_path / "profile", fast_game_capture=True) as browser:
+        page = browser.page
+        await page.set_content('<div id="gameVideo"><video muted autoplay playsinline></video></div>')
+        await page.evaluate(SOFTWARE_VIDEO_INIT)
+        await page.evaluate("""async () => {
+            const c=document.createElement('canvas'), ctx=c.getContext('2d');
+            c.width=640; c.height=360;
+            const v=document.querySelector('video');
+            v.srcObject=c.captureStream(30);
+            const probe=document.createElement('canvas').getContext('2d', {willReadFrequently:true});
+            window.paint=(color, channel)=>new Promise((resolve, reject)=>{
+                const fill=()=>{ctx.fillStyle=color; ctx.fillRect(0,0,c.width,c.height);};
+                const repeat=setInterval(fill, 40);
+                const check=()=>{
+                    probe.drawImage(v,0,0,1,1);
+                    if (probe.getImageData(0,0,1,1).data[channel] > 240) {
+                        clearTimeout(timeout); clearInterval(repeat); resolve();
+                    } else callback=v.requestVideoFrameCallback(check);
+                };
+                let callback=v.requestVideoFrameCallback(check);
+                const timeout=setTimeout(()=>{
+                    clearInterval(repeat); v.cancelVideoFrameCallback(callback);
+                    reject(new Error('Video did not present '+color));
+                },5000);
+                fill();
+            });
+            await Promise.all([v.play(), paint('#ff0000',0)]);
+        }""")
+
+        def pixel(data, shape):
+            image = cv2.imdecode(np.frombuffer(data, np.uint8), cv2.IMREAD_COLOR)
+            assert image.shape[:2] == shape
+            return image[10, 10]
+
+        full = await browser.frames.capture(game_only=True)
+        assert pixel(full, (360, 640))[2] > 240
+        await page.evaluate("window.first = window.__cloudNteFrameCapture.readback.pixels; undefined")
+        await page.evaluate("paint('#00ff00',1)")
+        full = await browser.frames.capture(game_only=True)
+        assert pixel(full, (360, 640))[1] > 240
+        assert await page.evaluate("window.first === window.__cloudNteFrameCapture.readback.pixels")
+        preview = await _capture_preview_bytes(browser, width=320, height=180, quality=70)
+        assert pixel(preview, (180, 320))[1] > 240
+        source = VideoTileSource(SimpleNamespace(browser=browser, ctx=SimpleNamespace(log=Mock())))
+        try:
+            tiles = await source.capture()
+            assert tiles.source == "video_tiles" and tiles.tile("health")[5, 5, 1] > 240
+        finally:
+            await source.close()
+        await page.evaluate("""() => {
+            const close = VideoFrame.prototype.close;
+            window.closedFrames = 0;
+            VideoFrame.prototype.close = function() { window.closedFrames++; close.call(this); };
+            VideoFrame.prototype.copyTo = () => Promise.reject(new Error('unsupported format'));
+        }""")
+        await page.evaluate("paint('#0000ff',2)")
+        full = await browser.frames.capture(game_only=True)
+        assert pixel(full, (360, 640))[0] > 240
+        assert browser.frames.last_capture_source == "video_canvas"
+        assert await page.evaluate("window.closedFrames") == 1
+
+
+@pytest.mark.browser
 async def test_decoded_video_tiles_are_fresh_small_and_stop_the_callback(tmp_path):
     chrome = Settings().chrome_path
     if not chrome.exists():

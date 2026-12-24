@@ -14,6 +14,10 @@ services:
     volumes:
       - cloud-nte-data:/data
     shm_size: 2gb
+    # 低配 NAS 单账号限额示例。先设 CLOUD_NTE_OCR_PROFILE=low_cpu，按宿主可用内存调整。
+    # cpus: 2
+    # mem_limit: 3g
+    # memswap_limit: 3g
     # Intel N100 / AMD 核显 NAS：取消注释 devices 两行，可读写设备时自动尝试 VA-API 硬解
     # devices:
     #   - "/dev/dri:/dev/dri"
@@ -27,7 +31,7 @@ services:
       CLOUD_NTE_AUTH_PASSWORD: ""       # 可直接填写管理口令，8–256 个字符
       CLOUD_NTE_AUTH_TOKEN: ""          # 可直接填写管理令牌，支持 WebUI 登录和 API Bearer
       CLOUD_NTE_COOKIE_SECURE: "false"  # 通过 HTTPS 反代访问时改为 "true"
-      CLOUD_NTE_OCR_PROFILE: ${CLOUD_NTE_OCR_PROFILE:-balanced} # N100 可设 low_cpu：4 核用 2 线程，窄条不放大
+      CLOUD_NTE_OCR_PROFILE: ${CLOUD_NTE_OCR_PROFILE:-balanced} # N100 可设 low_cpu，固定单线程 OCR
       CLOUD_NTE_TITLE_TIMEOUT_SECONDS: "120"
       CLOUD_NTE_WORLD_LOAD_TIMEOUT_SECONDS: "180" # 从首次点击「进入游戏」起计时
     logging:

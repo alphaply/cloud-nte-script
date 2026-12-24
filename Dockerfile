@@ -41,6 +41,9 @@ COPY --from=web /web/dist ./frontend/dist
 COPY --from=playwright-node /usr/local/bin/node /opt/playwright/bin/node
 COPY --chmod=755 packaging/docker/playwright-node.sh /opt/playwright/bin/driver-node
 ENV PLAYWRIGHT_NODEJS_PATH=/opt/playwright/bin/driver-node
+# Bound glibc's per-thread free lists and avoid a second BLAS worker pool
+# beside Chromium, OpenCV and ONNX Runtime on small hosts.
+ENV MALLOC_ARENA_MAX=2 OPENBLAS_NUM_THREADS=1
 RUN .venv/bin/playwright --version
 ARG BUILD_SHA=development
 ARG APP_VERSION=0.1.5.8

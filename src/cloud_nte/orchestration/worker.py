@@ -8,6 +8,7 @@ from pathlib import Path
 
 import psutil
 
+from cloud_nte.core.resources import cgroup_memory
 from cloud_nte.core.schemas import ControlInput
 from cloud_nte.orchestration.tasks import TASKS, TaskContext
 from cloud_nte.runtime.browser import (
@@ -19,6 +20,7 @@ from cloud_nte.runtime.browser import (
     game_session_failure,
 )
 from cloud_nte.runtime.preview import preview_capture_interval
+from cloud_nte.runtime.vision import configure_vision_worker
 
 
 def worker_main(spec: dict, events, commands, cancel):
@@ -60,9 +62,13 @@ def worker_main(spec: dict, events, commands, cancel):
     async def execute():
         nonlocal artifact, balance_update, collecting_balance, recording
         params = TASKS[spec["task_id"]]["params"].model_validate(spec["params"])
+        profile = spec.get("vision_settings", {}).get("ocr_profile", "balanced")
+        if spec.get("task_id") not in ("login", "manual_play", "cloud_balance", "cloud_management"):
+            configure_vision_worker(profile)
         async with BrowserSession(
             Path(spec["chrome"]), Path(spec["profile"]), spec["headless"],
             fast_game_capture=spec["headless"],
+            low_cpu=profile == "low_cpu",
         ) as browser:
 
             from cloud_nte.game.modules.heist.handoff import HeistHandoff
@@ -81,9 +87,7 @@ def worker_main(spec: dict, events, commands, cancel):
 
             handoff = HeistHandoff(emit)
             manual = {"ready": False, "seen": 0.}
-            frame_interval = preview_capture_interval(
-                spec.get("vision_settings", {}).get("ocr_profile") == "low_cpu"
-            )
+            frame_interval = preview_capture_interval(profile == "low_cpu")
 
             async def monitor():
                 last_frame, last_metric = 0.0, 0.0
@@ -174,12 +178,19 @@ def worker_main(spec: dict, events, commands, cancel):
                         sampled_processes = {
                             pid: item for pid, item in sampled_processes.items() if pid in alive
                         }
+                        used, limit = cgroup_memory()
+                        group = {}
+                        if used is not None:
+                            group["cgroup_memory_mb"] = round(used / 1024**2, 1)
+                        if limit is not None:
+                            group["cgroup_limit_mb"] = round(limit / 1024**2, 1)
                         emit(
                             {
                                 "type": "metric",
                                 "details": {
                                     "tree_cpu_percent": round(cpu, 1),
                                     "tree_rss_mb": round(rss / 1024**2, 1),
+                                    **group,
                                     "screenshot_ms": round(browser.frames.last_latency_ms, 1),
                                     "capture_source": getattr(browser.frames, "last_capture_source", "screenshot"),
                                     "game_capture_retries": getattr(browser.frames, "game_capture_retries", 0),

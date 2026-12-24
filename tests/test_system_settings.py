@@ -30,7 +30,7 @@ def test_capacity_respects_cgroup_limits(monkeypatch):
     from cloud_nte.web import system_settings as system
 
     monkeypatch.setattr(system.psutil, "cpu_count", lambda: 32)
-    monkeypatch.setattr(system.os, "sched_getaffinity", lambda _: set(range(32)), raising=False)
+    monkeypatch.setattr("os.sched_getaffinity", lambda _: set(range(32)), raising=False)
     monkeypatch.setattr(system.psutil, "virtual_memory", lambda: SimpleNamespace(total=64*1024**3, available=40*1024**3))
     values = {"/sys/fs/cgroup/cpu.max": "800000 100000", "/sys/fs/cgroup/memory.max": str(10*1024**3),
               "/sys/fs/cgroup/memory.current": str(1024**3)}
@@ -40,9 +40,19 @@ def test_capacity_respects_cgroup_limits(monkeypatch):
     assert result["memory_total_gib"] == 10
     assert result["recommended"] == 2
     # CPU affinity is an independent, stricter limit on shared CI/container hosts.
-    monkeypatch.setattr(system.os, "sched_getaffinity", lambda _: {0, 1})
+    monkeypatch.setattr("os.sched_getaffinity", lambda _: {0, 1})
     assert system.resources()["recommended"] == 1
 
+
+def test_cgroup_resident_usage_is_distinct_from_tree_rss():
+    from cloud_nte.core.resources import cgroup_memory
+
+    assert cgroup_memory(lambda _: "") == (None, None)
+    values = {"/sys/fs/cgroup/memory.current": "12345", "/sys/fs/cgroup/memory.max": "max"}
+    assert cgroup_memory(values.get) == (12345, None)
+    legacy = {"/sys/fs/cgroup/memory/memory.usage_in_bytes": "200",
+              "/sys/fs/cgroup/memory/memory.limit_in_bytes": str(2**63 - 4096)}
+    assert cgroup_memory(lambda name: legacy.get(name, "")) == (200, None)
 
 
 def test_vision_llm_settings_roundtrip_and_clear_key(client):

@@ -37,6 +37,7 @@ from cloud_nte.runtime.browser import (
     ensure_png_bytes,
     game_session_failure,
 )
+from cloud_nte.runtime.vision import release_unused_working_memory
 
 
 class RoutineParams(StrictModel):
@@ -229,6 +230,22 @@ async def execute_steps(game, config, steps, *, modules=None, step_offset=0):
     }
     outcomes = []
     game.step_results = outcomes
+
+    def skip_remaining(index, message, code, **details):
+        for n in range(index + 1, len(steps)):
+            pending = steps[n]
+            skipped = {
+                "step": pending, "name": MODULE_LABELS.get(pending, pending),
+                "module_id": modules[n].id if modules is not None else pending,
+                "index": step_offset + n + 1, "total": step_offset + len(steps),
+                "status": "skipped", "verified": False, "elapsed_seconds": 0,
+                "code": code, "message": message,
+                "details": {"blocked_by": steps[index], **details},
+            }
+            outcomes.append(skipped)
+            game.ctx.emit({"type": "step_result", "message": message,
+                           "details": skipped, "level": "warning"})
+
     for index, step in enumerate(steps):
         module = modules[index] if modules is not None else None
         if module:
@@ -349,7 +366,10 @@ async def execute_steps(game, config, steps, *, modules=None, step_offset=0):
             # The heist receipt remains valid. Later modules need the original party.
             return {"status": "partial", "steps": outcomes, "message": "粉爪已结束，原队伍恢复待确认，后续模块未开始"}
         if result["status"] == "failed" and not config.continue_on_step_failure:
+            skip_remaining(index, f"{name}失败，按设置停止后续模块，本项未开始", "previous_step_failed")
             break
+        if index + 1 < len(steps):
+            release_unused_working_memory()
         if result["status"] == "failed" and index + 1 < len(steps):
             game.ctx.emit(
                 {
@@ -399,26 +419,8 @@ async def execute_steps(game, config, steps, *, modules=None, step_offset=0):
                 )
                 # Preserve the causal failure instead of calling every remaining
                 # module on the same obstructed screen and reporting false bugs.
-                for pending_index, pending in enumerate(steps[index + 1 :], index + 1):
-                    skipped = {
-                        "step": pending,
-                        "name": MODULE_LABELS.get(pending, pending),
-                        "module_id": modules[pending_index].id if modules is not None else pending,
-                        "status": "skipped",
-                        "verified": False,
-                        "code": "previous_screen_unrecovered",
-                        "message": f"{name}后未能恢复主界面，本项未开始",
-                        "details": {"blocked_by": step, "recovery_error": recovery_error.code},
-                    }
-                    outcomes.append(skipped)
-                    game.ctx.emit(
-                        {
-                            "type": "step_result",
-                            "message": skipped["message"],
-                            "details": skipped,
-                            "level": "warning",
-                        }
-                    )
+                skip_remaining(index, f"{name}后未能恢复主界面，本项未开始",
+                               "previous_screen_unrecovered", recovery_error=recovery_error.code)
                 break
             game.ctx.emit(
                 {

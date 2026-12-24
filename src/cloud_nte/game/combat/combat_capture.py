@@ -33,7 +33,7 @@ TILES = {
 }
 ATLAS_SIZE = (870, 248)
 
-CAPTURE = """({tiles,width,height,jpeg,captureKey}) => {
+CAPTURE = """async ({tiles,width,height,jpeg,captureKey}) => {
  const video=document.querySelector('#gameVideo video');
  if (!video || video.readyState<2 || !video.videoWidth) return {error:'no_video'};
  let state=window[captureKey];
@@ -57,14 +57,16 @@ CAPTURE = """({tiles,width,height,jpeg,captureKey}) => {
  }
  if(state.frame===state.lastRead) return {unchanged:true,ageMs:performance.now()-state.at};
  const start=performance.now();
- const frameAge=start-state.at;
+ // The callback may advance during an asynchronous software frame copy.
+ const {frame,mediaTime,at}=state;
  try{
+   const source=window.__cloudNteVideoSource ? await window.__cloudNteVideoSource(video,state) : video;
    for(const [x,y,w,h,dx,dy,dw=w,dh=h] of Object.values(tiles))
-     state.ctx.drawImage(video,x*video.videoWidth/1920,y*video.videoHeight/1080,
+     state.ctx.drawImage(source,x*video.videoWidth/1920,y*video.videoHeight/1080,
        w*video.videoWidth/1920,h*video.videoHeight/1080,dx,dy,dw,dh);
    const data=state.canvas.toDataURL(jpeg?'image/jpeg':'image/png',.90).split(',')[1];
-   state.lastRead=state.frame;
-   return {data,frame:state.frame,mediaTime:state.mediaTime,ageMs:frameAge,
+   state.lastRead=frame;
+   return {data,frame,mediaTime,ageMs:start-at,
       canvasMs:performance.now()-start,rvfc:!!video.requestVideoFrameCallback};
  }catch(error){return {error:'canvas_unavailable',reason:error.name};}
 } """

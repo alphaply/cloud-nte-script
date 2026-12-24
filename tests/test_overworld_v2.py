@@ -3776,6 +3776,31 @@ _TUTORIAL_INTRO = TextHit("角色教学·", .95, .346, .650, .1, .03)
 _INTRO_OK = TextHit("确定", .99, .833, .738, .04, .03)
 
 
+async def test_tutorial_retries_go_once_on_same_live_row_and_confirmed_tabs(monkeypatch):
+    rows = [TextHit("前往", .99, .837, y, .05, .03) for y in (.274, .395, .517, .640, .763)]
+    tabs = [TextHit(label, .99, x, .17, .08, .03) for label, x in (("角色教学", .52), ("基础教学", .8))]
+    game = _make_fake_game()
+    dialog = workflow._TutorialExit(go_position=(.838, .274))
+    monkeypatch.setattr(workflow, "read_party_vitality", lambda _: SimpleNamespace(active_slot=None, hp_fraction=None))
+    for captured, seq, stale, scene, header, taps in [
+        (1., 10, False, rows, tabs, 0),
+        (3., 22, False, rows, tabs, 0),
+        (6., 10, False, rows, tabs, 0),
+        (7., 33, True, rows, tabs, 0),
+        (8., 42, False, rows, tabs[:1], 0),
+        (9., 53, False, rows[1:], tabs, 0),
+        (10., 64, False, rows, tabs, 0),
+        (15., 75, False, rows, tabs, 1),
+        (24., 86, False, rows, tabs, 1),
+    ]:
+        game.frame.return_value = SimpleNamespace(pixels=None, captured_at=captured, video_frames=seq, stale=stale)
+        game.texts.side_effect = [scene, header]
+        assert await dialog.observe(game)
+        assert game.tap.await_count == taps
+    assert game.tap.await_args.args == (.837, .274)
+    game.press.assert_not_awaited()
+
+
 async def test_tutorial_retries_only_a_fresh_matching_intro_once():
     card = [_TUTORIAL_INTRO, _INTRO_OK]
     shifted = [TextHit("角色教学·其他", .98, .346, .65, .1, .03), _INTRO_OK]
@@ -3890,7 +3915,8 @@ async def test_tutorial_escape_only_after_single_character_hud(monkeypatch, load
     game.press.side_effect = lambda key, **kw: observed.append((key, game.texts.await_count))
     result = await workflow.stage_clear_wanted_via_tutorial(game)
     assert observed == [("F1", 0), ("Escape", loading_frames + 4)]
-    assert game.tap.await_args_list == [call(.50, .18, settle=.6), call(.68, .28, settle=1.5),
+    assert game.tap.await_args_list == [call(.50, .18, settle=.6),
+                                       call(.68, .28, hover_settle=.5, press_ms=220, settle=1.5),
                                        call(.58, .62, settle=.6)]
     assert result["wanted_cleared"] and result["hud_restored"]
     game.map_ready.assert_awaited_once()

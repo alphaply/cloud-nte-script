@@ -103,6 +103,7 @@ def chromium_launch_args(
     platform_name: str = sys.platform,
     shm_bytes: int | None = None,
     has_gpu: bool = True,
+    low_cpu: bool = False,
     window_args: list[str] | tuple[str, ...] = (),
 ) -> list[str]:
     args = [
@@ -120,6 +121,8 @@ def chromium_launch_args(
         if shm_bytes is not None and shm_bytes < LINUX_MIN_SHM_BYTES:
             args.append("--disable-dev-shm-usage")
         if headless:
+            if low_cpu:
+                args.append("--num-raster-threads=1")
             if has_gpu:
                 # Current Chromium uses AcceleratedVideo* for Linux VA-API decoding.
                 args.extend([
@@ -331,7 +334,42 @@ class InputController:
             await self.release()
 
 
-VIDEO_FRAME_CAPTURE = """viewport => {
+# In headless software rendering, even drawing a small video crop can fill
+# Chromium's pool of ~64 full-size shared images (about 500 MiB at 1080p).
+# Copy into one reusable buffer per consumer. Keep native drawing on GPU
+# hosts, unsupported formats, and any transient WebCodecs failure.
+SOFTWARE_VIDEO_INIT = """(() => {
+    if (typeof VideoFrame !== 'function' || !VideoFrame.prototype.copyTo) return;
+    window.__cloudNteVideoSource = async (video, state, fullFrame = false) => {
+        const width = video.videoWidth, height = video.videoHeight;
+        let frame;
+        try {
+            frame = new VideoFrame(video);
+            if (frame.visibleRect?.width !== width || frame.visibleRect.height !== height ||
+                frame.rotation || frame.flip) return video;
+            let buffer = state.readback;
+            if (!buffer || buffer.pixels.width !== width || buffer.pixels.height !== height ||
+                buffer.canvas.width !== width || buffer.canvas.height !== height) {
+                const canvas = fullFrame ? state.canvas : document.createElement('canvas');
+                if (!fullFrame) { canvas.width = width; canvas.height = height; }
+                buffer = state.readback = {
+                    canvas, pixels: new ImageData(width, height),
+                    ctx: fullFrame ? state.ctx : canvas.getContext('2d', {willReadFrequently: true}),
+                };
+            }
+            await frame.copyTo(buffer.pixels.data, {format: 'RGBA'});
+            buffer.ctx.putImageData(buffer.pixels, 0, 0);
+            return buffer.canvas;
+        } catch {
+            return video;
+        } finally {
+            frame?.close();
+        }
+    };
+})()"""
+
+
+VIDEO_FRAME_CAPTURE = """async viewport => {
     const video = document.querySelector('#gameVideo video, #gameVideo canvas');
     if (!(video instanceof HTMLVideoElement) || video.readyState < 2 ||
         !video.videoWidth || !video.videoHeight) return null;
@@ -353,9 +391,10 @@ VIDEO_FRAME_CAPTURE = """viewport => {
         state.canvas.height = height;
     }
     try {
-        state.ctx.drawImage(video, 0, 0, width, height);
         const quality = video.getVideoPlaybackQuality?.();
         const frames = quality ? quality.totalVideoFrames - quality.droppedVideoFrames : null;
+        const source = window.__cloudNteVideoSource ? await window.__cloudNteVideoSource(video, state, true) : video;
+        if (source !== state.canvas) state.ctx.drawImage(source, 0, 0, width, height);
         const url = state.canvas.toDataURL('image/jpeg', 0.92);
         const comma = url.indexOf(',');
         if (comma < 0) return null;
@@ -574,10 +613,11 @@ class FrameSource:
 class BrowserSession:
     def __init__(
         self, chrome: Path, profile: Path, headless: bool = True, viewport: dict | None = None,
-        *, fast_game_capture: bool = False,
+        *, fast_game_capture: bool = False, low_cpu: bool = False,
     ):
         self.chrome, self.profile, self.headless = chrome, profile, headless
         self.fast_game_capture = fast_game_capture
+        self.low_cpu = low_cpu
         self.work_area = desktop_work_area() if not headless else None
         self.viewport = viewport or (
             VIEWPORT.copy() if headless else headed_viewport(self.work_area)
@@ -613,6 +653,7 @@ class BrowserSession:
                 headless=self.headless,
                 shm_bytes=self.shm_bytes,
                 has_gpu=self.has_gpu,
+                low_cpu=self.low_cpu,
                 window_args=window_args,
             )
             self.context = await self.playwright.chromium.launch_persistent_context(
@@ -633,6 +674,8 @@ class BrowserSession:
             from cloud_nte.game.combat.audio_dodge import OUTPUT_INIT, RTC_INIT
             await self.context.add_init_script(RTC_INIT)
             await self.context.add_init_script(OUTPUT_INIT)
+            if self.headless and self.fast_game_capture and not self.has_gpu:
+                await self.context.add_init_script(SOFTWARE_VIDEO_INIT)
             # Cloud SDK pointer lock integrates relative cursor offsets; Playwright
             # absolute clicks then miss UI controls. Keep the game surface unlocked
             # and send camera deltas explicitly through InputController.move_relative.

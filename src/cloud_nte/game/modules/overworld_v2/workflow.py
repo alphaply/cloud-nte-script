@@ -2379,6 +2379,32 @@ class _TutorialExit:
     solo_hud_captured_at: float | None = None
     requested: bool = False
     confirmed: bool = False
+    go_position: tuple[float, float] | None = None
+    list_frame: tuple[float, int] | None = None
+
+    async def recheck_list(self, game, frame, hits):
+        # The cloud cursor can highlight 前往 without entering the trial.
+        # Require the same row on two separate video frames, never retry a
+        # transition, an intro card, the exit confirmation or a stale frame.
+        captured = getattr(frame, "captured_at", None)
+        video = getattr(frame, "video_frames", None)
+        if self.go_position is None or self.intro_seen or captured is None or video is None:
+            return False
+        rows = [h for h in hits if h.score >= .90 and normalized_text(h.text) == "前往"
+                and .76 <= h.x <= .89 and .23 <= h.y <= .90]
+        match = [h for h in rows if math.dist((h.x, h.y), self.go_position) < .012]
+        if len(match) != 1 or len(rows) < 3 or max(h.y for h in rows) - min(h.y for h in rows) < .20:
+            self.list_frame = None
+            return False
+        if self.list_frame is None:
+            self.list_frame = captured, video
+        elif captured - self.list_frame[0] >= 4. and video > self.list_frame[1]:
+            tabs = await game.texts(F1_TUTORIAL_TAB_ROI, fresh=False)
+            if {"角色教学", "基础教学"} <= {normalized_text(h.text) for h in tabs if h.score >= .90}:
+                self.go_position = None
+                await _log(game, "新画面仍为同一角色教学列表，补点一次原行「前往」")
+                await game.tap(match[0].x, match[0].y, hover_settle=.5, press_ms=220, settle=1.5)
+        return True
 
     def timeout_reason(self):
         if self.requested:
@@ -2443,6 +2469,9 @@ class _TutorialExit:
                     await _log(game, "已识别角色教学说明卡，点击右下角「确定」")
                 await game.tap(buttons[0].x, buttons[0].y, settle=.6)
                 return True
+            if await self.recheck_list(game, frame, hits):
+                self.solo_hud_frames = 0
+                return True
             # Slot 1 also lights up on the guide list. Only the loaded trial has live, solo HP.
             party = read_party_vitality(frame.pixels)
             solo_hud = (
@@ -2452,6 +2481,7 @@ class _TutorialExit:
                 and (party.hp_fraction or 0) > 0
             )
             if solo_hud:
+                self.go_position = None
                 video_frame = getattr(frame, "video_frames", None)
                 captured_at = getattr(frame, "captured_at", None)
                 if self.solo_hud_frames:
@@ -2511,12 +2541,11 @@ async def stage_clear_wanted_via_tutorial(game, *, from_driver=False, from_wante
     if go_button is None:
         list_hits = await game.texts(F1_TUTORIAL_LIST_ROI, fresh=True)
         go_button = detect_tutorial_screen(list_hits)["go_button"]
-    if go_button is not None:
-        await game.tap(go_button.x, go_button.y, settle=1.5)
-    else:
-        await game.click_text("前往", F1_TUTORIAL_LIST_ROI, timeout=8, settle=1.5)
+    if go_button is None:
+        go_button = await game.wait_text("前往", F1_TUTORIAL_LIST_ROI, timeout=8)
+    await game.tap(go_button.x, go_button.y, hover_settle=.5, press_ms=220, settle=1.5)
 
-    dialog = _TutorialExit()
+    dialog = _TutorialExit(go_position=(go_button.x, go_button.y))
     try:
         await game.wait_map(timeout=90, exit_dialog=dialog)
     except TaskError as error:

@@ -521,9 +521,13 @@ def yolo_vehicle_model_available() -> bool:
     try:
         import onnxruntime as ort
 
+        from cloud_nte.runtime.vision import _ocr_threads
+
         opts = ort.SessionOptions()
-        opts.intra_op_num_threads = 2
+        opts.intra_op_num_threads = _ocr_threads("low_cpu")
         opts.inter_op_num_threads = 1
+        opts.enable_cpu_mem_arena = False
+        opts.add_session_config_entry("session.intra_op.allow_spinning", "0")
         _YOLO_SESSION = ort.InferenceSession(
             str(model_path), sess_options=opts, providers=["CPUExecutionProvider"]
         )
@@ -793,17 +797,28 @@ def stopped_police_meter(pixels):
         # to .67 while the three zeros still score .92, .94 and .88.
         mean_required = .90 if score >= .65 and min(digit_scores) >= .86 else .92
         if score < .60 or min(digit_scores) < .84 or (score < .70 and sum(digit_scores) < 3 * mean_required):
-            # Both the plate and the ridge flowers can obscure the upper digits
-            # and unit label. Still require N and each of the three zero bases.
+            # The plate can show through the digits even at a complete stop
+            # in first gear against an obstacle. In gear, require all three
+            # unlit zeroes, clearer bases and the narrow white 1 on cyan.
             gear = cv2.cvtColor(pixels[950:998,837:890], cv2.COLOR_BGR2GRAY)
             ink = (gear > 223).astype(np.uint8) * 255
             neutral = _scene_template("police_neutral_gear.png")
+            base_threshold = .84
             if cv2.matchTemplate(ink, neutral, cv2.TM_CCOEFF_NORMED).max() < .88:
-                return False
+                if min(digit_scores) < .80 or (region[:, :97] >= 213).sum() >= 16:
+                    return False
+                components = cv2.connectedComponentsWithStats(ink)[2][1:]
+                if not any(16 <= gx <= 22 and 4 <= gy <= 10 and 11 <= w <= 17 and 30 <= h <= 36
+                           and 160 <= area <= 260 for gx, gy, w, h, area in components):
+                    return False
+                hsv = cv2.cvtColor(pixels[950:998,837:890], cv2.COLOR_BGR2HSV)
+                if cv2.countNonZero(cv2.inRange(hsv, (82, 110, 120), (108, 255, 255))) < 180:
+                    return False
+                base_threshold = .90
             for left in (5, 33, 61):
                 glyph = zero[22:40, left:left+25]
                 screen = region[y+22:y+40, x+left:x+left+25]
-                if cv2.matchTemplate(screen, glyph, cv2.TM_CCOEFF_NORMED)[0, 0] < .84:
+                if cv2.matchTemplate(screen, glyph, cv2.TM_CCOEFF_NORMED)[0, 0] < base_threshold:
                     return False
     return not positive_police_speed(pixels)
 
@@ -1950,6 +1965,16 @@ def police_driver_hud(hits: Sequence[TextHit]) -> bool:
     return "下车" in labels and any(
         control in labels for control in ("倒车", "刹车", "手刹", "切换视角", "鸣笛", "警笛", "加速", "智能驾驶")
     )
+
+
+def camp_driver_controls(hits: Sequence[TextHit]) -> bool:
+    """Recheck an existing driver after HUD loss without weakening the boarding check."""
+    if police_driver_hud(hits):
+        return True
+    # A grass background can hide 下车 while both braking hotkeys remain legible.
+    controls = {normalized_text(hit.text).lower() for hit in hits if hit.score >= .90
+                and hit.x >= .87 and .52 <= hit.y <= .70}
+    return {"切换视角", "刹车space", "手刹lshift"} <= controls
 
 
 def read_party_vitality(pixels: np.ndarray) -> PartyVitality:

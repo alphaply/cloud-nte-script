@@ -133,7 +133,7 @@ class Controller:
         self.metrics.update(details)
         if run_id in self.workers:
             self.workers[run_id].setdefault("metrics", {}).update(details)
-        for key in ("tree_cpu_percent", "tree_rss_mb", "screenshot_ms", "ocr_ms"):
+        for key in ("tree_cpu_percent", "tree_rss_mb", "cgroup_memory_mb", "screenshot_ms", "ocr_ms"):
             value = details.get(key)
             if type(value) not in (int, float) or not math.isfinite(value):
                 continue

@@ -27,7 +27,9 @@ async def test_three_gifts_only_rescan_on_invalid_selection(monkeypatch, case):
     for action in ("open_gifts", "select_character", "reset_inventory"):
         monkeypatch.setattr(gifts, action, AsyncMock())
     monkeypatch.setattr(gifts, "affection_level", AsyncMock(return_value=6))
-    monkeypatch.setattr(gifts, "selection_visible", Mock(side_effect=[case != "lost", True]))
+    game.current = object()
+    reuse = iter([case != "lost", True])
+    monkeypatch.setattr(gifts, "selection_visible", lambda frame, slot: frame is game.current or next(reuse))
     monkeypatch.setattr(gifts, "current_character", AsyncMock(return_value="早雾"))
     batch = AsyncMock(return_value=None)
     monkeypatch.setattr(gift_batch, "try_batch", batch)
@@ -48,7 +50,8 @@ async def test_three_gifts_only_rescan_on_invalid_selection(monkeypatch, case):
     inventory = AsyncMock()
     monkeypatch.setattr(gifts, "inventory_quantity", inventory)
     after = [1, 1, 2, 3] if case == "rare" else [1, 2, 3]
-    monkeypatch.setattr(gifts, "selected_counters", AsyncMock(side_effect=map(counters, after)))
+    readings = [counters(n) for pair in zip([0, *after[:-1]], after) for n in pair]
+    monkeypatch.setattr(gifts, "selected_counters", AsyncMock(side_effect=readings))
     monkeypatch.setattr(
         gifts, "decline_rare_gift", AsyncMock(side_effect=[False, case == "rare", False, False])
     )
@@ -149,17 +152,17 @@ async def test_max_affection_never_selects_or_sends_a_gift(monkeypatch):
 async def test_send_requires_both_counter_debits_and_is_never_retried(
     monkeypatch, daily, character, confirmed
 ):
+    before = {"special": False, "daily": 5, "character": 3}
     monkeypatch.setattr(
         gifts,
         "selected_counters",
-        AsyncMock(return_value={"special": False, "daily": daily, "character": character}),
+        AsyncMock(side_effect=[before, {"special": False, "daily": daily, "character": character}]),
     )
     monkeypatch.setattr(gifts, "current_character", AsyncMock(return_value="A"))
     monkeypatch.setattr(gifts, "time", SimpleNamespace(monotonic=iter([0, 0, 20]).__next__))
     monkeypatch.setattr(gifts, "asyncio", SimpleNamespace(sleep=AsyncMock()))
     game = SimpleNamespace(tap=AsyncMock(), wait_text=AsyncMock(), find=AsyncMock(return_value=None))
     target = GiftTarget(character="A", gift="B")
-    before = {"special": False, "daily": 5, "character": 3}
     if confirmed:
         receipt = await gifts.give_once(game, target, before)
         assert receipt["verified"] and receipt["daily_after"] == 4
@@ -452,3 +455,69 @@ async def test_gift_unchanged_preserves_screenshot_without_replaying(monkeypatch
     assert exc.value.details["unchanged"] and exc.value.details["debit_screenshot"] == "debit.png"
     game.tap.assert_awaited_once()
     assert game.tap.await_args.kwargs["press_ms"] >= 140
+
+
+async def test_gift_stale_or_changed_selection_blocks_send(monkeypatch):
+    before = {"special": False, "daily": 7, "character": 3}
+    game = SimpleNamespace(
+        current=SimpleNamespace(stale=True), wait_text=AsyncMock(), tap=AsyncMock(),
+        texts=AsyncMock(side_effect=[
+            [], [], [], [SimpleNamespace(text="今日还能赠送6次礼物", score=.98)],
+            [SimpleNamespace(text="赠送3/3", score=.98)],
+        ]),
+    )
+    monkeypatch.setattr(gifts, "asyncio", SimpleNamespace(sleep=AsyncMock()))
+    for stale, code in [(True, "gift_count_unreadable"), (False, "gift_count_changed")]:
+        game.current.stale = stale
+        with pytest.raises(TaskError) as exc:
+            await gifts.give_once(game, GiftTarget(character="浔"), before)
+        assert exc.value.code == code
+    game.tap.assert_not_awaited()
+
+
+async def test_gift_waits_for_selected_slot_without_clicking_a_different_one(monkeypatch):
+    before = {"special": False, "daily": 7, "character": 3}
+    game = SimpleNamespace(current=object(), wait_text=AsyncMock(), tap=AsyncMock())
+    monkeypatch.setattr(gifts, "selected_counters", AsyncMock(return_value=before))
+    monkeypatch.setattr(gifts, "asyncio", SimpleNamespace(sleep=AsyncMock()))
+    marker = Mock(return_value=False)
+    monkeypatch.setattr(gifts, "selection_visible", marker)
+    with pytest.raises(TaskError) as exc:
+        await gifts.give_once(game, GiftTarget(character="浔"), before, slot=2)
+    assert exc.value.code == "gift_selection_unconfirmed"
+    assert marker.call_count == 3
+    marker.assert_called_with(game.current, 2)
+    game.tap.assert_not_awaited()
+
+
+async def test_slow_gift_rechecks_late_popup_then_confirms_both_debits_without_resending(monkeypatch):
+    before = {"special": False, "daily": 7, "character": 3}
+    after = {"special": False, "daily": 6, "character": 2}
+    game = SimpleNamespace(
+        current=SimpleNamespace(stale=False), ctx=SimpleNamespace(ocr_profile="low_cpu"),
+        wait_text=AsyncMock(), tap=AsyncMock(), find=AsyncMock(return_value=None),
+    )
+    read = AsyncMock(side_effect=[before, before, {**after, "character": 3},
+                                  TaskError("gift_count_unreadable", "遮挡"), after])
+    monkeypatch.setattr(gifts, "selected_counters", read)
+    monkeypatch.setattr(gifts, "time", SimpleNamespace(monotonic=iter([0, 1, 7, 13, 20]).__next__))
+    monkeypatch.setattr(gifts, "asyncio", SimpleNamespace(sleep=AsyncMock()))
+    overlay = AsyncMock()
+    monkeypatch.setattr(gifts, "settle_gift_transition", overlay)
+    receipt = await gifts.give_once(game, GiftTarget(character="浔"), before)
+    assert receipt["daily_after"] == 6 and receipt["character_after"] == 2
+    assert read.await_count == 5 and overlay.await_count == 2
+    game.tap.assert_awaited_once()
+
+
+async def test_late_rare_gift_is_cancelled_only_with_unchanged_counters(monkeypatch):
+    before = {"special": False, "daily": 7, "character": 3}
+    game = SimpleNamespace(wait_text=AsyncMock(), tap=AsyncMock(), find=AsyncMock(return_value=None))
+    monkeypatch.setattr(gifts, "asyncio", SimpleNamespace(sleep=AsyncMock()))
+    monkeypatch.setattr(gifts, "selected_counters", AsyncMock(return_value=before))
+    prompt = AsyncMock(side_effect=[False, True])
+    monkeypatch.setattr(gifts, "decline_rare_gift", prompt)
+    with pytest.raises(TaskError) as exc:
+        await gifts.give_once(game, GiftTarget(character="浔"), before)
+    assert exc.value.code == "gift_rare_prompt" and prompt.await_count == 2
+    game.tap.assert_awaited_once()

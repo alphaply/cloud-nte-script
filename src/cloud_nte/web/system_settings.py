@@ -1,8 +1,6 @@
 """Persistent owner settings and conservative, container-aware capacity estimates."""
 
 import math
-import os
-from pathlib import Path
 from urllib.parse import urlparse
 
 import psutil
@@ -20,6 +18,8 @@ from cloud_nte.core.remote_catalog import (
     read_settings,
     sync_now,
 )
+from cloud_nte.core.resources import available_cpus, cgroup_memory
+from cloud_nte.core.resources import read_limit as _read
 from cloud_nte.core.schemas import StrictModel
 
 
@@ -98,34 +98,14 @@ def read_execution(db):
     return ExecutionSettings.model_validate(row.value if row else {})
 
 
-def _read(path):
-    try:
-        return Path(path).read_text().strip()
-    except OSError:
-        return ""
-
-
 def resources(worker_memory_mb=0):
     memory = psutil.virtual_memory()
-    cpus = psutil.cpu_count() or 1
-    try:
-        cpus = min(cpus, len(os.sched_getaffinity(0)))
-    except AttributeError:
-        pass
-    quota = _read("/sys/fs/cgroup/cpu.max").split()
-    if not quota:
-        quota = [_read("/sys/fs/cgroup/cpu/cpu.cfs_quota_us"),
-                 _read("/sys/fs/cgroup/cpu/cpu.cfs_period_us")]
-    if len(quota) == 2 and all(s.isdigit() for s in quota) and int(quota[1]) > 0:
-        cpus = min(cpus, int(quota[0]) / int(quota[1]))
+    cpus = available_cpus(psutil.cpu_count() or 1, _read)
     total, available = memory.total, memory.available
-    limit = _read("/sys/fs/cgroup/memory.max") or _read(
-        "/sys/fs/cgroup/memory/memory.limit_in_bytes")
-    used = _read("/sys/fs/cgroup/memory.current") or _read(
-        "/sys/fs/cgroup/memory/memory.usage_in_bytes")
-    if limit.isdigit() and used.isdigit():
-        total = min(total, int(limit))
-        available = min(available, max(0, int(limit) - int(used)))
+    used, limit = cgroup_memory(_read)
+    if used is not None and limit is not None:
+        total = min(total, limit)
+        available = min(available, max(0, limit - used))
     gib = 1024 ** 3
     budget = max(0, available + worker_memory_mb * 1024 ** 2 - 2 * gib)
     recommended = max(1, min(4, math.floor(cpus / 4), math.floor(budget / (3 * gib))))
