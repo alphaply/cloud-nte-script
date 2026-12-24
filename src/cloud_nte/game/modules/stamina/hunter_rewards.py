@@ -53,7 +53,7 @@ def marker_variants(width):
     return variants
 
 
-DROP_REGION = (.09, .15, .89, .82)
+DROP_REGION = (.09, .10, .89, .82)
 DROP_BANDS = ((.28, .72), (.09, .32), (.68, .89))
 
 
@@ -185,8 +185,8 @@ def drop_face_visible(frame, hit):
 
 
 def _drop_region(hit, horizontal, vertical):
-    return (max(.09, hit.x - horizontal), max(.15, hit.y - vertical),
-            min(.89, hit.x + horizontal), min(.82, hit.y + vertical))
+    return (max(DROP_REGION[0], hit.x - horizontal), max(DROP_REGION[1], hit.y - vertical),
+            min(DROP_REGION[2], hit.x + horizontal), min(DROP_REGION[3], hit.y + vertical))
 
 
 def _same_drop(hit, previous, *, horizontal=.025, vertical=.022):
@@ -204,7 +204,7 @@ def _relaxed_drop_candidates(frame):
     for peak, (left, right) in zip(peaks, DROP_BANDS):
         if not peak:
             continue
-        hit = _native_drop(frame, (left, .15, right, .82), .70, peak)
+        hit = _native_drop(frame, (left, DROP_REGION[1], right, DROP_REGION[3]), .70, peak)
         if hit and not any(_same_drop(hit, previous) for previous in candidates):
             candidates.append(hit)
     return candidates

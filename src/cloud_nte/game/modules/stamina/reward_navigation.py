@@ -47,8 +47,12 @@ def drop_pointer(frame, marker):
     left, top = max(0, x-radius), max(0, y-radius)
     crop = frame.pixels[top:y+radius+1, left:x+radius+1]
     white = cv2.inRange(crop, (175, 175, 175), (255, 255, 255))
+    white &= ((crop.max(axis=2) - crop.min(axis=2)) <= 32).astype(np.uint8) * 255
     for contour in cv2.findContours(white, cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_SIMPLE)[0]:
         if not 22 * scale**2 <= cv2.contourArea(contour) <= 85 * scale**2:
+            continue
+        _, _, w, h = cv2.boundingRect(contour)
+        if max(w, h) > 16 * scale:
             continue
         polygon = cv2.approxPolyDP(contour, .08 * cv2.arcLength(contour, True), True)
         if len(polygon) != 3:

@@ -463,6 +463,20 @@ async def test_centered_rear_pointer_still_turns_before_w(monkeypatch, tracked_b
     controls.key_up.assert_awaited_once_with("w")
 
 
+def test_drop_pointer_ignores_colored_or_elongated_background_triangles():
+    marker = TextHit("boss_treasure", .95, .5, .4, .01, .02)
+    # Bright pink elongated shard like 黑之书 floating decor must not trigger rear-turn oscillation.
+    pink = np.zeros((1080, 1920, 3), np.uint8)
+    cv2.fillPoly(pink, [np.array([[965, 444], [975, 444], [970, 464]])], (226, 188, 248))
+    assert nav.drop_pointer(SimpleNamespace(pixels=pink, width=1920, height=1080), marker) is None
+
+    # Compact neutral-white triangle beside the drop remains recognized.
+    white = np.zeros((1080, 1920, 3), np.uint8)
+    cv2.fillPoly(white, [np.array([[982, 427], [982, 437], [991, 432]])], (236, 236, 236))
+    pointer = nav.drop_pointer(SimpleNamespace(pixels=white, width=1920, height=1080), marker)
+    assert pointer is not None and pointer > 20
+
+
 async def test_near_reward_releases_forward_then_observes_after_each_short_step(monkeypatch):
     game, controls, locate = frame_sequence(
         monkeypatch, [.52, (.61, .64), (.62, .66), "prompt"],

@@ -69,7 +69,7 @@ def test_relaxed_search_scores_three_bands_once_and_verifies_native_positions(mo
     assert sizes.count(768) == len(hunter_rewards._coarse_faces(1920))
     assert all(size == 768 or size <= 80 for size in sizes)
     for hit, (left, right) in zip(candidates, hunter_rewards.DROP_BANDS):
-        native = hunter_rewards._native_drop(frame, (left, .15, right, .82), .70)
+        native = hunter_rewards._native_drop(frame, (left, hunter_rewards.DROP_REGION[1], right, hunter_rewards.DROP_REGION[3]), .70)
         assert hit.score == pytest.approx(native.score, abs=1e-5)
         assert (hit.x, hit.y) == (native.x, native.y)
     blur.assert_called_once()
@@ -156,7 +156,7 @@ async def test_unverified_high_edge_match_checks_other_bearings_before_turning(m
     decoy = TextHit("boss_treasure", .94, .12, .43, .01, .02)
     distant = TextHit("boss_treasure", .77, .564, .35, .01, .02)
 
-    def find_waypoint(frame, *, threshold, region=(.09, .15, .89, .82)):
+    def find_waypoint(frame, *, threshold, region=hunter_rewards.DROP_REGION):
         for hit in (decoy, distant):
             if region[0] <= hit.x < region[2] and hit.score >= threshold:
                 return hit
@@ -494,7 +494,7 @@ async def test_live_input_retains_local_roi_across_single_miss(monkeypatch):
         TextHit("boss_treasure", 0.94, 0.51, 0.41, 0.02, 0.02),  # expanded anchor ROI hit
     ]
 
-    def fake_waypoint(frame, *, threshold=0.90, region=(0.09, 0.15, 0.89, 0.82)):
+    def fake_waypoint(frame, *, threshold=0.90, region=hunter_rewards.DROP_REGION):
         regions.append((threshold, region))
         return hits.pop(0)
 
@@ -516,5 +516,17 @@ async def test_live_input_retains_local_roi_across_single_miss(monkeypatch):
     # Second miss frame still starts with expanded local ROI around retained anchor
     # before avoiding full-frame scan when the anchor recovers.
     assert len(regions) == 4
-    assert regions[3][1] != (0.09, 0.15, 0.89, 0.82)
+    assert regions[3][1] != hunter_rewards.DROP_REGION
     assert regions[3][1][2] - regions[3][1][0] == pytest.approx(0.36, abs=0.01)
+
+
+@pytest.mark.parametrize("width", [1920, 1280])
+def test_elevated_close_drop_above_point_15_remains_inside_drop_region(width):
+    # Close tall-boss drops (e.g. 黑之书 at 5m) sit around y=0.149 while still below the boss header.
+    crop = cv2.imread("tests/fixtures/hunter_drop_five_meters.png")
+    pixels = np.zeros((1080, 1920, 3), dtype=np.uint8)
+    pixels[109:209, 1190:1300] = crop
+    pixels = cv2.resize(pixels, (width, round(width * 9 / 16)))
+    frame = SimpleNamespace(pixels=pixels, width=width, height=pixels.shape[0])
+    marker = reward_waypoint(frame)
+    assert marker is not None and 0.14 < marker.y < 0.155
