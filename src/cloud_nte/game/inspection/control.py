@@ -105,6 +105,9 @@ class ControlArbiter:
             storage=self.storage,
             agent_paused=self.paused_agent is not None,
             approval_id=self.approval_id,
+            agent_tool_mode=getattr(self.agent_request or self.paused_agent, "tool_mode", None),
+            agent_visual_window=getattr(self.agent_request or self.paused_agent, "visual_window", None),
+            agent_allow_combat=getattr(self.agent_request or self.paused_agent, "allow_combat", None),
             agent_mode=getattr(self.agent_request or self.paused_agent, "mode", None),
             agent_max_steps=getattr(self.agent_request or self.paused_agent, "max_steps", None),
             agent_use_som=getattr(self.agent_request or self.paused_agent, "use_som", None),
@@ -465,10 +468,11 @@ class ControlArbiter:
                     **({"max_steps": event["max_steps"]} if "max_steps" in event else {}),
                     use_som=event.get("use_som", False),
                     compact_vision=event.get("compact_vision", False),
+                    **{key: event[key] for key in ("tool_mode", "visual_window", "allow_combat") if key in event},
                 )
             except ValueError:
                 raise ValueError(
-                    "请检查目标、看图方式、自主等级和步数（持续执行或 1 至 30 步）"
+                    "请检查目标、工具模式、视觉窗口（1 至 6 帧）、自主等级和步数（持续执行或 1 至 30 步）"
                 ) from None
         self.paused_agent = None
         self.agent_request = request

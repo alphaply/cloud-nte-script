@@ -17,6 +17,7 @@ it('双模型执行中保持两套档案可切换，标出建议和依据，规�
   const { session, render } = await panel()
   session.status.running = true
   session.status.agent!.running = true
+  session.status.agent_tool_mode = 'classic'
   session.status.planner = { id: 'two', model: 'group/deepseek', effort: 'high', busy: true, reason: '受阻改道', failed: false }
   session.messages = [{
     id: 1, timestamp: 1, role: 'assistant', kind: 'plan', text: '找楼梯', review: '受阻改道',
@@ -37,6 +38,7 @@ it('单模型只显示执行档案，运行中标出本步给模型的方向，�
   const { session, render } = await panel()
   const minimap = '角色三角 12点 · 任务圆点 5点半 · 圆点在镜头正后方'
   session.status.agent!.running = true
+  session.status.agent_tool_mode = 'classic'
   session.status.agent!.progress = { step: 2, phase: 'model', minimap }
   const html = await render()
   expect(html).not.toContain('规划模型档案')
@@ -146,4 +148,29 @@ it('接管期间禁用继续按钮，交还后显示原等级并等待手动继�
   const html = await render()
   expect(html).toContain('原等级（单步）')
   expect(html).toContain('<button>继续执行')
+})
+
+it('默认简洁模式显示视觉窗口和可选战斗辅助，隐藏已保存的规划档案', async () => {
+  const { session, render } = await panel()
+  session.status.planner = { id: 'two', model: 'test', effort: 'auto', busy: false, reason: '', failed: false }
+  const html = await render()
+  expect(html).toContain('简洁模式')
+  expect(html).toContain('经典技能模式')
+  expect(html).toContain('战斗辅助')
+  expect(html).toContain('aria-label="视觉窗口"')
+  expect(html).toMatch(/<option[^>]*value="4"[^>]*selected[^>]*>看 4 帧/)
+  expect(html).not.toContain('规划模型档案')
+  expect(html).not.toContain('双模型可能分别计费')
+  expect(html).not.toContain('视觉编号</option>')
+})
+
+it('在可折叠的工具回执中延迟加载脱敏画面', async () => {
+  const { session, render } = await panel()
+  session.messages = [{
+    id: 2, role: 'tool', kind: 'tool_result', timestamp: 2, text: '等待结束', tool_name: 'wait_ms',
+    thumbnail: '/9j/AA==', tool_result: { ok: true, summary: '等待结束', data: { unchanged: true }, mutated: false },
+  }]
+  const html = await render()
+  expect(html).toContain('画面变化小')
+  expect(html).toMatch(/<details class="receipt"[^>]*>.*<img[^>]+data:image\/jpeg;base64,\/9j\/AA==.*loading="lazy".*<\/details>/s)
 })

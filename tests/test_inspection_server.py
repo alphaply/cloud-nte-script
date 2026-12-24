@@ -208,8 +208,11 @@ async def test_agent_ws_private_profiles_chat_deltas_and_explicit_probe(tmp_path
                 assert key not in str(hello)
                 batch = await read(peer, "agent_messages")
                 assert [m["text"] for m in batch["messages"]] == ["私有目标"]
-                ctl.agent_session.append("assistant", "reply", "私有回复")
+                entry = ctl.agent_session.append("assistant", "reply", "私有回复")
+                ctl.agent_session.thumbnails[entry["id"]] = "/9j/AA=="
                 delta = await read(peer, "agent_messages")
+                assert delta["messages"][0]["thumbnail"] == "/9j/AA=="
+                assert "thumbnail" not in entry
                 assert [m["text"] for m in delta["messages"]] == ["私有回复"]
                 await watcher.send(json.dumps({"type": "status"}))
                 async with asyncio.timeout(2):
@@ -218,6 +221,7 @@ async def test_agent_ws_private_profiles_chat_deltas_and_explicit_probe(tmp_path
                         assert (
                             item["type"] != "agent_messages"
                             and "私有" not in str(item)
+                            and "/9j/" not in str(item)
                             and key not in str(item)
                         )
                         if item["type"] == "reply":

@@ -6,17 +6,23 @@ import {
 } from 'lucide-vue-next'
 import AgentProfiles from './AgentProfiles.vue'
 import AgentText from './AgentText.vue'
-import { idle, modes, notice, phases, request, sendGoal, session, toolLabels, type Mode } from './wsClient'
+import { idle, modes, notice, phases, request, sendGoal, session, toolLabels, type Mode, type ToolMode } from './wsClient'
 
 const mode = ref<Mode>('auto_play'), steps = ref(8), text = ref(''), note = ref('')
 const transcript = ref<HTMLElement>(), pending = ref(false)
 const vision = ref<'native'|'compact'|'som'>('native')
+const toolMode = ref<ToolMode>('concise'), visualWindow = ref(4), allowCombat = ref(false)
+watch(toolMode, value => { if (value === 'concise' && vision.value === 'som') vision.value = 'native' })
 const unlimited = ref<Record<Mode, boolean>>({ suggest: false, step: false, copilot: false, auto_play: true })
 const continuous = computed(() => unlimited.value[mode.value])
 const agent = computed(() => session.status.agent)
-const planner = computed(() => session.status.planner)
-const verdicts = { guide: '路线', reroute: '改道', stop: '建议停止', verified: '已核对' }
 const running = computed(() => !!agent.value?.running)
+const concise = computed(() => {
+  const selected = running.value ? session.status.agent_tool_mode ?? toolMode.value : toolMode.value
+  return selected === 'concise'
+})
+const planner = computed(() => concise.value ? undefined : session.status.planner)
+const verdicts = { guide: '路线', reroute: '改道', stop: '建议停止', verified: '已核对' }
 const paused = computed(() => session.status.agent_paused)
 const progress = computed(() => agent.value?.progress)
 const phaseTime = ref(0)
@@ -59,7 +65,7 @@ const canSend = computed(() => session.connected && agent.value && (running.valu
 const descriptions = {
   suggest: '只看画面并回答，不发送键鼠输入。',
   step: '每次操作前都先问你。',
-  copilot: '自动移动、转向和推进普通对白，其余操作先问你。',
+  copilot: '自动移动和转向，中风险操作先问你。',
   auto_play: '自动托管移动、对话和战斗。不弹审批，可能消耗游戏资源。',
 }
 watch(() => session.status.approval_id, () => { note.value = '' })
@@ -68,6 +74,9 @@ watch(() => session.status.agent_paused, paused => {
   if (!paused) return
   const s = session.status
   if (s.agent_mode) mode.value = s.agent_mode
+  toolMode.value = s.agent_tool_mode ?? 'concise'
+  visualWindow.value = s.agent_visual_window ?? 4
+  allowCombat.value = !!s.agent_allow_combat
   if (mode.value !== 'suggest') unlimited.value[mode.value] = s.agent_max_steps === null
   if (s.agent_max_steps) steps.value = s.agent_max_steps
   vision.value = s.agent_use_som ? 'som' : s.agent_compact_vision ? 'compact' : 'native'
@@ -88,7 +97,10 @@ async function send(resume = false) {
   const submitted = text.value
   try {
     const steer = running.value
-    await sendGoal(submitted, mode.value, continuous.value ? null : steps.value, resume, vision.value === 'som', vision.value === 'compact')
+    await sendGoal(submitted, mode.value, continuous.value ? null : steps.value, resume, vision.value === 'som', vision.value === 'compact', {
+      tool_mode: toolMode.value, visual_window: vision.value === 'som' ? 1 : visualWindow.value,
+      allow_combat: concise.value && allowCombat.value,
+    })
     if (steer && running.value && progress.value?.phase !== 'holding') notice('已收到，下一步将按补充要求观察')
     if (text.value === submitted) text.value = ''
   } catch (e) { notice(e) }
@@ -109,8 +121,19 @@ function stop() { request('agent_stop').catch(notice) }
 
 <template>
   <section class="agent-chat">
-    <AgentProfiles />
+    <AgentProfiles :single-model="concise" />
+    <div v-if="!running" class="row tool-mode">
+      <select class="flex" v-model="toolMode" aria-label="工具模式">
+        <option value="concise">简洁模式</option>
+        <option value="classic">经典技能模式</option>
+      </select>
+      <select v-if="vision !== 'som'" v-model.number="visualWindow" class="compact" aria-label="视觉窗口" title="含当前全图，历史帧缩至 640 像素宽">
+        <option v-for="n in 6" :key="n" :value="n">看 {{ n }} 帧</option>
+      </select>
+      <label v-if="concise" title="允许调用本地自动战斗技能"><input type="checkbox" v-model="allowCombat">战斗辅助</label>
+    </div>
     <div v-if="agent" class="model-warning">
+      <span v-if="running && session.status.agent_tool_mode">{{ concise ? '简洁' : '经典' }} · {{ session.status.agent_use_som ? '视觉编号' : (session.status.agent_visual_window ?? 4) + ' 帧' }}</span>
       <span class="ellipsis" :title="agent.model + ' · ' + agent.host">{{ agent.model }} · {{ agent.host }}</span>
       <small v-if="planner?.busy" class="planning"><LoaderCircle :size="12" class="spin"/>Planner · {{ planner.reason }}</small>
       <small v-else-if="planner?.failed && running" class="warning">Worker 独立执行</small>
@@ -160,6 +183,7 @@ function stop() { request('agent_stop').catch(notice) }
               <Check v-else-if="m.tool_result.ok" :size="14" class="live"/>
               <CircleAlert v-else class="warning" :size="14"/>
               <span class="flex">{{ toolLabels[m.tool_name || ''] || m.tool_name }}</span>
+              <small v-if="m.thumbnail" class="frame-label">{{ m.tool_result?.data.unchanged ? '画面变化小' : '查看画面' }}</small>
               <span v-if="m.tool_level === 'L2'" class="skill-tag">L2 本地技能</span>
               <small v-if="!m.tool_result">{{ progress ? phases[progress.phase] : '准备中' }}</small>
               <small v-else-if="m.duration_ms != null" title="从工具开始到返回，含等待">工具 {{ m.duration_ms >= 1000 ? (m.duration_ms / 1000).toFixed(1) + ' 秒' : m.duration_ms + ' ms' }}</small>
@@ -167,6 +191,8 @@ function stop() { request('agent_stop').catch(notice) }
             </span>
             <p v-if="m.text" :class="{warning: m.tool_result?.ok === false}">{{ m.text }}</p>
           </summary>
+          <img v-if="m.thumbnail" class="receipt-frame" :src="'data:image/jpeg;base64,' + m.thumbnail"
+            alt="动作后的脱敏游戏画面" loading="lazy" decoding="async" width="640" height="360">
           <small v-if="m.first_ms != null && m.model_ms != null" class="timings">
             首段 {{ (m.first_ms / 1000).toFixed(1) }} 秒 · 模型共 {{ (m.model_ms / 1000).toFixed(1) }} 秒
             <template v-if="m.reasoning_tokens != null"> · 推理 {{ m.reasoning_tokens }} token</template>
@@ -178,10 +204,11 @@ function stop() { request('agent_stop').catch(notice) }
               <small>{{ step.duration_ms }} ms</small>
             </li>
           </ol>
-          <template v-else>
+          <component v-else :is="m.thumbnail ? 'details' : 'div'" class="receipt-data">
+            <summary v-if="m.thumbnail">参数与回执数据</summary>
             <pre>{{ m.tool_name }} {{ JSON.stringify(m.tool_args, null, 2) }}</pre>
             <pre v-if="m.tool_result">{{ JSON.stringify(m.tool_result.data, null, 2) }}</pre>
-          </template>
+          </component>
         </details>
         <div v-else-if="m.kind !== 'tool_call'" class="bubble" :class="[m.role, m.kind]">
           <small v-if="m.role === 'assistant'">{{ planner ? 'Worker' : 'Agent' }} <span v-if="m.duration_ms"><template v-if="m.first_ms != null">首段 {{ (m.first_ms/1000).toFixed(1) }} 秒 · </template>模型 {{ (m.duration_ms/1000).toFixed(1) }} 秒</span></small>
@@ -221,10 +248,10 @@ function stop() { request('agent_stop').catch(notice) }
       <div class="row composer-actions">
         <template v-if="!running">
           <select v-model="vision" aria-label="看图方式" class="compact vision-toggle"
-            title="直接看图每步仅发送一张脱敏全图。省流模式将宽度缩至最多 1280 像素。视觉编号支持按需放大。">
+            title="当前画面使用脱敏原图或 720p。经典技能模式可切换视觉编号。">
             <option value="native">直接看图</option>
             <option value="compact">省流 720p</option>
-            <option value="som">视觉编号</option>
+            <option v-if="!concise" value="som">视觉编号</option>
           </select>
           <button v-if="mode !== 'suggest'" class="vision-toggle" title="持续执行取消每轮步数和五分钟时限，可随时停止或按 F8" aria-label="持续执行"
             :aria-pressed="continuous" @click="unlimited[mode] = !continuous">

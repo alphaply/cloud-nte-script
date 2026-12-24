@@ -67,6 +67,25 @@ describe('诊断台控制权', () => {
       expect(event).toEqual({ type: 'agent_chat', text: '探索', mode: 'auto_play', max_steps: null, use_som: false, compact_vision: true })
     } finally { cleanup() }
   })
+  it('新目标携带工具和发图设置，增量回执只保留最近十二张预览', async () => {
+    const { client, cleanup, ws } = await open('c')
+    try {
+      const settings = { tool_mode: 'concise' as const, visual_window: 6, allow_combat: true }
+      const result = client.sendGoal('探索', 'auto_play', 8, false, false, false, settings)
+      const event = JSON.parse(ws.send.mock.calls[0][0])
+      expect(event).toMatchObject(settings)
+      ws.receive({ type: 'reply', rid: event.rid, ok: true, result: true })
+      await result
+      for (let id = 1; id <= 15; id++) {
+        ws.receive({ type: 'agent_messages', messages: [{ id, thumbnail: '/9j/AA==' }] })
+      }
+      expect(client.session.messages.filter(m => m.thumbnail)).toHaveLength(12)
+      expect(client.session.messages[2].thumbnail).toBeUndefined()
+      expect(client.session.messages[3].thumbnail).toBe('/9j/AA==')
+      ws.receive({ type: 'agent_messages', messages: [{ id: 16, thumbnail: 'https://invalid' }] })
+      expect(client.session.messages.at(-1)?.thumbnail).toBeUndefined()
+    } finally { cleanup() }
+  })
   it('旁观页面即使调用控制方法也不发送操作', async () => {
     const { client, cleanup, ws } = await open('ro')
     try {

@@ -23,7 +23,8 @@ class Click(Parameters):
     x: Unit
     y: Unit
     button: Literal["left", "right", "middle"] = "left"
-    hold_ms: int = Field(default=60, ge=20, le=500)
+    hold_ms: int = Field(default=60, ge=20, le=1500)
+    count: int = Field(default=1, ge=1, le=2)
 
 
 class Scroll(Parameters):
@@ -38,6 +39,7 @@ class Drag(Parameters):
     start_y: Unit
     end_x: Unit
     end_y: Unit
+    steps: int = Field(default=16, ge=2, le=48)
 
     @model_validator(mode="after")
     def distance(self):
@@ -132,7 +134,7 @@ async def walk_to_point(ctx, args, preview):
 
 class Camera(Parameters):
     dx: int = Field(ge=-500, le=500)
-    dy: int = Field(ge=-180, le=180)
+    dy: int = Field(default=0, ge=-180, le=180)
 
 
 class CameraAngle(Parameters):
@@ -142,9 +144,16 @@ class CameraAngle(Parameters):
 
 class Key(Parameters):
     key: Literal[
-        "f", "e", "q", "r", "Space", "Tab", "m", "j", "v", "Escape", "F1", "1", "2", "3", "4", "Shift", "Alt"
+        "w", "a", "s", "d", "f", "e", "q", "r", "Space", "Tab", "m", "j", "v", "Escape", "F1", "1", "2", "3", "4", "Shift", "Alt"
     ]
     hold_ms: int = Field(default=80, ge=20, le=500)
+    modifier: Literal["Shift"] | None = None
+
+    @model_validator(mode="after")
+    def check_chord(self):
+        if self.modifier and self.key not in {"w", "a", "s", "d", "Space", "e", "q", "r", "f"}:
+            raise ValueError("仅可组合游戏内动作键")
+        return self
 
 
 class Wait(Parameters):
@@ -168,11 +177,13 @@ def crosshair(x, y):
 
 async def click_preview(ctx, args):
     x, y = args.x, args.y
-    if ctx.mode == AutonomyTier.AUTO_PLAY and (not ctx.batch_watchdog or ctx.hud.scene == "visual"):
+    if (
+        ctx.mode == AutonomyTier.AUTO_PLAY and (not ctx.batch_watchdog or ctx.hud.scene == "visual")
+    ) or (ctx.hud.scene == "visual" and map_surface(ctx.hud.frame.pixels) == "pin"):
         if map_surface(ctx.hud.frame.pixels) == "pin":
             cancel = .28 <= x <= .45 and .665 <= y <= .72
             close = .73 <= x <= .76 and .21 <= y <= .26
-            if not (cancel or close) or args.button != "left":
+            if not (cancel or close) or args.button != "left" or args.count != 1:
                 return Preview(error="创建图钉请点左下取消 (0.365, 0.69)，不要点备注框或确认")
             return Preview([crosshair(x, y)], point=(x, y), cancel_pin=True)
         return Preview([crosshair(x, y)], point=(x, y))
@@ -211,11 +222,21 @@ async def click_point(ctx, args, preview):
     y = bounds["y"] + args.y * (bounds["height"] - 1)
     mouse = browser.page.mouse
     await mouse.move(x, y)
-    try:
-        await mouse.down(button=args.button)
-        await asyncio.sleep(args.hold_ms / 1000)
-    finally:
-        await mouse.up(button=args.button)
+    for index in range(args.count):
+        if index:
+            await asyncio.sleep(0.05)
+            FrameWatchdog(ctx).check_control()
+            browser.input.require_fresh_frame()
+            if await editor_state(browser.page):
+                raise AgentError("云端输入框已打开，已中止双击")
+        options = {"button": args.button}
+        if index:
+            options["click_count"] = 2
+        try:
+            await mouse.down(**options)
+            await asyncio.sleep(args.hold_ms / 1000)
+        finally:
+            await mouse.up(**options)
     data = {"x": args.x, "y": args.y}
     if preview.cancel_pin:
         await asyncio.sleep(.4)
@@ -293,7 +314,25 @@ async def scroll(ctx, args, preview):
 async def drag(ctx, args, preview):
     start = pointer(ctx, args.start_x, args.start_y)
     end = pointer(ctx, args.end_x, args.end_y)
-    await ctx.game.drag(start, end, settle=0.42)
+    if args.steps == 16:
+        await ctx.game.drag(start, end, settle=0.42)
+    else:
+        browser = ctx.game.browser
+        bounds = await browser.page.locator("#gameVideo video").first.bounding_box(timeout=1500)
+        if not bounds or min(bounds["width"], bounds["height"]) < 2:
+            raise AgentError("游戏画面位置无效，未拖动")
+        browser.input.require_fresh_frame()
+        mouse = browser.page.mouse
+        await mouse.move(bounds["x"] + bounds["width"] * start[0],
+                         bounds["y"] + bounds["height"] * start[1])
+        try:
+            await mouse.down()
+            await mouse.move(bounds["x"] + bounds["width"] * end[0],
+                             bounds["y"] + bounds["height"] * end[1], steps=args.steps)
+            await asyncio.sleep(0.1)
+        finally:
+            await mouse.up()
+        await asyncio.sleep(0.2)
     return await gesture_result(
         ctx, "已拖动并松开鼠标", panning=map_surface(ctx.hud.frame.pixels) == "map"
     )
@@ -374,13 +413,21 @@ async def turn_camera_angle(ctx, args, preview):
 
 
 async def key_preview(ctx, args):
-    safe = (ctx.hud.scene, args.key) in {("dialogue", "Space"), ("talk", "f"), ("world", "m")}
+    safe = not args.modifier and (ctx.hud.scene, args.key) in {("dialogue", "Space"), ("talk", "f"), ("world", "m")}
     return Preview(safe=safe)
 
 
 async def press_key(ctx, args, preview):
-    await ctx.game.browser.input.hold(args.key, args.hold_ms / 1000)
-    return ToolResult(True, "已短按 " + args.key)
+    io = ctx.game.browser.input
+    if not args.modifier:
+        await io.hold(args.key, args.hold_ms / 1000)
+        return ToolResult(True, "已短按 " + args.key)
+    try:
+        await io.key_down(args.modifier)
+        await io.hold(args.key, args.hold_ms / 1000)
+    finally:
+        await io.release()
+    return ToolResult(True, f"已短按 {args.modifier}+{args.key}")
 
 
 async def wait_ms(ctx, args, preview):

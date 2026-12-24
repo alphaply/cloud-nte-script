@@ -37,7 +37,7 @@ YOLO 推进剧情时，看到右上角跳过按钮就优先跳过，出现「是
 
 
 def eligible(request):
-    return request.mode in {"auto_play", "copilot"} and request.max_steps != 1
+    return not request.concise and request.mode in {"auto_play", "copilot"} and request.max_steps != 1
 
 
 class GamePlanner:

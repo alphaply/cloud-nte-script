@@ -152,7 +152,7 @@ async def test_find_weekly_target_is_local_and_never_activates_travel(method):
 
         (game.scroll if method == "wheel" else game.drag).side_effect = update
     provider = fake_provider()
-    await ctl.dispatch(dict(type="agent_chat", text=GOAL, mode="auto_play"))
+    await ctl.dispatch(dict(type="agent_chat", tool_mode="classic", visual_window=1, text=GOAL, mode="auto_play"))
     assert ctl.agent_request.max_steps is None
     reason = await ctl.agent_session.run(game, ctl.agent_request, provider=provider)
     assert "周本列表已核实" in reason

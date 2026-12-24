@@ -5,7 +5,7 @@ import ModelPicker from './ModelPicker.vue'
 import { useModelCatalog } from './useModelCatalog'
 import { notice, request, session, type AgentProfile, type Effort, type Preset, type Profiles } from './wsClient'
 
-const props = defineProps<{ launcher?: typeof request; disabled?: boolean }>()
+const props = defineProps<{ launcher?: typeof request; disabled?: boolean; singleModel?: boolean }>()
 const emit = defineEmits<{ saving: [pending: boolean] }>()
 const send = props.launcher || request
 const connected = computed(() => !!props.launcher || session.connected)
@@ -171,7 +171,7 @@ function switchProfile(event: Event, targetRole: ModelRole) {
 
 <template>
   <div class="row profiles">
-    <span class="role-name" title="看图并操作键鼠">{{ plannerId ? 'Worker' : 'Agent' }}<small v-if="active">{{ active.effort }}</small></span>
+    <span class="role-name" title="看图并操作键鼠">{{ !singleModel && plannerId ? 'Worker' : 'Agent' }}<small v-if="active">{{ active.effort }}</small></span>
     <div class="model-choice flex">
       <select aria-label="当前模型档案" :value="selected" :disabled="!enabled"
         :title="running ? '切换后从下一次模型请求生效' : active?.model" @change="switchProfile($event, 'worker')">
@@ -181,11 +181,11 @@ function switchProfile(event: Event, targetRole: ModelRole) {
       </select>
     </div>
     <button type="button" :disabled="!enabled" @click="open('worker')"><Settings2 :size="15"/>模型配置</button>
-    <button v-if="!plannerId" type="button" :disabled="!enabled" class="planner-toggle"
+    <button v-if="!singleModel && !plannerId" type="button" :disabled="!enabled" class="planner-toggle"
       aria-label="显示规划模型设置" :aria-expanded="showPlanner" title="可选的第二个模型，只提供规划建议，可能额外计费"
       @click="showPlanner = !showPlanner"><X v-if="showPlanner" :size="15"/><Plus v-else :size="15"/></button>
   </div>
-  <div v-if="plannerId || showPlanner" class="row profiles">
+  <div v-if="!singleModel && (plannerId || showPlanner)" class="row profiles">
     <span class="role-name" title="规划、纠偏与核对进度，不操控键鼠">Planner<small v-if="planner">{{ planner.effort }}</small></span>
     <div class="model-choice flex">
       <select aria-label="规划模型档案" :value="plannerId" :disabled="!enabled"

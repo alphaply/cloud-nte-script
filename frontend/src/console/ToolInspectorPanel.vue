@@ -34,7 +34,7 @@ watch([() => session.connected, () => session.status.agent?.running, () => sessi
 <template>
   <AgentMemory />
   <div class="row"><strong class="flex">Agent 工具 · {{ tools.length }}</strong><button @click="refresh" :disabled="!session.connected">刷新统计</button></div>
-  <p class="tool-note">直接看图可用 {{ direct }} 项，视觉编号可用 {{ tools.length }} 项。YOLO 自动执行，不弹审批。单步和协作模式保留确认。</p>
+  <p class="tool-note">简洁模式默认 11 项，可加自动战斗。经典模式直接看图 {{ direct }} 项，视觉编号最多 {{ tools.length }} 项。YOLO 自动执行，不弹审批。单步和协作模式保留确认。</p>
   <label class="tool-search">
     <Search :size="16" />
     <input type="search" v-model="query" aria-label="搜索工具" placeholder="搜索动作、用途或工具名" />

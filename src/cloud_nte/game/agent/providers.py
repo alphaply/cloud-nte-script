@@ -1,15 +1,16 @@
-"""Provider-neutral single-turn decisions and local, encrypted model profiles."""
+"""Provider-neutral visual decisions and local, encrypted model profiles."""
 
 import base64
 import json
 import os
+import re
 import secrets
 import sqlite3
 import tempfile
 from contextlib import closing
 from dataclasses import dataclass, field, replace
 from pathlib import Path
-from typing import Literal, Protocol
+from typing import TYPE_CHECKING, Literal, Protocol
 from urllib.parse import quote
 
 import httpx
@@ -19,6 +20,9 @@ from pydantic import Field
 from .catalog import Effort, apply_effort, supported_efforts
 from .model import DEEPSEEK, AgentError, Parameters, Provider, post_model
 from .streaming import ReplyStream
+
+if TYPE_CHECKING:
+    from .history import VisualContext
 
 ProviderKind = Literal["openai", "anthropic", "gemini"]
 PROVIDER_PRESETS = [
@@ -275,6 +279,9 @@ class Decision:
     input_tokens: int | None = None
     first_ms: int | None = field(default=None, compare=False)
     reasoning_tokens: int | None = None
+    call_id: str = field(default="", compare=False, repr=False)
+    signature: str = field(default="", compare=False, repr=False)
+    source: tuple = field(default=(), compare=False, repr=False)
 
 
 class LLMProvider(Protocol):
@@ -287,7 +294,23 @@ class LLMProvider(Protocol):
         jpeg: bytes,
         tools: list[dict],
         extra_images: tuple[bytes, ...] | list[bytes] = (),
+        context: "VisualContext | None" = None,
     ) -> Decision: ...
+
+
+def _exchanges(prompt, images, context):
+    """Only the last observation gets the full current image (and any local crops)."""
+    if not context or not context.turns:
+        yield None, prompt, images
+        return
+    yield None, prompt + ("\n[起始画面]" if context.initial else ""), (
+        [context.initial] if context.initial else []
+    )
+    for turn in context.turns:
+        if turn is context.turns[-1]:
+            yield turn, turn.label + " 最新画面", images
+        else:
+            yield turn, turn.label, [turn.preview] if turn.preview else []
 
 
 class _HTTPProvider:
@@ -296,9 +319,13 @@ class _HTTPProvider:
         self.transport = transport
         self.on_first = on_first
 
-    async def decide(self, *, prompt, jpeg, tools, extra_images=()):
+    @property
+    def source(self):
+        return self.kind, self.profile.base_url, self.profile.model
+
+    async def decide(self, *, prompt, jpeg, tools, extra_images=(), context=None):
         images = [base64.b64encode(data).decode("ascii") for data in (jpeg, *extra_images)]
-        path, headers, body = self.request(prompt, images, tools)
+        path, headers, body = self.request(prompt, images, tools, context)
         stream = ReplyStream(self.kind, self.profile.timeout, self.on_first)
         try:
             async with (
@@ -324,7 +351,14 @@ class _HTTPProvider:
                 raise ValueError
             # Do not expose a mirrored credential, even in a successful tool response.
             key = self.profile.api_key
-            payload = json.dumps([text, name, args], ensure_ascii=False, allow_nan=False)
+            call_id = decision.call_id or ""
+            if not isinstance(call_id, str) or not re.fullmatch(r"[a-zA-Z0-9_-]{0,128}", call_id):
+                call_id = ""
+            signature = decision.signature or ""
+            if not isinstance(signature, str) or len(signature) > 65536:
+                raise ValueError
+            decision = replace(decision, call_id=call_id, signature=signature, source=self.source)
+            payload = json.dumps([text, name, args, call_id, signature], ensure_ascii=False, allow_nan=False)
             if key and json.dumps(key)[1:-1] in payload:
                 raise AgentError("模型返回包含凭据，已丢弃")
             # Only count usage actually reported by this endpoint. Image
@@ -360,17 +394,28 @@ class _HTTPProvider:
 class OpenAICompatibleProvider(_HTTPProvider):
     kind = "openai"
 
-    def request(self, prompt, images, tools):
-        content = [{"type": "text", "text": prompt}]
-        content.extend(
-            {"type": "image_url", "image_url": {"url": "data:image/jpeg;base64," + image}}
-            for image in images
-        )
+    def request(self, prompt, images, tools, context=None):
+        messages = [dict(role="system", content=context.system)] if context else []
+        for turn, label, photos in _exchanges(prompt, images, context):
+            if turn:
+                fn = dict(name=turn.name, arguments=json.dumps(turn.args, ensure_ascii=False))
+                call = dict(id=turn.call_id, type="function", function=fn)
+                messages.append(dict(role="assistant", content=None, tool_calls=[call]))
+                # Compatible gateways (including DeepSeek) require plain text tool results.
+                messages.append(dict(role="tool", tool_call_id=turn.call_id, content=turn.receipt))
+                if not photos:
+                    continue
+            content = [dict(type="text", text=label)]
+            content.extend(
+                dict(type="image_url", image_url=dict(url="data:image/jpeg;base64," + image))
+                for image in photos
+            )
+            messages.append(dict(role="user", content=content))
         # One camera frame grants at most one decision. Some compatible
         # gateways otherwise issue several independent zooms or inputs at once.
         body = dict(
             model=self.profile.model,
-            messages=[dict(role="user", content=content)],
+            messages=messages,
             tools=tools,
             parallel_tool_calls=False,
             stream=True,
@@ -395,26 +440,36 @@ class OpenAICompatibleProvider(_HTTPProvider):
         if choice["finish_reason"] != "tool_calls" or call["type"] != "function":
             raise ValueError
         fn = call["function"]
-        return Decision(text, fn["name"], json.loads(fn["arguments"]))
+        return Decision(text, fn["name"], json.loads(fn["arguments"]), call_id=call.get("id"))
 
 
 class AnthropicProvider(_HTTPProvider):
     kind = "anthropic"
 
-    def request(self, prompt, images, tools):
+    def request(self, prompt, images, tools, context=None):
         headers = {"x-api-key": self.profile.api_key, "anthropic-version": "2023-06-01"}
-        content = [dict(type="text", text=prompt)]
-        content.extend(
-            dict(type="image", source=dict(type="base64", media_type="image/jpeg", data=image))
-            for image in images
-        )
+        messages = []
+        for turn, label, photos in _exchanges(prompt, images, context):
+            if turn:
+                use = dict(type="tool_use", id=turn.call_id, name=turn.name, input=turn.args)
+                messages.append(dict(role="assistant", content=[use]))
+                label = turn.receipt + ("\n" + label if photos else "")
+            content = [dict(type="text", text=label)]
+            content.extend(
+                dict(type="image", source=dict(type="base64", media_type="image/jpeg", data=image))
+                for image in photos
+            )
+            if turn:
+                content = [dict(type="tool_result", tool_use_id=turn.call_id, content=content)]
+            messages.append(dict(role="user", content=content))
         path = "/messages" if self.profile.base_url.rstrip("/").endswith("/v1") else "/v1/messages"
         body = dict(
             model=self.profile.model,
             max_tokens=2048,
+            **({"system": context.system} if context else {}),
             stream=True,
             tools=tools,
-            messages=[dict(role="user", content=content)],
+            messages=messages,
         )
         apply_effort(body, self.profile)
         return path, headers, body
@@ -428,18 +483,30 @@ class AnthropicProvider(_HTTPProvider):
         (call,) = calls
         if result["stop_reason"] != "tool_use":
             raise ValueError
-        return Decision(text, call["name"], call["input"])
+        return Decision(text, call["name"], call["input"], call_id=call.get("id"))
 
 
 class GeminiProvider(_HTTPProvider):
     kind = "gemini"
 
-    def request(self, prompt, images, tools):
-        parts = [dict(text=prompt)]
-        parts.extend(dict(inlineData=dict(mimeType="image/jpeg", data=image)) for image in images)
+    def request(self, prompt, images, tools, context=None):
+        contents = []
+        for turn, label, photos in _exchanges(prompt, images, context):
+            if turn:
+                call = dict(functionCall=dict(name=turn.name, args=turn.args))
+                if turn.signature and turn.source == self.source:
+                    call["thoughtSignature"] = turn.signature
+                contents.append(dict(role="model", parts=[call]))
+                result = turn.receipt + ("\n" + label if photos else "")
+                parts = [dict(functionResponse=dict(name=turn.name, response=dict(result=result)))]
+            else:
+                parts = [dict(text=label)]
+            parts.extend(dict(inlineData=dict(mimeType="image/jpeg", data=image)) for image in photos)
+            contents.append(dict(role="user", parts=parts))
         path = "/models/" + quote(self.profile.model, safe="") + ":streamGenerateContent?alt=sse"
         body = dict(
-            contents=[dict(role="user", parts=parts)], tools=[dict(functionDeclarations=tools)]
+            contents=contents, tools=[dict(functionDeclarations=tools)],
+            **({"systemInstruction": dict(parts=[dict(text=context.system)])} if context else {}),
         )
         apply_effort(body, self.profile)
         return path, {"x-goog-api-key": self.profile.api_key}, body
@@ -450,11 +517,12 @@ class GeminiProvider(_HTTPProvider):
             raise ValueError
         parts = candidate["content"]["parts"]
         text = "\n".join(p["text"] for p in parts if "text" in p and not p.get("thought"))
-        calls = [p["functionCall"] for p in parts if "functionCall" in p]
+        calls = [p for p in parts if "functionCall" in p]
         if not calls:
             return Decision(text)
-        (call,) = calls
-        return Decision(text, call["name"], call.get("args", {}))
+        (part,) = calls
+        call = part["functionCall"]
+        return Decision(text, call["name"], call.get("args", {}), signature=part.get("thoughtSignature"))
 
 
 def make_provider(profile, *, transport=None, on_first=None) -> LLMProvider:

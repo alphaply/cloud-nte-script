@@ -3,6 +3,8 @@ import { computed, reactive } from 'vue'
 export type Region = [number, number, number, number]
 export type Shape = { box: Region; label?: string; score?: number; text?: string; code?: string; crosshair?: boolean }
 export const modes = { suggest: '建议', step: '单步', copilot: '协作', auto_play: 'YOLO' }
+export type ToolMode = 'concise' | 'classic'
+export type VisualSettings = { tool_mode: ToolMode; visual_window: number; allow_combat: boolean }
 export type Mode = keyof typeof modes
 export type AgentLevel = 'L0'|'L1'|'L2'|'L3'
 export type AgentProgress = {
@@ -32,6 +34,7 @@ export type AgentMessage = {
   id: number; timestamp: number; role: 'user'|'assistant'|'tool'|'system'; kind: string; text: string
   tool_name?: string; tool_level?: AgentLevel; tool_args?: Record<string, unknown>; duration_ms?: number; pending_approval?: boolean
   first_ms?: number; model_ms?: number; reasoning_tokens?: number
+  thumbnail?: string
   review?: string
   plan?: {
     verdict: 'guide'|'reroute'|'stop'|'verified'; stage: string; evidence: string
@@ -69,6 +72,7 @@ interface Status {
   agent_paused?: boolean; source?: Source; parked_in_menu?: boolean
   approval_id?: number; agent_mode?: Mode; agent_max_steps?: number | null; agent_use_som?: boolean | null
   agent_compact_vision?: boolean | null
+  agent_tool_mode?: ToolMode | null; agent_visual_window?: number | null; agent_allow_combat?: boolean | null
 }
 const base = new URL((import.meta.env.DEV && new URLSearchParams(location.hash.slice(1)).get('base')) || location.href)
 export const readonly = !base.pathname.startsWith('/c/')
@@ -107,11 +111,11 @@ export function request<T = boolean>(type: string, fields: Record<string, unknow
   })
 }
 
-export function sendGoal(text: string, mode: Mode, max_steps: number | null, resume = false, use_som = false, compact_vision = false) {
+export function sendGoal(text: string, mode: Mode, max_steps: number | null, resume = false, use_som = false, compact_vision = false, settings?: VisualSettings) {
   text = text.trim()
   if (session.status.agent?.running) return request('agent_steer', { text })
   if (resume) return request('agent_resume', { text })
-  return request('agent_chat', { text, mode, max_steps, use_som, compact_vision })
+  return request('agent_chat', { text, mode, max_steps, use_som, compact_vision, ...settings })
 }
 
 export function connect() {
@@ -153,7 +157,15 @@ export function connect() {
           const byId = new Map((msg.reset ? [] : session.messages).map(m => [m.id, m] as const))
           for (const entry of msg.messages as AgentMessage[]) byId.set(entry.id, entry)
           session.goal = msg.goal || ''
-          session.messages = [...byId.values()].filter(m => m.id >= (msg.first_id || 0))
+          session.messages = [...byId.values()].filter(m => m.id >= (msg.first_id || 0)).slice(-240)
+          // Incremental updates don't resend the receipts whose previews expired.
+          let remaining = 12
+          for (let i = session.messages.length - 1; i >= 0; i--) {
+            const entry = session.messages[i]
+            if (entry.thumbnail && (entry.thumbnail.length > 320000 || !entry.thumbnail.startsWith('/9j/') || --remaining < 0)) {
+              delete entry.thumbnail
+            }
+          }
           break
         }
         case 'logs': session.logs = session.logs.concat(msg.events).slice(-200); break

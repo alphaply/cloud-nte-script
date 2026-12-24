@@ -173,7 +173,8 @@ async def test_local_agent_panel_and_real_key_delivery(tmp_path, monkeypatch):
             assert await yolo.get_attribute("aria-pressed") == "true"
             continuous = page.get_by_role("button", name="持续执行", exact=True)
             assert await continuous.get_attribute("aria-pressed") == "true"
-            await page.get_by_role("button", name="工具", exact=True).click()
+            await page.get_by_role("button", name="开发", exact=True).click()
+            await page.get_by_text("工具、记忆与源码", exact=True).click()
             search = page.get_by_role("searchbox", name="搜索工具")
             await search.fill("滚动")
             await page.get_by_text("scroll_to_text", exact=True).wait_for()
@@ -325,7 +326,7 @@ async def test_yolo_dialogue_skip_delivered_across_camera_cut(tmp_path, skill):
         ctl = ControlArbiter(browser)
         ctl.ready = True
         ctl.agent_provider = Provider("http://localhost", "offline", "")
-        await ctl.dispatch(dict(type="agent_chat", text="自动推进剧情，有跳过就跳过", mode="auto_play"))
+        await ctl.dispatch(dict(type="agent_chat", tool_mode="classic", visual_window=1, text="自动推进剧情，有跳过就跳过", mode="auto_play"))
         model = AsyncMock(kind="openai")
 
         async def choose(**kwargs):
@@ -529,7 +530,7 @@ async def test_yolo_holds_w_through_a_bend_and_steers_on_video_tiles(tmp_path):
         ctl = ControlArbiter(browser)
         ctl.ready = True
         ctl.agent_provider = Provider("http://localhost", "offline", "")
-        await ctl.dispatch(dict(type="agent_chat", text="走过路口后沿黄线跑", mode="auto_play"))
+        await ctl.dispatch(dict(type="agent_chat", tool_mode="classic", visual_window=1, text="走过路口后沿黄线跑", mode="auto_play"))
         model = AsyncMock(kind="openai")
         model.decide.side_effect = [
             Decision("斜走进走廊再直行", "move_direction", dict(

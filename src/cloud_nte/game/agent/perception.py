@@ -10,6 +10,7 @@ import numpy as np
 
 from cloud_nte.game.agent.model import AgentError
 from cloud_nte.game.common.account_guard import NOTICE_REGION, stop_if_account_in_use
+from cloud_nte.game.common.cloud_editor import editor_state
 from cloud_nte.game.common.visual import GameFrame, normalized_text
 from cloud_nte.orchestration.tasks import map_hud_ready
 from cloud_nte.runtime.browser import TaskError
@@ -299,6 +300,8 @@ class FrameWatchdog:
                 raise WatchdogTrip("画面变黑，可能正在加载")
             if before.scene == "visual":
                 await check_notice(ctx.game)
+                if await editor_state(getattr(ctx.game.browser, "page", None)):
+                    raise WatchdogTrip("云端输入框挡住游戏，已中止输入")
                 self.check_control()
                 return replace(before, frame=frame)
             current = await scan_hud(ctx.game, frame)

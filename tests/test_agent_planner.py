@@ -279,7 +279,7 @@ async def test_steer_handover_and_disabling_cancel_late_guidance(tmp_path, monke
 async def test_checkpoints_are_sparse_and_do_not_stack(tmp_path, monkeypatch):
     game, ctl, _ = configured(tmp_path)
     s = ctl.agent_session
-    request = ChatRequest(goal="去二楼", mode="auto_play", max_steps=None)
+    request = ChatRequest(goal="去二楼", mode="auto_play", max_steps=None, tool_mode="classic")
     s.begin(request)
     reviews = fake_provider(advice(), advice("guide", "已走到入口"))
     monkeypatch.setattr(planner, "make_provider", lambda _: reviews)

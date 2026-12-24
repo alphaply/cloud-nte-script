@@ -73,7 +73,8 @@ async def launch(
         await ctl.dispatch(dict(type="agent_resume", text=goal))
     else:
         await ctl.dispatch(
-            dict(type="agent_chat", text=goal, mode=mode, max_steps=steps, use_som=use_som)
+            dict(type="agent_chat", text=goal, mode=mode, max_steps=steps, use_som=use_som,
+                 tool_mode="classic", visual_window=1)
         )
     return ctl.start_step(
         ctl.agent_session.run(game, ctl.agent_request, provider=provider), "Agent"
@@ -156,7 +157,8 @@ async def test_multiturn_masked_frame_suggestions_and_clear():
 
 async def direct(game, ctl, provider, mode="suggest", steps=1):
     await ctl.dispatch(
-        dict(type="agent_chat", text="看前方", mode=mode, use_som=False, max_steps=steps)
+        dict(type="agent_chat", text="看前方", mode=mode, use_som=False, max_steps=steps,
+             tool_mode="classic", visual_window=1)
     )
     return await ctl.agent_session.run(game, ctl.agent_request, provider=provider)
 
@@ -473,7 +475,7 @@ async def test_sensitive_copilot_asks_and_binds_one_approval(approved):
     assert (
         card["kind"] == "approval_request"
         and "敏感" in card["text"]
-        and card["tool_args"] == {"key": "q", "hold_ms": 80}
+        and card["tool_args"] == {"key": "q", "hold_ms": 80, "modifier": None}
     )
     with pytest.raises(ValueError):
         await ctl.dispatch(dict(type="agent_approval", approved=True, approval_id=request_id - 1))

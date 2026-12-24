@@ -40,7 +40,7 @@ async def test_yolo_sends_the_three_reported_clicks_once_each_even_across_cuts(v
     ctl.wait_for_approval = AsyncMock(side_effect=AssertionError("unexpected approval"))
     await ctl.dispatch(
         dict(
-            type="agent_chat",
+            type="agent_chat", tool_mode="classic", visual_window=1,
             mode="auto_play",
             text="继续，跳过啊",
             use_som=vision == "som",

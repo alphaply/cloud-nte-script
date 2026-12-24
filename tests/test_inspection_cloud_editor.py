@@ -83,7 +83,7 @@ async def test_yolo_click_closes_empty_cover_then_verified_pin_without_submit(tm
         ctl.ready = True
         ctl.agent_provider = AgentProfile("http://localhost", "offline", "")
         await ctl.dispatch(
-            dict(type="agent_chat", text="取消创建图钉并停在地图", mode="auto_play", use_som=False)
+            dict(type="agent_chat", tool_mode="classic", visual_window=1, text="取消创建图钉并停在地图", mode="auto_play", use_som=False)
         )
         provider = AsyncMock(kind="openai")
         provider.decide.side_effect = [
@@ -222,7 +222,7 @@ async def test_agent_drags_with_browser_mouse_and_measures_map_motion(tmp_path):
         ctl.agent_provider = AgentProfile("http://localhost", "offline", "")
         await ctl.dispatch(
             dict(
-                type="agent_chat",
+                type="agent_chat", tool_mode="classic", visual_window=1,
                 text="拖动地图看金色任务点，停在地图",
                 mode="auto_play",
                 use_som=False,

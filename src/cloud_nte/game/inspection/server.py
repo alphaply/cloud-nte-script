@@ -287,7 +287,11 @@ class InspectionServer:
                 if not readonly:
                     agent = ctl.agent_session
                     if agent_cursor != agent.revision or agent_epoch != agent.epoch:
-                        messages = [m for m in agent.messages if m["revision"] > agent_cursor]
+                        messages = [
+                            dict(m, thumbnail=agent.thumbnails[m["id"]])
+                            if m["id"] in agent.thumbnails else m
+                            for m in agent.messages if m["revision"] > agent_cursor
+                        ]
                         reset = agent_epoch != agent.epoch
                         agent_cursor, agent_epoch = agent.revision, agent.epoch
                         await ws.send_json(

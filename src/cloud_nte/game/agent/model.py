@@ -9,7 +9,7 @@ from typing import Literal
 from urllib.parse import urlsplit
 
 import httpx
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, ConfigDict, Field, model_validator
 
 DEEPSEEK = "https://api.deepseek.com"
 MAX_RESPONSE_BYTES = 256 * 1024
@@ -128,6 +128,21 @@ class ChatRequest(Parameters):
     )
     use_som: bool = False
     compact_vision: bool = False
+    tool_mode: Literal["concise", "classic"] = Field(
+        default_factory=lambda data: "classic" if data.get("use_som") else "concise"
+    )
+    visual_window: int = Field(default=4, ge=1, le=6)
+    allow_combat: bool = False
+
+    @model_validator(mode="after")
+    def check_vision(self):
+        if self.concise and self.use_som:
+            raise ValueError("视觉编号仅适用于经典技能模式")
+        return self
+
+    @property
+    def concise(self):
+        return self.tool_mode == "concise"
 
 
 class Walk(Parameters):

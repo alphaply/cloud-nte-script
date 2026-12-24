@@ -64,7 +64,7 @@ class _OpenAI:
         msg = dict(content="".join(self.text))
         if self.name:
             fn = dict(name="".join(self.name), arguments="".join(self.arguments))
-            msg["tool_calls"] = [dict(type="function", function=fn)]
+            msg["tool_calls"] = [dict(type="function", id=self.call_id, function=fn)]
         return dict(choices=[dict(message=msg, finish_reason=self.finish)], usage=self.usage)
 
 
@@ -87,7 +87,7 @@ class _Anthropic:
             self.parts = []
             # Never accumulate hidden blocks or signatures.
             if self.active == "tool_use":
-                self.blocks.append(dict(type="tool_use", name=block["name"], input=block["input"]))
+                self.blocks.append(dict(type="tool_use", id=block.get("id"), name=block["name"], input=block["input"]))
                 return True
             if self.active == "text":
                 self.parts.append(_fragment(block.get("text")))

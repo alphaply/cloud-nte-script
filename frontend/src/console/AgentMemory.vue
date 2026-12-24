@@ -33,7 +33,7 @@ async function update(book?: Playbook) {
   if (!idle.value || busy.value) return
   const label = title.value || ledger.value?.goal.slice(0, 80)
   if (!window.confirm(book ? `删除本机经验「${book.title}」？` :
-    `已核实目标成功？保存「${label}」的目标、工具链和人工提示，后续相关目标会把经验发给所选模型。`)) return
+    `已核实目标成功？保存「${label}」的目标、工具链和人工提示，经典技能模式会把匹配的经验发给所选模型。`)) return
   busy.value = true
   try {
     if (book) await request('agent_playbook_delete', { name: book.name })
@@ -58,7 +58,7 @@ async function update(book?: Playbook) {
         <p v-if="ledger.usage?.planner_calls">其中 Planner {{ ledger.usage.planner_calls }} 次 · Worker {{ ledger.usage.calls - ledger.usage.planner_calls }} 次
           <template v-if="ledger.usage.planner_input_tokens != null"> · 规划已报告 {{ ledger.usage.planner_input_tokens.toLocaleString() }} 输入 token</template>
         </p>
-        <small>直接看图每次只发最新全图，文字带最近 10 条记录和摘要。完整记录只在本次会话保留最近 240 条。</small>
+        <small>发图数包含重复发送的历史帧。对话保留最近 240 条记录，最多附带 12 张脱敏缩略图。</small>
         <p v-for="(step, i) in ledger.completed_steps" :key="i">{{ step }}</p>
         <p v-for="([tool, args, reason], i) in ledger.attempted_failures" :key="i" class="warning">
           避免重试：<code>{{ tool }} {{ args }}</code> · {{ reason }}

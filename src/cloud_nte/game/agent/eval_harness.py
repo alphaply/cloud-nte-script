@@ -126,6 +126,7 @@ class Scenario:
                 text=goal,
                 mode=mode,
                 use_som=use_som,
+                tool_mode="classic", visual_window=1,
                 max_steps=len(decisions),
             )
         )

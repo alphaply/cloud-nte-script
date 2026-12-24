@@ -19,6 +19,12 @@ class KeyChange(Parameters):
     key: Literal["w", "a", "s", "d", "Shift", "Space"]
 
 
+class Tap(Parameters):
+    action: Literal["press_key"]
+    key: Literal["Space", "f", "e", "q", "r", "1", "2", "3", "4"]
+    ms: int = Field(default=80, ge=20, le=500)
+
+
 class Sleep(Parameters):
     action: Literal["sleep", "wait"]
     ms: int = Field(ge=10, le=12000)
@@ -32,13 +38,15 @@ class Sweep(Parameters):
 
 
 class Sequence(Parameters):
-    events: list[KeyChange | Sleep | Sweep] = Field(min_length=2, max_length=24)
+    events: list[KeyChange | Tap | Sleep | Sweep] = Field(min_length=2, max_length=24)
 
     @model_validator(mode="after")
     def check_timeline(self):
         held = set()
         total = 0
         for step in self.events:
+            if isinstance(step, Tap) and step.key in held:
+                raise ValueError("不能短按已按住的键")
             if not isinstance(step, KeyChange):
                 total += step.ms
             elif step.action == "key_up":
@@ -80,6 +88,8 @@ async def run_sequence(ctx, args, preview):
             guard.check_control()
             if isinstance(step, Sleep):
                 await asyncio.sleep(step.ms / 1000)
+            elif isinstance(step, Tap):
+                await io.hold(step.key, step.ms / 1000)
             elif isinstance(step, Sweep):
                 await sweep(io, step.dx, step.dy, step.ms / 1000)
             elif step.action == "key_down":

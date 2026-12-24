@@ -9,6 +9,7 @@ from typing import Any
 from cloud_nte.game.agent.model import AgentError, Parameters
 from cloud_nte.game.agent.perception import RISK, FrameWatchdog, Observation, Observer
 from cloud_nte.game.agent.som import SomMap
+from cloud_nte.game.common.cloud_editor import editor_state
 from cloud_nte.game.common.visual import GameFrame
 from cloud_nte.runtime.browser import TaskError
 
@@ -17,6 +18,30 @@ NUMBERED_TOOLS = frozenset({
 })
 PIN_TOOLS = frozenset({"click_point", "finish_task", "wait_ms", "ask_human"})
 MAP_TOOLS = PIN_TOOLS | NUMBERED_TOOLS | {"drag", "scroll", "press_key", "highlight_region"}
+
+
+CONCISE_TOOLS = {
+    "click_point": "点击中心，count=2 双击，hold_ms 控制按住时间",
+    "drag": "左键平滑拖动，地图向反方向拖空白处，距离至少 0.025",
+    "scroll": "列表上下翻，地图缩放",
+    "turn_camera": "相对像素，右、下为正",
+    "press_key": "按键，可附加 Shift 修饰键",
+    "move_direction": "连续移动，可冲刺跳跃和转弯，共 ≤6 秒，角度与像素二选一",
+    "run_input_sequence": "依次按住、等待、转镜头或短按。≤12 秒，结束自动松键",
+    "type_text": "仅向已确认的游戏输入框插入文字，不提交",
+    "wait_ms": "原地等待",
+    "finish_task": "汇报结果并结束",
+    "ask_human": "缺信息时询问，自动模式下停止",
+}
+
+
+def concise_names(combat=False, surface=""):
+    names = set(CONCISE_TOOLS)
+    if combat:
+        names.add("run_auto_combat")
+    if surface == "pin":
+        return names & PIN_TOOLS
+    return names & MAP_TOOLS if surface == "map" else names
 
 
 class AutonomyTier(StrEnum):
@@ -139,9 +164,19 @@ class ToolSpec:
         return not self.scenes or scene in self.scenes
 
 
-def tool_schema(kind, name, description, params):
+def _compact_schema(value):
+    if isinstance(value, list):
+        return [_compact_schema(v) for v in value]
+    if isinstance(value, dict):
+        return {k: _compact_schema(v) for k, v in value.items() if k != "title"}
+    return value
+
+
+def tool_schema(kind, name, description, params, *, compact=False):
     schema = params.model_json_schema()
     schema.pop("title", None)
+    if compact:
+        schema = _compact_schema(schema)
     fn = dict(name=name, description=description)
     if kind == "anthropic":
         return dict(**fn, input_schema=schema)
@@ -187,7 +222,14 @@ class ToolRegistry:
         self.specs[spec.name] = spec
         self.stats[spec.name] = dict(count=0, duration_ms=0)
 
-    def schemas(self, provider_kind, scene: str | None, *, map_view=""):
+    def schemas(self, provider_kind, scene: str | None, *, map_view="", concise=False, combat=False):
+        if concise:
+            allowed = concise_names(combat, map_view)
+            return [
+                tool_schema(provider_kind, s.name, CONCISE_TOOLS.get(s.name, s.description),
+                            s.params, compact=True)
+                for s in self.specs.values() if s.name in allowed
+            ]
         # In direct mode the model judges the picture itself. No scene query
         # or numbered targets are advertised, regardless of provider.
         allowed = {"map": MAP_TOOLS, "pin": PIN_TOOLS}.get(map_view)
@@ -282,6 +324,8 @@ class ToolRegistry:
             return ToolResult(False, "微批复核发现敏感操作")
 
         async def dispatch():
+            if not preview.cancel_pin and await editor_state(getattr(ctx.game.browser, "page", None)):
+                raise AgentError("云端输入框挡住了游戏，未发送输入")
             if ctx.on_dispatch:
                 ctx.on_dispatch()
             ctx.input_started = True

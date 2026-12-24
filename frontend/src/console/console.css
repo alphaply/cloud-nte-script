@@ -287,3 +287,12 @@ select.vision-toggle { cursor: pointer; min-width: 88px }
 @media (prefers-reduced-motion: reduce) {
   *, *::after, *::before { transition: none !important; animation: none !important; scroll-behavior: auto !important }
 }
+
+.inspector { margin-top: 12px }
+.tool-mode { font-size: 12px; gap: 8px }
+.tool-mode select { padding-block: 5px; font-size: 13px }
+.tool-mode label { display: flex; align-items: center; gap: 4px; white-space: nowrap }
+.frame-label { color: var(--accent) }
+.receipt-frame { display: block; width: 100%; height: auto; border-block: 1px solid var(--edge) }
+.receipt-data { border: 0; background: transparent }
+.receipt-data summary { color: var(--muted); font-size: 12px; list-style: revert }

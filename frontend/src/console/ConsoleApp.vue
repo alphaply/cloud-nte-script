@@ -2,7 +2,7 @@
 import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import {
   ArrowLeft, MessagesSquare, Braces, ClipboardList, Copy, Eye, Gamepad2, OctagonPause,
-  Power, RefreshCw, Scan, Settings2, X,
+  Power, RefreshCw, Scan, X,
 } from 'lucide-vue-next'
 import AgentChatPanel from './AgentChatPanel.vue'
 import ToolInspectorPanel from './ToolInspectorPanel.vue'
@@ -12,10 +12,9 @@ import GameStage from './GameStage.vue'
 import { connect, copy, idle, mine, notice, readonly, release, request, session, type Source } from './wsClient'
 
 const tabs = [
-  { name: '游戏 Agent', icon: MessagesSquare }, { name: '协同开发', icon: Braces },
-  { name: '工具', icon: Settings2 }, { name: '日志', icon: ClipboardList },
+  { name: '游戏 Agent', icon: MessagesSquare }, { name: '开发', icon: Braces }, { name: '日志', icon: ClipboardList },
 ]
-const selected = ref(1), tools = ref<InstanceType<typeof CoDevPanel>>()
+const selected = ref(0), inspect = ref(false), tools = ref<InstanceType<typeof CoDevPanel>>()
 const status = computed(() => session.status)
 const badge = computed(() => {
   const s = status.value
@@ -50,7 +49,7 @@ watch(() => session.feedback, message => {
 })
 watch(() => session.connected, ready => {
   if (!ready || readonly) return
-  if (session.status.agent) selected.value = 0
+  selected.value = 0
   if (!session.status.source) request<Source>('reload_status').catch(notice)
 })
 watch(() => status.value.approval_id, id => { if (id) selected.value = 0 })
@@ -91,16 +90,21 @@ function pick(x: number,y: number) { selected.value = 1; tools.value?.pick(x,y) 
             </button>
           </nav>
           <div class="panel chat-panel" v-show="selected===0"><AgentChatPanel /></div>
-          <div class="panel" v-show="selected===1"><CoDevPanel ref="tools" /></div>
-          <div class="panel stack" v-show="selected===2">
-            <div class="row"><strong class="flex">工具检查器</strong><button @click="request('reload_status').catch(notice)">检查源码</button></div>
-            <small>本页 {{ session.client.slice(0,6) }} · {{ status.state }}</small>
-            <p>源码修订 <code>{{ status.source?.source_revision || '—' }}</code></p>
-            <small>{{ status.source?.scope || '热加载仅替换任务模块，诊断台本身变更需重启。' }}</small>
-            <ToolInspectorPanel />
+          <div class="panel" v-show="selected===1">
+            <CoDevPanel ref="tools" />
+            <details class="inspector" @toggle="inspect = ($event.target as HTMLDetailsElement).open">
+              <summary>工具、记忆与源码</summary>
+              <div class="stack">
+                <div class="row"><code class="flex">{{ status.source?.source_revision || '—' }}</code>
+                  <button @click="request('reload_status').catch(notice)">检查源码</button>
+                </div>
+                <small>{{ status.source?.scope || '热加载仅替换任务模块，诊断台本身变更需重启。' }}</small>
+                <ToolInspectorPanel v-if="inspect" />
+              </div>
+            </details>
           </div>
         </template>
-        <DiagnosticsLogPanel v-show="readonly || selected===3" />
+        <DiagnosticsLogPanel v-show="readonly || selected===2" />
       </aside>
     </main>
     <div class="status-bar">

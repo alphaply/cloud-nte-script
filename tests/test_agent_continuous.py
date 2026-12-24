@@ -240,7 +240,7 @@ async def test_yolo_travel_uses_direct_frames_without_hud_or_approval(compact, m
         Decision("结束", "finish_task", {"reason": "done", "summary": "已确认"}),
     )
     await ctl.dispatch(
-        dict(type="agent_chat", text="找到审判官并前往", compact_vision=compact, mode="auto_play")
+        dict(type="agent_chat", tool_mode="classic", visual_window=1, text="找到审判官并前往", compact_vision=compact, mode="auto_play")
     )
     result = await ctl.agent_session.run(game, ctl.agent_request, provider=provider)
     assert "已结束本轮" in result
