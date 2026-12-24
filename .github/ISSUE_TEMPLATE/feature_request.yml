@@ -1,0 +1,57 @@
+name: 功能建议（Feature Request）
+description: 提出新模块需求、现有功能改进或体验优化建议
+title: "[Feature]: "
+labels:
+  - enhancement
+body:
+  - type: markdown
+    attributes:
+      value: |
+        感谢提出建议！提交前建议先查看 [公开路线图（ROADMAP.md）](https://github.com/alphaply/cloud-nte-script/blob/main/ROADMAP.md) 与已有 Issues，确认是否已有相似规划或讨论。
+
+  - type: textarea
+    id: background
+    attributes:
+      label: 需求背景
+      description: 描述你当前遇到的问题或痛点，为什么需要这项能力？
+      placeholder: 例如：目前某日常流程需要手动操作，或在低配 NAS 上运行某模块时存在不便。
+    validations:
+      required: true
+
+  - type: textarea
+    id: proposal
+    attributes:
+      label: 期望功能
+      description: 清晰描述你期望新增或改进的功能、交互方式或配置选项。
+      placeholder: 例如：希望在每周计划的某模块中增加 ... 配置，并在运行报告中展示 ...
+    validations:
+      required: true
+
+  - type: textarea
+    id: scenario
+    attributes:
+      label: 使用场景
+      description: 补充你的实际使用环境（如部署方式、账号数量、使用频率、期望的自动化边界等）。
+      placeholder: 例如：Docker 部署在 N100 NAS 上，管理 2 个账号，每天定时运行一次。
+    validations:
+      required: true
+
+  - type: textarea
+    id: context
+    attributes:
+      label: 补充信息或参考方案
+      description: 如有相关思路、游戏内界面变化说明或脱敏参考资料，可在此补充（请勿包含账号敏感信息）。
+    validations:
+      required: false
+
+  - type: dropdown
+    id: contribution
+    attributes:
+      label: 是否愿意参与贡献 PR
+      description: 这有助于维护者评估协作方式（不影响建议被受理）。
+      options:
+        - 愿意，我可以尝试提交 PR
+        - 视实现复杂度而定，需要维护者先确认方案
+        - 暂不方便，仅提交需求建议
+    validations:
+      required: true

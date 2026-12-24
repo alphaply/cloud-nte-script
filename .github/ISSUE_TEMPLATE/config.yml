@@ -1,0 +1,11 @@
+blank_issues_enabled: true
+contact_links:
+  - name: 公开路线图（ROADMAP.md）
+    url: https://github.com/alphaply/cloud-nte-script/blob/main/ROADMAP.md
+    about: 查看近期规划重点（Agent 操控优化、模块稳定性打磨、新周本适配等）
+  - name: 安全漏洞私密上报（SECURITY.md）
+    url: https://github.com/alphaply/cloud-nte-script/blob/main/SECURITY.md
+    about: 涉及账号凭证、鉴权或远程控制的安全问题请勿公开提交，请走私密渠道
+  - name: 在线使用手册
+    url: https://alphaply.github.io/cloud-nte-docs/
+    about: 查看部署、每周计划、清体力与周本及配队策略文档

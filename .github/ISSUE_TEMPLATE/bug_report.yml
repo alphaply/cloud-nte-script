@@ -1,0 +1,130 @@
+name: 问题反馈（Bug Report）
+description: 反馈运行异常、模块识别失败、WebUI 故障或部署问题
+title: "[Bug]: "
+labels:
+  - bug
+body:
+  - type: markdown
+    attributes:
+      value: |
+        感谢反馈问题！提交前请先确认：
+        1. 请先搜索已有 Issues，避免重复提交。
+        2. **严禁在此粘贴账号 Cookie、Token、管理口令、手机号、通行证 UID、登录凭证或未脱敏的账号截图/录屏。**
+        3. 如涉及安全漏洞，请勿公开提交 Issue，请按 [SECURITY.md](https://github.com/alphaply/cloud-nte-script/blob/main/SECURITY.md) 私密上报。
+
+  - type: textarea
+    id: summary
+    attributes:
+      label: 问题简述
+      description: 用一两句话概括遇到的问题。
+      placeholder: 例如：清体力进入周本领奖界面后未能识别确认按钮，超时退出。
+    validations:
+      required: true
+
+  - type: dropdown
+    id: module
+    attributes:
+      label: 所属模块
+      description: 选择最接近的问题模块。
+      options:
+        - stamina（清体力 / 周本 / 追猎）
+        - overworld_v2（警车巡场 / 锄大地）
+        - gifts（羁遇赠礼）
+        - activity_rewards（活跃度与每日领取）
+        - bagel（呗果日常）
+        - furniture（家具 / 家园）
+        - auction（即刻落槌）
+        - city（店长特供 / 都市活力）
+        - game_agent（云诊断台 / 视觉游戏 Agent）
+        - WebUI（控制面板 / 每周计划 / 通知）
+        - 部署与运行（Docker / 源码启动器 / 更新）
+        - 其他
+    validations:
+      required: true
+
+  - type: dropdown
+    id: run_mode
+    attributes:
+      label: 运行方式
+      options:
+        - Docker Compose（官方 GHCR 发行镜像）
+        - Docker Compose（本地源码构建）
+        - 源码启动器（Windows start.bat / Start-CloudNTE.cmd）
+        - 源码启动器（macOS start.sh / Start.command）
+        - 源码启动器（Linux start.sh / Start-CloudNTE.desktop）
+        - 开发者直接运行（uv run）
+    validations:
+      required: true
+
+  - type: input
+    id: environment
+    attributes:
+      label: 宿主机系统与架构
+      description: 请注明操作系统、CPU/架构及设备类型（如低配 NAS 可注明型号和内存）。
+      placeholder: 例如：NAS Debian Linux x86_64 (linux/amd64)，Intel N100，8GB RAM / macOS 15 arm64 / Windows 11 x64
+    validations:
+      required: true
+
+  - type: input
+    id: version
+    attributes:
+      label: 版本与 build_sha
+      description: 可在 WebUI 页面信息或健康检查接口（/api/v1/health）中查看。
+      placeholder: 例如：v0.1.5.8 / f565519
+    validations:
+      required: true
+
+  - type: dropdown
+    id: ocr_profile
+    attributes:
+      label: CLOUD_NTE_OCR_PROFILE 配置
+      description: 若使用 Docker Compose 或自定义环境变量，请选择当前 OCR 模式。
+      options:
+        - balanced（默认）
+        - low_cpu（单线程低功耗模式）
+        - 未显式配置 / 不确定
+    validations:
+      required: true
+
+  - type: textarea
+    id: steps
+    attributes:
+      label: 复现步骤
+      description: 请尽量列出可复现的操作步骤与相关模块配置。
+      placeholder: |
+        1. 在每周计划中配置了 ...
+        2. 触发运行 ...
+        3. 运行到 ... 步骤时出现异常
+    validations:
+      required: true
+
+  - type: textarea
+    id: behavior
+    attributes:
+      label: 预期行为与实际行为
+      description: 说明你预期的结果以及实际观察到的现象。
+      placeholder: |
+        - 预期行为：...
+        - 实际行为：...
+    validations:
+      required: true
+
+  - type: textarea
+    id: logs
+    attributes:
+      label: 脱敏日志与现象说明
+      description: 请粘贴脱敏后的关键日志、错误码或现象补充（切勿包含 Cookie、Token、UID、管理口令、手机号或隐私截图）。
+      render: text
+    validations:
+      required: false
+
+  - type: checkboxes
+    id: privacy_confirm
+    attributes:
+      label: 隐私与安全确认（必填）
+      description: 云游戏自动化涉及账号登录态与个人凭证，提交前请逐项核对。
+      options:
+        - label: 我已检查并移除上述内容与附件中的所有账号 Cookie、Token、管理口令、通行证 UID、手机号、登录凭证及其他敏感信息。
+          required: true
+        - label: 我确认本问题适合公开讨论（如为安全漏洞，我将改用 SECURITY.md 中的私密渠道上报）。
+          required: true

@@ -1,6 +1,6 @@
 # Cloud NTE · 云异环助手
 
-[在线使用手册](https://alphaply.github.io/cloud-nte-docs/) · [每周计划](https://alphaply.github.io/cloud-nte-docs/guide/week.html) · [清体力与周本](https://alphaply.github.io/cloud-nte-docs/guide/stamina.html) · [配队与出招策略](https://alphaply.github.io/cloud-nte-docs/strategies/)
+[在线使用手册](https://alphaply.github.io/cloud-nte-docs/) · [每周计划](https://alphaply.github.io/cloud-nte-docs/guide/week.html) · [清体力与周本](https://alphaply.github.io/cloud-nte-docs/guide/stamina.html) · [配队与出招策略](https://alphaply.github.io/cloud-nte-docs/strategies/) · [公开路线图](ROADMAP.md)
 
 基于浏览器自动化与本地视觉识别的**云异环多账号控制面板**。集中管理多账号登录态、云时长余额、每周定时计划、远程验证码接管、消息通知及录像日志导出。
 
@@ -78,6 +78,10 @@ flowchart LR
 | [实机诊断说明](docs/live-debugging.md) | `inspect_game_ui.py` 常驻诊断台与联调流程 |
 | [本机剧情与跑图 Agent（实验）](docs/game-agent.md) | 视觉模型接入、无账号回放、诊断台操作和实测延迟 |
 | [实机验收记录](docs/acceptance.md) | 各版本与模块的实机验收记录 |
+| [公开路线图](ROADMAP.md) | 近期开发规划、重点事项与社区反馈入口 |
+| [贡献指南](CONTRIBUTING.md) | 本地开发环境、检查与测试命令、PR 规范与隐私红线 |
+| [安全说明](SECURITY.md) | 账号隐私边界、自部署安全建议与漏洞私密上报渠道 |
+| [行为准则](CODE_OF_CONDUCT.md) | 开源社区交流与协作行为规范 |
 
 <details>
 <summary>开发检查与测试命令</summary>
