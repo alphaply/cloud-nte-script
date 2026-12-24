@@ -109,12 +109,12 @@ class Vision:
             return self._ocr(frame)
         short, long = sorted(frame.shape[:2])
         limit, mode = detector.limit_side_len, detector.limit_type
-        if not keep_scale and short < 320 and long > 0:
-            # Tiny HUD glyphs (e.g. F1/B hotkeys on 640x180 over bright walls/sky,
-            # HP on 640x86, 3m on 111x44) drop out below ~320px short edge. Floor the
-            # short edge at 320 while capping the long edge at 1920 instead of blowing
-            # narrow strips up to 512/736 (which produced 3808x512+ tensors).
-            target = min(320, short * 4, max(short, round(short * 1920 / long)))
+        if not keep_scale and short < 260 and long > 0:
+            # Tiny HUD glyphs (12px F1/B hotkeys on 640x180 over sunlit foliage,
+            # HP on 640x86, 3m on 111x44) need upscaling up to 512 short-edge,
+            # while capping the long edge at 1920 prevents narrow strips from
+            # exploding into 3808x512 / 4576x512 tensors.
+            target = min(512, short * 4, max(short, round(short * 1920 / long)))
             detector.limit_side_len = target
             detector.limit_type = "min"
         else:
