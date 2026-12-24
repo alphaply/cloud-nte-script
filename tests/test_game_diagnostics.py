@@ -420,6 +420,25 @@ def test_weekly_reward_and_controller_json_safe_handle_numpy_float32(monkeypatch
     json.dumps(payload)
 
 
+@pytest.mark.parametrize("name", ["renderD128", "card0"])
+def test_linux_gpu_requires_read_write_access(tmp_path, monkeypatch, name):
+    import os
+
+    from cloud_nte.runtime.browser import linux_has_gpu_device
+
+    monkeypatch.setattr("sys.platform", "linux")
+    assert not linux_has_gpu_device(tmp_path / "missing")
+    (tmp_path / "controlD64").touch()
+    assert not linux_has_gpu_device(tmp_path)
+    device = tmp_path / name
+    device.touch()
+    assert linux_has_gpu_device(tmp_path)
+    access = Mock(return_value=False)
+    monkeypatch.setattr(os, "access", access)
+    assert not linux_has_gpu_device(tmp_path)
+    access.assert_called_once_with(device, os.R_OK | os.W_OK)
+
+
 def test_chromium_launch_args_for_desktop_and_linux_containers():
     from cloud_nte.runtime.browser import (
         LINUX_MIN_SHM_BYTES,
@@ -466,6 +485,17 @@ def test_chromium_launch_args_for_desktop_and_linux_containers():
     )
     assert "--disable-dev-shm-usage" not in linux_with_gpu
     assert "--disable-gpu" not in linux_with_gpu
+    gpu_args = {
+        "--enable-gpu",
+        "--ignore-gpu-blocklist",
+        "--enable-features=AcceleratedVideoDecoder,AcceleratedVideoDecodeLinuxGL",
+    }
+    assert gpu_args.issubset(linux_with_gpu)
+    assert sum(arg.startswith("--enable-features=") for arg in linux_with_gpu) == 1
+    assert sum(arg.startswith("--disable-features=") for arg in linux_with_gpu) == 1
+    assert gpu_args.isdisjoint(linux_large_shm_no_gpu)
+    assert gpu_args.isdisjoint(chromium_launch_args(headless=False, platform_name="linux", has_gpu=True))
+    assert gpu_args.isdisjoint(chromium_launch_args(headless=True, platform_name="darwin", has_gpu=True))
 
     linux_headed_no_gpu = chromium_launch_args(
         headless=False,

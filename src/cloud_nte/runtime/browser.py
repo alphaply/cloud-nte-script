@@ -84,11 +84,13 @@ def linux_shm_bytes(path: str = "/dev/shm") -> int | None:
 
 
 def linux_has_gpu_device(dri_dir: Path = Path("/dev/dri")) -> bool:
-    if sys.platform != "linux" or not dri_dir.is_dir():
+    if sys.platform != "linux":
         return False
     try:
         return any(
-            entry.name.startswith(("renderD", "card"))
+            re.fullmatch(r"(?:renderD|card)\d+", entry.name)
+            and os.access(entry, os.R_OK | os.W_OK)
+            and not entry.is_dir()
             for entry in dri_dir.iterdir()
         )
     except OSError:
@@ -117,8 +119,16 @@ def chromium_launch_args(
     if platform_name == "linux":
         if shm_bytes is not None and shm_bytes < LINUX_MIN_SHM_BYTES:
             args.append("--disable-dev-shm-usage")
-        if headless and not has_gpu:
-            args.append("--disable-gpu")
+        if headless:
+            if has_gpu:
+                # Current Chromium uses AcceleratedVideo* for Linux VA-API decoding.
+                args.extend([
+                    "--enable-gpu",
+                    "--ignore-gpu-blocklist",
+                    "--enable-features=AcceleratedVideoDecoder,AcceleratedVideoDecodeLinuxGL",
+                ])
+            else:
+                args.append("--disable-gpu")
     args.extend(window_args)
     return args
 

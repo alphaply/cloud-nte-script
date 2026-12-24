@@ -1,9 +1,10 @@
+from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import Mock
 
 import pytest
 
-from cloud_nte.runtime.vision import Vision
+from cloud_nte.runtime.vision import Vision, _ocr_threads
 
 
 def test_ocr_reuses_only_identical_pixels_and_keeps_boxes_in_crop_coordinates(tmp_path):
@@ -26,24 +27,103 @@ def test_ocr_reuses_only_identical_pixels_and_keeps_boxes_in_crop_coordinates(tm
     assert vision._ocr.call_count == 2
 
 
-def test_low_cpu_ocr_keeps_512_detector_limit(tmp_path, monkeypatch):
+@pytest.mark.parametrize(("cores", "low", "balanced"), [
+    (1, 1, 2), (2, 1, 2), (3, 1, 2), (4, 2, 3), (5, 2, 4), (16, 2, 4),
+])
+def test_ocr_threads(cores, low, balanced):
+    assert _ocr_threads("low_cpu", cores) == low
+    assert _ocr_threads("balanced", cores) == balanced
+
+
+def test_ocr_threads_unknown_cpu_count(monkeypatch):
+    monkeypatch.setattr("os.cpu_count", lambda: None)
+    assert _ocr_threads("low_cpu") == 1
+    assert _ocr_threads("balanced") == 2
+
+
+@pytest.mark.parametrize(("profile", "limit", "threads"), [("low_cpu", 512, 2), ("balanced", 736, 3)])
+def test_ocr_profile_on_four_cores(tmp_path, monkeypatch, profile, limit, threads):
     import rapidocr
 
     (tmp_path / "ocr-config.yaml").write_text("{}", encoding="utf-8")
-    captured = {}
-
-    def fake_rapid_ocr(*, config_path, params):
-        captured["config_path"] = config_path
-        captured["params"] = params
-        return "ocr-instance"
-
-    monkeypatch.setattr(rapidocr, "RapidOCR", fake_rapid_ocr)
-    assert Vision(tmp_path, profile="low_cpu")._load_ocr() == "ocr-instance"
-    assert captured["params"] == {
+    monkeypatch.setattr("os.cpu_count", lambda: 4)
+    factory = Mock()
+    monkeypatch.setattr(rapidocr, "RapidOCR", factory)
+    Vision(tmp_path, profile=profile)._load_ocr()
+    assert factory.call_args.kwargs["params"] == {
         "Global.model_root_dir": str(tmp_path / "models"),
-        "Det.limit_side_len": 512,
-        "EngineConfig.onnxruntime.intra_op_num_threads": 1,
+        "Global.use_cls": False,
+        "Det.limit_side_len": limit,
+        "EngineConfig.onnxruntime.intra_op_num_threads": threads,
+        "EngineConfig.onnxruntime.inter_op_num_threads": 1,
     }
+
+
+@pytest.mark.parametrize(("profile", "limit", "cap"), [("low_cpu", 512, 960), ("balanced", 736, 1312)])
+@pytest.mark.parametrize("keep_scale", [False, True])
+def test_lazy_detector_scaling_on_first_crop_and_later_frames(tmp_path, profile, limit, cap, keep_scale):
+    import numpy as np
+
+    vision = Vision(tmp_path, profile=profile)
+    engine = Mock(text_det=None)
+    vision._ocr = engine
+    settings = []
+
+    def load():
+        engine.text_det = SimpleNamespace(limit_side_len=limit, limit_type="min")
+
+    def recognize(frame):
+        settings.append((engine.text_det.limit_side_len, engine.text_det.limit_type))
+        return SimpleNamespace(txts=(), scores=None, boxes=None)
+
+    engine._load_det_model.side_effect = load
+    engine.side_effect = recognize
+    frame = np.zeros((1080, 1920, 3), dtype=np.uint8)
+    vision.text(frame, (580, 20, 760, 85), keep_scale=keep_scale)
+    vision.text(frame, (0, 0, 1920, limit))
+    vision.text(frame, (0, 0, 1920, limit + 1))
+    vision.text_strip(frame)
+    vision.text(frame)
+    engine._load_det_model.assert_called_once_with()
+    assert settings == [(760, "max"), (cap, "max"), (limit, "min"), (cap, "max"), (limit, "min")]
+    assert (engine.text_det.limit_side_len, engine.text_det.limit_type) == (limit, "min")
+
+
+@pytest.mark.parametrize(("width", "height", "keep_scale", "retry"), [
+    (111, 44, False, 160), (160, 30, False, 120), (111, 44, True, None),
+    (161, 44, False, None), (111, 48, False, None), (760, 85, False, None),
+])
+def test_empty_micro_crop_retries_only_once_with_bounded_scale(tmp_path, width, height, keep_scale, retry):
+    import numpy as np
+
+    vision = Vision(tmp_path, profile="low_cpu")
+    detector = SimpleNamespace(limit_side_len=512, limit_type="min")
+    settings = []
+
+    def recognize(frame):
+        settings.append((detector.limit_side_len, detector.limit_type))
+        return SimpleNamespace(txts=(), scores=None, boxes=None)
+
+    vision._ocr = Mock(text_det=detector, side_effect=recognize)
+    vision.text(np.zeros((height, width, 3), dtype=np.uint8), keep_scale=keep_scale)
+    expected = [(width, "max")]
+    if retry:
+        expected.append((retry, "min"))
+    assert settings == expected
+    assert (detector.limit_side_len, detector.limit_type) == (512, "min")
+
+
+def test_real_micro_crop_reads_distance_with_original_coordinates():
+    runtime = Path(".runtime")
+    if not (runtime / "ocr-config.yaml").is_file():
+        pytest.skip("OCR runtime not prepared")
+    vision = Vision(runtime, profile="low_cpu")
+    fixture = Path(__file__).parent / "fixtures" / "treasure_chess_close.png"
+    result = vision.text(vision.decode(fixture.read_bytes()), (1, 9, 111, 44))
+    assert result["texts"] == ["3m"]
+    assert result["scores"][0] >= 0.85
+    assert all(0 <= x <= 111 and 0 <= y <= 44 for x, y in result["boxes"][0])
+
 
 def test_single_line_restores_shared_engine_stages(tmp_path):
     import numpy as np

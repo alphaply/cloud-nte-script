@@ -154,7 +154,9 @@ docker compose up -d --wait
 
 三项 `CLOUD_NTE_AUTH_*` 都留空时，新数据卷可直接访问，现有数据卷沿用 WebUI 已保存的设置。需要在首次访问后开启口令，可在「系统设置 → 访问与分享」中设置。显式设为 `"false"` 或 `"true"` 会固定访问开关，留空可将开关交回 WebUI。访问范围超过本机时，应在开放端口前先配置管理凭据，使用 HTTPS 反向代理时设置 `CLOUD_NTE_COOKIE_SECURE: "true"`。
 
-在 4 核 NAS 上先用单路账号并发。`low_cpu` 把 OCR 设置为单线程，将检测边长设为 512，并降低任务预览的编码分辨率和频率。无头浏览器在 `balanced` 与 `low_cpu` 下均会优先从 `#gameVideo video` 经复用 `<canvas>` 快速取帧（自动回退到 CDP / 标准截图，保存 `.png` 证据时转回标准 PNG），将无 GPU 容器的取帧耗时从秒级降至毫秒级。常用界面提示的默认等待在 `low_cpu` 下从 20 秒放宽到 35 秒。若 Intel / AMD NAS 具备核显，可在 `compose.yaml` 中可选挂载 `devices: ["/dev/dri:/dev/dri"]`，容器检测到 `/dev/dri` 后会自动启用硬件解码与合成，进一步降低 CPU 占用。
+在 Intel N100 等 4 核 NAS 上建议先用单账号，在 `.env` 设置 `CLOUD_NTE_OCR_PROFILE=low_cpu`。`low_cpu` 在 4 核及以上用 2 个 OCR 推理线程，少于 4 核用 1 个；`balanced` 在 4 核用 3 个。两种模式都不再按短边放大窄条识别区域，仅对未识别到文字的微型标签做一次有限放大重试。整帧保留原检测策略，以免丢失 HUD 小字。`low_cpu` 还会降低任务预览的编码分辨率和频率，将常用界面提示的默认等待从 20 秒放宽到 35 秒。无头浏览器在两种模式下都优先复用 `<canvas>` 从 `#gameVideo video` 取帧，失败时回退到 CDP / 标准截图。
+
+**可选：启用核显硬解。** 在 Intel N100 / AMD 核显 NAS 上，取消 `compose.yaml` 中 `devices` 和 `- "/dev/dri:/dev/dri"` 两行的注释。若设备仅允许 `render` 或 `video` 组读写，在宿主机执行 `stat -c '%g' /dev/dri/renderD128`，取消 `group_add` 两行的注释，并将示例 `109` 换成查到的数字组 ID。执行 `docker compose up -d --wait` 重建容器。amd64 镜像已包含 Intel 和 Mesa 驱动；无头 Chromium 检测到可读写的 GPU 节点后会自动尝试 VA-API 解码，实际硬解取决于驱动和视频编码。未挂载或无读写权限时自动禁用 GPU。
 
 标题按钮识别和首次点击后的进场加载各自计时。`CLOUD_NTE_TITLE_TIMEOUT_SECONDS` 可设为 30–600，`CLOUD_NTE_WORLD_LOAD_TIMEOUT_SECONDS` 可设为 30–900。云时长和任务总预算仍会限制整次运行。若日志已识别到加载百分比，可以凭失败截图和最后读到的百分比核对游戏卡在哪个阶段。
 

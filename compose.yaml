@@ -14,9 +14,12 @@ services:
     volumes:
       - cloud-nte-data:/data
     shm_size: 2gb
-    # 若 Intel / AMD NAS 具备核显，取消注释以下两行可启用硬件解码、大幅降低 CPU 占用
+    # Intel N100 / AMD 核显 NAS：取消注释 devices 两行，可读写设备时自动尝试 VA-API 硬解
     # devices:
     #   - "/dev/dri:/dev/dri"
+    # 若需要 render / video 组权限，取消注释并将 109 改为宿主机 stat -c '%g' /dev/dri/renderD128 的结果
+    # group_add:
+    #   - "109"
     stop_grace_period: 120s
     environment:
       TZ: Asia/Shanghai
@@ -24,7 +27,7 @@ services:
       CLOUD_NTE_AUTH_PASSWORD: ""       # 可直接填写管理口令，8–256 个字符
       CLOUD_NTE_AUTH_TOKEN: ""          # 可直接填写管理令牌，支持 WebUI 登录和 API Bearer
       CLOUD_NTE_COOKIE_SECURE: "false"  # 通过 HTTPS 反代访问时改为 "true"
-      CLOUD_NTE_OCR_PROFILE: ${CLOUD_NTE_OCR_PROFILE:-balanced} # N100 等低功耗 NAS 可在 .env 中设为 low_cpu
+      CLOUD_NTE_OCR_PROFILE: ${CLOUD_NTE_OCR_PROFILE:-balanced} # N100 可设 low_cpu：4 核用 2 线程，窄条不放大
       CLOUD_NTE_TITLE_TIMEOUT_SECONDS: "120"
       CLOUD_NTE_WORLD_LOAD_TIMEOUT_SECONDS: "180" # 从首次点击「进入游戏」起计时
     logging:

@@ -57,10 +57,10 @@ def test_vision_text_strip_uses_native_max_scale_and_restores_detector(tmp_path)
     assert vision._ocr.text_det.limit_side_len == 512
     assert vision._ocr.text_det.limit_type == "min"
 
-    # Regular text() must not hit text_strip cache and must keep detector defaults.
+    # Regular text() has its own cache but also avoids enlarging narrow strips.
     res2 = vision.text(strip)
     assert res2["cache_hit"] is False
-    assert seen[-1] == ((175, 960), 512, "min")
+    assert seen[-1] == ((175, 960), 960, "max")
 
     # Detector settings must also be restored if OCR raises.
     bad = np.full((175, 960, 3), 99, dtype=np.uint8)

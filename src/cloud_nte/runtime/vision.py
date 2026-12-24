@@ -1,10 +1,19 @@
 import hashlib
+import os
 import sys
 import time
 from collections import OrderedDict
 from copy import deepcopy
 from pathlib import Path
 from threading import Lock
+
+
+def _ocr_threads(profile: str, cpu_count: int | None = None) -> int:
+    if cpu_count is None:
+        cpu_count = os.cpu_count() or 2
+    if profile == "low_cpu":
+        return 2 if cpu_count >= 4 else 1
+    return min(4, max(2, cpu_count - 1))
 
 
 def release_unused_working_memory():
@@ -23,6 +32,7 @@ class Vision:
     def __init__(self, runtime: Path, *, profile: str = "balanced"):
         self.runtime = runtime
         self.profile = profile
+        self._det_limit, self._strip_limit = (512, 960) if profile == "low_cpu" else (736, 1312)
         self._ocr = None
         self._ocr_lock = Lock()
         self._text_cache = OrderedDict()
@@ -68,18 +78,10 @@ class Vision:
             if reading is None:
                 if self._ocr is None:
                     self._ocr = self._load_ocr()
-                text_det = getattr(self._ocr, "text_det", None) if keep_scale else None
-                if text_det is not None:
-                    # Keep native 1:1 pixels on narrow horizontal strips instead of
-                    # upscaling the short edge or padding black rows to the det limit.
-                    limit_side_len, limit_type = text_det.limit_side_len, text_det.limit_type
-                    text_det.limit_side_len = max(frame.shape[:2])
-                    text_det.limit_type = "max"
-                    try:
-                        result = self._ocr(frame)
-                    finally:
-                        text_det.limit_side_len, text_det.limit_type = limit_side_len, limit_type
+                if keep_scale or min(frame.shape[:2]) <= self._det_limit:
+                    result = self._recognize_strip(frame, keep_scale=keep_scale)
                 else:
+                    # Keep RapidOCR's original min policy for full frames (small HUD labels).
                     result = self._ocr(frame)
                 reading = {
                     "texts": list(result.txts or []),
@@ -97,8 +99,39 @@ class Vision:
             "cache_hit": cache_hit,
         }
 
+    def _recognize_strip(self, frame, *, keep_scale: bool):
+        # RapidOCR loads the detector lazily, including after a recognition-only call.
+        detector = getattr(self._ocr, "text_det", None)
+        if detector is None and hasattr(self._ocr, "_load_det_model"):
+            self._ocr._load_det_model()
+            detector = self._ocr.text_det
+        if detector is None:
+            return self._ocr(frame)
+        short, long = sorted(frame.shape[:2])
+        limit, mode = detector.limit_side_len, detector.limit_type
+        detector.limit_side_len = min(long, self._strip_limit)
+        detector.limit_type = "max"
+        try:
+            result = self._ocr(frame)
+            # DBNet misses tiny distance labels (e.g. 3m on a 111x44 crop) at native
+            # scale. Retry only empty micro-crops; RapidOCR maps boxes back for us.
+            if not keep_scale and short < 48 and long <= 160 and not result.txts:
+                import cv2
+
+                detector.limit_side_len = min(160, short * 4)
+                detector.limit_type = "min"
+                # Resampling from 720p softens the strokes. Sharpen only when edge
+                # energy is low relative to contrast; native 1080p glyphs need none.
+                if cv2.Laplacian(frame, cv2.CV_32F).var() < 0.5 * frame.var():
+                    blurred = cv2.GaussianBlur(frame, (5, 5), 1.5)
+                    frame = cv2.addWeighted(frame, 3, blurred, -2, 0)
+                result = self._ocr(frame)
+            return result
+        finally:
+            detector.limit_side_len, detector.limit_type = limit, mode
+
     def text_strip(self, frame, roi: tuple[int, int, int, int] | None = None) -> dict:
-        """Detect and recognize a narrow strip at 1:1 scale without black-border padding."""
+        """Recognize at native scale up to the profile's long-edge cap."""
         return self.text(frame, roi, keep_scale=True)
 
     def text_line(self, crop):
@@ -122,8 +155,11 @@ class Vision:
         config = self.runtime / "ocr-config.yaml"
         if not config.is_file():
             raise RuntimeError("OCR runtime missing; run scripts/prepare_runtime.py --models-only")
-        params = {"Global.model_root_dir": str(self.runtime / "models")}
-        if self.profile == "low_cpu":
-            # 384 drops small HUD hotkey labels (F1/B) on compressed frames; 512 preserves recall at lower CPU than 736.
-            params.update({"Det.limit_side_len": 512, "EngineConfig.onnxruntime.intra_op_num_threads": 1})
+        params = {
+            "Global.model_root_dir": str(self.runtime / "models"),
+            "Global.use_cls": False,
+            "Det.limit_side_len": self._det_limit,
+            "EngineConfig.onnxruntime.intra_op_num_threads": _ocr_threads(self.profile),
+            "EngineConfig.onnxruntime.inter_op_num_threads": 1,
+        }
         return RapidOCR(config_path=str(config), params=params)

@@ -17,7 +17,10 @@ RUN apt-get update && apt-get install -y --no-install-recommends libatomic1 ca-c
 RUN --mount=type=cache,target=/root/.cache/uv uv sync --frozen --extra vision --no-dev --no-install-project && \
     if [ "$(dpkg --print-architecture)" = arm64 ]; then \
         apt-get install -y --no-install-recommends chromium fonts-liberation fonts-noto-color-emoji; \
-    else .venv/bin/playwright install-deps chromium; fi && \
+    else \
+        .venv/bin/playwright install-deps chromium && \
+        apt-get install -y --no-install-recommends libva2 libva-drm2 intel-media-va-driver mesa-va-drivers; \
+    fi && \
     apt-get update && apt-get install -y --no-install-recommends fonts-wqy-zenhei && \
     rm -rf /var/lib/apt/lists/*
 COPY runtime-manifest.json ./
