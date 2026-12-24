@@ -129,7 +129,7 @@ def small_room_map_offset(pixels, *, stairs=False):
     box = heist_minimap_box((x-mx, y-my, x+w+mx, y+h+my))
     vicinity = cv2.cvtColor(minimap_tile(frame, box), cv2.COLOR_BGR2GRAY)
     _, score, _, (left, top) = cv2.minMaxLoc(cv2.matchTemplate(vicinity, patch, cv2.TM_CCOEFF_NORMED))
-    if score >= .85:
+    if score >= .74:
         return left - mx, top - my
 
 
@@ -307,9 +307,34 @@ def cleared_lobby_fan_patterns():
     return patterns
 
 
+def _white_lamp(pixels):
+    lo = pixels.min(axis=2)
+    spread = np.ptp(pixels, axis=2)
+    return np.where((lo > 215) & (spread < 28), lo, 0).astype(np.uint8)
+
+
+def _white_fan_components(scene):
+    lamps = _white_lamp(scene)
+    mask = cv2.morphologyEx((lamps > 0).astype(np.uint8), cv2.MORPH_CLOSE, np.ones((7, 7), np.uint8))
+    return lamps, cv2.connectedComponentsWithStats(mask)[2][1:]
+
+
+@lru_cache(maxsize=1)
+def cleared_fan_spokes():
+    patterns = list(lobby_fan_spokes())
+    for name in ("lobby_cleared_fan", "lobby_cleared_fan_side"):
+        source = cv2.imread(str(ROOT / f"{name}.png"))
+        lamps, components = _white_fan_components(source)
+        x, y, w, h, _ = max(components, key=lambda component: component[4])
+        fan = cv2.resize(lamps[y:y + h, x:x + w], (42, 26), interpolation=cv2.INTER_AREA)
+        patterns.extend((fan, cv2.flip(fan, 1)))
+    return patterns
+
+
 def cleared_lobby_lift_center(pixels):
     """Locate the white fan on the brass lift door that unlocks when the guards fall."""
-    scene = cv2.resize(pixels, (960, 540), interpolation=cv2.INTER_AREA)[:324, 36:916]
+    full = cv2.resize(pixels, (960, 540), interpolation=cv2.INTER_AREA)
+    scene = full[:324, 36:916]
     blue = scene[:, :, 0].copy()
     best, center = 0., None
     for patch, white, min_score, coverage in cleared_lobby_fan_patterns():
@@ -320,6 +345,22 @@ def cleared_lobby_lift_center(pixels):
         lamp = scene[y:y + height, x:x + width][white]
         if np.mean((lamp.min(axis=1) > 140) & (np.ptp(lamp, axis=1) < 60)) >= coverage:
             best, center = score, (36 + x + width / 2) / 960
+    if center is not None:
+        return center
+    # Closer or brighter angles exceed the fixed template scale; match the white
+    # radial spokes beneath the brass surround, mirroring locked_lobby_lift_center.
+    lamps, components = _white_fan_components(scene)
+    best_spoke = .72
+    for x, y, w, h, area in components:
+        if not (14 <= w <= 176 and 8 <= h <= 120 and .95 <= w / h <= 3.05 and area > .42 * w * h):
+            continue
+        cx, cy = x + 36 + w / 2, y + h / 2
+        if not _brass_lift_surround(full, cx, cy, w, h):
+            continue
+        fan = cv2.resize(lamps[y:y + h, x:x + w], (42, 26), interpolation=cv2.INTER_AREA)
+        score = max(cv2.matchTemplate(fan, pattern, cv2.TM_CCOEFF_NORMED).item() for pattern in cleared_fan_spokes())
+        if score > best_spoke:
+            best_spoke, center = score, float(cx / 960)
     return center
 
 
@@ -469,7 +510,8 @@ def lock_orientations():
 def lock_active(pixels):
     # AutoHeistTask.is_lock_pick_active and VisionMixin.find_rotated_template.
     scene = cv2.inRange(pixels, (244, 244, 244), (255, 255, 255))
-    if cv2.countNonZero(scene) < 20:
+    white = cv2.countNonZero(scene)
+    if white < 20 or white > scene.size * .45:
         return False
     distance = np.minimum(cv2.distanceTransform(255 - scene, cv2.DIST_L2, 3), 6)
     near = (distance <= 2).astype(np.float32)

@@ -84,7 +84,7 @@ class HeistPathC(HeistPathB):
         await self.send_key_up("d")
         await self.send_key_down("w", after_sleep=0.71)
         await self.send_key_down("a", after_sleep=0.13)
-        await self.send_key_up("w", after_sleep=0.38)  # Shorten the A-only approach before camera recenter.
+        await self.send_key_up("w", after_sleep=0.48)
         await self.send_key_up("a", after_sleep=0.37)
         await self.send_key("d", down_time=0.13, after_sleep=0.41)
         await self.send_key("s", down_time=0.06, after_sleep=0.83)
@@ -96,8 +96,8 @@ class HeistPathC(HeistPathB):
         await self.send_key_up("w")
         await self.sleep(0.1)
         await self.send_key_down("d")
-        await self.wait_and_interact(direction="d", is_lock=True, time_out=3.2, allow_blocked=True,
-                                     locked_lift=True)
+        await self.wait_and_interact(direction="d", is_lock=True, key_up_sleep=0.45, time_out=3.2,
+                                     allow_blocked=True, locked_lift=True)
         if await self.find_interac():
             await self.clear_current_combat()
             await self.board_lobby_lift_after_combat()
@@ -111,6 +111,8 @@ class HeistPathC(HeistPathB):
         if not await self.wait_and_interact(
             direction="w", is_lock=False, time_out=3.2, raise_timeout=False, office_lift=True
         ):
+            if await self.clear_lobby_lift_guards():
+                return
             await self.align_lobby_lift()
             await self.send_key_down("w")
             await self.wait_and_interact(
@@ -349,4 +351,6 @@ class HeistPathC(HeistPathB):
         await self.send_key_up("a")
         await self.sleep(1.57)
         self.exit_state[2] = await self.try_open_exit(direction="w")
-        await self.sleep(0.40)
+        # Cloud input latency on W can leave the runner beside the Exit 2 booth;
+        # step back clear of the booth before lg2_wp3_to_layzer_room strafes A.
+        await self.send_key("s", down_time=0.28, after_sleep=0.12)

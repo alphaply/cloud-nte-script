@@ -162,6 +162,30 @@ async def test_first_lift_only_searches_for_the_door_if_the_lock_prompt_is_missi
     playback.send_key_up.assert_awaited_once_with("d", after_sleep=.7)
 
 
+@pytest.mark.parametrize("realigned_prompt", [True, False])
+async def test_cankou_locked_first_lift_retries_pick_when_lock_never_started(realigned_prompt):
+    playback = SimpleNamespace(
+        roles={"route": "C"}, segment="大厅前往LG1", interaction_number=2,
+        find_interac=AsyncMock(return_value=False),
+        lift_force_open=AsyncMock(side_effect=[False, realigned_prompt]),
+        wait_until=AsyncMock(side_effect=[True, True, False, True]),
+        send_key_up=AsyncMock(), send_key=AsyncMock(), pick_lift_lock=AsyncMock(),
+        interaction_gone=AsyncMock(), is_lock_pick_active=AsyncMock(), lock_pick_finished=AsyncMock(),
+        result_log=Mock(),
+    )
+    action = BrowserHeist.wait_and_interact(
+        playback, direction="d", is_lock=True, key_up_sleep=0.45, allow_blocked=True, locked_lift=True
+    )
+    if realigned_prompt:
+        assert await action
+        playback.pick_lift_lock.assert_awaited_once()
+    else:
+        with pytest.raises(AbortException, match="未确认首梯开始撬锁"):
+            await action
+        playback.pick_lift_lock.assert_not_awaited()
+    playback.send_key.assert_awaited_once_with("a", down_time=.18, after_sleep=.15)
+
+
 @pytest.mark.parametrize("safe_prompts,gone,started,finished,changed", [
     ([True, False], True, True, True, True),
     ([True, False], True, False, True, True),
@@ -400,6 +424,12 @@ async def test_missing_npc_sends_no_interaction_or_travel(monkeypatch):
     playback.send_key.assert_not_awaited()
 
 
+def test_heist_config_cankou_defaults_fighter_away_from_avoider():
+    cfg = HeistConfig(route="C")
+    assert (cfg.route, cfg.avoid_method, cfg.avoider, cfg.avoider_slot) == ("C", "g", "残虹", 1)
+    assert (cfg.fighters, cfg.fighter_slots, cfg.runner_slot) == (["早雾"], [4], 3)
+
+
 def test_heist_config_caps_teams_at_six_and_preserves_custom_roles():
     from pydantic import ValidationError
 
@@ -519,6 +549,7 @@ async def test_cankou_lg1_elevator_uses_non_lock_and_retries_once_on_miss(first_
         result_log=Mock(),
         align_lobby_lift=AsyncMock(),
         align_open_lobby_gate=AsyncMock(),
+        clear_lobby_lift_guards=AsyncMock(return_value=False),
         recover_lift_door=AsyncMock(),
         sleep=AsyncMock(),
         switch_to_avoider=AsyncMock(),
@@ -536,16 +567,74 @@ async def test_cankou_lg1_elevator_uses_non_lock_and_retries_once_on_miss(first_
     interact_kwargs = [kw for _, kw in calls]
     assert interact_kwargs[2]["allow_blocked"] is True
     assert interact_kwargs[2]["locked_lift"] is True
+    assert interact_kwargs[2]["key_up_sleep"] == pytest.approx(0.45)
     assert interact_kwargs[3] == {"direction": "w", "is_lock": False, "time_out": 3.2,
                                  "raise_timeout": False, "office_lift": True}
     if first_lift_ok:
         assert len(interact_kwargs) == 4
+        playback.clear_lobby_lift_guards.assert_not_awaited()
         playback.align_lobby_lift.assert_not_awaited()
     else:
         assert len(interact_kwargs) == 5
         assert interact_kwargs[4] == {"direction": "w", "is_lock": False, "time_out": 3.2,
                                      "raise_timeout": True, "office_lift": True}
+        playback.clear_lobby_lift_guards.assert_awaited_once()
         playback.align_lobby_lift.assert_awaited_once()
+
+
+@pytest.mark.parametrize("enemy_blocking", [True, False])
+async def test_cankou_clears_guards_blocking_open_first_lift(monkeypatch, enemy_blocking):
+    from cloud_nte.game.modules.heist.routes import vision
+
+    async def wait_for(predicate, **_):
+        return await predicate()
+
+    monkeypatch.setattr(vision, "video_enemy_bar", AsyncMock(return_value=enemy_blocking))
+    playback = SimpleNamespace(
+        game=object(),
+        wait_until=wait_for,
+        result_log=Mock(),
+        clear_current_combat=AsyncMock(),
+        board_lobby_lift_after_combat=AsyncMock(),
+    )
+    assert await BrowserHeist.clear_lobby_lift_guards(playback) is enemy_blocking
+    if enemy_blocking:
+        playback.clear_current_combat.assert_awaited_once_with(enemy_confirmed=True)
+        playback.board_lobby_lift_after_combat.assert_awaited_once()
+    else:
+        playback.clear_current_combat.assert_not_awaited()
+        playback.board_lobby_lift_after_combat.assert_not_awaited()
+
+
+async def test_cankou_skips_door_realign_when_blocking_guards_cleared():
+    calls = []
+
+    async def wait_interact(**kwargs):
+        calls.append(kwargs)
+        return len(calls) != 4
+
+    playback = SimpleNamespace(
+        handoff=None,
+        log_round_info=Mock(),
+        result_log=Mock(),
+        align_lobby_lift=AsyncMock(),
+        align_open_lobby_gate=AsyncMock(),
+        clear_lobby_lift_guards=AsyncMock(return_value=True),
+        sleep=AsyncMock(),
+        switch_to_avoider=AsyncMock(),
+        send_key_down=AsyncMock(),
+        send_key_up=AsyncMock(),
+        send_key=AsyncMock(),
+        click=AsyncMock(),
+        start_interaction_watch=AsyncMock(),
+        stop_interaction_watch=AsyncMock(),
+        find_interac=AsyncMock(return_value=False),
+        wait_and_interact=AsyncMock(side_effect=wait_interact),
+    )
+    await HeistPathC(playback).goto_lg1_skip_Cankou()
+    assert len(calls) == 4
+    playback.clear_lobby_lift_guards.assert_awaited_once()
+    playback.align_lobby_lift.assert_not_awaited()
 
 
 @pytest.mark.parametrize("positions,keys,failed", [
@@ -697,6 +786,47 @@ def test_cleared_lobby_lamp_locates_the_white_lift_across_the_hall(asset, mirror
     assert vision.locked_lobby_lift_center(scene) is None
 
 
+def test_cleared_lobby_lamp_locates_closeup_white_fan_with_brass_surround():
+    from cloud_nte.game.modules.heist.routes import vision
+
+    fan = cv2.imread(str(vision.ROOT / "lobby_cleared_fan.png"))
+    closeup = cv2.resize(fan, None, fx=3.0, fy=3.0, interpolation=cv2.INTER_AREA)
+    scene = np.zeros((540, 960, 3), dtype=np.uint8)
+    h, w = closeup.shape[:2]
+    scene[80:80 + h, 260:260 + w] = closeup
+    assert vision.cleared_lobby_lift_center(scene) == pytest.approx((260 + w / 2) / 960, abs=.01)
+
+
+def test_lock_active_rejects_solid_white_modal_background():
+    from cloud_nte.game.modules.heist.routes import vision
+
+    white_modal = np.full((96, 75, 3), 255, dtype=np.uint8)
+    assert not vision.lock_active(white_modal)
+
+
+async def test_post_combat_recovery_falls_back_to_move_relative_when_sweep_stalls(monkeypatch):
+    from cloud_nte.game.modules.heist.routes import browser, vision
+
+    locate = Mock(side_effect=[None, None, .50])
+    monkeypatch.setattr(vision, "cleared_lobby_lift_center", locate)
+    monkeypatch.setattr(vision, "locked_lobby_lift_center", lambda _: None)
+    monkeypatch.setattr(vision, "lobby_lift_center", lambda _: None)
+    sweep = Mock(attempts=2, complete=False, stalled=2, degrees=0.)
+    sweep.reward_step = AsyncMock()
+    monkeypatch.setattr(browser, "CameraSweep", Mock(return_value=sweep))
+    frame = SimpleNamespace(pixels=np.zeros((540, 960, 3), np.uint8))
+    playback = SimpleNamespace(
+        game=SimpleNamespace(frame=AsyncMock(return_value=frame)), result_log=Mock(),
+        click=AsyncMock(), check=Mock(), failure=None, sleep=AsyncMock(),
+        _video_bounds=AsyncMock(return_value={"width": 1920}),
+        inputs=SimpleNamespace(move_relative=AsyncMock()), lobby_door_action=AsyncMock(),
+        send_key_down=AsyncMock(), send_key_up=AsyncMock(), wait_until=AsyncMock(return_value="office"),
+    )
+    assert await BrowserHeist.recover_lift_door(playback, after_combat=True) == "office"
+    sweep.reward_step.assert_not_awaited()
+    playback.inputs.move_relative.assert_awaited_once_with(-461, 0)
+
+
 @pytest.mark.parametrize("confirmed", [False, True])
 async def test_cleared_lobby_recovery_faces_the_white_door_before_approaching(monkeypatch, confirmed):
     from cloud_nte.game.modules.heist.routes import vision
@@ -759,6 +889,7 @@ async def test_small_room_adjusts_once_before_the_recorded_exit(offset, keys):
 
 
 def test_small_room_minimap_distinguishes_the_inner_door_from_the_stair_landing():
+    from cloud_nte.game.common.minimap import heist_minimap_box
     from cloud_nte.game.modules.heist.routes import vision
 
     canvas = np.zeros((540, 960, 3), dtype=np.uint8)
@@ -768,10 +899,10 @@ def test_small_room_minimap_distinguishes_the_inner_door_from_the_stair_landing(
         h, w = patch.shape
         canvas[y:y + h, x:x + w] = cv2.cvtColor(patch, cv2.COLOR_GRAY2BGR)
         # Replay the recorded wall geometry in the enlarged 540p preview.
-        if stairs:
-            canvas[24:82, 40:125] = cv2.resize(canvas[16:69, 37:115], (85, 58))
-        else:
-            canvas[22:87, 33:120] = cv2.resize(canvas[14:74, 30:110], (87, 65))
+        src_bounds = (37, 16, 115, 69) if stairs else (30, 14, 110, 74)
+        left, top, bw, bh, _, _ = heist_minimap_box(src_bounds)
+        x1, y1, x2, y2 = src_bounds
+        canvas[top:top + bh, left:left + bw] = cv2.resize(canvas[y1:y2, x1:x2], (bw, bh))
         assert vision.small_room_map_offset(canvas, stairs=stairs) == (0, expected_y)
         assert vision.small_room_map_offset(canvas, stairs=not stairs) is None
 
@@ -820,12 +951,18 @@ async def test_display_stand_reports_observed_gain(before, after, increased):
 
 
 def test_exit_marker_uses_nearby_minimap_area_across_viewport_sizes():
+    from cloud_nte.game.common.minimap import heist_minimap_box
     from cloud_nte.game.modules.heist.routes import vision
 
     scene = np.zeros((540, 960, 3), dtype=np.uint8)
     patch = vision.exit1_map_marker()
     height, width = patch.shape[:2]
-    scene[67:84, 93:110] = cv2.resize(patch, (17, 17))
+    left, top, bw, bh, ow, oh = heist_minimap_box()
+    legacy = np.zeros((oh, ow, 3), dtype=np.uint8)
+    # Place marker centered at legacy (93, 63) inside HEIST_EXIT_BOUNDS=(48, 32, 124, 98).
+    mx, my = 93 - 48 - width // 2, 63 - 32 - height // 2
+    legacy[my:my + height, mx:mx + width] = patch
+    scene[top:top + bh, left:left + bw] = cv2.resize(legacy, (bw, bh))
     assert vision.nearby_exit1_marker(scene) == (93, 63)
     assert vision.nearby_exit1_marker(cv2.resize(scene, (1920, 1080))) == (93, 63)
     scene.fill(0)
@@ -834,11 +971,13 @@ def test_exit_marker_uses_nearby_minimap_area_across_viewport_sizes():
 
 
 def test_exit_marker_after_closing_real_preview_at_the_sofa():
+    from cloud_nte.game.common.minimap import heist_minimap_box
     from cloud_nte.game.modules.heist.routes import vision
 
     scene = np.zeros((540, 960, 3), dtype=np.uint8)
     crop = cv2.imread(str(Path(__file__).parent / "fixtures" / "heist_exit1_minimap.png"))
-    scene[41:113, 52:135] = cv2.resize(crop, (83, 72))
+    left, top, bw, bh, _, _ = heist_minimap_box()
+    scene[top:top + bh, left:left + bw] = cv2.resize(crop, (bw, bh))
     assert vision.nearby_exit1_marker(scene) == (93, 59)
 
 

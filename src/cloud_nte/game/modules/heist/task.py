@@ -318,7 +318,7 @@ async def retreat_if_inside(game):
     if not prompt:
         cancel = await game.find("暂不撤离", (.26, .62, .26, .18))
         if cancel:
-            await game.tap(cancel.x, cancel.y, settle=.3)
+            await game.tap(cancel.x, cancel.y, settle=.8)
             in_round = True
         elif await game.find("使用复活道具", (.30, .16, .40, .17), contains=True):
             await game.press("Escape")

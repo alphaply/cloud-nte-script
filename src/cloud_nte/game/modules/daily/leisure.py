@@ -9,8 +9,17 @@ CATALOGUE = (0.15, 0.27, 0.69, 0.57)
 async def open_leisure(game, name):
     await open_city(game)
     label = await game.wait_text("都市闲趣", contains=True)
-    await game.tap(label.x, min(0.9, label.y + 0.04))
-    await game.wait_text("都市闲趣", (0.2, 0.1, 0.25, 0.1))
+    for offset in (0.0, 0.04):
+        await game.tap(label.x, min(0.9, label.y + offset), hover_settle=0.25, press_ms=120)
+        try:
+            await game.wait_text("都市闲趣", (0.2, 0.1, 0.25, 0.1), timeout=6 if offset == 0.0 else 15)
+            break
+        except TaskError as exc:
+            if exc.code != "game_page_not_recognized" or offset > 0:
+                raise
+            fresh = await game.find("都市闲趣", fresh=True, contains=True)
+            if fresh:
+                label = fresh
     await game.scroll(-1200, x=0.79, y=0.55)
     for page in range(6):
         target = await game.find(name, CATALOGUE, fresh=True, score=0.85)

@@ -17,7 +17,7 @@ function onRouteChange(route: 'B' | 'C') {
     config.value.avoid_method = 'g'
     config.value.avoider_slot = 1
     config.value.runner_slot = 3
-    config.value.fighter_slots = [1, 4]
+    config.value.fighter_slots = [4]
   } else {
     config.value.avoid_method = 'shift'
     config.value.avoider_slot = 1

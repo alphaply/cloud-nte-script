@@ -84,6 +84,7 @@ async def _heist_probe(game, command):
     from cloud_nte.runtime.browser import TaskError
     HeistConfig = reload(import_module("cloud_nte.game.modules.heist.config")).HeistConfig
 
+    reload(import_module("cloud_nte.game.common.minimap"))
     routes = "cloud_nte.game.modules.heist.routes"
     for name in ("vision", "base", "browser", "HeistPathA", "HeistPathB", "HeistPathC"):
         reload(import_module(f"{routes}.{name}"))

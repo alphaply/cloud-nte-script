@@ -57,8 +57,8 @@ class HeistConfig(StrictModel):
             settings["route"] = "C"
             settings.setdefault("avoid_method", "g")
             settings.setdefault("avoider", "残虹")
-            settings.setdefault("fighters", ["残虹", "早雾"])
-            settings.setdefault("fighter_slots", [1, 4])
+            settings.setdefault("fighters", ["早雾"])
+            settings.setdefault("fighter_slots", [4])
         elif requested == "A":
             settings["route"] = "B"
         return settings

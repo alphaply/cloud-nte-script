@@ -90,11 +90,15 @@ def detention_minimap_slice() -> tuple[slice, slice]:
 
 
 HEIST_EXIT_BOUNDS = (48, 32, 124, 98)
+# Inside Heist instances the minimap arrow sits 7 px higher than the overworld HUD center.
+HEIST_MINIMAP_CENTER = (MINIMAP_CENTER[0], 156.5)
 
 
 def heist_minimap_box(bounds=HEIST_EXIT_BOUNDS):
     """Map a recorded 960×540 hall search window to the current preview."""
     x1, y1, x2, y2 = bounds
-    bounds = map_legacy_minimap_bounds(x1 * 2, y1 * 2, x2 * 2, y2 * 2)
-    left, top, right, bottom = (round(v / 2) for v in bounds)
+    left = round((HEIST_MINIMAP_CENTER[0] + (x1 * 2 - LEGACY_MINIMAP_CENTER[0]) * MINIMAP_SCALE) / 2)
+    top = round((HEIST_MINIMAP_CENTER[1] + (y1 * 2 - LEGACY_MINIMAP_CENTER[1]) * MINIMAP_SCALE) / 2)
+    right = round((HEIST_MINIMAP_CENTER[0] + (x2 * 2 - LEGACY_MINIMAP_CENTER[0]) * MINIMAP_SCALE) / 2)
+    bottom = round((HEIST_MINIMAP_CENTER[1] + (y2 * 2 - LEGACY_MINIMAP_CENTER[1]) * MINIMAP_SCALE) / 2)
     return left, top, right - left, bottom - top, x2 - x1, y2 - y1

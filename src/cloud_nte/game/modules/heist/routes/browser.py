@@ -318,6 +318,8 @@ class BrowserHeist:
                     began = time.monotonic()
                     if self.pick_at is None or began < self.pick_at:
                         continue
+                    if self.watch_result is False and await self.find_interac():
+                        self.watch_result = True
                     await self.tap_key("f", .002)
                     await self.sleep(.001)
                     # OK-NTE uses negative for a downward Windows wheel notch.
@@ -458,7 +460,7 @@ class BrowserHeist:
         return await self.wait_until(read, time_out=time_out)
 
     async def start_interaction_watch(self):
-        self.watch_result = False
+        self.watch_result = await self.find_interac()
 
     async def stop_interaction_watch(self):
         found, self.watch_result = self.watch_result, None
@@ -475,7 +477,7 @@ class BrowserHeist:
         next_notice = 0.
         try:
             while True:
-                await asyncio.sleep(.1)
+                await asyncio.sleep(.04 if self.watch_result is False else .1)
                 if time.monotonic() >= next_notice:
                     next_notice = time.monotonic() + .65
                     await self.check_account_notice()
@@ -669,7 +671,7 @@ class BrowserHeist:
             frame = await self.game.frame(fresh=True)
             x = locate(frame.pixels)
             if x is None and after_combat and to_floor == 1:
-                x = vision.locked_lobby_lift_center(frame.pixels)
+                x = vision.locked_lobby_lift_center(frame.pixels) or vision.lobby_lift_center(frame.pixels)
             if x is not None and abs(x - .5) <= tolerance:
                 message = (f"已对准{name}门灯（{x:.0%}），靠近读取门的当前状态" if after_combat else
                            f"已对准首梯红色门头（{x:.0%}），重新靠近确认开锁提示")
@@ -689,10 +691,24 @@ class BrowserHeist:
                     sweep = CameraSweep(minimap(reference(frame)), -1)
                     continue
                 sweep.observe(minimap(reference(frame)))
+                stalled = sweep.stalled if isinstance(getattr(sweep, "stalled", None), int) else 0
                 if sweep.complete or sweep.attempts >= 16:
+                    degrees = float(sweep.degrees) if isinstance(getattr(sweep, "degrees", None), (int, float)) else 0.
+                    self.result_log(
+                        "elevator_retry",
+                        f"清场后转向寻找{name}未见门灯（累计 {degrees:.0f}°，{sweep.attempts} 次）",
+                        degrees=round(degrees, 1),
+                        attempts=sweep.attempts,
+                        stalled=stalled,
+                    )
                     break
                 self.check()
-                await sweep.reward_step(self.game, still_searching=lambda: self.failure is None)
+                if stalled >= 2:
+                    sweep.attempts += 1
+                    await self.inputs.move_relative(round(-.24 * width), 0)
+                    await self.sleep(.20)
+                else:
+                    await sweep.reward_step(self.game, still_searching=lambda: self.failure is None)
                 continue
             if x is None:
                 if turns >= 10:
@@ -704,6 +720,14 @@ class BrowserHeist:
             await self.inputs.move_relative(round(dx * width), 0)
             await self.sleep(.20)
         return False
+
+    async def clear_lobby_lift_guards(self):
+        if not await self.wait_until(lambda: vision.video_enemy_bar(self.game, 10), time_out=.6):
+            return False
+        self.result_log("elevator_retry", "首梯开门后门前仍有守卫阻挡，切战斗位清场后重新乘梯")
+        await self.clear_current_combat(enemy_confirmed=True)
+        await self.board_lobby_lift_after_combat()
+        return True
 
     async def board_lobby_lift_after_combat(self):
         action = await self.lobby_door_action() or await self.recover_lift_door(after_combat=True)
@@ -723,7 +747,7 @@ class BrowserHeist:
             await self.send_key("f")
             return
         if action == "open":
-            await self.send_key("f", after_sleep=.20)
+            await self.send_key("f", after_sleep=.90)
         await self.send_key_down("w")
         await self.wait_and_interact(direction="w", is_lock=False, time_out=5.0, office_lift=True)
 
@@ -923,10 +947,18 @@ class BrowserHeist:
             lock_started = await self.wait_until(self.is_lock_pick_active, settle_time=.5, time_out=2)
             lock_finished = await self.wait_until(self.lock_pick_finished, settle_time=.5)
         if cankou:
+            if locked_lift and is_lock and not lock_started:
+                if not await self.lift_force_open():
+                    await self.send_key("a", down_time=.18, after_sleep=.15)
+                if await self.lift_force_open():
+                    self.result_log("elevator_retry", f"{label} 未确认起锁，门前补按 F 重新撬锁")
+                    await self.pick_lift_lock()
+                    lock_started = lock_finished = True
             # AutoHeistTask.wait_and_interact returns the final F state for locks.
             still_prompt = await self.find_interac() if is_lock else False
-            if not gone or still_prompt:
-                reason = "提示未消失" if not gone else "开锁后仍有交互提示"
+            if not gone or still_prompt or (locked_lift and is_lock and not lock_started):
+                reason = ("提示未消失" if not gone else
+                          "开锁后仍有交互提示" if still_prompt else "未确认首梯开始撬锁")
                 if allow_blocked and (still_prompt or await self.find_interac()):
                     self.result_log("prompt", f"{label} {reason}，仍有交互提示", blocked=True)
                     return False
